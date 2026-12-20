@@ -6289,6 +6289,21 @@ public:
       env_[call.getResult(0)] = eq(a, b);
       return true;
     }
+    // `size_of t` over sorts is a call of `pia.size_of<t>` (#1513): a
+    // constant named `pia_sz…`, so that solve::sharedSizes can give the
+    // bit-blaster the size itself at every use, which shares its dividers
+    // and multipliers, while int-blasting keeps a copy per use (#1573).
+    if (callee && callee->hasAttr("pia.generic_size") &&
+        call.getNumOperands() == 0 && call.getNumResults() == 1)
+      if (auto it = mlir::dyn_cast<IntType>(call.getResult(0).getType()))
+        if (Value app = abstractCall(callee, {})) {
+          Value v = create<mlir::smt::DeclareFunOp>(
+              bvType(), b_.getStringAttr(cat("pia_sz", nextName_++)));
+          assertTerm(inRange(v, it));
+          env_[call.getResult(0)] = v;
+          assume(eq(v, app));
+          return true;
+        }
     bool hasBody = callee && !callee.isExternal();
     // The views this call's arguments make are shared by its own
     // precondition and postcondition, and with contracts and spec

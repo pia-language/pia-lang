@@ -741,6 +741,75 @@ std::string withoutAxioms(const std::string &script,
   return out;
 }
 
+// `script` with each copy of a type parameter's unknown size replaced by
+// the size itself. The verifier gives every use of `size_of t` in a proof
+// over sorts a constant of its own, `pia_sz…`, asserted equal to
+// `pia.size_of<t>` (#1513); bit-blasting then builds a 132-bit divider and
+// multiplier for each copy, since Z3 cannot share circuits over terms it
+// learns are equal only after blasting: 1.6M clauses a goal in
+// Pia.Mem.Heap's take (#1573). Only the bit-blasted queries read the
+// script this way. Int-blasting keeps the copies, which it proves
+// where the shared form stalled (tests/modules/Inputs/sized_exported.pia,
+// `count`). A copy is the value of a call, with no arguments, of the size
+// theory's constant, so it is the size wherever it is used, whatever path
+// asserts the equality.
+std::string sharedSizes(const std::string &script) {
+  if (script.find("(= pia_sz") == std::string::npos)
+    return script;
+  // `(= pia_szK <size>)`, the size bare or quoted in bars.
+  std::unordered_map<std::string, std::string> copies;
+  const std::string head = "(= pia_sz";
+  for (size_t at = script.find(head); at != std::string::npos;
+       at = script.find(head, at + 1)) {
+    size_t var = at + 3;
+    size_t varEnd = script.find(' ', var);
+    if (varEnd == std::string::npos)
+      break;
+    size_t sz = varEnd + 1;
+    size_t szEnd;
+    if (script.compare(sz, 13, "|pia.size_of<") == 0) {
+      szEnd = script.find('|', sz + 1);
+      if (szEnd == std::string::npos)
+        continue;
+      ++szEnd;
+    } else if (script.compare(sz, 12, "pia.size_of<") == 0) {
+      szEnd = sz;
+      while (szEnd < script.size() && !isSexprSpace(script[szEnd]) &&
+             script[szEnd] != ')' && script[szEnd] != '(')
+        ++szEnd;
+    } else {
+      continue;
+    }
+    copies[script.substr(var, varEnd - var)] = script.substr(sz, szEnd - sz);
+  }
+  if (copies.empty())
+    return script;
+  std::string out;
+  out.reserve(script.size());
+  for (size_t i = 0; i < script.size();) {
+    bool boundary = i == 0 || isSexprSpace(script[i - 1]) ||
+                    script[i - 1] == '(' || script[i - 1] == ')';
+    if (!boundary || script.compare(i, 6, "pia_sz") != 0) {
+      out += script[i++];
+      continue;
+    }
+    size_t end = i;
+    while (end < script.size() && !isSexprSpace(script[end]) &&
+           script[end] != ')' && script[end] != '(')
+      ++end;
+    auto it = copies.find(script.substr(i, end - i));
+    // The declaration keeps its name: nothing uses it after the rewrite.
+    bool declared =
+        i >= 15 && script.compare(i - 15, 15, "(declare-const ") == 0;
+    if (it != copies.end() && !declared)
+      out += it->second;
+    else
+      out.append(script, i, end - i);
+    i = end;
+  }
+  return out;
+}
+
 // `script` with each shift left by a literal amount written as the product
 // by its power of two, which is the same bits. Int-blasting reads a product
 // as one, but a shift as a term of its own, so an equation that relates
@@ -1067,7 +1136,7 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   }
   made->set(paramsIn(*owned));
   try {
-    made->from_string(job.script->c_str());
+    made->from_string(sharedSizes(*job.script).c_str());
   } catch (const z3::exception &e) {
     out.proved = false;
     out.method = std::string("the solver rejected the query: ") + e.msg();
@@ -1424,7 +1493,7 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         ep.set("smt.mbqi", false);
       }
       weak.set(ep);
-      weak.from_string(job.script->c_str());
+      weak.from_string(sharedSizes(*job.script).c_str());
       SolverCost before = solverCost(weak);
       z3::check_result r = weak.check();
       SolverCost spent = charge(solverCost(weak) - before);

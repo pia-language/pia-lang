@@ -44,6 +44,10 @@ An OS in Pia that boots, sets up memory and page tables, drives a network device
 
 Dean chose (2026-12-03) to put relaxing a callee to its caller's contract ([ADR 0107](0107-relaxing-a-callee-to-its-callers-contract.md), Accepted) and the hint tool `pia-relax` ([ADR 0108](0108-relaxation-hints-from-a-tool-written-in-pia.md), Accepted) in 0.3.x, beside the SQL DSL. A query is a boundary of meaning: its contract says which rows it returns, not in which order or how its operators compute them, which is the room relaxation uses inside the operators it calls. `pia-relax`'s logs from 0.3.x onwards are the bootstrap data of the 0.5.x model ([ADR 0109](0109-a-relaxation-model-trained-on-pia-and-run-by-pia.md)). Neither gates the 0.3.0 tag.
 
+### Amendment (2026-12-20): graph queries
+
+Dean put SQL/PGQ property-graph queries into this milestone (decision card, 2026-12-20). They no longer wait for a graph theory after 1.0. `GRAPH_TABLE` with `MATCH` patterns compiles to Pregel vertex programs over proved semiring kernels ([ADR 0134](0134-pregel-vertex-programs-over-semiring-kernels.md)), on `Pia.Graph` and `Pia.Theory.Graph` ([ADR 0129](0129-a-catalogue-of-reusable-theories.md)). The relational algebra theory (library 2) gains a `GRAPH_TABLE` operator whose meaning is the graph theory's reach and path relations. The demo's query set adds graph queries after the analytical ones. Where the scope bullet above and the consequence below say graph queries are left out, this amendment replaces them.
+
 ## Consequences
 
 - The relational algebra theory and the crash model are large proofs; their cost is tracked on the proof benchmark like any library.
