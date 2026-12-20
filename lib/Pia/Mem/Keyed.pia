@@ -34,7 +34,7 @@ end
 
 let meta Keyed (k : type) (b : type) : concept = sig
   include Pia.Core.Hash.Hash k
-  (** What searching by w costs, as `weight` is for a key. *)
+  (** What searching by w costs, as `cost of hash` and `cost of same` are for a key. *)
   let reach : (w : b) -> usize
   let hash_by : (w : b) -> u64
     costs calls <= reach w

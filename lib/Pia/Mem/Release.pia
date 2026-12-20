@@ -107,8 +107,6 @@ interface Releases = sig
     costs calls <= 0
     costs iterations <= 0
   (** A `f32` holds nothing. *)
-  let weight : (a : f32) -> usize
-    ensures result = 0
   let spec holding : (x : f32) -> bool
   let spec holder : (x : f32) -> int
   let spec held_at : (x : f32) -> u32
@@ -117,8 +115,6 @@ interface Releases = sig
     costs calls <= 0
     costs iterations <= 0
   (** A `f64` holds nothing. *)
-  let weight : (a : f64) -> usize
-    ensures result = 0
   let spec holding : (x : f64) -> bool
   let spec holder : (x : f64) -> int
   let spec held_at : (x : f64) -> u32
@@ -186,14 +182,11 @@ end
    over every allocator would be a blanket instance, which is not built
    (#849). *)
 let meta Release (t : type) (r : region) : concept = sig
-  let weight : (x : t) -> usize
   let holding : (x : t) -> bool
   let holder : (x : t) -> int
   let held_at : (x : t) -> u32
   let release : (x : moved t) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
-    costs calls <= weight x
-    costs iterations <= weight x
 end
 
 (* As for Release, the lease crosses the call, not the allocator: the
@@ -269,14 +262,12 @@ let spec held_at (x : bool) : u32 = 0
 let release (r : region) (x : moved bool) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
 = None
 
-let weight (a : f32) : usize = 0
 let spec holding (x : f32) : bool = false
 let spec holder (x : f32) : int = 0
 let spec held_at (x : f32) : u32 = 0
 let release (r : region) (x : moved f32) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
 = None
 
-let weight (a : f64) : usize = 0
 let spec holding (x : f64) : bool = false
 let spec holder (x : f64) : int = 0
 let spec held_at (x : f64) : u32 = 0

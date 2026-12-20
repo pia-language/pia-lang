@@ -1438,6 +1438,13 @@ public:
     Value neg = create<mlir::smt::BVNegOp>(t, c);  // "sub"
     return create<mlir::smt::BVAddOp>(t, a, neg);
   }
+  // `part <= whole`, unsigned on bit vectors, as a counter is.
+  Value boundAtMost(Value part, Value whole) {
+    if (mlir::isa<mlir::smt::IntType>(part.getType()))
+      return intCmp(mlir::smt::IntPredicate::le, part, whole);
+    return cmp(mlir::smt::BVCmpPredicate::ule, part, whole);
+  }
+
   Value cmp(mlir::smt::BVCmpPredicate p, Value a, Value c) {
     return create<mlir::smt::BVCmpOp>(boolType(), p, a, c);
   }
@@ -7498,9 +7505,47 @@ public:
     body.lengths = args.lengths;
     body.inner = args.inner;
     Value def;
+    // A spec that reads `cost of` outside a cost clause means the larger of
+    // its costs on the two counters (IRGen genSpecBody), which is known
+    // here only as at least each: a bound over it needs no case split, and
+    // what holds for every such bound holds for the larger (ADR 0128).
+    Value atLeast;
     callee.walk([&](mlir::func::ReturnOp ret) {
       if (k >= ret.getNumOperands())
         return;
+      if (auto larger = ret.getOperand(k).getDefiningOp<mlir::scf::IfOp>();
+          larger && larger->hasAttr("pia.cost_max") &&
+          larger.getNumResults() == 1) {
+        Value fact;
+        llvm::SmallVector<Value, 2> parts;
+        for (mlir::Region *arm :
+             {&larger.getThenRegion(), &larger.getElseRegion()}) {
+          auto y = mlir::cast<mlir::scf::YieldOp>(arm->front().getTerminator());
+          Value part = demand(y.getOperand(0), body);
+          if (!part) {
+            fact = Value();
+            break;
+          }
+          parts.push_back(part);
+          Value le = boundAtMost(part, app);
+          fact = fact ? andOf(fact, le) : le;
+        }
+        // And at most their sum, when it does not wrap, so a concrete
+        // instance, whose costs are known, still has a known bound.
+        if (fact && parts.size() == 2) {
+          Value sum;
+          if (mlir::isa<mlir::smt::IntType>(parts[0].getType()))
+            sum = create<mlir::smt::IntAddOp>(
+                intType(), mlir::ValueRange{parts[0], parts[1]});
+          else
+            sum = create<mlir::smt::BVAddOp>(parts[0].getType(), parts[0],
+                                             parts[1]);
+          fact = andOf(
+              fact, implies(boundAtMost(parts[0], sum), boundAtMost(app, sum)));
+        }
+        atLeast = fact;
+        return;
+      }
       def = demand(ret.getOperand(k), body);
       // An array result is the array its body built, not the placeholder.
       if (def && mlir::isa<ArrayType>(rt))
@@ -7519,7 +7564,10 @@ public:
     specStack_.pop_back();
     // A definition with a value the encoding could not model would claim
     // too much inside a quantifier; leave the call uninterpreted.
-    if (def && unknowns_ == before) define(implies(pre, eq(app, def)));
+    if (atLeast && unknowns_ == before)
+      define(implies(pre, atLeast));
+    else if (def && unknowns_ == before)
+      define(implies(pre, eq(app, def)));
     return app;
   }
 

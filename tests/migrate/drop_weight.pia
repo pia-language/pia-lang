@@ -1,0 +1,46 @@
+(* Migration rule drop-weight (ADR 0128, rung A, #1251): Eq, Ord, Hash
+   and Release no longer require `weight`; a container's bound names what
+   a compare, hash or release costs by `cost of same e x`, `cost of hash
+   x` or `cost of release x`. `piac migrate` deletes the weights of the
+   file's instances and the concepts' old bounds over them, and reports
+   any other bound that reads `weight`. The result proves.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: cp %s %t/old.pia
+// RUN: not piac migrate --check %t/old.pia | FileCheck %s
+// RUN: piac migrate %t/old.pia
+// RUN: FileCheck %s --check-prefix=MIGRATED < %t/old.pia
+// RUN: piac migrate --check %t/old.pia | FileCheck %s --allow-empty --check-prefix=NONE
+// RUN: piac --verify --no-lint --iface-path=%t %t/old.pia | FileCheck %s --check-prefix=PROVED
+// RUN: piac migrate --from=0.1.0+1640 --check %s | FileCheck %s --allow-empty --check-prefix=NONE
+// RUN: printf 'let find (t : type where Pia.Core.Order.Eq t) (a : t) : bool\n  costs calls <= weight a + 1\n= same a a\n' > %t/reads.pia
+// RUN: piac migrate %t/reads.pia | FileCheck %s --check-prefix=READS
+*)
+
+import Pia.Core.Order.Ops
+
+let pixel = type { r : u8; g : u8 }
+
+let weight (a : pixel) : usize = 0
+
+let same (a : pixel) (b : pixel) : bool
+  costs calls <= weight b
+  costs iterations <= weight b
+= a.r = b.r && a.g = b.g
+
+(* Over any Eq type, so pixel meets Eq with no weight. *)
+let twice (t : type where Pia.Core.Order.Eq t) (a : t) : bool = same a a
+
+let check (p : pixel) : bool = twice p
+
+(* Expected: the weight and both bounds go.
+// CHECK: {{.*}}:23:1: [drop-weight] 'weight' at 'pixel' is no longer part of Eq, Ord, Hash or Release
+// CHECK: {{.*}}:26:3: [drop-weight] a concept's bound over 'weight' is gone
+// CHECK: {{.*}}:27:3: [drop-weight] a concept's bound over 'weight' is gone
+// MIGRATED: let pixel = type { r : u8; g : u8 }
+// MIGRATED-EMPTY:
+// MIGRATED-NEXT: let same (a : pixel) (b : pixel) : bool
+// MIGRATED-NEXT: = a.r = b.r && a.g = b.g
+// NONE-NOT: drop-weight
+// PROVED: proved, 0 failed
+// READS: [drop-weight] this bound reads 'weight'
+*)

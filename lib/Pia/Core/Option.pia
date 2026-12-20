@@ -28,14 +28,16 @@ interface Optional = sig
   let has_value : (t : type) -> (o : option t) -> bool
   let is_none : (t : type) -> (o : option t) -> bool
   let value_or : (t : type) -> (o : option t) -> (d : t) -> t
-  (** Eq: comparing with b costs one call more than comparing with its value, or nothing when b is None (ADR 0062), saturating as the counters do. *)
-  let weight : (t : type where Pia.Core.Order.Eq t) -> (a : option t) -> usize
+  (** What comparing a with b costs: one call more than comparing their values when both are Some, else nothing (ADR 0128, rung A), saturating as the counters do. *)
+  let spec same_cost : (t : type where Pia.Core.Order.Eq t) -> (a : option t) -> (b : option t) -> usize
   let same : (t : type where Pia.Core.Order.Eq t) -> (a : option t) -> (b : option t) -> bool
-    costs calls <= weight b
-    costs iterations <= weight b
+    costs calls <= same_cost a b
+    costs iterations <= same_cost a b
+  (** What ordering a before b costs, the same way. *)
+  let spec less_cost : (t : type where Pia.Core.Order.Ord t) -> (a : option t) -> (b : option t) -> usize
   let less : (t : type where Pia.Core.Order.Ord t) -> (a : option t) -> (b : option t) -> bool
-    costs calls <= weight b
-    costs iterations <= weight b
+    costs calls <= less_cost a b
+    costs iterations <= less_cost a b
 end
 
 (** C++: std::optional. *)
@@ -62,11 +64,21 @@ let value_or (t : type) (o : option t) (d : t) : t
   | Some v -> v
   | None -> d
 
-(* One call more than the value's own weight, or nothing for None. *)
-let weight (t : type where Pia.Core.Order.Eq t) (a : option t) : usize
+(* One call more than comparing the values, or nothing. *)
+let spec same_cost (t : type where Pia.Core.Order.Eq t) (a : option t) (b : option t) : usize
 = match a with
   | None -> 0
-  | Some x -> (let w = weight x in if w < 18446744073709551615 then w + 1 else w)
+  | Some x -> (match b with
+    | None -> 0
+    | Some y -> ((cost of same x y) +| 1))
+
+(* One call more than ordering the values, or nothing. *)
+let spec less_cost (t : type where Pia.Core.Order.Ord t) (a : option t) (b : option t) : usize
+= match b with
+  | None -> 0
+  | Some y -> (match a with
+    | None -> 0
+    | Some x -> ((cost of less x y) +| 1))
 
 (** C++: a == b. Two Nones are equal, and two Somes when their values are. *)
 let same (t : type where Pia.Core.Order.Eq t) (a : option t) (b : option t) : bool

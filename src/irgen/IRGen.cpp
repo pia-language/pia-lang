@@ -3673,7 +3673,7 @@ class Gen {
           return false;
         part = *v;
       } else if (isPromised(sig) && k.clause &&
-                 (namesCost(*k.clause->kids[0], sig) ||
+                 (namesCostThrough(*k.clause->kids[0], sig) ||
                   contractNamesCost(sig))) {
         // A requirement's cost, which no concept states, named in the
         // bound, or in a requires or ensures that caps it, as `capr xs 0
@@ -3850,6 +3850,44 @@ class Gen {
     for (const NodePtr &k : bound.kids)
       if (k && namesCost(*k, sig))
         return true;
+    return false;
+  }
+
+  // namesCost, also through the spec functions the bound calls: a bound
+  // `xc x` whose spec reads `cost of hash x` names hash's cost, which the
+  // caller then charges by name (ADR 0128, rung A).
+  bool namesCostThrough(const Node &bound, const sema::FuncSig &sig) const {
+    std::set<const Node *> seen;
+    return namesCostThrough(bound, sig, seen);
+  }
+  bool namesCostThrough(const Node &bound, const sema::FuncSig &sig,
+                        std::set<const Node *> &seen) const {
+    if (namesCost(bound, sig))
+      return true;
+    std::vector<const Node *> todo{&bound};
+    while (!todo.empty()) {
+      const Node *n = todo.back();
+      todo.pop_back();
+      if (n->kind == NodeKind::Name && !n->text.empty()) {
+        auto last = [](llvm::StringRef name) {
+          llvm::StringRef tail = name.rsplit('.').second;
+          return tail.empty() ? name : tail;
+        };
+        llvm::StringRef want = last(n->text);
+        for (const auto &[name, s] : sigs_) {
+          const Node *item = s.item;
+          if (!item || last(item->text) != want || !hasFlag(*item, "spec") ||
+              item->kids.size() < 4 || !item->kids[3] ||
+              !seen.insert(item).second)
+            continue;
+          if (namesCostThrough(*item->kids[3], sig, seen))
+            return true;
+        }
+      }
+      for (const NodePtr &k : n->kids)
+        if (k)
+          todo.push_back(k.get());
+    }
     return false;
   }
 
@@ -5036,14 +5074,16 @@ class Gen {
   // `ownMode` for a spec function's body, which computes in the mode its
   // @overflow states, as code does: `mulw a b = a * b` with
   // @overflow(wrap) is the wrapped product.
-  // A spec function's body. One whose lambdas read `cost of` outside any
-  // cost clause, as `let spec ceil m x = top xs n (let [x] (e : k) : usize
-  // => cost of less x e)`, is about no one counter, so it is made once for
-  // calls and once for iterations and means the larger of the two (both,
+  // A spec function's body. One that reads `cost of` outside any cost
+  // clause, itself, as `let spec same_cost a b = ... cost of same x y`, or
+  // through its lambdas, as `let spec ceil m x = top xs n (let [x] (e : k)
+  // : usize => cost of less x e)`, is about no one counter, so it is made once
+  // for calls and once for iterations and means the larger of the two (both,
   // for a bool), which bounds the read on either counter: a caller passes
-  // it where a callee's `requires` caps both (ADR 0128, rung A).
+  // it where a callee's `requires` caps both (ADR 0128, rung A). The
+  // verifier knows the larger only as at least each (pia.cost_max).
   R genSpecBody(const Node &body, Type result) {
-    if (!costCounter_.empty() || !lambdaReadsCost(body))
+    if (!costCounter_.empty() || !lambdaReadsCost(body, true))
       return genContractExpr(body, result, true);
     Location l = loc(body);
     std::optional<TV> all;
@@ -5063,7 +5103,7 @@ class Gen {
       }
       if (!mlir::isa<IntType, UnboundedIntType>(v->type) ||
           v->type != all->type)
-        return fail(body, cat("a spec function whose lambdas read 'cost of' "
+        return fail(body, cat("a spec function that reads 'cost of' "
                               "outside a cost clause returns a bool or an "
                               "integer, found ",
                               typeName(v->type)));
@@ -5077,9 +5117,13 @@ class Gen {
         b_.setInsertionPointToEnd(elseBlock.get());
         create<mlir::scf::YieldOp>(l, mlir::ValueRange{all->value});
       }
-      all->value = makeIf(l, mlir::TypeRange{v->type}, below,
-                          std::move(thenBlock), std::move(elseBlock))
-                       .getResult(0);
+      mlir::scf::IfOp larger =
+          makeIf(l, mlir::TypeRange{v->type}, below, std::move(thenBlock),
+                 std::move(elseBlock));
+      // The verifier reads it as a bound on both, not their maximum: no
+      // case split, and any proof over a bound holds for the maximum.
+      larger->setAttr("pia.cost_max", b_.getUnitAttr());
+      all->value = larger.getResult(0);
     }
     return all;
   }
