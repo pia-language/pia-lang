@@ -7607,8 +7607,8 @@ public:
   }
 
   // A spec function whose definition can be stated over its own
-  // parameters: scalars only, and outside any cycle of calls, so its
-  // trigger cannot match a term its own body makes.
+  // parameters: scalars only, outside any cycle of calls, and calling
+  // nothing, so its trigger cannot match a term its own body makes.
   bool definableOverParams(mlir::func::FuncOp callee) {
     if (measureOf(callee) || callee->hasAttr("pia.recursive_group"))
       return false;
@@ -7621,12 +7621,17 @@ public:
     for (Type t : callee.getFunctionType().getResults())
       if (mlir::isa<ArrayType, SliceType>(t) || !sortOf(t))
         return false;
-    bool self = false;
-    callee.walk([&](mlir::func::CallOp c) {
-      if (c.getCallee() == callee.getSymName())
-        self = true;
+    // A body of arithmetic alone: one that calls a function, as `equiv`
+    // calls Ord's `less`, puts new terms under every application, which
+    // the theory's axioms then match, and a BtreeNodePair assertion that
+    // proved in 17 s timed out.
+    bool plain = true;
+    callee.walk([&](Operation *op) {
+      if (mlir::isa<mlir::func::CallOp, contract::ForallOp, contract::ExistsOp>(
+              op))
+        plain = false;
     });
-    return !self;
+    return plain;
   }
 
   // Asserts, once per query, `forall params. f params = body` with the
