@@ -2483,6 +2483,10 @@ public:
       done_ = true;
       return;
     }
+    // The attempt with definitions over parameters is for a claim that
+    // applies such a spec itself, as #618's does: one that only assumes
+    // facts about it is proved as before.
+    wantsParamDefs_ = !definedApps_.empty() && readsAny(term, definedApps_);
     Value path = pathCondition();
     Value asked = goalTerm(term);
     Value negated = andOf(path, notOf(asked));
@@ -7512,8 +7516,7 @@ public:
              definableOverParams(callee)) {
       if (paramDefs_)
         defineOverParams(callee, k);
-      else
-        wantsParamDefs_ = true;
+      definedApps_.insert(app);
     }
     specStack_.push_back(callee.getOperation());
     unsigned before = unknowns_;
@@ -7590,6 +7593,36 @@ public:
     return app;
   }
 
+  // Whether a term reads one of `values`, inside its quantifiers too.
+  static bool readsAny(Value v, const llvm::DenseSet<Value> &values) {
+    llvm::SmallVector<Value> work{v};
+    llvm::DenseSet<Value> seen;
+    llvm::DenseSet<Operation *> walked;
+    while (!work.empty()) {
+      Value t = work.pop_back_val();
+      if (!seen.insert(t).second)
+        continue;
+      if (values.contains(t))
+        return true;
+      Operation *op = t.getDefiningOp();
+      if (!op || !walked.insert(op).second)
+        continue;
+      for (Value o : op->getOperands())
+        work.push_back(o);
+      bool found = false;
+      op->walk([&](Operation *inner) {
+        for (Value r : inner->getResults())
+          if (values.contains(r))
+            found = true;
+        for (Value o : inner->getOperands())
+          work.push_back(o);
+      });
+      if (found)
+        return true;
+    }
+    return false;
+  }
+
   // Whether a term reads a quantifier's variable. A call at ground
   // arguments inside a quantifier keeps its definition there alone.
   static bool readsBound(Value v) {
@@ -7621,11 +7654,16 @@ public:
     mlir::Block &entry = callee.getBody().front();
     if (entry.getNumArguments() == 0)
       return false; // a constant: ground
+    // Integers and Booleans: a float's definition, through its bits or a
+    // real, costs the attempt more than it finds.
+    auto scalar = [](Type t) {
+      return mlir::isa<IntType>(t) || t.isInteger(1);
+    };
     for (mlir::BlockArgument a : entry.getArguments())
-      if (mlir::isa<ArrayType, SliceType>(a.getType()) || !sortOf(a.getType()))
+      if (!scalar(a.getType()) || !sortOf(a.getType()))
         return false;
     for (Type t : callee.getFunctionType().getResults())
-      if (mlir::isa<ArrayType, SliceType>(t) || !sortOf(t))
+      if (!scalar(t) || !sortOf(t))
         return false;
     // A body of arithmetic alone: one that calls a function, as `equiv`
     // calls Ord's `less`, puts new terms under every application, which
@@ -8947,6 +8985,7 @@ public:
   // Whether this query states those definitions, and whether it met a
   // call that would have one: the goal's attempt with them (#618).
   bool paramDefs_ = false, wantsParamDefs_ = false;
+  llvm::DenseSet<Value> definedApps_;
   size_t defsFrom_ = 0;
   // The definitions of quantifiers nested in another (see `quantifier`):
   // facts for the enclosing quantifier's definitions, never hypotheses.

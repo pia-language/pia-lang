@@ -403,7 +403,7 @@ constexpr unsigned long long kNonExtensionalRlimit = 4000000;
 // proof gate, Pia.Linalg +16%).
 constexpr unsigned long long kSuccessorRlimit = 1000000;
 // The attempt with spec definitions over their parameters (#618).
-constexpr unsigned long long kDefinedRlimit = 4000000;
+constexpr unsigned long long kDefinedRlimit = 1000000;
 
 // The first rung of the budgets on which a sliced goal's slice and whole
 // query take turns (#1514). Of the proof corpus's sliced goals, every slice
