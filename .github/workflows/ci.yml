@@ -165,6 +165,7 @@ jobs:
         timeout-minutes: 220
         run: >-
           bazel build --config=ci --keep_going --norun_validations
+          --skip_incompatible_explicit_targets
           --output_groups=report
           --target_pattern_file="${{ runner.temp }}/modules.txt"
 
@@ -205,10 +206,12 @@ jobs:
       - name: Choose this shard's targets
         run: python3 tools/ci/macos_shards.py targets ${{ matrix.shard }}/3 > "${{ runner.temp }}/targets.txt"
 
-      # The step timeouts leave the job time to save what was built.
+      # The step timeouts leave the job time to save what was built. A
+      # target listed by name that this platform cannot build (the Linux
+      # runtime's .so) is skipped, as //... skips it.
       - name: Build
         timeout-minutes: 300
-        run: bazel build --config=ci --keep_going --target_pattern_file="${{ runner.temp }}/targets.txt"
+        run: bazel build --config=ci --keep_going --skip_incompatible_explicit_targets --target_pattern_file="${{ runner.temp }}/targets.txt"
 
       # Each shard runs a third of the tests locally, on 3 cores. A change
       # of build configuration or of LLVM leaves the remote cache empty for
@@ -218,7 +221,7 @@ jobs:
       - name: Test
         id: test
         timeout-minutes: 150
-        run: bazel test --config=ci --keep_going --target_pattern_file="${{ runner.temp }}/targets.txt"
+        run: bazel test --config=ci --keep_going --skip_incompatible_explicit_targets --target_pattern_file="${{ runner.temp }}/targets.txt"
 
       # The checks below run once, in shard 1, on binaries it builds here
       # (from the cache) whichever shard's third they fall in.
