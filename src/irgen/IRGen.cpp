@@ -19569,6 +19569,39 @@ class Gen {
                    expected ? expected : Type(types_.usize()));
   }
 
+  // When `have`, a slice's length, is that of `x.[0 .. k * s]`, with `s`
+  // the same type's unknown size as `size` and the product exact (checked,
+  // not wrapping), the product and k; else nulls.
+  std::pair<Value, Value> countedBytes(Value have, Value size) {
+    auto fromIdx = have.getDefiningOp<FromIndexOp>();
+    auto len =
+        fromIdx ? fromIdx->getOperand(0).getDefiningOp<LenOp>() : LenOp();
+    auto sl = len ? len->getOperand(0).getDefiningOp<SliceOp>() : SliceOp();
+    if (!sl)
+      return {};
+    auto lo = sl.getLo().getDefiningOp<ToIndexOp>();
+    auto hi = sl.getHi().getDefiningOp<ToIndexOp>();
+    if (!lo || !hi)
+      return {};
+    auto zero = lo->getOperand(0).getDefiningOp<ConstantOp>();
+    if (!zero || !zero.getValue().isZero())
+      return {};
+    Value product = hi->getOperand(0);
+    auto mul = product.getDefiningOp<MulOp>();
+    if (!mul || mul.getOverflow() != OverflowMode::proof)
+      return {};
+    auto sizeCall = size.getDefiningOp<mlir::func::CallOp>();
+    auto sameSize = [&](Value v) {
+      auto c = v.getDefiningOp<mlir::func::CallOp>();
+      return c && sizeCall && c.getCallee() == sizeCall.getCallee();
+    };
+    if (sameSize(mul.getRhs()))
+      return {product, mul.getLhs()};
+    if (sameSize(mul.getLhs()))
+      return {product, mul.getRhs()};
+    return {};
+  }
+
   // `cast b`: the elements of `b` seen as elements of another plain type,
   // the slice type the context gives, `let w : [u32] = cast b` (ADR 0100,
   // amendment, section 8). Plain types are whole integer types and
@@ -19662,7 +19695,23 @@ class Gen {
     if (abstractTo || abstractFrom) {
       Value s = standInSize(l, abstractTo ? sl.getElementType()
                                           : bs.getElementType());
-      if (abstractTo) {
+      // Bytes counted out as k elements, `b.[0 .. k * size_of t]` with an
+      // exact product, are k elements: the whole-number goal is that the
+      // bytes are the product, and the count is k, so the proof never
+      // divides by the unknown size (#1573).
+      auto [product, k] =
+          abstractTo ? countedBytes(have, s) : std::pair<Value, Value>{};
+      if (k) {
+        if (!contract_ && !ghost_) {
+          auto whole = create<contract::AssertOp>(
+              l, cmp(l, CmpPredicate::eq, have, product));
+          whole->setAttr(
+              "pia.claim",
+              b_.getStringAttr(cat("the slice is a whole number of '", what,
+                                   "' (size_of ", what, " bytes each)")));
+        }
+        count = k;
+      } else if (abstractTo) {
         if (!contract_ && !ghost_) {
           auto whole = create<contract::AssertOp>(
               l,
@@ -19676,13 +19725,17 @@ class Gen {
         count = create<DivOp>(l, usize, have, s, mode);
       } else {
         // As below: a slice's bytes fit in the address space.
+        // Stated of the product, `have * s <= top`, rather than as
+        // `have <= top / s`: the same fact for a size of at least 1, with
+        // no divider by the unknown size in the proof (#1573). Only the
+        // assumption reads this product, so it is read exactly.
         auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
         if (!contract_ && !ghost_) {
           llvm::APInt top =
               mlir::cast<IntType>(usize).getHi().zextOrTrunc(kWidth);
-          Value most = exactWrap(create<DivOp>(
-              l, usize, counterConst(l, top.getZExtValue()), s, wrap));
-          derivedAssume(l, cmp(l, CmpPredicate::le, have, most));
+          Value bytes = exactWrap(create<MulOp>(l, usize, have, s, wrap));
+          derivedAssume(l, cmp(l, CmpPredicate::le, bytes,
+                               counterConst(l, top.getZExtValue())));
         }
         count = exactWrap(create<MulOp>(l, usize, have, s, wrap));
       }
