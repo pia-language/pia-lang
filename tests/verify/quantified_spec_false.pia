@@ -2,9 +2,9 @@
    with a counterexample (#618). The definition of `plus` at `a.[k]` and
    `b.[k]` is a hypothesis of the quantifier, so a model refuting the goal
    had to satisfy it at every k, and Z3 ran until its rlimit (6 minutes)
-   before giving up. The verifier now also states `plus`'s definition over
-   its own parameters, triggered by `plus x y`, which gives the model the
-   function directly. `lowered_ok` checks a true goal of the same shape.
+   before giving up. The verifier now first tries the goal with `plus`
+   also defined over its own parameters, triggered by `plus x y`, which
+   gives the model the function directly. `lowered_ok` checks a true goal of the same shape.
 // RUN: not piac --verify --no-lint %s | FileCheck %s
 *)
 @trusted

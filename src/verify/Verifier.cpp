@@ -910,6 +910,8 @@ public:
   // and each callee's `ensures`, are tracked like axioms, so that an unsat
   // core names every one the proof used.
   void setTrackPremises(bool v) { trackPremises_ = v; }
+  void setParamDefs(bool v) { paramDefs_ = v; }
+  bool wantsParamDefs() const { return wantsParamDefs_; }
 
   // The consistency check of a trusted theory (ADR 0036): every axiom of
   // `theory`, and, by the relevance closure, the axioms of the theories
@@ -7507,8 +7509,12 @@ public:
     if (forced)
       defsFrom_ = pendingDefs_.size();
     else if (quantifierDepth_ > 0 && llvm::any_of(flat, readsBound) &&
-             definableOverParams(callee))
-      defineOverParams(callee, k);
+             definableOverParams(callee)) {
+      if (paramDefs_)
+        defineOverParams(callee, k);
+      else
+        wantsParamDefs_ = true;
+    }
     specStack_.push_back(callee.getOperation());
     unsigned before = unknowns_;
     Demand body;
@@ -8938,6 +8944,9 @@ public:
   // one whose definition is being built (#618).
   std::set<std::pair<Operation *, unsigned>> definedOverParams_;
   Operation *forceUnfold_ = nullptr;
+  // Whether this query states those definitions, and whether it met a
+  // call that would have one: the goal's attempt with them (#618).
+  bool paramDefs_ = false, wantsParamDefs_ = false;
   size_t defsFrom_ = 0;
   // The definitions of quantifiers nested in another (see `quantifier`):
   // facts for the enclosing quantifier's definitions, never hypotheses.
@@ -9079,6 +9088,8 @@ struct Query : solve::Query {
   // script, its witnesses and the calls at them, and the symbols its
   // counterexample reads, the goal's and then those.
   std::string leadSmtlib;
+  // The lead query with spec definitions over their parameters (#618).
+  std::string definedLead;
   std::vector<Encoder::Decl> leads;
   std::vector<solve::Symbol> leadSymbols;
   bool reached = false;
@@ -9243,7 +9254,7 @@ Query buildQuery(
     unsigned width, int target, std::vector<Goal> &goals,
     bool allAxioms = false, bool vacuity = false, bool presburgerStage = false,
     const std::function<bool(const std::string &)> &known = nullptr,
-    bool trackPremises = false, bool guards = false) {
+    bool trackPremises = false, bool guards = false, bool paramDefs = false) {
   mlir::MLIRContext *ctx = module.getContext();
   OpBuilder b(ctx);
   mlir::OwningOpRef<mlir::ModuleOp> scratch =
@@ -9262,6 +9273,7 @@ Query buildQuery(
   enc.setVacuity(vacuity);
   enc.setGuards(guards);
   enc.setTrackPremises(trackPremises);
+  enc.setParamDefs(paramDefs);
   // Every query of a function raises the same goals, probes included, so
   // a goal's index means the same in each (#685).
   enc.setProbes(module->hasAttr(kProbeArms));
@@ -9353,6 +9365,22 @@ Query buildQuery(
       presburgerStage && !vacuity && q.reached && enc.goalAssertion();
   if (q.presburgerStage && !(known && !q.smtlib.empty() && known(q.smtlib)))
     q.fplProblem = presburger::prepare(*block, enc.goalAssertion(), q.fpl);
+  // A spec called in a quantifier at the quantifier's variables: the
+  // goal is first tried with its definition over its own parameters too,
+  // which gives a false goal's counterexample at once where the query
+  // alone ran to the rlimit (#618). An attempt, not the query, since the
+  // extra quantifier turns some proofs that hold into timeouts.
+  if (!paramDefs && !vacuity && enc.wantsParamDefs() && !q.smtlib.empty()) {
+    std::vector<Goal> scratchGoals;
+    Query d = buildQuery(module, scan, fn, width, target, scratchGoals,
+                         allAxioms, vacuity, /*presburgerStage=*/false, nullptr,
+                         trackPremises, guards, /*paramDefs=*/true);
+    if (d.symbols.size() == q.symbols.size() && d.smtlib != q.smtlib) {
+      q.defined = d.smtlib;
+      if (d.leadSymbols.size() == q.leadSymbols.size())
+        q.definedLead = d.leadSmtlib;
+    }
+  }
   return q;
 }
 
@@ -9590,13 +9618,18 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
       v.answer == solve::Answer::Goal && !job.query.leadSmtlib.empty()) {
     std::vector<std::string> values;
     const Query &q = job.query;
-    if (solve::leadCounterexample(
-            q.leadSmtlib, q.leadSymbols, job.width, q.quantifiesBuffers,
-            job.strategy.empty() && q.axioms.empty() && q.assumes.empty(),
-            options, values, stats)) {
-      v.values = std::move(values);
-      led = true;
-    }
+    // With the spec definitions first, which find the model at once
+    // where the lead query alone can search to its budget (#618).
+    for (const std::string *script : {&q.definedLead, &q.leadSmtlib})
+      if (!script->empty() &&
+          solve::leadCounterexample(
+              *script, q.leadSymbols, job.width, q.quantifiesBuffers,
+              job.strategy.empty() && q.axioms.empty() && q.assumes.empty(),
+              options, values, stats)) {
+        v.values = std::move(values);
+        led = true;
+        break;
+      }
   }
   // A quantifier's witness and the calls at it come first: they say why
   // the claim fails (#1264). The fields only opaque functions read are
