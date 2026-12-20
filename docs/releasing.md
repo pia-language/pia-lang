@@ -1,7 +1,9 @@
 # Cutting a release
 
-A release is a tag on a commit of `main` that CI cut and published, with
-prebuilt `pia`, `piac` and `pia-lsp` for Linux on x86_64 and macOS on arm64.
+A release is a tag on a commit that CI cut and published, with prebuilt
+`pia`, `piac` and `pia-lsp` for Linux on x86_64 and macOS on arm64. A minor
+release (0.x.0) is cut from `main`; a patch release (0.x.y) is cut from that
+minor's `release/0.x` branch, below.
 [ADR 0080](adr/0080-release-0-1-0-gates.md#1-the-release-policy) sets the
 policy and [ADR 0118](adr/0118-versioning-and-a-roadmap-without-version-numbers.md)
 the version numbers: a minor release carries features and breaking changes,
@@ -66,3 +68,46 @@ If macOS fails, nothing is tagged: fix it on `main` and run the release again.
 
 4. Read the run's checks (`python3 tools/ci/checks.py main`). When
    `publish release` is green, the release is on GitHub as `v<version>`.
+
+## Patch releases
+
+A patch release fixes only (ADR 0118), but `main` gains features as soon as
+the minor release is tagged, so a patch is never cut from `main`. Each minor
+release has a branch, `release/<major>.<minor>`, made from its tag the first
+time a patch is planned:
+
+```sh
+gh api repos/pia-language/pia-lang/git/refs -f ref=refs/heads/release/0.2 \
+  -f sha="$(gh api repos/pia-language/pia-lang/git/ref/tags/v0.2.0 --jq .object.sha)"
+```
+
+A manual run uses the workflow file of the ref it runs on, so a new branch
+first gets the commits that taught CI about `release/**` (#1649) and any CI
+fix it needs, cherry-picked like the fixes below.
+
+1. **Issues.** The patch's issues carry `release: <version>` (for example
+   `release: 0.2.1`). Each one is a fix: wrong code, an unsound or failing
+   proof, a crash, a performance regression, packaging or docs. None adds a
+   keyword, a flag, a library function or a migration rule.
+2. **Fixes land on `main` first**, through a pull request and the merge
+   queue as usual. Then a second pull request into `release/0.x`
+   cherry-picks the merged commit (`git cherry-pick -x <sha>`), so the
+   branch only ever holds what `main` already proved. A fix that does not
+   apply cleanly is adapted in that pull request and says why. A fix that
+   needs a feature from `main` waits for the next minor release.
+3. **Pushes to `release/**`** run the macOS tests like pushes to `main`. Pull
+   requests into the branch get the usual Linux checks.
+4. **Cut it** with the checklist above, on the branch: the version bump and
+   `docs/releases/<version>.md` go in a pull request into `release/0.x`, and
+   the run is
+   `gh workflow run ci.yml -R pia-language/pia-lang --ref release/0.x -f release=<version>`.
+   `publish release` refuses a version outside the branch's line (0.3.1 from
+   `release/0.2`).
+5. **Back on `main`**, a pull request adds the same
+   `docs/releases/<version>.md` and its `mkdocs.yml` line, so the published
+   docs list every release.
+
+A patch's piac identity is `<version>+<commit count>.<commit>` counted on the
+branch, which is lower than `main`'s builds after the tag. Advisory ranges
+([ADR 0073](adr/0073-prover-identity-abi-version-and-advisories.md)) order
+builds on `main` only; how they cover a patch's builds is open (#1648).
