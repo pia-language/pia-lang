@@ -4,6 +4,7 @@ locked in (ADR 0099, section 4; Dean, 2026-12-02).
 
     python3 tools/bench/ratchet.py \\
         --proof bench-1.json --proof bench-2.json --proof bench-3.json \\
+        --proof-macos bench-macos-1.json \\
         --codegen codegen-bench.json --compiler compiler-bench.json \\
         --confirm compiler=previous/compiler-bench.json \\
         --accepts accepts.txt --write --summary "$GITHUB_STEP_SUMMARY"
@@ -32,6 +33,12 @@ whose tier is `gate`:
   They are trend metrics, never gated; proof_bench.py --shard balances the
   shards on them, and baseline times from another host left one shard with
   half again the others' work (#1315).
+* **macOS**: --proof-macos takes the nightly macOS shards' reports and
+  moves tools/bench/baseline-macos.json by the same rules and the same
+  perf-accept lines. The arm64 target proves goals the x86_64 one does
+  not (a box is a 128-byte cache line on Apple silicon, for one), so its
+  costs differ for good and have a baseline of their own (#1646). Its
+  rows are named `macos:proof/...` in the report.
 * Anything else, including noise within the threshold, leaves the baseline
   as it is: the ratchet never drifts up on its own.
 
@@ -57,6 +64,8 @@ import gate  # noqa: E402
 import records as rec  # noqa: E402
 
 COMPILER_COUNTS = set(rec.COUNTS)
+# The arm64 target's proof costs, from the nightly macOS shards (#1646).
+BASELINE_MACOS = os.path.join(rec.ROOT, "tools/bench/baseline-macos.json")
 
 
 def ratchet_of(rule):
@@ -255,6 +264,9 @@ def pr_body(report):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--proof", action="append", default=[])
+    ap.add_argument("--proof-macos", action="append", default=[],
+                    help="a nightly macOS shard's report, ratcheting "
+                    "tools/bench/baseline-macos.json (repeatable)")
     ap.add_argument("--codegen", action="append", default=[])
     ap.add_argument("--compiler", action="append", default=[])
     ap.add_argument("--micro", action="append", default=[])
@@ -273,8 +285,9 @@ def main():
     if args.body:
         print(pr_body(json.load(open(args.body))))
         return 0
-    if not (args.proof or args.codegen or args.compiler or args.micro):
-        ap.error("nothing to ratchet: give --proof, --codegen, --compiler or --micro")
+    if not (args.proof or args.proof_macos or args.codegen or args.compiler or args.micro):
+        ap.error("nothing to ratchet: give --proof, --proof-macos, --codegen, "
+                 "--compiler or --micro")
 
     gates = rec.load_gates(args.gates)
     accepts = gate.accepted_by(open(args.accepts).read() if args.accepts else "")
@@ -289,16 +302,19 @@ def main():
             print("ratchet: no confirming run at %s" % path)
     report = {"down": [], "up": [], "unaccepted": [], "held": [], "new": [],
               "unconfirmed": [], "adopted": [], "reweighed": [], "files": []}
-    for suite, paths in (("proof", args.proof), ("codegen", args.codegen),
-                         ("compiler", args.compiler), ("micro", args.micro)):
+    for suite, paths, path, label in (
+            ("proof", args.proof, gate.BASELINES["proof"], ""),
+            ("proof", args.proof_macos, BASELINE_MACOS, "macos:"),
+            ("codegen", args.codegen, gate.BASELINES["codegen"], ""),
+            ("compiler", args.compiler, gate.BASELINES["compiler"], ""),
+            ("micro", args.micro, gate.BASELINES["micro"], "")):
         if not paths:
             continue
-        path = gate.BASELINES[suite]
         data = json.load(open(path))
         base = rec.by_id(rec.READERS[suite](data, gates))
         now = rec.by_id(rec.read(suite, paths, gates))
         other = (rec.by_id(rec.read(suite, confirms[suite], gates))
-                 if suite in confirms else None)
+                 if suite in confirms and not label else None)
         downs, ups, unaccepted, held, news, unconfirmed = plan(
             now, base, gates, accepts, other)
         adopted, reweighed = [], []
@@ -309,6 +325,10 @@ def main():
         for row in downs + ups + news:
             s, name, metric = rec.split_id(row["id"])
             set_value(data, s, name, metric, row["now"])
+        for row in downs + ups + unaccepted + held + news + unconfirmed:
+            row["id"] = label + row["id"]
+        adopted = [label + n for n in adopted]
+        reweighed = [label + n for n in reweighed]
         report["down"] += downs
         report["up"] += ups
         report["unaccepted"] += unaccepted
