@@ -1,10 +1,10 @@
-(* Cost specs per counter (ADR 0128, rung A): a spec function that reads
-   `cost of`, itself, as `hc x = cost of hash x`, or through a spec it
-   calls, as `pair_cost`, means one thing on each counter. In a bound on
-   calls, `hc x` is `cost of hash x` on calls, term for term as the call
-   adds it, and in a bound on iterations it is the cost on iterations. A
-   lemma about such a spec, as `pair_split`, holds on each counter, each
-   its own goal, and a call of the lemma gives both.
+(* Cost specs over both counters (ADR 0128, rung A): a spec function that
+   reads `cost of`, itself, as `hc x = cost of hash x`, or through a spec
+   it calls, as `pair_cost`, is about no one counter. It means the larger
+   of what it reads on calls and on iterations, so a bound on either
+   counter can name it, and a caller can pass it where a callee's
+   `requires` caps both. A lemma about such a spec, as `pair_split`, is
+   proved once and holds for both.
 // RUN: piac --verify --no-lint %s | FileCheck %s
 *)
 let meta Hashes (t : type) : concept = sig

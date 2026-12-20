@@ -216,6 +216,10 @@ interface HashMaps = sig
     ensures arc ks tags z e b i <= heft ks tags z e 0 (len ks)
   (** Some full slot holds a key the same as x, with value y. *)
   (** The full slot at holds a key the same as x: where `index` found x, which `set` writes with no second search. *)
+  (** One step of a backward shift on calls: the key's hash, then its bucket and at most one move, within one more unit_at. *)
+  let lemma calls_step : (a : usize) -> (h : usize) -> (s : usize) -> unit
+    requires s <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd 1 h)) 2
+    ensures s <= Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 h))
   let spec at_key : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (at : usize) -> (x : k) -> bool
   (** In a table of unique keys, x is at one slot at most. *)
   let lemma only_slot : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (p : usize) -> (x : k) -> unit
@@ -1411,6 +1415,10 @@ let lemma arc_step (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]
 = heft_none ks tags z e 0;
   if b <= i then heft_step ks tags z e b i else heft_step ks tags z e 0 i
 
+(* One step of a backward shift on calls fits one more unit_at. *)
+let lemma calls_step (a : usize) (h : usize) (s : usize) : unit
+= ()
+
 let lemma arc_within (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (z : usize) (e : usize) (b : usize) (i : usize) : unit
   with arc
 = if b <= i then heft_within ks tags z e b i
@@ -2163,10 +2171,13 @@ let shift_back (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed i
     invariant spent calls <= arc (old ks) (old tags) 0 2 p i
     decreases n - c
   do
-    (let h = hash ks.[i] in
+    (assert (ks.[i] = old (ks.[i]));
+     let h = hash ks.[i] in
+     assert (spent calls <= Pia.Math.Cost.sadd (arc (old ks) (old tags) 0 2 p i) (Pia.Math.Cost.sadd 1 (hc (old (ks.[i])))));
      let b = slot_of h m in
      (* Move the key back when its run from its bucket passes the hole. *)
      (if (if b <= i then b <= hole && hole < i else b <= hole || hole < i) then (shift_one ks vs tags m hole i; hole <- i) else ());
+     calls_step (arc (old ks) (old tags) 0 2 p i) (hc (old (ks.[i]))) (spent calls);
      run_step (old tags) p i c;
      arc_step (old ks) (old tags) 0 0 p i;
      arc_step (old ks) (old tags) 0 2 p i;
@@ -2631,10 +2642,13 @@ let shift_back_copied (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : bor
     invariant spent calls <= arc (old ks) (old tags) 0 2 p i
     decreases n - c
   do
-    (let h = hash ks.[i] in
+    (assert (ks.[i] = old (ks.[i]));
+     let h = hash ks.[i] in
+     assert (spent calls <= Pia.Math.Cost.sadd (arc (old ks) (old tags) 0 2 p i) (Pia.Math.Cost.sadd 1 (hc (old (ks.[i])))));
      let b = slot_of h m in
      (* Move the key back when its run from its bucket passes the hole. *)
      (if (if b <= i then b <= hole && hole < i else b <= hole || hole < i) then (shift_one_copied ks vs tags m hole i; hole <- i) else ());
+     calls_step (arc (old ks) (old tags) 0 2 p i) (hc (old (ks.[i]))) (spent calls);
      run_step (old tags) p i c;
      arc_step (old ks) (old tags) 0 0 p i;
      arc_step (old ks) (old tags) 0 2 p i;
@@ -2752,9 +2766,12 @@ let shift_back_key (k : type where Pia.Core.Hash.Hash k) (ks : borrowed inout mu
     invariant spent calls <= arc (old ks) (old tags) 0 2 p i
     decreases n - c
   do
-    (let h = hash ks.[i] in
+    (assert (ks.[i] = old (ks.[i]));
+     let h = hash ks.[i] in
+     assert (spent calls <= Pia.Math.Cost.sadd (arc (old ks) (old tags) 0 2 p i) (Pia.Math.Cost.sadd 1 (hc (old (ks.[i])))));
      let b = slot_of h m in
      (if (if b <= i then b <= hole && hole < i else b <= hole || hole < i) then (shift_key ks tags m hole i; hole <- i) else ());
+     calls_step (arc (old ks) (old tags) 0 2 p i) (hc (old (ks.[i]))) (spent calls);
      run_step (old tags) p i c;
      arc_step (old ks) (old tags) 0 0 p i;
      arc_step (old ks) (old tags) 0 2 p i;
@@ -3530,6 +3547,7 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
   | Err e -> Err e
   | Ok ->
     let h = hash x in
+    assert (spent iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (2 * old m.buckets) (heft (old m.keys.slot) (old m.tags.slot) 1 (full (old m.tags.slot) (len (old m.tags.slot))) 0 (len (old m.keys.slot)))) (hc x));
     Ok (vacant_from m.keys.slot m.tags.slot m.buckets x h)
 
 (* The empty slot for x, which the map lacks: p, the search's, when the
@@ -4899,6 +4917,7 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r
   | Err e -> Err e
   | Ok ->
     let h = hash x in
+    assert (spent iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (2 * old s.buckets) (heft (old s.keys.slot) (old s.tags.slot) 1 (full (old s.tags.slot) (len (old s.tags.slot))) 0 (len (old s.keys.slot)))) (hc x));
     Ok (vacant_from s.keys.slot s.tags.slot s.buckets x h)
 
 (* p, the empty slot a search for x stopped at, when the set has room for
