@@ -239,7 +239,8 @@ def write_csv(path, header, rows):
 
 GATE = "proof benchmark (Linux)"
 LINUX = "bazel test (Linux x86_64)"
-MACOS = "bazel test (macOS arm64)"
+# The macOS tests run in shards, "bazel test (macOS arm64, shard K/N)".
+MACOS = "bazel test (macOS arm64"
 
 
 def dashboard(out_dir, runs, prs, since_layout):
@@ -272,7 +273,7 @@ def dashboard(out_dir, runs, prs, since_layout):
                         e["build"].append(s["secs"])
                     if s["name"] == "Test":
                         e["test"].append(s["secs"])
-            if j["name"] == MACOS:
+            if j["name"].startswith(MACOS):
                 e["mac_wait"].append(secs(j["created"], j["started"]))
                 e["mac_run"].append(run_s)
         if r["event"] != "pull_request" or r["conclusion"] != "success":
