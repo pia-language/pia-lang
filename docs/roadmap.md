@@ -67,7 +67,7 @@ The same REPL also comes to the browser: a tutorial app at `learn.pia-lang.dev` 
 
 Data processing at the scale of a whole machine, with the storage engine proved.
 
-The demo is a small SQL server written in Pia. It takes SQL (or the same queries written in Pia), compiles each query in its own embedded REPL session, and runs it on every core, the SIMD units and the GPU, over a database whose crash safety is proved. It covers SQL:2023 without property-graph queries: selects, filters, joins and grouping, then window functions, common table expressions and `ROLLUP` and `CUBE`.
+The demo is a small SQL server written in Pia. It takes SQL (or the same queries written in Pia), compiles each query in its own embedded REPL session, and runs it on every core, the SIMD units and the GPU, over a database whose crash safety is proved. It covers SQL:2023 with property-graph queries: selects, filters, joins and grouping, then window functions, common table expressions and `ROLLUP` and `CUBE`, and SQL/PGQ graph queries run by vertex programs on every core, the SIMD units and the GPU ([ADR 0134](adr/0134-pregel-vertex-programs-over-semiring-kernels.md)).
 
 A second demo follows: a small operating system written in Pia whose only job is to serve a Pia REPL over HTTP/2, which needs the raw block devices this milestone builds. [ADR 0082](adr/0082-release-0-3-0-gates.md) gives the definition of done.
 
