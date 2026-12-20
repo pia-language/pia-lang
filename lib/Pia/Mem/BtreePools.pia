@@ -5039,7 +5039,6 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
       assert (lfill lf = old (lfill lf));
       assert (spent iterations <= old (lf.held - lf.low) + old (len lf.segn.slot));
       let fr = fill_leaf lf tk tv tu tz tb km vm um zm bm j (old (blocks km)) (old tk.tg) (old (blocks vm)) (old tv.tg) (old (blocks um)) (old tu.tg) (old (blocks zm)) (old tz.tg) (old (blocks bm)) (old tb.tg) in
-      assert (spent iterations <= old (lf.held - lf.low) + old (len lf.segn.slot) + old (lfill lf));
       match fr with
       | Err e -> (
         clear_leaf lf tk tv tu tz tb km vm um zm bm j (old (blocks km)) (old tk.tg) (old (blocks vm)) (old tv.tg) (old (blocks um)) (old tu.tg) (old (blocks zm)) (old tz.tg) (old (blocks bm)) (old tb.tg);
@@ -5500,7 +5499,6 @@ let prep_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
       seg_zero nd.ilive.v j;
       ifill_keep (old nd) nd;
       let fr = fill_inner nd tk tu tz tb km um zm bm j (old (blocks km)) (old tk.tg) (old (blocks um)) (old tu.tg) (old (blocks zm)) (old tz.tg) (old (blocks bm)) (old tb.tg) in
-      assert (spent iterations <= old (nd.held - nd.low) + old (len nd.segn.slot) + old (ifill nd));
       match fr with
       | Err e -> (
         clear_inner nd tk tu tz tb km um zm bm j (old (blocks km)) (old tk.tg) (old (blocks um)) (old tu.tg) (old (blocks zm)) (old tz.tg) (old (blocks bm)) (old tb.tg);

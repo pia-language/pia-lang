@@ -1153,13 +1153,15 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
     else if m.buckets > 549755813888 then Err OutOfMemory
     else rebuild m (2 * m.buckets) in
   match grown with
-  | Err e -> Err e
+  | Err e -> (assert (spent calls <= room_calls (old m) x); Err e)
   | Ok ->
     (shaped_open m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
      let h = hash x in
      assert (spent iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (2 * old m.buckets) (Pia.Mem.HashMap.heft (old m.keys.slot) (old m.tags.slot) 1 (old m.len) 0 (len (old m.keys.slot)))) (Pia.Mem.HashMap.hc x));
      assert (spent calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 114 (Pia.Mem.HashMap.heft (old m.keys.slot) (old m.tags.slot) 0 4 0 (len (old m.keys.slot))))) (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.hc x)));
-     Ok (Pia.Mem.HashMap.vacant_from m.keys.slot m.tags.slot m.buckets x h))
+     let q = Pia.Mem.HashMap.vacant_from m.keys.slot m.tags.slot m.buckets x h in
+     assert (spent calls <= room_calls (old m) x);
+     Ok q)
 
 
 (* What make_spot costs on m and x: its calls and iterations, as one
@@ -1315,6 +1317,7 @@ let put_at (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
      write_value m.keys.slot m.ids.slot m.tags.slot m.g e.at y (old m.abs) x;
      valued_at m.keys.slot m.ids.slot m.tags.slot m.g e.at x;
      shaped_close m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
+     assert (spent calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.cw (old m.keys.slot) x)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.hc x))) 1)));
      agree_by m)
   else
     (agree_parts m;
@@ -1328,6 +1331,7 @@ let put_at (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
      place_entry ks is gs m.g m.buckets e.at x y (old m.abs);
      m.len <- m.len + 1;
      shaped_close m.keys.slot m.ids.slot m.tags.slot m.g m.buckets m.len;
+     assert (spent calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.cw (old m.keys.slot) x)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.hc x))) 1)));
      agree_by m)
 
 
@@ -1522,13 +1526,15 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r
     else if s.buckets > 549755813888 then Err OutOfMemory
     else rebuild s (2 * s.buckets) in
   match grown with
-  | Err e -> Err e
+  | Err e -> (assert (spent calls <= sroom_calls (old s) x); Err e)
   | Ok ->
     (shaped_open s.keys.slot s.ids.slot s.tags.slot s.g s.buckets s.len;
      let h = hash x in
      assert (spent iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (2 * old s.buckets) (Pia.Mem.HashMap.heft (old s.keys.slot) (old s.tags.slot) 1 (old s.len) 0 (len (old s.keys.slot)))) (Pia.Mem.HashMap.hc x));
      assert (spent calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 123 (Pia.Mem.HashMap.heft (old s.keys.slot) (old s.tags.slot) 0 4 0 (len (old s.keys.slot))))) (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.hc x)));
-     Ok (Pia.Mem.HashMap.vacant_from s.keys.slot s.tags.slot s.buckets x h))
+     let q = Pia.Mem.HashMap.vacant_from s.keys.slot s.tags.slot s.buckets x h in
+     assert (spent calls <= sroom_calls (old s) x);
+     Ok q)
 
 (* room, then a slot of the store made ready for place_entry. *)
 (* What the set's make_spot costs, in calls and iterations, as one opaque number each (#1441). *)
