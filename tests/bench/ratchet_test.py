@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """tools/bench/ratchet.py: which baselines move, and when a noisy metric's
 drop waits for a second run to agree (#1098), and a proof corpus file the
-baseline lacks joining it (#1315).
+baseline lacks joining it (#1315), and the macOS baseline moving on its
+own (#1646).
 
     python3 tests/bench/ratchet_test.py
 """
@@ -144,6 +145,42 @@ class Adopt(unittest.TestCase):
         body = ratchet.pr_body({"adopted": ["lib/New.pia"]})
         self.assertIn("Adopted (1)", body)
         self.assertIn("`lib/New.pia`", body)
+
+
+class Macos(unittest.TestCase):
+    """--proof-macos moves tools/bench/baseline-macos.json, never the x86_64
+    baseline, and names its rows macos:proof/... (#1646)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.macos = os.path.join(self.dir, "baseline-macos.json")
+        self.linux = os.path.join(self.dir, "baseline.json")
+        for path, cost in ((self.macos, 200), (self.linux, 100)):
+            with open(path, "w") as f:
+                json.dump({"files": {"lib/A.pia": {"cost": cost, "goals": 1}}}, f)
+        self.run_path = os.path.join(self.dir, "bench-macos-1.json")
+        with open(self.run_path, "w") as f:
+            json.dump({"files": {"lib/A.pia": {"cost": 50, "goals": 1}}}, f)
+        self.out = os.path.join(self.dir, "plan.json")
+        self.saved = (ratchet.BASELINE_MACOS, dict(ratchet.gate.BASELINES), sys.argv)
+        ratchet.BASELINE_MACOS = self.macos
+        ratchet.gate.BASELINES["proof"] = self.linux
+
+    def tearDown(self):
+        ratchet.BASELINE_MACOS, baselines, sys.argv = self.saved
+        ratchet.gate.BASELINES.update(baselines)
+
+    def test_moves_only_the_macos_baseline(self):
+        sys.argv = ["ratchet.py", "--proof-macos", self.run_path, "--write",
+                    "--out", self.out]
+        self.assertEqual(ratchet.main(), 0)
+        with open(self.macos) as f:
+            self.assertEqual(json.load(f)["files"]["lib/A.pia"]["cost"], 50)
+        with open(self.linux) as f:
+            self.assertEqual(json.load(f)["files"]["lib/A.pia"]["cost"], 100)
+        with open(self.out) as f:
+            plan = json.load(f)
+        self.assertEqual([r["id"] for r in plan["down"]], ["macos:proof/lib/A.pia/cost"])
 
 
 if __name__ == "__main__":

@@ -1185,7 +1185,7 @@ jobs:
     if: >-
       always() && github.ref == 'refs/heads/main' && needs.linux.result == 'success' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    needs: [changes, linux, bench, bench-gate]
+    needs: [changes, linux, bench, bench-gate, bench-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1216,6 +1216,14 @@ jobs:
         with:
           pattern: proof-bench-linux-*
           path: shards
+          merge-multiple: true
+
+      - name: Download the macOS shards
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: proof-bench-macos-*
+          path: shards-macos
           merge-multiple: true
 
       - name: Download the codegen benchmark
@@ -1262,9 +1270,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          # The oldest of the baselines' last changes, as the gate reads it.
+          # The oldest of the baselines' last changes, as the gate reads it,
+          # and the macOS baseline's, so its rises keep their perf-accepts.
           since=$(for f in tools/bench/baseline.json bench/codegen/baseline.json \
-              bench/compiler/baseline.json bench/micro/baseline.json; do
+              bench/compiler/baseline.json bench/micro/baseline.json \
+              tools/bench/baseline-macos.json; do
             git log -1 --format='%ct %H' -- "$f"
           done | sort -n | head -1 | cut -d' ' -f2)
           : > accepts.txt
@@ -1275,6 +1285,11 @@ jobs:
           set --
           if ls shards/bench-*.json > /dev/null 2>&1; then
             set -- $(ls shards/bench-*.json | sed 's/^/--proof /')
+          fi
+          # All three macOS shards or none: a missing shard would read as
+          # files the macOS baseline has and main lacks.
+          if [ "$(ls shards-macos/bench-*.json 2>/dev/null | wc -l)" -eq 3 ]; then
+            set -- "$@" $(ls shards-macos/bench-*.json | sed 's/^/--proof-macos /')
           fi
           [ -f codegen/codegen-bench.json ] && set -- "$@" --codegen codegen/codegen-bench.json
           [ -f compiler/compiler-bench.json ] && set -- "$@" --compiler compiler/compiler-bench.json
@@ -1325,8 +1340,10 @@ jobs:
           fi
 
   # The nightly arm64 cost check: the corpus in three shards on macos-15,
-  # balanced as the Linux bench job's are, in one parallel pass, against the same
-  # baseline. Only at night and by hand: three macOS runners per pull request
+  # balanced as the Linux bench job's are, in one parallel pass, against
+  # tools/bench/baseline-macos.json. The arm64 target proves goals x86_64 does
+  # not (a box is a 128-byte cache line on Apple silicon), so its costs differ
+  # for good and have their own baseline, which the ratchet moves (#1646). Only at night and by hand: three macOS runners per pull request
   # would take most of the account's concurrent macOS jobs from other runs.
   bench-macos:
     name: proof benchmark (macOS, shard ${{ matrix.shard }}/3)
@@ -1360,6 +1377,7 @@ jobs:
           python3 tools/bench/proof_bench.py
           --piac "${{ runner.temp }}/piac"
           --host github-macos-15
+          --baseline tools/bench/baseline-macos.json
           --shard ${{ matrix.shard }}/3
           --passes parallel
           --out bench-${{ matrix.shard }}.json
