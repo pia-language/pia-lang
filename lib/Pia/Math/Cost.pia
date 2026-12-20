@@ -111,6 +111,19 @@ interface Scan = sig
     requires forall (i in 0 .. 8). (n2 < len live2 && live2.[n2] && n2 < len deg2 && lo <= i && i < deg2.[n2] && n2 * 8 + i < len ys) ==> c ys.[n2 * 8 + i] <= w
     requires forall (i in 0 .. 8). (n3 < len live2 && live2.[n3] && n3 < len deg2 && lo <= i && i < deg2.[n3] && n3 * 8 + i < len ys) ==> c ys.[n3 * 8 + i] <= w
     ensures rcap ys live2 deg2 lo c w
+  (** Slot a + h of xs has c at most w; opaque, opened by capw_is and capw_all. *)
+  let spec capw : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (c : f) -> (w : usize) -> (h : usize) -> bool
+  let lemma capw_is : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (c : f) -> (w : usize) -> (h : usize) -> unit
+    ensures capw xs a c w h = (within (len xs) a h ==> c xs.[a + h] <= w)
+  let lemma capw_all : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (c : f) -> (w : usize) -> (b : usize) -> (e : usize) -> unit
+    requires forall (h in b .. e). capw xs a c w h
+    requires e <= len xs && a <= len xs - e
+    ensures forall (h in b .. e). c xs.[a + h] <= w
+  let lemma capw_capr : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (c : f) -> (w : usize) -> (m : usize) -> unit
+    requires forall (h in 0 .. m). capw xs a c w h
+    ensures capr xs a m c w
+  let lemma capw_each : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (a : usize) -> (c : f) -> (w : usize) -> (b : usize) -> (e : usize) -> unit
+    ensures forall (h in b .. e). capw xs a c w h = (within (len xs) a h ==> c xs.[a + h] <= w)
   (** Slots b .. e of row n of ys copy slots s .. s + e - b of live row m of xs, which rcap caps: each has c at most w. *)
   let lemma rcap_run : (t : type) -> (f : type where Function f t usize) -> (xs : [t]) -> (live : [bool]) -> (deg : [usize]) -> (lo : usize) -> (c : f) -> (w : usize) -> (ys : [t]) -> (m : usize) -> (s : usize) -> (n : usize) -> (b : usize) -> (e : usize) -> unit
     requires rcap xs live deg lo c w && m < len live && m < len deg && live.[m] && lo <= s && b <= e && s + (e - b) <= deg.[m] && s + (e - b) <= 8 && m * 8 + 8 <= len xs && n * 8 + e <= len ys
@@ -290,9 +303,10 @@ let lemma rcap_at (t : type) (f : type where Function f t usize) (xs : [t]) (liv
 
 let lemma rcap_row (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (c : f) (w : usize) (n : usize) (b : usize) (e : usize) : unit
 = for j in 0 .. e - b
-    invariant forall (h in 0 .. j). within (len xs) (n * 8 + b) h ==> c xs.[n * 8 + b + h] <= w
-  do rcap_at xs live deg lo c w n (b + j)
-  done
+    invariant forall (h in 0 .. j). capw xs (n * 8 + b) c w h
+  do (rcap_at xs live deg lo c w n (b + j); capw_is xs (n * 8 + b) c w j)
+  done;
+  capw_capr xs (n * 8 + b) c w (e - b)
 
 let lemma rcap_by (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (c : f) (w : usize) : unit
   with rcap
@@ -332,9 +346,29 @@ let lemma rcap_kept3 (t : type) (f : type where Function f t usize) (xs : [t]) (
 
 let lemma rcap_run (t : type) (f : type where Function f t usize) (xs : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (c : f) (w : usize) (ys : [t]) (m : usize) (s : usize) (n : usize) (b : usize) (e : usize) : unit
 = for i in b .. e
-    invariant forall (h in b .. i). c ys.[n * 8 + h] <= w
-  do (assert (ys.[n * 8 + i] = xs.[m * 8 + s + (i - b)]); rcap_at xs live deg lo c w m (s + (i - b)))
-  done
+    invariant forall (h in b .. i). capw ys (n * 8) c w h
+  do (assert (ys.[n * 8 + i] = xs.[m * 8 + s + (i - b)]); rcap_at xs live deg lo c w m (s + (i - b)); capw_is ys (n * 8) c w i)
+  done;
+  capw_all ys (n * 8) c w b e
+
+(* Slot a + h of xs has c at most w. Opaque, so a loop gathering a row
+   carries one term a slot; capw_all opens them after it. *)
+let spec capw (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (c : f) (w : usize) (h : usize) : bool @opaque
+= within (len xs) a h ==> c xs.[a + h] <= w
+
+let lemma capw_is (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (c : f) (w : usize) (h : usize) : unit
+  with capw
+= ()
+
+let lemma capw_all (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (c : f) (w : usize) (b : usize) (e : usize) : unit
+= capw_each xs a c w b e
+
+let lemma capw_capr (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (c : f) (w : usize) (m : usize) : unit
+= capw_each xs a c w 0 m
+
+let lemma capw_each (t : type) (f : type where Function f t usize) (xs : [t]) (a : usize) (c : f) (w : usize) (b : usize) (e : usize) : unit
+  with capw
+= ()
 
 let lemma rcap_set (t : type) (f : type where Function f t usize) (xs : [t]) (ys : [t]) (live : [bool]) (deg : [usize]) (lo : usize) (c : f) (w : usize) (q : usize) : unit
   with rcap
