@@ -1,6 +1,6 @@
 # Pia and other verified languages
 
-Pia is not the first language to prove programs correct, and it borrows from most of the ones on this page. This page says, for each of the closest languages and tools, what they share with Pia, where Pia differs, and where they are ahead. It tries to be specific and fair: every one of them is more mature than Pia, which has not reached a 0.1 release ([status](status.md)).
+Pia is not the first language to prove programs correct, and it borrows from most of the ones on this page. This page says, for each of the closest languages and tools, what they share with Pia, where Pia differs, and where they are ahead. It tries to be specific and fair: almost every one of them is more mature than Pia, which released 0.2.0 in December 2026 ([status](status.md)).
 
 ## In one table
 
@@ -16,6 +16,7 @@ Pia is not the first language to prove programs correct, and it borrows from mos
 | **Liquid Haskell** | Refinement types checked by Z3, with refinements inferred | Haskell's `Int` and `Integer` | Native code through GHC | GC | Template Haskell | GHCi, but proofs run in the plugin | Measures and `assume` refinements |
 | **Rust verifiers** (Kani, Prusti, Verus, Creusot) | Bounded model checking (Kani, through CBMC) or deductive proof (Prusti through Viper, Verus through Z3, Creusot through Why3) | Machine integers; overflow panics in debug builds, wraps in release | Native code through rustc and LLVM | No GC; the borrow checker | Rust macros, which the verifiers see expanded | None; a separate tool run | Verus: broadcast lemmas with triggers; Kani: none |
 | **Why3** | Many provers (Alt-Ergo, CVC5, Z3, Coq, Isabelle) over WhyML | Unbounded, with machine-integer libraries | Extraction to OCaml and C | Depends on the extraction | None | Proof sessions in its IDE | Theories of types, functions and axioms, cloned and realised in Coq or Isabelle; drivers map them to prover built-ins |
+| **Rattle** | Tactics (`grind_qf`, `grind`, `omega`) or proofs written in AnTT, a cubical type theory, each a term rechecked by a small kernel; no SMT solver | Machine integers, overflow is a goal | x86-64 Linux, through its own O3 backend, proved down to x86 bytes | No GC; Rust's ownership and borrows, linear by default | Macros by example only | None; a compiler run | Contracts, models and lemmas in AnTT; trait laws |
 
 The table is a summary. Each tool has more options than one cell can hold, and the sections below say what matters.
 
@@ -33,6 +34,7 @@ Three more features set Pia apart in combination, though each has close relative
 | **Liquid Haskell** | Measures and `assume` refinements | No | Type classes; laws stated and proved by hand with refinement reflection |
 | **Rust verifiers** | Verus: broadcast lemmas with triggers; Kani: none | No | Traits; in Verus, specs on trait methods that each impl must meet |
 | **Why3** | Theories of types, functions and axioms, cloned and realised in Coq or Isabelle; drivers map them to prover built-ins | No | Cloning a module turns its axioms into goals for the instance |
+| **Rattle** | Definitions and lemmas in AnTT, checked by its kernel; a crate's default tactic ruleset | Yes, by dependent types | Traits with laws, proved in AnTT; generics verified once |
 
 ## What sets Pia apart
 
@@ -78,6 +80,7 @@ Pia's choices have costs, and the other languages have years of work Pia does no
 - **Maturity.** Dafny, SPARK, F\*, Lean and Liquid Haskell have been used for real systems for a decade or more. SPARK is used in avionics and security work, F\* produced the HACL\* cryptography in Firefox and the Linux kernel, and Lean has Mathlib. Pia compiles a subset today, for one target (arm64 macOS); float error bounds, compiling recursive types and much of the concurrency design are not built yet ([status](status.md#known-limitations)).
 - **Expressiveness.** Lean, F\* and Idris have dependent types, so a type can say almost anything, and a proof can be as long as it needs to be. Pia's goals are first-order formulas that Z3 decides or gives up on. A property that needs induction needs a lemma, and some nonlinear or deeply quantified goals will not prove automatically at all. Handing those to Lean is designed ([ADR 0061](adr/0061-lean-proved-facts.md)) but not built.
 - **The trusted base.** Lean checks every proof with a small kernel, so a bug in a tactic cannot prove something false. Pia trusts Z3, the way the verifier encodes goals for it, and the compiler. Its certificates record which interfaces were proved, not proofs that someone else can check, and the planned `pia-cert audit` re-checks obligations with your own Z3, not the machine code ([trust model](abi.md#trust-model)).
+- **Proofs checked down to the bytes.** Rattle's proofs are terms that a small kernel rechecks, so its tactics are untrusted, and its self-hosted O3 backend is proved to preserve the meaning of the verified IR all the way to x86 bytes. Pia trusts Z3, its goal encoding, MLIR and LLVM for those same steps ([what a proved build trusts](threat-model.md#what-a-proved-build-trusts)).
 - **Prover choice.** Why3 and SPARK send a goal to several provers and keep the one that succeeds. Pia uses Z3 alone, with solver strategies (`@solver`) as the escape hatch.
 - **Bounded model checking.** Kani checks Rust code bit-precisely, unsafe code included, up to a bound, with no invariants to write. Pia needs a loop invariant for each loop, and has nothing like Kani for code that is not Pia.
 - **Ecosystems.** Rust, Haskell and Ada have libraries for everything. Pia's standard library is being written in Pia, over a small POSIX core ([standard library](stdlib.md), [the C++ standard library in Pia](cpp-std.md)).
@@ -140,6 +143,10 @@ Rust already proves memory safety with its borrow checker, and these tools prove
 
 Why3 is a platform more than a language: WhyML programs and goals go to whichever provers can discharge them, and proofs can be finished by hand in Coq or Isabelle. SPARK and Creusot are built on it. Pia is a language with one compiler and one solver, which keeps the loop from code to counterexample short, at the cost of Why3's breadth.
 
+### Rattle
+
+Rattle is Anthropic's verified dialect of Rust, released as a research preview in December 2026, and the closest in aim: a systems language without a garbage collector, built for code that agents write, where overflow and bounds are goals and nothing builds until every goal is closed. Its lead is in what checks the proofs. Every proof is a term in AnTT, a cubical type theory, rechecked by a small kernel, so neither its tactics nor its proof generator is trusted, and its own O3 backend is proved to preserve the meaning of Rust's MIR down to x86 bytes. Pia's lead is in who writes the proofs: intervals, the Presburger stage and Z3 find them, with counterexamples when a goal is false, and there are no proof terms to write for the goals that make up most of a program. Pia also proves cost bounds in contracts, makes every allocation fallible by default, runs proved loops on Apple GPUs, and lets metaprograms and theories teach the prover a domain. Rattle has no cost bounds, no GPU target and only macros by example, and aborts when the heap runs out unless code opts into its `try_` methods. Rattle targets x86-64 Linux alone, and Anthropic says it will not maintain it or take contributions, so it is best read as a reference design. Its README, guide and `THREAT_MODEL.md` are at [github.com/anthropics/rattle](https://github.com/anthropics/rattle); Pia's counterpart is [what a proved build guarantees](threat-model.md).
+
 ### Others
 
 Frama-C with ACSL proves annotated C, VeriFast proves C and Java with separation logic, and Coq (now Rocq) and Isabelle prove programs that are then extracted to code. Each takes an existing language or a proof assistant as its starting point. Pia starts from the other end: a language where every program is a set of goals, and the compiler's job is to prove them before it emits anything.
@@ -147,6 +154,7 @@ Frama-C with ACSL proves annotated C, VeriFast proves C and Java with separation
 ## Which to choose
 
 - To prove mathematics, or properties that need dependent types, use Lean, F\*, Idris or Coq.
+- To study a systems language whose proofs are kernel-checked and whose backend is proved to the machine code, read Rattle.
 - To ship certified safety-critical software today, use SPARK.
 - To prove an algorithm and ship it on a managed runtime, use Dafny.
 - To add proofs to an existing Rust code base, use Kani or Verus.
