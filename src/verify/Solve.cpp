@@ -402,6 +402,8 @@ constexpr unsigned long long kNonExtensionalRlimit = 4000000;
 // full query, so it is kept small (4M put five library files over the
 // proof gate, Pia.Linalg +16%).
 constexpr unsigned long long kSuccessorRlimit = 1000000;
+// The attempt with spec definitions over their parameters (#618).
+constexpr unsigned long long kDefinedRlimit = 1000000;
 
 // The first rung of the budgets on which a sliced goal's slice and whole
 // query take turns (#1514). Of the proof corpus's sliced goals, every slice
@@ -1560,6 +1562,59 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         }
       } catch (const z3::exception &) {
       }
+  // A spec called in a quantifier at its variables is defined there only
+  // as a hypothesis, and a model refuting a false goal must meet it at
+  // every value of them: Z3 searched to the rlimit (#618). The goal is
+  // next tried with the spec also defined over its own parameters. Those
+  // facts are true, so unsat is a proof, and a model is one of the query
+  // too, which is a counterexample when no axiom or `assume` could still
+  // rule it out. Anything else is decided by the full query, since the
+  // extra quantifier slows some goals that hold.
+  if (last != &witness && !q.defined.empty())
+    try {
+      z3::context dctx;
+      z3::solver defined = solverFor(dctx, job.strategy);
+      z3::params dp(dctx);
+      dp.set("timeout", options.timeoutMs);
+      dp.set("rlimit", static_cast<unsigned>(
+                           options.rlimit ? std::min<unsigned long long>(
+                                                options.rlimit, kDefinedRlimit)
+                                          : kDefinedRlimit));
+      if (q.quantifiesBuffers ||
+          (job.fallback && job.fallback->quantifiesBuffers)) {
+        dp.set("auto_config", false);
+        dp.set("smt.mbqi", false);
+      }
+      defined.set(dp);
+      defined.from_string(sharedSizes(q.defined).c_str());
+      SolverCost before = solverCost(defined);
+      z3::check_result r = defined.check();
+      SolverCost spent = charge(solverCost(defined) - before);
+      if (r == z3::unsat) {
+        out.proved = true;
+        out.method = "smt";
+        report(spent);
+        if ((!q.axioms.empty() && !q.genericProof) || !q.assumes.empty())
+          out.axiomsUsed = used(full, q);
+        if (!key.empty() && options.cacheWrites &&
+            (options.trackAxioms || out.axiomsUsed.empty())) {
+          SolverCost total = spentSoFar();
+          cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
+                     /*presburger=*/false, &total);
+        }
+        return;
+      }
+      if (r == z3::sat && q.axioms.empty() && q.assumes.empty() &&
+          !job.fallback && !q.truncated) {
+        z3::model m = defined.get_model();
+        out.proved = false;
+        out.method = "counterexample";
+        out.answer = Answer::Goal;
+        out.values = modelValues(dctx, m, q.symbols, job.width);
+        return;
+      }
+    } catch (const z3::exception &) {
+    }
   if (last != &witness)
     try {
       // A proof that spent `spent`.

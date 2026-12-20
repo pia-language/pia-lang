@@ -91,6 +91,8 @@ void writeQuery(Writer &w, llvm::StringRef part, const Query &q,
   w.line("query", part);
   w.blob("script", script);
   w.blob("plain", q.plain);
+  if (!q.defined.empty())
+    w.blob("defined", q.defined);
   for (const Symbol &s : q.symbols)
     w.line("symbol", (sortName(s.sort) + " " + s.exported).str());
   w.number("truncated", q.truncated);
@@ -154,6 +156,8 @@ bool readQuery(Reader &r, llvm::StringRef part, GoalFile::Part &out) {
       out.script = r.blob(value);
     else if (key == "plain")
       q.plain = r.blob(value);
+    else if (key == "defined")
+      q.defined = r.blob(value);
     else if (key == "symbol") {
       auto [sort, name] = value.split(' ');
       std::optional<Sort> s = sortOf(sort);

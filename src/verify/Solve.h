@@ -94,6 +94,9 @@ struct Query {
   // Whether the goal is offered to the Presburger stage, whether or not it
   // was translated: the proof cache keys on it (#1189).
   bool presburgerStage = false;
+  // The query with each spec called in a quantifier also defined over its
+  // own parameters, for a first attempt (#618); empty when there is none.
+  std::string defined;
 };
 
 // A goal to decide: its query, and the fallback and witness queries the
