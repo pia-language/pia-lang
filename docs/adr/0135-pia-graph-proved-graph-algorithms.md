@@ -2,7 +2,7 @@
 
 Date: 2026-12-20
 
-Status: Proposed (2026-12-20, with Dean's answers to five decision cards). This ADR expands `Pia.Graph`, the `Graph` entry of [ADR 0129](0129-a-catalogue-of-reusable-theories.md), section 6. The design was reviewed first as a visual document: [Pia.Graph: proved graph algorithms for the standard library](https://claude.ai/artifact/1NFJ6WyV89iXH3KDJQr2wq), which holds the diagrams and worked examples this ADR cites. It shares its storage with [ADR 0134](https://github.com/pia-language/pia-lang/pull/1610) (Pregel vertex programs over proved semiring kernels).
+Status: Accepted (2026-12-20, Dean, with his answers to five decision cards). This ADR expands `Pia.Graph`, the `Graph` entry of [ADR 0129](0129-a-catalogue-of-reusable-theories.md), section 6. The design was reviewed first as a visual document: [Pia.Graph: proved graph algorithms for the standard library](https://claude.ai/artifact/1NFJ6WyV89iXH3KDJQr2wq), which holds the diagrams and worked examples this ADR cites. It shares its storage with [ADR 0134](https://github.com/pia-language/pia-lang/pull/1610) (Pregel vertex programs over proved semiring kernels).
 
 Priority: `release: next`, `theme: pia in pia`, behind the release being cut now, as ADR 0129 set it. Tracking [#1631](https://github.com/pia-language/pia-lang/issues/1631); steps [#1621](https://github.com/pia-language/pia-lang/issues/1621) to [#1630](https://github.com/pia-language/pia-lang/issues/1630).
 
