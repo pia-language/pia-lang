@@ -19725,17 +19725,13 @@ class Gen {
         count = create<DivOp>(l, usize, have, s, mode);
       } else {
         // As below: a slice's bytes fit in the address space.
-        // Stated of the product, `have * s <= top`, rather than as
-        // `have <= top / s`: the same fact for a size of at least 1, with
-        // no divider by the unknown size in the proof (#1573). Only the
-        // assumption reads this product, so it is read exactly.
         auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
         if (!contract_ && !ghost_) {
           llvm::APInt top =
               mlir::cast<IntType>(usize).getHi().zextOrTrunc(kWidth);
-          Value bytes = exactWrap(create<MulOp>(l, usize, have, s, wrap));
-          derivedAssume(l, cmp(l, CmpPredicate::le, bytes,
-                               counterConst(l, top.getZExtValue())));
+          Value most = exactWrap(create<DivOp>(
+              l, usize, counterConst(l, top.getZExtValue()), s, wrap));
+          derivedAssume(l, cmp(l, CmpPredicate::le, have, most));
         }
         count = exactWrap(create<MulOp>(l, usize, have, s, wrap));
       }
