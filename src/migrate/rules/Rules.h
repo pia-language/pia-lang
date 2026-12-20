@@ -53,9 +53,6 @@ Rule heapMakesOwner();
 // ADR 0120, step 8: `box t` takes its slot from its type's object cache,
 // so `box` takes no region and `make` no allocator.
 Rule boxTakesTypeHeap();
-// ADR 0062, amended (#711): Eq, Hash and Release require `weight`, which
-// bounds what same, hash and release cost.
-Rule eqWeight();
 
 Rule hashMapImportsCost();
 // ADR 0062 (#711): Pia.Mem.SparseHash states its costs with
@@ -67,8 +64,10 @@ Rule nodesImportsCost();
 // ADR 0062 (#711): the B+ tree's modules state their costs with
 // Pia.Math.Cost, so their importers import Pia.Math.Cost.Scan.
 Rule btreeImportsCost();
-
-Rule ordLessCost();
+// ADR 0128, rung A (#1251): Eq, Ord, Hash and Release no longer require
+// `weight`; bounds name `cost of same`, `cost of hash` or `cost of
+// release`. Retires eq-weight and ord-less-cost.
+Rule dropWeight();
 
 } // namespace pia::migrate
 

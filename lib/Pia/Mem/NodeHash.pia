@@ -196,8 +196,8 @@ interface NodeHashes = sig
     ensures linked ks ids tags g && valued ks ids tags g x y
     ensures vals_agree (old ks) (old ids) (old tags) (old g) s ==> vals_agree ks ids tags g (Pia.Theory.Assoc.Assoc.put s x y)
     ensures Pia.Mem.HashMap.has_agree<k, v> (old ks) (old tags) s ==> Pia.Mem.HashMap.has_agree<k, v> ks tags (Pia.Theory.Assoc.Assoc.put s x y)
-    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (weight x))) 1)
-    costs iterations <= (weight x)
+    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.hc x))) 1)
+    costs iterations <= (Pia.Mem.HashMap.hc x)
   (** Removes the pair at the full slot p, with backward shift, and its entry from the store, which gives the entry's segment back when that empties it: the table's vacate, keeping the links. *)
   let unplace : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (ks : borrowed inout mutable [k]) -> (ids : borrowed inout mutable [u32]) -> (tags : borrowed inout mutable [u8]) -> (g : inout mutable Pia.Mem.Nodes.nodes k v ka va ia r) -> (m : usize) -> (p : usize) -> (spec s : Pia.Theory.Assoc.Assoc.map k v) -> (spec x : k) -> unit
     requires Pia.Mem.HashMap.table ks tags m && Pia.Mem.HashMap.unique ks tags && len ids = len ks && len tags = len ks && Pia.Mem.HashMap.full tags (len ks) < len ks && len ks <= 4398046511104
@@ -289,8 +289,8 @@ interface NodeHashes = sig
     requires valid m
     ensures result = Pia.Mem.HashMap.stored m.keys.slot m.tags.slot x
     ensures agree m ==> result = Pia.Theory.Assoc.Assoc.has (view m) x
-    costs calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (Pia.Math.Cost.sadd 3 (weight x))))
-    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (weight x))
+    costs calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (Pia.Mem.HashMap.cw m.keys.slot x)) (Pia.Math.Cost.sadd 3 (Pia.Mem.HashMap.hc x))))
+    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (Pia.Mem.HashMap.cw m.keys.slot x)) (Pia.Mem.HashMap.hc x))
   (** The value of x's key, if the map has one the same as x. *)
   let get : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (m : borrowed hash_map k v ka va ia ga r) -> (x : k) -> Pia.Core.Option.option v
     requires valid m
@@ -300,8 +300,8 @@ interface NodeHashes = sig
     ensures agree m ==> (match result with
                          | Some y -> Pia.Theory.Assoc.Assoc.has (view m) x && Pia.Theory.Assoc.Assoc.get (view m) x = y
                          | None -> Pia.Theory.Assoc.Assoc.has (view m) x = false)
-    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) 1)
-    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (weight x)) (weight x))
+    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (Pia.Mem.HashMap.cw m.keys.slot x)) (Pia.Math.Cost.sadd 3 (Pia.Mem.HashMap.hc x)))) 1)
+    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.scan m.len (Pia.Mem.HashMap.cw m.keys.slot x)) (Pia.Mem.HashMap.hc x))
   (** Moves every pair to a table of nb buckets, which holds them under three quarters' load; a failed allocation leaves the map as it was. No entry moves. *)
   let rebuild : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable hash_map k v ka va ia ga r) -> (nb : usize) -> result unit Pia.Mem.Alloc.oom
     requires valid m && 0 < nb && nb <= 1099511627776 && m.len * 4 <= nb * 3
@@ -368,8 +368,8 @@ interface NodeHashes = sig
              | Err _ -> m.len = old m.len && (forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z = Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z))
     ensures (match result with | Ok (_, b) -> m.abs = (if b then Pia.Theory.Assoc.Assoc.put (old m.abs) x y else old m.abs) | Err _ -> m.abs = old m.abs)
     ensures agree (old m) ==> agree m && (match result with | Ok (_, b) -> b = (Pia.Theory.Assoc.Assoc.has (view (old m)) x = false) | Err _ -> true)
-    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (make_calls (old m) x))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (weight x))) 1)))
-    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (weight x)) (weight x)) (make_steps (old m) x)) (weight x))
+    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (Pia.Mem.HashMap.cw (old m.keys.slot) x)) (Pia.Math.Cost.sadd 3 (Pia.Mem.HashMap.hc x)))) (Pia.Math.Cost.sadd 1 (make_calls (old m) x))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.hc x))) 1)))
+    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (Pia.Mem.HashMap.cw (old m.keys.slot) x)) (Pia.Mem.HashMap.hc x)) (make_steps (old m) x)) (Pia.Mem.HashMap.hc x))
   (** Erases the entry in the full slot p; the store gives its segment back when that empties it. *)
   let erase_slot : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (m : inout mutable hash_map k v ka va ia ga r) -> (p : usize) -> (spec x : k) -> unit
     requires valid m && p < len m.keys.slot && m.tags.slot.[p] <> 0 && p < len m.keys.slot && same m.keys.slot.[p] x
@@ -387,8 +387,8 @@ interface NodeHashes = sig
     ensures forall (z : k). Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z && same x z = false ==> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z
     ensures if result then m.len + 1 = old m.len else m.len = old m.len
     ensures m.abs = Pia.Theory.Assoc.Assoc.del (old m.abs) x && (agree (old m) ==> agree m && result = Pia.Theory.Assoc.Assoc.has (view (old m)) x)
-    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Mem.HashMap.heft (old m.keys.slot) (old m.tags.slot) 0 2 0 (len (old m.keys.slot))))) 36))))
-    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (weight x)) (weight x)) (Pia.Mem.HashMap.heft (old m.keys.slot) (old m.tags.slot) 0 0 0 (len (old m.keys.slot))))
+    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (Pia.Mem.HashMap.cw (old m.keys.slot) x)) (Pia.Math.Cost.sadd 3 (Pia.Mem.HashMap.hc x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Mem.HashMap.heft (old m.keys.slot) (old m.tags.slot) 0 2 0 (len (old m.keys.slot))))) 36))))
+    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (Pia.Mem.HashMap.cw (old m.keys.slot) x)) (Pia.Mem.HashMap.hc x)) (Pia.Mem.HashMap.heft (old m.keys.slot) (old m.tags.slot) 0 0 0 (len (old m.keys.slot))))
   (** insert, false when an allocation failed. *)
   let put : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable hash_map k v ka va ia ga r) -> (x : k) -> (y : v) -> bool
     requires valid m && holding x = false && holding y = false
@@ -397,8 +397,8 @@ interface NodeHashes = sig
     ensures result ==> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot x
     ensures forall (z : k). Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z ==> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z
     ensures (m.abs = old m.abs || m.abs = Pia.Theory.Assoc.Assoc.put (old m.abs) x y) && (agree (old m) ==> agree m)
-    costs calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (make_calls (old m) x))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (weight x))) 1))))
-    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (weight x)) (weight x)) (make_steps (old m) x)) (weight x))
+    costs calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (Pia.Mem.HashMap.cw (old m.keys.slot) x)) (Pia.Math.Cost.sadd 3 (Pia.Mem.HashMap.hc x)))) (Pia.Math.Cost.sadd 1 (make_calls (old m) x))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.hc x))) 1))))
+    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (Pia.Mem.HashMap.cw (old m.keys.slot) x)) (Pia.Mem.HashMap.hc x)) (make_steps (old m) x)) (Pia.Mem.HashMap.hc x))
   (** Moves the value of x's key out and erases its entry. The key must be there, so a second take of it, with no insert between, is a failed precondition: a compile error (ADR 0103). *)
   let take : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (m : inout mutable hash_map k v ka va ia ga r) -> (x : k) -> v
     requires valid m && Pia.Mem.HashMap.stored m.keys.slot m.tags.slot x
@@ -408,8 +408,8 @@ interface NodeHashes = sig
     ensures forall (z : k). Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z && same x z = false ==> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z
     ensures m.len + 1 = old m.len
     ensures m.abs = Pia.Theory.Assoc.Assoc.del (old m.abs) x && (agree (old m) ==> agree m && Pia.Theory.Assoc.Assoc.get (view (old m)) x = result)
-    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) 1) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Mem.HashMap.heft (old m.keys.slot) (old m.tags.slot) 0 2 0 (len (old m.keys.slot))))) 36))))
-    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (weight x)) (weight x)) (Pia.Mem.HashMap.heft (old m.keys.slot) (old m.tags.slot) 0 0 0 (len (old m.keys.slot))))
+    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (Pia.Mem.HashMap.cw (old m.keys.slot) x)) (Pia.Math.Cost.sadd 3 (Pia.Mem.HashMap.hc x)))) 1) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Mem.HashMap.heft (old m.keys.slot) (old m.tags.slot) 0 2 0 (len (old m.keys.slot))))) 36))))
+    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (Pia.Mem.HashMap.cw (old m.keys.slot) x)) (Pia.Mem.HashMap.hc x)) (Pia.Mem.HashMap.heft (old m.keys.slot) (old m.tags.slot) 0 0 0 (len (old m.keys.slot))))
   (** take, for a key not proved present: None, and the map as it was, when it has no key the same as x. *)
   let consume : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (m : inout mutable hash_map k v ka va ia ga r) -> (x : k) -> Pia.Core.Option.option v @allow(double_probe)
     requires valid m
@@ -420,8 +420,8 @@ interface NodeHashes = sig
     ensures forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z ==> Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z
     ensures forall (z : k). Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z && same x z = false ==> Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z
     ensures m.abs = Pia.Theory.Assoc.Assoc.del (old m.abs) x && (agree (old m) ==> agree m)
-    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) 1) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Mem.HashMap.heft (old m.keys.slot) (old m.tags.slot) 0 2 0 (len (old m.keys.slot))))) 36))))
-    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (weight x)) (weight x)) (Pia.Mem.HashMap.heft (old m.keys.slot) (old m.tags.slot) 0 0 0 (len (old m.keys.slot))))
+    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (Pia.Mem.HashMap.cw (old m.keys.slot) x)) (Pia.Math.Cost.sadd 3 (Pia.Mem.HashMap.hc x)))) 1) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Mem.HashMap.heft (old m.keys.slot) (old m.tags.slot) 0 2 0 (len (old m.keys.slot))))) 36))))
+    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (Pia.Mem.HashMap.cw (old m.keys.slot) x)) (Pia.Mem.HashMap.hc x)) (Pia.Mem.HashMap.heft (old m.keys.slot) (old m.tags.slot) 0 0 0 (len (old m.keys.slot))))
   (** x's slot, or the empty one where x goes, made with room for one more key in the table and a slot ready in the store: `let e = entry m x ?` then `e <- y` writes or inserts with no second search and no failure (put_at). No key moves after it, so the slot stays x's. *)
   let entry : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable hash_map k v ka va ia ga r) -> (x : k) -> result Pia.Mem.Map.spot Pia.Mem.Alloc.oom
     requires valid m
@@ -432,8 +432,8 @@ interface NodeHashes = sig
              | Ok e -> (if e.found then Pia.Mem.HashMap.at_key m.keys.slot m.tags.slot e.at x else Pia.Mem.HashMap.vacant m.keys.slot m.tags.slot m.buckets m.len e.at x && Pia.Mem.Nodes.open_slot m.g)
              | Err _ -> true)
     ensures m.abs = old m.abs && (agree (old m) ==> agree m)
-    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (room_calls (old m) x))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nholes) 2) 2)) 243)))) 1))))
-    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (weight x)) (weight x)) (room_steps (old m) x)) (Pia.Math.Cost.sadd (old m.g.nopen) (Pia.Math.Cost.sadd (old m.g.nholes) (Pia.Mem.Nodes.books_steps (len (old m.g.kd.slot))))))
+    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (Pia.Mem.HashMap.cw (old m.keys.slot) x)) (Pia.Math.Cost.sadd 3 (Pia.Mem.HashMap.hc x)))) (Pia.Math.Cost.sadd 1 (room_calls (old m) x))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.g.nholes) 2) 2)) 243)))) 1))))
+    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len) (Pia.Mem.HashMap.cw (old m.keys.slot) x)) (Pia.Mem.HashMap.hc x)) (room_steps (old m) x)) (Pia.Math.Cost.sadd (old m.g.nopen) (Pia.Math.Cost.sadd (old m.g.nholes) (Pia.Mem.Nodes.books_steps (len (old m.g.kd.slot))))))
   (** `e <- y` for `let e = entry m x ?` or `let e, inserted = insert m x y0 ?`: writes y as x's value at the slot found or made, inserting x if it is not there. No entry moves, so every loan is kept. *)
   let put_at : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (@keeps m : inout mutable hash_map k v ka va ia ga r) -> (x : k) -> (e : Pia.Mem.Map.spot) -> (y : v) -> unit
     requires valid m && holding x = false && holding y = false
@@ -442,8 +442,8 @@ interface NodeHashes = sig
     ensures m.len = (if Pia.Mem.HashMap.at_key (old m.keys.slot) (old m.tags.slot) e.at x then old m.len else old m.len + 1)
     ensures forall (z : k). Pia.Mem.HashMap.stored m.keys.slot m.tags.slot z = (Pia.Mem.HashMap.stored (old m.keys.slot) (old m.tags.slot) z || same x z)
     ensures m.abs = Pia.Theory.Assoc.Assoc.put (old m.abs) x y && (agree (old m) ==> agree m)
-    costs calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (weight x))) 1))
-    costs iterations <= (weight x)
+    costs calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.hc x))) 1))
+    costs iterations <= (Pia.Mem.HashMap.hc x)
   (** A node hash set: the map without values, its elements the store's keys, where they stay while they are in the set. The store's value allocator is galloc, which also gives the table's tags, held by the store; each entry's value is an unused byte. *)
   let hash_set = let (k : type) (ka : type) (ia : type) (ga : type) (r : region) => type { g : Pia.Mem.Nodes.nodes k u8 ka ga ia r; keys : Pia.Mem.Pool.lease k r; ids : Pia.Mem.Pool.lease u32 r; tags : Pia.Mem.Pool.lease u8 r; buckets : usize; len : usize; spec abs : Pia.Theory.Assoc.Assoc.map k bool }
   (** The set's invariant: the map's, with the tags held by the store. *)
@@ -500,8 +500,8 @@ interface NodeHashes = sig
     requires valid s
     ensures result = Pia.Mem.HashMap.stored s.keys.slot s.tags.slot x
     ensures agree s ==> result = Pia.Theory.Assoc.Assoc.has (view s) x
-    costs calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (weight x)) (Pia.Math.Cost.sadd 3 (weight x))))
-    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (weight x)) (weight x))
+    costs calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (Pia.Mem.HashMap.cw s.keys.slot x)) (Pia.Math.Cost.sadd 3 (Pia.Mem.HashMap.hc x))))
+    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.scan s.len (Pia.Mem.HashMap.cw s.keys.slot x)) (Pia.Mem.HashMap.hc x))
   (** Moves every element to a table of nb buckets, which holds them under three quarters' load; a failed allocation leaves the set as it was. *)
   let rebuild : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : inout mutable hash_set k ka ia ga r) -> (nb : usize) -> result unit Pia.Mem.Alloc.oom
     requires valid s && 0 < nb && nb <= 1099511627776 && s.len * 4 <= nb * 3
@@ -566,8 +566,8 @@ interface NodeHashes = sig
              | Err _ -> s.len = old s.len && (forall (z : k). Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z = Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z))
     ensures (match result with | Ok b -> s.abs = (if b then Pia.Theory.Assoc.Assoc.put (old s.abs) x true else old s.abs) | Err _ -> s.abs = old s.abs)
     ensures agree (old s) ==> agree s && (match result with | Ok b -> b = (Pia.Theory.Assoc.Assoc.has (view (old s)) x = false) | Err _ -> true)
-    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (smake_calls (old s) x))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (weight x))) 1)))
-    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (weight x)) (weight x)) (smake_steps (old s) x)) (weight x))
+    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (Pia.Mem.HashMap.cw (old s.keys.slot) x)) (Pia.Math.Cost.sadd 3 (Pia.Mem.HashMap.hc x)))) (Pia.Math.Cost.sadd 1 (smake_calls (old s) x))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.hc x))) 1)))
+    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (Pia.Mem.HashMap.cw (old s.keys.slot) x)) (Pia.Mem.HashMap.hc x)) (smake_steps (old s) x)) (Pia.Mem.HashMap.hc x))
   (** Erases the element in the full slot p; the store gives its segment back when that empties it. *)
   let erase_slot : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (s : inout mutable hash_set k ka ia ga r) -> (p : usize) -> (spec x : k) -> unit
     requires valid s && p < len s.keys.slot && s.tags.slot.[p] <> 0 && p < len s.keys.slot && same s.keys.slot.[p] x
@@ -584,8 +584,8 @@ interface NodeHashes = sig
     ensures forall (z : k). Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z && same x z = false ==> Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z
     ensures if result then s.len + 1 = old s.len else s.len = old s.len
     ensures s.abs = Pia.Theory.Assoc.Assoc.del (old s.abs) x && (agree (old s) ==> agree s && result = Pia.Theory.Assoc.Assoc.has (view (old s)) x)
-    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Mem.HashMap.heft (old s.keys.slot) (old s.tags.slot) 0 2 0 (len (old s.keys.slot))))) 36))))
-    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (weight x)) (weight x)) (Pia.Mem.HashMap.heft (old s.keys.slot) (old s.tags.slot) 0 0 0 (len (old s.keys.slot))))
+    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (Pia.Mem.HashMap.cw (old s.keys.slot) x)) (Pia.Math.Cost.sadd 3 (Pia.Mem.HashMap.hc x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Mem.HashMap.heft (old s.keys.slot) (old s.tags.slot) 0 2 0 (len (old s.keys.slot))))) 36))))
+    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (Pia.Mem.HashMap.cw (old s.keys.slot) x)) (Pia.Mem.HashMap.hc x)) (Pia.Mem.HashMap.heft (old s.keys.slot) (old s.tags.slot) 0 0 0 (len (old s.keys.slot))))
   (** insert, false when an allocation failed. *)
   let put : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (s : inout mutable hash_set k ka ia ga r) -> (x : k) -> bool
     requires valid s && holding x = false
@@ -594,8 +594,8 @@ interface NodeHashes = sig
     ensures result ==> Pia.Mem.HashMap.stored s.keys.slot s.tags.slot x
     ensures forall (z : k). Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z ==> Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z
     ensures (s.abs = old s.abs || s.abs = Pia.Theory.Assoc.Assoc.put (old s.abs) x true) && (agree (old s) ==> agree s)
-    costs calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (smake_calls (old s) x))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (weight x))) 1))))
-    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (weight x)) (weight x)) (smake_steps (old s) x)) (weight x))
+    costs calls <= (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (Pia.Mem.HashMap.cw (old s.keys.slot) x)) (Pia.Math.Cost.sadd 3 (Pia.Mem.HashMap.hc x)))) (Pia.Math.Cost.sadd 1 (smake_calls (old s) x))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 5 (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.hc x))) 1))))
+    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (Pia.Mem.HashMap.cw (old s.keys.slot) x)) (Pia.Mem.HashMap.hc x)) (smake_steps (old s) x)) (Pia.Mem.HashMap.hc x))
   (** Moves x's element out of the set: the stored key the same as x. It must be there, so a second take of it is a failed precondition. *)
   let take : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (s : inout mutable hash_set k ka ia ga r) -> (x : k) -> k
     requires valid s && Pia.Mem.HashMap.stored s.keys.slot s.tags.slot x
@@ -604,8 +604,8 @@ interface NodeHashes = sig
     ensures forall (z : k). Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z && same x z = false ==> Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z
     ensures s.len + 1 = old s.len
     ensures s.abs = Pia.Theory.Assoc.Assoc.del (old s.abs) x && (agree (old s) ==> agree s)
-    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Mem.HashMap.heft (old s.keys.slot) (old s.tags.slot) 0 2 0 (len (old s.keys.slot))))) 36))))
-    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (weight x)) (weight x)) (Pia.Mem.HashMap.heft (old s.keys.slot) (old s.tags.slot) 0 0 0 (len (old s.keys.slot))))
+    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (Pia.Mem.HashMap.cw (old s.keys.slot) x)) (Pia.Math.Cost.sadd 3 (Pia.Mem.HashMap.hc x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Mem.HashMap.heft (old s.keys.slot) (old s.tags.slot) 0 2 0 (len (old s.keys.slot))))) 36))))
+    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (Pia.Mem.HashMap.cw (old s.keys.slot) x)) (Pia.Mem.HashMap.hc x)) (Pia.Mem.HashMap.heft (old s.keys.slot) (old s.tags.slot) 0 0 0 (len (old s.keys.slot))))
   (** take, for an element not proved present: None, and the set as it was, when it has no key the same as x. *)
   let consume : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (s : inout mutable hash_set k ka ia ga r) -> (x : k) -> Pia.Core.Option.option k @allow(double_probe)
     requires valid s
@@ -616,8 +616,8 @@ interface NodeHashes = sig
     ensures forall (z : k). Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z ==> Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z
     ensures forall (z : k). Pia.Mem.HashMap.stored (old s.keys.slot) (old s.tags.slot) z && same x z = false ==> Pia.Mem.HashMap.stored s.keys.slot s.tags.slot z
     ensures s.abs = Pia.Theory.Assoc.Assoc.del (old s.abs) x && (agree (old s) ==> agree s)
-    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (weight x)) (Pia.Math.Cost.sadd 3 (weight x))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (weight x)) (Pia.Math.Cost.sadd 3 (weight x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Mem.HashMap.heft (old s.keys.slot) (old s.tags.slot) 0 2 0 (len (old s.keys.slot))))) 36))))))
-    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (weight x)) (weight x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (weight x)) (weight x)) (Pia.Mem.HashMap.heft (old s.keys.slot) (old s.tags.slot) 0 0 0 (len (old s.keys.slot)))))
+    costs calls <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (Pia.Mem.HashMap.cw (old s.keys.slot) x)) (Pia.Math.Cost.sadd 3 (Pia.Mem.HashMap.hc x))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (Pia.Mem.HashMap.cw (old s.keys.slot) x)) (Pia.Math.Cost.sadd 3 (Pia.Mem.HashMap.hc x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Mem.HashMap.heft (old s.keys.slot) (old s.tags.slot) 0 2 0 (len (old s.keys.slot))))) 36))))))
+    costs iterations <= (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (Pia.Mem.HashMap.cw (old s.keys.slot) x)) (Pia.Mem.HashMap.hc x)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old s.len) (Pia.Mem.HashMap.cw (old s.keys.slot) x)) (Pia.Mem.HashMap.hc x)) (Pia.Mem.HashMap.heft (old s.keys.slot) (old s.tags.slot) 0 0 0 (len (old s.keys.slot)))))
   (** Walks (ADR 0105, section 2): `for e in m` walks the entries in slot order with a cursor, the slot it is at. A cursor is a full slot, or the end. *)
   let spec cursor : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (m : hash_map k v ka va ia ga r) -> (c : usize) -> bool
   (** The first full slot at or after c, or the end. *)
@@ -1140,10 +1140,10 @@ let widen (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
    its buckets, to get it. *)
 (* What the map's room costs, in calls and iterations, as one opaque number each (#1441). *)
 let spec room_calls (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : hash_map k v ka va ia ga r) (x : k) : usize @opaque =
-  if len m.keys.slot <= 4398046511104 && len m.tags.slot = len m.keys.slot && len m.ids.slot = len m.keys.slot && m.buckets <= 1099511627776 then (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 114 (Pia.Mem.HashMap.heft m.keys.slot m.tags.slot 0 4 0 (len m.keys.slot)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) 2)) else 0
+  if len m.keys.slot <= 4398046511104 && len m.tags.slot = len m.keys.slot && len m.ids.slot = len m.keys.slot && m.buckets <= 1099511627776 then (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 114 (Pia.Mem.HashMap.heft m.keys.slot m.tags.slot 0 4 0 (len m.keys.slot)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.hc x)) 2)) else 0
 
 let spec room_steps (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (m : hash_map k v ka va ia ga r) (x : k) : usize @opaque =
-  if len m.keys.slot <= 4398046511104 && len m.tags.slot = len m.keys.slot && len m.ids.slot = len m.keys.slot && m.buckets <= 1099511627776 then (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (2 * m.buckets) (Pia.Mem.HashMap.heft m.keys.slot m.tags.slot 1 m.len 0 (len m.keys.slot))) (weight x)) m.len) else 0
+  if len m.keys.slot <= 4398046511104 && len m.tags.slot = len m.keys.slot && len m.ids.slot = len m.keys.slot && m.buckets <= 1099511627776 then (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (2 * m.buckets) (Pia.Mem.HashMap.heft m.keys.slot m.tags.slot 1 m.len 0 (len m.keys.slot))) (Pia.Mem.HashMap.hc x)) m.len) else 0
 
 let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v : type where Pia.Mem.Release.Release v r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (m : inout mutable hash_map k v ka va ia ga r) (x : k) : result usize Pia.Mem.Alloc.oom
   with room_calls, room_steps
@@ -1505,10 +1505,10 @@ let widen (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (
    its buckets, to get it. *)
 (* What the set's room costs, in calls and iterations, as one opaque number each (#1441). *)
 let spec sroom_calls (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : hash_set k ka ia ga r) (x : k) : usize @opaque =
-  if len s.keys.slot <= 4398046511104 && len s.tags.slot = len s.keys.slot && len s.ids.slot = len s.keys.slot && s.buckets <= 1099511627776 then (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 123 (Pia.Mem.HashMap.heft s.keys.slot s.tags.slot 0 4 0 (len s.keys.slot)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (weight x)) 2)) else 0
+  if len s.keys.slot <= 4398046511104 && len s.tags.slot = len s.keys.slot && len s.ids.slot = len s.keys.slot && s.buckets <= 1099511627776 then (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 123 (Pia.Mem.HashMap.heft s.keys.slot s.tags.slot 0 4 0 (len s.keys.slot)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Mem.HashMap.hc x)) 2)) else 0
 
 let spec sroom_steps (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (s : hash_set k ka ia ga r) (x : k) : usize @opaque =
-  if len s.keys.slot <= 4398046511104 && len s.tags.slot = len s.keys.slot && len s.ids.slot = len s.keys.slot && s.buckets <= 1099511627776 then (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (2 * s.buckets) (Pia.Mem.HashMap.heft s.keys.slot s.tags.slot 1 s.len 0 (len s.keys.slot))) (weight x)) s.len) else 0
+  if len s.keys.slot <= 4398046511104 && len s.tags.slot = len s.keys.slot && len s.ids.slot = len s.keys.slot && s.buckets <= 1099511627776 then (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (2 * s.buckets) (Pia.Mem.HashMap.heft s.keys.slot s.tags.slot 1 s.len 0 (len s.keys.slot))) (Pia.Mem.HashMap.hc x)) s.len) else 0
 
 let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (s : inout mutable hash_set k ka ia ga r) (x : k) : result usize Pia.Mem.Alloc.oom
   with sroom_calls, sroom_steps

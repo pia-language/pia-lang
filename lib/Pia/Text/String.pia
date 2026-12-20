@@ -116,14 +116,13 @@ interface Strings = sig
   (** FNV-1a of s's first n bytes. *)
   let spec fnv_of : (r : region) -> (s : string r) -> (n : usize) -> u64
   (** Eq, Hash and Release: each reads s's bytes once, with two calls. *)
-  let weight : (r : region) -> (s : string r) -> usize
-    ensures result = size s + 2
+  let spec read_cost : (r : region) -> (s : string r) -> usize
   (** Eq: the same bytes. *)
   let same : (r : region) -> (a : string r) -> (b : string r) -> bool
     ensures result <==> alike a b
     ensures result ==> fnv_of a (size a) = fnv_of b (size b)
-    costs calls <= weight b
-    costs iterations <= weight b
+    costs calls <= read_cost b
+    costs iterations <= read_cost b
   let lemma reflexive : (r : region) -> (a : string r) -> unit
     ensures alike a a
   let lemma symmetric : (r : region) -> (a : string r) -> (b : string r) -> unit
@@ -135,16 +134,16 @@ interface Strings = sig
   (** Hash: FNV-1a of the bytes. *)
   let hash : (r : region) -> (a : string r) -> u64
     ensures result = fnv_of a (size a)
-    costs calls <= weight a
-    costs iterations <= weight a
+    costs calls <= read_cost a
+    costs iterations <= read_cost a
   let lemma agrees : (r : region) -> (a : string r) -> (b : string r) -> unit
     requires alike a b
     ensures fnv_of a (size a) = fnv_of b (size b)
   (** Release: a held string hands back its buffer; an inline one holds none. *)
   let release : (r : region) -> (x : moved string r) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
-    costs calls <= weight x
-    costs iterations <= weight x
+    costs calls <= read_cost x
+    costs iterations <= read_cost x
   (** Keyed string [u8]: a map of strings is searched by a borrowed slice. `names s w` says s holds the bytes of w, and `fnv_in w n` is FNV-1a of w's first n bytes. *)
   let spec names : (r : region) -> (s : string r) -> (w : [u8]) -> bool
   let spec fnv_in : (w : [u8]) -> (n : usize) -> u64
@@ -421,8 +420,8 @@ let lemma fnv_none (r : region) (s : string r) : unit
   ensures fnv_of s 0 = 14695981039346656037
 = ()
 
-let weight (r : region) (s : string r) : usize
-= length s + 2
+let spec read_cost (r : region) (s : string r) : usize
+= size s + 2
 
 let same (r : region) (a : string r) (b : string r) : bool
 = let x = view a in

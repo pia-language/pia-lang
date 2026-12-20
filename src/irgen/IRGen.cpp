@@ -2171,6 +2171,7 @@ class Gen {
     std::string savedCounter = costCounter_;
     if (auto c = lambdaCounter_.find(name); c != lambdaCounter_.end())
       costCounter_ = c->second;
+    variantsQueued_.erase(name);
     struct CounterScope {
       std::string &s, saved;
       ~CounterScope() { s = saved; }
@@ -3283,6 +3284,20 @@ class Gen {
           loc(item), stateHeld(item, fn.getBody().front().getArgument(i)));
     for (const syntax::NodePtr &c : contracts.kids) {
       if (c->kind != NodeKind::Ensures) continue;
+      // One that reads `cost of`, as `heft ... = sadd ...` over specs that
+      // mean one thing per counter, is a postcondition on each counter,
+      // each its own goal (ADR 0128, rung A).
+      if (costCounter_.empty() && specCounter().empty() &&
+          readsCost(*c->kids[0])) {
+        for (const char *counter : {"calls", "iterations"}) {
+          std::string saved = std::exchange(costCounter_, counter);
+          R p = genPredicate(*c->kids[0]);
+          costCounter_ = saved;
+          if (!p) return;
+          create<contract::EnsuresOp>(loc(*c), p->value);
+        }
+        continue;
+      }
       R p = genPredicate(*c->kids[0]);
       if (!p) return;
       create<contract::EnsuresOp>(loc(*c), p->value);
@@ -3673,7 +3688,7 @@ class Gen {
           return false;
         part = *v;
       } else if (isPromised(sig) && k.clause &&
-                 (namesCost(*k.clause->kids[0], sig) ||
+                 (namesCostThrough(*k.clause->kids[0], sig) ||
                   contractNamesCost(sig))) {
         // A requirement's cost, which no concept states, named in the
         // bound, or in a requires or ensures that caps it, as `capr xs 0
@@ -3850,6 +3865,44 @@ class Gen {
     for (const NodePtr &k : bound.kids)
       if (k && namesCost(*k, sig))
         return true;
+    return false;
+  }
+
+  // namesCost, also through the spec functions the bound calls: a bound
+  // `xc x` whose spec reads `cost of hash x` names hash's cost, which the
+  // caller then charges by name (ADR 0128, rung A).
+  bool namesCostThrough(const Node &bound, const sema::FuncSig &sig) const {
+    std::set<const Node *> seen;
+    return namesCostThrough(bound, sig, seen);
+  }
+  bool namesCostThrough(const Node &bound, const sema::FuncSig &sig,
+                        std::set<const Node *> &seen) const {
+    if (namesCost(bound, sig))
+      return true;
+    std::vector<const Node *> todo{&bound};
+    while (!todo.empty()) {
+      const Node *n = todo.back();
+      todo.pop_back();
+      if (n->kind == NodeKind::Name && !n->text.empty()) {
+        auto last = [](llvm::StringRef name) {
+          llvm::StringRef tail = name.rsplit('.').second;
+          return tail.empty() ? name : tail;
+        };
+        llvm::StringRef want = last(n->text);
+        for (const auto &[name, s] : sigs_) {
+          const Node *item = s.item;
+          if (!item || last(item->text) != want || !hasFlag(*item, "spec") ||
+              item->kids.size() < 4 || !item->kids[3] ||
+              !seen.insert(item).second)
+            continue;
+          if (namesCostThrough(*item->kids[3], sig, seen))
+            return true;
+        }
+      }
+      for (const NodePtr &k : n->kids)
+        if (k)
+          todo.push_back(k.get());
+    }
     return false;
   }
 
@@ -4994,6 +5047,68 @@ class Gen {
     return false;
   }
 
+  // Whether the spec function `item` reads `cost of` in its body, itself
+  // or through a spec function it calls, as `heft` through `unit_at`
+  // through `hc x = cost of hash x`: such a spec means one thing on each
+  // counter (ADR 0128, rung A).
+  bool specReadsCost(const Node &item) {
+    if (!hasFlag(item, "spec") || item.kids.size() < 4 || !item.kids[3])
+      return false;
+    auto [it, fresh] = specReadsCost_.emplace(&item, false);
+    if (!fresh)
+      return it->second;
+    bool reads = readsCost(*item.kids[3]);
+    specReadsCost_[&item] = reads;
+    return reads;
+  }
+
+  // Whether `n` reads `cost of`, directly or through a spec function.
+  bool readsCost(const Node &n) {
+    if (n.kind == NodeKind::Name) {
+      if (n.text == "cost of")
+        return true;
+      if (!n.text.empty() && n.text != "spent")
+        for (const sema::FuncSig *f : overloadSet(n.text))
+          if (f->item && specReadsCost(*f->item))
+            return true;
+    }
+    for (const NodePtr &k : n.kids)
+      if (k && readsCost(*k))
+        return true;
+    return false;
+  }
+
+  // The counter a call of a spec function that reads `cost of` means:
+  // the cost clause's or `spent` predicate's, else the function's only
+  // counter, as for a contract lambda (lambdaCounterFor).
+  std::string specCounter() const {
+    if (!costCounter_.empty())
+      return costCounter_;
+    if (costs_.size() == 1 && !costs_[0].param)
+      return costs_[0].name;
+    return "";
+  }
+
+  // The copy of the spec function `sig` made on `counter`, `f@calls`,
+  // whose body reads `cost of` on that counter alone, queued to be made
+  // when it is not yet (ADR 0128, rung A). A bound on calls then reads
+  // `cost of hash x` on calls, term for term as the call adds it.
+  std::string costVariant(const sema::FuncSig &sig,
+                          const std::string &counter) {
+    std::string v = cat(sig.name, "@", counter);
+    if (module_.lookupSymbol(v) || variantsQueued_.count(v))
+      return v;
+    if (!sigs_.count(v)) {
+      sema::FuncSig copy = sig;
+      copy.name = v;
+      sigs_.emplace(v, std::move(copy));
+    }
+    lambdaCounter_[v] = counter;
+    variantsQueued_.insert(v);
+    pendingInstances_.push_back(v);
+    return v;
+  }
+
   R genPredicate(const Node &n) {
     std::string savedCounter = costCounter_;
     if (costCounter_.empty()) {
@@ -5007,7 +5122,7 @@ class Gen {
     // about no one counter, so the predicate holds on each: it is made
     // once for calls and once for iterations, the same two at a caller
     // and in the callee, and the copies are and-ed (ADR 0128, rung A).
-    if (costCounter_.empty() && lambdaReadsCost(n)) {
+    if (costCounter_.empty() && (lambdaReadsCost(n) || readsCost(n))) {
       Value all;
       R last = std::nullopt;
       for (const char *c : {"calls", "iterations"}) {
@@ -5036,14 +5151,15 @@ class Gen {
   // `ownMode` for a spec function's body, which computes in the mode its
   // @overflow states, as code does: `mulw a b = a * b` with
   // @overflow(wrap) is the wrapped product.
-  // A spec function's body. One whose lambdas read `cost of` outside any
-  // cost clause, as `let spec ceil m x = top xs n (let [x] (e : k) : usize
-  // => cost of less x e)`, is about no one counter, so it is made once for
+  // A spec function's body. One that reads `cost of` outside any cost
+  // clause, itself, as `let spec same_cost a b = ... cost of same x y`, or
+  // through its lambdas, as `let spec ceil m x = top xs n (let [x] (e : k)
+  // : usize => cost of less x e)`, is about no one counter, so it is made once for
   // calls and once for iterations and means the larger of the two (both,
   // for a bool), which bounds the read on either counter: a caller passes
   // it where a callee's `requires` caps both (ADR 0128, rung A).
   R genSpecBody(const Node &body, Type result) {
-    if (!costCounter_.empty() || !lambdaReadsCost(body))
+    if (!costCounter_.empty() || !(lambdaReadsCost(body, true) || readsCost(body)))
       return genContractExpr(body, result, true);
     Location l = loc(body);
     std::optional<TV> all;
@@ -5063,7 +5179,7 @@ class Gen {
       }
       if (!mlir::isa<IntType, UnboundedIntType>(v->type) ||
           v->type != all->type)
-        return fail(body, cat("a spec function whose lambdas read 'cost of' "
+        return fail(body, cat("a spec function that reads 'cost of' "
                               "outside a cost clause returns a bool or an "
                               "integer, found ",
                               typeName(v->type)));
@@ -9448,6 +9564,15 @@ class Gen {
       return spent;
     std::set<std::string> single, several;
     std::function<void(const Node &)> scan = [&](const Node &a) {
+      // A spec function that reads `cost of`, as `scan_step c (cw ks x)`,
+      // means one thing per counter: the lemma is called on each.
+      if (a.kind == NodeKind::Name && a.text != "cost of" && !a.text.empty())
+        for (const sema::FuncSig *f : overloadSet(a.text))
+          if (f->item && specReadsCost(*f->item)) {
+            several.insert("calls");
+            several.insert("iterations");
+            break;
+          }
       if (a.kind == NodeKind::Lambda) {
         auto it = lambdaCounters_.find(lambdaText(a));
         if (it != lambdaCounters_.end())
@@ -16438,7 +16563,13 @@ class Gen {
     if (!isUnit(sig.result)) results.push_back(sig.result);
     std::vector<size_t> through = threaded(sig);
     for (size_t i : through) results.push_back(sig.params[i].type);
-    auto call = create<mlir::func::CallOp>(loc(n), sig.name, results,
+    // A spec function that reads `cost of` means one thing per counter:
+    // on one, its copy there.
+    std::string callee = sig.name;
+    if (sig.item && specReadsCost(*sig.item))
+      if (std::string c = specCounter(); !c.empty())
+        callee = costVariant(sig, c);
+    auto call = create<mlir::func::CallOp>(loc(n), callee, results,
                                               operands);
     if (options_.collect && !costSymbol_.empty())
       options_.collect->calls[costSymbol_].insert(sig.name);
@@ -26937,6 +27068,11 @@ class Gen {
   // counter of each lifted contract lambda.
   std::map<std::string, std::set<std::string>> lambdaCounters_;
   std::map<std::string, std::string> lambdaCounter_;
+  // Whether each spec function's body reads `cost of`, itself or through
+  // the spec functions it calls (specReadsCost), and the per-counter
+  // copies of such specs queued to be made (costVariant).
+  std::map<const Node *, bool> specReadsCost_;
+  std::set<std::string> variantsQueued_;
   // The call `cost of` names, made as a call of the named cost in place of
   // one of the function, and whether it was.
   const Node *costOfTarget_ = nullptr;
