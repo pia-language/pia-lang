@@ -5117,9 +5117,9 @@ class Gen {
         b_.setInsertionPointToEnd(elseBlock.get());
         create<mlir::scf::YieldOp>(l, mlir::ValueRange{all->value});
       }
-      mlir::scf::IfOp larger = makeIf(l, mlir::TypeRange{v->type}, below,
-                                      std::move(thenBlock),
-                                      std::move(elseBlock));
+      mlir::scf::IfOp larger =
+          makeIf(l, mlir::TypeRange{v->type}, below, std::move(thenBlock),
+                 std::move(elseBlock));
       // The verifier reads it as a bound on both, not their maximum: no
       // case split, and any proof over a bound holds for the maximum.
       larger->setAttr("pia.cost_max", b_.getUnitAttr());

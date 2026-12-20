@@ -7498,16 +7498,14 @@ public:
     callee.walk([&](mlir::func::ReturnOp ret) {
       if (k >= ret.getNumOperands())
         return;
-      if (auto larger =
-              ret.getOperand(k).getDefiningOp<mlir::scf::IfOp>();
+      if (auto larger = ret.getOperand(k).getDefiningOp<mlir::scf::IfOp>();
           larger && larger->hasAttr("pia.cost_max") &&
           larger.getNumResults() == 1) {
         Value fact;
         llvm::SmallVector<Value, 2> parts;
         for (mlir::Region *arm :
              {&larger.getThenRegion(), &larger.getElseRegion()}) {
-          auto y = mlir::cast<mlir::scf::YieldOp>(
-              arm->front().getTerminator());
+          auto y = mlir::cast<mlir::scf::YieldOp>(arm->front().getTerminator());
           Value part = demand(y.getOperand(0), body);
           if (!part) {
             fact = Value();
@@ -7527,8 +7525,8 @@ public:
           else
             sum = create<mlir::smt::BVAddOp>(parts[0].getType(), parts[0],
                                              parts[1]);
-          fact = andOf(fact, implies(boundAtMost(parts[0], sum),
-                                     boundAtMost(app, sum)));
+          fact = andOf(
+              fact, implies(boundAtMost(parts[0], sum), boundAtMost(app, sum)));
         }
         atLeast = fact;
         return;
