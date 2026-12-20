@@ -128,7 +128,8 @@ average_fixed.pia:2:3: proved: the postcondition holds [presburger]
 
 - [Getting started](getting-started.md): build `piac`, prove a program, set up VS Code
 - [The REPL](repl.md) and [agent skills](agents.md): prove cell by cell, by hand or with an agent over MCP
-- [Pia and other verified languages](comparison.md): how Pia compares with Dafny, F\*, Lean, SPARK, Verus and others
+- [Pia and other verified languages](comparison.md): how Pia compares with Dafny, F\*, Lean, SPARK, Verus, Rattle and others
+- [What a proved build guarantees](threat-model.md): what a proof rules out, what it does not, and every component it trusts
 - [Demo: edge detection](demo.md): a real program built with Pia, and a bug the compiler catches
 - [Demo: stream delineation](streams.pia.md): a literate Pia program that finds the streams and watersheds in a terrain, with every step proved
 - [A tour of Pia](tour.md): the language as it is today, every example tested

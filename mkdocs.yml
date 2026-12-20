@@ -73,6 +73,7 @@ nav:
   - The REPL: repl.md
   - Agent skills and MCP: agents.md
   - Pia and other verified languages: comparison.md
+  - What a proved build guarantees: threat-model.md
   - "Demo: edge detection": demo.md
   - "Demo: stream delineation": streams.pia.md
   - "Demo: sediment transport": sediment.pia.md
