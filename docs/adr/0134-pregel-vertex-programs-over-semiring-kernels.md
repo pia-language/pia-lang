@@ -2,7 +2,7 @@
 
 Date: 2026-12-20
 
-Status: Proposed. Tracking [#1619](https://github.com/pia-language/pia-lang/issues/1619). The design was reviewed first as a visual document, [Pregel-style graphs in Pia](https://claude.ai/artifact/EagtGWbnXPTXMPd9Qc1ivy). Dean chose on decision cards (2026-12-20): the surface (Pregel vertex programs lowered to semiring kernels), pull as the default, where the billion-vertex runs happen (the iMac in memory, then streamed rows), and SQL/PGQ graph queries in the data milestone. Milestone: data (`release: later`, `theme: data`). It builds on `Pia.Graph` and `Pia.Theory.Graph` ([ADR 0129](0129-a-catalogue-of-reusable-theories.md), section 6), which come first.
+Status: Accepted (2026-12-20, Dean). Tracking [#1619](https://github.com/pia-language/pia-lang/issues/1619). The design was reviewed first as a visual document, [Pregel-style graphs in Pia](https://claude.ai/artifact/EagtGWbnXPTXMPd9Qc1ivy). Dean chose on decision cards (2026-12-20): the surface (Pregel vertex programs lowered to semiring kernels), pull as the default, where the billion-vertex runs happen (the iMac in memory, then streamed rows), and SQL/PGQ graph queries in the data milestone. Milestone: data (`release: later`, `theme: data`). It builds on `Pia.Graph` and `Pia.Theory.Graph` ([ADR 0129](0129-a-catalogue-of-reusable-theories.md), section 6), which come first.
 
 ## Context
 
