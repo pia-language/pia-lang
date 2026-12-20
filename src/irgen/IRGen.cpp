@@ -5119,8 +5119,8 @@ class Gen {
         costCounter_ = *counters.begin();
       // `spent iterations <= a && spent calls <= b`: each side on its own
       // counter, as two predicates would be.
-      if (counters.size() > 1 && n.kind == NodeKind::Binary &&
-          n.text == "&&" && n.kids.size() == 2) {
+      if (counters.size() > 1 && n.kind == NodeKind::Binary && n.text == "&&" &&
+          n.kids.size() == 2) {
         R l = genPredicate(*n.kids[0]);
         if (!l)
           return l;
