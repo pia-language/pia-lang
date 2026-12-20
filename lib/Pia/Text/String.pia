@@ -317,10 +317,16 @@ let spotted (v : [u8]) (c : u8) (j : usize) (w : usize) : bool
   requires (w = 128 || w = 32) && j <= len v && len v - j >= w
   ensures result = false ==> (forall (x in j .. j + w). v.[x] <> c)
 = let h : mutable u8 = 0 in
-  for i in 0 .. w
-    invariant h <= 1
+  let i : mutable usize = 0 in
+  while i < w
+    invariant i <= w && h <= 1
     invariant h = 0 ==> (forall (x in j .. j + i). v.[x] <> c)
-  do h <- (h | (if v.[j + i] = c then 1 else 0)) done;
+    decreases w - i
+  do
+    h <- (h | (if v.[j + i] = c then 1 else 0));
+    i <- i + 1
+  done;
+  assert (i = w);
   h <> 0
 
 (* 128 bytes a step while they last, then 32, then one: the 128-byte step
