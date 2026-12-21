@@ -11419,21 +11419,30 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   // over sorts with the sorts renamed, when it has one: proved by it, like
   // a higher-order function's specialisation (#714). The proof that made
   // it then holds only if that one does (settleGenerics). Without one, it
-  // is proved here as part of the proof that made it. So is a recursive
-  // one: its termination goals are at its own calls of itself, which only
-  // this copy makes, so it is not taken as proved by another.
+  // is proved here as part of the proof that made it. So is the copy a
+  // recursive generic's own proof calls itself through: the termination
+  // goals at its calls of itself are only in that copy. Another copy of a
+  // recursive generic, made at other stand-ins (an importer's, at a
+  // value type of its own), is that one with the sorts renamed, so it is
+  // proved by it like any other (#1670). One in a cycle of two or more is
+  // proved here, since the cycle may pass through copies at other
+  // stand-ins.
+  auto calls = [](mlir::func::FuncOp in, llvm::StringRef callee) {
+    return in
+        .walk([&](mlir::func::CallOp c) {
+          return c.getCallee() == callee ? mlir::WalkResult::interrupt()
+                                         : mlir::WalkResult::advance();
+        })
+        .wasInterrupted();
+  };
   for (auto fn : module.getOps<mlir::func::FuncOp>())
     if (auto g = fn->getAttrOfType<mlir::StringAttr>("pia.stand_in_of"))
-      if (!fn->hasAttr("pia.recursive_group") &&
-          !fn.walk([&](mlir::func::CallOp c) {
-               return c.getCallee() == fn.getSymName()
-                          ? mlir::WalkResult::interrupt()
-                          : mlir::WalkResult::advance();
-             }).wasInterrupted())
+      if (!fn->hasAttr("pia.recursive_group"))
         if (auto d = module.lookupSymbol<mlir::func::FuncOp>(
                 ("definition of " + g.getValue()).str());
             d && !d.isExternal() &&
-            d->getAttrOfType<mlir::StringAttr>("pia.generic_proof") == g)
+            d->getAttrOfType<mlir::StringAttr>("pia.generic_proof") == g &&
+            !(calls(fn, fn.getSymName()) && calls(d, fn.getSymName())))
           fn->setAttr("pia.proved_by", g);
   // ADR 0043: generics' proofs over sorts are solved first, and an instance
   // of a generic whose proof all held is discharged by it (step 2).
