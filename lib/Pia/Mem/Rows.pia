@@ -663,6 +663,7 @@ let insert_row (k : type where Pia.Core.Order.Ord k) (r : region) (g : inout mut
   g.v.[l * 8 + 7] <- g.dir.slot.[s].slot.[o + 7];
   assert (forall (i in 0 .. 8). g.dir.slot.[s].slot.[o + i] = g.v.[l * 8 + i]);
   assert (forall (i in 0 .. q). g.v.[l * 8 + i] = old (g.v.[l * 8 + i]));
+  assert (forall (j in 0 .. n). j < q || g.v.[l * 8 + j + 1] = old (g.v.[l * 8 + j]));
   recouple (old g) g l;
   copied8 g.dir.slot.[s].slot o g.v (l * 8) (n + 1)
 
@@ -708,6 +709,7 @@ let shift_up_row (t : type) (r : region) (g : inout mutable rows t r) (l : usize
   g.v.[l * 8 + 6] <- g.dir.slot.[s].slot.[o + 6];
   g.v.[l * 8 + 7] <- g.dir.slot.[s].slot.[o + 7];
   assert (forall (i in 0 .. 8). g.dir.slot.[s].slot.[o + i] = g.v.[l * 8 + i]);
+  assert (forall (j in 0 .. n). j < p || g.v.[l * 8 + j + 1] = old (g.v.[l * 8 + j]));
   recouple (old g) g l
 
 (* Moves elements p + 1 .. n of the row at offset o down one (shift_down_row's step). *)
@@ -729,6 +731,7 @@ let shift_down_row (t : type) (r : region) (g : inout mutable rows t r) (l : usi
   g.v.[l * 8 + 6] <- g.dir.slot.[s].slot.[o + 6];
   g.v.[l * 8 + 7] <- g.dir.slot.[s].slot.[o + 7];
   assert (forall (i in 0 .. 8). g.dir.slot.[s].slot.[o + i] = g.v.[l * 8 + i]);
+  assert (forall (j in 0 .. n). j < p || j + 1 >= n || g.v.[l * 8 + j] = old (g.v.[l * 8 + j + 1]));
   recouple (old g) g l
 
 (* The first of the n sorted elements of the row at offset o not less than x (lower_row's step): a count with no branch over the row's 8 slots, those past n counting none. *)

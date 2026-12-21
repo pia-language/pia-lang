@@ -2,9 +2,10 @@
    callee's body again: the callee's copy at the caller's stand-ins is the
    callee's own proof over sorts with the sorts renamed, so it is proved
    once, at its definition, and the caller's proof holds only if that one
-   does (#714). A recursive callee is the exception: its termination goal
-   is at the call it makes of itself, which only its copy makes, so the
-   copy is still proved inside the caller's proof.
+   does (#714). A recursive callee's measure is proved in the copy its own
+   proof calls itself through, the only one with that termination goal; a
+   copy at another generic's stand-ins is that one with the sorts renamed,
+   so it is not proved again (#1670).
 // RUN: piac --verify %s | FileCheck %s
 *)
 let meta Ord (t : type) : concept = sig
@@ -27,14 +28,16 @@ let least (k : type where Ord k) (a : k) (b : k) (c : k) : k
   ensures result = lesser (lesser a b) c
 = lesser (lesser a b) c
 
-(* countdown's copy in thrice's proof still proves its measure.
-// CHECK: generic_calls.pia:[[@LINE+4]]:24: proved: the measure of 'countdown<t>' decreases [generic]
+(* countdown's measure is proved once, in the copy its own proof calls,
+   and not again in thrice's copy at s.
+// CHECK: generic_calls.pia:[[@LINE+5]]:24: proved: the measure of 'countdown<t>' decreases [generic]
+// CHECK-NOT: the measure of 'countdown<s>' decreases
 *)
 let countdown (t : type) (a : t) (n : u8) : t
   decreases n
 = if n = 0 then a else countdown a (n - 1)
 
-let thrice (t : type) (a : t) : t = countdown a 3
+let thrice (s : type) (a : s) : s = countdown a 3
 
 let use (x : u8) : u8 = least x x (thrice x)
 
