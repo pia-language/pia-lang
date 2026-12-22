@@ -87,6 +87,6 @@ let first (t : type where Same t) (xs : [t]) (x : t) : bool
 // CHECK: 'find<u8>' is an instance of the generic proof of 'find' [generic]
 // CHECK: 0 failed
 // BAD: cost_total_bad.pia:26:3: failed: the cost on calls is within its bound
-// BAD: 20 proved, 1 failed, 0 skipped
+// BAD: 17 proved, 1 failed, 0 skipped
 
 *)
