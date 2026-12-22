@@ -917,7 +917,6 @@ let take (t : type) (r : region) (m : inout mutable typed t r) (n : usize) : res
   else
     (let k : int{0..1099511627776} = n in
      let z : usize = k * size_of t in
-     whole k (size_of t);
      match take m.bytes z with
      | Err e -> Err e
      | Ok b ->
@@ -927,8 +926,7 @@ let take (t : type) (r : region) (m : inout mutable typed t r) (n : usize) : res
           let w : [t] = cast s in
           if len w = n then Ok { slot = w; i = i; owner = m.bytes.id }
           else
-            (let back : [u8] = cast w in
-             give m.bytes { slot = back; i = i; owner = m.bytes.id };
+            (give m.bytes { slot = slot; i = i; owner = m.bytes.id };
              Err Pia.Mem.Alloc.OutOfMemory)))
 
 (* The elements, cast back to bytes, to the byte heap. *)
@@ -949,7 +947,6 @@ let take_leases (t : type) (r : region) (m : inout mutable typed t r) (n : usize
   else
     (let k : int{0..268435456} = n in
      let z : usize = k * size_of (Pia.Mem.Pool.lease t r) in
-     whole k (size_of (Pia.Mem.Pool.lease t r));
      match take m.bytes z with
      | Err e -> Err e
      | Ok b ->
@@ -959,8 +956,7 @@ let take_leases (t : type) (r : region) (m : inout mutable typed t r) (n : usize
           let w : [Pia.Mem.Pool.lease t r] = cast s in
           if len w = n then Ok { slot = w; i = i; owner = m.bytes.id }
           else
-            (let back : [u8] = cast w in
-             give m.bytes { slot = back; i = i; owner = m.bytes.id };
+            (give m.bytes { slot = slot; i = i; owner = m.bytes.id };
              Err Pia.Mem.Alloc.OutOfMemory)))
 
 (* A directory back to bytes, and to the byte heap. *)
@@ -1066,7 +1062,6 @@ let take (t : type) (g : inout mutable global t) (n : usize) : result (Pia.Mem.P
     else
       (let k : int{0..1099511627776} = n in
        let z : usize = k * size_of t in
-       whole k (size_of t);
        match take h.bytes z with
        | Err e -> (typed.default t <- Made h; Err e)
        | Ok c ->
@@ -1080,8 +1075,7 @@ let take (t : type) (g : inout mutable global t) (n : usize) : result (Pia.Mem.P
                g.heap <- Pia.Mem.Blocks.Blocks.take g.heap i;
                Ok { slot = w; i = i; owner = home })
             else
-              (let back : [u8] = cast w in
-               give h.bytes { slot = back; i = i; owner = h.bytes.id };
+              (give h.bytes { slot = slot; i = i; owner = h.bytes.id };
                typed.default t <- Made h;
                Err Pia.Mem.Alloc.OutOfMemory)))
   | Unmade p -> (assume false; typed.default t <- Unmade p; Err Pia.Mem.Alloc.OutOfMemory)
