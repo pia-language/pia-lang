@@ -1,0 +1,6 @@
+(* The result of `main` is checked when it is inferred from the body too
+   (#1692).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+// CHECK: main_result_errors.pia:6:1: error: 'main' gives the program's exit status, so its result is 'unit' or an integer that fits in 'i32', such as 'u8'
+*)
+let main () = 5'000'000'000u64
