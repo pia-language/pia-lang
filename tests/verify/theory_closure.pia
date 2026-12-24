@@ -61,10 +61,14 @@ let plain (x : u8) : u8 ensures result = x = x
 *)
 
 (* The query for `bounded` names value_small and leaves out label_one;
-   only the fallback, shown after it, has every axiom.
-// SMT: (declare-sort Counter.tag 0)
+   only the fallback, shown after it, has every axiom. Nor does it declare
+   `tag`, a sort only label_one's functions take, which the export leaves
+   to the fallback's declarations (declareSorts).
+// SMT-NOT: Counter.tag
 // SMT: :named |Counter.value_small|
 // SMT-NOT: Counter.label_one
+// SMT-NOT: Counter.tag
 // SMT: (fallback, every axiom)
+// SMT: (declare-sort Counter.tag 0)
 // SMT: 1 proved, 0 failed, 0 skipped
 *)
