@@ -1,0 +1,81 @@
+(* `@derive(drop)` (#546) writes a type's `drop`: a record drops its fields
+   in declaration order, and a variant the payload of the constructor it
+   holds. The verifier walks it as it does one written by hand, so what a
+   part's own drop requires is a goal of the derived one: `file`'s needs
+   an open descriptor, which its type says it has, and `raw`'s needs one
+   that nothing says.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+// RUN: piac --emit=mlir --no-lint %s | FileCheck %s --check-prefix=IR
+*)
+
+let closed (fd : i32) : unit requires fd >= 0 = extern "closed_c"
+
+let file = type { fd : i32{0..} }
+let drop (f : moved file) : unit = closed f.fd
+
+(* A field with no drop is left alone, and a record field with none of its
+   own has its fields dropped, depth first.
+   IR-LABEL: func.func @"drop(copying)"(
+   IR-DAG: %[[SRC:.*]] = pia.field %arg0, "src"
+   IR-DAG: %[[ENDS:.*]] = pia.field %arg0, "ends"
+   IR-DAG: %[[LOG:.*]] = pia.field %arg0, "log"
+   IR: call @"drop(file)"(%[[SRC]])
+   IR: %[[A:.*]] = pia.field %[[ENDS]], "a"
+   IR: call @"drop(file)"(%[[A]])
+   IR: %[[B:.*]] = pia.field %[[ENDS]], "b"
+   IR: call @"drop(file)"(%[[B]])
+   IR: call @"drop(file)"(%[[LOG]])
+   IR: return
+*)
+let pipe = type { a : file; b : file }
+let copying = type { src : file; done_to : u64; ends : pipe; log : file } @derive(drop)
+
+(* Each constructor's payload, by its own drop; `Both`'s record derives one
+   too, as every derive of a variant reaches the payloads it declares.
+   IR-LABEL: func.func @"drop(source_Both)"(
+   IR-COUNT-2: call @"drop(file)"(
+   IR-LABEL: func.func @"drop(source)"(
+   IR: call @"drop(file)"(
+   IR: call @"drop(copying)"(
+   IR: call @"drop(source_Both)"(
+   IR-NOT: call
+   IR: return
+*)
+let source = type | Empty | One of file | Size of u64 | Copy of copying
+                  | Both of { x : file; y : file } @derive(drop)
+
+let only = type | Only of file @derive(drop)
+let plain = type | Red | Green @derive(drop)
+
+(* The derived drop runs at the end of a scope, once, and not for a value
+   that was moved.
+   IR-LABEL: func.func @scoped(
+   IR: call @"drop(source)"(
+   IR-NOT: call
+   IR: return
+*)
+let scoped (f : moved file) : u8 = let s = One f in 3
+
+(* IR-LABEL: func.func @given(
+   IR-NOT: call @"drop(
+   IR: return
+*)
+let given (f : moved file) : source = let s = One f in s
+
+(* It is an ordinary function, so a program may call it.
+   IR-LABEL: func.func @by_hand(
+   IR: call @"drop(copying)"(
+   IR: call @"drop(only)"(
+   IR-NOT: call
+   IR: return
+*)
+let by_hand (c : moved copying) (o : moved only) : unit = drop c; drop o
+
+(* The goal is at the derive, with the value that breaks it.
+   CHECK: derive_drop.pia:[[@LINE+6]]:{{[0-9]+}}: failed: the precondition of 'drop(raw)' holds
+   CHECK: counterexample: x.r.fd = -
+   CHECK: 2 proved, 1 failed, 0 skipped
+*)
+let raw = type { fd : i32 }
+let drop (r : moved raw) : unit requires r.fd >= 0 = closed r.fd
+let holder = type { r : raw; n : u8 } @derive(drop)
