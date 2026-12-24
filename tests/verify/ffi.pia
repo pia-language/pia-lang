@@ -31,17 +31,40 @@ let risky (x : i32) : i32
   ensures result = 2 * x
 = unsafe raw x
 
+(* What C leaves in an `inout` scalar is what the contract says (#1723),
+   and unknown without one. *)
+let bump (x : inout mutable i32) : unit
+  requires x < 100
+  ensures x = old x + 1
+= extern "c_bump"
+
+let bump_raw (x : inout mutable i32) : unit = extern "c_bump"
+
+let bumped () : i32
+  ensures result = 4
+= let y : mutable i32 = 3 in bump y; y
+
+let stale () : i32
+  ensures result = 3
+= let y : mutable i32 = 3 in unsafe bump_raw y; y
+
 (* Expected report, in order: the trusted base, then the goals.
 // CHECK: ffi.pia:7:1: trusted: the contract of the foreign function 'sum_bytes' (C symbol 'sum_bytes')
 // CHECK: ffi.pia:12:1: trusted: the contract of the foreign function 'clamp' (C symbol 'clamp_c')
 // CHECK: ffi.pia:16:1: trusted: the contract of the foreign function 'raw' (C symbol 'raw_c')
 // CHECK: ffi.pia:32:10: trusted: the unsafe call of 'raw'
-// CHECK: 4 trusted items
+// CHECK: ffi.pia:36:1: trusted: the contract of the foreign function 'bump' (C symbol 'c_bump')
+// CHECK: ffi.pia:41:1: trusted: the contract of the foreign function 'bump_raw' (C symbol 'c_bump')
+// CHECK: ffi.pia:49:37: trusted: the unsafe call of 'bump_raw'
+// CHECK: 7 trusted items
 // CHECK: ffi.pia:19:31: proved: the precondition of 'sum_bytes' holds [presburger]
 // CHECK: ffi.pia:22:42: failed: the precondition of 'sum_bytes' holds
 // CHECK-NEXT: counterexample: len xs = {{-?[0-9]+}}, n = {{-?[0-9]+}}
 // CHECK: ffi.pia:26:3: proved: the postcondition holds [presburger]
 // CHECK: ffi.pia:31:3: failed: the postcondition holds
 // CHECK-NEXT: counterexample: x = {{-?[0-9]+}}
-// CHECK: 2 proved, 2 failed, 0 skipped
+// CHECK: ffi.pia:45:30: proved: the precondition of 'bump' holds
+// CHECK: ffi.pia:44:3: proved: the postcondition holds
+// CHECK: ffi.pia:48:3: failed: the postcondition holds
+// CHECK: 4 proved, 3 failed, 0 skipped
 *)

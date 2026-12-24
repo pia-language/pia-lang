@@ -1,6 +1,7 @@
 (* Foreign functions (#55): each C symbol gets a private declaration with
    C types, and a buffer goes to C as a pointer to its first element.
 // RUN: piac --emit=core %s 2>&1 | FileCheck %s
+// RUN: piac --emit=core %s 2>&1 | FileCheck %s --check-prefix=INOUT
 *)
 
 let sum_bytes (xs : [u8]) (n : usize) : u32
@@ -13,8 +14,24 @@ let small (x : u8) : u8 ensures true = extern "small"
 let total (xs : [u8]) : u32 = sum_bytes xs (len xs)
 let tiny (x : u8) : u8 = small x
 
+(* An `inout` scalar goes to C by address, and is read back (#1723). *)
+let bump (x : inout mutable u32) (by : u8) : unit = extern "c_bump"
+
+let go (x : u32) : u32 =
+  let y : mutable u32 = x in
+  unsafe bump y 1;
+  y
+
 (* CHECK-DAG: func.func private @sum_bytes(!llvm.ptr, i64) -> i32
 // CHECK-DAG: func.func private @small(i8 {llvm.zeroext}) -> (i8 {llvm.zeroext})
 // CHECK-DAG: llvm.getelementptr
 // CHECK-DAG: call @sum_bytes(
+// CHECK-DAG: func.func private @c_bump(!llvm.ptr, i8 {llvm.zeroext})
+
+// INOUT-LABEL: func.func @bump(
+// INOUT: %[[SLOT:.*]] = llvm.alloca
+// INOUT: llvm.store %arg0, %[[SLOT]]
+// INOUT: call @c_bump(%[[SLOT]], %arg1)
+// INOUT: %[[NEW:.*]] = llvm.load %[[SLOT]]
+// INOUT: return %[[NEW]]
 *)
