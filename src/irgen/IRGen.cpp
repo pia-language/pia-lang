@@ -23709,7 +23709,7 @@ class Gen {
 
   void noteSpreadAccess(mlir::Operation *op) {
     if (spread_ && !contract_ && !ghost_)
-      spread_->accesses.push_back({op, spread_->halo});
+      spread_->accesses.emplace_back(op, spread_->halo);
   }
 
   // The names of buffers the body writes: element by element, or by
@@ -23891,10 +23891,14 @@ class Gen {
       if (!llvm::is_contained(out, k))
         out.push_back(std::move(k));
     };
-    if (Value src = castSource(v))
-      return collectStorage(src, in, out, seen);
-    if (auto s = v.getDefiningOp<SliceOp>())
-      return collectStorage(s.getBuffer(), in, out, seen);
+    if (Value src = castSource(v)) {
+      collectStorage(src, in, out, seen);
+      return;
+    }
+    if (auto s = v.getDefiningOp<SliceOp>()) {
+      collectStorage(s.getBuffer(), in, out, seen);
+      return;
+    }
     if (auto f = v.getDefiningOp<FieldOp>()) {
       std::vector<StorageKey> base;
       collectStorage(f->getOperand(0), in, base, seen);
@@ -23910,7 +23914,7 @@ class Gen {
       std::vector<StorageKey> base;
       collectStorage(ld.getBuffer(), in, base, seen);
       for (StorageKey &k : base) {
-        k.second.push_back("[]");
+        k.second.emplace_back("[]");
         add(std::move(k));
       }
       return;
@@ -23919,8 +23923,10 @@ class Gen {
     if (!from) {
       auto a = mlir::cast<mlir::BlockArgument>(v);
       from = a.getOwner()->getParentOp();
-      if (mlir::isa<mlir::func::FuncOp>(from))
-        return add({v, {}});
+      if (mlir::isa<mlir::func::FuncOp>(from)) {
+        add({v, {}});
+        return;
+      }
     } else {
       add({v, {}});
       // A record that owns its slices and lends none was made whole, and
@@ -24060,8 +24066,10 @@ class Gen {
                 std::set<void *> &seen) {
     if (!seen.insert(v.getAsOpaquePointer()).second)
       return;
-    if (BindingPtr b = bindingOf(v))
-      return lentFrom(b, out);
+    if (BindingPtr b = bindingOf(v)) {
+      lentFrom(b, out);
+      return;
+    }
     auto call = v.getDefiningOp<mlir::func::CallOp>();
     if (!call)
       return;
@@ -24245,7 +24253,7 @@ class Gen {
           ok = false;
           break;
         }
-        apart.push_back({a.view, w->view});
+        apart.emplace_back(a.view, w->view);
         b_.setInsertionPoint(loop);
         apartGoal(l, spanOf(l, a.view), spanOf(l, w->view),
                   cat("'", name, "' and '", viewName(w->view),
@@ -24280,7 +24288,7 @@ class Gen {
       if (a.write && !named && found &&
           llvm::none_of(
               *found, [&](const auto &f) { return sameView(f.first, a.view); }))
-        found->push_back({a.view, owner});
+        found->emplace_back(a.view, owner);
       if (a.index && !goals
                           .insert({a.buffer.getAsOpaquePointer(),
                                    a.index.getAsOpaquePointer()})
