@@ -1639,6 +1639,25 @@ blur.pia:3:38: failed: the iteration owns the cell it reads in 'v' (c = i)
 4 proved, 1 failed, 0 skipped
 ```
 
+A call in the body may be given a slice of a buffer the spread writes. The goal is then that the iteration owns every cell of the slice, so `f v.[i .. i + 1]` proves and `f v` fails. Two views of one buffer can be written side by side when they do not overlap:
+
+<!-- example: halves.pia -->
+```ocaml
+let mark (v : borrowed inout mutable [u32]) (x : u32) : unit
+  requires len v = 1
+  ensures v.[0] = x
+= v.[0] <- x
+
+let halves (v : borrowed inout mutable [u32]) (k : usize) : unit
+  requires k < 1000 && len v = 2 * k
+= let lo : mutable [u32] = v.[0 .. k] in
+  let hi : mutable [u32] = v.[k ..] in
+  spread i in 0 .. k do
+    mark lo.[i .. i + 1] 1;
+    mark hi.[i .. i + 1] 2
+  done
+```
+
 A spread whose iteration `i` writes only cell `i` can run on the GPU instead: `@place(gpu)` after its range moves the body into a GPU kernel, and the proof stays the same. A placed spread can fail at run time, if there is no GPU or it runs out of memory, so it is a `result` the caller handles ([D8 directions and the picture on the GPU](placed.pia.md), [ADR 0068](adr/0068-gpu-compute-through-spirv-and-metal.md)). The body may use integers and `f32`, with `+`, `-`, `*` and comparisons on floats. A float `a * b + c` rounds twice on the GPU, as it does in the proof, unless `@fp(contract)` lets the GPU fuse it. Float code that may run there is proved from the GPU's float model, which lets a subnormal be read as zero ([floats as reals](verifier.md#floats-as-reals)). On a target with no Metal, such as Linux, a placed loop is still checked and then evaluates to `Err Gpu_unavailable`. `piac --emit=msl` prints the kernel a placed spread becomes.
 
 ### Collectives
