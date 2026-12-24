@@ -1288,6 +1288,47 @@ class Parser {
     return a;
   }
 
+  // `u32{1..}`, after its brace: a machine type with one side left open
+  // (#153), which is that side's end of the type. It is kept as the range
+  // it means, int{1..4294967295}, whose filled-in bound is marked "open".
+  // It is stored as the machine type is, since it keeps an end of it.
+  NodePtr openRange(SourceLoc start, const std::string &name,
+                    const MachineBounds &bounds) {
+    auto n = makeNode(N::RangeType, start, "int");
+    bool lowOpen = at(K::DotDot);
+    if (!lowOpen)
+      n->add(binary(60));
+    SourceLoc dots = loc();
+    expect(K::DotDot, "'..' in a range type");
+    bool highOpen = at(K::RBrace);
+    if (lowOpen && highOpen)
+      fail(cat("'", name, "{..}' bounds nothing; write ", name));
+    if (!lowOpen && !highOpen)
+      // Sema says that a range closed on both sides is an int's.
+      n->text = name;
+    if (lowOpen && bounds.lo == "0")
+      fail(cat("'", name,
+               "' starts at 0, so its low side is not open; "
+               "write int{0..n}"));
+    auto end = [&](const std::string &digits) {
+      bool negative = digits[0] == '-';
+      auto lit = makeNode(N::IntLit, dots, digits.substr(negative));
+      lit->flags = "open";
+      if (!negative)
+        return lit;
+      auto neg = makeNode(N::Neg, dots);
+      neg->flags = "open";
+      neg->add(std::move(lit));
+      return neg;
+    };
+    if (lowOpen)
+      n->add(end(bounds.lo));
+    n->add(highOpen ? end(bounds.hi) : binary(60));
+    n->flags = name; // which sema checks the written bound against
+    expect(K::RBrace, "'}'");
+    return n;
+  }
+
   NodePtr type() {
     SourceLoc start = loc();
     auto dom = makeNode(N::Domain, start);
@@ -1430,9 +1471,14 @@ class Parser {
         }
         if (accept(K::LBraceAdj)) {
           Bracket b(*this);
+          if (auto bounds = machineBounds(name))
+            return openRange(start, name, *bounds);
           auto n = makeNode(N::RangeType, start, name);
           n->add(binary(60));
           expect(K::DotDot, "'..' in a range type");
+          if (name == "int" && at(K::RBrace))
+            fail("an open side needs a machine type to end at, as in "
+                 "u32{1..}; 'int' has no largest value");
           n->add(binary(60));
           expect(K::RBrace, "'}'");
           return n;

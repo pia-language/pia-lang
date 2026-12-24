@@ -2777,7 +2777,17 @@ public:
   bool arithByIntervals(Operation *op) {
     auto res = mlir::cast<IntType>(op->getResult(0).getType());
     auto exact = exactRange(op);
-    return exact && within(*exact, res);
+    if (exact && within(*exact, res))
+      return true;
+    // Arithmetic on range types has the exact range of its result as its
+    // type (#151), which for a quotient is tighter than the range above.
+    if (!mlir::isa<DivOp, ShrOp>(op))
+      return false;
+    Interval a = valueRange(op->getOperand(0));
+    Interval c = valueRange(op->getOperand(1));
+    auto tight = exactArithRange(op->getName().stripDialect(), a.first,
+                                 a.second, c.first, c.second, shiftWidth(op));
+    return tight && within(*tight, res);
   }
 
   bool indexByIntervals(Value buffer, Value index) {
