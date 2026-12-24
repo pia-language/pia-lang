@@ -101,3 +101,13 @@ let errno () : i32 @deref
 ## Dean's answer
 
 1. **Where should the overlay be joined?** In the generator (2026-11-24), as section 2 says.
+
+## Amendment 1 (2026-12-25, #1697): objects that only C reads
+
+Starting a program and listing a folder pass C objects that Pia never looks into, so a row says more than a C type does. The generator checks each addition against the headers, as it does the rest:
+
+- **A buffer may name its elements.** A row takes a C struct as `[u64]`, which gives its alignment, and an `int *` as `[i32]`. `[buffers]` in `posix.toml` lists the bytes that a row's `requires` asks for, and generation fails on a target where the object is larger.
+- **A handle is an address.** For a type in `handles`, such as `DIR`, a pointer is a `usize`.
+- **Only C makes one valid.** `let spec folder_open : (dir : usize) -> bool` in the interface is opaque in every generated module. The row that makes the object ensures it, and the rows that use the object require it, so a made-up handle proves nothing.
+- **A row may narrow an unsigned parameter** to `int{0..N}`, for a typedef whose width differs between the targets (`mode_t`).
+- **`char *const *` is `[[u8]]`**, which codegen turns into C's list ([codegen](../codegen.md#foreign-functions)).

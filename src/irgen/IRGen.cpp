@@ -14111,8 +14111,9 @@ class Gen {
   // --- modules (ADR 0039) ---------------------------------------------
 
   // Checks that the operating system can start `main` (#547): it takes
-  // nothing or the command line, gives an exit status, and asks nothing of
-  // a caller, since no Pia code calls it to prove a `requires` (#1691).
+  // nothing, or the command line and perhaps the environment, gives an exit
+  // status, and asks nothing of a caller, since no Pia code calls it to prove a
+  // `requires` (#1691).
   void checkMain(const sema::FuncSig &sig) {
     if (!sig.item)
       return;
@@ -14128,11 +14129,13 @@ class Gen {
                      "'main' cannot have a 'requires': the operating system "
                      "starts it, and nothing proves the condition there; "
                      "test it in the body");
-    if (!sig.params.empty() &&
-        (sig.params.size() != 1 || !isCommandLine(sig.params[0])))
-      diags_.error(sig.params[0].loc,
-                   "'main' takes nothing, or the command line as one "
-                   "read-only parameter, 'main (args : [[u8]])'");
+    for (auto [i, p] : llvm::enumerate(sig.params))
+      if (i >= 2 || !isStrings(p)) {
+        diags_.error(p.loc, "'main' takes nothing, or the command line and "
+                            "then the environment as read-only parameters, "
+                            "'main (args : [[u8]]) (env : [[u8]])'");
+        break;
+      }
     checkExitStatus(sig);
   }
 
@@ -14145,9 +14148,10 @@ class Gen {
                    "'unit' or an integer that fits in 'i32', such as 'u8'");
   }
 
-  // Whether a parameter of `main` can hold the command line: a slice of
-  // byte slices that the function only reads for the length of the call.
-  static bool isCommandLine(const sema::Param &p) {
+  // Whether a parameter of `main` can hold the command line or the
+  // environment: a slice of byte slices that the function only reads for
+  // the length of the call.
+  static bool isStrings(const sema::Param &p) {
     auto args = mlir::dyn_cast_or_null<SliceType>(p.type);
     auto arg =
         args ? mlir::dyn_cast<SliceType>(args.getElementType()) : SliceType();
@@ -18957,6 +18961,21 @@ class Gen {
     return false;
   }
 
+  // Whether a foreign function's parameter is a list of C strings: a slice
+  // of byte slices the function only reads, which C gets as an array of
+  // their addresses with `NULL` after the last, as `execve` takes argv.
+  static bool isStringList(const sema::Param &p) {
+    auto list = mlir::dyn_cast<SliceType>(p.type);
+    auto text =
+        list ? mlir::dyn_cast<SliceType>(list.getElementType()) : SliceType();
+    auto byte =
+        text ? mlir::dyn_cast<IntType>(text.getElementType()) : IntType();
+    return byte && byte.getLo() == 0 && byte.getHi() == 255 &&
+           p.modifiers.find("mutable") == std::string::npos &&
+           p.modifiers.find("out") == std::string::npos &&
+           p.modifiers.find("moved") == std::string::npos;
+  }
+
   // The payload of the constructor that holds the reference in an
   // `option` of one, from the variant down to the reference: each record
   // type and the name of its one field.
@@ -19027,9 +19046,10 @@ class Gen {
     if (length_)
       return genForeignSlice(body, symbol, sig, entry);
     for (const sema::Param &p : sig.params)
-      if (!foreignType(p.type)) {
+      if (!foreignType(p.type) && !isStringList(p)) {
         diags_.error(p.loc, cat("a foreign function takes integers, floats, "
-                                "bools and buffers of integers or floats for "
+                                "bools, buffers of integers or floats and "
+                                "read-only lists of strings, '[[u8]]', for "
                                 "now, but '",
                                 p.name, "' has type ", typeName(p.type)));
         return std::nullopt;
@@ -19062,6 +19082,10 @@ class Gen {
     if (!isUnit(sig.result))
       results.push_back(raw(sig.result));
     llvm::SmallVector<Value> args;
+    llvm::SmallVector<int64_t> stringLists;
+    for (auto [i, p] : llvm::enumerate(sig.params))
+      if (isStringList(p))
+        stringLists.push_back(int64_t(i));
     for (Value a : entry->getArguments()) {
       Type t = a.getType();
       if (std::optional<std::string> f = arrowField(t))
@@ -19082,6 +19106,8 @@ class Gen {
       args.push_back(a);
     }
     auto op = create<ForeignOp>(l, results, b_.getStringAttr(symbol), args);
+    if (!stringLists.empty())
+      op->setAttr("pia.string_lists", b_.getDenseI64ArrayAttr(stringLists));
     if (variadic_)
       op->setAttr("pia.variadic", b_.getI64IntegerAttr(*variadic_));
     if (deref_)
