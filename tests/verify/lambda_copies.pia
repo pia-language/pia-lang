@@ -1,0 +1,57 @@
+(* One lambda in the source is a different function in each copy of the
+   body around it (#1700): in each specialisation of a higher-order
+   function whose parameter it applies, and at each type of a generic. A
+   copy that shared another's function would prove false facts, as the
+   last assertion here.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let any (n : u8) (p : u8 -> bool) : bool = p n
+
+let test (t : type) (n : t) (p : t -> bool) : bool = p n
+
+(* Called where it is, passed on, and passed on to a generic. *)
+let refuse (n : u8) (p : u8 -> bool) : bool =
+  let q = let [p] (x : u8) : bool => p x = false in q n
+
+let refuse_any (n : u8) (p : u8 -> bool) : bool =
+  any n (let [p] (x : u8) : bool => p x = false)
+
+let refuse_test (n : u8) (p : u8 -> bool) : bool =
+  test n (let [p] (x : u8) => p x = false)
+
+let small (n : u8) : bool = refuse n (let (x : u8) => x > 3)
+let mid (n : u8) : bool = refuse n (let (x : u8) => x > 100)
+let small_any (n : u8) : bool = refuse_any n (let (x : u8) => x > 3)
+let mid_any (n : u8) : bool = refuse_any n (let (x : u8) => x > 100)
+let small_test (n : u8) : bool = refuse_test n (let (x : u8) => x > 3)
+let mid_test (n : u8) : bool = refuse_test n (let (x : u8) => x > 100)
+
+(* A lambda that captures, given to a function whose own lambda captures
+   the parameter: a closure over a closure. *)
+let from (n : u8) (k : u8) : bool = refuse_test n (let [k] (x : u8) => x < k)
+
+(* CHECK: lambda_copies.pia:[[#@LINE+2]]:{{[0-9]+}}: proved: the assertion holds
+*)
+let each (n : u8) : unit = assert small n = (n <= 3) && mid n = (n <= 100)
+(* CHECK: lambda_copies.pia:[[#@LINE+3]]:{{[0-9]+}}: proved: the assertion holds
+*)
+let each_any (n : u8) : unit =
+  assert small_any n = (n <= 3) && mid_any n = (n <= 100)
+(* CHECK: lambda_copies.pia:[[#@LINE+3]]:{{[0-9]+}}: proved: the assertion holds
+*)
+let each_test (n : u8) : unit =
+  assert small_test n = (n <= 3) && mid_test n = (n <= 100)
+
+(* The lambda of a generic, at two types. *)
+let same (t : type) (n : t) (k : t) : bool = test n (let [k] (x : t) => x = k)
+let same_u8 (n : u8) : bool = same n 3
+let same_u16 (n : u16) : bool = same n 300
+
+(* CHECK: lambda_copies.pia:[[#@LINE+3]]:{{[0-9]+}}: failed: the assertion holds
+*)
+let shared (n : u8) : unit =
+  assert mid 5 = small 5
+
+(* CHECK: 1 failed
+*)
