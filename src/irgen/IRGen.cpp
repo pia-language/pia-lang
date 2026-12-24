@@ -32,6 +32,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Verifier.h"
 #include "sema/Sema.h"
 #include "support/Cat.h"
@@ -537,10 +538,18 @@ class Gen {
   template <typename OpTy, typename... Args>
   OpTy create(Location l, Args &&...args) {
 #if LLVM_VERSION_MAJOR >= 21
-    return OpTy::create(b_, l, std::forward<Args>(args)...);
+    auto op = OpTy::create(b_, l, std::forward<Args>(args)...);
 #else
-    return b_.create<OpTy>(l, std::forward<Args>(args)...);
+    auto op = b_.create<OpTy>(l, std::forward<Args>(args)...);
 #endif
+    // Every op of a spread's body that reaches a buffer is checked once the
+    // body is known (checkSpreadAccesses).
+    if constexpr (std::is_same_v<OpTy, LoadOp> ||
+                  std::is_same_v<OpTy, StoreOp> ||
+                  std::is_same_v<OpTy, CopyOp> ||
+                  std::is_same_v<OpTy, mlir::func::CallOp>)
+      noteSpreadAccess(op);
+    return op;
   }
 
   Location loc(const Node &n) { return loc(n.loc); }
@@ -3004,6 +3013,11 @@ class Gen {
              : isExtern ? genForeign(bodyNode, foreign, sig, entry)
              : isSpec   ? genSpecBody(bodyNode, sig.result)
                         : genExpr(*bodyPtr, sig.result);
+    // A function with a footprint keeps to it however it reaches its
+    // buffers (#1688).
+    if (body && spread_ && spread_->footprint &&
+        !checkSpreadAccesses(bodyNode, *entry->getParent(), nullptr))
+      return;
     spread_.reset();
     if (!body) return;
     if (!isSpec && !ghost_) {
@@ -23685,8 +23699,18 @@ class Gen {
     const Node *range = nullptr;
     std::vector<const Node *> shared;
     std::set<std::string> loopVars;
+    // The loads, stores, copies and calls of the body's code, each with
+    // the buffers a collective had published there, and the accesses that
+    // have their goal already (ownedHere): checkSpreadAccesses.
+    std::vector<std::pair<mlir::Operation *, std::set<std::string>>> accesses;
+    std::set<std::pair<void *, void *>> goals; // the buffer and the index
   };
   std::optional<SpreadScope> spread_;
+
+  void noteSpreadAccess(mlir::Operation *op) {
+    if (spread_ && !contract_ && !ghost_)
+      spread_->accesses.push_back({op, spread_->halo});
+  }
 
   // The names of buffers the body writes: element by element, or by
   // passing them to a call's `out` or `inout` parameter.
@@ -23813,7 +23837,571 @@ class Gen {
                b_.getStringAttr(cat("the iteration owns the cell it ",
                                     std::string(write ? "writes" : "reads"),
                                     " in '", buf->name, "' (", by, ")")));
+    spread_->goals.insert(
+        {buf->value.getAsOpaquePointer(), idx.getAsOpaquePointer()});
     return true;
+  }
+
+  // --- every access of a spread's body (#1688) -----------------------------
+  //
+  // ownedHere makes the goals of accesses written `name.[e]`. A buffer can
+  // be reached in other ways: a field of an element, a slice or a record's
+  // buffer passed to a call, a view made before the spread or in its body,
+  // a call of a generic function. So once the body is generated, each op in
+  // it that reaches a buffer is looked at, whatever its source was: a
+  // buffer that some iteration may write is accessed only at cells the
+  // iteration owns.
+
+  // One buffer an op of the body reaches.
+  struct SpreadAccess {
+    mlir::Operation *op;
+    Value buffer; // as the op has it
+    Value index;  // of a load or store; null for the whole buffer
+    bool write;
+    bool published;     // by a collective, so every iteration may read it
+    std::string callee; // the function it is passed to
+    // The buffer it is a view of that was there before the body, and the
+    // slices taken of it since, innermost last. No view when it is reached
+    // in a way that does not say which of its cells are meant, such as
+    // through a call's result.
+    Value view;
+    llvm::SmallVector<SliceOp> slices;
+    std::vector<StorageKey> storage;
+  };
+
+  // Whether `v` was there before the body `in` of a spread, or is a
+  // parameter of the function with a footprint whose body it is.
+  static bool before(Value v, mlir::Region &in) {
+    if (auto a = mlir::dyn_cast<mlir::BlockArgument>(v))
+      if (mlir::isa<mlir::func::FuncOp>(a.getOwner()->getParentOp()))
+        return true;
+    return !in.isAncestor(v.getParentRegion());
+  }
+
+  // What storage a value's buffers may lie in: every value they can come
+  // from, by following what each op was given. A result a call made itself,
+  // such as a vector it returns, is storage of its own.
+  void collectStorage(Value v, mlir::Region &in, std::vector<StorageKey> &out,
+                      std::set<void *> &seen) {
+    v = fieldSource(v);
+    if (!holdsStorage(v.getType()) ||
+        !seen.insert(v.getAsOpaquePointer()).second)
+      return;
+    auto add = [&](StorageKey k) {
+      if (!llvm::is_contained(out, k))
+        out.push_back(std::move(k));
+    };
+    if (Value src = castSource(v))
+      return collectStorage(src, in, out, seen);
+    if (auto s = v.getDefiningOp<SliceOp>())
+      return collectStorage(s.getBuffer(), in, out, seen);
+    if (auto f = v.getDefiningOp<FieldOp>()) {
+      std::vector<StorageKey> base;
+      collectStorage(f->getOperand(0), in, base, seen);
+      for (StorageKey &k : base) {
+        k.second.push_back(f.getField());
+        add(std::move(k));
+      }
+      return;
+    }
+    // An element that holds slices: what they view is not the buffer's own
+    // cells.
+    if (auto ld = v.getDefiningOp<LoadOp>()) {
+      std::vector<StorageKey> base;
+      collectStorage(ld.getBuffer(), in, base, seen);
+      for (StorageKey &k : base) {
+        k.second.push_back("[]");
+        add(std::move(k));
+      }
+      return;
+    }
+    mlir::Operation *from = v.getDefiningOp();
+    if (!from) {
+      auto a = mlir::cast<mlir::BlockArgument>(v);
+      from = a.getOwner()->getParentOp();
+      if (mlir::isa<mlir::func::FuncOp>(from))
+        return add({v, {}});
+    } else {
+      add({v, {}});
+      // A record that owns its slices and lends none was made whole, and
+      // what a call made before the body borrows, its local says
+      // (lentFrom).
+      if (mlir::isa<mlir::func::CallOp>(from) &&
+          (before(v, in) ||
+           (ownsSlices(v.getType()) && !mayBorrow(v.getType()))))
+        return;
+    }
+    for (Value x : from->getOperands())
+      collectStorage(x, in, out, seen);
+    for (mlir::Region &r : from->getRegions())
+      for (Block &b : r)
+        if (!b.empty() && b.back().hasTrait<mlir::OpTrait::IsTerminator>())
+          for (Value x : b.back().getOperands())
+            collectStorage(x, in, out, seen);
+  }
+
+  // Whether a value of type `t` holds buffers, itself or in its fields. A
+  // spec field is erased with its record's proof.
+  bool holdsStorage(Type t, unsigned depth = 0) {
+    if (!t || depth > 8)
+      return false;
+    if (mlir::isa<ArrayType, SliceType>(t))
+      return true;
+    if (auto rt = mlir::dyn_cast<RecordType>(t))
+      for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+        if (!rt.isSpecField(i) && holdsStorage(f, depth + 1))
+          return true;
+    return false;
+  }
+
+  // The buffers a value holds, each read from its fields.
+  void storageLeaves(Location l, Value v, llvm::SmallVectorImpl<Value> &out,
+                     llvm::SmallVectorImpl<mlir::Operation *> &reads,
+                     unsigned depth = 0) {
+    if (mlir::isa<ArrayType, SliceType>(v.getType())) {
+      out.push_back(v);
+      return;
+    }
+    auto rt = mlir::dyn_cast<RecordType>(v.getType());
+    if (!rt || depth > 8)
+      return;
+    for (auto [i, name] : llvm::enumerate(rt.getFieldNames()))
+      if (!rt.isSpecField(i) && holdsStorage(rt.getFieldTypes()[i])) {
+        auto f = create<FieldOp>(l, rt.getFieldTypes()[i], v, name);
+        reads.push_back(f);
+        storageLeaves(l, f, out, reads, depth + 1);
+      }
+  }
+
+  // Finds the view an access goes through: its buffer without the slices
+  // taken in the body, when that was there before it. A field of a record
+  // from before the body is, and is read again at `start`, ahead of it.
+  void placeAccess(SpreadAccess &a, mlir::Region &in, OpBuilder &start,
+                   llvm::SmallVectorImpl<mlir::Operation *> &reads) {
+    std::set<void *> seen;
+    collectStorage(a.buffer, in, a.storage, seen);
+    Value v = fieldSource(a.buffer);
+    while (!before(v, in)) {
+      auto s = v.getDefiningOp<SliceOp>();
+      if (!s)
+        break;
+      a.slices.insert(a.slices.begin(), s);
+      v = fieldSource(s.getBuffer());
+    }
+    if (before(v, in)) {
+      a.view = v;
+      return;
+    }
+    llvm::SmallVector<FieldOp> path;
+    while (auto f = v.getDefiningOp<FieldOp>()) {
+      path.push_back(f);
+      v = fieldSource(f->getOperand(0));
+    }
+    if (path.empty() || !before(v, in))
+      return;
+    for (FieldOp f : llvm::reverse(path)) {
+      mlir::IRMapping map;
+      map.map(f->getOperand(0), v);
+      reads.push_back(start.clone(*f, map));
+      v = reads.back()->getResult(0);
+    }
+    a.view = v;
+  }
+
+  // Two buffer values that are one view: the same value, or the same field
+  // of one record.
+  static bool sameView(Value a, Value b) {
+    return a && b && sameStorage(fieldSource(a), fieldSource(b));
+  }
+
+  // Whether two accesses may reach one buffer: some storage in common, or,
+  // where one is of a buffer whose elements hold slices, what those view.
+  // `lent` says whether two values from before the body may share storage
+  // although they are different values.
+  static bool mayMeet(
+      const SpreadAccess &a, const SpreadAccess &b,
+      llvm::function_ref<bool(const StorageKey &, const StorageKey &)> lent) {
+    for (const StorageKey &x : a.storage)
+      for (const StorageKey &y : b.storage) {
+        if (x.first != y.first) {
+          if (lent(x, y))
+            return true;
+          continue;
+        }
+        const auto &p = x.second.size() < y.second.size() ? x : y;
+        const auto &q = x.second.size() < y.second.size() ? y : x;
+        const SpreadAccess &whole = &p == &x ? a : b;
+        if (!std::equal(p.second.begin(), p.second.end(), q.second.begin()))
+          continue;
+        // A load or store of a slot does not touch what its slices view.
+        if (p.second.size() < q.second.size() &&
+            q.second[p.second.size()] == "[]" && whole.index)
+          continue;
+        return true;
+      }
+    return false;
+  }
+
+  // The local or parameter a value from before the body is, if any.
+  BindingPtr bindingOf(Value v) {
+    for (const auto &scope : scopes_)
+      for (const auto &[name, b] : scope)
+        if (b->value && !b->spec &&
+            (b->value == v || fieldSource(b->value) == v))
+          return b;
+    return nullptr;
+  }
+
+  // The locals and parameters whose storage a value from before the body
+  // may lie in: its own, and all it borrows from or holds, through any
+  // number of loans. Two buffers one allocator lent are apart, so a region
+  // is not one of them.
+  void lentFrom(Value v, mlir::Region &in, std::set<const Binding *> &out,
+                std::set<void *> &seen) {
+    if (!seen.insert(v.getAsOpaquePointer()).second)
+      return;
+    if (BindingPtr b = bindingOf(v))
+      return lentFrom(b, out);
+    auto call = v.getDefiningOp<mlir::func::CallOp>();
+    if (!call)
+      return;
+    for (Value x : call.getOperands()) {
+      std::vector<StorageKey> keys;
+      std::set<void *> visited;
+      collectStorage(x, in, keys, visited);
+      for (const StorageKey &k : keys)
+        lentFrom(k.first, in, out, seen);
+    }
+  }
+  static void lentFrom(const BindingPtr &b, std::set<const Binding *> &out) {
+    if (b->region || b->selfLent || !out.insert(b.get()).second)
+      return;
+    for (const auto *from : {&b->lenders, &b->holds})
+      for (const BindingPtr &x : *from)
+        lentFrom(x, out);
+  }
+
+  // A buffer's name for an error or a goal: `v`, or `v.data` for a field.
+  std::string viewName(Value v) {
+    if (BindingPtr b = bindingOf(v))
+      return b->name;
+    if (auto f = v.getDefiningOp<FieldOp>())
+      return cat(viewName(f->getOperand(0)), ".", f.getField().str());
+    if (Value root = storageBuffer(v); root && root != v)
+      return viewName(root);
+    return "a buffer";
+  }
+
+  // Checks what the ops of a spread's body `in` reach, once it is
+  // generated, or of a function with a footprint. `loop` is the spread, or
+  // null for a function. Each buffer the body writes that `written` does
+  // not name is added to `found`, so that the caller forgets what the
+  // other iterations write in it.
+  bool checkSpreadAccesses(
+      const Node &n, mlir::Region &in, mlir::Operation *loop,
+      std::vector<std::pair<Value, BindingPtr>> *found = nullptr) {
+    // The ops still there: a read that became a borrow took its store back.
+    std::set<mlir::Operation *> alive;
+    in.walk([&](mlir::Operation *op) { alive.insert(op); });
+    auto noted = std::move(spread_->accesses);
+    spread_->accesses.clear();
+    // What this makes is not code of the body.
+    llvm::SaveAndRestore<bool> ghost(ghost_, true);
+    OpBuilder::InsertionGuard guard(b_);
+    OpBuilder start(&ctx_);
+    if (loop)
+      start.setInsertionPoint(loop);
+    else
+      start.setInsertionPointToStart(&in.front());
+
+    auto ownBinding = [&](Value view) -> BindingPtr {
+      for (const std::string &name : spread_->written) {
+        BindingPtr b = lookup(name);
+        if (b && spread_->outside.count(b.get()) && sameView(b->value, view))
+          return b;
+      }
+      return nullptr;
+    };
+    std::vector<SpreadAccess> all;
+    llvm::SmallVector<mlir::Operation *> leaves;
+    for (const auto &access : noted) {
+      mlir::Operation *op = access.first;
+      const std::set<std::string> &halo = access.second;
+      if (!alive.count(op) || op->hasAttr("pia.in_contract"))
+        continue;
+      auto add = [&](Value buffer, Value index, bool write,
+                     std::string callee) {
+        SpreadAccess a{op, buffer, index, write, false, std::move(callee),
+                       {}, {},     {}};
+        // Spec state is erased: each iteration's proof has its own.
+        if (isSpecState(buffer))
+          return;
+        placeAccess(a, in, start, leaves);
+        // Only storage from before the body is shared.
+        if (llvm::none_of(a.storage, [&](const StorageKey &k) {
+              return before(k.first, in);
+            }))
+          return;
+        for (const std::string &name : halo)
+          if (BindingPtr b = lookup(name); b && sameView(b->value, a.view))
+            a.published = true;
+        all.push_back(std::move(a));
+      };
+      if (auto ld = mlir::dyn_cast<LoadOp>(op)) {
+        add(ld.getBuffer(), ld.getIndex(), false, "");
+      } else if (auto st = mlir::dyn_cast<StoreOp>(op)) {
+        add(st.getBuffer(), st.getIndex(), true, "");
+      } else if (auto cp = mlir::dyn_cast<CopyOp>(op)) {
+        add(cp.getSrc(), Value(), false, "");
+        add(cp.getDst(), Value(), true, "");
+      } else if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
+        std::string name = call.getCallee().str();
+        auto it = sigs_.find(name);
+        const sema::FuncSig *sig = it == sigs_.end() ? nullptr : &it->second;
+        for (auto [i, x] : llvm::enumerate(call.getOperands())) {
+          bool known = sig && i < sig->params.size();
+          if (!holdsStorage(x.getType()) || (known && sig->params[i].spec))
+            continue;
+          b_.setInsertionPoint(op);
+          llvm::SmallVector<Value> parts;
+          storageLeaves(op->getLoc(), x, parts, leaves);
+          for (Value part : parts)
+            add(part, Value(), !known || mayWriteThrough(sig->params[i]), name);
+        }
+      }
+    }
+
+    auto lent = [&](const StorageKey &x, const StorageKey &y) {
+      std::set<const Binding *> a, b;
+      std::set<void *> seen, visited;
+      lentFrom(x.first, in, a, seen);
+      lentFrom(y.first, in, b, visited);
+      return llvm::any_of(a, [&](const Binding *k) { return b.count(k); });
+    };
+    // What some iteration may write. A function's footprint says so.
+    std::vector<const SpreadAccess *> writes;
+    for (const SpreadAccess &a : all)
+      if (a.write && (loop || (a.view && ownBinding(a.view))))
+        writes.push_back(&a);
+    if (!loop)
+      for (const SpreadAccess &a : all)
+        if (a.view && ownBinding(a.view))
+          writes.push_back(&a);
+
+    bool ok = true;
+    std::set<std::pair<void *, void *>> goals = std::move(spread_->goals);
+    std::vector<std::pair<Value, Value>> apart; // pairs of views, once each
+    // `v.[i].a <- e` reads the element and writes it back: one goal, for
+    // the write.
+    std::set<std::pair<void *, void *>> stored;
+    for (const SpreadAccess *w : writes)
+      if (w->write && w->index)
+        stored.insert(
+            {w->buffer.getAsOpaquePointer(), w->index.getAsOpaquePointer()});
+    for (const SpreadAccess &a : all) {
+      Location l = a.op->getLoc();
+      auto met = llvm::make_filter_range(
+          writes, [&](const SpreadAccess *w) { return mayMeet(a, *w, lent); });
+      if (met.empty())
+        continue;
+      if (a.published && !a.write)
+        continue;
+      std::string name = viewName(a.view ? a.view : a.buffer);
+      if (a.published) {
+        fail(n, cat("'", name,
+                    "' was passed to a collective, which published it: every "
+                    "iteration may read any of its cells and none may write "
+                    "it until the next collective (ADR 0086)"));
+        ok = false;
+        break;
+      }
+      // Two ways to one buffer: views of it that share no cell, or an
+      // error.
+      for (const SpreadAccess *w : met) {
+        if (a.view && w->view && sameView(a.view, w->view))
+          continue;
+        if (a.view && w->view &&
+            llvm::any_of(apart, [&](const std::pair<Value, Value> &p) {
+              return (sameView(p.first, a.view) &&
+                      sameView(p.second, w->view)) ||
+                     (sameView(p.first, w->view) && sameView(p.second, a.view));
+            }))
+          continue;
+        Value x = a.view ? storageBuffer(a.view) : Value();
+        Value y = w->view ? storageBuffer(w->view) : Value();
+        if (!loop || !x || !y || !sameView(x, y)) {
+          failAt(n, l,
+                 cat(a.callee.empty()
+                         ? cat("this ", a.write ? "write" : "read", " of ")
+                         : cat("'", a.callee, "' is passed "),
+                     a.view ? cat("'", name, "'") : "a buffer",
+                     a.view ? "" : " made in this spread's body",
+                     a.callee.empty() ? "" : ", which",
+                     " may share storage with '",
+                     viewName(w->view ? w->view : w->buffer),
+                     "', which the spread writes: index the buffer itself, or "
+                     "a slice of it, so that the cells each iteration reaches "
+                     "can be proved its own (ADR 0060)"));
+          ok = false;
+          break;
+        }
+        apart.push_back({a.view, w->view});
+        b_.setInsertionPoint(loop);
+        apartGoal(l, spanOf(l, a.view), spanOf(l, w->view),
+                  cat("'", name, "' and '", viewName(w->view),
+                      "', which this spread's iterations share, do not "
+                      "overlap"),
+                  "");
+      }
+      if (!ok)
+        break;
+      if (!a.view) {
+        failAt(n, l,
+               "this reaches a buffer the spread writes through a value chosen "
+               "or returned in its body, so the cells each iteration reaches "
+               "are not known: index the buffer itself, or a slice of it (ADR "
+               "0060)");
+        ok = false;
+        break;
+      }
+      BindingPtr named = ownBinding(a.view);
+      // A buffer passed on by name was checked at the call.
+      if (named && !a.callee.empty() && a.slices.empty())
+        continue;
+      if (!named && spread_->collectives) {
+        failAt(n, l,
+               cat("a spread with collectives writes '", name,
+                   "' in a way that a collective cannot follow yet: write it "
+                   "by name, as in 'b.[i] <- v' (ADR 0086)"));
+        ok = false;
+        break;
+      }
+      BindingPtr owner = ownerOfView(a.view);
+      if (a.write && !named && found &&
+          llvm::none_of(
+              *found, [&](const auto &f) { return sameView(f.first, a.view); }))
+        found->push_back({a.view, owner});
+      if (a.index && !goals
+                          .insert({a.buffer.getAsOpaquePointer(),
+                                   a.index.getAsOpaquePointer()})
+                          .second)
+        continue;
+      SpreadAccess shown = a;
+      shown.write |= a.index && stored.count({a.buffer.getAsOpaquePointer(),
+                                              a.index.getAsOpaquePointer()});
+      ownedAccess(shown, name, owner);
+    }
+    // The field reads that turned out to name nothing are not code.
+    for (mlir::Operation *f : llvm::reverse(leaves)) {
+      bool kept = found && llvm::any_of(*found, [&](const auto &x) {
+                    return x.first == f->getResult(0);
+                  });
+      if (f->use_empty() && !kept)
+        f->erase();
+    }
+    return ok;
+  }
+
+  bool isSpecState(Value v) {
+    for (const auto &scope : scopes_)
+      for (const auto &[name, b] : scope)
+        if (b->spec && b->value && b->value == storageBuffer(v))
+          return true;
+    return false;
+  }
+
+  // The owner array `@owns` gives a view, or null for the identity.
+  BindingPtr ownerOfView(Value view) {
+    for (const auto &[name, owner] : spread_->owners)
+      if (BindingPtr b = lookup(name); b && sameView(b->value, view))
+        return owner;
+    return nullptr;
+  }
+
+  // The goal that the iteration owns every cell of its view that `a`
+  // reaches.
+  void ownedAccess(const SpreadAccess &a, const std::string &name,
+                   const BindingPtr &owner) {
+    Location l = a.op->getLoc();
+    b_.setInsertionPoint(a.op);
+    Type usize = types_.usize();
+    auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
+    // The slices' bounds goals make these sums exact.
+    auto plus = [&](Value x, Value y) -> Value {
+      return exactWrap(create<AddOp>(l, usize, x, y, wrap));
+    };
+    auto cell = [&](Value i) -> Value {
+      return create<FromIndexOp>(l, usize, i);
+    };
+    Value from;
+    for (SliceOp s : a.slices)
+      from = from ? plus(from, cell(s.getLo())) : cell(s.getLo());
+    std::string by = owner ? cat(owner->name, ".[c] = ", spread_->var)
+                           : cat("c = ", spread_->var);
+    Value ok;
+    if (a.index) {
+      Value at = from ? plus(from, cell(a.index)) : cell(a.index);
+      ok = ownedCell(l, at, from ? Value() : a.index, owner);
+    } else {
+      Value len = cell(create<LenOp>(l, b_.getIndexType(), a.buffer));
+      if (!from)
+        from = cell(create<mlir::arith::ConstantIndexOp>(l, 0));
+      Value to = plus(from, len);
+      if (owner) {
+        auto all = create<contract::ForallOp>(l, b_.getI1Type());
+        all->setAttr("pia.binder", b_.getStringAttr("c"));
+        OpBuilder::InsertionGuard guard(b_);
+        Block *block = b_.createBlock(&all->getRegion(0), {}, {usize}, {l});
+        Value c = block->getArgument(0);
+        Value in =
+            create<mlir::arith::AndIOp>(l, cmp(l, CmpPredicate::le, from, c),
+                                        cmp(l, CmpPredicate::lt, c, to));
+        create<contract::YieldOp>(
+            l, implies(l, in, ownedCell(l, c, Value(), owner)));
+        ok = all->getResult(0);
+      } else {
+        Value zero = cell(create<mlir::arith::ConstantIndexOp>(l, 0));
+        Value one = cell(create<mlir::arith::ConstantIndexOp>(l, 1));
+        ok = create<mlir::arith::OrIOp>(
+            l, cmp(l, CmpPredicate::eq, len, zero),
+            create<mlir::arith::AndIOp>(
+                l, cmp(l, CmpPredicate::eq, len, one),
+                cmp(l, CmpPredicate::eq, from, spread_->iv)));
+      }
+    }
+    if (ok.getDefiningOp<contract::ForallOp>())
+      b_.setInsertionPoint(a.op);
+    auto as = create<contract::AssertOp>(l, ok);
+    as->setAttr("pia.claim",
+                b_.getStringAttr(
+                    a.callee.empty()
+                        ? cat("the iteration owns the cell it ",
+                              a.write ? "writes" : "reads", " in '", name,
+                              "' (", by, ")")
+                        : cat("the iteration owns every cell it passes to '",
+                              a.callee, "' of '", name, "' (", by, ")")));
+  }
+
+  // Whether the iteration owns cell `c`, or `at` as an index.
+  Value ownedCell(Location l, Value c, Value at, const BindingPtr &owner) {
+    if (owner)
+      c = create<LoadOp>(l, elementType(owner->type), owner->value,
+                         at ? at : toIndex(l, c));
+    return cmp(l, CmpPredicate::eq, c, spread_->iv);
+  }
+
+  // `fail` at the node of `n` that an op was made for.
+  void failAt(const Node &n, Location l, const std::string &message) {
+    const Node *at = nullptr;
+    std::function<void(const Node &)> find = [&](const Node &x) {
+      if (!at && loc(x) == l)
+        at = &x;
+      for (const NodePtr &k : x.kids)
+        if (k && !at)
+          find(*k);
+    };
+    find(n);
+    fail(at ? *at : n, message);
   }
 
   // The `@owns` attributes of the function being generated.
@@ -24111,6 +24699,19 @@ class Gen {
         r = std::nullopt;
       if (r && !mustUse(*r, body))
         r = std::nullopt;
+      // The buffers written in other ways than by name: like the named
+      // ones, each starts with the iteration's own cells as they were.
+      std::vector<std::pair<Value, BindingPtr>> found;
+      if (r && !checkSpreadAccesses(n, forOp.getRegion(), forOp, &found))
+        r = std::nullopt;
+      if (r)
+        for (auto &[view, owner] : found) {
+          OpBuilder::InsertionGuard atStart(b_);
+          b_.setInsertionPointAfter(i.getDefiningOp());
+          auto h = create<contract::HavocOthersOp>(
+              l, view, i, owner ? owner->value : Value());
+          h->setAttr("pia.from_start", b_.getUnitAttr());
+        }
       // Each `ensures` is proved at the end of one iteration, with every
       // cell of a written buffer that another iteration owns forgotten,
       // so it holds whatever the others write (ADR 0060). A buffer the
@@ -24127,6 +24728,9 @@ class Gen {
               owner != spread_->owners.end() ? owner->second->value : Value();
           create<contract::HavocOthersOp>(l, wb->value, spread_->iv, ov);
         }
+        for (auto &[view, owner] : found)
+          create<contract::HavocOthersOp>(l, view, spread_->iv,
+                                          owner ? owner->value : Value());
         for (const syntax::NodePtr &a : annots.kids) {
           SpreadScope saved = *spread_;
           spread_.reset();
