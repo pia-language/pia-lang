@@ -804,6 +804,7 @@ std::string harness(const std::vector<RunCase> &cases) {
     if (!c.unrunnable.empty())
       continue;
     std::vector<std::string> params;
+    params.reserve(c.paramTypes.size());
     for (const CType &t : c.paramTypes)
       params.push_back(t.byAddress ? cat(t.name, " *") : t.name);
     for (const Probe &p : c.probes)

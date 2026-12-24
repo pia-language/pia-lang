@@ -309,8 +309,10 @@ void boundsIn(Value guard, Value x, llvm::SmallVectorImpl<Bound> &out) {
 // `forall`'s hypotheses, `g ==> h ==> p`, or an `exists`'s conjuncts.
 void quantifierBounds(Value body, bool isForall, Value x,
                       llvm::SmallVectorImpl<Bound> &out) {
-  if (!isForall)
-    return boundsIn(body, x, out);
+  if (!isForall) {
+    boundsIn(body, x, out);
+    return;
+  }
   while (auto o = body.getDefiningOp<mlir::arith::OrIOp>()) {
     Value guard = negated(o.getLhs());
     if (!guard)
@@ -1344,8 +1346,10 @@ struct ExecuteContractsPass
   }
   void runOnOperation() override {
     ExecutedContracts out;
-    if (mlir::failed(executeContracts(getOperation(), out)))
-      return signalPassFailure();
+    if (mlir::failed(executeContracts(getOperation(), out))) {
+      signalPassFailure();
+      return;
+    }
     for (const NotRunnable &n : out.notRunnable)
       getOperation().lookupSymbol(n.function)->emitRemark()
           << "clause " << n.clause << " has no code: " << n.why;
