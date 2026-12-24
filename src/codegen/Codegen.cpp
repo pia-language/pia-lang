@@ -13,6 +13,7 @@
 #include "codegen/RowReads.h"
 #include "codegen/SliceBuffers.h"
 #include "codegen/SlimSlices.h"
+#include "codegen/StackCheck.h"
 #include "codegen/TailReturns.h"
 #include "codegen/Vectorize.h"
 #include "gpu/Place.h"
@@ -3774,6 +3775,7 @@ void eraseContracts(mlir::ModuleOp module) {
         f->hasAttr(PiaDialect::getAxiomAttrName()))
       f.erase();
   // What is left is the code the proofs were about.
+  markStackSources(module);
   fenceEscapingProducts(module);
 }
 
@@ -4311,6 +4313,15 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
       for (auto [i, t] : llvm::enumerate(op.getResultTypes()))
         if (auto e = ext(t)) decl.setResultAttr(i, *e, b.getUnitAttr());
     }
+    // What each C function is trusted to use of the stack (ADR 0119): the
+    // most any declaration of it says.
+    for (ForeignOp op : foreign)
+      if (auto n = op->getAttrOfType<mlir::IntegerAttr>("pia.stack_extern")) {
+        mlir::Operation *decl = module.lookupSymbol(op.getSymbol());
+        auto old = decl->getAttrOfType<mlir::IntegerAttr>("pia.stack_extern");
+        if (!old || old.getInt() < n.getInt())
+          decl->setAttr("pia.stack_extern", n);
+      }
     // The trust marks are for the verifier and --trust-report only.
     module.walk([](mlir::Operation *op) {
       op->removeAttr("pia.extern");
@@ -6118,6 +6129,9 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
   for (const Entry &e : entries)
     if (ends.contains(e.internal))
       ends.insert(e.cname);
+  // An export's by-value entry only calls its by-reference one, which has
+  // the source's frame.
+  std::vector<StackMark> stacks = takeStackMarks(module);
   PiaSignatures piaSigs = collectPiaSignatures(module);
   if (mlir::failed(pm.run(module))) return mlir::failure();
   // One global per instance of a generic type's static in the program,
@@ -6169,6 +6183,7 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
   // conventions, are built.
   slimSlices(module, piaSigs);
   markEnds(module, ends);
+  putStackMarks(module, stacks);
   // Last, once every function exists and has its final linkage.
   if (debugInfo)
     addDebugScopes(module, optLevel > 0);
@@ -6861,6 +6876,12 @@ bool writeThinLTOBitcode(llvm::Module &module, const Options &options,
             "`piac --link` (ADR 0052, section 6)");
     return false;
   }
+  if (hasStackBounds(module)) {
+    error = "a stack bound is checked against the frames piac lays out, and "
+            "a ThinLTO link lays them out again; link the module with `piac "
+            "--link`, which checks them (ADR 0119, section 3)";
+    return false;
+  }
   std::unique_ptr<llvm::TargetMachine> tm = targetMachine(options, error);
   if (!tm)
     return false;
@@ -7021,6 +7042,12 @@ bool emitObject(llvm::Module &module, const Options &options,
   std::unique_ptr<llvm::TargetMachine> tm = targetMachine(options, error);
   if (!tm) return false;
   dropAssumes(module);
+  // A stack bound is checked against the frames as they are laid out (ADR
+  // 0119, section 3).
+  if (hasStackBounds(module)) {
+    bindSupportEagerly(module);
+    return emitCheckingStacks(module, *tm, os, assembly, error);
+  }
   llvm::legacy::PassManager pm;
   if (tm->addPassesToEmitFile(pm, os, nullptr,
                               assembly ? llvm::CodeGenFileType::AssemblyFile

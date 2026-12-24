@@ -40,6 +40,16 @@ The location is written the way piac prints it. Accepted obligations are still r
 
 How long each stage takes, for the demos and the codegen benchmarks, is on [Build times](build-times.md).
 
+## Stack bounds
+
+A proof over `frame f` is only as good as the frames the code generator lays out, so they are checked at the end of code generation, after inlining, spilling and register allocation ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md), section 3). When a module has a `costs stack` clause, a machine pass that runs just before the assembly printer records each function's frame and the calls that are left in its machine code. A frame counts the locals and spills, the return address on x86_64, what realigning the stack pointer can skip, the arguments pushed at calls, and what a leaf keeps in the red zone below the stack pointer. Then:
+
+- **A literal bound** is compared with the deepest chain of calls in the object. More than the bound is an error with the chain, such as `'pid' uses 272 bytes of stack, more than its bound of 128: the frames are pid (16), then getpid (256)`, and no object is written.
+- **A bound over `frame f`** was proved for every frame size, so the object check is that the code has the shape the proof assumed: no frame whose size is known only when it runs, no frame over 2 GiB, and no call that nothing bounds, including the ones the compiler added.
+- **A call out of the object** counts what is known of it: an extern's `@stack(n)`, an imported function's bound from its interface, and 512 bytes for the memory routines LLVM calls by itself, such as `memcpy`. On x86_64 those are bound eagerly in such a module, so the dynamic linker's resolver never runs on the caller's stack.
+
+`piac --link` keeps the bounds through the bitcode and checks them again in the linked object, whose frames are different. `--emit=bc` refuses a module with stack bounds, because a ThinLTO link lays the frames out after piac is done. tests/codegen/stack_limits.pia and stack_exceeded.pia check both targets.
+
 ## Types
 
 A range type is stored in the smallest machine integer that holds its range: 8, 16, 32, 64 or 128 bits. It is signed if the range contains a negative value. So `u8` and `int{0..200}` become `i8`, `i8` stays `i8`, and `int{-1..200}` becomes `i16`. `bool` is `i1`, and an index is `index`.

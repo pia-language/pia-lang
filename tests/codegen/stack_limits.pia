@@ -1,0 +1,42 @@
+(* Stack bounds given as numbers (ADR 0119, section 2): `costs stack <= 512`
+   makes no goal, since only the object knows a frame. The compiler adds up
+   the frames of what it emitted, inlined and spilled as it is, and refuses
+   an object, or a linked program, that uses more than the bound.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=obj -o %t/x.o --bitcode=%t/x.bc --target=x86_64-unknown-linux-gnu %s
+// RUN: piac --link -o %t/linked.o --target=x86_64-unknown-linux-gnu %t/x.bc
+// RUN: piac --emit=obj -o %t/a.o --bitcode=%t/a.bc --target=aarch64-unknown-linux-gnu %s
+// RUN: piac --link -o %t/linked_a.o --target=aarch64-unknown-linux-gnu %t/a.bc
+// RUN: piac --emit=obj -o %t/m.o --target=arm64-apple-macosx14.0.0 %s
+// RUN: piac --verify --trust-report %s | FileCheck %s
+*)
+module Stack.Limits : Limits
+
+interface Limits = sig
+  let sum : (n : u8) -> u64
+  let pid : (x : u16) -> u32
+  let deep : (n : u8) -> u64
+end
+
+(* The array is in the frame: 1 KiB and a little more. *)
+let sum (n : u8) : u64
+  costs stack <= 1200
+= let xs : mutable [u64; 128] = zeros in
+  for i in 0 .. 128 do xs.[i] <- i ^ n done;
+  let s : mutable u64 = 0 in
+  for i in 0 .. 128 do s <- s +| xs.[i] done;
+  s
+
+(* A foreign function's depth is trusted, and reported. *)
+let getpid () : i32 @stack(256) ensures true = extern "getpid"
+
+let pid (x : u16) : u32
+  costs stack <= 320
+= if getpid = 0 then 1 else x + 1
+
+let deep (n : u8) : u64
+  costs stack <= 2400
+= sum n +| sum (n / 2)
+
+(* CHECK: trusted: that 'getpid' uses at most 256 bytes of stack, by @stack
+*)

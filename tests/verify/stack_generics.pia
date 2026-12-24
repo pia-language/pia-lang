@@ -1,0 +1,32 @@
+(* A concept's requirement and an interface may bound their stack, as they
+   bound other counters (ADR 0119, section 2). A generic is proved once from
+   the concept's bound, and an instance's function is held to it in the
+   object. `cost of g x` in a stack bound is g's bound by name.
+// RUN: piac --verify %s 2>&1 | FileCheck %s
+// RUN: rm -rf %t && mkdir -p %t && piac --emit=obj -o %t/x.o %s
+*)
+module Stack.Generics : S
+
+interface S = sig
+  let f : (x : u16) -> u32
+end
+
+let meta Small (t : type) : concept = sig
+  let poke : (x : t) -> u32
+    costs stack <= 64
+end
+let poke (x : u16) : u32 = x + 1
+let poke (x : u32) : u32 = x / 2
+let run (t : type where Small t) (x : t) : u32
+  costs stack <= frame run + 64
+= poke x
+let rlit (t : type where Small t) (x : t) : u32
+  costs stack <= 200
+= poke x +| 3
+let f (x : u16) : u32
+  costs stack <= frame f + cost of run x + cost of rlit x
+= run x +| rlit x
+
+(* CHECK-DAG: piac: note: {{[0-9]+}} stack bounds in bytes not checked here; compiling the module checks each against its frames
+   CHECK-DAG: 0 failed, 0 skipped
+*)
