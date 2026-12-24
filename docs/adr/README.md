@@ -93,26 +93,26 @@ Check each of these, and say in the ADR how it holds:
 | [0075](0075-codegen-benchmarks-against-c-cpp-rust-zig.md) | Codegen is benchmarked against C, C++, Rust and Zig on public problems, same algorithm first, counted in instructions on Linux and timed on Apple Silicon | Accepted |
 | [0076](0076-transparent-exports.md) | Transparent exports: an exported function the verifier can unfold is exported with its body, so a module boundary never changes what proves; `@opaque` keeps one contract-only | Proposed |
 | [0077](0077-definitions-inherit-interface-contracts.md) | A definition that states no contract takes the contract of the interface that lists it, so a module writes each contract once | Accepted |
-| [0078](0078-pia-lib-ops-with-proved-substitutions.md) | Library functions lower to `pia_lib.call`, a Pia-owned op whose meaning is its Pia body; a late pass expands it or substitutes an upstream op through a rule proved against the body | Proposed |
+| [0078](0078-pia-lib-ops-with-proved-substitutions.md) | Library functions lower to `pia_lib.call`, a Pia-owned op whose meaning is its Pia body; a late pass expands it or substitutes an upstream op through a rule proved against the body | Accepted |
 | [0079](0079-pia-module-format.md) | Pia IR: a versioned op schema Pia controls, in lock-step with piac, encoding every op piac uses, with deprecations and migrations, not MLIR bytecode | Proposed |
-| [0080](0080-release-0-1-0-gates.md) | Releases ship their libraries in .0 and finish their demo in patches; tracking labels; the gates for 0.1.0 (sections 1 and 2 superseded by 0118) | Proposed |
+| [0080](0080-release-0-1-0-gates.md) | Releases ship their libraries in .0 and finish their demo in patches; tracking labels; the gates for 0.1.0 (sections 1 and 2 superseded by 0118) | Accepted |
 | [0081](0081-release-0-2-0-gates.md) | Milestone, embedding and networking (was release 0.2.0): an embeddable REPL and proved networking (HTTP/2, TLS through BoringSSL, gRPC) | Proposed |
 | [0082](0082-release-0-3-0-gates.md) | Milestone, data (was release 0.3.0): a SQL DSL and a proved embedded database | Proposed; amended by 0134: SQL/PGQ graph queries join the milestone |
 | [0083](0083-release-0-4-0-gates.md) | Milestone, C++ interoperability (was release 0.4.0): an FFI to C++ and a proof that Pia subsumes C++ interfaces | Proposed |
 | [0084](0084-release-0-5-0-gates.md) | Milestone, a solver in Pia (was release 0.5.0): a SAT and SMT solver written in Pia, beside Z3 | Proposed; amended by 0122: the checker is the proved part, and the engines are ordered by the goal survey |
 | [0085](0085-release-1-0-gates.md) | Milestone, Pia in Pia (was release 1.0, which 0118 redefines): a Pia front end in Pia over Pia IR | Proposed |
-| [0086](0086-spread-collectives.md) | Collectives in a `spread`: `all_reduce` and `halo_exchange`, proved to match by uniform control flow, run as phases on the async runtime | Proposed |
-| [0087](0087-simd-vectors-as-a-library-type.md) | SIMD vectors are a library type, `simd t k` in `Pia.Simd`, lowered to MLIR `vector` values | Proposed |
-| [0088](0088-theories-cross-module-boundaries.md) | Theories cross module boundaries: exported declarations, modelled or trusted status, and generated instances built in the importer | Proposed |
-| [0089](0089-shared-loop-invariants.md) | Loop invariants every iteration of a spread shares at a collective | Proposed |
-| [0090](0090-shape-generic-linalg-through-theories-and-metaprograms.md) | Pia.Linalg is a theory of shape-generic ops, written by metaprograms and proved once for every shape | Proposed |
+| [0086](0086-spread-collectives.md) | Collectives in a `spread`: `all_reduce` and `halo_exchange`, proved to match by uniform control flow, run as phases on the async runtime | Accepted |
+| [0087](0087-simd-vectors-as-a-library-type.md) | SIMD vectors are a library type, `simd t k` in `Pia.Simd`, lowered to MLIR `vector` values | Accepted |
+| [0088](0088-theories-cross-module-boundaries.md) | Theories cross module boundaries: exported declarations, modelled or trusted status, and generated instances built in the importer | Accepted |
+| [0089](0089-shared-loop-invariants.md) | Loop invariants every iteration of a spread shares at a collective | Accepted |
+| [0090](0090-shape-generic-linalg-through-theories-and-metaprograms.md) | Pia.Linalg is a theory of shape-generic ops, written by metaprograms and proved once for every shape | Accepted |
 | [0091](0091-models-as-pipelines-of-layers-over-tile-theories.md) | Models are pipelines of layers, built on a family of theories from scalars to tiles | Accepted |
-| [0092](0092-maps-and-sets.md) | Maps and sets are one family over shared concepts, chosen by words in brackets, with a B-tree as the default | Proposed; amended by 0125: the hash map's layout follows its key's and value's traits |
-| [0093](0093-theory-case-spaces-covering-arrays-and-sampling.md) | Generated tests: run cases check their contracts at run time; theories give case spaces; rows are covered n-wise and sampled from a seed | Proposed |
+| [0092](0092-maps-and-sets.md) | Maps and sets are one family over shared concepts, chosen by words in brackets, with a B-tree as the default | Accepted; amended by 0125: the hash map's layout follows its key's and value's traits |
+| [0093](0093-theory-case-spaces-covering-arrays-and-sampling.md) | Generated tests: run cases check their contracts at run time; theories give case spaces; rows are covered n-wise and sampled from a seed | Accepted |
 | [0094](0094-a-tutorial-site-that-proves-and-runs-in-the-browser.md) | A tutorial site that proves and runs every example in the browser, over a wasm64 target | Accepted |
 | [0095](0095-ui-components-laid-out-by-the-pia-solver-in-wasm.md) | UI components whose layout is solved from their contracts, by the Pia solver running in wasm | Accepted |
 | [0096](0096-a-tui-in-0-3-and-a-gpu-gui-in-0-5.md) | A terminal UI library in 0.3.0 and a GPU-drawn GUI in 0.5.x, both on Pia.Ui | Accepted |
-| [0097](0097-metaprograms-call-proved-library-code.md) | Metaprograms call proved, compiled library code, run through ORC in a per-expansion arena | Proposed |
+| [0097](0097-metaprograms-call-proved-library-code.md) | Metaprograms call proved, compiled library code, run through ORC in a per-expansion arena | Accepted |
 | [0098](0098-optimising-from-proved-facts.md) | The optimiser uses only facts that Z3 or Lean proved, each tied to its goal; trusted facts are an opt-in (`--optimise-from=trusted`) listed in the trust report; facts are written into Pia IR and debug info | Accepted |
 | [0099](0099-continuous-performance-and-quality-gates.md) | Every pull request measures the compiler: deterministic counters gate, wall clocks trend, and agents read one report | Accepted |
 | [0100](0100-freeing-allocators.md) | Freeing allocators: a pool of fixed blocks and a slab of size classes, handing out linear leases | Accepted |

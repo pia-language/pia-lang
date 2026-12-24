@@ -2,7 +2,7 @@
 
 Date: 2026-11-30
 
-Status: Proposed. Dean answered all three questions on 2026-11-30, recorded at the end.
+Status: Accepted (2026-11-30, with Dean's answers to its three questions, recorded at the end). All six steps merged by 2026-12-02 ([#694](https://github.com/pia-language/pia-lang/pull/694), [#720](https://github.com/pia-language/pia-lang/pull/720), [#800](https://github.com/pia-language/pia-lang/pull/800), [#738](https://github.com/pia-language/pia-lang/pull/738), [#773](https://github.com/pia-language/pia-lang/pull/773), [#780](https://github.com/pia-language/pia-lang/pull/780)).
 
 Note ([ADR 0118](0118-versioning-and-a-roadmap-without-version-numbers.md), 2026-12-06): the release this ADR calls 0.1.1 is 0.2.0, and a step outside 0.2.0's [cut](../roadmap.md#020-the-cut) goes to the next minor release. Where it names a later release, read the [roadmap](../roadmap.md)'s milestones.
 

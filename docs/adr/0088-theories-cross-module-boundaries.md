@@ -2,7 +2,7 @@
 
 Date: 2026-11-28
 
-Status: Proposed
+Status: Accepted (steps 1 to 3 merged by 2026-11-30, [#593](https://github.com/pia-language/pia-lang/pull/593), [#599](https://github.com/pia-language/pia-lang/pull/599), [#610](https://github.com/pia-language/pia-lang/pull/610)). Steps 4 and 5 are still to come.
 
 Amends [ADR 0036](0036-library-theories.md) (library theories) and [ADR 0039](0039-module-and-interface-syntax.md) (interfaces).
 
