@@ -10947,77 +10947,104 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
     });
     return hit;
   };
-  llvm::SmallVector<mlir::func::CallOp> mine, theirs;
-  // A callee's cost bound is read through calls of its contract, which
-  // may differ at the instance (a concrete requirement with a constant
-  // bound), and which the concept's use check proved within the
-  // requirement's bound the proof reads (#1246).
-  // Where the proof has `=` on a stand-in, the instance at a record calls
-  // the record's derived equality, which is the same relation.
-  inst.walk([&](mlir::func::CallOp c) {
-    if (c->hasAttr("pia.cost_bound"))
-      return;
-    if (!spans.empty() && inSpan(c.getLoc()))
-      return;
-    auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
-    if (!callee || !callee->hasAttr("pia.structural_eq"))
-      mine.push_back(c);
-  });
-  // A requirement's precondition, which the proof states at each call
-  // because the requirement's uninterpreted function cannot (ADR 0044), is
-  // checked at the instance by its concrete callee instead, on a contract
-  // the use check proved weaker.
-  proof.walk([&](mlir::func::CallOp c) {
-    if (c->hasAttr("pia.requirement_pre") || c->hasAttr("pia.cost_bound"))
-      return;
-    // `size_of t` over sorts is a call of `pia.size_of<t>`, at the instance
-    // a constant (#1513).
-    auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
-    if (!callee || (!callee->hasAttr("pia.generic_eq") &&
-                    !callee->hasAttr("pia.generic_size")))
-      theirs.push_back(c);
-  });
-  if (mine.size() != theirs.size()) return false;
-  for (size_t i = 0; i < mine.size(); ++i) {
-    auto a = module.lookupSymbol<mlir::func::FuncOp>(mine[i].getCallee());
-    auto b = module.lookupSymbol<mlir::func::FuncOp>(theirs[i].getCallee());
-    if (!a || !b) return false;
-    if (b->hasAttr("pia.generic_proof") &&
-        b->hasAttr(PiaDialect::getAbstractAttrName())) {
-      if (!returns(module, a)) return false;
-      continue;
-    }
-    // A requirement that writes or returns a record, which the proof calls
-    // on its contract (#770): the instance calls the function that meets
-    // it, whose contract the use check proved implies the requirement's,
-    // and which, like any callee, its own proof showed returns.
-    if (b->hasAttr("pia.generic_proof") && b->hasAttr("pia.requirement"))
-      continue;
-    if (b->hasAttr("pia.generic_proof")) {
-      std::string base = b.getSymName().split('<').first.str();
-      auto of = a->getAttrOfType<mlir::StringAttr>("pia.instance_of");
-      // A higher-order function the proof calls at its stand-ins, proved by
-      // that function's own proof: the instance's call must be an instance
-      // of the same proof.
-      if (auto by = b->getAttrOfType<mlir::StringAttr>("pia.proved_by")) {
-        if (!of || of.getValue() != by.getValue()) return false;
+  // Whether the calls of `inst`, or only those in its contract, are those
+  // of `proof`. A callee both make at their own types, `tot<pile<u8>>` for
+  // `tot<pile<t>>`, is taken on its contract, so the contract must mean the
+  // same there too: one that calls `count` would otherwise speak of the
+  // generic `count` in the proof and of a more specific one at the instance
+  // (#1724). A spec function is unfolded, so all its calls count.
+  std::set<std::pair<Operation *, Operation *>> seen;
+  std::function<bool(mlir::func::FuncOp, mlir::func::FuncOp, bool)> sameCalls;
+  auto sameContract = [&](mlir::func::FuncOp a, mlir::func::FuncOp b) {
+    if (a.isExternal() || b.isExternal() ||
+        !seen.insert({a.getOperation(), b.getOperation()}).second)
+      return true;
+    return sameCalls(a, b, !a->hasAttr(PiaDialect::getSpecAttrName()));
+  };
+  sameCalls = [&](mlir::func::FuncOp inst, mlir::func::FuncOp proof,
+                  bool contract) {
+    llvm::SmallVector<mlir::func::CallOp> mine, theirs;
+    // A callee's cost bound is read through calls of its contract, which
+    // may differ at the instance (a concrete requirement with a constant
+    // bound), and which the concept's use check proved within the
+    // requirement's bound the proof reads (#1246).
+    // Where the proof has `=` on a stand-in, the instance at a record calls
+    // the record's derived equality, which is the same relation.
+    inst.walk([&](mlir::func::CallOp c) {
+      if (c->hasAttr("pia.cost_bound") ||
+          (contract && !c->hasAttr("pia.in_contract")))
+        return;
+      if (!spans.empty() && inSpan(c.getLoc()))
+        return;
+      auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
+      if (!callee || !callee->hasAttr("pia.structural_eq"))
+        mine.push_back(c);
+    });
+    // A requirement's precondition, which the proof states at each call
+    // because the requirement's uninterpreted function cannot (ADR 0044), is
+    // checked at the instance by its concrete callee instead, on a contract
+    // the use check proved weaker.
+    proof.walk([&](mlir::func::CallOp c) {
+      if (c->hasAttr("pia.requirement_pre") || c->hasAttr("pia.cost_bound") ||
+          (contract && !c->hasAttr("pia.in_contract")))
+        return;
+      // `size_of t` over sorts is a call of `pia.size_of<t>`, at the instance
+      // a constant (#1513).
+      auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
+      if (!callee || (!callee->hasAttr("pia.generic_eq") &&
+                      !callee->hasAttr("pia.generic_size")))
+        theirs.push_back(c);
+    });
+    if (mine.size() != theirs.size())
+      return false;
+    for (size_t i = 0; i < mine.size(); ++i) {
+      auto a = module.lookupSymbol<mlir::func::FuncOp>(mine[i].getCallee());
+      auto b = module.lookupSymbol<mlir::func::FuncOp>(theirs[i].getCallee());
+      if (!a || !b)
+        return false;
+      if (b->hasAttr("pia.generic_proof") &&
+          b->hasAttr(PiaDialect::getAbstractAttrName())) {
+        if (!returns(module, a))
+          return false;
         continue;
       }
-      // A spec function over function values, such as a law, made at the
-      // proof's abstract function and at the instance's argument: the
-      // same definition of each argument (ADR 0044, step 6).
-      if (a->hasAttr(PiaDialect::getSpecAttrName()) &&
-          b->hasAttr(PiaDialect::getSpecAttrName()) &&
-          a.getSymName().split('[').first == b.getSymName().split('[').first &&
-          b.getSymName().contains('['))
+      // A requirement that writes or returns a record, which the proof calls
+      // on its contract (#770): the instance calls the function that meets
+      // it, whose contract the use check proved implies the requirement's,
+      // and which, like any callee, its own proof showed returns.
+      if (b->hasAttr("pia.generic_proof") && b->hasAttr("pia.requirement"))
         continue;
-      if (!of || of.getValue() != base) return false;
-      continue;
+      if (b->hasAttr("pia.generic_proof")) {
+        std::string base = b.getSymName().split('<').first.str();
+        auto of = a->getAttrOfType<mlir::StringAttr>("pia.instance_of");
+        // A higher-order function the proof calls at its stand-ins, proved by
+        // that function's own proof: the instance's call must be an instance
+        // of the same proof.
+        if (auto by = b->getAttrOfType<mlir::StringAttr>("pia.proved_by")) {
+          if (!of || of.getValue() != by.getValue() || !sameContract(a, b))
+            return false;
+          continue;
+        }
+        // A spec function over function values, such as a law, made at the
+        // proof's abstract function and at the instance's argument: the
+        // same definition of each argument (ADR 0044, step 6).
+        if (a->hasAttr(PiaDialect::getSpecAttrName()) &&
+            b->hasAttr(PiaDialect::getSpecAttrName()) &&
+            a.getSymName().split('[').first ==
+                b.getSymName().split('[').first &&
+            b.getSymName().contains('['))
+          continue;
+        if (!of || of.getValue() != base || !sameContract(a, b))
+          return false;
+        continue;
+      }
+      if (a.getSymName() != b.getSymName())
+        return false;
     }
-    if (a.getSymName() != b.getSymName()) return false;
-  }
+    return true;
+  };
   (void)provedOnce;
-  return true;
+  return sameCalls(inst, proof, /*contract=*/false);
 }
 
 // Marks each function in a cycle of two or more functions that call each
