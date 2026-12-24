@@ -2,7 +2,7 @@
 
 Date: 2026-11-27
 
-Status: Proposed
+Status: Accepted (Dean answered its three questions on 2026-11-27, recorded at the end). Steps 1 to 3 merged on 2026-11-28 ([#549](https://github.com/pia-language/pia-lang/pull/549), [#568](https://github.com/pia-language/pia-lang/pull/568), [#572](https://github.com/pia-language/pia-lang/pull/572), [#587](https://github.com/pia-language/pia-lang/pull/587)); steps 4 and 5 are still to come.
 
 ## Context
 

@@ -2,7 +2,7 @@
 
 Date: 2026-11-28
 
-Status: Proposed
+Status: Accepted (Dean chose the name and the widths on 2026-11-28). Steps 1 to 3 merged by 2026-11-30 ([#588](https://github.com/pia-language/pia-lang/pull/588), [#624](https://github.com/pia-language/pia-lang/pull/624), [#629](https://github.com/pia-language/pia-lang/pull/629)); step 4, proved lowerings, is still to come.
 
 ## Context
 
@@ -128,5 +128,5 @@ Each step is one PR with its tests, docs and skill changes.
 
 ## Open questions
 
-1. **The name.** `simd t k` in `Pia.Simd` is proposed above, because `vec` is `Pia.Mem`'s growable vector. The alternatives are to keep `vec<T, k>` and rename `Pia.Mem`'s type (a breaking change with a migration rule), or to keep both and write the SIMD one `Simd.vec` wherever both are in scope.
+1. **The name.** Resolved (Dean, on a decision card, 2026-11-28): `simd`. `simd t k` in `Pia.Simd` is proposed above, because `vec` is `Pia.Mem`'s growable vector. The alternatives are to keep `vec<T, k>` and rename `Pia.Mem`'s type (a breaking change with a migration rule), or to keep both and write the SIMD one `Simd.vec` wherever both are in scope.
 2. **Widths.** Resolved (Dean, 2026-11-28): what is supported depends on the target, not a fixed limit, and target-generic code asks the library's metaprograms (`natural`, `supports`) rather than naming a target (section 1). design.md's fixed 64 or 128 bits and the earlier proposal of a fixed 512 bits are both dropped.

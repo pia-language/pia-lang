@@ -2,7 +2,7 @@
 
 Date: 2026-11-30
 
-Status: Proposed
+Status: Accepted (Dean set the approach on 2026-11-30, quoted below). Steps 1 and 2 merged the same day ([#648](https://github.com/pia-language/pia-lang/pull/648)); `generic_op`, the metaprogram of step 4, is still to come.
 
 Amends [ADR 0065](0065-lowerings-written-in-pia.md), section 5 and step 4, and builds on [ADR 0036](0036-library-theories.md) (theories), [ADR 0063](0063-opaque-spec-functions.md) (opaque spec functions), [ADR 0074](0074-library-types-tensors.md) (library types) and [ADR 0088](0088-theories-cross-module-boundaries.md) (theories across modules).
 

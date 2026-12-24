@@ -2,7 +2,7 @@
 
 Date: 2026-11-30
 
-Status: Proposed. Dean answered both questions on 2026-11-30, recorded at the end.
+Status: Accepted (2026-11-30, with Dean's answers to both questions, recorded at the end). Compile-time calls and their use in `Pia.Test.Gen` merged by 2026-12-02 ([#727](https://github.com/pia-language/pia-lang/pull/727), [#765](https://github.com/pia-language/pia-lang/pull/765), [#800](https://github.com/pia-language/pia-lang/pull/800)).
 
 Note ([ADR 0118](0118-versioning-and-a-roadmap-without-version-numbers.md), 2026-12-06): the release this ADR calls 0.1.1 is 0.2.0, and a step outside 0.2.0's [cut](../roadmap.md#020-the-cut) goes to the next minor release. Where it names a later release, read the [roadmap](../roadmap.md)'s milestones.
 

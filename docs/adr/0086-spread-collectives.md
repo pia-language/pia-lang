@@ -2,7 +2,7 @@
 
 Date: 2026-11-28
 
-Status: Proposed
+Status: Accepted (merged on 2026-11-28, [#567](https://github.com/pia-language/pia-lang/pull/567), [#584](https://github.com/pia-language/pia-lang/pull/584), and amended on 2026-11-30, [#614](https://github.com/pia-language/pia-lang/pull/614)). Steps 3 and 4 are still to come.
 
 ## Context
 

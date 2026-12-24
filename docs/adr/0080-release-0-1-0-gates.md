@@ -2,7 +2,7 @@
 
 Date: 2026-11-28
 
-Status: Proposed
+Status: Accepted (Dean agreed the plan on 2026-11-28). 0.1.0 was released under these gates on 2026-12-01 ([v0.1.0](https://github.com/pia-language/pia-lang/releases/tag/v0.1.0)).
 
 Sections 1 and 2 (the release policy and the tracking labels) are superseded by [ADR 0118](0118-versioning-and-a-roadmap-without-version-numbers.md) (Dean, 2026-12-06): semantic versioning, so a patch release fixes only, and the labels `release: 0.2.0`, `release: next` and `release: later`. Section 3, the gates 0.1.0 passed, stands.
 
