@@ -959,9 +959,14 @@ public:
     triggers.reserve(axioms.size());
     for (auto f : axioms)
       triggers.push_back(&scan_.triggersOf(module_, f));
+    // Whether an axiom can apply is asked of the theory's others: with
+    // itself, one that denies its own `requires` would never apply.
+    auto asked = fn_ ? fn_->getAttrOfType<mlir::StringAttr>("pia.applies")
+                     : mlir::StringAttr();
     std::vector<bool> sent(axioms.size(), false);
     for (size_t i = 0; i < axioms.size(); ++i)
-      sent[i] = llvm::is_contained(sentAxioms_, axioms[i].getSymName().str());
+      sent[i] = llvm::is_contained(sentAxioms_, axioms[i].getSymName().str()) ||
+                (asked && axioms[i].getSymName() == asked.getValue());
     // A generic's proof (ADR 0043) may use only the theories of the
     // concepts its own constraints promise.
     std::set<std::string> allowed;
@@ -10748,63 +10753,150 @@ void checkVacuity(mlir::ModuleOp module, const std::vector<Proof> &proofs,
   opOf = std::move(ops);
 }
 
-// A model's carrier (ADR 0102, section 1): the lemma `m.carrier.s (x : t)`
-// with `pia.carrier` holds when some x meets t's refinements and
-// invariant, which is its goal's hypotheses without the negated goal (as
-// --check-vacuity asks them) being satisfiable. SMT sorts are never empty,
-// so without this a model over a type with no values meets any axioms
-// (#741). `unsat` and `unknown` both fail the model.
-void checkCarrier(mlir::ModuleOp module, const ModuleScan &scan,
-                  mlir::func::FuncOp fn, unsigned width, size_t goal,
-                  const Options &options, Stats &st, Outcome &out) {
+// Whether a goal's hypotheses can hold: the goal's query without its negated
+// claim, as --check-vacuity asks it. `sat` gives the parameters' values.
+struct Hypotheses {
+  bool encoded = false;
+  // Whether a spec function in it was left uninterpreted, opaque or past
+  // its fuel, so that `sat` is an answer only as far as it unfolds.
+  bool partial = false;
+  z3::check_result result = z3::unknown;
+  std::string reason; // for `unknown`
+  std::vector<ModelValue> values;
+};
+
+Hypotheses askHypotheses(mlir::ModuleOp module, const ModuleScan &scan,
+                         mlir::func::FuncOp fn, unsigned width, size_t goal,
+                         bool allAxioms, const Options &options, Stats &st,
+                         Outcome &out) {
+  Hypotheses h;
   std::vector<Goal> unused;
   Query q = buildQuery(module, scan, fn, width, static_cast<int>(goal), unused,
-                       /*allAxioms=*/false, /*vacuity=*/true);
-  out.status = Status::Failed;
-  if (q.smtlib.empty() || !q.reached) {
-    out.method = "piac could not encode the type's facts";
-    out.hint = "name a value of the type with '@witness(e)' after it";
-    return;
-  }
+                       allAxioms, /*vacuity=*/true);
+  if (q.smtlib.empty() || !q.reached)
+    return h;
+  h.encoded = true;
+  h.partial = q.truncated || !q.opaque.empty();
   z3::context ctx;
   z3::params p(ctx);
   p.set("timeout", options.timeoutMs);
-  if (options.rlimit)
-    p.set("rlimit", options.rlimit);
+  // Z3's model search over quantified axioms may not stop at the timeout,
+  // so a query with axioms has the consistency check's budget (#1027).
+  unsigned rlimit = options.rlimit;
+  if (!q.axioms.empty())
+    rlimit = rlimit ? std::min(rlimit, kTheoryCheckRlimit) : kTheoryCheckRlimit;
+  if (rlimit)
+    p.set("rlimit", rlimit);
   z3::solver solver(ctx);
   solver.set(p);
-  z3::check_result r = z3::unknown;
-  std::string reason;
   try {
     solver.from_string(scriptOf(q.smtlib).c_str());
     unsigned long long before = rlimitCount(solver);
     auto started = std::chrono::steady_clock::now();
-    r = solver.check();
+    h.result = solver.check();
     out.ms = msSince(started);
     out.cost = rlimitCount(solver) - before;
-    if (r == z3::unknown)
-      reason = solver.reason_unknown();
+    if (h.result == z3::unknown)
+      h.reason = solver.reason_unknown();
+    if (h.result == z3::sat) {
+      z3::model m = solver.get_model();
+      std::vector<std::string> values =
+          solve::modelValues(ctx, m, q.symbols, width);
+      for (size_t i = 0; i < q.decls.size() && i < values.size(); ++i)
+        h.values.push_back(
+            {q.decls[i].display, displayValue(q.decls[i], values[i])});
+    }
   } catch (const z3::exception &e) {
-    reason = e.msg();
+    h.result = z3::unknown;
+    h.reason = e.msg();
   }
   ++st.solved;
   st.cost += out.cost;
-  if (r == z3::sat) {
+  return h;
+}
+
+// A model's carrier (ADR 0102, section 1): the lemma `m.carrier.s (x : t)`
+// with `pia.carrier` holds when some x meets t's refinements and
+// invariant, which is its goal's hypotheses being satisfiable. SMT sorts
+// are never empty, so without this a model over a type with no values
+// meets any axioms (#741). `unsat` and `unknown` both fail the model.
+void checkCarrier(mlir::ModuleOp module, const ModuleScan &scan,
+                  mlir::func::FuncOp fn, unsigned width, size_t goal,
+                  const Options &options, Stats &st, Outcome &out) {
+  Hypotheses h = askHypotheses(module, scan, fn, width, goal,
+                               /*allAxioms=*/false, options, st, out);
+  out.status = Status::Failed;
+  if (!h.encoded) {
+    out.method = "piac could not encode the type's facts";
+    out.hint = "name a value of the type with '@witness(e)' after it";
+    return;
+  }
+  if (h.result == z3::sat) {
     out.status = Status::Proved;
     out.method = "smt";
     return;
   }
-  if (r == z3::unsat) {
+  if (h.result == z3::unsat) {
     out.method = "no value meets the type's refinements and invariant";
     out.hint = "a model whose sort has no values meets any axioms, "
                "contradictory ones too, so everything that uses the theory "
                "would be proved: give the sort a type that has values";
     return;
   }
-  out.method = cat("the solver found no value of the type",
-                   (reason.empty() ? std::string() : cat(" (", reason, ")")));
+  out.method =
+      cat("the solver found no value of the type",
+          (h.reason.empty() ? std::string() : cat(" (", h.reason, ")")));
   out.hint = "name a value of the type with '@witness(e)' after it, as in "
              "'let sort s = t @witness(e)'";
+}
+
+// An axiom that can apply (ADR 0102, section 2): the lemma `m.applies.a`,
+// the axiom's parameters and `requires`, holds when some values of the
+// model's types meet them. An axiom whose `requires` never holds is met by
+// every model and says nothing (#751). In a theory with no model in Pia the
+// same is asked over the theory's other axioms, where only `unsat` is an
+// answer: the solver often cannot build a model of quantified axioms, and
+// the trust report lists them as trusted either way. Returns whether the
+// outcome is one to report.
+bool checkApplies(mlir::ModuleOp module, const ModuleScan &scan,
+                  mlir::func::FuncOp fn, unsigned width, size_t goal,
+                  const Options &options, Stats &st, Outcome &out) {
+  bool modelled = fn->hasAttr("pia.model");
+  Hypotheses h = askHypotheses(module, scan, fn, width, goal,
+                               /*allAxioms=*/!modelled, options, st, out);
+  std::string axiom =
+      fn->getAttrOfType<mlir::StringAttr>("pia.applies").getValue().str();
+  std::string requirement =
+      fn->getAttrOfType<mlir::StringAttr>("pia.applies_requires")
+          .getValue()
+          .str();
+  if (h.result == z3::sat) {
+    AxiomInstance found;
+    found.axiom = axiom;
+    if (modelled)
+      found.model =
+          fn->getAttrOfType<mlir::StringAttr>("pia.model").getValue().str();
+    found.values = std::move(h.values);
+    st.axiomInstances.push_back(std::move(found));
+    if (h.partial)
+      out.claim += ", as far as its spec functions unfold";
+    out.status = Status::Proved;
+    out.method = "smt";
+    return modelled;
+  }
+  out.status = Status::Failed;
+  if (h.result == z3::unsat) {
+    out.method = cat("its requires never holds: ", requirement);
+    out.hint = "an axiom that never applies says nothing, and every model "
+               "meets it: fix its 'requires', or delete the axiom";
+    return true;
+  }
+  out.method =
+      h.encoded
+          ? cat("the solver found no values that meet its requires",
+                (h.reason.empty() ? std::string() : cat(" (", h.reason, ")")))
+          : std::string("piac could not encode its requires");
+  return modelled;
 }
 
 // Whether `f` always returns: no `while` without a measure, and no call
@@ -11337,6 +11429,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     }
     pending.clear();
   };
+  // Theories whose axioms contradict each other, reported as such: that
+  // one of the axioms cannot apply then says nothing more.
+  std::set<std::string> contradictory;
   // A trusted theory, one with axioms and no model, is checked for
   // consistency once (ADR 0036): are its axioms satisfiable?
   if (options.only.empty()) {
@@ -11398,6 +11493,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         c.reason = e.msg();
       }
       if (c.status == "inconsistent") {
+        contradictory.insert(theory);
         Outcome out;
         out.kind = ObligationKind::assert_;
         out.where = c.where;
@@ -11848,6 +11944,18 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
                        })) {
         ++st.unselected;
         partial.insert(g.op);
+        continue;
+      }
+      // The question whether an axiom can apply is one goal. What its
+      // `requires` raises is proved with the axiom.
+      if (auto axiom = fn->getAttrOfType<mlir::StringAttr>("pia.applies")) {
+        std::string theory = axiom.getValue().rsplit('.').first.str();
+        if (g.kind != ObligationKind::ensures || contradictory.count(theory) ||
+            !checkApplies(module, scan, fn, width, i, options, st, out))
+          continue;
+        ++st.goals;
+        opOf.push_back(g.op);
+        outcomes.push_back(std::move(out));
         continue;
       }
       ++st.goals;

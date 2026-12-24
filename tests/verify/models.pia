@@ -64,7 +64,7 @@ let lemma sealed (m : Mark.mark) : unit ensures Mark.score m = 3 = ()
 // CHECK: models.pia:16:5: proved: the model 'levels' meets the axiom 'Gauge.bump_grows' [presburger]
 // CHECK: models.pia:23:3: proved: the model 'levels' gives the sort 'Gauge.reading' a type with a value [smt]
 // CHECK: models.pia:45:36: proved: the model 'threes' meets the axiom 'Mark.score_small' [presburger]
-// CHECK: 12 proved, 2 failed, 0 skipped
+// CHECK: 13 proved, 2 failed, 0 skipped
 *)
 
 (* The client's query never declares the model's functions, let alone

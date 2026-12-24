@@ -579,6 +579,15 @@ bad.pia:11:3: failed: the model 'empty' gives the sort 'Bad.s' a type with a val
 
 When the solver cannot find a value in time, name one after the sort's type with `@witness(e)`, as in `let sort layer = summary @witness({ in_w = 1; out_w = 1; lip = 0.0 })`. The witness is then proved to be a value of the type instead, which is a postcondition like any other. See `tests/verify/model_carriers.pia`.
 
+**Every axiom can apply** (ADR 0102, section 2). An axiom whose `requires` never holds is met by every model and says nothing. It is usually a typo, `>` for `<`, and the fact the author meant is missing. So for each axiom with a `requires`, the model check also finds values of the model's types that meet it, reported as `the axiom 'Lip.seq_lip' can apply in the model 'shapes'`. When there are none, the model fails, and the report shows the `requires`:
+
+```
+gauge.pia:19:3: failed: the axiom 'Gauge.typo' can apply in the model 'readings' [its requires never holds: Gauge.level g > 10 && Gauge.level g < 5]
+  hint: an axiom that never applies says nothing, and every model meets it: fix its 'requires', or delete the axiom
+```
+
+The model can be what is wrong: one where nothing is ever locked meets every axiom about locks without any of them applying, so give it a lock. An axiom that ends in `ensures false` is a denial, which says that its `requires` never holds, so it is not asked. In a theory with no model in Pia, one that is trusted, proved in Lean or met by foreign code, the `requires` is checked against the theory's other axioms, and only a contradiction is an error, since the solver often cannot build a model of quantified axioms. `--verify-stats` lists the values found, one `verify-stats-instance` line for each axiom. See `tests/verify/axioms_apply.pia`.
+
 **Field refinements.** A record field may carry a refinement, `lip : real where lip >= 0.0`, in which the field's name stands for the field. It is an implicit `requires` on every parameter of that record type, and of records that contain it, and an implicit `ensures` on every result. So a function that builds the record proves the refinement, and one that takes it may assume it. Models need this: `lip_nonneg` holds in `shapes` because every `summary` has `lip >= 0.0`.
 
 **Record invariants.** A record may carry an invariant over all of its fields, `type { lo : u32; hi : u32 } where lo <= hi`, in which each field's name stands for that field ([ADR 0074](adr/0074-library-types-tensors.md), step 1). It works like a field refinement, and comes after the fields' own refinements, so it can rely on them: a `grid` whose `rows` and `cols` are each bounded can state `where len cells = rows * cols` without an overflow goal. It is assumed of every parameter of the type and proved of every result and of every `out` or `inout` parameter the function hands back, so a function that writes a field must keep it. Field refinements are proved of handed-back parameters in the same way. See `tests/verify/record_invariants.pia`.

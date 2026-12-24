@@ -98,7 +98,7 @@ levels.pia:45:3: failed: the postcondition holds
   counterexample in the model 'bits': h = 0
 ...
 levels.pia:24:5: proved: the model 'bits' meets the axiom 'Levels.below_held' [smt]
-19 proved, 1 failed, 0 skipped
+22 proved, 1 failed, 0 skipped
 ```
 
 The model's obligations are bit-vector facts, such as `(h >> n) = 0 && n < m ==> ((h | (1 << n)) >> m) = 0`, which Z3 decides. `piac` proves each axiom as a lemma over the model, and reports it as `the model 'bits' meets the axiom ...`.
@@ -170,7 +170,7 @@ order.pia:44:3: failed: the postcondition holds
 ...
 order.pia:16:35: proved: the model 'timeline' meets the axiom 'Order.hb_irrefl' [presburger]
 order.pia:23:3: proved: the model 'timeline' gives the sort 'Order.event' a type with a value [smt]
-6 proved, 1 failed, 0 skipped
+9 proved, 1 failed, 0 skipped
 ```
 
 The message-passing idiom, `publish`, proves: the data store is before the flag's release store in its thread, the flag's acquire load reads it, and the data load comes after in the reader's thread, so the data store happens before the data load. With the flag stored `relaxed`, there is no `releases flag_w`, and the same goal, `publish_relaxed`, fails. `hb_trans` has two terms in its trigger, since no single term mentions all three events.
@@ -353,7 +353,7 @@ tank.pia:45:3: failed: the postcondition holds
 ...
 tank.pia:12:5: proved: the model 'levels' meets the axiom 'Tank.allowed_safe' [presburger]
 tank.pia:19:3: proved: the model 'levels' gives the sort 'Tank.plant' a type with a value [smt]
-11 proved, 1 failed, 0 skipped
+13 proved, 1 failed, 0 skipped
 ```
 
 The controller, `decide`, passes the operator's command through when the sensor is healthy and the command is allowed, and holds otherwise, so `fail_closed` proves. A controller that keeps doing what it was told when the sensor fails, `decide_open`, which is failing open for a tank, does not.
@@ -451,7 +451,7 @@ conn.pia:16:3: failed: the postcondition holds
 ...
 conn.pia:3:1: proved: the model 'conn_states' meets the axiom 'machine<"conn", conn_state, Closed, #dedff1b9>.close_from_Draining' [presburger]
 conn.pia:3:1: proved: the model 'conn_states' gives the sort 'machine<"conn", conn_state, Closed, #dedff1b9>.conn' a type with a value [smt]
-11 proved, 1 failed, 0 skipped
+15 proved, 1 failed, 0 skipped
 ```
 
 `machine` is an ordinary metaprogram, written in Pia with `map` and `fold`, so it is total, as a metaprogram that builds a theory must be ([ADR 0035](adr/0035-substitution-failure-and-total-constraints.md)): what it returns becomes hypotheses of proofs. It builds an abstract sort `conn`, the state `at c` of each `c`, and a `start` in the initial state. For each event it builds an abstract function, a predicate saying where the event is allowed, and one axiom per edge saying where it leads. It also builds a model, `conn_states`, in which a `conn` is just its state, and the model proves every axiom, so nothing is trusted. The counterexample comes from that model: from `Closed` (tag 0), `connect` then `shutdown` leads to `Draining`, where `send` is not allowed. For `shutdown`, what it builds amounts to this:
@@ -610,7 +610,7 @@ dim.pia:51:3: failed: the postcondition holds
 ...
 dim.pia:25:5: proved: the model 'exponents' meets the axiom 'Dim.same' [presburger]
 dim.pia:31:3: proved: the model 'exponents' gives the sort 'Dim.dim' a type with a value [smt]
-9 proved, 1 failed, 0 skipped
+10 proved, 1 failed, 0 skipped
 ```
 
 A quantity library tags each value with a ghost `dim`, and `add` requires equal dimensions. Speed times time is a length (`distance`), and a force is a mass times a length per time squared (`newton`). Treating a speed as a length, `speed_is_length`, fails.
@@ -688,7 +688,7 @@ alloc.pia:49:3: failed: the postcondition holds
   counterexample in the model 'bits': h = 12297829382473034410, a = 2
 ...
 alloc.pia:18:5: proved: the model 'bits' meets the axiom 'Alloc.apart' [smt]
-18 proved, 1 failed, 0 skipped
+19 proved, 1 failed, 0 skipped
 ```
 
 `fresh_apart` and `reuse` prove from the axioms alone, with no quantifier in sight, and `use_after_give` fails: using a block after giving it back is the use-after-free the theory exists to rule out. In the counterexample, `h` is `0xAAAA...AAAA`, whose bit 2 is clear, so block 2 is dead after the give. The `bits` model proves every axiom, so nothing is trusted.

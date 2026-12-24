@@ -452,42 +452,6 @@ void toExterns(Node &e, const std::string &theory, const ForeignModel &m) {
     toExterns(*k, theory, m);
 }
 
-// A term as Pia writes it, for the report: `Stack.depth (Stack.push s 3)`.
-std::string show(const Node &e) {
-  switch (e.kind) {
-  case NodeKind::Name:
-  case NodeKind::IntLit:
-  case NodeKind::BoolLit:
-    return e.text;
-  case NodeKind::Neg:
-    return e.kids.empty() ? "-?" : cat("-", show(*e.kids[0]));
-  case NodeKind::Apply: {
-    static const std::map<std::string, std::string> infix = {
-        {"eq", "="},  {"ne", "<>"},  {"lt", "<"},  {"le", "<="},
-        {"gt", ">"},  {"ge", ">="},  {"add", "+"}, {"sub", "-"},
-        {"mul", "*"}, {"and", "&&"}, {"or", "||"}, {"implies", "==>"}};
-    // `conj` starts from `true`, which says nothing.
-    if (e.kids.size() == 3 && e.kids[0]->kind == NodeKind::Name &&
-        (e.kids[0]->text == "and" || e.kids[0]->text == "implies") &&
-        e.kids[1]->kind == NodeKind::BoolLit && e.kids[1]->text == "true")
-      return show(*e.kids[2]);
-    if (e.kids.size() == 3 && e.kids[0]->kind == NodeKind::Name)
-      if (auto op = infix.find(e.kids[0]->text); op != infix.end())
-        return cat(show(*e.kids[1]), " ", op->second, " ", show(*e.kids[2]));
-    std::string out;
-    for (size_t i = 0; i < e.kids.size(); ++i) {
-      std::string a = show(*e.kids[i]);
-      if (i > 0 && e.kids[i]->kind == NodeKind::Apply)
-        a = cat("(", a, ")");
-      out += (i ? " " : "") + a;
-    }
-    return out;
-  }
-  default:
-    return "...";
-  }
-}
-
 // Replaces each call of the theory's spec functions in `slot` with a
 // probe's name, `pia_probe_j`, and records the probe, a call whose result
 // the run reads. An extern takes and returns scalars only, so a foreign
@@ -499,7 +463,7 @@ bool probe(NodePtr &slot, const std::string &theory, const ForeignModel &m,
   Node &n = *slot;
   auto record = [&](CType t, NodePtr typeNode) {
     // A call the instance makes twice is run once.
-    std::string text = show(n);
+    std::string text = syntax::show(n);
     for (size_t j = 0; j < c.probes.size(); ++j)
       if (c.probes[j].text == text) {
         slot =
@@ -508,7 +472,7 @@ bool probe(NodePtr &slot, const std::string &theory, const ForeignModel &m,
       }
     Probe p;
     p.caller = cat(c.caller, "_", c.probes.size() + 1);
-    p.text = show(n);
+    p.text = syntax::show(n);
     p.type = std::move(t);
     p.typeNode = std::move(typeNode);
     p.body = syntax::clone(n);
@@ -523,7 +487,7 @@ bool probe(NodePtr &slot, const std::string &theory, const ForeignModel &m,
     NodePtr type = r ? carried(*r, m) : nullptr;
     CType t;
     if (!type || !types.scalar(type.get(), t)) {
-      why = cat("'", show(n),
+      why = cat("'", syntax::show(n),
                 "' is not an integer or a bool, which is all a run reads yet");
       return false;
     }
@@ -598,7 +562,7 @@ void lawCase(const Node &item, RunCase &c, const Types &types,
     if (cl->kind != NodeKind::Ensures || cl->kids.empty())
       continue;
     NodePtr e = syntax::clone(*cl->kids[0]);
-    c.instance = show(*e);
+    c.instance = syntax::show(*e);
     std::string why;
     if (!probe(e, theory, m, types, c, why)) {
       c.unrunnable = why;

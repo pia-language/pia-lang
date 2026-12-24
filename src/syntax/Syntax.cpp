@@ -4,6 +4,8 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <string_view>
 #include <tuple>
 
 namespace pia::syntax {
@@ -228,6 +230,91 @@ void dumpAt(std::ostream &os, const Node &n, int indent, bool comments) {
 
 void dump(std::ostream &os, const Node &node, bool comments) {
   dumpAt(os, node, 0, comments);
+}
+
+namespace {
+
+// An infix operator's spelling and how tightly it binds, or null. The parser
+// makes a `Binary`, and expansion a call of the operator's function.
+struct Infix {
+  const char *spelling;
+  int binds;
+  const Node *lhs, *rhs;
+};
+std::optional<Infix> infixOf(const Node &e) {
+  static const std::map<std::string, std::pair<const char *, int>> calls = {
+      {"implies", {"==>", 1}}, {"or", {"||", 2}}, {"and", {"&&", 3}},
+      {"eq", {"=", 4}},        {"ne", {"<>", 4}}, {"lt", {"<", 4}},
+      {"le", {"<=", 4}},       {"gt", {">", 4}},  {"ge", {">=", 4}},
+      {"add", {"+", 5}},       {"sub", {"-", 5}}, {"mul", {"*", 6}},
+      {"div", {"/", 6}}};
+  if (e.kind == NodeKind::Binary && e.kids.size() == 2) {
+    for (const auto &[name, op] : calls)
+      if (e.text == op.first)
+        return Infix{op.first, op.second, e.kids[0].get(), e.kids[1].get()};
+    return Infix{e.text.c_str(), 0, e.kids[0].get(), e.kids[1].get()};
+  }
+  if (e.kind != NodeKind::Apply || e.kids.size() != 3 ||
+      e.kids[0]->kind != NodeKind::Name)
+    return std::nullopt;
+  auto it = calls.find(e.kids[0]->text);
+  if (it == calls.end())
+    return std::nullopt;
+  return Infix{it->second.first, it->second.second, e.kids[1].get(),
+               e.kids[2].get()};
+}
+
+} // namespace
+
+std::string show(const Node &e) {
+  if (std::optional<Infix> op = infixOf(e)) {
+    std::string_view spelling = op->spelling;
+    // `conj` starts from `true`, which says nothing.
+    if ((spelling == "&&" || spelling == "==>") &&
+        op->lhs->kind == NodeKind::BoolLit && op->lhs->text == "true")
+      return show(*op->rhs);
+    // Parentheses where the operand would bind the other way: `a - (b - c)`
+    // and `(a ==> b) ==> c`.
+    auto side = [&](const Node &k, bool right) {
+      std::optional<Infix> in = infixOf(k);
+      bool other =
+          right ? spelling == "-" || spelling == "/" : spelling == "==>";
+      bool loose = in && (in->binds < op->binds ||
+                          (in->binds == op->binds && (other || !op->binds)));
+      return loose ? cat("(", show(k), ")") : show(k);
+    };
+    return cat(side(*op->lhs, false), " ", op->spelling, " ",
+               side(*op->rhs, true));
+  }
+  switch (e.kind) {
+  case NodeKind::Name:
+  case NodeKind::IntLit:
+  case NodeKind::FloatLit:
+  case NodeKind::BoolLit:
+    return e.text;
+  case NodeKind::Neg:
+    return e.kids.empty() ? "-?" : cat("-", show(*e.kids[0]));
+  case NodeKind::Field:
+    return e.kids.empty() ? e.text : cat(show(*e.kids[0]), ".", e.text);
+  case NodeKind::Index:
+    if (e.kids.size() != 2)
+      return "...";
+    return cat(show(*e.kids[0]), ".[", show(*e.kids[1]), "]");
+  case NodeKind::Apply: {
+    std::string out;
+    for (size_t i = 0; i < e.kids.size(); ++i) {
+      const Node &k = *e.kids[i];
+      std::string a = show(k);
+      if (i > 0 && (k.kind == NodeKind::Apply || k.kind == NodeKind::Neg ||
+                    k.kind == NodeKind::Binary))
+        a = cat("(", a, ")");
+      out += (i ? " " : "") + a;
+    }
+    return out;
+  }
+  default:
+    return "...";
+  }
 }
 
 }  // namespace pia::syntax

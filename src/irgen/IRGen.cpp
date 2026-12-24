@@ -2573,6 +2573,19 @@ class Gen {
                                      "of the sort's type: it breaks the "
                                      "type's refinements or invariant"));
     }
+    // The check that an axiom can apply (ADR 0102, section 2).
+    if (auto a = theoryInfo_.applies.find(itemNameOf(sig));
+        a != theoryInfo_.applies.end()) {
+      const TheoryInfo::Applies &what = a->second;
+      fn->setAttr("pia.applies", b_.getStringAttr(what.axiom));
+      fn->setAttr("pia.applies_requires", b_.getStringAttr(what.requirement));
+      fn->setAttr(
+          "pia.obligation",
+          b_.getStringAttr(cat("the axiom '", what.axiom, "' can apply",
+                               what.model.empty()
+                                   ? std::string()
+                                   : cat(" in the model '", what.model, "'"))));
+    }
     // A concept's law at a type says which law it is (requirementsUnmet).
     if (auto l = lawClaims_.find(sig.name); l != lawClaims_.end()) {
       fn->setAttr("pia.obligation", b_.getStringAttr(l->second));
@@ -4687,7 +4700,8 @@ class Gen {
       const std::string &item = entry.first;
       const std::string &model = entry.second;
       if (theoryInfo_.obligations.count(item) ||
-          theoryInfo_.carriers.count(item) || theoryInfo_.witnesses.count(item))
+          theoryInfo_.applies.count(item) || theoryInfo_.carriers.count(item) ||
+          theoryInfo_.witnesses.count(item))
         continue;
       auto f = module_.lookupSymbol<mlir::func::FuncOp>(item);
       if (!f) continue;
