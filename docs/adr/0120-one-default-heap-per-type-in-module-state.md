@@ -68,6 +68,24 @@ Dean (2026-12-07): "what I want is a way to not pin too much memory. I want the 
 - **Released, then unmapped.** Inside a tier, released pages stay mapped and reserved, which costs address space but no memory, and an idle span is reused before a new one. A tier with no live block is unmapped, memory and books, as `close` does today (#945); with this ADR a heap does that while it runs too, so a type whose boxes are all gone holds no memory and no mapping. Blocks over 128 MiB are mapped and unmapped on their own, as today (#1030).
 - **What is proved.** A released span has no live block (`Pia.Mem.Blocks`), so no lease views it. Its bytes are unknown after release, which the slab's books already allow, since a block's elements are written before they are read (ADR 0100, section 8b).
 
+**As built (2026-12-24, [#1258](https://github.com/pia-language/pia-lang/issues/1258)).**
+
+- **The budget is a fixed count of pages for each of the two tiers of small blocks**, held in a queue: 64 pages of 16 KiB for tier 0 (blocks up to 512 B) and 32 spans of 32 KiB for tier 1 (blocks up to 32 KiB), 1 MiB each. A page joins the queue when its last block is given back; when the queue is full its oldest page is released if it is still idle, and if it was used since it goes round once more. An idle page is in the queue or released, so the memory a tier keeps warm is bounded by the queue's length, not by an estimate. Freed blocks of whole pages, in tiers 1 to 3, keep the 4 MiB budget of #1153.
+- **The numbers come from boxing and dropping k values of 64 bytes in a loop**, on a shared 4-core cloud machine, in nanoseconds a pair:
+
+  | k | 1,000 | 4,000 | 16,000 | 64,000 |
+  | --- | ---: | ---: | ---: | ---: |
+  | no reclaim | 25 | 25 | 29 | 31 |
+  | 16 pages (256 KiB) | about 28 | 45 to 50 | 45 to 50 | 45 to 50 |
+  | 64 pages (1 MiB) | 29 | 29 | 43 | 53 |
+  | 256 pages (4 MiB) | 29 | 29 | about 33 | 55 to 58 |
+
+  A loop inside the budget makes no system call, and one past it pays about 25 ns more a pair. 64 pages is where a loop over 4,000 live boxes stays free while a type pins no more than 1 MiB; 256 pages would let every type of a program pin four times that.
+- **Tier 0 goes in one call when it empties.** A tier 0 that has used 4 MiB of spans and lends no block forgets its spans and releases its memory and its books with one `madvise`.
+- **`trim`** releases every idle page of a heap, a `typed`, a `global t` or a type's box cache (`Pia.Mem.Cache.trim<t>`), with a proved cost bound in the heap's spans.
+- **A tier is not unmapped while its heap runs**, which differs from the text above. A heap has one mapping for all its tiers (#1072), and since #1375 a reservation costs address space only. An empty tier holds no memory, and its addresses stay reserved until `close`, so the next take needs no `mmap` that could fail.
+- **Each heap still has a budget of its own**, so a program with many types can keep 2 MiB warm for each, plus #1153's 4 MiB. One budget for the process is [ADR 0132](0132-types-share-spans-through-one-span-pool.md)'s span pool, which replaces this section's queues when it is built.
+
 ### 4b. Counters for fragmentation
 
 Reclaiming spans leaves the failure that matters: a span held by one live block of 64 pins the whole span. Each heap keeps counters, exact and proved so, updated in `take`, `give` and reclaim, so a program can see when it is not freeing large blocks of memory:
