@@ -743,6 +743,17 @@ interface BtreeNodeInserts = sig
   let lemma lvl_call : (x : usize) -> (x2 : usize) -> (g : usize) -> (g2 : usize) -> unit
     requires x2 <= x && g <= g2
     ensures Pia.Math.Cost.sadd x2 (Pia.Math.Cost.sadd 1 g) <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd x 1) 0) g2
+  (** leaf_add's paths: the search a and the hit test b, then a write costing c of at most 15, within its bound. *)
+  let lemma la_path : (a : usize) -> (b : usize) -> (c : usize) -> unit
+    requires c <= 15
+    ensures Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a b) c <= Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd b 15)
+  (** leaf_add's path that writes nothing, within its bound. *)
+  let lemma la_none : (a : usize) -> (b : usize) -> unit
+    ensures Pia.Math.Cost.sadd a b <= Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd b 15)
+  (** A level that splits no child spends p and two reads, within a splitting level's p, two reads and the split s. *)
+  let lemma lvl_skip : (p : usize) -> (s : usize) -> (g : usize) -> (g2 : usize) -> unit
+    requires g <= g2
+    ensures Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd p 2) 2) (Pia.Math.Cost.sadd 1 g) <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd p 2) 2) s) 1) 0) g2
   (** From node at, which has room and whose range holds x, down to the leaf for x, splitting every full node on the way; the leaf has room. On Err the tree is the same. *)
   let descend : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable Pia.Mem.BtreePools.pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (spec p00 : Pia.Mem.BtreePools.pools k v r) -> (spec rt : usize) -> (at : usize) -> (x : k) -> (spec w : usize) -> (spec hh : usize) -> (spec f0 : usize) -> (spec r0 : int) -> (spec l0 : usize) -> result usize Pia.Mem.Alloc.oom
     requires p.nd.ht.v.[at] = hh && Pia.Mem.BtreePools.ifoot p = f0 && Pia.Mem.BtreePools.iroom p = r0 && Pia.Mem.BtreePools.lfoot p = l0
@@ -1430,9 +1441,11 @@ let leaf_add (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
     Pia.Mem.Btree.has_at p.lf.keys.v p.lf.cnt.v p.lf.llive.v (l * 8 + i) x;
     (if over then (
        leaf_set<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm l i y;
+       la_path (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w))) (Pia.Math.Cost.sadd 1 3);
        Pia.Mem.BtreeNodePair.kvb_swap (old p) p (p.lf.keys.v.[l * 8 + i]) x;
        Pia.Mem.BtreeInsert.maps_at p.lf.keys.v p.lf.vals.v p.lf.cnt.v p.lf.llive.v (l * 8 + i) x y)
      else (
+       la_none (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w)));
        Pia.Mem.BtreeNodePair.kv_refl p;
        Pia.Mem.BtreeNodePair.kvb_of p p x;
        Pia.Mem.BtreePools.nsame_mk (old p.nd) p.nd;
@@ -1444,6 +1457,7 @@ let leaf_add (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where P
     Pia.Mem.Btree.alone p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v l x;
     let q = Pia.Mem.BtreeNodes.leaf_put<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm l x y i in
     slot8 l q;
+    la_path (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 w))) (Pia.Math.Cost.sadd 1 14);
     Pia.Mem.BtreeNodes.lmeta_open (old p.lf) p.lf;
     Pia.Mem.BtreeNodePair.but_put (old p.lf.keys.v) (old p.lf.vals.v) (old p.lf.cnt.v) (old p.lf.llive.v) p.lf.keys.v p.lf.vals.v p.lf.cnt.v l q x;
     Pia.Mem.BtreeNodePair.but_relive (old p.lf.keys.v) (old p.lf.vals.v) (old p.lf.cnt.v) (old p.lf.llive.v) p.lf.keys.v p.lf.vals.v p.lf.cnt.v (old p.lf.llive.v) p.lf.llive.v x;
@@ -1754,6 +1768,22 @@ let lemma lvl_iter (a : usize) (f : usize) (b : usize) (c : usize) (g : usize) (
 let lemma lvl_call (x : usize) (x2 : usize) (g : usize) (g2 : usize) : unit
 = ()
 
+let lemma la_path (a : usize) (b : usize) (c : usize) : unit
+= Pia.Math.Cost.sadd_assoc a b c;
+  Pia.Math.Cost.sadd_mono b c b 15;
+  Pia.Math.Cost.sadd_mono a (Pia.Math.Cost.sadd b c) a (Pia.Math.Cost.sadd b 15)
+
+let lemma la_none (a : usize) (b : usize) : unit
+= Pia.Math.Cost.sadd_mono b 0 b 15;
+  Pia.Math.Cost.sadd_mono a b a (Pia.Math.Cost.sadd b 15)
+
+let lemma lvl_skip (p : usize) (s : usize) (g : usize) (g2 : usize) : unit
+= let q = Pia.Math.Cost.sadd (Pia.Math.Cost.sadd p 2) 2 in
+  Pia.Math.Cost.sadd_assoc q 1 g;
+  Pia.Math.Cost.sadd_mono q 0 q s;
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd q 0) 1 (Pia.Math.Cost.sadd q s) 1;
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd q 0) 1) g (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd q s) 1) g2
+
 (* From node at down to the leaf for x. *)
 let rec descend (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (km : inout mutable ka) (vm : inout mutable va) (um : inout mutable ua) (zm : inout mutable za) (bm : inout mutable ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (at : usize) (x : k) (spec w : usize) (spec hh : usize) (spec f0 : usize) (spec r0 : int) (spec l0 : usize) : result usize Pia.Mem.Alloc.oom
   decreases p.nd.ht.v.[at]
@@ -1783,7 +1813,7 @@ let rec descend (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type wher
     else (
       walk_next (h - 1) f0 r0 f0 r0 (dai w) (dbi l0 w);
       walk_next (h - 1) 0 (int 0) 0 (int 0) (dac w) (dbc w);
-      lvl_call (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 w)))) 2) 2) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1274 (Pia.Math.Cost.sadd 1 w)))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 w)))) 2) 2) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1274 (Pia.Math.Cost.sadd 1 w)))) (Pia.Math.Cost.gcost (h - 1) 0 (int 0) (int 63) (dac w) (dbc w)) (Pia.Math.Cost.gcost (h - 1) (if 1 <= int 0 then 0 else Pia.Math.Cost.sadd 0 0) (if 1 <= int 0 then int 0 - 1 else int 63) (int 63) (dac w) (dbc w));
+      lvl_skip (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 17 (Pia.Math.Cost.scan 8 w)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1274 (Pia.Math.Cost.sadd 1 w))) (Pia.Math.Cost.gcost (h - 1) 0 (int 0) (int 63) (dac w) (dbc w)) (Pia.Math.Cost.gcost (h - 1) (if 1 <= int 0 then 0 else Pia.Math.Cost.sadd 0 0) (if 1 <= int 0 then int 0 - 1 else int 63) (int 63) (dac w) (dbc w));
       lvl_iter (Pia.Math.Cost.scan 8 w) f0 20 w (Pia.Math.Cost.gcost (h - 1) f0 r0 (int 63) (dai w) (dbi l0 w)) (Pia.Math.Cost.gcost (h - 1) (if 1 <= r0 then f0 else Pia.Math.Cost.sadd f0 f0) (if 1 <= r0 then r0 - 1 else int 63) (int 63) (dai w) (dbi l0 w));
       descend<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 rt c x w (h - 1) f0 r0 l0))
 
