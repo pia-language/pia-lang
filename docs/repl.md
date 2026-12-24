@@ -218,6 +218,7 @@ A state is an integer or a `bool` for now. Compiled programs have the same state
 | `:redef <code>` | replace the definitions of the names `code` defines |
 | `:forget <name>` | remove a definition that nothing uses |
 | `:allow [<spec>]` | accept unproved obligations in a function, or at `[cell]:line[:col]`; with no argument, list what is accepted |
+| `:limit [<n>]` | show or set the solver's limit per obligation, in Z3's resource count; 0 is no limit |
 | `:spawn <expr>` | run an expression as a background task (see [Live redefinition](#live-redefinition)) |
 | `:tasks` | the tasks, running or done, with their values |
 | `:wait <n>` | wait for task `n` to finish, and show its value |
@@ -226,7 +227,13 @@ A state is an integer or a `bool` for now. Compiled programs have the same state
 | `:help [<topic>]` | the list of commands and guide topics, or one topic of the language guide (see [MCP server](#mcp-server)) |
 | `:quit` | leave |
 
-`pia repl` takes the same `--allow-unproved=<spec>` flag as `piac`, and `--meta-cycles=N`, `--timeout-ms=N` (the solver's limit per obligation) and `--no-run` (verify, but never compile or run). Files named on the command line are loaded first, each as one cell.
+`pia repl` takes the same `--allow-unproved=<spec>` flag as `piac`, and `--meta-cycles=N`, `--solver-rlimit=N` (the solver's limit per obligation, also `:limit`), `--timeout-ms=N` (a wall-clock safety net per obligation, ten minutes unless given) and `--no-run` (verify, but never compile or run). Files named on the command line are loaded first, each as one cell.
+
+## What a cell costs
+
+Every cell verifies the whole environment, so the environment is always a program that holds together. It does not solve every goal again. The session keeps each proof under a hash of the goal's whole query, the key of [piac's proof cache](verifier.md), so a cell solves only the goals no earlier cell proved: its own, and those of any definition a `:redef` changed what is known about. After the 159 goals of [sediment transport](sediment.pia.md)'s first steps, for example, `1 + 1` solves nothing.
+
+Whether a goal is proved does not depend on how busy the machine is. The solver's limit is Z3's deterministic resource count, 200,000,000 per obligation, which is a minute or so of work for most goals. An error says when a goal reached it, and `:limit <n>` raises it for the cells that follow. A goal proved under one limit stays proved under any other.
 
 ## JSON output
 
@@ -261,7 +268,7 @@ Each event has a `kind`:
 
 `where` is `{"cell", "line", "column"}`. The exit status is 1 if any cell failed.
 
-A cell that reached the verifier also has `stats`, what its proof took: `cell_ms`, `verify_ms`, `solve_ms` (wall clock, over `threads` solver threads) and `run_ms` (milliseconds); `cell_goals`, `cell_intervals` and `cell_smt` for the cell's own goals; `goals`, `proved`, `failed`, `unproved`, `allowed` and `smt` for the whole environment, which every cell proves again; `cost`, Z3's resource count; and `costliest`, the slowest solver goals: up to three of the cell's own, then up to three the environment re-proved, each with `name`, `text`, `status`, `ms`, `cost`, `where` and `cell` (true for the cell's own). The text output leaves them out, since times differ from run to run.
+A cell that reached the verifier also has `stats`, what its proof took: `cell_ms`, `verify_ms`, `solve_ms` (wall clock, over `threads` solver threads) and `run_ms` (milliseconds); `cell_goals`, `cell_intervals` and `cell_smt` for the cell's own goals; `goals`, `proved`, `failed`, `unproved` and `allowed` for the whole environment; `kept`, how many of those a proof the session kept answered; `smt`, how many went to the solver, and `cost`, Z3's resource count for them; and `costliest`, the slowest of those: up to three of the cell's own, then up to three of the environment's, each with `name`, `text`, `status`, `ms`, `cost`, `where` and `cell` (true for the cell's own). The text output leaves them out, since times differ from run to run.
 
 ## MCP server
 
@@ -278,7 +285,7 @@ The server also teaches the language itself, for agents that have no skills load
 
 - **Its `instructions`** (which clients put in the agent's context when it connects) are a primer of under 2 KB: the binding form, bounded integers, where contracts go, no shadowing, comments, and the list of guide topics.
 - **`:help <topic>`**, sent through `execute`, returns one section of the guide: `syntax`, `facts`, `shapes`, `pitfalls`, `contracts`, `loops`, `termination`, `specs` and more (`:help` lists them). The same text is served as MCP resources, `pia://guide/<topic>`.
-- **Every result says what its proof took**, after the REPL's text: the time for the cell, split into verifying (and the solver), running, and parsing and compiling; how many goals the cell raised and how each was proved, and how many the environment re-proved; and the slowest solver goals, the cell's own and the environment's apart, with their locations and Z3 resource counts.
+- **Every result says what its proof took**, after the REPL's text: the time for the cell, split into verifying (and the solver), running, and parsing and compiling; how many goals the cell raised and how each was proved, how many the environment has, and how many of them all were answered by proofs the session kept; and the slowest solver goals, the cell's own and the environment's apart, with their locations and Z3 resource counts.
 - **A failed cell ends with hints**, one line per kind of failure, such as `hint: arithmetic is checked at the operands' width: ... (:help facts)`. They are only in the server's results, not in `pia repl`'s output.
 
 The guide is cut from the `pia-language`, `pia-contracts` and `pia-mcp` skills when the server is built (`src/repl/embed_guide.py`), so it says what the skills say, and their examples are proved by the skills test. To use it from Claude Code:
@@ -373,7 +380,7 @@ Neither is part of the Pia runtime. Compiled programs never contain the session,
 
 ## Limits
 
-- Each cell verifies and compiles the whole environment again. That is quick for interactive sizes; caching proofs per definition is planned.
+- Each cell encodes and, to run something, compiles the whole environment again, though it solves only new goals. That is quick for interactive sizes.
 - Values of integer, `bool`, `unit` and record types can be shown. Arrays and slices cannot be returned yet, so they cannot be shown either.
 - Everything [not compiled yet](status.md#known-limitations) is not available in the REPL either.
 - A task cannot be stopped before it finishes. Its termination is proved, but that does not bound how long it takes.

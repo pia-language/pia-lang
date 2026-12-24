@@ -100,7 +100,6 @@ constexpr llvm::StringLiteral kRealSort = "Real";
 
 // The solving library (ADR 0115).
 using solve::cacheLookup;
-using solve::cachePath;
 using solve::cacheStore;
 using solve::canIntBlast;
 using solve::coreAxioms;
@@ -9538,7 +9537,7 @@ solve::Options solveOptions(const Options &options) {
              : options.slice == Options::Slice::Off
                  ? solve::Options::Slice::Off
                  : solve::Options::Slice::Auto;
-  so.cacheDir = options.cacheDir;
+  so.cache = {options.cacheDir, options.proofMemory};
   so.trackAxioms = options.trackAxioms;
   so.intBlast = options.intBlast;
   so.presburgerCheck = options.presburgerCheck;
@@ -9767,13 +9766,14 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
     std::vector<Goal> unused;
     // A goal the proof cache answers needs no Presburger translation.
     auto known = [&](const std::string &smtlib) {
-      if (options.cacheDir.empty() || options.presburgerCheck)
+      solve::ProofCache cache{options.cacheDir, options.proofMemory};
+      if (!cache || options.presburgerCheck)
         return false;
-      std::string key =
-          goalHash(keyed(scriptOf(smtlib), job.strategy,
-                         /*presburgerStage=*/true),
-                   options.rlimit, std::string(pia::solver::signature()));
-      return llvm::sys::fs::exists(cachePath(options.cacheDir, key));
+      std::string key = goalHash(keyed(scriptOf(smtlib), job.strategy,
+                                       /*presburgerStage=*/true),
+                                 solve::keyedRlimit(cache, options.rlimit),
+                                 std::string(pia::solver::signature()));
+      return solve::cacheHolds(cache, key);
     };
     job.query = buildQuery(
         module, scan, p.fn, p.width, static_cast<int>(p.goal), unused,
@@ -9915,6 +9915,7 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
         out.cost = js[i].cost;
         out.clauses = js[i].clauses;
       }
+      out.cached = js[i].cached;
       out.ms = std::chrono::duration<double, std::milli>(
                    std::chrono::steady_clock::now() - begin)
                    .count();
@@ -10535,15 +10536,16 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
     std::string key;
     SolverCost cachedCost;
     bool labelled = !q.axiomAsserts.empty() || !q.premiseAsserts.empty();
-    if (!options.cacheDir.empty() && labelled) {
+    solve::ProofCache cache{options.cacheDir, options.proofMemory};
+    if (cache && labelled) {
       // The labels are not in `smtlib`, so they are part of the key.
       std::string text = cat("narrowed premises\n", q.smtlib);
       for (auto &[i, label] : q.premiseAsserts)
         text += cat(i, " ", label, "\n");
-      key =
-          goalHash(text, options.rlimit, std::string(pia::solver::signature()));
+      key = goalHash(text, solve::keyedRlimit(cache, options.rlimit),
+                     std::string(pia::solver::signature()));
     }
-    if (!key.empty() && cacheLookup(options.cacheDir, key, cachedCost, &core)) {
+    if (!key.empty() && cacheLookup(cache, key, cachedCost, &core)) {
       // Found: `core` is what the solve below gave.
     } else if (labelled) {
       unsigned long long budget = std::max<unsigned long long>(
@@ -10578,7 +10580,7 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
         return;
       }
       if (!key.empty())
-        cacheStore(options.cacheDir, key, spent, &core);
+        cacheStore(cache, key, spent, &core);
     }
     std::set<std::string> premises;
     auto goalPremise = [&](Operation *op) {
@@ -10766,6 +10768,21 @@ void checkCarrier(mlir::ModuleOp module, const ModuleScan &scan,
     out.hint = "name a value of the type with '@witness(e)' after it";
     return;
   }
+  // A session asks once (#334). The key says the answer is that the facts can
+  // be met, so it is never read as a goal's proof.
+  std::string key;
+  if (options.proofMemory) {
+    key = goalHash(cat("a value exists\n", q.smtlib), 0,
+                   std::string(pia::solver::signature()));
+    if (auto e = options.proofMemory->find(key)) {
+      out.status = Status::Proved;
+      out.method = "smt";
+      out.cost = e->cost;
+      out.cached = true;
+      ++st.cached;
+      return;
+    }
+  }
   z3::context ctx;
   z3::params p(ctx);
   p.set("timeout", options.timeoutMs);
@@ -10792,6 +10809,11 @@ void checkCarrier(mlir::ModuleOp module, const ModuleScan &scan,
   if (r == z3::sat) {
     out.status = Status::Proved;
     out.method = "smt";
+    if (options.proofMemory) {
+      ProofMemory::Entry e;
+      e.cost = e.totalCost = out.cost;
+      options.proofMemory->store(key, std::move(e));
+    }
     return;
   }
   if (r == z3::unsat) {
@@ -11354,6 +11376,20 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       c.where = formatLoc(first.getLoc());
       Query q = buildTheoryQuery(module, scan, first, theory);
       std::string script = scriptOf(q.smtlib);
+      // A session asks once (#334): this can spend its whole budget, seconds,
+      // and still not know. An entry's `core` is the status and its reason.
+      std::string key;
+      if (options.proofMemory) {
+        key = goalHash(
+            cat("theory is consistent\n", strategyOf(first), "\n", script),
+            options.rlimit, std::string(pia::solver::signature()));
+        if (auto e = options.proofMemory->find(key)) {
+          c.status = e->core[0];
+          c.reason = e->core[1];
+          st.theories.push_back(std::move(c));
+          continue;
+        }
+      }
       z3::context ctx;
       z3::params p(ctx);
       p.set("timeout", options.timeoutMs);
@@ -11396,6 +11432,11 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       } catch (const z3::exception &e) {
         c.status = "unchecked";
         c.reason = e.msg();
+      }
+      if (options.proofMemory && c.status != "inconsistent") {
+        ProofMemory::Entry e;
+        e.core = {c.status, c.reason};
+        options.proofMemory->store(key, std::move(e));
       }
       if (c.status == "inconsistent") {
         Outcome out;
