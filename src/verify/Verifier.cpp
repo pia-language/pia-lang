@@ -9562,9 +9562,10 @@ struct Job {
   std::string strategy = {};
   // With a proof cache: the goal's key (GoalKey.h), under which its proof is
   // kept, and with --check-goal-keys the hash of the queries the proof found
-  // there was of, which this job's must match.
-  std::string key = {};
-  std::string provedQuery = {};
+  // there was of, which this job's must match. Without an initializer the
+  // jobs made before their key is known would leave a field out, an error.
+  std::string key = {};         // NOLINT(readability-redundant-member-init)
+  std::string provedQuery = {}; // NOLINT(readability-redundant-member-init)
 };
 
 // What --check-goal-keys compares: the goal's queries, as solving reads them.
