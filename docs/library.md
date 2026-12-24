@@ -55,6 +55,12 @@ The vocabulary types, concepts and algorithms that everything else is built from
 
 `Pia.Coro.Stack.frames n f` is what n frames of f bytes take. A recursive function states its stack bound with it, over the measure that its `decreases` names, and `frames_call m n f` is the step at the recursive call: the caller's frame and the callee's m frames fit in n when m is less ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)). A caller that knows how large the measure can be turns the bound into a constant number of frames with `frames_mono`:
 
+```console
+$ piac --emit=interface -o . lib/Pia/Coro/Stack.pia
+```
+
+<!-- example: depth.pia -->
+<!-- flags: --iface-path=. -->
 ```ocaml
 import Pia.Coro.Stack.Frames { frames, frames_call, frames_mono }
 
