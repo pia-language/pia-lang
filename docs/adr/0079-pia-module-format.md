@@ -2,7 +2,7 @@
 
 Date: 2026-11-28
 
-Status: Proposed. Section 3 rewritten (Dean, 2026-11-28) around four properties: compact, lossless with derived facts marked, one streaming pass, and frame-level integrity.
+Status: Accepted (Dean, 2026-12-24). Not built yet. Section 3 rewritten (Dean, 2026-11-28) around four properties: compact, lossless with derived facts marked, one streaming pass, and frame-level integrity.
 
 ## Context
 
