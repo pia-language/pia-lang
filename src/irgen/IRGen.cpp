@@ -13,6 +13,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <optional>
@@ -3233,6 +3234,8 @@ class Gen {
     if (!result) {
       result = body->type;
       sig.result = result;
+      if (sig.name == "main" && abiC_.count(sig.name))
+        checkExitStatus(sig);
       if (!settleViewResult(sig, bodyNode))
         return;
       fn.setType(b_.getFunctionType(argTypes, resultTypes(result)));
@@ -14113,6 +14116,64 @@ class Gen {
 
   // --- modules (ADR 0039) ---------------------------------------------
 
+  // Checks that the operating system can start `main` (#547): it takes
+  // nothing or the command line, gives an exit status, and asks nothing of
+  // a caller, since no Pia code calls it to prove a `requires` (#1691).
+  void checkMain(const sema::FuncSig &sig) {
+    if (!sig.item)
+      return;
+    if (sig.isGeneric() || sig.isHigherOrder()) {
+      diags_.error(sig.item->loc,
+                   "'main' is what the operating system starts, so it cannot "
+                   "be generic or take a function");
+      return;
+    }
+    for (const syntax::NodePtr &c : sig.item->kids[2]->kids)
+      if (c->kind == NodeKind::Requires)
+        diags_.error(c->loc,
+                     "'main' cannot have a 'requires': the operating system "
+                     "starts it, and nothing proves the condition there; "
+                     "test it in the body");
+    if (!sig.params.empty() &&
+        (sig.params.size() != 1 || !isCommandLine(sig.params[0])))
+      diags_.error(sig.params[0].loc,
+                   "'main' takes nothing, or the command line as one "
+                   "read-only parameter, 'main (args : [[u8]])'");
+    checkExitStatus(sig);
+  }
+
+  // Checks the result type of `main`, or nothing while it is still to be
+  // inferred from the body.
+  void checkExitStatus(const sema::FuncSig &sig) {
+    if (sig.result && !isExitStatus(sig.result))
+      diags_.error(sig.item->loc,
+                   "'main' gives the program's exit status, so its result is "
+                   "'unit' or an integer that fits in 'i32', such as 'u8'");
+  }
+
+  // Whether a parameter of `main` can hold the command line: a slice of
+  // byte slices that the function only reads for the length of the call.
+  static bool isCommandLine(const sema::Param &p) {
+    auto args = mlir::dyn_cast_or_null<SliceType>(p.type);
+    auto arg =
+        args ? mlir::dyn_cast<SliceType>(args.getElementType()) : SliceType();
+    auto byte = arg ? mlir::dyn_cast<IntType>(arg.getElementType()) : IntType();
+    bool readOnly = p.modifiers.empty() || p.modifiers == "in" ||
+                    p.modifiers == "borrowed" || p.modifiers == "borrowed in";
+    return byte && byte.getLo() == 0 && byte.getHi() == 255 && readOnly &&
+           !p.spec && p.lender.empty() && p.regions.empty();
+  }
+
+  // Whether C's `int` holds every value of `main`'s result type. A `bool`
+  // is 0 or 1, as in C.
+  bool isExitStatus(Type t) {
+    if (isUnit(t) || t.isInteger(1))
+      return true;
+    auto i = mlir::dyn_cast<IntType>(t);
+    return i && i.getLo().sge(std::numeric_limits<int32_t>::min()) &&
+           i.getHi().sle(std::numeric_limits<int32_t>::max());
+  }
+
   // Checks the file's module header against the interfaces it claims, and
   // records what the module exports: the functions those interfaces list.
   // Everything else is private. A file with no header exports nothing but
@@ -14133,6 +14194,7 @@ class Gen {
       if (!sigs_.at(symbol).overloaded) {
         exports_[symbol] = header ? header->text : "";
         abiC_.insert(symbol);
+        checkMain(sigs_.at(symbol));
       }
     for (const std::string &name : options_.entryPoints)
       for (const std::string &symbol : overloads_[name])
