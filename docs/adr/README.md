@@ -96,11 +96,11 @@ Check each of these, and say in the ADR how it holds:
 | [0078](0078-pia-lib-ops-with-proved-substitutions.md) | Library functions lower to `pia_lib.call`, a Pia-owned op whose meaning is its Pia body; a late pass expands it or substitutes an upstream op through a rule proved against the body | Accepted |
 | [0079](0079-pia-module-format.md) | Pia IR: a versioned op schema Pia controls, in lock-step with piac, encoding every op piac uses, with deprecations and migrations, not MLIR bytecode | Proposed |
 | [0080](0080-release-0-1-0-gates.md) | Releases ship their libraries in .0 and finish their demo in patches; tracking labels; the gates for 0.1.0 (sections 1 and 2 superseded by 0118) | Accepted |
-| [0081](0081-release-0-2-0-gates.md) | Milestone, embedding and networking (was release 0.2.0): an embeddable REPL and proved networking (HTTP/2, TLS through BoringSSL, gRPC) | Proposed |
-| [0082](0082-release-0-3-0-gates.md) | Milestone, data (was release 0.3.0): a SQL DSL and a proved embedded database | Proposed; amended by 0134: SQL/PGQ graph queries join the milestone |
-| [0083](0083-release-0-4-0-gates.md) | Milestone, C++ interoperability (was release 0.4.0): an FFI to C++ and a proof that Pia subsumes C++ interfaces | Proposed |
-| [0084](0084-release-0-5-0-gates.md) | Milestone, a solver in Pia (was release 0.5.0): a SAT and SMT solver written in Pia, beside Z3 | Proposed; amended by 0122: the checker is the proved part, and the engines are ordered by the goal survey |
-| [0085](0085-release-1-0-gates.md) | Milestone, Pia in Pia (was release 1.0, which 0118 redefines): a Pia front end in Pia over Pia IR | Proposed |
+| [0081](0081-release-0-2-0-gates.md) | Milestone, embedding and networking (was release 0.2.0): an embeddable REPL and proved networking (HTTP/2, TLS through BoringSSL, gRPC) | Accepted |
+| [0082](0082-release-0-3-0-gates.md) | Milestone, data (was release 0.3.0): a SQL DSL and a proved embedded database | Accepted; amended by 0134: SQL/PGQ graph queries join the milestone |
+| [0083](0083-release-0-4-0-gates.md) | Milestone, C++ interoperability (was release 0.4.0): an FFI to C++ and a proof that Pia subsumes C++ interfaces | Accepted |
+| [0084](0084-release-0-5-0-gates.md) | Milestone, a solver in Pia (was release 0.5.0): a SAT and SMT solver written in Pia, beside Z3 | Accepted; amended by 0122: the checker is the proved part, and the engines are ordered by the goal survey |
+| [0085](0085-release-1-0-gates.md) | Milestone, Pia in Pia (was release 1.0, which 0118 redefines): a Pia front end in Pia over Pia IR | Accepted |
 | [0086](0086-spread-collectives.md) | Collectives in a `spread`: `all_reduce` and `halo_exchange`, proved to match by uniform control flow, run as phases on the async runtime | Accepted |
 | [0087](0087-simd-vectors-as-a-library-type.md) | SIMD vectors are a library type, `simd t k` in `Pia.Simd`, lowered to MLIR `vector` values | Accepted |
 | [0088](0088-theories-cross-module-boundaries.md) | Theories cross module boundaries: exported declarations, modelled or trusted status, and generated instances built in the importer | Accepted |
