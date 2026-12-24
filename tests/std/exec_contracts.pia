@@ -1,0 +1,153 @@
+(* Contracts as code in a test build (ADR 0101, section 3): each lemma marked
+   @case(run, f, k) is a run case written by hand, whose ensures is checked
+   on what f returned by the code src/codegen/ExecutableContracts.cpp makes
+   of it. Between them the ensures use recursive spec functions, `match`,
+   nested quantifiers, constant arrays and slices of them, `old` of an
+   `inout` parameter, and clauses that have no code or decide nothing.
+   exec_contracts_cases_test reads what the harness prints, linked with
+   Inputs/exec_contracts.c, whose is_prime is wrong at 91.
+// RUN: piac --test --harness=%t/harness.c --test-object=%t/test.o %s | FileCheck %s
+*)
+let spec tri (n : int) : int
+  requires n >= 0
+  decreases n
+= if n = 0 then 0 else n + tri (n - 1)
+
+let spec pow (b : int) (n : int) : int
+  requires n >= 0
+  decreases n
+= if n = 0 then 1 else b * pow b (n - 1)
+
+let spec total (xs : [u8]) (n : usize) : int
+  requires n <= len xs
+  decreases n
+= if n = 0 then 0 else int xs.[n - 1] + total xs (n - 1)
+
+let spec even (n : u32) : bool
+= exists (k in 0 .. n + 1). 2 * k = n
+
+(* 1 + 2 + ... + n, in C. *)
+let tri_c (n : u8) : u32
+  ensures result = tri n
+= extern "exec_tri"
+
+let lemma tri_holds (n : u8) (r : u32) : unit @case(run, tri_c, 1)
+  requires n = 100
+  ensures r = tri n
+= ()
+
+let lemma tri_broken (n : u8) (r : u32) : unit @case(run, tri_c, 2)
+  requires n = 0
+  ensures r = tri n + 1
+= ()
+
+(* 2^200 leaves 128 bits: neither passed nor failed. *)
+let lemma tri_overflow (n : u8) (r : u32) : unit @case(run, tri_c, 3)
+  requires n = 200
+  ensures r = pow 2 n
+= ()
+
+let is_prime (n : u32) : bool
+  ensures result = (n >= 2 && (forall (d in 2 .. n) (e in 2 .. n). d * e <> n))
+= extern "exec_is_prime"
+
+let lemma prime_91 (n : u32) (r : bool) : unit @case(run, is_prime, 1)
+  requires n = 91
+  ensures r = (n >= 2 && (forall (d in 2 .. n) (e in 2 .. n). d * e <> n))
+= ()
+
+let lemma prime_97 (n : u32) (r : bool) : unit @case(run, is_prime, 2)
+  requires n = 97
+  ensures r = (n >= 2 && (forall (d in 2 .. n) (e in 2 .. n). d * e <> n))
+= ()
+
+(* A unit result, and an argument passed by address. *)
+let bump (n : inout mutable u8) (d : int{0..2}) : unit
+  requires n < 100
+  ensures n = old n + d
+= n <- n + d
+
+let lemma bump_holds (n : inout mutable u8) (d : int{0..2}) (r : unit) : unit
+  @case(run, bump, 1)
+  requires n = 5 && d = 2
+  ensures n = old n + d
+= ()
+
+let lemma bump_broken (n : inout mutable u8) (d : int{0..2}) (r : unit) : unit
+  @case(run, bump, 2)
+  requires n = 5 && d = 2
+  ensures n = old n
+= ()
+
+let table : [u8; 4] = [3; 1; 4; 1]
+
+let pair = type { lo : u8; hi : u8 }
+
+let shape = type | Dot | Box of pair | Line of u8
+
+let spec extent (s : shape) : int
+= match s with
+  | Dot -> 0
+  | Box { lo; hi } -> int hi - int lo
+  | Line n -> int n
+
+let pick (i : int{0..3}) : u8
+  ensures result = table.[i]
+= table.[i]
+
+let lemma pick_largest (i : int{0..3}) (r : u8) : unit @case(run, pick, 1)
+  requires i = 2
+  ensures r = table.[i] && total table 4 = 9
+  ensures forall (j in 0 .. len table). table.[j] <= r
+  ensures exists (j in 0 .. len table). table.[j] = r
+  ensures extent (Box { lo = 1; hi = r }) = 3
+  ensures extent (Line r) = 4 && extent Dot = 0
+= ()
+
+let lemma pick_not_largest (i : int{0..3}) (r : u8) : unit @case(run, pick, 2)
+  requires i = 1
+  ensures forall (j in 0 .. len table). table.[j] <= r
+= ()
+
+let same (n : u32) : u32
+  ensures result = n
+= n
+
+let lemma deep (n : u32) (r : u32) : unit @case(run, same, 1)
+  requires n = 9000
+  ensures 2 * tri r = r * (r + 1)
+= ()
+
+let lemma too_deep (n : u32) (r : u32) : unit @case(run, same, 2)
+  requires n = 20000
+  ensures tri r >= 0
+= ()
+
+(* One clause runs out of steps, and the other is still checked. *)
+let lemma too_long (n : u32) (r : u32) : unit @case(run, same, 3)
+  requires n = 100000
+  ensures forall (i in 0 .. r) (j in 0 .. r). i + j >= 0
+  ensures r = n
+= ()
+
+let lemma odd (n : u32) (r : u32) : unit @case(run, same, 4)
+  requires n = 7
+  ensures even (2 * r) && even r
+= ()
+
+(* A contract that calls the program's own code. *)
+let lemma twice (n : u32) (r : u32) : unit @case(run, same, 5)
+  requires n = 7
+  ensures same r = r
+  ensures forall (k : int). k > n ==> k > r
+= ()
+
+let lemma only_real (n : u32) (r : u32) : unit @case(run, same, 6)
+  requires n = 7
+  ensures to_real 1.0f32 = 1.0
+= ()
+
+(* CHECK-NOT: : failed:
+   CHECK: note: a clause of case 5: 'same' is not checked at run time: it quantifies over 'k', which has no bounds a loop can run between
+   CHECK: skipped: case 6: 'same' cannot be checked at run time: it computes with real numbers, which have no run-time value
+*)

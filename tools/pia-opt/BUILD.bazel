@@ -11,6 +11,7 @@ cc_binary(
     linkopts = TOOL_LINKOPTS,
     visibility = ["//visibility:public"],
     deps = [
+        "//src/codegen:executable_contracts",
         "//src/dialect",
         "//src/gpu",
         "@llvm-project//mlir:ArithDialect",

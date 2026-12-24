@@ -195,6 +195,7 @@
 #include "cert/Advisory.h"
 #include "cert/Certificate.h"
 #include "codegen/Codegen.h"
+#include "codegen/ExecutableContracts.h"
 #include "codegen/Lowerings.h"
 #include "comptime/Comptime.h"
 #include "dialect/PiaDialect.h"
@@ -203,7 +204,10 @@
 #include "irgen/IRGen.h"
 #include "irgen/Target.h"
 #include "irgen/Theories.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Parser/Parser.h"
@@ -1318,6 +1322,13 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
   pia::verify::classifyTrust(module, outcomes);
   if (!checkExportMarks(module))
     return 1;
+  if (options.executed) {
+    module.getContext()
+        ->loadDialect<mlir::arith::ArithDialect, mlir::func::FuncDialect,
+                      mlir::memref::MemRefDialect, mlir::scf::SCFDialect>();
+    if (mlir::failed(pia::codegen::executeContracts(module, *options.executed)))
+      return 1;
+  }
   pia::codegen::resolveFacts(module, options.trustedFacts);
   std::vector<pia::cert::TrustedFact> usedTrusted = trustedFactsUsed(module);
   pia::codegen::eraseContracts(module);
@@ -3051,8 +3062,16 @@ int main(int argc, char **argv) {
           return pia::testmode::run(
               runCases, test, file,
               [&](const std::string &path) {
-                return generateCode(*module, "--emit=obj", path, cg, options,
-                                    lower, outcomes, stats, allowUnproved);
+                pia::codegen::ExecutedContracts executed;
+                cg.executed = &executed;
+                int rc = generateCode(*module, "--emit=obj", path, cg, options,
+                                      lower, outcomes, stats, allowUnproved);
+                cg.executed = nullptr;
+                for (const pia::codegen::NotRunnable &n : executed.notRunnable)
+                  pia::testmode::leaveOut(runCases, n.function, n.why);
+                for (const auto &[caller, clauses] : executed.clauses)
+                  pia::testmode::settleClauses(runCases, caller, clauses);
+                return rc;
               },
               llvm::outs(), llvm::errs());
         }

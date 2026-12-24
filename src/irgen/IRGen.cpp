@@ -3285,6 +3285,12 @@ class Gen {
       if (c->kind != NodeKind::Ensures) continue;
       R p = genPredicate(*c->kids[0]);
       if (!p) return;
+      // The caller of a run case checks its ensures by running (ADR 0101,
+      // section 3).
+      if (llvm::is_contained(options_.entryPoints, name)) {
+        create<contract::CheckOp>(loc(*c), p->value);
+        continue;
+      }
       create<contract::EnsuresOp>(loc(*c), p->value);
     }
     // A bound with `old` is read here, where the parameters hold their
