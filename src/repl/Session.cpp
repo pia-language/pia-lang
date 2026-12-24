@@ -160,6 +160,35 @@ OpTy build(mlir::OpBuilder &b, mlir::Location l, Args &&...args) {
 #endif
 }
 
+// Erases the functions and globals of a lowered module that none of `roots`
+// can reach, so a cell compiles what it runs and not the whole environment
+// (#334). Calls must still be direct: callThroughSlots hides them.
+void keepReachable(mlir::ModuleOp m, const std::set<std::string> &roots) {
+  mlir::SymbolTable symbols(m);
+  llvm::SmallVector<mlir::Operation *> work;
+  llvm::DenseSet<mlir::Operation *> kept;
+  auto keep = [&](mlir::Operation *op) {
+    if (op && kept.insert(op).second)
+      work.push_back(op);
+  };
+  for (mlir::Operation &op : *m.getBody())
+    if (!mlir::isa<mlir::LLVM::LLVMFuncOp, mlir::LLVM::GlobalOp>(op))
+      keep(&op);
+  for (const std::string &n : roots)
+    keep(symbols.lookup(n));
+  while (!work.empty()) {
+    mlir::Operation *op = work.pop_back_val();
+    op->walk([&](mlir::Operation *inner) {
+      inner->getAttrDictionary().walk([&](mlir::SymbolRefAttr ref) {
+        keep(symbols.lookup(ref.getRootReference()));
+      });
+    });
+  }
+  for (mlir::Operation &op : llvm::make_early_inc_range(*m.getBody()))
+    if (!kept.contains(&op))
+      op.erase();
+}
+
 // Makes every call of a definition in `defs` go through its slot: an
 // external pointer the session owns and swaps when the definition changes
 // (ADR 0031, "Live redefinition"). With `gated`, for code a task may run,
@@ -655,6 +684,7 @@ const char *helpText =
     "  :forget <name>    remove a definition nothing else uses\n"
     "  :allow [<spec>]   accept unproved obligations in a function or at\n"
     "                    [cell]:line[:col], like piac --allow-unproved\n"
+    "  :limit [<n>]      show or set the solver's resource limit per goal\n"
     "  :spawn <expr>     run an expression as a background task\n"
     "  :tasks            list the tasks and their values\n"
     "  :wait <n>         wait for task n to finish\n"
@@ -689,9 +719,11 @@ void countGoal(ProofStats &s, const verify::Outcome &o, const Event &e,
   s.failed += e.status == "failed";
   s.unproved += e.status == "unproved";
   s.allowed += e.status == "allowed";
-  bool smt = o.ms > 0;
+  s.kept += o.cached;
+  bool smt = o.ms > 0 && !o.cached;
   s.smt += smt;
-  s.cost += o.cost;
+  if (!o.cached)
+    s.cost += o.cost;
   if (mine) {
     ++s.cellGoals;
     s.cellSmt += smt;
@@ -769,6 +801,10 @@ struct Session::Impl {
   unsigned taskCount = 0;
   std::string pendingSpawn;               // the expression :spawn runs
   std::set<std::string> pendingSpawnRefs; // and what it refers to
+
+  // Every goal the session has proved (#334), so a cell solves only goals
+  // it has not proved before, whatever cell they were proved in.
+  verify::ProofMemory proved;
 
   // State (ADR 0031, "State"): each state's storage, which compiled code
   // reaches as `__pia_state_<name>`, and the states each definition takes.
@@ -1005,6 +1041,8 @@ struct Session::Impl {
       ct.file = "[cell]";
       ct.source = a.source;
       ct.verify.timeoutMs = options.timeoutMs;
+      ct.verify.rlimit = options.rlimit;
+      ct.verify.proofMemory = &proved;
       ct.meta = mo;
       mo.comptime = comptime::makeHost(std::move(ct));
     }
@@ -1391,6 +1429,8 @@ struct Session::Impl {
       mine.insert(name);
     verify::Options vo;
     vo.timeoutMs = options.timeoutMs;
+    vo.rlimit = options.rlimit;
+    vo.proofMemory = &proved;
     // The resource counts are free to keep, and say which goals cost most.
     vo.reportCost = true;
     verify::Stats vst;
@@ -1412,6 +1452,7 @@ struct Session::Impl {
 
     std::map<std::string, std::vector<Event>> proofs;
     size_t bad = 0, unproved = 0;
+    bool outOfBudget = false; // a goal the solver's limit stopped
     std::vector<Event> proofEvents;
     for (const verify::Outcome &o : outcomes) {
       Event e;
@@ -1448,6 +1489,8 @@ struct Session::Impl {
         continue;
       }
       bad += e.status == "failed";
+      outOfBudget |=
+          e.status == "failed" && options.rlimit && o.cost >= options.rlimit;
       unproved += e.status == "unproved";
       proofs[e.name].push_back(e);
       if (mine.count(e.name) || (e.status != "proved" && e.status != "allowed"))
@@ -1472,6 +1515,9 @@ struct Session::Impl {
         msg += "; the redefinition is not committed";
       else
         msg += "; nothing was committed";
+      if (outOfBudget)
+        msg += cat(" (a goal used up the solver's limit of ", options.rlimit,
+                   "; raise it with :limit <n>)");
       error(r.events, msg, Where{cellNo, 0, 0});
       return r;
     }
@@ -1600,8 +1646,16 @@ struct Session::Impl {
           if (!engine) {
             // Code a task may run counts its calls, so a later swap can wait
             // for the task to leave what it changes.
-            engine = compile(*module, defs, r, mlirErrors,
-                             spawn || anyTaskRunning());
+            // Without tasks nothing else can call into this engine: a later
+            // cell compiles what it reaches again.
+            bool live = spawn || anyTaskRunning();
+            std::set<std::string> roots;
+            for (const auto &[name, t] : toRun)
+              roots.insert(cName(name));
+            for (const std::string &st : cellStates)
+              roots.insert(cName(kInitPrefix + st));
+            engine = compile(*module, defs, r, mlirErrors, live,
+                             live ? nullptr : &roots);
             std::vector<std::string> busy;
             if (!engine)
               return;
@@ -1727,15 +1781,19 @@ struct Session::Impl {
   // ---- compiling and running ---------------------------------------------
 
   // Compiles the verified module into a new JIT engine whose calls between
-  // `defs` go through their slots and gates. Null if it cannot be compiled.
+  // `defs` go through their slots and gates. With `roots`, the engine holds
+  // only what those symbols reach. Null if it cannot be compiled.
   std::shared_ptr<mlir::ExecutionEngine>
   compile(mlir::ModuleOp module, const std::set<std::string> &defs,
-          CellResult &r, std::vector<Event> &mlirErrors, bool gated) {
+          CellResult &r, std::vector<Event> &mlirErrors, bool gated,
+          const std::set<std::string> *roots = nullptr) {
     codegen::resolveFacts(module);
     codegen::eraseContracts(module);
-    if (mlir::failed(codegen::lowerToCore(module)) ||
-        mlir::failed(codegen::lowerToLLVM(module)) ||
-        mlir::failed(callThroughSlots(module, defs, gated)) ||
+    bool lowered = mlir::succeeded(codegen::lowerToCore(module)) &&
+                   mlir::succeeded(codegen::lowerToLLVM(module));
+    if (lowered && roots)
+      keepReachable(module, *roots);
+    if (!lowered || mlir::failed(callThroughSlots(module, defs, gated)) ||
         mlir::failed(addThunks(module, pendingThunks))) {
       for (Event &e : mlirErrors)
         r.events.push_back(std::move(e));
@@ -1743,6 +1801,10 @@ struct Session::Impl {
       r.ok = false;
       return nullptr;
     }
+    for (const std::string &n : defs)
+      if (auto f =
+              module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(kInternalPrefix + n))
+        r.stats.compiled += !f.isExternal();
     // The engine compile-time calls run in too (ADR 0097).
     std::string jitError;
     std::unique_ptr<mlir::ExecutionEngine> created =
@@ -2249,6 +2311,22 @@ struct Session::Impl {
       }
       options.allowUnproved.push_back(arg);
       info(cat("unproved obligations in ", arg, " are accepted from now on"));
+    } else if (word == "limit") {
+      unsigned n = 0;
+      if (!arg.empty()) {
+        if (llvm::StringRef(arg).getAsInteger(10, n)) {
+          error(r.events, cat("':limit ", arg,
+                              "' needs a whole number up to 4294967295, or 0 "
+                              "for no limit"));
+          r.ok = false;
+          return r;
+        }
+        options.rlimit = n;
+      }
+      info(options.rlimit
+               ? cat("the solver may spend ", options.rlimit,
+                     " of Z3's resource count on each goal")
+               : std::string("the solver has no resource limit per goal"));
     } else if (word == "load") {
       if (!needArg())
         return r;
@@ -2337,6 +2415,7 @@ CellResult Session::execute(std::string_view cell) {
                      ? impl_->command(t, n)
                      : impl_->code(cell, Impl::Mode::Define, n);
   r.stats.cellMs = msSince(begin);
+  impl_->proved.endRound();
   return r;
 }
 
@@ -2634,6 +2713,7 @@ lsp::Json toJson(const ProofStats &s) {
   j["solve_ms"] = s.solveMs;
   j["threads"] = s.threads;
   j["run_ms"] = s.runMs;
+  j["compiled"] = s.compiled;
   j["goals"] = s.goals;
   j["cell_goals"] = s.cellGoals;
   j["cell_intervals"] = s.cellIntervals;
@@ -2642,6 +2722,7 @@ lsp::Json toJson(const ProofStats &s) {
   j["failed"] = s.failed;
   j["unproved"] = s.unproved;
   j["allowed"] = s.allowed;
+  j["kept"] = s.kept;
   j["smt"] = s.smt;
   j["cost"] = static_cast<double>(s.cost);
   lsp::Json::Array slow;
@@ -2678,7 +2759,7 @@ void renderGoals(std::string &out, const ProofStats &s, bool mine) {
       continue;
     if (first)
       out += mine ? "slowest solver goals in this cell:\n"
-                  : "slowest solver goals re-proved from the environment:\n";
+                  : "slowest solver goals from the environment:\n";
     first = false;
     out += cat("  ", formatMs(g.ms), "  ");
     if (g.where.cell)
@@ -2715,8 +2796,10 @@ std::string renderStats(const ProofStats &s) {
   out += "\n";
   out += cat("goals: ", s.cellGoals, " from this cell (", s.cellIntervals,
              " by intervals, ", s.cellSmt, " by the solver) and ",
-             s.goals - s.cellGoals,
-             " re-proved from the environment: ", s.proved, " proved");
+             s.goals - s.cellGoals, " from the environment: ", s.proved,
+             " proved");
+  if (s.kept)
+    out += cat(" (", s.kept, " by kept proofs)");
   if (s.failed)
     out += cat(", ", s.failed, " failed");
   if (s.unproved)
