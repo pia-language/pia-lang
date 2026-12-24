@@ -10780,6 +10780,12 @@ Hypotheses askHypotheses(mlir::ModuleOp module, const ModuleScan &scan,
   z3::context ctx;
   z3::params p(ctx);
   p.set("timeout", options.timeoutMs);
+  // Over a theory's own axioms only `unsat` is an answer, so Z3 does not
+  // search for a model of them, which took nearly all of the cost.
+  if (allAxioms) {
+    p.set("auto_config", false);
+    p.set("smt.mbqi", false);
+  }
   // Z3's model search over quantified axioms may not stop at the timeout,
   // so a query with axioms has the consistency check's budget (#1027).
   unsigned rlimit = options.rlimit;

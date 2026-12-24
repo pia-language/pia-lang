@@ -51,11 +51,11 @@ let theory Broken = sig
   let axiom two (x : t) requires h x > 1 ensures h x = 2
 end
 
-(* Expected report, in order. The values an axiom applies at are its
-   instance, which --verify-stats lists.
+(* Expected report, in order. The values an axiom applies at in a
+   model are its instance, which --verify-stats lists. Over a theory with no
+   model only a contradiction is looked for, which is far cheaper.
 // CHECK: verify-stats-instance: Gauge.step model=readings g.v={{[0-9]+}}
-// CHECK-NOT: verify-stats-instance: Gauge
-// CHECK: verify-stats-instance: Trusted.none x={{.*}}
+// CHECK-NOT: verify-stats-instance:
 // CHECK: failed: the axioms of the theory 'Broken' are consistent
 // CHECK: axioms_apply.pia:15:3: proved: the axiom 'Gauge.step' can apply in the model 'readings' [smt]
 // CHECK: axioms_apply.pia:19:3: failed: the axiom 'Gauge.typo' can apply in the model 'readings' [its requires never holds: Gauge.level g > 10 && Gauge.level g < 5]

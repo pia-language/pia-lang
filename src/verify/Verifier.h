@@ -290,7 +290,8 @@ struct Stats {
   std::vector<std::pair<std::string, std::vector<std::string>>> triggers;
   // The consistency check of each trusted theory (ADR 0036).
   std::vector<TheoryCheck> theories;
-  // Where each axiom with a `requires` applies (ADR 0102, section 2).
+  // Where each axiom with a `requires` applies in its model (ADR 0102, section
+  // 2).
   std::vector<AxiomInstance> axiomInstances;
 };
 
