@@ -1,0 +1,34 @@
+(* What a function that takes nothing cannot be (#1689): one that uses
+   module state, given as a value, crashed piac.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let count : mutable u32 = 0
+let bump () : unit = count <- 1
+let get () : u32 = count
+let capped (n : u32) : u32 = if count < 5 then n else count
+
+let run (f : () -> unit) : unit = f ()
+let read (f : () -> u32) : u32 = f ()
+let at_one (f : u32 -> u32) : u32 = f 1
+let one (x : u32) : u32 = x
+
+(* CHECK-DAG: nullary_function_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'bump' uses its module's state, so it cannot be passed as a function yet
+*)
+let a () : unit = run bump
+
+(* CHECK-DAG: nullary_function_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'get' uses its module's state, so it cannot be passed as a function yet
+*)
+let b () : u32 = read get
+
+(* CHECK-DAG: nullary_function_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'capped' uses its module's state, so it cannot be passed as a function yet
+*)
+let c () : u32 = at_one capped
+
+(* CHECK-DAG: nullary_function_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'one' takes 1 argument, but 'f' of 'read' takes 0 arguments
+*)
+let d () : u32 = read one
+
+(* CHECK-DAG: nullary_function_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: '()' says a function takes nothing, so it is the only parameter of its type
+*)
+let e (f : () -> u32 -> u32) : u32 = 3

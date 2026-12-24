@@ -1,0 +1,71 @@
+(* Functions that take nothing (#1689): `() -> t` is a function type with no
+   parameters, `let () => e` its lambda, and `f ()` its call, as `f` alone
+   is. Any such parameter used to crash piac.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let call (f : () -> u8) : u8 = f ()
+
+let twice (f : () -> u8 ensures result < 10) : u8
+  ensures result < 20
+= f () + f ()
+
+let three () : u8 ensures result = 3 = 3
+
+let named () : u8 = call three
+let nameless () : u8 = call (let () => 7)
+let contracted () : u8 = twice (let () : u8 ensures result = 4 => 4)
+let named_contract () : u8 = twice three
+let capturing (n : u8) : u8 = call (let [n] () => n)
+let direct () : u8 ensures result = 3 = three ()
+let bound () : u8 = let k = let () => 3u8 in k ()
+
+(* The function may write what it captured. *)
+let act (f : inout () -> unit) : unit = (f (); f ())
+let written () : u32 =
+  let n : mutable u32 = 0 in
+  (act (let [inout n] () => n <- 1); n)
+
+(* A function object whose `apply` takes only the object. *)
+let point = type { x : u8 }
+let apply (p : point) : u8 = p.x
+let object (p : point) : u8 = call p
+
+(* References: bound, mutable, borrowed, and in a field (ADR 0071). *)
+let two () : u8 = 2
+let reference () : u8 = let h : () -> u8 = two in h ()
+let rebound (c : bool) : u8 =
+  let h : mutable (() -> u8) = two in
+  (if c then h <- three else (); h ())
+let lent (f : borrowed (() -> u8)) : u8 = f ()
+let lend (n : u8) : u8 = lent (let [n] () => n) / 2 + lent two / 2
+let ops = type { go : () -> u8 }
+let through (o : ops) : u8 = o.go ()
+let field () : u8 = through { go = two }
+
+(* Ten breaks the arrow's contract. *)
+let refused () : u8 = twice (let () => 10)
+
+(* Expected report, in order.
+// CHECK: nullary_functions.pia:11:8: proved: '+' does not overflow u8 [generic]
+// CHECK: nullary_functions.pia:10:3: proved: the postcondition holds [generic]
+// CHECK: nullary_functions.pia:13:19: proved: the postcondition holds [presburger]
+// CHECK: nullary_functions.pia:20:20: proved: the postcondition holds [presburger]
+// CHECK: nullary_functions.pia:41:49: proved: the divisor is not zero [intervals]
+// CHECK: nullary_functions.pia:41:49: proved: '/' does not overflow u8 [intervals]
+// CHECK: nullary_functions.pia:41:64: proved: the divisor is not zero [intervals]
+// CHECK: nullary_functions.pia:41:64: proved: '/' does not overflow u8 [intervals]
+// CHECK: nullary_functions.pia:41:53: proved: '+' does not overflow u8 [presburger]
+// CHECK: nullary_functions.pia:7:1: proved: 'call[three]' is an instance of the generic proof of 'call#proof' [generic]
+// CHECK: nullary_functions.pia:7:1: proved: 'call[lambda@nullary_functions.pia:16:30]' is an instance of the generic proof of 'call#proof' [generic]
+// CHECK: nullary_functions.pia:17:45: proved: the postcondition holds [presburger]
+// CHECK: nullary_functions.pia:17:33: proved: the postcondition holds [presburger]
+// CHECK: nullary_functions.pia:9:1: proved: 'twice[lambda@nullary_functions.pia:17:33]' is an instance of the generic proof of 'twice#proof' [generic]
+// CHECK: nullary_functions.pia:18:36: proved: the postcondition holds [presburger]
+// CHECK: nullary_functions.pia:9:1: proved: 'twice[three@nullary_functions.pia:18:36]' is an instance of the generic proof of 'twice#proof' [generic]
+// CHECK: nullary_functions.pia:7:1: proved: 'call[lambda@nullary_functions.pia:19:37]' is an instance of the generic proof of 'call#proof' [generic]
+// CHECK: nullary_functions.pia:7:1: proved: 'call[point]' is an instance of the generic proof of 'call#proof' [generic]
+// CHECK: nullary_functions.pia:47:30: failed: the postcondition holds
+// CHECK: nullary_functions.pia:9:1: proved: 'twice[lambda@nullary_functions.pia:47:30]' is an instance of the generic proof of 'twice#proof' [generic]
+// CHECK: 19 proved, 1 failed, 0 skipped
+*)

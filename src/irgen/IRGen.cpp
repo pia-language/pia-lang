@@ -8705,6 +8705,8 @@ class Gen {
         auto call = syntax::makeNode(NodeKind::Apply, n.loc);
         call->add(syntax::makeNode(NodeKind::Name, fn.loc, "apply"));
         for (const NodePtr &k : n.kids) call->add(syntax::clone(*k));
+        if (passesNothing(n))
+          call->kids.pop_back();
         return genApply(*keep(std::move(call)), expected);
       }
     // `f x` where no `f` here takes `x`, but the module of `x`'s record
@@ -8742,6 +8744,12 @@ class Gen {
         std::vector<const Node *> args;
         for (size_t i = 1; i < n.kids.size(); ++i)
           args.push_back(n.kids[i].get());
+        // `f ()` calls an `f` that takes nothing, as `f` alone does.
+        if (passesNothing(n) && llvm::any_of(set, [&](sema::FuncSig *s) {
+              ensureStaticParams(*s);
+              return !s->isGeneric() && writtenParams(*s) == 0;
+            }))
+          args.clear();
         // In a generic body, a call with an argument of a type parameter's
         // type must find what it calls among what the constraints promise.
         if (set.size() > 1 || (checking_ && !set[0]->isGeneric()))
@@ -10153,7 +10161,11 @@ class Gen {
     std::vector<const Node *> domains;  // Domain: modifiers, type, where?
     const Node *result = nullptr;
     const Node *contracts = nullptr;  // Contracts, or null
+    // `inout` before the first arrow: a call may have an effect.
+    bool effectful = false;
   };
+  // `() -> t` takes nothing, as `let f () : t` does, so its `()` is no
+  // parameter.
   static Arrow arrowOf(const Node &type) {
     Arrow a;
     const Node *cur = &type;
@@ -10162,7 +10174,19 @@ class Gen {
       if (cur->kids.size() > 2) a.contracts = cur->kids[2].get();
     }
     a.result = cur;
+    if (!a.domains.empty()) {
+      const Node &first = *a.domains[0];
+      a.effectful = !first.kids.empty() &&
+                    sema::hasModifier(first.kids[0]->text, "inout");
+      if (a.domains.size() == 1 && sema::isUnitDomain(first))
+        a.domains.clear();
+    }
     return a;
+  }
+
+  // Whether `n` is `f ()`, a call that passes nothing.
+  static bool passesNothing(const Node &n) {
+    return n.kids.size() == 2 && n.kids[1]->kind == NodeKind::Unit;
   }
 
   std::string placeOf(const Node &n) const {
@@ -10292,6 +10316,9 @@ class Gen {
       else if (k.kind == NodeKind::RetAnnot) ret = &k;
       else if (k.kind == NodeKind::Contracts) contracts = &k;
     }
+    // `let () => e` takes nothing.
+    if (lparams.size() == 1 && lparams[0]->kids[0]->kind == NodeKind::Unit)
+      lparams.clear();
     if (arrow && lparams.size() != arrow->domains.size()) {
       fail(lam, cat("this lambda takes ", plural(lparams.size(), "parameter"),
                     ", but ", what, " takes ",
@@ -10745,10 +10772,7 @@ class Gen {
 
   // Whether a function type says it may have an effect: `inout` before
   // the arrow, `(f : inout t -> unit)` (ADR 0044, section 6).
-  static bool effectfulArrow(const Arrow &a) {
-    return !a.domains.empty() && !a.domains[0]->kids.empty() &&
-           sema::hasModifier(a.domains[0]->kids[0]->text, "inout");
-  }
+  static bool effectfulArrow(const Arrow &a) { return a.effectful; }
 
   // A lambda as a value: its closure type, a record of its captures named
   // after the lambda, which meets `Function` through its `apply`, and the
@@ -10866,6 +10890,8 @@ class Gen {
       return std::nullopt;
     }
     const sema::FuncSig &f = *set[0];
+    if (refuseStateValue(name, f))
+      return std::nullopt;
     if (f.isGeneric()) {
       fail(name, cat("'", name.text,
                      "' is generic, and passing a generic "
@@ -11002,9 +11028,12 @@ class Gen {
     syntax::preorder(root, [&](Node &n) {
       if (n.kind == NodeKind::Apply && !n.kids.empty() &&
           n.kids[0]->kind == NodeKind::Name && n.kids[0]->text == p &&
-          n.kids[0]->flags.empty())
+          n.kids[0]->flags.empty()) {
+        if (passesNothing(n))
+          n.kids.pop_back();
         n.kids.insert(n.kids.begin(),
                       syntax::makeNode(NodeKind::Name, n.kids[0]->loc, via));
+      }
       return true;
     });
   }
@@ -11062,6 +11091,14 @@ class Gen {
   // effectful arrow, or one with a `requires`, is left to the
   // specialisations, since the generic proof cannot assume it yet.
   void proveOnce(const sema::FuncSig &hof) {
+    for (const NodePtr &q : hof.item->kids[0]->kids)
+      if (sema::isFunctionParam(*q))
+        for (const Node *d : arrowOf(*q->kids[0]->kids[1]).domains)
+          if (sema::isUnitDomain(*d)) {
+            fail(*d, "'()' says a function takes nothing, so it is the only "
+                     "parameter of its type, as in '() -> u8'");
+            return;
+          }
     // A spec function has no goals of its own to share.
     if (hasFlag(*hof.item, "spec") || hasFlag(*hof.item, "import")) return;
     syntax::SourceLoc at = hof.item->loc;
@@ -11114,13 +11151,16 @@ class Gen {
                               ? std::move(inner->kids[2])
                               : syntax::makeNode(NodeKind::Contracts, at);
       if (inner->kids.size() > 2) inner->kids.pop_back();
+      // `() -> t` leaves only its result: `apply` takes the function.
+      if (arrow.domains.empty())
+        type = std::move(type->kids[1]);
       unsigned k = 0;
       for (Node *d = type.get(); d->kind == NodeKind::ArrowType;
            d = d->kids[1].get())
         if (d->kids[0]->text.empty())
           d->kids[0]->text = cat("x#", ++k);
       auto self = syntax::makeNode(NodeKind::ArrowType, at);
-      Node *dom = self->add(syntax::makeNode(NodeKind::Domain, at, "g"));
+      Node *dom = self->add(syntax::makeNode(NodeKind::Domain, at, "g#"));
       dom->add(syntax::makeNode(NodeKind::Modifiers, at));
       dom->add(syntax::makeNode(NodeKind::TypeName, at, tp));
       dom->add(syntax::makeNode(NodeKind::None, at));
@@ -11445,10 +11485,23 @@ class Gen {
         sig.params, [](const sema::Param &p) { return !p.isStatic; }));
   }
 
+  // An error for a function that uses module state given as a value:
+  // whoever calls it would write the state without saying so.
+  bool refuseStateValue(const Node &at, const sema::FuncSig &f) {
+    if (!f.item || !sema::usesState(*f.item))
+      return false;
+    fail(at, cat("'", f.source(),
+                 "' uses its module's state, so it cannot be passed as a "
+                 "function yet: call it where the state is in scope"));
+    return true;
+  }
+
   // `f a` with parameters left is `let [a] (x : t) => f a x`: a local
   // argument is captured (copied, or borrowed when it cannot be), a
   // literal is written in, and anything else must be bound first.
   const Node *partialLambda(const Node &n, const sema::FuncSig &f) {
+    if (refuseStateValue(n, f))
+      return nullptr;
     syntax::SourceLoc at = n.loc;
     auto lam = syntax::makeNode(NodeKind::Lambda, at);
     auto caps = syntax::makeNode(NodeKind::Captures, at);
@@ -13593,8 +13646,7 @@ class Gen {
       const Node &d = *cur->kids[0];
       // `() -> t` takes nothing, as `let f () : t` does: a definition's
       // `()` is no parameter of its signature (#1109).
-      if (d.text.empty() && d.kids[1]->kind == NodeKind::UnitType &&
-          d.kids[0]->text.empty() &&
+      if (sema::isUnitDomain(d) && d.kids[0]->text.empty() &&
           cur->kids[1]->kind != NodeKind::ArrowType && names.empty())
         continue;
       names.push_back(d.text);
@@ -26678,11 +26730,12 @@ class Gen {
     auto ft = mlir::dyn_cast<mlir::FunctionType>(f->type);
     // A field that holds a closure or a function object, such as a view's
     // stage (ADR 0105, section 5): applied through its `apply`.
-    if (!ft && applyFor(f->type, n.kids.size() - 1)) {
+    size_t passed = passesNothing(n) ? 0 : n.kids.size() - 1;
+    if (!ft && applyFor(f->type, passed)) {
       auto call = syntax::makeNode(NodeKind::Apply, n.loc);
       call->add(syntax::makeNode(NodeKind::Name, fn.loc, "apply"));
       call->add(syntax::clone(fn));
-      for (size_t i = 1; i < n.kids.size(); ++i)
+      for (size_t i = 1; i <= passed; ++i)
         call->add(syntax::clone(*n.kids[i]));
       return genApply(*keep(std::move(call)), expected);
     }
@@ -26705,7 +26758,7 @@ class Gen {
       return std::nullopt;
     std::vector<const Node *> all{&fn};
     referenceSelf_.insert(&fn);
-    for (size_t i = 1; i < n.kids.size(); ++i)
+    for (size_t i = 1; i <= passed; ++i)
       all.push_back(n.kids[i].get());
     std::vector<std::optional<TV>> early(all.size());
     early[0] = *f;
@@ -26798,7 +26851,7 @@ class Gen {
         keep(syntax::makeNode(NodeKind::Name, at, "pia$reference")),
         keep(syntax::makeNode(NodeKind::Name, at, "pia$env"))};
     referenceSelf_.insert(all[0]);
-    for (size_t i = 1; i < n.kids.size(); ++i)
+    for (size_t i = 1; i < n.kids.size() && !passesNothing(n); ++i)
       all.push_back(n.kids[i].get());
     std::vector<std::optional<TV>> early(all.size());
     early[0] = TV{c, code};
@@ -27127,7 +27180,7 @@ class Gen {
   // in the proxy itself, the indirect call.
   R genReferenceCall(const Node &n, const BindingPtr &h, Type expected) {
     std::vector<const Node *> args;
-    for (size_t i = 1; i < n.kids.size(); ++i)
+    for (size_t i = 1; i < n.kids.size() && !passesNothing(n); ++i)
       args.push_back(n.kids[i].get());
     auto ft = mlir::cast<mlir::FunctionType>(h->type);
     if (!h->arrowType && !(h->isParam && h->name == "pia$reference"))
