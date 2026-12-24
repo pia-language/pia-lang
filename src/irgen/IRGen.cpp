@@ -482,6 +482,7 @@ class Gen {
     checkGhosts();
     checkAxioms();
     checkModels();
+    checkRefutable();
     if (diags_.hasErrors()) return nullptr;
     // An exported generic's proof is trusted by every importer, which
     // instantiates the definition without proving it again (ADR 0039), so
@@ -2559,6 +2560,14 @@ class Gen {
         fn->setAttr("pia.theory_over_types", b_.getUnitAttr());
       }
       fn->setAttr("pia.theory", b_.getStringAttr(theory + args));
+      if (auto d = theoryInfo_.declared.find(theory);
+          isAxiom && d != theoryInfo_.declared.end()) {
+        fn->setAttr("pia.one_point",
+                    b_.getStringAttr(d->second.oneValue ? "allow" : "ask"));
+        fn->setAttr("pia.theory_at",
+                    mlir::cast<mlir::Attribute>(
+                        mlir::LocationAttr(loc(d->second.loc))));
+      }
       if (auto m = theoryInfo_.modelled.find(theory);
           m != theoryInfo_.modelled.end())
         fn->setAttr("pia.modelled", b_.getStringAttr(m->second));
@@ -2607,6 +2616,14 @@ class Gen {
                     b_.getStringAttr("the value '@witness' names is not one "
                                      "of the sort's type: it breaks the "
                                      "type's refinements or invariant"));
+    }
+    if (llvm::StringRef(item.text).ends_with(cat(".", kSearched)))
+      fn->setAttr("pia.searched", b_.getUnitAttr());
+    if (hasFlag(item, "refutable")) {
+      fn->setAttr("pia.refutable", b_.getUnitAttr());
+      fn->setAttr("pia.obligation",
+                  b_.getStringAttr(cat("the claim of '", item.text,
+                                       "' does not follow from the axioms")));
     }
     // The check that an axiom can apply (ADR 0102, section 2).
     if (auto a = theoryInfo_.applies.find(itemNameOf(sig));
@@ -5225,6 +5242,24 @@ class Gen {
         for (const std::string &d : calls[c]) work.push_back(d);
       }
     }
+  }
+
+  // A `@refutable` lemma's claim is false in some model of the axioms, so
+  // nothing may assume it (ADR 0102, section 3).
+  void checkRefutable() {
+    std::set<std::string> refutable;
+    for (auto f : module_.getOps<mlir::func::FuncOp>())
+      if (f->hasAttr("pia.refutable"))
+        refutable.insert(f.getSymName().str());
+    if (refutable.empty())
+      return;
+    module_.walk([&](mlir::func::CallOp c) {
+      if (refutable.count(c.getCallee().str()))
+        diags_.error(sourceLoc(c.getLoc()),
+                     cat("'", c.getCallee().str(),
+                         "' is @refutable: its claim need not hold, so no "
+                         "proof can call it (ADR 0102)"));
+    });
   }
 
   // A model defines each abstract function with the theory's type, its

@@ -14,7 +14,7 @@
    same model for the finite events of one test. The model `timeline`
    proves the axioms consistent (tests/memory/theory.pia). *)
 
-let theory Memory = sig
+let theory Memory @allow(trivial_model) = sig
   let sort event
 
   let spec is_read : (e : event) -> bool
@@ -170,7 +170,7 @@ end
 (* x86-TSO (Owens, Sarkar and Sewell, 2009): program order is kept except
    from a write to a later read, unless a locked instruction or mfence is
    between, and a write is seen by other threads in one order. *)
-let theory Tso = sig
+let theory Tso @allow(trivial_model) = sig
   let sort event
   let spec is_read : (e : event) -> bool
   let spec is_write : (e : event) -> bool
@@ -206,7 +206,7 @@ end
 (* Armv8 (Pulte, Flur, Deacon and others, 2018), multi-copy atomic, with
    LSE and RCpc: A is ldar and an acquire read-modify-write's read, Q is
    ldapr, L is stlr and a release read-modify-write's write. *)
-let theory Armv8 = sig
+let theory Armv8 @allow(trivial_model) = sig
   let sort event
   let spec is_read : (e : event) -> bool
   let spec is_write : (e : event) -> bool

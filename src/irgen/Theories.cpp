@@ -552,8 +552,13 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     // An imported theory, a box's and the compiler's own were checked where
     // they are proved.
     if (!hasFlag(*item, "imported") && !hasFlag(*item, "box") &&
-        !hasFlag(*item, "builtin"))
+        !hasFlag(*item, "builtin")) {
       unmodelled.push_back(t.name);
+      // A theory with sorts and axioms is searched for a one-point model.
+      if (info)
+        info->declared[t.name] = {item->loc,
+                                  hasFlag(*item, "allow_trivial_model")};
+    }
     // A theory over types (#1404): every member takes its parameters, and
     // names the others applied to them.
     std::set<std::string> genericTypes, genericFns;
@@ -568,6 +573,21 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
             .insert(cat(t.name, ".", m->text));
     }
     bool generic = !t.paramNames.empty();
+    // The axioms of a theory over types are made where something uses them
+    // at types. So that a theory nothing here uses is still searched for a
+    // one-point model, its first axiom is stated once more as a lemma,
+    // whose generic proof makes them at the stand-ins; it is no goal.
+    if (generic && info && info->declared.count(t.name))
+      for (const NodePtr &m : item->kids)
+        if (m->kind == NodeKind::LetItem && hasFlag(*m, "axiom")) {
+          NodePtr use = syntax::clone(*m);
+          use->text = kSearched;
+          use->flags = "lemma";
+          use->kids[3] = syntax::makeNode(NodeKind::Unit, m->loc);
+          genericFns.insert(cat(t.name, ".", kSearched));
+          item->add(std::move(use));
+          break;
+        }
     for (NodePtr &m : item->kids) {
       if (m->kind == NodeKind::SortItem) {
         // Only a new sort is the model's to choose; an abbreviation is
@@ -891,8 +911,10 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     }
     for (NodePtr &item : program.kids) {
       if (item->kind != NodeKind::LetItem || item->text.empty() ||
-          hasFlag(*item, "theory") || hasFlag(*item, "model") ||
-          item->kids[3]->kind == NodeKind::None ||
+          // The theory proves its own lemmas for every model; what must
+          // not follow from it is false in one, so this one is tried.
+          (hasFlag(*item, "theory") && !hasFlag(*item, "refutable")) ||
+          hasFlag(*item, "model") || item->kids[3]->kind == NodeKind::None ||
           (!hasFlag(*item, "lemma") && !hasFlag(*item, "spec")))
         continue;
       if (mentions(*item)) users[item->text] = item.get();

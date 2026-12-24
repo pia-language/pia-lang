@@ -34,6 +34,11 @@ bool isTrustedFile(const syntax::Node &program);
 // sorts and functions in place of T's: the model check. A theory with a
 // model needs no @trusted. Clients still see only T's abstract functions
 // and axioms, so the model is sealed.
+// The lemma that makes the axioms of a theory over types for the search for
+// a one-point model, `T.one_point'`: no program can name it, and it is no
+// goal.
+inline constexpr std::string_view kSearched = "one_point'";
+
 struct TheoryInfo {
   // `m.a` -> {model m, axiom T.a}: the lemmas of the model check.
   std::map<std::string, std::pair<std::string, std::string>> obligations;
@@ -53,6 +58,14 @@ struct TheoryInfo {
     std::string model, axiom, requirement;
   };
   std::map<std::string, Applies> applies;
+  // The theories this program declares, which the verifier searches for a
+  // one-point model (ADR 0102, section 3) -> where, and whether
+  // `@allow(trivial_model)` accepts one.
+  struct Declared {
+    syntax::SourceLoc loc;
+    bool oneValue = false;
+  };
+  std::map<std::string, Declared> declared;
   std::map<std::string, std::string> modelOf;   // a model's item -> model
   std::map<std::string, std::string> modelled;  // theory -> its model
   // A theory whose model is foreign (its spec functions are `extern`) ->

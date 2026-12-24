@@ -185,7 +185,7 @@ class ReplTest(unittest.TestCase):
         # (ADR 0036): the import changes nothing in the module that declares
         # T, and a lemma over T is proved from its axioms.
         r = self.repl.run("@trusted\n"
-                          "let theory T = sig\n"
+                          "let theory T @allow(trivial_model) = sig\n"
                           "  let sort s\n"
                           "  let spec f : (x : s) -> u8\n"
                           "  let axiom small (x : s) ensures f x < 10\n"

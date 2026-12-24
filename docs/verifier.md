@@ -137,6 +137,7 @@ Build time is a benchmark ([ADR 0032](adr/0032-parallel-sliced-cached-proving.md
 piac --verify-only=settle streams.pia.md          # one function
 piac --verify-only=streams.pia.md streams.pia.md  # one module
 piac --verify-only=edges.pia:41 edges.pia         # the goals on one line
+piac --verify-only=Stack stack.pia                # whether a theory is trivial
 ```
 
 An overloaded function's name selects every overload, and `'sqrt(f64)'`, its name with its parameter types as the report prints it, selects one. A generic function's name selects the goals of its proof over its type parameters, which is checked once; a generic proof it calls but that is not selected is relied on by its contract, as an unselected function is (`tests/verify/verify_only_generic.pia`). Earlier goals are still assumed, as in a full run. Unselected goals are left out of the report, and a selective run never generates code. It does not build the queries of a function none of whose goals is selected, nor check the definition of an imported generic that no selection reaches, since that check only lets the generic's instances be discharged by its module's proof: a page that imports the B+ tree map and proves its own functions went from 71 to 30 seconds ([#1423](https://github.com/pia-language/pia-lang/issues/1423)).
@@ -511,7 +512,7 @@ A theory teaches the verifier a domain: new sorts, functions on them with no bod
 ```ocaml
 @trusted
 
-let theory Lip = sig
+let theory Lip @allow(trivial_model) = sig
   let sort layer
   let spec in_w : (f : layer) -> usize
   let spec out_w : (f : layer) -> usize
@@ -597,6 +598,33 @@ gauge.pia:19:3: failed: the axiom 'Gauge.typo' can apply in the model 'readings'
 ```
 
 The model can be what is wrong: one where nothing is ever locked meets every axiom about locks without any of them applying, so give it a lock. An axiom that ends in `ensures false` is a denial, which says that its `requires` never holds, so it is not asked. In a theory with no model in Pia, one that is trusted, proved in Lean or met by foreign code, the `requires` is checked against the theory's other axioms, and only a contradiction is an error, since the solver often cannot build a model of quantified axioms. `--verify-stats` lists the values found in a model, one `verify-stats-instance` line for each axiom. See `tests/verify/axioms_apply.pia`.
+
+**One-point models** (ADR 0102, section 3). A theory can be consistent and still say almost nothing. If its axioms hold when each of its sorts has a single value, then as far as they can tell every stack is the empty one, and what is proved from them may be true for that reason alone. piac looks for such a model of each theory a program declares, and finding one is an error:
+
+```
+stack.pia:1:1: failed: the theory 'Stack' tells the values of its sorts apart [trivial_model: its axioms hold when each sort has one value, with Stack.size _ = 0]
+  hint: add the axioms that say how values differ, or accept a theory this weak with '@allow(trivial_model)' after its name
+```
+
+Here `size (push s v) <= size s + 1` lets a push add nothing, and `size (push s v) = size s + 1` does not. Some theories are weak on purpose: a memory model must allow an execution of one event, and `Lip` says how bounds compose, never that two layers differ. Such a theory says so, `let theory Lip @allow(trivial_model) = sig`, and `--trust-report` lists it. A theory with no sort of its own has nothing to tell apart and is not searched, and neither is an imported one, which was searched where it is declared. A theory over types is searched once, for any types. If the solver cannot decide, the trust report says so and it is not an error. See `tests/verify/trivial_model.pia`.
+
+**What must not follow** (ADR 0102, section 3). A lemma proves what a theory must imply. A lemma marked `@refutable` states what it must *not* imply, and is proved by a model of the axioms in which its claim is false:
+
+<!-- example: portable.pia -->
+```ocaml
+@refutable
+let lemma page_not_fixed : unit
+  ensures Target.page_size = 4096
+= ()
+```
+
+```console
+$ piac --verify --target=arm64-apple-macosx portable.pia
+portable.pia:3:3: proved: the claim of 'page_not_fixed' does not follow from the axioms: refuted, as intended in the model 'arm64_macos' [smt]
+1 proved, 0 failed, 0 skipped
+```
+
+It has one `ensures`, the claim, and any `requires`, which hold in the counter-model too, and no proof. The theory's own model is tried first, then any model of the axioms. If the claim follows from the axioms, the theory says more than it should and the lemma fails. If the solver finds no counter-model in time it fails too, and the fix is to give the theory a model where the claim is false. Since the claim need not hold, no proof can call the lemma, no interface can list it, and an importer of a theory that holds one gets the theory without it. It is how a theory that is meant to stay open keeps that property as it grows: `Target` holds of every machine Pia compiles for, so no page size may follow from it. See `tests/verify/refutable.pia`.
 
 **Field refinements.** A record field may carry a refinement, `lip : real where lip >= 0.0`, in which the field's name stands for the field. It is an implicit `requires` on every parameter of that record type, and of records that contain it, and an implicit `ensures` on every result. So a function that builds the record proves the refinement, and one that takes it may assume it. Models need this: `lip_nonneg` holds in `shapes` because every `summary` has `lip >= 0.0`.
 

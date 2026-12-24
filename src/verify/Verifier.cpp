@@ -938,6 +938,9 @@ public:
     addAxioms(false);
   }
   const std::vector<std::string> &sentAxioms() const { return sentAxioms_; }
+  // Whether an axiom of the query, or one of its triggers' copies, could
+  // not be encoded, so that a model of the query need not meet it.
+  bool lostAxiom() const { return lostAxiom_; }
   // The `assume`s the query asserts, as `assume file:line:col`.
   const std::vector<std::string> &sentAssumes() const { return sentAssumes_; }
   const std::vector<std::string> &sentContracts() const {
@@ -8853,7 +8856,10 @@ public:
     if (entry.getNumArguments() == 0) {
       Demand d;
       unsigned before = unknowns_;
-      if (Value t = fact(d); t && unknowns_ == before) named(t, 0);
+      if (Value t = fact(d); t && unknowns_ == before)
+        named(t, 0);
+      else
+        lostAxiom_ = true;
       return;
     }
     // A buffer parameter is two bound variables, its contents and its
@@ -8862,10 +8868,11 @@ public:
     llvm::SmallVector<Type> sorts;
     llvm::SmallVector<std::string> names;
     for (mlir::BlockArgument a : entry.getArguments()) {
-      if (holdsSlices(a.getType()))
+      Type so = holdsSlices(a.getType()) ? Type() : sortOf(a.getType());
+      if (!so) {
+        lostAxiom_ = true;
         return;
-      Type so = sortOf(a.getType());
-      if (!so) return;
+      }
       sorts.push_back(so);
       auto n = mlir::dyn_cast<mlir::NameLoc>(a.getLoc());
       // A name a quote made fresh, `c#3`, or a primed one, `x'`, is not an
@@ -8956,6 +8963,7 @@ public:
                                            patterns);
       if (failed || unknowns_ != before) {
         eraseTerm(q);
+        lostAxiom_ = true;
         continue;
       }
       named(q.getResult(), static_cast<unsigned>(k));
@@ -9153,6 +9161,7 @@ public:
   bool trackPremises_ = false; // label derived premises (#758)
   unsigned premiseLabels_ = 0;
   llvm::DenseMap<Operation *, unsigned> invariantIds_;
+  bool lostAxiom_ = false;
   bool vacuity_ = false;  // the target's hypotheses, without its negation
 };
 
@@ -9261,6 +9270,7 @@ struct Query : solve::Query {
   std::vector<solve::Symbol> leadSymbols;
   bool reached = false;
   bool theories = false;              // it applies a theory function
+  bool lostAxiom = false;             // an axiom it could not encode
   std::set<std::string> opaque;       // opaque functions left unrevealed
   std::vector<std::string> contracts; // callees whose ensures it assumes
   std::vector<std::string> untrackedContracts; // of those, never tracked
@@ -9509,6 +9519,7 @@ Query buildQuery(
   q.truncated = enc.truncated();
   q.opaque = enc.opaqueHidden();
   q.axioms = enc.sentAxioms();
+  q.lostAxiom = enc.lostAxiom();
   q.genericProof = fn->hasAttr("pia.generic_proof");
   q.assumes = enc.sentAssumes();
   q.contracts = enc.sentContracts();
@@ -9612,6 +9623,7 @@ Query buildTheoryQuery(mlir::ModuleOp module, const ModuleScan &scan,
   Query q;
   q.reached = true;
   q.axioms = enc.sentAxioms();
+  q.lostAxiom = enc.lostAxiom();
   q.genericProof = axiom->hasAttr("pia.generic_proof");
   std::map<unsigned, std::string> axiomNames;
   unsigned k = 0;
@@ -11138,6 +11150,228 @@ bool checkApplies(mlir::ModuleOp module, const ModuleScan &scan,
   return modelled;
 }
 
+// A value of a model as a report shows it: a number, `true` or `false`, or
+// "" for a value with no such form.
+std::string scalarText(const z3::expr &v, unsigned width) {
+  if (v.is_true() || v.is_false())
+    return v.is_true() ? "true" : "false";
+  if (v.is_bv() && v.is_numeral() && v.get_sort().bv_size() == width)
+    return solve::signedDecimal(v.get_decimal_string(0), width);
+  if (v.is_numeral())
+    return Z3_get_numeral_string(v.ctx(), v);
+  return "";
+}
+
+// A `@refutable` lemma (ADR 0102, section 3): what the axioms must not
+// imply. It holds when a model meets them, and its `requires`, and its
+// claim is false there. The theory's own model is tried first, where
+// everything is concrete, and then any model of every axiom.
+void checkRefutable(mlir::ModuleOp module, const ModuleScan &scan,
+                    mlir::func::FuncOp fn, mlir::func::FuncOp witness,
+                    int witnessGoal, unsigned width, unsigned witnessWidth,
+                    size_t goal, const Options &options, Stats &st,
+                    Outcome &out) {
+  // The theories' constants the lemma names, which the model gives values.
+  std::vector<std::string> constants;
+  fn.walk([&](mlir::func::CallOp c) {
+    std::string callee = c.getCallee().str();
+    if (c.getNumOperands() == 0 && !llvm::is_contained(constants, callee))
+      constants.push_back(callee);
+  });
+  std::string reason;
+  // Whether the query has a model, `sat`, or none, `unsat`.
+  auto ask = [&](const Query &q, unsigned w, const std::string &model) {
+    if (q.smtlib.empty() || !q.reached) {
+      reason = "piac could not encode the claim";
+      return z3::unknown;
+    }
+    z3::context ctx;
+    z3::params p(ctx);
+    p.set("timeout", options.timeoutMs);
+    unsigned rlimit = options.rlimit;
+    if (!q.axioms.empty())
+      rlimit =
+          rlimit ? std::min(rlimit, kTheoryCheckRlimit) : kTheoryCheckRlimit;
+    if (rlimit)
+      p.set("rlimit", rlimit);
+    z3::solver solver(ctx);
+    solver.set(p);
+    z3::check_result r = z3::unknown;
+    try {
+      solver.from_string(scriptOf(q.smtlib).c_str());
+      unsigned long long before = rlimitCount(solver);
+      auto started = std::chrono::steady_clock::now();
+      r = solver.check();
+      out.ms += msSince(started);
+      out.cost += rlimitCount(solver) - before;
+      if (r == z3::unknown)
+        reason = solver.reason_unknown();
+      if (r == z3::sat && (q.truncated || !q.opaque.empty() || q.lostAxiom)) {
+        // Its model may give what was left out a value it does not have.
+        reason = "a model leaves out part of a definition or an axiom";
+        r = z3::unknown;
+      }
+      if (r == z3::sat) {
+        z3::model m = solver.get_model();
+        out.model = model;
+        std::vector<std::string> values =
+            solve::modelValues(ctx, m, q.symbols, w);
+        std::string shown;
+        auto show = [&](const std::string &name, const std::string &value) {
+          // A value of an abstract sort has no name but the solver's.
+          if (!value.empty() && value.find("!val!") == std::string::npos)
+            shown += cat(shown.empty() ? "" : ", ", name, " = ", value);
+        };
+        for (size_t i = 0; i < q.decls.size() && i < values.size(); ++i)
+          show(q.decls[i].display, displayValue(q.decls[i], values[i]));
+        for (unsigned i = 0; i < m.num_consts(); ++i) {
+          z3::func_decl d = m.get_const_decl(i);
+          if (llvm::is_contained(constants, d.name().str()))
+            show(d.name().str(), scalarText(m.get_const_interp(d), w));
+        }
+        out.claim += cat(": refuted, as intended",
+                         model.empty() ? std::string()
+                                       : cat(" in the model '", model, "'"),
+                         shown.empty() ? "" : ", at ", shown);
+      }
+    } catch (const z3::exception &e) {
+      reason = e.msg();
+      r = z3::unknown;
+    }
+    ++st.solved;
+    return r;
+  };
+  std::vector<Goal> unused;
+  z3::check_result r = z3::unknown;
+  if (witness && witnessGoal >= 0)
+    r = ask(
+        buildQuery(module, scan, witness, witnessWidth, witnessGoal, unused),
+        witnessWidth,
+        witness->getAttrOfType<mlir::StringAttr>("pia.model").getValue().str());
+  // That the claim holds in one model says nothing of the others.
+  if (r != z3::sat) {
+    unused.clear();
+    r = ask(buildQuery(module, scan, fn, width, static_cast<int>(goal), unused,
+                       /*allAxioms=*/true),
+            width, "");
+  }
+  out.model.clear();
+  st.cost += out.cost;
+  if (r == z3::sat) {
+    out.status = Status::Proved;
+    out.method = "smt";
+    return;
+  }
+  out.status = Status::Failed;
+  if (r == z3::unsat) {
+    out.method = "it follows from them";
+    out.hint = "the theory says more than it should: weaken the axioms, or, "
+               "if the claim is meant to hold, make this an ordinary lemma";
+    return;
+  }
+  out.method =
+      cat("the solver found no model of the axioms where the claim is false",
+          reason.empty() ? std::string() : cat(" (", reason, ")"));
+  out.hint = "give the theory a model where the claim is false, which is "
+             "tried first";
+}
+
+// A theory's one-point model (ADR 0102, section 3): a model where each of
+// its sorts has one value. When the axioms hold there, every value of a
+// sort is equal as far as the theory can tell. The query is the consistency
+// check's with each sort declared as a type of one constructor.
+struct OnePoint {
+  z3::check_result result = z3::unknown;
+  std::string shown, reason;
+};
+
+OnePoint findOnePoint(mlir::ModuleOp module, const ModuleScan &scan,
+                      mlir::func::FuncOp axiom, const std::string &theory,
+                      const Options &options, Stats &st) {
+  OnePoint found;
+  Query q = buildTheoryQuery(module, scan, axiom, theory);
+  if (q.smtlib.empty() || q.lostAxiom) {
+    found.reason = "piac could not encode every axiom";
+    return found;
+  }
+  std::string script = scriptOf(q.smtlib);
+  // `(declare-sort T.s 0)` -> `(declare-datatypes ((T.s 0)) (((only!0))))`.
+  std::set<std::string> points;
+  static constexpr llvm::StringLiteral kDecl = "(declare-sort ";
+  std::string own = cat(theory.substr(0, theory.find('<')), ".");
+  size_t at = 0;
+  while ((at = script.find(kDecl.data(), at)) != std::string::npos) {
+    size_t from = at + kDecl.size();
+    size_t end = script[from] == '|' ? script.find('|', from + 1) + 1
+                                     : script.find(' ', from);
+    std::string sort = script.substr(from, end - from);
+    llvm::StringRef bare = llvm::StringRef(sort).trim('|');
+    size_t close = script.find(')', end) + 1;
+    if (!bare.starts_with(own)) {
+      at = close;
+      continue;
+    }
+    std::string text = cat("(declare-datatypes ((", sort, " 0)) (((only!",
+                           points.size(), "))))");
+    points.insert(bare.str());
+    script.replace(at, close - at, text);
+    at += text.size();
+  }
+  if (points.empty()) {
+    // No sort of its own: there is nothing for it to tell apart.
+    found.result = z3::unsat;
+    return found;
+  }
+  z3::context ctx;
+  z3::params p(ctx);
+  p.set("timeout", options.timeoutMs);
+  // A one-point model is found, or ruled out, in a few thousand steps or not
+  // at all, so the search does not take the consistency check's budget.
+  constexpr unsigned kOnePointRlimit = 200000;
+  p.set("rlimit", options.rlimit ? std::min(options.rlimit, kOnePointRlimit)
+                                 : kOnePointRlimit);
+  z3::solver solver(ctx);
+  solver.set(p);
+  try {
+    solver.from_string(script.c_str());
+    unsigned long long before = rlimitCount(solver);
+    found.result = solver.check();
+    st.cost += rlimitCount(solver) - before;
+    if (found.result == z3::unknown)
+      found.reason = solver.reason_unknown();
+    if (found.result != z3::sat)
+      return found;
+    // What the model gives each function of the sorts alone.
+    z3::model m = solver.get_model();
+    unsigned shown = 0;
+    for (unsigned i = 0; i < m.size() && shown < 4; ++i) {
+      z3::func_decl d = m[i];
+      std::string name = d.name().str();
+      if (!llvm::StringRef(name).starts_with(own))
+        continue;
+      z3::expr_vector args(ctx);
+      std::string text = name;
+      for (unsigned k = 0; k < d.arity(); ++k)
+        if (points.count(d.domain(k).name().str())) {
+          args.push_back(z3::func_decl(
+              ctx, Z3_get_datatype_sort_constructor(ctx, d.domain(k), 0))());
+          text += " _";
+        }
+      if (args.size() != d.arity())
+        continue;
+      std::string value = scalarText(m.eval(d(args), /*model_completion=*/true),
+                                     encodingWidth(module, axiom));
+      if (value.empty())
+        continue;
+      found.shown += cat(shown++ ? ", " : "", text, " = ", value);
+    }
+  } catch (const z3::exception &e) {
+    found.result = z3::unknown;
+    found.reason = e.msg();
+  }
+  return found;
+}
+
 // Whether `f` always returns: no `while` without a measure, and no call
 // to itself without one, and the same of what it calls, to a small depth.
 // What a generic proof assumes of a concept's function holds of a concrete
@@ -11810,6 +12044,57 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       st.theories.push_back(std::move(c));
     }
   }
+  // Each theory declared here is searched for a one-point model (ADR 0102,
+  // section 3). A theory over types is asked once, whatever its instances.
+  // --verify-only selects one by its name or its place.
+  {
+    auto placeOf = [](mlir::func::FuncOp fn) {
+      auto at = fn->getAttrOfType<mlir::LocationAttr>("pia.theory_at");
+      return formatLoc(at ? mlir::Location(at) : fn.getLoc());
+    };
+    std::map<std::string, mlir::func::FuncOp> asked;
+    for (auto fn : module.getOps<mlir::func::FuncOp>())
+      if (fn->hasAttr("pia.one_point") && !contradictory.count(theoryOf(fn))) {
+        std::string theory = theoryOf(fn);
+        asked.emplace(theory.substr(0, theory.find('<')), fn);
+      }
+    for (auto &[theory, first] : asked) {
+      const std::string where = placeOf(first);
+      if (!options.only.empty() &&
+          std::none_of(options.only.begin(), options.only.end(),
+                       [&, &theory = theory](const std::string &spec) {
+                         return selects(spec, where, theory);
+                       }))
+        continue;
+      ++st.theoriesAsked;
+      OnePoint point =
+          findOnePoint(module, scan, first, theoryOf(first), options, st);
+      if (point.result == z3::unsat)
+        continue;
+      bool allowed =
+          first->getAttrOfType<mlir::StringAttr>("pia.one_point") == "allow";
+      if (point.result == z3::unknown || allowed) {
+        st.onePoints.push_back({theory, where, point.result == z3::sat,
+                                point.shown, point.reason});
+        continue;
+      }
+      Outcome out;
+      out.kind = ObligationKind::assert_;
+      out.where = where;
+      out.function = theory;
+      out.claim =
+          cat("the theory '", theory, "' tells the values of its sorts apart");
+      out.status = Status::Failed;
+      out.method = cat("trivial_model: its axioms hold when each sort has one "
+                       "value",
+                       point.shown.empty() ? "" : ", with ", point.shown);
+      out.hint = "add the axioms that say how values differ, or accept a "
+                 "theory this weak with '@allow(trivial_model)' after its name";
+      ++st.goals;
+      opOf.push_back(first.getOperation());
+      outcomes.push_back(std::move(out));
+    }
+  }
   // A generic made at another generic proof's stand-ins is its own proof
   // over sorts with the sorts renamed, when it has one: proved by it, like
   // a higher-order function's specialisation (#714). The proof that made
@@ -12180,6 +12465,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       outcomes.push_back(std::move(out));
       continue;
     }
+    // Made only so that its theory's axioms are (irgen/Theories.h).
+    if (fn->hasAttr("pia.searched"))
+      continue;
     // An axiom is not proved: without a model it is trusted (ADR 0036).
     if (fn->hasAttr(PiaDialect::getAxiomAttrName())) {
       std::vector<std::string> texts;
@@ -12279,6 +12567,27 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
             !checkApplies(module, scan, fn, width, i, options, st, out))
           continue;
         ++st.goals;
+        opOf.push_back(g.op);
+        outcomes.push_back(std::move(out));
+        continue;
+      }
+      if (fn->hasAttr("pia.refutable") && g.kind == ObligationKind::ensures) {
+        ++st.goals;
+        mlir::func::FuncOp wf;
+        int wgoal = -1;
+        unsigned wwidth = 0;
+        if (auto w = witnessOf.find(fn.getSymName().str());
+            w != witnessOf.end()) {
+          wf = w->second;
+          wwidth = encodingWidth(module, wf, &symbols);
+          std::vector<Goal> wgoals;
+          buildQuery(module, scan, wf, wwidth, -1, wgoals);
+          for (size_t k = 0; k < wgoals.size(); ++k)
+            if (wgoals[k].kind == g.kind && !wgoals[k].skipped)
+              wgoal = static_cast<int>(k);
+        }
+        checkRefutable(module, scan, fn, wf, wgoal, width, wwidth, i, options,
+                       st, out);
         opOf.push_back(g.op);
         outcomes.push_back(std::move(out));
         continue;
