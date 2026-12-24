@@ -35,6 +35,21 @@ let rec gcd (a : u32) (b : u32) : u32
 = if b = 0 then a else gcd b (a mod b)
 ```
 
+### The program's main
+
+A program starts at `main`. It takes nothing, or the command line as one byte slice for each argument, and its result is the program's exit status:
+
+```ocaml
+let main (args : [[u8]]) : u8 =
+  if len args < 2 then 64
+  else if len args.[1] = 0 then 65
+  else 0
+```
+
+The first slice is the name the program was started by, as in C, and there may be none at all, so the length is tested before `args.[1]`: the goal that the index is in bounds is what asks for it. An argument is bytes rather than text, since the operating system does not promise UTF-8. The slices are the operating system's own memory, which `main` only reads.
+
+The result is `unit`, which is exit status 0, or an integer that fits in `i32`. Use `u8`: a Unix parent process sees only the low eight bits, so a `u8` arrives as it was given. `main` cannot have a `requires`, because the operating system starts it and nothing would prove the condition there. A program needs no runtime for any of this; `cc` links the object as it is ([tests/codegen/main_args_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/main_args_run.pia), [tests/irgen/main_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/main_errors.pia)).
+
 ### No shadowing
 
 A binding may not reuse a name that is already in scope: a local, a parameter, a function, a type or a core builtin. So every name in a function means exactly one thing, for you and for the prover. Primes are ordinary identifier characters, and the compiler suggests them when you need a new name for a related value:

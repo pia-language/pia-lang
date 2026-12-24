@@ -1,0 +1,6 @@
+(* A `main` that returns `unit` ends with exit status 0 (#1692), whatever
+   it did before (main_args_run_test.sh). *)
+
+let runs : mutable u32 invariant runs <= 10 = 0
+
+let main () : unit = if runs < 10 then runs <- runs + 1 else ()
