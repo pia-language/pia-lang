@@ -808,6 +808,9 @@ interface HashMaps = sig
   let slot_for : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable flat_hash_map k v ka va ga r) -> (x : k) -> (p : usize) -> result usize Pia.Mem.Alloc.oom
   (** insert's work once the search found no key the same as x, p being the empty slot it stopped at. *)
   let add_new : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable flat_hash_map k v ka va ga r) -> (x : moved k) -> (y : v) -> (p : usize) -> result usize Pia.Mem.Alloc.oom
+  (** insert's path that finds x: the probe's p, then giving x back for g, within the bound that adds x through add_new's a. *)
+  let lemma ins_found : (p : usize) -> (a : usize) -> (g : usize) -> unit
+    ensures Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 p) (Pia.Math.Cost.sadd 1 g) <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 p) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 a) (Pia.Math.Cost.sadd 1 g)))
   (** Adds x with value y, unless the map has a key the same as x, and gives x's slot and whether it added x: `let e, inserted = insert m x y ?` (ADR 0112, section 8). x is at e.at either way, so `e <- y2` overwrites. Every key stays, and a failed allocation leaves the map's keys as they were. *)
   let insert : (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) -> (v : type where Pia.Mem.Release.Release v r) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : inout mutable flat_hash_map k v ka va ga r) -> (x : moved k) -> (y : v) -> result (Pia.Mem.Map.spot, bool) Pia.Mem.Alloc.oom
   (** Erases the entry in the full slot p, giving its key's and value's blocks back to the map's allocator (ADR 0114, s4). *)
@@ -3577,6 +3580,12 @@ let slot_for (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r
 (* forget, at fill_kept's cost: insert's paths that give x back then
    spend what its path that stores x spends, so its cost goals compare
    like terms. *)
+(* insert's path that finds x, within its bound. *)
+let lemma ins_found (p : usize) (a : usize) (g : usize) : unit
+= Pia.Math.Cost.sadd_mono 0 (Pia.Math.Cost.sadd 1 g) (Pia.Math.Cost.sadd 1 a) (Pia.Math.Cost.sadd 1 g);
+  Pia.Math.Cost.sadd_mono 1 (Pia.Math.Cost.sadd 1 g) 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 a) (Pia.Math.Cost.sadd 1 g));
+  Pia.Math.Cost.sadd_mono (Pia.Math.Cost.sadd 1 p) (Pia.Math.Cost.sadd 1 g) (Pia.Math.Cost.sadd 1 p) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 a) (Pia.Math.Cost.sadd 1 g)))
+
 let give_key (r : region) (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (x : moved k) : unit
   requires holding x = false
   costs iterations <= xc x
@@ -3641,7 +3650,7 @@ let insert (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) 
   costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full (old m.tags.slot) (len (old m.keys.slot))) (cw (old m.keys.slot) x)) (Pia.Math.Cost.sadd 3 (hc x)))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old m.keys.slot) (old m.tags.slot) 0 4 0 (len (old m.keys.slot))) (Pia.Math.Cost.sadd 106 (hc x))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 2 (xc x)))))
 = let p = probe m.keys.slot m.tags.slot m.buckets x in
   agree_at m x;
-  if p < len m.keys.slot && m.tags.slot.[p] <> 0 then (stored_by m.keys.slot m.tags.slot p; give_key x; Ok ({ at = p; found = true }, false))
+  if p < len m.keys.slot && m.tags.slot.[p] <> 0 then (stored_by m.keys.slot m.tags.slot p; ins_found (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (full (old m.tags.slot) (len (old m.keys.slot))) (cw (old m.keys.slot) x)) (Pia.Math.Cost.sadd 3 (hc x))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (heft (old m.keys.slot) (old m.tags.slot) 0 4 0 (len (old m.keys.slot))) (Pia.Math.Cost.sadd 106 (hc x)))) (Pia.Math.Cost.sadd 2 (xc x)); give_key x; Ok ({ at = p; found = true }, false))
   else
     (stored_none m.keys.slot m.tags.slot x;
      match add_new m x y p with
