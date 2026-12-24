@@ -540,7 +540,7 @@ let unlink (path : [u8]) : i32
   ensures result >= -1 && result <= 0
 = extern "unlink"
 
-\ int mkdir(const char *, __mode_t)
+\ int mkdir(const char *, mode_t)
 let mkdir (path : [u8]) (mode : int{0..4095}) : i32
   requires len path >= 1 && path.[len path - 1] = 0
   ensures result >= -1 && result <= 0
@@ -565,7 +565,7 @@ let opendir (path : [u8]) : usize
   ensures result = 0 || folder_open result
 = extern "opendir"
 
-\ int readdir_r(DIR *restrict, struct dirent *restrict, struct dirent **restrict)
+\ int readdir_r(DIR *, struct dirent *, struct dirent **)
 let readdir_r (dir : usize) (entry : out mutable [u64]) (found : out mutable [u64]) : i32
   requires folder_open dir
   requires len entry >= 132 && len found >= 1
@@ -610,7 +610,7 @@ let posix_spawnattr_destroy (attr : inout mutable [u64]) : i32
   ensures len attr = old (len attr)
 = extern "posix_spawnattr_destroy"
 
-\ int posix_spawnp(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const *, char *const *)
+\ int posix_spawnp(pid_t *restrict, const char *restrict, const posix_spawn_file_actions_t *, const posix_spawnattr_t *restrict, char *const *restrict, char *const *restrict)
 let posix_spawnp (pid : out mutable [i32]) (path : [u8]) (actions : [u64]) (attr : [u64]) (argv : [[u8]]) (envp : [[u8]]) : i32
   requires len pid >= 1 && len path >= 1 && path.[len path - 1] = 0
   requires len actions >= 16 && actions_made actions
@@ -619,7 +619,7 @@ let posix_spawnp (pid : out mutable [i32]) (path : [u8]) (actions : [u64]) (attr
   ensures result = 0 ==> pid.[0] >= 1
 = extern "posix_spawnp"
 
-\ __pid_t waitpid(__pid_t, int *, int)
+\ pid_t waitpid(pid_t, int *, int)
 let waitpid (pid : i32) (status : out mutable [i32]) (options : i32) : i32
   requires len status >= 1
   ensures len status = old (len status)
@@ -676,8 +676,8 @@ let getpagesize () : i32
 let _exit (a0 : i32) : unit
 = extern "_exit"
 
-\ int posix_spawn(pid_t *restrict, const char *restrict, const posix_spawn_file_actions_t *restrict, const posix_spawnattr_t *restrict, char *const *restrict, char *const *restrict)
-let posix_spawn (pid : [u8]) (path : [u8]) (file_actions : [u8]) (attrp : [u8]) (argv : [[u8]]) (envp : [[u8]]) : i32
+\ int posix_spawn(pid_t *restrict, const char *restrict, const posix_spawn_file_actions_t *, const posix_spawnattr_t *restrict, char *const *restrict, char *const *restrict)
+let posix_spawn (a0 : [u8]) (a1 : [u8]) (a2 : [u8]) (a3 : [u8]) (argv : [[u8]]) (envp : [[u8]]) : i32
 = extern "posix_spawn"
 
 \ int socket(int, int, int)
