@@ -1,0 +1,16 @@
+(* A `@derive` that a metaprogram only quotes, for
+   tests/modules/derive_trusted.pia. *)
+module Lib.Quoted : Api
+
+interface Api = sig
+  let meta record : (n : string) -> item
+  let nine : (x : u8) -> u8 ensures result <= 9
+end
+
+let meta record (n : string) : item = `( let $n = type { a : u8 } @derive(eq) )
+
+let one (x : u8) : u8 ensures result <= 9 = 1
+
+let nine (x : u8) : u8 ensures result <= 9
+= let f = one in
+  f x
