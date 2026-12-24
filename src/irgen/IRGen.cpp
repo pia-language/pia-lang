@@ -3675,7 +3675,7 @@ class Gen {
     if (!provesContract()) {
       f->setAttr("pia.stack_limit", b_.getI64IntegerAttr(n));
       f->setAttr("pia.stack_where", mlir::LocationAttr(loc(clause)));
-      stackLimits_.push_back({costSymbol_, &clause});
+      stackLimits_.emplace_back(costSymbol_, &clause);
     }
     Counter k;
     k.name = clause.text;
@@ -3714,7 +3714,7 @@ class Gen {
 
   // The depth of a function with no stack clause, whose calls must end.
   Value stackDepth(const Node &n, const sema::FuncSig &sig) {
-    stackCallees_.push_back({costSymbol_, sig.name, n.loc});
+    stackCallees_.emplace_back(costSymbol_, sig.name, n.loc);
     return stackConstant(loc(n), sig.name + ".cost.stack");
   }
 
@@ -3774,7 +3774,7 @@ class Gen {
     if (k.inObject) {
       // The interface's number binds the definition itself.
       if (provesContract())
-        contractLimits_.push_back({sig.name, k.clause});
+        contractLimits_.emplace_back(sig.name, k.clause);
       return true;
     }
     std::string callee = llvm::StringRef(sig.source()).split('[').first.str();
@@ -3915,7 +3915,7 @@ class Gen {
       f->setAttr("pia.stack_limit", b_.getI64IntegerAttr(n));
       if (!f->hasAttr("pia.stack_where"))
         f->setAttr("pia.stack_where", mlir::LocationAttr(loc(*clause)));
-      stackLimits_.push_back({symbol, clause});
+      stackLimits_.emplace_back(symbol, clause);
     }
     // The depth of a function an interface or a concept gives a number is
     // read as that number everywhere, in the goals, in `cost of` and in the

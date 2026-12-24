@@ -57,7 +57,8 @@ using Frames = std::map<std::string, Frame>;
 // Reads each function's frame once nothing changes it any more.
 class ReadFrames : public llvm::MachineFunctionPass {
 public:
-  static char ID;
+  // LLVM finds a pass by the address of its ID.
+  static char ID; // NOLINT(readability-identifier-naming)
   explicit ReadFrames(Frames &frames)
       : llvm::MachineFunctionPass(ID), frames_(frames) {}
 
@@ -320,15 +321,15 @@ std::vector<StackMark> takeStackMarks(mlir::ModuleOp module) {
     StackMark m;
     m.function = f.getName().str();
     if (auto s = f->getAttrOfType<mlir::StringAttr>("pia.stack_source"))
-      m.attrs.push_back({kSource.str(), s.getValue().str()});
+      m.attrs.emplace_back(kSource.str(), s.getValue().str());
     if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_limit"))
-      m.attrs.push_back({kLimit.str(), std::to_string(n.getInt())});
+      m.attrs.emplace_back(kLimit.str(), std::to_string(n.getInt()));
     if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_extern"))
-      m.attrs.push_back({kExtern.str(), std::to_string(n.getInt())});
+      m.attrs.emplace_back(kExtern.str(), std::to_string(n.getInt()));
     if (f->hasAttr("pia.stack_bound"))
-      m.attrs.push_back({kArgs.str(), ""});
+      m.attrs.emplace_back(kArgs.str(), "");
     if (auto w = f->getAttrOfType<mlir::LocationAttr>("pia.stack_where"))
-      m.attrs.push_back({kWhere.str(), place(w)});
+      m.attrs.emplace_back(kWhere.str(), place(w));
     for (llvm::StringRef a :
          {"pia.stack_source", "pia.stack_limit", "pia.stack_extern",
           "pia.stack_bound", "pia.stack_where"})
