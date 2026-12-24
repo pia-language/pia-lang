@@ -47,5 +47,5 @@ G.laws Stack
 (* CHECK: proved: case 1: 'Stack.empty_depth' holds of these values [smt]
    CHECK: proved: case 40: 'Stack.push_depth' holds of these values [smt]
    CHECK-NOT: failed
-   CHECK: 45 proved, 0 failed, 0 skipped
+   CHECK: 46 proved, 0 failed, 0 skipped
 *)
