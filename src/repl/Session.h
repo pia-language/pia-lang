@@ -87,6 +87,7 @@ struct ProofStats {
   double solveMs = 0;    // wall clock, with goals solved in parallel
   unsigned threads = 0;  // solver threads
   double runMs = 0;      // compiling and running expressions
+  unsigned compiled = 0; // environment functions compiled for that
   unsigned goals = 0;    // every goal in the environment
   unsigned cellGoals = 0, cellIntervals = 0, cellSmt = 0;     // this cell's
   unsigned proved = 0, failed = 0, unproved = 0, allowed = 0; // every goal

@@ -160,6 +160,35 @@ OpTy build(mlir::OpBuilder &b, mlir::Location l, Args &&...args) {
 #endif
 }
 
+// Erases the functions and globals of a lowered module that none of `roots`
+// can reach, so a cell compiles what it runs and not the whole environment
+// (#334). Calls must still be direct: callThroughSlots hides them.
+void keepReachable(mlir::ModuleOp m, const std::set<std::string> &roots) {
+  mlir::SymbolTable symbols(m);
+  llvm::SmallVector<mlir::Operation *> work;
+  llvm::DenseSet<mlir::Operation *> kept;
+  auto keep = [&](mlir::Operation *op) {
+    if (op && kept.insert(op).second)
+      work.push_back(op);
+  };
+  for (mlir::Operation &op : *m.getBody())
+    if (!mlir::isa<mlir::LLVM::LLVMFuncOp, mlir::LLVM::GlobalOp>(op))
+      keep(&op);
+  for (const std::string &n : roots)
+    keep(symbols.lookup(n));
+  while (!work.empty()) {
+    mlir::Operation *op = work.pop_back_val();
+    op->walk([&](mlir::Operation *inner) {
+      inner->getAttrDictionary().walk([&](mlir::SymbolRefAttr ref) {
+        keep(symbols.lookup(ref.getRootReference()));
+      });
+    });
+  }
+  for (mlir::Operation &op : llvm::make_early_inc_range(*m.getBody()))
+    if (!kept.contains(&op))
+      op.erase();
+}
+
 // Makes every call of a definition in `defs` go through its slot: an
 // external pointer the session owns and swaps when the definition changes
 // (ADR 0031, "Live redefinition"). With `gated`, for code a task may run,
@@ -1617,8 +1646,16 @@ struct Session::Impl {
           if (!engine) {
             // Code a task may run counts its calls, so a later swap can wait
             // for the task to leave what it changes.
-            engine = compile(*module, defs, r, mlirErrors,
-                             spawn || anyTaskRunning());
+            // Without tasks nothing else can call into this engine: a later
+            // cell compiles what it reaches again.
+            bool live = spawn || anyTaskRunning();
+            std::set<std::string> roots;
+            for (const auto &[name, t] : toRun)
+              roots.insert(cName(name));
+            for (const std::string &st : cellStates)
+              roots.insert(cName(kInitPrefix + st));
+            engine = compile(*module, defs, r, mlirErrors, live,
+                             live ? nullptr : &roots);
             std::vector<std::string> busy;
             if (!engine)
               return;
@@ -1744,15 +1781,19 @@ struct Session::Impl {
   // ---- compiling and running ---------------------------------------------
 
   // Compiles the verified module into a new JIT engine whose calls between
-  // `defs` go through their slots and gates. Null if it cannot be compiled.
+  // `defs` go through their slots and gates. With `roots`, the engine holds
+  // only what those symbols reach. Null if it cannot be compiled.
   std::shared_ptr<mlir::ExecutionEngine>
   compile(mlir::ModuleOp module, const std::set<std::string> &defs,
-          CellResult &r, std::vector<Event> &mlirErrors, bool gated) {
+          CellResult &r, std::vector<Event> &mlirErrors, bool gated,
+          const std::set<std::string> *roots = nullptr) {
     codegen::resolveFacts(module);
     codegen::eraseContracts(module);
-    if (mlir::failed(codegen::lowerToCore(module)) ||
-        mlir::failed(codegen::lowerToLLVM(module)) ||
-        mlir::failed(callThroughSlots(module, defs, gated)) ||
+    bool lowered = mlir::succeeded(codegen::lowerToCore(module)) &&
+                   mlir::succeeded(codegen::lowerToLLVM(module));
+    if (lowered && roots)
+      keepReachable(module, *roots);
+    if (!lowered || mlir::failed(callThroughSlots(module, defs, gated)) ||
         mlir::failed(addThunks(module, pendingThunks))) {
       for (Event &e : mlirErrors)
         r.events.push_back(std::move(e));
@@ -1760,6 +1801,10 @@ struct Session::Impl {
       r.ok = false;
       return nullptr;
     }
+    for (const std::string &n : defs)
+      if (auto f =
+              module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(kInternalPrefix + n))
+        r.stats.compiled += !f.isExternal();
     // The engine compile-time calls run in too (ADR 0097).
     std::string jitError;
     std::unique_ptr<mlir::ExecutionEngine> created =
@@ -2668,6 +2713,7 @@ lsp::Json toJson(const ProofStats &s) {
   j["solve_ms"] = s.solveMs;
   j["threads"] = s.threads;
   j["run_ms"] = s.runMs;
+  j["compiled"] = s.compiled;
   j["goals"] = s.goals;
   j["cell_goals"] = s.cellGoals;
   j["cell_intervals"] = s.cellIntervals;

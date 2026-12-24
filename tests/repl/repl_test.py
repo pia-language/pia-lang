@@ -68,6 +68,24 @@ class ReplTest(unittest.TestCase):
         r = self.repl.run(code.replace("a <= b", "a <= 9"))
         self.assertFalse(r["ok"], r)
 
+    # A cell compiles the definitions it runs, not the environment (#334).
+    def test_compiles_what_it_runs(self):
+        for code in ("let inc (a : u8) : u16 = a + 1",
+                     "let twice (a : u8) : u32 = inc a + inc a",
+                     "let other (a : u8) : u8 = a"):
+            s = self.repl.run(code)["stats"]
+            self.assertEqual(s["compiled"], 0, s)
+        for code, value, compiled in (("1 + 1", "2", 0), ("other 2", "2", 1),
+                                      ("twice 3", "8", 2)):
+            r = self.repl.run(code)
+            self.assertEqual(kinds(r, "value")[0]["value"], value, r)
+            self.assertEqual(r["stats"]["compiled"], compiled, r)
+        # A redefinition reaches a caller an earlier cell compiled.
+        self.assertTrue(self.repl.run(
+            ":redef let inc (a : u8) : u16 = a + 2")["ok"])
+        [v] = kinds(self.repl.run("twice 3"), "value")
+        self.assertEqual(v["value"], "10")
+
     # The limit is Z3's resource count, not the clock (#332).
     def test_solver_limit(self):
         code = ("let ordered (a : int{0..59999}) (b : int{0..59999}) "
