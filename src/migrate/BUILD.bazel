@@ -27,6 +27,7 @@ cc_library(
         "rules/MapTakesFreeing.cpp",
         "rules/TrivialModel.cpp",
         "rules/TypeMakesDistinct.cpp",
+        "rules/UnpinnedModel.cpp",
     ],
     hdrs = [
         "Migrate.h",

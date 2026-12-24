@@ -86,6 +86,7 @@ let theory RealTrig = sig
 end
 
 let model reals : RealTrig = by lean TrigProofs.reals
+  with rsin = "Real.sin", rcos = "Real.cos"
 
 let lemma pythag (x : real) : unit
 = assert RealTrig.norm2 x = 1.0

@@ -376,15 +376,23 @@ std::string leanNamespace(const pia::syntax::Node &tree,
 std::string leanFileText(const pia::syntax::LeanFile &lean,
                          const std::string &file) {
   // Mathlib's ℝ for `real` (ADR 0061); an import comes before anything.
-  std::string out = lean.real ? "import Mathlib.Basic.Real.Basic\n\n" : "";
+  // A pinned term such as `Real.sin` may be anywhere in Mathlib.
+  std::string out;
+  if (lean.real)
+    out = lean.pinned ? "import Mathlib\n\n"
+                      : "import Mathlib.Basic.Real.Basic\n\n";
   out += pia::cat(
       "-- The statements of the lemmas of ", file,
       " proved in Lean, written by\n"
       "-- `piac --emit=lean` (ADR 0061). Do not edit: a receipt names each\n"
       "-- statement by the SHA-256 of its text and the definitions it uses.\n");
-  for (const pia::syntax::LeanStatement &s : lean.statements)
+  for (const pia::syntax::LeanStatement &s : lean.statements) {
     out += pia::cat("-- pia-lean-statement ", s.lemma, " ", s.theorem, " ",
                     statementHash(s.closure), "\n");
+    for (const auto &[member, term] : s.pins)
+      out +=
+          pia::cat("-- pia-lean-pin ", s.lemma, " ", member, " ", term, "\n");
+  }
   return pia::cat(out, "set_option linter.unusedVariables false\n\n",
                   lean.text);
 }
@@ -476,6 +484,10 @@ checkLean(const pia::syntax::LeanFile &lean,
     p.statement = best->statement;
     p.toolchain = best->toolchain;
     p.axioms = best->axioms;
+    // The terms are part of the statement, so a receipt whose hash agrees
+    // is for these.
+    p.theory = s.theory;
+    p.pins = s.pins;
     if (best->theorem != s.theorem) {
       p.why = "receipt for another theorem";
       p.hint = pia::cat("the receipt is for the Lean theorem '", best->theorem,
@@ -933,6 +945,16 @@ void printTrustReport(
          << (p.reason.empty() ? "" : pia::cat(" (", p.reason, ")"));
     os << "\n";
   }
+  // The models that say what their theories mean (ADR 0102, section 4).
+  if (auto references =
+          module->getAttrOfType<mlir::ArrayAttr>("pia.references"))
+    for (mlir::Attribute r : references) {
+      auto [theory, rest] =
+          mlir::cast<mlir::StringAttr>(r).getValue().split(' ');
+      auto [model, where] = rest.split(' ');
+      os << where.str() << ": the theory '" << theory.str()
+         << "' means what its reference model '" << model.str() << "' says\n";
+    }
   // `import T trusting`: the grants.
   if (auto grants = module->getAttrOfType<mlir::ArrayAttr>("pia.trusting"))
     for (mlir::Attribute g : grants) {
@@ -1180,6 +1202,23 @@ void printTrustReport(
       os << " " << a;
     os << (p->axioms.empty() ? " none" : "") << "; statement sha256 "
        << p->statement << ")\n";
+    // What a theory's Lean model says it means (ADR 0102, section 4).
+    if (!p->pins.empty()) {
+      os << pia::verify::formatLoc(f.getLoc()) << ": theory: '" << p->theory
+         << "' is modelled by ";
+      for (size_t i = 0; i < p->pins.size(); ++i)
+        os << (i ? ", " : "") << p->pins[i].second << " as "
+           << p->pins[i].first;
+      size_t at = p->toolchain.find("+mathlib@");
+      os << (at == std::string::npos
+                 ? pia::cat(" (", p->toolchain, ")")
+                 : pia::cat(" (Mathlib ", p->toolchain.substr(at + 9), ")"))
+         << "\n";
+    } else if (!p->theory.empty()) {
+      os << pia::verify::formatLoc(f.getLoc()) << ": theory: '" << p->theory
+         << "' is only shown to be consistent, since its Lean model pins no "
+            "term, allowed by '@allow(unpinned_model)'\n";
+    }
     if (why)
       usedBy(pia::cat("lean ", f.getSymName().str()));
   }
@@ -1428,7 +1467,7 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
       if (!p.proved)
         continue;
       cert->lean.push_back(
-          {lemma, p.statement, p.theorem, p.toolchain, p.axioms});
+          {lemma, p.statement, p.theorem, p.toolchain, p.axioms, p.pins});
       if (!p.trustsCompiler)
         continue;
       std::vector<std::string> compiler;

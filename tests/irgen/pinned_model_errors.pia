@@ -1,0 +1,15 @@
+(* What a Lean model may pin (ADR 0102, section 4): sorts and functions of
+   its theory, once each, each with one plain Lean term, which goes into the
+   statement in parentheses and so may not end them.
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+let theory Grow = sig
+  let sort cell
+  let spec size : (c : cell) -> real
+  let spec rate : (x : real) -> real
+  let axiom rate_pos (x : real) ensures rate x > 0.0
+end
+
+(* CHECK: [[#@LINE+2]]:1: error: the Lean model 'none' of 'Grow' names no Lean term, so it proves only that the axioms can be met, not what they are about; pin what the theory's functions are, 'by lean P.none with f = "Real.sin"', or accept it with 'let model none : Grow @allow(unpinned_model)' [unpinned_model]
+*)
+let model none : Grow = by lean P.none

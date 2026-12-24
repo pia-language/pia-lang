@@ -75,9 +75,15 @@ TEST(Certificate, LeanFactsRoundTrip) {
                     kHash,
                     "Proofs.sum_nonneg",
                     "leanprover/lean4:v4.36.0",
-                    {"propext", "Quot.sound"}});
-  c.lean.push_back(
-      {"dist_of", kHash, "Proofs.dist_of", "leanprover/lean4:v4.36.0", {}});
+                    {"propext", "Quot.sound"},
+                    {}});
+  // A theory's model, with the terms it pins (ADR 0102, section 4).
+  c.lean.push_back({"dist_of",
+                    kHash,
+                    "Proofs.dist_of",
+                    "leanprover/lean4:v4.36.0",
+                    {},
+                    {{"rsin", "Real.sin"}, {"live", "fun h b => h b"}}});
   c.trusted.push_back(
       {"native_decide", "six", kHash, {"six._native.native_decide.ax_1_1"}});
   std::string error;
@@ -91,6 +97,14 @@ TEST(Certificate, LeanFactsRoundTrip) {
   EXPECT_EQ(d->lean[0].axioms,
             (std::vector<std::string>{"propext", "Quot.sound"}));
   EXPECT_TRUE(d->lean[1].axioms.empty());
+  EXPECT_TRUE(d->lean[0].pins.empty());
+  EXPECT_EQ(d->lean[1].pins, c.lean[1].pins);
+  // A pin names the lemma before it, and only format 8 has them.
+  const std::string lean = "module M\nproved lean l " + kHash + " T v -\n";
+  EXPECT_TRUE(decode(raw(8, lean + "pinned l f Real.sin\n"), error)) << error;
+  EXPECT_FALSE(decode(raw(8, lean + "pinned m f Real.sin\n"), error));
+  EXPECT_FALSE(decode(raw(8, lean + "pinned l f\n"), error));
+  EXPECT_FALSE(decode(raw(7, lean + "pinned l f Real.sin\n"), error));
   ASSERT_EQ(d->trusted.size(), 1u);
   EXPECT_EQ(d->trusted[0].kind, "native_decide");
   EXPECT_EQ(encode(*d), encode(c));

@@ -30730,6 +30730,12 @@ generateOnce(const syntax::Node &program, std::string_view filename,
       grants.push_back(
           mlir::StringAttr::get(&ctx, cat(theory, " ", std::string(filename),
                                           ":", at.line, ":", at.column)));
+    // The `@reference` models, for --trust-report.
+    llvm::SmallVector<mlir::Attribute> references;
+    for (const TheoryInfo::Reference &r : info.references)
+      references.push_back(mlir::StringAttr::get(
+          &ctx, cat(r.theory, " ", r.model, " ", std::string(filename), ":",
+                    r.loc.line, ":", r.loc.column)));
     Gen gen(ctx, filename, diags, options);
     gen.setTheoryInfo(std::move(info));
     gen.setTypeTheoryRequests(discoveredTypeTheories);
@@ -30754,6 +30760,9 @@ generateOnce(const syntax::Node &program, std::string_view filename,
     }
     if (module && !grants.empty())
       (*module)->setAttr("pia.trusting", mlir::ArrayAttr::get(&ctx, grants));
+    if (module && !references.empty())
+      (*module)->setAttr("pia.references",
+                         mlir::ArrayAttr::get(&ctx, references));
     return module;
   }
   Gen gen(ctx, filename, diags, options);

@@ -32,14 +32,15 @@ let theory Grow @allow(trivial_model) = sig
   = ()
 end
 
-let model exps : Grow = by lean Reals.exps
+let model exps : Grow = by lean Reals.exps with rate = "Real.exp"
 
 (* Proved from the axioms, which the Lean model makes untrusted. *)
 let lemma twice (x : real) : unit ensures Grow.rate x + Grow.rate x > 0.0 = ()
 
 (* The Lean statements: ℝ with Mathlib, exact literals, and the theory's
    structure, whose axiom fields name its function fields.
-// LEAN: import Mathlib.Basic.Real.Basic
+// LEAN: import Mathlib{{$}}
+// LEAN: -- pia-lean-pin exps rate Real.exp
 // LEAN: noncomputable section
 // LEAN: def half (x : ℝ) : ℝ :=
 // LEAN-NEXT: (x / (2 : ℝ))
@@ -52,8 +53,10 @@ let lemma twice (x : real) : unit ensures Grow.rate x + Grow.rate x > 0.0 = ()
 // LEAN-NEXT: rate : ℝ → ℝ
 // LEAN-NEXT: rate_pos : ∀ (x : ℝ), ((rate x) > (0 : ℝ))
 // LEAN-NEXT: rate_mono : ∀ (x : ℝ) (y : ℝ), (x ≤ y) → ((rate x) ≤ (rate y))
+// LEAN: @[reducible] def Grow.holds (rate : ℝ → ℝ) : Prop :=
+// LEAN-NEXT: ∃ m' : Grow, m'.rate = rate
 // LEAN: @[reducible] def exps : Prop :=
-// LEAN-NEXT: Nonempty Grow
+// LEAN-NEXT: Grow.holds (Real.exp)
 *)
 
 (* Nothing is trusted: the theory's lemma and the client are proved from
@@ -61,6 +64,7 @@ let lemma twice (x : real) : unit ensures Grow.rate x + Grow.rate x > 0.0 = ()
 // CHECK: 0 trusted items
 // CHECK: lean: 'halves', proved by the Lean theorem 'Reals.halves' (leanprover/lean4:v4.36.0+mathlib@fc4f59e577feb1a4956671bc04ac18aaaf8cd842; axioms propext Classical.choice Quot.sound;
 // CHECK: lean: 'exps', proved by the Lean theorem 'Reals.exps' (leanprover/lean4:v4.36.0+mathlib@fc4f59e577feb1a4956671bc04ac18aaaf8cd842;
+// CHECK: reals.pia:35:1: theory: 'Grow' is modelled by Real.exp as rate (Mathlib fc4f59e577feb1a4956671bc04ac18aaaf8cd842)
 // CHECK: reals.pia:17:1: proved: the Lean theorem 'Reals.halves' proves 'halves' [lean]
 // CHECK: reals.pia:35:1: proved: the Lean theorem 'Reals.exps' proves 'exps' [lean]
 // CHECK: 5 proved, 0 failed, 0 skipped

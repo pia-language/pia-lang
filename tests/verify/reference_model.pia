@@ -1,0 +1,30 @@
+(* A model marked `@reference` says what its theory means (ADR 0102, section
+   4). It changes nothing in a proof, since no client sees a model; the
+   trust report names it.
+// RUN: piac --verify --trust-report %s | FileCheck %s
+*)
+let theory Counter = sig
+  let sort t
+  let spec zero : t
+  let spec next : (c : t) -> t
+  let spec count : (c : t) -> int
+  let axiom zero_count ensures count zero = 0
+  let axiom next_count (c : t) ensures count (next c) = count c + 1
+end
+
+(* A counter is the number it has counted to. *)
+let model numbers : Counter @reference = struct
+  let sort t = int
+  let spec zero : int = 0
+  let spec next (c : int) : int = c + 1
+  let spec count (c : int) : int = c
+end
+
+let lemma two : unit
+  ensures Counter.count (Counter.next (Counter.next Counter.zero)) = 2
+= ()
+
+(* CHECK: reference_model.pia:16:1: the theory 'Counter' means what its reference model 'numbers' says
+   CHECK: 0 trusted items
+   CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)

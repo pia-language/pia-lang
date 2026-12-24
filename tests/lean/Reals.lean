@@ -13,6 +13,6 @@ theorem halves : reals.halves := by
 theorem exps : reals.exps :=
   ⟨{ cell := Unit, size := fun _ => 0, rate := Real.exp,
      rate_pos := fun x => Real.exp_pos x,
-     rate_mono := fun _ _ h => Real.exp_le_exp.mpr h }⟩
+     rate_mono := fun _ _ h => Real.exp_le_exp.mpr h }, rfl⟩
 
 end Reals

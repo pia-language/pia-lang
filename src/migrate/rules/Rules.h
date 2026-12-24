@@ -74,6 +74,9 @@ Rule axiomNeverApplies();
 // ADR 0102, section 3 (#752): a theory with a one-point model is an error
 // unless it says `@allow(trivial_model)`.
 Rule trivialModel();
+// ADR 0102, section 4 (#753): a Lean model that pins no term is an error
+// unless it says `@allow(unpinned_model)`.
+Rule unpinnedModel();
 
 } // namespace pia::migrate
 
