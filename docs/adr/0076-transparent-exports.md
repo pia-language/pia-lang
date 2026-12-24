@@ -2,7 +2,7 @@
 
 Date: 2026-11-27
 
-Status: Proposed
+Status: Accepted (Dean, 2026-12-24). Of the steps, `piac --link` (step 6) is built; exporting transparent bodies (step 1) is still to come.
 
 ## Context
 
