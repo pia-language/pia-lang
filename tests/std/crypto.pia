@@ -19,7 +19,7 @@
 
 (*
 // MSG-NOT: failed
-// MSG: 20 proved, 0 failed, 0 skipped
+// MSG: 22 proved, 0 failed, 0 skipped
 // S256-NOT: failed
 // S256: 218 proved, 0 failed, 0 skipped
 // S512-NOT: failed
