@@ -2,11 +2,7 @@
 
 **coal** is Pia's build tool: "COAL Orders, Assembles and Links". Give it a folder of Pia modules, and it finds what each one imports, proves them side by side, compiles them and links a program. It links a module only when every goal in it has a signed proof, and that gate is itself proved, because coal is written in Pia ([ADR 0138](adr/0138-coal-builds-proved-packages.md)).
 
-coal is not in the toolchain download yet. Build it from the repository, and put it on your `PATH` beside `piac`, `pia-cert` and a C compiler, `cc`:
-
-```sh
-bazel build //tools/coal //tools/piac //tools/pia-cert
-```
+coal is in the toolchain download, beside `piac` and `pia-cert`, in the prebuilt `latest` now and in releases from the next minor one on ([how to install it](agents.md)). Besides those it needs a C compiler, `cc`, on your `PATH`.
 
 ## A first package
 
@@ -42,7 +38,12 @@ let main () : u8 = if larger 2 3 = 3 then 0 else 1
 | `coal build` | the same, and links the program to `build/bin/<name>` |
 | `coal run [<argument>...]` | the same, and runs it with the arguments; coal's exit status is the program's |
 
-`--jobs=<n>` says how many programs coal runs side by side, from 1 to 64 (4 if not given). `--library=<folder>` is the folder that holds the standard library's `Pia/`, such as `pia-lang/lib`, for a package that imports it. Until the toolchain ships the library proved, coal proves the library's modules that you import once, and keeps them.
+`--jobs=<n>` says how many programs coal runs side by side, from 1 to 64 (4 if not given). 
+## The standard library
+
+Import a module of the [library](library.md) and build: there is nothing to declare. The download holds the library compiled and proved, in `lib/pia` beside `piac`, with a list of its files' hashes. The key that Pia's own builds sign with signed that list, for that very `piac`. coal takes a library module only if the list vouches for each of its files, so it proves none of them again, and a file that was changed, added or taken from another toolchain stops the build.
+
+`--library=<folder>` uses the library's source instead, from the folder that holds its `Pia/`, such as `pia-lang/lib`. coal then proves the modules you import, once, and keeps them. Use it to build against a library you are changing.
 
 ## coal.toml
 

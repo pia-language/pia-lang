@@ -320,7 +320,8 @@ jobs:
   # with config optimised and linker ThinLTO (config macos_lto), on main and
   # manual runs only. It runs beside the proof and test shards, not after
   # them, since it proves nothing and its 40 minutes used to come after
-  # theirs; what it uploads is published only once they all pass
+  # theirs; what it uploads goes to `library-macos`, which adds coal and the
+  # proved library, and is published only once they all pass
   # (`publish-latest`, `publish-release`). Apple ld cannot run Bazel's
   # distributed ThinLTO, so each link does the LTO itself, on this runner's
   # 3 cores; the tests and pull requests build without it (#893). The job
@@ -431,11 +432,11 @@ jobs:
       - name: Upload binaries
         uses: actions/upload-artifact@v4
         with:
-          name: pia-macos-arm64
+          name: pia-macos-arm64-tools
           path: |
             ${{ runner.temp }}/pia-macos-arm64.tar.gz
             ${{ runner.temp }}/pia-macos-arm64-debug.tar.gz
-          retention-days: 14
+          retention-days: 3
           compression-level: 0
 
       - name: Save the Bazel disk cache
@@ -451,6 +452,69 @@ jobs:
         with:
           path: ~/.cache/pia-bazel-disk
           key: ${{ steps.key.outputs.key }}-partial-${{ github.run_id }}
+
+  # coal and the proved library, added to the macOS download (ADR 0138,
+  # decision 7): the modules the proof shards proved, which this job takes
+  # from the remote cache and does not prove, and the list of their files,
+  # which the builder key signs for the very piac that `package-macos` made.
+  # So it waits for both.
+  library-macos:
+    name: add the library (macOS arm64)
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      needs.changes.outputs.idle != 'true' &&
+      needs.prove-macos.result == 'success' &&
+      needs.package-macos.result == 'success'
+    needs: [changes, prove-macos, package-macos]
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        # The whole history: piac's version counts the commits (ADR 0073).
+        with:
+          fetch-depth: 0
+
+      - name: Set up Bazel
+        uses: ./.github/actions/macos-bazel
+        with:
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+
+      - name: Build coal and gather the library
+        timeout-minutes: 100
+        run: bazel build --config=ci --norun_validations //lib:library //tools/coal
+
+      - name: Download the tools
+        uses: actions/download-artifact@v4
+        with:
+          name: pia-macos-arm64-tools
+          path: ${{ runner.temp }}/tools
+
+      - name: Package with the library
+        env:
+          PIA_BUILDER_KEY: ${{ secrets.PIA_BUILDER_KEY }}
+        run: |
+          stage="${{ runner.temp }}/pia-macos-arm64"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          tar -xzf "${{ runner.temp }}/tools/pia-macos-arm64.tar.gz" -C "$stage"
+          coal="${{ runner.temp }}/coal"
+          cp -L bazel-bin/tools/coal/coal "$coal"
+          chmod 755 "$coal"
+          strip -x "$coal"
+          codesign --force --sign - "$coal"
+          tools/release/add_library.sh "$stage" bazel-bin/lib/library "$coal"
+          mkdir -p "${{ runner.temp }}/dist"
+          COPYFILE_DISABLE=1 tar -czf "${{ runner.temp }}/dist/pia-macos-arm64.tar.gz" -C "$stage" pia piac pia-lsp pia-cert coal lib
+          cp "${{ runner.temp }}/tools/pia-macos-arm64-debug.tar.gz" "${{ runner.temp }}/dist/"
+          ls -lh "$stage" "${{ runner.temp }}/dist"
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: pia-macos-arm64
+          path: ${{ runner.temp }}/dist/*.tar.gz
+          retention-days: 14
+          compression-level: 0
 
   # The same build and tests on Linux x86_64, where piac compiles to ELF for
   # x86-64-v3. Proofs are target-independent, so this job also proves every
@@ -707,11 +771,15 @@ jobs:
         if: steps.build.outcome == 'success'
         run: |
           env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME bazel cquery --config=ci \
-            --notool_deps 'deps(//tools/piac + //tools/pia + //tools/pia-lsp + //src/runtime/async:libmlir_async_runtime.so)' --output=label \
+            --notool_deps 'deps(//tools/piac + //tools/pia + //tools/pia-lsp + //tools/coal + //src/runtime/async:libmlir_async_runtime.so)' --output=label \
             | python3 tools/release/licence_audit.py
 
+      # coal and the proved library go in too (ADR 0138, decision 7), with
+      # the list of the library's files signed by the builder key.
       - name: Package binaries
         if: steps.test.outcome == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          PIA_BUILDER_KEY: ${{ secrets.PIA_BUILDER_KEY }}
         run: |
           stage="${{ runner.temp }}/pia-linux-x86_64"
           rm -rf "$stage"
@@ -731,13 +799,15 @@ jobs:
             strip --strip-debug "$stage/$tool"
             (cd "$debug" && objcopy --add-gnu-debuglink="$tool.debug" "$stage/$tool")
           done
+          # Last, since the list it signs names this very piac.
+          tools/release/add_library.sh "$stage" bazel-bin/lib/library bazel-bin/tools/coal/coal
           printf 'let f (x : i32) : i32\n  ensures result = x\n= x\n' > "${{ runner.temp }}/smoke.pia"
           "$stage/piac" --version
           "$stage/piac" --version | grep -q '^piac [0-9]'
           "$stage/piac" --verify "${{ runner.temp }}/smoke.pia"
           printf 'let sum (a : u8) (b : u8) : u16 = a + b\nsum 1 2\n' | "$stage/pia" repl
           tests/release/link_test.sh "$stage"
-          tar -czf "${{ runner.temp }}/pia-linux-x86_64.tar.gz" -C "$stage" pia piac pia-lsp pia-cert lib
+          tar -czf "${{ runner.temp }}/pia-linux-x86_64.tar.gz" -C "$stage" pia piac pia-lsp pia-cert coal lib
           tar -czf "${{ runner.temp }}/pia-linux-x86_64-debug.tar.gz" -C "$debug" .
           ls -lh "$stage" "$debug" "${{ runner.temp }}"/pia-linux-x86_64*.tar.gz
 
@@ -1475,8 +1545,9 @@ jobs:
       needs.prove-macos.result == 'success' &&
       needs.test.result == 'success' &&
       needs.package-macos.result == 'success' &&
+      needs.library-macos.result == 'success' &&
       needs.linux.result == 'success'
-    needs: [changes, prove-macos, test, package-macos, linux]
+    needs: [changes, prove-macos, test, package-macos, library-macos, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1576,9 +1647,10 @@ jobs:
       needs.prove-macos.result == 'success' &&
       needs.test.result == 'success' &&
       needs.package-macos.result == 'success' &&
+      needs.library-macos.result == 'success' &&
       needs.linux.result == 'success' &&
       needs.bench-gate.result == 'success'
-    needs: [prove-macos, test, package-macos, linux, bench-gate]
+    needs: [prove-macos, test, package-macos, library-macos, linux, bench-gate]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -1595,9 +1667,10 @@ jobs:
           PROVE: ${{ needs.prove-macos.result }}
           MACOS: ${{ needs.test.result }}
           PACKAGE: ${{ needs.package-macos.result }}
+          LIBRARY: ${{ needs.library-macos.result }}
         run: |
-          echo "prove (macOS arm64): $PROVE; bazel test (macOS arm64): $MACOS; package (macOS arm64): $PACKAGE ($GITHUB_SHA)"
-          test "$PROVE" = success && test "$MACOS" = success && test "$PACKAGE" = success
+          echo "prove (macOS arm64): $PROVE; bazel test (macOS arm64): $MACOS; package (macOS arm64): $PACKAGE; add the library (macOS arm64): $LIBRARY ($GITHUB_SHA)"
+          test "$PROVE" = success && test "$MACOS" = success && test "$PACKAGE" = success && test "$LIBRARY" = success
 
       - uses: actions/checkout@v4
 

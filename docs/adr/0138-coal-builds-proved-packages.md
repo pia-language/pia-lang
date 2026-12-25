@@ -72,7 +72,7 @@ The operating system calls, the C signature code already in `piac` (HACL* and ml
 2. The binary manifest and verdict format, with a reader proved in Pia (#1549).
 3. Hashes and signatures callable from Pia, by contract over the C code in `piac`.
 4. `coal new`, `build`, `run` and `check` for a package with no dependencies: the TOML reader, order, store, gate and link, with `--emit=imports` and `--local-key`.
-5. The proved library, `pia-solve` and coal in the toolchain download, on Linux and macOS.
+5. The proved library and coal in the toolchain download, on Linux and macOS. *As built:* the library is each module's interfaces, imports and bitcode, which is what coal links, so its objects are not shipped; and `pia-solve` is not either, because `piac --solve` is the same code.
 6. `coal test`, `coal update`, and folder and git dependencies.
 
 The public docs and the skill pack change with each step. All six are for the next minor release.
