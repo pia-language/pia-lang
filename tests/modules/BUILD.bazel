@@ -136,6 +136,29 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# A function reference that comes back to the module calling it changes that
+# module's state, which the module reads after the call (#1892).
+pia_library(
+    name = "state_hooks",
+    src = "Inputs/state_hooks.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "state_reentered_run",
+    src = "Inputs/state_reentered_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":state_hooks"],
+)
+
+sh_test(
+    name = "state_reentered_run_test",
+    srcs = ["shapes_run_test.sh"],
+    args = ["$(rootpath :state_reentered_run)"],
+    data = [":state_reentered_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # An exported overload at the module's own type links under one symbol in
 # the module and its importer (#447).
 pia_library(
@@ -218,6 +241,38 @@ sh_test(
     srcs = ["tally_run_test.sh"],
     args = ["$(rootpath :tally_run)"],
     data = [":tally_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# A static that `main` reaches only through a concept's requirement in an
+# imported generic (#1779): its global is bound all the same.
+pia_library(
+    name = "concept_cells",
+    src = "Inputs/concept_cells.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_library(
+    name = "concept_names",
+    src = "Inputs/concept_names.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "concept_run",
+    src = "Inputs/concept_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":concept_cells",
+        ":concept_names",
+    ],
+)
+
+sh_test(
+    name = "concept_run_test",
+    srcs = ["concept_run_test.sh"],
+    args = ["$(rootpath :concept_run)"],
+    data = [":concept_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

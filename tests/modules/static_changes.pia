@@ -1,0 +1,68 @@
+(* A function of another module may change a static of a generic type that
+   its caller holds: both use one instance. The function's interface says
+   which statics it may change, `@changes`, or that it may run code nobody
+   can name, `@reenters`, and the caller forgets their values at the call
+   but for their invariants (#1840). One with no mark touches none.
+// RUN: piac --emit=interface -o %t %S/Inputs/static_counter.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/static_toucher.pia
+// RUN: FileCheck --check-prefix=IFACE --input-file=%t/Demo.Toucher.Toucher.piai %s
+// RUN: piac --verify --no-lint --iface-path=%t %S/Inputs/static_toucher.pia | FileCheck --check-prefix=TOUCHER %s
+// RUN: not piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// IFACE: let touch : (n : u64) -> u64 @changes("Demo.Counter.holder.count")
+// IFACE: let twice : (n : u64) -> u64 @changes("Demo.Counter.holder.count")
+// IFACE: let peek : (n : u64) -> u64 @reads("Demo.Counter.holder.count"){{$}}
+// IFACE: let drop : (x : moved ticket) -> unit @changes("Demo.Counter.holder.count")
+// IFACE: let apply : (n : u64) -> u64 @reenters
+// IFACE: let apart : (n : u64) -> u64{{$}}
+// IFACE: let alike : (a : u64) -> (b : u64) -> bool @changes("Demo.Counter.holder.count")
+// TOUCHER: 0 failed
+*)
+import Demo.Counter.Counter
+import Demo.Toucher.Toucher
+
+let across_touch (n : u64) : unit
+= let a = Demo.Counter.count n in
+  let _ = Demo.Toucher.touch n in
+  let b = Demo.Counter.count n in
+  assert (b <= 100);
+  (* CHECK: static_changes.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (a = b)
+
+(* Through a function of this module, which holds no instance. *)
+let through (n : u64) : u64 = Demo.Toucher.twice n
+
+let across_through (n : u64) : unit
+= let a = Demo.Counter.count n in
+  let _ = through n in
+  (* CHECK: static_changes.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (a = Demo.Counter.count n)
+
+let across_drop (n : u64) (t : moved Demo.Toucher.ticket) : unit
+= let a = Demo.Counter.count n in
+  Demo.Toucher.drop t;
+  (* CHECK: static_changes.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (a = Demo.Counter.count n)
+
+let across_apply (n : u64) : unit
+= let a = Demo.Counter.count n in
+  let _ = Demo.Toucher.apply n in
+  (* CHECK: static_changes.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (a = Demo.Counter.count n)
+
+(* A function that changes none keeps what is known. *)
+let across_peek (n : u64) : unit
+= let a = Demo.Counter.count n in
+  let _ = Demo.Toucher.peek n in
+  (* CHECK: static_changes.pia:[[@LINE+2]]:3: proved: the assertion holds
+  *)
+  assert (a = Demo.Counter.count n)
+
+let main () : i32 = across_peek 1; 0
+
+(* CHECK: proved, 4 failed, 0 skipped
+
+*)

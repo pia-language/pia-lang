@@ -19,7 +19,9 @@
 #include "mlir/Parser/Parser.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassRegistry.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 
 namespace pia::codegen {
@@ -413,6 +415,7 @@ private:
     for (contract::ShowOp s : shows) {
       b_.setInsertionPoint(s);
       write(s.getLoc(), cat(s.getLabel().str(), " = "));
+      variants_ = s.getVariantsAttr();
       show(s.getLoc(), s.getType(), s.getValues());
       write(s.getLoc(), "\n");
       s.erase();
@@ -455,6 +458,9 @@ private:
   // Values shown
   //===--------------------------------------------------------------------===//
 
+  // The constructors of the variants in the value being shown.
+  mlir::DictionaryAttr variants_;
+
   void write(Location l, llvm::StringRef text) {
     Type i32 = b_.getI32Type();
     declare("pia_test_char", {i32});
@@ -470,11 +476,15 @@ private:
   // 0064), written as it is made, `length 5`, so `field` is told that the
   // type is applied to it.
   void showFields(Location l, RecordType r,
-                  llvm::function_ref<void(unsigned i, bool applied)> field) {
+                  llvm::function_ref<void(unsigned i, bool applied)> field,
+                  bool applied) {
     if (r.getFieldNames().size() == 1 &&
         r.getFieldNames()[0].getValue().starts_with("raw#")) {
-      write(l, cat(r.getName().split('<').first.str(), " "));
+      write(l,
+            cat(applied ? "(" : "", r.getName().split('<').first.str(), " "));
       field(0, /*applied=*/true);
+      if (applied)
+        write(l, ")");
       return;
     }
     write(l, "{ ");
@@ -483,6 +493,117 @@ private:
       field(i, /*applied=*/false);
     }
     write(l, " }");
+  }
+
+  // Writes a variant as its constructor and the payload it is applied to,
+  // `Circle 5`, in parentheses when it is an argument itself. `tag` is the
+  // constructor's position, and `payload` writes what a constructor that
+  // `carries` one is applied to.
+  void showVariant(Location l, Value tag, mlir::ArrayAttr ctors,
+                   llvm::function_ref<bool(llvm::StringRef ctor)> carries,
+                   llvm::function_ref<void(llvm::StringRef ctor)> payload,
+                   bool applied) {
+    for (auto [i, attr] : llvm::enumerate(ctors)) {
+      std::string name = mlir::cast<mlir::StringAttr>(attr).getValue().str();
+      Value here = cmp(l, mlir::arith::CmpIPredicate::eq, tag,
+                       make<mlir::arith::ConstantIntOp>(b_, l, i, 64));
+      auto one = make<mlir::scf::IfOp>(b_, l, here, /*withElse=*/false);
+      OpBuilder::InsertionGuard guard(b_);
+      b_.setInsertionPointToStart(one.thenBlock());
+      if (!carries(name)) {
+        write(l, name);
+        continue;
+      }
+      write(l, cat(applied ? "(" : "", name, " "));
+      payload(name);
+      if (applied)
+        write(l, ")");
+    }
+  }
+
+  // An integer of the dialect as an i64.
+  Value asI64(Location l, Value v) {
+    return make<mlir::arith::TruncIOp>(b_, l, b_.getI64Type(),
+                                       make<WidenOp>(b_, l, wide_, v));
+  }
+
+  // Writes a recursive value (ADR 0047) through a function of its type,
+  // since it holds more of them.
+  void showRec(Location l, RecType t, Value v, bool applied) {
+    std::string name =
+        cat("pia$show$", t.getName().str(), applied ? "$applied" : "");
+    auto f = module_.lookupSymbol<mlir::func::FuncOp>(name);
+    if (!f) {
+      DatatypeOp type;
+      for (DatatypeOp d : module_.getOps<DatatypeOp>())
+        if (d.getSymName() == t.getName())
+          type = d;
+      if (!type) {
+        write(l, "...");
+        return;
+      }
+      OpBuilder::InsertionGuard guard(b_);
+      b_.setInsertionPointToEnd(module_.getBody());
+      f = make<mlir::func::FuncOp>(b_, l, name, b_.getFunctionType({t}, {}));
+      f.setPrivate();
+      Block *entry = f.addEntryBlock();
+      b_.setInsertionPointToStart(entry);
+      Value whole = entry->getArgument(0);
+      size_t n = type.getCtors().size();
+      Type tag =
+          IntType::get(b_.getContext(), APInt(128, 0), APInt(128, n - 1));
+      auto payloadOf = [&](llvm::StringRef ctor) {
+        std::optional<unsigned> at = type.tagOf(ctor);
+        return at ? type.payloadOf(*at) : Type();
+      };
+      showVariant(
+          l, asI64(l, make<RecTagOp>(b_, l, tag, whole)), type.getCtors(),
+          [&](llvm::StringRef ctor) { return bool(payloadOf(ctor)); },
+          [&](llvm::StringRef ctor) {
+            Type p = payloadOf(ctor);
+            llvm::SmallVector<Type> leaves;
+            transforms::recordLeaves(p, leaves);
+            auto held = make<RecPayloadOp>(b_, l, leaves, whole,
+                                           b_.getStringAttr(ctor));
+            show(l, p, held.getResults(), /*applied=*/true);
+          },
+          applied);
+      make<mlir::func::ReturnOp>(b_, l);
+    }
+    make<mlir::func::CallOp>(b_, l, f, mlir::ValueRange{v});
+  }
+
+  // Writes `box (v)` for the value v in the first place of a lease's slot,
+  // whose leaves are given. False when it is not laid out so.
+  bool showSlot(Location l, RecordType lease, mlir::ValueRange leaves,
+                bool applied) {
+    size_t at = 0;
+    for (auto [name, type] :
+         llvm::zip(lease.getFieldNames(), lease.getFieldTypes())) {
+      llvm::SmallVector<Type> own;
+      transforms::recordLeaves(type, own);
+      if (name.getValue() != "slot") {
+        at += own.size();
+        continue;
+      }
+      auto slot = mlir::dyn_cast<SliceType>(type);
+      if (!slot || at + own.size() > leaves.size())
+        return false;
+      Value first = make<mlir::arith::ConstantIndexOp>(b_, l, 0);
+      llvm::SmallVector<Type> parts;
+      transforms::recordLeaves(slot.getElementType(), parts);
+      if (parts.size() != own.size())
+        return false;
+      llvm::SmallVector<Value> held;
+      held.reserve(parts.size());
+      for (auto [i, part] : llvm::enumerate(parts))
+        held.push_back(make<LoadOp>(b_, l, part, leaves[at + i], first));
+      write(l, applied ? "(box (" : "box (");
+      show(l, slot.getElementType(), held);
+      write(l, applied ? "))" : ")");
+      return true;
+    }
+    return false;
   }
 
   // Writes a value of type `t` as Pia writes it. `leaves` is the value, or
@@ -494,28 +615,52 @@ private:
     llvm::SmallVector<Type> parts;
     transforms::recordLeaves(t, parts);
     auto r = mlir::dyn_cast<RecordType>(t);
-    if (r && leaves.size() == 1 && leaves.front().getType() == t) {
-      // Not scalarized yet.
-      llvm::SmallVector<Value> fields;
-      for (auto [name, type] : llvm::zip(r.getFieldNames(), r.getFieldTypes()))
-        fields.push_back(make<FieldOp>(b_, l, type, leaves.front(), name));
-      showFields(l, r, [&](unsigned i, bool of) {
-        show(l, r.getFieldTypes()[i], fields[i], of);
-      });
-      return;
-    }
-    if (leaves.size() != parts.size() || leaves.empty()) {
+    bool whole = r && leaves.size() == 1 && leaves.front().getType() == t;
+    if (!whole && (leaves.size() != parts.size() || leaves.empty())) {
       write(l, "...");
       return;
     }
     if (r) {
+      // Each field's leaves, or the field itself before records are
+      // scalarized.
+      llvm::SmallVector<llvm::SmallVector<Value>> fields;
       size_t at = 0;
-      showFields(l, r, [&](unsigned i, bool of) {
+      for (auto [name, type] :
+           llvm::zip(r.getFieldNames(), r.getFieldTypes())) {
+        if (whole) {
+          fields.push_back(
+              {make<FieldOp>(b_, l, type, leaves.front(), name).getResult()});
+          continue;
+        }
         llvm::SmallVector<Type> own;
-        transforms::recordLeaves(r.getFieldTypes()[i], own);
-        show(l, r.getFieldTypes()[i], leaves.slice(at, own.size()), of);
+        transforms::recordLeaves(type, own);
+        fields.emplace_back(leaves.slice(at, own.size()));
         at += own.size();
-      });
+      }
+      auto field = [&](unsigned i, bool of) {
+        show(l, r.getFieldTypes()[i], fields[i], of);
+      };
+      // A box is what it holds. Its slot is the one buffer in it.
+      if (r.getName().starts_with("Pia.Mem.Box.box<")) {
+        if (std::optional<unsigned> lease = r.fieldIndex("l"))
+          if (auto of = mlir::dyn_cast<RecordType>(r.getFieldTypes()[*lease]);
+              of && !whole && showSlot(l, of, fields[*lease], applied))
+            return;
+      }
+      auto names = variants_ ? variants_.getAs<mlir::ArrayAttr>(r.getName())
+                             : mlir::ArrayAttr();
+      if (!names) {
+        showFields(l, r, field, applied);
+        return;
+      }
+      // The tag, and a field for each payload by its constructor's name.
+      showVariant(
+          l, asI64(l, fields[0].front()), names,
+          [&](llvm::StringRef ctor) { return r.fieldIndex(ctor).has_value(); },
+          [&](llvm::StringRef ctor) {
+            field(*r.fieldIndex(ctor), /*of=*/true);
+          },
+          applied);
       return;
     }
     Value v = leaves.front();
@@ -554,14 +699,22 @@ private:
       write(l, "]");
       return;
     }
+    if (auto rec = mlir::dyn_cast<RecType>(t)) {
+      showRec(l, rec, v, applied);
+      return;
+    }
     if (auto f = mlir::dyn_cast<mlir::FloatType>(t); f && f.getWidth() <= 64) {
       Type f64 = b_.getF64Type();
       if (f.getWidth() < 64)
         v = make<mlir::arith::ExtFOp>(b_, l, f64, v,
                                       mlir::arith::FastMathFlagsAttr());
-      declare("pia_test_float", {f64});
+      // Its width, or that negated when something is applied to it.
+      int64_t width = f.getWidth();
+      Value how =
+          make<mlir::arith::ConstantIntOp>(b_, l, applied ? -width : width, 32);
+      declare("pia_test_float", {f64, i32});
       make<mlir::func::CallOp>(b_, l, "pia_test_float", mlir::TypeRange{},
-                               mlir::ValueRange{v});
+                               mlir::ValueRange{v, how});
       return;
     }
     // 0 an unsigned integer, 1 a signed one, 2 a bool, 3 a signed one that
@@ -569,8 +722,7 @@ private:
     int64_t form = 0;
     if (auto i = mlir::dyn_cast<IntType>(t)) {
       form = i.getLo().isNegative() ? (applied ? 3 : 1) : 0;
-      v = make<mlir::arith::TruncIOp>(b_, l, i64,
-                                      make<WidenOp>(b_, l, wide_, v));
+      v = asI64(l, v);
     } else if (t.isInteger(1)) {
       form = 2;
       v = make<mlir::arith::ExtUIOp>(b_, l, i64, v);
@@ -902,7 +1054,11 @@ private:
       return isBuffer(v.getType()) && old ? snapshot(v) : fromCode(l, v);
     Operation *op = v.getDefiningOp();
     if (!op)
-      return fail("it reads a value this check does not have");
+      return !runType(v.getType()) ? failType(v.getType())
+             : absent_.contains(v)
+                 ? fail("it reads spec-only state, which a compiled program "
+                        "does not keep")
+                 : fail("it reads a value this check does not have");
     l = op->getLoc();
     if (auto o = mlir::dyn_cast<contract::OldOp>(op))
       return eval(o.getValue(), true);
@@ -1295,6 +1451,14 @@ private:
     return true;
   }
 
+  // Whether a run has no value for `v`, which a spec function may be handed
+  // and never read: a theory's value, a spec-only `int` of a record, or a
+  // parameter that stands for one.
+  bool absent(Value v) {
+    return absent_.contains(v) || !runType(v.getType()) ||
+           (mlir::isa<UnboundedIntType>(v.getType()) && isCode(v));
+  }
+
   // The name to show for a function: its own, without an instance's types.
   static std::string shown(mlir::func::FuncOp f) {
     return cat("'", f.getSymName().str(), "'");
@@ -1361,6 +1525,9 @@ private:
 
   void bindArguments(Block &entry, llvm::ArrayRef<Value> args) {
     for (auto [formal, a] : llvm::zip(entry.getArguments(), args)) {
+      // One the run has no value for (`absent`).
+      if (!a)
+        continue;
       scopes_.back()[{formal, false}] = a;
       scopes_.back()[{formal, true}] = a;
     }
@@ -1368,12 +1535,21 @@ private:
 
   Value evalSpecCall(mlir::func::CallOp call, mlir::func::FuncOp f,
                      unsigned result, bool old) {
-    mlir::func::FuncOp code = compiled(f);
+    llvm::BitVector without(call.getNumOperands());
+    for (auto [i, a] : llvm::enumerate(call.getOperands()))
+      without[i] = absent(a);
+    mlir::func::FuncOp code = compiled(f, without);
     if (!code)
       return {};
     llvm::SmallVector<Value> args;
-    if (!evalArgs(call, old, args))
-      return {};
+    for (auto [i, a] : llvm::enumerate(call.getOperands())) {
+      if (without[i])
+        continue;
+      Value v = eval(a, old);
+      if (!v)
+        return {};
+      args.push_back(v);
+    }
     args.push_back(state_);
     auto made = make<mlir::func::CallOp>(b_, call.getLoc(), code, args);
     // The other results are this call's too.
@@ -1383,9 +1559,14 @@ private:
   }
 
   // The code of a spec function: its arguments and the clause's state to
-  // its results. Null, with the reason, when it has none.
-  mlir::func::FuncOp compiled(mlir::func::FuncOp f) {
+  // its results. Null, with the reason, when it has none. `without` are the
+  // arguments a run has no value for: `size s` of a string reads its length
+  // and not whose block it holds, so it has code all the same.
+  mlir::func::FuncOp compiled(mlir::func::FuncOp f,
+                              const llvm::BitVector &without) {
     std::string spec = f.getSymName().str();
+    for (unsigned i : without.set_bits())
+      spec += cat("$", std::to_string(i));
     if (auto it = code_.find(spec); it != code_.end())
       return it->second;
     if (auto it = noCode_.find(spec); it != noCode_.end()) {
@@ -1401,21 +1582,18 @@ private:
       return none(cat("it calls ", shown(f),
                       ", which has no definition a run can use"));
     llvm::SmallVector<Type> in, out;
-    for (Type t : f.getFunctionType().getInputs()) {
-      Type r = runType(t);
-      if (!r)
-        break;
-      in.push_back(r);
-    }
+    for (auto [i, t] : llvm::enumerate(f.getFunctionType().getInputs()))
+      if (!without[i])
+        in.push_back(runType(t));
     for (Type t : f.getFunctionType().getResults()) {
       Type r = runType(t);
       if (!r || !mlir::isa<mlir::IntegerType, mlir::FloatType>(r))
         break;
       out.push_back(r);
     }
-    if (in.size() != f.getNumArguments() || out.size() != f.getNumResults())
+    if (out.size() != f.getNumResults())
       return none(cat("it calls ", shown(f),
-                      ", whose types have no run-time check yet"));
+                      ", whose result has no run-time check yet"));
     in.push_back(stateType(module_.getContext()));
 
     size_t first = made_.size();
@@ -1432,7 +1610,11 @@ private:
     // What is being evaluated belongs to the caller.
     std::vector<llvm::DenseMap<Key, Value>> scopes = std::exchange(scopes_, {});
     Value state = std::exchange(state_, Value());
+    llvm::DenseSet<Value> absent = std::exchange(absent_, {});
+    for (unsigned i : without.set_bits())
+      absent_.insert(f.getArgument(i));
     bool ok = specBody(f, code);
+    absent_ = std::move(absent);
     scopes_ = std::move(scopes);
     state_ = state;
     if (ok)
@@ -1450,9 +1632,13 @@ private:
     state_ = entry->getArguments().back();
     scopes_.emplace_back();
     Block &body = f.getBody().front();
-    bindArguments(body, llvm::SmallVector<Value>(
-                            entry->getArguments().drop_back().begin(),
-                            entry->getArguments().drop_back().end()));
+    // Each of `f`'s arguments, null where the run has none.
+    llvm::SmallVector<Value> args;
+    unsigned next = 0;
+    for (Value formal : body.getArguments())
+      args.push_back(absent_.contains(formal) ? Value()
+                                              : entry->getArgument(next++));
+    bindArguments(body, args);
     mlir::TypeRange types = code.getFunctionType().getResults();
     auto live = make<mlir::scf::IfOp>(b_, l, types, steps(l, "enter"),
                                       /*withElse=*/true);
@@ -1467,8 +1653,6 @@ private:
       b_.setInsertionPointToStart(live.elseBlock());
       nothings();
       b_.setInsertionPointToStart(live.thenBlock());
-      llvm::SmallVector<Value> args(entry->getArguments().drop_back().begin(),
-                                    entry->getArguments().drop_back().end());
       // Outside its `requires` a spec function has no definition: the
       // proof knows nothing of its value there.
       Value holds = requiresHold(f, args);
@@ -1563,6 +1747,9 @@ private:
   Value state_;
   std::string why_;
   std::vector<llvm::DenseMap<Key, Value>> scopes_;
+  // The parameters of the spec function being compiled that a run has no
+  // value for.
+  llvm::DenseSet<Value> absent_;
 
   // Spec functions compiled, in the order they were made, and those with no
   // code.

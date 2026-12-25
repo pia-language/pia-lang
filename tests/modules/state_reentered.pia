@@ -1,0 +1,116 @@
+(* Code that a function calls through a reference or a box may come back to
+   the module and use its state (#1892). The state meets its invariant
+   before such a call, and is only known to meet it after.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+// RUN: piac --verify --no-lint %S/Inputs/state_hooks.pia
+*)
+module Demo.Reentered : Reentered
+
+interface Reentered = sig
+  let hook = type { f : (k : u8) -> u8 }
+  let get : (k : u8) -> u8 ensures result <= 100
+  let set : (k : u8) -> u8
+  let broken : (h : hook) -> u8
+  let kept : (h : hook) -> u8
+  let through : (h : hook) -> u8
+  let looped : (h : hook) -> u8
+  let fine : (h : hook) -> u8
+  let fields : (h : hook) -> u8
+  let store : (h : hook) -> unit
+  let fire : (k : u8) -> u8
+end
+
+let hook = type { f : (k : u8) -> u8 }
+let two = type { a : u8; b : u8 }
+let low () : two ensures result.a < result.b = { a = 1; b = 2 }
+let same (k : u8) : u8 = k
+let plain () : hook = { f = same }
+
+let count : mutable u8 invariant count <= 100 = 0
+let pair : mutable two invariant pair.a < pair.b = low ()
+let held : mutable hook = plain ()
+
+let get (k : u8) : u8 = count
+let set (k : u8) : u8 = count <- 1; pair <- { a = 3; b = 4 }; k
+
+(* `get`, called back, would return 200. *)
+let broken (h : hook) : u8
+= count <- 200;
+  (* CHECK: state_reentered.pia:[[@LINE+2]]:11: failed: 'count' meets its invariant where 'hook.f' may run code that uses it
+  *)
+  let x = h.f 1 in
+  count <- 0;
+  x
+
+let kept (h : hook) : u8
+= count <- 5;
+  let x = h.f 1 in
+  (* CHECK: state_reentered.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (count = 5);
+  x
+
+(* So does a call of a function that makes such a call. *)
+let call (h : hook) : u8 = h.f 1
+let through (h : hook) : u8
+= count <- 5;
+  let x = call h in
+  (* CHECK: state_reentered.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (count = 5);
+  x
+
+let looped (h : hook) : u8
+= count <- 5;
+  for i in 0..3 do let _ = h.f 1 in () done;
+  (* CHECK: state_reentered.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (count = 5);
+  1
+
+(* The invariant holds after the call, and a call that names what it runs
+   changes nothing. *)
+let fine (h : hook) : u8
+= count <- 5;
+  let x = h.f 1 in
+  assert (count <= 100);
+  count <- 7;
+  let _ = get 1 in
+  assert (count = 7);
+  x
+
+(* A state that is a record. *)
+let fields (h : hook) : u8
+= let a = pair.a in
+  let x = h.f 1 in
+  assert (pair.a < pair.b);
+  (* CHECK: state_reentered.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (pair.a = a);
+  x
+
+(* Code kept for later is no different. *)
+let store (h : hook) : unit = held <- h
+let fire (k : u8) : u8
+= count <- 9;
+  let x = held.f k in
+  (* CHECK: state_reentered.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (count = 9);
+  x
+
+let meta Hooked (t : type) : concept = sig
+  let ring : (s : t) -> u32
+end
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+let boxed (b : borrowed box Hooked) : u32
+  requires full b
+= count <- 5;
+  let x = ring b in
+  (* CHECK: state_reentered.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (count = 5);
+  x
+
+(* CHECK: proved, 7 failed
+*)

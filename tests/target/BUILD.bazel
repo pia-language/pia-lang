@@ -1,0 +1,31 @@
+load("@rules_cc//cc:defs.bzl", "cc_test")
+load("//tools/piac:targets.bzl", "PIAC_TARGET_FLAGS", "PIA_TARGETS")
+
+# What piac takes as true of the machine, asked of the machine (ADR 0102,
+# section 7): src/irgen/Target.pia's model against the page size, malloc's
+# alignment, the caches and the vectors that this one has.
+genrule(
+    name = "target_obj",
+    srcs = ["target.pia"],
+    outs = ["target.o"],
+    cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "target_test",
+    size = "small",
+    srcs = [
+        "target_test.c",
+        ":target_obj",
+    ],
+    args = ["$(location //src/irgen:Target.pia)"],
+    data = ["//src/irgen:Target.pia"],
+    # The machine is not an input Bazel sees, so it is asked every time.
+    tags = [
+        "external",
+        "no-cache",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)

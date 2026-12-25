@@ -1,0 +1,24 @@
+(* Module state beside calls of code a caller hands over, for
+   state_reentered.pia and state_reentered_run.pia. *)
+module Reentered.State : Hooks
+
+interface Hooks = sig
+  let hook = type { f : (k : u8) -> u8 }
+  let get : (k : u8) -> u8 ensures result <= 100
+  let bump : (k : u8) -> u8
+  let run : (h : hook) -> u8 ensures result <= 100
+end
+
+let hook = type { f : (k : u8) -> u8 }
+let count : mutable u8 invariant count <= 100 = 0
+
+let get (k : u8) : u8 = count
+let bump (k : u8) : u8 = (if count < 100 then count <- count + 1 else ()); k
+
+(* What it read before the call is not what is there after. *)
+let run (h : hook) : u8
+= count <- 5;
+  let before = count in
+  let x = h.f 1 in
+  let after = count in
+  if before = 5 && x = 1 then after else 0

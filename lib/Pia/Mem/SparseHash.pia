@@ -995,7 +995,7 @@ interface SparseHashes = sig
     ensures (match result with | Ok m -> agree m && view m = Pia.Theory.Assoc.Assoc.empty<k = k, v = v> | Err _ -> true)
   (** An empty flat sparse hash map on its types' default heaps (ADR 0120, section 7), which this makes if nothing has taken from them yet; OutOfMemory when their pages cannot be mapped. *)
   let empty : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> result (flat_sparse_hash_map k v (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global v) (Pia.Mem.Heap.global u64) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
-    ensures (match result with | Ok m -> valid m && m.len = 0 | Err _ -> true)
+    ensures (match result with | Ok m -> valid m && lent m && owns m && m.len = 0 && agree m && view m = Pia.Theory.Assoc.Assoc.empty<k = k, v = v> | Err _ -> true)
   (** Gives every lease of the map back to its allocator, and ends its allocators. *)
   let free : (k : type) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : moved flat_sparse_hash_map k v ka va wa ua ca r) -> unit
     requires owns m
@@ -1952,7 +1952,7 @@ interface SparseHashes = sig
     ensures (match result with | Ok s -> agree s && view s = Pia.Theory.Assoc.Assoc.empty<k = k, v = bool> | Err _ -> true)
   (** An empty flat sparse hash set on its types' default heaps (ADR 0120, section 7), which this makes if nothing has taken from them yet; OutOfMemory when their pages cannot be mapped. *)
   let empty : (k : type where Pia.Core.Hash.Hash k) -> result (flat_sparse_hash_set k (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global u8) (Pia.Mem.Heap.global u64) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
-    ensures (match result with | Ok m -> valid m | Err _ -> true)
+    ensures (match result with | Ok m -> valid m && lent m && owns m && agree m && view m = Pia.Theory.Assoc.Assoc.empty<k = k, v = bool> | Err _ -> true)
   (** Gives every lease of the set back to its allocators, and ends them. *)
   let free : (k : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va u8 r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (s : moved flat_sparse_hash_set k ka va wa ua ca r) -> unit
     requires owns s
@@ -3694,7 +3694,7 @@ let lemma agree_parts (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : typ
 
 (* An empty flat sparse hash map on its types' default heaps: a handle on each. *)
 let empty (k : type where Pia.Core.Hash.Hash k) (v : type) : result (flat_sparse_hash_map k v (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global v) (Pia.Mem.Heap.global u64) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
-  ensures (match result with | Ok m -> valid m && m.len = 0 | Err _ -> true)
+  ensures (match result with | Ok m -> valid m && lent m && owns m && m.len = 0 && agree m && view m = Pia.Theory.Assoc.Assoc.empty<k = k, v = v> | Err _ -> true)
 = let km = Pia.Mem.Heap.share<k>? in
   match Pia.Mem.Heap.share<v> with
   | Err e -> (Pia.Mem.Heap.close km; Err e)
@@ -4807,7 +4807,7 @@ let lemma agree_parts (k : type where Pia.Core.Hash.Hash k) (ka : type) (va : ty
 
 (* An empty flat sparse hash set on its types' default heaps: a handle on each. *)
 let empty (k : type where Pia.Core.Hash.Hash k) : result (flat_sparse_hash_set k (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global u8) (Pia.Mem.Heap.global u64) (Pia.Mem.Heap.global u32) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
-  ensures (match result with | Ok m -> valid m | Err _ -> true)
+  ensures (match result with | Ok m -> valid m && lent m && owns m && agree m && view m = Pia.Theory.Assoc.Assoc.empty<k = k, v = bool> | Err _ -> true)
 = let km = Pia.Mem.Heap.share<k>? in
   match Pia.Mem.Heap.share<u8> with
   | Err e -> (Pia.Mem.Heap.close km; Err e)

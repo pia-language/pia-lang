@@ -736,6 +736,18 @@ def Pia_ViewOp : Pia_Op<"view"> {
   }];
 }
 
+def Pia_ShareOp : Pia_Op<"share"> {
+  let summary = "code that this function cannot name may use a buffer here";
+  let description = [{
+    Before and after a call that may run such code, on the buffer of a
+    static the function holds (ADR 0120): what was stored is in memory
+    before it, and what was loaded is loaded again after it. The verifier
+    forgets the contents by a `havoc_others` of its own.
+  }];
+  let arguments = (ins Pia_Buffer:$buffer);
+  let assemblyFormat = "$buffer attr-dict `:` type($buffer)";
+}
+
 def Pia_AddressOp : Pia_Op<"address", [Pure]> {
   let summary = "the address of a slice's first element";
   let description = [{

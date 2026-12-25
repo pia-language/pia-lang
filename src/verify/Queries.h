@@ -272,6 +272,7 @@ struct Race {
 struct Query : solve::Query {
   std::string smtlib;
   std::vector<Decl> decls, witnesses;
+  std::vector<ParamSymbols> params;
   // The lead query, which names a failed goal's witnesses (#1264): its
   // script, its witnesses and the calls at them, and the symbols its
   // counterexample reads, the goal's and then those.

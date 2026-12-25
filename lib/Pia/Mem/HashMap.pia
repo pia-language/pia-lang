@@ -3369,7 +3369,7 @@ let with_capacity (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Releas
 
 (* An empty map on its types' default heaps: a handle on each. *)
 let empty (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k program) (v : type where Pia.Mem.Release.Release v program) : result (flat_hash_map k v (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global v) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
-  ensures (match result with | Ok m -> valid m && m.len = 0 | Err _ -> true)
+  ensures (match result with | Ok m -> valid m && m.len = 0 && agree m && view m = Pia.Theory.Assoc.Assoc.empty<k = k, v = v> | Err _ -> true)
 = let km = Pia.Mem.Heap.share<k>? in
   match Pia.Mem.Heap.share<v> with
   | Err e -> (Pia.Mem.Heap.close km; Err e)
@@ -4752,7 +4752,7 @@ let with_capacity (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Releas
 
 (* An empty set on its types' default heaps: a handle on each. *)
 let empty (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k program) : result (flat_hash_set k (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global u8) program) Pia.Mem.Alloc.oom
-  ensures (match result with | Ok s -> valid s && s.len = 0 | Err _ -> true)
+  ensures (match result with | Ok s -> valid s && s.len = 0 && agree s && view s = Pia.Theory.Assoc.Assoc.empty<k = k, v = bool> | Err _ -> true)
 = let km = Pia.Mem.Heap.share<k>? in
   match Pia.Mem.Heap.share<u8> with
   | Err e -> (Pia.Mem.Heap.close km; Err e)

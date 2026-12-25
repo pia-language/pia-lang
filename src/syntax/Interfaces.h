@@ -15,6 +15,7 @@
 #define PIA_SYNTAX_INTERFACES_H
 
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -42,6 +43,14 @@ struct InterfaceArtifact {
   std::string fileName() const { return module + "." + name + ".piai"; }
 };
 
+// What a call may do to statics its caller holds (staticEffects).
+struct StaticEffects {
+  // By their full names, `M.type.static`.
+  std::set<std::string> changes;
+  std::set<std::string> reads; // may be among `changes` too
+  bool reenters = false;
+};
+
 // The artifacts of the interfaces `program` declares, from the tokens of
 // `source`, which `program` was parsed from. A program with interfaces
 // needs a module header, which names them. `embeds` is consulted only when an
@@ -54,19 +63,43 @@ struct InterfaceArtifact {
 // `generated`, the items the program's metaprograms wrote (meta::Options),
 // has the exported definitions that needsGenerated finds missing from the
 // source; each is printed (syntax/Print.h), or refused if it cannot be.
-std::vector<InterfaceArtifact>
-interfaceArtifacts(const Node &program, std::string_view source, bool literate,
-                   Diagnostics &diags, const EmbedOptions *embeds = nullptr,
-                   const std::map<std::string, std::string> *trusted = nullptr,
-                   std::string_view file = {}, const ModuleInit *init = nullptr,
-                   const std::map<std::string, std::string> *oneTask = nullptr,
-                   const std::vector<NodePtr> *generated = nullptr);
+// `effects` (staticEffects) puts `@changes(...)`, `@reads(...)` or `@reenters`
+// on each exported function that may touch its caller's statics.
+std::vector<InterfaceArtifact> interfaceArtifacts(
+    const Node &program, std::string_view source, bool literate,
+    Diagnostics &diags, const EmbedOptions *embeds = nullptr,
+    const std::map<std::string, std::string> *trusted = nullptr,
+    std::string_view file = {}, const ModuleInit *init = nullptr,
+    const std::map<std::string, std::string> *oneTask = nullptr,
+    const std::vector<NodePtr> *generated = nullptr,
+    const std::map<std::string, StaticEffects> *effects = nullptr);
 
 // Whether an interface of `program`, as parsed, lists a function exported
 // with its definition, such as a spec function, that the source does not
 // define: one of the module's metaprograms writes it, so its artifact needs
 // them run (#1863).
 bool needsGenerated(const Node &program);
+
+// What each function an interface of `resolved` lists may do to statics of
+// generic types (ADR 0120, section 2) that its caller holds, itself or
+// through what it calls or drops (#1840): those it may change, and whether
+// it may run code nobody can name, through a function reference or a box,
+// which may change any. A caller holds a static's value in its own proof,
+// which is stale after such a call. interfaceArtifacts marks the function
+// `@changes("...")` and `@reenters` with them, and `@reads("...")` with those
+// it only reads, so a function with no mark touches none. Read from the syntax
+// tree, so it may say more than the function does; piac reports a function that
+// does more than this says when it proves or compiles the module.
+std::map<std::string, StaticEffects> staticEffects(const Node &resolved);
+
+// The names of the definitions of `resolved` that may run code nobody can
+// name, themselves or through what they call or drop: more than do, never
+// fewer. Such code may come back to the module and use its state (#1892).
+std::set<std::string> mayReenter(const Node &resolved);
+
+// Whether an operator on a type calls the function `item`: `eq_t` and the
+// other names an operator gives, taking a `t` (ADR 0064).
+bool isOperatorFunction(const Node &item);
 
 // The functions of `resolved`, a program after resolveImports, whose
 // contracts may rest on a trusted item, each with the first such item

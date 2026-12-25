@@ -10,9 +10,9 @@ import Pia.Test.Arb.Arb
 let far = type { a : u32; b : u32 } where a = b + 1000 @derive(arbitrary)
 
 (*
-// ERR: @derive(arbitrary) on 'side' failed: @derive(arbitrary) needs a record or a distinct type; write 'draw' by hand for 'side'
+// ERR: @derive(arbitrary) on 'chain' failed: @derive(arbitrary) cannot draw the record 'chain', which holds itself; derive it on the variant it goes through, or write 'draw' by hand
 *)
-let side = type | Left | Right @derive(arbitrary)
+let rec chain = type { at : u8; more : box chain } @derive(arbitrary)
 
 (*
 // ERR: @derive(arbitrary) on 'long' failed: @derive(arbitrary) draws arrays of at most 64 elements; write 'draw' for this type by hand, with Pia.Test.Arb.fill

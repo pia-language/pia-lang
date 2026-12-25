@@ -1,0 +1,14 @@
+load("@rules_python//python:defs.bzl", "py_binary")
+
+# Whether what piac makes of a spec function for Z3, for code and for Lean
+# means the same (ADR 0102, section 7).
+exports_files([
+    "report.sh",
+    "translations.bzl",
+])
+
+py_binary(
+    name = "compare",
+    srcs = ["compare.py"],
+    visibility = ["//visibility:public"],
+)

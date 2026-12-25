@@ -496,6 +496,12 @@ tally.pia:19:3: the theory 'Stack.stack' is refined by 'tally': 3 operations pro
 
 A wrong implementation fails at once with a counterexample in the theory's model. When the model is in another module there is no copy to try, and the goal fails in a second or so without a counterexample, as any false goal over a record that holds a sort does (`tests/verify/theory_false_goal.pia`). In the REPL, put the type and the functions that implement the theory in one cell. A generic type refines a theory over types the same way, `@refines(Cell.seq k, seen)`. See `tests/verify/refines.pia`, `tests/verify/refines_generic.pia` and `tests/verify/refines_wrong.pia`; an importer proves its code from what the interface says of each function (`tests/modules/refines_import.pia`).
 
+### Comparing the translations
+
+A spec function has three translations: into SMT-LIB for Z3, into code for a test's run-time checks (`piac --test`), and into Lean for `by lean`. Every proof trusts the first, every test the second and every Lean proof the third, and nothing in a program says that they mean the same. So CI compares them ([ADR 0102](adr/0102-theories-and-models-are-checked-not-trusted.md), section 7). For each spec function of the library that can be called with drawn values, `tools/translations/compare.py` asks Z3 for its value at up to six calls, proves that Z3 allows no other, and checks that the compiled function returns that value, and that Lean evaluates its own translation to it. The arguments are drawn from a seed made of the function's name, so a failure repeats.
+
+A value that differs is a bug in piac, and so is a call for which Z3 proves that there is no value: then what the verifier says of the function contradicts itself, and any goal about it can be proved. The first run found one of those ([#1843](https://github.com/pia-language/pia-lang/issues/1843)). A function is left out, and the test's log says why, when it takes a value that cannot be drawn yet (a value of a theory's sort, a record with an invariant), when its result is not an integer or a `bool`, or when Z3 finds no value in its budget. Lean compares fewer, since it cannot decide a definition over reals or one that uses what `--emit=lean` does not translate.
+
 ## Spec-only `int` and `real`
 
 Two types exist only for specifications ([ADR 0036](adr/0036-library-theories.md), step 1):

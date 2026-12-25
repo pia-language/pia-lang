@@ -65,7 +65,9 @@ struct Options {
   // Functions whose `ensures` is checked by running, though C never calls
   // them: the ones a property's harness calls on the values it drew (ADR
   // 0101). In a build with any, `pia_test_holds e` and `pia_test_show
-  // name v` are the harness's own operations.
+  // name v` are the harness's own operations, and `ensures pia_test_kept e`
+  // is a clause that is proved and not run: what the harness needs of a
+  // container to give it back.
   std::vector<std::string> checked;
   // `piac --verify-only`'s selections. An imported generic's definition
   // check only lets its instances be proved by its module's proof, so it
@@ -91,6 +93,14 @@ struct Options {
     };
     std::map<std::string, std::map<std::string, Instance>> direct;
     std::map<std::string, std::set<std::string>> calls;
+    // The functions that may run code nobody can name, themselves and
+    // through their calls: through a reference or a box, or on another
+    // stack (`@reenters`). It may come back to any static.
+    std::set<std::string> directReenters, reenters;
+    // The families that each function may change without taking their
+    // buffers, itself and through its calls: an imported function's
+    // `@changes` (#1840), which binds the globals of its own instances.
+    std::map<std::string, std::set<std::string>> directChanges, changes;
     // The instances each function assigns, itself and through its calls.
     std::map<std::string, std::set<std::string>> directWrites, writes;
     std::map<std::string, std::map<std::string, Instance>> footprint;

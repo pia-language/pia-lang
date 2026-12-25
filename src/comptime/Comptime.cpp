@@ -21,6 +21,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/MLIRContext.h"
+#include "sema/State.h"
 #include "syntax/Interfaces.h"
 #include "llvm/Support/Error.h"
 
@@ -679,12 +680,27 @@ private:
     std::set<std::string> keep;
     std::vector<std::string> work = {root};
     for (const auto &[name, item] : lets)
-      if (stays(*item))
+      if (stays(*item)) {
+        // A static's type, which only its name may give.
+        if (sema::isImportedStatic(*item))
+          work.push_back(name.substr(0, name.rfind('.')));
         visit(*item, [&](const Node &x) {
           if (x.kind == NodeKind::TypeName || x.kind == NodeKind::TypeInst)
             for (auto [t, to] = lets.equal_range(x.text); t != to; ++t)
               if (!stays(*t->second))
                 work.push_back(x.text);
+        });
+      }
+    // The file's own theories and models stay too, so what they name does,
+    // such as the type a model gives a sort (#1847).
+    for (const Node *item : in.listing())
+      if ((item->kind == NodeKind::Theory && item->flags != "call") ||
+          item->kind == NodeKind::Model)
+        visit(*item, [&](const Node &x) {
+          if ((x.kind == NodeKind::Name || x.kind == NodeKind::TypeName ||
+               x.kind == NodeKind::TypeInst) &&
+              lets.count(x.text))
+            work.push_back(x.text);
         });
     while (!work.empty()) {
       std::string n = work.back();
@@ -858,6 +874,32 @@ private:
     io.embeds = options_.meta.embeds;
     std::vector<syntax::EmbeddedBlob> embeds;
     io.resolvedEmbeds = &embeds;
+    // The imported definitions that stay may use their types' statics (ADR
+    // 0120, section 2), such as a heap's, so those are threaded as piac
+    // threads them. No compile-time call reaches one: the function that
+    // binds it is in the library's object.
+    sema::ModuleState state;
+    irgen::Options::StaticFootprints footprints;
+    if (std::any_of(
+            program->kids.begin(), program->kids.end(),
+            [](const NodePtr &k) { return sema::isImportedStatic(*k); })) {
+      std::vector<std::pair<syntax::SourceLoc, std::string>> errors;
+      state = sema::moduleState(*program, {}, /*init=*/nullptr, errors);
+      for (auto &[at, message] : errors)
+        diags.error(at, message);
+      if (diags.hasErrors())
+        return fail(firstError(root, diags));
+      io.moduleState = &state;
+      if (!state.families.empty()) {
+        irgen::Options first = io;
+        first.collect = &footprints;
+        first.resolvedEmbeds = nullptr;
+        syntax::Diagnostics ignored;
+        irgen::generate(*program, options_.file, *c->ctx, ignored, first);
+        footprints.close();
+        io.footprints = &footprints;
+      }
+    }
     mlir::OwningOpRef<mlir::ModuleOp> module =
         irgen::generate(*program, options_.file, *c->ctx, diags, io);
     if (diags.hasErrors())
@@ -972,6 +1014,7 @@ private:
 
     // The proved Pia bodies run, never a lowering's MLIR.
     codegen::eraseContracts(*module);
+    keepReached(*module, root);
     if (mlir::failed(codegen::lowerToCore(*module)) ||
         mlir::failed(codegen::applyLowerings(*module, /*enabled=*/false)) ||
         mlir::failed(codegen::lowerToLLVM(*module)))
@@ -1003,6 +1046,31 @@ private:
       }
     c->callee = std::move(f);
     return c;
+  }
+
+  // Drops every function the code of `root` does not reach. An imported
+  // generic's instance is generated where a concept needs it, and may call
+  // its library's object, which is not linked here.
+  static void keepReached(mlir::ModuleOp module, const std::string &root) {
+    std::set<std::string> seen;
+    std::vector<std::string> work = {root};
+    while (!work.empty()) {
+      std::string n = work.back();
+      work.pop_back();
+      if (!seen.insert(n).second)
+        continue;
+      if (mlir::Operation *op = module.lookupSymbol(n))
+        op->walk([&](mlir::Operation *inner) {
+          for (mlir::NamedAttribute attr : inner->getAttrs())
+            attr.getValue().walk([&](mlir::SymbolRefAttr ref) {
+              work.push_back(ref.getRootReference().str());
+            });
+        });
+    }
+    for (auto f :
+         llvm::make_early_inc_range(module.getOps<mlir::func::FuncOp>()))
+      if (!seen.count(f.getSymName().str()))
+        f.erase();
   }
 
   static bool onCycle(const std::string &n,

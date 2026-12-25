@@ -1,0 +1,22 @@
+(* A constructor with no payload is a pattern in a quote as it is outside
+   one, not a variable the quote binds (#1800).
+// RUN: piac --verify %s | FileCheck %s
+// CHECK-NOT: failed
+// CHECK: 0 failed, 0 skipped
+*)
+let color = type | Red | Green | Blue
+
+let half (x : u8) : result unit bool
+  ensures (match result with | Ok -> x <= 3 | Err e -> x > 3 && e = (x > 9))
+= if x > 3 then Err (x > 9) else Ok
+
+let meta gen (n : string) (m : string) : list =
+  [`( let $n (x : color) : u8
+        ensures x = Red ==> $!result = 1
+        ensures x = Blue ==> $!result = 3
+      = match x with | Red -> 1 | Green -> 2 | Blue -> 3 );
+   `( let $m (x : u8) : bool
+        ensures $!result = (x > 9)
+      = match half x with | Ok -> false | Err e -> e )]
+
+gen "number" "big"

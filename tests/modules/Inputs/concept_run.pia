@@ -1,0 +1,14 @@
+(* `main` reaches Demo.Cells's static only through `use`'s requirement,
+   which this module's `tag` meets, so `main` binds the static's global
+   (#1779). *)
+module Demo.Run
+
+import Demo.Cells.Cells
+import Demo.Names.Named
+
+let tag (x : u8) : u32 = Demo.Cells.bump x
+
+let main () : i32 =
+  let a = Demo.Names.use 3u8 in
+  let b = Demo.Names.use 4u8 in
+  if a = 1 && b = 2 then 0 else 1

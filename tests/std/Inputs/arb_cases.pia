@@ -18,7 +18,8 @@ let same_tile (a : tile) (b : tile) : bool
 (* A replay of every recorded choice gives the same value again. *)
 let replays (seed : u64) (size : u32) : bool
 = let log : mutable [u64; 256] = zeros in
-  let src : mutable = A.start log seed in
+  let mem : mutable [u8; 64] = zeros in
+  let src : mutable = A.start log mem seed in
   let a = A.any<tile> src size in
   let n = src.used in
   A.rewind src n;
@@ -28,7 +29,8 @@ let replays (seed : u64) (size : u32) : bool
 (* No choices at all give the smallest values. *)
 let simplest (size : u32) : bool
 = let log : mutable [u64; 256] = zeros in
-  let src : mutable = A.replay log 0 in
+  let mem : mutable [u8; 64] = zeros in
+  let src : mutable = A.replay log mem 0 in
   let t = A.any<tile> src size in
   let m = A.any<metres> src size in
   let i = A.any<i64> src size in
@@ -37,6 +39,7 @@ let simplest (size : u32) : bool
 (* n draws of an i16 reach both edges, both signs and small values. *)
 let spreads (seed : u64) (n : u16) : bool
 = let log : mutable [u64; 256] = zeros in
+  let mem : mutable [u8; 64] = zeros in
   let state : mutable u64 = seed in
   let least : mutable bool = false in
   let most : mutable bool = false in
@@ -45,7 +48,7 @@ let spreads (seed : u64) (n : u16) : bool
   for i in 0 .. n
     invariant small <= i && below <= i
   do
-    let src : mutable = A.start log state in
+    let src : mutable = A.start log mem state in
     let x = A.any<i16> src 100 in
     state <- src.state;
     if x = min i16 then least <- true else ();
@@ -58,7 +61,8 @@ let spreads (seed : u64) (n : u16) : bool
 (* Branches come up in proportion to their weights: 3 of 4 the first. *)
 let weighs (seed : u64) : bool
 = let log : mutable [u64; 1024] = zeros in
-  let src : mutable = A.start log seed in
+  let mem : mutable [u8; 64] = zeros in
+  let src : mutable = A.start log mem seed in
   let weights : [u32; 3] = [3; 0; 1] in
   let first : mutable u32 = 0 in
   for i in 0 .. 1000
@@ -72,14 +76,16 @@ let weighs (seed : u64) : bool
 let rare = type { a : u32; b : u32 } where a = b + 7 @derive(arbitrary) @witness({ a = 7; b = 0 })
 let falls_back (seed : u64) : bool
 = let log : mutable [u64; 64] = zeros in
-  let src : mutable = A.start log seed in
+  let mem : mutable [u8; 64] = zeros in
+  let src : mutable = A.start log mem seed in
   let r = A.any<rare> src 32 in
   src.fallbacks = 1 && r.a = 7
 
 (* The combinators: their contracts are used here as a caller sees them. *)
 let combines (seed : u64) (size : int{0..16}) : bool
 = let log : mutable [u64; 256] = zeros in
-  let src : mutable = A.start log seed in
+  let mem : mutable [u8; 64] = zeros in
+  let src : mutable = A.start log mem seed in
   let xs : mutable [span; 16] = zeros in
   let n = A.list_of src size xs in
   let primes : [u8; 4] = [2; 3; 5; 7] in

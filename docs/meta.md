@@ -55,7 +55,7 @@ The names of these builtins are not reserved. In a call the program writes, `sma
 | `fold f init xs` | `f (... (f init x0) ...) xn` |
 | `length xs` | the number of elements |
 | `fields t` | the field names of the record type item `t`, or of the record type it names, as strings |
-| `name t` | the name of an item or a name, as a string; also of a theory, a model, a concept, a sort, a parameter, an arrow type's named domain, an axiom and a concept's member |
+| `name t` | the name of an item or a name, as a string; also of a theory, a model, a concept, a sort, a record's field, a constructor, a pattern's variable, a parameter, an arrow type's named domain, an axiom and a concept's member |
 | `concat a b` | two strings joined (an integer counts as its digits), or two lists |
 | `param name type` | a parameter `(name : type)`, for a quote's parameter list; `type` is a type's name or its syntax |
 | `nth xs i` | the element at index `i`, counting from 0; outside the list is an error |
@@ -381,8 +381,9 @@ A generator is a metaprogram that reads a function's signature and contract and 
 | `return_type f` | `f`'s return type, as written; a function without one is an error |
 | `range_of t` | the bounds `[lo; hi]` of an integer type: `u8`, `u64`, `i16`, a range `int{-2..2}`, or a type value |
 | `constructors t` | the constructor names of the variant type `t` (an item, or its name), as strings |
-| `subst e n v` | the syntax `e` with every name `n` replaced by `v`: syntax, a string (a name), an integer or a bool. Pia has no shadowing, so this cannot capture |
+| `subst e n v` | the syntax `e` with every name `n` replaced by `v`: syntax, a string (a name), an integer or a bool. Where `v` is a type, the type `n` is replaced too, which instantiates a generic's body. Pia has no shadowing, so this cannot capture |
 | `subst_after e p v` | the same, but leaving what `old` reads: `e` is an `ensures`, and `v` stands for the value of the parameter `p` after the call |
+| `ownership p` | who holds the parameter `p` after the call: `"borrowed"`, the caller, or `"moved"`, the function |
 | `access p` | how a call uses the parameter `p` (a `Param`, from `children`): `"in"`, `"out"` or `"inout"` |
 
 On an item from `listing ()` or a top-level call's argument, the operators have already expanded, so `hypotheses` returns calls such as `le lo hi`, and `conclusion` joins the clauses with a call of `and` too. On a tactic's goal, which is the lemma as written, both keep the operators.
@@ -564,7 +565,8 @@ let short (src : inout mutable A.source) (size : u32) : span
 
 let width (seed : u64) (size : u32) : u32
 = let log : mutable [u64; 64] = zeros in
-  let src : mutable = A.start log seed in
+  let mem : mutable [u8; 256] = zeros in
+  let src : mutable = A.start log mem seed in
   let s = A.any<span> src size in
   s.hi - s.lo
 ```
@@ -572,24 +574,39 @@ let width (seed : u64) (size : u32) : u32
 ```console
 $ piac --verify --iface-path=. arb.pia
 ...
-31 proved, 0 failed, 0 skipped
+32 proved, 0 failed, 0 skipped
 ```
 
-`start log seed` makes a source that draws from a PCG32 generator and records each choice in `log`. `replay log n` repeats the first `n` choices and then gives 0, and `rewind src n` does so with the source at hand. A choice of 0 always gives the simplest value, and a source whose log is full gives 0 from then on.
+`start log mem seed` makes a source that draws from a PCG32 generator and records each choice in `log`. A value with a slice in it borrows the slice from `mem`, so it lives as long as the source does. `replay log mem n` repeats the first `n` choices and then gives 0, and `rewind src n` does so with the source at hand. A choice of 0 always gives the simplest value, and a source whose log is full gives 0 from then on.
 
 | Type | What `@derive(arbitrary)` draws |
 | --- | --- |
 | an integer or a range `int{lo..hi}` | an edge of the range one time in four, otherwise a value within 2^`size` of the end nearest zero, small ones most often |
+| `f32`, `f64` | a small whole number, an ordinary fraction, or any bit pattern, so infinities and NaNs come up too |
 | `bool` | either, evenly |
 | a record | each field in order. When the fields break its invariant, or a field's `where`, the type's witness is returned instead, and `src.fallbacks` counts it |
 | a distinct type | the value it holds |
 | a fixed array of up to 64 elements | each element |
+| a slice `[t]` | a length up to `size`, then the elements; shorter when `mem` has no room for them |
+| `option t` | `None` or a `Some` |
+| a variant | a constructor, evenly, then its payload |
+| a recursive type | a variant whose parts are drawn at half the size, and at size 0 a constructor with no part of the same type |
 
 The witness is the first combination of the fields' edges that meets the invariant, found as the derive runs. When there is none, name a value with `@witness(e)` on the type. A field the invariant does not mention keeps its drawn value. A type whose draws mostly fall back wants a generator written by hand, as `short` is above.
 
 The invariant is tested in code, by a function whose postcondition is the invariant itself, so a test that accepted a wrong row would not prove. Arithmetic in it that leaves 64 bits saturates. An invariant with a quantifier cannot be tested this way, and its type needs a `draw` of its own: any function `draw : (src : inout mutable source) -> (size : u32) -> (w : want t) -> t` makes `t` meet the concept `Arbitrary`.
 
-The rest of the module combines generators: `one_of src xs` picks a listed value, `frequency src weights` picks an index in proportion to its weight, to branch on, `fill` and `list_of` fill a buffer, `map` applies a function to a drawn value, and `filter src size tries p` draws until `p` holds, or gives `None`.
+A recursive type may hold itself through a slice, or through a generic record of slices such as `type { items : [t]; used : usize }`, and through a `Pia.Mem.Box.box`, which is made on the type's default heap:
+
+<!-- untested: Pia.Mem.Box needs eight more interfaces; tests/std/check_shapes_test.sh runs it -->
+```ocaml
+let rec tree = type | Leaf | Node of { left : Pia.Mem.Box.box tree; key : u32; right : Pia.Mem.Box.box tree }
+  @derive(arbitrary)
+```
+
+Since each level halves the size, a value is at most `log2 size` levels deep, which is the measure that proves the generator ends. The derive reads the constructors in the order they are written, except that those with no payload come first and those that hold the type itself come last, so 0 is always the simplest one. A list of children has at most four. A cycle through a record with an invariant, or through any other generic type of another module, needs a `draw` written by hand, and the error says so.
+
+The rest of the module combines generators: `one_of src xs` picks a listed value, `frequency src weights` picks an index in proportion to its weight, to branch on, `fill` and `list_of` fill a buffer, `text src size` draws valid UTF-8, letters first, `map` applies a function to a drawn value, and `filter src size tries p` draws until `p` holds, or gives `None`.
 
 ### Properties
 
@@ -622,9 +639,9 @@ let width (a : u32) (b : u32) : u32
 $ piac --test --iface-path=. --test-link=middle.c --test-link=Order.o --test-link=Option.o --test-link=Arb.o --test-link=Gen.o middle.pia
 ...
 36 proved, 0 failed, 0 skipped
-middle.pia:16:7: failed: the property 'middle' does not hold at a = 2, b = 4294967294, result = 0 [run 13; 13 rows discarded, seed 206174752047121089; made smaller in 84 replays]
-  call: middle 2 4294967294
-middle.pia:17:7: failed: the property 'width' does not hold at a = 1, b = 4294967295, result = 4294967295 [run 1; 0 rows discarded, seed 2809587049620857230; made smaller in 78 replays]
+middle.pia:16:7: failed: the property 'middle' does not hold at a = 1, b = 4294967295, result = 0 [run 18; 13 rows discarded, seed 206174752047121089, 13 rows made from the solver's; made smaller in 143 replays]
+  call: middle 1 4294967295
+middle.pia:17:7: failed: the property 'width' does not hold at a = 1, b = 4294967295, result = 4294967295 [run 14; 0 rows discarded, seed 2809587049620857230, 8 rows made from the solver's; made smaller in 80 replays]
   call: width 1 4294967295
 2 run cases: 0 passed, 2 failed, 0 not decided
 ```
@@ -636,7 +653,7 @@ Everything is proved first, and what the proof rests on decides what is run:
 - **Given up on by the solver.** The property is run, and the report adds the runs to the failed goal: `unproved: the property 'f' held in 100 runs`. They are evidence, not a proof: the goal stays failed and piac exits 1.
 - **Refuted.** The counterexample is the error, as for any goal, and nothing is run.
 
-Each run draws a value for each parameter, a small one in the first run and up to `max_size` (100) in the last. A row that `f`'s `requires` refuses is discarded and another drawn. When more than nine rows in ten are discarded, the warning `discarding_property` says so; put the bound in the parameter's type, where the generator meets it, or give the parameter a generator of its own. The `ensures` is checked as [above](#contracts-as-code), and a property that stops the program, as C's `abort` does, is reported with the row that did it.
+Each run draws a value for each parameter, a small one in the first run and up to `max_size` (100) in the last. A row that `f`'s `requires` refuses is discarded and another drawn. Some `requires` refuse nearly every random row, such as `n = len xs && is_sorted xs && xs.[2] = 7`, so piac also asks Z3 for up to eight rows that meet it, most with short slices. Those run first, and once four drawn rows in a row are refused, most rows are made from them by changing a few of their values, and kept to change again if the `requires` accepts them. The report counts them, `100 rows made from the solver's`. A row is still drawn by the types' generators and tested against the `requires`, whoever suggested it. Parameters with a generator of their own and [containers](#properties-of-containers) are drawn at random beside the solver's values, and a `requires` the parameters' types already give is not asked. When more than nine rows in ten are discarded, the warning `discarding_property` says so; put the bound in the parameter's type, where the generator meets it, or give the parameter a generator of its own. The `ensures` is checked as [above](#contracts-as-code), and a property that stops the program, as C's `abort` does, is reported with the row that did it.
 
 `G.check_with f opts` takes options:
 
@@ -645,9 +662,46 @@ Each run draws a value for each parameter, a small one in the first run and up t
 | `G.runs n` | rows that must hold. The default is 100, or `piac --test --runs=N` |
 | `G.max_size n` | the size of the last run |
 | `G.using "p" gen` | draws the parameter `p` with the function `gen src size` in place of its type's generator |
+| `G.build "p" make` | builds the parameter `p` with `make`, from a drawn value of `make`'s one parameter |
+| `G.build_with "p" make free` | the same, and calls `free` on it after the run |
 | `G.seed n` | the seed. The default is a hash of the function and its options, mixed with `--seed=N`, so every build draws the same rows |
 
-A parameter's type must have a generator: an integer, a range, `bool`, a fixed array, or a type with `@derive(arbitrary)` or a `draw` of its own. An `inout` parameter is drawn, passed, and compared with its `old` value. A result is also checked against its type's range, which an extern can break. `tests/std/check.pia` has a property of each kind.
+A parameter's type must have a generator: an integer, a range, `bool`, a float, a fixed array, a slice, an `option`, or a type with `@derive(arbitrary)` or a `draw` of its own. A container of the library needs none: [the harness builds it](#properties-of-containers). An `inout` parameter is drawn, passed, and compared with its `old` value. A result is also checked against its type's range, which an extern can break. `tests/std/check.pia` has a property of each kind, and `tests/std/Inputs/check_shapes.pia` has slices, floats, JSON values and trees.
+
+#### Properties of containers
+
+A parameter may be one of the library's containers on the default heaps, such as `Pia.Mem.Vec.vec u32 (Pia.Mem.Heap.global u32) program`, a map or a set of any kind, or a `Pia.Text.String.string`. The harness draws the entries, builds the container by inserting them one at a time, runs the property, and gives the container back, unless the function took it by move:
+
+<!-- untested: the containers need seventeen interfaces; tests/std/check_containers_test.sh runs it -->
+```ocaml
+let numbers = V.vec u32 (Pia.Mem.Heap.global u32) program
+
+let last (v : numbers) : u32
+  requires V.valid v && v.len > 1
+  ensures result = v.buf.slot.[v.len - 1]
+= c_echo v.buf.slot.[v.len - 1]
+
+@test G.check last
+```
+
+```
+failed: the property 'last' does not hold at v = [0; 1000], result = 0 [run 8; 13 rows discarded, seed 1180704849892983420; made smaller in 100 replays]
+```
+
+- A row shows and keeps the entries, so the case file's row is `last [0; 1000]`, and a map's is `aged [{ key = 0; value = 1000 }] 0`. A map's keys and values, like a vector's elements, need a generator of their own.
+- `G.using "v" gen` draws the entries with `gen`: ascending ones, or `Pia.Mem.Map.entry k t` for a map. A string's entries are its bytes, valid UTF-8 unless `gen` says otherwise.
+- `V.valid v`, a map's `valid m` and `agree m`, and a sparse map's `owns m` and `lent m` say that the container is sound. The harness proves them of what it builds, so they are never tested on a row, and an `ensures` that states one is proved and not run. A function that changes a container has to state it, or the harness cannot give the container back and its proof says so.
+- A row for which memory runs out is discarded.
+
+A type of your own is built by a function you name, from whatever that function takes. An `Err` discards the row:
+
+```ocaml
+let counter = type { at : u32; step : u32 }
+let counter_of (step : u32) : result counter bool
+= if step = 0 then Err false else Ok { at = 0; step = step }
+```
+
+`G.check_with next [G.build "c" counter_of]` draws `step`, shows it as `c = 1000`, and keeps the row as `Pia.Test.Gen.replay next 2 [1000]`. This is also how a `box` over a concept is drawn: `make` takes a variant that says which type goes in the box, as in `tests/std/Inputs/check_boxes.pia`.
 
 **Smaller rows.** The first row that fails is seldom the simplest one, so the harness makes it smaller before it reports it. It keeps the choices the generator made, and replays the generator on fewer and lower ones as long as the property still fails: list elements go, and numbers move to the ones nearest zero. Every replay goes through the proved generator and the `requires`, so the row reported is one `f` must accept. `--shrink-budget=N` bounds the replays (500), and 0 reports the row as it was drawn. The `call:` line can be pasted into the REPL.
 
@@ -657,11 +711,11 @@ A parameter's type must have a generator: an integer, a range, `bool`, a fixed a
 (* Rows that broke a property of middle.pia, one call to a line. `piac --test
    --cases=DIR` wrote them and checks each one on every build; add your own the
    same way. *)
-middle 2 4294967294
+middle 1 4294967295
 width 1 4294967295
 ```
 
-A row is a call of the function with a value for each parameter, so check the file in, and add the rows you care about by hand. Each one is a test of its own, whatever the seed draws next: it is proved first, run when its proof rests on something trusted, and reported at its line of the case file. Nothing is ever removed from the file for you. In Bazel, `pia_test(cases = "cases/middle.cases.pia", ...)` checks the rows; the file's name must be the test file's.
+A row is a call of the function with a value for each parameter, so check the file in, and add the rows you care about by hand. Each one is a test of its own, whatever the seed draws next: it is proved first, run when its proof rests on something trusted, and reported at its line of the case file. A value that no literal writes, such as a tree of boxes, is kept as the choices that draw it, `Pia.Test.Gen.replay shallow 3 [1; 0; 5]`: the property, the size and the choices. Such a row means the same value for as long as the generator draws the same way. Nothing is ever removed from the file for you. In Bazel, `pia_test(cases = "cases/middle.cases.pia", ...)` checks the rows; the file's name must be the test file's.
 
 ### Theories and concepts
 
@@ -810,6 +864,7 @@ The loop stops when a pass changes nothing. A metaprogram still waiting then is 
 | `cycles.pia` | `--meta-cycles` and its default |
 | `meta_stats.pia` | `--meta-stats`: runs, calls and steps per metaprogram, and a run that ran out of steps |
 | `comptime.pia`, `comptime_buffers.pia`, `comptime_cache.pia`, `comptime_errors.pia`, `comptime_modules.pia`, `comptime_stack.pia` | compile-time calls of proved functions: loops and recursion with cost bounds, a `requires` that calls a function, strings, lists, records and `arena`, the compiled-code cache, what is refused, and a module's metaprogram calling the module's functions, with an array result and `test_seed`, and `stack f` in a function called at compile time |
+| `comptime_models.pia` | a compile-time call in a file whose model uses one of its types |
 | `shadowing.pia`, `builtin_name.pia` | the no-shadowing rule, and that quote binders never trip it |
 | `comments.pia` | where comments attach, and that quotes, splices, derives and operators keep them |
 | `doc_lint.pia` | a metaprogram that walks `listing ()` and insists on doc comments |
