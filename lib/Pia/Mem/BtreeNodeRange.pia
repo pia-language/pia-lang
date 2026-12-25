@@ -107,7 +107,9 @@ let pool_ceil (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where 
 = let q = Pia.Mem.BtreeNodeWalk.pool_prev p km vm um zm bm rt lf x in
   if q < 4294967296 then (
     let y = key_at p km vm um zm bm q in
-    Pia.Mem.BtreeNodeWalk.pool_next p km vm um zm bm rt lf y)
+    let s = Pia.Mem.BtreeNodeWalk.pool_next p km vm um zm bm rt lf y in
+    assert (s < 4294967296 ==> p.lf.llive.v.[s / 8] && s % 8 < p.lf.cnt.v.[s / 8] && less p.lf.keys.v.[s] x = false);
+    s)
   else Pia.Mem.BtreeNodeWalk.pool_first p km vm um zm bm rt lf
 
 (* Writes y, the key at slot s, to dst at n: the keys written stay sorted, in [lo, hi), held by the tree, and every key the tree has from lo up to the one at s2 is among them. *)
