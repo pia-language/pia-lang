@@ -1,8 +1,12 @@
 (* Pia.Crypto.Sha512: SHA-512, proved to compute what FIPS 180-4 defines, as
-   Pia.Crypto.Sha256 is, and laid out alike. The message is given in two
-   parts, p and then m, so that a caller which hashes a few bytes ahead of a
-   long buffer, as a signature check does, need not copy the buffer. *)
+   Pia.Crypto.Sha256 is, and laid out alike. A message is anything that meets
+   Pia.Crypto.Message's concept, which gives its bytes to a proof, and the
+   program hands over the same bytes as two slices, p and then m, so that a
+   signature check, which hashes a few bytes ahead of a long buffer, need not
+   copy the buffer. *)
 module Pia.Crypto.Sha512 : Sha512
+
+import Pia.Crypto.Message.Messages as Message
 
 interface Sha512 = sig
   (** The eight words of a hash value, H0 to H7. *)
@@ -16,44 +20,103 @@ interface Sha512 = sig
   let shifts : (x : u64) -> (a : int{0..63}) -> (b : int{0..63}) -> (c : int{0..63}) -> u64
   (** 4.2.3: the constants of the rounds. *)
   let k : [u64; 80]
-  (** What the two parts of a message may hold together. *)
-  let spec fits : (p : [u8]) -> (m : [u8]) -> bool
+  (** How long a message may be. *)
+  let spec fits : (t : type where Message.Message t) -> (x : t) -> bool
+  let key : (t : int{0..79}) -> u64
+    ensures result = k.[t]
   (** 5.1.1: the blocks of a message of n bytes, and byte i of it padded. *)
   let blocks : (n : int{0..1152921504606846975}) -> usize
     ensures n + 17 <= result * 128 && result * 128 <= n + 144
-  let spec padded : (p : [u8]) -> (m : [u8]) -> (i : usize) -> u8
-    requires fits p m && i < blocks (len p + len m) * 128
+  let closing : (n : usize) -> (i : usize) -> u8
+    requires n <= 1152921504606846975 && i < blocks n * 128
+  let spec padded : (t : type where Message.Message t) -> (x : t) -> (i : usize) -> u8
+    requires fits<t> x && i < blocks (Message.span x) * 128
   (** 5.2.2: word t of block n. *)
   let join : (a : u8) -> (b : u8) -> (c : u8) -> (d : u8) -> u32
   let pair : (hi : u32) -> (lo : u32) -> u64
-  let spec half : (p : [u8]) -> (m : [u8]) -> (i : usize) -> u32
-    requires fits p m && i + 4 <= blocks (len p + len m) * 128
-  let spec word : (p : [u8]) -> (m : [u8]) -> (n : usize) -> (t : usize) -> u64
-    requires t < 16 && fits p m && n < blocks (len p + len m)
+  let spec half : (t : type where Message.Message t) -> (x : t) -> (i : usize) -> u32
+    requires fits<t> x && i + 4 <= blocks (Message.span x) * 128
+  let spec word : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (t : usize) -> u64
+    requires t < 16 && fits<t> x && n < blocks (Message.span x)
   (** 5.3.5: the first hash value. *)
   let initial : state
+  let opening : (z : int{0..0}) -> state
+    ensures same result initial
   (** 6.4.2, step 1: the message schedule of block n. *)
   let spec mixed : (w2 : u64) -> (w7 : u64) -> (w15 : u64) -> (w16 : u64) -> u64
-  let spec sched : (p : [u8]) -> (m : [u8]) -> (n : usize) -> (t : usize) -> u64
-    requires t < 80 && fits p m && n < blocks (len p + len m)
+  let spec sched : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (t : usize) -> u64
+    requires t < 80 && fits<t> x && n < blocks (Message.span x)
   (** Steps 2 and 3: s after t rounds of block n. *)
-  let round : (s : state) -> (key : u64) -> (w : u64) -> state
-  let spec rounds : (p : [u8]) -> (m : [u8]) -> (n : usize) -> (s : state) -> (t : usize) -> state
-    requires t <= 80 && fits p m && n < blocks (len p + len m)
+  let round : (s : state) -> (c : u64) -> (w : u64) -> state
+  let spec rounds : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (s : state) -> (t : usize) -> state
+    requires t <= 80 && fits<t> x && n < blocks (Message.span x)
   (** Step 4, and the hash value after n blocks. *)
   let plus : (x : state) -> (y : state) -> state
-  let spec chain : (p : [u8]) -> (m : [u8]) -> (n : usize) -> state
-    requires fits p m && n <= blocks (len p + len m)
-  (** Byte i of a hash value, and of the SHA-512 of p and then m. *)
+  let spec chain : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> state
+    requires fits<t> x && n <= blocks (Message.span x)
+  (** Byte i of a hash value, and of the SHA-512 of x. *)
   let byte_of : (s : state) -> (i : int{0..63}) -> u8
-  let spec digest : (p : [u8]) -> (m : [u8]) -> (i : usize) -> u8
-    requires fits p m && i < 64
+  let spec digest : (t : type where Message.Message t) -> (x : t) -> (i : usize) -> u8
+    requires fits<t> x && i < 64
 
-  (** Writes the SHA-512 of p and then m. *)
-  let hash : (p : [u8]) -> (m : [u8]) -> (d : out mutable [u8]) -> unit
-    requires fits p m && len d = 64
+  (** Writes the SHA-512 of x. *)
+  let hash : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (d : out mutable [u8]) -> unit
+    requires fits<t> x && Message.split<t> x p m && len d = 64
     ensures len d = old (len d)
-    ensures forall (i in 0 .. 64). d.[i] = digest p m i
+    ensures forall (i in 0 .. 64). d.[i] = digest<t> x i
+  (** The parts of the functions above, which an importer compiles for its
+      own messages. *)
+  let spec same : (x : state) -> (y : state) -> bool
+  let lemma chain_first : (t : type where Message.Message t) -> (x : t) -> unit
+    requires fits<t> x
+    ensures same (chain<t> x 0) (initial)
+  let lemma chain_next : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> unit
+    requires fits<t> x && n < blocks (Message.span x)
+    ensures same (chain<t> x (n + 1)) (plus (rounds<t> x n (chain<t> x n) 80) (chain<t> x n))
+  let compress : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (n : usize) -> (s : state) -> (w : inout mutable [u64; 80]) -> state
+    requires fits<t> x && Message.split<t> x p m && n < blocks (Message.span x)
+    ensures same result (plus (rounds<t> x n s 80) s)
+  let lemma digest_at : (t : type where Message.Message t) -> (x : t) -> (s : state) -> (i : usize) -> unit
+    requires fits<t> x && i < 64
+    requires same s (chain<t> x (blocks (Message.span x)))
+    ensures digest<t> x i = byte_of s i
+  let lemma rounds_first : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (s : state) -> unit
+    requires fits<t> x && n < blocks (Message.span x)
+    ensures same (rounds<t> x n s 0) s
+  let lemma rounds_next : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (s : state) -> (t : usize) -> unit
+    requires 1 <= t && t <= 80 && fits<t> x && n < blocks (Message.span x)
+    ensures same (rounds<t> x n s t) (round (rounds<t> x n s (t - 1)) k.[t - 1] (sched<t> x n (t - 1)))
+  let schedule : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (n : usize) -> (w : inout mutable [u64; 80]) -> unit
+    requires fits<t> x && Message.split<t> x p m && n < blocks (Message.span x)
+    ensures forall (t in 0 .. 80). w.[t] = sched<t> x n t
+  let load : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (n : usize) -> (t : int{0..15}) -> u64
+    requires fits<t> x && Message.split<t> x p m && n < blocks (Message.span x)
+    ensures result = sched<t> x n t
+  let next : (t : type where Message.Message t) -> (spec x : t) -> (n : usize) -> (w : [u64; 80]) -> (t : usize) -> u64
+    requires 16 <= t && t < 80 && fits<t> x && n < blocks (Message.span x)
+    requires forall (j in 0 .. t). w.[j] = sched<t> x n j
+    ensures result = sched<t> x n t
+  let mix : (w2 : u64) -> (w7 : u64) -> (w15 : u64) -> (w16 : u64) -> u64
+    ensures result = mixed w2 w7 w15 w16
+  let lemma sched_first : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (t : usize) -> unit
+    requires t < 16 && fits<t> x && n < blocks (Message.span x)
+    ensures sched<t> x n t = word<t> x n t
+  let lemma sched_next : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (t : usize) -> unit
+    requires 16 <= t && t < 80 && fits<t> x && n < blocks (Message.span x)
+    ensures (sched<t> x n t
+      = mixed (sched<t> x n (t - 2)) (sched<t> x n (t - 7)) (sched<t> x n (t - 15)) (sched<t> x n (t - 16)))
+  let part : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (i : usize) -> u32
+    requires fits<t> x && Message.split<t> x p m && i + 4 <= blocks (Message.span x) * 128
+    ensures result = half<t> x i
+  let lemma inside : (t : type where Message.Message t) -> (x : t) -> (i : usize) -> unit
+    requires fits<t> x && i < Message.span x
+    ensures padded<t> x i = Message.byte x i
+  let pad : (t : type where Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (i : usize) -> u8
+    requires fits<t> x && Message.split<t> x p m && i < blocks (Message.span x) * 128
+    ensures result = padded<t> x i
+  let lemma outside : (t : type where Message.Message t) -> (x : t) -> (i : usize) -> unit
+    requires fits<t> x && i >= Message.span x && i < blocks (Message.span x) * 128
+    ensures padded<t> x i = closing (Message.span x) i
 end
 
 (* Section 4.2.3: the first 64 bits of the fractional parts of the cube
@@ -80,6 +143,9 @@ let k : [u64; 80] = [
   0x28db77f523047d84; 0x32caab7b40c72493; 0x3c9ebe0a15c9bebc; 0x431d67c49c100d4c;
   0x4cc5d4becb3e42b6; 0x597f299cfc657e2a; 0x5fcb6fab3ad6faec; 0x6c44198c4a475817]
 
+(* The constants as functions, which an importer's code can call (#1808). *)
+let key (t : int{0..79}) : u64 = k.[t]
+
 (* Section 4.1.3. *)
 let ch (x : u64) (y : u64) (z : u64) : u64 = (x & y) ^ (~x & z)
 let maj (x : u64) (y : u64) (z : u64) : u64 = (x & y) ^ (x & z) ^ (y & z)
@@ -100,8 +166,10 @@ let spec same (x : state) (y : state) : bool
 = x.a = y.a && x.b = y.b && x.c = y.c && x.d = y.d
   && x.e = y.e && x.f = y.f && x.g = y.g && x.h = y.h
 
-let spec fits (p : [u8]) (m : [u8]) : bool
-= len p <= 65536 && len m <= 1152921504606000000
+let opening (z : int{0..0}) : state = initial
+
+let spec fits (t : type where Message.Message t) (x : t) : bool
+= Message.span x <= 1152921504606846975
 
 (* Section 5.1.1. The message, a byte 0x80, zeros, and the message's length
    in bits as sixteen bytes, big-endian, that end a block of 128. The length
@@ -110,14 +178,15 @@ let blocks (n : int{0..1152921504606846975}) : usize
   ensures n + 17 <= result * 128 && result * 128 <= n + 144
 = (n + 16) / 128 + 1
 
-let spec padded (p : [u8]) (m : [u8]) (i : usize) : u8
-  requires fits p m && i < blocks (len p + len m) * 128
-= if i < len p then p.[i]
-  else if i < len p + len m then m.[i - len p]
-  else if i = len p + len m then 0x80
+let closing (n : usize) (i : usize) : u8
+  requires n <= 1152921504606846975 && i < blocks n * 128
+= if i = n then 0x80
   else (
-    let left : usize = blocks (len p + len m) * 128 - 1 - i in
-    if left < 8 then (((len p + len m) * 8) >> (left * 8)) & 255 else 0)
+    let left : usize = blocks n * 128 - 1 - i in
+    if left < 8 then ((n * 8) >> (left * 8)) & 255 else 0)
+
+let spec padded (t : type where Message.Message t) (x : t) (i : usize) : u8 @opaque
+= if i < Message.span x then Message.byte x i else closing (Message.span x) i
 
 (* Word t of block n, big-endian (section 5.2.2). *)
 let join (a : u8) (b : u8) (c : u8) (d : u8) : u32
@@ -127,13 +196,13 @@ let join (a : u8) (b : u8) (c : u8) (d : u8) : u32
 let pair (hi : u32) (lo : u32) : u64
 = let hi' : u64 = hi in let lo' : u64 = lo in ((hi' << 32) | lo')
 
-let spec half (p : [u8]) (m : [u8]) (i : usize) : u32 @opaque
-  requires fits p m && i + 4 <= blocks (len p + len m) * 128
-= join (padded p m i) (padded p m (i + 1)) (padded p m (i + 2)) (padded p m (i + 3))
+let spec half (t : type where Message.Message t) (x : t) (i : usize) : u32 @opaque
+  requires fits<t> x && i + 4 <= blocks (Message.span x) * 128
+= join (padded<t> x i) (padded<t> x (i + 1)) (padded<t> x (i + 2)) (padded<t> x (i + 3))
 
-let spec word (p : [u8]) (m : [u8]) (n : usize) (t : usize) : u64
-  requires t < 16 && fits p m && n < blocks (len p + len m)
-= pair (half p m (n * 128 + t * 8)) (half p m (n * 128 + t * 8 + 4))
+let spec word (t : type where Message.Message t) (x : t) (n : usize) (t : usize) : u64
+  requires t < 16 && fits<t> x && n < blocks (Message.span x)
+= pair (half<t> x (n * 128 + t * 8)) (half<t> x (n * 128 + t * 8 + 4))
 
 let spec mixed (w2 : u64) (w7 : u64) (w15 : u64) (w16 : u64) : u64 @opaque @overflow(wrap)
 = shifts w2 19 61 6 + w7 + shifts w15 1 8 7 + w16
@@ -143,8 +212,8 @@ let mix (w2 : u64) (w7 : u64) (w15 : u64) (w16 : u64) : u64 @overflow(wrap)
   with mixed
 = shifts w2 19 61 6 + w7 + shifts w15 1 8 7 + w16
 
-let round (s : state) (key : u64) (w : u64) : state @overflow(wrap)
-= let t1 : u64 = s.h + turns s.e 14 18 41 + ch s.e s.f s.g + key + w in
+let round (s : state) (c : u64) (w : u64) : state @overflow(wrap)
+= let t1 : u64 = s.h + turns s.e 14 18 41 + ch s.e s.f s.g + c + w in
   let t2 : u64 = turns s.a 28 34 39 + maj s.a s.b s.c in
   { a = t1 + t2; b = s.a; c = s.b; d = s.c; e = s.d + t1; f = s.e; g = s.f; h = s.g }
 
@@ -153,36 +222,36 @@ let plus (x : state) (y : state) : state @overflow(wrap)
     e = x.e + y.e; f = x.f + y.f; g = x.g + y.g; h = x.h + y.h }
 
 (* Section 6.4.2, step 1: the message schedule of block n. *)
-let spec sched (p : [u8]) (m : [u8]) (n : usize) (t : usize) : u64 @opaque
-  requires t < 80 && fits p m && n < blocks (len p + len m)
+let spec sched (t : type where Message.Message t) (x : t) (n : usize) (t : usize) : u64 @opaque
+  requires t < 80 && fits<t> x && n < blocks (Message.span x)
   decreases t
-= if t < 16 then word p m n t
-  else mixed (sched p m n (t - 2)) (sched p m n (t - 7)) (sched p m n (t - 15)) (sched p m n (t - 16))
+= if t < 16 then word<t> x n t
+  else mixed (sched<t> x n (t - 2)) (sched<t> x n (t - 7)) (sched<t> x n (t - 15)) (sched<t> x n (t - 16))
 
-let lemma sched_first (p : [u8]) (m : [u8]) (n : usize) (t : usize) : unit
-  requires t < 16 && fits p m && n < blocks (len p + len m)
-  ensures sched p m n t = word p m n t
+let lemma sched_first (t : type where Message.Message t) (x : t) (n : usize) (t : usize) : unit
+  requires t < 16 && fits<t> x && n < blocks (Message.span x)
+  ensures sched<t> x n t = word<t> x n t
   with sched
 = ()
 
-let lemma sched_next (p : [u8]) (m : [u8]) (n : usize) (t : usize) : unit
-  requires 16 <= t && t < 80 && fits p m && n < blocks (len p + len m)
-  ensures (sched p m n t
-    = mixed (sched p m n (t - 2)) (sched p m n (t - 7)) (sched p m n (t - 15)) (sched p m n (t - 16)))
+let lemma sched_next (t : type where Message.Message t) (x : t) (n : usize) (t : usize) : unit
+  requires 16 <= t && t < 80 && fits<t> x && n < blocks (Message.span x)
+  ensures (sched<t> x n t
+    = mixed (sched<t> x n (t - 2)) (sched<t> x n (t - 7)) (sched<t> x n (t - 15)) (sched<t> x n (t - 16)))
   with sched
 = ()
 
 (* Section 6.4.2, steps 2 and 3: s after t rounds of block n. *)
-let spec rounds (p : [u8]) (m : [u8]) (n : usize) (s : state) (t : usize) : state @opaque
-  requires t <= 80 && fits p m && n < blocks (len p + len m)
+let spec rounds (t : type where Message.Message t) (x : t) (n : usize) (s : state) (t : usize) : state @opaque
+  requires t <= 80 && fits<t> x && n < blocks (Message.span x)
   decreases t
-= if t = 0 then s else round (rounds p m n s (t - 1)) k.[t - 1] (sched p m n (t - 1))
+= if t = 0 then s else round (rounds<t> x n s (t - 1)) k.[t - 1] (sched<t> x n (t - 1))
 
 (* Step 4, and the hash value after the first n blocks. *)
-let spec chain (p : [u8]) (m : [u8]) (n : usize) : state @opaque
-  requires fits p m && n <= blocks (len p + len m)
+let spec chain (t : type where Message.Message t) (x : t) (n : usize) : state @opaque
+  requires fits<t> x && n <= blocks (Message.span x)
   decreases n
-= if n = 0 then initial else plus (rounds p m (n - 1) (chain p m (n - 1)) 80) (chain p m (n - 1))
+= if n = 0 then initial else plus (rounds<t> x (n - 1) (chain<t> x (n - 1)) 80) (chain<t> x (n - 1))
 
 let byte_of (s : state) (i : int{0..63}) : u8
 = let w : u64 = (if i < 8 then s.a else if i < 16 then s.b else if i < 24 then s.c
@@ -190,114 +259,130 @@ let byte_of (s : state) (i : int{0..63}) : u8
     else if i < 56 then s.g else s.h) in
   (w >> (56 - (i % 8) * 8)) & 255
 
-let spec digest (p : [u8]) (m : [u8]) (i : usize) : u8 @opaque = byte_of (chain p m (blocks (len p + len m))) i
+let spec digest (t : type where Message.Message t) (x : t) (i : usize) : u8 @opaque = byte_of (chain<t> x (blocks (Message.span x))) i
 
-let lemma rounds_first (p : [u8]) (m : [u8]) (n : usize) (s : state) : unit
-  requires fits p m && n < blocks (len p + len m)
-  ensures same (rounds p m n s 0) s
+let lemma rounds_first (t : type where Message.Message t) (x : t) (n : usize) (s : state) : unit
+  requires fits<t> x && n < blocks (Message.span x)
+  ensures same (rounds<t> x n s 0) s
   with rounds
 = ()
 
-let lemma rounds_next (p : [u8]) (m : [u8]) (n : usize) (s : state) (t : usize) : unit
-  requires 1 <= t && t <= 80 && fits p m && n < blocks (len p + len m)
-  ensures same (rounds p m n s t) (round (rounds p m n s (t - 1)) k.[t - 1] (sched p m n (t - 1)))
+let lemma rounds_next (t : type where Message.Message t) (x : t) (n : usize) (s : state) (t : usize) : unit
+  requires 1 <= t && t <= 80 && fits<t> x && n < blocks (Message.span x)
+  ensures same (rounds<t> x n s t) (round (rounds<t> x n s (t - 1)) k.[t - 1] (sched<t> x n (t - 1)))
   with rounds
 = ()
 
-let lemma chain_first (p : [u8]) (m : [u8]) : unit
-  requires fits p m
-  ensures same (chain p m 0) (initial)
+let lemma chain_first (t : type where Message.Message t) (x : t) : unit
+  requires fits<t> x
+  ensures same (chain<t> x 0) (initial)
   with chain
 = ()
 
-let lemma chain_next (p : [u8]) (m : [u8]) (n : usize) : unit
-  requires fits p m && n < blocks (len p + len m)
-  ensures same (chain p m (n + 1)) (plus (rounds p m n (chain p m n) 80) (chain p m n))
+let lemma chain_next (t : type where Message.Message t) (x : t) (n : usize) : unit
+  requires fits<t> x && n < blocks (Message.span x)
+  ensures same (chain<t> x (n + 1)) (plus (rounds<t> x n (chain<t> x n) 80) (chain<t> x n))
   with chain
 = ()
 
-let pad (p : [u8]) (m : [u8]) (i : usize) : u8
-  requires fits p m && i < blocks (len p + len m) * 128
-  ensures result = padded p m i
-= if i < len p then p.[i]
-  else if i < len p + len m then m.[i - len p]
-  else if i = len p + len m then 0x80
-  else (
-    let left : usize = blocks (len p + len m) * 128 - 1 - i in
-    if left < 8 then (((len p + len m) * 8) >> (left * 8)) & 255 else 0)
+(* A block's word: read straight from m when it lies there. *)
+let lemma inside (t : type where Message.Message t) (x : t) (i : usize) : unit
+  requires fits<t> x && i < Message.span x
+  ensures padded<t> x i = Message.byte x i
+  with padded
+= ()
 
-(* A block's word: read straight from the message when the block lies in it. *)
-let part (p : [u8]) (m : [u8]) (i : usize) : u32
-  requires fits p m && i + 4 <= blocks (len p + len m) * 128
-  ensures result = half p m i
+let lemma outside (t : type where Message.Message t) (x : t) (i : usize) : unit
+  requires fits<t> x && i >= Message.span x && i < blocks (Message.span x) * 128
+  ensures padded<t> x i = closing (Message.span x) i
+  with padded
+= ()
+
+let pad (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (i : usize) : u8
+  requires fits<t> x && Message.split<t> x p m && i < blocks (Message.span x) * 128
+  ensures result = padded<t> x i
+= Message.split_size<t> x p m;
+  let n : usize = len p + len m in
+  if i < len p then (inside<t> x i; Message.in_front<t> x p m i; p.[i])
+  else if i < n then (inside<t> x i; Message.in_back<t> x p m (i - len p); m.[i - len p])
+  else (outside<t> x i; closing n i)
+
+let part (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (i : usize) : u32
+  requires fits<t> x && Message.split<t> x p m && i + 4 <= blocks (Message.span x) * 128
+  ensures result = half<t> x i
   with half
-= if i >= len p && i + 4 <= len p + len m then (
+= Message.split_size<t> x p m;
+  if i >= len p && i + 4 <= len p + len m then (
     let at : usize = i - len p in
+    inside<t> x i; inside<t> x (i + 1); inside<t> x (i + 2); inside<t> x (i + 3);
+    Message.in_back<t> x p m at; Message.in_back<t> x p m (at + 1);
+    Message.in_back<t> x p m (at + 2); Message.in_back<t> x p m (at + 3);
     join m.[at] m.[at + 1] m.[at + 2] m.[at + 3])
-  else join (pad p m i) (pad p m (i + 1)) (pad p m (i + 2)) (pad p m (i + 3))
+  else join (pad<t> x p m i) (pad<t> x p m (i + 1)) (pad<t> x p m (i + 2)) (pad<t> x p m (i + 3))
 
-let load (p : [u8]) (m : [u8]) (n : usize) (t : int{0..15}) : u64
-  requires fits p m && n < blocks (len p + len m)
-  ensures result = sched p m n t
-= sched_first p m n t;
-  pair (part p m (n * 128 + t * 8)) (part p m (n * 128 + t * 8 + 4))
+let load (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (n : usize) (t : int{0..15}) : u64
+  requires fits<t> x && Message.split<t> x p m && n < blocks (Message.span x)
+  ensures result = sched<t> x n t
+= sched_first<t> x n t;
+  pair (part<t> x p m (n * 128 + t * 8)) (part<t> x p m (n * 128 + t * 8 + 4))
 
-let next (p : [u8]) (m : [u8]) (n : usize) (w : [u64; 80]) (t : usize) : u64
-  requires 16 <= t && t < 80 && fits p m && n < blocks (len p + len m)
-  requires forall (j in 0 .. t). w.[j] = sched p m n j
-  ensures result = sched p m n t
-= sched_next p m n t;
+let next (t : type where Message.Message t) (spec x : t) (n : usize) (w : [u64; 80]) (t : usize) : u64
+  requires 16 <= t && t < 80 && fits<t> x && n < blocks (Message.span x)
+  requires forall (j in 0 .. t). w.[j] = sched<t> x n j
+  ensures result = sched<t> x n t
+= sched_next<t> x n t;
   mix w.[t - 2] w.[t - 7] w.[t - 15] w.[t - 16]
 
-let schedule (p : [u8]) (m : [u8]) (n : usize) (w : inout mutable [u64; 80]) : unit
-  requires fits p m && n < blocks (len p + len m)
-  ensures forall (t in 0 .. 80). w.[t] = sched p m n t
+let schedule (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (n : usize) (w : inout mutable [u64; 80]) : unit
+  requires fits<t> x && Message.split<t> x p m && n < blocks (Message.span x)
+  ensures forall (t in 0 .. 80). w.[t] = sched<t> x n t
 = for t in 0 .. 16
-    invariant forall (j in 0 .. t). w.[j] = sched p m n j
-  do w.[t] <- load p m n t done;
+    invariant forall (j in 0 .. t). w.[j] = sched<t> x n j
+  do w.[t] <- load<t> x p m n t done;
   for t in 16 .. 80
-    invariant forall (j in 0 .. t). w.[j] = sched p m n j
+    invariant forall (j in 0 .. t). w.[j] = sched<t> x n j
   do
-    let x : u64 = next p m n w t in
-    w.[t] <- x
+    let v : u64 = next<t> x n w t in
+    w.[t] <- v
   done
 
-let compress (p : [u8]) (m : [u8]) (n : usize) (s : state) (w : inout mutable [u64; 80]) : state
-  requires fits p m && n < blocks (len p + len m)
-  ensures same result (plus (rounds p m n s 80) s)
-= schedule p m n w;
+let compress (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (n : usize) (s : state) (w : inout mutable [u64; 80]) : state
+  requires fits<t> x && Message.split<t> x p m && n < blocks (Message.span x)
+  ensures same result (plus (rounds<t> x n s 80) s)
+= schedule<t> x p m n w;
   let r : mutable state = s in
-  rounds_first p m n s;
+  rounds_first<t> x n s;
   for t in 0 .. 80
-    invariant same r (rounds p m n s t)
-    invariant forall (j in 0 .. 80). w.[j] = sched p m n j
+    invariant same r (rounds<t> x n s t)
+    invariant forall (j in 0 .. 80). w.[j] = sched<t> x n j
   do
-    rounds_next p m n s (t + 1);
-    r <- round r k.[t] w.[t]
+    rounds_next<t> x n s (t + 1);
+    r <- round r (key t) w.[t]
   done;
   plus r s
 
-let lemma digest_at (p : [u8]) (m : [u8]) (s : state) (i : usize) : unit
-  requires fits p m && i < 64
-  requires same s (chain p m (blocks (len p + len m)))
-  ensures digest p m i = byte_of s i
+let lemma digest_at (t : type where Message.Message t) (x : t) (s : state) (i : usize) : unit
+  requires fits<t> x && i < 64
+  requires same s (chain<t> x (blocks (Message.span x)))
+  ensures digest<t> x i = byte_of s i
   with digest
 = ()
 
-let hash (p : [u8]) (m : [u8]) (d : out mutable [u8]) : unit
-= let w : mutable [u64; 80] = zeros in
-  let s : mutable state = initial in
-  chain_first p m;
+let hash (t : type where Message.Message t) (spec x : t) (p : [u8]) (m : [u8]) (d : out mutable [u8]) : unit
+= Message.split_size<t> x p m;
+  let w : mutable [u64; 80] = zeros in
+  let s : mutable state = opening 0 in
+  chain_first<t> x;
   for n in 0 .. blocks (len p + len m)
-    invariant same s (chain p m n)
+    invariant same s (chain<t> x n)
   do
-    chain_next p m n;
-    s <- compress p m n s w
+    chain_next<t> x n;
+    s <- compress<t> x p m n s w
   done;
   for i in 0 .. 64
     invariant len d = old (len d)
-    invariant forall (j in 0 .. i). d.[j] = digest p m j
+    invariant forall (j in 0 .. i). d.[j] = digest<t> x j
   do
-    digest_at p m s i;
+    digest_at<t> x s i;
     d.[i] <- byte_of s i
   done

@@ -1,0 +1,307 @@
+(* Pia.Crypto.MlDsa.Ring: the arithmetic of ML-DSA (FIPS 204), polynomials
+   of 256 coefficients modulo q = 8380417.
+
+   A coefficient is kept below q, so the code's `plus`, `minus` and `times`
+   are the standard's operations and not one of many forms of them. `ahead`
+   is a coefficient after l layers of the number-theoretic transform
+   (algorithm 41) and `back` after l layers of its inverse (algorithm 42),
+   one step of a recursion for each layer. They are given for anything with
+   coefficients, the concept `Poly`, so a signature's own polynomials can be
+   named in a proof without a buffer to hold them. *)
+module Pia.Crypto.MlDsa.Ring : Ring
+
+interface Ring = sig
+  let zq = int{0..8380416}
+  let plus : (a : zq) -> (b : zq) -> zq
+  let minus : (a : zq) -> (b : zq) -> zq
+  let times : (a : zq) -> (b : zq) -> zq
+  let meta Poly : concept
+  let theory Coefs
+  (** A buffer as a polynomial. *)
+  let held = type { c : Coefs.poly }
+  let spec coef : (p : held) -> (j : usize) -> zq
+    requires j < 256
+  (** Appendix B: zeta to the power of k's eight bits in reverse. *)
+  let zetas : [zq; 256]
+  (** Layer l of algorithm 41: the place that j is paired with, whether j is
+      the upper of the two, and the pair's zeta. *)
+  let mate : (l : int{1..8}) -> (j : int{0..255}) -> int{0..255}
+  let upper : (l : int{1..8}) -> (j : int{0..255}) -> bool
+  let turn : (l : int{1..8}) -> (j : int{0..255}) -> int{0..255}
+  (** Coefficient j after l layers, from its own value a and its mate's b. *)
+  let spec fold : (up : bool) -> (z : zq) -> (a : zq) -> (b : zq) -> zq
+  let spec ahead : (t : type where Poly t) -> (p : t) -> (l : usize) -> (j : usize) -> zq
+    requires l <= 8 && j < 256
+  (** The same for algorithm 42, and its last line, which divides by 256. *)
+  let mate_back : (l : int{1..8}) -> (j : int{0..255}) -> int{0..255}
+  let upper_back : (l : int{1..8}) -> (j : int{0..255}) -> bool
+  let turn_back : (l : int{1..8}) -> (j : int{0..255}) -> int{0..255}
+  let spec unfold : (up : bool) -> (z : zq) -> (a : zq) -> (b : zq) -> zq
+  let spec back : (t : type where Poly t) -> (p : t) -> (l : usize) -> (j : usize) -> zq
+    requires l <= 8 && j < 256
+  let spec scaled : (a : zq) -> zq
+
+  (** The transform of a buffer in place, and its inverse. *)
+  let transform : (a : inout mutable [zq; 256]) -> unit
+    ensures forall (e in 0 .. 256). a.[e] = ahead (of_buffer (old a)) 8 e
+  let restore : (a : inout mutable [zq; 256]) -> unit
+    ensures forall (e in 0 .. 256). a.[e] = scaled (back (of_buffer (old a)) 8 e)
+  let spec of_buffer : (a : [zq; 256]) -> held
+  (** A buffer that holds p's coefficients has p's transforms. *)
+  let lemma ahead_same : (t : type where Poly t) -> (p : t) -> (a : [zq; 256]) -> unit
+    requires forall (e in 0 .. 256). a.[e] = coef p e
+    ensures forall (e in 0 .. 256). ahead (of_buffer a) 8 e = ahead<t> p 8 e
+  let lemma back_same : (t : type where Poly t) -> (p : t) -> (a : [zq; 256]) -> unit
+    requires forall (e in 0 .. 256). a.[e] = coef p e
+    ensures forall (e in 0 .. 256). back (of_buffer a) 8 e = back<t> p 8 e
+end
+
+let zq = int{0..8380416}
+
+let plus (a : zq) (b : zq) : zq
+= let s : u32 = a + b in if s >= 8380417 then s - 8380417 else s
+let minus (a : zq) (b : zq) : zq
+= let a' : u32 = a in if a' >= b then a' - b else a' + 8380417 - b
+let times (a : zq) (b : zq) : zq
+= let a' : u64 = a in (a' * b) % 8380417
+
+let zetas : [zq; 256] = [
+        1; 4808194; 3765607; 3761513; 5178923; 5496691; 5234739; 5178987;
+  7778734; 3542485; 2682288; 2129892; 3764867; 7375178;  557458; 7159240;
+  5010068; 4317364; 2663378; 6705802; 4855975; 7946292;  676590; 7044481;
+  5152541; 1714295; 2453983; 1460718; 7737789; 4795319; 2815639; 2283733;
+  3602218; 3182878; 2740543; 4793971; 5269599; 2101410; 3704823; 1159875;
+   394148;  928749; 1095468; 4874037; 2071829; 4361428; 3241972; 2156050;
+  3415069; 1759347; 7562881; 4805951; 3756790; 6444618; 6663429; 4430364;
+  5483103; 3192354;  556856; 3870317; 2917338; 1853806; 3345963; 1858416;
+  3073009; 1277625; 5744944; 3852015; 4183372; 5157610; 5258977; 8106357;
+  2508980; 2028118; 1937570; 4564692; 2811291; 5396636; 7270901; 4158088;
+  1528066;  482649; 1148858; 5418153; 7814814;  169688; 2462444; 5046034;
+  4213992; 4892034; 1987814; 5183169; 1736313;  235407; 5130263; 3258457;
+  5801164; 1787943; 5989328; 6125690; 3482206; 4197502; 7080401; 6018354;
+  7062739; 2461387; 3035980;  621164; 3901472; 7153756; 2925816; 3374250;
+  1356448; 5604662; 2683270; 5601629; 4912752; 2312838; 7727142; 7921254;
+   348812; 8052569; 1011223; 6026202; 4561790; 6458164; 6143691; 1744507;
+     1753; 6444997; 5720892; 6924527; 2660408; 6600190; 8321269; 2772600;
+  1182243;   87208;  636927; 4415111; 4423672; 6084020; 5095502; 4663471;
+  8352605;  822541; 1009365; 5926272; 6400920; 1596822; 4423473; 4620952;
+  6695264; 4969849; 2678278; 4611469; 4829411;  635956; 8129971; 5925040;
+  4234153; 6607829; 2192938; 6653329; 2387513; 4768667; 8111961; 5199961;
+  3747250; 2296099; 1239911; 4541938; 3195676; 2642980; 1254190; 8368000;
+  2998219;  141835; 8291116; 2513018; 7025525;  613238; 7070156; 6161950;
+  7921677; 6458423; 4040196; 4908348; 2039144; 6500539; 7561656; 6201452;
+  6757063; 2105286; 6006015; 6346610;  586241; 7200804;  527981; 5637006;
+  6903432; 1994046; 2491325; 6987258;  507927; 7192532; 7655613; 6545891;
+  5346675; 8041997; 2647994; 3009748; 5767564; 4148469;  749577; 4357667;
+  3980599; 2569011; 6764887; 1723229; 1665318; 2028038; 1163598; 5011144;
+  3994671; 8368538; 7009900; 3020393; 3363542;  214880;  545376; 7609976;
+  3105558; 7277073;  508145; 7826699;  860144; 3430436;  140244; 6866265;
+  6195333; 3123762; 2358373; 6187330; 5365997; 6663603; 2926054; 7987710;
+  8077412; 3531229; 4405932; 4606686; 1900052; 7598542; 1054478; 7648983]
+
+let meta Poly (t : type) : concept = sig
+  let spec coef : (p : t) -> (j : usize) -> zq
+    requires j < 256
+end
+
+(* What a buffer of coefficients holds, as one value. *)
+let theory Coefs = sig
+  let sort poly
+  let spec at : (p : poly) -> (j : usize) -> zq
+  let spec seen : (a : [zq; 256]) -> poly
+  let axiom seen_at (a : [zq; 256]) (j : usize) @trigger(at (seen a) j)
+    requires j < 256
+    ensures at (seen a) j = a.[j]
+end
+
+let model arrays : Coefs = struct
+  let sort poly = [zq; 256]
+  let spec at (p : [zq; 256]) (j : usize) : zq = if j < 256 then p.[j] else 0
+  let spec seen (a : [zq; 256]) : [zq; 256] = a
+end
+
+let held = type { c : Coefs.poly }
+let spec coef (p : held) (j : usize) : zq
+  requires j < 256
+= Coefs.at p.c j
+let spec of_buffer (a : [zq; 256]) : held = { c = Coefs.seen a }
+
+let mate (l : int{1..8}) (j : int{0..255}) : int{0..255}
+= let one : u16 = 1 in let j' : u16 = j in j' ^ (one << (8 - l))
+let upper (l : int{1..8}) (j : int{0..255}) : bool
+= let j' : u16 = j in (j' >> (8 - l)) & 1 = 1
+let turn (l : int{1..8}) (j : int{0..255}) : int{0..255}
+= let one : u16 = 1 in let j' : u16 = j in let l' : u16 = l in (one << (l' - 1)) + (j' >> (9 - l'))
+
+let spec fold (up : bool) (z : zq) (a : zq) (b : zq) : zq @opaque
+= if up then minus b (times z a) else plus a (times z b)
+
+let butterfly (up : bool) (z : zq) (a : zq) (b : zq) : zq
+  ensures result = fold up z a b
+  with fold
+= if up then minus b (times z a) else plus a (times z b)
+
+let spec ahead (t : type where Poly t) (p : t) (l : usize) (j : usize) : zq @opaque
+  requires l <= 8 && j < 256
+  decreases l
+= if l = 0 then coef p j
+  else fold (upper l j) zetas.[turn l j] (ahead<t> p (l - 1) j) (ahead<t> p (l - 1) (mate l j))
+
+let lemma ahead_zero (t : type where Poly t) (p : t) (j : usize) : unit
+  requires j < 256
+  ensures ahead<t> p 0 j = coef p j
+  with ahead
+= ()
+
+let lemma ahead_next (t : type where Poly t) (p : t) (l : int{1..8}) (j : int{0..255}) : unit
+  ensures (ahead<t> p l j
+    = fold (upper l j) zetas.[turn l j] (ahead<t> p (l - 1) j) (ahead<t> p (l - 1) (mate l j)))
+  with ahead
+= ()
+
+let ahead_layer (spec p : held) (l : int{1..8}) (a : [zq; 256]) (b : out mutable [zq; 256]) : unit
+  requires forall (e in 0 .. 256). a.[e] = ahead p (l - 1) e
+  ensures forall (e in 0 .. 256). b.[e] = ahead p l e
+= for j in 0 .. 256
+    invariant forall (e in 0 .. j). b.[e] = ahead p l e
+  do
+    ahead_next p l j;
+    b.[j] <- butterfly (upper l j) zetas.[turn l j] a.[j] a.[mate l j]
+  done
+
+let lemma ahead_start_at (a : [zq; 256]) (j : usize) : unit
+  requires j < 256
+  ensures a.[j] = ahead (of_buffer a) 0 j
+= ahead_zero (of_buffer a) j
+
+let lemma ahead_start (a : [zq; 256]) : unit
+  ensures forall (e in 0 .. 256). a.[e] = ahead (of_buffer a) 0 e
+= for j in 0 .. 256
+    invariant forall (e in 0 .. j). a.[e] = ahead (of_buffer a) 0 e
+  do ahead_start_at a j done
+
+let ahead_layers (spec p : held) (l : int{1..7}) (a : inout mutable [zq; 256]) : unit
+  requires forall (e in 0 .. 256). a.[e] = ahead p (l - 1) e
+  ensures forall (e in 0 .. 256). a.[e] = ahead p (l + 1) e
+= let b : mutable [zq; 256] = zeros in
+  ahead_layer p l a b;
+  ahead_layer p (l + 1) b a
+
+let lemma ahead_same_at (t : type where Poly t) (p : t) (a : [zq; 256]) (l : usize) (j : usize) : unit
+  requires l <= 8 && j < 256
+  requires forall (e in 0 .. 256). a.[e] = coef p e
+  ensures ahead (of_buffer a) l j = ahead<t> p l j
+  decreases l
+= if l = 0 then (ahead_zero (of_buffer a) j; ahead_zero<t> p j)
+  else (
+    ahead_next (of_buffer a) l j; ahead_next<t> p l j;
+    ahead_same_at<t> p a (l - 1) j; ahead_same_at<t> p a (l - 1) (mate l j))
+
+let lemma ahead_same (t : type where Poly t) (p : t) (a : [zq; 256]) : unit
+  requires forall (e in 0 .. 256). a.[e] = coef p e
+  ensures forall (e in 0 .. 256). ahead (of_buffer a) 8 e = ahead<t> p 8 e
+= for j in 0 .. 256
+    invariant forall (e in 0 .. j). ahead (of_buffer a) 8 e = ahead<t> p 8 e
+  do ahead_same_at<t> p a 8 j done
+
+let transform (a : inout mutable [zq; 256]) : unit
+= ahead_start a;
+  ahead_layers (of_buffer (old a)) 1 a;
+  ahead_layers (of_buffer (old a)) 3 a;
+  ahead_layers (of_buffer (old a)) 5 a;
+  ahead_layers (of_buffer (old a)) 7 a
+
+let mate_back (l : int{1..8}) (j : int{0..255}) : int{0..255}
+= let one : u16 = 1 in let j' : u16 = j in j' ^ (one << (l - 1))
+let upper_back (l : int{1..8}) (j : int{0..255}) : bool
+= let j' : u16 = j in (j' >> (l - 1)) & 1 = 1
+let turn_back (l : int{1..8}) (j : int{0..255}) : int{0..255}
+= let one : u16 = 1 in let j' : u16 = j in let l' : u16 = l in (one << (9 - l')) - 1 - (j' >> l')
+
+let spec unfold (up : bool) (z : zq) (a : zq) (b : zq) : zq @opaque
+= if up then times (minus 0 z) (minus b a) else plus a b
+
+let unbutterfly (up : bool) (z : zq) (a : zq) (b : zq) : zq
+  ensures result = unfold up z a b
+  with unfold
+= if up then times (minus 0 z) (minus b a) else plus a b
+
+let spec back (t : type where Poly t) (p : t) (l : usize) (j : usize) : zq @opaque
+  requires l <= 8 && j < 256
+  decreases l
+= if l = 0 then coef p j
+  else unfold (upper_back l j) zetas.[turn_back l j] (back<t> p (l - 1) j) (back<t> p (l - 1) (mate_back l j))
+
+let lemma back_zero (t : type where Poly t) (p : t) (j : usize) : unit
+  requires j < 256
+  ensures back<t> p 0 j = coef p j
+  with back
+= ()
+
+let lemma back_next (t : type where Poly t) (p : t) (l : int{1..8}) (j : int{0..255}) : unit
+  ensures (back<t> p l j
+    = unfold (upper_back l j) zetas.[turn_back l j] (back<t> p (l - 1) j) (back<t> p (l - 1) (mate_back l j)))
+  with back
+= ()
+
+let back_layer (spec p : held) (l : int{1..8}) (a : [zq; 256]) (b : out mutable [zq; 256]) : unit
+  requires forall (e in 0 .. 256). a.[e] = back p (l - 1) e
+  ensures forall (e in 0 .. 256). b.[e] = back p l e
+= for j in 0 .. 256
+    invariant forall (e in 0 .. j). b.[e] = back p l e
+  do
+    back_next p l j;
+    b.[j] <- unbutterfly (upper_back l j) zetas.[turn_back l j] a.[j] a.[mate_back l j]
+  done
+
+let lemma back_start_at (a : [zq; 256]) (j : usize) : unit
+  requires j < 256
+  ensures a.[j] = back (of_buffer a) 0 j
+= back_zero (of_buffer a) j
+
+let lemma back_start (a : [zq; 256]) : unit
+  ensures forall (e in 0 .. 256). a.[e] = back (of_buffer a) 0 e
+= for j in 0 .. 256
+    invariant forall (e in 0 .. j). a.[e] = back (of_buffer a) 0 e
+  do back_start_at a j done
+
+let back_layers (spec p : held) (l : int{1..7}) (a : inout mutable [zq; 256]) : unit
+  requires forall (e in 0 .. 256). a.[e] = back p (l - 1) e
+  ensures forall (e in 0 .. 256). a.[e] = back p (l + 1) e
+= let b : mutable [zq; 256] = zeros in
+  back_layer p l a b;
+  back_layer p (l + 1) b a
+
+let lemma back_same_at (t : type where Poly t) (p : t) (a : [zq; 256]) (l : usize) (j : usize) : unit
+  requires l <= 8 && j < 256
+  requires forall (e in 0 .. 256). a.[e] = coef p e
+  ensures back (of_buffer a) l j = back<t> p l j
+  decreases l
+= if l = 0 then (back_zero (of_buffer a) j; back_zero<t> p j)
+  else (
+    back_next (of_buffer a) l j; back_next<t> p l j;
+    back_same_at<t> p a (l - 1) j; back_same_at<t> p a (l - 1) (mate_back l j))
+
+let lemma back_same (t : type where Poly t) (p : t) (a : [zq; 256]) : unit
+  requires forall (e in 0 .. 256). a.[e] = coef p e
+  ensures forall (e in 0 .. 256). back (of_buffer a) 8 e = back<t> p 8 e
+= for j in 0 .. 256
+    invariant forall (e in 0 .. j). back (of_buffer a) 8 e = back<t> p 8 e
+  do back_same_at<t> p a 8 j done
+
+let spec scaled (a : zq) : zq @opaque = times 8347681 a
+let scale (a : zq) : zq
+  ensures result = scaled a
+  with scaled
+= times 8347681 a
+
+let restore (a : inout mutable [zq; 256]) : unit
+= back_start a;
+  back_layers (of_buffer (old a)) 1 a;
+  back_layers (of_buffer (old a)) 3 a;
+  back_layers (of_buffer (old a)) 5 a;
+  back_layers (of_buffer (old a)) 7 a;
+  for j in 0 .. 256
+    invariant forall (e in 0 .. j). a.[e] = scaled (back (of_buffer (old a)) 8 e)
+    invariant forall (e in j .. 256). a.[e] = back (of_buffer (old a)) 8 e
+  do a.[j] <- scale a.[j] done
