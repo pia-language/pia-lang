@@ -179,7 +179,9 @@ void readTerminal(Repl &repl) {
 
 } // namespace
 
-int main(int argc, char **argv) {
+// What tools/pia/main.c calls. libpia exports names that start with pia_.
+// NOLINTNEXTLINE(readability-identifier-naming)
+extern "C" int pia_tool_main(int argc, char **argv) {
   if (argc < 2)
     return usage();
   std::string command = argv[1];

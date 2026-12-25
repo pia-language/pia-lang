@@ -1,18 +1,42 @@
-load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("//tools:copts.bzl", "PIA_COPTS")
 load("//tools:link.bzl", "TOOL_LINKOPTS")
 
 # `pia repl`: the interactive, verified REPL (docs/repl.md).
 cc_binary(
     name = "pia",
-    srcs = ["pia.cpp"],
-    copts = PIA_COPTS,
+    srcs = ["main.c"],
     linkopts = TOOL_LINKOPTS,
     visibility = ["//visibility:public"],
+    deps = [":tool"],
+)
+
+# The same tool as releases ship it: a small program over lib/libpia beside
+# it. The two share their code, so the library that programs embed
+# (docs/embedding.md) adds little to the download.
+cc_binary(
+    name = "pia_shared",
+    srcs = ["main.c"] + select({
+        "@platforms//os:macos": ["//src/embed:libpia.dylib"],
+        "//conditions:default": ["//src/embed:libpia.so"],
+    }),
+    linkopts = select({
+        "@platforms//os:macos": ["-Wl,-rpath,@loader_path/lib"],
+        "//conditions:default": ["-Wl,-rpath,$$ORIGIN/lib"],
+    }),
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "tool",
+    srcs = ["pia.cpp"],
+    copts = PIA_COPTS,
+    visibility = ["//src/embed:__pkg__"],
+    alwayslink = True,
     deps = [
-        "//src/support:cat",
         "//src/lsp",
         "//src/repl",
         "//src/repl:line_editor",
+        "//src/support:cat",
     ],
 )

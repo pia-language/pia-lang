@@ -133,6 +133,16 @@ codec = { git = "https://example.org/codec", tag = "v1.2.0", trust-c = "we read 
 
 A [`spread`](tour.md#parallel-loops) runs on a runtime that comes with `piac`, in the `lib/` beside it. coal links it into a program that has one, in its own modules or in those it imports, and into no other. The program looks for it where your toolchain has it, so to run the program on another machine, take `lib/libmlir_async_runtime` along and see [debugging.md](debugging.md#threads-a-spread) for the link. On macOS a spread with `@place(gpu)` links with the Metal shim there too.
 
+## Programs that embed sessions
+
+A package that imports [`Pia.Repl`](embedding.md#from-a-pia-program) can prove and run definitions while it runs. The library that does the work, `libpia`, comes with `piac` in the same `lib/`. coal links it into a program whose modules import `Pia.Repl`, and into no other, and every build of one says so, because it is C++ that no proof covers:
+
+```text
+coal: not proved, trusted as C code: libpia, which comes with piac: Pia.Repl calls it to prove and run cells
+```
+
+As with the spread runtime, the program looks for the library where your toolchain has it, so take `lib/libpia.so` (`libpia.dylib` on macOS) along to another machine.
+
 ## Tests
 
 A proof covers what a contract says. A test is for the rest: that a function gives the values you expect, and that a C function you declare with `extern` keeps the contract it is trusted for. [`Pia.Test.Gen`](meta.md#run-cases) writes tests from contracts and tables of examples. Put them beside the code, each behind `@test`, which leaves it out of an ordinary build:
