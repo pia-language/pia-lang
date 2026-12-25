@@ -1,0 +1,385 @@
+(* Pia.Crypto.Keccak: SHAKE128 and SHAKE256, proved to compute what FIPS 202
+   defines.
+
+   `lane` is the whole standard as one recursion: lane i of the sponge while
+   it works on block n, after k rounds and j of the three parts of the next.
+   Lane x + 5 y is the standard's Lane(x, y). Part 1 is the parity of each
+   column, part 2 theta with rho and pi, and part 3, which ends the round,
+   chi with iota. Before a block's first round its bytes are xored in, and a
+   block after the message's last has none, which is how the standard
+   squeezes. No proof here ever holds a whole state, only its lanes.
+
+   The rate r is 168 bytes for SHAKE128 and 136 for SHAKE256. The message is
+   given in two parts, p and then m, as Pia.Crypto.Sha512's is. *)
+module Pia.Crypto.Keccak : Keccak
+
+interface Keccak = sig
+  (** The rates in bytes, SHAKE256's and SHAKE128's, and what the two parts
+      of a message may hold together. *)
+  let spec fits : (r : u8) -> (p : [u8]) -> (m : [u8]) -> bool
+  (** Where block n starts, the block byte i is in, and its place there. *)
+  let start : (r : u8) -> (n : usize) -> usize
+    requires n <= 72057594037927936
+  let block_of : (r : u8) -> (i : usize) -> usize
+  let place_of : (r : u8) -> (i : usize) -> usize
+  (** 5.1 and 6.2: byte i of the message with its suffix 1111 and padding. *)
+  let spec padded : (r : u8) -> (p : [u8]) -> (m : [u8]) -> (i : usize) -> u8
+    requires fits r p m
+  (** The eight bytes of a lane, the lowest first (3.1.2). *)
+  let join : (a : u8) -> (b : u8) -> (c : u8) -> (d : u8) -> u32
+  let pair : (lo : u32) -> (hi : u32) -> u64
+  let spec half : (r : u8) -> (p : [u8]) -> (m : [u8]) -> (i : usize) -> u32
+    requires fits r p m && i < 18446744073709551612
+  let spec word : (r : u8) -> (p : [u8]) -> (m : [u8]) -> (n : usize) -> (i : usize) -> u64
+    requires i < 25 && fits r p m && n < 72057594037927936
+  (** 3.2.2 and 3.2.3: the lane pi takes lane i from, and how far rho turned
+      it. 3.2.5: iota's constants. *)
+  let source : [int{0..24}; 25]
+  let turn : [int{0..63}; 25]
+  let iota : [u64; 24]
+  (** The lane n to the right of lane i in its row. *)
+  let right : (i : int{0..24}) -> (n : int{0..4}) -> int{0..24}
+  (** What the parts of a round make of the lanes they read: the parity of a
+      column, theta with rho, and chi with iota. *)
+  let spec all_of : (a : u64) -> (b : u64) -> (c : u64) -> (d : u64) -> (e : u64) -> u64
+  let spec rolled : (a : u64) -> (c : u64) -> (d : u64) -> (n : int{0..63}) -> u64
+  let spec crossed : (a : u64) -> (b : u64) -> (c : u64) -> (d : u64) -> u64
+  (** 3.2 and 4: lane i while block n is taken in or squeezed out, after k
+      rounds and j parts of the next. *)
+  let spec lane : (r : u8) -> (p : [u8]) -> (m : [u8]) -> (n : usize) -> (k : usize) -> (j : usize) -> (i : usize) -> u64
+    requires i < 25 && k <= 24 && j <= 2 && fits r p m && n < 72057594037927936
+  (** Byte i of what the function gives for p and then m. *)
+  let byte_of : (w : u64) -> (i : usize) -> u8
+    requires i < 8
+  let spec output : (r : u8) -> (p : [u8]) -> (m : [u8]) -> (i : usize) -> u8
+    requires fits r p m && i <= 1048576
+
+  (** Writes the first bytes of SHAKE128 (r = 168) or SHAKE256 (r = 136) of p
+      and then m, as many as d holds. *)
+  let shake : (r : u8) -> (p : [u8]) -> (m : [u8]) -> (d : out mutable [u8]) -> unit
+    requires fits r p m && len d <= 1048576
+    ensures len d = old (len d)
+    ensures forall (i in 0 .. len d). d.[i] = output r p m i
+end
+
+let spec fits (r : u8) (p : [u8]) (m : [u8]) : bool
+= (r = 136 || r = 168) && len p <= 65536 && len m <= 1152921504606000000
+
+let start (r : u8) (n : usize) : usize
+= if r = 136 then n * 136 else n * 168
+let block_of (r : u8) (i : usize) : usize
+= if r = 136 then i / 136 else i / 168
+let place_of (r : u8) (i : usize) : usize
+= if r = 136 then i % 136 else i % 168
+
+let spec padded (r : u8) (p : [u8]) (m : [u8]) (i : usize) : u8 @opaque
+= let n : usize = len p + len m in
+  if i < len p then p.[i]
+  else if i < n then m.[i - len p]
+  else (
+    let one : u8 = (if i = n then 0x1f else 0) in
+    let top : u8 = (if i = start r (block_of r n) + (r - 1) then 0x80 else 0) in
+    one ^ top)
+
+let join (a : u8) (b : u8) (c : u8) (d : u8) : u32
+= let a' : u32 = a in let b' : u32 = b in let c' : u32 = c in let d' : u32 = d in
+  (a' | (b' << 8) | (c' << 16) | (d' << 24))
+
+let pair (lo : u32) (hi : u32) : u64
+= let lo' : u64 = lo in let hi' : u64 = hi in (lo' | (hi' << 32))
+
+let spec half (r : u8) (p : [u8]) (m : [u8]) (i : usize) : u32 @opaque
+= join (padded r p m i) (padded r p m (i + 1)) (padded r p m (i + 2)) (padded r p m (i + 3))
+
+let spec word (r : u8) (p : [u8]) (m : [u8]) (n : usize) (i : usize) : u64 @opaque
+= if i * 8 < r then pair (half r p m (start r n + i * 8)) (half r p m (start r n + i * 8 + 4))
+  else 0
+
+let source : [int{0..24}; 25] = [
+  0; 6; 12; 18; 24; 3; 9; 10; 16; 22; 1; 7; 13;
+  19; 20; 4; 5; 11; 17; 23; 2; 8; 14; 15; 21]
+let turn : [int{0..63}; 25] = [
+  0; 44; 43; 21; 14; 28; 20; 3; 45; 61; 1; 6; 25;
+  8; 18; 27; 36; 10; 15; 56; 62; 55; 39; 41; 2]
+
+(* The bits of the linear feedback shift register of algorithm 5. *)
+let iota : [u64; 24] = [
+  0x0000000000000001; 0x0000000000008082; 0x800000000000808a; 0x8000000080008000;
+  0x000000000000808b; 0x0000000080000001; 0x8000000080008081; 0x8000000000008009;
+  0x000000000000008a; 0x0000000000000088; 0x0000000080008009; 0x000000008000000a;
+  0x000000008000808b; 0x800000000000008b; 0x8000000000008089; 0x8000000000008003;
+  0x8000000000008002; 0x8000000000000080; 0x000000000000800a; 0x800000008000000a;
+  0x8000000080008081; 0x8000000000008080; 0x0000000080000001; 0x8000000080008008]
+
+let right (i : int{0..24}) (n : int{0..4}) : int{0..24}
+= let x : u8 = i + n in
+  if i % 5 + n < 5 then x else x - 5
+
+(* What each part of a round makes of the lanes it reads. *)
+let spec all_of (a : u64) (b : u64) (c : u64) (d : u64) (e : u64) : u64 @opaque
+= a ^ b ^ c ^ d ^ e
+let spec rolled (a : u64) (c : u64) (d : u64) (n : int{0..63}) : u64 @opaque
+= rotl (a ^ c ^ rotl d 1) n
+let spec crossed (a : u64) (b : u64) (c : u64) (d : u64) : u64 @opaque
+= a ^ (~b & c) ^ d
+
+let spec lane (r : u8) (p : [u8]) (m : [u8]) (n : usize) (k : usize) (j : usize) (i : usize) : u64 @opaque
+  requires i < 25 && k <= 24 && j <= 2 && fits r p m && n < 72057594037927936
+  decreases (n * 25 + k) * 3 + j
+= if j = 2 then
+    rolled (lane r p m n k 0 source.[i]) (lane r p m n k 1 (right source.[i] 4))
+      (lane r p m n k 1 (right source.[i] 1)) turn.[i]
+  else if j = 1 then
+    all_of (lane r p m n k 0 (i % 5)) (lane r p m n k 0 (i % 5 + 5))
+      (lane r p m n k 0 (i % 5 + 10)) (lane r p m n k 0 (i % 5 + 15))
+      (lane r p m n k 0 (i % 5 + 20))
+  else if k > 0 then
+    crossed (lane r p m n (k - 1) 2 i) (lane r p m n (k - 1) 2 (right i 1))
+      (lane r p m n (k - 1) 2 (right i 2)) (if i = 0 then iota.[k - 1] else 0)
+  else if n > 0 then lane r p m (n - 1) 24 0 i ^ word r p m n i
+  else word r p m 0 i
+
+let byte_of (w : u64) (i : usize) : u8
+  requires i < 8
+= (w >> (i * 8)) & 255
+
+let spec output (r : u8) (p : [u8]) (m : [u8]) (i : usize) : u8 @opaque
+= byte_of (lane r p m (block_of r (len p + len m) + block_of r i) 24 0 (place_of r i / 8)) (place_of r i % 8)
+
+let xor5 (a : u64) (b : u64) (c : u64) (d : u64) (e : u64) : u64
+  ensures result = all_of a b c d e
+  with all_of
+= a ^ b ^ c ^ d ^ e
+
+let roll (a : u64) (c : u64) (d : u64) (n : int{0..63}) : u64
+  ensures result = rolled a c d n
+  with rolled
+= rotl (a ^ c ^ rotl d 1) n
+
+let cross (a : u64) (b : u64) (c : u64) (d : u64) : u64
+  ensures result = crossed a b c d
+  with crossed
+= a ^ (~b & c) ^ d
+
+(* One lane of each part, from the lanes before it. *)
+let lemma column_is (r : u8) (p : [u8]) (m : [u8]) (n : usize) (k : usize) (i : usize) : unit
+  requires i < 25 && k < 24 && fits r p m && n < 72057594037927936
+  ensures (lane r p m n k 1 i
+    = all_of (lane r p m n k 0 (i % 5)) (lane r p m n k 0 (i % 5 + 5))
+        (lane r p m n k 0 (i % 5 + 10)) (lane r p m n k 0 (i % 5 + 15))
+        (lane r p m n k 0 (i % 5 + 20)))
+  with lane
+= ()
+
+let lemma rolled_is (r : u8) (p : [u8]) (m : [u8]) (n : usize) (k : usize) (i : int{0..24}) : unit
+  requires k < 24 && fits r p m && n < 72057594037927936
+  ensures (lane r p m n k 2 i
+    = rolled (lane r p m n k 0 source.[i]) (lane r p m n k 1 (right source.[i] 4))
+        (lane r p m n k 1 (right source.[i] 1)) turn.[i])
+  with lane
+= ()
+
+let lemma crossed_is (r : u8) (p : [u8]) (m : [u8]) (n : usize) (k : usize) (i : int{0..24}) : unit
+  requires k < 24 && fits r p m && n < 72057594037927936
+  ensures (lane r p m n (k + 1) 0 i
+    = crossed (lane r p m n k 2 i) (lane r p m n k 2 (right i 1))
+        (lane r p m n k 2 (right i 2)) (if i = 0 then iota.[k] else 0))
+  with lane
+= ()
+
+let column (r : u8) (p : [u8]) (m : [u8]) (n : usize) (k : usize) (a : [u64; 25]) (i : int{0..4}) : u64
+  requires k < 24 && fits r p m && n < 72057594037927936
+  requires forall (x in 0 .. 25). a.[x] = lane r p m n k 0 x
+  ensures result = lane r p m n k 1 i
+= column_is r p m n k i;
+  let x : usize = i in
+  xor5 a.[x] a.[x + 5] a.[x + 10] a.[x + 15] a.[x + 20]
+
+let lemma columns (r : u8) (p : [u8]) (m : [u8]) (n : usize) (k : usize) (i : int{0..24}) : unit
+  requires k < 24 && fits r p m && n < 72057594037927936
+  ensures lane r p m n k 1 i = lane r p m n k 1 (i % 5)
+= column_is r p m n k i; column_is r p m n k (i % 5)
+
+let tilt (r : u8) (p : [u8]) (m : [u8]) (n : usize) (k : usize) (a : [u64; 25]) (c : [u64; 5]) (i : int{0..24}) : u64
+  requires k < 24 && fits r p m && n < 72057594037927936
+  requires forall (x in 0 .. 25). a.[x] = lane r p m n k 0 x
+  requires forall (x in 0 .. 5). c.[x] = lane r p m n k 1 x
+  ensures result = lane r p m n k 2 i
+= let f : int{0..24} = source.[i] in
+  let g : int{0..24} = right f 4 in
+  let h : int{0..24} = right f 1 in
+  columns r p m n k g; columns r p m n k h;
+  rolled_is r p m n k i;
+  roll a.[f] c.[g % 5] c.[h % 5] turn.[i]
+
+let mingle (r : u8) (p : [u8]) (m : [u8]) (n : usize) (k : int{0..23}) (b : [u64; 25]) (i : int{0..24}) : u64
+  requires fits r p m && n < 72057594037927936
+  requires forall (x in 0 .. 25). b.[x] = lane r p m n k 2 x
+  ensures result = lane r p m n (k + 1) 0 i
+= crossed_is r p m n k i;
+  cross b.[i] b.[right i 1] b.[right i 2] (if i = 0 then iota.[k] else 0)
+
+let round (r : u8) (p : [u8]) (m : [u8]) (n : usize) (k : int{0..23}) (s : inout mutable [u64; 25]) : unit
+  requires fits r p m && n < 72057594037927936
+  requires forall (x in 0 .. 25). s.[x] = lane r p m n k 0 x
+  ensures forall (x in 0 .. 25). s.[x] = lane r p m n (k + 1) 0 x
+= let c : mutable [u64; 5] = zeros in
+  let b : mutable [u64; 25] = zeros in
+  for i in 0 .. 5
+    invariant forall (x in 0 .. i). c.[x] = lane r p m n k 1 x
+  do c.[i] <- column r p m n k s i done;
+  for i in 0 .. 25
+    invariant forall (x in 0 .. i). b.[x] = lane r p m n k 2 x
+  do b.[i] <- tilt r p m n k s c i done;
+  for i in 0 .. 25
+    invariant forall (x in 0 .. i). s.[x] = lane r p m n (k + 1) 0 x
+  do s.[i] <- mingle r p m n k b i done
+
+let permute (r : u8) (p : [u8]) (m : [u8]) (n : usize) (s : inout mutable [u64; 25]) : unit
+  requires fits r p m && n < 72057594037927936
+  requires forall (x in 0 .. 25). s.[x] = lane r p m n 0 0 x
+  ensures forall (x in 0 .. 25). s.[x] = lane r p m n 24 0 x
+= for k in 0 .. 24
+    invariant forall (x in 0 .. 25). s.[x] = lane r p m n k 0 x
+  do round r p m n k s done
+
+(* The message's bytes and words, read straight from m where they lie there. *)
+let pad (r : u8) (p : [u8]) (m : [u8]) (i : usize) : u8
+  requires fits r p m
+  ensures result = padded r p m i
+  with padded
+= let n : usize = len p + len m in
+  if i < len p then p.[i]
+  else if i < n then m.[i - len p]
+  else (
+    let one : u8 = (if i = n then 0x1f else 0) in
+    let top : u8 = (if i = start r (block_of r n) + (r - 1) then 0x80 else 0) in
+    one ^ top)
+
+let lemma inside (r : u8) (p : [u8]) (m : [u8]) (i : usize) : unit
+  requires fits r p m && len p <= i && i < len p + len m
+  ensures padded r p m i = m.[i - len p]
+  with padded
+= ()
+
+let part (r : u8) (p : [u8]) (m : [u8]) (i : usize) : u32
+  requires fits r p m && i < 18446744073709551612
+  ensures result = half r p m i
+  with half
+= if i >= len p && i + 4 <= len p + len m then (
+    inside r p m i; inside r p m (i + 1); inside r p m (i + 2); inside r p m (i + 3);
+    let at : usize = i - len p in
+    join m.[at] m.[at + 1] m.[at + 2] m.[at + 3])
+  else join (pad r p m i) (pad r p m (i + 1)) (pad r p m (i + 2)) (pad r p m (i + 3))
+
+let load (r : u8) (p : [u8]) (m : [u8]) (n : usize) (i : int{0..24}) : u64
+  requires fits r p m && n < 72057594037927936
+  ensures result = word r p m n i
+  with word
+= let x : usize = i in
+  if x * 8 < r then (
+    let at : usize = start r n + x * 8 in
+    pair (part r p m at) (part r p m (at + 4)))
+  else 0
+
+(* The start of a block: its first is the message's own words, a later one's
+   are xored into what the block before it left. *)
+let lemma first_block (r : u8) (p : [u8]) (m : [u8]) (i : int{0..24}) : unit
+  requires fits r p m
+  ensures lane r p m 0 0 0 i = word r p m 0 i
+  with lane
+= ()
+
+let lemma next_block (r : u8) (p : [u8]) (m : [u8]) (n : usize) (i : int{0..24}) : unit
+  requires n > 0 && fits r p m && n < 72057594037927936
+  ensures (lane r p m n 0 0 i = lane r p m (n - 1) 24 0 i ^ word r p m n i)
+  with lane
+= ()
+
+let first (r : u8) (p : [u8]) (m : [u8]) (s : inout mutable [u64; 25]) : unit
+  requires fits r p m
+  ensures forall (x in 0 .. 25). s.[x] = lane r p m 0 24 0 x
+= for i in 0 .. 25
+    invariant forall (x in 0 .. i). s.[x] = lane r p m 0 0 0 x
+  do
+    first_block r p m i;
+    s.[i] <- load r p m 0 i
+  done;
+  permute r p m 0 s
+
+let next (r : u8) (p : [u8]) (m : [u8]) (n : usize) (s : inout mutable [u64; 25]) : unit
+  requires n > 0 && fits r p m && n < 72057594037927936
+  requires forall (x in 0 .. 25). s.[x] = lane r p m (n - 1) 24 0 x
+  ensures forall (x in 0 .. 25). s.[x] = lane r p m n 24 0 x
+= for i in 0 .. 25
+    invariant forall (x in 0 .. i). s.[x] = lane r p m n 0 0 x
+    invariant forall (x in i .. 25). s.[x] = lane r p m (n - 1) 24 0 x
+  do
+    next_block r p m n i;
+    let w : u64 = load r p m n i in
+    s.[i] <- s.[i] ^ w
+  done;
+  permute r p m n s
+
+let lemma output_at (r : u8) (p : [u8]) (m : [u8]) (b : usize) (q : usize) (i : usize) (w : u64) : unit
+  requires fits r p m && i <= 1048576 && q < r && b <= i && start r b + q = i
+  requires w = lane r p m (block_of r (len p + len m) + b) 24 0 (q / 8)
+  ensures output r p m i = byte_of w (q % 8)
+  with output
+= ()
+
+(* The bytes block b gives, from at on, as many as d has room for. *)
+let give (r : u8) (p : [u8]) (m : [u8]) (b : usize) (at : usize) (s : [u64; 25]) (d : inout mutable [u8]) : unit
+  requires fits r p m && len d <= 1048576 && b <= len d && at = start r b && at <= len d
+  requires forall (x in 0 .. 25). s.[x] = lane r p m (block_of r (len p + len m) + b) 24 0 x
+  requires forall (x in 0 .. at). d.[x] = output r p m x
+  ensures len d = old (len d)
+  ensures forall (x in 0 .. len d). x < at + r ==> d.[x] = output r p m x
+= let q : mutable usize = 0 in
+  while q < r && at + q < len d
+    invariant q <= r && at + q <= len d && len d = old (len d)
+    invariant forall (x in 0 .. at + q). d.[x] = output r p m x
+    decreases r - q
+  do
+    output_at r p m b q (at + q) s.[q / 8];
+    d.[at + q] <- byte_of s.[q / 8] (q % 8);
+    q <- q + 1
+  done
+
+(* The state after the whole message. *)
+let absorb (r : u8) (p : [u8]) (m : [u8]) (s : inout mutable [u64; 25]) : unit
+  requires fits r p m
+  ensures forall (x in 0 .. 25). s.[x] = lane r p m (block_of r (len p + len m)) 24 0 x
+= first r p m s;
+  for n in 0 .. block_of r (len p + len m)
+    invariant forall (x in 0 .. 25). s.[x] = lane r p m n 24 0 x
+  do next r p m (n + 1) s done
+
+(* The block after b, and its bytes. *)
+let onward (r : u8) (p : [u8]) (m : [u8]) (b : usize) (at : usize) (s : inout mutable [u64; 25]) (d : inout mutable [u8]) : unit
+  requires fits r p m && len d <= 1048576 && b <= len d && at = start r b && at + r <= len d
+  requires forall (x in 0 .. 25). s.[x] = lane r p m (block_of r (len p + len m) + b) 24 0 x
+  requires forall (x in 0 .. len d). x < at + r ==> d.[x] = output r p m x
+  ensures len d = old (len d)
+  ensures forall (x in 0 .. 25). s.[x] = lane r p m (block_of r (len p + len m) + (b + 1)) 24 0 x
+  ensures forall (x in 0 .. len d). x < at + r + r ==> d.[x] = output r p m x
+= let n : usize = block_of r (len p + len m) + (b + 1) in
+  next r p m n s;
+  give r p m (b + 1) (at + r) s d
+
+let shake (r : u8) (p : [u8]) (m : [u8]) (d : out mutable [u8]) : unit
+= let s : mutable [u64; 25] = zeros in
+  absorb r p m s;
+  give r p m 0 0 s d;
+  let b : mutable usize = 0 in
+  let at : mutable usize = 0 in
+  while at + r < len d
+    invariant len d = old (len d) && at <= len d && b <= len d && at = start r b
+    invariant forall (x in 0 .. 25). s.[x] = lane r p m (block_of r (len p + len m) + b) 24 0 x
+    invariant forall (x in 0 .. len d). x < at + r ==> d.[x] = output r p m x
+    decreases len d - at
+  do
+    onward r p m b at s d;
+    b <- b + 1;
+    at <- at + r
+  done
