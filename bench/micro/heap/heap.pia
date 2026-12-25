@@ -14,6 +14,8 @@ import Pia.Mem.Pool.Pools
 import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
+import Pia.Mem.Cache.Caches
+import Pia.Mem.Box.Boxes
 
 interface Api @abi(c) = sig
   let mb_pair_64 : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
@@ -24,6 +26,8 @@ interface Api @abi(c) = sig
   let mb_swap_4k : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
   let mb_swap_64k : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
   let mb_swap_1m : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_default_64 : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_box : (n : int{1..2000000}) -> (iters : int{1..1000000000}) -> u64
 end
 
 (* The driver's clock: it runs from `resume` to `pause`. *)
@@ -137,3 +141,45 @@ let mb_swap_64k (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
 
 let mb_swap_1m (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
 = swap 1048576 n iters
+
+(* default: 64 bytes from u8's default heap, taken, written and given
+   back, n times an iteration. *)
+let mb_default_64 (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
+= match Pia.Mem.Heap.share<u8> with
+  | Err _ -> (let f = fail 1 in 0)
+  | Ok g ->
+    let h : mutable = g in
+    let total : mutable u64 = 0 in
+    let r0 = resume 0 in
+    for it in 0 .. iters do
+     for i in 0 .. n do
+      match Pia.Mem.Heap.take h 64 with
+      | Err _ -> (let f = fail 1 in ())
+      | Ok a ->
+        let b : mutable Pia.Mem.Pool.lease u8 program = a in
+        let v : u8 = i & 255 in
+        total <- total +| poke b.slot v;
+        Pia.Mem.Heap.give h b
+     done
+    done;
+    let p0 = pause 0 in
+    Pia.Mem.Heap.close h;
+    total
+
+(* box: v in a box, read back as the box is taken apart. *)
+let boxed (v : u64) : result u64 Pia.Mem.Alloc.oom
+= let b = Pia.Mem.Box.make v? in
+  Ok (Pia.Mem.Box.unbox b)
+
+let mb_box (n : int{1..2000000}) (iters : int{1..1000000000}) : u64
+= let total : mutable u64 = 0 in
+  let r0 = resume 0 in
+  for it in 0 .. iters do
+   for i in 0 .. n do
+    match boxed i with
+    | Err _ -> (let f = fail 1 in ())
+    | Ok v -> total <- total +| v
+   done
+  done;
+  let p0 = pause 0 in
+  total

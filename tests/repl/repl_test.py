@@ -92,6 +92,43 @@ class ReplTest(unittest.TestCase):
         [v] = kinds(self.repl.run("twice 3"), "value")
         self.assertEqual(v["value"], "10")
 
+    # A definition is compiled once, until something may change its code
+    # (#1783).
+    def test_keeps_compiled_code(self):
+        def run(code):
+            r = self.repl.run(code)
+            self.assertTrue(r["ok"], r)
+            values = [v["value"] for v in kinds(r, "value")]
+            return "".join(values), r["stats"]["compiled"]
+        self.repl.run("let inc (a : u8) : u16 = a + 1")
+        self.repl.run("let twice (a : u8) : u32 = inc a + inc a")
+        self.assertEqual(run("twice 3"), ("8", 2))
+        self.assertEqual(run("twice 4"), ("10", 0))
+        # New code calls the old, directly and through a reference.
+        self.repl.run("let apply (f : u8 -> u16) (a : u8) : u16 = f a")
+        self.assertEqual(run("inc 7"), ("8", 0))
+        self.assertEqual(run("apply inc 9")[0], "10")
+        self.repl.run("let four (a : u8) : u32 = twice a")
+        self.assertEqual(run("four 5"), ("12", 1))
+        run(":redef let inc (a : u8) : u16 = a + 2")
+        self.assertEqual(run("four 5"), ("14", 3))
+        # A task runs code that counts its calls, which cells do not share.
+        self.assertTrue(self.repl.run(":spawn twice 1")["ok"])
+        self.assertTrue(self.repl.run(":wait 1")["ok"])
+        self.assertEqual(run("four 6"), ("16", 3))
+        self.assertEqual(run("four 7"), ("18", 0))
+        # A new `drop` is part of code that was compiled without it.
+        for code in ("let token = type { id : u8 }",
+                     "let id_of (t : moved token) : u8 = t.id",
+                     "let wrap (n : u8) : u8 = id_of { id = n }"):
+            self.assertTrue(self.repl.run(code)["ok"], code)
+        self.assertEqual(run("wrap 9")[0], "9")
+        self.assertEqual(run("wrap 8"), ("8", 0))
+        run("let drop (t : moved token) : unit = match t with | { id } -> ()")
+        value, compiled = run("wrap 7")
+        self.assertEqual(value, "7")
+        self.assertGreater(compiled, 0)
+
     # A `drop` runs where a value of its type ends, which no source names.
     def test_unnamed_drop_is_kept(self):
         for code in ("let token = type { id : u8 }",
@@ -100,6 +137,56 @@ class ReplTest(unittest.TestCase):
             self.assertTrue(self.repl.run(code)["ok"], code)
         self.assertFalse(self.repl.run("(let t : token = { id = 7 } in t.id)")["ok"])
         self.assertTrue(self.repl.run("(let t : token = { id = 3 } in t.id)")["ok"])
+
+    # A cell that only adds functions looks at the ones it uses (#1783).
+    def test_new_functions_cost_what_they_use(self):
+        def goals(code):
+            r = self.repl.run(code)
+            self.assertTrue(r["ok"], r)
+            return r["stats"]["goals"], r["stats"]["smt"]
+        half = "let half (x : u8) : u8 ensures result <= x = x / 2"
+        n, smt = goals(half)
+        self.assertGreater(smt, 0)
+        self.assertEqual(goals("let inc (a : u8) : u16 = a + 1")[0], 1)
+        # It counts what it uses, by the proofs that still stand.
+        self.assertEqual(goals("let use (y : u8) : u8 ensures result <= y "
+                               "= half y")[0], n + 1)
+        self.assertEqual(goals("use 9")[1], 0)
+        # A new contract is what later definitions are proved against.
+        self.assertTrue(self.repl.run(
+            ":redef let inc (a : u8) : u16 requires a < 9 = a + 1")["ok"])
+        r = self.repl.run("let far (b : u8) : u16 = inc b")
+        self.assertFalse(r["ok"], r)
+        # A definition that was left out still has its names.
+        r = self.repl.run("let y : u8 = 3")
+        self.assertIn("shadows", kinds(r, "error")[0]["text"])
+
+    # A refused cell leaves no proof that a later one could take for its own.
+    def test_refused_functions_are_not_known(self):
+        self.assertTrue(self.repl.run(
+            "let inc (a : u8) : u16 = a + 1")["ok"])
+        bad = "let bad (x : u8) : u8 = x + 1"
+        for _ in range(2):
+            r = self.repl.run(bad + "\nlet good (x : u8) : u16 = inc x")
+            self.assertFalse(r["ok"], r)
+        self.assertFalse(self.repl.run("good 3")["ok"])
+        r = self.repl.run("let good (x : u8) : u8 = inc x")
+        self.assertFalse(r["ok"], r)
+
+    # A new `drop` changes functions that were proved without it.
+    def test_new_drop_is_proved_where_it_runs(self):
+        for code in ("let token = type { id : u8 }",
+                     "let id_of (t : moved token) : u8 = t.id",
+                     "let wrap (n : u8) : u8 = id_of { id = n }"):
+            self.assertTrue(self.repl.run(code)["ok"], code)
+        drop = ("let drop (t : moved token) : unit requires t.id < 5 = "
+                "match t with | { id } -> ()")
+        r = self.repl.run(drop)
+        self.assertFalse(r["ok"], r)
+        self.assertTrue(self.repl.run("wrap 9")["ok"])
+        self.assertTrue(self.repl.run(
+            drop.replace(" requires t.id < 5", ""))["ok"])
+        self.assertTrue(self.repl.run("wrap 9")["ok"])
 
     # The limit is Z3's resource count, not the clock (#332).
     def test_solver_limit(self):

@@ -835,6 +835,7 @@ class Expander {
         std::vector<NodePtr> generated;
         if (runTheoryCall(*item, generated)) {
           changed = true;
+          keepGenerated(generated);
           for (NodePtr &g : generated) out.push_back(std::move(g));
         } else {
           out.push_back(std::move(item));
@@ -845,6 +846,7 @@ class Expander {
         std::vector<NodePtr> generated;
         if (runCall(*item, *callee, generated)) {
           changed = true;
+          keepGenerated(generated);
           // The call's comments move to the first item it made.
           if (!generated.empty()) moveComments(*item, *generated[0]);
           for (NodePtr &g : generated) out.push_back(std::move(g));
@@ -856,6 +858,7 @@ class Expander {
       std::vector<NodePtr> generated;
       if (isTypeItem(*item)) changed |= liftPayloads(*item, out);
       if (isTypeItem(*item)) changed |= runDerives(*item, generated);
+      keepGenerated(generated);
       // `@by(t)` on a lemma, at the top level or in a theory (ADR 0036,
       // step 6), before its operators expand, so the tactic sees the goal
       // as written.
@@ -873,6 +876,15 @@ class Expander {
     program_.kids = std::move(out);
     interp_.setListing({}, &program_);
     return changed;
+  }
+
+  // Copies the definitions a metaprogram wrote for Options::generated.
+  void keepGenerated(const std::vector<NodePtr> &items) {
+    if (!options_.generated)
+      return;
+    for (const NodePtr &item : items)
+      if (item->kind == NodeKind::LetItem)
+        options_.generated->push_back(clone(*item));
   }
 
   // Comments survive the code they were attached to being replaced

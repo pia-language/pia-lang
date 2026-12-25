@@ -1,0 +1,32 @@
+(* A local given another's value in optimised code (#1858): the debugger
+   shows what it holds after the assignment, or `<optimized out>`, and never
+   what it held before. debugger_test.sh stops in each call of `seen_c` and
+   prints `m`.
+// RUN: piac --emit=llvm --no-lint -g -O2 %s | FileCheck %s
+// `m` is given `b`'s value after it is given 5, then the `if`'s, then 77.
+// CHECK: define {{.*}}i32 @main()
+// CHECK: %[[B:[0-9]+]] = tail call i32 @seen_c(i32 3)
+// CHECK: %[[FIVE:[0-9]+]] = tail call i32 @seen_c(i32 5)
+// CHECK: #dbg_value(i32 %[[FIVE]], ![[M:[0-9]+]], !DIExpression()
+// CHECK: #dbg_value(i32 %[[B]], ![[M]], !DIExpression()
+// CHECK: %[[C:[0-9]+]] = tail call i32 @seen_c(i32 %[[B]])
+// CHECK: %[[IF:.+]] = select i1
+// CHECK: #dbg_value(i32 %[[IF]], ![[M]], !DIExpression()
+// CHECK: tail call i32 @seen_c(i32 %[[IF]])
+// CHECK: #dbg_value(i32 77, ![[M]], !DIExpression()
+// CHECK: ![[M]] = !DILocalVariable(name: "m"
+*)
+let seen (n : u32) : u32 = extern "seen_c"
+
+let main () : i32 =
+  let b = unsafe seen 3 in
+  let m : mutable u32 = unsafe seen 1 in
+  m <- unsafe seen 5;
+  let k = m in
+  m <- b;
+  let c = unsafe seen m in
+  if c = 9 then m <- k else ();
+  let d = unsafe seen m in
+  m <- 77;
+  let e = unsafe seen (d + 0) in
+  if c = d && e = m then 0 else 1

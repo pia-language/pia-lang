@@ -2,11 +2,12 @@
 // grows one cell at a time, as in a Lisp REPL (ADR 0031, docs/repl.md).
 //
 // A cell is either Pia code or a `:command`. Code is parsed together with
-// the environment, its metaprograms run, and the whole environment is
-// lowered and verified again. The cell is committed only if every
-// obligation is proved (or accepted with `:allow`), so the environment is
-// always a program that verifies. Expressions in the cell are then compiled
-// with the ORC JIT (through MLIR's ExecutionEngine) and run.
+// the environment, its metaprograms run, and what it can affect is lowered
+// and verified: the definitions it uses for a cell that only adds functions
+// or evaluates, and the whole environment for any other. It is committed only
+// if every obligation is proved (or accepted with `:allow`), so the
+// environment is always a program that verifies. Expressions in the cell are
+// then compiled with the ORC JIT (through MLIR's ExecutionEngine) and run.
 //
 // The session is the core that every front end shares: `pia repl` in a
 // terminal, `pia repl --json` for scripts and tools, the planned MCP server
@@ -76,10 +77,10 @@ struct GoalCost {
   bool mine = false; // the cell's own, not one the environment re-proved
 };
 
-// What proving a cell took. Each cell verifies the whole environment, so the
-// counts cover the cell's own goals and the environment's. A goal an earlier
-// cell proved is `kept`: the session remembers its proof and does not solve
-// it again.
+// What proving a cell took. The counts cover the cell's own goals and those of
+// the environment's definitions it was checked with. A goal an earlier cell
+// proved is `kept`: the session remembers its proof and does not solve it
+// again.
 struct ProofStats {
   bool verified = false; // false for commands and cells that never got to
                          // the verifier

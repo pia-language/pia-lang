@@ -74,6 +74,38 @@ let meta derive_eq (t : type_decl) : item =
   with_doc (concat "Field-by-field equality for " what)
     `( let $n ($!a : $t) ($!b : $t) : bool ensures $!result <==> $c = $c )
 
+(* @derive(drop): `drop (x : moved <t>) : unit`, which takes x apart and
+   leaves each part to the drop at the end of its scope, so a part with a
+   drop is dropped and any other is not touched. A record's fields go in
+   declaration order, the order the compiler drops the fields of a record
+   with no drop in (ADR 0072, section 3): the innermost binding is dropped
+   first, so the last field is bound first. A variant drops the payload of
+   the constructor it holds, by one match per constructor that has a
+   payload, each on what the match before it left. The type then meets the Drop concept, as with
+   a drop written by hand. *)
+let meta derive_drop (t : type_decl) : item =
+  let is_variant = eq (kind (nth (children (nth (children t) 3)) 0)) "Variants" in
+  let vs = if is_variant then variants t else [] in
+  let held = map (let (v) => nth v 0) (filter (let (v) => ne (kind (nth v 1)) "Unit") vs) in
+  let n = length held in
+  let left = let (i) => concat "not_" (nth held i) in
+  let arms = fold (let (acc) (k) =>
+      let i = n - 1 - k in
+      let c = nth held i in
+      let from = if eq i 0 then "x" else left (i - 1) in
+      let rest = left i in
+      if eq (length vs) 1 then `( match $from with | $c $!part -> () )
+      else if eq k 0 then `( match $from with | $c $!part -> () | _ -> () )
+      else `( match $from with | $c $!part -> () | $rest -> $acc )) `( () ) (range n) in
+  let body =
+    if is_variant then arms
+    else fold (let (acc) (f) =>
+        let part = concat "part_" f in
+        `( let $part = $!x.$f in $acc )) `( () ) (fields t) in
+  let what = concat (name t) ", made by @derive(drop)." in
+  with_doc (concat "Drops each part of " what)
+    `( let drop ($!x : moved $t) : unit = $body )
+
 (* The derives of a distinct type (ADR 0064, section 4): `let length =
    type u32 @derive(eq, ord, add, scale, bounds)`. A distinct type has
    nothing of its underlying type's until it derives it. Each derive reads

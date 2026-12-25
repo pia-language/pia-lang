@@ -333,7 +333,7 @@ A comment can be read but not spliced into code. To document generated code, use
 
 ## Derives
 
-`@derive(x)` on a type item calls the metaprogram `derive_x` with the item and adds the items it returns after the type. The prelude defines `derive_eq`, and for a distinct type `derive_ord`, `derive_add`, `derive_scale` and `derive_bounds` (ADR 0064, section 4), which make `lt_<t>`, `add_<t>`, `mul_<t>` and the rest that `<`, `+` and `*` on the type call. For `let pixel = type { r : u8; g : u8 } @derive(eq)` it makes:
+`@derive(x)` on a type item calls the metaprogram `derive_x` with the item and adds the items it returns after the type. The prelude defines `derive_eq`, `derive_drop` (a `drop` for a record or a variant, [tour](tour.md#records)), and for a distinct type `derive_ord`, `derive_add`, `derive_scale` and `derive_bounds` (ADR 0064, section 4), which make `lt_<t>`, `add_<t>`, `mul_<t>` and the rest that `<`, `+` and `*` on the type call. For `let pixel = type { r : u8; g : u8 } @derive(eq)` it makes:
 
 ```ocaml
 let eq_pixel (a : pixel) (b : pixel) : bool
@@ -667,6 +667,8 @@ G.cases_with pick [G.fill_sampled; G.budget 30; G.seed 42]
 An item that is a call of a metaprogram, such as `make_byte ()` in column 1, runs it. The items it returns replace the call. A metaprogram may return a list of items, which all replace the call. A metaprogram may also return a call of another metaprogram, which runs in the next pass. An argument may be a lambda, which the metaprogram applies to syntax: `tiled_matmul` in [tests/codegen/tiled_matmul.pia](../tests/codegen/tiled_matmul.pia) takes `(let (v) (x) (y) => `( $v + fast $x * fast $y ))` as the step of its accumulators, and returns three items per instance, a record of the tile's accumulators and two functions, from tile sizes given as integers. `tiled_matmul_simd` in [tests/codegen/tiled_matmul_simd.pia](../tests/codegen/tiled_matmul_simd.pia) is the same kernel on `Pia.Simd`'s vector registers, with the lane count as one more integer.
 
 A module exports a metaprogram by listing it in an interface with its result type, as `let meta define : item` ([ADR 0039](adr/0039-module-and-interface-syntax.md)). The interface artifact carries its definition, and an importer runs it by its qualified name, as `R.define "milli" (R.si "milli")`. The names its quotes use are the defining module's: an importer's own `ratio` does not capture `Pia.Core.Ratio.ratio`. The module must define every metaprogram its interfaces list (tests/modules/metaprograms.pia). An exported metaprogram names another module's items in full, as `Pia.Core.Ratio.num` in `Pia.Time`: an alias is the defining module's own, and its importers need not share it. They do import that module's interface. `Pia.Core.Ratio` is built this way.
+
+An interface may also list what a metaprogram writes. A spec, generic or higher-order function is exported with its definition, so for one the source does not define, `piac --emit=interface` runs the module's metaprograms and writes the definition they made into the artifact as source. The interface's parameter names must be the definition's, so the quote writes them as they are, `$!v`. What that source could not say, such as a definition that binds a name and also uses the module's function of that name, is an error, and no artifact is written (`tests/modules/generated_exports.pia`, `tests/modules/generated_export_errors.pia`).
 
 ## Compile-time calls
 
