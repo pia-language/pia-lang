@@ -1776,6 +1776,54 @@ private:
   }
 };
 
+// The record static that `op`, an empty block of assembly that is told a
+// buffer's address and says it changes memory (ShareLowering), shares a
+// word of, if any.
+std::optional<llvm::StringRef>
+sharedBy(mlir::Operation *op, const llvm::StringMap<mlir::MemRefType> &packs) {
+  auto share = mlir::dyn_cast<mlir::LLVM::InlineAsmOp>(op);
+  if (!share || !share.getAsmString().empty() ||
+      share.getConstraints() != "r,~{memory}" || share->getNumOperands() != 1)
+    return std::nullopt;
+  Value at = share->getOperand(0);
+  if (auto cast = at.getDefiningOp<mlir::arith::IndexCastOp>())
+    at = cast.getIn();
+  auto pointer = [](Value v) {
+    return v.getDefiningOp<mlir::memref::ExtractAlignedPointerAsIndexOp>();
+  };
+  auto ptr = pointer(at);
+  if (auto add = at.getDefiningOp<mlir::arith::AddIOp>())
+    ptr = pointer(add.getLhs()) ? pointer(add.getLhs()) : pointer(add.getRhs());
+  if (!ptr)
+    return std::nullopt;
+  auto slot = slotOf(ptr.getSource(), packs);
+  return slot ? std::optional(slot->first) : std::nullopt;
+}
+
+// Keeps one share of a record static of those next to each other, one for
+// each field. LLVM lets code that knows one address in a global reach all of
+// it, so the first covers the rest, and each of the rest costs an address
+// worked out and usually spilled: a default heap has about sixty (#1862).
+void mergeShares(mlir::ModuleOp module,
+                 const llvm::StringMap<mlir::MemRefType> &packs) {
+  if (packs.empty())
+    return;
+  llvm::SmallVector<mlir::Operation *> extra;
+  module.walk([&](mlir::Block *block) {
+    llvm::StringSet<> shared;
+    for (mlir::Operation &op : *block) {
+      if (auto pack = sharedBy(&op, packs)) {
+        if (!shared.insert(*pack).second)
+          extra.push_back(&op);
+      } else if (!mlir::isMemoryEffectFree(&op)) {
+        shared.clear();
+      }
+    }
+  });
+  for (mlir::Operation *op : extra)
+    op->erase();
+}
+
 } // namespace
 
 ThreadedArgs collectThreaded(mlir::ModuleOp module) {
@@ -1806,6 +1854,7 @@ passByReference(mlir::ModuleOp module, const ThreadedArgs &threaded,
   for (const auto &name : forced)
     r.force(name.getKey());
   r.run(threaded, fixed, moved);
+  mergeShares(module, packs);
   return moved;
 }
 
