@@ -136,6 +136,7 @@ filegroup(
         "//lib/Pia/Coro:stack",
         "//lib/Pia/Math:cost",
         "//lib/Pia/Math:log",
+        "//lib/Pia/Test:arb",
         "//lib/Pia/Test:gen",
         "//lib/Pia/Theory:assoc",
         "//lib/Pia/Theory:sorted",
@@ -155,6 +156,8 @@ lit_tests(
     data = [
         "Inputs/hof_overloads.pia",
         "Inputs/qualified_concept_args.pia",
+        "Inputs/arb_errors.pia",
+        "Inputs/arb_witness.pia",
         "Inputs/ratio_errors.pia",
         "Inputs/view_box_run.pia",
         "Inputs/view_box_spill_run.pia",
@@ -183,6 +186,7 @@ lit_tests(
         "//lib/Pia:Time.pia",
         "//lib/Pia:Par.pia",
         "//lib/Pia:Exec.pia",
+        "//lib/Pia/Test:Arb.pia",
         "//lib/Pia/Test:Gen.pia",
         "//lib/Pia/Theory:Assoc.pia",
         "//lib/Pia/Theory:Sorted.pia",
@@ -345,6 +349,18 @@ pia_test(
     deps = [
         "//lib/Pia/Core:bit",
         "//lib/Pia/Test:gen",
+    ],
+)
+
+# Pia.Test.Arb's generators and @derive(arbitrary), run (ADR 0101).
+pia_test(
+    name = "arb_cases",
+    src = "Inputs/arb_cases.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Test:arb",
     ],
 )
 
