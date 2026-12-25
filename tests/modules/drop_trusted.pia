@@ -1,0 +1,14 @@
+(* An export that rests on a trusted `drop` is marked `@trusted` in its
+   interface, though no text calls the drop: at a scope's exit, of a
+   record's field or a variant's payload, of a value an assignment replaces
+   and of a temporary (#1731). One that owns nothing with a drop is not.
+// RUN: piac --emit=interface --no-lint -o %t %S/Inputs/drop_trusted.pia
+// RUN: FileCheck %s < %t/Files.Drop.Files.piai
+// CHECK: let scope : (x : u8) -> u8 @trusted
+// CHECK: let field : (x : u8) -> u8 @trusted
+// CHECK: let payload : (x : u8) -> u8 @trusted
+// CHECK: let replaced : (x : u8) -> u8 @trusted
+// CHECK: let temporary : (x : u8) -> u8 @trusted
+// CHECK: let through : (x : u8) -> u8 @trusted
+// CHECK: let plain : (x : u8) -> u8{{$}}
+*)

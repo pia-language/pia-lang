@@ -1,0 +1,34 @@
+(* Where a value with a drop cannot be dropped at the right time, it is an
+   error rather than a leak (#1704, #1708, #1709).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let file = type { fd : i32; log : [u8] }
+let drop (f : moved file) : unit = match f with | { fd; log } -> ()
+let mk (log : [u8]) : file = { fd = 1; log = log }
+let eat (f : moved file) : unit = drop f
+let maybe = type | No | Yes of file
+
+(* A payload was taken out, so the variant is gone in every arm.
+   CHECK: drop_leak_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'm' was consumed by its use as a value
+*)
+let after (m : moved maybe) : unit =
+  let n = (match m with | No -> 0 | Yes f -> 1) in eat_maybe m
+let eat_maybe (m : moved maybe) : unit = ()
+
+(* CHECK: drop_leak_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'f' is consumed on only some paths to here, so whether to drop the value this assignment writes over is unknown; consume it on every path, or on none
+*)
+let maybe_moved (c : bool) (s : [u8]) : unit =
+  let f : mutable file = mk s in (if c then eat f); f <- mk s
+
+(* CHECK: drop_leak_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: '.f' holds a value with a 'drop', which this would write over in place: move the element out, change it, and store it back whole
+*)
+let row = type { f : file; n : u8 }
+let in_place (rows : inout mutable [row]) (s : [u8]) : unit
+  requires len rows > 0 = rows.[0].f <- mk s
+
+(* CHECK: drop_leak_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: the result of 'log_of' borrows from this value, which nothing names, so it would be dropped while it is lent; bind it with 'let' first
+*)
+let log_of (f : file) : borrowed(f) [u8] = f.log
+let lent_from_nothing (s : [u8]) : usize =
+  len (log_of (mk s))

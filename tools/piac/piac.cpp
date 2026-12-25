@@ -2753,11 +2753,62 @@ int main(int argc, char **argv) {
       if (!ignored.hasErrors())
         moduleInit = pia::syntax::moduleInit(*copy, copyImports, diags);
     }
+    // What the program's metaprograms run with.
+    if (!contracts && mode != "--dump-ast" && mode != "--check") {
+      meta.embeds = embedOptions;
+#ifndef PIA_NO_MLIR
+      // A metaprogram may size what it writes by the target, as a tile
+      // of `target_value "vector_bits" / 32` lanes (ADR 0087).
+      meta.target = [&cg, &targetValues](const std::string &name) {
+        return pia::irgen::targetModelValue(cg.triple, name, targetValues);
+      };
+      // A metaprogram may call a proved, ordinary function, which runs
+      // compiled (ADR 0097). It is proved first, as the program will be.
+      pia::comptime::Options ct;
+      ct.file = file;
+      ct.source = code;
+      ct.verify.timeoutMs = solverTimeoutMs;
+      ct.verify.rlimit = solverRlimit;
+      ct.verify.jobs = jobs;
+      ct.verify.intBlast = intBlast;
+      ct.verify.presburger = presburger;
+      ct.verify.presburgerCheck = presburgerCheck;
+      ct.verify.cacheDir = proofCache;
+      ct.meta = meta;
+      ct.memoryMiB = metaMemoryMiB;
+      meta.comptime = pia::comptime::makeHost(std::move(ct));
+#endif
+    }
+    // An interface may export the definition of a function that one of the
+    // module's metaprograms writes, such as a spec function (#1863). It is
+    // the one thing an artifact needs metaprograms run for, on a copy, since
+    // the interface is otherwise the source as written.
+    std::vector<pia::syntax::NodePtr> generated;
+    bool fromMeta = !diags.hasErrors() && !contracts &&
+                    (emitInterface || codegen) &&
+                    pia::syntax::needsGenerated(*tree);
+    if (fromMeta) {
+      pia::syntax::NodePtr copy = pia::syntax::clone(*tree);
+      pia::syntax::Diagnostics ignored; // compiling the program reports them
+      pia::syntax::Diagnostics &to = emitInterface ? diags : ignored;
+      pia::syntax::resolveImports(*copy, ifacePaths, to, nullptr,
+                                  ifaceDepPaths);
+      if (!to.hasErrors()) {
+        pia::testmode::applyTestItems(*copy, test.enabled);
+        pia::meta::Options options = meta;
+        options.generated = &generated;
+        pia::meta::expand(*copy, to, options);
+      }
+    }
     if (!diags.hasErrors() && emitInterface) {
-      for (const pia::syntax::InterfaceArtifact &a :
-           pia::syntax::interfaceArtifacts(*tree, source, literate, diags,
-                                           &embedOptions, &trustedExports, file,
-                                           &moduleInit)) {
+      std::vector<pia::syntax::InterfaceArtifact> artifacts =
+          pia::syntax::interfaceArtifacts(
+              *tree, source, literate, diags, &embedOptions, &trustedExports,
+              file, &moduleInit, fromMeta ? &generated : nullptr);
+      // A refused interface leaves no artifact for an importer to read.
+      if (diags.hasErrors())
+        artifacts.clear();
+      for (const pia::syntax::InterfaceArtifact &a : artifacts) {
         std::string path = pia::cat(output, "/", a.fileName());
         std::ofstream out(path, std::ios::binary);
         out << a.text;
@@ -2798,7 +2849,7 @@ int main(int argc, char **argv) {
       pia::syntax::Diagnostics ignored; // the module check reports them
       provided = pia::syntax::interfaceArtifacts(
           *tree, source, literate, ignored, &embedOptions, &trustedExports, {},
-          &moduleInit);
+          &moduleInit, fromMeta ? &generated : nullptr);
 #ifndef PIA_NO_MLIR
       // The functions the interfaces export as proved, which the verifier
       // must find proved without a trusted item (checked in generateCode).
@@ -2845,31 +2896,6 @@ int main(int argc, char **argv) {
 #endif
     if (!diags.hasErrors() && !contracts && mode != "--dump-ast" &&
         mode != "--check" && !emitInterface) {
-      meta.embeds = embedOptions;
-#ifndef PIA_NO_MLIR
-      // A metaprogram may size what it writes by the target, as a tile
-      // of `target_value "vector_bits" / 32` lanes (ADR 0087).
-      meta.target = [&cg, &targetValues](const std::string &name) {
-        return pia::irgen::targetModelValue(cg.triple, name, targetValues);
-      };
-#endif
-#ifndef PIA_NO_MLIR
-      // A metaprogram may call a proved, ordinary function, which runs
-      // compiled (ADR 0097). It is proved first, as the program will be.
-      pia::comptime::Options ct;
-      ct.file = file;
-      ct.source = code;
-      ct.verify.timeoutMs = solverTimeoutMs;
-      ct.verify.rlimit = solverRlimit;
-      ct.verify.jobs = jobs;
-      ct.verify.intBlast = intBlast;
-      ct.verify.presburger = presburger;
-      ct.verify.presburgerCheck = presburgerCheck;
-      ct.verify.cacheDir = proofCache;
-      ct.meta = meta;
-      ct.memoryMiB = metaMemoryMiB;
-      meta.comptime = pia::comptime::makeHost(std::move(ct));
-#endif
       pia::testmode::applyTestItems(*tree, test.enabled);
       if (metaStats)
         meta.stats = &metaStatsSink;
@@ -2958,6 +2984,8 @@ int main(int argc, char **argv) {
       irgenOptions.embeds = embedOptions;
       irgenOptions.resolvedEmbeds = &cg.embeds;
       irgenOptions.debugNames = cg.debugInfo;
+      irgenOptions.debugPlaces = cg.debugInfo && cg.optLevel == 0;
+      irgenOptions.debugSets = cg.debugInfo && cg.optLevel > 0;
       irgenOptions.moduleState = &moduleState;
       if (test.enabled) {
         irgenOptions.entryPoints = pia::testmode::callers(runCases);

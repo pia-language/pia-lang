@@ -475,7 +475,7 @@ let fold_halves (xs : inout mutable [u8]) : unit
 
 A call gives each `inout` argument its new value when it returns, so nothing else in the call may write the same place, or one of the writes would be lost. `put s (tick s)`, where `tick` writes `s` too, is an error that says to bind `tick s` with `let` first, and so are one variable passed for two `inout` parameters and a lambda that writes it. Two fields of one record are two places (`tests/irgen/inout_twice_errors.pia`, `tests/verify/inout_arguments.pia`).
 
-A record that holds a buffer counts as that buffer. Two parameters whose types share a region share an allocator, not storage, so two buffers it lent are still apart, but one record passed twice, or two records that borrow one buffer, are an error (`tests/irgen/region_overlap_errors.pia`). A record's own borrowed buffers are apart: a record literal or a field assignment that would put one buffer in two fields is an error, so a call may pass two different buffer fields of one record, one to be written, as `Pia.Mem.HashMap` passes its keys, values and tags to one kernel (`tests/irgen/record_buffers_apart.pia`). Two views of one buffer may be two fields when they overlap in no element, which is a goal as at a call: so a heap can carve its books from one mapping, `{ mem = cast m.[0 .. 2048]; bits = cast m.[2048 .. 4096] }`, where a `cast` view counts as the bytes it was made from. Bytes that a local holds only as a loan from a region outlive the local, so such views may leave the function in the record (`tests/verify/record_carve.pia`). Two paths from one value that part at fields each holding their buffers alone, a lease or a linear record, are apart too, so a map may pass its keys, held by a lease, and its slab, held in a linear record, to one kernel (`tests/irgen/owned_records_apart.pia`).
+A record that holds a buffer counts as that buffer. Two parameters whose types share a region share an allocator, not storage, so two buffers it lent are still apart, but one record passed twice, or two records that borrow one buffer, are an error (`tests/irgen/region_overlap_errors.pia`). A record's own borrowed buffers are apart: a record literal or a field assignment that would put one buffer in two fields is an error, so a call may pass two different buffer fields of one record, one to be written, as `Pia.Mem.HashMap` passes its keys, values and tags to one kernel (`tests/irgen/record_buffers_apart.pia`). A record holds its fixed arrays inline, so two array fields, of one record or of records inside it, are always apart, and one call may write `s.key` and read `s.id` (`tests/verify/record_arrays_apart.pia`). Two views of one buffer may be two fields when they overlap in no element, which is a goal as at a call: so a heap can carve its books from one mapping, `{ mem = cast m.[0 .. 2048]; bits = cast m.[2048 .. 4096] }`, where a `cast` view counts as the bytes it was made from. Bytes that a local holds only as a loan from a region outlive the local, so such views may leave the function in the record (`tests/verify/record_carve.pia`). Two paths from one value that part at fields each holding their buffers alone, a lease or a linear record, are apart too, so a map may pass its keys, held by a lease, and its slab, held in a linear record, to one kernel (`tests/irgen/owned_records_apart.pia`).
 
 A value borrowed from another, as `borrowed(p)` in a result type says, keeps its lender from changing while the borrow is live: the lender cannot be moved, assigned, or passed `out` or `inout`, since a write may move what the borrow views. The exception is a parameter marked `@keeps`, which promises that every loan taken from its argument survives the call, and piac checks the promise: the function may write the buffers its parameter holds element by element and change its fields that hold no buffer, but may not replace a buffer, by assignment or by passing it on to a parameter that is not `@keeps`. After such a call a loan still views the same storage, so its length is known, but the call may have written the elements, so what was known of them is forgotten (`tests/verify/borrow_keeps_forget.pia`). So `take` below may be called while an earlier ticket is live, and a hash map's `insert`, which may grow the table and move every entry, may not ([ADR 0103](adr/0103-loans-end-at-writes-unless-kept.md); `tests/verify/borrow_keeps.pia`, `tests/irgen/borrow_keeps_errors.pia`):
 
@@ -661,6 +661,24 @@ let same (p : pixel) (q : pixel) : bool
   ensures result ==> p.r = q.r
 = p = q
 ```
+
+A type with a function `drop (x : moved t) : unit` is dropped at the end of the scope that owns it, on every path that has not moved it. `@derive(drop)` writes that function for a type made of parts that have one: a record drops its fields in declaration order, and a variant the payload of the constructor it holds. What a part's own `drop` requires is a goal of the derived one, so here each file is closed once, with a descriptor its type says is open:
+
+```ocaml
+let close_fd (fd : i32) : unit
+  requires fd >= 0
+= extern "close_fd"
+
+let file = type { fd : i32{0..} }
+let drop (f : moved file) : unit = close_fd f.fd
+
+let copying = type { src : file; dst : file; bytes : u64 } @derive(drop)
+let source = type | Empty | One of file | Copy of copying @derive(drop)
+
+let progress (c : moved copying) : u64 = c.bytes
+```
+
+`progress` owns `c`, so it closes both files after it has read `bytes`.
 
 A record can carry an invariant over its fields, written `where` after its closing brace. Every value of the type keeps it: a function may assume it of each parameter, and must prove it of its result and of each `out` or `inout` parameter it hands back, so no function restates it and none can break it. Here `width` cannot underflow, and `widen` keeps `lo <= hi`:
 

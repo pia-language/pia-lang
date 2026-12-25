@@ -1,0 +1,98 @@
+(* A record static worked on in place through branches (#1862): `spend`
+   stores the record back in each arm of a branch on what `bump` said,
+   and one arm hands it to `bump` again first; `either` stores back what
+   one of two arms made of it. Every call still gets the static's own
+   address, so no arm copies the record through the frame. A type's
+   default heap is used this way: its take stores the heap back in the
+   arm for a full heap and in the arm for a block. `spare`, which nothing
+   calls, does not keep `spend` from seeing the static, as the `drop` of
+   a type no value here needs did a box's.
+
+   `keep` stores the record back in one arm only, and `late` reads the
+   static before it stores, so `bump` must work on a copy in both.
+   static_in_place_paths_test.c runs `run` against the same program in C.
+// RUN: piac -O2 --emit=llvm --no-lint %s 2>/dev/null | FileCheck %s
+// CHECK-LABEL: define i64 @"__pia$StaticInPlacePaths$copied"(
+// CHECK: alloca [96 x i8]
+// CHECK: call {{.*}} @bump({{.*}}, ptr {{.*}}%{{[0-9]+}})
+// CHECK: ret i64
+// CHECK-LABEL: define i64 @"__pia$StaticInPlacePaths$run"(
+// CHECK-NOT: alloca
+// CHECK-COUNT-6: call {{.*}} @bump({{.*}}, ptr {{.*}}@"__pia_static_StaticInPlacePaths$bank.acc_u8_")
+// CHECK-NOT: alloca
+// CHECK: ret i64
+*)
+module StaticInPlacePaths : Api
+
+interface Api @abi(c) = sig
+  let run : (x : u64) -> (d : u8) -> u64
+  let copied : (x : u64) -> (d : u8) -> u64
+end
+
+(* Twelve words, more than registers carry: ten counters and a slice. *)
+let acc = type { w0 : u64; w1 : u64; w2 : u64; w3 : u64; w4 : u64; w5 : u64; w6 : u64; w7 : u64; w8 : u64; w9 : u64; seen : [u8] }
+
+let bank = let (t : type) => type { v : t }
+
+let bank.acc (t : type) : mutable acc = { w0 = 1; w1 = 2; w2 = 3; w3 = 4; w4 = 5; w5 = 6; w6 = 7; w7 = 8; w8 = 9; w9 = 10; seen = [] }
+
+let data : [u8; 3] = [5; 6; 7]
+
+(* Recursion keeps `bump` out of line. *)
+let bump (q : inout mutable acc) (x : u64) (d : u8) : bool
+  decreases d
+= q.w0 <- q.w0 +| x;
+  q.w9 <- q.w9 ^ x;
+  q.w4 <- q.w4 +| q.w0;
+  if d = 0 then (q.seen <- data; q.w9 % 2 = 0) else bump q (x / 2) (d - 1)
+
+(* Three ways out, each storing the record back. *)
+let spend (t : type) (x : u64) (d : u8) : int{1..4}
+= let q : mutable = bank.acc t in
+  let even = bump q x d in
+  if even then (bank.acc t <- q; 1)
+  else if x > 1000 then (bank.acc t <- q; 2)
+  else
+    (let again = bump q (x +| 1) d in
+     bank.acc t <- q;
+     if again then 3 else 4)
+
+(* One store, after a branch that may have changed the record. *)
+let either (t : type) (x : u64) (d : u8) : int{5..7}
+= let q : mutable = bank.acc t in
+  let even = bump q x d in
+  let n : mutable int{5..7} = 5 in
+  (if even then n <- 6
+   else (let again = bump q (x +| 7) d in if again then n <- 7 else ()));
+  bank.acc t <- q;
+  n
+
+let spare (x : u64) (d : u8) : u64 = spend<u8> x d
+
+let keep (t : type) (x : u64) (d : u8) : unit
+= let q : mutable = bank.acc t in
+  let even = bump q x d in
+  if even then bank.acc t <- q else ()
+
+let late (t : type) (x : u64) (d : u8) : u64
+= let q : mutable = bank.acc t in
+  let even = bump q x d in
+  let before = bank.acc t in
+  bank.acc t <- q;
+  before.w0
+
+let total (t : type) : u64
+= let q = bank.acc t in
+  q.w0 +| q.w4 +| q.w9 +| q.w1 +| q.w8 +| (if len q.seen = 3 then 100 else 0)
+
+let run (x : u64) (d : u8) : u64
+= let a = spend<u8> x d in
+  let b = either<u8> (x +| 3) d in
+  let c = spend<u8> (x +| a) d in
+  let ways : u64 = a + 10 * b + 100 * c in
+  ways ^ total<u8>
+
+let copied (x : u64) (d : u8) : u64
+= keep<u8> x d;
+  let first = late<u8> (x +| 2) d in
+  first ^ total<u8>

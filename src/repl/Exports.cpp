@@ -230,10 +230,11 @@ mlir::OwningOpRef<mlir::ModuleOp> reachable(mlir::ModuleOp m,
   return out;
 }
 
-std::string digest(mlir::ModuleOp m) {
+std::string digest(mlir::Operation *op) {
   std::string text;
   llvm::raw_string_ostream os(text);
-  m.print(os);
+  // Without the local scope, each print numbers the whole module first.
+  op->print(os, mlir::OpPrintingFlags().useLocalScope());
   auto hash = llvm::SHA256::hash(llvm::arrayRefFromStringRef(text));
   return std::string(hash.begin(), hash.end());
 }

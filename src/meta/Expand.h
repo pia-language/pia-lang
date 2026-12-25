@@ -47,6 +47,10 @@ struct Options {
   // comparisons a generator's cases never decide (ADR 0093); null drops
   // them.
   std::vector<syntax::Diagnostic> *notes = nullptr;
+  // Where each `let` a metaprogram writes goes as it was written, before its
+  // operators expand, for the interface that exports its definition
+  // (syntax::needsGenerated); null keeps none.
+  std::vector<syntax::NodePtr> *generated = nullptr;
   // What `test_seed ()` gives a metaprogram: `piac --seed=N`, which the
   // test generators mix into every sampling seed (ADR 0093, section 4).
   uint64_t testSeed = 0;
