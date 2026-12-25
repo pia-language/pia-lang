@@ -15,6 +15,7 @@ exports_files([
     "Math.pia",
     "Par.pia",
     "Range.pia",
+    "Repl.pia",
     "Scalar.pia",
     "Simd.pia",
     "Time.pia",
@@ -133,4 +134,14 @@ pia_library(
     src = "Wrap.pia",
     lean_receipts = [":wrap_proof"],
     target_compatible_with = PIA_TARGETS,
+)
+
+# Pia.Repl (ADR 0139, step 6): sessions of proved Pia code inside a Pia
+# program, over the C interface of //src/embed, which a program that uses it
+# links. tests/embed/repl.pia runs it.
+pia_library(
+    name = "repl",
+    src = "Repl.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Core:option"],
 )

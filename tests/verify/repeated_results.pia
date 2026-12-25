@@ -1,0 +1,46 @@
+(* A callee that returns one value twice, in two fields of its record: its
+   caller knows both, so the callee's `ensures` says as much as it proved
+   (#1747).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let dep = type { a : u8; b : u8; c : u8 }
+let spec gd (d : dep) : bool = d.b = d.c
+let zero () : u8 ensures result = 0 = 0
+let mk (t : u8) : dep
+  ensures gd result
+= let n = zero in { a = t; b = n; c = n }
+let use (t : u8) : dep
+  ensures gd result
+= mk t
+
+let two = type { x : [u8; 4]; y : [u8; 4] }
+let ones (n : u8) : [u8; 4]
+  ensures forall (k in 0 .. 4). result.[k] = n
+= [n; n; n; n]
+let pair (n : u8) : two
+  ensures forall (k in 0 .. 4). result.x.[k] = n && result.y.[k] = n
+= let l = ones n in { x = l; y = l }
+let use_pair (n : u8) : two
+  ensures forall (k in 0 .. 4). result.x.[k] = n && result.y.[k] = n
+= pair n
+
+(* Wrong: nothing says `a` is what `b` is. *)
+let wrong (t : u8) : dep
+  ensures result.a = result.b
+= mk t
+
+(* Expected report, in order.
+// CHECK: repeated_results.pia:8:18: proved: the postcondition holds [presburger]
+// CHECK: repeated_results.pia:10:3: proved: the postcondition holds [presburger]
+// CHECK: repeated_results.pia:13:3: proved: the postcondition holds [presburger]
+// CHECK: repeated_results.pia:19:4: proved: the index is within bounds [intervals]
+// CHECK: repeated_results.pia:19:7: proved: the index is within bounds [intervals]
+// CHECK: repeated_results.pia:19:10: proved: the index is within bounds [intervals]
+// CHECK: repeated_results.pia:19:13: proved: the index is within bounds [intervals]
+// CHECK: repeated_results.pia:18:3: proved: the postcondition holds [smt]
+// CHECK: repeated_results.pia:21:3: proved: the postcondition holds [smt]
+// CHECK: repeated_results.pia:24:3: proved: the postcondition holds [smt]
+// CHECK: repeated_results.pia:29:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: t = {{-?[0-9]+}}
+// CHECK: 10 proved, 1 failed, 0 skipped
+*)

@@ -1,5 +1,8 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_test")
 load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//tests/lit:lit.bzl", "lit_tests")
+load("//tools/piac:pia.bzl", "pia_binary")
 load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
 # The C interface of an embedded session (src/embed/pia.h), used from C.
@@ -76,4 +79,40 @@ cc_test(
     srcs = ["doc_example.c"],
     linkopts = ["-lpthread"],
     deps = ["//src/embed"],
+)
+
+# The Pia interface, lib/Pia/Repl.pia, from a Pia program: it exits 0 when
+# every step went as it should.
+pia_binary(
+    name = "repl_run",
+    testonly = True,
+    src = "repl_run.pia",
+    cc_deps = ["//src/embed:from_pia"],
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:repl",
+        "//lib/Pia/Core:option",
+    ],
+)
+
+sh_test(
+    name = "repl_run_test",
+    srcs = ["repl_run_test.sh"],
+    args = ["$(rootpath :repl_run)"],
+    data = [":repl_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# What its types keep a program from doing.
+lit_tests(
+    name = "repl_error_tests",
+    srcs = ["repl_errors.pia"],
+    data = [
+        "Inputs/repl_own_type.pia",
+        "Inputs/repl_own_word.pia",
+        "//lib/Pia:Repl.pia",
+        "//lib/Pia/Core:Option.pia",
+        "//lib/Pia/Core:Order.pia",
+    ],
+    tools = ["//tools/piac"],
 )

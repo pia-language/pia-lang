@@ -22,8 +22,10 @@
    TRUST: fn_c_refs.pia:{{[0-9]+}}:1: trusted: that the function reference C passes as 'f' to 'apply_ext' meets step
    TRUST: fn_c_refs.pia:{{[0-9]+}}:1: trusted: that C calls the function reference passed as 'f' to 'maybe_c' only as option<step> requires
    TRUST: fn_c_refs.pia:{{[0-9]+}}:1: trusted: that the function reference 'find_c' returns meets option<step>
+   TRUST: fn_c_refs.pia:{{[0-9]+}}:1: trusted: that the function reference 'look_up_step' returns meets option<step>
+   TRUST: fn_c_refs.pia:{{[0-9]+}}:1: trusted: that the function reference 'look_up_wide' returns meets option<wide>
    TRUST: fn_c_refs.pia:{{[0-9]+}}:1: trusted: that C calls the function reference passed as 'f' to 'measure_c' only as measure requires
-   TRUST: 15 trusted items
+   TRUST: 19 trusted items
 *)
 module FnCRefs : Calls
 
@@ -37,6 +39,7 @@ interface Calls @abi(c) = sig
   let give : (k : u8) -> step
   let run_maybe : (pass : bool) -> (x : u8) -> u8
   let run_found : (k : u8) -> (x : u8) -> u8
+  let run_looked_up : (x : u8) -> (y : u64) -> u64
   let measure = type (xs : [u8]) -> u32 ensures result <= len xs
   let count_c : (xs : [u8]) -> u32
   let pick_measure : (k : u8) -> (xs : [u8]) -> u32
@@ -89,6 +92,20 @@ let run_found (k : u8) (x : u8) : u8 =
   match find_c k with
   | Some f -> if x < 100 then f x else x
   | None -> 255
+
+(* One C symbol that gives functions of two types, as dlsym does. *)
+let wide = type (x : u64) -> u64 requires x < 1000 ensures result < 2000
+let look_up_step (k : u8) : option step ensures true = extern "look_up_c"
+let look_up_wide (k : u8) : option wide ensures true = extern "look_up_c"
+
+let run_looked_up (x : u8) (y : u64) : u64 =
+  match look_up_step 0 with
+  | None -> 5000
+  | Some f ->
+    (match look_up_wide 1 with
+     | None -> 6000
+     | Some g ->
+       if x < 100 && y < 1000 then (if f x > 50 then g y else y) else 0)
 
 (* A reference whose parameter is a slice: C calls it with a pointer and a
    length, and Pia calls through it. *)

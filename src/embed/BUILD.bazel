@@ -1,5 +1,6 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
 load("//tools:copts.bzl", "PIA_COPTS")
+load("//tools:link.bzl", "LTO_OBJECTS_LINKOPTS")
 
 # Pia sessions in another program: a C interface (ADR 0139,
 # docs/embedding.md).
@@ -14,10 +15,63 @@ cc_library(
     copts = PIA_COPTS,
     strip_include_prefix = "/src",
     visibility = ["//visibility:public"],
+    alwayslink = True,
     deps = [
         "//src/repl",
         "//src/support:cat",
         "//src/verify:solve",
         "@llvm-project//llvm:Support",
     ],
+)
+
+# What lib/Pia/Repl.pia calls.
+cc_library(
+    name = "from_pia",
+    srcs = ["FromPia.cpp"],
+    visibility = ["//visibility:public"],
+    alwayslink = True,
+    deps = [":embed"],
+)
+
+# Both as one shared library, which releases ship in lib/ with pia.h
+# (.github/workflows/ci.yml), for a program that is built without Bazel:
+#
+#   cc -o prog prog.c -I$PIA/include -L$PIA/lib -lpia -Wl,-rpath,$PIA/lib
+#
+# It exports only what starts with pia_, so the LLVM and Z3 in it cannot meet
+# another copy in the program. The `pia` tool of a release is in it too
+# (tools/pia/main.c), so the download has their code once.
+_SHARED = [
+    ":embed",
+    ":from_pia",
+    "//tools/pia:tool",
+]
+
+cc_binary(
+    name = "libpia.so",
+    additional_linker_inputs = ["exports.lds"],
+    linkopts = [
+        "-Wl,--gc-sections",
+        "-Wl,-soname,libpia.so",
+        "-Wl,--version-script=$(location exports.lds)",
+    ],
+    linkshared = True,
+    linkstatic = True,
+    target_compatible_with = ["@platforms//os:linux"],
+    visibility = ["//visibility:public"],
+    deps = _SHARED,
+)
+
+cc_binary(
+    name = "libpia.dylib",
+    linkopts = [
+        "-Wl,-dead_strip",
+        "-Wl,-install_name,@rpath/libpia.dylib",
+        "-Wl,-exported_symbol,_pia_*",
+    ] + LTO_OBJECTS_LINKOPTS,
+    linkshared = True,
+    linkstatic = True,
+    target_compatible_with = ["@platforms//os:macos"],
+    visibility = ["//visibility:public"],
+    deps = _SHARED,
 )

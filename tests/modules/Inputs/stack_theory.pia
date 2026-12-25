@@ -1,0 +1,19 @@
+(* A theory with its model, which refines_imported_theory.pia implements. *)
+module Lib.St : Sts
+interface Sts = sig
+  let theory Stack
+end
+let theory Stack = sig
+  let sort stack
+  let spec empty : stack
+  let spec size : (s : stack) -> int
+  let spec push : (s : stack) -> (v : u32) -> stack
+  let axiom empty_size ensures size empty = 0
+  let axiom push_size (s : stack) (v : u32) ensures size (push s v) = size s + 1
+end
+let model counts : Stack = struct
+  let sort stack = int
+  let spec empty : int = 0
+  let spec size (s : int) : int = s
+  let spec push (s : int) (v : u32) : int = s + 1
+end

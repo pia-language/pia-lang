@@ -8,6 +8,7 @@
 #include <tuple>
 #include <vector>
 
+#include "sema/State.h"
 #include "support/Cat.h"
 #include "syntax/Compilation.h"
 #include "syntax/Interfaces.h"
@@ -790,11 +791,12 @@ std::string erasedSource(const std::string &cname, const Node &concept,
         op.thunks.push_back(cat(theory, "_thunk_", q->name, "_", t));
       const bool dropped = drops.count(t) != 0;
       if (dropped) {
-        // The descriptor's drop entry: the type's drop, called on the
-        // object the box holds.
+        // The descriptor's drop entry: it owns the object the box holds,
+        // which is dropped as any value is at the end of its scope, by the
+        // type's drop or, when it has none, by its fields' (#1801).
         op.drop = cat(theory, "_dropthunk_", t);
         src += cat("let ", op.drop, " (", self, " : moved ", t, ") : unit",
-                   dropCosts, "\n= drop ", self, "\n\n");
+                   dropCosts, "\n= ()\n\n");
       }
       ops[pack] = op;
       const std::string holdsT = cat(theory, ".holds_", t);
@@ -1698,30 +1700,18 @@ droppedTypes(const Node &program,
     if (item->kind != NodeKind::LetItem || item->text != "drop" ||
         item->kids.empty() || item->kids[0]->kind != NodeKind::Params)
       continue;
-    // Module state (src/sema/State.cpp) has put a `borrowed inout mutable
-    // [s; 1]` parameter before the others for each state the drop uses.
     const Node &ps = *item->kids[0];
-    size_t states = 0;
-    while (states < ps.kids.size() &&
-           ps.kids[states]->kind == NodeKind::Param &&
-           !ps.kids[states]->kids.empty() &&
-           ps.kids[states]->kids[0]->kind == NodeKind::Annot &&
-           ps.kids[states]->kids[0]->kids.size() > 1 &&
-           ps.kids[states]->kids[0]->kids[1]->kind == NodeKind::ArrayType &&
-           hasWord(ps.kids[states]->kids[0]->kids[0]->text, "inout"))
-      ++states;
-    if (ps.kids.size() != states + 1 ||
-        ps.kids[states]->kind != NodeKind::Param ||
-        ps.kids[states]->kids.empty())
+    if (ps.kids.size() != 1 || ps.kids[0]->kind != NodeKind::Param ||
+        ps.kids[0]->kids.empty())
       continue;
-    const Node &annot = *ps.kids[states]->kids[0];
+    const Node &annot = *ps.kids[0]->kids[0];
     if (annot.kind != NodeKind::Annot || annot.kids.size() < 2 ||
         annot.kids[1]->kind != NodeKind::TypeName)
       continue;
     if (!hasWord(annot.kids[0]->text, "moved"))
       continue;
     out.insert(annot.kids[1]->text);
-    if (states > 0 && stateful)
+    if (stateful && !sema::statesTaken(*item).empty())
       (*stateful)[annot.kids[1]->text] = item.get();
   }
   return out;
@@ -2124,6 +2114,8 @@ void expandErasedBoxes(
   std::string box = unsized.empty() ? std::string() : *unsized.begin();
   std::map<std::string, const Node *> statefulDrops;
   std::set<std::string> drops = droppedTypes(program, &statefulDrops);
+  if (facts)
+    drops.insert(facts->dropped.begin(), facts->dropped.end());
   LeaseNames lease = leaseNames(program);
   // What `take` and `consume` return when the box holds another type:
   // one error for every concept.
@@ -2160,9 +2152,8 @@ void expandErasedBoxes(
         if (d == statefulDrops.end())
           continue;
         std::string states;
-        const Node &ps = *d->second->kids[0];
-        for (size_t i = 0; i + 1 < ps.kids.size(); ++i)
-          append(states, i ? ", '" : "'", ps.kids[i]->text, "'");
+        for (const std::string &state : sema::statesTaken(*d->second))
+          append(states, states.empty() ? "'" : ", '", state, "'");
         std::string message;
         append(message, "a box over '", c, "' holds a '", t,
                "', whose drop uses the module state ", states,
@@ -2242,7 +2233,8 @@ void expandErasedBoxes(
           k->flags += k->flags.empty() ? "box_op" : " box_op";
         }
       if (k->kind == NodeKind::LetItem &&
-          (k->text == "widen" || k->text == "erased_" + mangle(c) + "_check"))
+          (k->text == "widen" || k->text == "make" || k->text == "make_in" ||
+           k->text == "erased_" + mangle(c) + "_check"))
         k->flags += k->flags.empty() ? "box_widen" : " box_widen";
       // The stubs for requirements a box cannot forward.
       if (k->kind == NodeKind::LetItem)

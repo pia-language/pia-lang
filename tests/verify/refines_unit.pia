@@ -1,0 +1,45 @@
+(* A function that implements a theory's may return `result unit e`: it
+   updates its value, or says why it did not (ADR 0102, section 5). What it
+   assumes is trusted once, and not again for its copy in the model.
+// RUN: piac --verify --trust-report %s | FileCheck %s
+   CHECK: refines_unit.pia:33:3: the theory 'Count.count' is refined by 'counter': 4 operations proved
+   CHECK: refines_unit.pia:44:3: trusted: the 'assume' in 'bounded'
+   CHECK-NEXT: 1 trusted item
+   CHECK: proved: 'try_up' implements 'Count.up'
+   CHECK: proved: 'bounded' implements 'Count.up'
+   CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
+
+@trusted
+
+let theory Count = sig
+  let sort count
+  let spec none : count
+  let spec size : (c : count) -> int
+  let spec up : (c : count) -> count
+  let axiom none_size ensures size none = 0
+  let axiom up_size (c : count) ensures size (up c) = size c + 1
+end
+
+let model ints : Count = struct
+  let sort count = int
+  let spec none : int = 0
+  let spec size (c : int) : int = c
+  let spec up (c : int) : int = c + 1
+end
+
+let counter = type { spec of_ : Count.count; n : u32 }
+  where int n = Count.size of_
+  @refines(Count.count, view)
+let spec view (c : counter) : Count.count = c.of_
+
+let zero () : counter @implements(Count.none) = { of_ = Count.none; n = 0 }
+let read (c : counter) : u32 @implements(Count.size) = c.n
+
+let try_up (c : inout mutable counter) : result unit u8 @implements(Count.up)
+= if c.n >= 1000 then Err 1
+  else (c <- { of_ = Count.up c.of_; n = c.n + 1 }; Ok ())
+
+let bounded (c : inout mutable counter) : unit @implements(Count.up)
+= assume (c.n < 1000);
+  c <- { of_ = Count.up c.of_; n = c.n + 1 }

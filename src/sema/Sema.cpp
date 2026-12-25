@@ -2081,14 +2081,6 @@ bool isTypeParam(const Node &p) {
          p.kids[0]->kids[1]->kind == NodeKind::TypeKind;
 }
 
-bool usesState(const Node &item) {
-  return llvm::any_of(item.kids[0]->kids, [](const syntax::NodePtr &p) {
-    return p->kind == NodeKind::Param && !p->kids.empty() &&
-           p->kids[0]->kind == NodeKind::Annot &&
-           p->kids[0]->kids[0]->flags == "state";
-  });
-}
-
 bool isUnitDomain(const Node &domain) {
   return domain.text.empty() && domain.kids.size() > 1 &&
          domain.kids[1]->kind == NodeKind::UnitType;

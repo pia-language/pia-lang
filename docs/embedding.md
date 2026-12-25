@@ -2,7 +2,7 @@
 
 A program can hold Pia sessions of its own and give them definitions while it runs: a database that compiles each query, a server that takes rules from its operators, a tool that lets people script it. Each definition is proved before it joins the session, as in [`pia repl`](repl.md), and a cell that is not proved changes nothing. The library has a C interface, [`src/embed/pia.h`](https://github.com/pia-language/pia-lang/blob/main/src/embed/pia.h), and [ADR 0139](adr/0139-embedded-repl-sessions.md) has the design.
 
-What works today is submitting cells, within limits, cancelling them, calling a definition from C through a pointer that follows its redefinitions, and forking a session. The Pia interface comes next ([#1607](https://github.com/pia-language/pia-lang/issues/1607)).
+What works today is submitting cells, within limits, cancelling them, calling a definition from C through a pointer that follows its redefinitions, and forking a session. A Pia program does the same through [`Pia.Repl`](#from-a-pia-program), where misuse does not compile.
 
 ## A first session
 
@@ -26,7 +26,13 @@ int main(void) {
 }
 ```
 
-With Bazel, a C or C++ target depends on `//src/embed`. The releases do not have the library yet.
+With Bazel, a C or C++ target depends on `//src/embed`. Without it, use what comes in the [toolchain download](agents.md), from the next minor release on: `lib/libpia.so` (`libpia.dylib` on macOS) and `include/embed/pia.h`. With `PIA` as the folder of `piac`, such as `~/.local/pia`:
+
+```sh
+cc -o host host.c -I$PIA/include -L$PIA/lib -lpia -Wl,-rpath,$PIA/lib
+```
+
+The library exports only names that start with `pia_`, so the LLVM and Z3 inside it cannot meet another copy in your program. The `pia` tool runs from the same file. To run the program on another machine, take the library along and give the link an rpath that finds it there.
 
 Every submission ends in one status, and only the first one changes the session:
 
@@ -117,6 +123,65 @@ No limit stops code that runs. So a session defines and does not run: it refuses
 ## Modules
 
 A cell can `import` a compiled module, as in [`pia repl`](repl.md). `pia_options_add_interface_path` names a directory of `.piai` files, and `pia_options_add_module` an object file.
+
+## From a Pia program
+
+`Pia.Repl` is the same library for a program written in Pia. `R.exports "f" t` declares `f`, which gives the session's own function `f` as a [function reference](tour.md) of the arrow type `t`:
+
+<!-- example: priced.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Repl.Repl as R
+import Pia.Core.Option.Optional
+
+let rule = type (cents : int{0..1000000}) -> u32
+  ensures result <= cents
+
+R.exports "discount" rule
+R.submits "add_default" "let discount (cents : int{0..1000000}) : u32 = 0"
+
+(* The price under the rule that `text` defines, or the full price if the
+   session refuses the text or what it defines is not a `rule`. *)
+let price (s : R.session) (text : [u8]) (cents : int{0..1000000}) : u32
+  ensures result <= cents
+= let _ = R.installed (R.redefine s text) in
+  match discount s with
+  | None -> cents
+  | Some f -> cents - f cents
+
+let main () : i32 =
+  match R.options_new with
+  | None -> 1
+  | Some options ->
+    (let made = R.start options in
+     R.options_free options;
+     match made with
+     | None -> 1
+     | Some s ->
+       (let ready = R.installed (add_default s) in
+        R.finish s;
+        if ready then 0 else 1))
+```
+
+`price` proves that it never subtracts too much, whatever text arrives while the program runs. The proof rests on the contract of `rule`, which the session proves of a function before it gives it out:
+
+```console
+$ piac --emit=interface -o . lib/Pia/Core/Order.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Core/Option.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Repl.pia
+$ piac --verify --iface-path=. --trust-report priced.pia
+...
+priced.pia:7:1: trusted: that the function reference 'c_discount' returns meets Pia.Core.Option.option<rule>
+...
+```
+
+- **A session, its options and a receipt are `@linear`**, so a path that forgets to end one does not compile, nor does using one after its end.
+- **A reference is lent from its session.** Calling it after `R.finish s`, or returning it without `borrowed(s)`, does not compile, also when a record or another function has carried it there.
+- **The contract travels as text**, since the session proves it in an environment of its own. So `exports` takes contracts that mean the same there: integer, range, float and `bool` types and arrays and slices of them, core operations, `len`, indexing, `old`, `if` and quantifiers. It refuses anything that names the program's own types or functions.
+- **`check_f`** says why there is no `f`: it gives the receipt of the export. `R.text` and `R.json` copy a receipt's words into a buffer of the caller's.
+- **The trust report** lists the library's functions and each exported contract. The program trusts the session for them, and the session proves them.
+
+A Bazel `pia_binary` that uses it has `//lib/Pia:repl` in its `deps` and `//src/embed:from_pia` in its `cc_deps`. A [`coal`](coal.md#programs-that-embed-sessions) package only imports it: coal links the library that came with `piac`. Submitting proves the cell on the thread that calls. A sender that a scheduler can start is planned for a later release ([#1730](https://github.com/pia-language/pia-lang/issues/1730)).
 
 ## What can go wrong
 

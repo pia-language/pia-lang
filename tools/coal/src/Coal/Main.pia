@@ -205,7 +205,8 @@ let link (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (ps : C
       Coal.Command.word b (Coal.Path.bare q);
       Coal.Command.word b k_program_o;
       Coal.Native.link_in ps k_line.[0 .. 0] b q;
-      Coal.Native.link_runtime s calls k_line.[0 .. 0] b;
+      let embeds = Coal.Build.has_module p Coal.Native.sessions in
+      Coal.Native.link_shipped s calls embeds k_line.[0 .. 0] b;
       Coal.Command.finish b;
       if room = false || one = false || made = false || Coal.Command.run b env err err went = false then
         (Coal.Site.say err m_link; false)
@@ -364,6 +365,7 @@ let build (moving : bool) (then' : aim) (jobs : int{1..64}) (toml : [u8]) (ws : 
     else if Coal.Build.interfaces s p w b q env err buf = false then false
     else (
       Coal.Native.say_all ps err;
+      (if Coal.Build.has_module p Coal.Native.sessions then Coal.Native.say_sessions err);
       let c : mutable [u8; 32] = zeros in
       let compiled = Coal.Native.compile s ps b q env err buf c in
       let key : mutable [u8; 16384] = zeros in

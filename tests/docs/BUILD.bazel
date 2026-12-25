@@ -169,6 +169,22 @@ py_test(
     main = "doc_examples_test.py",
 )
 
+# The embedding page (docs/embedding.md): its Pia example imports Pia.Repl.
+# tests/embedding compiles and runs its C.
+py_test(
+    name = "embedding_docs_test",
+    srcs = ["doc_examples_test.py"],
+    args = ["$(rootpath //tools/piac)", "$(rootpath //docs:embedding.md)"],
+    data = [
+        "//docs:embedding.md",
+        "//lib/Pia:Repl.pia",
+        "//lib/Pia/Core:Option.pia",
+        "//lib/Pia/Core:Order.pia",
+        "//tools/piac",
+    ],
+    main = "doc_examples_test.py",
+)
+
 # The JSON page (docs/json.md): its examples import the library, so the
 # library's sources are data, which the page builds interfaces from as
 # `lib/...` (ADR 0045).

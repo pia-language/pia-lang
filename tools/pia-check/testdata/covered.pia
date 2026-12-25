@@ -1,6 +1,6 @@
 (* What check_test.sh checks the coverage of: a precondition at a call, a
-   postcondition, an invariant, an assertion, and a call within a formula,
-   which raises no goal. *)
+   postcondition, an invariant, an assertion, a call within a formula,
+   which raises no goal, and an instance that rests on its generic's proof. *)
 let spec half (x : u8) : u8
   requires x <= 200
 = x / 2
@@ -10,10 +10,15 @@ let clip (x : u8) (lo : u8) (hi : u8) : u8
   ensures lo <= result && result <= hi
 = if x < lo then lo else if x > hi then hi else x
 
+let size (t : type) (xs : [t]) : usize
+  ensures result = len xs
+= len xs
+
 let total (xs : [u8]) : usize
   requires len xs <= 1000
 = let n : mutable usize = 0 in
-  for i in 0 .. len xs
+  let m = size xs in
+  for i in 0 .. m
     invariant n <= i * 200
   do n <- n + clip xs.[i] 1 200 done;
   assert (forall (k in 0 .. 3). half k <= 1);

@@ -1,0 +1,44 @@
+(* A generic type that implements a theory over types (ADR 0102, section
+   5): the sort takes the type's own parameters, and each function is
+   proved once for every one of them.
+// RUN: piac --verify --trust-report %s | FileCheck %s
+*)
+let theory Cell = let (t : type) => sig
+  let sort seq
+  let spec none : seq
+  let spec size : (s : seq) -> int
+  let spec push : (s : seq) -> (v : t) -> seq
+  let axiom none_size ensures size none = 0
+  let axiom push_size (s : seq) (v : t) ensures size (push s v) = size s + 1
+end
+
+let model counts : Cell = struct
+  let sort seq = int
+  let spec none : seq = 0
+  let spec size (s : seq) : int = s
+  let spec push (s : seq) (v : t) : seq = s + 1
+end
+
+let run = let (k : type) =>
+  type { spec abs : Cell.seq k; last : k; n : u32 } where int n = Cell.size abs
+  @refines(Cell.seq k, seen)
+let spec seen (k : type) (b : run k) : Cell.seq k = b.abs
+
+let blank (k : type) (v : k) : run k @implements(Cell.none)
+= { abs = Cell.none; last = v; n = 0 }
+
+let count (k : type) (b : run k) : u32 @implements(Cell.size) = b.n
+
+let grow (k : type) (s : run k) (v : k) : run k @implements(Cell.push)
+  requires s.n < 100
+= { abs = Cell.push s.abs v; last = v; n = s.n + 1 }
+
+let use (b : run u8) : u32
+  requires b.n < 3
+  ensures int result = Cell.size b.abs + 1
+= count (grow b 3u8)
+
+(* CHECK: refines_generic.pia:24:3: the theory 'Cell.seq' is refined by 'run': 3 operations proved
+   CHECK: proved: 'grow' implements 'Cell.push'
+   CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)

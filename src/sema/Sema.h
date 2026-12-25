@@ -570,10 +570,6 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
 // Whether a parameter is a type parameter: `(t : type)`.
 bool isTypeParam(const syntax::Node &param);
 
-// Whether a function takes its module's state, as the parameters
-// `rewriteState` gave it.
-bool usesState(const syntax::Node &item);
-
 // Whether a function type's domain is `()`: `() -> t` takes nothing.
 bool isUnitDomain(const syntax::Node &domain);
 

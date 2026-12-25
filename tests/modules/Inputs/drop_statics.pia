@@ -1,0 +1,18 @@
+(* A module whose generic type counts its drops in a static, for
+   statics_dropped.pia. *)
+module Demo.Counted : Counted
+
+interface Counted = sig
+  let cell = let (t : type) => type { v : t }
+  let drop : (t : type) -> (x : moved cell t) -> unit
+  let drops : (t : type) -> (x : borrowed cell t) -> u32
+end
+
+let cell = let (t : type) => type { v : t }
+
+let cell.n (t : type) : mutable u32 = 0
+
+let drop (t : type) (x : moved cell t) : unit
+= match x with | { v } -> cell.n t <- cell.n t +| 1
+
+let drops (t : type) (x : borrowed cell t) : u32 = cell.n t

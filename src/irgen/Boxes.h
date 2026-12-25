@@ -63,6 +63,9 @@ bool isConceptBox(const std::string &name);
 struct ViewFacts {
   std::map<std::string, std::map<std::string, syntax::SourceLoc>> spills;
   std::map<std::string, std::set<std::string>> lent;
+  // The types boxed as a concept that own something to drop, in a field
+  // too, which only their fields' types tell.
+  std::set<std::string> dropped;
 };
 
 // The bytes a box's line holds inline on every target: a 64-byte line,

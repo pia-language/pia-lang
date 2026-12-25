@@ -1,0 +1,28 @@
+(* An importer of a type that implements a theory (ADR 0102, section 5)
+   proves its own code through the theory, from what the interface says of
+   each function, and is asked nothing about how the type implements it.
+// RUN: piac --verify %S/Inputs/refined_tally.pia | FileCheck --check-prefix=MOD %s
+// RUN: piac --emit=interface -o %t %S/Inputs/refined_tally.pia
+// RUN: piac --emit=obj -o %t/stacks.o %S/Inputs/refined_tally.pia
+// RUN: pia-cert dump %t/stacks.o | FileCheck --check-prefix=CERT %s
+// RUN: piac --verify --trust-report --iface-path=%t %s | FileCheck %s
+*)
+import Lib.Stacks.Stacks
+
+let three () : u32
+  ensures result = 3
+= let t = Lib.Stacks.put Lib.Stacks.none 7 in
+  let t' = Lib.Stacks.put t 8 in
+  Lib.Stacks.depth (Lib.Stacks.put t' 9)
+
+(* MOD: proved: 'put' implements 'Stack.push'
+   MOD: {{[0-9]+}} proved, 0 failed, 0 skipped
+   CERT: refines tally Stack.stack Stack.empty by none (goal)
+   CERT-NEXT: refines tally Stack.stack Stack.size by depth (goal)
+   CERT-NEXT: refines tally Stack.stack Stack.push by put (goal)
+   CERT-NEXT: refines tally Stack.stack Stack.peak (spec-only)
+   CHECK-NOT: is refined by
+   CHECK: 0 trusted items
+   CHECK: refines_import.pia:[[#]]:3: proved: the postcondition holds
+   CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)
