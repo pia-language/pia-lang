@@ -422,6 +422,9 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
     for (Value b : adaptor.getBuffer()) {
       auto load = make<LoadOp>(rw, op.getLoc(), elementOf(b.getType()), b, index);
       if (!fields.empty()) shareBounds(rw, load);
+      // Its slices are the element's, or only shared by it (#1715).
+      if (mlir::Attribute shared = op->getAttr("pia.shared"))
+        load->setAttr("pia.shared", shared);
       fields.push_back(load);
     }
     llvm::SmallVector<llvm::SmallVector<Value>> results;
@@ -574,8 +577,12 @@ struct HavocOthersLowering
       return mlir::failure();
     Value iv = adaptor.getIv().front();
     Value owner = op.getOwner() ? adaptor.getOwner().front() : Value();
-    for (Value b : adaptor.getBuffer())
-      make<contract::HavocOthersOp>(rw, op.getLoc(), b, iv, owner)
+    // `pia.written` names the buffer `iv` holds the new contents of, so
+    // each field's buffer is written from the same field's (#1735).
+    bool written = op->hasAttr("pia.written");
+    for (auto [k, b] : llvm::enumerate(adaptor.getBuffer()))
+      make<contract::HavocOthersOp>(rw, op.getLoc(), b,
+                                    written ? adaptor.getIv()[k] : iv, owner)
           ->setAttrs(op->getAttrDictionary());
     rw.eraseOp(op);
     return mlir::success();
@@ -834,6 +841,8 @@ struct TriggerLowering : mlir::OpConversionPattern<contract::TriggerOp> {
 // A box's own ops (ADR 0046) take the object and the box as values: each
 // record operand or result becomes its leaves, in order, and the op keeps
 // its attributes, so codegen sees the object's fields and the box's words.
+// An `abort ()` where a record is wanted is one of its fields' types, the
+// same way (#1744).
 template <typename Op> struct FlattenLowering : mlir::OpConversionPattern<Op> {
   using mlir::OpConversionPattern<Op>::OpConversionPattern;
   mlir::LogicalResult matchAndRewrite(
@@ -1132,18 +1141,19 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
   });
 
   mlir::RewritePatternSet patterns(ctx);
-  patterns.add<
-      RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
-      HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
-      SliceLowering, LenLowering, MovedLowering, ViewLowering, AddressLowering,
-      RecMakeLowering, RecPayloadLowering, RegionLowering, StateLowering,
-      CopyLowering, TriggerLowering, FlattenLowering<BoxPackOp>,
-      FlattenLowering<BoxCallOp>, FlattenLowering<BoxHoldsOp>,
-      FlattenLowering<BoxUnpackOp>, FlattenLowering<BoxEmptyOp>,
-      FlattenLowering<BoxDropOp>, FlattenLowering<BoxGiveOp>,
-      FlattenLowering<ClosureEnvOp>, FlattenLowering<ClosureUnpackOp>,
-      FlattenLowering<ClosureStoreOp>, QuantifierLowering<contract::ForallOp>,
-      QuantifierLowering<contract::ExistsOp>>(types, ctx);
+  patterns
+      .add<RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
+           HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
+           SliceLowering, LenLowering, MovedLowering, ViewLowering,
+           AddressLowering, RecMakeLowering, RecPayloadLowering, RegionLowering,
+           StateLowering, CopyLowering, TriggerLowering,
+           FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
+           FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
+           FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
+           FlattenLowering<BoxGiveOp>, FlattenLowering<ClosureEnvOp>,
+           FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>,
+           FlattenLowering<AbortOp>, QuantifierLowering<contract::ForallOp>,
+           QuantifierLowering<contract::ExistsOp>>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   // A call keeps its attributes, as a box op does: MLIR's own call

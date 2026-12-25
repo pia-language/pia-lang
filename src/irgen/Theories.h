@@ -44,6 +44,15 @@ struct TheoryInfo {
   // the type, whose hypotheses the verifier shows satisfiable.
   std::map<std::string, std::pair<std::string, std::string>> carriers;
   std::set<std::string> named;
+  // `m.applies.a` -> the model check's proof that the axiom T.a can apply
+  // in m: a lemma over its parameters and `requires`, whose hypotheses the
+  // verifier shows satisfiable (ADR 0102, section 2). `T.applies.a`, with
+  // no model, asks the same of a theory with no model in Pia, over its
+  // other axioms.
+  struct Applies {
+    std::string model, axiom, requirement;
+  };
+  std::map<std::string, Applies> applies;
   std::map<std::string, std::string> modelOf;   // a model's item -> model
   std::map<std::string, std::string> modelled;  // theory -> its model
   // A theory whose model is foreign (its spec functions are `extern`) ->

@@ -68,6 +68,9 @@ Rule btreeImportsCost();
 // `weight`; bounds name `cost of same`, `cost of hash` or `cost of
 // release`. Retires eq-weight and ord-less-cost.
 Rule dropWeight();
+// ADR 0102, section 2 (#751): an axiom whose `requires` never holds is an
+// error.
+Rule axiomNeverApplies();
 
 } // namespace pia::migrate
 

@@ -1,0 +1,51 @@
+(* What --verify proves, pia-solve proves from the goal files (#1838), as
+   //tools/pia-solve:goal_files_test checks of this file.
+   A goal of a file with a model is first tried in the model's copy of its
+   function, where a counterexample settles it. --verify asks a goal under a
+   guard again without that copy, so it hid two false counterexamples there:
+   the copy left out the guards, and a spec function given the slice that
+   another returns had any value.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// CHECK: 0 failed
+*)
+
+let theory Bytes = sig
+  let sort seq
+  let spec at : (s : seq) -> (i : usize) -> u8
+  let spec seen : (b : [u8]) -> seq
+  let axiom seen_at (b : [u8]) (i : usize) @trigger(at (seen b) i)
+    requires i < len b
+    ensures at (seen b) i = b.[i]
+end
+
+let model slices : Bytes = struct
+  let sort seq = [u8]
+  let spec at (s : [u8]) (i : usize) : u8 = if i < len s then s.[i] else 0
+  let spec seen (b : [u8]) : [u8] = b
+end
+
+let lemma one (m : [u8]) (i : usize) : unit
+  requires i < len m
+  ensures m.[i] = Bytes.at (Bytes.seen m) i
+= ()
+
+let lemma all (m : [u8]) (n : usize) : unit
+  requires n <= len m
+  ensures forall (i in 0 .. len m - n). m.[n + i] = Bytes.at (Bytes.seen m) (n + i)
+= for i in 0 .. len m - n
+    invariant forall (j in 0 .. i). m.[n + j] = Bytes.at (Bytes.seen m) (n + j)
+  do one m (n + i) done
+
+let theory Byte = sig
+  let sort cell
+  let spec value : (s : cell) -> u8
+end
+
+let model bytes : Byte = struct
+  let sort cell = u8
+  let spec value (s : u8) : u8 = s
+end
+
+\ The index is within bounds only under the guard before it.
+let spec holds (s : Byte.cell) (b : [u8]) (i : usize) : bool
+= Byte.value s = 0 && i < len b && b.[i] = Byte.value s
