@@ -1,0 +1,421 @@
+(* Coal.Evidence: reads the seals, verdicts and manifests that piac and
+   pia-solve write (ADR 0115, amendment 2; docs/provenance.md, "Verdicts,
+   manifests and seals").
+
+   Each reader's contract says exactly which bytes it takes, by spec
+   functions that follow the documented layout: Some for those, None for
+   every other input. A reader looks at each byte a bounded number of
+   times, stays inside the buffer whatever it holds, and ends.
+
+   Nothing is copied. A result gives offsets into the buffer. A position
+   past any buffer, max usize, stands for "no such place" in the specs and
+   in the code, so that both say a layout as a chain of ends. *)
+module Coal.Evidence : Evidence
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+
+interface Evidence = sig
+  (** A part of the buffer: b.[lo .. hi]. *)
+  let span = type { lo : usize; hi : usize } where lo <= hi
+
+  (** The largest buffer read: far past any file, far short of max usize. *)
+  let spec small : (b : [u8]) -> bool
+  (** The big-endian u32 at b.[at .. at + 4], or 0 where there is none. *)
+  let spec be32 : (b : [u8]) -> (at : usize) -> u32
+  (** Where the field at `at` ends, its length being its first 4 bytes, or
+      max usize when it is not all in the buffer. *)
+  let spec field_end : (b : [u8]) -> (at : usize) -> usize
+  (** Where k fields from `at` on end. *)
+  let spec fields_end : (b : [u8]) -> (at : usize) -> (k : u32) -> usize
+  (** Where the list at `at` ends: its number of fields, then the fields. *)
+  let spec list_end : (b : [u8]) -> (at : usize) -> usize
+
+  (** Whether b starts with these six letters, 0 and 1. *)
+  let spec named : (b : [u8]) -> (n0 : u8) -> (n1 : u8) -> (n2 : u8) -> (n3 : u8) -> (n4 : u8) -> (n5 : u8) -> bool
+  (** Whether the byte at `at` is below n: a flag, or one of n choices. *)
+  let spec below : (b : [u8]) -> (at : usize) -> (n : u8) -> bool
+
+  (** Whether the field "mldsa65+ed25519" is at p. *)
+  let spec algorithm : (b : [u8]) -> (p : usize) -> bool
+  (** Whether b is a sealed file, by its form alone: whose signature it
+      carries, and whether it holds, is for a caller to check. *)
+  let spec is_seal : (b : [u8]) -> bool
+  (** A sealed file's parts: what is sealed, the key id's 32 bytes and the
+      signature's 3,373. *)
+  let seal = type { statement : span; key : span; signature : span }
+  let read_seal : (b : [u8]) -> Pia.Core.Option.option seal
+    requires small b
+    ensures (match result with
+      | Some s -> is_seal b && s.statement.lo = 12 && s.statement.hi = field_end b 8
+                  && s.key.lo = s.statement.hi + 19 && s.key.hi = s.key.lo + 32
+                  && s.signature.lo = s.key.hi + 4 && s.signature.hi = len b
+      | None -> is_seal b = false)
+
+  (** Whether b is a verdict. *)
+  let spec is_verdict : (b : [u8]) -> bool
+  (** Where a verdict's flag for "decided with every axiom" is. *)
+  let spec fallback_at : (b : [u8]) -> usize
+  (** What a build needs of a verdict: the goal file's hash is
+      b.[8 .. 40] and the solver signature b.[40 .. 72]. *)
+  let verdict = type { proved : bool; fallback : bool; how : span }
+  let read_verdict : (b : [u8]) -> Pia.Core.Option.option verdict
+    requires small b
+    ensures (match result with
+      | Some v -> is_verdict b && 72 < len b && fallback_at b < len b
+                  && v.proved = (b.[72] = 1) && v.fallback = (b.[fallback_at b] = 1)
+                  && v.how.lo = 77 && v.how.hi = field_end b 73
+      | None -> is_verdict b = false)
+
+  (** Where a manifest's goal at `at` has its flag for a query with every
+      axiom, and where the goal ends. *)
+  let spec every_at : (b : [u8]) -> (at : usize) -> usize
+  let spec goal_end : (b : [u8]) -> (at : usize) -> usize
+  (** Where a manifest's goal i is; past its last goal, where they end. *)
+  let spec goal_at : (b : [u8]) -> (i : u32) -> usize
+  (** How many goals a manifest lists. *)
+  let spec goals : (b : [u8]) -> u32
+  (** Whether b.[p .. e] comes before b.[q .. f], byte by byte. *)
+  let spec precedes : (b : [u8]) -> (p : usize) -> (e : usize) -> (q : usize) -> (f : usize) -> bool
+    requires p <= e && e <= len b && q <= f && f <= len b
+  (** Whether the key of the goal at q comes after that of the goal at p. *)
+  let spec after : (b : [u8]) -> (p : usize) -> (q : usize) -> bool
+  (** Whether goal i's key comes after the key of the goal before it. *)
+  let spec ascends : (b : [u8]) -> (i : u32) -> bool
+  (** Whether the first k goals are in b, in order. *)
+  let spec in_order : (b : [u8]) -> (k : u32) -> bool
+  (** Whether b is a manifest. *)
+  let spec is_manifest : (b : [u8]) -> bool
+  (** The hash of the piac that wrote it is b.[8 .. 40], the solver
+      signature b.[40 .. 72]. *)
+  let manifest = type { options : span; count : u32; first : usize }
+  let read_manifest : (b : [u8]) -> Pia.Core.Option.option manifest
+    requires small b
+    ensures (match result with
+      | Some m -> is_manifest b && m.count = goals b && m.first = goal_at b 0
+                  && m.options.lo = 76 && m.options.hi = field_end b 72
+      | None -> is_manifest b = false)
+
+  (** One goal of a manifest: its key, its goal file's hash, whether it has
+      a query with every axiom, and where the next goal is. *)
+  let goal = type { key : span; hash : span; every : bool; next : usize }
+  let read_goal : (b : [u8]) -> (i : u32) -> (at : usize) -> goal
+    requires small b && is_manifest b && i < goals b && at = goal_at b i
+    ensures result.next = goal_at b (i + 1) && result.next <= len b
+    ensures result.key.lo = at + 4 && result.key.hi = field_end b at
+    ensures result.hash.lo = result.key.hi && result.hash.hi = result.hash.lo + 32
+    ensures result.hash.hi <= len b
+    ensures every_at b at < len b && result.every = (b.[every_at b at] = 1)
+end
+
+let span = type { lo : usize; hi : usize } where lo <= hi
+
+let spec small (b : [u8]) : bool = len b <= 0x1000'0000'0000'0000
+
+let spec be32 (b : [u8]) (at : usize) : u32
+= if at <= len b && 4 <= len b - at then
+    (let b0 : u32 = b.[at] in let b1 : u32 = b.[at + 1] in
+     let b2 : u32 = b.[at + 2] in let b3 : u32 = b.[at + 3] in
+     ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3))
+  else 0
+
+let spec field_end (b : [u8]) (at : usize) : usize
+= if at <= len b && 4 <= len b - at && be32 b at <= len b - at - 4
+  then at + 4 + be32 b at else max usize
+
+let spec fields_end (b : [u8]) (at : usize) (k : u32) : usize
+  decreases k
+= if k = 0 then at else field_end b (fields_end b at (k - 1))
+
+let u32_at (b : [u8]) (at : usize) : u32
+  requires at <= len b && 4 <= len b - at
+  ensures result = be32 b at
+= let b0 : u32 = b.[at] in let b1 : u32 = b.[at + 1] in
+  let b2 : u32 = b.[at + 2] in let b3 : u32 = b.[at + 3] in
+  ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3)
+
+let field (b : [u8]) (at : usize) : usize
+  requires small b
+  ensures result = field_end b at
+= if at <= len b && 4 <= len b - at then
+    (let n = u32_at b at in
+     if n <= len b - at - 4 then at + 4 + n else max usize)
+  else max usize
+
+let spec list_end (b : [u8]) (at : usize) : usize @opaque
+= if at <= len b && 4 <= len b - at then fields_end b (at + 4) (be32 b at) else max usize
+
+(* A place that is not in the buffer has no fields after it. *)
+let lemma stays_bad (b : [u8]) (at : usize) (i : u32) (k : u32) : unit
+  requires small b && i <= k && fields_end b at i = max usize
+  ensures fields_end b at k = max usize
+  decreases k
+= if k = i then () else stays_bad b at i (k - 1)
+
+let list (b : [u8]) (at : usize) : usize
+  requires small b
+  ensures result = list_end b at
+  ensures result <= len b || result = max usize
+  with list_end
+= if at <= len b && 4 <= len b - at then
+    (let n = u32_at b at in
+     let p : mutable usize = at + 4 in
+     let i : mutable u32 = 0 in
+     while i < n && p <= len b
+       invariant i <= n && p = fields_end b (at + 4) i
+       invariant p <= len b || p = max usize
+       decreases n - i
+     do
+       p <- field b p;
+       i <- i + 1
+     done;
+     if p = max usize then stays_bad b (at + 4) i n else ();
+     p)
+  else max usize
+
+(* Eight bytes that start a file: a six-letter name, 0 and 1. *)
+let spec named (b : [u8]) (n0 : u8) (n1 : u8) (n2 : u8) (n3 : u8) (n4 : u8) (n5 : u8) : bool
+= 8 <= len b && b.[0] = n0 && b.[1] = n1 && b.[2] = n2 && b.[3] = n3
+  && b.[4] = n4 && b.[5] = n5 && b.[6] = 0 && b.[7] = 1
+
+let is_named (b : [u8]) (n0 : u8) (n1 : u8) (n2 : u8) (n3 : u8) (n4 : u8) (n5 : u8) : bool
+  ensures result = named b n0 n1 n2 n3 n4 n5
+= 8 <= len b && b.[0] = n0 && b.[1] = n1 && b.[2] = n2 && b.[3] = n3
+  && b.[4] = n4 && b.[5] = n5 && b.[6] = 0 && b.[7] = 1
+
+(* The field "mldsa65+ed25519" at p. *)
+let spec algorithm (b : [u8]) (p : usize) : bool
+= p <= len b && 19 <= len b - p && be32 b p = 15
+  && b.[p + 4] = 109 && b.[p + 5] = 108 && b.[p + 6] = 100 && b.[p + 7] = 115
+  && b.[p + 8] = 97 && b.[p + 9] = 54 && b.[p + 10] = 53 && b.[p + 11] = 43
+  && b.[p + 12] = 101 && b.[p + 13] = 100 && b.[p + 14] = 50 && b.[p + 15] = 53
+  && b.[p + 16] = 53 && b.[p + 17] = 49 && b.[p + 18] = 57
+
+let is_algorithm (b : [u8]) (p : usize) : bool
+  requires small b
+  ensures result = algorithm b p
+= p <= len b && 19 <= len b - p && u32_at b p = 15
+  && b.[p + 4] = 109 && b.[p + 5] = 108 && b.[p + 6] = 100 && b.[p + 7] = 115
+  && b.[p + 8] = 97 && b.[p + 9] = 54 && b.[p + 10] = 53 && b.[p + 11] = 43
+  && b.[p + 12] = 101 && b.[p + 13] = 100 && b.[p + 14] = 50 && b.[p + 15] = 53
+  && b.[p + 16] = 53 && b.[p + 17] = 49 && b.[p + 18] = 57
+
+let seal = type { statement : span; key : span; signature : span }
+
+(* "PIASEL" 0 1; the statement, not empty; the algorithm's name; the key
+   id; the signature. Behind the statement that is 19 + 32 + 4 + 3,373
+   bytes. *)
+let spec is_seal (b : [u8]) : bool
+= named b 80 73 65 83 69 76 && field_end b 8 <= len b && be32 b 8 > 0
+  && algorithm b (field_end b 8) && len b - field_end b 8 = 3428
+  && be32 b (field_end b 8 + 51) = 3373
+
+let read_seal (b : [u8]) : Pia.Core.Option.option seal
+= if is_named b 80 73 65 83 69 76 then
+    (let e = field b 8 in
+     if e <= len b && u32_at b 8 > 0 && is_algorithm b e && len b - e = 3428
+        && u32_at b (e + 51) = 3373 then
+       Some { statement = { lo = 12; hi = e };
+              key = { lo = e + 19; hi = e + 51 };
+              signature = { lo = e + 55; hi = len b } }
+     else None)
+  else None
+
+(* A byte of b below n: a flag, or one of a few choices. *)
+let spec below (b : [u8]) (at : usize) (n : u8) : bool = at < len b && b.[at] < n
+
+let is_below (b : [u8]) (at : usize) (n : u8) : bool
+  ensures result = below b at n
+= at < len b && b.[at] < n
+
+(* Where a verdict's list of axioms ends, behind the method and two u64s. *)
+let spec fallback_at (b : [u8]) : usize @opaque
+= if field_end b 73 <= len b then list_end b (field_end b 73 + 16) else max usize
+
+(* "PIAVRD" 0 1, two hashes, proved, method, cost, clauses, axioms, then
+   fallback, answer, undecided, ownAxioms, withoutAxioms, and the values. *)
+let spec is_verdict (b : [u8]) : bool
+= named b 80 73 65 86 82 68 && below b 72 2
+  && fallback_at b <= len b && 5 <= len b - fallback_at b
+  && below b (fallback_at b) 2 && below b (fallback_at b + 1) 3
+  && below b (fallback_at b + 2) 2 && below b (fallback_at b + 3) 2
+  && below b (fallback_at b + 4) 2 && list_end b (fallback_at b + 5) = len b
+
+let verdict = type { proved : bool; fallback : bool; how : span }
+
+let read_verdict (b : [u8]) : Pia.Core.Option.option verdict
+  with fallback_at
+= if is_named b 80 73 65 86 82 68 && is_below b 72 2 then
+    (let m = field b 73 in
+     if m <= len b then
+       (let f = list b (m + 16) in
+        if f <= len b && 5 <= len b - f && is_below b f 2 && is_below b (f + 1) 3
+           && is_below b (f + 2) 2 && is_below b (f + 3) 2 && is_below b (f + 4) 2
+           && list b (f + 5) = len b then
+          Some { proved = b.[72] = 1; fallback = b.[f] = 1; how = { lo = 77; hi = m } }
+        else None)
+     else None)
+  else None
+
+(* A goal: its key, a hash, axioms, premises, a flag, and with the flag the
+   axioms of its query with every axiom. *)
+let spec every_at (b : [u8]) (at : usize) : usize @opaque
+= if small b && field_end b at <= len b && list_end b (field_end b at + 32) <= len b
+  then list_end b (list_end b (field_end b at + 32)) else max usize
+
+let spec goal_end (b : [u8]) (at : usize) : usize @opaque
+= if every_at b at < len b then
+    (if b.[every_at b at] = 0 then every_at b at + 1
+     else if b.[every_at b at] = 1 then list_end b (every_at b at + 1)
+     else max usize)
+  else max usize
+
+let spec goals (b : [u8]) : u32
+= if field_end b 72 <= len b then be32 b (field_end b 72) else 0
+
+let spec goal_at (b : [u8]) (i : u32) : usize @opaque
+  decreases i
+= if i = 0 then (if field_end b 72 <= len b then field_end b 72 + 4 else max usize)
+  else goal_end b (goal_at b (i - 1))
+
+(* Whether the bytes b.[p .. e] come before b.[q .. f], byte by byte. *)
+let spec precedes (b : [u8]) (p : usize) (e : usize) (q : usize) (f : usize) : bool
+  decreases f - q
+= if q = f then false else if p = e then true
+  else if b.[p] = b.[q] then precedes b (p + 1) e (q + 1) f else b.[p] < b.[q]
+
+(* Whether the key of the goal at q comes after the key of the goal at p. *)
+let spec after (b : [u8]) (p : usize) (q : usize) : bool @opaque
+= if small b && field_end b p <= len b && field_end b q <= len b
+  then precedes b (p + 4) (field_end b p) (q + 4) (field_end b q) else false
+
+let is_after (b : [u8]) (p : usize) (q : usize) : bool
+  requires small b
+  ensures result = after b p q
+  with after
+= let e = field b p in
+  let f = field b q in
+  if e <= len b && f <= len b then
+    (let x : mutable usize = p + 4 in
+     let y : mutable usize = q + 4 in
+     while x < e && y < f && b.[x] = b.[y]
+       invariant x <= e && y <= f
+       invariant precedes b x e y f = precedes b (p + 4) e (q + 4) f
+       decreases f - y
+     do
+       x <- x + 1;
+       y <- y + 1
+     done;
+     if y = f then false else if x = e then true else b.[x] < b.[y])
+  else false
+
+let spec ascends (b : [u8]) (i : u32) : bool
+= i = 0 || after b (goal_at b (i - 1)) (goal_at b i)
+
+let spec in_order (b : [u8]) (k : u32) : bool @opaque
+  decreases k
+= k = 0 || in_order b (k - 1) && goal_at b k <= len b && ascends b (k - 1)
+
+(* "PIAMAN" 0 1, two hashes, the options, how many goals, and the goals. *)
+let spec is_manifest (b : [u8]) : bool
+= named b 80 73 65 77 65 78 && field_end b 72 <= len b && 4 <= len b - field_end b 72
+  && in_order b (goals b) && goal_at b (goals b) = len b
+
+(* One more goal: where it ends, and whether the goals are still in order. *)
+let lemma one_more (b : [u8]) (i : u32) : unit
+  requires i < max u32
+  ensures goal_at b (i + 1) = goal_end b (goal_at b i)
+  ensures in_order b (i + 1) <==> (in_order b i && goal_at b (i + 1) <= len b
+                                   && ascends b i)
+  with goal_at, in_order
+= ()
+
+let lemma none_yet (b : [u8]) : unit
+  requires field_end b 72 <= len b && small b
+  ensures goal_at b 0 = field_end b 72 + 4 && in_order b 0
+  with goal_at, in_order
+= ()
+
+(* Goals in order are in order as far as any one of them. *)
+let lemma so_far (b : [u8]) (i : u32) (k : u32) : unit
+  requires i <= k && in_order b k
+  ensures in_order b i
+  decreases k
+  with in_order
+= if i = k then () else so_far b i (k - 1)
+
+let lemma out_of_order (b : [u8]) (i : u32) (k : u32) : unit
+  requires i <= k && in_order b i = false
+  ensures in_order b k = false
+  decreases k
+  with in_order
+= if i = k then () else out_of_order b i (k - 1)
+
+let manifest = type { options : span; count : u32; first : usize }
+
+let goal = type { key : span; hash : span; every : bool; next : usize }
+
+(* Where the goal's flag is. *)
+let every (b : [u8]) (at : usize) : usize
+  requires small b
+  ensures result = every_at b at
+  with every_at
+= let k = field b at in
+  if k <= len b then
+    (let a = list b (k + 32) in
+     if a <= len b then list b a else max usize)
+  else max usize
+
+let skip_goal (b : [u8]) (at : usize) : usize
+  requires small b
+  ensures result = goal_end b at
+  with goal_end
+= let f = every b at in
+  if f < len b then
+    (if b.[f] = 0 then f + 1 else if b.[f] = 1 then list b (f + 1) else max usize)
+  else max usize
+
+let read_manifest (b : [u8]) : Pia.Core.Option.option manifest
+= if is_named b 80 73 65 77 65 78 then
+    (let o = field b 72 in
+     if o <= len b && 4 <= len b - o then
+       (let n = u32_at b o in
+        let p : mutable usize = o + 4 in
+        let before : mutable usize = 0 in
+        let i : mutable u32 = 0 in
+        none_yet b;
+        while i < n && p <= len b
+          invariant i <= n && n = goals b
+          invariant p <= len b ==> p = goal_at b i && in_order b i
+          invariant p <= len b && i > 0 ==> before = goal_at b (i - 1)
+          invariant p > len b ==> in_order b n = false
+          decreases n - i
+        do
+          let e = skip_goal b p in
+          let fits = e <= len b && (i = 0 || is_after b before p) in
+          one_more b i;
+          if fits then (before <- p; p <- e) else (out_of_order b (i + 1) n; p <- max usize);
+          i <- i + 1
+        done;
+        if p = len b then
+          Some { options = { lo = 76; hi = o }; count = n; first = o + 4 }
+        else None)
+     else None)
+  else None
+
+(* What the end of a goal in the buffer says of its parts. *)
+let lemma parts (b : [u8]) (at : usize) : unit
+  requires small b && goal_end b at <= len b
+  ensures field_end b at <= len b && 32 <= len b - field_end b at
+  ensures every_at b at < len b
+  with goal_end, every_at, list_end
+= ()
+
+let read_goal (b : [u8]) (i : u32) (at : usize) : goal
+= one_more b i;
+  so_far b (i + 1) (goals b);
+  parts b at;
+  let k = field b at in
+  let f = every b at in
+  { key = { lo = at + 4; hi = k }; hash = { lo = k; hi = k + 32 };
+    every = b.[f] = 1; next = skip_goal b at }

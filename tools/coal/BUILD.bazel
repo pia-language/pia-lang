@@ -1,0 +1,54 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//tools/piac:pia.bzl", "pia_binary", "pia_library")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+# coal, Pia's build tool, written in Pia (ADR 0138). Its modules are in
+# src/, where coal itself will look for them.
+
+package(default_visibility = ["//visibility:public"])
+
+# Reads the seals, verdicts and manifests that piac and pia-solve write.
+pia_library(
+    name = "evidence",
+    src = "src/Coal/Evidence.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+pia_binary(
+    name = "evidence_run",
+    src = "tests/evidence_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":evidence",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
+# It takes the files that the compiler's own reader takes, damaged ones
+# included, and reads the same from them.
+sh_test(
+    name = "evidence_test",
+    size = "small",
+    srcs = ["tests/evidence_test.sh"],
+    args = [
+        "$(rootpath :evidence_run)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-solve)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath //tests/verify:loops.pia)",
+    ],
+    data = [
+        ":evidence_run",
+        "//tests/verify:loops.pia",
+        "//tools/pia-cert",
+        "//tools/pia-solve",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
