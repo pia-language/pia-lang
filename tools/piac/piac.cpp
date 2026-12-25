@@ -218,6 +218,7 @@
 #include "gpu/Place.h"
 #include "gpu/Spirv.h"
 #include "irgen/IRGen.h"
+#include "irgen/Refinements.h"
 #include "irgen/Target.h"
 #include "irgen/Theories.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -989,6 +990,51 @@ bool loweringProved(const pia::codegen::Lowering &l,
   return stated;
 }
 
+// A type that refines a sort of a theory (ADR 0102, section 5), as IRGen
+// records it in `pia.refines`, with what became of its obligations.
+struct Refined {
+  std::string type, sort, where;
+  unsigned proved = 0, trusted = 0, unproved = 0, specOnly = 0;
+  std::vector<std::pair<std::string, std::string>> functions;
+};
+
+std::vector<Refined>
+refinedTheories(mlir::ModuleOp module,
+                const std::vector<pia::verify::Outcome> &outcomes) {
+  std::vector<Refined> out;
+  auto all = module->getAttrOfType<mlir::ArrayAttr>("pia.refines");
+  if (!all)
+    return out;
+  std::map<std::string, bool> proved; // a claim -> whether each goal of it is
+  for (const pia::verify::Outcome &o : outcomes) {
+    auto it = proved.emplace(o.claim, true).first;
+    it->second &= o.status == pia::verify::Status::Proved;
+  }
+  for (mlir::Attribute a : all) {
+    std::vector<std::string> parts;
+    for (mlir::Attribute s : mlir::cast<mlir::ArrayAttr>(a))
+      parts.push_back(mlir::cast<mlir::StringAttr>(s).getValue().str());
+    Refined r;
+    r.type = parts[0];
+    r.sort = parts[1];
+    r.where = parts[2];
+    for (size_t i = 3; i + 2 < parts.size(); i += 3) {
+      if (parts[i + 1].empty()) {
+        ++r.specOnly;
+        continue;
+      }
+      auto it =
+          proved.find(pia::irgen::implementsClaim(parts[i + 1], parts[i]));
+      ++(parts[i + 2] == "trusted"          ? r.trusted
+         : it != proved.end() && it->second ? r.proved
+                                            : r.unproved);
+      r.functions.emplace_back(parts[i], parts[i + 1]);
+    }
+    out.push_back(std::move(r));
+  }
+  return out;
+}
+
 void printTrustReport(
     mlir::ModuleOp module, const pia::verify::Stats &stats,
     const std::vector<pia::verify::Outcome> &outcomes,
@@ -1031,6 +1077,23 @@ void printTrustReport(
       os << where.str() << ": the theory '" << theory.str()
          << "' means what its reference model '" << model.str() << "' says\n";
     }
+  // The types that refine a theory (ADR 0102, section 5): each function that
+  // implements one of the theory's was proved to, or is C, whose contract is
+  // trusted.
+  for (const Refined &r : refinedTheories(module, outcomes)) {
+    os << r.where << ": the theory '" << r.sort << "' is refined by '" << r.type
+       << "': " << r.proved << (r.proved == 1 ? " operation" : " operations")
+       << " proved";
+    if (r.trusted)
+      os << ", " << r.trusted << " trusted";
+    if (r.unproved)
+      os << ", " << r.unproved << " unproved";
+    if (r.specOnly)
+      os << ", " << r.specOnly << " only specified";
+    os << "\n";
+    for (const auto &[operation, function] : r.functions)
+      os << "  '" << function << "' implements '" << operation << "'\n";
+  }
   // `import T trusting`: the grants.
   if (auto grants = module->getAttrOfType<mlir::ArrayAttr>("pia.trusting"))
     for (mlir::Attribute g : grants) {
@@ -1137,6 +1200,9 @@ void printTrustReport(
     ++n;
   }
   for (auto f : module.getOps<mlir::func::FuncOp>()) {
+    // A function's copy in a theory's model trusts what the function does.
+    if (f->hasAttr("pia.witness_of"))
+      continue;
     // A foreign model's extern has no contract of its own: the theory's
     // axioms are its contract, and each is listed below.
     if (auto sym = f->getAttrOfType<mlir::StringAttr>("pia.extern");
@@ -1539,6 +1605,19 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
     for (const pia::codegen::Lowering &l : lowerings)
       if (!loweringProved(l, outcomes))
         cert->trusted.push_back({"lowering", l.function, l.hash, l.ops});
+    // What implements each theory (ADR 0102, section 5).
+    if (auto all = module->getAttrOfType<mlir::ArrayAttr>("pia.refines"))
+      for (mlir::Attribute a : all) {
+        auto parts = mlir::cast<mlir::ArrayAttr>(a);
+        auto part = [&](size_t i) {
+          return mlir::cast<mlir::StringAttr>(parts[i]).getValue().str();
+        };
+        for (size_t i = 3; i + 2 < parts.size(); i += 3)
+          cert->refines.push_back({part(0), part(1), part(i), part(i + 1),
+                                   part(i + 1).empty()        ? "spec-only"
+                                   : part(i + 2) == "trusted" ? "trusted"
+                                                              : "goal"});
+      }
     for (const auto &[lemma, p] : verifyOptions.leanProofs) {
       if (!p.proved)
         continue;

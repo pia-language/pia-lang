@@ -89,6 +89,7 @@ struct Imported {
   std::set<std::string> items;     // `Image.Png.decode`
   std::set<std::string> types;     // `Image.Png.pixel`
   std::set<std::string> ctors;     // `Image.Png.Truncated`
+  std::set<std::string> theories;  // `Pia.Theory.Assoc.Assoc`
   std::map<std::string, std::string> aliases;      // `Png` -> `Image.Png`
   std::map<std::string, std::string> unqualified;  // `decode` -> `Image.Png.decode`
 };
@@ -170,7 +171,9 @@ void rewrite(Node &root, const Imported &imp, Diagnostics &diags) {
       if (auto d = dotted(n)) {
         *d = unalias(*d, imp);
         // A type, as the operand of `size_of (M.t a)`, names it too.
-        if (imp.items.count(*d) || imp.types.count(*d)) {
+        // So does a theory, as the operand of `@refines(M.T, view)`.
+        if (imp.items.count(*d) || imp.types.count(*d) ||
+            imp.theories.count(*d)) {
           n.kind = N::Name;
           n.text = *d;
           n.kids.clear();
@@ -383,7 +386,8 @@ void qualify(Node &root, const std::string &module,
       std::string head = n.text.substr(0, n.text.find('.'));
       if ((n.kind == N::TypeName || n.kind == N::TypeInst ||
            n.kind == N::SigInclude) &&
-          members.count(head) && !typeParams->count(head))
+          (members.count(head) || theories.count(head)) &&
+          !typeParams->count(head))
         n.text = cat(module, ".", n.text);
     }
     for (size_t i = n.kids.size(); i-- > 0;) {
@@ -2538,6 +2542,7 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
         std::string qualified = cat(module, ".", def.text);
         if (!imported.insert(cat(qualified, " = theory")).second)
           continue;
+        imp.theories.insert(qualified);
         bool modelled = theoriesListed.at(def.text);
         std::vector<std::string> axioms;
         for (const NodePtr &m : def.kids) {

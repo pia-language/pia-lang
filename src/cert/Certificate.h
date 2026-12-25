@@ -97,6 +97,16 @@
 // and the Lean term it is, to the end of the line:
 //
 //   pinned reals rsin Real.sin
+//
+// Format 9 adds what implements a theory (ADR 0102, section 5): for each type
+// marked `@refines` and each function of the theory over the sort, the type,
+// the sort, the theory's function, the function that implements it or `-`,
+// and what that rests on. `goal` is a goal of this module, proved unless a
+// `trusted unproved` line lists it, `trusted` a foreign function's contract,
+// and `spec-only` a function the theory marks as one no code implements:
+//
+//   refines tally Stack.stack Stack.push put goal
+//   refines tally Stack.stack Stack.peak - spec-only
 
 #ifndef PIA_CERT_CERTIFICATE_H
 #define PIA_CERT_CERTIFICATE_H
@@ -110,7 +120,7 @@
 namespace pia::cert {
 
 // The newest format this code reads and writes.
-inline constexpr unsigned kFormat = 8;
+inline constexpr unsigned kFormat = 9;
 
 // The Pia ABI version (docs/abi.md, ADR 0073): the calling convention, the
 // canonical interface serialisation and what a certificate means. Bump it
@@ -151,6 +161,16 @@ struct LeanFact {
   std::vector<std::pair<std::string, std::string>> pins;
 };
 
+// One function of a theory, for a type that refines a sort of it (ADR 0102,
+// section 5).
+struct Refines {
+  std::string type;      // `tally`
+  std::string sort;      // `Stack.stack`
+  std::string operation; // `Stack.push`
+  std::string function;  // what implements it, or empty
+  std::string by;        // `goal`, `trusted` or `spec-only`
+};
+
 // A fact the optimiser used that rests on a trusted item (ADR 0098,
 // section 5), kept only under `--optimise-from=trusted`.
 struct TrustedFact {
@@ -188,6 +208,7 @@ struct Certificate {
   std::vector<Interface> provides, requires_;
   std::vector<Trusted> trusted;
   std::vector<LeanFact> lean;
+  std::vector<Refines> refines;
   // The `--optimise-from` policy, `proved` or `trusted`, or empty when the
   // certificate does not say (formats 1 to 3).
   std::string optimiseFrom;

@@ -67,6 +67,26 @@ TEST(Certificate, AbiLinesNeedFormat3) {
   EXPECT_FALSE(decode(raw(3, "module M\nprover gcc 1\n"), error));
 }
 
+TEST(Certificate, RefinesRoundTrip) {
+  // ADR 0102, section 5: what implements a theory's functions.
+  Certificate c = make("Stacks");
+  c.refines = {{"tally", "Stack.stack", "Stack.push", "put", "goal"},
+               {"tally", "Stack.stack", "Stack.top", "peek", "trusted"},
+               {"tally", "Stack.stack", "Stack.peak", "", "spec-only"}};
+  std::string error;
+  std::optional<Certificate> d = decode(encode(c), error);
+  ASSERT_TRUE(d) << error;
+  ASSERT_EQ(d->refines.size(), 3u);
+  EXPECT_EQ(d->refines[0].function, "put");
+  EXPECT_EQ(d->refines[1].by, "trusted");
+  EXPECT_EQ(d->refines[2].operation, "Stack.peak");
+  EXPECT_TRUE(d->refines[2].function.empty());
+  EXPECT_EQ(encode(*d), encode(c));
+  EXPECT_FALSE(decode(raw(8, "module M\nrefines t S.s S.f f goal\n"), error));
+  EXPECT_FALSE(decode(raw(9, "module M\nrefines t S.s S.f - goal\n"), error));
+  EXPECT_FALSE(decode(raw(9, "module M\nrefines t S.s S.f f proved\n"), error));
+}
+
 TEST(Certificate, LeanFactsRoundTrip) {
   // ADR 0061, section 4: a lemma proved in Lean, and a trusted item for a
   // proof by native_decide.

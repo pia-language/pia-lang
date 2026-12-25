@@ -87,6 +87,9 @@ struct TheoryInfo {
   // `m.witness.f` -> `f`: a client with the model's definitions in place
   // of the theory's, where a failed goal looks for a counterexample.
   std::map<std::string, std::string> witnesses;
+  // The functions that implement a theory's (ADR 0102, section 5) -> the
+  // theory: code that gets such a copy too.
+  std::map<std::string, std::string> implementing;
   // `import T trusting`: each theory a module trusts, and where.
   std::vector<std::pair<std::string, syntax::SourceLoc>> trusting;
   // `@target(m)` functions -> m (ADR 0049): their proofs see the model's
