@@ -20943,11 +20943,14 @@ class Gen {
   void arrayLenders(const Node &n, Value v, Lenders &out) {
     switch (n.kind) {
     case NodeKind::Sequence:
-      return arrayLenders(*n.kids.back(), v, out);
+      arrayLenders(*n.kids.back(), v, out);
+      return;
     case NodeKind::Cleanup:
-      return arrayLenders(*n.kids[0], v, out);
+      arrayLenders(*n.kids[0], v, out);
+      return;
     case NodeKind::LetIn:
-      return arrayLenders(*n.kids[4], v, out);
+      arrayLenders(*n.kids[4], v, out);
+      return;
     case NodeKind::If:
       for (size_t i = 1; i < n.kids.size(); ++i)
         arrayLenders(*n.kids[i], v, out);
