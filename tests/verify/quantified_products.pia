@@ -1,0 +1,39 @@
+(* A product inside a quantifier, over an index bounded by a million. The
+   step of the invariant needs nothing about the product: the cells before i
+   are unchanged, and at i both sides are `i * i`. Z3 bit-blasted a 132-bit
+   multiplier for each instance and gave up after 100 s (#1804), so the goal
+   is first tried with the product as an unknown function.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let squares (n : u64) (ys : inout mutable [u64]) : unit
+  requires n <= 1'000'000 && len ys >= n
+  ensures forall (k in 0 .. n). ys.[k] = k * k
+= for i in 0 .. n invariant forall (k in 0 .. i). ys.[k] = k * k do
+    ys.[i] <- i * i
+  done
+
+(* The product of two different values. *)
+let row (n : u64) (w : u64) (ys : inout mutable [u64]) : unit
+  requires n <= 1'000'000 && w <= 1'000'000 && len ys >= n
+  ensures forall (k in 0 .. n). ys.[k] = k * w
+= for i in 0 .. n invariant forall (k in 0 .. i). ys.[k] = k * w do
+    ys.[i] <- i * w
+  done
+
+(* The attempt proves nothing here, and the exact query still finds the
+   counterexample. *)
+let wrong (n : u64) (ys : inout mutable [u64]) : unit
+  requires n <= 1000 && len ys >= n
+  ensures true
+= for i in 0 .. n invariant forall (k in 0 .. i). ys.[k] = k * k do
+    ys.[i] <- i * i + 1
+  done
+
+(*
+// CHECK: quantified_products.pia:12:19: proved: the loop invariant holds after each iteration [smt]
+// CHECK: quantified_products.pia:20:19: proved: the loop invariant holds after each iteration [smt]
+// CHECK: quantified_products.pia:29:19: failed: the loop invariant holds after each iteration
+// CHECK-NEXT: counterexample: k =
+// CHECK: 15 proved, 1 failed, 0 skipped
+*)

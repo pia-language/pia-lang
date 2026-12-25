@@ -9,10 +9,10 @@
 //   pia-solve --signature   the SHA-256 of this binary, measured now
 //   pia-solve --version     the solver signature and Z3's version
 //   pia-solve [--jobs=N] [--solver-timeout=MS] -o <dir> <goals>...
-//   pia-solve --show <file.goal>...   each goal file's text, unpacked
 //                           decide each goal file `piac --emit=goals`
 //                           wrote (a `.goal` file or a directory of them),
 //                           writing `<name>.verdict` to <dir>
+//   pia-solve --show <file>...   goal files, verdicts and manifests as text
 
 #include <array>
 #include <cstdio>
@@ -53,7 +53,7 @@ int usage() {
                "       pia-solve [--jobs=<n>] [--solver-timeout=<ms>] "
                "[--signer=<key id>] -o <dir> "
                "<file.goal | dir>...\n"
-               "       pia-solve --show <file.goal>...\n";
+               "       pia-solve --show <file>...\n";
   return 2;
 }
 
@@ -64,6 +64,10 @@ int main(int argc, char **argv) {
     return usage();
   std::string_view arg = argv[1];
   bool query = argc == 2 && (arg == "--signature" || arg == "--version");
+  // Printing files signs nothing, so it does not wait for the measurement.
+  if (arg == "--show")
+    return pia::verify::solve::solveCommand(
+        "pia-solve", std::vector<std::string>(argv + 1, argv + argc), "");
   std::string signature = measure(argv[0]);
   if (signature.empty()) {
     std::cerr << "pia-solve: cannot read its own executable\n";

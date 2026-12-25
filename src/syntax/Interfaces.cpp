@@ -2118,7 +2118,8 @@ std::string importedDefinitionText(const std::string &qualified) {
 
 void resolveImports(Node &program, const std::vector<std::string> &paths,
                     Diagnostics &diags, std::vector<InterfaceArtifact> *loaded,
-                    const std::vector<std::string> &depPaths) {
+                    const std::vector<std::string> &depPaths,
+                    InterfaceFiles *files) {
   std::set<std::string> theories;
   for (const NodePtr &item : program.kids)
     if (item->kind == N::Theory)
@@ -2173,8 +2174,16 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       dirs.insert(dirs.end(), depPaths.begin(), depPaths.end());
     for (const std::string &dir : dirs) {
       found = dir.empty() ? file : cat(dir, "/", file);
-      if ((text = readFile(found)))
+      if (files)
+        if (auto kept = files->find(found); kept != files->end()) {
+          text = kept->second;
+          break;
+        }
+      if ((text = readFile(found))) {
+        if (files)
+          files->emplace(found, *text);
         break;
+      }
     }
     if (!text) {
       // A module's own imports need not be on this file's path: its

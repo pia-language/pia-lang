@@ -129,7 +129,8 @@
 //                                   proof (ADR 0115, amendment 1)
 //   piac --solve -o DIR GOALS...    decide goal files as pia-solve does,
 //                                   writing a .verdict for each to DIR
-//   piac --solve --show GOALS...    print each goal file's text, unpacked
+//   piac --solve --show GOALS...    print goal files, verdicts and manifests
+//                                   as text
 //   piac migrate [--from=V] [--check] file...
 //                                   rewrite old forms to new ones and list
 //                                   what needs a person, then prove each
@@ -276,7 +277,7 @@ int usage() {
          "       piac --solve [--jobs=<n>] [--solver-timeout=<ms>] "
          "[--signer=<key id>] -o <dir> "
          "<file.goal | dir>...\n"
-         "       piac --solve --show <file.goal>...\n"
+         "       piac --solve --show <file>...\n"
          "       piac migrate [--from=<version>] [--check] <file>...\n"
          "       piac --emit=interface -o <dir> <file.pia>\n"
          "       piac --emit=lean [-o <Statements.lean>] <file.pia>\n"

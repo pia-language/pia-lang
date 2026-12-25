@@ -1,0 +1,35 @@
+(* Foreign functions that write through an `inout` scalar (#1723): what C
+   leaves in it is what the contract says, and unknown without one.
+// RUN: not piac --verify --trust-report %s | FileCheck %s
+*)
+
+let bump (x : inout mutable i32) : unit
+  requires x < 100
+  ensures x = old x + 1
+= extern "c_bump"
+
+let bump_raw (x : inout mutable i32) : unit = extern "c_bump"
+
+let bumped () : i32
+  ensures result = 4
+= let y : mutable i32 = 3 in bump y; y
+
+let stale () : i32
+  ensures result = 3
+= let y : mutable i32 = 3 in unsafe bump_raw y; y
+
+(* A function reference C writes back is trusted to meet its arrow. *)
+let step = type (x : u8) -> u8 requires x < 100 ensures result < 200
+
+let choose (f : inout mutable step) : unit ensures true = extern "c_choose"
+
+(* Expected report, in order: the trusted base, then the goals.
+// CHECK: ffi_inout.pia:6:1: trusted: the contract of the foreign function 'bump' (C symbol 'c_bump')
+// CHECK: ffi_inout.pia:11:1: trusted: the contract of the foreign function 'bump_raw' (C symbol 'c_bump')
+// CHECK: ffi_inout.pia:19:37: trusted: the unsafe call of 'bump_raw'
+// CHECK: ffi_inout.pia:24:1: trusted: that the function reference 'choose' writes to 'f' meets step
+// CHECK: ffi_inout.pia:15:30: proved: the precondition of 'bump' holds
+// CHECK: ffi_inout.pia:14:3: proved: the postcondition holds
+// CHECK: ffi_inout.pia:18:3: failed: the postcondition holds
+// CHECK: 2 proved, 1 failed, 0 skipped
+*)

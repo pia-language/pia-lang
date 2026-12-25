@@ -47,6 +47,8 @@ Expansion replaces each binary node with the operator's result, innermost first.
 
 Values are integers (128-bit, so every bound of every Pia integer type fits, `u64`'s included; arithmetic that leaves that range is an error, not a wrap), bools, strings, syntax, lists, functions and unit. A metaprogram can use literals, names, application (curried, with partial application), `let ... in` (a local function may recurse), lambdas, `if`, `;`, list literals, quotes, and `+ - * / % mod < > <= >= = <> && ||` on its own values. Inside a metaprogram these operators act on its values directly. They are not expanded. `=` and `<>` compare two pieces of syntax as code, so two trees are equal when they have the same kinds, names and literals, wherever they were written.
 
+The names of these builtins are not reserved. In a call the program writes, `small place`, a name is the program's own item first, so a function called `place` can be passed to a metaprogram (`tests/meta/builtin_item_names.pia`). In a metaprogram's body it is the builtin.
+
 | Builtin | Meaning |
 | --- | --- |
 | `map f xs` | apply `f` to each element |

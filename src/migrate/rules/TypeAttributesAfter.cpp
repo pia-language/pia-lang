@@ -113,7 +113,7 @@ void find(const Rule &rule, const Node &program, std::string_view source,
 
 Rule typeAttributesAfter() {
   return {"type-attributes-after",
-          "0.2.0+1391",
+          "0.2.0+1399",
           "a type's attributes come after it",
           "#1741",
           /*inBuilds=*/false,

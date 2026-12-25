@@ -1,4 +1,4 @@
-(* Migration rule type-attributes-after (#1741, piac 0.2.0+1391): before it,
+(* Migration rule type-attributes-after (#1741, piac 0.2.0+1399): before it,
    an attribute between a type's name and the '=' was ignored, so `file` was
    not linear. `piac migrate` moves the attributes after the type, past no
    comment, and leaves a type that has them there alone. The result proves.
@@ -9,7 +9,7 @@
 // RUN: piac migrate --check %t/old.pia | FileCheck %s --allow-empty --check-prefix=NONE
 // RUN: piac --verify --no-lint %t/old.pia | FileCheck %s --check-prefix=PROVED
 // RUN: grep -c "@linear (\* moved" %t/old.pia
-// RUN: piac migrate --from=0.2.0+1391 --check %s | FileCheck %s --allow-empty --check-prefix=NONE
+// RUN: piac migrate --from=0.2.0+1399 --check %s | FileCheck %s --allow-empty --check-prefix=NONE
 *)
 
 let file @linear = type { id : u8 } (* moved (* before *) this *)

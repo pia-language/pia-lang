@@ -43,6 +43,7 @@ cc_library(
     deps = [
         ":cert",
         "//src/sign",
+        "//src/support:frame",
         "@llvm-project//llvm:BinaryFormat",
         "@llvm-project//llvm:ObjCopy",
         "@llvm-project//llvm:Object",

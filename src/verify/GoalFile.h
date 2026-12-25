@@ -11,10 +11,15 @@
 // in it, so a compiler change that leaves the queries alone leaves the goal
 // files byte-identical.
 //
-// Both formats are text, before packing: a header line, then `key value` lines,
+// A goal file is text, before packing: a header line, then `key value` lines,
 // and `key <length>` lines followed by that many bytes and a newline for
 // queries and other text that may hold anything. Every list is written in
 // a fixed order, so the bytes depend only on the goal.
+//
+// Verdicts and manifests, which are signed and which tools other than piac
+// read (coal, #1458), are binary (ADR 0115, amendment 2): each value has one
+// encoding, in the parts of support/Frame.h, and the readers here refuse any
+// other bytes.
 
 #ifndef PIA_VERIFY_GOALFILE_H
 #define PIA_VERIFY_GOALFILE_H
@@ -73,7 +78,12 @@ std::optional<std::string> unpackGoal(llvm::StringRef bytes);
 
 // A verdict file: the SHA-256 of the goal file it decides (so it binds the
 // whole goal, ADR 0115 decision 8's C2), the solver signature of the code
-// that made it, and the verdict.
+// that made it, and the verdict. "PIAVRD" 0 1, then in order: the goal's and
+// the solver's 32 bytes; whether it is proved; the method; the cost and the
+// clauses as eight bytes each; the axioms used; whether the fallback decided
+// it; the Answer as one byte; whether it is undecided, ownAxioms and
+// withoutAxioms; and the values. A list is its length as four bytes, then
+// its items. Empty if a hash is not 64 hex digits.
 std::string writeVerdict(const Verdict &verdict, llvm::StringRef signature,
                          llvm::StringRef goalHash);
 
@@ -82,8 +92,8 @@ struct VerdictFile {
   std::string goal, solver; // the goal file's SHA-256, the solver signature
   Verdict verdict;
 };
-// Null for text writeVerdict() did not write.
-std::optional<VerdictFile> readVerdict(llvm::StringRef text);
+// Null for bytes writeVerdict() could not have written.
+std::optional<VerdictFile> readVerdict(llvm::StringRef bytes);
 
 // The verdict in `dir` for the goal file whose SHA-256 is `goalHash`, if
 // one of `keys` sealed it, it names that goal and `solverSignature`, and it
@@ -112,9 +122,14 @@ struct Manifest {
   std::string options;  // the goal files' options (optionsText)
   std::map<std::string, Entry> goals; // by the goal's key in the module
 };
+// "PIAMAN" 0 1, then the compiler's and the solver's 32 bytes, the options,
+// and the number of goals. Each goal is its key, its goal file's 32 bytes,
+// its axioms, its premises, and whether it has fallback axioms, which then
+// follow. The keys ascend, byte by byte. Empty if a hash is not 64 hex
+// digits.
 std::string writeManifest(const Manifest &manifest);
-// Null for text writeManifest() did not write.
-std::optional<Manifest> readManifest(llvm::StringRef text);
+// Null for bytes writeManifest() could not have written.
+std::optional<Manifest> readManifest(llvm::StringRef bytes);
 // The verdict-changing options as writeGoal() writes them.
 std::string optionsText(const Options &options);
 
@@ -145,14 +160,15 @@ int solveGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs,
                    llvm::StringRef signature,
                    const sign::SecretKey *key = nullptr);
 
-// `--show`: writes the text of each goal file named in `inputs` to
-// standard output, unpacked. Returns 0, or 2 for a file it cannot read.
+// `--show`: writes each goal file, verdict or manifest named in `inputs` to
+// standard output as text, with the key id a sealed one claims. It checks no
+// signature. Returns 0, or 2 for a file it cannot read.
 int showGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs);
 
 // Their command line, after the command and its mode: `[--jobs=N]
 // [--solver-timeout=MS] [--signer=<key id>] -o <dir> <goal file or
 // directory>...`, with --signer's key in kBuilderKeyVariable, or
-// `--show <goal file>...`. The
+// `--show <file>...`. The
 // timeout defaults to piac's, 600000 ms, a safety net only. Returns
 // solveGoalFiles()'s result, or 2 for a command line it cannot read.
 int solveCommand(llvm::StringRef tool, const std::vector<std::string> &args,
