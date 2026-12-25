@@ -3863,13 +3863,13 @@ public:
     Value after = writtenThrough(arrays_[root], off, len);
     if (arr) {
       using P = mlir::smt::BVCmpPredicate;
-      Type elem = mlir::cast<mlir::smt::ArrayType>(arr.getType()).getRangeType();
+      Type elem =
+          mlir::cast<mlir::smt::ArrayType>(arr.getType()).getRangeType();
       assume(forallIndex([&](Value j) {
         Value in = andOf(cmp(P::sge, j, bv(0)), cmp(P::slt, j, len));
-        return implies(
-            in, eq(create<mlir::smt::ArraySelectOp>(elem, after,
-                                                    bvBin("add", off, j)),
-                   create<mlir::smt::ArraySelectOp>(elem, arr, j)));
+        return implies(in, eq(create<mlir::smt::ArraySelectOp>(
+                                  elem, after, bvBin("add", off, j)),
+                              create<mlir::smt::ArraySelectOp>(elem, arr, j)));
       }));
     }
     setArray(root, after);

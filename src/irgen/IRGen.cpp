@@ -3104,8 +3104,7 @@ class Gen {
           // from that record, which it cannot outlive.
           if (l == b || l == b->selfLoan)
             continue;
-          if (l->region && !l->regionOf.empty() &&
-              l->regionOf != p.name) {
+          if (l->region && !l->regionOf.empty() && l->regionOf != p.name) {
             fail(bodyNode, cat("'", name, "' stores in '", b->name,
                                "' a value borrowed from what '", l->regionOf,
                                "' borrows from; give both "
@@ -3121,8 +3120,7 @@ class Gen {
                                "mention"));
             return;
           }
-          if (!l->region && p.lender.empty() &&
-              !p.regions.empty()) {
+          if (!l->region && p.lender.empty() && !p.regions.empty()) {
             // A read-only parameter's loan is its caller's, which may end
             // before the region's does (#1456).
             fail(bodyNode,
@@ -3138,9 +3136,8 @@ class Gen {
                      (l->selfLent ? cat("; if '", l->name,
                                         "' is in it, say so, "
                                         "as in '(",
-                                        l->name, " : borrowed(",
-                                        p.regions[0], ") ",
-                                        typeName(l->type), ")'")
+                                        l->name, " : borrowed(", p.regions[0],
+                                        ") ", typeName(l->type), ")'")
                                   : std::string())));
             return;
           }
@@ -9416,8 +9413,8 @@ class Gen {
   }
 
   // The lambdas that capture passed for borrowed references in the call
-  // being made (borrowedWrites_): the closure's address, its type, the function that reads
-  // it, and the variables it writes.
+  // being made (borrowedWrites_): the closure's address, its type, the function
+  // that reads it, and the variables it writes.
   struct BorrowedWrite {
     Value env;
     Type closureType;
@@ -9464,17 +9461,16 @@ class Gen {
       auto made = w->closure.getDefiningOp<RecordOp>();
       for (const NodePtr &f : w->literal->kids)
         if (std::optional<unsigned> k = rt.fieldIndex(f->text))
-          out.push_back({i, &p, f->kids[0].get(),
-                         made ? made->getOperand(*k)
-                              : create<FieldOp>(loc(*f), rt.getFieldTypes()[*k],
-                                                w->closure, f->text)
-                                    .getResult(),
-                         rt.getFieldTypes()[*k],
-                         llvm::any_of(w->refs,
-                                      [&](const auto &r) {
-                                        return r.first == f->text;
-                                      }),
-                         f->text});
+          out.push_back(
+              {i, &p, f->kids[0].get(),
+               made ? made->getOperand(*k)
+                    : create<FieldOp>(loc(*f), rt.getFieldTypes()[*k],
+                                      w->closure, f->text)
+                          .getResult(),
+               rt.getFieldTypes()[*k],
+               llvm::any_of(w->refs,
+                            [&](const auto &r) { return r.first == f->text; }),
+               f->text});
     }
     return out;
   }
@@ -9484,8 +9480,8 @@ class Gen {
   static std::string argumentsFor(const Passed &x, const Passed &y,
                                   const sema::FuncSig &sig) {
     if (x.capture.empty() && y.capture.empty())
-      return cat("the arguments for '", x.param->name, "' and '",
-                 y.param->name, "' of '", sig.name, "'");
+      return cat("the arguments for '", x.param->name, "' and '", y.param->name,
+                 "' of '", sig.name, "'");
     const Passed &held = x.capture.empty() ? y : x;
     const Passed &given = x.capture.empty() ? x : y;
     return cat("the argument for '", given.param->name, "' of '", sig.name,
@@ -9599,8 +9595,8 @@ class Gen {
                        const std::vector<const Node *> &args,
                        llvm::ArrayRef<Passed> passed) {
     for (const Passed &p : passed) {
-      BindingPtr x = p.type && !p.param->spec && p.written ? rootOf(*p.node)
-                                                           : nullptr;
+      BindingPtr x =
+          p.type && !p.param->spec && p.written ? rootOf(*p.node) : nullptr;
       if (!x)
         continue;
       if (x->viewsSelf && mlir::isa<RecordType>(p.type) &&
@@ -10015,10 +10011,9 @@ class Gen {
     if (!contract_ && !ghost_ &&
         !(sig.item &&
           (hasFlag(*sig.item, "spec") || hasFlag(*sig.item, "lemma"))) &&
-        !checkDisjointArguments(
-            n, sig, args, operands,
-            llvm::ArrayRef<BorrowedWrite>(borrowedWrites_)
-                .drop_front(writesBefore)))
+        !checkDisjointArguments(n, sig, args, operands,
+                                llvm::ArrayRef<BorrowedWrite>(borrowedWrites_)
+                                    .drop_front(writesBefore)))
       return std::nullopt;
     // In a definition check, a requirement's precondition is a goal at
     // each call, which its uninterpreted function cannot raise itself
@@ -21754,10 +21749,10 @@ class Gen {
   // each referenced variable sees its field's value. A slice is written in
   // place, so the variable stays the view it was, and what lent it and
   // what it lent see the write too (#1735); anything else is a new value.
-  bool capturesWritten(
-      const Node &n,
-      const std::vector<std::pair<std::string, BindingPtr>> &refs,
-      Value closure) {
+  bool
+  capturesWritten(const Node &n,
+                  const std::vector<std::pair<std::string, BindingPtr>> &refs,
+                  Value closure) {
     auto rt = mlir::dyn_cast<RecordType>(closure.getType());
     if (!rt)
       return true;
