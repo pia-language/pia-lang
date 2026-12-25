@@ -23021,7 +23021,8 @@ class Gen {
     }
     // A ref is a handle on its container's value, read through where it
     // is used: only `drop r` moves it (ADR 0103).
-    if (isRefType(b->type) || !(isLinear(b->type) || droppable(b->type)))
+    if (!(isLinear(b->type) || hasDrop(b->type) || dropsFields(b->type)) ||
+        isRefType(b->type))
       return;
     moved_[b] = Move{
         n.loc, "consumed by its use as a value", false, &n, false, loopDepth_};
