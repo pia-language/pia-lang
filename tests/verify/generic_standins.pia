@@ -1,0 +1,41 @@
+(* Two generics meet `Counted (pile t) t` by different functions, since
+   their constraints on `t` differ. Each has the law proved for its own:
+   `low_total`'s holds, and `high_total`'s fails, at a stand-in of its
+   own, `t'`, though both name their parameter `t` (#1725).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let meta Low (t : type) : concept = sig
+  let low : (x : t) -> u8
+    ensures result <= 5
+end
+let meta High (t : type) : concept = sig
+  let high : (x : t) -> u8
+    ensures result <= 50
+end
+let meta Counted (a : type) (t : type) : concept = sig
+  let count : (x : a) -> (y : t) -> u8
+  let lemma small (x : a) (y : t) requires count x y >= 0 ensures count x y <= 10
+end
+let pile = let (t : type) => type { n : u8 }
+let count (t : type where Low t) (x : pile t) (y : t) : u8
+  ensures result = low y
+= low y
+let count (t : type where High t) (x : pile t) (y : t) : u8
+  ensures result = high y
+= high y
+let total (t : type) (a : type where Counted a t) (x : a) (y : t) : u8
+  ensures result <= 10
+= count x y
+
+let low_total (t : type where Low t) (x : pile t) (y : t) : u8
+  ensures result <= 10
+= total<t> x y
+let high_total (t : type where High t) (x : pile t) (y : t) : u8
+  ensures result <= 10
+= total<t> x y
+
+(*
+// CHECK: proved: the law 'small' of Counted<pile<t>, t> holds [generic]
+// CHECK: failed: the law 'small' of Counted<pile<t'>, t'> holds [generic]
+// CHECK: 1 failed
+*)

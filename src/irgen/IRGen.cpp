@@ -13351,21 +13351,27 @@ class Gen {
       key += cat(" by ", via->name);
     if (promised_.count(key))
       return std::nullopt;
-    // A concept whose subject is a type parameter is met only where the
-    // generic's constraints promise it. One whose subject is a concrete
-    // type made from type parameters, as `Heap.global t` for `Freeing
-    // (Heap.global t) t`, is decided like any other: its requirements are
-    // met by functions generic in those parameters, or not (#849).
-    if (!args.empty() && archetypes_.count(args[0]))
-      return cat("it is not promised by ", constraintsText(args[0]));
-    for (Type t : args)
-      if (archetypes_.count(t) && !isBlanketSubject(args[0]))
-        return cat("it is not promised by ", constraintsText(t));
+    // A concept the generic's constraints do not promise is decided like
+    // any other: its requirements are met by functions generic in the type
+    // parameters, whose own constraints the promises meet, or not (#849).
+    // So `Freeing (Heap.global t) t` holds for every t, and `Same t` for
+    // every t with `Ord t` when a `same (t : type where Ord t)` is in
+    // scope. Where nothing meets one at a type parameter itself, what is
+    // missing is the constraint.
+    auto notMet = [&](std::optional<std::string> why) {
+      if (why && !args.empty() && !isBlanketSubject(args[0]))
+        for (Type t : args)
+          if (archetypes_.count(t))
+            return std::optional<std::string>(
+                cat("it is not promised by ", constraintsText(t)));
+      return why;
+    };
     // A generic that meets a requirement only if its own arguments already
     // meet the concept would be circular (genericMeeting).
     if (deciding_.count(key) && meetingGeneric_)
       return "it would meet it only through itself";
-    if (auto it = met_.find(key); it != met_.end()) return it->second;
+    if (auto it = met_.find(key); it != met_.end())
+      return notMet(it->second);
     // An `include` that comes back to this concept adds nothing new.
     met_[key] = std::nullopt;
     deciding_.insert(key);
@@ -13386,7 +13392,12 @@ class Gen {
     size_t queued = queuedLog_.size(), matched = matchedLog_.size();
     std::string outer =
         std::exchange(requirer_, cat("the concept '", cname, "'"));
+    std::vector<std::string> outerMeets = std::exchange(meets_, {});
     std::optional<std::string> why = requirementsUnmet(item, key, scope, via);
+    if (!why && checking_ &&
+        llvm::any_of(args, [&](Type t) { return mentionsStandIn(t); }))
+      metHere_[key] = llvm::join(meets_, " ");
+    meets_ = std::move(outerMeets);
     requirer_ = std::move(outer);
     argModules_ = std::move(outerModules);
     types_.replaceTypeScopes(std::move(saved));
@@ -13399,7 +13410,7 @@ class Gen {
     if (!why)
       for (size_t i = queued; i < queuedLog_.size(); ++i)
         useChecks_.emplace(queuedLog_[i], key);
-    return why;
+    return notMet(why);
   }
 
   // An imported concept met at types of its own module, or built-in ones,
@@ -13640,6 +13651,7 @@ class Gen {
                    "', where '", r->text, "' only reads it");
     if (matched) *matched = found->name;
     matchedLog_.push_back(found->name);
+    meets_.push_back(found->name);
     // An interface is all its importers will see (ADR 0039), so a
     // function's own `requires` must follow from the interface's even when
     // the interface states none.
@@ -14941,7 +14953,13 @@ class Gen {
   // requirements of the concepts its constraints promise, and nothing else
   // it can do with a value of that type than pass it on. The generated
   // function, and every instance it made, is thrown away.
-  void checkDefinition(const std::string &symbol) {
+  //
+  // What a proof keeps is named after the stand-ins, `Same<t>.symmetric` or
+  // `max<t>`, and is shared by the generics whose parameters have the same
+  // names. That holds only while each concept is met at them alike: by the
+  // same functions, or by a promise. A generic at which one is met
+  // otherwise is checked again with stand-ins of its own, `t'` (#1725).
+  void checkDefinition(const std::string &symbol, unsigned primes = 0) {
     const sema::FuncSig &generic = sigs_.at(symbol);
     // A value parameter has no stand-in: `vec u8 n` is a type only for a
     // known n, so each instance is checked and proved on its own.
@@ -14950,11 +14968,12 @@ class Gen {
     AdlScope adl(adlModule_, fromModule(*generic.item));
     std::map<std::string, Type> bound;
     for (const std::string &t : generic.typeParams) {
-      Type a = RecordType::get(&ctx_, t, {}, {});
+      Type a = RecordType::get(&ctx_, t + std::string(primes, '\''), {}, {});
       bound[t] = a;
       archetypes_[a] = {t, {}, {}};
       standIns_.insert(a);
     }
+    metHere_.clear();
     if (!promiseConstraints(generic, bound)) {
       archetypes_.clear();
       promised_.clear();
@@ -14962,6 +14981,8 @@ class Gen {
       promisedFns_.clear();
       return;
     }
+    for (const std::string &key : promised_)
+      metHere_[key] = "promised";
     std::string key = cat("definition of ", generic.name);
     sema::FuncSig check = generic;
     check.name = key;
@@ -14984,7 +15005,7 @@ class Gen {
     // parameter, as in `: widen t`, has a type that is only known for
     // each instance, so its body is checked in each instance instead
     // (ADR 0035).
-    size_t errors = diags_.count();
+    size_t errors = diags_.count(), notes = notParametric_.size();
     bool generated = false;
     if (sema::resolveSignature(check, types_, diags_) && !opaqueStandIn_) {
       sigs_.emplace(key, std::move(check));
@@ -15005,6 +15026,21 @@ class Gen {
       notParametric(generic, "its signature applies a type-level "
                              "metaprogram to a type parameter");
     checking_ = false;
+    bool clash = llvm::any_of(metHere_, [&](const auto &m) {
+      auto before = metAtStandIns_.find(m.first);
+      return before != metAtStandIns_.end() && before->second != m.second;
+    });
+    if (clash) {
+      for (const std::string &k : kept)
+        if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(k))
+          f.erase();
+      kept.clear();
+      concrete.clear();
+      diags_.truncate(errors);
+      notParametric_.resize(notes);
+    } else if (!kept.empty()) {
+      metAtStandIns_.insert(metHere_.begin(), metHere_.end());
+    }
     // Nothing else the check made survives it.
     if (!kept.count(key))
       if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(key)) f.erase();
@@ -15034,6 +15070,8 @@ class Gen {
     promisedFns_.clear();
     promisedSigs_.clear();
     archetypes_.clear();
+    if (clash)
+      checkDefinition(symbol, primes + 1);
   }
 
   // --- generic proofs (ADR 0043, step 1) ------------------------------
@@ -27228,6 +27266,12 @@ class Gen {
   // reason when it is not (ADR 0034).
   std::map<std::string, const Node *> concepts_;
   std::map<std::string, std::optional<std::string>> met_;
+  // The functions that met the requirements of the concept being decided.
+  std::vector<std::string> meets_;
+  // How each concept at a stand-in is met, by its key: by those functions,
+  // or "promised"; in the definition check being made, and in the proofs
+  // kept so far, whose names it must not reuse otherwise (#1725).
+  std::map<std::string, std::string> metHere_, metAtStandIns_;
   // Lemmas made for concepts' laws and requirement contracts.
   std::deque<syntax::NodePtr> synthesized_;
   // Each law lemma's goal, naming the law and the concept's arguments.
