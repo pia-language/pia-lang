@@ -1,0 +1,139 @@
+(* Coal.Tree: the hash of a package's source, which coal.lock records for a
+   dependency that came from somewhere else (ADR 0138, decision 2). *)
+module Coal.Tree : Tree
+
+import Pia.Core.Order.Ops
+import Pia.Sys.Fs.Fs
+import Coal.Text.Text
+import Coal.Hex.Hex
+import Coal.Sign.Sign
+import Coal.Path.Path
+
+interface Tree = sig
+  (** The hash of the coal.toml in a folder, whose path ends in a slash, and
+      of every file under its src/: of their paths there, in order, each
+      with the hash of its bytes. So it changes when a file is changed,
+      added, renamed or taken away. False if a file cannot be read, or
+      there are more than 8,192. *)
+  let hash : (folder : [u8]) -> (buf : inout mutable [u8]) -> (d : out mutable [u8; 32]) -> bool
+    requires len buf >= 1048576 && len buf <= 4000000000
+    ensures len buf = old (len buf)
+end
+
+Coal.Text.word "k_toml" "coal.toml"
+Coal.Text.word "k_src" "src/"
+Coal.Text.word "k_slash" "/"
+
+(* The files found: the bytes of their paths, and where each one's are. *)
+let place = type { lo : u32; hi : u32 } where lo <= hi && hi <= 524288
+let listing = type {
+  text : [u8; 524288]; used : u32; files : [place; 8192]; count : u16; good : bool
+} where used <= 524288 && count <= 8192
+
+let include_file (l : inout mutable listing) (path : [u8]) : unit
+= let from : usize = l.used in
+  let to' = Coal.Text.put l.text from path in
+  if l.count = 8192 || to' > 524288 then l.good <- false
+  else (
+    l.files.[l.count] <- { lo = from; hi = to' };
+    l.used <- to';
+    l.count <- l.count + 1)
+
+(* Lists what q names, whose path in the package starts at `from`: the file,
+   or all the files in the folder. *)
+let rec list (l : inout mutable listing) (q : inout mutable Coal.Path.place) (from : u16) (depth : u8) : unit
+  decreases depth
+= match Pia.Sys.Fs.open_folder (Coal.Path.whole q) with
+  | Err e ->
+    (match e with
+     | NotDir -> (let w = Coal.Path.bare q in if from <= len w then include_file l w.[from .. len w] else l.good <- false)
+     | _ -> l.good <- false)
+  | Ok d ->
+    (Coal.Path.part q k_slash;
+     let base = q.used in
+     let entry : mutable [u8; 1024] = zeros in
+     let more : mutable bool = true in
+     let left : mutable u32 = 100000 in
+     while more && left > 0
+       invariant q.used <= 4095 && l.used <= 524288 && l.count <= 8192 && Pia.Sys.Fs.reading d
+       decreases left
+     do
+       left <- left - 1;
+       match Pia.Sys.Fs.next_entry d entry with
+       | Err _ -> (l.good <- false; more <- false)
+       | Ok k ->
+         if k = 0 then more <- false
+         else if depth = 0 || l.good = false then (l.good <- false; more <- false)
+         else (Coal.Path.part q entry.[0 .. k]; list l q from (depth - 1); Coal.Path.cut q base)
+     done;
+     (match Pia.Sys.Fs.close_folder d with | Ok -> () | Err _ -> l.good <- false);
+     (if left = 0 then l.good <- false))
+
+let said (l : listing) (w : place) : borrowed(l) [u8]
+= if w.lo <= w.hi && w.hi <= 524288 then l.text.[w.lo .. w.hi] else l.text.[0 .. 0]
+
+(* Whether a comes before b, byte by byte. *)
+let earlier (a : [u8]) (b : [u8]) : bool
+= let i : mutable usize = 0 in
+  while i < len a && i < len b && a.[i] = b.[i]
+    invariant i <= len a && i <= len b
+    decreases len a - i
+  do i <- i + 1 done;
+  if i < len b then (if i < len a then a.[i] < b.[i] else true) else false
+
+(* Puts the files in the order of their paths, whatever order the system
+   lists a folder in. *)
+let sort (l : inout mutable listing) : unit
+= for i in 1 .. l.count
+    invariant l.count = old l.count && l.used <= 524288
+  do
+    let j : mutable u16 = i in
+    while j > 0 && j < 8192 && earlier (said l l.files.[j]) (said l l.files.[j - 1])
+      invariant j <= i && l.count = old l.count && l.used <= 524288
+      decreases j
+    do
+      let f = l.files.[j] in
+      l.files.[j] <- l.files.[j - 1];
+      l.files.[j - 1] <- f;
+      j <- j - 1
+    done
+  done
+
+(* The hash of a file's hash and its path. *)
+let leaf (folder : [u8]) (path : [u8]) (buf : inout mutable [u8]) (d : out mutable [u8; 32]) : bool
+  requires len buf >= 1 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let q : mutable Coal.Path.place = Coal.Path.fresh in
+  Coal.Path.part q folder; Coal.Path.part q path;
+  let n = Coal.Path.load q buf in
+  let h : mutable [u8; 32] = zeros in
+  (if n < len buf then Coal.Sign.sha256 buf.[0 .. n] h);
+  let both : mutable [u8; 4128] = zeros in
+  let a = Coal.Text.put both 0 h in
+  let b = Coal.Text.put both a path in
+  Coal.Sign.sha256 both.[0 .. (if b <= 4128 then b else 0)] d;
+  b <= 4128 && n < len buf
+
+let hash (folder : [u8]) (buf : inout mutable [u8]) (d : out mutable [u8; 32]) : bool
+= let text : mutable [u8; 524288] = zeros in
+  let files : mutable [place; 8192] = zeros in
+  let l : mutable listing = { text = text; used = 0; files = files; count = 0; good = true } in
+  let q : mutable Coal.Path.place = Coal.Path.fresh in
+  include_file l k_toml;
+  Coal.Path.part q folder;
+  let from = q.used in
+  Coal.Path.part q k_src.[0 .. 3];
+  list l q from 64;
+  sort l;
+  let leaves : mutable [u8; 262144] = zeros in
+  let good : mutable bool = l.good && q.good in
+  for i in 0 .. l.count
+    invariant len buf = old (len buf) && l.count <= 8192
+  do
+    let h : mutable [u8; 32] = zeros in
+    let read = leaf folder (said l l.files.[i]) buf h in
+    (if read = false then good <- false);
+    for j in 0 .. 32 do leaves.[i * 32 + j] <- h.[j] done
+  done;
+  Coal.Sign.sha256 leaves.[0 .. l.count * 32] d;
+  good
