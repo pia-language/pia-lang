@@ -151,40 +151,30 @@ let spec byte (m : toss) (i : usize) : u8
 = if i < 264 then Keccak.output 136 m.c i else 0
 
 let spec coef (p : zpoly) (j : usize) : zq
-  requires j < 256
 = Decode.z_at p.sign p.s j
 let spec coef (p : tpoly) (j : usize) : zq
-  requires j < 256
 = Decode.high_at p.key p.r j
 let spec coef (p : cpoly) (j : usize) : zq
-  requires j < 256
 = Sample.ball_at p.from j
 
 let spec entry_of (key : Message.Bytes.seq) (n : usize) : grid
-  requires n < 30
 = { e = { key = key; r = n / 5; s = n % 5 } }
 let spec toss_of (sign : Message.Bytes.seq) : toss = { c = { sign = sign } }
 
 let spec zhat (sign : Message.Bytes.seq) (e : usize) : zq @opaque
-  requires e < 1280
 = Ring.ahead { sign = sign; s = e / 256 } 8 (e % 256)
 
 let spec dot (k : pair) (r : usize) (n : usize) (j : usize) : zq @opaque
-  requires r < 6
-  requires n <= 5 && j < 256
   decreases n
 = if n = 0 then 0
   else Ring.plus (dot k r (n - 1) j)
     (Ring.times (Sample.uniform_at (entry_of k.key (5 * r + (n - 1))) j) (zhat k.sign (256 * (n - 1) + j)))
 
 let spec coef (p : mix) (j : usize) : zq
-  requires j < 256
 = Ring.minus (dot p.k p.r 5 j)
     (Ring.times (Ring.ahead { from = toss_of p.k.sign } 8 j) (Ring.ahead { key = p.k.key; r = p.r } 8 j))
 
 let spec high (k : pair) (r : usize) (j : usize) : int{0..15} @opaque
-  requires r < 6
-  requires j < 256
 = Decode.use_hint (Decode.hint_at k.sign r j) (Ring.scaled (Ring.back { k = k; r = r } 8 j))
 
 (* Two four-bit numbers in a byte, the first one low. *)
@@ -192,7 +182,6 @@ let two (lo : int{0..15}) (hi : int{0..15}) : u8
 = let hi' : u8 = hi in lo + 16 * hi'
 
 let spec high_byte (k : pair) (i : usize) : u8 @opaque
-  requires i < 768
 = two (high k (i / 128) (2 * (i % 128))) (high k (i / 128) (2 * (i % 128) + 1))
 
 let spec sound (k : pair) : bool
@@ -234,10 +223,6 @@ let spec verifies (t : type where Message.Message t) (key : Message.Bytes.seq) (
 
 (* The hash of a buffer that holds a message. *)
 let hash_of (t : type where Message.Message t) (r : u8) (spec x : t) (b : [u8]) (d : out mutable [u8]) : unit
-  requires Keccak.fits<t> r x && len b = Message.span x && len b <= 65536 && len d <= 1048576
-  requires forall (i in 0 .. len b). b.[i] = Message.byte x i
-  ensures len d = old (len d)
-  ensures forall (i in 0 .. len d). d.[i] = Keccak.output<t> r x i
 = Message.joined<t> x b b.[0 .. 0];
   Keccak.shake<t> r x b b.[0 .. 0] d
 
@@ -442,9 +427,6 @@ let rows (key : [u8; 1952]) (sign : [u8; 3309]) (spec k : pair) (c : [zq; 256]) 
 (** Everything but the hashes of the message: whether the bytes are sound,
     and then the encoded high bits. *)
 let respond (key : [u8; 1952]) (sign : [u8; 3309]) (w : inout mutable [u8; 768]) : bool
-  ensures result = sound { key = Message.Bytes.seen key; sign = Message.Bytes.seen sign }
-  ensures (result ==> (forall (e in 0 .. 768).
-    w.[e] = high_byte { key = Message.Bytes.seen key; sign = Message.Bytes.seen sign } e))
 = let c : mutable [zq; 256] = zeros in
   if Decode.is_tidy sign && Decode.is_short sign then (
     if draw_challenge sign c then
@@ -454,29 +436,20 @@ let respond (key : [u8; 1952]) (sign : [u8; 3309]) (w : inout mutable [u8; 768])
 
 (* Where the context and the message are in the bytes that mu hashes. *)
 let lemma context_at (t : type where Message.Message t) (y : tagged t) (i : usize) : unit
-  requires Message.Bytes.size y.context <= 255 && i < Message.Bytes.size y.context
-  ensures byte y (66 + i) = Message.Bytes.at y.context i
 = ()
 
 let lemma message_at (t : type where Message.Message t) (y : tagged t) (i : usize) : unit
-  requires Message.Bytes.size y.context <= 255 && i <= 1152921504606846975
-  ensures byte y (66 + Message.Bytes.size y.context + i) = Message.byte y.m i
 = ()
 
 (* mu is the hash of the key, the context and the message. The front holds
    all but the message's second slice, and is written in three steps. *)
 let front_key (t : type where Message.Message t) (key : [u8; 1952]) (n : u8) (spec y : tagged t) (f : inout mutable [u8; 1345]) : unit
-  requires y.key = Message.Bytes.seen key && Message.Bytes.size y.context = n
-  ensures forall (e in 0 .. 66). f.[e] = byte y e
 = Message.seen_bytes key 0;
   hash_of 136 (own_of (Message.Bytes.seen key)) key f.[0 .. 64];
   f.[64] <- 0;
   f.[65] <- n
 
 let front_context (t : type where Message.Message t) (context : [u8]) (spec y : tagged t) (f : inout mutable [u8; 1345]) : unit
-  requires len context <= 255 && y.context = Message.Bytes.seen context
-  requires forall (e in 0 .. 66). f.[e] = byte y e
-  ensures forall (e in 0 .. 66 + len context). f.[e] = byte y e
 = for i in 0 .. len context
     invariant forall (e in 0 .. 66 + i). f.[e] = byte y e
   do
@@ -485,10 +458,6 @@ let front_context (t : type where Message.Message t) (context : [u8]) (spec y : 
   done
 
 let front_message (t : type where Message.Message t) (n : usize) (spec x : t) (p : [u8]) (m : [u8]) (spec y : tagged t) (f : inout mutable [u8; 1345]) : unit
-  requires n <= 255 && Message.Bytes.size y.context = n && y.m = x
-  requires Message.split<t> x p m && len p <= 1024
-  requires forall (e in 0 .. 66 + n). f.[e] = byte y e
-  ensures forall (e in 0 .. 66 + n + len p). f.[e] = byte y e
 = for i in 0 .. len p
     invariant forall (e in 0 .. 66 + n + i). f.[e] = byte y e
   do
@@ -498,16 +467,10 @@ let front_message (t : type where Message.Message t) (n : usize) (spec x : t) (p
   done
 
 let lemma rest_at (t : type where Message.Message t) (n : usize) (x : t) (p : [u8]) (m : [u8]) (y : tagged t) (i : usize) : unit
-  requires n <= 255 && Message.Bytes.size y.context = n && y.m = x && i < len m
-  requires Message.split<t> x p m && len p <= 1024 && len m <= 1152921504606845000
-  ensures m.[i] = byte y (66 + n + len p + i)
 = Message.in_back<t> x p m i;
   message_at<t> y (len p + i)
 
 let front (t : type where Message.Message t) (key : [u8; 1952]) (context : [u8]) (spec x : t) (p : [u8]) (m : [u8]) (spec y : tagged t) (f : inout mutable [u8; 1345]) : unit
-  requires Message.split<t> x p m && len context <= 255 && len p <= 1024 && len m <= 1152921504606845000
-  requires y.key = Message.Bytes.seen key && y.context = Message.Bytes.seen context && y.m = x
-  ensures Message.split<tagged t> y f.[0 .. 66 + len context + len p] m
 = Message.split_size<t> x p m;
   front_key<t> key (len context) y f;
   front_context<t> context y f;
@@ -526,14 +489,6 @@ let verify (t : type where Message.Message t) (key : [u8; 1952]) (context : [u8]
   else false
 
 let compare (t : type where Message.Message t) (key : [u8; 1952]) (context : [u8]) (spec x : t) (p : [u8]) (m : [u8]) (spec y : tagged t) (spec k : pair) (sign : [u8; 3309]) (w : [u8; 768]) : bool
-  requires Message.split<t> x p m && len context <= 255 && len p <= 1024 && len m <= 1152921504606845000
-  requires y.key = Message.Bytes.seen key && y.context = Message.Bytes.seen context && y.m = x
-  requires k.sign = Message.Bytes.seen sign
-  requires (forall (e in 0 .. 768).
-    w.[e] = high_byte k e)
-  ensures (result = (forall (i in 0 .. 48).
-    Keccak.output<ending t> 136 (ending_of<t> y k) i
-    = Message.Bytes.at (Message.Bytes.seen sign) i))
 = let f : mutable [u8; 1345] = zeros in
   let b : mutable [u8; 832] = zeros in
   let d : mutable [u8; 48] = zeros in

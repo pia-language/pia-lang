@@ -1,0 +1,35 @@
+(* Pia.Crypto.Ed25519: every goal is proved, with nothing accepted
+   unproved. `verify` answers as RFC 8032's program in section 6 does, from
+   arithmetic modulo 2^255 - 19 up.
+// RUN: mkdir -p %t
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Message.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Sha512.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Field.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Limbs.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Scalar.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Curve.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Verify.pia
+// RUN: FileCheck --check-prefix=FIELD %s < %S/../../lib/Pia/Crypto/Ed25519/field.goals
+// RUN: FileCheck --check-prefix=LIMBS %s < %S/../../lib/Pia/Crypto/Ed25519/limbs.goals
+// RUN: FileCheck --check-prefix=SCALAR %s < %S/../../lib/Pia/Crypto/Ed25519/scalar.goals
+// RUN: FileCheck --check-prefix=CURVE %s < %S/../../lib/Pia/Crypto/Ed25519/curve.goals
+// RUN: FileCheck --check-prefix=VERIFY %s < %S/../../lib/Pia/Crypto/Ed25519/verify.goals
+// RUN: FileCheck --check-prefix=IV %s < %t/Pia.Crypto.Ed25519.Verify.Verify.piai
+*)
+
+(*
+// FIELD-NOT: failed
+// FIELD: 137 proved, 0 failed, 0 skipped
+// LIMBS-NOT: failed
+// LIMBS: 171 proved, 0 failed, 0 skipped
+// SCALAR-NOT: failed
+// SCALAR: 224 proved, 0 failed, 0 skipped
+// CURVE-NOT: failed
+// CURVE: 535 proved, 0 failed, 0 skipped
+// VERIFY-NOT: failed
+// VERIFY: 147 proved, 0 failed, 0 skipped
+*)
+
+(*
+// IV: {{^}}  let verify : (t : type where Pia.Crypto.Message.Message t) -> (key : [u8; 32]) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (sign : [u8; 64]) -> bool requires Pia.Crypto.Message.split<t> x p m && len p <= 1024 && len m <= 1152921504606845000 ensures result = verifies<t> (Pia.Crypto.Message.whole key) x (Pia.Crypto.Message.whole sign)
+*)

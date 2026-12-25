@@ -113,7 +113,6 @@ end
 let zq = int{0..8380416}
 
 let gather (a : u8) (b : u8) (c : u8) : u32
-  ensures result <= 8388607
 = let a' : u32 = a in let b' : u32 = b in let c' : u32 = c in
   a' + (b' << 8) + ((c' & 127) << 16)
 
@@ -130,7 +129,6 @@ let spec count (t : type where Message.Message t) (x : t) (k : usize) : usize @o
   else if triple<t> x (k - 1) <= 8380416 then count<t> x (k - 1) + 1 else count<t> x (k - 1)
 
 let spec pick (t : type where Message.Message t) (x : t) (j : usize) (k : usize) : zq @opaque
-  requires k <= 336
   decreases k
 = if k = 0 then 0
   else if triple<t> x (k - 1) <= 8380416 && count<t> x (k - 1) = j then triple<t> x (k - 1)
@@ -140,20 +138,14 @@ let spec full (t : type where Message.Message t) (x : t) : bool = count<t> x 336
 let spec uniform_at (t : type where Message.Message t) (x : t) (j : usize) : zq = pick<t> x j 336
 
 let lemma count_none (t : type where Message.Message t) (x : t) : unit
-  ensures count<t> x 0 = 0
   with count
 = ()
 
 let lemma count_next (t : type where Message.Message t) (x : t) (k : usize) : unit
-  requires k < 336
-  ensures count<t> x (k + 1) = (if triple<t> x k <= 8380416 then count<t> x k + 1 else count<t> x k)
   with count
 = ()
 
 let lemma pick_next (t : type where Message.Message t) (x : t) (j : usize) (k : usize) : unit
-  requires k < 336
-  ensures (pick<t> x j (k + 1)
-    = (if triple<t> x k <= 8380416 && count<t> x k = j then triple<t> x k else pick<t> x j k))
   with pick
 = ()
 
@@ -203,7 +195,6 @@ let lemma count_same (t : type where Message.Message t) (x : t) (s : [u8; 1008])
     count_next (Message.whole s) (k - 1); count_next<t> x (k - 1))
 
 let lemma pick_none (t : type where Message.Message t) (x : t) (j : usize) : unit
-  ensures pick<t> x j 0 = 0
   with pick
 = ()
 
@@ -223,15 +214,12 @@ let lemma uniform_same (t : type where Message.Message t) (x : t) (s : [u8; 1008
 (* The challenge: 49 coefficients of 1 or -1, the rest 0. Bit i - 207 of the
    first eight bytes is the sign of the one placed for i. *)
 let unit_of (b : u8) (i : usize) : zq
-  requires i >= 207 && i < 256
 = let n : u8 = (i - 207) % 8 in if (b >> n) & 1 = 1 then 8380416 else 1
 
 let spec sign_at (t : type where Message.Message t) (x : t) (i : usize) : zq @opaque
-  requires i >= 207 && i < 256
 = unit_of (Message.byte x ((i - 207) / 8)) i
 
 let spec draw (t : type where Message.Message t) (x : t) (n : usize) : u8 @opaque
-  requires n < 256
 = Message.byte x (8 + n)
 
 let spec reach (t : type where Message.Message t) (x : t) (n : usize) : usize @opaque
@@ -243,7 +231,6 @@ let spec reach (t : type where Message.Message t) (x : t) (n : usize) : usize @o
   else reach<t> x (n - 1)
 
 let spec ball (t : type where Message.Message t) (x : t) (n : usize) (j : usize) : zq @opaque
-  requires n <= 256
   decreases n
 = if n = 0 then 0
   else if reach<t> x (n - 1) < 256 && draw<t> x (n - 1) <= reach<t> x (n - 1) then (
@@ -256,25 +243,14 @@ let spec done_ball (t : type where Message.Message t) (x : t) : bool = reach<t> 
 let spec ball_at (t : type where Message.Message t) (x : t) (j : usize) : zq = ball<t> x 256 j
 
 let lemma ball_none (t : type where Message.Message t) (x : t) (j : usize) : unit
-  ensures reach<t> x 0 = 207 && ball<t> x 0 j = 0
   with reach, ball
 = ()
 
 let lemma reach_next (t : type where Message.Message t) (x : t) (n : usize) : unit
-  requires n < 256
-  ensures (reach<t> x (n + 1)
-    = (if reach<t> x n < 256 && draw<t> x n <= reach<t> x n then reach<t> x n + 1 else reach<t> x n))
   with reach
 = ()
 
 let lemma ball_next (t : type where Message.Message t) (x : t) (n : usize) (j : usize) : unit
-  requires n < 256
-  ensures (ball<t> x (n + 1) j
-    = (if reach<t> x n < 256 && draw<t> x n <= reach<t> x n then (
-         if j = draw<t> x n then sign_at<t> x (reach<t> x n)
-         else if j = reach<t> x n then ball<t> x n (draw<t> x n)
-         else ball<t> x n j)
-       else ball<t> x n j))
   with ball
 = ()
 

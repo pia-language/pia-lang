@@ -1,0 +1,49 @@
+load("//tools/piac:pia.bzl", "pia_library")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+# Pia.Crypto: hashes and signature checks, each proved to compute what its
+# standard defines. Nothing here handles a secret, so nothing is written to
+# take the same time for every input. Each module is proved and compiled on
+# its own, and importers build against its interface artifacts.
+
+package(default_visibility = ["//visibility:public"])
+
+# Its tests read the source, to write its interfaces.
+exports_files([
+    "Keccak.pia",
+    "Message.pia",
+    "Sha256.pia",
+    "Sha512.pia",
+])
+
+# Byte strings as values a proof can name, which the hashes are specified
+# over. tests/std/crypto.pia checks the goals of this directory's modules and
+# :crypto_run_test runs them on their standards' examples.
+pia_library(
+    name = "message",
+    src = "Message.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# SHA-256 (FIPS 180-4).
+pia_library(
+    name = "sha256",
+    src = "Sha256.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# SHA-512 (FIPS 180-4).
+pia_library(
+    name = "sha512",
+    src = "Sha512.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":message"],
+)
+
+# SHAKE128 and SHAKE256 (FIPS 202).
+pia_library(
+    name = "keccak",
+    src = "Keccak.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":message"],
+)

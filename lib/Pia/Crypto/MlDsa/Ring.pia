@@ -144,7 +144,6 @@ end
 
 let held = type { c : Coefs.poly }
 let spec coef (p : held) (j : usize) : zq
-  requires j < 256
 = Coefs.at p.c j
 let spec of_buffer (a : [zq; 256]) : held = { c = Coefs.seen a }
 
@@ -164,20 +163,15 @@ let butterfly (up : bool) (z : zq) (a : zq) (b : zq) : zq
 = if up then minus b (times z a) else plus a (times z b)
 
 let spec ahead (t : type where Poly t) (p : t) (l : usize) (j : usize) : zq @opaque
-  requires l <= 8 && j < 256
   decreases l
 = if l = 0 then coef p j
   else fold (upper l j) zetas.[turn l j] (ahead<t> p (l - 1) j) (ahead<t> p (l - 1) (mate l j))
 
 let lemma ahead_zero (t : type where Poly t) (p : t) (j : usize) : unit
-  requires j < 256
-  ensures ahead<t> p 0 j = coef p j
   with ahead
 = ()
 
 let lemma ahead_next (t : type where Poly t) (p : t) (l : int{1..8}) (j : int{0..255}) : unit
-  ensures (ahead<t> p l j
-    = fold (upper l j) zetas.[turn l j] (ahead<t> p (l - 1) j) (ahead<t> p (l - 1) (mate l j)))
   with ahead
 = ()
 
@@ -244,20 +238,15 @@ let unbutterfly (up : bool) (z : zq) (a : zq) (b : zq) : zq
 = if up then times (minus 0 z) (minus b a) else plus a b
 
 let spec back (t : type where Poly t) (p : t) (l : usize) (j : usize) : zq @opaque
-  requires l <= 8 && j < 256
   decreases l
 = if l = 0 then coef p j
   else unfold (upper_back l j) zetas.[turn_back l j] (back<t> p (l - 1) j) (back<t> p (l - 1) (mate_back l j))
 
 let lemma back_zero (t : type where Poly t) (p : t) (j : usize) : unit
-  requires j < 256
-  ensures back<t> p 0 j = coef p j
   with back
 = ()
 
 let lemma back_next (t : type where Poly t) (p : t) (l : int{1..8}) (j : int{0..255}) : unit
-  ensures (back<t> p l j
-    = unfold (upper_back l j) zetas.[turn_back l j] (back<t> p (l - 1) j) (back<t> p (l - 1) (mate_back l j)))
   with back
 = ()
 

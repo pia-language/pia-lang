@@ -1,0 +1,133 @@
+(* Pia.Crypto.Ed25519.Verify: whether an Ed25519 signature is good (RFC 8032,
+   section 5.1.7), as the RFC's own program in section 6 decides it.
+
+   The key and the signature's first half must decode as points, the second
+   half must be below L, and s times the base point must equal R plus h times
+   the key's point, with h the SHA-512 hash of R, the key and the message,
+   modulo L. The points are compared without a cofactor, as section 6 does.
+   Nothing here is secret, so nothing is written to take the same time for
+   every input. *)
+module Pia.Crypto.Ed25519.Verify : Verify
+
+import Pia.Crypto.Message.Messages as Message
+import Pia.Crypto.Sha512.Sha512 as Sha512
+import Pia.Crypto.Ed25519.Scalar.Scalar as Scalar
+import Pia.Crypto.Ed25519.Curve.Curve as Curve
+
+interface Verify = sig
+  (** What is hashed: R, the first 32 bytes of the signature, then the key
+      and the message. *)
+  let hashed = let (t : type) => type { sign : Message.text; key : Message.text; m : t }
+  let spec span : (t : type where Message.Message t) -> (x : hashed t) -> usize
+  let spec byte : (t : type where Message.Message t) -> (x : hashed t) -> (i : usize) -> u8
+  (** The hash itself, 64 bytes. *)
+  let digest = let (t : type) => type { x : hashed t }
+  let spec span : (t : type where Message.Message t) -> (x : digest t) -> usize
+  let spec byte : (t : type where Message.Message t) -> (x : digest t) -> (i : usize) -> u8
+  let spec verifies : (t : type where Message.Message t) -> (key : Message.text) -> (m : t) -> (sign : Message.text) -> bool
+  (** The message comes as two slices, one after the other. *)
+  let verify : (t : type where Message.Message t) -> (key : [u8; 32]) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (sign : [u8; 64]) -> bool
+    requires Message.split<t> x p m && len p <= 1024 && len m <= 1152921504606845000
+    ensures result = verifies<t> (Message.whole key) x (Message.whole sign)
+  (** The parts of the functions above, which an importer compiles for its
+      own messages. *)
+  let spec holds : (h : int) -> (key : int) -> (r : int) -> (s : int) -> bool
+    requires h >= 0 && key >= 0 && r >= 0 && s >= 0
+  let hash_mod : (t : type where Message.Message t) -> (key : [u8; 32]) -> (sign : [u8; 64]) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (spec y : hashed t) -> Scalar.words
+    requires Message.split<t> x p m && len p <= 1024 && len m <= 1152921504606845000
+    requires y.key = Message.whole key && y.sign = Message.whole sign && y.m = x
+    ensures Scalar.worth result = Scalar.modl (Scalar.number<digest t> { x = y } 0 64)
+  let equation : (h : Scalar.words) -> (key : Curve.point) -> (r : Curve.point) -> (s : Scalar.words) -> bool
+    ensures (result = Curve.point_equal (Curve.point_mul (Scalar.worth s) (Curve.base 0) (Curve.none 0))
+      (Curve.point_add (Curve.at r) (Curve.point_mul (Scalar.worth h) (Curve.at key) (Curve.none 0))))
+  let front : (t : type where Message.Message t) -> (key : [u8; 32]) -> (sign : [u8; 64]) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (spec y : hashed t) -> (f : inout mutable [u8; 1088]) -> unit
+    requires Message.split<t> x p m && len p <= 1024 && len m <= 1152921504606845000
+    requires y.key = Message.whole key && y.sign = Message.whole sign && y.m = x
+    ensures Message.split<hashed t> y f.[0 .. 64 + len p] m
+  let lemma from_message : (t : type where Message.Message t) -> (y : hashed t) -> (i : usize) -> unit
+    requires i <= 1152921504606846975
+    ensures byte y (64 + i) = Message.byte y.m i
+  let lemma rest_at : (t : type where Message.Message t) -> (x : t) -> (p : [u8]) -> (m : [u8]) -> (y : hashed t) -> (i : usize) -> unit
+    requires Message.split<t> x p m && len p <= 1024 && len m <= 1152921504606845000 && y.m = x && i < len m
+    ensures m.[i] = byte y (64 + len p + i)
+end
+
+let spec span (t : type where Message.Message t) (x : hashed t) : usize
+= if Message.span x.m <= 1152921504606846500 then 64 + Message.span x.m else 0
+let spec byte (t : type where Message.Message t) (x : hashed t) (i : usize) : u8
+= if i < 32 then Message.byte x.sign i
+  else if i < 64 then Message.byte x.key (i - 32)
+  else Message.byte x.m (i - 64)
+
+let spec span (t : type where Message.Message t) (x : digest t) : usize = 64
+let spec byte (t : type where Message.Message t) (x : digest t) (i : usize) : u8
+= if i < 64 then Sha512.digest<hashed t> x.x i else 0
+
+(* The equation, for a hash modulo L. *)
+let spec holds (h : int) (key : int) (r : int) (s : int) : bool
+= Curve.point_equal (Curve.point_mul s (Curve.base 0) (Curve.none 0))
+    (Curve.point_add (Curve.decoded r) (Curve.point_mul h (Curve.decoded key) (Curve.none 0)))
+
+let spec verifies (t : type where Message.Message t) (key : Message.text) (m : t) (sign : Message.text) : bool
+= Curve.decodes (Scalar.number key 0 32) && Curve.decodes (Scalar.number sign 0 32)
+  && Scalar.number sign 32 32 < Scalar.order
+  && holds (Scalar.modl (Scalar.number<digest t> { x = { sign = sign; key = key; m = m } } 0 64))
+    (Scalar.number key 0 32) (Scalar.number sign 0 32) (Scalar.number sign 32 32)
+
+let lemma from_message (t : type where Message.Message t) (y : hashed t) (i : usize) : unit
+= ()
+
+let lemma rest_at (t : type where Message.Message t) (x : t) (p : [u8]) (m : [u8]) (y : hashed t) (i : usize) : unit
+= Message.in_back<t> x p m i;
+  from_message<t> y (len p + i)
+
+(* R, the key and the message's first slice, for the hash to start from. *)
+let front (t : type where Message.Message t) (key : [u8; 32]) (sign : [u8; 64]) (spec x : t) (p : [u8]) (m : [u8]) (spec y : hashed t) (f : inout mutable [u8; 1088]) : unit
+= Message.split_size<t> x p m;
+  Message.seen_bytes key 0;
+  Message.seen_bytes sign 0;
+  for i in 0 .. 32
+    invariant forall (e in 0 .. i). f.[e] = byte y e
+  do f.[i] <- sign.[i] done;
+  for i in 0 .. 32
+    invariant forall (e in 0 .. 32 + i). f.[e] = byte y e
+  do f.[32 + i] <- key.[i] done;
+  for i in 0 .. len p
+    invariant forall (e in 0 .. 64 + i). f.[e] = byte y e
+  do
+    Message.in_front<t> x p m i;
+    from_message<t> y i;
+    f.[64 + i] <- p.[i]
+  done;
+  for i in 0 .. len m
+    invariant forall (e in 0 .. i). m.[e] = byte y (64 + len p + e)
+  do
+    rest_at<t> x p m y i
+  done;
+  Message.joined<hashed t> y f.[0 .. 64 + len p] m
+
+let hash_mod (t : type where Message.Message t) (key : [u8; 32]) (sign : [u8; 64]) (spec x : t) (p : [u8]) (m : [u8]) (spec y : hashed t) : Scalar.words
+= let f : mutable [u8; 1088] = zeros in
+  let d : mutable [u8; 64] = zeros in
+  Message.split_size<t> x p m;
+  front<t> key sign x p m y f;
+  Sha512.hash<hashed t> y f.[0 .. 64 + len p] m d;
+  Scalar.number_same<digest t> { x = y } d;
+  Scalar.reduce d
+
+let equation (h : Scalar.words) (key : Curve.point) (r : Curve.point) (s : Scalar.words) : bool
+= Curve.same_point (Curve.scale s (Curve.base_point 0)) (Curve.add_points r (Curve.scale h key))
+
+let verify (t : type where Message.Message t) (key : [u8; 32]) (spec x : t) (p : [u8]) (m : [u8]) (sign : [u8; 64]) : bool
+= let s = Scalar.load sign 32 in
+  let k = Scalar.load key 0 in
+  let r = Scalar.load sign 0 in
+  if Scalar.below_l s then (
+    let kok, kp = Curve.decode k in
+    if kok then (
+      let rok, rp = Curve.decode r in
+      if rok then
+        equation (hash_mod<t> key sign x p m { sign = Message.whole sign; key = Message.whole key; m = x }) kp rp s
+      else false)
+    else false)
+  else false

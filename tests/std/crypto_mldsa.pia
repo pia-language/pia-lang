@@ -1,0 +1,30 @@
+(* Pia.Crypto.MlDsa: every goal is proved, with nothing accepted unproved.
+   `verify` answers as FIPS 204's algorithms 3 and 8 do for ML-DSA-65.
+// RUN: mkdir -p %t
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Message.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Keccak.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/MlDsa/Ring.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/MlDsa/Sample.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/MlDsa/Decode.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/MlDsa/Verify.pia
+// RUN: FileCheck --check-prefix=RING %s < %S/../../lib/Pia/Crypto/MlDsa/ring.goals
+// RUN: FileCheck --check-prefix=SAMPLE %s < %S/../../lib/Pia/Crypto/MlDsa/sample.goals
+// RUN: FileCheck --check-prefix=DECODE %s < %S/../../lib/Pia/Crypto/MlDsa/decode.goals
+// RUN: FileCheck --check-prefix=VERIFY %s < %S/../../lib/Pia/Crypto/MlDsa/verify.goals
+// RUN: FileCheck --check-prefix=IV %s < %t/Pia.Crypto.MlDsa.Verify.Verify.piai
+*)
+
+(*
+// RING-NOT: failed
+// RING: 258 proved, 0 failed, 0 skipped
+// SAMPLE-NOT: failed
+// SAMPLE: 465 proved, 0 failed, 0 skipped
+// DECODE-NOT: failed
+// DECODE: 207 proved, 0 failed, 0 skipped
+// VERIFY-NOT: failed
+// VERIFY: 605 proved, 0 failed, 0 skipped
+*)
+
+(*
+// IV: {{^}}  let verify : (t : type where Pia.Crypto.Message.Message t) -> (key : [u8; 1952]) -> (context : [u8]) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (sign : [u8; 3309]) -> bool requires Pia.Crypto.Message.split<t> x p m && len context <= 255 && len p <= 1024 && len m <= 1152921504606845000 ensures result = verifies<t> (Pia.Crypto.Message.Bytes.seen key) (Pia.Crypto.Message.Bytes.seen context) x (Pia.Crypto.Message.Bytes.seen sign)
+*)

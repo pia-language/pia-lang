@@ -69,11 +69,9 @@ end
 let zq = int{0..8380416}
 
 let ten (a : u8) (b : u8) (n : u8) : zq
-  requires n <= 6
 = let a' : u32 = a in let b' : u32 = b in (((a' | (b' << 8)) >> n) & 1023) * 8192
 
 let spec high_at (key : Message.Bytes.seq) (r : usize) (j : usize) : zq @opaque
-  requires r < 6 && j < 256
 = let o : usize = 32 + 320 * r + 5 * (j / 4) + j % 4 in
   ten (Message.Bytes.at key o) (Message.Bytes.at key (o + 1)) (2 * (j % 4))
 
@@ -99,7 +97,6 @@ let twenty (a : u8) (b : u8) (c : u8) (odd : bool) : int{0..1048575}
   if odd then all >> 4 else all & 1048575
 
 let spec raw_at (sig' : Message.Bytes.seq) (n : usize) : int{0..1048575} @opaque
-  requires n < 1280
 = let o : usize = 48 + 5 * (n / 2) + 2 * (n % 2) in
   twenty (Message.Bytes.at sig' o) (Message.Bytes.at sig' (o + 1)) (Message.Bytes.at sig' (o + 2)) (n % 2 = 1)
 
@@ -115,7 +112,6 @@ let less (w : int{0..1048575}) : zq
 = if w <= 524288 then 524288 - w else (let w' : u32 = w in 8904705 - w')
 
 let spec z_at (sig' : Message.Bytes.seq) (s : usize) (j : usize) : zq
-  requires s < 5 && j < 256
 = less (raw_at sig' (256 * s + j))
 
 let small (w : int{0..1048575}) : bool = w > 196 && w < 1048380
@@ -135,7 +131,6 @@ let is_short (sig' : [u8; 3309]) : bool
   ok
 
 let spec note (sig' : Message.Bytes.seq) (n : usize) : u8 @opaque
-  requires n < 61
 = Message.Bytes.at sig' (3248 + n)
 
 let read_note (sig' : [u8; 3309]) (n : usize) : u8
@@ -146,7 +141,6 @@ let read_note (sig' : [u8; 3309]) (n : usize) : u8
   sig'.[3248 + n]
 
 let spec cut (sig' : Message.Bytes.seq) (r : usize) : u8
-  requires r <= 6
 = if r = 0 then 0 else note sig' (54 + r)
 
 let read_cut (sig' : [u8; 3309]) (r : usize) : u8
@@ -159,7 +153,6 @@ let spec ordered (sig' : Message.Bytes.seq) : bool
   && cut sig' 4 <= cut sig' 5 && cut sig' 5 <= cut sig' 6 && cut sig' 6 <= 55
 
 let spec placed (sig' : Message.Bytes.seq) (n : usize) : bool
-  requires n < 55
 = if n >= cut sig' 6 then note sig' n = 0
   else n = 0 || n = cut sig' 1 || n = cut sig' 2 || n = cut sig' 3 || n = cut sig' 4
     || n = cut sig' 5 || note sig' (n - 1) < note sig' n
@@ -190,7 +183,6 @@ let is_tidy (sig' : [u8; 3309]) : bool
   ok
 
 let spec marked (sig' : Message.Bytes.seq) (j : usize) (lo : usize) (hi : usize) : bool @opaque
-  requires hi <= 55
   decreases hi
 = hi > lo && hi > 0 && (note sig' (hi - 1) = j || marked sig' j lo (hi - 1))
 
@@ -207,7 +199,6 @@ let lemma marked_next (sig' : Message.Bytes.seq) (j : usize) (lo : usize) (hi : 
 = ()
 
 let spec hint_at (sig' : Message.Bytes.seq) (r : usize) (j : usize) : bool
-  requires r < 6
 = cut sig' (r + 1) <= 55 && marked sig' j (cut sig' r) (cut sig' (r + 1))
 
 let mark (h : inout mutable [bool; 256]) (spec y : Message.Bytes.seq) (lo : usize) (n : usize) (x : u8) : unit

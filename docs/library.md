@@ -525,6 +525,19 @@ The codecs are proved total and safe on every input, and allocate nothing: the c
 | [`Pia.Compress.Inflate`](../lib/Pia/Compress/Inflate.pia) | Deflate decoding into a caller's buffer, after zlib's `puff.c` |
 | [`Pia.Compress.Zlib`](../lib/Pia/Compress/Zlib.pia) | The zlib format, with `adler32` proved equal to RFC 1950's definition |
 
+## Hashes and signature checks
+
+Each is proved to compute what its standard defines, for every input, allocates nothing, and is tested on the standard's vectors and beside the proved C that Pia signs with. They check signatures, and nothing here makes one: no function takes a secret, so none is written to take the same time for every input.
+
+| Module | What it gives |
+| --- | --- |
+| [`Pia.Crypto.Message`](../lib/Pia/Crypto/Message.pia) | What a hash is specified over: the theory `Bytes`, whose strings a proof can name, and the concept `Message`, met by any record with a length and bytes. A program hands a message over as two slices, so a short prefix needs no copy of what follows it; `halves` proves a buffer cut in two is the same message |
+| [`Pia.Crypto.Sha256`](../lib/Pia/Crypto/Sha256.pia) | SHA-256 (FIPS 180-4) |
+| [`Pia.Crypto.Sha512`](../lib/Pia/Crypto/Sha512.pia) | SHA-512 (FIPS 180-4), over any `Message` |
+| [`Pia.Crypto.Keccak`](../lib/Pia/Crypto/Keccak.pia) | SHAKE128 and SHAKE256 (FIPS 202), over any `Message` |
+| [`Pia.Crypto.Ed25519.Verify`](../lib/Pia/Crypto/Ed25519/Verify.pia) | `verify`, whether an Ed25519 signature is good, proved to answer as RFC 8032's own program in section 6 does. [`Field`](../lib/Pia/Crypto/Ed25519/Field.pia) is arithmetic modulo 2^255 - 19, [`Limbs`](../lib/Pia/Crypto/Ed25519/Limbs.pia) the same in ten limbs, [`Scalar`](../lib/Pia/Crypto/Ed25519/Scalar.pia) numbers modulo the group's order and [`Curve`](../lib/Pia/Crypto/Ed25519/Curve.pia) the points |
+| [`Pia.Crypto.MlDsa.Verify`](../lib/Pia/Crypto/MlDsa/Verify.pia) | `verify`, whether an ML-DSA-65 signature is good, proved to answer as FIPS 204's algorithms 3 and 8 do. [`Ring`](../lib/Pia/Crypto/MlDsa/Ring.pia) is the polynomials and their transform, [`Sample`](../lib/Pia/Crypto/MlDsa/Sample.pia) those drawn from a hash and [`Decode`](../lib/Pia/Crypto/MlDsa/Decode.pia) what the bytes of a key and a signature say |
+
 ## The system and the GPU
 
 | Module | What it gives |

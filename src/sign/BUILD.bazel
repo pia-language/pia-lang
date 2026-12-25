@@ -18,6 +18,9 @@ cc_library(
     ],
 )
 
+# NIST's cases, which //tests/std:crypto_run_test checks Pia.Crypto with too.
+exports_files(["Vectors.inc"])
+
 # Known-answer tests: RFC 8032's Ed25519 vectors, mldsa-native's ML-DSA-65
 # vector and the NIST ACVP ML-DSA-65 sigVer cases, round trips, and that
 # neither half of a composite signature passes alone.

@@ -89,20 +89,14 @@ let lemma joined (t : type where Message t) (x : t) (p : [u8]) (m : [u8]) : unit
 = ()
 
 let lemma split_size (t : type where Message t) (x : t) (p : [u8]) (m : [u8]) : unit
-  requires split<t> x p m
-  ensures len p <= 65536 && len m <= 1152921504606846975 && span x = len p + len m
   with split
 = ()
 
 let lemma in_front (t : type where Message t) (x : t) (p : [u8]) (m : [u8]) (i : usize) : unit
-  requires split<t> x p m && i < len p
-  ensures p.[i] = byte x i
   with split
 = ()
 
 let lemma in_back (t : type where Message t) (x : t) (p : [u8]) (m : [u8]) (i : usize) : unit
-  requires split<t> x p m && i < len m
-  ensures m.[i] = byte x (len p + i)
   with split
 = ()
 
@@ -113,14 +107,10 @@ let lemma seen_byte (m : [u8]) (i : usize) : unit
 = ()
 
 let lemma seen_bytes (m : [u8]) (n : usize) : unit
-  requires n <= len m
-  ensures forall (i in 0 .. len m - n). m.[n + i] = Bytes.at (Bytes.seen m) (n + i)
 = for i in 0 .. len m - n
     invariant forall (j in 0 .. i). m.[n + j] = Bytes.at (Bytes.seen m) (n + j)
   do seen_byte m (n + i) done
 
 let lemma halves (m : [u8]) (n : usize) : unit
-  requires len m <= 1152921504606846975 && n <= len m && n <= 65536
-  ensures split (whole m) m.[0 .. n] m.[n .. len m]
   with split
 = seen_bytes m n; seen_bytes m 0

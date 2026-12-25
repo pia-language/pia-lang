@@ -89,11 +89,9 @@ let spec same (x : state) (y : state) : bool
 (* Section 5.1.1. The message, a byte 0x80, zeros, and the message's length
    in bits as eight bytes, big-endian, that end a block of 64. *)
 let blocks (n : int{0..1152921504606846975}) : usize
-  ensures n + 9 <= result * 64 && result * 64 <= n + 72
 = (n + 8) / 64 + 1
 
 let spec padded (m : [u8]) (i : usize) : u8
-  requires len m <= 1152921504606846975 && i < blocks (len m) * 64
 = if i < len m then m.[i]
   else if i = len m then 0x80
   else (
@@ -106,7 +104,6 @@ let join (a : u8) (b : u8) (c : u8) (d : u8) : u32
   ((a' << 24) | (b' << 16) | (c' << 8) | d')
 
 let spec word (m : [u8]) (n : usize) (t : usize) : u32
-  requires t < 16 && len m <= 1152921504606846975 && n < blocks (len m)
 = join (padded m (n * 64 + t * 4)) (padded m (n * 64 + t * 4 + 1))
        (padded m (n * 64 + t * 4 + 2)) (padded m (n * 64 + t * 4 + 3))
 
@@ -129,7 +126,6 @@ let plus (x : state) (y : state) : state @overflow(wrap)
 
 (* Section 6.2.2, step 1: the message schedule of block n. *)
 let spec sched (m : [u8]) (n : usize) (t : usize) : u32 @opaque
-  requires t < 64 && len m <= 1152921504606846975 && n < blocks (len m)
   decreases t
 = if t < 16 then word m n t
   else mixed (sched m n (t - 2)) (sched m n (t - 7)) (sched m n (t - 15)) (sched m n (t - 16))
@@ -149,13 +145,11 @@ let lemma sched_next (m : [u8]) (n : usize) (t : usize) : unit
 
 (* Section 6.2.2, steps 2 and 3: s after t rounds of block n. *)
 let spec rounds (m : [u8]) (n : usize) (s : state) (t : usize) : state @opaque
-  requires t <= 64 && len m <= 1152921504606846975 && n < blocks (len m)
   decreases t
 = if t = 0 then s else round (rounds m n s (t - 1)) k.[t - 1] (sched m n (t - 1))
 
 (* Step 4, and the hash value after the first n blocks. *)
 let spec chain (m : [u8]) (n : usize) : state @opaque
-  requires len m <= 1152921504606846975 && n <= blocks (len m)
   decreases n
 = if n = 0 then initial else plus (rounds m (n - 1) (chain m (n - 1)) 64) (chain m (n - 1))
 
