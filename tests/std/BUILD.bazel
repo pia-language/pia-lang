@@ -2375,6 +2375,31 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Contracts as code (ADR 0101, section 3): run cases whose ensures need spec
+# functions, quantifiers, `old` and more. Some fail on purpose.
+pia_test_harness(
+    name = "exec_contracts_harness",
+    src = "exec_contracts.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+cc_binary(
+    name = "exec_contracts_cases",
+    srcs = [
+        "Inputs/exec_contracts.c",
+        ":exec_contracts_harness",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "exec_contracts_cases_test",
+    srcs = ["exec_contracts_cases_test.sh"],
+    args = ["$(rootpath :exec_contracts_cases)"],
+    data = [":exec_contracts_cases"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # A theory's laws against a foreign model (#766): piac --test writes the
 # harness for test_gen_laws_foreign.pia's law_run cases, which call the
 # model's externs, defined in Inputs/test_gen_laws_foreign.c, whose push

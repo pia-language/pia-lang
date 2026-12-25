@@ -18,8 +18,8 @@ let j (x : u16) (y : u16) : u16
            y < x
 = y
 
-(* A one-sided bound on a 64-bit type stays a contract until ranges can
-   leave a side open. *)
+(* A one-sided bound on a wide type leaves the other side of its range
+   open (#153). *)
 let h (w : usize) (n : usize) : usize
   requires w >= 3 && w + w + w <= n
 = w
@@ -65,12 +65,13 @@ let q (x : u8) : u8 @allow(range_requires)
 // CHECK-NEXT: fix: Move the bound into the type: (x : int{0..99})
 // CHECK: types.pia:12:3: warning: this precondition only bounds 'a' and 'b' by constants; say it in the types instead, (a : int{0..99}) and (b : int{0..9}), so the fact travels with the value and intervals can use it [range_requires]
 // CHECK: types.pia:17:12: warning: this part of the precondition bounds 'x' by constants; say it in the type instead, (x : int{0..9}), so the fact travels with the value and intervals can use it; note: 'x' is then stored as u8, not u16, which changes the C signature [range_requires]
-// CHECK-NOT: types.pia:24
+// CHECK: types.pia:24:12: warning: this part of the precondition bounds 'w' by constants; say it in the type instead, (w : usize{3..}), so the fact travels with the value and intervals can use it [range_requires]
+// CHECK: fix: Move the bound into the type: (w : usize{3..})
 // CHECK: types.pia:28:3: warning: this precondition only restates the type of 'x'; remove it [redundant_bound]
 // CHECK: fix: Remove the bound the type already states
 // CHECK: types.pia:32:3: warning: this postcondition only bounds the result by constants; say it in the type instead, the return type int{0..15}, so the fact travels with the value and intervals can use it [range_ensures]
 // CHECK: types.pia:36:26: warning: this part of the precondition bounds the elements of 'xs' by constants; say it in the type instead, (xs : [int{0..15}]), so the fact travels with the value and intervals can use it without a quantifier [range_requires]
-// CHECK: types.pia:41:3: warning: this precondition only bounds 'x' by constants; say it in the type instead, (x : int{0..9}), so the fact travels with the value and intervals can use it; note: arithmetic on 'x' that no wider type is expected for, such as in a comparison or an unannotated 'let', then happens at int{0..9}, and may need a type [range_requires]
+// CHECK: types.pia:41:3: warning: this precondition only bounds 'x' by constants; say it in the type instead, (x : int{0..9}), so the fact travels with the value and intervals can use it [range_requires]
 // CHECK: types.pia:46:3: warning: this precondition only bounds 'x' by constants; say it in the type instead, (x : int{0..1000}), so the fact travels with the value and intervals can use it; note: 'x' is then stored as u16, not u32, which changes the C signature [range_requires]
 // CHECK-NOT: warning
 *)

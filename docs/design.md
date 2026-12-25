@@ -79,6 +79,7 @@ Integers are bounded and every arithmetic op has a declared overflow behaviour. 
 | `f16` `f32` `f64` | IEEE floats, modelled with Z3's floating-point theory |
 | `bool` | true or false |
 | `int{lo..hi}` | range type: an integer with static bounds, stored in the smallest fitting width |
+| `u32{lo..}`, `i32{..hi}` | a machine type's range with one side left open |
 
 | Attribute | On overflow | Proof obligation |
 | --- | --- | --- |

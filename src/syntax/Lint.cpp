@@ -147,7 +147,8 @@ void spanInto(const Node &root, std::string_view src, Span &s) {
     auto [np, kidsDone] = todo.back();
     todo.pop_back();
     const Node &n = *np;
-    if (n.kind == N::None)
+    // A range's open side, `u32{1..}`, is not in the source.
+    if (n.kind == N::None || n.flags == "open")
       continue;
     uint32_t e = n.loc.offset +
                  static_cast<uint32_t>(std::max<size_t>(n.text.size(), 1));
@@ -221,12 +222,6 @@ void flattenAnd(const Node &n, std::vector<const Node *> &out) {
 
 bool isComparison(const std::string &op) {
   return op == "<" || op == "<=" || op == ">" || op == ">=";
-}
-
-bool isArith(const std::string &op) {
-  return op == "+" || op == "-" || op == "*" || op == "/" || op == "%" ||
-         op == "+|" || op == "-|" || op == "&" || op == "|" || op == "^" ||
-         op == "<<" || op == ">>";
 }
 
 // What a constant bound applies to: a parameter, the result, or the
@@ -309,49 +304,6 @@ template <typename Test> bool anyNode(const Node &root, Test test) {
       todo.push_back(k->get());
   }
   return false;
-}
-
-// Whether `name` is an operand of arithmetic in `n`.
-bool arithmeticOn(const Node &n, const std::string &name) {
-  return anyNode(n, [&](const Node &m) -> std::optional<bool> {
-    if (m.kind == N::Binary && isArith(m.text))
-      for (const NodePtr &k : m.kids)
-        if (k->kind == N::Name && k->text == name)
-          return true;
-    if (m.kind == N::Neg && !m.kids.empty() && m.kids[0]->kind == N::Name &&
-        m.kids[0]->text == name)
-      return true;
-    return std::nullopt;
-  });
-}
-
-// Whether `name` is an operand of arithmetic where nothing expects a wider
-// type, so the arithmetic happens at the parameter's own type (IRGen joins
-// operand types with the expected type): the value of an unannotated
-// `let ... in`, an operand of a comparison, or an index.
-bool arithmeticAtOwnType(const Node &n, const std::string &name) {
-  return anyNode(n, [&](const Node &m) -> std::optional<bool> {
-    // Arithmetic in loop invariants and assertions is exact
-    // (docs/verifier.md).
-    if (m.kind == N::LoopAnnots || m.kind == N::Assert || m.kind == N::Assume)
-      return false;
-    if (m.kind == N::LetIn && m.kids.size() >= 5) {
-      const Node &ret = *m.kids[1];
-      bool annotated = ret.kind == N::RetAnnot && !ret.kids.empty() &&
-                       ret.kids[0]->kind == N::Annot;
-      if (!annotated && m.kids[0]->kids.empty() &&
-          arithmeticOn(*m.kids[3], name))
-        return true;
-    }
-    if (m.kind == N::Binary && isComparison(m.text))
-      for (const NodePtr &k : m.kids)
-        if (arithmeticOn(*k, name))
-          return true;
-    if (m.kind == N::Index && m.kids.size() == 2 &&
-        arithmeticOn(*m.kids[1], name))
-      return true;
-    return std::nullopt;
-  });
 }
 
 std::string joinNames(const std::vector<std::string> &names) {
@@ -762,9 +714,9 @@ private:
       if (c->kids.empty())
         continue;
       if (c->kind == N::Requires)
-        bounds(*c, targets, body, /*ensures=*/false);
+        bounds(*c, targets, /*ensures=*/false);
       if (c->kind == N::Ensures)
-        bounds(*c, targets, body, /*ensures=*/true);
+        bounds(*c, targets, /*ensures=*/true);
     }
   }
 
@@ -897,7 +849,7 @@ private:
   }
 
   void bounds(const Node &clause, const std::vector<Target> &targets,
-              const Node &body, bool ensures) {
+              bool ensures) {
     std::vector<const Node *> conj;
     flattenAnd(*clause.kids[0], conj);
     std::vector<std::optional<Bound>> what;
@@ -935,7 +887,7 @@ private:
     bool all = std::all_of(what.begin(), what.end(),
                            [](auto &w) { return w.has_value(); });
     if (all) {
-      emit(clause, order, limit, body, ensures, clean, spans, what,
+      emit(clause, order, limit, ensures, clean, spans, what,
            /*removeAll=*/true, clause.loc, spans.back().e);
       return;
     }
@@ -953,7 +905,7 @@ private:
         if (mine[i])
           end = std::max(end, spans[i].e);
       std::map<const Target *, Interval> one{{t, limit[t]}};
-      emit(clause, {t}, one, body, ensures, clean, spans, mine,
+      emit(clause, {t}, one, ensures, clean, spans, mine,
            /*removeAll=*/false, locAt(spans[first].b), end);
     }
   }
@@ -973,13 +925,12 @@ private:
   }
 
   void emit(const Node &clause, const std::vector<const Target *> &order,
-            std::map<const Target *, Interval> &limit, const Node &body,
-            bool ensures, bool clean, const std::vector<Span> &spans,
+            std::map<const Target *, Interval> &limit, bool ensures, bool clean,
+            const std::vector<Span> &spans,
             const std::vector<std::optional<Bound>> &remove, bool removeAll,
             SourceLoc at, uint32_t end) {
     std::vector<std::string> tightened, redundant, types, notes;
     std::vector<TextEdit> edits;
-    bool preferred = true;
     bool skipped = false;
     for (const Target *t : order) {
       Interval r = limit[t];
@@ -987,16 +938,19 @@ private:
         redundant.push_back(t->label);
         continue;
       }
-      // A one-sided bound on a wide type would read int{1..4294967295};
-      // until ranges can leave a side open, the contract says it better.
-      bool open = (r.hi == t->base.hi && r.hi > 65535) ||
-                  (r.lo == t->base.lo && r.lo < -65536);
-      if (open) {
+      // A one-sided bound on a wide type leaves the other side open,
+      // u32{1..}, since int{1..4294967295} says it worse. Only a machine
+      // type can: for a range already written out, the contract stays.
+      bool openHigh = r.hi == t->base.hi && r.hi > 65535;
+      bool openLow = r.lo == t->base.lo && r.lo < -65536;
+      if ((openHigh || openLow) && t->type->kind != N::TypeName) {
         skipped = true;
         continue;
       }
       tightened.push_back(t->label);
-      std::string rt = rangeText(r);
+      std::string rt = openHigh  ? cat(t->type->text, "{", str(r.lo), "..}")
+                       : openLow ? cat(t->type->text, "{..", str(r.hi), "}")
+                                 : rangeText(r);
       Span ts = spanOf(*t->type, src_);
       edits.push_back({ts.b, ts.e, rt});
       if (t->key == "result")
@@ -1015,15 +969,6 @@ private:
       else if (from != to)
         notes.push_back(cat("the elements of '", t->name,
                             "' are then stored as ", to, ", not ", from));
-      if (t->param && arithmeticAtOwnType(body, t->name)) {
-        notes.push_back(
-            cat("arithmetic on '", t->name,
-                "' that no wider type is "
-                "expected for, such as in a comparison or an unannotated "
-                "'let', then happens at ",
-                rt, ", and may need a type"));
-        preferred = false;
-      }
     }
 
     // The clause, or the conjuncts this lint covers, go away. Only a clause
@@ -1069,7 +1014,6 @@ private:
       l.edits = std::move(edits);
     else
       l.fixTitle.clear();
-    l.preferred = preferred;
     add(std::move(l));
   }
 

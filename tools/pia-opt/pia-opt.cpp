@@ -1,5 +1,6 @@
 // pia-opt: the MLIR optimiser driver for Pia's dialects.
 
+#include "codegen/ExecutableContracts.h"
 #include "dialect/ContractDialect.h"
 #include "dialect/LibDialect.h"
 #include "dialect/ParDialect.h"
@@ -28,6 +29,7 @@ int main(int argc, char **argv) {
                   pia::lib::LibDialect, pia::par::ParDialect>();
   pia::gpu::registerDialects(registry);
   pia::gpu::registerPasses();
+  pia::codegen::registerExecuteContracts();
   mlir::registerTransformsPasses();
   return mlir::asMainReturnCode(
       mlir::MlirOptMain(argc, argv, "Pia optimiser driver\n", registry));
