@@ -47,8 +47,9 @@ A proof over `frame f` is only as good as the frames the code generator lays out
 - **A literal bound** is compared with the deepest chain of calls in the object. More than the bound is an error with the chain, such as `'pid' uses 272 bytes of stack, more than its bound of 128: the frames are pid (16), then getpid (256)`, and no object is written.
 - **A bound over `frame f`** was proved for every frame size, so the object check is that the code has the shape the proof assumed: no frame whose size is known only when it runs, no frame over 2 GiB, and no call that nothing bounds, including the ones the compiler added.
 - **A call out of the object** counts what is known of it: an extern's `@stack(n)`, an imported function's bound from its interface, and 512 bytes for the memory routines LLVM calls by itself, such as `memcpy`. On x86_64 those are bound eagerly in such a module, so the dynamic linker's resolver never runs on the caller's stack.
+- **A call through a reference or a box** counts the bound its type or concept states, which travels on the call itself through the optimiser. What the reference or the box can reach is held to it: the function named, the adapter that fits it to the C ABI, each entry of a box's descriptor and its drop. An object that a heap holds for its box is given back through the allocator's table, which states no bound yet, so dropping such a box where a bound is needed is an error.
 
-`piac --link` keeps the bounds through the bitcode and checks them again in the linked object, whose frames are different. `--emit=bc` refuses a module with stack bounds, because a ThinLTO link lays the frames out after piac is done. tests/codegen/stack_limits.pia and stack_exceeded.pia check both targets.
+`piac --link` keeps the bounds through the bitcode and checks them again in the linked object, whose frames are different. `--emit=bc` refuses a module with stack bounds, because a ThinLTO link lays the frames out after piac is done. tests/codegen/stack_limits.pia, stack_exceeded.pia, stack_through.pia, stack_box.pia and stack_box_drop.pia check both targets.
 
 ## Types
 

@@ -1,0 +1,17 @@
+(* The module tests/meta/comptime_imported_types.pia imports: functions over
+   its own types, which a compile-time call in the importer does not use. *)
+module Shop : Api
+
+interface Api = sig
+  let kind = type | Fruit | Bread
+  let item = type { kind : kind; price : u8 }
+  let limit : u8
+  let cost : (k : kind) -> u8 ensures result <= limit
+  let total : (i : item) -> u8 ensures result <= limit
+end
+
+let limit : u8 = 9
+
+let cost (k : kind) : u8 ensures result <= limit = 1
+
+let total (i : item) : u8 ensures result <= limit = 2

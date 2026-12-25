@@ -1,0 +1,15 @@
+(* The module tests/modules/param_names.pia imports, whose parameters have
+   the names of the importer's own types and constants. *)
+module Lib.Params : Api
+
+interface Api = sig
+  let half : (span : u8) -> u8 requires span <= 9 ensures result <= span
+  let same : (limit : u8) -> u8 ensures result = limit
+  let copy : (e : type) -> (span : e) -> e
+end
+
+let half (span : u8) : u8 requires span <= 9 ensures result <= span = span / 2
+
+let same (limit : u8) : u8 ensures result = limit = limit
+
+let copy (e : type) (span : e) : e = span
