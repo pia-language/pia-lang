@@ -10929,7 +10929,7 @@ class Gen {
           Lenders from = regionLenders(sig, p.regions, args);
           llvm::erase_if(from,
                          [&](const BindingPtr &x) { return x == rebind[k].b; });
-          addLenders(rebind[k].b->lenders, from);
+          lendInto(rebind[k].b, from);
           for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i)
             if (i != through[k] && shareRegion(p, sig.params[i]))
               viewsOf(rebind[k].b, *args[i]);
@@ -10945,7 +10945,7 @@ class Gen {
                                     "' may borrow from '", p.lender,
                                     "', so this argument must be a named "
                                     "value; bind it with 'let' first"));
-        addLenders(rebind[k].b->lenders, from);
+        lendInto(rebind[k].b, from);
         markSlicesLent(p.type);
         viewsOf(rebind[k].b, *args[i]);
       }
@@ -10972,7 +10972,7 @@ class Gen {
             addLenders(from, {x});
         }
         llvm::erase_if(from, [&](const BindingPtr &x) { return x == b; });
-        addLenders(b->lenders, from);
+        lendInto(b, from);
         if (!from.empty())
           markSlicesLent(p.type);
       }
@@ -18789,7 +18789,7 @@ class Gen {
     // module state, would outlive the frame (#1270).
     if (!specValue) {
       if (viewsStorage(ft)) {
-        addLenders(b->lenders, elementLenders(*n.kids[1], rt));
+        lendInto(b, elementLenders(*n.kids[1], rt));
         viewsOf(b, *n.kids[1]);
       }
       forgetViews(l, {b}, rt);
@@ -19082,7 +19082,7 @@ class Gen {
         if (!c) return c;
         fillElement(create<StoreOp>(loc(n), c->value, buf->value, *idx), elem);
         if (rb)
-          addLenders(rb->lenders, elementLenders(valueNode, elem));
+          lendInto(rb, elementLenders(valueNode, elem));
         if (rb && !wroteThrough(obj, rb, buf->value, elem))
           return std::nullopt;
         if (rb) {
@@ -19147,7 +19147,7 @@ class Gen {
       R c = coerce(*v, elem, valueNode);
       if (!c) return c;
       fillElement(create<StoreOp>(loc(n), c->value, b->value, *idx), elem);
-      addLenders(b->lenders, elementLenders(valueNode, elem));
+      lendInto(b, elementLenders(valueNode, elem));
       if (!wroteThrough(obj, b, b->value, elem))
         return std::nullopt;
       forgetBorrowers(loc(n), b, elem, {}, nullptr, false, b->value);
@@ -22602,6 +22602,33 @@ class Gen {
     if (viewsStorage(elem) && !ownsSlicesWithin(elem))
       return lendersOf(n);
     return frameLenders(n);
+  }
+
+  // `from` is lent to an element of `b`'s storage. That storage may be
+  // another value's, whose elements then hold the loan too: in `let s :
+  // mutable = c.slot in s.[0] <- v`, what `v` borrows is lent to `c`, and
+  // to a box made from it (#1799).
+  void lendInto(const BindingPtr &b, const Lenders &from) {
+    addLenders(b->lenders, from);
+    if (from.empty() || contract_ || ghost_)
+      return;
+    std::vector<BindingPtr> work = {b};
+    std::set<Binding *> seen = {b.get()};
+    for (const BindingPtr &x : from)
+      seen.insert(x.get());
+    while (!work.empty()) {
+      BindingPtr x = work.back();
+      work.pop_back();
+      Lenders storage = x->holds;
+      addLenders(storage, x->lenders);
+      for (const BindingPtr &y : storage) {
+        if (y->region || y->selfLent || !y->type || !holdsViews(y->type) ||
+            !seen.insert(y.get()).second)
+          continue;
+        addLenders(y->lenders, from);
+        work.push_back(y);
+      }
+    }
   }
 
   // An element of `lender`'s storage was just written, of type `elem`, so
