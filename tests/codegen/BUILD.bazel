@@ -998,6 +998,26 @@ cc_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# defer_fallible.pia, files closed by `defer?` (#109);
+# defer_fallible_run_test.c is the system, with closes that fail.
+genrule(
+    name = "defer_fallible_run_obj",
+    srcs = ["defer_fallible.pia"],
+    outs = ["defer_fallible.o"],
+    cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "defer_fallible_run_test",
+    srcs = [
+        "defer_fallible_run_test.c",
+        ":defer_fallible_run_obj",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # array_buffers.pia, buffers of fixed arrays as blocks of rows in C's
 # layout; array_buffers_test.c runs them.
 genrule(

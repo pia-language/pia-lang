@@ -39,7 +39,7 @@ Port one function at a time, callee first, and read each failed goal as a questi
 | write inside a variant | `match o.g with \| Some (inout g) -> ... \| None -> ...`, in place, the tag kept | `if (auto *g = std::get_if<T>(&o.g))` | `if let Some(g) = &mut o.g` | `match` and rebuild | `if (o.g) \|*g\|` |
 | no value | a variant: `type \| Missing \| At of usize`; `Pia.Core.Option` | `nullptr`, `std::optional` | `Option<T>` | `option` | `?T` |
 | errors | closed variants in `result t e`, `e?`, `handle`, `a \| b` sets | `errno`, exceptions, `std::expected` | `Result`, `?` | `result`, exceptions | `!T`, `try`, `catch` |
-| cleanup | `defer e`, at every exit, before an error leaves; a `drop (x : moved t) : unit`, or `@derive(drop)`, for a type that owns something | destructors, `goto out` | `Drop` | `Fun.protect` | `defer`, `errdefer` |
+| cleanup | `defer e`, at every exit, before an error leaves; a `drop (x : moved t) : unit`, or `@derive(drop)`, for a type that owns something; `defer? e` for cleanup that can fail, such as `close` | destructors, `goto out` | `Drop` | `Fun.protect` | `defer`, `errdefer` |
 | ownership | `borrowed` / `moved`, `in` / `out` / `inout`, `fixed` / `mutable` | `const T&`, `T&`, `T&&` | `&T`, `&mut T`, moves | none | pointers |
 | generics | `(t : type where Ord t)`, deduced at calls | templates | generics | polymorphism, functors | `comptime T: type` |
 | value parameters | `let block = let (t : type) (n : usize) => type ...`, `block u8 4`; `(b : block t n)` deduces `n` | `template <size_t N>` | const generics `<const N: usize>` | none | `comptime n: usize` |
@@ -137,7 +137,7 @@ Pia's syntax is OCaml's, so the differences are easy to miss:
 Zig is the nearest in spirit: explicit allocators, `defer`, error sets, no shadowing and types as values.
 
 - `comptime` code becomes `let meta` metaprograms; `comptime T: type` becomes `(t : type)`, deduced at calls. A `comptime` call of an ordinary function stays an ordinary call inside a metaprogram: Pia proves the function and runs it compiled (integers, `bool`, slices, arrays and records, and `arena` for memory, so `Pia.Mem`'s `vec` works), as C++'s `constexpr` functions run at compile time, once it has `costs` bounds for its loops.
-- Error unions (`!T`) become `result t e`, `try` becomes `?`, and `catch` becomes a `handle` block. `errdefer` has no separate form: a `defer` already runs before an error leaves.
+- Error unions (`!T`) become `result t e`, `try` becomes `?`, and `catch` becomes a `handle` block. `errdefer` has no separate form: a `defer` already runs before an error leaves. A `close` whose error matters is `defer? close f`, and its error is reported beside the scope's own.
 - `+%` becomes `@overflow(wrap)` on the function, `+|` is the same operator, and safety-checked illegal behaviour becomes a compile-time goal, so `ReleaseFast` loses nothing.
 - Allocators are passed explicitly in both, and every Pia allocation returns a `result`.
 

@@ -363,6 +363,16 @@ class Gen {
     if (!definesResult(program))
       prelude += "let result = let (t : type) (e : type) => type | Ok of t | "
                  "Err of e\n";
+    // The errors of a scope with a `defer?` (ADR 0028): the scope's own,
+    // the failed cleanup's, or both, so neither hides the other.
+    if ((syntax::containsNode(program, isFallibleDefer) ||
+         namesType(program, "cleanup_error") ||
+         namesType(program, "cleanup_both")) &&
+        !definesItem(program, "cleanup_error"))
+      prelude += "let cleanup_both = let (e : type) (c : type) => type "
+                 "{ error : e; cleanup : c }\n"
+                 "let cleanup_error = let (e : type) (c : type) => type "
+                 "| Failed of e | Cleanup of c | Both of cleanup_both e c\n";
     // Tuples (ADR 0112) are the generic records `__pia_tupleN`, made for
     // the arities the program writes.
     for (size_t arity : tupleArities(program)) {
@@ -472,6 +482,7 @@ class Gen {
     if (diags_.hasErrors()) return nullptr;
     checkGenericOverloads();
     checkPreconditionOverloads();
+    checkDrops();
     if (diags_.hasErrors()) return nullptr;
     std::vector<const sema::FuncSig *> generics;
     for (const syntax::NodePtr &item : program.kids)
@@ -3217,6 +3228,7 @@ class Gen {
     frames_.emplace_back();
     frames_.back().result = sig.result;
     frames_.back().function = sig.source();
+    frames_.back().fallible = fallibleDefers(bodyNode);
     // `drop` itself takes its argument apart rather than dropping it.
     struct DropScope {
       Type &t;
@@ -21974,6 +21986,33 @@ class Gen {
 
   // --- `drop` (#85) -----------------------------------------------------
 
+  // A `drop` runs where nothing could take an error, so one that returns a
+  // `result` is an error here rather than a function no exit calls (ADR
+  // 0028): a value whose release can fail is @linear, and `defer?`
+  // releases it.
+  void checkDrops() {
+    for (const sema::FuncSig *f : overloadSet("drop")) {
+      if (!f->item || !fromModule(*f->item).empty())
+        continue;
+      std::vector<const Node *> ps = valueParamsOf(*f);
+      if (ps.size() != 1 || ps[0]->kids.empty() ||
+          ps[0]->kids[0]->kind != NodeKind::Annot ||
+          !sema::hasModifier(ps[0]->kids[0]->kids[0]->text, "moved"))
+        continue;
+      const Node *ret = retAnnotOf(*f);
+      bool fails = f->result ? isResultType(f->result)
+                             : ret && firstNode(*ret, [](const Node &n) {
+                                 return n.kind == NodeKind::TypeName &&
+                                        n.text == "result";
+                               });
+      if (fails)
+        diags_.error(f->item->loc,
+                     "a 'drop' cannot fail, since it runs at exits where "
+                     "nothing could take its error; return unit, or mark the "
+                     "type @linear and release it with 'defer?'");
+    }
+  }
+
   // A type has a drop when a `drop (x : moved t) : unit` is in scope: the
   // `Drop` concept, met by name like any other (ADR 0034). A generic one,
   // such as `drop (t : type) (b : moved box t)`, gives a drop to each type
@@ -28546,7 +28585,46 @@ class Gen {
     // that leaves the scope runs them, innermost first, before its error
     // reaches the handler or the caller.
     std::vector<const Node *> defers;
+    // The most `defer?`s that one path through the scope registers: with
+    // any, the scope's errors are a `cleanup_error`.
+    unsigned fallible = 0;
+    Type raised; // the last error type a `?` of the scope passed on
   };
+
+  static bool isFallibleDefer(const Node &n) {
+    return n.kind == NodeKind::Defer && n.flags == "?";
+  }
+
+  // The most `defer?`s one path through the scope `root` registers.
+  static unsigned fallibleDefers(const Node &root) {
+    unsigned most = 0;
+    std::vector<std::pair<const Node *, unsigned>> todo{{&root, 0}};
+    while (!todo.empty()) {
+      auto [n, before] = todo.back();
+      todo.pop_back();
+      most = std::max(most, before);
+      switch (n->kind) {
+      case NodeKind::LetIn:
+        todo.push_back({n->kids[4].get(), before});
+        break;
+      case NodeKind::Sequence:
+        todo.push_back(
+            {n->kids[1].get(), before + isFallibleDefer(*n->kids[0])});
+        break;
+      case NodeKind::If:
+        for (size_t i = 1; i < n->kids.size(); ++i)
+          todo.push_back({n->kids[i].get(), before});
+        break;
+      case NodeKind::Match:
+        for (size_t i = 1; i < n->kids.size(); ++i)
+          todo.push_back({n->kids[i]->kids[1].get(), before});
+        break;
+      default:
+        break;
+      }
+    }
+    return most;
+  }
 
   // Each `with_arena n (let (a) => body)` in `n` becomes
   // `let a : mutable arena = { mem = #region n; used = 0 } in body`, a `let`
@@ -28669,6 +28747,14 @@ class Gen {
         arities.insert(2);
       }
       return false;
+    });
+    // A handled scope with several `defer?`s keeps what each returned in a
+    // tuple, which the program need not write (genFallibleExit).
+    syntax::preorder(program, [&](const Node &n) {
+      if (n.kind == NodeKind::Handle)
+        if (unsigned k = fallibleDefers(*n.kids[0]); k > 1)
+          arities.insert(k);
+      return true;
     });
     return arities;
   }
@@ -28977,7 +29063,18 @@ class Gen {
     };
 
     syntax::NodePtr onErr;
-    if (!f.handle) {
+    f.raised = err;
+    if (f.fallible) {
+      if (!f.handle && !failableResult(t, f, err))
+        return std::nullopt;
+      onErr = syntax::makeNode(NodeKind::Cleanup, at);
+      onErr->flags = "raise";
+      onErr->add(name(hidden, ""));
+      for (size_t i = f.defers.size(); i-- > 0;)
+        onErr->add(syntax::clone(*f.defers[i]));
+      if (f.handle)
+        onErr->add(armsAssigned(f));
+    } else if (!f.handle) {
       Type fr = f.result;
       if (!fr)
         return fail(t, cat("'?' passes the error on to the caller, so '",
@@ -29012,12 +29109,24 @@ class Gen {
     // Cleanup runs first, innermost first, on the way out (ADR 0028). The
     // error is the `?`'s own immutable payload, read after the cleanup, so
     // no cleanup can change or replace it.
-    for (const Node *d : f.defers) {
-      auto seq = syntax::makeNode(NodeKind::Sequence, at);
-      seq->add(syntax::clone(*d));
-      seq->add(std::move(onErr));
-      onErr = std::move(seq);
+    // The `cleanup` goal says so of each such exit.
+    if (!f.fallible && llvm::any_of(f.defers, [](const Node *d) {
+          return d->kind != NodeKind::Apply || d->flags != "drop";
+        })) {
+      auto kept = syntax::makeNode(NodeKind::Cleanup, at);
+      kept->flags = "keep";
+      kept->add(std::move(onErr));
+      kept->add(name(hidden, ""));
+      onErr = std::move(kept);
     }
+    if (!f.fallible)
+      for (const Node *d : f.defers) {
+        auto seq = syntax::makeNode(NodeKind::Sequence, at);
+        seq->add(syntax::clone(*d));
+        seq->add(std::move(onErr));
+        onErr = std::move(seq);
+      }
+    raised_[hidden] = r->value;
 
     syntax::NodePtr okValue = isUnit(ok)
                                   ? syntax::makeNode(NodeKind::Unit, at)
@@ -29048,8 +29157,35 @@ class Gen {
   // `d` after it, and each `?` that leaves the scope runs it before its
   // error goes on, so every exit's cleanup is ordinary code there, which
   // the verifier walks like the rest.
+  //
+  // `defer? d; rest`, for a `d` that can fail, does the same, and the
+  // errors of its scope become a `cleanup_error` (genFallibleExit).
   R genDefer(const Node &n, Type expected) {
-    const Node &d = *n.kids[0]->kids[0];
+    bool fallible = isFallibleDefer(*n.kids[0]);
+    const Node *cleanup = fallible ? n.kids[0].get() : n.kids[0]->kids[0].get();
+    if (fallible) {
+      if (contract_ || ghost_ || frames_.empty())
+        return fail(*n.kids[0], "'defer?' is code, not part of a contract");
+      Frame &f = frames_.back();
+      if (f.loops)
+        return fail(*n.kids[0],
+                    "a 'defer?' in a loop body needs a 'handle' on that body, "
+                    "as in 'do defer? close f; step i handle | Cleanup c -> "
+                    "() done': its error cannot leave the loop");
+      if (!f.tails.count(&n))
+        return fail(*n.kids[0],
+                    "this 'defer?' cannot end its scope from here: the scope "
+                    "still needs a value from the part it is in; give that "
+                    "part its own 'handle'");
+      if (!f.handle && !failableResult(*n.kids[0], f, Type()))
+        return std::nullopt;
+      if (f.handle) {
+        syntax::NodePtr with = syntax::clone(*cleanup);
+        with->add(armsAssigned(f));
+        cleanup = keep(std::move(with));
+      }
+    }
+    const Node &d = *cleanup;
     if (const Node *t = firstTry(d))
       return fail(*t, "cleanup cannot fail, so a 'defer' cannot pass an "
                       "error on with '?'; 'match' the result there");
@@ -29100,8 +29236,13 @@ class Gen {
       case NodeKind::Sequence:
       case NodeKind::Arm:
         return copy({1});
-      case NodeKind::Cleanup:
-        return copy({0});
+      // An exit: an inner cleanup runs right after its value, before the
+      // cleanups registered earlier.
+      case NodeKind::Cleanup: {
+        auto c = copy({});
+        c->kids.insert(c->kids.begin() + 1, syntax::clone(d));
+        return c;
+      }
       case NodeKind::If:
         if (n.kids.size() > 2 && n.kids[2]->kind != NodeKind::None)
           return copy({1, 2});
@@ -29121,18 +29262,470 @@ class Gen {
     return c;
   }
 
+  // The handler's arms of `f`, beside an exit that chooses among them only
+  // when it is generated (genFallibleExit): the branches around the exit
+  // are asked before then which locals they assign.
+  static syntax::NodePtr armsAssigned(const Frame &f) {
+    auto arms = syntax::makeNode(NodeKind::Cleanup, f.handle->loc);
+    arms->flags = "arms";
+    for (size_t i = 1; i < f.handle->kids.size(); ++i)
+      arms->add(syntax::clone(*f.handle->kids[i]->kids[1]));
+    return arms;
+  }
+
+  // Whether the function of the frame `f`, whose scope has a `defer?` or
+  // passes the error type `err` on out of one, returns a `result` whose
+  // errors are a `cleanup_error` that takes `err`.
+  bool failableResult(const Node &at, const Frame &f, Type err) {
+    std::string e = err ? typeName(err) : "e";
+    auto wants = [&](const std::string &what) {
+      fail(at,
+           cat("a scope with a 'defer?' ends with 'Err' when a cleanup fails, "
+               "so '",
+               f.function, "' must return 'result t (cleanup_error ", e, " ",
+               f.fallible > 1 ? "(result unit c1, .., result unit cn)" : "c",
+               ")', where c is what the cleanup fails with",
+               f.fallible > 1 ? ", in the order the cleanups run" : "",
+               ", or the scope needs a 'handle'; ", what));
+      return false;
+    };
+    if (!f.result)
+      return wants("its return type is not written");
+    const sema::Instance *set =
+        isResultType(f.result)
+            ? types_.instanceOf(types_.instanceOf(f.result)->args[1])
+            : nullptr;
+    if (!set || set->generic != "cleanup_error")
+      return wants(cat("it returns ", typeName(f.result)));
+    if (err && err != set->args[0] && !inErrorSet(err, set->args[0]))
+      return wants(cat("its errors are ", typeName(set->args[0])));
+    return true;
+  }
+
+  // The goal that the error the `?` bound to `hidden` raised is the one
+  // that goes on after the cleanup, scalar by scalar.
+  void errorKeptGoal(Location l, Value raised, Value now) {
+    Value same = boolConst(l, true);
+    std::function<void(Value, Value)> compare = [&](Value a, Value c) {
+      auto rt = mlir::dyn_cast<RecordType>(a.getType());
+      if (rt) {
+        for (auto [name, t] : llvm::zip(rt.getFieldNames(), rt.getFieldTypes()))
+          compare(create<FieldOp>(l, t, a, name),
+                  create<FieldOp>(l, t, c, name));
+        return;
+      }
+      if (mlir::isa<IntType>(a.getType()))
+        same = create<mlir::arith::AndIOp>(l, same,
+                                           cmp(l, CmpPredicate::eq, a, c));
+    };
+    compare(raised, now);
+    auto o = create<contract::ObligationOp>(
+        l, contract::ObligationKind::cleanup, same);
+    o->setAttr("pia.claim",
+               b_.getStringAttr("the cleanup keeps the error in flight"));
+  }
+
+  // The arms of the frame's handler that take `kind`, one of
+  // `cleanup_error`'s constructors, as a match on its payload, the local
+  // `payload`: `| Failed Missing -> a | Failed e -> b` as `| Missing -> a
+  // | e -> b`. An arm that takes every error binds the whole value, made
+  // with the type `whole`. Null after an error.
+  syntax::NodePtr armsOfCleanup(const Node &at, Frame &f,
+                                const std::string &kind,
+                                const std::string &payload,
+                                const std::string &whole) {
+    const Node &h = *f.handle;
+    auto m = syntax::makeNode(NodeKind::Match, at.loc);
+    m->add(syntax::makeNode(NodeKind::Name, at.loc, payload));
+    bool all = false;
+    for (size_t i = 1; i < h.kids.size() && !all; ++i) {
+      const Node &arm = *h.kids[i];
+      const Node &pat = corePattern(*arm.kids[0]);
+      bool any = pat.kind == NodeKind::PVar && !types_.isCtorName(pat.text);
+      if (!any && (pat.text != kind || pat.kids.size() != 1))
+        continue;
+      std::set<std::string> own;
+      collectBinds(arm, own);
+      if (const Node *late = unboundHere(*arm.kids[1], f, own)) {
+        fail(*late, cat("this arm is reached from the exit at ", where(at),
+                        ", where '", late->text,
+                        "' is not bound; an arm may use only what is bound at "
+                        "every exit that reaches it (ADR 0028)"));
+        return nullptr;
+      }
+      f.armsUsed.insert(&arm);
+      syntax::NodePtr body = syntax::clone(*arm.kids[1]);
+      // `e -> ..` and `Failed x as e -> ..` name the whole error.
+      std::string named = arm.kids[0]->kind == NodeKind::PAs
+                              ? arm.kids[0]->text
+                              : (any && pat.text != "_" ? pat.text : "");
+      if (!named.empty()) {
+        if (whole.empty()) {
+          fail(*arm.kids[0],
+               cat("no '?' before this exit says what '", named,
+                   "' failed with, so its type is unknown there; add an arm "
+                   "'| Cleanup c -> ...' before it"));
+          return nullptr;
+        }
+        auto value = syntax::makeNode(NodeKind::Apply, at.loc);
+        value->add(syntax::makeNode(NodeKind::Name, at.loc, kind));
+        value->add(syntax::makeNode(NodeKind::Name, at.loc, payload));
+        body = letOf(named, whole, std::move(value), std::move(body),
+                     arm.kids[0]->loc);
+      }
+      auto a = syntax::makeNode(NodeKind::Arm, arm.loc);
+      a->add(any ? syntax::makeNode(NodeKind::PVar, pat.loc, "_")
+                 : syntax::clone(*pat.kids[0]));
+      a->add(std::move(body));
+      const Node &inner = *a->kids[0];
+      all = any ||
+            (inner.kind == NodeKind::PVar && !types_.isCtorName(inner.text));
+      m->add(std::move(a));
+    }
+    if (m->kids.size() == 1) {
+      fail(at, cat("this exit can raise ", kind,
+                   ", which no arm of the handler at ", where(h),
+                   " takes; add an arm '| ", kind,
+                   " x -> ...', or a catch-all '| _ -> ...'"));
+      return nullptr;
+    }
+    return m;
+  }
+
+  // `let name : type = value in body`, for a type the scope names.
+  static syntax::NodePtr letOf(const std::string &name, const std::string &type,
+                               syntax::NodePtr value, syntax::NodePtr body,
+                               syntax::SourceLoc at) {
+    auto let = syntax::makeNode(NodeKind::LetIn, at, name);
+    let->add(syntax::makeNode(NodeKind::Params, at));
+    Node *ret = let->add(syntax::makeNode(NodeKind::RetAnnot, at));
+    Node *annot = ret->add(syntax::makeNode(NodeKind::Annot, at));
+    annot->add(syntax::makeNode(NodeKind::Modifiers, at));
+    annot->add(syntax::makeNode(NodeKind::TypeName, at, type));
+    annot->add(syntax::makeNode(NodeKind::None, at));
+    ret->add(syntax::makeNode(NodeKind::Attrs, at));
+    let->add(syntax::makeNode(NodeKind::Contracts, at));
+    let->add(std::move(value));
+    let->add(std::move(body));
+    return let;
+  }
+
+  // An exit from a scope with a `defer?`: a normal one, whose first child
+  // is the exit's value, or a `raise`, whose first child names the result
+  // that a `?` found to be `Err`. Every cleanup registered so far runs,
+  // innermost first, and what each `defer?` returned is kept. Then:
+  //
+  //                    no cleanup failed    one did
+  //   a value          the value            Cleanup c
+  //   an error e       Failed e             Both { error = e; cleanup = c }
+  //
+  // `c` is the one `defer?`'s error, or, in a scope with several, the
+  // tuple of what each returned, in the order they run, with `Ok` for one
+  // not registered yet. So no error is lost, and none is allocated for.
+  R genFallibleExit(const Node &n, Type expected) {
+    using syntax::makeNode;
+    Frame &f = frames_.back();
+    bool raise = n.flags == "raise";
+    syntax::SourceLoc at = n.loc;
+    std::string id = std::to_string(tryCounter_++);
+    pushScope();
+    struct Pop {
+      Gen &g;
+      bool types = false;
+      ~Pop() {
+        if (types)
+          g.types_.popTypeScope();
+        g.popScope();
+      }
+    } pop{*this};
+    std::string value = raise ? n.kids[0]->text : cat("#exit", id);
+    bool noValue = false;
+    Type valueType = expected;
+    if (!raise) {
+      R v = genExpr(*n.kids[0], expected);
+      if (!v)
+        return v;
+      if (!(noValue = isUnit(v->type))) {
+        BindingPtr b = bind(value, v->value, v->type, false);
+        b->lenders = lendersOf(*n.kids[0]);
+        b->writable = writable(*n.kids[0]);
+      }
+      valueType = v->type;
+    }
+    std::vector<std::string> ran;
+    std::vector<Type> ranTypes, errors;
+    for (size_t i = 1; i < n.kids.size(); ++i) {
+      if (n.kids[i]->flags == "arms")
+        continue;
+      bool fallible = isFallibleDefer(*n.kids[i]);
+      const Node &d = fallible ? *n.kids[i]->kids[0] : *n.kids[i];
+      R c = genExpr(d, Type());
+      if (!c)
+        return c;
+      if (!fallible) {
+        if (!isUnit(c->type))
+          return fail(d, notUnit(c->type));
+        continue;
+      }
+      const sema::Instance *inst =
+          isResultType(c->type) ? types_.instanceOf(c->type) : nullptr;
+      if (!inst || !isUnit(inst->args[0]))
+        return fail(d, cat("a 'defer?' runs a cleanup that can fail, so its "
+                           "expression must have type 'result unit c', but "
+                           "this has type ",
+                           typeName(c->type),
+                           isUnit(c->type) ? "; use 'defer'" : ""));
+      ran.push_back(cat("#ran", id, "_", ran.size()));
+      bind(ran.back(), c->value, c->type, false);
+      ranTypes.push_back(c->type);
+      errors.push_back(inst->args[1]);
+    }
+    auto nameOf = [&](const std::string &text) {
+      return makeNode(NodeKind::Name, at, text);
+    };
+    auto builtin = [&](const char *which, const std::string &of,
+                       const char *ctor) {
+      auto a = makeNode(NodeKind::Apply, at);
+      a->add(makeNode(NodeKind::Name, at, which))->flags = "prelude";
+      a->add(nameOf(of));
+      a->add(nameOf(ctor));
+      return a;
+    };
+    auto apply = [&](const char *ctor, syntax::NodePtr arg) {
+      auto a = makeNode(NodeKind::Apply, at);
+      a->add(nameOf(ctor));
+      a->add(std::move(arg));
+      return a;
+    };
+    // The cleanups not registered yet have the later-run places before
+    // them empty: an inner `defer?` runs first.
+    size_t missing = f.fallible - ran.size();
+    auto failure = [&]() -> syntax::NodePtr {
+      if (f.fallible == 1)
+        return builtin("#payload", ran[0], "Err");
+      auto t = makeNode(NodeKind::RecordLit, at);
+      t->flags = "tuple";
+      for (size_t i = 0; i < f.fallible; ++i) {
+        Node *k = t->add(makeNode(NodeKind::FieldInit, at, cat("_", i)));
+        k->add(i < missing ? apply("Ok", makeNode(NodeKind::Unit, at))
+                           : nameOf(ran[i - missing]));
+      }
+      return t;
+    };
+    auto both = [&](syntax::NodePtr error) {
+      auto rec = makeNode(NodeKind::RecordLit, at);
+      rec->add(makeNode(NodeKind::FieldInit, at, "error"))
+          ->add(std::move(error));
+      rec->add(makeNode(NodeKind::FieldInit, at, "cleanup"))->add(failure());
+      return rec;
+    };
+    auto armOf = [&](Node &m, const char *ctor, const std::string &payload,
+                     syntax::NodePtr body) {
+      Node *a = m.add(makeNode(NodeKind::Arm, at));
+      Node *p = a->add(makeNode(NodeKind::PCtor, at, ctor));
+      p->add(makeNode(NodeKind::PVar, at, payload));
+      a->add(std::move(body));
+    };
+
+    // What the exit gives when no cleanup failed, and when one did.
+    syntax::NodePtr clean, failed;
+    if (raise) {
+      Value now = create<FieldOp>(
+          loc(n), types_.instanceOf(lookup(value)->type)->args[1],
+          lookup(value)->value, b_.getStringAttr("Err"));
+      if (!f.defers.empty())
+        errorKeptGoal(loc(n),
+                      create<FieldOp>(loc(n), now.getType(), raised_[value],
+                                      b_.getStringAttr("Err")),
+                      now);
+    }
+    if (!f.handle) {
+      Type set = types_.instanceOf(f.result)->args[1];
+      Type wants = types_.instanceOf(set)->args[1];
+      if (!cleanupTypes(n, f, wants, ranTypes, errors, missing))
+        return std::nullopt;
+      if (raise) {
+        clean =
+            apply("Err", apply("Failed", builtin("#payload", value, "Err")));
+        if (!ran.empty())
+          failed = apply(
+              "Err", apply("Both", both(builtin("#payload", value, "Err"))));
+      } else {
+        clean = nameOf(value);
+        // The scope's own `Err (Failed e)` keeps `e` beside the cleanup's
+        // error. One that already holds a cleanup's would lose it.
+        auto inner = makeNode(NodeKind::Match, at);
+        std::string own = cat("#own_error", id);
+        inner->add(nameOf(own));
+        armOf(*inner, "Failed", cat(own, "f"),
+              apply("Err", apply("Both", both(nameOf(cat(own, "f"))))));
+        for (const char *ctor : {"Cleanup", "Both"}) {
+          auto lost = makeNode(NodeKind::Cleanup, at);
+          lost->flags = "lost";
+          armOf(*inner, ctor, "_", std::move(lost));
+        }
+        failed = makeNode(NodeKind::Match, at);
+        failed->add(nameOf(value));
+        Node *ok = failed->add(makeNode(NodeKind::Arm, at));
+        if (isUnit(types_.instanceOf(f.result)->args[0])) {
+          ok->add(makeNode(NodeKind::PVar, at, "Ok"));
+        } else {
+          Node *p = ok->add(makeNode(NodeKind::PCtor, at, "Ok"));
+          p->add(makeNode(NodeKind::PVar, at, "_"));
+        }
+        ok->add(apply("Err", apply("Cleanup", failure())));
+        armOf(*failed, "Err", own, std::move(inner));
+      }
+      valueType = f.result;
+    } else {
+      // The handler's arms, for this exit's own types.
+      Type c;
+      if (!ran.empty()) {
+        if (f.fallible == 1) {
+          c = errors[0];
+        } else {
+          std::vector<Type> all(missing, ranTypes[0]);
+          all.insert(all.end(), ranTypes.begin(), ranTypes.end());
+          c = types_.instantiate(cat("__pia_tuple", f.fallible), all, at);
+          if (!c)
+            return std::nullopt;
+        }
+      }
+      std::string whole;
+      std::map<std::string, Type> names;
+      if (c)
+        names[cat("#failure", id)] = c;
+      if (c && f.raised) {
+        Type args[] = {f.raised, c};
+        whole = cat("#whole", id);
+        names[whole] = types_.instantiate("cleanup_error", args, at);
+        names[cat("#both", id)] = types_.instantiate("cleanup_both", args, at);
+      }
+      types_.pushTypeScope(names);
+      pop.types = true;
+      std::string part = cat("#part", id);
+      if (raise) {
+        std::string e = cat("#error", id);
+        BindingPtr h = lookup(value);
+        Type et = types_.instanceOf(h->type)->args[1];
+        BindingPtr b = bind(
+            e, create<FieldOp>(loc(n), et, h->value, b_.getStringAttr("Err")),
+            et, false);
+        b->lenders = h->lenders;
+        b->writable = h->writable;
+        clean = armsOfCleanup(n, f, "Failed", e, whole);
+        if (!clean)
+          return std::nullopt;
+        if (!ran.empty()) {
+          failed = armsOfCleanup(n, f, "Both", part, whole);
+          if (!failed)
+            return std::nullopt;
+          failed = letOf(part, cat("#both", id), both(nameOf(e)),
+                         std::move(failed), at);
+        }
+      } else {
+        clean = noValue ? makeNode(NodeKind::Unit, at) : nameOf(value);
+        failed = armsOfCleanup(n, f, "Cleanup", part, whole);
+        if (!failed)
+          return std::nullopt;
+        failed =
+            letOf(part, cat("#failure", id), failure(), std::move(failed), at);
+      }
+    }
+    syntax::NodePtr chain = std::move(clean);
+    if (failed) {
+      // Whether any failed, from the last back.
+      syntax::NodePtr any = builtin("#is", ran.back(), "Err");
+      for (size_t i = ran.size() - 1; i-- > 0;) {
+        auto either = makeNode(NodeKind::If, at);
+        either->add(builtin("#is", ran[i], "Err"));
+        either->add(makeNode(NodeKind::BoolLit, at, "true"));
+        either->add(std::move(any));
+        any = std::move(either);
+      }
+      auto choose = makeNode(NodeKind::If, at);
+      choose->add(std::move(any));
+      choose->add(std::move(failed));
+      choose->add(std::move(chain));
+      chain = std::move(choose);
+    }
+    const Node &made = *keep(std::move(chain));
+    R out = genExpr(made, valueType);
+    passLenders(n, made);
+    return out;
+  }
+
+  // Whether the function's `cleanup_error e wants` holds what the cleanups
+  // at the exit `n` can fail with.
+  bool cleanupTypes(const Node &n, const Frame &f, Type wants,
+                    const std::vector<Type> &ran,
+                    const std::vector<Type> &errors, size_t missing) {
+    if (ran.empty())
+      return true;
+    auto mismatch = [&](const std::string &has) {
+      fail(n, cat("the errors of '", f.function, "' keep a failed cleanup as ",
+                  typeName(wants), ", but ", has));
+      return false;
+    };
+    if (f.fallible == 1) {
+      if (errors[0] == wants || inErrorSet(errors[0], wants))
+        return true;
+      return mismatch(
+          cat("this scope's 'defer?' fails with ", typeName(errors[0])));
+    }
+    const sema::Instance *t = types_.instanceOf(wants);
+    if (!t || t->generic != cat("__pia_tuple", f.fallible))
+      return mismatch(cat("this scope has ", f.fallible,
+                          " 'defer?'s: write a tuple of their results, in the "
+                          "order they run, the last registered first"));
+    for (size_t i = 0; i < ran.size(); ++i)
+      if (t->args[missing + i] != ran[i])
+        return mismatch(cat("the 'defer?' that runs in place ", missing + i + 1,
+                            " returns ", typeName(ran[i])));
+    return true;
+  }
+
+  std::string notUnit(Type t) {
+    return cat("a 'defer' runs only for its effect, so its expression "
+               "must have type unit, but this has type ",
+               typeName(t));
+  }
+
   // An exit from a `defer`'s scope: its value, then the cleanup.
   R genCleanup(const Node &n, Type expected) {
+    if (n.flags == "keep") {
+      BindingPtr h = lookup(n.kids[1]->text);
+      Location l = loc(n);
+      Type e = types_.instanceOf(h->type)->args[1];
+      errorKeptGoal(
+          l, create<FieldOp>(l, e, raised_[h->name], b_.getStringAttr("Err")),
+          create<FieldOp>(l, e, h->value, b_.getStringAttr("Err")));
+      R v = genExpr(*n.kids[0], expected);
+      passLenders(n, *n.kids[0]);
+      return v;
+    }
+    if (n.flags == "lost") {
+      auto o = create<contract::ObligationOp>(
+          loc(n), contract::ObligationKind::cleanup, boolConst(loc(n), false));
+      o->setAttr("pia.claim",
+                 b_.getStringAttr("no earlier cleanup's error is lost"));
+      // Proved unreachable; the exit's type still wants a value.
+      Value d = defaultValue(loc(n), expected);
+      if (!d)
+        return fail(n, cat("cannot build a value of ", typeName(expected)));
+      return TV{d, expected};
+    }
+    if (n.flags == "raise" || llvm::any_of(n.kids, [](const NodePtr &k) {
+          return isFallibleDefer(*k);
+        }))
+      return genFallibleExit(n, expected);
     R v = genExpr(*n.kids[0], expected);
     if (!v) return v;
     for (size_t i = 1; i < n.kids.size(); ++i) {
       R c = genExpr(*n.kids[i], Type());
       if (!c) return c;
       if (!isUnit(c->type))
-        return fail(*n.kids[i],
-                    cat("a 'defer' runs only for its effect, so its expression "
-                        "must have type unit, but this has type ",
-                        typeName(c->type)));
+        return fail(*n.kids[i], notUnit(c->type));
     }
     return v;
   }
@@ -29150,6 +29743,7 @@ class Gen {
     f.handle = &n;
     f.result = frames_.back().result;
     f.function = frames_.back().function;
+    f.fallible = fallibleDefers(*n.kids[0]);
     collectBinds(*n.kids[0], f.binds);
     frames_.push_back(std::move(f));
     addTails(*n.kids[0]);
@@ -29157,7 +29751,7 @@ class Gen {
     Frame done = std::move(frames_.back());
     frames_.pop_back();
     if (!r) return r;
-    if (!done.sites)
+    if (!done.sites && !done.fallible)
       return fail(n, "nothing in this scope passes an error on with '?', so "
                      "its handler is never used");
     for (size_t i = 1; i < n.kids.size(); ++i) {
@@ -30664,6 +31258,8 @@ class Gen {
   std::map<std::pair<std::string, std::string>, std::string> standInOf_;
   std::set<std::string> standInNames_;
   std::map<std::string, std::string> standInFor_; // `t` by `t'`
+  // The result each `?` found, by its hidden name (genTry).
+  std::map<std::string, Value> raised_;
   // Lemmas made for concepts' laws and requirement contracts.
   std::deque<syntax::NodePtr> synthesized_;
   // Each law lemma's goal, naming the law and the concept's arguments.

@@ -2172,6 +2172,11 @@ class Parser {
       case K::Defer: {
         auto n = makeNode(N::Defer, start);
         take();
+        // `defer? e`: a cleanup that can fail (ADR 0028).
+        if (atOp("?")) {
+          take();
+          n->flags = "?";
+        }
         n->add(binary(0));
         return n;
       }
