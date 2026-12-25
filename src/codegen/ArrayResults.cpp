@@ -82,8 +82,10 @@ void findSources(const CarryingLoop &loop, Value v, llvm::DenseSet<Value> &seen,
   if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
     mlir::Operation *owner = arg.getOwner()->getParentOp();
     if (auto w = mlir::dyn_cast<mlir::scf::WhileOp>(owner);
-        w && arg.getOwner() == w.getAfterBody())
-      return follow(w.getConditionOp().getArgs()[arg.getArgNumber()]);
+        w && arg.getOwner() == w.getAfterBody()) {
+      follow(w.getConditionOp().getArgs()[arg.getArgNumber()]);
+      return;
+    }
     if (owner != loop.op && !loop.op->isProperAncestor(owner))
       return;
     CarryingLoop at = owner == loop.op ? loop : carryingLoop(owner);
@@ -98,7 +100,8 @@ void findSources(const CarryingLoop &loop, Value v, llvm::DenseSet<Value> &seen,
       return;
     }
     follow(at.inits[i]->get());
-    return follow(at.next[i]->get());
+    follow(at.next[i]->get());
+    return;
   }
   auto result = mlir::cast<mlir::OpResult>(v);
   mlir::Operation *def = result.getOwner();
@@ -107,14 +110,18 @@ void findSources(const CarryingLoop &loop, Value v, llvm::DenseSet<Value> &seen,
   unsigned i = result.getResultNumber();
   if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
     follow(branch.thenYield().getOperand(i));
-    return follow(branch.elseYield().getOperand(i));
+    follow(branch.elseYield().getOperand(i));
+    return;
   }
   if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
     follow(inner.getInitArgs()[i]);
-    return follow(inner.getYieldedValues()[i]);
+    follow(inner.getYieldedValues()[i]);
+    return;
   }
-  if (auto inner = mlir::dyn_cast<mlir::scf::WhileOp>(def))
-    return follow(inner.getConditionOp().getArgs()[i]);
+  if (auto inner = mlir::dyn_cast<mlir::scf::WhileOp>(def)) {
+    follow(inner.getConditionOp().getArgs()[i]);
+    return;
+  }
   out.made = true;
 }
 
