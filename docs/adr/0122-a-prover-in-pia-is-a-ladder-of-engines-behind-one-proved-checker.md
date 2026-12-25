@@ -107,7 +107,7 @@ Phases 2 to 8 stay at the milestone [a solver in Pia](../roadmap.md#a-solver-in-
 
 ## Amendment 1, 2026-12-25: the contract and law stages are checked, contracts first
 
-Status: Proposed. The design was written as a visual document first: [The contract and law stages, stated and checked](https://claude.ai/artifact/EnqLYkgtNtzNoySEEKjJia), with the diagrams, the worked examples, the prototypes and the measurements.
+Status: Accepted (Dean, 2026-12-25). The design was written as a visual document first: [The contract and law stages, stated and checked](https://claude.ai/artifact/EnqLYkgtNtzNoySEEKjJia), with the diagrams, the worked examples, the prototypes and the measurements.
 
 ### Why
 
