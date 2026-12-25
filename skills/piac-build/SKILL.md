@@ -77,7 +77,7 @@ Importers are checked against the interfaces' contracts, never the bodies, so a 
 | `pia_object(name, src)` | `<name>.o` from one file with no imports | put it in a `cc_library`'s `srcs` to call it from C; `opt_level = 2` passes `-O2` (piac's default is `-O3`) |
 | `pia_library(name, src, deps)` | a module: its objects and `<name>.piai/` | `deps` are other `pia_library` targets; each `import` must be provided by a direct dep. Also checks the certificates link, and writes the goal report of its proof as `<name>.goals` (output group `report`). `lean_receipts` takes `pia_lean_proof` targets for its `by lean` lemmas and models (skill `pia-lean`) |
 | `pia_link(name, deps)` | one object for the closure of `deps` (pia_library targets), optimised as one unit | put it in a `cc_library`'s or `cc_binary`'s `srcs` in place of the `pia_library` targets, never beside them; calls inline across modules |
-| `pia_binary(name, src, deps, cc_deps)` | a program whose `main` is in `src`; `cc_deps` are C libraries it links, such as `@llvm-project//mlir:mlir_async_runtime` for a `spread` | a `pia_library`, a `pia_link` of it and a `cc_binary` |
+| `pia_binary(name, src, deps, cc_deps)` | a program whose `main` is in `src`, `main ()` or `main (args : [[u8]])` for the command line, returning the exit status; `cc_deps` are C libraries it links, such as `@llvm-project//mlir:mlir_async_runtime` for a `spread` | a `pia_library`, a `pia_link` of it and a `cc_binary` |
 | `pia_test(name, src, deps, srcs, run_proved)` | a test that runs the generated run cases of `src` (ADR 0093): `piac --test --harness --test-object`, linked with the objects of `deps` and the C `srcs` that define its externs, as a `cc_test` | `run_proved = True` runs the cases of proved functions too; `pia_test_harness` alone gives the harness and objects, for cases meant to fail. See `tests/std:bit_cases` |
 
 `load("//tools/lean:lean.bzl", "pia_lean_proof")`: `pia_lean_proof(name, src, proofs)` checks the Lean proofs in `proofs` of the lemmas of `src` proved in Lean and writes `<name>.receipt`, for `piac --lean-receipt=` (ADR 0061, the `pia-lean` skill).
@@ -122,6 +122,7 @@ piac --verify --goals=goals/ --proofs=verdicts/ f.pia   # goals with signed proo
 piac --emit=goals --as-obj -o goals/ f.pia   # list goals as --emit=obj would, for: piac --emit=obj --goals=goals/ --proofs=verdicts/ ...
 piac --emit=goals --as-obj --goals=m/ --obj=f.o -o goals/ f.pia   # also compile the object now, pending its proofs (pia-cert check refuses it)
 piac --check-proofs f.o --goals=m/ --proofs=verdicts/ --report-from=pending.goals --report=f.goals -o checked.o   # seconds: every goal has a signed proof, so mark it checked; the report gets each goal's engine
+# add --bitcode=f.bc to the compile, and --bitcode-from=f.bc --bitcode=checked.bc to the check, for piac --link, which refuses pending bitcode
 pia-solve -o verdicts/ goals/              # decide them (or piac --solve); a .verdict per goal, none on a wall-clock timeout
 pia-cert dump f.o                          # print the certificate
 pia-cert facts f.o                         # the facts a -g build wrote, kept and dropped

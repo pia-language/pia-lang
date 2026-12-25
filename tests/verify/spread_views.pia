@@ -1,0 +1,174 @@
+(* A spread's ownership goals (ADR 0060) follow a buffer however the body
+   reaches it (#1688): a field of an element, a slice or a record's buffer
+   passed to a call, a generic callee, and a view made before the spread or
+   in its body. Two views of one buffer must share no cell. What is known
+   after the loop counts a view's cells from where the view starts.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let r = type { a : u32; b : u32 }
+
+let bag = type { data : [u32]; n : u32 }
+
+let set0 (v : borrowed inout mutable [u32]) : unit
+  requires len v > 0
+  ensures v.[0] = 1
+= v.[0] <- 1
+
+let put (t : type) (v : borrowed inout mutable [t]) (x : t) : unit
+  requires len v > 0
+= v.[0] <- x
+
+(* Accepted: each iteration reaches its own cell. *)
+
+let own_field (v : borrowed inout mutable [r]) : unit
+= spread i in 0 .. len v do v.[i].a <- 1 done
+
+let own_slice (v : borrowed inout mutable [u32]) : unit
+  ensures forall (j in 0 .. len v). v.[j] = 1
+= spread i in 0 .. len v ensures v.[i] = 1 do set0 v.[i .. i + 1] done
+
+let own_buffer (v : borrowed inout mutable bag) : unit
+= spread i in 0 .. len v.data do set0 v.data.[i .. i + 1] done
+
+let own_view (v : borrowed inout mutable [u32]) : unit
+= spread i in 0 .. len v do
+    let w : mutable [u32] = v.[i ..] in w.[0] <- 1
+  done
+
+(* Two halves of one buffer, and the cells neither half writes. *)
+let halves (v : borrowed inout mutable [u32]) (k : usize) : unit
+  requires 2 * k < len v && k < 1000
+  ensures v.[2 * k] = old v.[2 * k]
+= let lo : mutable [u32] = v.[0 .. k] in
+  let hi : mutable [u32] = v.[k .. 2 * k] in
+  spread i in 0 .. k do (lo.[i] <- 1; hi.[i] <- 2) done
+
+let basins (label : [usize]) (v : borrowed inout mutable [u32]) (nb : usize) : unit
+  requires len label = len v
+= spread b in 0 .. nb @owns(v, label) do
+    for c in 0 .. len v do
+      if label.[c] = b then set0 v.[c .. c + 1] else ()
+    done
+  done
+
+(* Rejected: iterations share a cell. *)
+
+let field (v : borrowed inout mutable [r]) : unit
+  requires len v > 0
+= spread i in 0 .. 1000 do v.[0].a <- 1 done
+
+let slice (v : borrowed inout mutable [u32]) : unit
+  requires len v > 0
+= spread i in 0 .. 1000 do set0 v.[0 .. 1] done
+
+let buffer (v : borrowed inout mutable bag) : unit
+  requires len v.data > 0
+= spread i in 0 .. 1000 do set0 v.data done
+
+let generic (v : borrowed inout mutable [u32]) : unit
+  requires len v > 0
+= spread i in 0 .. 1000 do put v 1 done
+
+let inner_view (v : borrowed inout mutable [u32]) : unit
+  requires len v > 3
+= spread i in 0 .. 2 do
+    let w : mutable [u32] = v.[1 .. 3] in w.[0] <- 1
+  done
+
+let two_views (v : borrowed inout mutable [u32]) : unit
+  requires len v > 3
+= let w : mutable [u32] = v.[1 .. 3] in
+  spread i in 0 .. 2 do (w.[i] <- 1; v.[i] <- 2) done
+
+let read_view (v : borrowed inout mutable [u32]) : unit
+= spread i in 0 .. len v do v.[i] <- v.[0 .. 1].[0] done
+
+let basin_slice (label : [usize]) (v : borrowed inout mutable [u32]) (nb : usize) : unit
+  requires len label = len v && len v > 1
+= spread b in 0 .. nb @owns(v, label) do set0 v.[0 .. 2] done
+
+(* A view's cell 1 is its buffer's cell 2, which the spread changes. *)
+let shifted_view (v : borrowed inout mutable [u32]) : unit
+  requires len v = 3 && v.[2] = 0
+  ensures v.[2] = 0
+= let w : mutable [u32] = v.[1 .. 3] in
+  spread i in 0 .. 2 do w.[i] <- 1 done
+
+(* Expected report, in order.
+// CHECK: spread_views.pia:20:3: proved: the index is within bounds [generic]
+// CHECK: spread_views.pia:16:3: proved: the index is within bounds [presburger]
+// CHECK: spread_views.pia:15:3: proved: the postcondition holds [smt]
+// CHECK: spread_views.pia:25:29: proved: the iteration owns the cell it writes in 'v' (c = i) [presburger]
+// CHECK: spread_views.pia:25:29: proved: the index is within bounds [presburger]
+// CHECK: spread_views.pia:25:29: proved: the index is within bounds [presburger]
+// CHECK: spread_views.pia:29:62: proved: '+' does not overflow usize [presburger]
+// CHECK: spread_views.pia:29:52: proved: the slice is within bounds [presburger]
+// CHECK: spread_views.pia:29:47: proved: the iteration owns every cell it passes to 'set0' of 'v' (c = i) [presburger]
+// CHECK: spread_views.pia:29:47: proved: the precondition of 'set0' holds [presburger]
+// CHECK: spread_views.pia:29:26: proved: the spread's postcondition holds for an iteration, whatever the others write [smt]
+// CHECK: spread_views.pia:28:3: proved: the postcondition holds [smt]
+// CHECK: spread_views.pia:32:54: proved: '+' does not overflow usize [presburger]
+// CHECK: spread_views.pia:32:39: proved: the slice is within bounds [presburger]
+// CHECK: spread_views.pia:32:34: proved: the iteration owns every cell it passes to 'set0' of 'v.data' (c = i) [presburger]
+// CHECK: spread_views.pia:32:34: proved: the precondition of 'set0' holds [presburger]
+// CHECK: spread_views.pia:36:29: proved: the slice is within bounds [presburger]
+// CHECK: spread_views.pia:36:41: proved: the iteration owns the cell it writes in 'v' (c = i) [presburger]
+// CHECK: spread_views.pia:36:41: proved: the index is within bounds [presburger]
+// CHECK: spread_views.pia:43:28: proved: the slice is within bounds [presburger]
+// CHECK: spread_views.pia:44:38: proved: '*' does not overflow usize [presburger]
+// CHECK: spread_views.pia:44:28: proved: the slice is within bounds [presburger]
+// CHECK: spread_views.pia:45:26: proved: 'lo' and 'hi', which this spread's iterations share, do not overlap [presburger]
+// CHECK: spread_views.pia:45:26: proved: the iteration owns the cell it writes in 'lo' (c = i) [presburger]
+// CHECK: spread_views.pia:45:26: proved: the index is within bounds [presburger]
+// CHECK: spread_views.pia:45:39: proved: the iteration owns the cell it writes in 'hi' (c = i) [presburger]
+// CHECK: spread_views.pia:45:39: proved: the index is within bounds [presburger]
+// CHECK: spread_views.pia:42:3: proved: the postcondition holds [smt]
+// CHECK: spread_views.pia:51:10: proved: the index is within bounds [presburger]
+// CHECK: spread_views.pia:51:44: proved: '+' does not overflow usize [presburger]
+// CHECK: spread_views.pia:51:34: proved: the slice is within bounds [presburger]
+// CHECK: spread_views.pia:51:29: proved: the iteration owns every cell it passes to 'set0' of 'v' (label.[c] = b) [smt]
+// CHECK: spread_views.pia:51:29: proved: the precondition of 'set0' holds [presburger]
+// CHECK: spread_views.pia:59:28: failed: the iteration owns the cell it writes in 'v' (c = i)
+// CHECK-NEXT: counterexample: len v.a = {{-?[0-9]+}}
+// CHECK: spread_views.pia:59:28: proved: the index is within bounds [presburger]
+// CHECK: spread_views.pia:59:28: proved: the index is within bounds [presburger]
+// CHECK: spread_views.pia:63:33: proved: the slice is within bounds [presburger]
+// CHECK: spread_views.pia:63:28: failed: the iteration owns every cell it passes to 'set0' of 'v' (c = i)
+// CHECK-NEXT: counterexample: len v = {{-?[0-9]+}}
+// CHECK: spread_views.pia:63:28: proved: the precondition of 'set0' holds [presburger]
+// CHECK: spread_views.pia:67:28: failed: the iteration owns every cell it passes to 'set0' of 'v.data' (c = i)
+// CHECK-NEXT: counterexample: len v.data = {{-?[0-9]+}}, v.n = {{-?[0-9]+}}
+// CHECK: spread_views.pia:67:28: proved: the precondition of 'set0' holds [presburger]
+// CHECK: spread_views.pia:71:28: failed: the iteration owns every cell it passes to 'put<u32>' of 'v' (c = i)
+// CHECK-NEXT: counterexample: len v = {{-?[0-9]+}}
+// CHECK: spread_views.pia:71:28: proved: the precondition of 'put<u32>' holds [presburger]
+// CHECK: spread_views.pia:76:29: proved: the slice is within bounds [presburger]
+// CHECK: spread_views.pia:76:43: failed: the iteration owns the cell it writes in 'v' (c = i)
+// CHECK-NEXT: counterexample: len v = {{-?[0-9]+}}
+// CHECK: spread_views.pia:76:43: proved: the index is within bounds [presburger]
+// CHECK: spread_views.pia:81:27: proved: the slice is within bounds [presburger]
+// CHECK: spread_views.pia:82:26: failed: 'w' and 'v', which this spread's iterations share, do not overlap
+// CHECK-NEXT: counterexample: len v = {{-?[0-9]+}}
+// CHECK: spread_views.pia:82:26: proved: the iteration owns the cell it writes in 'w' (c = i) [presburger]
+// CHECK: spread_views.pia:82:26: proved: the index is within bounds [presburger]
+// CHECK: spread_views.pia:82:38: proved: the iteration owns the cell it writes in 'v' (c = i) [presburger]
+// CHECK: spread_views.pia:82:38: proved: the index is within bounds [presburger]
+// CHECK: spread_views.pia:85:29: proved: the iteration owns the cell it writes in 'v' (c = i) [presburger]
+// CHECK: spread_views.pia:85:38: proved: the slice is within bounds [presburger]
+// CHECK: spread_views.pia:85:38: failed: the iteration owns the cell it reads in 'v' (c = i)
+// CHECK-NEXT: counterexample: len v = {{-?[0-9]+}}
+// CHECK: spread_views.pia:85:38: proved: the index is within bounds [presburger]
+// CHECK: spread_views.pia:85:29: proved: the index is within bounds [presburger]
+// CHECK: spread_views.pia:89:47: proved: the slice is within bounds [presburger]
+// CHECK: spread_views.pia:89:42: failed: the iteration owns every cell it passes to 'set0' of 'v' (label.[c] = b)
+// CHECK-NEXT: counterexample: c = {{-?[0-9]+}}, len label = {{-?[0-9]+}}, len v = {{-?[0-9]+}}, nb = {{-?[0-9]+}}
+// CHECK: spread_views.pia:89:42: proved: the precondition of 'set0' holds [presburger]
+// CHECK: spread_views.pia:95:27: proved: the slice is within bounds [presburger]
+// CHECK: spread_views.pia:96:25: proved: the iteration owns the cell it writes in 'w' (c = i) [presburger]
+// CHECK: spread_views.pia:96:25: proved: the index is within bounds [presburger]
+// CHECK: spread_views.pia:94:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: len v = {{-?[0-9]+}}
+// CHECK: spread_views.pia:18:1: proved: 'put<u32>' is an instance of the generic proof of 'put' [generic]
+// CHECK: 56 proved, 9 failed, 0 skipped
+*)

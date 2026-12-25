@@ -35,6 +35,21 @@ let rec gcd (a : u32) (b : u32) : u32
 = if b = 0 then a else gcd b (a mod b)
 ```
 
+### The program's main
+
+A program starts at `main`. It takes nothing, or the command line as one byte slice for each argument, and its result is the program's exit status:
+
+```ocaml
+let main (args : [[u8]]) : u8 =
+  if len args < 2 then 64
+  else if len args.[1] = 0 then 65
+  else 0
+```
+
+The first slice is the name the program was started by, as in C, and there may be none at all, so the length is tested before `args.[1]`: the goal that the index is in bounds is what asks for it. An argument is bytes rather than text, since the operating system does not promise UTF-8. The slices are the operating system's own memory, which `main` only reads.
+
+The result is `unit`, which is exit status 0, or an integer that fits in `i32`. Use `u8`: a Unix parent process sees only the low eight bits, so a `u8` arrives as it was given. `main` cannot have a `requires`, because the operating system starts it and nothing would prove the condition there. A program needs no runtime for any of this; `cc` links the object as it is ([tests/codegen/main_args_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/main_args_run.pia), [tests/irgen/main_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/main_errors.pia)).
+
 ### No shadowing
 
 A binding may not reuse a name that is already in scope: a local, a parameter, a function, a type or a core builtin. So every name in a function means exactly one thing, for you and for the prover. Primes are ordinary identifier characters, and the compiler suggests them when you need a new name for a related value:
@@ -1622,6 +1637,25 @@ blur.pia:3:43: proved: '-' does not overflow usize [presburger]
 blur.pia:3:38: failed: the iteration owns the cell it reads in 'v' (c = i)
 ...
 4 proved, 1 failed, 0 skipped
+```
+
+A call in the body may be given a slice of a buffer the spread writes. The goal is then that the iteration owns every cell of the slice, so `f v.[i .. i + 1]` proves and `f v` fails. Two views of one buffer can be written side by side when they do not overlap:
+
+<!-- example: halves.pia -->
+```ocaml
+let mark (v : borrowed inout mutable [u32]) (x : u32) : unit
+  requires len v = 1
+  ensures v.[0] = x
+= v.[0] <- x
+
+let halves (v : borrowed inout mutable [u32]) (k : usize) : unit
+  requires k < 1000 && len v = 2 * k
+= let lo : mutable [u32] = v.[0 .. k] in
+  let hi : mutable [u32] = v.[k ..] in
+  spread i in 0 .. k do
+    mark lo.[i .. i + 1] 1;
+    mark hi.[i .. i + 1] 2
+  done
 ```
 
 A spread whose iteration `i` writes only cell `i` can run on the GPU instead: `@place(gpu)` after its range moves the body into a GPU kernel, and the proof stays the same. A placed spread can fail at run time, if there is no GPU or it runs out of memory, so it is a `result` the caller handles ([D8 directions and the picture on the GPU](placed.pia.md), [ADR 0068](adr/0068-gpu-compute-through-spirv-and-metal.md)). The body may use integers and `f32`, with `+`, `-`, `*` and comparisons on floats. A float `a * b + c` rounds twice on the GPU, as it does in the proof, unless `@fp(contract)` lets the GPU fuse it. Float code that may run there is proved from the GPU's float model, which lets a subnormal be read as zero ([floats as reals](verifier.md#floats-as-reals)). On a target with no Metal, such as Linux, a placed loop is still checked and then evaluates to `Err Gpu_unavailable`. `piac --emit=msl` prints the kernel a placed spread becomes.

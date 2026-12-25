@@ -754,6 +754,8 @@ constexpr llvm::StringLiteral kEnds = "pia-ends";
 // The LLVM function attribute that marks an `@abi(c)` function's C entry
 // point (buildEntry), whose call to the function inlineCEntries inlines.
 constexpr llvm::StringLiteral kCEntry = "pia-c-entry";
+// The global that holds a module's certificate (addWitnesses).
+constexpr llvm::StringLiteral kCertGlobal = "pia$cert";
 
 template <typename OpTy, Arith kind>
 struct ArithLowering : mlir::OpConversionPattern<OpTy> {
@@ -3420,9 +3422,12 @@ static void fenceEscapingProducts(mlir::ModuleOp module) {
 }
 
 void eraseContracts(mlir::ModuleOp module) {
-  // A generic's proof over sorts (ADR 0043) is for the verifier only.
+  // A generic's proof over sorts (ADR 0043) is for the verifier only, and so
+  // is an instance only such a proof calls, at a stand-in for its caller's
+  // function parameter (#1694).
   for (auto f : llvm::make_early_inc_range(module.getOps<mlir::func::FuncOp>()))
-    if (f->hasAttr("pia.generic_proof")) f.erase();
+    if (f->hasAttr("pia.generic_proof") || f->hasAttr("pia.at_stand_ins"))
+      f.erase();
   // A module's lookupSymbol scans all its operations, and the walks below
   // look up the callee of every call, many times over: in a file of a few
   // hundred functions, that was most of this function's time (#878). The
@@ -4420,6 +4425,9 @@ struct Entry {
   // Whether the function's interface is `@abi(c)`: C is its caller, so its
   // entry point gets the body (inlineCEntries).
   bool abiC = false;
+  // Whether this is the program's `main`, which the operating system
+  // starts through C's `int main(int argc, char **argv)` (buildMain).
+  bool isMain = false;
 };
 
 // The C types of one core argument: a buffer is its data pointer, plus its
@@ -4477,6 +4485,134 @@ std::string cName(llvm::StringRef name) {
     }
   }
   return out;
+}
+
+// Marks `entry` as the C entry point of `e`. The mark names the function,
+// so inlineCEntries inlines only it.
+void markCEntry(mlir::LLVM::LLVMFuncOp entry, const Entry &e) {
+  OpBuilder b(entry.getContext());
+  entry.setPassthroughAttr(b.getArrayAttr({b.getArrayAttr(
+      {b.getStringAttr(kCEntry), b.getStringAttr(e.internal)})}));
+}
+
+// Fills a new column of `count` lengths, one for each C string that `argv`
+// points at, and returns it. The scan is written out rather than called,
+// so it declares no `strlen` that the program's own extern of it could
+// differ from; LLVM turns it into C's where the target has one.
+Value stringLengths(OpBuilder &b, Location loc, Value argv, Value count) {
+  Type i8 = b.getI8Type(), i64 = b.getI64Type();
+  auto ptr = mlir::LLVM::LLVMPointerType::get(b.getContext());
+  auto c64 = [&](int64_t v) -> Value {
+    return make<mlir::LLVM::ConstantOp>(b, loc, i64, b.getI64IntegerAttr(v));
+  };
+  auto at = [&](Type element, Value base, Value index) -> Value {
+    return make<mlir::LLVM::GEPOp>(b, loc, ptr, element, base,
+                                   llvm::ArrayRef<mlir::LLVM::GEPArg>{index});
+  };
+  Value zero = c64(0), one = c64(1);
+  Value lengths = make<mlir::LLVM::AllocaOp>(b, loc, ptr, i64, count, 8);
+
+  // outer(i): while i < count, scan(j): while argv[i][j] is not zero, next.
+  mlir::Block *before = b.getInsertionBlock();
+  mlir::Region *body = before->getParent();
+  auto block = [&](unsigned args) {
+    return b.createBlock(body, body->end(), llvm::SmallVector<Type>(args, i64),
+                         llvm::SmallVector<Location>(args, loc));
+  };
+  mlir::Block *outer = block(1), *string = block(0), *scan = block(1),
+              *next = block(0), *stored = block(0), *done = block(0);
+  Value i = outer->getArgument(0), j = scan->getArgument(0);
+
+  b.setInsertionPointToEnd(before);
+  make<mlir::LLVM::BrOp>(b, loc, mlir::ValueRange{zero}, outer);
+
+  b.setInsertionPointToEnd(outer);
+  Value more = make<mlir::LLVM::ICmpOp>(b, loc, mlir::LLVM::ICmpPredicate::slt,
+                                        i, count);
+  make<mlir::LLVM::CondBrOp>(b, loc, more, string, done);
+
+  b.setInsertionPointToEnd(string);
+  Value text = make<mlir::LLVM::LoadOp>(b, loc, ptr, at(ptr, argv, i));
+  make<mlir::LLVM::BrOp>(b, loc, mlir::ValueRange{zero}, scan);
+
+  b.setInsertionPointToEnd(scan);
+  Value byte = make<mlir::LLVM::LoadOp>(b, loc, i8, at(i8, text, j));
+  Value nul = make<mlir::LLVM::ConstantOp>(b, loc, i8, b.getI8IntegerAttr(0));
+  Value ends = make<mlir::LLVM::ICmpOp>(b, loc, mlir::LLVM::ICmpPredicate::eq,
+                                        byte, nul);
+  make<mlir::LLVM::CondBrOp>(b, loc, ends, stored, next);
+
+  b.setInsertionPointToEnd(next);
+  Value further = make<mlir::LLVM::AddOp>(b, loc, j, one);
+  make<mlir::LLVM::BrOp>(b, loc, mlir::ValueRange{further}, scan);
+
+  b.setInsertionPointToEnd(stored);
+  make<mlir::LLVM::StoreOp>(b, loc, j, at(i64, lengths, i));
+  Value following = make<mlir::LLVM::AddOp>(b, loc, i, one);
+  make<mlir::LLVM::BrOp>(b, loc, mlir::ValueRange{following}, outer);
+
+  b.setInsertionPointToEnd(done);
+  return lengths;
+}
+
+// The program's entry point (#547), C's `int main(void)` or, when Pia's
+// `main` takes the command line, `int main(int argc, char **argv)`. IRGen
+// has checked that it takes nothing or one `[[u8]]`, a column of addresses
+// and a column of lengths (ADR 0048): `argv` is the first as it stands,
+// and the second is made here. A `unit` result is exit status 0.
+LogicalResult buildMain(mlir::ModuleOp module, const Entry &e) {
+  mlir::MLIRContext *ctx = module.getContext();
+  auto internal = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(e.internal);
+  if (!internal)
+    return mlir::emitError(e.loc) << "lost function " << e.name;
+  unsigned inputs = e.type.getNumInputs(), results = e.type.getNumResults();
+  if ((inputs != 0 && inputs != 2) || results > 1)
+    return mlir::emitError(e.loc)
+           << "'main' reached codegen with " << inputs << " arguments and "
+           << results << " results, which no C 'main' has";
+
+  OpBuilder b(ctx);
+  b.setInsertionPointAfter(internal);
+  Type i32 = b.getI32Type(), i64 = b.getI64Type();
+  llvm::SmallVector<Type> params;
+  if (inputs == 2)
+    params = {i32, mlir::LLVM::LLVMPointerType::get(ctx)};
+  auto entry = make<mlir::LLVM::LLVMFuncOp>(
+      b, e.loc, e.cname, mlir::LLVM::LLVMFunctionType::get(i32, params));
+  mlir::Block *block = entry.addEntryBlock(b);
+  b.setInsertionPointToStart(block);
+
+  llvm::SmallVector<Value> operands;
+  if (inputs == 2) {
+    auto c64 = [&](int64_t v) -> Value {
+      return make<mlir::LLVM::ConstantOp>(b, e.loc, i64,
+                                          b.getI64IntegerAttr(v));
+    };
+    // C promises that argc is not negative.
+    Value count =
+        make<mlir::LLVM::ZExtOp>(b, e.loc, i64, block->getArgument(0));
+    Value argv = block->getArgument(1);
+    Value lengths = stringLengths(b, e.loc, argv, count);
+    for (Value column : {argv, lengths})
+      operands.append({column, column, c64(0), count, c64(1)});
+  }
+  auto call = make<mlir::LLVM::CallOp>(b, e.loc, internal, operands);
+  markCEntry(entry, e);
+
+  Value status;
+  if (results == 0) {
+    status =
+        make<mlir::LLVM::ConstantOp>(b, e.loc, i32, b.getI32IntegerAttr(0));
+  } else {
+    status = call.getResult();
+    unsigned width = status.getType().getIntOrFloatBitWidth();
+    if (width < 32 && e.resultSigned)
+      status = make<mlir::LLVM::SExtOp>(b, e.loc, i32, status);
+    else if (width < 32)
+      status = make<mlir::LLVM::ZExtOp>(b, e.loc, i32, status);
+  }
+  make<mlir::LLVM::ReturnOp>(b, e.loc, status);
+  return mlir::success();
 }
 
 LogicalResult buildEntry(mlir::ModuleOp module, const Entry &entryInfo) {
@@ -4619,10 +4755,8 @@ LogicalResult buildEntry(mlir::ModuleOp module, const Entry &entryInfo) {
     operands.push_back(block->getArgument(arg++));
   }
   auto call = make<mlir::LLVM::CallOp>(b, e.loc, internal, operands);
-  // The mark names the function, so inlineCEntries inlines only it.
   if (e.abiC)
-    entry.setPassthroughAttr(b.getArrayAttr({b.getArrayAttr(
-        {b.getStringAttr(kCEntry), b.getStringAttr(e.internal)})}));
+    markCEntry(entry, e);
   // The result `i` as C sees it: an `option` of a reference is its
   // reference when the tag is the constructor's that carries it, and zero
   // otherwise.
@@ -5885,6 +6019,7 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
         f->getAttrOfType<mlir::StringAttr>(PiaDialect::getExportAttrName());
     bool abiC = f->hasAttr(PiaDialect::getAbiCAttrName());
     e.abiC = abiC;
+    e.isMain = exportsOnly && abiC && e.name == "main";
     if (exported && !exported.getValue().empty()) {
       if (exportsOnly) {
         e.internal = linkSymbol(exported.getValue(), linkName);
@@ -6148,7 +6283,8 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
         f.setSymVisibility(std::nullopt);
       }
   for (const Entry &e : entries) {
-    if (!e.noC && mlir::failed(buildEntry(module, e)))
+    if (!e.noC &&
+        mlir::failed(e.isMain ? buildMain(module, e) : buildEntry(module, e)))
       return mlir::failure();
     auto internal = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(e.internal);
     if (e.linked) {
@@ -6300,7 +6436,7 @@ void addWitnesses(llvm::Module &m, const Options &options) {
         m.getContext(), options.certificate, /*AddNull=*/false);
     auto *cert = new llvm::GlobalVariable(
         m, bytes->getType(), /*isConstant=*/true,
-        llvm::GlobalValue::PrivateLinkage, bytes, "pia$cert");
+        llvm::GlobalValue::PrivateLinkage, bytes, kCertGlobal);
     cert->setSection(cert::sectionFor(options.triple));
     cert->setAlignment(llvm::Align(4));
     used.push_back(cert);
@@ -6950,6 +7086,46 @@ static void keepBoundingAssumes(llvm::Module &module) {
   }
 }
 
+// The text of the certificate a module's bitcode carries, empty when it has
+// none.
+static llvm::StringRef certificateText(const llvm::Module &m) {
+  const llvm::GlobalVariable *g =
+      m.getGlobalVariable(kCertGlobal, /*AllowInternal=*/true);
+  auto *bytes =
+      g && g->hasInitializer()
+          ? llvm::dyn_cast<llvm::ConstantDataArray>(g->getInitializer())
+          : nullptr;
+  return bytes && bytes->isString() ? bytes->getAsString() : llvm::StringRef();
+}
+
+bool markBitcodeChecked(const std::string &from, const std::string &to,
+                        const std::string &manifest, std::string &error) {
+  llvm::LLVMContext llvmCtx;
+  llvm::SMDiagnostic diag;
+  std::unique_ptr<llvm::Module> m = llvm::parseIRFile(from, diag, llvmCtx);
+  if (!m) {
+    error = cat(from, ": ", diag.getMessage().str());
+    return false;
+  }
+  std::string text = certificateText(*m).str();
+  std::string pending = cert::manifestLine(manifest, /*checked=*/false);
+  size_t at = text.find(pending);
+  if (at == std::string::npos) {
+    error = cat(from,
+                ": was not compiled with the object: its certificate "
+                "does not name the manifest ",
+                manifest, " as pending");
+    return false;
+  }
+  text.replace(at, pending.size(),
+               cert::manifestLine(manifest, /*checked=*/true));
+  // The two lines are the same length, so the global keeps its type.
+  m->getGlobalVariable(kCertGlobal, /*AllowInternal=*/true)
+      ->setInitializer(llvm::ConstantDataArray::getString(llvmCtx, text,
+                                                          /*AddNull=*/false));
+  return writeBitcode(*m, to, error);
+}
+
 std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
                                           llvm::LLVMContext &llvmCtx,
                                           const Options &options,
@@ -6973,6 +7149,25 @@ std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
       error = cat(path, " was compiled for ", m->getTargetTriple().str(),
                   ", not ", unit->getTargetTriple().str());
       return nullptr;
+    }
+    // Bitcode compiled before its goals were solved assumes them all, so
+    // it is linked only once `--check-proofs` has marked it (#1690).
+    if (llvm::StringRef text = certificateText(*m); !text.empty()) {
+      std::optional<cert::Certificate> c =
+          cert::decode(std::string_view(text.data(), text.size()), error);
+      if (!c) {
+        error = cat(path, ": ", error);
+        return nullptr;
+      }
+      if (!c->manifest.empty() && !c->manifestChecked) {
+        error = cat(path, ": ",
+                    c->module.empty() ? "the program"
+                                      : cat("module '", c->module, "'"),
+                    " was compiled before its goals were proved, and no proof "
+                    "of them was checked; run piac --check-proofs with "
+                    "--bitcode-from= and --bitcode=, and link what it writes");
+        return nullptr;
+      }
     }
     if (linker.linkInModule(std::move(m))) {
       error = cat("cannot link ", path);

@@ -7,7 +7,7 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS", "PIAC_TARGET_FLAGS")
 # Codegen v0 (M6). The lit tests check the lowering and run on any host.
 lit_tests(
     name = "codegen_tests",
-    srcs = glob(["*.pia"], exclude = ["floats.pia", "saturate.pia", "bits.pia", "bit_counts.pia", "ffi_run.pia", "slices.pia", "consts.pia", "variants.pia", "record_buffers.pia", "arena.pia", "module_state.pia", "state_init_run.pia", "borrow_payload_run.pia", "inout_payload_run.pia", "loan_fields_run.pia", "pages.pia", "foreign_slices.pia", "spec_state.pia", "box_concept.pia", "box_error_payload.pia", "rec_run.pia", "slice_buffers_run.pia", "local_arrays.pia", "spread.pia", "collectives.pia", "thinlto.pia"]),
+    srcs = glob(["*.pia"], exclude = ["floats.pia", "saturate.pia", "bits.pia", "bit_counts.pia", "ffi_run.pia", "slices.pia", "consts.pia", "variants.pia", "record_buffers.pia", "arena.pia", "module_state.pia", "state_init_run.pia", "main_args_run.pia", "main_unit_run.pia", "borrow_payload_run.pia", "inout_payload_run.pia", "loan_fields_run.pia", "pages.pia", "foreign_slices.pia", "spec_state.pia", "box_concept.pia", "box_error_payload.pia", "rec_run.pia", "slice_buffers_run.pia", "local_arrays.pia", "spread.pia", "collectives.pia", "thinlto.pia"]),
     # tiled_matmul_simd.pia makes Pia.Simd's interface from its source.
     data = ["//lib/Pia:Simd.pia"],
     # Its 676 goals take most of a minute, and it compiles twice more.
@@ -562,6 +562,35 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# main_args_run.pia, a `main` that takes the command line and returns its
+# exit status as a `u8` (#547), and main_unit_run.pia, one that returns
+# `unit`, which is exit status 0 (#1692).
+pia_binary(
+    name = "main_args_run",
+    src = "main_args_run.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "main_unit_run",
+    src = "main_unit_run.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "main_args_run_test",
+    srcs = ["main_args_run_test.sh"],
+    args = [
+        "$(rootpath :main_args_run)",
+        "$(rootpath :main_unit_run)",
+    ],
+    data = [
+        ":main_args_run",
+        ":main_unit_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # pages.pia, foreign memory from mmap seen through `unsafe view`.
 genrule(
     name = "pages_obj",
@@ -656,6 +685,26 @@ cc_test(
     srcs = [
         "lambdas_test.c",
         ":lambdas_run_obj",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# fn_param_generic.pia, function parameters passed on to a generic
+# higher-order function (#1694), run against the same tests in C.
+genrule(
+    name = "fn_param_generic_run_obj",
+    srcs = ["fn_param_generic.pia"],
+    outs = ["fn_param_generic_run.o"],
+    cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "fn_param_generic_run_test",
+    srcs = [
+        "fn_param_generic_test.c",
+        ":fn_param_generic_run_obj",
     ],
     target_compatible_with = PIA_TARGETS,
 )

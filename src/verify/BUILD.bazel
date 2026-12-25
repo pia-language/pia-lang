@@ -60,6 +60,7 @@ cc_library(
     hdrs = [
         "GoalFile.h",
         "Opaque.h",
+        "ProofMemory.h",
         "Solve.h",
         "Workers.h",
     ],

@@ -15,6 +15,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Location.h"
 #include "sign/Sign.h"
+#include "verify/ProofMemory.h"
 
 namespace pia::verify {
 
@@ -44,6 +45,9 @@ struct Outcome {
   // Wall-clock milliseconds spent solving it, 0 for a goal decided without
   // the solver. It depends on the machine; `cost` does not.
   double ms = 0;
+  // Whether the proof cache answered it. `cost` is then what the goal cost
+  // when it was solved.
+  bool cached = false;
   // Theories (ADR 0036): the axioms the goal's query was given, and
   // whether it was solved again with every axiom of its theories, in which
   // case `axioms` lists those.
@@ -118,6 +122,10 @@ struct Options {
   // its key (GoalKey.h) is encoded all the same, and fails if its queries
   // are not the ones that were proved.
   bool checkGoalKeys = false;
+  // The same cache in memory, for a session that verifies one environment
+  // again and again (the REPL). It is used instead of `cacheDir`, and
+  // whoever made it keeps it alive.
+  ProofMemory *proofMemory = nullptr;
   // `piac --emit=goals` (ADR 0115): write each SMT goal's goal file here,
   // named by its SHA-256, instead of solving it. The goal's outcome is
   // skipped, with the name in `goalFile`.

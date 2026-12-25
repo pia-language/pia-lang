@@ -267,7 +267,8 @@ int usage() {
          "<file.pia>, "
          "with --verify's options\n"
          "       piac --check-proofs <object> --goals=<dir> --proofs=<dir> "
-         "[--report-from=<file> --report=<file>] -o <out.o>\n"
+         "[--report-from=<file> --report=<file>] "
+         "[--bitcode-from=<file.bc> --bitcode=<out.bc>] -o <out.o>\n"
          "       piac --solve [--jobs=<n>] [--solver-timeout=<ms>] "
          "[--signer=<key id>] -o <dir> "
          "<file.goal | dir>...\n"
@@ -1636,12 +1637,16 @@ std::string selfHash(const char *argv0) {
 // copied to `output` with its certificate's `manifest pending` line made
 // `manifest checked`, if the manifest that line names is in `manifestsDir`
 // and every goal it lists has a signed proof in `proofsDir`
-// (solve::checkProofs). No front end runs and no solver: it takes seconds.
+// (solve::checkProofs). The bitcode written beside the object, `bitcodeIn`,
+// is copied to `bitcodeOut` marked the same way, for `piac --link`, which
+// refuses it pending. No front end runs and no solver: it takes seconds.
 // 1 when a goal has no proof, 2 when the files cannot be used.
 int checkProofsMain(const char *argv0, const std::string &object,
                     const std::string &manifestsDir,
                     const std::string &proofsDir, const std::string &output,
-                    const std::string &reportIn, const std::string &reportOut) {
+                    const std::string &reportIn, const std::string &reportOut,
+                    const std::string &bitcodeIn,
+                    const std::string &bitcodeOut) {
   namespace solve = pia::verify::solve;
   pia::cert::Read read = pia::cert::readObject(object);
   if (!read.cert) {
@@ -1727,6 +1732,12 @@ int checkProofsMain(const char *argv0, const std::string &object,
   }
   bytes.replace(at, pending.size(),
                 pia::cert::manifestLine(cert.manifest, true));
+  std::string error;
+  if (!bitcodeIn.empty() && !pia::codegen::markBitcodeChecked(
+                                bitcodeIn, bitcodeOut, cert.manifest, error)) {
+    std::cerr << "piac: " << error << "\n";
+    return 2;
+  }
   llvm::raw_fd_ostream out(output, ec, llvm::sys::fs::OF_None);
   if (ec) {
     std::cerr << "piac: " << output << ": " << ec.message() << "\n";
@@ -2066,6 +2077,9 @@ int main(int argc, char **argv) {
   // `--check-proofs --report-from=<file> --report=<file>`: the encode
   // step's goal report, with each assumed goal's engine filled in.
   std::string reportFrom;
+  // `--check-proofs --bitcode-from=<file> --bitcode=<file>`: the encode
+  // step's bitcode, marked checked with the object.
+  std::string bitcodeFrom;
   int slice = 0;  // 0 automatic, 1 --slice, -1 --no-slice
   bool intBlast = true; // --no-int-blast turns it off (ADR 0066)
   bool presburger = true;       // --no-presburger turns it off (ADR 0020)
@@ -2198,6 +2212,7 @@ int main(int argc, char **argv) {
       {"--obj=", text(objPath)},
       {"--check-proofs", act([&] { checkProofs = true; })},
       {"--report-from=", text(reportFrom)},
+      {"--bitcode-from=", text(bitcodeFrom)},
       {"--slice", act([&] { slice = 1; })},
       {"--no-slice", act([&] { slice = -1; })},
       {"--no-int-blast", set(intBlast, false)},
@@ -2318,10 +2333,11 @@ int main(int argc, char **argv) {
   if (checkProofs) {
     if (file.empty() || output.empty() || manifestsDir.empty() ||
         proofsDir.empty() || !mode.empty() ||
-        reportFrom.empty() != reportPath.empty())
+        reportFrom.empty() != reportPath.empty() ||
+        bitcodeFrom.empty() != cg.bitcode.empty())
       return usage();
     return checkProofsMain(argv[0], file, manifestsDir, proofsDir, output,
-                           reportFrom, reportPath);
+                           reportFrom, reportPath, bitcodeFrom, cg.bitcode);
   }
   // From here every return writes the --stats file, failed runs included:
   // a run that ran out of memory or steps is when the numbers matter.

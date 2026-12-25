@@ -60,14 +60,12 @@ Every result that reached the verifier then says what the proof took:
 
 ```text
 took 86 ms: verifying 84 ms (preparing 74 ms, solving 10 ms on 2 threads), parsing and compiling 2.1 ms
-goals: 1 from this cell (0 by intervals, 1 by the solver) and 2 re-proved from the environment: 2 proved, 1 failed
+goals: 1 from this cell (0 by intervals, 1 by the solver) and 2 from the environment: 2 proved (1 by kept proofs), 1 failed
 slowest solver goals in this cell:
   4.0 ms  [4]:1:27 bad: '+' does not overflow u8 (failed, cost 357)
-slowest solver goals re-proved from the environment:
-  10 ms  [2]:1:53 diff: '-' does not overflow u8 (proved, cost 3289)
 ```
 
-Times are wall clock and vary; `cost` is Z3's resource count, which does not. Goals are solved in parallel, so their times can add up to more than the solving time. Preparing is everything else in verifying: lowering, interval reasoning and building the solver queries. Only goals that needed the solver are listed. Watch the re-proofs: every cell proves the whole environment again, so one costly old goal slows every later cell. Split it with a helper, move the fact into a type, or `:forget` what you no longer need.
+Times are wall clock and vary; `cost` is Z3's resource count, which does not. Goals are solved in parallel, so their times can add up to more than the solving time. Preparing is everything else in verifying: lowering, interval reasoning and building the solver queries. Only goals that needed the solver are listed. The session keeps every proof, so a cell solves only goals it has not proved before: its own, and those a `:redef` changed. When the solver stops at its limit, the error says so; split the goal, or raise the limit with `:limit <n>`.
 
 ## The working loop
 
@@ -87,6 +85,7 @@ Times are wall clock and vary; `cost` is Z3's resource count, which does not. Go
 | `:proof [<name>]` | list a definition's obligations and methods, or a summary |
 | `:source <name>` | see the source of a committed definition |
 | `:redef <code>` | replace definitions; dependents are proved again |
+| `:limit [<n>]` | show or set the solver's resource limit per goal (200,000,000 to start) |
 | `:forget <name>` | remove a definition nothing uses |
 | `:allow [<spec>]` | accept unproved (not failed) obligations, by function or `[cell]:line[:col]` |
 | `:load <file>` | run a `.pia` file, or the `pia` blocks of a `.pia.md`, as one cell |

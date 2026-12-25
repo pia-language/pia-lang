@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "verify/Presburger.h"
+#include "verify/ProofMemory.h"
 #include "z3++.h"
 #include "llvm/ADT/StringRef.h"
 
@@ -34,13 +35,21 @@ constexpr unsigned kTrackedTimeoutMs = 10000;
 // theory's witness takes a fraction of it.
 constexpr unsigned kTheoryCheckRlimit = 5000000;
 
+// Where proved goals are kept (ADR 0032): a directory of files, for piac's
+// `--proof-cache`, or a ProofMemory, for a REPL session, or neither.
+struct ProofCache {
+  std::string dir;
+  ProofMemory *memory = nullptr; // read and written instead of `dir`
+  explicit operator bool() const { return memory || !dir.empty(); }
+};
+
 struct Options {
   unsigned timeoutMs = 10000; // per query, wall clock
   unsigned rlimit = 0;
   bool reportCost = false;
   enum class Slice { Auto, On, Off };
   Slice slice = Slice::Auto;
-  std::string cacheDir; // the proof cache (ADR 0032), or empty
+  ProofCache cache;
   // Whether what is proved is written to the cache. A question that is not
   // a goal, such as overload resolution's probe (ADR 0034), only reads it:
   // its query can be a goal's, and an entry it wrote would decide that
@@ -205,14 +214,20 @@ std::string keyed(const std::string &script, const std::string &strategy,
 // code's.
 std::string goalHash(const std::string &query, unsigned long long rlimit,
                      const std::string &signature);
-std::string cachePath(const std::string &cacheDir, const std::string &key);
+// The rlimit a cache's keys hold. A goal proved within one limit is proved
+// under any other, so a session that changes its limit keeps its proofs. A
+// directory's entries are piac's, whose report must be the one a run without
+// the cache would give, so there the limit is part of the key.
+unsigned long long keyedRlimit(const ProofCache &cache,
+                               unsigned long long rlimit);
+bool cacheHolds(const ProofCache &cache, const std::string &key);
 // An entry records the proving query's cost and, as `total`, what the whole
 // goal cost to decide, every query it took included; an entry without a
 // total reads its proving query's cost as the total.
-bool cacheLookup(const std::string &cacheDir, const std::string &key,
+bool cacheLookup(const ProofCache &cache, const std::string &key,
                  SolverCost &cost, std::vector<std::string> *core = nullptr,
                  bool *presburger = nullptr, SolverCost *total = nullptr);
-void cacheStore(const std::string &cacheDir, const std::string &key,
+void cacheStore(const ProofCache &cache, const std::string &key,
                 SolverCost cost, const std::vector<std::string> *core = nullptr,
                 bool presburger = false, const SolverCost *total = nullptr);
 
