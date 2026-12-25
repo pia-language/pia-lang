@@ -1,7 +1,7 @@
 (* No function's parameter is unit, so a function parameter or a concept's
    requirement that takes unit could never be met. Each is an error, where
    it used to crash piac when called (#1813).
-// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
 *)
 
 (*

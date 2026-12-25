@@ -1,6 +1,6 @@
 (* A concept's requirement cannot take unit beside another parameter: no
    function could meet it, and calling it crashed piac (#1813).
-// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
 *)
 let meta mk (t : type) : concept = sig
   (*
