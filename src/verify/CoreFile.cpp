@@ -8,18 +8,96 @@ namespace pia::verify::core {
 
 namespace {
 // What starts a core file: a name, a zero and the format.
-constexpr std::string_view kMagic{"PIACOR\0\2", 8};
+constexpr std::string_view kMagic{"PIACOR\0\3", 8};
 } // namespace
+
+std::uint32_t Terms::term(Term t) {
+  auto [at, fresh] = termAt_.try_emplace(std::move(t), terms_.size());
+  if (fresh)
+    terms_.push_back(at->first);
+  return at->second;
+}
+
+std::uint32_t Terms::fact(Fact f) {
+  auto [at, fresh] = factAt_.try_emplace(std::move(f), facts_.size());
+  if (fresh)
+    facts_.push_back(at->first);
+  return at->second;
+}
+
+void arrange(Function &function) {
+  const Terms &from = function.terms;
+  Terms to;
+  constexpr std::uint32_t kNone = UINT32_MAX;
+  std::vector<std::uint32_t> termTo(from.terms().size(), kNone);
+  std::vector<std::uint32_t> factTo(from.facts().size(), kNone);
+  // With lists of what is left to do: a term may be nested deeper than the
+  // stack is, and a goal may have many thousands of facts.
+  auto term = [&](std::uint32_t root) {
+    std::vector<std::uint32_t> left{root};
+    while (!left.empty()) {
+      std::uint32_t at = left.back();
+      if (termTo[at] != kNone) {
+        left.pop_back();
+        continue;
+      }
+      Term t = from.terms()[at];
+      bool ready = true;
+      for (auto a = t.args.rbegin(); a != t.args.rend(); ++a)
+        if (termTo[*a] == kNone) {
+          left.push_back(*a);
+          ready = false;
+        }
+      if (!ready)
+        continue;
+      for (std::uint32_t &a : t.args)
+        a = termTo[a];
+      termTo[at] = to.term(std::move(t));
+      left.pop_back();
+    }
+    return termTo[root];
+  };
+  auto facts = [&](std::uint32_t last) {
+    std::vector<std::uint32_t> left;
+    for (std::uint32_t at = last; at && factTo[at - 1] == kNone;
+         at = from.facts()[at - 1].before)
+      left.push_back(at - 1);
+    for (auto at = left.rbegin(); at != left.rend(); ++at) {
+      Fact f = from.facts()[*at];
+      if (f.before)
+        f.before = factTo[f.before - 1] + 1;
+      f.term = term(f.term);
+      factTo[*at] = to.fact(std::move(f));
+    }
+    return last ? factTo[last - 1] + 1 : 0;
+  };
+  for (Op &op : function.ops)
+    for (Goal &g : op.goals) {
+      g.asked.facts = facts(g.asked.facts);
+      if (g.asked.asks)
+        g.asked.asks = term(g.asked.asks - 1) + 1;
+    }
+  function.terms = std::move(to);
+}
 
 std::string write(const std::vector<Function> &functions) {
   // Every string once, in ascending order of its bytes, and named by its
   // place there, so equal strings have equal numbers.
   std::map<std::string_view, std::uint32_t> strings;
-  std::size_t ops = 0, goals = 0;
+  std::size_t ops = 0, goals = 0, terms = 0, args = 0, facts = 0;
   for (const Function &f : functions) {
     strings.try_emplace(f.name);
     strings.try_emplace(f.why);
     ops += f.ops.size();
+    terms += f.terms.terms().size();
+    facts += f.terms.facts().size();
+    for (const Term &t : f.terms.terms()) {
+      strings.try_emplace(t.op);
+      strings.try_emplace(t.sort);
+      args += t.args.size();
+    }
+    for (const Fact &fact : f.terms.facts())
+      strings.try_emplace(fact.axiom);
     for (const Op &op : f.ops) {
       strings.try_emplace(op.name);
       strings.try_emplace(op.callee);
@@ -33,6 +111,9 @@ std::string write(const std::vector<Function> &functions) {
   frame::putU32(out, functions.size());
   frame::putU32(out, ops);
   frame::putU32(out, goals);
+  frame::putU32(out, terms);
+  frame::putU32(out, args);
+  frame::putU32(out, facts);
   // The tables, column by column, so that a reader finds any entry without
   // reading the ones before it. A row that owns rows of the next table names
   // where they end; they start where those of the row before it ended.
@@ -46,19 +127,29 @@ std::string write(const std::vector<Function> &functions) {
   std::vector<const Function *> fs;
   std::vector<const Op *> os;
   std::vector<const Goal *> gs;
+  std::vector<const Term *> ts;
+  std::vector<const Fact *> as;
   for (const Function &f : functions) {
     fs.push_back(&f);
+    for (const Term &t : f.terms.terms())
+      ts.push_back(&t);
+    for (const Fact &fact : f.terms.facts())
+      as.push_back(&fact);
     for (const Op &op : f.ops) {
       os.push_back(&op);
       for (const Goal &g : op.goals)
         gs.push_back(&g);
     }
   }
-  std::size_t opEnd = 0, goalEnd = 0;
+  std::size_t opEnd = 0, goalEnd = 0, termEnd = 0, factEnd = 0, argEnd = 0;
   column(fs, [&](const Function &f) { return strings.at(f.name); });
   column(fs, [](const Function &f) { return std::uint32_t(f.settled); });
   column(fs, [&](const Function &f) { return strings.at(f.why); });
   column(fs, [&](const Function &f) { return opEnd += f.ops.size(); });
+  column(fs,
+         [&](const Function &f) { return termEnd += f.terms.terms().size(); });
+  column(fs,
+         [&](const Function &f) { return factEnd += f.terms.facts().size(); });
   column(os, [&](const Op &op) { return strings.at(op.name); });
   column(os, [](const Op &op) { return op.parent; });
   column(os, [&](const Op &op) { return strings.at(op.callee); });
@@ -66,6 +157,18 @@ std::string write(const std::vector<Function> &functions) {
   column(gs, [](const Goal &g) { return g.kind; });
   column(gs, [](const Goal &g) { return g.status; });
   column(gs, [&](const Goal &g) { return strings.at(g.claim); });
+  column(gs, [](const Goal &g) { return g.asked.facts; });
+  column(gs, [](const Goal &g) { return g.asked.asks; });
+  column(ts, [&](const Term &t) { return strings.at(t.op); });
+  column(ts, [&](const Term &t) { return strings.at(t.sort); });
+  column(ts, [&](const Term &t) { return argEnd += t.args.size(); });
+  for (const Term *t : ts)
+    for (std::uint32_t a : t->args)
+      frame::putU32(out, a);
+  column(as, [](const Fact &f) { return f.before; });
+  column(as, [](const Fact &f) { return f.term; });
+  column(as, [](const Fact &f) { return f.from; });
+  column(as, [&](const Fact &f) { return strings.at(f.axiom); });
   std::size_t textEnd = 0;
   for (const auto &entry : strings)
     frame::putU32(out, textEnd += entry.first.size());
