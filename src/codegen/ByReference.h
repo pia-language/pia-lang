@@ -21,6 +21,7 @@
 // The verifier has already run on the value form, so this is codegen's own.
 
 #include "mlir/IR/BuiltinOps.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringSet.h"
@@ -30,8 +31,11 @@ namespace pia::codegen {
 // The threaded arguments of each function, by position: those IRGen
 // marked `pia.threaded`, a mark scalarising a record copies to each of its
 // fields. Read before codegen drops Pia's attributes.
-using ThreadedArgs =
-    llvm::DenseMap<mlir::Operation *, llvm::SmallVector<unsigned>>;
+struct Threaded {
+  llvm::SmallVector<unsigned> args;
+  llvm::BitVector erased; // which of `args` only the verifier reads
+};
+using ThreadedArgs = llvm::DenseMap<mlir::Operation *, Threaded>;
 ThreadedArgs collectThreaded(mlir::ModuleOp module);
 
 // Passes by reference the threaded values of each private function in

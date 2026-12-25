@@ -23,6 +23,8 @@
 #include "dialect/PiaDialect.h"
 #include "irgen/IRGen.h"
 #include "irgen/Target.h"
+#include "mlir/Bytecode/BytecodeReader.h"
+#include "mlir/Bytecode/BytecodeWriter.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/ExecutionEngine/ExecutionEngine.h"
@@ -994,6 +996,28 @@ struct Session::Impl {
   // it has not proved before, whatever cell they were proved in.
   verify::ProofMemory proved;
 
+  // The functions whose every goal is proved, from the last cell that
+  // changed or removed a definition on. A cell that only adds some leaves
+  // each of these proofs as good as it was, so it neither lists nor encodes
+  // their goals again (#1783). Each is kept as the verifier left it, with
+  // what its proofs say to codegen, beside a digest of what it was given.
+  struct Known {
+    std::string digest;
+    mlir::OwningOpRef<mlir::func::FuncOp> fn;
+    // The same as bytecode, for a fork, whose context is another. A fork has
+    // only this until a cell uses the function.
+    std::shared_ptr<const std::string> bytes;
+    std::vector<std::pair<verify::Outcome, Where>> goals;
+  };
+  std::map<std::string, Known> known;
+  // The digests of the other functions of those cells: what the known proofs
+  // may rest on and that has no proof of its own here, or not a whole one.
+  std::map<std::string, std::string> restsOn;
+  // The definitions whose slots point at code that is as good as those
+  // proofs, each with the engine that holds it: a cell that runs one calls
+  // that code. Only code no task may run, which does not count its calls.
+  std::map<std::string, std::shared_ptr<mlir::ExecutionEngine>> codeOf;
+
   // State (ADR 0031, "State"): each state's storage, which compiled code
   // reaches as `__pia_state_<name>`, and the states each definition takes.
   struct StateSlot {
@@ -1741,18 +1765,27 @@ struct Session::Impl {
     if (!r.ok)
       return r;
 
-    // A cell of expressions leaves the environment as it is, and every
-    // definition in it proved when it was made. So the ones the expressions
-    // do not reach are left out: the cell costs what it uses (#1783). What
+    // A cell of expressions and new functions leaves the environment as it
+    // is, and every definition in it proved when it was made. So the ones the
+    // cell does not reach are left out: it costs what it uses (#1783). What
     // the language itself looks up, `drop`, always stays.
+    bool onlyAdds = replaced.empty() && forgotten.empty();
     bool onlyEvals =
-        !evals.empty() && mode != Mode::Spawn && replaced.empty() &&
-        forgotten.empty() && !anyTaskRunning() &&
+        !evals.empty() && mode != Mode::Spawn && onlyAdds &&
+        !anyTaskRunning() &&
         std::all_of(items.begin(), items.end(), [](const Item &it) {
           return it.entry.kind == "expression" && it.entry.names.empty();
         });
+    bool onlyFunctions =
+        mode == Mode::Define && onlyAdds && !anyTaskRunning() &&
+        std::all_of(items.begin(), items.end(), [](const Item &it) {
+          return it.entry.kind == "expression" ||
+                 ((it.entry.kind == "let" || it.entry.kind == "export") &&
+                  it.entry.names.size() == 1 && it.entry.head != "drop" &&
+                  it.entry.head == it.entry.names[0]);
+        });
     std::vector<std::pair<size_t, NodePtr>> aside;
-    if (onlyEvals)
+    if (onlyEvals || onlyFunctions)
       aside = setAside(
           *a.tree,
           [&](const Node &k) {
@@ -1768,6 +1801,19 @@ struct Session::Impl {
                    base[s->entry].head == k.text;
           },
           fromImport);
+    // One that says a new name, if only for a parameter, has to be seen
+    // beside it.
+    if (!onlyEvals &&
+        std::any_of(aside.begin(), aside.end(), [&](const auto &k) {
+          std::set<std::string> words;
+          collectWords(*k.second, words);
+          return std::any_of(
+              cellNames.begin(), cellNames.end(),
+              [&](const std::string &n) { return words.count(n) > 0; });
+        })) {
+      putBack(*a.tree, std::move(aside));
+      aside.clear();
+    }
 
     // Lower the environment and the cell, capturing MLIR's own diagnostics
     // too.
@@ -1913,6 +1959,10 @@ struct Session::Impl {
     vo.jobs = options.threads;
     vo.onCallingThread = options.hostThread;
     vo.budget = budget.get();
+    std::map<std::string, std::string> digests = digestFunctions(*module);
+    std::set<std::string> skip =
+        onlyAdds ? useKnown(*module, digests) : std::set<std::string>();
+    vo.known = &skip;
     verify::Stats vst;
     auto verifyBegin = std::chrono::steady_clock::now();
     std::vector<verify::Outcome> outcomes =
@@ -1920,6 +1970,13 @@ struct Session::Impl {
     // Stopped, the outcomes are not the whole answer.
     if (mustStop(r))
       return r;
+    size_t fresh = outcomes.size();
+    std::vector<Where> knownAt;
+    for (const std::string &n : skip)
+      for (const auto &[o, at] : known[n].goals) {
+        outcomes.push_back(o);
+        knownAt.push_back(at);
+      }
     // Which facts rest on trusted items, so the JIT leaves them out as
     // piac does by default (ADR 0098, section 2).
     verify::classifyTrust(*module, outcomes);
@@ -1937,13 +1994,14 @@ struct Session::Impl {
     size_t bad = 0, unproved = 0;
     bool outOfBudget = false; // a goal the solver's limit stopped
     std::vector<Event> proofEvents;
-    for (const verify::Outcome &o : outcomes) {
+    for (size_t i = 0; i < outcomes.size(); ++i) {
+      const verify::Outcome &o = outcomes[i];
       Event e;
       e.kind = Event::Kind::Proof;
       e.name = o.function;
       e.text = o.claim;
       e.method = o.method;
-      e.where = whereOf(a, o.where);
+      e.where = i < fresh ? whereOf(a, o.where) : knownAt[i - fresh];
       for (const verify::ModelValue &v : o.counterexample)
         e.counterexample.emplace_back(v.name, v.value);
       e.folded = o.folded;
@@ -2088,7 +2146,7 @@ struct Session::Impl {
       engine =
           options.run ? compile(*module, defs, r, mlirErrors, true) : nullptr;
       std::vector<std::string> busy;
-      if (!engine || !install(engine, defs, quiet, busy)) {
+      if (!engine || !install(engine, defs, quiet, busy, true)) {
         std::vector<std::string> changed, callers;
         std::string why;
         for (const auto &[n, w] : refinesWhy) {
@@ -2128,17 +2186,21 @@ struct Session::Impl {
     }
 
     // The exports' new code, compiled before anything is committed.
-    std::vector<NewVersion> fresh;
+    std::vector<NewVersion> versions;
     if (!onlyEvals && options.run && !allExports().empty()) {
+      auto unreached = [&](const std::string &n) {
+        return std::any_of(aside.begin(), aside.end(),
+                           [&](const auto &k) { return k.second->text == n; });
+      };
       auto before = staticSlots;
       bool reset = resetStatics(replaced, /*look=*/true);
       resetStatics(replaced);
       for (const std::string &st : cellStates)
         (void)stateSlots[st]; // its storage, which the code names
-      if (!compileExports(*module, su.uses, sharing, reset, fresh, r,
-                          mlirErrors) ||
+      if (!compileExports(*module, su.uses, sharing, reset, unreached, versions,
+                          r, mlirErrors) ||
           (!turn.owns_lock() &&
-           std::any_of(fresh.begin(), fresh.end(),
+           std::any_of(versions.begin(), versions.end(),
                        [](const NewVersion &f) {
                          return f.version->shared || f.of->usesShared();
                        }) &&
@@ -2151,8 +2213,18 @@ struct Session::Impl {
 
     // Commit the definitions; the expressions are not kept. With nothing
     // but expressions there is nothing to commit.
+    if (!onlyAdds)
+      forgetProofs();
+    keepKnown(*module, digests, outcomes, fresh, a);
     if (!onlyEvals) {
-      for (NewVersion &f : fresh) {
+      // What was left out is as it was.
+      if (!aside.empty()) {
+        putBack(*a.tree, std::move(aside));
+        proofs.insert(this->proofs.begin(), this->proofs.end());
+        newTypes.insert(types.begin(), types.end());
+        newShapes.insert(shapes.begin(), shapes.end());
+      }
+      for (NewVersion &f : versions) {
         f.of->publish(std::move(f.version));
         f.of->ir = std::move(f.ir);
         f.of->signature = std::move(f.signature);
@@ -2224,7 +2296,7 @@ struct Session::Impl {
             std::vector<std::string> busy;
             if (!engine)
               return;
-            install(engine, defs, {}, busy);
+            install(engine, defs, {}, busy, live);
           }
           // A state this cell defines starts at its initial value.
           for (const std::string &st : cellStates) {
@@ -2349,14 +2421,24 @@ struct Session::Impl {
 
   // Compiles the verified module into a new JIT engine whose calls between
   // `defs` go through their slots and gates. With `roots`, the engine holds
-  // only what those symbols reach. Null if it cannot be compiled.
+  // only what those symbols reach and an earlier cell did not compile. Null
+  // if it cannot be compiled.
   std::shared_ptr<mlir::ExecutionEngine>
   compile(mlir::ModuleOp module, const std::set<std::string> &defs,
           CellResult &r, std::vector<Event> &mlirErrors, bool gated,
           const std::set<std::string> *roots = nullptr) {
     bool lowered = lowerForJit(module);
-    if (lowered && roots)
+    if (lowered && roots) {
+      for (const auto &entry : codeOf)
+        if (auto f = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(
+                kInternalPrefix + entry.first);
+            f && !f.isExternal()) {
+          f.getBody().dropAllReferences();
+          f.getBody().getBlocks().clear();
+          f.setLinkage(mlir::LLVM::Linkage::External);
+        }
       keepReachable(module, *roots);
+    }
     if (!lowered || mlir::failed(callThroughSlots(module, defs, gated)) ||
         mlir::failed(addThunks(module, pendingThunks))) {
       for (Event &e : mlirErrors)
@@ -2449,6 +2531,11 @@ struct Session::Impl {
       };
       for (const auto &[n, slot] : slots)
         add(kSlotPrefix + n, slot.get());
+      for (const auto &entry : codeOf)
+        if (auto f = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(
+                kInternalPrefix + entry.first);
+            f && f.isExternal())
+          add(kInternalPrefix + entry.first, slots[entry.first]->load());
       for (const auto &[n, gate] : gates)
         add(kGatePrefix + n, gate.get());
       for (const auto &[n, st] : stateSlots)
@@ -2473,6 +2560,118 @@ struct Session::Impl {
     return engine;
   }
 
+  // ---- proofs that stand (#1783) ------------------------------------------
+
+  // A function the verifier proves by itself: not an import, an axiom, or a
+  // part of a generic's one proof.
+  static bool provedAlone(mlir::func::FuncOp f) {
+    if (f.isExternal() || internalName(f.getSymName().str()))
+      return false;
+    for (const char *attr :
+         {"pia.extern", "pia.proxy", "pia.spec_from", "pia.witness_of",
+          "pia.proved_by", "pia.generic_imported", "pia.generic_proof",
+          "pia.stand_in_of", "pia.certified", "pia.cost_name", "pia.lean"})
+      if (f->hasAttr(attr))
+        return false;
+    return !f->hasAttr(PiaDialect::getAxiomAttrName()) &&
+           !f->hasAttr(PiaDialect::getImportAttrName());
+  }
+
+  static std::map<std::string, std::string>
+  digestFunctions(mlir::ModuleOp module) {
+    std::map<std::string, std::string> out;
+    for (auto f : module.getOps<mlir::func::FuncOp>())
+      out[f.getSymName().str()] = digest(f);
+    return out;
+  }
+
+  bool read(Known &k) {
+    mlir::Block block;
+    llvm::MemoryBufferRef bytes(*k.bytes, "known");
+    // Not verified on its own: what it calls is in the cell's module.
+    mlir::ParserConfig config(&ctx, /*verifyAfterParse=*/false);
+    if (mlir::failed(mlir::readBytecodeFile(bytes, &block, config)) ||
+        block.empty())
+      return false;
+    mlir::Operation *f = &block.front();
+    f->remove();
+    k.fn = mlir::cast<mlir::func::FuncOp>(f);
+    return true;
+  }
+
+  void forgetProofs() {
+    known.clear();
+    restsOn.clear();
+    codeOf.clear();
+  }
+
+  // Puts the known functions in the place of the same ones in `module`, and
+  // returns their names. None are known once one of them reads otherwise, as
+  // when a cell adds a `drop` for a type that they use: then what the others
+  // rest on may have changed too.
+  std::set<std::string>
+  useKnown(mlir::ModuleOp module,
+           const std::map<std::string, std::string> &digests) {
+    for (const auto &[n, d] : digests) {
+      auto k = known.find(n);
+      auto o = restsOn.find(n);
+      if ((k != known.end() && k->second.digest != d) ||
+          (o != restsOn.end() && o->second != d)) {
+        forgetProofs();
+        break;
+      }
+    }
+    std::set<std::string> out;
+    for (auto f :
+         llvm::make_early_inc_range(module.getOps<mlir::func::FuncOp>())) {
+      auto it = known.find(f.getSymName().str());
+      if (it == known.end())
+        continue;
+      if (!it->second.fn && !read(it->second))
+        continue;
+      mlir::OpBuilder(f).clone(*it->second.fn->getOperation());
+      f.erase();
+      out.insert(it->first);
+    }
+    return out;
+  }
+
+  // Keeps the functions of a cell that is committed whose goals, the first
+  // `fresh` of `outcomes`, are all proved.
+  void keepKnown(mlir::ModuleOp module,
+                 const std::map<std::string, std::string> &digests,
+                 const std::vector<verify::Outcome> &outcomes, size_t fresh,
+                 const Attempt &a) {
+    std::map<std::string, std::vector<size_t>> goals;
+    std::set<std::string> open;
+    for (size_t i = 0; i < fresh; ++i) {
+      goals[outcomes[i].function].push_back(i);
+      if (outcomes[i].status != verify::Status::Proved)
+        open.insert(outcomes[i].function);
+    }
+    for (auto f : module.getOps<mlir::func::FuncOp>()) {
+      std::string n = f.getSymName().str();
+      auto d = digests.find(n);
+      if (d == digests.end() || known.count(n))
+        continue;
+      if (open.count(n) || !provedAlone(f)) {
+        restsOn[n] = d->second;
+        continue;
+      }
+      restsOn.erase(n);
+      Known k;
+      k.digest = d->second;
+      k.fn = f.clone();
+      for (size_t i : goals[n]) {
+        verify::Outcome o = outcomes[i];
+        k.goals.emplace_back(o, whereOf(a, o.where));
+        k.goals.back().first.cached = true;
+        k.goals.back().first.ms = 0;
+      }
+      known.emplace(n, std::move(k));
+    }
+  }
+
   // ---- forks (ADR 0139, section 5) ----------------------------------------
 
   // Makes this new session a copy of `from`, which nothing else is using. Its
@@ -2491,6 +2690,17 @@ struct Session::Impl {
     stateUses = from.stateUses;
     interfaces = from.interfaces;
     proved.copyFrom(from.proved);
+    restsOn = from.restsOn;
+    for (auto &[n, k] : from.known) {
+      if (!k.bytes) {
+        std::string text;
+        llvm::raw_string_ostream os(text);
+        if (mlir::failed(mlir::writeBytecodeToFile(k.fn->getOperation(), os)))
+          continue;
+        k.bytes = std::make_shared<const std::string>(std::move(os.str()));
+      }
+      known.emplace(n, Known{k.digest, {}, k.bytes, k.goals});
+    }
     // A call of an export may be changing a state.
     std::lock_guard<std::recursive_mutex> turn(from.sharedUse.lock);
     for (const auto &[n, slot] : from.stateSlots) {
@@ -2636,6 +2846,7 @@ struct Session::Impl {
   compileExports(mlir::ModuleOp module,
                  const std::map<std::string, std::vector<std::string>> &states,
                  const std::set<std::string> &sharing, bool reset,
+                 const std::function<bool(const std::string &)> &unreached,
                  std::vector<NewVersion> &fresh, CellResult &r,
                  std::vector<Event> &mlirErrors) {
     mlir::OwningOpRef<mlir::ModuleOp> all(module.clone());
@@ -2656,6 +2867,8 @@ struct Session::Impl {
       std::string root =
           (thunks.count(e->wrapper) ? kThunkPrefix : "") + e->wrapper;
       auto entry = symbols.lookup<mlir::LLVM::LLVMFuncOp>(root);
+      if (!entry && e->address && unreached(e->wrapper))
+        continue; // the cell adds what it cannot use
       if (!entry) {
         error(r.events, cat("'", e->name, "' has no C entry point"));
         return false;
@@ -2720,7 +2933,7 @@ struct Session::Impl {
   bool install(const std::shared_ptr<mlir::ExecutionEngine> &engine,
                const std::set<std::string> &defs,
                const std::set<std::string> &quiet,
-               std::vector<std::string> &busy) {
+               std::vector<std::string> &busy, bool gated) {
     std::map<std::string, void *> code;
     for (const std::string &n : defs) {
       llvm::Expected<void *> fp = engine->lookup(kInternalPrefix + n);
@@ -2761,8 +2974,13 @@ struct Session::Impl {
       }
       std::this_thread::yield();
     }
-    for (const auto &[n, fp] : code)
+    if (gated)
+      codeOf.clear();
+    for (const auto &[n, fp] : code) {
       slots[n]->store(fp, std::memory_order_release);
+      if (!gated)
+        codeOf.emplace(n, engine);
+    }
     for (Gate *g : held)
       g->blocked.store(0, std::memory_order_seq_cst);
     reapEngines();
@@ -3308,6 +3526,7 @@ struct Session::Impl {
       interfaces.clear();
       modules = std::make_unique<Modules>();
       proofs.clear();
+      forgetProofs();
       types.clear();
       info("the environment is empty");
     } else if (word == "quit" || word == "q") {

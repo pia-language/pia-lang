@@ -98,6 +98,8 @@ let model reals : RealTrig = by lean TrigProofs.reals
 
 **Pia models can be the reference.** `@reference` on a model marks it as the theory's intended meaning, written as executable Pia. It changes nothing in a proof, since clients never see a model. It tells three things where to look: a reader, the documentation, which shows the reference model with the theory, and [ADR 0101](0101-property-based-tests.md), whose executable contracts use the reference model's definitions in place of the theory's abstract functions, so a property over a theory can be run, and whose walks use it as the oracle. A theory has at most one reference model.
 
+As built (2026-12-25, #753): the statement is `RealTrig.holds Real.sin Real.cos`, where `holds` is generated beside the structure as `∃ m' : RealTrig, m'.rsin = rsin ∧ m'.rcos = rcos`, and the proof ends its value with `rfl` for each term. Sorts can be pinned too, and must be when a pinned function's type names one. All five of the library's Lean models pin their terms: `RealTrig`, `RealExp`, `Blocks`, `Assoc` and `Sorted`. A pinned term is checked to be one closed term, so it cannot end the statement and state another. The certificate records pins in format 8. `@reference` is recorded and reported; the executable contracts and walks that use it are ADR 0101's.
+
 A summary model, like `Lip`'s `shapes`, is not a reference and should not be marked as one: the documentation then says that the theory means "the summary's bound", as ADR 0036 already asks.
 
 ### 5. Code that implements a theory says so

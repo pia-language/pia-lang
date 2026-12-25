@@ -112,6 +112,7 @@ PiaInfo = provider(
         "all_interfaces": "A depset of the interface directories of the module and of every module it imports.",
         "objects": "A depset of the object files of the module and of every module it imports.",
         "bitcode": "A depset of the unoptimised LLVM bitcode of the module and of every module it imports, which pia_link optimises as one unit.",
+        "parts": "A depset of structs, one for the module and for every module it imports, with its `bitcode`, `interfaces` and import list (`imports`), for pia_library_folder.",
     },
 )
 
@@ -227,22 +228,28 @@ def _pia_library_impl(ctx):
     # 0098, section 5), so importers can start on them while this module is
     # still being proved.
     imported = [dep[PiaInfo].interfaces for dep in ctx.attr.deps]
-    interfaces = ctx.actions.declare_directory(ctx.label.name + ".piai")
-    ctx.actions.run(
-        executable = piac,
-        arguments = ["--emit=interface", "-o", interfaces.path] +
-                    ["--iface-path=" + d.path for d in imported] +
-                    embed_args + [src.path],
-        inputs = [src] + embed_files + imported,
-        outputs = [interfaces],
-        mnemonic = "PiaInterface",
-        progress_message = "Writing the interfaces of %s" % src.short_path,
-    )
 
     # Strict dependencies: a module sees the interfaces of the modules it
     # declares, never those they import in turn, nor any object file. Those
     # interfaces are read only for the definitions its deps export (#1383).
     deeper = _dep_interfaces(ctx, imported)
+
+    # An exported definition that a metaprogram writes is made by running it
+    # (#1863), as the compile does, so it is given the same target.
+    interfaces = ctx.actions.declare_directory(ctx.label.name + ".piai")
+    ctx.actions.run(
+        executable = piac,
+        arguments = ["--emit=interface", "-o", interfaces.path] +
+                    _target_args(ctx) +
+                    ["--iface-path=" + d.path for d in imported] +
+                    ["--iface-dep-path=" + d.path for d in deeper] +
+                    embed_args + [src.path],
+        inputs = [src] + embed_files + imported + deeper,
+        outputs = [interfaces],
+        mnemonic = "PiaInterface",
+        progress_message = "Writing the interfaces of %s" % src.short_path,
+    )
+
     obj = ctx.actions.declare_file(ctx.label.name + ".o")
     bc = ctx.actions.declare_file(ctx.label.name + ".bc")
 
@@ -277,6 +284,16 @@ def _pia_library_impl(ctx):
             resource_set = _piac_resources,
             progress_message = "Proving and compiling %s" % src.short_path,
         )
+    # What `coal` orders modules by, for pia_library_folder.
+    imports = ctx.actions.declare_file(ctx.label.name + ".imports")
+    ctx.actions.run(
+        executable = piac,
+        arguments = ["--emit=imports", "-o", imports.path, src.path],
+        inputs = [src],
+        outputs = [imports],
+        mnemonic = "PiaImports",
+        progress_message = "Listing the imports of %s" % src.short_path,
+    )
     objects = depset([obj], transitive = [dep[PiaInfo].objects for dep in ctx.attr.deps])
     bitcode = depset([bc], transitive = [dep[PiaInfo].bitcode for dep in ctx.attr.deps])
 
@@ -300,6 +317,10 @@ def _pia_library_impl(ctx):
             all_interfaces = depset([interfaces], transitive = [dep[PiaInfo].all_interfaces for dep in ctx.attr.deps]),
             objects = objects,
             bitcode = bitcode,
+            parts = depset(
+                [struct(bitcode = bc, interfaces = interfaces, imports = imports)],
+                transitive = [dep[PiaInfo].parts for dep in ctx.attr.deps],
+            ),
         ),
         OutputGroupInfo(
             interfaces = depset([interfaces]),
@@ -371,6 +392,49 @@ prove the module's lemmas and models given `by lean` (ADR 0061).
     },
 )
 
+def _pia_library_folder_impl(ctx):
+    folder = ctx.actions.declare_directory(ctx.label.name)
+    args = ctx.actions.args()
+    args.add(folder.path)
+    inputs = []
+    for part in depset(transitive = [dep[PiaInfo].parts for dep in ctx.attr.deps]).to_list():
+        files = [part.imports, part.bitcode, part.interfaces]
+        for f in files:
+            args.add(f.path)
+        inputs += files
+    ctx.actions.run_shell(
+        command = """
+out=$1; shift
+while [ $# -gt 0 ]; do
+  name=$(sed -n 's/^module //p' "$1")
+  [ -n "$name" ] || { echo "$1 names no module" >&2; exit 1; }
+  cp -L "$1" "$out/$name.imports"
+  cp -L "$2" "$out/$name.bc"
+  cp -L "$3"/*.piai "$out/"
+  shift 3
+done
+chmod 644 "$out"/*
+""",
+        arguments = [args],
+        inputs = inputs,
+        outputs = [folder],
+        mnemonic = "PiaLibraryFolder",
+        progress_message = "Gathering the proved modules of %s" % ctx.label,
+    )
+    return [DefaultInfo(files = depset([folder]))]
+
+pia_library_folder = rule(
+    implementation = _pia_library_folder_impl,
+    doc = """One flat folder with every module in the closure of `deps`, as a
+toolchain ships them (ADR 0138, decision 7): `<Module>.bc`, its checked
+bitcode, `<Module>.imports`, what `piac --emit=imports` lists, and
+`<Module>.<Interface>.piai`. `pia-cert library` signs the list of them
+beside the piac they are shipped with, and coal links from the folder what
+the list says.
+""",
+    attrs = {"deps": attr.label_list(providers = [PiaInfo], mandatory = True)},
+)
+
 def _pia_link_impl(ctx):
     bitcode = depset(transitive = [dep[PiaInfo].bitcode for dep in ctx.attr.deps])
     obj = ctx.actions.declare_file(ctx.label.name + ".o")
@@ -431,12 +495,14 @@ def pia_binary(name, src, deps = [], embeds = [], cc_deps = [], **kwargs):
         deps = deps,
         embeds = embeds,
         tags = kwargs.get("tags", []),
+        testonly = kwargs.get("testonly", False),
         target_compatible_with = kwargs.get("target_compatible_with", []),
     )
     pia_link(
         name = name + "_linked",
         deps = [":" + name + "_main"],
         tags = kwargs.get("tags", []),
+        testonly = kwargs.get("testonly", False),
         target_compatible_with = kwargs.get("target_compatible_with", []),
     )
     cc_binary(

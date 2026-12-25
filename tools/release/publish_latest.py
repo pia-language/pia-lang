@@ -66,7 +66,7 @@ def write_notes(repo, builds):
                      for p, name in PLATFORMS.items() if p in builds)
     files = "\n".join(f"gh release download latest -R {repo} --pattern '{assets(p)[0]}'  # {name}"
                       for p, name in PLATFORMS.items() if p in builds)
-    return f"""Prebuilt `pia`, `piac`, `pia-lsp` and `pia-cert` binaries from `main`. Each platform is published when its own build, proofs and tests pass, so the two can come from different commits:
+    return f"""Prebuilt `pia`, `piac`, `pia-lsp`, `pia-cert` and `coal` binaries, with the standard library proved, from `main`. Each platform is published when its own build, proofs and tests pass, so the two can come from different commits:
 
 | Platform | Commit | Workflow run |
 |---|---|---|

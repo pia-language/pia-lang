@@ -1,0 +1,77 @@
+(* Coal.Gate on standard input, for gate_test.sh: files one after another,
+   each after its length as four big-endian bytes. The first is a public
+   key, the second a sealed manifest, and then a verdict for each of its
+   goals, in order. Exits with 0 when the gate opens, 1 when it does not, 2
+   when the key does not read, and 3 when k did not seal the manifest. *)
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Sys.Fs.Fs
+import Coal.Evidence.Evidence
+import Coal.Key.Key
+import Coal.Gate.Gate
+
+(** Fills buf from the file: how much there is, or 0 if it does not fit. *)
+let load (f : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : usize
+  ensures result <= len buf
+= let n : mutable usize = 0 in
+  let more : mutable bool = true in
+  let good : mutable bool = true in
+  while more && n < len buf
+    invariant n <= len buf
+    decreases (len buf - n) + (if more then 1 else 0)
+  do
+    match Pia.Sys.Fs.read_some f buf.[n .. len buf] with
+    | Ok k -> (if k = 0 then more <- false else n <- n + k)
+    | Err _ -> (good <- false; more <- false)
+  done;
+  if good && more = false then n else 0
+
+(** The file whose length is at `at`; an empty one past the end. *)
+let framed (b : [u8]) (at : usize) : Coal.Evidence.span
+  requires len b <= 4194304
+  ensures result.hi <= len b
+= if at <= len b && 4 <= len b - at then
+    (let b0 : u32 = b.[at] in let b1 : u32 = b.[at + 1] in
+     let b2 : u32 = b.[at + 2] in let b3 : u32 = b.[at + 3] in
+     let n : u32 = ((b0 << 24) | (b1 << 16) | (b2 << 8) | b3) in
+     if n <= len b - at - 4 then { lo = at + 4; hi = at + 4 + n } else { lo = 0; hi = 0 })
+  else { lo = 0; hi = 0 }
+
+(* "pia-manifest" and "pia-verdict" *)
+let manifests : [u8; 12] = [112; 105; 97; 45; 109; 97; 110; 105; 102; 101; 115; 116]
+let verdicts : [u8; 11] = [112; 105; 97; 45; 118; 101; 114; 100; 105; 99; 116]
+
+(** Puts the verdict files behind `at` in a list, and asks the gate. *)
+let decide (k : Coal.Gate.signer) (m : [u8]) (b : [u8]) (first : usize) : u8
+  requires len b <= 4194304 && len m <= 4194304
+= match Coal.Evidence.read_manifest m with
+  | None -> 3
+  | Some r ->
+    (if r.count > 512 then 4 else
+     (let files : mutable [[u8]; 512] = zeros in
+      let at : mutable usize = first in
+      for i in 0 .. r.count do
+        let s = framed b at in
+        files.[i] <- b.[s.lo .. s.hi];
+        at <- s.hi
+      done;
+      if Coal.Gate.gate k verdicts m files.[0 .. r.count] then 0 else 1))
+
+let main () : u8
+= let buf : mutable [u8; 4194304] = zeros in
+  let from : Pia.Sys.Fs.file = { raw = 0 } in
+  let n = load from buf in
+  let closed = match Pia.Sys.Fs.close from with | Ok -> true | Err _ -> false in
+  let b = buf.[0 .. n] in
+  let text = framed b 0 in
+  let bytes : mutable [u8; 1984] = zeros in
+  let id : mutable [u8; 32] = zeros in
+  if closed = false || text.hi - text.lo > 65536 then 2
+  else if Coal.Key.read b.[text.lo .. text.hi] bytes id = false then 2
+  else
+    (let k : Coal.Gate.signer = { bytes = bytes; id = id } in
+     let m = framed b text.hi in
+     match Coal.Gate.open_seal k manifests b.[m.lo .. m.hi] with
+     | None -> 3
+     | Some s -> decide k b.[m.lo + s.lo .. m.lo + s.hi] b m.hi)

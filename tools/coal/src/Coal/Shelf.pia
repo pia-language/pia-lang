@@ -1,0 +1,97 @@
+(* Coal.Shelf: the proved library that came with the toolchain, a folder
+   beside piac with each module's bitcode, interfaces and import list, and
+   `library.signed`, the builder's signed list of their hashes (ADR 0138,
+   decision 7). Nothing is read from it but by that list, which must be for
+   the very piac that coal runs. *)
+module Coal.Shelf : Shelf
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Sys.Fs.Fs
+import Coal.Evidence.Evidence
+import Coal.Text.Text
+import Coal.Hex.Hex
+import Coal.Sign.Sign
+import Coal.Gate.Gate
+import Coal.Path.Path
+import Coal.Command.Command
+import Coal.Site.Site
+
+interface Shelf = sig
+  (** Whether the library has a module of this name. *)
+  let has : (s : Coal.Site.site) -> (name : [u8]) -> bool
+  (** Copies the library's file `file` to the path to', if the list has it
+      with these bytes. *)
+  let copy : (s : Coal.Site.site) -> (file : Coal.Path.place) -> (to' : inout mutable Coal.Path.place) -> (buf : inout mutable [u8]) -> bool
+    requires len buf <= 4000000000
+    ensures len buf = old (len buf)
+  (** Asks the gate to let in the bitcode of the library's module `name`,
+      as number `who`, and leaves its path in q. *)
+  let admit : (s : Coal.Site.site) -> (who : u32) -> (name : [u8]) -> (q : inout mutable Coal.Path.place) -> (buf : inout mutable [u8]) -> Pia.Core.Option.option Coal.Gate.passed
+    requires len buf <= 4000000000
+    ensures len buf = old (len buf)
+    ensures (match result with | Some t -> t.who = who | None -> true)
+end
+
+Coal.Text.word "k_list" "library.signed"
+Coal.Text.word "k_kind" "pia-library"
+Coal.Text.word "k_imports" ".imports"
+Coal.Text.word "k_bitcode" ".bc"
+
+(* The path of a file of the library. *)
+let at_shelf (s : Coal.Site.site) (q : inout mutable Coal.Path.place) (file : [u8]) : unit
+= Coal.Path.clear q; Coal.Path.part q (Coal.Path.bare s.library); Coal.Path.part q file
+
+let has (s : Coal.Site.site) (name : [u8]) : bool
+= let q : mutable Coal.Path.place = Coal.Path.fresh in
+  at_shelf s q name; Coal.Path.part q k_imports;
+  s.library.used > 0 && Coal.Path.exists' q
+
+(* The builder's key as two buffers of their own (#1758). *)
+let copy_key (s : Coal.Site.site) (key : out mutable [u8; 1984]) (id : out mutable [u8; 32]) : unit
+= for i in 0 .. 1984 do key.[i] <- s.builder.[i] done;
+  for i in 0 .. 32 do id.[i] <- s.builder_id.[i] done
+
+(* Where the two files are in the buffer: the list from 0, the other from
+   the middle on. `max usize` for one that cannot be read. *)
+let both = type { list : usize; body : usize }
+
+let load_both (s : Coal.Site.site) (file : [u8]) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : both
+  requires len buf <= 4000000000
+  ensures len buf = old (len buf)
+  ensures result.list <> max usize ==> result.list <= len buf / 2
+  ensures result.body <> max usize ==> result.body <= len buf - len buf / 2
+= let half : usize = len buf / 2 in
+  at_shelf s q k_list;
+  let n = Coal.Path.load q buf.[0 .. half] in
+  at_shelf s q file;
+  let k = Coal.Path.load q buf.[half .. len buf] in
+  { list = n; body = k }
+
+let copy (s : Coal.Site.site) (file : Coal.Path.place) (to' : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : bool
+= let q : mutable Coal.Path.place = Coal.Path.fresh in
+  let n = load_both s (Coal.Path.bare file) q buf in
+  let half : usize = len buf / 2 in
+  if n.list = max usize || n.body = max usize then false
+  else (
+    let key : mutable [u8; 1984] = zeros in
+    let id : mutable [u8; 32] = zeros in
+    copy_key s key id;
+    let k : Coal.Gate.signer = { bytes = key; id = id } in
+    let body = buf.[half .. half + n.body] in
+    if Coal.Gate.is_vouched k k_kind buf.[0 .. n.list] s.piac (Coal.Path.bare file) body then
+      Coal.Path.save to' body
+    else false)
+
+let admit (s : Coal.Site.site) (who : u32) (name : [u8]) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : Pia.Core.Option.option Coal.Gate.passed
+= let file : mutable Coal.Path.place = Coal.Path.fresh in
+  Coal.Path.part file name; Coal.Path.part file k_bitcode;
+  let n = load_both s (Coal.Path.bare file) q buf in
+  let half : usize = len buf / 2 in
+  if n.list = max usize || n.body = max usize then None
+  else (
+    let key : mutable [u8; 1984] = zeros in
+    let id : mutable [u8; 32] = zeros in
+    copy_key s key id;
+    let k : Coal.Gate.signer = { bytes = key; id = id } in
+    Coal.Gate.admit who k k_kind buf.[0 .. n.list] s.piac (Coal.Path.bare file) buf.[half .. half + n.body])

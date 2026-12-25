@@ -1,0 +1,782 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//tools/piac:pia.bzl", "pia_binary", "pia_library", "pia_library_folder")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+# coal, Pia's build tool, written in Pia (ADR 0138). Its modules are in
+# src/, where coal itself will look for them.
+
+package(default_visibility = ["//visibility:public"])
+
+# Reads the seals, verdicts and manifests that piac and pia-solve write.
+pia_library(
+    name = "evidence",
+    src = "src/Coal/Evidence.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Bytes as hex digits, and back.
+pia_library(
+    name = "hex",
+    src = "src/Coal/Hex.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# SHA-256 and Pia's composite signatures, over Pia.Crypto.
+CRYPTO = [
+    "//lib/Pia/Crypto:keccak",
+    "//lib/Pia/Crypto:message",
+    "//lib/Pia/Crypto:sha256",
+    "//lib/Pia/Crypto:sha512",
+    "//lib/Pia/Crypto/Ed25519:curve",
+    "//lib/Pia/Crypto/Ed25519:field",
+    "//lib/Pia/Crypto/Ed25519:limbs",
+    "//lib/Pia/Crypto/Ed25519:scalar",
+    "//lib/Pia/Crypto/Ed25519:verify",
+    "//lib/Pia/Crypto/MlDsa:decode",
+    "//lib/Pia/Crypto/MlDsa:ring",
+    "//lib/Pia/Crypto/MlDsa:sample",
+    "//lib/Pia/Crypto/MlDsa:verify",
+]
+
+pia_library(
+    name = "sign",
+    src = "src/Coal/Sign.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = CRYPTO,
+)
+
+# Reads public key files.
+pia_library(
+    name = "key",
+    src = "src/Coal/Key.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":hex",
+        ":sign",
+    ],
+)
+
+# The gate: opens only with a signed proof of every goal in a manifest.
+pia_library(
+    name = "gate",
+    src = "src/Coal/Gate.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":evidence",
+        ":sign",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
+# Reads the TOML that coal's files use.
+pia_library(
+    name = "toml",
+    src = "src/Coal/Toml.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Words, module names and paths.
+pia_library(
+    name = "text",
+    src = "src/Coal/Text.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Reads coal.toml.
+pia_library(
+    name = "package",
+    src = "src/Coal/Package.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":toml",
+        ":text",
+    ],
+)
+
+# The order to build modules in.
+pia_library(
+    name = "order",
+    src = "src/Coal/Order.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Whole files and folders.
+pia_library(
+    name = "files",
+    src = "src/Coal/Files.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
+# The path of a file, and what coal does with one.
+pia_library(
+    name = "path",
+    src = "src/Coal/Path.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":files",
+        ":hex",
+        ":text",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
+# Runs other programs side by side.
+pia_library(
+    name = "command",
+    src = "src/Coal/Command.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+# The modules to build and what they import.
+pia_library(
+    name = "plan",
+    src = "src/Coal/Plan.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":order",
+        ":text",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
+# The builder's public key, which signs the library of a toolchain.
+pia_library(
+    name = "builder",
+    src = "src/Coal/Builder.pia",
+    embeds = ["//security/builders:ci-builder.pub"],
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":hex",
+        ":key",
+        ":sign",
+    ],
+)
+
+# Where coal keeps things, the tools and the key.
+pia_library(
+    name = "site",
+    src = "src/Coal/Site.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":command",
+        ":evidence",
+        ":gate",
+        ":hex",
+        ":key",
+        ":path",
+        ":sign",
+        ":text",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+# The proved library that comes with the toolchain, read by its signed list.
+pia_library(
+    name = "shelf",
+    src = "src/Coal/Shelf.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":command",
+        ":evidence",
+        ":gate",
+        ":hex",
+        ":path",
+        ":sign",
+        ":site",
+        ":text",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
+# Texts kept one after another.
+pia_library(
+    name = "words",
+    src = "src/Coal/Words.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":text",
+    ],
+)
+
+# Reads and writes coal.lock.
+pia_library(
+    name = "lock",
+    src = "src/Coal/Lock.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":text",
+        ":toml",
+        ":words",
+    ],
+)
+
+# The hash of a package's source.
+pia_library(
+    name = "tree",
+    src = "src/Coal/Tree.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":hex",
+        ":path",
+        ":sign",
+        ":text",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
+# Reads a package's coal.toml, and says what is wrong with it.
+pia_library(
+    name = "source",
+    src = "src/Coal/Source.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":command",
+        ":evidence",
+        ":gate",
+        ":package",
+        ":path",
+        ":sign",
+        ":site",
+        ":text",
+        ":toml",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+# Source from git repositories.
+pia_library(
+    name = "fetch",
+    src = "src/Coal/Fetch.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":command",
+        ":evidence",
+        ":gate",
+        ":hex",
+        ":lock",
+        ":path",
+        ":sign",
+        ":site",
+        ":text",
+        ":toml",
+        ":words",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+# The packages of a build, and the pins of those from git.
+pia_library(
+    name = "depend",
+    src = "src/Coal/Depend.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":command",
+        ":evidence",
+        ":fetch",
+        ":gate",
+        ":hex",
+        ":lock",
+        ":package",
+        ":path",
+        ":sign",
+        ":site",
+        ":source",
+        ":text",
+        ":toml",
+        ":tree",
+        ":words",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+# Compiles the packages' C code, and names it. Links the spread runtimes.
+pia_library(
+    name = "native",
+    src = "src/Coal/Native.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":command",
+        ":depend",
+        ":evidence",
+        ":fetch",
+        ":gate",
+        ":hex",
+        ":lock",
+        ":package",
+        ":path",
+        ":sign",
+        ":site",
+        ":source",
+        ":text",
+        ":toml",
+        ":tree",
+        ":words",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+# Finds, orders and hashes a package's modules.
+pia_library(
+    name = "build",
+    src = "src/Coal/Build.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":command",
+        ":depend",
+        ":evidence",
+        ":fetch",
+        ":gate",
+        ":hex",
+        ":lock",
+        ":order",
+        ":package",
+        ":path",
+        ":plan",
+        ":shelf",
+        ":sign",
+        ":site",
+        ":source",
+        ":text",
+        ":toml",
+        ":tree",
+        ":words",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+# Encodes, solves, gates and stores them.
+pia_library(
+    name = "prove",
+    src = "src/Coal/Prove.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":build",
+        ":command",
+        ":depend",
+        ":evidence",
+        ":gate",
+        ":hex",
+        ":order",
+        ":path",
+        ":plan",
+        ":shelf",
+        ":sign",
+        ":site",
+        ":text",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+pia_library(
+    name = "test",
+    src = "src/Coal/Test.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":build",
+        ":command",
+        ":depend",
+        ":evidence",
+        ":fetch",
+        ":gate",
+        ":hex",
+        ":lock",
+        ":native",
+        ":order",
+        ":package",
+        ":path",
+        ":plan",
+        ":prove",
+        ":shelf",
+        ":sign",
+        ":site",
+        ":source",
+        ":text",
+        ":toml",
+        ":tree",
+        ":words",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+# All that Main.pia imports but the builder's key.
+COAL_DEPS = [
+    ":build",
+    ":command",
+    ":depend",
+    ":evidence",
+    ":fetch",
+    ":gate",
+    ":hex",
+    ":lock",
+    ":native",
+    ":order",
+    ":package",
+    ":path",
+    ":plan",
+    ":prove",
+    ":shelf",
+    ":sign",
+    ":site",
+    ":source",
+    ":test",
+    ":text",
+    ":toml",
+    ":tree",
+    ":words",
+    "//lib/Pia/Core:option",
+    "//lib/Pia/Core:order",
+    "//lib/Pia/Mem:alloc",
+    "//lib/Pia/Sys:fs",
+    "//lib/Pia/Sys:pages",
+    "//lib/Pia/Sys:process",
+]
+
+pia_binary(
+    name = "coal",
+    src = "src/Coal/Main.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = COAL_DEPS + [":builder"],
+)
+
+# coal, but for whose library it trusts: the test key's, whose secret is in
+# this repository. Never shipped.
+genrule(
+    name = "test_key",
+    testonly = True,
+    srcs = ["//security/builders:test/test-builder.pub"],
+    outs = ["test_key/ci-builder.pub"],
+    cmd = "cp $< $@",
+)
+
+pia_library(
+    name = "test_builder",
+    testonly = True,
+    src = "src/Coal/Builder.pia",
+    embeds = [":test_key"],
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":hex",
+        ":key",
+        ":sign",
+    ],
+)
+
+pia_binary(
+    name = "coal_test_builder",
+    testonly = True,
+    src = "src/Coal/Main.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = COAL_DEPS + [":test_builder"],
+)
+
+pia_binary(
+    name = "evidence_run",
+    src = "tests/evidence_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":evidence",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
+# It takes the files that the compiler's own reader takes, damaged ones
+# included, and reads the same from them.
+sh_test(
+    name = "evidence_test",
+    size = "small",
+    srcs = ["tests/evidence_test.sh"],
+    args = [
+        "$(rootpath :evidence_run)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-solve)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath //tests/verify:loops.pia)",
+    ],
+    data = [
+        ":evidence_run",
+        "//tests/verify:loops.pia",
+        "//tools/pia-cert",
+        "//tools/pia-solve",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "gate_run",
+    src = "tests/gate_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":evidence",
+        ":gate",
+        ":key",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
+# It opens for what piac and pia-solve signed, and for nothing less.
+sh_test(
+    name = "gate_test",
+    size = "small",
+    srcs = ["tests/gate_test.sh"],
+    args = [
+        "$(rootpath :gate_run)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-solve)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath //tests/verify:arena.pia)",
+        "$(rootpath //tests/verify:loops.pia)",
+    ],
+    data = [
+        ":gate_run",
+        "//tests/verify:arena.pia",
+        "//tests/verify:loops.pia",
+        "//tools/pia-cert",
+        "//tools/pia-solve",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# coal on small packages, from `coal new` to a program that runs: what it
+# reuses, what it makes again, and what it refuses to link.
+sh_test(
+    name = "coal_test",
+    size = "medium",
+    srcs = ["tests/coal_test.sh"],
+    args = [
+        "$(rootpath :coal)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath //lib/Pia/Core:Ascii.pia)",
+    ],
+    data = [
+        ":coal",
+        "//lib/Pia/Core:Ascii.pia",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Packages in folders and in git repositories: what may import what, and the
+# pins in coal.lock, which only `coal update` moves.
+sh_test(
+    name = "depend_test",
+    size = "medium",
+    srcs = ["tests/depend_test.sh"],
+    args = [
+        "$(rootpath :coal)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+    ],
+    data = [
+        ":coal",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# C code in packages: compiled, linked, tested, named at every build, and in a
+# dependency only if the package being built trusts it.
+sh_test(
+    name = "native_test",
+    size = "medium",
+    srcs = ["tests/native_test.sh"],
+    args = [
+        "$(rootpath :coal)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath //lib/Pia/Core:Ascii.pia)",
+    ],
+    data = [
+        ":coal",
+        "//lib/Pia/Core:Ascii.pia",
+        "//lib/Pia/Test:Gen.pia",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Programs with a `spread`, which link with the runtime beside piac.
+sh_test(
+    name = "spread_test",
+    size = "medium",
+    srcs = ["tests/spread_test.sh"],
+    args = [
+        "$(rootpath :coal)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+    ] + select({
+        "@platforms//os:macos": ["$(rootpath //src/runtime/async:libmlir_async_runtime.dylib)"],
+        "//conditions:default": ["$(rootpath //src/runtime/async:libmlir_async_runtime.so)"],
+    }) + ["$(rootpath //lib/Pia/Test:Gen.pia)"],
+    data = [
+        ":coal",
+        "//lib/Pia/Test:Gen.pia",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ] + select({
+        "@platforms//os:macos": ["//src/runtime/async:libmlir_async_runtime.dylib"],
+        "//conditions:default": ["//src/runtime/async:libmlir_async_runtime.so"],
+    }),
+    target_compatible_with = PIA_TARGETS,
+)
+
+# `coal test`: examples beside the code and in modules under tests/, one that
+# fails, and what a test may import that the package may not.
+sh_test(
+    name = "test_test",
+    size = "medium",
+    srcs = ["tests/test_test.sh"],
+    args = [
+        "$(rootpath :coal)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath //lib/Pia/Core:Ascii.pia)",
+    ],
+    data = [
+        ":coal",
+        "//lib/Pia/Core:Ascii.pia",
+        "//lib/Pia/Test:Gen.pia",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# A toolchain's library of two modules and those they import.
+pia_library_folder(
+    name = "test_library",
+    testonly = True,
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:ascii",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
+# coal with a toolchain that has a proved library: it links the library's
+# modules without proving them, by the list its builder signed, and no file
+# that the list does not have.
+sh_test(
+    name = "library_test",
+    size = "medium",
+    srcs = ["tests/library_test.sh"],
+    args = [
+        "$(rootpath :coal_test_builder)",
+        "$(rootpath :coal)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath :test_library)",
+        "$(rootpath //security/builders:test/test-builder.secret)",
+    ],
+    data = [
+        ":coal",
+        ":coal_test_builder",
+        ":test_library",
+        "//security/builders:test/test-builder.secret",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# A toolchain's library of the modules coal is built from.
+pia_library_folder(
+    name = "self_library",
+    testonly = True,
+    target_compatible_with = PIA_TARGETS,
+    deps = [dep for dep in COAL_DEPS if dep.startswith("//lib/")] + CRYPTO,
+)
+
+# coal builds coal (ADR 0138, decision 8): the coal that Bazel built proves
+# and links its own modules as a package, the coal it makes links the same one
+# again, byte for byte, and both refuse what piac refuses.
+sh_test(
+    name = "self_test",
+    size = "large",
+    srcs = ["tests/self_test.sh"],
+    args = [
+        "$(rootpath :coal_test_builder)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath :self_library)",
+        "$(rootpath //security/builders:test/test-builder.secret)",
+        "$(rootpath :test_key)",
+        "$(rootpaths :sources)",
+    ],
+    data = [
+        ":coal_test_builder",
+        ":sources",
+        ":test_key",
+        ":self_library",
+        "//security/builders:test/test-builder.secret",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(["src/Coal/*.pia"]),
+)
+
+# What coal says about a coal.toml with something wrong in it.
+sh_test(
+    name = "package_test",
+    size = "small",
+    srcs = ["tests/package_test.sh"],
+    args = ["$(rootpath :coal)"],
+    data = [":coal"],
+    target_compatible_with = PIA_TARGETS,
+)

@@ -288,7 +288,7 @@ The files a build trusts instead of solving a goal again ([ADR 0115](adr/0115-pr
 | Manifest, `<module>.manifest` | `PIAMAN` 0 1; the hash of the piac that wrote it; the solver signature, a hash; the options, a field; the number of goals, four big-endian bytes; then each goal, in ascending byte order of its key: the key, a field; its goal file's hash; its axioms, a list; its premises, a list; a flag, and if it is 1 the axioms of its query with every axiom, a list |
 | Library list, `library.signed` | `PIALIB` 0 1; the hash of the piac the library is for; the number of files, four big-endian bytes; then each file, in ascending byte order of its name: the name, a field; its hash. Its seal signs it as the kind `pia-library` |
 
-`pia-solve --show <file>...` (or `piac --solve --show`) prints a verdict or manifest as text, with the key id a sealed file claims, and `pia-cert library --show <file>` does the same for a library list. Neither checks a signature: `--proofs` and `piac --check-proofs` do, and coal does for a library. `src/verify/GoalFile.cpp`, `src/sign/Sign.cpp` and `src/cert/LibraryList.cpp` write and read them.
+`pia-solve --show <file>...` (or `piac --solve --show`) prints a verdict or manifest as text, with the key id a sealed file claims, and `pia-cert library --show <file>` does the same for a library list. Neither checks a signature: `--proofs` and `piac --check-proofs` do, and coal does for a library. `src/verify/GoalFile.cpp`, `src/sign/Sign.cpp` and `src/cert/LibraryList.cpp` write and read them. `tools/coal/src/Coal/Evidence.pia` is a second reader, in Pia, for coal ([ADR 0138](adr/0138-coal-builds-proved-packages.md)): it is proved to take exactly the files this layout allows, to stay in bounds and to end on any input, and a test compares the two readers on real files and damaged ones.
 
 ### Keys
 
@@ -301,6 +301,19 @@ pia-cert keygen --name=builder-2026-12 builder.secret builder.pub
 It prints `key ` and the new key's id, 64 hex digits.
 
 Both files name the key id, and reading either one checks that the id matches the key. The CI checks run RFC 8032's Ed25519 vectors and NIST's ACVP ML-DSA-65 key generation and signature verification cases against the libraries as built, which `MODULE.bazel` fetches at pinned commits (`//src/sign:sign_test`).
+
+### A fork with its own keys
+
+No authority hands out keys: anyone can mint a pair and build a Pia that trusts it. The builders whose signatures `piac`, `pia-cert` and [coal](coal.md) accept are the public keys in `security/builders`, compiled in, and nothing in a build needs this project's secret key. In a fork:
+
+1. Mint the builder's key: `pia-cert keygen --name=acme-ci acme.secret acme.pub`.
+2. Commit `acme.pub` as `security/builders/ci-builder.pub`, in place of the one there. That name is the key coal takes the toolchain's library from. A second `.pub` file beside it is one more builder for `piac` and `pia-cert`, not for coal.
+3. Give the contents of `acme.secret` to your CI as the secret `PIA_BUILDER_KEY`, and commit it nowhere.
+4. Build and release as this repository's CI does. `tools/release/pia-update` installs from your repository when `PIA_REPO` names it.
+
+The fork's tools take only proofs that your builder signed. They refuse this project's, whose tools refuse yours, and `pia-cert check --require-released` asks for your builder. `//tools/coal:library_test` checks the two sides for coal: a coal built with another key links the library that key signed, and the coal that ships refuses it.
+
+To trust another builder without a build of your own is the trust policy's job, which is not built yet ([#1552](https://github.com/pia-language/pia-lang/issues/1552)).
 
 ## Statements and envelopes, as built
 

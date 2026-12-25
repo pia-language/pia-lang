@@ -1,0 +1,155 @@
+(* Coal.Sign: SHA-256 and Pia's composite signatures (ADR 0111, section
+   10.2) for coal, in Pia over the proved Pia.Crypto (ADR 0138, step 3).
+
+   A signature is ML-DSA-65's and Ed25519's over the same bytes, and good
+   only if both are. `framed` is those bytes, which src/sign/Sign.cpp's
+   signedBytes writes when it signs: "PIASIG2", then the algorithm's name, the
+   kind and the statement, each after its length as four bytes. `signed` and
+   `digest` are what FIPS 204, RFC 8032 and FIPS 180-4 define, kept opaque so
+   that a proof about a gate never holds a hash. *)
+module Coal.Sign : Sign
+
+import Pia.Crypto.Message.Messages as M
+import Pia.Crypto.Sha256.Sha256 as Sha256
+import Pia.Crypto.Ed25519.Verify.Verify as Ed
+import Pia.Crypto.MlDsa.Verify.Verify as Ml
+
+interface Sign = sig
+  (** What is signed: a statement as a kind. *)
+  let framed = type { kind : M.Bytes.seq; statement : M.Bytes.seq }
+  (** The frame's first bytes: "PIASIG2", then the algorithm's name after its
+      length. *)
+  let name : [u8; 26]
+  (** Byte i of a number as four, the highest first. *)
+  let spec big : (n : u32) -> (i : int{0..3}) -> u8
+  (** The frame's own bytes, with none of the kind's: the name, and the
+      lengths of a kind of n bytes, before it, and of the statement, after it. *)
+  let spec head : (n : int{0..64}) -> (size : u32) -> (i : usize) -> u8
+  let spec span : (x : framed) -> usize
+  let spec byte : (x : framed) -> (i : usize) -> u8
+  (** The context ML-DSA-65 signs in, "pia". *)
+  let tag : [u8; 3]
+  (** Byte i of b's SHA-256, for the b that sha256 takes. *)
+  let spec digest : (b : [u8]) -> (i : usize) -> u8
+  (** Whether signature is key's over statement, signed as a kind. *)
+  let spec signed : (key : [u8]) -> (kind : [u8]) -> (statement : [u8]) -> (signature : [u8]) -> bool
+  (** Writes b's SHA-256. *)
+  let sha256 : (b : [u8]) -> (d : out mutable [u8]) -> unit
+    requires len b <= 4294967295 && len d = 32
+    ensures len d = old (len d)
+    ensures forall (i in 0 .. 32). d.[i] = digest b i
+  (** Checks both halves of a signature, ML-DSA-65 and Ed25519. The key is
+      `pia-cert keygen`'s 1,984 bytes and the signature 3,373. *)
+  let verify : (key : [u8]) -> (kind : [u8]) -> (statement : [u8]) -> (signature : [u8]) -> bool
+    requires len key = 1984 && len signature = 3373
+    requires len kind <= 64 && len statement <= 4000000000
+    ensures result = signed key kind statement signature
+end
+
+let spec digest (b : [u8]) (i : usize) : u8 @opaque
+= if len b <= 4294967295 && i < 32 then Sha256.digest b i else 0
+
+let tag : [u8; 3] = [0x70; 0x69; 0x61]
+
+(* "PIASIG2", 0 0 0 15, "mldsa65+ed25519". *)
+let name : [u8; 26] = [0x50; 0x49; 0x41; 0x53; 0x49; 0x47; 0x32; 0; 0; 0; 15;
+  0x6D; 0x6C; 0x64; 0x73; 0x61; 0x36; 0x35; 0x2B; 0x65; 0x64; 0x32; 0x35; 0x35; 0x31; 0x39]
+
+let spec big (n : u32) (i : int{0..3}) : u8
+= if i = 0 then (n >> 24) & 255 else if i = 1 then (n >> 16) & 255
+  else if i = 2 then (n >> 8) & 255 else n & 255
+
+let big_byte (n : u32) (i : int{0..3}) : u8
+  ensures result = big n i
+= let b : u8 = (n >> (24 - 8 * i)) & 255 in b
+
+let spec head (n : int{0..64}) (size : u32) (i : usize) : u8
+= if i < 26 then name.[i]
+  else if i < 30 then big n (i - 26)
+  else if i - 30 < n then 0
+  else if i - 30 - n < 4 then big size (i - 30 - n)
+  else 0
+
+let head_byte (n : int{0..64}) (size : u32) (i : usize) : u8
+  ensures result = head n size i
+= if i < 26 then name.[i]
+  else if i < 30 then big_byte n (i - 26)
+  else if i - 30 < n then 0
+  else if i - 30 - n < 4 then big_byte size (i - 30 - n)
+  else 0
+
+let spec span (x : framed) : usize
+= if M.Bytes.size x.kind <= 64 && M.Bytes.size x.statement <= 4294967295
+  then 34 + M.Bytes.size x.kind + M.Bytes.size x.statement else 0
+let spec byte (x : framed) (i : usize) : u8
+= if M.Bytes.size x.kind <= 64 && M.Bytes.size x.statement <= 4294967295 then (
+    let n = M.Bytes.size x.kind in
+    if 30 <= i && i < 30 + n then M.Bytes.at x.kind (i - 30)
+    else if i < 34 + n then head n (M.Bytes.size x.statement) i
+    else M.Bytes.at x.statement (i - 34 - n))
+  else 0
+
+let spec signed (key : [u8]) (kind : [u8]) (statement : [u8]) (signature : [u8]) : bool @opaque
+= len key = 1984 && len signature = 3373
+  && Ml.verifies<framed> (M.Bytes.seen key.[0 .. 1952]) (M.Bytes.seen tag)
+    { kind = M.Bytes.seen kind; statement = M.Bytes.seen statement } (M.Bytes.seen signature.[0 .. 3309])
+  && Ed.verifies<framed> (M.whole key.[1952 .. 1984])
+    { kind = M.Bytes.seen kind; statement = M.Bytes.seen statement } (M.whole signature.[3309 .. 3373])
+
+let sha256 (b : [u8]) (d : out mutable [u8]) : unit
+  with digest
+= Sha256.hash b d
+
+(* The frame up to the statement. *)
+let front (kind : [u8]) (size : u32) (spec x : framed) (p : inout mutable [u8; 98]) : unit
+  requires len kind <= 64 && x.kind = M.Bytes.seen kind && M.Bytes.size x.statement = size
+  ensures forall (e in 0 .. 34 + len kind). p.[e] = byte x e
+= let n = len kind in
+  M.seen_bytes kind 0;
+  for i in 0 .. 34 + n
+    invariant forall (e in 0 .. i). p.[e] = byte x e
+  do p.[i] <- (if 30 <= i && i < 30 + n then kind.[i - 30] else head_byte n size i) done
+
+let lemma holds (kind : [u8]) (statement : [u8]) (x : framed) (p : [u8]) : unit
+  requires len kind <= 64 && len statement <= 4000000000 && len p = 34 + len kind
+  requires x.kind = M.Bytes.seen kind && x.statement = M.Bytes.seen statement
+  requires forall (e in 0 .. len p). p.[e] = byte x e
+  ensures M.split<framed> x p statement
+= M.seen_bytes statement 0;
+  M.joined<framed> x p statement
+
+let mldsa (key : [u8]) (spec x : framed) (p : [u8]) (statement : [u8]) (signature : [u8]) : bool
+  requires len key = 1952 && len signature = 3309 && len p <= 1024 && len statement <= 4000000000
+  requires M.split<framed> x p statement
+  ensures result = Ml.verifies<framed> (M.Bytes.seen key) (M.Bytes.seen tag) x (M.Bytes.seen signature)
+= let k : mutable [u8; 1952] = zeros in
+  let s : mutable [u8; 3309] = zeros in
+  for i in 0 .. 1952 invariant forall (e in 0 .. i). k.[e] = key.[e] do k.[i] <- key.[i] done;
+  for i in 0 .. 3309 invariant forall (e in 0 .. i). s.[e] = signature.[e] do s.[i] <- signature.[i] done;
+  Ml.verify<framed> k tag x p statement s
+
+let ed25519 (key : [u8]) (spec x : framed) (p : [u8]) (statement : [u8]) (signature : [u8]) : bool
+  requires len key = 32 && len signature = 64 && len p <= 1024 && len statement <= 4000000000
+  requires M.split<framed> x p statement
+  ensures result = Ed.verifies<framed> (M.whole key) x (M.whole signature)
+= let k : mutable [u8; 32] = zeros in
+  let s : mutable [u8; 64] = zeros in
+  for i in 0 .. 32 invariant forall (e in 0 .. i). k.[e] = key.[e] do k.[i] <- key.[i] done;
+  for i in 0 .. 64 invariant forall (e in 0 .. i). s.[e] = signature.[e] do s.[i] <- signature.[i] done;
+  Ed.verify<framed> k x p statement s
+
+let verify (key : [u8]) (kind : [u8]) (statement : [u8]) (signature : [u8]) : bool
+  with signed
+= check key kind statement signature { kind = M.Bytes.seen kind; statement = M.Bytes.seen statement }
+
+let check (key : [u8]) (kind : [u8]) (statement : [u8]) (signature : [u8]) (spec x : framed) : bool
+  requires len key = 1984 && len signature = 3373
+  requires len kind <= 64 && len statement <= 4000000000
+  requires x.kind = M.Bytes.seen kind && x.statement = M.Bytes.seen statement
+  ensures (result = (Ml.verifies<framed> (M.Bytes.seen key.[0 .. 1952]) (M.Bytes.seen tag) x (M.Bytes.seen signature.[0 .. 3309])
+    && Ed.verifies<framed> (M.whole key.[1952 .. 1984]) x (M.whole signature.[3309 .. 3373])))
+= let p : mutable [u8; 98] = zeros in
+  front kind (len statement) x p;
+  holds kind statement x p.[0 .. 34 + len kind];
+  mldsa key.[0 .. 1952] x p.[0 .. 34 + len kind] statement signature.[0 .. 3309]
+  && ed25519 key.[1952 .. 1984] x p.[0 .. 34 + len kind] statement signature.[3309 .. 3373]

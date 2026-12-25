@@ -1,0 +1,124 @@
+(* An argument, a field, an element or an indexed buffer is made before the
+   ones after it, and one of those may write the storage it views (#1814).
+   Nothing the verifier knew of its elements stands then. Before, it kept the
+   contents it was made with, and each `stale` postcondition below was proved.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let part = type { data : [u8]; n : u8 }
+
+let same (xs : [u8]) : [u8]
+  ensures len result = len xs && (forall (i in 0 .. len xs). result.[i] = xs.[i])
+= xs
+
+let lent (xs : [u8]) : borrowed(xs) [u8]
+  ensures len result = len xs && (forall (i in 0 .. len xs). result.[i] = xs.[i])
+= xs
+
+let first (a : [u8]) (b : u8) : u8
+  requires 0 < len a
+  ensures result = a.[0]
+= a.[0]
+
+let pick (t : type) (a : [t]) (b : u8) : t
+  requires 0 < len a
+  ensures result = a.[0]
+= a.[0]
+
+let tagged (t : type) (tag : t) (a : [u8]) (b : u8) : u8
+  requires 0 < len a
+  ensures result = a.[0]
+= a.[0]
+
+let put (@keeps xs : inout mutable [u8]) : u8
+  requires 0 < len xs
+  ensures xs.[0] = 1
+= xs.[0] <- 1; 3
+
+(* CHECK: argument_writes.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_explicit (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= first (lent xs) (xs.[0] <- 1; 3)
+
+(* CHECK: argument_writes.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_passed_on (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= first (same xs) (xs.[0] <- 1; 3)
+
+(* CHECK: argument_writes.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_by_call (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= first (lent xs) (put xs)
+
+(* CHECK: argument_writes.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_generic (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= pick (lent xs) (xs.[0] <- 1; 3)
+
+(* CHECK: argument_writes.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_record (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let p = { data = lent xs; n = (xs.[0] <- 1; 3) } in p.data.[0]
+
+(* CHECK: argument_writes.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_tuple (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let p = (lent xs, (xs.[0] <- 1; 3)) in p._0.[0]
+
+(* CHECK: argument_writes.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_index (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= (lent xs).[(xs.[0] <- 1; 0)]
+
+(* CHECK: argument_writes.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_array (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let l : [[u8]; 2] = [xs; (xs.[0] <- 1; xs)] in l.[0].[0]
+
+(* CHECK: argument_writes.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_element (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let l : [[u8]; 1] = [xs] in first l.[0] (xs.[0] <- 1; 3)
+
+(* An argument whose type the generic's own arguments do not decide.
+   CHECK: argument_writes.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_tagged (xs : inout mutable [u8]) (c : u16) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= tagged c (lent xs) (xs.[0] <- 1; 3)
+
+(* CHECK-NOT: failed:
+   What still proves: a write to other storage, and one before the loan. *)
+let apart (xs : inout mutable [u8]) (ys : inout mutable [u8]) : u8
+  requires 0 < len xs && 0 < len ys && xs.[0] = 5
+  ensures result = 5
+= first (lent xs) (ys.[0] <- 1; 3)
+
+let snd (b : u8) (a : [u8]) : u8
+  requires 0 < len a
+  ensures result = a.[0]
+= a.[0]
+
+let before (xs : inout mutable [u8]) : u8
+  requires 0 < len xs
+  ensures result = 1
+= snd (xs.[0] <- 1; 3) (lent xs)

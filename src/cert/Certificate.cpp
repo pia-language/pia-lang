@@ -74,7 +74,7 @@ bool readLean(std::istringstream &words, const std::string &name,
   if (name.empty() || hash.size() != 64 || theorem.empty() ||
       toolchain.empty() || axioms.empty())
     return false;
-  LeanFact f{name, hash, theorem, toolchain, {}};
+  LeanFact f{name, hash, theorem, toolchain, {}, {}};
   if (axioms != "-")
     for (llvm::StringRef a : llvm::split(axioms, ','))
       f.axioms.push_back(a.str());
@@ -206,9 +206,12 @@ std::string encode(const Certificate &c) {
   for (const Trusted &t : c.trusted)
     body += cat("trusted ", t.kind, " ", t.name, " ", t.hash, " ",
                 joined(t.detail), "\n");
-  for (const LeanFact &f : c.lean)
+  for (const LeanFact &f : c.lean) {
     body += cat("proved lean ", f.name, " ", f.statement, " ", f.theorem, " ",
                 f.toolchain, " ", joined(f.axioms), "\n");
+    for (const auto &[member, term] : f.pins)
+      body += cat("pinned ", f.name, " ", member, " ", term, "\n");
+  }
   if (!c.optimiseFrom.empty())
     body += cat("optimise-from ", c.optimiseFrom, "\n");
   for (const TrustedFact &f : c.trustedFacts)
@@ -332,6 +335,16 @@ std::optional<Certificate> decode(std::string_view bytes, std::string &error) {
     } else if (kind == "proved" && name == "lean" && format >= 3 &&
                readLean(words, hash, c)) {
       continue;
+    } else if (kind == "pinned" && format >= 8 && !hash.empty() &&
+               !c.lean.empty() && c.lean.back().name == name) {
+      // The term is the rest of the line, since it may hold spaces.
+      std::string term;
+      std::getline(words >> std::ws, term);
+      if (term.empty()) {
+        error = cat("the certificate has a malformed line: '", line, "'");
+        return std::nullopt;
+      }
+      c.lean.back().pins.emplace_back(hash, term);
     } else {
       error = cat("the certificate has a malformed line: '", line, "'");
       return std::nullopt;

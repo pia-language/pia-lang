@@ -623,6 +623,9 @@ void dump(const Certificate &c) {
     for (const std::string &a : f.axioms)
       std::cout << " " << a;
     std::cout << (f.axioms.empty() ? " none)\n" : ")\n");
+    for (const auto &[member, term] : f.pins)
+      std::cout << "pinned " << f.name << " " << member << " = " << term
+                << "\n";
   }
   if (c.init) {
     std::cout << "init after";

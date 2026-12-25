@@ -73,3 +73,7 @@ end
 
 \ A map is a list of entries whose keys are never the same.
 let model lists : Assoc = by lean AssocProofs.lists
+  with map = "{ l : List (k × v) // l.Pairwise (fun a b => same a.1 b.1 = false) }",
+       has = "fun m x => m.1.any (fun p => same p.1 x)",
+       get = "fun m x => ((m.1.find? (fun p => same p.1 x)).map Prod.snd).getD default",
+       size = "fun m => m.1.length"

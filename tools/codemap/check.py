@@ -11,7 +11,9 @@ written from the repository root. It fails when
   area's own CODEMAP.md and CLAUDE.md) is named in none of the maps,
 - a directory under tests/, examples/ or skills/ is not named,
 - an ADR in docs/adr/ has no mention of its number,
-- a repository path written in `backticks` in a map does not exist.
+- a repository path written in `backticks` in a map does not exist,
+- a pia_library under lib/ is not in //lib:library, the folder of proved
+  modules that a toolchain ships (ADR 0138), or something there is not one.
 
 A name counts if it appears as a path, or as a brace group such as
 `src/syntax/Lexer.{h,cpp}` or `tests/verify/{bump,pool}.pia`. The check is
@@ -61,6 +63,21 @@ def tracked(root):
     return [l for l in out.stdout.splitlines() if l]
 
 
+def unshipped(root, files):
+    """What the deps of //lib:library lack of lib/'s pia_library targets, and
+    what they name that is none."""
+    labels = set()
+    for f in files:
+        if f.startswith("lib/") and f != "lib/BUILD.bazel" and f.endswith("/BUILD.bazel"):
+            with open(os.path.join(root, f), encoding="utf-8") as b:
+                for name in re.findall(r'^pia_library\(\n\s*name = "([^"]+)"', b.read(), re.M):
+                    labels.add(f"//{os.path.dirname(f)}:{name}")
+    with open(os.path.join(root, "lib/BUILD.bazel"), encoding="utf-8") as b:
+        shipped = set(re.findall(r'"(//lib/[^"]+:[^"]+)"', b.read()))
+    return ([f"not in //lib:library (lib/BUILD.bazel): {l}" for l in sorted(labels - shipped)] +
+            [f"in //lib:library, but no pia_library: {l}" for l in sorted(shipped - labels)])
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", default=os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -102,6 +119,8 @@ def main():
             # (lib/CLAUDE.md) passes while it leaves most of src/ out.
             if p not in known and not os.path.exists(os.path.join(root, p)):
                 problems.append(f"a codemap names a path that does not exist: {p}")
+
+    problems += unshipped(root, files)
 
     if problems:
         print("\n".join(problems))

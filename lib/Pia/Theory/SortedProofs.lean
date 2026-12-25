@@ -599,6 +599,6 @@ def model {k v : Type} (less : k → k → Bool) (same : k → k → Bool)
 
 theorem lists : Pia.Theory.Sorted.lists := by
   intro k same less v _ _ _ _ _ hasym hirr htr hinc _
-  exact ⟨model less same hasym hirr htr hinc⟩
+  exact ⟨model less same hasym hirr htr hinc, rfl, HEq.rfl, HEq.rfl, HEq.rfl⟩
 
 end SortedProofs

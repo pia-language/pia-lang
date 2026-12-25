@@ -32,7 +32,7 @@
 // REF: 444 proved, 0 failed, 0 skipped
 // INFL-NOT: warning
 // INFL-NOT: failed
-// INFL: 710 proved, 0 failed, 0 skipped
+// INFL: 716 proved, 0 failed, 0 skipped
 // ZLIB-NOT: warning
 // ZLIB-NOT: failed
 // ZLIB: 86 proved, 0 failed, 0 skipped

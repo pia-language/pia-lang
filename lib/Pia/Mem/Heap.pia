@@ -526,6 +526,7 @@ let take (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.Mem.P
         | Err e -> (h.peak <- (if h.peak < 8388608 then h.peak + 1 else 8388608); kept h (old h); counted_up h (old h) 0; Err e)
         | Ok b ->
           relend0 h b.i;
+          assert len b.slot >= n && b.owner = h.id;
           agreeing (old h) b.i;
           h.heap <- Pia.Mem.Blocks.Blocks.take h.heap b.i;
           h.peak <- (if h.peak < 8388608 then h.peak + 1 else 8388608);
@@ -543,6 +544,7 @@ let take (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.Mem.P
              (let s : usize = (b.i & 1073741823) >> 9 in
               h.kept.k1.[s] <- reclaim h.kept.k1.[s] h.cached b.slot b.i 512)
            else relend1 h b.i);
+          assert len b.slot >= n && b.owner = h.id;
           agreeing (old h) b.i;
           h.heap <- Pia.Mem.Blocks.Blocks.take h.heap b.i;
           h.peak <- (if h.peak < 8388608 then h.peak + 1 else 8388608);
@@ -560,6 +562,7 @@ let take (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.Mem.P
              (let s : usize = (b.i & 1073741823) >> 9 in
               h.kept.k2.[s] <- reclaim h.kept.k2.[s] h.cached b.slot b.i 32768)
            else ());
+          assert len b.slot >= n && b.owner = h.id;
           agreeing (old h) b.i;
           h.heap <- Pia.Mem.Blocks.Blocks.take h.heap b.i;
           h.peak <- (if h.peak < 8388608 then h.peak + 1 else 8388608);
@@ -577,6 +580,7 @@ let take (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.Mem.P
              (let s : usize = (b.i & 1073741823) >> 9 in
               h.kept.k3.[s] <- reclaim h.kept.k3.[s] h.cached b.slot b.i 2097152)
            else ());
+          assert len b.slot >= n && b.owner = h.id;
           agreeing (old h) b.i;
           h.heap <- Pia.Mem.Blocks.Blocks.take h.heap b.i;
           h.peak <- (if h.peak < 8388608 then h.peak + 1 else 8388608);

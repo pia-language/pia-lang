@@ -91,6 +91,12 @@
 // wants only "does this module have unproved goals" need not read further.
 // Formats 1 to 4 have neither: piac then accepted unproved goals without
 // recording them, so an older certificate does not say.
+//
+// Format 8 adds what a theory's Lean model pins (ADR 0102, section 4),
+// after its `proved lean` line: the model, a sort or function of the theory
+// and the Lean term it is, to the end of the line:
+//
+//   pinned reals rsin Real.sin
 
 #ifndef PIA_CERT_CERTIFICATE_H
 #define PIA_CERT_CERTIFICATE_H
@@ -98,6 +104,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace pia::cert {
@@ -140,6 +147,8 @@ struct LeanFact {
   std::string theorem;             // the Lean theorem that proves it
   std::string toolchain;           // `leanprover/lean4:v4.36.0`
   std::vector<std::string> axioms; // what `#print axioms` reports
+  // For a theory's model, each sort or function it pins and the Lean term.
+  std::vector<std::pair<std::string, std::string>> pins;
 };
 
 // A fact the optimiser used that rests on a trusted item (ADR 0098,

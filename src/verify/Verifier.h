@@ -27,6 +27,29 @@ struct ModelValue {
   std::string value;  // decimal, or true/false
 };
 
+// What a goal's query holds, counted on the terms the encoder made for it
+// (#1142): how much of each goal is quantifiers and from where, and how
+// much is data flattened into arrays. It says what a stage ahead of Z3
+// would have to take, before that stage is written.
+struct QueryShape {
+  // False for a goal no query was built for: one intervals, a signed
+  // verdict or the proof cache's keys decided.
+  bool counted = false;
+  unsigned asserts = 0; // the query's assertions
+  unsigned terms = 0;   // every term in them, quantifier bodies included
+  // Quantifiers by where they come from. `laws`: a theory's axioms.
+  // `specs`: a spec function's definition, over its parameters or unfolded
+  // in the goal. `contracts`: a `forall` or `exists` written in a contract,
+  // invariant or assertion, the function's or a callee's. `data`: the
+  // encoder's own, which state a buffer's elements or a function's range.
+  unsigned laws = 0, specs = 0, contracts = 0, data = 0;
+  unsigned selects = 0, stores = 0; // array reads and writes
+  unsigned applies = 0;             // uninterpreted functions applied
+  unsigned nonlinear = 0; // products and quotients of two non-constants
+  unsigned bitOps = 0;    // and, or, xor, not and shifts on bit-vectors
+  unsigned quantifiers() const { return laws + specs + contracts + data; }
+};
+
 struct Outcome {
   Status status = Status::Skipped;
   contract::ObligationKind kind = contract::ObligationKind::assert_;
@@ -80,6 +103,8 @@ struct Outcome {
   // The goal's id in its function (`pia.goal` on its op), or -1 for a
   // goal about the whole function.
   int64_t goal = -1;
+  // What its query holds, for `piac --goal-stats`.
+  QueryShape shape;
 };
 
 // The method of a goal assumed by Options::assumeEncoded, followed by its
@@ -133,6 +158,10 @@ struct Options {
   // again and again (the REPL). It is used instead of `cacheDir`, and
   // whoever made it keeps it alive.
   ProofMemory *proofMemory = nullptr;
+  // Functions that need no proof here, since the caller has verified each
+  // one, as it stands and with the marks of its proofs on it, against
+  // definitions that all still hold. They have no outcomes.
+  const std::set<std::string> *known = nullptr;
   // `piac --emit=goals` (ADR 0115): write each SMT goal's goal file here,
   // named by its SHA-256, instead of solving it. The goal's outcome is
   // skipped, with the name in `goalFile`.
@@ -182,6 +211,10 @@ struct Options {
     // Whether the proof trusts Lean's compiler, through `native_decide`,
     // which only a `@trusted` file may do.
     bool trustsCompiler = false;
+    // For a model: its theory, and each sort or function of it that the
+    // statement pins to a Lean term (ADR 0102, section 4).
+    std::string theory;
+    std::vector<std::pair<std::string, std::string>> pins;
   };
   std::map<std::string, LeanProof> leanProofs;
   // `--check-vacuity` (ADR 0036, step 7): solve each goal proved with a

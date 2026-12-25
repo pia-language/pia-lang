@@ -1,0 +1,19 @@
+(* Coal.Builder: the public key that signs the library a toolchain comes
+   with (ADR 0138, decision 7), the project's builder's, as it is in
+   security/builders. *)
+module Coal.Builder : Builder
+
+import Coal.Hex.Hex
+import Coal.Sign.Sign
+import Coal.Key.Key
+
+interface Builder = sig
+  (** Gives the key and its id. False only if this coal was built with a
+      file that is no key. *)
+  let builder : (bytes : out mutable [u8; 1984]) -> (id : out mutable [u8; 32]) -> bool
+end
+
+let key_file : [u8] @embed(file = "ci-builder.pub")
+
+let builder (bytes : out mutable [u8; 1984]) (id : out mutable [u8; 32]) : bool
+= len key_file <= 65536 && Coal.Key.read key_file bytes id
