@@ -6231,7 +6231,11 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
     ref.setSymName(name);
     ref.setPrivate();
     module.insert(std::next(mlir::Block::iterator(f)), ref);
-    threaded[ref.getOperation()] = it->second;
+    // Copied first: adding a key can move the map's values, and an entry
+    // whose list was lost would keep passing by value under the name that
+    // importers call by reference (#1815).
+    llvm::SmallVector<unsigned> back = it->second;
+    threaded[ref.getOperation()] = std::move(back);
     // The module's own calls, recursion in the clone included, go by
     // reference too; a use as a function value keeps the by-value entry.
     if (auto uses = mlir::SymbolTable::getSymbolUses(f, module))

@@ -1,0 +1,61 @@
+(* A by-reference entry is made for each export whose inout record is more
+   than eight words, and importers call each by its name, however many the
+   module has: one of these 24 was made by value when the map of threaded
+   arguments grew as its entry was added (#1815).
+// RUN: piac --emit=llvm --no-lint %s 2>/dev/null | FileCheck %s
+// CHECK-COUNT-24: define {{.*}}$ref"(ptr {{.*}}dereferenceable(72)
+*)
+module Many : Counters
+
+interface Counters = sig
+  let counters = type { a : u64; b : u64; c : u64; d : u64; e : u64; f : u64; g : u64; h : u64; i : u64 }
+  let set0 : (x : inout mutable counters) -> unit
+  let set1 : (x : inout mutable counters) -> unit
+  let set2 : (x : inout mutable counters) -> unit
+  let set3 : (x : inout mutable counters) -> unit
+  let set4 : (x : inout mutable counters) -> unit
+  let set5 : (x : inout mutable counters) -> unit
+  let set6 : (x : inout mutable counters) -> unit
+  let set7 : (x : inout mutable counters) -> unit
+  let set8 : (x : inout mutable counters) -> unit
+  let set9 : (x : inout mutable counters) -> unit
+  let set10 : (x : inout mutable counters) -> unit
+  let set11 : (x : inout mutable counters) -> unit
+  let set12 : (x : inout mutable counters) -> unit
+  let set13 : (x : inout mutable counters) -> unit
+  let set14 : (x : inout mutable counters) -> unit
+  let set15 : (x : inout mutable counters) -> unit
+  let set16 : (x : inout mutable counters) -> unit
+  let set17 : (x : inout mutable counters) -> unit
+  let set18 : (x : inout mutable counters) -> unit
+  let set19 : (x : inout mutable counters) -> unit
+  let set20 : (x : inout mutable counters) -> unit
+  let set21 : (x : inout mutable counters) -> unit
+  let set22 : (x : inout mutable counters) -> unit
+  let set23 : (x : inout mutable counters) -> unit
+end
+
+let set0 (x : inout mutable counters) : unit = x.a <- 0
+let set1 (x : inout mutable counters) : unit = x.a <- 1
+let set2 (x : inout mutable counters) : unit = x.a <- 2
+let set3 (x : inout mutable counters) : unit = x.a <- 3
+let set4 (x : inout mutable counters) : unit = x.a <- 4
+let set5 (x : inout mutable counters) : unit = x.a <- 5
+let set6 (x : inout mutable counters) : unit = x.a <- 6
+let set7 (x : inout mutable counters) : unit = x.a <- 7
+let set8 (x : inout mutable counters) : unit = x.a <- 8
+let set9 (x : inout mutable counters) : unit = x.a <- 9
+let set10 (x : inout mutable counters) : unit = x.a <- 10
+let set11 (x : inout mutable counters) : unit = x.a <- 11
+let set12 (x : inout mutable counters) : unit = x.a <- 12
+let set13 (x : inout mutable counters) : unit = x.a <- 13
+let set14 (x : inout mutable counters) : unit = x.a <- 14
+let set15 (x : inout mutable counters) : unit = x.a <- 15
+let set16 (x : inout mutable counters) : unit = x.a <- 16
+let set17 (x : inout mutable counters) : unit = x.a <- 17
+let set18 (x : inout mutable counters) : unit = x.a <- 18
+let set19 (x : inout mutable counters) : unit = x.a <- 19
+let set20 (x : inout mutable counters) : unit = x.a <- 20
+let set21 (x : inout mutable counters) : unit = x.a <- 21
+let set22 (x : inout mutable counters) : unit = x.a <- 22
+let set23 (x : inout mutable counters) : unit = x.a <- 23
