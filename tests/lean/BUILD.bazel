@@ -116,6 +116,13 @@ lean_check_test(
     src = "ContractBuffers.lean",
 )
 
+# What a call may give the goals after it: the rule of pia-check's Calls.pia,
+# with a false fact that gets in without each of its conditions.
+lean_check_test(
+    name = "call_facts_test",
+    src = "CallFacts.lean",
+)
+
 # Relaxing a callee to what one caller's contract needs (ADR 0107): sound
 # through a proved clone, invisible where the caller's contract is
 # functional, unsound in place, with no weakest choice across calls, and

@@ -2,7 +2,8 @@
 # pia-check on the core files piac writes: a proved module is covered; a
 # goal that failed, was not raised or was raised for another rule is
 # noticed, as is a function that rests on what proves nothing and a goal that
-# assumes what comes later; and a file that is cut short or is not one is
+# assumes what comes later; what a call promises is counted, and is not where
+# the contract, the path or the proof before it does not bear it out; and a file that is cut short or is not one is
 # refused.
 set -eu
 piac=$1
@@ -39,6 +40,7 @@ put() {
 "$piac" --verify --core-file="$core" "$src" >"$tmp/report" || fail "piac"
 expect 0 "$core" "coverage checked"
 expect 0 "$core" "order checked"
+expect 0 "$core" "2 facts that goals assume are what the contract of a function called promises"
 expect 0 "$core" "4 functions by their own goals"
 expect 0 "$core" "1 by the proof of the generic they come from"
 
@@ -95,7 +97,7 @@ while [ "$f" -lt "$fns" ]; do
     instances=$((instances + 1))
   fi
   cp "$core" "$tmp/bad.core"
-  put "$tmp/bad.core" $((how + f)) 7
+  put "$tmp/bad.core" $((how + f)) 8
   expect 1 "$tmp/bad.core" ": "
   if [ "$f" = 0 ]; then
     expect 1 "$tmp/bad.core" "settled in a way the rules do not know"
@@ -121,6 +123,8 @@ later=0
 while [ "$f" -lt "$fns" ]; do
   end=$(word $((7 + 3 * fns + f)))
   xend=$(word $((7 + 5 * fns + f)))
+  # No goal assumes the facts of a contract: calls are held to them.
+  [ "$(word $((how + f)))" != 7 ] || x=$xend
   while [ "$x" -lt "$xend" ]; do
     cp "$core" "$tmp/bad.core"
     put "$tmp/bad.core" $((from + x)) 200
@@ -137,6 +141,59 @@ while [ "$f" -lt "$fns" ]; do
   f=$((f + 1))
 done
 [ "$later" -gt 0 ] || fail "no fact moved to a later operation was noticed"
+
+# What a call promises. `clip` has the first contract in the file: one that
+# asks for what the caller did not prove, ensures nothing, or does not say
+# that its result is new bears out no fact of its call. `size` still does.
+promises() {
+  expect 0 "$tmp/bad.core" "$1 facts that goals assume are what the contract"
+}
+term=$((before + facts))
+axiom=$((before + 3 * facts))
+none=$(word "$axiom")
+f=0
+while [ "$(word $((how + f)))" != 7 ]; do f=$((f + 1)); done
+base=$(word $((7 + 5 * fns + f - 1)))
+xend=$(word $((7 + 5 * fns + f)))
+clauses=
+x=$base
+while [ "$x" -lt "$xend" ]; do
+  [ "$(word $((axiom + x)))" = "$none" ] || clauses="$clauses $x"
+  x=$((x + 1))
+done
+# shellcheck disable=SC2086
+set -- $clauses
+[ $# = 3 ] || fail "$# clauses in the contract of clip, not 3"
+cp "$core" "$tmp/bad.core"
+put "$tmp/bad.core" $((term + $1)) "$(word $((term + base)))"
+promises 1
+for x in "$2" "$3"; do
+  cp "$core" "$tmp/bad.core"
+  put "$tmp/bad.core" $((axiom + x)) "$none"
+  promises 1
+done
+
+# `total` is the last function with goals of its own, and calls clip. When the
+# goal of clip's precondition assumes what the call promises, or a fact before
+# the call reads its result, the promise is not borne out.
+total=0
+while [ "$(word $((how + total + 1)))" = 0 ]; do total=$((total + 1)); done
+xs=$(word $((7 + 5 * fns + total - 1)))
+g=0
+while [ "$(word $((kind + g)))" != 0 ] || [ "$(word $((kind + 3 * goals + g)))" = 0 ] ||
+  [ "$g" -lt "$(word $((7 + 6 * fns + 3 * ops + $(word $((7 + 3 * fns + total - 1))))))" ]; do
+  g=$((g + 1))
+done
+last=$(word $((kind + 3 * goals + g)))
+call=$(word $((from + xs + last)))
+x=$((xs + last))
+while [ "$(word $((from + x + 1)))" = "$call" ]; do x=$((x + 1)); done
+cp "$core" "$tmp/bad.core"
+put "$tmp/bad.core" $((kind + 3 * goals + g)) $((x + 1 - xs))
+promises 1
+cp "$core" "$tmp/bad.core"
+put "$tmp/bad.core" $((term + xs + last - 1)) "$(word $((term + x)))"
+promises 1
 
 # A fact that follows itself, and a term of no sort.
 cp "$core" "$tmp/bad.core"

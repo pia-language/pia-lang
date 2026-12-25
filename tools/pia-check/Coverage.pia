@@ -179,7 +179,7 @@ let spec call_stands (c : core) (i : usize) : bool @opaque =
   exists (g in 0 .. len c.fname). c.fname.[g] = c.callee.[i] && stands c g
 
 let spec settled (c : core) (f : usize) : bool @opaque =
-  c.how.[f] <= 6 &&
+  c.how.[f] <= 7 &&
   (c.how.[f] = 1 ==> rests c f) &&
   (c.how.[f] = 4 ==> c.class.[c.why.[f]] >= 12 && c.class.[c.why.[f]] <= 14) &&
   (c.how.[f] <= 1 ==>
@@ -347,7 +347,7 @@ with settled
 = let base : usize = if f = 0 then 0 else c.fend.[f - 1] in
   let h = c.how.[f] in
   let k = c.class.[c.why.[f]] in
-  if h > 6 || (h = 4 && (k < 12 || k > 14)) then { ok = false; f = f; op = base; fault = Settling }
+  if h > 7 || (h = 4 && (k < 12 || k > 14)) then { ok = false; f = f; op = base; fault = Settling }
   else if h = 1 && rest_ok c at f = false then { ok = false; f = f; op = base; fault = Rest }
   else if h > 1 then { ok = true; f = f; op = base; fault = None }
   else (
