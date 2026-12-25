@@ -1,4 +1,4 @@
-(* Two functions whose interface bounds their stack, and one it does not. *)
+(* Two functions whose interface bounds their stack, and two it does not. *)
 module Stack.Leaf : Leaf
 
 interface Leaf = sig
@@ -7,6 +7,7 @@ interface Leaf = sig
   let two : (x : u16) -> u32
     costs stack <= 256
   let free : (x : u16) -> u32
+  let through : (f : borrowed (u16 -> u32)) -> (x : u16) -> u32
 end
 
 let inc (x : u16) : u32 = x + 1
@@ -16,3 +17,5 @@ let two (x : u16) : u32
 = inc x + 1
 
 let free (x : u16) : u32 = x + 2
+
+let through (f : borrowed (u16 -> u32)) (x : u16) : u32 = f x

@@ -1044,6 +1044,7 @@ bool emitObject(llvm::Module &module, const Options &options,
   // 0119, section 3).
   keepUnwindRules(module);
   if (hasStackBounds(module)) {
+    switchForeignCalls(module);
     bindSupportEagerly(module);
     return emitCheckingStacks(module, *tm, os, assembly, error);
   }
