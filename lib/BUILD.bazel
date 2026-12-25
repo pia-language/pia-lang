@@ -137,6 +137,7 @@ pia_library_folder(
         "//lib/Pia/Sys:pages",
         "//lib/Pia/Sys:posix",
         "//lib/Pia/Sys:process",
+        "//lib/Pia/Test:arb",
         "//lib/Pia/Test:gen",
         "//lib/Pia/Text/Json:derive",
         "//lib/Pia/Text/Json:dom",
