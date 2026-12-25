@@ -9,6 +9,7 @@
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro/Memory.pia
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro/Switch.pia
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro/Step.pia
 // RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro.pia

@@ -4696,10 +4696,13 @@ class Gen {
   bool runsApart(const sema::FuncSig &sig) {
     return sig.item && !fromModule(*sig.item).empty() &&
            hasFlag(*sig.item, "import") && !costClause(sig, "stack") &&
-           cannotSuspend(sig.result) &&
-           llvm::all_of(sig.params, [&](const sema::Param &p) {
-             return p.spec || (p.type && cannotSuspend(p.type));
-           });
+           cannotSuspend(sig.result) && takesNoCode(sig);
+  }
+
+  bool takesNoCode(const sema::FuncSig &sig) {
+    return llvm::all_of(sig.params, [&](const sema::Param &p) {
+      return p.spec || (p.type && cannotSuspend(p.type));
+    });
   }
 
   // The most stack a call of a C function takes where it is made: its
@@ -4728,10 +4731,20 @@ class Gen {
       return std::nullopt;
     for (const syntax::NodePtr &attrs : sig.item->kids[1]->kids)
       if (attrs->kind == NodeKind::Attrs)
-        for (const syntax::NodePtr &a : attrs->kids)
-          if (a->kind == NodeKind::Attribute && a->text == "frame")
-            return frameBytes(*a);
+        if (const Node *a = attributeOf(*attrs, "frame"))
+          return frameBytes(*a);
     return std::nullopt;
+  }
+  // The same on an interface's entry.
+  static std::optional<uint64_t> entryFrame(const Node &entry) {
+    const Node *a = attributeOf(*entry.kids[1], "frame");
+    return a ? frameBytes(*a) : std::nullopt;
+  }
+  static const Node *attributeOf(const Node &attrs, std::string_view name) {
+    for (const syntax::NodePtr &a : attrs.kids)
+      if (a->kind == NodeKind::Attribute && a->text == name)
+        return a.get();
+    return nullptr;
   }
   static std::optional<uint64_t> frameBytes(const Node &a) {
     if (a.kids.size() != 1 || a.kids[0]->kind != NodeKind::IntLit)
@@ -14845,7 +14858,7 @@ class Gen {
         // takes another number of arguments cannot be chosen.
         bool movedHere = llvm::any_of(set, [&](const sema::FuncSig *cand) {
           if (!cand->isGeneric())
-            return i >= cand->params.size() ||
+            return writtenParams(*cand) == args.size() &&
                    sema::hasModifier(cand->params[i].modifiers, "moved");
           std::vector<const Node *> vps = valueParamsOf(*cand);
           if (vps.size() != args.size())
@@ -17542,6 +17555,21 @@ class Gen {
                                   "' is a generator, whose frame C has no type "
                                   "for; export a function that walks it"));
         continue;
+      }
+      // `@frame(n)` in the entry is what importers prove with, so the
+      // definition promises as much, which the object check holds it to.
+      if (std::optional<uint64_t> said = entryFrame(r)) {
+        std::optional<uint64_t> own = framePromise(sigs_.at(symbol));
+        if (!own || *own > *said) {
+          diags_.error(
+              r.loc, cat(unmet, "the entry of '", r.text, "' promises '@frame(",
+                         std::to_string(*said), ")', and its definition ",
+                         own ? cat("only '@frame(", std::to_string(*own), ")'")
+                             : std::string("promises nothing"),
+                         "; write '@frame(", std::to_string(*said),
+                         ")' after the definition's result type"));
+          continue;
+        }
       }
       // A function in a C interface keeps its C name.
       exports_.emplace(symbol, header.text);

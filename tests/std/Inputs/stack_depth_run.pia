@@ -1,0 +1,60 @@
+(* Functions whose depth `stack f` gives, run by ../stack_depth_run_test.c on
+   a stack filled with a pattern, to see how much of it each one uses. *)
+module StackDepth : Depths
+
+import Pia.Coro.Stack.Frames
+
+interface Depths @abi(c) = sig
+  let leaf : (n : u64) -> u64
+  let wide : (n : u64) -> u64
+  let many : (n : u64) -> u64
+  let chain : (n : u64) -> u64
+  let descend : (n : u64) -> u64
+  let leaf_depth : (x : u8) -> usize
+  let wide_depth : (x : u8) -> usize
+  let many_depth : (x : u8) -> usize
+  let chain_depth : (x : u8) -> usize
+  let descend_depth : (x : u8) -> usize
+end
+
+let mix (a : u64) (b : u64) : u64 @overflow(wrap) = a * 31 + b
+
+let leaf (n : u64) : u64 = mix n 7
+
+(* A buffer of 2 KiB, every word written and read. *)
+let wide (n : u64) : u64
+= let xs : mutable [u64; 256] = zeros in
+  for i in 0 .. 256 do xs.[i] <- mix n i done;
+  let t : mutable u64 = 0 in
+  for i in 0 .. 256 do t <- mix t xs.[(i ^ n) % 256] done;
+  t
+
+(* More values live at once than there are registers. *)
+let many (n : u64) : u64
+= let a = mix n 1 in let b = mix a n in let c = mix b a in let d = mix c b in
+  let e = mix d c in let f = mix e d in let g = mix f e in let h = mix g f in
+  let i = mix h g in let j = mix i h in let k = mix j i in let l = mix k j in
+  let m = mix l k in let o = mix m l in let p = mix o m in let q = mix p o in
+  let r = wide q in
+  mix (mix (mix (mix (mix (mix (mix (mix a b) c) d) e) f) g) h)
+    (mix (mix (mix (mix (mix (mix (mix (mix i j) k) l) m) o) p) q) r)
+
+let chain (n : u64) : u64 = mix (many (wide n)) (many (n ^ 1))
+
+let rec down (n : int{0..64}) (x : u64) : u64 @frame(256)
+  costs stack <= Pia.Coro.Stack.frames (n + 1) (frame down)
+  decreases n
+= Pia.Coro.Stack.frames_one (frame down);
+  if n = 0 then x
+  else (Pia.Coro.Stack.frames_call n (n + 1) (frame down); (down (n - 1) (x ^ n) ^ x) / 3)
+
+let descend (n : u64) : u64 @frame(256)
+  costs stack <= 16896
+= Pia.Coro.Stack.frames_within 65 (frame down) 256;
+  down 64 n
+
+let leaf_depth (x : u8) : usize = stack leaf
+let wide_depth (x : u8) : usize = stack wide
+let many_depth (x : u8) : usize = stack many
+let chain_depth (x : u8) : usize = stack chain
+let descend_depth (x : u8) : usize = stack descend 16640

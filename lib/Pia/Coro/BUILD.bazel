@@ -4,6 +4,7 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "Memory.pia",
     "Stack.pia",
     "Step.pia",
     "Switch.pia",
@@ -34,4 +35,14 @@ pia_library(
     name = "step",
     src = "Step.pia",
     target_compatible_with = PIA_TARGETS,
+)
+
+# Pia.Coro.Memory (ADR 0119, section 1b): a mapping with a guard page for a
+# stack whose depth nothing bounds, and backing a stack's pages when it is
+# made. tests/std/coro_run_test.c runs both.
+pia_library(
+    name = "memory",
+    src = "Memory.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sys:posix"],
 )

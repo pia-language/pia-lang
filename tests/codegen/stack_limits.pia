@@ -4,10 +4,12 @@
    an object, or a linked program, that uses more than the bound.
 // RUN: rm -rf %t && mkdir -p %t
 // RUN: piac --emit=obj -o %t/x.o --bitcode=%t/x.bc --target=x86_64-unknown-linux-gnu %s
+// RUN: pia-cert dump %t/x.o | FileCheck --check-prefix=CERT %s
 // RUN: piac --link -o %t/linked.o --target=x86_64-unknown-linux-gnu %t/x.bc
 // RUN: piac --emit=obj -o %t/a.o --bitcode=%t/a.bc --target=aarch64-unknown-linux-gnu %s
 // RUN: piac --link -o %t/linked_a.o --target=aarch64-unknown-linux-gnu %t/a.bc
 // RUN: piac --emit=obj -o %t/m.o --target=arm64-apple-macosx14.0.0 %s
+// RUN: pia-cert dump %t/m.o | FileCheck --check-prefix=CERT %s
 // RUN: piac --verify --trust-report %s | FileCheck %s
 *)
 module Stack.Limits : Limits
@@ -50,4 +52,9 @@ let deep (n : u8) : u64
 = sum n +| sum (n / 2)
 
 (* CHECK: trusted: that 'getpid' uses at most 256 bytes of stack, by @stack
+   The certificate says what each needs on the object's target.
+   CERT: stack {{[0-9]+}} bytes of the 2400 stated by 'deep'
+   CERT: stack {{[0-9]+}} bytes of the 400 stated by 'often'
+   CERT: stack 2{{[0-9]+}} bytes of the 320 stated by 'pid'
+   CERT: stack {{[0-9]+}} bytes of the 1200 stated by 'sum'
 *)

@@ -129,6 +129,7 @@ py_test(
         "//lib/Pia/Core:Order.pia",
         "//lib/Pia/Core:Hash.pia",
         "//lib/Pia:Coro.pia",
+        "//lib/Pia/Coro:Memory.pia",
         "//lib/Pia/Coro:Stack.pia",
         "//lib/Pia/Coro:Step.pia",
         "//lib/Pia/Coro:Switch.pia",

@@ -40,6 +40,7 @@ pia_library_folder(
         "//lib/Pia/Core:ratio",
         "//lib/Pia/Core:result",
         "//lib/Pia/Core:utf8",
+        "//lib/Pia/Coro:memory",
         "//lib/Pia/Coro:stack",
         "//lib/Pia/Coro:step",
         "//lib/Pia/Coro:switch",

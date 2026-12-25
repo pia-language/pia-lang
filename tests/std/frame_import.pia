@@ -1,0 +1,34 @@
+(* `@frame(n)` in an interface's entry comes with the import: a bound over
+   the function's frames is a number of bytes here too, though its body is
+   in another module (ADR 0119). The definition must promise as much.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Coro/Stack.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/frame_tree.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// RUN: piac --emit=obj --no-lint --iface-path=%t -o %t/tree.o %S/Inputs/frame_tree.pia
+// RUN: pia-cert dump %t/tree.o | FileCheck --check-prefix=CERT %s
+// RUN: piac --emit=obj --no-lint --iface-path=%t -o %t/use.o %s
+// RUN: sed 's/^let rec down \(.*\) @frame(256)/let rec down \1 @frame(512)/' %S/Inputs/frame_tree.pia > %t/wide.pia
+// RUN: not piac --verify --iface-path=%t %t/wide.pia 2>&1 | FileCheck --check-prefix=WIDE %s
+// RUN: sed 's/^let rec down \(.*\) @frame(256)/let rec down \1/' %S/Inputs/frame_tree.pia > %t/none.pia
+// RUN: not piac --verify --iface-path=%t %t/none.pia 2>&1 | FileCheck --check-prefix=NONE %s
+*)
+module Frame.Use : Use
+
+import Pia.Coro.Stack.Frames
+import Frame.Tree.Tree { down }
+
+interface Use = sig
+  let go : (n : u8) -> u64
+    costs stack <= 66000
+end
+
+(* CHECK: proved, 0 failed
+   CERT: stack {{[0-9]+}} bytes in each frame of 'down'
+   WIDE: error: the module 'Frame.Tree' does not meet 'Tree': the entry of 'down' promises '@frame(256)', and its definition only '@frame(512)'; write '@frame(256)' after the definition's result type
+   NONE: error: the module 'Frame.Tree' does not meet 'Tree': the entry of 'down' promises '@frame(256)', and its definition promises nothing; write '@frame(256)' after the definition's result type
+*)
+let go (n : u8) : u64 @frame(256)
+  costs stack <= 66000
+= Pia.Coro.Stack.frames_within (n + 1) (frame down) 256;
+  down n 5

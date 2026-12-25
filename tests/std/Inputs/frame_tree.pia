@@ -1,0 +1,16 @@
+(* A recursive function whose interface promises its frame, for frame_import.pia. *)
+module Frame.Tree : Tree
+
+import Pia.Coro.Stack.Frames
+
+interface Tree = sig
+  let down : (n : u8) -> (x : u64) -> u64 @frame(256)
+    costs stack <= Pia.Coro.Stack.frames (n + 1) (frame down)
+end
+
+let rec down (n : u8) (x : u64) : u64 @frame(256)
+  costs stack <= Pia.Coro.Stack.frames (n + 1) (frame down)
+  decreases n
+= Pia.Coro.Stack.frames_one (frame down);
+  if n = 0 then x
+  else (Pia.Coro.Stack.frames_call n (n + 1) (frame down); (down (n - 1) (x ^ n) ^ x) / 3)

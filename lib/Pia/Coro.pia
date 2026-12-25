@@ -20,7 +20,9 @@ module Pia.Coro @trusted : Coroutines
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
 import Pia.Mem.Heap.Heaps
+import Pia.Coro.Memory.Memory
 import Pia.Coro.Switch.Contexts
 import Pia.Coro.Step.Steps { step }
 
@@ -53,6 +55,16 @@ interface Coroutines = sig
   (** `make` for a body whose bound is over its arguments: the stack holds `room g` bytes beside what runs it. *)
   let make_deep : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d && Deep f y v d) -> (g : moved f) -> borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
     ensures (match result with | Ok c -> c.live | Err _ -> true)
+  (** `make` with every page of the stack backed by memory when it is made, so that a lack of memory is `Err OutOfMemory` here and not a fault as the stack grows. *)
+  let make_committed : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (g : moved f) -> borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok c -> c.live | Err _ -> true)
+  (** `make_deep` with every page of the stack backed when it is made. *)
+  let make_deep_committed : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d && Deep f y v d) -> (g : moved f) -> borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok c -> c.live | Err _ -> true)
+  (** A call to run on a stack of its own: a function object whose `apply` takes one value. *)
+  let meta Call : concept
+  (** Runs `apply f x` on a new stack of n bytes with a page below it that no code may touch, for a call whose depth nothing bounds: running past the end is a fault, as on a thread's stack. The caller's own bound counts only the way there and back. *)
+  let on_big_stack : (a : type) -> (b : type) -> (f : type where Call f a b) -> (n : int{16384..1099511627776}) -> (g : moved f) -> (x : moved a) -> result b Pia.Mem.Alloc.oom
   (** Hands `x` to whoever resumed the coroutine, and is resumed with the result. *)
   let yield : (y : type) -> (v : type) -> (k : borrowed(x) inout mutable yielder y v) -> (x : moved y) -> result v cancelled
     costs stack <= 1024
@@ -91,6 +103,16 @@ interface Coroutines = sig
   let give_ground : (t : type) -> (q : key) -> (heap : moved Pia.Mem.Heap.global t) -> (stack : moved Pia.Mem.Pool.lease t program) -> unit
     requires Pia.Mem.Heap.ready heap && stack.owner = Pia.Mem.Heap.owner heap
     requires Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks heap) stack.i
+  let backed : (q : key) -> (b : borrowed [u64]) -> (now : bool) -> bool
+    costs stack <= 512
+  let made : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (g : moved f) -> (now : bool) -> borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok c -> c.live | Err _ -> true)
+  let made_deep : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d && Deep f y v d) -> (q : key) -> (g : moved f) -> (now : bool) -> borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok c -> c.live | Err _ -> true)
+  let called : (a : type) -> (b : type) -> (f : type where Call f a b) -> (q : key) -> (back : slot b program) -> (g : moved f) -> (x : moved a) -> (at : u64) -> unit
+  let seat : (t : type) -> (r : region) -> (q : key) -> (@keeps l : borrowed inout mutable Pia.Mem.Pool.lease t r) -> borrowed(l) slot t r
+    requires len l.slot = 1
+    ensures l = old l
   let put : (t : type) -> (q : key) -> (b : borrowed mutable [t]) -> (x : moved t) -> unit
     requires len b = 1
   let get : (t : type) -> (q : key) -> (b : borrowed mutable [t]) -> t
@@ -340,11 +362,15 @@ let give_ground (t : type) (q : key) (heap : moved Pia.Mem.Heap.global t) (stack
   Pia.Mem.Heap.give m stack;
   Pia.Mem.Heap.close m
 
+(* Has the system back the stack `b` with memory `now`, if asked. *)
+let backed (q : key) (b : borrowed [u64]) (now : bool) : bool
+  costs stack <= 512
+= now = false || (len b <= 1099511627776 && Pia.Coro.Memory.commit (address q b) (len b * 8))
+
 (* The block has the slots and 88 words beyond the depth of what runs on its
    stack: the 24 words of the coroutine, and 64 for what no frame counts. *)
-let make (y : type) (v : type) (d : type) (f : type where Body f y v d) (g : moved f) : borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
-= let q : key = { k = 0 } in
-  let code = let [q, moved g] (at : u64) : unit => entry<y, v, d> q g at in
+let made (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key) (g : moved f) (now : bool) : borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
+= let code = let [q, moved g] (at : u64) : unit => entry<y, v, d> q g at in
   let apart = span<y, v, d> q in
   match take_ground<u64> q (stack code / 8 + 88 + apart) with
   | Err e -> Err e
@@ -352,21 +378,22 @@ let make (y : type) (v : type) (d : type) (f : type where Body f y v d) (g : mov
     let s : mutable = stack in
     let top = len s.slot in
     let at = address q s.slot in
-    match place<y> q (sent_at q at) with
-    | Err e -> (give_ground q heap s; Err e)
-    | Ok a ->
-    match place<v> q (got_at<y> q at) with
-    | Err e -> (give_ground q heap s; Err e)
-    | Ok b ->
-    match place<d> q (fin_at<y, v> q at) with
-    | Err e -> (give_ground q heap s; Err e)
-    | Ok c ->
-      Pia.Coro.Switch.start s.slot.[0 .. 8] s.slot.[8 .. 16] s.slot.[24 + apart .. top] code at;
-      Ok { sent = a; got = b; fin = c; stack = s; heap = heap; live = true }
+    if backed q s.slot now = false then (give_ground q heap s; Err Pia.Mem.Alloc.OutOfMemory)
+    else
+      (match place<y> q (sent_at q at) with
+       | Err e -> (give_ground q heap s; Err e)
+       | Ok a ->
+       match place<v> q (got_at<y> q at) with
+       | Err e -> (give_ground q heap s; Err e)
+       | Ok b ->
+       match place<d> q (fin_at<y, v> q at) with
+       | Err e -> (give_ground q heap s; Err e)
+       | Ok c ->
+         Pia.Coro.Switch.start s.slot.[0 .. 8] s.slot.[8 .. 16] s.slot.[24 + apart .. top] code at;
+         Ok { sent = a; got = b; fin = c; stack = s; heap = heap; live = true })
 
-let make_deep (y : type) (v : type) (d : type) (f : type where Body f y v d && Deep f y v d) (g : moved f) : borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
-= let q : key = { k = 0 } in
-  let n = room g in
+let made_deep (y : type) (v : type) (d : type) (f : type where Body f y v d && Deep f y v d) (q : key) (g : moved f) (now : bool) : borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
+= let n = room g in
   let code = let [q, moved g] (at : u64) : unit => entry<y, v, d> q g at in
   let apart = span<y, v, d> q in
   match take_ground<u64> q (stack code n / 8 + 88 + apart) with
@@ -375,14 +402,66 @@ let make_deep (y : type) (v : type) (d : type) (f : type where Body f y v d && D
     let s : mutable = stack in
     let top = len s.slot in
     let at = address q s.slot in
-    match place<y> q (sent_at q at) with
-    | Err e -> (give_ground q heap s; Err e)
-    | Ok a ->
-    match place<v> q (got_at<y> q at) with
-    | Err e -> (give_ground q heap s; Err e)
-    | Ok b ->
-    match place<d> q (fin_at<y, v> q at) with
-    | Err e -> (give_ground q heap s; Err e)
-    | Ok c ->
-      Pia.Coro.Switch.start s.slot.[0 .. 8] s.slot.[8 .. 16] s.slot.[24 + apart .. top] code at;
-      Ok { sent = a; got = b; fin = c; stack = s; heap = heap; live = true }
+    if backed q s.slot now = false then (give_ground q heap s; Err Pia.Mem.Alloc.OutOfMemory)
+    else
+      (match place<y> q (sent_at q at) with
+       | Err e -> (give_ground q heap s; Err e)
+       | Ok a ->
+       match place<v> q (got_at<y> q at) with
+       | Err e -> (give_ground q heap s; Err e)
+       | Ok b ->
+       match place<d> q (fin_at<y, v> q at) with
+       | Err e -> (give_ground q heap s; Err e)
+       | Ok c ->
+         Pia.Coro.Switch.start s.slot.[0 .. 8] s.slot.[8 .. 16] s.slot.[24 + apart .. top] code at;
+         Ok { sent = a; got = b; fin = c; stack = s; heap = heap; live = true })
+
+let make (y : type) (v : type) (d : type) (f : type where Body f y v d) (g : moved f) : borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
+= let q : key = { k = 0 } in made q g false
+
+let make_deep (y : type) (v : type) (d : type) (f : type where Body f y v d && Deep f y v d) (g : moved f) : borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
+= let q : key = { k = 0 } in made_deep q g false
+
+let make_committed (y : type) (v : type) (d : type) (f : type where Body f y v d) (g : moved f) : borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
+= let q : key = { k = 0 } in made q g true
+
+let make_deep_committed (y : type) (v : type) (d : type) (f : type where Body f y v d && Deep f y v d) (g : moved f) : borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
+= let q : key = { k = 0 } in made_deep q g true
+
+let meta Call (f : type) (a : type) (b : type) : concept = sig
+  let apply : (g : moved f) -> (x : moved a) -> b
+end
+
+(* A second set of handles on a leased slot, for the big stack. *)
+let seat (t : type) (r : region) (q : key) (@keeps l : borrowed inout mutable Pia.Mem.Pool.lease t r) : borrowed(l) slot t r
+  requires len l.slot = 1
+  ensures l = old l
+= { at = l.slot }
+
+(* What the big stack runs: the call, then the way back, by the contexts at
+   the address `at`, whose words are in the frame of on_big_stack. *)
+let called (a : type) (b : type) (f : type where Call f a b) (q : key) (back : slot b program) (g : moved f) (x : moved a) (at : u64) : unit
+= let ws : mutable [u64] = unsafe view at 16 in
+  put q back.at (apply g x);
+  Pia.Coro.Switch.switch ws.[8 .. 16] ws.[0 .. 8]
+
+(* Nothing sizes the stack from the object, so a call with no bound compiles
+   here and nowhere else. The call may make and resume coroutines. *)
+let on_big_stack (a : type) (b : type) (f : type where Call f a b) (n : int{16384..1099511627776}) (g : moved f) (x : moved a) : result b Pia.Mem.Alloc.oom
+= let q : key = { k = 0 } in
+  match Pia.Mem.Cache.take<b> with
+  | Err e -> Err e
+  | Ok l ->
+    let at = Pia.Coro.Memory.guarded n in
+    if at < 16384 then (Pia.Mem.Cache.give l; Err Pia.Mem.Alloc.OutOfMemory)
+    else
+      (let c : mutable = l in
+       let back = seat q c in
+       let w : mutable [u64; 16] = zeros in
+       let code = let [q, moved back, moved g, moved x] (at : u64) : unit => called q back g x at in
+       let deep : mutable [u64] = unsafe view at (n / 8) in
+       Pia.Coro.Switch.start w.[0 .. 8] w.[8 .. 16] deep code (address q w);
+       let r = get q c.slot in
+       Pia.Mem.Cache.give c;
+       Pia.Coro.Memory.unmap at n;
+       Ok r)
