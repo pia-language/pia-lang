@@ -15734,6 +15734,7 @@ class Gen {
       add(ca.second, key);
     for (const sema::FuncSig &r : promisedSigs_) {
       std::vector<Type> takes;
+      takes.reserve(r.params.size());
       for (const sema::Param &p : r.params)
         takes.push_back(p.type);
       add(takes,
