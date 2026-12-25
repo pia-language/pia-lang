@@ -18,6 +18,8 @@ mkdir -p "$work/bin"
 ln -sf "$piac" "$work/bin/piac"
 ln -sf "$cert" "$work/bin/pia-cert"
 export PATH="$work/bin:$PATH" COAL_HOME="$work/home"
+# A key in coal's own environment, as CI has, goes to nothing that it runs.
+export PIA_BUILDER_KEY=outer
 
 run() {
   want=$1
