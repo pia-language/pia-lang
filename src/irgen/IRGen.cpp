@@ -14994,8 +14994,10 @@ class Gen {
     // `main` is the program's entry point, and is never in an interface.
     for (const std::string &symbol : overloads_["main"])
       if (!sigs_.at(symbol).overloaded) {
-        exports_[symbol] = header ? header->text : "";
-        abiC_.insert(symbol);
+        if (options_.exportMain) {
+          exports_[symbol] = header ? header->text : "";
+          abiC_.insert(symbol);
+        }
         checkMain(sigs_.at(symbol));
       }
     for (const std::string &name : options_.entryPoints)
