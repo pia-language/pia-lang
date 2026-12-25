@@ -1,0 +1,10 @@
+(* G.using with a name that is no parameter, run by tests/std/check.pia. *)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb
+import Pia.Test.Gen.Gen as G
+
+let c_id (a : u8) : u8 ensures result = a = extern "c_id"
+
+\ CHECK: error: the metaprogram 'Pia.Test.Gen.check_with' failed: using: 'c_id' has no parameter 'b'
+@test G.check_with c_id [G.using "b" c_id]

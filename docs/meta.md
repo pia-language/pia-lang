@@ -382,6 +382,8 @@ A generator is a metaprogram that reads a function's signature and contract and 
 | `range_of t` | the bounds `[lo; hi]` of an integer type: `u8`, `u64`, `i16`, a range `int{-2..2}`, or a type value |
 | `constructors t` | the constructor names of the variant type `t` (an item, or its name), as strings |
 | `subst e n v` | the syntax `e` with every name `n` replaced by `v`: syntax, a string (a name), an integer or a bool. Pia has no shadowing, so this cannot capture |
+| `subst_after e p v` | the same, but leaving what `old` reads: `e` is an `ensures`, and `v` stands for the value of the parameter `p` after the call |
+| `access p` | how a call uses the parameter `p` (a `Param`, from `children`): `"in"`, `"out"` or `"inout"` |
 
 On an item from `listing ()` or a top-level call's argument, the operators have already expanded, so `hypotheses` returns calls such as `le lo hi`, and `conclusion` joins the clauses with a call of `and` too. On a tactic's goal, which is the lemma as written, both keep the operators.
 
@@ -424,6 +426,7 @@ cases clamp
 - **Domains.** `edges f` gives each parameter's boundary values: `lo`, `lo + 1`, `0`, `hi - 1` and `hi` of its integer type, `c - 1`, `c` and `c + 1` for each constant `c` its `requires` compares it with, and `false` and `true` for a `bool`.
 - **Rows.** `combine doms budget` is their product, or, when the product has more than `budget` rows, a pairwise covering array: every pair of values of every two parameters appears in some row. `cases` uses a budget of 64. A row whose constants make `f`'s `requires` false is dropped. One the constants do not decide keeps the `requires` as a hypothesis.
 - **Two lemmas per row.** `f_spec_k`, the **specification check**, says that some value of `f`'s result type meets its `ensures` at the row's inputs. `f_case_k`, the **oracle**, is the `ensures` with the call in place of `result`. Each takes `f`'s parameters with their own types, and its `requires` pins them to the row, so a failed case prints its inputs as the counterexample.
+- **Parameters `f` writes.** An `inout` parameter's row value is what it holds before the call. The specification check then asks for a final value of it as well as a result, and `f_case_k` is a function that calls `f`, since a lemma has no parameter to write. An `out` parameter is no input and gets one value (`tests/std/test_gen_inout.pia`).
 
 Both lemmas are contracts, so they are read over unbounded integers, as every contract is. `result + 1 = d` on a result of type `int{-3..1}` at `d = 2` is `1 + 1 = 2`, true, where the same expression run as code would overflow. What `cases dec` writes for that row is, by hand:
 
@@ -587,6 +590,78 @@ The witness is the first combination of the fields' edges that meets the invaria
 The invariant is tested in code, by a function whose postcondition is the invariant itself, so a test that accepted a wrong row would not prove. Arithmetic in it that leaves 64 bits saturates. An invariant with a quantifier cannot be tested this way, and its type needs a `draw` of its own: any function `draw : (src : inout mutable source) -> (size : u32) -> (w : want t) -> t` makes `t` meet the concept `Arbitrary`.
 
 The rest of the module combines generators: `one_of src xs` picks a listed value, `frequency src weights` picks an index in proportion to its weight, to branch on, `fill` and `list_of` fill a buffer, `map` applies a function to a drawn value, and `filter src size tries p` draws until `p` holds, or gives `None`.
+
+### Properties
+
+`G.check f` ([ADR 0101](adr/0101-property-based-tests.md), sections 1 and 4) tests `f` on random values. The property is `f`'s own contract, so there is nothing else to write: `f` is an `extern`, a function, or a lemma such as `decode (encode m) = Ok m`. The file imports `Pia.Test.Arb`, which draws the values.
+
+<!-- example: middle.pia -->
+```ocaml
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb
+import Pia.Test.Gen.Gen as G
+
+let middle (a : u32) (b : u32) : u32
+  requires a <= b
+  ensures a <= result && result <= b
+= extern "middle"
+
+let width (a : u32) (b : u32) : u32
+  requires a <= b
+  ensures result <= b - a
+= middle a b - a
+
+@test G.check_with middle [G.runs 200]
+@test G.check width
+```
+
+`middle.c` adds the two numbers in 32 bits, `(a + b) / 2`, and halves what is left:
+
+```console
+$ piac --test --iface-path=. --test-link=middle.c --test-link=Order.o --test-link=Option.o --test-link=Arb.o --test-link=Gen.o middle.pia
+...
+36 proved, 0 failed, 0 skipped
+middle.pia:16:7: failed: the property 'middle' does not hold at a = 2, b = 4294967294, result = 0 [run 13; 13 rows discarded, seed 206174752047121089; made smaller in 84 replays]
+  call: middle 2 4294967294
+middle.pia:17:7: failed: the property 'width' does not hold at a = 1, b = 4294967295, result = 4294967295 [run 1; 0 rows discarded, seed 2809587049620857230; made smaller in 78 replays]
+  call: width 1 4294967295
+2 run cases: 0 passed, 2 failed, 0 not decided
+```
+
+Everything is proved first, and what the proof rests on decides what is run:
+
+- **Proved, with nothing trusted.** The property holds for every input, so it is reported as `proved` and not run. `--run-proved` runs it anyway, to test the compiled code.
+- **Proved, resting on something trusted.** `width` is proved only if `middle` keeps its contract, which nothing checks. So `width` is run too, and a `passed` line names what its proof rests on.
+- **Given up on by the solver.** The property is run, and the report adds the runs to the failed goal: `unproved: the property 'f' held in 100 runs`. They are evidence, not a proof: the goal stays failed and piac exits 1.
+- **Refuted.** The counterexample is the error, as for any goal, and nothing is run.
+
+Each run draws a value for each parameter, a small one in the first run and up to `max_size` (100) in the last. A row that `f`'s `requires` refuses is discarded and another drawn. When more than nine rows in ten are discarded, the warning `discarding_property` says so; put the bound in the parameter's type, where the generator meets it, or give the parameter a generator of its own. The `ensures` is checked as [above](#contracts-as-code), and a property that stops the program, as C's `abort` does, is reported with the row that did it.
+
+`G.check_with f opts` takes options:
+
+| Option | Meaning |
+| --- | --- |
+| `G.runs n` | rows that must hold. The default is 100, or `piac --test --runs=N` |
+| `G.max_size n` | the size of the last run |
+| `G.using "p" gen` | draws the parameter `p` with the function `gen src size` in place of its type's generator |
+| `G.seed n` | the seed. The default is a hash of the function and its options, mixed with `--seed=N`, so every build draws the same rows |
+
+A parameter's type must have a generator: an integer, a range, `bool`, a fixed array, or a type with `@derive(arbitrary)` or a `draw` of its own. An `inout` parameter is drawn, passed, and compared with its `old` value. A result is also checked against its type's range, which an extern can break. `tests/std/check.pia` has a property of each kind.
+
+**Smaller rows.** The first row that fails is seldom the simplest one, so the harness makes it smaller before it reports it. It keeps the choices the generator made, and replays the generator on fewer and lower ones as long as the property still fails: list elements go, and numbers move to the ones nearest zero. Every replay goes through the proved generator and the `requires`, so the row reported is one `f` must accept. `--shrink-budget=N` bounds the replays (500), and 0 reports the row as it was drawn. The `call:` line can be pasted into the REPL.
+
+**Case files.** `piac --test --cases=DIR` also writes each row that failed to `DIR/<file>.cases.pia`, and checks the rows it finds there on every later run:
+
+```ocaml
+(* Rows that broke a property of middle.pia, one call to a line. `piac --test
+   --cases=DIR` wrote them and checks each one on every build; add your own the
+   same way. *)
+middle 2 4294967294
+width 1 4294967295
+```
+
+A row is a call of the function with a value for each parameter, so check the file in, and add the rows you care about by hand. Each one is a test of its own, whatever the seed draws next: it is proved first, run when its proof rests on something trusted, and reported at its line of the case file. Nothing is ever removed from the file for you. In Bazel, `pia_test(cases = "cases/middle.cases.pia", ...)` checks the rows; the file's name must be the test file's.
 
 ### Theories and concepts
 

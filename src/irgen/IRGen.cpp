@@ -3911,7 +3911,8 @@ class Gen {
       if (!p) return;
       // The caller of a run case checks its ensures by running (ADR 0101,
       // section 3).
-      if (llvm::is_contained(options_.entryPoints, name)) {
+      if (llvm::is_contained(options_.entryPoints, name) ||
+          llvm::is_contained(options_.checked, name)) {
         create<contract::CheckOp>(loc(*c), p->value);
         continue;
       }
@@ -6021,7 +6022,9 @@ class Gen {
     const char *usage = "@case takes spec, oracle or law, the function (or "
                         "the axiom), the case's number and, for a sampled "
                         "row, its seed, as in @case(spec, clamp, 3)";
-    if (!isLemma) {
+    // The oracle of a function with `inout` parameters is a function too,
+    // since a lemma takes none (#1711).
+    if (!isLemma && (a.kids.empty() || a.kids[0]->text != "oracle")) {
       fail(a, "@case applies only to a lemma");
       return false;
     }
@@ -10376,6 +10379,24 @@ class Gen {
         if (argc != 1)
           return fail(n, cat("'", fn.text, "' takes one argument"));
         return genFloatBits(n, fn.text, *n.kids[1], expected);
+      }
+      if (!options_.checked.empty() && fn.text == "pia_test_holds" &&
+          argc == 1) {
+        R p = genPredicate(*n.kids[1]);
+        if (!p)
+          return p;
+        return TV{create<contract::HoldsOp>(loc(n), b_.getI1Type(), p->value)
+                      .getResult(),
+                  boolType()};
+      }
+      if (!options_.checked.empty() && fn.text == "pia_test_show" &&
+          argc == 2 && n.kids[1]->kind == NodeKind::Name) {
+        R v = genExpr(*n.kids[2], Type());
+        if (!v)
+          return v;
+        create<contract::ShowOp>(loc(n), v->value, n.kids[1]->text,
+                                 v->value.getType());
+        return unit();
       }
       if (fn.text == "size_of" && overloadSet("size_of").empty()) {
         if (argc != 1)
@@ -32266,6 +32287,19 @@ class Gen {
       return fail(binder,
                   cat("'", binder.text, "' needs a type or a range, as in (",
                       binder.text, " in 0..n)"));
+    }
+
+    // `unit` has one value, so a quantifier over it is its body (#1733).
+    if (mlir::isa<mlir::NoneType>(t)) {
+      TV only = unit();
+      if (!checkFresh(binder.text, binder.loc))
+        return std::nullopt;
+      pushScope();
+      bind(binder.text, only.value, only.type, false);
+      R body = innermost ? genPredicate(*n.kids.back())
+                         : genQuantifier(n, index + 1);
+      popScope();
+      return body;
     }
 
     mlir::Operation *q =

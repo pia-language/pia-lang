@@ -62,6 +62,11 @@ struct Options {
   // Whether `main` is the program's entry point. Under `piac --test` it is
   // a function like the others: the harness has the `main` that C runs.
   bool exportMain = true;
+  // Functions whose `ensures` is checked by running, though C never calls
+  // them: the ones a property's harness calls on the values it drew (ADR
+  // 0101). In a build with any, `pia_test_holds e` and `pia_test_show
+  // name v` are the harness's own operations.
+  std::vector<std::string> checked;
   // `piac --verify-only`'s selections. An imported generic's definition
   // check only lets its instances be proved by its module's proof, so it
   // is skipped when no selection can reach the generic (#1423).

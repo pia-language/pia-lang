@@ -52,6 +52,8 @@ let lemma round_trip (m : P.person) : unit
 
 So testing is an addition to proof, in the same order as everywhere else in Pia: what can be proved is proved, and what the proof rests on is checked.
 
+*As built ([#745](https://github.com/pia-language/pia-lang/issues/745)):* `G.check f` writes three items: a record of f's parameters, whose `@derive(arbitrary)` is the generator; a function with f's contract that calls f; and the entry the harness calls, which draws a row, tests the `requires` as section 3 tests an `ensures` (`pia_contract.holds`) and calls the second. The entry replays a row from its recorded choices, so a failing row's values are printed by a second run that follows them (`pia_contract.show`), and one that stops the program is found by catching the signal and printed the same way. What a proof rests on comes from its unsat core, and from the cores of the functions of the file whose contracts it used. An unproved property exits 1 whatever its runs say, with its own count in the summary. A parameter is any type with a generator, so floats and slices wait for [#747](https://github.com/pia-language/pia-lang/issues/747). Wall-clock times are not in the report yet, and come with the shrinking ones ([#746](https://github.com/pia-language/pia-lang/issues/746)).
+
 ### 2. Generators are proved Pia functions
 
 A generator draws a value from a **source**, a sequence of choices:
@@ -117,6 +119,8 @@ A failing case is its recorded choice sequence. Shrinking works on that sequence
 Because the generator is proved (section 2), every replayed value meets its type's invariants, whatever the choices are: there is no shrink that produces an invalid value, which is the usual weakness of type-directed shrinkers. A `requires` is checked again on every replay.
 
 The shrunk case is printed as a call that can be pasted into the REPL, with its seed and the number of replays. With `--cases=DIR` it is written to the case file as a **row**, so from the next build on it is a constant: proved where it can be, run where it must be, and kept in the corpus when the seed changes (ADR 0056, section 5).
+
+*As built ([#746](https://github.com/pia-language/pia-lang/issues/746)):* an integer's choice is its distance from the value nearest zero, recorded whichever way the generator picked it (an edge or a random width), so a lower choice is always a simpler value and the choices after it keep their meaning. The harness, which is C, does the shrinking, on the compiled generator and property. Its passes delete blocks of 8, 4, 2 and 1 choices, take one element out of a list (its length's choice and its own), zero blocks, lower each choice by halves and swap neighbours that are out of order, until none helps or the budget is spent. A replay counts when the requires holds and the run fails as the first one did, by a clause or by stopping the program. A row in a case file is a plain call, `middle 2 4294967294`, which piac turns into ``G.check_row middle 1 `( ... )``; rows of failed `G.check` properties and of failed sampled cases are written, and one whose value Pia cannot write (a NaN, a value the harness cut short) is only reported.
 
 ### 5. Stateful properties walk an API against a theory's model
 
