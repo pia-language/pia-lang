@@ -319,7 +319,7 @@ pia_library(
     ],
 )
 
-# Compiles the packages' C code, and names it.
+# Compiles the packages' C code, and names it. Links the spread runtimes.
 pia_library(
     name = "native",
     src = "src/Coal/Native.pia",
@@ -643,6 +643,31 @@ sh_test(
         "//tools/pia-cert",
         "//tools/piac",
     ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Programs with a `spread`, which link with the runtime beside piac.
+sh_test(
+    name = "spread_test",
+    size = "medium",
+    srcs = ["tests/spread_test.sh"],
+    args = [
+        "$(rootpath :coal)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+    ] + select({
+        "@platforms//os:macos": ["$(rootpath //src/runtime/async:libmlir_async_runtime.dylib)"],
+        "//conditions:default": ["$(rootpath //src/runtime/async:libmlir_async_runtime.so)"],
+    }) + ["$(rootpath //lib/Pia/Test:Gen.pia)"],
+    data = [
+        ":coal",
+        "//lib/Pia/Test:Gen.pia",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ] + select({
+        "@platforms//os:macos": ["//src/runtime/async:libmlir_async_runtime.dylib"],
+        "//conditions:default": ["//src/runtime/async:libmlir_async_runtime.so"],
+    }),
     target_compatible_with = PIA_TARGETS,
 )
 

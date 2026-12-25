@@ -129,6 +129,10 @@ A dependency's C code is trusted by you alone, as its unproved goals are. A buil
 codec = { git = "https://example.org/codec", tag = "v1.2.0", trust-c = "we read its c/ at v1.2.0" }
 ```
 
+## Programs with a `spread`
+
+A [`spread`](tour.md#parallel-loops) runs on a runtime that comes with `piac`, in the `lib/` beside it. coal links it into a program that has one, in its own modules or in those it imports, and into no other. The program looks for it where your toolchain has it, so to run the program on another machine, take `lib/libmlir_async_runtime` along and see [debugging.md](debugging.md#threads-a-spread) for the link. On macOS a spread with `@place(gpu)` links with the Metal shim there too.
+
 ## Tests
 
 A proof covers what a contract says. A test is for the rest: that a function gives the values you expect, and that a C function you declare with `extern` keeps the contract it is trusted for. [`Pia.Test.Gen`](meta.md#run-cases) writes tests from contracts and tables of examples. Put them beside the code, each behind `@test`, which leaves it out of an ordinary build:
@@ -191,3 +195,12 @@ Everything it reads back is checked against its hash. A damaged entry is made ag
 The first build makes a key pair for this machine, in `~/.coal/key`, which only you can read. The tools sign every proof with it, and the gate takes only proofs with that signature. So a proof that is damaged, copied from another machine or written by some other program opens nothing. It is no protection from someone who can read your files.
 
 The program's certificate names the key. `pia-cert check` lists it as trusted beyond the proofs, and `pia-cert check --require-released` refuses it: a build from a laptop is never taken for one that the project's own builders made ([provenance](provenance.md)).
+
+You can mint the key yourself. coal makes one only when `~/.coal/key` holds none, so put a pair of your own there first, and it signs with that:
+
+```sh
+mkdir -p -m 700 ~/.coal/key
+pia-cert keygen --name=acme-laptops ~/.coal/key/local.secret ~/.coal/key/local.pub
+```
+
+An organisation can go further and build its own Pia, whose tools trust its builder and not this project's: [A fork with its own keys](provenance.md#a-fork-with-its-own-keys).
