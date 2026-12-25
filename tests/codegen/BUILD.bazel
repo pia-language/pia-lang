@@ -1386,6 +1386,26 @@ cc_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# static_in_place_paths.pia, the same where the calls' values come back
+# through branches (#1862).
+genrule(
+    name = "static_in_place_paths_run_obj",
+    srcs = ["static_in_place_paths.pia"],
+    outs = ["static_in_place_paths_run.o"],
+    cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "static_in_place_paths_run_test",
+    srcs = [
+        "static_in_place_paths_test.c",
+        ":static_in_place_paths_run_obj",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # #1177: a quantifier left dead by spec-state erasure is erased with its
 # body, never after it. Run with valgrind on the host to catch the
 # use-after-free itself.

@@ -32,5 +32,8 @@ exports_files(
         "soft_failure.pia",
         "theory_closure.pia",
     ],
-    visibility = ["//tools/pia-solve:__pkg__"],
+    visibility = [
+        "//tools/coal:__pkg__",
+        "//tools/pia-solve:__pkg__",
+    ],
 )

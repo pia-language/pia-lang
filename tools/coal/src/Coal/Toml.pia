@@ -1,0 +1,237 @@
+(* Coal.Toml: reads the TOML that coal.toml and coal.lock are written in, a
+   piece at a time and in place (ADR 0138). It reads tables, arrays of
+   tables, strings and inline tables of strings, which is all that coal's
+   files hold. Everything else that TOML has (escapes, numbers, dates,
+   arrays, dotted keys) is `Bad`, never misread. *)
+module Coal.Toml : Toml
+
+interface Toml = sig
+  (** The bytes lo .. hi of a file. *)
+  let span = type { lo : usize; hi : usize }
+  (** A key and its string's text, without the quotes. *)
+  let pair = type { key : span; value : span }
+  let piece = type
+    | Table of span   (** [name] *)
+    | Item of span    (** [[name]] *)
+    | Text of pair    (** key = "text", in a table or an inline one *)
+    | Open of span    (** key = {, whose pairs come next *)
+    | Close           (** } *)
+    | Done
+    | Bad of usize    (** what is there is not read; its place *)
+  (** Where the reader is, and whether that is in an inline table. *)
+  let cursor = type { at : usize; inline : bool }
+  (** Whether s.lo .. s.hi are places in b, in order, and b holds no control
+      character there, so no NUL and no end of a line. *)
+  let spec plain : (b : [u8]) -> (s : span) -> bool
+  let lemma plain_is : (b : [u8]) -> (s : span) -> unit
+    requires plain b s
+    ensures s.lo <= s.hi && s.hi <= len b
+    ensures forall (i in s.lo .. s.hi). b.[i] >= 32 && b.[i] <> 127
+  (** The next piece. Every piece but the last two moves the reader on, so a
+      loop that reads until then ends. *)
+  let next : (b : [u8]) -> (c : inout mutable cursor) -> piece
+    requires c.at <= len b && len b <= 4000000000
+    ensures c.at <= len b && old c.at <= c.at
+    ensures (match result with
+      | Done -> true
+      | Bad p -> p <= len b
+      | Close -> old c.at < c.at
+      | Table s -> plain b s && old c.at < c.at
+      | Item s -> plain b s && old c.at < c.at
+      | Open s -> plain b s && old c.at < c.at
+      | Text t -> plain b t.key && plain b t.value && old c.at < c.at)
+  (** The line that `at` is on, from 1. *)
+  let line_of : (b : [u8]) -> (at : usize) -> usize
+    requires at <= len b && len b <= 4000000000
+    ensures 1 <= result && result <= at + 1
+end
+
+let spec plain (b : [u8]) (s : span) : bool @opaque
+= s.lo <= s.hi && s.hi <= len b && (forall (i in s.lo .. s.hi). b.[i] >= 32 && b.[i] <> 127)
+
+let lemma plain_is (b : [u8]) (s : span) : unit
+  with plain
+= ()
+
+let is_word (c : u8) : bool =
+  (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c = 45 || c = 95
+
+(** Past the spaces and tabs at `at`. *)
+let blanks (b : [u8]) (at : usize) : usize
+  requires at <= len b
+  ensures at <= result && result <= len b
+= let i : mutable usize = at in
+  while i < len b && (b.[i] = 32 || b.[i] = 9)
+    invariant at <= i && i <= len b
+    decreases len b - i
+  do i <- i + 1 done;
+  i
+
+(** Past the blanks and the comment at `at`, at the end of the line if there
+    is nothing else on it. *)
+let to_end (b : [u8]) (at : usize) : usize
+  requires at <= len b
+  ensures at <= result && result <= len b
+= let i : mutable usize = blanks b at in
+  if i < len b && b.[i] = 35 then
+    while i < len b && (b.[i] >= 32 || b.[i] = 9) && b.[i] <> 127
+      invariant at <= i && i <= len b
+      decreases len b - i
+    do i <- i + 1 done;
+  i
+
+(** Past the end of a line at `at`, or `at` itself if none is there. *)
+let past_line (b : [u8]) (at : usize) : usize
+  requires at <= len b && len b <= 4000000000
+  ensures at <= result && result <= len b
+= if at < len b && b.[at] = 10 then at + 1
+  else if at < len b && b.[at] = 13 && at + 1 < len b && b.[at + 1] = 10 then at + 2
+  else at
+
+(** Whether nothing but a comment is left on the line. *)
+let ends (b : [u8]) (at : usize) : bool
+  requires at <= len b && len b <= 4000000000
+= let i = to_end b at in
+  i = len b || past_line b i > i
+
+(** Past the empty lines and comments at `at`. *)
+let skip (b : [u8]) (at : usize) : usize
+  requires at <= len b && len b <= 4000000000
+  ensures at <= result && result <= len b
+= let i : mutable usize = to_end b at in
+  let more : mutable bool = true in
+  while more
+    invariant at <= i && i <= len b
+    decreases (len b - i) + (if more then 1 else 0)
+  do
+    let j = past_line b i in
+    if j = i then more <- false else i <- to_end b j
+  done;
+  i
+
+(** A bare key at `at`, empty if there is none. *)
+let word (b : [u8]) (at : usize) : span
+  requires at <= len b
+  ensures result.lo = at && plain b result
+  with plain
+= let i : mutable usize = at in
+  while i < len b && is_word b.[i]
+    invariant at <= i && i <= len b
+    invariant forall (k in at .. i). b.[k] >= 32 && b.[k] <> 127
+    decreases len b - i
+  do i <- i + 1 done;
+  { lo = at; hi = i }
+
+(** The text of the string whose opening quote is at `at`: it ends before a
+    quote, or where the string is not one that is read. *)
+let quoted (b : [u8]) (at : usize) : span
+  requires at < len b
+  ensures result.lo = at + 1 && plain b result
+  with plain
+= let q = b.[at] in
+  let i : mutable usize = at + 1 in
+  while i < len b && b.[i] <> q && b.[i] >= 32 && b.[i] <> 127 && (b.[i] <> 92 || q = 39)
+    invariant at + 1 <= i && i <= len b
+    invariant forall (k in at + 1 .. i). b.[k] >= 32 && b.[k] <> 127
+    decreases len b - i
+  do i <- i + 1 done;
+  { lo = at + 1; hi = i }
+
+let is_quote (c : u8) : bool = c = 34 || c = 39
+
+(** The string at `at`, and where it ends, or none if `after` is `at`. *)
+let text (b : [u8]) (at : usize) : (s : span, after : usize)
+  requires at <= len b && len b <= 4000000000
+  ensures plain b s && at <= after && after <= len b
+  with plain
+= if at < len b && is_quote b.[at] then
+    (let s = quoted b at in
+     plain_is b s;
+     if s.hi < len b && b.[s.hi] = b.[at] then (s, s.hi + 1) else ({ lo = at; hi = at }, at))
+  else ({ lo = at; hi = at }, at)
+
+(** The key at `at`, quoted or bare, and where it ends; none if that is
+    `at`. *)
+let key_at (b : [u8]) (at : usize) : (s : span, after : usize)
+  requires at <= len b && len b <= 4000000000
+  ensures plain b s && at <= after && after <= len b
+= if at < len b && is_quote b.[at] then text b at
+  else (let w = word b at in plain_is b w; (w, w.hi))
+
+(** The table whose `[` is at `at`. *)
+let table (b : [u8]) (at : usize) : (p : piece, after : usize)
+  requires at < len b && len b <= 4000000000
+  ensures at <= after && after <= len b
+  ensures (match p with
+    | Table s -> plain b s && at < after
+    | Item s -> plain b s && at < after
+    | Bad q -> q <= len b
+    | _ -> false)
+= let two = at + 1 < len b && b.[at + 1] = 91 in
+  let from = blanks b (if two then at + 2 else at + 1) in
+  let s, e = key_at b from in
+  let i = blanks b e in
+  if e = from || i = len b || b.[i] <> 93 then (Bad i, at)
+  else if two = false then (if ends b (i + 1) then (Table s, i + 1) else (Bad (i + 1), at))
+  else if i + 1 < len b && b.[i + 1] = 93 && ends b (i + 2) then (Item s, i + 2)
+  else (Bad (i + 1), at)
+
+(** The pair at `at`, or in no inline table, the start of one. *)
+let pair_at (b : [u8]) (at : usize) (inline : bool) : (p : piece, after : usize)
+  requires at < len b && len b <= 4000000000
+  ensures at <= after && after <= len b
+  ensures (match p with
+    | Text t -> plain b t.key && plain b t.value && at < after
+    | Open s -> plain b s && at < after && inline = false
+    | Bad q -> q <= len b
+    | _ -> false)
+= let k, e = key_at b at in
+  let i = blanks b e in
+  if e = at || i = len b || b.[i] <> 61 then (Bad i, at)
+  else
+    (let j = blanks b (i + 1) in
+     if j < len b && b.[j] = 123 && inline = false then (Open k, j + 1)
+     else
+       (let v, f = text b j in
+        if f = j then (Bad j, at) else (Text { key = k; value = v }, f)))
+
+let next (b : [u8]) (c : inout mutable cursor) : piece
+= if c.inline then
+    (let i = blanks b c.at in
+     if i = len b then Bad i
+     else if b.[i] = 125 then
+       (if ends b (i + 1) then (c.at <- i + 1; c.inline <- false; Close) else Bad (i + 1))
+     else
+       (let p, e = pair_at b i true in
+        let j = blanks b e in
+        match p with
+        | Text t ->
+          (if j < len b && b.[j] = 44 then (c.at <- j + 1; Text t)
+           else if j < len b && b.[j] = 125 then (c.at <- j; Text t)
+           else Bad j)
+        | Bad q -> Bad q
+        | _ -> Bad i))
+  else
+    (let i = skip b c.at in
+     if i = len b then (c.at <- i; Done)
+     else if b.[i] = 91 then
+       (let p, e = table b i in
+        match p with
+        | Bad q -> Bad q
+        | Table s -> (c.at <- e; Table s)
+        | Item s -> (c.at <- e; Item s)
+        | _ -> Bad i)
+     else
+       (let p, e = pair_at b i false in
+        match p with
+        | Bad q -> Bad q
+        | Open s -> (c.at <- e; c.inline <- true; Open s)
+        | Text t -> (if ends b e then (c.at <- e; Text t) else Bad e)
+        | _ -> Bad i))
+
+let line_of (b : [u8]) (at : usize) : usize
+= let n : mutable usize = 1 in
+  for i in 0 .. at
+    invariant 1 <= n && n <= i + 1
+  do if b.[i] = 10 then n <- n + 1 done;
+  n

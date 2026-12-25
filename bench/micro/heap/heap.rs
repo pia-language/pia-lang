@@ -100,3 +100,21 @@ pub extern "C" fn mb_swap_64k(n: i32, iters: i32) -> u64 {
 pub extern "C" fn mb_swap_1m(n: i32, iters: i32) -> u64 {
     swap(1048576, n, iters)
 }
+
+#[no_mangle]
+pub extern "C" fn mb_default_64(n: i32, iters: i32) -> u64 {
+    pair(64, n, iters)
+}
+
+/// A u64 in a box, read back and dropped, n times an iteration.
+#[no_mangle]
+pub extern "C" fn mb_box(n: i32, iters: i32) -> u64 {
+    let mut total: u64 = 0;
+    unsafe { micro_resume(0) };
+    for it in (0..iters).flat_map(|_| 0..n) {
+        let b = black_box(Box::new(it as u64));
+        total += *b;
+    }
+    unsafe { micro_pause(0) };
+    total
+}
