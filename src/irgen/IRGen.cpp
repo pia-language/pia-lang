@@ -28605,19 +28605,19 @@ class Gen {
       most = std::max(most, before);
       switch (n->kind) {
       case NodeKind::LetIn:
-        todo.push_back({n->kids[4].get(), before});
+        todo.emplace_back(n->kids[4].get(), before);
         break;
       case NodeKind::Sequence:
-        todo.push_back(
-            {n->kids[1].get(), before + isFallibleDefer(*n->kids[0])});
+        todo.emplace_back(n->kids[1].get(),
+                          before + isFallibleDefer(*n->kids[0]));
         break;
       case NodeKind::If:
         for (size_t i = 1; i < n->kids.size(); ++i)
-          todo.push_back({n->kids[i].get(), before});
+          todo.emplace_back(n->kids[i].get(), before);
         break;
       case NodeKind::Match:
         for (size_t i = 1; i < n->kids.size(); ++i)
-          todo.push_back({n->kids[i]->kids[1].get(), before});
+          todo.emplace_back(n->kids[i]->kids[1].get(), before);
         break;
       default:
         break;
