@@ -9,7 +9,7 @@ interface Gauges = sig
   let read : (l : level) -> u8 ensures result <= 100
 end
 
-let theory Gauge = sig
+let theory Gauge @allow(trivial_model) = sig
   let sort reading
   let spec value : (r : reading) -> u8
   let spec bump : (r : reading) -> reading
