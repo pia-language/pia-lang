@@ -18,6 +18,7 @@ import Coal.Command.Command
 import Coal.Plan.Plan
 import Coal.Site.Site
 import Coal.Build.Build
+import Coal.Shelf.Shelf
 
 interface Prove = sig
   (** How many modules were compiled and how many goals solved. *)
@@ -71,6 +72,8 @@ Coal.Text.word "k_verdicts" "pia-verdict"
 Coal.Text.word "k_line" "\n"
 Coal.Text.word "m_folder" "coal: cannot write to build/ or to the store\n"
 Coal.Text.word "m_manifest" "coal: there is no manifest that this machine's key signed for "
+Coal.Text.word "m_shelf" "coal: "
+Coal.Text.word "m_unlisted" " is not what the builder of this toolchain signed; install the toolchain again\n"
 Coal.Text.word "m_gate" "coal: a goal has no signed proof, so the gate stays shut for "
 
 (* The path of what the store has for module m, with an ending. *)
@@ -351,6 +354,16 @@ let add_module (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (
      (Coal.Site.say err m_gate; Coal.Site.say err (Coal.Build.name_of p m); Coal.Site.say err k_line));
   good
 
+(* The same for a module that came with the toolchain, by the list that its
+   builder signed. *)
+let add_shipped (s : Coal.Site.site) (p : Coal.Plan.plan) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+  requires len buf <= 4000000000
+  ensures len buf = old (len buf)
+= match Coal.Shelf.admit s m (Coal.Build.name_of p m) q buf with
+  | None ->
+    (Coal.Site.say err m_shelf; Coal.Site.say err (Coal.Path.bare q); Coal.Site.say err m_unlisted; false)
+  | Some _ -> (Coal.Command.word b (Coal.Path.bare q); true)
+
 (* The same, and forgets the module if it stops there. *)
 let add_or_forget (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
   requires len buf >= 1048576 && len buf <= 4000000000
@@ -366,7 +379,8 @@ let add_program (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) 
     invariant len buf = old (len buf) && q.used <= 4095
     invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
   do
-    let added = add_or_forget s p w w.order.[i] b q err buf in
+    let m = w.order.[i] in
+    let added = (if Coal.Plan.is_shipped p m then add_shipped s p m b q err buf else add_or_forget s p w m b q err buf) in
     if added = false then good <- false
   done;
   good
@@ -379,7 +393,7 @@ let look (s : Coal.Site.site) (p : Coal.Plan.plan) (w : inout mutable Coal.Build
   for m in 0 .. p.count
     invariant len buf = old (len buf) && q.used <= 4095 && new <= m && len w.cached = 1024
   do
-    let has = stored s w m q buf in
+    let has = (if Coal.Plan.is_shipped p m then true else stored s w m q buf) in
     w.cached.[m] <- has;
     (if has = false then new <- new + 1)
   done;

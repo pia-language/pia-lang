@@ -20,6 +20,7 @@ import Coal.Path.Path
 import Coal.Command.Command
 import Coal.Plan.Plan
 import Coal.Site.Site
+import Coal.Builder.Builder
 import Coal.Build.Build
 import Coal.Prove.Prove
 
@@ -207,6 +208,8 @@ let link (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Comm
     if linked key name q then true
     else (
       let went : mutable [bool; 64] = zeros in
+      Coal.Path.clear q; Coal.Path.part q k_program_o;
+      let room = Coal.Path.make q in
       let one = Coal.Command.run b env err err went in
       program_at name q;
       let made = Coal.Path.make q in
@@ -216,7 +219,7 @@ let link (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Comm
       Coal.Command.word b (Coal.Path.bare q);
       Coal.Command.word b k_program_o;
       Coal.Command.finish b;
-      if one = false || made = false || Coal.Command.run b env err err went = false then
+      if room = false || one = false || made = false || Coal.Command.run b env err err went = false then
         (Coal.Site.say err m_link; false)
       else (
         Coal.Path.clear q; Coal.Path.part q k_link_key;
@@ -338,9 +341,12 @@ let build (linking : bool) (jobs : int{1..64}) (toml : [u8]) (ws : [Coal.Package
   let b : mutable Coal.Command.batch = { text = said; ends = ends; last = last; used = 0; words = 0; count = 0; good = true } in
   let w : mutable Coal.Build.work = Coal.Build.fresh in
   let t : mutable Coal.Prove.tally = { compiled = 0; solved = 0; goals = 0 } in
-  if Coal.Site.open' s b env err = false then false
+  let builder : mutable [u8; 1984] = zeros in
+  let builder_id : mutable [u8; 32] = zeros in
+  if Coal.Site.open' s b env err = false || Coal.Builder.builder builder builder_id = false then false
   else (
     s.jobs <- jobs;
+    Coal.Site.trust s builder builder_id;
     if Coal.Build.discover s p b q modules library env err buf = false then false
     else if accept_all toml ws p err = false then false
     else if Coal.Build.arrange p w err = false then false

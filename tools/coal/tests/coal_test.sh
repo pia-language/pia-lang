@@ -83,6 +83,12 @@ says "3 modules, 3 compiled"
 run 100 run --library="$library"
 says "3 modules, 0 compiled"
 
+# Everything it needs is in the store, so a removed build folder costs no
+# proof.
+rm -rf build
+run 100 run --library="$library"
+says "3 modules, 0 compiled"
+
 # Only the module that changed is compiled, and only its new goals solved.
 sed 's/if n < 100 then n else 99/if n < 50 then n else 49/' src/Tally/Main.pia >m
 mv m src/Tally/Main.pia

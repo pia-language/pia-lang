@@ -22,6 +22,8 @@ interface Site = sig
     home : Coal.Path.place;      (** `~/.coal/`, or $COAL_HOME *)
     key : [u8; 1984]; id : [u8; 32];
     piac : [u8; 32]; solver : [u8; 32];  (** hashes of the tools *)
+    library : Coal.Path.place;   (** the toolchain's proved library, or no path *)
+    builder : [u8; 1984]; builder_id : [u8; 32];  (** the key that signed it *)
     jobs : int{1..64} }
   let fresh : site
   (** Writes words, or a number, to a file such as this program's errors. *)
@@ -29,6 +31,8 @@ interface Site = sig
   let say_number : (log : Pia.Sys.Fs.file) -> (n : usize) -> unit
   (** What env has for a name that ends in `=`; empty if nothing. *)
   let from_env : (env : [[u8]]) -> (name : [u8]) -> [u8]
+  (** Says who signs the toolchain's library. *)
+  let trust : (s : inout mutable site) -> (key : [u8; 1984]) -> (id : [u8; 32]) -> unit
   (** Finds the home folder in env, measures the tools, and reads this
       machine's key, or makes one on first use. *)
   let open' : (s : out mutable site) -> (b : inout mutable Coal.Command.batch) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> bool
@@ -52,6 +56,8 @@ Coal.Text.word "k_answer" "build/answer"
 Coal.Text.word "k_piac" "piac"
 Coal.Text.word "k_signature" "--signature"
 Coal.Text.word "k_solver" "--solver-signature"
+Coal.Text.word "k_library" "--library-dir"
+Coal.Text.word "k_list" "library.signed"
 Coal.Text.word "k_cert" "pia-cert"
 Coal.Text.word "k_keygen" "keygen"
 Coal.Text.word "k_name" "--name=coal"
@@ -70,7 +76,11 @@ Coal.Text.word "k_line" "\n"
 let fresh () : site
 = let key : mutable [u8; 1984] = zeros in
   let hash : mutable [u8; 32] = zeros in
-  { home = Coal.Path.fresh; key = key; id = hash; piac = hash; solver = hash; jobs = 4 }
+  { home = Coal.Path.fresh; key = key; id = hash; piac = hash; solver = hash;
+    library = Coal.Path.fresh; builder = key; builder_id = hash; jobs = 4 }
+
+let trust (s : inout mutable site) (key : [u8; 1984]) (id : [u8; 32]) : unit
+= s.builder <- key; s.builder_id <- id
 
 let say (log : Pia.Sys.Fs.file) (w : [u8]) : unit
 = match Pia.Sys.Fs.write_all log w with | Ok -> () | Err _ -> ()
@@ -106,25 +116,43 @@ let verdicts (s : site) (q : inout mutable Coal.Path.place) : unit
 let verdict (s : site) (q : inout mutable Coal.Path.place) (goal : [u8]) : unit
 = verdicts s q; Coal.Path.digits q goal; Coal.Path.part q k_verdict
 
-(* Runs `piac <flag>` and reads the hash it prints. *)
-let ask (flag : [u8]) (hash : out mutable [u8; 32]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : bool
+(* Runs `piac <flag>` and reads what it prints: how much, or max usize. *)
+let ask (flag : [u8]) (text : out mutable [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : usize
+  ensures len text = old (len text) && (result <> max usize ==> result < len text)
 = Coal.Command.clear b;
   Coal.Command.word b k_piac;
   Coal.Command.word b flag;
   Coal.Command.finish b;
   Coal.Path.clear q;
   Coal.Path.part q k_answer;
-  if Coal.Path.make q = false then false
+  if Coal.Path.make q = false then max usize
   else
     (match Pia.Sys.Fs.create (Coal.Path.whole q) 420 with
-     | Err _ -> false
+     | Err _ -> max usize
      | Ok f ->
        (let went : mutable [bool; 64] = zeros in
         let good = Coal.Command.run b env f err went in
         let closed = (match Pia.Sys.Fs.close f with | Ok -> true | Err _ -> false) in
-        let text : mutable [u8; 256] = zeros in
         let n = Coal.Path.load q text in
-        good && closed && n <> max usize && n >= 64 && Coal.Hex.decode text.[0 .. 64] hash))
+        if good && closed then n else max usize))
+
+let ask_hash (flag : [u8]) (hash : out mutable [u8; 32]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : bool
+= let text : mutable [u8; 256] = zeros in
+  let n = ask flag text env err b q in
+  n <> max usize && n >= 64 && Coal.Hex.decode text.[0 .. 64] hash
+
+(* Finds the library that came with piac. A toolchain may have none. *)
+let find_library (s : inout mutable site) (env : [[u8]]) (err : Pia.Sys.Fs.file) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : bool
+= let text : mutable [u8; 4096] = zeros in
+  let n = ask k_library text env err b q in
+  if n = max usize || n = 0 then false
+  else (
+    Coal.Path.clear q; Coal.Path.part q text.[0 .. n - 1]; Coal.Path.part q k_slash;
+    Coal.Path.clear s.library; Coal.Path.part s.library (Coal.Path.bare q);
+    Coal.Path.part q k_list;
+    let there = Coal.Path.exists' q in
+    (if there = false then Coal.Path.clear s.library);
+    true)
 
 let read_key (s : inout mutable site) (q : inout mutable Coal.Path.place) : bool
 = let text : mutable [u8; 16384] = zeros in
@@ -163,10 +191,11 @@ let make_key (s : site) (env : [[u8]]) (err : Pia.Sys.Fs.file) (b : inout mutabl
 let open' (s : out mutable site) (b : inout mutable Coal.Command.batch) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
 = let q : mutable Coal.Path.place = Coal.Path.fresh in
   s <- fresh;
-  let own = ask k_signature s.piac env err b q in
-  let solver = ask k_solver s.solver env err b q in
+  let own = ask_hash k_signature s.piac env err b q in
+  let solver = ask_hash k_solver s.solver env err b q in
+  let library = find_library s env err b q in
   if find_home s env = false then (say err m_home; false)
-  else if own = false || solver = false then (say err m_tools; false)
+  else if own = false || solver = false || library = false then (say err m_tools; false)
   else (
     at_home s q k_public;
     if read_key s q then true

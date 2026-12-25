@@ -1,5 +1,5 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//tools/piac:pia.bzl", "pia_binary", "pia_library")
+load("//tools/piac:pia.bzl", "pia_binary", "pia_library", "pia_library_folder")
 load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
 # coal, Pia's build tool, written in Pia (ADR 0138). Its modules are in
@@ -138,6 +138,19 @@ pia_library(
     ],
 )
 
+# The builder's public key, which signs the library of a toolchain.
+pia_library(
+    name = "builder",
+    src = "src/Coal/Builder.pia",
+    embeds = ["//security/builders:ci-builder.pub"],
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":hex",
+        ":key",
+        ":sign",
+    ],
+)
+
 # Where coal keeps things, the tools and the key.
 pia_library(
     name = "site",
@@ -159,6 +172,26 @@ pia_library(
     ],
 )
 
+# The proved library that comes with the toolchain, read by its signed list.
+pia_library(
+    name = "shelf",
+    src = "src/Coal/Shelf.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":command",
+        ":evidence",
+        ":gate",
+        ":hex",
+        ":path",
+        ":sign",
+        ":site",
+        ":text",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
 # Finds, orders and hashes a package's modules.
 pia_library(
     name = "build",
@@ -172,6 +205,7 @@ pia_library(
         ":order",
         ":path",
         ":plan",
+        ":shelf",
         ":sign",
         ":site",
         ":text",
@@ -196,6 +230,7 @@ pia_library(
         ":order",
         ":path",
         ":plan",
+        ":shelf",
         ":sign",
         ":site",
         ":text",
@@ -206,33 +241,68 @@ pia_library(
     ],
 )
 
+# All that Main.pia imports but the builder's key.
+COAL_DEPS = [
+    ":build",
+    ":command",
+    ":evidence",
+    ":gate",
+    ":hex",
+    ":order",
+    ":package",
+    ":path",
+    ":plan",
+    ":prove",
+    ":sign",
+    ":site",
+    ":text",
+    ":toml",
+    "//lib/Pia/Core:option",
+    "//lib/Pia/Core:order",
+    "//lib/Pia/Mem:alloc",
+    "//lib/Pia/Sys:fs",
+    "//lib/Pia/Sys:pages",
+    "//lib/Pia/Sys:process",
+]
+
 pia_binary(
     name = "coal",
     src = "src/Coal/Main.pia",
     cc_deps = ["//src/sign:native"],
     target_compatible_with = PIA_TARGETS,
+    deps = COAL_DEPS + [":builder"],
+)
+
+# coal, but for whose library it trusts: the test key's, whose secret is in
+# this repository. Never shipped.
+genrule(
+    name = "test_key",
+    testonly = True,
+    srcs = ["//security/builders:test/test-builder.pub"],
+    outs = ["test_key/ci-builder.pub"],
+    cmd = "cp $< $@",
+)
+
+pia_library(
+    name = "test_builder",
+    testonly = True,
+    src = "src/Coal/Builder.pia",
+    embeds = [":test_key"],
+    target_compatible_with = PIA_TARGETS,
     deps = [
-        ":build",
-        ":command",
-        ":evidence",
-        ":gate",
         ":hex",
-        ":order",
-        ":package",
-        ":path",
-        ":plan",
-        ":prove",
+        ":key",
         ":sign",
-        ":site",
-        ":text",
-        ":toml",
-        "//lib/Pia/Core:option",
-        "//lib/Pia/Core:order",
-        "//lib/Pia/Mem:alloc",
-        "//lib/Pia/Sys:fs",
-        "//lib/Pia/Sys:pages",
-        "//lib/Pia/Sys:process",
     ],
+)
+
+pia_binary(
+    name = "coal_test_builder",
+    testonly = True,
+    src = "src/Coal/Main.pia",
+    cc_deps = ["//src/sign:native"],
+    target_compatible_with = PIA_TARGETS,
+    deps = COAL_DEPS + [":test_builder"],
 )
 
 pia_binary(
@@ -324,6 +394,43 @@ sh_test(
     data = [
         ":coal",
         "//lib/Pia/Core:Ascii.pia",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# A toolchain's library of two modules and those they import.
+pia_library_folder(
+    name = "test_library",
+    testonly = True,
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:ascii",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
+# coal with a toolchain that has a proved library: it links the library's
+# modules without proving them, by the list its builder signed, and no file
+# that the list does not have.
+sh_test(
+    name = "library_test",
+    size = "medium",
+    srcs = ["tests/library_test.sh"],
+    args = [
+        "$(rootpath :coal_test_builder)",
+        "$(rootpath :coal)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath :test_library)",
+        "$(rootpath //security/builders:test/test-builder.secret)",
+    ],
+    data = [
+        ":coal",
+        ":coal_test_builder",
+        ":test_library",
+        "//security/builders:test/test-builder.secret",
         "//tools/pia-cert",
         "//tools/piac",
     ],

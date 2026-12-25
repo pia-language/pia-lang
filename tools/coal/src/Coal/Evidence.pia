@@ -106,6 +106,28 @@ interface Evidence = sig
     ensures result.hash.lo = result.key.hi && result.hash.hi = result.hash.lo + 32
     ensures result.hash.hi <= len b
     ensures every_at b at < len b && result.every = (b.[every_at b at] = 1)
+  (** Where the file of a library's list that starts at `at` ends. *)
+  let spec item_end : (b : [u8]) -> (at : usize) -> usize
+  (** Where file i of a library's list starts, and where the list ends for
+      i = its number of files. *)
+  let spec item_at : (b : [u8]) -> (i : u32) -> usize
+  (** Whether the first k files are in b, in order of their names. *)
+  let spec items_in_order : (b : [u8]) -> (k : u32) -> bool
+  (** Whether b lists a library's files: the hash of the piac it is for is
+      b.[8 .. 40], the number of its files at 40. *)
+  let spec is_library : (b : [u8]) -> bool
+  (** Whether the field at `at` is the bytes w. *)
+  let spec says : (b : [u8]) -> (at : usize) -> (w : [u8]) -> bool
+  (** The hash that b lists for a file of this name: its 32 bytes start at
+      `hash`. None if b lists no such file, or is no list. *)
+  let item = type { index : u32; hash : usize }
+  let find_item : (b : [u8]) -> (name : [u8]) -> Pia.Core.Option.option item
+    requires small b
+    ensures (match result with
+      | Some x -> is_library b && x.index < be32 b 40 && says b (item_at b x.index) name
+                  && x.hash = field_end b (item_at b x.index)
+                  && x.hash <= len b && 32 <= len b - x.hash
+      | None -> true)
 end
 
 let span = type { lo : usize; hi : usize } where lo <= hi
@@ -419,3 +441,93 @@ let read_goal (b : [u8]) (i : u32) (at : usize) : goal
   let f = every b at in
   { key = { lo = at + 4; hi = k }; hash = { lo = k; hi = k + 32 };
     every = b.[f] = 1; next = skip_goal b at }
+
+(* A file of a library's list: its name, a field, and its hash. *)
+let spec item_end (b : [u8]) (at : usize) : usize @opaque
+= if field_end b at <= len b && 32 <= len b - field_end b at then field_end b at + 32 else max usize
+
+let spec item_at (b : [u8]) (i : u32) : usize @opaque
+  decreases i
+= if i = 0 then 44 else item_end b (item_at b (i - 1))
+
+let spec items_in_order (b : [u8]) (k : u32) : bool @opaque
+  decreases k
+= k = 0 || items_in_order b (k - 1) && item_at b k <= len b
+           && (k = 1 || after b (item_at b (k - 2)) (item_at b (k - 1)))
+
+(* "PIALIB" 0 1, a hash, how many files, and the files. *)
+let spec is_library (b : [u8]) : bool @opaque
+= named b 80 73 65 76 73 66 && 44 <= len b
+  && items_in_order b (be32 b 40) && item_at b (be32 b 40) = len b
+
+let spec says (b : [u8]) (at : usize) (w : [u8]) : bool @opaque
+= small b && field_end b at <= len b && be32 b at = len w
+  && (forall (n in 0 .. len w). b.[at + 4 + n] = w.[n])
+
+let is_said (b : [u8]) (at : usize) (w : [u8]) : bool
+  requires small b
+  ensures result = says b at w
+  with says
+= let e = field b at in
+  if e <= len b && u32_at b at = len w then
+    (let n : mutable usize = 0 in
+     while n < len w && b.[at + 4 + n] = w.[n]
+       invariant n <= len w
+       invariant forall (x in 0 .. n). b.[at + 4 + x] = w.[x]
+       decreases len w - n
+     do n <- n + 1 done;
+     n = len w)
+  else false
+
+let skip_item (b : [u8]) (at : usize) : usize
+  requires small b
+  ensures result = item_end b at
+  ensures result <= len b ==> field_end b at <= len b && result = field_end b at + 32
+  with item_end
+= let e = field b at in
+  if e <= len b && 32 <= len b - e then e + 32 else max usize
+
+let lemma one_more_item (b : [u8]) (i : u32) : unit
+  requires i < max u32
+  ensures item_at b (i + 1) = item_end b (item_at b i)
+  ensures items_in_order b (i + 1) <==> (items_in_order b i && item_at b (i + 1) <= len b
+            && (i = 0 || after b (item_at b (i - 1)) (item_at b i)))
+  with item_at, items_in_order
+= ()
+
+let lemma no_items_yet (b : [u8]) : unit
+  ensures item_at b 0 = 44 && items_in_order b 0
+  with item_at, items_in_order
+= ()
+
+let item = type { index : u32; hash : usize }
+
+(* The list is read to its end, whatever is found on the way, since only
+   the whole of it is a list. *)
+let find_item (b : [u8]) (name : [u8]) : Pia.Core.Option.option item
+  with is_library
+= if is_named b 80 73 65 76 73 66 && 44 <= len b then
+    (let n = u32_at b 40 in
+     let p : mutable usize = 44 in
+     let before : mutable usize = 0 in
+     let i : mutable u32 = 0 in
+     let found : mutable u32 = max u32 in
+     let hash : mutable usize = 0 in
+     no_items_yet b;
+     while i < n && p <= len b
+       invariant i <= n
+       invariant p <= len b ==> p = item_at b i && items_in_order b i
+       invariant p <= len b && i > 0 ==> before = item_at b (i - 1)
+       invariant found < max u32 ==> found < i && says b (item_at b found) name
+         && hash = field_end b (item_at b found) && hash <= len b && 32 <= len b - hash
+       decreases n - i
+     do
+       let e = skip_item b p in
+       let fits = e <= len b && (i = 0 || is_after b before p) in
+       one_more_item b i;
+       (if fits && is_said b p name then (found <- i; hash <- e - 32));
+       (if fits then (before <- p; p <- e) else p <- max usize);
+       i <- i + 1
+     done;
+     if p = len b && i = n && found < max u32 then Some { index = found; hash = hash } else None)
+  else None

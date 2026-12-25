@@ -52,7 +52,7 @@ interface Gate = sig
     requires g.every = (m.[Coal.Evidence.every_at m at] = 1)
     ensures result = backed k kind f m at
   (** Says that the gate opened for a module, by the number its caller gave
-      it. Only `pass` makes one, and what links a program asks for one of
+      it. Only `pass` and `admit` make one, and what links a program asks for one of
       each of its modules. *)
   let passed = type { who : u32 } @sealed
   let pass : (who : u32) -> (k : signer) -> (kind : [u8]) -> (m : [u8]) -> (files : [[u8]]) -> Pia.Core.Option.option passed
@@ -61,6 +61,27 @@ interface Gate = sig
     ensures (match result with
       | Some t -> t.who = who && (forall (i in 0 .. Coal.Evidence.goals m).
           len files.[i] <= 4000000000 && backed k kind files.[i] m (Coal.Evidence.goal_at m i))
+      | None -> true)
+
+  (** Whether the 32 bytes of l from at on are the SHA-256 of body. *)
+  let spec is_hash_of : (body : [u8]) -> (l : [u8]) -> (at : usize) -> bool
+  (** Whether the library's list l is for the piac with this hash and gives,
+      as its file i, one of this name with the hash of body. *)
+  let spec lists : (l : [u8]) -> (piac : [u8]) -> (name : [u8]) -> (body : [u8]) -> (i : u32) -> bool
+  (** Whether the list f.[12 .. e] does. *)
+  let spec lists_to : (f : [u8]) -> (e : usize) -> (piac : [u8]) -> (name : [u8]) -> (body : [u8]) -> (i : u32) -> bool
+  (** Whether k sealed the list f, as a kind, and it lists that file. *)
+  let spec vouched : (k : signer) -> (kind : [u8]) -> (f : [u8]) -> (piac : [u8]) -> (name : [u8]) -> (body : [u8]) -> bool
+  let is_vouched : (k : signer) -> (kind : [u8]) -> (f : [u8]) -> (piac : [u8]) -> (name : [u8]) -> (body : [u8]) -> bool
+    requires Coal.Evidence.small f && len kind <= 64 && len f <= 4000000000 && len body <= 4000000000
+    ensures result ==> vouched k kind f piac name body
+  (** The other way through the gate, for a module that came proved with the
+      toolchain: a builder, who had checked the proofs, sealed a list with
+      the hash of its bitcode, `body`. *)
+  let admit : (who : u32) -> (k : signer) -> (kind : [u8]) -> (f : [u8]) -> (piac : [u8]) -> (name : [u8]) -> (body : [u8]) -> Pia.Core.Option.option passed
+    requires Coal.Evidence.small f && len kind <= 64 && len f <= 4000000000 && len body <= 4000000000
+    ensures (match result with
+      | Some t -> t.who = who && vouched k kind f piac name body
       | None -> true)
 end
 
@@ -177,3 +198,59 @@ let passed = type { who : u32 } @sealed
 
 let pass (who : u32) (k : signer) (kind : [u8]) (m : [u8]) (files : [[u8]]) : Pia.Core.Option.option passed
 = if gate k kind m files then Some { who = who } else None
+
+let spec lists (l : [u8]) (piac : [u8]) (name : [u8]) (body : [u8]) (i : u32) : bool @opaque
+= Coal.Evidence.is_library l && same_hash l 8 piac 0
+  && i < Coal.Evidence.be32 l 40
+  && Coal.Evidence.says l (Coal.Evidence.item_at l i) name
+  && is_hash_of body l (Coal.Evidence.field_end l (Coal.Evidence.item_at l i))
+
+let spec is_hash_of (body : [u8]) (l : [u8]) (at : usize) : bool @opaque
+= at <= len l && 32 <= len l - at
+  && (forall (n in 0 .. 32). Coal.Sign.Crypto.digest body n = l.[at + n])
+
+let spec lists_to (f : [u8]) (e : usize) (piac : [u8]) (name : [u8]) (body : [u8]) (i : u32) : bool @opaque
+= 12 <= e && e <= len f && lists f.[12 .. e] piac name body i
+
+let spec vouched (k : signer) (kind : [u8]) (f : [u8]) (piac : [u8]) (name : [u8]) (body : [u8]) : bool @opaque
+= sealed k kind f && (exists (i : u32). lists_to f (Coal.Evidence.field_end f 8) piac name body i)
+
+(* Whether d is body's hash as the file says it at `at`. *)
+let is_digest (body : [u8]) (l : [u8]) (at : usize) : bool
+  requires len body <= 4000000000 && at <= len l && 32 <= len l - at
+  ensures result ==> is_hash_of body l at
+  with is_hash_of
+= let d : mutable [u8; 32] = zeros in
+  Coal.Sign.sha256 body d;
+  let n : mutable usize = 0 in
+  while n < 32 && d.[n] = l.[at + n]
+    invariant n <= 32
+    invariant forall (x in 0 .. n). d.[x] = l.[at + x]
+    decreases 32 - n
+  do n <- n + 1 done;
+  n = 32
+
+(* Which file of the list it is, or max u32. *)
+let find_listed (l : [u8]) (piac : [u8]) (name : [u8]) (body : [u8]) : u32
+  requires Coal.Evidence.small l && len body <= 4000000000
+  ensures result < max u32 ==> lists l piac name body result
+  with lists
+= match Coal.Evidence.find_item l name with
+  | None -> max u32
+  | Some x ->
+    if is_same_hash l 8 piac 0 && is_digest body l x.hash then x.index else max u32
+
+let find_listed_to (f : [u8]) (e : usize) (piac : [u8]) (name : [u8]) (body : [u8]) : u32
+  requires 12 <= e && e <= len f && Coal.Evidence.small f && len body <= 4000000000
+  ensures result < max u32 ==> lists_to f e piac name body result
+  with lists_to
+= find_listed f.[12 .. e] piac name body
+
+let is_vouched (k : signer) (kind : [u8]) (f : [u8]) (piac : [u8]) (name : [u8]) (body : [u8]) : bool
+  with vouched
+= match open_seal k kind f with
+  | None -> false
+  | Some s -> find_listed_to f s.hi piac name body < max u32
+
+let admit (who : u32) (k : signer) (kind : [u8]) (f : [u8]) (piac : [u8]) (name : [u8]) (body : [u8]) : Pia.Core.Option.option passed
+= if is_vouched k kind f piac name body then Some { who = who } else None

@@ -10,8 +10,9 @@ import Coal.Order.Order
 interface Plan = sig
   (** The bytes lo .. hi of a plan's text. *)
   let words = type { lo : u32; hi : u32 } where lo <= hi && hi <= 1048576
-  (** A module: its name, its file and whether it is the library's. *)
-  let unit_of = type { name : words; file : words; library : bool }
+  (** A module: its name, its file and whether it is the library's. One
+      that the toolchain has proved is `shipped`, and has no file here. *)
+  let unit_of = type { name : words; file : words; library : bool; shipped : bool }
   (** A function whose unproved goals coal.toml accepts. *)
   let leave = type { user : u32; function : words }
   let plan = type {
@@ -31,6 +32,11 @@ interface Plan = sig
       slash. *)
   let enter : (p : inout mutable plan) -> (folder : [u8]) -> (name : [u8]) -> (library : bool) -> unit
     ensures old p.count <= p.count && p.count <= old p.count + 1
+  (** Adds a module of the library that came with the toolchain. *)
+  let enter_shipped : (p : inout mutable plan) -> (name : [u8]) -> unit
+    ensures old p.count <= p.count && p.count <= old p.count + 1
+  (** Whether module m came with the toolchain. *)
+  let is_shipped : (p : plan) -> (m : u32) -> bool
   (** Adds every module below `root` in a package's `src/`: the file of root
       itself and all in the folder of its name. False if a folder could not
       be read. *)
@@ -93,9 +99,20 @@ let enter (p : inout mutable plan) (folder : [u8]) (name : [u8]) (library : bool
     p.good <- false
   else (
     p.text.[at4] <- 0;
-    p.units.[p.count] <- { name = { lo = at0; hi = at1 }; file = { lo = at1; hi = at4 + 1 }; library = library };
+    p.units.[p.count] <- { name = { lo = at0; hi = at1 }; file = { lo = at1; hi = at4 + 1 }; library = library; shipped = false };
     p.used <- at4 + 1;
     p.count <- p.count + 1)
+
+let enter_shipped (p : inout mutable plan) (name : [u8]) : unit
+= let from : usize = p.used in
+  let to' = Coal.Text.put p.text from name in
+  if p.count = 1024 || to' > 1048576 then p.good <- false
+  else (
+    p.units.[p.count] <- { name = { lo = from; hi = to' }; file = { lo = to'; hi = to' }; library = true; shipped = true };
+    p.used <- to';
+    p.count <- p.count + 1)
+
+let is_shipped (p : plan) (m : u32) : bool = m < 1024 && p.units.[m].shipped
 
 (* Whether w ends in end'. *)
 let ends_in (w : [u8]) (end' : [u8]) : bool
