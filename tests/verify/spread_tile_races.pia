@@ -1,0 +1,77 @@
+(* Tiles that overlap race (#76), so a goal fails: a tile written past its
+   end, a neighbour's cell, a tile whose size may be 0, a read of the next
+   tile, and a slice that is too long. A postcondition may not claim that
+   the loop keeps a cell it writes.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let over (dst : out mutable [u32]) (n : usize) : unit
+  requires n <= 1000 && len dst = 4 * n + 1
+= spread i in 0 .. n do for j in 0 .. 5 do dst.[4 * i + j] <- 1 done done
+
+let near (dst : out mutable [u32]) (n : usize) : unit
+  requires n <= 1000 && len dst = n + 1
+= spread i in 0 .. n do dst.[i] <- 1; dst.[i + 1] <- 2 done
+
+let same (dst : out mutable [u32]) (n : usize) (k : usize) : unit
+  requires n <= 1000 && k <= 1000 && n * k <= len dst && 0 < len dst
+= spread i in 0 .. n do dst.[i * k] <- 1 done
+
+let back (dst : inout mutable [u32]) (n : usize) : unit
+  requires n <= 1000 && len dst = 2 * n + 2
+= spread i in 0 .. n do dst.[2 * i] <- dst.[2 * i + 2] done
+
+let fill (xs : out mutable [u32]) : unit = for i in 0 .. len xs do xs.[i] <- 7 done
+
+let views (dst : out mutable [u32]) (n : usize) : unit
+  requires n <= 1000 && len dst = 4 * n + 1
+= spread i in 0 .. n do fill dst.[4 * i .. 4 * i + 5] done
+
+let lie (dst : inout mutable [u32]) (n : usize) : unit
+  requires n <= 1000 && len dst = 2 * n && 1 < n
+  ensures dst.[2] = old dst.[2]
+= spread i in 0 .. n do dst.[2 * i] <- 9 done
+
+(* Expected report, in order.
+// CHECK: spread_tile_races.pia:10:51: proved: '*' does not overflow usize [presburger]
+// CHECK: spread_tile_races.pia:10:55: proved: '+' does not overflow usize [presburger]
+// CHECK: spread_tile_races.pia:10:44: failed: the iteration owns the cell it writes in 'dst' (c in 4 * i .. 4 * i + 4)
+// CHECK-NEXT: counterexample: i = {{-?[0-9]+}}, i' = {{-?[0-9]+}}, c = {{-?[0-9]+}}, len dst = {{-?[0-9]+}}, n = {{-?[0-9]+}}
+// CHECK-NEXT: hint: iterations i = {{[0-9]+}} and i' = {{[0-9]+}} both write dst.[{{[0-9]+}}]
+// CHECK: spread_tile_races.pia:10:44: proved: the index is within bounds [presburger]
+// CHECK: spread_tile_races.pia:14:25: proved: the iteration owns the cell it writes in 'dst' (c = i) [presburger]
+// CHECK: spread_tile_races.pia:14:25: proved: the index is within bounds [presburger]
+// CHECK: spread_tile_races.pia:14:46: proved: '+' does not overflow usize [presburger]
+// CHECK: spread_tile_races.pia:14:39: failed: the iteration owns the cell it writes in 'dst' (c = i)
+// CHECK-NEXT: counterexample: i = {{-?[0-9]+}}, i' = {{-?[0-9]+}}, c = {{-?[0-9]+}}, len dst = {{-?[0-9]+}}, n = {{-?[0-9]+}}
+// CHECK-NEXT: hint: iterations i = {{[0-9]+}} and i' = {{[0-9]+}} both write dst.[{{[0-9]+}}]
+// CHECK: spread_tile_races.pia:14:39: proved: the index is within bounds [presburger]
+// CHECK: spread_tile_races.pia:18:32: proved: '*' does not overflow usize [smt]
+// CHECK: spread_tile_races.pia:18:25: failed: the iteration owns the cell it writes in 'dst' (c in k * i .. k * i + k)
+// CHECK-NEXT: counterexample: i = {{-?[0-9]+}}, i' = {{-?[0-9]+}}, c = {{-?[0-9]+}}, len dst = {{-?[0-9]+}}, n = {{-?[0-9]+}}, k = {{-?[0-9]+}}
+// CHECK-NEXT: hint: iterations i = {{[0-9]+}} and i' = {{[0-9]+}} both write dst.[{{[0-9]+}}]
+// CHECK: spread_tile_races.pia:18:25: proved: the index is within bounds [smt]
+// CHECK: spread_tile_races.pia:22:32: proved: '*' does not overflow usize [presburger]
+// CHECK: spread_tile_races.pia:22:25: proved: the iteration owns the cell it writes in 'dst' (c in 2 * i .. 2 * i + 2) [presburger]
+// CHECK: spread_tile_races.pia:22:47: proved: '*' does not overflow usize [presburger]
+// CHECK: spread_tile_races.pia:22:51: proved: '+' does not overflow usize [presburger]
+// CHECK: spread_tile_races.pia:22:40: failed: the iteration owns the cell it reads in 'dst' (c in 2 * i .. 2 * i + 2)
+// CHECK-NEXT: counterexample: i = {{-?[0-9]+}}, i' = {{-?[0-9]+}}, c = {{-?[0-9]+}}, len dst = {{-?[0-9]+}}, n = {{-?[0-9]+}}
+// CHECK-NEXT: hint: iteration i' = {{[0-9]+}} writes dst.[{{[0-9]+}}], which iteration i = {{[0-9]+}} reads
+// CHECK: spread_tile_races.pia:22:40: proved: the index is within bounds [presburger]
+// CHECK: spread_tile_races.pia:22:25: proved: the index is within bounds [presburger]
+// CHECK: spread_tile_races.pia:24:68: proved: the index is within bounds [presburger]
+// CHECK: spread_tile_races.pia:28:37: proved: '*' does not overflow usize [presburger]
+// CHECK: spread_tile_races.pia:28:46: proved: '*' does not overflow usize [presburger]
+// CHECK: spread_tile_races.pia:28:50: proved: '+' does not overflow usize [presburger]
+// CHECK: spread_tile_races.pia:28:30: proved: the slice is within bounds [presburger]
+// CHECK: spread_tile_races.pia:28:25: failed: the iteration owns every cell it passes to 'fill' of 'dst' (c in 4 * i .. 4 * i + 4)
+// CHECK-NEXT: counterexample: i = {{-?[0-9]+}}, i' = {{-?[0-9]+}}, c = {{-?[0-9]+}}, len dst = {{-?[0-9]+}}, n = {{-?[0-9]+}}
+// CHECK-NEXT: hint: iterations i = {{[0-9]+}} and i' = {{[0-9]+}} may both write dst.[{{[0-9]+}}]
+// CHECK: spread_tile_races.pia:33:32: proved: '*' does not overflow usize [presburger]
+// CHECK: spread_tile_races.pia:33:25: proved: the iteration owns the cell it writes in 'dst' (c in 2 * i .. 2 * i + 2) [presburger]
+// CHECK: spread_tile_races.pia:33:25: proved: the index is within bounds [presburger]
+// CHECK: spread_tile_races.pia:32:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: len dst = {{-?[0-9]+}}, n = {{-?[0-9]+}}
+// CHECK: 23 proved, 6 failed, 0 skipped
+*)

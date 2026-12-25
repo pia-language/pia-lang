@@ -120,24 +120,47 @@ def Contract_TriggerOp : Contract_Op<"trigger"> {
 
 def Contract_AssertOp : Contract_Op<"assert"> {
   let summary = "a goal the verifier must prove at this point";
-  let arguments = (ins I1:$predicate);
-  let assemblyFormat = "$predicate attr-dict";
+  let description = [{
+    A `spread`'s ownership goal (ADR 0060) also says which cells the access
+    reaches: `access` is the iteration, the first cell and, for a call, the
+    one after the last. `pia.races` names the buffer and `pia.var` the loop
+    variable, `pia.writes` marks a write, and `pia.passes` a call, which may
+    write or read any of the cells. They change neither the goal
+    nor its proof: a failed one is explained with two iterations that reach
+    one cell (#76).
+  }];
+  let arguments = (ins I1:$predicate, Variadic<AnyType>:$access);
+  let assemblyFormat = "$predicate (`of` $access^ `:` type($access))? attr-dict";
+  let builders = [OpBuilder<(ins "::mlir::Value":$predicate), [{
+    build($_builder, $_state, predicate, ::mlir::ValueRange());
+  }]>];
 }
 
-def Contract_HavocOthersOp : Contract_Op<"havoc_others"> {
+def Contract_HavocOthersOp
+    : Contract_Op<"havoc_others", [AttrSizedOperandSegments]> {
   let summary = "forget the cells of a buffer that another iteration owns";
   let description = [{
     At the end of a `spread` iteration (ADR 0060): every cell of `buffer`
     that iteration `iv` does not own takes an unknown value, so that the
     `spread`'s `ensures` is proved whatever the other iterations write.
     Iteration `iv` owns cell `c` when `owner[c] = iv`, or, without an
-    owner, when `c = iv`.
+    owner, when `c = iv`. An iteration may own a tile instead (#76): the
+    cells `base + size * iv .. base + size * iv + size`, or the cell `c`
+    with `c + lead = iv`. An absent `base` or `lead` is 0 and an absent
+    `size` is 1.
 
     With `pia.written`, a lambda wrote the slice `buffer` in place, and
     `iv` is a slice that holds its elements after the call.
   }];
-  let arguments = (ins AnyType:$buffer, AnyType:$iv, Optional<AnyType>:$owner);
-  let assemblyFormat = "$buffer `,` $iv (`by` $owner^)? attr-dict `:` type($buffer) `,` type($iv) (`,` type($owner)^)?";
+  let arguments = (ins AnyType:$buffer, AnyType:$iv, Optional<AnyType>:$owner,
+                       Optional<AnyType>:$base, Optional<AnyType>:$size,
+                       Optional<AnyType>:$lead);
+  let assemblyFormat = [{
+    $buffer `,` $iv (`by` $owner^ `:` type($owner))?
+    (`from` $base^ `:` type($base))? (`tile` $size^ `:` type($size))?
+    (`plus` $lead^ `:` type($lead))?
+    attr-dict `:` type($buffer) `,` type($iv)
+  }];
 }
 
 def Contract_RevealOp : Contract_Op<"reveal"> {

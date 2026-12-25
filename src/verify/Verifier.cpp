@@ -983,6 +983,20 @@ public:
   mlir::smt::AssertOp goalAssertion() const { return goalAssert_; }
   // The negated goal with its witnesses named, if it has any (#1264).
   Value leadTerm() const { return leadTerm_; }
+  // What the lead query of a spread's ownership goal shows (#76): the two
+  // iterations and the cell are its first witnesses, and the last says
+  // which access of the other iteration reaches it.
+  struct Race {
+    std::string buffer; // empty for any other goal
+    std::string var;    // the spread's variable
+    struct Kind {
+      bool writes = false; // or reads
+      bool passes = false; // the cells to a call, which may do so
+    };
+    Kind here;                // the goal's access
+    std::vector<Kind> others; // each access of the other's
+  };
+  const Race &race() const { return race_; }
   const std::vector<Decl> &leads() const { return leads_; }
   // Erases the lead query's own ops, once it is exported, so the goal's
   // query is the one it was without it.
@@ -2973,6 +2987,146 @@ public:
     --witnessDepth_;
     return out;
   }
+  // An access of a spread's body, as its ownership goal gives it.
+  struct Access {
+    contract::AssertOp op;
+    Value iv, from, to; // `to` is null for one cell
+    std::vector<Value> path;
+  };
+  std::vector<Access> accesses_;
+  // The first op made for one iteration, by the spread's variable: what a
+  // query makes from there on is that iteration's own.
+  llvm::DenseMap<Value, Operation *> spreadStart_;
+  Race race_;
+
+  void recordAccess(contract::AssertOp a) {
+    if (target_ < 0 || done_ || replay_ || a.getAccess().empty())
+      return;
+    Access x{a, term(a.getAccess()[0]), term(a.getAccess()[1]), Value(), pc_};
+    if (a.getAccess().size() > 2)
+      x.to = term(a.getAccess()[2]);
+    if (x.iv && x.from && (x.to || a.getAccess().size() == 2) &&
+        spreadStart_.count(x.iv))
+      accesses_.push_back(std::move(x));
+  }
+
+  static Race::Kind kindOf(contract::AssertOp a) {
+    return {a->hasAttr("pia.writes"), a->hasAttr("pia.passes")};
+  }
+
+  // The parameter whose contents `array` is, as the program names it.
+  std::string parameterOf(Value array) {
+    for (mlir::BlockArgument p : fn_.getArguments())
+      if (entryArrays_.lookup(p) == array)
+        return argName(p.getArgNumber());
+    return "";
+  }
+
+  // A second iteration of the spread whose access `op` is the goal, which
+  // reaches a cell that `op` does, one of the two writing it (#76). The
+  // iteration is a copy of all that the query says of the first since its
+  // body began, with constants of its own, so both run from the same
+  // state, and under the same hypotheses. Null for any other goal.
+  Value raceWitness(Operation *op, Value negated) {
+    using P = mlir::smt::BVCmpPredicate;
+    if (accesses_.empty() || accesses_.back().op != op)
+      return Value();
+    const Access here = accesses_.back();
+    Operation *start = spreadStart_.lookup(here.iv);
+    mlir::Block *block = b_.getInsertionBlock();
+    if (!start || start->getBlock() != block)
+      return Value();
+    auto name = here.op->getAttrOfType<mlir::StringAttr>("pia.races");
+    bool writes = here.op->hasAttr("pia.writes");
+    llvm::SmallVector<const Access *> others;
+    for (const Access &x : accesses_)
+      if (x.iv == here.iv &&
+          x.op->getAttrOfType<mlir::StringAttr>("pia.races") == name &&
+          (writes || x.op->hasAttr("pia.writes")))
+        others.push_back(&x);
+    if (others.empty())
+      return Value();
+
+    llvm::SmallVector<Operation *> made;
+    for (Operation *o = start; o && !(b_.getInsertionPoint() != block->end() &&
+                                      o == &*b_.getInsertionPoint());
+         o = o->getNextNode())
+      made.push_back(o);
+    mlir::IRMapping map;
+    Value race = negated;
+    for (Operation *o : made) {
+      if (auto d = mlir::dyn_cast<mlir::smt::DeclareFunOp>(o)) {
+        map.map(d.getResult(), declare(d.getType(), "", false));
+        continue;
+      }
+      if (auto a = mlir::dyn_cast<mlir::smt::AssertOp>(o)) {
+        race = andOf(race, map.lookupOrDefault(a.getInput()));
+        continue;
+      }
+      b_.clone(*o, map);
+    }
+    auto copy = [&](Value v) { return map.lookupOrDefault(v); };
+    Value otherIv = copy(here.iv);
+    race = andOf(race, notOf(eq(here.iv, otherIv)));
+
+    // The cell, in both ranges, and the other iteration's access.
+    Value cell = declare(bvType(), "", false);
+    Value which = declare(bvType(), "", false);
+    auto reaches = [&](Value from, Value to) {
+      return to ? andOf(cmp(P::sle, from, cell), cmp(P::slt, cell, to))
+                : eq(cell, from);
+    };
+    race = andOf(race, reaches(here.from, here.to));
+    Value any = boolConst(false);
+    for (auto [k, x] : llvm::enumerate(others)) {
+      Value path = eq(which, bv(k));
+      for (Value c : x->path)
+        path = andOf(path, copy(c));
+      any = orOf(any, andOf(path, reaches(copy(x->from),
+                                          x->to ? copy(x->to) : Value())));
+      race_.others.push_back(kindOf(x->op));
+    }
+    race = andOf(race, any);
+
+    auto show = [&](Value v, const std::string &as) {
+      leads_.push_back({mlir::cast<mlir::smt::DeclareFunOp>(v.getDefiningOp())
+                            .getNamePrefix()
+                            ->str(),
+                        as, sortKind(v.getType()), /*lead=*/true});
+    };
+    race_.buffer = name.getValue().str();
+    race_.var = here.op->getAttrOfType<mlir::StringAttr>("pia.var").str();
+    race_.here = kindOf(here.op);
+    leads_.clear();
+    show(here.iv, race_.var);
+    show(otherIv, race_.var + "'");
+    show(cell, "c");
+    // What each iteration reads of a parameter at its own variable, when
+    // the cell depends on it: the histogram's pixel.
+    llvm::SmallVector<Value> work{here.from};
+    llvm::SmallPtrSet<Operation *, 16> seen;
+    llvm::StringSet<> shown;
+    while (!work.empty()) {
+      Operation *d = work.pop_back_val().getDefiningOp();
+      if (!d || !seen.insert(d).second)
+        continue;
+      work.append(d->operand_begin(), d->operand_end());
+      auto read = mlir::dyn_cast<mlir::smt::ArraySelectOp>(d);
+      if (!read || read.getIndex() != here.iv)
+        continue;
+      std::string of = parameterOf(read.getArray());
+      if (of.empty() || !shown.insert(of).second)
+        continue;
+      for (Value v : {read.getResult(), copy(read.getResult())}) {
+        Value w = declare(v.getType(), "", false);
+        race = andOf(race, eq(w, v));
+        show(w, cat(of, ".[", race_.var, v == read.getResult() ? "]" : "']"));
+      }
+    }
+    show(which, "");
+    return race;
+  }
+
   unsigned witnessDepth_ = 0;
   llvm::DenseSet<Value> witnessReads_;
   // The witnesses and the calls' values at them, which only the lead query
@@ -3056,8 +3210,14 @@ public:
     mlir::Block *block = b_.getInsertionBlock();
     mlir::Block::iterator at = b_.getInsertionPoint();
     Operation *before = at == block->begin() ? nullptr : &*std::prev(at);
-    Value shown = witnessed(asked, true);
-    if (!leads_.empty()) {
+    Value race = raceWitness(op, negated);
+    Value shown = race ? Value() : witnessed(asked, true);
+    if (race) {
+      leadTerm_ = race;
+      for (Operation *o = before ? before->getNextNode() : &block->front();
+           o && (at == block->end() || o != &*at); o = o->getNextNode())
+        leadOps_.push_back(o);
+    } else if (!leads_.empty()) {
       Value led = andOf(path, notOf(shown));
       for (Value e : leadValues_)
         led = andOf(led, e);
@@ -3068,6 +3228,42 @@ public:
     }
     goalAssert_ = create<mlir::smt::AssertOp>(negated);
     done_ = true;
+    dropUnusedDefinitions();
+  }
+
+  // Assertions that only say what a fresh constant is, each with that
+  // constant, in the order they are made: the cells a spread's iteration
+  // owns, when that is a tile, and the tile's ends (#76). Some value of the
+  // constant always meets its definition, so where nothing else in a query
+  // reads it, the query holds just as well without it. The queries of a
+  // spread with no tiles stay as they are: dropping it there made them slower.
+  std::vector<std::pair<Value, Operation *>> definitions_;
+
+  // Whether an assertion other than `except` reads `v`.
+  static bool readElsewhere(Value v, Operation *except) {
+    llvm::SmallVector<Value> work{v};
+    llvm::SmallPtrSet<Operation *, 16> seen;
+    while (!work.empty())
+      for (Operation *user : work.pop_back_val().getUsers())
+        // A use under a quantifier is a use of the quantifier's value.
+        for (Operation *o = user; o && !mlir::isa<mlir::smt::SolverOp>(o);
+             o = o->getParentOp()) {
+          if (!seen.insert(o).second)
+            break;
+          if (mlir::isa<mlir::smt::AssertOp>(o) && o != except)
+            return true;
+          work.append(o->result_begin(), o->result_end());
+        }
+    return false;
+  }
+
+  void dropUnusedDefinitions() {
+    // The last first: an array's definition reads the ends of its tile.
+    for (auto &[value, made] : llvm::reverse(definitions_))
+      if (made && value.getDefiningOp<mlir::smt::DeclareFunOp>() &&
+          !readElsewhere(value, made))
+        made->erase();
+    definitions_.clear();
   }
 
   // A field buffer's copy of a load, store or slice whose bound the first
@@ -3561,17 +3757,19 @@ public:
       std::optional<Shares> shares = sharesOf(h);
       if (!cur || !before || !len || !iv || !shares)
         return true;
+      shares->nameTile(*this, iv);
       auto at = mlir::cast<mlir::smt::ArrayType>(cur.getType());
       Value keep = forallIndex([&](Value c) {
         Value in = andOf(cmp(P::sge, c, bv(0)), cmp(P::slt, c, len));
-        Value own = andIf(shares->inView(*this, c),
-                          eq(shares->iterationOf(*this, c), iv));
+        Value own = andIf(shares->inView(*this, c), shares->owns(*this, c, iv));
         return implies(
             andOf(in, own),
             eq(create<mlir::smt::ArraySelectOp>(at.getRangeType(), cur, c),
                create<mlir::smt::ArraySelectOp>(at.getRangeType(), before, c)));
       });
-      assume(keep);
+      Operation *made = assume(keep);
+      if (shares->tiled())
+        definitions_.emplace_back(cur, made);
       if (shares->whole())
         derived_[cur] = {before, Value(), shares->owner, iv};
       return true;
@@ -3638,8 +3836,14 @@ public:
     if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op)) {
       // The cells of a spread's buffer that other iterations own take
       // unknown values (ADR 0060): forall c, if the iteration owns c,
-      // the new contents at c are the old.
+      // the new contents at c are the old. In a body it is a collective, at
+      // which every iteration waits: accesses before it race with none after
+      // it, and its results are no iteration's own, so what follows is not
+      // explained with a copy of the iteration (raceWitness).
       using P = mlir::smt::BVCmpPredicate;
+      accesses_.clear();
+      if (Value v = term(h.getIv()))
+        spreadStart_.erase(v);
       Value root = rootOf(h.getBuffer());
       Value old = arrays_.lookup(root), len = lengths_.lookup(root);
       Value iv = term(h.getIv());
@@ -3648,12 +3852,13 @@ public:
         havocArray(root); // every cell unknown: sound, and stronger
         return true;
       }
+      shares->nameTile(*this, iv);
       auto at = mlir::cast<mlir::smt::ArrayType>(old.getType());
       Value fresh = declare(at, "", false);
       Value keep = forallIndex([&](Value c) {
         Value in = andOf(cmp(P::sge, c, bv(0)), cmp(P::slt, c, len));
         // A cell outside the view written is no iteration's through it.
-        Value own = eq(shares->iterationOf(*this, c), iv);
+        Value own = shares->owns(*this, c, iv);
         if (Value inView = shares->inView(*this, c))
           own = orOf(notOf(inView), own);
         return implies(
@@ -3661,7 +3866,9 @@ public:
             eq(create<mlir::smt::ArraySelectOp>(at.getRangeType(), fresh, c),
                create<mlir::smt::ArraySelectOp>(at.getRangeType(), old, c)));
       });
-      assume(keep);
+      Operation *made = assume(keep);
+      if (shares->tiled())
+        definitions_.emplace_back(fresh, made);
       if (shares->whole())
         derived_[fresh] = {old, Value(), shares->owner, iv};
       setArray(root, fresh);
@@ -3673,6 +3880,7 @@ public:
       // A spread's ownership goal names its own claim (ADR 0060).
       if (auto own = a->getAttrOfType<mlir::StringAttr>("pia.claim"))
         claim = own;
+      recordAccess(a);
       goal(ObligationKind::assert_, op,
            claim ? claim.getValue().str() : "the assertion holds",
            term(a.getPredicate()), false);
@@ -6868,8 +7076,18 @@ public:
   struct Shares {
     Value start, len;        // the view's first cell in its root, its length
     Value owner, ownerStart; // the owner array's contents, and its view
+    // A tile's (#76): where the first starts, its size, and what is added
+    // to a cell to give its iteration; each null when it changes nothing.
+    Value base, size, lead;
+    Value first, end; // of the tile nameTile names
 
-    bool whole() const { return !start && !ownerStart; }
+    // Whether iteration `i` owns cell `i`, or `owner.[i]`, of the root.
+    bool whole() const {
+      return !start && !ownerStart && !base && !size && !lead;
+    }
+
+    // Whether an iteration owns a tile (#76).
+    bool tiled() const { return base || size || lead; }
 
     // Whether the root's cell `c` is in the view; null when it always is.
     Value inView(Encoder &v, Value c) const {
@@ -6880,9 +7098,58 @@ public:
       return v.andOf(v.cmp(P::sge, k, v.bv(0)), v.cmp(P::slt, k, len));
     }
 
-    // The iteration that owns the root's cell `c`.
+    // Whether an iteration of `from .. to` owns the root's cell `c`. The
+    // products are exact: a tile's size is multiplied by the loop variable
+    // in the body too, so the encoding is wide enough (encodingWidth).
+    Value ownedIn(Encoder &v, Value c, Value from, Value to) const {
+      using P = mlir::smt::BVCmpPredicate;
+      Value k = size ? v.fromView(*this, c) : iterationOf(v, c);
+      // The number of a tile of a constant size is a term that a goal about
+      // one cell needs, to use what the spread says of each tile.
+      if (size && size.getDefiningOp<mlir::smt::BVConstantOp>()) {
+        k = v.bvBin("sdiv", k, size);
+        return v.andOf(v.cmp(P::sge, v.fromView(*this, c), v.bv(0)),
+                       v.andOf(v.cmp(P::sle, from, k), v.cmp(P::slt, k, to)));
+      }
+      if (size) {
+        from = v.bvBin("mul", size, from);
+        to = v.bvBin("mul", size, to);
+      }
+      return v.andOf(v.cmp(P::sle, from, k), v.cmp(P::slt, k, to));
+    }
+
+    // Names the ends of the tile of iteration `iv`, for `owns`: a product
+    // under a quantifier makes every goal beside it slow, and a size that is
+    // not a constant makes it a nonlinear one.
+    void nameTile(Encoder &v, Value iv) {
+      if (!size)
+        return;
+      Value from = v.bvBin("mul", size, iv);
+      Value to = v.bvBin("add", from, size);
+      if (!size.getDefiningOp<mlir::smt::BVConstantOp>())
+        for (Value *end : {&from, &to}) {
+          Value named = v.declare(v.bvType(), "", false);
+          v.definitions_.emplace_back(named, v.assertTerm(v.eq(named, *end)));
+          *end = named;
+        }
+      first = from;
+      end = to;
+    }
+
+    // Whether iteration `iv`, that of nameTile, owns the root's cell `c`.
+    Value owns(Encoder &v, Value c, Value iv) const {
+      using P = mlir::smt::BVCmpPredicate;
+      if (!size)
+        return v.eq(iterationOf(v, c), iv);
+      Value k = v.fromView(*this, c);
+      return v.andOf(v.cmp(P::sle, first, k), v.cmp(P::slt, k, end));
+    }
+
+    // The iteration that owns the root's cell `c`, without a tile's size.
     Value iterationOf(Encoder &v, Value c) const {
-      Value k = start ? v.bvBin("sub", c, start) : c;
+      Value k = v.fromView(*this, c);
+      if (lead)
+        k = v.bvBin("add", k, lead);
       if (!owner)
         return k;
       if (ownerStart)
@@ -6891,6 +7158,14 @@ public:
       return v.create<mlir::smt::ArraySelectOp>(ot.getRangeType(), owner, k);
     }
   };
+
+  // The root's cell `c` counted from the view's start and the first tile's.
+  Value fromView(const Shares &s, Value c) {
+    for (Value from : {s.start, s.base})
+      if (from)
+        c = bvBin("sub", c, from);
+    return c;
+  }
 
   // Null when a buffer is not tracked cell by cell, as a cast view is not.
   std::optional<Shares> sharesOf(contract::HavocOthersOp h) {
@@ -6914,6 +7189,11 @@ public:
       if (!out.owner || !startOf(h.getOwner(), out.ownerStart))
         return std::nullopt;
     }
+    for (auto [given, into] :
+         {std::pair{h.getBase(), &out.base}, std::pair{h.getSize(), &out.size},
+          std::pair{h.getLead(), &out.lead}})
+      if (given && !(*into = term(given)))
+        return std::nullopt;
     return out;
   }
 
@@ -6945,8 +7225,7 @@ public:
         Value in = andOf(cmp(P::sge, c, bv(0)), cmp(P::slt, c, len));
         Value kept = in;
         for (const std::optional<Shares> &view : views) {
-          Value who = view->iterationOf(*this, c);
-          Value owned = andOf(cmp(P::sle, lb, who), cmp(P::slt, who, ub));
+          Value owned = view->ownedIn(*this, c, lb, ub);
           kept = andOf(kept, notOf(andIf(view->inView(*this, c), owned)));
         }
         return implies(
@@ -7085,6 +7364,8 @@ public:
     llvm::DenseSet<Value> heldOnly;
     auto written = writtenBuffers(forOp, &heldOnly);
     Value i = declare(bvType(), "", false);
+    if (forOp->hasAttr("pia.spread") && target_ >= 0)
+      spreadStart_[i] = i.getDefiningOp();
     Value iteration = andOf(declare(boolType(), "", false),
                             andOf(cmp(P::sle, lb, i), cmp(P::slt, i, ub)));
     if (!stepConst || stepConst.value() != 1)
@@ -10815,6 +11096,7 @@ struct Query : solve::Query {
   // The lead query with spec definitions over their parameters (#618).
   std::string definedLead;
   std::vector<Encoder::Decl> leads;
+  Encoder::Race race; // of a spread's ownership goal
   std::vector<solve::Symbol> leadSymbols;
   bool reached = false;
   bool theories = false;              // it applies a theory function
@@ -11135,6 +11417,7 @@ Query buildQuery(
       leadText.clear();
     goal.getInputMutable().assign(asked);
     q.leads = enc.leads();
+    q.race = enc.race();
   }
   enc.dropLeads();
   q.decls = enc.decls();
@@ -11531,6 +11814,7 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
   // counted, not listed.
   size_t k = 0;
   std::vector<ModelValue> lead;
+  std::string which;
   static const std::vector<Encoder::Decl> none;
   for (const auto *list :
        {&answer.decls, &answer.witnesses, led ? &answer.leads : &none})
@@ -11538,11 +11822,38 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
       if (k >= v.values.size())
         break;
       std::string value = displayValue(d, v.values[k++]);
-      if (d.folded)
+      if (d.lead && d.display.empty())
+        which = value;
+      else if (d.folded)
         ++out.folded;
       else
         (d.lead ? lead : out.counterexample).push_back({d.display, value});
     }
+  // Which iterations race, and on what (#76).
+  size_t other = 0;
+  const Encoder::Race &race = job.query.race;
+  if (led && lead.size() >= 3 && !race.buffer.empty() &&
+      !llvm::StringRef(which).getAsInteger(10, other) &&
+      other < race.others.size()) {
+    std::string one = cat(lead[0].name, " = ", lead[0].value);
+    std::string two = cat(lead[1].name, " = ", lead[1].value);
+    std::string cell = cat(race.buffer, ".[", lead[2].value, "]");
+    Encoder::Race::Kind a = race.here, b = race.others[other];
+    std::string says;
+    if (a.writes && b.writes) {
+      says =
+          cat("iterations ", one, " and ", two,
+              a.passes || b.passes ? " may both write " : " both write ", cell);
+    } else {
+      if (!a.writes) {
+        std::swap(a, b);
+        std::swap(one, two);
+      }
+      says = cat("iteration ", one, a.passes ? " may write " : " writes ", cell,
+                 ", which iteration ", two, b.passes ? " may read" : " reads");
+    }
+    out.hint = out.hint.empty() ? says : cat(out.hint, "; ", says);
+  }
   out.counterexample.insert(out.counterexample.begin(), lead.begin(),
                             lead.end());
 }

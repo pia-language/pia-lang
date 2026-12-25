@@ -130,22 +130,27 @@ let shifted_view (v : borrowed inout mutable [u32]) : unit
 // CHECK: spread_views.pia:51:29: proved: the iteration owns every cell it passes to 'set0' of 'v' (label.[c] = b) [smt]
 // CHECK: spread_views.pia:51:29: proved: the precondition of 'set0' holds [presburger]
 // CHECK: spread_views.pia:59:28: failed: the iteration owns the cell it writes in 'v' (c = i)
-// CHECK-NEXT: counterexample: len v.a = {{-?[0-9]+}}
+// CHECK-NEXT: counterexample: i = {{-?[0-9]+}}, i' = {{-?[0-9]+}}, c = {{-?[0-9]+}}, len v.a = {{-?[0-9]+}}
+// CHECK-NEXT: hint: iterations i = {{[0-9]+}} and i' = {{[0-9]+}} both write v.[{{[0-9]+}}]
 // CHECK: spread_views.pia:59:28: proved: the index is within bounds [presburger]
 // CHECK: spread_views.pia:59:28: proved: the index is within bounds [presburger]
 // CHECK: spread_views.pia:63:33: proved: the slice is within bounds [presburger]
 // CHECK: spread_views.pia:63:28: failed: the iteration owns every cell it passes to 'set0' of 'v' (c = i)
-// CHECK-NEXT: counterexample: len v = {{-?[0-9]+}}
+// CHECK-NEXT: counterexample: i = {{-?[0-9]+}}, i' = {{-?[0-9]+}}, c = {{-?[0-9]+}}, len v = {{-?[0-9]+}}
+// CHECK-NEXT: hint: iterations i = {{[0-9]+}} and i' = {{[0-9]+}} may both write v.[{{[0-9]+}}]
 // CHECK: spread_views.pia:63:28: proved: the precondition of 'set0' holds [presburger]
 // CHECK: spread_views.pia:67:28: failed: the iteration owns every cell it passes to 'set0' of 'v.data' (c = i)
-// CHECK-NEXT: counterexample: len v.data = {{-?[0-9]+}}, v.n = {{-?[0-9]+}}
+// CHECK-NEXT: counterexample: i = {{-?[0-9]+}}, i' = {{-?[0-9]+}}, c = {{-?[0-9]+}}, len v.data = {{-?[0-9]+}}, v.n = {{-?[0-9]+}}
+// CHECK-NEXT: hint: iterations i = {{[0-9]+}} and i' = {{[0-9]+}} may both write v.data.[{{[0-9]+}}]
 // CHECK: spread_views.pia:67:28: proved: the precondition of 'set0' holds [presburger]
 // CHECK: spread_views.pia:71:28: failed: the iteration owns every cell it passes to 'put<u32>' of 'v' (c = i)
-// CHECK-NEXT: counterexample: len v = {{-?[0-9]+}}
+// CHECK-NEXT: counterexample: i = {{-?[0-9]+}}, i' = {{-?[0-9]+}}, c = {{-?[0-9]+}}, len v = {{-?[0-9]+}}
+// CHECK-NEXT: hint: iterations i = {{[0-9]+}} and i' = {{[0-9]+}} may both write v.[{{[0-9]+}}]
 // CHECK: spread_views.pia:71:28: proved: the precondition of 'put<u32>' holds [presburger]
 // CHECK: spread_views.pia:76:29: proved: the slice is within bounds [presburger]
 // CHECK: spread_views.pia:76:43: failed: the iteration owns the cell it writes in 'v' (c = i)
-// CHECK-NEXT: counterexample: len v = {{-?[0-9]+}}
+// CHECK-NEXT: counterexample: i = {{-?[0-9]+}}, i' = {{-?[0-9]+}}, c = {{-?[0-9]+}}, len v = {{-?[0-9]+}}
+// CHECK-NEXT: hint: iterations i = {{[0-9]+}} and i' = {{[0-9]+}} both write v.[{{[0-9]+}}]
 // CHECK: spread_views.pia:76:43: proved: the index is within bounds [presburger]
 // CHECK: spread_views.pia:81:27: proved: the slice is within bounds [presburger]
 // CHECK: spread_views.pia:82:26: failed: 'w' and 'v', which this spread's iterations share, do not overlap
@@ -157,12 +162,14 @@ let shifted_view (v : borrowed inout mutable [u32]) : unit
 // CHECK: spread_views.pia:85:29: proved: the iteration owns the cell it writes in 'v' (c = i) [presburger]
 // CHECK: spread_views.pia:85:38: proved: the slice is within bounds [presburger]
 // CHECK: spread_views.pia:85:38: failed: the iteration owns the cell it reads in 'v' (c = i)
-// CHECK-NEXT: counterexample: len v = {{-?[0-9]+}}
+// CHECK-NEXT: counterexample: i = {{-?[0-9]+}}, i' = {{-?[0-9]+}}, c = {{-?[0-9]+}}, len v = {{-?[0-9]+}}
+// CHECK-NEXT: hint: iteration i' = {{[0-9]+}} writes v.[{{[0-9]+}}], which iteration i = {{[0-9]+}} reads
 // CHECK: spread_views.pia:85:38: proved: the index is within bounds [presburger]
 // CHECK: spread_views.pia:85:29: proved: the index is within bounds [presburger]
 // CHECK: spread_views.pia:89:47: proved: the slice is within bounds [presburger]
 // CHECK: spread_views.pia:89:42: failed: the iteration owns every cell it passes to 'set0' of 'v' (label.[c] = b)
-// CHECK-NEXT: counterexample: c = {{-?[0-9]+}}, len label = {{-?[0-9]+}}, len v = {{-?[0-9]+}}, nb = {{-?[0-9]+}}
+// CHECK-NEXT: counterexample: b = {{-?[0-9]+}}, b' = {{-?[0-9]+}}, c = {{-?[0-9]+}}, len label = {{-?[0-9]+}}, len v = {{-?[0-9]+}}, nb = {{-?[0-9]+}}
+// CHECK-NEXT: hint: iterations b = {{[0-9]+}} and b' = {{[0-9]+}} may both write v.[{{[0-9]+}}]
 // CHECK: spread_views.pia:89:42: proved: the precondition of 'set0' holds [presburger]
 // CHECK: spread_views.pia:95:27: proved: the slice is within bounds [presburger]
 // CHECK: spread_views.pia:96:25: proved: the iteration owns the cell it writes in 'w' (c = i) [presburger]
