@@ -1,0 +1,11 @@
+(* A record whose field has a drop has one owner, so a lambda cannot
+   capture a copy of it, as it cannot of a value with a drop (#1805).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+let file = type { fd : u32 }
+let drop (x : moved file) : unit = ()
+let crate = type { f : file; n : u8 }
+let apply_to (f : u8 -> u8) (n : u8) : u8 = f n
+(* CHECK: capture_field_drop_errors.pia:[[@LINE+2]]:48: error: 'c' has the type crate, which is linear or has a 'drop'; move it into the lambda, as in '[moved c]', or borrow it
+*)
+let go (c : moved crate) : u8 = apply_to (let [c] (x : u8) : u8 => c.n) 3

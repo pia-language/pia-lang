@@ -1,0 +1,30 @@
+(* A value whose drop, in another module, uses a static of that module goes
+   out of scope in `made`, which names neither. `made` takes the static's
+   buffer, so its exported name is a wrapper that passes it, and a C caller
+   passes only `x` (#1792). `plain` cannot own such a value and needs no
+   wrapper.
+// RUN: piac --emit=interface -o %t %S/Inputs/drop_statics.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck --check-prefix=PROOF %s
+// RUN: piac --emit=llvm --iface-path=%t %s -o - | FileCheck %s
+*)
+module Demo.Dropper : Dropper
+import Demo.Counted.Counted { cell }
+
+interface Dropper @abi(c) = sig
+  let made : (x : u8) -> u32
+  let nested : (x : u8) -> u32
+  let plain : (x : u8) -> u8
+end
+
+let hold (x : u8) : cell u8 = { v = x }
+
+let made (x : u8) : u32 = let c : cell u8 = { v = x } in 1
+let nested (x : u8) : u32 = let c = hold x in 2
+let plain (x : u8) : u8 = x
+
+(*
+// PROOF: 0 failed, 0 skipped
+// CHECK-DAG: define {{.*}}@made(i8 {{[^,)]*}})
+// CHECK-DAG: define {{.*}}@nested(i8 {{[^,)]*}})
+// CHECK-DAG: define {{.*}}@plain(i8 {{[^,)]*}})
+*)

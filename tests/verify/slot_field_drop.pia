@@ -1,0 +1,28 @@
+(* A record with no drop of its own whose field has one is dropped by
+   dropping that field, so it has one owner, in a buffer too: moving it out
+   of a slot leaves the slot moved out of, and a second move, which would
+   drop the field twice, fails (#1805, #1227).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let closed (fd : u32) : unit ensures true = extern "closed"
+let file = type { fd : u32 }
+let drop (x : moved file) : unit = closed x.fd
+let crate = type { f : file; n : u8 }
+let eat (c : moved crate) : unit = ()
+
+let swap_in (s : borrowed inout mutable [crate]) (c : moved crate) : unit
+  requires len s = 1 && moved s.[0] = false
+  ensures len s = 1 && moved s.[0] = false
+= eat s.[0]; s.[0] <- c
+
+let twice (s : borrowed inout mutable [crate]) : unit
+  requires len s = 1 && moved s.[0] = false
+= eat s.[0];
+  eat s.[0]
+
+(*
+// CHECK-NOT: failed:
+// CHECK: slot_field_drop.pia:21:7: failed: the element is in its slot
+// CHECK-NOT: failed:
+// CHECK: 1 failed, 0 skipped
+*)

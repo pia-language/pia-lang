@@ -3146,9 +3146,19 @@ int main(int argc, char **argv) {
         first.explanations = nullptr;
         first.explainLine = 0;
         first.resolvedEmbeds = nullptr;
-        pia::syntax::Diagnostics ignored;
-        pia::irgen::generate(*tree, file, ctx, ignored, first);
-        footprints.close();
+        auto run = [&] {
+          footprints = {};
+          pia::syntax::Diagnostics ignored;
+          pia::irgen::generate(*tree, file, ctx, ignored, first);
+          footprints.close();
+        };
+        run();
+        // An entered function that reaches no state needs no wrapper.
+        bool rerun = false;
+        pia::sema::dropWrappers(
+            *tree, footprints.unreached(moduleState.maybeWrapped, rerun));
+        if (rerun)
+          run();
         irgenOptions.footprints = &footprints;
       }
       {

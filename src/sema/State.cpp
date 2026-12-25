@@ -47,6 +47,19 @@ bool isStateItem(const Node &item) {
   return mods.text.find("mutable") != std::string::npos;
 }
 
+std::vector<std::string> statesTaken(const Node &item) {
+  std::vector<std::string> out;
+  if (item.kind != NodeKind::LetItem || item.kids.empty())
+    return out;
+  const std::string &list = item.kids[0]->flags;
+  for (size_t at = 0; at < list.size();) {
+    size_t end = std::min(list.find(',', at), list.size());
+    out.push_back(list.substr(at, end - at));
+    at = end + 1;
+  }
+  return out;
+}
+
 namespace {
 
 using Errors = std::vector<std::pair<syntax::SourceLoc, std::string>>;
@@ -57,9 +70,7 @@ constexpr const char *kOldName = "__pia_old";
 
 struct Rewriter {
   std::map<std::string, const StateDecl *> states;
-  std::vector<std::string> order;                       // state names
-  std::map<std::string, std::vector<std::string>> uses; // function -> states
-  std::set<std::string> unitFns; // functions written with `()`
+  std::vector<std::string> order; // state names
 
   bool plain(const Node &n) const {
     return n.kind == NodeKind::Name && n.flags.empty();
@@ -73,44 +84,14 @@ struct Rewriter {
     return i;
   }
 
-  // Each state becomes its value, and each call of a function that takes
-  // state passes it the states it takes, first.
+  // Each state becomes its value. A call says nothing of the states its
+  // callee takes: IRGen passes them, once it has chosen the overload.
   void refs(NodePtr &n) {
     if (n->kind == NodeKind::Quote)
       return; // metaprogram code
-    if (n->kind == NodeKind::Apply && !n->kids.empty() && plain(*n->kids[0])) {
-      auto u = uses.find(n->kids[0]->text);
-      if (u != uses.end() && !u->second.empty()) {
-        for (size_t i = 1; i < n->kids.size(); ++i)
-          refs(n->kids[i]);
-        std::vector<NodePtr> kids;
-        kids.push_back(std::move(n->kids[0]));
-        for (const std::string &s : u->second)
-          kids.push_back(makeNode(NodeKind::Name, n->loc, s));
-        bool unitCall = unitFns.count(kids[0]->text) && n->kids.size() == 2 &&
-                        n->kids[1]->kind == NodeKind::Unit;
-        if (!unitCall)
-          for (size_t i = 1; i < n->kids.size(); ++i)
-            kids.push_back(std::move(n->kids[i]));
-        n->kids = std::move(kids);
-        return;
-      }
-    }
-    if (plain(*n)) {
-      if (states.count(n->text)) {
-        n = value(n->text, n->loc);
-        return;
-      }
-      auto u = uses.find(n->text);
-      if (u != uses.end() && !u->second.empty() && !unitFns.count(n->text)) {
-        NodePtr app = makeNode(NodeKind::Apply, n->loc);
-        syntax::SourceLoc loc = n->loc;
-        app->add(std::move(n));
-        for (const std::string &s : u->second)
-          app->add(makeNode(NodeKind::Name, loc, s));
-        n = std::move(app);
-        return;
-      }
+    if (plain(*n) && states.count(n->text)) {
+      n = value(n->text, n->loc);
+      return;
     }
     for (NodePtr &k : n->kids)
       refs(k);
@@ -142,35 +123,11 @@ struct Rewriter {
       scan(*k, used, written, names);
   }
 
-  NodePtr param(const StateDecl &d) const {
-    NodePtr p = makeNode(NodeKind::Param, d.loc, d.name);
-    NodePtr a = makeNode(NodeKind::Annot, d.loc);
-    // Marked, so a function that uses state is told from one that takes a
-    // buffer (sema::usesState).
-    Node *mods =
-        a->add(makeNode(NodeKind::Modifiers, d.loc, "borrowed inout mutable"));
-    mods->flags = "state";
-    NodePtr arr = makeNode(NodeKind::ArrayType, d.loc);
-    arr->add(syntax::clone(*d.type));
-    arr->add(makeNode(NodeKind::IntLit, d.loc, "1"));
-    a->add(std::move(arr));
-    a->add(makeNode(NodeKind::None, d.loc));
-    p->add(std::move(a));
-    return p;
-  }
-
   void rewrite(Node &item, const std::vector<std::string> &states,
                bool writes) {
-    Node &params = *item.kids[0];
-    std::vector<NodePtr> ps;
+    std::string &taken = item.kids[0]->flags;
     for (const std::string &s : states)
-      ps.push_back(param(*this->states.at(s)));
-    bool unit =
-        params.kids.size() == 1 && params.kids[0]->kind == NodeKind::ParamUnit;
-    if (!unit)
-      for (NodePtr &k : params.kids)
-        ps.push_back(std::move(k));
-    params.kids = std::move(ps);
+      taken += cat((taken.empty() ? "" : ","), s);
 
     Node &contracts = *item.kids[2];
     for (NodePtr &k : contracts.kids)
@@ -210,26 +167,45 @@ struct Rewriter {
     contracts.kids = std::move(before);
 
     // Between calls the invariants hold, and so at the top of every loop.
-    std::vector<NodePtr> invs;
+    Invariants invs;
     for (const std::string &s : states) {
       const StateDecl &d = *this->states.at(s);
       if (!d.invariant)
         continue;
       NodePtr inv = syntax::clone(*d.invariant);
       refs(inv);
-      invs.push_back(std::move(inv));
+      invs.emplace_back(s, std::move(inv));
     }
     if (!invs.empty())
       loops(*item.kids[3], invs);
   }
 
-  void loops(Node &n, const std::vector<NodePtr> &invs) const {
+  // The invariant of each state a function takes, by the state's name.
+  using Invariants = std::vector<std::pair<std::string, NodePtr>>;
+
+  void loops(Node &n, const Invariants &invs) const {
     if (n.kind == NodeKind::Quote)
       return;
+    // A lambda is a function of its own, which holds only the states it
+    // captures.
+    if (n.kind == NodeKind::Lambda) {
+      Invariants held;
+      for (const NodePtr &k : n.kids)
+        if (k->kind == NodeKind::Captures)
+          for (const auto &inv : invs)
+            if (std::any_of(
+                    k->kids.begin(), k->kids.end(),
+                    [&](const NodePtr &c) { return c->text == inv.first; }))
+              held.emplace_back(inv.first, syntax::clone(*inv.second));
+      for (NodePtr &k : n.kids)
+        if (!held.empty())
+          loops(*k, held);
+      return;
+    }
     if (n.kind == NodeKind::For || n.kind == NodeKind::While)
       for (NodePtr &k : n.kids)
         if (k->kind == NodeKind::LoopAnnots)
-          for (const NodePtr &inv : invs) {
+          for (const auto &[state, inv] : invs) {
             NodePtr i = makeNode(NodeKind::Invariant, inv->loc);
             i->add(syntax::clone(*inv));
             k->kids.insert(k->kids.begin(), std::move(i));
@@ -394,6 +370,7 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     rw.order.push_back(d.name);
   }
 
+  std::set<std::string> unitFns; // functions written with `()`
   std::vector<Node *> items;
   for (NodePtr &k : program.kids)
     if (k->kind == NodeKind::LetItem &&
@@ -407,36 +384,44 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
                     "'let count : mutable u32 = 0 invariant count <= 9'");
     const Node &ps = *n->kids[0];
     if (ps.kids.size() == 1 && ps.kids[0]->kind == NodeKind::ParamUnit)
-      rw.unitFns.insert(n->text);
+      unitFns.insert(n->text);
   }
   if (rw.order.empty())
     return out;
 
-  // What each definition uses and writes, directly and through calls.
+  // What each definition uses and writes, directly and through calls. The
+  // overloads of a name each have their own facts, and since only IRGen
+  // tells which one a call means, a call of the name may be of any.
   struct Facts {
     std::set<std::string> used, written, names;
   };
-  std::map<std::string, Facts> facts;
+  std::vector<Facts> own;             // of each item in `items`
+  std::map<std::string, Facts> facts; // by name, of all its overloads
   auto factsOf = [&](const Node &n) {
     Facts f;
     rw.scan(*n.kids[2], f.used, f.written, f.names);
     rw.scan(*n.kids[3], f.used, f.written, f.names);
     return f;
   };
-  for (Node *n : items)
-    facts[n->text] = factsOf(*n);
+  // Adds what `from` uses and writes to `to`; says whether it grew.
+  auto merge = [](Facts &to, const Facts &from) {
+    size_t before = to.used.size() + to.written.size();
+    to.used.insert(from.used.begin(), from.used.end());
+    to.written.insert(from.written.begin(), from.written.end());
+    return to.used.size() + to.written.size() != before;
+  };
+  for (Node *n : items) {
+    own.push_back(factsOf(*n));
+    merge(facts[n->text], own.back());
+  }
   for (bool changed = true; changed;) {
     changed = false;
-    for (auto &[name, f] : facts)
-      for (const std::string &m : f.names) {
-        auto g = facts.find(m);
-        if (g == facts.end() || g->first == name)
-          continue;
-        for (const std::string &s : g->second.used)
-          changed |= f.used.insert(s).second;
-        for (const std::string &s : g->second.written)
-          changed |= f.written.insert(s).second;
-      }
+    for (size_t i = 0; i < items.size(); ++i) {
+      for (const std::string &m : own[i].names)
+        if (auto g = facts.find(m); g != facts.end())
+          changed |= merge(own[i], g->second);
+      changed |= merge(facts[items[i]->text], own[i]);
+    }
   }
   for (const StateDecl &d : out.states) {
     if (!facts.count(kInitPrefix + d.name))
@@ -464,35 +449,25 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
         v.push_back(s);
     return v;
   };
-  for (auto &[name, f] : facts) {
-    if (f.used.empty())
-      continue;
-    rw.uses[name] = inOrder(f.used);
-    if (!f.written.empty())
-      out.writes.insert(name);
-  }
+  for (auto &[name, f] : facts)
+    if (!f.used.empty())
+      out.uses[name] = inOrder(f.used);
 
   // Rewrite. An old version uses what its own body names, plus what the
   // current definitions it calls use.
   std::vector<std::pair<Node *, std::pair<std::vector<std::string>, bool>>>
       todo;
-  for (Node *n : items) {
-    auto u = rw.uses.find(n->text);
-    todo.push_back(
-        {n,
-         {u == rw.uses.end() ? std::vector<std::string>() : u->second,
-          out.writes.count(n->text) > 0}});
-  }
+  todo.reserve(items.size());
+  for (size_t i = 0; i < items.size(); ++i)
+    todo.push_back({items[i], {inOrder(own[i].used), !own[i].written.empty()}});
   for (Node *n : extra) {
     if (n->kind != NodeKind::LetItem || isStateItem(*n))
       continue;
     Facts f = factsOf(*n);
     for (const std::string &m : f.names) {
       auto g = facts.find(m);
-      if (g == facts.end() || m == n->text)
-        continue;
-      f.used.insert(g->second.used.begin(), g->second.used.end());
-      f.written.insert(g->second.written.begin(), g->second.written.end());
+      if (g != facts.end() && m != n->text)
+        merge(f, g->second);
     }
     todo.push_back({n, {inOrder(f.used), !f.written.empty()}});
   }
@@ -503,9 +478,8 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
       continue;
     rw.rewrite(*n, w.first, w.second);
   }
-  out.uses = rw.uses;
-  for (const std::string &f : rw.unitFns)
-    if (rw.uses.count(f))
+  for (const std::string &f : unitFns)
+    if (out.uses.count(f))
       out.unitFns.insert(f);
   return out;
 }
@@ -719,7 +693,53 @@ bool replaceName(NodePtr &n, const std::string &from, NodePtr &to) {
   return false;
 }
 
+// Each `name` in `n` becomes a use of the static `name`.
+void flagState(Node &n, const std::string &name) {
+  if (n.kind == NodeKind::Name && n.flags.empty() && n.text == name)
+    n.flags = kStaticRefFlag;
+  for (NodePtr &k : n.kids)
+    flagState(*k, name);
+}
+
 } // namespace
+
+void indexStates(ModuleState &ms) {
+  for (StateDecl &d : ms.use.states) {
+    ms.states[d.name] = &d;
+    if (d.invariant) {
+      d.entryInvariant = syntax::clone(*d.invariant);
+      toValue(d.entryInvariant, d.name);
+    }
+  }
+}
+
+void addThreadedStates(const Node &program, ModuleState &ms) {
+  std::map<std::string, int> defined;
+  for (const NodePtr &k : program.kids)
+    if (k->kind == NodeKind::LetItem)
+      ++defined[k->text];
+  for (const NodePtr &k : program.kids) {
+    if (k->kind != NodeKind::LetItem ||
+        (k->text != "drop" && defined[k->text] < 2))
+      continue;
+    for (const std::string &name : statesTaken(*k)) {
+      if (ms.families.count(name))
+        continue;
+      const StateDecl &d = *ms.states.at(name);
+      StaticFamily f;
+      f.name = name;
+      f.isState = true;
+      f.type = syntax::clone(*d.type);
+      if (d.invariant) {
+        f.invariant = syntax::clone(*d.entryInvariant);
+        flagState(*f.invariant, name);
+      }
+      f.init = d.init;
+      f.loc = d.loc;
+      ms.families[name] = std::move(f);
+    }
+  }
+}
 
 std::map<std::string, StaticFamily>
 rewriteStatics(Node &program, const std::set<std::string> &declared,
@@ -906,21 +926,16 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       for (const NodePtr &sig : k->kids)
         if (sig->kind == NodeKind::SigVal)
           listed.insert(sig->text);
-  std::map<std::string, NodePtr> before;
+  // Each overload of a name an interface lists is entered on its own.
+  std::map<std::string, std::vector<NodePtr>> before;
   for (const NodePtr &k : program.kids)
     if (k->kind == NodeKind::LetItem && listed.count(k->text) &&
         !isStateItem(*k))
-      before[k->text] = syntax::clone(*k);
+      before[k->text].push_back(syntax::clone(*k));
 
   out.use =
       rewriteState(program, {}, [](const Node &) { return true; }, errors);
-  for (StateDecl &d : out.use.states) {
-    out.states[d.name] = &d;
-    if (d.invariant) {
-      d.entryInvariant = syntax::clone(*d.invariant);
-      toValue(d.entryInvariant, d.name);
-    }
-  }
+  indexStates(out);
   for (NodePtr &k : program.kids) {
     if (k->kind != NodeKind::LetItem || k->text.rfind(kInitPrefix, 0) != 0)
       continue;
@@ -939,9 +954,11 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     decl.init = {0};
   }
 
+  addThreadedStates(program, out);
+
   const std::string setup = init ? init->setup : "";
   if (!setup.empty() && listed.count(setup))
-    errors.emplace_back(before[setup]->loc,
+    errors.emplace_back(before[setup][0]->loc,
                         cat("'", setup,
                             "' is the module's @init, which the launch runs "
                             "once before 'main'; nothing else calls it, so "
@@ -961,103 +978,34 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   bool exportInit = ownInit && init && !init->module.empty();
 
   // With statics of generic types, any entered function may reach one
-  // through a call, which only IRGen can tell, so each gets a wrapper.
+  // through a call, or a drop that no name in it shows (#1792), which only
+  // IRGen can tell. So each gets a wrapper, and dropWrappers takes away
+  // those that IRGen's first run finds no use for.
   std::map<std::string, std::string> renamed;
   // A spec function or lemma is never entered at run time, so it needs none.
   auto entered = [](const Node &item) {
     return item.flags.find("spec") == std::string::npos &&
            item.flags.find("lemma") == std::string::npos;
   };
-  // Another module's statics are reached only through that module's
-  // generic bodies, which this one instantiates: a function that cannot
-  // reach one of those, through the functions it names, needs no wrapper,
-  // and a wrapper would cost every caller a call.
-  bool ownFamilies = false;
-  std::set<std::string> owners;
-  for (const auto &[name, f] : out.families) {
-    if (f.module.empty())
-      ownFamilies = true;
-    else
-      owners.insert(f.module);
-  }
-  // A body names its own module's functions, and a requirement a concept
-  // promises, by their last names alone (`inner x`, not `Middle.inner x`).
-  // IRGen finds the function from the types, so here such a name stands for
-  // every function of that last name, unless the body's module has its own
-  // or the body binds the name to a value.
-  auto last = [](const std::string &name) {
-    return name.substr(name.rfind('.') + 1);
-  };
-  std::set<std::string> all, reaching, bare;
-  auto reach = [&](const std::string &name) {
-    bare.insert(last(name));
-    return reaching.insert(name).second;
-  };
-  for (const NodePtr &k : program.kids) {
-    if (k->kind != NodeKind::LetItem)
-      continue;
-    all.insert(k->text);
-    if (std::string from = importedFrom(*k); owners.count(from))
-      reach(k->text);
-  }
-  // `from` is the module of the body `n` is in, empty for this one, and
-  // `bound` the names the body binds.
-  std::map<const Node *, std::set<std::string>> binders;
-  const std::set<std::string> *bound = nullptr;
-  std::function<bool(const Node &, const std::string &)> mentions =
-      [&](const Node &n, const std::string &from) {
-        if (n.kind == NodeKind::Quote || n.kind == NodeKind::Interface)
-          return false;
-        if (n.kind == NodeKind::Name && n.flags.empty()) {
-          std::string own = from.empty() ? n.text : cat(from, ".", n.text);
-          if (reaching.count(n.text) || reaching.count(own) ||
-              (!all.count(own) && !bound->count(n.text) && bare.count(n.text)))
-            return true;
-        }
-        for (const NodePtr &k : n.kids)
-          if (mentions(*k, from))
-            return true;
-        return false;
-      };
-  auto binds = [](const Node &item) {
-    std::set<std::string> out;
-    syntax::preorder(item, [&](const Node &n) {
-      if (n.kind == NodeKind::Param || n.kind == NodeKind::LetIn ||
-          n.kind == NodeKind::PVar || n.kind == NodeKind::PAs ||
-          n.kind == NodeKind::Binder || n.kind == NodeKind::RangeBinder)
-        out.insert(n.text);
-      return true;
-    });
-    return out;
-  };
-  for (bool grew = !reaching.empty(); grew;) {
-    grew = false;
-    for (const NodePtr &k : program.kids) {
-      if (k->kind != NodeKind::LetItem || reaching.count(k->text))
-        continue;
-      auto [at, fresh] = binders.try_emplace(k.get());
-      if (fresh)
-        at->second = binds(*k);
-      bound = &at->second;
-      if (mentions(*k, importedFrom(*k)))
-        grew |= reach(k->text);
-    }
-  }
-  auto reaches = [&](const std::string &name) {
-    return ownFamilies || reaching.count(name) > 0;
-  };
-  for (auto &[name, item] : before)
-    if (out.use.uses.count(name) ||
-        (!out.families.empty() && !isGenericItem(*item) && entered(*item) &&
-         reaches(name)) ||
-        (name == "main" && launch))
+  for (auto &[name, items] : before)
+    if (out.use.uses.count(name) || (name == "main" && launch)) {
       renamed[name] = kStatefulPrefix + name;
+    } else if (!out.families.empty() &&
+               std::any_of(items.begin(), items.end(),
+                           [&](const NodePtr &item) {
+                             return !isGenericItem(*item) && entered(*item);
+                           })) {
+      renamed[name] = kStatefulPrefix + name;
+      out.maybeWrapped.insert(name);
+    }
   if (renamed.empty() && !exportInit)
     return out;
   for (NodePtr &k : program.kids) {
     // Another module's generic body calls its own module's functions,
     // whatever this module names its own.
-    if (k->flags.find("from:") != std::string::npos)
+    if (k->flags.find("from:") != std::string::npos ||
+        (k->kind != NodeKind::LetItem &&
+         k->text.find('.') != std::string::npos))
       continue;
     if (k->kind == NodeKind::LetItem && renamed.count(k->text))
       k->text = renamed[k->text];
@@ -1121,12 +1069,6 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       s.append(d).append(".[0] <- ").append(kInitPrefix).append(d).append("; ");
     return s;
   };
-  auto setupCall = [&]() {
-    std::string s = setup;
-    for (const std::string &st : statesOf(setup))
-      s += cat(" ", st);
-    return s; // one that takes no state is called by its bare name
-  };
   // A failed @init says which module and what error, on standard error.
   bool fallible = init && !init->error.empty();
   if (fallible) {
@@ -1161,9 +1103,9 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     if (setup.empty())
       return ok;
     if (!fallible)
-      return cat(setupCall(), "; ", ok);
-    return cat("match ", setupCall(), " with | Ok -> ", ok, " | Err _ -> (",
-               say(), "; ", failed, ")");
+      return cat(setup, "; ", ok);
+    return cat("match ", setup, " with | Ok -> ", ok, " | Err _ -> (", say(),
+               "; ", failed, ")");
   };
   auto boundFlag = [&](const std::vector<std::string> &states) {
     std::string flag = "state_entry:";
@@ -1257,8 +1199,15 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       program.kids.push_back(std::move(item));
     }
 
-  for (auto &[name, inner] : renamed) {
-    NodePtr w = std::move(before[name]);
+  // One wrapper for each overload, which IRGen's call resolution matches
+  // to its own by the parameters they share.
+  std::vector<std::pair<std::string, NodePtr>> wrappers;
+  for (auto &[name, items] : before)
+    if (renamed.count(name))
+      for (NodePtr &item : items)
+        wrappers.emplace_back(name, std::move(item));
+  for (auto &[name, w] : wrappers) {
+    const std::string &inner = renamed[name];
     for (const NodePtr &c : w->kids[2]->kids)
       if (namesAny(*c, out.states))
         errors.emplace_back(c->loc,
@@ -1269,9 +1218,8 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     syntax::SourceLoc at = w->kids[3]->loc;
     NodePtr call = makeNode(NodeKind::Apply, at);
     call->add(makeNode(NodeKind::Name, at, inner));
+    // IRGen passes the states the wrapper binds.
     const std::vector<std::string> &states = statesOf(name);
-    for (const std::string &st : states)
-      call->add(makeNode(NodeKind::Name, at, st));
     const Node &ps = *w->kids[0];
     bool unit = ps.kids.size() == 1 && ps.kids[0]->kind == NodeKind::ParamUnit;
     // Type and region parameters are deduced at the call, not passed
@@ -1355,6 +1303,28 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     program.kids.push_back(std::move(w));
   }
   return out;
+}
+
+void dropWrappers(Node &program, const std::set<std::string> &names) {
+  if (names.empty())
+    return;
+  program.kids.erase(std::remove_if(program.kids.begin(), program.kids.end(),
+                                    [&](const NodePtr &k) {
+                                      return k->kind == NodeKind::LetItem &&
+                                             names.count(k->text) &&
+                                             k->flags.find("state_entry:") !=
+                                                 std::string::npos;
+                                    }),
+                     program.kids.end());
+  std::map<std::string, std::string> back;
+  for (const std::string &name : names)
+    back[kStatefulPrefix + name] = name;
+  for (NodePtr &k : program.kids) {
+    if (k->kind == NodeKind::LetItem)
+      if (auto b = back.find(k->text); b != back.end())
+        k->text = b->second;
+    renameCalls(*k, back);
+  }
 }
 
 void addLoopInvariant(Node &n, const Node &pred) {
