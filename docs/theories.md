@@ -417,7 +417,7 @@ A test has a handful of events, so the lemma is finite. `litmus` numbers the eve
 
 **Where Pia differs from RC11.** Two of RC11's rules are stronger than what plain Armv8 instructions give, so `Memory` asks the program to say where it needs them (ADR 0052, notes from step 3). Release sequences are C++20's: a release store and the read-modify-writes that read it, not later stores of the same thread. And no value comes out of thin air only along orders the program asked for: `ord ∪ rf` is acyclic, where `ord` is program order from a load that acquires or that is written `@ordered (atomic_load relaxed c)` (`load_ordered` in a litmus test). So relaxed load buffering is allowed, as on Armv8, and is forbidden once the loads are `@ordered`, which costs a branch on arm64 and nothing on x86_64.
 
-[tests/memory/](https://github.com/pia-language/pia-lang/tree/main/tests/memory) is the battery, one file per family: message passing with every pairing of orders and fences, store buffering, load buffering, the four coherence shapes, read-modify-write atomicity and release sequences, WRC, ISA2, IRIW, S, R and 2+2W, and races. Each expected result is RC11's. When tasks land, each test also becomes a program of spawned tasks with the same outcomes, for the model checker.
+[tests/memory/](https://github.com/pia-language/pia-lang/tree/main/tests/memory) is the battery, one file per family: message passing with every pairing of orders and fences, store buffering, load buffering, the four coherence shapes, read-modify-write atomicity and release sequences, WRC, ISA2, IRIW, S, R and 2+2W, and races. Each expected result is RC11's. Every test but the races also runs as code: `//tests/memory:litmus_test` compiles its threads with `piac`, runs them together on real cores over hundreds of thousands of copies of its locations, and fails if one ends with an outcome that RC11, or the hardware model of the machine it is on, forbids. It prints how often each allowed outcome showed. CI runs it on x86_64 Linux for every pull request and on Apple silicon for every tested commit on `main`, and never takes a cached result, since the machine can change when nothing in the repository has. When tasks land, each test also becomes a program of spawned tasks with the same outcomes, for the model checker.
 
 ## State machines
 
@@ -870,6 +870,8 @@ let vector_width (x : u8) : usize
 ```
 
 [tests/codegen/target_values.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/target_values.pia) checks the values each target compiles to.
+
+The models are also asked of the machine. `//tests/target:target_test` is compiled by `piac` like any program and compares each value of its target's model with what the computer it runs on reports: the page size from the kernel, the alignment `malloc` gives over thousands of sizes, the cache line and cache sizes, the widest vector, the flags an atomic add leaves, and the address space a heap may reserve. A value that stands for the smallest part, such as `l1d_bytes`, must be no more than the machine has, and the others must be equal. A fact added to the theory with no question for the machine fails the test too. CI runs it every time on both targets.
 
 ## Counting over a buffer
 
