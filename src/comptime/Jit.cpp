@@ -105,11 +105,9 @@ std::string codeKey(mlir::ModuleOp module,
   return llvm::toHex(digest, /*LowerCase=*/true);
 }
 
-// An engine over an object compiled before, linked as MLIR's
-// ExecutionEngine links what it compiles: RuntimeDyld, with symbols the
-// object does not define taken from the process.
-llvm::Expected<std::unique_ptr<llvm::orc::LLJIT>>
-loadObject(std::unique_ptr<llvm::MemoryBuffer> object) {
+} // namespace
+
+llvm::Expected<std::unique_ptr<llvm::orc::LLJIT>> objectLinker() {
   initHostTarget();
   bool aarch64 = llvm::Triple(llvm::sys::getProcessTriple()).isAArch64();
   auto jit =
@@ -133,6 +131,17 @@ loadObject(std::unique_ptr<llvm::MemoryBuffer> object) {
   if (!process)
     return process.takeError();
   (*jit)->getMainJITDylib().addGenerator(std::move(*process));
+  return std::move(*jit);
+}
+
+namespace {
+
+// An engine over an object compiled before.
+llvm::Expected<std::unique_ptr<llvm::orc::LLJIT>>
+loadObject(std::unique_ptr<llvm::MemoryBuffer> object) {
+  auto jit = objectLinker();
+  if (!jit)
+    return jit.takeError();
   if (llvm::Error e = (*jit)->addObjectFile(std::move(object)))
     return std::move(e);
   return std::move(*jit);

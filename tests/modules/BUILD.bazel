@@ -25,6 +25,20 @@ exports_files([
     "Inputs/pixels.pia",
 ])
 
+# The modules that REPL cells import (tests/repl/import_test.py).
+filegroup(
+    name = "import_inputs",
+    srcs = [
+        "Inputs/init_alpha.pia",
+        "Inputs/init_fails.pia",
+        "Inputs/init_mid.pia",
+        "Inputs/init_zulu.pia",
+        "Inputs/pixels.pia",
+        "Inputs/tally_statics.pia",
+    ],
+    visibility = ["//tests/repl:__pkg__"],
+)
+
 # Separate compilation end to end, on each target: Blend imports
 # Image.Pixels, each is proved and compiled on its own, and a C harness
 # calls Blend's entry point, which calls into Image.Pixels.

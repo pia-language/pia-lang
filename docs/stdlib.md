@@ -372,7 +372,7 @@ Any module may declare foreign functions, for its own C libraries as well as POS
 - **Foreign memory is seen through `unsafe view addr n`.** It is the slice of the `n` elements at the address `addr`, such as the pages a foreign `mmap` returned; its element type comes from the context, as in `let mem : [u8] = unsafe view addr n`. The caller vouches that the memory is there and overlaps no other buffer. The verifier sees a new buffer of `n` elements with unknown contents, so a read proves nothing until the code writes it, and the trust report lists each view (tests/codegen/pages.pia).
 - **`unsafe` is not a way around proof goals.** An `unsafe` call still has its arguments checked against their types, and every goal around it is proved as usual. It only marks that the callee's behaviour is taken on trust.
 
-Implemented (#55) for parameters of integer, bool and integer-buffer types and integer, bool or unit results: see [codegen.md](codegen.md#foreign-functions). `addr`, `view` and `addr_of` come next.
+Implemented (#55) for parameters of integer, bool and integer-buffer types, with an `inout` or `out` integer or bool passed by address, and integer, bool or unit results: see [codegen.md](codegen.md#foreign-functions). `addr`, `view` and `addr_of` come next.
 
 `unsafe` is a core form, like `extern`, not a block: it marks one call, so the trusted surface stays as small as the call. Rust's `unsafe` blocks and Verus's `assume_specification` are the prior art. Pia's version is narrower than Rust's, since a contracted foreign call needs no `unsafe` at all.
 
