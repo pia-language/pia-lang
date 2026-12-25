@@ -1,0 +1,6 @@
+(* `main` only reads the command line (#547): its parameter is not one it
+   could write.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+// CHECK: main_writes_args_errors.pia:6:11: error: 'main' takes nothing, or the command line as one read-only parameter, 'main (args : {{\[\[}}u8]])'
+*)
+let main (args : inout mutable [[u8]]) : unit = ()

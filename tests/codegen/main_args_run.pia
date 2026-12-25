@@ -1,0 +1,33 @@
+(* `main` given the command line (#547): one byte slice for each argument,
+   the program's own name first. An argument is bytes, not text: the last
+   one here is not UTF-8. `seen` is computed when the program starts, so
+   the launch (ADR 0033) passes `args` through to `main`. The exit status,
+   which a `u8` result gives as it is, says which check failed; 200 is
+   none (main_args_run_test.sh). *)
+
+let half (x : int{0..2000}) : u32 = x / 2
+let seen : mutable u32 invariant seen <= 1000 = half 20
+
+let same (xs : [u8]) (ys : [u8]) : bool
+  ensures result = (len xs = len ys && forall k in 0 .. len xs. xs.[k] = ys.[k])
+=
+  if len xs <> len ys then false
+  else (
+    let i : mutable usize = 0 in
+    while i < len xs && xs.[i] = ys.[i]
+      invariant i <= len xs
+      invariant forall k in 0 .. i. xs.[k] = ys.[k]
+      decreases len xs - i
+    do i <- i + 1 done;
+    i = len xs)
+
+let main (args : [[u8]]) : u8 =
+  let tally : [u8; 5] = [116; 97; 108; 108; 121] in
+  let last : [u8; 4] = [104; 195; 169; 255] in
+  if seen <> 10 then 1
+  else if len args <> 4 then 2
+  else if len args.[0] = 0 then 3
+  else if same args.[1] tally = false then 4
+  else if len args.[2] <> 0 then 5
+  else if same args.[3] last = false then 6
+  else 200
