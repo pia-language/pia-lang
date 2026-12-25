@@ -1,6 +1,6 @@
 #!/bin/sh
 # Coal.Evidence, coal's proved reader of verdicts and manifests, against the
-# compiler's own (`piac --solve --show`), on what piac and pia-solve write,
+# compiler's own (`pia-solve --show`), on what piac and pia-solve write,
 # sealed and not, and on the same files damaged. Both must take the same
 # files, and read the same from them.
 set -eu
@@ -39,7 +39,7 @@ done
 expect() {
   : >"$work/want"
   want=3
-  "$piac" --solve --show "$1" >"$work/shown" 2>/dev/null || return 0
+  "$solve" --show "$1" >"$work/shown" 2>/dev/null || return 0
   case $(head -1 "$work/shown") in
   pia-verdict)
     want=1
