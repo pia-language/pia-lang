@@ -94,7 +94,8 @@ for at in 0 20 60 84 -1 -100 -3000; do
   [ "$at" -ge 0 ] || at=$((size + at))
   old=$(od -An -v -tu1 -j "$at" -N 1 "$work/good/$first" | tr -d ' ')
   {
-    head -c "$at" "$work/good/$first"
+    # macOS's head takes no count of 0.
+    [ "$at" = 0 ] || head -c "$at" "$work/good/$first"
     # shellcheck disable=SC2059
     printf "$(printf '\\%03o' $((old ^ 1)))"
     tail -c +$((at + 2)) "$work/good/$first"

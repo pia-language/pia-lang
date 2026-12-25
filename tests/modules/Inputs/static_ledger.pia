@@ -1,0 +1,65 @@
+module Demo.Ledger : Ledger
+
+interface Ledger = sig
+  let acc = type { w0 : u64; w1 : u64; w2 : u64; w3 : u64; w4 : u64; w5 : u64; w6 : u64; w7 : u64; w8 : u64; w9 : u64; seen : [u8] }
+  let bank = let (t : type) => type { v : t }
+  let same : (n : u64) -> u64
+  let reset : (n : u64) -> u64
+  let peek : (n : u64) -> u64
+  let bump_same : (t : type) -> (y : t) -> (q : inout mutable acc) -> (x : u64) -> (d : u8) -> unit
+  let bump_reset : (t : type) -> (y : t) -> (q : inout mutable acc) -> (x : u64) -> (d : u8) -> unit
+  let bump_peek : (t : type) -> (y : t) -> (q : inout mutable acc) -> (x : u64) -> (d : u8) -> unit
+  let calm : (t : type) -> (y : t) -> (x : u64) -> (d : u8) -> u64
+  let clash : (t : type) -> (y : t) -> (x : u64) -> (d : u8) -> u64
+  let glance : (t : type) -> (y : t) -> (x : u64) -> (d : u8) -> u64
+end
+
+let acc = type { w0 : u64; w1 : u64; w2 : u64; w3 : u64; w4 : u64; w5 : u64; w6 : u64; w7 : u64; w8 : u64; w9 : u64; seen : [u8] }
+let bank = let (t : type) => type { v : t }
+let bank.acc (t : type) : mutable acc = { w0 = 1; w1 = 2; w2 = 3; w3 = 4; w4 = 5; w5 = 6; w6 = 7; w7 = 8; w8 = 9; w9 = 10; seen = [] }
+
+let same (n : u64) : u64 = n / 3
+
+let reset (n : u64) : u64
+= let q : mutable = bank.acc u8 in
+  q.w0 <- n;
+  bank.acc u8 <- q;
+  n
+
+let peek (n : u64) : u64 = (bank.acc u8).w0 ^ n
+
+let bump_same (t : type) (y : t) (q : inout mutable acc) (x : u64) (d : u8) : unit
+  decreases d
+= q.w0 <- q.w0 +| same x;
+  q.w9 <- q.w9 ^ q.w0;
+  if d = 0 then () else bump_same y q (x / 2) (d - 1)
+
+let bump_reset (t : type) (y : t) (q : inout mutable acc) (x : u64) (d : u8) : unit
+  decreases d
+= q.w0 <- q.w0 +| reset x;
+  q.w9 <- q.w9 ^ q.w0;
+  if d = 0 then () else bump_reset y q (x / 2) (d - 1)
+
+let bump_peek (t : type) (y : t) (q : inout mutable acc) (x : u64) (d : u8) : unit
+  decreases d
+= q.w0 <- q.w0 +| peek x;
+  q.w9 <- q.w9 ^ q.w0;
+  if d = 0 then () else bump_peek y q (x / 2) (d - 1)
+
+let calm (t : type) (y : t) (x : u64) (d : u8) : u64
+= let q : mutable = bank.acc t in
+  bump_same y q x d;
+  bank.acc t <- q;
+  x
+
+let clash (t : type) (y : t) (x : u64) (d : u8) : u64
+= let q : mutable = bank.acc t in
+  bump_reset y q x d;
+  bank.acc t <- q;
+  x
+
+let glance (t : type) (y : t) (x : u64) (d : u8) : u64
+= let q : mutable = bank.acc t in
+  bump_peek y q x d;
+  bank.acc t <- q;
+  x

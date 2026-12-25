@@ -140,8 +140,9 @@ struct Layout {
 class Types {
 public:
   Types(mlir::MLIRContext *ctx, mlir::DictionaryAttr cases, uint64_t ptrBits,
-        mlir::DictionaryAttr boxes = {})
-      : ctx_(ctx), cases_(cases), boxes_(boxes), ptrBits_(ptrBits) {}
+        mlir::DictionaryAttr boxes = {}, mlir::ArrayAttr frames = {})
+      : ctx_(ctx), cases_(cases), boxes_(boxes), frames_(frames),
+        ptrBits_(ptrBits) {}
 
   Layout get(mlir::Type t) {
     if (auto i = mlir::dyn_cast<pia::IntType>(t)) {
@@ -277,6 +278,10 @@ private:
       l.align = std::max(l.align, f.align);
     }
     l.size = llvm::alignTo(l.size, l.align);
+    if (mlir::DictionaryAttr f = frameOf(r)) {
+      l.type = frame(r, f, members, l.size);
+      return l;
+    }
     l.type = composite(llvm::dwarf::DW_TAG_structure_type, name, {}, l.size,
                        members);
     if (auto held =
@@ -284,6 +289,235 @@ private:
       if (DITypeAttr t = box(name, l.size, held))
         l.type = t;
     return l;
+  }
+
+  // What `splitGenerators` found that the frame `r` holds, if it is one
+  // (`debugFrame` in src/transforms/Generators.cpp).
+  mlir::DictionaryAttr frameOf(pia::RecordType r) {
+    if (frames_)
+      for (mlir::Attribute a : frames_)
+        if (auto d = mlir::cast<mlir::DictionaryAttr>(a);
+            d.getAs<mlir::TypeAttr>("type").getValue() == r)
+          return d;
+    return {};
+  }
+
+  // A member of a frame, at an offset in bits, and the scalars it holds,
+  // named as `p.x` from it.
+  struct Part {
+    std::string name;
+    DITypeAttr type;
+    uint64_t size = 0, offset = 0;
+    std::vector<Part> scalars;
+  };
+
+  // A struct or union of `parts` that starts at `base`. lldb reads no
+  // struct whose members overlap, so locals that are one value share an
+  // anonymous union, and a record whose fields lie among another's is its
+  // scalars.
+  Part together(unsigned tag, llvm::StringRef name, const std::string &type,
+                std::vector<Part> parts, std::optional<uint64_t> base = {}) {
+    Part out;
+    out.name = name.str();
+    for (const Part &p : parts)
+      if (p.scalars.empty()) {
+        out.scalars.push_back(p);
+      } else {
+        for (Part leaf : p.scalars) {
+          leaf.name = cat(p.name, ".", leaf.name);
+          out.scalars.push_back(std::move(leaf));
+        }
+      }
+    auto byOffset = [](const Part &x, const Part &y) {
+      return x.offset < y.offset;
+    };
+    llvm::stable_sort(parts, byOffset);
+    uint64_t end = 0;
+    for (size_t i = 0; i < parts.size(); ++i) {
+      if (tag == llvm::dwarf::DW_TAG_structure_type && i &&
+          parts[i].offset < end && parts[i].offset != parts[i - 1].offset) {
+        parts = out.scalars;
+        llvm::stable_sort(parts, byOffset);
+        break;
+      }
+      end = std::max(end, parts[i].offset + parts[i].size);
+    }
+    out.offset = base.value_or(parts.front().offset);
+    end = out.offset;
+    auto member = [&](const Part &p, uint64_t from) {
+      return mlir::cast<mlir::LLVM::DINodeAttr>(derived(
+          llvm::dwarf::DW_TAG_member, p.name, p.type, p.size, p.offset - from));
+    };
+    llvm::SmallVector<mlir::LLVM::DINodeAttr> members;
+    for (size_t i = 0; i < parts.size();) {
+      size_t j = i;
+      Part same;
+      llvm::SmallVector<mlir::LLVM::DINodeAttr> shared;
+      for (; j < parts.size() && parts[j].offset == parts[i].offset; ++j) {
+        shared.push_back(member(parts[j], parts[i].offset));
+        same.size = std::max(same.size, parts[j].size);
+      }
+      same.offset = parts[i].offset;
+      end = std::max(end, same.offset + same.size);
+      if (j - i == 1 || tag != llvm::dwarf::DW_TAG_structure_type) {
+        for (; i < j; ++i)
+          members.push_back(member(parts[i], out.offset));
+        continue;
+      }
+      same.type =
+          composite(llvm::dwarf::DW_TAG_union_type, "", {}, same.size, shared);
+      members.push_back(member(same, out.offset));
+      i = j;
+    }
+    out.size = end - out.offset;
+    out.type = composite(tag, type, {}, out.size, members);
+    return out;
+  }
+
+  // A generator's frame (#77), as what it means and not as the words it is:
+  //
+  //   { state; item; params { n; .. }; locals { line_5 { i; .. }; .. } }
+  //
+  // `state` is an enumeration, `ended` or the line of the `yield` the
+  // generator is stopped at. `locals` is a union with a struct for each
+  // `yield` that has locals to resume with, by the same name, since a slot
+  // of the frame holds one local at one `yield` and another at the next.
+  DITypeAttr frame(pia::RecordType r, mlir::DictionaryAttr info,
+                   llvm::ArrayRef<mlir::LLVM::DINodeAttr> fields,
+                   uint64_t bits) {
+    constexpr unsigned structure = llvm::dwarf::DW_TAG_structure_type;
+    std::string name = sema::typeName(r);
+    // `gen'state`, `gen'item`, a `gen'n` for each parameter, and the slots,
+    // `gen'slot0` and on, which come last.
+    std::vector<Part> parts, params;
+    llvm::SmallVector<uint64_t> slots;
+    for (mlir::LLVM::DINodeAttr field : fields) {
+      auto d = mlir::cast<mlir::LLVM::DIDerivedTypeAttr>(field);
+      Part p;
+      llvm::StringRef n = d.getName().getValue();
+      n.consume_front("gen'");
+      p.name = n.str();
+      p.type = d.getBaseType();
+      p.size = d.getSizeInBits();
+      p.offset = d.getOffsetInBits();
+      if (parts.size() < 2)
+        parts.push_back(std::move(p));
+      else if (p.name == cat("slot", slots.size()))
+        slots.push_back(p.offset);
+      else
+        params.push_back(std::move(p));
+    }
+    std::vector<Part> places;
+    llvm::SmallVector<mlir::LLVM::DINodeAttr> states;
+    auto state = [&](llvm::StringRef shown, uint64_t value) {
+      states.push_back(mlir::LLVM::DIEnumeratorAttr::get(
+          ctx_, str(shown),
+          mlir::IntegerAttr::get(mlir::IntegerType::get(ctx_, 64), value),
+          /*isUnsigned=*/true));
+    };
+    state("ended", 0);
+    std::set<std::string> taken;
+    for (auto [k, a] : llvm::enumerate(info.getAs<mlir::ArrayAttr>("yields"))) {
+      auto yield = mlir::cast<mlir::DictionaryAttr>(a);
+      mlir::FileLineColLoc at = fileLoc(yield.getAs<mlir::LocationAttr>("at"));
+      std::string place = cat("line_", at ? at.getLine() : 0);
+      if (taken.count(place))
+        place = cat(place, "_col_", at ? at.getColumn() : 0);
+      if (taken.count(place))
+        place = cat(place, "_", k + 1);
+      taken.insert(place);
+      state(place, k + 1);
+      // Each local's scalars, by its name.
+      struct Held {
+        Local local;
+        std::map<std::string, uint64_t> at;
+      };
+      llvm::MapVector<llvm::StringRef, Held> held;
+      auto used = yield.getAs<mlir::DenseI64ArrayAttr>("slots").asArrayRef();
+      for (auto [slot, l] :
+           llvm::zip(used, yield.getAs<mlir::ArrayAttr>("locals")))
+        for (const Local &local :
+             localsOf(mlir::Location(mlir::cast<mlir::LocationAttr>(l))))
+          if (size_t(slot) < slots.size()) {
+            Held &h = held[local.root];
+            h.local = local;
+            h.at[local.path.str()] = slots[slot];
+          }
+      std::vector<Part> here;
+      for (auto &[root, h] : held) {
+        Types types(ctx_, h.local.meta.getAs<mlir::DictionaryAttr>("cases"),
+                    ptrBits_, boxes_, frames_);
+        if (std::optional<Part> p =
+                types.kept(root, h.local.type, "", h.at, cat(name, ".", place)))
+          here.push_back(std::move(*p));
+      }
+      if (!here.empty())
+        places.push_back(together(structure, place, cat(name, ".", place),
+                                  std::move(here), slots.front()));
+    }
+    parts[0].type =
+        composite(llvm::dwarf::DW_TAG_enumeration_type, cat(name, ".state"),
+                  parts[0].type, parts[0].size, states);
+    if (!params.empty())
+      parts.push_back(together(structure, "params", cat(name, ".params"),
+                               std::move(params)));
+    if (!places.empty())
+      parts.push_back(together(llvm::dwarf::DW_TAG_union_type, "locals",
+                               cat(name, ".locals"), std::move(places)));
+    llvm::SmallVector<mlir::LLVM::DINodeAttr> members;
+    for (const Part &p : parts)
+      members.push_back(mlir::cast<mlir::LLVM::DINodeAttr>(derived(
+          llvm::dwarf::DW_TAG_member, p.name, p.type, p.size, p.offset)));
+    return composite(structure, name, {}, bits, members);
+  }
+
+  // The local or field `name` of type `t`, whose scalars are where `at`
+  // says, by their paths in the local: a frame has a slot for each scalar
+  // field of a record, wherever there was room. None when it keeps no part
+  // of it. Its struct is named for the place, since lldb takes two types of
+  // one name for one type.
+  std::optional<Part> kept(llvm::StringRef name, mlir::Type t,
+                           const std::string &path,
+                           const std::map<std::string, uint64_t> &at,
+                           const std::string &within) {
+    std::string whole = cat(within, ".", name.str());
+    auto r = mlir::dyn_cast<pia::RecordType>(t);
+    if (!r) {
+      auto it = at.find(path);
+      Layout l = it == at.end() ? Layout() : get(t);
+      if (!l.scalar())
+        return std::nullopt;
+      return Part{name.str(), l.type, l.size, it->second, {}};
+    }
+    std::string type = sema::typeName(r);
+    auto fields = r.getFieldNames();
+    auto inner = [&](size_t i, llvm::StringRef shown) {
+      std::string f = fields[i].getValue().str();
+      return kept(shown, r.getFieldTypes()[i],
+                  path.empty() ? f : cat(path, ".", f), at, whole);
+    };
+    if (fields.size() == 1 && fields[0].getValue().starts_with("raw#")) {
+      std::optional<Part> p = inner(0, name);
+      if (p)
+        p->type = derived(llvm::dwarf::DW_TAG_typedef, type, p->type, 0, 0);
+      return p;
+    }
+    mlir::ArrayAttr ctors =
+        cases_ ? cases_.getAs<mlir::ArrayAttr>(type) : mlir::ArrayAttr();
+    std::vector<Part> parts;
+    for (size_t i = 0; i < fields.size(); ++i) {
+      std::optional<Part> p =
+          r.isSpecField(i) ? std::nullopt : inner(i, fields[i].getValue());
+      if (!p)
+        continue;
+      if (ctors && p->name == "tag")
+        p->type = tags(type, get(r.getFieldTypes()[i]), ctors);
+      parts.push_back(std::move(*p));
+    }
+    if (parts.empty())
+      return std::nullopt;
+    return together(llvm::dwarf::DW_TAG_structure_type, name, whole,
+                    std::move(parts));
   }
 
   // A box over a concept is one cache line of words (ADR 0046, the
@@ -448,6 +682,7 @@ private:
 
   mlir::MLIRContext *ctx_;
   mlir::DictionaryAttr cases_, boxes_;
+  mlir::ArrayAttr frames_; // each generator's frame, by type
   uint64_t ptrBits_;
 };
 
@@ -617,6 +852,9 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
   auto boxes =
       module ? module->getAttrOfType<mlir::DictionaryAttr>("pia.debug_boxes")
              : mlir::DictionaryAttr();
+  auto frames = module
+                    ? module->getAttrOfType<mlir::ArrayAttr>("pia.debug_frames")
+                    : mlir::ArrayAttr();
   constexpr size_t none = ~size_t(0);
   // The variable a local names, or `none` for one whose type the debugger
   // is not told of yet.
@@ -626,7 +864,7 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
     auto [it, fresh] = byKey.emplace(key, vars.size());
     if (fresh) {
       Types types(ctx, local.meta.getAs<mlir::DictionaryAttr>("cases"), ptrBits,
-                  boxes);
+                  boxes, frames);
       auto lanes = local.meta.getAs<mlir::StringAttr>("vector");
       auto r = mlir::dyn_cast<pia::RecordType>(local.type);
       Layout layout = lanes && r ? types.vector(r, lanes.getValue())
@@ -683,6 +921,11 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
         if (vars[v].layout.pieces[i].llvm) {
           if (fits(v, i, a))
             vars[v].defs.push_back({i, {a}, a.getLoc(), nullptr});
+          continue;
+        }
+        // A loop carries a buffer as one struct, as an op computes it.
+        if (isDescriptor(a.getType())) {
+          vars[v].defs.push_back({i, {a}, a.getLoc(), nullptr});
           continue;
         }
         auto it = buffers.insert({{v, i}, Def{i, {}, a.getLoc(), nullptr}});

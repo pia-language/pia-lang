@@ -561,6 +561,9 @@ struct FuncSig {
   // Whether that parameter is `moved`. It ends in the call, so the result
   // holds the loans its value held, and none of the value itself.
   bool lenderMoved = false;
+  // A generator's frame may keep more than one parameter that borrows: the
+  // others it is lent from (irgen/Generators.h). No source says this.
+  std::vector<std::string> moreLenders;
   mlir::Type lentType;  // the part of the result that is borrowed
   std::string lentModifiers;  // its modifiers, "borrowed out mutable"
   // The regions the result type mentions, or `borrowed(r)` names: the

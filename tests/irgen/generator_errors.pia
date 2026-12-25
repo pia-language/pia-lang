@@ -1,0 +1,24 @@
+(* `yielded` and `result` name the sequence a generator yields, which its
+   contracts and invariants read and its code cannot (#77).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+(* CHECK-DAG: generator_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'yielded' is the sequence this generator has yielded so far, which only its invariants and asserts may read
+*)
+let writes (n : u64) : gen u64 = yielded.[0] <- 3; yield n
+
+(* CHECK-DAG: generator_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'yielded' is the sequence this generator has yielded so far, which only its invariants and asserts may read
+*)
+let reads (n : u64) : gen u64 = yield n; let k = yielded.[0] in yield k
+
+(* CHECK-DAG: generator_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'yielded' names the sequence that a generator has yielded so far; give this another name
+*)
+let shadows (yielded : u64) : gen u64 = yield 3
+
+(* CHECK-DAG: generator_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'result' is the sequence this generator yields, read only as 'len result' or 'result.[k]'
+*)
+let whole (n : u64) : gen u64 ensures result = n = yield n
+
+(* CHECK-DAG: generator_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: the value of a 'yield' cannot itself yield
+*)
+let nested (n : u64) : gen u64 = yield (yield n; 4)

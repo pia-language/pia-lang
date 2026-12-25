@@ -346,6 +346,7 @@ frame #1: 0x0000555555555363 shapes`__pia_main at shapes.pia:22:10
 | An array `[t; n]` | its elements |
 | A buffer of records `[point]` | each field's data pointer and the slice's `len`: `print ps.x[1]` |
 | `simd f32 4` | `{lanes = {1, 2, 3, 4}}`, a vector, so `print v.lanes[2]` reads one lane |
+| A generator, `gen t` | `{state, item, params, locals}`, its frame: the line it is stopped at, the value it stands at, and what it keeps ([coroutines](#coroutines)) |
 | `box Shape` | the box's descriptor, which gdb names after the boxed type (`<pia$t$rect$Shape>`), and `object`, a union of the types the module boxes: `print b.object.rect` |
 
 Spec values and contracts are erased before code is made, so they are not variables. A buffer of records whose fields are not all scalars is not described yet, nor is a slice whose data pointer gets an offset at run time in optimised code ([#658](https://github.com/pia-language/pia-lang/issues/658)).
@@ -565,7 +566,103 @@ Metal records a trace only when `MTL_CAPTURE_ENABLED=1` is set before it starts,
 
 ## Coroutines
 
-Coroutines (`wait`, `yield` and tasks, [ADR 0027](adr/0027-coroutines-and-race-freedom.md)) are designed but not built yet ([#77](https://github.com/pia-language/pia-lang/issues/77)). Stackful coroutines and green threads run on stacks of their own ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)), so a suspended one has a real stack: a `pia fibres` command for gdb and lldb will list the suspended coroutines and tasks from the runtime's table, and `bt` on one walks its frames from its saved registers to its entry, with its locals and the place it waits. A suspended stackless frame shows its locals and the place it waits, and its chain of awaits stands in for a stack.
+A generator ([tour](tour.md#generators)) that is stopped at a `yield` is on no stack. All of it is in its frame, a plain value in whatever holds it, and `-g` describes that value as what it means. `tests/debug/odds.pia` walks a generator of a slice's odd numbers:
+
+<!-- example: odds.pia -->
+<!-- source: tests/debug/odds.pia -->
+```ocaml
+let odds (xs : [u32]) (low : u32) : gen u32
+  requires len xs <= 1000
+= let seen : mutable u32 = 0 in
+  for i in 0 .. len xs
+    invariant len yielded <= i
+  do
+    let x = xs.[i] in
+    if x % 2 = 1 && x >= low then
+      (seen <- seen +| 1;
+       yield x)
+    else ()
+  done;
+  yield seen
+
+let main () : i32 =
+  let ys : [u32; 5] = [4; 7; 8; 11; 13] in
+  let sum : mutable u32 = 0 in
+  let g = odds ys.[0 .. 5] 5 in
+  for y in g do
+    sum <- sum +| y
+  done;
+  if sum = 34 then 0 else 1
+```
+
+Stop in the `for` loop, at the second value:
+
+```text
+(gdb) break odds.pia:20
+(gdb) run
+
+Breakpoint 1, __pia_main () at odds.pia:20
+20	    sum <- sum +| y
+(gdb) continue
+
+Breakpoint 1, __pia_main () at odds.pia:20
+20	    sum <- sum +| y
+(gdb) print y$gen
+$1 = {state = line_10, item = 11, params = {xs = {ptr = 0x555555557010, len = 5}, low = 5}, locals = {line_10 = {i = 3, seen = 2}}}
+(gdb) print y$gen.locals.line_10.i
+$2 = 3
+```
+
+A `for` loop walks a copy of the generator, which the debugger shows as `y$gen` after the loop's variable `y`, or as `walk$gen` when the loop has a pattern such as `(i, x)`. `g` itself still stands at the first value. A frame has these parts:
+
+- `state` is the line of the `yield` it is stopped at, `line_10`, or `ended`. A second `yield` on one line adds its column, as in `line_21_col_14`.
+- `item` is the value it yielded last.
+- `params` holds what the generator was called with.
+- `locals` holds what the body still needs, under the name of each state, since one part of the frame can hold different locals at different `yield`s. Read the one that `state` names. A local that the body writes before it reads it again is not kept, so it is not there.
+
+lldb reads the same frame, with `frame variable` or in an expression:
+
+```text
+(lldb) frame variable y$gen
+(odds'gen) y$gen = {
+  state = line_10
+  item = 11
+  params = {
+    xs = {
+      ptr = 0x0000555555557010
+      len = 5
+    }
+    low = 5
+  }
+  locals = {
+    line_10 = (i = 3, seen = 2)
+  }
+}
+```
+
+A breakpoint on a line of the body stops in `odds.body`, the function that runs the body from one `yield` to the next. The locals the frame kept are variables there again, and the backtrace shows who asked for the next value:
+
+```text
+(gdb) break odds.pia:9
+(gdb) continue
+
+Breakpoint 2, odds.body (xs=..., low=5) at odds.pia:9
+9	      (seen <- seen +| 1;
+(gdb) backtrace
+#0  odds.body (xs=..., low=5) at odds.pia:9
+#1  0x000055555555561f in odds'next (gen'it=...) at odds.pia:1
+#2  0x00005555555556cf in step (gen'it=...) at odds.pia:1
+#3  0x00005555555554b3 in __pia_main () at odds.pia:19
+#4  0x0000555555555576 in main () at odds.pia:15
+(gdb) info locals
+x = 13
+i = 3
+seen = 2
+```
+
+At `-O0`, a local of the body that the frame did not keep has no value until the body sets it again, as an unset variable in C.
+
+Tasks and `wait` ([ADR 0027](adr/0027-coroutines-and-race-freedom.md)) are designed but not built yet ([#77](https://github.com/pia-language/pia-lang/issues/77)); a suspended one will show its chain of awaits in place of a stack. Stackful coroutines and green threads run on stacks of their own ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)), so a suspended one has a real stack: a `pia fibres` command for gdb and lldb will list the suspended coroutines and tasks, and `bt` on one walks its frames from its saved registers to its entry, with its locals and the place it waits.
 
 ## The proved facts in the binary
 

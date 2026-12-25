@@ -1,0 +1,98 @@
+(* Slices of a `cast` view are apart when the elements they cover are
+   (#1908): counted in the view's elements when both are slices of it, and
+   in the elements of the buffer it views when they are not. Slices that
+   share an element are still refused. tests/verify/record_carve.pia has
+   the same for the fields of a record.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let set (a : inout mutable [u32]) (b : inout mutable [u32]) : unit
+  requires len a > 0 && len b > 0
+  ensures a.[0] = 1 && b.[0] = 2
+= a.[0] <- 1; b.[0] <- 2
+
+let bytes (a : inout mutable [u8]) (b : inout mutable [u32]) : unit = ()
+
+(* Two halves of one view. What the call writes to each is known after. *)
+let halves (m : inout mutable [u8]) : unit
+= if len m = 16 then (
+    let w : mutable [u32] = cast m in
+    if len w = 4 then (
+      set w.[0 .. 2] w.[2 .. 4];
+      assert w.[0] = 1 && w.[2] = 2)
+    else ())
+  else ()
+
+(* At bounds known only when it runs, and slices of slices. *)
+let split (w0 : inout mutable [u8]) (k : usize) : unit
+= if len w0 % 4 = 0 then (
+    let w : mutable [u32] = cast w0 in
+    if 0 < k && k < len w then set w.[0 .. k] w.[k .. len w] else ();
+    if len w >= 8 then set w.[2 .. 8].[0 .. 2] w.[4 .. 6] else ())
+  else ()
+
+(* Wrong: w.[1] is in both. *)
+let shared (m : inout mutable [u8]) : unit
+= if len m = 16 then (
+    let w : mutable [u32] = cast m in
+    if len w = 4 then set w.[0 .. 2] w.[1 .. 3] else ())
+  else ()
+
+(* Wrong: the whole view, and a slice of it. *)
+let whole (m : inout mutable [u8]) : unit
+= if len m = 16 then (
+    let w : mutable [u32] = cast m in
+    if len w = 4 then set w w.[1 .. 3] else ())
+  else ()
+
+(* Two casts of one buffer: both cover bytes 4 to 12, and what each slice
+   covers is counted in bytes. *)
+let casts (m : inout mutable [u8]) : unit
+= if len m = 16 then (
+    let w : mutable [u32] = cast m.[0 .. 12] in
+    let v : mutable [u32] = cast m.[4 .. 16] in
+    if len w = 3 && len v = 3 then set w.[0 .. 2] v.[1 .. 3] else ())
+  else ()
+
+(* Wrong: w.[1] and v.[0] are both bytes 4 to 8. *)
+let casts_shared (m : inout mutable [u8]) : unit
+= if len m = 16 then (
+    let w : mutable [u32] = cast m.[0 .. 12] in
+    let v : mutable [u32] = cast m.[4 .. 16] in
+    if len w = 3 && len v = 3 then set w.[0 .. 2] v.[0 .. 2] else ())
+  else ()
+
+(* A finer view: bytes 0 to 5 of w reach into w.[1], not into w.[2]. *)
+let finer (w : inout mutable [u32]) : unit
+= if len w = 4 then (
+    let v : mutable [u8] = cast w.[0 .. 4] in
+    if len v = 16 then bytes v.[0 .. 5] w.[2 .. 4] else ())
+  else ()
+
+(* Wrong: bytes 0 to 9 reach into w.[2]. *)
+let finer_shared (w : inout mutable [u32]) : unit
+= if len w = 4 then (
+    let v : mutable [u8] = cast w.[0 .. 4] in
+    if len v = 16 then bytes v.[0 .. 9] w.[2 .. 4] else ())
+  else ()
+
+(* Wrong: bytes 7 to 9 begin in w.[1]. *)
+let finer_begins (w : inout mutable [u32]) : unit
+= if len w = 4 then (
+    let v : mutable [u8] = cast w.[0 .. 4] in
+    if len v = 16 then bytes v.[7 .. 9] w.[0 .. 2] else ())
+  else ()
+
+(*
+// CHECK-DAG: cast_slices.pia:20:22: proved: the arguments for 'a' and 'b' of 'set' do not overlap
+// CHECK-DAG: cast_slices.pia:29:47: proved: the arguments for 'a' and 'b' of 'set' do not overlap
+// CHECK-DAG: cast_slices.pia:30:48: proved: the arguments for 'a' and 'b' of 'set' do not overlap
+// CHECK-DAG: cast_slices.pia:37:38: failed: the arguments for 'a' and 'b' of 'set' do not overlap
+// CHECK-DAG: cast_slices.pia:44:29: failed: the arguments for 'a' and 'b' of 'set' do not overlap
+// CHECK-DAG: cast_slices.pia:53:51: proved: the arguments for 'a' and 'b' of 'set' do not overlap
+// CHECK-DAG: cast_slices.pia:61:51: failed: the arguments for 'a' and 'b' of 'set' do not overlap
+// CHECK-DAG: cast_slices.pia:68:41: proved: the arguments for 'a' and 'b' of 'bytes' do not overlap
+// CHECK-DAG: cast_slices.pia:75:41: failed: the arguments for 'a' and 'b' of 'bytes' do not overlap
+// CHECK-DAG: cast_slices.pia:82:41: failed: the arguments for 'a' and 'b' of 'bytes' do not overlap
+// CHECK-DAG: cast_slices.pia:21:7: proved: the assertion holds
+// CHECK: 5 failed
+*)

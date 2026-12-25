@@ -210,6 +210,12 @@ bool hasTheories(const Node &program) {
   return false;
 }
 
+bool hasReferenceModel(const Node &program) {
+  return llvm::any_of(program.kids, [](const NodePtr &item) {
+    return item->kind == NodeKind::Model && hasFlag(*item, "reference");
+  });
+}
+
 bool isTrustedFile(const Node &program) {
   for (const NodePtr &item : program.kids) {
     if (item->kind == NodeKind::ModuleHeader && !item->kids.empty())
@@ -337,6 +343,36 @@ void substitute(Node &n, const Theory &t, const std::string &model) {
       (n.kind == NodeKind::Name && n.flags.empty() && t.abstracts.count(n.text)))
     n.text = model + n.text.substr(t.name.size());
   for (NodePtr &k : n.kids) substitute(*k, t, model);
+}
+
+// Makes the whole program use the model in place of the theory, for a module
+// that is run (TheoryInfo::runsModels). An axiom's call is one of the lemma
+// that the model meets it. The theory's own lemmas and spec functions with a
+// body stay, over the model.
+void runModel(syntax::Node &program, const Theory &t,
+              const std::string &model) {
+  std::set<std::string> axioms;
+  for (const NodePtr &a : t.axioms)
+    axioms.insert(a->text);
+  auto &items = program.kids;
+  items.erase(std::remove_if(items.begin(), items.end(),
+                             [&](const NodePtr &item) {
+                               return item->kind == NodeKind::LetItem &&
+                                      (t.sorts.count(item->text) ||
+                                       t.abstracts.count(item->text) ||
+                                       axioms.count(item->text));
+                             }),
+              items.end());
+  std::function<void(Node &)> lemmas = [&](Node &n) {
+    if (n.kind == NodeKind::Name && n.flags.empty() && axioms.count(n.text))
+      n.text = model + n.text.substr(t.name.size());
+    for (NodePtr &k : n.kids)
+      lemmas(*k);
+  };
+  for (NodePtr &item : items) {
+    substitute(*item, t, model);
+    lemmas(*item);
+  }
 }
 
 // `(k : type)` as the parameter of a generic type item, `let s = let (k :
@@ -892,6 +928,11 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
   for (NodePtr &item : program.kids)
     resolveQualified(*item, theories, moduleName, diags);
   if (diags.hasErrors() || !info) return;
+  if (info->runsModels) {
+    for (const auto &[theory, model] : references)
+      runModel(program, theories.at(theory), model);
+    return;
+  }
 
   // Witnesses: each lemma and spec function outside a theory that uses a
   // modelled theory, copied with the model's sorts and functions in place

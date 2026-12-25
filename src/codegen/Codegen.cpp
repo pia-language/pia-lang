@@ -44,6 +44,7 @@
 #include "mlir/Transforms/DialectConversion.h"
 #include "mlir/Transforms/Passes.h"
 #include "support/Cat.h"
+#include "transforms/Generators.h"
 #include "transforms/ScalarizeRecords.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/BitVector.h"
@@ -4064,7 +4065,10 @@ void eraseContracts(mlir::ModuleOp module) {
         f->hasAttr(PiaDialect::getSpecAttrName()) ||
         f->hasAttr(PiaDialect::getAxiomAttrName()))
       f.erase();
-  // What is left is the code the proofs were about.
+  // What is left is the code the proofs were about. A generator's body
+  // becomes the steps that run it (#77); a failure is reported, and leaves
+  // an op that nothing lowers.
+  (void)transforms::splitGenerators(module);
   markStackSources(module);
   fenceEscapingProducts(module);
 }
@@ -4564,8 +4568,10 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
       auto ext = [&](Type t) -> std::optional<llvm::StringRef> {
         auto i = mlir::dyn_cast<IntType>(t);
         unsigned width = i ? reprOf(i).width : 0;
-        if (t.isInteger(1)) return mlir::LLVM::LLVMDialect::getZExtAttrName();
-        if (!i || width >= 32) return std::nullopt;
+        if (t.isInteger(1))
+          return mlir::LLVM::LLVMDialect::getZExtAttrName();
+        if (!i || width >= 32)
+          return std::nullopt;
         return i.isSigned() ? mlir::LLVM::LLVMDialect::getSExtAttrName()
                             : mlir::LLVM::LLVMDialect::getZExtAttrName();
       };

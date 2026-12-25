@@ -913,15 +913,50 @@ def Pia_ClosureStoreOp : Pia_Op<"closure_store"> {
   }];
 }
 
+def Pia_GeneratorOp : Pia_Op<"generator"> {
+  let summary = "run a stackless generator to its next yield";
+  let description = [{
+    The body of the two functions that run a generator f (#77), which
+    `body` names by the function that proves it, f'body. With `start`, the
+    operands are f's parameters and the result is f's frame, suspended at
+    the first value it yields or finished. Without it, the operands are the
+    frame and the results are the frame after one more step. A frame is its
+    state (0 when finished), the value last yielded, the parameters, and
+    what the body keeps across its yields, in that order. The verifier never
+    looks inside: both functions are proxies, whose contracts the proof of
+    f'body justifies. `splitGenerators` gives the op its code.
+  }];
+  let arguments = (ins StrAttr:$body, UnitAttr:$start,
+                       Variadic<AnyType>:$args);
+  let results = (outs Variadic<AnyType>:$frame);
+  let assemblyFormat = [{
+    (`start` $start^)? $body `(` $args `)` attr-dict `:`
+    functional-type($args, $frame)
+  }];
+}
+
+def Pia_GeneratorYieldOp : Pia_Op<"generator_yield"> {
+  let summary = "a suspension point, while a generator is split";
+  let description = [{
+    The values a generator's body yields here, a record's fields as one
+    each. It stands only inside `splitGenerators`.
+  }];
+  let arguments = (ins Variadic<AnyType>:$values);
+  let assemblyFormat = "($values^ `:` type($values))? attr-dict";
+}
+
 def Pia_DebugLocalOp : Pia_Op<"debug_local", [MemoryEffects<[MemWrite]>]> {
   let summary = "the value a local holds here, for the debugger";
   let description = [{
-    With `piac -g -O0` only (#1853). The op's location names the local, as
-    `debugName` in IRGen names the op that computes a value. IRGen makes one
-    where a local gets a value computed before, as `m <- b` does, so the
-    debugger shows what `m` held until then. The operand is the whole value,
-    a record's fields once ScalarizeRecords has run. Codegen turns it into
-    debug records, so the op makes no code.
+    With `piac -g` only. The op's location names the local, as `debugName` in
+    IRGen names the op that computes a value. At -O0 IRGen makes one where a
+    local gets a value computed before, as `m <- b` does, so the debugger
+    shows what `m` held until then (#1853). It also makes one for each local
+    in scope at a generator's `yield` (#77): `splitGenerators` learns from
+    them what each slot of the frame holds at each yield, and leaves one for
+    each value a step starts a block with. The operand is the whole value, a
+    record's fields once ScalarizeRecords has run. Codegen turns the op into
+    debug records, so it makes no code.
   }];
   let arguments = (ins Variadic<AnyType>:$values);
   let assemblyFormat = "($values^ `:` type($values))? attr-dict";

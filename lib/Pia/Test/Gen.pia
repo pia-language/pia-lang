@@ -111,6 +111,26 @@ interface Gen = sig
   let meta container_of : list
   let meta clauses_of : list
   let meta builder : list
+  let meta walk : list
+  let meta walk_with : list
+  let meta operation : list
+  let meta operation_giving : list
+  let meta operation_ : list
+  let meta closing : list
+  let meta same_type : bool
+  let meta is_result : bool
+  let meta ok_type : syntax
+  let meta is_unit : bool
+  let meta view_of : list
+  let meta walk_row : list
+  let meta names_state : list
+  let meta transitions : list
+  let meta starts_at : string
+  let meta tour : list
+  let meta tour_from : list
+  let meta same_edge : bool
+  let meta holds_run : bool
+  let meta route : list
   let meta runs : list
   let meta max_size : list
   let meta using : list
@@ -1400,7 +1420,9 @@ let meta check_row (f : syntax) (k : int) (quoted : syntax) : list =
 let meta property_of (f : syntax) (opts : list) (given_row : list) (k : int) : list =
   let fname = name f in
   let is_row = k > 0 in
-  let sym = if is_row then concat (concat (symbol f) "_row_") k else symbol f in
+  let planned = opt_has opts "planned" in
+  let row_kind = if planned then "prop_plan" else "prop_row" in
+  let sym = if is_row then concat (concat (symbol f) (if planned then "_plan_" else "_row_")) k else symbol f in
   let ps = filter (let (p) => kind p = "Param") (children (nth (children f) 0)) in
   let types = param_types f in
   let gens = map (let (p) => filter (let (o) => nth o 0 = "using" && nth o 1 = p) opts) (params f) in
@@ -1458,11 +1480,14 @@ let meta property_of (f : syntax) (opts : list) (given_row : list) (k : int) : l
   let checked_ = conj (filter (let (c) => sound c = false) ends) in
   let kept_ = conj (filter sound ends) in
   let kept_by = "pia_test_kept" in
+  \ `G.walk` wrote f, whose result says whether the walk began.
+  let walks = kind ret = "TypeName" && name ret = concat fname "_end" in
+  let sort_of_case = if walks then "walk" else "prop" in
   let one = if length (filter sound ends) = 0 then
-              (if length (hypotheses f) = 0 then `( let $prop $ps : $ret @case(prop, $fname, 1) ensures $post = $call )
-               else `( let $prop $ps : $ret @case(prop, $fname, 1) requires $pre ensures $post = $call ))
-            else if length (hypotheses f) = 0 then `( let $prop $ps : $ret @case(prop, $fname, 1) ensures $checked_ ensures $kept_by $kept_ = $call )
-            else `( let $prop $ps : $ret @case(prop, $fname, 1) requires $pre ensures $checked_ ensures $kept_by $kept_ = $call ) in
+              (if length (hypotheses f) = 0 then `( let $prop $ps : $ret @case($sort_of_case, $fname, 1) ensures $post = $call )
+               else `( let $prop $ps : $ret @case($sort_of_case, $fname, 1) requires $pre ensures $post = $call ))
+            else if length (hypotheses f) = 0 then `( let $prop $ps : $ret @case($sort_of_case, $fname, 1) ensures $checked_ ensures $kept_by $kept_ = $call )
+            else `( let $prop $ps : $ret @case($sort_of_case, $fname, 1) requires $pre ensures $checked_ ensures $kept_by $kept_ = $call ) in
   let given_ = fold (let (acc) (h) => concat acc (clauses_of h)) [] (hypotheses f) in
   let tests = filter (let (c) => sound c = false && kind c <> "BoolLit") given_ in
   let test = if length tests = 0 then `( true )
@@ -1476,7 +1501,9 @@ let meta property_of (f : syntax) (opts : list) (given_row : list) (k : int) : l
   let run = make_call prop args in
   let ran = if returns then
               (let sh = "pia_test_show" in
-               `( let $got = $run in (if $show then $sh $result $got else ()); $cells.[3] <- 1 ))
+               let report_ = concat fname "_report" in
+               let met = if walks then `( $report_ $got ) else `( 1 ) in
+               `( let $got = $run in (if $show then $sh $result $got else ()); $cells.[3] <- $met ))
             else `( $run; $cells.[3] <- 1 ) in
   \ The function that gives back what the harness built for the
   \ parameter i, or "".
@@ -1544,7 +1571,7 @@ let meta property_of (f : syntax) (opts : list) (given_row : list) (k : int) : l
   let start = "Pia.Test.Arb.start" in
   let harness = if is_row then
     `( let $draw ($log : inout mutable [u64]) ($mem : inout mutable [u8]) ($cells : inout mutable [u64]) ($given : usize) ($live : bool) ($state : u64) ($size : u32) ($show : bool) : unit
-         @case(prop_row, $fname, $prop, $k, $built)
+         @case($row_kind, $fname, $prop, $k, $built)
          requires len $cells = 4 && $given <= len $log
        = $body )
     else
@@ -1558,3 +1585,316 @@ let meta property_of (f : syntax) (opts : list) (given_row : list) (k : int) : l
                  (fold (let (acc) (m) => if length m = 0 then acc else concat acc (nth m 1)) [] makers_))
          [one; harness]
 let meta check (f : syntax) : list = check_with f []
+
+(* Walks (ADR 0101, section 5). `walk T ops abs` calls an implementation of
+   the theory T in random orders, and checks after each call that it did what
+   T's `@reference` model does. `operation "push" c_push` names the function that
+   implements T's `push`, and `abs` gives the model's value for a state, or is
+   `()` when the results are all there is to compare. It writes, for T `Stack`:
+
+   - Stack_walk_step, a variant with one constructor per operation, holding
+     the call's arguments, whose @derive(arbitrary) draws the steps;
+   - Stack_walk_model, the model's value after the first k steps, as a term of
+     the theory, leaving out the calls that failed;
+   - Stack_walk, which makes a state, takes the steps and says which one broke
+     the model, if any. `pia_test_as p q` is p in the program that is proved,
+     where nobody knows the theory's sorts, and q in the one that runs, where
+     they are the model's;
+   - the property that Stack_walk breaks at no step, as `check` writes it. *)
+let meta operation_ (n : string) (impl : syntax) (gives : string) : list = ["op"; n; name impl; impl; gives]
+let meta operation (n : string) (impl : syntax) : list = operation_ n impl ""
+(* An operation whose call changes the state and returns something as well,
+   which T's `gives` says of the state before the call. *)
+let meta operation_giving (n : string) (impl : syntax) (gives : string) : list = operation_ n impl gives
+(* What to end a walk with, for a state that must be given back. *)
+let meta closing (free : syntax) : list = ["closing"; name free]
+let meta same_type (a : syntax) (b : syntax) : bool = kind a = kind b && name a = name b
+let meta is_result (ty : syntax) : bool = kind ty = "TypeApp" && name (nth (children ty) 0) = "result"
+let meta ok_type (ty : syntax) : syntax = if is_result ty then nth (children ty) 1 else ty
+let meta is_unit (ty : syntax) : bool = kind ty = "UnitType" || kind ty = "TypeName" && name ty = "unit"
+let meta walk (t : syntax) (ops : list) (abs : syntax) : list = walk_with t ops abs []
+let meta walk_with (t : syntax) (ops : list) (abs : syntax) (opts : list) : list =
+  let tname = name t in
+  let sym = concat tname "_walk" in
+  let ms = members t in
+  let sorts = map (let (m) => name m) (filter (let (m) => member_kind m = "sort") ms) in
+  let bad = (let (why) => fail (concat (concat (concat "walk: " why) " in the theory ") tname)) in
+  let checked = (if length sorts <> 1 then bad "there must be one sort, the state's,"
+                 else if length (filter (let (m) => nth m 3) (models t)) = 0 then
+                   fail (concat (concat "walk: the theory '" tname) "' has no model marked @reference in this program, and a walk is checked against one")
+                 else true) in
+  let sort_ = nth sorts 0 in
+  let sorted = concat (concat tname ".") sort_ in
+  let is_sort = (let (ty) => kind ty = "TypeName" && (name ty = sort_ || name ty = sorted)) in
+  let sig_of = (let (n) =>
+      let found = filter (let (m) => member_kind m = "spec" && name m = n) ms in
+      if length found = 0 then fail (concat (concat (concat "walk: the theory '" tname) "' has no function ") n)
+      else signature (nth found 0)) in
+  let sigs = map (let (o) => sig_of (nth o 1)) ops in
+  let idx = range (length ops) in
+  let takes = (let (i) => length (filter is_sort (nth (nth sigs i) 0)) > 0) in
+  let gives_ = (let (i) => is_sort (nth (nth sigs i) 1)) in
+  let makers = filter (let (i) => gives_ i && takes i = false) idx in
+  let steps_of = filter takes idx in
+  let checked2 = (if length makers <> 1 then fail (concat (concat "walk: name one operation that makes a state of '" tname) "' from none")
+                  else if length steps_of = 0 then fail "walk: name an operation that takes a state"
+                  else true) in
+  let mk = nth ops (nth makers 0) in
+  let mk_f = nth mk 3 in
+  let state = ok_type (return_type mk_f) in
+  let step = concat sym "_step" in let end_ = concat sym "_end" in let model = concat sym "_model" in
+  let report_ = concat sym "_report" in
+  let held = concat sym "_held" in let broke = concat sym "_broke_at" in
+  let unsure = concat sym "_undecided" in let never = concat sym "_no_state" in
+  let sure = "pia_sure" in let same = "pia_same" in
+  let steps = "steps" in let ran = "pia_ran" in let k = "pia_k" in let a = "pia_a" in let before = "pia_before" in
+  let s = "pia_s" in let i_ = "pia_i" in let good = "pia_good" in let v = "pia_v" in let got = "pia_got" in
+  let zero = "zeros" in let as_ = "pia_test_as" in let holds = "pia_test_holds" in
+  let most = opt_int opts "max_size" 100 in
+  let ps_of = (let (f) => filter (let (p) => kind p = "Param") (children (nth (children f) 0))) in
+  \ The parameter of an operation that is the state, by its position.
+  let at = (let (i) =>
+      let ts = param_types (nth (nth ops i) 3) in
+      let found = filter (let (j) => same_type (nth ts j) state) (range (length ts)) in
+      if length found <> 1 then
+        fail (concat (concat "walk: '" (nth (nth ops i) 2)) "' must take one state, of the type the first operation makes")
+      else nth found 0) in
+  let args_of = (let (i) => let ts = param_types (nth (nth ops i) 3) in
+                            filter (let (j) => j <> at i) (range (length ts))) in
+  let ctor = (let (i) => concat (concat tname "_") (nth (nth ops i) 1)) in
+  let row = (let (i) => concat (concat sym "_") (nth (nth ops i) 1)) in
+  \ The step's arguments, read back from its payload.
+  let arg = (let (i) (j) => if length (args_of i) = 1 then `( $a )
+                            else (let p = nth (params (nth (nth ops i) 3)) j in `( $a.$p ))) in
+  let rows = fold (let (acc) (i) =>
+      if length (args_of i) < 2 then acc
+      else (let f = nth (nth ops i) 3 in
+            let fields = map (let (j) => [nth (params f) j; nth (param_types f) j]) (args_of i) in
+            let r = row i in
+            concat acc [`( let $r = type { $fields } @derive(arbitrary) )])) [] steps_of in
+  let ctors = map (let (i) =>
+      if length (args_of i) = 0 then ctor i
+      else if length (args_of i) = 1 then [ctor i; nth (param_types (nth (nth ops i) 3)) (nth (args_of i) 0)]
+      else [ctor i; row i]) steps_of in
+  let now = "pia_step" in
+  \ What to do for the step `now`, by its operation.
+  let by_step = (let (what) (other) =>
+      fold (let (rest) (i) => (let c = ctor i in
+                               let body = what i in
+                               if length steps_of = 1 then
+                                 (if length (args_of i) = 0 then `( match $now with | $c -> $body )
+                                  else `( match $now with | $c $a -> $body ))
+                               else if length (args_of i) = 0 then `( match $now with | $c -> $body | _ -> $rest )
+                               else `( match $now with | $c $a -> $body | _ -> $rest )))
+           other (reverse steps_of)) in
+  \ T's function n of the state m, with the step's arguments in order.
+  let term = (let (i) (n) (m) =>
+      let ts = nth (sig_of n) 0 in
+      let rest = map (let (j) => arg i j) (args_of i) in
+      let put = fold (let (acc) (ty) =>
+                        if is_sort ty then [concat (nth acc 0) [m]; nth acc 1]
+                        else [concat (nth acc 0) [nth rest (nth acc 1)]; nth acc 1 + 1]) [[]; 0] ts in
+      make_call `( $tname.$n ) (nth put 0)) in
+  let first = nth mk 1 in
+  let start = make_call `( $tname.$first ) (params mk_f) in
+  let mk_ps = ps_of mk_f in
+  let mk_args = params mk_f in
+  let model_at = (let (n) => make_call model (concat mk_args [`( $steps ); `( $ran ); n])) in
+  let next = `( let $now = $steps.[$k - 1] in
+                $(by_step (let (i) => if gives_ i then term i (nth (nth ops i) 1) before else `( $before )) `( $before )) ) in
+  let inner = make_call model (concat mk_args [`( $steps ); `( $ran ); `( $k - 1 )]) in
+  let own_ps = param_types `( let pia_t (pia_x : [$step]) (pia_y : [u8]) (pia_z : usize) : unit = () ) in
+  let all_ps = concat mk_ps [param steps (nth own_ps 0)] in
+  let model_ps = concat all_ps [param ran (nth own_ps 1); param k (nth own_ps 2)] in
+  let the_model =
+    `( let rec spec $model $model_ps : $sorted
+         requires $k <= len $steps && $k <= len $ran
+         decreases $k
+       = if $k = 0 then $start
+         else (let $before = $inner in if $ran.[$k - 1] = 1 then $next else $before) ) in
+  \ Compares, and says in `good` whether they agree and, when they do not,
+  \ in `sure` whether they differ, or the check had no answer.
+  let agree = (let (x) (y) =>
+      `( let $same = $as_ true ($holds ($x = $y)) in
+         if $same then () else ($sure <- $as_ true ($holds ($x <> $y)); $good <- false) )) in
+  let same_state = (let (n) =>
+      if kind abs = "Unit" then `( () )
+      else agree (make_call (name abs) [s]) (model_at n)) in
+  \ Whether the walk made the call of operation i.
+  let called = (let (i) => concat "pia_called_" (nth (nth ops i) 1)) in
+  \ One step: when the call's requires holds, make it and compare.
+  let one_step = (let (i) =>
+      let o = nth ops i in
+      let f = nth o 3 in
+      let ts = param_types f in
+      let vals = map (let (j) => if j = at i then `( $s ) else arg i j) (range (length ts)) in
+      let call = make_call (nth o 2) vals in
+      let ret = return_type f in
+      let back = ok_type ret in
+      let returns_state = same_type back state in
+      let pre0 = fold (let (e) (j) => subst e (nth (params f) j) (nth vals j)) (conj (hypotheses f)) (range (length ts)) in
+      let views = view_of state [sort_; sorted] in
+      let pre = fold (let (e) (fld) => subst e `( $s.$fld ) (model_at `( $i_ ))) pre0 views in
+      let fn_ = if gives_ i then nth o 4 else nth o 1 in
+      let compare = if is_unit back || returns_state || fn_ = "" then `( () )
+                    else agree got (term i fn_ (model_at `( $i_ ))) in
+      let mark = called i in
+      let went = if gives_ i then `( $mark <- true; $compare; $ran.[$i_] <- 1 ) else `( $mark <- true; $compare ) in
+      let made_ = if returns_state then (if is_result ret then fail (concat (concat "walk: '" (nth o 2)) "' returns the state and can fail, which would lose it; take it inout") else `( $s <- $call; $went ))
+                  else if is_result ret then
+                    (if is_unit back then `( match $call with | Ok -> $went | Err _ -> () )
+                     else `( match $call with | Ok $got -> $went | Err _ -> () ))
+                  else if is_unit back then `( $call; $went )
+                  else `( let $got = $call in $went ) in
+      if length (hypotheses f) = 0 then made_
+      else `( if $holds ($as_ $pre0 $pre) then $made_ else () )) in
+  let taken = `( let $now = $steps.[$i_] in $(by_step one_step `( () )) ) in
+  let closers = filter (let (o) => nth o 0 = "closing") opts in
+  let close = if length closers = 0 then `( () ) else make_call (nth (nth closers 0) 1) [s] in
+  let bits = fold (let (acc) (i) => concat acc [2 * nth acc (length acc - 1)]) [1] steps_of in
+  let all_calls = nth bits (length steps_of) - 1 in
+  let calls = fold (let (acc) (j) => (let mark = called (nth steps_of j) in let bit = nth bits j in
+                                      `( $acc + (if $mark then $bit else 0) )))
+                   `( 0 ) (range (length steps_of)) in
+  let marked = (let (rest) =>
+      fold (let (acc) (i) => (let mark = called i in `( let $mark : mutable bool = false in $acc ))) rest steps_of) in
+  let made_calls = "pia_calls" in
+  let whole = marked
+    `( (let $s : mutable $state = $v in
+        let $ran : mutable [u8; $most] = $zero in
+        let $good : mutable bool = true in
+        let $sure : mutable bool = true in
+        $(same_state `( 0 ));
+        let $i_ : mutable usize = 0 in
+        while $good && $i_ < len $steps && $i_ < $most
+          invariant $good && $i_ <= len $steps && $i_ <= $most
+          decreases len $steps - $i_
+        do
+          $taken;
+          $i_ <- $i_ + 1;
+          if $good then $(same_state i_) else ()
+        done;
+        $close;
+        let $made_calls : u64 = $calls in
+        if $good then $held $made_calls else if $sure then $broke $i_ else $unsure $made_calls) ) in
+  let make_ = make_call (nth mk 2) mk_args in
+  let body = if is_result (return_type mk_f) then `( match $make_ with | Err _ -> $never | Ok $v -> $whole )
+             else `( let $v = $make_ in $whole ) in
+  let result = "result" in
+  let mk_pre = conj (hypotheses mk_f) in
+  let fn = `( let $sym $all_ps : $end_
+                requires $mk_pre && len $steps <= $most
+                ensures (match $!result with | $broke _ -> false | _ -> true)
+              = $body ) in
+  let check_ = "Pia.Test.Gen.check" in
+  let checked3 = (if length steps_of > 30 then fail "walk: at most 30 operations" else true) in
+  let made = concat rows
+    [`( let $step = type | $ctors @derive(arbitrary) );
+     `( let $end_ = type | $held of u64 | $broke of usize | $unsure of u64 | $never );
+     \ What the harness reads: bit 0 when the walk had a state, bit 1 when a
+     \ comparison had no answer, and then a bit for each operation it called.
+     `( let $report_ (pia_e : $end_) : u64 @overflow(saturate) =
+          match pia_e with
+          | $held $made_calls -> 1 + 4 * $made_calls
+          | $broke _ -> 1
+          | $unsure $made_calls -> 3 + 4 * $made_calls
+          | $never -> 0 );
+     the_model; fn;
+     `( $check_ $sym )] in
+  \ The transitions of a machine, each by the operation that makes it.
+  let made_by = (let (n) => filter (let (i) => nth (nth ops i) 1 = n && length (args_of i) = 0) steps_of) in
+  let table = map (let (e) => [nth e 0; ctor (nth (made_by (nth e 1)) 0); nth e 2])
+                  (filter (let (e) => length (made_by (nth e 1)) > 0) (transitions ms)) in
+  let from = starts_at ms first in
+  let all_edges = transitions ms in
+  let singles = map (let (e) => [e]) table in
+  let pairs = fold (let (acc) (e) =>
+                      concat acc (map (let (d) => [e; d]) (filter (let (d) => nth d 0 = nth e 2) table))) [] table in
+  let toured = from <> "" && length mk_args = 0 && length table > 0 && length table <= 64 in
+  let once = if toured then tour table from most singles else [[]; singles] in
+  let twice = if toured then tour table from most pairs else [[]; pairs] in
+  let tours = concat (nth once 0) (nth twice 0) in
+  \ A transition with no operation to make it is a gap as well.
+  let missed = length (nth once 1) + (length all_edges - length table) in
+  let gap_msg = concat (concat (concat (concat "the planned rows of the walk over '" tname) "' make ") (concat (length all_edges - missed) " of the machine's "))
+               (concat (concat (length all_edges) " transitions, and ")
+                       (concat (concat (length pairs - length (nth twice 1)) " of the ") (concat (length pairs) " pairs of those"))) in
+  let noted = if missed > 0 || length (nth twice 1) > 0 then note t gap_msg else () in
+  let row_ = "Pia.Test.Gen.walk_row" in
+  concat made (map (let (n) =>
+      let path = map (let (c) => `( $c )) (nth tours n) in
+      let number = n + 1 in
+      `( $row_ $sym $number [ $path ] ))
+    (range (length tours)))
+(* The walk f along the steps given, as the k-th row planned for it. *)
+let meta walk_row (f : syntax) (k : int) (steps : list) : list = property_of f [["planned"]] [`( [ $steps ] )] k
+(* The transitions a theory's axioms give, each `[from; event; to]`, when
+   they are written as `machine` writes them: `requires at x = Open ensures
+   at (hang x) = Half`. *)
+let meta names_state (e : syntax) : list =
+  match e with
+  | `( $f $x = $y ) -> if kind y = "Name" && kind f = "Name" then [f; x; name y] else []
+  | _ -> []
+let meta transitions (ms : list) : list =
+  fold (let (acc) (m) =>
+          if member_kind m <> "axiom" || length (hypotheses m) <> 1 || length (params m) <> 1 then acc
+          else (let before = names_state (nth (hypotheses m) 0) in
+                let after = names_state (conclusion m) in
+                if length before = 0 || length after = 0 then acc
+                else if name (nth before 0) <> name (nth after 0) || kind (nth after 1) <> "Apply" then acc
+                else if op (nth before 1) <> nth (params m) 0 || length (children (nth after 1)) <> 2 then acc
+                else concat acc [[nth before 2; op (nth after 1); nth after 2]]))
+       [] ms
+(* The state that the constant `first` is in, by an axiom, or "". *)
+let meta starts_at (ms : list) (first : string) : string =
+  fold (let (acc) (m) =>
+          if member_kind m <> "axiom" || length (hypotheses m) > 0 then acc
+          else (let at = names_state (conclusion m) in
+                if length at > 0 && op (nth at 1) = first then nth at 2 else acc))
+       "" ms
+(* Walks through the transitions `table`, from the state `start`, that make
+   every run of transitions in `wanted`, each walk as far as it can and at
+   most `most` steps, and the runs that no walk reaches. *)
+let meta tour (table : list) (start : string) (most : int) (wanted : list) : list =
+  let r = tour_from table start most start [] wanted in
+  if length (nth r 0) = 0 then [[]; wanted]
+  else (let more = tour table start most (nth r 1) in
+        [concat [nth r 0] (nth more 0); nth more 1])
+(* One of them, having made `path` and being in the state `at`: its events,
+   and what is still wanted. *)
+let meta tour_from (table : list) (start : string) (most : int) (at : string) (path : list) (wanted : list) : list =
+  let next = route table wanted [[at; []]] [at] in
+  if length wanted = 0 || length next = 0 || length path + length next > most then [path; wanted]
+  else
+    (let whole = concat path (map (let (e) => nth e 1) next) in
+     let to = nth (nth next (length next - 1)) 2 in
+     let left = filter (let (w) => holds_run next w = false) wanted in
+     tour_from table start most to whole left)
+let meta same_edge (a : list) (b : list) : bool = nth a 0 = nth b 0 && nth a 1 = nth b 1
+(* Whether the transitions `taken` make the run w somewhere. *)
+let meta holds_run (taken : list) (w : list) : bool =
+  length (filter (let (i) =>
+            i + length w <= length taken &&
+            length (filter (let (j) => same_edge (nth taken (i + j)) (nth w j)) (range (length w))) = length w)
+          (range (length taken))) > 0
+(* The fewest transitions that end with a run of `wanted`, from the states
+   of `front`, each with how it was reached. *)
+let meta route (table : list) (wanted : list) (front : list) (seen : list) : list =
+  let found = fold (let (acc) (f) =>
+                      if length acc > 0 then acc
+                      else (let here = filter (let (w) => nth (nth w 0) 0 = nth f 0) wanted in
+                            if length here = 0 then acc else concat (nth f 1) (nth here 0))) [] front in
+  if length found > 0 || length front = 0 then found
+  else
+    (let grown = fold (let (acc) (f) =>
+         fold (let (acc2) (e) =>
+                 if nth e 0 <> nth f 0 || has (nth acc2 1) (nth e 2) then acc2
+                 else [concat (nth acc2 0) [[nth e 2; concat (nth f 1) [e]]]; concat (nth acc2 1) [nth e 2]])
+              acc table) [[]; seen] front in
+     route table wanted (nth grown 0) (nth grown 1))
+(* The spec fields of the record ty that hold what `wanted` says, such as
+   the theory's state that a foreign one stands for. *)
+let meta view_of (ty : syntax) (wanted : list) : list =
+  let named = filter (let (i) => kind i = "LetItem" && name i = name ty) (listing ()) in
+  if length named = 0 || kind (nth (children (nth named 0)) 3) <> "TypeValue" then []
+  else filter (let (n) => (let t = field_type (nth named 0) n in kind t = "TypeName" && has wanted (name t))) (fields (nth named 0))

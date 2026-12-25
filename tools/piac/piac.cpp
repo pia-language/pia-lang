@@ -239,6 +239,7 @@
 #include "sema/State.h"
 #include "sign/Sign.h"
 #include "support/Cat.h"
+#include "transforms/ScalarizeRecords.h"
 #include "verify/GoalFile.h"
 #include "verify/RowSeeds.h"
 #include "verify/Verifier.h"
@@ -760,6 +761,12 @@ void classifyProperties(mlir::ModuleOp module,
     p.proof = open            ? pia::testmode::Proof::Unproved
               : items.empty() ? pia::testmode::Proof::Proved
                               : pia::testmode::Proof::Rests;
+    // The proof of a walk leaves out what each step is checked against,
+    // the reference model.
+    if (p.walk && !open) {
+      p.proof = pia::testmode::Proof::Tested;
+      p.restsOn.clear();
+    }
     p.run = runProved || p.proof != pia::testmode::Proof::Proved;
   }
 }
@@ -3168,6 +3175,8 @@ int main(int argc, char **argv) {
     std::map<std::string, pia::syntax::StaticEffects> staticEffects;
     // Those that may call a foreign function only one task may call.
     std::map<std::string, std::string> oneTaskExports;
+    // Those that may call any foreign function.
+    std::map<std::string, std::string> impureExports;
     // The module's init, its order and what each function needs
     // initialised (ADR 0033), read from the same copy.
     pia::syntax::ModuleInit moduleInit;
@@ -3185,6 +3194,8 @@ int main(int argc, char **argv) {
         staticEffects = pia::syntax::staticEffects(*copy);
       if (emitInterface || codegen)
         oneTaskExports = pia::syntax::oneTaskFunctions(*copy);
+      if (emitInterface || codegen)
+        impureExports = pia::syntax::impureFunctions(*copy);
       if (!ignored.hasErrors())
         moduleInit = pia::syntax::moduleInit(*copy, copyImports, diags);
     }
@@ -3239,7 +3250,7 @@ int main(int argc, char **argv) {
       std::vector<pia::syntax::InterfaceArtifact> artifacts =
           pia::syntax::interfaceArtifacts(
               *tree, source, literate, diags, &embedOptions, &trustedExports,
-              file, &moduleInit, &oneTaskExports,
+              file, &moduleInit, &oneTaskExports, &impureExports,
               fromMeta ? &generated : nullptr, &staticEffects);
       // A refused interface leaves no artifact for an importer to read.
       if (diags.hasErrors())
@@ -3285,8 +3296,8 @@ int main(int argc, char **argv) {
       pia::syntax::Diagnostics ignored; // the module check reports them
       provided = pia::syntax::interfaceArtifacts(
           *tree, source, literate, ignored, &embedOptions, &trustedExports, {},
-          &moduleInit, &oneTaskExports, fromMeta ? &generated : nullptr,
-          &staticEffects);
+          &moduleInit, &oneTaskExports, &impureExports,
+          fromMeta ? &generated : nullptr, &staticEffects);
 #ifndef PIA_NO_MLIR
       // The functions the interfaces export as proved, which the verifier
       // must find proved without a trusted item (checked in generateCode).
@@ -3843,13 +3854,34 @@ int main(int argc, char **argv) {
           findRows(*module, runCases);
           // The goal report went to std::cout; the run's report follows it.
           std::cout.flush();
+          // What runs uses a theory's reference model for its functions,
+          // which only the model gives values (ADR 0101, section 5). So it
+          // is a module of its own, made of the program that was proved.
+          mlir::MLIRContext runCtx;
+          mlir::OwningOpRef<mlir::ModuleOp> modelled;
+          if (pia::irgen::hasReferenceModel(*tree)) {
+            pia::irgen::Options runs = irgenOptions;
+            runs.runsModels = true;
+            runs.resolvedEmbeds = nullptr;
+            runs.explainLine = 0;
+            runs.explanations = nullptr;
+            modelled = pia::irgen::generate(*tree, file, runCtx, diags, runs);
+            if (!modelled) {
+              diags.print(std::cerr, file, source);
+              std::cerr << "piac: internal error: the program does not compile "
+                           "with its theories' reference models\n";
+              return 1;
+            }
+            (void)pia::transforms::scalarizeRecords(*modelled);
+          }
           int rc = pia::testmode::run(
               runCases, test, file,
               [&](const std::string &path) {
                 pia::codegen::ExecutedContracts executed;
                 cg.executed = &executed;
-                int rc = generateCode(*module, "--emit=obj", path, cg, options,
-                                      lower, outcomes, stats, testUnproved);
+                int rc = generateCode(modelled ? *modelled : *module,
+                                      "--emit=obj", path, cg, options, lower,
+                                      outcomes, stats, testUnproved);
                 cg.executed = nullptr;
                 // A caller that reaches module state, such as a default
                 // heap, is compiled under another name (ADR 0120).

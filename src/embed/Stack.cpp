@@ -6,6 +6,7 @@
 
 #include "Stack.h"
 
+#include <algorithm>
 #include <cstdint>
 
 #include <sys/mman.h>
@@ -62,8 +63,16 @@ Stack::~Stack() {
 void Stack::run(llvm::function_ref<void()> work) {
   Call call{work, {}, {}};
   getcontext(&call.to);
-  call.to.uc_stack.ss_sp = base_;
-  call.to.uc_stack.ss_size = bytes_;
+  // macOS's makecontext zeroes all the stack it is given, which would touch
+  // every page of it, the guard's first. It gets the top, and what runs grows
+  // down past that: nothing else reads the size.
+#ifdef __APPLE__
+  size_t given = std::min(bytes_ / 2, size_t(64) << 10);
+#else
+  size_t given = bytes_;
+#endif
+  call.to.uc_stack.ss_sp = base_ + (bytes_ - given);
+  call.to.uc_stack.ss_size = given;
   call.to.uc_link = &call.from;
   uint64_t p = reinterpret_cast<uintptr_t>(&call);
   makecontext(&call.to, reinterpret_cast<void (*)()>(enter), 2,

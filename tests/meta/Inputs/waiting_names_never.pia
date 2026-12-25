@@ -1,0 +1,9 @@
+(* Run by tests/meta/waiting_names.pia. *)
+let meta same_name (f : syntax) : item =
+  let n = name f in `( let spec again (x : u8) : int = $n x )
+
+let meta make_one (n : string) : item = `( let spec $n (x : u8) : int = 1 )
+
+\ CHECK: waiting_names_never.pia:8:1: error: the metaprogram 'same_name' failed: unknown name 'thrice' in a metaprogram
+same_name thrice
+make_one "once"

@@ -34,6 +34,7 @@ py_test(
     data = DOCS + [
         "//examples/edges:edges.pia",
         "//examples/edges:edges_buggy.pia",
+        "//tests/debug:odds.pia",
         "//tests/debug:shapes.pia",
         "//tests/debug:smooth.pia",
         "//src/irgen:Target.pia",

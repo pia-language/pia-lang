@@ -1,0 +1,68 @@
+(* What a record's `borrowed` field holds is read-only under any name: a
+   local that names it, a call that gives it back, a range of it (#1823).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let fr = type { xs : borrowed [u32]; i : usize }
+
+(* CHECK-DAG: lent_slice_writes.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'g.xs' holds a read-only loan of a value its record does not own, so its elements cannot be written
+*)
+let poke (g : inout mutable fr) : unit
+  requires len g.xs > 0
+= g.xs.[0] <- 1
+
+(* CHECK-DAG: lent_slice_writes.pia:[[@LINE+4]]:{{[0-9]+}}: error: cannot write to 't': what it holds was borrowed read-only
+*)
+let two (g : inout mutable fr) : unit
+  requires len g.xs > 0
+= let t : mutable = g.xs in t.[0] <- 1
+
+let w (t : inout mutable [u32]) : unit requires len t > 0 = t.[0] <- 1
+
+(* CHECK-DAG: lent_slice_writes.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'g.xs' holds a read-only loan of a value its record does not own, so it cannot be passed to 't' of 'w', which may write it
+*)
+let three (g : inout mutable fr) : unit
+  requires len g.xs > 0
+= w g.xs
+
+let hold = type { p : [u32] }
+
+let fr2 = type { h : borrowed hold; i : usize }
+
+(* CHECK-DAG: lent_slice_writes.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'g.h' holds a read-only loan of a value its record does not own, so its elements cannot be written
+*)
+let four (g : inout mutable fr2) : unit
+  requires len g.h.p > 0
+= g.h.p.[0] <- 1
+
+let take (t : [u32]) : [u32] = t
+
+(* CHECK-DAG: lent_slice_writes.pia:[[@LINE+4]]:{{[0-9]+}}: error: cannot write to 't': what it holds was borrowed read-only
+*)
+let five (g : inout mutable fr) : unit
+  requires len g.xs > 0
+= let t : mutable = take g.xs in t.[0] <- 1
+
+(* CHECK-DAG: lent_slice_writes.pia:[[@LINE+4]]:{{[0-9]+}}: error: cannot write to 't': what it holds was borrowed read-only
+*)
+let six (g : inout mutable fr) : unit
+  requires len g.xs > 1
+= let t : mutable = g.xs.[0 .. 1] in t.[0] <- 1
+
+(* CHECK-DAG: lent_slice_writes.pia:[[@LINE+4]]:{{[0-9]+}}: error: cannot write to 't': what it holds was borrowed read-only
+*)
+let seven (g : inout mutable fr) (c : bool) : unit
+  requires len g.xs > 1
+= let t : mutable = if c then g.xs else g.xs in t.[0] <- 1
+
+(* CHECK-DAG: lent_slice_writes.pia:[[@LINE+4]]:{{[0-9]+}}: error: cannot write to 'xs': declare the local 'mutable'
+*)
+let eight (g : inout mutable fr) : unit
+  requires len g.xs > 1
+= let xs, i = (g.xs, g.i) in xs.[0] <- 1
+
+(* CHECK-DAG: lent_slice_writes.pia:[[@LINE+4]]:{{[0-9]+}}: error: cannot write to 'q': declare the local 'mutable'
+*)
+let ten (g : inout mutable fr) : unit
+  requires len g.xs > 1
+= match g with { xs = q; i = i } -> q.[0] <- 1

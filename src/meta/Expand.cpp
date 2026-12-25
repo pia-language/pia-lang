@@ -180,6 +180,9 @@ struct Waiting {
   std::string what;  // "@derive(eq) on 'pixel'" or "the call of 'gen'"
   std::string type;
   SourceLoc loc;
+  // What to say instead, if it is never defined. The initializer lets the
+  // others be given alone (-Wmissing-field-initializers).
+  std::string error = {}; // NOLINT(readability-redundant-member-init)
 };
 
 class Expander {
@@ -248,8 +251,10 @@ class Expander {
         if (added)
           continue;
         for (const Waiting &w : waiting_)
-          diags_.error(w.loc, cat(w.what, " needs the type '", w.type,
-                                  "', which is never defined"));
+          diags_.error(w.loc, w.error.empty()
+                                  ? cat(w.what, " needs the type '", w.type,
+                                        "', which is never defined")
+                                  : w.error);
         break;
       }
       if (pass > options_.maxCycles) {
@@ -986,7 +991,18 @@ class Expander {
     } catch (const MetaError &err) {
       if (!overloaded.empty())
         interp_.pin(overloaded, nullptr);
-      diags_.error(err.loc, cat(who, " failed: ", err.message));
+      std::string message = cat(who, " failed: ", err.message);
+      // An argument that nothing defines yet may be the name of something
+      // that another metaprogram writes, as a case file's row calls the
+      // function that `G.walk` writes.
+      bool argument = false;
+      for (size_t i = 1; e.kind == NodeKind::Apply && i < e.kids.size(); ++i)
+        argument |=
+            e.kids[i]->kind == NodeKind::Name && e.kids[i]->text == err.unknown;
+      if (argument)
+        waiting_.push_back({who, err.unknown, err.loc, message});
+      else
+        diags_.error(err.loc, message);
     }
     return false;
   }

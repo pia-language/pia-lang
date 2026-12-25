@@ -84,6 +84,11 @@ struct Call {
       fail(cat("needs a theory or a concept, and '", n, "' is neither"));
     }
     const Node &n = needSyntax(v);
+    // `let theory T = gen args` names the instance the generator built.
+    if (n.kind == NodeKind::Theory && n.flags == "alias" && !n.kids.empty())
+      for (const Node *item : listing)
+        if (item->kind == NodeKind::Theory && item->text == n.kids[0]->text)
+          return *item;
     if (n.kind == NodeKind::Theory || syntax::isConceptItem(n))
       return n;
     fail(cat("needs a theory or a concept, found ",
@@ -245,10 +250,11 @@ bool names(const Node &model, const std::string &theory) {
           theory[theory.size() - n.size() - 1] == '.');
 }
 
-// `[model; [[sort; carrier]; ...]; status]` for each model of a theory in
-// scope. Its status is `proved` when piac proves the model meets the
-// axioms (in Pia or by Lean, in a `@trusted` file too, which proves its
-// models as any other does), and `foreign` when its spec functions are
+// `[model; [[sort; carrier]; ...]; status; reference]` for each model of a
+// theory in scope, the last whether it is marked `@reference`. Its status
+// is `proved` when piac proves the model meets the axioms (in Pia or by
+// Lean, in a `@trusted` file too, which proves its models as any other
+// does), and `foreign` when its spec functions are
 // `extern`, so a run tests them (ADR 0102, section 6). An imported
 // theory's model is sealed (ADR 0036), so it is one entry with no name and
 // no carriers, and the status its interface records; a theory with no
@@ -256,9 +262,10 @@ bool names(const Node &model, const std::string &theory) {
 ValuePtr models(const Call &c) {
   const Node &t = c.needTheory(c.args[0]);
   auto entry = [](std::string name, std::vector<ValuePtr> carriers,
-                  std::string status) {
+                  std::string status, bool reference = false) {
     return listValue({strValue(std::move(name)), listValue(std::move(carriers)),
-                      strValue(std::move(status))});
+                      strValue(std::move(status)),
+                      Interpreter::boolValue(reference)});
   };
   std::vector<ValuePtr> out;
   for (const Node *item : c.listing) {
@@ -270,7 +277,8 @@ ValuePtr models(const Call &c) {
         carriers.push_back(
             listValue({strValue(m->text), syntaxOf(*m->kids[0])}));
     std::string status = isForeign(*item) ? "foreign" : "proved";
-    out.push_back(entry(item->text, std::move(carriers), std::move(status)));
+    out.push_back(entry(item->text, std::move(carriers), std::move(status),
+                        hasWord(item->flags, "reference")));
   }
   if (!out.empty())
     return listValue(std::move(out));

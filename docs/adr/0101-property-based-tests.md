@@ -141,15 +141,23 @@ The shrunk case is printed as a call that can be pasted into the REPL, with its 
 <!-- untested: proposed syntax -->
 ```ocaml
 @test G.walk Hpack.Table
-  [ G.op "insert" Nghttp2.hd_insert
-  ; G.op "evict" Nghttp2.hd_evict
-  ; G.op "lookup" Nghttp2.hd_lookup ]
+  [ G.operation "insert" Nghttp2.hd_insert
+  ; G.operation "evict" Nghttp2.hd_evict
+  ; G.operation "lookup" Nghttp2.hd_lookup ]
   Nghttp2.abs_table
 ```
 
 A walk draws a sequence of operations (weighted, respecting each operation's `requires` in the model's current state, up to `size` steps), runs each on the implementation, and after each step checks that the abstraction of the new state equals the theory function applied to the abstraction of the old one, and that the results agree. For a `machine` theory, walks are chosen to cover every transition first, then pairs of transitions, as ADR 0056 planned. A failing walk shrinks by deleting steps, as any choice sequence does.
 
 This is model-based testing, and it is where the two halves of this work meet: a walk is how an implementation that cannot be proved, because it is C, is checked to refine a model that is proved consistent (ADR 0102, section 5). In 0.2.0 the candidates are the BoringSSL wrapper's session states, the embedded REPL's C ABI driven from C, and nghttp2's HPACK table as a differential reference for `Pia.Http2`.
+
+*As built ([#749](https://github.com/pia-language/pia-lang/issues/749)):* the spelling is `G.operation "insert" f`, since `op` is a metaprogram builtin. `G.operation_giving "pop" f "top"` names what an operation that also changes the state returns, `G.closing f` in the options of `G.walk_with` ends a linear state, and `size` is `G.max_size`. The walk is a Pia function that `G.walk` writes, whose parameter is the list of steps, so generating, shrinking and case files are `G.check`'s. Three things follow from comparing with the model at run time:
+
+- piac compiles the program it runs from a second lowering of the same file, in which a theory with a `@reference` model is that model. The proofs use the first, where the theory's functions are abstract, so nothing is proved from the model. A theory with no reference model in the file cannot be walked.
+- A C state cannot be read back in general, so the abstraction may be `()`: the state's record holds the theory's value in a spec field, and the walk supplies it from the model.
+- Operations are drawn with equal weight. One whose requires does not hold is skipped, and one that no run called is reported (`walk_misses`).
+
+A machine's transitions are read from its axioms, `requires at x = Open ensures at (hang x) = Half`, so any theory stated that way is covered. The planned rows are written as constants beside the random ones, greedily: each goes on to the nearest transition not made yet, and a new one starts when it cannot. What the operations cannot reach is a note.
 
 Walks over concurrent calls, checked for linearizability against the model, come later.
 

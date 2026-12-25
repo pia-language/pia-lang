@@ -87,7 +87,8 @@ for f in $(ls "$work"/files/*.verdict | sed -n '1p;$p') "$work"/files/*.manifest
   for at in 0 6 7 8 11 12 40 72 73 76 77 80 84 88 89 90 100 105 110 115 120 130 140 150 160 170 180; do
     [ "$at" -lt "$size" ] || continue
     for byte in 000 001 002 377; do
-      { head -c "$at" "$f" && printf "\\$byte" && tail -c +$((at + 2)) "$f"; } >"$work/bad"
+      # macOS's head takes no count of 0.
+      { { [ "$at" = 0 ] || head -c "$at" "$f"; } && printf "\\$byte" && tail -c +$((at + 2)) "$f"; } >"$work/bad"
       damage "$name with byte $at set to $byte"
     done
   done
