@@ -34,6 +34,13 @@ struct pia_session {
     if (stack.valid())
       stack.run([&] { session = std::make_unique<Session>(options); });
   }
+  // A session for `make` to fill, on a stack of its own.
+  explicit pia_session(
+      llvm::function_ref<std::unique_ptr<Session>(pia_session &)> make)
+      : stack(pia::verify::kWorkerStackBytes) {
+    if (stack.valid())
+      session = make(*this);
+  }
   ~pia_session() {
     if (session)
       stack.run([&] { session.reset(); });
@@ -115,23 +122,7 @@ pia_status submit(pia_session *s, const char *command, const char *text,
   return run(s, result, [&] { return s->session->execute(whole); });
 }
 
-} // namespace
-
-extern "C" {
-
-uint32_t pia_api_version(void) { return PIA_API_VERSION; }
-
-pia_options *pia_options_new(void) {
-  return new (std::nothrow) pia_options{defaults()};
-}
-
-void pia_options_free(pia_options *options) { delete options; }
-
-pia_status pia_options_set_limit(pia_options *options, pia_limit limit,
-                                 uint64_t value) {
-  if (!options)
-    return PIA_INVALID;
-  pia::repl::Limits &l = options->repl.limits;
+pia_status setLimit(pia::repl::Limits &l, pia_limit limit, uint64_t value) {
   switch (limit) {
   case PIA_LIMIT_WORK:
     l.work = value;
@@ -149,6 +140,25 @@ pia_status pia_options_set_limit(pia_options *options, pia_limit limit,
     return PIA_INSTALLED;
   }
   return PIA_INVALID;
+}
+
+} // namespace
+
+extern "C" {
+
+uint32_t pia_api_version(void) { return PIA_API_VERSION; }
+
+pia_options *pia_options_new(void) {
+  return new (std::nothrow) pia_options{defaults()};
+}
+
+void pia_options_free(pia_options *options) { delete options; }
+
+pia_status pia_options_set_limit(pia_options *options, pia_limit limit,
+                                 uint64_t value) {
+  if (!options)
+    return PIA_INVALID;
+  return setLimit(options->repl.limits, limit, value);
 }
 
 void pia_options_set_threads(pia_options *options, unsigned threads) {
@@ -177,6 +187,39 @@ pia_session *pia_session_new(const pia_options *options) {
   auto s = std::unique_ptr<pia_session>(
       new (std::nothrow) pia_session(options ? options->repl : defaults()));
   return s && s->session ? s.release() : nullptr;
+}
+
+pia_status pia_session_fork(pia_session *parent, pia_session **fork) {
+  if (fork)
+    *fork = nullptr;
+  if (!parent || !fork)
+    return PIA_INVALID;
+  if (parent->busy.exchange(true, std::memory_order_acquire))
+    return PIA_BUSY;
+  auto s = std::unique_ptr<pia_session>(
+      new (std::nothrow) pia_session([&](pia_session &child) {
+        std::unique_ptr<Session> made;
+        child.stack.run([&] { made = parent->session->fork(); });
+        return made;
+      }));
+  parent->busy.store(false, std::memory_order_release);
+  if (!s || !s->session)
+    return PIA_INVALID;
+  *fork = s.release();
+  return PIA_INSTALLED;
+}
+
+pia_status pia_session_set_limit(pia_session *session, pia_limit limit,
+                                 uint64_t value) {
+  if (!session)
+    return PIA_INVALID;
+  if (session->busy.exchange(true, std::memory_order_acquire))
+    return PIA_BUSY;
+  pia::repl::Limits limits = session->session->limits();
+  pia_status status = setLimit(limits, limit, value);
+  session->session->setLimits(limits);
+  session->busy.store(false, std::memory_order_release);
+  return status;
 }
 
 void pia_session_free(pia_session *session) { delete session; }

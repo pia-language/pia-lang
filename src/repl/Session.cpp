@@ -187,7 +187,8 @@ OpTy build(mlir::OpBuilder &b, mlir::Location l, Args &&...args) {
 // can reach, so a cell compiles what it runs and not the whole environment
 // (#334). Calls must still be direct: callThroughSlots hides them.
 void keepReachable(mlir::ModuleOp m, const std::set<std::string> &roots) {
-  llvm::DenseSet<mlir::Operation *> kept = reachedFrom(m, mlir::SymbolTable(m), roots);
+  llvm::DenseSet<mlir::Operation *> kept =
+      reachedFrom(m, mlir::SymbolTable(m), roots);
   for (mlir::Operation &op : llvm::make_early_inc_range(*m.getBody()))
     if (!kept.contains(&op))
       op.erase();
@@ -1219,12 +1220,12 @@ struct Session::Impl {
           std::string_view(a.source).substr(k.loc.offset, end - k.loc.offset));
       if (k.kind == NodeKind::LetItem) {
         it.entry.head = k.text;
-        it.entry.kind = exporting                                 ? "export"
+        it.entry.kind = exporting                                   ? "export"
                         : k.flags.find("meta") != std::string::npos ? "meta"
-                        : sema::isTypeItem(k)                     ? "type"
-                        : isStateItem(k)                          ? "state"
-                        : k.text.find('.') != std::string::npos   ? "static"
-                                                                  : "let";
+                        : sema::isTypeItem(k)                       ? "type"
+                        : isStateItem(k)                            ? "state"
+                        : k.text.find('.') != std::string::npos     ? "static"
+                                                                    : "let";
       } else if (k.kind == NodeKind::MetaOperator) {
         it.entry.head = cat("(", k.text, ")");
         it.entry.kind = "operator";
@@ -2013,8 +2014,9 @@ struct Session::Impl {
       turn.lock();
       if (!sharedUse.calls)
         return true;
-      error(r.events, "an exported function cannot submit a cell to its own "
-                      "session",
+      error(r.events,
+            "an exported function cannot submit a cell to its own "
+            "session",
             Where{cellNo, 0, 0});
       r.ok = false;
       return false;
@@ -2375,9 +2377,9 @@ struct Session::Impl {
   // The engine of a module in the LLVM dialect, with the session's slots,
   // states, statics and imported modules. Null if there is none, which `r`
   // explains.
-  std::shared_ptr<mlir::ExecutionEngine>
-  link(mlir::ModuleOp module, const std::set<std::string> &defs,
-       CellResult &r) {
+  std::shared_ptr<mlir::ExecutionEngine> link(mlir::ModuleOp module,
+                                              const std::set<std::string> &defs,
+                                              CellResult &r) {
     for (const std::string &n : defs)
       if (auto f =
               module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(kInternalPrefix + n))
@@ -2470,6 +2472,37 @@ struct Session::Impl {
     return engine;
   }
 
+  // ---- forks (ADR 0139, section 5) ----------------------------------------
+
+  // Makes this new session a copy of `from`, which nothing else is using. Its
+  // code is not copied: a cell compiles what it needs, and links the modules
+  // it imports.
+  void copyFrom(Impl &from) {
+    for (const Entry &e : from.env)
+      if (e.kind != "export")
+        env.push_back(e);
+    cells = from.cells;
+    proofs = from.proofs;
+    types = from.types;
+    shapes = from.shapes;
+    refs = from.refs;
+    typeRefs = from.typeRefs;
+    stateUses = from.stateUses;
+    interfaces = from.interfaces;
+    proved.copyFrom(from.proved);
+    // A call of an export may be changing a state.
+    std::lock_guard<std::recursive_mutex> turn(from.sharedUse.lock);
+    for (const auto &[n, slot] : from.stateSlots) {
+      if (!slot.type)
+        continue; // of a cell that was refused
+      *stateSlots[n].cell = *slot.cell;
+      if (auto t = mlir::dyn_cast<IntType>(slot.type))
+        stateSlots[n].type = IntType::get(&ctx, t.getLo(), t.getHi());
+      else
+        stateSlots[n].type = mlir::IntegerType::get(&ctx, 1);
+    }
+  }
+
   // ---- exports (ADR 0139, section 4) --------------------------------------
 
   struct NewVersion {
@@ -2523,8 +2556,7 @@ struct Session::Impl {
   // Undoes what a cell that is refused after all did to the statics.
   void restoreStatics(const std::map<std::string, StaticSlot> &before) {
     for (const auto &[n, s] : staticSlots)
-      if (auto it = before.find(n);
-          it == before.end() || it->second.at != s.at)
+      if (auto it = before.find(n); it == before.end() || it->second.at != s.at)
         modules->unshare(n);
     for (const auto &[n, s] : before)
       if (auto it = staticSlots.find(n);
@@ -2599,12 +2631,12 @@ struct Session::Impl {
   // again. `states` says which states each function takes, and `sharing`
   // which exports use anything shared. False if one cannot be compiled, or if
   // the host could not call it as before.
-  bool compileExports(
-      mlir::ModuleOp module,
-      const std::map<std::string, std::vector<std::string>> &states,
-      const std::set<std::string> &sharing, bool reset,
-      std::vector<NewVersion> &fresh, CellResult &r,
-      std::vector<Event> &mlirErrors) {
+  bool
+  compileExports(mlir::ModuleOp module,
+                 const std::map<std::string, std::vector<std::string>> &states,
+                 const std::set<std::string> &sharing, bool reset,
+                 std::vector<NewVersion> &fresh, CellResult &r,
+                 std::vector<Event> &mlirErrors) {
     mlir::OwningOpRef<mlir::ModuleOp> all(module.clone());
     std::map<std::string, std::vector<std::string>> thunks;
     for (const Export *e : allExports())
@@ -3300,11 +3332,24 @@ Session::~Session() = default;
 CellResult Session::execute(std::string_view cell) {
   return run([&](unsigned n) {
     std::string t = trim(cell);
-    return !t.empty() && t[0] == ':'
-               ? impl_->command(t, n)
-               : impl_->code(cell, Impl::Mode::Define, n);
+    return !t.empty() && t[0] == ':' ? impl_->command(t, n)
+                                     : impl_->code(cell, Impl::Mode::Define, n);
   });
 }
+
+std::unique_ptr<Session> Session::fork() {
+  if (impl_->anyTaskRunning())
+    return nullptr;
+  auto out = std::make_unique<Session>(impl_->options);
+  out->impl_->copyFrom(*impl_);
+  return out;
+}
+
+void Session::setLimits(const Limits &limits) {
+  impl_->options.limits = limits;
+}
+
+const Limits &Session::limits() const { return impl_->options.limits; }
 
 CellResult Session::exportFunction(std::string_view declaration,
                                    void *&address) {
@@ -3320,9 +3365,8 @@ bool Session::release(void *address) {
       continue;
     if ((*it)->inUse())
       return false;
-    llvm::erase_if(impl_->env, [&](const Entry &e) {
-      return e.head == (*it)->wrapper;
-    });
+    llvm::erase_if(impl_->env,
+                   [&](const Entry &e) { return e.head == (*it)->wrapper; });
     exports.erase(it);
     return true;
   }

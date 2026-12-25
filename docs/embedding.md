@@ -2,7 +2,7 @@
 
 A program can hold Pia sessions of its own and give them definitions while it runs: a database that compiles each query, a server that takes rules from its operators, a tool that lets people script it. Each definition is proved before it joins the session, as in [`pia repl`](repl.md), and a cell that is not proved changes nothing. The library has a C interface, [`src/embed/pia.h`](https://github.com/pia-language/pia-lang/blob/main/src/embed/pia.h), and [ADR 0139](adr/0139-embedded-repl-sessions.md) has the design.
 
-What works today is submitting cells, within limits, cancelling them, and calling a definition from C through a pointer that follows its redefinitions. Forking a session and the Pia interface come next ([#1607](https://github.com/pia-language/pia-lang/issues/1607)).
+What works today is submitting cells, within limits, cancelling them, calling a definition from C through a pointer that follows its redefinitions, and forking a session. The Pia interface comes next ([#1607](https://github.com/pia-language/pia-lang/issues/1607)).
 
 ## A first session
 
@@ -66,6 +66,29 @@ int call_mean(pia_session *s) {
 - **C is not checked.** The host has to call through the function's real type, which [the C ABI](codegen.md#c-abi) gives, and to meet its `requires`.
 - **Calls may overlap**, from any threads and during a cell, on the stack of the thread that calls. A function that uses a [state](repl.md), a static such as a default heap, or an imported module is the exception, since those are one thread's at a time, and an interface does not say whether its module keeps any. Such calls take turns, over the whole session, and wait while a cell changes what they use. Give threads a session each to run them side by side.
 - **An export costs** about 20 ns a call, for the count that keeps its code alive. Calls inside the session cost nothing extra. A cell checks and compiles again what each export reaches, but makes new machine code only where that has changed.
+
+## Forking a session
+
+`pia_session_fork` makes a new session that starts with all that another one has defined. A database can prepare one session with its schema and its library, and fork it for each query:
+
+```c
+/* Runs one query in a session of its own, with less time than the schema
+ * had. */
+pia_status prepare(pia_session *schema, const char *query, pia_result **why) {
+  pia_session *s = NULL;
+  pia_status status = pia_session_fork(schema, &s);
+  if (status != PIA_INSTALLED)
+    return status;
+  pia_session_set_limit(s, PIA_LIMIT_DEADLINE_MS, 5000);
+  status = pia_submit(s, query, strlen(query), why);
+  pia_session_free(s); /* or export the query's function, and keep it */
+  return status;
+}
+```
+
+The definitions come with their proofs, so the fork proves only what is new, and the states come with the values they have at that moment. What compiled modules and statics keep starts again, and exports stay with the session they were made in. From then on the two share nothing: each can be used on its own thread, and either may end first. While a thread is in the parent, forking it says `PIA_BUSY`.
+
+A fork of a session with fifty small definitions takes 1 ms and, with a first definition of its own, 2.5 MB. That first cell still checks the types of everything the session holds, as every cell does, so it takes longer in a session with a large import that its definitions use ([#1783](https://github.com/pia-language/pia-lang/issues/1783)).
 
 ## Threads
 

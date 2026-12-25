@@ -77,6 +77,15 @@ int main(int argc, char **argv) {
     printf("after the type changed: %u, %u\n", raise(1), seen(1));
     ++bad;
   }
+  /* A fork has the module to itself. */
+  pia_session *u = NULL;
+  pia_session_fork(s, &u);
+  count_fn own = u ? export(u, "let bump (x : u8) : u32") : NULL;
+  if (!own || own(1) != 1 || bump(1) != 82 || own(1) != 2) {
+    puts("the fork's count is not its own");
+    ++bad;
+  }
+  pia_session_free(u);
   pia_session_free(s);
   if (!bad)
     puts("ok");

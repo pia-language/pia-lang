@@ -140,8 +140,7 @@ mlir::OwningOpRef<mlir::ModuleOp> buildStub(mlir::LLVM::LLVMFuncOp entry) {
   b.setInsertionPointToStart(m->getBody());
   auto enter =
       build<mlir::LLVM::LLVMFuncOp>(b, l, kEnter, fnTy(ptr, {ptr, ptr}));
-  auto leave =
-      build<mlir::LLVM::LLVMFuncOp>(b, l, kLeave, fnTy(voidTy, {ptr}));
+  auto leave = build<mlir::LLVM::LLVMFuncOp>(b, l, kLeave, fnTy(voidTy, {ptr}));
   build<mlir::LLVM::GlobalOp>(b, l, b.getI8Type(), /*isConstant=*/false,
                               mlir::LLVM::Linkage::External, kSelf,
                               mlir::Attribute());
@@ -149,9 +148,8 @@ mlir::OwningOpRef<mlir::ModuleOp> buildStub(mlir::LLVM::LLVMFuncOp entry) {
       build<mlir::LLVM::LLVMFuncOp>(b, l, kStub, entry.getFunctionType());
   mlir::Block *body = stub.addEntryBlock(b);
   b.setInsertionPointToStart(body);
-  mlir::Value one =
-      build<mlir::LLVM::ConstantOp>(b, l, b.getI32Type(),
-                                    b.getI32IntegerAttr(1));
+  mlir::Value one = build<mlir::LLVM::ConstantOp>(b, l, b.getI32Type(),
+                                                  b.getI32IntegerAttr(1));
   mlir::Value at = build<mlir::LLVM::AllocaOp>(b, l, ptr, ptr, one, 8);
   mlir::Value self = build<mlir::LLVM::AddressOfOp>(b, l, ptr, kSelf);
   mlir::Value v =

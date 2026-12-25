@@ -76,6 +76,14 @@ void pia_options_add_module(pia_options *options, const char *path);
 /* A new session, with the defaults when `options` is null. Null if memory
  * runs out. */
 pia_session *pia_session_new(const pia_options *options);
+/* A new session that starts with everything `parent` has defined, already
+ * proved, and with the values its states have now. The state of compiled
+ * modules, and statics, start again, and nothing is exported. From then on the
+ * two share nothing, and either may end first. */
+pia_status pia_session_fork(pia_session *parent, pia_session **fork);
+/* Changes a limit for the cells that follow, as pia_options_set_limit. */
+pia_status pia_session_set_limit(pia_session *session, pia_limit limit,
+                                 uint64_t value);
 /* Ends a session and frees its code. No thread may be in it, nor in a function
  * it exported. */
 void pia_session_free(pia_session *session);

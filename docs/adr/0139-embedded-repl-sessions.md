@@ -55,7 +55,7 @@ C cannot check that the pointer's C type matches the exported type. That is the 
 
 ### 5. A session can be forked
 
-A fork starts with its parent's definitions and may use its parent's proofs. A proof is stored under a hash of its whole query, so using another session's proof cannot make a false goal pass. A database keeps one prepared session with its engine's modules and schema, and forks it for each query.
+A fork starts with its parent's definitions and may use its parent's proofs. A proof is stored under a hash of its whole query, so using another session's proof cannot make a false goal pass. The states keep their values, and compiled modules and statics start again, since the two sessions share nothing. A database keeps one prepared session with its engine's modules and schema, and forks it for each query.
 
 ### 6. A Pia interface where misuse does not compile
 

@@ -17,6 +17,13 @@ cc_test(
     deps = ["//src/embed"],
 )
 
+cc_test(
+    name = "fork_test",
+    srcs = ["fork_test.c"],
+    linkopts = ["-lpthread"],
+    deps = ["//src/embed"],
+)
+
 # Exports that use a module piac compiled for this machine.
 cc_binary(
     name = "export_modules",

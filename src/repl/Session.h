@@ -171,6 +171,16 @@ public:
   // them). Not thread safe: Kernel serialises calls from other threads.
   CellResult execute(std::string_view cell);
 
+  // A new session that starts with this one's definitions, their proofs and
+  // the values of their states. What compiled modules and statics keep starts
+  // again. The two share nothing, so they may be used on different threads.
+  // Null while a task is running, whose states are its own.
+  std::unique_ptr<Session> fork();
+
+  // Changes the limits of the cells that follow.
+  void setLimits(const Limits &limits);
+  const Limits &limits() const;
+
   // Exports a definition to the host (ADR 0139, section 4): `declaration` is
   // the definition up to its `=`, with the contract the host relies on, which
   // the definition must meet. `address` is then a C function with the
