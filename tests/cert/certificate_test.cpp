@@ -87,6 +87,40 @@ TEST(Certificate, RefinesRoundTrip) {
   EXPECT_FALSE(decode(raw(9, "module M\nrefines t S.s S.f f proved\n"), error));
 }
 
+TEST(Certificate, TestedRoundTrip) {
+  // ADR 0102, sections 6 and 8: what tested the foreign code.
+  Certificate c = make("Stacks");
+  c.refines = {{"cstack", "Stack.stack", "Stack.push", "c_push", "trusted"}};
+  c.tested.emplace();
+  c.tested->walks = {{"Stack.push", "c_push", 100, 18446744073709551615ull}};
+  c.tested->laws = {{"Stack.push_size", 12}};
+  c.tested->prover = "0.3.0";
+  c.tested->target = "x86_64-unknown-linux-gnu";
+  c.tested->linked = {{"my stack.c", kHash}};
+  std::string error;
+  std::optional<Certificate> d = decode(encode(c), error);
+  ASSERT_TRUE(d) << error;
+  ASSERT_TRUE(d->tested);
+  ASSERT_EQ(d->tested->walks.size(), 1u);
+  EXPECT_EQ(d->tested->walks[0].function, "c_push");
+  EXPECT_EQ(d->tested->walks[0].seed, 18446744073709551615ull);
+  EXPECT_EQ(d->tested->laws, c.tested->laws);
+  EXPECT_EQ(d->tested->target, c.tested->target);
+  ASSERT_EQ(d->tested->linked.size(), 1u);
+  EXPECT_EQ(d->tested->linked[0].name, "my stack.c");
+  EXPECT_EQ(encode(*d), encode(c));
+
+  d = decode(encode(make("Plain")), error);
+  ASSERT_TRUE(d) << error;
+  EXPECT_FALSE(d->tested);
+  EXPECT_FALSE(decode(raw(9, "module M\ntested law S.a 3\n"), error));
+  EXPECT_FALSE(decode(raw(10, "module M\ntested walk S.f f 0 1\n"), error));
+  EXPECT_FALSE(decode(raw(10, "module M\ntested walk S.f f 1\n"), error));
+  EXPECT_FALSE(decode(raw(10, "module M\ntested law S.a 3 x\n"), error));
+  EXPECT_FALSE(decode(raw(10, "module M\ntested with abc f.c\n"), error));
+  EXPECT_FALSE(decode(raw(10, "module M\ntested on 1 2\n"), error));
+}
+
 TEST(Certificate, LeanFactsRoundTrip) {
   // ADR 0061, section 4: a lemma proved in Lean, and a trusted item for a
   // proof by native_decide.

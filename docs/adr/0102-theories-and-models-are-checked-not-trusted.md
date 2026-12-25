@@ -121,6 +121,8 @@ Code that piac cannot prove, because it is C or the operating system or the hard
 
 In 0.2.0 this covers the BoringSSL wrapper's session states, the embedded REPL's C ABI, and nghttp2's HPACK table used as a reference for `Pia.Http2`.
 
+*As built ([#757](https://github.com/pia-language/pia-lang/issues/757)).* `@refines` goes on the wrapper's type, a record of the C handle and the theory's value, and `@implements` on the wrappers. Their squares are proved, but only because each wrapper sets the theory's value by hand, so a function that reaches a foreign one, or whose proof uses an `assume`, is counted as trusted, with the names of what it rests on. `G.walk` tests it, and `G.laws` tests the axioms of a foreign model. `piac --test --trust-report` says after the run how many walks called each function, and which were called by none. The C is any that defines the externs. The BoringSSL, nghttp2 and embedded REPL wrappers do not exist yet, so each brings its walk when it lands; `tests/std/Inputs/foreign_stack.pia` is the pattern.
+
 ### 7. Built-in models and the translations are tested too
 
 **Target conformance.** A test program per target, run in CI on both targets, reads what the machine reports (`sysconf(_SC_PAGESIZE)`, the alignment `malloc` gives over many sizes, the cache line from `sysctl` on macOS and `/sys/devices/system/cpu` on Linux, the vector width the CPU reports) and checks each value against that triple's model in `src/irgen/Target.pia`. A machine that disagrees fails the test, and the model or its axioms change.
@@ -144,6 +146,8 @@ theory 'Hpack.Table': refined by 'Pia.Http2.Hpack.table' (proved, 4 operations);
 ```
 
 The certificate ([ADR 0024](0024-published-proof-certificates.md), [ADR 0073](0073-prover-identity-abi-version-and-advisories.md)) records the same: per model, its witnesses and axiom instances, its pinned terms, and per `@refines`, proved or trusted with its test evidence.
+
+*As built (#757).* A build does not run tests, so evidence is a file: `piac --test --evidence=FILE` writes it when nothing fails, and `piac --evidence=FILE`, or a `pia_library`'s `evidence`, gives it to the trust report and the certificate (format 10). It names the SHA-256 of the source, and is refused for any other text, the piac and target that ran, and the SHA-256 of each foreign file linked. Several targets are not merged: a file is one run's.
 
 ### 9. Migration
 

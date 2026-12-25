@@ -267,12 +267,14 @@ def _pia_library_impl(ctx):
     common += embed_args
     common += ["--allow-unproved=" + spec for spec in ctx.attr.allow_unproved]
     common += ["--lean-receipt=" + f.path for f in ctx.files.lean_receipts]
+    evidence = [ctx.file.evidence] if ctx.file.evidence else []
+    common += ["--evidence=" + f.path for f in evidence]
     common += [
         "--solver-rlimit=%d" % ctx.attr.solver_rlimit,
         "--solver-timeout=%d" % ctx.attr.solver_timeout_ms,
         "--jobs=%d" % PIAC_JOBS,
     ]
-    inputs = [src] + imported + deeper + embed_files + ctx.files.lean_receipts
+    inputs = [src] + imported + deeper + embed_files + ctx.files.lean_receipts + evidence
     if not _signed_proofs(ctx, piac, common, inputs, src, obj, bc, goals):
         args = ["--emit=obj", "-o", obj.path, "--bitcode=" + bc.path, "--report=" + goals.path]
         ctx.actions.run(
@@ -361,6 +363,9 @@ module of the build; 0, the default, keeps the target model's.
 `allow_unproved`, `solver_rlimit` and `solver_timeout_ms` are as for
 pia_object. `lean_receipts` are pia_lean_proof targets, whose receipts
 prove the module's lemmas and models given `by lean` (ADR 0061).
+`evidence` is the file `piac --test --evidence=FILE` wrote for this source:
+the certificate then says how what rests on foreign code was tested (ADR
+0102, section 8). The build fails if the source has changed since.
 """,
     attrs = {
         "src": attr.label(allow_single_file = [".pia", ".pia.md"], mandatory = True),
@@ -368,6 +373,7 @@ prove the module's lemmas and models given `by lean` (ADR 0061).
         "embeds": attr.label_list(allow_files = True),
         "allow_unproved": attr.string_list(),
         "lean_receipts": attr.label_list(allow_files = True),
+        "evidence": attr.label(allow_single_file = True),
         "solver_rlimit": attr.int(default = 1200000000),
         "solver_timeout_ms": attr.int(default = 600000),
         "_linux": attr.label(default = "@platforms//os:linux"),

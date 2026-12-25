@@ -213,6 +213,7 @@
 
 #ifndef PIA_NO_MLIR
 #include "CaseFile.h"
+#include "Evidence.h"
 #include "Refine.h"
 #include "cert/Advisory.h"
 #include "cert/Certificate.h"
@@ -1215,8 +1216,69 @@ bool loweringProved(const pia::codegen::Lowering &l,
 struct Refined {
   std::string type, sort, where;
   unsigned proved = 0, trusted = 0, unproved = 0, specOnly = 0;
-  std::vector<std::pair<std::string, std::string>> functions;
+  struct Function {
+    std::string operation, name; // `Stack.push`, `c_push`
+    std::string restsOn;         // the C behind it, if any
+  };
+  std::vector<Function> functions;
 };
+
+// The foreign functions a function calls, itself or through others of the
+// module, and what its own proof took on trust, as the trust report's lines
+// say it. A wrapper that tells a C handle's theory value by hand is proved
+// whatever the C does, so its goals alone do not say that it rests on it.
+std::string foreignBehind(mlir::ModuleOp module,
+                          const std::vector<pia::verify::Outcome> &outcomes,
+                          const std::string &function) {
+  std::set<std::string> seen{function}, items;
+  std::vector<std::string> todo{function};
+  while (!todo.empty()) {
+    auto f = module.lookupSymbol<mlir::func::FuncOp>(todo.back());
+    todo.pop_back();
+    if (!f)
+      continue;
+    if (f->hasAttr("pia.extern"))
+      items.insert(pia::cat("the foreign '", f.getSymName().str(), "'"));
+    f.walk([&](mlir::func::CallOp c) {
+      if (seen.insert(c.getCallee().str()).second)
+        todo.push_back(c.getCallee().str());
+    });
+  }
+  for (const std::string &i :
+       pia::verify::trustBehind(module, outcomes, function))
+    if (llvm::StringRef(i).contains("'assume "))
+      items.insert(i);
+  std::string out;
+  for (const std::string &i : items)
+    out += (out.empty() ? "" : ", ") + i;
+  return out;
+}
+
+// Marks each function that implements a theory's and rests on C, or on an
+// `assume`, as trusted in `pia.refines`, with what it rests on (ADR 0102,
+// section 6): `trusted by the foreign 'push_'`. The report and the
+// certificate read it there, since codegen changes the module.
+void markForeign(mlir::ModuleOp module,
+                 const std::vector<pia::verify::Outcome> &outcomes) {
+  auto all = module->getAttrOfType<mlir::ArrayAttr>("pia.refines");
+  if (!all)
+    return;
+  mlir::Builder b(module.getContext());
+  llvm::SmallVector<mlir::Attribute> types;
+  for (mlir::Attribute a : all) {
+    llvm::SmallVector<mlir::Attribute> parts(
+        mlir::cast<mlir::ArrayAttr>(a).getValue());
+    for (size_t i = 3; i + 2 < parts.size(); i += 3) {
+      std::string f = mlir::cast<mlir::StringAttr>(parts[i + 1]).str();
+      if (f.empty())
+        continue;
+      if (std::string on = foreignBehind(module, outcomes, f); !on.empty())
+        parts[i + 2] = b.getStringAttr(pia::cat("trusted by ", on));
+    }
+    types.push_back(b.getArrayAttr(parts));
+  }
+  module->setAttr("pia.refines", b.getArrayAttr(types));
+}
 
 std::vector<Refined>
 refinedTheories(mlir::ModuleOp module,
@@ -1245,14 +1307,113 @@ refinedTheories(mlir::ModuleOp module,
       }
       auto it =
           proved.find(pia::irgen::implementsClaim(parts[i + 1], parts[i]));
-      ++(parts[i + 2] == "trusted"          ? r.trusted
+      llvm::StringRef by = parts[i + 2];
+      bool trusted = by.consume_front("trusted");
+      by.consume_front(" by ");
+      ++(trusted                            ? r.trusted
          : it != proved.end() && it->second ? r.proved
                                             : r.unproved);
-      r.functions.emplace_back(parts[i], parts[i + 1]);
+      r.functions.push_back({parts[i], parts[i + 1], by.str()});
     }
     out.push_back(std::move(r));
   }
   return out;
+}
+
+// What the walks say of a function that rests on C.
+std::string testedWalks(const pia::cert::Tested &tested,
+                        const std::string &operation,
+                        const std::string &function) {
+  for (const pia::cert::Tested::Walk &w : tested.walks)
+    if (w.operation == operation && w.function == function)
+      return pia::cat("it held in ", w.runs, w.runs == 1 ? " walk" : " walks",
+                      ", seed ", w.seed);
+  return "no walk tested it";
+}
+
+// The rest of what a run found, below what it says of each function.
+void printTested(const pia::cert::Tested &tested, std::ostream &os) {
+  for (const auto &[axiom, n] : tested.laws)
+    os << "the axiom '" << axiom << "' held at " << n
+       << (n == 1 ? " instance" : " instances") << " over its foreign model\n";
+  os << "tested by piac " << tested.prover << " on " << tested.target;
+  for (const pia::cert::Interface &f : tested.linked)
+    os << ", with " << f.name << " (sha256 " << f.hash << ")";
+  os << "; a test is evidence, not a proof\n";
+}
+
+// `--evidence=FILE` in a build: what `piac --test` wrote of this file (ADR
+// 0102, section 8). Evidence about another text of the file is no evidence
+// about this one, so it is an error to give it.
+bool readTested(const std::string &path, const std::string &source,
+                const std::string &file,
+                std::optional<pia::cert::Tested> &tested) {
+  auto buf = llvm::MemoryBuffer::getFile(path);
+  std::string error = "cannot read it";
+  std::optional<pia::testmode::Evidence> e;
+  if (buf)
+    e = pia::testmode::readEvidence((*buf)->getBuffer().str(), error);
+  if (!e) {
+    std::cerr << "piac: error: the evidence in '" << path
+              << "' is not usable: " << error << "\n";
+    return false;
+  }
+  if (e->source != pia::verify::solve::sha256(source)) {
+    std::cerr << "piac: error: the evidence in '" << path
+              << "' is about another version of " << file
+              << "; test this one with 'piac --test --evidence=" << path
+              << "'\n";
+    return false;
+  }
+  tested = *e;
+  return true;
+}
+
+// Whether an object that piac made is in `bytes`: a certificate says so.
+bool hasCertificate(llvm::StringRef bytes) {
+  std::string error;
+  for (size_t at = bytes.find("PIAC"); at != llvm::StringRef::npos;
+       at = bytes.find("PIAC", at + 1))
+    if (pia::cert::decode(bytes.substr(at), error))
+      return true;
+  return false;
+}
+
+// What a run found, and of what: the source, the prover, the target and the
+// foreign code.
+pia::testmode::Evidence
+evidenceOf(const std::vector<pia::testmode::RunCase> &cases,
+           const std::string &source, const std::string &target,
+           const std::vector<std::string> &links) {
+  pia::testmode::Evidence e = pia::testmode::gather(cases);
+  e.source = pia::verify::solve::sha256(source);
+  e.prover = std::string(pia::version::prover());
+  e.target = target;
+  // The foreign code, but not other modules of Pia, whose certificates the
+  // link checks.
+  for (const std::string &l : links)
+    if (auto buf = llvm::MemoryBuffer::getFile(l);
+        buf && !hasCertificate((*buf)->getBuffer())) {
+      std::string name = llvm::sys::path::filename(l).str();
+      // The evidence is lines, and so is the certificate.
+      std::replace(name.begin(), name.end(), '\n', '?');
+      e.linked.push_back(
+          {name, pia::verify::solve::sha256((*buf)->getBuffer())});
+    }
+  return e;
+}
+
+// `--evidence=FILE` in a test run, written only when nothing failed.
+bool writeTested(const std::string &path, const pia::testmode::Evidence &e) {
+  std::error_code ec;
+  llvm::raw_fd_ostream out(path, ec, llvm::sys::fs::OF_None);
+  if (!ec)
+    out << pia::testmode::writeEvidence(e);
+  if (ec || out.has_error()) {
+    std::cerr << "piac: cannot write " << path << "\n";
+    return false;
+  }
+  return true;
 }
 
 void printTrustReport(
@@ -1260,7 +1421,8 @@ void printTrustReport(
     const std::vector<pia::verify::Outcome> &outcomes,
     const std::map<std::string, pia::verify::Options::LeanProof> &leanProofs,
     const std::vector<std::string> &allowUnproved, bool why, bool lower,
-    bool trustedFacts, std::ostream &os) {
+    bool trustedFacts, const std::optional<pia::cert::Tested> &tested,
+    std::ostream &os) {
   // Each trusted theory's consistency check.
   std::map<std::string, const pia::verify::TheoryCheck *> checks;
   for (const pia::verify::TheoryCheck &c : stats.theories) {
@@ -1311,9 +1473,17 @@ void printTrustReport(
     if (r.specOnly)
       os << ", " << r.specOnly << " only specified";
     os << "\n";
-    for (const auto &[operation, function] : r.functions)
-      os << "  '" << function << "' implements '" << operation << "'\n";
+    for (const Refined::Function &f : r.functions) {
+      os << "  '" << f.name << "' implements '" << f.operation << "'";
+      if (!f.restsOn.empty())
+        os << ", resting on " << f.restsOn;
+      if (tested && !f.restsOn.empty())
+        os << "; " << testedWalks(*tested, f.operation, f.name);
+      os << "\n";
+    }
   }
+  if (tested)
+    printTested(*tested, os);
   // `import T trusting`: the grants.
   if (auto grants = module->getAttrOfType<mlir::ArrayAttr>("pia.trusting"))
     for (mlir::Attribute g : grants) {
@@ -1771,6 +1941,7 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
                  const std::vector<pia::verify::Outcome> &outcomes,
                  const pia::verify::Stats &stats,
                  const std::vector<std::string> &allowUnproved) {
+  markForeign(module, outcomes);
   // Only facts whose goals were proved reach LLVM, and with
   // --optimise-from=trusted those that rest on a trusted item (ADR 0098).
   pia::verify::classifyTrust(module, outcomes);
@@ -1843,9 +2014,9 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
         };
         for (size_t i = 3; i + 2 < parts.size(); i += 3)
           cert->refines.push_back({part(0), part(1), part(i), part(i + 1),
-                                   part(i + 1).empty()        ? "spec-only"
-                                   : part(i + 2) == "trusted" ? "trusted"
-                                                              : "goal"});
+                                   part(i + 1).empty()    ? "spec-only"
+                                   : !part(i + 2).empty() ? "trusted"
+                                                          : "goal"});
       }
     for (const auto &[lemma, p] : verifyOptions.leanProofs) {
       if (!p.proved)
@@ -3320,8 +3491,13 @@ int main(int argc, char **argv) {
     for (const pia::syntax::InterfaceArtifact &a : imported)
       cg.requiredWitnesses.push_back(
           pia::codegen::witnessSymbol(a.module, a.name, a.identity()));
+    std::optional<pia::cert::Tested> tested;
+    if (!test.enabled && !test.evidencePath.empty() &&
+        !readTested(test.evidencePath, source, file, tested))
+      return 2;
     if (codegen) {
       pia::cert::Certificate cert;
+      cert.tested = tested;
       if (!tree->kids.empty() &&
           tree->kids[0]->kind == pia::syntax::NodeKind::ModuleHeader)
         cert.module = tree->kids[0]->text;
@@ -3774,10 +3950,11 @@ int main(int argc, char **argv) {
         }
         if (!goalStatsPath.empty() && !writeGoalStats(goalStatsPath, outcomes))
           return 2;
+        markForeign(*module, outcomes);
         if (trustReport)
           printTrustReport(*module, stats, outcomes, options.leanProofs,
                            allowUnproved, trustWhy, lower, cg.trustedFacts,
-                           std::cout);
+                           tested, std::cout);
         if (checkVacuity && stats.vacuityUnknown)
           std::cerr << "piac: note: --check-vacuity could not decide "
                     << stats.vacuityUnknown << " of " << stats.vacuityChecks
@@ -3874,6 +4051,11 @@ int main(int argc, char **argv) {
             }
             (void)pia::transforms::scalarizeRecords(*modelled);
           }
+          std::vector<Refined::Function> onForeign;
+          for (const Refined &r : refinedTheories(*module, outcomes))
+            for (const Refined::Function &f : r.functions)
+              if (!f.restsOn.empty())
+                onForeign.push_back(f);
           int rc = pia::testmode::run(
               runCases, test, file,
               [&](const std::string &path) {
@@ -3897,6 +4079,23 @@ int main(int argc, char **argv) {
                 return rc;
               },
               llvm::outs(), llvm::errs());
+          if (rc == 0 && (trustReport || !test.evidencePath.empty())) {
+            const pia::testmode::Evidence e =
+                evidenceOf(runCases, source, cg.triple, test.links);
+            // The trust report came before the run, which says more of what
+            // rests on C.
+            if (trustReport) {
+              for (const Refined::Function &f : onForeign)
+                std::cout << "'" << f.name << "' implements '" << f.operation
+                          << "': " << testedWalks(e, f.operation, f.name)
+                          << "\n";
+              if (!onForeign.empty() || !e.laws.empty())
+                printTested(e, std::cout);
+            }
+            if (!test.evidencePath.empty() &&
+                !writeTested(test.evidencePath, e))
+              return 2;
+          }
           return rc ? rc : unproved > 0;
         }
       } else if (module) {
