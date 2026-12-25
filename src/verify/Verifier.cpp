@@ -11330,6 +11330,12 @@ OnePoint findOnePoint(mlir::ModuleOp module, const ModuleScan &scan,
   constexpr unsigned kOnePointRlimit = 200000;
   p.set("rlimit", options.rlimit ? std::min(options.rlimit, kOnePointRlimit)
                                  : kOnePointRlimit);
+  // Each round of Z3's search for a model adds the values that refute the
+  // last one it tried. A function that differs at each value of a u8 takes a
+  // round for each, and more budget each time, so the search stops where the
+  // theories that have a one-point model were all found.
+  constexpr unsigned kOnePointRounds = 4;
+  p.set("mbqi.max_iterations", kOnePointRounds);
   z3::solver solver(ctx);
   solver.set(p);
   try {
