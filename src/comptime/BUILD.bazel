@@ -39,6 +39,7 @@ cc_library(
         "//src/dialect",
         "//src/irgen",
         "//src/meta",
+        "//src/sema",
         "//src/syntax",
         "//src/verify",
         "@llvm-project//llvm:Support",

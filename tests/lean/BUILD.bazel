@@ -62,6 +62,17 @@ pia_lean_proof(
     deps = ["//lib/Pia/Core:order"],
 )
 
+# Their spec functions are compared with their compiled code too.
+exports_files(
+    [
+        "bytes.pia",
+        "slices.pia",
+        "sums.pia",
+        "variants.pia",
+    ],
+    visibility = ["//tests/translations:__pkg__"],
+)
+
 lit_tests(
     name = "lean_tests",
     srcs = glob(["*.pia"]),

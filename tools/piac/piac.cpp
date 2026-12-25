@@ -240,6 +240,7 @@
 #include "sign/Sign.h"
 #include "support/Cat.h"
 #include "verify/GoalFile.h"
+#include "verify/RowSeeds.h"
 #include "verify/Verifier.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/LLVMContext.h"
@@ -685,6 +686,33 @@ std::vector<const pia::verify::Outcome *> unaccepted(
   return out;
 }
 
+// Asks the solver for rows that meet the requires of each property that will
+// run (ADR 0101, section 2), which the generator may seldom draw.
+void findRows(mlir::ModuleOp module,
+              std::vector<pia::testmode::RunCase> &cases) {
+  auto function = [&](const std::string &name) {
+    auto f = module.lookupSymbol<mlir::func::FuncOp>(name);
+    return f ? f
+             : module.lookupSymbol<mlir::func::FuncOp>(
+                   std::string(pia::sema::kStatefulPrefix) + name);
+  };
+  for (pia::testmode::RunCase &c : cases) {
+    pia::testmode::Property &p = c.property;
+    if (!c.isProperty() || c.isRow() || !p.run)
+      continue;
+    mlir::func::FuncOp prop = function(p.prop), draw = function(c.caller);
+    if (!prop || !draw)
+      continue;
+    pia::verify::SeedOptions options;
+    options.size = p.maxSize;
+    options.drawn = p.drawn;
+    options.seed = p.seed;
+    for (std::vector<uint64_t> &row :
+         pia::verify::rowSeeds(module, prop, draw, options))
+      p.seeds.emplace_back(row.begin(), row.end());
+  }
+}
+
 // What the proof made of each property of `piac --test` (ADR 0101, section
 // 1). Adds the function of each one the solver gave up on to `gaveUp`, and
 // makes its goal one that is not proved rather than one that failed: no
@@ -849,6 +877,132 @@ bool checkExportMarks(mlir::ModuleOp module) {
               << "' as proved, but its proof rests on "
               << mlir::cast<mlir::StringAttr>(items[0]).str()
               << " (a piac bug: its interface should mark it @trusted)\n";
+    ok = false;
+  }
+  return ok;
+}
+
+// Refuses a module that exports a function which may do more to its
+// caller's statics than its interface says (#1840): importers' proofs keep
+// what they know of a static across a call by the marks, and
+// syntax::staticEffects reads the source, where what a call means is not
+// always known. The author can write the mark that it missed.
+bool checkStaticMarks(
+    const pia::syntax::Node &tree, mlir::ModuleOp module,
+    const pia::irgen::Options::StaticFootprints &footprints,
+    const pia::sema::ModuleState &state,
+    const std::map<std::string, pia::syntax::StaticEffects> &said,
+    pia::syntax::Diagnostics &diags) {
+  std::map<std::string, const pia::syntax::Node *> entries;
+  std::string name;
+  for (const pia::syntax::NodePtr &item : tree.kids) {
+    if (item->kind == pia::syntax::NodeKind::ModuleHeader)
+      name = item->text;
+    if (item->kind == pia::syntax::NodeKind::Interface)
+      for (const pia::syntax::NodePtr &k : item->kids)
+        if (k->kind == pia::syntax::NodeKind::SigVal && k->flags.empty())
+          entries[k->text] = k.get();
+  }
+  if (entries.empty())
+    return true;
+  // What each function does, itself and then through its calls.
+  std::map<std::string, pia::syntax::StaticEffects> does;
+  std::map<std::string, std::set<std::string>> callees;
+  for (auto f : module.getOps<mlir::func::FuncOp>()) {
+    std::string symbol = f.getSymName().str();
+    pia::syntax::StaticEffects &e = does[symbol];
+    e.reenters = f->hasAttr("pia.reenters");
+    if (auto changes = f->getAttrOfType<mlir::ArrayAttr>("pia.changes"))
+      for (auto c : changes.getAsRange<mlir::StringAttr>())
+        e.changes.insert(c.str());
+    if (auto reads = f->getAttrOfType<mlir::ArrayAttr>("pia.reads"))
+      for (auto r : reads.getAsRange<mlir::StringAttr>())
+        e.reads.insert(r.str());
+    auto w = footprints.writes.find(symbol);
+    if (auto held = footprints.footprint.find(symbol);
+        held != footprints.footprint.end())
+      for (const auto &[key, instance] : held->second) {
+        auto family = state.families.find(instance.family);
+        if (family == state.families.end() || family->second.params.empty())
+          continue;
+        const bool writes =
+            w != footprints.writes.end() && w->second.count(key);
+        (writes ? e.changes : e.reads)
+            .insert(family->second.module.empty()
+                        ? pia::cat(name, ".", family->first)
+                        : family->first);
+      }
+    f.walk([&](mlir::func::CallOp c) {
+      callees[symbol].insert(c.getCallee().str());
+    });
+  }
+  for (bool more = true; more;) {
+    more = false;
+    for (auto &[f, calls] : callees) {
+      pia::syntax::StaticEffects &e = does[f];
+      auto size = [&] {
+        return e.changes.size() + e.reads.size() + e.reenters;
+      };
+      const size_t before = size();
+      for (const std::string &c : calls)
+        if (auto it = does.find(c); it != does.end() && c != f) {
+          e.changes.insert(it->second.changes.begin(),
+                           it->second.changes.end());
+          e.reads.insert(it->second.reads.begin(), it->second.reads.end());
+          e.reenters |= it->second.reenters;
+        }
+      more |= size() != before;
+    }
+  }
+  bool ok = true;
+  for (auto &[symbol, e] : does) {
+    // `f`, or `f(u32)` for an overload; `f<u32>` is a generic's instance.
+    std::string base = symbol.substr(0, symbol.find('('));
+    auto entry = entries.find(base);
+    if (entry == entries.end())
+      continue;
+    pia::syntax::StaticEffects listed;
+    if (auto s = said.find(base); s != said.end())
+      listed = s->second;
+    if (const pia::syntax::Node &k = *entry->second; k.kids.size() > 1)
+      for (const pia::syntax::NodePtr &a : k.kids[1]->kids) {
+        listed.reenters |= a->text == "reenters";
+        if (a->text == "changes")
+          for (const pia::syntax::NodePtr &arg : a->kids)
+            listed.changes.insert(arg->text.substr(1, arg->text.size() - 2));
+        if (a->text == "reads")
+          for (const pia::syntax::NodePtr &arg : a->kids)
+            listed.reads.insert(arg->text.substr(1, arg->text.size() - 2));
+      }
+    if (listed.reenters)
+      continue; // any static may change
+    std::string changes, reads;
+    for (const std::string &c : e.changes)
+      if (!listed.changes.count(c))
+        changes += pia::cat(changes.empty() ? "@changes(\"" : ", \"", c, "\"");
+    for (const std::string &r : e.reads)
+      if (!listed.reads.count(r) && !listed.changes.count(r) &&
+          !e.changes.count(r))
+        reads += pia::cat(reads.empty() ? "@reads(\"" : ", \"", r, "\"");
+    std::string missing;
+    if (e.reenters) {
+      missing = "@reenters";
+    } else {
+      if (!changes.empty())
+        missing = pia::cat(changes, ")");
+      if (!reads.empty())
+        missing += pia::cat(missing.empty() ? "" : " ", reads, ")");
+    }
+    if (missing.empty())
+      continue;
+    const bool onlyReads = !e.reenters && changes.empty();
+    diags.error(entry->second->loc,
+                pia::cat("'", base, "' may ", (onlyReads ? "read" : "change"),
+                         " statics that its interface does not say it does, ",
+                         "and importers would ",
+                         (onlyReads ? "keep their new values from it"
+                                    : "prove from their old values"),
+                         "; write ", missing, " after its type"));
     ok = false;
   }
   return ok;
@@ -2515,6 +2669,7 @@ int main(int argc, char **argv) {
   pia::testmode::RunOptions test;
   // The case file --cases names, and what it holds.
   std::string casesPath, casesText;
+  std::vector<pia::testmode::Replay> replays;
   std::vector<pia::testmode::RunCase> runCases;
   std::vector<std::string> leanReceipts;
   std::string proofCache;
@@ -3010,6 +3165,7 @@ int main(int argc, char **argv) {
     // source and the imported interfaces' marks (ADR 0098, section 5), on
     // a copy, since the program's own imports are resolved later.
     std::map<std::string, std::string> trustedExports;
+    std::map<std::string, pia::syntax::StaticEffects> staticEffects;
     // Those that may call a foreign function only one task may call.
     std::map<std::string, std::string> oneTaskExports;
     // The module's init, its order and what each function needs
@@ -3025,6 +3181,8 @@ int main(int argc, char **argv) {
                                   ifaceDepPaths);
       if (emitInterface || codegen)
         trustedExports = pia::syntax::trustedContracts(*copy);
+      if (emitInterface || codegen || mode == "--verify")
+        staticEffects = pia::syntax::staticEffects(*copy);
       if (emitInterface || codegen)
         oneTaskExports = pia::syntax::oneTaskFunctions(*copy);
       if (!ignored.hasErrors())
@@ -3079,10 +3237,10 @@ int main(int argc, char **argv) {
     }
     if (!diags.hasErrors() && emitInterface) {
       std::vector<pia::syntax::InterfaceArtifact> artifacts =
-          pia::syntax::interfaceArtifacts(*tree, source, literate, diags,
-                                          &embedOptions, &trustedExports, file,
-                                          &moduleInit, &oneTaskExports,
-                                          fromMeta ? &generated : nullptr);
+          pia::syntax::interfaceArtifacts(
+              *tree, source, literate, diags, &embedOptions, &trustedExports,
+              file, &moduleInit, &oneTaskExports,
+              fromMeta ? &generated : nullptr, &staticEffects);
       // A refused interface leaves no artifact for an importer to read.
       if (diags.hasErrors())
         artifacts.clear();
@@ -3127,7 +3285,8 @@ int main(int argc, char **argv) {
       pia::syntax::Diagnostics ignored; // the module check reports them
       provided = pia::syntax::interfaceArtifacts(
           *tree, source, literate, ignored, &embedOptions, &trustedExports, {},
-          &moduleInit, &oneTaskExports, fromMeta ? &generated : nullptr);
+          &moduleInit, &oneTaskExports, fromMeta ? &generated : nullptr,
+          &staticEffects);
 #ifndef PIA_NO_MLIR
       // The functions the interfaces export as proved, which the verifier
       // must find proved without a trusted item (checked in generateCode).
@@ -3183,7 +3342,8 @@ int main(int argc, char **argv) {
           text << rows.rdbuf();
           casesText = text.str();
           pia::syntax::Diagnostics rowDiags;
-          pia::testmode::addRows(*tree, casesText, casesPath, rowDiags);
+          replays =
+              pia::testmode::addRows(*tree, casesText, casesPath, rowDiags);
           if (rowDiags.hasErrors()) {
             rowDiags.print(std::cerr, casesPath, casesText);
             return 1;
@@ -3213,6 +3373,16 @@ int main(int argc, char **argv) {
       if (!diags.hasErrors())
         pia::syntax::inheritInterfaceContracts(*tree, diags);
     }
+    // Run cases are checked by running, never proved (ADR 0093), so only
+    // test mode reads them, and nothing past here sees them. The harness enters
+    // their callers, which bind the module's states as `main` does.
+    if (!diags.hasErrors() && test.enabled) {
+      runCases = pia::testmode::runCases(*tree, diags, test.runProved, replays);
+      if (mode != "--dump-expanded" && mode != "--dump-ast")
+        pia::testmode::addCallers(*tree, runCases);
+    }
+    if (!diags.hasErrors() && mode != "--dump-expanded" && mode != "--dump-ast")
+      pia::testmode::dropRunCases(*tree);
     // Module state (ADR 0120): every function that uses a state takes it
     // as a buffer, and the functions entered from outside get wrappers that
     // bind the states' globals.
@@ -3225,21 +3395,13 @@ int main(int argc, char **argv) {
                               pia::sema::isImportedStatic(*k);
                      }))) {
       std::vector<std::pair<pia::syntax::SourceLoc, std::string>> errs;
-      moduleState = pia::sema::moduleState(*tree, statics, &moduleInit, errs);
+      moduleState = pia::sema::moduleState(*tree, statics, &moduleInit, errs,
+                                           pia::testmode::callers(runCases));
       for (auto &[at, msg] : errs)
         diags.error(at, msg);
     }
     if (!diags.hasErrors() && mode == "--dump-expanded")
       pia::syntax::dump(std::cout, *tree, showComments);
-    // Run cases are checked by running, never proved (ADR 0093), so only
-    // test mode reads them, and nothing past here sees them.
-    if (!diags.hasErrors() && test.enabled) {
-      runCases = pia::testmode::runCases(*tree, diags, test.runProved);
-      if (mode != "--dump-expanded" && mode != "--dump-ast")
-        pia::testmode::addCallers(*tree, runCases);
-    }
-    if (!diags.hasErrors() && mode != "--dump-expanded" && mode != "--dump-ast")
-      pia::testmode::dropRunCases(*tree);
 #ifndef PIA_NO_MLIR
     // The statements of the lemmas proved in Lean, which their receipts
     // must match (ADR 0061). They are translated after the metaprograms
@@ -3331,6 +3493,10 @@ int main(int argc, char **argv) {
       }
       if (module)
         pia::piac::stats::count("mlir_ops_irgen", countOps(*module));
+      if (module && !diags.hasErrors() &&
+          !checkStaticMarks(*tree, *module, footprints, moduleState,
+                            staticEffects, diags))
+        module = nullptr;
       for (const pia::syntax::Diagnostic &d : explanations)
         std::cerr << file << ":" << d.loc.line << ":" << d.loc.column
                   << ": note: " << d.message << "\n";
@@ -3674,6 +3840,7 @@ int main(int argc, char **argv) {
         if (failed || (unproved > 0 && !runsOpen))
           return 1;
         if (test.enabled) {
+          findRows(*module, runCases);
           // The goal report went to std::cout; the run's report follows it.
           std::cout.flush();
           int rc = pia::testmode::run(
@@ -3684,10 +3851,17 @@ int main(int argc, char **argv) {
                 int rc = generateCode(*module, "--emit=obj", path, cg, options,
                                       lower, outcomes, stats, testUnproved);
                 cg.executed = nullptr;
+                // A caller that reaches module state, such as a default
+                // heap, is compiled under another name (ADR 0120).
+                auto written = [](llvm::StringRef name) {
+                  name.consume_front(pia::sema::kStatefulPrefix);
+                  return name.str();
+                };
                 for (const pia::codegen::NotRunnable &n : executed.notRunnable)
-                  pia::testmode::leaveOut(runCases, n.function, n.why);
+                  pia::testmode::leaveOut(runCases, written(n.function), n.why);
                 for (const auto &[caller, clauses] : executed.clauses)
-                  pia::testmode::settleClauses(runCases, caller, clauses);
+                  pia::testmode::settleClauses(runCases, written(caller),
+                                               clauses);
                 return rc;
               },
               llvm::outs(), llvm::errs());

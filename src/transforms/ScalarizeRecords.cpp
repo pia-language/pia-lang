@@ -636,6 +636,20 @@ struct LoanLowering : mlir::OpConversionPattern<LoanOp> {
   }
 };
 
+struct ShareLowering : mlir::OpConversionPattern<ShareOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(ShareOp op, OneToNOpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    if (!elementRecord(op.getBuffer().getType()))
+      return mlir::failure();
+    for (Value b : adaptor.getBuffer())
+      make<ShareOp>(rw, op.getLoc(), b);
+    rw.eraseOp(op);
+    return mlir::success();
+  }
+};
+
 // The bytes an element of a field's buffer takes when a cast lays a
 // buffer of records over bytes (ADR 0116, step 1): a slice is its address
 // and its length, 16 bytes, and an integer its storage. IRGen's
@@ -847,8 +861,8 @@ struct ShowLowering : mlir::OpConversionPattern<contract::ShowOp> {
     llvm::SmallVector<Value> values;
     for (mlir::ValueRange leaves : adaptor.getValues())
       values.append(leaves.begin(), leaves.end());
-    make<contract::ShowOp>(rw, op.getLoc(), values, op.getLabel(),
-                           op.getType());
+    make<contract::ShowOp>(rw, op.getLoc(), values, op.getLabel(), op.getType(),
+                           op.getVariantsAttr());
     rw.eraseOp(op);
     return mlir::success();
   }
@@ -1184,16 +1198,16 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
   patterns
       .add<RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
            HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
-           SliceLowering, LoanLowering, LenLowering, MovedLowering,
-           ViewLowering, AddressLowering, RecMakeLowering, RecPayloadLowering,
-           RegionLowering, StateLowering, CopyLowering, TriggerLowering,
-           ShowLowering, FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
-           FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
-           FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
-           FlattenLowering<BoxGiveOp>, FlattenLowering<DebugLocalOp>,
-           FlattenLowering<ClosureEnvOp>, FlattenLowering<ClosureUnpackOp>,
-           FlattenLowering<ClosureStoreOp>, FlattenLowering<AbortOp>,
-           QuantifierLowering<contract::ForallOp>,
+           SliceLowering, LoanLowering, ShareLowering, LenLowering,
+           MovedLowering, ViewLowering, AddressLowering, RecMakeLowering,
+           RecPayloadLowering, RegionLowering, StateLowering, CopyLowering,
+           TriggerLowering, ShowLowering, FlattenLowering<BoxPackOp>,
+           FlattenLowering<BoxCallOp>, FlattenLowering<BoxHoldsOp>,
+           FlattenLowering<BoxUnpackOp>, FlattenLowering<BoxEmptyOp>,
+           FlattenLowering<BoxDropOp>, FlattenLowering<BoxGiveOp>,
+           FlattenLowering<DebugLocalOp>, FlattenLowering<ClosureEnvOp>,
+           FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>,
+           FlattenLowering<AbortOp>, QuantifierLowering<contract::ForallOp>,
            QuantifierLowering<contract::ExistsOp>>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);

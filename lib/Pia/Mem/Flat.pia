@@ -19,15 +19,16 @@ import Pia.Mem.Release.Releases
 import Pia.Mem.Slab.Slabs
 import Pia.Sys.Pages.Pages
 import Pia.Mem.Heap.Heaps
+import Pia.Theory.Sorted.Theory
 import Pia.Mem.Map.Maps
 
 interface Flats = sig
   (** An empty map over the default heaps of k and v, which it keeps until `Pia.Mem.Map.free`. *)
   let empty : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k program) -> (v : type where Pia.Mem.Release.Release v program) -> result (Pia.Mem.Map.flat_map k v (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global v) program) Pia.Mem.Alloc.oom
-    ensures (match result with | Ok m -> Pia.Mem.Map.valid m && m.len = 0 | Err _ -> true)
+    ensures (match result with | Ok m -> Pia.Mem.Map.valid m && m.len = 0 && Pia.Mem.Map.agree m && Pia.Mem.Map.view m = Pia.Theory.Sorted.Sorted.empty<k = k, v = v> | Err _ -> true)
   (** An empty set over the default heap of k, which it keeps until `Pia.Mem.Map.free`. *)
   let empty : (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k program) -> result (Pia.Mem.Map.flat_set k (Pia.Mem.Heap.global k) program) Pia.Mem.Alloc.oom
-    ensures (match result with | Ok s -> Pia.Mem.Map.valid s && s.len = 0 | Err _ -> true)
+    ensures (match result with | Ok s -> Pia.Mem.Map.valid s && s.len = 0 && Pia.Mem.Map.agree s && Pia.Mem.Map.view s = Pia.Theory.Sorted.Sorted.empty<k = k, v = bool> | Err _ -> true)
 end
 
 let empty (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k program) (v : type where Pia.Mem.Release.Release v program) : result (Pia.Mem.Map.flat_map k v (Pia.Mem.Heap.global k) (Pia.Mem.Heap.global v) program) Pia.Mem.Alloc.oom

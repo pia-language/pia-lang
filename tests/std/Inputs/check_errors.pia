@@ -4,10 +4,12 @@ import Pia.Core.Option.Optional
 import Pia.Test.Arb.Arb
 import Pia.Test.Gen.Gen as G
 
-let c_scale (a : f32) : u8 ensures result > 0 = extern "c_scale"
+let gauge = type { level : u8 }
+
+let scale (a : gauge) : u8 ensures result > 0 = 1
 let c_quiet (x : u8) : unit = extern "c_quiet"
 
-\ CHECK-DAG: error: f32 does not meet Pia.Test.Arb.Arbitrary
-@test G.check c_scale
+\ CHECK-DAG: error: gauge does not meet Pia.Test.Arb.Arbitrary
+@test G.check scale
 \ CHECK-DAG: error: 'c_quiet' is a foreign function without a contract
 @test G.check c_quiet

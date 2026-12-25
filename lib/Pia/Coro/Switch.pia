@@ -141,13 +141,13 @@ let meta arm64_prepare (c : syntax) (stack : syntax) (entry : syntax) (arg : syn
    program stops, since no Pia code can move to another stack. *)
 let unlowered () : unit @stack(64) ensures false = extern "abort"
 
-let switch_x86_64 (from : inout mutable [u64]) (to : borrowed [u64]) : unit
+let switch_x86_64 (from : inout mutable [u64]) (to : borrowed [u64]) : unit @reenters
   @target(x86_64_linux) @lower(x86_64_switch from to)
   requires len from = 8 && len to = 8
   ensures len from = 8
 = unlowered
 
-let switch_arm64 (from : inout mutable [u64]) (to : borrowed [u64]) : unit
+let switch_arm64 (from : inout mutable [u64]) (to : borrowed [u64]) : unit @reenters
   @target(arm64_macos) @lower(arm64_switch from to)
   requires len from = 8 && len to = 8
   ensures len from = 8

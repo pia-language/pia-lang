@@ -2639,6 +2639,210 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Properties over values that lend memory, and recursive ones (ADR 0101,
+# section 2), some broken on purpose, so a binary that check_shapes_test
+# reads.
+SHAPES_DEPS = CHECK_DEPS + [
+    "//lib/Pia/Mem:alloc",
+    "//lib/Pia/Mem:blocks",
+    "//lib/Pia/Mem:box",
+    "//lib/Pia/Mem:cache",
+    "//lib/Pia/Mem:heap",
+    "//lib/Pia/Mem:pool",
+    "//lib/Pia/Mem:slab",
+    "//lib/Pia/Sys:pages",
+]
+
+pia_test_harness(
+    name = "check_shapes_harness",
+    src = "Inputs/check_shapes.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = SHAPES_DEPS,
+)
+
+cc_binary(
+    name = "check_shapes_cases",
+    srcs = [
+        "Inputs/check_shapes.c",
+        ":check_shapes_harness",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# The same with the rows that check_shapes_test finds and keeps.
+pia_test_harness(
+    name = "check_shapes_rows_harness",
+    src = "Inputs/check_shapes.pia",
+    cases = "Inputs/check_shapes.cases.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = SHAPES_DEPS,
+)
+
+cc_binary(
+    name = "check_shapes_rows",
+    srcs = [
+        "Inputs/check_shapes.c",
+        ":check_shapes_rows_harness",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+[
+    filegroup(
+        name = "check_interfaces_" + dep.split(":")[1],
+        srcs = [dep],
+        output_group = "interfaces",
+    )
+    for dep in SHAPES_DEPS
+    if dep not in CHECK_DEPS
+]
+
+sh_test(
+    name = "check_shapes_test",
+    srcs = ["check_shapes_test.sh"],
+    args = [
+        "$(rootpath :check_shapes_cases)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath Inputs/check_shapes.pia)",
+        "$(rootpath Inputs/check_shapes.cases.pia)",
+        "$(rootpath :check_shapes_rows)",
+    ] + ["$(rootpath :check_interfaces_%s)" % dep.split(":")[1] for dep in SHAPES_DEPS],
+    data = [
+        "Inputs/check_shapes.cases.pia",
+        "Inputs/check_shapes.pia",
+        ":check_shapes_cases",
+        ":check_shapes_rows",
+        "//tools/piac",
+    ] + [":check_interfaces_" + dep.split(":")[1] for dep in SHAPES_DEPS],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Properties whose requires random rows seldom meet (ADR 0101, section 2,
+# #748), some broken on purpose, so a binary that check_seeds_test reads.
+pia_test_harness(
+    name = "check_seeds_harness",
+    src = "Inputs/check_seeds.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = CHECK_DEPS,
+)
+
+cc_binary(
+    name = "check_seeds_cases",
+    srcs = [
+        "Inputs/check_seeds.c",
+        ":check_seeds_harness",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "check_seeds_test",
+    srcs = ["check_seeds_test.sh"],
+    args = [
+        "$(rootpath :check_seeds_cases)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath Inputs/check_seeds.pia)",
+    ] + ["$(rootpath :check_interfaces_%s)" % dep.split(":")[1] for dep in CHECK_DEPS],
+    data = [
+        "Inputs/check_seeds.pia",
+        ":check_seeds_cases",
+        "//tools/piac",
+    ] + [":check_interfaces_" + dep.split(":")[1] for dep in CHECK_DEPS],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Properties of functions that take containers, which the harness builds
+# from drawn entries (ADR 0101, section 2), some broken on purpose, so a
+# binary that check_containers_test reads.
+CONTAINERS_DEPS = SHAPES_DEPS + [
+    "//lib/Pia/Mem:capacity",
+    "//lib/Pia/Mem:flat",
+    "//lib/Pia/Mem:map",
+    "//lib/Pia/Mem:release",
+    "//lib/Pia/Mem:vec",
+    "//lib/Pia/Text:string",
+    "//lib/Pia/Theory:assoc",
+    "//lib/Pia/Theory:sorted",
+]
+
+pia_test_harness(
+    name = "check_containers_harness",
+    src = "Inputs/check_containers.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = CONTAINERS_DEPS,
+)
+
+cc_binary(
+    name = "check_containers_cases",
+    srcs = [
+        "Inputs/check_containers.c",
+        ":check_containers_harness",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# The same with the rows that check_containers_test finds and keeps.
+pia_test_harness(
+    name = "check_containers_rows_harness",
+    src = "Inputs/check_containers.pia",
+    cases = "Inputs/check_containers.cases.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = CONTAINERS_DEPS,
+)
+
+cc_binary(
+    name = "check_containers_rows",
+    srcs = [
+        "Inputs/check_containers.c",
+        ":check_containers_rows_harness",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+[
+    filegroup(
+        name = "check_interfaces_" + dep.split(":")[1],
+        srcs = [dep],
+        output_group = "interfaces",
+    )
+    for dep in CONTAINERS_DEPS
+    if dep not in SHAPES_DEPS
+]
+
+sh_test(
+    name = "check_containers_test",
+    srcs = ["check_containers_test.sh"],
+    args = [
+        "$(rootpath :check_containers_cases)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath Inputs/check_containers.pia)",
+        "$(rootpath Inputs/check_containers.cases.pia)",
+        "$(rootpath :check_containers_rows)",
+    ] + ["$(rootpath :check_interfaces_%s)" % dep.split(":")[1] for dep in CONTAINERS_DEPS],
+    data = [
+        "Inputs/check_containers.cases.pia",
+        "Inputs/check_containers.pia",
+        ":check_containers_cases",
+        ":check_containers_rows",
+        "//tools/piac",
+    ] + [":check_interfaces_" + dep.split(":")[1] for dep in CONTAINERS_DEPS],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# A property over a box over a concept, made by the function the test names.
+pia_test(
+    name = "check_boxes",
+    src = "Inputs/check_boxes.pia",
+    srcs = ["Inputs/check_boxes.c"],
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Test:arb",
+        "//lib/Pia/Test:gen",
+    ],
+)
+
 # A theory's laws against a foreign model (#766): piac --test writes the
 # harness for test_gen_laws_foreign.pia's law_run cases, which call the
 # model's externs, defined in Inputs/test_gen_laws_foreign.c, whose push

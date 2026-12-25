@@ -1,0 +1,107 @@
+(* Properties of functions that take a container (ADR 0101, section 2): the
+   harness draws the entries, builds the container from them, and gives it
+   back after the run, so a row is shown and kept as its entries. A type of
+   the file's own is built by a function named in the options. The externs
+   are in check_containers.c, and some break their contracts on purpose.
+   tests/std/check_containers_test.sh runs it. *)
+module Containers
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb as A
+import Pia.Test.Gen.Gen as G
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Release.Releases
+import Pia.Theory.Assoc.Theory
+import Pia.Theory.Sorted.Theory
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Capacity.Capacities
+import Pia.Mem.Map.Maps as M
+import Pia.Mem.Flat.Flats
+import Pia.Mem.Vec.Vectors as V
+import Pia.Text.String.Strings as S
+
+let numbers = V.vec u32 (Pia.Mem.Heap.global u32) program
+let ages = M.flat_map u8 u32 (Pia.Mem.Heap.global u8) (Pia.Mem.Heap.global u32) program
+
+\ C returns x, but 0 from 1000 up.
+let c_echo (x : u32) : u32
+  ensures result = x
+= extern "c_echo"
+
+\ C says how many of the n bytes are not ASCII, but n + 1 when there are over four.
+let c_wide (xs : [u8]) (n : usize) : usize
+  requires n <= len xs
+  ensures result <= n && (n > 0 && xs.[0] > 127 ==> result > 0)
+= extern "c_wide"
+
+\ Read only.
+let last (v : numbers) : u32
+  requires V.valid v && v.len > 1
+  ensures result = v.buf.slot.[v.len - 1]
+= c_echo v.buf.slot.[v.len - 1]
+
+\ Written: the harness frees what comes back.
+let added (v : inout mutable numbers) (k : u32) : bool
+  requires V.valid v
+  ensures V.valid v
+  ensures result ==> v.len = old v.len + 1 && v.buf.slot.[v.len - 1] = k
+= match V.push v (c_echo k) with | Ok -> true | Err _ -> false
+
+\ Moved: the function frees it.
+let spent_on (v : moved numbers) : bool
+  requires V.valid v
+  ensures result
+= let n = v.len in V.free v; n < 3 || c_echo 7 = 7
+
+let aged (m : ages) (k : u8) : bool
+  requires M.valid m && M.agree m
+  ensures result
+= match M.get m k with
+  | None -> true
+  | Some y -> c_echo y = y
+
+let texts (s : S.string program) : usize
+  ensures result <= S.size s
+= let w = S.view s in c_wide w (len w)
+
+\ Skipped: its requires asks what only the prover knows, which blocks are
+\ live, so no row can be tested, and none is quietly refused.
+let leased (v : numbers) : bool
+  requires V.valid v && Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks v.alloc) v.buf.i
+  ensures result
+= c_echo 3 = 3
+
+\ Ascending entries, drawn by a generator of the file's own.
+let steps (r : region) (src : inout mutable A.source r) (size : u32) : borrowed(r) [u32]
+= let xs : mutable = A.room<u32> src (if size < 8 then size else 8) in
+  for i in 0 .. len xs
+    invariant src.used <= len src.log && src.given <= len src.log && src.taken <= len src.mem
+  do xs.[i] <- 500 * i done;
+  xs
+
+let climbs (v : numbers) : bool
+  requires V.valid v
+  ensures result
+= v.len < 2 || c_echo v.buf.slot.[v.len - 1] = v.buf.slot.[v.len - 1]
+
+\ A type of the file's own, built from what `counter_of` takes.
+let counter = type { at : u32; step : u32 }
+let counter_of (step : u32) : result counter bool
+= if step = 0 then Err false else Ok { at = 0; step = step }
+let next (c : counter) : u32
+  ensures result = c.step
+= c_echo c.step
+
+@test G.check last
+@test G.check added
+@test G.check spent_on
+@test G.check aged
+@test G.check texts
+@test G.check leased
+@test G.check_with climbs [G.using "v" steps]
+@test G.check_with next [G.build "c" counter_of]

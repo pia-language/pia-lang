@@ -1,0 +1,9 @@
+(* Rows that broke a property of check_containers.pia, one call to a line. `piac --test
+   --cases=DIR` wrote them and checks each one on every build; add your own the
+   same way. *)
+last [0; 1000]
+added [] 1000
+aged [{ key = 0; value = 1000 }] 0
+texts [194; 128; 224; 160; 128]
+climbs [0; 500; 1000]
+Pia.Test.Gen.replay next 2 [1000]

@@ -1,0 +1,21 @@
+(* A compile-time call in a file that imports a module with statics (#1782):
+   the program made for the call threads the imported functions' statics,
+   and keeps only what the call reaches, so nothing of the module is linked.
+// RUN: piac --emit=interface -o %t %S/Inputs/tally_statics.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Demo.Tally.Tallies
+
+let inc (x : int{0..99}) : u8 = x + 1
+
+let meta constant (v : int) : item = `( let seven () : u8 ensures $!result = 7 = $v )
+
+constant (inc 6)
+
+let main () : i32 = if Demo.Tally.tick 3u8 <= 100 then seven else 1
+
+(*
+// CHECK-NOT: error
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+*)

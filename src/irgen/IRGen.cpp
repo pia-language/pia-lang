@@ -1789,6 +1789,9 @@ class Gen {
     return false;
   }
 
+  // Inside `pia_test_value`: a case file's row, in a test build.
+  bool rowValue_ = false;
+
   // The same, in a variant's payload as well.
   static bool holdsArrays(Type t, unsigned depth = 0) {
     if (mlir::isa<ArrayType>(t))
@@ -2125,8 +2128,11 @@ class Gen {
     return false;
   }
 
+  // The code of a function reference is one too: its type says nothing of
+  // the instances its function reaches (#1841).
   static bool isStateEntry(const Node &item) {
-    return item.flags.find("state_entry:") != std::string::npos;
+    return item.flags.find("state_entry:") != std::string::npos ||
+           hasFlag(item, "reference_entry");
   }
   // What a REPL session enters itself: an expression, or a state's initial
   // value. It binds the statics it reaches, as an entry wrapper does, and
@@ -2505,6 +2511,7 @@ class Gen {
         old->add(value());
         same->add(std::move(old));
         syntax::NodePtr e = syntax::makeNode(NodeKind::Ensures, orig.loc);
+        e->flags = sema::kStateClauseFlag;
         e->add(std::move(same));
         contracts.add(std::move(e));
       }
@@ -2526,6 +2533,7 @@ class Gen {
         r->add(syntax::clone(*p));
         contracts.kids.insert(contracts.kids.begin(), std::move(r));
         syntax::NodePtr e = syntax::makeNode(NodeKind::Ensures, p->loc);
+        e->flags = sema::kStateClauseFlag;
         e->add(syntax::clone(*p));
         contracts.add(std::move(e));
         if (copy->kids.size() > 3)
@@ -2557,6 +2565,93 @@ class Gen {
       }
     }
     sig.item = keep(std::move(copy));
+    return true;
+  }
+
+  // The attribute `name` after a function's result type, or null.
+  static const Node *resultAttr(const Node *item, llvm::StringRef name) {
+    if (!item || item->kids.size() < 2)
+      return nullptr;
+    for (const syntax::NodePtr &attrs : item->kids[1]->kids)
+      if (attrs && attrs->kind == NodeKind::Attrs)
+        for (const syntax::NodePtr &a : attrs->kids)
+          if (a->kind == NodeKind::Attribute && a->text == name)
+            return a.get();
+    return nullptr;
+  }
+
+  static bool saysReenters(const Node *item) {
+    return resultAttr(item, "reenters") != nullptr;
+  }
+
+  // The function being made runs code nobody can name.
+  void noteReenters() {
+    if (Block *at = b_.getInsertionBlock())
+      if (auto f =
+              mlir::dyn_cast<mlir::func::FuncOp>(at->getParentOp())
+                  ? mlir::cast<mlir::func::FuncOp>(at->getParentOp())
+                  : at->getParentOp()->getParentOfType<mlir::func::FuncOp>())
+        f->setAttr("pia.reenters", b_.getUnitAttr());
+    if (options_.collect && !costSymbol_.empty())
+      options_.collect->directReenters.insert(costSymbol_);
+  }
+
+  // The instances this function holds and a call of `sig` may change without
+  // taking: any of them, when the call may run such code, which may come
+  // back to them (ADR 0120), or those of the families an imported function
+  // says it changes (#1840). Each meets its invariant before the call, and
+  // is only known to meet it after.
+  bool shareStatics(const Node &n, const sema::FuncSig &sig, bool after) {
+    const Options::StaticFootprints *fp = options_.footprints;
+    if (!fp || contract_ || ghost_)
+      return true;
+    const bool any = fp->reenters.count(sig.name) != 0;
+    auto changed = fp->changes.find(sig.name);
+    if (!any && changed == fp->changes.end())
+      return true;
+    auto mine = fp->footprint.find(costSymbol_);
+    if (mine == fp->footprint.end())
+      return true;
+    auto its = fp->footprint.find(sig.name);
+    Location l = loc(n);
+    auto oblige = [&](Value p, const std::string &key, const char *what) {
+      auto o = create<contract::ObligationOp>(
+          l, contract::ObligationKind::assert_, p);
+      o->setAttr("pia.claim",
+                 b_.getStringAttr(cat(
+                     "'", key, "' ", what, " where '", sourceName(sig.name),
+                     any ? "' may run code that uses it" : "' may change it")));
+    };
+    for (const auto &[key, inst] : mine->second) {
+      if (its != fp->footprint.end() && its->second.count(key))
+        continue;
+      if (!any && !changed->second.count(inst.family))
+        continue;
+      BindingPtr b = lookup(key);
+      const sema::StaticFamily *f = staticFamily(inst.family);
+      if (!b || !f)
+        continue;
+      auto arr = mlir::dyn_cast<ArrayType>(b->type);
+      if (after) {
+        auto h = create<contract::HavocOthersOp>(l, b->value, b->value, Value(),
+                                                 Value(), Value(), Value());
+        h->setAttr("pia.lent", b_.getUnitAttr());
+        if (!assumeStateHeld(n, b->value, b->type, true))
+          return false;
+      } else if (arr && hasSlotState(arr.getElementType())) {
+        oblige(stateHeld(n, b->value), key, "holds its value");
+      }
+      if (f->invariant) {
+        R p = genPredicate(*keep(instanceInvariant(*f, key)));
+        if (!p)
+          return false;
+        if (after)
+          derivedAssume(l, p->value);
+        else
+          oblige(p->value, key, "meets its invariant");
+      }
+      create<ShareOp>(l, b->value);
+    }
     return true;
   }
 
@@ -2709,6 +2804,15 @@ class Gen {
         statics.push_back(b_.getStringAttr(p.name));
     if (!statics.empty())
       fn->setAttr("pia.statics", b_.getArrayAttr(statics));
+    // And those it may change without taking them (shareStatics).
+    if (const Options::StaticFootprints *fp = options_.footprints) {
+      if (fp->reenters.count(sig.name))
+        fn->setAttr("pia.may_reenter", b_.getUnitAttr());
+      if (auto it = fp->changes.find(sig.name); it != fp->changes.end())
+        fn->setAttr("pia.may_change",
+                    b_.getStrArrayAttr(llvm::SmallVector<llvm::StringRef>(
+                        it->second.begin(), it->second.end())));
+    }
     // An instance at concrete types, which the verifier counts against its
     // generic's proof (ADR 0043). A lemma's instance is one too, so that a
     // generic function that calls a generic lemma is still an instance of
@@ -3938,12 +4042,19 @@ class Gen {
           loc(item), stateHeld(item, fn.getBody().front().getArgument(i)));
     for (const syntax::NodePtr &c : contracts.kids) {
       if (c->kind != NodeKind::Ensures) continue;
-      R p = genPredicate(*c->kids[0]);
+      // `pia_test_kept p`: a clause the harness needs of what it built, to
+      // give it back, so it is proved and not checked by running.
+      const Node &clause = *c->kids[0];
+      bool kept = !options_.checked.empty() && clause.kind == NodeKind::Apply &&
+                  clause.kids.size() == 2 &&
+                  clause.kids[0]->text == "pia_test_kept";
+      R p = genPredicate(kept ? *clause.kids[1] : clause);
       if (!p) return;
       // The caller of a run case checks its ensures by running (ADR 0101,
       // section 3).
-      if (llvm::is_contained(options_.entryPoints, name) ||
-          llvm::is_contained(options_.checked, name)) {
+      if (!kept && c->flags != sema::kStateClauseFlag &&
+          (llvm::is_contained(options_.entryPoints, name) ||
+           llvm::is_contained(options_.checked, name))) {
         create<contract::CheckOp>(loc(*c), p->value);
         continue;
       }
@@ -5541,6 +5652,15 @@ class Gen {
     fn->setAttr(PiaDialect::getImportAttrName(), b_.getStringAttr(from));
     if (trusted)
       fn->setAttr("pia.trusted_contract", b_.getUnitAttr());
+    if (saysReenters(&item))
+      fn->setAttr("pia.reenters", b_.getUnitAttr());
+    for (const char *mark : {"changes", "reads"})
+      if (const Node *said = resultAttr(&item, mark)) {
+        llvm::SmallVector<llvm::StringRef> names;
+        for (const syntax::NodePtr &a : said->kids)
+          names.push_back(llvm::StringRef(a->text).trim('"'));
+        fn->setAttr(cat("pia.", mark), b_.getStrArrayAttr(names));
+      }
     fn.setPrivate();
     const Node &contracts = *item.kids[2];
     // Its own object was checked against the number (ADR 0119).
@@ -6253,6 +6373,19 @@ class Gen {
         lower_ = a.get();
         continue;
       }
+      // `@reenters`: a call may run code its caller cannot name, on another
+      // stack or called back by C, which may come back to this module and
+      // change its statics (ADR 0120). Read by saysReenters.
+      if (a->text == "reenters" && a->kids.empty())
+        continue;
+      // `@changes("M.t.s")`: the statics of generic types an imported
+      // function may change (#1840), as its interface says; `@reads(...)`,
+      // those it only reads.
+      if ((a->text == "changes" || a->text == "reads") &&
+          llvm::all_of(a->kids, [](const syntax::NodePtr &k) {
+            return k->kind == NodeKind::StringLit;
+          }))
+        continue;
       // `@collective(xs)`: every iteration of a spread calls the function
       // once, together, over the slice of their arguments for `xs` (ADR
       // 0086); checked with the signature.
@@ -6562,9 +6695,14 @@ class Gen {
       case NodeKind::ListLit: {
         // `[]` where a slice is expected: a slice of no elements, as a
         // record of slices starts before it is lent any (#1254).
-        if (auto st = mlir::dyn_cast_or_null<SliceType>(expected);
-            st && n.kids.empty())
+        auto st = mlir::dyn_cast_or_null<SliceType>(expected);
+        if (st && n.kids.empty())
           return TV{create<EmptyOp>(loc(n), st).getResult(), st};
+        if (st && rowValue_) {
+          R array = genLocalArray(
+              n, ArrayType::get(&ctx_, n.kids.size(), st.getElementType()));
+          return array ? coerce(*array, st, n) : array;
+        }
         auto arr = mlir::dyn_cast_or_null<ArrayType>(expected);
         if (!arr)
           return fail(n, "an array literal needs its type from the context, "
@@ -6877,7 +7015,7 @@ class Gen {
         want = lic->field;
     if (auto rt = mlir::dyn_cast<RecordType>(l.type))
       if (const sema::FuncSig *sig = recordOpSig(op, rt))
-        if (sig->params.size() == 2)
+        if (writtenParams(*sig) == 2)
           want = sig->params[1].type;
     return exactBeside(rhs, want, isArith(op));
   }
@@ -7227,7 +7365,7 @@ class Gen {
       return genLicensedArith(n, op, *lic, ops->first, ops->second);
     if (mlir::isa<RecordType>(ops->first.type) ||
         mlir::isa<RecordType>(ops->second.type))
-      return genRecordArith(n, op, ops->first, ops->second);
+      return genRecordArith(n, op, ops->first, lhsNode, ops->second, rhsNode);
     if (isFloat(ops->first.type) || isFloat(ops->second.type))
       return genFloatArith(n, op, ops->first, ops->second);
     if (isExact(ops->first.type) || isExact(ops->second.type))
@@ -7832,6 +7970,33 @@ class Gen {
       fail(at, cat("internal error: no constructor '", name, "' in ",
                    typeName(variant)));
     return c;
+  }
+
+  // The constructors of every variant in `t`, by the name of its record: a
+  // record type does not say which of its tags is which (`pia_test_show`).
+  void shownVariants(Type t, std::set<std::string> &seen,
+                     llvm::SmallVectorImpl<mlir::NamedAttribute> &out) {
+    while (mlir::isa<ArrayType, SliceType>(t))
+      t = mlir::isa<ArrayType>(t) ? mlir::cast<ArrayType>(t).getElementType()
+                                  : mlir::cast<SliceType>(t).getElementType();
+    auto rt = mlir::dyn_cast<RecordType>(t);
+    if (!rt && !mlir::isa<RecType>(t))
+      return;
+    if (!seen.insert(typeName(t)).second)
+      return;
+    std::vector<const sema::Ctor *> ctors = types_.ctorsOf(t);
+    llvm::SmallVector<mlir::Attribute> names;
+    names.reserve(ctors.size());
+    for (const sema::Ctor *c : ctors) {
+      names.push_back(b_.getStringAttr(c->name));
+      if (c->payload)
+        shownVariants(c->payload, seen, out);
+    }
+    if (rt && !ctors.empty())
+      out.push_back(b_.getNamedAttr(rt.getName(), b_.getArrayAttr(names)));
+    if (rt && ctors.empty())
+      for (Type field : rt.getFieldTypes())
+        shownVariants(field, seen, out);
   }
 
   // A variant value: its tag, the payload in its constructor's field, and a
@@ -10419,13 +10584,25 @@ class Gen {
                       .getResult(),
                   boolType()};
       }
+      // A row written out: its array literals may stand for slices, since
+      // nothing it makes leaves the harness's function.
+      if (!options_.checked.empty() && fn.text == "pia_test_value" &&
+          argc == 1) {
+        llvm::SaveAndRestore<bool> row(rowValue_, true);
+        return genExpr(*n.kids[1], expected);
+      }
       if (!options_.checked.empty() && fn.text == "pia_test_show" &&
           argc == 2 && n.kids[1]->kind == NodeKind::Name) {
         R v = genExpr(*n.kids[2], Type());
         if (!v)
           return v;
-        create<contract::ShowOp>(loc(n), v->value, n.kids[1]->text,
-                                 v->value.getType());
+        llvm::SmallVector<mlir::NamedAttribute> variants;
+        std::set<std::string> seen;
+        shownVariants(v->value.getType(), seen, variants);
+        create<contract::ShowOp>(
+            loc(n), v->value, n.kids[1]->text, v->value.getType(),
+            variants.empty() ? mlir::DictionaryAttr()
+                             : b_.getDictionaryAttr(variants));
         return unit();
       }
       if (fn.text == "size_of" && overloadSet("size_of").empty()) {
@@ -19137,6 +19314,22 @@ class Gen {
 
   R emitCall(const Node &n, const sema::FuncSig &sig,
              llvm::ArrayRef<Value> operands) {
+    if (costOfTarget_ == &n)
+      return emitOneCall(n, sig, operands);
+    if (!shareStatics(n, sig, /*after=*/false))
+      return std::nullopt;
+    R out = emitOneCall(n, sig, operands);
+    // Evaluating an invariant makes calls of its own.
+    llvm::SmallVector<Value> threaded(threadedResults_.begin(),
+                                      threadedResults_.end());
+    if (out && !shareStatics(n, sig, /*after=*/true))
+      return std::nullopt;
+    threadedResults_.assign(threaded.begin(), threaded.end());
+    return out;
+  }
+
+  R emitOneCall(const Node &n, const sema::FuncSig &sig,
+                llvm::ArrayRef<Value> operands) {
     // `cost of g x`: the call names g's cost, and g does not run.
     if (costOfTarget_ == &n) {
       costOfTarget_ = nullptr;
@@ -19152,8 +19345,15 @@ class Gen {
     for (size_t i : through) results.push_back(sig.params[i].type);
     auto call = create<mlir::func::CallOp>(loc(n), sig.name, results,
                                               operands);
-    if (options_.collect && !costSymbol_.empty())
+    if (options_.collect && !costSymbol_.empty()) {
       options_.collect->calls[costSymbol_].insert(sig.name);
+      if (saysReenters(sig.item))
+        options_.collect->directReenters.insert(sig.name);
+      if (const Node *said = resultAttr(sig.item, "changes"))
+        for (const syntax::NodePtr &a : said->kids)
+          options_.collect->directChanges[sig.name].insert(
+              llvm::StringRef(a->text).trim('"').str());
+    }
     threadedResults_.clear();
     for (size_t k = 0; k < through.size(); ++k)
       threadedResults_.push_back(
@@ -19203,9 +19403,22 @@ class Gen {
     return out;
   }
 
+  // The call of `sig` that an operator on `a` and `c` makes. A function that
+  // uses module state takes its buffers after the two operands, as a call
+  // that names it passes them.
+  R callOperator(const Node &n, const sema::FuncSig &sig, TV a,
+                 const Node &lhsNode, TV c, const Node &rhsNode) {
+    ensureStaticParams(sig);
+    if (sig.params.size() == 2)
+      return emitCall(n, sig, {a.value, c.value});
+    std::vector<std::optional<TV>> operands{a, c};
+    return genCall(n, sig, {&lhsNode, &rhsNode}, &operands);
+  }
+
   // `<`, `<=`, `>` and `>=` on records call `lt_<name>` and the rest,
   // which `@derive(ord)` makes (ADR 0064, section 4).
-  R genRecordOrder(const Node &n, const std::string &op, TV a, TV c) {
+  R genRecordOrder(const Node &n, const std::string &op, TV a,
+                   const Node &lhsNode, TV c, const Node &rhsNode) {
     auto rt = mlir::dyn_cast<RecordType>(a.type);
     if (!rt || a.type != c.type)
       return fail(n, cat("'", op, "' compares two values of one type, found ",
@@ -19215,18 +19428,19 @@ class Gen {
     if (!sig)
       return fail(n, cat("'", op, "' is not defined on ", name,
                          "; add @derive(ord) to '", name, "'"));
-    if (sig->params.size() != 2 || sig->params[0].type != a.type ||
+    if (writtenParams(*sig) != 2 || sig->params[0].type != a.type ||
         sig->params[1].type != a.type || sig->result != boolType())
       return fail(n, cat("'", recordOpName(op, name), "' must take two ", name,
                          " values and return bool"));
-    return emitCall(n, *sig, {a.value, c.value});
+    return callOperator(n, *sig, a, lhsNode, c, rhsNode);
   }
 
   // `+` and `-` between two values of a record type, and `*`, `/` and `%`
   // of one by its underlying type, call `add_<name>` and the rest, which
   // `@derive(add)` and `@derive(scale)` make (ADR 0064, section 4). The
   // function's precondition is where overflow is a goal.
-  R genRecordArith(const Node &n, const std::string &op, TV a, TV c) {
+  R genRecordArith(const Node &n, const std::string &op, TV a,
+                   const Node &lhsNode, TV c, const Node &rhsNode) {
     auto rt = mlir::dyn_cast<RecordType>(a.type);
     if (!rt) {
       std::string other = typeName(c.type);
@@ -19245,21 +19459,21 @@ class Gen {
       return fail(n, cat("'", op, "' is not defined on ", name,
                          "; add @derive(", derive, ") to '", name, "'"));
     }
-    if (sig->params.size() != 2 || sig->params[0].type != a.type ||
+    if (writtenParams(*sig) != 2 || sig->params[0].type != a.type ||
         sig->params[1].type != c.type)
       return fail(n,
                   cat("'", op, "' on ", name, " takes ",
-                      (sig->params.size() == 2 ? typeName(sig->params[1].type)
-                                               : std::string("one value")),
+                      (writtenParams(*sig) == 2 ? typeName(sig->params[1].type)
+                                                : std::string("one value")),
                       " on the right, found ", typeName(c.type)));
-    return emitCall(n, *sig, {a.value, c.value});
+    return callOperator(n, *sig, a, lhsNode, c, rhsNode);
   }
 
   // `=` and `<>` on records call `eq_<name>`, which `@derive(eq)` makes.
   R genRecordEq(const Node &n, const std::string &op, TV a,
                 const Node &lhsNode, TV c, const Node &rhsNode) {
     if (op != "=" && op != "<>")
-      return genRecordOrder(n, op, a, c);
+      return genRecordOrder(n, op, a, lhsNode, c, rhsNode);
     auto rt = mlir::dyn_cast<RecordType>(a.type);
     if (!rt || a.type != c.type)
       return fail(n, cat("'", op,
@@ -19296,13 +19510,11 @@ class Gen {
                          "' needs 'eq_", name, "'; add @derive(eq) to '", name,
                          "'"));
     const sema::FuncSig &sig = it->second;
-    if (sig.params.size() != 2 || sig.params[0].type != a.type ||
+    if (writtenParams(sig) != 2 || sig.params[0].type != a.type ||
         sig.params[1].type != a.type || sig.result != boolType())
       return fail(n, cat("'eq_", name, "' must take two ", name,
                          " values and return bool"));
-    (void)lhsNode;
-    (void)rhsNode;
-    R eq = emitCall(n, sig, {a.value, c.value});
+    R eq = callOperator(n, sig, a, lhsNode, c, rhsNode);
     if (!eq || op == "=") return eq;
     Location l = loc(n);
     Value v = create<mlir::arith::XOrIOp>(l, eq->value, boolConst(l, true));
@@ -21839,8 +22051,12 @@ class Gen {
     for (auto [i, p] : llvm::enumerate(sig.params))
       if (isStringList(p))
         stringLists.push_back(int64_t(i));
-    for (Value a : entry->getArguments())
+    for (Value a : entry->getArguments()) {
+      // C may call what it is given.
+      if (arrowField(a.getType()) || oneAddressTag(a.getType()))
+        noteReenters();
       args.push_back(toForeign(l, a));
+    }
     std::vector<size_t> inout = threaded(sig);
     for (size_t i : inout)
       results.push_back(args[i].getType());
@@ -22090,6 +22306,7 @@ class Gen {
     } else if (box.kind == BoxOp::Unpack) {
       op = create<BoxUnpackOp>(loc(body), results, args).getOperation();
     } else if (box.kind == BoxOp::Drop) {
+      noteReenters();
       op = create<BoxDropOp>(loc(body), args).getOperation();
     } else if (box.kind == BoxOp::Empty) {
       op = create<BoxEmptyOp>(loc(body), results,
@@ -22097,6 +22314,7 @@ class Gen {
                               b_.getI64IntegerAttr(box.entry), args)
                .getOperation();
     } else {
+      noteReenters();
       op =
           create<BoxCallOp>(loc(body), results, b_.getI64IntegerAttr(box.entry),
                             b_.getI64IntegerAttr(box.words), args)
@@ -31627,6 +31845,8 @@ class Gen {
     arrowContracts(arrow, NodeKind::Requires, {}, *cs);
     arrowContracts(arrow, NodeKind::Ensures, {}, *cs, at);
     item->add(std::move(call));
+    if (!proxy)
+      item->flags = "reference_entry";
     sema::FuncSig sig;
     sig.name = symbol;
     sig.item = item.get();
@@ -32130,6 +32350,7 @@ class Gen {
           return std::nullopt;
         operands.push_back(c->value);
       }
+      noteReenters();
       auto call =
           create<mlir::func::CallIndirectOp>(loc(n), h->value, operands);
       if (ft.getNumResults() == 0)
@@ -33029,6 +33250,8 @@ bool claimsOwnInterface(const syntax::Node &program) {
 void Options::StaticFootprints::close() {
   footprint = direct;
   writes = directWrites;
+  reenters = directReenters;
+  changes = directChanges;
   for (bool changed = true; changed;) {
     changed = false;
     for (auto &[f, callees] : calls) {
@@ -33051,8 +33274,24 @@ void Options::StaticFootprints::close() {
             if (!holds(k))
               changed |= writes[f].insert(k).second;
         }
+        if (reenters.count(c))
+          changed |= reenters.insert(f).second;
+        if (auto it = changes.find(c); it != changes.end()) {
+          std::set<std::string> add = it->second;
+          for (const std::string &k : add)
+            changed |= changes[f].insert(k).second;
+        }
       }
     }
+  }
+  // The code that comes back may write whatever the function holds, and a
+  // call may write the instances of a family it says it changes.
+  for (const auto &[f, held] : footprint) {
+    const bool any = reenters.count(f) != 0;
+    auto said = changes.find(f);
+    for (const auto &[k, i] : held)
+      if (any || (said != changes.end() && said->second.count(i.family)))
+        writes[f].insert(k);
   }
 }
 
