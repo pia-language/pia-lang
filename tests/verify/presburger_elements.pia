@@ -1,0 +1,40 @@
+(* The Presburger stage reads a constant the verifier defines as a read of
+   a buffer of a sort, as a call that returns `xs.[i]` makes, as that read: a call on
+   e is the call on the element, so a cost goal that a fact about the
+   element bounds stays in the stage (B+ tree leaf_step: 24M -> 0.13M).
+   The false goal beside it, whose element is another one, must still
+   fail: the stage only proves, and `--presburger-check` has Z3 confirm
+   every goal it proves.
+   Generic goals are reported `[generic]`, so the count says which engine
+   proved them: four in the stage, where it was three before, and the
+   other two (the false goal among them) in Z3.
+// RUN: not piac --verify --no-lint --presburger-check %s | FileCheck %s
+// RUN: not piac --verify --no-lint --verify-stats %s 2>&1 >/dev/null | FileCheck %s --check-prefix=STATS
+*)
+
+let meta Weighed (t : type) : concept = sig
+  let spec weight : (e : t) -> usize
+end
+
+let get (t : type) (xs : [t]) (i : usize) : t
+  requires i < len xs
+  ensures result = xs.[i]
+= xs.[i]
+
+(* The element's weight bounds the weight of the `let` that names it. *)
+let named (t : type where Weighed t) (xs : [t]) (i : usize) : unit
+  requires i < len xs && weight xs.[i] <= 10
+= let e = get xs i in
+  assert ((let h = weight e in if h > 100 then 100 else h) <= 10)
+
+(* False: e is another element. *)
+let other (t : type where Weighed t) (xs : [t]) (i : usize) (j : usize) : unit
+  requires i < len xs && j < len xs && weight xs.[i] <= 10
+= let e = get xs j in
+  assert ((let h = weight e in if h > 100 then 100 else h) <= 10)
+
+(* CHECK: presburger_elements.pia:[[@LINE-8]]:3: proved: the assertion holds [generic]
+   CHECK: presburger_elements.pia:[[@LINE-3]]:3: failed: the assertion holds [generic]
+   CHECK: 5 proved, 1 failed, 0 skipped
+   STATS: verify-stats: goals=6 {{.*}} presburger=4
+*)
