@@ -263,6 +263,10 @@ Nothing is deferred that leaves a name weaker than it says. Proved stacks withou
 - With `--lower=off` there is no Pia body that could move to another stack, so the program stops (`abort`).
 - The sanitizers' fibre hooks wait for sanitizer builds themselves ([ADR 0025](0025-sanitizers.md)), which piac does not have yet: there is no instrumented Pia code for them to inform.
 
+### As built, step 4 (2026-12-25)
+
+- `Pia.Coro` lays a coroutine out in one block of u64's default heap: its 24 words, then its three slots, for what it yields, what it is sent and what it ends with, then its stack. So a slot is live as long as the coroutine is, and is no lease of its own, as section 4 had it: making a coroutine took four blocks that way and nearly twice as long (#1862). The slots are still outside the stack, whose bytes start after them, and each still holds a value exactly once, which the module's `put` and `get` say and its `@trusted` stands for.
+
 ## Consequences
 
 - Two kinds of coroutine, chosen by what the code does: stackless frames where every suspension is in the function's own body, and stacks where suspensions are deep. Deep suspension needs no colouring, only a capability passed down.

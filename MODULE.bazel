@@ -310,6 +310,10 @@ bazel_dep(name = "google_benchmark", version = "1.10.0", dev_dependency = True)
 bazel_dep(name = "abseil-cpp", version = "20260526.0", dev_dependency = True)
 bazel_dep(name = "boost.container", version = "1.92.0", dev_dependency = True)
 
+# Stackful coroutines in C++, which bench/micro/coro compares Pia.Coro with
+# (#989): Boost.Context (Boost Software License).
+bazel_dep(name = "boost.context", version = "1.92.0", dev_dependency = True)
+
 http_archive(
     name = "sparsehash",
     build_file = "//third_party/sparsehash:BUILD.overlay",

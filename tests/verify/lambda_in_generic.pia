@@ -18,8 +18,38 @@ let one (t : type) (x : t) (n : u32) : u32 = n
 let calls (t : type) (x : t) : u32 =
   let c = let (n) => one n 7 in c x
 
+(* A lambda's body names the type parameter of the function around it
+   (#1867), when it is bound, captures or is passed. *)
+let wide (t : type) (k : usize) : usize
+  ensures result = k +| size_of t
+= k +| size_of t
+
+let bound (t : type) (x : t) : usize
+  ensures result = 1 +| size_of t
+= let c = let (k : usize) : usize ensures result = k +| size_of t => wide<t> k in c 1
+
+let caught (t : type) (x : t) (n : usize) : usize
+  ensures result = n +| size_of t
+= let c = let [n] (k : usize) : usize ensures result = n +| size_of t =>
+    (let z : usize = size_of t in n +| z) in
+  c 1
+
+let at_two (f : (k : usize) -> usize) : usize = f 2
+
+let passed (t : type) (x : t) : usize = at_two (let (k) => wide<t> k)
+
+(* Each instance's lambda is its own. *)
+let sizes (n : usize) : usize
+  requires n = 20
+  ensures result = 34
+= let a = bound 1u8 in
+  let b = bound 1u32 in
+  let c = caught 1u64 n in
+  let d = passed 1u8 in
+  if d <= 255 then a + b + c - 1 else 34
+
 (*
-// CHECK: 7 proved, 0 failed, 0 skipped
+// CHECK: 25 proved, 0 failed, 0 skipped
 *)
 let use (k : u32) : u32
   ensures result = k

@@ -5,6 +5,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "Stack.pia",
+    "Step.pia",
     "Switch.pia",
 ])
 
@@ -24,5 +25,13 @@ pia_library(
 pia_library(
     name = "switch",
     src = "Switch.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Pia.Coro.Step: `step y d`, what one step of a coroutine or a generator
+# gives, in a module that imports nothing.
+pia_library(
+    name = "step",
+    src = "Step.pia",
     target_compatible_with = PIA_TARGETS,
 )

@@ -1,0 +1,28 @@
+(* What a coroutine's body may not do (ADR 0119): send a slice of its own
+   stack with `yield`, which moves a value away for good. `lend` is for that.
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro/Switch.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro/Step.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro.pia
+// RUN: not piac --verify --no-lint --iface-path=%t --iface-dep-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { yielder, coro, cancelled, make, yield, cancel }
+
+(* CHECK: coro_body_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: {{.*}} stores in 'k' a value borrowed from 'xs', which ends with
+*)
+let piece = type { at : [u64] }
+let framed (n : u64) : u64
+= let body = let [n] (k : borrowed inout mutable yielder piece u64) (x : moved u64) : u64 =>
+    (let xs : [u64; 4] = [n; n; n; n] in
+     match yield k { at = xs.[0 .. 2] } with | Ok _ -> 1 | Err _ -> 0) in
+  match make body with
+  | Err _ -> 0
+  | Ok c -> (cancel c; 1)
+

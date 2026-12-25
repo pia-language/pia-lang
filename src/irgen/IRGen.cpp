@@ -115,6 +115,12 @@ struct Binding {
   // keep. A value that holds only this loan names nothing of this function's
   // that a write to the parameter could be checked against (`onlyOwnLoans`).
   bool selfOwned = false;
+  // The loans of a value moved into a call whose result borrows them,
+  // `: borrowed(v)` of a `moved` v, stand together as one more lender, whose
+  // own lenders they are. The callee may hold them where no caller can see,
+  // as a coroutine does on its stack, so nothing can forget what it knows
+  // of them, and what they lend may not be written while the result lives.
+  bool kept = false;
   // The same for a fixed array parameter, whose storage is its caller's: a
   // slice of it holds this loan, and a copy of the array holds none (#1763).
   // A record with a fixed array in it has one too; a local's ends with it.
@@ -2528,8 +2534,7 @@ class Gen {
     if (!fp && !hasStaticRef(orig))
       return true;
     auto saved = types_.replaceTypeScopes({});
-    if (!sig.typeArgs.empty())
-      types_.pushTypeScope(sig.typeArgs);
+    pushTypesOf(sig);
     syntax::NodePtr copy = syntax::clone(orig);
     std::map<std::string, StaticInstance> direct;
     bool ok = nameInstances(copy, direct);
@@ -2844,7 +2849,7 @@ class Gen {
       std::vector<std::map<std::string, Type>> saved;
       ~TypeScope() { types.replaceTypeScopes(std::move(saved)); }
     } typeScope{types_, types_.replaceTypeScopes({})};
-    if (!sig.typeArgs.empty()) types_.pushTypeScope(sig.typeArgs);
+    pushTypesOf(sig);
     adapted_ = sig.adapted;
     adapterFor_ = sig.adapterFor;
     llvm::SaveAndRestore<bool> instance(inInstance_, !sig.typeArgs.empty());
@@ -3862,7 +3867,7 @@ class Gen {
           // A field written back into its own record, such as an
           // allocator's heap after an inout call on `m.bytes`, is lent
           // from that record, which it cannot outlive.
-          if (l == b || l == b->selfLoan)
+          if (l == b || l->kept || l == b->selfLoan)
             continue;
           // The frame is lent from what the generator's items are.
           if (b->isSequence && lentByParams(l))
@@ -3904,6 +3909,19 @@ class Gen {
                                   : std::string())));
             return;
           }
+          // A moved parameter ends here: only what it borrows may stay.
+          if (!l->region && !l->selfLent && l->name == p.lender &&
+              llvm::any_of(sig.params, [&](const sema::Param &q) {
+                return q.name == p.lender &&
+                       sema::hasModifier(q.modifiers, "moved");
+              })) {
+            fail(bodyNode,
+                 cat("'", name, "' stores in '", b->name,
+                     "' a value borrowed from '", l->name,
+                     "', which is moved into it and ends there; '", b->name,
+                     "' may keep only what '", l->name, "' borrows"));
+            return;
+          }
           if (!l->region && l->name != p.lender) {
             fail(bodyNode, cat("'", name, "' stores a value borrowed from '",
                                l->name, "' in '", b->name,
@@ -3938,8 +3956,8 @@ class Gen {
         // lends it what that argument borrows (#1465). One that names a
         // lender holds only that loan at each caller, so it may view
         // nothing else (#1763).
-        if (l->selfLent && sig.resultLender.empty() &&
-            sig.resultRegions.empty())
+        if (l->kept || (l->selfLent && sig.resultLender.empty() &&
+                        sig.resultRegions.empty()))
           continue;
         if (l->selfLent && l->name != sig.resultLender &&
             !llvm::is_contained(sig.moreLenders, l->name)) {
@@ -3956,6 +3974,10 @@ class Gen {
                          "and each caller keeps both lent"));
           return;
         }
+        // What the lender itself borrows outlives the loan of it.
+        if (l->region && !l->regionOf.empty() &&
+            l->regionOf == sig.resultLender)
+          continue;
         if (l->region && !l->regionOf.empty()) {
           fail(bodyNode,
                cat("'", name, "' returns a value borrowed from what '",
@@ -3983,6 +4005,15 @@ class Gen {
                              "'; say so in its result "
                              "type, as in ': borrowed(",
                              l->name, ") ", typeName(body->type), "'"));
+          return;
+        }
+        if (!l->region && !l->selfLent && sig.lenderMoved &&
+            l->name == sig.resultLender) {
+          fail(bodyNode,
+               cat("'", name, "' returns a value borrowed from '", l->name,
+                   "', which is moved into it and ends there; its result may "
+                   "borrow only what '",
+                   l->name, "' borrows, or take '", l->name, "' 'borrowed'"));
           return;
         }
         if (!l->region && l->name != sig.resultLender &&
@@ -5154,8 +5185,7 @@ class Gen {
         bind(name, v, v.getType(), false);
     std::vector<std::map<std::string, Type>> savedTypes =
         types_.replaceTypeScopes({});
-    if (!sig.typeArgs.empty())
-      types_.pushTypeScope(sig.typeArgs);
+    pushTypesOf(sig);
     // The bound names what the callee's module sees, as its body does
     // (genFunction): its own functions, and at an instance, the functions
     // of the records' modules that meet its requirements, such as a
@@ -12027,9 +12057,12 @@ class Gen {
     // slices lend, as the callee may return them or views of them (#1465,
     // #1763): a view passed through borrows what it borrowed, a slice of a
     // fixed array borrows the array, and a slice of a value that owns its
-    // slices borrows that value, unless the value is moved.
-    // So does one with function references, once some are lent, as those a
-    // session exports are (ADR 0139).
+    // slices borrows that value, unless the value is moved. A result whose
+    // slices are all owned, such as a box taken out of the value, views none
+    // of the value's: a function that lends some says so.
+    // A result with function references borrows too, once some are lent, as
+    // those a session exports are (ADR 0139).
+    bool views = sig.result && viewsSlices(sig.result);
     if (sig.resultLender.empty() && sig.resultRegions.empty() && !contract_ &&
         !ghost_ && sig.result &&
         (holdsSlices(sig.result) || holdsLentReferences(sig.result)))
@@ -12043,7 +12076,8 @@ class Gen {
           if (BindingPtr b = arrayLender(*args[i], operands[i]))
             addLenders(lenders, {b});
         addLenders(lenders, lendersOf(*args[i]));
-        if (ownsSlices(p.type) && !sema::hasModifier(p.modifiers, "moved") &&
+        if (views && ownsSlices(p.type) &&
+            !sema::hasModifier(p.modifiers, "moved") &&
             args[i]->kind == NodeKind::Name && args[i]->flags.empty())
           if (BindingPtr b = lookup(args[i]->text))
             addLenders(lenders, {b});
@@ -12058,6 +12092,17 @@ class Gen {
       }
       std::vector<std::string> from = {sig.resultLender};
       llvm::append_range(from, sig.moreLenders);
+      if (sig.lenderMoved) {
+        size_t i = 0;
+        while (sig.params[i].name != sig.resultLender)
+          ++i;
+        lenders = lendersOf(*args[i]);
+        if (!keptOutOfSight(sig, i, *args[i], "its result", lenders))
+          return std::nullopt;
+        if (!lenders.empty())
+          keepsType(sig.result);
+        from.erase(from.begin());
+      }
       bool writes = sema::hasModifier(sig.lentModifiers, "out") ||
                     sema::hasModifier(sig.lentModifiers, "inout") ||
                     sema::hasModifier(sig.lentModifiers, "mutable");
@@ -12161,6 +12206,14 @@ class Gen {
       }
       rebind.push_back({b, std::move(path)});
     }
+    // Nor may the call write what a value that is used later keeps a loan of.
+    if (!contract_ && !ghost_)
+      for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i)
+        if (!sig.params[i].spec &&
+            (sema::hasModifier(sig.params[i].modifiers, "out") ||
+             sema::hasModifier(sig.params[i].modifiers, "inout")) &&
+            !notKept(rootOf(*args[i]), *args[i]))
+          return std::nullopt;
     // An `out` or `inout` buffer is written in place, not rebound, so its
     // argument must be a buffer the caller may write itself: the same rule
     // as `a.[i] <- v` (#1166). Otherwise a read-only parameter, or a 'cast'
@@ -12352,6 +12405,19 @@ class Gen {
         size_t i = 0;
         while (sig.params[i].name != p.lender) ++i;
         Lenders from = lendersOf(*args[i]);
+        // One moved in ends there, so the new value holds what it borrows,
+        // out of sight.
+        if (sema::hasModifier(sig.params[i].modifiers, "moved")) {
+          if (!keptOutOfSight(sig, i, *args[i], cat("'", p.name, "'"), from))
+            return std::nullopt;
+          if (!from.empty()) {
+            keepsType(p.type);
+            lendInto(rebind[k].b, from);
+            markSlicesLent(p.type);
+            viewsOf(rebind[k].b, *args[i]);
+          }
+          continue;
+        }
         if (args[i]->kind == NodeKind::Name && args[i]->flags.empty())
           if (BindingPtr x = lookup(args[i]->text)) addLenders(from, {x});
         if (onlyOwnLoans(from))
@@ -12381,9 +12447,14 @@ class Gen {
           viewsOf(b, *args[i]);
           if (q.name != p.lender)
             continue;
-          addLenders(from, lendersOf(*args[i]));
-          if (BindingPtr x = rootOf(*args[i]))
-            addLenders(from, {x});
+          Lenders own = lendersOf(*args[i]);
+          // One moved in ends there: the buffer holds what it borrows.
+          if (sema::hasModifier(q.modifiers, "moved")) {
+            if (!keptOutOfSight(sig, i, *args[i], cat("'", p.name, "'"), own))
+              return std::nullopt;
+          } else if (BindingPtr x = rootOf(*args[i]))
+            addLenders(own, {x});
+          addLenders(from, own);
         }
         llvm::erase_if(from, [&](const BindingPtr &x) { return x == b; });
         lendInto(b, from);
@@ -13000,6 +13071,11 @@ class Gen {
     sig.name = symbol;
     sig.item = item.get();
     sig.typeParams = generics;
+    syntax::preorder(lam, [&](const Node &n) {
+      if (Type t = n.text.empty() ? Type() : types_.scoped(n.text))
+        sig.outerTypes[n.text] = t;
+      return true;
+    });
     synthesized_.push_back(std::move(item));
     if (!generics.empty()) {
       // Instantiated at each use. A constrained one is proved once, over
@@ -13032,6 +13108,14 @@ class Gen {
 
   // A pending entry that checks a generic's definition, not an instance.
   static constexpr const char *kDefinition = "#definition ";
+
+  // Puts the type parameters that the body of `sig` may name in scope.
+  void pushTypesOf(const sema::FuncSig &sig) {
+    if (!sig.outerTypes.empty())
+      types_.pushTypeScope(sig.outerTypes);
+    if (!sig.typeArgs.empty())
+      types_.pushTypeScope(sig.typeArgs);
+  }
 
   // A written type with type parameters bound.
   Type resolveUnder(const Node &type, const std::map<std::string, Type> &bound) {
@@ -13090,7 +13174,7 @@ class Gen {
     costs_.clear();
     std::vector<std::map<std::string, Type>> savedTypes =
         types_.replaceTypeScopes({});
-    if (!sig.typeArgs.empty()) types_.pushTypeScope(sig.typeArgs);
+    pushTypesOf(sig);
     pushScope();
     for (size_t i = 0; i < sig.params.size(); ++i)
       bind(sig.params[i].name, entry->getArgument(i), sig.params[i].type, false);
@@ -13379,6 +13463,8 @@ class Gen {
       c.type = RecordType::get(&ctx_, name, names, fields);
       types_.define(name, c.type);
     }
+    if (llvm::any_of(caps, [](const Capture &k) { return k.mode == "inout"; }))
+      writingClosures_.insert(c.type.getAsOpaquePointer());
     std::optional<std::string> symbol =
         liftLambda(lam, arrow, typeParams, what, &caps, bound);
     if (!symbol) return std::nullopt;
@@ -16476,16 +16562,24 @@ class Gen {
         }
         types_.replaceTypeScopes(std::move(saved));
       }
-      // `Function g a r`: a's type is apply's parameter, from g alone.
+      // `Function g a r`: a's type is apply's parameter, from g alone, and
+      // so are those of an `apply` that takes more, as a coroutine's body.
       if (open && r->text == "apply" && !ptypes.empty() &&
           cur->kind == NodeKind::ArrowType) {
-        const sema::FuncSig *ap = applyFor(ptypes[0], 1);
-        if (!ap)
+        const size_t first = ptypes.size();
+        size_t arity = first;
+        for (const Node *t = cur; t->kind == NodeKind::ArrowType;
+             t = t->kids[1].get())
+          ++arity;
+        const sema::FuncSig *ap = applyFor(ptypes[0], arity - 1);
+        if (!ap || ap->params.size() != arity)
           continue;
         std::map<std::string, Type> more = known;
-        if (!types_.unify(*cur->kids[0]->kids[1], ap->params[1].type, cparams,
-                          more) ||
-            !types_.unify(*cur->kids[1], ap->result, cparams, more))
+        bool fits = true;
+        for (size_t i = first; fits && i < arity; ++i, cur = cur->kids[1].get())
+          fits = types_.unify(*cur->kids[0]->kids[1], ap->params[i].type,
+                              cparams, more);
+        if (!fits || !types_.unify(*cur, ap->result, cparams, more))
           continue;
         progress |= bindWanted(more, wanted, bound);
         continue;
@@ -18127,8 +18221,9 @@ class Gen {
                     mlir::scf::YieldOp, mlir::scf::WhileOp,
                     mlir::scf::ConditionOp, mlir::scf::ForOp, LoadOp, StoreOp,
                     SliceOp, LenOp, RecordOp, FieldOp, ArbitraryOp, EmptyOp,
-                    MovedOp, ViewOp, AddressOp, GeneratorOp, ClosureEnvOp,
-                    ClosureUnpackOp, ClosureStoreOp, DebugLocalOp>(op))
+                    MovedOp, ViewOp, LoanOp, AddressOp, GeneratorOp,
+                    ClosureEnvOp, ClosureUnpackOp, ClosureStoreOp,
+                    DebugLocalOp>(op))
         return;
       if (op->getDialect() &&
           op->getDialect()->getNamespace() == "pia_contract")
@@ -20733,6 +20828,9 @@ class Gen {
   // puts back what it took from `b`, so it borrows nothing from `b`
   // itself or its parts for that.
   std::vector<BindingPtr> lendersBack(const BindingPtr &b, const Node &v) {
+    // A copied number or bool borrows nothing (#1812).
+    if (b->type && copied(b->type))
+      return {};
     std::vector<BindingPtr> l = lendersOf(v);
     if (!writingBack_)
       return l;
@@ -20951,6 +21049,8 @@ class Gen {
         if (!v) return v;
         R c = coerce(*v, at, valueNode);
         if (!c) return c;
+        if (!notKept(b, place))
+          return std::nullopt;
         create<CopyOp>(loc(n), c->value, b->value);
         if (!contract_ && !ghost_) {
           if (holdsViews(at))
@@ -21052,7 +21152,8 @@ class Gen {
         fillElement(create<StoreOp>(loc(n), c->value, buf->value, *idx), elem);
         if (rb)
           lendInto(rb, elementLenders(valueNode, elem));
-        if (rb && !wroteThrough(obj, rb, buf->value, elem))
+        if (rb &&
+            (!notKept(rb, obj) || !wroteThrough(obj, rb, buf->value, elem)))
           return std::nullopt;
         if (rb) {
           forgetBorrowers(loc(n), rb, elem, {}, nullptr, false, buf->value);
@@ -21118,7 +21219,7 @@ class Gen {
       if (!c) return c;
       fillElement(create<StoreOp>(loc(n), c->value, b->value, *idx), elem);
       lendInto(b, elementLenders(valueNode, elem));
-      if (!wroteThrough(obj, b, b->value, elem))
+      if (!notKept(b, obj) || !wroteThrough(obj, b, b->value, elem))
         return std::nullopt;
       forgetBorrowers(loc(n), b, elem, {}, nullptr, false, b->value);
       if (viewsStorage(elem))
@@ -21638,6 +21739,21 @@ class Gen {
           (mlir::isa<SliceType>(f) || ownsSlices(f, depth + 1)))
         return true;
     return false;
+  }
+
+  // Whether `t` holds a slice that no part of it owns.
+  bool viewsSlices(Type t, unsigned depth = 0) {
+    if (mlir::isa<SliceType>(t))
+      return true;
+    if (auto a = mlir::dyn_cast<ArrayType>(t))
+      return depth <= 8 && viewsSlices(a.getElementType(), depth + 1);
+    auto rt = mlir::dyn_cast<RecordType>(t);
+    if (!rt || depth > 8)
+      return false;
+    bool owner = isLinear(t) || hasDrop(t);
+    return llvm::any_of(rt.getFieldTypes(), [&](Type f) {
+      return !(owner && mlir::isa<SliceType>(f)) && viewsSlices(f, depth + 1);
+    });
   }
 
   // Whether a record owns slices, as ownsSlices says, or is linear or has
@@ -22658,6 +22774,9 @@ class Gen {
     if (n.kids[1]->text == "view" && n.kids[1]->flags.empty() &&
         !lookup("view") && overloadSet("view").empty())
       return genView(n, expected);
+    if (n.kids[1]->text == "loan" && n.kids[1]->flags.empty() &&
+        !lookup("loan") && overloadSet("loan").empty())
+      return genLoan(n, expected);
     syntax::NodePtr call;
     if (n.kids.size() == 2) {
       call = syntax::clone(*n.kids[1]);
@@ -22697,6 +22816,31 @@ class Gen {
     op->setAttr("pia.unsafe", b_.getUnitAttr());
     writable_.insert(&n);
     return TV{op.getResult(), sl};
+  }
+
+  // `unsafe loan b`: a view of all of `b` that is lent from nothing, for a
+  // trusted module that ends the loan by other means, as Pia.Coro ends one
+  // of a suspended stack at the next resume. What it holds is anyone's: the
+  // view is a buffer of its own to the prover, with unknown contents. The
+  // caller vouches that `b` lives, and that nobody else writes it, while
+  // the view is used, and that `b` itself is not read after they have.
+  R genLoan(const Node &n, Type expected) {
+    if (n.kids.size() != 3)
+      return fail(n, "'unsafe loan' takes one buffer, as in 'unsafe loan b'");
+    R buf = genExpr(*n.kids[2], expected);
+    if (!buf)
+      return buf;
+    Type elem = elementType(buf->type);
+    if (!elem || contract_ || ghost_)
+      return fail(n, cat("'unsafe loan' takes a buffer, in code, found ",
+                         typeName(buf->type)));
+    Location l = loc(n);
+    Type t = SliceType::get(&ctx_, elem);
+    auto op = create<LoanOp>(l, t, buf->value);
+    if (writableArgument(*n.kids[2]))
+      writable_.insert(&n);
+    lent_[&n] = {};
+    return TV{op.getResult(), t};
   }
 
   // The bytes an element of a plain type takes, of which every bit
@@ -24273,7 +24417,12 @@ class Gen {
   // field, or a length borrows nothing. With `inCode`, only what code
   // keeps counts: a record's spec fields are erased with it.
   bool mayBorrow(Type t, unsigned depth = 0, bool inCode = false) {
-    if (!t || copied(t) || depth > 8) return false;
+    if (!t)
+      return false;
+    if (keptTypes_.count(t.getAsOpaquePointer()))
+      return true;
+    if (copied(t) || depth > 8)
+      return false;
     if (lentTypes_.count(t.getAsOpaquePointer())) return true;
     if (auto rt = mlir::dyn_cast<RecordType>(t)) {
       if (holdsRegionField(rt)) return true;
@@ -24351,8 +24500,33 @@ class Gen {
     return end;
   }
 
-  const Node *usedAfter(const BindingPtr &x, const Node &at) {
-    if (!x->scope || x->loopDepth < loopDepth_) return &at;
+  // Whether the outermost loop in `x`'s scope that holds `at` names `x`: an
+  // `x` it does not name was last used before the loop. True when no such
+  // loop is found, as for one that was generated.
+  bool loopNames(const Binding &x, const Node &at) {
+    const Node *loop = nullptr;
+    syntax::preorder(*x.scope, [&](const Node &k) {
+      if (loop)
+        return false;
+      if ((k.kind == NodeKind::For || k.kind == NodeKind::While ||
+           k.kind == NodeKind::Spread) &&
+          syntax::containsNode(k, [&](const Node &i) { return &i == &at; }))
+        loop = &k;
+      return !loop;
+    });
+    return !loop || syntax::containsNode(*loop, [&](const Node &k) {
+      return k.kind == NodeKind::Name && k.text == x.name;
+    });
+  }
+
+  // With `inLoops`, a loop that holds `at` counts as a use of an `x` bound
+  // outside it only if it names `x`.
+  const Node *usedAfter(const BindingPtr &x, const Node &at,
+                        bool inLoops = false) {
+    if (!x->scope)
+      return &at;
+    if (x->loopDepth < loopDepth_ && (!inLoops || loopNames(*x, at)))
+      return &at;
     std::set<const Node *> inside;
     syntax::preorder(at, [&](const Node &k) {
       inside.insert(&k);
@@ -24563,7 +24737,8 @@ class Gen {
     while (!work.empty()) {
       BindingPtr x = work.back();
       work.pop_back();
-      if (!x || !seen.insert(x.get()).second || x->region || x->arena)
+      if (!x || !seen.insert(x.get()).second || x->region || x->arena ||
+          x->kept)
         continue;
       return true;
     }
@@ -25178,6 +25353,93 @@ class Gen {
     }
   }
 
+  // A lambda that writes a variable it captures, or a value that holds one.
+  bool writesCaptures(Type t, unsigned depth = 0) {
+    if (!t || depth > 8)
+      return false;
+    if (writingClosures_.count(t.getAsOpaquePointer()))
+      return true;
+    auto rt = mlir::dyn_cast<RecordType>(t);
+    return rt && llvm::any_of(rt.getFieldTypes(), [&](Type f) {
+             return writesCaptures(f, depth + 1);
+           });
+  }
+
+  // The argument `a` is moved to the parameter `i` of `sig`, which `where`
+  // keeps out of sight: `from`, what it borrows, stands together as one more
+  // lender (Binding::kept).
+  bool keptOutOfSight(const sema::FuncSig &sig, size_t i, const Node &a,
+                      const std::string &where, Lenders &from) {
+    // What such a lambda writes, its maker reads back after each call it can
+    // see; it sees none of the calls of one that is kept.
+    if (writesCaptures(sig.params[i].type)) {
+      fail(a,
+           cat("'", sig.name, "' keeps '", sig.params[i].name, "' in ", where,
+               ", out of sight, so what is moved there may not be a "
+               "lambda that captures an 'inout' variable; capture it "
+               "'moved', and return its value"));
+      return false;
+    }
+    if (from.empty())
+      return true;
+    auto kept = std::make_shared<Binding>();
+    kept->name = sig.params[i].name;
+    kept->kept = true;
+    kept->lenders = from;
+    from.push_back(kept);
+    return true;
+  }
+
+  // A value of type `t` keeps loans whatever its type shows, and so does what
+  // a match takes out of it, as `c` in `Ok c`.
+  void keepsType(Type t) {
+    keptTypes_.insert(t.getAsOpaquePointer());
+    if (auto rt = mlir::dyn_cast<RecordType>(t); rt && types_.isVariant(rt))
+      for (Type f : rt.getFieldTypes())
+        if (mlir::isa<RecordType>(f))
+          keptTypes_.insert(f.getAsOpaquePointer());
+  }
+
+  // `at` writes storage of `b`: an error while a value that keeps a loan of
+  // it out of sight (Binding::kept) is used later. `through` is what the
+  // write went through: a value's own write is not behind its back.
+  bool notKept(const BindingPtr &b, const Node &at,
+               const std::set<Binding *> &through = {}) {
+    if (contract_ || ghost_ || writingBack_ || !b)
+      return true;
+    auto keeps = [&](const BindingPtr &x) {
+      std::vector<BindingPtr> work;
+      for (const BindingPtr &l : x->lenders)
+        if (l->kept)
+          work.push_back(l);
+      std::set<Binding *> seen;
+      while (!work.empty()) {
+        BindingPtr l = work.back();
+        work.pop_back();
+        if (l == b)
+          return true;
+        if (seen.insert(l.get()).second)
+          work.insert(work.end(), l->lenders.begin(), l->lenders.end());
+      }
+      return false;
+    };
+    for (const auto &scope : scopes_)
+      for (const auto &[name, x] : scope) {
+        if (!x || x == b || through.count(x.get()) ||
+            name.find('#') != std::string::npos || !keeps(x))
+          continue;
+        const Node *use = usedAfter(x, at, /*inLoops=*/true);
+        if (!use)
+          continue;
+        fail(at, cat("'", b->name, "' is lent to '", x->name,
+                     "', which keeps the loan, so it cannot be written here; ",
+                     stillUsed(x, at, use),
+                     ", and a borrow lasts until its last use"));
+        return false;
+      }
+    return true;
+  }
+
   // `from` and everything they are lent from in turn.
   static std::vector<BindingPtr>
   lendersBehind(const std::vector<BindingPtr> &from) {
@@ -25242,7 +25504,7 @@ class Gen {
       // `inout` parameter may keep (#1456); writes through them are
       // checked as before.
       if (!x || !seen.insert(x.get()).second || x->region || x->arena ||
-          x->selfLent)
+          x->selfLent || x->kept)
         continue;
       if (x->isParam && !writableValue(*x)) {
         fail(at, cat("'", b->name, "' is lent from '", x->name, "', which ",
@@ -25250,6 +25512,8 @@ class Gen {
                      "written through; take '", x->name, "' 'inout'"));
         return false;
       }
+      if (!notKept(x, at, seen))
+        return false;
       lentBy(*x);
       // A part of a value a ref binder refers into, `h.b` for
       // `Some (inout c)`, has no value of its own: the value it is part
@@ -32912,7 +33176,10 @@ class Gen {
         ft && bareReference(valueNode) && !b->arrowType)
       if (valueNode.kind != NodeKind::Name)
         b->arrowType = types_.bareArrow(ft);
-    b->lenders = lendersOf(valueNode);
+    // A copied number or bool borrows nothing, whatever it was read from
+    // (#1812).
+    if (!copied(v->type))
+      b->lenders = lendersOf(valueNode);
     // A value moved out of a static is lent from `program` (ADR 0120,
     // section 3), however its read was generated.
     if (valueNode.kind == NodeKind::Index && !valueNode.kids.empty() &&
@@ -33283,6 +33550,9 @@ class Gen {
   std::map<const Node *, std::vector<BindingPtr>> held_;
   std::map<std::string, BindingPtr> regionBindings_;  // per function
   std::set<const void *> lentTypes_;  // the types borrowed results borrow
+  // The result types of calls that keep the loans of what is moved into them
+  // (Binding::kept), and the records in them.
+  std::set<const void *> keptTypes_;
   llvm::DenseSet<const Node *> operands_; // see markOperand
   std::set<const Node *> writable_;    // borrowed buffers that may be written
   // The `let`s irgen makes, for a pattern's binders and the like, which
@@ -33524,6 +33794,8 @@ class Gen {
   std::map<std::string, std::vector<sema::FuncSig>> hofs_;
   // The `apply`s of lambdas with referenced captures (ADR 0044).
   std::set<std::string> effectful_;
+  // The closure types of those lambdas.
+  std::set<const void *> writingClosures_;
   // The names given to the copies of one lambda, by what tells them apart
   // (lambdaName).
   struct LambdaCopies {

@@ -2460,6 +2460,37 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
 
 // An element of a buffer of slices, rebuilt from its address and length
 // (ADR 0048, section 4).
+// `unsafe loan b`: the same elements at an address that LLVM cannot trace
+// back to `b`. The empty block may have written `b` and kept its address,
+// so what was stored in `b` is not carried past it, nor past a later call.
+struct LoanLowering : mlir::OpConversionPattern<LoanOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(LoanOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    Location loc = op.getLoc();
+    auto type = mlir::dyn_cast_or_null<mlir::MemRefType>(
+        getTypeConverter()->convertType(op.getType()));
+    Value b = adaptor.getBuffer();
+    if (!type || !mlir::isa<mlir::MemRefType>(b.getType()))
+      return mlir::failure();
+    Type i64 = rw.getI64Type();
+    Value addr =
+        make<mlir::arith::IndexCastOp>(rw, loc, i64, firstAddress(rw, loc, b));
+    Value hidden =
+        make<mlir::LLVM::InlineAsmOp>(
+            rw, loc, mlir::TypeRange{i64}, mlir::ValueRange{addr}, "",
+            "=r,0,~{memory}", /*has_side_effects=*/true,
+            /*is_align_stack=*/false,
+            mlir::LLVM::tailcallkind::TailCallKind::None, /*convergent=*/false,
+            mlir::LLVM::AsmDialectAttr(), mlir::ArrayAttr())
+            .getResult(0);
+    Value len = make<mlir::memref::DimOp>(rw, loc, b, 0);
+    rw.replaceOp(op, sliceAt(rw, loc, type, hidden, len));
+    return mlir::success();
+  }
+};
+
 // An empty block that is told the buffer's address and says it changes
 // memory: LLVM then takes the buffer to be read and written by it, and by any
 // call after it, whatever the function was promised of its parameters.
@@ -4653,15 +4684,15 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
       FromIndexLowering, LenLowering, LoadLowering, StoreLowering,
       SliceLowering, EmptyLowering, ErasedLowering, DebugLocalLowering,
       WidenLowering, NarrowLowering, SnapshotLowering, RegionLowering,
-      CopyLowering, ViewLowering, AtAddressLowering, AddressLowering,
-      AbortLowering, ConstArrayLowering, StateLowering, EmbedLowering,
-      ForeignLowering, RecMakeLowering, RecTagLowering, RecPayloadLowering,
-      FunctionConstantLowering, CallIndirectLowering, ClosureEnvLowering,
-      ClosureUnpackLowering, ClosureStoreLowering, ReferenceEnvLowering,
-      StackDepthLowering, EnvReferenceLowering, ToOneAddressLowering,
-      FromOneAddressLowering, BoxPackLowering, BoxCallLowering, BoxDropLowering,
-      BoxHoldsLowering, BoxUnpackLowering, BoxEmptyLowering, BoxGiveLowering>(
-      types, ctx);
+      CopyLowering, ViewLowering, LoanLowering, AtAddressLowering,
+      AddressLowering, AbortLowering, ConstArrayLowering, StateLowering,
+      EmbedLowering, ForeignLowering, RecMakeLowering, RecTagLowering,
+      RecPayloadLowering, FunctionConstantLowering, CallIndirectLowering,
+      ClosureEnvLowering, ClosureUnpackLowering, ClosureStoreLowering,
+      ReferenceEnvLowering, StackDepthLowering, EnvReferenceLowering,
+      ToOneAddressLowering, FromOneAddressLowering, BoxPackLowering,
+      BoxCallLowering, BoxDropLowering, BoxHoldsLowering, BoxUnpackLowering,
+      BoxEmptyLowering, BoxGiveLowering>(types, ctx);
   // Floats and integers (M11).
   patterns.add<IntToFloatLowering, FloatToIntLowering,
                BitcastLowering<ToBitsOp>, BitcastLowering<FromBitsOp>>(types,

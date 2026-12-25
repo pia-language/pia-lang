@@ -1,0 +1,19 @@
+(* A lambda that captures a buffer of slices, passed as a borrowed reference
+   (#1816): its closure holds the buffer's addresses and its lengths.
+// RUN: piac --emit=llvm --no-lint %s | FileCheck %s
+*)
+module ClosureSlices : Uses
+
+interface Uses = sig
+  let use : (xs : borrowed [[u64]]) -> u64
+end
+
+let call (f : borrowed (u8 -> u64)) : u64 = f 1
+
+(* CHECK-LABEL: define i64 @"__pia$ClosureSlices$use"
+   CHECK: getelementptr {{.*}}ptr %2, i64 8
+   CHECK: getelementptr {{.*}}ptr %0, i64 8
+*)
+let use (xs : borrowed [[u64]]) : u64
+= call (let [borrowed xs] (i : u8) : u64 =>
+    if len xs > 1 then (let s = xs.[1] in if len s > 0 then s.[0] else 0) else 0)

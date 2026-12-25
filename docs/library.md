@@ -30,6 +30,8 @@ The vocabulary types, concepts and algorithms that everything else is built from
 | [`Pia.Math.Log`](../lib/Pia/Math/Log.pia) | `bits`, `log2` and `clog2` over `usize`, the binary logarithms cost bounds are written with, and their laws as lemmas: halving takes a digit off, and `bits` is monotone; `bits` is opaque, so a goal uses the lemmas ([ADR 0062](adr/0062-cost-bounds-in-contracts.md)) |
 | [`Pia.Coro.Stack`](../lib/Pia/Coro/Stack.pia) | `frames n f`, the bytes of n frames of f bytes, that a recursive function's `costs stack` bound is written with, and its lemmas `frames_zero`, `frames_one`, `frames_step`, `frames_mono`, `frames_call` and `frames_within`, which gives the bytes of frames promised with `@frame(n)`; opaque, so goals stay linear ([below](#pia-coro-stack), [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)) |
 | [`Pia.Coro.Switch`](../lib/Pia/Coro/Switch.pia) | The switch between stacks under coroutines: `prepare c stack f x` makes the context of a new stack that runs `f x`, `switch from to` suspends the running code in `from` and goes on with `to`, and `start from to stack f x` does both, for an `f` that captures from the frame that calls it; a trusted `@lower` to assembly on x86_64 and arm64, tested by filling every register a call must keep ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md), section 5). It proves nothing of which stack is live, which the coroutines built on it do |
+| [`Pia.Coro`](../lib/Pia/Coro.pia) | Coroutines on stacks of their own: `make` starts one, `resume` runs it to its next `yield` or its end, and `cancel` ends it and gives its stack back. A body suspends at any depth, through its `yielder`, on a stack as large as its code needs; `make_deep` sizes the stack by the arguments, for a recursion. `lend` and `next` pass a slice of the coroutine's own buffer ([below](#pia-coro), [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)) |
+| [`Pia.Coro.Step`](../lib/Pia/Coro/Step.pia) | `step y d`, what running a generator gives: `Yielded` of a value on the way, or `Done` with what it ended with |
 | [`Pia.Math`](../lib/Pia/Math.pia) | `sqrt` on `f32` and `f64`, proved correctly rounded over its bits and compiled to the hardware instruction by `@lower` ([ADR 0078](adr/0078-pia-lib-ops-with-proved-substitutions.md)) |
 | [`Pia.Time`](../lib/Pia/Time.pia) | C++'s `<chrono>` durations, as types a metaprogram makes over a ratio |
 | [`Pia.Test.Arb`](../lib/Pia/Test/Arb.pia) | Random values for tests: a source of recorded choices that a replay repeats, the concept `Arbitrary`, generators for integers, `bool`, floats, slices, options and UTF-8 text, combinators, and `@derive(arbitrary)` for records, distinct types, fixed arrays, variants and recursive types, each proved to return a value its type allows ([ADR 0101](adr/0101-property-based-tests.md), [meta](meta.md#random-values)) |
@@ -78,6 +80,110 @@ let total_byte (n : u8) : u64
 = frames_mono (n + 1) 256 (frame total);
   total n
 ```
+
+### Coroutines on stacks of their own { #pia-coro }
+
+A coroutine is code that can stop in the middle, hand a value to whoever runs it, and go on later from where it stopped. `Pia.Coro.make g` puts the function object `g` on a new stack without running it. `resume c x` runs it until it calls `yield`, which gives `Yielded v`, or until it returns, which gives `Done d` ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)).
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Alloc.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Blocks.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Pool.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Slab.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Gen/arm64_macos.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Pages.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Heap.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Cache.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Coro/Switch.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Coro/Step.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Coro/Stack.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Coro.pia
+```
+
+<!-- example: evens.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { yielder, make, resume, yield, cancel }
+import Pia.Coro.Step.Steps { step }
+
+(* The even numbers below n, one at a time, and how many there were. *)
+let sum_evens (n : u32) : u64
+= let evens = let [n] (k : borrowed inout mutable yielder u32 u8) (x : moved u8) : u32 =>
+    (let count : mutable u32 = 0 in
+     let i : mutable u32 = 0 in
+     let over : mutable bool = false in
+     while i < n && over = false decreases n - i do
+       (if i % 2 = 0 then
+         (match yield k i with
+          | Ok _ -> count <- count +| 1
+          | Err _ -> over <- true));
+       i <- i + 1
+     done;
+     count) in
+  match make evens with
+  | Err _ -> 0
+  | Ok c ->
+    let g : mutable = c in
+    let sum : mutable u64 = 0 in
+    let left : mutable u32 = n in
+    while g.live && left > 0 decreases left do
+      (match resume g 0 with
+       | Yielded v -> sum <- sum +| v
+       | Done _ -> ());
+      left <- left - 1
+    done;
+    cancel g;
+    sum
+```
+
+`x` is what the body's `yield` returns, as `Ok x`, and what the first `resume` passes to the body itself. A coroutine that is only read from is sent a number that it ignores, since a parameter cannot be `unit`.
+
+What the types and proofs hold you to:
+
+- **`resume` needs `g.live`.** A coroutine that has ended is not resumed: that is a goal at each call, and `Done` says `g.live = false`.
+- **A coroutine is ended.** `coro` is `@linear`, so forgetting `cancel` is an error. Cancelling one that is suspended runs it once more, and its `yield` returns `Err Cancelled`, so what its frames own is dropped.
+- **What the body borrows stays lent** for as long as the coroutine is used, and what crosses with `yield` and `resume` is `moved`.
+- **The stack is large enough.** `make` reads the depth of the body's code from the object. A body with no such number, one that recurses or calls a foreign function with no `@stack(n)`, does not compile.
+
+A body can yield from any depth, by passing its `yielder` on. One that recurses has a depth that depends on its arguments, so it is a record with two functions: `room g`, the bytes that `apply g` needs, and `apply` itself, whose `costs stack <= room g` is proved. `make_deep` calls `room` to size the stack. `tests/std/Inputs/coro_run.pia` walks a tree this way, with `Pia.Coro.Stack.frames` as the bound and `@frame(512)` to turn frames into bytes.
+
+`lend k b` yields a slice of the body's own buffer, copying nothing, and `next g x` reads it. The slice is lent from the coroutine, so using it after the next `next` or `cancel` is an error (`tests/std/coro_errors.pia`).
+
+A coroutine runs on the thread that resumes it, and one at a time. Foreign calls in a body run on its stack for now, so each needs a `@stack(n)`.
 
 ### Algorithms
 

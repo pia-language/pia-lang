@@ -1,0 +1,7 @@
+(* A generic type with a field of a sort of a module it imports. *)
+module Pia.Sorts.Mid : Mid
+import Pia.Sorts.Low.Low
+interface Mid = sig
+  let global = let (t : type) => type { n : t; h : Pia.Sorts.Low.T.s }
+end
+let global = let (t : type) => type { n : t; h : Pia.Sorts.Low.T.s }
