@@ -1,6 +1,7 @@
 #include "codegen/ExecutableContracts.h"
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <optional>
 
@@ -587,8 +588,9 @@ private:
   // Evaluates `p` from a fresh state, and gives its verdict as an i32, or
   // null, with the reason in why_, when it has no code.
   Value verdictOf(Location l, Value p, Value state) {
-    for (auto [i, v] :
-         llvm::enumerate(std::initializer_list<int64_t>{0, kSteps, 0}))
+    // Named, since a list made in the loop's header is gone in its body.
+    const std::array<int64_t, 3> fresh = {0, kSteps, 0};
+    for (auto [i, v] : llvm::enumerate(fresh))
       make<mlir::memref::StoreOp>(
           b_, l, make<mlir::arith::ConstantIntOp>(b_, l, v, 64), state,
           Value(make<mlir::arith::ConstantIndexOp>(b_, l, i)));

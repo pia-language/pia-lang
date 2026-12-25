@@ -26,7 +26,7 @@ expect() {
 # word <n>: the file's nth big-endian word, after its first 8 bytes.
 word() {
   od -An -v -tu1 -j $((8 + 4 * $1)) -N 4 "$core" |
-    awk '{ print (($1 * 256 + $2) * 256 + $3) * 256 + $4 }'
+    awk 'NF { print (($1 * 256 + $2) * 256 + $3) * 256 + $4 }'
 }
 # put <file> <n> <value>: sets that word, to a value under 256.
 put() {
