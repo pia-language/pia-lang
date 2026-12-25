@@ -1885,9 +1885,31 @@ struct ClosureStoreLowering : mlir::OpConversionPattern<ClosureStoreOp> {
         closureWords(rw, op, adaptor.getClosure());
     if (!words)
       return mlir::failure();
+    auto i64 = rw.getI64Type();
     auto ptr = mlir::LLVM::LLVMPointerType::get(rw.getContext());
-    storeWords(rw, loc, make<mlir::LLVM::IntToPtrOp>(rw, loc, ptr, env),
-               *words);
+    Value base = make<mlir::LLVM::IntToPtrOp>(rw, loc, ptr, env);
+    int64_t k = 0;
+    for (Value v : adaptor.getClosure()) {
+      Value at = bytesAfter(rw, loc, base, 8 * k);
+      auto m = mlir::dyn_cast<mlir::MemRefType>(v.getType());
+      // A fixed array is the lambda's own copy, in a frame that ends with
+      // the call: its elements go into the maker's array, whose address
+      // the closure keeps (#1746).
+      if (m && !m.isDynamicDim(0)) {
+        Value addr = make<mlir::LLVM::LoadOp>(rw, loc, i64, at);
+        Value n = make<mlir::arith::ConstantIndexOp>(rw, loc, m.getDimSize(0));
+        make<mlir::memref::CopyOp>(rw, loc, v, sliceAt(rw, loc, m, addr, n));
+        ++k;
+        continue;
+      }
+      make<mlir::LLVM::StoreOp>(rw, loc, (*words)[k], at);
+      ++k;
+      if (m) {
+        make<mlir::LLVM::StoreOp>(rw, loc, (*words)[k],
+                                  bytesAfter(rw, loc, base, 8 * k));
+        ++k;
+      }
+    }
     rw.eraseOp(op);
     return mlir::success();
   }

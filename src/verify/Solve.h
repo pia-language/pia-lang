@@ -189,6 +189,11 @@ bool leadCounterexample(const std::string &script,
                         bool quantifiesBuffers, bool opaqueOk,
                         const Options &options,
                         std::vector<std::string> &values, Stats &stats);
+// The values a model gives the symbols a counterexample reports, with
+// bit-vectors of `width` bits read as signed.
+std::vector<std::string> modelValues(z3::context &ctx, z3::model &m,
+                                     const std::vector<Symbol> &symbols,
+                                     unsigned width);
 // The Presburger stage, then solve().
 void solveStaged(const Goal &goal, const Options &options, Verdict &out,
                  Stats &stats);

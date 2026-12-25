@@ -39,6 +39,7 @@ Write the body with no contracts, run it (`piac --verify`, or a REPL cell), and 
 | `case k: 'f' meets its ensures` | | the call breaks `f`'s contract at the counterexample's inputs: fix `f` |
 | `the model 'm' gives the sort 'T.s' a type with a value` | `[no value meets the type's refinements and invariant]` | the sort's type is empty, so the model would meet any axioms: fix the type's `where` (ADR 0102) |
 | | the solver gave up | name a value: `let sort s = t @witness(e)` |
+| `the axiom 'T.a' can apply in the model 'm'` | `[its requires never holds: ...]` | the axiom says nothing: fix its `requires` (often `>` for `<`), delete it, or give the model a value it speaks of (ADR 0102) |
 
 A `requires` that only restates the failure (`requires x < 255` for `x + 1`) is right when the caller really owns that fact. If no caller can meet it, it has only moved the bug. Check callers by proving them too.
 
