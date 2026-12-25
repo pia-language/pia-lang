@@ -7,15 +7,21 @@
 # main only changes through the merge queue. Each queue group runs the Linux
 # job on the merged result, and the `merge queue gate` job is the check the
 # queue requires. macOS is tested after the commit lands (Dean, 2026-12-14):
-# the macOS job runs on each push to main, at night and in manual runs, but
-# not on pull requests or in the queue, as four proof shards
+# the macOS job runs on main one commit at a time, at night and in manual
+# runs, but not on pull requests or in the queue, as four proof shards
 # (`prove-macos`) and then three test shards (`test`), beside the package
 # job (`package-macos`). macOS runners wait a long time for a
 # machine, and a macOS job still waiting in a pull request's run kept the
 # failed Linux jobs in that run from being re-run, since GitHub re-runs jobs
 # only once the whole run is done. A red macOS run on main files a P0 bug
 # (`macos-regression` below), and a release needs a green macOS run of the
-# commit it tags (`publish-release`, docs/releasing.md). To test a branch on
+# commit it tags (`publish-release`, docs/releasing.md).
+#
+# main's macOS runs are apart from its push runs: macos.yml dispatches this
+# workflow with `macos` set, and tools/ci/macos_main.py re-runs the jobs
+# GitHub found no machine for until that commit is done, then takes main's
+# newest. In a push run they could not be re-run: the re-run waits in the
+# pushes' concurrency group, where the next merge replaces it. To test a branch on
 # macOS before it lands, run this workflow by hand on it:
 # `gh workflow run ci.yml --ref <branch>`.
 #
@@ -43,6 +49,9 @@
 # (or `pia-macos-arm64.tar.gz`, or the GitHub Releases URL) without building
 # LLVM, MLIR and Z3.
 name: CI
+# tools/ci/macos_main.py finds its runs, and a release's, by these names. An
+# empty name is GitHub's usual one, the commit or pull request title.
+run-name: ${{ inputs.macos && 'macOS on main' || inputs.release && format('Release {0}', inputs.release) || '' }}
 
 on:
   push:
@@ -63,6 +72,13 @@ on:
           must exist. Empty for an ordinary run.
         required: false
         default: ""
+      macos:
+        description: >-
+          Only what `latest` for macOS needs: the macOS jobs and the Linux
+          build and tests, without the benchmarks. macos.yml sets it.
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -71,15 +87,17 @@ permissions:
 # cancelled. Runs on main are not: each one checks a commit that landed and
 # saves the cache that later runs start from. They do run one at a time, and
 # GitHub keeps only the newest waiting run in a group, so pushes to main are
-# tested in batches: while one run (with its macOS job) is going, the commits
+# tested in batches: while one run is going, the commits
 # that land wait, and the next run tests the head of main as it was at the
 # last of them. A run that is replaced this way shows as cancelled; the run
 # after it covers its commit. Queue groups each have their
 # own ref, so they never cancel one another. The event is in the group too:
 # GitHub keeps one waiting run per group, so a nightly or manual run on main
 # that shared a group with pushes was replaced by the next merge and never ran.
+# The macOS runs of main have a group of their own for the same reason, so a
+# release or another manual run never replaces one, nor one of them it.
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.ref }}
+  group: ci-${{ inputs.macos && 'macos' || github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -101,6 +119,7 @@ jobs:
         id: bench
         env:
           EVENT: ${{ github.event_name }}
+          MACOS_ONLY: ${{ inputs.macos }}
           PUSH_BEFORE: ${{ github.event.before }}
           QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
@@ -116,7 +135,9 @@ jobs:
           idle=false
           # A night with no new commits on main has nothing new to check,
           # so the nightly run builds nothing.
-          if [ "$EVENT" = schedule ] && [ -z "$(git log --since='25 hours ago' --format=%H -1)" ]; then
+          if [ "$MACOS_ONLY" = true ]; then
+            bench=false
+          elif [ "$EVENT" = schedule ] && [ -z "$(git log --since='25 hours ago' --format=%H -1)" ]; then
             bench=false
             idle=true
           elif [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
@@ -142,6 +163,7 @@ jobs:
     name: prove (macOS arm64, shard ${{ matrix.shard }}/4)
     if: >-
       github.event_name != 'merge_group' && github.event_name != 'pull_request' &&
+      !(github.event_name == 'push' && github.ref == 'refs/heads/main') &&
       needs.changes.outputs.idle != 'true'
     needs: changes
     runs-on: macos-15
@@ -185,6 +207,7 @@ jobs:
     if: >-
       !cancelled() && needs.changes.result == 'success' &&
       github.event_name != 'merge_group' && github.event_name != 'pull_request' &&
+      !(github.event_name == 'push' && github.ref == 'refs/heads/main') &&
       needs.changes.outputs.idle != 'true' &&
       (needs.prove-macos.result == 'success' || needs.prove-macos.result == 'failure')
     needs: [changes, prove-macos]
@@ -336,6 +359,7 @@ jobs:
     name: package (macOS arm64)
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      !(github.event_name == 'push' && github.ref == 'refs/heads/main') &&
       needs.changes.outputs.idle != 'true'
     needs: changes
     runs-on: macos-15
@@ -825,7 +849,7 @@ jobs:
   # shards rather than before them.
   perf:
     name: codegen and compiler benchmarks (Linux)
-    if: needs.linux.result == 'success'
+    if: needs.linux.result == 'success' && !inputs.macos
     needs: [changes, linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -1008,7 +1032,7 @@ jobs:
   # (tools/bench/gate.py) on the shards' records.
   bench-gate:
     name: proof benchmark (Linux)
-    if: always()
+    if: always() && !inputs.macos
     needs: [changes, linux, bench, perf]
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1190,7 +1214,7 @@ jobs:
   ratchet:
     name: baseline ratchet
     if: >-
-      always() && github.ref == 'refs/heads/main' && needs.linux.result == 'success' &&
+      always() && !inputs.macos && github.ref == 'refs/heads/main' && needs.linux.result == 'success' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     needs: [changes, linux, bench, bench-gate, bench-macos]
     runs-on: ubuntu-latest
@@ -1404,7 +1428,7 @@ jobs:
   thread-sanitizer:
     name: thread sanitizer (Linux)
     if: >-
-      needs.changes.outputs.idle != 'true' &&
+      needs.changes.outputs.idle != 'true' && !inputs.macos &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     needs: changes
     runs-on: ubuntu-24.04
@@ -1439,12 +1463,12 @@ jobs:
   # It is a compiler bug until shown otherwise (CLAUDE.md): this job files it
   # as `bug` + `P0`, or adds the run to the open one, so the daily triage
   # gives it an owner, an `area: …` label and a minimal reproduction. A
-  # cancelled or timed-out run is not filed; the next push tests again.
+  # cancelled or timed-out run is not filed; the next run tests again.
   macos-regression:
     name: file macOS regression
     if: >-
       always() && github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || github.event_name == 'schedule') &&
+      (inputs.macos || github.event_name == 'schedule') &&
       (needs.prove-macos.result == 'failure' || needs.test.result == 'failure')
     needs: [prove-macos, test]
     runs-on: ubuntu-latest

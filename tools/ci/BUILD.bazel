@@ -3,3 +3,10 @@ exports_files(
     ["tsan.supp"],
     visibility = ["//tests:__subpackages__"],
 )
+
+# What drives main's macOS runs, for tests/ci.
+filegroup(
+    name = "macos_main",
+    srcs = ["macos_main.py"],
+    visibility = ["//tests/ci:__pkg__"],
+)

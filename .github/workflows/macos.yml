@@ -1,0 +1,39 @@
+# Keeps macOS testing main: one commit at a time, re-running the jobs GitHub
+# found no machine for until that commit is done, then main's newest. The
+# rules are in tools/ci/macos_main.py; the runs it starts are ci.yml's, named
+# "macOS on main". This job itself takes seconds, on Linux.
+name: macOS on main
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+
+permissions:
+  # Starts and re-runs ci.yml, and reads why a job was cancelled.
+  actions: write
+  checks: read
+  contents: read
+
+concurrency:
+  group: macos-main
+  cancel-in-progress: false
+
+jobs:
+  next:
+    name: next macOS step
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        # With pipefail, so that tee does not hide a failure.
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Wait, re-run or start
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/ci/macos_main.py | tee -a "$GITHUB_STEP_SUMMARY"
