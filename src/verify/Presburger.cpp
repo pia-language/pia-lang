@@ -129,6 +129,10 @@ public:
   // The variables that stand for a minimum or maximum the ranges did not
   // decide: a clamp, such as a saturating add's.
   std::set<unsigned> clamps;
+  // The clamps whose bound is a constant, as a saturating counter's is:
+  // the mark of a cost goal, which gets congruence and the wider cone. A
+  // minimum of two lengths is a clamp but not this.
+  std::set<unsigned> saturations;
 
   // The formula `v`, or its negation when `pos` is unset.
   Dnf formula(Value v, bool pos) {
@@ -525,6 +529,7 @@ private:
           return x;
         }
         clamps.insert(t);
+        saturations.insert(t);
         defs.push_back(atom({minus(s, x), false}));
         defs.push_back(atom({minus(hi, x), false}));
         Dnf either = atom({minus(x, s), true});
@@ -551,6 +556,8 @@ private:
         // m < 0: t = min(a, b); m > 0: t = max(a, b).
         unsigned t = fresh(hull(ra, rb, v.getType()));
         clamps.insert(t);
+        if (a.coef.empty() || b.coef.empty())
+          saturations.insert(t);
         Lin x = Lin::var(t);
         defs.push_back(atom({m < 0 ? minus(a, x) : minus(x, a), false}));
         defs.push_back(atom({m < 0 ? minus(b, x) : minus(x, b), false}));
@@ -1180,8 +1187,8 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
     res.kind = Result::Kind::Proved; // the negation is false outright
     return nullptr;
   }
-  // A goal over a clamped sum, in itself or in a fact that shares one of
-  // its variables, such as a counter the query names: a cost goal. It gets
+  // A goal over a saturated sum, in itself or in a fact that shares one
+  // of its variables, such as a counter the query names: a cost goal. It gets
   // congruence and the wider cone (Limits); other goals keep the stage's
   // shorter search, which the pairs only lengthened (tests/verify/sediment).
   bool clamped = false;
@@ -1196,7 +1203,7 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
         touches |= near.count(v) > 0;
       if (touches)
         for (unsigned v : vs)
-          clamped |= tr.clamps.count(v) > 0;
+          clamped |= tr.saturations.count(v) > 0;
     };
     for (const Dnf &f : facts)
       scan(f);
