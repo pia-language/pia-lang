@@ -3420,9 +3420,12 @@ static void fenceEscapingProducts(mlir::ModuleOp module) {
 }
 
 void eraseContracts(mlir::ModuleOp module) {
-  // A generic's proof over sorts (ADR 0043) is for the verifier only.
+  // A generic's proof over sorts (ADR 0043) is for the verifier only, and so
+  // is an instance only such a proof calls, at a stand-in for its caller's
+  // function parameter (#1694).
   for (auto f : llvm::make_early_inc_range(module.getOps<mlir::func::FuncOp>()))
-    if (f->hasAttr("pia.generic_proof")) f.erase();
+    if (f->hasAttr("pia.generic_proof") || f->hasAttr("pia.at_stand_ins"))
+      f.erase();
   // A module's lookupSymbol scans all its operations, and the walks below
   // look up the callee of every call, many times over: in a file of a few
   // hundred functions, that was most of this function's time (#878). The

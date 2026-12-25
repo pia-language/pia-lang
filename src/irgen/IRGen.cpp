@@ -15376,6 +15376,14 @@ class Gen {
         ordinary.push_back(k);
         if (diags_.count() != errors)
           return dropProof(generic, made, errors);
+        // Nothing that runs passes it a stand-in, and it calls the
+        // stand-in's `apply`, which has no code: codegen erases it with
+        // the proofs that call it (#1694).
+        if (llvm::any_of(it->second.params, [&](const sema::Param &p) {
+              return mentionsStandIn(p.type);
+            }))
+          if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(k))
+            f->setAttr("pia.at_stand_ins", b_.getUnitAttr());
         kept.insert(k);
         continue;
       }

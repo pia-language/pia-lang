@@ -1,0 +1,44 @@
+(* A higher-order function that passes its own function parameter on to a
+   generic one (#1694). `pass`'s proof, over any function, calls `test` at
+   a stand-in for `p`, whose `apply` has no code, so codegen erases that
+   instance with the proof. What runs is the copy made for each caller's
+   function. A lambda that captures the parameter is the same, one record
+   deeper, and `chain` reaches its instance through another.
+   fn_param_generic_test.c runs it.
+// RUN: piac --emit=obj -o %t.o %s
+// RUN: piac --emit=llvm -O0 %s | FileCheck %s
+*)
+
+(* CHECK-NOT: type#standin
+// CHECK: define {{.*}}$big"(
+// CHECK-NOT: type#standin
+// CHECK: define {{.*}}"test[lambda@fn_param_generic.pia:{{[0-9:]+}}]<u8>"
+// CHECK-NOT: type#standin
+*)
+module FnParamGeneric : Passed
+
+interface Passed @abi(c) = sig
+  let big : (n : u8) -> bool
+  let small : (n : u8) -> bool
+  let digit : (n : u8) -> bool
+end
+
+let test (t : type) (n : t) (p : t -> bool) : bool = p n
+
+let pass (n : u8) (p : u8 -> bool) : bool = test n p
+
+let twice (t : type) (n : t) (p : t -> bool) : bool = test n p && test n p
+
+let chain (n : u8) (p : u8 -> bool) : bool = twice n p
+
+(* Proved and never called: its instance of `test` is at a closure. *)
+let refuse (n : u8) (p : u8 -> bool) : bool =
+  test n (let [p] (x : u8) : bool => p x = false)
+
+let is_digit (c : u8) : bool = (48 <= c && c <= 57)
+
+let big (n : u8) : bool = pass n (let (x : u8) => x > 100)
+
+let small (n : u8) : bool = chain n (let (x : u8) => x < 10)
+
+let digit (n : u8) : bool = pass n is_digit
