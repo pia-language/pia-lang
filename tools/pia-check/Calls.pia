@@ -14,6 +14,7 @@
 module Pia.Check.Calls : Calls
 
 import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, logical }
+import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, alike_made, alike, idle, row, mark, meaning, from_row, is_takes, nth_arg, is_alike_made, is_alike, is_idle, put, unify }
 
 interface Calls = sig
   (** What `check` works out. For an operation that calls: `by`, 1 more than
@@ -24,14 +25,9 @@ interface Calls = sig
       than any that makes a constant in it; `shut`, not 0 when it is in no
       quantifier's body; and `whose`, for a constant a call makes, 1
       more than the contract's constant that it stands for, and for that one
-      1 more than the clause that says so. *)
-  let work = type { by : [u32]; off : [u32]; subst : [u32]; born : [u32]; high : [u32]; shut : [u8]; whose : [u32] }
-  (** Row i, or 0 past the end; what it means as a name; and where the rows
-      of row i start. *)
-  let spec get : (xs : [u32]) -> (i : usize) -> u32
-  let spec flag : (xs : [u8]) -> (i : usize) -> u8
-  let spec means : (class : [u8]) -> (xs : [u32]) -> (i : usize) -> u8
-  let spec start : (ends : [u32]) -> (i : usize) -> u32
+      1 more than the clause that says so. For a fact: `plain`, not 0 when it
+      needs no word of a call, as Pia.Check.Meaning finds. *)
+  let work = type { by : [u32]; off : [u32]; subst : [u32]; born : [u32]; high : [u32]; shut : [u8]; whose : [u32]; plain : [u8] }
   (** What a term is applied to, `arg`, is shut if the term is, `s` not 0,
       and made of nothing later than h. *)
   let spec arg_kept : (w : work) -> (s : u8) -> (h : u32) -> (arg : usize) -> bool
@@ -39,11 +35,6 @@ interface Calls = sig
       terms, and what it is applied to is made of nothing later. The terms
       are those of the function whose first is `tb`. *)
   let spec term_kept : (class : [u8]) -> (l : logic) -> (w : work) -> (tb : u32) -> (t : usize) -> bool
-  (** What stands for the term that row a of `arg` names is the one row b
-      names. *)
-  let spec paired : (arg : [u32]) -> (subst : [u32]) -> (off : u32) -> (a : usize) -> (b : usize) -> bool
-  (** Rows a to hi are so paired with those that start at b. *)
-  let spec all_paired : (arg : [u32]) -> (subst : [u32]) -> (off : u32) -> (a : u32) -> (hi : u32) -> (b : u32) -> bool
   (** Clause e says that a call makes what the constant t stands for. *)
   let spec says_new : (class : [u8]) -> (l : logic) -> (t : u32) -> (e : usize) -> bool
   (** The caller's term v may stand for the contract's constant t, row p, at
@@ -52,18 +43,11 @@ interface Calls = sig
       of its contract, k to k', and v a constant that i makes and that stands
       for t alone. *)
   let spec stands_for : (class : [u8]) -> (l : logic) -> (w : work) -> (i : u32) -> (k : u32) -> (k' : u32) -> (p : usize) -> (t : u32) -> (v : usize) -> bool
-  (** Rows p and q are the same operator, applied to terms so paired. *)
-  let spec alike_made : (l : logic) -> (subst : [u32]) -> (off : u32) -> (p : usize) -> (q : usize) -> bool
   (** What stands for term t of a contract, whose terms start at kb, is one of
       the caller's, from tb to te, of its sort: one that may for a constant,
       and otherwise the same operator applied to what stands for its
       arguments. *)
   let spec image : (class : [u8]) -> (l : logic) -> (w : work) -> (i : u32) -> (k : u32) -> (k' : u32) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (te : u32) -> (t : u32) -> bool
-  (** Row t is applied to n terms. *)
-  let spec takes : (l : logic) -> (t : usize) -> (n : u32) -> bool
-  let spec arg_of : (l : logic) -> (t : usize) -> (k : u32) -> u32
-  (** t says u and t' says u', under the same d conditions. *)
-  let spec alike : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (u : u32) -> (t' : u32) -> (u' : u32) -> (d : u32) -> bool
   (** The term a asks for the opposite of what t says on its path. *)
   let spec refutes : (class : [u8]) -> (l : logic) -> (tb : u32) -> (a : u32) -> (t : u32) -> bool
   (** One of the goals lo to hi is a proved precondition that asks for t. *)
@@ -80,10 +64,9 @@ interface Calls = sig
   (** If clause r of a contract whose terms start at kb says that a call
       makes a constant, `whose` has a clause for it. *)
   let spec noted : (class : [u8]) -> (l : logic) -> (w : work) -> (kb : u32) -> (r : usize) -> bool
-  (** The term t says nothing: it is true, or that something implies it. *)
-  let spec idle : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> bool
-  (** Of the facts that end at y, those from operation i say nothing or
-      repeat a proved precondition goal from row lo and before row g, and the
+  (** Of the facts that end at y, those from operation i say nothing, need no
+      word of a call or repeat a proved precondition goal from row lo and
+      before row g, and the
       rest are among those that end at z, or hold throughout the function. *)
   let spec clean : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (lo : u32) -> (g : usize) -> (i : u32) -> (y : u32) -> (z : u32) -> bool
   (** Each proved precondition goal of operation o, the i-th of f, assumes
@@ -103,6 +86,8 @@ interface Calls = sig
   let spec promised : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (x : usize) -> bool
   (** `work` is true of the terms of function f. *)
   let spec kept : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> bool
+  let fn_ok : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> bool
+    ensures result ==> kept c l w f
   (** Fact x is what a call promises, in the function that x is a fact of. *)
   let spec allowed : (c : core) -> (l : logic) -> (w : work) -> (x : usize) -> bool
   (** Works out `work`, with a word for each name in `at` and for each term
@@ -119,20 +104,6 @@ interface Calls = sig
     ensures forall (x in 0 .. len good). good.[x] <> 0 ==> allowed c l w x
 end
 
-let spec get (xs : [u32]) (i : usize) : u32 = if i < len xs then xs.[i] else 0
-
-let spec flag (xs : [u8]) (i : usize) : u8 @allow(generic_candidate) = if i < len xs then xs.[i] else 0
-
-let spec means (class : [u8]) (xs : [u32]) (i : usize) : u8
-= if i < len xs && xs.[i] < len class then class.[xs.[i]] else 0
-
-let spec start (ends : [u32]) (i : usize) : u32 = if i = 0 then 0 else get ends (i - 1)
-
-let spec takes (l : logic) (t : usize) (n : u32) : bool
-= get l.aend t = int (start l.aend t) + n
-
-let spec arg_of (l : logic) (t : usize) (k : u32) : u32 = get l.arg (start l.aend t + k)
-
 let spec arg_kept (w : work) (s : u8) (h : u32) (arg : usize) : bool @opaque
 = (s = 0 || flag w.shut arg <> 0) && get w.high arg <= h
 
@@ -142,14 +113,6 @@ let spec term_kept (class : [u8]) (l : logic) (w : work) (tb : u32) (t : usize) 
   (forall (a in start l.aend t .. get l.aend t).
      arg_kept w (flag w.shut t) (get w.high t) (tb + get l.arg a))
 
-let spec paired (arg : [u32]) (subst : [u32]) (off : u32) (a : usize) (b : usize) : bool @opaque
-= get subst (off + get arg a) = int (get arg b) + 1
-
-let rec spec all_paired (arg : [u32]) (subst : [u32]) (off : u32) (a : u32) (hi : u32) (b : u32) : bool @opaque
-  decreases hi
-= hi <= a ||
-  (paired arg subst off (hi - 1) (b + (hi - 1 - a)) && all_paired arg subst off a (hi - 1) b)
-
 let spec says_new (class : [u8]) (l : logic) (t : u32) (e : usize) : bool @opaque
 = means class l.axiom e = 17 && get l.term e = t
 
@@ -158,26 +121,12 @@ let spec stands_for (class : [u8]) (l : logic) (w : work) (i : u32) (k : u32) (k
   means class l.top v = 22 && get w.born v = i && get w.whose v = int t + 1 &&
   k < get w.whose p && get w.whose p <= k' && says_new class l t (get w.whose p - 1)
 
-let spec alike_made (l : logic) (subst : [u32]) (off : u32) (p : usize) (q : usize) : bool @opaque
-= get l.top p = get l.top q &&
-  int (get l.aend p) + start l.aend q = int (get l.aend q) + start l.aend p &&
-  all_paired l.arg subst off (start l.aend p) (get l.aend p) (start l.aend q)
-
 let spec image (class : [u8]) (l : logic) (w : work) (i : u32) (k : u32) (k' : u32) (off : u32) (kb : u32) (tb : u32) (te : u32) (t : u32) : bool @opaque
 = let u : usize = get w.subst (off + t) in
   u = 0 ||
   (tb + u - 1 < te && get l.sort (kb + t) = get l.sort (tb + u - 1) &&
    (if means class l.top (kb + t) = 22 then stands_for class l w i k k' (kb + t) t (tb + u - 1)
     else alike_made l w.subst off (kb + t) (tb + u - 1)))
-
-let rec spec alike (class : [u8]) (l : logic) (tb : u32) (t : u32) (u : u32) (t' : u32) (u' : u32) (d : u32) : bool @opaque
-  decreases d
-= if d = 0 then t = u && t' = u'
-  else
-    means class l.top (tb + t) = 20 && takes l (tb + t) 2 &&
-    means class l.top (tb + t') = 20 && takes l (tb + t') 2 &&
-    arg_of l (tb + t) 0 = arg_of l (tb + t') 0 &&
-    alike class l tb (arg_of l (tb + t) 1) u (arg_of l (tb + t') 1) u' (d - 1)
 
 let spec refutes (class : [u8]) (l : logic) (tb : u32) (a : u32) (t : u32) : bool @opaque
 = means class l.top (tb + a) = 18 && takes l (tb + a) 2 &&
@@ -210,17 +159,12 @@ let spec clause_kept (c : core) (l : logic) (w : work) (f : usize) (o : usize) (
 let spec noted (class : [u8]) (l : logic) (w : work) (kb : u32) (r : usize) : bool @opaque
 = means class l.axiom r <> 17 || get w.whose (kb + get l.term r) <> 0
 
-let spec idle (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool @opaque
-= means class l.top (tb + t) = 21 ||
-  means class l.top (tb + t) = 20 && takes l (tb + t) 2 &&
-  means class l.top (tb + arg_of l (tb + t) 1) = 21
-
 let rec spec clean (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (lo : u32) (g : usize) (i : u32) (y : u32) (z : u32) : bool @opaque
   decreases int y + z
 = y = 0 ||
   get l.before (xb + y - 1) < y &&
   (if get l.from (xb + y - 1) = i then
-     (idle c.class l tb (get l.term (xb + y - 1)) || earned c l tb lo g (get l.term (xb + y - 1))) &&
+     (flag w.plain (xb + y - 1) <> 0 || idle c.class l tb (get l.term (xb + y - 1)) || earned c l tb lo g (get l.term (xb + y - 1))) &&
      clean c l w tb xb lo g i (get l.before (xb + y - 1)) z
    else if get l.from (xb + y - 1) = 0 && get w.high (tb + get l.term (xb + y - 1)) < i then
      clean c l w tb xb lo g i (get l.before (xb + y - 1)) z
@@ -270,33 +214,6 @@ let spec kept (c : core) (l : logic) (w : work) (f : usize) : bool @opaque
 let spec allowed (c : core) (l : logic) (w : work) (x : usize) : bool @opaque
 = exists (f in 0 .. len c.fname). start l.xend f <= x && x < get l.xend f && kept c l w f && promised c l w f x
 
-let row (xs : [u32]) (i : usize) : u32
-  ensures result = get xs i
-= if i < len xs then xs.[i] else 0
-
-let mark (xs : [u8]) (i : usize) : u8 @allow(duplicate_function, generic_candidate)
-  ensures result = flag xs i
-= if i < len xs then xs.[i] else 0
-
-let meaning (class : [u8]) (xs : [u32]) (i : usize) : u8
-  ensures result = means class xs i
-= if i < len xs then (let s : usize = xs.[i] in if s < len class then class.[s] else 0) else 0
-
-let from_row (ends : [u32]) (i : usize) : u32
-  ensures result = start ends i
-= if i = 0 then 0 else row ends (i - 1)
-
-let is_takes (l : logic) (t : usize) (n : u32) : bool
-  ensures result = takes l t n
-= let hi : u64 = row l.aend t in
-  let lo : u64 = from_row l.aend t in
-  hi = lo + n
-
-let nth_arg (l : logic) (t : usize) (k : u32) : u32
-  ensures result = arg_of l t k
-= let lo : usize = from_row l.aend t in
-  row l.arg (lo + k)
-
 let is_arg_kept (w : work) (s : u8) (h : u32) (arg : usize) : bool
   ensures result = arg_kept w s h arg
 with arg_kept
@@ -316,32 +233,12 @@ with term_kept
   ok && (s = 0 || k <> 23) && (k <> 22 || row w.born t <= h)
 
 let fn_ok (c : core) (l : logic) (w : work) (f : usize) : bool
-  ensures result ==> kept c l w f
 with kept
 = let ok : mutable bool = true in
   let tb = from_row l.tend f in
   for t in tb .. row l.tend f
     invariant ok ==> (forall (s in start l.tend f .. t). term_kept c.class l w (start l.tend f) s)
   do ok <- ok && term_ok c.class l w tb t done;
-  ok
-
-let is_paired (arg : [u32]) (subst : [u32]) (off : u32) (a : usize) (b : usize) : bool
-  ensures result = paired arg subst off a b
-with paired
-= let base : usize = off in
-  let y : u64 = row arg b in
-  row subst (base + row arg a) = y + 1
-
-(* Whether the terms that stand for the arguments of a contract's term,
-   rows lo to hi, are those of the caller's, which start at lo'. *)
-let args_ok (arg : [u32]) (subst : [u32]) (off : u32) (lo : u32) (hi : u32) (lo' : u32) : bool
-  ensures result ==> all_paired arg subst off lo hi lo'
-with all_paired
-= let ok : mutable bool = true in
-  let other : usize = lo' in
-  for a in lo .. hi
-    invariant ok ==> all_paired arg subst off lo a lo'
-  do ok <- ok && is_paired arg subst off a (other + (a - lo)) done;
   ok
 
 let does_stand (class : [u8]) (l : logic) (w : work) (i : u32) (k : u32) (k' : u32) (p : usize) (t : u32) (v : usize) : bool
@@ -357,17 +254,6 @@ with stands_for, says_new
       meaning class l.top v = 22 && row w.born v = i && row w.whose v = n + 1 &&
       meaning class l.axiom g = 17 && row l.term g = t))
 
-let is_alike_made (l : logic) (subst : [u32]) (off : u32) (p : usize) (q : usize) : bool
-  ensures result ==> alike_made l subst off p q
-with alike_made
-= let lo = from_row l.aend p in
-  let lo' = from_row l.aend q in
-  let hi = row l.aend p in
-  let hi' = row l.aend q in
-  let n : u64 = hi in
-  let m : u64 = hi' in
-  row l.top p = row l.top q && n + lo' = m + lo && args_ok l.arg subst off lo hi lo'
-
 let image_ok (class : [u8]) (l : logic) (w : work) (i : u32) (k : u32) (k' : u32) (off : u32) (kb : u32) (tb : u32) (te : u32) (t : u32) : bool
   ensures result ==> image class l w i k k' off kb tb te t
 with image
@@ -382,20 +268,6 @@ with image
     if q' >= te || row l.sort p' <> row l.sort q' then false
     else if meaning class l.top p' = 22 then does_stand class l w i k k' p' t q'
     else is_alike_made l w.subst off p' q')
-
-let rec is_alike (class : [u8]) (l : logic) (tb : u32) (t : u32) (u : u32) (t' : u32) (u' : u32) (d : u32) : bool
-  ensures result = alike class l tb t u t' u' d
-  decreases d
-with alike
-= if d = 0 then t = u && t' = u'
-  else (
-    let base : usize = tb in
-    let a = base + t in
-    let b = base + t' in
-    if meaning class l.top a = 20 && is_takes l a 2 && meaning class l.top b = 20 && is_takes l b 2 &&
-       nth_arg l a 0 = nth_arg l b 0
-    then is_alike class l tb (nth_arg l a 1) u (nth_arg l b 1) u' (d - 1)
-    else false)
 
 let is_refuted (class : [u8]) (l : logic) (tb : u32) (a : u32) (t : u32) : bool
   ensures result = refutes class l tb a t
@@ -479,14 +351,6 @@ with noted
 = let base : usize = kb in
   meaning class l.axiom r <> 17 || row w.whose (base + row l.term r) <> 0
 
-let is_idle (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool
-  ensures result = idle class l tb t
-with idle
-= let base : usize = tb in
-  let a = base + t in
-  meaning class l.top a = 21 ||
-  meaning class l.top a = 20 && is_takes l a 2 && meaning class l.top (base + nth_arg l a 1) = 21
-
 let is_clean (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (lo : u32) (g : u32) (i : u32) (last : u32) (last' : u32) : bool
   ensures result ==> clean c l w tb xb lo g i last last'
 with clean
@@ -503,10 +367,12 @@ with clean
     let b = row l.before at in
     let t = row l.term at in
     let from = row l.from at in
+    let fine =
+      (if from = i then mark w.plain at <> 0 || is_idle c.class l tb t || is_earned c l tb lo g t
+       else from = 0 && row w.high (base' + t) < i) in
     if b >= y then ok <- false
-    else if from = i then (if is_idle c.class l tb t || is_earned c l tb lo g t then y <- b else ok <- false)
-    else if from = 0 && row w.high (base' + t) < i then y <- b
-    else if z = 0 then ok <- false
+    else if fine then y <- b
+    else if from = i || z = 0 then ok <- false
     else (
       let at' = base + z - 1 in
       let b' = row l.before at' in
@@ -676,11 +542,6 @@ let check (c : core) (l : logic) (w : work) (good : inout mutable [u8]) : usize
   done;
   n
 
-(* xs.[i] <- v, where there is a row i. *)
-let put (t : type) (xs : inout mutable [t]) (i : usize) (v : t) : unit
-  ensures len xs = old (len xs)
-= if i < len xs then xs.[i] <- v else ()
-
 let least (a : u32) (b : u32) : u32 = if a < b then a else b
 
 (* Fills `shut`, `born` and `high` for function f's terms. A constant is
@@ -725,66 +586,6 @@ let read_terms (c : core) (l : logic) (born : inout mutable [u32]) (high : inout
     do (let g = row high (tb + row l.arg a) in if h < g then h <- g else ()) done;
     put high t h
   done
-
-(* Takes the caller's term u for the contract's term e, and what each is
-   applied to for each other, down to the constants: true, with the terms in
-   `subst`, when that is one term for each and agrees with what is there. *)
-let unify (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (kb : u32) (tb : u32) (e : u32) (u : u32) : bool
-  ensures len subst = old (len subst) && len new = old (len new)
-= let p : usize = kb in
-  let q : usize = tb in
-  let at : usize = off in
-  if row l.sort (p + e) <> row l.sort (q + u) ||
-     (meaning c.class l.top (p + e) <> 22 && row l.top (p + e) <> row l.top (q + u)) || u = 0xffff_ffff then false
-  else (
-    for t in 0 .. e
-      invariant len new = old (len new)
-    do put new t 0 done;
-    put new e (u + 1);
-    let ok : mutable bool = true in
-    let last : usize = e in
-    let left : mutable usize = last + 1 in
-    while ok && left > 0
-      invariant len new = old (len new) && left <= last + 1
-      decreases left
-    do
-      let t = left - 1 in
-      let z = row new t in
-      let was = row subst (at + t) in
-      (if z = 0 then ()
-       else if was <> 0 then ok <- was = z
-       else (
-         let g = p + t in
-         let h = q + z - 1 in
-         if row l.sort g <> row l.sort h then ok <- false
-         else if meaning c.class l.top g = 22 then ()
-         else (
-           let lo : usize = from_row l.aend g in
-           let hi : usize = row l.aend g in
-           let lo' : usize = from_row l.aend h in
-           let hi' : usize = row l.aend h in
-           if row l.top g <> row l.top h || hi < lo || hi' < lo' || hi - lo <> hi' - lo' then ok <- false
-           else
-             for a in lo .. hi
-               invariant len new = old (len new)
-             do
-               let s = row l.arg a in
-               let v = row l.arg (lo' +| (a - lo)) in
-               let had = row new s in
-               if v = 0xffff_ffff || (had <> 0 && had <> v + 1) then ok <- false
-               else put new s (v + 1)
-             done)));
-      left <- t
-    done;
-    (if ok then
-       for t in 0 .. last + 1
-         invariant len subst = old (len subst)
-       do
-         let z = row new t in
-         if z <> 0 then put subst (at + t) z else ()
-       done
-     else ());
-    ok)
 
 (* Reads fact x as a clause of contract k: as itself, or as what it says
    under one, two or three conditions. *)
@@ -857,7 +658,7 @@ let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable 
     invariant len by = old (len by) && len off = old (len off) && len subst = old (len subst) && len new = old (len new)
     invariant len born = old (len born) && len high = old (len high) && len shut = old (len shut) && len whose = old (len whose)
   do
-    if row c.how f = 7 then ()
+    if row c.how f >= 7 then ()
     else (
       read_terms c l born high shut f;
       let lo : usize = from_row c.fend f in

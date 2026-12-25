@@ -8,7 +8,7 @@ namespace pia::verify::core {
 
 namespace {
 // What starts a core file: a name, a zero and the format.
-constexpr std::string_view kMagic{"PIACOR\0\4", 8};
+constexpr std::string_view kMagic{"PIACOR\0\5", 8};
 } // namespace
 
 std::uint32_t Terms::term(Term t) {
