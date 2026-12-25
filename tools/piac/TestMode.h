@@ -83,6 +83,7 @@ enum class Proof {
   Proved,   // nothing is left to run for
   Rests,    // proved, resting on trusted items: the run checks those
   Unproved, // the solver gave up: the run is evidence, and no proof
+  Tested,   // a walk: what each step is checked against has no proof
 };
 
 // A property's run: what G.check asked for, and what the harness counted.
@@ -94,6 +95,13 @@ struct Property {
   Proof proof = Proof::Rests;
   std::string restsOn; // the trusted items, for the report
   bool run = true;     // false when it is proved outright
+  // Whether it is a walk of G.walk's, calls checked against a theory's
+  // reference model (ADR 0101, section 5), which only a run checks.
+  bool walk = false;
+  // A walk's operations, and which of them its runs called: bit i is the
+  // i-th.
+  std::vector<std::string> operations;
+  unsigned long long called = 0;
   // Counted by the harness: the runs whose clauses held, those that decided
   // nothing, the rows its requires refused, and the runs where a derived
   // generator fell back to a witness.
@@ -165,13 +173,16 @@ struct RunCase {
 
   std::string label() const {
     return kind == "example" ? "example"
+           : planned()       ? "planned row"
            : isRow()         ? "row"
            : isProperty()    ? "property"
                              : "case";
   }
-  // A property, or one row of one from a case file.
+  // A property, or one given row of one.
   bool isProperty() const { return kind == "property" || isRow(); }
-  bool isRow() const { return kind == "prop_row"; }
+  bool isRow() const { return kind == "prop_row" || planned(); }
+  // A row that `G.walk` wrote, to cover a machine's transitions.
+  bool planned() const { return kind == "prop_plan"; }
   bool law() const { return kind == "law_run"; }
 };
 

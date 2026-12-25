@@ -13,6 +13,8 @@
 # finds the program's thread waiting in the function the spread is in; it
 # links with the spread runtime, the second argument
 # (src/runtime/async/BUILD.bazel).
+# odds.pia and frame.pia stop where a generator is walked, and read what is
+# in its frame and on no stack: the line it is stopped at and its locals.
 #
 #   tests/debug/debugger_test.sh <piac> <libmlir_async_runtime.{so,dylib}>
 set -eu
@@ -37,8 +39,8 @@ if [ "$(uname)" != Darwin ]; then
 fi
 cp "$here/lines.pia" "$here/lines_main.c" "$here/types.pia" "$here/types_main.c" \
   "$here/simd.pia" "$here/simd_main.c" "$here/box.pia" "$here/box_main.c" \
-  "$here/shapes.pia" "$here/smooth.pia" "$here/places.pia" \
-  "$here/assigned.pia" "$here/assigned.c" .
+  "$here/shapes.pia" "$here/smooth.pia" "$here/odds.pia" "$here/frame.pia" \
+  "$here/places.pia" "$here/assigned.pia" "$here/assigned.c" .
 "$piac" --emit=obj -g -O0 --no-lint -o lines.o lines.pia
 cc -g -O0 -o lines lines_main.c lines.o
 "$piac" --emit=obj -g -O0 --no-lint -o types.o types.pia
@@ -303,3 +305,77 @@ $expect
 EOF
 
 echo "PASS"
+
+# odds.pia, the generator docs/debugging.md debugs: at the second value,
+# the loop's copy of it, `y$gen`, is stopped at the `yield` on line 10 with
+# its own locals, while `g` is still at the first. Then a stop in the body,
+# which is `odds.body`, and the end of the walk, where it waits at line 13.
+"$piac" --emit=obj -g -O0 -o odds.o odds.pia
+cc -o odds odds.o
+if [ "$(uname)" = Darwin ]; then
+  dsymutil odds
+  lldb --batch -o 'breakpoint set -f odds.pia -l 20' -o run -o continue \
+    -o 'frame variable y$gen.state y$gen.locals g.state g.locals' \
+    -o 'expression -- y$gen.params.xs.ptr[y$gen.locals.line_10.i]' \
+    -o 'breakpoint set -f odds.pia -l 9' -o continue -o 'thread backtrace' \
+    -o 'frame variable' -o 'breakpoint delete 2' -o continue -o continue \
+    -o 'frame variable y$gen.state' -o kill ./odds > odds.txt 2>&1 || true
+  expect='y\$gen\.state = line_10$
+line_10 = \(i = 3, seen = 2\)
+line_10 = \(i = 1, seen = 1\)
+\) \$0 = 11$
+frame #0: .*odds\.body\(xs=.*, low=5\) at odds\.pia:9
+frame #[0-9]+: .*__pia_main at odds\.pia:19
+\) seen = 2$
+y\$gen\.state = line_13$'
+else
+  gdb -nx -batch -ex 'break odds.pia:20' -ex run -ex continue \
+    -ex 'info locals' -ex 'print y$gen.params.xs.ptr[y$gen.locals.line_10.i]' \
+    -ex 'break odds.pia:9' -ex continue -ex backtrace -ex 'info locals' \
+    -ex 'delete 2' -ex continue -ex continue -ex 'print y$gen.state' -ex kill \
+    ./odds > odds.txt 2>&1 || true
+  expect='^y\$gen = \{state = line_10, item = 11, params = \{xs = \{ptr = 0x[0-9a-f]+, len = 5\}, low = 5\}, locals = \{line_10 = \{i = 3, seen = 2\}\}\}$
+^g = \{state = line_10, item = 7, .*line_10 = \{i = 1, seen = 1\}\}\}$
+^\$1 = 11$
+^Breakpoint 2, odds\.body \(xs=\.\.\., low=5\) at odds\.pia:9$
+^#[0-9]+  .* in __pia_main \(\) at odds\.pia:19$
+^seen = 2$
+^\$2 = line_13$'
+fi
+cat odds.txt
+while IFS= read -r line; do
+  grep -Eq -- "$line" odds.txt || { echo "FAIL: odds.pia: no line matching '$line'"; exit 1; }
+done <<EOF
+$expect
+EOF
+
+# frame.pia: records in a frame, whose fields may be anywhere in it, at the
+# generator's third value; and once the walk is over, `ended`.
+"$piac" --emit=obj -g -O0 --no-lint -o frame.o frame.pia
+cc -o frame frame.o
+walk=$(grep -n 'sum +| q\.x$' frame.pia | cut -d: -f1)
+if [ "$(uname)" = Darwin ]; then
+  dsymutil frame
+  lldb --batch -o "breakpoint set -f frame.pia -l $walk" -o run -o continue \
+    -o continue -o 'expression -- q$gen.locals.line_21.p.x' \
+    -o 'expression -- q$gen.locals.line_21.was.x' \
+    -o 'expression -- q$gen.locals.line_21.p' -o kill \
+    ./frame > frame.txt 2>&1 || true
+  expect='\) \$0 = 0$
+\) \$1 = 1$
+\$2 = \((y = 1, x = 0|x = 0, y = 1)\)$'
+else
+  gdb -nx -batch -ex "break frame.pia:$walk" -ex run -ex continue \
+    -ex continue -ex 'print q$gen.locals.line_21.p.x' \
+    -ex 'print q$gen.locals.line_21.was.x' \
+    -ex 'print q$gen.locals.line_21.p' -ex kill ./frame > frame.txt 2>&1 || true
+  expect='^\$1 = 0$
+^\$2 = 1$
+^\$3 = \{(y = 1, x = 0|x = 0, y = 1)\}$'
+fi
+cat frame.txt
+while IFS= read -r line; do
+  grep -Eq -- "$line" frame.txt || { echo "FAIL: frame.pia: no line matching '$line'"; exit 1; }
+done <<EOF
+$expect
+EOF

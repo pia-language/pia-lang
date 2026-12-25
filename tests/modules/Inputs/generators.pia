@@ -1,0 +1,43 @@
+(* Generators exported with their definitions (#77), which
+   generator_export.pia imports. *)
+module Demo.Gen : Gens
+
+interface Gens = sig
+  let count_up : (n : int{0..1000}) -> gen u64
+    ensures len result = n && forall (k in 0 .. n). result.[k] = k + 7
+  let copied : (xs : [u32]) -> gen u32
+    requires len xs <= 1000
+    ensures len result = len xs && forall (k in 0 .. len xs). result.[k] = xs.[k]
+  let both : (xs : [u32]) -> (ys : [u32]) -> gen u32
+    requires len xs > 0 && len ys > 0
+    ensures len result = 2 && result.[0] = xs.[0] && result.[1] = ys.[0]
+  let each : (t : type) -> (xs : [t]) -> gen t
+    ensures len result = len xs && forall (k in 0 .. len xs). result.[k] = xs.[k]
+  let held : (t : type) -> (x : t) -> (n : int{0..100}) -> gen t
+    ensures len result > n
+end
+
+let count_up (n : int{0..1000}) : gen u64
+= for i in 0 .. n
+    invariant len yielded = i && forall (k in 0 .. i). yielded.[k] = k + 7
+  do yield i + 7 done
+
+let copied (xs : [u32]) : gen u32
+= for i in 0 .. len xs
+    invariant len yielded = i && forall (k in 0 .. i). yielded.[k] = xs.[k]
+  do yield xs.[i] done
+
+let both (xs : [u32]) (ys : [u32]) : gen u32 = yield xs.[0]; yield ys.[0]
+
+let each (t : type) (xs : [t]) : gen t
+= for i in 0 .. len xs
+    invariant len yielded = i && forall (k in 0 .. i). yielded.[k] = xs.[k]
+  do yield xs.[i] done
+
+(* The interface says less than the definition does. *)
+let held (t : type) (x : t) (n : int{0..100}) : gen t
+  ensures len result = n + 1
+= for i in 0 .. n
+    invariant len yielded = i
+  do yield x done;
+  yield x

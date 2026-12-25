@@ -1,0 +1,22 @@
+(* A generic generator is exported as any generic is (#77): its module proves
+   it once, and an importer only instantiates that proof at the types it uses.
+// RUN: piac --emit=interface -o %t %S/Inputs/generators.pia
+// RUN: FileCheck %s --check-prefix=IFACE < %t/Demo.Gen.Gens.piai
+// RUN: not piac --verify --no-lint --iface-path=%t %s | FileCheck %s --implicit-check-not="generators.pia:{{[0-9:]+}} {{proved: the|failed}}"
+// IFACE: let held : (t : type) -> (x : t) -> (n : int{0..100}) -> gen t
+*)
+import Demo.Gen.Gens as G
+
+let each_same (xs : [u32]) : unit
+= for (i, x) in G.each xs |> enumerate do assert x = xs.[i] done
+
+let held_once (w : f64) (n : int{0..100}) : f64
+= let g = G.held w n in item g
+
+(* The last of its `n + 1` values is at `n`.
+// CHECK: generator_generic_export.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the assertion holds
+*)
+let held_length (w : f64) (n : int{0..100}) : unit
+= for (i, x) in G.held w n |> enumerate do assert i < n done
+(* CHECK: {{[0-9]+}} proved, 1 failed, 0 skipped
+*)

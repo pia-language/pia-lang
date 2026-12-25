@@ -121,3 +121,7 @@ Once purity is checked by the compiler, LLVM lowering can attach `memory(none)` 
 | F* `Tot` / `Pure` vs `ML` / `Dv` | Pure and total by default, with explicit effectful boundaries |
 | Dafny `function` vs `method` | Only pure total functions appear in contracts and act as SMT functions |
 | Koka / Flix effect systems | Purity polymorphism for higher-order functions |
+
+## Built so far (2026-12-25)
+
+Generators needed one part of this first (#77): an interface artifact marks `@impure` each exported function that may reach a foreign declaration, through any number of Pia functions, and an importer refuses a generator whose body calls one. A function already marked `@one_task` is not marked twice. The rest of this ADR, the computed levels, `@pure` and the use of `@impure` in contracts, is not built.

@@ -1,6 +1,7 @@
 (* Theory reflection (ADR 0093, step 4) on the models that are not proved:
    a theory with no model is trusted, which only a @trusted file may have,
-   and a model whose spec functions are `extern` is foreign.
+   and a model whose spec functions are `extern` is foreign. A model's last
+   entry says whether it is marked `@reference`.
 // RUN: piac --dump-expanded %s | FileCheck %s
 *)
 @trusted
@@ -32,6 +33,28 @@ let meta model_of (t : syntax) : list =
 model_of Clock
 model_of Wire
 
+let theory Lamp @allow(trivial_model) = sig
+  let sort lamp
+  let spec lit : (l : lamp) -> bool
+  let axiom lit_known (l : lamp) ensures lit l || lit l = false
+end
+
+let model bulb : Lamp @reference = struct
+  let sort lamp = bool
+  let spec lit (l : bool) : bool = l
+end
+
+let meta reference_of (t : syntax) : list =
+  map (let (md) =>
+         let n = concat (concat (name t) "_reference_") (nth md 0) in
+         `( let $n () : bool = true ))
+      (filter (let (md) => nth md 3) (models t))
+
+reference_of Clock
+reference_of Lamp
+
 (* CHECK: (LetItem "Clock_model__trusted"
    CHECK: (LetItem "Wire_model_c_wire_foreign"
+   CHECK-NOT: Clock_reference
+   CHECK: (LetItem "Lamp_reference_bulb"
 *)

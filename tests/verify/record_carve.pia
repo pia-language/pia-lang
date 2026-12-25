@@ -39,8 +39,8 @@ let overlap (r : region) (s : borrowed inout mutable space r) : books r
     let f : [u32] = cast (take s 0) in
     { mem = e; bits = f })
 
-(* A slice of a cast view counts as all of the view: [0, 2048) of the
-   bytes, which the other half does not touch. *)
+(* A slice of a cast view of the half that the other field does not
+   touch. *)
 let inner (r : region) (s : borrowed inout mutable space r) : books r
 = let m = take s 4096 in
   if len m = 4096 then (
@@ -52,9 +52,38 @@ let inner (r : region) (s : borrowed inout mutable space r) : books r
     let f : [u32] = cast (take s 0) in
     { mem = e; bits = f })
 
+(* Slices of two views of the same bytes, [0, 2048) and [2048, 4096) of
+   them (#1908). *)
+let slices (r : region) (s : borrowed inout mutable space r) : books r
+= let m = take s 4096 in
+  if len m = 4096 then (
+    let x : [u64] = cast m.[0 .. 4096] in
+    let y : [u32] = cast m.[0 .. 4096] in
+    if len x = 512 && len y = 1024 then { mem = x.[0 .. 256]; bits = y.[512 .. 1024] }
+    else { mem = x.[0 .. 0]; bits = y })
+  else (
+    let e : [u64] = cast m in
+    let f : [u32] = cast (take s 0) in
+    { mem = e; bits = f })
+
+(* Wrong: bytes [0, 2048) and [2044, 4096) share 4. *)
+let slices_overlap (r : region) (s : borrowed inout mutable space r) : books r
+= let m = take s 4096 in
+  if len m = 4096 then (
+    let x : [u64] = cast m.[0 .. 4096] in
+    let y : [u32] = cast m.[0 .. 4096] in
+    if len x = 512 && len y = 1024 then { mem = x.[0 .. 256]; bits = y.[511 .. 1024] }
+    else { mem = x.[0 .. 0]; bits = y })
+  else (
+    let e : [u64] = cast m in
+    let f : [u32] = cast (take s 0) in
+    { mem = e; bits = f })
+
 (*
 // CHECK-DAG: record_carve.pia:24:23: proved: the fields 'mem' and 'bits' of books do not overlap
 // CHECK-DAG: record_carve.pia:36:23: failed: the fields 'mem' and 'bits' of books do not overlap
 // CHECK-DAG: record_carve.pia:49:44: proved: the fields 'mem' and 'bits' of books do not overlap
-// CHECK: 1 failed
+// CHECK-DAG: record_carve.pia:62:70: proved: the fields 'mem' and 'bits' of books do not overlap
+// CHECK-DAG: record_carve.pia:75:70: failed: the fields 'mem' and 'bits' of books do not overlap
+// CHECK: 2 failed
 *)

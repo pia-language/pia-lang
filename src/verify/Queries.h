@@ -299,6 +299,7 @@ struct CoreTerms {
   llvm::DenseMap<Operation *, core::Terms> functions;
   // By outcome, and whether it is the fallback's query, which has more facts.
   std::map<std::pair<size_t, bool>, core::Asked> goals;
+  std::set<std::pair<std::string, unsigned>> widths; // of functions encoded
 };
 
 // A function's loop invariants, in one fixed order, by which a tracked

@@ -1151,9 +1151,18 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
       continue;
     for (unsigned i = 0; i < 2; ++i) {
       Value c = eq.getInputs()[i], t = eq.getInputs()[1 - i];
+      // A value of a sort the verifier names, `(= c xs.[i])` as a `let`
+      // of a buffer's element, is read as its definition too: the stage
+      // has no other way to see that a call on c is the call on the
+      // element, as a cost ceiling over the element states it (B+ tree
+      // leaf_step's compare).
+      bool sorted = !mlir::isa<smt::BitVectorType, smt::IntType, smt::BoolType>(
+                        c.getType()) &&
+                    t.getDefiningOp<smt::ArraySelectOp>();
       if (c.getDefiningOp<smt::DeclareFunOp>() &&
-          t.getDefiningOp<smt::ApplyFuncOp>() &&
-          mlir::isa<smt::BitVectorType, smt::IntType>(c.getType())) {
+          (sorted ||
+           (t.getDefiningOp<smt::ApplyFuncOp>() &&
+            mlir::isa<smt::BitVectorType, smt::IntType>(c.getType())))) {
         tr.defineAs(c, t);
         break;
       }

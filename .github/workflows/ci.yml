@@ -1222,7 +1222,6 @@ jobs:
           EVENT: ${{ github.event_name }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           # A re-run keeps the event it started from, so a perf-accept line
           # added to the description afterwards would never be seen: read
@@ -1240,9 +1239,12 @@ jobs:
           # A merge queue group has no PR description of its own, so it
           # takes the descriptions of the PRs it squashes, named `(#N)` at
           # the end of each commit's subject, or an accepted regression
-          # would block the queue.
+          # would block the queue. The group holds the changes of the groups
+          # ahead of it too, whose PRs have not merged, so the comparison
+          # starts at main and not at the group's own base, which is the
+          # group ahead (#1902). One that merges meanwhile is read below.
           if [ "$EVENT" = merge_group ]; then
-            prs=$(gh api "repos/$REPO/compare/$QUEUE_BASE...$GITHUB_SHA" \
+            prs=$(gh api "repos/$REPO/compare/main...$GITHUB_SHA" \
               --jq '.commits[].commit.message | split("\n")[0]' \
               | sed -n 's/.*(#\([0-9]*\))$/\1/p')
             PR_BODY=$(for n in $prs; do gh api "repos/$REPO/pulls/$n" --jq '.body // ""'; done)
@@ -1580,8 +1582,9 @@ jobs:
     if: >-
       always() && github.ref == 'refs/heads/main' &&
       (inputs.macos || github.event_name == 'schedule') &&
-      (needs.prove-macos.result == 'failure' || needs.test.result == 'failure')
-    needs: [prove-macos, test]
+      (needs.prove-macos.result == 'failure' || needs.test.result == 'failure' ||
+      needs.package-macos.result == 'failure' || needs.library-macos.result == 'failure')
+    needs: [prove-macos, test, package-macos, library-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1596,9 +1599,9 @@ jobs:
         run: |
           set -euo pipefail
           title="macOS tests fail on main"
-          body="The macOS proof or test shards (\`prove (macOS arm64)\`, \`bazel test (macOS arm64)\`) failed on main at $GITHUB_SHA ($EVENT): $RUN_URL
+          body="A macOS job (\`prove\`, \`bazel test\`, \`package\` or \`add the library\`) failed on main at $GITHUB_SHA ($EVENT): $RUN_URL
 
-          macOS is tested after commits land, so this is the first run that saw it. The failed shards' \`//target FAILED\` and \`ERROR:\` lines name the failing tests and proofs. Triage: add one \`area: …\` label, find the commit that broke it (the previous green macOS run on main is the last good one), and replace this text with a minimal reproduction, per CLAUDE.md."
+          macOS is tested after commits land, so this is the first run that saw it. The failed jobs' \`//target FAILED\` and \`ERROR:\` lines name the failing tests and proofs. Triage: add one \`area: …\` label, find the commit that broke it (the previous green macOS run on main is the last good one), and replace this text with a minimal reproduction, per CLAUDE.md."
           number=$(gh issue list --state open --label bug --search "\"$title\" in:title" --json number,title \
             --jq "map(select(.title == \"$title\")) | .[0].number // empty")
           if [ -n "$number" ]; then

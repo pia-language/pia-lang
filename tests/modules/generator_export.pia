@@ -1,0 +1,37 @@
+(* A generator is exported with its definition, as a generic is: importers
+   lay out its frame themselves and trust the proof its module made, so only
+   their own loops are proved here (#77).
+// RUN: piac --verify --no-lint %S/Inputs/generators.pia | FileCheck %s --check-prefix=OWN
+// RUN: piac --emit=interface -o %t %S/Inputs/generators.pia
+// RUN: FileCheck %s --check-prefix=IFACE < %t/Demo.Gen.Gens.piai
+// RUN: not piac --verify --no-lint --iface-path=%t %s | FileCheck %s --implicit-check-not=generators.pia
+// OWN: 0 failed
+// IFACE: let count_up : (n : int{0..1000}) -> gen u64 ensures len result = n
+// IFACE: let count_up (n : int{0..1000}) : gen u64 ensures len result = n
+*)
+import Demo.Gen.Gens as G { copied }
+
+let numbered (n : int{0..1000}) : unit
+= for (i, x) in G.count_up n |> enumerate do assert x = i + 7 done
+
+let same (xs : [u32]) : unit
+  requires len xs <= 1000
+= for (i, x) in copied xs |> enumerate do assert x = xs.[i] done
+
+(* The caller owes the generator's precondition, and learns no more than its
+   contract.
+// CHECK: generator_export.pia:[[@LINE+4]]:17: failed: the precondition of 'Demo.Gen.copied' holds
+// CHECK: generator_export.pia:[[@LINE+6]]:46: failed: the assertion holds
+*)
+let too_long (xs : [u32]) : unit
+= for (i, x) in copied xs |> enumerate do assert x = xs.[i] done
+
+let too_high (n : int{0..1000}) : unit
+= for (i, x) in G.count_up n |> enumerate do assert x = i + 8 done
+(* CHECK: {{[0-9]+}} proved, 2 failed, 0 skipped
+*)
+
+let first_of (xs : [u32]) (ys : [u32]) : u32
+  requires len xs > 0 && len ys > 0
+  ensures result = xs.[0]
+= let g = G.both xs ys in item g

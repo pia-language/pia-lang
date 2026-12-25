@@ -8,7 +8,7 @@ namespace pia::verify::core {
 
 namespace {
 // What starts a core file: a name, a zero and the format.
-constexpr std::string_view kMagic{"PIACOR\0\3", 8};
+constexpr std::string_view kMagic{"PIACOR\0\4", 8};
 } // namespace
 
 std::uint32_t Terms::term(Term t) {
@@ -71,6 +71,7 @@ void arrange(Function &function) {
     }
     return last ? factTo[last - 1] + 1 : 0;
   };
+  function.contract = facts(function.contract);
   for (Op &op : function.ops)
     for (Goal &g : op.goals) {
       g.asked.facts = facts(g.asked.facts);

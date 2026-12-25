@@ -454,7 +454,7 @@ struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
       }
       auto store = make<StoreOp>(rw, loc, row.getResult(),
                                  adaptor.getBuffer().front(), index);
-      for (llvm::StringRef mark : {"pia.moved_out", "pia.fills"})
+      for (llvm::StringRef mark : {"pia.moved_out", "pia.fills", "pia.yielded"})
         if (op->hasAttr(mark))
           store->setAttr(mark, op->getAttr(mark));
       rw.eraseOp(op);
@@ -481,7 +481,7 @@ struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
       // it is.
       auto store = make<StoreOp>(rw, op.getLoc(), v, b, index);
       // The store that empties an element moved out stays spec-only.
-      for (llvm::StringRef mark : {"pia.moved_out", "pia.fills"})
+      for (llvm::StringRef mark : {"pia.moved_out", "pia.fills", "pia.yielded"})
         if (op->hasAttr(mark) && !(sharer && mark == "pia.fills"))
           store->setAttr(mark, op->getAttr(mark));
       if (!first) shareBounds(rw, store);
@@ -964,6 +964,37 @@ std::string argName(mlir::BlockArgument arg) {
   return "";
 }
 
+// With -g, a loop carries a record in a block argument named for the local
+// (`debugName` in src/irgen/IRGen.cpp). Its fields are arguments of their
+// own now, all with that name: each gets its field's, as `p.x`.
+void nameCarriedFields(mlir::Block &block) {
+  llvm::MutableArrayRef<mlir::BlockArgument> args = block.getArguments();
+  while (!args.empty()) {
+    mlir::Location loc = args.front().getLoc();
+    auto n = mlir::dyn_cast<mlir::NameLoc>(loc);
+    auto f =
+        n ? mlir::dyn_cast<mlir::FusedLoc>(n.getChildLoc()) : mlir::FusedLoc();
+    auto meta =
+        f ? mlir::dyn_cast_or_null<mlir::DictionaryAttr>(f.getMetadata())
+          : mlir::DictionaryAttr();
+    auto type = meta ? meta.getAs<mlir::TypeAttr>("type") : mlir::TypeAttr();
+    std::vector<std::string> names;
+    if (type)
+      leafNames(type.getValue(), n.getName().str(), names);
+    if (names.size() < 2 || names.size() > args.size() ||
+        !llvm::all_of(args.take_front(names.size()),
+                      [&](auto a) { return a.getLoc() == loc; })) {
+      args = args.drop_front();
+      continue;
+    }
+    for (const std::string &name : names) {
+      args.front().setLoc(
+          mlir::NameLoc::get(mlir::StringAttr::get(loc.getContext(), name), f));
+      args = args.drop_front();
+    }
+  }
+}
+
 }  // namespace
 
 // A load or slice of a buffer of records becomes one copy per field, and
@@ -1176,19 +1207,20 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
 
   mlir::RewritePatternSet patterns(ctx);
   patterns.add<ShareLowering>(types, ctx);
-  patterns.add<
-      RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
-      HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
-      SliceLowering, LenLowering, MovedLowering, ViewLowering, AddressLowering,
-      RecMakeLowering, RecPayloadLowering, RegionLowering, StateLowering,
-      CopyLowering, TriggerLowering, ShowLowering, FlattenLowering<BoxPackOp>,
-      FlattenLowering<BoxCallOp>, FlattenLowering<BoxHoldsOp>,
-      FlattenLowering<BoxUnpackOp>, FlattenLowering<BoxEmptyOp>,
-      FlattenLowering<BoxDropOp>, FlattenLowering<BoxGiveOp>,
-      FlattenLowering<DebugLocalOp>, FlattenLowering<ClosureEnvOp>,
-      FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>,
-      FlattenLowering<AbortOp>, QuantifierLowering<contract::ForallOp>,
-      QuantifierLowering<contract::ExistsOp>>(types, ctx);
+  patterns
+      .add<RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
+           HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
+           SliceLowering, LenLowering, MovedLowering, ViewLowering,
+           AddressLowering, RecMakeLowering, RecPayloadLowering, RegionLowering,
+           StateLowering, CopyLowering, TriggerLowering, ShowLowering,
+           FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
+           FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
+           FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
+           FlattenLowering<BoxGiveOp>, FlattenLowering<GeneratorOp>,
+           FlattenLowering<DebugLocalOp>, FlattenLowering<ClosureEnvOp>,
+           FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>,
+           FlattenLowering<AbortOp>, QuantifierLowering<contract::ForallOp>,
+           QuantifierLowering<contract::ExistsOp>>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   // A call keeps its attributes, as a box op does: MLIR's own call
@@ -1204,6 +1236,11 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
     return mlir::failure();
   pruneFieldCopies(module);
 
+  for (auto &p : params)
+    p.first.walk([&](mlir::Block *b) {
+      if (!b->isEntryBlock() || b->getParentOp() != p.first.getOperation())
+        nameCarriedFields(*b);
+    });
   for (size_t k = 0; k < params.size(); ++k) {
     auto &[f, ps] = params[k];
     unsigned next = 0;

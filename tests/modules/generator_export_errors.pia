@@ -1,0 +1,16 @@
+(* What an interface cannot say of a generator (#77).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+module Demo.Bad : Bad
+
+interface Bad = sig
+  (* CHECK-DAG: [[@LINE+2]]:3: error: 'inferred' is listed as a generator, so its definition must write its result as 'gen t' too
+  *)
+  let inferred : (n : u8) -> gen u8
+  (* CHECK-DAG: [[@LINE+2]]:3: error: 'plain' is listed as a generator
+  *)
+  let plain : (n : u8) -> gen u8
+end
+
+let inferred = yield n
+let plain (n : u8) : u8 = n

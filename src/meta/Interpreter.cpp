@@ -529,6 +529,9 @@ ValuePtr Interpreter::lookup(const Node &n, const EnvPtr &env) {
     if ((item->kind == NodeKind::Theory || item->kind == NodeKind::Model) &&
         item->text == n.text && item->flags != "call")
       return syntaxValue(clone(*item));
+    // One that a later pass has, so what reads it waits.
+    if (item->kind == NodeKind::Theory && item->text == n.text)
+      throw Deferred{n.text};
     if (item->kind != NodeKind::LetItem) continue;
     if (item->text == n.text && item->flags.find("meta") == std::string::npos) {
       if (const Node *embedAttr = syntax::findEmbedAttr(*item)) {
@@ -584,7 +587,8 @@ ValuePtr Interpreter::lookup(const Node &n, const EnvPtr &env) {
   };
   if (builtinTypes.count(n.text))
     return syntaxValue(makeNode(NodeKind::TypeName, site_, n.text));
-  throw MetaError{site_, cat("unknown name '", n.text, "' in a metaprogram")};
+  throw MetaError{site_, cat("unknown name '", n.text, "' in a metaprogram"),
+                  n.text};
 }
 
 ValuePtr Interpreter::eval(const Node &n, const EnvPtr &env) {
@@ -1708,10 +1712,15 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
     // No shadowing in Pia (ADR 0022), so every free occurrence of the
     // name is the one meant, and a plain replacement is capture-free.
     const Node &e = needSyntax(args[0]);
-    if (args[1]->kind != K::Str)
-      throw MetaError{site_,
-                      cat("'", name, "' needs a name as a string, found ",
-                          kindName(args[1]->kind))};
+    // Or an expression, such as a field `s.view`, wherever it is written.
+    const Node *whole = args[1]->kind == K::Syntax && args[1]->syntax
+                            ? args[1]->syntax.get()
+                            : nullptr;
+    if (args[1]->kind != K::Str && !whole)
+      throw MetaError{site_, cat("'", name,
+                                 "' needs a name as a string, or an "
+                                 "expression, found ",
+                                 kindName(args[1]->kind))};
     const std::string &from = args[1]->s;
     NodePtr to = toCode(args[2], name);
     // `subst_after` replaces a parameter's value after the call, in an
@@ -1728,8 +1737,10 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
         return;
       // A name in a type gives way to a type only, so an expression put in
       // for a value never lands where a type belongs.
-      if (n->text == from && (n->kind == NodeKind::Name ||
-                              (n->kind == NodeKind::TypeName && isTypeCode))) {
+      if (whole ? sameCode(*n, *whole)
+                : n->text == from &&
+                      (n->kind == NodeKind::Name ||
+                       (n->kind == NodeKind::TypeName && isTypeCode))) {
         n = clone(*to);
         return;
       }
