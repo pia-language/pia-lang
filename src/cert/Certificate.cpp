@@ -231,6 +231,8 @@ std::string encode(const Certificate &c) {
   }
   if (!c.manifest.empty())
     body += manifestLine(c.manifest, c.manifestChecked);
+  if (!c.signer.empty())
+    body += cat("signer ", c.signer, "\n");
   // One line each, so a newline in a claim would end it early.
   for (const Unproved &u : c.unproved) {
     std::string claim = u.claim;
@@ -325,6 +327,11 @@ std::optional<Certificate> decode(std::string_view bytes, std::string &error) {
                c.manifest.empty()) {
       c.manifest = hash;
       c.manifestChecked = name == "checked";
+    } else if (kind == "signer" && format >= 8 && name.size() == 64 &&
+               name.find_first_not_of("0123456789abcdef") ==
+                   std::string::npos &&
+               hash.empty() && !c.manifest.empty() && c.signer.empty()) {
+      c.signer = name;
     } else if (kind == "proved" && name == "lean" && format >= 3 &&
                readLean(words, hash, c)) {
       continue;

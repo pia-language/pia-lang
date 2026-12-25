@@ -60,6 +60,7 @@ cc_test(
     name = "kernel_test",
     srcs = ["kernel_test.cpp"],
     copts = PIA_COPTS,
+    data = ["//tools/ci:tsan.supp"],
     deps = [
         "//src/repl",
         "//src/syntax",

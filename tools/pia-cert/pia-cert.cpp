@@ -16,7 +16,9 @@
 //       --accept-advisory=<id>:<module>
 //                                  let <module> through although <id>
 //                                  revokes it; it becomes a trusted item
-//       --require-released         refuse objects from an unstamped piac
+//       --require-released         refuse objects from an unstamped piac,
+//                                  and ones whose proofs are signed by a
+//                                  key that is not a project builder's
 //       --require-proved-facts     refuse objects whose code was optimised
 //                                  from facts resting on trusted items
 //                                  (piac --optimise-from=trusted)
@@ -57,6 +59,14 @@
 //                                  and that each signature by a given key
 //                                  verifies; passes when at least one does
 //                                  and none fails
+//   pia-cert library --signer=<key id> --compiler=<piac> <folder>
+//                                  list every file in a toolchain's library
+//                                  folder by its SHA-256, and the piac it is
+//                                  for, in the folder's library.signed,
+//                                  sealed with the key in PIA_BUILDER_KEY
+//                                  (ADR 0138, decision 7)
+//   pia-cert library --show <file> print such a list, with the key id it
+//                                  claims; it checks no signature
 //   pia-cert facts <file>...       list the facts a `piac -g` build wrote
 //                                  into the files' debug info (ADR 0098),
 //                                  kept and dropped, each at its source
@@ -67,7 +77,9 @@
 // or an object or advisory that cannot be read.
 
 #include <algorithm>
+#include <cstdlib>
 #include <fcntl.h>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <optional>
@@ -80,7 +92,9 @@
 #include "cert/Advisory.h"
 #include "cert/Certificate.h"
 #include "cert/Facts.h"
+#include "cert/LibraryList.h"
 #include "cert/Provenance.h"
+#include "security/builders/Builders.h"
 #include "sign/Sign.h"
 #include "support/Cat.h"
 
@@ -106,7 +120,10 @@ int usage() {
                "<object>\n"
                "       pia-cert sign --key=<secret-key> --role=<role> "
                "[--statement=<file>] <file>\n"
-               "       pia-cert verify --key=<public-key>... <file>\n";
+               "       pia-cert verify --key=<public-key>... <file>\n"
+               "       pia-cert library --signer=<key id> --compiler=<piac> "
+               "<folder>\n"
+               "       pia-cert library --show <file>\n";
   return 2;
 }
 
@@ -395,6 +412,97 @@ int signFile(int argc, char **argv) {
   return 0;
 }
 
+// `pia-cert library --show <file>`.
+int showLibrary(const std::string &path) {
+  std::optional<std::string> bytes = readAll(path);
+  std::optional<pia::sign::Sealed> sealed =
+      bytes ? pia::sign::readSeal(*bytes) : std::nullopt;
+  std::optional<pia::cert::LibraryList> list =
+      sealed ? pia::cert::readLibraryList(sealed->statement) : std::nullopt;
+  if (!list) {
+    std::cerr << "pia-cert: " << path << " is not a library's signed list\n";
+    return 2;
+  }
+  std::cout << "signed-by " << sealed->keyId << "\ncompiler " << list->compiler
+            << "\n";
+  for (const auto &[name, hash] : list->files)
+    std::cout << hash << "  " << name << "\n";
+  return 0;
+}
+
+// `pia-cert library`: lists the files of a toolchain's library folder and
+// seals the list. The folder is flat, so that piac can take it whole as an
+// --iface-path.
+int library(int argc, char **argv) {
+  std::string signer, compiler;
+  bool show = false;
+  std::vector<std::string> paths;
+  for (int i = 2; i < argc; ++i) {
+    std::string arg = argv[i];
+    if (arg.rfind("--signer=", 0) == 0)
+      signer = arg.substr(9);
+    else if (arg.rfind("--compiler=", 0) == 0)
+      compiler = arg.substr(11);
+    else if (arg == "--show")
+      show = true;
+    else if (arg.rfind('-', 0) == 0)
+      return usage();
+    else
+      paths.push_back(arg);
+  }
+  if (paths.size() != 1 || show != signer.empty() || show != compiler.empty())
+    return usage();
+  if (show)
+    return showLibrary(paths[0]);
+  const char *text = std::getenv("PIA_BUILDER_KEY");
+  std::optional<pia::sign::SecretKey> key =
+      text ? pia::sign::SecretKey::read(text) : std::nullopt;
+  if (!key || key->publicKey().id() != signer) {
+    std::cerr << "pia-cert: PIA_BUILDER_KEY does not hold the secret key "
+              << signer << "\n";
+    return 2;
+  }
+  std::optional<std::string> piac = readAll(compiler);
+  if (!piac) {
+    std::cerr << "pia-cert: cannot read " << compiler << "\n";
+    return 2;
+  }
+  pia::cert::LibraryList list;
+  list.compiler = pia::sign::sha256Hex(*piac);
+  std::filesystem::path folder = paths[0];
+  std::filesystem::path output = folder / pia::cert::kLibraryListName;
+  std::error_code error;
+  for (std::filesystem::directory_iterator it(folder, error), end;
+       !error && it != end; it.increment(error)) {
+    std::string name = it->path().filename().string();
+    if (name == pia::cert::kLibraryListName)
+      continue;
+    std::optional<std::string> bytes =
+        it->is_directory() ? std::nullopt : readAll(it->path().string());
+    if (!bytes) {
+      std::cerr << "pia-cert: " << it->path().string()
+                << " is not a file that can be read\n";
+      return 2;
+    }
+    list.files.emplace(name, pia::sign::sha256Hex(*bytes));
+  }
+  if (error || list.files.empty()) {
+    std::cerr << "pia-cert: there are no files in " << paths[0] << "\n";
+    return 2;
+  }
+  std::optional<std::string> statement = pia::cert::writeLibraryList(list);
+  std::optional<std::string> sealed =
+      statement ? pia::sign::seal(pia::cert::kLibraryKind, *statement, *key)
+                : std::nullopt;
+  std::ofstream out(output, std::ios::binary);
+  if (!sealed || !(out << *sealed) || !out.flush()) {
+    std::cerr << "pia-cert: cannot write " << output.string() << "\n";
+    return 2;
+  }
+  std::cout << list.files.size() << " files\n";
+  return 0;
+}
+
 int verifyFile(int argc, char **argv) {
   std::vector<std::pair<pia::sign::PublicKey, std::string>> keys;
   std::vector<std::string> paths;
@@ -474,6 +582,14 @@ void dumpEnvelope(const pia::cert::Envelope &e) {
               << "\n";
 }
 
+// Whether `id` names a key in security/builders, compiled in here as in piac.
+bool isBuilder(const std::string &id) {
+  for (const pia::sign::PublicKey &key : pia::builders::trusted())
+    if (key.id() == id)
+      return true;
+  return false;
+}
+
 void dump(const Certificate &c) {
   std::cout << "module " << (c.module.empty() ? "(program)" : c.module) << "\n";
   // Formats 1 and 2 record no ABI version or prover (ADR 0073).
@@ -523,6 +639,10 @@ void dump(const Certificate &c) {
   }
   if (!c.manifest.empty())
     std::cout << pia::cert::manifestLine(c.manifest, c.manifestChecked);
+  if (!c.signer.empty())
+    std::cout << "signer " << c.signer
+              << (isBuilder(c.signer) ? " (a project builder)\n"
+                                      : " (not a project builder)\n");
   // Formats 1 to 3 do not say what the optimiser believed (ADR 0098).
   if (!c.optimiseFrom.empty())
     std::cout << "optimise-from " << c.optimiseFrom << "\n";
@@ -590,6 +710,8 @@ int main(int argc, char **argv) {
     return signFile(argc, argv);
   if (command == "verify")
     return verifyFile(argc, argv);
+  if (command == "library")
+    return library(argc, argv);
   if (command != "dump" && command != "check" && command != "advisories" &&
       command != "facts")
     return usage();
@@ -711,6 +833,16 @@ int main(int argc, char **argv) {
           pia::cat("'", path, "' was built by an unstamped piac (",
                    (cert.prover.empty() ? "unknown" : cert.prover),
                    "), and --require-released refuses those"));
+    // Proofs a machine's own key signed are only as good as that machine
+    // (ADR 0138, section 5): fine to link, never a release.
+    if (!cert.signer.empty() && !isBuilder(cert.signer)) {
+      if (requireReleased)
+        problems.push_back(pia::cat(
+            "'", path, "' has proofs signed by key ", cert.signer,
+            ", not a project builder's, and --require-released refuses those"));
+      else
+        trusted.push_back(pia::cat("trusted key ", cert.signer, " ", name));
+    }
     // Code optimised from a trusted fact is only as sound as the trusted
     // items under it, so the check says so, and can refuse it (ADR 0098,
     // section 5).

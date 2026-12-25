@@ -78,6 +78,9 @@ Rule trivialModel();
 // unless it says `@allow(unpinned_model)`.
 Rule unpinnedModel();
 
+// #1741: a type's attributes come after it; one before the '=' was ignored.
+Rule typeAttributesAfter();
+
 } // namespace pia::migrate
 
 #endif // PIA_MIGRATE_RULES_RULES_H

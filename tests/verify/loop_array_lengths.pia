@@ -1,0 +1,42 @@
+(* A fixed array a loop carries keeps its type's length, whatever the body
+   does to the record that holds it (#1756): in a `for`, in a `while`'s
+   condition, body and after it, and after the loop.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let work = type { a : [u8; 8]; n : u8 }
+let touch (w : inout mutable work) : unit = w.n <- 0
+
+let each (w : inout mutable work) : u8
+= let s : mutable u8 = 0 in
+  for k in 0 .. 8 do
+    s <- w.a.[k];
+    touch w
+  done;
+  s
+
+let after (w : inout mutable work) : u8
+= for k in 0 .. 8 do touch w done;
+  w.a.[7]
+
+let until (w : inout mutable work) : u8
+= let k : mutable int{0..8} = 0 in
+  while k < 7 && w.a.[k] = 0
+    invariant k <= 7
+    decreases 7 - k
+  do
+    touch w;
+    k <- k + 1
+  done;
+  w.a.[k]
+
+(* Expected report, in order.
+// CHECK: loop_array_lengths.pia:12:10: proved: the index is within bounds [presburger]
+// CHECK: loop_array_lengths.pia:19:3: proved: the index is within bounds [intervals]
+// CHECK: loop_array_lengths.pia:24:5: proved: the loop invariant holds on entry [presburger]
+// CHECK: loop_array_lengths.pia:23:18: proved: the index is within bounds [presburger]
+// CHECK: loop_array_lengths.pia:28:12: proved: '+' does not overflow int{0..8} [presburger]
+// CHECK: loop_array_lengths.pia:24:5: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: loop_array_lengths.pia:25:5: proved: the measure decreases [presburger]
+// CHECK: loop_array_lengths.pia:30:3: proved: the index is within bounds [presburger]
+// CHECK: 8 proved, 0 failed, 0 skipped
+*)

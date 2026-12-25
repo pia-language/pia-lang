@@ -1,0 +1,113 @@
+(* Two fixed array fields of one record are apart, so one call may write one
+   and read the other, and a record may borrow both (#1758). An array is
+   the record's own: a `mutable` one built from a parameter, a field, a
+   local or another record copies it, and so does an assignment to a field,
+   so a write to it changes nothing else (#1770).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let site = type { key : [u8; 4]; id : [u8; 4] }
+let host = type { at : site; id : [u8; 4] }
+let signer = type { bytes : [u8]; id : [u8] }
+
+let copy_first (a : inout mutable [u8]) (b : [u8]) : unit
+  requires len a > 0 && len b > 0
+  ensures a.[0] = b.[0]
+= a.[0] <- b.[0]
+
+let put (a : inout mutable [u8]) : unit
+  requires len a > 0
+  ensures a.[0] = 1
+= a.[0] <- 1
+
+let fields (s : inout mutable site) : unit
+  ensures s.key.[0] = old s.id.[0] && s.id.[0] = old s.id.[0]
+= copy_first s.key s.id
+
+let nested (h : inout mutable host) : unit
+  ensures h.at.key.[0] = old h.id.[0]
+= copy_first h.at.key h.id
+
+let size (s : signer) : usize = len s.bytes
+
+let borrowed_both (s : inout mutable site) : usize
+= size { bytes = s.key; id = s.id }
+
+(* A parameter's array is not written through the record made from it. *)
+let from_param (l : [u8; 4]) : u8
+  ensures result = l.[0]
+= let w : mutable site = { key = l; id = l } in
+  put w.key;
+  w.id.[0]
+
+let from_record (v : site) : u8
+  ensures result = v.key.[0]
+= let w : mutable site = v in
+  put w.key;
+  v.key.[0]
+
+let from_field (v : inout mutable site) : u8
+  ensures result = old v.key.[0]
+= let h : mutable host = { at = v; id = v.key } in
+  put h.at.key;
+  put h.id;
+  v.key.[0]
+
+let from_tuple (v : inout mutable site) : u8
+  ensures result = old v.key.[0]
+= let p : mutable = (v.key, 1u8) in
+  put p.0;
+  v.key.[0]
+
+let assigned (s : inout mutable site) : u8
+  ensures result = old s.key.[0]
+= s.id <- s.key;
+  put s.key;
+  s.id.[0]
+
+(* Wrong: one array, whole and in part. *)
+let same (s : inout mutable site) : unit = copy_first s.key s.key.[0 .. 2]
+
+(* Expected report, in order.
+// CHECK: record_arrays_apart.pia:15:12: proved: the index is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:15:3: proved: the index is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:14:3: proved: the postcondition holds [smt]
+// CHECK: record_arrays_apart.pia:20:3: proved: the index is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:19:3: proved: the postcondition holds [smt]
+// CHECK: record_arrays_apart.pia:24:14: proved: the slice is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:24:20: proved: the slice is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:24:3: proved: the precondition of 'copy_first' holds [presburger]
+// CHECK: record_arrays_apart.pia:23:3: proved: the postcondition holds [presburger]
+// CHECK: record_arrays_apart.pia:28:14: proved: the slice is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:28:23: proved: the slice is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:28:3: proved: the precondition of 'copy_first' holds [presburger]
+// CHECK: record_arrays_apart.pia:27:3: proved: the postcondition holds [presburger]
+// CHECK: record_arrays_apart.pia:33:18: proved: the slice is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:33:30: proved: the slice is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:39:7: proved: the slice is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:39:3: proved: the precondition of 'put' holds [presburger]
+// CHECK: record_arrays_apart.pia:40:3: proved: the index is within bounds [intervals]
+// CHECK: record_arrays_apart.pia:37:3: proved: the postcondition holds [presburger]
+// CHECK: record_arrays_apart.pia:45:7: proved: the slice is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:45:3: proved: the precondition of 'put' holds [presburger]
+// CHECK: record_arrays_apart.pia:46:3: proved: the index is within bounds [intervals]
+// CHECK: record_arrays_apart.pia:43:3: proved: the postcondition holds [presburger]
+// CHECK: record_arrays_apart.pia:51:7: proved: the slice is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:51:3: proved: the precondition of 'put' holds [presburger]
+// CHECK: record_arrays_apart.pia:52:7: proved: the slice is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:52:3: proved: the precondition of 'put' holds [presburger]
+// CHECK: record_arrays_apart.pia:53:3: proved: the index is within bounds [intervals]
+// CHECK: record_arrays_apart.pia:49:3: proved: the postcondition holds [presburger]
+// CHECK: record_arrays_apart.pia:58:7: proved: the slice is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:58:3: proved: the precondition of 'put' holds [presburger]
+// CHECK: record_arrays_apart.pia:59:3: proved: the index is within bounds [intervals]
+// CHECK: record_arrays_apart.pia:56:3: proved: the postcondition holds [presburger]
+// CHECK: record_arrays_apart.pia:64:7: proved: the slice is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:64:3: proved: the precondition of 'put' holds [presburger]
+// CHECK: record_arrays_apart.pia:65:3: proved: the index is within bounds [intervals]
+// CHECK: record_arrays_apart.pia:62:3: proved: the postcondition holds [presburger]
+// CHECK: record_arrays_apart.pia:68:55: proved: the slice is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:68:61: proved: the slice is within bounds [presburger]
+// CHECK: record_arrays_apart.pia:68:61: failed: the arguments for 'a' and 'b' of 'copy_first' do not overlap
+// CHECK: record_arrays_apart.pia:68:44: proved: the precondition of 'copy_first' holds [presburger]
+// CHECK: 40 proved, 1 failed, 0 skipped
+*)

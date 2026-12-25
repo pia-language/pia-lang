@@ -13,6 +13,7 @@ exports_files([
     "cases/spectre-rowhammer.pia.md",
     "cases/zlib-gzip-extra.pia.md",
     "demo.md",
+    "embedding.md",
     "design.md",
     "getting-started.md",
     "idioms.md",
