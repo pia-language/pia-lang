@@ -192,20 +192,10 @@ let linked (key : [u8; 32]) (name : [u8]) (q : inout mutable Coal.Path.place) : 
   let there = Coal.Path.exists' q in
   there && n = 32 && Coal.Text.same had.[0 .. 32] key
 
-(* Links the program, unless the one that is there was linked from the same
-   modules. *)
-let link (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (name : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
-  requires len buf >= 1048576 && len buf <= 4000000000
-  ensures len buf = old (len buf)
-= Coal.Command.clear b;
-  Coal.Command.word b k_piac;
-  Coal.Command.word b k_link;
-  Coal.Command.word b k_o;
-  Coal.Command.word b k_program_o;
-  let opened = Coal.Prove.add_program s p w b q err buf in
-  Coal.Command.finish b;
-  if opened = false then false
-  else (
+(* Links the program with the command that `prove_all` put in b, unless the
+   one that is there was linked from the same modules. *)
+let link (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (name : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
+= (
     let key : mutable [u8; 32] = zeros in
     link_key p w name key;
     if linked key name q then true
@@ -261,17 +251,53 @@ let report (p : Coal.Plan.plan) (t : Coal.Prove.tally) (err : Pia.Sys.Fs.file) :
   Coal.Site.say_number err t.goals; Coal.Site.say err m_goals;
   Coal.Site.say_number err t.solved; Coal.Site.say err m_solved
 
+let add_if (proved : bool) (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+  requires len buf >= 1048576 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= if proved then Coal.Prove.add_program s p w b q err buf else false
+
+(* Has every module in the store with its proofs, and puts the command that
+   links them in b. A module whose proofs are damaged or gone is made once
+   more. *)
+let prove_all (s : Coal.Site.site) (p : Coal.Plan.plan) (w : inout mutable Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) (t : inout mutable Coal.Prove.tally) : bool
+  requires len buf >= 1048576 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let left : mutable u8 = 2 in
+  let good : mutable bool = false in
+  while left > 0
+    invariant len buf = old (len buf) && q.used <= 4095
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
+    decreases left
+  do
+    let proved = Coal.Prove.prove s p w b q env err buf t in
+    Coal.Command.clear b;
+    Coal.Command.word b k_piac;
+    Coal.Command.word b k_link;
+    Coal.Command.word b k_o;
+    Coal.Command.word b k_program_o;
+    good <- add_if proved s p w b q err buf;
+    Coal.Command.finish b;
+    left <- if proved = false || good then 0 else left - 1
+  done;
+  good
+
 (* Proves the package's modules, and links its program if asked and it has
    one. *)
 let build (linking : bool) (jobs : int{1..64}) (name : [u8]) (modules : [u8]) (main' : [u8]) (library : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : bool
   requires len buf >= 1048576 && len buf <= 4000000000
   ensures len buf = old (len buf)
 = let s : mutable Coal.Site.site = Coal.Site.fresh in
-  let p : mutable Coal.Plan.plan = Coal.Plan.fresh in
-  let b : mutable Coal.Command.batch = Coal.Command.fresh in
+  let text : mutable [u8; 1048576] = zeros in
+  let units : mutable [Coal.Plan.unit_of; 1024] = zeros in
+  let edges : mutable [Coal.Order.edge; 8192] = zeros in
+  let p : mutable Coal.Plan.plan = { text = text; used = 0; units = units; count = 0; edges = edges; edge_count = 0; good = true } in
+  let said : mutable [u8; 524288] = zeros in
+  let ends : mutable [u32; 4096] = zeros in
+  let last : mutable [u16; 64] = zeros in
+  let b : mutable Coal.Command.batch = { text = said; ends = ends; last = last; used = 0; words = 0; count = 0; good = true } in
   let w : mutable Coal.Build.work = Coal.Build.fresh in
   let t : mutable Coal.Prove.tally = { compiled = 0; solved = 0; goals = 0 } in
-  if Coal.Site.open' s env err = false then false
+  if Coal.Site.open' s b env err = false then false
   else (
     s.jobs <- jobs;
     if Coal.Build.discover s p b q modules library env err buf = false then false
@@ -282,10 +308,10 @@ let build (linking : bool) (jobs : int{1..64}) (name : [u8]) (modules : [u8]) (m
       let n = Coal.Site.secret s key in
       let signing : mutable [[u8]; 1024] = zeros in
       let k = with_key env key.[0 .. n] signing in
-      if Coal.Prove.prove s p w b q signing.[0 .. k] err buf t = false then false
+      if prove_all s p w b q signing.[0 .. k] err buf t = false then false
       else (
         report p t err;
-        if linking && len main' > 0 then link s p w b q name env err buf else true)))
+        if linking && len main' > 0 then link p w b q name env err else true)))
 
 (* Runs the program with the words from `rest` on, and gives its status. *)
 let run_program (name : [u8]) (args : [[u8]]) (rest : usize) (env : [[u8]]) (q : inout mutable Coal.Path.place) : u8

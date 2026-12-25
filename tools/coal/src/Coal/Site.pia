@@ -31,7 +31,7 @@ interface Site = sig
   let from_env : (env : [[u8]]) -> (name : [u8]) -> [u8]
   (** Finds the home folder in env, measures the tools, and reads this
       machine's key, or makes one on first use. *)
-  let open' : (s : out mutable site) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> bool
+  let open' : (s : out mutable site) -> (b : inout mutable Coal.Command.batch) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> bool
   (** Reads the secret key, whose text goes to whatever signs in
       PIA_BUILDER_KEY: `PIA_BUILDER_KEY=<text>` and its length, or 0. *)
   let secret : (s : site) -> (to : out mutable [u8; 16384]) -> usize
@@ -160,9 +160,8 @@ let make_key (s : site) (env : [[u8]]) (err : Pia.Sys.Fs.file) (b : inout mutabl
     let went : mutable [bool; 64] = zeros in
     Coal.Command.run b env err err went)
 
-let open' (s : out mutable site) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
-= let b : mutable Coal.Command.batch = Coal.Command.fresh in
-  let q : mutable Coal.Path.place = Coal.Path.fresh in
+let open' (s : out mutable site) (b : inout mutable Coal.Command.batch) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
+= let q : mutable Coal.Path.place = Coal.Path.fresh in
   s <- fresh;
   let own = ask k_signature s.piac env err b q in
   let solver = ask k_solver s.solver env err b q in

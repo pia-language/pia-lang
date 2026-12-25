@@ -9,16 +9,14 @@ import Pia.Sys.Process.Process
 interface Command = sig
   (** Up to 64 commands, of 4,096 words and 512 KiB in all. *)
   let batch = type {
-    text : [u8; 524288];  (** the words, a NUL after each *)
-    ends : [u32; 4096];   (** where each word's NUL is *)
-    last : [u16; 64];     (** the word after each command's last *)
+    text : [u8];       (** the words, a NUL after each *)
+    ends : [u32];      (** where each word's NUL is *)
+    last : [u16; 64];  (** the word after each command's last *)
     used : u32; words : u16; count : u8;
-    good : bool           (** whether everything fitted *)
-  } where used <= 524288 && words <= 4096 && count <= 64
-  (** An empty batch. *)
-  let fresh : batch
+    good : bool        (** whether everything fitted *)
+  } where len text = 524288 && len ends = 4096 && used <= 524288 && words <= 4096 && count <= 64
   let clear : (b : inout mutable batch) -> unit
-    ensures b.count = 0
+    ensures b.count = 0 && b.used = 0 && b.words = 0
   (** Adds w to the word being written. *)
   let part : (b : inout mutable batch) -> (w : [u8]) -> unit
     ensures b.count = old b.count
@@ -36,12 +34,6 @@ interface Command = sig
   let run : (b : batch) -> (env : [[u8]]) -> (output : Pia.Sys.Fs.file) -> (errors : Pia.Sys.Fs.file) -> (went : out mutable [bool; 64]) -> bool
 end
 
-let fresh () : batch
-= let text : mutable [u8; 524288] = zeros in
-  let ends : mutable [u32; 4096] = zeros in
-  let last : mutable [u16; 64] = zeros in
-  { text = text; ends = ends; last = last; used = 0; words = 0; count = 0; good = true }
-
 let clear (b : inout mutable batch) : unit
 = b.used <- 0; b.words <- 0; b.count <- 0; b.good <- true
 
@@ -50,6 +42,7 @@ let part (b : inout mutable batch) (w : [u8]) : unit
   else (
     let from = b.used in
     for i in 0 .. len w
+      invariant len b.text = 524288 && len b.ends = 4096
       invariant b.used = from && b.count = old b.count && b.words = old b.words
     do b.text.[from + i] <- w.[i] done;
     b.used <- from + len w)

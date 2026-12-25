@@ -308,3 +308,24 @@ sh_test(
     ],
     target_compatible_with = PIA_TARGETS,
 )
+
+# coal on small packages, from `coal new` to a program that runs: what it
+# reuses, what it makes again, and what it refuses to link.
+sh_test(
+    name = "coal_test",
+    size = "medium",
+    srcs = ["tests/coal_test.sh"],
+    args = [
+        "$(rootpath :coal)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath //lib/Pia/Core:Ascii.pia)",
+    ],
+    data = [
+        ":coal",
+        "//lib/Pia/Core:Ascii.pia",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)

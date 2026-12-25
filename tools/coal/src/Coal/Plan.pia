@@ -13,13 +13,11 @@ interface Plan = sig
   (** A module: its name, its file and whether it is the library's. *)
   let unit_of = type { name : words; file : words; library : bool }
   let plan = type {
-    text : [u8; 1048576]; used : u32;
-    units : [unit_of; 1024]; count : u32;
-    edges : [Coal.Order.edge; 8192]; edge_count : u32;
+    text : [u8]; used : u32;
+    units : [unit_of]; count : u32;
+    edges : [Coal.Order.edge]; edge_count : u32;
     good : bool   (** whether everything fitted *)
-  } where used <= 1048576 && count <= 1024 && edge_count <= 8192
-  (** A plan of no module. *)
-  let fresh : plan
+  } where len text = 1048576 && len units = 1024 && len edges = 8192 && used <= 1048576 && count <= 1024 && edge_count <= 8192
   (** The words w of p; none if there are no such places. *)
   let said : (p : plan) -> (w : words) -> borrowed(p) [u8]
     ensures len result <= 1048576
@@ -65,12 +63,6 @@ Coal.Text.word "k_pia" ".pia"
 Coal.Text.word "k_src" "src/"
 Coal.Text.word "k_dot" "."
 Coal.Text.word "k_slash" "/"
-
-let fresh () : plan
-= let text : mutable [u8; 1048576] = zeros in
-  let units : mutable [unit_of; 1024] = zeros in
-  let edges : mutable [Coal.Order.edge; 8192] = zeros in
-  { text = text; used = 0; units = units; count = 0; edges = edges; edge_count = 0; good = true }
 
 let said (p : plan) (w : words) : borrowed(p) [u8]
 = if w.lo <= w.hi && w.hi <= 1048576 then p.text.[w.lo .. w.hi] else p.text.[0 .. 0]
@@ -124,7 +116,7 @@ let rec below (p : inout mutable plan) (path : inout mutable [u8; 4096]) (at : i
      let more : mutable bool = true in
      let left : mutable u32 = 1000000 in
      while more && left > 0
-       invariant p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
+       invariant len p.text = 1048576 && len p.units = 1024 && len p.edges = 8192 && p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
        invariant old p.count <= p.count && Pia.Sys.Fs.reading d
        decreases left
      do
@@ -186,12 +178,12 @@ let earlier (a : [u8]) (b : [u8]) : bool
 let sort (p : inout mutable plan) : unit
 = for i in 1 .. p.count
     invariant p.count = old p.count
-    invariant p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
+    invariant len p.text = 1048576 && len p.units = 1024 && len p.edges = 8192 && p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
   do
     let j : mutable u32 = i in
     while j > 0 && j < 1024 && earlier (said p p.units.[j].name) (said p p.units.[j - 1].name)
       invariant j <= i && p.count = old p.count
-      invariant p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
+      invariant len p.text = 1048576 && len p.units = 1024 && len p.edges = 8192 && p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
       decreases j
     do
       let u = p.units.[j] in

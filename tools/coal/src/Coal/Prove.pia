@@ -29,7 +29,8 @@ interface Prove = sig
     requires len buf >= 1048576 && len buf <= 4000000000
     ensures len buf = old (len buf)
   (** Adds the bitcode of every module to a command, each by the leave that
-      the gate gives after it saw a signed proof of all the module's goals. *)
+      the gate gives after it saw a signed proof of all the module's goals.
+      A module that it stops is forgotten, so `prove` makes it again. *)
   let add_program : (s : Coal.Site.site) -> (p : Coal.Plan.plan) -> (w : Coal.Build.work) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> bool
     requires len buf >= 1048576 && len buf <= 4000000000
     ensures len buf = old (len buf)
@@ -334,13 +335,22 @@ let add_module (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (
      (Coal.Site.say err m_gate; Coal.Site.say err (Coal.Build.name_of p m); Coal.Site.say err k_line));
   good
 
+(* The same, and forgets the module if it stops there. *)
+let add_or_forget (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+  requires len buf >= 1048576 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let good = add_module s p w m b q err buf in
+  entry s w m k_ext_sum q;
+  if good = false then Coal.Path.remove q;
+  good
+
 let add_program (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
 = let good : mutable bool = true in
   for i in 0 .. p.count
     invariant len buf = old (len buf) && q.used <= 4095
-    invariant b.used <= 524288 && b.words <= 4096 && b.count <= 64
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
   do
-    let added = add_module s p w w.order.[i] b q err buf in
+    let added = add_or_forget s p w w.order.[i] b q err buf in
     if added = false then good <- false
   done;
   good
@@ -381,7 +391,7 @@ let encode_wave (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) 
   let n : mutable u32 = 1 in
   while i < p.count && n < s.jobs
     invariant m < i && i <= p.count && q.used <= 4095 && n <= s.jobs
-    invariant b.used <= 524288 && b.words <= 4096 && b.count <= 64
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
     decreases p.count - i
   do
     ask_encode s p i b q;
@@ -397,7 +407,7 @@ let encode (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : 
   let good : mutable bool = true in
   while good && m < p.count
     invariant m <= p.count && q.used <= 4095
-    invariant b.used <= 524288 && b.words <= 4096 && b.count <= 64
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
     decreases (p.count - m) + (if good then 1 else 0)
   do
     m <- encode_wave s p w m b q;
@@ -416,7 +426,7 @@ let check_wave (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (
   let n : mutable u32 = 1 in
   while i < p.count && n < s.jobs
     invariant m < i && i <= p.count && q.used <= 4095 && n <= s.jobs
-    invariant b.used <= 524288 && b.words <= 4096 && b.count <= 64
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
     decreases p.count - i
   do
     ask_check s p w i b q;
@@ -432,7 +442,7 @@ let check (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : i
   let good : mutable bool = true in
   while m < p.count
     invariant m <= p.count && q.used <= 4095
-    invariant b.used <= 524288 && b.words <= 4096 && b.count <= 64
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
     decreases p.count - m
   do
     m <- check_wave s p w m b q;

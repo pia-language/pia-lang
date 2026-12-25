@@ -116,7 +116,7 @@ let take_list (p : inout mutable Coal.Plan.plan) (m : u32) (b : [u8]) (library :
   let good : mutable bool = true in
   while more && at < len b
     invariant at <= len b && old p.count <= p.count
-    invariant p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
+    invariant len p.text = 1048576 && len p.units = 1024 && len p.edges = 8192 && p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
     decreases len b - at
   do
     match Coal.Plan.next_line b at with
@@ -147,7 +147,7 @@ let read_list (p : inout mutable Coal.Plan.plan) (m : u32) (q : inout mutable Co
 let ask_wave (p : Coal.Plan.plan) (from : u32) (to' : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
 = Coal.Command.clear b;
   for m in from .. to'
-    invariant b.used <= 524288 && b.words <= 4096 && b.count <= 64 && q.used <= 4095
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64 && q.used <= 4095
   do ask_imports p m b q done;
   let went : mutable [bool; 64] = zeros in
   Coal.Command.run b env err err went
@@ -158,7 +158,7 @@ let read_wave (p : inout mutable Coal.Plan.plan) (from : u32) (to' : u32) (q : i
 = let good : mutable bool = true in
   for m in from .. to'
     invariant len buf = old (len buf) && old p.count <= p.count && q.used <= 4095
-    invariant p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
+    invariant len p.text = 1048576 && len p.units = 1024 && len p.edges = 8192 && p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
   do
     let read = read_list p m q library err buf in
     if read = false then good <- false
@@ -180,8 +180,8 @@ let discover (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (b : inout 
     let good : mutable bool = true in
     while good && at < p.count
       invariant len buf = old (len buf) && at <= 1024 && at <= p.count && q.used <= 4095
-      invariant b.used <= 524288 && b.words <= 4096 && b.count <= 64
-      invariant p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
+      invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
+      invariant len p.text = 1048576 && len p.units = 1024 && len p.edges = 8192 && p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
       decreases (1024 - at) + (if good then 1 else 0)
     do
       let to' : u32 = if p.count - at < s.jobs then p.count else at + s.jobs in
@@ -356,7 +356,7 @@ let next_wave (s : Coal.Site.site) (p : Coal.Plan.plan) (from : u32) (order : [u
   let to' : mutable u32 = from + 1 in
   while to' < p.count && to' - from < s.jobs && ready p order.[to'] done'
     invariant from < to' && to' <= p.count
-    invariant b.used <= 524288 && b.words <= 4096 && b.count <= 64
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
     decreases p.count - to'
   do
     ask_interface p order.[to'] b;
@@ -374,7 +374,7 @@ let interfaces (s : Coal.Site.site) (p : Coal.Plan.plan) (w : inout mutable work
     let good : mutable bool = true in
     while good && at < p.count
       invariant len buf = old (len buf) && at <= p.count && q.used <= 4095
-      invariant b.used <= 524288 && b.words <= 4096 && b.count <= 64
+      invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
       decreases (p.count - at) + (if good then 1 else 0)
     do
       let to' = next_wave s p at w.order done' b in
