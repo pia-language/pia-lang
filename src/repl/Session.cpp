@@ -32,6 +32,7 @@
 #include "sema/Sema.h"
 #include "sema/State.h"
 #include "support/Cat.h"
+#include "syntax/Compilation.h"
 #include "syntax/Lexer.h"
 #include "syntax/Parser.h"
 #include "verify/Verifier.h"
@@ -2409,6 +2410,9 @@ Session::~Session() = default;
 
 CellResult Session::execute(std::string_view cell) {
   auto begin = std::chrono::steady_clock::now();
+  // Each cell compiles the whole environment, so it starts with no notes.
+  syntax::Compilation compilation;
+  syntax::CompilationScope scope(compilation);
   unsigned n = ++impl_->cells;
   std::string t = trim(cell);
   CellResult r = !t.empty() && t[0] == ':'

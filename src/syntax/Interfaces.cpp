@@ -1,5 +1,6 @@
 #include "syntax/Interfaces.h"
 #include "support/Cat.h"
+#include "syntax/Compilation.h"
 #include "syntax/Init.h"
 
 #include "syntax/Tolerance.h"
@@ -1878,14 +1879,18 @@ std::string InterfaceArtifact::identity() const {
 }
 
 std::map<std::string, std::vector<NodePtr>> &comptimeDefinitions() {
-  static std::map<std::string, std::vector<NodePtr>> defs;
-  return defs;
+  struct Notes {
+    std::map<std::string, std::vector<NodePtr>> defs;
+  };
+  return Compilation::current().notes<Notes>().defs;
 }
 
 namespace {
 std::map<std::string, std::string> &definitionTexts() {
-  static std::map<std::string, std::string> texts;
-  return texts;
+  struct Notes {
+    std::map<std::string, std::string> texts;
+  };
+  return Compilation::current().notes<Notes>().texts;
 }
 } // namespace
 
