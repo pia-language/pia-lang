@@ -647,8 +647,8 @@ let reclaim (w : u64) (cached : inout mutable usize) (b : [u8]) (i : u32) (u : i
    what they become.
    Each tier's arm of give was the same steps on its own fields, so every
    goal in give carried all three; here they are proved once, at a
-   symbolic unit. It calls advise itself, not forget, so give's calls
-   stay within the bound its contract states. *)
+   symbolic unit. It calls advise itself, not Pages.release, so
+   give's calls stay within the bound its contract states. *)
 let give_in (r : region) (@keeps p : inout mutable Pia.Mem.Slab.slab u8 r) (w : u64) (cached : inout mutable usize) (b : moved mutable Pia.Mem.Pool.lease u8 r) (i : u32) (u : int{512..2097152}) : u64
   requires u = 512 || u = 32768 || u = 2097152
   requires fits p u && cached <= 4194304
@@ -753,11 +753,6 @@ let advise (b : [u8]) (n : usize) (advice : i32) : i32
   costs calls <= 0
   costs iterations <= 0
 = extern "madvise"
-
-let forget (b : [u8]) : unit
-  costs calls <= 2
-  costs iterations <= 0
-= let _ = advise b (len b) Pia.Sys.Posix.madv_release in ()
 
 (* The bytes of one tier, given back to the system when they are whole
    pages, as they are for every tier make maps. *)
