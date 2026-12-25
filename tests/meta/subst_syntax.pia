@@ -1,0 +1,26 @@
+(* `subst e n v` with an expression for n, which replaces every place the
+   same code stands, so that a contract over a field can be read over
+   something else.
+// RUN: piac --verify %s | FileCheck %s
+*)
+let gauge = type { level : u8; most : u8 }
+
+let raise (g : gauge) (by : u8) : u8
+  requires g.level + by <= g.most && by > 0
+= g.level + by
+
+(* The lemma that f's requires holds with the first parameter's field
+   `level` read as `v`. *)
+let meta level_as (f : syntax) (v : syntax) : item =
+  let g = nth (params f) 0 in
+  let by = nth (params f) 1 in
+  let pre = subst (nth (hypotheses f) 0) `( $g.level ) v in
+  `( let lemma level_read ($g : gauge) ($by : u8) : unit
+       requires $g.most = 9 && $by = 4
+       ensures $pre
+     = () )
+level_as raise `( 5 )
+
+(* CHECK: proved: the postcondition holds
+   CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)

@@ -16,6 +16,9 @@ namespace pia::irgen {
 // that flattenTheories has something to do.
 bool hasTheories(const syntax::Node &program);
 
+// Whether a theory of `program` has a model marked `@reference`.
+bool hasReferenceModel(const syntax::Node &program);
+
 // Whether the file is marked `@trusted`, on a line of its own or in its
 // module header, `module M @trusted : I` (ADR 0023, ADR 0039). Only such a
 // file may declare a theory without a model or use `assume`.
@@ -82,6 +85,10 @@ struct TheoryInfo {
     syntax::SourceLoc loc;
   };
   std::vector<Reference> references;
+  // Set by the caller for a module that is run and never proved: every item
+  // outside a theory with a `@reference` model uses the model's sorts and
+  // functions in place of the theory's.
+  bool runsModels = false;
   // Whether clients get those copies; a `@refutable` lemma always does.
   bool copies = true;
   // `m.witness.f` -> `f`: a client with the model's definitions in place

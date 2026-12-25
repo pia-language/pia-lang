@@ -438,7 +438,7 @@ let model numbers : Counter @reference = struct
 end
 ```
 
-It changes nothing in a proof, since clients never see a model, and `--trust-report` names it. A theory has at most one. Do not mark a summary model, one that keeps only the bounds the axioms speak of. See `tests/verify/reference_model.pia`.
+It changes nothing in a proof, since clients never see a model, and `--trust-report` names it. The program `piac --test` runs uses it for the theory's functions, and [`G.walk`](meta.md#walks-over-an-api) tests an implementation beside it. A theory has at most one. Do not mark a summary model, one that keeps only the bounds the axioms speak of. See `tests/verify/reference_model.pia`.
 
 **Code that implements a theory** ([ADR 0102](adr/0102-theories-and-models-are-checked-not-trusted.md), section 5). A type whose values stand for a theory's sort says so with `@refines`, which names the sort and the spec function that gives the value each one stands for. Each function that implements one of the theory's is marked `@implements`:
 

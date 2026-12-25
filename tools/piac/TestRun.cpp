@@ -91,10 +91,11 @@ std::string where(llvm::StringRef file, const RunCase &c) {
 
 // `case 3: 'f' (u16)`: the case, and its overload when f has several.
 std::string named(const RunCase &c) {
+  std::string what = c.property.walk ? "the walk '" : "the property '";
   if (c.isRow())
-    return cat("row ", c.number, " of the property '", c.function, "'");
+    return cat(c.label(), " ", c.number, " of ", what, c.function, "'");
   if (c.isProperty())
-    return cat("the property '", c.function, "'");
+    return cat(what, c.function, "'");
   std::string s =
       llvm::formatv("{0} {1}: '{2}'", c.label(), c.number, c.function);
   if (!c.overload.empty())
@@ -297,6 +298,14 @@ Tally reportProperty(const RunCase &c, const std::string &here,
   else if (!p.restsOn.empty())
     out << "; its proof rests on " << p.restsOn;
   out << "]\n";
+  // An operation no walk called was not checked at all.
+  if (p.walk)
+    for (size_t i = 0; i < p.operations.size(); ++i)
+      if (!(p.called >> i & 1))
+        out << here << "warning: " << named(c) << " never made the call '"
+            << p.operations[i]
+            << "': its requires never held, or it always returned Err "
+               "[walk_misses]\n";
   // More than nine in ten rows refused.
   if (p.discarded > 9 * ran)
     out << here << "warning: the requires of '" << c.function << "' refuses "

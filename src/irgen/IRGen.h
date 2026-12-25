@@ -69,6 +69,10 @@ struct Options {
   // is a clause that is proved and not run: what the harness needs of a
   // container to give it back.
   std::vector<std::string> checked;
+  // The module that `piac --test` runs, not the one it proves: a theory's
+  // sorts and functions are those of its `@reference` model, which have
+  // values (ADR 0101, section 5), and `pia_test_as p q` is q, not p.
+  bool runsModels = false;
   // `piac --verify-only`'s selections. An imported generic's definition
   // check only lets its instances be proved by its module's proof, so it
   // is skipped when no selection can reach the generic (#1423).

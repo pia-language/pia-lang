@@ -1015,7 +1015,13 @@ private:
     auto [it, fresh] = contractOnly_.try_emplace(op, true);
     if (!fresh)
       return it->second;
-    bool only = !op->use_empty();
+    // Nor is a call the code makes, whatever reads its result: making it
+    // again, for an extern above all, may give another. Its storage is its
+    // own too.
+    bool codes =
+        mlir::isa<RegionOp>(op) ||
+        (mlir::isa<mlir::func::CallOp>(op) && !op->hasAttr("pia.in_contract"));
+    bool only = !op->use_empty() && !codes;
     for (Operation *user : op->getUsers()) {
       bool in = false;
       for (Operation *p = user; p && p != checked_ && !in; p = p->getParentOp())
@@ -1267,10 +1273,57 @@ private:
   }
 
   // One result of an `if` or a `match` in a contract.
+  // All of an `if`'s results at once, when a run has a value for each. A
+  // record is an `if` with a result for each field, and choosing them one
+  // by one would make the calls in its branches once for each: a recursive
+  // function that returns a record of two would make 2^k calls.
+  bool evalWholeIf(mlir::scf::IfOp op, Value c, bool old) {
+    Location l = op.getLoc();
+    llvm::SmallVector<Type> types;
+    for (Type t : op.getResultTypes()) {
+      Type r = runType(t);
+      if (!r || !mlir::isa<mlir::IntegerType, mlir::FloatType>(r))
+        return false;
+      types.push_back(r);
+    }
+    size_t made = made_.size();
+    std::string why = why_;
+    auto choice = make<mlir::scf::IfOp>(b_, l, types, c, /*withElse=*/true);
+    auto side = [&](Block *from, Block *to) {
+      OpBuilder::InsertionGuard guard(b_);
+      b_.setInsertionPointToStart(to);
+      scopes_.emplace_back();
+      llvm::SmallVector<Value> all;
+      for (Value v : from->getTerminator()->getOperands()) {
+        Value x = eval(v, old);
+        if (!x)
+          break;
+        all.push_back(x);
+      }
+      scopes_.pop_back();
+      if (all.size() != types.size())
+        return false;
+      make<mlir::scf::YieldOp>(b_, l, all);
+      return true;
+    };
+    if (!side(op.thenBlock(), choice.thenBlock()) ||
+        !side(op.elseBlock(), choice.elseBlock())) {
+      choice.erase();
+      dropFrom(made);
+      why_ = why;
+      return false;
+    }
+    for (auto [r, v] : llvm::zip(op.getResults(), choice.getResults()))
+      scopes_.back()[{r, old}] = v;
+    return true;
+  }
+
   Value evalIf(mlir::scf::IfOp op, unsigned result, bool old) {
     Value c = eval(op.getCondition(), old);
     if (!c)
       return {};
+    if (op.getNumResults() > 1 && evalWholeIf(op, c, old))
+      return known({op.getResult(result), old});
     auto side = [&](Block *block) {
       return eval(mlir::cast<mlir::scf::YieldOp>(block->getTerminator())
                       .getOperand(result),

@@ -1,0 +1,20 @@
+(* A call of a metaprogram whose argument is the name of something that
+   another one writes waits for it, wherever the two stand in the file, as a
+   row of a case file waits for the function that `G.walk` writes. One that
+   nothing writes is an error once expansion stops.
+// RUN: piac --verify %s | FileCheck %s
+// RUN: not piac --verify %S/Inputs/waiting_names_never.pia 2>&1 | FileCheck %S/Inputs/waiting_names_never.pia
+*)
+let meta agrees (f : syntax) : item =
+  let l = concat (name f) "_agrees" in
+  let n = name f in
+  `( let lemma $l (y : u8) : unit requires y < 100 ensures $n y = y + y = () )
+
+let meta make_twice (n : string) : item = `( let spec $n (x : u8) : int = x + x )
+
+agrees twice
+make_twice "twice"
+
+(* CHECK: proved: the postcondition holds
+   CHECK: {{[1-9][0-9]*}} proved, 0 failed, 0 skipped
+*)

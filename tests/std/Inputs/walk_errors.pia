@@ -1,0 +1,55 @@
+(* What G.walk refuses, run by tests/std/check.pia. *)
+@trusted
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb
+import Pia.Test.Gen.Gen as G
+
+let theory Tally = sig
+  let sort tally
+  let spec zero : tally
+  let spec count : (t : tally) -> int
+  let spec add : (t : tally) -> (n : u8) -> tally
+  let axiom zero_count ensures count zero = 0
+  let axiom add_count (t : tally) (n : u8) ensures count (add t n) = count t + n
+end
+let theory Bare = sig
+  let sort bare
+  let spec first : bare
+  let spec rank : (b : bare) -> int
+  let axiom first_rank ensures rank first = 1
+end
+let model sums : Tally @reference = struct
+  let sort tally = int
+  let spec zero : int = 0
+  let spec count (t : int) : int = t
+  let spec add (t : int) (n : u8) : int = t + n
+end
+let model bares : Bare = struct
+  let sort bare = int
+  let spec first : int = 1
+  let spec rank (b : int) : int = b
+end
+let full = type | Full
+let tally = type { sum : u32 }
+let make () : tally = { sum = 0 }
+let make_two () : tally = { sum = 0 }
+let add_ (t : inout mutable tally) (n : u8) : unit requires t.sum < 1000 = t.sum <- t.sum + n
+let added (t : tally) (n : u8) : result tally full = if t.sum > 1000 then Err Full else Ok { sum = t.sum + n }
+let count_ (t : tally) : u32 = t.sum
+let lone (n : u8) : u8 = n
+let spec abs (t : tally) : int = t.sum
+
+\ CHECK-DAG: error: {{.*}}walk: the theory 'Bare' has no model marked @reference in this program, and a walk is checked against one
+@test G.walk Bare [ G.operation "first" make; G.operation "rank" count_ ] abs
+\ CHECK-DAG: error: {{.*}}walk: name one operation that makes a state of 'Tally' from none
+@test G.walk Tally [ G.operation "count" count_ ] abs
+@test G.walk Tally [ G.operation "zero" make; G.operation "zero" make_two; G.operation "count" count_ ] abs
+\ CHECK-DAG: error: {{.*}}walk: name an operation that takes a state
+@test G.walk Tally [ G.operation "zero" make ] abs
+\ CHECK-DAG: error: {{.*}}walk: the theory 'Tally' has no function sum
+@test G.walk Tally [ G.operation "zero" make; G.operation "sum" count_ ] abs
+\ CHECK-DAG: error: {{.*}}walk: 'lone' must take one state, of the type the first operation makes
+@test G.walk Tally [ G.operation "zero" make; G.operation "count" lone ] abs
+\ CHECK-DAG: error: {{.*}}walk: 'added' returns the state and can fail, which would lose it; take it inout
+@test G.walk Tally [ G.operation "zero" make; G.operation "add" added ] abs
