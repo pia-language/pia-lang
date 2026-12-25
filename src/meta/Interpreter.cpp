@@ -1712,7 +1712,7 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
                       cat("'", name, "' needs a name as a string, found ",
                           kindName(args[1]->kind))};
     const std::string &from = args[1]->s;
-    NodePtr to = toCode(args[2], name.c_str());
+    NodePtr to = toCode(args[2], name);
     // `subst_after` replaces a parameter's value after the call, in an
     // `ensures`: what `old` reads is the value before it.
     const bool after = name == "subst_after";
