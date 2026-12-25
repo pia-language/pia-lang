@@ -1,0 +1,19 @@
+(* A rewrite is checked by proof, not trusted (ADR 0073, section 5): piac
+   migrate proves each file it changed, as it is on disk after the rewrite
+   (#1706), and fails when it does not prove. A test here whose file imports
+   a library module has no interface for it, so its migrate fails too, and
+   it checks only what the rewrite wrote.
+// RUN: rm -rf %t
+// RUN: mkdir %t
+// RUN: cp %s %t/old.pia
+// RUN: not piac migrate %t/old.pia 2>&1 | FileCheck %s
+*)
+let blob = type { a : u8; b : u8 }
+let f (x : blob) : u8
+  ensures result = 7
+= match x with { a = v } -> v
+
+(* CHECK: old.pia: 1 rewrite
+   CHECK: old.pia:13:3: failed: the postcondition holds
+   CHECK: old.pia does not prove after migrating it; see above
+*)

@@ -477,6 +477,12 @@ class Gen {
     checkGenericOverloads();
     checkPreconditionOverloads();
     if (diags_.hasErrors()) return nullptr;
+    std::vector<const sema::FuncSig *> generics;
+    for (const syntax::NodePtr &item : program.kids)
+      if (auto it = symbolOf.find(item.get()); it != symbolOf.end())
+        if (sigs_.at(it->second).isGeneric() && !isTheoryFact(*item))
+          generics.push_back(&sigs_.at(it->second));
+    nameStandIns(generics);
     // Each generic body is checked once, at its definition, against what
     // its constraints promise (ADR 0034, "Definition check").
     for (const syntax::NodePtr &item : program.kids)
@@ -534,6 +540,7 @@ class Gen {
     checkGhosts();
     checkAxioms();
     checkModels();
+    checkRefutable();
     if (diags_.hasErrors()) return nullptr;
     // An exported generic's proof is trusted by every importer, which
     // instantiates the definition without proving it again (ADR 0039), so
@@ -551,6 +558,14 @@ class Gen {
         notes.push_back(
             b_.getStringAttr(cat(n.where, "\t", n.generic, "\t", n.why)));
       (*module)->setAttr("pia.not_parametric", b_.getArrayAttr(notes));
+    }
+    // The type parameters as written that stand-ins of other names are for,
+    // which the report writes instead.
+    if (!standInFor_.empty()) {
+      llvm::SmallVector<mlir::NamedAttribute> written;
+      for (const auto &[standIn, param] : standInFor_)
+        written.push_back(b_.getNamedAttr(standIn, b_.getStringAttr(param)));
+      (*module)->setAttr("pia.stand_ins", b_.getDictionaryAttr(written));
     }
     // With -g, each box over a concept and the types the module packs in
     // it, by descriptor, so the debugger is shown what a box holds
@@ -634,9 +649,20 @@ class Gen {
   std::set<std::string> staticParamsAdded_;
   // Where each function's added static invariants are written, as
   // "file:first:last" lines, for an instance of a generic from a module
-  // other than the static's: the verifier leaves their calls out when it
-  // matches the instance to its generic's proof (staticSpans).
+  // other than the static's, or its copy in another proof: the verifier
+  // leaves their calls out when it matches either to the generic's proof
+  // (setStaticSpans).
   std::map<std::string, std::vector<std::string>> staticSpans_;
+
+  void setStaticSpans(mlir::func::FuncOp fn, const std::string &name) {
+    auto spans = staticSpans_.find(name);
+    if (spans == staticSpans_.end())
+      return;
+    llvm::SmallVector<mlir::Attribute> lines;
+    for (const std::string &span : spans->second)
+      lines.push_back(b_.getStringAttr(span));
+    fn->setAttr("pia.static_spans", b_.getArrayAttr(lines));
+  }
 
   // The lines `p` spans in its file, as "file:first:last".
   std::string spanOf(const Node &p) {
@@ -1551,6 +1577,14 @@ class Gen {
     return create<RecordOp>(l, rt, fields);
   }
 
+  // Whether an expression makes the arrays its value holds: a call, whose
+  // result has storage of its own, an array literal, or `zeros`. Any other
+  // may read them from a local, a parameter or a buffer.
+  bool makesArrays(const Node &n) {
+    return n.kind == NodeKind::Apply || n.kind == NodeKind::ListLit ||
+           isZeros(n);
+  }
+
   // Whether a record holds an array, in a field at any depth.
   bool holdsArray(Type t) {
     if (mlir::isa<ArrayType>(t)) return true;
@@ -2160,12 +2194,13 @@ class Gen {
         if (!f || !f->invariant)
           continue;
         syntax::NodePtr p = instanceInvariant(*f, key);
-        // In an instance of another module's generic, the invariant is the
-        // static's module's to keep: only its functions write the static,
-        // and each requires and ensures it, so the instance keeps it by
-        // calling them, and its generic's proof still covers the rest.
+        // In an instance of a generic of any other module, this one
+        // included, the invariant is the static's module's to keep: only its
+        // functions write the static, and each requires and ensures it, so
+        // the instance keeps it by calling them, and its generic's proof
+        // still covers the rest.
         if (!sig.typeArgs.empty() && !f->module.empty() &&
-            !fromModule(orig).empty() && fromModule(orig) != f->module)
+            fromModule(orig) != f->module)
           if (std::string span = spanOf(*p); !span.empty())
             staticSpans_[sig.name].push_back(std::move(span));
         syntax::NodePtr r = syntax::makeNode(NodeKind::Requires, p->loc);
@@ -2358,14 +2393,18 @@ class Gen {
           if (t)
             args.push_back(b_.getStringAttr(sema::typeName(t)));
         fn->setAttr("pia.type_args", b_.getArrayAttr(args));
-        if (auto spans = staticSpans_.find(sig.name);
-            spans != staticSpans_.end()) {
-          llvm::SmallVector<mlir::Attribute> lines;
-          for (const std::string &span : spans->second)
-            lines.push_back(b_.getStringAttr(span));
-          fn->setAttr("pia.static_spans", b_.getArrayAttr(lines));
-        }
+        setStaticSpans(fn, sig.name);
       }
+    }
+    // The types a proof, or a generic's copy in one, is made at, by which
+    // the verifier finds what the concepts it assumes are at them.
+    if (!sig.typeArgs.empty() && checking_) {
+      llvm::SmallVector<mlir::Attribute> args;
+      for (auto &[n, t] : sig.typeArgs)
+        if (t)
+          args.push_back(b_.getStringAttr(sema::typeName(t)));
+      fn->setAttr("pia.type_args", b_.getArrayAttr(args));
+      setStaticSpans(fn, sig.name);
     }
     // A specialisation of a higher-order function proved once is an
     // instance of that proof (ADR 0044, step 6).
@@ -2656,6 +2695,14 @@ class Gen {
         fn->setAttr("pia.theory_over_types", b_.getUnitAttr());
       }
       fn->setAttr("pia.theory", b_.getStringAttr(theory + args));
+      if (auto d = theoryInfo_.declared.find(theory);
+          isAxiom && d != theoryInfo_.declared.end()) {
+        fn->setAttr("pia.one_point",
+                    b_.getStringAttr(d->second.oneValue ? "allow" : "ask"));
+        fn->setAttr("pia.theory_at",
+                    mlir::cast<mlir::Attribute>(
+                        mlir::LocationAttr(loc(d->second.loc))));
+      }
       if (auto m = theoryInfo_.modelled.find(theory);
           m != theoryInfo_.modelled.end())
         fn->setAttr("pia.modelled", b_.getStringAttr(m->second));
@@ -2704,6 +2751,14 @@ class Gen {
                     b_.getStringAttr("the value '@witness' names is not one "
                                      "of the sort's type: it breaks the "
                                      "type's refinements or invariant"));
+    }
+    if (llvm::StringRef(item.text).ends_with(cat(".", kSearched)))
+      fn->setAttr("pia.searched", b_.getUnitAttr());
+    if (hasFlag(item, "refutable")) {
+      fn->setAttr("pia.refutable", b_.getUnitAttr());
+      fn->setAttr("pia.obligation",
+                  b_.getStringAttr(cat("the claim of '", item.text,
+                                       "' does not follow from the axioms")));
     }
     // The check that an axiom can apply (ADR 0102, section 2).
     if (auto a = theoryInfo_.applies.find(itemNameOf(sig));
@@ -4970,6 +5025,11 @@ class Gen {
       if (k) {
         c.setValueAttr(b_.getIntegerAttr(b_.getIntegerType(kWidth),
                                          llvm::APInt(kWidth, *k)));
+        // An instance's callee may cost more than its generic proof's, so
+        // the verifier compares the two (dischargedByGeneric).
+        if (auto f = c->getParentOfType<mlir::func::FuncOp>())
+          if (f->hasAttr("pia.instance_of") || f->hasAttr("pia.generic_proof"))
+            c->setAttr("pia.inferred_cost", b_.getStrArrayAttr({g, counter}));
         return;
       }
       if (!reported.insert({caller, g, counter}).second)
@@ -5362,6 +5422,24 @@ class Gen {
         for (const std::string &d : calls[c]) work.push_back(d);
       }
     }
+  }
+
+  // A `@refutable` lemma's claim is false in some model of the axioms, so
+  // nothing may assume it (ADR 0102, section 3).
+  void checkRefutable() {
+    std::set<std::string> refutable;
+    for (auto f : module_.getOps<mlir::func::FuncOp>())
+      if (f->hasAttr("pia.refutable"))
+        refutable.insert(f.getSymName().str());
+    if (refutable.empty())
+      return;
+    module_.walk([&](mlir::func::CallOp c) {
+      if (refutable.count(c.getCallee().str()))
+        diags_.error(sourceLoc(c.getLoc()),
+                     cat("'", c.getCallee().str(),
+                         "' is @refutable: its claim need not hold, so no "
+                         "proof can call it (ADR 0102)"));
+    });
   }
 
   // A model defines each abstract function with the theory's type, its
@@ -10187,6 +10265,33 @@ class Gen {
                        fieldSource(fb->getOperand(0)));
   }
 
+  // Whether two buffers are different fixed array fields of one record, or
+  // of the records it holds, as `s.key` and `s.id` or `m.a.key` and `m.id`
+  // are. A record holds its arrays inline, each its own (ownArrays), so
+  // the two are apart (#1758). What a loan field reads is not the record's.
+  static bool distinctArrays(Value a, Value b) {
+    if (!mlir::isa<ArrayType>(a.getType()) ||
+        !mlir::isa<ArrayType>(b.getType()))
+      return false;
+    auto path = [](Value v, std::vector<llvm::StringRef> &out) -> Value {
+      while (auto f = v.getDefiningOp<FieldOp>()) {
+        Value rec = f->getOperand(0);
+        auto rt = mlir::dyn_cast<RecordType>(rec.getType());
+        std::optional<unsigned> i =
+            rt ? rt.fieldIndex(f.getField()) : std::nullopt;
+        if (!i || rt.isLentField(*i))
+          return Value();
+        out.push_back(f.getField());
+        v = rec;
+      }
+      std::reverse(out.begin(), out.end());
+      return v;
+    };
+    std::vector<llvm::StringRef> pa, pb;
+    Value ra = path(a, pa), rb = path(b, pb);
+    return ra && ra == rb && pa != pb;
+  }
+
   // Whether two buffers, or records holding buffers, are read through
   // paths of fields from one value that part at fields owning their
   // slices, as `m.kp.seps.slot` and `m.up.kids.slot` part at `kp` and
@@ -10232,6 +10337,8 @@ class Gen {
             !mlir::isa<SliceType>(vj.getType()))
           continue;
         Value bx = bufferOf(vi), by = bufferOf(vj);
+        if (bx && by && distinctArrays(bx, by))
+          continue;
         Value sx = storageBuffer(vi), sy = storageBuffer(vj);
         // Two views of one buffer, as a heap carved from one mapping holds
         // (#1018): apart when their spans do not overlap. One buffer
@@ -10419,7 +10526,9 @@ class Gen {
           continue;
         std::string what = argumentsFor(x, y, sig);
         Value bx = bufferOf(x.value), by = bufferOf(y.value);
-        if (bx && by && (distinctFields(bx, by) || apartOwned(bx, by)))
+        if (bx && by &&
+            (distinctFields(bx, by) || distinctArrays(bx, by) ||
+             apartOwned(bx, by)))
           continue;
         // A record of buffers, such as a slab, kept in one owner, and a
         // buffer kept in another.
@@ -10730,7 +10839,8 @@ class Gen {
                                   sig.params[i].name,
                                   "', which is 'out' or "
                                   "'inout'"));
-      if (!early && i + 1 < args.size() && !sig.params[i].spec)
+      if (!(early && i < early->size() && (*early)[i]) && i + 1 < args.size() &&
+          !sig.params[i].spec)
         made.add(*args[i], *c);
       if (!sema::hasModifier(sig.params[i].modifiers, "moved"))
         unconsume(*args[i]);
@@ -14668,21 +14778,27 @@ class Gen {
       key += cat(" by ", via->name);
     if (promised_.count(key))
       return std::nullopt;
-    // A concept whose subject is a type parameter is met only where the
-    // generic's constraints promise it. One whose subject is a concrete
-    // type made from type parameters, as `Heap.global t` for `Freeing
-    // (Heap.global t) t`, is decided like any other: its requirements are
-    // met by functions generic in those parameters, or not (#849).
-    if (!args.empty() && archetypes_.count(args[0]))
-      return cat("it is not promised by ", constraintsText(args[0]));
-    for (Type t : args)
-      if (archetypes_.count(t) && !isBlanketSubject(args[0]))
-        return cat("it is not promised by ", constraintsText(t));
+    // A concept the generic's constraints do not promise is decided like
+    // any other: its requirements are met by functions generic in the type
+    // parameters, whose own constraints the promises meet, or not (#849).
+    // So `Freeing (Heap.global t) t` holds for every t, and `Same t` for
+    // every t with `Ord t` when a `same (t : type where Ord t)` is in
+    // scope. Where nothing meets one at a type parameter itself, what is
+    // missing is the constraint.
+    auto notMet = [&](std::optional<std::string> why) {
+      if (why && !args.empty() && !isBlanketSubject(args[0]))
+        for (Type t : args)
+          if (archetypes_.count(t))
+            return std::optional<std::string>(
+                cat("it is not promised by ", constraintsText(t)));
+      return why;
+    };
     // A generic that meets a requirement only if its own arguments already
     // meet the concept would be circular (genericMeeting).
     if (deciding_.count(key) && meetingGeneric_)
       return "it would meet it only through itself";
-    if (auto it = met_.find(key); it != met_.end()) return it->second;
+    if (auto it = met_.find(key); it != met_.end())
+      return notMet(it->second);
     // An `include` that comes back to this concept adds nothing new.
     met_[key] = std::nullopt;
     deciding_.insert(key);
@@ -14716,7 +14832,7 @@ class Gen {
     if (!why)
       for (size_t i = queued; i < queuedLog_.size(); ++i)
         useChecks_.emplace(queuedLog_[i], key);
-    return why;
+    return notMet(why);
   }
 
   // An imported concept met at types of its own module, or built-in ones,
@@ -16278,12 +16394,158 @@ class Gen {
     return false;
   }
 
+  // What `generic` promises of each of its type parameters, as text: two
+  // generics whose parameters have the same name and the same text can share
+  // a stand-in for it.
+  //
+  // What is made at some stand-ins, `max<t>`, can tell apart only the
+  // promises that speak of those stand-ins alone: a concept is looked up by
+  // its arguments, and a promised function is called with arguments of its
+  // parameters' types. So each promise is part of the text of one parameter
+  // it speaks of, and is part of every parameter's when it speaks of none.
+  // It names the other parameters of its concept too, so their texts join
+  // that parameter's. `Freeing a k` is then a promise of `a`, and a generic
+  // without it still shares a stand-in for `k`.
+  const std::map<std::string, std::string> &
+  promisesOf(const sema::FuncSig &generic) {
+    std::ostringstream os;
+    os << fromModule(*generic.item) << ": "
+       << llvm::join(generic.typeParams, " ");
+    for (const syntax::NodePtr &p : generic.item->kids[0]->kids)
+      if (const Node *pred = wherePredicate(*p)) {
+        os << "; " << p->text << ": ";
+        syntax::dump(os, *pred);
+      }
+    auto [it, made] = promisesOf_.try_emplace(os.str());
+    std::map<std::string, std::string> &out = it->second;
+    if (!made)
+      return out;
+
+    PromisesAside aside(*this);
+    AdlScope adl(adlModule_, fromModule(*generic.item));
+    const std::vector<std::string> &params = generic.typeParams;
+    std::map<std::string, Type> bound;
+    for (const std::string &t : params) {
+      bound[t] = RecordType::get(&ctx_, t, {}, {});
+      standIns_.insert(bound[t]);
+      archetypes_[bound[t]] = {t, {}, {}};
+    }
+    // A constraint that names no type is reported by the check itself.
+    size_t errors = diags_.count();
+    promiseConstraints(generic, bound);
+    diags_.truncate(errors);
+
+    std::map<std::string, std::set<std::string>> own, joins;
+    auto add = [&](llvm::ArrayRef<Type> speaksOf, const std::string &text) {
+      std::vector<std::string> to;
+      for (Type t : speaksOf)
+        for (const std::string &p : params)
+          if (to.empty() && builtFrom(t, bound[p]))
+            to.push_back(p);
+      if (to.empty())
+        to = params;
+      for (const std::string &p : to) {
+        own[p].insert(text);
+        for (llvm::StringRef rest = text; !rest.empty();) {
+          llvm::StringRef word = rest.take_while(inName);
+          if (llvm::is_contained(params, word))
+            joins[p].insert(word.str());
+          rest = rest.drop_front(std::max<size_t>(word.size(), 1));
+        }
+      }
+    };
+    for (auto &[key, ca] : promisedArgs_)
+      add(ca.second, key);
+    for (const sema::FuncSig &r : promisedSigs_) {
+      std::vector<Type> takes;
+      takes.reserve(r.params.size());
+      for (const sema::Param &p : r.params)
+        takes.push_back(p.type);
+      add(takes,
+          cat(r.name, " : ", spellTypes(takes), " -> ", typeName(r.result)));
+    }
+    for (const std::string &t : params) {
+      std::set<std::string> joined = {t};
+      std::vector<std::string> todo = {t};
+      while (!todo.empty()) {
+        std::string p = std::move(todo.back());
+        todo.pop_back();
+        for (const std::string &q : joins[p])
+          if (joined.insert(q).second)
+            todo.push_back(q);
+      }
+      std::string &text = out[t];
+      for (const std::string &p : joined)
+        text += cat(p, ": ", llvm::join(own[p], ", "), "\n");
+    }
+    return out;
+  }
+
+  // Whether `t` is `part`, or a buffer or a record of it.
+  static bool builtFrom(Type t, Type part) {
+    if (t == part)
+      return true;
+    if (auto r = mlir::dyn_cast_or_null<RecordType>(t))
+      return llvm::any_of(r.getFieldTypes(),
+                          [&](Type f) { return builtFrom(f, part); });
+    if (auto a = mlir::dyn_cast_or_null<ArrayType>(t))
+      return builtFrom(a.getElementType(), part);
+    if (auto sl = mlir::dyn_cast_or_null<SliceType>(t))
+      return builtFrom(sl.getElementType(), part);
+    return false;
+  }
+
+  static bool inName(char c) {
+    return llvm::isAlnum(c) || c == '_' || c == '\'';
+  }
+
+  // Gives the stand-ins named as the type parameters are written, `t`, to
+  // the promises that most of the program's generics make of a `t`, so that
+  // few proofs are over a `t'`, and which ones does not depend on what is
+  // being proved.
+  void nameStandIns(llvm::ArrayRef<const sema::FuncSig *> generics) {
+    std::map<std::string, std::map<std::string, unsigned>> uses;
+    for (const sema::FuncSig *g : generics)
+      if (g->valueParams.empty())
+        for (const auto &[t, promises] : promisesOf(*g))
+          ++uses[t][promises];
+    for (const auto &[t, by] : uses) {
+      auto most = std::max_element(
+          by.begin(), by.end(),
+          [](const auto &a, const auto &b) { return a.second < b.second; });
+      standInOf_[{t, most->first}] = t;
+      standInNames_.insert(t);
+    }
+  }
+
+  // The name of the stand-in for the type parameter `t` of a generic that
+  // promises `promises` of it: one for each `t` and `promises`.
+  const std::string &standInName(const std::string &t,
+                                 const std::string &promises) {
+    std::string &name = standInOf_[{t, promises}];
+    if (name.empty()) {
+      name = t;
+      while (!standInNames_.insert(name).second)
+        name += '\'';
+      if (name != t)
+        standInFor_[name] = t;
+    }
+    return name;
+  }
+
   // Generates the body of `symbol`, a generic, once with each type
   // parameter standing for an unknown type: a record named after it with
   // no fields. A call with an argument of such a type resolves against the
   // requirements of the concepts its constraints promise, and nothing else
   // it can do with a value of that type than pass it on. The generated
   // function, and every instance it made, is thrown away.
+  //
+  // What a proof keeps is named after the stand-ins, `Same<t>.symmetric` or
+  // `max<t>`, and is shared by the generics whose parameters have the same
+  // names. That holds only while the same is promised of them, since which
+  // function a call or a concept finds at `t` depends on it: a generic that
+  // promises something else of its `t` has a stand-in of its own for it,
+  // `t'` (#1725, promisesOf).
   void checkDefinition(const std::string &symbol) {
     const sema::FuncSig &generic = sigs_.at(symbol);
     // A value parameter has no stand-in: `vec u8 n` is a type only for a
@@ -16293,7 +16555,8 @@ class Gen {
     AdlScope adl(adlModule_, fromModule(*generic.item));
     std::map<std::string, Type> bound;
     for (const std::string &t : generic.typeParams) {
-      Type a = RecordType::get(&ctx_, t, {}, {});
+      std::string name = standInName(t, promisesOf(generic).at(t));
+      Type a = RecordType::get(&ctx_, name, {}, {});
       bound[t] = a;
       archetypes_[a] = {t, {}, {}};
       standIns_.insert(a);
@@ -16348,6 +16611,14 @@ class Gen {
       notParametric(generic, "its signature applies a type-level "
                              "metaprogram to a type parameter");
     checking_ = false;
+    // An error names a type parameter as it is written, not its stand-in.
+    if (diags_.count() > errors && !standInFor_.empty()) {
+      std::vector<syntax::Diagnostic> made(diags_.errors().begin() + errors,
+                                           diags_.errors().end());
+      diags_.truncate(errors);
+      for (syntax::Diagnostic &d : made)
+        diags_.error(d.loc, sema::asWritten(d.message, standInFor_));
+    }
     // Nothing else the check made survives it.
     if (!kept.count(key))
       if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(key)) f.erase();
@@ -16688,74 +16959,86 @@ class Gen {
     // The instances the body made at the stand-ins are part of its proof;
     // the laws and contracts queued for the stand-ins are not proved, they
     // are what the proof assumes.
-    for (size_t i = pending; i < pendingInstances_.size(); ++i) {
-      std::string k = pendingInstances_[i];
-      auto it = sigs_.find(k);
-      if (it == sigs_.end()) continue;
-      // A concept's law or requirement contract at the stand-ins, such as
-      // `Ord<t>.irreflexive`, is assumed, not proved; a generic lemma's
-      // instance at them is part of the proof.
-      if (hasFlag(*it->second.item, "lemma") &&
-          promised_.count(llvm::StringRef(k).split('.').first.str()))
-        continue;
-      if (module_.lookupSymbol<mlir::func::FuncOp>(k))
-        continue;
-      if (isConcreteInstance(it->second)) {
-        atConcrete.push_back(k);
-        continue;
-      }
-      // An instance at concrete type arguments whose parameters still name
-      // a stand-in, such as a higher-order copy at a function parameter's,
-      // is an ordinary instance too: made outside the proof and kept, it is
-      // discharged by its generic's proof like any other (#770).
-      if (!it->second.typeArgs.empty() &&
-          llvm::none_of(it->second.typeArgs, [&](const auto &a) {
-            return mentionsStandIn(a.second);
-          })) {
+    size_t next = pending;
+    auto makePending = [&]() -> bool {
+      for (; next < pendingInstances_.size(); ++next) {
+        std::string k = pendingInstances_[next];
+        auto it = sigs_.find(k);
+        if (it == sigs_.end())
+          continue;
+        // A concept's law or requirement contract at the stand-ins, such as
+        // `Ord<t>.irreflexive`, is assumed, not proved; a generic lemma's
+        // instance at them is part of the proof.
+        if (hasFlag(*it->second.item, "lemma") &&
+            promised_.count(llvm::StringRef(k).split('.').first.str()))
+          continue;
+        if (module_.lookupSymbol<mlir::func::FuncOp>(k))
+          continue;
+        if (isConcreteInstance(it->second)) {
+          atConcrete.push_back(k);
+          continue;
+        }
+        // An instance at concrete type arguments whose parameters still name
+        // a stand-in, such as a higher-order copy at a function parameter's,
+        // is an ordinary instance too: made outside the proof and kept, it is
+        // discharged by its generic's proof like any other (#770).
+        if (!it->second.typeArgs.empty() &&
+            llvm::none_of(it->second.typeArgs, [&](const auto &a) {
+              return mentionsStandIn(a.second);
+            })) {
+          size_t errors = diags_.count();
+          bool saved = std::exchange(checking_, false);
+          genFunction(k);
+          checking_ = saved;
+          ordinary.push_back(k);
+          if (diags_.count() != errors) {
+            dropProof(generic, made, errors);
+            return false;
+          }
+          // Nothing that runs passes it a stand-in, and it calls the
+          // stand-in's `apply`, which has no code: codegen erases it with
+          // the proofs that call it (#1694).
+          if (llvm::any_of(it->second.params, [&](const sema::Param &p) {
+                return mentionsStandIn(p.type);
+              }))
+            if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(k))
+              f->setAttr("pia.at_stand_ins", b_.getUnitAttr());
+          kept.insert(k);
+          continue;
+        }
         size_t errors = diags_.count();
-        bool saved = std::exchange(checking_, false);
         genFunction(k);
-        checking_ = saved;
-        ordinary.push_back(k);
-        if (diags_.count() != errors)
-          return dropProof(generic, made, errors);
-        // Nothing that runs passes it a stand-in, and it calls the
-        // stand-in's `apply`, which has no code: codegen erases it with
-        // the proofs that call it (#1694).
-        if (llvm::any_of(it->second.params, [&](const sema::Param &p) {
-              return mentionsStandIn(p.type);
-            }))
-          if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(k))
-            f->setAttr("pia.at_stand_ins", b_.getUnitAttr());
-        kept.insert(k);
-        continue;
+        made.push_back(k);
+        if (diags_.count() != errors) {
+          dropProof(generic, made, errors);
+          return false;
+        }
+        // A callee made at the stand-ins that is itself proved only at each
+        // instance, as one that takes `size_of` a type parameter is, has no
+        // body that holds over sorts: the stand-in copy has a made-up size
+        // (#1292). The caller is proved at each instance too.
+        if (!perInstance_.empty()) {
+          std::string why = cat("it calls '", k, "', and ", perInstance_);
+          for (size_t i = 1; i < made.size(); ++i)
+            if (auto g = module_.lookupSymbol<mlir::func::FuncOp>(made[i]))
+              g.erase();
+          notParametric(generic, why);
+          return false;
+        }
+        // Another generic at the stand-ins is that generic's own proof over
+        // sorts with the sorts renamed: the verifier takes it as proved by
+        // that proof when there is one, and does not prove its body again
+        // in each generic that calls it, nor in every importer when the
+        // generic is imported (#714).
+        if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(k))
+          if (!f->hasAttr("pia.proved_by"))
+            f->setAttr("pia.stand_in_of",
+                       b_.getStringAttr(llvm::StringRef(k).split('<').first));
       }
-      size_t errors = diags_.count();
-      genFunction(k);
-      made.push_back(k);
-      if (diags_.count() != errors) return dropProof(generic, made, errors);
-      // A callee made at the stand-ins that is itself proved only at each
-      // instance, as one that takes `size_of` a type parameter is, has no
-      // body that holds over sorts: the stand-in copy has a made-up size
-      // (#1292). The caller is proved at each instance too.
-      if (!perInstance_.empty()) {
-        std::string why = cat("it calls '", k, "', and ", perInstance_);
-        for (size_t i = 1; i < made.size(); ++i)
-          if (auto g = module_.lookupSymbol<mlir::func::FuncOp>(made[i]))
-            g.erase();
-        notParametric(generic, why);
-        return;
-      }
-      // Another generic at the stand-ins is that generic's own proof over
-      // sorts with the sorts renamed: the verifier takes it as proved by
-      // that proof when there is one, and does not prove its body again
-      // in each generic that calls it, nor in every importer when the
-      // generic is imported (#714).
-      if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(k))
-        if (!f->hasAttr("pia.proved_by"))
-          f->setAttr("pia.stand_in_of",
-                     b_.getStringAttr(llvm::StringRef(k).split('<').first));
-    }
+      return true;
+    };
+    if (!makePending())
+      return;
     // Each requirement: an uninterpreted function of the concept's theory,
     // `Ord<t>.less`, and its contract as that theory's axiom.
     std::vector<std::string> &decls = made;
@@ -16859,6 +17142,10 @@ class Gen {
         made.push_back(axiom);
       }
     }
+    // What the laws and contracts call, such as a generic `helper x` that a
+    // requirement ensures, is part of the proof too.
+    if (!makePending())
+      return;
     for (const std::string &m : made) {
       auto f = module_.lookupSymbol<mlir::func::FuncOp>(m);
       if (!f) return;
@@ -17332,13 +17619,9 @@ class Gen {
   // or contract, which would need a proof.
   bool entails(const sema::FuncSig &a, const sema::FuncSig &b,
                const std::map<std::string, Type> &mapB) {
-    auto savedArch = std::move(archetypes_);
-    auto savedPromised = std::move(promised_);
-    auto savedFns = std::move(promisedFns_);
-    archetypes_.clear();
-    promised_.clear();
-      promisedArgs_.clear();
-    promisedFns_.clear();
+    // Those of a definition check this may be made in are put away: its
+    // proof would otherwise take a's promises as its own (keepGenericProof).
+    PromisesAside aside(*this);
     std::map<std::string, Type> boundA = standIns(a);
     for (auto &[t, ty] : boundA) archetypes_[ty] = {t, {}, {}};
     bool ok = promiseConstraints(a, boundA);
@@ -17355,9 +17638,6 @@ class Gen {
       // A predicate is entailed when a states it too (ADR 0035).
       for (const Node *q : preds) ok = ok && !predicateUnmet(*q, mapB);
     }
-    archetypes_ = std::move(savedArch);
-    promised_ = std::move(savedPromised);
-    promisedFns_ = std::move(savedFns);
     return ok;
   }
 
@@ -18761,15 +19041,20 @@ class Gen {
     return true;
   }
 
+  // Set while the value of a `mutable` local is a record literal: each
+  // array the literal holds needs storage of its own (#1770).
+  bool ownsArrays_ = false;
+
   // `{ r = x; g = 0 }`: the record type comes from the context or, failing
   // that, from the one record whose fields are exactly these.
   R genRecordLit(const Node &n, Type expected) {
+    bool own = std::exchange(ownsArrays_, false);
     if (n.flags == "tuple") {
       std::string generic = cat("__pia_tuple", n.kids.size());
       auto want = mlir::dyn_cast_or_null<RecordType>(expected);
       const sema::Instance *in = want ? types_.instanceOf(want) : nullptr;
       if (!in || in->generic != generic)
-        return genTuple(n, generic);
+        return genTuple(n, generic, own);
     }
     auto rt = mlir::dyn_cast_or_null<RecordType>(expected);
     if (rt && types_.isVariant(rt))
@@ -18856,15 +19141,23 @@ class Gen {
         sources.emplace_back(name.str(), &lv, c->value);
         continue;
       }
-      R v = genExpr(*init->kids[0], ft);
+      const Node &fv = *init->kids[0];
+      bool nested = own && fv.kind == NodeKind::RecordLit;
+      ownsArrays_ = nested;
+      R v = genExpr(fv, ft);
+      ownsArrays_ = false;
       if (!v) return v;
-      R c = coerce(*v, ft, *init->kids[0]);
+      R c = coerce(*v, ft, fv);
       if (!c) return c;
       // An array field is the record's own: one read from a mutable local
-      // is copied, so a later write to the local does not reach it.
-      const Node &fv = *init->kids[0];
-      if (auto at = mlir::dyn_cast<ArrayType>(ft);
-          at && !contract_ && !ghost_ && fv.kind == NodeKind::Name)
+      // is copied, so a later write to the local does not reach it. A
+      // mutable record's are copied from anywhere, so a write to the record
+      // does not reach what it was built from (#1770).
+      if (own && !contract_ && !ghost_) {
+        if (!nested && !makesArrays(fv))
+          c->value = ownArrays(loc(fv), c->value);
+      } else if (auto at = mlir::dyn_cast<ArrayType>(ft);
+                 at && !contract_ && !ghost_ && fv.kind == NodeKind::Name)
         if (BindingPtr fb = lookup(fv.text); fb && fb->writable && !fb->isParam) {
           Value storage = create<RegionOp>(loc(fv), at);
           create<CopyOp>(loc(fv), c->value, storage);
@@ -18880,8 +19173,9 @@ class Gen {
   }
 
   // `(a, b)` where no tuple type is expected: its type is the tuple of its
-  // elements' types (ADR 0112).
-  R genTuple(const Node &n, const std::string &generic) {
+  // elements' types (ADR 0112). `own` is genRecordLit's: whether each array
+  // needs storage of the tuple's own.
+  R genTuple(const Node &n, const std::string &generic, bool own) {
     llvm::SmallVector<Value> fields;
     llvm::SmallVector<Type> types;
     std::vector<std::tuple<std::string, const Node *, Value>> sources;
@@ -18890,6 +19184,8 @@ class Gen {
       R v = genExpr(*f->kids[0], Type());
       if (!v)
         return v;
+      if (own && !contract_ && !ghost_ && !makesArrays(*f->kids[0]))
+        v->value = ownArrays(loc(*f->kids[0]), v->value);
       made.add(*f->kids[0], *v);
       fields.push_back(v->value);
       types.push_back(v->type);
@@ -19189,6 +19485,10 @@ class Gen {
             it->first.second[key.size()] == '.')
           moved_.erase(it->second);
       Location l = loc(n);
+      // Copied, as a whole record assigned is: `w.y <- w.x` leaves the two
+      // apart (#1770).
+      if (!specValue && !contract_ && !ghost_)
+        c->value = ownArrays(l, c->value);
       llvm::SmallVector<Value> fields;
       for (auto [j, name] : llvm::enumerate(rt.getFieldNames()))
         fields.push_back(j == *i ? c->value
@@ -29469,6 +29769,9 @@ class Gen {
                       !constantElements(valueNode);
       ownStorage = isMut || computed || isSpecLet || isZeros(valueNode);
     }
+    // A pattern's `inout` binder is a loan of its source, not a copy.
+    bool ownsRecord = sema::hasModifier(modifiers, "mutable") && !contract_ &&
+                      !ghost_ && !isSpecLet && !refLets_.count(&n);
     R v;
     if (ownStorage && isSpecLet) {
       // Its value is specification, which may read other spec state, and
@@ -29490,7 +29793,9 @@ class Gen {
       const Node *savedRefLet = refLet_;
       if (valueNode.kind == NodeKind::Index)
         refLet_ = &valueNode;
+      ownsArrays_ = ownsRecord && valueNode.kind == NodeKind::RecordLit;
       v = genExpr(valueNode, declared);
+      ownsArrays_ = false;
       refLet_ = savedRefLet;
       // Arrays are values: a local bound to another array's storage, a
       // name or a field of one, gets a copy, so a later write to the
@@ -29503,6 +29808,11 @@ class Gen {
         v = TV{storage, at};
         ownStorage = true;
       }
+      // So is a record's array: a write to one of a `mutable` record
+      // reaches nothing the record was built from (#1770).
+      if (v && ownsRecord && valueNode.kind != NodeKind::RecordLit &&
+          !makesArrays(valueNode))
+        v->value = ownArrays(loc(valueNode), v->value);
     }
     if (!v) return v;
     if (declared) {
@@ -30054,6 +30364,13 @@ class Gen {
   // reason when it is not (ADR 0034).
   std::map<std::string, const Node *> concepts_;
   std::map<std::string, std::optional<std::string>> met_;
+  // What each generic promises of its type parameters, by its module and
+  // constraints (promisesOf); the stand-in for each type parameter and the
+  // promises of it; and the names those have taken (#1725).
+  std::map<std::string, std::map<std::string, std::string>> promisesOf_;
+  std::map<std::pair<std::string, std::string>, std::string> standInOf_;
+  std::set<std::string> standInNames_;
+  std::map<std::string, std::string> standInFor_; // `t` by `t'`
   // Lemmas made for concepts' laws and requirement contracts.
   std::deque<syntax::NodePtr> synthesized_;
   // Each law lemma's goal, naming the law and the concept's arguments.
@@ -30089,6 +30406,25 @@ class Gen {
   std::map<std::string, std::pair<std::string, std::vector<Type>>> promisedArgs_;
   std::map<std::string, std::vector<sema::FuncSig *>> promisedFns_;
   std::deque<sema::FuncSig> promisedSigs_;
+  // The promises of the generic being checked, put away while another's are
+  // looked at, and put back.
+  struct PromisesAside {
+    Gen &gen;
+    decltype(Gen::archetypes_) archetypes;
+    decltype(Gen::promised_) promised;
+    decltype(Gen::promisedArgs_) args;
+    decltype(Gen::promisedSigs_) sigs;
+    decltype(Gen::promisedFns_) fns;
+    explicit PromisesAside(Gen &gen) : gen(gen) { swap(); }
+    ~PromisesAside() { swap(); }
+    void swap() {
+      std::swap(archetypes, gen.archetypes_);
+      std::swap(promised, gen.promised_);
+      std::swap(args, gen.promisedArgs_);
+      std::swap(sigs, gen.promisedSigs_);
+      std::swap(fns, gen.promisedFns_);
+    }
+  };
   // Each written function name and the symbols it may call (ADR 0034).
   std::map<std::string, std::vector<std::string>> overloads_;
   // The concepts and arguments being decided (unmet), and whether a
@@ -30157,7 +30493,8 @@ mlir::OwningOpRef<mlir::ModuleOp>
 generateOnce(const syntax::Node &program, std::string_view filename,
              mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
              const Options &options,
-             std::vector<TypeTheoryReq> *discoveredTypeTheories = nullptr);
+             std::vector<TypeTheoryReq> *discoveredTypeTheories = nullptr,
+             bool copies = true);
 mlir::OwningOpRef<mlir::ModuleOp>
 generateWithTypeTheories(const syntax::Node &program, std::string_view filename,
                          mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
@@ -30543,7 +30880,7 @@ mlir::OwningOpRef<mlir::ModuleOp>
 generateOnce(const syntax::Node &program, std::string_view filename,
              mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
              const Options &options,
-             std::vector<TypeTheoryReq> *discoveredTypeTheories) {
+             std::vector<TypeTheoryReq> *discoveredTypeTheories, bool copies) {
   // Region parameters (ADR 0042, step 2) are erased into marks first.
   syntax::NodePtr erased;
   RegionInfo regions;
@@ -30576,8 +30913,10 @@ generateOnce(const syntax::Node &program, std::string_view filename,
   if (hasTheories(source)) {
     syntax::NodePtr flat = syntax::clone(source);
     TheoryInfo info;
+    info.copies = copies;
     flattenTheories(*flat, diags, &info);
     if (diags.hasErrors()) return nullptr;
+    const bool copied = copies && !info.witnesses.empty();
     info.targetOf = std::move(targetOf);
     // Trust grants, `import T trusting`, for --trust-report.
     llvm::SmallVector<mlir::Attribute> grants;
@@ -30590,7 +30929,23 @@ generateOnce(const syntax::Node &program, std::string_view filename,
     gen.setTypeTheoryRequests(discoveredTypeTheories);
     gen.setRegionInfo(regions);
     gen.setTrusted(isTrustedFile(program));
+    const size_t before = diags.count();
+    const size_t requests =
+        discoveredTypeTheories ? discoveredTypeTheories->size() : 0;
     auto module = gen.run(*flat);
+    // A copy in a model only explains a failed goal, and may be refused
+    // where the program is not, such as when it makes a value of a type that
+    // holds the theory's sort (#1807); an error in a function shows again in
+    // its copy too. So only what the program says without them counts.
+    if (copied && diags.count() > before) {
+      diags.truncate(before);
+      if (discoveredTypeTheories)
+        discoveredTypeTheories->erase(discoveredTypeTheories->begin() +
+                                          requests,
+                                      discoveredTypeTheories->end());
+      return generateOnce(program, filename, ctx, diags, options,
+                          discoveredTypeTheories, /*copies=*/false);
+    }
     if (module && !grants.empty())
       (*module)->setAttr("pia.trusting", mlir::ArrayAttr::get(&ctx, grants));
     return module;

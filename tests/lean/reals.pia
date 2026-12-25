@@ -19,7 +19,7 @@ let lemma halves (x : real) (n : int) : unit
   ensures half x + half x = x && real n * 0.25 >= 0.0
 = by lean Reals.halves
 
-let theory Grow = sig
+let theory Grow @allow(trivial_model) = sig
   let sort cell
   let spec size : (c : cell) -> real
   let spec rate : (x : real) -> real

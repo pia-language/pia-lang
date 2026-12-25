@@ -1,0 +1,51 @@
+(* A `mutable` record's arrays are its own (#1770), run as a program: a
+   write to one reaches neither the parameter, record or field it was built
+   from nor the record's other arrays (#1758). Its exit status has a bit
+   for each that gives the wrong answer. *)
+let two = type { x : [u8; 4]; y : [u8; 4] }
+
+let put (a : inout mutable [u8]) : unit
+  requires len a = 4
+  ensures a.[0] = 1
+= a.[0] <- 1
+
+let shift (a : inout mutable [u8]) (b : [u8]) : unit
+  requires len a = 4 && len b = 4
+  ensures forall (k in 0 .. 3). a.[k + 1] = b.[k]
+= for i in 0 .. 3
+    invariant len a = 4 && (forall (k in 0 .. i). a.[k + 1] = b.[k])
+  do a.[i + 1] <- b.[i] done
+
+let of_param (l : [u8; 4]) : unit
+= let w : mutable two = { x = l; y = l } in
+  put w.x
+
+let of_record (v : two) : unit
+= let w : mutable two = v in
+  put w.x
+
+let of_field (v : inout mutable two) : u8
+  ensures result = old v.x.[0]
+= v.y <- v.x;
+  put v.x;
+  v.y.[0]
+
+(** Reads `y` while it writes `x`, which starts as a copy of it. *)
+let shifted (l : [u8; 4]) : u8
+  ensures result = l.[2]
+= let w : mutable two = { x = l; y = l } in
+  shift w.x w.y;
+  w.x.[3]
+
+let main () : u8
+  ensures result = 0
+= let l : mutable [u8; 4] = zeros in
+  l.[2] <- 9;
+  of_param l;
+  let v : mutable two = { x = l; y = l } in
+  of_record v;
+  let a = if l.[0] = 0 then 0u8 else 1u8 in
+  let b = if v.x.[0] = 0 then 0u8 else 2u8 in
+  let c = if of_field v = 0 then 0u8 else 4u8 in
+  let d = if shifted l = 9 then 0u8 else 8u8 in
+  a + b + c + d

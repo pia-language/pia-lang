@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "verify/Budget.h"
 #include "verify/Presburger.h"
 #include "verify/ProofMemory.h"
 #include "z3++.h"
@@ -62,6 +63,9 @@ struct Options {
   // The solver signature of the code deciding the goals (ADR 0115,
   // //tools/pia-solve:signature), which keys the proof cache.
   std::string signature;
+  // What this goal shares with others, or null (Budget.h). It bounds the
+  // time as well, so the queries get no timer of their own.
+  Budget *budget = nullptr;
 };
 
 // The sort of a symbol a counterexample reports.
@@ -82,6 +86,7 @@ struct Query {
   // The symbols a counterexample reports, in the order it reports them.
   std::vector<Symbol> symbols;
   bool truncated = false;           // an unfolding stopped at the fuel
+  bool lostSpecCall = false;        // a spec function's call has any value
   std::vector<std::string> axioms;  // the axioms it was given
   std::vector<std::string> assumes; // the `assume`s it asserts
   // A generic's proof over sorts (ADR 0043): which axioms it used is not
@@ -189,6 +194,8 @@ bool leadCounterexample(const std::string &script,
                         bool quantifiesBuffers, bool opaqueOk,
                         const Options &options,
                         std::vector<std::string> &values, Stats &stats);
+// A bit-vector's unsigned value, in decimal, read as signed.
+std::string signedDecimal(const std::string &unsignedDecimal, unsigned width);
 // The values a model gives the symbols a counterexample reports, with
 // bit-vectors of `width` bits read as signed.
 std::vector<std::string> modelValues(z3::context &ctx, z3::model &m,

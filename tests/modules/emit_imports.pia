@@ -1,0 +1,53 @@
+(* `piac --emit=imports` lists what a build tool orders modules by (ADR
+   0138): the module, the interfaces it provides and the ones it imports.
+   None of them need exist yet, and a theory of the file's own that it
+   imports is not another module's.
+// RUN: piac --emit=imports %s | FileCheck --match-full-lines %s
+// RUN: piac --emit=imports -o %t/list %s
+// RUN: FileCheck --match-full-lines %s < %t/list
+// RUN: piac --emit=imports %S/Inputs/pixels.pia | FileCheck --check-prefix=NONE --match-full-lines %s
+// RUN: echo "import Geometry" > %t/bare.pia
+// RUN: not piac --emit=imports %t/bare.pia 2>&1 | FileCheck --check-prefix=BARE %s
+// RUN: not piac --emit=imports --verify %s 2>&1 | FileCheck --check-prefix=USAGE %s
+*)
+@trusted
+module Paint.Canvas : Draw, C
+
+import Image.Pixels.Ops
+import Not.Built.Yet as Y
+import Some.Theory.T trusting
+import Small
+
+interface Draw = sig
+  let half : (a : u8) -> u8
+    ensures result <= a
+end
+
+interface C @abi(c) = sig
+  let half : (a : u8) -> u8
+end
+
+let theory Small = sig
+  let spec f : (x : u8) -> u8
+end
+
+let half (a : u8) : u8 = a / 2
+
+(*
+// CHECK:      module Paint.Canvas
+// CHECK-NEXT: interface Draw
+// CHECK-NEXT: interface C
+// CHECK-NEXT: import Image.Pixels.Ops
+// CHECK-NEXT: import Not.Built.Yet
+// CHECK-NEXT: import Some.Theory.T trusting
+// CHECK-NOT:  {{.+}}
+
+// NONE:      module Image.Pixels
+// NONE-NEXT: interface Ops
+// NONE-NEXT: interface C
+// NONE-NOT:  {{.+}}
+
+// BARE: bare.pia:1:1: error: 'import Geometry' names no interface
+
+// USAGE: usage: piac
+*)

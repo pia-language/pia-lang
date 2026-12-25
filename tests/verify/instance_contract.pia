@@ -1,0 +1,47 @@
+(* An instance is discharged by its generic's proof only when the contracts
+   of what it calls mean the same at its types (#1724). `both` calls `tot`,
+   whose contract names `count`: the generic one, 5, in the proof of
+   `both`, and the more specific one, 50, at `pile u8`. So `both<u16>` is
+   an instance of the proof, and `both<u8>` is proved on its own, and
+   fails. The same through a spec function, `twice`, which is unfolded.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let meta Counted (a : type) : concept = sig
+  let count : (x : a) -> u8
+    ensures result <= 100
+end
+
+let pile = let (t : type) => type { n : u8; e : t }
+let count (t : type) (x : pile t) : u8 ensures result = 5 = 5
+let count (x : pile u8) : u8 ensures result = 50 = 50
+
+let tot (a : type where Counted a) (x : a) : u8
+  ensures result = count x
+= count x
+
+let both (t : type) (x : pile t) : u8
+  ensures result <= 5
+= tot x
+
+let spec twice (a : type where Counted a) (x : a) : int = count x + count x
+
+let tot2 (a : type where Counted a) (x : a) : u8
+  ensures result + result = twice x
+= count x
+
+let both2 (t : type) (x : pile t) : u8
+  ensures result <= 5
+= tot2 x
+
+let at_u16 (x : pile u16) : u8 ensures result <= 5 = both x
+let at_u8 (x : pile u8) : u8 ensures result <= 5 = both x
+let at_u16b (x : pile u16) : u8 ensures result <= 5 = both2 x
+let at_u8b (x : pile u8) : u8 ensures result <= 5 = both2 x
+
+(*
+// CHECK-DAG: proved: 'both<u16>' is an instance of the generic proof of 'both'
+// CHECK-DAG: proved: 'both2<u16>' is an instance of the generic proof of 'both2'
+// CHECK-DAG: instance_contract.pia:23:{{[0-9]+}}: failed: the postcondition holds
+// CHECK-DAG: instance_contract.pia:33:{{[0-9]+}}: failed: the postcondition holds
+// CHECK: 2 failed
+*)

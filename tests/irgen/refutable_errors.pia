@@ -1,0 +1,28 @@
+(* What `@refutable` marks (ADR 0102, section 3): a lemma with one claim
+   and no proof, which nothing may call.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+// RUN: not piac --emit=mlir %S/Inputs/refutable_call.pia 2>&1 | FileCheck --check-prefix=CALL %s
+*)
+
+(* CHECK: refutable_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: a '@refutable' lemma has one 'ensures', the claim that must not follow from the axioms
+*)
+@refutable
+let lemma two (x : u8) : unit
+  ensures x = 0
+  ensures x = 1
+= ()
+
+(* CHECK: refutable_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: a '@refutable' lemma has no proof, since what shows it is a model where its claim is false: end it with '= ()'
+*)
+@refutable
+let lemma proved (x : u8) : unit
+  ensures x = 0
+= assert x = 0
+
+(* CHECK: refutable_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: '@refutable' marks a lemma, '@refutable let lemma name ...'
+*)
+@refutable
+let f (x : u8) : u8 = x
+
+(* CALL: refutable_call.pia:8:{{[0-9]+}}: error: 'zero' is @refutable: its claim need not hold, so no proof can call it (ADR 0102)
+*)

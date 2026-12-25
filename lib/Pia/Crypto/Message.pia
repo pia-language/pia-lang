@@ -1,0 +1,116 @@
+(* Pia.Crypto.Message: byte strings as values that a proof can name.
+
+   A hash is a function of the bytes it is given, however a program holds
+   them. The theory `Bytes` has a sort for a string of bytes and says that
+   two buffers with the same bytes are `seen` as the same string, so a spec
+   function of a string gives one answer for both. The concept `Message` is
+   what a hash is specified over: anything with a length and bytes, such as
+   a record of the strings and hashes that a standard joins together, so a
+   hash of a hash is written as the standard writes it, with no buffer. *)
+module Pia.Crypto.Message : Messages
+
+interface Messages = sig
+  let theory Bytes
+  let meta Message : concept
+  (** A string as a message. *)
+  let text = type { b : Bytes.seq }
+  let spec whole : (m : [u8]) -> text
+  let spec span : (m : text) -> usize
+  let spec byte : (m : text) -> (i : usize) -> u8
+  (** p and m hold x's bytes, one after the other. *)
+  let spec split : (t : type where Message t) -> (x : t) -> (p : [u8]) -> (m : [u8]) -> bool
+  let lemma joined : (t : type where Message t) -> (x : t) -> (p : [u8]) -> (m : [u8]) -> unit
+    requires len p <= 65536 && len m <= 1152921504606846975 && span x = len p + len m
+    requires forall (i in 0 .. len p). p.[i] = byte x i
+    requires forall (i in 0 .. len m). m.[i] = byte x (len p + i)
+    ensures split<t> x p m
+  let lemma split_size : (t : type where Message t) -> (x : t) -> (p : [u8]) -> (m : [u8]) -> unit
+    requires split<t> x p m
+    ensures len p <= 65536 && len m <= 1152921504606846975 && span x = len p + len m
+  let lemma in_front : (t : type where Message t) -> (x : t) -> (p : [u8]) -> (m : [u8]) -> (i : usize) -> unit
+    requires split<t> x p m && i < len p
+    ensures p.[i] = byte x i
+  let lemma in_back : (t : type where Message t) -> (x : t) -> (p : [u8]) -> (m : [u8]) -> (i : usize) -> unit
+    requires split<t> x p m && i < len m
+    ensures m.[i] = byte x (len p + i)
+  (** What a buffer holds, from byte n on. *)
+  let lemma seen_bytes : (m : [u8]) -> (n : usize) -> unit
+    requires n <= len m
+    ensures forall (i in 0 .. len m - n). m.[n + i] = Bytes.at (Bytes.seen m) (n + i)
+  (** A buffer cut in two holds the string it did. *)
+  let lemma halves : (m : [u8]) -> (n : usize) -> unit
+    requires len m <= 1152921504606846975 && n <= len m && n <= 65536
+    ensures split (whole m) m.[0 .. n] m.[n .. len m]
+end
+
+let theory Bytes = sig
+  let sort seq
+  let spec size : (s : seq) -> usize
+  let spec at : (s : seq) -> (i : usize) -> u8
+  (** The bytes a buffer holds. *)
+  let spec seen : (b : [u8]) -> seq
+  let axiom seen_size (b : [u8]) @trigger(seen b) ensures size (seen b) = len b
+  let axiom seen_at (b : [u8]) (i : usize) @trigger(at (seen b) i)
+    requires i < len b
+    ensures at (seen b) i = b.[i]
+  let axiom same (a : [u8]) (b : [u8]) @trigger(seen a, seen b)
+    requires len a = len b && forall (i in 0 .. len a). a.[i] = b.[i]
+    ensures seen a = seen b
+end
+
+let model slices : Bytes = struct
+  let sort seq = [u8]
+  let spec size (s : [u8]) : usize = len s
+  let spec at (s : [u8]) (i : usize) : u8 = if i < len s then s.[i] else 0
+  let spec seen (b : [u8]) : [u8] = b
+end
+
+(** A message: how many bytes, and byte i, which means something below that. *)
+let meta Message (t : type) : concept = sig
+  let spec span : (m : t) -> usize
+  let spec byte : (m : t) -> (i : usize) -> u8
+end
+
+let text = type { b : Bytes.seq }
+(** The string a buffer holds, as a message. *)
+let spec whole (m : [u8]) : text = { b = Bytes.seen m }
+
+let spec span (m : text) : usize = Bytes.size m.b
+let spec byte (m : text) (i : usize) : u8 = Bytes.at m.b i
+
+(* A program's side: two slices that hold a message. *)
+let spec split (t : type where Message t) (x : t) (p : [u8]) (m : [u8]) : bool @opaque
+= len p <= 65536 && len m <= 1152921504606846975 && span x = len p + len m
+  && (forall (e in 0 .. len p). p.[e] = byte x e)
+  && (forall (e in 0 .. len m). m.[e] = byte x (len p + e))
+
+let lemma joined (t : type where Message t) (x : t) (p : [u8]) (m : [u8]) : unit
+  with split
+= ()
+
+let lemma split_size (t : type where Message t) (x : t) (p : [u8]) (m : [u8]) : unit
+  with split
+= ()
+
+let lemma in_front (t : type where Message t) (x : t) (p : [u8]) (m : [u8]) (i : usize) : unit
+  with split
+= ()
+
+let lemma in_back (t : type where Message t) (x : t) (p : [u8]) (m : [u8]) (i : usize) : unit
+  with split
+= ()
+
+(* A buffer read as a string has the buffer's own bytes, all of them. *)
+let lemma seen_byte (m : [u8]) (i : usize) : unit
+  requires i < len m
+  ensures m.[i] = Bytes.at (Bytes.seen m) i
+= ()
+
+let lemma seen_bytes (m : [u8]) (n : usize) : unit
+= for i in 0 .. len m - n
+    invariant forall (j in 0 .. i). m.[n + j] = Bytes.at (Bytes.seen m) (n + j)
+  do seen_byte m (n + i) done
+
+let lemma halves (m : [u8]) (n : usize) : unit
+  with split
+= seen_bytes m n; seen_bytes m 0

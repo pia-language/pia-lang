@@ -1,0 +1,51 @@
+(* Runs Pia.Crypto's compiled code for crypto_run_test.cpp, which gives it
+   its standards' examples and compares it with HACL* and mldsa-native. Each
+   takes the message whole and hands it over cut in two at `n`, as a caller
+   with a prefix in one buffer and a long message in another does. *)
+module CryptoRun : Run
+
+import Pia.Crypto.Message.Messages as M
+import Pia.Crypto.Sha256.Sha256
+import Pia.Crypto.Sha512.Sha512
+import Pia.Crypto.Keccak.Keccak
+import Pia.Crypto.Ed25519.Verify.Verify as Ed
+import Pia.Crypto.MlDsa.Verify.Verify as Ml
+
+(* What crypto_run_test.cpp calls, by their C names. *)
+interface Run @abi(c) = sig
+  let crypto_sha256 : (m : [u8]) -> (d : inout mutable [u8; 32]) -> unit
+    requires len m <= 1000000
+  let crypto_sha512 : (m : [u8]) -> (n : usize) -> (d : inout mutable [u8; 64]) -> unit
+    requires len m <= 1000000 && n <= len m && n <= 1024
+  let crypto_shake128 : (m : [u8]) -> (n : usize) -> (d : inout mutable [u8]) -> unit
+    requires len m <= 1000000 && n <= len m && n <= 1024 && len d <= 1000000
+  let crypto_shake256 : (m : [u8]) -> (n : usize) -> (d : inout mutable [u8]) -> unit
+    requires len m <= 1000000 && n <= len m && n <= 1024 && len d <= 1000000
+  let crypto_ed25519 : (key : [u8; 32]) -> (m : [u8]) -> (n : usize) -> (sign : [u8; 64]) -> bool
+    requires len m <= 1000000 && n <= len m && n <= 1024
+  let crypto_mldsa65 : (key : [u8; 1952]) -> (context : [u8]) -> (m : [u8]) -> (n : usize) -> (sign : [u8; 3309]) -> bool
+    requires len context <= 255 && len m <= 1000000 && n <= len m && n <= 1024
+end
+
+let crypto_sha256 (m : [u8]) (d : inout mutable [u8; 32]) : unit
+= Pia.Crypto.Sha256.hash m d
+
+let crypto_sha512 (m : [u8]) (n : usize) (d : inout mutable [u8; 64]) : unit
+= M.halves m n;
+  Pia.Crypto.Sha512.hash (M.whole m) m.[0 .. n] m.[n .. len m] d
+
+let crypto_shake128 (m : [u8]) (n : usize) (d : inout mutable [u8]) : unit
+= M.halves m n;
+  Pia.Crypto.Keccak.shake 168 (M.whole m) m.[0 .. n] m.[n .. len m] d
+
+let crypto_shake256 (m : [u8]) (n : usize) (d : inout mutable [u8]) : unit
+= M.halves m n;
+  Pia.Crypto.Keccak.shake 136 (M.whole m) m.[0 .. n] m.[n .. len m] d
+
+let crypto_ed25519 (key : [u8; 32]) (m : [u8]) (n : usize) (sign : [u8; 64]) : bool
+= M.halves m n;
+  Ed.verify key (M.whole m) m.[0 .. n] m.[n .. len m] sign
+
+let crypto_mldsa65 (key : [u8; 1952]) (context : [u8]) (m : [u8]) (n : usize) (sign : [u8; 3309]) : bool
+= M.halves m n;
+  Ml.verify key context (M.whole m) m.[0 .. n] m.[n .. len m] sign

@@ -7593,9 +7593,10 @@ std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
   }
   // Every caller of a Pia link symbol is in the unit, so LLVM may inline
   // it, specialise it or drop it once inlined everywhere.
-  for (llvm::GlobalValue &g : unit->global_values())
-    if (!g.isDeclaration() && g.getName().starts_with("__pia$"))
-      g.setLinkage(llvm::GlobalValue::InternalLinkage);
+  if (!options.keepLinkSymbols)
+    for (llvm::GlobalValue &g : unit->global_values())
+      if (!g.isDeclaration() && g.getName().starts_with("__pia$"))
+        g.setLinkage(llvm::GlobalValue::InternalLinkage);
   markEffects(*unit);
   keepBoundingAssumes(*unit);
   // Each module's TSO accesses are checked again after the unit's

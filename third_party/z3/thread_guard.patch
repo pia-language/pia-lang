@@ -1,0 +1,161 @@
+diff --git a/src/api/api_stats.cpp b/src/api/api_stats.cpp
+--- a/src/api/api_stats.cpp
++++ b/src/api/api_stats.cpp
+@@ -134,3 +134,15 @@
+     }
+ 
+ }
++
++// pia-lang: memory::set_thread_guard, for a program that solves on threads
++// of its own and bounds each. `stop` points to a std::atomic<bool>.
++extern "C" void Z3_API pia_z3_thread_guard(void const* stop, uint64_t max_bytes, unsigned ms) {
++    memory::set_thread_guard(static_cast<std::atomic<bool> const*>(stop), static_cast<size_t>(max_bytes), ms);
++}
++
++// 0 while the thread's guard lets it run, 1 once `stop` was set, 2 past its
++// memory, 3 past its deadline.
++extern "C" int Z3_API pia_z3_thread_stopped() {
++    return memory::thread_stop_reason();
++}
+diff --git a/src/util/memory_manager.cpp b/src/util/memory_manager.cpp
+--- a/src/util/memory_manager.cpp
++++ b/src/util/memory_manager.cpp
+@@ -7,6 +7,7 @@
+ #include<iostream>
+ #include<stdlib.h>
+ #include<climits>
++#include<chrono>
+ #include<vector>
+ #include<algorithm>
+ #include "util/mutex.h"
+@@ -219,7 +220,9 @@
+ #endif
+ }
+ 
+ unsigned long long memory::get_allocation_count() {
++    // pia-lang: under the lock its writers hold.
++    lock_guard lock(*g_memory_mux);
+     return g_memory_alloc_count;
+ }
+ 
+@@ -266,7 +269,53 @@
+ thread_local long long g_memory_thread_alloc_size    = 0;
+ thread_local long long g_memory_thread_alloc_count   = 0;
+ 
++// pia-lang: the thread's guard (memory::set_thread_guard). g_thread_held is
++// what the thread allocated less what it freed, up to the last
++// synchronization. A tripped guard points to a flag that is always set.
++static thread_local long long g_thread_held = 0;
++static thread_local long long g_thread_limit = 0;
++static thread_local bool g_thread_timed = false;
++static thread_local std::chrono::steady_clock::time_point g_thread_deadline;
++static thread_local unsigned g_thread_polls = 0;
++static thread_local memory::thread_stop g_thread_why = memory::running;
++static std::atomic<bool> const g_always_stopped(true);
++constinit thread_local std::atomic<bool> const* memory::g_thread_stop = nullptr;
++
++void memory::set_thread_guard(std::atomic<bool> const* stop, size_t max_size, unsigned ms) {
++    g_thread_stop = stop;
++    g_thread_why = running;
++    g_thread_limit = !stop || max_size == 0 ? 0 : g_thread_held + g_memory_thread_alloc_size + static_cast<long long>(max_size);
++    g_thread_timed = stop && ms != 0;
++    g_thread_polls = 0;
++    if (g_thread_timed)
++        g_thread_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
++}
++
++memory::thread_stop memory::thread_stop_reason() {
++    if (g_thread_why != running)
++        return g_thread_why;
++    return thread_stopped() ? (g_thread_why != running ? g_thread_why : by_request) : running;
++}
++
++void memory::trip_thread_guard(thread_stop why) {
++    g_thread_why = why;
++    g_thread_stop = &g_always_stopped;
++}
++
++bool memory::past_thread_deadline() {
++    // The clock is read at one poll in 256.
++    if (!g_thread_timed || (++g_thread_polls & 255) != 0)
++        return false;
++    if (std::chrono::steady_clock::now() < g_thread_deadline)
++        return false;
++    trip_thread_guard(by_deadline);
++    return true;
++}
++
+ static void synchronize_counters(bool allocating) {
++    g_thread_held += g_memory_thread_alloc_size;
++    if (allocating && g_thread_limit != 0 && g_thread_held > g_thread_limit)
++        memory::trip_thread_guard(memory::by_memory);
+ #ifdef PROFILE_MEMORY
+     g_synch_counter++;
+ #endif
+diff --git a/src/util/memory_manager.h b/src/util/memory_manager.h
+--- a/src/util/memory_manager.h
++++ b/src/util/memory_manager.h
+@@ -18,6 +18,7 @@
+ --*/
+ #pragma once
+ 
++#include<atomic>
+ #include<cstdlib>
+ #include<memory>
+ #include<ostream>
+@@ -71,6 +72,18 @@
+     static unsigned long long get_max_used_memory();
+     static unsigned long long get_allocation_count();
+     static unsigned long long get_max_memory_size();
++    // pia-lang: a guard on what the calling thread does, until the next call.
++    // Every resource limit the thread polls reports cancellation once `stop`
++    // is set (by any thread), once the thread holds `max_size` more bytes
++    // than it does now, or `ms` milliseconds from now; 0 is no limit, and a
++    // null `stop` is no guard. No timer thread is started.
++    enum thread_stop { running, by_request, by_memory, by_deadline };
++    static void set_thread_guard(std::atomic<bool> const* stop, size_t max_size, unsigned ms);
++    static thread_stop thread_stop_reason();
++    static bool thread_stopped() {
++        return g_thread_stop && (g_thread_stop->load(std::memory_order_relaxed) || past_thread_deadline());
++    }
++    static void trip_thread_guard(thread_stop why);
+     // temporary hack to avoid out-of-memory crash in z3.exe
+     static void exit_when_out_of_memory(bool flag, char const * msg);
+ 
+@@ -103,6 +116,8 @@
+     };
+ 
+ private:
++    static constinit thread_local std::atomic<bool> const* g_thread_stop;
++    static bool past_thread_deadline();
+     static initializer_registration * g_initializer_registrations;
+     static finalizer_registration * g_finalizer_registrations;
+     static void run_initializers();
+diff --git a/src/util/rlimit.cpp b/src/util/rlimit.cpp
+--- a/src/util/rlimit.cpp
++++ b/src/util/rlimit.cpp
+@@ -68,7 +68,10 @@
+ }
+ 
+ char const* reslimit::get_cancel_msg() const {
+-    if (m_cancel > 0) {
++    if (memory::thread_stop_reason() == memory::by_memory) {
++        return Z3_MAX_MEMORY_MSG;
++    }
++    if (m_cancel > 0 || memory::thread_stop_reason() != memory::running) {
+         return Z3_CANCELED_MSG;
+     }
+     else {
+diff --git a/src/util/rlimit.h b/src/util/rlimit.h
+--- a/src/util/rlimit.h
++++ b/src/util/rlimit.h
+@@ -49,7 +49,8 @@
+     bool is_timeout() { return m_timer.ms_timeout(m_timeout_ms) && (inc_cancel(m_num_timers), pop_timeout(), true); }  
+     void inc_cancel(unsigned k);
+ #else
+-    inline bool is_timeout() { return false; }
++    // pia-lang: a thread can be stopped too, see memory::set_thread_guard.
++    inline bool is_timeout() { return memory::thread_stopped(); }
+ #endif
+ 
+ #ifdef POLLING_TIMER
