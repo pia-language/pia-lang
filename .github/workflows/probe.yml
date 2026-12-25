@@ -1,0 +1,49 @@
+name: macOS probe
+on:
+  push:
+    branches: [claude/project-thread-huphhs]
+permissions:
+  contents: read
+jobs:
+  small:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cd probe
+          run() { echo "=== $*"; "$@"; echo "exit $?"; }
+          bt() { lldb --batch -o run -k 'bt 40' -k 'register read' -k 'disassemble --pc' -- "$@" 2>&1 | tail -120; }
+          set +e
+          sw_vers; clang --version; ld -v
+          for o in "-O0" "-O2" "-O2 -Wl,-dead_strip"; do
+            clang $o -mmacosx-version-min=13.3 main_cases.c main_cases.o gen.o -o mc || continue
+            run ./mc
+          done
+          bt ./mc
+          nm -n mc; otool -tvV mc | head -80
+          for o in "-O0" "-O2"; do
+            clang++ -std=c++20 $o -mmacosx-version-min=13.3 -I. -I../src/embed stack_main.cpp -o st && run ./st
+          done
+          bt ./st
+  real:
+    runs-on: macos-15
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/macos-bazel
+        with:
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+      - run: |
+          set +e
+          T="//tests/std:main_cases //tests/std:bit_cases //tests/embedding:embed_test //tests/embedding:fork_test //tests/embedding:export_modules_test //tests/embedding:doc_example_test //tests/embedding:repl_run_test //tests/repl:import_test //tools/pia-check:check_test //tools/coal:gate_test //tools/coal:native_test //tests/std:test_gen_laws_foreign_cases_test"
+          bazel build --config=ci --keep_going $T
+          bazel test --config=ci --keep_going --test_output=all $T
+          for t in tests/std/main_cases tests/std/bit_cases tests/std/test_gen_laws_foreign_cases tests/embedding/embed_test tests/embedding/fork_test tests/embedding/doc_example_test tests/embedding/repl_run_test tests/embedding/export_modules_test; do
+            echo "=== $t"; file bazel-bin/$t
+            (cd bazel-bin/$t.runfiles/_main 2>/dev/null || cd .; lldb --batch -o run -k 'bt 60' -k 'register read' -k 'disassemble --pc' -- $OLDPWD/bazel-bin/$t 2>&1 | tail -110)
+          done
+          cat bazel-bin/tests/std/main_cases-0.params
+          true
