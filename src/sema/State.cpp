@@ -457,6 +457,7 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
   // current definitions it calls use.
   std::vector<std::pair<Node *, std::pair<std::vector<std::string>, bool>>>
       todo;
+  todo.reserve(items.size());
   for (size_t i = 0; i < items.size(); ++i)
     todo.push_back({items[i], {inOrder(own[i].used), !own[i].written.empty()}});
   for (Node *n : extra) {

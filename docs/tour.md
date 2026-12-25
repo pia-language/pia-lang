@@ -450,7 +450,7 @@ let first_of_reversed (xs : [u8; 4]) : u8
 
 The caller sees only `reversed`'s contract, and that is enough for `first_of_reversed`.
 
-`abort ()` stops the program. Its precondition is `false`, so every `abort` is a goal that it is never reached: it marks a case the contracts rule out.
+`abort ()` stops the program. Its precondition is `false`, so every `abort` is a goal that it is never reached: it marks a case the contracts rule out. It has whatever type is wanted where it stands: an integer, a bool, or a record or variant ([tests/verify/abort_record.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/abort_record.pia)).
 
 ### Parameter modifiers
 
@@ -1635,7 +1635,7 @@ let captured (y : u8) (k : u8) : u8 requires y < 100 ensures result > y =
              if x < k then x + 2 else x + 1) y
 ```
 
-A borrowed reference lasts only for the call it is passed to, so it can be called and passed on to another `borrowed` parameter of the same arrow, but not stored. It may hold a lambda that writes what it captures. The arrow cannot say how often the callee calls it, so after the call the variables it writes are any values of their types, and the caller checks what it needs:
+A borrowed reference lasts only for the call it is passed to, so it can be called and passed on to another `borrowed` parameter of the same arrow, but not stored. It may hold a lambda that writes what it captures. A buffer the lambda captures must not overlap one the same call passes, when either may write it: the function is proved with each buffer its own. The arrow cannot say how often the callee calls it, so after the call the variables it writes are any values of their types, and the caller checks what it needs:
 
 ```ocaml
 let twice (f : borrowed (u8 -> unit)) (y : u8) : unit =

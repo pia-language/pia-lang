@@ -1,0 +1,40 @@
+(* `abort ()` where a record or a variant is wanted is a value of each of
+   its fields' types (#1744), as it is where an integer is wanted. It used
+   to fail to lower, and every other goal of the module then failed.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s --implicit-check-not="failed to legalize"
+*)
+
+let piece = type | A of u8 | B of u32
+let pair = type { a : u8; b : u32 }
+let named = type { p : pair; key : [u8]; hash : [u8; 4] }
+
+(* CHECK-DAG: abort_record.pia:[[#@LINE+4]]:{{[0-9]+}}: proved: 'abort' is never reached
+*)
+let only_a (p : piece) : piece
+  requires (match p with | A _ -> true | B _ -> false)
+= match p with | A x -> A x | B _ -> abort ()
+
+(* What the other arm gives is still known.
+// CHECK-DAG: abort_record.pia:[[#@LINE+5]]:{{[0-9]+}}: proved: 'abort' is never reached
+// CHECK-DAG: abort_record.pia:[[#@LINE+3]]:{{[0-9]+}}: proved: the postcondition holds
+*)
+let small (n : u8) : pair requires n < 10
+  ensures result.a = n && result.b = 7
+= if n < 10 then { a = n; b = 7 } else abort ()
+
+(* A record in a record, a slice and an inline array.
+// CHECK-DAG: abort_record.pia:[[#@LINE+3]]:{{[0-9]+}}: proved: 'abort' is never reached
+*)
+let same (r : borrowed named) (n : u8) : borrowed(r) named requires n = 0 =
+  if n = 0 then r else abort ()
+
+(* CHECK-DAG: abort_record.pia:[[#@LINE+3]]:{{[0-9]+}}: failed: 'abort' is never reached
+*)
+let reached (n : u8) : pair =
+  if n < 10 then { a = n; b = 7 } else abort ()
+
+(* CHECK-DAG: abort_record.pia:[[#@LINE+3]]:{{[0-9]+}}: proved: the postcondition holds
+*)
+let beside (n : u8) : u8
+  ensures result = n
+= n

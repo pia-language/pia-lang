@@ -46,6 +46,8 @@ interface Run @abi(c) = sig
   let over16 : (y : u16) -> u16
   let over_named : (y : u8) -> u8
   let over_value : (y : u8) -> u8
+  let array : (y : u8) -> u32
+  let wide_array : (y : u8) -> u32
 end
 
 let succ (x : u8) : u8 requires x < 255 ensures result = x + 1 = x + 1
@@ -131,3 +133,18 @@ let over8 (y : u8) : u8 = apply_to (let (x : u8) : u8 => x / 2) y
 let over16 (y : u16) : u16 = apply_to (let (x : u16) : u16 => x / 2) y
 let over_named (y : u8) : u8 = apply_to third y
 let over_value (y : u8) : u8 = apply_to 7 y
+
+(* A lambda that writes a fixed array it captures: each call works on the
+   lambda's own copy, whose elements go back to the maker's array (#1746). *)
+let array (y : u8) : u32 =
+  let a : mutable [u8; 3] = [1; 2; 3] in
+  twice (let [inout a] (x : u8) : unit =>
+           (if a.[0] < 100 then a.[0] <- a.[0] + 1); a.[2] <- x) y;
+  widen a.[0] + widen a.[1] + widen a.[2]
+let wide_array (y : u8) : u32 =
+  let n : mutable u32 = 0 in
+  let a : mutable [u32; 9] = [0; 0; 0; 0; 0; 0; 0; 0; 0] in
+  let k : mutable u32 = 0 in
+  twice (let [inout n, inout a, inout k] (x : u8) : unit =>
+           n <- 1; a.[8] <- (if a.[8] < 9 then a.[8] + 1 else 0); k <- 4) y;
+  if n = 1 && k = 4 then a.[8] else 99

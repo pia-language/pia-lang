@@ -53,6 +53,9 @@ struct Options {
   // Functions that get a C entry point under their own name, as `main`
   // does: the callers of `piac --test`'s run cases (ADR 0093).
   std::vector<std::string> entryPoints;
+  // Whether `main` is the program's entry point. Under `piac --test` it is
+  // a function like the others: the harness has the `main` that C runs.
+  bool exportMain = true;
   // `piac --verify-only`'s selections. An imported generic's definition
   // check only lets its instances be proved by its module's proof, so it
   // is skipped when no selection can reach the generic (#1423).
