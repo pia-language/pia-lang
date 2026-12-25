@@ -53,11 +53,13 @@ cc_library(
 cc_library(
     name = "solve",
     srcs = [
+        "Budget.cpp",
         "GoalFile.cpp",
         "Opaque.cpp",
         "Solve.cpp",
     ],
     hdrs = [
+        "Budget.h",
         "GoalFile.h",
         "Opaque.h",
         "ProofMemory.h",

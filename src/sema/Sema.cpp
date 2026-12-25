@@ -1915,6 +1915,18 @@ std::set<std::string> checkRecursion(const Node &program,
 
 void defineTypes(const Node &program, TypeResolver &types,
                  syntax::Diagnostics &diags) {
+  // A type's attributes come after it, where this reads them; one before
+  // the '=' would be dropped, and @linear with it (#1741).
+  for (const syntax::NodePtr &item : program.kids) {
+    if (!isTypeItem(*item) && !isGenericTypeItem(*item))
+      continue;
+    for (const syntax::NodePtr &k : item->kids[1]->kids)
+      if (k->kind == NodeKind::Attrs)
+        for (const syntax::NodePtr &attr : k->kids)
+          diags.error(attr->loc,
+                      "a type's attributes come after it, as in 'let " +
+                          item->text + " = type ... @" + attr->text + "'");
+  }
   // Recursive types (ADR 0047): a group of `let rec` types that passes
   // step 1's checks is built if it has a variant. Each variant of the
   // group is a leaf type, !pia.rec<"name">, defined first, so the

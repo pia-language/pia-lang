@@ -1157,19 +1157,19 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
   });
 
   mlir::RewritePatternSet patterns(ctx);
-  patterns
-      .add<RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
-           HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
-           SliceLowering, LenLowering, MovedLowering, ViewLowering,
-           AddressLowering, RecMakeLowering, RecPayloadLowering, RegionLowering,
-           StateLowering, CopyLowering, TriggerLowering, ShowLowering,
-           FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
-           FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
-           FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
-           FlattenLowering<BoxGiveOp>, FlattenLowering<ClosureEnvOp>,
-           FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>,
-           FlattenLowering<AbortOp>, QuantifierLowering<contract::ForallOp>,
-           QuantifierLowering<contract::ExistsOp>>(types, ctx);
+  patterns.add<
+      RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
+      HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
+      SliceLowering, LenLowering, MovedLowering, ViewLowering, AddressLowering,
+      RecMakeLowering, RecPayloadLowering, RegionLowering, StateLowering,
+      CopyLowering, TriggerLowering, ShowLowering, FlattenLowering<BoxPackOp>,
+      FlattenLowering<BoxCallOp>, FlattenLowering<BoxHoldsOp>,
+      FlattenLowering<BoxUnpackOp>, FlattenLowering<BoxEmptyOp>,
+      FlattenLowering<BoxDropOp>, FlattenLowering<BoxGiveOp>,
+      FlattenLowering<DebugLocalOp>, FlattenLowering<ClosureEnvOp>,
+      FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>,
+      FlattenLowering<AbortOp>, QuantifierLowering<contract::ForallOp>,
+      QuantifierLowering<contract::ExistsOp>>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   // A call keeps its attributes, as a box op does: MLIR's own call

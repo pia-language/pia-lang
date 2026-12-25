@@ -26,6 +26,7 @@
 #include "lsp/Json.h"
 #include "meta/Expand.h"
 #include "syntax/Embeds.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 
 namespace pia::repl {
 
@@ -83,6 +84,7 @@ struct ProofStats {
   bool verified = false; // false for commands and cells that never got to
                          // the verifier
   double cellMs = 0;     // the whole cell, from parse to printed value
+  size_t nodes = 0;      // syntax nodes after expansion, all of the program's
   double verifyMs = 0;   // encoding and solving
   double solveMs = 0;    // wall clock, with goals solved in parallel
   unsigned threads = 0;  // solver threads
@@ -94,13 +96,33 @@ struct ProofStats {
   unsigned kept = 0;           // goals a kept proof answered, not solved
   unsigned smt = 0;            // goals this cell gave the solver
   unsigned long long cost = 0; // Z3's resource count over those
+  unsigned long long work = 0; // and over every query of the cell, which is
+                               // what Limits::work bounds
   // The slowest solver goals, slowest first: up to three of the cell's own,
   // then up to three the environment re-proved.
   std::vector<GoalCost> costliest;
 };
 
+// How a cell ended (ADR 0139, section 1). Only an installed cell changed the
+// session.
+enum class CellStatus {
+  Installed, // everything in it is proved and in place, or it answered
+  Refused,   // something in it is wrong or not proved
+  OverLimit, // it reached a limit of Limits, which an event names
+  Cancelled, // Session::cancel ended it
+};
+
+// What one cell may take; 0 for no limit.
+struct Limits {
+  unsigned long long work = 0;        // Z3's resource count, over its goals
+  unsigned long long memoryBytes = 0; // what a solver thread's terms take
+  size_t nodes = 0; // syntax nodes after expansion, the environment's too
+  unsigned deadlineMs = 0; // wall clock, checked between passes and in Z3
+};
+
 struct CellResult {
   unsigned cell = 0; // the cell's number, counting from 1
+  CellStatus status = CellStatus::Installed;
   bool ok = true;    // false when anything in the cell failed
   std::vector<Event> events;
   ProofStats stats;
@@ -126,6 +148,16 @@ struct Options {
   // object files of the modules that cells import, whose code they call.
   std::vector<std::string> interfacePaths;
   std::vector<std::string> moduleObjects;
+  Limits limits;
+  // Solver threads; 0 for one per core. With one and `hostThread`, the
+  // session starts no thread: it works on the one that called it, whose
+  // stack must be large (verify/Workers.h).
+  unsigned threads = 0;
+  bool hostThread = false;
+  // Whether a cell may run code: evaluate an expression or a constant, call
+  // compiled code from a metaprogram, or start a task. No limit stops code
+  // that runs. The initial value of a state is computed either way.
+  bool evaluate = true;
 };
 
 class Session {
@@ -138,6 +170,32 @@ public:
   // Runs one cell: code, or a command such as `:type e` (`:help` lists
   // them). Not thread safe: Kernel serialises calls from other threads.
   CellResult execute(std::string_view cell);
+
+  // A new session that starts with this one's definitions, their proofs and
+  // the values of their states. What compiled modules and statics keep starts
+  // again. The two share nothing, so they may be used on different threads.
+  // Null while a task is running, whose states are its own.
+  std::unique_ptr<Session> fork();
+
+  // Changes the limits of the cells that follow.
+  void setLimits(const Limits &limits);
+  const Limits &limits() const;
+
+  // Exports a definition to the host (ADR 0139, section 4): `declaration` is
+  // the definition up to its `=`, with the contract the host relies on, which
+  // the definition must meet. `address` is then a C function with the
+  // signature docs/codegen.md gives, for any thread to call until it is
+  // released or the session ends. A call runs the newest definition, and one
+  // that changes must still meet the contract.
+  CellResult exportFunction(std::string_view declaration, void *&address);
+  bool exported(void *address) const;
+  // Ends an export. False, and nothing happens, while a call of it is in
+  // progress or if `address` is not one.
+  bool release(void *address);
+
+  // Ends the cell in progress, if there is one, as soon as it can. Any
+  // thread may call it.
+  void cancel();
 
   // Empties the environment. Cell numbers keep counting.
   void reset();
@@ -152,6 +210,8 @@ public:
   static bool isComplete(std::string_view text);
 
 private:
+  CellResult run(llvm::function_ref<CellResult(unsigned)> work);
+
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

@@ -1,5 +1,7 @@
 #include "codegen/BoolBytes.h"
 
+#include "dialect/PiaDialect.h"
+
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Async/IR/Async.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
@@ -43,7 +45,8 @@ bool widenable(mlir::Operation *op) {
     return false;
   if (mlir::isa<mlir::vector::LoadOp, mlir::vector::StoreOp,
                 mlir::vector::TransferReadOp, mlir::vector::TransferWriteOp,
-                mlir::arith::SelectOp, mlir::UnrealizedConversionCastOp>(op))
+                mlir::arith::SelectOp, mlir::UnrealizedConversionCastOp,
+                pia::DebugLocalOp>(op))
     return true;
   mlir::Dialect *d = op->getDialect();
   return d && mlir::isa<mlir::memref::MemRefDialect, mlir::func::FuncDialect,
