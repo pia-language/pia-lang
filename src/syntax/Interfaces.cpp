@@ -1363,9 +1363,11 @@ bool callerClause(const Node &c);
 
 // The text of the clauses a definition takes from an interface entry, each
 // after a space, with the entry's parameter names renamed to the
-// definition's: what the definition would state had it written them.
+// definition's and imported names as `qualified` writes them: what the
+// definition would state had it written them.
 std::string inheritedClauses(const std::vector<Token> &tokens,
-                             const Node &program, const InheritedContract &h) {
+                             const Node &program, const InheritedContract &h,
+                             const std::map<uint32_t, std::string> &qualified) {
   // Where the entry's text ends: the next entry, or the interface's `end`.
   uint32_t limit = static_cast<uint32_t>(-1);
   bool after = false;
@@ -1416,7 +1418,11 @@ std::string inheritedClauses(const std::vector<Token> &tokens,
       else if (!prev || prev->loc.offset + prev->text.size() != t.loc.offset)
         out += " ";
       auto r = renamed.find(t.loc.offset);
-      out += r != renamed.end() && t.kind == K::Ident ? r->second : t.text;
+      auto q = qualified.find(t.loc.offset);
+      if (r != renamed.end() && t.kind == K::Ident)
+        out += r->second;
+      else
+        out += q != qualified.end() ? q->second : std::string(t.text);
       prev = &t;
     }
   }
@@ -1883,7 +1889,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
             break;
           }
         if (at != std::string::npos) {
-          std::string clauses = inheritedClauses(tokens, program, h->second);
+          std::string clauses =
+              inheritedClauses(tokens, program, h->second, qualified);
           text.insert(at, clauses);
           for (auto &[offset, loc] : positions)
             if (offset >= at)
@@ -2046,7 +2053,8 @@ std::string importedDefinitionText(const std::string &qualified) {
 
 void resolveImports(Node &program, const std::vector<std::string> &paths,
                     Diagnostics &diags, std::vector<InterfaceArtifact> *loaded,
-                    const std::vector<std::string> &depPaths) {
+                    const std::vector<std::string> &depPaths,
+                    InterfaceFiles *files) {
   std::set<std::string> theories;
   for (const NodePtr &item : program.kids)
     if (item->kind == N::Theory)
@@ -2101,8 +2109,16 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       dirs.insert(dirs.end(), depPaths.begin(), depPaths.end());
     for (const std::string &dir : dirs) {
       found = dir.empty() ? file : cat(dir, "/", file);
-      if ((text = readFile(found)))
+      if (files)
+        if (auto kept = files->find(found); kept != files->end()) {
+          text = kept->second;
+          break;
+        }
+      if ((text = readFile(found))) {
+        if (files)
+          files->emplace(found, *text);
         break;
+      }
     }
     if (!text) {
       // A module's own imports need not be on this file's path: its

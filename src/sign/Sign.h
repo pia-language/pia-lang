@@ -118,13 +118,25 @@ bool fromHex(std::string_view hex, std::uint8_t *out, std::size_t size);
 // Fills `out` from the system's random source; false if it cannot.
 bool systemRandom(std::uint8_t *out, std::size_t size);
 
-// Sealed text: a text file signed whole, as verdicts, manifests and
-// receipts are (ADR 0115, decision 8). `text` (which ends in a newline)
-// followed by `signed-by <key id>` and `signature <hex>` lines, the
-// signature over `text` as a `kind`. Null if signing fails.
-std::optional<std::string> seal(std::string_view kind, std::string_view text,
-                                const SecretKey &key);
-// The text `sealed` carries, if it is sealed as a `kind` by one of
+// A sealed file: a statement signed whole, as verdicts and manifests are
+// (ADR 0115, decision 8 and amendment 2). "PIASEL" 0 1, then the statement
+// and the algorithm id, each after its length as four big-endian bytes, the
+// key id's 32 bytes, and the signature after its length, over `statement`
+// as a `kind`. Null if signing fails or `statement` is empty.
+std::optional<std::string>
+seal(std::string_view kind, std::string_view statement, const SecretKey &key);
+
+// A sealed file taken apart, with nothing about it checked but its form:
+// `keyId` and `signature` are what the file claims.
+struct Sealed {
+  std::string_view statement;
+  std::string keyId; // in lowercase hex, as PublicKey::id()
+  Signature signature;
+};
+// Null for bytes seal() could not have written.
+std::optional<Sealed> readSeal(std::string_view bytes);
+
+// The statement `sealed` carries, if it is sealed as a `kind` by one of
 // `trusted`; null for anything else: unsealed, a key not trusted, another
 // kind, or a byte changed.
 std::optional<std::string_view> unseal(std::string_view kind,

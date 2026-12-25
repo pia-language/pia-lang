@@ -29,12 +29,14 @@ cc_library(
         "Guide.cpp",
         "Kernel.cpp",
         "Mcp.cpp",
+        "Modules.cpp",
         "Session.cpp",
     ],
     hdrs = [
         "Guide.h",
         "Kernel.h",
         "Mcp.h",
+        "Modules.h",
         "Session.h",
     ],
     textual_hdrs = ["GuideText.inc"],
@@ -43,6 +45,7 @@ cc_library(
     strip_include_prefix = "/src",
     visibility = ["//visibility:public"],
     deps = [
+        "//src/cert",
         "//src/codegen",
         "//src/comptime",
         "//src/comptime:jit",
@@ -54,11 +57,15 @@ cc_library(
         "//src/syntax",
         "//src/verify",
         "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:OrcJIT",
         "@llvm-project//llvm:Support",
         "@llvm-project//llvm:TargetParser",
         "@llvm-project//mlir:ExecutionEngine",
         "@llvm-project//mlir:FuncDialect",
         "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:LLVMDialect",
+        "@llvm-project//mlir:SideEffectInterfaces",
+        "@llvm-project//mlir:TransformUtils",
     ],
 )
 

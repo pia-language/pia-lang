@@ -12487,12 +12487,12 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       written.goals.emplace(key, std::move(e->second));
     }
     std::string text = solve::writeManifest(written);
-    // The object names the manifest by its text, not by its sealed bytes:
-    // the seal is hedged, so two runs seal the same text differently, and
+    // The object names the manifest by what is sealed, not by the seal:
+    // the seal is hedged, so two runs seal the same bytes differently, and
     // a cache may pair the object of one with the manifest of another
     // (#1525).
     std::string textHash = solve::sha256(text);
-    if (options.manifestKey) {
+    if (options.manifestKey && !text.empty()) {
       std::optional<std::string> sealed =
           sign::seal(solve::kManifestKind, text, *options.manifestKey);
       text = sealed ? std::move(*sealed) : std::string();

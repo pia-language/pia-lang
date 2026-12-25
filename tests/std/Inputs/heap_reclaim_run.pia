@@ -1,0 +1,130 @@
+(* Heaps give idle memory back while they run (#1258), called from
+   heap_reclaim_run_test.c, whose `probe` reads what the process is
+   charged for at each step: `boxes` boxes n records, each holding the one
+   before it, unboxes them all and trims their type's cache, and `blocks`
+   does the same with blocks of 4 KiB, a heap's second tier, trimming
+   once more while a quarter of them hold what was written.
+
+   `@trusted` for one fact, as box_many_run.pia is: a box read back out of
+   a link is one `make` gave, full. *)
+@trusted
+module HeapReclaim : Run
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages as G
+import Pia.Mem.Heap.Heaps as H
+import Pia.Mem.Cache.Caches as C
+import Pia.Mem.Box.Boxes as B
+import Pia.Mem.Segments.Segmented as S
+
+interface Run @abi(c) = sig
+  (** How many of n boxed records came back intact, probing at step when all are live, at step + 1 when none is and at step + 2 once the cache is trimmed. *)
+  let boxes : (n : int{1..10000000}) -> (step : int{0..100}) -> u64
+  (** 0 when 8,192 blocks of 4 KiB kept what was written to them, probing at step when all are live, at step + 1 when a quarter are, at step + 2 when none is and at step + 3 once the heap is trimmed; otherwise the number of what failed. *)
+  let blocks : (step : int{0..100}) -> i32
+end
+
+let rec chain = type
+  | End
+  | Link of link
+let rec link = type { next : B.box chain; a : u64; b : u64; c : u64; d : u64; e : u64; f : u64 }
+
+(* C records what the process is charged for at step s. *)
+let probe (s : i32) : i32
+  ensures true
+= extern "probe"
+
+let boxes (n : int{1..10000000}) (step : int{0..100}) : u64 =
+  let c : mutable chain = End in
+  let k : mutable u64 = 0 in
+  for i in 0 .. n do
+    (match B.make c with
+     | Err _ -> c <- End
+     | Ok b -> (c <- Link { next = b; a = k; b = 1; c = 2; d = 3; e = 4; f = 5 }; k <- k +| 1))
+  done;
+  let full = probe step in
+  let good : mutable u64 = 0 in
+  for i in 0 .. n do
+    (match c with
+     | End -> c <- End
+     | Link l ->
+       (match l with
+        | { next; a; b = _; c = _; d = _; e = _; f } ->
+          assume (B.ok next && B.full next);
+          (if a +| 1 = k && f = 5 then good <- good +| 1);
+          k <- k -| 1;
+          c <- B.unbox next))
+  done;
+  (match c with
+   | End -> ()
+   | Link m -> (match m with | { next = x; a = _; b = _; c = _; d = _; e = _; f = _ } -> (assume (B.ok x && B.full x); B.drop x)));
+  let none = probe (step + 1) in
+  C.trim<chain>;
+  let trimmed = probe (step + 2) in
+  good
+
+(* Writes i * 3 to element i of g, for i below n. *)
+let fill (r : region) (g : inout mutable S.segs u64 r) (n : usize) : unit
+  requires S.ok g && n <= S.cap g && n <= 5000000
+  ensures S.ok g && g.held = old g.held && g.bits = old g.bits
+= for i in 0 .. n
+    invariant S.ok g && g.held = old g.held && g.bits = old g.bits
+  do S.put g i (i * 3) done
+
+(* How many elements below n hold i * 3. *)
+let count (r : region) (g : borrowed S.segs u64 r) (n : usize) : usize
+  requires S.ok g && n <= S.cap g && n <= 5000000
+  ensures result <= n
+= let c : mutable usize = 0 in
+  for i in 0 .. n
+    invariant c <= i
+  do (if S.get g i = i * 3 then c <- c + 1 else ()) done;
+  c
+
+(* Trims the heap g's segments come from; every segment stays. *)
+let trim_heap (r : region) (g : inout mutable S.segs u64 r) : unit
+  requires S.ok g
+  ensures S.ok g && g.held = old g.held && g.bits = old g.bits
+  with S.whole
+= H.trim g.alloc
+
+let shrink_to (r : region) (g : inout mutable S.segs u64 r) (n : usize) : unit
+  requires S.ok g && g.held >= n
+  ensures S.ok g && g.held = n && g.bits = old g.bits
+= while g.held > n
+    invariant S.ok g && g.held >= n && g.bits = old g.bits
+    decreases g.held
+  do S.shrink g done
+
+let blocks (step : int{0..100}) : i32
+= let s : mutable G.space = { maps = 0 } in
+  match H.make s 64 2048 64 1 with
+  | Err _ -> 1
+  | Ok h ->
+    match S.make (H.of_heap<u64> h) 9 with
+    | Err _ -> 1
+    | Ok g0 ->
+      let g : mutable S.segs u64 = g0 in
+      let more : mutable bool = true in
+      for i in 0 .. 8192
+        invariant S.ok g && g.bits = 9 && g.held <= i
+      do
+        if more then (match S.grow g with | Ok () -> () | Err _ -> more <- false) else ()
+      done;
+      if g.held <> 8192 then (S.free g; 2)
+      else
+        (fill g 4194304;
+         let full = probe step in
+         shrink_to g 2048;
+         trim_heap g;
+         let quarter = probe (step + 1) in
+         let kept_all = count g 1048576 = 1048576 in
+         shrink_to g 0;
+         let none = probe (step + 2) in
+         trim_heap g;
+         let trimmed = probe (step + 3) in
+         S.free g;
+         if kept_all then 0 else 3)

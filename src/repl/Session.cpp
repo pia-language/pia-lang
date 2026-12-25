@@ -27,15 +27,22 @@
 #include "mlir/ExecutionEngine/ExecutionEngine.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Transforms/RegionUtils.h"
 #include "repl/Guide.h"
+#include "repl/Modules.h"
 #include "sema/Sema.h"
 #include "sema/State.h"
 #include "support/Cat.h"
 #include "syntax/Compilation.h"
+#include "syntax/Interfaces.h"
 #include "syntax/Lexer.h"
 #include "syntax/Parser.h"
 #include "verify/Verifier.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ExecutionEngine/Orc/Core.h"
 #include "llvm/ExecutionEngine/Orc/Mangling.h"
 #include "llvm/IR/LLVMContext.h"
@@ -87,21 +94,31 @@ static_assert(sizeof(std::atomic<int64_t>) == 8 && alignof(Gate) == 8,
 // gate, or null for a task's own expression.
 extern "C" void piaReplWait(Gate *g, Gate *from) {
   for (;;) {
-    if (!g->blocked.load(std::memory_order_seq_cst))
-      return;
-    if (from && from->blocked.load(std::memory_order_seq_cst))
+    // The gates of a set are blocked one after another, so the caller's may
+    // follow while this waits. Then the call must go on, or the caller would
+    // never drain (#1809).
+    auto mayGo = [&] {
+      return !g->blocked.load(std::memory_order_seq_cst) ||
+             (from && from->blocked.load(std::memory_order_seq_cst));
+    };
+    if (mayGo())
       return;
     g->active.fetch_sub(1, std::memory_order_seq_cst);
-    while (g->blocked.load(std::memory_order_seq_cst))
+    while (!mayGo())
       std::this_thread::yield();
     g->active.fetch_add(1, std::memory_order_seq_cst);
   }
 }
 
+// A definition as code that takes its address calls it.
+constexpr const char *kViaPrefix = "__pia_via_";
+
 // A state's storage, as the JIT sees it, and the entry point that calls an
 // expression with the states it takes (ADR 0031, "State").
 constexpr const char *kStatePrefix = "__pia_state_";
 constexpr const char *kThunkPrefix = "__pia_thunk_";
+// Codegen's prefix for the storage of a static's instance.
+constexpr const char *kStaticPrefix = "__pia_static_";
 
 // Names the session makes up, which the environment never shows.
 bool internalName(const std::string &n) {
@@ -190,72 +207,141 @@ void keepReachable(mlir::ModuleOp m, const std::set<std::string> &roots) {
       op.erase();
 }
 
+// If all that follows `call` in its function is to return, perhaps after
+// rebuilding a value from its results, the operations on that path, ending
+// in the return. The path may leave the call's block, so each comes with
+// what its block's arguments stand for in `map`.
+std::vector<mlir::Operation *> pathToReturn(mlir::LLVM::CallOp call,
+                                            mlir::IRMapping &map) {
+  std::vector<mlir::Operation *> path;
+  mlir::Operation *op = call->getNextNode();
+  for (unsigned jumps = 0; op;) {
+    if (mlir::isa<mlir::LLVM::ReturnOp>(op)) {
+      path.push_back(op);
+      return path;
+    }
+    if (auto br = mlir::dyn_cast<mlir::LLVM::BrOp>(op)) {
+      if (++jumps > 16)
+        return {}; // a loop that does nothing
+      mlir::Block *to = br.getDest();
+      llvm::SmallVector<mlir::Value> values;
+      for (mlir::Value v : br.getDestOperands())
+        values.push_back(map.lookupOrDefault(v));
+      for (auto [arg, v] : llvm::zip(to->getArguments(), values))
+        map.map(arg, v);
+      op = &to->front();
+      continue;
+    }
+    if (op->hasTrait<mlir::OpTrait::IsTerminator>() || op->getNumRegions() ||
+        mlir::isa<mlir::LLVM::CallOp>(op) || !mlir::isMemoryEffectFree(op))
+      return {};
+    path.push_back(op);
+    op = op->getNextNode();
+  }
+  return {};
+}
+
 // Makes every call of a definition in `defs` go through its slot: an
 // external pointer the session owns and swaps when the definition changes
 // (ADR 0031, "Live redefinition"). With `gated`, for code a task may run,
-// each call also counts itself in the callee's gate before it loads the
-// slot, and uncounts itself when it returns, so the gate counts the calls
-// that may be running older code. The definitions' internal versions become
-// visible, so the session can find their code.
+// a gate counts the calls that may be running older code. The caller counts
+// the call in before it loads the slot, and the definition counts itself
+// out where it returns. A definition whose last act is a call counts itself
+// out just before it instead, once that call is counted in: nothing is left
+// to do after the call, so a recursion that is a loop stays one (#1784).
+// The definitions' internal versions become visible, so the session can find
+// their code.
 mlir::LogicalResult callThroughSlots(mlir::ModuleOp m,
                                      const std::set<std::string> &defs,
                                      bool gated) {
   mlir::MLIRContext *ctx = m.getContext();
   mlir::OpBuilder b(ctx);
   auto ptr = mlir::LLVM::LLVMPointerType::get(ctx);
-  size_t prefix = std::strlen(kInternalPrefix);
   auto voidTy = mlir::LLVM::LLVMVoidType::get(ctx);
   auto i64 = mlir::IntegerType::get(ctx, 64),
        i32 = mlir::IntegerType::get(ctx, 32);
   auto i8 = mlir::IntegerType::get(ctx, 8);
   auto waitTy = mlir::LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr});
+  // The definition a symbol is the code of, or nothing.
+  auto defOf = [&](llvm::StringRef symbol) -> std::string {
+    if (!symbol.consume_front(kInternalPrefix) || !defs.count(symbol.str()))
+      return "";
+    return symbol.str();
+  };
   auto global = [&](const std::string &name) {
     if (m.lookupSymbol(name))
       return;
+    mlir::OpBuilder::InsertionGuard guard(b);
     b.setInsertionPointToStart(m.getBody());
     build<mlir::LLVM::GlobalOp>(b, m.getLoc(), ptr, /*isConstant=*/false,
                                 mlir::LLVM::Linkage::External, name,
                                 mlir::Attribute());
   };
+  auto count = [&](mlir::Location l, const std::string &def,
+                   mlir::LLVM::AtomicBinOp op) -> mlir::Value {
+    global(kGatePrefix + def);
+    mlir::Value g =
+        build<mlir::LLVM::AddressOfOp>(b, l, ptr, kGatePrefix + def);
+    mlir::Value one =
+        build<mlir::LLVM::ConstantOp>(b, l, i64, b.getI64IntegerAttr(1));
+    build<mlir::LLVM::AtomicRMWOp>(b, l, op, g, one,
+                                   mlir::LLVM::AtomicOrdering::seq_cst);
+    return g;
+  };
   mlir::LLVM::LLVMFuncOp wait;
   if (gated) {
     b.setInsertionPointToStart(m.getBody());
     wait = build<mlir::LLVM::LLVMFuncOp>(b, m.getLoc(), kWait, waitTy);
+    // A definition whose address is taken is called without its gate, and
+    // it counts itself out. So what is handed out is a function that calls
+    // it as any other code does.
+    llvm::SmallVector<mlir::LLVM::AddressOfOp> taken;
+    m.walk([&](mlir::LLVM::AddressOfOp a) {
+      if (!defOf(a.getGlobalName()).empty() &&
+          m.lookupSymbol<mlir::LLVM::LLVMFuncOp>(a.getGlobalName()))
+        taken.push_back(a);
+    });
+    for (mlir::LLVM::AddressOfOp a : taken) {
+      std::string via = kViaPrefix + defOf(a.getGlobalName());
+      if (!m.lookupSymbol(via)) {
+        auto f = m.lookupSymbol<mlir::LLVM::LLVMFuncOp>(a.getGlobalName());
+        b.setInsertionPointAfter(f);
+        auto v = build<mlir::LLVM::LLVMFuncOp>(b, f.getLoc(), via,
+                                               f.getFunctionType(),
+                                               mlir::LLVM::Linkage::Internal);
+        b.setInsertionPointToStart(v.addEntryBlock(b));
+        auto call =
+            build<mlir::LLVM::CallOp>(b, f.getLoc(), f, v.getArguments());
+        build<mlir::LLVM::ReturnOp>(b, f.getLoc(), call.getResults());
+      }
+      a.setGlobalName(via);
+    }
   }
   std::vector<mlir::LLVM::CallOp> calls;
   m.walk([&](mlir::LLVM::CallOp c) {
     std::optional<llvm::StringRef> callee = c.getCallee();
-    if (callee && callee->starts_with(kInternalPrefix) &&
-        defs.count(callee->drop_front(prefix).str()))
+    if (callee && !defOf(*callee).empty())
       calls.push_back(c);
   });
+  llvm::DenseSet<mlir::Operation *> countedOut; // returns after a last call
   for (mlir::LLVM::CallOp c : calls) {
-    std::string def = c.getCallee()->drop_front(prefix).str();
+    std::string def = defOf(*c.getCallee());
     std::string slot = kSlotPrefix + def;
     global(slot);
     mlir::Location l = c.getLoc();
-    mlir::Value g, one;
+    auto caller = c->getParentOfType<mlir::LLVM::LLVMFuncOp>();
+    std::string self = defOf(caller.getName());
     if (gated) {
       // active += 1; if (blocked) wait (g, the caller's gate).
-      std::string gate = kGatePrefix + def;
-      global(gate);
-      mlir::Value from;
-      auto caller = c->getParentOfType<mlir::LLVM::LLVMFuncOp>();
-      llvm::StringRef cn = caller.getName();
       b.setInsertionPoint(c);
-      if (cn.starts_with(kInternalPrefix) &&
-          defs.count(cn.drop_front(prefix).str())) {
-        std::string fg = kGatePrefix + cn.drop_front(prefix).str();
-        global(fg);
-        b.setInsertionPoint(c);
-        from = build<mlir::LLVM::AddressOfOp>(b, l, ptr, fg);
-      } else {
+      mlir::Value g = count(l, def, mlir::LLVM::AtomicBinOp::add);
+      mlir::Value from;
+      if (self.empty()) {
         from = build<mlir::LLVM::ZeroOp>(b, l, ptr);
+      } else {
+        global(kGatePrefix + self);
+        from = build<mlir::LLVM::AddressOfOp>(b, l, ptr, kGatePrefix + self);
       }
-      g = build<mlir::LLVM::AddressOfOp>(b, l, ptr, gate);
-      one = build<mlir::LLVM::ConstantOp>(b, l, i64, b.getI64IntegerAttr(1));
-      build<mlir::LLVM::AtomicRMWOp>(b, l, mlir::LLVM::AtomicBinOp::add, g, one,
-                                     mlir::LLVM::AtomicOrdering::seq_cst);
       auto bp = build<mlir::LLVM::GEPOp>(b, l, ptr, i8, g,
                                          llvm::ArrayRef<mlir::LLVM::GEPArg>{8});
       auto blocked = build<mlir::LLVM::LoadOp>(b, l, i32, bp, /*alignment=*/4);
@@ -274,27 +360,57 @@ mlir::LogicalResult callThroughSlots(mlir::ModuleOp m,
       build<mlir::LLVM::CondBrOp>(b, l, isBlocked, slow, cont);
     }
     b.setInsertionPoint(c);
-    auto addr = build<mlir::LLVM::AddressOfOp>(b, c.getLoc(), ptr, slot);
-    auto fp =
-        build<mlir::LLVM::LoadOp>(b, c.getLoc(), ptr, addr, /*alignment=*/8);
+    auto addr = build<mlir::LLVM::AddressOfOp>(b, l, ptr, slot);
+    auto fp = build<mlir::LLVM::LoadOp>(b, l, ptr, addr, /*alignment=*/8);
     fp.setOrdering(mlir::LLVM::AtomicOrdering::acquire);
     llvm::SmallVector<mlir::Value> operands{fp};
     operands.append(c.getArgOperands().begin(), c.getArgOperands().end());
-    auto call = build<mlir::LLVM::CallOp>(b, c.getLoc(),
-                                          c.getCalleeFunctionType(), operands);
+    auto call =
+        build<mlir::LLVM::CallOp>(b, l, c.getCalleeFunctionType(), operands);
     c.replaceAllUsesWith(call.getResults());
     c.erase();
+    if (self.empty())
+      continue;
+    mlir::IRMapping map;
+    std::vector<mlir::Operation *> path = pathToReturn(call, map);
+    if (path.empty())
+      continue;
     if (gated) {
-      b.setInsertionPointAfter(call);
-      build<mlir::LLVM::AtomicRMWOp>(b, l, mlir::LLVM::AtomicBinOp::sub, g, one,
-                                     mlir::LLVM::AtomicOrdering::seq_cst);
+      b.setInsertionPoint(call);
+      count(l, self, mlir::LLVM::AtomicBinOp::sub);
+    }
+    if (path.back()->getBlock() == call->getBlock()) {
+      countedOut.insert(path.back());
+      continue;
+    }
+    // Other paths may meet this one at the return, so it gets its own. That
+    // also shows LLVM the last call for what it is.
+    mlir::Operation *end = call->getBlock()->getTerminator();
+    b.setInsertionPoint(end);
+    mlir::Operation *last = nullptr;
+    for (mlir::Operation *op : path)
+      last = op->getBlock() == call->getBlock() ? op : b.clone(*op, map);
+    countedOut.insert(last);
+    end->erase();
+  }
+  if (gated) {
+    mlir::IRRewriter rewriter(ctx);
+    for (const std::string &def : defs) {
+      auto f = m.lookupSymbol<mlir::LLVM::LLVMFuncOp>(kInternalPrefix + def);
+      if (!f || f.isExternal())
+        continue;
+      (void)mlir::eraseUnreachableBlocks(rewriter, f->getRegions());
+      f.walk([&](mlir::LLVM::ReturnOp ret) {
+        if (countedOut.contains(ret))
+          return;
+        b.setInsertionPoint(ret);
+        count(ret.getLoc(), def, mlir::LLVM::AtomicBinOp::sub);
+      });
     }
   }
   for (const std::string &def : defs)
-    if (auto f =
-            m.lookupSymbol<mlir::LLVM::LLVMFuncOp>(kInternalPrefix + def)) {
+    if (auto f = m.lookupSymbol<mlir::LLVM::LLVMFuncOp>(kInternalPrefix + def))
       f.setLinkage(mlir::LLVM::Linkage::External);
-    }
   return mlir::success();
 }
 
@@ -352,7 +468,9 @@ std::string formatWhere(const Where &w) {
 std::string cName(const std::string &name) {
   std::string out;
   for (char c : name)
-    out += c == '\'' ? std::string("_prime") : std::string(1, c);
+    out += c == '\''  ? std::string("_prime")
+           : c == '.' ? std::string("_") // a static, `node.count`
+                      : std::string(1, c);
   return out;
 }
 
@@ -362,7 +480,8 @@ struct Entry {
   unsigned cell = 0;
   unsigned line = 1;  // the item's first line within its cell
   std::string source; // the item, without trailing whitespace
-  std::string kind;   // "let", "type", "meta", "operator", "expansion"
+  std::string kind;   // "let", "type", "meta", "operator", "expansion",
+                      // "import", "static"
   std::string head;   // the name it was written with, if any
   std::vector<std::string> names; // what it defines, after expansion
 };
@@ -675,6 +794,80 @@ void collectTypeRefs(const Node &n, std::set<std::string> &out) {
     collectTypeRefs(*k, out);
 }
 
+// Every name written in `n`, in whatever role: a call, a field, a type, a
+// concept's requirement, and each part of a qualified name.
+void collectWords(const Node &n, std::set<std::string> &out) {
+  auto add = [&](llvm::StringRef text) {
+    if (text.empty())
+      return;
+    out.insert(text.str());
+    size_t from = 0;
+    auto part = [](char c) {
+      return std::isalnum(static_cast<unsigned char>(c)) || c == '_' ||
+             c == '\'';
+    };
+    for (size_t i = 0; i <= text.size(); ++i)
+      if (i == text.size() || !part(text[i])) {
+        if (i > from)
+          out.insert(text.slice(from, i).str());
+        from = i + 1;
+      }
+  };
+  add(n.text);
+  add(n.flags);
+  for (const NodePtr &k : n.kids)
+    collectWords(*k, out);
+}
+
+// Takes the definitions `may` allows that nothing else in the program names
+// out of it, and returns each with its place, for putBack. What a module
+// wrote, as `imported` says, names a definition of the session's only by a
+// requirement of a concept.
+std::vector<std::pair<size_t, NodePtr>>
+setAside(Node &tree, const std::function<bool(const Node &)> &may,
+         const std::function<bool(const Node &)> &imported) {
+  std::vector<bool> keep(tree.kids.size());
+  std::multimap<std::string, size_t> named;
+  std::vector<size_t> work;
+  for (size_t i = 0; i < tree.kids.size(); ++i)
+    if (may(*tree.kids[i]))
+      named.emplace(tree.kids[i]->text, i);
+    else
+      work.push_back(i);
+  while (!work.empty()) {
+    size_t i = work.back();
+    work.pop_back();
+    if (keep[i])
+      continue;
+    keep[i] = true;
+    const Node &item = *tree.kids[i];
+    if (named.empty() || (imported(item) && !syntax::isConceptItem(item)))
+      continue;
+    std::set<std::string> words;
+    collectWords(item, words);
+    for (const std::string &w : words) {
+      auto [from, to] = named.equal_range(w);
+      for (auto it = from; it != to; ++it)
+        work.push_back(it->second);
+      named.erase(from, to);
+    }
+  }
+  std::vector<std::pair<size_t, NodePtr>> aside;
+  std::vector<NodePtr> kept;
+  for (size_t i = 0; i < tree.kids.size(); ++i)
+    if (keep[i])
+      kept.push_back(std::move(tree.kids[i]));
+    else
+      aside.emplace_back(i, std::move(tree.kids[i]));
+  tree.kids = std::move(kept);
+  return aside;
+}
+
+void putBack(Node &tree, std::vector<std::pair<size_t, NodePtr>> aside) {
+  for (auto &[i, item] : aside)
+    tree.kids.insert(tree.kids.begin() + i, std::move(item));
+}
+
 const char *helpText =
     "Enter Pia code to define things or evaluate expressions, or a command:\n"
     "  :type <expr>      show an expression's type (or a definition's)\n"
@@ -796,7 +989,13 @@ struct Session::Impl {
   // them.
   std::map<std::string, std::unique_ptr<std::atomic<void *>>> slots;
   std::map<std::string, std::unique_ptr<Gate>> gates;
-  std::vector<std::shared_ptr<mlir::ExecutionEngine>> engines;
+  struct Installed {
+    std::shared_ptr<mlir::ExecutionEngine> engine;
+    // Once a newer engine took the slots over: the tasks that ran then,
+    // which may still be in a call of this one's code.
+    std::optional<std::set<unsigned>> inside;
+  };
+  std::vector<Installed> engines;
   struct Task;
   std::vector<std::unique_ptr<Task>> tasks;
   unsigned taskCount = 0;
@@ -821,6 +1020,24 @@ struct Session::Impl {
   std::set<std::string> pendingSpawnStates;
   std::vector<std::unique_ptr<uint64_t>> retiredStates;
 
+  // The storage of each static's instance (ADR 0120, section 2), by its
+  // symbol: the global in the engine whose cell used it first, which every
+  // later cell shares.
+  struct StaticSlot {
+    void *at = nullptr;
+    std::shared_ptr<mlir::ExecutionEngine> engine;
+  };
+  std::map<std::string, StaticSlot> staticSlots;
+  std::vector<std::shared_ptr<mlir::ExecutionEngine>> retiredStatics;
+  // Whether the expression :spawn runs uses imported modules or statics.
+  bool pendingSpawnShared = false;
+
+  // The interfaces the session's imports read, kept so that a later cell
+  // sees the ones its environment was proved against, and the compiled
+  // modules behind them. Both last until :reset.
+  syntax::InterfaceFiles interfaces;
+  std::unique_ptr<Modules> modules = std::make_unique<Modules>();
+
   explicit Impl(Options o) : options(std::move(o)) {
     irgen::loadDialects(ctx);
     codegen::loadDialects(ctx);
@@ -841,6 +1058,7 @@ struct Session::Impl {
           t->thread.join();
       } else {
         t->thread.detach();
+        (void)modules.release(); // nor the modules' state
         new std::shared_ptr<mlir::ExecutionEngine>(t->engine);
       }
     }
@@ -973,10 +1191,14 @@ struct Session::Impl {
         it.entry.kind = k.flags.find("meta") != std::string::npos ? "meta"
                         : sema::isTypeItem(k)                     ? "type"
                         : isStateItem(k)                          ? "state"
+                        : k.text.find('.') != std::string::npos   ? "static"
                                                                   : "let";
       } else if (k.kind == NodeKind::MetaOperator) {
         it.entry.head = cat("(", k.text, ")");
         it.entry.kind = "operator";
+      } else if (k.kind == NodeKind::Import) {
+        it.entry.head = k.text;
+        it.entry.kind = "import";
       } else if (k.kind == NodeKind::ExprItem) {
         it.entry.kind = "expansion"; // until we know it is an expression
       } else {
@@ -1006,7 +1228,16 @@ struct Session::Impl {
         }
         continue;
       }
-      if (mode != Mode::Redefine) {
+      if (it.kind == NodeKind::Import) {
+        error(r.events,
+              cat("'", it.entry.head, "' is already imported in cell [",
+                  base[owner].cell, "]",
+                  (mode == Mode::Redefine
+                       ? "; to import it another way, :forget it first"
+                       : "")),
+              Where{cellNo, it.entry.line, 1});
+        r.ok = false;
+      } else if (mode != Mode::Redefine) {
         error(r.events, shadowing(it.entry.head, base[owner].cell),
               Where{cellNo, it.entry.line, 1});
         r.ok = false;
@@ -1023,6 +1254,23 @@ struct Session::Impl {
     }
     if (!r.ok)
       return r;
+
+    // Imports become the items their interfaces list, each placed at its
+    // import (ADR 0039).
+    std::vector<syntax::InterfaceArtifact> imported;
+    std::set<std::string> ownStatics;
+    for (const NodePtr &k : a.tree->kids)
+      if (k->kind == NodeKind::LetItem && k->flags.empty() &&
+          k->text.find('.') != std::string::npos)
+        ownStatics.insert(k->text);
+    {
+      syntax::Diagnostics id;
+      syntax::resolveImports(*a.tree, options.interfacePaths, id, &imported, {},
+                             &interfaces);
+      takeDiagnostics(a, id);
+      if (!a.errors.empty())
+        return fail(r, std::move(a.errors));
+    }
 
     // Run the metaprograms, with the definitions being replaced still in
     // place, so the old and new versions can be compared.
@@ -1121,6 +1369,13 @@ struct Session::Impl {
           best = &it;
       return best;
     };
+    auto fromImport = [&](const Node &k) {
+      const Segment *s = segmentAt(a, k.loc.offset);
+      if (s && s->entry >= 0)
+        return base[s->entry].kind == "import";
+      Item *it = cellItemAt(k.loc.offset);
+      return it && it->kind == NodeKind::Import;
+    };
     std::map<std::string, const Node *> newItems;
     for (NodePtr &k : a.tree->kids) {
       const Segment *s = segmentAt(a, k->loc.offset);
@@ -1139,6 +1394,9 @@ struct Session::Impl {
         continue;
       }
       if (k->kind != NodeKind::LetItem || !s)
+        continue;
+      // What an import brought in is the module's, not the environment's.
+      if (fromImport(*k))
         continue;
       if (s->entry >= 0) {
         envNames[s->entry].push_back(k->text);
@@ -1185,25 +1443,19 @@ struct Session::Impl {
     if (!r.ok)
       return r;
 
-    // Statics (ADR 0120, section 2) are built by piac, not yet here.
-    for (const NodePtr &k : a.tree->kids)
-      if (k->kind == NodeKind::LetItem && k->flags.empty() &&
-          k->text.find('.') != std::string::npos) {
-        error(r.events,
-              cat("'", k->text,
-                  "' is a static, state that belongs to a type; piac builds "
-                  "statics, the REPL does not yet"),
-              Where{cellNo, where(a, k->loc.line, k->loc.column).line, 1});
-        r.ok = false;
-      }
-    if (!r.ok)
-      return r;
+    // Statics (ADR 0120, section 2): one of a plain type is a state from
+    // here on. Each instance of a generic one, such as the default heap of a
+    // type, is threaded by IRGen, and its storage is the session's.
+    std::vector<std::pair<syntax::SourceLoc, std::string>> stateErrors;
+    sema::ModuleState statics;
+    statics.families = sema::rewriteStatics(*a.tree, ownStatics, stateErrors);
+    for (const auto &[name, f] : statics.families)
+      newItems.erase(name); // replaced by its initial value's function
 
     // State: every definition that uses one takes it as a buffer.
     std::vector<Node *> oldList;
     for (auto &[n, item] : oldItems)
       oldList.push_back(item.get());
-    std::vector<std::pair<syntax::SourceLoc, std::string>> stateErrors;
     StateUse su = rewriteState(
         *a.tree, oldList,
         [&](const Node &k) {
@@ -1263,6 +1515,74 @@ struct Session::Impl {
         migrating.insert(d.name);
         pendingThunks[kInitPrefix + d.name] = {d.name};
       }
+
+    // An expression, or a state's initial value, is entered from outside,
+    // so it binds the instances of statics it reaches.
+    if (!statics.families.empty()) {
+      std::set<std::string> entries;
+      for (const auto &e : evals)
+        entries.insert(e.first);
+      for (const std::string &st : cellStates)
+        entries.insert(kInitPrefix + st);
+      for (NodePtr &k : a.tree->kids)
+        if (k->kind == NodeKind::LetItem && entries.count(k->text))
+          k->flags += k->flags.empty() ? "state_entry:" : " state_entry:";
+    }
+
+    // A module's functions may keep state, and an interface does not say
+    // so, nor can two threads use one static. So a running task that uses
+    // any has them all to itself.
+    {
+      std::set<std::string> nowShared;
+      std::map<std::string, std::set<std::string>> nowRefs;
+      for (const NodePtr &k : a.tree->kids) {
+        if (k->kind != NodeKind::LetItem || sema::isTypeItem(*k))
+          continue;
+        collectRefs(*k, nowRefs[k->text]);
+        bool ghost = false;
+        for (const char *w : {"spec", "lemma", "meta", "axiom"})
+          ghost |= k->flags.find(w) != std::string::npos;
+        bool reads = false;
+        syntax::preorder(*k, [&](const Node &n) {
+          reads |= n.kind == NodeKind::Name && n.flags == sema::kStaticRefFlag;
+          return !reads;
+        });
+        if (!ghost && (reads || fromImport(*k)))
+          nowShared.insert(k->text);
+      }
+      bool uses = std::any_of(items.begin(), items.end(), [](const Item &it) {
+        return it.kind == NodeKind::Import;
+      });
+      std::set<std::string> seen;
+      std::vector<std::string> work;
+      work.reserve(evals.size() + cellStates.size());
+      for (const auto &e : evals)
+        work.push_back(e.first);
+      for (const std::string &st : cellStates)
+        work.push_back(kInitPrefix + st);
+      while (!work.empty()) {
+        std::string n = std::move(work.back());
+        work.pop_back();
+        if (!seen.insert(n).second)
+          continue;
+        uses |= nowShared.count(n) > 0;
+        if (auto it = nowRefs.find(n); it != nowRefs.end())
+          work.insert(work.end(), it->second.begin(), it->second.end());
+      }
+      std::string owners;
+      for (const auto &t : tasks)
+        if (!t->done.load(std::memory_order_acquire) && t->shared)
+          owners += (owners.empty() ? "task " : ", ") + std::to_string(t->id);
+      if (uses && !owners.empty()) {
+        error(r.events,
+              cat("imported modules and statics belong to a running task (",
+                  owners, ") until it finishes; wait for it with :wait"),
+              Where{cellNo, 0, 0});
+        r.ok = false;
+        return r;
+      }
+      pendingSpawnShared = uses;
+    }
 
     // While tasks run, a replaced definition they can reach must refine the
     // one they were proved against (ADR 0031): its new body is proved
@@ -1331,8 +1651,34 @@ struct Session::Impl {
     if (!r.ok)
       return r;
 
-    // Lower the whole environment and the cell, capturing MLIR's own
-    // diagnostics too.
+    // A cell of expressions leaves the environment as it is, and every
+    // definition in it proved when it was made. So the ones the expressions
+    // do not reach are left out: the cell costs what it uses (#1783). What
+    // the language itself looks up, `drop`, always stays.
+    bool onlyEvals =
+        !evals.empty() && mode != Mode::Spawn && replaced.empty() &&
+        forgotten.empty() && !anyTaskRunning() &&
+        std::all_of(items.begin(), items.end(), [](const Item &it) {
+          return it.entry.kind == "expression" && it.entry.names.empty();
+        });
+    std::vector<std::pair<size_t, NodePtr>> aside;
+    if (onlyEvals)
+      aside = setAside(
+          *a.tree,
+          [&](const Node &k) {
+            if (k.kind != NodeKind::LetItem || !k.flags.empty() ||
+                sema::isTypeItem(k) || k.text == "drop" || k.text == "main" ||
+                !(std::isalpha(static_cast<unsigned char>(k.text[0])) ||
+                  k.text[0] == '_'))
+              return false;
+            const Segment *s = segmentAt(a, k.loc.offset);
+            return s && s->entry >= 0 && base[s->entry].kind == "let" &&
+                   base[s->entry].head == k.text;
+          },
+          fromImport);
+
+    // Lower the environment and the cell, capturing MLIR's own diagnostics
+    // too.
     std::vector<Event> mlirErrors;
     mlir::ScopedDiagnosticHandler handler(&ctx, [&](mlir::Diagnostic &diag) {
       if (diag.getSeverity() == mlir::DiagnosticSeverity::Error)
@@ -1340,24 +1686,54 @@ struct Session::Impl {
               whereOf(a, verify::formatLoc(diag.getLocation())));
       return mlir::success();
     });
-    syntax::Diagnostics gd;
-    resolvedEmbeds.clear();
-    irgen::Options irOpts;
-    irOpts.embeds = options.embeds;
-    // A box over a concept copies its requirements' contracts from the
-    // source (ADR 0046), the combined one the tree was parsed from.
-    irOpts.source = a.source;
-    irOpts.resolvedEmbeds = &resolvedEmbeds;
-    mlir::OwningOpRef<mlir::ModuleOp> module =
-        irgen::generate(*a.tree, kFile, ctx, gd, irOpts);
-    takeDiagnostics(a, gd);
-    // A lowering's MLIR is checked here, although the JIT runs the body
-    // (ADR 0065, step 2).
-    if (module && a.errors.empty())
-      (void)codegen::checkLowerings(*module);
-    for (Event &e : mlirErrors)
-      a.errors.push_back(std::move(e));
-    mlirErrors.clear();
+    std::set<std::string> hiddenParams;
+    mlir::OwningOpRef<mlir::ModuleOp> module;
+    auto lower = [&] {
+      syntax::Diagnostics gd;
+      resolvedEmbeds.clear();
+      irgen::Options irOpts;
+      irOpts.embeds = options.embeds;
+      // A box over a concept copies its requirements' contracts from the
+      // source (ADR 0046), the combined one the tree was parsed from.
+      irOpts.source = a.source;
+      irOpts.resolvedEmbeds = &resolvedEmbeds;
+      irOpts.checkImportsOnUse = true;
+      // As piac does: a first run finds the instances each function reaches,
+      // and the second gives it their buffers.
+      irgen::Options::StaticFootprints footprints;
+      hiddenParams = stateNames;
+      if (!statics.families.empty()) {
+        irOpts.moduleState = &statics;
+        irgen::Options first = irOpts;
+        first.collect = &footprints;
+        first.resolvedEmbeds = nullptr;
+        syntax::Diagnostics ignored;
+        irgen::generate(*a.tree, kFile, ctx, ignored, first);
+        mlirErrors.clear();
+        footprints.close();
+        irOpts.footprints = &footprints;
+        for (const auto &[fn, instances] : footprints.footprint)
+          for (const auto &instance : instances)
+            hiddenParams.insert(instance.first);
+      }
+      module = irgen::generate(*a.tree, kFile, ctx, gd, irOpts);
+      takeDiagnostics(a, gd);
+      // A lowering's MLIR is checked here, although the JIT runs the body
+      // (ADR 0065, step 2).
+      if (module && a.errors.empty())
+        (void)codegen::checkLowerings(*module);
+      for (Event &e : mlirErrors)
+        a.errors.push_back(std::move(e));
+      mlirErrors.clear();
+    };
+    lower();
+    if (!aside.empty() && (!module || !a.errors.empty())) {
+      // Say what is wrong as seen with the whole environment.
+      putBack(*a.tree, std::move(aside));
+      aside.clear();
+      a.errors.clear();
+      lower();
+    }
     if (!a.errors.empty()) {
       std::vector<std::string> changed = replaced;
       changed.insert(changed.end(), forgotten.begin(), forgotten.end());
@@ -1376,10 +1752,14 @@ struct Session::Impl {
     std::map<std::string, mlir::Type> results;
     std::map<std::string, std::string> newShapes;
     std::set<std::string> nullary; // compiling replaces the func ops
+    std::set<std::string> elsewhere; // functions whose code is a module's
     for (auto &[name, f] : fns) {
+      if (f->hasAttr(PiaDialect::getImportAttrName()))
+        elsewhere.insert(name);
       if (f.getFunctionType().getNumInputs() == 0)
         nullary.insert(name);
-      newTypes[name] = functionType(f, stateNames, su.unitFns.count(name) > 0);
+      newTypes[name] =
+          functionType(f, hiddenParams, su.unitFns.count(name) > 0);
       newShapes[name] = functionShape(f);
       mlir::FunctionType t = f.getFunctionType();
       results[name] = t.getNumResults() ? t.getResult(0) : mlir::Type();
@@ -1522,6 +1902,22 @@ struct Session::Impl {
       error(r.events, msg, Where{cellNo, 0, 0});
       return r;
     }
+    if (options.run && !imported.empty()) {
+      std::vector<std::string> notes;
+      std::string why = modules->load(options.moduleObjects, imported, notes);
+      for (std::string &n : notes) {
+        Event e;
+        e.kind = Event::Kind::Info;
+        e.text = std::move(n);
+        r.events.push_back(std::move(e));
+      }
+      if (!why.empty()) {
+        error(r.events, why, Where{cellNo, 0, 0});
+        r.ok = false;
+        return r;
+      }
+    }
+
     // The definitions to swap together: those that do not refine their old
     // versions, and every definition that calls one of them, in its old
     // version or its new one. Their callers outside the set rely only on
@@ -1549,9 +1945,18 @@ struct Session::Impl {
 
     std::set<std::string> defs;
     for (const auto &[name, t] : newTypes)
-      if (!internalName(name))
+      if (!internalName(name) && !elsewhere.count(name))
         defs.insert(name);
     std::shared_ptr<mlir::ExecutionEngine> engine;
+    if (!quiet.empty() && resetStatics(replaced, /*look=*/true)) {
+      error(r.events,
+            cat("this changes a type that a static, such as its default heap, "
+                "is kept for, while running code uses what it replaces; wait "
+                "for the task with :wait"),
+            Where{cellNo, 0, 0});
+      r.ok = false;
+      return r;
+    }
     if (!quiet.empty()) {
       engine =
           options.run ? compile(*module, defs, r, mlirErrors, true) : nullptr;
@@ -1595,24 +2000,29 @@ struct Session::Impl {
       }
     }
 
-    // Commit the definitions; the expressions are not kept.
-    std::vector<Entry> kept;
-    for (size_t i = 0; i < base.size(); ++i)
-      if (!doomed.count(static_cast<int>(i)))
-        kept.push_back(base[i]);
-    // A state that keeps its value keeps the proofs of its initial value.
-    for (const std::string &st : stateNames)
-      if (!cellStates.count(st) && this->proofs.count(st))
-        proofs[st] = this->proofs[st];
-    commit(kept, items, proofs, newTypes, *a.tree);
-    shapes.clear();
-    for (auto &[name, sh] : newShapes)
-      if (!internalName(name))
-        shapes[name] = sh;
-    stateUses.clear();
-    for (auto &[name, u] : su.uses)
-      if (!internalName(name))
-        stateUses[name] = u;
+    // Commit the definitions; the expressions are not kept. With nothing
+    // but expressions there is nothing to commit.
+    if (!onlyEvals) {
+      resetStatics(replaced);
+      resetStatics(forgotten);
+      std::vector<Entry> kept;
+      for (size_t i = 0; i < base.size(); ++i)
+        if (!doomed.count(static_cast<int>(i)))
+          kept.push_back(base[i]);
+      // A state that keeps its value keeps the proofs of its initial value.
+      for (const std::string &st : stateNames)
+        if (!cellStates.count(st) && this->proofs.count(st))
+          proofs[st] = this->proofs[st];
+      commit(kept, items, proofs, newTypes, *a.tree);
+      shapes.clear();
+      for (auto &[name, sh] : newShapes)
+        if (!internalName(name))
+          shapes[name] = sh;
+      stateUses.clear();
+      for (auto &[name, u] : su.uses)
+        if (!internalName(name))
+          stateUses[name] = u;
+    }
     for (auto it = stateSlots.begin(); it != stateSlots.end();)
       if (!stateNames.count(it->first)) {
         // Code may still name the old cell, so it is kept, not freed.
@@ -1732,7 +2142,8 @@ struct Session::Impl {
         r.events.push_back(std::move(e));
       }
       if (it.entry.kind == "type" || it.entry.kind == "meta" ||
-          it.entry.kind == "operator") {
+          it.entry.kind == "operator" || it.entry.kind == "import" ||
+          it.entry.kind == "static") {
         Event e;
         e.kind = std::find(replaced.begin(), replaced.end(), it.entry.head) !=
                          replaced.end()
@@ -1806,6 +2217,46 @@ struct Session::Impl {
       if (auto f =
               module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(kInternalPrefix + n))
         r.stats.compiled += !f.isExternal();
+    // The instances of statics the cell uses: the session's, a loaded
+    // module's, or new ones, which start in this engine.
+    std::map<std::string, void *> external;
+    std::vector<std::string> newStatics;
+    for (auto g : module.getOps<mlir::LLVM::GlobalOp>()) {
+      std::string name = g.getName().str();
+      if (name.rfind(kStaticPrefix, 0) != 0)
+        continue;
+      g.setLinkage(mlir::LLVM::Linkage::External);
+      void *at = modules->find(name);
+      if (auto s = staticSlots.find(name); s != staticSlots.end())
+        at = s->second.at;
+      if (!at) {
+        newStatics.push_back(name);
+        continue;
+      }
+      g.removeValueAttr();
+      g.getInitializerRegion().getBlocks().clear();
+      external[name] = at;
+    }
+    // What the cell takes from imported modules: their code, and data they
+    // show, such as an embed.
+    for (mlir::Operation &op : *module.getBody()) {
+      std::string name;
+      if (auto f = mlir::dyn_cast<mlir::LLVM::LLVMFuncOp>(op)) {
+        if (f.isExternal())
+          name = f.getName().str();
+      } else if (auto g = mlir::dyn_cast<mlir::LLVM::GlobalOp>(op)) {
+        if (!g.getValueOrNull() && g.getInitializerRegion().empty())
+          name = g.getName().str();
+      }
+      if (name.find('$') == std::string::npos || external.count(name))
+        continue; // only a module's link symbols have one
+      external[name] = modules->find(name);
+      if (external[name])
+        continue;
+      error(r.events, cat("no loaded module defines '", name, "'"));
+      r.ok = false;
+      return nullptr;
+    }
     // The engine compile-time calls run in too (ADR 0097).
     std::string jitError;
     std::unique_ptr<mlir::ExecutionEngine> created =
@@ -1834,10 +2285,23 @@ struct Session::Impl {
         add(kGatePrefix + n, gate.get());
       for (const auto &[n, st] : stateSlots)
         add(kStatePrefix + n, st.cell.get());
+      for (const auto &[n, at] : external)
+        add(n, at);
       add(kWait, reinterpret_cast<void *>(&piaReplWait));
       return map;
     });
     engine->initialize();
+    for (const std::string &n : newStatics) {
+      llvm::Expected<void *> at = engine->lookup(n);
+      std::string why = at ? modules->share(n, *at)
+                           : cat("JIT: ", llvm::toString(at.takeError()));
+      if (!why.empty()) {
+        error(r.events, why);
+        r.ok = false;
+        return nullptr;
+      }
+      staticSlots[n] = {*at, engine};
+    }
     return engine;
   }
 
@@ -1896,7 +2360,7 @@ struct Session::Impl {
     for (Gate *g : held)
       g->blocked.store(0, std::memory_order_seq_cst);
     reapEngines();
-    engines.push_back(engine);
+    engines.push_back({engine, std::nullopt});
     return true;
   }
 
@@ -1942,6 +2406,7 @@ struct Session::Impl {
     std::string type;
     std::set<std::string> reach;  // definitions its code can call
     std::set<std::string> states; // the states it uses, which are its alone
+    bool shared = false;          // it uses imported modules or statics
     std::shared_ptr<mlir::ExecutionEngine> engine;
     std::thread thread;
     std::atomic<bool> done{false};
@@ -1957,6 +2422,7 @@ struct Session::Impl {
     task->type = t ? sema::typeName(t) : "unit";
     task->reach = reachOf(pendingSpawnRefs);
     task->states = pendingSpawnStates;
+    task->shared = pendingSpawnShared;
     for (const std::string &n : task->reach) {
       auto u = stateUses.find(n);
       if (u != stateUses.end())
@@ -2052,24 +2518,65 @@ struct Session::Impl {
     return out;
   }
 
-  // Frees the engines no running task uses. The newest one stays, since
-  // the slots point into it.
+  // Before a new engine is installed, frees the older ones that no running
+  // task can be in. A task enters an engine's code through the slots, so a
+  // task that ran when the slots moved on may be in a call of it until the
+  // task ends, and one that started later never is.
   void reapEngines() {
-    std::set<mlir::ExecutionEngine *> used;
-    for (const auto &t : tasks)
-      if (!t->done.load(std::memory_order_acquire))
-        used.insert(t->engine.get());
-    for (auto &t : tasks)
-      if (t->done.load(std::memory_order_acquire) && t->thread.joinable())
+    std::set<unsigned> running;
+    for (auto &t : tasks) {
+      if (!t->done.load(std::memory_order_acquire)) {
+        running.insert(t->id);
+        continue;
+      }
+      if (t->thread.joinable())
         t->thread.join();
-    for (auto &t : tasks)
-      if (t->done.load(std::memory_order_acquire))
-        t->engine.reset();
-    std::vector<std::shared_ptr<mlir::ExecutionEngine>> keep;
-    for (auto &e : engines)
-      if (used.count(e.get()))
-        keep.push_back(e);
-    engines = std::move(keep);
+      t->engine.reset();
+    }
+    for (Installed &e : engines) {
+      if (!e.inside) {
+        e.inside = running;
+        continue;
+      }
+      for (auto it = e.inside->begin(); it != e.inside->end();)
+        it = running.count(*it) ? std::next(it) : e.inside->erase(it);
+    }
+    llvm::erase_if(engines,
+                   [](const Installed &e) { return e.inside->empty(); });
+  }
+
+  // Instances of a static at a type that changed start again: their layout
+  // or their invariant may be another one now, and no value of the old type
+  // is left, since cells keep none. With `look`, only says whether any does.
+  bool resetStatics(const std::vector<std::string> &changed,
+                    bool look = false) {
+    for (auto it = staticSlots.begin(); it != staticSlots.end();) {
+      bool names = false;
+      for (std::string n : changed) {
+        for (char &c : n)
+          if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' &&
+              c != '_' && c != '$')
+            c = '_';
+        auto part = [](char c) {
+          return std::isalnum(static_cast<unsigned char>(c)) != 0;
+        };
+        const std::string &s = it->first;
+        for (size_t p = s.find(n); p != std::string::npos; p = s.find(n, p + 1))
+          names |= !part(s[p - 1]) &&
+                   (p + n.size() == s.size() || !part(s[p + n.size()]));
+      }
+      if (!names) {
+        ++it;
+        continue;
+      }
+      if (look)
+        return true;
+      modules->unshare(it->first);
+      if (anyTaskRunning())
+        retiredStatics.push_back(std::move(it->second.engine));
+      it = staticSlots.erase(it);
+    }
+    return false;
   }
 
   template <typename Items>
@@ -2385,6 +2892,10 @@ struct Session::Impl {
       for (auto &[n, st] : stateSlots)
         retiredStates.push_back(std::move(st.cell));
       stateSlots.clear();
+      staticSlots.clear();
+      retiredStatics.clear();
+      interfaces.clear();
+      modules = std::make_unique<Modules>();
       proofs.clear();
       types.clear();
       info("the environment is empty");
@@ -2599,7 +3110,8 @@ std::string render(const CellResult &result) {
     switch (e.kind) {
     case Event::Kind::Defined:
     case Event::Kind::Redefined: {
-      if (e.type == "type" || e.type == "meta" || e.type == "operator") {
+      if (e.type == "type" || e.type == "meta" || e.type == "operator" ||
+          e.type == "import" || e.type == "static") {
         os << e.type << " " << e.name;
       } else {
         os << e.name << " : " << e.type;

@@ -454,8 +454,12 @@ class Gen {
     for (const syntax::NodePtr &item : program.kids)
       if (auto it = symbolOf.find(item.get()); it != symbolOf.end())
         if (sigs_.at(it->second).isGeneric() && !isTheoryFact(*item) &&
-            mayBeSelected(sigs_.at(it->second)))
-          checkDefinition(it->second);
+            mayBeSelected(sigs_.at(it->second))) {
+          if (options_.checkImportsOnUse && !fromModule(*item).empty())
+            uncheckedImports_[sigs_.at(it->second).name].push_back(it->second);
+          else
+            checkDefinition(it->second);
+        }
     for (auto &[req, key, symbol] : genericInterfaceChecks_)
       checkGenericInterface(*req, key, sigs_.at(symbol));
     if (diags_.hasErrors()) return nullptr;
@@ -481,8 +485,18 @@ class Gen {
       pendingInstances_.pop_front();
       if (llvm::StringRef(key).starts_with(kDefinition))
         checkDefinition(key.substr(std::strlen(kDefinition)));
-      else
+      else {
+        // The generic's name, as the instance's `pia.instance_of` has it.
+        auto generic =
+            uncheckedImports_.find(llvm::StringRef(key).split('<').first.str());
+        if (generic != uncheckedImports_.end()) {
+          std::vector<std::string> symbols = std::move(generic->second);
+          uncheckedImports_.erase(generic);
+          for (const std::string &symbol : symbols)
+            checkDefinition(symbol);
+        }
         genFunction(key);
+      }
     }
     if (diags_.hasErrors()) return nullptr;
     resolveCosts();
@@ -2989,7 +3003,11 @@ class Gen {
           say(cat("that C calls the function reference passed as '", p.name,
                   "' to '", sig.name, "' only as ", typeName(p.type),
                   " requires"));
-        else if (fromC)
+        if (isExtern && (sema::hasModifier(p.modifiers, "inout") ||
+                         sema::hasModifier(p.modifiers, "out")))
+          say(cat("that the function reference '", sig.name, "' writes to '",
+                  p.name, "' meets ", typeName(p.type)));
+        else if (!isExtern && fromC)
           say(cat("that the function reference C passes as '", p.name, "' to '",
                   sig.name, "' meets ", typeName(p.type)));
       }
@@ -20182,9 +20200,13 @@ class Gen {
                                "declaration has"));
       return false;
     }
+    std::vector<size_t> addresses = threaded(sig);
     for (size_t i = *variadic_; i < sig.params.size(); ++i) {
       const sema::Param &p = sig.params[i];
-      if (mlir::isa<ArrayType, SliceType>(p.type))
+      // A buffer or an `inout` scalar is an address, which C does not
+      // promote.
+      if (mlir::isa<ArrayType, SliceType>(p.type) ||
+          llvm::is_contained(addresses, i))
         continue;
       // C promotes a float to a double, which f64 is.
       if (p.type.isF64())
@@ -20242,46 +20264,20 @@ class Gen {
     if (deref_ && !mlir::isa<IntType>(sig.result))
       return fail(*deref_, "@deref reads an integer through the pointer C "
                            "returns, so the result must be an integer");
-    // C sees a distinct arrow type's reference, its one field, as the
-    // function pointer it is.
     Location l = loc(body);
-    auto raw = [&](Type t) -> Type {
-      if (arrowField(t))
-        return mlir::cast<RecordType>(t).getFieldTypes()[0];
-      if (oneAddressTag(t)) {
-        auto [last, field] = oneAddressPath(t).back();
-        auto lr = mlir::cast<RecordType>(last);
-        return lr.getFieldTypes()[*lr.fieldIndex(field)];
-      }
-      return t;
-    };
     llvm::SmallVector<Type> results;
     if (!isUnit(sig.result))
-      results.push_back(raw(sig.result));
+      results.push_back(foreignRaw(sig.result));
     llvm::SmallVector<Value> args;
     llvm::SmallVector<int64_t> stringLists;
     for (auto [i, p] : llvm::enumerate(sig.params))
       if (isStringList(p))
         stringLists.push_back(int64_t(i));
-    for (Value a : entry->getArguments()) {
-      Type t = a.getType();
-      if (std::optional<std::string> f = arrowField(t))
-        a = create<FieldOp>(l, raw(t), a, b_.getStringAttr(*f));
-      if (std::optional<unsigned> some = oneAddressTag(t)) {
-        auto rt = mlir::cast<RecordType>(t);
-        Value tag = create<FieldOp>(l, rt.getFieldTypes()[0], a,
-                                    b_.getStringAttr("tag"));
-        Value ref = a;
-        for (auto &[rec, field] : oneAddressPath(t)) {
-          auto r = mlir::cast<RecordType>(rec);
-          ref = create<FieldOp>(l, r.getFieldTypes()[*r.fieldIndex(field)], ref,
-                                b_.getStringAttr(field));
-        }
-        a = create<ToOneAddressOp>(l, raw(t), tag, ref,
-                                   b_.getI64IntegerAttr(*some));
-      }
-      args.push_back(a);
-    }
+    for (Value a : entry->getArguments())
+      args.push_back(toForeign(l, a));
+    std::vector<size_t> inout = threaded(sig);
+    for (size_t i : inout)
+      results.push_back(args[i].getType());
     auto op = create<ForeignOp>(l, results, b_.getStringAttr(symbol), args);
     if (!stringLists.empty())
       op->setAttr("pia.string_lists", b_.getDenseI64ArrayAttr(stringLists));
@@ -20291,29 +20287,82 @@ class Gen {
       op->setAttr("pia.variadic", b_.getI64IntegerAttr(*variadic_));
     if (deref_)
       op->setAttr("pia.deref", b_.getUnitAttr());
-    if (results.empty()) return unit();
-    if (arrowField(sig.result))
-      return TV{
-          create<RecordOp>(l, sig.result, mlir::ValueRange{op.getResult(0)})
-              .getResult(),
-          sig.result};
+    bindForeignInout(l, op, inout, inout, sig);
+    if (isUnit(sig.result))
+      return unit();
+    return TV{fromForeign(l, op.getResult(0), sig.result), sig.result};
+  }
+
+  // The type C sees a value of type `t` as. A distinct arrow type's
+  // reference, its one field, is the function pointer it is, and an
+  // `option` of one is a pointer that may be `NULL`.
+  Type foreignRaw(Type t) {
+    if (arrowField(t))
+      return mlir::cast<RecordType>(t).getFieldTypes()[0];
+    if (oneAddressTag(t)) {
+      auto [last, field] = oneAddressPath(t).back();
+      auto lr = mlir::cast<RecordType>(last);
+      return lr.getFieldTypes()[*lr.fieldIndex(field)];
+    }
+    return t;
+  }
+
+  // `a` as C sees it.
+  Value toForeign(Location l, Value a) {
+    Type t = a.getType();
+    if (std::optional<std::string> f = arrowField(t))
+      return create<FieldOp>(l, foreignRaw(t), a, b_.getStringAttr(*f));
+    if (std::optional<unsigned> some = oneAddressTag(t)) {
+      auto rt = mlir::cast<RecordType>(t);
+      Value tag =
+          create<FieldOp>(l, rt.getFieldTypes()[0], a, b_.getStringAttr("tag"));
+      Value ref = a;
+      for (auto &[rec, field] : oneAddressPath(t)) {
+        auto r = mlir::cast<RecordType>(rec);
+        ref = create<FieldOp>(l, r.getFieldTypes()[*r.fieldIndex(field)], ref,
+                              b_.getStringAttr(field));
+      }
+      return create<ToOneAddressOp>(l, foreignRaw(t), tag, ref,
+                                    b_.getI64IntegerAttr(*some));
+    }
+    return a;
+  }
+
+  // `v`, which C gave, as a value of type `t`.
+  Value fromForeign(Location l, Value v, Type t) {
+    if (arrowField(t))
+      return create<RecordOp>(l, t, mlir::ValueRange{v}).getResult();
     // C's nullable function pointer: the tag says whether it is `NULL`,
     // and the reference is the address, which nothing reads when it is.
-    if (std::optional<unsigned> some = oneAddressTag(sig.result)) {
-      auto rt = mlir::cast<RecordType>(sig.result);
-      Value tag = create<FromOneAddressOp>(
-          l, rt.getFieldTypes()[0], op.getResult(0),
-          b_.getI64IntegerAttr(*some), b_.getI64IntegerAttr(1 - *some));
-      std::vector<std::pair<Type, std::string>> path =
-          oneAddressPath(sig.result);
-      Value v = op.getResult(0);
+    if (std::optional<unsigned> some = oneAddressTag(t)) {
+      auto rt = mlir::cast<RecordType>(t);
+      Value tag = create<FromOneAddressOp>(l, rt.getFieldTypes()[0], v,
+                                           b_.getI64IntegerAttr(*some),
+                                           b_.getI64IntegerAttr(1 - *some));
+      std::vector<std::pair<Type, std::string>> path = oneAddressPath(t);
       for (size_t k = path.size(); k-- > 1;)
         v = create<RecordOp>(l, path[k].first, mlir::ValueRange{v}).getResult();
-      return TV{
-          create<RecordOp>(l, sig.result, mlir::ValueRange{tag, v}).getResult(),
-          sig.result};
+      return create<RecordOp>(l, t, mlir::ValueRange{tag, v}).getResult();
     }
-    return TV{op.getResult(0), sig.result};
+    return v;
+  }
+
+  // C takes an `inout` or `out` scalar by address (#1723): `pia.inout`
+  // names those among `op`'s arguments, `at`, and its last results are
+  // what C left in them, which are the parameters' final values. `params`
+  // are the same ones' places in `sig`.
+  void bindForeignInout(Location l, ForeignOp op, llvm::ArrayRef<size_t> at,
+                        llvm::ArrayRef<size_t> params,
+                        const sema::FuncSig &sig) {
+    if (at.empty())
+      return;
+    op->setAttr("pia.inout",
+                b_.getDenseI64ArrayAttr(llvm::to_vector(llvm::map_range(
+                    at, [](size_t i) { return static_cast<int64_t>(i); }))));
+    unsigned first = op.getNumResults() - at.size();
+    for (auto [k, i] : llvm::enumerate(params))
+      if (BindingPtr b = lookup(sig.params[i].name))
+        b->value = fromForeign(l, op.getResult(first + k), sig.params[i].type);
   }
 
   // A foreign function with `@length(n)`: C returns a pointer to `n`
@@ -20343,7 +20392,8 @@ class Gen {
     // see it.
     Location l = loc(body);
     llvm::SmallVector<Value> args;
-    for (auto [p, a] : llvm::zip_equal(sig.params, entry->getArguments())) {
+    std::vector<size_t> addresses = threaded(sig), inout, params;
+    for (auto [i, p] : llvm::enumerate(sig.params)) {
       if (mlir::isa<RecordType>(p.type))
         continue;
       if (!foreignType(p.type)) {
@@ -20353,11 +20403,17 @@ class Gen {
                                 p.name, "' has type ", typeName(p.type)));
         return std::nullopt;
       }
-      args.push_back(a);
+      if (llvm::is_contained(addresses, i)) {
+        inout.push_back(args.size());
+        params.push_back(i);
+      }
+      args.push_back(entry->getArgument(i));
     }
-    Type addrType = types_.usize();
-    auto op = create<ForeignOp>(l, mlir::TypeRange{addrType},
-                                b_.getStringAttr(symbol), args);
+    llvm::SmallVector<Type> results{types_.usize()};
+    for (size_t i : params)
+      results.push_back(sig.params[i].type);
+    auto op = create<ForeignOp>(l, results, b_.getStringAttr(symbol), args);
+    bindForeignInout(l, op, inout, params, sig);
     if (stackNode_)
       op->setAttr("pia.stack_extern", b_.getI64IntegerAttr(stack_));
     Value n = toIndex(l, entry->getArgument(*at));
@@ -29519,6 +29575,9 @@ class Gen {
     std::string where, generic, why;
   };
   std::vector<NotParametric> notParametric_;
+  // Imported generics whose definitions no instance has needed yet, by name
+  // (Options::checkImportsOnUse).
+  std::map<std::string, std::vector<std::string>> uncheckedImports_;
   std::set<std::string> promised_;
   // Each promised concept's name and arguments, for its laws (ADR 0043).
   std::map<std::string, std::pair<std::string, std::vector<Type>>> promisedArgs_;
