@@ -7,6 +7,7 @@ cc_library(
     name = "syntax",
     srcs = [
         "Comments.cpp",
+        "Compilation.cpp",
         "Embeds.cpp",
         "Init.cpp",
         "Interfaces.cpp",
@@ -21,6 +22,7 @@ cc_library(
     ],
     hdrs = [
         "Comments.h",
+        "Compilation.h",
         "Diagnostics.h",
         "Embeds.h",
         "Init.h",

@@ -976,7 +976,13 @@ jobs:
 
       # Pushes to main add what they solved to the cache they restored; the
       # nightly run started empty, so its cache holds only what main proves
-      # now, and the pushes after it grow from there.
+      # now, and the pushes after it grow from there. The keys that find a
+      # goal before it is encoded (#1086) are read only by the piac build
+      # that wrote them, so they are left out.
+      - name: Drop this piac's goal keys
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')
+        run: rm -rf "${{ runner.temp }}/proof-cache/goals"
+
       - name: Save the proof cache
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')
         uses: actions/cache/save@v4

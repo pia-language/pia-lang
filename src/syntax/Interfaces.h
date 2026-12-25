@@ -87,14 +87,15 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
 // function, spec function or concept, by its qualified name `M.f`, as its
 // interface artifact has it, or empty. Its nodes in the program are placed
 // at the import, so a pass that reads a definition's tokens, as boxes over
-// a concept do (ADR 0046), reads them from here. It outlives the program.
+// a concept do (ADR 0046), reads them from here. It outlives the program,
+// as one of the current Compilation's notes.
 std::string importedDefinitionText(const std::string &qualified);
 
 // The definitions an imported module's artifact marks `@comptime`, by
 // module: the ordinary functions its exported metaprograms call, and what
 // they reach, named through the module (`M.f`). The importer's program
 // keeps only their declarations; compile-time calls compile these (ADR
-// 0097). Filled by resolveImports.
+// 0097). Filled by resolveImports, in the current Compilation.
 std::map<std::string, std::vector<NodePtr>> &comptimeDefinitions();
 
 // A definition that takes its contract from an interface (ADR 0077):

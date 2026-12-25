@@ -669,9 +669,23 @@ private:
         lets.emplace(name, d);
 
     // Everything the root's code and contracts name, transitively: the
-    // functions, constants, spec functions and lemmas its proof needs.
+    // functions, constants, spec functions and lemmas its proof needs. The
+    // imported definitions all stay (below), so what they name does too: an
+    // imported type says nothing of where it came from (#1718).
+    auto stays = [](const Node &item) {
+      return item.kind == NodeKind::LetItem &&
+             item.flags.find("from:") != std::string::npos;
+    };
     std::set<std::string> keep;
     std::vector<std::string> work = {root};
+    for (const auto &[name, item] : lets)
+      if (stays(*item))
+        visit(*item, [&](const Node &x) {
+          if (x.kind == NodeKind::TypeName || x.kind == NodeKind::TypeInst)
+            for (auto [t, to] = lets.equal_range(x.text); t != to; ++t)
+              if (!stays(*t->second))
+                work.push_back(x.text);
+        });
     while (!work.empty()) {
       std::string n = work.back();
       work.pop_back();
@@ -708,8 +722,7 @@ private:
       // Imported definitions stay: a generic body's concept requirements,
       // such as an allocator's `alloc`, are found by type, not by name.
       if (item->kind == NodeKind::LetItem &&
-          item->flags.find("meta") == std::string::npos &&
-          item->flags.find("from:") == std::string::npos &&
+          item->flags.find("meta") == std::string::npos && !stays(*item) &&
           !keep.count(item->text))
         continue;
       program->add(syntax::clone(*item));
