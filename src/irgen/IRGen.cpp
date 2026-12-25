@@ -10308,7 +10308,20 @@ class Gen {
   // record holds no storage a call could write (#1238).
   bool holdsBuffer(Type t) {
     return t && (mlir::isa<ArrayType, SliceType>(t) ||
-                 mayBorrow(t, 0, /*inCode=*/true));
+                 (!onlyReferences(t) && mayBorrow(t, 0, /*inCode=*/true)));
+  }
+
+  // Whether all that a `t` can borrow is code: function references share no
+  // storage that a call could write.
+  bool onlyReferences(Type t, unsigned depth = 0) {
+    if (mlir::isa<mlir::FunctionType>(t))
+      return true;
+    auto rt = mlir::dyn_cast<RecordType>(t);
+    return rt && depth <= 8 && rt.getLentFields().empty() &&
+           !holdsRegionField(rt) &&
+           llvm::all_of(rt.getFieldTypes(), [&](Type f) {
+             return copied(f) || onlyReferences(f, depth + 1);
+           });
   }
 
   // The local or parameter an argument names, through fields and
@@ -11203,7 +11216,10 @@ class Gen {
     // region's parameters borrow, not the arguments themselves: so `alloc
     // v.alloc n` does not lend `v` to the buffer it stores in `v`.
     if (!sig.resultRegions.empty() && !contract_ && !ghost_) {
-      if (sig.lentType) lentTypes_.insert(sig.lentType.getAsOpaquePointer());
+      if (sig.lentType) {
+        lentTypes_.insert(sig.lentType.getAsOpaquePointer());
+        markReferencesLent(sig.lentType);
+      }
       addLenders(lenders, regionLenders(sig, sig.resultRegions, args));
     }
     // A result that says no loan of its own holds what its arguments with
@@ -11211,13 +11227,16 @@ class Gen {
     // #1763): a view passed through borrows what it borrowed, a slice of a
     // fixed array borrows the array, and a slice of a value that owns its
     // slices borrows that value, unless the value is moved.
+    // So does one with function references, once some are lent, as those a
+    // session exports are (ADR 0139).
     if (sig.resultLender.empty() && sig.resultRegions.empty() && !contract_ &&
-        !ghost_ && sig.result && holdsSlices(sig.result))
+        !ghost_ && sig.result &&
+        (holdsSlices(sig.result) || holdsLentReferences(sig.result)))
       for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
         const sema::Param &p = sig.params[i];
         bool arrays = p.type && holdsArrays(p.type);
         if (p.spec || p.isStatic || !p.regions.empty() ||
-            (!arrays && !holdsSlices(p.type)))
+            (!arrays && !holdsSlices(p.type) && !holdsLentReferences(p.type)))
           continue;
         if (arrays)
           if (BindingPtr b = arrayLender(*args[i], operands[i]))
@@ -11232,7 +11251,10 @@ class Gen {
         passedOn_.insert(&n);
       }
     if (!sig.resultLender.empty() && !contract_ && !ghost_) {
-      if (sig.lentType) lentTypes_.insert(sig.lentType.getAsOpaquePointer());
+      if (sig.lentType) {
+        lentTypes_.insert(sig.lentType.getAsOpaquePointer());
+        markReferencesLent(sig.lentType);
+      }
       size_t i = 0;
       while (sig.params[i].name != sig.resultLender) ++i;
       const Node &a = *args[i];
@@ -11559,6 +11581,34 @@ class Gen {
         lendInto(b, from);
         if (!from.empty())
           markSlicesLent(p.type);
+      }
+      // A callee may store a lent function reference in any argument that it
+      // writes and that can hold one: its own parameter does not say that
+      // the reference is lent.
+      Lenders stored;
+      for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i)
+        if (const sema::Param &p = sig.params[i];
+            !p.spec && holdsLentReferences(p.type))
+          addLenders(stored, lendersOf(*args[i]));
+      for (size_t i = 0;
+           !stored.empty() && i < sig.params.size() && i < args.size(); ++i) {
+        const sema::Param &p = sig.params[i];
+        if (p.spec || !holdsLentReferences(p.type) ||
+            !(sema::hasModifier(p.modifiers, "out") ||
+              sema::hasModifier(p.modifiers, "inout")))
+          continue;
+        const Node *root = args[i];
+        while (
+            (root->kind == NodeKind::Field || root->kind == NodeKind::Index) &&
+            !root->kids.empty())
+          root = root->kids[0].get();
+        if (BindingPtr b = root->kind == NodeKind::Name && root->flags.empty()
+                               ? lookup(root->text)
+                               : nullptr) {
+          Lenders from = stored;
+          llvm::erase_if(from, [&](const BindingPtr &x) { return x == b; });
+          addLenders(b->lenders, from);
+        }
       }
     }
     // Recorded even when empty: a call's result borrows only what its
@@ -20614,6 +20664,40 @@ class Gen {
       return;
     for (Type f : rt.getFieldTypes())
       markSlicesLent(f, depth + 1);
+  }
+
+  // Calls `visit` on the function references a `t` holds, in itself, in a
+  // field or in its elements, until it returns true.
+  template <typename Visit>
+  bool anyReference(Type t, Visit &&visit, unsigned depth = 0) {
+    if (!t || depth > 8)
+      return false;
+    if (mlir::isa<mlir::FunctionType>(t))
+      return visit(t);
+    if (auto rt = mlir::dyn_cast<RecordType>(t))
+      return llvm::any_of(rt.getFieldTypes(), [&](Type f) {
+        return anyReference(f, visit, depth + 1);
+      });
+    if (Type e = elementType(t))
+      return anyReference(e, visit, depth + 1);
+    return false;
+  }
+
+  // Track loans of every function reference a `t` holds: the code of one in
+  // a value that a call lent ends with the lender, wherever a `match`, a
+  // field or a call takes it (ADR 0139).
+  void markReferencesLent(Type t) {
+    anyReference(t, [&](Type f) {
+      lentTypes_.insert(f.getAsOpaquePointer());
+      return false;
+    });
+  }
+
+  // Whether a `t` can hold a function reference that a call lent.
+  bool holdsLentReferences(Type t) {
+    return anyReference(t, [&](Type f) {
+      return lentTypes_.count(f.getAsOpaquePointer()) > 0;
+    });
   }
 
   // Whether a value of type t holds a slice, in itself or in a field.

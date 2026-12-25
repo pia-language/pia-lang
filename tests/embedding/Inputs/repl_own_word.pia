@@ -1,0 +1,7 @@
+import Pia.Repl.Repl as R
+import Pia.Core.Option.Optional
+
+let spec small (x : u8) : bool = x < 10
+let step = type (x : u8) -> u8 ensures small result
+
+R.exports "half" step
