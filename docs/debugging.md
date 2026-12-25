@@ -352,7 +352,9 @@ Spec values and contracts are erased before code is made, so they are not variab
 
 ## Optimised code
 
-At `-O1` and above, debugging works as it does for optimised C. Lines move with the code, and a value LLVM removed shows as `<optimized out>`. Locals have no stack slot. Each value is described where it is computed, so a record's fields can live in different registers. Use `-O0` to step line by line.
+At `-O1` and above, debugging works as it does for optimised C. Lines move with the code, and a value LLVM removed shows as `<optimized out>`. Locals have no stack slot. Each value is described where it is computed, so a record's fields can live in different registers. After an assignment, a local shows its new value or `<optimized out>`, and not the value it held before. Use `-O0` to step line by line.
+
+At `-O0` with `-g`, each local has a stack slot, so a function uses more stack than it does without `-g`. A `costs stack` bound that is tight for the plain build can be too small for this one, and `piac` then says by how much.
 
 ## Threads: a spread
 

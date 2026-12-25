@@ -867,6 +867,20 @@ def Pia_ClosureStoreOp : Pia_Op<"closure_store"> {
   }];
 }
 
+def Pia_DebugLocalOp : Pia_Op<"debug_local", [MemoryEffects<[MemWrite]>]> {
+  let summary = "the value a local holds here, for the debugger";
+  let description = [{
+    With `piac -g -O0` only (#1853). The op's location names the local, as
+    `debugName` in IRGen names the op that computes a value. IRGen makes one
+    where a local gets a value computed before, as `m <- b` does, so the
+    debugger shows what `m` held until then. The operand is the whole value,
+    a record's fields once ScalarizeRecords has run. Codegen turns it into
+    debug records, so the op makes no code.
+  }];
+  let arguments = (ins Variadic<AnyType>:$values);
+  let assemblyFormat = "($values^ `:` type($values))? attr-dict";
+}
+
 def Pia_BoxPackOp : Pia_Op<"box_pack", [Pure]> {
   let summary = "put an object in a box over a concept's inline storage";
   let description = [{
