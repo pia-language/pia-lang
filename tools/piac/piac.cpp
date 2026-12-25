@@ -195,6 +195,7 @@
 #include "cert/Advisory.h"
 #include "cert/Certificate.h"
 #include "codegen/Codegen.h"
+#include "codegen/ExecutableContracts.h"
 #include "codegen/Lowerings.h"
 #include "comptime/Comptime.h"
 #include "dialect/PiaDialect.h"
@@ -203,7 +204,10 @@
 #include "irgen/IRGen.h"
 #include "irgen/Target.h"
 #include "irgen/Theories.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Parser/Parser.h"
@@ -263,7 +267,8 @@ int usage() {
          "<file.pia>, "
          "with --verify's options\n"
          "       piac --check-proofs <object> --goals=<dir> --proofs=<dir> "
-         "[--report-from=<file> --report=<file>] -o <out.o>\n"
+         "[--report-from=<file> --report=<file>] "
+         "[--bitcode-from=<file.bc> --bitcode=<out.bc>] -o <out.o>\n"
          "       piac --solve [--jobs=<n>] [--solver-timeout=<ms>] "
          "[--signer=<key id>] -o <dir> "
          "<file.goal | dir>...\n"
@@ -288,6 +293,15 @@ int usage() {
 }
 
 #ifndef PIA_NO_MLIR
+// Leaves no file behind for an object that was refused, so a build cannot
+// link it. Removes only a regular file, never a device such as /dev/null.
+void discard(llvm::raw_fd_ostream &out, const std::string &output) {
+  if (output.empty() || output == "-")
+    return;
+  out.close();
+  llvm::sys::fs::remove(output);
+}
+
 // Parses an MLIR file holding a gpu.module, lowers it to SPIR-V and writes
 // the binary to `output`.
 int emitSpirv(const std::string &file, const std::string &output) {
@@ -1009,6 +1023,13 @@ void printTrustReport(
          << "')\n";
       ++n;
     }
+    // Nothing checks what a C function uses of the stack (ADR 0119).
+    if (auto bytes = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_extern")) {
+      os << pia::verify::formatLoc(f.getLoc()) << ": trusted: that '"
+         << f.getSymName().str() << "' uses at most " << bytes.getInt()
+         << " bytes of stack, by @stack\n";
+      ++n;
+    }
     // A function reference across the C boundary (ADR 0071, step 3).
     if (auto refs = f->getAttrOfType<mlir::ArrayAttr>("pia.trusted_references"))
       for (auto what : refs.getAsRange<mlir::StringAttr>()) {
@@ -1318,6 +1339,13 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
   pia::verify::classifyTrust(module, outcomes);
   if (!checkExportMarks(module))
     return 1;
+  if (options.executed) {
+    module.getContext()
+        ->loadDialect<mlir::arith::ArithDialect, mlir::func::FuncDialect,
+                      mlir::memref::MemRefDialect, mlir::scf::SCFDialect>();
+    if (mlir::failed(pia::codegen::executeContracts(module, *options.executed)))
+      return 1;
+  }
   pia::codegen::resolveFacts(module, options.trustedFacts);
   std::vector<pia::cert::TrustedFact> usedTrusted = trustedFactsUsed(module);
   pia::codegen::eraseContracts(module);
@@ -1485,6 +1513,7 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
     if (!pia::codegen::emitObject(*llvmModule, options, out, error,
                                   mode == "--emit=asm")) {
       std::cerr << "piac: " << error << "\n";
+      discard(out, output);
       return 1;
     }
   }
@@ -1631,12 +1660,16 @@ std::string selfHash(const char *argv0) {
 // copied to `output` with its certificate's `manifest pending` line made
 // `manifest checked`, if the manifest that line names is in `manifestsDir`
 // and every goal it lists has a signed proof in `proofsDir`
-// (solve::checkProofs). No front end runs and no solver: it takes seconds.
+// (solve::checkProofs). The bitcode written beside the object, `bitcodeIn`,
+// is copied to `bitcodeOut` marked the same way, for `piac --link`, which
+// refuses it pending. No front end runs and no solver: it takes seconds.
 // 1 when a goal has no proof, 2 when the files cannot be used.
 int checkProofsMain(const char *argv0, const std::string &object,
                     const std::string &manifestsDir,
                     const std::string &proofsDir, const std::string &output,
-                    const std::string &reportIn, const std::string &reportOut) {
+                    const std::string &reportIn, const std::string &reportOut,
+                    const std::string &bitcodeIn,
+                    const std::string &bitcodeOut) {
   namespace solve = pia::verify::solve;
   pia::cert::Read read = pia::cert::readObject(object);
   if (!read.cert) {
@@ -1722,6 +1755,12 @@ int checkProofsMain(const char *argv0, const std::string &object,
   }
   bytes.replace(at, pending.size(),
                 pia::cert::manifestLine(cert.manifest, true));
+  std::string error;
+  if (!bitcodeIn.empty() && !pia::codegen::markBitcodeChecked(
+                                bitcodeIn, bitcodeOut, cert.manifest, error)) {
+    std::cerr << "piac: " << error << "\n";
+    return 2;
+  }
   llvm::raw_fd_ostream out(output, ec, llvm::sys::fs::OF_None);
   if (ec) {
     std::cerr << "piac: " << output << ": " << ec.message() << "\n";
@@ -1929,6 +1968,7 @@ int linkMain(int argc, char **argv) {
   }
   if (!pia::codegen::emitObject(*unit, options, out, error, assembly)) {
     std::cerr << "piac: " << error << "\n";
+    discard(out, output);
     return 1;
   }
   return 0;
@@ -2061,6 +2101,9 @@ int main(int argc, char **argv) {
   // `--check-proofs --report-from=<file> --report=<file>`: the encode
   // step's goal report, with each assumed goal's engine filled in.
   std::string reportFrom;
+  // `--check-proofs --bitcode-from=<file> --bitcode=<file>`: the encode
+  // step's bitcode, marked checked with the object.
+  std::string bitcodeFrom;
   int slice = 0;  // 0 automatic, 1 --slice, -1 --no-slice
   bool intBlast = true; // --no-int-blast turns it off (ADR 0066)
   bool presburger = true;       // --no-presburger turns it off (ADR 0020)
@@ -2192,6 +2235,7 @@ int main(int argc, char **argv) {
       {"--obj=", text(objPath)},
       {"--check-proofs", act([&] { checkProofs = true; })},
       {"--report-from=", text(reportFrom)},
+      {"--bitcode-from=", text(bitcodeFrom)},
       {"--slice", act([&] { slice = 1; })},
       {"--no-slice", act([&] { slice = -1; })},
       {"--no-int-blast", set(intBlast, false)},
@@ -2311,10 +2355,11 @@ int main(int argc, char **argv) {
   if (checkProofs) {
     if (file.empty() || output.empty() || manifestsDir.empty() ||
         proofsDir.empty() || !mode.empty() ||
-        reportFrom.empty() != reportPath.empty())
+        reportFrom.empty() != reportPath.empty() ||
+        bitcodeFrom.empty() != cg.bitcode.empty())
       return usage();
     return checkProofsMain(argv[0], file, manifestsDir, proofsDir, output,
-                           reportFrom, reportPath);
+                           reportFrom, reportPath, bitcodeFrom, cg.bitcode);
   }
   // From here every return writes the --stats file, failed runs included:
   // a run that ran out of memory or steps is when the numbers matter.
@@ -3010,6 +3055,16 @@ int main(int argc, char **argv) {
           std::cerr << "piac: note: --check-vacuity could not decide "
                     << stats.vacuityUnknown << " of " << stats.vacuityChecks
                     << " checked goals within its budget; they stay proved\n";
+        // A bound in bytes makes no goal: only the object knows a frame.
+        size_t inObject = 0;
+        for (auto f : module->getOps<mlir::func::FuncOp>())
+          inObject += f->hasAttr("pia.stack_limit") && !f.isExternal() &&
+                      !f->hasAttr(pia::PiaDialect::getImportAttrName());
+        if (inObject)
+          std::cerr << "piac: note: " << inObject
+                    << (inObject == 1 ? " stack bound" : " stack bounds")
+                    << " in bytes not checked here; compiling the module "
+                       "checks each against its frames\n";
         if (!verifyOnly.empty() && stats.goals == 0) {
           std::cerr << "piac: error: --verify-only selects no goal\n";
           return 1;
@@ -3051,8 +3106,16 @@ int main(int argc, char **argv) {
           return pia::testmode::run(
               runCases, test, file,
               [&](const std::string &path) {
-                return generateCode(*module, "--emit=obj", path, cg, options,
-                                    lower, outcomes, stats, allowUnproved);
+                pia::codegen::ExecutedContracts executed;
+                cg.executed = &executed;
+                int rc = generateCode(*module, "--emit=obj", path, cg, options,
+                                      lower, outcomes, stats, allowUnproved);
+                cg.executed = nullptr;
+                for (const pia::codegen::NotRunnable &n : executed.notRunnable)
+                  pia::testmode::leaveOut(runCases, n.function, n.why);
+                for (const auto &[caller, clauses] : executed.clauses)
+                  pia::testmode::settleClauses(runCases, caller, clauses);
+                return rc;
               },
               llvm::outs(), llvm::errs());
         }
