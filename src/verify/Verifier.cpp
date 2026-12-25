@@ -3666,9 +3666,9 @@ public:
       return maybeOutside(l.getBuffer()) ? std::nullopt
                                          : std::optional(rangeOf(type));
     auto arg = mlir::dyn_cast<mlir::BlockArgument>(index);
-    auto loop = arg ? mlir::dyn_cast<mlir::scf::ForOp>(
-                          arg.getOwner()->getParentOp())
-                    : nullptr;
+    auto loop =
+        arg ? mlir::dyn_cast<mlir::scf::ForOp>(arg.getOwner()->getParentOp())
+            : nullptr;
     // An arbitrary iteration's index is a constant of its own, which only
     // the loop's path bounds: some value of its type satisfies what is said
     // of it on every other path. `at` says which other values it takes.
@@ -6816,8 +6816,8 @@ public:
             pre.loose.insert(formal);
           // A spec function's callers unfold its calls by the ranges, and
           // so does its own proof.
-          else if (Value path = isSpecFunction(fn_) ? Value()
-                                                    : typedOn(actual)) {
+          else if (Value path =
+                       isSpecFunction(fn_) ? Value() : typedOn(actual)) {
             pre.onPath.insert(formal);
             pre.path = path;
           }
