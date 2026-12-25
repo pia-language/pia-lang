@@ -1,7 +1,7 @@
 (* spread (ADR 0060): every access to a buffer the body writes is a goal
    that the iteration owns the cell, `c = i` by default and `owner.[c] = i`
-   under @owns. Reads of buffers nobody writes are free. A shifted write
-   fails: iteration i writes the cell iteration i + 1 owns.
+   under @owns. Reads of buffers nobody writes are free. Where every write
+   is shifted alike, so is what an iteration owns (#76, spread_tiles.pia).
 // RUN: not piac --verify %s | FileCheck %s
 *)
 
@@ -33,7 +33,7 @@ let clear_basins (label : [usize]) (v : borrowed inout mutable [u32]) (nb : usiz
     done
   done
 
-(* Writing the next cell: iterations i and i + 1 would both write it. *)
+(* Writing the next cell, and only that: no other iteration writes it. *)
 let shifted (xs : [u32]) (ys : out mutable [u32]) : unit
   requires len ys = len xs && len xs > 0
 = spread i in 0 .. len xs - 1 do ys.[i + 1] <- xs.[i] done
@@ -79,18 +79,19 @@ let unchecked (label : [usize]) (v : borrowed inout mutable [u32]) (nb : usize) 
 // CHECK: spread.pia:32:29: proved: the index is within bounds [presburger]
 // CHECK: spread.pia:39:27: proved: '-' does not overflow usize [presburger]
 // CHECK: spread.pia:39:40: proved: '+' does not overflow usize [smt]
-// CHECK: spread.pia:39:34: failed: the iteration owns the cell it writes in 'ys' (c = i)
-// CHECK-NEXT: counterexample: len xs = {{-?[0-9]+}}, len ys = {{-?[0-9]+}}
+// CHECK: spread.pia:39:34: proved: the iteration owns the cell it writes in 'ys' (c = 1 + i) [smt]
 // CHECK: spread.pia:39:48: proved: the index is within bounds [presburger]
-// CHECK: spread.pia:39:34: proved: the index is within bounds [presburger]
+// CHECK: spread.pia:39:34: proved: the index is within bounds [smt]
 // CHECK: spread.pia:44:29: proved: the iteration owns the cell it writes in 'v' (c = i) [presburger]
 // CHECK: spread.pia:44:43: proved: '-' does not overflow usize [presburger]
 // CHECK: spread.pia:44:38: failed: the iteration owns the cell it reads in 'v' (c = i)
-// CHECK-NEXT: counterexample: len v = {{-?[0-9]+}}
+// CHECK-NEXT: counterexample: i = {{-?[0-9]+}}, i' = {{-?[0-9]+}}, c = {{-?[0-9]+}}, len v = {{-?[0-9]+}}
+// CHECK-NEXT: hint: iteration i' = {{[0-9]+}} writes v.[{{[0-9]+}}], which iteration i = {{[0-9]+}} reads
 // CHECK: spread.pia:44:38: proved: the index is within bounds [presburger]
 // CHECK: spread.pia:44:29: proved: the index is within bounds [presburger]
 // CHECK: spread.pia:49:42: failed: the iteration owns the cell it writes in 'v' (label.[c] = b)
-// CHECK-NEXT: counterexample: len label = {{-?[0-9]+}}, len v = {{-?[0-9]+}}, nb = {{-?[0-9]+}}
+// CHECK-NEXT: counterexample: b = {{-?[0-9]+}}, b' = {{-?[0-9]+}}, c = {{-?[0-9]+}}, len label = {{-?[0-9]+}}, len v = {{-?[0-9]+}}, nb = {{-?[0-9]+}}
+// CHECK-NEXT: hint: iterations b = {{[0-9]+}} and b' = {{[0-9]+}} both write v.[{{[0-9]+}}]
 // CHECK: spread.pia:49:42: proved: the index is within bounds [presburger]
-// CHECK: 37 proved, 3 failed, 0 skipped
+// CHECK: 38 proved, 2 failed, 0 skipped
 *)

@@ -488,14 +488,14 @@ When an index depends on data, such as a histogram whose bin comes from a pixel,
 
 ```console
 $ piac --verify hist.pia
-hist.pia:12:7: error: possible data race on `counts.[b]`
-  spread iterations i = 3 and j = 4 both write counts.[7]
-  witness (z3): px.[3] = 200, px.[4] = 201, b = px / 32 = 7 in both
-  help: give each task its own `counts` and merge with `all_reduce add`,
-        or make the bins `atomic<u32>` and use `atomic_add relaxed`
+hist.pia:3:30: failed: the iteration owns the cell it writes in 'counts' (c = i)
+  counterexample: i = 65278, i' = 256, c = 0, px.[i] = 6, px.[i'] = 6, len px = 65535, len counts = 8
+  hint: iterations i = 65278 and i' = 256 both write counts.[0]
 ```
 
-The second suggestion leads to the next rule.
+This is built for `spread` ([tour](tour.md#parallel-loops)). There are two ways to fix it: give each task its own `counts` and merge them with `all_reduce add`, or make the bins `atomic<u32>` and use `atomic_add relaxed`.
+
+The second fix leads to the next rule.
 
 ### Atomics and memory orders
 

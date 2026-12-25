@@ -58,6 +58,10 @@ let spec rsum (xs : [u32]) (lo : usize) (hi : usize) : u64
 
 With frames, a basin's conservation law `rsum bed lo hi + rsum load lo hi + ... = old (...)`, over the range of the basin's cells in a basin-major layout, is stable under the other basins' writes, and a `spread` over basins proves it per basin. The sum over all basins is then a telescoping lemma over the ranges.
 
+### 4. An owner read from the indices (amendment, 2026-12-25)
+
+Section 1 left affine indices such as `out.[2*i]` to a check of two iterations at once. They keep the one-iteration goal instead ([#76](https://github.com/pia-language/pia-lang/issues/76)): from writes at `k * i + b + r`, piac takes iteration `i` to own the tile `b + k * i .. b + k * i + k`. A cell is in one tile at most, so the argument of section 1 holds as it stands, and so do `ensures` and what is known of cells nobody owns, which need to know whose a cell is. `k` may be a variable, which FPL could not decide for two iterations.
+
 ### Alternatives
 
 - **Two iterations encoded at once**, asking Z3 for `i <> j` writing the same cell: general, but it encodes the body twice, with every value it computes, and a model mixes two iterations' states. Rejected for v0; FPL takes the affine cases, and owner arrays take the rest.

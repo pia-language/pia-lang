@@ -1729,6 +1729,40 @@ blur.pia:3:38: failed: the iteration owns the cell it reads in 'v' (c = i)
 4 proved, 1 failed, 0 skipped
 ```
 
+Below a failed goal, piac names two iterations that meet and the cell they meet at. The cell may come from data, as in a histogram, where two pixels can fall in one bin:
+
+<!-- example: hist.pia -->
+<!-- expect: fail -->
+```ocaml
+let histogram (px : [u8]) (counts : inout mutable [u32]) : unit
+  requires len counts = 8 && len px <= 100000
+= spread i in 0 .. len px do counts.[px.[i] / 32] <- 1 done
+```
+
+```console
+$ piac --verify hist.pia
+hist.pia:3:38: proved: the index is within bounds [presburger]
+hist.pia:3:45: proved: the divisor is not zero [intervals]
+hist.pia:3:45: proved: '/' does not overflow usize [intervals]
+hist.pia:3:30: failed: the iteration owns the cell it writes in 'counts' (c = i)
+  counterexample: i = 65278, i' = 256, c = 0, px.[i] = 6, px.[i'] = 6, len px = 65535, len counts = 8
+  hint: iterations i = 65278 and i' = 256 both write counts.[0]
+hist.pia:3:30: proved: the index is within bounds [presburger]
+4 proved, 1 failed, 0 skipped
+```
+
+An iteration may write a whole tile. piac reads which cells are whose from the indices the body writes at: `v.[k * i + j]` gives iteration `i` the cells `k * i .. k * i + k`, where `k` is a literal or a `usize` from before the loop, and `v.[i - lo]` the one cell `i - lo`. That is only a guess at who owns what, and every access is still a goal, so an index that leaves its tile fails:
+
+<!-- example: tiles.pia -->
+```ocaml
+let halve_rows (px : borrowed inout mutable [u8]) (w : usize) (h : usize) : unit
+  requires w <= 65536 && h <= 65536 && len px = w * h
+= spread y in 0 .. h do
+    let row = w * y in
+    for x in 0 .. w do px.[row + x] <- px.[row + x] / 2 done
+  done
+```
+
 A call in the body may be given a slice of a buffer the spread writes. The goal is then that the iteration owns every cell of the slice, so `f v.[i .. i + 1]` proves and `f v` fails. Two views of one buffer can be written side by side when they do not overlap:
 
 <!-- example: halves.pia -->

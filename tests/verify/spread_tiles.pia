@@ -1,0 +1,105 @@
+(* A spread whose iterations write more than cell `i` (#76): piac reads who
+   owns what from the indices, a tile `k * i .. k * i + k`, fixed or not, or
+   one cell at an offset, and proves each access inside it. Tiles of
+   different iterations share no cell, so nothing races. The cells no
+   iteration owns keep their values.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let twice (dst : out mutable [u32]) (n : usize) : unit
+  requires n <= 1000 && len dst = 2 * n
+= spread i in 0 .. n do dst.[2 * i] <- 1; dst.[2 * i + 1] <- 2 done
+
+let blocks (dst : out mutable [u32]) (n : usize) : unit
+  requires n <= 1000 && len dst = 4 * n
+  ensures forall (c in 0 .. 4 * n). dst.[c] = 1
+= spread i in 0 .. n ensures forall (j in 0 .. 4). dst.[4 * i + j] = 1 do
+    let row = 4 * i in
+    for j in 0 .. 4 invariant forall (q in 0 .. j). dst.[4 * i + q] = 1 do dst.[row + j] <- 1 done done
+
+let shift (dst : out mutable [u32]) (lo : usize) (hi : usize) : unit
+  requires lo <= hi && hi - lo <= len dst
+= spread i in lo .. hi do dst.[i - lo] <- 1 done
+
+let from (dst : out mutable [u32]) (b : usize) (n : usize) : unit
+  requires b <= 1000 && n <= 1000 && b + n <= len dst
+  ensures forall (c in 0 .. b). dst.[c] = old dst.[c]
+= spread i in 0 .. n do dst.[b + i] <- 1 done
+
+let next (dst : out mutable [u32]) : unit
+  requires len dst > 0 && len dst < 1000
+= spread i in 0 .. len dst - 1 do dst.[i + 1] <- 1 done
+
+let tiles (dst : out mutable [u32]) (n : usize) (k : usize) : unit
+  requires n <= 1000 && k <= 1000 && n * k <= len dst
+= spread i in 0 .. n do for j in 0 .. k do dst.[i * k + j] <- 1 done done
+
+let fill (xs : out mutable [u32]) : unit = for i in 0 .. len xs do xs.[i] <- 7 done
+
+let views (dst : out mutable [u32]) (n : usize) : unit
+  requires n <= 1000 && len dst = 4 * n
+= spread i in 0 .. n do fill dst.[4 * i .. 4 * i + 4] done
+
+let double (dst : inout mutable [u8]) (n : usize) (k : usize) : unit
+  requires n <= 1000 && k <= 1000 && n * k <= len dst
+= spread i in 0 .. n do for j in 0 .. k do dst.[i * k + j] <- dst.[i * k + j] / 2 done done
+
+let mark (dst : out mutable [u32]) (n : usize) (k : usize) : unit
+  requires n <= 1000 && k <= 1000 && n * k <= len dst && 0 < k
+  ensures forall (i in 0 .. n). dst.[k * i] = 1
+= spread i in 0 .. n ensures dst.[k * i] = 1 do dst.[k * i] <- 1 done
+
+(* Expected report, in order.
+// CHECK: spread_tiles.pia:11:32: proved: '*' does not overflow usize [presburger]
+// CHECK: spread_tiles.pia:11:25: proved: the iteration owns the cell it writes in 'dst' (c in 2 * i .. 2 * i + 2) [presburger]
+// CHECK: spread_tiles.pia:11:25: proved: the index is within bounds [presburger]
+// CHECK: spread_tiles.pia:11:50: proved: '*' does not overflow usize [presburger]
+// CHECK: spread_tiles.pia:11:54: proved: '+' does not overflow usize [presburger]
+// CHECK: spread_tiles.pia:11:43: proved: the iteration owns the cell it writes in 'dst' (c in 2 * i .. 2 * i + 2) [presburger]
+// CHECK: spread_tiles.pia:11:43: proved: the index is within bounds [presburger]
+// CHECK: spread_tiles.pia:17:17: proved: '*' does not overflow usize [presburger]
+// CHECK: spread_tiles.pia:18:21: proved: the loop invariant holds on entry [smt]
+// CHECK: spread_tiles.pia:18:85: proved: '+' does not overflow usize [presburger]
+// CHECK: spread_tiles.pia:18:76: proved: the iteration owns the cell it writes in 'dst' (c in 4 * i .. 4 * i + 4) [presburger]
+// CHECK: spread_tiles.pia:18:76: proved: the index is within bounds [presburger]
+// CHECK: spread_tiles.pia:18:21: proved: the loop invariant holds after each iteration [smt]
+// CHECK: spread_tiles.pia:16:22: proved: the spread's postcondition holds for an iteration, whatever the others write [smt]
+// CHECK: spread_tiles.pia:15:3: proved: the postcondition holds [smt]
+// CHECK: spread_tiles.pia:22:34: proved: '-' does not overflow usize [presburger]
+// CHECK: spread_tiles.pia:22:27: proved: the iteration owns the cell it writes in 'dst' (c = i - lo) [smt]
+// CHECK: spread_tiles.pia:22:27: proved: the index is within bounds [presburger]
+// CHECK: spread_tiles.pia:27:32: proved: '+' does not overflow usize [presburger]
+// CHECK: spread_tiles.pia:27:25: proved: the iteration owns the cell it writes in 'dst' (c = b + i) [smt]
+// CHECK: spread_tiles.pia:27:25: proved: the index is within bounds [presburger]
+// CHECK: spread_tiles.pia:26:3: proved: the postcondition holds [smt]
+// CHECK: spread_tiles.pia:31:28: proved: '-' does not overflow usize [presburger]
+// CHECK: spread_tiles.pia:31:42: proved: '+' does not overflow usize [smt]
+// CHECK: spread_tiles.pia:31:35: proved: the iteration owns the cell it writes in 'dst' (c = 1 + i) [smt]
+// CHECK: spread_tiles.pia:31:35: proved: the index is within bounds [smt]
+// CHECK: spread_tiles.pia:35:51: proved: '*' does not overflow usize [smt]
+// CHECK: spread_tiles.pia:35:55: proved: '+' does not overflow usize [smt]
+// CHECK: spread_tiles.pia:35:44: proved: the iteration owns the cell it writes in 'dst' (c in k * i .. k * i + k) [smt]
+// CHECK: spread_tiles.pia:35:44: proved: the index is within bounds [smt]
+// CHECK: spread_tiles.pia:37:68: proved: the index is within bounds [presburger]
+// CHECK: spread_tiles.pia:41:37: proved: '*' does not overflow usize [presburger]
+// CHECK: spread_tiles.pia:41:46: proved: '*' does not overflow usize [presburger]
+// CHECK: spread_tiles.pia:41:50: proved: '+' does not overflow usize [presburger]
+// CHECK: spread_tiles.pia:41:30: proved: the slice is within bounds [presburger]
+// CHECK: spread_tiles.pia:41:25: proved: the iteration owns every cell it passes to 'fill' of 'dst' (c in 4 * i .. 4 * i + 4) [presburger]
+// CHECK: spread_tiles.pia:45:51: proved: '*' does not overflow usize [smt]
+// CHECK: spread_tiles.pia:45:55: proved: '+' does not overflow usize [smt]
+// CHECK: spread_tiles.pia:45:44: proved: the iteration owns the cell it writes in 'dst' (c in k * i .. k * i + k) [smt]
+// CHECK: spread_tiles.pia:45:70: proved: '*' does not overflow usize [presburger]
+// CHECK: spread_tiles.pia:45:74: proved: '+' does not overflow usize [presburger]
+// CHECK: spread_tiles.pia:45:63: proved: the iteration owns the cell it reads in 'dst' (c in k * i .. k * i + k) [presburger]
+// CHECK: spread_tiles.pia:45:63: proved: the index is within bounds [smt]
+// CHECK: spread_tiles.pia:45:79: proved: the divisor is not zero [intervals]
+// CHECK: spread_tiles.pia:45:79: proved: '/' does not overflow u8 [intervals]
+// CHECK: spread_tiles.pia:45:44: proved: the index is within bounds [presburger]
+// CHECK: spread_tiles.pia:50:56: proved: '*' does not overflow usize [smt]
+// CHECK: spread_tiles.pia:50:49: proved: the iteration owns the cell it writes in 'dst' (c in k * i .. k * i + k) [smt]
+// CHECK: spread_tiles.pia:50:49: proved: the index is within bounds [smt]
+// CHECK: spread_tiles.pia:50:22: proved: the spread's postcondition holds for an iteration, whatever the others write [smt]
+// CHECK: spread_tiles.pia:49:3: proved: the postcondition holds [smt]
+// CHECK: 51 proved, 0 failed, 0 skipped
+*)

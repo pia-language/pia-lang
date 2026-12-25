@@ -32,7 +32,11 @@ def main():
     ).stdout
     lines = ["", MARKER]
     for line in out.rstrip("\n").split("\n"):
-        if line.startswith("  counterexample:"):
+        if re.match(r"  hint: iterations? \S+ = ", line):
+            # Two iterations that race, and the cell, are the solver's choice.
+            body = re.sub(r"(= |\.\[)[0-9]+", r"\1{{[0-9]+}}", line.strip())
+            lines.append("// CHECK-NEXT: " + body)
+        elif line.startswith("  counterexample:"):
             body = re.sub(r"= -?[0-9]+", "= {{-?[0-9]+}}", line.strip())
             lines.append("// CHECK-NEXT: " + body)
         else:
