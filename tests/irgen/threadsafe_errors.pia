@@ -1,0 +1,5 @@
+(* `@threadsafe` is a claim about C; piac checks a Pia function itself.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+// CHECK: threadsafe_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: @threadsafe is only for a foreign declaration
+*)
+let id (x : i32) : i32 @threadsafe = x

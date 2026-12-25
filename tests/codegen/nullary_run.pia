@@ -1,0 +1,22 @@
+(* Functions that take nothing, compiled and run (#1689): a named one, a
+   lambda that captures, one that writes its capture, a mutable reference
+   and a borrowed one. The exit status is the verdict: 0 when each call
+   gave what it should. *)
+
+let twice (f : () -> i32 ensures 0 <= result && result < 10) : i32 = f () + f ()
+let act (f : inout () -> unit) : unit = (f (); f ())
+let hold (f : borrowed (() -> i32)) : i32 = f ()
+
+let three () : i32 ensures result = 3 = 3
+let two () : i32 = 2
+
+let main () : i32 =
+  let n = 4i32 in
+  let count : mutable u32 = 0 in
+  let h : mutable (() -> i32) = two in
+  let before = h () in
+  (h <- three;
+   act (let [inout count] () => count <- (if count < 5 then count + 1 else count));
+   if before = 2 && h () = 3 && twice three = 6 && twice (let () => 4) = 8
+      && hold (let [n] () => n) = 4 && count = 2
+   then 0 else 1)

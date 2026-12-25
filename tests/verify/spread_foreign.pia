@@ -1,0 +1,23 @@
+(* A spread may call a foreign function declared `@threadsafe`, itself or
+   through others (#1714), and the trust report lists the claim. Outside a
+   spread any foreign function may be called.
+// RUN: piac --verify --no-lint --trust-report %s | FileCheck %s
+*)
+
+let c_pid () : i32 @threadsafe ensures true = extern "getpid"
+let c_rand () : i32 ensures true = extern "rand"
+
+let pid_or (n : u8) : i32 = if n = 0 then 0 else c_pid
+
+let fill (dst : out mutable [i32]) : unit =
+  spread i in 0 .. len dst do dst.[i] <- pid_or 1 done
+
+let one () : i32 = c_rand
+
+(* Expected report, in order.
+// CHECK: spread_foreign.pia:7:1: trusted: the contract of the foreign function 'c_pid' (C symbol 'getpid'), and that calls of it may overlap (@threadsafe)
+// CHECK: spread_foreign.pia:8:1: trusted: the contract of the foreign function 'c_rand' (C symbol 'rand'){{$}}
+// CHECK: spread_foreign.pia:13:31: proved: the iteration owns the cell it writes in 'dst' (c = i) [presburger]
+// CHECK: spread_foreign.pia:13:31: proved: the index is within bounds [presburger]
+// CHECK: 2 proved, 0 failed, 0 skipped
+*)
