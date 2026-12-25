@@ -58,12 +58,12 @@ let space = let (r : region) => type { maps : usize }
 
 let page : usize = 16384
 
-let mmap (r : region) (s : borrowed inout mutable space r) (addr : usize) (n : usize) (prot : i32) (flags : i32) (fd : i32) (off : i64) : borrowed(r) out mutable [u8] @length(n)
+let mmap (r : region) (s : borrowed inout mutable space r) (addr : usize) (n : usize) (prot : i32) (flags : i32) (fd : i32) (off : i64) : borrowed(r) out mutable [u8] @length(n) @threadsafe
   ensures len result = n || len result = 0
 = extern "mmap"
 
 (* madvise(2): an advice is no promise, so its result is ignored. *)
-let madvise (b : inout mutable [u8]) (n : usize) (advice : i32) : i32
+let madvise (b : inout mutable [u8]) (n : usize) (advice : i32) : i32 @threadsafe
   requires n = len b
   ensures len b = old (len b)
   costs calls <= 0
@@ -82,7 +82,7 @@ let release (b : inout mutable [u8]) : unit
 (* madvise(2) with an advice that changes no byte: MADV_FREE_REUSE only
    charges pages to the process again. Whatever release dropped was already
    unknown to every proof, so the slice is read, not written. *)
-let madvise_charge (b : [u8]) (n : usize) (advice : i32) : i32
+let madvise_charge (b : [u8]) (n : usize) (advice : i32) : i32 @threadsafe
   requires n = len b
   costs calls <= 0
   costs iterations <= 0

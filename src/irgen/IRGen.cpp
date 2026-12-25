@@ -475,6 +475,7 @@ class Gen {
         genFunction(key);
     }
     if (diags_.hasErrors()) return nullptr;
+    checkOneTask(program);
     resolveCosts();
     if (diags_.hasErrors())
       return nullptr;
@@ -2504,6 +2505,7 @@ class Gen {
     collective_ = nullptr;
     case_ = nullptr;
     deref_ = nullptr;
+    threadsafe_ = nullptr;
     length_ = nullptr;
     solver_.clear();
     ghost_ = false;
@@ -2989,6 +2991,16 @@ class Gen {
                     "'= extern \"symbol\"'");
       return;
     }
+    if (threadsafe_ && !isExtern) {
+      fail(*threadsafe_, "@threadsafe is only for a foreign declaration, "
+                         "'= extern \"symbol\"': piac checks a Pia function "
+                         "itself");
+      return;
+    }
+    if (threadsafe_)
+      fn->setAttr("pia.threadsafe", b_.getUnitAttr());
+    if (isExtern && !threadsafe_ && !isSpec && !isLemma)
+      fn->setAttr("pia.one_task", b_.getUnitAttr());
     if (length_ && !isExtern) {
       fail(*length_, "@length is only for a foreign declaration, "
                      "'= extern \"symbol\"'");
@@ -4347,6 +4359,8 @@ class Gen {
       if (w.consume_front("from:")) from = w.str();
       // Its interface marks its contract `@trusted` (ADR 0098, section 5).
       trusted |= w == "trusted";
+      if (w == "one_task")
+        fn->setAttr("pia.one_task", b_.getUnitAttr());
     }
     fn->setAttr(PiaDialect::getImportAttrName(), b_.getStringAttr(from));
     if (trusted)
@@ -4972,6 +4986,12 @@ class Gen {
       // pointer never reaches Pia. errno is the case (ADR 0057, section 5).
       if (a->text == "deref" && a->kids.empty()) {
         deref_ = a.get();
+        continue;
+      }
+      // `@threadsafe` on a foreign declaration: calls of it from several
+      // tasks may overlap (docs/concurrency.md, section 3).
+      if (a->text == "threadsafe" && a->kids.empty()) {
+        threadsafe_ = a.get();
         continue;
       }
       // `@length(n)` on a foreign declaration: the C function returns a
@@ -24534,6 +24554,110 @@ class Gen {
     fail(at ? *at : n, message);
   }
 
+  // Whether a value of type `t` holds a function to call: a reference, or
+  // a box over a concept.
+  bool holdsCode(Type t, unsigned depth = 0) {
+    if (mlir::isa<mlir::FunctionType>(t))
+      return true;
+    if (Type e = elementType(t))
+      return holdsCode(e, depth);
+    auto rt = mlir::dyn_cast<RecordType>(t);
+    // Past any type nests by value, it is taken to.
+    if (!rt || depth > 16)
+      return rt != nullptr;
+    return isConceptBox(rt.getName().str()) ||
+           llvm::any_of(rt.getFieldTypes(),
+                        [&](Type f) { return holdsCode(f, depth + 1); });
+  }
+
+  // A foreign function not declared `@threadsafe` may be called from one
+  // task only (docs/concurrency.md, section 3), so no spread's body may
+  // reach one, through any number of calls. Nor may it call through a
+  // reference, whose function is not known here.
+  void checkOneTask(const Node &program) {
+    struct Reach {
+      std::string foreign; // what only one task may call, or empty
+      bool reference = false;
+      bool imported = false; // `foreign` is another module's function
+    };
+    // Each function once for a call, so recursion ends and hides nothing.
+    std::set<mlir::Operation *> seen;
+    std::function<Reach(mlir::Operation *)> reach =
+        [&](mlir::Operation *op) -> Reach {
+      // A box over a concept dispatches to its object's function.
+      if (mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op))
+        return {"", true};
+      auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+      if (!call || op->hasAttr("pia.in_contract"))
+        return {};
+      auto f = module_.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+      if (!f || f->hasAttr("pia.spec") || f->hasAttr("pia.lemma"))
+        return {};
+      if (f->hasAttr("pia.one_task")) {
+        auto it = sigs_.find(f.getSymName().str());
+        return {it == sigs_.end() ? f.getSymName().str() : it->second.source(),
+                false, f->hasAttr(PiaDialect::getImportAttrName())};
+      }
+      if (!seen.insert(f).second)
+        return {};
+      // What another module does with a function it is given is not seen.
+      if (f->hasAttr(PiaDialect::getImportAttrName()) &&
+          llvm::any_of(f.getArgumentTypes(),
+                       [&](Type t) { return holdsCode(t); }))
+        return {"", true};
+      Reach found;
+      f.walk([&](mlir::Operation *inner) {
+        Reach r = reach(inner);
+        if (r.foreign.empty() && !r.reference)
+          return mlir::WalkResult::advance();
+        found = std::move(r);
+        return mlir::WalkResult::interrupt();
+      });
+      return found;
+    };
+    module_.walk([&](mlir::scf::ForOp loop) {
+      if (!loop->hasAttr("pia.spread"))
+        return;
+      loop.getBody()->walk([&](mlir::Operation *op) {
+        seen.clear();
+        Reach r = reach(op);
+        if (r.foreign.empty() && !r.reference)
+          return;
+        std::string callee;
+        if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
+          auto it = sigs_.find(call.getCallee().str());
+          callee =
+              it == sigs_.end() ? call.getCallee().str() : it->second.source();
+        }
+        // A reference's proxy has no name in the program.
+        std::string via = callee == r.foreign || callee.empty() ||
+                                  llvm::StringRef(callee).contains('#')
+                              ? ""
+                              : cat(", through '", callee, "'");
+        if (r.reference)
+          failAt(program, op->getLoc(),
+                 cat("a spread cannot call through a function reference or a "
+                     "box",
+                     via,
+                     ": iterations run at the same time, and the function it "
+                     "holds may be one that only one task may call"));
+        else if (r.imported)
+          failAt(program, op->getLoc(),
+                 cat("a spread cannot call '", r.foreign, "'", via,
+                     ": iterations run at the same time, and its module says "
+                     "only one task may call it (@one_task), since it may "
+                     "call a foreign function not marked @threadsafe"));
+        else
+          failAt(program, op->getLoc(),
+                 cat("a spread cannot call the foreign function '", r.foreign,
+                     "'", via,
+                     ": iterations run at the same time, and its declaration "
+                     "does not say that calls of it may overlap; mark it "
+                     "@threadsafe if the C library promises that"));
+      });
+    });
+  }
+
   // The `@owns` attributes of the function being generated.
   std::vector<const Node *> owns_;
 
@@ -27835,6 +27959,7 @@ class Gen {
   const Node *collective_ = nullptr; // its @collective (ADR 0086)
   // `@deref` on the item being generated, or null.
   const Node *deref_ = nullptr;
+  const Node *threadsafe_ = nullptr; // `@threadsafe` on it, or null
   // `@length(n)` on a foreign declaration: the C function returns a
   // pointer to `n` elements, which the call turns into a slice.
   const Node *length_ = nullptr;

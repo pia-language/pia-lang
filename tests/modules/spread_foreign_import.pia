@@ -1,0 +1,23 @@
+(* Across modules (#1714): an interface marks `@one_task` each function that
+   may call a foreign function not declared `@threadsafe`, and an importer's
+   spread may not call it.
+// RUN: piac --emit=interface -o %t %S/Inputs/dice.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/Dice.Rolls.piai
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// PIAI: let roll : () -> i32 @trusted @one_task
+// PIAI: let safe : () -> i32 @trusted{{$}}
+// PIAI: let six : () -> i32{{$}}
+*)
+import Dice.Rolls
+
+let safe (dst : out mutable [i32]) : unit =
+  spread i in 0 .. len dst do dst.[i] <- Dice.safe done
+let six (dst : out mutable [i32]) : unit =
+  spread i in 0 .. len dst do dst.[i] <- Dice.six done
+
+(* CHECK-NOT: error
+// CHECK: spread_foreign_import.pia:[[@LINE+3]]:{{[0-9]+}}: error: a spread cannot call 'Dice.roll': iterations run at the same time, and its module says only one task may call it (@one_task)
+*)
+let roll (dst : out mutable [i32]) : unit =
+  spread i in 0 .. len dst do dst.[i] <- Dice.roll done
+(* CHECK-NOT: error *)

@@ -55,7 +55,7 @@ let pct (x : i32) : i32
 
 An `extern` with no contract can only be called as `unsafe f x`, and nothing is known about its result.
 
-Two attributes after the return type change how the call is made. `@variadic(n)` is a C variadic function with `n` named parameters, such as `open`. `@deref` is a C function that returns a pointer to the integer result, which the call reads, such as `__errno_location`. POSIX is already declared, per target, in `Pia.Sys.Posix` (`lib/Pia/Sys/Posix.pia`): import its interface rather than writing externs.
+Three attributes after the return type say more about the C function. `@variadic(n)` is a C variadic function with `n` named parameters, such as `open`. `@deref` is a C function that returns a pointer to the integer result, which the call reads, such as `__errno_location`. `@threadsafe` says that calls of it may overlap, which a `spread` needs to reach it. POSIX is already declared, per target, in `Pia.Sys.Posix` (`lib/Pia/Sys/Posix.pia`): import its interface rather than writing externs.
 
 ## Modules
 

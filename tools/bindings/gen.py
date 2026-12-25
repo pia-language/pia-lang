@@ -379,6 +379,20 @@ def generate(target, clang):
     return emit(target, consts, layouts, fns, skipped, read_overlay())
 
 
+# What only one task may call: `syscall` is as safe as the call its number
+# names, which its declaration does not say.
+ONE_TASK = {"syscall"}
+
+
+def threadsafe(symbol):
+    """The attribute that lets a spread call a C function. POSIX.1-2017
+    (XSH 2.9.1) makes its functions thread-safe but for a list that has none
+    of posix.toml's, and the Linux and Darwin calls it names beside them are
+    system calls. A function added there that POSIX lists, such as getenv,
+    readdir or strerror, goes in ONE_TASK."""
+    return "" if symbol in ONE_TASK else " @threadsafe"
+
+
 class Fn:
     """A C function as the header declares it: its signature as spelled,
     each parameter's name, Pia type and canonical C type, its Pia result
@@ -531,6 +545,7 @@ def emit(target, consts, layouts, fns, skipped, overlay):
         attrs = f" @variadic({row.variadic})" if row.variadic is not None else ""
         if row.deref:
             attrs = " @deref"
+        attrs += threadsafe(symbol)
         row_lines.append(f"\n\\ {by_name[symbol].spelled}\n")
         row_lines.append(f"let {row.name} {params} : {row.result}{attrs}\n")
         row_lines.extend(f"  {c}\n" for c in row.contract)
@@ -561,6 +576,7 @@ def emit(target, consts, layouts, fns, skipped, overlay):
         taken = set(names)
         pieces = [f"({param_name(p, k, taken)} : {t})" for k, (p, t, _) in enumerate(fn.params)]
         attrs = f" @variadic({len(fn.params)})" if fn.variadic else ""
+        attrs += threadsafe(fn.name)
         # A line comment, since a C pointer's "*)" would end a (* comment.
         out.append(f"\n\\ {fn.spelled}\n")
         out.append(f"let {fn.name} {' '.join(pieces) or '()'} : {fn.result}{attrs}\n= extern \"{fn.name}\"\n")

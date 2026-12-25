@@ -647,7 +647,7 @@ let give (r : region) (@keeps h : inout mutable heap r) (b : moved mutable Pia.M
    the slice to read and not to write: a write through a tier's memory
    would leave the verifier unsure of the slab's books, which it cannot
    tell apart from the memory once they are fields of one record. *)
-let advise (b : [u8]) (n : usize) (advice : i32) : i32
+let advise (b : [u8]) (n : usize) (advice : i32) : i32 @threadsafe
   requires n = len b
   costs calls <= 0
   costs iterations <= 0
@@ -675,7 +675,7 @@ let pages (x : int{0..281474976710656}) : usize
    lends no block, taken out of a heap that close was given, so no lease
    and no slab still views them. n may run past the slice into the rest
    of its last 16 KiB page, which is padding no one views (slab_of). *)
-let munmap (b : inout mutable [u8]) (n : usize) : i32
+let munmap (b : inout mutable [u8]) (n : usize) : i32 @threadsafe
   requires n >= len b && n <= len b + 16384
   ensures len b = old (len b)
   costs calls <= 0
@@ -703,7 +703,7 @@ let unmap_slot (b : inout mutable [u8]) : unit
    b's start that slab_in laid out after it in the same mapping: its books
    and, from close, the tiers after it. Only end_tier and close call it,
    on tiers that lend no block, taken out of a heap close was given. *)
-let munmap_tier (b : inout mutable [u8]) (n : usize) : i32
+let munmap_tier (b : inout mutable [u8]) (n : usize) : i32 @threadsafe
   requires n >= len b
   ensures len b = old (len b)
   costs calls <= 0

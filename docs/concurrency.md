@@ -518,7 +518,7 @@ The model checker supports sequential consistency and release/acquire from the s
 
 ### Foreign code
 
-A foreign function is opaque. Its declaration says whether it may be called concurrently: `@threadsafe` means calls from several tasks may overlap, `@serial` means the library wraps it in a lock, and a declaration with neither may only be called from one task, as if it were `@linear` module state. A wrong `@threadsafe` is a trust item, like any other foreign contract, and it is listed in the trust report. This is also where TSan earns its keep (the sanitizer design, ADR 0025, in review): it instruments both sides, so a race between Pia and C code shows up in a `--config=tsan` run.
+A foreign function is opaque. Its declaration says whether it may be called concurrently: `@threadsafe` means calls from several tasks may overlap, `@serial` means the library wraps it in a lock, and a declaration with neither may only be called from one task, as if it were `@linear` module state. A wrong `@threadsafe` is a trust item, like any other foreign contract, and it is listed in the trust report. `@threadsafe` and the one-task rule are built, for `spread` ([codegen](codegen.md)); `@serial` is not yet (#80). This is also where TSan earns its keep (the sanitizer design, ADR 0025, in review): it instruments both sides, so a race between Pia and C code shows up in a `--config=tsan` run.
 
 ## 4. The model checker
 

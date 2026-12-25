@@ -55,8 +55,8 @@ std::vector<InterfaceArtifact>
 interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                    Diagnostics &diags, const EmbedOptions *embeds = nullptr,
                    const std::map<std::string, std::string> *trusted = nullptr,
-                   std::string_view file = {},
-                   const ModuleInit *init = nullptr);
+                   std::string_view file = {}, const ModuleInit *init = nullptr,
+                   const std::map<std::string, std::string> *oneTask = nullptr);
 
 // The functions of `resolved`, a program after resolveImports, whose
 // contracts may rest on a trusted item, each with the first such item
@@ -69,6 +69,12 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
 // interfaceArtifacts marks each exported function listed here `@trusted`,
 // so importers know which callee `ensures` they may optimise from.
 std::map<std::string, std::string> trustedContracts(const Node &resolved);
+
+// The functions of `resolved` that may call a foreign function not declared
+// `@threadsafe`, each with what it calls to get there, found the same way.
+// interfaceArtifacts marks each exported one `@one_task`, so an importer's
+// spread may not call it (docs/concurrency.md, section 3).
+std::map<std::string, std::string> oneTaskFunctions(const Node &resolved);
 
 // Replaces each `import M.I` with the items of `M.I.piai`, found in the
 // first directory of `paths` that has it, and rewrites `M.f` in the

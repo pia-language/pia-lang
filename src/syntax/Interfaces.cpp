@@ -377,6 +377,10 @@ NodePtr importedFunction(const Node &val, const std::string &module,
       // trusted item, so callers' facts from it are trusted (ADR 0098).
       else if (a->kind == N::Attribute && a->text == "trusted")
         item->flags += " trusted";
+      // `@one_task`: it may call a foreign function that is not known to be
+      // safe to call from several tasks (docs/concurrency.md, section 3).
+      else if (a->kind == N::Attribute && a->text == "one_task")
+        item->flags += " one_task";
     }
   qualify(*params, module, members, names);
   qualify(*ret, module, members, names);
@@ -596,6 +600,16 @@ bool hofItem(const Node &item) {
 bool inlinedItem(const Node &item) {
   return genericItem(item) || metaprogramItem(item) || specItem(item) ||
          viewResultItem(item) || hofItem(item);
+}
+
+// Whether a foreign declaration says calls of it may overlap.
+bool threadsafe(const Node &item) {
+  if (item.kids.size() < 2 || item.kids[1]->kids.size() < 2)
+    return false;
+  for (const NodePtr &a : item.kids[1]->kids[1]->kids)
+    if (a->kind == N::Attribute && a->text == "threadsafe")
+      return true;
+  return false;
 }
 
 // The names an item uses, as names and as types.
@@ -941,12 +955,15 @@ void qualifyNames(Node &n, const ImportNames &names) {
 
 }  // namespace
 
-std::map<std::string, std::string> trustedContracts(const Node &resolved) {
+// What trustedContracts looks for (`oneTask` false), or oneTaskFunctions: the
+// two follow the same uses from different functions.
+static std::map<std::string, std::string> reaching(const Node &resolved,
+                                                   bool oneTask) {
   // The theories whose axioms no model proved: a local one with axioms and
   // no `let model`, or an import its interface marks `@trusted`.
   std::set<std::string> theories;
   for (const NodePtr &item : resolved.kids) {
-    if (item->kind != N::Theory)
+    if (item->kind != N::Theory || oneTask)
       continue;
     if (hasWord(item->flags, "imported")) {
       if (hasWord(item->flags, "trusted"))
@@ -1006,12 +1023,15 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
   std::map<std::string, std::set<std::string>> constrained;
   for (const Node *item : defs) {
     std::string &w = why[keyOf(*item)];
-    if (w.empty() && hasWord(item->flags, "trusted"))
+    if (oneTask && hasWord(item->flags, "one_task"))
+      w = cat("'", item->text, "', which its module keeps to one task");
+    if (!oneTask && w.empty() && hasWord(item->flags, "trusted"))
       w = cat("the contract of '", item->text, "', which its module trusts");
     if (w.empty() && item->kids.size() > 3) {
       const Node &body = *item->kids[3];
       if (body.kind == N::Apply && !body.kids.empty() &&
-          body.kids[0]->kind == N::Name && body.kids[0]->text == "extern")
+          body.kids[0]->kind == N::Name && body.kids[0]->text == "extern" &&
+          !(oneTask && (specItem(*item) || threadsafe(*item))))
         w = cat("the extern '", item->text, "'");
     }
     // A generic's proof over sorts takes its concepts' laws and
@@ -1027,7 +1047,7 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
             p->kids[0]->kids[2]->kind != N::None)
           namesIn(*p->kids[0]->kids[2], constrained[keyOf(*item)]);
     preorder(*item, [&](const Node &n) {
-      if (!w.empty())
+      if (!w.empty() || oneTask)
         return false;
       // A lowering may not be proved to refine the body (ADR 0065).
       if (n.kind == N::Attribute && n.text == "lower") {
@@ -1134,7 +1154,7 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
           if (!w.empty() || key == name || it == why.end() ||
               it->second.empty())
             continue;
-          w = cat("the contract of '", u, "'");
+          w = cat(oneTask ? "'" : "the contract of '", u, "'");
           changed = true;
         }
     }
@@ -1168,6 +1188,14 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
     }
   }
   return out;
+}
+
+std::map<std::string, std::string> trustedContracts(const Node &resolved) {
+  return reaching(resolved, /*oneTask=*/false);
+}
+
+std::map<std::string, std::string> oneTaskFunctions(const Node &resolved) {
+  return reaching(resolved, /*oneTask=*/true);
 }
 
 namespace {
@@ -1261,7 +1289,8 @@ std::vector<InterfaceArtifact>
 interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                    Diagnostics &diags, const EmbedOptions *embeds,
                    const std::map<std::string, std::string> *trusted,
-                   std::string_view file, const ModuleInit *init) {
+                   std::string_view file, const ModuleInit *init,
+                   const std::map<std::string, std::string> *oneTask) {
   std::vector<InterfaceArtifact> out;
   const Node *header = nullptr;
   for (const NodePtr &item : program.kids)
@@ -1419,13 +1448,16 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       if (k->kids.size() > 1 && k->kids[1]->kind == N::Attrs)
         for (const NodePtr &a : k->kids[1]->kids)
           if (a->kind == N::Attribute &&
-              (a->text == "trusted" || a->text == "initialised"))
+              (a->text == "trusted" || a->text == "initialised" ||
+               a->text == "one_task"))
             diags.error(a->loc, cat("in an interface, write 'let ", k->text,
                                     "' without @", a->text,
                                     "; piac --emit=interface records it"));
       std::string marks;
       if (trusted && trusted->count(k->text))
         marks += " @trusted";
+      if (oneTask && oneTask->count(k->text))
+        marks += " @one_task";
       // The modules it needs initialised (ADR 0033), so an importer's init
       // that calls it is ordered after them.
       if (init)

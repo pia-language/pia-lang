@@ -385,76 +385,76 @@ let kevent_udata_offset : usize = 24  \ void *, 8 bytes
    against the C declaration above it. *)
 
 \ int open(const char *, int, ...)
-let open (path : [u8]) (flags : i32) : i32 @variadic(2)
+let open (path : [u8]) (flags : i32) : i32 @variadic(2) @threadsafe
   requires len path >= 1 && path.[len path - 1] = 0
   ensures result >= -1
 = extern "open"
 
 \ int open(const char *, int, ...)
-let open_mode (path : [u8]) (flags : i32) (mode : u32) : i32 @variadic(2)
+let open_mode (path : [u8]) (flags : i32) (mode : u32) : i32 @variadic(2) @threadsafe
   requires len path >= 1 && path.[len path - 1] = 0
   requires mode <= 4095
   ensures result >= -1
 = extern "open"
 
 \ int close(int)
-let close (fd : i32) : i32
+let close (fd : i32) : i32 @threadsafe
   ensures result >= -1 && result <= 0
 = extern "close"
 
 \ ssize_t read(int, void *, size_t)
-let read (fd : i32) (buf : out mutable [u8]) (n : usize) : isize
+let read (fd : i32) (buf : out mutable [u8]) (n : usize) : isize @threadsafe
   requires n <= len buf
   ensures result >= -1 && result <= n
 = extern "read"
 
 \ ssize_t write(int, const void *, size_t)
-let write (fd : i32) (buf : [u8]) (n : usize) : isize
+let write (fd : i32) (buf : [u8]) (n : usize) : isize @threadsafe
   requires n <= len buf
   ensures result >= -1 && result <= n
 = extern "write"
 
 \ ssize_t pread(int, void *, size_t, off_t)
-let pread (fd : i32) (buf : out mutable [u8]) (n : usize) (offset : i64) : isize
+let pread (fd : i32) (buf : out mutable [u8]) (n : usize) (offset : i64) : isize @threadsafe
   requires n <= len buf && offset >= 0
   ensures result >= -1 && result <= n
 = extern "pread"
 
 \ ssize_t pwrite(int, const void *, size_t, off_t)
-let pwrite (fd : i32) (buf : [u8]) (n : usize) (offset : i64) : isize
+let pwrite (fd : i32) (buf : [u8]) (n : usize) (offset : i64) : isize @threadsafe
   requires n <= len buf && offset >= 0
   ensures result >= -1 && result <= n
 = extern "pwrite"
 
 \ off_t lseek(int, off_t, int)
-let lseek (fd : i32) (offset : i64) (whence : i32) : i64
+let lseek (fd : i32) (offset : i64) (whence : i32) : i64 @threadsafe
   ensures result >= -1
 = extern "lseek"
 
 \ int fsync(int)
-let fsync (fd : i32) : i32
+let fsync (fd : i32) : i32 @threadsafe
   ensures result >= -1 && result <= 0
 = extern "fsync"
 
 \ int ftruncate(int, off_t)
-let ftruncate (fd : i32) (length : i64) : i32
+let ftruncate (fd : i32) (length : i64) : i32 @threadsafe
   requires length >= 0
   ensures result >= -1 && result <= 0
 = extern "ftruncate"
 
 \ int unlink(const char *)
-let unlink (path : [u8]) : i32
+let unlink (path : [u8]) : i32 @threadsafe
   requires len path >= 1 && path.[len path - 1] = 0
   ensures result >= -1 && result <= 0
 = extern "unlink"
 
 \ int isatty(int)
-let isatty (fd : i32) : i32
+let isatty (fd : i32) : i32 @threadsafe
   ensures result >= 0 && result <= 1
 = extern "isatty"
 
 \ int * __error(void)
-let errno () : i32 @deref
+let errno () : i32 @deref @threadsafe
   ensures true
 = extern "__error"
 
@@ -463,139 +463,139 @@ let errno () : i32 @deref
    buffer, and a variadic function takes only its named parameters. *)
 
 \ int fstat(int, struct stat *)
-let fstat (a0 : i32) (a1 : [u8]) : i32
+let fstat (a0 : i32) (a1 : [u8]) : i32 @threadsafe
 = extern "fstat"
 
 \ int mkdir(const char *, mode_t)
-let mkdir (a0 : [u8]) (a1 : u16) : i32
+let mkdir (a0 : [u8]) (a1 : u16) : i32 @threadsafe
 = extern "mkdir"
 
 \ int rmdir(const char *)
-let rmdir (a0 : [u8]) : i32
+let rmdir (a0 : [u8]) : i32 @threadsafe
 = extern "rmdir"
 
 \ int rename(const char *, const char *)
-let rename (old_ : [u8]) (new : [u8]) : i32
+let rename (old_ : [u8]) (new : [u8]) : i32 @threadsafe
 = extern "rename"
 
 \ int fcntl(int, int, ...)
-let fcntl (a0 : i32) (a1 : i32) : i32 @variadic(2)
+let fcntl (a0 : i32) (a1 : i32) : i32 @variadic(2) @threadsafe
 = extern "fcntl"
 
 \ int ioctl(int, unsigned long, ...)
-let ioctl (a0 : i32) (a1 : u64) : i32 @variadic(2)
+let ioctl (a0 : i32) (a1 : u64) : i32 @variadic(2) @threadsafe
 = extern "ioctl"
 
 \ int pipe(int *)
-let pipe (a0 : [u8]) : i32
+let pipe (a0 : [u8]) : i32 @threadsafe
 = extern "pipe"
 
 \ int dup(int)
-let dup (a0 : i32) : i32
+let dup (a0 : i32) : i32 @threadsafe
 = extern "dup"
 
 \ int dup2(int, int)
-let dup2 (a0 : i32) (a1 : i32) : i32
+let dup2 (a0 : i32) (a1 : i32) : i32 @threadsafe
 = extern "dup2"
 
 \ pid_t getpid(void)
-let getpid () : i32
+let getpid () : i32 @threadsafe
 = extern "getpid"
 
 \ int getpagesize(void)
-let getpagesize () : i32
+let getpagesize () : i32 @threadsafe
 = extern "getpagesize"
 
 \ void _exit(int) __attribute__((noreturn))
-let _exit (a0 : i32) : unit
+let _exit (a0 : i32) : unit @threadsafe
 = extern "_exit"
 
 \ int socket(int, int, int)
-let socket (a0 : i32) (a1 : i32) (a2 : i32) : i32
+let socket (a0 : i32) (a1 : i32) (a2 : i32) : i32 @threadsafe
 = extern "socket"
 
 \ int socketpair(int, int, int, int *)
-let socketpair (a0 : i32) (a1 : i32) (a2 : i32) (a3 : [u8]) : i32
+let socketpair (a0 : i32) (a1 : i32) (a2 : i32) (a3 : [u8]) : i32 @threadsafe
 = extern "socketpair"
 
 \ int bind(int, const struct sockaddr *, socklen_t)
-let bind (a0 : i32) (a1 : [u8]) (a2 : u32) : i32
+let bind (a0 : i32) (a1 : [u8]) (a2 : u32) : i32 @threadsafe
 = extern "bind"
 
 \ int listen(int, int)
-let listen (a0 : i32) (a1 : i32) : i32
+let listen (a0 : i32) (a1 : i32) : i32 @threadsafe
 = extern "listen"
 
 \ int accept(int, struct sockaddr *restrict, socklen_t *restrict)
-let accept (a0 : i32) (a1 : [u8]) (a2 : [u8]) : i32
+let accept (a0 : i32) (a1 : [u8]) (a2 : [u8]) : i32 @threadsafe
 = extern "accept"
 
 \ int connect(int, const struct sockaddr *, socklen_t)
-let connect (a0 : i32) (a1 : [u8]) (a2 : u32) : i32
+let connect (a0 : i32) (a1 : [u8]) (a2 : u32) : i32 @threadsafe
 = extern "connect"
 
 \ ssize_t send(int, const void *, size_t, int)
-let send (a0 : i32) (a1 : [u8]) (a2 : usize) (a3 : i32) : isize
+let send (a0 : i32) (a1 : [u8]) (a2 : usize) (a3 : i32) : isize @threadsafe
 = extern "send"
 
 \ ssize_t recv(int, void *, size_t, int)
-let recv (a0 : i32) (a1 : [u8]) (a2 : usize) (a3 : i32) : isize
+let recv (a0 : i32) (a1 : [u8]) (a2 : usize) (a3 : i32) : isize @threadsafe
 = extern "recv"
 
 \ ssize_t sendto(int, const void *, size_t, int, const struct sockaddr *, socklen_t)
-let sendto (a0 : i32) (a1 : [u8]) (a2 : usize) (a3 : i32) (a4 : [u8]) (a5 : u32) : isize
+let sendto (a0 : i32) (a1 : [u8]) (a2 : usize) (a3 : i32) (a4 : [u8]) (a5 : u32) : isize @threadsafe
 = extern "sendto"
 
 \ ssize_t recvfrom(int, void *, size_t, int, struct sockaddr *restrict, socklen_t *restrict)
-let recvfrom (a0 : i32) (a1 : [u8]) (a2 : usize) (a3 : i32) (a4 : [u8]) (a5 : [u8]) : isize
+let recvfrom (a0 : i32) (a1 : [u8]) (a2 : usize) (a3 : i32) (a4 : [u8]) (a5 : [u8]) : isize @threadsafe
 = extern "recvfrom"
 
 \ int shutdown(int, int)
-let shutdown (a0 : i32) (a1 : i32) : i32
+let shutdown (a0 : i32) (a1 : i32) : i32 @threadsafe
 = extern "shutdown"
 
 \ int setsockopt(int, int, int, const void *, socklen_t)
-let setsockopt (a0 : i32) (a1 : i32) (a2 : i32) (a3 : [u8]) (a4 : u32) : i32
+let setsockopt (a0 : i32) (a1 : i32) (a2 : i32) (a3 : [u8]) (a4 : u32) : i32 @threadsafe
 = extern "setsockopt"
 
 \ int getsockopt(int, int, int, void *restrict, socklen_t *restrict)
-let getsockopt (a0 : i32) (a1 : i32) (a2 : i32) (a3 : [u8]) (a4 : [u8]) : i32
+let getsockopt (a0 : i32) (a1 : i32) (a2 : i32) (a3 : [u8]) (a4 : [u8]) : i32 @threadsafe
 = extern "getsockopt"
 
 \ int getsockname(int, struct sockaddr *restrict, socklen_t *restrict)
-let getsockname (a0 : i32) (a1 : [u8]) (a2 : [u8]) : i32
+let getsockname (a0 : i32) (a1 : [u8]) (a2 : [u8]) : i32 @threadsafe
 = extern "getsockname"
 
 \ int getpeername(int, struct sockaddr *restrict, socklen_t *restrict)
-let getpeername (a0 : i32) (a1 : [u8]) (a2 : [u8]) : i32
+let getpeername (a0 : i32) (a1 : [u8]) (a2 : [u8]) : i32 @threadsafe
 = extern "getpeername"
 
 \ int poll(struct pollfd *, nfds_t, int)
-let poll (a0 : [u8]) (a1 : u32) (a2 : i32) : i32
+let poll (a0 : [u8]) (a1 : u32) (a2 : i32) : i32 @threadsafe
 = extern "poll"
 
 \ int nanosleep(const struct timespec *, struct timespec *)
-let nanosleep (rqtp : [u8]) (rmtp : [u8]) : i32
+let nanosleep (rqtp : [u8]) (rmtp : [u8]) : i32 @threadsafe
 = extern "nanosleep"
 
 \ int clock_gettime(clockid_t, struct timespec *)
-let clock_gettime (clock_id : u32) (tp : [u8]) : i32
+let clock_gettime (clock_id : u32) (tp : [u8]) : i32 @threadsafe
 = extern "clock_gettime"
 
 \ int munmap(void *, size_t)
-let munmap (a0 : [u8]) (a1 : usize) : i32
+let munmap (a0 : [u8]) (a1 : usize) : i32 @threadsafe
 = extern "munmap"
 
 \ int madvise(void *, size_t, int)
-let madvise (a0 : [u8]) (a1 : usize) (a2 : i32) : i32
+let madvise (a0 : [u8]) (a1 : usize) (a2 : i32) : i32 @threadsafe
 = extern "madvise"
 
 \ int kqueue(void)
-let kqueue () : i32
+let kqueue () : i32 @threadsafe
 = extern "kqueue"
 
 \ int kevent(int, const struct kevent *, int, struct kevent *, int, const struct timespec *)
-let kevent (kq : i32) (changelist : [u8]) (nchanges : i32) (eventlist : [u8]) (nevents : i32) (timeout : [u8]) : i32
+let kevent (kq : i32) (changelist : [u8]) (nchanges : i32) (eventlist : [u8]) (nevents : i32) (timeout : [u8]) : i32 @threadsafe
 = extern "kevent"
 
 \ Not declared yet, because Pia's foreign calls cannot express them:
