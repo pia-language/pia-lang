@@ -1,0 +1,44 @@
+(* A call through a function reference spends what the reference's type
+   says it does (#1705, ADR 0071): the type's `costs` clauses bind every
+   function the reference is made from, and a caller counts the call and
+   that bound. A type that says nothing bounds nothing, which is an error
+   where a bound is needed (tests/irgen/cost_reference_errors.pia).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let op = type (x : u8) -> u8 costs calls <= 2
+
+let id (x : u8) : u8 = x
+let two (x : u8) : u8 = id (id x)
+let three (x : u8) : u8 = id (id (id x))
+
+(* CHECK-DAG: cost_references.pia:[[@LINE+3]]:3: proved: the cost on calls is within its bound
+*)
+let once (f : borrowed op) (x : u8) : u8
+  costs calls <= 3
+= f x
+
+(* Wrong: the call is one, and what it calls two more.
+// CHECK-DAG: cost_references.pia:[[@LINE+3]]:3: failed: the cost on calls is within its bound
+*)
+let once_short (f : borrowed op) (x : u8) : u8
+  costs calls <= 1
+= f x
+
+(* `two` meets the type's bound.
+// CHECK-DAG: cost_references.pia:[[@LINE+2]]:35: proved: the cost on calls is within its bound
+*)
+let with_two (x : u8) : u8 = once two x
+
+(* Wrong: `three` does not.
+// CHECK-DAG: cost_references.pia:[[@LINE+2]]:37: failed: the cost on calls is within its bound
+*)
+let with_three (x : u8) : u8 = once three x
+
+let stored (x : u8) : u8
+  costs calls <= 3
+= let h : mutable op = op id in
+  if x < 50 then h <- op two;
+  h x
+
+(* CHECK: proved, 2 failed, 0 skipped
+*)

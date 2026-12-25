@@ -53,6 +53,77 @@ interface Posix = sig
   let unlink : (path : [u8]) -> i32
     requires len path >= 1 && path.[len path - 1] = 0
     ensures result >= -1 && result <= 0
+  (** mkdir(2), with the permission bits mode (before the umask). *)
+  let mkdir : (path : [u8]) -> (mode : int{0..4095}) -> i32
+    requires len path >= 1 && path.[len path - 1] = 0
+    ensures result >= -1 && result <= 0
+  (** rmdir(2): the folder must be empty. *)
+  let rmdir : (path : [u8]) -> i32
+    requires len path >= 1 && path.[len path - 1] = 0
+    ensures result >= -1 && result <= 0
+  (** rename(2): in one step, over a file already at `new`. *)
+  let rename : (from : [u8]) -> (new : [u8]) -> i32
+    requires len from >= 1 && from.[len from - 1] = 0
+    requires len new >= 1 && new.[len new - 1] = 0
+    ensures result >= -1 && result <= 0
+  (** Whether opendir gave the handle dir, and closedir has not taken it. *)
+  let spec folder_open : (dir : usize) -> bool
+  (** opendir(3): a handle to read a folder's entries by, or 0. *)
+  let opendir : (path : [u8]) -> usize
+    requires len path >= 1 && path.[len path - 1] = 0
+    ensures result = 0 || folder_open result
+  (** readdir_r(3): copies the next entry, a `struct dirent`, to entry. It
+      returns 0 or an errno, and leaves 0 in found after the last entry. *)
+  let readdir_r : (dir : usize) -> (entry : out mutable [u64]) -> (found : out mutable [u64]) -> i32
+    requires folder_open dir
+    requires len entry >= 132 && len found >= 1
+    ensures len entry = old (len entry) && len found = old (len found)
+  (** closedir(3): ends dir, which must not be used again. *)
+  let closedir : (dir : usize) -> i32
+    requires folder_open dir
+    ensures result >= -1 && result <= 0
+  (** Whether posix_spawn_file_actions_init made actions. *)
+  let spec actions_made : (actions : [u64]) -> bool
+  (** Whether posix_spawnattr_init made attr. *)
+  let spec attr_made : (attr : [u64]) -> bool
+  (** posix_spawn_file_actions_init(3): 0, or an errno. *)
+  let posix_spawn_file_actions_init : (actions : out mutable [u64]) -> i32
+    requires len actions >= 16
+    ensures len actions = old (len actions)
+    ensures result = 0 ==> actions_made actions
+  (** posix_spawn_file_actions_adddup2(3): the new program's descriptor
+      newfd is this one's fd. 0, or an errno. *)
+  let posix_spawn_file_actions_adddup2 : (actions : inout mutable [u64]) -> (fd : i32) -> (newfd : i32) -> i32
+    requires len actions >= 16 && actions_made actions
+    ensures len actions = old (len actions) && actions_made actions
+  (** posix_spawn_file_actions_destroy(3) *)
+  let posix_spawn_file_actions_destroy : (actions : inout mutable [u64]) -> i32
+    requires len actions >= 16 && actions_made actions
+    ensures len actions = old (len actions)
+  (** posix_spawnattr_init(3): 0, or an errno. *)
+  let posix_spawnattr_init : (attr : out mutable [u64]) -> i32
+    requires len attr >= 64
+    ensures len attr = old (len attr)
+    ensures result = 0 ==> attr_made attr
+  (** posix_spawnattr_destroy(3) *)
+  let posix_spawnattr_destroy : (attr : inout mutable [u64]) -> i32
+    requires len attr >= 64 && attr_made attr
+    ensures len attr = old (len attr)
+  (** posix_spawnp(3): starts the program that path names, looked for in
+      this program's PATH when it has no '/', with argv and envp, each
+      string cut at its first NUL. 0, or an errno. *)
+  let posix_spawnp : (pid : out mutable [i32]) -> (path : [u8]) -> (actions : [u64]) -> (attr : [u64]) -> (argv : [[u8]]) -> (envp : [[u8]]) -> i32
+    requires len pid >= 1 && len path >= 1 && path.[len path - 1] = 0
+    requires len actions >= 16 && actions_made actions
+    requires len attr >= 64 && attr_made attr
+    ensures len pid = old (len pid)
+    ensures result = 0 ==> pid.[0] >= 1
+  (** waitpid(2): the process that ended, 0 with WNOHANG when none has, or
+      -1. *)
+  let waitpid : (pid : i32) -> (status : out mutable [i32]) -> (options : i32) -> i32
+    requires len status >= 1
+    ensures len status = old (len status)
+    ensures result >= -1
   (** isatty(3): 1 for a terminal, else 0. *)
   let isatty : (fd : i32) -> i32
     ensures result >= 0 && result <= 1
@@ -153,6 +224,11 @@ interface Posix = sig
     costs calls <= 0
     costs iterations <= 0
   let epipe : i32
+    costs calls <= 0
+    costs iterations <= 0
+  (** Where an entry's name starts in its `struct dirent`, in bytes. *)
+  let dirent_d_name_offset : usize
+    ensures result <= 64
     costs calls <= 0
     costs iterations <= 0
   let prot_read : i32

@@ -1,0 +1,15 @@
+(* Two programs that Pia.Sys.Process refuses (tests/std/process.pia). *)
+import Pia.Sys.Fs.Fs as F
+import Pia.Sys.Process.Process as P
+
+(* A pid that `start` did not give cannot be waited for. *)
+let forged (n : i32) : bool =
+  let p : P.process = { pid = n } in
+  match P.wait p with | Ok _ -> true | Err _ -> false
+
+(* A program that is started must be waited for. *)
+let forgotten (program : [u8]) (args : [[u8]]) (env : [[u8]]) : bool
+  requires len program >= 1 && program.[len program - 1] = 0
+= match P.start program args env with
+  | Ok p -> true
+  | Err _ -> false
