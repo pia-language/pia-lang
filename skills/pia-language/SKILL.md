@@ -136,6 +136,7 @@ Before writing a helper, check whether `lib/Pia` has it proved already; [docs/li
 | JSON, safetensors, GIF, deflate and zlib | `Pia.Text.Json.*`, `Pia.Format.Safetensors`, `Pia.Image.Gif.*`, `Pia.Compress.*` | readers proved total on every input |
 | random values for tests, `@derive(arbitrary)` | `Pia.Test.Arb` | every value is proved to be one its type allows |
 | tests from a contract | `Pia.Test.Gen` | `G.cases f`, and `piac --test` for an `extern` |
+| definitions that arrive while the program runs | `Pia.Repl` (`import Pia.Repl.Repl as R`) | `R.exports "f" step`, with `step` a named arrow type, declares `f (s : R.session) : borrowed(s) option step`; `R.installed (R.submit s text)` proves and adds a cell. Its contract may use only core operations, the parameters and `result`. Link `//src/embed:from_pia` through `cc_deps`; see `docs/embedding.md` |
 
 ## Where each fact goes
 

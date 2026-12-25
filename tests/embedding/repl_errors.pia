@@ -1,0 +1,51 @@
+(* Pia.Repl's sessions and what they lend, used wrongly (ADR 0139, section 6):
+   none of these compiles.
+// RUN: rm -rf %t && mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Repl.pia
+// RUN: not piac --emit=mlir --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// RUN: not piac --verify --iface-path=%t %S/Inputs/repl_own_word.pia 2>&1 | FileCheck %s --check-prefix=OWN
+// RUN: not piac --verify --iface-path=%t %S/Inputs/repl_own_type.pia 2>&1 | FileCheck %s --check-prefix=TYPE
+*)
+
+(* The session reads the contract by itself, so it may not use the program's
+   own words.
+// OWN: error: the metaprogram 'Pia.Repl.exports' failed: 'small' is this program's own
+// TYPE: error: the metaprogram 'Pia.Repl.exports' failed: the type 'point' is not a built-in one
+*)
+import Pia.Repl.Repl as R
+import Pia.Core.Option.Optional
+
+let step = type (x : u8) -> u8 ensures result <= x
+let holder = type { f : step }
+
+R.exports "half" step
+
+(* CHECK: [[@LINE+4]]:25: error: 's' is lent to 'f', so it cannot be moved to 'Pia.Repl.finish' here
+*)
+let called_late (s : moved R.session) (x : u8) : u8 =
+  match half s with
+  | Some f -> (R.finish s; f x)
+  | None -> (R.finish s; 0)
+
+(* CHECK: [[@LINE+4]]:55: error: 's' is lent to 'h', so it cannot be moved to 'Pia.Repl.finish' here
+*)
+let kept_late (s : moved R.session) (x : u8) : u8 =
+  match half s with
+  | Some f -> (let h : holder = { f = f } in R.finish s; h.f x)
+  | None -> (R.finish s; 0)
+
+(* CHECK: [[@LINE+3]]:3: error: 'escapes' returns a value borrowed from 's'
+*)
+let escapes (s : R.session) (other : step) : step =
+  match half s with | Some f -> f | None -> other
+
+(* CHECK: [[@LINE+2]]:18: error: 's' has the @linear type Pia.Repl.session, so it must be consumed on every path
+*)
+let never_ended (s : moved R.session) : unit = ()
+
+(* CHECK: [[@LINE+4]]:12: error: 's' was moved to 'Pia.Repl.finish'
+*)
+let used_after (s : moved R.session) : R.receipt =
+  R.finish s;
+  R.forget s [104; 0]

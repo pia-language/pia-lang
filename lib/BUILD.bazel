@@ -158,6 +158,7 @@ pia_library_folder(
         "//lib/Pia:math",
         "//lib/Pia:par",
         "//lib/Pia:range",
+        "//lib/Pia:repl",
         "//lib/Pia:scalar",
         "//lib/Pia:simd",
         "//lib/Pia:time",

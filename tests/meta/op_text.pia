@@ -1,0 +1,21 @@
+(* `op` gives the words of a contract's quantifiers and binders, and a
+   parameter's modifiers (Pia.Repl writes a contract out with them).
+// RUN: piac --verify %s
+*)
+let small = type (xs : [u8]) -> bool ensures result = (forall i in 0 .. len xs. xs.[i] < 8)
+let some = type (x : u8) -> bool ensures result = (exists (i : u8). i = x)
+let first (xs : inout mutable [u8]) : unit requires len xs >= 1 = xs.[0] <- 1
+
+(* The kinds of an item's parts with their words, from the outside in. *)
+let meta parts (x : syntax) : list =
+  fold (let (all) (y) => concat all (parts y)) [concat (kind x) (concat " " (op x))] (children x)
+
+let meta check (t : syntax) (want : string) : list =
+  if fold (let (yes) (p) => yes || p = want) false (parts t) then []
+  else fail (concat "no part is " want)
+
+check small "Quantifier forall"
+check small "RangeBinder i"
+check some "Quantifier exists"
+check some "Binder i"
+check first "Modifiers inout mutable"

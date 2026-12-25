@@ -2850,6 +2850,12 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
       args[i] = slot;
       slots.push_back({slot, type});
     }
+    // The other function references go as the pointers the symbol is
+    // declared with.
+    for (Value &v : args)
+      if (mlir::isa<mlir::FunctionType>(v.getType()))
+        v = make<mlir::UnrealizedConversionCastOp>(rw, loc, ptr, v)
+                .getResult(0);
     // The op's results: C's own, then what it left in each slot.
     auto finish = [&](mlir::ValueRange own) {
       llvm::SmallVector<Value> all(own);
@@ -2884,12 +2890,24 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
       auto load = make<mlir::LLVM::LoadOp>(rw, loc, result, call.getResult());
       return finish(load.getResult());
     }
-    llvm::SmallVector<Type> results;
-    for (Type t : llvm::drop_end(op.getResultTypes(), slots.size()))
-      results.push_back(getTypeConverter()->convertType(t));
+    // A function reference is a pointer in the declaration, so that one
+    // symbol may be called at several function types (`dlsym` is).
+    llvm::SmallVector<Type> wanted, results;
+    for (Type t : llvm::drop_end(op.getResultTypes(), slots.size())) {
+      Type c = getTypeConverter()->convertType(t);
+      wanted.push_back(c);
+      results.push_back(c && mlir::isa<mlir::FunctionType>(c) ? Type(ptr) : c);
+    }
     auto call =
         make<mlir::func::CallOp>(rw, loc, op.getSymbol(), results, args);
-    return finish(call.getResults());
+    llvm::SmallVector<Value> values;
+    for (auto [v, t] : llvm::zip_equal(call.getResults(), wanted))
+      values.push_back(
+          v.getType() == t
+              ? Value(v)
+              : make<mlir::UnrealizedConversionCastOp>(rw, loc, t, v)
+                    .getResult(0));
+    return finish(values);
   }
 };
 
@@ -4609,7 +4627,8 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
       auto ptr = mlir::LLVM::LLVMPointerType::get(ctx);
       auto cType = [&](Type t) -> Type {
         Type c = types.convertType(t);
-        if (c && mlir::isa<mlir::MemRefType>(c)) return ptr;
+        if (c && mlir::isa<mlir::MemRefType, mlir::FunctionType>(c))
+          return ptr;
         return c;
       };
       // C extends small integers at the call (Apple arm64, and x86_64
