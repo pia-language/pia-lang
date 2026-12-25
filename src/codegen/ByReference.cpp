@@ -403,19 +403,23 @@ void resolveStaticArgs(mlir::ModuleOp module,
   }
 }
 
-// The module that owns a static, as its link symbols spell it: the
-// segments of its instance's name before the family, whose name has a dot
-// (`Pia$Mem$Cache` of `__pia_static_Pia$Mem$Cache$objects.cache_item_`).
-std::string ownerOf(llvm::StringRef pack) {
-  llvm::SmallVector<llvm::StringRef> segments;
-  pack.drop_front(kStaticPrefix.size()).split(segments, '$');
-  std::string owner;
-  for (llvm::StringRef s : segments) {
-    if (s.contains('.'))
-      return owner;
-    owner += (owner.empty() ? "" : "$") + s.str();
-  }
-  return "";
+// Whether a call of `f`, which another module exports, may read or write the
+// static `pack`. Its interface names the families of generic types' statics
+// it changes or reads (#1840), so one it does not name is left alone. An
+// instance's global is its family's name with `$` between the parts of the
+// module's, then its arguments, so a family whose name another's begins
+// with counts too.
+bool importTouches(mlir::func::FuncOp f, llvm::StringRef pack) {
+  if (f->hasAttr("pia.reenters"))
+    return true;
+  std::string instance = pack.drop_front(kStaticPrefix.size()).str();
+  std::replace(instance.begin(), instance.end(), '$', '.');
+  for (llvm::StringRef mark : {"pia.changes", "pia.reads"})
+    if (auto families = f->getAttrOfType<mlir::ArrayAttr>(mark))
+      for (auto family : families.getAsRange<mlir::StringAttr>())
+        if (llvm::StringRef(instance).starts_with(family.getValue()))
+          return true;
+  return false;
 }
 
 // What one of this pass's own operations does to a block: a store of
@@ -532,8 +536,8 @@ private:
   // and every such address.
   std::map<std::pair<mlir::Operation *, std::string>, Value> staticRoots_;
   llvm::DenseSet<Value> inPlace_;
-  // Whether a function, or one it calls, may read or write a static that
-  // `owner` owns, by the owner.
+  // Whether a function, or one it calls, may read or write a static, by the
+  // static.
   std::map<std::string, llvm::DenseMap<mlir::Operation *, bool>> touches_;
   std::vector<Callee> callees_;
   llvm::StringMap<size_t> byName_;
@@ -670,10 +674,10 @@ private:
     });
   }
 
-  // Whether `f`, or anything it calls, may read or write a static that
-  // `owner` owns: one it names, or another module's export of the owner.
-  bool touchesStatics(mlir::func::FuncOp f, const std::string &owner) {
-    auto &memo = touches_[owner];
+  // Whether `f`, or anything it calls, may read or write the static `pack`:
+  // one it names, or another module's function whose interface says so.
+  bool touchesStatics(mlir::func::FuncOp f, llvm::StringRef pack) {
+    auto &memo = touches_[pack.str()];
     if (auto it = memo.find(f.getOperation()); it != memo.end())
       return it->second;
     // Everything `f` reaches, recursion included, and whether any of it
@@ -684,8 +688,7 @@ private:
     while (!work.empty() && !touches) {
       mlir::func::FuncOp g = work.pop_back_val();
       if (g.isExternal()) {
-        touches = owner.empty() ||
-                  g.getSymName().starts_with((cat("__pia$", owner, "$")));
+        touches = importTouches(g, pack);
         continue;
       }
       g.walk([&](mlir::Operation *op) {
@@ -972,7 +975,7 @@ private:
         if (readSlots_.count({pack.str(), base + c.offsets[k] + w}))
           return std::nullopt;
     if (base < 0 || base + c.size > packs_.lookup(pack).getNumElements() ||
-        touchesStatics(c.f, ownerOf(pack)))
+        touchesStatics(c.f, pack))
       return std::nullopt;
     return std::pair{pack, base};
   }

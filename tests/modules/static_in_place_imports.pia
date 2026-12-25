@@ -1,0 +1,35 @@
+(* A static another module owns, worked on in place across a call of that
+   module's functions (#1862). Its interface says which statics each one
+   changes or reads (#1840), so the by-reference call may take the static's
+   own address, which LLVM then writes into the callee, when what it calls
+   touches none (`calm`). It must take a copy when what it calls changes
+   the static (`clash`) or reads it (`glance`), which would otherwise see
+   the record half made.
+// RUN: mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/static_ledger.pia
+// RUN: piac -O2 --emit=llvm --no-lint --iface-path=%t %s 2>/dev/null | FileCheck %s
+// CHECK-LABEL: define i64 @"__pia$StaticInPlaceImports$calming"(
+// CHECK-NOT: alloca
+// CHECK: call {{.*}}bump_same<u8>"(i64 %0, i8 %1)
+// CHECK: ret i64
+// CHECK-LABEL: define i64 @"__pia$StaticInPlaceImports$clashing"(
+// CHECK: [[C:%[0-9]+]] = alloca [96 x i8]
+// CHECK: call {{.*}}bump_reset<u8>"(i64 %0, i8 %1, ptr {{.*}}[[C]])
+// CHECK: ret i64
+// CHECK-LABEL: define i64 @"__pia$StaticInPlaceImports$glancing"(
+// CHECK: [[G:%[0-9]+]] = alloca [96 x i8]
+// CHECK: call {{.*}}bump_peek<u8>"(i64 %0, i8 %1, ptr {{.*}}[[G]])
+// CHECK: ret i64
+*)
+module StaticInPlaceImports : Api
+import Demo.Ledger.Ledger
+
+interface Api @abi(c) = sig
+  let calming : (x : u64) -> (d : u8) -> u64
+  let clashing : (x : u64) -> (d : u8) -> u64
+  let glancing : (x : u64) -> (d : u8) -> u64
+end
+
+let calming (x : u64) (d : u8) : u64 = Demo.Ledger.calm 0u8 x d
+let clashing (x : u64) (d : u8) : u64 = Demo.Ledger.clash 0u8 x d
+let glancing (x : u64) (d : u8) : u64 = Demo.Ledger.glance 0u8 x d
