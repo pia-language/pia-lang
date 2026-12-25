@@ -179,7 +179,7 @@ let chosen (src : inout mutable source) (n : u64) (v : u64) : u64
   else within (next src) n
 
 let below (src : inout mutable source) (n : u64) : u64
-= chosen src n (within (fresh src) n)
+= let c = fresh src in chosen src n (within c n)
 
 (* 2^k - 1. *)
 let ones (k : int{0..64}) : u64
