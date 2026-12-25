@@ -685,34 +685,34 @@ public:
     explicit CodeOrder(mlir::func::FuncOp fn) { number(fn.getOperation()); }
 
     bool before(Operation *a, Operation *b) const {
-      return spans.lookup(a).first < spans.lookup(b).first;
+      return spans_.lookup(a).first < spans_.lookup(b).first;
     }
     // Whether `op` is `outer` or inside it.
     bool encloses(Operation *outer, Operation *op) const {
-      auto [first, last] = spans.lookup(outer);
-      unsigned at = spans.lookup(op).first;
+      auto [first, last] = spans_.lookup(outer);
+      unsigned at = spans_.lookup(op).first;
       return first <= at && at <= last;
     }
     // Whether `op` is in the block of `sibling`, or nested in it.
     bool inBlockOf(Operation *sibling, Operation *op) const {
       mlir::Block *block = sibling->getBlock();
-      unsigned at = spans.lookup(op).first;
-      return spans.lookup(&block->front()).first <= at &&
-             at <= spans.lookup(&block->back()).second;
+      unsigned at = spans_.lookup(op).first;
+      return spans_.lookup(&block->front()).first <= at &&
+             at <= spans_.lookup(&block->back()).second;
     }
 
   private:
     void number(Operation *op) {
-      unsigned first = ++count;
+      unsigned first = ++count_;
       for (mlir::Region &region : op->getRegions())
         for (mlir::Block &block : region)
           for (Operation &inner : block)
             number(&inner);
-      spans[op] = {first, count};
+      spans_[op] = {first, count_};
     }
-    unsigned count = 0;
+    unsigned count_ = 0;
     // Its number, and the last one inside it.
-    llvm::DenseMap<Operation *, std::pair<unsigned, unsigned>> spans;
+    llvm::DenseMap<Operation *, std::pair<unsigned, unsigned>> spans_;
   };
   // A use of a buffer, and the buffers (or addresses) that the user makes
   // of it, which are the same storage.
@@ -740,18 +740,18 @@ public:
   // (Encoder::callStores).
   template <typename K> struct Answers {
     std::optional<bool> find(const K &key) const {
-      std::lock_guard<std::mutex> lock(mutex);
-      auto it = known.find(key);
-      return it == known.end() ? std::nullopt : std::optional(it->second);
+      std::lock_guard<std::mutex> lock(mutex_);
+      auto it = known_.find(key);
+      return it == known_.end() ? std::nullopt : std::optional(it->second);
     }
     void add(const K &key, bool answer) const {
-      std::lock_guard<std::mutex> lock(mutex);
-      known[key] = answer;
+      std::lock_guard<std::mutex> lock(mutex_);
+      known_[key] = answer;
     }
 
   private:
-    mutable std::mutex mutex;
-    mutable llvm::DenseMap<K, bool> known;
+    mutable std::mutex mutex_;
+    mutable llvm::DenseMap<K, bool> known_;
   };
   Answers<std::pair<Operation *, unsigned>> stores;
 };
