@@ -1611,10 +1611,14 @@ class Gen {
 
   // Each variant `t` holds, by name, with its constructors in tag order.
   void debugCases(Type t, llvm::SmallVectorImpl<mlir::NamedAttribute> &out) {
-    if (auto a = mlir::dyn_cast<ArrayType>(t))
-      return debugCases(a.getElementType(), out);
-    if (auto s = mlir::dyn_cast<SliceType>(t))
-      return debugCases(s.getElementType(), out);
+    if (auto a = mlir::dyn_cast<ArrayType>(t)) {
+      debugCases(a.getElementType(), out);
+      return;
+    }
+    if (auto s = mlir::dyn_cast<SliceType>(t)) {
+      debugCases(s.getElementType(), out);
+      return;
+    }
     auto rt = mlir::dyn_cast<RecordType>(t);
     if (!rt)
       return;
@@ -1661,10 +1665,10 @@ class Gen {
         (op->getNumRegions() != 0 && op != debugMerge_))
       return;
     Location at = op->getLoc();
-    bool named_ = false, has = false;
+    bool isNamed = false, has = false;
     at->walk([&](mlir::Location l) {
       if (auto n = mlir::dyn_cast<mlir::NameLoc>(l)) {
-        named_ = true;
+        isNamed = true;
         auto f = mlir::dyn_cast<mlir::FusedLoc>(n.getChildLoc());
         has |= n.getName().getValue() == name && f && f.getMetadata() == meta;
       }
@@ -1672,7 +1676,7 @@ class Gen {
     });
     if (has)
       return;
-    if (!named_) {
+    if (!isNamed) {
       op->setLoc(named(at));
       return;
     }
@@ -2816,6 +2820,7 @@ class Gen {
     // An instance at records of other modules sees their functions too,
     // which meet the requirements its constraints promise (overloadSet).
     std::vector<Type> typeArgs;
+    typeArgs.reserve(sig.typeArgs.size());
     for (const auto &[n, t] : sig.typeArgs)
       typeArgs.push_back(t);
     struct ArgModules {
@@ -6919,7 +6924,7 @@ class Gen {
     }
   }
 
-  R genIntConst(const Node &n, llvm::APInt v, const std::string &suffix,
+  R genIntConst(const Node &n, const llvm::APInt &v, const std::string &suffix,
                 Type expected) {
     if (suffix.empty() && isFloat(expected))
       return fail(n, cat("an integer literal is not a float: write ",
@@ -8960,8 +8965,8 @@ class Gen {
   // the matched value: each name it binds, and each literal it tests. False
   // after an error.
   bool recordPattern(
-      const Node &p, RecordType rt, std::vector<std::string> path, bool top,
-      std::vector<RecordBind> &binds,
+      const Node &p, RecordType rt, const std::vector<std::string> &path,
+      bool top, std::vector<RecordBind> &binds,
       std::vector<std::pair<std::vector<std::string>, const Node *>> &tests) {
     const Node *pat = &p;
     const Node *type = nullptr;
@@ -10813,7 +10818,7 @@ class Gen {
           for (auto &[name, b] : scope)
             if (b->isParam && b->entry && b->value != b->entry &&
                 !mlir::isa<ArrayType, SliceType>(b->type)) {
-              saved.push_back({b, b->value});
+              saved.emplace_back(b, b->value);
               b->value = b->entry;
             }
         // A callee's amortised bound at a call (boundAt): its parameters'
@@ -11862,7 +11867,7 @@ class Gen {
     if (!sig.result && (sig.arrowResult || sig.viewResult))
       if (auto it = sigs_.find(sig.name);
           it != sigs_.end() && &it->second == &sig) {
-        if (sig.viewResult && !hasBody(*sig.item))
+        if (sig.viewResult && sig.item && !hasBody(*sig.item))
           return fail(n, viewResultUnseen(sig.source()));
         if (inferResult(it->second, *sig.item) &&
             !settleViewResult(it->second, *sig.item->kids[3]))
@@ -13424,7 +13429,8 @@ class Gen {
       if (!k.mode.empty() && k.mode != "moved")
         addLenders(c.lenders, {k.binding});
       addLenders(c.lenders, k.binding->lenders);
-      if (k.mode == "inout") c.refs.push_back({k.name, k.binding});
+      if (k.mode == "inout")
+        c.refs.emplace_back(k.name, k.binding);
     }
     c.value = keep(std::move(lit));
     return c;
@@ -13531,18 +13537,18 @@ class Gen {
   // What a function object passed as `arrow` is applied through: `apply`,
   // or, when the arrow has a contract, a wrapper with it whose first
   // parameter is the object, so `apply`'s contract is checked against it.
-  std::optional<std::string> objectApply(const Node &at_, const sema::FuncSig &ap,
-                                         const Arrow &arrow) {
+  std::optional<std::string>
+  objectApply(const Node &site, const sema::FuncSig &ap, const Arrow &arrow) {
     if (!arrow.contracts || arrow.contracts->kids.empty()) return "apply";
-    std::string symbol = cat("apply@", placeOf(at_));
+    std::string symbol = cat("apply@", placeOf(site));
     if (sigs_.count(symbol)) return symbol;
     const Node *ret = retAnnotOf(ap);
     if (!ret) {
-      fail(at_, "'apply' needs its return type written for its object to be "
-                "passed as a function with a contract");
+      fail(site, "'apply' needs its return type written for its object to be "
+                 "passed as a function with a contract");
       return std::nullopt;
     }
-    syntax::SourceLoc at = at_.loc;
+    syntax::SourceLoc at = site.loc;
     std::vector<const Node *> apParams = valueParamsOf(ap);
     auto item = syntax::makeNode(NodeKind::LetItem, at, symbol);
     Node *params = item->add(syntax::makeNode(NodeKind::Params, at));
@@ -13867,7 +13873,7 @@ class Gen {
         continue;
       }
       viableHofs.push_back(&h);
-      notes.push_back({label, false});
+      notes.emplace_back(label, false);
     }
     // The other overloads take values only. A candidate whose parameter
     // types clash with the types of the named arguments does not fit.
@@ -13920,7 +13926,7 @@ class Gen {
         continue;
       }
       values.push_back(sig);
-      notes.push_back({label, false});
+      notes.emplace_back(label, false);
     }
     size_t viable = viableHofs.size() + values.size();
     std::string outcome;
@@ -15430,7 +15436,7 @@ class Gen {
   std::optional<int64_t> byteSize(Type t) {
     if (standIns_.contains(t)) return std::nullopt;
     if (auto i = mlir::dyn_cast<IntType>(t)) {
-      llvm::APInt lo = i.getLo(), hi = i.getHi();
+      const llvm::APInt &lo = i.getLo(), &hi = i.getHi();
       unsigned bits = lo.isNegative()
                           ? std::max(lo.getSignificantBits(),
                                      hi.getSignificantBits())
@@ -17407,8 +17413,10 @@ class Gen {
                            "; state the definition's contract in the "
                            "interface exactly"));
     };
-    if (!generic.valueParams.empty())
-      return unproved("it has a value parameter");
+    if (!generic.valueParams.empty()) {
+      unproved("it has a value parameter");
+      return;
+    }
     std::string what =
         overloadSet(req.text).size() > 1 ? generic.name : req.text;
     std::string symbol = cat(key, ".", what, ".contract");
@@ -17654,7 +17662,7 @@ class Gen {
       if (x.size() != y.size())
         return false;
       for (size_t i = x.size(); i-- > 0;)
-        todo.push_back({x[i], y[i]});
+        todo.emplace_back(x[i], y[i]);
     }
     return true;
   }
@@ -18354,15 +18362,20 @@ class Gen {
         size_t errors = diags_.count();
         if (!queueRequirementImport(r, requirementScope(theory, bound))) {
           made.push_back(r.name);
-          return dropProof(generic, made, errors);
+          dropProof(generic, made, errors);
+          return;
         }
         genFunction(r.name);
         made.push_back(r.name);
-        if (diags_.count() != errors)
-          return dropProof(generic, made, errors);
+        if (diags_.count() != errors) {
+          dropProof(generic, made, errors);
+          return;
+        }
         auto f = module_.lookupSymbol<mlir::func::FuncOp>(r.name);
-        if (!f)
-          return dropProof(generic, made, errors);
+        if (!f) {
+          dropProof(generic, made, errors);
+          return;
+        }
         f->setAttr("pia.requirement", b_.getUnitAttr());
         continue;
       }
@@ -18394,11 +18407,15 @@ class Gen {
       std::map<std::string, Type> scope = requirementScope(theory, bound);
       if (!queueRequirementAxiom(r, axiom, scope)) {
         made.push_back(axiom);
-        return dropProof(generic, made, errors);
+        dropProof(generic, made, errors);
+        return;
       }
       genFunction(axiom);
       made.push_back(axiom);
-      if (diags_.count() != errors) return dropProof(generic, made, errors);
+      if (diags_.count() != errors) {
+        dropProof(generic, made, errors);
+        return;
+      }
     }
     // Each law of each concept the constraints promise, as an axiom of the
     // concept's theory (ADR 0043, step 3): the use check proves every law
@@ -18420,12 +18437,14 @@ class Gen {
         size_t errors = diags_.count();
         if (!queueLawAxiom(axiom, *r, scope)) {
           made.push_back(axiom);
-          return dropProof(generic, made, errors);
+          dropProof(generic, made, errors);
+          return;
         }
         genFunction(axiom);
         if (diags_.count() != errors) {
           made.push_back(axiom);
-          return dropProof(generic, made, errors);
+          dropProof(generic, made, errors);
+          return;
         }
         // A law the solver could not instantiate is left out: the proof
         // then assumes less, which is sound.
@@ -19086,7 +19105,9 @@ class Gen {
         if (f.item && f.item->kids[0]->kids.empty())
           continue;
         std::vector<Type> ts;
-        for (const sema::Param &p : f.params) ts.push_back(p.type);
+        ts.reserve(f.params.size());
+        for (const sema::Param &p : f.params)
+          ts.push_back(p.type);
         auto it = std::find_if(byTypes.begin(), byTypes.end(),
                                [&](const auto &e) { return e.first == ts; });
         if (it == byTypes.end()) {
@@ -19156,7 +19177,9 @@ class Gen {
           return x.first.size() > y.first.size();
         });
         std::vector<std::string> order;
-        for (auto &[req, f] : ranked) order.push_back(f->name);
+        order.reserve(ranked.size());
+        for (auto &[req, f] : ranked)
+          order.push_back(f->name);
         for (const std::string &sym : order) preconditionOrder_[sym] = order;
       }
     }
@@ -19440,7 +19463,9 @@ class Gen {
                            const std::map<std::string, Type> &bound) {
     std::map<std::string, Type> alone;
     std::vector<std::string> names;
-    for (auto &[name, t] : bound) names.push_back(name);
+    names.reserve(bound.size());
+    for (auto &[name, t] : bound)
+      names.push_back(name);
     if (types_.unify(annot, actual, names, alone))
       for (auto &[name, t] : alone)
         if (bound.count(name) && bound.at(name) != t)
@@ -22129,10 +22154,10 @@ class Gen {
     unsigned some = *oneAddressTag(t);
     for (const sema::Ctor *c : types_.ctorsOf(t))
       if (c->tag == some)
-        path.push_back({t, c->name});
+        path.emplace_back(t, c->name);
     Type leaf = mlir::cast<RecordType>(t).getFieldTypes()[1];
     while (auto r = mlir::dyn_cast<RecordType>(leaf)) {
-      path.push_back({r, r.getFieldNames()[0].str()});
+      path.emplace_back(r, r.getFieldNames()[0].str());
       leaf = r.getFieldTypes()[0];
     }
     return path;
@@ -30883,10 +30908,10 @@ class Gen {
       const Node &n = *np;
       if (tryDone)
         return &n;
-      auto push = [&](const Node &k) { todo.push_back({&k, false}); };
+      auto push = [&](const Node &k) { todo.emplace_back(&k, false); };
       switch (n.kind) {
       case NodeKind::Try:
-        todo.push_back({&n, true});
+        todo.emplace_back(&n, true);
         push(*n.kids[0]);
         continue;
       case NodeKind::LetIn:
