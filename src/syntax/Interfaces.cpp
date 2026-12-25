@@ -45,9 +45,12 @@ canonical(const std::vector<Token> &tokens, size_t first,
     if (prev) {
       if (closes)
         out += "\n";
-      // A `let` that starts an item, not a generic type's `let (t : type)`.
-      else if (depth == 1 && t.kind == K::Let &&
-               !(i + 1 < tokens.size() && tokens[i + 1].kind == K::LParen))
+      // A `let` that starts an item, not a generic type's `let (t : type)`,
+      // or the `@refutable` before one.
+      else if (depth == 1 &&
+               ((t.kind == K::Let &&
+                 !(i + 1 < tokens.size() && tokens[i + 1].kind == K::LParen)) ||
+                (t.kind == K::Attr && t.text == "@refutable")))
         out += "\n  ";
       // `reads` is a keyword only first on its line (ADR 0060).
       else if (t.kind == K::Reads)
@@ -1024,11 +1027,13 @@ canonicalItem(const std::vector<Token> &tokens, uint32_t start, uint32_t end,
     // `reads` is a keyword only first on its line (ADR 0060). Inside a
     // quoted `sig ... end` or `struct ... end` (ADR 0088), keep line breaks
     // before items and `end` so they parse back identically.
-    if (prev && (t.kind == K::Reads ||
-                 (blockDepth > 0 && sawSep &&
-                  (t.kind == K::Let || t.kind == K::Requires ||
-                   t.kind == K::Ensures || t.kind == K::End ||
-                   t.kind == K::SpliceIdent || t.kind == K::SpliceOpen))))
+    if (prev &&
+        (t.kind == K::Reads ||
+         (blockDepth > 0 && sawSep &&
+          (t.kind == K::Let || t.kind == K::Requires || t.kind == K::Ensures ||
+           t.kind == K::End || t.kind == K::SpliceIdent ||
+           t.kind == K::SpliceOpen)) ||
+         (blockDepth > 0 && t.kind == K::Attr && t.text == "@refutable")))
       out += "\n  ";
     else if (prev && prev->loc.offset + prev->text.size() != t.loc.offset)
       out += " ";
@@ -1704,6 +1709,17 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         program.kids.begin(), program.kids.end(), [](const NodePtr &other) {
           return other->kind == N::LetItem && other->text == "view";
         });
+    // What a `@refutable` lemma claims is false in some model, so no
+    // importer may assume it (ADR 0102, section 3).
+    for (const NodePtr &k : item->kids)
+      if (k->kind == N::SigVal)
+        for (const NodePtr &def : program.kids)
+          if (def->kind == N::LetItem && def->text == k->text &&
+              hasWord(def->flags, "refutable"))
+            diags.error(k->loc, cat("'", k->text,
+                                    "' is @refutable: its claim need not "
+                                    "hold, so it cannot be exported; remove "
+                                    "it from the interface"));
     for (const NodePtr &k : item->kids) {
       if (ownView || k->kind != N::SigVal || k->kids.empty() ||
           k->kids[0]->kids.size() < 2)
@@ -2188,6 +2204,35 @@ std::map<std::string, std::string> &definitionTexts() {
 }
 } // namespace
 
+static void namesNoInterface(const std::string &path, SourceLoc at,
+                             Diagnostics &diags) {
+  diags.error(at, cat("'import ", path,
+                      "' names no interface: an import "
+                      "names one interface of a module, as in 'import ",
+                      path, ".I'"));
+}
+
+std::string importList(const Node &program, Diagnostics &diags) {
+  std::set<std::string> theories;
+  for (const NodePtr &item : program.kids)
+    if (item->kind == N::Theory)
+      theories.insert(item->text);
+  std::string module, provided, imported;
+  for (const NodePtr &item : program.kids) {
+    if (item->kind == N::ModuleHeader) {
+      module = cat("module ", item->text, "\n");
+    } else if (item->kind == N::Interface) {
+      provided += cat("interface ", item->text, "\n");
+    } else if (item->kind == N::Import && !theories.count(item->text)) {
+      if (item->text.find('.') == std::string::npos)
+        namesNoInterface(item->text, item->loc, diags);
+      imported += cat("import ", item->text,
+                      item->flags == "trusting" ? " trusting" : "", "\n");
+    }
+  }
+  return cat(module, provided, imported);
+}
+
 std::string importedDefinitionText(const std::string &qualified) {
   auto it = definitionTexts().find(qualified);
   return it == definitionTexts().end() ? std::string() : it->second;
@@ -2229,10 +2274,7 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
     Imported &imp = item ? visible : hid;
     size_t dot = path.rfind('.');
     if (dot == std::string::npos) {
-      diags.error(at, cat("'import ", path,
-                          "' names no interface: an import "
-                          "names one interface of a module, as in 'import ",
-                          path, ".I'"));
+      namesNoInterface(path, at, diags);
       return;
     }
     if (!item) {
@@ -2466,7 +2508,7 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
             imp.types.insert(cat(qualified, ".", m->text));
             continue;
           }
-          if (m->kind != N::LetItem)
+          if (m->kind != N::LetItem || hasWord(m->flags, "refutable"))
             continue;
           imp.items.insert(cat(qualified, ".", m->text));
           if (hasWord(m->flags, "axiom"))
@@ -2490,6 +2532,14 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
           continue;
         }
         NodePtr copy = clone(def);
+        // What the axioms must not imply is checked where the theory is
+        // declared, and no importer may use it (ADR 0102, section 3).
+        copy->kids.erase(std::remove_if(copy->kids.begin(), copy->kids.end(),
+                                        [](const NodePtr &m) {
+                                          return m->kind == N::LetItem &&
+                                                 hasWord(m->flags, "refutable");
+                                        }),
+                         copy->kids.end());
         copy->text = qualified;
         copy->flags = std::string("imported ") +
                       (modelled ? "proved" : "trusted") +

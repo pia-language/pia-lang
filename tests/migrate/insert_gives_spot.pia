@@ -21,7 +21,7 @@
 // RUN: cp %s %t/old.pia
 // RUN: not piac migrate --check %t/old.pia | FileCheck %s
 // RUN: not piac --emit=mlir --no-lint --iface-path=%t %t/old.pia 2>&1 | FileCheck %s --check-prefix=REJECTED
-// RUN: piac migrate %t/old.pia
+// RUN: not piac migrate %t/old.pia
 // RUN: piac migrate --check %t/old.pia | FileCheck %s --allow-empty --check-prefix=NONE
 // RUN: piac --verify --no-lint --iface-path=%t %t/old.pia | FileCheck %s --check-prefix=PROVED
 // RUN: piac migrate --from=0.0.0+940 --check %s | FileCheck %s --allow-empty --check-prefix=NONE

@@ -39,6 +39,11 @@ std::optional<IntLiteral> parseIntLiteral(std::string_view spelling);
 // or a record's name.
 std::string typeName(mlir::Type type);
 
+// `text`, a message, with each stand-in as the type parameter it is for:
+// `max<t>` for `max<t'>` when `standIns` has `t` by `t'`.
+std::string asWritten(llvm::StringRef text,
+                      const std::map<std::string, std::string> &standIns);
+
 // The spec-only type (`int` or `real`, ADR 0036) that `type` is or holds,
 // through arrays, slices and record fields; null when there is none.
 mlir::Type specOnlyPart(mlir::Type type);

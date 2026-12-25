@@ -1,0 +1,24 @@
+(* A theory exported with a `@refutable` lemma (tests/modules/refutable.pia). *)
+module Lib.Refuted : Refuteds
+
+interface Refuteds = sig
+  let theory Level
+end
+
+let theory Level = sig
+  let sort level
+  let spec low : level
+  let spec high : level
+  let spec value : (l : level) -> int
+  let axiom value_low ensures value low = 0
+  let axiom value_high ensures value high = 1
+  @refutable
+  let lemma all_low (l : level) : unit ensures value l = 0 = ()
+end
+
+let model bits : Level = struct
+  let sort level = u8
+  let spec low : u8 = 0
+  let spec high : u8 = 1
+  let spec value (l : u8) : int = l
+end

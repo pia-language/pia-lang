@@ -8,7 +8,7 @@
 *)
 @trusted
 
-let theory Good = sig
+let theory Good @allow(trivial_model) = sig
   let sort s
   let spec f : (x : s) -> u8
   let axiom f_small (x : s) ensures f x < 10

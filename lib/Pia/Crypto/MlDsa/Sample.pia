@@ -1,0 +1,350 @@
+(* Pia.Crypto.MlDsa.Sample: polynomials drawn from a stream of bytes
+   (FIPS 204, section 7.3).
+
+   The standard reads the stream until it has enough. Appendix C lets a
+   program stop at a limit that is reached with a chance below 2^-256, so
+   `uniform` reads 1,008 bytes (336 tries, where the appendix asks for at
+   least 298) and `ball` 264 (256 tries, at least 121). A stream that is not
+   enough by then is refused.
+
+   Each is a recursion over how much of the stream has been read, for any
+   message, so the stream can be a hash with no buffer to hold it. *)
+module Pia.Crypto.MlDsa.Sample : Sample
+
+import Pia.Crypto.Message.Messages as Message
+
+interface Sample = sig
+  let zq = int{0..8380416}
+  (** Algorithm 14 on the k-th three bytes: the number they make. *)
+  let gather : (a : u8) -> (b : u8) -> (c : u8) -> u32
+    ensures result <= 8388607
+  let spec triple : (t : type where Message.Message t) -> (x : t) -> (k : usize) -> u32
+    requires k < 336
+  (** Algorithm 30 after k tries: how many it kept, and the j-th of them. *)
+  let spec count : (t : type where Message.Message t) -> (x : t) -> (k : usize) -> usize
+    requires k <= 336
+  let spec pick : (t : type where Message.Message t) -> (x : t) -> (j : usize) -> (k : usize) -> zq
+    requires k <= 336
+  let spec full : (t : type where Message.Message t) -> (x : t) -> bool
+  let spec uniform_at : (t : type where Message.Message t) -> (x : t) -> (j : usize) -> zq
+  let uniform : (s : [u8; 1008]) -> (a : out mutable [zq; 256]) -> bool
+    ensures result = full (Message.whole s)
+    ensures result ==> (forall (e in 0 .. 256). a.[e] = uniform_at (Message.whole s) e)
+  let lemma uniform_same : (t : type where Message.Message t) -> (x : t) -> (s : [u8; 1008]) -> unit
+    requires forall (e in 0 .. 1008). s.[e] = Message.byte x e
+    ensures full (Message.whole s) = full<t> x
+    ensures forall (e in 0 .. 256). uniform_at (Message.whole s) e = uniform_at<t> x e
+
+  (** Algorithm 29 after n bytes of tries: the place it is filling, from 207
+      up, and coefficient j. *)
+  let unit_of : (b : u8) -> (i : usize) -> zq
+    requires i >= 207 && i < 256
+  let spec reach : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> usize
+    requires n <= 256
+  let spec ball : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (j : usize) -> zq
+    requires n <= 256
+  let spec done_ball : (t : type where Message.Message t) -> (x : t) -> bool
+  let spec ball_at : (t : type where Message.Message t) -> (x : t) -> (j : usize) -> zq
+  let challenge : (s : [u8; 264]) -> (a : out mutable [zq; 256]) -> bool
+    ensures result = done_ball (Message.whole s)
+    ensures forall (e in 0 .. 256). a.[e] = ball_at (Message.whole s) e
+  let lemma ball_same : (t : type where Message.Message t) -> (x : t) -> (s : [u8; 264]) -> unit
+    requires forall (e in 0 .. 264). s.[e] = Message.byte x e
+    ensures done_ball (Message.whole s) = done_ball<t> x
+    ensures forall (e in 0 .. 256). ball_at (Message.whole s) e = ball_at<t> x e
+  (** The parts of the functions above, which an importer compiles for its
+      own messages. *)
+  let lemma count_same : (t : type where Message.Message t) -> (x : t) -> (s : [u8; 1008]) -> (k : usize) -> unit
+    requires k <= 336
+    requires forall (e in 0 .. 1008). s.[e] = Message.byte x e
+    ensures count (Message.whole s) k = count<t> x k
+  let lemma pick_same : (t : type where Message.Message t) -> (x : t) -> (s : [u8; 1008]) -> (j : usize) -> (k : usize) -> unit
+    requires k <= 336
+    requires forall (e in 0 .. 1008). s.[e] = Message.byte x e
+    ensures pick (Message.whole s) j k = pick<t> x j k
+  let spec sign_at : (t : type where Message.Message t) -> (x : t) -> (i : usize) -> zq
+    requires i >= 207 && i < 256
+  let spec draw : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> u8
+    requires n < 256
+  let lemma reach_same : (t : type where Message.Message t) -> (x : t) -> (s : [u8; 264]) -> (n : usize) -> unit
+    requires n <= 256
+    requires forall (e in 0 .. 264). s.[e] = Message.byte x e
+    ensures reach (Message.whole s) n = reach<t> x n
+  let lemma ball_same_at : (t : type where Message.Message t) -> (x : t) -> (s : [u8; 264]) -> (n : usize) -> (j : usize) -> unit
+    requires n <= 256
+    requires forall (e in 0 .. 264). s.[e] = Message.byte x e
+    ensures ball (Message.whole s) n j = ball<t> x n j
+  let lemma count_none : (t : type where Message.Message t) -> (x : t) -> unit
+    ensures count<t> x 0 = 0
+  let lemma count_next : (t : type where Message.Message t) -> (x : t) -> (k : usize) -> unit
+    requires k < 336
+    ensures count<t> x (k + 1) = (if triple<t> x k <= 8380416 then count<t> x k + 1 else count<t> x k)
+  let lemma pick_next : (t : type where Message.Message t) -> (x : t) -> (j : usize) -> (k : usize) -> unit
+    requires k < 336
+    ensures (pick<t> x j (k + 1)
+      = (if triple<t> x k <= 8380416 && count<t> x k = j then triple<t> x k else pick<t> x j k))
+  let lemma triple_same : (t : type where Message.Message t) -> (x : t) -> (s : [u8; 1008]) -> (k : usize) -> unit
+    requires k < 336
+    requires forall (e in 0 .. 1008). s.[e] = Message.byte x e
+    ensures triple (Message.whole s) k = triple<t> x k
+  let lemma pick_none : (t : type where Message.Message t) -> (x : t) -> (j : usize) -> unit
+    ensures pick<t> x j 0 = 0
+  let lemma ball_none : (t : type where Message.Message t) -> (x : t) -> (j : usize) -> unit
+    ensures reach<t> x 0 = 207 && ball<t> x 0 j = 0
+  let lemma reach_next : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> unit
+    requires n < 256
+    ensures (reach<t> x (n + 1)
+      = (if reach<t> x n < 256 && draw<t> x n <= reach<t> x n then reach<t> x n + 1 else reach<t> x n))
+  let lemma ball_next : (t : type where Message.Message t) -> (x : t) -> (n : usize) -> (j : usize) -> unit
+    requires n < 256
+    ensures (ball<t> x (n + 1) j
+      = (if reach<t> x n < 256 && draw<t> x n <= reach<t> x n then (
+           if j = draw<t> x n then sign_at<t> x (reach<t> x n)
+           else if j = reach<t> x n then ball<t> x n (draw<t> x n)
+           else ball<t> x n j)
+         else ball<t> x n j))
+  let lemma parts_same : (t : type where Message.Message t) -> (x : t) -> (s : [u8; 264]) -> (n : usize) -> (i : usize) -> unit
+    requires n < 256 && i >= 207 && i < 256
+    requires forall (e in 0 .. 264). s.[e] = Message.byte x e
+    ensures draw (Message.whole s) n = draw<t> x n && sign_at (Message.whole s) i = sign_at<t> x i
+  let spec min_place : (i : usize) -> usize
+end
+
+let zq = int{0..8380416}
+
+let gather (a : u8) (b : u8) (c : u8) : u32
+= let a' : u32 = a in let b' : u32 = b in let c' : u32 = c in
+  a' + (b' << 8) + ((c' & 127) << 16)
+
+let spec triple (t : type where Message.Message t) (x : t) (k : usize) : u32 @opaque
+  requires k < 336
+  ensures result <= 8388607
+= gather (Message.byte x (3 * k)) (Message.byte x (3 * k + 1)) (Message.byte x (3 * k + 2))
+
+let spec count (t : type where Message.Message t) (x : t) (k : usize) : usize @opaque
+  requires k <= 336
+  ensures result <= k
+  decreases k
+= if k = 0 then 0
+  else if triple<t> x (k - 1) <= 8380416 then count<t> x (k - 1) + 1 else count<t> x (k - 1)
+
+let spec pick (t : type where Message.Message t) (x : t) (j : usize) (k : usize) : zq @opaque
+  decreases k
+= if k = 0 then 0
+  else if triple<t> x (k - 1) <= 8380416 && count<t> x (k - 1) = j then triple<t> x (k - 1)
+  else pick<t> x j (k - 1)
+
+let spec full (t : type where Message.Message t) (x : t) : bool = count<t> x 336 >= 256
+let spec uniform_at (t : type where Message.Message t) (x : t) (j : usize) : zq = pick<t> x j 336
+
+let lemma count_none (t : type where Message.Message t) (x : t) : unit
+  with count
+= ()
+
+let lemma count_next (t : type where Message.Message t) (x : t) (k : usize) : unit
+  with count
+= ()
+
+let lemma pick_next (t : type where Message.Message t) (x : t) (j : usize) (k : usize) : unit
+  with pick
+= ()
+
+(* What one more try leaves alone: the ones already kept. *)
+let lemma kept (t : type where Message.Message t) (x : t) (k : usize) (n : usize) : unit
+  requires k < 336 && n <= 256 && n <= count<t> x k
+  ensures forall (e in 0 .. n). pick<t> x e (k + 1) = pick<t> x e k
+= for e in 0 .. n
+    invariant forall (d in 0 .. e). pick<t> x d (k + 1) = pick<t> x d k
+  do pick_next<t> x e k done
+
+let lemma triple_is (s : [u8; 1008]) (k : usize) : unit
+  requires k < 336
+  ensures triple (Message.whole s) k = gather s.[3 * k] s.[3 * k + 1] s.[3 * k + 2]
+  with triple
+= Message.seen_bytes s 0
+
+let uniform (s : [u8; 1008]) (a : out mutable [zq; 256]) : bool
+= let n : mutable usize = 0 in
+  count_none (Message.whole s);
+  for k in 0 .. 336
+    invariant n <= 256 && n <= count (Message.whole s) k
+    invariant n < 256 ==> n = count (Message.whole s) k
+    invariant forall (e in 0 .. n). a.[e] = pick (Message.whole s) e k
+  do
+    let v = gather s.[3 * k] s.[3 * k + 1] s.[3 * k + 2] in
+    triple_is s k;
+    count_next (Message.whole s) k;
+    kept (Message.whole s) k n;
+    if v <= 8380416 && n < 256 then (
+      pick_next (Message.whole s) n k;
+      a.[n] <- v;
+      n <- n + 1)
+    else ()
+  done;
+  n = 256
+
+let lemma triple_same (t : type where Message.Message t) (x : t) (s : [u8; 1008]) (k : usize) : unit
+  with triple
+= Message.seen_bytes s 0
+
+let lemma count_same (t : type where Message.Message t) (x : t) (s : [u8; 1008]) (k : usize) : unit
+  decreases k
+= if k = 0 then (count_none (Message.whole s); count_none<t> x)
+  else (
+    count_same<t> x s (k - 1); triple_same<t> x s (k - 1);
+    count_next (Message.whole s) (k - 1); count_next<t> x (k - 1))
+
+let lemma pick_none (t : type where Message.Message t) (x : t) (j : usize) : unit
+  with pick
+= ()
+
+let lemma pick_same (t : type where Message.Message t) (x : t) (s : [u8; 1008]) (j : usize) (k : usize) : unit
+  decreases k
+= if k = 0 then (pick_none (Message.whole s) j; pick_none<t> x j)
+  else (
+    pick_same<t> x s j (k - 1); count_same<t> x s (k - 1); triple_same<t> x s (k - 1);
+    pick_next (Message.whole s) j (k - 1); pick_next<t> x j (k - 1))
+
+let lemma uniform_same (t : type where Message.Message t) (x : t) (s : [u8; 1008]) : unit
+= count_same<t> x s 336;
+  for j in 0 .. 256
+    invariant forall (e in 0 .. j). uniform_at (Message.whole s) e = uniform_at<t> x e
+  do pick_same<t> x s j 336 done
+
+(* The challenge: 49 coefficients of 1 or -1, the rest 0. Bit i - 207 of the
+   first eight bytes is the sign of the one placed for i. *)
+let unit_of (b : u8) (i : usize) : zq
+= let n : u8 = (i - 207) % 8 in if (b >> n) & 1 = 1 then 8380416 else 1
+
+let spec sign_at (t : type where Message.Message t) (x : t) (i : usize) : zq @opaque
+= unit_of (Message.byte x ((i - 207) / 8)) i
+
+let spec draw (t : type where Message.Message t) (x : t) (n : usize) : u8 @opaque
+= Message.byte x (8 + n)
+
+let spec reach (t : type where Message.Message t) (x : t) (n : usize) : usize @opaque
+  requires n <= 256
+  ensures result >= 207 && result <= 256
+  decreases n
+= if n = 0 then 207
+  else if reach<t> x (n - 1) < 256 && draw<t> x (n - 1) <= reach<t> x (n - 1) then reach<t> x (n - 1) + 1
+  else reach<t> x (n - 1)
+
+let spec ball (t : type where Message.Message t) (x : t) (n : usize) (j : usize) : zq @opaque
+  decreases n
+= if n = 0 then 0
+  else if reach<t> x (n - 1) < 256 && draw<t> x (n - 1) <= reach<t> x (n - 1) then (
+    if j = draw<t> x (n - 1) then sign_at<t> x (reach<t> x (n - 1))
+    else if j = reach<t> x (n - 1) then ball<t> x (n - 1) (draw<t> x (n - 1))
+    else ball<t> x (n - 1) j)
+  else ball<t> x (n - 1) j
+
+let spec done_ball (t : type where Message.Message t) (x : t) : bool = reach<t> x 256 = 256
+let spec ball_at (t : type where Message.Message t) (x : t) (j : usize) : zq = ball<t> x 256 j
+
+let lemma ball_none (t : type where Message.Message t) (x : t) (j : usize) : unit
+  with reach, ball
+= ()
+
+let lemma reach_next (t : type where Message.Message t) (x : t) (n : usize) : unit
+  with reach
+= ()
+
+let lemma ball_next (t : type where Message.Message t) (x : t) (n : usize) (j : usize) : unit
+  with ball
+= ()
+
+let lemma draw_is (s : [u8; 264]) (n : usize) : unit
+  requires n < 256
+  ensures draw (Message.whole s) n = s.[8 + n]
+  with draw
+= Message.seen_bytes s 0
+
+let lemma sign_is (s : [u8; 264]) (i : usize) : unit
+  requires i >= 207 && i < 256
+  ensures sign_at (Message.whole s) i = unit_of s.[(i - 207) / 8] i
+  with sign_at
+= Message.seen_bytes s 0
+
+let lemma balls_next (t : type where Message.Message t) (x : t) (n : usize) : unit
+  requires n < 256
+  ensures (forall (j in 0 .. 256). ball<t> x (n + 1) j
+    = (if reach<t> x n < 256 && draw<t> x n <= reach<t> x n then (
+         if j = draw<t> x n then sign_at<t> x (reach<t> x n)
+         else if j = reach<t> x n then ball<t> x n (draw<t> x n)
+         else ball<t> x n j)
+       else ball<t> x n j))
+= for i in 0 .. 256
+    invariant (forall (j in 0 .. i). ball<t> x (n + 1) j
+      = (if reach<t> x n < 256 && draw<t> x n <= reach<t> x n then (
+           if j = draw<t> x n then sign_at<t> x (reach<t> x n)
+           else if j = reach<t> x n then ball<t> x n (draw<t> x n)
+           else ball<t> x n j)
+         else ball<t> x n j))
+  do ball_next<t> x n i done
+
+(* One place filled: what was at b goes to i, and v to b. *)
+let place (a : inout mutable [zq; 256]) (i : usize) (b : u8) (v : zq) : unit
+  requires i < 256 && b <= i
+  ensures (forall (e in 0 .. 256). a.[e]
+    = (if e = b then v else if e = i then old a.[b] else old a.[e]))
+= a.[i] <- a.[b];
+  a.[b] <- v
+
+let challenge (s : [u8; 264]) (a : out mutable [zq; 256]) : bool
+= let i : mutable usize = 207 in
+  balls_none (Message.whole s);
+  for j in 0 .. 256
+    invariant forall (e in 0 .. j). a.[e] = 0
+  do a.[j] <- 0 done;
+  for n in 0 .. 256
+    invariant i = reach (Message.whole s) n && i >= 207 && i <= 256
+    invariant forall (e in 0 .. 256). a.[e] = ball (Message.whole s) n e
+  do
+    let b = s.[8 + n] in
+    draw_is s n;
+    reach_next (Message.whole s) n;
+    balls_next (Message.whole s) n;
+    if i < 256 && b <= i then (
+      sign_is s i;
+      place a i b (unit_of s.[(i - 207) / 8] i);
+      i <- i + 1)
+    else ()
+  done;
+  i = 256
+
+let lemma balls_none (t : type where Message.Message t) (x : t) : unit
+  ensures reach<t> x 0 = 207 && (forall (j in 0 .. 256). ball<t> x 0 j = 0)
+= ball_none<t> x 0;
+  for i in 0 .. 256
+    invariant forall (j in 0 .. i). ball<t> x 0 j = 0
+  do ball_none<t> x i done
+
+let lemma parts_same (t : type where Message.Message t) (x : t) (s : [u8; 264]) (n : usize) (i : usize) : unit
+  with draw, sign_at
+= Message.seen_bytes s 0
+
+let lemma reach_same (t : type where Message.Message t) (x : t) (s : [u8; 264]) (n : usize) : unit
+  decreases n
+= if n = 0 then (ball_none (Message.whole s) 0; ball_none<t> x 0)
+  else (
+    reach_same<t> x s (n - 1); parts_same<t> x s (n - 1) 207;
+    reach_next (Message.whole s) (n - 1); reach_next<t> x (n - 1))
+
+let lemma ball_same_at (t : type where Message.Message t) (x : t) (s : [u8; 264]) (n : usize) (j : usize) : unit
+  decreases n
+= if n = 0 then (ball_none (Message.whole s) j; ball_none<t> x j)
+  else (
+    let i = min_place (reach<t> x (n - 1)) in
+    reach_same<t> x s (n - 1); parts_same<t> x s (n - 1) i;
+    ball_same_at<t> x s (n - 1) j; ball_same_at<t> x s (n - 1) (draw<t> x (n - 1));
+    ball_next (Message.whole s) (n - 1) j; ball_next<t> x (n - 1) j)
+
+let spec min_place (i : usize) : usize
+= if i >= 207 && i < 256 then i else 207
+
+let lemma ball_same (t : type where Message.Message t) (x : t) (s : [u8; 264]) : unit
+= reach_same<t> x s 256;
+  for j in 0 .. 256
+    invariant forall (e in 0 .. j). ball_at (Message.whole s) e = ball_at<t> x e
+  do ball_same_at<t> x s 256 j done

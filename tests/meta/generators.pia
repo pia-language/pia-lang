@@ -67,7 +67,7 @@ per_error parse_error
    sorts, spec functions and axioms, their signatures, and its models,
    and a concept's requirements and laws. Each member becomes an item
    whose name says what reflection found. *)
-let theory Gauge = sig
+let theory Gauge @allow(trivial_model) = sig
   let sort reading
   let spec value : (r : reading) -> u8
   let spec cap (r : reading) : u8 = value r
