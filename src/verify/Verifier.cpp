@@ -338,11 +338,11 @@ std::string floatFitsClaim(FloatToIntOp op) {
 }
 
 bool isContractSink(Operation *op) {
-  return mlir::isa<contract::RequiresOp, contract::EnsuresOp,
+  return mlir::isa<contract::RequiresOp, contract::EnsuresOp, contract::CheckOp,
                    contract::InvariantOp, contract::DecreasesOp,
                    contract::AssertOp, contract::AssumeOp,
-                   contract::ObligationOp, contract::OldOp,
-                   contract::YieldOp, contract::TriggerOp>(op);
+                   contract::ObligationOp, contract::OldOp, contract::YieldOp,
+                   contract::TriggerOp>(op);
 }
 
 bool insideQuantifier(Operation *op) {
@@ -2956,6 +2956,9 @@ public:
       as->setAttr("pia.axiom", b_.getStringAttr(label));
       return true;
     }
+    // Checked by running, never proved or assumed (ADR 0101, section 3).
+    if (mlir::isa<contract::CheckOp>(op))
+      return true;
     if (auto e = mlir::dyn_cast<contract::EnsuresOp>(op)) {
       // A lemma of a model check says which axiom it proves (ADR 0036).
       auto claim = fn_->getAttrOfType<mlir::StringAttr>("pia.obligation");
