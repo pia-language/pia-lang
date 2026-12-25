@@ -1,0 +1,69 @@
+load("//tools/piac:pia.bzl", "pia_library")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+# Pia.Crypto.Ed25519: whether an Ed25519 signature is good, proved to be what
+# RFC 8032's own program in section 6 answers. tests/std/crypto_ed25519.pia
+# checks every module's goals, and :crypto_run_test runs the check on the
+# RFC's examples and beside HACL*.
+
+package(default_visibility = ["//visibility:public"])
+
+# Its tests read the source, to write its interfaces.
+exports_files([
+    "Curve.pia",
+    "Field.pia",
+    "Limbs.pia",
+    "Scalar.pia",
+    "Verify.pia",
+])
+
+# The integers modulo 2^255 - 19, as numbers.
+pia_library(
+    name = "field",
+    src = "Field.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# The same in ten limbs of 26 bits, which the program computes with.
+pia_library(
+    name = "limbs",
+    src = "Limbs.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":field"],
+)
+
+# 256-bit numbers, and numbers modulo the order of the base point.
+pia_library(
+    name = "scalar",
+    src = "Scalar.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Crypto:message"],
+)
+
+# The points of edwards25519.
+pia_library(
+    name = "curve",
+    src = "Curve.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":field",
+        ":limbs",
+        ":scalar",
+        "//lib/Pia/Crypto:message",
+    ],
+)
+
+# The signature check.
+pia_library(
+    name = "verify",
+    src = "Verify.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":curve",
+        ":field",
+        ":limbs",
+        ":scalar",
+        "//lib/Pia/Crypto:message",
+        "//lib/Pia/Crypto:sha512",
+    ],
+)

@@ -1,0 +1,40 @@
+(* Two slices of one buffer whose ends are equal are the same value,
+   however the ends are written, so a spec function that is not unfolded
+   gives them the same result (#1742).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let spec first (b : [u8]) : bool @opaque = len b > 0 && b.[0] = 1
+
+(* CHECK: slice_equal_ends.pia:[[#@LINE+4]]:{{[0-9]+}}: proved: the postcondition holds
+*)
+let lemma ends (b : [u8]) (e : usize) (hi : usize) : unit
+  requires 12 <= e && e <= len b && hi = e
+  ensures (first b.[12 .. hi] = first b.[12 .. e])
+= ()
+
+(* CHECK: slice_equal_ends.pia:[[#@LINE+4]]:{{[0-9]+}}: proved: the postcondition holds
+*)
+let lemma starts (b : [u8]) (lo : usize) (at : usize) (n : usize) : unit
+  requires lo = at && at <= n && n <= len b
+  ensures (first b.[lo .. n] ==> first b.[at .. n])
+= ()
+
+let check (b : [u8]) : unit
+  requires first b
+= ()
+
+(* A call whose precondition names the slice another way.
+// CHECK: slice_equal_ends.pia:[[#@LINE+4]]:{{[0-9]+}}: proved: the precondition of 'check' holds
+*)
+let pass (b : [u8]) (n : usize) (e : usize) : unit
+  requires 4 <= n && n <= len b && e = n && first b.[4 .. n]
+= check b.[4 .. e]
+
+(* Slices whose ends may differ may differ.
+// CHECK: slice_equal_ends.pia:[[#@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let lemma apart (b : [u8]) (e : usize) (hi : usize) : unit
+  requires 12 <= e && e <= len b && 12 <= hi && hi <= e
+  ensures (first b.[12 .. hi] = first b.[12 .. e])
+= ()

@@ -4,7 +4,7 @@
    bounds that leave nothing. It has no rewrite, since only a person can say
    which fact was meant.
 // RUN: cp %s %t.pia
-// RUN: piac migrate --check --from=0.2.0+1367 %t.pia | FileCheck %s
+// RUN: piac migrate --check --from=0.2.0+1388 %t.pia | FileCheck %s
 *)
 let theory T = sig
   let sort s

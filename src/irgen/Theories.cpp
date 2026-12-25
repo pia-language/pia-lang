@@ -8,6 +8,7 @@
 
 #include "sema/Sema.h"
 #include "support/Cat.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 
 namespace pia::irgen {
@@ -552,8 +553,13 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     // An imported theory, a box's and the compiler's own were checked where
     // they are proved.
     if (!hasFlag(*item, "imported") && !hasFlag(*item, "box") &&
-        !hasFlag(*item, "builtin"))
+        !hasFlag(*item, "builtin")) {
       unmodelled.push_back(t.name);
+      // A theory with sorts and axioms is searched for a one-point model.
+      if (info)
+        info->declared[t.name] = {item->loc,
+                                  hasFlag(*item, "allow_trivial_model")};
+    }
     // A theory over types (#1404): every member takes its parameters, and
     // names the others applied to them.
     std::set<std::string> genericTypes, genericFns;
@@ -568,6 +574,21 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
             .insert(cat(t.name, ".", m->text));
     }
     bool generic = !t.paramNames.empty();
+    // The axioms of a theory over types are made where something uses them
+    // at types. So that a theory nothing here uses is still searched for a
+    // one-point model, its first axiom is stated once more as a lemma,
+    // whose generic proof makes them at the stand-ins; it is no goal.
+    if (generic && info && info->declared.count(t.name))
+      for (const NodePtr &m : item->kids)
+        if (m->kind == NodeKind::LetItem && hasFlag(*m, "axiom")) {
+          NodePtr use = syntax::clone(*m);
+          use->text = kSearched;
+          use->flags = "lemma";
+          use->kids[3] = syntax::makeNode(NodeKind::Unit, m->loc);
+          genericFns.insert(cat(t.name, ".", kSearched));
+          item->add(std::move(use));
+          break;
+        }
     for (NodePtr &m : item->kids) {
       if (m->kind == NodeKind::SortItem) {
         // Only a new sort is the model's to choose; an abbreviation is
@@ -871,6 +892,17 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     // spec-only field (ADR 0041): the witness cannot replace the sort
     // inside them, so their users get no copy.
     std::set<std::string> holders;
+    // A value of one may be written without the type's name (#1807), by a
+    // literal with the record's fields or by a variant's constructor.
+    std::map<std::string, std::string> fieldsOf; // each literal's type
+    std::map<std::string, std::string> ctorOf;   // each constructor's type
+    auto fieldNames = [](const Node &n, NodeKind kind) {
+      std::set<std::string> names;
+      for (const NodePtr &f : n.kids)
+        if (f->kind == kind)
+          names.insert(f->text);
+      return llvm::join(names, " ");
+    };
     std::function<bool(const Node &)> holds = [&](const Node &n) {
       if (n.kind == NodeKind::TypeName && holders.count(n.text)) return true;
       for (const NodePtr &k : n.kids)
@@ -886,14 +918,25 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
             !holders.count(item->text) &&
             (mentions(*item->kids[3]) || holds(*item->kids[3]))) {
           holders.insert(item->text);
+          syntax::preorder(*item->kids[3], [&](const Node &n) {
+            if (n.kind == NodeKind::RecordType)
+              fieldsOf[fieldNames(n, NodeKind::FieldDecl)] = item->text;
+            if (n.kind == NodeKind::Ctor)
+              ctorOf[n.text] = item->text;
+            return true;
+          });
           changed = true;
         }
     }
     for (NodePtr &item : program.kids) {
       if (item->kind != NodeKind::LetItem || item->text.empty() ||
-          hasFlag(*item, "theory") || hasFlag(*item, "model") ||
-          item->kids[3]->kind == NodeKind::None ||
+          // The theory proves its own lemmas for every model; what must
+          // not follow from it is false in one, so this one is tried.
+          (hasFlag(*item, "theory") && !hasFlag(*item, "refutable")) ||
+          hasFlag(*item, "model") || item->kids[3]->kind == NodeKind::None ||
           (!hasFlag(*item, "lemma") && !hasFlag(*item, "spec")))
+        continue;
+      if (!info->copies && !hasFlag(*item, "refutable"))
         continue;
       if (mentions(*item)) users[item->text] = item.get();
     }
@@ -915,6 +958,11 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
               !t.sorts.count(n.text))
             return false;
           if (n.kind == NodeKind::TypeName && holders.count(n.text))
+            return false;
+          if (n.kind == NodeKind::RecordLit &&
+              fieldsOf.count(fieldNames(n, NodeKind::FieldInit)))
+            return false;
+          if (n.kind == NodeKind::Name && ctorOf.count(n.text))
             return false;
           if (n.kind == NodeKind::Name && n.flags.empty() &&
               topLevel.count(n.text) && !ok.count(n.text)) {

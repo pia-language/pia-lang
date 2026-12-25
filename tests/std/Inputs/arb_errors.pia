@@ -1,0 +1,20 @@
+(* What @derive(arbitrary) refuses, and what it says to do. Run by
+   tests/std/arb.pia. *)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb
+
+(*
+// ERR: @derive(arbitrary) on 'far' failed: @derive(arbitrary) found no value of 'far' at the edges of its fields' types {{.*}} name one with '@witness({ ... })' on the type
+*)
+let far = type { a : u32; b : u32 } where a = b + 1000 @derive(arbitrary)
+
+(*
+// ERR: @derive(arbitrary) on 'side' failed: @derive(arbitrary) needs a record or a distinct type; write 'draw' by hand for 'side'
+*)
+let side = type | Left | Right @derive(arbitrary)
+
+(*
+// ERR: @derive(arbitrary) on 'long' failed: @derive(arbitrary) draws arrays of at most 64 elements; write 'draw' for this type by hand, with Pia.Test.Arb.fill
+*)
+let long = type { xs : [u8; 65] } @derive(arbitrary)

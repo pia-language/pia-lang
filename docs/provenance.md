@@ -277,6 +277,21 @@ So the signatures answer "is this the compiler the Pia project built from this c
 
 `src/sign` signs with ML-DSA-65 (FIPS 204, from mldsa-native, whose C code CBMC proves free of undefined behaviour) and Ed25519 (RFC 8032, from HACL\*, proved correct and constant-time in F\*) over the same bytes, and a signature verifies only when both halves do (ADR 0111, section 10.2). The bytes signed are `PIASIG2`, then the algorithm id `mldsa65+ed25519`, the kind of statement (such as `pia-verdicts`) and the statement, each after its length as four big-endian bytes, so a signature over one kind never passes as another. ML-DSA signs hedged, in its pure mode with the context `pia`. A key id is the SHA-256 of the algorithm id and the 1,984-byte public key; a signature is 3,373 bytes.
 
+### Verdicts, manifests and seals
+
+The files a build trusts instead of solving a goal again ([ADR 0115](adr/0115-proofs-keyed-by-their-queries.md), decision 8 and amendment 2) are binary. Each value has one encoding, and a reader refuses anything else: a cut or longer file, a flag that is not 0 or 1, or keys out of order. A tool other than piac can therefore read them with a small parser. In the table a *field* is its length as four big-endian bytes, then that many bytes; a *list* is its number of items as four big-endian bytes, then each item as a field; a *hash* is a SHA-256's 32 bytes; and a *flag* is one byte, 0 or 1.
+
+| File | Bytes, in order |
+|------|-----------------|
+| Seal, around a signed verdict or manifest | `PIASEL` 0 1; the verdict or manifest, a field; the algorithm id, a field; the key id, a hash; the signature, a field. It signs the first field, as the kind `pia-verdict` or `pia-manifest` |
+| Verdict, `<goal file's hash>.verdict` | `PIAVRD` 0 1; the goal file's hash; the solver signature, a hash; proved, a flag; the method, a field; the cost and the clauses, eight big-endian bytes each; the axioms used, a list; decided with every axiom, a flag; which query answered, one byte (0 the goal, 1 the fallback, 2 the witness); undecided, a flag; the counterexample was only held to the axioms the goal uses, a flag; it was found without the theory axioms, a flag; the counterexample's values, a list |
+| Manifest, `<module>.manifest` | `PIAMAN` 0 1; the hash of the piac that wrote it; the solver signature, a hash; the options, a field; the number of goals, four big-endian bytes; then each goal, in ascending byte order of its key: the key, a field; its goal file's hash; its axioms, a list; its premises, a list; a flag, and if it is 1 the axioms of its query with every axiom, a list |
+| Library list, `library.signed` | `PIALIB` 0 1; the hash of the piac the library is for; the number of files, four big-endian bytes; then each file, in ascending byte order of its name: the name, a field; its hash. Its seal signs it as the kind `pia-library` |
+
+`pia-solve --show <file>...` (or `piac --solve --show`) prints a verdict or manifest as text, with the key id a sealed file claims, and `pia-cert library --show <file>` does the same for a library list. Neither checks a signature: `--proofs` and `piac --check-proofs` do, and coal does for a library. `src/verify/GoalFile.cpp`, `src/sign/Sign.cpp` and `src/cert/LibraryList.cpp` write and read them.
+
+### Keys
+
 `pia-cert keygen` makes a key pair and writes it as two text files. The secret one holds the two 32-byte seeds the key is derived from, is created readable by its owner only, and is never overwritten:
 
 ```sh

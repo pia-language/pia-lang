@@ -1,0 +1,55 @@
+(* A lemma that uses a theory is copied into the theory's model, only so that
+   one that fails gets a counterexample there. A copy has the model's type in
+   place of the sort, so it cannot make a value of a type that holds the sort,
+   and a lemma that makes one gets no copy (#1807), whether or not it writes
+   the type's name. `wrong` has one still, and its counterexample.
+// RUN: not piac --verify %s | FileCheck %s
+   CHECK-NOT: error
+   CHECK: model_copies.pia:42:3: proved: the postcondition holds
+   CHECK: model_copies.pia:46:3: proved: the postcondition holds
+   CHECK: model_copies.pia:50:3: proved: the postcondition holds
+   CHECK: model_copies.pia:54:3: failed: the postcondition holds
+   CHECK-NEXT: counterexample in the model 'slices': len m = 
+   CHECK: 1 failed, 0 skipped
+*)
+
+let theory Bytes = sig
+  let sort seq
+  let spec seen : (b : [u8]) -> seq
+  let spec size : (s : seq) -> usize
+  let axiom seen_size (b : [u8]) @trigger(size (seen b))
+    ensures size (seen b) = len b
+end
+
+let model slices : Bytes = struct
+  let sort seq = [u8]
+  let spec seen (b : [u8]) : [u8] = b
+  let spec size (s : [u8]) : usize = len s
+end
+
+let text = type { b : Bytes.seq; at : usize }
+let part = type | Whole of Bytes.seq | Nothing
+let page = type { body : text }
+
+let spec first (t : type) (x : t) : u8 = 0
+
+let spec start (x : text) : usize = x.at
+
+(* A record, its fields in either order, a constructor, and a record in a
+   record. *)
+
+let lemma record (m : [u8]) : unit
+  ensures first { b = Bytes.seen m; at = 1 } = first { at = 2; b = Bytes.seen m }
+= ()
+
+let lemma variant (m : [u8]) : unit
+  ensures first (Whole (Bytes.seen m)) = 0
+= ()
+
+let lemma nested (m : [u8]) : unit
+  ensures first { body = { b = Bytes.seen m; at = 0 } } = 0
+= ()
+
+let lemma wrong (m : [u8]) : unit
+  ensures Bytes.size (Bytes.seen m) = 3
+= ()

@@ -1,0 +1,78 @@
+(* A call gives each 'inout' argument its new value when it returns, so
+   nothing else in the call may write that place: the other write would be
+   lost without a word (#1753).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let pair = type { a : u32; b : u32 }
+
+let tick (s : inout mutable u32) : u32
+  requires s < 1000
+  ensures s = old s + 1 && result = old s
+= let r : u32 = s in s <- r + 1; r
+
+let put (s : inout mutable u32) (v : u32) : unit
+  requires s < 2000 && v < 2000
+  ensures s = old s + v
+= s <- s + v
+
+let put_both (s : inout mutable u32) (t : inout mutable u32) : unit = ()
+let put_pair (g : inout mutable pair) (t : inout mutable u32) : unit = ()
+
+(* Another argument's call writes it.
+   CHECK: inout_twice_errors.pia:[[@LINE+4]]:7: error: another argument of 'put' writes 's', which is lent to 's' for the call, so that write would be lost; bind that argument with 'let' first
+*)
+let nested () : u32 =
+  let s : mutable u32 = 5 in
+  put s (tick s);
+  s
+
+(* On one path only.
+   CHECK: inout_twice_errors.pia:[[@LINE+4]]:7: error: another argument of 'put' writes 's'
+*)
+let on_a_path (c : bool) : u32 =
+  let s : mutable u32 = 5 in
+  put s (if c then tick s else 5);
+  s
+
+(* An assignment.
+   CHECK: inout_twice_errors.pia:[[@LINE+4]]:7: error: another argument of 'put' writes 's'
+*)
+let assigned () : u32 =
+  let s : mutable u32 = 5 in
+  put s (s <- 7; 5);
+  s
+
+(* A field, written by itself or with its record.
+   CHECK: inout_twice_errors.pia:[[@LINE+4]]:7: error: another argument of 'put' writes 'g.a'
+*)
+let field () : u32 =
+  let g : mutable pair = { a = 5; b = 1 } in
+  put g.a (tick g.a);
+  g.a
+
+(* One place for two parameters.
+   CHECK: inout_twice_errors.pia:[[@LINE+4]]:14: error: 's' and 's' are both written by 'put_both', and one write would be lost; pass places that do not overlap
+*)
+let twice () : u32 =
+  let s : mutable u32 = 5 in
+  put_both s s;
+  s
+
+(* CHECK: inout_twice_errors.pia:[[@LINE+4]]:14: error: 'g.a' and 'g' are both written by 'put_pair'
+*)
+let whole_and_part () : u32 =
+  let g : mutable pair = { a = 5; b = 1 } in
+  put_pair g g.a;
+  g.a
+
+(* A lambda that writes what it captures.
+   CHECK: inout_twice_errors.pia:[[@LINE+7]]:7: error: the lambda for 'f' of 'app' writes 's', which is lent to 's' for the call, so one write would be lost
+*)
+let app (s : inout mutable u32) (f : borrowed (u32 -> unit)) : unit =
+  f 3; s <- 1
+
+let captured () : u32 =
+  let s : mutable u32 = 5 in
+  app s (let [inout s] (x : u32) : unit => s <- x);
+  s

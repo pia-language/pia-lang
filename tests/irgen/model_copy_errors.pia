@@ -1,0 +1,22 @@
+(* An error in a lemma that uses a theory is reported once, not again for its
+   copy in the theory's model (#1807).
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+   CHECK: model_copy_errors.pia:21:37: error: '=' needs integer operands, found usize and bool
+   CHECK-NOT: error:
+*)
+
+let theory Bytes = sig
+  let sort seq
+  let spec seen : (b : [u8]) -> seq
+  let spec size : (s : seq) -> usize
+end
+
+let model slices : Bytes = struct
+  let sort seq = [u8]
+  let spec seen (b : [u8]) : [u8] = b
+  let spec size (s : [u8]) : usize = len s
+end
+
+let lemma bad (m : [u8]) : unit
+  ensures Bytes.size (Bytes.seen m) = true
+= ()

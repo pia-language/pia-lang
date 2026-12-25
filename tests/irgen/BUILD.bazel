@@ -5,7 +5,7 @@ load("//tests/lit:lit.bzl", "lit_tests")
 lit_tests(
     name = "irgen_tests",
     srcs = glob(["*.pia"]),
-    data = [
+    data = glob(["Inputs/*.pia"]) + [
         "//lib/Pia:Range.pia",
         "//lib/Pia/Mem:Alloc.pia",
         "//lib/Pia/Sys/Gen:arm64_macos.pia",

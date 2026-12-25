@@ -9,3 +9,12 @@ cc_library(
     strip_include_prefix = "/src",
     visibility = ["//visibility:public"],
 )
+
+# pia::frame (Frame.h): the integers, flags and length-prefixed fields that
+# Pia's signed binary files are written in. Standard library only.
+cc_library(
+    name = "frame",
+    hdrs = ["Frame.h"],
+    strip_include_prefix = "/src",
+    visibility = ["//visibility:public"],
+)

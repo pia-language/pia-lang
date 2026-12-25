@@ -6538,7 +6538,11 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
     ref.setSymName(name);
     ref.setPrivate();
     module.insert(std::next(mlir::Block::iterator(f)), ref);
-    threaded[ref.getOperation()] = it->second;
+    // Copied first: adding a key can move the map's values, and an entry
+    // whose list was lost would keep passing by value under the name that
+    // importers call by reference (#1815).
+    llvm::SmallVector<unsigned> back = it->second;
+    threaded[ref.getOperation()] = std::move(back);
     // The module's own calls, recursion in the clone included, go by
     // reference too; a use as a function value keeps the by-value entry.
     if (auto uses = mlir::SymbolTable::getSymbolUses(f, module))
@@ -7589,9 +7593,10 @@ std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
   }
   // Every caller of a Pia link symbol is in the unit, so LLVM may inline
   // it, specialise it or drop it once inlined everywhere.
-  for (llvm::GlobalValue &g : unit->global_values())
-    if (!g.isDeclaration() && g.getName().starts_with("__pia$"))
-      g.setLinkage(llvm::GlobalValue::InternalLinkage);
+  if (!options.keepLinkSymbols)
+    for (llvm::GlobalValue &g : unit->global_values())
+      if (!g.isDeclaration() && g.getName().starts_with("__pia$"))
+        g.setLinkage(llvm::GlobalValue::InternalLinkage);
   markEffects(*unit);
   keepBoundingAssumes(*unit);
   // Each module's TSO accesses are checked again after the unit's

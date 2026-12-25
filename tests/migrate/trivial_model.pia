@@ -1,0 +1,45 @@
+(* Migration rule trivial-model (ADR 0102, section 3): a theory whose axioms
+   hold when each of its sorts has one value is an error unless it says
+   `@allow(trivial_model)`. The rule asks the solver which theories those
+   are and adds the attribute, which keeps the source accepted.
+// RUN: rm -rf %t
+// RUN: mkdir %t
+// RUN: cp %s %t/old.pia
+// RUN: not piac migrate --check %t/old.pia | FileCheck --check-prefix=FOUND %s
+// RUN: piac migrate --check --from=0.2.0+1400 %t/old.pia
+// RUN: piac migrate %t/old.pia | FileCheck --check-prefix=PROVED %s
+// RUN: FileCheck --check-prefix=NEW %s < %t/old.pia
+// RUN: piac migrate --check %t/old.pia
+*)
+let theory Weak @solver(nlsat) = sig
+  let sort t
+  let spec f : (x : t) -> int
+  let axiom pos (x : t) ensures f x >= 0
+end
+let model zero : Weak = struct
+  let sort t = u8
+  let spec f (x : u8) : int = 0
+end
+
+let theory Told = sig
+  let sort t
+  let spec f : (x : t) -> int
+  let spec a : t
+  let spec b : t
+  let axiom fa ensures f a = 0
+  let axiom fb ensures f b = 1
+end
+let model id : Told = struct
+  let sort t = u8
+  let spec f (x : u8) : int = x
+  let spec a : u8 = 0
+  let spec b : u8 = 1
+end
+
+(* FOUND: old.pia:14:1: [trivial-model] the axioms of the theory 'Weak' hold when each of its sorts has one value
+   FOUND-NOT: Told
+   PROVED: old.pia: 1 rewrite
+   PROVED: 3 proved, 0 failed, 0 skipped
+   NEW: {{^}}let theory Weak @allow(trivial_model) @solver(nlsat) = sig
+   NEW: {{^}}let theory Told = sig
+*)

@@ -31,6 +31,7 @@ The vocabulary types, concepts and algorithms that everything else is built from
 | [`Pia.Coro.Stack`](../lib/Pia/Coro/Stack.pia) | `frames n f`, the bytes of n frames of f bytes, that a recursive function's `costs stack` bound is written with, and its lemmas `frames_zero`, `frames_one`, `frames_step`, `frames_mono` and `frames_call`; opaque, so goals stay linear ([below](#pia-coro-stack), [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)) |
 | [`Pia.Math`](../lib/Pia/Math.pia) | `sqrt` on `f32` and `f64`, proved correctly rounded over its bits and compiled to the hardware instruction by `@lower` ([ADR 0078](adr/0078-pia-lib-ops-with-proved-substitutions.md)) |
 | [`Pia.Time`](../lib/Pia/Time.pia) | C++'s `<chrono>` durations, as types a metaprogram makes over a ratio |
+| [`Pia.Test.Arb`](../lib/Pia/Test/Arb.pia) | Random values for tests: a source of recorded choices that a replay repeats, the concept `Arbitrary`, generators for integers and `bool`, combinators, and `@derive(arbitrary)` for records, distinct types and fixed arrays, each proved to return a value its type allows ([ADR 0101](adr/0101-property-based-tests.md), [meta](meta.md#random-values)) |
 | [`Pia.Test.Gen`](../lib/Pia/Test/Gen.pia) | Tests generated from a function's contract: boundary values, pairwise rows or covering arrays of strength 3 and 4, rows sampled from a seed, and a specification check and an oracle per case, run cases and examples, and a theory's axioms over its terms ([ADR 0056](adr/0056-tests-generated-from-contracts-and-theories.md), [meta](meta.md#tests-from-contracts)) |
 | [`Pia.Theory.Assoc`](../lib/Pia/Theory/Assoc.pia) | What an associative container holds, the theory `Assoc` over its key type (with `Pia.Core.Order`'s `Eq`) and value type ([ADR 0129](adr/0129-a-catalogue-of-reusable-theories.md), [#1405](https://github.com/pia-language/pia-lang/issues/1405)): a `map k v` with `empty`, `has`, `get`, `key` (the stored key for one that is the same), `size`, `put` and `del`, each axiom one read after one write with no quantifier over the map; modelled in Lean by lists of entries whose keys are never the same, so nothing is trusted. Maps state their contracts as its `put` and `del` ([theories over types](theories.md#theories-over-types)) |
 | [`Pia.Theory.Sorted`](../lib/Pia/Theory/Sorted.pia) | What an ordered associative container holds, the theory `Sorted` over its key type (with `Pia.Core.Order`'s `Ord`) and value type ([#1405](https://github.com/pia-language/pia-lang/issues/1405)): `Assoc`'s reads and writes with keys equivalent when neither is less, as in C++'s ordered containers, plus ranks, `below m x` (how many keys are less than x) and `nth m i` (the key of rank i), so a walk, a successor or a range is a run of ranks; modelled in Lean by sorted lists, so nothing is trusted |
@@ -524,6 +525,26 @@ The codecs are proved total and safe on every input, and allocate nothing: the c
 | [`Pia.Compress.Inflate.Ref`](../lib/Pia/Compress/Inflate/Ref.pia) | What a deflate stream says, as a trace of its blocks (`stream_ok`), of a dynamic block's code lengths (`cl_from`) and of a Huffman block's symbols (`blk_ok`), which `Inflate`'s `inflate_ref` and `codes_ref` are proved against |
 | [`Pia.Compress.Inflate`](../lib/Pia/Compress/Inflate.pia) | Deflate decoding into a caller's buffer, after zlib's `puff.c` |
 | [`Pia.Compress.Zlib`](../lib/Pia/Compress/Zlib.pia) | The zlib format, with `adler32` proved equal to RFC 1950's definition |
+
+## Hashes and signature checks
+
+Each is proved to compute what its standard defines, for every input, allocates nothing, and is tested on the standard's vectors and beside the proved C that Pia signs with. They check signatures, and nothing here makes one: no function takes a secret, so none is written to take the same time for every input.
+
+| Module | What it gives |
+| --- | --- |
+| [`Pia.Crypto.Message`](../lib/Pia/Crypto/Message.pia) | What a hash is specified over: the theory `Bytes`, whose strings a proof can name, and the concept `Message`, met by any record with a length and bytes. A program hands a message over as two slices, so a short prefix needs no copy of what follows it; `halves` proves a buffer cut in two is the same message |
+| [`Pia.Crypto.Sha256`](../lib/Pia/Crypto/Sha256.pia) | SHA-256 (FIPS 180-4) |
+| [`Pia.Crypto.Sha512`](../lib/Pia/Crypto/Sha512.pia) | SHA-512 (FIPS 180-4), over any `Message` |
+| [`Pia.Crypto.Keccak`](../lib/Pia/Crypto/Keccak.pia) | SHAKE128 and SHAKE256 (FIPS 202), over any `Message` |
+| [`Pia.Crypto.Ed25519.Verify`](../lib/Pia/Crypto/Ed25519/Verify.pia) | `verify`, whether an Ed25519 signature is good, proved to answer as RFC 8032's own program in section 6 does |
+| [`Pia.Crypto.Ed25519.Field`](../lib/Pia/Crypto/Ed25519/Field.pia) | The integers modulo 2^255 - 19, as numbers |
+| [`Pia.Crypto.Ed25519.Limbs`](../lib/Pia/Crypto/Ed25519/Limbs.pia) | The same in ten limbs of 26 bits, which the program computes with |
+| [`Pia.Crypto.Ed25519.Scalar`](../lib/Pia/Crypto/Ed25519/Scalar.pia) | 256-bit numbers, and numbers modulo the order of Ed25519's base point |
+| [`Pia.Crypto.Ed25519.Curve`](../lib/Pia/Crypto/Ed25519/Curve.pia) | The points of edwards25519: decoding, adding and scaling them |
+| [`Pia.Crypto.MlDsa.Verify`](../lib/Pia/Crypto/MlDsa/Verify.pia) | `verify`, whether an ML-DSA-65 signature is good, proved to answer as FIPS 204's algorithms 3 and 8 do |
+| [`Pia.Crypto.MlDsa.Ring`](../lib/Pia/Crypto/MlDsa/Ring.pia) | Polynomials modulo 8380417, and the number-theoretic transform and its inverse |
+| [`Pia.Crypto.MlDsa.Sample`](../lib/Pia/Crypto/MlDsa/Sample.pia) | Polynomials drawn from a stream of hashed bytes |
+| [`Pia.Crypto.MlDsa.Decode`](../lib/Pia/Crypto/MlDsa/Decode.pia) | What the bytes of a key and a signature say |
 
 ## The system and the GPU
 

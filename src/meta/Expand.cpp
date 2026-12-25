@@ -953,7 +953,7 @@ class Expander {
       for (const Node *o : overloads) {
         if (o)
           interp_.pin(overloaded, o);
-        values.push_back(interp_.eval(e));
+        values.push_back(interp_.evalCall(e));
       }
       if (!overloaded.empty())
         interp_.pin(overloaded, nullptr);
@@ -1015,7 +1015,7 @@ class Expander {
     std::vector<NodePtr> items;
     try {
       interp_.setSite(item.loc);
-      ValuePtr v = interp_.eval(call);
+      ValuePtr v = interp_.evalCall(call);
       produced(head.text, item.loc);
       if (v->kind == Value::Kind::List) {
         for (const ValuePtr &e : v->list)
@@ -1255,7 +1255,7 @@ class Expander {
     ValuePtr v;
     try {
       interp_.setSite(by->loc);
-      v = interp_.evalWith(*call, bindings);
+      v = interp_.evalCall(*call, bindings);
       produced(head.text, by->loc);
     } catch (const Deferred &d) {
       diags_.error(by->loc, cat(who, " needs the type '", d.type, "'"));
@@ -1351,7 +1351,7 @@ class Expander {
     ValuePtr v;
     try {
       interp_.setSite(lower->loc);
-      v = interp_.evalWith(e, bindings);
+      v = interp_.evalCall(e, bindings);
       produced(head.text, lower->loc);
     } catch (const Deferred &d) {
       diags_.error(lower->loc, cat(who, " needs the type '", d.type, "'"));
@@ -1506,7 +1506,9 @@ class Expander {
   // for it to read (ADR 0045, step 3). Once it has run they leave the
   // type, its fields and its constructors, so that nothing else sees
   // them, and an attribute on a field or a constructor that no derive of
-  // the type reads is an error rather than silently ignored.
+  // the type reads is an error rather than silently ignored. @witness(e)
+  // is @derive(arbitrary)'s: a value of the type (ADR 0101, section 2),
+  // which the generator it writes proves is one.
   // Whether a type item derives anything: an @derive left, or one run.
   bool derives(const Node &item) {
     for (const NodePtr &a : item.kids[3]->kids[1]->kids)
@@ -1531,9 +1533,11 @@ class Expander {
                       const std::string &owner) {
       std::vector<NodePtr> kept;
       for (NodePtr &a : attrs.kids) {
-        if (a->text == "derive" || pending.count(a->text)) {
+        if (a->text == "derive" || pending.count(a->text) ||
+            (a->text == "witness" && pending.count("arbitrary"))) {
           kept.push_back(std::move(a));
-        } else if (done.count(a->text)) {
+        } else if (done.count(a->text) ||
+                   (a->text == "witness" && done.count("arbitrary"))) {
           // Another type's derive may still read it, as a variant's
           // reads its record payload's member names, so it is kept
           // aside where field_attrs and ctor_attrs find it.
