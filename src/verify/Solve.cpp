@@ -405,6 +405,12 @@ SolverCost solverCost(z3::solver &solver) {
 // The budget of the abstract attempt in `solve`: enough for the linear
 // reasoning it is for, and small beside the exact query it may save.
 constexpr unsigned long long kAbstractRlimit = 500000;
+// Its budget where the query has quantifiers and only multiplies (#1804).
+// The loop invariant it is for takes 34k there and gave up exactly. Of 26
+// library and test files with such goals, the total cost fell with 100k and
+// none rose more than about 2%; with 500k, goals it does not prove added up to
+// 10%.
+constexpr unsigned long long kQuantifiedAbstractRlimit = 100000;
 
 // The budget of the int-blasting attempt in `solve` (ADR 0066). The
 // quantifier-free nonlinear goals of the benchmark take at most ~600k; 5M
@@ -1048,16 +1054,23 @@ std::string successorCases(const std::string &script) {
 
 // `script` with signed division, remainder and multiplication as the
 // uninterpreted functions `pia.sdiv`, `pia.srem` and `pia.mul` over its
-// `width`-bit integers, or empty when it does not divide.
+// `width`-bit integers, or empty when they would not make it easier.
 std::string abstractArithmetic(const std::string &script, unsigned width) {
   static const std::pair<const char *, const char *> ops[] = {
       {"(bvsdiv ", "(pia.sdiv "},
       {"(bvsrem ", "(pia.srem "},
       {"(bvmul ", "(pia.mul "}};
-  // Only a query that divides by a value that is not a constant: there the
-  // divider dominates, while Z3 simplifies a division by a constant, and a
-  // query that only multiplies is usually decided as fast exactly.
-  if (!dividesByVariable(script))
+  // Only a query that divides by a value that is not a constant, where the
+  // divider dominates, while Z3 simplifies a division by a constant; or one
+  // with quantifiers that multiplies two such values. A query that only
+  // multiplies is decided by int-blasting, but not a quantified one
+  // (canIntBlast), and bit-blasting `k * k` at 132 bits for each instance
+  // gave up on `forall k. ys.[k] = k * k` in a loop that writes `i * i`,
+  // whose proof needs nothing about the product (#1804).
+  bool quantified = script.find("(forall") != std::string::npos ||
+                    script.find("(exists") != std::string::npos;
+  if (!dividesByVariable(script) &&
+      !(quantified && multipliesVariables(script)))
     return "";
   std::string out = script;
   bool any = false;
@@ -1372,11 +1385,13 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         z3::solver abs = solverFor(actx, job.strategy);
         z3::params ap(actx);
         ap.set("timeout", options.timeoutMs);
-        ap.set("rlimit",
-               static_cast<unsigned>(options.rlimit
-                                         ? std::min<unsigned long long>(
-                                               options.rlimit, kAbstractRlimit)
-                                         : kAbstractRlimit));
+        unsigned long long budget = dividesByVariable(*job.script)
+                                        ? kAbstractRlimit
+                                        : kQuantifiedAbstractRlimit;
+        ap.set("rlimit", static_cast<unsigned>(
+                             options.rlimit ? std::min<unsigned long long>(
+                                                  options.rlimit, budget)
+                                            : budget));
         abs.set(ap);
         abs.from_string(abstracted.c_str());
         SolverCost before = solverCost(abs);

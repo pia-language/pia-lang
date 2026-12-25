@@ -1,0 +1,154 @@
+(* Foreign functions that write through an `inout` or `out` scalar
+   (#1723), linked with ffi_inout_test.c: C gets the variable's address,
+   and what it wrote is the variable's value after the call.
+*)
+module FfiInout : Calls
+
+interface Calls @abi(c) = sig
+  let go : (x : u32) -> u32
+    requires x <= 1000
+    ensures result = x + 1
+  let go_raw : (x : u32) -> u32
+  let loop : (n : u32) -> u32
+    requires n <= 1000
+  let split : (x : i32) -> i32
+  let first : (x : i64) -> i64
+  let flip : (b : bool) -> bool
+  let halve : (x : f64) -> f64
+  let scan : (x : i32) -> i32
+  let next : (x : i32) -> i32
+  let swap_call : (k : u8) -> u8
+    requires k < 100
+  let maybe : (on : bool) -> u8
+  let memory : (n : usize) -> usize
+    requires n >= 1 && n <= 64
+  let listed : (x : i32) -> i32
+end
+
+let bump (x : inout mutable u32) (by : u8) : unit
+  requires x <= 100000
+  ensures x = old x + by
+= extern "c_bump"
+
+(* The same C function, without a contract. *)
+let bump_raw (x : inout mutable u32) (by : u8) : unit = extern "c_bump"
+
+let go (x : u32) : u32 =
+  let y : mutable u32 = x in
+  bump y 1;
+  y
+
+let go_raw (x : u32) : u32 =
+  let y : mutable u32 = x in
+  unsafe bump_raw y 1;
+  y
+
+(* One slot however often the call runs. *)
+let loop (n : u32) : u32 =
+  let y : mutable u32 = 0 in
+  for i in 0 .. n invariant y = i do
+    bump y 1
+  done;
+  y
+
+(* Two at once, of different widths, beside a result. *)
+let parts (x : i32) (lo : out mutable u8) (hi : out mutable i16) : i32
+  ensures true
+= extern "c_parts"
+
+let split (x : i32) : i32 =
+  let lo : mutable u8 = 0 in
+  let hi : mutable i16 = 0 in
+  let r = parts x lo hi in
+  let l : i32 = lo in
+  let h : i32 = hi in
+  if r = 7 then h * 1000 + l else -1
+
+let store (x : out mutable i64) (v : i64) : unit ensures true = extern "c_store"
+
+let first (x : i64) : i64 =
+  let y : mutable i64 = 0 in
+  store y x;
+  y
+
+let negate (b : inout mutable bool) : unit ensures b <> old b = extern "c_negate"
+
+let flip (b : bool) : bool =
+  let c : mutable bool = b in
+  negate c;
+  c
+
+let half (x : inout mutable f64) : unit ensures true = extern "c_half"
+
+let halve (x : f64) : f64 =
+  let y : mutable f64 = x in
+  half y;
+  y
+
+(* A variadic argument may be an address, of any width. *)
+let scan2 (n : i32) (a : i32) (r : out mutable i16) : i32 @variadic(1)
+  ensures true
+= extern "c_scan"
+
+let scan (x : i32) : i32 =
+  let r : mutable i16 = 0 in
+  let k = scan2 1 x r in
+  if k = 1 then r else -1
+
+(* With @deref, C returns a pointer to the result too. *)
+let cursor (x : inout mutable i32) : i32 @deref
+  ensures true
+= extern "c_cursor"
+
+let next (x : i32) : i32 =
+  let y : mutable i32 = x in
+  let r = cursor y in
+  if r = 5 then y else -1
+
+(* A function reference is a function pointer, so C takes a pointer to
+   one. *)
+let step = type (x : u8) -> u8 requires x < 100 ensures result < 200
+
+let choose (f : inout mutable step) : unit ensures true = extern "c_choose"
+
+let same (x : u8) : u8 requires x < 100 ensures result < 200 = x
+
+let swap_call (k : u8) : u8 =
+  let f : mutable step = step same in
+  choose f;
+  f k
+
+let option = let (t : type) => type | None | Some of t
+
+let toggle (f : inout mutable (option step)) : unit ensures true = extern "c_toggle"
+
+let maybe (on : bool) : u8 =
+  let f : mutable (option step) = if on then Some (step same) else None in
+  toggle f;
+  match f with
+  | Some g -> g 9
+  | None -> 0
+
+(* Memory from C, and how much of it there is. *)
+let space = let (r : region) => type { maps : usize }
+
+let grab (r : region) (s : borrowed inout mutable space r) (n : usize) (got : out mutable usize)
+    : borrowed(r) out mutable [u8] @length(n)
+  ensures len result = n || len result = 0
+= extern "c_grab"
+
+let memory (n : usize) : usize =
+  let s : mutable space = { maps = 0 } in
+  let got : mutable usize = 0 in
+  let b = grab s n got in
+  if len b = n then got else 0
+
+(* After a list of strings, which is one argument to C and two to Pia. *)
+let spawn (args : [[u8]]) (pid : out mutable i32) (last : u8) : i32 ensures true = extern "c_spawn"
+
+let listed (x : i32) : i32 =
+  let hi : [u8; 2] = [104; 105] in
+  let two : [[u8]; 2] = [hi; hi.[0 .. 1]] in
+  let pid : mutable i32 = x in
+  let r = spawn two pid 7 in
+  if r = 7 then pid else -1

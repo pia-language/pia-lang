@@ -111,6 +111,10 @@ struct Options {
 std::string witnessSymbol(const std::string &module, const std::string &iface,
                           llvm::StringRef text);
 
+// The symbol under which a module's function keeps its Pia calling
+// convention, for importers to call (ADR 0039): `__pia$Image$Png$decode`.
+std::string linkSymbol(llvm::StringRef path, llvm::StringRef name);
+
 // Loads every dialect the lowering produces into `ctx`.
 void loadDialects(mlir::MLIRContext &ctx);
 
