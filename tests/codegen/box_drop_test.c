@@ -17,6 +17,12 @@ void closed_c(int32_t fd) {
     ++drops[fd];
 }
 
+// The drops of file 6, which `nested` asks for while its box holds it.
+int32_t dropped_yet(uint32_t area) { return area == 2 ? drops[6] : -1; }
+
+int32_t nested(int32_t fd);
+uint32_t nested_kept(int32_t *fd, uint8_t *n, int64_t len);
+int32_t nested_consumed(int32_t *fd, uint8_t *n, int64_t len);
 uint32_t kept(int32_t *fd, int64_t n);
 uint32_t taken(int32_t *s, int64_t n, int32_t *t, int64_t m);
 int32_t consumed(int32_t *fd, int64_t n);
@@ -42,5 +48,13 @@ int main(void) {
   bad |= expect("consumed drops it once", drops[4], 1);
   bad |= expect("mismatched", mismatched(&side, 1, &e, 1), 9);
   bad |= expect("mismatched drops no file", drops[5], 0);
+  bad |= expect("nested keeps its file while boxed", nested(6), 0);
+  bad |= expect("nested drops its file once", drops[6], 1);
+  int32_t f = 7, g = 0;
+  uint8_t n = 0;
+  bad |= expect("nested_kept", nested_kept(&f, &n, 1), 2);
+  bad |= expect("nested_kept drops its file once", drops[7], 1);
+  bad |= expect("nested_consumed", nested_consumed(&g, &n, 1), 0);
+  bad |= expect("nested_consumed drops its file once", drops[0], 1);
   return bad;
 }

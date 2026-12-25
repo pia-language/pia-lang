@@ -1741,9 +1741,10 @@ class Gen {
   }
 
   // Whether an element of type `elem` has a slot state, `moved s.[i]`
-  // (#1227): it is linear or has a drop, and owns no slices.
+  // (#1227): it is linear or something is dropped with it, and it owns no
+  // slices.
   bool hasSlotState(Type elem) {
-    return elem && (isLinear(elem) || hasDrop(elem)) && !ownsSlices(elem);
+    return elem && hasOneOwner(elem) && !ownsSlices(elem);
   }
 
   // The parameters of `sig` that are states, of the module's own or of a
@@ -10807,6 +10808,9 @@ class Gen {
                              "could outlive its lender (ADR 0046)"));
         if (options_.viewWidens)
           recordViewWiden(generic, t->second, n.loc);
+        if (options_.droppedInBoxes &&
+            (hasDrop(t->second) || dropsFields(t->second)))
+          options_.droppedInBoxes->insert(sema::typeName(t->second));
       }
     // The first run's `widen` of a view that holds its container by loan
     // (ADR 0105, views as boxes): the second's is `borrowed(v)`, and so is
@@ -11454,7 +11458,7 @@ class Gen {
                         "' yet (ADR 0052); pass it as a borrowed parameter"));
           continue;
         }
-        if ((isLinear(b->type) || hasDrop(b->type)) && c->flags != "moved") {
+        if (hasOneOwner(b->type) && c->flags != "moved") {
           error(*c, cat("'", c->text, "' has the type ", typeName(b->type),
                         ", which is linear or has a 'drop'; move it into the "
                         "lambda, as in '[moved ",
@@ -18015,8 +18019,7 @@ class Gen {
     if (!contract_ && !ghost_ && ownsSlices(elem))
       noteMoveOut(n, buf->value, *idx, v, elem);
     else if (!contract_ && !ghost_ &&
-             (isLinear(elem) || hasDrop(elem) || standIns_.contains(elem)) &&
-             !launchItem_)
+             (hasOneOwner(elem) || standIns_.contains(elem)) && !launchItem_)
       noteMoveOutOwner(n, buf->value, *idx, v, elem);
     return TV{v, elem};
   }
@@ -18868,8 +18871,7 @@ class Gen {
   // have been moved out of (#1227). The verifier proves it from the mark.
   void fillElement(StoreOp store, Type elem) {
     if (contract_ || ghost_ || (launchItem_ && !ownsSlices(elem)) ||
-        !(ownsSlices(elem) || isLinear(elem) || hasDrop(elem) ||
-          standIns_.contains(elem)))
+        !(ownsSlices(elem) || hasOneOwner(elem) || standIns_.contains(elem)))
       return;
     store->setAttr("pia.fills", b_.getUnitAttr());
   }
@@ -19349,7 +19351,7 @@ class Gen {
   // gives that record's memory back.
   bool ownsSlices(Type t, unsigned depth = 0) {
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
-    if (!rt || depth > 8 || !(isLinear(t) || hasDrop(t)))
+    if (!rt || depth > 8 || !hasOneOwner(t))
       return false;
     for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
       if (!rt.isLentField(i) &&
@@ -19365,7 +19367,7 @@ class Gen {
     if (ownsSlices(t))
       return true;
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
-    if (!rt || !(isLinear(t) || hasDrop(t)))
+    if (!rt || !hasOneOwner(t))
       return false;
     for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
       if (!rt.isLentField(i) && holdsSlices(f))
@@ -20887,6 +20889,12 @@ class Gen {
            !b->borrowedPart && (hasDrop(b->type) || dropsFields(b->type));
   }
 
+  // Whether a value of `t` has one owner, which consumes or drops it: a
+  // second copy would be dropped twice (#1805).
+  bool hasOneOwner(Type t) {
+    return isLinear(t) || hasDrop(t) || dropsFields(t);
+  }
+
   // Whether a `t` with no drop of its own holds a field that has one, in
   // it or in a record field of it: such a value is dropped by dropping
   // those fields (ADR 0072, section 3), so it owns them as a value with a
@@ -22073,8 +22081,7 @@ class Gen {
     }
     // A ref is a handle on its container's value, read through where it
     // is used: only `drop r` moves it (ADR 0103).
-    if (!(isLinear(b->type) || hasDrop(b->type) || dropsFields(b->type)) ||
-        isRefType(b->type))
+    if (!hasOneOwner(b->type) || isRefType(b->type))
       return;
     moved_[b] = Move{
         n.loc, "consumed by its use as a value", false, &n, false, loopDepth_};
@@ -22088,7 +22095,7 @@ class Gen {
   void consumeField(const Node &n, Type ft) {
     if (contract_ || ghost_ || specPlace_ || writingBack_)
       return;
-    if (!(isLinear(ft) || hasDrop(ft) || dropsFields(ft)) || isRefType(ft))
+    if (!hasOneOwner(ft) || isRefType(ft))
       return;
     std::vector<std::string> path;
     BindingPtr b = placeOf(n, path);
@@ -29104,6 +29111,7 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
     std::vector<Options::ViewWiden> views;
     Options firstOptions = options;
     firstOptions.viewWidens = &views;
+    firstOptions.droppedInBoxes = &facts.dropped;
     auto module =
         generateWithTypeTheories(*first, filename, ctx, scratch, firstOptions);
     for (const Options::ViewWiden &w : views) {

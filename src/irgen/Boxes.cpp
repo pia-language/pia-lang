@@ -745,11 +745,12 @@ std::string erasedSource(const std::string &cname, const Node &concept,
         op.thunks.push_back(cat(theory, "_thunk_", q->name, "_", t));
       const bool dropped = drops.count(t) != 0;
       if (dropped) {
-        // The descriptor's drop entry: the type's drop, called on the
-        // object the box holds.
+        // The descriptor's drop entry: it owns the object the box holds,
+        // which is dropped as any value is at the end of its scope, by the
+        // type's drop or, when it has none, by its fields' (#1801).
         op.drop = cat(theory, "_dropthunk_", t);
         src += cat("let ", op.drop, " (", self, " : moved ", t,
-                   ") : unit = drop ", self, "\n\n");
+                   ") : unit = ()\n\n");
       }
       ops[pack] = op;
       const std::string holdsT = cat(theory, ".holds_", t);
@@ -2053,6 +2054,8 @@ void expandErasedBoxes(
   std::string box = unsized.empty() ? std::string() : *unsized.begin();
   std::map<std::string, const Node *> statefulDrops;
   std::set<std::string> drops = droppedTypes(program, &statefulDrops);
+  if (facts)
+    drops.insert(facts->dropped.begin(), facts->dropped.end());
   LeaseNames lease = leaseNames(program);
   // What `take` and `consume` return when the box holds another type:
   // one error for every concept.
@@ -2162,7 +2165,8 @@ void expandErasedBoxes(
           k->flags += k->flags.empty() ? "box_op" : " box_op";
         }
       if (k->kind == NodeKind::LetItem &&
-          (k->text == "widen" || k->text == "erased_" + mangle(c) + "_check"))
+          (k->text == "widen" || k->text == "make" || k->text == "make_in" ||
+           k->text == "erased_" + mangle(c) + "_check"))
         k->flags += k->flags.empty() ? "box_widen" : " box_widen";
       // The stubs for requirements a box cannot forward.
       if (k->kind == NodeKind::LetItem)

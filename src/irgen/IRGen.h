@@ -97,6 +97,10 @@ struct Options {
     syntax::SourceLoc at;
   };
   std::vector<ViewWiden> *viewWidens = nullptr;
+  // The first run over boxes also records each type boxed as a concept
+  // whose value something is dropped with: its own drop, or a field's
+  // (ADR 0072, section 3). The second run's descriptor drops it.
+  std::set<std::string> *droppedInBoxes = nullptr;
 };
 
 mlir::OwningOpRef<mlir::ModuleOp> generate(const syntax::Node &program,
