@@ -9644,58 +9644,73 @@ void foldOpaqueFields(mlir::Block &block, mlir::smt::AssertOp goal,
         d.display.find('.') != std::string::npos && !shown.contains(d.exported);
 }
 
-// `smtlib` with each stand-in renamed to the type parameter it is for,
-// where the query says nothing of that name: a proof over `t'` alone is
-// asked as one over `t` is. Z3's search follows the names in a query, so
-// without this a goal's cost moved whenever another generic took the plain
-// name. No symbol of the query has the new name as a word, so no two become
-// one. An axiom's label, in bars, is not a symbol of the query.
-std::string plainStandIns(const std::string &smtlib,
-                          mlir::DictionaryAttr standIns) {
+// Where `name` next stands as a word in `smtlib`, from `at`: npos if it does
+// not. An axiom's label, in bars, is not a symbol of the query, so a word
+// inside one is passed over.
+size_t findWord(llvm::StringRef smtlib, llvm::StringRef name, size_t at) {
   auto inWord = [](char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
   };
-  // Calls `each` with every run of `text` that is a word outside bars, or
-  // that is not.
-  auto split = [&](llvm::StringRef text, auto each) {
-    size_t from = 0;
-    bool label = false;
-    while (from < text.size()) {
-      size_t to = from;
-      bool word = !label && inWord(text[from]);
-      if (word)
-        while (to < text.size() && inWord(text[to]))
-          ++to;
-      else
-        while (to < text.size() && (label || !inWord(text[to])))
-          if (text[to++] == '|')
-            label = !label;
-      each(text.slice(from, to), word);
-      from = to;
-    }
-  };
-  std::set<llvm::StringRef> words;
-  split(smtlib, [&](llvm::StringRef run, bool word) {
-    if (word)
-      words.insert(run);
-  });
-  std::map<std::string, std::string, std::less<>> renamed;
-  std::set<std::string, std::less<>> taken;
-  for (mlir::NamedAttribute s : standIns) {
-    std::string from = smtSymbol(s.getName());
-    std::string to = smtSymbol(mlir::cast<mlir::StringAttr>(s.getValue()));
-    if (words.count(from) && !words.count(to) && taken.insert(to).second)
-      renamed[from] = to;
+  for (at = smtlib.find(name, at); at != llvm::StringRef::npos;
+       at = smtlib.find(name, at + 1)) {
+    size_t end = at + name.size();
+    if ((at && inWord(smtlib[at - 1])) ||
+        (end < smtlib.size() && inWord(smtlib[end])))
+      continue;
+    // A label is on one line, so its bars are too.
+    size_t line = smtlib.rfind('\n', at);
+    line = line == llvm::StringRef::npos ? 0 : line + 1;
+    if (smtlib.slice(line, at).count('|') % 2 == 0)
+      return at;
   }
-  if (renamed.empty())
-    return smtlib;
-  std::string out;
-  out.reserve(smtlib.size());
-  split(smtlib, [&](llvm::StringRef run, bool word) {
-    auto it = word ? renamed.find(run) : renamed.end();
-    out += it == renamed.end() ? run : llvm::StringRef(it->second);
-  });
+  return llvm::StringRef::npos;
+}
+
+// The stand-ins among `standIns` that the query in `block` can name, as
+// symbols, each with the type parameter it is for. Every symbol of a query is
+// declared, so its declared names, sorts and datatypes (`recs`) say, and the
+// text of a query that has none, as most have, is never searched (#1869).
+std::vector<std::pair<std::string, std::string>>
+standInsNamed(mlir::Block &block, mlir::DictionaryAttr standIns,
+              const std::set<std::string> &sorts, const std::string &recs) {
+  std::string names = recs;
+  for (const std::string &s : sorts)
+    names.append(s).push_back('\n');
+  for (auto d : block.getOps<mlir::smt::DeclareFunOp>())
+    if (auto prefix = d.getNamePrefix(); prefix && prefix->contains('<'))
+      names.append(prefix->begin(), prefix->end()).push_back('\n');
+  std::vector<std::pair<std::string, std::string>> out;
+  for (mlir::NamedAttribute s : standIns)
+    if (std::string from = smtSymbol(s.getName());
+        findWord(names, from, 0) != llvm::StringRef::npos)
+      out.emplace_back(from,
+                       smtSymbol(mlir::cast<mlir::StringAttr>(s.getValue())));
   return out;
+}
+
+// Renames each stand-in in `smtlib` to the type parameter it is for, where
+// the query says nothing of that name: a proof over `t'` alone is asked as
+// one over `t` is. Z3's search follows the names in a query, so without this
+// a goal's cost moved whenever another generic took the plain name. No
+// symbol of the query has the new name as a word, so no two become one.
+void plainStandIns(
+    std::string &smtlib,
+    const std::vector<std::pair<std::string, std::string>> &standIns) {
+  for (const auto &[from, to] : standIns) {
+    size_t at = findWord(smtlib, from, 0);
+    if (at == std::string::npos ||
+        findWord(smtlib, to, 0) != llvm::StringRef::npos)
+      continue;
+    std::string out;
+    out.reserve(smtlib.size());
+    size_t done = 0;
+    for (; at != llvm::StringRef::npos; at = findWord(smtlib, from, done)) {
+      out.append(smtlib, done, at - done).append(to);
+      done = at + from.size();
+    }
+    out.append(smtlib, done);
+    smtlib = std::move(out);
+  }
 }
 
 Query buildQuery(
@@ -9785,6 +9800,12 @@ Query buildQuery(
     }
   q.axiomAsserts = axiomNames;
   q.asserts = k;
+  // The lead query was exported with the declarations dropped next.
+  auto standIns = module->getAttrOfType<mlir::DictionaryAttr>("pia.stand_ins");
+  std::vector<std::pair<std::string, std::string>> leadStandIns;
+  if (standIns && !leadText.empty())
+    leadStandIns =
+        standInsNamed(*block, standIns, enc.sorts(), enc.datatypeDecls());
   dropUnusedSpecFuns(*block);
   q.shape = shapeOf(*block);
   llvm::raw_string_ostream os(q.smtlib);
@@ -9800,16 +9821,18 @@ Query buildQuery(
       q.plain = withDatatypes(declareSorts(text, sorts), recs);
     q.smtlib =
         withDatatypes(declareSorts(nameAxioms(text, axiomNames), sorts), recs);
+    if (standIns) {
+      auto named = standInsNamed(*block, standIns, sorts, recs);
+      plainStandIns(q.smtlib, named);
+      plainStandIns(q.plain, named);
+    }
     if (!leadText.empty())
       q.leadSmtlib = withDatatypes(
           declareSorts(nameAxioms(interpretedSMTLIB(leadText), axiomNames),
                        enc.sorts()),
           recs);
   }
-  if (auto standIns =
-          module->getAttrOfType<mlir::DictionaryAttr>("pia.stand_ins"))
-    for (std::string *text : {&q.smtlib, &q.plain, &q.leadSmtlib})
-      *text = plainStandIns(*text, standIns);
+  plainStandIns(q.leadSmtlib, leadStandIns);
   if (q.leadSmtlib.empty())
     q.leads.clear();
   for (const auto *list : {&q.decls, &q.witnesses, &q.leads})
