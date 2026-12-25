@@ -11,6 +11,7 @@
 #include "llvm/ExecutionEngine/Orc/CompileUtils.h"
 #include "llvm/ExecutionEngine/Orc/ExecutionUtils.h"
 #include "llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h"
+#include "llvm/ExecutionEngine/Orc/ObjectLinkingLayer.h"
 #include "llvm/ExecutionEngine/Orc/RTDyldObjectLinkingLayer.h"
 #include "llvm/ExecutionEngine/SectionMemoryManager.h"
 #include "llvm/IR/IRBuilder.h"
@@ -118,13 +119,20 @@ std::string codeKey(mlir::ModuleOp module,
 
 llvm::Expected<std::unique_ptr<llvm::orc::LLJIT>> objectLinker() {
   initHostTarget();
-  bool aarch64 = llvm::Triple(llvm::sys::getProcessTriple()).isAArch64();
+  llvm::Triple host(llvm::sys::getProcessTriple());
+  bool aarch64 = host.isAArch64();
+  // RuntimeDyld makes no stubs for arm64 Mach-O: a compiled module's call of
+  // a C function over 128 MB away, as the system's are, would go elsewhere.
+  bool stubs = aarch64 && host.isOSBinFormatMachO();
   auto jit =
       llvm::orc::LLJITBuilder()
           .setObjectLinkingLayerCreator(
-              [aarch64](llvm::orc::ExecutionSession &session,
-                        llvm::jitlink::JITLinkMemoryManager &)
+              [=](llvm::orc::ExecutionSession &session,
+                  llvm::jitlink::JITLinkMemoryManager &memory)
                   -> llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>> {
+                if (stubs)
+                  return std::make_unique<llvm::orc::ObjectLinkingLayer>(
+                      session, memory);
                 // AArch64 needs GOT and text close together.
                 return std::make_unique<llvm::orc::RTDyldObjectLinkingLayer>(
                     session, [aarch64](const llvm::MemoryBuffer &) {
