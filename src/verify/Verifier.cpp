@@ -5898,15 +5898,20 @@ public:
   }
 
   // A buffer a loop carries is a new one in an arbitrary iteration, whose
-  // contents and length the invariants say what they know of.
+  // contents and length the invariants say what they know of. A fixed
+  // array's length is its type's, whatever the body did to it (#1756).
   void freshBuffer(Value b) {
     Type sort = sortOf(b.getType());
     if (!sort)
       return;
     arrays_[b] = declare(sort, "", false);
-    Value len = declare(bvType(), "", false);
-    assertTerm(inRange(len, indexRange()));
-    lengths_[b] = len;
+    if (auto a = mlir::dyn_cast<ArrayType>(b.getType())) {
+      lengths_[b] = bv(APInt(64, a.getLength()));
+    } else {
+      Value len = declare(bvType(), "", false);
+      assertTerm(inRange(len, indexRange()));
+      lengths_[b] = len;
+    }
     if (holdsSlices(b.getType()))
       innerLengths_[b] = declare(
           mlir::smt::ArrayType::get(ctx_, bvType(), bvType()), "", false);
