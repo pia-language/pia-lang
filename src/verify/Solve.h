@@ -132,7 +132,8 @@ struct Goal {
 };
 
 // Which query a failed goal's counterexample comes from.
-enum class Answer { Goal, Fallback, Witness };
+// A verdict file holds these numbers (GoalFile.h).
+enum class Answer { Goal = 0, Fallback = 1, Witness = 2 };
 
 struct Verdict {
   bool proved = false;

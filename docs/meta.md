@@ -47,6 +47,8 @@ Expansion replaces each binary node with the operator's result, innermost first.
 
 Values are integers (128-bit, so every bound of every Pia integer type fits, `u64`'s included; arithmetic that leaves that range is an error, not a wrap), bools, strings, syntax, lists, functions and unit. A metaprogram can use literals, names, application (curried, with partial application), `let ... in` (a local function may recurse), lambdas, `if`, `;`, list literals, quotes, and `+ - * / % mod < > <= >= = <> && ||` on its own values. Inside a metaprogram these operators act on its values directly. They are not expanded. `=` and `<>` compare two pieces of syntax as code, so two trees are equal when they have the same kinds, names and literals, wherever they were written.
 
+The names of these builtins are not reserved. In a call the program writes, `small place`, a name is the program's own item first, so a function called `place` can be passed to a metaprogram (`tests/meta/builtin_item_names.pia`). In a metaprogram's body it is the builtin.
+
 | Builtin | Meaning |
 | --- | --- |
 | `map f xs` | apply `f` to each element |
@@ -529,6 +531,62 @@ let lemma prime_91 (n : u32) (r : bool) : unit @case(run, is_prime, 1)
 A `real`, a quantifier with no bounds, a theory's abstract function and a spec function without a body have no value at run time. A clause that uses one is left out of the check, and the report says which and why. A case with no clause left is not run.
 
 Each case is evidence at its inputs and never a proof: a clause that holds in every run is still an unproved goal to `piac --verify`. [tests/std/exec_contracts.pia](../tests/std/exec_contracts.pia) has a case of each kind.
+
+### Random values
+
+`Pia.Test.Arb` ([ADR 0101](adr/0101-property-based-tests.md), section 2) draws random values. A generator is an ordinary Pia function, `draw src size w`, that reads 64-bit choices from a `source` and returns a value, so it is proved like any other: every value it returns meets its type's ranges, refinements and invariant. `@derive(arbitrary)` writes one for a type, and `any<t> src size` calls it.
+
+```console
+$ piac --emit=interface -o . lib/Pia/Core/Order.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Core/Option.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Test/Arb.pia
+```
+
+<!-- example: arb.pia -->
+```ocaml
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb as A
+
+let span = type { lo : u32; hi : u32 } where lo <= hi @derive(arbitrary)
+
+let slice = type { off : u32; n : u32 } where off + n <= 4096 && n % 8 = 0
+  @derive(arbitrary) @witness({ off = 0; n = 0 })
+
+(* Written by hand: most spans of any use are short. *)
+let short (src : inout mutable A.source) (size : u32) : span
+= let lo : int{0..1000} = A.unsigned src size 0 1000 in
+  let n : int{0..9} = A.unsigned src size 0 9 in
+  { lo = lo; hi = lo + n }
+
+let width (seed : u64) (size : u32) : u32
+= let log : mutable [u64; 64] = zeros in
+  let src : mutable = A.start log seed in
+  let s = A.any<span> src size in
+  s.hi - s.lo
+```
+
+```console
+$ piac --verify --iface-path=. arb.pia
+...
+31 proved, 0 failed, 0 skipped
+```
+
+`start log seed` makes a source that draws from a PCG32 generator and records each choice in `log`. `replay log n` repeats the first `n` choices and then gives 0, and `rewind src n` does so with the source at hand. A choice of 0 always gives the simplest value, and a source whose log is full gives 0 from then on.
+
+| Type | What `@derive(arbitrary)` draws |
+| --- | --- |
+| an integer or a range `int{lo..hi}` | an edge of the range one time in four, otherwise a value within 2^`size` of the end nearest zero, small ones most often |
+| `bool` | either, evenly |
+| a record | each field in order. When the fields break its invariant, or a field's `where`, the type's witness is returned instead, and `src.fallbacks` counts it |
+| a distinct type | the value it holds |
+| a fixed array of up to 64 elements | each element |
+
+The witness is the first combination of the fields' edges that meets the invariant, found as the derive runs. When there is none, name a value with `@witness(e)` on the type. A field the invariant does not mention keeps its drawn value. A type whose draws mostly fall back wants a generator written by hand, as `short` is above.
+
+The invariant is tested in code, by a function whose postcondition is the invariant itself, so a test that accepted a wrong row would not prove. Arithmetic in it that leaves 64 bits saturates. An invariant with a quantifier cannot be tested this way, and its type needs a `draw` of its own: any function `draw : (src : inout mutable source) -> (size : u32) -> (w : want t) -> t` makes `t` meet the concept `Arbitrary`.
+
+The rest of the module combines generators: `one_of src xs` picks a listed value, `frequency src weights` picks an index in proportion to its weight, to branch on, `fill` and `list_of` fill a buffer, `map` applies a function to a drawn value, and `filter src size tries p` draws until `p` holds, or gives `None`.
 
 ### Theories and concepts
 

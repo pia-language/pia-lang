@@ -1,0 +1,6 @@
+# What CI publishes `latest` with, for tests/release.
+filegroup(
+    name = "publish_latest",
+    srcs = ["publish_latest.py"],
+    visibility = ["//tests/release:__pkg__"],
+)

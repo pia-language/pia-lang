@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -177,6 +178,12 @@ class Interpreter {
       const syntax::Node &expr,
       const std::vector<std::pair<std::string, ValuePtr>> &bindings);
 
+  // evalWith for a call the program writes, `m place`, where a name is the
+  // program's item before it is a builtin of that name.
+  ValuePtr
+  evalCall(const syntax::Node &call,
+           const std::vector<std::pair<std::string, ValuePtr>> &bindings = {});
+
   // Calls the top-level metaprogram `name`, as a fresh run.
   ValuePtr call(const std::string &name, std::vector<ValuePtr> args);
 
@@ -281,6 +288,9 @@ class Interpreter {
 private:
   ValuePtr eval(const syntax::Node &n, const EnvPtr &env);
   ValuePtr lookup(const syntax::Node &n, const EnvPtr &env);
+  // Whether `n`, written in the call evalCall is running, names an item of
+  // the program.
+  bool namesItem(const syntax::Node &n) const;
   ValuePtr closure(std::vector<std::string> params, const syntax::Node &body,
                    EnvPtr env, std::string name);
   ValuePtr callBuiltin(const std::string &name,
@@ -316,6 +326,9 @@ private:
   syntax::SourceLoc site_;
   std::vector<const syntax::Node *> listing_;
   std::map<std::string, const syntax::Node *> pins_;
+  // The names in the call evalCall is running that may be the program's
+  // items, though a builtin has the same name.
+  std::set<const syntax::Node *> programNames_;
   std::map<std::string, std::vector<syntax::NodePtr>> settled_;
   const syntax::Node *program_ = nullptr;
   std::vector<syntax::Diagnostic> *notes_ = nullptr;

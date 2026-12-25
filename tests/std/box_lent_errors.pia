@@ -1,0 +1,35 @@
+(* A box is made by storing the value in a lease, so a box of a value that
+   borrows holds that loan (#1799). `make` does not say so, and piac refuses
+   it at such a type: with the loan forgotten, `xs` could be written while the
+   box still viewed it, and `assert y = 1` proved.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Box.pia
+// RUN: not piac --verify --no-lint --iface-path=%t --iface-dep-path=%t %s 2>&1 | FileCheck %s
+// CHECK: error: 'Pia.Mem.Box.make<held>' returns a value borrowed from what 'v' borrows from
+*)
+module Kept : Kept
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Box.Boxes { box }
+
+interface Kept = sig
+  let after : (n : u8) -> u8
+end
+
+let held = let (r : region) => type { at : borrowed(r) [u8]; tag : u8 } where len at = 4
+
+let after (n : u8) : u8
+= let xs : mutable [u8; 4] = [1; 1; 1; 1] in
+  match Pia.Mem.Box.make { at = xs; tag = 0 } with
+  | Ok c ->
+    xs.[0] <- 7;
+    let v = Pia.Mem.Box.get c in
+    let y = v.at.[0] in
+    assert y = 1;
+    y
+  | Err _ -> 0
