@@ -26,6 +26,7 @@ The map of `src/`, the compiler, REPL, language server and runtime. The root [CO
 | type checking, overloads, concepts, deduction | `src/sema/Sema.{h,cpp}` | `IRGen.cpp`: `genCall`, `genGenericCall`, `--explain-overloads` |
 | a new kind of expression or statement | `IRGen.cpp`: `genExprOf` dispatches | `tests/irgen`, then `tests/verify` |
 | a new proof goal, or why a goal fails | `IRGen.cpp`, where the `pia_contract.obligation` op is created | `src/verify/Verifier.cpp` (the `Encoder` class); `tests/verify` |
+| code that implements a theory: `@refines`, `@implements`, `@spec_only` (ADR 0102) | `src/irgen/Refinements.{h,cpp}`, which adds the postconditions before `flattenTheories`; the copies in the model that give a wrong one a counterexample, "Witnesses" in `src/irgen/Theories.cpp` | `refinedTheories` in `tools/piac/piac.cpp` for the trust report; `Refines` in `src/cert/Certificate.h`; `tests/verify/refines.pia`, `tests/irgen/refines_errors.pia` |
 | solver encodings, theories, triggers | `src/verify/Verifier.cpp`, `Triggers.cpp`, `Strategy.cpp` | `src/irgen/Theories.cpp`; `docs/theories.md` |
 | a lint | `src/syntax/Lint.{h,cpp}` | `docs/idioms.md` table; `tests/lint` |
 | modules, `.piai`, imports | `src/syntax/Interfaces.cpp` | `tools/piac/pia.bzl` (`pia_library`, `pia_binary`); `tests/modules` |

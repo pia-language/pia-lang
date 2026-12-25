@@ -1,0 +1,28 @@
+(* A false goal over a record that holds a theory's sort fails quickly, with
+   no counterexample when the function has no copy in the model (#1732).
+   Stacks that differ in size have no end, so Z3's search for a model of the
+   axioms has none either, and piac bounds its rounds.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+let theory Stack = sig
+  let sort stack
+  let spec size : (s : stack) -> int
+  let spec push : (s : stack) -> (v : u32) -> stack
+  let axiom push_size (s : stack) (v : u32) ensures size (push s v) = size s + 1
+end
+
+let model counts : Stack = struct
+  let sort stack = int
+  let spec size (s : int) : int = s
+  let spec push (s : int) (v : u32) : int = s + 1
+end
+
+let held = type { spec abs : Stack.stack; t : u32 }
+
+let forgot (s : held) (v : u32) : held
+  ensures result.abs = Stack.push s.abs v
+= { abs = s.abs; t = v }
+
+(* CHECK: theory_false_goal.pia:23:3: failed: the postcondition holds
+   CHECK: 1 proved, 1 failed, 0 skipped
+*)

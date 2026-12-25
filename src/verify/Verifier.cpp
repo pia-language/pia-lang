@@ -2694,8 +2694,12 @@ public:
       out.push_back({ObligationKind::assert_, "'abort' is never reached"});
     if (mlir::isa<contract::AssertOp>(op))
       out.push_back({ObligationKind::assert_, "the assertion holds"});
-    if (mlir::isa<contract::EnsuresOp>(op))
-      out.push_back({ObligationKind::ensures, "the postcondition holds"});
+    if (mlir::isa<contract::EnsuresOp>(op)) {
+      auto claim = op->getAttrOfType<mlir::StringAttr>("pia.claim");
+      out.emplace_back(ObligationKind::ensures,
+                       claim ? claim.getValue().str()
+                             : "the postcondition holds");
+    }
     if (auto o = mlir::dyn_cast<contract::ObligationOp>(op)) {
       auto claim = o->getAttrOfType<mlir::StringAttr>("pia.claim");
       out.push_back({o.getKind(),
@@ -3010,7 +3014,11 @@ public:
       return true;
     if (auto e = mlir::dyn_cast<contract::EnsuresOp>(op)) {
       // A lemma of a model check says which axiom it proves (ADR 0036).
-      auto claim = fn_->getAttrOfType<mlir::StringAttr>("pia.obligation");
+      // And a function of a type that refines a theory, which of the
+      // theory's it implements (ADR 0102, section 5).
+      auto claim = e->getAttrOfType<mlir::StringAttr>("pia.claim");
+      if (!claim)
+        claim = fn_->getAttrOfType<mlir::StringAttr>("pia.obligation");
       goal(ObligationKind::ensures, op,
            claim ? claim.getValue().str() : "the postcondition holds",
            term(e.getPredicate()), false);

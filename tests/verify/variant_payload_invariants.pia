@@ -1,0 +1,29 @@
+(* A record's invariant holds of a variant's payload only where the tag says
+   that the payload is there (#1737). `Err 1` holds no `span`, so returning
+   it or passing it proves nothing about one.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+let span = type { lo : u32; hi : u32 } where lo < hi
+
+let make (n : u32) : result span u8
+= if n > 5 then Err 1 else Ok { lo = n; hi = 9 }
+
+(* Where the payload is there, its invariant is known. *)
+let width (s : result span u8) : u32
+  ensures (match s with | Ok _ -> result > 0 | Err _ -> result = 0)
+= match s with | Ok s' -> s'.hi - s'.lo | Err _ -> 0
+
+let caller () : u32 = width (Err 3)
+
+(* One inside another: both tags say so. *)
+let nested (n : u32) : result (result span u8) u16
+= if n = 0 then Err 2 else if n > 5 then Ok (Err 1) else Ok (Ok { lo = 0; hi = n })
+
+(* It is still proved of the payload that is there. *)
+let wrong (n : u32) : result span u8
+= if n > 5 then Err 1 else Ok { lo = 5; hi = n }
+
+(* CHECK: variant_payload_invariants.pia:6:49: failed: the postcondition holds
+   CHECK-NEXT: counterexample: n = {{[0-5]}}
+   CHECK: {{[0-9]+}} proved, 1 failed, 0 skipped
+*)

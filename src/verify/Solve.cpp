@@ -1149,6 +1149,13 @@ std::vector<std::string> modelValues(z3::context &ctx, z3::model &m,
   return values;
 }
 
+// What a goal's copy in a theory's model may spend looking for a
+// counterexample (ADR 0036) before the axioms decide the goal.
+constexpr unsigned kWitnessRlimit = 1000000;
+
+// How many rounds Z3 looks for a model of a goal's axioms.
+constexpr unsigned kModelRounds = 16;
+
 void solveInContext(const Goal &job, const Options &given, Verdict &out,
                     Stats &js) {
   Options options = given;
@@ -1176,6 +1183,14 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
       p.set("auto_config", false);
       p.set("smt.mbqi", false);
     }
+    // Z3's search for a model of a theory's axioms goes a round at a time,
+    // each adding the instances its last model broke. A proof or a model
+    // comes in a few rounds or not at all. Where a sort has no end of
+    // values, such as stacks that differ in size, each round finds one more
+    // and costs more than the last, and Z3's own bound, 1000, is minutes
+    // away (#1732).
+    if (!q.axioms.empty() || job.fallback)
+      p.set("smt.mbqi.max_iterations", kModelRounds);
     return p;
   };
   // The goal's context: the one the query is read into, or a fresh one
@@ -1354,7 +1369,12 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
   z3::solver *last = &full;
   unsigned width = job.width;
   if (job.witness) {
-    witness.set(p);
+    // It only looks for a counterexample, which it finds quickly or not at
+    // all: a goal that holds must not wait for it to give up.
+    z3::params wp = paramsIn(ctx);
+    wp.set("rlimit", options.rlimit ? std::min(options.rlimit, kWitnessRlimit)
+                                    : kWitnessRlimit);
+    witness.set(wp);
     try {
       witness.from_string(job.witnessScript->c_str());
       SolverCost before = solverCost(witness);

@@ -1,6 +1,7 @@
 #include "irgen/IRGen.h"
 #include "irgen/Boxes.h"
 #include "irgen/Memory.h"
+#include "irgen/Refinements.h"
 #include "irgen/Regions.h"
 #include "irgen/Target.h"
 #include "irgen/Theories.h"
@@ -3732,7 +3733,10 @@ class Gen {
         create<contract::CheckOp>(loc(*c), p->value);
         continue;
       }
-      create<contract::EnsuresOp>(loc(*c), p->value);
+      auto e = create<contract::EnsuresOp>(loc(*c), p->value);
+      // That the function implements a theory's (ADR 0102, section 5).
+      if (!c->text.empty())
+        e->setAttr("pia.claim", b_.getStringAttr(c->text));
     }
     // A bound with `old` is read here, where the parameters hold their
     // final values, as an ensures is.
@@ -5342,13 +5346,33 @@ class Gen {
     return {c, t};
   }
 
-  bool refine(Value v, Type t, bool ensures) {
+  // A variant's payload is there only when the tag names its constructor,
+  // so what its type says holds unless the value is `absent` (#1737): `Err 1`
+  // holds no `t` for the invariant of `result t u8`'s to be about. It is
+  // `tag <> k || inv`, which Z3 proves more cheaply than an implication.
+  bool refine(Value v, Type t, bool ensures, Value absent = {}) {
     if (!refined(t)) return true;
     auto rec = mlir::cast<RecordType>(t);
+    const bool variant = types_.isVariant(rec);
     for (auto [name, ft] : llvm::zip(rec.getFieldNames(), rec.getFieldTypes()))
-      if (mlir::isa<RecordType>(ft)) {
-        Value f = create<FieldOp>(b_.getUnknownLoc(), ft, v, name);
-        if (!refine(f, ft, ensures)) return false;
+      if (mlir::isa<RecordType>(ft) && refined(ft)) {
+        Location l = b_.getUnknownLoc();
+        Value gone = absent;
+        if (variant)
+          if (const sema::Ctor *c = types_.ctorIn(name.getValue().str(), rec)) {
+            Type tt = rec.getFieldTypes()[*rec.fieldIndex("tag")];
+            Value tag = create<FieldOp>(l, tt, v, b_.getStringAttr("tag"));
+            Value k = create<ConstantOp>(
+                l, tt,
+                b_.getIntegerAttr(b_.getIntegerType(kWidth),
+                                  llvm::APInt(kWidth, c->tag)));
+            gone = cmp(l, CmpPredicate::ne, tag, k);
+            if (absent)
+              gone = create<mlir::arith::OrIOp>(l, absent, gone);
+          }
+        Value f = create<FieldOp>(l, ft, v, name);
+        if (!refine(f, ft, ensures, gone))
+          return false;
       }
     const auto *refs = types_.refinements(rec.getName().str());
     if (!refs) return true;
@@ -5397,6 +5421,8 @@ class Gen {
       R p = genPredicate(*pred);
       scopes_.pop_back();
       if (!p) return false;
+      if (absent)
+        p->value = create<mlir::arith::OrIOp>(l, absent, p->value);
       if (ensures) {
         create<contract::EnsuresOp>(l, p->value);
       } else {
@@ -32179,10 +32205,19 @@ generateOnce(const syntax::Node &program, std::string_view filename,
                                : erased ? *erased
                                         : program;
   // Theories (ADR 0036) become ordinary items with qualified names.
-  if (hasTheories(source)) {
+  if (hasTheories(source) || hasRefinements(source)) {
     syntax::NodePtr flat = syntax::clone(source);
     TheoryInfo info;
     info.copies = copies;
+    std::vector<Refinement> refinements = expandRefinements(*flat, diags);
+    if (diags.hasErrors())
+      return nullptr;
+    // The functions that implement a theory are copied into its model, where
+    // a wrong one has a counterexample.
+    if (copies)
+      for (const Refinement &r : refinements)
+        for (const Refinement::Operation &o : r.operations)
+          info.implementing[o.function] = r.sort.substr(0, r.sort.rfind('.'));
     flattenTheories(*flat, diags, &info);
     if (diags.hasErrors()) return nullptr;
     const bool copied = copies && !info.witnesses.empty();
@@ -32193,6 +32228,25 @@ generateOnce(const syntax::Node &program, std::string_view filename,
       grants.push_back(
           mlir::StringAttr::get(&ctx, cat(theory, " ", std::string(filename),
                                           ":", at.line, ":", at.column)));
+    // What refines each theory, for --trust-report and the certificate:
+    // the type, the sort, where, and each of the theory's functions with
+    // the one that implements it, or none if it is only specified.
+    llvm::SmallVector<mlir::Attribute> refines;
+    for (const Refinement &r : refinements) {
+      llvm::SmallVector<mlir::Attribute> parts;
+      for (const std::string &s :
+           {r.type, r.sort,
+            cat(std::string(filename), ":", r.loc.line, ":", r.loc.column)})
+        parts.push_back(mlir::StringAttr::get(&ctx, s));
+      for (const Refinement::Operation &o : r.operations)
+        for (const std::string &s :
+             {o.name, o.function, std::string(o.foreign ? "trusted" : "")})
+          parts.push_back(mlir::StringAttr::get(&ctx, s));
+      for (const std::string &name : r.specOnly)
+        for (const std::string &s : {name, std::string(), std::string()})
+          parts.push_back(mlir::StringAttr::get(&ctx, s));
+      refines.push_back(mlir::ArrayAttr::get(&ctx, parts));
+    }
     // The `@reference` models, for --trust-report.
     llvm::SmallVector<mlir::Attribute> references;
     for (const TheoryInfo::Reference &r : info.references)
@@ -32210,7 +32264,8 @@ generateOnce(const syntax::Node &program, std::string_view filename,
     auto module = gen.run(*flat);
     // A copy in a model only explains a failed goal, and may be refused
     // where the program is not, such as when it makes a value of a type that
-    // holds the theory's sort (#1807); an error in a function shows again in
+    // holds the theory's sort (#1807) or when an adapter names the type it
+    // is over a copy of; an error in a function shows again in
     // its copy too. So only what the program says without them counts.
     if (copied && diags.count() > before) {
       diags.truncate(before);
@@ -32226,6 +32281,8 @@ generateOnce(const syntax::Node &program, std::string_view filename,
     if (module && !references.empty())
       (*module)->setAttr("pia.references",
                          mlir::ArrayAttr::get(&ctx, references));
+    if (module && !refines.empty())
+      (*module)->setAttr("pia.refines", mlir::ArrayAttr::get(&ctx, refines));
     return module;
   }
   Gen gen(ctx, filename, diags, options);

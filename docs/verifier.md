@@ -412,6 +412,62 @@ end
 
 It changes nothing in a proof, since clients never see a model, and `--trust-report` names it. A theory has at most one. Do not mark a summary model, one that keeps only the bounds the axioms speak of. See `tests/verify/reference_model.pia`.
 
+**Code that implements a theory** ([ADR 0102](adr/0102-theories-and-models-are-checked-not-trusted.md), section 5). A type whose values stand for a theory's sort says so with `@refines`, which names the sort and the spec function that gives the value each one stands for. Each function that implements one of the theory's is marked `@implements`:
+
+<!-- example: tally.pia -->
+```ocaml
+let theory Stack = sig
+  let sort stack
+  let spec empty : stack
+  let spec size : (s : stack) -> int
+  let spec push : (s : stack) -> (v : u32) -> stack
+  let axiom empty_size ensures size empty = 0
+  let axiom push_size (s : stack) (v : u32) ensures size (push s v) = size s + 1
+end
+
+let model counts : Stack = struct
+  let sort stack = int
+  let spec empty : int = 0
+  let spec size (s : int) : int = s
+  let spec push (s : int) (v : u32) : int = s + 1
+end
+
+let tally = type { spec abs : Stack.stack; n : u32 }
+  where int n = Stack.size abs
+  @refines(Stack.stack, view)
+let spec view (t : tally) : Stack.stack = t.abs
+
+let none () : tally @implements(Stack.empty) = { abs = Stack.empty; n = 0 }
+
+let depth (t : tally) : u32 @implements(Stack.size) = t.n
+
+let put (t : inout mutable tally) (v : u32) : unit @implements(Stack.push)
+  requires t.n < 1000
+= t <- { abs = Stack.push t.abs v; n = t.n + 1 }
+```
+
+piac adds the postcondition that `put` does what `Stack.push` says, here `view t = Stack.push (view (old t)) v`, and proves it as a goal named `'put' implements 'Stack.push'`. Callers can use it. What it says follows from the signature:
+
+- The function's parameters stand for the theory's: by name where it has all of the theory's names, and in order otherwise. One that takes more, such as an allocator, needs the names.
+- The result is what the function returns, or the `out` or `inout` parameter of the refining type that it writes. An `inout` parameter is read as `old t` where the theory's function takes it.
+- A machine integer stands for the theory's `int`.
+- With `result t e`, the postcondition holds of `Ok`. It says nothing of an `Err`, so a function that must leave its argument alone when it fails says that itself.
+
+The type must implement every function of the theory that takes or returns the sort. One that is left out is an error, unless the theory marks it as there only to specify, `let spec peak : (s : stack) -> int @spec_only`. A function of the same name as the theory's, in another file than the theory, needs no `@implements`. The trust report and the module's certificate list what implements each function.
+
+```console
+$ piac --verify --trust-report tally.pia
+tally.pia:19:3: the theory 'Stack.stack' is refined by 'tally': 3 operations proved
+  'none' implements 'Stack.empty'
+  'depth' implements 'Stack.size'
+  'put' implements 'Stack.push'
+0 trusted items
+...
+12 proved, 0 failed, 0 skipped
+```
+
+A wrong implementation fails at once with a counterexample in the theory's model. When the model is in another module there is no copy to try, and the goal fails in a second or so without a counterexample, as any false goal over a record that holds a sort does (`tests/verify/theory_false_goal.pia`). In the REPL, put the type and the functions that implement the theory in one cell. A generic type refines a theory over types the same way, `@refines(Cell.seq k, seen)`. See `tests/verify/refines.pia`, `tests/verify/refines_generic.pia` and `tests/verify/refines_wrong.pia`; an importer proves its code from what the interface says of each function (`tests/modules/refines_import.pia`).
+
 ## Spec-only `int` and `real`
 
 Two types exist only for specifications ([ADR 0036](adr/0036-library-theories.md), step 1):
