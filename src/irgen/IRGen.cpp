@@ -104,6 +104,10 @@ struct Binding {
   // checked against it, and what a result that names another lender holds:
   // the other checks skip it.
   bool selfLent = false;
+  // Whether it is one of a parameter this function may write or was given to
+  // keep. A value that holds only this loan names nothing of this function's
+  // that a write to the parameter could be checked against (`onlyOwnLoans`).
+  bool selfOwned = false;
   // The same for a fixed array parameter, whose storage is its caller's: a
   // slice of it holds this loan, and a copy of the array holds none (#1763).
   // A record with a fixed array in it has one too; a local's ends with it.
@@ -2485,6 +2489,8 @@ class Gen {
           holdsSlices(p.type)) {
         b->selfLoan = std::make_shared<Binding>(*b);
         b->selfLoan->selfLent = true;
+        b->selfLoan->selfOwned =
+            writes(p) || sema::hasModifier(p.modifiers, "moved");
         markSlicesLent(p.type);
       } else if (mlir::isa_and_nonnull<SliceType>(p.type) && !p.spec) {
         // One the function may write: an `if` that chooses between two such
@@ -10657,6 +10663,7 @@ class Gen {
             addLenders(lenders, {b});
         if (!lenders.empty())
           markSlicesLent(sig.result);
+        passedOn_.insert(&n);
       }
     if (!sig.resultLender.empty() && !contract_ && !ghost_) {
       if (sig.lentType) lentTypes_.insert(sig.lentType.getAsOpaquePointer());
@@ -10675,7 +10682,7 @@ class Gen {
       // (#1141). A string is a variant, which a `borrowed` binder cannot
       // take yet, so this is the only way to lend from one held in a
       // buffer. A view keeps the lenders it has.
-      if (!b && lenders.empty() && !writes &&
+      if (!b && onlyOwnLoans(lenders) && !writes &&
           (a.kind == NodeKind::Field || a.kind == NodeKind::Index))
         b = rootOf(a);
       // The callee may return any view from its lender's region, which other
@@ -10685,7 +10692,7 @@ class Gen {
         return std::nullopt;
       if (b)
         addLenders(lenders, {b});
-      else if (lenders.empty())
+      else if (onlyOwnLoans(lenders))
         return fail(a, cat("the result of '", sig.name, "' is borrowed from '",
                            sig.params[i].name,
                            "', so this argument must "
@@ -10887,7 +10894,8 @@ class Gen {
       }
     // A `@keeps` call kept the storage its argument's loans view, but may
     // have written its elements: what those loans read is unknown now
-    // (ADR 0103, step 2).
+    // (ADR 0103, step 2). So may a call given a buffer, or a view of one
+    // that is lent under another name (#1810).
     if (out && !contract_ && !ghost_) {
       // A borrower the call itself rebinds, as `push m v x` rebinds `v`,
       // holds the callee's new value, which its postconditions describe.
@@ -10896,10 +10904,19 @@ class Gen {
       for (const Rebind &r : rebind)
         if (r.b)
           rebound.insert(r.b.get());
+      for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
+        const sema::Param &p = sig.params[i];
+        if (p.spec || !p.type || !mlir::isa<ArrayType, SliceType>(p.type) ||
+            !mayWriteThrough(p))
+          continue;
+        if (BindingPtr rb = rootOf(*args[i]))
+          forgetCallLoans(loc(n), rb, elementType(p.type), operands[i],
+                          rebound);
+      }
       for (size_t k = 0; k < through.size() && k < rebind.size(); ++k)
         if (rebind[k].b && rebind[k].path.empty() &&
             sig.params[through[k]].keeps)
-          forgetLoans(loc(n), rebind[k].b, rebound);
+          forgetCallLoans(loc(n), rebind[k].b, Type(), Value(), rebound);
     }
     // A lambda passed for a borrowed reference that writes what it
     // captures stored its closure back: the captured variables are read
@@ -10940,7 +10957,7 @@ class Gen {
         Lenders from = lendersOf(*args[i]);
         if (args[i]->kind == NodeKind::Name && args[i]->flags.empty())
           if (BindingPtr x = lookup(args[i]->text)) addLenders(from, {x});
-        if (from.empty())
+        if (onlyOwnLoans(from))
           return fail(*args[i], cat("'", p.name, "' of '", sig.name,
                                     "' may borrow from '", p.lender,
                                     "', so this argument must be a named "
@@ -21539,6 +21556,12 @@ class Gen {
     return {};
   }
 
+  // Whether `from` names no lender but parameters' own loans, of parameters
+  // this function may write or was given to keep (#1810).
+  static bool onlyOwnLoans(const Lenders &from) {
+    return llvm::all_of(from, [](const BindingPtr &x) { return x->selfOwned; });
+  }
+
   // The local array whose own storage `n` names, if it does: a slice of
   // it points into the function's frame (#960).
   BindingPtr frameArray(const Node &n) {
@@ -22091,32 +22114,6 @@ class Gen {
     return cat("'", x->name, "' is used later, at ", where(*use));
   }
 
-  // `b` is about to change: not while something that borrows from it is
-  // used later.
-  // Every buffer held by a value that borrows from `lender`, directly or
-  // through another borrower, takes unknown elements: `lender` was passed
-  // to a `@keeps` parameter, which kept their storage but may have written
-  // it (ADR 0103, step 2).
-  void forgetLoans(Location l, const BindingPtr &lender,
-                   const std::set<Binding *> &rebound) {
-    std::vector<BindingPtr> work = {lender};
-    std::set<Binding *> seen = {lender.get()};
-    while (!work.empty()) {
-      BindingPtr from = work.back();
-      work.pop_back();
-      for (const auto &scope : scopes_)
-        for (const auto &[name, x] : scope) {
-          if (!x || seen.count(x.get()) ||
-              !llvm::is_contained(x->lenders, from))
-            continue;
-          seen.insert(x.get());
-          work.push_back(x);
-          if (!rebound.count(x.get()))
-            forgetBuffers(l, x->value, x->type);
-        }
-    }
-  }
-
   void forgetBuffers(Location l, Value v, Type t, Type elem = Type(),
                      llvm::ArrayRef<Value> except = {}, Value by = Value()) {
     if (!v || !t)
@@ -22222,6 +22219,9 @@ class Gen {
   // a write to the viewed buffer does not reach it. Each binding that
   // holds such elements therefore keeps the bindings they may view
   // (`cells`), and a write to one of those forgets the elements' contents.
+  // A call's result is the same: it may be a slice the call was given, and
+  // the verifier knows of that only what the callee's contract says of its
+  // elements at the call (#1810).
 
   // Whether a value of type `t` holds a slice code keeps, in itself, in a
   // field, or in an array.
@@ -22257,8 +22257,9 @@ class Gen {
   // What the slices in a value may view, as `viewedBy` finds it.
   struct Viewed {
     Lenders from;
-    // Whether some slice came out of an element, so that what it views is
-    // known only by `from`.
+    // Whether some slice came out of an element, or of a call that may have
+    // passed on one it was given (#1810), so that what it views is known
+    // only by `from`.
     bool element = false;
     // `from`, but for a value a call was given only to read its elements,
     // as `v` in `push v (get v 0)`.
@@ -22354,10 +22355,34 @@ class Gen {
       if (f.kind == NodeKind::Name && f.text == "len" && !lookup(f.text))
         return;
       call |= !(f.kind == NodeKind::Name && types_.isCtorName(f.text));
+      out.element |= loop ? mayPassOn(f) : passedOn_.count(&n) > 0;
     }
     for (const syntax::NodePtr &k : n.kids)
       if (k)
         viewedBy(*k, out, loop, inner, seen, call);
+  }
+
+  // Whether the result of a call to `sig` may be a slice it was given, or a
+  // view of one, with no loan in its type that says so (#1810).
+  bool passesOn(const sema::FuncSig &sig) {
+    return sig.resultLender.empty() && sig.resultRegions.empty() &&
+           sig.result && holdsSlices(sig.result) &&
+           llvm::any_of(sig.params, [](const sema::Param &p) {
+             return !p.spec && !p.isStatic && p.regions.empty() && p.type &&
+                    (holdsArrays(p.type) || holdsSlices(p.type));
+           });
+  }
+
+  // The same for a call of `f` that is not generated yet, by any function
+  // it may name.
+  bool mayPassOn(const Node &f) {
+    const Node *g = &f;
+    if (g->kind == NodeKind::Instantiate && !g->kids.empty())
+      g = g->kids[0].get();
+    return g->kind == NodeKind::Name &&
+           llvm::any_of(overloadSet(g->text), [&](const sema::FuncSig *s) {
+             return passesOn(*s);
+           });
   }
 
   // `b` was bound to, or its elements were given, a value that views `v`.
@@ -22638,33 +22663,78 @@ class Gen {
   // (`cast`, ADR 0100). Before this, a read through the loan could prove
   // the value it held before the write.
   //
+  // A slice such as `let s = xs.[0 .. 1]` holds its buffer's storage with no
+  // loan. The verifier sees a write to either in both, but a loan of one is
+  // a loan of the other, so the loans of both are followed (#1810). Reached
+  // that way, a borrower read from the same record as `by` keeps what it
+  // knew: it is the buffer written, which the verifier follows, or another
+  // field's, and a record's buffers are apart.
+  //
   // `skip`, a borrower that did the writing, and the storage `except` it
   // writes keep what they know: wroteThrough forgets the rest of its
-  // lenders' loans.
+  // lenders' loans. A null `elem` is any type.
   void forgetBorrowers(Location l, const BindingPtr &lender, Type elem,
                        llvm::ArrayRef<Value> except = {},
                        Binding *skip = nullptr, bool castsOnly = false,
                        Value by = Value()) {
+    forgetLoans(l, lender, elem, except, skip, castsOnly, by, nullptr);
+  }
+
+  // The same for a write by a call, which gave the bindings in `rebound` new
+  // values that its postconditions describe.
+  void forgetCallLoans(Location l, const BindingPtr &lender, Type elem,
+                       Value by, const std::set<Binding *> &rebound) {
+    forgetLoans(l, lender, elem, {}, nullptr, /*castsOnly=*/false, by,
+                &rebound);
+  }
+
+  // A lender forgetLoans follows.
+  struct LoanWork {
+    BindingPtr lender;
+    bool any;   // its loans are forgotten whatever they view it as
+    bool held;  // it was reached through storage held without a loan
+  };
+
+  void forgetLoans(Location l, const BindingPtr &lender, Type elem,
+                   llvm::ArrayRef<Value> except, Binding *skip, bool castsOnly,
+                   Value by, const std::set<Binding *> *rebound) {
     if (contract_ || ghost_ || !lender)
       return;
     bool bytes = mlir::isa<SliceType>(lender->type);
-    std::vector<BindingPtr> work = {lender};
+    std::vector<LoanWork> work = {{lender, bytes, false}};
     std::set<Binding *> seen = {lender.get()};
     if (skip)
       seen.insert(skip);
+    if (bytes)
+      for (const BindingPtr &x : lender->holds)
+        if (x->type && seen.insert(x.get()).second)
+          work.push_back({x, mlir::isa<SliceType>(x->type), true});
+    // A parameter's own loan is a loan of its storage.
+    for (size_t i = 0, n = work.size(); i < n; ++i)
+      if (BindingPtr own = work[i].lender->selfLoan;
+          own && seen.insert(own.get()).second)
+        work.push_back({own, work[i].any, true});
     while (!work.empty()) {
-      BindingPtr from = work.back();
+      LoanWork from = work.back();
       work.pop_back();
       for (const auto &scope : scopes_)
         for (const auto &[name, x] : scope) {
-          if (!x || seen.count(x.get()) || x->closure ||
-              !llvm::is_contained(x->lenders, from))
+          if (!x || seen.count(x.get()) || x->closure)
+            continue;
+          bool lent = llvm::is_contained(x->lenders, from.lender);
+          if (!lent && !(x->type && mlir::isa<SliceType>(x->type) &&
+                         llvm::is_contained(x->holds, from.lender)))
             continue;
           seen.insert(x.get());
-          work.push_back(x);
-          if (castsOnly && !castSource(bufferOf(x->value)))
+          work.push_back({x, from.any || !lent, from.held || !lent});
+          if (!lent || (rebound && rebound->count(x.get())) ||
+              (castsOnly && !castSource(bufferOf(x->value))))
             continue;
-          forgetBuffers(l, x->value, x->type, bytes ? Type() : elem, except,
+          if ((from.held || rebound) && by && x->value &&
+              mlir::isa<SliceType>(x->type) &&
+              storageKey(x->value).first == storageKey(by).first)
+            continue;
+          forgetBuffers(l, x->value, x->type, from.any ? Type() : elem, except,
                         by);
         }
     }
@@ -22824,6 +22894,8 @@ class Gen {
     return true;
   }
 
+  // `b` is about to change: not while something that borrows from it is
+  // used later.
   bool notLent(const BindingPtr &b, const Node &at, const std::string &how) {
     if (contract_ || ghost_ || writingBack_)
       return true;
@@ -29417,6 +29489,9 @@ class Gen {
   std::map<const Node *, std::vector<BindingPtr>> lent_;
   // The arrays with no name that slices view (arrayLender).
   std::map<const Node *, BindingPtr> temporaries_;
+  // The calls whose result may be a slice they were given, with no loan in
+  // its type that says so (#1810).
+  std::set<const Node *> passedOn_;
   // What a record literal holds without borrowing it (#677): heldBy.
   std::map<const Node *, std::vector<BindingPtr>> held_;
   std::map<std::string, BindingPtr> regionBindings_;  // per function
