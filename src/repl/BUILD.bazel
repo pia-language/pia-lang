@@ -26,6 +26,7 @@ genrule(
 cc_library(
     name = "repl",
     srcs = [
+        "Exports.cpp",
         "Guide.cpp",
         "Kernel.cpp",
         "Mcp.cpp",
@@ -33,6 +34,7 @@ cc_library(
         "Session.cpp",
     ],
     hdrs = [
+        "Exports.h",
         "Guide.h",
         "Kernel.h",
         "Mcp.h",
