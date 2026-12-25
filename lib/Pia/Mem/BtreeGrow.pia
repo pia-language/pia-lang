@@ -2218,10 +2218,22 @@ let lemma pot_frame (da : [usize]) (ia : [bool]) (db : [usize]) (ib : [bool]) (a
     let pb = pot db ib i in
     assert (pot da ia n = pa + wt da ia i);
     assert (pot db ib n = pb + wt db ib i);
-    if i = a then (assert (wat da ia a n = wt da ia i && wat da ia a i = 0 && wat db ib a n = wt db ib i && wat db ib a i = 0 && wat da ia b n = wat da ia b i && wat da ia c n = wat da ia c i && wat db ib b n = wat db ib b i && wat db ib c n = wat db ib c i))
-    else if i = b then (assert (wat da ia b n = wt da ia i && wat da ia b i = 0 && wat db ib b n = wt db ib i && wat db ib b i = 0 && wat da ia a n = wat da ia a i && wat da ia c n = wat da ia c i && wat db ib a n = wat db ib a i && wat db ib c n = wat db ib c i))
-    else if i = c then (assert (wat da ia c n = wt da ia i && wat da ia c i = 0 && wat db ib c n = wt db ib i && wat db ib c i = 0 && wat da ia a n = wat da ia a i && wat da ia b n = wat da ia b i && wat db ib a n = wat db ib a i && wat db ib b n = wat db ib b i))
-    else (assert (wt db ib i = wt da ia i && wat da ia a n = wat da ia a i && wat da ia b n = wat da ia b i && wat da ia c n = wat da ia c i && wat db ib a n = wat db ib a i && wat db ib b n = wat db ib b i && wat db ib c n = wat db ib c i)))
+    if i = a then (assert (wat da ia a n = wt da ia i && wat da ia a i = 0);
+      assert (wat db ib a n = wt db ib i && wat db ib a i = 0);
+      assert (wat da ia b n = wat da ia b i && wat da ia c n = wat da ia c i);
+      assert (wat db ib b n = wat db ib b i && wat db ib c n = wat db ib c i))
+    else if i = b then (assert (wat da ia b n = wt da ia i && wat da ia b i = 0);
+      assert (wat db ib b n = wt db ib i && wat db ib b i = 0);
+      assert (wat da ia a n = wat da ia a i && wat da ia c n = wat da ia c i);
+      assert (wat db ib a n = wat db ib a i && wat db ib c n = wat db ib c i))
+    else if i = c then (assert (wat da ia c n = wt da ia i && wat da ia c i = 0);
+      assert (wat db ib c n = wt db ib i && wat db ib c i = 0);
+      assert (wat da ia a n = wat da ia a i && wat da ia b n = wat da ia b i);
+      assert (wat db ib a n = wat db ib a i && wat db ib b n = wat db ib b i))
+    else (assert (wt db ib i = wt da ia i && wat da ia a n = wat da ia a i);
+      assert (wat da ia b n = wat da ia b i && wat da ia c n = wat da ia c i);
+      assert (wat db ib a n = wat db ib a i && wat db ib b n = wat db ib b i);
+      assert (wat db ib c n = wat db ib c i)))
 
 (* Only c and d change liveness in a split. *)
 let lemma scal_live (k : type where Pia.Core.Order.Ord k) (hta : [usize]) (iloa : [k]) (ilopa : [bool]) (ihia : [k]) (ihopa : [bool]) (ilva : [bool]) (htb : [usize]) (ilob : [k]) (ilopb : [bool]) (ihib : [k]) (ihopb : [bool]) (ilvb : [bool]) (c : usize) (d : usize) : unit

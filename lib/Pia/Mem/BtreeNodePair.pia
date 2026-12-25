@@ -639,7 +639,16 @@ let lemma all_split (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) 
 (* x, with its value, went into leaf l at q, the keys from q up moving up one: every other pair stays, both ways. *)
 let lemma but_put (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (q : usize) (x : k) : unit
   with pairs_but
-= for s in 0 .. 4294967296
+= (* The pairs of l from q up, by element: an index that is a sum is slow to match inside the loops below. *)
+  for e in l * 8 + q .. l * 8 + ca.[l]
+    invariant forall (d in l * 8 + q .. e). kb.[d + 1] = ka.[d] && vb.[d + 1] = va.[d]
+  do
+    let h = e - l * 8 in
+    assert (q <= h && h < ca.[l] && l * 8 + h = e);
+    assert (kb.[l * 8 + h + 1] = ka.[l * 8 + h] && vb.[l * 8 + h + 1] = va.[l * 8 + h]);
+    assert (kb.[e + 1] = ka.[e] && vb.[e + 1] = va.[e])
+  done;
+  for s in 0 .. 4294967296
     invariant forall (e in 0 .. s). la.[e / 8] && e % 8 < ca.[e / 8] && Pia.Mem.Map.equiv ka.[e] x = false ==> (exists (t in 0 .. 4294967296). la.[t / 8] && t % 8 < cb.[t / 8] && kb.[t] = ka.[e] && vb.[t] = va.[e])
   do
     let n = s / 8 in
@@ -664,10 +673,9 @@ let lemma but_put (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (v
     if la.[n] && i < cb.[n] && Pia.Mem.Map.equiv kb.[s] x = false then (
       if n = l && q < i then (
         let t = s - 1 in
-        assert (t / 8 = l && t % 8 = i - 1 && l * 8 + (i - 1) + 1 = s && l * 8 + (i - 1) = t);
-        let j = i - 1 in
-        assert (j < ca.[l] && q <= j);
-        assert (kb.[l * 8 + j + 1] = ka.[l * 8 + j] && vb.[l * 8 + j + 1] = va.[l * 8 + j]);
+        assert (t / 8 = l && t % 8 = i - 1 && l * 8 + (i - 1) = t);
+        assert (l * 8 + q <= t && t < l * 8 + ca.[l]);
+        assert (kb.[t + 1] = ka.[t] && vb.[t + 1] = va.[t]);
         assert (la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[s] && va.[t] = vb.[s]))
       else (
         assert (n = l ==> (i <> q && l * 8 + i = s));

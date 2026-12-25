@@ -250,6 +250,7 @@ let codes_ref (s : [u8]) (p0 : usize) (dst : borrowed inout mutable [u8]) (o0 : 
     invariant h && st = 1 ==> j + 1 = k && 256 < len ll && p = tp.[j] + ll.[256] && o = to.[j]
     decreases nb - p + (if st = 0 then 1 else 0)
   do
+    let p1 = p in
     step_when h s ll nl dl nd x k tp ts td to j;
     match H.decode s p ltab nl lw h with
     | Err e -> (miss_when h s p ll lw nl ts j; at' <- p; if e >= nb then st <- 2 else st <- 3)
@@ -257,6 +258,7 @@ let codes_ref (s : [u8]) (p0 : usize) (dst : borrowed inout mutable [u8]) (o0 : 
         let here = p in
         sym_when h s p d.pos ll lw nl ts j d.sym;
         p <- d.pos;
+        assert (here < p && p <= nb);
         let sym = d.sym in
         if sym < 256 then (
           lit_when h s ll nl dl nd x k tp ts td to j p;
@@ -273,11 +275,13 @@ let codes_ref (s : [u8]) (p0 : usize) (dst : borrowed inout mutable [u8]) (o0 : 
             let q = p in
             let ln : usize = len_base_of c + field s p e in
             p <- p + e;
+            assert (here < p && p <= nb);
             match H.decode s p dtab nd dw h with
             | Err e2 -> (miss_when h s p dl dw nd td j; at' <- p; if e2 >= nb then st <- 2 else st <- 3)
             | Ok dd -> (
                 sym_when h s p dd.pos dl dw nd td j dd.sym;
                 p <- dd.pos;
+                assert (here < p && p <= nb);
                 if dd.sym > 29 then (at' <- here; st <- 3)
                 else (
                   let dc : int{0..29} = dd.sym in
@@ -288,6 +292,7 @@ let codes_ref (s : [u8]) (p0 : usize) (dst : borrowed inout mutable [u8]) (o0 : 
                     let dist : usize = dist_base_of dc + field s p de in
                     copy_at h s ll nl dl nd x k tp ts td to j q c p dc ln dist;
                     p <- p + de;
+                    assert (here < p && p <= nb);
                     copy_when h x o ln dist 0;
                     if dist > o then (at' <- here; st <- 5)
                     else if len dst - o < ln then (at' <- here; st <- 6)
@@ -299,7 +304,9 @@ let codes_ref (s : [u8]) (p0 : usize) (dst : borrowed inout mutable [u8]) (o0 : 
                         dst.[o + jj] <- dst.[o + jj - dist]
                       done;
                       o <- o + ln;
-                      j <- j +| 1)))))))
+                      j <- j +| 1)))))));
+    assert (p1 <= p && p <= nb);
+    assert (st = 0 ==> p1 < p)
   done;
   if st = 1 then Ok { p = p; o = o; j = j +| 1 }
   else if st = 2 then Err (Ends at')

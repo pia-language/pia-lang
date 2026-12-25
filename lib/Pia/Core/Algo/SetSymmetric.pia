@@ -33,7 +33,9 @@ let set_symmetric_difference (t : type) (dst : borrowed inout mutable [t]) (xs :
   let j : mutable usize = 0 in
   let c : mutable usize = 0 in
   for s in 0 .. len xs + len ys
-    invariant i <= len xs && j <= len ys && c <= i + j && s <= i + j
+    invariant i <= len xs && j <= len ys
+    invariant c <= i + j
+    invariant s <= i + j
     invariant c = S.nonmembers xs ys less i + S.nonmembers ys xs less j
     invariant forall (k in 0 .. c).
       (S.member xs dst.[k] less && S.member ys dst.[k] less = false) ||

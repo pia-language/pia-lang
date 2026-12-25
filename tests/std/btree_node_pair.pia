@@ -29,7 +29,7 @@
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 867 proved, 0 failed, 0 skipped
+// CHECK: 877 proved, 0 failed, 0 skipped
 *)
 
 (* The frames say what a map needs.
