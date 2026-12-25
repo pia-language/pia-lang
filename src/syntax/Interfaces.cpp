@@ -1428,9 +1428,11 @@ bool callerClause(const Node &c);
 
 // The text of the clauses a definition takes from an interface entry, each
 // after a space, with the entry's parameter names renamed to the
-// definition's: what the definition would state had it written them.
+// definition's and imported names as `qualified` writes them: what the
+// definition would state had it written them.
 std::string inheritedClauses(const std::vector<Token> &tokens,
-                             const Node &program, const InheritedContract &h) {
+                             const Node &program, const InheritedContract &h,
+                             const std::map<uint32_t, std::string> &qualified) {
   // Where the entry's text ends: the next entry, or the interface's `end`.
   uint32_t limit = static_cast<uint32_t>(-1);
   bool after = false;
@@ -1481,7 +1483,11 @@ std::string inheritedClauses(const std::vector<Token> &tokens,
       else if (!prev || prev->loc.offset + prev->text.size() != t.loc.offset)
         out += " ";
       auto r = renamed.find(t.loc.offset);
-      out += r != renamed.end() && t.kind == K::Ident ? r->second : t.text;
+      auto q = qualified.find(t.loc.offset);
+      if (r != renamed.end() && t.kind == K::Ident)
+        out += r->second;
+      else
+        out += q != qualified.end() ? q->second : std::string(t.text);
       prev = &t;
     }
   }
@@ -1948,7 +1954,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
             break;
           }
         if (at != std::string::npos) {
-          std::string clauses = inheritedClauses(tokens, program, h->second);
+          std::string clauses =
+              inheritedClauses(tokens, program, h->second, qualified);
           text.insert(at, clauses);
           for (auto &[offset, loc] : positions)
             if (offset >= at)
