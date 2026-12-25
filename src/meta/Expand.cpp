@@ -1506,7 +1506,9 @@ class Expander {
   // for it to read (ADR 0045, step 3). Once it has run they leave the
   // type, its fields and its constructors, so that nothing else sees
   // them, and an attribute on a field or a constructor that no derive of
-  // the type reads is an error rather than silently ignored.
+  // the type reads is an error rather than silently ignored. @witness(e)
+  // is @derive(arbitrary)'s: a value of the type (ADR 0101, section 2),
+  // which the generator it writes proves is one.
   // Whether a type item derives anything: an @derive left, or one run.
   bool derives(const Node &item) {
     for (const NodePtr &a : item.kids[3]->kids[1]->kids)
@@ -1531,9 +1533,11 @@ class Expander {
                       const std::string &owner) {
       std::vector<NodePtr> kept;
       for (NodePtr &a : attrs.kids) {
-        if (a->text == "derive" || pending.count(a->text)) {
+        if (a->text == "derive" || pending.count(a->text) ||
+            (a->text == "witness" && pending.count("arbitrary"))) {
           kept.push_back(std::move(a));
-        } else if (done.count(a->text)) {
+        } else if (done.count(a->text) ||
+                   (a->text == "witness" && done.count("arbitrary"))) {
           // Another type's derive may still read it, as a variant's
           // reads its record payload's member names, so it is kept
           // aside where field_attrs and ctor_attrs find it.

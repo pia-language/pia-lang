@@ -6,7 +6,7 @@
 // RUN: not piac --verify --dump-smt --verify-only=sealed %s 2>&1 | FileCheck %s --check-prefix=SEALED
 *)
 
-let theory Gauge = sig
+let theory Gauge @allow(trivial_model) = sig
   let sort reading
   let spec value : (r : reading) -> u8
   let spec bump : (r : reading) -> reading
@@ -39,7 +39,7 @@ let lemma too_far (r : Gauge.reading) : unit
 (* Sealing. In the model a mark is always 3, but the axioms say only that
    it is at most 10, so a client cannot prove it is 3: what only the model
    says is not for clients. The counterexample comes from the axioms. *)
-let theory Mark = sig
+let theory Mark @allow(trivial_model) = sig
   let sort mark
   let spec score : (m : mark) -> u8
   let axiom score_small (m : mark) ensures score m <= 10

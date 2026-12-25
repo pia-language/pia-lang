@@ -1,0 +1,18 @@
+(* A concept's requirement `() -> t` is a function that takes nothing,
+   called by its name, and `let make () : t` meets it (#1813).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let meta mk (t : type) : concept = sig
+  let make : () -> t
+end
+
+let make () : u32 = 7
+
+let pick (t : type where mk t) (x : t) (b : bool) : t = if b then x else make
+
+(*
+// CHECK: 0 failed, 0 skipped
+*)
+let use () : u32
+  ensures result = 7
+= pick 3u32 false

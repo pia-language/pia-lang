@@ -1,0 +1,45 @@
+(* Pia.Crypto.Message, Pia.Crypto.Sha256, Pia.Crypto.Sha512 and
+   Pia.Crypto.Keccak: every goal is proved, with nothing accepted unproved.
+   Each hash writes what its standard defines, for every message, wherever
+   the program cuts it in two.
+// RUN: mkdir -p %t
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Message.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Sha256.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Sha512.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Keccak.pia
+// RUN: FileCheck --check-prefix=MSG %s < %S/../../lib/Pia/Crypto/message.goals
+// RUN: FileCheck --check-prefix=S256 %s < %S/../../lib/Pia/Crypto/sha256.goals
+// RUN: FileCheck --check-prefix=S512 %s < %S/../../lib/Pia/Crypto/sha512.goals
+// RUN: FileCheck --check-prefix=KECCAK %s < %S/../../lib/Pia/Crypto/keccak.goals
+// RUN: FileCheck --check-prefix=IMSG %s < %t/Pia.Crypto.Message.Messages.piai
+// RUN: FileCheck --check-prefix=I256 %s < %t/Pia.Crypto.Sha256.Sha256.piai
+// RUN: FileCheck --check-prefix=I512 %s < %t/Pia.Crypto.Sha512.Sha512.piai
+// RUN: FileCheck --check-prefix=IKECCAK %s < %t/Pia.Crypto.Keccak.Keccak.piai
+*)
+
+(*
+// MSG-NOT: failed
+// MSG: 22 proved, 0 failed, 0 skipped
+// S256-NOT: failed
+// S256: 218 proved, 0 failed, 0 skipped
+// S512-NOT: failed
+// S512: 276 proved, 0 failed, 0 skipped
+// KECCAK-NOT: failed
+// KECCAK: 502 proved, 0 failed, 0 skipped
+*)
+
+(*
+// IMSG: {{^}}  let theory Bytes @modelled
+*)
+
+(*
+// I256: {{^}}  let hash : (m : [u8]) -> (d : out mutable [u8]) -> unit requires len m <= 1152921504606846975 && len d = 32 ensures len d = old (len d) ensures forall (i in 0 .. 32). d.[i] = digest m i
+*)
+
+(*
+// I512: {{^}}  let hash : (t : type where Pia.Crypto.Message.Message t) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (d : out mutable [u8]) -> unit requires fits<t> x && Pia.Crypto.Message.split<t> x p m && len d = 64 ensures len d = old (len d) ensures forall (i in 0 .. 64). d.[i] = digest<t> x i
+*)
+
+(*
+// IKECCAK: {{^}}  let shake : (t : type where Pia.Crypto.Message.Message t) -> (r : u8) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (d : out mutable [u8]) -> unit requires fits<t> r x && Pia.Crypto.Message.split<t> x p m && len d <= 1048576 ensures len d = old (len d) ensures forall (i in 0 .. len d). d.[i] = output<t> r x i
+*)

@@ -184,6 +184,47 @@ static std::string spellTuples(llvm::StringRef name) {
   return out;
 }
 
+std::string asWritten(llvm::StringRef text,
+                      const std::map<std::string, std::string> &standIns) {
+  auto inName = [](char c) {
+    return llvm::isAlnum(c) || c == '_' || c == '\'';
+  };
+  std::string out;
+  bool quoted = false; // inside a name the message quotes, 'max<t'>'
+  int depth = 0;       // inside the brackets of a type in it
+  while (!text.empty()) {
+    llvm::StringRef word = text.take_while(inName);
+    text = text.drop_front(word.size());
+    llvm::StringRef name = word.ltrim('\'');
+    bool opens = name.size() != word.size();
+    out += word.drop_back(name.size()).str();
+    quoted ^= opens;
+    if (opens)
+      depth = 0;
+    // Outside quotes, and in a type's brackets, a last quote is part of the
+    // stand-in's name. Otherwise it closes what the message quotes.
+    auto param = standIns.end();
+    llvm::StringRef close;
+    if (name.ends_with("'")) {
+      if (!quoted || depth > 0) {
+        param = standIns.find(name.str());
+      } else {
+        param = standIns.find(name.drop_back().str());
+        close = "'";
+        quoted = false;
+      }
+    }
+    out += param == standIns.end() ? name.str() : cat(param->second, close);
+    if (!text.empty()) {
+      char c = text.front();
+      depth += c == '<' || c == '[' ? 1 : c == '>' || c == ']' ? -1 : 0;
+      out += c;
+      text = text.drop_front();
+    }
+  }
+  return out;
+}
+
 std::string typeName(mlir::Type t) {
   if (!t) return "?";
   if (mlir::isa<mlir::NoneType>(t)) return "unit";

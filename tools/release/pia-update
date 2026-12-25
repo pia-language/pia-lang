@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs or updates the prebuilt pia, piac, pia-lsp and pia-cert from the moving
 # `latest` GitHub prerelease that CI publishes from main (.github/workflows/ci.yml,
-# job publish-latest), so nobody has to build LLVM, MLIR and Z3 to use them.
+# jobs publish-latest-linux and publish-latest-macos), so nobody has to build LLVM, MLIR and Z3 to use them.
 #
 #   pia-update            download and install if the release changed
 #   pia-update --check    say whether an update is waiting; exit 1 if so

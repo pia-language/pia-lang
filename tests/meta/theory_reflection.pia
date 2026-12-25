@@ -5,13 +5,13 @@
 *)
 @trusted
 
-let theory Clock = sig
+let theory Clock @allow(trivial_model) = sig
   let sort tick
   let spec count : (t : tick) -> u32
   let axiom count_small (t : tick) ensures count t <= 9
 end
 
-let theory Wire = sig
+let theory Wire @allow(trivial_model) = sig
   let sort frame
   let spec size : (f : frame) -> u8
   let axiom size_small (f : frame) ensures size f <= 64

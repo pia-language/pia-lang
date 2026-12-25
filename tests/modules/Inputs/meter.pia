@@ -6,7 +6,7 @@ interface Meters = sig
   let theory Meter
 end
 
-let theory Meter = sig
+let theory Meter @allow(trivial_model) = sig
   let sort tick
   let spec count : (t : tick) -> u32
   let axiom count_small (t : tick) ensures count t <= 1000

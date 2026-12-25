@@ -1,0 +1,23 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//tools:copts.bzl", "PIA_COPTS")
+
+# Pia sessions in another program: a C interface (ADR 0139,
+# docs/embedding.md).
+cc_library(
+    name = "embed",
+    srcs = [
+        "Embed.cpp",
+        "Stack.cpp",
+        "Stack.h",
+    ],
+    hdrs = ["pia.h"],
+    copts = PIA_COPTS,
+    strip_include_prefix = "/src",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/repl",
+        "//src/support:cat",
+        "//src/verify:solve",
+        "@llvm-project//llvm:Support",
+    ],
+)

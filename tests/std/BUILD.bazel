@@ -1,6 +1,7 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tests/lit:lit.bzl", "lit_tests")
+load("//tools:copts.bzl", "PIA_COPTS")
 load("//tools/piac:pia.bzl", "pia_binary", "pia_library", "pia_test", "pia_test_harness")
 load("//tools/piac:targets.bzl", "PIAC_TARGET_FLAGS", "PIA_TARGETS")
 
@@ -41,6 +42,19 @@ filegroup(
         "//lib/Pia/Core:ratio",
         "//lib/Pia/Core:result",
         "//lib/Pia/Core:utf8",
+        "//lib/Pia/Crypto:keccak",
+        "//lib/Pia/Crypto:message",
+        "//lib/Pia/Crypto:sha256",
+        "//lib/Pia/Crypto:sha512",
+        "//lib/Pia/Crypto/Ed25519:curve",
+        "//lib/Pia/Crypto/Ed25519:field",
+        "//lib/Pia/Crypto/Ed25519:limbs",
+        "//lib/Pia/Crypto/Ed25519:scalar",
+        "//lib/Pia/Crypto/Ed25519:verify",
+        "//lib/Pia/Crypto/MlDsa:decode",
+        "//lib/Pia/Crypto/MlDsa:ring",
+        "//lib/Pia/Crypto/MlDsa:sample",
+        "//lib/Pia/Crypto/MlDsa:verify",
         "//lib/Pia/Float:attention",
         "//lib/Pia/Float:error",
         "//lib/Pia/Float:exp",
@@ -137,6 +151,7 @@ filegroup(
         "//lib/Pia/Coro:stack",
         "//lib/Pia/Math:cost",
         "//lib/Pia/Math:log",
+        "//lib/Pia/Test:arb",
         "//lib/Pia/Test:gen",
         "//lib/Pia/Theory:assoc",
         "//lib/Pia/Theory:sorted",
@@ -157,6 +172,8 @@ lit_tests(
         "Inputs/hof_overloads.pia",
         "Inputs/process_misuse.pia",
         "Inputs/qualified_concept_args.pia",
+        "Inputs/arb_errors.pia",
+        "Inputs/arb_witness.pia",
         "Inputs/ratio_errors.pia",
         "Inputs/view_box_run.pia",
         "Inputs/view_box_spill_run.pia",
@@ -185,6 +202,7 @@ lit_tests(
         "//lib/Pia:Time.pia",
         "//lib/Pia:Par.pia",
         "//lib/Pia:Exec.pia",
+        "//lib/Pia/Test:Arb.pia",
         "//lib/Pia/Test:Gen.pia",
         "//lib/Pia/Theory:Assoc.pia",
         "//lib/Pia/Theory:Sorted.pia",
@@ -225,6 +243,19 @@ lit_tests(
         "//lib/Pia/Compress:Huffman.pia",
         "//lib/Pia/Compress:Inflate.pia",
         "//lib/Pia/Compress:Zlib.pia",
+        "//lib/Pia/Crypto:Keccak.pia",
+        "//lib/Pia/Crypto:Message.pia",
+        "//lib/Pia/Crypto:Sha256.pia",
+        "//lib/Pia/Crypto:Sha512.pia",
+        "//lib/Pia/Crypto/Ed25519:Curve.pia",
+        "//lib/Pia/Crypto/Ed25519:Field.pia",
+        "//lib/Pia/Crypto/Ed25519:Limbs.pia",
+        "//lib/Pia/Crypto/Ed25519:Scalar.pia",
+        "//lib/Pia/Crypto/Ed25519:Verify.pia",
+        "//lib/Pia/Crypto/MlDsa:Decode.pia",
+        "//lib/Pia/Crypto/MlDsa:Ring.pia",
+        "//lib/Pia/Crypto/MlDsa:Sample.pia",
+        "//lib/Pia/Crypto/MlDsa:Verify.pia",
         "//lib/Pia/Compress/Inflate:Ref.pia",
         "//lib/Pia/Compress/Inflate:Spec.pia",
         "//lib/Pia/Format:Safetensors.pia",
@@ -348,6 +379,18 @@ pia_test(
     deps = [
         "//lib/Pia/Core:bit",
         "//lib/Pia/Test:gen",
+    ],
+)
+
+# Pia.Test.Arb's generators and @derive(arbitrary), run (ADR 0101).
+pia_test(
+    name = "arb_cases",
+    src = "Inputs/arb_cases.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Test:arb",
     ],
 )
 
@@ -1865,6 +1908,47 @@ sh_test(
     args = ["$(rootpath :zlib_run)"],
     data = [":zlib_run"],
     target_compatible_with = PIA_TARGETS,
+)
+
+# Pia.Crypto's compiled code on its standards' examples, and beside HACL*
+# and mldsa-native.
+pia_library(
+    name = "crypto_run",
+    src = "Inputs/crypto_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Crypto:keccak",
+        "//lib/Pia/Crypto:message",
+        "//lib/Pia/Crypto:sha256",
+        "//lib/Pia/Crypto:sha512",
+        "//lib/Pia/Crypto/Ed25519:curve",
+        "//lib/Pia/Crypto/Ed25519:field",
+        "//lib/Pia/Crypto/Ed25519:limbs",
+        "//lib/Pia/Crypto/Ed25519:scalar",
+        "//lib/Pia/Crypto/Ed25519:verify",
+        "//lib/Pia/Crypto/MlDsa:decode",
+        "//lib/Pia/Crypto/MlDsa:ring",
+        "//lib/Pia/Crypto/MlDsa:sample",
+        "//lib/Pia/Crypto/MlDsa:verify",
+    ],
+)
+
+cc_test(
+    name = "crypto_run_test",
+    size = "small",
+    srcs = [
+        "Inputs/crypto_run_test.cpp",
+        "//src/sign:Vectors.inc",
+        ":crypto_run",
+    ],
+    copts = PIA_COPTS + ["-Isrc/sign"],
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//src/sign",
+        "@googletest//:gtest_main",
+        "@hacl_star//:ed25519",
+        "@mldsa_native//:mldsa65",
+    ],
 )
 
 pia_binary(

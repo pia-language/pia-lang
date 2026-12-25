@@ -1,0 +1,8 @@
+(* A proof that calls a `@refutable` lemma (tests/irgen/refutable_errors.pia). *)
+@refutable
+let lemma zero (x : u8) : unit
+  ensures x = 0
+= ()
+
+let lemma use (x : u8) : unit ensures x = 0
+= zero x

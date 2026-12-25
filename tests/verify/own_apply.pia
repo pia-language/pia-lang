@@ -1,0 +1,45 @@
+(* A program's own higher-order function may be named `apply`, as a
+   function object's function is (ADR 0044, section 4). `apply f x` is a
+   call of it, and `g x` for a function object `g` is one of the object's,
+   in its body too (#1833).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let apply (f : u64 -> u64) (w : u64) : u64 = if w = 0 then 7 else f w
+
+let constant (c : u64) : u64
+  ensures result = 7
+= apply (let [c] (i : u64) : u64 => c) 0
+
+let through (c : u64) : u64
+  ensures result = c
+= apply (let [c] (i : u64) : u64 => c) 3
+
+(* The same through a closure with a name, which is applied itself too. *)
+let named (c : u64) : u64
+  ensures result = 7
+= let g = let [c] (i : u64) : u64 => c in
+  if g 1 = c then apply g 0 else 0
+
+let plain () : u64
+  ensures result = 4
+= apply (let (i : u64) : u64 => 4) 3
+
+(* An arrow with a contract applies the closure through a wrapper. *)
+let twice (f : (x : u64) -> u64 ensures result <= 9) (w : u64) : u64
+  ensures result <= 9
+= f (f w)
+
+let capped (c : u64) : u64
+  ensures result <= 9
+= twice (let [c] (i : u64) : u64 => if c < 9 then c else 9) 3
+
+(* The other overload takes a buffer, so nothing converts by accident. *)
+let apply (f : u64 -> u64) (w : [u64]) (k : u64) : u64 = f k
+
+let slice (w : [u64]) (c : u64) : u64 =
+  apply (let [c] (i : u64) : u64 => c) w 5
+
+(*
+// CHECK: 0 failed, 0 skipped
+*)

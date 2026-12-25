@@ -247,6 +247,8 @@ class Parser {
         return moduleItem();
       // `@trusted` on a line of its own marks the whole file (ADR 0036).
       case K::Attr: {
+        if (tok().text == "@refutable")
+          return refutable();
         auto n = makeNode(N::FileAttr, loc(),
                           std::string(tok().text.substr(1)));
         take();
@@ -312,6 +314,28 @@ class Parser {
     return n;
   }
 
+  // `@refutable let lemma f params : unit requires ... ensures p = ()`: what
+  // the axioms must not imply (ADR 0102, section 3).
+  NodePtr refutable() {
+    take(); // @refutable
+    skipSeps();
+    if (!at(K::Let) || kind(1) != K::Lemma)
+      fail("'@refutable' marks a lemma, '@refutable let lemma name ...'");
+    NodePtr n = let(/*allowItem=*/true, /*allowIn=*/false);
+    size_t claims = 0;
+    for (const NodePtr &c : n->kids[2]->kids)
+      claims += c->kind == N::Ensures;
+    if (claims != 1)
+      diags_.error(n->loc, "a '@refutable' lemma has one 'ensures', the claim "
+                           "that must not follow from the axioms");
+    if (n->kids[3]->kind != N::Unit)
+      diags_.error(n->loc, "a '@refutable' lemma has no proof, since what "
+                           "shows it is a model where its claim is false: "
+                           "end it with '= ()'");
+    n->flags += " refutable";
+    return n;
+  }
+
   std::string path() {
     std::string p(expect(K::Ident, "a module path").text);
     while (at(K::Dot) && kind(1) == K::Ident) {
@@ -336,9 +360,10 @@ class Parser {
     if (at(K::Attr) || at(K::AttrOpen)) {
       theoryAttrs = attrs();
       for (const NodePtr &a : theoryAttrs->kids)
-        if (a->text != "solver")
-          diags_.error(a->loc,
-                       cat("a theory takes only @solver, not @", a->text));
+        if (a->text != "solver" && !allowsTrivialModel(*a))
+          diags_.error(a->loc, cat("a theory takes only @solver and "
+                                   "@allow(trivial_model), not @",
+                                   a->text));
     }
     expect(K::Eq, "'='");
     // `let theory Assoc = let (k : type where Eq k) (v : type) => sig ...
@@ -375,6 +400,11 @@ class Parser {
     while (!at(K::End)) {
       if (NodePtr sp = memberSplice()) {
         n->add(std::move(sp));
+        skipSeps();
+        continue;
+      }
+      if (at(K::Attr) && tok().text == "@refutable") {
+        n->add(refutable());
         skipSeps();
         continue;
       }
@@ -3011,7 +3041,17 @@ const OperatorTable &preludeOperators() {
   return table;
 }
 
+bool allowsTrivialModel(const Node &attr) {
+  return attr.text == "allow" && attr.kids.size() == 1 &&
+         attr.kids[0]->text == "trivial_model";
+}
+
 void applyTheoryAttrs(Node &theory, const Node &attrs) {
+  // `@allow(trivial_model)` is about the theory, not its members.
+  for (const NodePtr &a : attrs.kids)
+    if (allowsTrivialModel(*a))
+      theory.flags +=
+          theory.flags.empty() ? "allow_trivial_model" : " allow_trivial_model";
   for (NodePtr &m : theory.kids) {
     if (m->kind != NodeKind::LetItem || m->kids.size() < 2) continue;
     NodePtr &ret = m->kids[1];
@@ -3023,6 +3063,8 @@ void applyTheoryAttrs(Node &theory, const Node &attrs) {
     }
     Node &own = *ret->kids[1];
     for (const NodePtr &a : attrs.kids) {
+      if (allowsTrivialModel(*a))
+        continue;
       bool has = false;
       for (const NodePtr &b : own.kids) has |= b->text == a->text;
       if (!has) own.add(clone(*a));
