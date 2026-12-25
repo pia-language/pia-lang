@@ -478,7 +478,7 @@ Two concepts ([ADR 0009](adr/0009-generics-concepts-adapters.md)) say which valu
 
 Both are derived by a metaprogram over a type's fields, as `@derive(eq)` is, so user types get them without writing anything. A `@linear` allocator is `sendable` but not `shareable`. `spawn` requires its closure's captures to be `sendable` if moved and `shareable` if borrowed. That one rule is what turns the existing borrow checker into a race checker.
 
-Module-level mutable state is shared by every task in the program, so it must be `shareable`. A module-level `let mutable` of a plain type is a compile error when the module is used from more than one task. The fix is to wrap it in a `mutex` or make it `atomic`, or to keep it inside a task.
+Module-level mutable state is shared by every task in the program, so it must be `shareable`. A module-level `let mutable` of a plain type is a compile error when the module is used from more than one task. The fix is to wrap it in a `mutex` or make it `atomic`, or to keep it inside a task. For `spread` this is built. A body may not call a function that uses its module's state, even to read it. An importer does not see another module's state, so the interface marks each function that uses it `@one_task`, and the rule is the same there.
 
 ### Disjointness: FPL first
 

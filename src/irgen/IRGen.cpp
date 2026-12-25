@@ -24646,7 +24646,8 @@ class Gen {
                  cat("a spread cannot call '", r.foreign, "'", via,
                      ": iterations run at the same time, and its module says "
                      "only one task may call it (@one_task), since it may "
-                     "call a foreign function not marked @threadsafe"));
+                     "use the module's state or call a foreign function not "
+                     "marked @threadsafe"));
         else
           failAt(program, op->getLoc(),
                  cat("a spread cannot call the foreign function '", r.foreign,

@@ -612,6 +612,22 @@ bool threadsafe(const Node &item) {
   return false;
 }
 
+// Module state (ADR 0120), `let s : mutable t = e`, or a static of a generic
+// type, `let box.cache (t : type) : mutable T = e`: every task shares it.
+bool sharedStateItem(const Node &item) {
+  if (metaprogramItem(item) || item.kids.size() < 4 ||
+      item.kids[1]->kind != N::RetAnnot || item.kids[1]->kids.empty() ||
+      item.kids[1]->kids[0]->kind != N::Annot ||
+      item.kids[1]->kids[0]->kids[0]->text != "mutable")
+    return false;
+  return std::all_of(item.kids[0]->kids.begin(), item.kids[0]->kids.end(),
+                     [](const NodePtr &p) {
+                       return p->kind == N::Param && !p->kids.empty() &&
+                              p->kids[0]->kids.size() > 1 &&
+                              p->kids[0]->kids[1]->kind == N::TypeKind;
+                     });
+}
+
 // The names an item uses, as names and as types.
 void namesIn(const Node &root, std::set<std::string> &out,
              const std::set<std::string> &rootBound = {}) {
@@ -1025,6 +1041,8 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
     std::string &w = why[keyOf(*item)];
     if (oneTask && hasWord(item->flags, "one_task"))
       w = cat("'", item->text, "', which its module keeps to one task");
+    if (oneTask && w.empty() && sharedStateItem(*item))
+      w = cat("the module state '", item->text, "'");
     if (!oneTask && w.empty() && hasWord(item->flags, "trusted"))
       w = cat("the contract of '", item->text, "', which its module trusts");
     if (w.empty() && item->kids.size() > 3) {

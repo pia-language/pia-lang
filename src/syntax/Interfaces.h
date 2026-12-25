@@ -71,7 +71,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
 std::map<std::string, std::string> trustedContracts(const Node &resolved);
 
 // The functions of `resolved` that may call a foreign function not declared
-// `@threadsafe`, each with what it calls to get there, found the same way.
+// `@threadsafe`, or that may use module state, each with what it names to get
+// there, found the same way.
 // interfaceArtifacts marks each exported one `@one_task`, so an importer's
 // spread may not call it (docs/concurrency.md, section 3).
 std::map<std::string, std::string> oneTaskFunctions(const Node &resolved);

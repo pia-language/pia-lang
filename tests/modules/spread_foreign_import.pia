@@ -1,4 +1,4 @@
-(* Across modules (#1714): an interface marks `@one_task` each function that
+(* Across modules (#1714; spread_state_import.pia is for module state): an interface marks `@one_task` each function that
    may call a foreign function not declared `@threadsafe`, and an importer's
    spread may not call it.
 // RUN: piac --emit=interface -o %t %S/Inputs/dice.pia
