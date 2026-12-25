@@ -4488,6 +4488,12 @@ public:
       }
       return either;
     }
+    // A conversion that neither wraps nor saturates is its operand, exact.
+    if (auto c = mlir::dyn_cast<ConvertOp>(op))
+      return c.getOverflow() == OverflowMode::wrap ||
+                     c.getOverflow() == OverflowMode::saturate
+                 ? std::optional(rangeOf(type))
+                 : everywhere(c.getInput());
     auto mode = arithMode(op);
     if (!mode)
       return std::nullopt;
@@ -4496,6 +4502,16 @@ public:
       return rangeOf(type);
     std::optional<Interval> a = everywhere(op->getOperand(0));
     std::optional<Interval> c = everywhere(op->getOperand(1));
+    // `x & 0xFF` lies in 0 .. 255 whatever x is.
+    if (mlir::isa<BAndOp>(op)) {
+      std::optional<Interval> masked;
+      for (const std::optional<Interval> &m : {a, c})
+        if (m && !m->first.isNegative() &&
+            (!masked || m->second.slt(masked->second)))
+          masked = Interval{APInt(192, 0), m->second};
+      if (masked)
+        return masked;
+    }
     if (!a || !c)
       return std::nullopt;
     if (mlir::isa<DivOp, RemOp>(op) &&
@@ -7325,8 +7341,17 @@ public:
           d.values[arg] = v;
           // On a path that does not reach the loop, or its back edge, what
           // is carried may be outside its type (#1843).
-          if (maybeOutside(src))
+          // The invariant is proved, and what it calls is unfolded, on that
+          // path: guarded by it, a call of the invariant's is the term the
+          // body's own calls are, where the value held to its type is
+          // another (#1881). A spec function's proof has no such goals.
+          if (maybeOutside(src)) {
             d.computed.insert(arg);
+            if (Value path = isSpecFunction(fn_) ? Value() : typedOn(src)) {
+              d.onPath.insert(arg);
+              d.path = path;
+            }
+          }
         }
       }
       // `old` inside reads the memory on entry, as it does outside.
@@ -7561,8 +7586,17 @@ public:
           d.values[arg] = v;
           // On a path that does not reach the loop, or its back edge, what
           // is carried may be outside its type (#1843).
-          if (maybeOutside(src))
+          // The invariant is proved, and what it calls is unfolded, on that
+          // path: guarded by it, a call of the invariant's is the term the
+          // body's own calls are, where the value held to its type is
+          // another (#1881). A spec function's proof has no such goals.
+          if (maybeOutside(src)) {
             d.computed.insert(arg);
+            if (Value path = isSpecFunction(fn_) ? Value() : typedOn(src)) {
+              d.onPath.insert(arg);
+              d.path = path;
+            }
+          }
         }
       }
       // `old` inside reads the memory on entry, as it does outside.

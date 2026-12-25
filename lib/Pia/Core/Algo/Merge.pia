@@ -72,4 +72,5 @@ let merge (t : type where Pia.Core.Order.Eq t) (dst : out mutable [t]) (xs : [t]
       assert (forall (v : t). P.occurrences ys v (j + 1) = P.occurrences ys v j + (if same ys.[j] v then 1 else 0));
       j <- j + 1)
   done;
-  assert i = len xs && j = len ys
+  assert i = len xs;
+  assert j = len ys

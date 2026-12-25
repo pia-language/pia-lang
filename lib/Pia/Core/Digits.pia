@@ -74,7 +74,8 @@ let lemma prepend (xs : [u8]) (i : usize) (j : usize) (b : int) : unit
     assert dval xs i (j - 1) b = a * p + r;
     assert dval xs i j b = (a * p + r) * b + x;
     assert dval xs (i + 1) j b = r * b + x;
-    assert pow b (j - i - 1) = b * p)
+    assert pow b (j - i - 1) = b * p;
+    assert dval xs i j b = xs.[i] * pow b (j - i - 1) + dval xs (i + 1) j b)
   else (
     assert j = i + 1;
     assert dval xs i j b = xs.[i];
