@@ -37,6 +37,7 @@ let find_cap (t : type where Same t) (xs : [t]) (x : t) (spec w : usize) : usize
     (if same xs.[i] x then found <- i else ());
     i <- i + 1
   done;
+  assert i = len xs;
   Pia.Math.Cost.runs_cap xs 0 (len xs) (len xs) (let [x] (e : t) : usize => cost of same e x) w;
   found
 
@@ -59,15 +60,15 @@ let find_top (t : type where Same t) (xs : [t]) (x : t) : usize
 
 (* find_cap proves once, for every type, its requires made on both
    counters; find8 meets both copies.
-// CHECK: cost_cap.pia:40:3: proved: the precondition of 'Pia.Math.Cost.runs_cap<t, [[ONE:.*]]>' holds [generic]
+// CHECK: cost_cap.pia:41:3: proved: the precondition of 'Pia.Math.Cost.runs_cap<t, [[ONE:.*]]>' holds [generic]
 // CHECK-NOT: [[ONE]]
-// CHECK: cost_cap.pia:40:3: proved: the precondition of 'Pia.Math.Cost.runs_cap<t, {{.*}}>' holds [generic]
+// CHECK: cost_cap.pia:41:3: proved: the precondition of 'Pia.Math.Cost.runs_cap<t, {{.*}}>' holds [generic]
 // CHECK: cost_cap.pia:26:3: proved: the cost on calls is within its bound [generic]
 // CHECK: cost_cap.pia:27:3: proved: the cost on iterations is within its bound [generic]
-// CHECK: cost_cap.pia:58:3: proved: the precondition of 'find_cap<t>' holds [generic]
-// CHECK: cost_cap.pia:56:3: proved: the cost on calls is within its bound [generic]
-// CHECK: cost_cap.pia:57:3: proved: the cost on iterations is within its bound [generic]
-// CHECK: cost_cap.pia:45:3: proved: the precondition of 'find_cap<u8>' holds
+// CHECK: cost_cap.pia:59:3: proved: the precondition of 'find_cap<t>' holds [generic]
+// CHECK: cost_cap.pia:57:3: proved: the cost on calls is within its bound [generic]
+// CHECK: cost_cap.pia:58:3: proved: the cost on iterations is within its bound [generic]
+// CHECK: cost_cap.pia:46:3: proved: the precondition of 'find_cap<u8>' holds
 // CHECK: 'find_cap<u8>' is an instance of the generic proof of 'find_cap' [generic]
 // CHECK: 0 failed
 // BAD: cost_cap_bad.pia:33:3: failed: the precondition of 'find_cap<u16>' holds
