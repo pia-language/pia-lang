@@ -1,6 +1,6 @@
 """Exports of a session that imports a compiled module (docs/embedding.md).
 
-    python3 tests/embed/export_modules_test.py path/to/export_modules \
+    python3 tests/embedding/export_modules_test.py path/to/export_modules \
         path/to/piac module.pia [piac target flags...]
 """
 

@@ -37,7 +37,7 @@ filegroup(
         "Inputs/tally_statics.pia",
     ],
     visibility = [
-        "//tests/embed:__pkg__",
+        "//tests/embedding:__pkg__",
         "//tests/repl:__pkg__",
     ],
 )

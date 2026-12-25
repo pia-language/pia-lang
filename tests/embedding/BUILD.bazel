@@ -1,0 +1,76 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_test")
+load("@rules_python//python:defs.bzl", "py_test")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+# The C interface of an embedded session (src/embed/pia.h), used from C.
+cc_test(
+    name = "embed_test",
+    srcs = ["embed_test.c"],
+    linkopts = ["-lpthread"],
+    deps = ["//src/embed"],
+)
+
+cc_test(
+    name = "export_test",
+    srcs = ["export_test.c"],
+    linkopts = ["-lpthread"],
+    deps = ["//src/embed"],
+)
+
+cc_test(
+    name = "fork_test",
+    srcs = ["fork_test.c"],
+    linkopts = ["-lpthread"],
+    deps = ["//src/embed"],
+)
+
+# Exports that use a module piac compiled for this machine.
+cc_binary(
+    name = "export_modules",
+    testonly = True,
+    srcs = ["export_modules.c"],
+    linkopts = ["-lpthread"],
+    deps = ["//src/embed"],
+)
+
+py_test(
+    name = "export_modules_test",
+    srcs = ["export_modules_test.py"],
+    args = [
+        "$(rootpath :export_modules)",
+        "$(rootpath //tools/piac)",
+        "tests/modules/Inputs/tally_statics.pia",
+    ] + select({
+        "//tools/piac:linux_x86_64": [
+            "--target=x86_64-unknown-linux-gnu",
+            "--cpu=x86-64-v3",
+        ],
+        "//conditions:default": [
+            "--target=arm64-apple-macosx14.0.0",
+            "--cpu=apple-m1",
+        ],
+    }),
+    data = [
+        ":export_modules",
+        "//tests/modules:import_inputs",
+        "//tools/piac",
+    ],
+    main = "export_modules_test.py",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# The C on the docs page, as the reader sees it. The later blocks are compiled
+# and not run.
+genrule(
+    name = "doc_example_c",
+    srcs = ["//docs:embedding.md"],
+    outs = ["doc_example.c"],
+    cmd = "awk '/^```c$$/ {on = 1; next} /^```$$/ {on = 0} on' $< > $@",
+)
+
+cc_test(
+    name = "doc_example_test",
+    srcs = ["doc_example.c"],
+    linkopts = ["-lpthread"],
+    deps = ["//src/embed"],
+)
