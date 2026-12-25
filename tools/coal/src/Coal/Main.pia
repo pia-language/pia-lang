@@ -44,7 +44,11 @@ Coal.Text.word "m_usage" "usage: coal new <folder>\n       coal build [--jobs=<n
 Coal.Text.word "m_no_toml" "coal: there is no coal.toml in this folder; `coal new <folder>` makes a package\n"
 Coal.Text.word "m_toml" "coal.toml:"
 Coal.Text.word "m_colon" ": "
-Coal.Text.word "m_later" "coal: this coal does not build a package with dependencies or accepted goals yet\n"
+Coal.Text.word "m_later" "coal: this coal does not build a package with dependencies yet\n"
+Coal.Text.word "m_empty" "coal: coal.toml cannot be read, or is 64 KiB or more\n"
+Coal.Text.word "m_accept" "coal: accepted unproved in coal.toml: "
+Coal.Text.word "m_accepts" "coal: coal.toml accepts the goals of "
+Coal.Text.word "m_nowhere" ", which is no function of the package's modules\n"
 Coal.Text.word "m_memory" "coal: out of memory\n"
 Coal.Text.word "m_link" "coal: the link failed\n"
 Coal.Text.word "m_no_main" "coal: the package has no main in coal.toml, so there is nothing to run\n"
@@ -52,6 +56,7 @@ Coal.Text.word "m_modules" " modules, "
 Coal.Text.word "m_compiled" " compiled; "
 Coal.Text.word "m_goals" " new goals, "
 Coal.Text.word "m_solved" " solved; every goal has a signed proof\n"
+Coal.Text.word "m_others" " solved; every goal but the accepted ones has a signed proof\n"
 Coal.Text.word "m_built" "coal: built "
 Coal.Text.word "t_read" "this is not TOML that coal reads"
 Coal.Text.word "t_table" "there is no such table in a coal.toml"
@@ -216,20 +221,26 @@ let link (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Comm
         Coal.Path.clear q; Coal.Path.part q k_link_key;
         Coal.Path.save q key)))
 
-(* Reads coal.toml into text, and p from it: its length, or 0 once what is
-   wrong was said. *)
-let read_package (text : inout mutable [u8; 65536]) (p : out mutable Coal.Package.package) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) : int{0..65536}
-  ensures (result > 0 ==> Coal.Package.good_package text.[0 .. result] p)
+(* How long coal.toml is, or 0 if it is no use, and how many goals it
+   accepts. *)
+let sizes = type { n : int{0..65535}; waivers : int{0..256} }
+
+(* Reads coal.toml into text, and p and ws from it. What is wrong with it is
+   said here. *)
+let read_package (text : inout mutable [u8; 65536]) (p : out mutable Coal.Package.package) (ws : inout mutable [Coal.Package.waiver; 256]) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) : sizes
+  ensures result.n > 0 ==> Coal.Package.good_package text.[0 .. result.n] p
+  ensures result.n > 0 ==> (forall (i in 0 .. result.waivers). Coal.Package.good_waiver text.[0 .. result.n] ws.[i])
 = let ds : mutable [Coal.Package.dependency; 64] = zeros in
-  let ws : mutable [Coal.Package.waiver; 256] = zeros in
   Coal.Path.clear q; Coal.Path.part q k_toml;
+  let there = Coal.Path.exists' q in
   let n = Coal.Path.load q text in
-  if n = 0 || n >= 65536 then
-    (Coal.Site.say err m_no_toml; none_in p; 0)
+  if n >= 65536 then
+    ((if there then Coal.Site.say err m_empty else Coal.Site.say err m_no_toml); none_in p; { n = 0; waivers = 0 })
   else
     (match Coal.Package.read text.[0 .. n] p ds ws with
      | Ok c ->
-       if c.dependencies > 0 || c.waivers > 0 then (Coal.Site.say err m_later; 0) else n
+       if c.dependencies > 0 then (Coal.Site.say err m_later; { n = 0; waivers = 0 })
+       else { n = n; waivers = c.waivers }
      | Err e ->
        (match e with
         | At x ->
@@ -238,7 +249,7 @@ let read_package (text : inout mutable [u8; 65536]) (p : out mutable Coal.Packag
            Coal.Site.say err m_colon;
            say_trouble err x.what;
            Coal.Site.say err k_line;
-           0)))
+           { n = 0; waivers = 0 })))
 
 let none_in (p : out mutable Coal.Package.package) : unit
 = let s : Coal.Toml.span = { lo = 0; hi = 0 } in
@@ -249,7 +260,8 @@ let report (p : Coal.Plan.plan) (t : Coal.Prove.tally) (err : Pia.Sys.Fs.file) :
   Coal.Site.say_number err p.count; Coal.Site.say err m_modules;
   Coal.Site.say_number err t.compiled; Coal.Site.say err m_compiled;
   Coal.Site.say_number err t.goals; Coal.Site.say err m_goals;
-  Coal.Site.say_number err t.solved; Coal.Site.say err m_solved
+  Coal.Site.say_number err t.solved;
+  (if p.leave_count > 0 then Coal.Site.say err m_others else Coal.Site.say err m_solved)
 
 let add_if (proved : bool) (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
   requires len buf >= 1048576 && len buf <= 4000000000
@@ -281,16 +293,43 @@ let prove_all (s : Coal.Site.site) (p : Coal.Plan.plan) (w : inout mutable Coal.
   done;
   good
 
+(* Takes the goals that coal.toml accepts into the plan, and says each one
+   and its reason, at every build. *)
+let accept_all (toml : [u8]) (ws : [Coal.Package.waiver]) (p : inout mutable Coal.Plan.plan) (err : Pia.Sys.Fs.file) : bool
+  requires forall (i in 0 .. len ws). Coal.Package.good_waiver toml ws.[i]
+= let good : mutable bool = true in
+  for i in 0 .. len ws
+    invariant len p.text = 1048576 && len p.units = 1024 && len p.edges = 8192 && p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
+  do
+    let x = ws.[i] in
+    Coal.Package.good_waiver_is toml x;
+    Coal.Toml.plain_is toml x.goal;
+    Coal.Toml.plain_is toml x.reason;
+    let goal = toml.[x.goal.lo .. x.goal.hi] in
+    let taken = Coal.Plan.accept p goal in
+    (if taken then Coal.Site.say err m_accept else Coal.Site.say err m_accepts);
+    Coal.Site.say err goal;
+    (if taken then (
+       Coal.Site.say err m_colon;
+       Coal.Site.say err toml.[x.reason.lo .. x.reason.hi];
+       Coal.Site.say err k_line)
+     else Coal.Site.say err m_nowhere);
+    (if taken = false then good <- false)
+  done;
+  good
+
 (* Proves the package's modules, and links its program if asked and it has
    one. *)
-let build (linking : bool) (jobs : int{1..64}) (name : [u8]) (modules : [u8]) (main' : [u8]) (library : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : bool
+let build (linking : bool) (jobs : int{1..64}) (toml : [u8]) (ws : [Coal.Package.waiver]) (name : [u8]) (modules : [u8]) (main' : [u8]) (library : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : bool
   requires len buf >= 1048576 && len buf <= 4000000000
+  requires forall (i in 0 .. len ws). Coal.Package.good_waiver toml ws.[i]
   ensures len buf = old (len buf)
 = let s : mutable Coal.Site.site = Coal.Site.fresh in
   let text : mutable [u8; 1048576] = zeros in
   let units : mutable [Coal.Plan.unit_of; 1024] = zeros in
   let edges : mutable [Coal.Order.edge; 8192] = zeros in
-  let p : mutable Coal.Plan.plan = { text = text; used = 0; units = units; count = 0; edges = edges; edge_count = 0; good = true } in
+  let leaves : mutable [Coal.Plan.leave; 256] = zeros in
+  let p : mutable Coal.Plan.plan = { text = text; used = 0; units = units; count = 0; edges = edges; edge_count = 0; leaves = leaves; leave_count = 0; good = true } in
   let said : mutable [u8; 524288] = zeros in
   let ends : mutable [u32; 4096] = zeros in
   let last : mutable [u16; 64] = zeros in
@@ -301,6 +340,7 @@ let build (linking : bool) (jobs : int{1..64}) (name : [u8]) (modules : [u8]) (m
   else (
     s.jobs <- jobs;
     if Coal.Build.discover s p b q modules library env err buf = false then false
+    else if accept_all toml ws p err = false then false
     else if Coal.Build.arrange p w err = false then false
     else if Coal.Build.interfaces s p w b q env err buf = false then false
     else (
@@ -407,7 +447,9 @@ let on_package (x : wish) (args : [[u8]]) (env : [[u8]]) (err : Pia.Sys.Fs.file)
 = let text : mutable [u8; 65536] = zeros in
   let none : Coal.Toml.span = { lo = 0; hi = 0 } in
   let p : mutable Coal.Package.package = { name = none; version = none; modules = none; main = none } in
-  let n = read_package text p q err in
+  let ws : mutable [Coal.Package.waiver; 256] = zeros in
+  let read = read_package text p ws q err in
+  let n = read.n in
   if n = 0 then 1
   else (
     Coal.Package.good_package_is text.[0 .. n] p;
@@ -421,7 +463,7 @@ let on_package (x : wish) (args : [[u8]]) (env : [[u8]]) (err : Pia.Sys.Fs.file)
     let running = (match x.what with | Run -> true | _ -> false) in
     if is_name name = false then (Coal.Site.say err n_bad; 1)
     else if running && p.main.lo = p.main.hi then (Coal.Site.say err m_no_main; 1)
-    else if build linking x.jobs name text.[p.modules.lo .. p.modules.hi] text.[p.main.lo .. p.main.hi] library.[0 .. l] env err q buf = false then 1
+    else if build linking x.jobs text.[0 .. n] ws.[0 .. read.waivers] name text.[p.modules.lo .. p.modules.hi] text.[p.main.lo .. p.main.hi] library.[0 .. l] env err q buf = false then 1
     else if running then run_program name args x.rest env q
     else 0)
 

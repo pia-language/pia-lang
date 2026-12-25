@@ -297,6 +297,17 @@ let hash_faces (p : Coal.Plan.plan) (m : u32) (list : [u8]) (all : inout mutable
   done;
   n
 
+(* Adds the functions of m whose unproved goals are accepted, each after a
+   space, so that a change to them makes the module again. *)
+let add_leaves (p : Coal.Plan.plan) (m : u32) (all : inout mutable [u8; 65536]) (at : usize) : usize
+= let n : mutable usize = at in
+  for i in 0 .. p.leave_count do
+    if i < len p.leaves && p.leaves.[i].user = m then (
+      let k = Coal.Text.put all n k_space in
+      n <- Coal.Text.put all k (Coal.Plan.said p p.leaves.[i].function))
+  done;
+  n
+
 (* Works out module m's two hashes, once its interfaces are written. *)
 let hash_module (s : Coal.Site.site) (p : Coal.Plan.plan) (m : u32) (w : inout mutable work) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : bool
   requires len buf >= 1048576 && len buf <= 4000000000
@@ -325,8 +336,9 @@ let hash_module (s : Coal.Site.site) (p : Coal.Plan.plan) (m : u32) (w : inout m
         let o3 = Coal.Text.put all o2 d in
         let o4 = add_imports p m w.faces all o3 in
         let o5 = Coal.Text.put all o4 (file_of p m) in
-        if o5 > 65536 || read = false then false
-        else (put_hash w.objects m all.[0 .. o5]; true))))
+        let o6 = add_leaves p m all o5 in
+        if o6 > 65536 || read = false then false
+        else (put_hash w.objects m all.[0 .. o6]; true))))
 
 Coal.Text.word "m_hash" "coal: cannot read the interfaces or the file of "
 

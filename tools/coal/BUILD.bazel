@@ -329,3 +329,13 @@ sh_test(
     ],
     target_compatible_with = PIA_TARGETS,
 )
+
+# What coal says about a coal.toml with something wrong in it.
+sh_test(
+    name = "package_test",
+    size = "small",
+    srcs = ["tests/package_test.sh"],
+    args = ["$(rootpath :coal)"],
+    data = [":coal"],
+    target_compatible_with = PIA_TARGETS,
+)

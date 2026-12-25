@@ -12,10 +12,13 @@ interface Plan = sig
   let words = type { lo : u32; hi : u32 } where lo <= hi && hi <= 1048576
   (** A module: its name, its file and whether it is the library's. *)
   let unit_of = type { name : words; file : words; library : bool }
+  (** A function whose unproved goals coal.toml accepts. *)
+  let leave = type { user : u32; function : words }
   let plan = type {
     text : [u8]; used : u32;
     units : [unit_of]; count : u32;
     edges : [Coal.Order.edge]; edge_count : u32;
+    leaves : [leave]; leave_count : u32;
     good : bool   (** whether everything fitted *)
   } where len text = 1048576 && len units = 1024 && len edges = 8192 && used <= 1048576 && count <= 1024 && edge_count <= 8192
   (** The words w of p; none if there are no such places. *)
@@ -52,6 +55,11 @@ interface Plan = sig
       | Import w -> w.hi <= len b && old at < at
       | Interface w -> w.hi <= len b && old at < at
       | Blank -> old at < at)
+  (** Accepts the unproved goals of the function that `goal` names, as
+      `Tally.Main.half`. False if the package has no such module, or names
+      no function, or there is no room. *)
+  let accept : (p : inout mutable plan) -> (goal : [u8]) -> bool
+    ensures p.count = old p.count
   (** Adds an edge, that user imports used. *)
   let connect : (p : inout mutable plan) -> (user : u32) -> (used : u32) -> unit
     ensures p.count = old p.count
@@ -237,6 +245,29 @@ let next_line (b : [u8]) (at : inout mutable usize) : line
     else if starts b from k_interface && from + 10 <= e then
       Interface { lo = from + 10; hi = word_end b (from + 10) e }
     else Blank)
+
+(* Where the last part of a goal's name starts: past its last dot. *)
+let last_part (w : [u8]) : usize
+  ensures result <= len w
+= let i : mutable usize = len w in
+  while i > 0 && w.[i - 1] <> 46
+    invariant i <= len w
+    decreases i
+  do i <- i - 1 done;
+  i
+
+let accept (p : inout mutable plan) (goal : [u8]) : bool
+= let k = last_part goal in
+  let m = if k = 0 then p.count else find p goal.[0 .. k - 1] in
+  let at0 : usize = p.used in
+  let at1 = Coal.Text.put p.text at0 goal.[k .. len goal] in
+  if k = len goal || m >= p.count || m >= 1024 || at1 > 1048576 || p.leave_count >= 256 || p.leave_count >= len p.leaves then false
+  else if p.units.[m].library then false
+  else (
+    p.leaves.[p.leave_count] <- { user = m; function = { lo = at0; hi = at1 } };
+    p.used <- at1;
+    p.leave_count <- p.leave_count + 1;
+    true)
 
 let connect (p : inout mutable plan) (user : u32) (used : u32) : unit
 = if p.edge_count = 8192 then p.good <- false

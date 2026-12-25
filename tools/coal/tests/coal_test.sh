@@ -113,6 +113,39 @@ says "src/Tally/Main.pia:6:3: unproved: the value fits in u8"
 says "unproved"
 [ ! -e build/bin/tally ] || fail "it linked an unproved program"
 
+# A loop with no measure is nothing that a solver can prove. It builds once
+# coal.toml accepts it with a reason, which every build says, and the object
+# names it.
+cat >src/Tally/Main.pia <<'EOF'
+module Tally.Main
+
+let half (n : u32) : u32
+= let x : mutable u32 = n in
+  while x > 100 do x <- x / 2 done;
+  x
+
+let main (args : [[u8]]) : u8
+= if half 400 <= 200 then 7 else 0
+EOF
+run 1 build --library="$library"
+says "the loop terminates"
+cp coal.toml plain.toml
+printf '\n[[allow-unproved]]\ngoal = "Tally.Main.half"\nreason = "it halves"\n' >>coal.toml
+for compiled in 1 0; do
+  run 7 run --library="$library"
+  says "coal: accepted unproved in coal.toml: Tally.Main.half: it halves"
+  says ", $compiled compiled"
+  says "every goal but the accepted ones has a signed proof"
+done
+pia-cert dump build/obj/program.o >"$work/log"
+says "trusted unproved at 5:3 in 'half': the loop terminates"
+sed 's/Main.half/Mian.half/' coal.toml >m
+mv m coal.toml
+run 1 build --library="$library"
+says "coal.toml accepts the goals of Tally.Mian.half, which is no function"
+mv plain.toml coal.toml
+run 1 build --library="$library"
+
 # Imports in a circle are named.
 cat >src/Tally/Other.pia <<'EOF'
 module Tally.Other : Other

@@ -49,6 +49,7 @@ Coal.Text.word "k_proofs_at" "--proofs="
 Coal.Text.word "k_local_key" "--local-key="
 Coal.Text.word "k_check_proofs" "--check-proofs"
 Coal.Text.word "k_solve" "--solve"
+Coal.Text.word "k_accept" "--allow-unproved="
 Coal.Text.word "k_o" "-o"
 Coal.Text.word "k_iface_path" "--iface-path=build/iface"
 Coal.Text.word "k_goals" "build/goals"
@@ -132,6 +133,20 @@ let signer (s : Coal.Site.site) (b : inout mutable Coal.Command.batch) : unit
   Coal.Hex.encode s.id hex;
   Coal.Command.part b k_signer; Coal.Command.part b hex; Coal.Command.close b
 
+(* Has piac accept the unproved goals of module m that coal.toml accepts.
+   It names them in the object's certificate, and not in the manifest. *)
+let accepted (p : Coal.Plan.plan) (m : u32) (b : inout mutable Coal.Command.batch) : unit
+  ensures b.count = old b.count
+= for i in 0 .. p.leave_count
+    invariant b.count = old b.count
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
+  do
+    if i < len p.leaves && p.leaves.[i].user = m then (
+      Coal.Command.part b k_accept;
+      Coal.Command.part b (Coal.Plan.said p p.leaves.[i].function);
+      Coal.Command.close b)
+  done
+
 (* The command that encodes module m, and compiles it, pending. *)
 let ask_encode (s : Coal.Site.site) (p : Coal.Plan.plan) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : unit
 = Coal.Command.word b k_piac;
@@ -139,6 +154,7 @@ let ask_encode (s : Coal.Site.site) (p : Coal.Plan.plan) (m : u32) (b : inout mu
   Coal.Command.word b k_as_obj;
   Coal.Command.word b k_no_lint;
   signer s b;
+  accepted p m b;
   own p m k_objects k_pending_o q; option_at b k_obj q;
   own p m k_objects k_pending_bc q; option_at b k_bitcode q;
   own p m k_gates k_slash q; option_at b k_goals_at q;
