@@ -1297,6 +1297,15 @@ class Gen {
     }
   }
 
+  // Puts back what locals held before a branch, to make what runs when the
+  // branch is not taken. The program assigns nothing here, so the debugger
+  // is told nothing.
+  static void restoreValues(const std::vector<BindingPtr> &bs,
+                            mlir::ValueRange vs) {
+    for (size_t i = 0; i < bs.size(); ++i)
+      bs[i]->value = vs[i];
+  }
+
   // `piac -g` (#658): marks the value of local `name` for the debugger.
   // The location of the op that computes it, or of the block argument that
   // carries it into a loop, becomes `NameLoc(name, FusedLoc<{type, name}>
@@ -1312,7 +1321,8 @@ class Gen {
   // record; it names a record parameter's arguments the same way. An op
   // may hold several locals, and gets each name; a block argument keeps its
   // first, which the verifier and ScalarizeRecords read.
-  void debugName(Value v, llvm::StringRef name, Type t) {
+  void debugName(Value v, llvm::StringRef name, Type t,
+                 const Node *where = nullptr) {
     if (!options_.debugNames || contract_ || ghost_ || !v || !t ||
         name.empty() || name.starts_with("__") ||
         name.find_first_of("#$ ") != llvm::StringRef::npos)
@@ -1329,7 +1339,43 @@ class Gen {
     if (const sema::TypeResolver::TypeLowering *tl = typeLowering(t);
         tl && tl->vector)
       meta.push_back(b_.getNamedAttr("vector", b_.getStringAttr(tl->field)));
+    if (options_.debugPlaces && !computedHere(v))
+      return debugPlace(v, name, b_.getDictionaryAttr(meta),
+                        where ? loc(*where) : lineOf(v.getLoc()));
     debugPiece(v, name.str(), b_.getDictionaryAttr(meta), t);
+  }
+
+  // The line of `at`, without the names of the locals it holds.
+  static Location lineOf(Location at) {
+    if (auto line = at->findInstanceOf<mlir::FileLineColLoc>())
+      return line;
+    return at;
+  }
+
+  // Whether the op just made computes `v` and names no local yet, so that
+  // naming it says both what a local holds and from where on.
+  bool computedHere(Value v) {
+    mlir::Block *block = b_.getInsertionBlock();
+    if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v))
+      return arg.getOwner() == block && block->empty() &&
+             !arg.getLoc()->findInstanceOf<mlir::NameLoc>();
+    mlir::Operation *op = v.getDefiningOp();
+    return op->getBlock() == block &&
+           std::next(op->getIterator()) == b_.getInsertionPoint() &&
+           op->getNumResults() == 1 && op->getNumRegions() == 0 &&
+           !mlir::isa<RecordOp>(op) &&
+           !op->getLoc()->findInstanceOf<mlir::NameLoc>();
+  }
+
+  // Tells the debugger that local `name` holds `v` from here on, where `v`
+  // was computed before: `m <- b` leaves `m` what it was until it runs, and
+  // the branch that holds it may not run at all (#1853).
+  void debugPlace(Value v, llvm::StringRef name, mlir::DictionaryAttr meta,
+                  Location at) {
+    create<DebugLocalOp>(
+        mlir::NameLoc::get(b_.getStringAttr(name),
+                           mlir::FusedLoc::get(&ctx_, {at}, meta)),
+        mlir::ValueRange{v});
   }
 
   // A loop index used only to index buffers is the induction variable
@@ -8960,7 +9006,7 @@ class Gen {
       llvm::SmallVector<Value> yields{c->value};
       yields.append(values(spent));
       create<mlir::scf::YieldOp>(l, yields);
-      setValues(spent, before);
+      restoreValues(spent, before);
       b_.setInsertionPointToEnd(constBlock.get());
       Value k = boolConst(l, rhsWhen ? whenFalse : true);
       yields = {k};
@@ -16532,7 +16578,7 @@ class Gen {
                     mlir::scf::YieldOp, mlir::scf::WhileOp,
                     mlir::scf::ConditionOp, mlir::scf::ForOp, LoadOp, StoreOp,
                     SliceOp, LenOp, RecordOp, FieldOp, ArbitraryOp, EmptyOp,
-                    MovedOp, ViewOp, AddressOp>(op))
+                    MovedOp, ViewOp, AddressOp, DebugLocalOp>(op))
         return;
       if (op->getDialect() &&
           op->getDialect()->getNamespace() == "pia_contract")
@@ -19246,7 +19292,7 @@ class Gen {
       if (outlivesLoop(b, valueNode))
         return std::nullopt;
       b->value = contract_ || ghost_ ? c->value : ownArrays(loc(n), c->value);
-      debugName(b->value, b->name, b->type);
+      debugName(b->value, b->name, b->type, &n);
       addLenders(b->lenders, lendersBack(b, valueNode));
       rebound(b, valueNode);
       moved_.erase(b);  // a moved local holds a value again
@@ -23529,7 +23575,7 @@ class Gen {
       if (!t) return t;
       tv = *t;
       thenVars = values(vars);
-      setValues(vars, before);
+      restoreValues(vars, before);
       std::map<BindingPtr, Move> movedThen = std::move(moved_);
       moved_ = std::move(movedBefore);
       if (elseNode) {
@@ -23541,7 +23587,7 @@ class Gen {
         ev = *e;
       }
       elseVars = values(vars);
-      setValues(vars, before);
+      restoreValues(vars, before);
       mergeMoves(movedThen);
     }
 
@@ -29410,7 +29456,7 @@ class Gen {
     pushScope();
     BindingPtr b =
         bind(n.text, v->value, v->type, sema::hasModifier(modifiers, "mutable"));
-    debugName(v->value, n.text, v->type);
+    debugName(v->value, n.text, v->type, &n);
     // `| Some f -> f y` on an `option (u8 -> u8)`: the payload is a
     // reference of no contract, called through the bare arrow.
     if (auto ft = mlir::dyn_cast<mlir::FunctionType>(v->type);

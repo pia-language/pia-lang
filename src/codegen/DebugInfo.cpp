@@ -477,6 +477,13 @@ bool isDescriptor(mlir::Type t) {
          mlir::isa<mlir::LLVM::LLVMPointerType>(s.getBody()[1]);
 }
 
+// `v` as the LLVM lowering made it: a `pia.debug_local` is no op of LLVM's,
+// so a buffer it names is cast back to a memref for it.
+mlir::Value lowered(mlir::Value v) {
+  auto cast = v.getDefiningOp<mlir::UnrealizedConversionCastOp>();
+  return cast && cast.getInputs().size() == 1 ? cast.getInputs()[0] : v;
+}
+
 // Describes each local and parameter IRGen named to the debugger. A
 // variable is its name and Pia type within the function: Pia has no
 // shadowing, so the name is unique while it is in scope, and each
@@ -589,8 +596,34 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
 
     // Lowering one Pia op may make several LLVM ops with its location; the
     // last of them in the block that has the piece's type computes it.
-    llvm::MapVector<std::pair<size_t, size_t>, mlir::Operation *> last;
+    // Each Pia op has its own location, so a local assigned twice in the
+    // block has both values.
+    llvm::MapVector<std::tuple<size_t, size_t, const void *>, mlir::Operation *>
+        last;
     for (mlir::Operation &op : block) {
+      // What a local holds from here on (`debugPlace` in IRGen.cpp): a
+      // scalar or a buffer, or a record's, in the order of the pieces.
+      if (auto here = mlir::dyn_cast<pia::DebugLocalOp>(op)) {
+        for (const Local &local : localsOf(op.getLoc())) {
+          size_t v = varOf(local);
+          if (v == none)
+            continue;
+          llvm::SmallVector<size_t> held;
+          for (auto [i, p] : llvm::enumerate(vars[v].layout.pieces)) {
+            llvm::StringRef path = p.path;
+            if (local.path.empty() || (path.consume_front(local.path) &&
+                                       (path.empty() || path.starts_with("."))))
+              held.push_back(i);
+          }
+          if (held.size() != here.getValues().size())
+            continue;
+          note(v, op.getLoc(), 0);
+          for (auto [i, value] : llvm::zip(held, here.getValues()))
+            if (mlir::Value low = lowered(value); fits(v, i, low))
+              vars[v].defs.push_back({i, {low}, op.getLoc(), &op});
+        }
+        continue;
+      }
       if (op.getNumResults() != 1)
         continue;
       for (const Local &local : localsOf(op.getLoc())) {
@@ -606,13 +639,13 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
             size_t(extract.getPosition()[0]) < vars[v].layout.pieces.size())
           i = extract.getPosition()[0];
         if (i != none && fits(v, i, op.getResult(0)))
-          last[{v, i}] = &op;
+          last[{v, i, op.getLoc().getAsOpaquePointer()}] = &op;
       }
     }
     for (auto &[key, op] : last) {
-      note(key.first, op->getLoc(), 0);
-      vars[key.first].defs.push_back(
-          {key.second, {op->getResult(0)}, op->getLoc(), op});
+      auto [v, i, at] = key;
+      note(v, op->getLoc(), 0);
+      vars[v].defs.push_back({i, {op->getResult(0)}, op->getLoc(), op});
     }
   }
   llvm::erase_if(vars, [](const Var &v) { return v.defs.empty(); });
@@ -1033,6 +1066,15 @@ void addDebugScopes(mlir::ModuleOp module, bool optimised) {
         notes[symbol.str()]);
     f->setLoc(mlir::FusedLoc::get(ctx, {f.getLoc()}, sub));
     addVariables(f, sub, file, optimised);
+    // They have said what they had to.
+    f.walk([](pia::DebugLocalOp op) {
+      llvm::SmallVector<mlir::Value> held(op.getValues());
+      op.erase();
+      for (mlir::Value v : held)
+        if (auto cast = v.getDefiningOp<mlir::UnrealizedConversionCastOp>();
+            cast && cast->use_empty())
+          cast.erase();
+    });
   }
   // MLIR's own pass scopes what is left: an op from another file (a
   // library function instantiated here) gets a lexical block for its file,
