@@ -586,9 +586,20 @@ class Gen {
   std::set<std::string> staticParamsAdded_;
   // Where each function's added static invariants are written, as
   // "file:first:last" lines, for an instance of a generic from a module
-  // other than the static's: the verifier leaves their calls out when it
-  // matches the instance to its generic's proof (staticSpans).
+  // other than the static's, or its copy in another proof: the verifier
+  // leaves their calls out when it matches either to the generic's proof
+  // (setStaticSpans).
   std::map<std::string, std::vector<std::string>> staticSpans_;
+
+  void setStaticSpans(mlir::func::FuncOp fn, const std::string &name) {
+    auto spans = staticSpans_.find(name);
+    if (spans == staticSpans_.end())
+      return;
+    llvm::SmallVector<mlir::Attribute> lines;
+    for (const std::string &span : spans->second)
+      lines.push_back(b_.getStringAttr(span));
+    fn->setAttr("pia.static_spans", b_.getArrayAttr(lines));
+  }
 
   // The lines `p` spans in its file, as "file:first:last".
   std::string spanOf(const Node &p) {
@@ -2076,12 +2087,13 @@ class Gen {
         if (!f || !f->invariant)
           continue;
         syntax::NodePtr p = instanceInvariant(*f, key);
-        // In an instance of another module's generic, the invariant is the
-        // static's module's to keep: only its functions write the static,
-        // and each requires and ensures it, so the instance keeps it by
-        // calling them, and its generic's proof still covers the rest.
+        // In an instance of a generic of any other module, this one
+        // included, the invariant is the static's module's to keep: only its
+        // functions write the static, and each requires and ensures it, so
+        // the instance keeps it by calling them, and its generic's proof
+        // still covers the rest.
         if (!sig.typeArgs.empty() && !f->module.empty() &&
-            !fromModule(orig).empty() && fromModule(orig) != f->module)
+            fromModule(orig) != f->module)
           if (std::string span = spanOf(*p); !span.empty())
             staticSpans_[sig.name].push_back(std::move(span));
         syntax::NodePtr r = syntax::makeNode(NodeKind::Requires, p->loc);
@@ -2274,13 +2286,7 @@ class Gen {
           if (t)
             args.push_back(b_.getStringAttr(sema::typeName(t)));
         fn->setAttr("pia.type_args", b_.getArrayAttr(args));
-        if (auto spans = staticSpans_.find(sig.name);
-            spans != staticSpans_.end()) {
-          llvm::SmallVector<mlir::Attribute> lines;
-          for (const std::string &span : spans->second)
-            lines.push_back(b_.getStringAttr(span));
-          fn->setAttr("pia.static_spans", b_.getArrayAttr(lines));
-        }
+        setStaticSpans(fn, sig.name);
       }
     }
     // The types a proof, or a generic's copy in one, is made at, by which
@@ -2291,6 +2297,7 @@ class Gen {
         if (t)
           args.push_back(b_.getStringAttr(sema::typeName(t)));
       fn->setAttr("pia.type_args", b_.getArrayAttr(args));
+      setStaticSpans(fn, sig.name);
     }
     // A specialisation of a higher-order function proved once is an
     // instance of that proof (ADR 0044, step 6).

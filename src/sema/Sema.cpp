@@ -196,6 +196,7 @@ std::string asWritten(llvm::StringRef text,
   };
   std::string out;
   bool quoted = false; // inside a name the message quotes, 'max<t'>'
+  int depth = 0;       // inside the brackets of a type in it
   while (!text.empty()) {
     llvm::StringRef word = text.take_while(inName);
     text = text.drop_front(word.size());
@@ -203,14 +204,14 @@ std::string asWritten(llvm::StringRef text,
     bool opens = name.size() != word.size();
     out += word.drop_back(name.size()).str();
     quoted ^= opens;
-    // Outside quotes, and before the rest of a type, a last quote is part of
-    // the stand-in's name. Otherwise it closes what the message quotes.
+    if (opens)
+      depth = 0;
+    // Outside quotes, and in a type's brackets, a last quote is part of the
+    // stand-in's name. Otherwise it closes what the message quotes.
     auto param = standIns.end();
     llvm::StringRef close;
     if (name.ends_with("'")) {
-      bool inType =
-          !text.empty() && llvm::StringRef(">,]").contains(text.front());
-      if (!quoted || inType) {
+      if (!quoted || depth > 0) {
         param = standIns.find(name.str());
       } else {
         param = standIns.find(name.drop_back().str());
@@ -220,7 +221,9 @@ std::string asWritten(llvm::StringRef text,
     }
     out += param == standIns.end() ? name.str() : cat(param->second, close);
     if (!text.empty()) {
-      out += text.front();
+      char c = text.front();
+      depth += c == '<' || c == '[' ? 1 : c == '>' || c == ']' ? -1 : 0;
+      out += c;
       text = text.drop_front();
     }
   }
