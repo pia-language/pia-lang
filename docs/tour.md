@@ -1806,7 +1806,37 @@ let filled (w : f64) (b : bool) : unit
   for x in repeated b 5 do assert x = b done
 ```
 
-A generator may borrow from several slices, and its frame is lent from all of them, so writing any of them ends what its contract says (`tests/verify/generator_two_slices.pia`). It cannot yield a value with a `drop` or a `@linear` one. A coroutine that must suspend inside a function it calls needs a stack of its own, which is [designed](concurrency.md#1-coroutines-on-stacks-of-their-own) but not built.
+A generator may borrow from several slices, and its frame is lent from all of them, so writing any of them ends what its contract says (`tests/verify/generator_two_slices.pia`). It cannot yield a value with a `drop` or a `@linear` one. A generator that must yield from inside a function it calls needs a stack of its own, which is [designed](concurrency.md#1-coroutines-on-stacks-of-their-own) but not built.
+
+## Functions that wait
+
+A function that waits stops until another one ends, and hands the thread back meanwhile. `wait (g a)` runs `g a` to its end and is its result. A function that waits is `@suspends`; so is whatever waits on it, which piac infers inside a module.
+
+<!-- example: waits.pia -->
+```ocaml
+let pause () : unit @suspends ensures true = extern "pia_task_pause"
+
+let double (n : int{0..1'000}) : u32 @suspends
+  ensures result = 2 * n
+= let kept : mutable [u32; 2] = [n; n] in
+  wait pause;
+  kept.[0] + kept.[1]
+
+let total (count : int{0..1'000}) : u32 @suspends =
+  let sum : mutable u32 = 0 in
+  for i in 0 .. count
+    invariant sum <= 2'000 * i
+  do
+    sum <- sum + wait (double i)
+  done;
+  sum
+```
+
+To the proof, `wait (double i)` is a call of `double`: its precondition is a goal, and its `ensures` is all that `total` learns. Nobody else can change what either of them owns or borrows while it is stopped, so what was true before the `wait` still is. `pause` is where a task really stops: everything else stops because it waits on something that does.
+
+Naming `double 3` without `wait` runs nothing. Given to a function that runs tasks, it is a task: a plain value, the frame of `double` and of all it waits on in one, with a size known when the program is compiled. It holds the parameters, the numbers, bools and arrays that are needed after a stop, and nothing else, and it never allocates. A task is `@linear`, so it is run to its end, once. [Debugging](debugging.md#a-chain-of-waits) has a whole program that runs one, and shows a stopped task in gdb and lldb.
+
+A module exports a function that waits with `@suspends` after its type, `let double : (n : int{0..1000}) -> u32 @suspends`, and importers trust its proof as they do any other function's. A function that waits cannot be called from C, be generic, or take a slice or an `inout` parameter yet, and `wait` cannot be in a lambda or a `spread`. The scheduler that runs many tasks at once is [designed](concurrency.md) but not built.
 
 ## Parallel loops
 

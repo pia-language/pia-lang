@@ -2221,8 +2221,10 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
       if (mlir::Type b =
               types.borrowedReference(param.type, annot.kids[1].get()))
         param.type = b;
-    if (types.isUnit(param.type)) {
-      diags.error(p->loc, "a parameter cannot have type unit");
+    if (types.isUnit(param.type) && !param.modifiers.empty()) {
+      diags.error(p->loc, cat("a parameter of type unit holds nothing, so it "
+                              "cannot be '",
+                              param.modifiers, "'"));
       ok = false;
       continue;
     }

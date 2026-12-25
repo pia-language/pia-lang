@@ -1,0 +1,15 @@
+(* Functions that suspend, for wait_export.pia to wait on. *)
+module Demo.Wait : Naps
+
+interface Naps = sig
+  let pause : () -> unit @suspends
+    ensures true
+  let nap : (n : u32) -> u32 @suspends
+    requires n < 100
+    ensures result = n + 1
+end
+
+let pause () : unit @suspends ensures true = extern "pia_task_pause"
+
+let nap (n : u32) : u32
+= let m = n + 1 in wait pause; m

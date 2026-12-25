@@ -1,0 +1,57 @@
+let meta Task (t : type) (r : type) : concept = sig
+  let spec ok : (it : t) -> bool
+  let spec ended : (it : t) -> bool
+  let spec left : (it : t) -> usize
+  let is_done : (it : t) -> bool
+    ensures result = ended it
+  let resume : (it : inout mutable t) -> unit
+    requires ok it && ended it = false
+    ensures ok it
+    ensures left it < old (left it)
+  let outcome : (it : moved t) -> r
+    requires ok it && ended it
+end
+
+let pause () : unit @suspends ensures true = extern "pia_task_pause"
+
+let double (n : int{0..1'000}) : int{0..2'000} @suspends =
+  let seen : mutable [u32; 3] = [1; 2; 3] in
+  seen.[1] <- n + 40;
+  wait pause;
+  seen.[0] <- seen.[1] / 7;
+  2 * n
+
+let total (count : int{0..1'000}) : u32 @suspends =
+  let sum : mutable u32 = 0 in
+  for i in 0 .. count
+    invariant sum <= 2'000 * i
+  do
+    sum <- sum + wait (double i)
+  done;
+  sum
+
+let run (t : type) (r : type where Task t r) (first : moved t) : r
+  requires ok first
+= let it : mutable t = first in
+  while is_done it = false
+    invariant ok it
+    decreases left it
+  do resume it done;
+  outcome it
+
+let q = type { k : u32; data : [u32; 4] }
+let step (x : inout mutable q) : unit
+  requires x.k > 0
+  ensures x.k = old (x.k) - 1
+= let k = x.k in
+  x.data.[1] <- k;
+  x.k <- k - 1
+let count_down () : u32
+= let r : mutable q = { k = 5; data = [1; 2; 3; 4] } in
+  while r.k > 0 decreases r.k
+  do
+    step r done;
+  r.k
+
+let main () : i32 =
+  if run (total 4) = 12 && count_down () = 0 then 0 else 1

@@ -46,6 +46,7 @@
 #include "support/Cat.h"
 #include "transforms/Generators.h"
 #include "transforms/ScalarizeRecords.h"
+#include "transforms/WaitLoc.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/SetVector.h"
@@ -1304,6 +1305,27 @@ struct CopyLowering : mlir::OpConversionPattern<CopyOp> {
   }
 };
 
+// Where storage for a value made at `l` is, once it is moved to the start of
+// `f`, so that a function allocates once however often a loop makes it: at
+// the function's own line, so that a debugger's breakpoint on the value's
+// line stops where the value is made. It keeps the local's name, and where
+// that was declared.
+Location atStart(Location l, mlir::func::FuncOp f) {
+  if (transforms::waitedAt(l))
+    return l;
+  if (auto named = mlir::dyn_cast<mlir::NameLoc>(l))
+    return mlir::NameLoc::get(named.getName(), atStart(named.getChildLoc(), f));
+  if (auto local = mlir::dyn_cast<mlir::FusedLoc>(l))
+    if (auto meta =
+            mlir::dyn_cast_or_null<mlir::DictionaryAttr>(local.getMetadata())) {
+      mlir::NamedAttrList with(meta);
+      with.set("declared", mlir::LocationAttr(l));
+      return mlir::FusedLoc::get(l.getContext(), {f.getLoc()},
+                                 with.getDictionary(l.getContext()));
+    }
+  return f.getLoc();
+}
+
 struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult matchAndRewrite(
@@ -1325,7 +1347,7 @@ struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
     {
       mlir::OpBuilder::InsertionGuard guard(rw);
       rw.setInsertionPointToStart(&fn.getBody().front());
-      storage = make<mlir::memref::AllocaOp>(rw, loc, type);
+      storage = make<mlir::memref::AllocaOp>(rw, atStart(loc, fn), type);
     }
     // Zero is all bits clear for an integer and for a float (+0.0).
     // An array of indices is a lowered array of slices' addresses or
@@ -3060,7 +3082,7 @@ struct AtomicNewLowering : mlir::OpConversionPattern<AtomicNewOp> {
     {
       mlir::OpBuilder::InsertionGuard guard(rw);
       rw.setInsertionPointToStart(&fn.getBody().front());
-      storage = make<mlir::memref::AllocaOp>(rw, loc, type);
+      storage = make<mlir::memref::AllocaOp>(rw, atStart(loc, fn), type);
     }
     Value v = adaptor.getValue();
     if (v.getType() != type.getElementType())

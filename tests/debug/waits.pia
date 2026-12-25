@@ -1,0 +1,40 @@
+let meta Task (t : type) (r : type) : concept = sig
+  let spec ok : (it : t) -> bool
+  let spec ended : (it : t) -> bool
+  let spec left : (it : t) -> usize
+  let is_done : (it : t) -> bool
+    ensures result = ended it
+  let resume : (it : inout mutable t) -> unit
+    requires ok it && ended it = false
+    ensures ok it
+    ensures left it < old (left it)
+  let outcome : (it : moved t) -> r
+    requires ok it && ended it
+end
+
+let pause () : unit @suspends ensures true = extern "pia_task_pause"
+
+let double (n : int{0..1'000}) : int{0..2'000} @suspends =
+  wait pause;
+  2 * n
+
+let total (count : int{0..1'000}) : u32 @suspends =
+  let sum : mutable u32 = 0 in
+  for i in 0 .. count
+    invariant sum <= 2'000 * i
+  do
+    sum <- sum + wait (double i)
+  done;
+  sum
+
+let run (t : type) (r : type where Task t r) (first : moved t) : r
+  requires ok first
+= let it : mutable t = first in
+  while is_done it = false
+    invariant ok it
+    decreases left it
+  do resume it done;
+  outcome it
+
+let main () : i32 =
+  if run (total 4) = 12 then 0 else 1

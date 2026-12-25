@@ -1,0 +1,65 @@
+(* `wait (g a)` waits for a function that may suspend, and to the proof is a
+   call of it (#77): what `g` promises is known after it, and what the caller
+   owns is as it was. `@suspends` is inferred from a `wait`.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let half (n : u32) : u32 @suspends
+  ensures result = n / 2
+= n / 2
+
+let ready () : u32 @suspends ensures result = 1 = 1
+
+let quarter (n : u32) : u32
+  ensures result = n / 4
+= let h = wait (half n) in wait (half h)
+
+(* An `inout` argument is written, and other locals are kept. *)
+let bump (x : inout mutable u32) : unit @suspends
+  requires x < 100
+  ensures x = old x + 1
+= x <- x + 1
+
+let twice (k : u32) : u32
+  requires k < 50
+  ensures result = 2 + k
+= let x : mutable u32 = 0 in
+  (wait (bump x); wait (bump x); x + k)
+
+let summed (n : u32) : u32
+  requires n <= 1'000
+= let s : mutable u32 = 0 in
+  for i in 0 .. n
+    invariant s <= i
+  do s <- s + wait ready done;
+  s
+
+(* A program's own `wait` is only a function, where what it is given does not
+   suspend. *)
+let wait (n : u32) : u32 ensures result = n = n
+let plain (n : u32) : u32 ensures result = n = wait n
+
+(* `half` promises no such thing, and `bump` has a precondition. *)
+let wrong (n : u32) : u32 ensures result = n = wait (half n)
+let late (x : u32) : u32 = let y : mutable u32 = x in (wait (bump y); y)
+
+(* Expected report, in order.
+// CHECK: wait_calls.pia:8:5: proved: the divisor is not zero [intervals]
+// CHECK: wait_calls.pia:8:5: proved: '/' does not overflow u32 [intervals]
+// CHECK: wait_calls.pia:7:3: proved: the postcondition holds [presburger]
+// CHECK: wait_calls.pia:10:30: proved: the postcondition holds [presburger]
+// CHECK: wait_calls.pia:13:3: proved: the postcondition holds [presburger]
+// CHECK: wait_calls.pia:20:10: proved: '+' does not overflow u32 [presburger]
+// CHECK: wait_calls.pia:19:3: proved: the postcondition holds [presburger]
+// CHECK: wait_calls.pia:26:10: proved: the precondition of 'bump' holds [presburger]
+// CHECK: wait_calls.pia:26:25: proved: the precondition of 'bump' holds [presburger]
+// CHECK: wait_calls.pia:26:36: proved: '+' does not overflow u32 [presburger]
+// CHECK: wait_calls.pia:24:3: proved: the postcondition holds [presburger]
+// CHECK: wait_calls.pia:32:5: proved: the loop invariant holds on entry [presburger]
+// CHECK: wait_calls.pia:33:13: proved: '+' does not overflow u32 [presburger]
+// CHECK: wait_calls.pia:32:5: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: wait_calls.pia:38:26: proved: the postcondition holds [presburger]
+// CHECK: wait_calls.pia:39:27: proved: the postcondition holds [presburger]
+// CHECK: wait_calls.pia:42:27: failed: the postcondition holds
+// CHECK: wait_calls.pia:43:62: failed: the precondition of 'bump' holds
+// CHECK: 16 proved, 2 failed, 0 skipped
+*)

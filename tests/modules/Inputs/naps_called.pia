@@ -1,0 +1,6 @@
+(* Calls a function that may suspend without waiting on it. *)
+import Demo.Wait.Naps { nap }
+
+let hurried (n : u32) : u32
+  requires n < 10
+= nap n

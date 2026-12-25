@@ -11,6 +11,7 @@ cc_library(
     hdrs = [
         "Generators.h",
         "ScalarizeRecords.h",
+        "WaitLoc.h",
     ],
     copts = PIA_MLIR_COPTS,
     strip_include_prefix = "/src",

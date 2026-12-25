@@ -14,7 +14,10 @@ py_test(
         "shard.py",
     ],
     args = ["$(rootpath //tools/pia)"],
-    data = ["//tools/pia"],
+    data = [
+        "//tests/debug:waits.pia",
+        "//tools/pia",
+    ],
     main = "repl_test.py",
     shard_count = 4,
 )
