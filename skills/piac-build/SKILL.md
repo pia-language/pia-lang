@@ -20,9 +20,13 @@ For more than one module, or a program to run, use `coal` rather than running `p
 coal new tally && cd tally        # coal.toml, src/Tally/Main.pia
 coal check                        # prove and compile
 coal run a b                      # link and run with arguments
+coal test                         # check, then run every @test item and the modules under tests/
+coal update                       # move git dependencies to where their tags are now
 ```
 
 `coal` is in the toolchain download with the standard library proved (`lib/pia` beside `piac`), so `import Pia.*` needs no flag. `--library=<repo>/lib` proves the library from source instead, for a library you are changing.
+
+Dependencies go under `[dependencies]` in `coal.toml`: `geometry = { path = "../geometry" }`, or `codec = { git = "<url>", tag = "v1.2.0" }` (or `commit = "<whole hash>"`). A module may import only its package's modules, those of the packages it names, and the library. Commit the `coal.lock` that coal writes; a build never moves a pin, only `coal update` does. Tests are `@test` items beside the code (`import Pia.Test.Gen.Gen as G`, `@test G.examples f [[1; 2]]`) or modules under `tests/`, laid out as `src/` is, which the package itself cannot import.
 
 `coal.toml` has `name`, `version`, `modules` (one prefix: `Tally` covers `Tally` and `Tally.*`) and `main`; `src/Tally/Count.pia` holds `Tally.Count`. To accept a goal that has no query (a loop with no `decreases`), add `[[allow-unproved]]` with `goal = "Tally.Main.half"` and a `reason`; never do that for a goal that failed, which it cannot accept anyway. When a build stops at a goal, run the `piac --verify --iface-path=build/iface <file>` it prints for the counterexample. Dependencies are not built yet.
 

@@ -55,7 +55,7 @@ import Tally.Count.Count
 import Pia.Test.Gen.Gen as G
 let twice (x : int{0..9}) : u8 ensures result = 2 * x = x + x
 @test G.cases twice
-let main () : u8 = twice (Tally.Count.digits 48 65) - 2
+let main () : u8 = if twice (Tally.Count.digits 48 65) = 2 then 0 else 1
 EOF
 run 0 test
 says "coal: testing Tally.Count"

@@ -73,7 +73,11 @@ The operating system calls, the C signature code already in `piac` (HACL* and ml
 3. Hashes and signatures callable from Pia, by contract over the C code in `piac`.
 4. `coal new`, `build`, `run` and `check` for a package with no dependencies: the TOML reader, order, store, gate and link, with `--emit=imports` and `--local-key`.
 5. The proved library and coal in the toolchain download, on Linux and macOS. *As built:* the library is each module's interfaces, imports and bitcode, which is what coal links, so its objects are not shipped; and `pia-solve` is not either, because `piac --solve` is the same code.
-6. `coal test`, `coal update`, and folder and git dependencies.
+6. `coal test`, `coal update`, and folder and git dependencies. *As built:*
+   - A package's modules may import its own, those of the packages it names, and the library, so what a dependency depends on stays its own affair. Only the root package's `[[allow-unproved]]` entries count.
+   - A package's source hash is a SHA-256 over the hash of each file and its path, in order, for `coal.toml` and everything in `src/`. It is checked at every build, not only after a fetch.
+   - A package from git cannot depend on a folder, which would be one on the machine that builds it.
+   - `coal test` runs `piac --test` on each module under `tests/` and each under `src/` with an `@test` item. It links each with `piac --link --keep-symbols` of the modules it imports, which the gate let through. The signing key is not in a test's environment.
 
 The public docs and the skill pack change with each step. All six are for the next minor release.
 

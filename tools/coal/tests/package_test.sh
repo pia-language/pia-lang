@@ -26,7 +26,7 @@ modules = "T"
 main = "T.Main"'
 
 printf "# nothing\n" | wants "there is no [package]"
-wants "there is no [package]" </dev/null
+wants "coal.toml is empty, cannot be read" </dev/null
 printf '[package]\nversion = "1"\nmodules = "T"\n' | wants "the package has no name"
 printf '[package]\nname = "t"\nmodules = "T"\n' | wants "the package has no version"
 printf '[package]\nname = "t"\nversion = "1"\n' | wants "the package has no modules"
@@ -47,9 +47,9 @@ printf '%s\n[dependencies]\nm = { git = "https://x" }\n' "$head" | wants "a git 
 printf '%s\n[[allow-unproved]]\nreason = "later"\n' "$head" | wants "an accepted goal names the goal"
 printf '%s\n[[allow-unproved]]\ngoal = "T.Main.f"\n' "$head" | wants "an accepted goal gives a reason"
 
-# A full one, with comments and blank lines, is
-# read to its end: what stops it is what this coal cannot build yet.
-wants "does not build a package with dependencies yet" <<'EOF'
+# A full one, with comments and blank lines, is read to its end: what stops
+# coal is the next thing it needs, a piac, which this test does not give it.
+wants "coal: cannot ask piac for its signature" <<'EOF'
 # A comment.
 [package]
 name = "t"            # and another

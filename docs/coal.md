@@ -37,8 +37,11 @@ let main () : u8 = if larger 2 3 = 3 then 0 else 1
 | `coal check` | proves and compiles every module, and stops there |
 | `coal build` | the same, and links the program to `build/bin/<name>` |
 | `coal run [<argument>...]` | the same, and runs it with the arguments; coal's exit status is the program's |
+| `coal test` | does what `check` does, and runs the package's [tests](#tests) |
+| `coal update` | moves each git dependency's [pin](#dependencies) to where its tag is now |
 
-`--jobs=<n>` says how many programs coal runs side by side, from 1 to 64 (4 if not given). 
+`--jobs=<n>` says how many programs coal runs side by side, from 1 to 64 (4 if not given).
+
 ## The standard library
 
 Import a module of the [library](library.md) and build: there is nothing to declare. The download holds the library compiled and proved, in `lib/pia` beside `piac`, with a list of its files' hashes. The key that Pia's own builds sign with signed that list, for that very `piac`. coal takes a library module only if the list vouches for each of its files, so it proves none of them again, and a file that was changed, added or taken from another toolchain stops the build.
@@ -57,8 +60,6 @@ main = "Tally.Main"      # leave it out for a library
 
 A module's path is its name: `src/Tally/Count.pia` holds `Tally.Count`. There is no list of files, flags or build order, because coal finds those out. A key or table that coal does not know is an error with its line, so a misspelt one is never passed over.
 
-Dependencies, `[dependencies]`, are designed but not built yet: coal reads them, says so and stops.
-
 ### Goals you accept unproved
 
 Some obligations have nothing a solver could decide, such as a loop with no `decreases`. coal does not link a module with one, unless `coal.toml` accepts it by the function's name and gives a reason:
@@ -70,6 +71,70 @@ reason = "it halves its number until that is below 100"
 ```
 
 Every build prints what is accepted and why, and the program's certificate lists each one, so `pia-cert check --require-proved` refuses it. This is `piac`'s `--allow-unproved`, so a goal that was tried and failed cannot be accepted this way.
+
+## Dependencies
+
+A package can use another that is in a folder, or in a git repository at a tag or a commit:
+
+```toml
+[dependencies]
+geometry = { path = "../geometry" }
+codec = { git = "https://example.org/codec", tag = "v1.2.0" }
+bits = { git = "https://example.org/bits", commit = "3f1c9a4e0b7d25c8816fa2b09de47c5310b8ee62" }
+```
+
+The name on the left is the `name` in that package's own `coal.toml`. Import its modules by their names, as you would your own. A dependency comes as source, and coal proves it here like the rest; the store means that it does so once.
+
+- **You import what you ask for.** A module can import its own package, the packages that its `coal.toml` names, and the library. What a dependency depends on is that package's, until you name it too.
+- **No two packages share a name or a prefix.** If two of them have modules under the same prefix, or one package is asked for in two places or at two versions, the build stops before anything compiles.
+- **Goals are accepted by you alone.** Only the `[[allow-unproved]]` entries of the package being built count. A dependency that needs one does not build until you accept that goal yourself.
+- **A package from git cannot depend on a folder**, because the folder would be one on your machine.
+
+coal fetches with the `git` on your `PATH`, with your own access to private repositories. It turns the repository's hooks off, and hands git nothing from a `coal.toml` that git could take for an option.
+
+### coal.lock
+
+The first build with a git dependency writes `coal.lock` beside `coal.toml`. It has the commit that each tag was at, and the SHA-256 of the source: its `coal.toml` and all that is in `src/`. Commit the file, so that everyone builds the same thing.
+
+A build never moves a pin. If a tag moves, you stay at the commit you had, and need no network for it. If the source for that commit is not what `coal.lock` says, the build stops. `coal update` looks at the tags again and writes where they are now. A dependency given by `commit` cannot move at all.
+
+## Tests
+
+A proof covers what a contract says. A test is for the rest: that a function gives the values you expect, and that a C function you declare with `extern` keeps the contract it is trusted for. [`Pia.Test.Gen`](meta.md#run-cases) writes tests from contracts and tables of examples. Put them beside the code, each behind `@test`, which leaves it out of an ordinary build:
+
+<!-- untested: a package's module, which coal builds with the library -->
+```ocaml
+module Tally.Count : Count
+
+import Pia.Core.Ascii.Ascii
+import Pia.Test.Gen.Gen as G
+
+interface Count = sig
+  (** How many of a and b are digits. *)
+  let digits : (a : u8) -> (b : u8) -> int{0..2}
+end
+
+let digits (a : u8) (b : u8) : int{0..2}
+= let n : u8 = (if Pia.Core.Ascii.is_digit a then 1 else 0) in
+  if Pia.Core.Ascii.is_digit b then n + 1 else n
+
+@test G.cases digits
+@test G.examples digits [[48; 65; 1]; [48; 49; 2]]
+```
+
+Or put them in modules of their own under `tests/`, laid out as `src/` is: `tests/Tally/Tests/Counts.pia` holds `Tally.Tests.Counts`. Those modules can import the package's and one another. The package's cannot import them, and `coal build` leaves them out.
+
+```text
+$ coal test
+coal: built 5 modules, 0 compiled; 0 new goals, 0 solved; every goal has a signed proof
+coal: testing Tally.Count
+2 proved, 0 failed, 0 skipped
+src/Tally/Count.pia:17:7: failed: example 2: 'digits' returned 2 at a = 48, b = 49, where it expects 1
+3 run cases: 2 passed, 1 failed, 0 not decided
+coal: tested 1 module, 1 failed
+```
+
+`coal test` tests each module under `tests/`, and each under `src/` that has an `@test` item. For each it runs `piac --test --run-proved`, linked with the modules it imports, which come through the same gate as a program's. It shows only what did not pass, and exits with 1 if anything failed.
 
 ## When a goal fails
 
