@@ -64,11 +64,20 @@ Measured on CI with the builder key (#1438), decision 1's three actions made the
    - It checks that the manifest is sealed by a builder key piac trusts (C4), and that it was written by this piac and for this solver (C1, C3).
    - It checks that every goal the manifest lists has a trusted, signed, proved verdict (C2, C3, C4).
    - Only then does it copy the object, rewriting the line in place as `manifest checked <hash>`. The two words are the same length, so the object keeps its size.
-   - The bitcode and goal report are released only after the checked object exists.
+   - The bitcode is marked the same way (`--bitcode-from=<file> --bitcode=<file>`), and the goal report is written with it. `piac --link` refuses bitcode whose line says `pending`, so the gate does not depend on the build tool holding the bitcode back (#1690).
 4. **The link check refuses a pending object.** `pia-cert check` and the Bazel `PiaCertCheck` validation report an object whose manifest line says `pending`. So an object compiled on assumed proofs can be linked only after every one of its goals has been checked.
 5. **The check is a library function** (`solve::checkProofs`), and it reads only the manifest and the verdict files. A build tool other than Bazel can run the same gate before it links. That tool is `coal` (#1458), which is written in Pia; the manifest and verdict files move to a canonical binary format that Pia owns, so coal can read them (Dean, 2026-12-15).
 
 When `PiaCheck` fails, it lists each goal with no signed proof, by location and claim, as `piac --verify` does; `piac --verify` on the module gives counterexamples. Without a builder key, Bazel still runs the one-process `PiaCompile`.
+
+### Amendment 2, 2026-12-25: verdicts and manifests are binary
+
+Verdicts, manifests and their seals were text. They are now binary, in the style of ADR 0111's envelopes: a name and a format number, big-endian lengths, and nothing optional without a flag that says so (Dean, 2026-12-15; #1549). [The layout](../provenance.md#verdicts-manifests-and-seals) is documented for tools other than piac.
+
+- **One encoding.** The bytes that are hashed and signed are the only bytes that say what they say. A reader takes a file only if writing back what it read gives the same file, which `src/verify/GoalFileTest.cpp` tries on every one-bit change of a verdict and a manifest. The text readers took lines in any order and repeated lines.
+- **Not protobuf**, whose bytes are not canonical, and small enough that coal reads it with a parser proved in Pia.
+- **Nothing it means has changed.** The signature is still over the verdict or manifest as its kind, the certificate still names the manifest by the SHA-256 of what is sealed, and `piac --check-proofs` asks what it asked. A new format changes `pia-solve`, so the solver signature, and with it every cached proof is made again once. No reader takes the text form: evidence is made and read by one toolchain's tools.
+- **Goal files stay text**, packed with zstd. They are SMT-LIB, which only the solver reads, and coal needs only their hash.
 
 ## How this holds against the ADR checklist
 

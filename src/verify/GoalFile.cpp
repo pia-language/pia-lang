@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "sign/Sign.h"
+#include "support/Frame.h"
 #include "verify/Workers.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/Compression.h"
@@ -21,7 +22,11 @@ namespace pia::verify::solve {
 namespace {
 
 constexpr llvm::StringLiteral kGoalHeader = "pia-goal 1";
-constexpr llvm::StringLiteral kVerdictHeader = "pia-verdict 1";
+// What starts a verdict and a manifest: a name, a zero and the format.
+constexpr std::string_view kVerdictMagic{"PIAVRD\0\1", 8};
+constexpr std::string_view kManifestMagic{"PIAMAN\0\1", 8};
+constexpr std::size_t kHashBytes = 32;
+constexpr unsigned kAnswers = 3; // the values of Answer
 // What a verdict is signed as (ADR 0111, section 10.2).
 constexpr llvm::StringLiteral kVerdictKind = "pia-verdict";
 // A packed goal file: this line, then the zstd frame of the text.
@@ -353,28 +358,55 @@ std::optional<GoalFile> readGoal(llvm::StringRef bytes) {
   return g;
 }
 
+namespace {
+
+// A SHA-256 is 64 lowercase hex digits in memory and 32 bytes in a file.
+bool putHash(std::string &out, llvm::StringRef hex) {
+  std::array<std::uint8_t, kHashBytes> bytes;
+  if (!sign::fromHex(hex, bytes.data(), bytes.size()))
+    return false;
+  out.append(bytes.begin(), bytes.end());
+  return true;
+}
+std::string readHash(frame::Reader &r) {
+  std::string_view bytes = r.bytes(kHashBytes);
+  return sign::toHex(reinterpret_cast<const std::uint8_t *>(bytes.data()),
+                     bytes.size());
+}
+
+// A list is its length, then its fields.
+void putList(std::string &out, const std::vector<std::string> &list) {
+  frame::putU32(out, list.size());
+  for (const std::string &item : list)
+    frame::putField(out, item);
+}
+std::vector<std::string> readList(frame::Reader &r) {
+  std::vector<std::string> list;
+  // The count is not trusted to size anything: the bytes run out first.
+  for (std::uint32_t n = r.u32(); r.ok && n; --n)
+    list.emplace_back(r.field());
+  return list;
+}
+
+} // namespace
+
 std::string writeVerdict(const Verdict &v, llvm::StringRef signature,
                          llvm::StringRef goalHash) {
-  Writer w;
-  w.os << kVerdictHeader << "\n";
-  w.line("goal", goalHash);
-  w.line("solver", signature);
-  w.line("result", v.proved ? "proved" : "failed");
-  w.blob("method", v.method);
-  w.number("cost", v.cost);
-  w.number("clauses", v.clauses);
-  for (const std::string &a : v.axiomsUsed)
-    w.blob("axiom-used", a);
-  w.number("fallback", v.fallback);
-  w.line("answer", v.answer == Answer::Witness    ? "witness"
-                   : v.answer == Answer::Fallback ? "fallback"
-                                                  : "goal");
-  w.number("undecided", v.undecided);
-  w.number("own-axioms", v.ownAxioms);
-  w.number("without-axioms", v.withoutAxioms);
-  for (const std::string &value : v.values)
-    w.blob("value", value);
-  return std::move(w.out);
+  std::string out(kVerdictMagic);
+  if (!putHash(out, goalHash) || !putHash(out, signature))
+    return {};
+  frame::putFlag(out, v.proved);
+  frame::putField(out, v.method);
+  frame::putU64(out, v.cost);
+  frame::putU64(out, v.clauses);
+  putList(out, v.axiomsUsed);
+  frame::putFlag(out, v.fallback);
+  frame::putInt(out, static_cast<std::uint64_t>(v.answer), 1);
+  frame::putFlag(out, v.undecided);
+  frame::putFlag(out, v.ownAxioms);
+  frame::putFlag(out, v.withoutAxioms);
+  putList(out, v.values);
+  return out;
 }
 
 namespace {
@@ -408,59 +440,26 @@ bool timedOut(const Verdict &v) {
 
 } // namespace
 
-std::optional<VerdictFile> readVerdict(llvm::StringRef text) {
-  Reader r{text};
-  if (!r.rest.consume_front(kVerdictHeader) || !r.rest.consume_front("\n"))
+std::optional<VerdictFile> readVerdict(llvm::StringRef bytes) {
+  frame::Reader r{bytes};
+  if (!r.magic(kVerdictMagic))
     return std::nullopt;
   VerdictFile f;
   Verdict &v = f.verdict;
-  for (;;) {
-    auto [key, value] = r.next();
-    if (!r.ok)
-      return std::nullopt;
-    if (key.empty())
-      break;
-    if (key == "goal")
-      f.goal = value.str();
-    else if (key == "solver")
-      f.solver = value.str();
-    else if (key == "result") {
-      if (value != "proved" && value != "failed")
-        return std::nullopt;
-      v.proved = value == "proved";
-    } else if (key == "method")
-      v.method = r.blob(value);
-    else if (key == "cost")
-      v.cost = r.number<unsigned long long>(value);
-    else if (key == "clauses")
-      v.clauses = r.number<unsigned long long>(value);
-    else if (key == "axiom-used")
-      v.axiomsUsed.push_back(r.blob(value));
-    else if (key == "fallback")
-      v.fallback = r.number<unsigned>(value);
-    else if (key == "answer") {
-      if (value == "witness")
-        v.answer = Answer::Witness;
-      else if (value == "fallback")
-        v.answer = Answer::Fallback;
-      else if (value == "goal")
-        v.answer = Answer::Goal;
-      else
-        return std::nullopt;
-    } else if (key == "undecided")
-      v.undecided = r.number<unsigned>(value);
-    else if (key == "own-axioms")
-      v.ownAxioms = r.number<unsigned>(value);
-    else if (key == "without-axioms")
-      v.withoutAxioms = r.number<unsigned>(value);
-    else if (key == "value")
-      v.values.push_back(r.blob(value));
-    else
-      return std::nullopt;
-    if (!r.ok)
-      return std::nullopt;
-  }
-  if (f.goal.empty() || f.solver.empty())
+  f.goal = readHash(r);
+  f.solver = readHash(r);
+  v.proved = r.flag();
+  v.method = r.field();
+  v.cost = r.u64();
+  v.clauses = r.u64();
+  v.axiomsUsed = readList(r);
+  v.fallback = r.flag();
+  v.answer = static_cast<Answer>(r.choice(kAnswers));
+  v.undecided = r.flag();
+  v.ownAxioms = r.flag();
+  v.withoutAxioms = r.flag();
+  v.values = readList(r);
+  if (!r.done())
     return std::nullopt;
   return f;
 }
@@ -490,72 +489,49 @@ trustedVerdict(llvm::StringRef dir, llvm::StringRef goalHash,
   return std::move(f->verdict);
 }
 
-namespace {
-constexpr llvm::StringLiteral kManifestHeader = "pia-manifest 1";
-} // namespace
-
 std::string writeManifest(const Manifest &m) {
-  Writer w;
-  w.os << kManifestHeader << "\n";
-  w.line("compiler", m.compiler);
-  w.line("solver", m.solver);
-  w.blob("options", m.options);
+  std::string out(kManifestMagic);
+  if (!putHash(out, m.compiler) || !putHash(out, m.solver))
+    return {};
+  frame::putField(out, m.options);
+  frame::putU32(out, m.goals.size());
   // std::map: the goals in one order, whatever order they were encoded in.
   for (const auto &[key, e] : m.goals) {
-    w.blob("key", key);
-    w.line("goal", e.goal);
-    for (const std::string &a : e.axioms)
-      w.blob("axiom", a);
-    for (const std::string &p : e.premises)
-      w.blob("premise", p);
-    if (e.fallbackAxioms) {
-      w.os << "fallback\n";
-      for (const std::string &a : *e.fallbackAxioms)
-        w.blob("fallback-axiom", a);
-    }
+    frame::putField(out, key);
+    if (!putHash(out, e.goal))
+      return {};
+    putList(out, e.axioms);
+    putList(out, e.premises);
+    frame::putFlag(out, e.fallbackAxioms.has_value());
+    if (e.fallbackAxioms)
+      putList(out, *e.fallbackAxioms);
   }
-  return w.out;
+  return out;
 }
 
-std::optional<Manifest> readManifest(llvm::StringRef text) {
-  Reader r{text};
-  if (!r.rest.consume_front(kManifestHeader) || !r.rest.consume_front("\n"))
+std::optional<Manifest> readManifest(llvm::StringRef bytes) {
+  frame::Reader r{bytes};
+  if (!r.magic(kManifestMagic))
     return std::nullopt;
   Manifest m;
-  Manifest::Entry *e = nullptr;
-  for (;;) {
-    auto [key, value] = r.next();
-    if (!r.ok)
+  m.compiler = readHash(r);
+  m.solver = readHash(r);
+  m.options = r.field();
+  for (std::uint32_t n = r.u32(); r.ok && n; --n) {
+    std::string key(r.field());
+    // Each key comes after the one before it, so the goals have one order
+    // and no key is listed twice.
+    if (!m.goals.empty() && key <= m.goals.rbegin()->first)
       return std::nullopt;
-    if (key.empty())
-      break;
-    if (key == "compiler")
-      m.compiler = value.str();
-    else if (key == "solver")
-      m.solver = value.str();
-    else if (key == "options")
-      m.options = r.blob(value);
-    else if (key == "key") {
-      std::string k = r.blob(value);
-      if (!r.ok || m.goals.count(k))
-        return std::nullopt;
-      e = &m.goals[k];
-    } else if (!e)
-      return std::nullopt;
-    else if (key == "goal")
-      e->goal = value.str();
-    else if (key == "axiom")
-      e->axioms.push_back(r.blob(value));
-    else if (key == "premise")
-      e->premises.push_back(r.blob(value));
-    else if (key == "fallback")
-      e->fallbackAxioms.emplace();
-    else if (key == "fallback-axiom" && e->fallbackAxioms)
-      e->fallbackAxioms->push_back(r.blob(value));
-    else
-      return std::nullopt;
+    Manifest::Entry e;
+    e.goal = readHash(r);
+    e.axioms = readList(r);
+    e.premises = readList(r);
+    if (r.flag())
+      e.fallbackAxioms = readList(r);
+    m.goals.emplace_hint(m.goals.end(), std::move(key), std::move(e));
   }
-  if (!r.ok || m.compiler.empty() || m.solver.empty())
+  if (!r.done())
     return std::nullopt;
   return m;
 }
@@ -628,7 +604,7 @@ int solveGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs,
         }
         text = std::move(*sealed);
       }
-      if (!writeAtomically(std::string(out), text)) {
+      if (text.empty() || !writeAtomically(std::string(out), text)) {
         status[i] = 2;
         messages[i] = std::string(out) + ": cannot be written";
       }
@@ -647,6 +623,78 @@ int solveGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs,
   return result;
 }
 
+namespace {
+
+// What --show prints for a verdict and for a manifest: a name, then lines
+// as in a goal file. Nothing reads it back.
+std::string verdictText(const VerdictFile &f) {
+  const Verdict &v = f.verdict;
+  Writer w;
+  w.os << "pia-verdict\n";
+  w.line("goal", f.goal);
+  w.line("solver", f.solver);
+  w.line("result", v.proved ? "proved" : "failed");
+  w.blob("method", v.method);
+  w.number("cost", v.cost);
+  w.number("clauses", v.clauses);
+  for (const std::string &a : v.axiomsUsed)
+    w.blob("axiom-used", a);
+  w.number("fallback", v.fallback);
+  w.line("answer", v.answer == Answer::Witness    ? "witness"
+                   : v.answer == Answer::Fallback ? "fallback"
+                                                  : "goal");
+  w.number("undecided", v.undecided);
+  w.number("own-axioms", v.ownAxioms);
+  w.number("without-axioms", v.withoutAxioms);
+  for (const std::string &value : v.values)
+    w.blob("value", value);
+  return std::move(w.out);
+}
+
+std::string manifestText(const Manifest &m) {
+  Writer w;
+  w.os << "pia-manifest\n";
+  w.line("compiler", m.compiler);
+  w.line("solver", m.solver);
+  w.blob("options", m.options);
+  for (const auto &[key, e] : m.goals) {
+    w.blob("key", key);
+    w.line("goal", e.goal);
+    for (const std::string &a : e.axioms)
+      w.blob("axiom", a);
+    for (const std::string &p : e.premises)
+      w.blob("premise", p);
+    if (e.fallbackAxioms) {
+      w.os << "fallback\n";
+      for (const std::string &a : *e.fallbackAxioms)
+        w.blob("fallback-axiom", a);
+    }
+  }
+  return std::move(w.out);
+}
+
+// The text of a goal file, a verdict or a manifest, sealed or not; null for
+// anything else. A seal's key is named, not checked: showing a file trusts
+// nothing in it.
+std::optional<std::string> fileText(llvm::StringRef bytes) {
+  std::optional<sign::Sealed> sealed = sign::readSeal(bytes);
+  if (sealed)
+    bytes = sealed->statement;
+  std::optional<std::string> text;
+  if (std::optional<VerdictFile> f = readVerdict(bytes))
+    text = verdictText(*f);
+  else if (std::optional<Manifest> m = readManifest(bytes))
+    text = manifestText(*m);
+  else if (!sealed && (text = unpackGoal(bytes)) &&
+           !llvm::StringRef(*text).starts_with(kGoalHeader))
+    text.reset(); // unpackGoal() hands back what is not packed as it is
+  if (text && sealed)
+    text->append("signed-by ").append(sealed->keyId).append("\n");
+  return text;
+}
+
+} // namespace
+
 int showGoalFiles(llvm::StringRef tool,
                   const std::vector<std::string> &inputs) {
   if (inputs.empty())
@@ -656,7 +704,7 @@ int showGoalFiles(llvm::StringRef tool,
                                            /*RequiresNullTerminator=*/false);
     std::optional<std::string> text;
     if (buf)
-      text = unpackGoal((*buf)->getBuffer());
+      text = fileText((*buf)->getBuffer());
     if (!text) {
       llvm::errs() << tool << ": cannot read " << input << "\n";
       return 2;

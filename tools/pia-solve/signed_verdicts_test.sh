@@ -26,16 +26,11 @@ n=0
 for v in "$work"/v/*.verdict; do
   n=$((n + 1))
   goal=$(basename "$v" .verdict)
-  sed -n 2p "$v" | grep -qx "goal $goal" || fail "$v does not name its goal"
-  [ "$(tail -2 "$v" | head -1)" = "signed-by $id" ] ||
+  "$solve" --show "$v" >"$work/shown" || fail "--show cannot read $v"
+  sed -n 2p "$work/shown" | grep -qx "goal $goal" ||
+    fail "$v does not name its goal"
+  [ "$(tail -1 "$work/shown")" = "signed-by $id" ] ||
     fail "$v is not signed by $id"
-  # Count the hex digits instead of a 6746-fold repeat: BSD grep on macOS
-  # rejects repeat counts over RE_DUP_MAX (255).
-  sig=$(tail -1 "$v")
-  hex=${sig#signature }
-  [ "$hex" != "$sig" ] && [ ${#hex} -eq 6746 ] &&
-    ! printf '%s' "$hex" | grep -q '[^0-9a-f]' ||
-    fail "$v has no 3,373-byte signature"
 done
 [ "$n" -gt 0 ] || fail "no verdicts"
 
@@ -51,9 +46,23 @@ PIA_BUILDER_KEY=$(cat "$work/other.secret") "$solve" --signer="$id" \
   -o "$work/wrong" "$work/goals" 2>/dev/null || st=$?
 [ "$st" = 2 ] || fail "--signer with another key exited $st"
 
-# Unsigned verdicts still name their goal and carry no seal.
+# Unsigned verdicts still name their goal and carry no seal. The seal of the
+# others is the same size whatever it holds: its first 8 bytes, three
+# lengths, the algorithm's 15 bytes, the key id and a 3,373-byte signature.
 "$solve" -o "$work/plain" "$work/goals"
 for v in "$work"/plain/*.verdict; do
-  ! grep -q '^signed-by ' "$v" || fail "$v is signed without --signer"
+  "$solve" --show "$v" >"$work/shown" || fail "--show cannot read $v"
+  ! grep -q '^signed-by ' "$work/shown" || fail "$v is signed without --signer"
+  plain=$(wc -c <"$v")
+  sealed=$(wc -c <"$work/v/$(basename "$v")")
+  [ $((sealed - plain)) = $((8 + 12 + 15 + 32 + 3373)) ] ||
+    fail "the seal of $(basename "$v") is $((sealed - plain)) bytes"
 done
+
+# --show prints a goal file too, and refuses what is none of them.
+"$solve" --show "$work"/goals/*.goal | head -1 >"$work/shown" || true
+[ "$(cat "$work/shown")" = "pia-goal 1" ] || fail "--show of a goal file"
+v=$(ls "$work"/v/*.verdict | head -1)
+printf 'x' >>"$v"
+! "$solve" --show "$v" >/dev/null 2>&1 || fail "--show took a changed verdict"
 echo "ok: $n signed verdicts"

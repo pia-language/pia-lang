@@ -114,7 +114,7 @@ Every object `piac` writes carries a certificate in the `__TEXT,__pia_cert` sect
 piac --version                             # piac's version, the Pia ABI version and Z3's
 piac --solver-signature                    # SHA-256 of the pia-solve built with this piac; keys the proof cache (ADR 0115)
 piac --emit=goals -o goals/ f.pia          # write each SMT goal as goals/<sha256>.goal (zstd) instead of solving it
-piac --solve --show goals/<sha256>.goal    # print a goal file's text
+piac --solve --show goals/<sha256>.goal    # print a goal file, a .verdict or a .manifest as text
 PIA_BUILDER_KEY=$(cat b.secret) pia-solve --signer=<key id> -o verdicts/ goals/   # signed verdicts
 piac --verify --proofs=verdicts/ f.pia     # take builder-signed proofs instead of solving (same proof flags as --emit=goals)
 PIA_BUILDER_KEY=$(cat b.secret) piac --emit=goals --signer=<key id> -o goals/ f.pia   # also a signed manifest
@@ -122,6 +122,7 @@ piac --verify --goals=goals/ --proofs=verdicts/ f.pia   # goals with signed proo
 piac --emit=goals --as-obj -o goals/ f.pia   # list goals as --emit=obj would, for: piac --emit=obj --goals=goals/ --proofs=verdicts/ ...
 piac --emit=goals --as-obj --goals=m/ --obj=f.o -o goals/ f.pia   # also compile the object now, pending its proofs (pia-cert check refuses it)
 piac --check-proofs f.o --goals=m/ --proofs=verdicts/ --report-from=pending.goals --report=f.goals -o checked.o   # seconds: every goal has a signed proof, so mark it checked; the report gets each goal's engine
+# add --bitcode=f.bc to the compile, and --bitcode-from=f.bc --bitcode=checked.bc to the check, for piac --link, which refuses pending bitcode
 pia-solve -o verdicts/ goals/              # decide them (or piac --solve); a .verdict per goal, none on a wall-clock timeout
 pia-cert dump f.o                          # print the certificate
 pia-cert facts f.o                         # the facts a -g build wrote, kept and dropped

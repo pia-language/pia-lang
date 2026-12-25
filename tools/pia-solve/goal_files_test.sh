@@ -58,7 +58,7 @@ for file in "$@"; do
   verdicts=$(ls "$dir/v1" | grep -c '\.verdict$' || true)
   [ "$verdicts" = "$goals" ] ||
     fail "$name: $verdicts verdicts for $goals goal files"
-  unproved=$(cat "$dir"/v1/*.verdict | grep -c '^result failed$' || true)
+  unproved=$("$solve" --show "$dir"/v1/*.verdict | grep -c '^result failed$' || true)
   if [ "$proved" = 0 ] && [ "$unproved" != 0 ]; then
     fail "$name: piac --verify proves it, but $unproved verdicts fail"
   fi
