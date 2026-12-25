@@ -26,6 +26,7 @@
 #include "lsp/Json.h"
 #include "meta/Expand.h"
 #include "syntax/Embeds.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 
 namespace pia::repl {
 
@@ -170,6 +171,18 @@ public:
   // them). Not thread safe: Kernel serialises calls from other threads.
   CellResult execute(std::string_view cell);
 
+  // Exports a definition to the host (ADR 0139, section 4): `declaration` is
+  // the definition up to its `=`, with the contract the host relies on, which
+  // the definition must meet. `address` is then a C function with the
+  // signature docs/codegen.md gives, for any thread to call until it is
+  // released or the session ends. A call runs the newest definition, and one
+  // that changes must still meet the contract.
+  CellResult exportFunction(std::string_view declaration, void *&address);
+  bool exported(void *address) const;
+  // Ends an export. False, and nothing happens, while a call of it is in
+  // progress or if `address` is not one.
+  bool release(void *address);
+
   // Ends the cell in progress, if there is one, as soon as it can. Any
   // thread may call it.
   void cancel();
@@ -187,6 +200,8 @@ public:
   static bool isComplete(std::string_view text);
 
 private:
+  CellResult run(llvm::function_ref<CellResult(unsigned)> work);
+
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };

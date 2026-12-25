@@ -45,9 +45,11 @@ No limit stops code that is already running. An embedded session therefore refus
 
 ### 4. An exported reference calls the newest definition
 
-A host exports a function by name, with the type and contract it relies on. The session proves that the definition meets them, and returns a function pointer whose address does not change. A call runs the newest installed definition (Dean, 2026-12-25), and one that has started finishes in the definition it started with.
+A host exports a function by name, with the type and contract it relies on. The session proves that the definition meets them, and returns a function pointer whose address does not change. A call runs the newest installed definition (Dean, 2026-12-25), and one that has started finishes in the definition it started with. Each version is compiled whole, with everything it calls, so a call sees the definitions of one cell throughout.
 
-While a reference is out, a redefinition must keep the type and meet the exported contract, or it is refused. This is ADR 0031's rule for code under a running task. The host gives a reference back to lift it. The stub behind the address counts calls in progress, and code that was replaced is freed when its last call returns, so a service that keeps installing definitions does not grow.
+While a reference is out, a redefinition must keep the type and meet the exported contract, or it is refused. So is one that replaces a type or a spec function the contract names, since the contract would then say something else. This is close to ADR 0031's rule for code under a running task. The host gives a reference back to lift it. The stub behind the address counts calls in progress, and code that was replaced is freed by the first cell after its last call returns, so a service that keeps installing definitions does not grow.
+
+States, statics and imported modules belong to one thread at a time, and an interface does not say whether its module keeps state. So calls of exports that reach any of them take turns, and wait for a cell that changes them. The alternative, leaving that to the host, would be a promise that nothing checks.
 
 C cannot check that the pointer's C type matches the exported type. That is the host's promise.
 

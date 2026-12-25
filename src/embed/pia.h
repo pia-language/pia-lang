@@ -76,7 +76,8 @@ void pia_options_add_module(pia_options *options, const char *path);
 /* A new session, with the defaults when `options` is null. Null if memory
  * runs out. */
 pia_session *pia_session_new(const pia_options *options);
-/* Ends a session and frees its code. No thread may be in it. */
+/* Ends a session and frees its code. No thread may be in it, nor in a function
+ * it exported. */
 void pia_session_free(pia_session *session);
 
 /* Submits a cell, `length` bytes of UTF-8 text: definitions, which must be
@@ -89,6 +90,31 @@ pia_status pia_redefine(pia_session *session, const char *text, size_t length,
 /* Removes a definition that nothing else uses. */
 pia_status pia_forget(pia_session *session, const char *name,
                       pia_result **result);
+
+/* A function of the session that the host calls. It is called through a
+ * pointer of its real type, which docs/codegen.md, "C ABI", gives. */
+typedef void (*pia_function)(void);
+
+/* Exports a definition. `declaration` is the definition up to its `=`, with
+ * the contract that the host relies on, as in
+ *
+ *   let mean (a : u8) (b : u8) : u8 ensures result <= a || result <= b
+ *
+ * It is refused unless the definition meets that contract. The pointer is
+ * good on any thread until pia_release or pia_session_free. A call runs the
+ * newest definition, to its end. A cell that would break the contract, or
+ * change what its words mean, is refused. The caller must meet its `requires`
+ * and give the pointer its right type: C checks neither.
+ *
+ * Calls of one function may overlap, except where it uses a state, a static
+ * or an imported module: such calls, from the whole session, take turns with
+ * each other and with cells that change what they use. */
+pia_status pia_export(pia_session *session, const char *declaration,
+                      size_t length, pia_function *function,
+                      pia_result **result);
+/* Ends an export, after which nothing may call it. PIA_BUSY while a call is
+ * in progress, and PIA_INVALID if it is not one of the session's. */
+pia_status pia_release(pia_session *session, pia_function function);
 
 /* Ends the cell that is in progress, if there is one, as soon as it can. Any
  * thread may call it while the session exists. */

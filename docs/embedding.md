@@ -2,7 +2,7 @@
 
 A program can hold Pia sessions of its own and give them definitions while it runs: a database that compiles each query, a server that takes rules from its operators, a tool that lets people script it. Each definition is proved before it joins the session, as in [`pia repl`](repl.md), and a cell that is not proved changes nothing. The library has a C interface, [`src/embed/pia.h`](https://github.com/pia-language/pia-lang/blob/main/src/embed/pia.h), and [ADR 0139](adr/0139-embedded-repl-sessions.md) has the design.
 
-What works today is submitting cells, within limits, and cancelling them. Calling a definition through a C function pointer that follows its redefinitions, forking a session and the Pia interface come next ([#1607](https://github.com/pia-language/pia-lang/issues/1607)).
+What works today is submitting cells, within limits, cancelling them, and calling a definition from C through a pointer that follows its redefinitions. Forking a session and the Pia interface come next ([#1607](https://github.com/pia-language/pia-lang/issues/1607)).
 
 ## A first session
 
@@ -40,6 +40,32 @@ Every submission ends in one status, and only the first one changes the session:
 | `PIA_INVALID` | an argument is not usable, such as an empty cell or a REPL command |
 
 A goal proved on the way to a refusal or a limit stays proved, so submitting the cell again goes on from there. `pia_redefine` replaces definitions and `pia_forget` removes one. `pia_result_text` is what `pia repl` prints, and `pia_result_json` what [`pia repl --json`](repl.md) does.
+
+## Calling a definition
+
+`pia_export` gives a definition an address that C can call. The host says what it relies on, as the definition up to its `=`, and the definition has to meet that contract, which may promise less than the definition's own:
+
+```c
+typedef uint8_t (*mean_fn)(uint8_t, uint8_t);
+
+/* The mean of 20 and 40, by the session's newest definition of it. */
+int call_mean(pia_session *s) {
+  const char *relies = "let mean (a : u8) (b : u8) : u8 "
+                       "ensures result <= a || result <= b";
+  pia_function f = NULL;
+  if (pia_export(s, relies, strlen(relies), &f, NULL) != PIA_INSTALLED)
+    return -1;
+  int mean = ((mean_fn)f)(20, 40);
+  pia_release(s, f);
+  return mean;
+}
+```
+
+- **A call runs the newest definition.** The address stays the same when a cell replaces `mean` or anything it calls. A call that has started ends in the definitions it started with, all from the same cell, and their code is freed by the next cell after the last such call returns.
+- **The contract stays.** While the export is out, a cell that would break it is refused, and so is one that would change what its words mean, by replacing a type or a spec function it names. `pia_release` ends the export and lifts this.
+- **C is not checked.** The host has to call through the function's real type, which [the C ABI](codegen.md#c-abi) gives, and to meet its `requires`.
+- **Calls may overlap**, from any threads and during a cell, on the stack of the thread that calls. A function that uses a [state](repl.md), a static such as a default heap, or an imported module is the exception, since those are one thread's at a time, and an interface does not say whether its module keeps any. Such calls take turns, over the whole session, and wait while a cell changes what they use. Give threads a session each to run them side by side.
+- **An export costs** about 20 ns a call, for the count that keeps its code alive. Calls inside the session cost nothing extra. A cell checks and compiles again what each export reaches, but makes new machine code only where that has changed.
 
 ## Threads
 

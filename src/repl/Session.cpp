@@ -33,6 +33,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Transforms/RegionUtils.h"
+#include "repl/Exports.h"
 #include "repl/Guide.h"
 #include "repl/Modules.h"
 #include "sema/Sema.h"
@@ -70,6 +71,9 @@ constexpr const char *kFile = "<repl>";
 constexpr const char *kEvalPrefix = "__pia_eval_";
 // The hidden function that proves a new body against an old contract.
 constexpr const char *kRefinesPrefix = "__pia_refines_";
+// The function with the contract a host exported a definition with, which
+// calls the definition. A number follows.
+constexpr const char *kExportPrefix = "__pia_export_";
 // Codegen's name for a function's internal version (codegen.md, "C ABI"),
 // and the REPL's slot that holds a definition's current code.
 constexpr const char *kInternalPrefix = "__pia_";
@@ -124,7 +128,7 @@ constexpr const char *kStaticPrefix = "__pia_static_";
 // Names the session makes up, which the environment never shows.
 bool internalName(const std::string &n) {
   return n.rfind(kEvalPrefix, 0) == 0 || n.rfind(kRefinesPrefix, 0) == 0 ||
-         n.rfind(kInitPrefix, 0) == 0;
+         n.rfind(kInitPrefix, 0) == 0 || n.rfind(kExportPrefix, 0) == 0;
 }
 
 std::string shadowing(const std::string &n, unsigned cell) {
@@ -183,26 +187,7 @@ OpTy build(mlir::OpBuilder &b, mlir::Location l, Args &&...args) {
 // can reach, so a cell compiles what it runs and not the whole environment
 // (#334). Calls must still be direct: callThroughSlots hides them.
 void keepReachable(mlir::ModuleOp m, const std::set<std::string> &roots) {
-  mlir::SymbolTable symbols(m);
-  llvm::SmallVector<mlir::Operation *> work;
-  llvm::DenseSet<mlir::Operation *> kept;
-  auto keep = [&](mlir::Operation *op) {
-    if (op && kept.insert(op).second)
-      work.push_back(op);
-  };
-  for (mlir::Operation &op : *m.getBody())
-    if (!mlir::isa<mlir::LLVM::LLVMFuncOp, mlir::LLVM::GlobalOp>(op))
-      keep(&op);
-  for (const std::string &n : roots)
-    keep(symbols.lookup(n));
-  while (!work.empty()) {
-    mlir::Operation *op = work.pop_back_val();
-    op->walk([&](mlir::Operation *inner) {
-      inner->getAttrDictionary().walk([&](mlir::SymbolRefAttr ref) {
-        keep(symbols.lookup(ref.getRootReference()));
-      });
-    });
-  }
+  llvm::DenseSet<mlir::Operation *> kept = reachedFrom(m, mlir::SymbolTable(m), roots);
   for (mlir::Operation &op : llvm::make_early_inc_range(*m.getBody()))
     if (!kept.contains(&op))
       op.erase();
@@ -770,6 +755,7 @@ addThunks(mlir::ModuleOp m,
     for (mlir::BlockArgument a : blk->getArguments())
       args.push_back(a);
     auto call = build<mlir::LLVM::CallOp>(b, m.getLoc(), entry, args);
+    forwardAttributes(entry, thunk, call);
     if (mlir::isa<mlir::LLVM::LLVMVoidType>(ty.getReturnType()))
       build<mlir::LLVM::ReturnOp>(b, m.getLoc(), mlir::ValueRange{});
     else
@@ -1033,6 +1019,21 @@ struct Session::Impl {
   // Whether the expression :spawn runs uses imported modules or statics.
   bool pendingSpawnShared = false;
 
+  // What the host may call, and the one being exported (ADR 0139).
+  SharedUse sharedUse;
+  std::vector<std::unique_ptr<Export>> exports;
+  std::unique_ptr<Export> exporting;
+  unsigned exportCount = 0;
+
+  std::vector<Export *> allExports() const {
+    std::vector<Export *> out;
+    for (const auto &e : exports)
+      out.push_back(e.get());
+    if (exporting)
+      out.push_back(exporting.get());
+    return out;
+  }
+
   // The interfaces the session's imports read, kept so that a later cell
   // sees the ones its environment was proved against, and the compiled
   // modules behind them. Both last until :reset.
@@ -1218,7 +1219,8 @@ struct Session::Impl {
           std::string_view(a.source).substr(k.loc.offset, end - k.loc.offset));
       if (k.kind == NodeKind::LetItem) {
         it.entry.head = k.text;
-        it.entry.kind = k.flags.find("meta") != std::string::npos ? "meta"
+        it.entry.kind = exporting                                 ? "export"
+                        : k.flags.find("meta") != std::string::npos ? "meta"
                         : sema::isTypeItem(k)                     ? "type"
                         : isStateItem(k)                          ? "state"
                         : k.text.find('.') != std::string::npos   ? "static"
@@ -1244,6 +1246,20 @@ struct Session::Impl {
       r.ok = false;
       return r;
     }
+
+    // The meaning of an exported contract is the host's to rely on.
+    auto keepsExports = [&](const std::vector<std::string> &changed) {
+      for (const Export *e : allExports())
+        for (const std::string &n : changed)
+          if (e->fixed.count(n)) {
+            error(r.events,
+                  cat("the host relies on '", n, "' in what it exported '",
+                      e->name, "' with; release that first"),
+                  Where{cellNo, 0, 0});
+            r.ok = false;
+          }
+      return r.ok;
+    };
 
     // What the cell's own definitions replace.
     for (const Item &it : items) {
@@ -1402,6 +1418,9 @@ struct Session::Impl {
         ++it;
       }
     }
+
+    if (!keepsExports(replaced))
+      return r;
 
     std::map<int, std::vector<std::string>> envNames; // entry -> names
     std::vector<std::string> cellNames;
@@ -1581,6 +1600,8 @@ struct Session::Impl {
         entries.insert(e.first);
       for (const std::string &st : cellStates)
         entries.insert(kInitPrefix + st);
+      for (const Export *e : allExports())
+        entries.insert(e->wrapper);
       for (NodePtr &k : a.tree->kids)
         if (k->kind == NodeKind::LetItem && entries.count(k->text))
           k->flags += k->flags.empty() ? "state_entry:" : " state_entry:";
@@ -1588,7 +1609,9 @@ struct Session::Impl {
 
     // A module's functions may keep state, and an interface does not say
     // so, nor can two threads use one static. So a running task that uses
-    // any has them all to itself.
+    // any has them all to itself, and calls of exports that use any take
+    // turns.
+    std::set<std::string> sharing; // the exports' functions that do
     {
       std::set<std::string> nowShared;
       std::map<std::string, std::set<std::string>> nowRefs;
@@ -1610,22 +1633,30 @@ struct Session::Impl {
       bool uses = std::any_of(items.begin(), items.end(), [](const Item &it) {
         return it.kind == NodeKind::Import;
       });
-      std::set<std::string> seen;
-      std::vector<std::string> work;
-      work.reserve(evals.size() + cellStates.size());
+      auto reachesShared = [&](std::vector<std::string> work) {
+        std::set<std::string> seen;
+        bool shared = false;
+        while (!work.empty()) {
+          std::string n = std::move(work.back());
+          work.pop_back();
+          if (!seen.insert(n).second)
+            continue;
+          shared |= nowShared.count(n) > 0;
+          if (auto it = nowRefs.find(n); it != nowRefs.end())
+            work.insert(work.end(), it->second.begin(), it->second.end());
+        }
+        return shared;
+      };
+      std::vector<std::string> runs;
+      runs.reserve(evals.size() + cellStates.size());
       for (const auto &e : evals)
-        work.push_back(e.first);
+        runs.push_back(e.first);
       for (const std::string &st : cellStates)
-        work.push_back(kInitPrefix + st);
-      while (!work.empty()) {
-        std::string n = std::move(work.back());
-        work.pop_back();
-        if (!seen.insert(n).second)
-          continue;
-        uses |= nowShared.count(n) > 0;
-        if (auto it = nowRefs.find(n); it != nowRefs.end())
-          work.insert(work.end(), it->second.begin(), it->second.end());
-      }
+        runs.push_back(kInitPrefix + st);
+      uses |= reachesShared(std::move(runs));
+      for (const Export *e : allExports())
+        if (su.uses.count(e->wrapper) || reachesShared({e->wrapper}))
+          sharing.insert(e->wrapper);
       std::string owners;
       for (const auto &t : tasks)
         if (!t->done.load(std::memory_order_acquire) && t->shared)
@@ -1729,7 +1760,9 @@ struct Session::Impl {
                   k.text[0] == '_'))
               return false;
             const Segment *s = segmentAt(a, k.loc.offset);
-            return s && s->entry >= 0 && base[s->entry].kind == "let" &&
+            return s && s->entry >= 0 &&
+                   (base[s->entry].kind == "let" ||
+                    base[s->entry].kind == "export") &&
                    base[s->entry].head == k.text;
           },
           fromImport);
@@ -1969,6 +2002,30 @@ struct Session::Impl {
       error(r.events, msg, Where{cellNo, 0, 0});
       return r;
     }
+    // From here on the cell may run code or change what exports share. A call
+    // of one that uses any of it waits, and new code is compiled first where
+    // that is all there is to do.
+    std::unique_lock<std::recursive_mutex> turn(sharedUse.lock,
+                                                std::defer_lock);
+    auto takeTurn = [&] {
+      if (turn.owns_lock())
+        return true;
+      turn.lock();
+      if (!sharedUse.calls)
+        return true;
+      error(r.events, "an exported function cannot submit a cell to its own "
+                      "session",
+            Where{cellNo, 0, 0});
+      r.ok = false;
+      return false;
+    };
+    bool runs = !evals.empty() || !cellStates.empty() ||
+                resetStatics(replaced, /*look=*/true) ||
+                std::any_of(items.begin(), items.end(), [](const Item &it) {
+                  return it.kind == NodeKind::Import;
+                });
+    if (runs && !allExports().empty() && !takeTurn())
+      return r;
     if (options.run && !imported.empty()) {
       std::vector<std::string> notes;
       std::string why = modules->load(options.moduleObjects, imported, notes);
@@ -2067,9 +2124,36 @@ struct Session::Impl {
       }
     }
 
+    // The exports' new code, compiled before anything is committed.
+    std::vector<NewVersion> fresh;
+    if (!onlyEvals && options.run && !allExports().empty()) {
+      auto before = staticSlots;
+      bool reset = resetStatics(replaced, /*look=*/true);
+      resetStatics(replaced);
+      for (const std::string &st : cellStates)
+        (void)stateSlots[st]; // its storage, which the code names
+      if (!compileExports(*module, su.uses, sharing, reset, fresh, r,
+                          mlirErrors) ||
+          (!turn.owns_lock() &&
+           std::any_of(fresh.begin(), fresh.end(),
+                       [](const NewVersion &f) {
+                         return f.version->shared || f.of->usesShared();
+                       }) &&
+           !takeTurn())) {
+        restoreStatics(before);
+        r.ok = false;
+        return r;
+      }
+    }
+
     // Commit the definitions; the expressions are not kept. With nothing
     // but expressions there is nothing to commit.
     if (!onlyEvals) {
+      for (NewVersion &f : fresh) {
+        f.of->publish(std::move(f.version));
+        f.of->ir = std::move(f.ir);
+        f.of->signature = std::move(f.signature);
+      }
       resetStatics(replaced);
       resetStatics(forgotten);
       std::vector<Entry> kept;
@@ -2267,10 +2351,7 @@ struct Session::Impl {
   compile(mlir::ModuleOp module, const std::set<std::string> &defs,
           CellResult &r, std::vector<Event> &mlirErrors, bool gated,
           const std::set<std::string> *roots = nullptr) {
-    codegen::resolveFacts(module);
-    codegen::eraseContracts(module);
-    bool lowered = mlir::succeeded(codegen::lowerToCore(module)) &&
-                   mlir::succeeded(codegen::lowerToLLVM(module));
+    bool lowered = lowerForJit(module);
     if (lowered && roots)
       keepReachable(module, *roots);
     if (!lowered || mlir::failed(callThroughSlots(module, defs, gated)) ||
@@ -2281,6 +2362,22 @@ struct Session::Impl {
       r.ok = false;
       return nullptr;
     }
+    return link(module, defs, r);
+  }
+
+  bool lowerForJit(mlir::ModuleOp module) {
+    codegen::resolveFacts(module);
+    codegen::eraseContracts(module);
+    return mlir::succeeded(codegen::lowerToCore(module)) &&
+           mlir::succeeded(codegen::lowerToLLVM(module));
+  }
+
+  // The engine of a module in the LLVM dialect, with the session's slots,
+  // states, statics and imported modules. Null if there is none, which `r`
+  // explains.
+  std::shared_ptr<mlir::ExecutionEngine>
+  link(mlir::ModuleOp module, const std::set<std::string> &defs,
+       CellResult &r) {
     for (const std::string &n : defs)
       if (auto f =
               module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(kInternalPrefix + n))
@@ -2371,6 +2468,214 @@ struct Session::Impl {
       staticSlots[n] = {*at, engine};
     }
     return engine;
+  }
+
+  // ---- exports (ADR 0139, section 4) --------------------------------------
+
+  struct NewVersion {
+    Export *of;
+    std::unique_ptr<Export::Version> version;
+    std::string ir, signature;
+  };
+
+  // What the types and contract of a declaration rest on: the definitions
+  // they name, and the ones those name.
+  std::set<std::string> meaningOf(const Node &item) const {
+    std::set<std::string> out, named;
+    for (size_t i = 0; i < 3; ++i) {
+      collectRefs(*item.kids[i], named);
+      collectTypeRefs(*item.kids[i], named);
+    }
+    std::vector<std::string> work(named.begin(), named.end());
+    while (!work.empty()) {
+      std::string n = std::move(work.back());
+      work.pop_back();
+      if (!out.insert(n).second)
+        continue;
+      for (const auto *uses : {&refs, &typeRefs})
+        if (auto it = uses->find(n); it != uses->end())
+          work.insert(work.end(), it->second.begin(), it->second.end());
+    }
+    return out;
+  }
+
+  // Replaces the name of each wrapper in a message.
+  void nameExports(std::string &text) const {
+    for (size_t at = text.find(kExportPrefix); at != std::string::npos;
+         at = text.find(kExportPrefix, at + 1)) {
+      size_t end = at + std::strlen(kExportPrefix);
+      while (end < text.size() &&
+             std::isdigit(static_cast<unsigned char>(text[end])))
+        ++end;
+      for (const Export *e : allExports())
+        if (text.compare(at, end - at, e->wrapper) == 0) {
+          text.replace(at, end - at, cat(e->name, " as exported"));
+          break;
+        }
+    }
+  }
+  void nameExports(CellResult &r) const {
+    for (Event &e : r.events)
+      for (std::string *s : {&e.name, &e.text})
+        nameExports(*s);
+  }
+
+  // Undoes what a cell that is refused after all did to the statics.
+  void restoreStatics(const std::map<std::string, StaticSlot> &before) {
+    for (const auto &[n, s] : staticSlots)
+      if (auto it = before.find(n);
+          it == before.end() || it->second.at != s.at)
+        modules->unshare(n);
+    for (const auto &[n, s] : before)
+      if (auto it = staticSlots.find(n);
+          it == staticSlots.end() || it->second.at != s.at)
+        (void)modules->share(n, s.at);
+    staticSlots = before;
+  }
+
+  // Puts `declaration`, a definition up to its `=`, in the environment as a
+  // function that calls the definition it names, and compiles it.
+  CellResult exportFunction(std::string_view declaration, unsigned cellNo,
+                            void *&address) {
+    CellResult r;
+    r.cell = cellNo;
+    auto refuse = [&](std::string why) {
+      error(r.events, std::move(why), Where{cellNo, 0, 0});
+      r.ok = false;
+      return r;
+    };
+    if (anyTaskRunning())
+      return refuse("tasks are still running; wait for them with :wait");
+    // A body makes it a definition, which the parser can read.
+    Attempt a = parse({}, cat(declaration, "\n= ()"), cellNo);
+    if (!a.errors.empty())
+      return fail(r, std::move(a.errors));
+    if (a.tree->kids.size() != 1 ||
+        a.tree->kids[0]->kind != NodeKind::LetItem ||
+        !a.tree->kids[0]->flags.empty())
+      return refuse("an export is one definition up to its '=', such as "
+                    "'let f (x : u8) : u8 ensures result <= x'");
+    const Node &item = *a.tree->kids[0];
+    std::string call = item.text;
+    for (const NodePtr &p : item.kids[0]->kids) {
+      if (p->kind == NodeKind::ParamUnit) {
+        call += " ()";
+        continue;
+      }
+      if (p->text.empty() || p->text == "_" ||
+          !(std::isalpha(static_cast<unsigned char>(p->text[0])) ||
+            p->text[0] == '_'))
+        return refuse("an exported function's parameters need names");
+      call += cat(" ", p->text);
+    }
+    size_t at = declaration.find(item.text, item.loc.offset + 3);
+    if (at == std::string_view::npos)
+      return refuse(cat("cannot read '", item.text, "'"));
+    exporting = std::make_unique<Export>();
+    exporting->name = item.text;
+    exporting->fixed = meaningOf(item);
+    exporting->wrapper = cat(kExportPrefix, ++exportCount);
+    r = code(cat(declaration.substr(0, at), exporting->wrapper,
+                 declaration.substr(at + item.text.size()), "\n= ", call),
+             Mode::Define, cellNo);
+    if (r.ok && !exporting->address)
+      r = refuse("this session does not compile, so it exports nothing");
+    nameExports(r);
+    if (!r.ok) {
+      exporting.reset();
+      return r;
+    }
+    address = exporting->address;
+    Event e;
+    e.kind = Event::Kind::Info;
+    e.text = cat("exported ", exporting->name);
+    r.events.push_back(std::move(e));
+    exports.push_back(std::move(exporting));
+    return r;
+  }
+
+  // Compiles a new version of each export whose code the cell changes, and of
+  // every one that uses anything shared when `reset`, as their statics start
+  // again. `states` says which states each function takes, and `sharing`
+  // which exports use anything shared. False if one cannot be compiled, or if
+  // the host could not call it as before.
+  bool compileExports(
+      mlir::ModuleOp module,
+      const std::map<std::string, std::vector<std::string>> &states,
+      const std::set<std::string> &sharing, bool reset,
+      std::vector<NewVersion> &fresh, CellResult &r,
+      std::vector<Event> &mlirErrors) {
+    mlir::OwningOpRef<mlir::ModuleOp> all(module.clone());
+    std::map<std::string, std::vector<std::string>> thunks;
+    for (const Export *e : allExports())
+      if (auto u = states.find(e->wrapper); u != states.end())
+        thunks[e->wrapper] = u->second;
+    if (!lowerForJit(*all) || mlir::failed(addThunks(*all, thunks))) {
+      for (Event &e : mlirErrors)
+        r.events.push_back(std::move(e));
+      error(r.events, "this cannot be compiled yet, so it cannot be exported");
+      return false;
+    }
+    // A report on every fact in the program, not only this function's.
+    (*all)->removeAttr("pia.resolved_facts");
+    mlir::SymbolTable symbols(*all);
+    for (Export *e : allExports()) {
+      std::string root =
+          (thunks.count(e->wrapper) ? kThunkPrefix : "") + e->wrapper;
+      auto entry = symbols.lookup<mlir::LLVM::LLVMFuncOp>(root);
+      if (!entry) {
+        error(r.events, cat("'", e->name, "' has no C entry point"));
+        return false;
+      }
+      std::string signature = cSignature(entry);
+      if (!e->signature.empty() && e->signature != signature) {
+        error(r.events, cat("this changes how C calls '", e->name,
+                            "', which the host has exported; release that "
+                            "first"));
+        return false;
+      }
+      bool shared = sharing.count(e->wrapper) > 0;
+      mlir::OwningOpRef<mlir::ModuleOp> own = reachable(*all, symbols, root);
+      std::string ir = digest(*own);
+      if (ir == e->ir && !(shared && reset) && shared == e->usesShared())
+        continue;
+      if (!e->canPublish()) {
+        error(r.events, cat("calls of '", e->name,
+                            "' are still running in too many older versions"));
+        return false;
+      }
+      if (!e->address) {
+        mlir::OwningOpRef<mlir::ModuleOp> stub = buildStub(entry);
+        std::string why;
+        e->stub = comptime::hostEngine(*stub, {}, why);
+        if (e->stub) {
+          registerStub(*e->stub, e);
+          e->stub->initialize();
+          llvm::Expected<void *> at = e->stub->lookup(kStub);
+          if (at)
+            e->address = *at;
+          else
+            why = cat("JIT: ", llvm::toString(at.takeError()));
+        }
+        if (!e->address) {
+          error(r.events, why);
+          return false;
+        }
+      }
+      auto v = std::make_unique<Export::Version>();
+      v->engine = link(*own, {}, r);
+      if (!v->engine)
+        return false;
+      llvm::Expected<void *> code = v->engine->lookup(root);
+      if (!code) {
+        error(r.events, cat("JIT: ", llvm::toString(code.takeError())));
+        return false;
+      }
+      v->code = *code;
+      v->shared = shared ? &sharedUse : nullptr;
+      fresh.push_back({e, std::move(v), std::move(ir), std::move(signature)});
+    }
+    return true;
   }
 
   // Points every definition's slot at the engine's code. Calls that start
@@ -2947,6 +3252,11 @@ struct Session::Impl {
       r.events.push_back(taskEvent(*task));
       reapEngines();
     } else if (word == "reset") {
+      if (!exports.empty()) {
+        error(r.events, "the host still calls what it exported");
+        r.ok = false;
+        return r;
+      }
       if (anyTaskRunning()) {
         error(r.events, "tasks are still running; wait for them with :wait");
         r.ok = false;
@@ -2988,6 +3298,43 @@ Session::Session(Options options)
 Session::~Session() = default;
 
 CellResult Session::execute(std::string_view cell) {
+  return run([&](unsigned n) {
+    std::string t = trim(cell);
+    return !t.empty() && t[0] == ':'
+               ? impl_->command(t, n)
+               : impl_->code(cell, Impl::Mode::Define, n);
+  });
+}
+
+CellResult Session::exportFunction(std::string_view declaration,
+                                   void *&address) {
+  return run([&](unsigned n) {
+    return impl_->exportFunction(declaration, n, address);
+  });
+}
+
+bool Session::release(void *address) {
+  auto &exports = impl_->exports;
+  for (auto it = exports.begin(); it != exports.end(); ++it) {
+    if ((*it)->address != address)
+      continue;
+    if ((*it)->inUse())
+      return false;
+    llvm::erase_if(impl_->env, [&](const Entry &e) {
+      return e.head == (*it)->wrapper;
+    });
+    exports.erase(it);
+    return true;
+  }
+  return false;
+}
+
+bool Session::exported(void *address) const {
+  return llvm::any_of(impl_->exports,
+                      [&](const auto &e) { return e->address == address; });
+}
+
+CellResult Session::run(llvm::function_ref<CellResult(unsigned)> work) {
   auto begin = std::chrono::steady_clock::now();
   // Each cell compiles the whole environment, so it starts with no notes.
   syntax::Compilation compilation;
@@ -2999,10 +3346,10 @@ CellResult Session::execute(std::string_view cell) {
     impl_->budget = std::make_unique<verify::Budget>(
         verify::Budget::Limits{l.work, l.memoryBytes, l.deadlineMs});
   }
-  std::string t = trim(cell);
-  CellResult r = !t.empty() && t[0] == ':'
-                     ? impl_->command(t, n)
-                     : impl_->code(cell, Impl::Mode::Define, n);
+  for (auto &e : impl_->exports)
+    e->reap();
+  CellResult r = work(n);
+  impl_->nameExports(r);
   r.stats.cellMs = msSince(begin);
   impl_->proved.endRound();
   if (!r.ok && r.status == CellStatus::Installed)

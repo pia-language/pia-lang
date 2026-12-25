@@ -74,14 +74,14 @@ pia_status statusOf(CellStatus s) {
   return PIA_INVALID;
 }
 
-pia_status execute(pia_session *s, const std::string &cell,
-                   pia_result **result) {
+pia_status run(pia_session *s, pia_result **result,
+               llvm::function_ref<CellResult()> work) {
   if (s->busy.exchange(true, std::memory_order_acquire))
     return PIA_BUSY;
   CellResult r;
   std::unique_ptr<pia_result> out;
   s->stack.run([&] {
-    r = s->session->execute(cell);
+    r = work();
     if (!result)
       return;
     out = std::make_unique<pia_result>();
@@ -111,7 +111,8 @@ pia_status submit(pia_session *s, const char *command, const char *text,
   if (at == std::string_view::npos || cell[at] == ':' ||
       cell.find('\0') != std::string_view::npos)
     return PIA_INVALID;
-  return execute(s, cat(command, cell), result);
+  std::string whole = cat(command, cell);
+  return run(s, result, [&] { return s->session->execute(whole); });
 }
 
 } // namespace
@@ -194,6 +195,41 @@ pia_status pia_forget(pia_session *session, const char *name,
                       pia_result **result) {
   return submit(session, ":forget ", name,
                 name ? std::char_traits<char>::length(name) : 0, result);
+}
+
+pia_status pia_export(pia_session *session, const char *declaration,
+                      size_t length, pia_function *function,
+                      pia_result **result) {
+  if (result)
+    *result = nullptr;
+  if (function)
+    *function = nullptr;
+  if (!session || !declaration || !function)
+    return PIA_INVALID;
+  std::string_view text(declaration, length);
+  if (text.find('\0') != std::string_view::npos)
+    return PIA_INVALID;
+  void *address = nullptr;
+  pia_status status = run(session, result, [&] {
+    return session->session->exportFunction(text, address);
+  });
+  *function = reinterpret_cast<pia_function>(address);
+  return status;
+}
+
+pia_status pia_release(pia_session *session, pia_function function) {
+  if (!session || !function)
+    return PIA_INVALID;
+  if (session->busy.exchange(true, std::memory_order_acquire))
+    return PIA_BUSY;
+  void *address = reinterpret_cast<void *>(function);
+  pia_status status = PIA_INVALID;
+  session->stack.run([&] {
+    if (session->session->exported(address))
+      status = session->session->release(address) ? PIA_INSTALLED : PIA_BUSY;
+  });
+  session->busy.store(false, std::memory_order_release);
+  return status;
 }
 
 void pia_cancel(pia_session *session) {
