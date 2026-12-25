@@ -3014,11 +3014,29 @@ public:
       return true;
     }
     if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
+        h && h->hasAttr("pia.written")) {
+      if (chosen_.contains(rootOf(h.getBuffer())))
+        refuseChosenWrite(op);
+      writtenByLambda(h.getBuffer(), h.getIv());
+      return true;
+    }
+    if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
         h && h->hasAttr("pia.lent")) {
       // A loan whose lender a `@keeps` call may have written: its storage
       // is kept, so its length stands, but every element is unknown (ADR
       // 0103, step 2).
       Value root = rootOf(h.getBuffer());
+      // What the slices in a buffer's elements view was written (#1715):
+      // the slices stand, with their lengths, and their contents are
+      // unknown. A field buffer that holds no slices is as it was.
+      if (h->hasAttr("pia.cells")) {
+        Value arr = arrays_.lookup(root);
+        auto at = arr ? mlir::dyn_cast<mlir::smt::ArrayType>(arr.getType())
+                      : mlir::smt::ArrayType();
+        if (at && mlir::isa<mlir::smt::ArrayType>(at.getRangeType()))
+          setArray(root, declare(arr.getType(), "", false));
+        return true;
+      }
       // A lender written through a view of one of its faces: the store or
       // call already forgot exactly what overlaps (ADR 0130).
       if (Value by = h.getOwner()) {
@@ -3841,6 +3859,51 @@ public:
       return implies(outside, same);
     }));
     return r;
+  }
+
+  // A lambda wrote the slice `buffer` in place, and its closure's field,
+  // the slice `now`, says what it holds after the call (#1735): the
+  // elements and the length of `now`, with the rest of the storage
+  // `buffer` views as it was.
+  void writtenByLambda(Value buffer, Value now) {
+    Value root = rootOf(buffer), from = rootOf(now);
+    if (!arrays_.count(root))
+      return;
+    Value off = views_.lookup(buffer), len = lengths_.lookup(buffer);
+    Value arr = from == now ? arrays_.lookup(from) : Value();
+    if (arr && arr.getType() != arrays_[root].getType())
+      arr = Value();
+    if (Value held = lengths_.lookup(now); held && len)
+      assume(eq(held, len));
+    bool faced = faces_.count(root) || facesOfBytes_.count(root);
+    if (faced || (buffer != root && !(off && len))) {
+      havocArray(root);
+      return;
+    }
+    Value inner = arr ? innerLengths_.lookup(from) : Value();
+    if (buffer == root) {
+      havocArray(root);
+      if (arr)
+        setArray(root, arr);
+      if (inner && innerLengths_.count(root))
+        innerLengths_[root] = inner;
+      return;
+    }
+    Value after = writtenThrough(arrays_[root], off, len);
+    if (arr) {
+      using P = mlir::smt::BVCmpPredicate;
+      Type elem =
+          mlir::cast<mlir::smt::ArrayType>(arr.getType()).getRangeType();
+      assume(forallIndex([&](Value j) {
+        Value in = andOf(cmp(P::sge, j, bv(0)), cmp(P::slt, j, len));
+        return implies(in, eq(create<mlir::smt::ArraySelectOp>(
+                                  elem, after, bvBin("add", off, j)),
+                              create<mlir::smt::ArraySelectOp>(elem, arr, j)));
+      }));
+    }
+    setArray(root, after);
+    if (innerLengths_.count(root))
+      innerLengths_[root] = declare(innerLengths_[root].getType(), "", false);
   }
 
   // The value semantics shared by the forward walk and demand encoding.
@@ -4895,8 +4958,13 @@ public:
         Value len = create<mlir::smt::ArraySelectOp>(bvType(), lens, at);
         lengths[ld.getResult()] = len;
         if (&arrays == &arrays_) {
-          parent_[ld.getResult()] = {root, at};
-          children_[root].push_back(ld.getResult());
+          // A slice the element only shares is never written through, and
+          // is not the element: it keeps what it views when the buffer's
+          // element is replaced (#1715).
+          if (!ld->hasAttr("pia.shared")) {
+            parent_[ld.getResult()] = {root, at};
+            children_[root].push_back(ld.getResult());
+          }
           // An element is a slice, whose length is an index, 0 to the
           // usize max: the element lengths array does not say so itself
           // (#962). Only on the walk, where `at` names no bound variable,
