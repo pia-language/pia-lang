@@ -477,6 +477,78 @@ LogicalResult ConstantOp::verify() {
 
 OpFoldResult ConstantOp::fold(FoldAdaptor) { return getValueAttr(); }
 
+std::optional<std::pair<APInt, APInt>>
+pia::exactArithRange(llvm::StringRef op, const APInt &aLo, const APInt &aHi,
+                     const APInt &cLo, const APInt &cHi, unsigned shiftWidth) {
+  constexpr unsigned w = 192;
+  APInt a = aLo.sextOrTrunc(w), b = aHi.sextOrTrunc(w);
+  APInt c = cLo.sextOrTrunc(w), d = cHi.sextOrTrunc(w);
+  APInt zero(w, 0), one(w, 1);
+  using Range = std::pair<APInt, APInt>;
+  auto hull = [](std::initializer_list<APInt> xs) {
+    Range r{*xs.begin(), *xs.begin()};
+    for (const APInt &x : xs) {
+      if (x.slt(r.first))
+        r.first = x;
+      if (x.sgt(r.second))
+        r.second = x;
+    }
+    return r;
+  };
+  if (op == "add")
+    return Range{a + c, b + d};
+  if (op == "sub")
+    return Range{a - d, b - c};
+  if (op == "mul")
+    return hull({a * c, a * d, b * c, b * d});
+  if (op == "div") {
+    // The quotient is monotonic in each operand while the divisor keeps its
+    // sign, so its extremes are at the corners of the divisors below zero
+    // and of those above it.
+    std::optional<Range> r;
+    auto corners = [&](const APInt &lo, const APInt &hi) {
+      Range q = hull({a.sdiv(lo), a.sdiv(hi), b.sdiv(lo), b.sdiv(hi)});
+      r = r ? hull({r->first, r->second, q.first, q.second}) : q;
+    };
+    if (c.isNegative())
+      corners(c, d.isNegative() ? d : -one);
+    if (d.sgt(zero))
+      corners(c.sgt(zero) ? c : one, d);
+    return r;
+  }
+  if (op == "rem") {
+    // Smaller than the divisor in magnitude, no larger than the dividend,
+    // and of the dividend's sign.
+    APInt m = hull({c.abs(), d.abs()}).second;
+    if (m.isZero())
+      return std::nullopt;
+    m = m - 1;
+    return Range{a.isNegative() ? hull({a, -m}).second : zero,
+                 b.sgt(zero) ? hull({b, m}).first : zero};
+  }
+  if (op == "band" || op == "bor" || op == "bxor") {
+    bool nonneg = !a.isNegative() && !c.isNegative();
+    if (nonneg && op == "band")
+      return Range{zero, hull({b, d}).first};
+    // Both operands fit k signed bits, so the result does too; with no sign
+    // bit set on either side, it is not negative.
+    unsigned k = std::max({a.getSignificantBits(), b.getSignificantBits(),
+                           c.getSignificantBits(), d.getSignificantBits()});
+    return Range{nonneg ? zero : APInt::getSignedMinValue(k).sext(w),
+                 APInt::getSignedMaxValue(k).sext(w)};
+  }
+  if (op == "shl" || op == "shr") {
+    if (shiftWidth == 0 || d.isNegative() || c.sge(shiftWidth))
+      return std::nullopt;
+    unsigned lo = c.isNegative() ? 0 : c.getZExtValue();
+    unsigned hi = d.sge(shiftWidth) ? shiftWidth - 1 : d.getZExtValue();
+    if (op == "shl")
+      return hull({a.shl(lo), a.shl(hi), b.shl(lo), b.shl(hi)});
+    return hull({a.ashr(lo), a.ashr(hi), b.ashr(lo), b.ashr(hi)});
+  }
+  return std::nullopt;
+}
+
 bool ConvertOp::isWidening() {
   auto in = getInput().getType(), out = getResult().getType();
   return widen(out.getLo()).sle(widen(in.getLo())) &&

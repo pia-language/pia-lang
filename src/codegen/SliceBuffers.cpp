@@ -336,6 +336,31 @@ struct AddressLowering : mlir::OpConversionPattern<AddressOp> {
   }
 };
 
+// A list of strings passed to C becomes its addresses and its lengths, from
+// which the call makes C's list. `pia.string_lists`, the lists' operands,
+// then names the addresses, each with the lengths after it.
+struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(ForeignOp op, OneToNOpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    llvm::SmallVector<Value> args;
+    llvm::SmallVector<int64_t> lists;
+    for (mlir::ValueRange a : adaptor.getArgs()) {
+      if (a.size() == 2)
+        lists.push_back(int64_t(args.size()));
+      llvm::append_range(args, a);
+    }
+    auto call = make<ForeignOp>(rw, op.getLoc(), op.getResultTypes(),
+                                op.getSymbolAttr(), args);
+    call->setAttrs(op->getAttrs());
+    if (!lists.empty())
+      call->setAttr(kStringLists, rw.getDenseI64ArrayAttr(lists));
+    rw.replaceOp(op, call.getResults());
+    return mlir::success();
+  }
+};
+
 bool usesSliceBuffers(mlir::ModuleOp module) {
   bool found = false;
   auto held = [](Type t) { return static_cast<bool>(heldSlice(t)); };
@@ -388,7 +413,8 @@ mlir::LogicalResult splitSliceBuffers(mlir::ModuleOp module) {
   mlir::RewritePatternSet patterns(ctx);
   patterns.add<LoadLowering, StoreLowering, LenLowering, SliceLowering,
                EmptyLowering, ErasedLowering, ViewLowering, AddressLowering,
-               RegionLowering, CopyLowering, StateLowering>(types, ctx);
+               RegionLowering, CopyLowering, StateLowering, ForeignLowering>(
+      types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   mlir::populateCallOpTypeConversionPattern(patterns, types);

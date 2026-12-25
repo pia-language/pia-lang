@@ -20,6 +20,7 @@ int32_t next(int32_t x);
 uint8_t swap_call(uint8_t k);
 uint8_t maybe(bool on);
 uint64_t memory(uint64_t n);
+int32_t listed(int32_t x);
 
 typedef uint8_t (*step)(uint8_t);
 
@@ -53,6 +54,15 @@ uint8_t *c_grab(uint64_t n, uint64_t *got) {
   *got = n + 1;
   return bytes;
 }
+// The bytes of the strings, by way of `pid`.
+int32_t c_spawn(char *const *args, int32_t *pid, uint8_t last) {
+  int32_t n = 0;
+  for (; *args; ++args)
+    for (const char *c = *args; *c; ++c)
+      ++n;
+  *pid = n;
+  return last;
+}
 
 static int failures = 0;
 #define EXPECT(got, want)                                                      \
@@ -79,6 +89,7 @@ int main(void) {
   EXPECT(maybe(true), 0);
   EXPECT(maybe(false), 18);
   EXPECT(memory(8), 9);
+  EXPECT(listed(50), 3);
   if (failures == 0)
     printf("ffi_inout: all passed\n");
   return failures != 0;

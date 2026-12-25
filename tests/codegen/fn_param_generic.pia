@@ -21,6 +21,8 @@ interface Passed @abi(c) = sig
   let big : (n : u8) -> bool
   let small : (n : u8) -> bool
   let digit : (n : u8) -> bool
+  let not_digit : (n : u8) -> bool
+  let not_big : (n : u8) -> bool
 end
 
 let test (t : type) (n : t) (p : t -> bool) : bool = p n
@@ -31,7 +33,8 @@ let twice (t : type) (n : t) (p : t -> bool) : bool = test n p && test n p
 
 let chain (n : u8) (p : u8 -> bool) : bool = twice n p
 
-(* Proved and never called: its instance of `test` is at a closure. *)
+(* Its instance of `test` is at a closure in its proof, and at a lambda of
+   its own for each caller's function (#1700). *)
 let refuse (n : u8) (p : u8 -> bool) : bool =
   test n (let [p] (x : u8) : bool => p x = false)
 
@@ -42,3 +45,7 @@ let big (n : u8) : bool = pass n (let (x : u8) => x > 100)
 let small (n : u8) : bool = chain n (let (x : u8) => x < 10)
 
 let digit (n : u8) : bool = pass n is_digit
+
+let not_digit (n : u8) : bool = refuse n is_digit
+
+let not_big (n : u8) : bool = refuse n (let (x : u8) => x > 100)

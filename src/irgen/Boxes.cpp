@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "support/Cat.h"
+#include "syntax/Compilation.h"
 #include "syntax/Interfaces.h"
 #include "syntax/Lexer.h"
 #include "syntax/Parser.h"
@@ -27,15 +28,19 @@ using K = syntax::TokenKind;
 // program is cloned after this pass, so the flag travels and the name
 // finds the reason.
 std::map<std::string, std::string> &uncallable() {
-  static std::map<std::string, std::string> reasons;
-  return reasons;
+  struct Notes {
+    std::map<std::string, std::string> reasons;
+  };
+  return syntax::Compilation::current().notes<Notes>().reasons;
 }
 
 // By function name, for the functions flagged "box_op", whose bodies are a
 // box's own ops; like uncallable(), it outlives the program's clone.
 std::map<std::string, BoxOp> &boxOps() {
-  static std::map<std::string, BoxOp> ops;
-  return ops;
+  struct Notes {
+    std::map<std::string, BoxOp> ops;
+  };
+  return syntax::Compilation::current().notes<Notes>().ops;
 }
 
 // The generic type items whose first parameter is `@unsized`.
@@ -1847,8 +1852,10 @@ void checkStates(const Node &program, const std::set<std::string> &boxes,
 
 // The boxes made so far; like boxOps(), it outlives the program's clone.
 static std::set<std::string> &conceptBoxes() {
-  static std::set<std::string> names;
-  return names;
+  struct Notes {
+    std::set<std::string> names;
+  };
+  return syntax::Compilation::current().notes<Notes>().names;
 }
 
 bool isConceptBox(const std::string &name) {

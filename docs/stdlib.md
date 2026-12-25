@@ -414,7 +414,7 @@ The first set of declarations, enough for files, memory, time, threads and the d
 | --- | --- | --- |
 | Files | `open close read write pread pwrite lseek fstat ftruncate fsync unlink` | `Pia.Sys.Fs`, then `Pia.Io` readers and writers |
 | Memory | `mmap munmap madvise` | `Pia.Sys.Mapping` (a `@linear` region of pages), then `Pia.Mem` |
-| Process | `exit getpid getenv`, and `argc`/`argv` | `Pia.Sys.Process` |
+| Process | `posix_spawnp waitpid`; `argc`, `argv` and `envp` are `main`'s parameters | `Pia.Sys.Process` |
 | Time | `clock_gettime nanosleep` | `Pia.Sys.Clock`: a monotonic `instant` and ordered `duration` |
 | Threads | `pthread_create pthread_join`, `pthread_mutex_*`, `pthread_cond_*`, `sysctlbyname` for the core count | `Pia.Sys.Thread`: `spawn` takes a `moved` closure and returns a `@linear` handle that `join` consumes |
 | Errors | `__error` | `Pia.Sys.Errno` |

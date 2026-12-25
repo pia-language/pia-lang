@@ -59,12 +59,11 @@ percent.pia:2:3: warning: this precondition only bounds 'p' by constants; say it
 
 What it costs: a caller that passes `y / 3` for an `x < 100` precondition proves it with one solver query, `the precondition of 'f' holds [smt]`, and so does a caller whose argument is already `int{0..50}`, because a precondition is always sent to the solver. With the range type, a caller whose value already has a narrower range passes it with no goal at all: widening between range types is free. A caller with a wider value proves `the value fits in int{0..99}`, one goal, as before. Inside the function, arithmetic on the parameter is decided by intervals instead of the solver: `x + 1` with `x < 100` is `[smt]`, and with `x : int{0..99}` it is `[intervals]`.
 
-Two things change with the type, and the warning says when either applies:
+One thing changes with the type, and the warning says when it applies: a range type is stored in the smallest machine integer that holds it, so `(x : u32)` bounded by `x <= 1000` becomes a `u16`, which changes the C signature of an exported function.
 
-- **Storage.** A range type is stored in the smallest machine integer that holds it, so `(x : u32)` bounded by `x <= 1000` becomes a `u16`, which changes the C signature of an exported function.
-- **Arithmetic with nothing wider expected.** Arithmetic happens at the join of its operand types and the type its context expects. `x - 1` returned as a `u8` is computed in `u8`, but `let d = x - 1 in` with `x : int{1..64}` is computed in `int{1..64}`, and fails when `x` is 1. Give the `let` a type, `let d : u8 = x - 1 in`, or compare in a wider type.
+Arithmetic on the parameter does not start to fail. Where nothing gives it a type, it has the exact range of its result: `let d = x - 1 in` with `x : int{1..64}` makes `d` an `int{0..63}`, and `x + 200` with `x : int{0..99}` is an `int{200..299}`.
 
-A one-sided bound on a wide type, such as `w >= 3` on a `usize`, stays a contract for now: as a type it would read `int{3..18446744073709551615}`. Ranges with an open side are a planned follow-up ([#153](https://github.com/pia-language/pia-lang/issues/153)).
+A one-sided bound on a wide type leaves the other side of the range open: `w >= 3` on a `usize` is `(w : usize{3..})`, which is `int{3..18446744073709551615}` without the digits. It is stored as the `usize` was, so the C signature stays. A divisor that is not zero is a `u32{1..}`.
 
 ### A constant bound on the result is a range return type
 
@@ -210,5 +209,5 @@ let narrow (x : u32) : u8 @allow(range_requires)
 The lints were run over the documentation, the examples and the case studies when they were added. The tour now uses range types where it used constant preconditions. What remains is listed here, as material for later changes:
 
 - **The stream delineation demo** ([streams.pia.md](streams.pia.md)) passes `fill` and `dem` as parallel slices, and nearly every function requires `len fill = len dem`: a buffer of records would make that true by construction. Its `walk` requires `bound < 4294967295`, which `range_requires` suggests as `int{0..4294967294}`. Its relational `forall (k in 0..len fill). fill.[k] >= dem.[k]` wants a record invariant on that buffer's element, once record `where` invariants land.
-- **The VecDeque case study** ([rust-vecdeque.pia.md](cases/rust-vecdeque.pia.md)) requires `0 < old_cap` on a `usize` in four functions, a one-sided bound that an open range type would carry.
+- **The VecDeque case study** ([rust-vecdeque.pia.md](cases/rust-vecdeque.pia.md)) requires `0 < old_cap` on a `usize` in four functions, a one-sided bound that `usize{1..}` would carry.
 - **The tests** keep constant preconditions on purpose, since they test contracts; they are not idioms to copy.

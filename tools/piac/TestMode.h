@@ -17,19 +17,21 @@
 // piac --test adds a caller for each case to the program, a function that
 // calls f at the case's parameters under its requires, compiled with a C
 // entry point, so overloads, imported functions and externs are all
-// called the way Pia calls them. It writes a C harness that calls each
-// caller at its inputs and checks the ensures at run time, over 128-bit
-// integers with every operation checked for overflow, and prints one line
-// per case:
+// called the way Pia calls them. The caller's ensures is the case's, which
+// codegen compiles to code (ADR 0101, section 3;
+// src/codegen/ExecutableContracts.h). The C harness calls each caller at
+// its inputs, hears of each clause of the ensures through
+// `pia_test_clause`, and prints one line per case:
 //
-//   i pass|fail|overflow|pass-overflow value f case|example k
+//   i verdict value f case|example k
 //
-// A clause whose check overflows 128 bits decides nothing: the case fails
-// when a clause that did not overflow is false, and is not decided when
-// every clause overflowed.
+// The verdict is `pass`, `fail`, or why no clause was decided: `overflow`
+// (a value left 128 bits), `undefined` (a division by zero, an index out
+// of bounds, a spec function outside its requires) or `unfinished` (out of
+// steps). When some clause held, it is `pass-overflow` and so on.
 //
-// A clause with no meaning in code (a quantifier, a real, a call of
-// another function) is left out of the check, and the report says so; a
+// A clause with no meaning in code (a real, an unbounded quantifier, an
+// abstract function) is left out of the check, and the report says so; a
 // case with no clause left is not run. Everything here is syntax: it runs
 // before IRGen, and builds without MLIR.
 
@@ -54,6 +56,7 @@ struct CType {
   bool isSigned = false;
   bool isBool = false;
   std::string pia; // the type as written, "u8", for the report
+  bool byAddress = false; // an inout parameter
 };
 
 // A call of a theory's spec function in a law's instance, evaluated by
@@ -77,17 +80,17 @@ struct RunCase {
   std::vector<std::string> inputs; // C literals, in parameter order
   std::vector<CType> paramTypes;
   CType result;
-  std::vector<std::string> checks; // each clause of the ensures, in C
   std::string unrunnable; // why the ensures has no C form, if it has none
   std::string partial;    // why some clause of the ensures is not checked
+  size_t leftOut = 0;     // how many clauses are not
   std::string expected;   // an example's expected result
   std::vector<Probe> probes; // a law_run's calls of the model
   std::string model;         // a law_run's foreign model
   std::string instance;      // a law_run's instance, as Pia writes it
+  syntax::NodePtr check;     // the instance over its probes' results
   const syntax::Node *lemma = nullptr;
   syntax::SourceLoc loc;
-  // What the run printed: "pass", "fail", "overflow" or "pass-overflow",
-  // and the result.
+  // What the run printed: the verdict and the result.
   std::string verdict, observed;
 
   std::string label() const { return kind == "example" ? "example" : "case"; }
@@ -101,21 +104,32 @@ std::vector<RunCase> runCases(const syntax::Node &program,
                               syntax::Diagnostics &diags, bool runProved);
 
 // Adds each runnable case's caller to the program: `let pia_test_case_i
-// (params) : result requires (the case's pins) = f params`, and for a
-// law_run, a caller per probe and a plain declaration of each extern of
-// the foreign model, with `ensures true`, which the probes call. Call it
-// before dropRunCases, since the cases point at their lemmas.
+// (params) : result requires (the case's pins) ensures (its ensures) = f
+// params`, and for a law_run, a caller per probe, a function of what they
+// returned whose ensures is the instance, and a plain declaration of each
+// extern of the foreign model, with `ensures true`, which the probes call. Call
+// it before dropRunCases, since the cases point at their lemmas.
 void addCallers(syntax::Node &program, const std::vector<RunCase> &cases);
 
 // The callers' names, which IRGen gives C entry points.
 std::vector<std::string> callers(const std::vector<RunCase> &cases);
 
+// Records that codegen left a clause of `caller`'s ensures out of the
+// check, and why.
+void leaveOut(std::vector<RunCase> &cases, const std::string &caller,
+              const std::string &why);
+
+// Once every clause left out is recorded: a case with none of its `clauses`
+// left cannot be run.
+void settleClauses(std::vector<RunCase> &cases, const std::string &caller,
+                   size_t clauses);
+
 // Removes the run cases, which are checked by running and never proved.
 // Returns how many it removed.
 size_t dropRunCases(syntax::Node &program);
 
-// The C program that calls each runnable case's caller, checks its ensures
-// and prints `i verdict value f case|example k`, i counting the cases
+// The C program that calls each runnable case's caller, which checks its
+// ensures, and prints `i verdict value f case|example k`, i counting the cases
 // from 1. It exits 1 when a case failed.
 std::string harness(const std::vector<RunCase> &cases);
 

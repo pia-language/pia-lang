@@ -115,6 +115,7 @@ filegroup(
         "//lib/Pia/Mem:owned_vec",
         "//lib/Pia/Sys:fs",
         "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:process",
         "//lib/Pia/Text/Json:dom",
         "//lib/Pia/Text/Json:lex",
         "//lib/Pia/Text/Json:read",
@@ -154,6 +155,7 @@ lit_tests(
     srcs = glob(["*.pia"]),
     data = [
         "Inputs/hof_overloads.pia",
+        "Inputs/process_misuse.pia",
         "Inputs/qualified_concept_args.pia",
         "Inputs/ratio_errors.pia",
         "Inputs/view_box_run.pia",
@@ -291,6 +293,7 @@ lit_tests(
         "//lib/Pia/Mem:Vec.pia",
         "//lib/Pia/Mem:OwnedVec.pia",
         "//lib/Pia/Sys:Fs.pia",
+        "//lib/Pia/Sys:Process.pia",
         "//lib/Pia/Sys:Pages.pia",
         "//lib/Pia/Sys/Gen:arm64_macos.pia",
         "//lib/Pia/Text/Json:Derive.pia",
@@ -1873,6 +1876,27 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Pia.Sys.Process (#1697): process_run starts the program its arguments
+# name, and the test runs programs through it.
+pia_binary(
+    name = "process_run",
+    src = "Inputs/process_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:posix",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+sh_test(
+    name = "process_run_test",
+    srcs = ["process_run_test.sh"],
+    args = ["$(rootpath :process_run)"],
+    data = [":process_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 pia_binary(
     name = "pages_run",
     src = "Inputs/pages_run.pia",
@@ -2372,6 +2396,31 @@ sh_test(
     srcs = ["test_gen_run_cases_test.sh"],
     args = ["$(rootpath :test_gen_run_cases)"],
     data = [":test_gen_run_cases"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Contracts as code (ADR 0101, section 3): run cases whose ensures need spec
+# functions, quantifiers, `old` and more. Some fail on purpose.
+pia_test_harness(
+    name = "exec_contracts_harness",
+    src = "exec_contracts.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+cc_binary(
+    name = "exec_contracts_cases",
+    srcs = [
+        "Inputs/exec_contracts.c",
+        ":exec_contracts_harness",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "exec_contracts_cases_test",
+    srcs = ["exec_contracts_cases_test.sh"],
+    args = ["$(rootpath :exec_contracts_cases)"],
+    data = [":exec_contracts_cases"],
     target_compatible_with = PIA_TARGETS,
 )
 

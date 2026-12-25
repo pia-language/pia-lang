@@ -1330,6 +1330,65 @@ struct ErasedLowering : mlir::OpConversionPattern<ErasedOp> {
   }
 };
 
+// A contract's integers in a test build (ADR 0101, section 3).
+struct WidenLowering : mlir::OpConversionPattern<WidenOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(WidenOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    Repr r = reprOf(mlir::cast<IntType>(op.getInput().getType()));
+    rw.replaceOp(op,
+                 resize(rw, op.getLoc(), adaptor.getInput(), r.isSigned, 128));
+    return mlir::success();
+  }
+};
+
+struct NarrowLowering : mlir::OpConversionPattern<NarrowOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(NarrowOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    Repr r = reprOf(mlir::cast<IntType>(op.getResult().getType()));
+    rw.replaceOp(op, resize(rw, op.getLoc(), adaptor.getInput(),
+                            /*isSigned=*/true, r.width));
+    return mlir::success();
+  }
+};
+
+// Copied element by element: memref.copy of a slice, whose offset is
+// dynamic, may lower to a call of MLIR's own runtime, which a test's
+// harness does not link.
+struct SnapshotLowering : mlir::OpConversionPattern<SnapshotOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(SnapshotOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    Location loc = op.getLoc();
+    Value src = adaptor.getBuffer();
+    auto type = mlir::cast<mlir::MemRefType>(src.getType());
+    auto plain = mlir::MemRefType::get(type.getShape(), type.getElementType());
+    Value n = make<mlir::memref::DimOp>(rw, loc, src, 0);
+    llvm::SmallVector<Value> sizes;
+    if (type.isDynamicDim(0))
+      sizes.push_back(n);
+    Value copy = make<mlir::memref::AllocOp>(rw, loc, plain, sizes);
+    Value zero = make<mlir::arith::ConstantIndexOp>(rw, loc, 0);
+    Value one = make<mlir::arith::ConstantIndexOp>(rw, loc, 1);
+    auto loop = make<mlir::scf::ForOp>(rw, loc, zero, n, one);
+    {
+      OpBuilder::InsertionGuard guard(rw);
+      rw.setInsertionPointToStart(loop.getBody());
+      Value at = loop.getInductionVar();
+      Value x = make<mlir::memref::LoadOp>(rw, loc, src, at);
+      make<mlir::memref::StoreOp>(rw, loc, x, copy, at);
+    }
+    if (plain != type)
+      copy = make<mlir::memref::CastOp>(rw, loc, type, copy);
+    rw.replaceOp(op, copy);
+    return mlir::success();
+  }
+};
+
 // `pia.copy src, dst`: memref.copy of every element.
 struct CopyLowering : mlir::OpConversionPattern<CopyOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -2505,12 +2564,133 @@ struct AbortLowering : mlir::OpConversionPattern<AbortOp> {
   }
 };
 
-// The arguments of `op` that C takes by address, `inout` and `out` scalars
-// (#1723). What C left in each is one of the op's last results.
+// The arguments C takes by address, `inout` and `out` scalars (#1723),
+// counted as C counts them, a list of strings as one. What C left in each is
+// one of the op's last results.
 llvm::ArrayRef<int64_t> inoutArgs(ForeignOp op) {
   if (auto at = op->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.inout"))
     return at.asArrayRef();
   return {};
+}
+
+// The helpers that make a list of C strings, `char *const argv[]`, from
+// Pia's list of slices.
+constexpr llvm::StringLiteral kStringsSize = "__pia_strings_size";
+constexpr llvm::StringLiteral kStringsCopy = "__pia_strings_copy";
+
+// The operands of `op` that are the addresses of a list of strings, each
+// with the list's lengths after it (SliceBuffers.cpp).
+llvm::ArrayRef<int64_t> stringLists(ForeignOp op) {
+  auto a = op->getAttrOfType<mlir::DenseI64ArrayAttr>(kStringLists);
+  return a ? a.asArrayRef() : llvm::ArrayRef<int64_t>();
+}
+
+// Adds the two helpers to `module`:
+//
+//   size(lengths, count): the bytes the strings take, each with a NUL.
+//   copy(list, bytes, addresses, lengths, count): writes the strings to
+//     `bytes`, a NUL after each, and where each starts to `list`, with a
+//     null address after the last.
+void addStringHelpers(mlir::ModuleOp module) {
+  mlir::MLIRContext *ctx = module.getContext();
+  Location loc = module.getLoc();
+  OpBuilder b(ctx);
+  Type i8 = b.getI8Type(), i64 = b.getI64Type();
+  auto ptr = mlir::LLVM::LLVMPointerType::get(ctx);
+  auto c64 = [&](int64_t v) -> Value {
+    return make<mlir::LLVM::ConstantOp>(b, loc, i64, b.getI64IntegerAttr(v));
+  };
+  auto at = [&](Type element, Value base, Value index) -> Value {
+    return make<mlir::LLVM::GEPOp>(b, loc, ptr, element, base,
+                                   llvm::ArrayRef<mlir::LLVM::GEPArg>{index});
+  };
+  // A function whose loop carries the bytes so far over each string:
+  // `step` handles string `i`, whose length is given, and `finish` ends it.
+  auto addLoop =
+      [&](llvm::StringRef name, Type result, llvm::ArrayRef<Type> params,
+          unsigned lengths,
+          llvm::function_ref<void(mlir::Block *, Value i, Value sofar,
+                                  Value length)>
+              step,
+          llvm::function_ref<void(mlir::Block *, Value total)> finish) {
+        b.setInsertionPointToEnd(module.getBody());
+        auto f = make<mlir::LLVM::LLVMFuncOp>(
+            b, loc, name, mlir::LLVM::LLVMFunctionType::get(result, params),
+            mlir::LLVM::Linkage::Internal);
+        mlir::Block *entry = f.addEntryBlock(b);
+        mlir::Region *body = entry->getParent();
+        mlir::Block *head =
+            b.createBlock(body, body->end(), {i64, i64}, {loc, loc});
+        mlir::Block *each = b.createBlock(body, body->end());
+        mlir::Block *done = b.createBlock(body, body->end());
+        Value i = head->getArgument(0), sofar = head->getArgument(1);
+        b.setInsertionPointToEnd(entry);
+        Value zero = c64(0), one = c64(1);
+        make<mlir::LLVM::BrOp>(b, loc, mlir::ValueRange{zero, zero}, head);
+        b.setInsertionPointToEnd(head);
+        Value more =
+            make<mlir::LLVM::ICmpOp>(b, loc, mlir::LLVM::ICmpPredicate::ult, i,
+                                     entry->getArguments().back());
+        make<mlir::LLVM::CondBrOp>(b, loc, more, each, done);
+        b.setInsertionPointToEnd(each);
+        Value length = make<mlir::LLVM::LoadOp>(
+            b, loc, i64, at(i64, entry->getArgument(lengths), i));
+        step(entry, i, sofar, length);
+        Value end = make<mlir::LLVM::AddOp>(b, loc, sofar, length);
+        Value next = make<mlir::LLVM::AddOp>(b, loc, i, one);
+        Value start = make<mlir::LLVM::AddOp>(b, loc, end, one);
+        make<mlir::LLVM::BrOp>(b, loc, mlir::ValueRange{next, start}, head);
+        b.setInsertionPointToEnd(done);
+        finish(entry, sofar);
+      };
+  addLoop(
+      kStringsSize, i64, {ptr, i64}, 0,
+      [](mlir::Block *, Value, Value, Value) {},
+      [&](mlir::Block *, Value total) {
+        make<mlir::LLVM::ReturnOp>(b, loc, total);
+      });
+  addLoop(
+      kStringsCopy, mlir::LLVM::LLVMVoidType::get(ctx),
+      {ptr, ptr, ptr, ptr, i64}, 3,
+      [&](mlir::Block *entry, Value i, Value sofar, Value length) {
+        Value to = at(i8, entry->getArgument(1), sofar);
+        Value from = make<mlir::LLVM::LoadOp>(
+            b, loc, ptr, at(ptr, entry->getArgument(2), i));
+        make<mlir::LLVM::MemcpyOp>(b, loc, to, from, length,
+                                   /*isVolatile=*/false);
+        Value nul =
+            make<mlir::LLVM::ConstantOp>(b, loc, i8, b.getI8IntegerAttr(0));
+        make<mlir::LLVM::StoreOp>(b, loc, nul, at(i8, to, length));
+        make<mlir::LLVM::StoreOp>(b, loc, to,
+                                  at(ptr, entry->getArgument(0), i));
+      },
+      [&](mlir::Block *entry, Value) {
+        make<mlir::LLVM::StoreOp>(
+            b, loc, make<mlir::LLVM::ZeroOp>(b, loc, ptr),
+            at(ptr, entry->getArgument(0), entry->getArgument(4)));
+        make<mlir::LLVM::ReturnOp>(b, loc, mlir::ValueRange{});
+      });
+}
+
+// C's list of the `count` strings at `addresses` and `lengths`, on the
+// stack. The strings are copied, so that each ends in the NUL that C
+// looks for, which a slice does not promise.
+Value stringList(OpBuilder &b, Location loc, Value addresses, Value lengths,
+                 Value count) {
+  Type i8 = b.getI8Type(), i64 = b.getI64Type();
+  auto ptr = mlir::LLVM::LLVMPointerType::get(b.getContext());
+  Value one = make<mlir::LLVM::ConstantOp>(b, loc, i64, b.getI64IntegerAttr(1));
+  Value slots = make<mlir::LLVM::AddOp>(b, loc, count, one);
+  Value list = make<mlir::LLVM::AllocaOp>(b, loc, ptr, ptr, slots, 8);
+  Value size =
+      make<mlir::LLVM::CallOp>(b, loc, mlir::TypeRange{i64}, kStringsSize,
+                               mlir::ValueRange{lengths, count})
+          .getResult();
+  Value bytes = make<mlir::LLVM::AllocaOp>(b, loc, ptr, i8, size, 1);
+  make<mlir::LLVM::CallOp>(
+      b, loc, mlir::TypeRange{}, kStringsCopy,
+      mlir::ValueRange{list, bytes, addresses, lengths, count});
+  return list;
 }
 
 // `pia.foreign`: a call of the C function, which the pre-pass in
@@ -2524,8 +2704,19 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
       mlir::ConversionPatternRewriter &rw) const override {
     Location loc = op.getLoc();
     auto ptr = mlir::LLVM::LLVMPointerType::get(rw.getContext());
+    llvm::ArrayRef<int64_t> lists = stringLists(op);
+    // The copies of the lists live for the call alone, so that a call in a
+    // loop does not grow the stack.
+    Value saved;
+    if (!lists.empty()) {
+      saved = make<mlir::LLVM::StackSaveOp>(rw, loc, ptr);
+      rw.setInsertionPointAfter(op);
+      make<mlir::LLVM::StackRestoreOp>(rw, loc, saved);
+      rw.setInsertionPoint(op);
+    }
     llvm::SmallVector<Value> args;
-    for (Value v : adaptor.getArgs()) {
+    Value addresses;
+    for (auto [i, v] : llvm::enumerate(adaptor.getArgs())) {
       if (auto m = mlir::dyn_cast<mlir::MemRefType>(v.getType())) {
         auto meta = make<mlir::memref::ExtractStridedMetadataOp>(rw, loc, v);
         Value base = make<mlir::memref::ExtractAlignedPointerAsIndexOp>(
@@ -2535,9 +2726,21 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
         Value p = make<mlir::LLVM::IntToPtrOp>(rw, loc, ptr, addr);
         Value off = make<mlir::arith::IndexCastOp>(rw, loc, rw.getI64Type(),
                                                    meta.getOffset());
+        bool isList = llvm::is_contained(lists, int64_t(i));
         v = make<mlir::LLVM::GEPOp>(
-            rw, loc, ptr, m.getElementType(), p,
+            rw, loc, ptr,
+            isList || addresses ? Type(rw.getI64Type()) : m.getElementType(), p,
             llvm::ArrayRef<mlir::LLVM::GEPArg>{mlir::LLVM::GEPArg(off)});
+        if (isList) {
+          addresses = v;
+          continue;
+        }
+        if (addresses) {
+          v = stringList(rw, loc, addresses, v,
+                         make<mlir::arith::IndexCastOp>(
+                             rw, loc, rw.getI64Type(), meta.getSizes()[0]));
+          addresses = Value();
+        }
       }
       args.push_back(v);
     }
@@ -3079,7 +3282,7 @@ constexpr llvm::StringLiteral kErased = "pia.erased";
 constexpr llvm::StringLiteral kInternalPrefix = "__pia_";
 
 bool isContractStatement(mlir::Operation *op) {
-  return mlir::isa<contract::RequiresOp, contract::EnsuresOp,
+  return mlir::isa<contract::RequiresOp, contract::EnsuresOp, contract::CheckOp,
                    contract::InvariantOp, contract::DecreasesOp,
                    contract::AssertOp, contract::AssumeOp,
                    contract::ObligationOp, contract::HavocOthersOp,
@@ -4280,6 +4483,9 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
   {
     llvm::SmallVector<ForeignOp> foreign;
     module.walk([&](ForeignOp op) { foreign.push_back(op); });
+    if (llvm::any_of(foreign,
+                     [](ForeignOp op) { return !stringLists(op).empty(); }))
+      addStringHelpers(module);
     std::set<std::string> declared;
     // A symbol's named parameters if it is variadic (ADR 0051), and
     // whether it is @deref, so that every call of it agrees.
@@ -4327,8 +4533,14 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
         return i.isSigned() ? mlir::LLVM::LLVMDialect::getSExtAttrName()
                             : mlir::LLVM::LLVMDialect::getZExtAttrName();
       };
+      // C takes a list of strings as one pointer, not Pia's two buffers.
+      llvm::SmallVector<Value> passed;
+      for (auto [i, a] : llvm::enumerate(op.getArgs()))
+        if (!llvm::is_contained(stringLists(op), int64_t(i) - 1))
+          passed.push_back(a);
       llvm::SmallVector<Type> args, results;
-      for (Value a : op.getArgs()) args.push_back(cType(a.getType()));
+      for (Value a : passed)
+        args.push_back(cType(a.getType()));
       // C takes an `inout` scalar by address and returns nothing for it.
       llvm::ArrayRef<int64_t> inout = inoutArgs(op);
       for (int64_t i : inout)
@@ -4339,7 +4551,7 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
       auto extArg = [&](size_t i) -> std::optional<llvm::StringRef> {
         if (llvm::is_contained(inout, static_cast<int64_t>(i)))
           return std::nullopt;
-        return ext(op.getArgs()[i].getType());
+        return ext(passed[i].getType());
       };
       OpBuilder b(ctx);
       b.setInsertionPointToEnd(module.getBody());
@@ -4361,7 +4573,7 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
             mlir::LLVM::LLVMFunctionType::get(result, args,
                                               /*isVarArg=*/named.has_value()));
         decl->setAttr("pia.c", b.getUnitAttr());
-        for (size_t i = 0; i < op.getArgs().size(); ++i)
+        for (size_t i = 0; i < passed.size(); ++i)
           if (!named || static_cast<int64_t>(i) < *named)
             if (auto e = extArg(i))
               decl.setArgAttr(i, *e, b.getUnitAttr());
@@ -4375,7 +4587,7 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
           b, op.getLoc(), sym, b.getFunctionType(args, results));
       decl.setPrivate();
       decl->setAttr("pia.c", b.getUnitAttr());
-      for (size_t i = 0; i < op.getArgs().size(); ++i)
+      for (size_t i = 0; i < passed.size(); ++i)
         if (auto e = extArg(i))
           decl.setArgAttr(i, *e, b.getUnitAttr());
       for (auto [i, t] : llvm::enumerate(own))
@@ -4425,10 +4637,11 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
       BitLowering<PopcountOp>, BitLowering<BSwapOp>, RotateLowering<RotlOp>,
       RotateLowering<RotrOp>, ConvertLowering, CmpLowering, ToIndexLowering,
       FromIndexLowering, LenLowering, LoadLowering, StoreLowering,
-      SliceLowering, EmptyLowering, ErasedLowering, RegionLowering,
-      CopyLowering, ViewLowering, AtAddressLowering, AddressLowering,
-      AbortLowering, ConstArrayLowering, StateLowering, EmbedLowering,
-      ForeignLowering, RecMakeLowering, RecTagLowering, RecPayloadLowering,
+      SliceLowering, EmptyLowering, ErasedLowering, WidenLowering,
+      NarrowLowering, SnapshotLowering, RegionLowering, CopyLowering,
+      ViewLowering, AtAddressLowering, AddressLowering, AbortLowering,
+      ConstArrayLowering, StateLowering, EmbedLowering, ForeignLowering,
+      RecMakeLowering, RecTagLowering, RecPayloadLowering,
       FunctionConstantLowering, CallIndirectLowering, ClosureEnvLowering,
       ClosureUnpackLowering, ClosureStoreLowering, ReferenceEnvLowering,
       EnvReferenceLowering, ToOneAddressLowering, FromOneAddressLowering,
@@ -4629,18 +4842,54 @@ Value stringLengths(OpBuilder &b, Location loc, Value argv, Value count) {
   return lengths;
 }
 
+// How many addresses `list` holds before its null one, as C ends `envp`.
+Value countStrings(OpBuilder &b, Location loc, Value list) {
+  Type i64 = b.getI64Type();
+  auto ptr = mlir::LLVM::LLVMPointerType::get(b.getContext());
+  auto c64 = [&](int64_t v) -> Value {
+    return make<mlir::LLVM::ConstantOp>(b, loc, i64, b.getI64IntegerAttr(v));
+  };
+  Value zero = c64(0), one = c64(1);
+  mlir::Block *before = b.getInsertionBlock();
+  mlir::Region *body = before->getParent();
+  mlir::Block *scan = b.createBlock(body, body->end(), i64, loc);
+  mlir::Block *next = b.createBlock(body, body->end());
+  mlir::Block *done = b.createBlock(body, body->end());
+  Value i = scan->getArgument(0);
+
+  b.setInsertionPointToEnd(before);
+  make<mlir::LLVM::BrOp>(b, loc, mlir::ValueRange{zero}, scan);
+
+  b.setInsertionPointToEnd(scan);
+  Value slot = make<mlir::LLVM::GEPOp>(b, loc, ptr, ptr, list,
+                                       llvm::ArrayRef<mlir::LLVM::GEPArg>{i});
+  Value text = make<mlir::LLVM::LoadOp>(b, loc, ptr, slot);
+  Value ends =
+      make<mlir::LLVM::ICmpOp>(b, loc, mlir::LLVM::ICmpPredicate::eq, text,
+                               make<mlir::LLVM::ZeroOp>(b, loc, ptr));
+  make<mlir::LLVM::CondBrOp>(b, loc, ends, done, next);
+
+  b.setInsertionPointToEnd(next);
+  Value further = make<mlir::LLVM::AddOp>(b, loc, i, one);
+  make<mlir::LLVM::BrOp>(b, loc, mlir::ValueRange{further}, scan);
+
+  b.setInsertionPointToEnd(done);
+  return i;
+}
+
 // The program's entry point (#547), C's `int main(void)` or, when Pia's
-// `main` takes the command line, `int main(int argc, char **argv)`. IRGen
-// has checked that it takes nothing or one `[[u8]]`, a column of addresses
-// and a column of lengths (ADR 0048): `argv` is the first as it stands,
-// and the second is made here. A `unit` result is exit status 0.
+// `main` takes the command line, `int main(int argc, char **argv)`, with
+// `char **envp` after it for the environment, which Linux and macOS both
+// pass. IRGen has checked that it takes at most two `[[u8]]`, each a column
+// of addresses and a column of lengths (ADR 0048): `argv` is the first as
+// it stands, and the second is made here. A `unit` result is exit status 0.
 LogicalResult buildMain(mlir::ModuleOp module, const Entry &e) {
   mlir::MLIRContext *ctx = module.getContext();
   auto internal = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(e.internal);
   if (!internal)
     return mlir::emitError(e.loc) << "lost function " << e.name;
   unsigned inputs = e.type.getNumInputs(), results = e.type.getNumResults();
-  if ((inputs != 0 && inputs != 2) || results > 1)
+  if ((inputs != 0 && inputs != 2 && inputs != 4) || results > 1)
     return mlir::emitError(e.loc)
            << "'main' reached codegen with " << inputs << " arguments and "
            << results << " results, which no C 'main' has";
@@ -4649,26 +4898,32 @@ LogicalResult buildMain(mlir::ModuleOp module, const Entry &e) {
   b.setInsertionPointAfter(internal);
   Type i32 = b.getI32Type(), i64 = b.getI64Type();
   llvm::SmallVector<Type> params;
-  if (inputs == 2)
+  if (inputs != 0)
     params = {i32, mlir::LLVM::LLVMPointerType::get(ctx)};
+  if (inputs == 4)
+    params.push_back(mlir::LLVM::LLVMPointerType::get(ctx));
   auto entry = make<mlir::LLVM::LLVMFuncOp>(
       b, e.loc, e.cname, mlir::LLVM::LLVMFunctionType::get(i32, params));
   mlir::Block *block = entry.addEntryBlock(b);
   b.setInsertionPointToStart(block);
 
   llvm::SmallVector<Value> operands;
-  if (inputs == 2) {
+  if (inputs != 0) {
     auto c64 = [&](int64_t v) -> Value {
       return make<mlir::LLVM::ConstantOp>(b, e.loc, i64,
                                           b.getI64IntegerAttr(v));
     };
+    auto pass = [&](Value list, Value count) {
+      Value lengths = stringLengths(b, e.loc, list, count);
+      for (Value column : {list, lengths})
+        operands.append({column, column, c64(0), count, c64(1)});
+    };
     // C promises that argc is not negative.
-    Value count =
-        make<mlir::LLVM::ZExtOp>(b, e.loc, i64, block->getArgument(0));
-    Value argv = block->getArgument(1);
-    Value lengths = stringLengths(b, e.loc, argv, count);
-    for (Value column : {argv, lengths})
-      operands.append({column, column, c64(0), count, c64(1)});
+    Value argc = make<mlir::LLVM::ZExtOp>(b, e.loc, i64, block->getArgument(0));
+    pass(block->getArgument(1), argc);
+    if (inputs == 4)
+      pass(block->getArgument(2),
+           countStrings(b, e.loc, block->getArgument(2)));
   }
   auto call = make<mlir::LLVM::CallOp>(b, e.loc, internal, operands);
   markCEntry(entry, e);
@@ -5203,8 +5458,18 @@ void resolveFacts(mlir::ModuleOp module, bool trusted) {
   mlir::Builder b(ctx);
   llvm::SmallVector<mlir::Attribute> resolved;
   using Class = Goals::Class;
+  // A module that checks contracts as it runs keeps no facts: the checks are
+  // there because a contract they rest on, an extern's say, may be false,
+  // and LLVM would fold a check away from the very fact it checks.
+  const bool checks = module
+                          .walk([](mlir::Operation *op) {
+                            return mlir::isa<contract::CheckOp>(op)
+                                       ? mlir::WalkResult::interrupt()
+                                       : mlir::WalkResult::advance();
+                          })
+                          .wasInterrupted();
   auto keeps = [&](Class c) {
-    return c == Class::Proved || (c == Class::Trusted && trusted);
+    return !checks && (c == Class::Proved || (c == Class::Trusted && trusted));
   };
   auto record = [&](llvm::StringRef kind, Class c,
                     llvm::ArrayRef<mlir::Attribute> items,
@@ -6821,6 +7086,19 @@ static bool spillsArguments(const llvm::CallBase &call, unsigned registers) {
   return ints > registers;
 }
 
+// A list of strings copied to the stack for C can be as long as its caller
+// likes, so the functions that make one touch each page as the stack
+// grows: a list too long for it faults at the guard page rather than
+// writing past it. LLVM gives the mark to whatever inlines them.
+static void probeStringLists(llvm::Module &m) {
+  llvm::Function *size = m.getFunction(kStringsSize);
+  if (!size)
+    return;
+  for (llvm::User *u : size->users())
+    if (auto *call = llvm::dyn_cast<llvm::CallInst>(u))
+      call->getFunction()->addFnAttr("probe-stack", "inline-asm");
+}
+
 // Inlines an `@abi(c)` function into its C entry point (#991), once the
 // pipeline has optimised it. The entry point passes each buffer as two
 // words (#1160), so with four buffers or more the call needs the stack; a
@@ -7013,6 +7291,7 @@ std::unique_ptr<llvm::Module> translate(mlir::ModuleOp module,
   m->setTargetTriple(tm->getTargetTriple());
   m->setDataLayout(tm->createDataLayout());
   lowerOrdered(*m);
+  probeStringLists(*m);
   markEffects(*m);
   std::vector<CEntry> cEntries = takeCEntries(*m);
   finishDebugInfo(*m, tm->getTargetTriple(), facts);
