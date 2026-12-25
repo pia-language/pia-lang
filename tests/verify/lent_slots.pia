@@ -1,0 +1,56 @@
+(* A buffer of slices whose elements a call or a store lent is still written
+   as any other: storing in a slot writes the buffer, not what the slot's old
+   slice views (#1842). Before, piac took each write for one of `env`.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let fill (env : [[u8]]) (to' : borrowed(env) out mutable [[u8]; 4]) : unit
+  requires len env >= 1
+  ensures len to'.[0] = len env.[0]
+= to'.[0] <- env.[0]
+
+let view (xs : inout mutable [[u8]]) : borrowed(xs) mutable [[u8]]
+  ensures len result = len xs
+  ensures forall (i in 0 .. len xs). len result.[i] = len xs.[i]
+= xs
+
+(* A write through a loan of the buffer itself does write its lender, also
+   once a slot has been lent something else.
+   CHECK: lent_slots.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale (xs : borrowed(k) inout mutable [[u8]]) (k : [u8]) : usize
+  requires 0 < len xs && len xs.[0] = 5
+  ensures result = 5
+= let g : mutable = view xs in
+  let h : mutable = g.[0 .. 1] in
+  h.[0] <- k; h.[0] <- k; len xs.[0]
+
+(* CHECK-NOT: failed:
+*)
+let after_call (env : [[u8]]) (key : [u8]) : usize
+  requires len env >= 1
+  ensures result = len env.[0] +| len key
+= let words : mutable [[u8]; 4] = zeros in
+  fill env words;
+  words.[1] <- key;
+  len words.[0] +| len words.[1]
+
+let filled_twice (env : [[u8]]) : usize
+  requires len env >= 1
+  ensures result = len env.[0]
+= let words : mutable [[u8]; 4] = zeros in
+  fill env words; fill env words; len words.[0]
+
+let through_range (env : [[u8]]) (key : [u8]) : usize
+  requires len env >= 1
+  ensures result = len key
+= let words : mutable [[u8]; 4] = zeros in
+  fill env words;
+  let s : mutable = words.[0 .. 2] in
+  s.[1] <- key; len words.[1]
+
+let from_literal (env : [[u8]]) (key : [u8]) : usize
+  requires len env >= 1
+  ensures result = len key
+= let words : mutable [[u8]; 2] = [env.[0]; key] in
+  words.[0] <- key; len words.[0]
