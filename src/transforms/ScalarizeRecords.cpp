@@ -422,6 +422,9 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
     for (Value b : adaptor.getBuffer()) {
       auto load = make<LoadOp>(rw, op.getLoc(), elementOf(b.getType()), b, index);
       if (!fields.empty()) shareBounds(rw, load);
+      // Its slices are the element's, or only shared by it (#1715).
+      if (mlir::Attribute shared = op->getAttr("pia.shared"))
+        load->setAttr("pia.shared", shared);
       fields.push_back(load);
     }
     llvm::SmallVector<llvm::SmallVector<Value>> results;

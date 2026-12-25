@@ -2997,6 +2997,17 @@ public:
       // is kept, so its length stands, but every element is unknown (ADR
       // 0103, step 2).
       Value root = rootOf(h.getBuffer());
+      // What the slices in a buffer's elements view was written (#1715):
+      // the slices stand, with their lengths, and their contents are
+      // unknown. A field buffer that holds no slices is as it was.
+      if (h->hasAttr("pia.cells")) {
+        Value arr = arrays_.lookup(root);
+        auto at = arr ? mlir::dyn_cast<mlir::smt::ArrayType>(arr.getType())
+                      : mlir::smt::ArrayType();
+        if (at && mlir::isa<mlir::smt::ArrayType>(at.getRangeType()))
+          setArray(root, declare(arr.getType(), "", false));
+        return true;
+      }
       // A lender written through a view of one of its faces: the store or
       // call already forgot exactly what overlaps (ADR 0130).
       if (Value by = h.getOwner()) {
@@ -4878,8 +4889,13 @@ public:
         Value len = create<mlir::smt::ArraySelectOp>(bvType(), lens, at);
         lengths[ld.getResult()] = len;
         if (&arrays == &arrays_) {
-          parent_[ld.getResult()] = {root, at};
-          children_[root].push_back(ld.getResult());
+          // A slice the element only shares is never written through, and
+          // is not the element: it keeps what it views when the buffer's
+          // element is replaced (#1715).
+          if (!ld->hasAttr("pia.shared")) {
+            parent_[ld.getResult()] = {root, at};
+            children_[root].push_back(ld.getResult());
+          }
           // An element is a slice, whose length is an index, 0 to the
           // usize max: the element lengths array does not say so itself
           // (#962). Only on the walk, where `at` names no bound variable,
