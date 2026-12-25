@@ -1337,6 +1337,16 @@ let eighth (x : u32) : u32
 
 A function with no recursion needs no clause for its callers to be bounded. A recursive one counts its frames over its measure, `costs stack <= frames (n + 1) (frame visit)`, with the lemmas of [`Pia.Coro.Stack`](library.md#pia-coro-stack). A C function states what it uses with `@stack(n)` on its `extern`, which is trusted and listed by `--trust-report`; without it, a function that calls it has no stack bound, and saying otherwise is an error.
 
+A call that goes somewhere the caller cannot see is bounded by what the callee promised. A function type states its bound after its result, and whatever is passed for it is held to that:
+
+```ocaml
+let apply_twice (f : u32 -> u32 costs stack <= 128) (x : u32) : u32
+  costs stack <= frame apply_twice + 128
+= f (f x)
+```
+
+A box over a concept works the same way: a requirement's `costs stack <= 96` bounds a call through the box, and each type's own function must meet it. Dropping a box runs the drop of whatever it holds, so a concept that is boxed on a bounded stack also says what that may use, `let drop : (x : moved t) -> unit costs stack <= 128`. A type with nothing to drop meets that as it is.
+
 ## Function values
 
 A nameless `let` is a function literal, a lambda: there is no `fun` keyword. A parameter with a function type, `(p : u8 -> bool)`, takes a lambda or the name of a top-level function. Each call compiles to its own copy of the function with the argument called directly, so a lambda costs what writing its body in the loop would ([ADR 0044](adr/0044-function-values-and-lambdas.md)).

@@ -657,6 +657,12 @@ struct FunctionConstantLowering
       Location loc = op.getLoc();
       auto thunk = make<mlir::func::FuncOp>(rw, loc, name, wide);
       thunk.setPrivate();
+      // The type's stack bound is on what the reference reaches: this.
+      if (auto to = module.lookupSymbol<mlir::func::FuncOp>(op.getValue()))
+        for (llvm::StringRef a :
+             {"pia.stack_limit", "pia.stack_where", "pia.stack_source"})
+          if (mlir::Attribute bound = to->getAttr(a))
+            thunk->setAttr(a, bound);
       mlir::Block *body = thunk.addEntryBlock();
       rw.setInsertionPointToStart(body);
       llvm::SmallVector<Value> args;
@@ -4047,6 +4053,11 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
         callArgs.push_back(callArgs[i]);
       }
       auto call = make<mlir::func::CallOp>(b, loc, thunk, callArgs);
+      // The concept's stack bound is on what the box's call reaches, the
+      // entry, whose frame the thunk's own bound leaves out.
+      for (llvm::StringRef a : {"pia.stack_limit", "pia.stack_where"})
+        if (mlir::Attribute bound = thunk->getAttr(a))
+          entry->setAttr(a, bound);
       if (outline && k == "drop")
         giveBack(b, loc, bytesAfter(b, loc, at, -kBoxObject), base);
       mlir::ValueRange back = call.getResults();
@@ -6951,6 +6962,7 @@ std::unique_ptr<llvm::Module> translate(mlir::ModuleOp module,
   m->setDataLayout(tm->createDataLayout());
   lowerOrdered(*m);
   markEffects(*m);
+  markIndirectCalls(*m);
   std::vector<CEntry> cEntries = takeCEntries(*m);
   finishDebugInfo(*m, tm->getTargetTriple(), facts);
   fenceLicensedCalls(*m);

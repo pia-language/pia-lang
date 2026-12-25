@@ -21,6 +21,8 @@
 #include "llvm/CodeGen/TargetPassConfig.h"
 #include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
 
@@ -33,6 +35,10 @@ constexpr llvm::StringLiteral kLimit = "pia-stack-limit";
 constexpr llvm::StringLiteral kWhere = "pia-stack-where";
 constexpr llvm::StringLiteral kArgs = "pia-stack-args";
 constexpr llvm::StringLiteral kExtern = "pia-stack-extern";
+// On a proxy, and then on the indirect call it makes: what the reference's
+// type, or the box's concept, says that call uses, or -1 for a bound that
+// only the verifier evaluates.
+constexpr llvm::StringLiteral kThrough = "pia-stack-through";
 
 // Routines the code generator and the optimiser call by themselves.
 bool isSupport(llvm::StringRef name) {
@@ -49,6 +55,10 @@ struct Frame {
   uint64_t size = 0;
   bool dynamic = false;
   bool indirect = false;
+  // What the types of its indirect calls allow them: nothing when one says
+  // nothing, or says a bound that is no number.
+  std::optional<uint64_t> through;
+  bool throughProved = false;
   llvm::SmallVector<std::string> calls;
 };
 
@@ -110,11 +120,37 @@ public:
         else if (seen.insert(*callee).second)
           f.calls.push_back(*callee);
       }
+    if (f.indirect)
+      readThrough(mf.getFunction(), f);
     frames_[mf.getName().str()] = std::move(f);
     return false;
   }
 
 private:
+  // Machine calls carry no attributes, so the function's indirect calls are
+  // read from its IR, and the largest bound stands for each.
+  static void readThrough(const llvm::Function &fn, Frame &f) {
+    uint64_t most = 0;
+    bool any = false, numbers = true;
+    for (const llvm::Instruction &i : llvm::instructions(fn)) {
+      auto *call = llvm::dyn_cast<llvm::CallBase>(&i);
+      if (!call || !call->isIndirectCall())
+        continue;
+      any = true;
+      llvm::Attribute a = call->getFnAttr(kThrough);
+      int64_t n = 0;
+      if (!a.isValid() || a.getValueAsString().getAsInteger(10, n))
+        return;
+      if (n < 0)
+        numbers = false;
+      else
+        most = std::max(most, uint64_t(n));
+    }
+    f.throughProved = any;
+    if (any && numbers)
+      f.through = most;
+  }
+
   Frames &frames_;
 };
 
@@ -164,8 +200,12 @@ public:
       out += cat(out.empty() ? "" : ", then ", source(at), " (",
                  bytes(it->second), ")");
       auto next = deepest_.find(at);
-      if (next == deepest_.end())
+      if (next == deepest_.end()) {
+        if (it->second.through)
+          out += cat(", then a call through a reference or a box (",
+                     *it->second.through, ")");
         break;
+      }
       at = next->second;
     }
     return out;
@@ -207,18 +247,18 @@ private:
           cat("the frame of '", source(name), "' is ", bytes(frame), " bytes");
       return std::nullopt;
     }
-    if (frame.indirect) {
+    if (frame.indirect && !frame.through) {
       why = cat("'", source(name),
-                "' calls through a function reference, whose stack nothing "
-                "bounds");
+                "' calls through a function reference or a box, whose stack "
+                "no number bounds");
       return std::nullopt;
     }
-    uint64_t below = 0;
+    uint64_t below = frame.through.value_or(0);
     for (const std::string &g : frame.calls) {
       std::optional<uint64_t> d = of(g, why);
       if (!d)
         return std::nullopt;
-      if (*d > below || !deepest_.count(name)) {
+      if (*d > below || (!deepest_.count(name) && !frame.through)) {
         below = std::max(below, *d);
         deepest_[name] = g;
       }
@@ -254,6 +294,11 @@ bool check(const llvm::Module &m, const Frames &frames, std::string &error) {
       // and is charged to this frame.
       for (const std::string &g : frame.calls) {
         const llvm::Function *callee = m.getFunction(g);
+        if (callee && callee->hasFnAttribute(kThrough)) {
+          why = cat("the call through '", depths.source(g),
+                    "' was not inlined, so its frame is in no bound");
+          break;
+        }
         if (callee && callee->hasFnAttribute(kArgs))
           continue;
         if (!depths.of(g, why))
@@ -262,8 +307,9 @@ bool check(const llvm::Module &m, const Frames &frames, std::string &error) {
       if (why.empty() && frame.dynamic)
         why = cat("the frame of '", depths.source(name),
                   "' has a size known only when it runs");
-      if (why.empty() && frame.indirect)
-        why = cat("'", depths.source(name), "' calls through a reference");
+      if (why.empty() && frame.indirect && !frame.throughProved)
+        why = cat("'", depths.source(name),
+                  "' calls through a reference or a box with no bound");
       if (!why.empty()) {
         report(where, cat("the stack bound of '", depths.source(name),
                           "' does not hold in the object: ", why));
@@ -300,8 +346,13 @@ bool markStackSources(mlir::ModuleOp module) {
   if (!any)
     return false;
   mlir::Builder b(module.getContext());
-  for (auto f : module.getOps<mlir::func::FuncOp>())
-    f->setAttr("pia.stack_source", f.getSymNameAttr());
+  for (auto f : module.getOps<mlir::func::FuncOp>()) {
+    // The wrapper a reference to `f` calls it by, `f@m.pia:6:20`, is `f`.
+    llvm::StringRef name = f.getSymName();
+    if (!name.starts_with("lambda@"))
+      name = name.split('@').first;
+    f->setAttr("pia.stack_source", b.getStringAttr(name));
+  }
   return true;
 }
 
@@ -326,13 +377,15 @@ std::vector<StackMark> takeStackMarks(mlir::ModuleOp module) {
       m.attrs.emplace_back(kLimit.str(), std::to_string(n.getInt()));
     if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_extern"))
       m.attrs.emplace_back(kExtern.str(), std::to_string(n.getInt()));
+    if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_through"))
+      m.attrs.emplace_back(kThrough.str(), std::to_string(n.getInt()));
     if (f->hasAttr("pia.stack_bound"))
       m.attrs.emplace_back(kArgs.str(), "");
     if (auto w = f->getAttrOfType<mlir::LocationAttr>("pia.stack_where"))
       m.attrs.emplace_back(kWhere.str(), place(w));
     for (llvm::StringRef a :
          {"pia.stack_source", "pia.stack_limit", "pia.stack_extern",
-          "pia.stack_bound", "pia.stack_where"})
+          "pia.stack_through", "pia.stack_bound", "pia.stack_where"})
       f->removeAttr(a);
     if (!m.attrs.empty())
       marks.push_back(std::move(m));
@@ -356,6 +409,21 @@ void putStackMarks(mlir::ModuleOp module, const std::vector<StackMark> &marks) {
         through.push_back(b.getStrArrayAttr({key, value}));
     }
     f.setPassthroughAttr(b.getArrayAttr(through));
+  }
+}
+
+void markIndirectCalls(llvm::Module &m) {
+  for (llvm::Function &f : m) {
+    if (!f.hasFnAttribute(kThrough) || f.isDeclaration())
+      continue;
+    f.removeFnAttr(llvm::Attribute::NoInline);
+    f.removeFnAttr(llvm::Attribute::OptimizeNone);
+    f.addFnAttr(llvm::Attribute::AlwaysInline);
+    llvm::Attribute bound = f.getFnAttribute(kThrough);
+    for (llvm::Instruction &i : llvm::instructions(f))
+      if (auto *call = llvm::dyn_cast<llvm::CallBase>(&i);
+          call && call->isIndirectCall())
+        call->addFnAttr(bound);
   }
 }
 

@@ -3605,6 +3605,35 @@ class Gen {
 
   // Whether a call of `sig` is itself an event on `counter`: every call of
   // code is one on `calls`, and a call of `f` one on `f`.
+  // The one call a generated wrapper makes is the call of the wrapper.
+  bool isWrapper(const std::string &symbol) const {
+    if (wrappers_.count(symbol) || proxies_.count(symbol) ||
+        llvm::StringRef(symbol).ends_with(".contract"))
+      return true;
+    auto sig = sigs_.find(symbol);
+    return sig != sigs_.end() && sig->second.item &&
+           (hasFlag(*sig->second.item, "box_forward") ||
+            hasFlag(*sig->second.item, "box_thunk"));
+  }
+
+  // A function whose one call is trusted to meet the bound it states: a
+  // proxy, through a reference or a box, or what forwards to one. Codegen
+  // inlines it, so its caller's frame holds its own.
+  bool isTransparent(const std::string &symbol) const {
+    if (proxies_.count(symbol))
+      return true;
+    auto sig = sigs_.find(symbol);
+    return sig != sigs_.end() && sig->second.item &&
+           (hasFlag(*sig->second.item, "box_op") ||
+            hasFlag(*sig->second.item, "box_forward"));
+  }
+
+  // Whether `f`'s calls go to code its caller does not see: through a
+  // function reference, or through a box.
+  static bool callsThrough(mlir::Operation *op) {
+    return mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op);
+  }
+
   static bool isEvent(const sema::FuncSig &sig, const std::string &counter) {
     if (counter == "calls")
       return true;
@@ -3621,7 +3650,7 @@ class Gen {
     r.walk([&](mlir::Operation *op) {
       if (found)
         return mlir::WalkResult::interrupt();
-      if (mlir::isa<mlir::func::CallIndirectOp>(op)) {
+      if (callsThrough(op)) {
         found = true;
         return mlir::WalkResult::interrupt();
       }
@@ -3692,7 +3721,8 @@ class Gen {
     if (!provesContract()) {
       f->setAttr("pia.stack_limit", b_.getI64IntegerAttr(n));
       f->setAttr("pia.stack_where", mlir::LocationAttr(loc(clause)));
-      stackLimits_.emplace_back(costSymbol_, &clause);
+      if (!isTransparent(costSymbol_))
+        stackLimits_.emplace_back(costSymbol_, &clause);
     }
     Counter k;
     k.name = clause.text;
@@ -3771,6 +3801,8 @@ class Gen {
   // `below` where it makes a call, fit.
   void genStackGoal(const Counter &k, Location l, Value below,
                     const std::string &where) {
+    if (isTransparent(costSymbol_))
+      return;
     Value depth = below;
     if (!provesContract()) {
       depth = stackConstant(l, costSymbol_ + ".frame");
@@ -3872,8 +3904,16 @@ class Gen {
     f.getBody().walk([&](mlir::Operation *op) {
       if (op->hasAttr("pia.in_contract"))
         return mlir::WalkResult::advance();
-      if (mlir::isa<mlir::func::CallIndirectOp>(op)) {
-        why = "calls through a function reference, whose stack nothing bounds";
+      if (callsThrough(op)) {
+        why = mlir::isa<BoxDropOp>(op)
+                  ? "drops what a box holds; its concept can state a bound, "
+                    "as in 'let drop : (x : moved t) -> unit costs stack <= "
+                    "128'"
+              : mlir::isa<BoxCallOp>(op)
+                  ? "calls what a box holds, whose concept states no bound on "
+                    "the stack"
+                  : "calls through a function reference, whose type states no "
+                    "bound on the stack";
         ok = false;
         return mlir::WalkResult::interrupt();
       }
@@ -3958,6 +3998,20 @@ class Gen {
     });
     for (mlir::Operation *op : dead)
       op->erase();
+    // What a proxy states is not its own depth but its indirect call's,
+    // which the object is told (StackCheck.h).
+    for (auto f : module_.getOps<mlir::func::FuncOp>()) {
+      if (!isTransparent(f.getSymName().str()) ||
+          (!f->hasAttr("pia.stack_limit") && !f->hasAttr("pia.stack_bound")))
+        continue;
+      if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_limit"))
+        f->setAttr("pia.stack_through", n);
+      else
+        f->setAttr("pia.stack_through", b_.getI64IntegerAttr(-1));
+      f->removeAttr("pia.stack_limit");
+      f->removeAttr("pia.stack_bound");
+      f->removeAttr("pia.stack_where");
+    }
     for (const auto &[symbol, clause] : stackLimits_) {
       std::set<std::string> visiting;
       std::string why;
@@ -4121,8 +4175,7 @@ class Gen {
       }
       // The proof that a function honours a requirement's bound calls it
       // once, and that call is the requirement's, not an event of its own.
-      if (isEvent(sig, k.name) &&
-          !llvm::StringRef(costSymbol_).ends_with(".contract"))
+      if (isEvent(sig, k.name) && !isWrapper(costSymbol_))
         // `1 + bound`, in the order bounds write it (`sadd 1 (...)`).
         part = costSadd_ ? addCost(l, counterConst(l, 1), part)
                          : addCost(l, part, counterConst(l, 1));
@@ -4132,6 +4185,13 @@ class Gen {
   }
 
   std::string sourceName(const std::string &symbol) {
+    // A proxy, `borrowed#op@call` or `op.raw#op@f.pia:6:20`, is the
+    // reference or the type it is made for.
+    if (proxies_.count(symbol)) {
+      llvm::StringRef s = llvm::StringRef(symbol).split('@').first;
+      s.consume_front("borrowed#");
+      return s.split(".raw#").first.str();
+    }
     auto it = sigs_.find(symbol);
     return it != sigs_.end() && it->second.item ? it->second.source() : symbol;
   }
@@ -4673,6 +4733,17 @@ class Gen {
             return e;
           total = satAdd(total, std::max(*t, *e));
           continue;
+        }
+        if (callsThrough(&op)) {
+          why = mlir::isa<BoxDropOp>(op)
+                    ? "drops what a box holds; its concept can state a bound, "
+                      "as in 'let drop : (x : moved t) -> unit costs calls <= "
+                      "2'"
+                : mlir::isa<BoxCallOp>(op)
+                    ? "calls what a box holds; its concept can state a bound"
+                    : "calls through a function reference; its type can state "
+                      "a bound, as in 'x -> y costs calls <= 2'";
+          return std::nullopt;
         }
         if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
           std::string g = call.getCallee().str();
@@ -9026,6 +9097,13 @@ class Gen {
 
   R genApply(const Node &n, Type expected) {
     if (n.flags == "drop") return genDrop(n);
+    // `drop x` in an instance at a type with no drop, which its concept's
+    // `drop` allows.
+    if (const Node &f = *n.kids[0];
+        inInstance_ && n.kids.size() == 2 && f.kind == NodeKind::Name &&
+        f.text == "drop" && n.kids[1]->kind == NodeKind::Name)
+      if (BindingPtr b = lookup(n.kids[1]->text); b && dropsNothing(b->type))
+        return unit();
     if (n.flags == "region") return genRegion(n, expected);
     if (std::optional<R> b = genTypeBound(n, expected))
       return *b;
@@ -10710,7 +10788,10 @@ class Gen {
                              std::optional<syntax::SourceLoc> at = std::nullopt) {
     if (!arrow.contracts) return;
     for (const NodePtr &c : arrow.contracts->kids) {
-      if (c->kind != kind) continue;
+      // Its cost bounds go with what it ensures.
+      if (c->kind != kind &&
+          !(kind == NodeKind::Ensures && c->kind == NodeKind::Costs))
+        continue;
       NodePtr copy = syntax::clone(*c);
       if (at) relocateTree(*copy, *at);
       renameNames(*copy, rename, nullptr);
@@ -11376,6 +11457,7 @@ class Gen {
     sigs_.emplace(symbol, std::move(sig));
     overloads_[symbol].push_back(symbol);
     pendingInstances_.push_back(symbol);
+    wrappers_.insert(symbol);
     return symbol;
   }
 
@@ -11437,6 +11519,7 @@ class Gen {
     sigs_.emplace(symbol, std::move(sig));
     overloads_[symbol].push_back(symbol);
     pendingInstances_.push_back(symbol);
+    wrappers_.insert(symbol);
     return symbol;
   }
 
@@ -14018,6 +14101,24 @@ class Gen {
     return false;
   }
 
+  bool dropsNothing(const Node &req, llvm::ArrayRef<Type> ptypes,
+                    llvm::ArrayRef<std::string> mods, Type result) {
+    return req.text == "drop" && ptypes.size() == 1 && mods[0] == "moved" &&
+           isUnit(result) && dropsNothing(ptypes[0]);
+  }
+
+  // Whether a `t` may go out of scope and nothing in it has a drop, a
+  // variant's payloads included.
+  bool dropsNothing(Type t) {
+    if (isLinear(t) || hasDrop(t))
+      return false;
+    if (auto rt = mlir::dyn_cast<RecordType>(t))
+      for (auto [j, ft] : llvm::enumerate(rt.getFieldTypes()))
+        if (!rt.isSpecField(j) && !rt.isLentField(j) && !dropsNothing(ft))
+          return false;
+    return true;
+  }
+
   // Why no function meets the requirement `r`, a `let name : type`
   // contracts item of a concept or an interface, or nothing when one does:
   // a function with that name, exactly that type and modifiers, and a
@@ -14098,6 +14199,10 @@ class Gen {
         continue;
       found = genericMeeting(*cand, ptypes, mods, result);
     }
+    // Dropping a value of a type with no drop does nothing, so such a type
+    // meets a concept's `drop` (genApply makes the call nothing).
+    if (!found && !strict && dropsNothing(*r, ptypes, mods, result))
+      return std::nullopt;
     if (!found)
       return cat("no function '", spelled, "'");
     // A parameter the concept's requirements only read lends nothing to
@@ -27228,6 +27333,7 @@ class Gen {
     sigs_.emplace(symbol, std::move(sig));
     overloads_[symbol].push_back(symbol);
     pendingInstances_.push_back(symbol);
+    wrappers_.insert(symbol);
     if (proxy)
       proxies_.insert(symbol);
     return symbol;
@@ -28268,6 +28374,9 @@ class Gen {
   std::set<std::string> references_;
   // The functions calls through mutable references go to (ADR 0071).
   std::set<std::string> proxies_;
+  // Functions IRGen makes to check a function against a contract and call
+  // it: the one call each makes is the caller's own event, not another.
+  std::set<std::string> wrappers_;
   // The functions whose body reads a closure at an address, for borrowed
   // references (ADR 0071, section 4).
   std::set<std::string> closureUnpacks_, closureStores_;

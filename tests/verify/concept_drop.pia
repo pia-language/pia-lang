@@ -1,0 +1,22 @@
+(* A concept that asks for a drop (ADR 0119, section 2) is met by a type with
+   a drop, and by one that has nothing to drop, for which it does nothing. A
+   type that holds something with a drop, and has none itself, does not meet
+   it.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// RUN: sed 's/^let sq = .*/let sq = type | Nothing | Open of file/' %s > %t.pia
+// RUN: not piac --verify --no-lint %t.pia 2>&1 | FileCheck %s --check-prefix=HOLDS
+*)
+let file = type { fd : i32 }
+let drop (h : moved file) : unit = match h with | { fd } -> ()
+let sq = type { s : u8 }
+let meta D (t : type) : concept = sig
+  let drop : (s : moved t) -> unit
+end
+let gone (t : type where D t) (x : moved t) : u8 = drop x; 3
+(* A file's drop runs, and a square has nothing to run. *)
+let a (f : moved file) : u8 = gone f
+let c (f : moved sq) : u8 = gone f
+
+(* CHECK: 0 failed, 0 skipped
+   HOLDS: sq does not meet D: no function 'drop : sq -> unit'
+*)
