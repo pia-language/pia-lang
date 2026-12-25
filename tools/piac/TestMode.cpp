@@ -3,7 +3,9 @@
 
 #include "TestMode.h"
 
+#include "sema/Sema.h"
 #include "support/Cat.h"
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -41,7 +43,9 @@ Node *runAttribute(const Node &item) {
     if (a->text == "case" && a->kids.size() >= 3 &&
         a->kids[0]->kind == NodeKind::Name &&
         (a->kids[0]->text == "run" || a->kids[0]->text == "compiled" ||
-         a->kids[0]->text == "example" || a->kids[0]->text == "law_run"))
+         a->kids[0]->text == "example" || a->kids[0]->text == "law_run" ||
+         a->kids[0]->text == "prop" || a->kids[0]->text == "property" ||
+         a->kids[0]->text == "prop_row"))
       return a.get();
   return nullptr;
 }
@@ -158,6 +162,11 @@ std::string spelling(const Node *t) {
     return t->text;
   if (t && t->kind == NodeKind::RangeType && t->kids.size() == 2)
     return cat("int{", t->kids[0]->text, "..", t->kids[1]->text, "}");
+  // `[u8; 4]`; an array of anything else is left for its value to say.
+  if (t && t->kind == NodeKind::ArrayType && t->kids.size() == 2 &&
+      t->kids[1]->kind == NodeKind::IntLit)
+    if (std::string e = spelling(t->kids[0].get()); e != "?")
+      return cat("[", e, "; ", t->kids[1]->text, "]");
   return "?";
 }
 
@@ -166,14 +175,12 @@ bool isUnitType(const Node *t) {
                (t->kind == NodeKind::TypeName && t->text == "unit"));
 }
 
-// Whether a parameter of integer type is `inout`, which C passes by address.
-bool isInout(const Node &param) {
+// Whether a call may write a parameter of integer type, `inout` or `out`.
+bool isWritten(const Node &param) {
   if (param.kids.empty() || param.kids[0]->kids.empty())
     return false;
-  for (const NodePtr &m : param.kids[0]->kids[0]->kids)
-    if (m->text == "inout")
-      return true;
-  return false;
+  const std::string &mods = param.kids[0]->kids[0]->text;
+  return sema::hasModifier(mods, "inout") || sema::hasModifier(mods, "out");
 }
 
 // `p = v` for each parameter p in a requires, after expansion: `eq p v`.
@@ -209,7 +216,7 @@ bool cLiteral(const Node &v, const CType &t, std::string &out) {
 }
 
 // `e` with the name `from` as `to`.
-NodePtr renamed(const Node &e, const std::string &from, const char *to) {
+NodePtr renamed(const Node &e, const std::string &from, const std::string &to) {
   NodePtr out = syntax::clone(e);
   if (out->kind == NodeKind::Name && out->text == from)
     out->text = to;
@@ -465,8 +472,43 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
     c.loc = item->loc;
     c.kind = a->kids[0]->text;
     c.function = a->kids[1]->text;
-    if (c.kind == "compiled" && !runProved)
+    if ((c.kind == "compiled" && !runProved) || c.kind == "prop")
       continue;
+    if (c.isRow()) {
+      __int128 k;
+      if (a->kids.size() != 4 || a->kids[2]->kind != NodeKind::Name ||
+          !literal(*a->kids[3], k)) {
+        diags.error(a->loc,
+                    "@case(prop_row, f, p, k) needs the property's function "
+                    "and the row's number");
+        continue;
+      }
+      c.property.prop = a->kids[2]->text;
+      c.property.runs = 1;
+      c.number = static_cast<int>(k);
+      c.caller = item->text;
+      cases.push_back(std::move(c));
+      continue;
+    }
+    if (c.isProperty()) {
+      __int128 n[3] = {0, 0, 0};
+      bool ok = a->kids.size() == 6 && a->kids[2]->kind == NodeKind::Name;
+      for (size_t i = 0; ok && i < 3; ++i)
+        ok = literal(*a->kids[i + 3], n[i]) && n[i] >= 0;
+      if (!ok) {
+        diags.error(a->loc, "@case(property, f, p, runs, max_size, seed) needs "
+                            "the property's function and three numbers");
+        continue;
+      }
+      c.property.prop = a->kids[2]->text;
+      c.property.runs = static_cast<unsigned long long>(n[0]);
+      c.property.maxSize = static_cast<unsigned long long>(n[1]);
+      c.property.seed = static_cast<unsigned long long>(n[2]);
+      c.seed = text128(n[2]);
+      c.caller = item->text;
+      cases.push_back(std::move(c));
+      continue;
+    }
     __int128 k;
     if (!literal(*a->kids[2], k)) {
       diags.error(a->loc,
@@ -513,7 +555,7 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
         break;
       }
       t.pia = spelling(typeOf(p));
-      t.byAddress = isInout(p);
+      t.written = isWritten(p);
       c.params.push_back(p.text);
       c.paramTypes.push_back(t);
       c.inputs.push_back(lit);
@@ -549,6 +591,19 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
     c.lemma = item.get();
     cases.push_back(std::move(c));
   }
+  // What a row that breaks a property is called with.
+  std::map<std::string, const Node *> items;
+  for (const NodePtr &item : program.kids)
+    if (item->kind == NodeKind::LetItem)
+      items.emplace(item->text, item.get());
+  for (RunCase &c : cases)
+    if (auto p = items.find(c.property.prop);
+        c.isProperty() && p != items.end())
+      for (const NodePtr &q : p->second->kids[0]->kids)
+        if (q->kind == NodeKind::Param) {
+          c.property.args.push_back(
+              {q->text, spelling(typeOf(*q)), isWritten(*q)});
+        }
   // Two overloads of f share f's name and their cases' numbers, so each
   // case names its parameters' types too.
   std::map<std::string, std::set<std::string>> shapes;
@@ -562,9 +617,12 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
     shapes[c.function].insert(shape(c));
   for (size_t i = 0; i < cases.size(); ++i) {
     RunCase &c = cases[i];
-    if (c.law())
+    if (c.law() || c.isProperty())
       continue;
     c.caller = cat("pia_test_case_", i + 1);
+    if (std::any_of(c.paramTypes.begin(), c.paramTypes.end(),
+                    [](const CType &t) { return t.written; }))
+      c.checkedBy = cat(c.caller, "_checked");
     if (shapes[c.function].size() > 1)
       c.overload = shape(c);
   }
@@ -655,15 +713,78 @@ void addLawCallers(Node &program, const std::vector<RunCase> &cases) {
     program.kids.push_back(std::move(item));
 }
 
+// The caller the harness calls when the function writes a parameter, which
+// it hands back beside its result (docs/codegen.md): it takes each input as
+// a value, and calls `checked`, whose ensures speaks of the parameters
+// after the call and before it, on a variable of its own.
+//
+//   let pia_test_case_1 (pia_in_n : u8) (d : u8) : unit
+//     requires pia_in_n = 5 && d = 2
+//   = let n : mutable u8 = pia_in_n in pia_test_case_1_checked n d
+NodePtr valueCaller(const RunCase &c, const Node &checked) {
+  auto fn = syntax::makeNode(NodeKind::LetItem, checked.loc, c.caller);
+  auto params = syntax::makeNode(NodeKind::Params, checked.loc);
+  auto contracts = syntax::makeNode(NodeKind::Contracts, checked.loc);
+  for (const NodePtr &cl : checked.kids[2]->kids)
+    if (cl->kind == NodeKind::Requires)
+      contracts->add(syntax::clone(*cl));
+  auto body = syntax::makeNode(NodeKind::Apply, checked.loc);
+  body->add(syntax::makeNode(NodeKind::Name, checked.loc, c.checkedBy));
+  for (const std::string &p : c.params)
+    body->add(syntax::makeNode(NodeKind::Name, checked.loc, p));
+  for (size_t i = 0; i < c.params.size(); ++i) {
+    NodePtr p = syntax::clone(*checked.kids[0]->kids[i]);
+    if (c.paramTypes[i].written) {
+      const std::string in = cat("pia_in_", p->text);
+      for (NodePtr &cl : contracts->kids)
+        cl = renamed(*cl, p->text, in);
+      auto let = syntax::makeNode(NodeKind::LetIn, checked.loc, p->text);
+      let->add(syntax::makeNode(NodeKind::Params, checked.loc));
+      auto ret = syntax::makeNode(NodeKind::RetAnnot, checked.loc);
+      auto annot = syntax::clone(*p->kids[0]);
+      annot->kids[0]->text = "mutable";
+      ret->add(std::move(annot));
+      ret->add(syntax::makeNode(NodeKind::Attrs, checked.loc));
+      let->add(std::move(ret));
+      let->add(syntax::makeNode(NodeKind::Contracts, checked.loc));
+      let->add(syntax::makeNode(NodeKind::Name, checked.loc, in));
+      let->add(std::move(body));
+      body = std::move(let);
+      p->text = in;
+      p->kids[0]->kids[0]->text.clear();
+    }
+    params->add(std::move(p));
+  }
+  fn->add(std::move(params));
+  fn->add(syntax::clone(*checked.kids[1]));
+  fn->add(std::move(contracts));
+  fn->add(std::move(body));
+  return fn;
+}
+
 } // namespace
 
 void addCallers(Node &program, const std::vector<RunCase> &cases) {
   addLawCallers(program, cases);
+  // A property's functions stay in the program: without their mark,
+  // dropRunCases passes them by.
+  std::set<std::string> kept;
+  for (const RunCase &c : cases)
+    if (c.isProperty())
+      kept.insert({c.caller, c.property.prop});
+  for (NodePtr &item : program.kids)
+    if (Node *a = kept.count(item->text) ? runAttribute(*item) : nullptr) {
+      auto *attrs = const_cast<Node *>(attrsOf(*item));
+      attrs->kids.erase(
+          std::find_if(attrs->kids.begin(), attrs->kids.end(),
+                       [&](const NodePtr &k) { return k.get() == a; }));
+    }
   for (const RunCase &c : cases) {
-    if (!c.unrunnable.empty() || !c.lemma || c.law())
+    if (!c.unrunnable.empty() || !c.lemma || c.law() || c.isProperty())
       continue;
     const Node &lemma = *c.lemma;
-    auto fn = syntax::makeNode(NodeKind::LetItem, lemma.loc, c.caller);
+    auto fn = syntax::makeNode(NodeKind::LetItem, lemma.loc,
+                               c.checkedBy.empty() ? c.caller : c.checkedBy);
     auto params = syntax::makeNode(NodeKind::Params, lemma.loc);
     const Node &lps = *lemma.kids[0];
     for (size_t i = 0; i + 1 < lps.kids.size(); ++i)
@@ -687,6 +808,8 @@ void addCallers(Node &program, const std::vector<RunCase> &cases) {
     if (c.params.empty())
       call->add(syntax::makeNode(NodeKind::Unit, lemma.loc));
     fn->add(std::move(call));
+    if (!c.checkedBy.empty())
+      program.kids.push_back(valueCaller(c, *fn));
     program.kids.push_back(std::move(fn));
   }
 }
@@ -703,10 +826,32 @@ std::vector<std::string> callers(const std::vector<RunCase> &cases) {
   return out;
 }
 
+std::vector<std::string> checkedProperties(const std::vector<RunCase> &cases) {
+  std::vector<std::string> out;
+  for (const RunCase &c : cases)
+    if (c.isProperty())
+      out.push_back(c.property.prop);
+    else if (!c.checkedBy.empty() && c.unrunnable.empty())
+      out.push_back(c.checkedBy);
+  return out;
+}
+
+namespace {
+// The function whose ensures the case checks.
+const std::string &checkedBy(const RunCase &c) {
+  return c.isProperty()        ? c.property.prop
+         : c.checkedBy.empty() ? c.caller
+                               : c.checkedBy;
+}
+} // namespace
+
 void leaveOut(std::vector<RunCase> &cases, const std::string &caller,
               const std::string &why) {
   for (RunCase &c : cases)
-    if (c.caller == caller && c.unrunnable.empty()) {
+    if (c.isProperty() && c.caller == caller && c.unrunnable.empty()) {
+      // Of a property's own function, only its test of a row's requires.
+      c.unrunnable = cat("its requires cannot be tested on a row: ", why);
+    } else if (checkedBy(c) == caller && c.unrunnable.empty()) {
       ++c.leftOut;
       if (c.partial.empty())
         c.partial = why;
@@ -716,7 +861,7 @@ void leaveOut(std::vector<RunCase> &cases, const std::string &caller,
 void settleClauses(std::vector<RunCase> &cases, const std::string &caller,
                    size_t clauses) {
   for (RunCase &c : cases)
-    if (c.caller == caller && c.unrunnable.empty() && c.leftOut == clauses)
+    if (checkedBy(c) == caller && c.unrunnable.empty() && c.leftOut == clauses)
       c.unrunnable = std::exchange(c.partial, "");
 }
 
@@ -730,7 +875,256 @@ size_t dropRunCases(Node &program) {
   return before - program.kids.size();
 }
 
-std::string harness(const std::vector<RunCase> &cases) {
+namespace {
+
+// The part of the harness that runs properties. A property's function takes
+// the log of choices and its length, four cells it reports in (the choices
+// used, the generator's next state, the fallbacks to a witness and whether
+// the row met the requires), how many choices to repeat, whether to draw
+// after those, the generator's state, the size, and whether to print the
+// row. A run that breaks a clause, or that a signal stops, is a failure of
+// the choices it drew, and `pia_shrink` looks for simpler ones that fail the
+// same way: shorter, then smaller from the first on, since a source gives 0
+// past its choices and 0 is always the simplest draw (ADR 0101, section 4).
+// Every candidate is drawn again by the generator, so each is a value its
+// type allows, and is tested against the requires. The last is repeated once
+// more to print its values.
+const char *const kPropertyRuns = R"c(
+#include <setjmp.h>
+#include <signal.h>
+#include <string.h>
+#define PIA_CHOICES 65536
+typedef void (*pia_property)(uint64_t *log, uint64_t choices, uint64_t *out,
+                             uint64_t cells, uint64_t given, bool live,
+                             uint64_t state, uint32_t size, bool show);
+static uint64_t pia_log[PIA_CHOICES], pia_out[4];
+static char pia_text[4096];
+static size_t pia_used;
+void pia_test_char(int32_t c);
+void pia_test_char(int32_t c) {
+  if (pia_used + 1 < sizeof pia_text) pia_text[pia_used++] = (char)c;
+}
+static void pia_write(const char *s) {
+  while (*s) pia_test_char(*s++);
+}
+void pia_test_int(int64_t v, int32_t form);
+void pia_test_int(int64_t v, int32_t form) {
+  char s[32];
+  if (form == 2) snprintf(s, sizeof s, "%s", v ? "true" : "false");
+  else if (form == 3 && v < 0) snprintf(s, sizeof s, "(%lld)", (long long)v);
+  else if (form == 1 || form == 3) snprintf(s, sizeof s, "%lld", (long long)v);
+  else snprintf(s, sizeof s, "%llu", (unsigned long long)v);
+  pia_write(s);
+}
+void pia_test_float(double v);
+void pia_test_float(double v) {
+  char s[64];
+  snprintf(s, sizeof s, "%.17g", v);
+  pia_write(s);
+  if (!strpbrk(s, ".en")) pia_write(".0");
+}
+static sigjmp_buf pia_stopped;
+static const int pia_signals[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT,
+                                  SIGTRAP};
+static void pia_stop(int s) { siglongjmp(pia_stopped, s); }
+static void pia_catch(void (*handler)(int)) {
+  for (size_t i = 0; i < sizeof pia_signals / sizeof *pia_signals; ++i)
+    signal(pia_signals[i], handler);
+}
+/* The simplest failing choices so far, how many they are, and the next to
+   try. */
+static uint64_t pia_best[PIA_CHOICES], pia_next[PIA_CHOICES];
+static size_t pia_count;
+static uint64_t pia_replays, pia_budget;
+static uint32_t pia_size;
+static bool pia_by_signal;
+/* Whether the first n choices of pia_next fail as the run did. If so they
+   are the best. */
+static bool pia_try(pia_property f, size_t n) {
+  static volatile size_t given;
+  while (n && !pia_next[n - 1]) --n;
+  if (n == pia_count && !memcmp(pia_next, pia_best, n * sizeof *pia_best))
+    return false;
+  if (pia_replays >= pia_budget) return false;
+  ++pia_replays;
+  given = n;
+  memset(pia_log, 0, sizeof pia_log);
+  memcpy(pia_log, pia_next, n * sizeof *pia_log);
+  pia_out[3] = 0;
+  pia_start();
+  if (sigsetjmp(pia_stopped, 1)) {
+    if (!pia_by_signal) return false;
+  } else {
+    f(pia_log, PIA_CHOICES, pia_out, 4, given, 0, 0, pia_size, 0);
+    if (pia_by_signal || !pia_out[3] || strcmp(pia_verdict(), "fail"))
+      return false;
+    /* Choices it did not use say nothing. */
+    if (pia_out[0] < given) given = (size_t)pia_out[0];
+  }
+  pia_count = given;
+  memcpy(pia_best, pia_next, given * sizeof *pia_best);
+  return true;
+}
+static void pia_reset(void) {
+  memset(pia_next, 0, sizeof pia_next);
+  memcpy(pia_next, pia_best, pia_count * sizeof *pia_best);
+}
+/* The best with choice i as c. */
+static bool pia_with(pia_property f, size_t i, uint64_t c) {
+  if (i >= pia_count || c >= pia_best[i]) return false;
+  pia_reset();
+  pia_next[i] = c;
+  return pia_try(f, pia_count);
+}
+static void pia_lower(pia_property f, size_t i) {
+  /* An integer's choice is its distance from the simplest value, so 0
+     first, and then down by halves. */
+  for (uint64_t d = i < pia_count ? pia_best[i] : 0; d;) {
+    if (i >= pia_count) return;
+    if (d <= pia_best[i] && pia_with(f, i, pia_best[i] - d)) continue;
+    d /= 2;
+  }
+}
+static void pia_shrink(pia_property f) {
+  for (uint64_t before = pia_budget + 1; before != pia_replays;) {
+    before = pia_replays;
+    size_t was = pia_count;
+    bool better = false;
+    /* Without a block of choices. */
+    for (size_t k = 8; k; k /= 2)
+      for (size_t i = pia_count; i-- > 0;) {
+        if (i + k > pia_count) continue;
+        pia_reset();
+        memmove(pia_next + i, pia_next + i + k,
+                (pia_count - i - k) * sizeof *pia_next);
+        better |= pia_try(f, pia_count - k);
+      }
+    /* Without one element of a list, whose length is an earlier choice. */
+    for (size_t k = 1; k <= 2; ++k)
+      for (size_t j = 0; j < pia_count; ++j)
+        for (size_t i = j + 1; i + k <= pia_count && pia_best[j] &&
+                               pia_best[j] <= PIA_CHOICES && i - j <= pia_best[j] * k;
+             i += k) {
+          pia_reset();
+          --pia_next[j];
+          memmove(pia_next + i, pia_next + i + k,
+                  (pia_count - i - k) * sizeof *pia_next);
+          better |= pia_try(f, pia_count - k);
+        }
+    /* With a block of them 0. */
+    for (size_t k = 8; k > 1; k /= 2)
+      for (size_t i = 0; i + k <= pia_count; i += k) {
+        pia_reset();
+        memset(pia_next + i, 0, k * sizeof *pia_next);
+        better |= pia_try(f, pia_count);
+      }
+    /* Each one lower. */
+    for (size_t i = 0; i < pia_count; ++i) {
+      uint64_t c = pia_best[i];
+      pia_lower(f, i);
+      better |= i >= pia_count || pia_best[i] != c;
+    }
+    /* Neighbours in order. */
+    for (size_t i = 0; i + 1 < pia_count; ++i)
+      if (pia_best[i] > pia_best[i + 1]) {
+        pia_reset();
+        pia_next[i] = pia_best[i + 1];
+        pia_next[i + 1] = pia_best[i];
+        better |= pia_try(f, pia_count);
+      }
+    if (!better && was == pia_count) return;
+  }
+}
+/* Shrinks the run that failed, whose first n choices are in pia_log, and
+   prints the row it comes to. */
+static void pia_smallest(pia_property f, uint64_t n, uint32_t size,
+                         bool by_signal) {
+  static volatile bool printed;
+  pia_size = size;
+  pia_by_signal = by_signal;
+  pia_replays = 0;
+  pia_count = (size_t)n;
+  while (pia_count && !pia_log[pia_count - 1]) --pia_count;
+  memcpy(pia_best, pia_log, pia_count * sizeof *pia_best);
+  pia_shrink(f);
+  memset(pia_log, 0, sizeof pia_log);
+  memcpy(pia_log, pia_best, pia_count * sizeof *pia_best);
+  /* The row is printed before the property is called, so one that stops the
+     program stops here once more, with its row printed. */
+  printed = 0;
+  if (!sigsetjmp(pia_stopped, 1) && !printed) {
+    printed = 1;
+    f(pia_log, PIA_CHOICES, pia_out, 4, pia_count, 0, 0, size, 1);
+  }
+}
+static int pia_check(pia_property f, int number, const char *name,
+                     uint64_t runs, uint64_t most, uint64_t seed) {
+  volatile uint64_t held = 0, undecided = 0, discarded = 0, fell = 0;
+  volatile uint64_t state = seed, refused = 0;
+  volatile uint32_t size = 0;
+  memset(pia_log, 0, sizeof pia_log);
+  pia_out[0] = 0;
+  const char *volatile why = "unchecked";
+  const char *volatile verdict = "";
+  pia_used = 0;
+  pia_replays = 0;
+  if (sigsetjmp(pia_stopped, 1)) {
+    /* The cells are written before the property is called. */
+    verdict = "stopped";
+    pia_smallest(f, pia_out[0], size, 1);
+  } else {
+    pia_catch(pia_stop);
+    while (held + undecided < runs && discarded < 10 * runs) {
+      /* The size grows from 0 to the most over the runs, and while rows are
+         refused, which small values may all be. */
+      uint64_t done = held + undecided;
+      uint64_t s = (runs < 2 ? most : most * done / (runs - 1)) + refused;
+      size = (uint32_t)(s < most ? s : most);
+      memset(pia_log, 0, sizeof(uint64_t) * (size_t)pia_out[0]);
+      pia_out[0] = PIA_CHOICES;
+      pia_start();
+      f(pia_log, PIA_CHOICES, pia_out, 4, 0, 1, state, size, 0);
+      if (!pia_out[3]) {
+        ++discarded;
+        ++refused;
+        state = pia_out[1];
+        continue;
+      }
+      refused = 0;
+      fell += pia_out[2] > 0;
+      const char *v = pia_verdict();
+      if (!strcmp(v, "fail")) {
+        verdict = "fail";
+        pia_smallest(f, pia_out[0], size, 0);
+        break;
+      }
+      if (strncmp(v, "pass", 4)) ++undecided, why = v;
+      else ++held;
+      state = pia_out[1];
+    }
+  }
+  pia_catch(SIG_DFL);
+  if (!*verdict) verdict = held ? "pass" : undecided ? why : "discarded";
+  /* A row too long to print whole says so. */
+  if (pia_used + 1 == sizeof pia_text)
+    pia_used -= 4, pia_write("...");
+  while (pia_used && pia_text[pia_used - 1] == '\n') --pia_used;
+  pia_text[pia_used] = 0;
+  for (size_t i = 0; i < pia_used; ++i)
+    if (pia_text[i] == '\n') pia_text[i] = '\t';
+  printf("%d %s %llu %llu %llu %llu %llu %s property\t%s\n", number, verdict,
+         (unsigned long long)held, (unsigned long long)undecided,
+         (unsigned long long)discarded, (unsigned long long)fell,
+         (unsigned long long)pia_replays, name, pia_text);
+  fflush(stdout);
+  return !strcmp(verdict, "fail") || !strcmp(verdict, "stopped");
+}
+)c";
+
+} // namespace
+
+std::string harness(const std::vector<RunCase> &cases, unsigned long long runs,
+                    unsigned long long shrinkBudget) {
   std::ostringstream os;
   os << "/* Generated by piac --test (ADR 0101): calls each run case's\n"
         "   function through its caller in the test file's object, which\n"
@@ -757,6 +1151,15 @@ std::string harness(const std::vector<RunCase> &cases) {
         "  if (n[3]) return n[1] ? \"pass-undefined\" : \"undefined\";\n"
         "  if (n[4]) return n[1] ? \"pass-unfinished\" : \"unfinished\";\n"
         "  return \"pass\";\n}\n\n";
+  auto runnable = [](const RunCase &c) {
+    return c.unrunnable.empty() && (!c.isProperty() || c.property.run);
+  };
+  const bool properties =
+      std::any_of(cases.begin(), cases.end(), [&](const RunCase &c) {
+        return c.isProperty() && runnable(c);
+      });
+  if (properties)
+    os << kPropertyRuns << "\n";
   auto declare = [&](const std::string &type, const std::string &caller,
                      std::vector<std::string> params) {
     os << type << " " << caller << "(";
@@ -765,12 +1168,18 @@ std::string harness(const std::vector<RunCase> &cases) {
     os << (params.empty() ? "void" : "") << ");\n";
   };
   for (const RunCase &c : cases) {
-    if (!c.unrunnable.empty())
+    if (!runnable(c))
       continue;
+    if (c.isProperty()) {
+      declare("void", c.caller,
+              {"uint64_t *", "uint64_t", "uint64_t *", "uint64_t", "uint64_t",
+               "bool", "uint64_t", "uint32_t", "bool"});
+      continue;
+    }
     std::vector<std::string> params;
     params.reserve(c.paramTypes.size());
     for (const CType &t : c.paramTypes)
-      params.push_back(t.byAddress ? cat(t.name, " *") : t.name);
+      params.push_back(t.name);
     for (const Probe &p : c.probes)
       declare(p.type.name, p.caller, params);
     if (c.law())
@@ -786,10 +1195,19 @@ std::string harness(const std::vector<RunCase> &cases) {
        << ");\n";
   };
   os << "\nint main(void) {\n  int failed = 0;\n";
+  if (properties)
+    os << "  pia_budget = " << shrinkBudget << "u;\n";
   for (size_t n = 0; n < cases.size(); ++n) {
     const RunCase &c = cases[n];
-    if (!c.unrunnable.empty())
+    if (!runnable(c))
       continue;
+    if (c.isProperty()) {
+      const Property &p = c.property;
+      os << "  failed |= pia_check(" << c.caller << ", " << n + 1 << ", \""
+         << c.function << "\", " << (p.runs ? p.runs : runs) << "u, "
+         << p.maxSize << "u, " << p.seed << "ull);\n";
+      continue;
+    }
     os << "  { /* " << c.label() << " " << c.number << " of " << c.function
        << (c.overload.empty() ? "" : cat(" (", c.overload, ")")) << " */\n";
     for (size_t i = 0; i < c.params.size(); ++i)
@@ -797,8 +1215,7 @@ std::string harness(const std::vector<RunCase> &cases) {
          << c.inputs[i] << ";\n";
     std::string args;
     for (size_t i = 0; i < c.params.size(); ++i)
-      args += cat(i ? ", " : "", c.paramTypes[i].byAddress ? "&v_" : "v_",
-                  c.params[i]);
+      args += cat(i ? ", " : "", "v_", c.params[i]);
     // Each probe calls the model's C, and the instance is checked on what
     // they returned.
     for (size_t j = 0; j < c.probes.size(); ++j)
@@ -828,14 +1245,17 @@ std::string harness(const std::vector<RunCase> &cases) {
 
 size_t readVerdicts(std::vector<RunCase> &cases, const std::string &output) {
   std::map<size_t, std::pair<std::string, std::string>> seen;
+  std::map<size_t, std::string> lines;
   std::istringstream in(output);
   std::string line;
   while (std::getline(in, line)) {
     std::istringstream fields(line);
     std::string verdict, value;
     size_t n;
-    if (fields >> n >> verdict >> value)
+    if (fields >> n >> verdict >> value) {
       seen[n] = {verdict, value};
+      lines[n] = line;
+    }
   }
   size_t missing = 0;
   for (size_t i = 0; i < cases.size(); ++i) {
@@ -848,6 +1268,19 @@ size_t readVerdicts(std::vector<RunCase> &cases, const std::string &output) {
       continue;
     }
     c.verdict = v->second.first;
+    if (c.isProperty()) {
+      // `i verdict held undecided discarded fell-back replays f property`,
+      // and the row after tabs.
+      const std::string &text = lines[i + 1];
+      std::istringstream fields(text);
+      std::string skip;
+      Property &p = c.property;
+      fields >> skip >> skip >> p.held >> p.undecided >> p.discarded >>
+          p.fellBack >> p.replays;
+      size_t tab = text.find('\t');
+      c.observed = tab == std::string::npos ? "" : text.substr(tab + 1);
+      continue;
+    }
     c.observed = v->second.second;
     if (c.law())
       continue;

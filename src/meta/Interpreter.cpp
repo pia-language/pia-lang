@@ -149,7 +149,7 @@ const std::map<std::string, size_t> &metaBuiltins() {
       {"reverse", 1}, {"filter", 2}, {"product", 1},
       // Signatures and substitution, for generators (ADR 0056).
       {"param_types", 1}, {"return_type", 1}, {"range_of", 1},
-      {"constructors", 1}, {"subst", 3},
+      {"constructors", 1}, {"subst", 3}, {"subst_after", 3},
       // Theories and concepts, for generators over them (ADR 0093).
       {"members", 1}, {"member_kind", 1}, {"signature", 1}, {"models", 1},
       // Type items, for derives (ADR 0045, step 3).
@@ -166,7 +166,7 @@ const std::map<std::string, size_t> &metaBuiltins() {
       {"children", 1},   {"op", 1},         {"make_call", 2},
       // A parameter, for a quote to splice into a parameter list (the
       // litmus metaprogram, ADR 0052).
-      {"param", 2},
+      {"param", 2}, {"access", 1},
       // Pia.Live, in the REPL only (ADR 0031).
       {"redefine", 1},
       // Types, in type-level metaprograms (ADR 0035).
@@ -1703,18 +1703,24 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
                                  "' has no return type written")};
     return syntaxValue(clone(*ret.kids[0]->kids[1]));
   }
-  if (name == "subst") {
+  if (name == "subst" || name == "subst_after") {
     // No shadowing in Pia (ADR 0022), so every free occurrence of the
     // name is the one meant, and a plain replacement is capture-free.
     const Node &e = needSyntax(args[0]);
     if (args[1]->kind != K::Str)
-      throw MetaError{site_, std::string("'subst' needs a name as a string, "
-                                         "found ") +
-                                 kindName(args[1]->kind)};
+      throw MetaError{site_,
+                      cat("'", name, "' needs a name as a string, found ",
+                          kindName(args[1]->kind))};
     const std::string &from = args[1]->s;
-    NodePtr to = toCode(args[2], "subst");
+    NodePtr to = toCode(args[2], name.c_str());
+    // `subst_after` replaces a parameter's value after the call, in an
+    // `ensures`: what `old` reads is the value before it.
+    const bool after = name == "subst_after";
     NodePtr out = clone(e);
     std::function<void(NodePtr &)> walk = [&](NodePtr &n) {
+      if (after && n->kind == NodeKind::Apply && !n->kids.empty() &&
+          n->kids[0]->kind == NodeKind::Name && n->kids[0]->text == "old")
+        return;
       if (n->kind == NodeKind::Name && n->text == from) {
         n = clone(*to);
         return;
@@ -1773,6 +1779,18 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
     annot->add(makeNode(NodeKind::None, site_));
     p->add(std::move(annot));
     return syntaxValue(std::move(p));
+  }
+  if (name == "access") {
+    // How a call uses a parameter: "in", "out" or "inout" (#1711).
+    const Node &p = needSyntax(args[0]);
+    if (p.kind != NodeKind::Param || p.kids.empty() || p.kids[0]->kids.empty())
+      throw MetaError{site_, cat("'access' needs a parameter, found ",
+                                 syntax::nodeKindName(p.kind))};
+    const std::string mods = cat(" ", p.kids[0]->kids[0]->text, " ");
+    for (const char *way : {"inout", "out"})
+      if (mods.find(cat(" ", way, " ")) != std::string::npos)
+        return strValue(way);
+    return strValue("in");
   }
   if (name == "with_doc") {
     if (args[0]->kind != K::Str)

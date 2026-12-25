@@ -814,6 +814,22 @@ struct MovedLowering : mlir::OpConversionPattern<MovedOp> {
   }
 };
 
+// A value a test shows becomes its fields; `type` still says what they make.
+struct ShowLowering : mlir::OpConversionPattern<contract::ShowOp> {
+  using mlir::OpConversionPattern<contract::ShowOp>::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(contract::ShowOp op, OneToNOpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    llvm::SmallVector<Value> values;
+    for (mlir::ValueRange leaves : adaptor.getValues())
+      values.append(leaves.begin(), leaves.end());
+    make<contract::ShowOp>(rw, op.getLoc(), values, op.getLabel(),
+                           op.getType());
+    rw.eraseOp(op);
+    return mlir::success();
+  }
+};
+
 // A theory axiom's trigger whose term is a record (#1537): the call that
 // computes it is now one result per leaf, and one of them names the same
 // application, so the pattern keeps the first leaf of each term. A term
@@ -1146,7 +1162,7 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
            HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
            SliceLowering, LenLowering, MovedLowering, ViewLowering,
            AddressLowering, RecMakeLowering, RecPayloadLowering, RegionLowering,
-           StateLowering, CopyLowering, TriggerLowering,
+           StateLowering, CopyLowering, TriggerLowering, ShowLowering,
            FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
            FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
            FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,

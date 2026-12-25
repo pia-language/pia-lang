@@ -1,0 +1,143 @@
+(* Properties (ADR 0101, sections 1 and 4): `G.check f` draws random values
+   for f's parameters, and piac --test runs f on them and checks its
+   ensures, unless its proof rests on nothing trusted. The lit run looks at
+   what is written, and check_cases_test runs the harness against
+   Inputs/check.c and reads the report piac makes of it. An ordinary
+   --verify drops the properties, and the @test items with them.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t --iface-path=%t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t --iface-path=%t %S/../../lib/Pia/Test/Arb.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Test/Gen.pia
+// RUN: piac --test --dump-cases --runs=40 --harness=%t/harness.c --test-object=%t/test.o --iface-path=%t %s 2>&1 | FileCheck %s
+// RUN: piac --verify --iface-path=%t %s 2>&1 | FileCheck --check-prefix=PLAIN %s
+// RUN: not piac --test --iface-path=%t %S/Inputs/check_errors.pia 2>&1 | FileCheck %S/Inputs/check_errors.pia
+// RUN: not piac --test --iface-path=%t %S/Inputs/check_using.pia 2>&1 | FileCheck %S/Inputs/check_using.pia
+// RUN: not piac --test --runs=none %s 2>&1 | FileCheck --check-prefix=RUNS %s
+// RUNS: error: --runs needs a number of runs, at least 1
+// RUN: piac --test --shrink-budget=0 --harness=%t/harness.c --test-object=%t/test.o --iface-path=%t %s >/dev/null 2>&1 && grep -q "pia_budget = 0u" %t/harness.c
+// RUN: not piac --test --shrink-budget=few %s 2>&1 | FileCheck --check-prefix=BUDGET %s
+// BUDGET: error: --shrink-budget needs a number of replays, or 0
+//
+// A case file's errors are at its own lines.
+// RUN: mkdir -p %t/form && echo "let x = 3" > %t/form/check.cases.pia
+// RUN: not piac --test --cases=%t/form --iface-path=%t %s 2>&1 | FileCheck --check-prefix=FORM %s
+// FORM: form/check.cases.pia:1:1: error: a case file holds one call to a line, with a value for each parameter, as in 'clamp 3 0 9'
+// FORM-NEXT: let x = 3
+// RUN: mkdir -p %t/count && printf 'c_max 3 4\nc_max 3\n' > %t/count/check.cases.pia
+// RUN: not piac --test --cases=%t/count --iface-path=%t %s 2>&1 | FileCheck --check-prefix=COUNT %s
+// COUNT: count/check.cases.pia:2:1: error: {{.*}}row 2 of 'c_max' gives 1 values for its 2 parameters
+// COUNT-NEXT: c_max 3
+// RUN: mkdir -p %t/type && echo "c_max 300 4" > %t/type/check.cases.pia
+// RUN: not piac --test --cases=%t/type --iface-path=%t %s 2>&1 | FileCheck --check-prefix=TYPE %s
+// TYPE: type/check.cases.pia:1:1: error: 300 does not fit in int{0..199}
+//
+// Rows are proved first too: C's contract is assumed, so only their own
+// goals can fail.
+// RUN: mkdir -p %t/rows && printf 'width { lo = 1; hi = 2 }\nc_rare 7\nc_rare 8\n' > %t/rows/check.cases.pia
+// RUN: piac --test --dump-cases --cases=%t/rows --harness=%t/harness.c --test-object=%t/test.o --iface-path=%t %s 2>&1 | FileCheck --check-prefix=ROWS %s
+// ROWS: rows/check.cases.pia:1:1: proved: row 1 of the property 'width' holds, so it is not run
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb as A
+import Pia.Test.Gen.Gen as G
+
+\ C's answer is right.
+let c_max (a : int{0..199}) (b : u8) : u8
+  ensures result >= a && result >= b
+= extern "c_max"
+
+\ C adds in 8 bits here, so it is wrong once a + b is over 255.
+let c_middle (a : u8) (b : u8) : u8
+  requires a <= b
+  ensures a <= result && result <= b
+= extern "c_middle"
+
+\ C clears the second cell when by is over 100, which `old` notices.
+let c_bump (xs : inout mutable [u32; 2]) (by : u8) : unit
+  requires xs.[0] < 1000
+  ensures xs.[0] = old xs.[0] + by
+  ensures xs.[1] = old xs.[1]
+= extern "c_bump"
+
+\ C stops the program at a value over 50.
+let c_abort (a : u8) : u8
+  ensures result = a
+= extern "c_abort"
+
+\ Almost no row meets this requires.
+let c_rare (a : u32) : u32
+  requires a = 7
+  ensures result = 7
+= extern "c_rare"
+
+let c_odd (x : u8) (y : bool) : bool
+  requires x & 1 = 1
+  ensures result = y
+= extern "c_odd"
+
+let c_three () : u8
+  ensures result = 3
+= extern "c_three"
+
+let span = type { lo : u32; hi : u32 } where lo <= hi @derive(arbitrary)
+
+\ C returns the byte it is given, which its result's type does not hold
+\ from 10 up.
+let c_digit (a : u8) : int{0..9}
+  ensures result <= a
+= extern "c_digit"
+
+\ C is one too low below -7.
+let c_low (lo : i32) (hi : i32) : i32
+  ensures result = lo
+= extern "c_low"
+
+let steps = type { at : i32; up : bool } @derive(arbitrary)
+let count = type u16 @derive(arbitrary)
+
+\ Proved, but only if c_low keeps its contract: a record, a distinct type
+\ and an array of records to print and to make smaller.
+let lowest (s : steps) (n : count) (more : [steps; 2]) : i32
+  ensures result = s.at
+= c_low s.at more.[0].at
+
+\ Proved, but only if c_max keeps its contract.
+let widest (a : int{0..199}) (s : span) : u32
+  ensures result >= a
+= let m : u32 = c_max a 3 in if s.hi > m then s.hi else m
+
+\ Proved with nothing trusted, so it is not run.
+let width (s : span) : u32
+  ensures result <= s.hi
+= s.hi - s.lo
+
+let lemma ordered (s : span) (k : u8) : unit
+  ensures s.lo <= s.hi + k
+= ()
+
+let odd (src : inout mutable A.source) (size : u32) : u8
+= (A.any<u8> src size | 1)
+
+(*
+// Everything is proved first, given the contracts of the externs.
+// CHECK: 173 proved, 0 failed, 0 skipped
+// CHECK: check.pia:[[#]]:7: property 'c_max': 40 runs, sizes 0 to 100, seed 1033677670765982926
+// CHECK: property 'c_abort': 20 runs, sizes 0 to 100, seed 7
+// CHECK: property 'c_odd': 50 runs, sizes 0 to 8, seed 2832123939472076215
+// CHECK: property 'width': 40 runs
+// PLAIN-NOT: _draw
+// PLAIN: {{^[0-9]+}} proved, 0 failed, 0 skipped
+*)
+@test G.check c_max
+@test G.check c_middle
+@test G.check c_bump
+@test G.check_with c_abort [G.runs 20; G.seed 7]
+@test G.check c_rare
+@test G.check_with c_odd [G.using "x" odd; G.runs 50; G.max_size 8]
+@test G.check c_three
+@test G.check c_digit
+@test G.check lowest
+@test G.check widest
+@test G.check width
+@test G.check ordered

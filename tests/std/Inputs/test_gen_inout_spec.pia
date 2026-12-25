@@ -1,0 +1,13 @@
+(* A contract no final value of `n` can meet at n = 255, run by
+   tests/std/test_gen_inout.pia.
+// CHECK: failed: case {{[0-9]+}}: some result can meet the ensures of 'next'
+// CHECK-NEXT: counterexample: n = 255
+// CHECK-NEXT: hint: specification failure
+*)
+import Pia.Test.Gen.Gen as G
+
+let next (n : inout mutable u8) : unit
+  ensures n = old n + 1
+= extern "next"
+
+G.cases next

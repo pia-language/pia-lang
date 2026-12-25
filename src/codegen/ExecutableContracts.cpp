@@ -7,6 +7,7 @@
 #include "dialect/ContractDialect.h"
 #include "dialect/PiaDialect.h"
 #include "support/Cat.h"
+#include "transforms/ScalarizeRecords.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -333,7 +334,11 @@ public:
     llvm::SmallVector<mlir::func::FuncOp> checked;
     for (auto f : module_.getOps<mlir::func::FuncOp>()) {
       bool any = false;
-      f.walk([&](contract::CheckOp) { any = true; });
+      f.walk([&](Operation *op) {
+        any |=
+            mlir::isa<contract::CheckOp, contract::HoldsOp, contract::ShowOp>(
+                op);
+      });
       if (any)
         checked.push_back(f);
     }
@@ -359,12 +364,20 @@ private:
     }
     Type i32 = b_.getI32Type();
     b_.setInsertionPointToEnd(module_.getBody());
-    auto clause =
-        make<mlir::func::FuncOp>(b_, module_.getLoc(), "pia_test_clause",
-                                 b_.getFunctionType({i32, i32}, {}));
-    clause.setPrivate();
-    clause->setAttr("pia.c", b_.getUnitAttr());
+    declare("pia_test_clause", {i32, i32});
     return mlir::success();
+  }
+
+  // A function of the harness's, in C.
+  void declare(llvm::StringRef name, llvm::ArrayRef<Type> in) {
+    if (module_.lookupSymbol(name))
+      return;
+    OpBuilder::InsertionGuard guard(b_);
+    b_.setInsertionPointToEnd(module_.getBody());
+    auto f = make<mlir::func::FuncOp>(b_, module_.getLoc(), name,
+                                      b_.getFunctionType(in, {}));
+    f.setPrivate();
+    f->setAttr("pia.c", b_.getUnitAttr());
   }
 
   //===--------------------------------------------------------------------===//
@@ -387,8 +400,209 @@ private:
       for (Value p : parts)
         checkClause(c, p, clause++, state);
     }
-    out_.clauses[f.getSymName().str()] = clause;
+    if (!checks.empty()) {
+      clause = checkResults(f, clause);
+      out_.clauses[f.getSymName().str()] = clause;
+    }
+    llvm::SmallVector<contract::HoldsOp> tests;
+    f.walk([&](contract::HoldsOp h) { tests.push_back(h); });
+    for (contract::HoldsOp h : tests)
+      test(h, clause++, state);
+    llvm::SmallVector<contract::ShowOp> shows;
+    f.walk([&](contract::ShowOp s) { shows.push_back(s); });
+    for (contract::ShowOp s : shows) {
+      b_.setInsertionPoint(s);
+      write(s.getLoc(), cat(s.getLabel().str(), " = "));
+      show(s.getLoc(), s.getType(), s.getValues());
+      write(s.getLoc(), "\n");
+      s.erase();
+    }
     checked_ = {};
+  }
+
+  // A `pia_contract.holds` as code: true when the predicate held, and false
+  // when it did not or had no verdict. One with no code is false, and
+  // listed.
+  void test(contract::HoldsOp at, unsigned clause, Value state) {
+    Location l = at.getLoc();
+    b_.setInsertionPoint(at);
+    auto region =
+        make<mlir::scf::IfOp>(b_, l, mlir::TypeRange{b_.getI1Type()},
+                              constantBool(l, true), /*withElse=*/true);
+    b_.setInsertionPointToStart(region.elseBlock());
+    make<mlir::scf::YieldOp>(b_, l, constantBool(l, false));
+    b_.setInsertionPointToStart(region.thenBlock());
+    size_t made = made_.size();
+    Value verdict = verdictOf(l, at.getPredicate(), state);
+    if (!verdict) {
+      out_.notRunnable.push_back({checked_.getSymName().str(), clause, why_});
+      dropFrom(made);
+      region.erase();
+      b_.setInsertionPoint(at);
+      at.getResult().replaceAllUsesWith(constantBool(l, false));
+      at.erase();
+      return;
+    }
+    Value holds = make<mlir::arith::ConstantIntOp>(
+        b_, l, static_cast<int64_t>(Verdict::Holds), 32);
+    make<mlir::scf::YieldOp>(
+        b_, l, cmp(l, mlir::arith::CmpIPredicate::eq, verdict, holds));
+    at.getResult().replaceAllUsesWith(region.getResult(0));
+    at.erase();
+  }
+
+  //===--------------------------------------------------------------------===//
+  // Values shown
+  //===--------------------------------------------------------------------===//
+
+  void write(Location l, llvm::StringRef text) {
+    Type i32 = b_.getI32Type();
+    declare("pia_test_char", {i32});
+    for (unsigned char c : text.bytes()) {
+      Value v = make<mlir::arith::ConstantIntOp>(b_, l, c, 32);
+      make<mlir::func::CallOp>(b_, l, "pia_test_char", mlir::TypeRange{},
+                               mlir::ValueRange{v});
+    }
+  }
+
+  // Writes a record of type `r` as Pia writes it, with `field` for the value
+  // of its i-th field. A distinct type is a record of one `raw#` field (ADR
+  // 0064), written as it is made, `length 5`, so `field` is told that the
+  // type is applied to it.
+  void showFields(Location l, RecordType r,
+                  llvm::function_ref<void(unsigned i, bool applied)> field) {
+    if (r.getFieldNames().size() == 1 &&
+        r.getFieldNames()[0].getValue().starts_with("raw#")) {
+      write(l, cat(r.getName().split('<').first.str(), " "));
+      field(0, /*applied=*/true);
+      return;
+    }
+    write(l, "{ ");
+    for (auto [i, name] : llvm::enumerate(r.getFieldNames())) {
+      write(l, cat(i ? "; " : "", name.getValue().str(), " = "));
+      field(i, /*applied=*/false);
+    }
+    write(l, " }");
+  }
+
+  // Writes a value of type `t` as Pia writes it. `leaves` is the value, or
+  // its fields once records are scalarized (transforms::recordLeaves). A
+  // negative number that a distinct type is applied to, `length (-5)`, needs
+  // its parentheses.
+  void show(Location l, Type t, mlir::ValueRange leaves, bool applied = false) {
+    Type i32 = b_.getI32Type(), i64 = b_.getI64Type();
+    llvm::SmallVector<Type> parts;
+    transforms::recordLeaves(t, parts);
+    auto r = mlir::dyn_cast<RecordType>(t);
+    if (r && leaves.size() == 1 && leaves.front().getType() == t) {
+      // Not scalarized yet.
+      llvm::SmallVector<Value> fields;
+      for (auto [name, type] : llvm::zip(r.getFieldNames(), r.getFieldTypes()))
+        fields.push_back(make<FieldOp>(b_, l, type, leaves.front(), name));
+      showFields(l, r, [&](unsigned i, bool of) {
+        show(l, r.getFieldTypes()[i], fields[i], of);
+      });
+      return;
+    }
+    if (leaves.size() != parts.size() || leaves.empty()) {
+      write(l, "...");
+      return;
+    }
+    if (r) {
+      size_t at = 0;
+      showFields(l, r, [&](unsigned i, bool of) {
+        llvm::SmallVector<Type> own;
+        transforms::recordLeaves(r.getFieldTypes()[i], own);
+        show(l, r.getFieldTypes()[i], leaves.slice(at, own.size()), of);
+        at += own.size();
+      });
+      return;
+    }
+    Value v = leaves.front();
+    if (isBuffer(t)) {
+      write(l, "[");
+      Value n = make<LenOp>(b_, l, b_.getIndexType(), v);
+      Value zero = make<mlir::arith::ConstantIndexOp>(b_, l, 0);
+      Value one = make<mlir::arith::ConstantIndexOp>(b_, l, 1);
+      auto loop = make<mlir::scf::ForOp>(b_, l, zero, n, one);
+      {
+        OpBuilder::InsertionGuard guard(b_);
+        b_.setInsertionPointToStart(loop.getBody());
+        Value i = loop.getInductionVar();
+        Value more = cmp(l, mlir::arith::CmpIPredicate::ne, i, zero);
+        auto next = make<mlir::scf::IfOp>(b_, l, more, /*withElse=*/false);
+        {
+          OpBuilder::InsertionGuard inner(b_);
+          b_.setInsertionPointToStart(next.thenBlock());
+          write(l, "; ");
+        }
+        Type e = mlir::isa<ArrayType>(t)
+                     ? mlir::cast<ArrayType>(t).getElementType()
+                     : mlir::cast<SliceType>(t).getElementType();
+        // A buffer of records is a buffer for each field.
+        llvm::SmallVector<Type> fields;
+        transforms::recordLeaves(e, fields);
+        if (fields.size() != leaves.size()) {
+          write(l, "...");
+        } else {
+          llvm::SmallVector<Value> element;
+          for (auto [buffer, type] : llvm::zip(leaves, fields))
+            element.push_back(make<LoadOp>(b_, l, type, buffer, i));
+          show(l, e, element);
+        }
+      }
+      write(l, "]");
+      return;
+    }
+    if (auto f = mlir::dyn_cast<mlir::FloatType>(t); f && f.getWidth() <= 64) {
+      Type f64 = b_.getF64Type();
+      if (f.getWidth() < 64)
+        v = make<mlir::arith::ExtFOp>(b_, l, f64, v,
+                                      mlir::arith::FastMathFlagsAttr());
+      declare("pia_test_float", {f64});
+      make<mlir::func::CallOp>(b_, l, "pia_test_float", mlir::TypeRange{},
+                               mlir::ValueRange{v});
+      return;
+    }
+    // 0 an unsigned integer, 1 a signed one, 2 a bool, 3 a signed one that
+    // a type is applied to.
+    int64_t form = 0;
+    if (auto i = mlir::dyn_cast<IntType>(t)) {
+      form = i.getLo().isNegative() ? (applied ? 3 : 1) : 0;
+      v = make<mlir::arith::TruncIOp>(b_, l, i64,
+                                      make<WidenOp>(b_, l, wide_, v));
+    } else if (t.isInteger(1)) {
+      form = 2;
+      v = make<mlir::arith::ExtUIOp>(b_, l, i64, v);
+    } else {
+      write(l, "...");
+      return;
+    }
+    declare("pia_test_int", {i64, i32});
+    Value how = make<mlir::arith::ConstantIntOp>(b_, l, form, 32);
+    make<mlir::func::CallOp>(b_, l, "pia_test_int", mlir::TypeRange{},
+                             mlir::ValueRange{v, how});
+  }
+
+  // Evaluates `p` from a fresh state, and gives its verdict as an i32, or
+  // null, with the reason in why_, when it has no code.
+  Value verdictOf(Location l, Value p, Value state) {
+    for (auto [i, v] :
+         llvm::enumerate(std::initializer_list<int64_t>{0, kSteps, 0}))
+      make<mlir::memref::StoreOp>(
+          b_, l, make<mlir::arith::ConstantIntOp>(b_, l, v, 64), state,
+          Value(make<mlir::arith::ConstantIndexOp>(b_, l, i)));
+    state_ = state;
+    why_.clear();
+    scopes_.clear();
+    scopes_.emplace_back();
+    Value held = eval(p, false);
+    if (!held)
+      return {};
+    return make<mlir::func::CallOp>(b_, l, "pia$run$verdict",
+                                    mlir::TypeRange{b_.getI32Type()},
+                                    mlir::ValueRange{held, state_})
+        .getResult(0);
   }
 
   // The conjuncts of a predicate, each checked on its own: one that cannot
@@ -412,30 +626,56 @@ private:
     Value yes = constantBool(l, true);
     auto region = make<mlir::scf::IfOp>(b_, l, yes, /*withElse=*/false);
     b_.setInsertionPoint(region.thenBlock()->getTerminator());
-    for (auto [i, v] :
-         llvm::enumerate(std::initializer_list<int64_t>{0, kSteps, 0}))
-      make<mlir::memref::StoreOp>(
-          b_, l, make<mlir::arith::ConstantIntOp>(b_, l, v, 64), state,
-          Value(make<mlir::arith::ConstantIndexOp>(b_, l, i)));
-    state_ = state;
-    why_.clear();
-    scopes_.clear();
-    scopes_.emplace_back();
     size_t made = made_.size();
-    Value held = eval(p, false);
-    if (!held) {
+    Value verdict = verdictOf(l, p, state);
+    if (!verdict) {
       out_.notRunnable.push_back({checked_.getSymName().str(), clause, why_});
       region.erase();
       dropFrom(made);
       return;
     }
-    Value verdict = make<mlir::func::CallOp>(b_, l, "pia$run$verdict",
-                                             mlir::TypeRange{b_.getI32Type()},
-                                             mlir::ValueRange{held, state_})
-                        .getResult(0);
     Value number = make<mlir::arith::ConstantIntOp>(b_, l, clause, 32);
     make<mlir::func::CallOp>(b_, l, "pia_test_clause", mlir::TypeRange{},
                              mlir::ValueRange{number, verdict});
+  }
+
+  // A result's type is part of the contract, and an extern can return a
+  // value outside it: 200 for an `int{0..9}`, which is stored in a byte. One
+  // clause for each result whose type is narrower than its storage. Returns
+  // the next clause's number.
+  unsigned checkResults(mlir::func::FuncOp f, unsigned clause) {
+    llvm::SmallVector<mlir::func::ReturnOp> returns;
+    f.walk([&](mlir::func::ReturnOp r) { returns.push_back(r); });
+    for (auto [i, type] : llvm::enumerate(f.getResultTypes())) {
+      auto t = mlir::dyn_cast<IntType>(type);
+      if (!t)
+        continue;
+      unsigned width = t.getStorageWidth();
+      bool isSigned = t.getLo().isNegative();
+      APInt least =
+          isSigned ? APInt::getSignedMinValue(width).sext(128) : APInt(128, 0);
+      APInt most = isSigned ? APInt::getSignedMaxValue(width).sext(128)
+                            : APInt::getMaxValue(width).zext(128);
+      if (t.getLo().sextOrTrunc(128) == least &&
+          t.getHi().sextOrTrunc(128) == most)
+        continue;
+      for (mlir::func::ReturnOp r : returns) {
+        Location l = r.getLoc();
+        b_.setInsertionPoint(r);
+        Value v = make<WidenOp>(b_, l, wide_, r.getOperand(i));
+        Value verdict = make<mlir::arith::SelectOp>(
+            b_, l, outside(l, v, t),
+            make<mlir::arith::ConstantIntOp>(
+                b_, l, static_cast<int64_t>(Verdict::Broken), 32),
+            make<mlir::arith::ConstantIntOp>(
+                b_, l, static_cast<int64_t>(Verdict::Holds), 32));
+        Value number = make<mlir::arith::ConstantIntOp>(b_, l, clause, 32);
+        make<mlir::func::CallOp>(b_, l, "pia_test_clause", mlir::TypeRange{},
+                                 mlir::ValueRange{number, verdict});
+      }
+      ++clause;
+    }
+    return clause;
   }
 
   //===--------------------------------------------------------------------===//

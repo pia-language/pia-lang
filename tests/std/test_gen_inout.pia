@@ -1,0 +1,45 @@
+(* `G.cases` on functions that write their parameters (#1711). In an
+   `ensures` such a parameter is its value after the call and `old p` the
+   one before, so the specification check asks for a final value too, and
+   the oracle is a function, since a lemma has no parameter to write. An
+   `out` parameter is no input, so it gets one value.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Test/Gen.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// RUN: piac --test --run-proved --dump-cases --no-lint --harness=%t/h.c --test-object=%t/t.o --iface-path=%t %s 2>&1 | FileCheck --check-prefix=TEST %s
+// RUN: FileCheck --check-prefix=HARNESS %s < %t/h.c
+// RUN: not piac --verify --no-lint --iface-path=%t %S/Inputs/test_gen_inout_spec.pia 2>&1 | FileCheck %S/Inputs/test_gen_inout_spec.pia
+// CHECK: proved: case 1: some result can meet the ensures of 'bump'
+// CHECK: proved: case 1: 'bump' meets its ensures
+// CHECK: proved: case 2: some result can meet the ensures of 'bump'
+// CHECK: proved: case 2: 'bump' meets its ensures
+// CHECK: proved: case 16: some result can meet the ensures of 'split'
+// CHECK: proved: case 16: 'split' meets its ensures
+// CHECK-NOT: case 17: {{.*}} 'split'
+// CHECK: 0 failed, 0 skipped
+// TEST: case 1 of 'split'
+// The harness gives every input as a value.
+// HARNESS: pia_test_case_{{[0-9]+}}(uint8_t, uint8_t);
+// HARNESS: pia_test_case_{{[0-9]+}}(uint8_t, uint8_t, uint8_t);
+*)
+import Pia.Test.Gen.Gen as G
+
+let bump (n : inout mutable u8) (d : u8) : unit
+  requires n < 100 && d < 3
+  ensures n = old n + d
+= n <- n + d
+
+let split (x : u8) (hi : out mutable u8) (lo : inout mutable u8) : bool
+  ensures x = hi * 16 + lo && lo < 16
+  ensures result = (old lo = 0)
+= let z : bool = lo = 0 in hi <- x / 16; lo <- x % 16; z
+
+G.cases bump
+G.cases split
+
+\ More values to hand back than registers hold.
+let spread_out (x : u8) (a : out mutable u8) (b : inout mutable u16) (c : inout mutable u32) (d : out mutable u8) : bool
+  ensures a = x && b = old b && c = old c / 2 && d = 7
+  ensures result = (x = 0)
+= a <- x; c <- c / 2; d <- 7; x = 0
+
+G.cases_with spread_out [G.budget 12]

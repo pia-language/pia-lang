@@ -344,6 +344,14 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
 void classifyTrust(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
                    const std::set<std::string> &trustedFunctions = {});
 
+// The trusted items that the contract of `function` rests on, as
+// classifyTrust names them: its own when it is an extern or its interface
+// marks it trusted, and those of its goals' proofs otherwise. Empty when it
+// is proved outright.
+std::set<std::string> trustBehind(mlir::ModuleOp module,
+                                  const std::vector<Outcome> &outcomes,
+                                  const std::string &function);
+
 // Whether `fn` is a trusted axiom: one of a theory with no model. A law or
 // requirement contract that a generic's proof takes as an axiom at its
 // stand-ins is not: the use check proves it at every type that meets the
