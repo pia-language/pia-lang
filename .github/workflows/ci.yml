@@ -1051,6 +1051,29 @@ jobs:
             test -s "shards/bench-$k.json" || { echo "::error::no report from Linux shard $k/6"; exit 1; }
           done
 
+      # The goal survey (#1142): which stage decided each goal and what the
+      # queries that reached Z3 hold, summed from the shards' reports. Only
+      # the nightly and manual runs solve every goal, and a goal the proof
+      # cache answers is not encoded, so only they have the whole corpus.
+      - name: Goal survey
+        if: needs.changes.outputs.bench == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        continue-on-error: true
+        run: >-
+          python3 tools/bench/goal_survey.py
+          --from shards/bench-*.json
+          --host github-ubuntu-24.04
+          --out goal-survey.json
+          --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the goal survey
+        if: needs.changes.outputs.bench == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: goal-survey-linux
+          path: goal-survey.json
+          if-no-files-found: ignore
+
       - name: Download the codegen benchmark
         if: needs.changes.outputs.bench == 'true'
         continue-on-error: true

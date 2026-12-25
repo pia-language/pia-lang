@@ -69,6 +69,9 @@ import sys
 import tempfile
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import goal_survey  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 RLIMIT = 1200000000  # as pia_object passes (tools/piac/pia.bzl)
 TIMEOUT_MS = 600000
@@ -89,7 +92,11 @@ def corpus(path):
 
 
 def run(piac, rel, jobs, cache=None):
-    cmd = [piac, "--verify", "--verify-stats", "--jobs=%d" % jobs,
+    # What each goal's query holds, for the goal survey (goal_survey.py).
+    fd, goal_stats = tempfile.mkstemp(suffix=".jsonl")
+    os.close(fd)
+    cmd = [piac, "--verify", "--verify-stats", "--goal-stats=%s" % goal_stats,
+           "--jobs=%d" % jobs,
            "--solver-rlimit=%d" % RLIMIT, "--solver-timeout=%d" % TIMEOUT_MS,
            os.path.basename(rel)]
     if cache:
@@ -100,6 +107,8 @@ def run(piac, rel, jobs, cache=None):
     p = subprocess.run(cmd, cwd=os.path.join(ROOT, os.path.dirname(rel)),
                        capture_output=True, text=True)
     wall_ms = (time.monotonic() - start) * 1000.0
+    survey = goal_survey.read_goals(goal_stats)
+    os.unlink(goal_stats)
     m = re.search(r"^verify-stats: (.*)$", p.stderr, re.M)
     if not m:
         sys.exit("proof_bench: no stats from %s (exit %d):\n%s"
@@ -114,6 +123,7 @@ def run(piac, rel, jobs, cache=None):
     # the machine (#716).
     t = re.search(r"^verify-stats-track: .*stopped=(\d+)", p.stderr, re.M)
     stats["track_stopped"] = int(t.group(1)) if t else 0
+    stats["survey"] = goal_survey.tally(survey)
     return stats, wall_ms, p.stdout
 
 
@@ -184,6 +194,10 @@ def measure(piac, files, cores, passes, cache=None):
         }
         if cache:
             result[rel]["cached"] = many.get("cached", 0)
+        # A goal the proof cache answers is not encoded, so only a run that
+        # solved every goal says what each query holds.
+        if not many.get("cached", 0):
+            result[rel]["survey"] = many["survey"]
         # piac exits non-zero when a goal fails; tools/bench/goal.py's
         # guardrail reads this.
         if many["exit"]:
@@ -209,7 +223,9 @@ def write_baseline(path, base, measured, listed, host, cores):
     """Puts the measured files' numbers into the baseline at `path`, keeps
     the other corpus files' entries, and drops files no longer listed."""
     files = {f: v for f, v in base.get("files", {}).items() if f in listed}
-    files.update({f: v for f, v in measured.items() if f in listed})
+    # The survey is a report, not a baseline.
+    files.update({f: {k: n for k, n in v.items() if k != "survey"}
+                  for f, v in measured.items() if f in listed})
     data = {"host": host, "cores": cores, "files": files,
             "total": totals(files)}
     with open(path, "w") as f:

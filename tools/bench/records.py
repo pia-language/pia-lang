@@ -16,6 +16,7 @@ tools/bench/goal.py treat every suite alike:
     python3 tools/bench/records.py codegen codegen-bench.json
     python3 tools/bench/records.py compiler compiler-bench.json
     python3 tools/bench/records.py micro micro-bench.json
+    python3 tools/bench/records.py survey bench-1.json [bench-2.json ...]
 
 prints the records as JSON Lines.
 """
@@ -175,8 +176,35 @@ READERS = {"proof": from_proof, "codegen": from_codegen, "compiler": from_compil
            "micro": from_micro}
 
 
+def from_survey(data, gates, commit=None):
+    """Records from the goal survey (goal_survey.py --out, or the `survey`
+    of each file in proof_bench.py --out files): the corpus's totals, as
+    `survey/corpus/<count>`. All are reports."""
+    total = {}
+    for row in data.get("files", {}).values():
+        for k, v in row.get("survey", row).items():
+            if isinstance(v, int):
+                total[k] = total.get(k, 0) + v
+    return [record(gates, "survey", "corpus", m, v, data.get("host"), commit)
+            for m, v in sorted(total.items())]
+
+
+READERS["survey"] = from_survey
+
+
 def read(suite, paths, gates, commit=None):
     out = []
+    # The survey's records are sums over every shard's files.
+    if suite == "survey":
+        merged = {"files": {}}
+        for path in paths:
+            with open(path) as f:
+                data = json.load(f)
+            merged["host"] = data.get("host")
+            merged["files"].update({rel: row for rel, row in
+                                    data.get("files", {}).items()
+                                    if "survey" in row or "stage_z3" in row})
+        return from_survey(merged, gates, commit)
     for path in paths:
         with open(path) as f:
             out += READERS[suite](json.load(f), gates, commit)
