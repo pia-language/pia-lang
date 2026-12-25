@@ -4,5 +4,12 @@ module Demo.Qualify.Alias : Aliases
 import Demo.Qualify.Box.Boxes as B
 interface Aliases = sig
   let spec fetch : (k : type) -> (b : B.box2 k) -> k
+  let spec same_as : (a : B.box2 u8) -> (b : B.box2 u8) -> bool
+    requires B.peek a = 1u8
+    ensures result = (B.peek b = 1u8)
 end
 let spec fetch (k : type) (b : B.box2 k) : k = B.peek b
+
+(* It takes its contract from the interface, whose names it is exported
+   with (#1818). *)
+let spec same_as (x : B.box2 u8) (y : B.box2 u8) : bool = B.peek x = B.peek y

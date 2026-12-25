@@ -35,6 +35,12 @@ failed Linux jobs from being re-run, so macOS moved after the merge (Dean,
   whoever picks it up adds one `area: …` label, finds the commit that broke it
   (the last green macOS run on `main` is the last good one), and replaces the
   text with a minimal reproduction.
+- **The moving `latest` prerelease** takes each platform's build from `main`
+  when that platform's own checks pass: Linux after `bazel test (Linux
+  x86_64)`, macOS after that and every macOS job. GitHub cancels a macOS shard
+  it finds no machine for, and that no longer holds the Linux build back. The
+  release's notes give the commit each platform's build came from. A versioned
+  release still needs both platforms, below.
 - **To try a branch on macOS before it lands**, run the workflow by hand on it:
   `gh workflow run ci.yml --ref <branch>`.
 

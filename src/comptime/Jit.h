@@ -42,6 +42,11 @@ private:
   std::unique_ptr<llvm::orc::LLJIT> jit_;
 };
 
+// An empty engine that links object files as MLIR's ExecutionEngine links
+// what it compiles: RuntimeDyld, with symbols that no object defines taken
+// from the process.
+llvm::Expected<std::unique_ptr<llvm::orc::LLJIT>> objectLinker();
+
 // As hostEngine, through the compiled-code cache in `cacheDir` (ADR 0097,
 // section 4): an object compiled before for the same module, embeds,
 // compiler and host is loaded instead of compiled again, and one compiled

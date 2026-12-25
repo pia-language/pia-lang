@@ -721,9 +721,10 @@ bool replaceName(NodePtr &n, const std::string &from, NodePtr &to) {
 
 } // namespace
 
-ModuleState moduleState(Node &program, const std::set<std::string> &declared,
-                        const syntax::ModuleInit *init, Errors &errors) {
-  ModuleState out;
+std::map<std::string, StaticFamily>
+rewriteStatics(Node &program, const std::set<std::string> &declared,
+               Errors &errors) {
+  std::map<std::string, StaticFamily> families;
   // Statics: `let node.count ...` belongs to the type `node`, which this
   // module must define.
   std::set<std::string> types, statics;
@@ -849,13 +850,13 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     init->add(makeNode(NodeKind::Contracts, k.loc));
     init->add(std::move(k.kids[3]));
     std::string name = f.name;
-    out.families[name] = std::move(f);
+    families[name] = std::move(f);
     *it = std::move(init);
     ++it;
   }
-  if (!out.families.empty()) {
+  if (!families.empty()) {
     for (NodePtr &k : program.kids)
-      nameFamilies(k, out.families);
+      nameFamilies(k, families);
     // Another module's static is that module's state: only its own
     // functions, instantiated here, name it (ADR 0120, section 2).
     for (const NodePtr &k : program.kids) {
@@ -865,8 +866,8 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       syntax::preorder(*k, [&](const Node &n) {
         if (n.kind != NodeKind::Name || n.flags != kStaticRefFlag)
           return true;
-        auto f = out.families.find(n.text);
-        if (f != out.families.end() && !f->second.module.empty())
+        auto f = families.find(n.text);
+        if (f != families.end() && !f->second.module.empty())
           errors.emplace_back(n.loc, cat("'", n.text,
                                          "' is state of the "
                                          "module ",
@@ -876,10 +877,10 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
         return true;
       });
     }
-    for (auto &[name, f] : out.families) {
+    for (auto &[name, f] : families) {
       if (!f.invariant)
         continue;
-      nameFamilies(f.invariant, out.families);
+      nameFamilies(f.invariant, families);
       for (NodePtr &k : program.kids)
         if (k->kind == NodeKind::LetItem && k->text == kInitPrefix + name) {
           NodePtr e = makeNode(NodeKind::Ensures, f.invariant->loc);
@@ -890,6 +891,13 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
         }
     }
   }
+  return families;
+}
+
+ModuleState moduleState(Node &program, const std::set<std::string> &declared,
+                        const syntax::ModuleInit *init, Errors &errors) {
+  ModuleState out;
+  out.families = rewriteStatics(program, declared, errors);
   // The functions entered from outside: `main` and those an interface
   // lists, as written, before their states are added.
   std::set<std::string> listed{"main"};

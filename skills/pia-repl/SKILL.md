@@ -20,6 +20,8 @@ pia=bazel-bin/tools/pia/pia
 | JSON lines | `pia repl --json` | scripts: one request `{"id": 1, "code": "..."}` per line in, one result per line out |
 | mixed | `pia repl --input=text --output=json` | a session file in, machine-readable results out |
 
+To import compiled modules in cells, pass `--iface-path=DIR` for their `.piai` files and `--module=FILE.o` for each object, the ones they import included; then `import M.I` in a cell works as in a file, and `:forget M.I` undoes it. `--no-run` needs only the interfaces.
+
 Files named on the command line are loaded first, each as one cell: `pia repl lib.pia < cells.pia`. The exit status is 1 if any cell failed (on a pipe or with JSON input), so a session file works as a test.
 
 Other flags: `--no-run` (verify, never compile or run), `--allow-unproved=<spec>` (as for piac), `--solver-rlimit=N` (the solver's limit per obligation, as piac's flag of that name), `--timeout-ms=N` (a wall-clock safety net) and `--meta-cycles=N`.

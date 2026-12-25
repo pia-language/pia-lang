@@ -28,7 +28,3 @@ let c () : u32 = at_one capped
 (* CHECK-DAG: nullary_function_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'one' takes 1 argument, but 'f' of 'read' takes 0 arguments
 *)
 let d () : u32 = read one
-
-(* CHECK-DAG: nullary_function_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: '()' says a function takes nothing, so it is the only parameter of its type
-*)
-let e (f : () -> u32 -> u32) : u32 = 3

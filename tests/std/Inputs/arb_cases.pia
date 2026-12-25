@@ -1,0 +1,123 @@
+(* Pia.Test.Arb's generators, run (ADR 0101, section 2). What a generator's
+   contract says is proved in the module; these run cases check what it does
+   not say, that the values spread over their type, that a replay repeats
+   them, and that choices of 0 give the simplest value. *)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb as A
+
+let span = type { lo : u32; hi : u32 } where lo <= hi @derive(eq, arbitrary)
+let pixel = type { r : u8; level : int{-3..9}; on : bool } @derive(eq, arbitrary)
+let tile = type { cells : [pixel; 2]; at : span; tag : [u16; 3] } @derive(arbitrary)
+let metres = type u32 @derive(eq, arbitrary)
+
+let same_tile (a : tile) (b : tile) : bool
+= a.cells.[0] = b.cells.[0] && a.cells.[1] = b.cells.[1] && a.at = b.at
+  && a.tag.[0] = b.tag.[0] && a.tag.[1] = b.tag.[1] && a.tag.[2] = b.tag.[2]
+
+(* A replay of every recorded choice gives the same value again. *)
+let replays (seed : u64) (size : u32) : bool
+= let log : mutable [u64; 256] = zeros in
+  let src : mutable = A.start log seed in
+  let a = A.any<tile> src size in
+  let n = src.used in
+  A.rewind src n;
+  let b = A.any<tile> src size in
+  n > 0 && src.used = n && same_tile a b
+
+(* No choices at all give the smallest values. *)
+let simplest (size : u32) : bool
+= let log : mutable [u64; 256] = zeros in
+  let src : mutable = A.replay log 0 in
+  let t = A.any<tile> src size in
+  let m = A.any<metres> src size in
+  let i = A.any<i64> src size in
+  t.at.lo = 0 && t.at.hi = 0 && t.cells.[1].level = 0 && t.cells.[1].on = false && u32 m = 0 && i = 0
+
+(* n draws of an i16 reach both edges, both signs and small values. *)
+let spreads (seed : u64) (n : u16) : bool
+= let log : mutable [u64; 256] = zeros in
+  let state : mutable u64 = seed in
+  let least : mutable bool = false in
+  let most : mutable bool = false in
+  let small : mutable u16 = 0 in
+  let below : mutable u16 = 0 in
+  for i in 0 .. n
+    invariant small <= i && below <= i
+  do
+    let src : mutable = A.start log state in
+    let x = A.any<i16> src 100 in
+    state <- src.state;
+    if x = min i16 then least <- true else ();
+    if x = max i16 then most <- true else ();
+    if x > -10 && x < 10 then small <- small + 1 else ();
+    if x < 0 then below <- below + 1 else ()
+  done;
+  least && most && small > n / 8 && below > n / 4 && below < 3 * (n / 4)
+
+(* Branches come up in proportion to their weights: 3 of 4 the first. *)
+let weighs (seed : u64) : bool
+= let log : mutable [u64; 1024] = zeros in
+  let src : mutable = A.start log seed in
+  let weights : [u32; 3] = [3; 0; 1] in
+  let first : mutable u32 = 0 in
+  for i in 0 .. 1000
+    invariant first <= i
+    invariant src.used <= len src.log && src.given <= len src.log
+  do if A.frequency src weights = 0 then first <- first + 1 else () done;
+  first > 690 && first < 810
+
+(* An invariant the fields seldom meet falls back to the witness, and the
+   source counts it. *)
+let rare = type { a : u32; b : u32 } where a = b + 7 @derive(arbitrary) @witness({ a = 7; b = 0 })
+let falls_back (seed : u64) : bool
+= let log : mutable [u64; 64] = zeros in
+  let src : mutable = A.start log seed in
+  let r = A.any<rare> src 32 in
+  src.fallbacks = 1 && r.a = 7
+
+(* The combinators: their contracts are used here as a caller sees them. *)
+let combines (seed : u64) (size : int{0..16}) : bool
+= let log : mutable [u64; 256] = zeros in
+  let src : mutable = A.start log seed in
+  let xs : mutable [span; 16] = zeros in
+  let n = A.list_of src size xs in
+  let primes : [u8; 4] = [2; 3; 5; 7] in
+  let p = A.one_of src primes in
+  let h = A.map<u = u16> src size (let (x : u16) => x / 2) in
+  let even = A.filter src size 50 (let (x : u8) => x % 2 = 0) in
+  n <= size && (p = 2 || p % 2 = 1) && h <= 32767
+  && (match even with | Some x -> x % 2 = 0 | None -> false)
+
+let lemma replays_1 (seed : u64) (size : u32) (r : bool) : unit @case(run, replays, 1)
+  requires seed = 1 && size = 100
+  ensures r
+= ()
+let lemma replays_2 (seed : u64) (size : u32) (r : bool) : unit @case(run, replays, 2)
+  requires seed = 99 && size = 3
+  ensures r
+= ()
+let lemma simplest_0 (size : u32) (r : bool) : unit @case(run, simplest, 1)
+  requires size = 0
+  ensures r
+= ()
+let lemma simplest_100 (size : u32) (r : bool) : unit @case(run, simplest, 2)
+  requires size = 100
+  ensures r
+= ()
+let lemma spreads_1 (seed : u64) (n : u16) (r : bool) : unit @case(run, spreads, 1)
+  requires seed = 42 && n = 2000
+  ensures r
+= ()
+let lemma weighs_1 (seed : u64) (r : bool) : unit @case(run, weighs, 1)
+  requires seed = 7
+  ensures r
+= ()
+let lemma falls_back_1 (seed : u64) (r : bool) : unit @case(run, falls_back, 1)
+  requires seed = 5
+  ensures r
+= ()
+let lemma combines_1 (seed : u64) (size : int{0..16}) (r : bool) : unit @case(run, combines, 1)
+  requires seed = 11 && size = 16
+  ensures r
+= ()

@@ -5,11 +5,26 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 # metaprograms, which importers run, and the proved functions they call at
 # expansion time (cover, sample, draws): tests/std/test_gen.pia proves the
 # cases they write, and tests/std/test_gen_strength.pia checks this
-# library's own goal report.
+# library's own goal report. Arb.pia is random generators over a source of
+# recorded choices, and @derive(arbitrary) (ADR 0101): tests/std/arb.pia
+# proves derives through its interface, and :arb_cases there runs them.
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["Gen.pia"])
+exports_files([
+    "Arb.pia",
+    "Gen.pia",
+])
+
+pia_library(
+    name = "arb",
+    src = "Arb.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
 
 pia_library(
     name = "gen",

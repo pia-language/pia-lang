@@ -1,6 +1,8 @@
 #include "sign/Sign.h"
 #include "support/Cat.h"
+#include "support/Frame.h"
 
+#include <algorithm>
 #include <cstring>
 #include <unistd.h>
 
@@ -28,14 +30,6 @@ void wipe(void *bytes, std::size_t size) {
   volatile std::uint8_t *p = static_cast<volatile std::uint8_t *>(bytes);
   while (size--)
     *p++ = 0;
-}
-
-void appendLength(std::string &out, std::size_t size) {
-  std::uint32_t n = static_cast<std::uint32_t>(size);
-  out.push_back(static_cast<char>(n >> 24));
-  out.push_back(static_cast<char>(n >> 16));
-  out.push_back(static_cast<char>(n >> 8));
-  out.push_back(static_cast<char>(n));
 }
 
 std::uint8_t *bytesOf(std::string &s) {
@@ -121,12 +115,9 @@ std::string signedBytes(std::string_view kind, std::string_view statement) {
   std::string out = "PIASIG2";
   out.reserve(out.size() + 12 + kAlgorithm.size() + kind.size() +
               statement.size());
-  appendLength(out, kAlgorithm.size());
-  out.append(kAlgorithm);
-  appendLength(out, kind.size());
-  out.append(kind);
-  appendLength(out, statement.size());
-  out.append(statement);
+  frame::putField(out, kAlgorithm);
+  frame::putField(out, kind);
+  frame::putField(out, statement);
   return out;
 }
 
@@ -261,55 +252,56 @@ std::optional<PublicKey> readPublicKey(std::string_view text,
 }
 
 namespace {
-constexpr std::string_view kSignedBy = "signed-by ";
-constexpr std::string_view kSignatureLine = "signature ";
+constexpr std::string_view kSealMagic{"PIASEL\0\1", 8};
+constexpr std::size_t kKeyIdBytes = 32;
 } // namespace
 
-std::optional<std::string> seal(std::string_view kind, std::string_view text,
-                                const SecretKey &key) {
-  if (text.empty() || text.back() != '\n')
+std::optional<std::string>
+seal(std::string_view kind, std::string_view statement, const SecretKey &key) {
+  // A longer statement has no length its field can hold.
+  if (statement.empty() || statement.size() > UINT32_MAX)
     return std::nullopt;
-  std::optional<Signature> sig = key.sign(kind, text);
-  if (!sig)
+  std::array<std::uint8_t, kKeyIdBytes> id;
+  std::optional<Signature> sig = key.sign(kind, statement);
+  if (!sig || !fromHex(key.publicKey().id(), id.data(), id.size()))
     return std::nullopt;
-  std::string out(text);
-  out += kSignedBy;
-  out += key.publicKey().id();
-  out += "\n";
-  out += kSignatureLine;
-  out += toHex(sig->data(), sig->size());
-  out += "\n";
+  std::string out(kSealMagic);
+  out.reserve(kSealMagic.size() + 12 + statement.size() + kAlgorithm.size() +
+              id.size() + sig->size());
+  frame::putField(out, statement);
+  frame::putField(out, kAlgorithm);
+  out.append(id.begin(), id.end());
+  frame::putField(out,
+                  {reinterpret_cast<const char *>(sig->data()), sig->size()});
+  return out;
+}
+
+std::optional<Sealed> readSeal(std::string_view bytes) {
+  frame::Reader r{bytes};
+  r.magic(kSealMagic);
+  Sealed out;
+  out.statement = r.field();
+  std::string_view algorithm = r.field();
+  std::string_view id = r.bytes(kKeyIdBytes);
+  std::string_view sig = r.field();
+  if (!r.done() || out.statement.empty() || algorithm != kAlgorithm ||
+      sig.size() != out.signature.size())
+    return std::nullopt;
+  out.keyId =
+      toHex(reinterpret_cast<const std::uint8_t *>(id.data()), id.size());
+  std::copy(sig.begin(), sig.end(), out.signature.begin());
   return out;
 }
 
 std::optional<std::string_view> unseal(std::string_view kind,
                                        std::string_view sealed,
                                        const std::vector<PublicKey> &trusted) {
-  // The two lines after the text, found from the end, so the text itself
-  // may hold anything.
-  if (sealed.size() < 2 || sealed.back() != '\n')
+  std::optional<Sealed> s = readSeal(sealed);
+  if (!s)
     return std::nullopt;
-  size_t sigStart = sealed.rfind('\n', sealed.size() - 2);
-  if (sigStart == std::string_view::npos || sigStart == 0)
-    return std::nullopt;
-  size_t byStart = sealed.rfind('\n', sigStart - 1);
-  byStart = byStart == std::string_view::npos ? 0 : byStart + 1;
-  ++sigStart;
-  std::string_view by = sealed.substr(byStart, sigStart - 1 - byStart);
-  std::string_view sigLine =
-      sealed.substr(sigStart, sealed.size() - 1 - sigStart);
-  if (by.substr(0, kSignedBy.size()) != kSignedBy ||
-      sigLine.substr(0, kSignatureLine.size()) != kSignatureLine)
-    return std::nullopt;
-  by.remove_prefix(kSignedBy.size());
-  sigLine.remove_prefix(kSignatureLine.size());
-  Signature sig;
-  if (!fromHex(sigLine, sig.data(), sig.size()))
-    return std::nullopt;
-  std::string_view text = sealed.substr(0, byStart);
   for (const PublicKey &key : trusted)
-    if (key.id() == by && verify(key, kind, text, sig))
-      return text;
+    if (key.id() == s->keyId && verify(key, kind, s->statement, s->signature))
+      return s->statement;
   return std::nullopt;
 }
 
