@@ -46,14 +46,34 @@ interface Coverage = sig
     requires shaped c && f < len c.fname
   (** No two functions have one name, so a call names one function. *)
   let spec unique : (c : core) -> bool
+  (** Function f rests on the proof `why` names: one in the file, settled by
+      its own goals, or one another module made. *)
+  let spec rests : (c : core) -> (f : usize) -> bool
+    requires shaped c && f < len c.fname
+  (** Function f's contract may be relied on: it has its own goals, rests on a
+      proof, is a Lean theorem or an axiom, or has a mark that says who
+      answers for it. A copy that only explains a failure may not, nor a
+      shared proof that did not hold. *)
+  let spec stands : (c : core) -> (f : usize) -> bool
+    requires shaped c && f < len c.fname
+  (** The function that operation i calls stands. *)
+  let spec call_stands : (c : core) -> (i : usize) -> bool
+    requires shaped c && i < len c.oname
+  (** Function f is settled in a way the rules know. An instance of a
+      generic rests on its proof, and code settled by its own goals or as an
+      instance calls only what stands. *)
+  let spec settled : (c : core) -> (f : usize) -> bool
+    requires shaped c && f < len c.fname
   (** Every function settled by its own goals has each goal the rules ask
-      for, proved, and no two functions have one name. *)
+      for, proved, every function is settled in a way they allow, and no two
+      functions have one name. *)
   let spec covered : (c : core) -> bool
     requires shaped c
-  (** What a check found: when it is not ok, the first function f and
-      operation op that a goal is missing for, or for f the number of
-      functions when two have one name. *)
-  let verdict = type { ok : bool; f : usize; op : usize }
+  (** What is wrong. *)
+  let fault = type | None | Names | Goal | Settling | Rest | Callee
+  (** What a check found: when it is not ok, the first function f with a
+      fault and its operation op, for a missing goal or a call. *)
+  let verdict = type { ok : bool; f : usize; op : usize; fault : fault }
   (** Checks the tables, with a word for each name in `at` and a byte for
       each operation in `q` to work in. *)
   let check : (c : core) -> (at : inout mutable [u32]) -> (q : inout mutable [u8]) -> verdict
@@ -146,10 +166,31 @@ let spec fn_covered (c : core) (f : usize) : bool @opaque
 let spec unique (c : core) : bool =
   forall (f in 0 .. len c.fname) (g in 0 .. len c.fname). c.fname.[f] = c.fname.[g] ==> f = g
 
+let spec rests (c : core) (f : usize) : bool @opaque =
+  exists (d in 0 .. len c.fname).
+    c.fname.[d] = c.why.[f] && (c.how.[d] = 0 || c.how.[d] = 4 && c.class.[c.why.[d]] = 12)
+
+let spec stands (c : core) (f : usize) : bool =
+  c.how.[f] = 0 || c.how.[f] = 2 || c.how.[f] = 3 ||
+  c.how.[f] = 4 && (c.class.[c.why.[f]] = 12 || c.class.[c.why.[f]] = 13) ||
+  (c.how.[f] = 1 || c.how.[f] = 6) && rests c f
+
+let spec call_stands (c : core) (i : usize) : bool @opaque =
+  exists (g in 0 .. len c.fname). c.fname.[g] = c.callee.[i] && stands c g
+
+let spec settled (c : core) (f : usize) : bool @opaque =
+  c.how.[f] <= 6 &&
+  (c.how.[f] = 1 ==> rests c f) &&
+  (c.how.[f] = 4 ==> c.class.[c.why.[f]] >= 12 && c.class.[c.why.[f]] <= 14) &&
+  (c.how.[f] <= 1 ==>
+    (forall (i in first c.fend f .. c.fend.[f]). c.class.[c.oname.[i]] = 8 ==> call_stands c i))
+
 (* Every function settled by its own goals has each goal the rules ask for,
    proved. *)
 let spec covered (c : core) : bool
-= unique c && (forall (f in 0 .. len c.fname). c.how.[f] = 0 ==> fn_covered c f)
+= unique c &&
+  (forall (f in 0 .. len c.fname). c.how.[f] = 0 ==> fn_covered c f) &&
+  (forall (f in 0 .. len c.fname). settled c f)
 
 (* Function names to functions: 0 for a name of none, or 1 more than its
    index. *)
@@ -267,18 +308,74 @@ with fn_covered
     else ()
   done;
   if ok && c.class.[c.fname.[f]] = 11 && count_stated c.oname c.parent c.class base c.fend.[f] <> 0
-  then { ok = false; f = f; op = base }
-  else { ok = ok; f = f; op = bad }
+  then { ok = false; f = f; op = base; fault = Goal }
+  else { ok = ok; f = f; op = bad; fault = (if ok then None else Goal) }
+
+(* Whether the proof function f names is one it may rest on. *)
+let rest_ok (c : core) (at : [u32]) (f : usize) : bool
+  requires shaped c && index c at && f < len c.fname
+  ensures result ==> rests c f
+with rests
+= let a = at.[c.why.[f]] in
+  if a = 0 then false
+  else (
+    let d : usize = a - 1 in
+    c.how.[d] = 0 || (c.how.[d] = 4 && c.class.[c.why.[d]] = 12))
+
+let stand_ok (c : core) (at : [u32]) (f : usize) : bool
+  requires shaped c && index c at && f < len c.fname
+  ensures result ==> stands c f
+= let h = c.how.[f] in
+  if h = 0 || h = 2 || h = 3 then true
+  else if h = 4 then (let k = c.class.[c.why.[f]] in k = 12 || k = 13)
+  else if h = 1 || h = 6 then rest_ok c at f
+  else false
+
+let callee_ok (c : core) (at : [u32]) (i : usize) : bool
+  requires shaped c && index c at && i < len c.oname
+  ensures result ==> call_stands c i
+with call_stands
+= let a = at.[c.callee.[i]] in
+  if a = 0 then false else (let g : usize = a - 1 in stand_ok c at g)
+
+(* Whether function f is settled in a way the rules allow. *)
+let settled_ok (c : core) (at : [u32]) (f : usize) : verdict
+  requires shaped c && index c at && f < len c.fname
+  ensures result.ok ==> settled c f
+  ensures result.f = f && result.op <= len c.oname
+with settled
+= let base : usize = if f = 0 then 0 else c.fend.[f - 1] in
+  let h = c.how.[f] in
+  let k = c.class.[c.why.[f]] in
+  if h > 6 || (h = 4 && (k < 12 || k > 14)) then { ok = false; f = f; op = base; fault = Settling }
+  else if h = 1 && rest_ok c at f = false then { ok = false; f = f; op = base; fault = Rest }
+  else if h > 1 then { ok = true; f = f; op = base; fault = None }
+  else (
+    let ok : mutable bool = true in
+    let bad : mutable usize = base in
+    for i in base .. c.fend.[f]
+      invariant bad <= len c.oname
+      invariant ok ==> (forall (j in base .. i). c.class.[c.oname.[j]] = 8 ==> call_stands c j)
+    do
+      if ok && c.class.[c.oname.[i]] = 8 then
+        (if callee_ok c at i then () else (ok <- false; bad <- i))
+      else ()
+    done;
+    { ok = ok; f = f; op = bad; fault = (if ok then None else Callee) })
 
 (* The coverage check: true only for tables in which every function settled
-   by its own goals has each goal the rules ask for, proved. *)
+   by its own goals has each goal the rules ask for, proved, and every
+   function is settled in a way they allow. *)
 let check (c : core) (at : inout mutable [u32]) (q : inout mutable [u8]) : verdict
-= let r : mutable verdict = { ok = fill c at; f = len c.fname; op = 0 } in
+= let filled = fill c at in
+  let r : mutable verdict = { ok = filled; f = 0; op = 0; fault = (if filled then None else Names) } in
   for f in 0 .. len c.fname
     invariant len q = len c.oname && index c at
     invariant r.f <= len c.fname && r.op <= len c.oname
     invariant r.ok ==> unique c && (forall (g in 0 .. f). c.how.[g] = 0 ==> fn_covered c g)
+    invariant r.ok ==> (forall (g in 0 .. f). settled c g)
   do
-    if r.ok && c.how.[f] = 0 then r <- fn_ok c at q f else ()
+    if r.ok && c.how.[f] = 0 then r <- fn_ok c at q f else ();
+    if r.ok then r <- settled_ok c at f else ()
   done;
   r
