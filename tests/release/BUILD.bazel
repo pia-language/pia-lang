@@ -1,0 +1,10 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+# link_test.sh is not a Bazel test: CI runs it on a release's layout.
+py_test(
+    name = "publish_latest_test",
+    srcs = ["publish_latest_test.py"],
+    data = ["//tools/release:publish_latest"],
+    main = "publish_latest_test.py",
+    size = "small",
+)

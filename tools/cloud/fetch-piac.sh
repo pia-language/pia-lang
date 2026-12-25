@@ -2,7 +2,7 @@
 # Fetches a prebuilt piac (and pia) so a session can prove Pia in seconds
 # without building LLVM, MLIR and Z3.
 #
-#   tools/cloud/fetch-piac.sh                 # the `latest` release: green main
+#   tools/cloud/fetch-piac.sh                 # the `latest` release: main, green on this platform
 #   tools/cloud/fetch-piac.sh --branch <b>    # the piac CI built for branch <b>
 #
 # Prints the directory holding the binaries as its last line, so
