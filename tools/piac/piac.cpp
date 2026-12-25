@@ -1730,9 +1730,8 @@ int checkProofsMain(const char *argv0, const std::string &object,
               << " is not in " << manifestsDir << "\n";
     return 2;
   }
-  solve::ProofCheck check =
-      solve::checkProofs(*manifest, proofsDir, selfHash(argv0),
-                         pia::solver::signature(), signers);
+  solve::ProofCheck check = solve::checkProofs(
+      *manifest, proofsDir, selfHash(argv0), pia::solver::signature(), signers);
   if (!check.error.empty()) {
     std::cerr << "piac: " << object << ": " << check.error << "\n";
     return 2;
