@@ -1,0 +1,14 @@
+(* A module whose functions use its state (#1740): spread_state_import.pia
+   says which of them a spread may call. *)
+module Ticks : Counts
+interface Counts = sig
+  let tick : () -> u32
+  let through : (k : u32) -> u32
+  let peek : () -> u32
+  let plain : (k : u32) -> u32
+end
+let n : mutable u32 = 0
+let tick () : u32 = (n <- if n < 100 then n + 1 else 0; n)
+let through (k : u32) : u32 = if k = 0 then 0 else tick
+let peek () : u32 = n
+let plain (k : u32) : u32 = if k < 10 then k + 1 else 0

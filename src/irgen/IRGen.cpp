@@ -444,8 +444,8 @@ class Gen {
                            cat("the function '", p->text, "' of '",
                                it->second.source(),
                                "' takes unit, which no function's parameter "
-                               "is: give it a parameter of another type, or "
-                               "take the value it returns"));
+                               "is: a function that takes nothing has type "
+                               "'() -> t'"));
       hofs_[it->second.source()].push_back(std::move(it->second));
       it = sigs_.erase(it);
     }
@@ -533,6 +533,7 @@ class Gen {
       }
     }
     if (diags_.hasErrors()) return nullptr;
+    checkOneTask(program);
     resolveCosts();
     resolveStacks();
     if (diags_.hasErrors())
@@ -2827,6 +2828,7 @@ class Gen {
     collective_ = nullptr;
     case_ = nullptr;
     deref_ = nullptr;
+    threadsafe_ = nullptr;
     length_ = nullptr;
     solver_.clear();
     ghost_ = false;
@@ -3353,6 +3355,16 @@ class Gen {
                     "'= extern \"symbol\"'");
       return;
     }
+    if (threadsafe_ && !isExtern) {
+      fail(*threadsafe_, "@threadsafe is only for a foreign declaration, "
+                         "'= extern \"symbol\"': piac checks a Pia function "
+                         "itself");
+      return;
+    }
+    if (threadsafe_)
+      fn->setAttr("pia.threadsafe", b_.getUnitAttr());
+    if (isExtern && !threadsafe_ && !isSpec && !isLemma)
+      fn->setAttr("pia.one_task", b_.getUnitAttr());
     if (length_ && !isExtern) {
       fail(*length_, "@length is only for a foreign declaration, "
                      "'= extern \"symbol\"'");
@@ -5228,6 +5240,8 @@ class Gen {
       if (w.consume_front("from:")) from = w.str();
       // Its interface marks its contract `@trusted` (ADR 0098, section 5).
       trusted |= w == "trusted";
+      if (w == "one_task")
+        fn->setAttr("pia.one_task", b_.getUnitAttr());
     }
     fn->setAttr(PiaDialect::getImportAttrName(), b_.getStringAttr(from));
     if (trusted)
@@ -5898,6 +5912,12 @@ class Gen {
       // pointer never reaches Pia. errno is the case (ADR 0057, section 5).
       if (a->text == "deref" && a->kids.empty()) {
         deref_ = a.get();
+        continue;
+      }
+      // `@threadsafe` on a foreign declaration: calls of it from several
+      // tasks may overlap (docs/concurrency.md, section 3).
+      if (a->text == "threadsafe" && a->kids.empty()) {
+        threadsafe_ = a.get();
         continue;
       }
       // `@length(n)` on a foreign declaration: the C function returns a
@@ -9870,6 +9890,8 @@ class Gen {
         call->flags = kAppliesObject;
         call->add(syntax::makeNode(NodeKind::Name, fn.loc, "apply"));
         for (const NodePtr &k : n.kids) call->add(syntax::clone(*k));
+        if (passesNothing(n))
+          call->kids.pop_back();
         return genApply(*keep(std::move(call)), expected);
       }
     // `f x` where no `f` here takes `x`, but the module of `x`'s record
@@ -9908,6 +9930,12 @@ class Gen {
         std::vector<const Node *> args;
         for (size_t i = 1; i < n.kids.size(); ++i)
           args.push_back(n.kids[i].get());
+        // `f ()` calls an `f` that takes nothing, as `f` alone does.
+        if (passesNothing(n) && llvm::any_of(set, [&](sema::FuncSig *s) {
+              ensureStaticParams(*s);
+              return !s->isGeneric() && writtenParams(*s) == 0;
+            }))
+          args.clear();
         // In a generic body, a call with an argument of a type parameter's
         // type must find what it calls among what the constraints promise.
         if (set.size() > 1 || (checking_ && !set[0]->isGeneric()))
@@ -11697,7 +11725,11 @@ class Gen {
     std::vector<const Node *> domains;  // Domain: modifiers, type, where?
     const Node *result = nullptr;
     const Node *contracts = nullptr;  // Contracts, or null
+    // `inout` before the first arrow: a call may have an effect.
+    bool effectful = false;
   };
+  // `() -> t` takes nothing, as `let f () : t` does, so its `()` is no
+  // parameter.
   static Arrow arrowOf(const Node &type) {
     Arrow a;
     const Node *cur = &type;
@@ -11706,7 +11738,19 @@ class Gen {
       if (cur->kids.size() > 2) a.contracts = cur->kids[2].get();
     }
     a.result = cur;
+    if (!a.domains.empty()) {
+      const Node &first = *a.domains[0];
+      a.effectful = !first.kids.empty() &&
+                    sema::hasModifier(first.kids[0]->text, "inout");
+      if (a.domains.size() == 1 && sema::isUnitDomain(first))
+        a.domains.clear();
+    }
     return a;
+  }
+
+  // Whether `n` is `f ()`, a call that passes nothing.
+  static bool passesNothing(const Node &n) {
+    return n.kids.size() == 2 && n.kids[1]->kind == NodeKind::Unit;
   }
 
   // Whether the parameter `d` of a function type is unit, written `()` or
@@ -11932,6 +11976,9 @@ class Gen {
       else if (k.kind == NodeKind::RetAnnot) ret = &k;
       else if (k.kind == NodeKind::Contracts) contracts = &k;
     }
+    // `let () => e` takes nothing.
+    if (lparams.size() == 1 && lparams[0]->kids[0]->kind == NodeKind::Unit)
+      lparams.clear();
     if (arrow && lparams.size() != arrow->domains.size()) {
       fail(lam, cat("this lambda takes ", plural(lparams.size(), "parameter"),
                     ", but ", what, " takes ",
@@ -12390,10 +12437,7 @@ class Gen {
 
   // Whether a function type says it may have an effect: `inout` before
   // the arrow, `(f : inout t -> unit)` (ADR 0044, section 6).
-  static bool effectfulArrow(const Arrow &a) {
-    return !a.domains.empty() && !a.domains[0]->kids.empty() &&
-           sema::hasModifier(a.domains[0]->kids[0]->text, "inout");
-  }
+  static bool effectfulArrow(const Arrow &a) { return a.effectful; }
 
   // A lambda's body is proved with its captures apart, so one it writes may
   // not be what a slice in another's elements views (#1735).
@@ -12521,6 +12565,8 @@ class Gen {
       return std::nullopt;
     }
     const sema::FuncSig &f = *set[0];
+    if (refuseStateValue(name, f))
+      return std::nullopt;
     if (f.isGeneric()) {
       fail(name, cat("'", name.text,
                      "' is generic, and passing a generic "
@@ -12667,6 +12713,8 @@ class Gen {
       if (n.kind == NodeKind::Apply && !n.kids.empty() &&
           n.kids[0]->kind == NodeKind::Name && n.kids[0]->text == p &&
           n.kids[0]->flags.empty()) {
+        if (passesNothing(n))
+          n.kids.pop_back();
         n.kids.insert(n.kids.begin(),
                       syntax::makeNode(NodeKind::Name, n.kids[0]->loc, via));
         if (via == "apply")
@@ -12781,13 +12829,16 @@ class Gen {
                               ? std::move(inner->kids[2])
                               : syntax::makeNode(NodeKind::Contracts, at);
       if (inner->kids.size() > 2) inner->kids.pop_back();
+      // `() -> t` leaves only its result: `apply` takes the function.
+      if (arrow.domains.empty())
+        type = std::move(type->kids[1]);
       unsigned k = 0;
       for (Node *d = type.get(); d->kind == NodeKind::ArrowType;
            d = d->kids[1].get())
         if (d->kids[0]->text.empty())
           d->kids[0]->text = cat("x#", ++k);
       auto self = syntax::makeNode(NodeKind::ArrowType, at);
-      Node *dom = self->add(syntax::makeNode(NodeKind::Domain, at, "g"));
+      Node *dom = self->add(syntax::makeNode(NodeKind::Domain, at, "g#"));
       dom->add(syntax::makeNode(NodeKind::Modifiers, at));
       dom->add(syntax::makeNode(NodeKind::TypeName, at, tp));
       dom->add(syntax::makeNode(NodeKind::None, at));
@@ -13117,10 +13168,23 @@ class Gen {
         sig.params, [](const sema::Param &p) { return !p.isStatic; }));
   }
 
+  // An error for a function that uses module state given as a value:
+  // whoever calls it would write the state without saying so.
+  bool refuseStateValue(const Node &at, const sema::FuncSig &f) {
+    if (!f.item || !sema::usesState(*f.item))
+      return false;
+    fail(at, cat("'", f.source(),
+                 "' uses its module's state, so it cannot be passed as a "
+                 "function yet: call it where the state is in scope"));
+    return true;
+  }
+
   // `f a` with parameters left is `let [a] (x : t) => f a x`: a local
   // argument is captured (copied, or borrowed when it cannot be), a
   // literal is written in, and anything else must be bound first.
   const Node *partialLambda(const Node &n, const sema::FuncSig &f) {
+    if (refuseStateValue(n, f))
+      return nullptr;
     syntax::SourceLoc at = n.loc;
     auto lam = syntax::makeNode(NodeKind::Lambda, at);
     auto caps = syntax::makeNode(NodeKind::Captures, at);
@@ -27394,6 +27458,111 @@ class Gen {
     fail(at ? *at : n, message);
   }
 
+  // Whether a value of type `t` holds a function to call: a reference, or
+  // a box over a concept.
+  bool holdsCode(Type t, unsigned depth = 0) {
+    if (mlir::isa<mlir::FunctionType>(t))
+      return true;
+    if (Type e = elementType(t))
+      return holdsCode(e, depth);
+    auto rt = mlir::dyn_cast<RecordType>(t);
+    // Past any type nests by value, it is taken to.
+    if (!rt || depth > 16)
+      return rt != nullptr;
+    return isConceptBox(rt.getName().str()) ||
+           llvm::any_of(rt.getFieldTypes(),
+                        [&](Type f) { return holdsCode(f, depth + 1); });
+  }
+
+  // A foreign function not declared `@threadsafe` may be called from one
+  // task only (docs/concurrency.md, section 3), so no spread's body may
+  // reach one, through any number of calls. Nor may it call through a
+  // reference, whose function is not known here.
+  void checkOneTask(const Node &program) {
+    struct Reach {
+      std::string foreign; // what only one task may call, or empty
+      bool reference = false;
+      bool imported = false; // `foreign` is another module's function
+    };
+    // Each function once for a call, so recursion ends and hides nothing.
+    std::set<mlir::Operation *> seen;
+    std::function<Reach(mlir::Operation *)> reach =
+        [&](mlir::Operation *op) -> Reach {
+      // A box over a concept dispatches to its object's function.
+      if (mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op))
+        return {"", true};
+      auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+      if (!call || op->hasAttr("pia.in_contract"))
+        return {};
+      auto f = module_.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+      if (!f || f->hasAttr("pia.spec") || f->hasAttr("pia.lemma"))
+        return {};
+      if (f->hasAttr("pia.one_task")) {
+        auto it = sigs_.find(f.getSymName().str());
+        return {it == sigs_.end() ? f.getSymName().str() : it->second.source(),
+                false, f->hasAttr(PiaDialect::getImportAttrName())};
+      }
+      if (!seen.insert(f).second)
+        return {};
+      // What another module does with a function it is given is not seen.
+      if (f->hasAttr(PiaDialect::getImportAttrName()) &&
+          llvm::any_of(f.getArgumentTypes(),
+                       [&](Type t) { return holdsCode(t); }))
+        return {"", true};
+      Reach found;
+      f.walk([&](mlir::Operation *inner) {
+        Reach r = reach(inner);
+        if (r.foreign.empty() && !r.reference)
+          return mlir::WalkResult::advance();
+        found = std::move(r);
+        return mlir::WalkResult::interrupt();
+      });
+      return found;
+    };
+    module_.walk([&](mlir::scf::ForOp loop) {
+      if (!loop->hasAttr("pia.spread"))
+        return;
+      loop.getBody()->walk([&](mlir::Operation *op) {
+        seen.clear();
+        Reach r = reach(op);
+        if (r.foreign.empty() && !r.reference)
+          return;
+        std::string callee;
+        if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
+          auto it = sigs_.find(call.getCallee().str());
+          callee =
+              it == sigs_.end() ? call.getCallee().str() : it->second.source();
+        }
+        // A reference's proxy has no name in the program.
+        std::string via = callee == r.foreign || callee.empty() ||
+                                  llvm::StringRef(callee).contains('#')
+                              ? ""
+                              : cat(", through '", callee, "'");
+        if (r.reference)
+          failAt(program, op->getLoc(),
+                 cat("a spread cannot call through a function reference or a "
+                     "box",
+                     via,
+                     ": iterations run at the same time, and the function it "
+                     "holds may be one that only one task may call"));
+        else if (r.imported)
+          failAt(program, op->getLoc(),
+                 cat("a spread cannot call '", r.foreign, "'", via,
+                     ": iterations run at the same time, and its module says "
+                     "only one task may call it (@one_task), since it may "
+                     "use the module's state or call a foreign function not "
+                     "marked @threadsafe"));
+        else
+          failAt(program, op->getLoc(),
+                 cat("a spread cannot call the foreign function '", r.foreign,
+                     "'", via,
+                     ": iterations run at the same time, and its declaration "
+                     "does not say that calls of it may overlap; mark it "
+                     "@threadsafe if the C library promises that"));
+      });
+    });
+  }
+
   // The `@owns` attributes of the function being generated.
   std::vector<const Node *> owns_;
 
@@ -29594,12 +29763,13 @@ class Gen {
     auto ft = mlir::dyn_cast<mlir::FunctionType>(f->type);
     // A field that holds a closure or a function object, such as a view's
     // stage (ADR 0105, section 5): applied through its `apply`.
-    if (!ft && applyFor(f->type, n.kids.size() - 1)) {
+    size_t passed = passesNothing(n) ? 0 : n.kids.size() - 1;
+    if (!ft && applyFor(f->type, passed)) {
       auto call = syntax::makeNode(NodeKind::Apply, n.loc);
       call->flags = kAppliesObject;
       call->add(syntax::makeNode(NodeKind::Name, fn.loc, "apply"));
       call->add(syntax::clone(fn));
-      for (size_t i = 1; i < n.kids.size(); ++i)
+      for (size_t i = 1; i <= passed; ++i)
         call->add(syntax::clone(*n.kids[i]));
       return genApply(*keep(std::move(call)), expected);
     }
@@ -29622,7 +29792,7 @@ class Gen {
       return std::nullopt;
     std::vector<const Node *> all{&fn};
     referenceSelf_.insert(&fn);
-    for (size_t i = 1; i < n.kids.size(); ++i)
+    for (size_t i = 1; i <= passed; ++i)
       all.push_back(n.kids[i].get());
     std::vector<std::optional<TV>> early(all.size());
     early[0] = *f;
@@ -29716,7 +29886,7 @@ class Gen {
         keep(syntax::makeNode(NodeKind::Name, at, "pia$reference")),
         keep(syntax::makeNode(NodeKind::Name, at, "pia$env"))};
     referenceSelf_.insert(all[0]);
-    for (size_t i = 1; i < n.kids.size(); ++i)
+    for (size_t i = 1; i < n.kids.size() && !passesNothing(n); ++i)
       all.push_back(n.kids[i].get());
     std::vector<std::optional<TV>> early(all.size());
     early[0] = TV{c, code};
@@ -30045,7 +30215,7 @@ class Gen {
   // in the proxy itself, the indirect call.
   R genReferenceCall(const Node &n, const BindingPtr &h, Type expected) {
     std::vector<const Node *> args;
-    for (size_t i = 1; i < n.kids.size(); ++i)
+    for (size_t i = 1; i < n.kids.size() && !passesNothing(n); ++i)
       args.push_back(n.kids[i].get());
     auto ft = mlir::cast<mlir::FunctionType>(h->type);
     if (!h->arrowType && !(h->isParam && h->name == "pia$reference"))
@@ -30728,6 +30898,7 @@ class Gen {
   const Node *collective_ = nullptr; // its @collective (ADR 0086)
   // `@deref` on the item being generated, or null.
   const Node *deref_ = nullptr;
+  const Node *threadsafe_ = nullptr; // `@threadsafe` on it, or null
   // `@length(n)` on a foreign declaration: the C function returns a
   // pointer to `n` elements, which the call turns into a slice.
   const Node *length_ = nullptr;

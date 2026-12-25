@@ -1,0 +1,33 @@
+(* What a spread may not call (#1714): a foreign function that does not say
+   its calls may overlap, however it is reached, and a function that piac
+   cannot see.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let tick () : i32 ensures true = extern "rand"
+
+(* CHECK-DAG: spread_foreign_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: a spread cannot call the foreign function 'tick': iterations run at the same time
+*)
+let direct (dst : out mutable [i32]) : unit =
+  spread i in 0 .. len dst do dst.[i] <- tick done
+
+(* Recursion hides nothing. *)
+let ping (n : u8) : i32 decreases n = if n = 0 then tick else pong (n - 1)
+let pong (n : u8) : i32 decreases n = if n = 0 then 0 else ping (n - 1)
+
+(* CHECK-DAG: spread_foreign_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: a spread cannot call the foreign function 'tick', through 'pong'
+*)
+let nested (dst : out mutable [i32]) : unit =
+  spread i in 0 .. len dst do dst.[i] <- pong 3 done
+
+let call (g : () -> i32) : i32 = g ()
+
+(* CHECK-DAG: spread_foreign_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: a spread cannot call the foreign function 'tick', through 'call[tick]'
+*)
+let passed (dst : out mutable [i32]) : unit =
+  spread i in 0 .. len dst do dst.[i] <- call tick done
+
+(* CHECK-DAG: spread_foreign_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: a spread cannot call through a function reference or a box
+*)
+let unseen (dst : out mutable [i32]) (g : borrowed (() -> i32)) : unit =
+  spread i in 0 .. len dst do dst.[i] <- g () done

@@ -17,10 +17,10 @@
 
 (*
 // MID: module Mid @init("Mid", after = "Zulu", error = "no_base", drops = "true") @init("Zulu", drops = "true")
-// MID: let seen : () -> u32 @initialised("Mid")
-// MID: let stamp : () -> u32 @initialised("Zulu")
+// MID: let seen : () -> u32 @one_task @initialised("Mid")
+// MID: let stamp : () -> u32 @one_task @initialised("Zulu")
 // ALPHA: module Alpha @init("Alpha", after = "Mid", drops = "true") @init("Mid", after = "Zulu", error = "no_base", drops = "true") @init("Zulu", drops = "true")
-// ALPHA: let seen : () -> u32 @initialised("Alpha")
+// ALPHA: let seen : () -> u32 @one_task @initialised("Alpha")
 // PROVED: 0 failed
 // LAUNCH: (LetItem "main" [state_entry:]
 // LAUNCH: (Name "Zulu.__pia_module_init")

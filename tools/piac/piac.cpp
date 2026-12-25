@@ -1144,7 +1144,11 @@ void printTrustReport(
       os << pia::verify::formatLoc(f.getLoc())
          << ": trusted: the contract of the foreign function '"
          << f.getSymName().str() << "' (C symbol '" << sym.getValue().str()
-         << "')\n";
+         << "')"
+         << (f->hasAttr("pia.threadsafe")
+                 ? ", and that calls of it may overlap (@threadsafe)"
+                 : "")
+         << "\n";
       ++n;
     }
     // Nothing checks what a C function uses of the stack (ADR 0119).
@@ -2844,6 +2848,8 @@ int main(int argc, char **argv) {
     // source and the imported interfaces' marks (ADR 0098, section 5), on
     // a copy, since the program's own imports are resolved later.
     std::map<std::string, std::string> trustedExports;
+    // Those that may call a foreign function only one task may call.
+    std::map<std::string, std::string> oneTaskExports;
     // The module's init, its order and what each function needs
     // initialised (ADR 0033), read from the same copy.
     pia::syntax::ModuleInit moduleInit;
@@ -2857,6 +2863,8 @@ int main(int argc, char **argv) {
                                   ifaceDepPaths);
       if (emitInterface || codegen)
         trustedExports = pia::syntax::trustedContracts(*copy);
+      if (emitInterface || codegen)
+        oneTaskExports = pia::syntax::oneTaskFunctions(*copy);
       if (!ignored.hasErrors())
         moduleInit = pia::syntax::moduleInit(*copy, copyImports, diags);
     }
@@ -2909,9 +2917,10 @@ int main(int argc, char **argv) {
     }
     if (!diags.hasErrors() && emitInterface) {
       std::vector<pia::syntax::InterfaceArtifact> artifacts =
-          pia::syntax::interfaceArtifacts(
-              *tree, source, literate, diags, &embedOptions, &trustedExports,
-              file, &moduleInit, fromMeta ? &generated : nullptr);
+          pia::syntax::interfaceArtifacts(*tree, source, literate, diags,
+                                          &embedOptions, &trustedExports, file,
+                                          &moduleInit, &oneTaskExports,
+                                          fromMeta ? &generated : nullptr);
       // A refused interface leaves no artifact for an importer to read.
       if (diags.hasErrors())
         artifacts.clear();
@@ -2956,7 +2965,7 @@ int main(int argc, char **argv) {
       pia::syntax::Diagnostics ignored; // the module check reports them
       provided = pia::syntax::interfaceArtifacts(
           *tree, source, literate, ignored, &embedOptions, &trustedExports, {},
-          &moduleInit, fromMeta ? &generated : nullptr);
+          &moduleInit, &oneTaskExports, fromMeta ? &generated : nullptr);
 #ifndef PIA_NO_MLIR
       // The functions the interfaces export as proved, which the verifier
       // must find proved without a trusted item (checked in generateCode).

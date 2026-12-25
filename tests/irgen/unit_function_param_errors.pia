@@ -1,6 +1,7 @@
-(* No function's parameter is unit, so a function parameter or a concept's
-   requirement that takes unit could never be met. Each is an error, where
-   it used to crash piac when called (#1813).
+(* No function's parameter is unit, so a function parameter that takes unit
+   could never be met. It is an error, where it used to crash piac when
+   called (#1813). `() -> t` is a function that takes nothing, which is
+   allowed (#1689, tests/verify/nullary_functions.pia).
 // RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
 *)
 
@@ -10,9 +11,9 @@
 let run (f : unit -> unit) : unit = f ()
 
 (*
-// CHECK-DAG: :[[@LINE+2]]:15: error: the function 'f' of 'read' takes unit
+// CHECK-DAG: :[[@LINE+2]]:16: error: the function 'f' of 'first' takes unit
 *)
-let read (f : () -> u8) : u8 = f ()
+let first (f : () -> u8 -> u8) : u8 = f () 1
 
 (*
 // CHECK-DAG: :[[@LINE+2]]:22: error: the function 'f' of 'later' takes unit

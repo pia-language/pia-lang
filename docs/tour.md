@@ -1429,6 +1429,22 @@ let plus2 (x : u8) : u8
 = apply_twice x (let (y : u8) : u8 requires y < 250 => y + 1)
 ```
 
+A function that takes nothing has the type `() -> t`, and its lambda is `let () => e`. `f ()` calls it:
+
+<!-- example: attempts.pia -->
+```ocaml
+let first_or (ready : bool) (make : () -> u8) : u8
+  ensures ready = false ==> result = 1
+= if ready then make () else 1
+
+let three () : u8 = 3
+
+let a () : u8 = first_or true three
+let b () : u8 = first_or true (let () => 7)
+```
+
+A function that uses its module's state cannot be passed as a function yet.
+
 A **function object** is any record or variant whose module defines `apply` for it. Applying it, `g x`, calls `apply g x`, and it can be passed wherever a function is expected, carrying state in its fields. `Function`, a standard concept, is what all of these meet, and a generic can say so itself, `(f : type where Function f t bool)`. A name may have one overload that takes a value and one that takes a function: a lambda, a named function or a function object only fits the second, and anything else only the first.
 
 <!-- example: find_either.pia -->
