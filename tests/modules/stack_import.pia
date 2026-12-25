@@ -1,0 +1,31 @@
+(* An importer reads an imported function's stack bound from its interface,
+   in its goals and in the object, where the callee has no frame
+   (ADR 0119, section 3).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/stack_leaf.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/Stack.Leaf.Leaf.piai
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+// RUN: piac --emit=obj -o %t/x.o --iface-path=%t %s
+// RUN: piac --emit=obj -o %t/leaf.o %S/Inputs/stack_leaf.pia
+*)
+module Stack.User : User
+
+import Stack.Leaf.Leaf { inc, two }
+
+interface User = sig
+  let f : (x : u16) -> u32
+  let g : (x : u16) -> u32
+end
+
+let f (x : u16) : u32
+  costs stack <= 400
+= inc x +| two x
+
+(* A bound over the caller's frame. *)
+let g (x : u16) : u32
+  costs stack <= frame g + 256
+= inc x +| two x
+
+(* PIAI: costs stack <= 128
+   CHECK: 0 failed, 0 skipped
+*)

@@ -1,0 +1,35 @@
+(* A module with a `@derive` marks an export `@trusted` when its contract
+   may rest on code the metaprogram made, which the interface writer cannot
+   read (ADR 0088, section 3), and only then (#1717). Core builtins, casts
+   and local lambdas are not such code: `longer`, `bits`, `widen` and
+   `helped` are proved exports. `same` calls the derived `eq_t`. Its mark
+   goes before the `costs` clause, where the interface parses back.
+
+   A `@derive` that a metaprogram only quotes runs in the modules that call
+   it, so it marks nothing in its own, unless that module runs it too.
+// RUN: piac --emit=interface -o %t %S/Inputs/derived_exports.pia
+// RUN: FileCheck %s < %t/Lib.Derived.Api.piai
+// RUN: piac --emit=llvm -O0 --no-lint %S/Inputs/derived_exports.pia > /dev/null
+// RUN: piac --emit=interface -o %t %S/Inputs/quoted_derive.pia
+// RUN: FileCheck --check-prefix=QUOTED %s < %t/Lib.Quoted.Api.piai
+// RUN: piac --emit=interface -o %t %S/Inputs/run_derive.pia
+// RUN: FileCheck --check-prefix=RAN %s < %t/Lib.Ran.Api.piai
+// RUN: piac --verify --iface-path=%t %s | FileCheck --check-prefix=USE %s
+*)
+import Lib.Derived.Api
+
+let use (x : u8) (xs : [u8]) : u32 costs calls <= 1
+= Lib.Derived.longer x xs
+
+(*
+// CHECK: {{^}}  let longer : (x : u8) -> (xs : [u8]) -> u32 costs calls <= 0{{$}}
+// CHECK: {{^}}  let bits : (x : u8) -> u32 ensures result <= 8{{$}}
+// CHECK: {{^}}  let widen : (x : u32) -> f32 costs calls <= 0{{$}}
+// CHECK: {{^}}  let helped : (x : u8) -> u8 ensures result = x costs calls <= 1{{$}}
+// CHECK: {{^}}  let same : (x : t) -> (y : t) -> bool @trusted costs calls <= 1{{$}}
+
+// QUOTED: {{^}}  let nine : (x : u8) -> u8 ensures result <= 9{{$}}
+// RAN: {{^}}  let nine : (x : u8) -> u8 @trusted ensures result <= 9{{$}}
+
+// USE: 0 failed, 0 skipped
+*)
