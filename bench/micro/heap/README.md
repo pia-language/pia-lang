@@ -56,9 +56,9 @@ A type's default heap and its object cache are each one static record of about s
 | Case | Before, ns | After, ns | C++, ns | Rust, ns | Before, instructions | After, instructions | C++ | Rust |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | box | 105.9 | 50.7 | 17.7 | 15.9 | 589 | 278 | 176 | 159 |
-| default_64 | 83.6 | 91.9 | 8.5 | 12.4 | 800 | 800 | 144 | 162 |
+| default_64 | 72.1 | 29.3 | 7.0 | 9.5 | 806 | 280 | 144 | 162 |
 
-The times vary by about a quarter between runs on this shared machine; the instructions do not vary, and the other cases' did not change. `default_64` still copies: the heap's `take` and `give` are in another module, which owns the static, and an interface does not yet say whether a function touches it.
+The two rows were measured in different sessions, `default_64` as the median of 5 repetitions when its own change was made, so compare each with its own row only. The times vary by about a quarter between runs on this shared machine; the instructions do not vary, and the other cases' did not change. `default_64`'s calls reach the module that owns the heap, whose interface says that `take` and `give` touch no static ([#1840](https://github.com/pia-language/pia-lang/issues/1840)).
 
 ## Build times
 
