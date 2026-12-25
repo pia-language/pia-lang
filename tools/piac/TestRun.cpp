@@ -52,6 +52,12 @@ const llvm::StringMap<Setter> &flags() {
        [](RunOptions &o, llvm::StringRef v) { o.harnessPath = v.str(); }},
       {"--test-object=",
        [](RunOptions &o, llvm::StringRef v) { o.objectPath = v.str(); }},
+      {"--evidence=",
+       [](RunOptions &o, llvm::StringRef v) {
+         o.evidencePath = v.str();
+         if (v.empty())
+           o.badFlag = "--evidence needs a file";
+       }},
       {"--test-link=",
        [](RunOptions &o, llvm::StringRef v) { o.links.push_back(v.str()); }},
   };
@@ -484,6 +490,11 @@ int run(std::vector<RunCase> &cases, const RunOptions &options,
     if (runnable && options.objectPath.empty()) {
       err << "piac: error: --harness needs --test-object=<out.o>, the "
              "file's object that the harness calls\n";
+      return 2;
+    }
+    if (!options.evidencePath.empty()) {
+      err << "piac: error: --evidence is what a run finds, and --harness "
+             "runs nothing\n";
       return 2;
     }
     if (!options.objectPath.empty())

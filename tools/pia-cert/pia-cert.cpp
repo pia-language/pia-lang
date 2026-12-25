@@ -631,6 +631,17 @@ void dump(const Certificate &c) {
     std::cout << "refines " << r.type << " " << r.sort << " " << r.operation
               << (r.function.empty() ? "" : " by ") << r.function << " ("
               << r.by << ")\n";
+  if (c.tested) {
+    for (const pia::cert::Tested::Walk &w : c.tested->walks)
+      std::cout << "tested " << w.function << " as " << w.operation << " in "
+                << w.runs << " walks, seed " << w.seed << "\n";
+    for (const auto &[axiom, n] : c.tested->laws)
+      std::cout << "tested " << axiom << " at " << n << " instances\n";
+    std::cout << "tested by piac " << c.tested->prover << " on "
+              << c.tested->target << "\n";
+    for (const pia::cert::Interface &f : c.tested->linked)
+      std::cout << "tested with " << f.name << " " << f.hash << "\n";
+  }
   if (c.init) {
     std::cout << "init after";
     for (size_t i = 0; i < c.init->after.size(); ++i)

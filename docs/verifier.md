@@ -510,6 +510,81 @@ A spec function has three translations: into SMT-LIB for Z3, into code for a tes
 
 A value that differs is a bug in piac, and so is a call for which Z3 proves that there is no value: then what the verifier says of the function contradicts itself, and any goal about it can be proved. The first run found one of those ([#1843](https://github.com/pia-language/pia-lang/issues/1843)). A function is left out, and the test's log says why, when it takes a value that cannot be drawn yet (a value of a theory's sort, a record with an invariant), when its result is not an integer or a `bool`, or when Z3 finds no value in its budget. Lean compares fewer, since it cannot decide a definition over reals or one that uses what `--emit=lean` does not translate.
 
+**C that implements a theory** (ADR 0102, sections 6 and 8). A type over a C handle can refine a theory too, with functions that call the C and set the theory's value beside it:
+
+<!-- example: counter.pia -->
+```ocaml
+@trusted
+let theory Counter = sig
+  let sort count
+  let spec zero : count
+  let spec value : (c : count) -> int
+  let spec up : (c : count) -> count
+  let axiom zero_value ensures value zero = 0
+  let axiom up_value (c : count) ensures value (up c) = value c + 1
+end
+
+let model ints : Counter @reference = struct
+  let sort count = int
+  let spec zero : int = 0
+  let spec value (c : int) : int = c
+  let spec up (c : int) : int = c + 1
+end
+
+let counter = type { h : u32; spec view : Counter.count } @refines(Counter.count, seen)
+let spec seen (c : counter) : Counter.count = c.view
+
+let new_ () : u32 = extern "counter_new"
+let up_ (h : u32) : unit = extern "counter_up"
+let value_ (h : u32) : u32 = extern "counter_value"
+
+let make () : counter @implements(Counter.zero)
+= { h = unsafe new_; view = Counter.zero }
+
+let bump (c : inout mutable counter) : unit @implements(Counter.up)
+= unsafe up_ c.h; c.view <- Counter.up c.view
+
+let read (c : counter) : u32 @implements(Counter.value)
+= let r = unsafe value_ c.h in (assume r = Counter.value c.view; r)
+```
+
+The goals of `make`, `bump` and `read` are proved, but they say what the C is taken to do and not what it does. So a function that calls a foreign one, itself or through others, or whose proof uses an `assume`, is counted as trusted, in the report and in the certificate:
+
+```console
+$ piac --verify --no-lint --trust-report counter.pia
+counter.pia:11:1: the theory 'Counter' means what its reference model 'ints' says
+counter.pia:18:59: the theory 'Counter.count' is refined by 'counter': 0 operations proved, 3 trusted
+  'make' implements 'Counter.zero', resting on the foreign 'new_'
+  'read' implements 'Counter.value', resting on the 'assume counter.pia:32:33', the foreign 'value_'
+  'bump' implements 'Counter.up', resting on the foreign 'up_'
+counter.pia:21:1: trusted: the contract of the foreign function 'new_' (C symbol 'counter_new')
+counter.pia:22:1: trusted: the contract of the foreign function 'up_' (C symbol 'counter_up')
+counter.pia:23:1: trusted: the contract of the foreign function 'value_' (C symbol 'counter_value')
+counter.pia:26:16: trusted: the unsafe call of 'new_'
+counter.pia:29:10: trusted: the unsafe call of 'up_'
+counter.pia:32:18: trusted: the unsafe call of 'value_'
+counter.pia:32:33: trusted: the 'assume' in 'read'
+7 trusted items
+counter.pia:31:1: trusted fact: 'ends' in 'read' rests on the 'assume counter.pia:32:33'; not used without --optimise-from=trusted
+1 fact rests on a trusted item
+counter.pia:25:23: proved: 'make' implements 'Counter.zero' [smt]
+counter.pia:28:45: proved: 'bump' implements 'Counter.up' [smt]
+counter.pia:31:30: proved: 'read' implements 'Counter.value' [smt]
+counter.pia:7:24: proved: the model 'ints' meets the axiom 'Counter.zero_value' [presburger]
+counter.pia:8:34: proved: the model 'ints' meets the axiom 'Counter.up_value' [presburger]
+5 proved, 0 failed, 0 skipped
+```
+
+What it rests on can be tested. [`G.walk`](meta.md#walks-over-an-api) runs the functions in random orders beside the reference model, and [`G.laws`](theories.md) checks the axioms over a foreign model. `piac --test --trust-report` then says what the run found of each function above. To keep it, `piac --test --evidence=FILE` writes it when nothing fails, and a later `piac --evidence=FILE`, or the `evidence` of a `pia_library`, reads it back:
+
+```text
+  'c_push' implements 'Stack.push', resting on the foreign 'push_'; it held in 40 walks, seed 120098574296745962
+  'c_clear' implements 'Stack.clear', resting on the foreign 'clear_'; no walk tested it
+tested by piac 0.3.0 on x86_64-unknown-linux-gnu, with stack.c (sha256 6b3b5ea8...); a test is evidence, not a proof
+```
+
+A function stays trusted however often it was tested. The certificate records the same lines, so whoever loads the module can see what tested it ([abi.md](abi.md)). A file whose source has changed since the run is refused, and the hash of each C file says which code was run. The evidence does not cover the modules the file imports. See `tests/std/Inputs/foreign_stack.pia`.
+
 ## Spec-only `int` and `real`
 
 Two types exist only for specifications ([ADR 0036](adr/0036-library-theories.md), step 1):
