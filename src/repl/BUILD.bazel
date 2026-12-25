@@ -62,6 +62,8 @@ cc_library(
         "@llvm-project//llvm:OrcJIT",
         "@llvm-project//llvm:Support",
         "@llvm-project//llvm:TargetParser",
+        "@llvm-project//mlir:BytecodeReader",
+        "@llvm-project//mlir:BytecodeWriter",
         "@llvm-project//mlir:ExecutionEngine",
         "@llvm-project//mlir:FuncDialect",
         "@llvm-project//mlir:IR",

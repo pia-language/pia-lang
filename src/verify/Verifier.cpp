@@ -12756,6 +12756,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     std::vector<Goal> goals;
   };
   llvm::DenseMap<Operation *, Listing> listings;
+  auto known = [&](mlir::func::FuncOp fn) {
+    return options.known && options.known->count(fn.getSymName().str());
+  };
   auto dischargedInstance = [&](mlir::func::FuncOp fn) {
     auto inst = fn->getAttrOfType<mlir::StringAttr>("pia.instance_of");
     return inst && provedOnce.count(inst.getValue().str()) &&
@@ -12771,7 +12774,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       mlir::func::FuncOp fn = fnOrder[k];
       if (provedElsewhere(fn) || fn->hasAttr("pia.lean") ||
           fn->hasAttr(PiaDialect::getAxiomAttrName()) ||
-          dischargedInstance(fn) ||
+          dischargedInstance(fn) || known(fn) ||
           (!options.only.empty() && !selectsAny(options.only, fn)))
         continue;
       batch.push_back(fn);
@@ -12789,7 +12792,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       break;
     if (idx == firstPass) settleGenerics();
     mlir::func::FuncOp fn = fnOrder[idx];
-    if (provedElsewhere(fn))
+    if (provedElsewhere(fn) || known(fn))
       continue;
     // A lemma proved in Lean is proved by its receipt, which `piac`
     // checked against the statement it has now (ADR 0061).
