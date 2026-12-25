@@ -5320,13 +5320,33 @@ class Gen {
     return {c, t};
   }
 
-  bool refine(Value v, Type t, bool ensures) {
+  // A variant's payload is there only when the tag names its constructor,
+  // so what its type says holds unless the value is `absent` (#1737): `Err 1`
+  // holds no `t` for the invariant of `result t u8`'s to be about. It is
+  // `tag <> k || inv`, which Z3 proves more cheaply than an implication.
+  bool refine(Value v, Type t, bool ensures, Value absent = {}) {
     if (!refined(t)) return true;
     auto rec = mlir::cast<RecordType>(t);
+    const bool variant = types_.isVariant(rec);
     for (auto [name, ft] : llvm::zip(rec.getFieldNames(), rec.getFieldTypes()))
-      if (mlir::isa<RecordType>(ft)) {
-        Value f = create<FieldOp>(b_.getUnknownLoc(), ft, v, name);
-        if (!refine(f, ft, ensures)) return false;
+      if (mlir::isa<RecordType>(ft) && refined(ft)) {
+        Location l = b_.getUnknownLoc();
+        Value gone = absent;
+        if (variant)
+          if (const sema::Ctor *c = types_.ctorIn(name.getValue().str(), rec)) {
+            Type tt = rec.getFieldTypes()[*rec.fieldIndex("tag")];
+            Value tag = create<FieldOp>(l, tt, v, b_.getStringAttr("tag"));
+            Value k = create<ConstantOp>(
+                l, tt,
+                b_.getIntegerAttr(b_.getIntegerType(kWidth),
+                                  llvm::APInt(kWidth, c->tag)));
+            gone = cmp(l, CmpPredicate::ne, tag, k);
+            if (absent)
+              gone = create<mlir::arith::OrIOp>(l, absent, gone);
+          }
+        Value f = create<FieldOp>(l, ft, v, name);
+        if (!refine(f, ft, ensures, gone))
+          return false;
       }
     const auto *refs = types_.refinements(rec.getName().str());
     if (!refs) return true;
@@ -5375,6 +5395,8 @@ class Gen {
       R p = genPredicate(*pred);
       scopes_.pop_back();
       if (!p) return false;
+      if (absent)
+        p->value = create<mlir::arith::OrIOp>(l, absent, p->value);
       if (ensures) {
         create<contract::EnsuresOp>(l, p->value);
       } else {
