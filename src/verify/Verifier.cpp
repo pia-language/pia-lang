@@ -909,6 +909,7 @@ public:
   }
   // Whether a recursive spec function was left uninterpreted at its fuel.
   bool truncated() const { return truncated_; }
+  bool lostSpecCall() const { return lostSpecCall_; }
   const std::set<std::string> &opaqueHidden() const { return opaqueHidden_; }
   void setVacuity(bool v) { vacuity_ = v; }
   void setGuards(bool g) { guards_ = g; }
@@ -8548,6 +8549,9 @@ public:
       // or, inside a quantifier, of its type at each value of the bound
       // variables it reads.
       ++unknowns_;
+      if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+          call && calleeOf(call) && isSpecFunction(calleeOf(call)))
+        lostSpecCall_ = true;
       if (quantifierDepth_ > 0)
         result = boundUnknown(op, v, d);
       if (!result) {
@@ -9201,6 +9205,9 @@ public:
   std::vector<std::string> untrackedContracts_; // those as definitions
   unsigned minFuel_ = 0;  // a lemma's @fuel (ADR 0036, tactics)
   bool truncated_ = false;  // an unfolding stopped at the fuel (#188)
+  // A spec function's call that demand() could not encode, such as one on
+  // the slice another spec function returns: any value stands for it.
+  bool lostSpecCall_ = false;
   // ADR 0063: the opaque functions revealed where the walk is, how many
   // each open block revealed, the calls whose definition an opaque
   // function kept out (for a later reveal), and the opaque functions a
@@ -9575,6 +9582,7 @@ Query buildQuery(
   q.theories = enc.usesTheories();
   q.quantifiesBuffers = enc.quantifiesBuffers();
   q.truncated = enc.truncated();
+  q.lostSpecCall = enc.lostSpecCall();
   q.opaque = enc.opaqueHidden();
   q.axioms = enc.sentAxioms();
   q.genericProof = fn->hasAttr("pia.generic_proof");
@@ -10045,8 +10053,12 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
       return;
     if (p.witnessFn) {
       std::vector<Goal> unused3;
+      // With the goal's own guards, or the copy assumes what they keep from
+      // the goal, and its counterexample is not one to the goal (#973).
       Query wq = buildQuery(module, scan, p.witnessFn, p.witnessWidth,
-                            p.witnessGoal, unused3);
+                            p.witnessGoal, unused3, /*allAxioms=*/false,
+                            /*vacuity=*/false, /*presburgerStage=*/false,
+                            nullptr, /*trackPremises=*/false, p.guards);
       if (!wq.smtlib.empty() && wq.reached) {
         job.witnessScript = scriptOf(wq.smtlib);
         job.witnessWidth = p.witnessWidth;
@@ -10054,6 +10066,9 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
             p.witnessFn->getAttrOfType<mlir::StringAttr>("pia.model")
                 .getValue()
                 .str();
+        // A model of a query that gave a spec function's call any value is
+        // no more a counterexample than one that ran out of fuel.
+        wq.truncated |= wq.lostSpecCall;
         job.witness = std::move(wq);
       }
     }
