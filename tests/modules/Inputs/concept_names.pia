@@ -1,0 +1,9 @@
+(* `use` reaches what its type meets Tagged with, a function of the
+   importer it knows nothing of; for concept_run.pia. *)
+module Demo.Names : Named
+interface Named = sig
+  let meta Tagged : concept
+  let use : (t : type where Tagged t) -> (x : t) -> u32
+end
+let meta Tagged (t : type) : concept = sig let tag : (x : t) -> u32 end
+let use (t : type where Tagged t) (x : t) : u32 = tag x

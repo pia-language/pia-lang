@@ -1,0 +1,17 @@
+(* `fields` of a record whose field is an instance of a generic type of the
+   same file (#1781): the generic type is defined, so the expansion does
+   not wait for it.
+// RUN: piac --dump-expanded %s | FileCheck %s
+*)
+
+let ptr = let (t : type) => type { slot : [t] }
+
+let meta derive_count (t : type_decl) : item =
+  let n = length (fields t) in `( let count () : int = $n )
+
+let r = type { a : ptr u8; b : u8 } @derive(count)
+
+(*
+// CHECK: LetItem "count"
+// CHECK: IntLit "2"
+*)

@@ -20,5 +20,6 @@ let go (m : u8) (p : u64) : u8
 // MOD: 9 proved, 0 failed, 0 skipped
 // CHECK-NOT: shadows
 // CHECK-NOT: failed
-// CHECK: 3 proved, 0 failed, 0 skipped
+// CHECK: 'Cell.cell.st<u16>' meets its invariant where 'Cell.poke' may change it
+// CHECK: 4 proved, 0 failed, 0 skipped
 *)

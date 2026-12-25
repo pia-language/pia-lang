@@ -129,6 +129,8 @@ In 0.2.0 this covers the BoringSSL wrapper's session states, the embedded REPL's
 
 **The translations.** For every spec function with an executable body in the library and `tests/lean`, three evaluations are compared on sampled inputs: the compiled Pia (ADR 0101's executable contracts), Z3's evaluation of piac's SMT encoding (the definitions asserted, then `(eval (f 3 7))`), and Lean's evaluation of `--emit=lean`'s definition (`#eval`, for definitions over `Int` and `Bool`). They must agree. A disagreement is a compiler bug in one of three translations, found without anyone writing a test. This is differential testing of the parts of piac that every proof trusts.
 
+*As built ([#756](https://github.com/pia-language/pia-lang/issues/756)):* `tools/translations/compare.py` uses piac only through its command line. Z3's value is the counterexample to a lemma that says there is none, and a second lemma proves it is the only one, so what is compared is what goals are proved from, unfolding and facts included, not a separate evaluation. `translations_test` (`tools/translations/translations.bzl`) builds the three sides for a `pia_library`, and `tests/translations` lists the modules with the number of functions each has to compare. A function whose parameters cannot be drawn, whose result is not an integer or a `bool`, or whose value Z3 does not find in its budget is left out by name in the test's log.
+
 ### 8. The report and the certificate
 
 `--trust-report` gains a section per theory:

@@ -1,0 +1,90 @@
+(* Properties over values that lend memory from the source of choices (ADR
+   0101, section 2): slices, options, floats, variants, and recursive types,
+   whose parts are drawn at half the size each level down, by the `draw`
+   that @derive(arbitrary) writes. The externs are in check_shapes.c, and
+   some break their contracts on purpose. A value with no literal, such as a
+   tree of boxes, is kept in a case file as the choices that draw it.
+   tests/std/check_shapes_test.sh runs it. *)
+module Shapes
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional as O
+import Pia.Test.Arb.Arb
+import Pia.Test.Gen.Gen as G
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Cache.Caches
+import Pia.Mem.Box.Boxes as B
+
+let shape = type | Dot | Line of u32 | Box of { w : u16; h : u16 } @derive(arbitrary)
+
+let vec = let (t : type) => type { items : [t]; used : usize }
+
+\ Recursive through a local generic record.
+let rec json = type | Null | Num of i32 | Arr of vec json | Text of [u8] @derive(arbitrary)
+
+\ Recursive through boxes on the default heap.
+let rec tree = type | Leaf | Node of { left : B.box tree; key : u32; right : B.box tree } @derive(arbitrary)
+
+\ Two types, each recursive through the other.
+let rec stmt = type | Skip | Eval of B.box expr | Seq of vec stmt @derive(arbitrary)
+let rec expr = type | Con of u8 | Block of vec stmt @derive(arbitrary)
+
+\ C returns x, but 0 from 1000 up.
+let c_echo (x : u32) : u32
+  ensures result = x
+= extern "c_echo"
+
+\ C counts the bytes over 9, but not the one at index 2.
+let spec over (xs : [u8]) (n : usize) : usize
+  requires n <= len xs
+  ensures result <= n
+  decreases n
+= if n = 0 then 0 else over xs (n - 1) + (if xs.[n - 1] > 9 then 1 else 0)
+
+let c_over (xs : [u8]) (n : usize) : usize
+  requires n <= len xs
+  ensures result = over xs n
+= extern "c_over"
+
+let overs (xs : [u8]) : usize
+  ensures result = over xs (len xs)
+= c_over xs (len xs)
+
+\ C is wrong below -1.0.
+let c_abs (x : f32) : f32
+  ensures x < 0.0 || result = x
+  ensures x < -1.0 ==> result > 1.0
+= extern "c_abs"
+
+let picked (o : O.option u32) : u32
+  ensures (match o with | Some x -> result = x | None -> result = 0)
+= match o with | Some x -> c_echo x | None -> 0
+
+let lined (s : shape) : bool
+  ensures result
+= match s with | Line n -> c_echo n = n | _ -> true
+
+let nested (j : json) (k : u32) : bool
+  ensures result
+= match j with | Arr v -> len v.items < 2 || c_echo (k +| 1000) = k +| 1000 | _ -> true
+
+let shallow (t : tree) (k : u32) : bool
+  ensures result
+= match t with | Node n -> n.key < 5 || c_echo (n.key +| 1000) = n.key +| 1000 | Leaf -> true
+
+let runs (s : stmt) (k : int{0..99}) : bool
+  ensures result
+= match s with | Seq v -> len v.items < 1 || c_echo k = k | _ -> true
+
+@test G.check overs
+@test G.check c_abs
+@test G.check picked
+@test G.check lined
+@test G.check nested
+@test G.check shallow
+@test G.check runs

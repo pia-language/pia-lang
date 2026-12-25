@@ -34,8 +34,8 @@
 // A property is two functions that `G.check` writes. `@case(prop, f, 1)`
 // takes f's parameters, under its requires, and calls it; its ensures is
 // f's, compiled as a caller's is. `@case(property, f, p, runs, max_size,
-// seed)`, with p the first one's name, draws a row from a log of choices,
-// tests the requires with `pia_test_holds`, and calls p on a row that
+// seed, built, drawn)`, with p the first one's name, draws a row from a log of
+// choices, tests the requires with `pia_test_holds`, and calls p on a row that
 // meets it. The harness calls it once per run. A property that is proved
 // and rests on nothing trusted has nothing to run for.
 //
@@ -105,6 +105,33 @@ struct Property {
     bool written = false;   // inout or out
   };
   std::vector<Arg> args;
+  // What a row's values are for a parameter the harness builds: 1 when the
+  // values shown are the entries a container is built from, which a case
+  // file's row can give but a call cannot, and 2 when a function of the
+  // user's builds it from them, which only a run of the property does.
+  int built = 0;
+  // Which parameters are drawn as their types are, before any other: bit i is
+  // the i-th. The solver's rows give those.
+  unsigned long long drawn = 0;
+  // The choices of rows the solver found that meet f's requires, and how many
+  // runs took one of them or one changed from it.
+  std::vector<std::vector<unsigned long long>> seeds;
+  unsigned long long seeded = 0;
+  // The size and the choices of the row that broke it, as the harness drew
+  // it. A row kept as its choices is drawn again from them.
+  unsigned long long size = 0;
+  std::vector<unsigned long long> choices;
+  bool replay = false;
+};
+
+// A row that a case file keeps as the choices a property of `function` drew
+// it from.
+struct Replay {
+  std::string function;
+  int number = 0; // its place among the function's rows
+  unsigned long long size = 0;
+  std::vector<unsigned long long> choices;
+  syntax::SourceLoc loc;
 };
 
 struct RunCase {
@@ -150,9 +177,11 @@ struct RunCase {
 
 // The run cases of the expanded program, without the `compiled` ones
 // unless `runProved`. A case whose types have no C scalar, or whose inputs
-// are not all pinned, is reported as an error.
+// are not all pinned, is reported as an error. Each of `replays` is one more
+// run of the property of its function.
 std::vector<RunCase> runCases(const syntax::Node &program,
-                              syntax::Diagnostics &diags, bool runProved);
+                              syntax::Diagnostics &diags, bool runProved,
+                              const std::vector<Replay> &replays = {});
 
 // Adds each runnable case's caller to the program: `let pia_test_case_i
 // (params) : result requires (the case's pins) ensures (its ensures) = f
@@ -186,7 +215,8 @@ size_t dropRunCases(syntax::Node &program);
 // The C program that calls each runnable case's caller, which checks its
 // ensures, and prints `i verdict value f case|example k`, i counting the cases
 // from 1. A property's line is `i verdict held undecided discarded fell-back
-// replays f property`, then a tab and the values that broke it. It exits 1
+// replays f property`, the size and the choices of the row that broke it, and
+// then a tab and that row's values. It exits 1
 // when a case failed. `runs` is how many each property makes that does not
 // say, and `shrinkBudget` how many times a failing one is replayed to make
 // its row smaller.

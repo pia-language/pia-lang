@@ -206,6 +206,20 @@ struct SliceLowering : mlir::OpConversionPattern<SliceOp> {
   }
 };
 
+struct ShareLowering : mlir::OpConversionPattern<ShareOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(ShareOp op, OneToNOpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    if (!heldSlice(op.getBuffer().getType()))
+      return mlir::failure();
+    for (Value b : adaptor.getBuffer())
+      make<ShareOp>(rw, op.getLoc(), b);
+    rw.eraseOp(op);
+    return mlir::success();
+  }
+};
+
 struct EmptyLowering : mlir::OpConversionPattern<EmptyOp> {
   using OpConversionPattern::OpConversionPattern;
   mlir::LogicalResult
@@ -412,9 +426,9 @@ mlir::LogicalResult splitSliceBuffers(mlir::ModuleOp module) {
   });
   mlir::RewritePatternSet patterns(ctx);
   patterns.add<LoadLowering, StoreLowering, LenLowering, SliceLowering,
-               EmptyLowering, ErasedLowering, ViewLowering, AddressLowering,
-               RegionLowering, CopyLowering, StateLowering, ForeignLowering>(
-      types, ctx);
+               ShareLowering, EmptyLowering, ErasedLowering, ViewLowering,
+               AddressLowering, RegionLowering, CopyLowering, StateLowering,
+               ForeignLowering>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   mlir::populateCallOpTypeConversionPattern(patterns, types);

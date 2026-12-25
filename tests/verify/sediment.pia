@@ -361,6 +361,6 @@ let transfer (bed : [u32]) (load : borrowed inout mutable [u32]) (inflow : borro
 // CHECK: sediment.pia:201:5: proved: the precondition of 'sum' holds [presburger]
 // CHECK: sediment.pia:201:25: proved: the precondition of 'sum' holds [presburger]
 // CHECK: sediment.pia:201:53: proved: the precondition of 'sum' holds [presburger]
-// CHECK: sediment.pia:200:3: proved: the postcondition holds [smt]
+// CHECK: sediment.pia:200:3: proved: the postcondition holds [presburger]
 // CHECK: 159 proved, 0 failed, 0 skipped
 *)

@@ -1,0 +1,11 @@
+(* A type alias may give a type its region, `program` (#1806).
+// RUN: piac --verify %s | FileCheck %s
+// CHECK-NOT: failed
+// CHECK: 0 failed, 0 skipped
+*)
+let cells = let (t : type) (r : region) => type { mem : borrowed(r) [t] }
+let bytes = cells u8 program
+
+let count (c : bytes) : usize
+  ensures result = len c.mem
+= len c.mem

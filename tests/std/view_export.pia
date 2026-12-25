@@ -25,7 +25,7 @@ let sevens (s : Shelves.shelf) : bool
   f
 
 (*
-// IFACE: let rows : (s : shelf) -> (lo : usize) -> (hi : usize) -> borrowed(s) view u8 ensures ok result
+// IFACE: let rows : (s : shelf) -> (lo : usize) -> (hi : usize) -> borrowed(s) view u8 @reenters ensures ok result
 // LIB-NOT: failed
 // LIB: 0 failed
 // CHECK-NOT: failed

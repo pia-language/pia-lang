@@ -1,0 +1,48 @@
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb
+import Pia.Test.Gen.Gen as G
+
+(* Requires that a random row seldom meets: the first rows come from the
+   solver, and the rest are changed from them (ADR 0101, section 2, #748). *)
+
+let spec is_sorted (xs : [u8]) : bool = forall (i in 1 .. len xs). xs.[i - 1] <= xs.[i]
+
+(* C is not told how long xs is, so it takes n. It holds this contract. *)
+let place (xs : [u8]) (n : usize) (x : u8) : usize
+  requires n = len xs && n > 3 && is_sorted xs && xs.[2] = 7
+  ensures result <= len xs
+= extern "c_place"
+
+(* And this one breaks it, when x is over every element. *)
+let within (xs : [u8]) (n : usize) (x : u8) : usize
+  requires n = len xs && n > 3 && is_sorted xs && xs.[2] = 7
+  ensures result < len xs
+= extern "c_place"
+
+(* Every kind of value that the solver can give, tied to others. *)
+let level (x : u8) : u8
+  ensures result = 1
+= extern "c_level"
+
+let point = type { a : u8; b : i16 } @derive(arbitrary)
+let shape = type | Sq of u16 | Dot | At of point @derive(arbitrary)
+
+let tied (ps : [point]) (p : point) (s : shape) (o : Pia.Core.Option.option i32) (b : bool) (d : f32) (z : [u8; 4]) (n : int{-9..40}) (m : u64) : u8
+  requires len ps = 2 && ps.[1].b = p.b && p.b < -5
+  requires (match s with | At q -> q.a = 77 && q.b = p.b | _ -> false)
+  requires (match o with | Some x -> x = -70000 | None -> false)
+  requires b && z.[2] = 9 && n = 31 && d = 2.5f32 && m > 18446744073709551000
+  ensures result = 1
+= level p.a
+
+(* More elements than the solver's rows have when they may be short. *)
+let long (xs : [u16]) (n : usize) : u16
+  requires n = len xs && n = 40 && xs.[39] = 500
+  ensures result < 500
+= extern "c_last"
+
+@test G.check place
+@test G.check within
+@test G.check tied
+@test G.check long

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "dialect/ContractDialect.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Location.h"
 #include "sign/Sign.h"
@@ -372,6 +373,29 @@ struct Stats {
 // Whether a goal of this kind is written in a contract, rather than raised
 // by the types of the values an operation uses.
 bool isContractGoal(contract::ObligationKind kind);
+
+// What a query calls a parameter: the constant with its value, or, for a
+// buffer, the array of its elements and its length, and for a buffer of
+// slices the array of their lengths. A name is empty when there is no such
+// constant, such as the length of a fixed array.
+struct ParamSymbols {
+  std::string value, length, lengths;
+};
+
+// What is known where a function makes its call: SMT-LIB declarations and
+// assertions whose models are the arguments that meet its requires (ADR
+// 0101, section 2). Integers are bit vectors of `width` bits.
+struct CallRequires {
+  std::string script;
+  unsigned width = 0;
+  std::vector<ParamSymbols> params; // one for each argument of the function
+};
+
+// The requires of the call in `fn`, whose own requires it repeats, in a
+// module that verifyModule has checked. None when the parameters' types
+// already give it, or when it cannot be encoded.
+std::optional<CallRequires> callRequires(mlir::ModuleOp module,
+                                         mlir::func::FuncOp fn);
 
 // Whether `--verify-only=spec` selects a goal at `where` in `function`.
 bool selects(const std::string &spec, const std::string &where,

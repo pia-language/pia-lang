@@ -1,0 +1,28 @@
+(* Functions a metaprogram writes use the module's state as those written
+   by hand do (#1780): they read and write it, and call functions that do,
+   whose hidden buffer they pass on. Their returns keep its invariant, or
+   fail to, as `spoil`'s.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+
+let count : mutable u32 invariant count <= 100 = 0
+
+let bump () : unit = if count < 100 then count <- count + 1 else ()
+
+let meta twice (n : string) : item = `( let $n () : unit = bump (); bump () )
+
+let meta store (n : string) (v : int) : item =
+  `( let $n () : unit = count <- $v )
+
+twice "two"
+store "clear" 0
+store "spoil" 101
+
+let main () : i32 = two (); clear (); bump (); 0
+
+(*
+// CHECK-NOT: error
+// CHECK: module_state_quotes.pia:8:41: failed: the postcondition holds
+// CHECK-NOT: failed:
+// CHECK: 1 failed, 0 skipped
+*)
