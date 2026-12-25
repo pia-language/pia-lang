@@ -88,8 +88,8 @@ mlir::OwningOpRef<mlir::ModuleOp> buildStub(mlir::LLVM::LLVMFuncOp entry);
 // The addresses the stub's module needs.
 void registerStub(mlir::ExecutionEngine &engine, Export *e);
 
-// Gives `to`, which passes its arguments on to `from` after any it adds in
-// front, and its `call`, the attributes C and Pia have to agree on, such as
+// Gives `to`, which passes its arguments on to `from` before any it adds,
+// and its `call`, the attributes C and Pia have to agree on, such as
 // how a narrow integer is extended.
 void forwardAttributes(mlir::LLVM::LLVMFuncOp from, mlir::LLVM::LLVMFuncOp to,
                        mlir::LLVM::CallOp call);

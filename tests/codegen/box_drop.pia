@@ -9,7 +9,7 @@
    prover chose the direct overload of `area`, since it proved the box
    holds a file. Every goal is proved.
 // RUN: piac --verify --no-lint %s | FileCheck %s --check-prefix=PROVED
-// PROVED: 49 proved, 0 failed, 0 skipped
+// PROVED: 82 proved, 0 failed, 0 skipped
 // RUN: piac --emit=llvm --no-lint -O0 %s | FileCheck %s --check-prefix=DIRECT
 // DIRECT-LABEL: define {{.*}} @"__pia$BoxDrop$kept"(
 // DIRECT: call i32 @"area(box_Shape)#2"(
@@ -39,11 +39,18 @@ module BoxDrop : Run
 interface Run @abi(c) = sig
   let file = type { fd : i32 }
   let square = type { side : u8 }
+  let pack = type { f : file }
+  let crate = type { p : pack; n : u8 }
   let kept : (s : borrowed mutable [file]) -> u32
     requires len s = 1 && moved s.[0] = false
   let taken : (s : borrowed mutable [file]) -> (t : borrowed mutable [file]) -> u32
     requires len s = 1 && len t = 1 && moved s.[0] = false && moved t.[0]
   let consumed : (s : borrowed mutable [file]) -> i32
+    requires len s = 1 && moved s.[0] = false
+  let nested : (fd : i32) -> i32
+  let nested_kept : (s : borrowed mutable [crate]) -> u32
+    requires len s = 1 && moved s.[0] = false
+  let nested_consumed : (s : borrowed mutable [crate]) -> i32
     requires len s = 1 && moved s.[0] = false
   let mismatched : (q : borrowed mutable [square]) -> (t : borrowed mutable [file]) -> u32
     requires len q = 1 && len t = 1 && moved t.[0]
@@ -65,6 +72,15 @@ let closed (fd : i32) : unit
   ensures true
 = extern "closed_c"
 let drop (h : moved file) : unit = closed h.fd
+
+(* A crate has no drop of its own, but holds a file, two records in, that
+   does: a box that holds one drops the file, and only then (#1801). *)
+let pack = type { f : file }
+let crate = type { p : pack; n : u8 }
+let area (s : crate) : u32 ensures result <= 10000 = 2
+let dropped_yet (a : u32) : i32 ensures true = extern "dropped_yet"
+let oom = type | OutOfMemory
+let heap = type | Heap
 
 (* The file is dropped once, through the box's descriptor, as the box
    goes out of scope. *)
@@ -93,6 +109,29 @@ let consumed (s : borrowed mutable [file]) : i32
   let b : mutable box Shape = widen d in
   match consume<file> b with
   | Ok v -> v.fd
+  | Err _ -> -1
+
+(* The same three with a crate: its file outlives the box's calls, and is
+   dropped once. `nested` returns how many drops C had seen while the box
+   still held it. *)
+let nested (fd : i32) : i32
+= let c : crate = { p = { f = { fd = fd } }; n = 0 } in
+  match make Heap c with
+  | Ok b -> (let a = area b in dropped_yet (a))
+  | Err _ -> -1
+
+let nested_kept (s : borrowed mutable [crate]) : u32
+  requires len s = 1 && moved s.[0] = false
+= let d : mutable box crate = { slot = s; state = 1 } in
+  let b : box Shape = widen d in
+  area b
+
+let nested_consumed (s : borrowed mutable [crate]) : i32
+  requires len s = 1 && moved s.[0] = false
+= let d : mutable box crate = { slot = s; state = 1 } in
+  let b : mutable box Shape = widen d in
+  match consume<crate> b with
+  | Ok v -> v.p.f.fd
   | Err _ -> -1
 
 (* A box holding a square has nothing to take into a box of files, so it
