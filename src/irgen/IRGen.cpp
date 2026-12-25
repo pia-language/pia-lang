@@ -10933,30 +10933,90 @@ class Gen {
     return b;
   }
 
-  // The span of storageBuffer that a buffer value covers. A cast view
-  // covers its source's span; a slice of one covers no more, counted in
-  // the view's elements, so it is given the whole view's span.
-  Span spanOf(Location l, Value v) {
+  // The cast view that two buffer values both lie in, or null: the first
+  // one found from `a`, through slices and casts. Their spans are then
+  // counted in its elements, whatever its own source holds (#1908).
+  static Value commonView(Value a, Value b) {
+    for (Value x = bufferOf(a); castSource(x); x = bufferOf(castSource(x)))
+      for (Value y = bufferOf(b); y; y = bufferOf(castSource(y))) {
+        if (x == y)
+          return x;
+        if (!castSource(y))
+          break;
+      }
+    return {};
+  }
+
+  // How many elements of `from` make one of `to`, or, with `true`, how many
+  // of `to` one of `from` makes; 0 when a size is not known, as a stand-in's
+  // is not. genCast lets neither size be anything but a multiple of the
+  // other.
+  std::pair<uint64_t, bool> castRatio(Type from, Type to) {
+    if (checking_ &&
+        llvm::any_of(std::initializer_list<Type>{from, to}, [&](Type t) {
+          return standIns_.contains(t) || mentionsStandIn(t);
+        }))
+      return {0, false};
+    uint64_t f = elementBytes(from), t = elementBytes(to);
+    if (f == 0 || t == 0)
+      return {0, false};
+    if (t % f == 0)
+      return {t / f, false};
+    if (f % t == 0)
+      return {f / t, true};
+    return {0, false};
+  }
+
+  // The span of `base`, a view `v` lies in, that a buffer value covers, or
+  // of storageBuffer when `base` is null. A cast view covers its source's
+  // span. A slice of one covers no more, and is given the whole view's
+  // span, unless `scaled` is there: then its bounds are counted in the
+  // source's elements, and `scaled` is set.
+  Span spanOf(Location l, Value v, Value base = {}, bool *scaled = nullptr) {
     auto usize = [&](Value i) {
       return create<FromIndexOp>(l, types_.usize(), i).getResult();
     };
-    if (Value src = castSource(v))
-      return spanOf(l, src);
-    auto s = v.getDefiningOp<SliceOp>();
-    if (s && castSource(bufferOf(s.getBuffer())))
-      return spanOf(l, s.getBuffer());
+    if (Value src = v == base ? Value() : castSource(v))
+      return spanOf(l, src, base, scaled);
+    auto s = v == base ? SliceOp() : v.getDefiningOp<SliceOp>();
     if (!s) {
       Value len = create<LenOp>(l, b_.getIndexType(), v);
       Value zero = create<mlir::arith::ConstantIndexOp>(l, 0);
       return Span{v, usize(zero), usize(len)};
     }
-    Span outer = spanOf(l, s.getBuffer());
-    // The slice's bounds goals make these sums exact.
+    // The slice's bounds goals make these sums and products exact.
     auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
-    Value lo = exactWrap(
-        create<AddOp>(l, types_.usize(), outer.lo, usize(s.getLo()), wrap));
-    Value hi = exactWrap(
-        create<AddOp>(l, types_.usize(), outer.lo, usize(s.getHi()), wrap));
+    auto plus = [&](Value a, Value b) {
+      return exactWrap(create<AddOp>(l, types_.usize(), a, b, wrap));
+    };
+    Value view = bufferOf(s.getBuffer());
+    if (Value src = view == base ? Value() : castSource(view)) {
+      auto [k, down] = scaled ? castRatio(elementType(src.getType()),
+                                          elementType(view.getType()))
+                              : std::pair<uint64_t, bool>{0, false};
+      if (k == 0)
+        return spanOf(l, src, base, scaled);
+      *scaled = true;
+      Span in = spanOf(l, v, view, scaled);
+      Span outer = spanOf(l, src, base, scaled);
+      auto [lo, hi] = std::pair(in.lo, in.hi);
+      if (k > 1) {
+        Value by = counterConst(l, k);
+        // An element of the source that the slice holds a part of counts.
+        if (down) {
+          hi = plus(hi, counterConst(l, k - 1));
+          lo = exactWrap(create<DivOp>(l, types_.usize(), lo, by, wrap));
+          hi = exactWrap(create<DivOp>(l, types_.usize(), hi, by, wrap));
+        } else {
+          lo = exactWrap(create<MulOp>(l, types_.usize(), lo, by, wrap));
+          hi = exactWrap(create<MulOp>(l, types_.usize(), hi, by, wrap));
+        }
+      }
+      return Span{outer.buffer, plus(outer.lo, lo), plus(outer.lo, hi)};
+    }
+    Span outer = spanOf(l, s.getBuffer(), base, scaled);
+    Value lo = plus(outer.lo, usize(s.getLo()));
+    Value hi = plus(outer.lo, usize(s.getHi()));
     return Span{outer.buffer, lo, hi};
   }
 
@@ -11215,7 +11275,7 @@ class Gen {
             !(bx && by && distinctFields(bx, by))) {
           const Node *at = aj ? aj : ai;
           Location l = at ? loc(*at) : vj.getLoc();
-          apartGoal(l, spanOf(l, vi), spanOf(l, vj),
+          apartGoal(l, vi, vj,
                     cat("the fields '", ni, "' and '", nj, "' of ",
                         typeName(rt), " do not overlap"),
                     "");
@@ -11437,8 +11497,7 @@ class Gen {
         }
         Location l = loc(*args[y.arg]);
         // The callee's `noalias` rests on this goal (ADR 0098).
-        apartGoal(l, spanOf(l, x.value), spanOf(l, y.value),
-                  cat(what, " do not overlap"), sig.name);
+        apartGoal(l, x.value, y.value, cat(what, " do not overlap"), sig.name);
       }
     }
     return true;
@@ -11504,20 +11563,33 @@ class Gen {
                 storageReached({x}, /*cells=*/false));
   }
 
-  // A goal that two spans of one buffer share no element: they are
-  // apart, or one is empty. `of` names the callee whose `noalias` rests
-  // on it, if any.
-  void apartGoal(Location l, const Span &x, const Span &y,
-                 const std::string &claim, const std::string &of) {
+  // Whether two spans of one buffer share no element: they are apart, or
+  // one is empty.
+  Value spansApart(Location l, const Span &x, const Span &y) {
     Value apart =
         create<mlir::arith::OrIOp>(l, cmp(l, CmpPredicate::le, x.hi, y.lo),
                                    cmp(l, CmpPredicate::le, y.hi, x.lo));
     Value empty =
         create<mlir::arith::OrIOp>(l, cmp(l, CmpPredicate::eq, x.lo, x.hi),
                                    cmp(l, CmpPredicate::eq, y.lo, y.hi));
+    return create<mlir::arith::OrIOp>(l, apart, empty);
+  }
+
+  // A goal that two views of one buffer share no element. `of` names the
+  // callee whose `noalias` rests on it, if any. Slices of two cast views
+  // are apart when the views are, which is the easier to prove, or when the
+  // elements of the source they cover are.
+  void apartGoal(Location l, Value a, Value b, const std::string &claim,
+                 const std::string &of) {
+    Value base = commonView(a, b);
+    bool scaled = false;
+    Span x = spanOf(l, a, base, &scaled), y = spanOf(l, b, base, &scaled);
+    Value apart = spansApart(l, x, y);
+    if (scaled)
+      apart = create<mlir::arith::OrIOp>(
+          l, spansApart(l, spanOf(l, a, base), spanOf(l, b, base)), apart);
     auto o = create<contract::ObligationOp>(
-        l, contract::ObligationKind::requires_,
-        create<mlir::arith::OrIOp>(l, apart, empty));
+        l, contract::ObligationKind::requires_, apart);
     o->setAttr("pia.claim", b_.getStringAttr(claim));
     if (!of.empty())
       o->setAttr("pia.apart_of", b_.getStringAttr(of));
@@ -28207,7 +28279,7 @@ class Gen {
         }
         apart.emplace_back(a.view, w->view);
         b_.setInsertionPoint(loop);
-        apartGoal(l, spanOf(l, a.view), spanOf(l, w->view),
+        apartGoal(l, a.view, w->view,
                   cat("'", name, "' and '", viewName(w->view),
                       "', which this spread's iterations share, do not "
                       "overlap"),
