@@ -705,6 +705,47 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# A toolchain's library of the modules coal is built from.
+pia_library_folder(
+    name = "self_library",
+    testonly = True,
+    target_compatible_with = PIA_TARGETS,
+    deps = [dep for dep in COAL_DEPS if dep.startswith("//lib/")] + CRYPTO,
+)
+
+# coal builds coal (ADR 0138, decision 8): the coal that Bazel built proves
+# and links its own modules as a package, the coal it makes links the same one
+# again, byte for byte, and both refuse what piac refuses.
+sh_test(
+    name = "self_test",
+    size = "large",
+    srcs = ["tests/self_test.sh"],
+    args = [
+        "$(rootpath :coal_test_builder)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath :self_library)",
+        "$(rootpath //security/builders:test/test-builder.secret)",
+        "$(rootpath :test_key)",
+        "$(rootpaths :sources)",
+    ],
+    data = [
+        ":coal_test_builder",
+        ":sources",
+        ":test_key",
+        ":self_library",
+        "//security/builders:test/test-builder.secret",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+filegroup(
+    name = "sources",
+    srcs = glob(["src/Coal/*.pia"]),
+)
+
 # What coal says about a coal.toml with something wrong in it.
 sh_test(
     name = "package_test",
