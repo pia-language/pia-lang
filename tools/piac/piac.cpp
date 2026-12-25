@@ -111,6 +111,8 @@
 //                                   version and the solver's (ADR 0073)
 //   piac --solver-signature         print the SHA-256 of the pia-solve built
 //                                   with this piac (ADR 0115)
+//   piac --signature                print the SHA-256 of this piac, measured
+//                                   now, which its manifests record
 //   piac --emit=goals -o DIR f.pia  --verify, but write each SMT goal to
 //                                   DIR as a goal file named by its SHA-256
 //                                   instead of solving it (ADR 0115), and
@@ -260,6 +262,7 @@ int usage() {
          "--verify's options\n"
          "       piac --version [--advisories=<dir>]...\n"
          "       piac --solver-signature\n"
+         "       piac --signature\n"
          "       piac --emit=goals [--signer=<key id>] [--as-obj "
          "[--obj=<out.o>]] "
          "[--goals=<dir>] "
@@ -2038,6 +2041,18 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; ++i)
     if (std::string_view(argv[i]) == "--solver-signature") {
       std::cout << pia::solver::signature() << "\n";
+      return 0;
+    }
+  // A measurement rather than a constant, as `pia-solve --signature` is, for
+  // a build tool to key what this piac made by (ADR 0138).
+  for (int i = 1; i < argc; ++i)
+    if (std::string_view(argv[i]) == "--signature") {
+      std::string hash = selfHash(argv[0]);
+      if (hash.empty()) {
+        std::cerr << "piac: cannot read its own executable\n";
+        return 1;
+      }
+      std::cout << hash << "\n";
       return 0;
     }
   // Goal files, decided by the solving code pia-solve is built from, with
