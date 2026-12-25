@@ -3368,13 +3368,15 @@ void loadDialects(mlir::MLIRContext &ctx) {
 namespace {
 std::string cName(llvm::StringRef name);
 
-// The symbol under which a module's function keeps its Pia calling
-// convention, for importers to call (ADR 0039): `__pia$Image$Png$decode`.
+} // namespace
+
 std::string linkSymbol(llvm::StringRef path, llvm::StringRef name) {
   std::string p = path.str();
   std::replace(p.begin(), p.end(), '.', '$');
   return cat("__pia$", p, "$", cName(name));
 }
+
+namespace {
 
 // An imported overload's name as its own module spells it (#447). The
 // importer names the module's own types by their path, `get(Repro.A.box)`,
@@ -3407,7 +3409,7 @@ std::string definerSpelling(llvm::StringRef path, llvm::StringRef name) {
   }
   return out;
 }
-}  // namespace
+} // namespace
 
 // Spec state (ADR 0058): the storage of each `let spec` local and each
 // spec parameter, both marked `pia.spec_state`. IRGen lets code write spec

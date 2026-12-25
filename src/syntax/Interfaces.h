@@ -78,10 +78,15 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved);
 // (docs/abi.md). An imported module's own imports, which its artifact's
 // `@imports` line lists, come in for its definitions alone, from `paths`
 // or `depPaths` (#1383): the program cannot name them.
+// `files`, if given, keeps what was read for the next call, so a session
+// that resolves its imports with every cell goes on seeing the interfaces
+// it began with.
+using InterfaceFiles = std::map<std::string, std::string>; // by path
 void resolveImports(Node &program, const std::vector<std::string> &paths,
                     Diagnostics &diags,
                     std::vector<InterfaceArtifact> *loaded = nullptr,
-                    const std::vector<std::string> &depPaths = {});
+                    const std::vector<std::string> &depPaths = {},
+                    InterfaceFiles *files = nullptr);
 
 // The text of a definition an import brought in with its body, a generic
 // function, spec function or concept, by its qualified name `M.f`, as its

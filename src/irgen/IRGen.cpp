@@ -454,8 +454,12 @@ class Gen {
     for (const syntax::NodePtr &item : program.kids)
       if (auto it = symbolOf.find(item.get()); it != symbolOf.end())
         if (sigs_.at(it->second).isGeneric() && !isTheoryFact(*item) &&
-            mayBeSelected(sigs_.at(it->second)))
-          checkDefinition(it->second);
+            mayBeSelected(sigs_.at(it->second))) {
+          if (options_.checkImportsOnUse && !fromModule(*item).empty())
+            uncheckedImports_[sigs_.at(it->second).name].push_back(it->second);
+          else
+            checkDefinition(it->second);
+        }
     for (auto &[req, key, symbol] : genericInterfaceChecks_)
       checkGenericInterface(*req, key, sigs_.at(symbol));
     if (diags_.hasErrors()) return nullptr;
@@ -481,8 +485,18 @@ class Gen {
       pendingInstances_.pop_front();
       if (llvm::StringRef(key).starts_with(kDefinition))
         checkDefinition(key.substr(std::strlen(kDefinition)));
-      else
+      else {
+        // The generic's name, as the instance's `pia.instance_of` has it.
+        auto generic =
+            uncheckedImports_.find(llvm::StringRef(key).split('<').first.str());
+        if (generic != uncheckedImports_.end()) {
+          std::vector<std::string> symbols = std::move(generic->second);
+          uncheckedImports_.erase(generic);
+          for (const std::string &symbol : symbols)
+            checkDefinition(symbol);
+        }
         genFunction(key);
+      }
     }
     if (diags_.hasErrors()) return nullptr;
     resolveCosts();
@@ -29492,6 +29506,9 @@ class Gen {
     std::string where, generic, why;
   };
   std::vector<NotParametric> notParametric_;
+  // Imported generics whose definitions no instance has needed yet, by name
+  // (Options::checkImportsOnUse).
+  std::map<std::string, std::vector<std::string>> uncheckedImports_;
   std::set<std::string> promised_;
   // Each promised concept's name and arguments, for its laws (ADR 0043).
   std::map<std::string, std::pair<std::string, std::vector<Type>>> promisedArgs_;
