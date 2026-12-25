@@ -24,7 +24,7 @@ let in_contract (f : borrowed op) (y : u8) : u8 requires y < 100
 
 (* The callee reads a slice kept in an element of 'w', which views what the
    lambda writes (#1735).
-   CHECK: fn_borrowed_errors.pia:[[@LINE+7]]:12: error: the argument for 'w' of 'held' and 'xs', which the lambda for 'f' captures, may share storage, and the lambda writes 'xs': a slice kept in an element of 'w' may view 'xs'
+   CHECK: fn_borrowed_errors.pia:[[@LINE+6]]:8: error: the argument for 'w' of 'held' and 'xs', which the lambda for 'f' captures, may share storage, and the lambda writes 'xs': a slice kept in an element of 'w' may view 'xs'
 *)
 let held (w : [[u64]]) (f : borrowed (u64 -> u64)) : u64 = f 0
 let write_held (xs : inout mutable [u64]) : u64
@@ -33,7 +33,7 @@ let write_held (xs : inout mutable [u64]) : u64
   held w (let [inout xs] (i : u64) : u64 => (if len xs > 0 then xs.[0] <- 2; 0))
 
 (* The lambda captures both.
-   CHECK: fn_borrowed_errors.pia:[[@LINE+7]]:8: error: this lambda writes 'xs', and a slice kept in an element of 'w', which it captures too, may view 'xs'
+   CHECK: fn_borrowed_errors.pia:[[@LINE+6]]:8: error: this lambda writes 'xs', and a slice kept in an element of 'w', which it captures too, may view 'xs'
 *)
 let run (f : borrowed (u64 -> u64)) : u64 = f 0
 let capture_held (xs : inout mutable [u64]) : u64

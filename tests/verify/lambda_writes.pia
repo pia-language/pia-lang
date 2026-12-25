@@ -23,7 +23,7 @@ let peek (xs : [u64]) (f : borrowed (u64 -> u64)) : u64
   xs.[0]
 
 (* The call and the lambda write one buffer.
-   CHECK: lambda_writes.pia:[[@LINE+5]]:{{[0-9]+}}: failed: the argument for 'xs' of 'poke' and 'xs', which the lambda for 'f' captures, do not overlap
+   CHECK: lambda_writes.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the argument for 'xs' of 'poke' and 'xs', which the lambda for 'f' captures, do not overlap
 *)
 let writes_both (xs : inout mutable [u64]) : u64
   requires len xs = 2
@@ -31,21 +31,21 @@ let writes_both (xs : inout mutable [u64]) : u64
              (if len xs > 0 then xs.[0] <- 2; 0))
 
 (* The lambda reads what the call writes.
-   CHECK: lambda_writes.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the argument for 'xs' of 'poke' and 'xs', which the lambda for 'f' captures, do not overlap
+   CHECK: lambda_writes.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the argument for 'xs' of 'poke' and 'xs', which the lambda for 'f' captures, do not overlap
 *)
 let reads (xs : inout mutable [u64]) : u64 requires len xs = 2
 = poke xs (let [borrowed xs] (i : u64) : u64 =>
              if len xs > 0 then xs.[0] else 0)
 
 (* The lambda writes what the call only reads.
-   CHECK: lambda_writes.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the argument for 'xs' of 'peek' and 'xs', which the lambda for 'f' captures, do not overlap
+   CHECK: lambda_writes.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the argument for 'xs' of 'peek' and 'xs', which the lambda for 'f' captures, do not overlap
 *)
 let writes_read (xs : inout mutable [u64]) : u64 requires len xs = 2
 = peek xs (let [inout xs] (i : u64) : u64 =>
              (if len xs > 0 then xs.[0] <- 2; 0))
 
 (* Two views of one buffer that overlap.
-   CHECK: lambda_writes.pia:[[@LINE+6]]:{{[0-9]+}}: failed: the argument for 'xs' of 'poke' and 'b', which the lambda for 'f' captures, do not overlap
+   CHECK: lambda_writes.pia:[[@LINE+5]]:{{[0-9]+}}: failed: the argument for 'xs' of 'poke' and 'b', which the lambda for 'f' captures, do not overlap
 *)
 let overlap (xs : inout mutable [u64]) : u64 requires len xs = 4
 = let a : mutable = xs.[0 .. 2] in
