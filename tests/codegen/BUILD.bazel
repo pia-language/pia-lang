@@ -689,6 +689,26 @@ cc_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# fn_param_generic.pia, function parameters passed on to a generic
+# higher-order function (#1694), run against the same tests in C.
+genrule(
+    name = "fn_param_generic_run_obj",
+    srcs = ["fn_param_generic.pia"],
+    outs = ["fn_param_generic_run.o"],
+    cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "fn_param_generic_run_test",
+    srcs = [
+        "fn_param_generic_test.c",
+        ":fn_param_generic_run_obj",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # fn_refs.pia, mutable function references called through their
 # addresses (ADR 0071), run against the same steps in C.
 genrule(

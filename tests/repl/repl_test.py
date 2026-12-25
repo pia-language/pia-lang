@@ -90,6 +90,20 @@ class ReplTest(unittest.TestCase):
         r = self.repl.run("quad 255")
         self.assertEqual(kinds(r, "value")[0]["value"], "1020")
 
+    def test_function_parameter_passed_to_a_generic(self):
+        # A function that passes its own function parameter to a generic
+        # higher-order function leaves the environment able to run (#1694).
+        r = self.repl.run(
+            "let any (t : type) (n : t) (p : t -> bool) : bool = p n\n"
+            "let wrap (n : u8) (p : u8 -> bool) : bool = any n p")
+        self.assertTrue(r["ok"], r)
+        r = self.repl.run("1 + 1")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(kinds(r, "value")[0]["value"], "2")
+        r = self.repl.run("wrap 5 (let (x : u8) => x > 3)")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(kinds(r, "value")[0]["value"], "true")
+
     def test_constants_show_their_value(self):
         r = self.repl.run("let limit : u8 = 200")
         [d] = kinds(r, "defined")

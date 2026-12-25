@@ -2966,29 +2966,22 @@ public:
       Value cur = arrays_.lookup(root), before = spreadBefore_.lookup(root);
       Value len = lengths_.lookup(root);
       Value iv = term(h.getIv());
-      Value owner =
-          h.getOwner() ? arrays_.lookup(rootOf(h.getOwner())) : Value();
-      if (!cur || !before || !len || !iv || (h.getOwner() && !owner))
+      std::optional<Shares> shares = sharesOf(h);
+      if (!cur || !before || !len || !iv || !shares)
         return true;
       auto at = mlir::cast<mlir::smt::ArrayType>(cur.getType());
       Value keep = forallIndex([&](Value c) {
         Value in = andOf(cmp(P::sge, c, bv(0)), cmp(P::slt, c, len));
-        Value own;
-        if (owner) {
-          auto ot = mlir::cast<mlir::smt::ArrayType>(owner.getType());
-          own =
-              eq(create<mlir::smt::ArraySelectOp>(ot.getRangeType(), owner, c),
-                 iv);
-        } else {
-          own = eq(c, iv);
-        }
+        Value own = andIf(shares->inView(*this, c),
+                          eq(shares->iterationOf(*this, c), iv));
         return implies(
             andOf(in, own),
             eq(create<mlir::smt::ArraySelectOp>(at.getRangeType(), cur, c),
                create<mlir::smt::ArraySelectOp>(at.getRangeType(), before, c)));
       });
       assume(keep);
-      derived_[cur] = {before, Value(), owner, iv};
+      if (shares->whole())
+        derived_[cur] = {before, Value(), shares->owner, iv};
       return true;
     }
     if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
@@ -3056,9 +3049,8 @@ public:
       Value root = rootOf(h.getBuffer());
       Value old = arrays_.lookup(root), len = lengths_.lookup(root);
       Value iv = term(h.getIv());
-      Value owner =
-          h.getOwner() ? arrays_.lookup(rootOf(h.getOwner())) : Value();
-      if (!old || !len || !iv || (h.getOwner() && !owner)) {
+      std::optional<Shares> shares = sharesOf(h);
+      if (!old || !len || !iv || !shares) {
         havocArray(root); // every cell unknown: sound, and stronger
         return true;
       }
@@ -3066,22 +3058,18 @@ public:
       Value fresh = declare(at, "", false);
       Value keep = forallIndex([&](Value c) {
         Value in = andOf(cmp(P::sge, c, bv(0)), cmp(P::slt, c, len));
-        Value own;
-        if (owner) {
-          auto ot = mlir::cast<mlir::smt::ArrayType>(owner.getType());
-          own =
-              eq(create<mlir::smt::ArraySelectOp>(ot.getRangeType(), owner, c),
-                 iv);
-        } else {
-          own = eq(c, iv);
-        }
+        // A cell outside the view written is no iteration's through it.
+        Value own = eq(shares->iterationOf(*this, c), iv);
+        if (Value inView = shares->inView(*this, c))
+          own = orOf(notOf(inView), own);
         return implies(
             andOf(in, own),
             eq(create<mlir::smt::ArraySelectOp>(at.getRangeType(), fresh, c),
                create<mlir::smt::ArraySelectOp>(at.getRangeType(), old, c)));
       });
       assume(keep);
-      derived_[fresh] = {old, Value(), owner, iv};
+      if (shares->whole())
+        derived_[fresh] = {old, Value(), shares->owner, iv};
       setArray(root, fresh);
       return true;
     }
@@ -5752,42 +5740,104 @@ public:
     return t;
   }
 
+  // How a HavocOthersOp shares a buffer's cells between a spread's
+  // iterations, in terms of the cells of its root: the buffer may be a
+  // view, whose cell `k` is the root's cell `start + k`, and so may the
+  // owner array (#1688). A whole buffer has no `start`.
+  struct Shares {
+    Value start, len;        // the view's first cell in its root, its length
+    Value owner, ownerStart; // the owner array's contents, and its view
+
+    bool whole() const { return !start && !ownerStart; }
+
+    // Whether the root's cell `c` is in the view; null when it always is.
+    Value inView(Encoder &v, Value c) const {
+      using P = mlir::smt::BVCmpPredicate;
+      if (!start)
+        return {};
+      Value k = v.bvBin("sub", c, start);
+      return v.andOf(v.cmp(P::sge, k, v.bv(0)), v.cmp(P::slt, k, len));
+    }
+
+    // The iteration that owns the root's cell `c`.
+    Value iterationOf(Encoder &v, Value c) const {
+      Value k = start ? v.bvBin("sub", c, start) : c;
+      if (!owner)
+        return k;
+      if (ownerStart)
+        k = v.bvBin("add", ownerStart, k);
+      auto ot = mlir::cast<mlir::smt::ArrayType>(owner.getType());
+      return v.create<mlir::smt::ArraySelectOp>(ot.getRangeType(), owner, k);
+    }
+  };
+
+  // Null when a buffer is not tracked cell by cell, as a cast view is not.
+  std::optional<Shares> sharesOf(contract::HavocOthersOp h) {
+    Shares out;
+    // Where a view starts in its root; null for a whole buffer.
+    auto startOf = [&](Value b, Value &start) {
+      Value root = rootOf(b);
+      if (same(b) == root)
+        return true;
+      if (!arrays_.count(root) || faces_.count(root))
+        return false;
+      start = elementIndex(b, bv(0), views_);
+      return bool(start);
+    };
+    if (!startOf(h.getBuffer(), out.start))
+      return std::nullopt;
+    if (out.start && !(out.len = lengths_.lookup(h.getBuffer())))
+      return std::nullopt;
+    if (h.getOwner()) {
+      out.owner = arrays_.lookup(rootOf(h.getOwner()));
+      if (!out.owner || !startOf(h.getOwner(), out.ownerStart))
+        return std::nullopt;
+    }
+    return out;
+  }
+
   // After a spread over lo .. hi: an iteration writes only the cells it
   // owns, so every cell of a written buffer that no iteration of the range
   // owns holds what it held before the loop. Without this, a spread over
   // part of a buffer would lose the rest of it (ADR 0068, section 9). The
   // spread's own HavocOthersOps at the start of the body name each written
-  // buffer and its owner array.
+  // buffer, or view of one, and its owner array. A buffer written through
+  // several views keeps the cells that no view gives to an iteration.
   void keepUnowned(mlir::Block &body, Value lb, Value ub,
                    const llvm::DenseMap<Value, Value> &before) {
     using P = mlir::smt::BVCmpPredicate;
+    llvm::MapVector<Value, llvm::SmallVector<std::optional<Shares>>> written;
     for (Operation &op : body) {
       auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
-      if (!h || !h->hasAttr("pia.from_start"))
-        continue;
-      Value root = rootOf(h.getBuffer());
+      if (h && h->hasAttr("pia.from_start"))
+        written[rootOf(h.getBuffer())].push_back(sharesOf(h));
+    }
+    for (const auto &entry : written) {
+      Value root = entry.first;
+      const auto &views = entry.second;
       Value cur = arrays_.lookup(root), old = before.lookup(root);
       Value len = lengths_.lookup(root);
-      Value owner =
-          h.getOwner() ? arrays_.lookup(rootOf(h.getOwner())) : Value();
-      if (!cur || !old || !len || (h.getOwner() && !owner))
+      if (!cur || !old || !len || llvm::is_contained(views, std::nullopt))
         continue;
       auto at = mlir::cast<mlir::smt::ArrayType>(cur.getType());
       assume(forallIndex([&](Value c) {
         Value in = andOf(cmp(P::sge, c, bv(0)), cmp(P::slt, c, len));
-        Value who = c;
-        if (owner) {
-          auto ot = mlir::cast<mlir::smt::ArrayType>(owner.getType());
-          who = create<mlir::smt::ArraySelectOp>(ot.getRangeType(), owner, c);
+        Value kept = in;
+        for (const std::optional<Shares> &view : views) {
+          Value who = view->iterationOf(*this, c);
+          Value owned = andOf(cmp(P::sle, lb, who), cmp(P::slt, who, ub));
+          kept = andOf(kept, notOf(andIf(view->inView(*this, c), owned)));
         }
-        Value owned = andOf(cmp(P::sle, lb, who), cmp(P::slt, who, ub));
         return implies(
-            andOf(in, notOf(owned)),
+            kept,
             eq(create<mlir::smt::ArraySelectOp>(at.getRangeType(), cur, c),
                create<mlir::smt::ArraySelectOp>(at.getRangeType(), old, c)));
       }));
     }
   }
+
+  // `a && b`, where a null `a` says nothing.
+  Value andIf(Value a, Value b) { return a ? andOf(a, b) : b; }
 
   // Whether a loop bound can be negative: only a signed `for` bound can.
   static bool mayBeNegative(Value bound) {
