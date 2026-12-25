@@ -207,7 +207,9 @@ let lend (t : type) (v : type) (k : borrowed inout mutable yielder (lent t) v) (
 = let w : lent t = { at = unsafe loan b } in
   yield k w
 
-let next (t : type) (v : type) (d : type) (g : borrowed(x) inout mutable coro (lent t) v d) (x : moved v) : borrowed(g) step (lent t) d
+(* Each call ends the loan of the one before, whose buffer the body fills
+   again, so `g` is not `@keeps`. *)
+let next (t : type) (v : type) (d : type) (g : borrowed(x) inout mutable coro (lent t) v d) (x : moved v) : borrowed(g) step (lent t) d @allow(keeps_loans)
   requires g.live
   ensures (match result with | Yielded _ -> g.live | Done _ -> g.live = false)
 = let q : key = { k = 0 } in
