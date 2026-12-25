@@ -120,6 +120,37 @@ class ImportTest(unittest.TestCase):
         self.assertEqual([value(r[i]) for i in (1, 2, 3, 4, 7)],
                          ["1", "2", "1", "2", "0"])
 
+    # An imported generic is looked at only in a cell that uses an instance
+    # of it, and so is a definition of the session's own (#1783).
+    def test_unused_imports_cost_no_goals(self):
+        source = os.path.join(self.dir, "keep.pia")
+        with open(source, "w") as f:
+            f.write("""module Demo.Keep : Keeps
+
+interface Keeps = sig
+  let first : (t : type) -> (xs : [t]) -> usize ensures result <= len xs
+end
+
+let first (t : type) (xs : [t]) : usize ensures result <= len xs
+= let i : mutable usize = 0 in
+  while i < len xs invariant i <= len xs decreases len xs - i
+  do i <- i + 1 done; i
+""")
+        obj = compile_module(self.dir, source)
+        r, _ = session([
+            "1 + 1",
+            "import Demo.Keep.Keeps",
+            "1 + 1",
+            "let own (xs : [u8]) : usize ensures result <= len xs "
+            "= Demo.Keep.first xs",
+            "1 + 1",
+        ], *self.flags(), "--module=" + obj)
+        self.assertTrue(all(x["ok"] for x in r), r)
+        goals = [x["stats"]["goals"] for x in r]
+        self.assertGreater(goals[3], goals[0])
+        self.assertEqual(goals[2], goals[0])
+        self.assertEqual(goals[4], goals[0])
+
     # What a session cannot link, it does not import.
     def test_refused(self):
         cell = ["import Image.Pixels.Ops"]

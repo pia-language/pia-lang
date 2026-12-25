@@ -10,6 +10,7 @@ pipe.
 import json
 import subprocess
 import sys
+import time
 import unittest
 
 PIA = None
@@ -433,6 +434,74 @@ class LiveTest(unittest.TestCase):
         [t] = kinds(r, "task")
         self.assertEqual((t["status"], t["type"], t["value"]), ("done", "usize", "1000"))
         self.assertEqual(kinds(self.repl.run(":tasks"), "task")[0]["value"], "1000")
+
+    # A recursion that is a loop in a cell is one in a task too, where every
+    # call is counted (#1784).
+    def test_deep_recursion_in_a_task(self):
+        for code in ("let rec down (n : u32) (x : u8) : u8 decreases n = "
+                     "if n = 0 then x else down (n - 1) (x ^ 1)",
+                     "let rec even (n : u32) : bool decreases n = "
+                     "if n = 0 then true else odd (n - 1)\n"
+                     "let rec odd (n : u32) : bool decreases n = "
+                     "if n = 0 then false else even (n - 1)"):
+            r = self.repl.run(code)
+            self.assertTrue(r["ok"], r)
+        for n, (expr, value) in enumerate((("down 20000001 6", "7"),
+                                           ("even 20000001", "false")), 1):
+            self.assertTrue(self.repl.run(f":spawn {expr}")["ok"])
+            [t] = kinds(self.repl.run(f":wait {n}"), "task")
+            self.assertEqual((t["status"], t["value"]), ("done", value))
+        # And with a record as the result, in a cell as well.
+        self.repl.run("let pair = type { a : u32; b : u32 }")
+        r = self.repl.run("let rec walk (n : u32) (x : u32) : pair "
+                          "decreases n = if n = 0 then { a = x; b = n } "
+                          "else walk (n - 1) (x ^ 1)")
+        self.assertTrue(r["ok"], r)
+        [v] = kinds(self.repl.run("walk 20000001 6"), "value")
+        self.assertEqual(v["value"], "{ a = 7; b = 0 }")
+
+    # The code a call started in stays until the call ends, however often
+    # the definition changes meanwhile (#1795).
+    def test_code_in_use_is_not_freed(self):
+        def work(k):
+            return ("let work (k : u64) : u64 requires k <= 4000000000 "
+                    "ensures result <= 100 = let s : mutable u64 = 0 in "
+                    "for i in 0 .. k invariant s <= 96 "
+                    f"do s <- (s * 31 + i) % 97 done; (s & 1) + {k}")
+        for code in (work(1),
+                     "let outer (n : u64) : u64 requires n <= 1000 = "
+                     "let s : mutable u64 = 0 in "
+                     "for i in 0 .. n invariant s <= 100 * i "
+                     "do s <- s + work 20000000 done; s"):
+            r = self.repl.run(code)
+            self.assertTrue(r["ok"], r)
+        self.assertTrue(self.repl.run(":spawn outer 60")["ok"])
+        for k in range(2, 12):
+            r = self.repl.run(":redef " + work(k))
+            self.assertTrue(r["ok"], r)
+            time.sleep(0.15)
+        [t] = kinds(self.repl.run(":wait 1"), "task")
+        self.assertEqual(t["status"], "done", t)
+
+    # The counts stay right when a call is a definition's last act: a change
+    # that does not refine gets in between two of them, and only there.
+    def test_swap_between_last_calls(self):
+        for code in ("let unit_of (a : u64) : u64 requires a < 1000 "
+                     "ensures result = 1 = 1",
+                     "let via (a : u64) : u64 requires a < 1000 "
+                     "ensures result <= 2 = unit_of a",
+                     "let sum (n : u64) : u64 requires n <= 8000000000 = "
+                     "let s : mutable u64 = 0 in "
+                     "for i in 0 .. n invariant s <= 2 * i "
+                     "do s <- s + via 5 done; s"):
+            r = self.repl.run(code)
+            self.assertTrue(r["ok"], r)
+        self.assertTrue(self.repl.run(f":spawn sum {LONG // 4}")["ok"])
+        r = self.repl.run(":redef let unit_of (a : u64) : u64 "
+                          "requires a < 1000 ensures result <= 2 = 2")
+        self.assertTrue(r["ok"], r)
+        [t] = kinds(self.repl.run(":wait 1"), "task")
+        self.assertGreater(int(t["value"]), LONG // 4)
 
     def test_refinement_swaps_into_a_running_task(self):
         task = self.spawn()

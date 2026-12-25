@@ -63,6 +63,9 @@ cc_library(
         "@llvm-project//mlir:ExecutionEngine",
         "@llvm-project//mlir:FuncDialect",
         "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:LLVMDialect",
+        "@llvm-project//mlir:SideEffectInterfaces",
+        "@llvm-project//mlir:TransformUtils",
     ],
 )
 

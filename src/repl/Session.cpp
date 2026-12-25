@@ -27,7 +27,11 @@
 #include "mlir/ExecutionEngine/ExecutionEngine.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Diagnostics.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Transforms/RegionUtils.h"
 #include "repl/Guide.h"
 #include "repl/Modules.h"
 #include "sema/Sema.h"
@@ -38,6 +42,7 @@
 #include "syntax/Lexer.h"
 #include "syntax/Parser.h"
 #include "verify/Verifier.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ExecutionEngine/Orc/Core.h"
 #include "llvm/ExecutionEngine/Orc/Mangling.h"
 #include "llvm/IR/LLVMContext.h"
@@ -89,16 +94,24 @@ static_assert(sizeof(std::atomic<int64_t>) == 8 && alignof(Gate) == 8,
 // gate, or null for a task's own expression.
 extern "C" void piaReplWait(Gate *g, Gate *from) {
   for (;;) {
-    if (!g->blocked.load(std::memory_order_seq_cst))
-      return;
-    if (from && from->blocked.load(std::memory_order_seq_cst))
+    // The gates of a set are blocked one after another, so the caller's may
+    // follow while this waits. Then the call must go on, or the caller would
+    // never drain (#1809).
+    auto mayGo = [&] {
+      return !g->blocked.load(std::memory_order_seq_cst) ||
+             (from && from->blocked.load(std::memory_order_seq_cst));
+    };
+    if (mayGo())
       return;
     g->active.fetch_sub(1, std::memory_order_seq_cst);
-    while (g->blocked.load(std::memory_order_seq_cst))
+    while (!mayGo())
       std::this_thread::yield();
     g->active.fetch_add(1, std::memory_order_seq_cst);
   }
 }
+
+// A definition as code that takes its address calls it.
+constexpr const char *kViaPrefix = "__pia_via_";
 
 // A state's storage, as the JIT sees it, and the entry point that calls an
 // expression with the states it takes (ADR 0031, "State").
@@ -194,72 +207,141 @@ void keepReachable(mlir::ModuleOp m, const std::set<std::string> &roots) {
       op.erase();
 }
 
+// If all that follows `call` in its function is to return, perhaps after
+// rebuilding a value from its results, the operations on that path, ending
+// in the return. The path may leave the call's block, so each comes with
+// what its block's arguments stand for in `map`.
+std::vector<mlir::Operation *> pathToReturn(mlir::LLVM::CallOp call,
+                                            mlir::IRMapping &map) {
+  std::vector<mlir::Operation *> path;
+  mlir::Operation *op = call->getNextNode();
+  for (unsigned jumps = 0; op;) {
+    if (mlir::isa<mlir::LLVM::ReturnOp>(op)) {
+      path.push_back(op);
+      return path;
+    }
+    if (auto br = mlir::dyn_cast<mlir::LLVM::BrOp>(op)) {
+      if (++jumps > 16)
+        return {}; // a loop that does nothing
+      mlir::Block *to = br.getDest();
+      llvm::SmallVector<mlir::Value> values;
+      for (mlir::Value v : br.getDestOperands())
+        values.push_back(map.lookupOrDefault(v));
+      for (auto [arg, v] : llvm::zip(to->getArguments(), values))
+        map.map(arg, v);
+      op = &to->front();
+      continue;
+    }
+    if (op->hasTrait<mlir::OpTrait::IsTerminator>() || op->getNumRegions() ||
+        mlir::isa<mlir::LLVM::CallOp>(op) || !mlir::isMemoryEffectFree(op))
+      return {};
+    path.push_back(op);
+    op = op->getNextNode();
+  }
+  return {};
+}
+
 // Makes every call of a definition in `defs` go through its slot: an
 // external pointer the session owns and swaps when the definition changes
 // (ADR 0031, "Live redefinition"). With `gated`, for code a task may run,
-// each call also counts itself in the callee's gate before it loads the
-// slot, and uncounts itself when it returns, so the gate counts the calls
-// that may be running older code. The definitions' internal versions become
-// visible, so the session can find their code.
+// a gate counts the calls that may be running older code. The caller counts
+// the call in before it loads the slot, and the definition counts itself
+// out where it returns. A definition whose last act is a call counts itself
+// out just before it instead, once that call is counted in: nothing is left
+// to do after the call, so a recursion that is a loop stays one (#1784).
+// The definitions' internal versions become visible, so the session can find
+// their code.
 mlir::LogicalResult callThroughSlots(mlir::ModuleOp m,
                                      const std::set<std::string> &defs,
                                      bool gated) {
   mlir::MLIRContext *ctx = m.getContext();
   mlir::OpBuilder b(ctx);
   auto ptr = mlir::LLVM::LLVMPointerType::get(ctx);
-  size_t prefix = std::strlen(kInternalPrefix);
   auto voidTy = mlir::LLVM::LLVMVoidType::get(ctx);
   auto i64 = mlir::IntegerType::get(ctx, 64),
        i32 = mlir::IntegerType::get(ctx, 32);
   auto i8 = mlir::IntegerType::get(ctx, 8);
   auto waitTy = mlir::LLVM::LLVMFunctionType::get(voidTy, {ptr, ptr});
+  // The definition a symbol is the code of, or nothing.
+  auto defOf = [&](llvm::StringRef symbol) -> std::string {
+    if (!symbol.consume_front(kInternalPrefix) || !defs.count(symbol.str()))
+      return "";
+    return symbol.str();
+  };
   auto global = [&](const std::string &name) {
     if (m.lookupSymbol(name))
       return;
+    mlir::OpBuilder::InsertionGuard guard(b);
     b.setInsertionPointToStart(m.getBody());
     build<mlir::LLVM::GlobalOp>(b, m.getLoc(), ptr, /*isConstant=*/false,
                                 mlir::LLVM::Linkage::External, name,
                                 mlir::Attribute());
   };
+  auto count = [&](mlir::Location l, const std::string &def,
+                   mlir::LLVM::AtomicBinOp op) -> mlir::Value {
+    global(kGatePrefix + def);
+    mlir::Value g =
+        build<mlir::LLVM::AddressOfOp>(b, l, ptr, kGatePrefix + def);
+    mlir::Value one =
+        build<mlir::LLVM::ConstantOp>(b, l, i64, b.getI64IntegerAttr(1));
+    build<mlir::LLVM::AtomicRMWOp>(b, l, op, g, one,
+                                   mlir::LLVM::AtomicOrdering::seq_cst);
+    return g;
+  };
   mlir::LLVM::LLVMFuncOp wait;
   if (gated) {
     b.setInsertionPointToStart(m.getBody());
     wait = build<mlir::LLVM::LLVMFuncOp>(b, m.getLoc(), kWait, waitTy);
+    // A definition whose address is taken is called without its gate, and
+    // it counts itself out. So what is handed out is a function that calls
+    // it as any other code does.
+    llvm::SmallVector<mlir::LLVM::AddressOfOp> taken;
+    m.walk([&](mlir::LLVM::AddressOfOp a) {
+      if (!defOf(a.getGlobalName()).empty() &&
+          m.lookupSymbol<mlir::LLVM::LLVMFuncOp>(a.getGlobalName()))
+        taken.push_back(a);
+    });
+    for (mlir::LLVM::AddressOfOp a : taken) {
+      std::string via = kViaPrefix + defOf(a.getGlobalName());
+      if (!m.lookupSymbol(via)) {
+        auto f = m.lookupSymbol<mlir::LLVM::LLVMFuncOp>(a.getGlobalName());
+        b.setInsertionPointAfter(f);
+        auto v = build<mlir::LLVM::LLVMFuncOp>(b, f.getLoc(), via,
+                                               f.getFunctionType(),
+                                               mlir::LLVM::Linkage::Internal);
+        b.setInsertionPointToStart(v.addEntryBlock(b));
+        auto call =
+            build<mlir::LLVM::CallOp>(b, f.getLoc(), f, v.getArguments());
+        build<mlir::LLVM::ReturnOp>(b, f.getLoc(), call.getResults());
+      }
+      a.setGlobalName(via);
+    }
   }
   std::vector<mlir::LLVM::CallOp> calls;
   m.walk([&](mlir::LLVM::CallOp c) {
     std::optional<llvm::StringRef> callee = c.getCallee();
-    if (callee && callee->starts_with(kInternalPrefix) &&
-        defs.count(callee->drop_front(prefix).str()))
+    if (callee && !defOf(*callee).empty())
       calls.push_back(c);
   });
+  llvm::DenseSet<mlir::Operation *> countedOut; // returns after a last call
   for (mlir::LLVM::CallOp c : calls) {
-    std::string def = c.getCallee()->drop_front(prefix).str();
+    std::string def = defOf(*c.getCallee());
     std::string slot = kSlotPrefix + def;
     global(slot);
     mlir::Location l = c.getLoc();
-    mlir::Value g, one;
+    auto caller = c->getParentOfType<mlir::LLVM::LLVMFuncOp>();
+    std::string self = defOf(caller.getName());
     if (gated) {
       // active += 1; if (blocked) wait (g, the caller's gate).
-      std::string gate = kGatePrefix + def;
-      global(gate);
-      mlir::Value from;
-      auto caller = c->getParentOfType<mlir::LLVM::LLVMFuncOp>();
-      llvm::StringRef cn = caller.getName();
       b.setInsertionPoint(c);
-      if (cn.starts_with(kInternalPrefix) &&
-          defs.count(cn.drop_front(prefix).str())) {
-        std::string fg = kGatePrefix + cn.drop_front(prefix).str();
-        global(fg);
-        b.setInsertionPoint(c);
-        from = build<mlir::LLVM::AddressOfOp>(b, l, ptr, fg);
-      } else {
+      mlir::Value g = count(l, def, mlir::LLVM::AtomicBinOp::add);
+      mlir::Value from;
+      if (self.empty()) {
         from = build<mlir::LLVM::ZeroOp>(b, l, ptr);
+      } else {
+        global(kGatePrefix + self);
+        from = build<mlir::LLVM::AddressOfOp>(b, l, ptr, kGatePrefix + self);
       }
-      g = build<mlir::LLVM::AddressOfOp>(b, l, ptr, gate);
-      one = build<mlir::LLVM::ConstantOp>(b, l, i64, b.getI64IntegerAttr(1));
-      build<mlir::LLVM::AtomicRMWOp>(b, l, mlir::LLVM::AtomicBinOp::add, g, one,
-                                     mlir::LLVM::AtomicOrdering::seq_cst);
       auto bp = build<mlir::LLVM::GEPOp>(b, l, ptr, i8, g,
                                          llvm::ArrayRef<mlir::LLVM::GEPArg>{8});
       auto blocked = build<mlir::LLVM::LoadOp>(b, l, i32, bp, /*alignment=*/4);
@@ -278,27 +360,57 @@ mlir::LogicalResult callThroughSlots(mlir::ModuleOp m,
       build<mlir::LLVM::CondBrOp>(b, l, isBlocked, slow, cont);
     }
     b.setInsertionPoint(c);
-    auto addr = build<mlir::LLVM::AddressOfOp>(b, c.getLoc(), ptr, slot);
-    auto fp =
-        build<mlir::LLVM::LoadOp>(b, c.getLoc(), ptr, addr, /*alignment=*/8);
+    auto addr = build<mlir::LLVM::AddressOfOp>(b, l, ptr, slot);
+    auto fp = build<mlir::LLVM::LoadOp>(b, l, ptr, addr, /*alignment=*/8);
     fp.setOrdering(mlir::LLVM::AtomicOrdering::acquire);
     llvm::SmallVector<mlir::Value> operands{fp};
     operands.append(c.getArgOperands().begin(), c.getArgOperands().end());
-    auto call = build<mlir::LLVM::CallOp>(b, c.getLoc(),
-                                          c.getCalleeFunctionType(), operands);
+    auto call =
+        build<mlir::LLVM::CallOp>(b, l, c.getCalleeFunctionType(), operands);
     c.replaceAllUsesWith(call.getResults());
     c.erase();
+    if (self.empty())
+      continue;
+    mlir::IRMapping map;
+    std::vector<mlir::Operation *> path = pathToReturn(call, map);
+    if (path.empty())
+      continue;
     if (gated) {
-      b.setInsertionPointAfter(call);
-      build<mlir::LLVM::AtomicRMWOp>(b, l, mlir::LLVM::AtomicBinOp::sub, g, one,
-                                     mlir::LLVM::AtomicOrdering::seq_cst);
+      b.setInsertionPoint(call);
+      count(l, self, mlir::LLVM::AtomicBinOp::sub);
+    }
+    if (path.back()->getBlock() == call->getBlock()) {
+      countedOut.insert(path.back());
+      continue;
+    }
+    // Other paths may meet this one at the return, so it gets its own. That
+    // also shows LLVM the last call for what it is.
+    mlir::Operation *end = call->getBlock()->getTerminator();
+    b.setInsertionPoint(end);
+    mlir::Operation *last = nullptr;
+    for (mlir::Operation *op : path)
+      last = op->getBlock() == call->getBlock() ? op : b.clone(*op, map);
+    countedOut.insert(last);
+    end->erase();
+  }
+  if (gated) {
+    mlir::IRRewriter rewriter(ctx);
+    for (const std::string &def : defs) {
+      auto f = m.lookupSymbol<mlir::LLVM::LLVMFuncOp>(kInternalPrefix + def);
+      if (!f || f.isExternal())
+        continue;
+      (void)mlir::eraseUnreachableBlocks(rewriter, f->getRegions());
+      f.walk([&](mlir::LLVM::ReturnOp ret) {
+        if (countedOut.contains(ret))
+          return;
+        b.setInsertionPoint(ret);
+        count(ret.getLoc(), def, mlir::LLVM::AtomicBinOp::sub);
+      });
     }
   }
   for (const std::string &def : defs)
-    if (auto f =
-            m.lookupSymbol<mlir::LLVM::LLVMFuncOp>(kInternalPrefix + def)) {
+    if (auto f = m.lookupSymbol<mlir::LLVM::LLVMFuncOp>(kInternalPrefix + def))
       f.setLinkage(mlir::LLVM::Linkage::External);
-    }
   return mlir::success();
 }
 
@@ -877,7 +989,13 @@ struct Session::Impl {
   // them.
   std::map<std::string, std::unique_ptr<std::atomic<void *>>> slots;
   std::map<std::string, std::unique_ptr<Gate>> gates;
-  std::vector<std::shared_ptr<mlir::ExecutionEngine>> engines;
+  struct Installed {
+    std::shared_ptr<mlir::ExecutionEngine> engine;
+    // Once a newer engine took the slots over: the tasks that ran then,
+    // which may still be in a call of this one's code.
+    std::optional<std::set<unsigned>> inside;
+  };
+  std::vector<Installed> engines;
   struct Task;
   std::vector<std::unique_ptr<Task>> tasks;
   unsigned taskCount = 0;
@@ -2241,7 +2359,7 @@ struct Session::Impl {
     for (Gate *g : held)
       g->blocked.store(0, std::memory_order_seq_cst);
     reapEngines();
-    engines.push_back(engine);
+    engines.push_back({engine, std::nullopt});
     return true;
   }
 
@@ -2399,24 +2517,31 @@ struct Session::Impl {
     return out;
   }
 
-  // Frees the engines no running task uses. The newest one stays, since
-  // the slots point into it.
+  // Before a new engine is installed, frees the older ones that no running
+  // task can be in. A task enters an engine's code through the slots, so a
+  // task that ran when the slots moved on may be in a call of it until the
+  // task ends, and one that started later never is.
   void reapEngines() {
-    std::set<mlir::ExecutionEngine *> used;
-    for (const auto &t : tasks)
-      if (!t->done.load(std::memory_order_acquire))
-        used.insert(t->engine.get());
-    for (auto &t : tasks)
-      if (t->done.load(std::memory_order_acquire) && t->thread.joinable())
+    std::set<unsigned> running;
+    for (auto &t : tasks) {
+      if (!t->done.load(std::memory_order_acquire)) {
+        running.insert(t->id);
+        continue;
+      }
+      if (t->thread.joinable())
         t->thread.join();
-    for (auto &t : tasks)
-      if (t->done.load(std::memory_order_acquire))
-        t->engine.reset();
-    std::vector<std::shared_ptr<mlir::ExecutionEngine>> keep;
-    for (auto &e : engines)
-      if (used.count(e.get()))
-        keep.push_back(e);
-    engines = std::move(keep);
+      t->engine.reset();
+    }
+    for (Installed &e : engines) {
+      if (!e.inside) {
+        e.inside = running;
+        continue;
+      }
+      for (auto it = e.inside->begin(); it != e.inside->end();)
+        it = running.count(*it) ? std::next(it) : e.inside->erase(it);
+    }
+    llvm::erase_if(engines,
+                   [](const Installed &e) { return e.inside->empty(); });
   }
 
   // Instances of a static at a type that changed start again: their layout
