@@ -1,0 +1,33 @@
+@trusted
+module Files.Drop : Files
+
+(* Each export but `plain` and `reads` rests on `drop`, which assumes what
+   it ensures, and no text here calls it (#1731). *)
+interface Files = sig
+  let scope : (x : u8) -> u8
+  let field : (x : u8) -> u8
+  let payload : (x : u8) -> u8
+  let replaced : (x : u8) -> u8
+  let temporary : (x : u8) -> u8
+  let through : (x : u8) -> u8
+  let plain : (x : u8) -> u8
+end
+
+let file = type { fd : u8 }
+let drop (h : moved file) : unit
+  ensures h.fd = 7
+= assume (h.fd = 7); ()
+let pair = type { left : file; n : u8 }
+let maybe = type | No | Yes of file
+
+let open_it (x : u8) : file = { fd = x }
+let some (x : u8) : maybe = Yes (open_it x)
+
+let scope (x : u8) : u8 = let k : file = { fd = x } in x
+let field (x : u8) : u8 = let p : pair = { left = open_it x; n = x } in p.n
+let payload (x : u8) : u8 = (match some x with | No -> 0 | Yes _ -> 1)
+let replaced (x : u8) : u8 =
+  let k : mutable file = open_it x in k <- open_it 1; x
+let temporary (x : u8) : u8 = (open_it x).fd
+let through (x : u8) : u8 = scope x
+let plain (x : u8) : u8 = x

@@ -75,6 +75,15 @@ bool emitCheckingStacks(llvm::Module &m, llvm::TargetMachine &tm,
                         llvm::raw_pwrite_stream &os, bool assembly,
                         std::string &error);
 
+// Whether `piac -g` gave the module debug info.
+bool hasDebugInfo(const llvm::Module &m);
+
+// Emits a module that has it, as TargetMachine::addPassesToEmitFile does
+// but for one pass that loses debug records.
+bool emitWithDebugInfo(llvm::Module &m, llvm::TargetMachine &tm,
+                       llvm::raw_pwrite_stream &os, bool assembly,
+                       std::string &error);
+
 } // namespace pia::codegen
 
 #endif // PIA_CODEGEN_STACKCHECK_H

@@ -1,0 +1,36 @@
+(* A local that is given a value computed before (#1853): the debugger
+   shows it from the assignment on, not from where the value was computed.
+   debugger_test.sh stops in `main` and prints `m` and `p`.
+// RUN: piac --emit=llvm --no-lint -g -O0 %s | FileCheck %s
+// `b`'s 3 is stored to `m`'s slot after the 5 is, a branch stores what it
+// assigns and nothing else, and what the `if` leaves is stored after it.
+// CHECK: define internal i32 @__pia_main()
+// CHECK: %[[B:[0-9]+]] = call i32 @seen(i32 3)
+// CHECK: call i32 @seen(i32 1)
+// CHECK: %[[FIVE:[0-9]+]] = call i32 @seen(i32 5)
+// CHECK-NEXT: store i32 %[[FIVE]], ptr %[[M:[0-9]+]],
+// CHECK-NEXT: store i32 %[[B]], ptr %[[M]],
+// CHECK-NEXT: %[[C:[0-9]+]] = call i32 @seen(i32 %[[B]])
+// CHECK: %[[IF:[0-9]+]] = select i1
+// CHECK-NEXT: br i1
+// CHECK: store i32 %[[C]], ptr %[[M]],
+// CHECK-NEXT: br label
+// CHECK: store i32 %[[IF]], ptr %[[M]],
+// CHECK-NEXT: call i32 @seen(i32 %[[IF]])
+*)
+let point = type { x : u32; y : u32 }
+
+let seen (n : u32) : u32 ensures result = n = n
+
+let main () : i32 =
+  let b = seen 3 in
+  let m : mutable u32 = seen 1 in
+  m <- seen 5;
+  m <- b;
+  let c = seen m in
+  if c = 9 then m <- c else ();
+  let d = seen m in
+  let p : mutable point = { x = b; y = 7 } in
+  p <- { x = p.y; y = p.x };
+  let e = seen p.x in
+  if d = 3 && e = 7 then 0 else 1
