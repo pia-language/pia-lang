@@ -75,6 +75,9 @@ Rule axiomNeverApplies();
 // unless it says `@allow(trivial_model)`.
 Rule trivialModel();
 
+// #1741: a type's attributes come after it; one before the '=' was ignored.
+Rule typeAttributesAfter();
+
 } // namespace pia::migrate
 
 #endif // PIA_MIGRATE_RULES_RULES_H

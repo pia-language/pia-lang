@@ -7,11 +7,13 @@ load("//tests/lit:lit.bzl", "lit_tests")
 lit_tests(
     name = "debug_tests",
     srcs = [
+        "assigned.pia",
         "box.pia",
         "facts.pia",
         "imported_generic.pia",
         "kernel.pia",
         "lines.pia",
+        "places.pia",
         "simd.pia",
         "spreads.pia",
         "types.pia",
@@ -40,12 +42,15 @@ sh_test(
 )
 
 exports_files([
+    "assigned.c",
+    "assigned.pia",
     "box.pia",
     "box_main.c",
     "simd.pia",
     "simd_main.c",
     "debugger_test.sh",
     "lines_main.c",
+    "places.pia",
     "shapes.pia",
     "smooth.pia",
     "types.pia",

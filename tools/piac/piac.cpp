@@ -2958,6 +2958,8 @@ int main(int argc, char **argv) {
       irgenOptions.embeds = embedOptions;
       irgenOptions.resolvedEmbeds = &cg.embeds;
       irgenOptions.debugNames = cg.debugInfo;
+      irgenOptions.debugPlaces = cg.debugInfo && cg.optLevel == 0;
+      irgenOptions.debugSets = cg.debugInfo && cg.optLevel > 0;
       irgenOptions.moduleState = &moduleState;
       if (test.enabled) {
         irgenOptions.entryPoints = pia::testmode::callers(runCases);

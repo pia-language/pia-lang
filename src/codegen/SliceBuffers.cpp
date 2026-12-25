@@ -421,6 +421,12 @@ mlir::LogicalResult splitSliceBuffers(mlir::ModuleOp module) {
   mlir::populateReturnOpTypeConversionPattern(patterns, types);
   mlir::scf::populateSCFStructuralTypeConversionsAndLegality(types, patterns,
                                                              target);
+  // The debugger has no description of a buffer of slices, so a local that
+  // holds one is not shown.
+  module.walk([&](DebugLocalOp op) {
+    if (!types.isLegal(op.getOperation()))
+      op.erase();
+  });
   if (mlir::failed(
           mlir::applyPartialConversion(module, target, std::move(patterns))))
     return mlir::failure();

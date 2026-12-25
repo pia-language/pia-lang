@@ -635,47 +635,69 @@ void bindSupportEagerly(llvm::Module &m) {
       f.addFnAttr(llvm::Attribute::NonLazyBind);
 }
 
+// TargetMachine::addPassesToEmitFile, with ReadFrames before the printer and
+// WriteDepths after it when `frames` is given, and with debug info without the pass that drops
+// repeated records: on x86-64 it does not see the instruction references
+// between them, so it drops one that ends an old value (#1858).
+static bool emit(llvm::Module &m, llvm::TargetMachine &tm,
+                 llvm::raw_pwrite_stream &os, bool assembly, Frames *frames,
+                 std::string &error) {
+  llvm::legacy::PassManager pm;
+  auto *info = new llvm::MachineModuleInfoWrapperPass(&tm);
+  auto &impl = static_cast<llvm::CodeGenTargetMachineImpl &>(tm);
+  llvm::TargetPassConfig *config = impl.createPassConfig(pm);
+  if (hasDebugInfo(m))
+    config->disablePass(&llvm::RemoveRedundantDebugValuesID);
+  pm.add(config);
+  pm.add(info);
+  llvm::TargetLibraryInfoImpl tlii(tm.getTargetTriple(), tm.Options.VecLib);
+  pm.add(new llvm::TargetLibraryInfoWrapperPass(tlii));
+  pm.add(new llvm::RuntimeLibraryInfoWrapper(tm.Options.MCOptions.ABIName,
+                                             tm.Options.VecLib));
+  if (config->addISelPasses()) {
+    error = "the target cannot emit an object file";
+    return false;
+  }
+  config->addMachinePasses();
+  config->setInitialized();
+  if (frames)
+    pm.add(new ReadFrames(*frames));
+  if (tm.addAsmPrinter(pm, os, nullptr,
+                       assembly ? llvm::CodeGenFileType::AssemblyFile
+                                : llvm::CodeGenFileType::ObjectFile,
+                       info->getMMI().getContext())) {
+    error = "the target cannot emit an object file";
+    return false;
+  }
+  // Finalized before the printer, since a pass manager finalizes its passes
+  // last to first.
+  if (frames)
+    pm.add(new WriteDepths(*frames, error));
+  pm.add(llvm::createFreeMachineFunctionPass());
+  pm.run(m);
+  return true;
+}
+
+bool hasDebugInfo(const llvm::Module &m) {
+  return m.getNamedMetadata("llvm.dbg.cu") != nullptr;
+}
+
+bool emitWithDebugInfo(llvm::Module &m, llvm::TargetMachine &tm,
+                       llvm::raw_pwrite_stream &os, bool assembly,
+                       std::string &error) {
+  return emit(m, tm, os, assembly, nullptr, error);
+}
+
 bool emitCheckingStacks(llvm::Module &m, llvm::TargetMachine &tm,
                         llvm::raw_pwrite_stream &os, bool assembly,
                         std::string &error) {
-  // TargetMachine::addPassesToEmitFile, with ReadFrames before the printer.
   // Nothing reaches `os` until every bound holds, which is known only once
   // the whole module is laid out.
   Frames frames;
   llvm::SmallVector<char, 0> object;
   llvm::raw_svector_ostream laidOut(object);
-  {
-    llvm::legacy::PassManager pm;
-    auto *info = new llvm::MachineModuleInfoWrapperPass(&tm);
-    auto &impl = static_cast<llvm::CodeGenTargetMachineImpl &>(tm);
-    llvm::TargetPassConfig *config = impl.createPassConfig(pm);
-    pm.add(config);
-    pm.add(info);
-    llvm::TargetLibraryInfoImpl tlii(tm.getTargetTriple(), tm.Options.VecLib);
-    pm.add(new llvm::TargetLibraryInfoWrapperPass(tlii));
-    pm.add(new llvm::RuntimeLibraryInfoWrapper(tm.Options.MCOptions.ABIName,
-                                               tm.Options.VecLib));
-    if (config->addISelPasses()) {
-      error = "the target cannot emit an object file";
-      return false;
-    }
-    config->addMachinePasses();
-    config->setInitialized();
-    pm.add(new ReadFrames(frames));
-    if (tm.addAsmPrinter(pm, laidOut, nullptr,
-                         assembly ? llvm::CodeGenFileType::AssemblyFile
-                                  : llvm::CodeGenFileType::ObjectFile,
-                         info->getMMI().getContext())) {
-      error = "the target cannot emit an object file";
-      return false;
-    }
-    // Finalized before the printer, since a pass manager finalizes its
-    // passes last to first.
-    pm.add(new WriteDepths(frames, error));
-    pm.add(llvm::createFreeMachineFunctionPass());
-    pm.run(m);
-  }
-  if (!check(m, frames, error) || !error.empty())
+  if (!emit(m, tm, laidOut, assembly, &frames, error) ||
+      !check(m, frames, error) || !error.empty())
     return false;
   os.write(object.data(), object.size());
   return true;
