@@ -4,6 +4,7 @@
 
 #include <optional>
 
+#include "CaseFile.h"
 #include "support/Cat.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
@@ -30,6 +31,23 @@ const llvm::StringMap<Setter> &flags() {
        [](RunOptions &o, llvm::StringRef) { o.runProved = true; }},
       {"--dump-cases",
        [](RunOptions &o, llvm::StringRef) { o.dumpCases = true; }},
+      {"--runs=",
+       [](RunOptions &o, llvm::StringRef v) {
+         if (v.getAsInteger(10, o.runs) || o.runs == 0)
+           o.badFlag = "--runs needs a number of runs, at least 1";
+       }},
+      {"--shrink-budget=",
+       [](RunOptions &o, llvm::StringRef v) {
+         if (v.getAsInteger(10, o.shrinkBudget))
+           o.badFlag = "--shrink-budget needs a number of replays, or 0 to "
+                       "report the first failing row as it was drawn";
+       }},
+      {"--cases=",
+       [](RunOptions &o, llvm::StringRef v) {
+         o.casesDir = v.rtrim('/').str();
+         if (o.casesDir.empty())
+           o.badFlag = "--cases needs the directory of the case files";
+       }},
       {"--harness=",
        [](RunOptions &o, llvm::StringRef v) { o.harnessPath = v.str(); }},
       {"--test-object=",
@@ -64,11 +82,19 @@ bool writeFile(llvm::StringRef path, llvm::StringRef text,
 }
 
 std::string where(llvm::StringRef file, const RunCase &c) {
+  // A row's place is its line of the case file.
+  if (c.loc.origin)
+    if (const syntax::SourceOrigin *o = syntax::sourceOrigin(c.loc.origin))
+      return cat(o->file, ":", o->line, ":", o->column, ": ");
   return llvm::formatv("{0}:{1}:{2}: ", file, c.loc.line, c.loc.column);
 }
 
 // `case 3: 'f' (u16)`: the case, and its overload when f has several.
 std::string named(const RunCase &c) {
+  if (c.isRow())
+    return cat("row ", c.number, " of the property '", c.function, "'");
+  if (c.isProperty())
+    return cat("the property '", c.function, "'");
   std::string s =
       llvm::formatv("{0} {1}: '{2}'", c.label(), c.number, c.function);
   if (!c.overload.empty())
@@ -184,10 +210,105 @@ void reportLaw(const RunCase &c, const std::string &here, const std::string &at,
   out << ": " << returned(c) << "\n";
 }
 
+std::string count(unsigned long long n, const char *what) {
+  return cat(n, " ", what, n == 1 ? "" : "s");
+}
+
+// `lo = 3, hi = 5`, from the harness's tab-separated values.
+std::string row(const RunCase &c) {
+  std::string s;
+  for (char ch : c.observed)
+    s += ch == '\t' ? std::string(", ") : std::string(1, ch);
+  return s.empty() ? "no inputs" : s;
+}
+
+// What a report counts a line as.
+enum class Tally { Held, Failed, Undecided, Unproved };
+
+// One property's line, and the lint on a requires that refuses most rows.
+Tally reportProperty(const RunCase &c, const std::string &here,
+                     llvm::raw_ostream &out) {
+  const Property &p = c.property;
+  if (!p.run) {
+    out << here << "proved: " << named(c)
+        << (c.isRow() ? " holds, so it is not run\n"
+                      : " holds for every input, so it is not run\n");
+    return Tally::Held;
+  }
+  bool unproved = p.proof == Proof::Unproved;
+  unsigned long long ran = p.held + p.undecided;
+  std::string counts =
+      cat(count(p.discarded, "row"), " discarded, seed ", p.seed);
+  if (p.fellBack)
+    counts += cat(", a type's witness used in ", count(p.fellBack, "run"));
+  if (c.verdict == "fail" || c.verdict == "stopped") {
+    out << here << "failed: " << named(c)
+        << (c.verdict == "fail" ? " does not hold at "
+                                : " stopped the program at ")
+        << row(c);
+    if (!c.isRow()) {
+      out << " [run " << ran + 1 << "; " << counts;
+      if (p.replays)
+        out << "; made smaller in " << count(p.replays, "replay");
+      out << "]";
+    }
+    out << "\n";
+    // One line to paste into the REPL.
+    if (std::optional<std::string> call = callToPaste(c))
+      out << "  call: " << *call << "\n";
+    return Tally::Failed;
+  }
+  if (c.isRow()) {
+    if (p.held)
+      out << here << (unproved ? "unproved" : "passed") << ": " << named(c)
+          << " held\n";
+    else if (p.undecided)
+      out << here << "skipped: " << named(c) << " was not decided, since "
+          << undecidedBecause(c.verdict, "its ensures") << "\n";
+    else
+      out << here << "skipped: " << named(c)
+          << " does not meet its requires, so it checks nothing\n";
+    return !p.held    ? Tally::Undecided
+           : unproved ? Tally::Unproved
+                      : Tally::Held;
+  }
+  bool some = p.held > 0;
+  out << here
+      << (unproved ? "unproved"
+          : some   ? "passed"
+                   : "skipped")
+      << ": " << named(c);
+  if (some)
+    out << " held in " << count(p.held, "run");
+  else if (p.undecided)
+    out << " was not decided in " << count(p.undecided, "run") << ", since "
+        << undecidedBecause(c.verdict, "its ensures");
+  else
+    out << " was not run: no row met its requires";
+  out << " [" << counts;
+  if (some && p.undecided)
+    out << "; " << count(p.undecided, "run") << " decided nothing";
+  if (!c.partial.empty())
+    out << "; a clause of its ensures is not checked: " << c.partial;
+  if (unproved)
+    out << "; the runs are evidence, and it is still not proved";
+  else if (!p.restsOn.empty())
+    out << "; its proof rests on " << p.restsOn;
+  out << "]\n";
+  // More than nine in ten rows refused.
+  if (p.discarded > 9 * ran)
+    out << here << "warning: the requires of '" << c.function << "' refuses "
+        << p.discarded << " of the " << p.discarded + ran
+        << " rows drawn; say the bound in a parameter's type, or give the "
+           "parameter a generator that meets it with 'G.using' "
+           "[discarding_property]\n";
+  return unproved ? Tally::Unproved : some ? Tally::Held : Tally::Undecided;
+}
+
 // Prints one line per case and the summary. Returns whether a case failed.
 bool report(const std::vector<RunCase> &cases, llvm::StringRef file,
             llvm::raw_ostream &out) {
-  size_t held = 0, failed = 0, undecided = 0;
+  size_t held = 0, failed = 0, undecided = 0, unproved = 0;
   for (const RunCase &c : cases) {
     std::string at = describe(c);
     std::string here = where(file, c);
@@ -195,6 +316,23 @@ bool report(const std::vector<RunCase> &cases, llvm::StringRef file,
       ++undecided;
       out << here << "skipped: " << named(c)
           << " cannot be checked at run time: " << c.unrunnable << "\n";
+      continue;
+    }
+    if (c.isProperty() && (!c.property.run || !c.verdict.empty())) {
+      switch (reportProperty(c, here, out)) {
+      case Tally::Held:
+        ++held;
+        break;
+      case Tally::Failed:
+        ++failed;
+        break;
+      case Tally::Undecided:
+        ++undecided;
+        break;
+      case Tally::Unproved:
+        ++unproved;
+        break;
+      }
       continue;
     }
     if (c.verdict.empty()) {
@@ -244,9 +382,51 @@ bool report(const std::vector<RunCase> &cases, llvm::StringRef file,
       out << ", which breaks its ensures\n";
   }
   out << llvm::formatv("{0} run cases: {1} passed, {2} failed, {3} not "
-                       "decided\n",
+                       "decided",
                        cases.size(), held, failed, undecided);
+  if (unproved)
+    out << ", " << unproved << " unproved";
+  out << "\n";
   return failed > 0;
+}
+
+// Adds each failing row that is new to the file's case file, so that every
+// later build checks it.
+bool keepRows(const std::vector<RunCase> &cases, llvm::StringRef file,
+              const RunOptions &options, llvm::raw_ostream &out,
+              llvm::raw_ostream &err) {
+  std::vector<std::string> calls;
+  for (const RunCase &c : cases) {
+    bool drawn = c.isProperty() ? !c.isRow() : !c.seed.empty() && !c.law();
+    if (drawn && (c.verdict == "fail" || c.verdict == "stopped"))
+      if (std::optional<std::string> call = failingCall(c))
+        calls.push_back(std::move(*call));
+  }
+  if (calls.empty())
+    return true;
+  std::string path = caseFilePath(options.casesDir, file.str());
+  std::string text;
+  if (llvm::sys::fs::exists(path)) {
+    llvm::ErrorOr<std::unique_ptr<llvm::MemoryBuffer>> had =
+        llvm::MemoryBuffer::getFile(path);
+    // Never written over when it cannot be read.
+    if (!had) {
+      err << "piac: cannot read " << path << "\n";
+      return false;
+    }
+    text = (*had)->getBuffer().str();
+  }
+  size_t added = appendRows(text, file.str(), calls);
+  if (!added)
+    return true;
+  if (llvm::sys::fs::create_directories(options.casesDir)) {
+    err << "piac: cannot make the directory " << options.casesDir << "\n";
+    return false;
+  }
+  if (!writeFile(path, text, err))
+    return false;
+  out << "wrote " << count(added, "row") << " to " << path << "\n";
+  return true;
 }
 
 } // namespace
@@ -266,8 +446,16 @@ int run(std::vector<RunCase> &cases, const RunOptions &options,
         llvm::raw_ostream &out, llvm::raw_ostream &err) {
   if (options.dumpCases)
     for (const RunCase &c : cases) {
-      out << where(file, c) << c.label() << " " << c.number << " of '"
-          << c.function << "'";
+      out << where(file, c) << c.label();
+      if (!c.isProperty())
+        out << " " << c.number << " of";
+      out << " '" << c.function << "'";
+      if (c.isProperty()) {
+        out << ": " << (c.property.runs ? c.property.runs : options.runs)
+            << " runs, sizes 0 to " << c.property.maxSize << ", seed "
+            << c.property.seed << "\n";
+        continue;
+      }
       if (!c.overload.empty())
         out << " (" << c.overload << ")";
       out << ": run at " << describe(c);
@@ -277,7 +465,7 @@ int run(std::vector<RunCase> &cases, const RunOptions &options,
     }
   bool runnable = false;
   for (const RunCase &c : cases)
-    runnable |= c.unrunnable.empty();
+    runnable |= c.unrunnable.empty() && (!c.isProperty() || c.property.run);
 
   // With --harness, the harness and the object are only written, for a
   // build system to link and run (the pia_test rule).
@@ -293,13 +481,18 @@ int run(std::vector<RunCase> &cases, const RunOptions &options,
     // Written after the object: codegen says which cases it cannot check.
     // The harness has no word for those, so the build's log does.
     for (const RunCase &c : cases)
-      if (!c.unrunnable.empty())
+      if (c.isProperty() && !c.property.run)
+        reportProperty(c, where(file, c), out);
+      else if (!c.unrunnable.empty())
         out << where(file, c) << "skipped: " << named(c)
             << " cannot be checked at run time: " << c.unrunnable << "\n";
       else if (!c.partial.empty())
         out << where(file, c) << "note: a clause of " << named(c)
             << " is not checked at run time: " << c.partial << "\n";
-    return writeFile(options.harnessPath, harness(cases), err) ? 0 : 2;
+    return writeFile(options.harnessPath,
+                     harness(cases, options.runs, options.shrinkBudget), err)
+               ? 0
+               : 2;
   }
 
   std::string printed;
@@ -313,14 +506,18 @@ int run(std::vector<RunCase> &cases, const RunOptions &options,
     llvm::sys::path::append(object, "test.o");
     if (int rc = compile(object.str().str()))
       return rc;
-    std::optional<std::string> output =
-        buildAndRun(dir.path, harness(cases), options, object, err);
+    std::optional<std::string> output = buildAndRun(
+        dir.path, harness(cases, options.runs, options.shrinkBudget), options,
+        object, err);
     if (!output)
       return 1;
     printed = std::move(*output);
   }
   readVerdicts(cases, printed);
-  return report(cases, file, out) ? 1 : 0;
+  bool bad = report(cases, file, out);
+  if (!options.casesDir.empty() && !keepRows(cases, file, options, out, err))
+    return 2;
+  return bad ? 1 : 0;
 }
 
 } // namespace pia::testmode

@@ -1,0 +1,13 @@
+(* A property the solver gives up on under check_cases_test's budget. *)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb
+import Pia.Test.Gen.Gen as G
+
+let cubes (x : int{1..65535}) (y : int{1..65535}) : bool
+  ensures result = false
+= let a : u64 = x in
+  let b : u64 = y in
+  a * a * a + b * b * b = 3000000021
+
+@test G.check cubes

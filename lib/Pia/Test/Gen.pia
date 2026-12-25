@@ -71,6 +71,17 @@
      functions below that the metaprograms call at expansion time (ADR
      0093, step 3; ADR 0097), which this module's interface carries.
 
+   - check f: a property over random values (ADR 0101, section 1). f is a
+     lemma or a function, and the property is its own contract. piac
+     proves f first, as always, and `piac --test` runs f on drawn values
+     only when that proof rests on something trusted, such as an extern's
+     contract, or the solver gave up. check_with f opts takes `runs n`,
+     `max_size n`, `seed n`, and `using "p" gen`, which draws the
+     parameter p with the function gen (src, size) in place of its type's
+     generator. The file imports Pia.Test.Arb, which the code written
+     here names; this module does not, so that a file which only lists
+     cases need not either.
+
    A call's argument that names an overloaded function, such as an
    imported `Pia.Core.Bit.bit_floor`, runs the call for each overload, and
    the lemmas are named after `symbol f`, `bit_floor_u16`. *)
@@ -90,6 +101,13 @@ interface Gen = sig
   let meta cases_with : list
   let meta over : list
   let meta budget : list
+  let meta check : list
+  let meta check_with : list
+  let meta check_row : list
+  let meta property_of : list
+  let meta runs : list
+  let meta max_size : list
+  let meta using : list
   (* The helpers they call, which an exported definition must list. *)
   let meta has : bool
   let meta dedupe : list
@@ -163,6 +181,10 @@ interface Gen = sig
   let meta sampled : list
   let meta rows_with : list
   let meta one_case_s : list
+  let meta written : list
+  let meta unread : list
+  let meta after : string
+  let meta case_lemma : syntax
   (* The proved functions they call at expansion time (ADR 0097). *)
   let cover : (sizes : [u8]) -> (subs : [u8]) -> (inc : [u16]) -> (rows_max : u16) -> (look : u32) -> (bv : u32) -> (fill : u32) -> (fuel : u32) -> (mem : inout mutable [u8]) -> [u16; 4096]
     requires look <= 65536 && bv <= 70000 && fill <= 2000000 && fuel <= 100000000
@@ -323,8 +345,24 @@ let meta is_imported (f : syntax) : bool =
   let rt = return_type f in
   kind body = "Unit" && kind rt <> "UnitType" && (kind rt = "TypeName" && name rt = "unit") = false
 let meta one_case (f : syntax) (k : int) (row : list) : list = one_case_s f k row (0 - 1)
-(* A sampled row's lemmas carry the seed it was drawn from as
-   @case(kind, f, k, seed); sd < 0 for a row that was not sampled. *)
+(* f's parameters that a call may write, `inout` or `out`, by name. In f's
+   ensures such a parameter is its value after the call, and `old p` the
+   one before. *)
+let meta written (f : syntax) : list =
+  let ps = filter (let (p) => kind p = "Param") (children (nth (children f) 0)) in
+  map (let (p) => name p) (filter (let (p) => access p <> "in") ps)
+(* The `out` ones: what they hold before the call is not an input. *)
+let meta unread (f : syntax) : list =
+  let ps = filter (let (p) => kind p = "Param") (children (nth (children f) 0)) in
+  map (let (p) => name p) (filter (let (p) => access p = "out") ps)
+let meta after (p : string) : string = concat p "_after"
+(* The lemma n of row k, tagged @case(what, f, k). A sampled row's lemmas
+   carry the seed it was drawn from as @case(what, f, k, seed); sd < 0 for
+   a row that was not sampled. *)
+let meta case_lemma (what : string) (f : syntax) (k : int) (sd : int) (n : string) (ps : list) (pre : syntax) (post : syntax) : syntax =
+  let fname = name f in
+  if sd < 0 then `( let lemma $n $ps : unit @case($what, $fname, $k) requires $pre ensures $post = () )
+  else `( let lemma $n $ps : unit @case($what, $fname, $k, $sd) requires $pre ensures $post = () )
 let meta one_case_s (f : syntax) (k : int) (row : list) (sd : int) : list =
   let fname = name f in
   let sym = symbol f in
@@ -336,57 +374,42 @@ let meta one_case_s (f : syntax) (k : int) (row : list) (sd : int) : list =
     (let pins = conj (map (let (kv) => let p = nth kv 0 in let v = nth kv 1 in `( $p = $v )) env) in
      let pre = if length known = 1 then pins else `( $pins && $(conj hyps) ) in
      let ps = map (let (pt) => param (nth pt 0) (nth pt 1)) (zip (params f) (param_types f)) in
+     let own = filter (let (p) => kind p = "Param") (children (nth (children f) 0)) in
      let res = concat fname "_result" in
      let ret = return_type f in
      let sn = concat (concat sym "_spec_") k in
      let cn = concat (concat sym "_case_") k in
-     let spec = if sd < 0 then `( let lemma $sn $ps : unit @case(spec, $fname, $k)
-                     requires $pre
-                     ensures (exists ($res : $ret). $(subst (conclusion f) "result" res))
-                   = () )
-                 else `( let lemma $sn $ps : unit @case(spec, $fname, $k, $sd)
-                     requires $pre
-                     ensures (exists ($res : $ret). $(subst (conclusion f) "result" res))
-                   = () ) in
+     let outs = written f in
+     (* Some result, and some final value of each parameter f writes. *)
+     let met = fold (let (e) (p) => subst_after e p (after p))
+                    (subst (conclusion f) "result" res) outs in
+     let some = fold (let (e) (pt) =>
+                        let p = nth pt 0 in let t = nth pt 1 in
+                        if has outs p then (let q = after p in `( exists ($q : $t). $e )) else e)
+                     `( exists ($res : $ret). $met ) (zip (params f) (param_types f)) in
+     let spec = case_lemma "spec" f k sd sn ps pre some in
      let call = make_call fname (params f) in
-     let oracle = if sd < 0 then `( let lemma $cn $ps : unit @case(oracle, $fname, $k)
-                       requires $pre
-                       ensures $(subst (conclusion f) "result" call)
-                     = () )
-                 else `( let lemma $cn $ps : unit @case(oracle, $fname, $k, $sd)
-                       requires $pre
-                       ensures $(subst (conclusion f) "result" call)
-                     = () ) in
+     (* A lemma has no parameter to write, so the oracle of a function that
+        writes one is a function that makes the call. *)
+     let oracle = if length outs = 0 then case_lemma "oracle" f k sd cn ps pre (subst (conclusion f) "result" call)
+                  else if sd < 0 then `( let $cn $own : $ret @case(oracle, $fname, $k) requires $pre ensures $(conclusion f) = $call )
+                  else `( let $cn $own : $ret @case(oracle, $fname, $k, $sd) requires $pre ensures $(conclusion f) = $call ) in
      (* A run case (ADR 0093): `piac --test` calls f at the row's inputs
         and checks its ensures, with f_result bound to what it returned,
         at run time. An extern's oracle can only be decided that way, so
         its case is `run`. A proved function's is `compiled`, which checks
         what codegen made of it, and is run only under `--run-proved`.
         Only a row whose requires the constants decide is run, since the
-        harness calls f with no proof of its precondition. *)
+        harness calls f with no proof of its precondition. Its parameters
+        are f's own, with `inout`, for the caller piac makes of it. *)
      let rn = concat (concat sym "_run_") k in
-     let ps2 = concat ps [param res ret] in
-     let run = if sd < 0 then `( let lemma $rn $ps2 : unit @case(run, $fname, $k)
-                    requires $pins
-                    ensures $(subst (conclusion f) "result" res)
-                  = () )
-                 else `( let lemma $rn $ps2 : unit @case(run, $fname, $k, $sd)
-                    requires $pins
-                    ensures $(subst (conclusion f) "result" res)
-                  = () ) in
-     let compiled = if sd < 0 then `( let lemma $rn $ps2 : unit @case(compiled, $fname, $k)
-                         requires $pins
-                         ensures $(subst (conclusion f) "result" res)
-                       = () )
-                 else `( let lemma $rn $ps2 : unit @case(compiled, $fname, $k, $sd)
-                         requires $pins
-                         ensures $(subst (conclusion f) "result" res)
-                       = () ) in
+     let ps2 = concat (if length outs = 0 then ps else own) [param res ret] in
+     let ran = subst (conclusion f) "result" res in
      if is_imported f then
-       (if length known = 1 then [run] else [])
+       (if length known = 1 then [case_lemma "run" f k sd rn ps2 pins ran] else [])
      else if is_extern f then
-       (if length known = 1 then [spec; run] else [spec])
-     else if length known = 1 then [spec; oracle; compiled]
+       (if length known = 1 then [spec; case_lemma "run" f k sd rn ps2 pins ran] else [spec])
+     else if length known = 1 then [spec; oracle; case_lemma "compiled" f k sd rn ps2 pins ran]
      else [spec; oracle])
 let meta cases (f : syntax) : list = cases_with f []
 
@@ -633,7 +656,8 @@ let meta doms_with (f : syntax) (opts : list) : list =
          let p = nth pt 0 in
          let t = nth pt 1 in
          let os = filter (let (o) => nth o 0 = "over" && nth o 1 = p) opts in
-         if length os = 0 then edges_of t p (hypotheses f) else over_values t p (nth (nth os 0) 2))
+         if has (unread f) p then [nth (edges_of t p []) 0]
+         else if length os = 0 then edges_of t p (hypotheses f) else over_values t p (nth (nth os 0) 2))
       (zip (params f) (param_types f))
 
 (* Atom coverage (ADR 0093, section 2): each comparison of f's requires and
@@ -651,7 +675,9 @@ let meta seen (f : syntax) (rows : list) (a : syntax) (v : bool) : bool =
   length (filter (let (r) => let x = truth f r a in length x = 1 && nth x 0 = v) rows) > 0
 (* The comparisons some row decides. *)
 let meta atoms (f : syntax) (rows : list) : list =
-  let all = fold (let (acc) (h) => concat acc (atoms_of h)) (atoms_of (conclusion f)) (hypotheses f) in
+  (* A row says what a parameter is before the call, not after it. *)
+  let post = fold (let (e) (p) => subst_after e p (after p)) (conclusion f) (written f) in
+  let all = fold (let (acc) (h) => concat acc (atoms_of h)) (atoms_of post) (hypotheses f) in
   filter (let (a) => seen f rows a true || seen f rows a false) (dedupe all)
 (* A row its requires rules out still shows that comparison false: the
    generator tried the boundary, and the case was dropped for it. *)
@@ -1242,3 +1268,106 @@ let meta cases_with (f : syntax) (opts : list) : list =
                                   (if k >= first_sampled && k < length (nth r 0) then nth r 2 else 0 - 1)))
                   [] (range (length rows)) in
   report_atoms f rows; made
+
+(* What `check_with` writes for f, with parameters `(x : t) (y : u)`:
+
+   - f_row, a record of the parameters no option draws, whose
+     @derive(arbitrary) gives its generator;
+   - f_holds, tagged @case(prop, f, 1): f's parameters and contract, and a
+     call of f. Its ensures is what piac compiles to code and checks;
+   - f_draw, tagged @case(property, f, f_holds, runs, max_size, seed): the
+     entry the C harness calls for each run. It draws a row, reports a row
+     that f's requires refuses, and otherwise calls f_holds. With
+     pia_live false it repeats the first pia_given choices of pia_log, so
+     the harness can show a row it has already run. pia_cells gets the
+     choices used, the generator's state, how many types fell back to
+     their witness, and whether the row met the requires. *)
+let meta runs (n : int) : list = ["runs"; n]
+let meta max_size (n : int) : list = ["max_size"; n]
+let meta using (p : string) (gen : syntax) : list = ["using"; p; name gen]
+let meta check_with (f : syntax) (opts : list) : list = property_of f opts [] 0
+(* `check_row f k quoted`, with quoted a call of f in quotes, is one row of f's
+   property written out, as `piac --test --cases=DIR` keeps the rows that
+   broke it: the same three items, with the call's arguments in place of
+   the drawn ones. *)
+let meta check_row (f : syntax) (k : int) (quoted : syntax) : list =
+  let vs = filter (let (i) => i > 0) (range (length (children quoted))) in
+  let given = map (let (i) => nth (children quoted) i) vs in
+  if length given <> length (params f) then
+    fail (concat (concat (concat (concat "row " k) " of '") (name f))
+                 (concat (concat "' gives " (length given)) (concat " values for its " (concat (length (params f)) " parameters"))))
+  else property_of f [] given k
+let meta property_of (f : syntax) (opts : list) (given_row : list) (k : int) : list =
+  let fname = name f in
+  let is_row = k > 0 in
+  let sym = if is_row then concat (concat (symbol f) "_row_") k else symbol f in
+  let ps = filter (let (p) => kind p = "Param") (children (nth (children f) 0)) in
+  let types = param_types f in
+  let gens = map (let (p) => filter (let (o) => nth o 0 = "using" && nth o 1 = p) opts) (params f) in
+  let unknown = filter (let (o) => nth o 0 = "using" && length (filter (let (p) => p = nth o 1) (params f)) = 0) opts in
+  let checked = (if length unknown > 0 then
+      fail (concat (concat (concat (concat "using: '" fname) "' has no parameter '") (nth (nth unknown 0) 1)) "'")
+    else true) in
+  let ret = return_type f in
+  let returns = (kind ret <> "UnitType" && (kind ret = "TypeName" && name ret = "unit") = false) in
+  let prop = concat sym "_holds" in
+  let draw = if is_row then sym else concat sym "_draw" in
+  let row = concat sym "_row" in
+  let result = "result" in
+  let post = conclusion f in
+  let call = make_call fname (params f) in
+  let pre = conj (hypotheses f) in
+  let one = if length (hypotheses f) = 0 then `( let $prop $ps : $ret @case(prop, $fname, 1) ensures $post = $call )
+            else `( let $prop $ps : $ret @case(prop, $fname, 1) requires $pre ensures $post = $call ) in
+  let arg = (let (p) => concat "arg_" p) in
+  let log = "pia_log" in let cells = "pia_cells" in let given = "pia_given" in
+  let live = "pia_live" in let state = "pia_state" in let size = "pia_size" in
+  let show = "pia_show" in let src = "pia_src" in let drawn = "pia_row" in let got = "pia_result" in
+  let indices = range (length ps) in
+  let derived = if is_row then [] else filter (let (i) => length (nth gens i) = 0) indices in
+  let fields = map (let (i) => [nth (params f) i; nth types i]) derived in
+  let args = map arg (params f) in
+  let test = if length (hypotheses f) = 0 then `( true )
+             else (let met = fold (let (e) (p) => subst e p (let a = arg p in `( $a ))) pre (params f) in
+                   let holds_ = "pia_test_holds" in `( $holds_ $met )) in
+  let shows = (let (rest) =>
+    fold (let (acc) (p) => (let a = arg p in let sh = "pia_test_show" in `( (if $show then $sh $p $a else ()); $acc )))
+         rest (reverse (params f))) in
+  let run = make_call prop args in
+  let ran = if returns then
+              (let sh = "pia_test_show" in
+               `( let $got = $run in (if $show then $sh $result $got else ()); $cells.[3] <- 1 ))
+            else `( $run; $cells.[3] <- 1 ) in
+  let tested = `( if $test then $(shows ran) else $cells.[3] <- 0 ) in
+  let report = if is_row then `( $cells.[0] <- 0; $cells.[1] <- 0; $cells.[2] <- 0; $tested )
+               else `( $cells.[0] <- $src.used; $cells.[1] <- $src.state; $cells.[2] <- $src.fallbacks; $tested ) in
+  let bound = fold (let (rest) (i) =>
+                      let p = nth (params f) i in
+                      let a = arg p in
+                      let ty = nth types i in
+                      let v = (if is_row then nth given_row i
+                               else if length (nth gens i) = 0 then `( $drawn.$p )
+                               else make_call (nth (nth (nth gens i) 0) 2) [src; size]) in
+                      `( let $a : mutable $ty = $v in $rest ))
+                   report (reverse indices) in
+  let body = if length derived = 0 then bound
+             else `( let $drawn = Pia.Test.Arb.any<$row> $src $size in $bound ) in
+  let n_runs = opt_int opts "runs" 0 in
+  let most = opt_int opts "max_size" 100 in
+  let sd = if opt_has opts "seed" then opt_int opts "seed" 0 else seed_for (concat sym "_check") (test_seed ()) in
+  let start = "Pia.Test.Arb.start" in
+  let harness = if is_row then
+    `( let $draw ($log : inout mutable [u64]) ($cells : inout mutable [u64]) ($given : usize) ($live : bool) ($state : u64) ($size : u32) ($show : bool) : unit
+         @case(prop_row, $fname, $prop, $k)
+         requires len $cells = 4 && $given <= len $log
+       = $body )
+    else
+    `( let $draw ($log : inout mutable [u64]) ($cells : inout mutable [u64]) ($given : usize) ($live : bool) ($state : u64) ($size : u32) ($show : bool) : unit
+         @case(property, $fname, $prop, $n_runs, $most, $sd)
+         requires len $cells = 4 && $given <= len $log
+       = let $src : mutable = $start $log $state in
+         $src.live <- $live; $src.given <- $given;
+         $body ) in
+  concat (if length derived = 0 then [] else [`( let $row = type { $fields } @derive(arbitrary) )])
+         [one; harness]
+let meta check (f : syntax) : list = check_with f []

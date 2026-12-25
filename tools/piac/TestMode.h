@@ -13,6 +13,7 @@
 //             its ensures is the whole instance, and each call of the
 //             theory's spec functions in it is a probe, which calls the
 //             model's C through a caller of its own
+//   check     a property of `G.check` (ADR 0101), below
 //
 // piac --test adds a caller for each case to the program, a function that
 // calls f at the case's parameters under its requires, compiled with a C
@@ -29,6 +30,14 @@
 // (a value left 128 bits), `undefined` (a division by zero, an index out
 // of bounds, a spec function outside its requires) or `unfinished` (out of
 // steps). When some clause held, it is `pass-overflow` and so on.
+//
+// A property is two functions that `G.check` writes. `@case(prop, f, 1)`
+// takes f's parameters, under its requires, and calls it; its ensures is
+// f's, compiled as a caller's is. `@case(property, f, p, runs, max_size,
+// seed)`, with p the first one's name, draws a row from a log of choices,
+// tests the requires with `pia_test_holds`, and calls p on a row that
+// meets it. The harness calls it once per run. A property that is proved
+// and rests on nothing trusted has nothing to run for.
 //
 // A clause with no meaning in code (a real, an unbounded quantifier, an
 // abstract function) is left out of the check, and the report says so; a
@@ -56,7 +65,7 @@ struct CType {
   bool isSigned = false;
   bool isBool = false;
   std::string pia; // the type as written, "u8", for the report
-  bool byAddress = false; // an inout parameter
+  bool written = false; // an inout or out parameter
 };
 
 // A call of a theory's spec function in a law's instance, evaluated by
@@ -69,10 +78,42 @@ struct Probe {
   syntax::NodePtr body;     // the call, with the model's externs in place
 };
 
+// What the proof made of a property, which decides whether it is run.
+enum class Proof {
+  Proved,   // nothing is left to run for
+  Rests,    // proved, resting on trusted items: the run checks those
+  Unproved, // the solver gave up: the run is evidence, and no proof
+};
+
+// A property's run: what G.check asked for, and what the harness counted.
+struct Property {
+  std::string prop;            // the function whose ensures is checked
+  unsigned long long runs = 0; // 0 for --runs
+  unsigned long long maxSize = 100;
+  unsigned long long seed = 0;
+  Proof proof = Proof::Rests;
+  std::string restsOn; // the trusted items, for the report
+  bool run = true;     // false when it is proved outright
+  // Counted by the harness: the runs whose clauses held, those that decided
+  // nothing, the rows its requires refused, and the runs where a derived
+  // generator fell back to a witness.
+  unsigned long long held = 0, undecided = 0, discarded = 0, fellBack = 0;
+  unsigned long long replays = 0; // of a failing row's choices, to shrink it
+  // f's parameters, to write a failing row as a call.
+  struct Arg {
+    std::string name, type; // the type as written, or "?"
+    bool written = false;   // inout or out
+  };
+  std::vector<Arg> args;
+};
+
 struct RunCase {
-  std::string kind;     // "run", "compiled" or "example"
+  std::string kind;     // "run", "compiled", "example", "property"...
   std::string function; // f
   std::string caller;   // the C entry point that calls f
+  // The function whose ensures the run checks, when it is not `caller`: a
+  // function that writes a parameter is called through one more.
+  std::string checkedBy;
   std::string overload; // f's parameter types, when f is overloaded
   int number = 0;       // k
   std::string seed;     // a sampled row's seed, @case(..., k, seed)
@@ -93,7 +134,17 @@ struct RunCase {
   // What the run printed: the verdict and the result.
   std::string verdict, observed;
 
-  std::string label() const { return kind == "example" ? "example" : "case"; }
+  Property property; // a check's
+
+  std::string label() const {
+    return kind == "example" ? "example"
+           : isRow()         ? "row"
+           : isProperty()    ? "property"
+                             : "case";
+  }
+  // A property, or one row of one from a case file.
+  bool isProperty() const { return kind == "property" || isRow(); }
+  bool isRow() const { return kind == "prop_row"; }
   bool law() const { return kind == "law_run"; }
 };
 
@@ -114,6 +165,10 @@ void addCallers(syntax::Node &program, const std::vector<RunCase> &cases);
 // The callers' names, which IRGen gives C entry points.
 std::vector<std::string> callers(const std::vector<RunCase> &cases);
 
+// The functions of properties whose ensures is checked by running, which C
+// never calls.
+std::vector<std::string> checkedProperties(const std::vector<RunCase> &cases);
+
 // Records that codegen left a clause of `caller`'s ensures out of the
 // check, and why.
 void leaveOut(std::vector<RunCase> &cases, const std::string &caller,
@@ -130,8 +185,13 @@ size_t dropRunCases(syntax::Node &program);
 
 // The C program that calls each runnable case's caller, which checks its
 // ensures, and prints `i verdict value f case|example k`, i counting the cases
-// from 1. It exits 1 when a case failed.
-std::string harness(const std::vector<RunCase> &cases);
+// from 1. A property's line is `i verdict held undecided discarded fell-back
+// replays f property`, then a tab and the values that broke it. It exits 1
+// when a case failed. `runs` is how many each property makes that does not
+// say, and `shrinkBudget` how many times a failing one is replayed to make
+// its row smaller.
+std::string harness(const std::vector<RunCase> &cases, unsigned long long runs,
+                    unsigned long long shrinkBudget);
 
 // Reads the harness's output into the cases. Returns how many runnable
 // cases printed no line, because the run stopped before them.

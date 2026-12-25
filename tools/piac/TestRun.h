@@ -22,9 +22,13 @@ struct RunOptions {
   bool enabled = false;           // --test
   bool runProved = false;         // --run-proved
   bool dumpCases = false;         // --dump-cases
+  unsigned long long runs = 100;  // --runs=N, for each property
+  unsigned long long shrinkBudget = 500; // --shrink-budget=N, replays
+  std::string casesDir;                  // --cases=DIR, the case files
   std::string harnessPath;        // --harness=FILE
   std::string objectPath;         // --test-object=FILE
   std::vector<std::string> links; // --test-link=FILE...
+  std::string badFlag;            // what is wrong with a flag's value
 };
 
 // Reads `arg` into `options` when it is one of the test flags. Returns

@@ -1,0 +1,27 @@
+(* `unit` has one value, so a quantifier over it is its body (#1733).
+// RUN: not piac --verify %s | FileCheck %s
+// CHECK: quantified_unit.pia:12:3: proved: the postcondition holds
+// CHECK: quantified_unit.pia:17:3: proved: the postcondition holds
+// CHECK: quantified_unit.pia:22:3: proved: the postcondition holds
+// CHECK: quantified_unit.pia:26:3: failed: the postcondition holds
+// CHECK: 3 proved, 1 failed, 0 skipped
+*)
+
+let lemma some (n : u8) : unit
+  requires n = 0
+  ensures exists (r : unit). n = 0
+= ()
+
+let lemma every (n : u8) : unit
+  requires forall (r : unit). n = 1
+  ensures n = 1
+= ()
+
+let lemma nested (n : u8) : unit
+  requires n > 3
+  ensures exists (m : u8) (r : unit). m = n
+= ()
+
+let lemma wrong (n : u8) : unit
+  ensures forall (r : unit). n = 1
+= ()

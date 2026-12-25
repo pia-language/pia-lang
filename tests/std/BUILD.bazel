@@ -176,6 +176,9 @@ lit_tests(
         "Inputs/qualified_concept_args.pia",
         "Inputs/arb_errors.pia",
         "Inputs/arb_witness.pia",
+        "Inputs/check_errors.pia",
+        "Inputs/test_gen_inout_spec.pia",
+        "Inputs/check_using.pia",
         "Inputs/ratio_errors.pia",
         "Inputs/view_box_run.pia",
         "Inputs/view_box_spill_run.pia",
@@ -403,6 +406,15 @@ pia_test(
 pia_test(
     name = "main_cases",
     src = "Inputs/main_cases.pia",
+    run_proved = True,
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Test:gen"],
+)
+
+# Functions that write their parameters, called with values (#1711).
+pia_test(
+    name = "inout_cases",
+    src = "test_gen_inout.pia",
     run_proved = True,
     target_compatible_with = PIA_TARGETS,
     deps = ["//lib/Pia/Test:gen"],
@@ -2549,6 +2561,81 @@ sh_test(
     srcs = ["exec_contracts_cases_test.sh"],
     args = ["$(rootpath :exec_contracts_cases)"],
     data = [":exec_contracts_cases"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Properties over random values (ADR 0101, sections 1 and 4): c_middle,
+# c_bump and c_abort break their contracts on purpose, so this is a binary
+# that check_cases_test reads, not a pia_test.
+CHECK_DEPS = [
+    "//lib/Pia/Core:option",
+    "//lib/Pia/Core:order",
+    "//lib/Pia/Test:arb",
+    "//lib/Pia/Test:gen",
+]
+
+pia_test_harness(
+    name = "check_harness",
+    src = "check.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = CHECK_DEPS,
+)
+
+cc_binary(
+    name = "check_cases",
+    srcs = [
+        "Inputs/check.c",
+        ":check_harness",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# The same with the rows that check_cases_test finds and keeps.
+pia_test_harness(
+    name = "check_rows_harness",
+    src = "check.pia",
+    cases = "Inputs/check.cases.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = CHECK_DEPS,
+)
+
+cc_binary(
+    name = "check_rows",
+    srcs = [
+        "Inputs/check.c",
+        ":check_rows_harness",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+[
+    filegroup(
+        name = "check_interfaces_" + dep.split(":")[1],
+        srcs = [dep],
+        output_group = "interfaces",
+    )
+    for dep in CHECK_DEPS
+]
+
+sh_test(
+    name = "check_cases_test",
+    srcs = ["check_cases_test.sh"],
+    args = [
+        "$(rootpath :check_cases)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath check.pia)",
+        "$(rootpath Inputs/check_open.pia)",
+        "$(rootpath Inputs/check.cases.pia)",
+        "$(rootpath :check_rows)",
+    ] + ["$(rootpath :check_interfaces_%s)" % dep.split(":")[1] for dep in CHECK_DEPS],
+    data = [
+        "Inputs/check.cases.pia",
+        "Inputs/check_open.pia",
+        "check.pia",
+        ":check_cases",
+        ":check_rows",
+        "//tools/piac",
+    ] + [":check_interfaces_" + dep.split(":")[1] for dep in CHECK_DEPS],
     target_compatible_with = PIA_TARGETS,
 )
 
