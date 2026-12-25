@@ -1,0 +1,33 @@
+(* Migration rule unpinned-model (ADR 0102, section 4): a model proved in
+   Lean that names no Lean term is an error unless it says
+   `@allow(unpinned_model)`, which the rule adds. The statement is as it
+   was, so its receipt still proves it; there is none here, so its goal
+   fails.
+// RUN: rm -rf %t
+// RUN: mkdir %t
+// RUN: cp %s %t/old.pia
+// RUN: not piac migrate --check %t/old.pia | FileCheck --check-prefix=FOUND %s
+// RUN: piac migrate --check --from=0.2.0+1440 %t/old.pia
+// RUN: not piac migrate %t/old.pia 2>&1 | FileCheck --check-prefix=WROTE %s
+// RUN: FileCheck --check-prefix=NEW %s < %t/old.pia
+// RUN: piac migrate --check %t/old.pia
+*)
+let theory Grow = sig
+  let spec rate : (x : real) -> real
+  let axiom rate_pos (x : real) ensures rate x > 0.0
+end
+let model exps : Grow = by lean Grows.exps
+
+let theory Shrink = sig
+  let spec decay : (x : real) -> real
+  let axiom decay_pos (x : real) ensures decay x > 0.0
+end
+let model exps' : Shrink = by lean Grows.decays with decay = "Real.exp"
+
+(* FOUND: old.pia:19:1: [unpinned-model] the Lean model 'exps' of 'Grow' names no Lean term
+   FOUND-NOT: Shrink
+   WROTE: old.pia: 1 rewrite
+   WROTE: failed: the Lean theorem 'Grows.exps' proves 'exps' [no receipt]
+   NEW: {{^}}let model exps : Grow @allow(unpinned_model) = by lean Grows.exps
+   NEW: {{^}}let model exps' : Shrink = by lean Grows.decays with decay
+*)

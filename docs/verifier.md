@@ -337,7 +337,40 @@ Parameters of spec functions and lemmas cannot be `out`, `inout` or `mutable`. `
 
 **Lemmas proved in Lean** ([ADR 0061](adr/0061-lean-proved-facts.md)). A lemma whose body is `by lean T` is proved by the Lean 4 theorem `T` instead of the solver. It states only `requires` and `ensures`, and callers use it like any lemma. `piac --emit=lean` translates its statement, `∀ params, requires → ensures`, into a Lean `Prop`, together with the spec functions and record types it uses, over `int` and `bool`: a spec function is a `def`, an opaque constant outside its precondition, where Pia says nothing either, and ending by its `decreases` measure, and a record is a `structure`. The `pia_lean_proof` rule (`tools/lean/lean.bzl`) runs the pinned Lean release on the statements and the proofs, checks that `T` has the statement's type, and writes a receipt with the statement hash, the SHA-256 of the Lean text of the statement and of every definition it uses, and the axioms `T` depends on. `piac --verify --lean-receipt=<file>` reads receipts: the lemma's one goal, "the Lean theorem 'T' proves 'l'", is proved `[lean]` when a receipt has its current hash and only Lean's own axioms (`propext`, `Classical.choice`, `Quot.sound`), or, in a file marked `@trusted`, those of `native_decide`, which trusts Lean's compiler, and fails otherwise: `[no receipt]`, `[stale receipt]` when the lemma or anything it uses has changed since, `[axiom X]`, `sorryAx` included, or `[native_decide]` outside a `@trusted` file. Lean never runs in `piac`, the REPL or the language server. A proved Lean lemma is not trusted, but `--trust-report` lists it in a section of its own, with its theorem, toolchain, axioms and statement hash, since it rests on Lean's kernel and on piac's translation of the statement; `--why` names the goals that use it, and a `native_decide` proof is also a trusted item. The object's certificate records it as a `proved lean` line ([abi.md](abi.md#the-certificate-format)). The translation types every literal as `Int`, so a term of literals is never a `Nat`, where `0 - 1 = 0`. A machine integer such as `u8` or `i64` is an `Int` too, as the verifier's never-wrapping bit-vectors are, and its type's range is a hypothesis: of the lemma, before its `requires`, of a spec function's definition, which is `f'outside` outside it, and of a bound variable, `∀ x, range → p` and `∃ x, range ∧ p`. So is a range type's, `int{0..9}`. A literal's suffix, as in `9u8`, only names its type, and `int x` is `x` (tests/lean/bytes.pia). A slice is a `Slice'`, a structure of its length and its elements by index, as the SMT encoding has them: `len xs` is `xs.len` and `xs.[i]` is `xs.get i`, and the length's range and each element's are hypotheses. A fixed array `[t; n]`, such as a spec buffer, is a `Slice'` whose length is `n`. A spec function's guard tests only the length, since an `if` cannot test a `∀`; a statement applies it only to slices whose elements are in range, so its value elsewhere decides nothing (tests/lean/slices.pia). A variant type is an `inductive`, a constructor is its Lean constructor, and `match` is Lean's `match`; a payload of a machine type is an `Int`, and its range is a hypothesis of each value, `match v with | t.C p' => range | _ => True` (tests/lean/variants.pia). It translates only `int`, `bool`, machine integers and range types, slices and fixed arrays of them, records of `int` and `bool`, and variant types that are not recursive, with constructors, `match`, `len`, indexing, `+ - *`, comparisons, the logical operators, `if`, `let`, record literals, fields and updates, calls, and quantifiers in a lemma's contracts; anything else is an `--emit=lean` error (tests/lean, tests/verify/by_lean.pia).
 
-**Reals and Lean models.** `real` is Mathlib's `ℝ`, which is exact, as Pia's spec-only `real` is: a literal is the rational it spells, `(25/100 : ℝ)`, `/` of reals is ℝ's division, and `real n` of an integer is `((n : Int) : ℝ)`. A statement over reals imports Mathlib, so its `pia_lean_proof` target sets `mathlib = "@mathlib//:oleans"`: Mathlib's prebuilt `.olean` files for the pinned commit, which `tools/lean/mathlib.bzl` downloads with `lake exe cache get`, and its receipts name that commit after the Lean toolchain, `leanprover/lean4:v4.36.0+mathlib@<commit>`. A theory can be modelled in Lean, `let model m : T = by lean N`: `T` becomes a Lean `structure` with a field for each sort, abstract function and axiom, and the model `m` the statement `Nonempty T`, which `N` proves by giving the functions, such as `Real.exp`, and proving each axiom of them. `m`'s goal is proved by its receipt like any Lean lemma's, and then `T`'s axioms are not trusted. The theory's functions take and give its sorts, `int`, `real` and `bool` (tests/lean/reals.pia, lib/Pia/Float/Exp.pia). A `pia_library` passes receipts with `lean_receipts`.
+**Reals and Lean models.** `real` is Mathlib's `ℝ`, which is exact, as Pia's spec-only `real` is: a literal is the rational it spells, `(25/100 : ℝ)`, `/` of reals is ℝ's division, and `real n` of an integer is `((n : Int) : ℝ)`. A statement over reals imports Mathlib, so its `pia_lean_proof` target sets `mathlib = "@mathlib//:oleans"`: Mathlib's prebuilt `.olean` files for the pinned commit, which `tools/lean/mathlib.bzl` downloads with `lake exe cache get`, and its receipts name that commit after the Lean toolchain, `leanprover/lean4:v4.36.0+mathlib@<commit>`. A theory can be modelled in Lean, `let model m : T = by lean N`: `T` becomes a Lean `structure` with a field for each sort, abstract function and axiom, and `N` proves the model by giving the functions and proving each axiom of them. `m`'s goal is proved by its receipt like any Lean lemma's, and then `T`'s axioms are not trusted. The theory's functions take and give its sorts, `int`, `real` and `bool` (tests/lean/reals.pia, lib/Pia/Float/Exp.pia). A `pia_library` passes receipts with `lean_receipts`.
+
+**What a Lean model is about** ([ADR 0102](adr/0102-theories-and-models-are-checked-not-trusted.md), section 4). That some functions meet a theory's axioms shows only that the axioms are consistent. The model says which ones, `with` a Lean term for each function or sort that matters:
+
+<!-- untested: proved only with its Lean receipt, from a pia_lean_proof target (tests/lean) -->
+```ocaml
+let model reals : RealTrig = by lean TrigProofs.reals
+  with rsin = "Real.sin", rcos = "Real.cos"
+```
+
+The statement is then `RealTrig.holds Real.sin Real.cos`: these two, with some value for the functions left out, meet every axiom. The terms are part of the statement, so its hash covers them, and the receipt, the certificate and the trust report name them: `the theory 'RealTrig' is modelled by Real.sin as rsin, Real.cos as rcos (Mathlib <commit>)`. The Lean proof gives the value and then `rfl` for each term, `⟨{ rsin := Real.sin, ... }, rfl, rfl⟩`, or `HEq.rfl` for a function whose type names a sort. A sort is pinned the same way, `heap = "Int → Bool"`, and must be if a pinned function's type names it. A term may name the theory's type parameters, `map = "List (k × v)"`, and anything in Mathlib when the theory uses `real`. It is one plain term: it closes each bracket it opens, and holds no string or comment. A Lean model that pins nothing is an error, `unpinned_model`, unless it says `let model m : T @allow(unpinned_model) = by lean N`, which the trust report lists. See `tests/lean/reals.pia` and `lib/Pia/Float/Trig.pia`.
+
+**The reference model.** A model in Pia that says what the theory means, rather than only that it is consistent, is marked `@reference`:
+
+<!-- example: counter.pia -->
+```ocaml
+let theory Counter = sig
+  let sort t
+  let spec zero : t
+  let spec next : (c : t) -> t
+  let spec count : (c : t) -> int
+  let axiom zero_count ensures count zero = 0
+  let axiom next_count (c : t) ensures count (next c) = count c + 1
+end
+
+let model numbers : Counter @reference = struct
+  let sort t = int
+  let spec zero : int = 0
+  let spec next (c : int) : int = c + 1
+  let spec count (c : int) : int = c
+end
+```
+
+It changes nothing in a proof, since clients never see a model, and `--trust-report` names it. A theory has at most one. Do not mark a summary model, one that keeps only the bounds the axioms speak of. See `tests/verify/reference_model.pia`.
 
 ## Spec-only `int` and `real`
 
@@ -467,6 +500,7 @@ let theory RealTrig = sig
 end
 
 let model reals : RealTrig = by lean TrigProofs.reals
+  with rsin = "Real.sin", rcos = "Real.cos"
 ```
 
 Each function reduces `x` by `k (π/2)`, with `k = round (x / (π/2))`, in `f64` to a remainder `r` with `|r| <= 0.80` and within `1e-10` of exact; evaluates the degree-9 Taylor polynomial of sin, or the degree-10 one of cos, in `r²` by Horner steps in `f64`, each a function whose contract bounds that step's error; rotates by the quadrant `k mod 4`; rounds once to `f32`; and clamps to `[-1, 1]`. A lemma, `assemble`, adds up the four errors (reduction, Taylor, the `f64` polynomial and the final rounding) to `1e-7`. As in `exp`, the polynomials (`tsin`, `tcos`) and the quadrant rotations are `@opaque` spec functions, so no goal multiplies out a polynomial, and the Pythagorean axiom fires only on `norm2 x`, when a caller asks for it by calling `pythag`, so linear goals never see it. The module's 211 goals are proved with 0 trusted items (`tests/std/float_trig.pia`), and a caller that imports only the interface proves `sin x * sin x + cos x * cos x` within `1e-6` of 1, again trusting nothing (`tests/std/float_trig_use.pia`):

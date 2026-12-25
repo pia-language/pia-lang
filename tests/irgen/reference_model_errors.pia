@@ -1,0 +1,20 @@
+(* What a model may be marked with (ADR 0102, section 4).
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+let theory Counter = sig
+  let sort t
+  let spec count : (c : t) -> int
+  let axiom low (c : t) ensures count c >= 0
+end
+
+let model a : Counter @reference = struct
+  let sort t = u8
+  let spec count (c : u8) : int = c
+end
+
+(* CHECK: [[#@LINE+2]]:1: error: the theory 'Counter' already has a reference model, 'a', and a theory means one thing
+*)
+let model b : Counter @reference = struct
+  let sort t = u16
+  let spec count (c : u16) : int = c
+end

@@ -56,7 +56,7 @@ theorem reals : Pia.Float.Trig.reals := by
             qval_def := fun _ _ _ => rfl,
             bounds := ?_, pythag_ax := ?_,
             taylor_sin := ?_, taylor_cos := ?_,
-            reduce_sin := ?_, reduce_cos := ?_ }⟩
+            reduce_sin := ?_, reduce_cos := ?_ }, rfl, rfl⟩
   · intro x
     exact ⟨Real.neg_one_le_sin x, Real.sin_le_one x, Real.neg_one_le_cos x, Real.cos_le_one x⟩
   · intro x

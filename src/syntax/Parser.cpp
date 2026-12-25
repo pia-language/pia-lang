@@ -432,6 +432,28 @@ class Parser {
     return n;
   }
 
+  // What `let model m : T @reference` or `@allow(unpinned_model)` marks
+  // (ADR 0102, section 4).
+  void modelMarks(Node &model, const Node *marks) {
+    if (!marks)
+      return;
+    bool lean = model.flags == "lean";
+    for (const NodePtr &a : marks->kids) {
+      bool allow = a->text == "allow" && a->kids.size() == 1 &&
+                   a->kids[0]->text == "unpinned_model";
+      if (allow && lean)
+        model.flags += " allow_unpinned_model";
+      else if (a->text == "reference" && !lean && a->kids.empty())
+        model.flags += model.flags.empty() ? "reference" : " reference";
+      else
+        diags_.error(a->loc,
+                     lean ? "a model in Lean takes only "
+                            "@allow(unpinned_model): its pinned terms say "
+                            "what the theory means"
+                          : "a model takes only @reference");
+    }
+  }
+
   // `let model m : T = struct item* end`: a sort for each of T's sorts,
   // `let sort s = t`, and a spec function with a body for each of its
   // abstract functions.
@@ -444,6 +466,9 @@ class Parser {
     SourceLoc theoryAt = loc();
     n->add(makeNode(N::TypeName, theoryAt,
                     std::string(expect(K::Ident, "a theory").text)));
+    NodePtr marks;
+    if (at(K::Attr) || at(K::AttrOpen))
+      marks = attrs();
     expect(K::Eq, "'='");
     // `= by lean Name`: a model given in Lean (ADR 0061, section 2), whose
     // sorts and functions are Lean's, so the theory means what Lean's do.
@@ -454,8 +479,28 @@ class Parser {
       take(); // lean
       n->flags = "lean";
       n->add(makeNode(N::ByLean, at, path()));
+      // `with rsin = "Real.sin", rcos = "Real.cos"`: the Lean terms that
+      // the theory's sorts and functions are (ADR 0102, section 4).
+      if (tok().kind == K::With) {
+        do {
+          take(); // with, or a comma
+          auto pin = makeNode(N::NamedArg, loc(),
+                              std::string(expect(K::Ident, "the sort or "
+                                                           "function a Lean "
+                                                           "term gives")
+                                              .text));
+          expect(K::Eq, "'=' and a Lean term, as in 'rsin = \"Real.sin\"'");
+          pin->add(makeNode(N::StringLit, loc(),
+                            std::string(expect(K::String, "a Lean term in "
+                                                          "quotes")
+                                            .text)));
+          n->kids[1]->add(std::move(pin));
+        } while (tok().kind == K::Comma);
+      }
+      modelMarks(*n, marks.get());
       return n;
     }
+    modelMarks(*n, marks.get());
     expect(K::Struct, "'struct'");
     skipSeps();
     while (!at(K::End)) {

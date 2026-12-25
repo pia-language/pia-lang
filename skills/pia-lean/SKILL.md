@@ -1,6 +1,6 @@
 ---
 name: pia-lean
-description: Prove a Pia lemma or a theory's model in Lean 4 when Z3 cannot - `= by lean T`, `let model m : T = by lean N`, reals as Mathlib's ℝ, `piac --emit=lean`, writing the Lean proof against the generated statements, the pia_lean_proof Bazel rule and `--lean-receipt`, and what a stale receipt means. Use when a lemma needs induction, nonlinear arithmetic or a theorem Z3 gives up on, or when a by-lean goal fails with "no receipt" or "stale receipt".
+description: Prove a Pia lemma or a theory's model in Lean 4 when Z3 cannot - `= by lean T`, `let model m : T = by lean N with f = "Real.sin"`, reals as Mathlib's ℝ, `piac --emit=lean`, writing the Lean proof against the generated statements, the pia_lean_proof Bazel rule and `--lean-receipt`, and what a stale receipt means. Use when a lemma needs induction, nonlinear arithmetic or a theorem Z3 gives up on, or when a by-lean goal fails with "no receipt" or "stale receipt".
 ---
 
 # Lemmas proved in Lean
@@ -139,15 +139,17 @@ let theory Grow = sig
   let axiom rate_pos (x : real) ensures rate x > 0.0
 end
 
-let model exps : Grow = by lean Reals.exps
+let model exps : Grow = by lean Reals.exps with rate = "Real.exp"
 ```
 
-`--emit=lean` writes the theory as a `structure` with a field for each sort (`: Type`), abstract function and axiom, and the model as `Nonempty Grow`. The proof gives a value:
+`--emit=lean` writes the theory as a `structure` with a field for each sort (`: Type`), abstract function and axiom, and the model as `Grow.holds Real.exp`: `Real.exp`, with some value for every function not named, meets the axioms. The proof gives the value, then `rfl` for each pinned term, in the theory's order (`HEq.rfl` when a function's type names a sort):
 
 ```lean
 theorem exps : reals.exps :=
-  ⟨{ rate := Real.exp, rate_pos := fun x => Real.exp_pos x }⟩
+  ⟨{ rate := Real.exp, rate_pos := fun x => Real.exp_pos x }, rfl⟩
 ```
+
+Pin every function whose meaning a reader relies on, since the pins are what the certificate and the trust report say the theory is about (ADR 0102). Pin a sort the same way, `with heap = "Int → Bool", live = "fun h b => h b"`; a function whose type names a sort needs the sort pinned too. A term may use the theory's type parameters and all of Mathlib (when the theory uses `real`), not the names in your proof file. A model that pins nothing is the error `unpinned_model`; accept one that is only a consistency proof with `let model m : T @allow(unpinned_model) = by lean N`.
 
 A theory modelled in Lean must be in the same file, and its functions take and give its sorts, `int`, `real` and `bool`. They may also take machine integers, as `Int`: the axioms' binders carry the ranges, and a model defined on every `Int` is defined on the range (`lib/Pia/Mem/Blocks.pia` takes `u32` block numbers, so its users' goals need no conversion to `int`, which Z3 handles badly under a quantifier). A function cannot give back a machine integer yet. Its axioms may call the file's spec functions, which are translated as `def`s. Keep the axioms the Z3 side needs small and give each a trigger that mentions all its parameters. If Z3 has to multiply out a spec function such as a polynomial, mark it `@opaque` and reveal it `with f` only where it must unfold. `lib/Pia/Float/Exp.pia` with `ExpProofs.lean` is the worked example: exp proved within 1e-7 of `Real.exp`.
 

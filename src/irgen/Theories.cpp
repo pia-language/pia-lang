@@ -463,8 +463,22 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
   // A theory with a model in this program is proved consistent by it, so
   // its axioms are not trusted (ADR 0036, "Modelled").
   std::set<std::string> modelled;
+  // The model that says what a theory means, `@reference` (ADR 0102,
+  // section 4): at most one for each theory.
+  std::map<std::string, std::string> references;
   for (const NodePtr &item : program.kids) {
     if (item->kind != NodeKind::Model) continue;
+    if (hasFlag(*item, "reference")) {
+      auto [first, fresh] = references.emplace(item->kids[0]->text, item->text);
+      if (!fresh)
+        diags.error(item->loc,
+                    cat("the theory '", item->kids[0]->text,
+                        "' already has a reference model, '", first->second,
+                        "', and a theory means one thing"));
+      else if (info)
+        info->references.push_back(
+            {item->kids[0]->text, item->text, item->loc});
+    }
     const std::string &theory = item->kids[0]->text;
     if (!theories.count(theory)) {
       diags.error(item->kids[0]->loc, cat("'", theory,
@@ -483,7 +497,7 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     // The built-in `Target` (ADR 0049) is the compiler's, and a program
     // only ever names its members qualified, so a program's own
     // `page_size` does not clash with it.
-    bool builtin = item->flags == "builtin";
+    bool builtin = hasFlag(*item, "builtin");
     // An imported theory (ADR 0088) is named only qualified, as `M.T.x`,
     // and its exporter proved its model or trusted it.
     bool imported = hasFlag(*item, "imported");
@@ -635,8 +649,22 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     // piac --emit=lean writes its statement. Nothing of the model is in
     // Pia, so a failed goal has no model to find a counterexample in.
     bool generic = !t.paramNames.empty();
-    if (model->flags == "lean") {
+    if (hasFlag(*model, "lean")) {
       syntax::SourceLoc at = model->loc;
+      // Without a pinned term the proof may give any value at all, so it
+      // shows that the axioms can be met, not what they are about (ADR
+      // 0102, section 4).
+      if (model->kids[1]->kids.empty() &&
+          !hasFlag(*model, "allow_unpinned_model"))
+        diags.error(
+            at, cat("the Lean model '", model->text, "' of '", t.name,
+                    "' names no Lean term, so it proves only that the axioms "
+                    "can be met, not what they are about; pin what the "
+                    "theory's functions are, 'by lean ",
+                    model->kids[1]->text,
+                    " with f = \"Real.sin\"', or accept it with 'let model ",
+                    model->text, " : ", t.name,
+                    " @allow(unpinned_model)' [unpinned_model]"));
       auto lemma = syntax::makeNode(NodeKind::LetItem, at, model->text);
       lemma->flags = "lemma";
       lemma->add(syntax::makeNode(NodeKind::Params, at));
@@ -749,7 +777,7 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     // A built-in model is proved to meet the axioms once, when the
     // compiler is tested (tests/verify/target_theory.pia), not again in
     // every program that uses it.
-    bool builtin = model->flags == "builtin";
+    bool builtin = hasFlag(*model, "builtin");
     for (const NodePtr &axiom : t.axioms) {
       if (builtin || foreign)
         break;

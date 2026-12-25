@@ -104,3 +104,7 @@ end
 
 \ A map is a list of entries sorted by less.
 let model lists : Sorted = by lean SortedProofs.lists
+  with map = "{ l : List (k × v) // l.Pairwise (fun a b => less a.1 b.1 = true) }",
+       size = "fun m => m.1.length",
+       below = "fun m x => (m.1.filter (fun p => less p.1 x)).length",
+       nth = "fun m i => if 0 ≤ i then ((m.1[i.toNat]?).map Prod.fst).getD default else default"

@@ -22,7 +22,7 @@ let theory Keys = let (k : type where Pia.Core.Order.Eq k) (v : type) => sig
     ensures has (put m x y) z = (same x z || has m z)
 end
 
-let model lists : Keys = by lean Maps.lists
+let model lists : Keys @allow(unpinned_model) = by lean Maps.lists
 
 let lemma holds (k : type where Pia.Core.Order.Eq k) (v : type) (m : Keys.map k v) (x : k)
                 (y : v) : unit
@@ -38,6 +38,7 @@ let lemma holds (k : type where Pia.Core.Order.Eq k) (v : type) (m : Keys.map k 
 // LEAN: Nonempty (Keys k same v)
 
 // CHECK: 0 trusted items
+// CHECK: maps.pia:25:1: theory: 'Keys' is only shown to be consistent, since its Lean model pins no term, allowed by '@allow(unpinned_model)'
 // CHECK: maps.pia:29:3: proved: the postcondition holds [generic]
 // CHECK: maps.pia:25:1: proved: the Lean theorem 'Maps.lists' proves 'lists'
 // CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped

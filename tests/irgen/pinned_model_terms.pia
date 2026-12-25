@@ -1,0 +1,34 @@
+(* The terms a Lean model pins, each checked before it goes into the
+   statement: it could otherwise close the statement's parentheses and state
+   something else (ADR 0102, section 4).
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+// RUN: not piac --emit=lean %s 2>&1 | FileCheck %s
+*)
+let theory Grow = sig
+  let sort cell
+  let spec size : (c : cell) -> real
+  let spec rate : (x : real) -> real
+  let axiom rate_pos (x : real) ensures rate x > 0.0
+end
+
+(* CHECK: [[#@LINE+2]]:39: error: the theory 'Grow' has no sort or abstract function 'rat'
+*)
+let model a : Grow = by lean P.a with rat = "Real.exp"
+(* CHECK: error: 'rate' is pinned twice
+*)
+let model b : Grow = by lean P.b with rate = "Real.exp", rate = "Real.sin"
+(* CHECK: error: the type of 'size' names the sort 'cell', so pin 'cell' too, as in 'with cell = "Nat"'
+*)
+let model c : Grow = by lean P.c with size = "fun _ => 0"
+(* CHECK: error: the Lean term of 'rate' closes a bracket it does not open
+*)
+let model d : Grow = by lean P.d with rate = "Real.exp) ∨ (True"
+(* CHECK: error: the Lean term of 'rate' opens a bracket it does not close
+*)
+let model e : Grow = by lean P.e with rate = "(Real.exp"
+(* CHECK: error: the Lean term of 'rate' is empty
+*)
+let model f : Grow = by lean P.f with rate = " "
+(* CHECK: error: the Lean term of 'rate' holds a string, an escape, a comment or a line break; write one plain term
+*)
+let model g : Grow = by lean P.g with rate = "Real.exp -- x"

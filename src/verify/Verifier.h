@@ -211,6 +211,10 @@ struct Options {
     // Whether the proof trusts Lean's compiler, through `native_decide`,
     // which only a `@trusted` file may do.
     bool trustsCompiler = false;
+    // For a model: its theory, and each sort or function of it that the
+    // statement pins to a Lean term (ADR 0102, section 4).
+    std::string theory;
+    std::vector<std::pair<std::string, std::string>> pins;
   };
   std::map<std::string, LeanProof> leanProofs;
   // `--check-vacuity` (ADR 0036, step 7): solve each goal proved with a
