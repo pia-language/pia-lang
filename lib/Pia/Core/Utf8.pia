@@ -163,12 +163,14 @@ let encode (dst : borrowed inout mutable [u8]) (i : usize) (cp : u32) : int{1..4
 = if cp <= 0x7F then (
     let b : u8 = cp in
     dst.[i] <- b;
+    assert seq_len dst i = 1 && value dst i = cp;
     1)
   else if cp <= 0x7FF then (
     let b0 : u8 = 0xC0 | (cp >> 6) in
     let b1 : u8 = 0x80 | (cp & 0x3F) in
     dst.[i] <- b0;
     dst.[i + 1] <- b1;
+    assert seq_len dst i = 2 && value dst i = cp;
     2)
   else if cp <= 0xFFFF then (
     let b0 : u8 = 0xE0 | (cp >> 12) in
@@ -177,6 +179,7 @@ let encode (dst : borrowed inout mutable [u8]) (i : usize) (cp : u32) : int{1..4
     dst.[i] <- b0;
     dst.[i + 1] <- b1;
     dst.[i + 2] <- b2;
+    assert seq_len dst i = 3 && value dst i = cp;
     3)
   else (
     let b0 : u8 = 0xF0 | (cp >> 18) in
@@ -187,6 +190,7 @@ let encode (dst : borrowed inout mutable [u8]) (i : usize) (cp : u32) : int{1..4
     dst.[i + 1] <- b1;
     dst.[i + 2] <- b2;
     dst.[i + 3] <- b3;
+    assert seq_len dst i = 4 && value dst i = cp;
     4)
 
 (** The whole of s is valid UTF-8. *)

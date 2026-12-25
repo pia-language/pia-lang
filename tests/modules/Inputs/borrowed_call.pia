@@ -1,0 +1,7 @@
+module Demo.Borrowed : Calls
+
+interface Calls = sig
+  let call : (f : borrowed (u8 -> u8)) -> (x : u8) -> u8
+end
+
+let call (f : borrowed (u8 -> u8)) (x : u8) : u8 = f x

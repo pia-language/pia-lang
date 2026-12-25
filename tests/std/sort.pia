@@ -11,7 +11,7 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 59 proved, 0 failed, 0 skipped
+// CHECK: 71 proved, 0 failed, 0 skipped
 
 // IFACE:      {{^}}interface Sort = sig{{$}}
 // IFACE-NEXT: {{^}}  let spec swapped_count : (t : type where Pia.Core.Order.Eq t) -> (xs : [t]) -> (ys : [t]) -> (i : usize) -> (j : usize) -> (n : usize) -> bool{{$}}

@@ -1,0 +1,13 @@
+(* A lambda in an imported generic's definition names its own module's
+   functions, as the rest of the definition does (#1772).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/lambda_names.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Names.Names { go }
+
+let main () : i32 = let _ = go 3u16 in 0
+
+(*
+// CHECK: 0 failed, 0 skipped
+*)

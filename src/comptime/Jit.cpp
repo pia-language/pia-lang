@@ -4,6 +4,7 @@
 #include <mutex>
 
 #include "codegen/Codegen.h"
+#include "codegen/StackCheck.h"
 #include "support/Cat.h"
 #include "version/Version.h"
 #include "llvm/Config/llvm-config.h"
@@ -21,6 +22,7 @@
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/SHA256.h"
+#include "llvm/Support/SmallVectorMemoryBuffer.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Host.h"
@@ -50,8 +52,15 @@ hostEngine(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds,
   // Lambdas assigned straight into the options die at the end of each
   // assignment, before create calls them.
   auto buildModule = [&](mlir::Operation *op, llvm::LLVMContext &ctx) {
-    return codegen::translate(mlir::cast<mlir::ModuleOp>(op), ctx, cg,
-                              translateError);
+    std::unique_ptr<llvm::Module> m = codegen::translate(
+        mlir::cast<mlir::ModuleOp>(op), ctx, cg, translateError);
+    if (m && codegen::readsStackDepths(*m)) {
+      translateError = "'stack f' is known once the code is laid out in an "
+                       "object, which this engine does not make: build it "
+                       "with piac";
+      m.reset();
+    }
+    return m;
   };
   // translate has optimised the module already.
   auto keepModule = [](llvm::Module *) { return llvm::Error::success(); };
@@ -201,12 +210,28 @@ compileObject(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds) {
   auto builder = llvm::orc::JITTargetMachineBuilder::detectHost();
   if (!builder)
     return builder.takeError();
+  // A stack bound counts what each call goes to, and the JIT's large code
+  // model would make every call one through a register.
+  bool stacks = codegen::hasStackBounds(*m);
+  if (stacks)
+    builder->setCodeModel(llvm::CodeModel::Small)
+        .setRelocationModel(llvm::Reloc::PIC_);
   auto tm = builder->createTargetMachine();
   if (!tm)
     return tm.takeError();
   m->setDataLayout((*tm)->createDataLayout());
   m->setTargetTriple((*tm)->getTargetTriple());
   packFunctionArguments(*m);
+  if (stacks) {
+    codegen::bindSupportEagerly(*m);
+    llvm::SmallVector<char, 0> object;
+    llvm::raw_svector_ostream os(object);
+    std::string error;
+    if (!codegen::emitCheckingStacks(*m, **tm, os, /*assembly=*/false, error))
+      return llvm::createStringError(llvm::inconvertibleErrorCode(), error);
+    return std::make_unique<llvm::SmallVectorMemoryBuffer>(
+        std::move(object), /*RequiresNullTerminator=*/false);
+  }
   llvm::orc::SimpleCompiler compile(**tm);
   return compile(*m);
 }

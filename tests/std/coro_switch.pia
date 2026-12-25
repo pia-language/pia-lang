@@ -1,0 +1,28 @@
+(* Pia.Coro.Switch (ADR 0119, section 5): the switch between stacks proves,
+   its assembly is listed as trusted, and a compiled module that uses it
+   ends a backtrace where a stack starts. coro_switch_run_test.c runs it.
+// RUN: FileCheck %s < %S/../../lib/Pia/Coro/switch.goals
+// RUN: piac --verify --trust-report --target=x86_64-unknown-linux-gnu %S/../../lib/Pia/Coro/Switch.pia | FileCheck --check-prefix=TRUST %s
+// RUN: piac --emit=asm --target=x86_64-unknown-linux-gnu -o %t.x86 %S/../../lib/Pia/Coro/Switch.pia
+// RUN: FileCheck --check-prefix=X86 %s < %t.x86
+// RUN: piac --emit=asm --target=arm64-apple-macosx14.0.0 -o %t.arm %S/../../lib/Pia/Coro/Switch.pia
+// RUN: FileCheck --check-prefix=ARM %s < %t.arm
+*)
+
+(* CHECK: 0 failed, 0 skipped
+// TRUST-DAG: trusted: the lowering of 'switch_x86_64' to MLIR ({{.*}}llvm.inline_asm
+// TRUST-DAG: trusted: the lowering of 'prepare_x86_64' to MLIR ({{.*}}llvm.inline_asm
+// TRUST: 4 trusted items
+// X86-LABEL: __pia$Pia$Coro$Switch$switch:
+// X86: movq {{.*}}, %rsp
+// X86: jmpq *24(%rsi)
+// X86-LABEL: __pia$Pia$Coro$Switch$prepare:
+// X86: .cfi_undefined
+// X86: callq *%rax
+// ARM-LABEL: ___pia$Pia$Coro$Switch$switch:
+// ARM: mov sp, x9
+// ARM: br x9
+// ARM-LABEL: ___pia$Pia$Coro$Switch$prepare:
+// ARM: .cfi_undefined
+// ARM: blr x9
+*)

@@ -1809,6 +1809,34 @@ struct ReferenceEnvLowering : mlir::OpConversionPattern<ReferenceEnvOp> {
   }
 };
 
+// How deep a call of a function goes: a call of a routine that is never
+// linked, which nameStackDepths replaces with a word of the object.
+struct StackDepthLowering : mlir::OpConversionPattern<StackDepthOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(StackDepthOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    auto ptr = mlir::LLVM::LLVMPointerType::get(rw.getContext());
+    auto module = op->getParentOfType<mlir::ModuleOp>();
+    if (!module.lookupSymbol(kStackDepth)) {
+      mlir::OpBuilder::InsertionGuard guard(rw);
+      rw.setInsertionPointToStart(module.getBody());
+      make<mlir::LLVM::LLVMFuncOp>(rw, op.getLoc(), kStackDepth,
+                                   mlir::LLVM::LLVMFunctionType::get(
+                                       rw.getI64Type(), {ptr, rw.getI1Type()}));
+    }
+    Value f = make<mlir::UnrealizedConversionCastOp>(rw, op.getLoc(), ptr,
+                                                     adaptor.getCode())
+                  .getResult(0);
+    Value beside = make<mlir::LLVM::ConstantOp>(rw, op.getLoc(), rw.getI1Type(),
+                                                rw.getBoolAttr(op.getBeside()));
+    rw.replaceOp(op, make<mlir::LLVM::CallOp>(
+                         rw, op.getLoc(), mlir::TypeRange{rw.getI64Type()},
+                         kStackDepth, mlir::ValueRange{f, beside}));
+    return mlir::success();
+  }
+};
+
 struct EnvReferenceLowering : mlir::OpConversionPattern<EnvReferenceOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult
@@ -4738,9 +4766,10 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
       ForeignLowering, RecMakeLowering, RecTagLowering, RecPayloadLowering,
       FunctionConstantLowering, CallIndirectLowering, ClosureEnvLowering,
       ClosureUnpackLowering, ClosureStoreLowering, ReferenceEnvLowering,
-      EnvReferenceLowering, ToOneAddressLowering, FromOneAddressLowering,
-      BoxPackLowering, BoxCallLowering, BoxDropLowering, BoxHoldsLowering,
-      BoxUnpackLowering, BoxEmptyLowering, BoxGiveLowering>(types, ctx);
+      StackDepthLowering, EnvReferenceLowering, ToOneAddressLowering,
+      FromOneAddressLowering, BoxPackLowering, BoxCallLowering, BoxDropLowering,
+      BoxHoldsLowering, BoxUnpackLowering, BoxEmptyLowering, BoxGiveLowering>(
+      types, ctx);
   // Floats and integers (M11).
   patterns.add<IntToFloatLowering, FloatToIntLowering,
                BitcastLowering<ToBitsOp>, BitcastLowering<FromBitsOp>>(types,
@@ -5251,11 +5280,15 @@ static constexpr int64_t kFullUnrollBudget = 64;
 // what folds then reaches LLVM already folded. Every pass here keeps IEEE
 // semantics: a folded float operation is computed in APFloat with the
 // operation's own rounding, so it gives the bits the machine would.
-static LogicalResult optimiseBeforeLLVM(mlir::ModuleOp module) {
+// SCCP looks into the functions a call reaches, so it is left out when a
+// function may be redefined under its callers.
+static LogicalResult optimiseBeforeLLVM(mlir::ModuleOp module,
+                                        bool redefinable) {
   mlir::MLIRContext *ctx = module.getContext();
   mlir::PassManager first(ctx);
   first.addPass(mlir::createCanonicalizerPass());
-  first.addPass(mlir::createSCCPPass());
+  if (!redefinable)
+    first.addPass(mlir::createSCCPPass());
   first.addPass(mlir::createCSEPass());
   first.addPass(mlir::createLoopInvariantCodeMotionPass());
   first.addPass(mlir::createControlFlowSinkPass());
@@ -6400,7 +6433,8 @@ std::string defaultCpu(const std::string &triple) {
 
 LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
                           unsigned optLevel, unsigned vectorBits,
-                          unsigned maskedBits, bool debugInfo) {
+                          unsigned maskedBits, bool debugInfo,
+                          bool redefinable) {
   mlir::MLIRContext *ctx = module.getContext();
   loadDialects(*ctx);
   // A caller that did not apply the lowerings, such as the REPL's JIT,
@@ -6560,9 +6594,22 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
   }
 
   // -O0 keeps the program as written, for debugging and for tests that
-  // read the IR.
-  if (optLevel > 0 && mlir::failed(optimiseBeforeLLVM(module)))
-    return mlir::failure();
+  // read the IR. The entries that call the exports are made below, so
+  // until then a private export looks like one nobody calls: SCCP would
+  // take its body for dead and leave its calls out when it decides that an
+  // argument is always one constant (#1821).
+  if (optLevel > 0) {
+    llvm::SmallVector<mlir::func::FuncOp> exports;
+    for (const Entry &e : entries)
+      if (auto f = module.lookupSymbol<mlir::func::FuncOp>(e.internal))
+        exports.push_back(f);
+    for (mlir::func::FuncOp f : exports)
+      f.setPublic();
+    if (mlir::failed(optimiseBeforeLLVM(module, redefinable)))
+      return mlir::failure();
+    for (mlir::func::FuncOp f : exports)
+      f.setPrivate();
+  }
   // An export with more than a few words of inout records also gets a
   // by-reference entry, its link symbol and `$ref`, which importers call
   // instead (#1153): the by-value entry stays, for C, for function values
@@ -7359,6 +7406,25 @@ static void runPipeline(llvm::Module &m, llvm::TargetMachine *tm,
 // the larger code is paid once.
 static constexpr int kUnitInlineThreshold = 1000;
 
+// Unwind rules in an assembly block, as Pia.Coro.Switch writes to end a
+// backtrace where a stack starts (ADR 0119, section 5), are legal only in a
+// function that has an unwind table, so a module with such a block has one
+// for every function: the block may be inlined into any.
+static void keepUnwindRules(llvm::Module &m) {
+  bool any = false;
+  for (const llvm::Function &f : m)
+    for (const llvm::Instruction &i : llvm::instructions(f))
+      if (auto *call = llvm::dyn_cast<llvm::CallBase>(&i))
+        if (auto *block =
+                llvm::dyn_cast<llvm::InlineAsm>(call->getCalledOperand()))
+          any |= llvm::StringRef(block->getAsmString()).contains(".cfi_");
+  if (!any)
+    return;
+  for (llvm::Function &f : m)
+    if (!f.isDeclaration() && !f.hasUWTable())
+      f.setUWTableKind(llvm::UWTableKind::Async);
+}
+
 std::unique_ptr<llvm::Module> translate(mlir::ModuleOp module,
                                         llvm::LLVMContext &llvmCtx,
                                         const Options &options,
@@ -7394,6 +7460,7 @@ std::unique_ptr<llvm::Module> translate(mlir::ModuleOp module,
   probeStringLists(*m);
   markEffects(*m);
   markIndirectCalls(*m);
+  nameStackDepths(*m);
   std::vector<CEntry> cEntries = takeCEntries(*m);
   finishDebugInfo(*m, tm->getTargetTriple(), facts);
   fenceLicensedCalls(*m);
@@ -7405,6 +7472,7 @@ std::unique_ptr<llvm::Module> translate(mlir::ModuleOp module,
     if (!checkTso(*m, tagged, error))
       return nullptr;
   }
+  keepUnwindRules(*m);
   addWitnesses(*m, options);
   addEmbeds(*m, options);
   return m;
@@ -7461,6 +7529,7 @@ bool writeThinLTOBitcode(llvm::Module &module, const Options &options,
             "--link`, which checks them (ADR 0119, section 3)";
     return false;
   }
+  keepUnwindRules(module);
   std::unique_ptr<llvm::TargetMachine> tm = targetMachine(options, error);
   if (!tm)
     return false;
@@ -7684,6 +7753,7 @@ bool emitObject(llvm::Module &module, const Options &options,
   dropMisplacedValues(module);
   // A stack bound is checked against the frames as they are laid out (ADR
   // 0119, section 3).
+  keepUnwindRules(module);
   if (hasStackBounds(module)) {
     bindSupportEagerly(module);
     return emitCheckingStacks(module, *tm, os, assembly, error);

@@ -249,8 +249,19 @@ Nothing is deferred that leaves a name weaker than it says. Proved stacks withou
 - Until section 6's switch to the system stack is built (step 5), a call of an extern without `@stack(n)` has no bound, which is an error where one is needed.
 - A call through a function reference or a box costs what its arrow or requirement states, on every counter and not only the stack; before, a bound on `calls` or `iterations` over such a call left it out (#1705). Codegen puts the bound on the indirect call, and holds every entry it can reach to it, the box descriptor's and the C ABI adapter's included.
 - A box's drop is bounded by its concept's `drop` requirement, `let drop : (x : moved t) -> unit costs stack <= 128`, which a type with nothing to drop meets. Section 2's fixed `S(t)` is then this number for a `box c`, and the drop function's own bound for any other type.
+- `@frame(n)` (Dean, 2026-12-24) promises one function's frame. The proof takes `frame f` to be at most n, and the object is refused if it is not, so a bound over frames has a value in bytes that code can compute before there is a stack, and a literal bound of a function that promises its own frame is proved.
+- `stack f` in code is the depth of `f` in the object, which is what a coroutine with no recursion is sized by. `stack f n` leaves out the calls whose bounds are over their arguments and adds n for them.
 - The hidden-cycle argument of section 2 is `stack_sound`, `stack_descends` and `hidden_cycle` in tests/lean/CallRule.lean.
 - Bounds inferred across modules, the evaluated bounds in the certificate, and the stack an allocator uses to take back a box's out-of-line object come next in steps 1 and 2; until then each is an error, never a guess.
+
+### As built, step 3 (2026-12-25)
+
+- `Pia.Coro.Switch` has `prepare c stack f x`, which makes the context of a new stack that runs `f x`, and `switch from to`. A context is 8 words in a buffer. `f` is a borrowed function reference, so it may capture. Its closure lives in the frame that made it, so the first switch to the new stack must come before that frame returns: `start from to stack f x` prepares and switches in one call.
+- **The compiler saves most of the registers, not the switch.** The assembly names every register it does not save as overwritten, so LLVM saves the ones that hold something in the caller's frame. The context holds the stack pointer, the frame pointer, the base pointer LLVM may use (`rbx`, `x19`), the address to go on at, and the floating-point control words (`mxcsr` and the x87 control word, `fpcr`). So the switch costs only what is live where it is inlined, and the save area is in a frame that section 3 already measures, not in a margin.
+- `@lower` splices a function reference as the function's address, and `$f.env` as its closure, which `prepare` needs.
+- A backtrace ends at a stack's first instruction by `.cfi_undefined` and a zero frame pointer. A module with such a block gives each of its functions an unwind table.
+- With `--lower=off` there is no Pia body that could move to another stack, so the program stops (`abort`).
+- The sanitizers' fibre hooks wait for sanitizer builds themselves ([ADR 0025](0025-sanitizers.md)), which piac does not have yet: there is no instrumented Pia code for them to inform.
 
 ## Consequences
 

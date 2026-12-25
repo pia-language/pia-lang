@@ -46,6 +46,7 @@
 #include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassManager.h"
 #include "support/Cat.h"
+#include "transforms/ScalarizeRecords.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/SHA256.h"
@@ -302,6 +303,7 @@ mlir::FailureOr<Spliced> splice(mlir::func::FuncOp f, llvm::StringRef text,
       argOf.emplace(n.getValue().str(), i);
   Spliced out;
   std::map<unsigned, View> views;
+  std::set<unsigned> addresses;
   auto viewFor = [&](unsigned a, mlir::DictionaryAttr d)
       -> mlir::FailureOr<std::map<unsigned, View>::iterator> {
     auto v = views.find(a);
@@ -375,6 +377,24 @@ mlir::FailureOr<Spliced> splice(mlir::func::FuncOp f, llvm::StringRef text,
       if (mlir::failed(v))
         return mlir::failure();
       out.text += type ? printed((*v)->second.type) : (*v)->second.value;
+      continue;
+    }
+    // A function reference is the function's address. A borrowed one is two
+    // values, and `.env` is the second, its closure's address.
+    if (mlir::isa<mlir::FunctionType>(f.getArgument(a).getType())) {
+      if (text.substr(end).starts_with(".env") &&
+          (end + 4 == text.size() || !isNameChar(text[end + 4])) &&
+          a + 1 < f.getNumArguments() &&
+          f.getArgAttr(a + 1, kName) == f.getArgAttr(a, kName)) {
+        i = end + 3;
+        out.text += cat("%pia_arg", a + 1);
+        continue;
+      }
+      if (addresses.insert(a).second)
+        out.views += cat(
+            "%pia_address", a, " = builtin.unrealized_conversion_cast %pia_arg",
+            a, " : ", printed(f.getArgument(a).getType()), " to !llvm.ptr ");
+      out.text += type ? "!llvm.ptr" : cat("%pia_address", a);
       continue;
     }
     out.text += type ? printed(f.getArgument(a).getType()) : cat("%pia_arg", a);
@@ -872,7 +892,8 @@ describeLowerings(mlir::ModuleOp module) {
     return out;
   mlir::OwningOpRef<mlir::ModuleOp> copy = module.clone();
   eraseContracts(*copy);
-  if (mlir::failed(lowerToCore(*copy)) ||
+  if (mlir::failed(transforms::scalarizeRecords(*copy)) ||
+      mlir::failed(lowerToCore(*copy)) ||
       mlir::failed(applyLowerings(*copy, /*enabled=*/true, &out)))
     return mlir::failure();
   return out;
@@ -890,7 +911,8 @@ mlir::LogicalResult checkLowerings(mlir::ModuleOp module) {
         module.getContext(),
         [](mlir::Diagnostic &) { return mlir::success(); });
     eraseContracts(*copy);
-    if (mlir::failed(lowerToCore(*copy)))
+    if (mlir::failed(transforms::scalarizeRecords(*copy)) ||
+        mlir::failed(lowerToCore(*copy)))
       return mlir::success();
   }
   return applyLowerings(*copy, /*enabled=*/true);

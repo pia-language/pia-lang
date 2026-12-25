@@ -1,0 +1,53 @@
+(* `stack f` in code: the bytes of stack a call of `f` uses, a constant the
+   compiler fills in once it has laid out every frame (ADR 0119, section 3).
+   `f` is a function's name, a function parameter or a local that holds a
+   lambda. `stack f n` is for an `f` that calls a function whose bound is
+   over its arguments, which the caller knows needs at most n.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --verify --no-lint %s | FileCheck %s --check-prefix=PROOF
+// RUN: piac --emit=asm -o %t/x.s --target=x86_64-unknown-linux-gnu %s
+// RUN: piac --emit=obj -o %t/x.o --bitcode=%t/x.bc --target=x86_64-unknown-linux-gnu %s
+// RUN: FileCheck %s < %t/x.s
+// RUN: piac --link --emit=asm -o %t/l.s --target=x86_64-unknown-linux-gnu %t/x.bc
+// RUN: FileCheck %s < %t/l.s
+// RUN: piac --emit=asm -o %t/a.s --target=aarch64-unknown-linux-gnu %s
+// RUN: FileCheck %s --check-prefix=ARM < %t/a.s
+*)
+module Stack.Of : Of
+
+interface Of = sig
+  let of_leaf : (n : u8) -> usize
+  let of_lambda : (k : u8) -> usize
+  let of_rest : (n : usize) -> usize
+end
+
+let leaf (n : u64) : u64
+= let b : mutable [u64; 128] = zeros in
+  b.[n % 128] <- n;
+  b.[(n / 7) % 128]
+
+let of_leaf (n : u8) : usize = stack leaf
+
+let deep (f : u64 -> u64) : usize = stack f
+
+let of_lambda (k : u8) : usize = deep (let [k] (x : u64) : u64 => leaf (if x < 100 then x + k else x))
+
+(* Its bound is over its argument. *)
+let rec down (n : u32) : u64
+  costs stack <= (if n = 0 then 1 else 2) * frame down
+  requires n <= 1
+  decreases n
+= if n = 0 then 0 else down (n - 1) +| 1
+
+let from_ten (x : u64) : u64 = leaf (down 1 +| x)
+
+let of_rest (n : usize) : usize = stack from_ten n
+
+(* The verifier knows nothing of the number. *)
+
+(* PROOF: 0 failed
+   CHECK-DAG: pia.stack_depth{{.*}}:
+   CHECK-DAG: .quad 1{{[0-9][0-9][0-9]}}
+   ARM-DAG: pia.stack_depth{{.*}}:
+   ARM-DAG: .xword 1{{[0-9][0-9][0-9]}}
+*)

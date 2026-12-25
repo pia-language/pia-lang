@@ -32,7 +32,8 @@ let spec swapped_count (t : type where Pia.Core.Order.Eq t) (xs : [t]) (ys : [t]
   ensures forall (v : t). i < n && n <= j ==> P.occurrences ys v n + (if same xs.[i] v then 1 else 0) = P.occurrences xs v n + (if same xs.[j] v then 1 else 0)
   ensures forall (v : t). j < n ==> P.occurrences ys v n = P.occurrences xs v n
   decreases n
-= if n = 0 then true else swapped_count xs ys i j (n - 1)
+(* What the last element is, said before the step, gives the proof its case. *)
+= if n = 0 then true else (n - 1 = i || n - 1 = j || ys.[n - 1] = xs.[n - 1]) && swapped_count xs ys i j (n - 1)
 
 (** C++: std::iter_swap of xs.[i] and xs.[j], i < j: every other element
     stays, and every value occurs as often as before. *)

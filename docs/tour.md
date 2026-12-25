@@ -708,7 +708,7 @@ let widen (s : inout mutable span) : unit
 
 A field can also carry a refinement of its own, `v : u8 where v <= 100`, which the record's invariant may rely on. [The verifier](verifier.md#theories) has the details. In a variant, the payload's invariant holds where the payload is there: a function that returns `result span u8` proves it of what it puts in `Ok`, and nothing of a span when it returns `Err 1` ([tests/verify/variant_payload_invariants.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/variant_payload_invariants.pia)).
 
-A record marked `@sealed` is made only by the module that defines it, and by the modules it names: anywhere else, a literal of it or a write to one of its fields is an error. Importers still read its fields, pass it on and take it apart. So every value of the type came from its module's functions, and whatever they ensure of it holds of all of them. A lease is sealed this way, so that holding one proves an allocator lent it ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), step 9):
+A record marked `@sealed` is made only by the module that defines it, and by the modules it names: anywhere else, a literal of it or a write to one of its fields is an error. Importers still read its fields, pass it on and take it apart. So every value of the type came from its module's functions, and whatever they ensure of it holds of all of them. For the same reason a loop elsewhere keeps the type's `where` invariant without stating it: no iteration can break it ([tests/modules/sealed_loop.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/sealed_loop.pia)). A lease is sealed this way, so that holding one proves an allocator lent it ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), step 9):
 
 ```ocaml
 let token = type { id : u32; n : u32 } @sealed("Friend")
@@ -1394,6 +1394,22 @@ let eighth (x : u32) : u32
 `quarter`'s bound is proved like any other contract, for every size its frames could have. `eighth`'s is a number, so the compiler checks it instead: when it writes the object it adds up the frames it laid out, inlined and spilled as they are, and refuses to write one that needs more, naming the chain of calls.
 
 A function with no recursion needs no clause for its callers to be bounded. A recursive one counts its frames over its measure, `costs stack <= frames (n + 1) (frame visit)`, with the lemmas of [`Pia.Coro.Stack`](library.md#pia-coro-stack). A C function states what it uses with `@stack(n)` on its `extern`, which is trusted and listed by `--trust-report`; without it, a function that calls it has no stack bound, and saying otherwise is an error.
+
+`@frame(n)` promises that a function's own frame is at most n bytes. The compiler refuses the object if it is larger, and the proof may use the number, so a bound over frames becomes one in bytes. That is how a caller of a recursive function gets a number, and how code finds, before it makes a stack, how large it has to be:
+
+```ocaml
+let step (x : u32) : u32 @frame(128)
+  costs stack <= frame step
+= x / 2
+
+let two_steps (x : u32) : u32 @frame(128)
+  costs stack <= 256
+= step (step x)
+```
+
+Here 256 is proved and not only checked, since both frames are promised. For a recursion, [`Pia.Coro.Stack`](library.md#pia-coro-stack)'s `frames_within` turns `frames n (frame walk)` into n times the promise ([stack_frame](../tests/verify/stack_frame.pia)).
+
+In code, `stack f` is the bytes of stack a call of `f` uses, a constant the compiler fills in when it has laid out the frames. `f` is a function's name, a function parameter, or a local that holds a lambda, and a function whose depth has no number, such as a recursive one, is an error. `stack f n` is for an `f` that calls a function whose bound is over its arguments: it adds the n bytes the caller has found those need. The verifier knows nothing of the value.
 
 A call that goes somewhere the caller cannot see is bounded by what the callee promised. A function type states its bound after its result, and whatever is passed for it is held to that:
 

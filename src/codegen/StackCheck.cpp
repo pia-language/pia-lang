@@ -9,6 +9,7 @@
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "support/Cat.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/RuntimeLibcallInfo.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
@@ -21,10 +22,12 @@
 #include "llvm/CodeGen/TargetPassConfig.h"
 #include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/LegacyPassManager.h"
 #include "llvm/IR/Module.h"
+#include "llvm/Transforms/Utils/ModuleUtils.h"
 
 namespace pia::codegen {
 
@@ -33,6 +36,9 @@ namespace {
 constexpr llvm::StringLiteral kSource = "pia-stack-source";
 constexpr llvm::StringLiteral kLimit = "pia-stack-limit";
 constexpr llvm::StringLiteral kWhere = "pia-stack-where";
+constexpr llvm::StringLiteral kFrame = "pia-stack-frame";
+constexpr llvm::StringLiteral kFrameWhere = "pia-stack-frame-where";
+constexpr llvm::StringLiteral kProved = "pia-stack-proved";
 constexpr llvm::StringLiteral kArgs = "pia-stack-args";
 constexpr llvm::StringLiteral kExtern = "pia-stack-extern";
 // On a proxy, and then on the indirect call it makes: what the reference's
@@ -102,31 +108,66 @@ public:
       f.size += mfi.getMaxCallFrameSize();
     f.dynamic = mfi.hasVarSizedObjects();
     llvm::StringSet<> seen;
+    std::vector<std::string> loaded;
+    bool registers = false;
     for (const llvm::MachineBasicBlock &bb : mf)
       for (const llvm::MachineInstr &mi : bb.instrs()) {
-        if (!mi.isCall())
-          continue;
-        std::optional<std::string> callee;
+        std::optional<std::string> named;
         for (const llvm::MachineOperand &o : mi.operands()) {
           if (o.isSymbol())
-            callee = o.getSymbolName();
+            named = o.getSymbolName();
           else if (o.isGlobal())
             if (auto *g = llvm::dyn_cast<llvm::Function>(
                     o.getGlobal()->stripPointerCastsAndAliases()))
-              callee = g->getName().str();
+              named = g->getName().str();
         }
-        if (!callee)
-          f.indirect = true;
-        else if (seen.insert(*callee).second)
-          f.calls.push_back(*callee);
+        if (!mi.isCall()) {
+          if (named)
+            loaded.push_back(*named);
+        } else if (!named) {
+          registers = true;
+        } else if (seen.insert(*named).second) {
+          f.calls.push_back(*named);
+        }
       }
-    if (f.indirect)
-      readThrough(mf.getFunction(), f);
+    if (registers)
+      readRegisters(mf.getFunction(), loaded, seen, f);
     frames_[mf.getName().str()] = std::move(f);
     return false;
   }
 
 private:
+  // A call through a register is one the source makes through a reference or
+  // a box, or a call of a function bound eagerly (bindSupportEagerly) whose
+  // address was loaded once for several calls. The second kind's callees are
+  // the functions whose addresses the code loads and the IR calls by name,
+  // and the support functions, which only the code generator names.
+  static void readRegisters(const llvm::Function &fn,
+                            const std::vector<std::string> &loaded,
+                            llvm::StringSet<> &seen, Frame &f) {
+    llvm::StringSet<> direct;
+    bool indirect = false;
+    for (const llvm::Instruction &i : llvm::instructions(fn))
+      if (auto *call = llvm::dyn_cast<llvm::CallBase>(&i)) {
+        if (auto *g = llvm::dyn_cast<llvm::Function>(
+                call->getCalledOperand()->stripPointerCastsAndAliases()))
+          direct.insert(g->getName());
+        else
+          indirect |= call->isIndirectCall();
+      }
+    bool any = false;
+    for (const std::string &g : loaded) {
+      if (fn.getParent()->getFunction(g) && !direct.contains(g))
+        continue;
+      any = true;
+      if (seen.insert(g).second)
+        f.calls.push_back(g);
+    }
+    f.indirect = indirect || !any;
+    if (f.indirect)
+      readThrough(fn, f);
+  }
+
   // Machine calls carry no attributes, so the function's indirect calls are
   // read from its IR, and the largest bound stands for each.
   static void readThrough(const llvm::Function &fn, Frame &f) {
@@ -156,12 +197,20 @@ private:
 
 char ReadFrames::ID = 0;
 
+// The function whose depth the word `g` holds, or null.
+const llvm::Function *depthOf(const llvm::GlobalVariable &g) {
+  const llvm::MDNode *n = g.getMetadata(kStackDepth);
+  if (!n || n->getNumOperands() != 2)
+    return nullptr;
+  return llvm::mdconst::dyn_extract_or_null<llvm::Function>(n->getOperand(0));
+}
+
 // The deepest a run of each function goes below its entry, from the frames
 // and the calls of the machine code.
 class Depths {
 public:
-  Depths(const llvm::Module &m, const Frames &frames)
-      : m_(m), frames_(frames) {}
+  Depths(const llvm::Module &m, const Frames &frames, bool beside = false)
+      : m_(m), frames_(frames), beside_(beside) {}
 
   // The depth of `name`, or nothing with `why` set.
   std::optional<uint64_t> of(const std::string &name, std::string &why) {
@@ -171,6 +220,13 @@ public:
     if (it == frames_.end())
       return outside(name, why);
     const llvm::Function *f = m_.getFunction(name);
+    if (beside_ && f && f->hasFnAttribute(kArgs) && !f->hasFnAttribute(kProved))
+      return 0;
+    // The check below holds the function to what its proof rests on.
+    if (uint64_t n = 0;
+        f && f->hasFnAttribute(kProved) &&
+        !f->getFnAttribute(kProved).getValueAsString().getAsInteger(10, n))
+      return n;
     if (!open_.insert(name).second) {
       why = cat("'", source(name),
                 "' is recursive in the object, so its "
@@ -211,18 +267,22 @@ public:
     return out;
   }
 
+  static uint64_t bytes(const Frame &f) { return std::max(f.size, kMinFrame); }
+
   std::string source(const std::string &name) const {
     if (const llvm::Function *f = m_.getFunction(name))
       if (f->hasFnAttribute(kSource))
         return f->getFnAttribute(kSource).getValueAsString().str();
-    return name;
+    // The code of a reference is named after its function.
+    return name.substr(0, name.find("$borrowed#"));
   }
 
 private:
-  static uint64_t bytes(const Frame &f) { return std::max(f.size, kMinFrame); }
-
   // A function whose code is not in this object.
   std::optional<uint64_t> outside(const std::string &name, std::string &why) {
+    if (const llvm::Function *f = m_.getFunction(name);
+        f && beside_ && f->hasFnAttribute(kArgs))
+      return 0;
     if (const llvm::Function *f = m_.getFunction(name))
       for (llvm::StringRef a : {kExtern, kLimit})
         if (uint64_t n = 0;
@@ -268,10 +328,69 @@ private:
 
   const llvm::Module &m_;
   const Frames &frames_;
+  // A function whose bound is over its arguments counts nothing: whoever
+  // asks adds what those need.
+  bool beside_;
   std::map<std::string, uint64_t> known_;
   std::map<std::string, std::string> deepest_;
   llvm::StringSet<> open_;
 };
+
+bool besideArgs(const llvm::GlobalVariable &g) {
+  const llvm::MDNode *n = g.getMetadata(kStackDepth);
+  const auto *c =
+      llvm::mdconst::dyn_extract_or_null<llvm::ConstantInt>(n->getOperand(1));
+  return c && c->isOne();
+}
+
+// Writes the words of nameStackDepths before the printer, which finalizes
+// after it, writes the module's data.
+class WriteDepths : public llvm::MachineFunctionPass {
+public:
+  static char ID; // NOLINT(readability-identifier-naming)
+  WriteDepths(const Frames &frames, std::string &error)
+      : llvm::MachineFunctionPass(ID), frames_(frames), error_(error) {}
+
+  llvm::StringRef getPassName() const override { return "Pia stack depths"; }
+
+  void getAnalysisUsage(llvm::AnalysisUsage &au) const override {
+    au.setPreservesAll();
+    llvm::MachineFunctionPass::getAnalysisUsage(au);
+  }
+
+  bool runOnMachineFunction(llvm::MachineFunction &) override { return false; }
+
+  bool doFinalization(llvm::Module &m) override {
+    Depths all(m, frames_), beside(m, frames_, /*beside=*/true);
+    for (llvm::GlobalVariable &g : m.globals()) {
+      if (!g.hasMetadata(kStackDepth))
+        continue;
+      const llvm::Function *f = depthOf(g);
+      Depths &depths = besideArgs(g) ? beside : all;
+      std::string why = "the function is not in the object";
+      std::optional<uint64_t> d;
+      if (f)
+        d = depths.of(f->getName().str(), why);
+      if (!d)
+        error_ += cat(error_.empty() ? "" : "\npiac: ", "error: 'stack ",
+                      f ? depths.source(f->getName().str()) : "",
+                      "' has no number: ", why);
+      settle(g, d.value_or(0));
+    }
+    return true;
+  }
+
+  static void settle(llvm::GlobalVariable &g, uint64_t bytes) {
+    g.setInitializer(llvm::ConstantInt::get(g.getValueType(), bytes));
+    g.setExternallyInitialized(false);
+  }
+
+private:
+  const Frames &frames_;
+  std::string &error_;
+};
+
+char WriteDepths::ID = 0;
 
 bool check(const llvm::Module &m, const Frames &frames, std::string &error) {
   Depths depths(m, frames);
@@ -286,6 +405,20 @@ bool check(const llvm::Module &m, const Frames &frames, std::string &error) {
     const llvm::Function *f = m.getFunction(name);
     if (!f)
       continue;
+    // `@frame(n)`. Where the function was inlined, its code is in a frame
+    // that keeps its own promise, or none.
+    if (uint64_t most = 0;
+        f->hasFnAttribute(kFrame) &&
+        !f->getFnAttribute(kFrame).getValueAsString().getAsInteger(10, most) &&
+        (frame.dynamic || Depths::bytes(frame) > most))
+      report(f->getFnAttribute(kFrameWhere).getValueAsString().str(),
+             frame.dynamic
+                 ? cat("the frame of '", depths.source(name),
+                       "' has a size known only when it runs, so @frame(", most,
+                       ") cannot hold")
+                 : cat("the frame of '", depths.source(name), "' is ",
+                       Depths::bytes(frame), " bytes, more than its @frame(",
+                       most, ")"));
     std::string where = f->getFnAttribute(kWhere).getValueAsString().str();
     std::string why;
     if (f->hasFnAttribute(kArgs)) {
@@ -342,7 +475,12 @@ bool markStackSources(mlir::ModuleOp module) {
   for (auto f : module.getOps<mlir::func::FuncOp>())
     any = any ||
           (!f->hasAttr(PiaDialect::getImportAttrName()) &&
-           (f->hasAttr("pia.stack_limit") || f->hasAttr("pia.stack_bound")));
+           (f->hasAttr("pia.stack_limit") || f->hasAttr("pia.stack_bound") ||
+            f->hasAttr("pia.stack_frame")));
+  if (!any)
+    any =
+        module.walk([](StackDepthOp) { return mlir::WalkResult::interrupt(); })
+            .wasInterrupted();
   if (!any)
     return false;
   mlir::Builder b(module.getContext());
@@ -375,6 +513,12 @@ std::vector<StackMark> takeStackMarks(mlir::ModuleOp module) {
       m.attrs.emplace_back(kSource.str(), s.getValue().str());
     if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_limit"))
       m.attrs.emplace_back(kLimit.str(), std::to_string(n.getInt()));
+    if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_proved"))
+      m.attrs.emplace_back(kProved.str(), std::to_string(n.getInt()));
+    if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_frame"))
+      m.attrs.emplace_back(kFrame.str(), std::to_string(n.getInt()));
+    if (auto w = f->getAttrOfType<mlir::LocationAttr>("pia.stack_frame_where"))
+      m.attrs.emplace_back(kFrameWhere.str(), place(w));
     if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_extern"))
       m.attrs.emplace_back(kExtern.str(), std::to_string(n.getInt()));
     if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_through"))
@@ -385,7 +529,8 @@ std::vector<StackMark> takeStackMarks(mlir::ModuleOp module) {
       m.attrs.emplace_back(kWhere.str(), place(w));
     for (llvm::StringRef a :
          {"pia.stack_source", "pia.stack_limit", "pia.stack_extern",
-          "pia.stack_through", "pia.stack_bound", "pia.stack_where"})
+          "pia.stack_through", "pia.stack_bound", "pia.stack_where",
+          "pia.stack_proved", "pia.stack_frame", "pia.stack_frame_where"})
       f->removeAttr(a);
     if (!m.attrs.empty())
       marks.push_back(std::move(m));
@@ -427,11 +572,56 @@ void markIndirectCalls(llvm::Module &m) {
   }
 }
 
-bool hasStackBounds(const llvm::Module &m) {
-  return llvm::any_of(m, [](const llvm::Function &f) {
-    return !f.isDeclaration() &&
-           (f.hasFnAttribute(kLimit) || f.hasFnAttribute(kArgs));
+void nameStackDepths(llvm::Module &m) {
+  llvm::Function *read = m.getFunction(kStackDepth);
+  if (!read)
+    return;
+  llvm::MapVector<std::pair<llvm::Function *, llvm::Constant *>,
+                  llvm::GlobalVariable *>
+      words;
+  for (llvm::User *u : llvm::make_early_inc_range(read->users())) {
+    auto *call = llvm::cast<llvm::CallInst>(u);
+    auto *f = llvm::cast<llvm::Function>(
+        call->getArgOperand(0)->stripPointerCastsAndAliases());
+    auto *beside = llvm::cast<llvm::Constant>(call->getArgOperand(1));
+    llvm::GlobalVariable *&g = words[{f, beside}];
+    if (!g) {
+      g = new llvm::GlobalVariable(m, call->getType(), /*isConstant=*/true,
+                                   llvm::GlobalValue::InternalLinkage,
+                                   llvm::ConstantInt::get(call->getType(), 0),
+                                   kStackDepth);
+      // No optimisation may read the 0.
+      g->setExternallyInitialized(true);
+      g->setMetadata(kStackDepth, llvm::MDNode::get(
+                                      m.getContext(),
+                                      {llvm::ConstantAsMetadata::get(f),
+                                       llvm::ConstantAsMetadata::get(beside)}));
+    }
+    llvm::IRBuilder<> b(call);
+    call->replaceAllUsesWith(b.CreateLoad(call->getType(), g));
+    call->eraseFromParent();
+  }
+  read->eraseFromParent();
+  // A word's function stays in the object, called or not: metadata alone
+  // does not keep it.
+  llvm::SmallVector<llvm::GlobalValue *> named;
+  for (const auto &[f, g] : words)
+    named.push_back(f.first);
+  llvm::appendToCompilerUsed(m, named);
+}
+
+bool readsStackDepths(const llvm::Module &m) {
+  return llvm::any_of(m.globals(), [](const llvm::GlobalVariable &g) {
+    return g.hasMetadata(kStackDepth);
   });
+}
+
+bool hasStackBounds(const llvm::Module &m) {
+  return readsStackDepths(m) || llvm::any_of(m, [](const llvm::Function &f) {
+           return !f.isDeclaration() &&
+                  (f.hasFnAttribute(kLimit) || f.hasFnAttribute(kArgs) ||
+                   f.hasFnAttribute(kFrame));
+         });
 }
 
 void bindSupportEagerly(llvm::Module &m) {
@@ -445,10 +635,10 @@ void bindSupportEagerly(llvm::Module &m) {
       f.addFnAttr(llvm::Attribute::NonLazyBind);
 }
 
-// TargetMachine::addPassesToEmitFile, with ReadFrames before the printer
-// when `frames` is given, and with debug info without the pass that drops
-// repeated records: on x86-64 it does not see the instruction references
-// between them, so it drops one that ends an old value (#1858).
+// TargetMachine::addPassesToEmitFile, with ReadFrames before the printer and
+// WriteDepths after it when `frames` is given, and with debug info without the
+// pass that drops repeated records: on x86-64 it does not see the instruction
+// references between them, so it drops one that ends an old value (#1858).
 static bool emit(llvm::Module &m, llvm::TargetMachine &tm,
                  llvm::raw_pwrite_stream &os, bool assembly, Frames *frames,
                  std::string &error) {
@@ -479,6 +669,10 @@ static bool emit(llvm::Module &m, llvm::TargetMachine &tm,
     error = "the target cannot emit an object file";
     return false;
   }
+  // Finalized before the printer, since a pass manager finalizes its passes
+  // last to first.
+  if (frames)
+    pm.add(new WriteDepths(*frames, error));
   pm.add(llvm::createFreeMachineFunctionPass());
   pm.run(m);
   return true;
@@ -503,7 +697,7 @@ bool emitCheckingStacks(llvm::Module &m, llvm::TargetMachine &tm,
   llvm::SmallVector<char, 0> object;
   llvm::raw_svector_ostream laidOut(object);
   if (!emit(m, tm, laidOut, assembly, &frames, error) ||
-      !check(m, frames, error))
+      !check(m, frames, error) || !error.empty())
     return false;
   os.write(object.data(), object.size());
   return true;

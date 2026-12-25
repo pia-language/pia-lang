@@ -12,7 +12,7 @@
    and lex_compare_three_way, imported, are proved at each instance.)
 // CHECK-NOT: not proved generically: '{{[a-z_]+}}'
 // CHECK-NOT: failed
-// CHECK: 52 proved, 0 failed, 0 skipped
+// CHECK: 53 proved, 0 failed, 0 skipped
 *)
 
 (*

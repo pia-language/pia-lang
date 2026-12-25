@@ -1,12 +1,14 @@
 #!/bin/sh
 # pia-check on the core files piac writes: a proved module is covered; a
 # goal that failed, was not raised or was raised for another rule is
-# noticed, as is a function that rests on what proves nothing; and a file
-# that is cut short or is not one is refused.
+# noticed, as is a function that rests on what proves nothing and a goal that
+# assumes what comes later; and a file that is cut short or is not one is
+# refused.
 set -eu
 piac=$1
 check=$2
 src=$3
+theory=$4
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -36,14 +38,24 @@ put() {
 
 "$piac" --verify --core-file="$core" "$src" >"$tmp/report" || fail "piac"
 expect 0 "$core" "coverage checked"
+expect 0 "$core" "order checked"
 expect 0 "$core" "4 functions by their own goals"
 expect 0 "$core" "1 by the proof of the generic they come from"
+
+# A theory over types is searched for a one-point model, which is a question
+# about it and no function's goal.
+"$piac" --verify --core-file="$tmp/theory.core" "$theory" >"$tmp/report" ||
+  fail "piac, on the theory"
+expect 0 "$tmp/theory.core" "coverage checked"
 
 fns=$(word 1)
 ops=$(word 2)
 goals=$(word 3)
 [ "$goals" -gt 0 ] || fail "no goals"
-kind=$((4 + 4 * fns + 4 * ops))
+terms=$(word 4)
+args=$(word 5)
+facts=$(word 6)
+kind=$((7 + 6 * fns + 4 * ops))
 proved=$((kind + goals))
 
 # Each contract goal in turn: not proved, and raised for a rule there is
@@ -66,14 +78,14 @@ done
 
 # How a function is settled: an instance whose proof did not hold, a call of
 # a function that proves nothing, and a way there are no rules for.
-how=$((4 + fns))
-why=$((4 + 2 * fns))
+how=$((7 + fns))
+why=$((7 + 2 * fns))
 f=0
 instances=0
 while [ "$f" -lt "$fns" ]; do
   if [ "$(word $((how + f)))" = 1 ]; then
     d=0
-    while [ "$(word $((4 + d)))" != "$(word $((why + f)))" ]; do d=$((d + 1)); done
+    while [ "$(word $((7 + d)))" != "$(word $((why + f)))" ]; do d=$((d + 1)); done
     cp "$core" "$tmp/bad.core"
     put "$tmp/bad.core" $((how + d)) 5
     expect 1 "$tmp/bad.core" "total: func.call size<u8>: nothing proves"
@@ -95,9 +107,48 @@ while [ "$f" -lt "$fns" ]; do
 done
 [ "$instances" = 1 ] || fail "$instances instances, not 1"
 
+# What goals assume. Each fact in turn said to be from an operation after
+# any the function has is refused, and from its last operation is noticed
+# where a goal before that one assumes it.
+sort=$((kind + 5 * goals + terms))
+before=$((kind + 5 * goals + 3 * terms + args))
+from=$((before + 2 * facts))
+[ "$facts" -gt 0 ] || fail "no facts"
+f=0
+x=0
+start=0
+later=0
+while [ "$f" -lt "$fns" ]; do
+  end=$(word $((7 + 3 * fns + f)))
+  xend=$(word $((7 + 5 * fns + f)))
+  while [ "$x" -lt "$xend" ]; do
+    cp "$core" "$tmp/bad.core"
+    put "$tmp/bad.core" $((from + x)) 200
+    expect 1 "$tmp/bad.core" "a goal assumes a fact from a later operation"
+    cp "$core" "$tmp/bad.core"
+    put "$tmp/bad.core" $((from + x)) $((end - start))
+    if ! "$check" "$tmp/bad.core" >/dev/null; then
+      expect 1 "$tmp/bad.core" "a goal assumes a fact from a later operation"
+      later=$((later + 1))
+    fi
+    x=$((x + 1))
+  done
+  start=$end
+  f=$((f + 1))
+done
+[ "$later" -gt 0 ] || fail "no fact moved to a later operation was noticed"
+
+# A fact that follows itself, and a term of no sort.
+cp "$core" "$tmp/bad.core"
+put "$tmp/bad.core" "$before" 1
+expect 1 "$tmp/bad.core" "a goal assumes a fact from a later operation"
+cp "$core" "$tmp/bad.core"
+put "$tmp/bad.core" "$sort" 255
+expect 2 "$tmp/bad.core" "not a core file"
+
 # An index out of range, a file cut short, and other files.
 cp "$core" "$tmp/bad.core"
-put "$tmp/bad.core" 4 255
+put "$tmp/bad.core" 7 255
 expect 2 "$tmp/bad.core" "not a core file"
 head -c 100 "$core" >"$tmp/short.core"
 expect 2 "$tmp/short.core" "not a core file"

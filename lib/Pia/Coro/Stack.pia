@@ -28,6 +28,12 @@ interface Frames = sig
   let lemma frames_call : (m : usize) -> (n : usize) -> (f : usize) -> unit
     requires m < n
     ensures f +| frames m f <= frames n f
+  (** Frames of at most b bytes, as `@frame(b)` promises, in bytes: how
+      deep a stack that code can compute has to be. *)
+  let lemma frames_within : (n : usize) -> (f : usize) -> (b : usize) -> unit
+    requires f <= b
+    ensures int (frames n f) <= int n * int b
+    decreases n
 end
 
 let spec frames (n : usize) (f : usize) : usize @opaque
@@ -54,3 +60,8 @@ let lemma frames_mono (m : usize) (n : usize) (f : usize) : unit
 let lemma frames_call (m : usize) (n : usize) (f : usize) : unit
 = frames_step n f;
   frames_mono m (n - 1) f
+
+let lemma frames_within (n : usize) (f : usize) (b : usize) : unit
+  decreases n
+  with frames
+= if n >= 1 then frames_within (n - 1) f b

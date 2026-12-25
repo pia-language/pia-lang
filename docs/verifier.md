@@ -188,7 +188,7 @@ The counts say what a stage ahead of Z3 would take before that stage is written:
 
 ## The contract checker
 
-A goal the verifier forgets to raise is a hole in the proof that no solver can see. `pia-check`, written in Pia and proved, looks for that ([ADR 0122](adr/0122-a-prover-in-pia-is-a-ladder-of-engines-behind-one-proved-checker.md), amendment 1). It reads the **core file** of a module, which lists its operations and the goals each one raised, and checks that the goals the contract rules ask for are all there and all proved:
+A goal the verifier forgets to raise is a hole in the proof that no solver can see. `pia-check`, written in Pia and proved, looks for that ([ADR 0122](adr/0122-a-prover-in-pia-is-a-ladder-of-engines-behind-one-proved-checker.md), amendment 1). It reads the **core file** of a module, which lists its operations, the goals each one raised, and what each goal assumes. It checks that the goals the contract rules ask for are all there and all proved, and that none assumes what comes later:
 
 ```sh
 piac --verify --core-file=f.core f.pia
@@ -203,7 +203,7 @@ pia-check f.core
 | `assert`, `abort ()`, an obligation | one |
 | a call that runs, so not one within a `forall` or an `exists` | one for each `requires` of the function it calls, which must be in the module |
 
-`main` may have no `requires`, as nothing proves one where the program starts, and no two functions may have one name. `pia-check` exits with 0 and says `coverage checked`, with 1 and names the first operation whose goal is missing or not proved, or with 2 when the file is not a core file.
+`main` may have no `requires`, as nothing proves one where the program starts, and no two functions may have one name. `pia-check` exits with 0 and says `coverage checked` and `order checked`, with 1 and names the first operation whose goal is missing, not proved or assumes what comes later, or with 2 when the file is not a core file.
 
 A function settled some other way has no goals of its own to check, so `pia-check` checks what it rests on:
 
@@ -211,9 +211,11 @@ A function settled some other way has no goals of its own to check, so `pia-chec
 - A function settled by its own goals, or an instance, may call only functions whose contract something proves or answers for: one with its own goals, one that rests on a proof as above, a Lean theorem, an axiom, an import or an `extern`. It may not rely on a shared proof that did not hold, or on a copy made only to explain a failure.
 - A function settled in a way these rules do not know is refused, so a new way in the verifier needs a new rule here.
 
-What is proved is that a file it accepts meets these rules (`covered` in [Coverage.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Coverage.pia)). What it does not check yet:
+**What a goal may assume.** A goal is about one point of a function. If it could assume a fact from later on, two goals could each assume the other, and both would hold of code that is wrong. So each fact in the core file names the operation whose step gave it, and `pia-check` checks that it is not a later one than the goal's own. A loop is the one place that goes back: that its invariant holds after an iteration, and that its measure goes down, may assume what operations in the loop gave. That the invariant holds on entry may not.
 
-- That a goal assumes only what it may, which needs the terms of each goal.
+What is proved is that a file it accepts meets these rules (`covered` in [Coverage.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Coverage.pia) and `placed` in [Facts.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Facts.pia)). What it does not check yet:
+
+- That a fact holds where the operation it names gave it, or that a goal asks what its rule says. The file has the terms of both, but `pia-check` does not read what they mean. Which operation a fact is from is piac's word, and so are the facts from none: a parameter's type, a definition, an axiom.
 - That a generic's proof gives what its instance claims. That also needs each function the instance calls to promise at least what the generic's proof took from it (`instance_ok` and `callee_needed` in [Contract.lean](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Contract.lean)), which are terms.
 - What other modules, Lean receipts and `extern` contracts say: it counts them.
 - Goals about a type (overflow, bounds, a zero divisor) and termination goals at calls.
@@ -229,14 +231,19 @@ What is proved is that a file it accepts meets these rules (`covered` in [Covera
 
 piac does not yet meet the second when a module calls a function reference or a box that it was given ([#1892](https://github.com/pia-language/pia-lang/issues/1892)).
 
-**The core file.** Numbers are 32-bit and big-endian. It starts with the bytes `PIACOR`, 0 and the format, 2, then the number of strings, functions, operations and goals, then these tables, each column by column, and then the strings' text. A string is named by its place among the strings, which are distinct and in ascending order of their bytes. Where a table names an end, a row's part starts where the part of the row before it ended.
+**The core file.** Numbers are 32-bit and big-endian. It starts with the bytes `PIACOR`, 0 and the format, 3, then the number of strings, functions, operations, goals, terms, arguments and facts, then these tables, each column by column, and then the strings' text. A string is named by its place among the strings, which are distinct and in ascending order of their bytes. Where a table names an end, a row's part starts where the part of the row before it ended.
 
 | Table | Columns |
 | --- | --- |
-| functions | name; how it is settled (0 its own goals, 1 its generic's proof, 2 Lean, 3 an axiom, 4 elsewhere, 5 a shared proof that did not hold, 6 a copy in a generic's proof, by the proof of what it copies); what settles it, which for 1 and 6 is the name of the function that proves it, and for 4 the mark that says why; where its operations end |
+| functions | name; how it is settled (0 its own goals, 1 its generic's proof, 2 Lean, 3 an axiom, 4 elsewhere, 5 a shared proof that did not hold, 6 a copy in a generic's proof, by the proof of what it copies); what settles it, which for 1 and 6 is the name of the function that proves it, and for 4 the mark that says why; where its operations, its terms and its facts end |
 | operations, in the order the verifier walks them | name; the operation it is nested in, as 0 for none or 1 more than its index in the function; the function it calls, or the empty string; where its goals end |
-| goals | kind, as in `pia_contract`'s `ObligationKind`; status (0 proved, 1 failed, 2 skipped); claim |
+| goals | kind, as in `pia_contract`'s `ObligationKind`; status (0 proved, 1 failed, 2 skipped); claim; the last fact it assumes; the term it asks, which is its negated claim and the conditions of the path to it. Both are 1 more than an index in the function, or 0 where the goal needed no query, or its proof was taken from a signed manifest |
+| terms, each function's own, each once | operator, with its attributes, or a constant or bound variable; sort; where its arguments end |
+| arguments | a term, by its index in the function, which is before the term it is an argument of |
+| facts, each function's own | the fact before it, as 0 for none or 1 more than its index in the function; the term that holds; the operation whose step gave it, as 0 for none or 1 more than its index in the function; the axiom or `assume` it is, or the empty string |
 | strings | where its text ends |
+
+A goal assumes its last fact and all those before it, so goals that start with the same facts share them. The terms are those of the query that gave the goal's outcome, the first or the one with every axiom, before facts that repeat are dropped from it.
 
 `--core-file` lists every goal's outcome, so it is refused with `--verify-only` and `--emit=goals`.
 
@@ -340,7 +347,7 @@ A function with a clause that calls itself needs a `decreases` measure, since it
 
 A callee with no clause is the abstract constant `g.cost.stack`, which `cost of g x` names too. That is allowed only if its calls come to an end: no recursion, no call through a function reference or a box whose type or concept states no bound, no foreign function without `@stack(n)`, and no imported function whose interface states no bound. Otherwise the clause is an error that names the call, since no number the object could give would be right.
 
-A bound that is a literal, `costs stack <= 512`, makes no goal at all, because no proof over unknown frames could establish it. It is checked when the module is compiled ([codegen.md](codegen.md#stack-bounds)), and `--verify` ends with a note of how many bounds it left to that. The REPL and compile-time calls run code without writing an object, so they do not check literal bounds. A module function, parameter or requirement that is itself named `stack` is still counted as a function counter. See tests/verify/stack_bounds.pia, tests/verify/stack_generics.pia, tests/modules/stack_import.pia, tests/irgen/stack_errors.pia and stack_unbounded_errors.pia.
+A bound that is a literal, `costs stack <= 512`, makes no goal at all, because no proof over unknown frames could establish it. It is checked when the module is compiled ([codegen.md](codegen.md#stack-bounds)), and `--verify` ends with a note of how many bounds it left to that. The REPL runs code without making an object, so it does not check literal bounds, and it refuses code that reads `stack f`. `@frame(n)` on a function narrows `f.frame` to at most n, and then its literal bound is a goal like any other, proved from its callees' bounds, which may be over their arguments (tests/verify/stack_frame.pia); an interface's number for it must be no smaller. `stack f` in code is `pia.stack_depth`, a number the verifier knows nothing of. A module function, parameter or requirement that is itself named `stack` is still counted as a function counter. See tests/verify/stack_bounds.pia, tests/verify/stack_generics.pia, tests/modules/stack_import.pia, tests/irgen/stack_errors.pia and stack_unbounded_errors.pia.
 
 **Bounds through references and boxes.** A call through a function reference, or through a box over a concept, runs code the caller does not see, so its cost is what the arrow or the requirement states, on every counter: `f : u32 -> u32 costs calls <= 2`, `let area : (s : t) -> u32 costs stack <= 96`. With no clause it has no bound, and a cost clause that depends on it is an error that names the call (tests/irgen/cost_reference_errors.pia). A function passed for the arrow, and each type's function behind the requirement, proves the same clause where it is passed or boxed, so nothing is assumed (tests/verify/cost_references.pia). Dropping a box calls the drop of what it holds, and is bounded by the concept's `drop` requirement, `let drop : (x : moved t) -> unit costs calls <= 2`. A type that has a drop meets it with that drop, and one that has nothing to drop meets it with nothing; one that has no drop but holds something that has does not meet it (tests/verify/concept_drop.pia).
 

@@ -1,0 +1,23 @@
+(* Stacks for ../coro_switch_run_test.c, which fills every register a call
+   must keep before each switch and checks them after it (ADR 0119,
+   section 5). C's `on_stack` is what each new stack runs. *)
+module CoroSwitch : Run
+
+import Pia.Coro.Switch.Contexts { prepare, switch }
+
+interface Run @abi(c) = sig
+  let new_stack : (c : inout mutable [u64]) -> (stack : borrowed mutable [u64]) -> (which : u64) -> unit
+    requires len c = 8 && len stack >= 8
+    ensures len c = 8
+  let go : (from : inout mutable [u64]) -> (to : borrowed [u64]) -> unit
+    requires len from = 8 && len to = 8
+    ensures len from = 8
+end
+
+let body (which : u64) : unit = extern "on_stack"
+let on_new (which : u64) : unit = unsafe body which
+
+let new_stack (c : inout mutable [u64]) (stack : borrowed mutable [u64]) (which : u64) : unit
+= prepare c stack on_new which
+
+let go (from : inout mutable [u64]) (to : borrowed [u64]) : unit = switch from to

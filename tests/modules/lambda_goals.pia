@@ -1,0 +1,18 @@
+(* A lambda in an imported generic that is proved at each instance is
+   proved with the instance, here: its own module has not proved it (#1772).
+   Both lambdas index past the end.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/lambda_goals.pia
+// RUN: not piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Goals.Goals { views }
+
+let go (xs : borrowed [u8]) : u8 = views 1u32 xs 7
+
+let main () : i32 = 0
+
+(*
+// CHECK-DAG: lambda_goals.pia:17:56: failed: the index is within bounds
+// CHECK-DAG: lambda_goals.pia:18:48: failed: the index is within bounds
+// CHECK: 2 failed, 0 skipped
+*)
