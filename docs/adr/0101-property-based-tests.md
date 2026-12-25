@@ -106,6 +106,8 @@ Contracts mean the same thing at run time as in the proof ([ADR 0093](0093-theor
 
 The harness becomes a Pia function per property, compiled with the rest of the test file, so it can build any value Pia can. ADR 0093's C harness stays for what it does today until the Pia harness gives the same output on the same cases; then it is removed.
 
+*As built ([#743](https://github.com/pia-language/pia-lang/issues/743)):* IRGen writes the `ensures` of a caller that `piac --test` adds as `pia_contract.check`, and `src/codegen/ExecutableContracts.cpp` compiles each of its clauses just before contracts are erased. Beside `overflow`, a clause can end `undefined` (a division by zero, a read out of bounds, a spec function outside its `requires`) or `unfinished` (more than 2^26 steps or 10,000 calls deep), and neither is a pass or a failure. A quantifier's range comes from its guards or its type. ADR 0093's checks in C gave the same verdicts on `bit_cases`, `int_cases` and `test_gen_run`, and are removed; the C harness that is left only calls the cases and prints. A model's definitions under `@reference` wait for that attribute ([#753](https://github.com/pia-language/pia-lang/issues/753)).
+
 ### 4. A failure shrinks by replaying fewer choices
 
 A failing case is its recorded choice sequence. Shrinking works on that sequence, not on the value, as Hypothesis does (MacIver and Donaldson, 2020): delete a block of choices, set one to zero, lower one, sort a run of them, and replay the generator on the result. A replay that still fails is kept, and shrinking repeats until nothing helps or the budget runs out (500 replays by default).

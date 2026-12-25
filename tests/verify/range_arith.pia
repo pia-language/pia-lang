@@ -1,0 +1,81 @@
+(* Arithmetic on values of range types has the exact range of its result
+   where nothing says otherwise (#151), so moving a bound from a contract
+   into a type never makes a proof fail.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+(* An unannotated let: x - 1 is an int{0..63}, x + x an int{2..128}. *)
+let below (x : int{1..64}) : u8 ensures result < 64 = let d = x - 1 in d
+let twice (x : int{1..64}) : u8 = let d = x + x in d
+let square (x : int{0..100}) : u16 = let s = x * x in s
+
+(* A literal has its own value's range, so it need not fit x's. *)
+let past (x : int{0..99}) : u16 = let y = x + 200 in y
+let under (x : int{0..99}) : bool ensures result = (x < 200) = x < 200
+let bound (x : int{0..99}) : u16 = let y = x + max u8 in y
+
+(* An operand of another operator, whatever the whole is written as: the
+   sum reaches 400, and only the average has to be a u8. *)
+let average (x : int{0..200}) (y : int{0..200}) : u8 = (x + y) / 2
+
+(* Beside a machine type: the sum of a u16 and a range is wider than u16. *)
+let beside (x : int{0..99}) (y : u16) : u32 = let s = x + y in s
+
+(* Quotients, remainders, bits, shifts and negation. *)
+let parts (x : int{10..99}) : int{1..9} = let q = x / 10 in q
+let digit (x : int{0..99}) : int{0..9} = let r = x % 10 in r
+let bits (x : int{0..12}) (y : int{0..3}) : int{0..15} = let b = (x | y) in b
+let power (k : int{0..31}) : u32 = let p = 1 << k in p
+let mask (b : int{0..6}) : u64
+= if b = 6 then max u64 else (1 << (1 << b)) - 1
+let top (x : int{16..255}) : int{1..15} = let t = x >> 4 in t
+let negated (x : int{1..5}) : i8 ensures result = 0 - x = let n = -x in n
+
+(* The values stay unsigned unless an operand can be negative, so the
+   difference of two counts is a goal, not a signed number. *)
+let apart (x : int{0..63}) (y : int{0..63}) : u8 = let d = x - y in d
+let signed (x : int{0..63}) (y : int{0..63}) : i8 = (x - y) * 1
+
+(* Past 64 bits there is no type to hold it, so the goal is back. *)
+let huge (x : int{1..18446744073709551615}) : u64 = let y = x + 1 in y
+
+(* A type that is written is the one the arithmetic happens at. *)
+let written (x : int{0..200}) : u8 = x + 100
+
+(* Expected report, in order.
+// CHECK: range_arith.pia:8:65: proved: '-' does not overflow int{0..63} [intervals]
+// CHECK: range_arith.pia:8:33: proved: the postcondition holds [presburger]
+// CHECK: range_arith.pia:9:45: proved: '+' does not overflow int{2..128} [intervals]
+// CHECK: range_arith.pia:10:48: proved: '*' does not overflow int{0..10000} [intervals]
+// CHECK: range_arith.pia:13:45: proved: '+' does not overflow int{200..299} [intervals]
+// CHECK: range_arith.pia:14:35: proved: the postcondition holds [smt]
+// CHECK: range_arith.pia:15:46: proved: '+' does not overflow int{255..354} [intervals]
+// CHECK: range_arith.pia:19:59: proved: '+' does not overflow int{0..400} [intervals]
+// CHECK: range_arith.pia:19:64: proved: the divisor is not zero [intervals]
+// CHECK: range_arith.pia:19:64: proved: '/' does not overflow int{0..200} [intervals]
+// CHECK: range_arith.pia:22:57: proved: '+' does not overflow int{0..65634} [intervals]
+// CHECK: range_arith.pia:25:53: proved: the divisor is not zero [intervals]
+// CHECK: range_arith.pia:25:53: proved: '/' does not overflow int{1..9} [intervals]
+// CHECK: range_arith.pia:26:52: proved: the divisor is not zero [intervals]
+// CHECK: range_arith.pia:27:69: proved: '|' does not overflow int{0..15} [intervals]
+// CHECK: range_arith.pia:28:46: proved: the shift amount is less than 32 [intervals]
+// CHECK: range_arith.pia:28:46: proved: '<<' does not overflow int{1..2147483648} [intervals]
+// CHECK: range_arith.pia:30:39: proved: the shift amount is less than 64 [intervals]
+// CHECK: range_arith.pia:30:39: proved: '<<' does not overflow int{1..64} [intervals]
+// CHECK: range_arith.pia:30:33: proved: the shift amount is less than 64 [smt]
+// CHECK: range_arith.pia:30:33: proved: '<<' does not overflow int{2..9223372036854775808} [intervals]
+// CHECK: range_arith.pia:30:46: proved: '-' does not overflow usize [intervals]
+// CHECK: range_arith.pia:31:53: proved: the shift amount is less than 8 [intervals]
+// CHECK: range_arith.pia:31:53: proved: '>>' does not overflow int{1..15} [intervals]
+// CHECK: range_arith.pia:32:67: proved: '-' does not overflow int{-5..-1} [intervals]
+// CHECK: range_arith.pia:32:34: proved: the postcondition holds [smt]
+// CHECK: range_arith.pia:36:62: failed: '-' does not overflow int{0..63}
+// CHECK-NEXT: counterexample: x = {{-?[0-9]+}}, y = {{-?[0-9]+}}, result = {{-?[0-9]+}}
+// CHECK: range_arith.pia:37:56: proved: '-' does not overflow int{-63..63} [intervals]
+// CHECK: range_arith.pia:37:61: proved: '*' does not overflow i8 [intervals]
+// CHECK: range_arith.pia:40:63: failed: '+' does not overflow int{2..18446744073709551615}
+// CHECK-NEXT: counterexample: x = {{-?[0-9]+}}, result = {{-?[0-9]+}}
+// CHECK: range_arith.pia:43:40: failed: '+' does not overflow u8
+// CHECK-NEXT: counterexample: x = {{-?[0-9]+}}, result = {{-?[0-9]+}}
+// CHECK: 28 proved, 3 failed, 0 skipped
+*)

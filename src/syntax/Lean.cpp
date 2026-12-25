@@ -237,23 +237,10 @@ private:
   // which its range is a hypothesis.
   static std::optional<std::pair<std::string, std::string>>
   machineRange(const std::string &name) {
-    static const std::map<std::string, std::pair<std::string, std::string>>
-        ranges = {
-            {"u8", {"0", "255"}},
-            {"u16", {"0", "65535"}},
-            {"u32", {"0", "4294967295"}},
-            {"u64", {"0", "18446744073709551615"}},
-            {"usize", {"0", "18446744073709551615"}},
-            {"i8", {"-128", "127"}},
-            {"i16", {"-32768", "32767"}},
-            {"i32", {"-2147483648", "2147483647"}},
-            {"i64", {"-9223372036854775808", "9223372036854775807"}},
-            {"isize", {"-9223372036854775808", "9223372036854775807"}},
-        };
-    auto it = ranges.find(name);
-    if (it == ranges.end())
+    auto b = syntax::machineBounds(name);
+    if (!b)
       return std::nullopt;
-    return it->second;
+    return std::make_pair(b->lo, b->hi);
   }
 
   // The width of a machine integer type, and whether it is signed.

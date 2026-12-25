@@ -1,0 +1,92 @@
+(Program
+  (LetItem "share"
+    (Params
+      (Param "n"
+        (Annot
+          (Modifiers)
+          (TypeName "u32")
+          (None)
+        )
+      )
+      (Param "parts"
+        (Annot
+          (Modifiers)
+          (RangeType "int" [u32]
+            (IntLit "1")
+            (IntLit "4294967295" [open])
+          )
+          (None)
+        )
+      )
+    )
+    (RetAnnot
+      (Annot
+        (Modifiers)
+        (TypeName "u32")
+        (None)
+      )
+      (Attrs)
+    )
+    (Contracts)
+    (Binary "/"
+      (Name "n")
+      (Name "parts")
+    )
+  )
+  (LetItem "negative"
+    (Params)
+    (None)
+    (Contracts)
+    (TypeValue [alias]
+      (RangeType "int" [i32]
+        (Neg [open]
+          (IntLit "2147483648" [open])
+        )
+        (Neg
+          (IntLit "1")
+        )
+      )
+      (Attrs)
+      (None)
+    )
+  )
+  (LetItem "first"
+    (Params
+      (Param "xs"
+        (Annot
+          (Modifiers)
+          (SliceType
+            (RangeType "int" [usize]
+              (IntLit "3")
+              (IntLit "18446744073709551615" [open])
+            )
+          )
+          (None)
+        )
+      )
+    )
+    (RetAnnot
+      (Annot
+        (Modifiers)
+        (TypeName "usize")
+        (None)
+      )
+      (Attrs)
+    )
+    (Contracts
+      (Requires
+        (Binary ">"
+          (Apply
+            (Name "len")
+            (Name "xs")
+          )
+          (IntLit "0")
+        )
+      )
+    )
+    (Index
+      (Name "xs")
+      (IntLit "0")
+    )
+  )
+)

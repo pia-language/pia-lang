@@ -1,0 +1,21 @@
+(* A range may leave a side open only where a machine type ends it (#153).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+(* An int has no end.
+// CHECK: open_range_errors.pia:[[#@LINE+3]]:19: error: an open side needs a machine type to end at, as in u32{1..}; 'int' has no largest value
+*)
+
+let a (x : int{1..}) : u8 = 0
+
+(* An unsigned type already starts at 0.
+// CHECK: open_range_errors.pia:[[#@LINE+3]]:18: error: 'u32' starts at 0, so its low side is not open; write int{0..n}
+*)
+
+let b (x : u32{..4}) : u8 = 0
+
+(*
+// CHECK: open_range_errors.pia:[[#@LINE+3]]:18: error: 'u32{..}' bounds nothing; write u32
+*)
+
+let c (x : u32{..}) : u8 = 0

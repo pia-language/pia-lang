@@ -486,6 +486,7 @@ class Gen {
     }
     if (diags_.hasErrors()) return nullptr;
     resolveCosts();
+    resolveStacks();
     if (diags_.hasErrors())
       return nullptr;
     checkGhosts();
@@ -902,6 +903,11 @@ class Gen {
     // ensures does, and `old` at entry: a potential (ADR 0062, step 4).
     // `bound` is then made at the return.
     bool atExit = false;
+    // `costs stack <= e` (ADR 0119): a peak, so it has no `spent`. Each
+    // call site is a goal of its own, unless `e` is a number, which only
+    // the object's frame sizes can meet (src/codegen/StackCheck.h).
+    bool peak = false;
+    bool inObject = false;
   };
   std::vector<Counter> costs_;
   std::string costSymbol_; // the function they belong to
@@ -909,6 +915,15 @@ class Gen {
   // The verifier reads this function's counters as `Pia.Math.Cost.sadd`
   // (addCost): it never reads `spent`.
   bool costSadd_ = false;
+  // Stack bounds (ADR 0119). `stackSelf_` is the function whose bound is
+  // being read at a call, which `frame f` may name; the rest is what
+  // resolveStacks checks once every function is made.
+  const sema::FuncSig *stackSelf_ = nullptr;
+  std::vector<std::pair<std::string, const Node *>> stackLimits_,
+      contractLimits_;
+  std::vector<std::tuple<std::string, std::string, syntax::SourceLoc>>
+      stackCallees_;
+  std::set<std::string> closed_;
   // The call each inferred bound's constant stands for, for its error.
   std::map<mlir::Operation *, syntax::SourceLoc> costSites_;
 
@@ -2384,6 +2399,10 @@ class Gen {
                 spentOk_,  costSadd_};
     costs_.clear();
     costSymbol_ = sig.name;
+    struct SelfScope {
+      const sema::FuncSig *&s, *saved;
+      ~SelfScope() { s = saved; }
+    } selfScope{stackSelf_, std::exchange(stackSelf_, &sig)};
     spentOk_ = false;
     struct ContractsScope {
       const Node *&s, *saved;
@@ -2532,6 +2551,7 @@ class Gen {
     opaque_ = false;
     owns_.clear();
     variadic_.reset();
+    stackNode_ = nullptr;
     lower_ = nullptr;
     collective_ = nullptr;
     case_ = nullptr;
@@ -3003,6 +3023,14 @@ class Gen {
                            "'= extern \"symbol\"'");
       return;
     }
+    if (stackNode_ && !isExtern) {
+      fail(*stackNode_, "@stack is only for a foreign declaration, '= extern "
+                        "\"symbol\"'; a Pia function states 'costs stack <= "
+                        "...', which is proved (ADR 0119)");
+      return;
+    }
+    if (stackNode_)
+      fn->setAttr("pia.stack_extern", b_.getI64IntegerAttr(stack_));
     if (lower_ && !markLowering(*lower_, sig, fn, isExtern))
       return;
     if (collective_ && !markCollective(*collective_, sig, fn, isExtern))
@@ -3333,6 +3361,12 @@ class Gen {
       if (c->kind != NodeKind::Ensures) continue;
       R p = genPredicate(*c->kids[0]);
       if (!p) return;
+      // The caller of a run case checks its ensures by running (ADR 0101,
+      // section 3).
+      if (llvm::is_contained(options_.entryPoints, name)) {
+        create<contract::CheckOp>(loc(*c), p->value);
+        continue;
+      }
       create<contract::EnsuresOp>(loc(*c), p->value);
     }
     // A bound with `old` is read here, where the parameters hold their
@@ -3468,12 +3502,30 @@ class Gen {
                           "lengths and fields instead");
         return false;
       }
+      bool peak = isStackCounter(c->text);
+      if (peak && atExit) {
+        fail(*c->kids[0], "a stack bound is about the deepest point of the "
+                          "run, not its end, so it reads the parameters at "
+                          "entry and takes no 'old' (ADR 0119)");
+        return false;
+      }
+      if (peak && isLiteral(*c->kids[0])) {
+        if (!genStackLimit(*c))
+          return false;
+        continue;
+      }
       Value bound;
       if (!atExit) {
         R e = genBound(*c->kids[0], c->text);
         if (!e)
           return false;
         bound = e->value;
+        if (peak && mlir::isa<UnboundedIntType>(bound.getType())) {
+          fail(*c->kids[0], "a stack bound is a machine integer, which the "
+                            "code that makes the stack evaluates; this one "
+                            "is an int");
+          return false;
+        }
       }
       Location l = loc(*c);
       auto spent = std::make_shared<Binding>();
@@ -3481,9 +3533,13 @@ class Gen {
       spent->value = counterConst(l, 0);
       spent->type = counterType();
       spent->isMutable = true;
-      costs_.push_back(
-          {c->text, c.get(), bound, spent, isParamCounter(c->text), atExit});
+      costs_.push_back({c->text, c.get(), bound, spent,
+                        !peak && isParamCounter(c->text), atExit, peak});
       b_.getBlock()->getParentOp()->setAttr("pia.costs", b_.getUnitAttr());
+      if (peak && !provesContract()) {
+        stackFunction()->setAttr("pia.stack_bound", b_.getUnitAttr());
+        stackFunction()->setAttr("pia.stack_where", mlir::LocationAttr(l));
+      }
     }
     return true;
   }
@@ -3493,7 +3549,7 @@ class Gen {
   }
 
   bool isCounter(const std::string &name) {
-    return isEventCounter(name) || isCountedFunction(name) ||
+    return isEventCounter(name) || name == "stack" || isCountedFunction(name) ||
            isParamCounter(name);
   }
 
@@ -3633,10 +3689,362 @@ class Gen {
     return mayReach(f.getBody(), counter, seen);
   }
 
+  // --- stack bounds (ADR 0119, section 2) --------------------------------
+  //
+  // `costs stack <= e` bounds the bytes from the function's entry to the
+  // deepest point below it, its own frame included. `frame f`, the bytes
+  // of f's frame, is a constant the proof knows only the range of, and
+  // the object gives it (src/codegen/StackCheck.h).
+
+  // Whether a clause's counter is the stack. A module that has a function,
+  // a parameter or a requirement called `stack` goes on counting its calls.
+  bool isStackCounter(const std::string &name) {
+    return name == "stack" && !isCountedFunction(name) && !isParamCounter(name);
+  }
+
+  mlir::func::FuncOp stackFunction() {
+    mlir::Operation *op = b_.getBlock()->getParentOp();
+    if (auto f = mlir::dyn_cast<mlir::func::FuncOp>(op))
+      return f;
+    return op->getParentOfType<mlir::func::FuncOp>();
+  }
+
+  // The function that proves a definition or an instance honours the bound
+  // of its interface or concept: it calls it once and has no frame itself.
+  bool provesContract() const {
+    return llvm::StringRef(costSymbol_).ends_with(".contract");
+  }
+
+  // `costs stack <= 512`: nothing in the source says how large a frame is,
+  // so the bound is checked in the object, whose calls must then be ones
+  // with a known bound (stackCloses).
+  bool genStackLimit(const Node &clause) {
+    auto lit = sema::parseIntLiteral(clause.kids[0]->text);
+    if (!lit || lit->value.getActiveBits() > 63) {
+      fail(*clause.kids[0], "a stack bound is a number of bytes below 2^63");
+      return false;
+    }
+    int64_t n = int64_t(lit->value.getZExtValue());
+    mlir::func::FuncOp f = stackFunction();
+    if (!provesContract()) {
+      f->setAttr("pia.stack_limit", b_.getI64IntegerAttr(n));
+      f->setAttr("pia.stack_where", mlir::LocationAttr(loc(clause)));
+      stackLimits_.emplace_back(costSymbol_, &clause);
+    }
+    Counter k;
+    k.name = clause.text;
+    k.clause = &clause;
+    k.bound = counterConst(loc(clause), uint64_t(n));
+    k.spent = std::make_shared<Binding>();
+    k.spent->name = "spent stack";
+    k.spent->value = counterConst(loc(clause), 0);
+    k.spent->type = counterType();
+    k.peak = k.inObject = true;
+    costs_.push_back(std::move(k));
+    return true;
+  }
+
+  // A number of bytes the object decides: `<symbol>.frame`, one frame, or
+  // `<symbol>.cost.stack`, the depth of a function whose calls end. The
+  // proof knows only its range, which the object check keeps to
+  // (StackCheck.h's kMinFrame and kMaxFrame).
+  Value stackConstant(Location l, const std::string &symbol) {
+    auto spec = module_.lookupSymbol<mlir::func::FuncOp>(symbol);
+    if (!spec) {
+      mlir::OpBuilder::InsertionGuard guard(b_);
+      b_.setInsertionPointToEnd(module_.getBody());
+      Type range = IntType::get(&ctx_, llvm::APInt(kWidth, 16),
+                                llvm::APInt(kWidth, uint64_t(1) << 31));
+      spec = create<mlir::func::FuncOp>(l, symbol,
+                                        b_.getFunctionType({}, {range}));
+      spec.setPrivate();
+      spec->setAttr(PiaDialect::getSpecAttrName(), b_.getUnitAttr());
+      spec->setAttr(PiaDialect::getAbstractAttrName(), b_.getUnitAttr());
+    }
+    auto call = create<mlir::func::CallOp>(l, spec, mlir::ValueRange{});
+    call->setAttr("pia.in_contract", b_.getUnitAttr());
+    return create<ConvertOp>(l, counterType(), call.getResult(0));
+  }
+
+  // The depth of a function with no stack clause, whose calls must end.
+  Value stackDepth(const Node &n, const sema::FuncSig &sig) {
+    stackCallees_.emplace_back(costSymbol_, sig.name, n.loc);
+    return stackConstant(loc(n), sig.name + ".cost.stack");
+  }
+
+  // `frame f` in a stack bound. In a callee's bound, `f` is that callee
+  // where it names itself, at the instance called.
+  R genFrame(const Node &n) {
+    const Node &f = *n.kids[1];
+    if (f.kind != NodeKind::Name)
+      return fail(f, "'frame' takes the name of a function, as in 'frame "
+                     "visit'");
+    const sema::FuncSig *self = stackSelf_;
+    std::string symbol;
+    if (self && self->item && self->item->text == f.text)
+      symbol = self->name;
+    if (symbol.empty()) {
+      const sema::FuncSig *found = nullptr;
+      for (const sema::FuncSig *s : overloadSet(f.text)) {
+        if (!s->item || hasFlag(*s->item, "spec") || hasFlag(*s->item, "lemma"))
+          continue;
+        if (found || s->isGeneric())
+          return fail(f, cat("'frame ", f.text,
+                             "' could be several functions' "
+                             "frames; name a function with one definition, or "
+                             "use 'cost of' with a call of it"));
+        found = s;
+      }
+      if (!found)
+        return fail(f, cat("'", f.text,
+                           "' is not a function of this module, "
+                           "so it has no frame to name"));
+      symbol = found->name;
+    }
+    return TV{stackConstant(loc(n), symbol + ".frame"), counterType()};
+  }
+
+  // The goal at one point of a function with a stack bound: its frame, and
+  // `below` where it makes a call, fit.
+  void genStackGoal(const Counter &k, Location l, Value below,
+                    const std::string &where) {
+    Value depth = below;
+    if (!provesContract()) {
+      depth = stackConstant(l, costSymbol_ + ".frame");
+      if (below)
+        depth = addCost(l, depth, below);
+    }
+    auto o = create<contract::ObligationOp>(
+        l, contract::ObligationKind::ensures,
+        cmp(l, CmpPredicate::le, depth, k.bound));
+    o->setAttr("pia.claim", b_.getStringAttr(where));
+  }
+
+  // A call of `sig` in a function with a stack bound.
+  bool genStackCall(const Node &n, const Counter &k, const sema::FuncSig &sig,
+                    llvm::ArrayRef<Value> operands, mlir::Operation *call) {
+    call->setAttr("pia.stack_counted", b_.getUnitAttr());
+    const Node *clause = costClause(sig, k.name);
+    if (k.inObject) {
+      // The interface's number binds the definition itself.
+      if (provesContract())
+        contractLimits_.emplace_back(sig.name, k.clause);
+      return true;
+    }
+    std::string callee = llvm::StringRef(sig.source()).split('[').first.str();
+    Value below;
+    if (clause) {
+      if (sig.name == costSymbol_ && !hasMeasure(sig)) {
+        fail(n, cat("'", sig.source(),
+                    "' calls itself and has a stack bound, "
+                    "so it needs a 'decreases' measure (ADR 0119)"));
+        return false;
+      }
+      std::optional<Value> v = namesCost(*k.clause->kids[0], sig)
+                                   ? namedCost(n, sig, k.name, operands, call)
+                                   : boundAt(n, *clause, sig, operands, call);
+      if (!v)
+        return false;
+      below = *v;
+    } else if (isPromised(sig)) {
+      fail(n, cat("'", callee,
+                  "' is a concept's requirement with no bound on "
+                  "the stack; state one in the concept, as in 'costs stack <= "
+                  "512', which each instance then meets (ADR 0119)"));
+      return false;
+    } else {
+      below = stackDepth(n, sig);
+    }
+    genStackGoal(k, loc(n), below,
+                 cat("the stack bound holds the call of '", callee, "'"));
+    return true;
+  }
+
+  // A spec function or a lemma, which uses no stack since codegen erases
+  // its calls. An imported one has only the flag its interface gives it.
+  bool isErasedCallee(mlir::func::FuncOp callee) {
+    if (callee->hasAttr(PiaDialect::getSpecAttrName()) ||
+        callee->hasAttr(PiaDialect::getLemmaAttrName()))
+      return true;
+    auto sig = sigs_.find(callee.getSymName().str());
+    return sig != sigs_.end() && sig->second.item &&
+           (hasFlag(*sig->second.item, "spec") ||
+            hasFlag(*sig->second.item, "lemma"));
+  }
+
+  // Whether the stack `symbol` uses is a number, once its frames are known:
+  // every call it can make ends in a function that makes none, or in one
+  // with a number for a bound. Loops do not matter, since each call gives
+  // its frame back.
+  bool stackCloses(const std::string &symbol, std::set<std::string> &visiting,
+                   std::string &why) {
+    auto f = module_.lookupSymbol<mlir::func::FuncOp>(symbol);
+    if (!f) {
+      why = "has no body here";
+      return false;
+    }
+    if (f->hasAttr("pia.extern")) {
+      if (f->hasAttr("pia.stack_extern"))
+        return true;
+      why = "is a C function; state the stack it needs with @stack(n), a "
+            "trusted item";
+      return false;
+    }
+    if (f->hasAttr("pia.theory") || f->hasAttr("pia.requirement")) {
+      why = "is a concept's requirement; state its bound in the concept";
+      return false;
+    }
+    if (f->hasAttr(PiaDialect::getImportAttrName()) || f.isExternal()) {
+      why = "is defined in another module, whose interface states no bound";
+      return false;
+    }
+    if (closed_.count(symbol))
+      return true;
+    if (!visiting.insert(symbol).second) {
+      why = "is recursive, so its bound is over its measure, as in 'costs "
+            "stack <= Pia.Coro.Stack.frames (height t) (frame f)'";
+      return false;
+    }
+    bool ok = true;
+    f.getBody().walk([&](mlir::Operation *op) {
+      if (op->hasAttr("pia.in_contract"))
+        return mlir::WalkResult::advance();
+      if (mlir::isa<mlir::func::CallIndirectOp>(op)) {
+        why = "calls through a function reference, whose stack nothing bounds";
+        ok = false;
+        return mlir::WalkResult::interrupt();
+      }
+      auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+      if (!call)
+        return mlir::WalkResult::advance();
+      std::string g = call.getCallee().str();
+      auto callee = module_.lookupSymbol<mlir::func::FuncOp>(g);
+      if (callee && isErasedCallee(callee))
+        return mlir::WalkResult::advance();
+      std::string inner;
+      auto sig = sigs_.find(g);
+      const Node *clause =
+          sig != sigs_.end() ? costClause(sig->second, "stack") : nullptr;
+      if (clause && isLiteral(*clause->kids[0]) && !visiting.count(g))
+        return mlir::WalkResult::advance();
+      if (stackCloses(g, visiting, inner))
+        return mlir::WalkResult::advance();
+      if (clause && callee && callee->hasAttr(PiaDialect::getImportAttrName()))
+        inner = "is defined in another module, whose interface states a bound "
+                "that is no number";
+      if (g == symbol)
+        why = "calls itself, so its bound is over its measure, as in 'costs "
+              "stack <= Pia.Coro.Stack.frames (height t) (frame f)'";
+      else
+        why = cat("calls '", sourceName(g), "', which ", inner);
+      ok = false;
+      return mlir::WalkResult::interrupt();
+    });
+    visiting.erase(symbol);
+    if (ok)
+      closed_.insert(symbol);
+    return ok;
+  }
+
+  // Once every function is made: the calls nothing in the source writes,
+  // such as a drop, get their goals, and every number the object is to give
+  // is one it can.
+  void resolveStacks() {
+    std::set<std::pair<std::string, std::string>> reported;
+    auto error = [&](syntax::SourceLoc at, const std::string &whose,
+                     const std::string &why) {
+      if (reported.insert({whose, why}).second)
+        diags_.error(at, cat("the stack bound of '", sourceName(whose),
+                             "' cannot be proved: '", why));
+    };
+    llvm::SmallVector<mlir::Operation *> dead;
+    for (const auto &[symbol, clause] : contractLimits_) {
+      auto f = module_.lookupSymbol<mlir::func::FuncOp>(symbol);
+      if (!f)
+        continue;
+      auto lit = sema::parseIntLiteral(clause->kids[0]->text);
+      int64_t n = int64_t(lit->value.getZExtValue());
+      if (auto old = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_limit"))
+        n = std::min(n, old.getInt());
+      f->setAttr("pia.stack_limit", b_.getI64IntegerAttr(n));
+      if (!f->hasAttr("pia.stack_where"))
+        f->setAttr("pia.stack_where", mlir::LocationAttr(loc(*clause)));
+      stackLimits_.emplace_back(symbol, clause);
+    }
+    // The depth of a function an interface or a concept gives a number is
+    // read as that number everywhere, in the goals, in `cost of` and in the
+    // generic proof its caller is an instance of.
+    module_.walk([&](mlir::func::CallOp call) {
+      llvm::StringRef symbol = call.getCallee();
+      if (!symbol.consume_back(".cost.stack"))
+        return;
+      auto f = module_.lookupSymbol<mlir::func::FuncOp>(symbol);
+      auto n = f ? f->getAttrOfType<mlir::IntegerAttr>("pia.stack_limit")
+                 : mlir::IntegerAttr();
+      if (!n || call->getNumOperands() || !call.getResult(0).hasOneUse())
+        return;
+      auto wide = mlir::dyn_cast<ConvertOp>(*call.getResult(0).user_begin());
+      if (!wide)
+        return;
+      mlir::OpBuilder::InsertionGuard at(b_);
+      b_.setInsertionPoint(wide);
+      wide.getResult().replaceAllUsesWith(
+          counterConst(wide.getLoc(), uint64_t(n.getInt())));
+      dead.push_back(wide);
+      dead.push_back(call);
+    });
+    for (mlir::Operation *op : dead)
+      op->erase();
+    for (const auto &[symbol, clause] : stackLimits_) {
+      std::set<std::string> visiting;
+      std::string why;
+      if (!stackCloses(symbol, visiting, why))
+        error(clause->loc, symbol, cat(sourceName(symbol), "' ", why));
+    }
+    for (const auto &[caller, callee, at] : stackCallees_) {
+      std::set<std::string> visiting;
+      std::string why;
+      if (!stackCloses(callee, visiting, why))
+        error(at, caller, cat(sourceName(callee), "' ", why));
+    }
+    for (auto f : module_.getOps<mlir::func::FuncOp>()) {
+      if (!f->hasAttr("pia.stack_bound"))
+        continue;
+      f.getBody().walk([&](mlir::Operation *op) {
+        if (op->hasAttr("pia.in_contract") ||
+            op->removeAttr("pia.stack_counted"))
+          return;
+        auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+        if (!call && !mlir::isa<mlir::func::CallIndirectOp>(op))
+          return;
+        std::string g = call ? call.getCallee().str() : "";
+        if (call)
+          if (auto callee = module_.lookupSymbol<mlir::func::FuncOp>(g))
+            if (isErasedCallee(callee))
+              return;
+        mlir::emitError(op->getLoc())
+            << "the stack bound of '" << sourceName(f.getSymName().str())
+            << "' does not see this call"
+            << (call ? cat(" of '", sourceName(g), "'")
+                     : std::string(" through a function reference"))
+            << ", which piac makes and a bound over frames cannot name yet; "
+               "give the bound as a number of bytes (ADR 0119)";
+        diags_.error({}, "a stack bound leaves a call out");
+      });
+    }
+  }
+
   // At the return: what the body spent is within the bound, a contract
   // goal at the clause.
   void genCostGoal(const Counter &k) {
     Location l = loc(*k.clause);
+    if (k.peak) {
+      if (!k.inObject && !provesContract())
+        genStackGoal(k, l, Value(),
+                     "the function's frame is within its stack "
+                     "bound");
+      return;
+    }
     Value goal;
     if (mlir::isa<UnboundedIntType>(k.bound.getType())) {
       Value spent =
@@ -3669,6 +4077,11 @@ class Gen {
       return true;
     Location l = loc(n);
     for (Counter &k : costs_) {
+      if (k.peak) {
+        if (!genStackCall(n, k, sig, operands, call))
+          return false;
+        continue;
+      }
       Value part;
       if (k.param) {
         // An application of the parameter is one event. A call it is
@@ -3777,6 +4190,11 @@ class Gen {
     // A named cost's body (namedCost) is the bound with its field paths
     // renamed, `written`, each bound to its own parameter.
     const Node &boundExpr = written ? *written : *clause.kids[0];
+    // `frame f` in f's own bound is the frame of the instance called.
+    struct SelfScope {
+      const sema::FuncSig *&s, *saved;
+      ~SelfScope() { s = saved; }
+    } selfScope{stackSelf_, std::exchange(stackSelf_, &sig)};
     // A lambda in the callee's bound reads `cost of` on that bound's
     // counter, whatever the caller bounds.
     struct CounterScope {
@@ -4035,6 +4453,18 @@ class Gen {
       return std::nullopt;
     }
     bool requirement = isPromised(sig);
+    if (isStackCounter(counter)) {
+      if (requirement) {
+        fail(n, cat("'", sig.source(),
+                    "' is a concept's requirement with no "
+                    "bound on the stack; state one in the concept (ADR 0119)"));
+        return std::nullopt;
+      }
+      mlir::OpBuilder::InsertionGuard atCall(b_);
+      if (at)
+        b_.setInsertionPoint(at);
+      return stackDepth(n, sig);
+    }
     llvm::SmallVector<Value> read;
     if (requirement)
       read.append(operands.begin(), operands.end());
@@ -4384,6 +4814,17 @@ class Gen {
       fn->setAttr("pia.trusted_contract", b_.getUnitAttr());
     fn.setPrivate();
     const Node &contracts = *item.kids[2];
+    // Its own object was checked against the number (ADR 0119).
+    if (const Node *c = costClause(sig, "stack")) {
+      auto lit = isLiteral(*c->kids[0])
+                     ? sema::parseIntLiteral(c->kids[0]->text)
+                     : std::nullopt;
+      if (lit && lit->value.getActiveBits() <= 63)
+        fn->setAttr("pia.stack_limit",
+                    b_.getI64IntegerAttr(int64_t(lit->value.getZExtValue())));
+      else
+        fn->setAttr("pia.stack_bound", b_.getUnitAttr());
+    }
     for (const syntax::NodePtr &c : contracts.kids) {
       if (c->kind != NodeKind::Requires) continue;
       R p = genPredicate(*c->kids[0]);
@@ -4972,6 +5413,21 @@ class Gen {
         }
         variadic_ = static_cast<unsigned>(lit->value.getZExtValue());
         variadicNode_ = a.get();
+        continue;
+      }
+      // `@stack(n)` on a foreign declaration: the C function uses at most n
+      // bytes of stack, which nothing checks (ADR 0119, section 6).
+      if (a->text == "stack") {
+        auto lit = a->kids.size() == 1 && a->kids[0]->kind == NodeKind::IntLit
+                       ? sema::parseIntLiteral(a->kids[0]->text)
+                       : std::nullopt;
+        if (!lit || !lit->suffix.empty() || lit->value.getActiveBits() > 31) {
+          fail(*a, "@stack takes the most bytes of stack the C function uses, "
+                   "as in @stack(512)");
+          return false;
+        }
+        stack_ = int64_t(lit->value.getZExtValue());
+        stackNode_ = a.get();
         continue;
       }
       // `@lower("mlir")` gives the function an MLIR form, which codegen
@@ -5568,6 +6024,8 @@ class Gen {
         return lic->field;
       return t;
     };
+    markOperand(lhs);
+    markOperand(rhs);
     if ((isLiteral(lhs) && !isLiteral(rhs)) ||
         (isLiteral(lhs) && suffixed(rhs) && !suffixed(lhs))) {
       R r = genExpr(rhs, expected);
@@ -5575,7 +6033,7 @@ class Gen {
       r = throughRef(rhs, *r);
       if (!r)
         return std::nullopt;
-      R l = genExpr(lhs, exactBeside(lhs, litType(r->type)));
+      R l = genExpr(lhs, exactBeside(lhs, litType(r->type), isArith(op)));
       if (!l) return std::nullopt;
       return std::make_pair(*l, *r);
     }
@@ -5606,7 +6064,70 @@ class Gen {
       if (const sema::FuncSig *sig = recordOpSig(op, rt))
         if (sig->params.size() == 2)
           want = sig->params[1].type;
-    return exactBeside(rhs, want);
+    return exactBeside(rhs, want, isArith(op));
+  }
+
+  // Notes that `n` is an operand, whose value an operator takes: arithmetic
+  // there need not have the type its context expects (exactArithType).
+  void markOperand(const Node &n) { operands_.insert(&n); }
+
+  // Whether `t` is a range type narrower than the machine integer that
+  // stores it, such as int{0..99}, rather than a machine type.
+  static bool isRangeTyped(Type t) {
+    auto it = mlir::dyn_cast_or_null<IntType>(t);
+    if (!it)
+      return false;
+    unsigned w = it.getStorageWidth();
+    llvm::APInt lo = widen(it.getLo()), hi = widen(it.getHi());
+    if (it.isSigned())
+      return lo != llvm::APInt::getSignedMinValue(w).sext(kWidth) ||
+             hi != llvm::APInt::getSignedMaxValue(w).sext(kWidth);
+    return !lo.isZero() || hi != llvm::APInt::getMaxValue(w).zext(kWidth);
+  }
+
+  // Whether arithmetic here on a value of a range type has the exact range
+  // of its result (#151): code whose overflow is a goal. A contract's
+  // arithmetic is exact already, and `wrap`, `saturate` and `trap` act at
+  // the range they are written on.
+  bool exactRanges() const {
+    return !contract_ && !ghost_ && arithMode() == OverflowMode::proof;
+  }
+
+  // The type of `n`, `a op c` on values of integer types `a` and `c` at
+  // least one of which is a range type: the exact range of its result, so
+  // `x - 1` with `x : int{1..64}` is an int{0..63}. It is cut to 64 bits,
+  // unsigned unless an operand or the type `expected` can be negative, and
+  // the goal that the operation does not overflow then says the rest. None
+  // where neither is a range type, or where the value goes to a place of
+  // type `expected`, rather than into another operator, and that type holds
+  // both operands: the arithmetic then happens at the type written.
+  Type exactArithType(const Node &n, llvm::StringRef mnemonic, IntType a,
+                      IntType c, Type expected, unsigned shiftWidth = 0) {
+    if (!exactRanges() || (!isRangeTyped(a) && !isRangeTyped(c)))
+      return {};
+    auto want = mlir::dyn_cast_or_null<IntType>(expected);
+    if (want && !operands_.count(&n) && join(join(a, c), want) == want)
+      return {};
+    auto exact = exactArithRange(mnemonic, a.getLo(), a.getHi(), c.getLo(),
+                                 c.getHi(), shiftWidth);
+    if (!exact)
+      return {};
+    bool isSigned = a.isSigned() || c.isSigned() || (want && want.isSigned());
+    return within64(exact->first, exact->second, isSigned);
+  }
+
+  // [lo, hi] cut to the values of i64, or of u64; none if it has none.
+  Type within64(const llvm::APInt &lo, const llvm::APInt &hi, bool isSigned) {
+    unsigned w = lo.getBitWidth();
+    llvm::APInt least = isSigned ? llvm::APInt::getSignedMinValue(64).sext(w)
+                                 : llvm::APInt(w, 0);
+    llvm::APInt most = isSigned ? llvm::APInt::getSignedMaxValue(64).sext(w)
+                                : llvm::APInt::getMaxValue(64).zext(w);
+    llvm::APInt l = lo.slt(least) ? least : lo;
+    llvm::APInt h = hi.sgt(most) ? most : hi;
+    if (l.sgt(h))
+      return {};
+    return IntType::get(&ctx_, widen(l), widen(h));
   }
 
   // The type a literal beside a value of type `t` takes. In a contract,
@@ -5615,7 +6136,18 @@ class Gen {
   // `result` mean what they say (#934); the other side then joins `int`.
   // A literal that fits keeps `t`, so ordinary contracts keep their
   // encoding.
-  Type exactBeside(const Node &lit, Type t) {
+  //
+  // In code, a literal beside a value of a range type has its own value's
+  // range where it does not fit `t`, so `x < 200` with `x : int{0..99}`
+  // compares, and as an operand of arithmetic whose type is exact
+  // (`arith`), so `x - 1` has the range it says (#151).
+  Type exactBeside(const Node &lit, Type t, bool arith = false) {
+    if (!contract_ && !ghost_ && isRangeTyped(t))
+      if (std::optional<llvm::APInt> v = unsuffixedInt(lit))
+        if (!mlir::cast<IntType>(t).contains(*v) || (arith && exactRanges()))
+          if (within64(*v, *v, v->isNegative()) &&
+              (v->isNegative() || v->getActiveBits() <= 64))
+            return IntType::get(&ctx_, *v, *v);
     if (!contract_ || !mlir::isa_and_nonnull<IntType>(t))
       return t;
     bool neg = lit.kind == NodeKind::Neg && lit.kids.size() == 1;
@@ -5837,6 +6369,7 @@ class Gen {
         break;
       lent_.erase(outer.lhs);
       writable_.erase(outer.lhs);
+      markOperand(*outer.lhs);
       spine.push_back({outer.lhs, p->op, p->lhs, p->rhs, inner});
     }
     const Link &first = spine.back();
@@ -5858,6 +6391,7 @@ class Gen {
                                "of that type (ADR 0041)"));
       noteLenders(below, *v);
       const Link &link = spine[i];
+      markOperand(*link.rhs);
       R r = genExpr(*link.rhs, rhsType(*v, *link.rhs, link.op));
       if (!r)
         return r;
@@ -5902,6 +6436,24 @@ class Gen {
     // the context expects; the amount keeps its own type.
     if (isShift(op))
       return genShift(n, op, lhs, rhs, lhsNode, expected);
+    if (op != "+|" && op != "-|")
+      if (auto lt = mlir::dyn_cast<IntType>(lhs.type))
+        if (auto rt = mlir::dyn_cast<IntType>(rhs.type))
+          if (Type t = exactArithType(n, arithMnemonic(op), lt, rt, expected))
+            return TV{createArith(loc(n), op, t, lhs.value, rhs.value), t};
+    // A literal that does not fit the range it is beside has nothing to
+    // wrap, saturate or trap at unless the context gives a type.
+    if (!contract_ && !ghost_ && arithMode() != OverflowMode::proof &&
+        !expected)
+      for (auto [lit, other] :
+           {std::pair{&lhsNode, rhs.type}, std::pair{&rhsNode, lhs.type}})
+        if (std::optional<llvm::APInt> v = literalValue(*lit);
+            v && isRangeTyped(other) &&
+            !mlir::cast<IntType>(other).contains(*v))
+          return fail(*lit, cat(llvm::toString(*v, 10, true),
+                                " does not fit in ", typeName(other),
+                                ", where this arithmetic happens; give the "
+                                "result a type, as in 'let y : u32 = ...'"));
     if (auto want = mlir::dyn_cast_or_null<IntType>(expected)) {
       auto lt = mlir::dyn_cast<IntType>(lhs.type);
       auto rt = mlir::dyn_cast<IntType>(rhs.type);
@@ -5920,7 +6472,25 @@ class Gen {
       return std::nullopt;
     Value a = u->first.value, c = u->second.value;
     Type t = u->first.type;
-    Location l = loc(n);
+    return TV{createArith(loc(n), op, t, a, c), t};
+  }
+
+  static llvm::StringRef arithMnemonic(const std::string &op) {
+    return op == "+"    ? "add"
+           : op == "-"  ? "sub"
+           : op == "*"  ? "mul"
+           : op == "/"  ? "div"
+           : op == "&"  ? "band"
+           : op == "|"  ? "bor"
+           : op == "^"  ? "bxor"
+           : op == "<<" ? "shl"
+           : op == ">>" ? "shr"
+                        : "rem";
+  }
+
+  // `a op c` as a value of type `t`, in the overflow mode written here.
+  Value createArith(Location l, const std::string &op, Type t, Value a,
+                    Value c) {
     OverflowMode m =
         op == "+|" || op == "-|" ? OverflowMode::saturate : arithMode();
     auto mode = OverflowModeAttr::get(&ctx_, m);
@@ -5939,9 +6509,13 @@ class Gen {
       v = create<BOrOp>(l, t, a, c, mode);
     else if (op == "^")
       v = create<BXorOp>(l, t, a, c, mode);
+    else if (op == "<<")
+      v = create<ShlOp>(l, t, a, c, mode);
+    else if (op == ">>")
+      v = create<ShrOp>(l, t, a, c, mode);
     else
       v = create<RemOp>(l, t, a, c, mode);
-    return TV{v, t};
+    return v;
   }
 
   // --- floats (M11; ADR 0004, ADR 0012) ----------------------------------
@@ -6360,6 +6934,30 @@ class Gen {
     if (!lt || !rt)
       return fail(n, cat("'", op, "' needs integer operands, found ",
                          typeName(lhs.type), " and ", typeName(rhs.type)));
+    // A range type's shift has the exact range of its result, as its other
+    // arithmetic does (#151). The amount must be below the width of the
+    // value shifted, so that value is widened to what the context expects,
+    // and then to hold every amount its type allows, up to 64 bits: `1 << k`
+    // with `k : int{0..31}` shifts 32 bits.
+    if (isRangeTyped(lt)) {
+      auto want = mlir::dyn_cast_or_null<IntType>(expected);
+      IntType wide = want ? join(lt, want) : lt;
+      if (llvm::APInt most = widen(rt.getHi());
+          most.sge(wide.getStorageWidth())) {
+        uint64_t bits =
+            most.sge(64) ? 64 : llvm::PowerOf2Ceil(most.getZExtValue() + 1);
+        wide = join(wide, mlir::cast<IntType>(types_.builtin(
+                              cat(wide.isSigned() ? "i" : "u", bits))));
+      }
+      auto mnemonic = arithMnemonic(op);
+      if (Type t = exactArithType(n, mnemonic, lt, rt, expected,
+                                  wide.getStorageWidth())) {
+        R l2 = coerce(lhs, wide, lhsNode);
+        if (!l2)
+          return std::nullopt;
+        return TV{createArith(loc(n), op, t, l2->value, rhs.value), t};
+      }
+    }
     if (auto want = mlir::dyn_cast_or_null<IntType>(expected)) {
       IntType j = join(lt, want);
       R l2 = coerce(lhs, j, lhsNode);
@@ -6367,12 +6965,7 @@ class Gen {
       lhs = *l2;
       lt = j;
     }
-    auto mode = OverflowModeAttr::get(&ctx_, arithMode());
-    Value v = op == "<<" ? Value(create<ShlOp>(loc(n), lt, lhs.value,
-                                               rhs.value, mode))
-                         : Value(create<ShrOp>(loc(n), lt, lhs.value,
-                                               rhs.value, mode));
-    return TV{v, lt};
+    return TV{createArith(loc(n), op, lt, lhs.value, rhs.value), lt};
   }
 
   // The instance of the generic that owns constructor `name`, when the
@@ -8234,6 +8827,7 @@ class Gen {
       if (!lit) return fail(operand, "invalid integer literal");
       return genIntConst(n, -lit->value, lit->suffix, expected);
     }
+    markOperand(operand);
     R v = genExpr(operand, expected);
     if (!v) return v;
     // IEEE negation flips the sign, so -0.0 and 0.0 differ and it is exact.
@@ -8255,11 +8849,20 @@ class Gen {
     if (!t)
       return fail(
           n, cat("'-' needs an integer or a float, found ", typeName(v->type)));
-    Value zero = create<ConstantOp>(
-        loc(n), t, b_.getIntegerAttr(b_.getIntegerType(kWidth), 0));
+    // The negation of a range type's value has the exact range too (#151).
+    if (exactRanges() && isRangeTyped(t))
+      if (Type nt = within64(-widen(t.getHi()), -widen(t.getLo()), true)) {
+        Type none =
+            IntType::get(&ctx_, llvm::APInt(kWidth, 0), llvm::APInt(kWidth, 0));
+        Value z = create<ConstantOp>(
+            loc(n), none, b_.getIntegerAttr(b_.getIntegerType(kWidth), 0));
+        return TV{createArith(loc(n), "-", nt, z, v->value), nt};
+      }
     if (!t.contains(llvm::APInt(kWidth, 0)))
       return fail(n, cat("cannot negate a value of ", typeName(t),
                          ", whose range does not include 0"));
+    Value zero = create<ConstantOp>(
+        loc(n), t, b_.getIntegerAttr(b_.getIntegerType(kWidth), 0));
     Value r = create<SubOp>(loc(n), t, zero, v->value,
                             OverflowModeAttr::get(&ctx_, arithMode()));
     return TV{r, t};
@@ -8317,6 +8920,10 @@ class Gen {
     llvm::APInt magnitude = negative ? -bound : bound;
     auto lit = syntax::makeNode(NodeKind::IntLit, n.loc,
                                 llvm::toString(magnitude, 10, false));
+    // Beside a range type, the bound has its own value's range, as a
+    // literal has: `x + max u8` with `x : int{0..99}` (#151).
+    if (operands_.count(&n) && !contract_ && !ghost_ && isRangeTyped(expected))
+      expected = IntType::get(&ctx_, bound, bound);
     if (!negative)
       return genExpr(*keep(std::move(lit)), expected);
     auto neg = syntax::makeNode(NodeKind::Neg, n.loc);
@@ -8954,6 +9561,9 @@ class Gen {
                          "'cost of g x'");
         return v;
       }
+      // `frame f`, in a stack bound or in a lemma about one (ADR 0119).
+      if (fn.text == "frame" && argc == 1 && (contract_ || ghost_))
+        return genFrame(n);
       if (fn.text == "old") {
         // A lemma's arguments are spec too: `occurrences_swapped (old xs)
         // xs i j` relates the state on entry to this one.
@@ -9011,6 +9621,10 @@ class Gen {
       if (fn.text == "spent" && argc == 1 &&
           n.kids[1]->kind == NodeKind::Name && isCounter(n.kids[1]->text)) {
         const std::string &c = n.kids[1]->text;
+        if (isStackCounter(c))
+          return fail(n, "the stack is given back at each return, so a stack "
+                         "bound is on the deepest point and there is no "
+                         "'spent stack' (ADR 0119)");
         if (!spentOk_)
           return fail(n, cat("'spent ", c,
                              "' can be used only in loop "
@@ -10446,6 +11060,84 @@ class Gen {
                llvm::utohexstr(llvm::xxh3_64bits(text)));
   }
 
+  // The symbol of the function a lambda becomes, `lambda@f.pia:12:9`, or
+  // the name of its closure type when it captures. One lambda in the
+  // source is a different function in each copy of the body around it: a
+  // specialisation of a higher-order function names its own argument where
+  // the lambda names the function's parameter, an instance of a generic
+  // has its own types, and a proof captures a stand-in where neither does
+  // (#1700). What it says and the types it reads tell the copies apart,
+  // and each after the first is numbered, `lambda@f.pia:12:9#2`. One made
+  // for a proof over stand-ins is `lambda@f.pia:12:9#over`, so what runs
+  // keeps the plain name.
+  std::string lambdaName(const Node &lam, const Arrow *arrow,
+                         const std::vector<std::string> &typeParams,
+                         const std::map<std::string, Type> &bound,
+                         const Captures *caps) {
+    std::string base = cat("lambda@", lambdaPlace(lam));
+    std::string key = lambdaText(lam);
+    if (!contract_ && !ghost_)
+      key += cat("|", adlModule_);
+    // A proof's copy may name another's, such as a `let`-bound lambda.
+    bool over = llvm::StringRef(key).contains("#over");
+    auto reads = [&](llvm::StringRef what, Type t) {
+      if (!t)
+        return;
+      key += cat("|", what, "=",
+                 reinterpret_cast<uintptr_t>(t.getAsOpaquePointer()));
+      over |= valueStandIns_.contains(t) || mentionsStandIn(t);
+    };
+    // The type parameters it names.
+    std::set<std::string> named;
+    syntax::preorder(lam, [&](const Node &n) {
+      if (!n.text.empty() && named.insert(n.text).second)
+        reads(n.text, types_.scoped(n.text));
+      return true;
+    });
+    // The types it leaves to the parameter it is passed for.
+    auto left = [&](llvm::StringRef what, const Node &type) {
+      if (!mentionsUnbound(type, typeParams, bound))
+        reads(what, quietly([&] { return resolveUnder(type, bound); }));
+    };
+    if (arrow) {
+      size_t i = 0;
+      bool ret = false;
+      for (const NodePtr &k : lam.kids) {
+        ret |= k->kind == NodeKind::RetAnnot;
+        if (k->kind != NodeKind::LParam)
+          continue;
+        bool typed = k->kids.size() > 1 && k->kids[1]->kind == NodeKind::Annot;
+        if (!typed && i < arrow->domains.size())
+          left(cat("arg#", i), *arrow->domains[i]->kids[1]);
+        ++i;
+      }
+      if (!ret)
+        left("result#", *arrow->result);
+    }
+    if (caps)
+      for (const Capture &c : *caps)
+        reads(cat(c.mode, " ", c.name), c.binding->type);
+    if (caps)
+      key += "|closure";
+    LambdaCopies &copies = lambdaCopies_[base];
+    auto [it, fresh] = copies.names.try_emplace(key);
+    if (fresh) {
+      unsigned n = over ? ++copies.over : ++copies.plain;
+      it->second = cat(base, over ? "#over" : "");
+      if (n > 1)
+        it->second += over ? cat(n) : cat("#", n);
+    }
+    return it->second;
+  }
+
+  // `f()` with the errors it reports dropped.
+  template <typename F> Type quietly(F f) {
+    size_t errors = diags_.count();
+    Type t = f();
+    diags_.truncate(errors);
+    return t;
+  }
+
   static NodePtr annotOf(const Node &type, syntax::SourceLoc at) {
     if (type.kind == NodeKind::Annot) return syntax::clone(type);
     auto annot = syntax::makeNode(NodeKind::Annot, at);
@@ -10500,13 +11192,12 @@ class Gen {
                                         const Captures *caps = nullptr,
                                         const std::map<std::string, Type> *bound = nullptr) {
     static const std::map<std::string, Type> none;
-    if (!bound) bound = &none;
-    std::string symbol = cat("lambda@", lambdaPlace(lam));
+    if (!bound)
+      bound = &none;
     // A lambda that captures is the `apply` of its closure type, whose
     // first parameter holds the captures (ADR 0044, section 6).
-    std::string closureType = closureName_.empty() ? symbol : closureName_;
-    if (caps)
-      symbol = cat("apply[", closureType, "]");
+    std::string closureType = lambdaName(lam, arrow, typeParams, *bound, caps);
+    std::string symbol = caps ? cat("apply[", closureType, "]") : closureType;
     if (sigs_.count(symbol)) return symbol;
     syntax::SourceLoc at = lam.loc;
     std::vector<const Node *> lparams;
@@ -11012,7 +11703,12 @@ class Gen {
                                    const std::map<std::string, Type> *bound = nullptr) {
     if (!capturesApart(lam, caps))
       return std::nullopt;
-    std::string name = cat("lambda@", lambdaPlace(lam));
+    static const std::map<std::string, Type> none;
+    // One lambda in the source may capture different things in different
+    // copies of its body, such as a higher-order function's proof and its
+    // specialisations: each gets its own closure type.
+    std::string name =
+        lambdaName(lam, arrow, typeParams, bound ? *bound : none, &caps);
     Closure c;
     llvm::SmallVector<mlir::StringAttr> names;
     llvm::SmallVector<Type> fields;
@@ -11020,27 +11716,11 @@ class Gen {
       names.push_back(b_.getStringAttr(k.name));
       fields.push_back(k.binding->type);
     }
-    // One lambda in the source may capture different things in different
-    // copies of its body, such as a higher-order function's proof and its
-    // specialisations: each gets its own closure type.
-    for (unsigned k = 2;; ++k) {
-      c.type = types_.named(name);
-      auto rt = mlir::dyn_cast_or_null<RecordType>(c.type);
-      if (!c.type) {
-        c.type = RecordType::get(&ctx_, name, names, fields);
-        types_.define(name, c.type);
-        break;
-      }
-      if (rt && rt.getFieldTypes() == llvm::ArrayRef<Type>(fields) &&
-          rt.getFieldNames() == llvm::ArrayRef<mlir::StringAttr>(names))
-        break;
-      name = cat("lambda@", lambdaPlace(lam), "#", k);
+    c.type = types_.named(name);
+    if (!c.type) {
+      c.type = RecordType::get(&ctx_, name, names, fields);
+      types_.define(name, c.type);
     }
-    struct Restore {
-      std::string &s, saved;
-      ~Restore() { s = saved; }
-    } restoreName{closureName_, closureName_};
-    closureName_ = name;
     std::optional<std::string> symbol =
         liftLambda(lam, arrow, typeParams, what, &caps, bound);
     if (!symbol) return std::nullopt;
@@ -11851,7 +12531,7 @@ class Gen {
           objects[p.text] = {c->type, *via};
           counted[p.text] = "apply";
           lambdaGiven.insert(p.text);
-          symbols.push_back(cat("lambda@", placeOf(a)));
+          symbols.push_back(typeName(c->type));
           if (effectful(*caps)) {
             if (!effectfulArrow(arrow))
               return fail(a, cat("this lambda writes a captured variable, and ",
@@ -19394,6 +20074,8 @@ class Gen {
       args.push_back(a);
     }
     auto op = create<ForeignOp>(l, results, b_.getStringAttr(symbol), args);
+    if (stackNode_)
+      op->setAttr("pia.stack_extern", b_.getI64IntegerAttr(stack_));
     if (variadic_)
       op->setAttr("pia.variadic", b_.getI64IntegerAttr(*variadic_));
     if (deref_)
@@ -19465,6 +20147,8 @@ class Gen {
     Type addrType = types_.usize();
     auto op = create<ForeignOp>(l, mlir::TypeRange{addrType},
                                 b_.getStringAttr(symbol), args);
+    if (stackNode_)
+      op->setAttr("pia.stack_extern", b_.getI64IntegerAttr(stack_));
     Value n = toIndex(l, entry->getArgument(*at));
     auto view = create<ViewOp>(l, sl, op.getResult(0), n);
     view->setAttr("pia.may_fail", b_.getUnitAttr());
@@ -22289,6 +22973,18 @@ class Gen {
     R c = coerce(ops->second, j, hi);
     if (!a || !c) return std::nullopt;
     return std::make_pair(*a, *c);
+  }
+
+  // The value of `n` if it is a literal, as unsuffixedInt, or the bound of
+  // a type, `max u8`.
+  std::optional<llvm::APInt> literalValue(const Node &n) {
+    if (n.kind == NodeKind::Apply && n.kids.size() == 2 &&
+        boundName(*n.kids[0]) &&
+        (n.kids[0]->text == "min" || n.kids[0]->text == "max"))
+      if (auto t =
+              mlir::dyn_cast_or_null<IntType>(boundOperandType(*n.kids[1])))
+        return widen(n.kids[0]->text == "min" ? t.getLo() : t.getHi());
+    return unsuffixedInt(n);
   }
 
   // The value of `n` if it is an integer literal with no suffix, such as
@@ -28414,6 +29110,7 @@ class Gen {
   std::map<const Node *, std::vector<BindingPtr>> held_;
   std::map<std::string, BindingPtr> regionBindings_;  // per function
   std::set<const void *> lentTypes_;  // the types borrowed results borrow
+  llvm::DenseSet<const Node *> operands_; // see markOperand
   std::set<const Node *> writable_;    // borrowed buffers that may be written
   // The `let`s irgen makes, for a pattern's binders and the like, which
   // need no `mutable` to be written through (#1166).
@@ -28514,6 +29211,9 @@ class Gen {
   // @variadic(n) on the foreign declaration being generated (ADR 0051).
   std::optional<unsigned> variadic_;
   const Node *variadicNode_ = nullptr;
+  // @stack(n) on the foreign declaration being generated (ADR 0119).
+  const Node *stackNode_ = nullptr;
+  int64_t stack_ = 0;
   const Node *lower_ = nullptr; // the function's @lower (ADR 0065)
   const Node *collective_ = nullptr; // its @collective (ADR 0086)
   // `@deref` on the item being generated, or null.
@@ -28610,7 +29310,13 @@ class Gen {
   std::map<std::string, std::vector<sema::FuncSig>> hofs_;
   // The `apply`s of lambdas with referenced captures (ADR 0044).
   std::set<std::string> effectful_;
-  std::string closureName_;  // the closure type liftLambda makes `apply` for
+  // The names given to the copies of one lambda, by what tells them apart
+  // (lambdaName).
+  struct LambdaCopies {
+    std::map<std::string, std::string> names;
+    unsigned plain = 0, over = 0;
+  };
+  std::map<std::string, LambdaCopies> lambdaCopies_;
   // Higher-order functions proved once, by name, and the specialisations
   // each proof discharges (ADR 0044, step 6).
   std::map<std::string, std::string> hofProof_, provedBy_;
