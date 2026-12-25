@@ -734,7 +734,7 @@ The loop stops when a pass changes nothing. A metaprogram still waiting then is 
 | `waiting.pia` | a derive waiting for a type that is never defined |
 | `cycles.pia` | `--meta-cycles` and its default |
 | `meta_stats.pia` | `--meta-stats`: runs, calls and steps per metaprogram, and a run that ran out of steps |
-| `comptime.pia`, `comptime_buffers.pia`, `comptime_cache.pia`, `comptime_errors.pia`, `comptime_modules.pia` | compile-time calls of proved functions: loops and recursion with cost bounds, a `requires` that calls a function, strings, lists, records and `arena`, the compiled-code cache, what is refused, and a module's metaprogram calling the module's functions, with an array result and `test_seed` |
+| `comptime.pia`, `comptime_buffers.pia`, `comptime_cache.pia`, `comptime_errors.pia`, `comptime_modules.pia`, `comptime_stack.pia` | compile-time calls of proved functions: loops and recursion with cost bounds, a `requires` that calls a function, strings, lists, records and `arena`, the compiled-code cache, what is refused, and a module's metaprogram calling the module's functions, with an array result and `test_seed`, and `stack f` in a function called at compile time |
 | `shadowing.pia`, `builtin_name.pia` | the no-shadowing rule, and that quote binders never trip it |
 | `comments.pia` | where comments attach, and that quotes, splices, derives and operators keep them |
 | `doc_lint.pia` | a metaprogram that walks `listing ()` and insists on doc comments |

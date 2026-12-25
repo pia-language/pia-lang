@@ -926,6 +926,12 @@ class StateTest(unittest.TestCase):
         self.assertTrue(self.repl.run(":forget node.count")["ok"])
         self.assertFalse(self.repl.run("node.count")["ok"])
 
+    def test_stack_depths_need_an_object(self):
+        self.assertTrue(self.repl.run("let half (x : u32) : u32 = x / 2")["ok"])
+        r = self.repl.run("let deep () : usize = stack half")
+        self.assertFalse(r["ok"], r)
+        self.assertIn("build it with piac", kinds(r, "error")[0]["text"])
+
 
 class TextTest(unittest.TestCase):
     def test_pipe(self):

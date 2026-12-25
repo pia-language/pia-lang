@@ -778,6 +778,25 @@ def Pia_ClosureEnvOp : Pia_Op<"closure_env"> {
   }];
 }
 
+def Pia_StackDepthOp : Pia_Op<"stack_depth", [Pure]> {
+  let summary = "the bytes of stack a call of a function uses";
+  let description = [{
+    The operand is a function's address, a constant, and the result the
+    deepest a call of it goes, its own frame included (ADR 0119, section
+    1). Only the object knows it: codegen reads it from a word that the
+    stack check fills once every frame is laid out, and fails the module
+    when the function's depth has no number. With `beside`, a call of a
+    function whose bound is over its arguments counts nothing: the caller
+    adds what those need. The verifier knows nothing of the result.
+  }];
+  let arguments = (ins AnyType:$code, UnitAttr:$beside);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = [{
+    `(` $code `)` (`beside` $beside^)? attr-dict `:`
+    functional-type($code, $result)
+  }];
+}
+
 def Pia_ClosureUnpackOp : Pia_Op<"closure_unpack"> {
   let summary = "the closure at an address `closure_env` gave";
   let description = [{

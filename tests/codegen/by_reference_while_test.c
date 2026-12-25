@@ -83,7 +83,9 @@ static uint64_t churn(struct book *k, uint8_t m, uint8_t d) {
   return sat(r, k->sum);
 }
 static uint64_t expected(uint64_t x, uint8_t n) {
-  struct book k = {0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+  struct book k = {x % 4,     sat(x, 2),  sat(x, 3),  sat(x, 4),
+                   sat(x, 5), sat(x, 6),  sat(x, 7),  sat(x, 8),
+                   sat(x, 9), sat(x, 10), sat(x, 11), sat(x, 12)};
   uint64_t acc = 0;
   for (uint8_t j = 0; j < n; ++j) {
     acc = sat(acc, settle(&k, sat(x, j), 2));

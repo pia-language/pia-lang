@@ -1,0 +1,19 @@
+(* A module exports a function with a borrowed function reference parameter
+   (#1726): the interface's type and the definition's are the same type, and
+   an importer passes a function's name, or a lambda that captures.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --verify %S/Inputs/borrowed_call.pia
+// RUN: piac --emit=interface -o %t %S/Inputs/borrowed_call.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+// RUN: piac --emit=obj -o %t/x.o --iface-path=%t %s
+*)
+import Demo.Borrowed.Calls
+
+let half (x : u8) : u8 = x / 2
+
+let quarter (x : u8) : u8 = Demo.Borrowed.call half (half x)
+
+let below (k : u8) (x : u8) : u8 = Demo.Borrowed.call (let [k] (y : u8) : u8 => if y < k then y else k) x
+
+(* CHECK: 0 failed, 0 skipped
+*)

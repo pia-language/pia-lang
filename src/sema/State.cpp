@@ -1328,7 +1328,9 @@ void dropWrappers(Node &program, const std::set<std::string> &names) {
 }
 
 void addLoopInvariant(Node &n, const Node &pred) {
-  if (n.kind == NodeKind::Quote)
+  // A lambda is a function of its own, with the invariants of what it
+  // reaches.
+  if (n.kind == NodeKind::Quote || n.kind == NodeKind::Lambda)
     return;
   if (n.kind == NodeKind::For || n.kind == NodeKind::While)
     for (NodePtr &k : n.kids)

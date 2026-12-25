@@ -41,6 +41,7 @@ pia_library_folder(
         "//lib/Pia/Core:result",
         "//lib/Pia/Core:utf8",
         "//lib/Pia/Coro:stack",
+        "//lib/Pia/Coro:switch",
         "//lib/Pia/Crypto/Ed25519:curve",
         "//lib/Pia/Crypto/Ed25519:field",
         "//lib/Pia/Crypto/Ed25519:limbs",

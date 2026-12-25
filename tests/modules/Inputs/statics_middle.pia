@@ -1,0 +1,14 @@
+(* For ../statics_chain.pia: `outer` reaches Demo.Tally's static through
+   `inner`, which it names by its last name alone. *)
+module Demo.Middle : Middles
+
+import Demo.Tally.Tallies
+
+interface Middles = sig
+  let inner : (t : type) -> (x : t) -> u32
+  let outer : (t : type) -> (x : t) -> u32
+end
+
+let inner (t : type) (x : t) : u32 = Demo.Tally.tick x
+
+let outer (t : type) (x : t) : u32 = inner x

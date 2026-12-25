@@ -1,0 +1,24 @@
+(* An argument is a constant only when every caller passes that constant,
+   the exported functions among them (#1821): `mix`'s `a` is 1 in the one
+   function whose address is taken, and 31 in `ff`.
+// RUN: piac --emit=llvm --no-lint %s | FileCheck %s
+*)
+module ExportCallers : ExportCallers
+interface ExportCallers @abi(c) = sig
+  let ff : (n : u64) -> (y : u64) -> u64
+  let gg : (y : u64) -> u64
+end
+
+let mix (t : u64) (a : u64) (b : u64) : u64 @overflow(wrap) = t * a + b
+
+let one (y : u64) : u64 = mix y 1 y
+
+let call (f : borrowed (u64 -> u64)) (y : u64) : u64 = f y
+
+(* CHECK-LABEL: define i64 @"__pia$ExportCallers$ff"
+   CHECK: mul i64 {{.*}}, 31
+   CHECK: ret i64
+*)
+let ff (n : u64) (y : u64) : u64 = mix n 31 y
+
+let gg (y : u64) : u64 = call one y

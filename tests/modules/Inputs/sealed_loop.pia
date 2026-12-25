@@ -1,0 +1,18 @@
+(* For ../sealed_loop.pia: a sealed type with an invariant. *)
+module Gauges : Gauges
+
+interface Gauges = sig
+  let gauge = type { at : u32; most : u32 } where at < most @sealed
+  let zero : (most : u32) -> gauge
+    requires most > 0
+  let up : (g : inout mutable gauge) -> unit
+end
+
+let gauge = type { at : u32; most : u32 } where at < most @sealed
+
+let zero (most : u32) : gauge
+  requires most > 0
+= { at = 0; most = most }
+
+let up (g : inout mutable gauge) : unit
+= if g.at + 1 < g.most then g.at <- g.at + 1

@@ -1,0 +1,17 @@
+(* For ../lambda_names.pia: an exported generic whose lambda calls another
+   function of this module. *)
+module Names : Names
+
+interface Names = sig
+  let twice : (t : type) -> (x : t) -> (g : borrowed (u32 -> u32)) -> u32
+  let one : (t : type) -> (x : t) -> (n : u32) -> u32
+  let go : (t : type) -> (x : t) -> u32
+end
+
+let twice (t : type) (x : t) (g : borrowed (u32 -> u32)) : u32 = g 1
+
+let one (t : type) (x : t) (n : u32) : u32 = n
+
+let go (t : type) (x : t) : u32
+= let c = let [x] (n : u32) : u32 => one x n in
+  twice x c

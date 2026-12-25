@@ -14,6 +14,9 @@
 //   pia-stack-where="a:1:2"  where it states it
 //   pia-stack-args           its bound is over its arguments and frames,
 //                            proved by the verifier
+//   pia-stack-proved="512"   the verifier proved that it needs no more, from
+//                            `@frame(n)` and its callees' bounds
+//   pia-stack-frame="256"    `f` promises `@frame(256)`, its own frame
 //   pia-stack-extern="256"   a C function with @stack(256), trusted
 
 #ifndef PIA_CODEGEN_STACKCHECK_H
@@ -24,6 +27,7 @@
 
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Support/LLVM.h"
+#include "llvm/ADT/StringRef.h"
 
 namespace llvm {
 class Module;
@@ -62,7 +66,16 @@ void putStackMarks(mlir::ModuleOp module, const std::vector<StackMark> &marks);
 // bound travels with the call. Run before any optimisation.
 void markIndirectCalls(llvm::Module &m);
 
-// Whether `m` has a function with a stack bound.
+// The routine a `pia.stack_depth` calls with a function's address, until
+// nameStackDepths makes each call a load of a word that names the function.
+// emitCheckingStacks writes the words.
+inline constexpr llvm::StringLiteral kStackDepth = "pia.stack_depth";
+void nameStackDepths(llvm::Module &m);
+
+// Whether `m` has such a word, which only emitCheckingStacks can fill.
+bool readsStackDepths(const llvm::Module &m);
+
+// Whether `m` has a function with a stack bound, or reads how deep one goes.
 bool hasStackBounds(const llvm::Module &m);
 
 // Has the program's loader, not the first call, bind the routines the code

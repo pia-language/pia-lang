@@ -1,0 +1,22 @@
+(* An exported function that reaches another module's static through two
+   functions of a third binds the static's global itself: its callers pass
+   only what its interface shows (#1790).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/tally_statics.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/statics_middle.pia
+// RUN: piac --emit=llvm --iface-path=%t %s | FileCheck %s
+*)
+module Demo.Top : Top
+
+import Demo.Middle.Middles { outer }
+
+interface Top @abi(c) = sig
+  let count : (x : u8) -> u32
+end
+
+let count (x : u8) : u32 = outer x
+
+(*
+// CHECK: @"__pia_static_Demo$Tally$box.n_u8_" = weak_odr
+// CHECK: define {{.*}} @count(i8 zeroext %0)
+*)

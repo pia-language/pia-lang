@@ -2461,7 +2461,7 @@ struct Session::Impl {
   compile(mlir::ModuleOp module, const std::set<std::string> &defs,
           CellResult &r, std::vector<Event> &mlirErrors, bool gated,
           const std::set<std::string> *roots = nullptr) {
-    bool lowered = lowerForJit(module);
+    bool lowered = lowerForJit(module, /*redefinable=*/true);
     if (lowered && roots) {
       for (const auto &entry : codeOf)
         if (auto f = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(
@@ -2484,11 +2484,16 @@ struct Session::Impl {
     return link(module, defs, r);
   }
 
-  bool lowerForJit(mlir::ModuleOp module) {
+  // To the LLVM dialect. A `redefinable` module's functions may be defined
+  // again by a later cell.
+  bool lowerForJit(mlir::ModuleOp module, bool redefinable = false) {
     codegen::resolveFacts(module);
     codegen::eraseContracts(module);
     return mlir::succeeded(codegen::lowerToCore(module)) &&
-           mlir::succeeded(codegen::lowerToLLVM(module));
+           mlir::succeeded(codegen::lowerToLLVM(
+               module, /*exportsOnly=*/false, /*optLevel=*/3,
+               /*vectorBits=*/0, /*maskedBits=*/0, /*debugInfo=*/false,
+               redefinable));
   }
 
   // The engine of a module in the LLVM dialect, with the session's slots,
