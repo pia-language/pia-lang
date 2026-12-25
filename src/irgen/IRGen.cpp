@@ -2269,6 +2269,15 @@ class Gen {
         }
       }
     }
+    // The types a proof, or a generic's copy in one, is made at, by which
+    // the verifier finds what the concepts it assumes are at them.
+    if (!sig.typeArgs.empty() && checking_) {
+      llvm::SmallVector<mlir::Attribute> args;
+      for (auto &[n, t] : sig.typeArgs)
+        if (t)
+          args.push_back(b_.getStringAttr(sema::typeName(t)));
+      fn->setAttr("pia.type_args", b_.getArrayAttr(args));
+    }
     // A specialisation of a higher-order function proved once is an
     // instance of that proof (ADR 0044, step 6).
     if (auto p = provedBy_.find(llvm::StringRef(sig.name).split('<').first.str());
@@ -4300,6 +4309,11 @@ class Gen {
       if (k) {
         c.setValueAttr(b_.getIntegerAttr(b_.getIntegerType(kWidth),
                                          llvm::APInt(kWidth, *k)));
+        // An instance's callee may cost more than its generic proof's, so
+        // the verifier compares the two (dischargedByGeneric).
+        if (auto f = c->getParentOfType<mlir::func::FuncOp>())
+          if (f->hasAttr("pia.instance_of") || f->hasAttr("pia.generic_proof"))
+            c->setAttr("pia.inferred_cost", b_.getStrArrayAttr({g, counter}));
         return;
       }
       if (!reported.insert({caller, g, counter}).second)
@@ -13392,12 +13406,7 @@ class Gen {
     size_t queued = queuedLog_.size(), matched = matchedLog_.size();
     std::string outer =
         std::exchange(requirer_, cat("the concept '", cname, "'"));
-    std::vector<std::string> outerMeets = std::exchange(meets_, {});
     std::optional<std::string> why = requirementsUnmet(item, key, scope, via);
-    if (!why && checking_ &&
-        llvm::any_of(args, [&](Type t) { return mentionsStandIn(t); }))
-      metHere_[key] = llvm::join(meets_, " ");
-    meets_ = std::move(outerMeets);
     requirer_ = std::move(outer);
     argModules_ = std::move(outerModules);
     types_.replaceTypeScopes(std::move(saved));
@@ -13651,7 +13660,6 @@ class Gen {
                    "', where '", r->text, "' only reads it");
     if (matched) *matched = found->name;
     matchedLog_.push_back(found->name);
-    meets_.push_back(found->name);
     // An interface is all its importers will see (ADR 0039), so a
     // function's own `requires` must follow from the interface's even when
     // the interface states none.
@@ -14947,6 +14955,54 @@ class Gen {
     return false;
   }
 
+  // What `generic` promises of its type parameters: its `where` clauses,
+  // each with the parameter it is written on. All of them count for each
+  // parameter, since a concept of one may name another, and a requirement
+  // joins the candidates of every call of its name.
+  static std::string constraintsKey(const sema::FuncSig &generic) {
+    std::ostringstream os;
+    for (const syntax::NodePtr &p : generic.item->kids[0]->kids)
+      if (const Node *pred = wherePredicate(*p)) {
+        os << p->text << ": ";
+        syntax::dump(os, *pred);
+      }
+    return os.str();
+  }
+
+  // `text` with each of the stand-ins `names` as the type parameter it
+  // stands for, `t` for `t'`.
+  static std::string asWritten(llvm::StringRef text,
+                               llvm::ArrayRef<std::string> names,
+                               llvm::ArrayRef<std::string> params) {
+    auto inName = [](char c) {
+      return llvm::isAlnum(c) || c == '_' || c == '\'';
+    };
+    std::string out;
+    while (!text.empty()) {
+      llvm::StringRef word = text.take_while(inName);
+      // A quote before a name, as in "constrain 't'", opens it.
+      size_t open = std::min(word.find_first_not_of('\''), word.size());
+      out += word.take_front(open).str();
+      llvm::StringRef name = word.drop_front(open);
+      for (auto [standIn, param] : llvm::zip(names, params))
+        if (standIn != param && name.consume_front(standIn)) {
+          // What is left can only be the quote that closes it.
+          if (name.empty() || name == "'") {
+            out += param;
+            break;
+          }
+          name = word.drop_front(open);
+        }
+      out += name.str();
+      text = text.drop_front(word.size());
+      if (!text.empty()) {
+        out += text.front();
+        text = text.drop_front();
+      }
+    }
+    return out;
+  }
+
   // Generates the body of `symbol`, a generic, once with each type
   // parameter standing for an unknown type: a record named after it with
   // no fields. A call with an argument of such a type resolves against the
@@ -14956,10 +15012,11 @@ class Gen {
   //
   // What a proof keeps is named after the stand-ins, `Same<t>.symmetric` or
   // `max<t>`, and is shared by the generics whose parameters have the same
-  // names. That holds only while each concept is met at them alike: by the
-  // same functions, or by a promise. A generic at which one is met
-  // otherwise is checked again with stand-ins of its own, `t'` (#1725).
-  void checkDefinition(const std::string &symbol, unsigned primes = 0) {
+  // names. That holds only while the constraints on them are the same, since
+  // which function a call or a concept finds at `t` depends on what is
+  // promised of it: a generic whose constraints differ from those of the
+  // proofs kept so far has stand-ins of its own, `t'` (#1725).
+  void checkDefinition(const std::string &symbol) {
     const sema::FuncSig &generic = sigs_.at(symbol);
     // A value parameter has no stand-in: `vec u8 n` is a type only for a
     // known n, so each instance is checked and proved on its own.
@@ -14967,13 +15024,23 @@ class Gen {
       return;
     AdlScope adl(adlModule_, fromModule(*generic.item));
     std::map<std::string, Type> bound;
+    std::string constraints = constraintsKey(generic);
+    std::vector<std::string> names;
     for (const std::string &t : generic.typeParams) {
-      Type a = RecordType::get(&ctx_, t + std::string(primes, '\''), {}, {});
+      std::string name = t;
+      auto taken = [&] {
+        auto it = standInConstraints_.find(name);
+        return llvm::is_contained(names, name) ||
+               (it != standInConstraints_.end() && it->second != constraints);
+      };
+      while (taken())
+        name += '\'';
+      names.push_back(name);
+      Type a = RecordType::get(&ctx_, name, {}, {});
       bound[t] = a;
       archetypes_[a] = {t, {}, {}};
       standIns_.insert(a);
     }
-    metHere_.clear();
     if (!promiseConstraints(generic, bound)) {
       archetypes_.clear();
       promised_.clear();
@@ -14981,8 +15048,6 @@ class Gen {
       promisedFns_.clear();
       return;
     }
-    for (const std::string &key : promised_)
-      metHere_[key] = "promised";
     std::string key = cat("definition of ", generic.name);
     sema::FuncSig check = generic;
     check.name = key;
@@ -15005,7 +15070,7 @@ class Gen {
     // parameter, as in `: widen t`, has a type that is only known for
     // each instance, so its body is checked in each instance instead
     // (ADR 0035).
-    size_t errors = diags_.count(), notes = notParametric_.size();
+    size_t errors = diags_.count();
     bool generated = false;
     if (sema::resolveSignature(check, types_, diags_) && !opaqueStandIn_) {
       sigs_.emplace(key, std::move(check));
@@ -15026,20 +15091,16 @@ class Gen {
       notParametric(generic, "its signature applies a type-level "
                              "metaprogram to a type parameter");
     checking_ = false;
-    bool clash = llvm::any_of(metHere_, [&](const auto &m) {
-      auto before = metAtStandIns_.find(m.first);
-      return before != metAtStandIns_.end() && before->second != m.second;
-    });
-    if (clash) {
-      for (const std::string &k : kept)
-        if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(k))
-          f.erase();
-      kept.clear();
-      concrete.clear();
+    if (!kept.empty())
+      for (const std::string &name : names)
+        standInConstraints_.emplace(name, constraints);
+    // An error names a type parameter as it is written, not its stand-in.
+    if (diags_.count() > errors && names != generic.typeParams) {
+      std::vector<syntax::Diagnostic> made(diags_.errors().begin() + errors,
+                                           diags_.errors().end());
       diags_.truncate(errors);
-      notParametric_.resize(notes);
-    } else if (!kept.empty()) {
-      metAtStandIns_.insert(metHere_.begin(), metHere_.end());
+      for (syntax::Diagnostic &d : made)
+        diags_.error(d.loc, asWritten(d.message, names, generic.typeParams));
     }
     // Nothing else the check made survives it.
     if (!kept.count(key))
@@ -15070,8 +15131,6 @@ class Gen {
     promisedFns_.clear();
     promisedSigs_.clear();
     archetypes_.clear();
-    if (clash)
-      checkDefinition(symbol, primes + 1);
   }
 
   // --- generic proofs (ADR 0043, step 1) ------------------------------
@@ -15383,74 +15442,86 @@ class Gen {
     // The instances the body made at the stand-ins are part of its proof;
     // the laws and contracts queued for the stand-ins are not proved, they
     // are what the proof assumes.
-    for (size_t i = pending; i < pendingInstances_.size(); ++i) {
-      std::string k = pendingInstances_[i];
-      auto it = sigs_.find(k);
-      if (it == sigs_.end()) continue;
-      // A concept's law or requirement contract at the stand-ins, such as
-      // `Ord<t>.irreflexive`, is assumed, not proved; a generic lemma's
-      // instance at them is part of the proof.
-      if (hasFlag(*it->second.item, "lemma") &&
-          promised_.count(llvm::StringRef(k).split('.').first.str()))
-        continue;
-      if (module_.lookupSymbol<mlir::func::FuncOp>(k))
-        continue;
-      if (isConcreteInstance(it->second)) {
-        atConcrete.push_back(k);
-        continue;
-      }
-      // An instance at concrete type arguments whose parameters still name
-      // a stand-in, such as a higher-order copy at a function parameter's,
-      // is an ordinary instance too: made outside the proof and kept, it is
-      // discharged by its generic's proof like any other (#770).
-      if (!it->second.typeArgs.empty() &&
-          llvm::none_of(it->second.typeArgs, [&](const auto &a) {
-            return mentionsStandIn(a.second);
-          })) {
+    size_t next = pending;
+    auto makePending = [&]() -> bool {
+      for (; next < pendingInstances_.size(); ++next) {
+        std::string k = pendingInstances_[next];
+        auto it = sigs_.find(k);
+        if (it == sigs_.end())
+          continue;
+        // A concept's law or requirement contract at the stand-ins, such as
+        // `Ord<t>.irreflexive`, is assumed, not proved; a generic lemma's
+        // instance at them is part of the proof.
+        if (hasFlag(*it->second.item, "lemma") &&
+            promised_.count(llvm::StringRef(k).split('.').first.str()))
+          continue;
+        if (module_.lookupSymbol<mlir::func::FuncOp>(k))
+          continue;
+        if (isConcreteInstance(it->second)) {
+          atConcrete.push_back(k);
+          continue;
+        }
+        // An instance at concrete type arguments whose parameters still name
+        // a stand-in, such as a higher-order copy at a function parameter's,
+        // is an ordinary instance too: made outside the proof and kept, it is
+        // discharged by its generic's proof like any other (#770).
+        if (!it->second.typeArgs.empty() &&
+            llvm::none_of(it->second.typeArgs, [&](const auto &a) {
+              return mentionsStandIn(a.second);
+            })) {
+          size_t errors = diags_.count();
+          bool saved = std::exchange(checking_, false);
+          genFunction(k);
+          checking_ = saved;
+          ordinary.push_back(k);
+          if (diags_.count() != errors) {
+            dropProof(generic, made, errors);
+            return false;
+          }
+          // Nothing that runs passes it a stand-in, and it calls the
+          // stand-in's `apply`, which has no code: codegen erases it with
+          // the proofs that call it (#1694).
+          if (llvm::any_of(it->second.params, [&](const sema::Param &p) {
+                return mentionsStandIn(p.type);
+              }))
+            if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(k))
+              f->setAttr("pia.at_stand_ins", b_.getUnitAttr());
+          kept.insert(k);
+          continue;
+        }
         size_t errors = diags_.count();
-        bool saved = std::exchange(checking_, false);
         genFunction(k);
-        checking_ = saved;
-        ordinary.push_back(k);
-        if (diags_.count() != errors)
-          return dropProof(generic, made, errors);
-        // Nothing that runs passes it a stand-in, and it calls the
-        // stand-in's `apply`, which has no code: codegen erases it with
-        // the proofs that call it (#1694).
-        if (llvm::any_of(it->second.params, [&](const sema::Param &p) {
-              return mentionsStandIn(p.type);
-            }))
-          if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(k))
-            f->setAttr("pia.at_stand_ins", b_.getUnitAttr());
-        kept.insert(k);
-        continue;
+        made.push_back(k);
+        if (diags_.count() != errors) {
+          dropProof(generic, made, errors);
+          return false;
+        }
+        // A callee made at the stand-ins that is itself proved only at each
+        // instance, as one that takes `size_of` a type parameter is, has no
+        // body that holds over sorts: the stand-in copy has a made-up size
+        // (#1292). The caller is proved at each instance too.
+        if (!perInstance_.empty()) {
+          std::string why = cat("it calls '", k, "', and ", perInstance_);
+          for (size_t i = 1; i < made.size(); ++i)
+            if (auto g = module_.lookupSymbol<mlir::func::FuncOp>(made[i]))
+              g.erase();
+          notParametric(generic, why);
+          return false;
+        }
+        // Another generic at the stand-ins is that generic's own proof over
+        // sorts with the sorts renamed: the verifier takes it as proved by
+        // that proof when there is one, and does not prove its body again
+        // in each generic that calls it, nor in every importer when the
+        // generic is imported (#714).
+        if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(k))
+          if (!f->hasAttr("pia.proved_by"))
+            f->setAttr("pia.stand_in_of",
+                       b_.getStringAttr(llvm::StringRef(k).split('<').first));
       }
-      size_t errors = diags_.count();
-      genFunction(k);
-      made.push_back(k);
-      if (diags_.count() != errors) return dropProof(generic, made, errors);
-      // A callee made at the stand-ins that is itself proved only at each
-      // instance, as one that takes `size_of` a type parameter is, has no
-      // body that holds over sorts: the stand-in copy has a made-up size
-      // (#1292). The caller is proved at each instance too.
-      if (!perInstance_.empty()) {
-        std::string why = cat("it calls '", k, "', and ", perInstance_);
-        for (size_t i = 1; i < made.size(); ++i)
-          if (auto g = module_.lookupSymbol<mlir::func::FuncOp>(made[i]))
-            g.erase();
-        notParametric(generic, why);
-        return;
-      }
-      // Another generic at the stand-ins is that generic's own proof over
-      // sorts with the sorts renamed: the verifier takes it as proved by
-      // that proof when there is one, and does not prove its body again
-      // in each generic that calls it, nor in every importer when the
-      // generic is imported (#714).
-      if (auto f = module_.lookupSymbol<mlir::func::FuncOp>(k))
-        if (!f->hasAttr("pia.proved_by"))
-          f->setAttr("pia.stand_in_of",
-                     b_.getStringAttr(llvm::StringRef(k).split('<').first));
-    }
+      return true;
+    };
+    if (!makePending())
+      return;
     // Each requirement: an uninterpreted function of the concept's theory,
     // `Ord<t>.less`, and its contract as that theory's axiom.
     std::vector<std::string> &decls = made;
@@ -15554,6 +15625,10 @@ class Gen {
         made.push_back(axiom);
       }
     }
+    // What the laws and contracts call, such as a generic `helper x` that a
+    // requirement ensures, is part of the proof too.
+    if (!makePending())
+      return;
     for (const std::string &m : made) {
       auto f = module_.lookupSymbol<mlir::func::FuncOp>(m);
       if (!f) return;
@@ -16028,10 +16103,15 @@ class Gen {
                const std::map<std::string, Type> &mapB) {
     auto savedArch = std::move(archetypes_);
     auto savedPromised = std::move(promised_);
+    // Those of a definition check this may be made in, whose proof would
+    // otherwise take a's promises as its own (keepGenericProof).
+    auto savedArgs = std::move(promisedArgs_);
+    auto savedSigs = std::move(promisedSigs_);
     auto savedFns = std::move(promisedFns_);
     archetypes_.clear();
     promised_.clear();
-      promisedArgs_.clear();
+    promisedArgs_.clear();
+    promisedSigs_.clear();
     promisedFns_.clear();
     std::map<std::string, Type> boundA = standIns(a);
     for (auto &[t, ty] : boundA) archetypes_[ty] = {t, {}, {}};
@@ -16051,6 +16131,8 @@ class Gen {
     }
     archetypes_ = std::move(savedArch);
     promised_ = std::move(savedPromised);
+    promisedArgs_ = std::move(savedArgs);
+    promisedSigs_ = std::move(savedSigs);
     promisedFns_ = std::move(savedFns);
     return ok;
   }
@@ -27266,12 +27348,9 @@ class Gen {
   // reason when it is not (ADR 0034).
   std::map<std::string, const Node *> concepts_;
   std::map<std::string, std::optional<std::string>> met_;
-  // The functions that met the requirements of the concept being decided.
-  std::vector<std::string> meets_;
-  // How each concept at a stand-in is met, by its key: by those functions,
-  // or "promised"; in the definition check being made, and in the proofs
-  // kept so far, whose names it must not reuse otherwise (#1725).
-  std::map<std::string, std::string> metHere_, metAtStandIns_;
+  // The constraints of the generics whose kept proofs use each stand-in,
+  // by its name (constraintsKey, #1725).
+  std::map<std::string, std::string> standInConstraints_;
   // Lemmas made for concepts' laws and requirement contracts.
   std::deque<syntax::NodePtr> synthesized_;
   // Each law lemma's goal, naming the law and the concept's arguments.

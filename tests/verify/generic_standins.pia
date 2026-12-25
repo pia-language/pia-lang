@@ -1,7 +1,9 @@
 (* Two generics meet `Counted (pile t) t` by different functions, since
    their constraints on `t` differ. Each has the law proved for its own:
    `low_total`'s holds, and `high_total`'s fails, at a stand-in of its
-   own, `t'`, though both name their parameter `t` (#1725).
+   own, though both name their parameter `t` (#1725). So it is with a call
+   no concept decides: `read x` in `general` is the `pick` for every t, and
+   in `special`, which promises `Low t`, the one for a t with `Low`.
 // RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
 *)
 let meta Low (t : type) : concept = sig
@@ -34,8 +36,21 @@ let high_total (t : type where High t) (x : pile t) (y : t) : u8
   ensures result <= 10
 = total<t> x y
 
+let pick (t : type) (x : pile t) : u8 ensures result = 5 = 5
+let pick (t : type where Low t) (x : pile t) : u8 ensures result = 50 = 50
+let read (t : type) (x : pile t) : u8 ensures result = pick x = pick x
+
+let general (t : type) (x : pile t) : u8
+  ensures result = 5
+= read x
+let special (t : type where Low t) (x : pile t) : u8
+  ensures result = 5
+= read x
+
 (*
-// CHECK: proved: the law 'small' of Counted<pile<t>, t> holds [generic]
-// CHECK: failed: the law 'small' of Counted<pile<t'>, t'> holds [generic]
-// CHECK: 1 failed
+// CHECK-DAG: proved: the law 'small' of Counted<pile<[[T:t'*]]>, [[T]]> holds [generic]
+// CHECK-DAG: failed: the law 'small' of Counted<pile<[[U:t'*]]>, [[U]]> holds [generic]
+// CHECK-DAG: generic_standins.pia:44:3: proved: the postcondition holds [generic]
+// CHECK-DAG: generic_standins.pia:47:3: failed: the postcondition holds [generic]
+// CHECK: 2 failed
 *)

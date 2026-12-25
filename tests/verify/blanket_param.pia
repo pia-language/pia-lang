@@ -38,7 +38,7 @@ let less (a : u8) (b : u8) : bool ensures result = (a < b) = a < b
 let at_u8 (a : u8) (b : u8) : bool ensures result = (a = b) = both a b
 
 (*
-// CHECK-DAG: proved: the law 'refl' of Same<t'> holds [generic]
+// CHECK-DAG: proved: the law 'refl' of Same<{{t'*}}> holds [generic]
 // CHECK-DAG: proved: 'both<u8>' is an instance of the generic proof of 'both'
 // CHECK-DAG: proved: the law 'refl' of Same<u8> holds
 // CHECK: 0 failed
