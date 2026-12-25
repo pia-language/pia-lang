@@ -33545,22 +33545,13 @@ std::string instanceSource(llvm::StringRef name) {
   return cat(out, ")");
 }
 
-// A program with stackless generators (#77, Generators.h). What a frame
-// keeps is what its body reads after a `yield` and made before it, which a
-// first run, with frames that keep nothing, finds in the body's IR; the
-// second declares the frames with a slot for each.
-mlir::OwningOpRef<mlir::ModuleOp>
-generateGenerators(const syntax::Node &programIn, std::string_view filename,
-                   mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
-                   const Options &options) {
-  syntax::NodePtr first = syntax::clone(programIn);
-  expandGenerators(*first, nullptr, diags);
-  if (diags.hasErrors())
-    return nullptr;
-  auto module = generateInherited(*first, filename, ctx, diags, options);
-  if (!module || diags.hasErrors())
-    return nullptr;
-  mlir::OwningOpRef<mlir::ModuleOp> flat = module->clone();
+// What the frame of each generator of `programIn` keeps, as source:
+// what its body in `module` reads after it stops and made before it.
+std::optional<GeneratorFrames> frameSlots(const syntax::Node &programIn,
+                                          mlir::ModuleOp module,
+                                          syntax::Diagnostics &diags) {
+  mlir::MLIRContext &ctx = *module.getContext();
+  mlir::OwningOpRef<mlir::ModuleOp> flat = module.clone();
   // A generic one's proof is over types with no fields, named as its type
   // parameters. Each stands for one number here, of a range no other type
   // has, so that a value of it that the frame keeps is found as one.
@@ -33587,10 +33578,9 @@ generateGenerators(const syntax::Node &programIn, std::string_view filename,
   }
   if (mlir::failed(transforms::scalarizeRecords(*flat))) {
     diags.error(programIn.loc, "a generator's records could not be split");
-    return nullptr;
+    return std::nullopt;
   }
   GeneratorFrames frames;
-  bool slots = false;
   for (const syntax::NodePtr &item : programIn.kids) {
     if (!isGenerator(*item))
       continue;
@@ -33615,7 +33605,6 @@ generateGenerators(const syntax::Node &programIn, std::string_view filename,
       diags.error(at, error->message);
       continue;
     }
-    slots |= !kept->empty();
     for (Type t : *kept) {
       auto mark = llvm::find_if(marks, [&](auto &m) { return m.second == t; });
       frames[item->text].push_back(mark != marks.end() ? mark->first
@@ -33623,14 +33612,49 @@ generateGenerators(const syntax::Node &programIn, std::string_view filename,
     }
   }
   if (diags.hasErrors())
-    return nullptr;
-  if (!slots)
-    return module;
-  syntax::NodePtr second = syntax::clone(programIn);
-  expandGenerators(*second, &frames, diags);
-  if (diags.hasErrors())
-    return nullptr;
-  return generateInherited(*second, filename, ctx, diags, options);
+    return std::nullopt;
+  return frames;
+}
+
+// A program with stackless generators (#77, Generators.h). A first
+// run, with frames that keep nothing, finds what each has to keep, and the
+// second declares a slot for each. A frame may keep another, as one that
+// walks another generator does, and is then as large as that one turned out
+// to be: so until no frame grows.
+mlir::OwningOpRef<mlir::ModuleOp>
+generateGenerators(const syntax::Node &programIn, std::string_view filename,
+                   mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
+                   const Options &options) {
+  GeneratorFrames frames;
+  size_t most = 1 + llvm::count_if(programIn.kids, [](const auto &item) {
+                  return isGenerator(*item);
+                });
+  for (size_t run = 0;; ++run) {
+    syntax::NodePtr program = syntax::clone(programIn);
+    expandGenerators(*program, run ? &frames : nullptr, diags);
+    if (diags.hasErrors())
+      return nullptr;
+    auto module = generateInherited(*program, filename, ctx, diags, options);
+    if (!module || diags.hasErrors())
+      return nullptr;
+    std::optional<GeneratorFrames> now = frameSlots(programIn, *module, diags);
+    if (!now)
+      return nullptr;
+    if (*now == frames)
+      return module;
+    if (run == most) {
+      for (const syntax::NodePtr &item : programIn.kids)
+        if (isGenerator(*item) && (*now)[item->text] != frames[item->text]) {
+          diags.error(item->loc,
+                      cat("the frame of '", item->text,
+                          "' would hold a frame of its own, so it has no size; "
+                          "let that one go before the next stop"));
+          break;
+        }
+      return nullptr;
+    }
+    frames = std::move(*now);
+  }
 }
 
 mlir::OwningOpRef<mlir::ModuleOp>

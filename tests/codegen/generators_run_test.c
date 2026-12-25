@@ -14,6 +14,7 @@ uint64_t kinds(uint8_t n);
 uint64_t h_rows(const uint8_t *img, uint64_t len, uint64_t w, uint64_t h);
 uint32_t generic_sum(const uint32_t *xs, size_t nx, uint32_t n);
 uint64_t row_bytes(const uint8_t *xs, size_t nx);
+uint64_t thirds(uint32_t n);
 uint32_t zip_sum(const uint32_t *xs, size_t nx, const uint32_t *ys, size_t ny);
 uint64_t suffixes(const uint8_t *img, uint64_t len);
 
@@ -155,6 +156,15 @@ int main(void) {
       for (size_t i = from[k / 2]; i < to[k / 2]; ++i)
         t = (t % 1000) * 3 + img[i];
     check("row_bytes", row_bytes(img, 64), t);
+  }
+  for (uint32_t n = 0; n <= 99; ++n) {
+    uint64_t t = 0, b = 1;
+    for (uint32_t i = 0; i < n; ++i) {
+      if (i % 3 == 0)
+        t = (t % 1000) * 3 + b;
+      b += i + 1;
+    }
+    check("thirds", thirds(n), t);
   }
 
   return bad != 0;

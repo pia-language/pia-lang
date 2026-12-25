@@ -23,6 +23,7 @@ interface Runs @abi(c) = sig
     requires 0 < len img && len img <= 4096
   let generic_sum : (xs : [u32]) -> (n : u32) -> u32
     requires n <= 100
+  let thirds : (n : int{0..99}) -> u64
   let row_bytes : (xs : [u8]) -> u64
     requires len xs = 64
   let zip_sum : (xs : [u32]) -> (ys : [u32]) -> u32
@@ -227,4 +228,30 @@ let row_bytes (xs : [u8]) : u64
   for r in twice parts.[0 ..] xs do
     for i in 0 .. len r do t <- (t % 1'000) * 3 + r.[i] done
   done;
+  t
+
+(* One that walks another: its frame keeps the other's, whatever that one
+   keeps. *)
+let steps (n : int{0..99}) : gen u64
+  ensures len result = n
+= let a : mutable u32 = 0 in
+  let b : mutable u64 = 1 in
+  for i in 0 .. n invariant len yielded = i do
+    yield b;
+    a <- a +| 1;
+    b <- b +| a
+  done
+let every_third (n : int{0..99}) : gen u64
+  ensures len result <= 99
+= let k : mutable u32 = 0 in
+  for x in steps n invariant k <= 99 && len yielded <= k do
+    if k < 99 then
+      ((if k % 3 = 0 then yield x else ());
+       k <- k + 1)
+    else ()
+  done
+
+let thirds (n : int{0..99}) : u64
+= let t : mutable u64 = 0 in
+  for x in every_third n do t <- (t % 1'000) * 3 +| x done;
   t
