@@ -917,8 +917,10 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
       return false;
     };
     // Types that hold this theory's sorts, such as a record with a
-    // spec-only field (ADR 0041): the witness cannot replace the sort
-    // inside them, so their users get no copy.
+    // spec-only field (ADR 0041). Their users get a copy only when the
+    // record does, and it does where the program implements the theory
+    // (ADR 0102, section 5): a wrong implementation is a false goal over
+    // such a record, which the axioms alone do not refute (#1732).
     std::set<std::string> holders;
     // A value of one may be written without the type's name (#1807), by a
     // literal with the record's fields or by a variant's constructor.
@@ -956,6 +958,52 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
           changed = true;
         }
     }
+    const bool implemented =
+        std::any_of(info->implementing.begin(), info->implementing.end(),
+                    [&](const auto &f) { return f.second == t.name; });
+    std::set<std::string> okTypes;
+    if (implemented)
+      for (NodePtr &item : program.kids)
+        if (holders.count(item->text) && !item->kids[3]->kids.empty() &&
+            item->kids[3]->kids[0]->kind == NodeKind::RecordType)
+          okTypes.insert(item->text);
+    // Code that uses the theory: copied when it implements it, or when
+    // such a function calls it.
+    std::map<std::string, Node *> code;
+    if (implemented) {
+      std::map<std::string, Node *> functions;
+      for (NodePtr &item : program.kids)
+        if (item->kind == NodeKind::LetItem && !item->text.empty() &&
+            item->flags.empty() && item->kids.size() > 3 &&
+            item->kids[3]->kind != NodeKind::TypeValue &&
+            item->kids[3]->kind != NodeKind::None &&
+            // A generic one's copy would have no instance.
+            std::none_of(item->kids[0]->kids.begin(), item->kids[0]->kids.end(),
+                         [](const NodePtr &p) {
+                           return p->kind == NodeKind::Param &&
+                                  sema::isTypeParam(*p);
+                         }) &&
+            (mentions(*item) || holds(*item)))
+          functions[item->text] = item.get();
+      std::function<void(const std::string &)> reach =
+          [&](const std::string &name) {
+            auto f = functions.find(name);
+            if (f == functions.end() || !code.emplace(*f).second)
+              return;
+            syntax::preorder(*f->second, [&](Node &n) {
+              if (n.kind == NodeKind::Name && n.flags.empty())
+                reach(n.text);
+              return true;
+            });
+          };
+      for (const auto &[name, theory] : info->implementing)
+        if (theory == t.name)
+          reach(name);
+      // What is not reached stands in `users`, so that nothing copied
+      // calls it, and is dropped below.
+      for (const auto &[name, node] : functions)
+        users[name] = node;
+    }
     for (NodePtr &item : program.kids) {
       if (item->kind != NodeKind::LetItem || item->text.empty() ||
           // The theory proves its own lemmas for every model; what must
@@ -966,7 +1014,8 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
         continue;
       if (!info->copies && !hasFlag(*item, "refutable"))
         continue;
-      if (mentions(*item)) users[item->text] = item.get();
+      if (mentions(*item) || (implemented && holds(*item)))
+        users[item->text] = item.get();
     }
     // Drop users of what no witness can stand for, to a fixed point.
     std::function<bool(const Node &, const std::set<std::string> &)> usable =
@@ -985,13 +1034,17 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
               llvm::StringRef(n.text).starts_with(prefix) &&
               !t.sorts.count(n.text))
             return false;
-          if (n.kind == NodeKind::TypeName && holders.count(n.text))
+          if (n.kind == NodeKind::TypeName && holders.count(n.text) &&
+              !okTypes.count(n.text))
             return false;
-          if (n.kind == NodeKind::RecordLit &&
-              fieldsOf.count(fieldNames(n, NodeKind::FieldInit)))
-            return false;
-          if (n.kind == NodeKind::Name && ctorOf.count(n.text))
-            return false;
+          if (n.kind == NodeKind::RecordLit)
+            if (auto of = fieldsOf.find(fieldNames(n, NodeKind::FieldInit));
+                of != fieldsOf.end() && !okTypes.count(of->second))
+              return false;
+          if (n.kind == NodeKind::Name)
+            if (auto of = ctorOf.find(n.text);
+                of != ctorOf.end() && !okTypes.count(of->second))
+              return false;
           if (n.kind == NodeKind::Name && n.flags.empty() &&
               topLevel.count(n.text) && !ok.count(n.text)) {
             // a top-level function: fine unless it is a user of the theory
@@ -1004,9 +1057,16 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
           return true;
         };
     std::set<std::string> ok;
-    for (const auto &[name, node] : users) ok.insert(name);
+    for (const auto &[name, node] : users)
+      if (code.count(name) || hasFlag(*node, "lemma") || hasFlag(*node, "spec"))
+        ok.insert(name);
     for (bool changed = true; changed;) {
       changed = false;
+      for (NodePtr &item : program.kids)
+        if (okTypes.count(item->text) && !usable(*item->kids[3], ok)) {
+          okTypes.erase(item->text);
+          changed = true;
+        }
       for (auto it = ok.begin(); it != ok.end();) {
         if (!usable(*users.at(*it), ok)) {
           it = ok.erase(it);
@@ -1018,10 +1078,23 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     }
     std::string wprefix = cat(modelName, ".witness.");
     std::function<void(Node &)> rename = [&](Node &n) {
-      if (n.kind == NodeKind::Name && n.flags.empty() && ok.count(n.text))
+      if ((n.kind == NodeKind::Name && n.flags.empty() && ok.count(n.text)) ||
+          (n.kind == NodeKind::TypeName && okTypes.count(n.text)))
         n.text = wprefix + n.text;
-      for (NodePtr &k : n.kids) rename(*k);
+      for (NodePtr &k : n.kids)
+        rename(*k);
     };
+    std::vector<NodePtr> types;
+    for (const NodePtr &item : program.kids)
+      if (okTypes.count(item->text)) {
+        NodePtr copy = syntax::clone(*item);
+        substitute(*copy, t, modelName);
+        rename(*copy);
+        copy->text = wprefix + item->text;
+        types.push_back(std::move(copy));
+      }
+    for (NodePtr &type : types)
+      program.kids.push_back(std::move(type));
     for (const std::string &name : ok) {
       NodePtr copy = syntax::clone(*users.at(name));
       substitute(*copy, t, modelName);

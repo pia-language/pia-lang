@@ -1,0 +1,50 @@
+(* A type that implements a theory (ADR 0102, section 5), exported with its
+   theory, for refines_import.pia. The interface says what each function
+   does in the theory's words: `@implements` is checked here, and an
+   importer sees what the interface lists. *)
+module Lib.Stacks : Stacks
+
+interface Stacks = sig
+  let theory Stack
+  let tally = type { spec abs : Stack.stack; n : u32 }
+    where int n = Stack.size abs
+  let spec view : (t : tally) -> Stack.stack
+  let none : () -> tally ensures view result = Stack.empty
+  let depth : (t : tally) -> u32 ensures int result = Stack.size (view t)
+  let put : (t : tally) -> (v : u32) -> tally
+    requires t.n < 1000
+    ensures view result = Stack.push (view t) v
+end
+
+let theory Stack = sig
+  let sort stack
+  let spec empty : stack
+  let spec size : (s : stack) -> int
+  let spec push : (s : stack) -> (v : u32) -> stack
+  let axiom empty_size ensures size empty = 0
+  let axiom push_size (s : stack) (v : u32) ensures size (push s v) = size s + 1
+  let spec peak : (s : stack) -> int @spec_only
+  let axiom peak_size (s : stack) ensures peak s >= size s
+end
+
+let model counts : Stack = struct
+  let sort stack = int
+  let spec empty : int = 0
+  let spec size (s : int) : int = s
+  let spec push (s : int) (v : u32) : int = s + 1
+  let spec peak (s : int) : int = s
+end
+
+let tally = type { spec abs : Stack.stack; n : u32 }
+  where int n = Stack.size abs
+  @refines(Stack, view)
+
+let spec view (t : tally) : Stack.stack = t.abs
+
+let none () : tally @implements(Stack.empty) = { abs = Stack.empty; n = 0 }
+
+let depth (t : tally) : u32 @implements(Stack.size) = t.n
+
+let put (t : tally) (v : u32) : tally @implements(Stack.push)
+  requires t.n < 1000
+= { abs = Stack.push t.abs v; n = t.n + 1 }

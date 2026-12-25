@@ -97,6 +97,9 @@ modules[]    one per Pia module linked into the image:
   lean[]       lemmas proved in Lean: lemma, statement hash, theorem,
                Lean toolchain, axioms of the proof (ADR 0061), and what a
                theory's model pins (ADR 0102)
+  refines[]    for each type that implements a theory's sort: the type, the
+               sort, each function of the theory, what implements it, and
+               whether that is a goal, trusted or spec-only (ADR 0102)
 strings      string table for the names above
 ```
 

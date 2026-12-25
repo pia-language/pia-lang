@@ -3778,6 +3778,11 @@ static void fenceEscapingProducts(mlir::ModuleOp module) {
 }
 
 void eraseContracts(mlir::ModuleOp module) {
+  // A function's copy in a theory's model only explains its failed goals
+  // (ADR 0036), and nothing but another copy calls it.
+  for (auto f : llvm::make_early_inc_range(module.getOps<mlir::func::FuncOp>()))
+    if (f->hasAttr("pia.witness_of"))
+      f.erase();
   // A generic's proof over sorts (ADR 0043) is for the verifier only, and so
   // is an instance only such a proof calls, at a stand-in for its caller's
   // function parameter (#1694).

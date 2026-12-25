@@ -132,6 +132,8 @@ The key 0 is in `a` and not in `b`, and `extend` put it in `s`. `tests/verify/qu
 
 Build time is a benchmark ([ADR 0032](adr/0032-parallel-sliced-cached-proving.md)). Goals are listed in walk order on one thread. Their SMT queries are then encoded on a pool of threads, one per core unless `--jobs=N` says otherwise, each goal in a scratch module of its own, and decided on such a pool, each in its own Z3 context. A query is the same text on any number of threads, so the proof cache keys do not change. The report keeps the walk order, and under an rlimit every goal has the same result on any number of threads.
 
+**Repeated facts.** A query states a callee's facts at every call it meets, and a query over a recursive spec meets the same call hundreds of times: in the red-black tree's `RbCases`, 87% of the text was repeats ([#1320](https://github.com/pia-language/pia-lang/issues/1320)). The encoder builds the facts of a call once and asserts the same terms again at each later one, the export prints each distinct assertion once, and the Presburger stage reads it once. The repeats are then written back into the script, since dropping them changes Z3's search in both directions, so the script Z3 reads is byte for byte the one with every copy printed. Only the entry check of a loop invariant encodes its calls anew, since it also assumes the range of each element they read (`tests/verify/repeated_call_ranges.pia`).
+
 **Slicing** cuts a query to the goal's cone of influence: the negated goal, and every assertion that shares a symbol with one already kept, transitively. A precondition about `b` stays out of a goal about `x`. An `unsat` slice proves the goal, since only hypotheses were dropped. A slice is not always the cheaper query, though: the facts it drops can be the ones that keep Z3's search small, and a Safetensors loop invariant's slice ran 136 million resource units into the wall clock where its whole query proves at 17 million ([#1514](https://github.com/pia-language/pia-lang/issues/1514)). So the slice and the whole query take turns on budgets that grow fourfold from 32 million, the slice first, until one decides the goal; that goal now costs 53 million in 31 seconds rather than 153 million in 67. Once the slice has a model, runs out of time or reaches the full budget, the whole query is solved on the full budget, so slicing never stops a goal from proving, and a counterexample always comes from the full query (`tests/verify/slice_turns.pia`). By default it is automatic, and only in a function with a buffer of records, which ScalarizeRecords marks `{pia.record_buffers}`. There, a goal is sliced when the slice drops a whole declaration, a symbol the goal cannot reach: one buffer per field means a goal about `xs.[3].a` is asked alongside quantified facts about `xs.g` and `xs.b` that it never needs. Those facts make Z3's search grow quickly with the number of fields. Copying four-field records through a view costs 777 million resource units in full and 1.6 million sliced. `--slice` slices every goal whose slice is smaller, and `--no-slice` always solves the full query. Elsewhere slicing costs more than it saves: applied to every query that drops a declaration, it raises the streams demo from 269 million resource units to 395 million, and forcing it with `--slice` gives 392 million and 47 seconds on one thread, against 269 million and 33 seconds without. Smaller queries are not always easier for Z3, and a goal whose slice is satisfiable is solved twice. With the rule limited to buffers of records, every file in the benchmark (tools/bench) costs what it did before. The benchmark keeps measuring it.
 
 **Selecting goals.** `--verify-only=<spec>` proves only the goals the spec selects, and can be repeated; a goal is proved if any spec selects it. piac takes one input file, and a second is an error, so a selection that a shell passed with a space before it, as zsh passes an unquoted variable, is reported rather than verifying the whole module (#376):
@@ -175,10 +177,10 @@ verify-stats: goals=243 unselected=0 intervals=21 skipped=0 solved=222 cached=0 
 **What each goal's query holds.** `--goal-stats=<file>` writes one line of JSON per goal: the stage that decided it (`intervals`, `presburger`, `generic`, `lean` or `smt`), Z3's cost, and what the encoder put in its query. A goal decided before a query was built, by intervals, a signed verdict or the proof cache, has no `query`. This is the lemma `bounded` of [goal_stats.pia](../tests/verify/goal_stats.pia), whose only quantifier is its theory's axiom:
 
 ```json
-{"where":"goal_stats.pia:24:3","function":"bounded","kind":"ensures","written":true,"status":"proved","method":"smt","generic":false,"cached":false,"fallback":false,"cost":957,"clauses":126,"axioms":1,"query":{"asserts":5,"terms":41,"quantifiers":{"law":1,"spec":0,"contract":0,"data":0},"selects":0,"stores":0,"applies":3,"nonlinear":0,"bit_ops":0}}
+{"where":"goal_stats.pia:24:3","function":"bounded","kind":"ensures","written":true,"status":"proved","method":"smt","generic":false,"cached":false,"fallback":false,"cost":957,"clauses":126,"axioms":1,"query":{"asserts":5,"terms":30,"quantifiers":{"law":1,"spec":0,"contract":0,"data":0},"selects":0,"stores":0,"applies":3,"nonlinear":0,"bit_ops":0}}
 ```
 
-`quantifiers` counts each quantifier by where it comes from: `law` is a theory's axiom, `spec` a spec function's definition (stated over its parameters, or unfolded into the goal), `contract` a `forall` or `exists` written in a contract, invariant or assertion of the function or of a callee, and `data` one the encoder made itself to state a buffer's elements or a function's range. `selects` and `stores` are array reads and writes, which is data the encoder flattened; `applies` counts uninterpreted functions applied; `nonlinear` the products and quotients of two non-constant terms; `bit_ops` the bitwise operations and shifts; and `terms` every term, quantifier bodies included. `written` says whether the goal is written in a contract or raised by a type. The counts are taken on the query's terms, not its text, and they do not change the query: the proof, its cost and its cache key are the same with the flag and without.
+`quantifiers` counts each quantifier by where it comes from: `law` is a theory's axiom, `spec` a spec function's definition (stated over its parameters, or unfolded into the goal), `contract` a `forall` or `exists` written in a contract, invariant or assertion of the function or of a callee, and `data` one the encoder made itself to state a buffer's elements or a function's range. `selects` and `stores` are array reads and writes, which is data the encoder flattened; `applies` counts uninterpreted functions applied; `nonlinear` the products and quotients of two non-constant terms; `bit_ops` the bitwise operations and shifts; and `terms` every term, quantifier bodies included. A term that the query uses in several places, or asserts again at a repeated call, counts once in all of these but `asserts`. `written` says whether the goal is written in a contract or raised by a type. The counts are taken on the query's terms, not its text, and they do not change the query: the proof, its cost and its cache key are the same with the flag and without.
 
 The counts say what a stage ahead of Z3 would take before that stage is written: a goal whose only quantifiers are laws is one that instantiating laws can decide, and a query's array reads and writes are what a theory of slices would replace. `python3 tools/bench/goal_survey.py --piac bazel-bin/tools/piac/piac` sums them over the proof corpus, by stage and, for Z3's goals, by the origins of their quantifiers with Z3's cost in each class. The proof benchmark records the same counts for every file it proves without the proof cache, so CI's nightly run prints the survey from its shards' reports (`goal_survey.py --from`), and `tools/bench/records.py survey` gives the totals as trend records ([#1142](https://github.com/pia-language/pia-lang/issues/1142)).
 
@@ -411,6 +413,62 @@ end
 ```
 
 It changes nothing in a proof, since clients never see a model, and `--trust-report` names it. A theory has at most one. Do not mark a summary model, one that keeps only the bounds the axioms speak of. See `tests/verify/reference_model.pia`.
+
+**Code that implements a theory** ([ADR 0102](adr/0102-theories-and-models-are-checked-not-trusted.md), section 5). A type whose values stand for a theory's sort says so with `@refines`, which names the sort and the spec function that gives the value each one stands for. Each function that implements one of the theory's is marked `@implements`:
+
+<!-- example: tally.pia -->
+```ocaml
+let theory Stack = sig
+  let sort stack
+  let spec empty : stack
+  let spec size : (s : stack) -> int
+  let spec push : (s : stack) -> (v : u32) -> stack
+  let axiom empty_size ensures size empty = 0
+  let axiom push_size (s : stack) (v : u32) ensures size (push s v) = size s + 1
+end
+
+let model counts : Stack = struct
+  let sort stack = int
+  let spec empty : int = 0
+  let spec size (s : int) : int = s
+  let spec push (s : int) (v : u32) : int = s + 1
+end
+
+let tally = type { spec abs : Stack.stack; n : u32 }
+  where int n = Stack.size abs
+  @refines(Stack.stack, view)
+let spec view (t : tally) : Stack.stack = t.abs
+
+let none () : tally @implements(Stack.empty) = { abs = Stack.empty; n = 0 }
+
+let depth (t : tally) : u32 @implements(Stack.size) = t.n
+
+let put (t : inout mutable tally) (v : u32) : unit @implements(Stack.push)
+  requires t.n < 1000
+= t <- { abs = Stack.push t.abs v; n = t.n + 1 }
+```
+
+piac adds the postcondition that `put` does what `Stack.push` says, here `view t = Stack.push (view (old t)) v`, and proves it as a goal named `'put' implements 'Stack.push'`. Callers can use it. What it says follows from the signature:
+
+- The function's parameters stand for the theory's: by name where it has all of the theory's names, and in order otherwise. One that takes more, such as an allocator, needs the names.
+- The result is what the function returns, or the `out` or `inout` parameter of the refining type that it writes. An `inout` parameter is read as `old t` where the theory's function takes it.
+- A machine integer stands for the theory's `int`.
+- With `result t e`, the postcondition holds of `Ok`. It says nothing of an `Err`, so a function that must leave its argument alone when it fails says that itself.
+
+The type must implement every function of the theory that takes or returns the sort. One that is left out is an error, unless the theory marks it as there only to specify, `let spec peak : (s : stack) -> int @spec_only`. A function of the same name as the theory's, in another file than the theory, needs no `@implements`. The trust report and the module's certificate list what implements each function.
+
+```console
+$ piac --verify --trust-report tally.pia
+tally.pia:19:3: the theory 'Stack.stack' is refined by 'tally': 3 operations proved
+  'none' implements 'Stack.empty'
+  'depth' implements 'Stack.size'
+  'put' implements 'Stack.push'
+0 trusted items
+...
+12 proved, 0 failed, 0 skipped
+```
+
+A wrong implementation fails at once with a counterexample in the theory's model. When the model is in another module there is no copy to try, and the goal fails in a second or so without a counterexample, as any false goal over a record that holds a sort does (`tests/verify/theory_false_goal.pia`). In the REPL, put the type and the functions that implement the theory in one cell. A generic type refines a theory over types the same way, `@refines(Cell.seq k, seen)`. See `tests/verify/refines.pia`, `tests/verify/refines_generic.pia` and `tests/verify/refines_wrong.pia`; an importer proves its code from what the interface says of each function (`tests/modules/refines_import.pia`).
 
 ## Spec-only `int` and `real`
 
