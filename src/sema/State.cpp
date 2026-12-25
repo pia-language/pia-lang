@@ -969,88 +969,26 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   bool exportInit = ownInit && init && !init->module.empty();
 
   // With statics of generic types, any entered function may reach one
-  // through a call, which only IRGen can tell, so each gets a wrapper.
+  // through a call, or a drop that no name in it shows (#1792), which only
+  // IRGen can tell. So each gets a wrapper, and dropWrappers takes away
+  // those that IRGen's first run finds no use for.
   std::map<std::string, std::string> renamed;
   // A spec function or lemma is never entered at run time, so it needs none.
   auto entered = [](const Node &item) {
     return item.flags.find("spec") == std::string::npos &&
            item.flags.find("lemma") == std::string::npos;
   };
-  // Another module's statics are reached only through that module's
-  // generic bodies, which this one instantiates: a function that cannot
-  // reach one of those, through the functions it names, needs no wrapper,
-  // and a wrapper would cost every caller a call.
-  bool ownFamilies = false;
-  std::set<std::string> owners;
-  for (const auto &[name, f] : out.families) {
-    if (f.module.empty())
-      ownFamilies = true;
-    else
-      owners.insert(f.module);
-  }
-  std::set<std::string> reaching;
-  for (const NodePtr &k : program.kids)
-    if (k->kind == NodeKind::LetItem && owners.count(importedFrom(*k)))
-      reaching.insert(k->text);
-  std::function<bool(const Node &)> mentions = [&](const Node &n) {
-    if (n.kind == NodeKind::Quote || n.kind == NodeKind::Interface)
-      return false;
-    if (n.kind == NodeKind::Name && n.flags.empty() && reaching.count(n.text))
-      return true;
-    for (const NodePtr &k : n.kids)
-      if (mentions(*k))
-        return true;
-    return false;
-  };
-  for (bool grew = !reaching.empty(); grew;) {
-    grew = false;
-    for (const NodePtr &k : program.kids)
-      if (k->kind == NodeKind::LetItem && !reaching.count(k->text) &&
-          mentions(*k)) {
-        reaching.insert(k->text);
-        grew = true;
-      }
-  }
-  // A drop that reaches one runs where a value goes out of scope, with no
-  // name in the function to say so (#1792). Such a value's type comes from
-  // another module, so it is in the function's own types, or in those of a
-  // function or type it names: `holding` has every item that may own one.
-  std::set<std::string> holding;
-  if (std::any_of(reaching.begin(), reaching.end(), [](const std::string &n) {
-        return n.substr(n.rfind('.') + 1) == "drop";
-      })) {
-    // An imported item is `M.f`; a type carries no other mark of it.
-    for (const NodePtr &k : program.kids)
-      if (k->text.find('.') != std::string::npos) {
-        holding.insert(k->text);
-        holding.insert(k->text.substr(k->text.rfind('.') + 1));
-      }
-    std::function<bool(const Node &)> holds = [&](const Node &n) {
-      if (n.kind == NodeKind::Quote || n.kind == NodeKind::Interface)
-        return false;
-      return (n.kind != NodeKind::LetItem && holding.count(n.text)) ||
-             std::any_of(n.kids.begin(), n.kids.end(),
-                         [&](const NodePtr &k) { return holds(*k); });
-    };
-    for (bool grew = true; grew;) {
-      grew = false;
-      for (const NodePtr &k : program.kids)
-        if (!holding.count(k->text) && holds(*k))
-          grew |= holding.insert(k->text).second;
-    }
-  }
-  auto reaches = [&](const std::string &name) {
-    return ownFamilies || reaching.count(name) || holding.count(name);
-  };
   for (auto &[name, items] : before)
-    if (out.use.uses.count(name) ||
-        (!out.families.empty() && reaches(name) &&
-         std::any_of(items.begin(), items.end(),
-                     [&](const NodePtr &item) {
-                       return !isGenericItem(*item) && entered(*item);
-                     })) ||
-        (name == "main" && launch))
+    if (out.use.uses.count(name) || (name == "main" && launch)) {
       renamed[name] = kStatefulPrefix + name;
+    } else if (!out.families.empty() &&
+               std::any_of(items.begin(), items.end(),
+                           [&](const NodePtr &item) {
+                             return !isGenericItem(*item) && entered(*item);
+                           })) {
+      renamed[name] = kStatefulPrefix + name;
+      out.maybeWrapped.insert(name);
+    }
   if (renamed.empty() && !exportInit)
     return out;
   for (NodePtr &k : program.kids) {
@@ -1356,6 +1294,28 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     program.kids.push_back(std::move(w));
   }
   return out;
+}
+
+void dropWrappers(Node &program, const std::set<std::string> &names) {
+  if (names.empty())
+    return;
+  program.kids.erase(std::remove_if(program.kids.begin(), program.kids.end(),
+                                    [&](const NodePtr &k) {
+                                      return k->kind == NodeKind::LetItem &&
+                                             names.count(k->text) &&
+                                             k->flags.find("state_entry:") !=
+                                                 std::string::npos;
+                                    }),
+                     program.kids.end());
+  std::map<std::string, std::string> back;
+  for (const std::string &name : names)
+    back[kStatefulPrefix + name] = name;
+  for (NodePtr &k : program.kids) {
+    if (k->kind == NodeKind::LetItem)
+      if (auto b = back.find(k->text); b != back.end())
+        k->text = b->second;
+    renameCalls(*k, back);
+  }
 }
 
 void addLoopInvariant(Node &n, const Node &pred) {

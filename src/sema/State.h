@@ -126,6 +126,8 @@ struct ModuleState {
   StateUse use;
   std::map<std::string, const StateDecl *> states; // by name
   std::map<std::string, StaticFamily> families;    // by name
+  // The functions given a wrapper only because they may reach a family.
+  std::set<std::string> maybeWrapped;
 };
 
 // Fills `ms.states` from `ms.use`, with each state's invariant over its
@@ -153,6 +155,10 @@ ModuleState
 moduleState(syntax::Node &program, const std::set<std::string> &statics,
             const syntax::ModuleInit *init,
             std::vector<std::pair<syntax::SourceLoc, std::string>> &errors);
+
+// Takes away the wrappers of `names`, of a module's `maybeWrapped`, which
+// reach no state, and gives the functions behind them their names back.
+void dropWrappers(syntax::Node &program, const std::set<std::string> &names);
 
 } // namespace pia::sema
 

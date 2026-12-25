@@ -28878,6 +28878,30 @@ void Options::StaticFootprints::close() {
   }
 }
 
+std::set<std::string>
+Options::StaticFootprints::unreached(const std::set<std::string> &names,
+                                     bool &rerun) const {
+  std::set<std::string> reached, instances;
+  for (const auto &[symbol, keys] : footprint) {
+    llvm::StringRef rest = symbol;
+    if (keys.empty() || !rest.consume_front(sema::kStatefulPrefix))
+      continue;
+    // `take(heap, usize)`, or an instance of a generic: `take#2<u8>`.
+    size_t end = rest.find_first_of("(<#");
+    std::string name = rest.substr(0, end).str();
+    size_t args = rest.find_first_of("(<");
+    bool instance = args != llvm::StringRef::npos && rest[args] == '<';
+    (instance ? instances : reached).insert(name);
+  }
+  std::set<std::string> out;
+  for (const std::string &name : names)
+    if (!reached.count(name)) {
+      out.insert(name);
+      rerun |= instances.count(name) > 0;
+    }
+  return out;
+}
+
 mlir::OwningOpRef<mlir::ModuleOp> generate(const syntax::Node &programIn,
                                            std::string_view filename,
                                            mlir::MLIRContext &ctx,

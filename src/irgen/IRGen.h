@@ -80,6 +80,12 @@ struct Options {
     // their buffers, so its calls do not reach them for its caller.
     std::map<std::string, std::set<std::string>> captured;
     void close();
+    // Of the functions `names`, by the wrapped ones' prefixed names, those
+    // with no overload, but for instances of a generic, that reaches one.
+    // `rerun` is set when an instance of such a name does: its symbol
+    // changes with the name, so the first run must be made again.
+    std::set<std::string> unreached(const std::set<std::string> &names,
+                                    bool &rerun) const;
   };
   StaticFootprints *collect = nullptr;
   const StaticFootprints *footprints = nullptr;
