@@ -1,0 +1,67 @@
+(* What a theory must not imply (ADR 0102, section 3). A `@refutable`
+   lemma's claim is proved false in some model of the axioms: the theory's
+   own model when it is one, or any other. No proof can call it. A claim
+   that does follow from the axioms fails, since the theory then says more
+   than it should.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+let theory Stack = sig
+  let sort stack
+  let spec empty : stack
+  let spec push : (s : stack) -> (v : u8) -> stack
+  let spec size : (s : stack) -> int
+  let axiom size_empty ensures size empty = 0
+  let axiom size_push (s : stack) (v : u8) ensures size (push s v) = size s + 1
+
+  (* A stack may stop somewhere, or not: the axioms leave it open. *)
+  @refutable
+  let lemma bounded (s : stack) : unit ensures size s < 256 = ()
+end
+
+let model depth : Stack = struct
+  let sort stack = int
+  let spec empty : int = 0
+  let spec push (s : int) (v : u8) : int = s + 1
+  let spec size (s : int) : int = s
+end
+
+(* False in the model. *)
+@refutable
+let lemma all_empty (s : Stack.stack) : unit
+  ensures Stack.size s = 0
+= ()
+
+(* A `requires` holds in the counter-model. *)
+@refutable
+let lemma one_push (s : Stack.stack) : unit
+  requires Stack.size s > 0
+  ensures Stack.size s = 1
+= ()
+
+(* The theory of targets stays portable: no page size follows from it. The
+   model of the target being compiled for has one of them, so the
+   counter-model of that one comes from the axioms. *)
+@refutable
+let lemma page_not_fixed : unit
+  ensures Target.page_size = 4096
+= ()
+@refutable
+let lemma page_not_fixed_16 : unit
+  ensures Target.page_size = 16384
+= ()
+
+(* This one follows from the axioms. *)
+@refutable
+let lemma follows (v : u8) : unit
+  ensures Stack.size (Stack.push Stack.empty v) = 1
+= ()
+
+(* CHECK-DAG: refutable.pia:18:{{[0-9]+}}: proved: the claim of 'Stack.bounded' does not follow from the axioms: refuted, as intended
+   CHECK-DAG: refutable.pia:31:3: proved: the claim of 'all_empty' does not follow from the axioms: refuted, as intended in the model 'depth', at s = {{-?[0-9]+}}
+   CHECK-DAG: refutable.pia:38:3: proved: the claim of 'one_push' does not follow from the axioms: refuted, as intended in the model 'depth'
+   CHECK-DAG: refutable.pia:46:3: proved: the claim of 'page_not_fixed' does not follow from the axioms: refuted, as intended
+   CHECK-DAG: refutable.pia:50:3: proved: the claim of 'page_not_fixed_16' does not follow from the axioms: refuted, as intended
+   CHECK-DAG: refutable.pia:56:3: failed: the claim of 'follows' does not follow from the axioms [it follows from them]
+   CHECK-DAG: hint: the theory says more than it should: weaken the axioms, or, if the claim is meant to hold, make this an ordinary lemma
+   CHECK: 7 proved, 1 failed, 0 skipped
+*)

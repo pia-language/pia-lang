@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "verify/Budget.h"
 #include "verify/Presburger.h"
 #include "verify/ProofMemory.h"
 #include "z3++.h"
@@ -62,6 +63,9 @@ struct Options {
   // The solver signature of the code deciding the goals (ADR 0115,
   // //tools/pia-solve:signature), which keys the proof cache.
   std::string signature;
+  // What this goal shares with others, or null (Budget.h). It bounds the
+  // time as well, so the queries get no timer of their own.
+  Budget *budget = nullptr;
 };
 
 // The sort of a symbol a counterexample reports.
@@ -190,6 +194,8 @@ bool leadCounterexample(const std::string &script,
                         bool quantifiesBuffers, bool opaqueOk,
                         const Options &options,
                         std::vector<std::string> &values, Stats &stats);
+// A bit-vector's unsigned value, in decimal, read as signed.
+std::string signedDecimal(const std::string &unsignedDecimal, unsigned width);
 // The values a model gives the symbols a counterexample reports, with
 // bit-vectors of `width` bits read as signed.
 std::vector<std::string> modelValues(z3::context &ctx, z3::model &m,

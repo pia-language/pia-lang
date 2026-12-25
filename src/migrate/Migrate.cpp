@@ -33,13 +33,18 @@ const std::vector<Rule> &rules() {
                            hashMapImportsCost(),  heapMakesOwner(),
                            boxTakesTypeHeap(),    sparseMapImportsCost(),
                            nodesImportsCost(),    btreeImportsCost(),
-                           dropWeight(),          axiomNeverApplies()};
+                           dropWeight(),          axiomNeverApplies(),
+                           trivialModel(),        typeAttributesAfter()};
     std::stable_sort(r.begin(), r.end(), [](const Rule &a, const Rule &b) {
       return commits(a.introduced) < commits(b.introduced);
     });
     return r;
   }();
   return all;
+}
+
+bool applies(const Rule &rule, std::string_view from) {
+  return from.empty() || commits(rule.introduced) > commits(from);
 }
 
 std::vector<syntax::Lint> find(const syntax::Node &program,
@@ -50,7 +55,7 @@ std::vector<syntax::Lint> find(const syntax::Node &program,
     if (builds && !rule.inBuilds)
       continue;
     // A source written for `from` already has every change up to it.
-    if (!from.empty() && commits(rule.introduced) <= commits(from))
+    if (!applies(rule, from))
       continue;
     size_t first = out.size();
     rule.find(rule, program, source, out);

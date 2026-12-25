@@ -1,0 +1,523 @@
+(* Pia.Crypto.Ed25519.Limbs: numbers modulo 2^255 - 19 in ten limbs of 26 bits, the
+   first the lowest.
+
+   A sum or a difference leaves its limbs a few bits over, and a product
+   takes such limbs and gives short ones back, so the types say who may
+   follow whom: `tight` for what a product gives and `loose` for what it
+   takes. 2^260 is 608 modulo p, which is how the upper half of a product
+   folds into the lower. *)
+module Pia.Crypto.Ed25519.Limbs : Limbs
+
+import Pia.Crypto.Ed25519.Field.Field as Field
+
+interface Limbs = sig
+  let tight = type { l0 : int{0..67108991}; l1 : int{0..67108991}; l2 : int{0..67108991}; l3 : int{0..67108991}; l4 : int{0..67108991}; l5 : int{0..67108991}; l6 : int{0..67108991}; l7 : int{0..67108991}; l8 : int{0..67108991}; l9 : int{0..67108991} }
+  let loose = type { l0 : int{0..536870911}; l1 : int{0..536870911}; l2 : int{0..536870911}; l3 : int{0..536870911}; l4 : int{0..536870911}; l5 : int{0..536870911}; l6 : int{0..536870911}; l7 : int{0..536870911}; l8 : int{0..536870911}; l9 : int{0..536870911} }
+  let spec total : (x : tight) -> int
+  let spec total : (x : loose) -> int
+  (** The number modulo p that the limbs stand for. *)
+  let spec num : (x : tight) -> int
+    ensures result >= 0 && result < Field.p
+  let spec num : (x : loose) -> int
+    ensures result >= 0 && result < Field.p
+  (** Limbs that hold a number below p stand for it. *)
+  let lemma num_is : (x : tight) -> unit
+    requires total x < Field.p
+    ensures num x = total x
+  let plus : (a : tight) -> (b : tight) -> loose
+    ensures num result = Field.fadd (num a) (num b)
+  let minus : (a : tight) -> (b : tight) -> loose
+    ensures num result = Field.fsub (num a) (num b)
+  let times : (a : loose) -> (b : loose) -> tight
+    ensures num result = Field.fmul (num a) (num b)
+  let widen : (a : tight) -> loose
+    ensures num result = num a
+  (** The same number with the limbs of its one value below p. *)
+  let freeze : (a : tight) -> tight
+    ensures total result = num a
+  let is_zero : (a : tight) -> bool
+    ensures result = (num a = 0)
+  (** Whether a number that fits in 255 bits is below p. *)
+  let below : (a : tight) -> bool
+    requires total a < 57896044618658097711785492504343953926634992332820282019728792003956564819968
+    ensures result = (total a < Field.p)
+  let lemma low_limb : (a : tight) -> unit
+    ensures total a = int a.l0 + 67108864 * above a
+    ensures above a >= 0
+  let spec above : (a : tight) -> int
+end
+
+let tight = type { l0 : int{0..67108991}; l1 : int{0..67108991}; l2 : int{0..67108991}; l3 : int{0..67108991}; l4 : int{0..67108991}; l5 : int{0..67108991}; l6 : int{0..67108991}; l7 : int{0..67108991}; l8 : int{0..67108991}; l9 : int{0..67108991} }
+let loose = type { l0 : int{0..536870911}; l1 : int{0..536870911}; l2 : int{0..536870911}; l3 : int{0..536870911}; l4 : int{0..536870911}; l5 : int{0..536870911}; l6 : int{0..536870911}; l7 : int{0..536870911}; l8 : int{0..536870911}; l9 : int{0..536870911} }
+let spec total (x : tight) : int
+  ensures result >= 0
+= int x.l0
+  + 67108864 * int x.l1
+  + 4503599627370496 * int x.l2
+  + 302231454903657293676544 * int x.l3
+  + 20282409603651670423947251286016 * int x.l4
+  + 1361129467683753853853498429727072845824 * int x.l5
+  + 91343852333181432387730302044767688728495783936 * int x.l6
+  + 6129982163463555433433388108601236734474956488734408704 * int x.l7
+  + 411376139330301510538742295639337626245683966408394965837152256 * int x.l8
+  + 27606985387162255149739023449108101809804435888681546220650096895197184 * int x.l9
+let spec total (x : loose) : int
+  ensures result >= 0
+= int x.l0
+  + 67108864 * int x.l1
+  + 4503599627370496 * int x.l2
+  + 302231454903657293676544 * int x.l3
+  + 20282409603651670423947251286016 * int x.l4
+  + 1361129467683753853853498429727072845824 * int x.l5
+  + 91343852333181432387730302044767688728495783936 * int x.l6
+  + 6129982163463555433433388108601236734474956488734408704 * int x.l7
+  + 411376139330301510538742295639337626245683966408394965837152256 * int x.l8
+  + 27606985387162255149739023449108101809804435888681546220650096895197184 * int x.l9
+let spec num (x : tight) : int @opaque
+= Field.modp (total x)
+let spec num (x : loose) : int @opaque
+= Field.modp (total x)
+
+let lemma num_is (x : tight) : unit
+  with num
+= Field.modp_is (total x) 0 (total x)
+
+let widen (a : tight) : loose
+  with num
+= { l0 = a.l0; l1 = a.l1; l2 = a.l2; l3 = a.l3; l4 = a.l4; l5 = a.l5; l6 = a.l6; l7 = a.l7; l8 = a.l8; l9 = a.l9 }
+
+let sum (a : int{0..67108991}) (b : int{0..67108991}) : int{0..134217982}
+  ensures int result = int a + int b
+= a + b
+
+let plus (a : tight) (b : tight) : loose
+  with num
+= Field.add_mod (total a) (total b);
+  { l0 = sum a.l0 b.l0; l1 = sum a.l1 b.l1; l2 = sum a.l2 b.l2; l3 = sum a.l3 b.l3; l4 = sum a.l4 b.l4; l5 = sum a.l5 b.l5; l6 = sum a.l6 b.l6; l7 = sum a.l7 b.l7; l8 = sum a.l8 b.l8; l9 = sum a.l9 b.l9 }
+
+(* 64 p, in limbs that are never below a tight one. *)
+let gap (n : int{0..134217726}) (a : int{0..67108991}) (b : int{0..67108991}) : int{0..536870911}
+  requires n >= 134216512
+  ensures int result = int a + int n - int b
+= let s : u32 = a in s + n - b
+
+let minus (a : tight) (b : tight) : loose
+  with num
+= Field.sub_mod (total a) (total b) 64;
+  { l0 = gap 134216512 a.l0 b.l0; l1 = gap 134217726 a.l1 b.l1; l2 = gap 134217726 a.l2 b.l2; l3 = gap 134217726 a.l3 b.l3; l4 = gap 134217726 a.l4 b.l4; l5 = gap 134217726 a.l5 b.l5; l6 = gap 134217726 a.l6 b.l6; l7 = gap 134217726 a.l7 b.l7; l8 = gap 134217726 a.l8 b.l8; l9 = gap 134217726 a.l9 b.l9 }
+
+(* The columns of a product, before any carry. *)
+let columns = type { c0 : int{0..288230375077969921}; c1 : int{0..576460750155939842}; c2 : int{0..864691125233909763}; c3 : int{0..1152921500311879684}; c4 : int{0..1441151875389849605}; c5 : int{0..1729382250467819526}; c6 : int{0..2017612625545789447}; c7 : int{0..2305843000623759368}; c8 : int{0..2594073375701729289}; c9 : int{0..2882303750779699210}; c10 : int{0..2594073375701729289}; c11 : int{0..2305843000623759368}; c12 : int{0..2017612625545789447}; c13 : int{0..1729382250467819526}; c14 : int{0..1441151875389849605}; c15 : int{0..1152921500311879684}; c16 : int{0..864691125233909763}; c17 : int{0..576460750155939842}; c18 : int{0..288230375077969921} }
+let spec worth (x : columns) : int
+= int x.c0
+  + 67108864 * int x.c1
+  + 4503599627370496 * int x.c2
+  + 302231454903657293676544 * int x.c3
+  + 20282409603651670423947251286016 * int x.c4
+  + 1361129467683753853853498429727072845824 * int x.c5
+  + 91343852333181432387730302044767688728495783936 * int x.c6
+  + 6129982163463555433433388108601236734474956488734408704 * int x.c7
+  + 411376139330301510538742295639337626245683966408394965837152256 * int x.c8
+  + 27606985387162255149739023449108101809804435888681546220650096895197184 * int x.c9
+  + 1852673427797059126777135760139006525652319754650249024631321344126610074238976 * int x.c10
+  + 124330809102446660538845562036705210025114037699336929360115994223289874253133343883264 * int x.c11
+  + 8343699359066055009355553539724812947666814540455674882605631280555545803830627148527195652096 * int x.c12
+  + 559936185544451052639360570142111069530411374308662383724997275240947967795040236345219373317901778944 * int x.c13
+  + 37576681324381331646231689548629392438010920782533117931316655544515344401833735095419183974156299248510959616 * int x.c14
+  + 2521728396569246669585858566409191283525103313309788586748690777871726193375821479130513040312634601011624191379636224 * int x.c15
+  + 169230328010303641331690318856389386196071598838855992136870091590247882556495704531248437872567112920983350278405979725889536 * int x.c16
+  + 11356855067118857664833184498250070849275646260739344691898284362197488876771842551971735167402555711886914400097909030211478150447104 * int x.c17
+  + 762145642166990290864647761179972242614403843424065222377723867096038022172794340849684107193235344521442121855812163792833978437326241529856 * int x.c18
+
+(* A product of integers, which only the lemma about the columns opens. *)
+let spec prod (a : int) (b : int) : int @opaque = a * b
+
+let dot1 (a0 : int{0..536870911}) (b0 : int{0..536870911}) : int{0..288230375077969921}
+  ensures int result = prod (int a0) (int b0)
+  with prod
+= let a : u64 = a0 in a * b0
+
+let dot2 (a0 : int{0..536870911}) (a1 : int{0..536870911}) (b0 : int{0..536870911}) (b1 : int{0..536870911}) : int{0..576460750155939842}
+  ensures int result = prod (int a0) (int b0) + prod (int a1) (int b1)
+= dot1 a0 b0 + dot1 a1 b1
+
+let dot3 (a0 : int{0..536870911}) (a1 : int{0..536870911}) (a2 : int{0..536870911}) (b0 : int{0..536870911}) (b1 : int{0..536870911}) (b2 : int{0..536870911}) : int{0..864691125233909763}
+  ensures int result = prod (int a0) (int b0) + prod (int a1) (int b1) + prod (int a2) (int b2)
+= dot2 a0 a1 b0 b1 + dot1 a2 b2
+
+let dot4 (a0 : int{0..536870911}) (a1 : int{0..536870911}) (a2 : int{0..536870911}) (a3 : int{0..536870911}) (b0 : int{0..536870911}) (b1 : int{0..536870911}) (b2 : int{0..536870911}) (b3 : int{0..536870911}) : int{0..1152921500311879684}
+  ensures int result = prod (int a0) (int b0) + prod (int a1) (int b1) + prod (int a2) (int b2) + prod (int a3) (int b3)
+= dot3 a0 a1 a2 b0 b1 b2 + dot1 a3 b3
+
+let dot5 (a0 : int{0..536870911}) (a1 : int{0..536870911}) (a2 : int{0..536870911}) (a3 : int{0..536870911}) (a4 : int{0..536870911}) (b0 : int{0..536870911}) (b1 : int{0..536870911}) (b2 : int{0..536870911}) (b3 : int{0..536870911}) (b4 : int{0..536870911}) : int{0..1441151875389849605}
+  ensures int result = prod (int a0) (int b0) + prod (int a1) (int b1) + prod (int a2) (int b2) + prod (int a3) (int b3) + prod (int a4) (int b4)
+= dot4 a0 a1 a2 a3 b0 b1 b2 b3 + dot1 a4 b4
+
+let dot6 (a0 : int{0..536870911}) (a1 : int{0..536870911}) (a2 : int{0..536870911}) (a3 : int{0..536870911}) (a4 : int{0..536870911}) (a5 : int{0..536870911}) (b0 : int{0..536870911}) (b1 : int{0..536870911}) (b2 : int{0..536870911}) (b3 : int{0..536870911}) (b4 : int{0..536870911}) (b5 : int{0..536870911}) : int{0..1729382250467819526}
+  ensures int result = prod (int a0) (int b0) + prod (int a1) (int b1) + prod (int a2) (int b2) + prod (int a3) (int b3) + prod (int a4) (int b4) + prod (int a5) (int b5)
+= dot5 a0 a1 a2 a3 a4 b0 b1 b2 b3 b4 + dot1 a5 b5
+
+let dot7 (a0 : int{0..536870911}) (a1 : int{0..536870911}) (a2 : int{0..536870911}) (a3 : int{0..536870911}) (a4 : int{0..536870911}) (a5 : int{0..536870911}) (a6 : int{0..536870911}) (b0 : int{0..536870911}) (b1 : int{0..536870911}) (b2 : int{0..536870911}) (b3 : int{0..536870911}) (b4 : int{0..536870911}) (b5 : int{0..536870911}) (b6 : int{0..536870911}) : int{0..2017612625545789447}
+  ensures int result = prod (int a0) (int b0) + prod (int a1) (int b1) + prod (int a2) (int b2) + prod (int a3) (int b3) + prod (int a4) (int b4) + prod (int a5) (int b5) + prod (int a6) (int b6)
+= dot6 a0 a1 a2 a3 a4 a5 b0 b1 b2 b3 b4 b5 + dot1 a6 b6
+
+let dot8 (a0 : int{0..536870911}) (a1 : int{0..536870911}) (a2 : int{0..536870911}) (a3 : int{0..536870911}) (a4 : int{0..536870911}) (a5 : int{0..536870911}) (a6 : int{0..536870911}) (a7 : int{0..536870911}) (b0 : int{0..536870911}) (b1 : int{0..536870911}) (b2 : int{0..536870911}) (b3 : int{0..536870911}) (b4 : int{0..536870911}) (b5 : int{0..536870911}) (b6 : int{0..536870911}) (b7 : int{0..536870911}) : int{0..2305843000623759368}
+  ensures int result = prod (int a0) (int b0) + prod (int a1) (int b1) + prod (int a2) (int b2) + prod (int a3) (int b3) + prod (int a4) (int b4) + prod (int a5) (int b5) + prod (int a6) (int b6) + prod (int a7) (int b7)
+= dot7 a0 a1 a2 a3 a4 a5 a6 b0 b1 b2 b3 b4 b5 b6 + dot1 a7 b7
+
+let dot9 (a0 : int{0..536870911}) (a1 : int{0..536870911}) (a2 : int{0..536870911}) (a3 : int{0..536870911}) (a4 : int{0..536870911}) (a5 : int{0..536870911}) (a6 : int{0..536870911}) (a7 : int{0..536870911}) (a8 : int{0..536870911}) (b0 : int{0..536870911}) (b1 : int{0..536870911}) (b2 : int{0..536870911}) (b3 : int{0..536870911}) (b4 : int{0..536870911}) (b5 : int{0..536870911}) (b6 : int{0..536870911}) (b7 : int{0..536870911}) (b8 : int{0..536870911}) : int{0..2594073375701729289}
+  ensures int result = prod (int a0) (int b0) + prod (int a1) (int b1) + prod (int a2) (int b2) + prod (int a3) (int b3) + prod (int a4) (int b4) + prod (int a5) (int b5) + prod (int a6) (int b6) + prod (int a7) (int b7) + prod (int a8) (int b8)
+= dot8 a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 + dot1 a8 b8
+
+let dot10 (a0 : int{0..536870911}) (a1 : int{0..536870911}) (a2 : int{0..536870911}) (a3 : int{0..536870911}) (a4 : int{0..536870911}) (a5 : int{0..536870911}) (a6 : int{0..536870911}) (a7 : int{0..536870911}) (a8 : int{0..536870911}) (a9 : int{0..536870911}) (b0 : int{0..536870911}) (b1 : int{0..536870911}) (b2 : int{0..536870911}) (b3 : int{0..536870911}) (b4 : int{0..536870911}) (b5 : int{0..536870911}) (b6 : int{0..536870911}) (b7 : int{0..536870911}) (b8 : int{0..536870911}) (b9 : int{0..536870911}) : int{0..2882303750779699210}
+  ensures int result = prod (int a0) (int b0) + prod (int a1) (int b1) + prod (int a2) (int b2) + prod (int a3) (int b3) + prod (int a4) (int b4) + prod (int a5) (int b5) + prod (int a6) (int b6) + prod (int a7) (int b7) + prod (int a8) (int b8) + prod (int a9) (int b9)
+= dot9 a0 a1 a2 a3 a4 a5 a6 a7 a8 b0 b1 b2 b3 b4 b5 b6 b7 b8 + dot1 a9 b9
+
+let lemma grid (a0 : int) (a1 : int) (a2 : int) (a3 : int) (a4 : int) (a5 : int) (a6 : int) (a7 : int) (a8 : int) (a9 : int) (b0 : int) (b1 : int) (b2 : int) (b3 : int) (b4 : int) (b5 : int) (b6 : int) (b7 : int) (b8 : int) (b9 : int) : unit
+  ensures (prod (1 * a0 + 67108864 * a1 + 4503599627370496 * a2 + 302231454903657293676544 * a3 + 20282409603651670423947251286016 * a4 + 1361129467683753853853498429727072845824 * a5 + 91343852333181432387730302044767688728495783936 * a6 + 6129982163463555433433388108601236734474956488734408704 * a7 + 411376139330301510538742295639337626245683966408394965837152256 * a8 + 27606985387162255149739023449108101809804435888681546220650096895197184 * a9) (1 * b0 + 67108864 * b1 + 4503599627370496 * b2 + 302231454903657293676544 * b3 + 20282409603651670423947251286016 * b4 + 1361129467683753853853498429727072845824 * b5 + 91343852333181432387730302044767688728495783936 * b6 + 6129982163463555433433388108601236734474956488734408704 * b7 + 411376139330301510538742295639337626245683966408394965837152256 * b8 + 27606985387162255149739023449108101809804435888681546220650096895197184 * b9)
+    = 1 * (prod a0 b0) + 67108864 * (prod a0 b1 + prod a1 b0) + 4503599627370496 * (prod a0 b2 + prod a1 b1 + prod a2 b0) + 302231454903657293676544 * (prod a0 b3 + prod a1 b2 + prod a2 b1 + prod a3 b0) + 20282409603651670423947251286016 * (prod a0 b4 + prod a1 b3 + prod a2 b2 + prod a3 b1 + prod a4 b0) + 1361129467683753853853498429727072845824 * (prod a0 b5 + prod a1 b4 + prod a2 b3 + prod a3 b2 + prod a4 b1 + prod a5 b0) + 91343852333181432387730302044767688728495783936 * (prod a0 b6 + prod a1 b5 + prod a2 b4 + prod a3 b3 + prod a4 b2 + prod a5 b1 + prod a6 b0) + 6129982163463555433433388108601236734474956488734408704 * (prod a0 b7 + prod a1 b6 + prod a2 b5 + prod a3 b4 + prod a4 b3 + prod a5 b2 + prod a6 b1 + prod a7 b0) + 411376139330301510538742295639337626245683966408394965837152256 * (prod a0 b8 + prod a1 b7 + prod a2 b6 + prod a3 b5 + prod a4 b4 + prod a5 b3 + prod a6 b2 + prod a7 b1 + prod a8 b0) + 27606985387162255149739023449108101809804435888681546220650096895197184 * (prod a0 b9 + prod a1 b8 + prod a2 b7 + prod a3 b6 + prod a4 b5 + prod a5 b4 + prod a6 b3 + prod a7 b2 + prod a8 b1 + prod a9 b0) + 1852673427797059126777135760139006525652319754650249024631321344126610074238976 * (prod a1 b9 + prod a2 b8 + prod a3 b7 + prod a4 b6 + prod a5 b5 + prod a6 b4 + prod a7 b3 + prod a8 b2 + prod a9 b1) + 124330809102446660538845562036705210025114037699336929360115994223289874253133343883264 * (prod a2 b9 + prod a3 b8 + prod a4 b7 + prod a5 b6 + prod a6 b5 + prod a7 b4 + prod a8 b3 + prod a9 b2) + 8343699359066055009355553539724812947666814540455674882605631280555545803830627148527195652096 * (prod a3 b9 + prod a4 b8 + prod a5 b7 + prod a6 b6 + prod a7 b5 + prod a8 b4 + prod a9 b3) + 559936185544451052639360570142111069530411374308662383724997275240947967795040236345219373317901778944 * (prod a4 b9 + prod a5 b8 + prod a6 b7 + prod a7 b6 + prod a8 b5 + prod a9 b4) + 37576681324381331646231689548629392438010920782533117931316655544515344401833735095419183974156299248510959616 * (prod a5 b9 + prod a6 b8 + prod a7 b7 + prod a8 b6 + prod a9 b5) + 2521728396569246669585858566409191283525103313309788586748690777871726193375821479130513040312634601011624191379636224 * (prod a6 b9 + prod a7 b8 + prod a8 b7 + prod a9 b6) + 169230328010303641331690318856389386196071598838855992136870091590247882556495704531248437872567112920983350278405979725889536 * (prod a7 b9 + prod a8 b8 + prod a9 b7) + 11356855067118857664833184498250070849275646260739344691898284362197488876771842551971735167402555711886914400097909030211478150447104 * (prod a8 b9 + prod a9 b8) + 762145642166990290864647761179972242614403843424065222377723867096038022172794340849684107193235344521442121855812163792833978437326241529856 * (prod a9 b9))
+  with prod
+= ()
+
+let multiply (a : loose) (b : loose) : columns
+  ensures worth result = prod (total a) (total b)
+= grid (int a.l0) (int a.l1) (int a.l2) (int a.l3) (int a.l4) (int a.l5) (int a.l6) (int a.l7) (int a.l8) (int a.l9) (int b.l0) (int b.l1) (int b.l2) (int b.l3) (int b.l4) (int b.l5) (int b.l6) (int b.l7) (int b.l8) (int b.l9);
+  { c0 = dot1 a.l0 b.l0; c1 = dot2 a.l0 a.l1 b.l1 b.l0; c2 = dot3 a.l0 a.l1 a.l2 b.l2 b.l1 b.l0; c3 = dot4 a.l0 a.l1 a.l2 a.l3 b.l3 b.l2 b.l1 b.l0; c4 = dot5 a.l0 a.l1 a.l2 a.l3 a.l4 b.l4 b.l3 b.l2 b.l1 b.l0; c5 = dot6 a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 b.l5 b.l4 b.l3 b.l2 b.l1 b.l0; c6 = dot7 a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6 b.l6 b.l5 b.l4 b.l3 b.l2 b.l1 b.l0; c7 = dot8 a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6 a.l7 b.l7 b.l6 b.l5 b.l4 b.l3 b.l2 b.l1 b.l0; c8 = dot9 a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6 a.l7 a.l8 b.l8 b.l7 b.l6 b.l5 b.l4 b.l3 b.l2 b.l1 b.l0; c9 = dot10 a.l0 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6 a.l7 a.l8 a.l9 b.l9 b.l8 b.l7 b.l6 b.l5 b.l4 b.l3 b.l2 b.l1 b.l0; c10 = dot9 a.l1 a.l2 a.l3 a.l4 a.l5 a.l6 a.l7 a.l8 a.l9 b.l9 b.l8 b.l7 b.l6 b.l5 b.l4 b.l3 b.l2 b.l1; c11 = dot8 a.l2 a.l3 a.l4 a.l5 a.l6 a.l7 a.l8 a.l9 b.l9 b.l8 b.l7 b.l6 b.l5 b.l4 b.l3 b.l2; c12 = dot7 a.l3 a.l4 a.l5 a.l6 a.l7 a.l8 a.l9 b.l9 b.l8 b.l7 b.l6 b.l5 b.l4 b.l3; c13 = dot6 a.l4 a.l5 a.l6 a.l7 a.l8 a.l9 b.l9 b.l8 b.l7 b.l6 b.l5 b.l4; c14 = dot5 a.l5 a.l6 a.l7 a.l8 a.l9 b.l9 b.l8 b.l7 b.l6 b.l5; c15 = dot4 a.l6 a.l7 a.l8 a.l9 b.l9 b.l8 b.l7 b.l6; c16 = dot3 a.l7 a.l8 a.l9 b.l9 b.l8 b.l7; c17 = dot2 a.l8 a.l9 b.l9 b.l8; c18 = dot1 a.l9 b.l9 }
+
+(* The low 26 bits of x and what the place below carried, and the rest. *)
+let cut (x : int{0..4611686018427387904}) (h : int{0..1099511627776}) : (lo : int{0..67108863}, hi : int{0..68719509504})
+  ensures int x + int h = int lo + 67108864 * int hi
+= let s : u64 = x + h in (s % 67108864, s / 67108864)
+
+let cut_fold (x : int{0..70373039144960}) (h : int{0..2097152}) : (lo : int{0..67108863}, hi : int{0..2097152})
+  ensures int x + int h = int lo + 67108864 * int hi
+= let s : u64 = x + h in (s % 67108864, s / 67108864)
+
+let cut_last (x : int{0..67108863}) (h : int{0..2097152}) : (lo : int{0..67108863}, hi : int{0..127})
+  ensures int x + 608 * int h = int lo + 67108864 * int hi
+= let s : u64 = h in let t : u64 = x + 608 * s in (t % 67108864, t / 67108864)
+
+let cut_tight (x : int{0..67108991}) (h : int{0..2000}) : (lo : int{0..67108863}, hi : int{0..1})
+  ensures int x + int h = int lo + 67108864 * int hi
+= let s : u32 = x in let t : u32 = s + h in (t % 67108864, t / 67108864)
+
+(* n places carried: what the places are worth stays the same. *)
+let lemma chain19 (h : int) (x0 : int) (x1 : int) (x2 : int) (x3 : int) (x4 : int) (x5 : int) (x6 : int) (x7 : int) (x8 : int) (x9 : int) (x10 : int) (x11 : int) (x12 : int) (x13 : int) (x14 : int) (x15 : int) (x16 : int) (x17 : int) (x18 : int) (d0 : int) (h0 : int) (d1 : int) (h1 : int) (d2 : int) (h2 : int) (d3 : int) (h3 : int) (d4 : int) (h4 : int) (d5 : int) (h5 : int) (d6 : int) (h6 : int) (d7 : int) (h7 : int) (d8 : int) (h8 : int) (d9 : int) (h9 : int) (d10 : int) (h10 : int) (d11 : int) (h11 : int) (d12 : int) (h12 : int) (d13 : int) (h13 : int) (d14 : int) (h14 : int) (d15 : int) (h15 : int) (d16 : int) (h16 : int) (d17 : int) (h17 : int) (d18 : int) (h18 : int) : unit
+  requires x0 + h = d0 + 67108864 * h0
+  requires x1 + h0 = d1 + 67108864 * h1
+  requires x2 + h1 = d2 + 67108864 * h2
+  requires x3 + h2 = d3 + 67108864 * h3
+  requires x4 + h3 = d4 + 67108864 * h4
+  requires x5 + h4 = d5 + 67108864 * h5
+  requires x6 + h5 = d6 + 67108864 * h6
+  requires x7 + h6 = d7 + 67108864 * h7
+  requires x8 + h7 = d8 + 67108864 * h8
+  requires x9 + h8 = d9 + 67108864 * h9
+  requires x10 + h9 = d10 + 67108864 * h10
+  requires x11 + h10 = d11 + 67108864 * h11
+  requires x12 + h11 = d12 + 67108864 * h12
+  requires x13 + h12 = d13 + 67108864 * h13
+  requires x14 + h13 = d14 + 67108864 * h14
+  requires x15 + h14 = d15 + 67108864 * h15
+  requires x16 + h15 = d16 + 67108864 * h16
+  requires x17 + h16 = d17 + 67108864 * h17
+  requires x18 + h17 = d18 + 67108864 * h18
+  ensures (h + x0
+  + 67108864 * x1
+  + 4503599627370496 * x2
+  + 302231454903657293676544 * x3
+  + 20282409603651670423947251286016 * x4
+  + 1361129467683753853853498429727072845824 * x5
+  + 91343852333181432387730302044767688728495783936 * x6
+  + 6129982163463555433433388108601236734474956488734408704 * x7
+  + 411376139330301510538742295639337626245683966408394965837152256 * x8
+  + 27606985387162255149739023449108101809804435888681546220650096895197184 * x9
+  + 1852673427797059126777135760139006525652319754650249024631321344126610074238976 * x10
+  + 124330809102446660538845562036705210025114037699336929360115994223289874253133343883264 * x11
+  + 8343699359066055009355553539724812947666814540455674882605631280555545803830627148527195652096 * x12
+  + 559936185544451052639360570142111069530411374308662383724997275240947967795040236345219373317901778944 * x13
+  + 37576681324381331646231689548629392438010920782533117931316655544515344401833735095419183974156299248510959616 * x14
+  + 2521728396569246669585858566409191283525103313309788586748690777871726193375821479130513040312634601011624191379636224 * x15
+  + 169230328010303641331690318856389386196071598838855992136870091590247882556495704531248437872567112920983350278405979725889536 * x16
+  + 11356855067118857664833184498250070849275646260739344691898284362197488876771842551971735167402555711886914400097909030211478150447104 * x17
+  + 762145642166990290864647761179972242614403843424065222377723867096038022172794340849684107193235344521442121855812163792833978437326241529856 * x18
+    = d0
+  + 67108864 * d1
+  + 4503599627370496 * d2
+  + 302231454903657293676544 * d3
+  + 20282409603651670423947251286016 * d4
+  + 1361129467683753853853498429727072845824 * d5
+  + 91343852333181432387730302044767688728495783936 * d6
+  + 6129982163463555433433388108601236734474956488734408704 * d7
+  + 411376139330301510538742295639337626245683966408394965837152256 * d8
+  + 27606985387162255149739023449108101809804435888681546220650096895197184 * d9
+  + 1852673427797059126777135760139006525652319754650249024631321344126610074238976 * d10
+  + 124330809102446660538845562036705210025114037699336929360115994223289874253133343883264 * d11
+  + 8343699359066055009355553539724812947666814540455674882605631280555545803830627148527195652096 * d12
+  + 559936185544451052639360570142111069530411374308662383724997275240947967795040236345219373317901778944 * d13
+  + 37576681324381331646231689548629392438010920782533117931316655544515344401833735095419183974156299248510959616 * d14
+  + 2521728396569246669585858566409191283525103313309788586748690777871726193375821479130513040312634601011624191379636224 * d15
+  + 169230328010303641331690318856389386196071598838855992136870091590247882556495704531248437872567112920983350278405979725889536 * d16
+  + 11356855067118857664833184498250070849275646260739344691898284362197488876771842551971735167402555711886914400097909030211478150447104 * d17
+  + 762145642166990290864647761179972242614403843424065222377723867096038022172794340849684107193235344521442121855812163792833978437326241529856 * d18 + 51146728248377216718956089012931236753385031969422887335676427626502090568823039920051095192592252455482604439493126109519019633529459266458258243584 * h18)
+= ()
+
+let lemma chain10 (h : int) (x0 : int) (x1 : int) (x2 : int) (x3 : int) (x4 : int) (x5 : int) (x6 : int) (x7 : int) (x8 : int) (x9 : int) (d0 : int) (h0 : int) (d1 : int) (h1 : int) (d2 : int) (h2 : int) (d3 : int) (h3 : int) (d4 : int) (h4 : int) (d5 : int) (h5 : int) (d6 : int) (h6 : int) (d7 : int) (h7 : int) (d8 : int) (h8 : int) (d9 : int) (h9 : int) : unit
+  requires x0 + h = d0 + 67108864 * h0
+  requires x1 + h0 = d1 + 67108864 * h1
+  requires x2 + h1 = d2 + 67108864 * h2
+  requires x3 + h2 = d3 + 67108864 * h3
+  requires x4 + h3 = d4 + 67108864 * h4
+  requires x5 + h4 = d5 + 67108864 * h5
+  requires x6 + h5 = d6 + 67108864 * h6
+  requires x7 + h6 = d7 + 67108864 * h7
+  requires x8 + h7 = d8 + 67108864 * h8
+  requires x9 + h8 = d9 + 67108864 * h9
+  ensures (h + x0
+  + 67108864 * x1
+  + 4503599627370496 * x2
+  + 302231454903657293676544 * x3
+  + 20282409603651670423947251286016 * x4
+  + 1361129467683753853853498429727072845824 * x5
+  + 91343852333181432387730302044767688728495783936 * x6
+  + 6129982163463555433433388108601236734474956488734408704 * x7
+  + 411376139330301510538742295639337626245683966408394965837152256 * x8
+  + 27606985387162255149739023449108101809804435888681546220650096895197184 * x9
+    = d0
+  + 67108864 * d1
+  + 4503599627370496 * d2
+  + 302231454903657293676544 * d3
+  + 20282409603651670423947251286016 * d4
+  + 1361129467683753853853498429727072845824 * d5
+  + 91343852333181432387730302044767688728495783936 * d6
+  + 6129982163463555433433388108601236734474956488734408704 * d7
+  + 411376139330301510538742295639337626245683966408394965837152256 * d8
+  + 27606985387162255149739023449108101809804435888681546220650096895197184 * d9 + 1852673427797059126777135760139006525652319754650249024631321344126610074238976 * h9)
+= ()
+
+let lemma chain9 (h : int) (x0 : int) (x1 : int) (x2 : int) (x3 : int) (x4 : int) (x5 : int) (x6 : int) (x7 : int) (x8 : int) (d0 : int) (h0 : int) (d1 : int) (h1 : int) (d2 : int) (h2 : int) (d3 : int) (h3 : int) (d4 : int) (h4 : int) (d5 : int) (h5 : int) (d6 : int) (h6 : int) (d7 : int) (h7 : int) (d8 : int) (h8 : int) : unit
+  requires x0 + h = d0 + 67108864 * h0
+  requires x1 + h0 = d1 + 67108864 * h1
+  requires x2 + h1 = d2 + 67108864 * h2
+  requires x3 + h2 = d3 + 67108864 * h3
+  requires x4 + h3 = d4 + 67108864 * h4
+  requires x5 + h4 = d5 + 67108864 * h5
+  requires x6 + h5 = d6 + 67108864 * h6
+  requires x7 + h6 = d7 + 67108864 * h7
+  requires x8 + h7 = d8 + 67108864 * h8
+  ensures (h + x0
+  + 67108864 * x1
+  + 4503599627370496 * x2
+  + 302231454903657293676544 * x3
+  + 20282409603651670423947251286016 * x4
+  + 1361129467683753853853498429727072845824 * x5
+  + 91343852333181432387730302044767688728495783936 * x6
+  + 6129982163463555433433388108601236734474956488734408704 * x7
+  + 411376139330301510538742295639337626245683966408394965837152256 * x8
+    = d0
+  + 67108864 * d1
+  + 4503599627370496 * d2
+  + 302231454903657293676544 * d3
+  + 20282409603651670423947251286016 * d4
+  + 1361129467683753853853498429727072845824 * d5
+  + 91343852333181432387730302044767688728495783936 * d6
+  + 6129982163463555433433388108601236734474956488734408704 * d7
+  + 411376139330301510538742295639337626245683966408394965837152256 * d8 + 27606985387162255149739023449108101809804435888681546220650096895197184 * h8)
+= ()
+
+let long = type { d0 : int{0..67108863}; d1 : int{0..67108863}; d2 : int{0..67108863}; d3 : int{0..67108863}; d4 : int{0..67108863}; d5 : int{0..67108863}; d6 : int{0..67108863}; d7 : int{0..67108863}; d8 : int{0..67108863}; d9 : int{0..67108863}; d10 : int{0..67108863}; d11 : int{0..67108863}; d12 : int{0..67108863}; d13 : int{0..67108863}; d14 : int{0..67108863}; d15 : int{0..67108863}; d16 : int{0..67108863}; d17 : int{0..67108863}; d18 : int{0..67108863}; d19 : int{0..68719509504} }
+let spec worth (x : long) : int
+= int x.d0
+  + 67108864 * int x.d1
+  + 4503599627370496 * int x.d2
+  + 302231454903657293676544 * int x.d3
+  + 20282409603651670423947251286016 * int x.d4
+  + 1361129467683753853853498429727072845824 * int x.d5
+  + 91343852333181432387730302044767688728495783936 * int x.d6
+  + 6129982163463555433433388108601236734474956488734408704 * int x.d7
+  + 411376139330301510538742295639337626245683966408394965837152256 * int x.d8
+  + 27606985387162255149739023449108101809804435888681546220650096895197184 * int x.d9
+  + 1852673427797059126777135760139006525652319754650249024631321344126610074238976 * int x.d10
+  + 124330809102446660538845562036705210025114037699336929360115994223289874253133343883264 * int x.d11
+  + 8343699359066055009355553539724812947666814540455674882605631280555545803830627148527195652096 * int x.d12
+  + 559936185544451052639360570142111069530411374308662383724997275240947967795040236345219373317901778944 * int x.d13
+  + 37576681324381331646231689548629392438010920782533117931316655544515344401833735095419183974156299248510959616 * int x.d14
+  + 2521728396569246669585858566409191283525103313309788586748690777871726193375821479130513040312634601011624191379636224 * int x.d15
+  + 169230328010303641331690318856389386196071598838855992136870091590247882556495704531248437872567112920983350278405979725889536 * int x.d16
+  + 11356855067118857664833184498250070849275646260739344691898284362197488876771842551971735167402555711886914400097909030211478150447104 * int x.d17
+  + 762145642166990290864647761179972242614403843424065222377723867096038022172794340849684107193235344521442121855812163792833978437326241529856 * int x.d18
+  + 51146728248377216718956089012931236753385031969422887335676427626502090568823039920051095192592252455482604439493126109519019633529459266458258243584 * int x.d19
+
+let carry (x : columns) : long
+  ensures worth result = worth x
+= let d0, h0 = cut x.c0 0 in
+  let d1, h1 = cut x.c1 h0 in
+  let d2, h2 = cut x.c2 h1 in
+  let d3, h3 = cut x.c3 h2 in
+  let d4, h4 = cut x.c4 h3 in
+  let d5, h5 = cut x.c5 h4 in
+  let d6, h6 = cut x.c6 h5 in
+  let d7, h7 = cut x.c7 h6 in
+  let d8, h8 = cut x.c8 h7 in
+  let d9, h9 = cut x.c9 h8 in
+  let d10, h10 = cut x.c10 h9 in
+  let d11, h11 = cut x.c11 h10 in
+  let d12, h12 = cut x.c12 h11 in
+  let d13, h13 = cut x.c13 h12 in
+  let d14, h14 = cut x.c14 h13 in
+  let d15, h15 = cut x.c15 h14 in
+  let d16, h16 = cut x.c16 h15 in
+  let d17, h17 = cut x.c17 h16 in
+  let d18, h18 = cut x.c18 h17 in
+  chain19 0 (int x.c0) (int x.c1) (int x.c2) (int x.c3) (int x.c4) (int x.c5) (int x.c6) (int x.c7) (int x.c8) (int x.c9) (int x.c10) (int x.c11) (int x.c12) (int x.c13) (int x.c14) (int x.c15) (int x.c16) (int x.c17) (int x.c18) (int d0) (int h0) (int d1) (int h1) (int d2) (int h2) (int d3) (int h3) (int d4) (int h4) (int d5) (int h5) (int d6) (int h6) (int d7) (int h7) (int d8) (int h8) (int d9) (int h9) (int d10) (int h10) (int d11) (int h11) (int d12) (int h12) (int d13) (int h13) (int d14) (int h14) (int d15) (int h15) (int d16) (int h16) (int d17) (int h17) (int d18) (int h18);
+  { d0 = d0; d1 = d1; d2 = d2; d3 = d3; d4 = d4; d5 = d5; d6 = d6; d7 = d7; d8 = d8; d9 = d9; d10 = d10; d11 = d11; d12 = d12; d13 = d13; d14 = d14; d15 = d15; d16 = d16; d17 = d17; d18 = d18; d19 = h18 }
+
+let folded (a : int{0..67108863}) (b : int{0..68719509504}) : int{0..70373039144960}
+  ensures int result = int a + 608 * int b
+= let b' : u64 = b in a + 608 * b'
+
+let up (a : int{0..67108863}) (g : int{0..127}) : int{0..67108991}
+  ensures int result = int a + int g
+= a + g
+
+(* The upper ten limbs come back 608 times over, and once more what that
+   carries out of the top. *)
+let fold (x : long) : tight
+  ensures num result = Field.modp (worth x)
+  with num
+= let d0, h0 = cut_fold (folded x.d0 x.d10) 0 in
+  let d1, h1 = cut_fold (folded x.d1 x.d11) h0 in
+  let d2, h2 = cut_fold (folded x.d2 x.d12) h1 in
+  let d3, h3 = cut_fold (folded x.d3 x.d13) h2 in
+  let d4, h4 = cut_fold (folded x.d4 x.d14) h3 in
+  let d5, h5 = cut_fold (folded x.d5 x.d15) h4 in
+  let d6, h6 = cut_fold (folded x.d6 x.d16) h5 in
+  let d7, h7 = cut_fold (folded x.d7 x.d17) h6 in
+  let d8, h8 = cut_fold (folded x.d8 x.d18) h7 in
+  let d9, h9 = cut_fold (folded x.d9 x.d19) h8 in
+  chain10 0 (int x.d0 + 608 * int x.d10) (int x.d1 + 608 * int x.d11) (int x.d2 + 608 * int x.d12) (int x.d3 + 608 * int x.d13) (int x.d4 + 608 * int x.d14) (int x.d5 + 608 * int x.d15) (int x.d6 + 608 * int x.d16) (int x.d7 + 608 * int x.d17) (int x.d8 + 608 * int x.d18) (int x.d9 + 608 * int x.d19) (int d0) (int h0) (int d1) (int h1) (int d2) (int h2) (int d3) (int h3) (int d4) (int h4) (int d5) (int h5) (int d6) (int h6) (int d7) (int h7) (int d8) (int h8) (int d9) (int h9);
+  let s0, g0 = cut_last d0 h9 in
+  let y : tight = { l0 = s0; l1 = up d1 g0; l2 = d2; l3 = d3; l4 = d4; l5 = d5; l6 = d6; l7 = d7; l8 = d8; l9 = d9 } in
+  Field.modp_split (total y);
+  Field.modp_is (worth x) (32 * (1 * int x.d10 + 67108864 * int x.d11 + 4503599627370496 * int x.d12 + 302231454903657293676544 * int x.d13 + 20282409603651670423947251286016 * int x.d14 + 1361129467683753853853498429727072845824 * int x.d15 + 91343852333181432387730302044767688728495783936 * int x.d16 + 6129982163463555433433388108601236734474956488734408704 * int x.d17 + 411376139330301510538742295639337626245683966408394965837152256 * int x.d18 + 27606985387162255149739023449108101809804435888681546220650096895197184 * int x.d19) + 32 * int h9 + Field.times_p (total y)) (num y);
+  y
+
+let times (a : loose) (b : loose) : tight
+  with prod, num
+= Field.mul_mod (total a) (total b);
+  fold (carry (multiply a b))
+
+(* One pass that takes the bits from 2^255 up back as 19 each. *)
+let part (x : int{0..67108991}) : (lo : int{0..2097151}, hi : int{0..63})
+  ensures int x = int lo + 2097152 * int hi
+= (x % 2097152, x / 2097152)
+
+let nine = type { d0 : int{0..67108863}; d1 : int{0..67108863}; d2 : int{0..67108863}; d3 : int{0..67108863}; d4 : int{0..67108863}; d5 : int{0..67108863}; d6 : int{0..67108863}; d7 : int{0..67108863}; d8 : int{0..67108863}; h : int{0..1} }
+let spec low (x : nine) : int = int x.d0
+  + 67108864 * int x.d1
+  + 4503599627370496 * int x.d2
+  + 302231454903657293676544 * int x.d3
+  + 20282409603651670423947251286016 * int x.d4
+  + 1361129467683753853853498429727072845824 * int x.d5
+  + 91343852333181432387730302044767688728495783936 * int x.d6
+  + 6129982163463555433433388108601236734474956488734408704 * int x.d7
+  + 411376139330301510538742295639337626245683966408394965837152256 * int x.d8
+let spec low (x : tight) : int = int x.l0
+  + 67108864 * int x.l1
+  + 4503599627370496 * int x.l2
+  + 302231454903657293676544 * int x.l3
+  + 20282409603651670423947251286016 * int x.l4
+  + 1361129467683753853853498429727072845824 * int x.l5
+  + 91343852333181432387730302044767688728495783936 * int x.l6
+  + 6129982163463555433433388108601236734474956488734408704 * int x.l7
+  + 411376139330301510538742295639337626245683966408394965837152256 * int x.l8
+
+let lemma low_range (x : nine) : unit
+  ensures 0 <= low x && low x < 27606985387162255149739023449108101809804435888681546220650096895197184
+= ()
+
+let lemma low_range (x : tight) : unit
+  ensures 0 <= low x && low x < 27607038866060368088935393485606534923695847827597179311995655724990464
+= ()
+
+let lemma top_apart (x : tight) : unit
+  ensures total x = low x + 27606985387162255149739023449108101809804435888681546220650096895197184 * int x.l9
+= ()
+
+(* The nine lower limbs, with h added and carried through. *)
+let carry9 (x : tight) (h : int{0..2000}) : nine
+  ensures low result + 27606985387162255149739023449108101809804435888681546220650096895197184 * int result.h = low x + int h
+= let d0, h0 = cut_tight x.l0 h in
+  let d1, h1 = cut_tight x.l1 h0 in
+  let d2, h2 = cut_tight x.l2 h1 in
+  let d3, h3 = cut_tight x.l3 h2 in
+  let d4, h4 = cut_tight x.l4 h3 in
+  let d5, h5 = cut_tight x.l5 h4 in
+  let d6, h6 = cut_tight x.l6 h5 in
+  let d7, h7 = cut_tight x.l7 h6 in
+  let d8, h8 = cut_tight x.l8 h7 in
+  chain9 (int h) (int x.l0) (int x.l1) (int x.l2) (int x.l3) (int x.l4) (int x.l5) (int x.l6) (int x.l7) (int x.l8) (int d0) (int h0) (int d1) (int h1) (int d2) (int h2) (int d3) (int h3) (int d4) (int h4) (int d5) (int h5) (int d6) (int h6) (int d7) (int h7) (int d8) (int h8);
+  { d0 = d0; d1 = d1; d2 = d2; d3 = d3; d4 = d4; d5 = d5; d6 = d6; d7 = d7; d8 = d8; h = h8 }
+
+let whole (n : nine) (top : int{0..67108991}) : tight
+  ensures total result = low n + 27606985387162255149739023449108101809804435888681546220650096895197184 * int top
+= { l0 = n.d0; l1 = n.d1; l2 = n.d2; l3 = n.d3; l4 = n.d4; l5 = n.d5; l6 = n.d6; l7 = n.d7; l8 = n.d8; l9 = top }
+
+let head (lo : int{0..2097151}) (h : int{0..1}) : int{0..2097152}
+  ensures int result = int lo + int h
+= let l : u32 = lo in l + h
+
+let settle (x : tight) : tight
+  ensures num result = num x && total result < 57896044618763410003454049691041871954318662765139177115129341115210875797504
+  with num
+= let lo, q = part x.l9 in
+  let n = carry9 x (19 * q) in
+  let y = whole n (head lo n.h) in
+  top_apart x; low_range x; low_range n;
+  Field.modp_split (total y);
+  Field.modp_is (total x) (int q + Field.times_p (total y)) (num y);
+  y
+
+let less_top (t : int{0..67108991}) (h : int{0..1}) : (big : bool, rest : int{0..67108991})
+  ensures big ==> int t + int h = int rest + 2097152
+  ensures big = false ==> int t + int h = int rest && int rest < 2097152
+= let s : u32 = t in let u : u32 = s + h in
+  if u >= 2097152 then (true, u - 2097152) else (false, u)
+
+let freeze (a : tight) : tight
+  with num
+= let y = settle a in
+  let n = carry9 y 19 in
+  let big, rest = less_top y.l9 n.h in
+  top_apart y; low_range n;
+  if big then (
+    let z = whole n rest in
+    Field.modp_is (total y) 1 (total z);
+    z)
+  else (
+    Field.modp_is (total y) 0 (total y);
+    y)
+
+let is_zero (a : tight) : bool
+= let z = freeze a in
+  z.l0 = 0 && z.l1 = 0 && z.l2 = 0 && z.l3 = 0 && z.l4 = 0 && z.l5 = 0 && z.l6 = 0 && z.l7 = 0 && z.l8 = 0 && z.l9 = 0
+
+let below (a : tight) : bool
+= let n = carry9 a 19 in
+  let big, rest = less_top a.l9 n.h in
+  top_apart a; low_range n;
+  big = false
+
+let spec above (a : tight) : int
+= int a.l1
+  + 67108864 * int a.l2
+  + 4503599627370496 * int a.l3
+  + 302231454903657293676544 * int a.l4
+  + 20282409603651670423947251286016 * int a.l5
+  + 1361129467683753853853498429727072845824 * int a.l6
+  + 91343852333181432387730302044767688728495783936 * int a.l7
+  + 6129982163463555433433388108601236734474956488734408704 * int a.l8
+  + 411376139330301510538742295639337626245683966408394965837152256 * int a.l9
+
+let lemma low_limb (a : tight) : unit
+= ()

@@ -114,6 +114,11 @@
 //                                   version and the solver's (ADR 0073)
 //   piac --solver-signature         print the SHA-256 of the pia-solve built
 //                                   with this piac (ADR 0115)
+//   piac --signature                print the SHA-256 of this piac, measured
+//                                   now, which its manifests record
+//   piac --library-dir              print where a toolchain keeps the proved
+//                                   library that came with this piac
+//                                   (ADR 0138), whether it is there or not
 //   piac --emit=goals -o DIR f.pia  --verify, but write each SMT goal to
 //                                   DIR as a goal file named by its SHA-256
 //                                   instead of solving it (ADR 0115), and
@@ -126,7 +131,10 @@
 //   piac --check-proofs F --goals=D --proofs=V -o OUT
 //                                   F, marked `manifest checked`, if every
 //                                   goal its manifest lists has a signed
-//                                   proof (ADR 0115, amendment 1)
+//                                   proof (ADR 0115, amendment 1) by the
+//                                   key its certificate names as signer: a
+//                                   builder's, or with --local-key=K.pub
+//                                   that key
 //   piac --solve -o DIR GOALS...    decide goal files as pia-solve does,
 //                                   writing a .verdict for each to DIR
 //   piac --solve --show GOALS...    print goal files, verdicts and manifests
@@ -226,6 +234,7 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/FileUtilities.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
@@ -265,6 +274,8 @@ int usage() {
          "--verify's options\n"
          "       piac --version [--advisories=<dir>]...\n"
          "       piac --solver-signature\n"
+         "       piac --signature\n"
+         "       piac --library-dir\n"
          "       piac --emit=goals [--signer=<key id>] [--as-obj "
          "[--obj=<out.o>]] "
          "[--goals=<dir>] "
@@ -273,16 +284,19 @@ int usage() {
          "with --verify's options\n"
          "       piac --check-proofs <object> --goals=<dir> --proofs=<dir> "
          "[--report-from=<file> --report=<file>] "
-         "[--bitcode-from=<file.bc> --bitcode=<out.bc>] -o <out.o>\n"
+         "[--bitcode-from=<file.bc> --bitcode=<out.bc>] "
+         "[--local-key=<file.pub>] -o <out.o>\n"
          "       piac --solve [--jobs=<n>] [--solver-timeout=<ms>] "
          "[--signer=<key id>] -o <dir> "
          "<file.goal | dir>...\n"
          "       piac --solve --show <file>...\n"
          "       piac migrate [--from=<version>] [--check] <file>...\n"
          "       piac --emit=interface -o <dir> <file.pia>\n"
+         "       piac --emit=imports [-o <file>] <file.pia>\n"
          "       piac --emit=lean [-o <Statements.lean>] <file.pia>\n"
          "       piac --emit=spirv -o <out.spv> <file.mlir>\n"
-         "       piac --link [--emit=asm] -o <out.o> [--target=<triple>] "
+         "       piac --link [--emit=asm] [--keep-symbols] -o <out.o> "
+         "[--target=<triple>] "
          "[--cpu=<name>] [-O<n>] [-g] <module.bc>...\n"
          "       piac --emit=(obj|bc|asm|llvm|core|msl) [-o <out>] "
          "[--target=<triple>] [--cpu=<name>] [-O<n>] [-g] [--lower=on|off]\n"
@@ -290,7 +304,7 @@ int usage() {
          "[--allow-unproved=<function>|<file:line[:col]>]... "
          "[--report=<file>] [--bitcode=<out.bc>] [--heap-bytes=<n>] "
          "<file.pia>\n"
-         "       Every mode but --emit=interface takes "
+         "       Every mode but --emit=interface and --emit=imports takes "
          "[--iface-path=<dir>]... [--iface-dep-path=<dir>]... "
          "[--embed-path=<dir>]... "
          "[--embed=<logical>=<path>]... [--advisories=<dir>]...\n";
@@ -921,6 +935,17 @@ void printTrustReport(
          << (c.reason.empty() ? "" : pia::cat(" (", c.reason, ")"));
     os << "\n";
   }
+  // The theories not known to tell their values apart (ADR 0102).
+  for (const pia::verify::OnePointModel &p : stats.onePoints) {
+    os << p.where << ": the theory '" << p.theory << "' ";
+    if (p.found)
+      os << "has a one-point model, allowed by '@allow(trivial_model)'"
+         << (p.shown.empty() ? "" : ": ") << p.shown;
+    else
+      os << "is unchecked for a one-point model: the solver could not decide"
+         << (p.reason.empty() ? "" : pia::cat(" (", p.reason, ")"));
+    os << "\n";
+  }
   // `import T trusting`: the grants.
   if (auto grants = module->getAttrOfType<mlir::ArrayAttr>("pia.trusting"))
     for (mlir::Attribute g : grants) {
@@ -1432,8 +1457,11 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
     cert->trustedFacts = std::move(usedTrusted);
     // Compiled before its goals were solved: pending until --check-proofs
     // finds a signed proof of each (ADR 0115, amendment 1).
-    if (verifyOptions.assumeEncoded)
+    if (verifyOptions.assumeEncoded) {
       cert->manifest = stats.manifestHash;
+      if (verifyOptions.manifestKey)
+        cert->signer = verifyOptions.manifestKey->publicKey().id();
+    }
     // Each obligation accepted unproved, which flags the module (#1150).
     // The line and column only, as for a trusted fact.
     for (const pia::verify::Outcome *o :
@@ -1678,13 +1706,16 @@ std::string selfHash(const char *argv0) {
 // (solve::checkProofs). The bitcode written beside the object, `bitcodeIn`,
 // is copied to `bitcodeOut` marked the same way, for `piac --link`, which
 // refuses it pending. No front end runs and no solver: it takes seconds.
+// The evidence must be sealed by the key the certificate's `signer` line
+// names, and that key must be a builder's compiled into this piac, or the
+// one in the public key file `localKey`, when given (ADR 0138, section 5).
 // 1 when a goal has no proof, 2 when the files cannot be used.
 int checkProofsMain(const char *argv0, const std::string &object,
                     const std::string &manifestsDir,
                     const std::string &proofsDir, const std::string &output,
                     const std::string &reportIn, const std::string &reportOut,
-                    const std::string &bitcodeIn,
-                    const std::string &bitcodeOut) {
+                    const std::string &bitcodeIn, const std::string &bitcodeOut,
+                    const std::string &localKey) {
   namespace solve = pia::verify::solve;
   pia::cert::Read read = pia::cert::readObject(object);
   if (!read.cert) {
@@ -1699,6 +1730,37 @@ int checkProofsMain(const char *argv0, const std::string &object,
               << (cert.manifest.empty()
                       ? "was not compiled before its goals were solved"
                       : "was checked already")
+              << "\n";
+    return 2;
+  }
+  // The one key whose evidence counts.
+  std::vector<pia::sign::PublicKey> signers = pia::builders::trusted();
+  if (!localKey.empty()) {
+    auto text = llvm::MemoryBuffer::getFile(localKey, /*IsText=*/true);
+    std::optional<pia::sign::PublicKey> key;
+    if (text) {
+      llvm::StringRef bytes = (*text)->getBuffer();
+      key = pia::sign::readPublicKey(
+          std::string_view(bytes.data(), bytes.size()));
+    }
+    if (!key) {
+      std::cerr << "piac: " << localKey << ": "
+                << (text ? "is not a public key file" : "cannot be read")
+                << "\n";
+      return 2;
+    }
+    signers.push_back(*key);
+  }
+  llvm::erase_if(signers, [&](const pia::sign::PublicKey &key) {
+    return key.id() != cert.signer;
+  });
+  if (signers.empty()) {
+    std::cerr << "piac: " << object << ": "
+              << (cert.signer.empty()
+                      ? "names no signer: compile it with --signer=<key id>"
+                      : pia::cat("its proofs are to be signed by key ",
+                                 cert.signer,
+                                 ", which this piac does not trust"))
               << "\n";
     return 2;
   }
@@ -1717,7 +1779,7 @@ int checkProofsMain(const char *argv0, const std::string &object,
     llvm::StringRef bytes = (*buf)->getBuffer();
     std::optional<std::string_view> text = pia::sign::unseal(
         solve::kManifestKind, std::string_view(bytes.data(), bytes.size()),
-        pia::builders::trusted());
+        signers);
     if (text && solve::sha256(llvm::StringRef(text->data(), text->size())) ==
                     cert.manifest) {
       manifest = bytes.str();
@@ -1729,9 +1791,8 @@ int checkProofsMain(const char *argv0, const std::string &object,
               << " is not in " << manifestsDir << "\n";
     return 2;
   }
-  solve::ProofCheck check =
-      solve::checkProofs(*manifest, proofsDir, selfHash(argv0),
-                         pia::solver::signature(), pia::builders::trusted());
+  solve::ProofCheck check = solve::checkProofs(
+      *manifest, proofsDir, selfHash(argv0), pia::solver::signature(), signers);
   if (!check.error.empty()) {
     std::cerr << "piac: " << object << ": " << check.error << "\n";
     return 2;
@@ -1821,6 +1882,45 @@ int checkProofsMain(const char *argv0, const std::string &object,
   return 0;
 }
 
+#ifndef PIA_NO_MLIR
+// Which of `theories`, declared in `file`, have a one-point model (ADR 0102,
+// section 3): this same piac says, asked about those theories alone. None,
+// when the file does not compile here.
+std::optional<std::set<std::string>>
+onePointTheories(const std::string &self, const std::string &file,
+                 const std::vector<std::string> &flags,
+                 const std::vector<std::string> &theories) {
+  llvm::SmallString<128> said;
+  if (llvm::sys::fs::createTemporaryFile("piac-migrate", "txt", said))
+    return std::nullopt;
+  llvm::FileRemover remove(said);
+  std::vector<std::string> args = {self, "--verify"};
+  args.insert(args.end(), flags.begin(), flags.end());
+  for (const std::string &t : theories)
+    args.push_back(pia::cat("--verify-only=", t));
+  args.push_back(file);
+  std::vector<llvm::StringRef> argRefs(args.begin(), args.end());
+  llvm::StringRef none = "", out = said;
+  if (llvm::sys::ExecuteAndWait(self, argRefs, std::nullopt,
+                                {none, out, none}) < 0)
+    return std::nullopt;
+  auto text = llvm::MemoryBuffer::getFile(said, /*IsText=*/true);
+  // The last line of a goal report counts its goals: with none, the file
+  // did not compile.
+  if (!text || !(*text)->getBuffer().contains(" proved, "))
+    return std::nullopt;
+  std::set<std::string> found;
+  llvm::SmallVector<llvm::StringRef> lines;
+  (*text)->getBuffer().split(lines, '\n');
+  for (llvm::StringRef line : lines)
+    if (line.contains(" [trivial_model: "))
+      for (const std::string &t : theories)
+        if (line.contains(pia::cat(": the theory '", t, "' ")))
+          found.insert(t);
+  return found;
+}
+#endif
+
 int migrateMain(int argc, char **argv) {
   std::string from;
   bool check = false;
@@ -1878,6 +1978,51 @@ int migrateMain(int argc, char **argv) {
       rewrites += applied;
       source = std::move(next);
     }
+    auto write = [&] {
+      std::ofstream out(file, std::ios::binary);
+      out << source;
+      if (!out)
+        std::cerr << "piac: cannot write " << file << "\n";
+      return bool(out);
+    };
+    if (!check && source != original && !write())
+      return 2;
+#ifndef PIA_NO_MLIR
+    // The proofs run this same piac, found the way the driver finds itself,
+    // since argv[0] may be a bare name from PATH.
+    std::string self = llvm::sys::fs::getMainExecutable(
+        argv[0], reinterpret_cast<void *>(&migrateMain));
+    // The one rule that takes the solver, asked once the rest are applied.
+    if (pia::migrate::applies(pia::migrate::trivialModel(), from)) {
+      pia::syntax::Diagnostics diags;
+      pia::syntax::NodePtr tree =
+          pia::syntax::parseProgram(source, diags, literate);
+      std::vector<std::string> ask;
+      if (!diags.hasErrors())
+        ask = pia::migrate::trivialModelCandidates(*tree);
+      if (!ask.empty()) {
+        auto weak = onePointTheories(self, file, passed, ask);
+        if (!weak) {
+          std::cerr << "piac: note: " << file
+                    << ": its theories were not searched for one-point "
+                       "models, since it does not compile here; it may need "
+                       "--iface-path\n";
+        } else {
+          std::vector<pia::syntax::Lint> allow =
+              pia::migrate::allowTrivialModel(*tree, source, *weak);
+          if (check) {
+            found.insert(found.end(), allow.begin(), allow.end());
+          } else if (!allow.empty()) {
+            size_t applied = 0;
+            source = pia::migrate::apply(source, allow, applied);
+            rewrites += applied;
+            if (!write())
+              return 2;
+          }
+        }
+      }
+    }
+#endif
     for (const pia::syntax::Lint &l : found) {
       bool rewrite = !l.edits.empty() && l.preferred;
       pending |= rewrite;
@@ -1891,20 +2036,11 @@ int migrateMain(int argc, char **argv) {
     }
     if (check || source == original)
       continue;
-    std::ofstream out(file, std::ios::binary);
-    out << source;
-    if (!out) {
-      std::cerr << "piac: cannot write " << file << "\n";
-      return 2;
-    }
     std::cout << file << ": " << rewrites
               << (rewrites == 1 ? " rewrite" : " rewrites") << "\n";
 #ifndef PIA_NO_MLIR
     // A rewrite is checked by proof, not trusted (ADR 0073, section 5).
-    // The proof runs this same piac, found the way the driver finds
-    // itself, since argv[0] may be a bare name from PATH.
-    std::string self = llvm::sys::fs::getMainExecutable(
-        argv[0], reinterpret_cast<void *>(&migrateMain));
+    std::cout.flush();
     std::vector<llvm::StringRef> args = {self, "--verify"};
     for (const std::string &p : passed)
       args.push_back(p);
@@ -1945,6 +2081,8 @@ int linkMain(int argc, char **argv) {
       output = argv[++i];
     else if (arg == "--emit=asm")
       assembly = true;
+    else if (arg == "--keep-symbols")
+      options.keepLinkSymbols = true;
     else if (arg.rfind("--target=", 0) == 0) {
       options.triple = arg.substr(9);
       namedTarget = true;
@@ -2041,6 +2179,29 @@ int main(int argc, char **argv) {
       std::cout << pia::solver::signature() << "\n";
       return 0;
     }
+  // A measurement rather than a constant, as `pia-solve --signature` is, for
+  // a build tool to key what this piac made by (ADR 0138).
+  for (int i = 1; i < argc; ++i)
+    if (std::string_view(argv[i]) == "--signature") {
+      std::string hash = selfHash(argv[0]);
+      if (hash.empty()) {
+        std::cerr << "piac: cannot read its own executable\n";
+        return 1;
+      }
+      std::cout << hash << "\n";
+      return 0;
+    }
+  // Beside piac's own file, as the toolchain's download has it.
+  for (int i = 1; i < argc; ++i)
+    if (std::string_view(argv[i]) == "--library-dir") {
+      static int marker;
+      llvm::SmallString<256> dir(
+          llvm::sys::fs::getMainExecutable(argv[0], &marker));
+      llvm::sys::path::remove_filename(dir);
+      llvm::sys::path::append(dir, "lib", "pia");
+      std::cout << dir.str().str() << "\n";
+      return 0;
+    }
   // Goal files, decided by the solving code pia-solve is built from, with
   // the signature of the pia-solve built with this piac.
   for (int i = 1; i < argc; ++i)
@@ -2119,6 +2280,9 @@ int main(int argc, char **argv) {
   // `--check-proofs --bitcode-from=<file> --bitcode=<file>`: the encode
   // step's bitcode, marked checked with the object.
   std::string bitcodeFrom;
+  // `--check-proofs --local-key=<file.pub>`: one more key whose evidence
+  // counts, for this run (ADR 0138, section 5).
+  std::string localKey;
   int slice = 0;  // 0 automatic, 1 --slice, -1 --no-slice
   bool intBlast = true; // --no-int-blast turns it off (ADR 0066)
   bool presburger = true;       // --no-presburger turns it off (ADR 0020)
@@ -2188,6 +2352,7 @@ int main(int argc, char **argv) {
       {"--emit=obj", setMode("--emit=obj")},
       {"--emit=bc", setMode("--emit=bc")},
       {"--emit=interface", setMode("--emit=interface")},
+      {"--emit=imports", setMode("--emit=imports")},
       {"--emit=msl", setMode("--emit=msl")},
       {"--emit=spirv", setMode("--emit=spirv")},
       {"--emit=lean", setMode("--emit=lean")},
@@ -2252,6 +2417,7 @@ int main(int argc, char **argv) {
       {"--check-proofs", act([&] { checkProofs = true; })},
       {"--report-from=", text(reportFrom)},
       {"--bitcode-from=", text(bitcodeFrom)},
+      {"--local-key=", text(localKey)},
       {"--slice", act([&] { slice = 1; })},
       {"--no-slice", act([&] { slice = -1; })},
       {"--no-int-blast", set(intBlast, false)},
@@ -2369,6 +2535,9 @@ int main(int argc, char **argv) {
     }
     file = arg;
   }
+  // Accepted for one check of one object, never for a proof run.
+  if (!localKey.empty() && !checkProofs)
+    return usage();
   if (checkProofs) {
     if (file.empty() || output.empty() || manifestsDir.empty() ||
         proofsDir.empty() || !mode.empty() ||
@@ -2376,7 +2545,8 @@ int main(int argc, char **argv) {
         bitcodeFrom.empty() != cg.bitcode.empty())
       return usage();
     return checkProofsMain(argv[0], file, manifestsDir, proofsDir, output,
-                           reportFrom, reportPath, bitcodeFrom, cg.bitcode);
+                           reportFrom, reportPath, bitcodeFrom, cg.bitcode,
+                           localKey);
   }
   // From here every return writes the --stats file, failed runs included:
   // a run that ran out of memory or steps is when the numbers matter.
@@ -2469,12 +2639,16 @@ int main(int argc, char **argv) {
         jobs = static_cast<unsigned>(n);
     }
   }
+  bool emitImports = mode == "--emit=imports";
+  if (emitImports && (verify || contracts))
+    return usage();
   bool emitLean = mode == "--emit=lean";
   if (emitLean && (verify || contracts))
     return usage();
   if (!leanReceipts.empty() && !verify && !codegen)
     return usage();
-  if (!output.empty() && !codegen && !emitInterface && !emitLean)
+  if (!output.empty() && !codegen && !emitInterface && !emitImports &&
+      !emitLean)
     return usage();
   if ((mode == "--emit=mlir" || mode == "--verify" || codegen) && contracts)
     return usage();
@@ -2542,6 +2716,21 @@ int main(int argc, char **argv) {
           statics.insert(k->text);
     if (!diags.hasErrors() && mode == "--dump-ast")
       pia::syntax::dump(std::cout, *tree, showComments);
+    if (!diags.hasErrors() && emitImports) {
+      std::string list = pia::syntax::importList(*tree, diags);
+      if (!diags.hasErrors()) {
+        std::ofstream to;
+        if (!output.empty())
+          to.open(output, std::ios::binary);
+        std::ostream &out = output.empty() ? std::cout : to;
+        out << list << std::flush;
+        if (!out) {
+          std::cerr << "piac: cannot write "
+                    << (output.empty() ? "the imports" : output) << "\n";
+          return 2;
+        }
+      }
+    }
     // An interface artifact is the interface as written (ADR 0039), so it
     // needs neither metaprograms nor the verifier.
     // Which exported contracts may rest on a trusted item, read from the
@@ -2622,7 +2811,7 @@ int main(int argc, char **argv) {
 #endif
     }
     if (!diags.hasErrors() && !contracts && mode != "--dump-ast" &&
-        mode != "--check" && !emitInterface)
+        mode != "--check" && !emitInterface && !emitImports)
       pia::syntax::resolveImports(*tree, ifacePaths, diags, &imported,
                                   ifaceDepPaths);
 #ifndef PIA_NO_MLIR
@@ -2769,6 +2958,8 @@ int main(int argc, char **argv) {
       irgenOptions.embeds = embedOptions;
       irgenOptions.resolvedEmbeds = &cg.embeds;
       irgenOptions.debugNames = cg.debugInfo;
+      irgenOptions.debugPlaces = cg.debugInfo && cg.optLevel == 0;
+      irgenOptions.debugSets = cg.debugInfo && cg.optLevel > 0;
       irgenOptions.moduleState = &moduleState;
       if (test.enabled) {
         irgenOptions.entryPoints = pia::testmode::callers(runCases);
@@ -3096,7 +3287,8 @@ int main(int argc, char **argv) {
                     << (inObject == 1 ? " stack bound" : " stack bounds")
                     << " in bytes not checked here; compiling the module "
                        "checks each against its frames\n";
-        if (!verifyOnly.empty() && stats.goals == 0) {
+        if (!verifyOnly.empty() && stats.goals == 0 &&
+            stats.theoriesAsked == 0) {
           std::cerr << "piac: error: --verify-only selects no goal\n";
           return 1;
         }

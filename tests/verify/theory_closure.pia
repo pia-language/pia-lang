@@ -10,7 +10,7 @@
 
 import Counter
 
-let theory Counter = sig
+let theory Counter @allow(trivial_model) = sig
   let sort counter = u8
   let sort tag
   let spec value : (c : counter) -> u8

@@ -536,6 +536,7 @@ class Gen {
     checkGhosts();
     checkAxioms();
     checkModels();
+    checkRefutable();
     if (diags_.hasErrors()) return nullptr;
     // An exported generic's proof is trusted by every importer, which
     // instantiates the definition without proving it again (ADR 0039), so
@@ -1322,6 +1323,19 @@ class Gen {
     }
   }
 
+  // Puts back what locals held before a branch, to make what runs when the
+  // branch is not taken. The program assigns nothing here, so the debugger
+  // is told nothing.
+  static void restoreValues(const std::vector<BindingPtr> &bs,
+                            mlir::ValueRange vs) {
+    for (size_t i = 0; i < bs.size(); ++i)
+      bs[i]->value = vs[i];
+  }
+
+  std::vector<mlir::Attribute> debugSets_; // this function's `debugSet`s
+  const Node *debugRegion_ = nullptr;      // see DebugRegion
+  mlir::Operation *debugMerge_ = nullptr;  // see debugMerged
+
   // `piac -g` (#658): marks the value of local `name` for the debugger.
   // The location of the op that computes it, or of the block argument that
   // carries it into a loop, becomes `NameLoc(name, FusedLoc<{type, name}>
@@ -1337,7 +1351,11 @@ class Gen {
   // record; it names a record parameter's arguments the same way. An op
   // may hold several locals, and gets each name; a block argument keeps its
   // first, which the verifier and ScalarizeRecords read.
-  void debugName(Value v, llvm::StringRef name, Type t) {
+  //
+  // `where` is the assignment or `let` that gives the local `v`, and `init`
+  // a `let`'s value.
+  void debugName(Value v, llvm::StringRef name, Type t,
+                 const Node *where = nullptr, const Node *init = nullptr) {
     if (!options_.debugNames || contract_ || ghost_ || !v || !t ||
         name.empty() || name.starts_with("__") ||
         name.find_first_of("#$ ") != llvm::StringRef::npos)
@@ -1354,7 +1372,145 @@ class Gen {
     if (const sema::TypeResolver::TypeLowering *tl = typeLowering(t);
         tl && tl->vector)
       meta.push_back(b_.getNamedAttr("vector", b_.getStringAttr(tl->field)));
-    debugPiece(v, name.str(), b_.getDictionaryAttr(meta), t);
+    // A constant is no op once lowered, so it is computed nowhere.
+    bool here = computedHere(v) && !v.getDefiningOp<ConstantOp>();
+    mlir::DictionaryAttr about = b_.getDictionaryAttr(meta);
+    if (options_.debugPlaces && !here)
+      debugPlace(v, name, about, where ? loc(*where) : lineOf(v.getLoc()));
+    else if (options_.debugSets && where && !here)
+      debugSet(v, name, about, t, init ? *init : *where, /*kills=*/!init);
+    else
+      debugPiece(v, name.str(), about, t);
+  }
+
+  // Optimised, an op of its own would change what MLIR's passes do, so what
+  // an assignment gives a local is told beside the code (#1858). The
+  // function's location carries a list of `{name, meta, from, to, pieces}`:
+  // the local is given its value after the source position `from`, in the
+  // region of the program that ends at `to`. Each piece says what the local
+  // or its field holds: a constant, the value of another local that is a
+  // parameter or a loop's (`holder`), or the value of the op whose location
+  // names the local with this entry's number as `set`. Codegen finds the
+  // place in what the passes left. A `kills` entry that finds no value there
+  // says the local has none to show, so it is never shown an old one.
+  void debugSet(Value v, llvm::StringRef name, mlir::DictionaryAttr meta,
+                Type t, const Node &where, bool kills) {
+    llvm::SmallVector<mlir::NamedAttribute> own(meta.begin(), meta.end());
+    own.push_back(
+        b_.getNamedAttr("set", b_.getI64IntegerAttr(debugSets_.size())));
+    llvm::SmallVector<mlir::Attribute> pieces;
+    if (v)
+      debugSetPiece(v, name.str(), b_.getDictionaryAttr(own), t, pieces);
+    llvm::SmallVector<mlir::NamedAttribute> entry{
+        b_.getNamedAttr("name", b_.getStringAttr(name)),
+        b_.getNamedAttr("meta", meta),
+        b_.getNamedAttr("from", mlir::LocationAttr(lastLoc(where))),
+        b_.getNamedAttr("pieces", b_.getArrayAttr(pieces))};
+    if (debugRegion_)
+      entry.push_back(
+          b_.getNamedAttr("to", mlir::LocationAttr(lastLoc(*debugRegion_))));
+    if (kills)
+      entry.push_back(b_.getNamedAttr("kills", b_.getUnitAttr()));
+    debugSets_.push_back(b_.getDictionaryAttr(entry));
+  }
+
+  void debugSetPiece(Value v, const std::string &name,
+                     mlir::DictionaryAttr meta, Type t,
+                     llvm::SmallVectorImpl<mlir::Attribute> &pieces) {
+    auto add = [&](llvm::StringRef what, mlir::Attribute a) {
+      pieces.push_back(
+          b_.getDictionaryAttr({b_.getNamedAttr("name", b_.getStringAttr(name)),
+                                b_.getNamedAttr(what, a)}));
+    };
+    if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+      if (auto held = arg.getLoc()->findInstanceOf<mlir::NameLoc>())
+        add("holder", held.getName());
+      return;
+    }
+    mlir::Operation *op = v.getDefiningOp();
+    if (auto k = mlir::dyn_cast<ConstantOp>(op)) {
+      add("value", k.getValueAttr());
+      return;
+    }
+    auto record = mlir::dyn_cast<RecordOp>(op);
+    auto rt = mlir::dyn_cast<RecordType>(t);
+    if (record && rt) {
+      for (auto [i, field] : llvm::enumerate(record.getFields()))
+        if (!rt.isSpecField(i))
+          debugSetPiece(field, cat(name, ".", rt.getFieldNames()[i].str()),
+                        meta, rt.getFieldTypes()[i], pieces);
+      return;
+    }
+    debugPiece(v, name, meta, t);
+  }
+
+  // What the locals `bs` hold after `n`, which gave them values on some of
+  // its paths. One value that is all an `if` makes keeps its name through
+  // lowering; of several, none can be told from the rest.
+  void debugMerged(const std::vector<BindingPtr> &bs, mlir::scf::IfOp ifOp,
+                   const Node &n) {
+    if (!options_.debugSets || contract_ || ghost_)
+      return;
+    for (const BindingPtr &b : bs) {
+      if (ifOp.getNumResults() == 1)
+        debugMerge_ = ifOp;
+      debugName(b->value, b->name, b->type, &n);
+      debugMerge_ = nullptr;
+    }
+  }
+
+  // The last position in `n`, where all it does has been written.
+  Location lastLoc(const Node &n) {
+    syntax::SourceLoc last = n.loc;
+    syntax::preorder(n, [&](const Node &k) {
+      if (k.loc.origin == last.origin && std::pair(k.loc.line, k.loc.column) >
+                                             std::pair(last.line, last.column))
+        last = k.loc;
+      return true;
+    });
+    return loc(last);
+  }
+
+  // The part of the program being generated that may not run, or run more
+  // than once: a branch or a loop's body.
+  struct DebugRegion {
+    const Node *&region, *outer;
+    DebugRegion(const Node *&region, const Node *n)
+        : region(region), outer(std::exchange(region, n)) {}
+    ~DebugRegion() { region = outer; }
+  };
+
+  // The line of `at`, without the names of the locals it holds.
+  static Location lineOf(Location at) {
+    if (auto line = at->findInstanceOf<mlir::FileLineColLoc>())
+      return line;
+    return at;
+  }
+
+  // Whether the op just made computes `v` and names no local yet, so that
+  // naming it says both what a local holds and from where on.
+  bool computedHere(Value v) {
+    mlir::Block *block = b_.getInsertionBlock();
+    if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v))
+      return arg.getOwner() == block && block->empty() &&
+             !arg.getLoc()->findInstanceOf<mlir::NameLoc>();
+    mlir::Operation *op = v.getDefiningOp();
+    return op->getBlock() == block &&
+           std::next(op->getIterator()) == b_.getInsertionPoint() &&
+           op->getNumResults() == 1 && op->getNumRegions() == 0 &&
+           !mlir::isa<RecordOp>(op) &&
+           !op->getLoc()->findInstanceOf<mlir::NameLoc>();
+  }
+
+  // Tells the debugger that local `name` holds `v` from here on, where `v`
+  // was computed before: `m <- b` leaves `m` what it was until it runs, and
+  // the branch that holds it may not run at all (#1853).
+  void debugPlace(Value v, llvm::StringRef name, mlir::DictionaryAttr meta,
+                  Location at) {
+    create<DebugLocalOp>(
+        mlir::NameLoc::get(b_.getStringAttr(name),
+                           mlir::FusedLoc::get(&ctx_, {at}, meta)),
+        mlir::ValueRange{v});
   }
 
   // A loop index used only to index buffers is the induction variable
@@ -1413,15 +1569,17 @@ class Gen {
       return;
     }
     // A loop's or a branch's result has no one op that computes it once
-    // lowered, so it stays unnamed.
-    if (op->getNumResults() != 1 || op->getNumRegions() != 0)
+    // lowered, so it stays unnamed, but for one `debugMerged` names.
+    if (op->getNumResults() != 1 ||
+        (op->getNumRegions() != 0 && op != debugMerge_))
       return;
     Location at = op->getLoc();
     bool named_ = false, has = false;
     at->walk([&](mlir::Location l) {
       if (auto n = mlir::dyn_cast<mlir::NameLoc>(l)) {
         named_ = true;
-        has |= n.getName().getValue() == name;
+        auto f = mlir::dyn_cast<mlir::FusedLoc>(n.getChildLoc());
+        has |= n.getName().getValue() == name && f && f.getMetadata() == meta;
       }
       return mlir::WalkResult::advance();
     });
@@ -1570,6 +1728,14 @@ class Gen {
     for (auto [name, ft] : llvm::zip(rt.getFieldNames(), rt.getFieldTypes()))
       fields.push_back(ownArrays(l, create<FieldOp>(l, ft, v, name)));
     return create<RecordOp>(l, rt, fields);
+  }
+
+  // Whether an expression makes the arrays its value holds: a call, whose
+  // result has storage of its own, an array literal, or `zeros`. Any other
+  // may read them from a local, a parameter or a buffer.
+  bool makesArrays(const Node &n) {
+    return n.kind == NodeKind::Apply || n.kind == NodeKind::ListLit ||
+           isZeros(n);
   }
 
   // Whether a record holds an array, in a field at any depth.
@@ -2605,6 +2771,11 @@ class Gen {
       ~SelfScope() { s = saved; }
     } selfScope{stackSelf_, std::exchange(stackSelf_, &sig)};
     spentOk_ = false;
+    DebugRegion debugRegion(debugRegion_, nullptr);
+    struct DebugSetsScope {
+      std::vector<mlir::Attribute> &sets, saved;
+      ~DebugSetsScope() { sets = std::move(saved); }
+    } debugSetsScope{debugSets_, std::exchange(debugSets_, {})};
     struct ContractsScope {
       const Node *&s, *saved;
       ~ContractsScope() { s = saved; }
@@ -2794,6 +2965,14 @@ class Gen {
         fn->setAttr("pia.theory_over_types", b_.getUnitAttr());
       }
       fn->setAttr("pia.theory", b_.getStringAttr(theory + args));
+      if (auto d = theoryInfo_.declared.find(theory);
+          isAxiom && d != theoryInfo_.declared.end()) {
+        fn->setAttr("pia.one_point",
+                    b_.getStringAttr(d->second.oneValue ? "allow" : "ask"));
+        fn->setAttr("pia.theory_at",
+                    mlir::cast<mlir::Attribute>(
+                        mlir::LocationAttr(loc(d->second.loc))));
+      }
       if (auto m = theoryInfo_.modelled.find(theory);
           m != theoryInfo_.modelled.end())
         fn->setAttr("pia.modelled", b_.getStringAttr(m->second));
@@ -2842,6 +3021,14 @@ class Gen {
                     b_.getStringAttr("the value '@witness' names is not one "
                                      "of the sort's type: it breaks the "
                                      "type's refinements or invariant"));
+    }
+    if (llvm::StringRef(item.text).ends_with(cat(".", kSearched)))
+      fn->setAttr("pia.searched", b_.getUnitAttr());
+    if (hasFlag(item, "refutable")) {
+      fn->setAttr("pia.refutable", b_.getUnitAttr());
+      fn->setAttr("pia.obligation",
+                  b_.getStringAttr(cat("the claim of '", item.text,
+                                       "' does not follow from the axioms")));
     }
     // The check that an axiom can apply (ADR 0102, section 2).
     if (auto a = theoryInfo_.applies.find(itemNameOf(sig));
@@ -3644,6 +3831,9 @@ class Gen {
     for (const Counter &k : costs_)
       genCostGoal(k);
     create<mlir::func::ReturnOp>(l, rets);
+    if (!debugSets_.empty())
+      fn->setLoc(mlir::FusedLoc::get(&ctx_, {fn.getLoc()},
+                                     b_.getArrayAttr(debugSets_)));
   }
 
   // --- cost bounds (ADR 0062) -------------------------------------------
@@ -5505,6 +5695,24 @@ class Gen {
         for (const std::string &d : calls[c]) work.push_back(d);
       }
     }
+  }
+
+  // A `@refutable` lemma's claim is false in some model of the axioms, so
+  // nothing may assume it (ADR 0102, section 3).
+  void checkRefutable() {
+    std::set<std::string> refutable;
+    for (auto f : module_.getOps<mlir::func::FuncOp>())
+      if (f->hasAttr("pia.refutable"))
+        refutable.insert(f.getSymName().str());
+    if (refutable.empty())
+      return;
+    module_.walk([&](mlir::func::CallOp c) {
+      if (refutable.count(c.getCallee().str()))
+        diags_.error(sourceLoc(c.getLoc()),
+                     cat("'", c.getCallee().str(),
+                         "' is @refutable: its claim need not hold, so no "
+                         "proof can call it (ADR 0102)"));
+    });
   }
 
   // A model defines each abstract function with the theory's type, its
@@ -7572,6 +7780,10 @@ class Gen {
         if (k.get() == lastEmptied_.second)
           emptied = lastEmptied_.first;
     lastEmptied_ = {};
+    // A temporary is given a name for the match, so that what its patterns
+    // leave of it is dropped at the match's end as a local's is (#1704).
+    if (!emptied && temporary(*n.kids[0]) && droppable(s->type))
+      return withOwned(n, *s, expected);
     if (auto rt = mlir::dyn_cast<RecordType>(s->type);
         rt && !types_.isVariant(rt))
       return genRecordMatch(n, *s, rt, expected);
@@ -7596,9 +7808,10 @@ class Gen {
     }
     if (borrowedSource && lentReads_.count(n.kids[0].get()))
       unconsume(*n.kids[0]);
-    // Reading a borrowed @linear value to test its tag moves nothing out
-    // of it (#1279); its payloads are loans, checked in `consumed`.
-    if (borrowedSource && isLinear(s->type))
+    // Reading a borrowed @linear value, or one with a drop, to test its tag
+    // moves nothing out of it (#1279); its payloads are loans, checked in
+    // `consumed`.
+    if (borrowedSource && owning(s->type))
       unconsume(*n.kids[0]);
 
     // Each arm: the constructor it tests (null for a catch-all) and the name
@@ -7685,7 +7898,8 @@ class Gen {
                       types_.ctorIn(sub.text, c->payload) &&
                       types_.ctorsOf(c->payload).size() == 1;
           if (sub.kind == NodeKind::PRecord || sub.kind == NodeKind::PTyped) {
-            a.bind = cat("#pat", matchCounter_++);
+            a.bind = droppable(c->payload) ? ownedName()
+                                           : cat("#pat", matchCounter_++);
             a.payloadPattern = &sub;
             covered.insert(c->name);
             a.ctor = c;
@@ -7716,6 +7930,32 @@ class Gen {
                          "constructor, a name or '_'");
       }
       arms.push_back(a);
+    }
+    // An arm that takes a payload, or the whole value, with a drop takes it
+    // out of a named scrutinee, which is then consumed in every arm: an arm
+    // that leaves its payload to `_` drops it there. Where no arm takes
+    // anything, the match only read the value, which stays whole and is
+    // dropped by its own scope (#1703, #1704).
+    if (!borrowedSource && !contract_ && !ghost_ && droppable(s->type)) {
+      bool takes = false;
+      for (const ArmInfo &a : arms)
+        takes |= a.mode.empty() &&
+                 (!a.as.empty() ||
+                  (!a.bind.empty() && (!a.ctor || droppable(a.ctor->payload))));
+      if (!takes) {
+        unconsume(*n.kids[0]);
+      } else {
+        for (ArmInfo &a : arms) {
+          if (!a.bind.empty() || !a.as.empty())
+            continue;
+          bool left = a.ctor && droppable(a.ctor->payload);
+          if (!a.ctor)
+            for (const sema::Ctor *c : ctors)
+              left |= !covered.count(c->name) && droppable(c->payload);
+          if (left)
+            a.bind = ownedName();
+        }
+      }
     }
     // A `borrowed` or `inout` payload binder (ADR 0112, section 2) refers
     // to the payload in place: a loan of the matched value, which must be a
@@ -7838,8 +8078,12 @@ class Gen {
           refLets_[body.get()] = {refRoot, refBase, a.mode, n.kids[0].get(),
                                   a.ctorName};
       }
-      if (!a.as.empty())
+      if (!a.as.empty()) {
         body = letIn(a.as, a.asAt, hiddenName(), std::move(body));
+        // `Yes f as whole`: `f` owns the payload, so `whole` only reads it.
+        if (!a.bind.empty() && (!a.ctor || owning(a.ctor->payload)))
+          borrowedLets_.insert(body.get());
+      }
       if (emptied && a.ctor && a.ctor->name == "Err")
         unmoveAt_[body.get()] = emptied;
       return body;
@@ -7870,6 +8114,46 @@ class Gen {
     popScope();
     passLenders(n, *chain);
     matchTrees_.push_back(std::move(chain));  // diagnostics may point into it
+    return r;
+  }
+
+  // Whether `n`'s value is a temporary: neither a place, an element of a
+  // buffer, nor what a loan a record field holds reads, so nothing else
+  // owns it.
+  bool temporary(const Node &n) {
+    if (contract_ || ghost_ || specPlace_ || lentReads_.count(&n))
+      return false;
+    const Node *at = &n;
+    while (at->kind == NodeKind::Field && !at->kids.empty())
+      at = at->kids[0].get();
+    return at->kind != NodeKind::Name && at->kind != NodeKind::Index;
+  }
+
+  // `n`, whose first child is a temporary with the value `s`, with that
+  // value in a local of its own, which the end of `n` drops.
+  R withOwned(const Node &n, const TV &s, Type expected) {
+    std::string held = cat("#match", matchCounter_++), name = ownedName();
+    auto let = syntax::makeNode(NodeKind::LetIn, n.loc, name);
+    madeLets_.insert(let.get());
+    let->add(syntax::makeNode(NodeKind::Params, n.loc));
+    let->add(syntax::makeNode(NodeKind::None, n.loc));
+    let->add(syntax::makeNode(NodeKind::Contracts, n.loc));
+    let->add(syntax::makeNode(NodeKind::Name, n.loc, held));
+    syntax::NodePtr body = syntax::clone(n);
+    body->kids[0] = syntax::makeNode(NodeKind::Name, n.kids[0]->loc, name);
+    let->add(std::move(body));
+    const Node &made = *keep(std::move(let));
+    if (!frames_.empty() && frames_.back().tails.count(&n))
+      addTails(made);
+    pushScope();
+    {
+      BindingPtr h = bind(held, s.value, s.type, false);
+      h->lenders = lendersOf(*n.kids[0]);
+      h->writable = writable(*n.kids[0]);
+    }
+    R r = genExpr(made, expected);
+    popScope();
+    passLenders(n, made);
     return r;
   }
 
@@ -9108,12 +9392,13 @@ class Gen {
     {
       OpBuilder::InsertionGuard guard(b_);
       b_.setInsertionPointToEnd(rhsBlock.get());
+      DebugRegion region(debugRegion_, &rhs);
       R c = operand(rhs);
       if (!c) return c;
       llvm::SmallVector<Value> yields{c->value};
       yields.append(values(spent));
       create<mlir::scf::YieldOp>(l, yields);
-      setValues(spent, before);
+      restoreValues(spent, before);
       b_.setInsertionPointToEnd(constBlock.get());
       Value k = boolConst(l, rhsWhen ? whenFalse : true);
       yields = {k};
@@ -9127,6 +9412,7 @@ class Gen {
                        rhsWhen ? std::move(rhsBlock) : std::move(constBlock),
                        rhsWhen ? std::move(constBlock) : std::move(rhsBlock));
     setValues(spent, ifOp.getResults().drop_front(1));
+    debugMerged(spent, ifOp, rhs);
     return TV{ifOp.getResult(0), boolType()};
   }
 
@@ -10335,6 +10621,33 @@ class Gen {
                        fieldSource(fb->getOperand(0)));
   }
 
+  // Whether two buffers are different fixed array fields of one record, or
+  // of the records it holds, as `s.key` and `s.id` or `m.a.key` and `m.id`
+  // are. A record holds its arrays inline, each its own (ownArrays), so
+  // the two are apart (#1758). What a loan field reads is not the record's.
+  static bool distinctArrays(Value a, Value b) {
+    if (!mlir::isa<ArrayType>(a.getType()) ||
+        !mlir::isa<ArrayType>(b.getType()))
+      return false;
+    auto path = [](Value v, std::vector<llvm::StringRef> &out) -> Value {
+      while (auto f = v.getDefiningOp<FieldOp>()) {
+        Value rec = f->getOperand(0);
+        auto rt = mlir::dyn_cast<RecordType>(rec.getType());
+        std::optional<unsigned> i =
+            rt ? rt.fieldIndex(f.getField()) : std::nullopt;
+        if (!i || rt.isLentField(*i))
+          return Value();
+        out.push_back(f.getField());
+        v = rec;
+      }
+      std::reverse(out.begin(), out.end());
+      return v;
+    };
+    std::vector<llvm::StringRef> pa, pb;
+    Value ra = path(a, pa), rb = path(b, pb);
+    return ra && ra == rb && pa != pb;
+  }
+
   // Whether two buffers, or records holding buffers, are read through
   // paths of fields from one value that part at fields owning their
   // slices, as `m.kp.seps.slot` and `m.up.kids.slot` part at `kp` and
@@ -10380,6 +10693,8 @@ class Gen {
             !mlir::isa<SliceType>(vj.getType()))
           continue;
         Value bx = bufferOf(vi), by = bufferOf(vj);
+        if (bx && by && distinctArrays(bx, by))
+          continue;
         Value sx = storageBuffer(vi), sy = storageBuffer(vj);
         // Two views of one buffer, as a heap carved from one mapping holds
         // (#1018): apart when their spans do not overlap. One buffer
@@ -10567,7 +10882,9 @@ class Gen {
           continue;
         std::string what = argumentsFor(x, y, sig);
         Value bx = bufferOf(x.value), by = bufferOf(y.value);
-        if (bx && by && (distinctFields(bx, by) || apartOwned(bx, by)))
+        if (bx && by &&
+            (distinctFields(bx, by) || distinctArrays(bx, by) ||
+             apartOwned(bx, by)))
           continue;
         // A record of buffers, such as a slab, kept in one owner, and a
         // buffer kept in another.
@@ -10735,6 +11052,35 @@ class Gen {
   R genCall(const Node &n, const sema::FuncSig &sig,
             const std::vector<const Node *> &written,
             const std::vector<std::optional<TV>> *early = nullptr) {
+    size_t before = borrowedTemps_.size();
+    R out = genCallTo(n, sig, written, early);
+    while (borrowedTemps_.size() > before) {
+      BorrowedTemp t = borrowedTemps_.back();
+      borrowedTemps_.pop_back();
+      if (!out)
+        continue;
+      if (sig.resultLender == t.param)
+        return fail(*t.arg, cat("the result of '", sig.name,
+                                "' borrows from this value, which nothing "
+                                "names, so it would be dropped while it is "
+                                "lent; bind it with 'let' first"));
+      if (!dropTemporary(t.value, t.arg->loc))
+        out = std::nullopt;
+    }
+    return out;
+  }
+
+  // A temporary that a call borrows, and the parameter that borrows it.
+  struct BorrowedTemp {
+    TV value;
+    const Node *arg;
+    std::string param;
+  };
+  std::vector<BorrowedTemp> borrowedTemps_;
+
+  R genCallTo(const Node &n, const sema::FuncSig &sig,
+              const std::vector<const Node *> &written,
+              const std::vector<std::optional<TV>> *early) {
     if (!early)
       if (std::set<std::string> counters = lemmaCounters(sig, written);
           !counters.empty()) {
@@ -10878,9 +11224,13 @@ class Gen {
                                   sig.params[i].name,
                                   "', which is 'out' or "
                                   "'inout'"));
-      if (!sema::hasModifier(sig.params[i].modifiers, "moved"))
+      if (!sema::hasModifier(sig.params[i].modifiers, "moved")) {
         unconsume(*args[i]);
-      else if (!moveArgument(*args[i], c->type, sig, sig.params[i]))
+        // The call only borrows a temporary, so the caller drops it once
+        // the call returns.
+        if (!specArg && temporary(*args[i]) && droppable(a->type))
+          borrowedTemps_.push_back({*a, args[i], sig.params[i].name});
+      } else if (!moveArgument(*args[i], c->type, sig, sig.params[i]))
         return std::nullopt;
       // A loan a record field holds is read-only (ADR 0105).
       if ((writes(sig.params[i]) ||
@@ -16890,7 +17240,7 @@ class Gen {
                     mlir::scf::YieldOp, mlir::scf::WhileOp,
                     mlir::scf::ConditionOp, mlir::scf::ForOp, LoadOp, StoreOp,
                     SliceOp, LenOp, RecordOp, FieldOp, ArbitraryOp, EmptyOp,
-                    MovedOp, ViewOp, AddressOp>(op))
+                    MovedOp, ViewOp, AddressOp, DebugLocalOp>(op))
         return;
       if (op->getDialect() &&
           op->getDialect()->getNamespace() == "pia_contract")
@@ -19105,15 +19455,20 @@ class Gen {
     return true;
   }
 
+  // Set while the value of a `mutable` local is a record literal: each
+  // array the literal holds needs storage of its own (#1770).
+  bool ownsArrays_ = false;
+
   // `{ r = x; g = 0 }`: the record type comes from the context or, failing
   // that, from the one record whose fields are exactly these.
   R genRecordLit(const Node &n, Type expected) {
+    bool own = std::exchange(ownsArrays_, false);
     if (n.flags == "tuple") {
       std::string generic = cat("__pia_tuple", n.kids.size());
       auto want = mlir::dyn_cast_or_null<RecordType>(expected);
       const sema::Instance *in = want ? types_.instanceOf(want) : nullptr;
       if (!in || in->generic != generic)
-        return genTuple(n, generic);
+        return genTuple(n, generic, own);
     }
     auto rt = mlir::dyn_cast_or_null<RecordType>(expected);
     if (rt && types_.isVariant(rt))
@@ -19199,15 +19554,23 @@ class Gen {
         sources.emplace_back(name.str(), &lv, c->value);
         continue;
       }
-      R v = genExpr(*init->kids[0], ft);
+      const Node &fv = *init->kids[0];
+      bool nested = own && fv.kind == NodeKind::RecordLit;
+      ownsArrays_ = nested;
+      R v = genExpr(fv, ft);
+      ownsArrays_ = false;
       if (!v) return v;
-      R c = coerce(*v, ft, *init->kids[0]);
+      R c = coerce(*v, ft, fv);
       if (!c) return c;
       // An array field is the record's own: one read from a mutable local
-      // is copied, so a later write to the local does not reach it.
-      const Node &fv = *init->kids[0];
-      if (auto at = mlir::dyn_cast<ArrayType>(ft);
-          at && !contract_ && !ghost_ && fv.kind == NodeKind::Name)
+      // is copied, so a later write to the local does not reach it. A
+      // mutable record's are copied from anywhere, so a write to the record
+      // does not reach what it was built from (#1770).
+      if (own && !contract_ && !ghost_) {
+        if (!nested && !makesArrays(fv))
+          c->value = ownArrays(loc(fv), c->value);
+      } else if (auto at = mlir::dyn_cast<ArrayType>(ft);
+                 at && !contract_ && !ghost_ && fv.kind == NodeKind::Name)
         if (BindingPtr fb = lookup(fv.text); fb && fb->writable && !fb->isParam) {
           Value storage = create<RegionOp>(loc(fv), at);
           create<CopyOp>(loc(fv), c->value, storage);
@@ -19222,8 +19585,9 @@ class Gen {
   }
 
   // `(a, b)` where no tuple type is expected: its type is the tuple of its
-  // elements' types (ADR 0112).
-  R genTuple(const Node &n, const std::string &generic) {
+  // elements' types (ADR 0112). `own` is genRecordLit's: whether each array
+  // needs storage of the tuple's own.
+  R genTuple(const Node &n, const std::string &generic, bool own) {
     llvm::SmallVector<Value> fields;
     llvm::SmallVector<Type> types;
     std::vector<std::tuple<std::string, const Node *, Value>> sources;
@@ -19231,6 +19595,8 @@ class Gen {
       R v = genExpr(*f->kids[0], Type());
       if (!v)
         return v;
+      if (own && !contract_ && !ghost_ && !makesArrays(*f->kids[0]))
+        v->value = ownArrays(loc(*f->kids[0]), v->value);
       fields.push_back(v->value);
       types.push_back(v->type);
       sources.emplace_back(f->text, f->kids[0].get(), v->value);
@@ -19272,11 +19638,15 @@ class Gen {
           return std::nullopt;
     }
     bool saved = inFieldChain_;
-    inFieldChain_ =
-        n.kids[0]->kind == NodeKind::Name || n.kids[0]->kind == NodeKind::Field;
+    bool temp = temporary(*n.kids[0]);
+    inFieldChain_ = !temp && (n.kids[0]->kind == NodeKind::Name ||
+                              n.kids[0]->kind == NodeKind::Field);
     R obj = genExpr(*n.kids[0], Type());
     inFieldChain_ = saved;
     if (!obj) return obj;
+    // A field read off a temporary leaves the rest of it to be dropped.
+    if (temp && droppable(obj->type) && !types_.isVariant(obj->type))
+      return withOwned(n, *obj, expected);
     unconsume(*n.kids[0]);
     auto rt = mlir::dyn_cast<RecordType>(obj->type);
     if (!rt || types_.isVariant(rt))
@@ -19368,6 +19738,14 @@ class Gen {
       contract_ = false;
     if (!c)
       return std::nullopt;
+    // Whether the slot still holds a value is a fact the prover has, so the
+    // field's old one cannot be dropped here (#1709).
+    if (droppable(ft) && !contract_ && !ghost_)
+      return fail(place,
+                  cat("'.", place.text,
+                      "' holds a value with a 'drop', which "
+                      "this would write over in place: move the element out, "
+                      "change it, and store it back whole"));
     Location l = loc(n);
     Value old = create<LoadOp>(l, rt, b->value, *idx);
     llvm::SmallVector<Value> fields;
@@ -19518,6 +19896,8 @@ class Gen {
         contract_ = false;
       if (!c)
         return std::nullopt;
+      if (!specValue && !rt.isLentField(*i) && !dropOverwritten(b, place, ft))
+        return std::nullopt;
       // The field holds a value again, as a moved local does once it is
       // assigned (#1225).
       std::string key = place.text;
@@ -19529,6 +19909,10 @@ class Gen {
             it->first.second[key.size()] == '.')
           moved_.erase(it->second);
       Location l = loc(n);
+      // Copied, as a whole record assigned is: `w.y <- w.x` leaves the two
+      // apart (#1770).
+      if (!specValue && !contract_ && !ghost_)
+        c->value = ownArrays(l, c->value);
       llvm::SmallVector<Value> fields;
       for (auto [j, name] : llvm::enumerate(rt.getFieldNames()))
         fields.push_back(j == *i ? c->value
@@ -19606,13 +19990,15 @@ class Gen {
       if (!v) return v;
       R c = coerce(*v, b->type, valueNode);
       if (!c) return c;
+      if (!emptiesBox(valueNode) && !dropOverwritten(b, place, b->type))
+        return std::nullopt;
       // The arrays a record holds are copied into storage of this
       // assignment's own: an array a call made in a loop lives in storage
       // the next iteration's call reuses, and the local outlives it.
       if (outlivesLoop(b, valueNode))
         return std::nullopt;
       b->value = contract_ || ghost_ ? c->value : ownArrays(loc(n), c->value);
-      debugName(b->value, b->name, b->type);
+      debugName(b->value, b->name, b->type, &n);
       addLenders(b->lenders, lendersBack(b, valueNode));
       rebound(b, valueNode);
       moved_.erase(b);  // a moved local holds a value again
@@ -19905,8 +20291,9 @@ class Gen {
       return false;
     if (isLinear(t) || hasDrop(t))
       return true;
+    // A variant's fields are its tag and its constructors' payloads.
     auto rt = mlir::dyn_cast<RecordType>(t);
-    if (!rt || types_.isVariant(rt))
+    if (!rt)
       return false;
     for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
       if (!rt.isLentField(i) && owning(f))
@@ -19932,7 +20319,7 @@ class Gen {
   // as `p` and `{_0, at}` for `p.0.at`; null for any other expression.
   BindingPtr placeOf(const Node &n, std::vector<std::string> &path) {
     if (n.kind == NodeKind::Name) {
-      if (!n.flags.empty() || n.text.find('#') != std::string::npos)
+      if (!n.flags.empty() || internalName(n.text))
         return nullptr;
       return lookup(n.text);
     }
@@ -21839,11 +22226,29 @@ class Gen {
     return false;
   }
 
+  // Whether `name` is one irgen makes for a value whose owner is another
+  // binding, or that nothing owns, such as `#match0`. A name a quote binds,
+  // `x#derive`, is a local like any other, and so is `#own0`, which irgen
+  // gives a value the source leaves without a name (ownedName).
+  static bool internalName(llvm::StringRef name) {
+    return name.starts_with("#") && !name.starts_with("#own");
+  }
+
+  // A fresh name for a value that the source gives none, such as what `_`
+  // matches or a temporary, but that its scope owns and so drops.
+  std::string ownedName() { return cat("#own", matchCounter_++); }
+
+  // Whether a local of type `t` is dropped at the end of its scope: `t`
+  // has a drop, or holds something that does (ADR 0072).
+  bool droppable(Type t) {
+    return t && !isLinear(t) && !isRefType(t) && (hasDrop(t) || dropsFields(t));
+  }
+
   bool needsDrop(const BindingPtr &b) {
     // A ref's `drop` only ends its loan where the reader can see it, so it
     // is called only when written: an implicit one at the end of its scope
     // would keep the loan alive to there.
-    return !contract_ && !ghost_ && b->name.find('#') == std::string::npos &&
+    return !contract_ && !ghost_ && !internalName(b->name) &&
            b->type != dropping_ && !isRefType(b->type) && b->refMode.empty() &&
            !b->borrowedPart && (hasDrop(b->type) || dropsFields(b->type));
   }
@@ -21857,12 +22262,11 @@ class Gen {
   // Whether a `t` with no drop of its own holds a field that has one, in
   // it or in a record field of it: such a value is dropped by dropping
   // those fields (ADR 0072, section 3), so it owns them as a value with a
-  // drop does (#1241). A @linear value is consumed instead, and a variant
-  // is taken apart by `match`.
+  // drop does (#1241). A variant holds the payload of its constructor
+  // (#1703). A @linear value is consumed instead.
   bool dropsFields(Type t) {
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
-    if (!rt || types_.isVariant(rt) || copied(t) || hasDrop(t) || isLinear(t) ||
-        isRefType(t))
+    if (!rt || copied(t) || hasDrop(t) || isLinear(t) || isRefType(t))
       return false;
     for (auto [j, ft] : llvm::enumerate(rt.getFieldTypes()))
       if (!rt.isSpecField(j) && !rt.isLentField(j) &&
@@ -21872,7 +22276,8 @@ class Gen {
   }
 
   // The paths of the fields `dropsFields` finds in `t`, in declaration
-  // order, depth first, as the drop walk visits them (ADR 0072).
+  // order, depth first, as the drop walk visits them (ADR 0072). A field
+  // that is a variant is one place, whose tag its drop reads.
   void droppedFields(Type t, std::vector<std::string> &path,
                      std::vector<std::vector<std::string>> &out) {
     auto rt = mlir::cast<RecordType>(t);
@@ -21881,7 +22286,7 @@ class Gen {
       if (rt.isSpecField(j) || rt.isLentField(j))
         continue;
       path.push_back(name.getValue().str());
-      if (hasDrop(ft))
+      if (hasDrop(ft) || (dropsFields(ft) && types_.isVariant(ft)))
         out.push_back(path);
       else if (dropsFields(ft))
         droppedFields(ft, path, out);
@@ -21922,37 +22327,137 @@ class Gen {
   // record with no drop of its own drops each field that has one instead,
   // `drop x.b; drop x.c.d`, each where it was not moved out (#1241).
   const Node &dropNode(const BindingPtr &b, syntax::SourceLoc at) {
-    const std::string &name = b->name;
-    if (!hasDrop(b->type)) {
-      std::vector<std::string> path;
-      std::vector<std::vector<std::string>> fields;
-      droppedFields(b->type, path, fields);
-      auto seq = syntax::makeNode(NodeKind::Sequence, at);
-      for (const std::vector<std::string> &f : fields) {
-        auto place = syntax::makeNode(NodeKind::Name, at, name);
-        Type ft = b->type;
-        for (const std::string &x : f) {
-          auto rt = mlir::cast<RecordType>(ft);
-          ft = rt.getFieldTypes()[*rt.fieldIndex(x)];
-          auto fld = syntax::makeNode(NodeKind::Field, at, x);
-          fld->add(std::move(place));
-          place = std::move(fld);
-        }
-        auto call = syntax::makeNode(NodeKind::Apply, at);
-        call->flags = "drop";
-        call->add(syntax::makeNode(NodeKind::Name, at, dropFor(ft)));
-        call->add(std::move(place));
-        seq->add(std::move(call));
+    return dropNode(syntax::makeNode(NodeKind::Name, at, b->name), b->type);
+  }
+
+  // The same for any place of type `t`, such as a field.
+  const Node &dropNode(syntax::NodePtr place, Type t) {
+    syntax::SourceLoc at = place->loc;
+    // `drop place`, or for a variant with no drop of its own, `#walk
+    // place`, which drops the payload it holds (dropPlace).
+    auto dropCall = [&](syntax::NodePtr of, Type ot) {
+      std::string fn = dropFor(ot);
+      auto call = syntax::makeNode(NodeKind::Apply, at);
+      call->flags = "drop";
+      call->add(
+          syntax::makeNode(NodeKind::Name, at, fn.empty() ? "#walk" : fn));
+      call->add(std::move(of));
+      return call;
+    };
+    if (hasDrop(t) || types_.isVariant(t))
+      return *keep(dropCall(std::move(place), t));
+    std::vector<std::string> path;
+    std::vector<std::vector<std::string>> fields;
+    droppedFields(t, path, fields);
+    auto seq = syntax::makeNode(NodeKind::Sequence, at);
+    for (const std::vector<std::string> &f : fields) {
+      syntax::NodePtr part = syntax::clone(*place);
+      Type ft = t;
+      for (const std::string &x : f) {
+        auto rt = mlir::cast<RecordType>(ft);
+        ft = rt.getFieldTypes()[*rt.fieldIndex(x)];
+        auto fld = syntax::makeNode(NodeKind::Field, at, x);
+        fld->add(std::move(part));
+        part = std::move(fld);
       }
-      if (seq->kids.size() == 1)
-        return *keep(std::move(seq->kids[0]));
-      return *keep(std::move(seq));
+      seq->add(dropCall(std::move(part), ft));
     }
-    auto call = syntax::makeNode(NodeKind::Apply, at);
-    call->flags = "drop";
-    call->add(syntax::makeNode(NodeKind::Name, at, dropFor(b->type)));
-    call->add(syntax::makeNode(NodeKind::Name, at, name));
-    return *keep(std::move(call));
+    if (seq->kids.size() == 1)
+      return *keep(std::move(seq->kids[0]));
+    return *keep(std::move(seq));
+  }
+
+  // Drops the value `v` of a temporary, whose last use has passed (#1708).
+  bool dropTemporary(const TV &v, syntax::SourceLoc at) {
+    pushScope();
+    BindingPtr b = bind(ownedName(), v.value, v.type, false);
+    bool ok = !needsDrop(b) || genExpr(dropNode(b, at), unitType());
+    popScope();
+    return ok;
+  }
+
+  // Whether `n` is the empty box that the `take` and `consume` of a box
+  // over a concept leave behind (Boxes.cpp): they have just moved the
+  // object out, so the assignment writes over nothing.
+  bool emptiesBox(const Node &n) {
+    if (n.kind != NodeKind::Apply || n.kids[0]->kind != NodeKind::Name)
+      return false;
+    for (const sema::FuncSig *f : overloadSet(n.kids[0]->text))
+      if (f->item && boxOp(*f->item).kind == BoxOp::Empty)
+        return true;
+    return false;
+  }
+
+  // Drops what the mutable local or parameter `b` holds, or its field
+  // `field`, before an assignment writes over it (#1709). An `out`
+  // parameter holds nothing yet, a borrowed one that is `mutable` is a
+  // copy whose value its caller still owns, and what was moved out is not
+  // there.
+  bool dropOverwritten(const BindingPtr &b, const Node &place, Type t) {
+    if (writingBack_ || contract_ || ghost_ || !needsDrop(b) || !droppable(t) ||
+        (b->isParam && !sema::hasModifier(b->modifiers, "moved") &&
+         !sema::hasModifier(b->modifiers, "inout")))
+      return true;
+    if (auto m = moved_.find(b); m != moved_.end()) {
+      if (!m->second.maybe)
+        return true;
+      fail(place, cat("'", b->name,
+                      "' is consumed on only some paths to here, so whether "
+                      "to drop the value this assignment writes over is "
+                      "unknown; consume it on every path, or on none"));
+      return false;
+    }
+    // An `inout` parameter is not the function's to move, but the value it
+    // holds is, once another takes its place.
+    auto p = parts_.lower_bound({b.get(), ""});
+    if (p == parts_.end() || p->first.first != b.get()) {
+      Value old = b->value;
+      if (place.kind == NodeKind::Field)
+        old = create<FieldOp>(loc(place), t, old, b_.getStringAttr(place.text));
+      return dropTemporary({old, t}, place.loc);
+    }
+    return genExpr(dropNode(syntax::clone(place), t), unitType()).has_value();
+  }
+
+  // The call an exit's drop makes, `drop place`, or for `#walk place` the
+  // `match` that takes the variant apart: each arm owns the payload it
+  // binds, so the end of the arm drops it by its own type (ADR 0072,
+  // section 2).
+  R dropPlace(const Node &call) {
+    if (call.kids[0]->text != "#walk")
+      return genApply(call, Type());
+    const Node &place = *call.kids[1];
+    std::vector<std::string> path;
+    BindingPtr b = placeOf(place, path);
+    if (!b)
+      return fail(call, "internal error: a drop of no place");
+    Type t = b->type;
+    for (const std::string &f : path) {
+      auto rt = mlir::cast<RecordType>(t);
+      t = rt.getFieldTypes()[*rt.fieldIndex(f)];
+    }
+    syntax::SourceLoc at = call.loc;
+    auto m = syntax::makeNode(NodeKind::Match, at);
+    m->add(syntax::clone(place));
+    auto arm = [&](syntax::NodePtr pat) {
+      auto a = syntax::makeNode(NodeKind::Arm, at);
+      a->add(std::move(pat));
+      a->add(syntax::makeNode(NodeKind::Unit, at));
+      m->add(std::move(a));
+    };
+    bool rest = false;
+    for (const sema::Ctor *c : types_.ctorsOf(t)) {
+      if (!droppable(c->payload)) {
+        rest = true;
+        continue;
+      }
+      auto pat = syntax::makeNode(NodeKind::PCtor, at, c->name);
+      pat->add(syntax::makeNode(NodeKind::PVar, at, ownedName()));
+      arm(std::move(pat));
+    }
+    if (rest)
+      arm(syntax::makeNode(NodeKind::PVar, at, "_"));
+    return genExpr(*keep(std::move(m)), unitType());
   }
 
   // An exit's drop: nothing where the value was consumed on the way, the
@@ -21977,10 +22482,10 @@ class Gen {
     call->flags.clear();
     const Node &c = *keep(std::move(call));
     if (m == moved_.end())
-      return genApply(c, Type());
+      return dropPlace(c);
     Move was = m->second;
     moved_.erase(m);
-    R r = genApply(c, Type());
+    R r = dropPlace(c);
     moved_[b] = was;
     return r;
   }
@@ -22024,7 +22529,7 @@ class Gen {
     const Node &c = *keep(std::move(call));
     // The drop runs at an exit, which the code after it does not follow.
     std::map<BindingPtr, Move> saved = moved_;
-    R r = genApply(c, Type());
+    R r = dropPlace(c);
     moved_ = std::move(saved);
     return r;
   }
@@ -22761,7 +23266,7 @@ class Gen {
                                                const Node &at) {
     for (const auto &scope : scopes_)
       for (const auto &[name, x] : scope)
-        if (x != b && name.find('#') == std::string::npos &&
+        if (x != b && !internalName(name) &&
             (std::any_of(x->refs.begin(), x->refs.end(),
                          [&](const auto &r) { return r.second == b; }) ||
              (!x->refMode.empty() && x->refMode == "inout" &&
@@ -22776,7 +23281,7 @@ class Gen {
                                                  const Node &at) {
     for (const auto &scope : scopes_)
       for (const auto &[name, x] : scope)
-        if (x != b && name.find('#') == std::string::npos &&
+        if (x != b && !internalName(name) &&
             llvm::find(x->lenders, b) != x->lenders.end())
           if (const Node *use = usedAfter(x, at)) return {x, use};
     return {nullptr, nullptr};
@@ -23552,8 +24057,8 @@ class Gen {
       return true;
     for (const auto &scope : scopes_)
       for (const auto &[name, x] : scope) {
-        if (x == b || name.find('#') != std::string::npos ||
-            (!writes && !x->writable) || !llvm::is_contained(x->lenders, b))
+        if (x == b || internalName(name) || (!writes && !x->writable) ||
+            !llvm::is_contained(x->lenders, b))
           continue;
         const Node *use = usedAfter(x, at);
         if (!use)
@@ -23665,7 +24170,7 @@ class Gen {
   // A use of a linear local, or of one with a drop, as a value consumes
   // it, unless the use turns out to be a borrow (`unconsume`).
   void consumeValue(const BindingPtr &b, const Node &n) {
-    if (contract_ || ghost_ || n.text.find('#') != std::string::npos)
+    if (contract_ || ghost_ || internalName(n.text))
       return;
     // An atomic cell is a place: copying one would not be atomic, so a use
     // as a value moves it (ADR 0052, section 1).
@@ -23809,7 +24314,7 @@ class Gen {
   // every path.
   bool consumed(const BindingPtr &b, syntax::SourceLoc at) {
     // Contracts and ghost code describe values; they consume nothing.
-    if (contract_ || ghost_ || b->name.find('#') != std::string::npos)
+    if (contract_ || ghost_ || internalName(b->name))
       return true;
     // A ref binder refers to its lender's element, which the lender still
     // owns.
@@ -23929,24 +24434,28 @@ class Gen {
       b_.setInsertionPointToEnd(thenBlock.get());
       std::map<BindingPtr, Move> movedBefore = moved_;
       pushScope();
-      R t = genExpr(thenNode, expected);
+      R t = [&] {
+        DebugRegion region(debugRegion_, &thenNode);
+        return genExpr(thenNode, expected);
+      }();
       popScope();
       if (!t) return t;
       tv = *t;
       thenVars = values(vars);
-      setValues(vars, before);
+      restoreValues(vars, before);
       std::map<BindingPtr, Move> movedThen = std::move(moved_);
       moved_ = std::move(movedBefore);
       if (elseNode) {
         b_.setInsertionPointToEnd(elseBlock.get());
         pushScope();
+        DebugRegion region(debugRegion_, elseNode);
         R e = genExpr(*elseNode, expected ? expected : tv.type);
         popScope();
         if (!e) return e;
         ev = *e;
       }
       elseVars = values(vars);
-      setValues(vars, before);
+      restoreValues(vars, before);
       mergeMoves(movedThen);
     }
 
@@ -23991,6 +24500,7 @@ class Gen {
                        std::move(elseBlock));
     size_t first = isUnit(rt) ? 0 : 1;
     setValues(vars, ifOp.getResults().drop_front(first));
+    debugMerged(vars, ifOp, elseNode ? *elseNode : thenNode);
     if (isUnit(rt)) return unit();
     return TV{ifOp.getResult(0), rt};
   }
@@ -26190,6 +26700,7 @@ class Gen {
         enterLoop(l, body);
       LoopScope inLoop(frames_);
       Deeper deeper(loopDepth_);
+      DebugRegion region(debugRegion_, &body);
       R r = ok ? genExpr(body, Type()) : std::nullopt;
       if (r && !checkLoopMoves()) r = std::nullopt;
       if (r && !mustUse(*r, body)) r = std::nullopt;
@@ -28200,6 +28711,7 @@ class Gen {
           enterLoop(l, body);
           LoopScope inLoop(frames_);
           Deeper deeper(loopDepth_);
+          DebugRegion region(debugRegion_, &body);
           R r = genExpr(body, Type());
           if (r && !checkLoopMoves()) r = std::nullopt;
           if (r && !mustUse(*r, body)) r = std::nullopt;
@@ -29755,6 +30267,9 @@ class Gen {
                       !constantElements(valueNode);
       ownStorage = isMut || computed || isSpecLet || isZeros(valueNode);
     }
+    // A pattern's `inout` binder is a loan of its source, not a copy.
+    bool ownsRecord = sema::hasModifier(modifiers, "mutable") && !contract_ &&
+                      !ghost_ && !isSpecLet && !refLets_.count(&n);
     R v;
     if (ownStorage && isSpecLet) {
       // Its value is specification, which may read other spec state, and
@@ -29776,7 +30291,9 @@ class Gen {
       const Node *savedRefLet = refLet_;
       if (valueNode.kind == NodeKind::Index)
         refLet_ = &valueNode;
+      ownsArrays_ = ownsRecord && valueNode.kind == NodeKind::RecordLit;
       v = genExpr(valueNode, declared);
+      ownsArrays_ = false;
       refLet_ = savedRefLet;
       // Arrays are values: a local bound to another array's storage, a
       // name or a field of one, gets a copy, so a later write to the
@@ -29789,6 +30306,11 @@ class Gen {
         v = TV{storage, at};
         ownStorage = true;
       }
+      // So is a record's array: a write to one of a `mutable` record
+      // reaches nothing the record was built from (#1770).
+      if (v && ownsRecord && valueNode.kind != NodeKind::RecordLit &&
+          !makesArrays(valueNode))
+        v->value = ownArrays(loc(valueNode), v->value);
     }
     if (!v) return v;
     if (declared) {
@@ -29815,7 +30337,7 @@ class Gen {
     pushScope();
     BindingPtr b =
         bind(n.text, v->value, v->type, sema::hasModifier(modifiers, "mutable"));
-    debugName(v->value, n.text, v->type);
+    debugName(v->value, n.text, v->type, &n, &valueNode);
     // `| Some f -> f y` on an `option (u8 -> u8)`: the payload is a
     // reference of no contract, called through the bare arrow.
     if (auto ft = mlir::dyn_cast<mlir::FunctionType>(v->type);
@@ -30464,7 +30986,8 @@ mlir::OwningOpRef<mlir::ModuleOp>
 generateOnce(const syntax::Node &program, std::string_view filename,
              mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
              const Options &options,
-             std::vector<TypeTheoryReq> *discoveredTypeTheories = nullptr);
+             std::vector<TypeTheoryReq> *discoveredTypeTheories = nullptr,
+             bool copies = true);
 mlir::OwningOpRef<mlir::ModuleOp>
 generateWithTypeTheories(const syntax::Node &program, std::string_view filename,
                          mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
@@ -30882,7 +31405,7 @@ mlir::OwningOpRef<mlir::ModuleOp>
 generateOnce(const syntax::Node &program, std::string_view filename,
              mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
              const Options &options,
-             std::vector<TypeTheoryReq> *discoveredTypeTheories) {
+             std::vector<TypeTheoryReq> *discoveredTypeTheories, bool copies) {
   // Region parameters (ADR 0042, step 2) are erased into marks first.
   syntax::NodePtr erased;
   RegionInfo regions;
@@ -30915,8 +31438,10 @@ generateOnce(const syntax::Node &program, std::string_view filename,
   if (hasTheories(source)) {
     syntax::NodePtr flat = syntax::clone(source);
     TheoryInfo info;
+    info.copies = copies;
     flattenTheories(*flat, diags, &info);
     if (diags.hasErrors()) return nullptr;
+    const bool copied = copies && !info.witnesses.empty();
     info.targetOf = std::move(targetOf);
     // Trust grants, `import T trusting`, for --trust-report.
     llvm::SmallVector<mlir::Attribute> grants;
@@ -30929,7 +31454,23 @@ generateOnce(const syntax::Node &program, std::string_view filename,
     gen.setTypeTheoryRequests(discoveredTypeTheories);
     gen.setRegionInfo(regions);
     gen.setTrusted(isTrustedFile(program));
+    const size_t before = diags.count();
+    const size_t requests =
+        discoveredTypeTheories ? discoveredTypeTheories->size() : 0;
     auto module = gen.run(*flat);
+    // A copy in a model only explains a failed goal, and may be refused
+    // where the program is not, such as when it makes a value of a type that
+    // holds the theory's sort (#1807); an error in a function shows again in
+    // its copy too. So only what the program says without them counts.
+    if (copied && diags.count() > before) {
+      diags.truncate(before);
+      if (discoveredTypeTheories)
+        discoveredTypeTheories->erase(discoveredTypeTheories->begin() +
+                                          requests,
+                                      discoveredTypeTheories->end());
+      return generateOnce(program, filename, ctx, diags, options,
+                          discoveredTypeTheories, /*copies=*/false);
+    }
     if (module && !grants.empty())
       (*module)->setAttr("pia.trusting", mlir::ArrayAttr::get(&ctx, grants));
     return module;

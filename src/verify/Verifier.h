@@ -15,6 +15,7 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Location.h"
 #include "sign/Sign.h"
+#include "verify/Budget.h"
 #include "verify/ProofMemory.h"
 
 namespace pia::verify {
@@ -98,6 +99,12 @@ struct Options {
   // Z3 context, and outcomes keep the walk order, so the report does not
   // depend on the number of threads (ADR 0032).
   unsigned jobs = 0;
+  // With one solver thread, solve on the calling thread, which has a stack
+  // of kWorkerStackBytes (verify/Workers.h).
+  bool onCallingThread = false;
+  // What the run may spend in all, and what stops it. Once stopped, the
+  // outcomes are incomplete, so the caller asks the budget first.
+  Budget *budget = nullptr;
   // Test only: megabytes of Z3 terms to hold before solving, so a test can
   // check that a goal costs the same in a large process as in a small one
   // (third_party/z3/qfbv_memory_independent.patch). 0 for none.
@@ -233,6 +240,15 @@ struct AxiomInstance {
   std::vector<ModelValue> values;
 };
 
+// A theory that is not known to tell its sorts' values apart (ADR 0102,
+// section 3): it has a one-point model, which `@allow(trivial_model)`
+// accepts, or the solver could not say.
+struct OnePointModel {
+  std::string theory, where;
+  bool found = false;
+  std::string shown, reason;
+};
+
 struct Stats {
   unsigned goals = 0;        // selected goals
   // The SHA-256 of the manifest file written, sealed if it was; empty when
@@ -307,6 +323,11 @@ struct Stats {
   // Where each axiom with a `requires` applies in its model (ADR 0102, section
   // 2).
   std::vector<AxiomInstance> axiomInstances;
+  // The theories with a one-point model that `@allow(trivial_model)` accepts,
+  // or that the solver could not decide (ADR 0102, section 3), and how many
+  // theories were searched.
+  std::vector<OnePointModel> onePoints;
+  uint64_t theoriesAsked = 0;
 };
 
 // Whether a goal of this kind is written in a contract, rather than raised

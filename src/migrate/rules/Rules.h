@@ -71,6 +71,12 @@ Rule dropWeight();
 // ADR 0102, section 2 (#751): an axiom whose `requires` never holds is an
 // error.
 Rule axiomNeverApplies();
+// ADR 0102, section 3 (#752): a theory with a one-point model is an error
+// unless it says `@allow(trivial_model)`.
+Rule trivialModel();
+
+// #1741: a type's attributes come after it; one before the '=' was ignored.
+Rule typeAttributesAfter();
 
 } // namespace pia::migrate
 

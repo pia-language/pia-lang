@@ -14,6 +14,8 @@ Every theory has the same four parts.
 3. **A proof that uses it.** A lemma or a function contract that the axioms prove.
 4. **A mistake it catches.** A version that is wrong and fails with a counterexample.
 
+Some entries are marked `@allow(trivial_model)`: their axioms also hold when every value of a sort is the same, which piac otherwise reports, since a theory that cannot tell two values apart often says less than it means to ([verifier.md](verifier.md#theories)). These say how values relate and leave open whether any two differ.
+
 Each entry is one program, with the theory, its model and its clients together, so that the documentation test can prove it on its own. A library exports its theory through an interface instead ([Theories across modules](#theories-across-modules)). A client still sees only the theory's axioms, because the model is sealed. The report under each program shows the lines that matter: the client's goals, and the model meeting each axiom. When a theory has a model, a counterexample is found in the model, where everything is concrete, and the report says so: a goal that is false in a model that meets the axioms is not a consequence of them.
 
 An entry also says whether anything in it is **trusted**. A trusted theory has no model that the program can find, so it is declared in a `@trusted` module and imported with `trusting`. Trust covers the whole theory, and the compiler lists every axiom it brings in `piac --trust-report`.
@@ -114,7 +116,7 @@ The counterexample is in the model: from `h = 0`, taking level 3 sets bit 3, and
 <!-- example: order.pia -->
 <!-- expect: fail -->
 ```ocaml
-let theory Order = sig
+let theory Order @allow(trivial_model) = sig
   let sort event
   let spec po : (a : event) -> (b : event) -> bool        \ program order, one thread
   let spec rf : (w : event) -> (r : event) -> bool        \ r reads the value w stored
@@ -183,7 +185,7 @@ Failure budgets, retries and randomised algorithms are arguments about probabili
 
 <!-- example: prob.pia -->
 ```ocaml
-let theory Prob = sig
+let theory Prob @allow(trivial_model) = sig
   let sort event
   let spec pr : (e : event) -> real
   let spec either : (a : event) -> (b : event) -> event
@@ -228,7 +230,7 @@ To be proved on its own, this program repeats `Prob` and its model, and declares
 ```ocaml
 @trusted
 
-let theory Prob = sig
+let theory Prob @allow(trivial_model) = sig
   let sort event
   let spec pr : (e : event) -> real
   let spec either : (a : event) -> (b : event) -> event
@@ -278,6 +280,7 @@ let lemma two_replicas : unit
 ```console
 $ piac --verify --trust-report --why ideal.pia
 ideal.pia:37:3: the theory 'Ideal' is consistent: the solver found a witness, a model of its axioms
+ideal.pia:3:1: the theory 'Prob' has a one-point model, allowed by '@allow(trivial_model)': Prob.pr _ = 1/2
 ideal.pia:42:1: trusting the theory 'Ideal'
 ideal.pia:37:3: trusted: the axiom 'Ideal.independent', since the theory 'Ideal' has no model
   used by: ideal.pia:46:3
@@ -298,7 +301,7 @@ A controller must do something safe when its inputs cannot be trusted. Which com
 ```ocaml
 let command = type | Fill | Hold
 
-let theory Tank = sig
+let theory Tank @allow(trivial_model) = sig
   let sort plant
   let spec safe : (p : plant) -> bool
   let spec allows : (p : plant) -> (c : command) -> bool
@@ -460,7 +463,7 @@ conn.pia:3:1: proved: the model 'conn_states' gives the sort 'machine<"conn", co
 ```ocaml
 let conn_state = type | Closed | Open | Draining
 
-let theory Conn = sig
+let theory Conn @allow(trivial_model) = sig
   let sort conn
   let spec at : (c : conn) -> conn_state
   let spec shutdown : (c : conn) -> conn
@@ -910,8 +913,10 @@ A theory can take types, `let theory S = let (t : type) => sig ... end`, the way
 ```ocaml
 let theory S = let (t : type) => sig
   let sort set
+  let spec empty : set
   let spec mem : (s : set) -> (x : t) -> bool
   let spec ins : (s : set) -> (x : t) -> set
+  let axiom empty_mem (x : t) ensures mem empty x = false
   let axiom ins_mem (s : set) (x : t) ensures mem (ins s x) x
   let axiom ins_keeps (s : set) (x : t) (y : t)
     requires mem s y
@@ -920,6 +925,7 @@ end
 
 let model flag : S = struct
   let sort set = bool
+  let spec empty : set = false
   let spec mem (s : set) (x : t) : bool = s
   let spec ins (s : set) (x : t) : set = true
 end
@@ -1063,6 +1069,8 @@ stack.pia:21:7: failed: case 4: 'Stack.push_depth' does not hold of the foreign 
 ## Writing a theory
 
 - **Write the model first.** If no model is easy to write, the axioms may say more than you mean. A theory without a model needs `@trusted`, and every user must import it with `trusting`. Keep trusted axioms in a theory of their own, as `Pia.Rand.Ideal` does, since trust covers a whole theory. A model can also live in another module, found by the ADL rule, which suits a theory with several implementations.
+- **Say how values differ.** Give the theory a value to start from and axioms that move away from it, such as `size empty = 0` and `size (push s v) = size s + 1`. If the axioms hold when each sort has one value, piac reports `trivial_model`.
+- **State what must not follow.** A `@refutable` lemma fails when its claim follows from the axioms, so a theory that is meant to leave something open, as `Target` leaves the page size, stays that way when an axiom is added.
 - **Prefer functions into decided theories.** The units theory maps dimensions to integers instead of stating group laws. Axioms that only relate a function's value to its arguments' values give Z3 nothing to loop on.
 - **Check the triggers.** `piac --verify-stats` shows the trigger chosen for every axiom. An axiom should fire only on the terms it is about.
 - **Seal on purpose.** Clients prove from the axioms only. A fact that is true in the model but not stated as an axiom is a fact clients cannot use, as the happens-before entry shows, and that is usually what you want.
