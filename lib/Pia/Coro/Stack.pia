@@ -1,0 +1,56 @@
+(* Pia.Coro.Stack (ADR 0119, section 2): the arithmetic of stack bounds. A
+   recursive function's bound counts its frames, `costs stack <= frames
+   (height t) (frame visit)`, where the height goes down by one at each
+   call. `frames n f` is n frames of f bytes, saturating at the largest
+   usize. It is @opaque, so a caller's goals stay linear: they move
+   through it by `frames_step`, which takes one frame off, and
+   `frames_mono`, never by multiplying. *)
+module Pia.Coro.Stack : Frames
+
+interface Frames = sig
+  (** The bytes of n frames of f bytes each. *)
+  let spec frames : (n : usize) -> (f : usize) -> usize
+  let lemma frames_zero : (f : usize) -> unit
+    ensures frames 0 f = 0
+  let lemma frames_one : (f : usize) -> unit
+    ensures frames 1 f = f
+  (** One call deeper is one frame more. *)
+  let lemma frames_step : (n : usize) -> (f : usize) -> unit
+    requires n >= 1
+    ensures frames n f = f +| frames (n - 1) f
+  (** A smaller measure needs no more stack. *)
+  let lemma frames_mono : (m : usize) -> (n : usize) -> (f : usize) -> unit
+    requires m <= n
+    ensures frames m f <= frames n f
+    decreases n
+  (** What a recursive function asks at a call: its own frame and the
+      callee's, whose measure m is smaller, fit in its bound. *)
+  let lemma frames_call : (m : usize) -> (n : usize) -> (f : usize) -> unit
+    requires m < n
+    ensures f +| frames m f <= frames n f
+end
+
+let spec frames (n : usize) (f : usize) : usize @opaque
+  decreases n
+= if n = 0 then 0 else f +| frames (n - 1) f
+
+let lemma frames_zero (f : usize) : unit
+  with frames
+= ()
+
+let lemma frames_one (f : usize) : unit
+  with frames
+= assert frames 0 f = 0
+
+let lemma frames_step (n : usize) (f : usize) : unit
+  with frames
+= ()
+
+let lemma frames_mono (m : usize) (n : usize) (f : usize) : unit
+  decreases n
+  with frames
+= if m >= 1 then frames_mono (m - 1) (n - 1) f
+
+let lemma frames_call (m : usize) (n : usize) (f : usize) : unit
+= frames_step n f;
+  frames_mono m (n - 1) f

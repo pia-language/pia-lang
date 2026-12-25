@@ -1,0 +1,18 @@
+(* `piac --link` refuses bitcode compiled before its goals were proved
+   (#1690). `half`'s postcondition is false for every odd `x`, which
+   `--emit=obj` reports; `--emit=goals --as-obj` compiles it on the
+   assumption that it holds, so nothing may link it until
+   `--check-proofs` finds a proof (tools/pia-solve/check_proofs_test.sh).
+// RUN: not piac --emit=obj -o %t/refused.o %s 2>&1 | FileCheck %s --check-prefix=FALSE
+// RUN: piac --emit=goals --as-obj --goals=%t/m --obj=%t/p.o --bitcode=%t/p.bc -o %t/g %s
+// RUN: not piac --link -o %t/linked.o %t/p.bc 2>&1 | FileCheck %s --check-prefix=LINK
+// RUN: not piac --check-proofs %t/p.o --goals=%t/m --proofs=%t/m --bitcode-from=%t/p.bc -o %t/c.o 2>&1 | FileCheck %s --check-prefix=USAGE
+// FALSE: link_pending.pia:[[#]]:3: failed: the postcondition holds
+// LINK: p.bc: the program was compiled before its goals were proved, and no proof of them was checked; run piac --check-proofs with --bitcode-from= and --bitcode=, and link what it writes
+// USAGE: usage: piac
+*)
+let half (x : u32) : u32
+  ensures result * 2 = x
+= x / 2
+
+let main () : i32 = if half 7 = 3 then 42 else 0

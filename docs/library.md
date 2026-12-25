@@ -28,6 +28,7 @@ The vocabulary types, concepts and algorithms that everything else is built from
 | [`Pia.Simd`](../lib/Pia/Simd.pia) | `simd t k`, a vector of `k` lanes whose widths depend on the target (`supports t k`, `natural t`), and its ops `splat`, `lane`, `with_lane`, `load`, `store`, `plus`, `minus`, `times`, `over`, `fma`, `min`, `max` and `sum`, and on integer lanes `wrap_plus`, `wrap_minus` and `wrap_times`, each proved on its lanes, with each float lane's rounding error against real arithmetic (`rounded`, `fused`), and lowered to MLIR `vector` by a trusted `@lower` ([ADR 0087](adr/0087-simd-vectors-as-a-library-type.md)) |
 | [`Pia.Math.Cost`](../lib/Pia/Math/Cost.pia) | `sadd`, a sum that saturates at the largest `usize` as cost counters do, and `scan n w`, what n steps of `1 + w` each cost, for bounds that grow with what keys cost to compare; `scan` is opaque, so a goal moves through it by `scan_step` and `scan_mono` ([ADR 0062](adr/0062-cost-bounds-in-contracts.md)); `total n c`, the saturating sum of `c j` for `j` below `n`, for a cost that changes from step to step, with `total_zero`, `total_step`, `total_mono` and `total_scan` ([ADR 0128](adr/0128-dependent-types-checked-by-z3.md)); `top xs n c`, the largest `c` of the first n elements, and `runs xs a m i c` and `steps xs a m i c`, the calls and iterations of the first i steps of a search over the m elements of xs from a, where c is each element's compare cost, with `runs_zero`, `runs_step`, `runs_top`, `steps_top` and `runs_same`, which the B+ tree's row searches are bounded by; `scan_call` and `scan_iter` step a loop whose iterations each cost a `scan`, and `sum_le` adds two bounds |
 | [`Pia.Math.Log`](../lib/Pia/Math/Log.pia) | `bits`, `log2` and `clog2` over `usize`, the binary logarithms cost bounds are written with, and their laws as lemmas: halving takes a digit off, and `bits` is monotone; `bits` is opaque, so a goal uses the lemmas ([ADR 0062](adr/0062-cost-bounds-in-contracts.md)) |
+| [`Pia.Coro.Stack`](../lib/Pia/Coro/Stack.pia) | `frames n f`, the bytes of n frames of f bytes, that a recursive function's `costs stack` bound is written with, and its lemmas `frames_zero`, `frames_one`, `frames_step`, `frames_mono` and `frames_call`; opaque, so goals stay linear ([below](#pia-coro-stack), [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)) |
 | [`Pia.Math`](../lib/Pia/Math.pia) | `sqrt` on `f32` and `f64`, proved correctly rounded over its bits and compiled to the hardware instruction by `@lower` ([ADR 0078](adr/0078-pia-lib-ops-with-proved-substitutions.md)) |
 | [`Pia.Time`](../lib/Pia/Time.pia) | C++'s `<chrono>` durations, as types a metaprogram makes over a ratio |
 | [`Pia.Test.Gen`](../lib/Pia/Test/Gen.pia) | Tests generated from a function's contract: boundary values, pairwise rows or covering arrays of strength 3 and 4, rows sampled from a seed, and a specification check and an oracle per case, run cases and examples, and a theory's axioms over its terms ([ADR 0056](adr/0056-tests-generated-from-contracts-and-theories.md), [meta](meta.md#tests-from-contracts)) |
@@ -49,6 +50,31 @@ The vocabulary types, concepts and algorithms that everything else is built from
 | [`Pia.Float.Matvec`](../lib/Pia/Float/Matvec.pia) | A matrix-vector product over a row-major `f32` matrix, each output proved finite and within `dot`'s bound of its row's exact dot product, as the opaque `row_ok` ([ADR 0067](adr/0067-release-0-1-0-a-proved-small-llm.md), [verifier](verifier.md#floats-as-reals)) |
 | [`Pia.Float.MatvecGpu`](../lib/Pia/Float/MatvecGpu.pia) | `Pia.Float.Matvec`'s product on the GPU, one thread per output row, as a `result unit gpu_error` ([ADR 0068](adr/0068-gpu-compute-through-spirv-and-metal.md), step 6). On `Ok` each output is proved finite and within `gamma n` of its row's magnitudes plus `1.01² n flush (bw + bx + 6)` of the exact dot product, the opaque `row_ok`: the bound is proved from the GPU's float model, which may read a subnormal as zero ([verifier](verifier.md#floats-as-reals)). On a target with no Metal it evaluates to `Err Gpu_unavailable`. Each thread sums its row in order through `madd`, one step as a function of three floats, so the row's 84 goals take 20 seconds. `matvec2` and `matvec3` fuse two or three products of one shape against the same vector into one dispatch, thread `r` computing row `r` of each, with `matvec`'s bound on every output. An importer gets the `gpu_error` type with the interface. `Pia.Float.Error` has the step lemmas, `dot_step_device` and `dot_mag_device`, and `flush`, the smallest normal `f32`. |
 | [`Pia.Float.Attention`](../lib/Pia/Float/Attention.pia) | Rotary position embeddings (`rope_freq`, `rope_vec`, `rope`, and `rope_t`, which computes each angle's cosine and sine once for every head), KV cache storage (`kv_store`, time-major, and `kv_store_t`, coordinate-major, which Pia.Llm uses for both caches so that scores and weighted sums run over contiguous memory), and grouped-query attention (`gqa_attention`) over a KV cache, proved finite and bounded independent of sequence length ([ADR 0067](adr/0067-release-0-1-0-a-proved-small-llm.md), [verifier](verifier.md#floats-as-reals)) |
+
+### Stack depth of a recursion { #pia-coro-stack }
+
+`Pia.Coro.Stack.frames n f` is what n frames of f bytes take. A recursive function states its stack bound with it, over the measure that its `decreases` names, and `frames_call m n f` is the step at the recursive call: the caller's frame and the callee's m frames fit in n when m is less ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)). A caller that knows how large the measure can be turns the bound into a constant number of frames with `frames_mono`:
+
+```console
+$ piac --emit=interface -o . lib/Pia/Coro/Stack.pia
+```
+
+<!-- example: depth.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Coro.Stack.Frames { frames, frames_call, frames_mono }
+
+let rec total (n : u32) : u64
+  costs stack <= frames (n + 1) (frame total)
+  decreases n
+= frames_call n (n + 1) (frame total);
+  if n = 0 then 0 else n +| total (n - 1)
+
+let total_byte (n : u8) : u64
+  costs stack <= frame total_byte + frames 256 (frame total)
+= frames_mono (n + 1) 256 (frame total);
+  total n
+```
 
 ### Algorithms
 

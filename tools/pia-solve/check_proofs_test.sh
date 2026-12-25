@@ -1,7 +1,8 @@
 #!/bin/sh
 # piac --check-proofs (ADR 0115, amendment 1). The encode step also compiles
 # the object, pending until --check-proofs finds a signed proof of every goal
-# its manifest lists; no verdicts, unsigned verdicts, a piac that does not
+# its manifest lists, and so is the bitcode, which piac --link refuses until
+# then (#1690); no verdicts, unsigned verdicts, a piac that does not
 # trust the key or a changed manifest leave it pending. One test per file,
 # apart from proofs_test.sh, so none runs near its time budget on macOS
 # (#1523).
@@ -26,18 +27,26 @@ checked() { # $1: name, $2: file
   d="$work/$1-split"
   PIA_BUILDER_KEY=$(cat "$secret") "$piac" --emit=goals --as-obj \
     --signer="$id" --goals="$d/m" --obj="$d/pending.o" \
-    --report="$d/pending.goals" -o "$d/g" "$2" \
+    --bitcode="$d/pending.bc" --report="$d/pending.goals" -o "$d/g" "$2" \
     >/dev/null 2>&1 || fail "$1: piac --emit=goals --obj failed"
   "$cert" dump "$d/pending.o" | grep -q '^manifest pending ' ||
     fail "$1: the encoded object is not pending"
   if "$cert" check "$d/pending.o" >/dev/null 2>&1; then
     fail "$1: pia-cert check links a pending object"
   fi
+  if "$piac" --link -o "$d/pending-linked.o" "$d/pending.bc" 2>"$d/err"; then
+    fail "$1: piac --link took pending bitcode"
+  fi
+  grep -q 'compiled before its goals were proved' "$d/err" ||
+    fail "$1: piac --link refused pending bitcode for another reason: $(cat "$d/err")"
+  [ ! -e "$d/pending-linked.o" ] || fail "$1: piac --link wrote a pending object"
   # No verdicts: every goal is unproved, and nothing is written.
   if "$piac" --check-proofs "$d/pending.o" --goals="$d/m" \
-    --proofs="$work/none" -o "$d/none.o" >/dev/null 2>&1; then
+    --proofs="$work/none" --bitcode-from="$d/pending.bc" \
+    --bitcode="$d/none.bc" -o "$d/none.o" >/dev/null 2>&1; then
     fail "$1: --check-proofs passed with no verdicts"
   fi
+  [ ! -e "$d/none.bc" ] || fail "$1: --check-proofs wrote unchecked bitcode"
   [ ! -e "$d/none.o" ] || fail "$1: --check-proofs wrote an unchecked object"
   # Unsigned verdicts prove nothing either.
   "$solve" -o "$d/unsigned" "$d/g"
@@ -54,6 +63,7 @@ checked() { # $1: name, $2: file
   fi
   "$piac" --check-proofs "$d/pending.o" --goals="$d/m" --proofs="$d/v" \
     --report-from="$d/pending.goals" --report="$d/checked.goals" \
+    --bitcode-from="$d/pending.bc" --bitcode="$d/checked.bc" \
     -o "$d/checked.o" || fail "$1: --check-proofs failed"
   # The released report names each goal's engine as --verify does (#1522).
   "$piac" --verify "$2" 2>/dev/null >"$d/verify.goals" || true
@@ -64,6 +74,20 @@ checked() { # $1: name, $2: file
   "$cert" dump "$d/checked.o" | grep -q '^manifest checked ' ||
     fail "$1: the checked object is not marked checked"
   "$cert" check "$d/checked.o" >/dev/null || fail "$1: pia-cert check refused it"
+  # The checked bitcode links, and what it links to is checked too.
+  "$piac" --link -o "$d/linked.o" "$d/checked.bc" ||
+    fail "$1: piac --link refused checked bitcode"
+  "$cert" dump "$d/linked.o" | grep -q '^manifest checked ' ||
+    fail "$1: the linked object is not marked checked"
+  "$cert" check "$d/linked.o" >/dev/null ||
+    fail "$1: pia-cert check refused the linked object"
+  # Bitcode that is not the pending object's is not marked.
+  if "$piac" --check-proofs "$d/pending.o" --goals="$d/m" --proofs="$d/v" \
+    --bitcode-from="$d/checked.bc" --bitcode="$d/other.bc" \
+    -o "$d/other.o" >/dev/null 2>&1; then
+    fail "$1: --check-proofs marked bitcode that is not pending"
+  fi
+  [ ! -e "$d/other.o" ] || fail "$1: --check-proofs wrote an object without its bitcode"
   [ "$(wc -c <"$d/pending.o")" = "$(wc -c <"$d/checked.o")" ] ||
     fail "$1: checking changed the object's size"
   # A tampered manifest is not found by its hash.

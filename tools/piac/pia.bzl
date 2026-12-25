@@ -132,9 +132,10 @@ def _signed_proofs(ctx, piac, common, inputs, src, obj, bc, goals):
     verdicts; its key is the goal files and pia-solve, so a compiler change
     that leaves the goals byte-identical finds its verdicts in the cache.
     PiaCheck (`piac --check-proofs`, seconds, no front end, no solver)
-    gives the object only if every goal the manifest lists has a signed
-    proof, and the bitcode and report are released only after it. Returns
-    False when there is no builder key, and PiaCompile runs instead."""
+    gives the object, bitcode and report only if every goal the manifest
+    lists has a signed proof; PiaLink refuses bitcode it has not marked
+    checked (#1690). Returns False when there is no builder key, and
+    PiaCompile runs instead."""
     key = ctx.attr._builder_key[BuildSettingInfo].value
     if not key:
         return False
@@ -189,24 +190,15 @@ def _signed_proofs(ctx, piac, common, inputs, src, obj, bc, goals):
             "--proofs=" + verdicts.path,
             "--report-from=" + encoded_goals.path,
             "--report=" + goals.path,
+            "--bitcode-from=" + encoded_bc.path,
+            "--bitcode=" + bc.path,
             "-o",
             obj.path,
         ],
-        inputs = [encoded_obj, encoded_goals, manifests, verdicts],
-        outputs = [obj, goals],
+        inputs = [encoded_obj, encoded_bc, encoded_goals, manifests, verdicts],
+        outputs = [obj, bc, goals],
         mnemonic = "PiaCheck",
         progress_message = "Checking the proofs of %s" % src.short_path,
-    )
-    # PiaCheck writes the report with each goal's engine from its verdict
-    # (#1522). The checked object is an input, so the bitcode comes out
-    # only if it did.
-    ctx.actions.run_shell(
-        command = "cp \"$1\" \"$2\"",
-        arguments = [encoded_bc.path, bc.path],
-        inputs = [encoded_bc, obj],
-        outputs = [bc],
-        mnemonic = "PiaChecked",
-        progress_message = "Releasing the checked bitcode of %s" % src.short_path,
     )
     return True
 

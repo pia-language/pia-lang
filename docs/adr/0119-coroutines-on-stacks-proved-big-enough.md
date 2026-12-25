@@ -240,6 +240,15 @@ Steps 1 to 9 are tracked from #980; step 10 is #979. The stackless coroutines of
 
 Nothing is deferred that leaves a name weaker than it says. Proved stacks without a guard page are not a hollow default: the proof is the guarantee and a guard is extra hardening. Steps 1 and 2 must land together, since a bound unchecked against the object would be a trusted proof.
 
+### As built, steps 1 and 2 (2026-12-24)
+
+- `costs stack <= e` counts the function's own frame, so `e` is the whole need of a call of it. Section 2's `frame g + bound(g)` per callee is this bound of `g`.
+- The verifier proves a bound over `frame f` for every frame size from 16 bytes to 2 GiB. A literal bound, `costs stack <= 512`, has no proof over unknown frames, so it makes no goal and is checked in the object alone, `--verify` saying so.
+- `ReadFrames` counts what a leaf keeps in the red zone in its frame, so the per-target margin of section 3 has only the switch's save area and foreign code to cover.
+- ThinLTO bitcode of a module with stack bounds is refused, since frames would be laid out after the check; `piac --link` checks them again.
+- Until section 6's switch to the system stack is built (step 5), a call of an extern without `@stack(n)` has no bound, which is an error where one is needed.
+- Bounds through function references, boxes and drops, bounds inferred across modules, the evaluated bounds in the certificate and the hidden-cycle lemma come next in steps 1 and 2; until then each is an error, never a guess.
+
 ## Consequences
 
 - Two kinds of coroutine, chosen by what the code does: stackless frames where every suspension is in the function's own body, and stacks where suspensions are deep. Deep suspension needs no colouring, only a capability passed down.

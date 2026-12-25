@@ -1,0 +1,14 @@
+(* Pia.Coro.Stack (ADR 0119, section 2): `frames n f`, n frames of f bytes,
+   and the lemmas a recursive function's stack bound is proved with, each
+   proved here; tests/verify/stack_bounds.pia uses them through the
+   interface.
+// RUN: FileCheck %s < %S/../../lib/Pia/Coro/stack.goals
+// RUN: mkdir -p %t/stack && piac --emit=interface -o %t/stack %S/../../lib/Pia/Coro/Stack.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/stack/Pia.Coro.Stack.Frames.piai
+*)
+
+(* CHECK: 15 proved, 0 failed, 0 skipped
+// IFACE: module Pia.Coro.Stack
+// IFACE: let spec frames : (n : usize) -> (f : usize) -> usize
+// IFACE: let lemma frames_step : (n : usize) -> (f : usize) -> unit requires n >= 1 ensures frames n f = f +| frames (n - 1) f
+*)

@@ -61,7 +61,7 @@ Here is what Claude sees when it sends the first `bump` above, verbatim:
 [1]: error: 1 obligation failed; nothing was committed
 hint: arithmetic is checked at the operands' width: bound the inputs with a range type (int{0..99}) or a requires, or widen with a typed let. (:help facts)
 took 831 ms: verifying 205 ms (preparing 3.4 ms, solving 202 ms), parsing and compiling 626 ms
-goals: 1 from this cell (0 by intervals, 1 by the solver) and 0 re-proved from the environment: 0 proved, 1 failed
+goals: 1 from this cell (0 by intervals, 1 by the solver) and 0 from the environment: 0 proved, 1 failed
 slowest solver goals in this cell:
   202 ms  [1]:1:28 bump: '+' does not overflow u8 (failed, cost 357)
 ```
