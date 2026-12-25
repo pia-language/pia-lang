@@ -75,8 +75,10 @@ struct GoalCost {
   bool mine = false; // the cell's own, not one the environment re-proved
 };
 
-// What proving a cell took. Each cell proves the whole environment again,
-// so the counts cover the cell's own goals and the environment's.
+// What proving a cell took. Each cell verifies the whole environment, so the
+// counts cover the cell's own goals and the environment's. A goal an earlier
+// cell proved is `kept`: the session remembers its proof and does not solve
+// it again.
 struct ProofStats {
   bool verified = false; // false for commands and cells that never got to
                          // the verifier
@@ -85,11 +87,13 @@ struct ProofStats {
   double solveMs = 0;    // wall clock, with goals solved in parallel
   unsigned threads = 0;  // solver threads
   double runMs = 0;      // compiling and running expressions
+  unsigned compiled = 0; // environment functions compiled for that
   unsigned goals = 0;    // every goal in the environment
   unsigned cellGoals = 0, cellIntervals = 0, cellSmt = 0;     // this cell's
   unsigned proved = 0, failed = 0, unproved = 0, allowed = 0; // every goal
-  unsigned smt = 0;            // goals that needed the solver
-  unsigned long long cost = 0; // Z3's resource count over every goal
+  unsigned kept = 0;           // goals a kept proof answered, not solved
+  unsigned smt = 0;            // goals this cell gave the solver
+  unsigned long long cost = 0; // Z3's resource count over those
   // The slowest solver goals, slowest first: up to three of the cell's own,
   // then up to three the environment re-proved.
   std::vector<GoalCost> costliest;
@@ -108,7 +112,12 @@ struct Options {
   std::vector<std::string> allowUnproved;
   meta::Options meta;
   syntax::EmbedOptions embeds;
-  unsigned timeoutMs = 10000; // per obligation
+  // The solver's limits per obligation. The one that decides is Z3's
+  // resource count, as in piac, so whether a goal is proved does not depend
+  // on how busy the machine is; the wall clock is a safety net (#332). The
+  // default lets a hard goal take a minute or so. `:limit` changes it.
+  unsigned rlimit = 200000000; // 0 for none
+  unsigned timeoutMs = 600000;
   // How long a swap waits for running tasks to leave the definitions it
   // changes together (ADR 0031, "Live redefinition").
   unsigned quiesceMs = 2000;

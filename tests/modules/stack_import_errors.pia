@@ -1,0 +1,13 @@
+(* An imported function whose interface states no stack bound has none here,
+   whatever its body is (ADR 0119, section 2).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/stack_leaf.pia
+// RUN: not piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Stack.Leaf.Leaf { free }
+
+(* CHECK: stack_import_errors.pia:[[@LINE+3]]:3: error: the stack bound of 'g' cannot be proved: 'g' calls 'Stack.Leaf.free', which is defined in another module, whose interface states no bound
+*)
+let g (x : u16) : u32
+  costs stack <= 256
+= free x
