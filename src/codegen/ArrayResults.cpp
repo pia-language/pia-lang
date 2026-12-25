@@ -74,8 +74,8 @@ CarryingLoop carryingLoop(mlir::Operation *op) {
 
 // Follows `v` back to the buffers it may be, through the conditionals and
 // inner loops that pass one on.
-void findSources(const CarryingLoop &loop, Value v,
-                 llvm::DenseSet<Value> &seen, Sources &out) {
+void findSources(const CarryingLoop &loop, Value v, llvm::DenseSet<Value> &seen,
+                 Sources &out) {
   if (!seen.insert(v).second)
     return;
   auto follow = [&](Value from) { findSources(loop, from, seen, out); };
