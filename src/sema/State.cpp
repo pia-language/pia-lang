@@ -979,11 +979,12 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   // A body names its own module's functions, and a requirement a concept
   // promises, by their last names alone (`inner x`, not `Middle.inner x`).
   // IRGen finds the function from the types, so here such a name stands for
-  // every function of that last name, unless this module has its own.
+  // every function of that last name, unless the body's module has its own
+  // or the body binds the name to a value.
   auto last = [](const std::string &name) {
     return name.substr(name.rfind('.') + 1);
   };
-  std::set<std::string> own, reaching, bare;
+  std::set<std::string> all, reaching, bare;
   auto reach = [&](const std::string &name) {
     bare.insert(last(name));
     return reaching.insert(name).second;
@@ -991,31 +992,52 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   for (const NodePtr &k : program.kids) {
     if (k->kind != NodeKind::LetItem)
       continue;
-    std::string from = importedFrom(*k);
-    if (from.empty())
-      own.insert(k->text);
-    else if (owners.count(from))
+    all.insert(k->text);
+    if (std::string from = importedFrom(*k); owners.count(from))
       reach(k->text);
   }
-  std::function<bool(const Node &, bool)> mentions = [&](const Node &n,
-                                                         bool imported) {
-    if (n.kind == NodeKind::Quote || n.kind == NodeKind::Interface)
-      return false;
-    if (n.kind == NodeKind::Name && n.flags.empty() &&
-        (reaching.count(n.text) ||
-         ((imported || !own.count(n.text)) && bare.count(n.text))))
+  // `from` is the module of the body `n` is in, empty for this one, and
+  // `bound` the names the body binds.
+  std::map<const Node *, std::set<std::string>> binders;
+  const std::set<std::string> *bound = nullptr;
+  std::function<bool(const Node &, const std::string &)> mentions =
+      [&](const Node &n, const std::string &from) {
+        if (n.kind == NodeKind::Quote || n.kind == NodeKind::Interface)
+          return false;
+        if (n.kind == NodeKind::Name && n.flags.empty()) {
+          std::string own = from.empty() ? n.text : cat(from, ".", n.text);
+          if (reaching.count(n.text) || reaching.count(own) ||
+              (!all.count(own) && !bound->count(n.text) && bare.count(n.text)))
+            return true;
+        }
+        for (const NodePtr &k : n.kids)
+          if (mentions(*k, from))
+            return true;
+        return false;
+      };
+  auto binds = [](const Node &item) {
+    std::set<std::string> out;
+    syntax::preorder(item, [&](const Node &n) {
+      if (n.kind == NodeKind::Param || n.kind == NodeKind::LetIn ||
+          n.kind == NodeKind::PVar || n.kind == NodeKind::PAs ||
+          n.kind == NodeKind::Binder || n.kind == NodeKind::RangeBinder)
+        out.insert(n.text);
       return true;
-    for (const NodePtr &k : n.kids)
-      if (mentions(*k, imported))
-        return true;
-    return false;
+    });
+    return out;
   };
   for (bool grew = !reaching.empty(); grew;) {
     grew = false;
-    for (const NodePtr &k : program.kids)
-      if (k->kind == NodeKind::LetItem && !reaching.count(k->text) &&
-          mentions(*k, !importedFrom(*k).empty()))
+    for (const NodePtr &k : program.kids) {
+      if (k->kind != NodeKind::LetItem || reaching.count(k->text))
+        continue;
+      auto [at, fresh] = binders.try_emplace(k.get());
+      if (fresh)
+        at->second = binds(*k);
+      bound = &at->second;
+      if (mentions(*k, importedFrom(*k)))
         grew |= reach(k->text);
+    }
   }
   auto reaches = [&](const std::string &name) {
     return ownFamilies || reaching.count(name) > 0;
