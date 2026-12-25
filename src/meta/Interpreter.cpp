@@ -308,6 +308,45 @@ ValuePtr Interpreter::typeValue(std::string spelling) {
   return make(std::move(v));
 }
 
+// The names in `n`, a call the program writes, that the program reads: all
+// but those in the code its quotes write, whose splices it reads too. A
+// name that a metaprogram's quote wrote, flagged `toplevel`, means what it
+// does there.
+static void programNames(const Node &n, bool quoted,
+                         std::set<const Node *> &out) {
+  if (n.kind == NodeKind::Quote)
+    quoted = true;
+  else if (n.kind == NodeKind::Splice)
+    quoted = false;
+  else if (!quoted && n.kind == NodeKind::Name && n.flags.empty() &&
+           metaBuiltins().count(n.text))
+    out.insert(&n);
+  for (const NodePtr &k : n.kids)
+    programNames(*k, quoted, out);
+}
+
+ValuePtr Interpreter::evalCall(
+    const Node &call,
+    const std::vector<std::pair<std::string, ValuePtr>> &bindings) {
+  struct Clear {
+    std::set<const Node *> &names;
+    ~Clear() { names.clear(); }
+  } clear{programNames_};
+  programNames(call, /*quoted=*/false, programNames_);
+  return evalWith(call, bindings);
+}
+
+bool Interpreter::namesItem(const Node &n) const {
+  if (!programNames_.count(&n))
+    return false;
+  for (const Node *item : listing_)
+    if (item->text == n.text &&
+        (item->kind == NodeKind::LetItem || item->kind == NodeKind::Theory ||
+         item->kind == NodeKind::Model))
+      return true;
+  return false;
+}
+
 ValuePtr Interpreter::evalWith(
     const Node &expr,
     const std::vector<std::pair<std::string, ValuePtr>> &bindings) {
@@ -463,7 +502,10 @@ ValuePtr Interpreter::lookup(const Node &n, const EnvPtr &env) {
     return closure(paramNames(*item.kids[0]), *item.kids[3], nullptr,
                    item.text);
   }
-  if (metaBuiltins().count(n.text)) {
+  // The program's own definition comes before a builtin of its name where
+  // the program writes the name, and a metaprogram's body still means the
+  // builtin (#1829).
+  if (metaBuiltins().count(n.text) && !namesItem(n)) {
     Value v;
     v.kind = K::Builtin;
     v.s = n.text;
