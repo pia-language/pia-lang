@@ -754,6 +754,8 @@ constexpr llvm::StringLiteral kEnds = "pia-ends";
 // The LLVM function attribute that marks an `@abi(c)` function's C entry
 // point (buildEntry), whose call to the function inlineCEntries inlines.
 constexpr llvm::StringLiteral kCEntry = "pia-c-entry";
+// The global that holds a module's certificate (addWitnesses).
+constexpr llvm::StringLiteral kCertGlobal = "pia$cert";
 
 template <typename OpTy, Arith kind>
 struct ArithLowering : mlir::OpConversionPattern<OpTy> {
@@ -6628,7 +6630,7 @@ void addWitnesses(llvm::Module &m, const Options &options) {
         m.getContext(), options.certificate, /*AddNull=*/false);
     auto *cert = new llvm::GlobalVariable(
         m, bytes->getType(), /*isConstant=*/true,
-        llvm::GlobalValue::PrivateLinkage, bytes, "pia$cert");
+        llvm::GlobalValue::PrivateLinkage, bytes, kCertGlobal);
     cert->setSection(cert::sectionFor(options.triple));
     cert->setAlignment(llvm::Align(4));
     used.push_back(cert);
@@ -7292,6 +7294,46 @@ static void keepBoundingAssumes(llvm::Module &module) {
   }
 }
 
+// The text of the certificate a module's bitcode carries, empty when it has
+// none.
+static llvm::StringRef certificateText(const llvm::Module &m) {
+  const llvm::GlobalVariable *g =
+      m.getGlobalVariable(kCertGlobal, /*AllowInternal=*/true);
+  auto *bytes =
+      g && g->hasInitializer()
+          ? llvm::dyn_cast<llvm::ConstantDataArray>(g->getInitializer())
+          : nullptr;
+  return bytes && bytes->isString() ? bytes->getAsString() : llvm::StringRef();
+}
+
+bool markBitcodeChecked(const std::string &from, const std::string &to,
+                        const std::string &manifest, std::string &error) {
+  llvm::LLVMContext llvmCtx;
+  llvm::SMDiagnostic diag;
+  std::unique_ptr<llvm::Module> m = llvm::parseIRFile(from, diag, llvmCtx);
+  if (!m) {
+    error = cat(from, ": ", diag.getMessage().str());
+    return false;
+  }
+  std::string text = certificateText(*m).str();
+  std::string pending = cert::manifestLine(manifest, /*checked=*/false);
+  size_t at = text.find(pending);
+  if (at == std::string::npos) {
+    error = cat(from,
+                ": was not compiled with the object: its certificate "
+                "does not name the manifest ",
+                manifest, " as pending");
+    return false;
+  }
+  text.replace(at, pending.size(),
+               cert::manifestLine(manifest, /*checked=*/true));
+  // The two lines are the same length, so the global keeps its type.
+  m->getGlobalVariable(kCertGlobal, /*AllowInternal=*/true)
+      ->setInitializer(llvm::ConstantDataArray::getString(llvmCtx, text,
+                                                          /*AddNull=*/false));
+  return writeBitcode(*m, to, error);
+}
+
 std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
                                           llvm::LLVMContext &llvmCtx,
                                           const Options &options,
@@ -7315,6 +7357,25 @@ std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
       error = cat(path, " was compiled for ", m->getTargetTriple().str(),
                   ", not ", unit->getTargetTriple().str());
       return nullptr;
+    }
+    // Bitcode compiled before its goals were solved assumes them all, so
+    // it is linked only once `--check-proofs` has marked it (#1690).
+    if (llvm::StringRef text = certificateText(*m); !text.empty()) {
+      std::optional<cert::Certificate> c =
+          cert::decode(std::string_view(text.data(), text.size()), error);
+      if (!c) {
+        error = cat(path, ": ", error);
+        return nullptr;
+      }
+      if (!c->manifest.empty() && !c->manifestChecked) {
+        error = cat(path, ": ",
+                    c->module.empty() ? "the program"
+                                      : cat("module '", c->module, "'"),
+                    " was compiled before its goals were proved, and no proof "
+                    "of them was checked; run piac --check-proofs with "
+                    "--bitcode-from= and --bitcode=, and link what it writes");
+        return nullptr;
+      }
     }
     if (linker.linkInModule(std::move(m))) {
       error = cat("cannot link ", path);

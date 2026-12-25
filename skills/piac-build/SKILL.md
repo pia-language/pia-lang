@@ -24,6 +24,7 @@ piac=bazel-bin/tools/piac/piac
 | `piac --emit=core\|llvm\|asm f.pia` | the proof, then the core MLIR dialects, LLVM IR or assembly |
 | `piac --emit=obj -o f.o f.pia` | the proof, then an object file |
 | `piac --emit=interface -o DIR m.pia` | a module's interface artifacts (`.piai`), from the source and any `--iface-path` interfaces, with no proof |
+| `piac --emit=imports [-o FILE] m.pia` | parsing; one line each for the module, the interfaces it provides and those it imports (`import M.I`, with ` trusting` if so), to order a build by; the imports need not exist yet |
 
 A `.pia.md` file is literate (only its ` ```pia ` blocks are code); `--literate` forces that for another name. `--fragment=contracts` parses a file of contract clauses alone.
 
@@ -122,6 +123,8 @@ piac --verify --goals=goals/ --proofs=verdicts/ f.pia   # goals with signed proo
 piac --emit=goals --as-obj -o goals/ f.pia   # list goals as --emit=obj would, for: piac --emit=obj --goals=goals/ --proofs=verdicts/ ...
 piac --emit=goals --as-obj --goals=m/ --obj=f.o -o goals/ f.pia   # also compile the object now, pending its proofs (pia-cert check refuses it)
 piac --check-proofs f.o --goals=m/ --proofs=verdicts/ --report-from=pending.goals --report=f.goals -o checked.o   # seconds: every goal has a signed proof, so mark it checked; the report gets each goal's engine
+# the proofs must be signed by the key f.o's certificate names (`signer`), a builder's; add --local-key=mine.pub to the check to accept a key of your own (pia-cert keygen), which pia-cert check then lists as trusted
+# add --bitcode=f.bc to the compile, and --bitcode-from=f.bc --bitcode=checked.bc to the check, for piac --link, which refuses pending bitcode
 pia-solve -o verdicts/ goals/              # decide them (or piac --solve); a .verdict per goal, none on a wall-clock timeout
 pia-cert dump f.o                          # print the certificate
 pia-cert facts f.o                         # the facts a -g build wrote, kept and dropped
@@ -138,7 +141,7 @@ An **advisory** (`security/advisories/PIA-YYYY-NNNN.toml`, compiled into `pia-ce
 pia-cert advisories                                       # the advisories this pia-cert applies
 pia-cert check --advisories=new/ a.o b.o                  # add a newer set to the compiled-in ones
 pia-cert check --accept-advisory=PIA-2026-0001:Image.Pixels a.o b.o   # let one module through, as a trusted item
-pia-cert check --require-released a.o b.o                 # refuse objects from an unstamped piac too
+pia-cert check --require-released a.o b.o                 # refuse objects from an unstamped piac, or with proofs a non-builder's key signed
 pia-cert check --require-proved-facts a.o b.o             # refuse objects optimised from trusted facts
 pia-cert check --require-proved a.o b.o                   # refuse objects with goals accepted by --allow-unproved
 ```

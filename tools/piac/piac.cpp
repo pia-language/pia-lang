@@ -123,7 +123,10 @@
 //   piac --check-proofs F --goals=D --proofs=V -o OUT
 //                                   F, marked `manifest checked`, if every
 //                                   goal its manifest lists has a signed
-//                                   proof (ADR 0115, amendment 1)
+//                                   proof (ADR 0115, amendment 1) by the
+//                                   key its certificate names as signer: a
+//                                   builder's, or with --local-key=K.pub
+//                                   that key
 //   piac --solve -o DIR GOALS...    decide goal files as pia-solve does,
 //                                   writing a .verdict for each to DIR
 //   piac --solve --show GOALS...    print goal files, verdicts and manifests
@@ -264,13 +267,16 @@ int usage() {
          "<file.pia>, "
          "with --verify's options\n"
          "       piac --check-proofs <object> --goals=<dir> --proofs=<dir> "
-         "[--report-from=<file> --report=<file>] -o <out.o>\n"
+         "[--report-from=<file> --report=<file>] "
+         "[--bitcode-from=<file.bc> --bitcode=<out.bc>] "
+         "[--local-key=<file.pub>] -o <out.o>\n"
          "       piac --solve [--jobs=<n>] [--solver-timeout=<ms>] "
          "[--signer=<key id>] -o <dir> "
          "<file.goal | dir>...\n"
          "       piac --solve --show <file>...\n"
          "       piac migrate [--from=<version>] [--check] <file>...\n"
          "       piac --emit=interface -o <dir> <file.pia>\n"
+         "       piac --emit=imports [-o <file>] <file.pia>\n"
          "       piac --emit=lean [-o <Statements.lean>] <file.pia>\n"
          "       piac --emit=spirv -o <out.spv> <file.mlir>\n"
          "       piac --link [--emit=asm] -o <out.o> [--target=<triple>] "
@@ -281,7 +287,7 @@ int usage() {
          "[--allow-unproved=<function>|<file:line[:col]>]... "
          "[--report=<file>] [--bitcode=<out.bc>] [--heap-bytes=<n>] "
          "<file.pia>\n"
-         "       Every mode but --emit=interface takes "
+         "       Every mode but --emit=interface and --emit=imports takes "
          "[--iface-path=<dir>]... [--iface-dep-path=<dir>]... "
          "[--embed-path=<dir>]... "
          "[--embed=<logical>=<path>]... [--advisories=<dir>]...\n";
@@ -1390,8 +1396,11 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
     cert->trustedFacts = std::move(usedTrusted);
     // Compiled before its goals were solved: pending until --check-proofs
     // finds a signed proof of each (ADR 0115, amendment 1).
-    if (verifyOptions.assumeEncoded)
+    if (verifyOptions.assumeEncoded) {
       cert->manifest = stats.manifestHash;
+      if (verifyOptions.manifestKey)
+        cert->signer = verifyOptions.manifestKey->publicKey().id();
+    }
     // Each obligation accepted unproved, which flags the module (#1150).
     // The line and column only, as for a trusted fact.
     for (const pia::verify::Outcome *o :
@@ -1632,12 +1641,20 @@ std::string selfHash(const char *argv0) {
 // copied to `output` with its certificate's `manifest pending` line made
 // `manifest checked`, if the manifest that line names is in `manifestsDir`
 // and every goal it lists has a signed proof in `proofsDir`
-// (solve::checkProofs). No front end runs and no solver: it takes seconds.
+// (solve::checkProofs). The bitcode written beside the object, `bitcodeIn`,
+// is copied to `bitcodeOut` marked the same way, for `piac --link`, which
+// refuses it pending. No front end runs and no solver: it takes seconds.
+// The evidence must be sealed by the key the certificate's `signer` line
+// names, and that key must be a builder's compiled into this piac, or the
+// one in the public key file `localKey`, when given (ADR 0138, section 5).
 // 1 when a goal has no proof, 2 when the files cannot be used.
 int checkProofsMain(const char *argv0, const std::string &object,
                     const std::string &manifestsDir,
                     const std::string &proofsDir, const std::string &output,
-                    const std::string &reportIn, const std::string &reportOut) {
+                    const std::string &reportIn, const std::string &reportOut,
+                    const std::string &bitcodeIn,
+                    const std::string &bitcodeOut,
+                    const std::string &localKey) {
   namespace solve = pia::verify::solve;
   pia::cert::Read read = pia::cert::readObject(object);
   if (!read.cert) {
@@ -1652,6 +1669,37 @@ int checkProofsMain(const char *argv0, const std::string &object,
               << (cert.manifest.empty()
                       ? "was not compiled before its goals were solved"
                       : "was checked already")
+              << "\n";
+    return 2;
+  }
+  // The one key whose evidence counts.
+  std::vector<pia::sign::PublicKey> signers = pia::builders::trusted();
+  if (!localKey.empty()) {
+    auto text = llvm::MemoryBuffer::getFile(localKey, /*IsText=*/true);
+    std::optional<pia::sign::PublicKey> key;
+    if (text) {
+      llvm::StringRef bytes = (*text)->getBuffer();
+      key = pia::sign::readPublicKey(
+          std::string_view(bytes.data(), bytes.size()));
+    }
+    if (!key) {
+      std::cerr << "piac: " << localKey << ": "
+                << (text ? "is not a public key file" : "cannot be read")
+                << "\n";
+      return 2;
+    }
+    signers.push_back(*key);
+  }
+  llvm::erase_if(signers, [&](const pia::sign::PublicKey &key) {
+    return key.id() != cert.signer;
+  });
+  if (signers.empty()) {
+    std::cerr << "piac: " << object << ": "
+              << (cert.signer.empty()
+                      ? "names no signer: compile it with --signer=<key id>"
+                      : pia::cat("its proofs are to be signed by key ",
+                                 cert.signer,
+                                 ", which this piac does not trust"))
               << "\n";
     return 2;
   }
@@ -1670,7 +1718,7 @@ int checkProofsMain(const char *argv0, const std::string &object,
     llvm::StringRef bytes = (*buf)->getBuffer();
     std::optional<std::string_view> text = pia::sign::unseal(
         solve::kManifestKind, std::string_view(bytes.data(), bytes.size()),
-        pia::builders::trusted());
+        signers);
     if (text && solve::sha256(llvm::StringRef(text->data(), text->size())) ==
                     cert.manifest) {
       manifest = bytes.str();
@@ -1682,9 +1730,8 @@ int checkProofsMain(const char *argv0, const std::string &object,
               << " is not in " << manifestsDir << "\n";
     return 2;
   }
-  solve::ProofCheck check =
-      solve::checkProofs(*manifest, proofsDir, selfHash(argv0),
-                         pia::solver::signature(), pia::builders::trusted());
+  solve::ProofCheck check = solve::checkProofs(
+      *manifest, proofsDir, selfHash(argv0), pia::solver::signature(), signers);
   if (!check.error.empty()) {
     std::cerr << "piac: " << object << ": " << check.error << "\n";
     return 2;
@@ -1723,6 +1770,12 @@ int checkProofsMain(const char *argv0, const std::string &object,
   }
   bytes.replace(at, pending.size(),
                 pia::cert::manifestLine(cert.manifest, true));
+  std::string error;
+  if (!bitcodeIn.empty() && !pia::codegen::markBitcodeChecked(
+                                bitcodeIn, bitcodeOut, cert.manifest, error)) {
+    std::cerr << "piac: " << error << "\n";
+    return 2;
+  }
   llvm::raw_fd_ostream out(output, ec, llvm::sys::fs::OF_None);
   if (ec) {
     std::cerr << "piac: " << output << ": " << ec.message() << "\n";
@@ -2062,6 +2115,12 @@ int main(int argc, char **argv) {
   // `--check-proofs --report-from=<file> --report=<file>`: the encode
   // step's goal report, with each assumed goal's engine filled in.
   std::string reportFrom;
+  // `--check-proofs --bitcode-from=<file> --bitcode=<file>`: the encode
+  // step's bitcode, marked checked with the object.
+  std::string bitcodeFrom;
+  // `--check-proofs --local-key=<file.pub>`: one more key whose evidence
+  // counts, for this run (ADR 0138, section 5).
+  std::string localKey;
   int slice = 0;  // 0 automatic, 1 --slice, -1 --no-slice
   bool intBlast = true; // --no-int-blast turns it off (ADR 0066)
   bool presburger = true;       // --no-presburger turns it off (ADR 0020)
@@ -2130,6 +2189,7 @@ int main(int argc, char **argv) {
       {"--emit=obj", setMode("--emit=obj")},
       {"--emit=bc", setMode("--emit=bc")},
       {"--emit=interface", setMode("--emit=interface")},
+      {"--emit=imports", setMode("--emit=imports")},
       {"--emit=msl", setMode("--emit=msl")},
       {"--emit=spirv", setMode("--emit=spirv")},
       {"--emit=lean", setMode("--emit=lean")},
@@ -2193,6 +2253,8 @@ int main(int argc, char **argv) {
       {"--obj=", text(objPath)},
       {"--check-proofs", act([&] { checkProofs = true; })},
       {"--report-from=", text(reportFrom)},
+      {"--bitcode-from=", text(bitcodeFrom)},
+      {"--local-key=", text(localKey)},
       {"--slice", act([&] { slice = 1; })},
       {"--no-slice", act([&] { slice = -1; })},
       {"--no-int-blast", set(intBlast, false)},
@@ -2309,13 +2371,18 @@ int main(int argc, char **argv) {
     }
     file = arg;
   }
+  // Accepted for one check of one object, never for a proof run.
+  if (!localKey.empty() && !checkProofs)
+    return usage();
   if (checkProofs) {
     if (file.empty() || output.empty() || manifestsDir.empty() ||
         proofsDir.empty() || !mode.empty() ||
-        reportFrom.empty() != reportPath.empty())
+        reportFrom.empty() != reportPath.empty() ||
+        bitcodeFrom.empty() != cg.bitcode.empty())
       return usage();
     return checkProofsMain(argv[0], file, manifestsDir, proofsDir, output,
-                           reportFrom, reportPath);
+                           reportFrom, reportPath, bitcodeFrom, cg.bitcode,
+                           localKey);
   }
   // From here every return writes the --stats file, failed runs included:
   // a run that ran out of memory or steps is when the numbers matter.
@@ -2408,12 +2475,16 @@ int main(int argc, char **argv) {
         jobs = static_cast<unsigned>(n);
     }
   }
+  bool emitImports = mode == "--emit=imports";
+  if (emitImports && (verify || contracts))
+    return usage();
   bool emitLean = mode == "--emit=lean";
   if (emitLean && (verify || contracts))
     return usage();
   if (!leanReceipts.empty() && !verify && !codegen)
     return usage();
-  if (!output.empty() && !codegen && !emitInterface && !emitLean)
+  if (!output.empty() && !codegen && !emitInterface && !emitImports &&
+      !emitLean)
     return usage();
   if ((mode == "--emit=mlir" || mode == "--verify" || codegen) && contracts)
     return usage();
@@ -2481,6 +2552,21 @@ int main(int argc, char **argv) {
           statics.insert(k->text);
     if (!diags.hasErrors() && mode == "--dump-ast")
       pia::syntax::dump(std::cout, *tree, showComments);
+    if (!diags.hasErrors() && emitImports) {
+      std::string list = pia::syntax::importList(*tree, diags);
+      if (!diags.hasErrors()) {
+        std::ofstream to;
+        if (!output.empty())
+          to.open(output, std::ios::binary);
+        std::ostream &out = output.empty() ? std::cout : to;
+        out << list << std::flush;
+        if (!out) {
+          std::cerr << "piac: cannot write "
+                    << (output.empty() ? "the imports" : output) << "\n";
+          return 2;
+        }
+      }
+    }
     // An interface artifact is the interface as written (ADR 0039), so it
     // needs neither metaprograms nor the verifier.
     // Which exported contracts may rest on a trusted item, read from the
@@ -2561,7 +2647,7 @@ int main(int argc, char **argv) {
 #endif
     }
     if (!diags.hasErrors() && !contracts && mode != "--dump-ast" &&
-        mode != "--check" && !emitInterface)
+        mode != "--check" && !emitInterface && !emitImports)
       pia::syntax::resolveImports(*tree, ifacePaths, diags, &imported,
                                   ifaceDepPaths);
 #ifndef PIA_NO_MLIR

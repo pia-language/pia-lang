@@ -142,6 +142,14 @@ translate(mlir::ModuleOp module, llvm::LLVMContext &llvmCtx,
 bool writeBitcode(const llvm::Module &module, const std::string &path,
                   std::string &error);
 
+// Copies the bitcode at `from` to `to` with its certificate's line for
+// `manifest` made checked in place of pending (ADR 0115, amendment 1),
+// once the caller has found a signed proof of every goal in it. Returns
+// false, sets `error` and writes nothing when the bitcode's certificate
+// does not name that manifest as pending.
+bool markBitcodeChecked(const std::string &from, const std::string &to,
+                        const std::string &manifest, std::string &error);
+
 // Prints the module as LLVM IR text, numbering its metadata by the
 // module's contents (#1535). The printer numbers a node by when the
 // context made it, and LLVM's inliner makes alias scope lists while
@@ -165,8 +173,9 @@ bool writeThinLTOBitcode(llvm::Module &module, const Options &options,
 // optimises it as one unit (ADR 0076, step 6): LLVM inlines and vectorises
 // across module boundaries. A Pia link symbol (`__pia$...`) is internal to
 // the unit, since only Pia modules call it and all of them are here; a C
-// entry point and a witness symbol stay external. Returns null and sets
-// `error` on failure.
+// entry point and a witness symbol stay external. A module whose goals were
+// never checked (`manifest pending` in its certificate) is refused. Returns
+// null and sets `error` on failure.
 std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
                                           llvm::LLVMContext &llvmCtx,
                                           const Options &options,
