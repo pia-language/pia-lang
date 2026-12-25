@@ -9441,6 +9441,60 @@ void foldOpaqueFields(mlir::Block &block, mlir::smt::AssertOp goal,
         d.display.find('.') != std::string::npos && !shown.contains(d.exported);
 }
 
+// `smtlib` with each stand-in renamed to the type parameter it is for,
+// where the query says nothing of that name: a proof over `t'` alone is
+// asked as one over `t` is. Z3's search follows the names in a query, so
+// without this a goal's cost moved whenever another generic took the plain
+// name. No symbol of the query has the new name as a word, so no two become
+// one. An axiom's label, in bars, is not a symbol of the query.
+std::string plainStandIns(const std::string &smtlib,
+                          mlir::DictionaryAttr standIns) {
+  auto inWord = [](char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+  };
+  // Calls `each` with every run of `text` that is a word outside bars, or
+  // that is not.
+  auto split = [&](llvm::StringRef text, auto each) {
+    size_t from = 0;
+    bool label = false;
+    while (from < text.size()) {
+      size_t to = from;
+      bool word = !label && inWord(text[from]);
+      if (word)
+        while (to < text.size() && inWord(text[to]))
+          ++to;
+      else
+        while (to < text.size() && (label || !inWord(text[to])))
+          if (text[to++] == '|')
+            label = !label;
+      each(text.slice(from, to), word);
+      from = to;
+    }
+  };
+  std::set<llvm::StringRef> words;
+  split(smtlib, [&](llvm::StringRef run, bool word) {
+    if (word)
+      words.insert(run);
+  });
+  std::map<std::string, std::string, std::less<>> renamed;
+  std::set<std::string, std::less<>> taken;
+  for (mlir::NamedAttribute s : standIns) {
+    std::string from = smtSymbol(s.getName());
+    std::string to = smtSymbol(mlir::cast<mlir::StringAttr>(s.getValue()));
+    if (words.count(from) && !words.count(to) && taken.insert(to).second)
+      renamed[from] = to;
+  }
+  if (renamed.empty())
+    return smtlib;
+  std::string out;
+  out.reserve(smtlib.size());
+  split(smtlib, [&](llvm::StringRef run, bool word) {
+    auto it = word ? renamed.find(run) : renamed.end();
+    out += it == renamed.end() ? run : llvm::StringRef(it->second);
+  });
+  return out;
+}
+
 Query buildQuery(
     mlir::ModuleOp module, const ModuleScan &scan, mlir::func::FuncOp fn,
     unsigned width, int target, std::vector<Goal> &goals,
@@ -9546,6 +9600,10 @@ Query buildQuery(
                        enc.sorts()),
           recs);
   }
+  if (auto standIns =
+          module->getAttrOfType<mlir::DictionaryAttr>("pia.stand_ins"))
+    for (std::string *text : {&q.smtlib, &q.plain, &q.leadSmtlib})
+      *text = plainStandIns(*text, standIns);
   if (q.leadSmtlib.empty())
     q.leads.clear();
   for (const auto *list : {&q.decls, &q.witnesses, &q.leads})

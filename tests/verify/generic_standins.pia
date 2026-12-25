@@ -6,8 +6,13 @@
    in `special`, which promises `Low t`, the one for a t with `Low`. A
    constraint on another parameter counts where one of its functions could
    be what is called: `Grades a t` has a `grade` that takes only a t, and
-   `Capped s` a `cap` that takes only a u8.
+   `Capped s` a `cap` that takes only a u8. No query here is over two of
+   the stand-ins for `t`, so each says `t`, the name its cost follows.
 // RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+// RUN: not piac --verify --no-lint --dump-smt %s 2>&1 | FileCheck %s --check-prefix=SMT
+// SMT-NOT: generic.t_
+// SMT: (declare-sort generic.t 0)
+// SMT-NOT: generic.t_
 *)
 let meta Low (t : type) : concept = sig
   let low : (x : t) -> u8
@@ -83,11 +88,11 @@ let capped (t : type) (y : t) (s : type where Capped s) (z : s) : u8
 (*
 // CHECK-DAG: proved: the law 'small' of Counted<pile<t>, t> holds [generic]
 // CHECK-DAG: failed: the law 'small' of Counted<pile<t>, t> holds [generic]
-// CHECK-DAG: generic_standins.pia:47:3: proved: the postcondition holds [generic]
-// CHECK-DAG: generic_standins.pia:50:3: failed: the postcondition holds [generic]
-// CHECK-DAG: generic_standins.pia:62:3: proved: the postcondition holds [generic]
-// CHECK-DAG: generic_standins.pia:65:3: failed: the postcondition holds [generic]
-// CHECK-DAG: generic_standins.pia:77:3: proved: the postcondition holds [generic]
-// CHECK-DAG: generic_standins.pia:80:3: failed: the postcondition holds [generic]
+// CHECK-DAG: generic_standins.pia:52:3: proved: the postcondition holds [generic]
+// CHECK-DAG: generic_standins.pia:55:3: failed: the postcondition holds [generic]
+// CHECK-DAG: generic_standins.pia:67:3: proved: the postcondition holds [generic]
+// CHECK-DAG: generic_standins.pia:70:3: failed: the postcondition holds [generic]
+// CHECK-DAG: generic_standins.pia:82:3: proved: the postcondition holds [generic]
+// CHECK-DAG: generic_standins.pia:85:3: failed: the postcondition holds [generic]
 // CHECK: 4 failed
 *)
