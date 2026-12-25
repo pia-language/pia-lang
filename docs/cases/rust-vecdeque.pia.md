@@ -86,16 +86,17 @@ corrupts head/tail."
 
 Here is `handle_cap_increase` in Pia. The ring's ends are a record, and
 `buf` is the buffer after the allocator has run, so `len buf` is the new
-capacity. The precondition says only what the Rust code's types say: the
-old capacity fits in the buffer, and both ends are inside it.
+capacity. The parameter's type says the old capacity is never zero, and
+the precondition only what the Rust code's types say: the old capacity
+fits in the buffer, and both ends are inside it.
 
 <!-- example: grow.pia -->
 <!-- expect: fail -->
 ```ocaml
 let ring = type { head : usize; tail : usize }
 
-let handle_cap_increase (buf : inout mutable [u32]) (old_cap : usize) (r : ring) : ring
-  requires 0 < old_cap && old_cap <= len buf
+let handle_cap_increase (buf : inout mutable [u32]) (old_cap : usize{1..}) (r : ring) : ring
+  requires old_cap <= len buf
   requires r.tail < old_cap && r.head < old_cap
   ensures result.head < len buf && result.tail < len buf
 =
@@ -149,8 +150,8 @@ which the second precondition says:
 ```ocaml
 let ring = type { head : usize; tail : usize }
 
-let handle_cap_increase (buf : inout mutable [u32]) (old_cap : usize) (r : ring) : ring
-  requires 0 < old_cap && old_cap + old_cap <= len buf
+let handle_cap_increase (buf : inout mutable [u32]) (old_cap : usize{1..}) (r : ring) : ring
+  requires old_cap + old_cap <= len buf
   requires r.tail < old_cap && r.head < old_cap
   ensures result.head < len buf && result.tail < len buf
 =
@@ -163,8 +164,8 @@ let handle_cap_increase (buf : inout mutable [u32]) (old_cap : usize) (r : ring)
     for j in 0..old_cap - r.tail do buf.[new_tail + j] <- buf.[r.tail + j] done;
     { head = r.head; tail = new_tail })
 
-let reserve (buf : inout mutable [u32]) (old_cap : usize) (r : ring) : ring
-  requires 0 < old_cap && r.tail < old_cap && r.head < old_cap
+let reserve (buf : inout mutable [u32]) (old_cap : usize{1..}) (r : ring) : ring
+  requires r.tail < old_cap && r.head < old_cap
   requires len buf = old_cap || old_cap + old_cap <= len buf
 =
   let capacity : usize = old_cap - 1 in
@@ -193,8 +194,8 @@ the growth it needs:
 ```pia
 let ring = type { head : usize; tail : usize }
 
-let handle_cap_increase (buf : inout mutable [u32]) (old_cap : usize) (r : ring) : ring
-  requires 0 < old_cap && old_cap + old_cap <= len buf
+let handle_cap_increase (buf : inout mutable [u32]) (old_cap : usize{1..}) (r : ring) : ring
+  requires old_cap + old_cap <= len buf
   requires r.tail < old_cap && r.head < old_cap
   ensures result.head < len buf && result.tail < len buf
 =
@@ -211,8 +212,8 @@ let handle_cap_increase (buf : inout mutable [u32]) (old_cap : usize) (r : ring)
 and `reserve` compares against the old capacity, as Rust's fix does:
 
 ```pia
-let reserve (buf : inout mutable [u32]) (old_cap : usize) (r : ring) : ring
-  requires 0 < old_cap && r.tail < old_cap && r.head < old_cap
+let reserve (buf : inout mutable [u32]) (old_cap : usize{1..}) (r : ring) : ring
+  requires r.tail < old_cap && r.head < old_cap
   requires len buf = old_cap || old_cap + old_cap <= len buf
   ensures result.head < len buf && result.tail < len buf
 =
@@ -224,9 +225,9 @@ Every goal on this page is proved:
 ```console
 $ piac --verify rust-vecdeque.pia.md
 ...
-rust-vecdeque.pia.md:199:3: proved: the postcondition holds [smt]
+rust-vecdeque.pia.md:200:3: proved: the postcondition holds [smt]
 ...
-rust-vecdeque.pia.md:217:3: proved: the postcondition holds [presburger]
+rust-vecdeque.pia.md:218:3: proved: the postcondition holds [presburger]
 16 proved, 0 failed, 0 skipped
 ```
 

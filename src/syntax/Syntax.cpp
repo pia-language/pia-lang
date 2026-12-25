@@ -4,6 +4,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <set>
 #include <tuple>
 
 namespace pia::syntax {
@@ -51,6 +52,36 @@ const char *nodeKindName(NodeKind kind) {
 #undef PIA_NODE_NAME
   }
   return "?";
+}
+
+bool isBuiltinTypeName(std::string_view name) {
+  static const char *names[] = {"u8",  "u16",  "u32",   "u64",   "i8",   "i16",
+                                "i32", "i64",  "usize", "isize", "bool", "unit",
+                                "int", "real", "f32",   "f64"};
+  for (const char *n : names)
+    if (name == n)
+      return true;
+  return false;
+}
+
+bool isCoreBuiltin(std::string_view name) {
+  // A table laid out by hand, in groups.
+  // clang-format off
+  static const std::set<std::string, std::less<>> names = {
+      "add", "sub", "add_sat", "sub_sat", "mul", "div", "rem",
+      "eq",  "ne",  "lt",      "gt",      "le",  "ge",
+      "and", "or",  "implies", "iff",     "len", "old",
+      "band", "bor", "bxor", "bnot", "shl", "shr", "abort",
+      "clz", "ctz", "popcount", "bswap", "rotl", "rotr",
+      // Atomics (ADR 0052). Their orders are not reserved: an order is
+      // read from the order position of these builtins alone, so a
+      // function may still be called `release`.
+      "atomic_new", "atomic_load", "atomic_store", "atomic_swap",
+      "atomic_cas", "atomic_add", "atomic_sub", "atomic_and", "atomic_or",
+      "atomic_xor", "atomic_min", "atomic_max", "fence",
+  };
+  // clang-format on
+  return names.count(name);
 }
 
 NodePtr makeNode(NodeKind kind, SourceLoc loc, std::string text) {
@@ -133,6 +164,23 @@ void renameBindersApart(Node &root, const std::string &tag) {
         n.text = it->second;
     return true;
   });
+}
+
+std::optional<MachineBounds> machineBounds(const std::string &name) {
+  static const std::map<std::string, MachineBounds> table = {
+      {"u8", {"0", "255"}},
+      {"u16", {"0", "65535"}},
+      {"u32", {"0", "4294967295"}},
+      {"u64", {"0", "18446744073709551615"}},
+      {"usize", {"0", "18446744073709551615"}},
+      {"i8", {"-128", "127"}},
+      {"i16", {"-32768", "32767"}},
+      {"i32", {"-2147483648", "2147483647"}},
+      {"i64", {"-9223372036854775808", "9223372036854775807"}},
+      {"isize", {"-9223372036854775808", "9223372036854775807"}},
+  };
+  auto it = table.find(name);
+  return it == table.end() ? std::nullopt : std::make_optional(it->second);
 }
 
 bool sigInline(const Node &sig) {

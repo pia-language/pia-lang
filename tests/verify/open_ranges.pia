@@ -1,43 +1,39 @@
-(* Ranges with an open end (ADR 0105, section 1): a missing end is the
-   buffer's own, so `xs.[i ..]` is `xs.[i .. len xs]`, `xs.[.. j]` is
-   `xs.[0 .. j]` and `xs.[..]` is all of xs. The bounds goal is only on
-   the end that is written.
-// RUN: piac --verify %s | FileCheck %s
-// CHECK-NOT: failed
-// CHECK: proved, 0 failed, 0 skipped
+(* Ranges with an open side (#153): a machine type from a bound up, or up
+   to one. Each is the range type its own ends give, and is stored as the
+   machine type is.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+// RUN: piac --emit=mlir %s | FileCheck --check-prefix=IR %s
 *)
 
-let total (xs : [u8]) : u32
-  requires len xs <= 1000
-  ensures result <= 255 * len xs
-= let t : mutable u32 = 0 in
-  for i in 0 .. len xs invariant t <= 255 * i do
-    t <- t + xs.[i]
-  done;
-  t
+let share (n : u32) (parts : u32{1..}) : u32 = n / parts
+let before (i : usize{1..}) : usize = i - 1
+let magnitude (x : i32{..-1}) : u32 = 0 - x
+let same (x : u32{1..}) : int{1..4294967295} = x
 
-(* The tail from i: its length is what is left, and its first element is
-   xs's i-th. *)
-let tail (xs : [u8]) (i : usize) : [u8]
-  requires i <= len xs
-  ensures len result = len xs - i
-  ensures forall (k in 0 .. len result). result.[k] = xs.[i + k]
-= xs.[i ..]
+(* As a named type, as a slice's elements, and in a local's type. *)
+let positive = u16{1..}
+let first (xs : [positive]) : positive requires len xs > 0 = xs.[0]
+let up (x : u8) : u64{1..} = let y : u64{1..} = x + 1 in y
 
-(* The head up to j. *)
-let head (xs : [u8]) (j : usize) : [u8]
-  requires j <= len xs
-  ensures len result = j
-  ensures forall (k in 0 .. j). result.[k] = xs.[k]
-= xs.[.. j]
+(* A caller proves the bound where it passes a wider value. *)
+let halves (n : u32) (k : u32) : u32 = share n k
+let guarded (n : u32) (k : u32) : u32 = if k = 0 then 0 else share n k
 
-(* All of it. *)
-let whole (xs : [u8]) : [u8]
-  ensures len result = len xs
-  ensures forall (k in 0 .. len xs). result.[k] = xs.[k]
-= xs.[..]
+(* The types.
+// IR: func.func @share(%{{.*}}: !pia.int<0, 4294967295>, %{{.*}}: !pia.int<1, 4294967295>
+// IR: func.func @magnitude(%{{.*}}: !pia.int<-2147483648, -1>
+*)
 
-(* A head and a tail split at i add up to the whole. *)
-let split (xs : [u8]) (i : usize) : u32
-  requires i <= len xs && len xs <= 1000
-= total xs.[.. i] + total xs.[i ..]
+(* Expected report, in order.
+// CHECK: open_ranges.pia:8:50: proved: the divisor is not zero [intervals]
+// CHECK: open_ranges.pia:8:50: proved: '/' does not overflow u32 [intervals]
+// CHECK: open_ranges.pia:9:41: proved: '-' does not overflow usize [intervals]
+// CHECK: open_ranges.pia:10:41: proved: '-' does not overflow int{1..2147483648} [intervals]
+// CHECK: open_ranges.pia:15:62: proved: the index is within bounds [presburger]
+// CHECK: open_ranges.pia:16:51: proved: '+' does not overflow usize [intervals]
+// CHECK: open_ranges.pia:16:51: proved: the value fits in int{1..18446744073709551615} [presburger]
+// CHECK: open_ranges.pia:19:48: failed: the value fits in int{1..4294967295}
+// CHECK-NEXT: counterexample: n = {{-?[0-9]+}}, k = {{-?[0-9]+}}, value = {{-?[0-9]+}}
+// CHECK: open_ranges.pia:20:70: proved: the value fits in int{1..4294967295} [presburger]
+// CHECK: 8 proved, 1 failed, 0 skipped
+*)

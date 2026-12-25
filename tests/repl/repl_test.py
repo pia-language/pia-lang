@@ -51,6 +51,60 @@ class ReplTest(unittest.TestCase):
     def tearDown(self):
         self.repl.close()
 
+    # A goal is solved once in a session (#334).
+    def test_proofs_are_kept(self):
+        code = "let diff (a : u8) (b : u8) : u8 requires a <= b = b - a"
+        s = self.repl.run(code)["stats"]
+        self.assertEqual((s["kept"], s["smt"]), (0, 1), s)
+        s = self.repl.run("1 + 1")["stats"]
+        self.assertEqual((s["kept"], s["smt"], s["cost"]), (1, 0, 0), s)
+        # A new contract makes a new goal, and the old one is still known.
+        s = self.repl.run(":redef " + code.replace("a <= b", "a < b"))["stats"]
+        self.assertGreater(s["smt"], 0, s)
+        s = self.repl.run(":redef " + code)["stats"]
+        self.assertEqual(s["smt"], 0, s)
+        # A proof outlives the definition, but not a contract it needed.
+        self.assertTrue(self.repl.run(":forget diff")["ok"])
+        r = self.repl.run(code.replace("a <= b", "a <= 9"))
+        self.assertFalse(r["ok"], r)
+
+    # A cell compiles the definitions it runs, not the environment (#334).
+    def test_compiles_what_it_runs(self):
+        for code in ("let inc (a : u8) : u16 = a + 1",
+                     "let twice (a : u8) : u32 = inc a + inc a",
+                     "let other (a : u8) : u8 = a"):
+            s = self.repl.run(code)["stats"]
+            self.assertEqual(s["compiled"], 0, s)
+        for code, value, compiled in (("1 + 1", "2", 0), ("other 2", "2", 1),
+                                      ("twice 3", "8", 2)):
+            r = self.repl.run(code)
+            self.assertEqual(kinds(r, "value")[0]["value"], value, r)
+            self.assertEqual(r["stats"]["compiled"], compiled, r)
+        # A redefinition reaches a caller an earlier cell compiled.
+        self.assertTrue(self.repl.run(
+            ":redef let inc (a : u8) : u16 = a + 2")["ok"])
+        [v] = kinds(self.repl.run("twice 3"), "value")
+        self.assertEqual(v["value"], "10")
+
+    # The limit is Z3's resource count, not the clock (#332).
+    def test_solver_limit(self):
+        code = ("let ordered (a : int{0..59999}) (b : int{0..59999}) "
+                "(c : int{0..59999}) : bool requires a <= b ensures result "
+                "= let x : u32 = a * c in let y : u32 = b * c in x <= y")
+        [now] = kinds(self.repl.run(":limit"), "info")
+        self.assertIn("200000000", now["text"])
+        self.assertTrue(self.repl.run(":limit 1000")["ok"])
+        r = self.repl.run(code)
+        self.assertFalse(r["ok"], r)
+        self.assertIn(":limit", kinds(r, "error")[-1]["text"])
+        self.assertTrue(self.repl.run(":limit 200000000")["ok"])
+        self.assertTrue(self.repl.run(code)["ok"])
+        # A proof made under one limit answers under a smaller one.
+        self.repl.run(":limit 1000")
+        r = self.repl.run("1 + 1")
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(self.repl.run(":limit -3")["ok"])
+
     def test_define_and_evaluate(self):
         r = self.repl.run("let sum (a : u8) (b : u8) : u16 = a + b")
         self.assertTrue(r["ok"], r)

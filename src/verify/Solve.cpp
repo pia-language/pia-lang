@@ -246,20 +246,44 @@ std::string goalHash(const std::string &query, unsigned long long rlimit,
   return llvm::toHex(digest, /*LowerCase=*/true);
 }
 
-std::string cachePath(const std::string &cacheDir, const std::string &key) {
-  llvm::SmallString<256> path(cacheDir);
+static std::string cachePath(const std::string &dir, const std::string &key) {
+  llvm::SmallString<256> path(dir);
   llvm::sys::path::append(path, key.substr(0, 2), key);
   return std::string(path);
+}
+
+unsigned long long keyedRlimit(const ProofCache &cache,
+                               unsigned long long rlimit) {
+  return cache.memory ? 0 : rlimit;
+}
+
+bool cacheHolds(const ProofCache &cache, const std::string &key) {
+  if (cache.memory)
+    return cache.memory->find(key).has_value();
+  return llvm::sys::fs::exists(cachePath(cache.dir, key));
 }
 
 // An entry is `proved <cost> <clauses>`, then any of: `by presburger` for a
 // goal the Presburger stage proved, `axioms <name>,...` for the unsat core
 // of a goal proved with theory axioms (ADR 0036), and `total <cost>
 // <clauses>` for every query the goal took (#867), each on its own line.
-bool cacheLookup(const std::string &cacheDir, const std::string &key,
+bool cacheLookup(const ProofCache &cache, const std::string &key,
                  SolverCost &cost, std::vector<std::string> *core,
                  bool *presburger, SolverCost *total) {
-  auto buf = llvm::MemoryBuffer::getFile(cachePath(cacheDir, key));
+  if (cache.memory) {
+    std::optional<ProofMemory::Entry> e = cache.memory->find(key);
+    if (!e)
+      return false;
+    cost = {e->cost, e->clauses};
+    if (core)
+      core->insert(core->end(), e->core.begin(), e->core.end());
+    if (presburger)
+      *presburger = e->presburger;
+    if (total)
+      *total = {e->totalCost, e->totalClauses};
+    return true;
+  }
+  auto buf = llvm::MemoryBuffer::getFile(cachePath(cache.dir, key));
   if (!buf)
     return false;
   llvm::StringRef text = (*buf)->getBuffer().trim();
@@ -306,10 +330,22 @@ bool cacheLookup(const std::string &cacheDir, const std::string &key,
 
 // Written to a unique file and renamed into place, so concurrent builds
 // sharing a cache never see a partial entry.
-void cacheStore(const std::string &cacheDir, const std::string &key,
+void cacheStore(const ProofCache &cache, const std::string &key,
                 SolverCost cost, const std::vector<std::string> *core,
                 bool presburger, const SolverCost *total) {
-  std::string path = cachePath(cacheDir, key);
+  if (cache.memory) {
+    ProofMemory::Entry e;
+    e.cost = cost.rlimit;
+    e.clauses = cost.clauses;
+    e.totalCost = total ? total->rlimit : cost.rlimit;
+    e.totalClauses = total ? total->clauses : cost.clauses;
+    e.presburger = presburger;
+    if (core)
+      e.core = *core;
+    cache.memory->store(key, std::move(e));
+    return;
+  }
+  std::string path = cachePath(cache.dir, key);
   if (llvm::sys::fs::create_directories(llvm::sys::path::parent_path(path)))
     return;
   llvm::SmallString<256> tmp;
@@ -1263,15 +1299,16 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   }
   // Keyed by the whole query, so a goal proved either way is cached.
   std::string key;
-  if (!options.cacheDir.empty()) {
-    key = goalHash(keyed(*job.script, job.strategy, q.presburgerStage),
-                   options.rlimit, options.signature);
+  if (options.cache) {
+    key =
+        goalHash(keyed(*job.script, job.strategy, q.presburgerStage),
+                 keyedRlimit(options.cache, options.rlimit), options.signature);
     SolverCost cost, total;
     std::vector<std::string> core;
     // An entry the Presburger stage wrote is for solveStaged, which looks
     // it up before the search; here it would report the goal as Z3's.
     bool byFpl = false;
-    if (cacheLookup(options.cacheDir, key, cost, &core, &byFpl, &total) &&
+    if (cacheLookup(options.cache, key, cost, &core, &byFpl, &total) &&
         !byFpl) {
       js.cached = true;
       credit(total);
@@ -1352,7 +1389,7 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
           if (!key.empty() && options.cacheWrites &&
               (options.trackAxioms || out.axiomsUsed.empty())) {
             SolverCost total = spentSoFar();
-            cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
+            cacheStore(options.cache, key, spent, &out.axiomsUsed,
                        /*presburger=*/false, &total);
           }
           return;
@@ -1407,7 +1444,7 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         if (!key.empty() && options.cacheWrites &&
             (options.trackAxioms || out.axiomsUsed.empty())) {
           SolverCost total = spentSoFar();
-          cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
+          cacheStore(options.cache, key, spent, &out.axiomsUsed,
                      /*presburger=*/false, &total);
         }
         return;
@@ -1462,7 +1499,7 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
           }
           if (!key.empty() && options.cacheWrites && options.trackAxioms) {
             SolverCost total = spentSoFar();
-            cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
+            cacheStore(options.cache, key, spent, &out.axiomsUsed,
                        /*presburger=*/false, &total);
           }
           return;
@@ -1512,7 +1549,7 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         if (!key.empty() && options.cacheWrites &&
             (options.trackAxioms || out.axiomsUsed.empty())) {
           SolverCost total = spentSoFar();
-          cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
+          cacheStore(options.cache, key, spent, &out.axiomsUsed,
                      /*presburger=*/false, &total);
         }
         return;
@@ -1555,7 +1592,7 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
           if (!key.empty() && options.cacheWrites &&
               (options.trackAxioms || out.axiomsUsed.empty())) {
             SolverCost total = spentSoFar();
-            cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
+            cacheStore(options.cache, key, spent, &out.axiomsUsed,
                        /*presburger=*/false, &total);
           }
           return;
@@ -1599,7 +1636,7 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         if (!key.empty() && options.cacheWrites &&
             (options.trackAxioms || out.axiomsUsed.empty())) {
           SolverCost total = spentSoFar();
-          cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
+          cacheStore(options.cache, key, spent, &out.axiomsUsed,
                      /*presburger=*/false, &total);
         }
         return;
@@ -1627,7 +1664,7 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         if (!key.empty() && options.cacheWrites &&
             (options.trackAxioms || out.axiomsUsed.empty())) {
           SolverCost total = spentSoFar();
-          cacheStore(options.cacheDir, key, spent, &out.axiomsUsed,
+          cacheStore(options.cache, key, spent, &out.axiomsUsed,
                      /*presburger=*/false, &total);
         }
       };
@@ -1726,13 +1763,14 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   if (job.fallback && last != &witness) {
     out.fallback = true;
     std::string fkey;
-    if (!options.cacheDir.empty()) {
+    if (options.cache) {
       fkey = goalHash(keyed(*job.fallbackScript, job.strategy,
                             /*presburgerStage=*/false),
-                      options.rlimit, options.signature);
+                      keyedRlimit(options.cache, options.rlimit),
+                      options.signature);
       SolverCost cost, total;
       std::vector<std::string> core;
-      if (cacheLookup(options.cacheDir, fkey, cost, &core, nullptr, &total)) {
+      if (cacheLookup(options.cache, fkey, cost, &core, nullptr, &total)) {
         js.cached = true;
         credit(total);
         out.proved = true;
@@ -1757,7 +1795,7 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
         if (!fkey.empty() && options.cacheWrites &&
             (options.trackAxioms || out.axiomsUsed.empty())) {
           SolverCost total = spentSoFar();
-          cacheStore(options.cacheDir, fkey, spent, &out.axiomsUsed,
+          cacheStore(options.cache, fkey, spent, &out.axiomsUsed,
                      /*presburger=*/false, &total);
         }
         return;
@@ -2164,12 +2202,13 @@ void solveStaged(const Goal &job, const Options &options, Verdict &out,
   // The proof cache first: a goal FPL proved before is proved again
   // without the search, and one Z3 proved goes to Z3's own lookup.
   std::string key;
-  if (!options.cacheDir.empty() && !options.presburgerCheck) {
-    key = goalHash(keyed(*job.script, job.strategy, q.presburgerStage),
-                   options.rlimit, options.signature);
+  if (options.cache && !options.presburgerCheck) {
+    key =
+        goalHash(keyed(*job.script, job.strategy, q.presburgerStage),
+                 keyedRlimit(options.cache, options.rlimit), options.signature);
     SolverCost cost;
     bool byFpl = false;
-    if (cacheLookup(options.cacheDir, key, cost, nullptr, &byFpl)) {
+    if (cacheLookup(options.cache, key, cost, nullptr, &byFpl)) {
       if (!byFpl) {
         solve(job, options, out, js);
         return;
@@ -2230,7 +2269,7 @@ void solveStaged(const Goal &job, const Options &options, Verdict &out,
   out.values.clear();
   out.axiomsUsed = fplPremises(q);
   if (!key.empty() && options.cacheWrites)
-    cacheStore(options.cacheDir, key, linear, nullptr, /*presburger=*/true);
+    cacheStore(options.cache, key, linear, nullptr, /*presburger=*/true);
 }
 
 } // namespace pia::verify::solve
