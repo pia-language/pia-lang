@@ -303,6 +303,35 @@ pia_library(
     ],
 )
 
+# Compiles the packages' C code, and names it.
+pia_library(
+    name = "native",
+    src = "src/Coal/Native.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":command",
+        ":depend",
+        ":evidence",
+        ":fetch",
+        ":gate",
+        ":hex",
+        ":lock",
+        ":package",
+        ":path",
+        ":sign",
+        ":site",
+        ":source",
+        ":text",
+        ":toml",
+        ":tree",
+        ":words",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
 # Finds, orders and hashes a package's modules.
 pia_library(
     name = "build",
@@ -374,6 +403,7 @@ pia_library(
         ":gate",
         ":hex",
         ":lock",
+        ":native",
         ":order",
         ":package",
         ":path",
@@ -404,6 +434,7 @@ COAL_DEPS = [
     ":gate",
     ":hex",
     ":lock",
+    ":native",
     ":order",
     ":package",
     ":path",
@@ -574,6 +605,28 @@ sh_test(
     ],
     data = [
         ":coal",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# C code in packages: compiled, linked, tested, named at every build, and in a
+# dependency only if the package being built trusts it.
+sh_test(
+    name = "native_test",
+    size = "medium",
+    srcs = ["tests/native_test.sh"],
+    args = [
+        "$(rootpath :coal)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath //lib/Pia/Core:Ascii.pia)",
+    ],
+    data = [
+        ":coal",
+        "//lib/Pia/Core:Ascii.pia",
+        "//lib/Pia/Test:Gen.pia",
         "//tools/pia-cert",
         "//tools/piac",
     ],

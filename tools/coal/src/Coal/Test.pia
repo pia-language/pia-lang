@@ -27,6 +27,7 @@ import Coal.Source.Source
 import Coal.Tree.Tree
 import Coal.Fetch.Fetch
 import Coal.Depend.Depend
+import Coal.Native.Native
 import Coal.Build.Build
 import Coal.Prove.Prove
 
@@ -34,8 +35,8 @@ interface Test = sig
   (** Tests each module under the package's `tests/`, and each under `src/`
       that has an `@test` item, as many side by side as `jobs` allows. Says
       what failed, and whether nothing did. Every module must be in the
-      store. `env` is what the tests see, so it holds no key. *)
-  let test : (s : Coal.Site.site) -> (p : Coal.Plan.plan) -> (w : Coal.Build.work) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> bool
+      store, and the C code of the packages compiled. `env` is what the tests see, so it holds no key. *)
+  let test : (s : Coal.Site.site) -> (p : Coal.Plan.plan) -> (w : Coal.Build.work) -> (ps : Coal.Depend.packages) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> bool
     requires len buf >= 1048576 && len buf <= 4000000000
     ensures len buf = old (len buf)
 end
@@ -134,7 +135,7 @@ let link_with (there : bool) (object : [u8]) (b : inout mutable Coal.Command.bat
 = if there then (Coal.Command.part b k_test_link; Coal.Command.part b object; Coal.Command.close b)
 
 (* The command that tests module m. *)
-let ask_test (p : Coal.Plan.plan) (w : Coal.Build.work) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : unit
+let ask_test (p : Coal.Plan.plan) (w : Coal.Build.work) (ps : Coal.Depend.packages) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : unit
 = let wanted : mutable [bool; 1024] = zeros in
   let n = imports_of p w.order m wanted in
   Coal.Command.word b k_piac;
@@ -146,6 +147,7 @@ let ask_test (p : Coal.Plan.plan) (w : Coal.Build.work) (m : u32) (b : inout mut
   Coal.Prove.accepted p m b;
   object_of p m q;
   link_with (n > 0) (Coal.Path.bare q) b;
+  Coal.Native.link_in ps k_test_link b q;
   Coal.Command.word b (Coal.Build.file_of p m);
   Coal.Command.finish b
 
@@ -188,7 +190,7 @@ let wave (s : Coal.Site.site) (p : Coal.Plan.plan) : int{1..64}
   if n = 0 then 1 else if n < s.jobs then n else s.jobs
 
 (* Tests the modules of one wave, and gives how many failed. *)
-let test_wave (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (who : [u32]) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : u32
+let test_wave (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (ps : Coal.Depend.packages) (who : [u32]) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : u32
   requires len buf >= 1048576 && len buf <= 4000000000 && len who <= 64
   ensures len buf = old (len buf) && result <= len who
 = let went : mutable [bool; 64] = zeros in
@@ -208,7 +210,7 @@ let test_wave (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (w
     for i in 0 .. len who
       invariant q.used <= 4095
       invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
-    do ask_test p w who.[i] b q done;
+    do ask_test p w ps who.[i] b q done;
     let _ = Coal.Command.run_apart b env k_out went in
     let bad : mutable u32 = 0 in
     for i in 0 .. len who
@@ -219,7 +221,7 @@ let test_wave (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (w
     done;
     bad)
 
-let test (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+let test (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (ps : Coal.Depend.packages) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
 = let who : mutable [u32; 1024] = zeros in
   let n : mutable u32 = 0 in
   for m in 0 .. p.count
@@ -242,7 +244,7 @@ let test (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : in
       decreases n - at
     do
       let to' : u32 = if n - at < step' then n else at + step' in
-      let failed' = test_wave s p w who.[at .. to'] b q env err buf in
+      let failed' = test_wave s p w ps who.[at .. to'] b q env err buf in
       bad <- bad + failed';
       at <- to'
     done;

@@ -54,6 +54,8 @@ The steps were run by hand on `tally`, a word counter of two modules that import
 
 8. **Bazel's rules stay, and share the evidence.** Both sides read the same manifests and verdicts, in the canonical binary format Pia owns (#1549). Bazel builds the first coal; CI then has that coal build coal and compares the two, and checks that coal and Bazel accept and refuse the same modules.
 
+9. **C code is in the package, named and trusted aloud.** An `[[c]]` entry in `coal.toml` names a C file or a prebuilt library (`.a`, `.o`) under the package's `c/`, and a reason. coal compiles the files, links both, and prints every entry at every build. A dependency's C code stops the build until the package being built names that dependency with `trust-c` and a reason, because C code can break what was proved of the Pia linked with it. What is in `c/` counts in the source hash of `coal.lock`. System libraries and shared ones cannot be named, so a program is linked from nothing that its packages do not hold but the C library.
+
 ## What coal proves
 
 | Part | Proved |
@@ -75,7 +77,7 @@ The operating system calls, the C signature code already in `piac` (HACL* and ml
 5. The proved library and coal in the toolchain download, on Linux and macOS. *As built:* the library is each module's interfaces, imports and bitcode, which is what coal links, so its objects are not shipped; and `pia-solve` is not either, because `piac --solve` is the same code.
 6. `coal test`, `coal update`, and folder and git dependencies. *As built:*
    - A package's modules may import its own, those of the packages it names, and the library, so what a dependency depends on stays its own affair. Only the root package's `[[allow-unproved]]` entries count.
-   - A package's source hash is a SHA-256 over the hash of each file and its path, in order, for `coal.toml` and everything in `src/`. It is checked at every build, not only after a fetch.
+   - A package's source hash is a SHA-256 over the hash of each file and its path, in order, for `coal.toml` and everything in `src/` and `c/`. It is checked at every build, not only after a fetch.
    - A package from git cannot depend on a folder, which would be one on the machine that builds it.
    - `coal test` runs `piac --test` on each module under `tests/` and each under `src/` with an `@test` item. It links each with `piac --link --keep-symbols` of the modules it imports, which the gate let through. The signing key is not in a test's environment.
 
@@ -85,7 +87,7 @@ The public docs and the skill pack change with each step. All six are for the ne
 
 - **Strongest guarantee by default.** coal links nothing with an unproved goal. An `--allow-unproved` is named in `coal.toml` with its reason and printed by every build. The local key is accepted only where a flag names it, and the certificate records it.
 - **Deferred steps.** A registry, and prebuilt modules from other publishers, wait for a later release: the registry by Dean's answer above, the modules for the trust policy (#1552). Without them a dependency is fetched as source and proved, which is the stronger form.
-- **No workarounds in public APIs.** `coal.toml` lists no files, flags or build order.
+- **No workarounds in public APIs.** `coal.toml` lists no Pia files, flags or build order. It does list C code, because each piece is something a person decides to trust.
 - **Like-for-like benchmarks.** Where coal's build times are published beside Bazel's or another language's tool, both start clean, or both from a warm store, and the page says which ([build-times.md](../build-times.md)).
 
 ## Consequences

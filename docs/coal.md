@@ -94,9 +94,40 @@ coal fetches with the `git` on your `PATH`, with your own access to private repo
 
 ### coal.lock
 
-The first build with a git dependency writes `coal.lock` beside `coal.toml`. It has the commit that each tag was at, and the SHA-256 of the source: its `coal.toml` and all that is in `src/`. Commit the file, so that everyone builds the same thing.
+The first build with a git dependency writes `coal.lock` beside `coal.toml`. It has the commit that each tag was at, and the SHA-256 of the source: its `coal.toml` and all that is in `src/` and `c/`. Commit the file, so that everyone builds the same thing.
 
 A build never moves a pin. If a tag moves, you stay at the commit you had, and need no network for it. If the source for that commit is not what `coal.lock` says, the build stops. `coal update` looks at the tags again and writes where they are now. A dependency given by `commit` cannot move at all.
+
+## C code
+
+A function that you declare with `extern` needs its C code from somewhere. The C library is always there. For anything else, put the code in the package's `c/` folder and name it in `coal.toml`:
+
+```toml
+[[c]]
+source = "c/clock.c"
+reason = "eleven lines over clock_gettime, and tested"
+
+[[c]]
+library = "c/libzstd.a"
+reason = "zstd 1.5.6, built from its release"
+```
+
+A `source` is a C file, which coal compiles with `cc -O2`, looking for headers beside it and in `c/`. A `library` is an archive or an object, `.a` or `.o`, already built for your machine. They are linked in the order you give. Shared libraries and those of the system, such as `-lz`, cannot be named: a program is linked from what is in its packages.
+
+No proof covers C code. What you state about an `extern` is trusted, and a stray write in C can break what was proved of the Pia beside it. So each entry gives a reason, and every build prints them:
+
+```text
+coal: not proved, trusted as C code: c/clock.c: eleven lines over clock_gettime, and tested
+```
+
+[`Pia.Test.Gen`](meta.md#run-cases) can test an `extern` against its contract, and `coal test` links the same C code.
+
+A dependency's C code is trusted by you alone, as its unproved goals are. A build stops at a package that has some, until this package's `coal.toml` names it with a reason:
+
+```toml
+[dependencies]
+codec = { git = "https://example.org/codec", tag = "v1.2.0", trust-c = "we read its c/ at v1.2.0" }
+```
 
 ## Tests
 

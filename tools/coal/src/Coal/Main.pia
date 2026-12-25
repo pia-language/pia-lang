@@ -30,6 +30,7 @@ import Coal.Depend.Depend
 import Coal.Shelf.Shelf
 import Coal.Build.Build
 import Coal.Prove.Prove
+import Coal.Native.Native
 import Coal.Test.Test
 
 Coal.Text.word "k_build" "build"
@@ -157,14 +158,15 @@ let is_name (w : [u8]) : bool
 let program_at (name : [u8]) (q : inout mutable Coal.Path.place) : unit
 = Coal.Path.clear q; Coal.Path.part q k_bin; Coal.Path.part q name
 
-(* The hash of all that a program is linked from. *)
-let link_key (p : Coal.Plan.plan) (w : Coal.Build.work) (name : [u8]) (key : out mutable [u8; 32]) : unit
+(* The hash of all that a program is linked from: `c` is that of its C
+   code. *)
+let link_key (p : Coal.Plan.plan) (w : Coal.Build.work) (name : [u8]) (c : [u8; 32]) (key : out mutable [u8; 32]) : unit
 = let all : mutable [u8; 33024] = zeros in
   for i in 0 .. p.count do
     let m = w.order.[i] in
     if m < 1024 then for j in 0 .. 32 do all.[i * 32 + j] <- w.objects.[m * 32 + j] done
   done;
-  let n = Coal.Text.put all 32768 name in
+  let n = Coal.Text.put all (Coal.Text.put all 32768 c) name in
   let e : usize = if n <= 33024 then n else 33024 in
   Coal.Sign.sha256 all.[0 .. e] key
 
@@ -179,10 +181,10 @@ let linked (key : [u8; 32]) (name : [u8]) (q : inout mutable Coal.Path.place) : 
 
 (* Links the program with the command that `prove_all` put in b, unless the
    one that is there was linked from the same modules. *)
-let link (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (name : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
+let link (p : Coal.Plan.plan) (w : Coal.Build.work) (ps : Coal.Depend.packages) (c : [u8; 32]) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (name : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
 = (
     let key : mutable [u8; 32] = zeros in
-    link_key p w name key;
+    link_key p w name c key;
     if linked key name q then true
     else (
       let went : mutable [bool; 64] = zeros in
@@ -196,6 +198,7 @@ let link (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Comm
       Coal.Command.word b k_o;
       Coal.Command.word b (Coal.Path.bare q);
       Coal.Command.word b k_program_o;
+      Coal.Native.link_in ps k_line.[0 .. 0] b q;
       Coal.Command.finish b;
       if room = false || one = false || made = false || Coal.Command.run b env err err went = false then
         (Coal.Site.say err m_link; false)
@@ -336,7 +339,9 @@ let build (moving : bool) (then' : aim) (jobs : int{1..64}) (toml : [u8]) (ws : 
   let kept : mutable [u8; 262144] = zeros in
   let items : mutable [Coal.Depend.package; 64] = zeros in
   let uses : mutable [bool; 4096] = zeros in
-  let ps : mutable Coal.Depend.packages = { text = { text = kept; used = 0; good = true }; items = items; count = 0; uses = uses } in
+  let trusted : mutable [bool; 64] = zeros in
+  let natives : mutable [Coal.Depend.native; 64] = zeros in
+  let ps : mutable Coal.Depend.packages = { text = { text = kept; used = 0; good = true }; items = items; count = 0; uses = uses; trusted = trusted; natives = natives; native_count = 0 } in
   let builder : mutable [u8; 1984] = zeros in
   let builder_id : mutable [u8; 32] = zeros in
   if Coal.Site.open' s b env err = false || Coal.Builder.builder builder builder_id = false then false
@@ -350,17 +355,21 @@ let build (moving : bool) (then' : aim) (jobs : int{1..64}) (toml : [u8]) (ws : 
     else if Coal.Build.arrange p w err = false then false
     else if Coal.Build.interfaces s p w b q env err buf = false then false
     else (
+      Coal.Native.say_all ps err;
+      let c : mutable [u8; 32] = zeros in
+      let compiled = Coal.Native.compile s ps b q env err buf c in
       let key : mutable [u8; 16384] = zeros in
       let n = Coal.Site.secret s key in
       let signing : mutable [[u8]; 1024] = zeros in
       let k = with_key env key.[0 .. n] signing in
-      if prove_all s p w b q signing.[0 .. k] err buf t = false then false
+      if compiled = false then false
+      else if prove_all s p w b q signing.[0 .. k] err buf t = false then false
       else (
         report p t err;
         match then' with
         | Stop -> true
-        | Link -> if len main' > 0 then link p w b q name env err else true
-        | Try -> Coal.Test.test s p w b q env err buf)))
+        | Link -> if len main' > 0 then link p w ps c b q name env err else true
+        | Try -> Coal.Test.test s p w ps b q env err buf)))
 
 (* Runs the program with the words from `rest` on, and gives its status. *)
 let run_program (name : [u8]) (args : [[u8]]) (rest : usize) (env : [[u8]]) (q : inout mutable Coal.Path.place) : u8
@@ -457,7 +466,8 @@ let on_package (x : wish) (args : [[u8]]) (env : [[u8]]) (err : Pia.Sys.Fs.file)
   let p : mutable Coal.Package.package = Coal.Source.nothing in
   let ds : mutable [Coal.Package.dependency; 64] = zeros in
   let ws : mutable [Coal.Package.waiver; 256] = zeros in
-  let read = Coal.Source.read k_line.[0 .. 0] text p ds ws q err in
+  let cs : mutable [Coal.Package.native; 64] = zeros in
+  let read = Coal.Source.read k_line.[0 .. 0] text p ds ws cs q err in
   let n = read.n in
   if n = 0 then 1
   else (

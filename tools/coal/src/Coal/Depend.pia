@@ -28,9 +28,17 @@ interface Depend = sig
   (** A package: its folder, empty or with a slash at its end, and the name
       that all its modules are under. *)
   let package = type { name : Coal.Words.words; folder : Coal.Words.words; modules : Coal.Words.words; git : bool }
+  (** C code that a package has: a file to compile, or a library to link,
+      and the reason it gives to trust it. *)
+  let native = type { file : Coal.Words.words; library : bool; reason : Coal.Words.words; owner : u8 }
   (** The packages, the first of them the one being built. `uses` has a
-      place for each two: whether the first depends on the second. *)
-  let packages = type { text : Coal.Words.store; items : [package; 64]; count : u8; uses : [bool; 4096] } where count <= 64
+      place for each two: whether the first depends on the second. `trusted`
+      says whose C code the first one's coal.toml trusts, and `natives` has
+      all there is. *)
+  let packages = type {
+    text : Coal.Words.store; items : [package; 64]; count : u8; uses : [bool; 4096];
+    trusted : [bool; 64]; natives : [native; 64]; native_count : u8
+  } where count <= 64 && native_count <= 64
   (** The package that has module `name`, among i itself and those it
       depends on, or w.count. *)
   let owner : (w : packages) -> (i : u8) -> (name : [u8]) -> u8
@@ -40,7 +48,8 @@ interface Depend = sig
   (** Finds them all, from the package in this folder on. Each git
       dependency is at the commit that `old` has for it. If it has none, or
       `moving` says to look again, the tag's commit now is taken. `new'`
-      gets the pin of each. *)
+      gets the pin of each. C code in a package other than the first, which
+      the first does not trust, stops it. *)
   let resolve : (s : Coal.Site.site) -> (w : inout mutable packages) -> (old' : Coal.Lock.pins) -> (new' : inout mutable Coal.Lock.pins) -> (moving : bool) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> bool
     requires len buf >= 1048576 && len buf <= 4000000000
     ensures len buf = old (len buf)
@@ -64,6 +73,10 @@ Coal.Text.word "m_overlap" " has modules under a name that another package or th
 Coal.Text.word "m_many" "coal: there are too many packages: 64 are the most\n"
 Coal.Text.word "m_address" " has an address, a tag or a commit that is not one; a commit is given whole, 40 or 64 digits\n"
 Coal.Text.word "m_fetch" "coal: cannot fetch "
+Coal.Text.word "m_trusts" "coal: coal.toml trusts the C code of "
+Coal.Text.word "k_colon" ": "
+Coal.Text.word "m_c_code" " has C code, which no proof covers; to trust it, name the package in this one's coal.toml, with trust-c = \"<the reason>\"\n"
+Coal.Text.word "m_c_many" "coal: the packages have too much C code: 64 files are the most\n"
 Coal.Text.word "m_changed" " is not what coal.lock says it was: the source does not match its hash\n"
 
 (* Takes the last folder off q, or adds a `..` if there is none to take. *)
@@ -171,7 +184,8 @@ let enter (w : inout mutable packages) (name : [u8]) (folder : [u8]) (git : bool
   let p : mutable Coal.Package.package = Coal.Source.nothing in
   let ds : mutable [Coal.Package.dependency; 64] = zeros in
   let ws : mutable [Coal.Package.waiver; 256] = zeros in
-  let r = Coal.Source.read folder text p ds ws q err in
+  let cs : mutable [Coal.Package.native; 64] = zeros in
+  let r = Coal.Source.read folder text p ds ws cs q err in
   if r.n = 0 then false
   else (
     Coal.Package.good_package_is text.[0 .. r.n] p;
@@ -310,6 +324,54 @@ let follow (s : Coal.Site.site) (w : inout mutable packages) (i : u8) (name : [u
     if pinned = false then false
     else use' w i name (Coal.Path.bare folder) true q err)
 
+(* Trusts the C code of the package called `name`, and says why. *)
+let trust (w : inout mutable packages) (name : [u8]) (why : [u8]) (err : Pia.Sys.Fs.file) : unit
+  ensures w.count = old w.count
+= let j = called w name in
+  Coal.Site.say err m_trusts; Coal.Site.say err name; Coal.Site.say err k_colon;
+  Coal.Site.say err why; Coal.Site.say err k_line;
+  if j < 64 then w.trusted.[j] <- true
+
+let trust_if (asked : bool) (w : inout mutable packages) (name : [u8]) (why : [u8]) (err : Pia.Sys.Fs.file) : unit
+  ensures w.count = old w.count
+= if asked then trust w name why err
+
+(* Adds a C file or a library of package i, at a path in its folder. *)
+let include_native (w : inout mutable packages) (i : u8) (path : [u8]) (library : bool) (why : [u8]) (err : Pia.Sys.Fs.file) : bool
+  ensures w.count = old w.count
+= let at : mutable Coal.Path.place = Coal.Path.fresh in
+  Coal.Path.part at (folder_of w i);
+  Coal.Path.part at path;
+  if w.native_count >= 64 || at.good = false then (Coal.Site.say err m_c_many; false)
+  else (
+    let f = Coal.Words.keep w.text (Coal.Path.bare at) in
+    let y = Coal.Words.keep w.text why in
+    w.natives.[w.native_count] <- { file = f; library = library; reason = y; owner = i };
+    w.native_count <- w.native_count + 1;
+    w.text.good)
+
+(* Adds all the C code that package i's coal.toml has, if it is trusted. *)
+let include_natives (w : inout mutable packages) (i : u8) (toml : [u8]) (cs : [Coal.Package.native]) (err : Pia.Sys.Fs.file) : bool
+  requires forall (k in 0 .. len cs). Coal.Package.good_native toml cs.[k]
+  ensures w.count = old w.count
+= if len cs = 0 then true
+  else if i > 0 && (i >= 64 || w.trusted.[i] = false) then complain err (name_of w i) m_c_code
+  else (
+    let good : mutable bool = true in
+    for k in 0 .. len cs
+      invariant w.count = old w.count && w.count <= 64 && w.native_count <= 64
+      invariant len w.text.text = 262144 && w.text.used <= 262144
+    do
+      let c = cs.[k] in
+      Coal.Package.good_native_is toml c;
+      Coal.Toml.plain_is toml c.source; Coal.Toml.plain_is toml c.library; Coal.Toml.plain_is toml c.reason;
+      let library = c.library.lo > 0 in
+      let path = (if library then toml.[c.library.lo .. c.library.hi] else toml.[c.source.lo .. c.source.hi]) in
+      let added = include_native w i path library toml.[c.reason.lo .. c.reason.hi] err in
+      if added = false then good <- false
+    done;
+    good)
+
 (* Follows all that package i depends on. The first package is added as its
    coal.toml is read. *)
 let follow_all (s : Coal.Site.site) (w : inout mutable packages) (i : u8) (old' : Coal.Lock.pins) (new' : inout mutable Coal.Lock.pins) (moving : bool) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
@@ -319,10 +381,11 @@ let follow_all (s : Coal.Site.site) (w : inout mutable packages) (i : u8) (old' 
   let p : mutable Coal.Package.package = Coal.Source.nothing in
   let ds : mutable [Coal.Package.dependency; 64] = zeros in
   let ws : mutable [Coal.Package.waiver; 256] = zeros in
-  let r = Coal.Source.read (folder_of w i) text p ds ws q err in
+  let cs : mutable [Coal.Package.native; 64] = zeros in
+  let r = Coal.Source.read (folder_of w i) text p ds ws cs q err in
   let good : mutable bool = r.n > 0 in
   for k in 0 .. r.dependencies
-    invariant len buf = old (len buf) && old w.count <= w.count && w.count <= 64
+    invariant len buf = old (len buf) && old w.count <= w.count && w.count <= 64 && w.native_count <= 64
     invariant len w.text.text = 262144 && w.text.used <= 262144
     invariant len new'.text.text = 262144 && new'.text.used <= 262144 && new'.count <= 64
     invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64 && q.used <= 4095
@@ -333,9 +396,11 @@ let follow_all (s : Coal.Site.site) (w : inout mutable packages) (i : u8) (old' 
       Coal.Package.good_dependency_is toml d;
       Coal.Toml.plain_is toml d.name; Coal.Toml.plain_is toml d.path; Coal.Toml.plain_is toml d.git;
       Coal.Toml.plain_is toml d.tag; Coal.Toml.plain_is toml d.commit;
-      good <- follow s w i toml.[d.name.lo .. d.name.hi] toml.[d.path.lo .. d.path.hi] toml.[d.git.lo .. d.git.hi] toml.[d.tag.lo .. d.tag.hi] toml.[d.commit.lo .. d.commit.hi] old' new' moving b q env err buf)
+      Coal.Toml.plain_is toml d.trust;
+      good <- follow s w i toml.[d.name.lo .. d.name.hi] toml.[d.path.lo .. d.path.hi] toml.[d.git.lo .. d.git.hi] toml.[d.tag.lo .. d.tag.hi] toml.[d.commit.lo .. d.commit.hi] old' new' moving b q env err buf;
+      trust_if (good && i = 0 && d.trust.lo > 0) w toml.[d.name.lo .. d.name.hi] toml.[d.trust.lo .. d.trust.hi] err)
   done;
-  good
+  if good && r.n > 0 then include_natives w i text.[0 .. r.n] cs.[0 .. r.natives] err else false
 
 (* Adds the package in this folder, the first. *)
 let enter_first (w : inout mutable packages) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) : bool
@@ -344,7 +409,8 @@ let enter_first (w : inout mutable packages) (q : inout mutable Coal.Path.place)
   let p : mutable Coal.Package.package = Coal.Source.nothing in
   let ds : mutable [Coal.Package.dependency; 64] = zeros in
   let ws : mutable [Coal.Package.waiver; 256] = zeros in
-  let r = Coal.Source.read k_up.[0 .. 0] text p ds ws q err in
+  let cs : mutable [Coal.Package.native; 64] = zeros in
+  let r = Coal.Source.read k_up.[0 .. 0] text p ds ws cs q err in
   if r.n = 0 then false
   else (
     Coal.Package.good_package_is text.[0 .. r.n] p;
@@ -356,7 +422,7 @@ let resolve (s : Coal.Site.site) (w : inout mutable packages) (old' : Coal.Lock.
 = let good : mutable bool = enter_first w q err in
   let i : mutable u8 = 0 in
   while good && i < w.count
-    invariant len buf = old (len buf) && w.count <= 64 && i <= 64
+    invariant len buf = old (len buf) && w.count <= 64 && i <= 64 && w.native_count <= 64
     invariant len w.text.text = 262144 && w.text.used <= 262144
     invariant len new'.text.text = 262144 && new'.text.used <= 262144 && new'.count <= 64
     invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64 && q.used <= 4095

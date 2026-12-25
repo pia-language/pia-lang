@@ -14,12 +14,14 @@ interface Package = sig
     name : Coal.Toml.span; version : Coal.Toml.span;
     modules : Coal.Toml.span; main : Coal.Toml.span }
   (** A package this one uses: a folder, or a git repository at a tag or a
-      commit. *)
+      commit. `trust` is why its C code is trusted. *)
   let dependency = type {
     name : Coal.Toml.span; path : Coal.Toml.span; git : Coal.Toml.span;
-    tag : Coal.Toml.span; commit : Coal.Toml.span }
+    tag : Coal.Toml.span; commit : Coal.Toml.span; trust : Coal.Toml.span }
   (** A goal accepted unproved, and why. *)
   let waiver = type { goal : Coal.Toml.span; reason : Coal.Toml.span }
+  (** A C file to compile or a library to link, and why it is trusted. *)
+  let native = type { source : Coal.Toml.span; library : Coal.Toml.span; reason : Coal.Toml.span }
   let trouble = type
     | Not_read       (** TOML that coal's files do not use, or none at all *)
     | Unknown_table | Unknown_key | Twice | Empty
@@ -29,15 +31,19 @@ interface Package = sig
     | No_source      (** a dependency with not just one of path and git *)
     | No_pin         (** a git dependency with not just one of tag and commit *)
     | No_goal | No_reason
+    | No_file        (** C code with not just one of source and library *)
+    | Not_source | Not_library  (** a path that is not one, or not in c/ *)
+    | No_why
     | Too_many
   (** What is wrong, and where. *)
   let problem = type { what : trouble; at : usize }
   let failure = type | At of problem
   let spec at_of : (e : failure) -> usize
-  let counts = type { dependencies : usize; waivers : usize }
+  let counts = type { dependencies : usize; waivers : usize; natives : usize }
   let spec good_package : (b : [u8]) -> (p : package) -> bool
   let spec good_dependency : (b : [u8]) -> (d : dependency) -> bool
   let spec good_waiver : (b : [u8]) -> (w : waiver) -> bool
+  let spec good_native : (b : [u8]) -> (c : native) -> bool
   (** Every place in p is in b, and holds no control character. *)
   let lemma good_package_is : (b : [u8]) -> (p : package) -> unit
     requires good_package b p
@@ -47,17 +53,22 @@ interface Package = sig
     requires good_dependency b d
     ensures Coal.Toml.plain b d.name && Coal.Toml.plain b d.path
     ensures Coal.Toml.plain b d.git && Coal.Toml.plain b d.tag && Coal.Toml.plain b d.commit
+    ensures Coal.Toml.plain b d.trust
   let lemma good_waiver_is : (b : [u8]) -> (w : waiver) -> unit
     requires good_waiver b w
     ensures Coal.Toml.plain b w.goal && Coal.Toml.plain b w.reason
+  let lemma good_native_is : (b : [u8]) -> (c : native) -> unit
+    requires good_native b c
+    ensures Coal.Toml.plain b c.source && Coal.Toml.plain b c.library && Coal.Toml.plain b c.reason
   (** Reads a coal.toml. *)
-  let read : (b : [u8]) -> (p : out mutable package) -> (ds : out mutable [dependency]) -> (ws : out mutable [waiver]) -> result counts failure
+  let read : (b : [u8]) -> (p : out mutable package) -> (ds : out mutable [dependency]) -> (ws : out mutable [waiver]) -> (cs : out mutable [native]) -> result counts failure
     requires len b <= 4000000000
-    ensures len ds = old (len ds) && len ws = old (len ws)
+    ensures len ds = old (len ds) && len ws = old (len ws) && len cs = old (len cs)
     ensures (match result with
       | Ok n -> good_package b p
           && n.dependencies <= len ds && (forall (i in 0 .. n.dependencies). good_dependency b ds.[i])
           && n.waivers <= len ws && (forall (i in 0 .. n.waivers). good_waiver b ws.[i])
+          && n.natives <= len cs && (forall (i in 0 .. n.natives). good_native b cs.[i])
       | Err e -> at_of e <= len b)
 end
 
@@ -74,6 +85,14 @@ Coal.Text.word "k_tag" "tag"
 Coal.Text.word "k_commit" "commit"
 Coal.Text.word "k_goal" "goal"
 Coal.Text.word "k_reason" "reason"
+Coal.Text.word "k_c" "c"
+Coal.Text.word "k_source" "source"
+Coal.Text.word "k_library" "library"
+Coal.Text.word "k_trust" "trust-c"
+Coal.Text.word "k_folder" "c/"
+Coal.Text.word "k_dot_c" ".c"
+Coal.Text.word "k_dot_a" ".a"
+Coal.Text.word "k_dot_o" ".o"
 
 let spec at_of (e : failure) : usize = match e with | At x -> x.at
 
@@ -84,13 +103,18 @@ let spec good_package (b : [u8]) (p : package) : bool @opaque
 let spec good_dependency (b : [u8]) (d : dependency) : bool @opaque
 = Coal.Toml.plain b d.name && Coal.Toml.plain b d.path
   && Coal.Toml.plain b d.git && Coal.Toml.plain b d.tag && Coal.Toml.plain b d.commit
+  && Coal.Toml.plain b d.trust
 
 let spec good_waiver (b : [u8]) (w : waiver) : bool @opaque
 = Coal.Toml.plain b w.goal && Coal.Toml.plain b w.reason
 
+let spec good_native (b : [u8]) (c : native) : bool @opaque
+= Coal.Toml.plain b c.source && Coal.Toml.plain b c.library && Coal.Toml.plain b c.reason
+
 let lemma good_package_is (b : [u8]) (p : package) : unit with good_package = ()
 let lemma good_dependency_is (b : [u8]) (d : dependency) : unit with good_dependency = ()
 let lemma good_waiver_is (b : [u8]) (w : waiver) : unit with good_waiver = ()
+let lemma good_native_is (b : [u8]) (c : native) : unit with good_native = ()
 
 (** Whether the place s of b holds the word w. *)
 let is (b : [u8]) (s : Coal.Toml.span) (w : [u8]) : bool
@@ -149,16 +173,19 @@ let set_dependency (b : [u8]) (d : dependency) (t : Coal.Toml.pair) : result dep
 = Coal.Toml.plain_is b t.key;
   if is b t.key k_path then
     (let s = fill b d.path t? in
-     Ok { name = d.name; path = s; git = d.git; tag = d.tag; commit = d.commit })
+     Ok { name = d.name; path = s; git = d.git; tag = d.tag; commit = d.commit; trust = d.trust })
   else if is b t.key k_git then
     (let s = fill b d.git t? in
-     Ok { name = d.name; path = d.path; git = s; tag = d.tag; commit = d.commit })
+     Ok { name = d.name; path = d.path; git = s; tag = d.tag; commit = d.commit; trust = d.trust })
   else if is b t.key k_tag then
     (let s = fill b d.tag t? in
-     Ok { name = d.name; path = d.path; git = d.git; tag = s; commit = d.commit })
+     Ok { name = d.name; path = d.path; git = d.git; tag = s; commit = d.commit; trust = d.trust })
   else if is b t.key k_commit then
     (let s = fill b d.commit t? in
-     Ok { name = d.name; path = d.path; git = d.git; tag = d.tag; commit = s })
+     Ok { name = d.name; path = d.path; git = d.git; tag = d.tag; commit = s; trust = d.trust })
+  else if is b t.key k_trust then
+    (let s = fill b d.trust t? in
+     Ok { name = d.name; path = d.path; git = d.git; tag = d.tag; commit = d.commit; trust = s })
   else Err (At { what = Unknown_key; at = t.key.lo })
 
 (** A key of an [[allow-unproved]] entry. *)
@@ -169,6 +196,45 @@ let set_waiver (b : [u8]) (w : waiver) (t : Coal.Toml.pair) : result waiver fail
 = Coal.Toml.plain_is b t.key;
   if is b t.key k_goal then (let s = fill b w.goal t? in Ok { goal = s; reason = w.reason })
   else if is b t.key k_reason then (let s = fill b w.reason t? in Ok { goal = w.goal; reason = s })
+  else Err (At { what = Unknown_key; at = t.key.lo })
+
+(** Whether w ends with e. *)
+let ends_with (w : [u8]) (e : [u8]) : bool
+= len e <= len w && Coal.Text.same w.[len w - len e .. len w] e
+
+(** Whether w is a path in the package's c/: parts of letters, digits, `_`,
+    `-` and `.`, none of which starts with `.` or `-`. So it leads nowhere
+    else, and no program takes it for an option. *)
+let is_c_path (w : [u8]) : bool
+= let right : mutable bool = len w > 2 && Coal.Text.same w.[0 .. 2] k_folder in
+  let first : mutable bool = true in
+  for i in 0 .. len w do
+    let c = w.[i] in
+    let inner = (97 <= c && c <= 122) || (65 <= c && c <= 90) || (48 <= c && c <= 57) || c = 95 in
+    (if inner = false && (first || (c <> 45 && c <> 46 && c <> 47)) then right <- false);
+    first <- c = 47
+  done;
+  right && first = false
+
+(** A key of a [[c]] entry. *)
+let set_native (b : [u8]) (c : native) (t : Coal.Toml.pair) : result native failure
+  requires good_native b c && Coal.Toml.plain b t.key && Coal.Toml.plain b t.value
+  ensures (match result with | Ok q -> good_native b q | Err e -> at_of e <= len b)
+  with good_native
+= Coal.Toml.plain_is b t.key;
+  Coal.Toml.plain_is b t.value;
+  let w = b.[t.value.lo .. t.value.hi] in
+  if is b t.key k_source then
+    (let s = fill b c.source t? in
+     if is_c_path w && ends_with w k_dot_c then Ok { source = s; library = c.library; reason = c.reason }
+     else Err (At { what = Not_source; at = t.value.lo }))
+  else if is b t.key k_library then
+    (let s = fill b c.library t? in
+     if is_c_path w && (ends_with w k_dot_a || ends_with w k_dot_o) then
+       Ok { source = c.source; library = s; reason = c.reason }
+     else Err (At { what = Not_library; at = t.value.lo }))
+  else if is b t.key k_reason then
+    (let s = fill b c.reason t? in Ok { source = c.source; library = c.library; reason = s })
   else Err (At { what = Unknown_key; at = t.key.lo })
 
 (** What is still missing from the package, if anything. *)
@@ -205,23 +271,32 @@ let excused (w : waiver) (at : usize) : result unit failure
   else if w.reason.lo = 0 then Err (At { what = No_reason; at = at })
   else Ok ()
 
-(* The table that the reader is in. *)
-let place = type | Outside | In_package | In_dependencies | In_dependency | In_waiver
+(** Whether C code has its file and its reason. *)
+let vouched (c : native) (at : usize) : result unit failure
+  ensures (match result with | Ok -> true | Err e -> at_of e = at)
+= if (c.source.lo > 0) = (c.library.lo > 0) then Err (At { what = No_file; at = at })
+  else if c.reason.lo = 0 then Err (At { what = No_why; at = at })
+  else Ok ()
 
-(* What has been read so far. `entry` is where the dependency or the waiver
-   being read starts. *)
+(* The table that the reader is in. *)
+let place = type | Outside | In_package | In_dependencies | In_dependency | In_waiver | In_native
+
+(* What has been read so far. `entry` is where the dependency, the waiver or
+   the C code being read starts. *)
 let state = type {
-  p : package; d : dependency; w : waiver; place : place; entry : usize;
-  seen : bool; listed : bool; n : usize; m : usize }
+  p : package; d : dependency; w : waiver; c : native; place : place; entry : usize;
+  seen : bool; listed : bool; n : usize; m : usize; l : usize }
 
 let spec good (b : [u8]) (s : state) : bool @opaque
-= good_package b s.p && good_dependency b s.d && good_waiver b s.w && s.entry <= len b
+= good_package b s.p && good_dependency b s.d && good_waiver b s.w && good_native b s.c && s.entry <= len b
 
 (** Whether the first n dependencies, and the first m waivers, are good. *)
 let spec dependencies_kept (b : [u8]) (ds : [dependency]) (n : usize) : bool @opaque
 = n <= len ds && (forall (i in 0 .. n). good_dependency b ds.[i])
 let spec waivers_kept (b : [u8]) (ws : [waiver]) (m : usize) : bool @opaque
 = m <= len ws && (forall (i in 0 .. m). good_waiver b ws.[i])
+let spec natives_kept (b : [u8]) (cs : [native]) (l : usize) : bool @opaque
+= l <= len cs && (forall (i in 0 .. l). good_native b cs.[i])
 
 (** Puts d after the first n, unless there is no room. *)
 let keep_dependency (b : [u8]) (ds : inout mutable [dependency]) (n : usize) (d : dependency) : bool
@@ -237,6 +312,13 @@ let keep_waiver (b : [u8]) (ws : inout mutable [waiver]) (m : usize) (w : waiver
   ensures result ==> m < len ws && waivers_kept b ws (m + 1)
   with waivers_kept
 = if m < len ws then (ws.[m] <- w; true) else false
+
+let keep_native (b : [u8]) (cs : inout mutable [native]) (l : usize) (c : native) : bool
+  requires natives_kept b cs l && good_native b c
+  ensures len cs = old (len cs)
+  ensures result ==> l < len cs && natives_kept b cs (l + 1)
+  with natives_kept
+= if l < len cs then (cs.[l] <- c; true) else false
 
 (** Whether one of the first n dependencies has the name s. *)
 let taken (b : [u8]) (ds : [dependency]) (n : usize) (s : Coal.Toml.span) : bool
@@ -258,36 +340,45 @@ let no_dependency (b : [u8]) (name : Coal.Toml.span) : dependency
   requires Coal.Toml.plain b name
   ensures good_dependency b result
   with good_dependency
-= { name = name; path = nowhere b; git = nowhere b; tag = nowhere b; commit = nowhere b }
+= { name = name; path = nowhere b; git = nowhere b; tag = nowhere b; commit = nowhere b; trust = nowhere b }
 
 let no_waiver (b : [u8]) : waiver
   ensures good_waiver b result
   with good_waiver
 = { goal = nowhere b; reason = nowhere b }
 
+let no_native (b : [u8]) : native
+  ensures good_native b result
+  with good_native
+= { source = nowhere b; library = nowhere b; reason = nowhere b }
+
 let no_package (b : [u8]) : package
   ensures good_package b result
   with good_package
 = { name = nowhere b; version = nowhere b; modules = nowhere b; main = nowhere b }
 
-(** Stores the waiver being read, if one is: the next table has started, or
-    the file has ended. *)
-let finish (b : [u8]) (s : inout mutable state) (ws : inout mutable [waiver]) : result unit failure
-  requires good b s && waivers_kept b ws s.m
-  ensures len ws = old (len ws) && s.n = old s.n
-  ensures (match result with | Ok -> good b s && waivers_kept b ws s.m | Err e -> at_of e <= len b)
+(** Stores the waiver or the C code being read, if one is: the next table
+    has started, or the file has ended. *)
+let finish (b : [u8]) (s : inout mutable state) (ws : inout mutable [waiver]) (cs : inout mutable [native]) : result unit failure
+  requires good b s && waivers_kept b ws s.m && natives_kept b cs s.l
+  ensures len ws = old (len ws) && len cs = old (len cs) && s.n = old s.n
+  ensures (match result with | Ok -> good b s && waivers_kept b ws s.m && natives_kept b cs s.l | Err e -> at_of e <= len b)
   with good
 = match s.place with
   | In_waiver ->
     (excused s.w s.entry?;
      if keep_waiver b ws s.m s.w = false then stop Too_many s.entry
      else (s.m <- s.m + 1; s.w <- no_waiver b; s.place <- Outside; Ok ()))
+  | In_native ->
+    (vouched s.c s.entry?;
+     if keep_native b cs s.l s.c = false then stop Too_many s.entry
+     else (s.l <- s.l + 1; s.c <- no_native b; s.place <- Outside; Ok ()))
   | _ -> Ok ()
 
 (** Stores the dependency being read. *)
 let finish_dependency (b : [u8]) (s : inout mutable state) (ds : inout mutable [dependency]) : result unit failure
   requires good b s && dependencies_kept b ds s.n
-  ensures len ds = old (len ds) && s.m = old s.m
+  ensures len ds = old (len ds) && s.m = old s.m && s.l = old s.l
   ensures (match result with | Ok -> good b s && dependencies_kept b ds s.n | Err e -> at_of e <= len b)
   with good
 = whole b s.d?;
@@ -297,7 +388,7 @@ let finish_dependency (b : [u8]) (s : inout mutable state) (ds : inout mutable [
 (** Starts the table called t. *)
 let start_table (b : [u8]) (s : inout mutable state) (t : Coal.Toml.span) : result unit failure
   requires good b s && Coal.Toml.plain b t
-  ensures s.n = old s.n && s.m = old s.m
+  ensures s.n = old s.n && s.m = old s.m && s.l = old s.l
   ensures (match result with | Ok -> good b s | Err e -> at_of e <= len b)
   with good
 = Coal.Toml.plain_is b t;
@@ -310,17 +401,18 @@ let start_table (b : [u8]) (s : inout mutable state) (t : Coal.Toml.span) : resu
 (** Starts an entry of the list called t. *)
 let start_entry (b : [u8]) (s : inout mutable state) (t : Coal.Toml.span) : result unit failure
   requires good b s && Coal.Toml.plain b t
-  ensures s.n = old s.n && s.m = old s.m
+  ensures s.n = old s.n && s.m = old s.m && s.l = old s.l
   ensures (match result with | Ok -> good b s | Err e -> at_of e <= len b)
   with good
 = Coal.Toml.plain_is b t;
   if is b t k_unproved then (s.place <- In_waiver; s.entry <- t.lo; Ok ())
+  else if is b t k_c then (s.place <- In_native; s.entry <- t.lo; Ok ())
   else stop Unknown_table t.lo
 
 (** Starts the dependency called t. *)
 let start_dependency (b : [u8]) (s : inout mutable state) (t : Coal.Toml.span) (ds : [dependency]) : result unit failure
   requires good b s && Coal.Toml.plain b t && dependencies_kept b ds s.n
-  ensures s.n = old s.n && s.m = old s.m
+  ensures s.n = old s.n && s.m = old s.m && s.l = old s.l
   ensures (match result with | Ok -> good b s | Err e -> at_of e <= len b)
   with good
 = Coal.Toml.plain_is b t;
@@ -334,7 +426,7 @@ let start_dependency (b : [u8]) (s : inout mutable state) (t : Coal.Toml.span) (
 (** Takes the pair t in the table that the reader is in. *)
 let take (b : [u8]) (s : inout mutable state) (t : Coal.Toml.pair) : result unit failure
   requires good b s && Coal.Toml.plain b t.key && Coal.Toml.plain b t.value
-  ensures s.n = old s.n && s.m = old s.m
+  ensures s.n = old s.n && s.m = old s.m && s.l = old s.l
   ensures (match result with | Ok -> good b s | Err e -> at_of e <= len b)
   with good
 = Coal.Toml.plain_is b t.key;
@@ -342,67 +434,70 @@ let take (b : [u8]) (s : inout mutable state) (t : Coal.Toml.pair) : result unit
   | In_package -> (let p = set_package b s.p t? in s.p <- p; Ok ())
   | In_dependency -> (let d = set_dependency b s.d t? in s.d <- d; Ok ())
   | In_waiver -> (let w = set_waiver b s.w t? in s.w <- w; Ok ())
+  | In_native -> (let c = set_native b s.c t? in s.c <- c; Ok ())
   | In_dependencies -> stop No_source t.key.lo
   | Outside -> stop Unknown_key t.key.lo
 
 let start_state (b : [u8]) : state
-  ensures good b result && result.n = 0 && result.m = 0
+  ensures good b result && result.n = 0 && result.m = 0 && result.l = 0
   with good
 = let p = no_package b in
   let d = no_dependency b (nowhere b) in
   let w = no_waiver b in
-  { p = p; d = d; w = w; place = Outside; entry = 0; seen = false; listed = false; n = 0; m = 0 }
+  let c = no_native b in
+  { p = p; d = d; w = w; c = c; place = Outside; entry = 0; seen = false; listed = false; n = 0; m = 0; l = 0 }
 
-let none_stored (b : [u8]) (ds : [dependency]) (ws : [waiver]) : unit
-  ensures dependencies_kept b ds 0 && waivers_kept b ws 0
-  with dependencies_kept, waivers_kept
+let none_stored (b : [u8]) (ds : [dependency]) (ws : [waiver]) (cs : [native]) : unit
+  ensures dependencies_kept b ds 0 && waivers_kept b ws 0 && natives_kept b cs 0
+  with dependencies_kept, waivers_kept, natives_kept
 = ()
 
 (** Takes the next piece of the file. Gives whether there is more. *)
-let step (b : [u8]) (c : inout mutable Coal.Toml.cursor) (s : inout mutable state) (ds : inout mutable [dependency]) (ws : inout mutable [waiver]) : result bool failure
-  requires len b <= 4000000000 && c.at <= len b && good b s && dependencies_kept b ds s.n && waivers_kept b ws s.m
-  ensures len ds = old (len ds) && len ws = old (len ws)
+let step (b : [u8]) (c : inout mutable Coal.Toml.cursor) (s : inout mutable state) (ds : inout mutable [dependency]) (ws : inout mutable [waiver]) (cs : inout mutable [native]) : result bool failure
+  requires len b <= 4000000000 && c.at <= len b && good b s && dependencies_kept b ds s.n && waivers_kept b ws s.m && natives_kept b cs s.l
+  ensures len ds = old (len ds) && len ws = old (len ws) && len cs = old (len cs)
   ensures (match result with
-    | Ok more -> c.at <= len b && good b s && dependencies_kept b ds s.n && waivers_kept b ws s.m
+    | Ok more -> c.at <= len b && good b s && dependencies_kept b ds s.n && waivers_kept b ws s.m && natives_kept b cs s.l
         && (more ==> old c.at < c.at) && old c.at <= c.at
     | Err e -> at_of e <= len b)
 = match Coal.Toml.next b c with
   | Bad x -> Err (At { what = Not_read; at = x })
-  | Table t -> (finish b s ws?; start_table b s t?; Ok true)
-  | Item t -> (finish b s ws?; start_entry b s t?; Ok true)
+  | Table t -> (finish b s ws cs?; start_table b s t?; Ok true)
+  | Item t -> (finish b s ws cs?; start_entry b s t?; Ok true)
   | Open t -> (start_dependency b s t ds?; Ok true)
   | Close -> (finish_dependency b s ds?; Ok true)
   | Text t -> (take b s t?; Ok true)
-  | Done -> (finish b s ws?; Ok false)
+  | Done -> (finish b s ws cs?; Ok false)
 
 (** What the state holds at the end of the file. *)
-let conclude (b : [u8]) (s : state) (p : out mutable package) (ds : [dependency]) (ws : [waiver]) : result counts failure
-  requires good b s && dependencies_kept b ds s.n && waivers_kept b ws s.m
+let conclude (b : [u8]) (s : state) (p : out mutable package) (ds : [dependency]) (ws : [waiver]) (cs : [native]) : result counts failure
+  requires good b s && dependencies_kept b ds s.n && waivers_kept b ws s.m && natives_kept b cs s.l
   ensures (match result with
     | Ok n -> good_package b p
         && n.dependencies <= len ds && (forall (i in 0 .. n.dependencies). good_dependency b ds.[i])
         && n.waivers <= len ws && (forall (i in 0 .. n.waivers). good_waiver b ws.[i])
+        && n.natives <= len cs && (forall (i in 0 .. n.natives). good_native b cs.[i])
     | Err e -> at_of e <= len b)
-  with good, dependencies_kept, waivers_kept
+  with good, dependencies_kept, waivers_kept, natives_kept
 = p <- s.p;
   missing b s.p s.seen?;
-  Ok { dependencies = s.n; waivers = s.m }
+  Ok { dependencies = s.n; waivers = s.m; natives = s.l }
 
-let read (b : [u8]) (p : out mutable package) (ds : out mutable [dependency]) (ws : out mutable [waiver]) : result counts failure
+let read (b : [u8]) (p : out mutable package) (ds : out mutable [dependency]) (ws : out mutable [waiver]) (cs : out mutable [native]) : result counts failure
 = let c : mutable Coal.Toml.cursor = { at = 0; inline = false } in
   let s : mutable state = start_state b in
   let more : mutable bool = true in
   let wrong : mutable failure = At { what = Not_read; at = 0 } in
   let good_so_far : mutable bool = true in
-  none_stored b ds ws;
+  none_stored b ds ws cs;
   while more
-    invariant good_so_far ==> c.at <= len b && good b s && dependencies_kept b ds s.n && waivers_kept b ws s.m
+    invariant good_so_far ==> c.at <= len b && good b s && dependencies_kept b ds s.n && waivers_kept b ws s.m && natives_kept b cs s.l
     invariant good_so_far = false ==> more = false && at_of wrong <= len b
-    invariant len ds = old (len ds) && len ws = old (len ws)
+    invariant len ds = old (len ds) && len ws = old (len ws) && len cs = old (len cs)
     decreases (if more then len b - c.at + 1 else 0)
   do
-    match step b c s ds ws with
+    match step b c s ds ws cs with
     | Ok m -> more <- m
     | Err e -> (wrong <- e; good_so_far <- false; more <- false)
   done;
-  if good_so_far then conclude b s p ds ws else (p <- s.p; Err wrong)
+  if good_so_far then conclude b s p ds ws cs else (p <- s.p; Err wrong)

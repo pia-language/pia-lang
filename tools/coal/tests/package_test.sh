@@ -47,6 +47,16 @@ printf '%s\n[dependencies]\nm = { git = "https://x" }\n' "$head" | wants "a git 
 printf '%s\n[[allow-unproved]]\nreason = "later"\n' "$head" | wants "an accepted goal names the goal"
 printf '%s\n[[allow-unproved]]\ngoal = "T.Main.f"\n' "$head" | wants "an accepted goal gives a reason"
 
+printf '%s\n[[c]]\nreason = "ours"\n' "$head" | wants "coal.toml:6: C code has either a source or a library"
+printf '%s\n[[c]]\nsource = "c/a.c"\nlibrary = "c/a.a"\nreason = "ours"\n' "$head" | wants "C code has either a source or a library"
+printf '%s\n[[c]]\nsource = "c/a.c"\n' "$head" | wants "C code gives a reason to trust it"
+for f in a.c src/a.c /c/a.c c/../a.c c/.c c/-a.c c//a.c "c/a b.c" c/a.cc c/a.so c/; do
+  printf '%s\n[[c]]\nsource = "%s"\n' "$head" "$f" | wants "coal.toml:7: this is not a C file in c/"
+done
+for f in c/a.c c/a.so libz.a ../libz.a; do
+  printf '%s\n[[c]]\nlibrary = "%s"\n' "$head" "$f" | wants "coal.toml:7: this is not a library in c/"
+done
+
 # A full one, with comments and blank lines, is read to its end: what stops
 # coal is the next thing it needs, a piac, which this test does not give it.
 wants "coal: cannot ask piac for its signature" <<'EOF'
@@ -59,7 +69,15 @@ main = "T.Main"
 
 [dependencies]
 near = { path = "../near" }
-far = { git = "https://example.com/far", commit = "0123456789012345678901234567890123456789" }
+far = { git = "https://example.com/far", commit = "0123456789012345678901234567890123456789", trust-c = "read by us" }
+
+[[c]]
+source = "c/sub-dir/glue_1.c"
+reason = "ours"
+
+[[c]]
+library = "c/libz.a"
+reason = "zlib"
 
 [[allow-unproved]]
 goal = "T.Main.f"

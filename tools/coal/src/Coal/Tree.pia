@@ -11,17 +11,22 @@ import Coal.Path.Path
 
 interface Tree = sig
   (** The hash of the coal.toml in a folder, whose path ends in a slash, and
-      of every file under its src/: of their paths there, in order, each
-      with the hash of its bytes. So it changes when a file is changed,
+      of every file under its src/ and, if it has one, its c/: of their
+      paths there, in order, each with the hash of its bytes. So it changes when a file is changed,
       added, renamed or taken away. False if a file cannot be read, or
       there are more than 8,192. *)
   let hash : (folder : [u8]) -> (buf : inout mutable [u8]) -> (d : out mutable [u8; 32]) -> bool
+    requires len buf >= 1048576 && len buf <= 4000000000
+    ensures len buf = old (len buf)
+  (** The same of the files under its c/ alone. *)
+  let hash_c : (folder : [u8]) -> (buf : inout mutable [u8]) -> (d : out mutable [u8; 32]) -> bool
     requires len buf >= 1048576 && len buf <= 4000000000
     ensures len buf = old (len buf)
 end
 
 Coal.Text.word "k_toml" "coal.toml"
 Coal.Text.word "k_src" "src/"
+Coal.Text.word "k_c" "c"
 Coal.Text.word "k_slash" "/"
 
 (* The files found: the bytes of their paths, and where each one's are. *)
@@ -114,19 +119,36 @@ let leaf (folder : [u8]) (path : [u8]) (buf : inout mutable [u8]) (d : out mutab
   Coal.Sign.sha256 both.[0 .. (if b <= 4128 then b else 0)] d;
   b <= 4128 && n < len buf
 
-let hash (folder : [u8]) (buf : inout mutable [u8]) (d : out mutable [u8; 32]) : bool
-= let text : mutable [u8; 524288] = zeros in
-  let files : mutable [place; 8192] = zeros in
-  let l : mutable listing = { text = text; used = 0; files = files; count = 0; good = true } in
-  let q : mutable Coal.Path.place = Coal.Path.fresh in
-  include_file l k_toml;
+(* Lists the files under c/, if that is there. *)
+let list_c (l : inout mutable listing) (folder : [u8]) : unit
+= let q : mutable Coal.Path.place = Coal.Path.fresh in
+  Coal.Path.part q folder;
+  let from = q.used in
+  Coal.Path.part q k_c;
+  let there = Coal.Path.exists' q in
+  (if q.good = false then l.good <- false else if there then list l q from 64)
+
+(* Lists the coal.toml and the files under src/, if asked. *)
+let list_src (asked : bool) (l : inout mutable listing) (folder : [u8]) : unit
+= let q : mutable Coal.Path.place = Coal.Path.fresh in
   Coal.Path.part q folder;
   let from = q.used in
   Coal.Path.part q k_src.[0 .. 3];
-  list l q from 64;
+  (if asked then (include_file l k_toml; list l q from 64))
+
+(* The hash of the package's files: those under c/, and the rest too if
+   `all`. *)
+let hash_of (all : bool) (folder : [u8]) (buf : inout mutable [u8]) (d : out mutable [u8; 32]) : bool
+  requires len buf >= 1048576 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let text : mutable [u8; 524288] = zeros in
+  let files : mutable [place; 8192] = zeros in
+  let l : mutable listing = { text = text; used = 0; files = files; count = 0; good = true } in
+  list_src all l folder;
+  list_c l folder;
   sort l;
   let leaves : mutable [u8; 262144] = zeros in
-  let good : mutable bool = l.good && q.good in
+  let good : mutable bool = l.good in
   for i in 0 .. l.count
     invariant len buf = old (len buf) && l.count <= 8192
   do
@@ -137,3 +159,9 @@ let hash (folder : [u8]) (buf : inout mutable [u8]) (d : out mutable [u8; 32]) :
   done;
   Coal.Sign.sha256 leaves.[0 .. l.count * 32] d;
   good
+
+let hash (folder : [u8]) (buf : inout mutable [u8]) (d : out mutable [u8; 32]) : bool
+= hash_of true folder buf d
+
+let hash_c (folder : [u8]) (buf : inout mutable [u8]) (d : out mutable [u8; 32]) : bool
+= hash_of false folder buf d

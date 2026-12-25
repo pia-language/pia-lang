@@ -18,15 +18,16 @@ import Coal.Site.Site
 
 interface Source = sig
   (** How long the coal.toml is, or 0 if it is no use, how many packages it
-      depends on and how many goals it accepts. *)
-  let sizes = type { n : int{0..65535}; dependencies : int{0..64}; waivers : int{0..256} }
+      depends on, how many goals it accepts and how much C code it has. *)
+  let sizes = type { n : int{0..65535}; dependencies : int{0..64}; waivers : int{0..256}; natives : int{0..64} }
   let nothing : Coal.Package.package
   (** Reads the coal.toml in a folder, whose path is empty or ends in a
       slash. *)
-  let read : (folder : [u8]) -> (text : inout mutable [u8; 65536]) -> (p : out mutable Coal.Package.package) -> (ds : inout mutable [Coal.Package.dependency; 64]) -> (ws : inout mutable [Coal.Package.waiver; 256]) -> (q : inout mutable Coal.Path.place) -> (err : Pia.Sys.Fs.file) -> sizes
+  let read : (folder : [u8]) -> (text : inout mutable [u8; 65536]) -> (p : out mutable Coal.Package.package) -> (ds : inout mutable [Coal.Package.dependency; 64]) -> (ws : inout mutable [Coal.Package.waiver; 256]) -> (cs : inout mutable [Coal.Package.native; 64]) -> (q : inout mutable Coal.Path.place) -> (err : Pia.Sys.Fs.file) -> sizes
     ensures result.n > 0 ==> Coal.Package.good_package text.[0 .. result.n] p
     ensures result.n > 0 ==> (forall (i in 0 .. result.dependencies). Coal.Package.good_dependency text.[0 .. result.n] ds.[i])
     ensures result.n > 0 ==> (forall (i in 0 .. result.waivers). Coal.Package.good_waiver text.[0 .. result.n] ws.[i])
+    ensures result.n > 0 ==> (forall (i in 0 .. result.natives). Coal.Package.good_native text.[0 .. result.n] cs.[i])
 end
 
 Coal.Text.word "k_toml" "coal.toml"
@@ -51,6 +52,10 @@ Coal.Text.word "t_source" "a dependency has either a path or a git"
 Coal.Text.word "t_pin" "a git dependency has either a tag or a commit"
 Coal.Text.word "t_goal" "an accepted goal names the goal"
 Coal.Text.word "t_reason" "an accepted goal gives a reason"
+Coal.Text.word "t_file" "C code has either a source or a library"
+Coal.Text.word "t_c_source" "this is not a C file in c/, such as c/glue.c"
+Coal.Text.word "t_c_library" "this is not a library in c/, such as c/libglue.a or c/glue.o"
+Coal.Text.word "t_why" "C code gives a reason to trust it"
 Coal.Text.word "t_many" "there are too many of these"
 
 let say_trouble (err : Pia.Sys.Fs.file) (t : Coal.Package.trouble) : unit
@@ -70,6 +75,10 @@ let say_trouble (err : Pia.Sys.Fs.file) (t : Coal.Package.trouble) : unit
   | No_pin -> Coal.Site.say err t_pin
   | No_goal -> Coal.Site.say err t_goal
   | No_reason -> Coal.Site.say err t_reason
+  | No_file -> Coal.Site.say err t_file
+  | Not_source -> Coal.Site.say err t_c_source
+  | Not_library -> Coal.Site.say err t_c_library
+  | No_why -> Coal.Site.say err t_why
   | Too_many -> Coal.Site.say err t_many
 
 let nothing () : Coal.Package.package
@@ -78,21 +87,21 @@ let nothing () : Coal.Package.package
 
 let none () : sizes
   ensures result.n = 0
-= { n = 0; dependencies = 0; waivers = 0 }
+= { n = 0; dependencies = 0; waivers = 0; natives = 0 }
 
 let say_none (folder : [u8]) (there : bool) (err : Pia.Sys.Fs.file) : unit
 = if there then (Coal.Site.say err folder; Coal.Site.say err m_empty)
   else if len folder = 0 then Coal.Site.say err m_no_toml
   else (Coal.Site.say err m_none; Coal.Site.say err folder; Coal.Site.say err k_line)
 
-let read (folder : [u8]) (text : inout mutable [u8; 65536]) (p : out mutable Coal.Package.package) (ds : inout mutable [Coal.Package.dependency; 64]) (ws : inout mutable [Coal.Package.waiver; 256]) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) : sizes
+let read (folder : [u8]) (text : inout mutable [u8; 65536]) (p : out mutable Coal.Package.package) (ds : inout mutable [Coal.Package.dependency; 64]) (ws : inout mutable [Coal.Package.waiver; 256]) (cs : inout mutable [Coal.Package.native; 64]) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) : sizes
 = Coal.Path.clear q; Coal.Path.part q folder; Coal.Path.part q k_toml;
   let there = Coal.Path.exists' q in
   let n = Coal.Path.load q text in
   if n >= 65536 || n = 0 then (say_none folder there err; p <- nothing; none)
   else
-    (match Coal.Package.read text.[0 .. n] p ds ws with
-     | Ok c -> { n = n; dependencies = c.dependencies; waivers = c.waivers }
+    (match Coal.Package.read text.[0 .. n] p ds ws cs with
+     | Ok c -> { n = n; dependencies = c.dependencies; waivers = c.waivers; natives = c.natives }
      | Err e ->
        (match e with
         | At x ->
