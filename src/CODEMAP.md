@@ -7,7 +7,7 @@ The map of `src/`, the compiler, REPL, language server and runtime. The root [CO
 | Task | Start in | Then |
 | --- | --- | --- |
 | new syntax | `docs/grammar.md`, `grammar/pia.lark` | `src/syntax/Lexer.cpp`, `Parser.cpp`, `Syntax.h`; tests in `tests/parser`, `tests/grammar` |
-| an operator or a core builtin | `src/syntax/Prelude.cpp` (operators, `derive_eq`, `machine`) | `isCoreBuiltin` in `src/sema/Sema.cpp`, the lowering in `IRGen.cpp` (`genBinary`, `genBitBuiltin`) |
+| an operator or a core builtin | `src/syntax/Prelude.cpp` (operators, `derive_eq`, `machine`) | `isCoreBuiltin` in `src/syntax/Syntax.cpp`, the lowering in `IRGen.cpp` (`genBinary`, `genBitBuiltin`) |
 | the memory model, litmus tests (ADR 0052) | `src/irgen/Memory.pia`, `litmus` in `src/syntax/Prelude.cpp` | `tests/memory`; docs/theories.md, "The memory model" |
 | `spread`: parallel loops, ownership goals, the async runtime (ADR 0060) | `genSpread`, `ownedHere`, `checkSpreadAccesses` (every op of the body that reaches a buffer, #1688), `footprintScope` and `checkFootprintCall` in `src/irgen/IRGen.cpp`; `HavocOthersOp` in `src/dialect/Contract.td` and the verifier; `reads` frames: `ReadsOp`, `addFrameLemmas` in `src/meta/Expand.cpp`, `frameLink` in `src/verify/Verifier.cpp` | `lowerSpreads` and the async passes in `src/codegen/Codegen.cpp`; collectives (ADR 0086): `markCollective`, `genCollectiveApply`, `checkProtocol` and `spreadBarrier` in `src/irgen/IRGen.cpp`, loop invariants shared at a collective (ADR 0089): `shareInvariant` and `ownValueIn`, `range` and `[t; r]` in `src/sema/Sema.cpp`, the gather `ForeignOp` in the verifier and `declareGathers` in `src/codegen/Codegen.cpp`, the library `lib/Pia/Par.pia` (tested by `tests/std/par.pia`), phases in `src/codegen/Phases.cpp`, tests in `tests/verify/collectives.pia`, `tests/irgen/collective_errors.pia`, `tests/codegen/collectives.pia` (run by `collectives_test`); tests in `tests/verify/spread.pia`, `tests/verify/spread_views.pia`, `tests/verify/spread_ensures.pia`, `tests/verify/frames.pia`, `tests/irgen/spread_errors.pia`, `tests/codegen/spread.pia` (run by `spread_test`) |
 | opaque spec functions: `@opaque` and `with f` (ADR 0063) | `reveal` in `src/syntax/Parser.cpp`; `genReveal`, `revealed` and `@opaque` in `genAttributes`, in `src/irgen/IRGen.cpp`; `RevealOp` in `src/dialect/Contract.td` | `specCall` (the opaque check), the `RevealOp` step and `walkBlock`'s scope in `src/verify/Verifier.cpp`; tests in `tests/verify/opaque.pia`, `tests/modules/opaque.pia` |
@@ -68,7 +68,7 @@ Line counts are as of 2026-11-23. For a file over 1,500 lines, run `outline.py` 
 
 ### src/sema: semantic analysis
 
-- `src/sema/Sema.{h,cpp}` handles type resolution, `FuncSig`, range types and their joins, variants as tagged records, `isCoreBuiltin`, concepts and overload ranking.
+- `src/sema/Sema.{h,cpp}` handles type resolution, `FuncSig`, range types and their joins, variants as tagged records, concepts and overload ranking.
 - `src/sema/State.{h,cpp}` is state with invariants (ADR 0031, ADR 0120): `rewriteState` turns every definition that uses a state into one that takes it as a one-element buffer, with the invariant as its contract, and handles `old` migration in the REPL. The REPL and piac both run it.
 
 ### src/irgen: AST to MLIR (the largest area)
