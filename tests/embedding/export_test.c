@@ -70,9 +70,8 @@ static void test_contract(void) {
   exported(s, "let half (x : u8) : u8 = x let more (x : u8) : u8", PIA_REFUSED,
            NULL);
   exported(s, "half", PIA_REFUSED, NULL);
-  u8_fn half =
-      (u8_fn)exported(s, "let half (x : u8) : u8 ensures result <= x",
-                      PIA_INSTALLED, "exported half");
+  u8_fn half = (u8_fn)exported(s, "let half (x : u8) : u8 ensures result <= x",
+                               PIA_INSTALLED, "exported half");
   if (!half)
     return;
   CHECK(half(200) == 100);
@@ -82,7 +81,8 @@ static void test_contract(void) {
   CHECK(half(200) == 50);
   cell(s, "redef let half (x : u8) : u8 = 7", PIA_REFUSED, "failed");
   cell(s, "redef let half (x : u8) : u16 = 300", PIA_REFUSED, "failed");
-  cell(s, "redef let half (x : bool) : u8 = 0", PIA_REFUSED, "half as exported");
+  cell(s, "redef let half (x : bool) : u8 = 0", PIA_REFUSED,
+       "half as exported");
   CHECK(pia_forget(s, "half", NULL) == PIA_REFUSED);
   CHECK(half(200) == 50);
   /* What it calls changes under it too. */
@@ -138,17 +138,17 @@ static void test_signatures(void) {
        "let first (xs : [u8]) : u32 = "
        "if len xs > 0 then xs.[0] + len xs % 7 else 0",
        PIA_INSTALLED, NULL);
-  sum_fn first = (sum_fn)exported(s, "let first (xs : [u8]) : u32",
-                                  PIA_INSTALLED, NULL);
+  sum_fn first =
+      (sum_fn)exported(s, "let first (xs : [u8]) : u32", PIA_INSTALLED, NULL);
   uint8_t bytes[9] = {200, 1, 2};
   CHECK(first && first(bytes, 9) == 202 && first(bytes, 0) == 0);
   cell(s,
        "let fill (b : out mutable [u8]) (v : u8) : unit = "
        "for i in 0 .. len b do b.[i] <- v done",
        PIA_INSTALLED, NULL);
-  fill_fn fill = (fill_fn)exported(
-      s, "let fill (b : out mutable [u8]) (v : u8) : unit", PIA_INSTALLED,
-      NULL);
+  fill_fn fill =
+      (fill_fn)exported(s, "let fill (b : out mutable [u8]) (v : u8) : unit",
+                        PIA_INSTALLED, NULL);
   if (fill)
     fill(bytes, 8, 42);
   CHECK(bytes[0] == 42 && bytes[7] == 42 && bytes[8] == 0);
@@ -244,10 +244,10 @@ static void test_state(void) {
        PIA_INSTALLED, NULL);
   cell(s, "let read () : u32 = total", PIA_INSTALLED, NULL);
   struct counter c[2] = {{0}, {0}};
-  c[0].next = c[1].next = (next_fn)exported(s, "let step (n : u32) : u32",
-                                            PIA_INSTALLED, NULL);
-  uint32_t (*get)(void) = (uint32_t(*)(void))exported(s, "let read () : u32",
-                                                      PIA_INSTALLED, NULL);
+  c[0].next = c[1].next =
+      (next_fn)exported(s, "let step (n : u32) : u32", PIA_INSTALLED, NULL);
+  uint32_t (*get)(void) =
+      (uint32_t(*)(void))exported(s, "let read () : u32", PIA_INSTALLED, NULL);
   if (!c[0].next || !get)
     return;
   pthread_t t[2];

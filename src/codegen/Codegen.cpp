@@ -4599,7 +4599,8 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
       auto ptr = mlir::LLVM::LLVMPointerType::get(ctx);
       auto cType = [&](Type t) -> Type {
         Type c = types.convertType(t);
-        if (c && mlir::isa<mlir::MemRefType, mlir::FunctionType>(c)) return ptr;
+        if (c && mlir::isa<mlir::MemRefType, mlir::FunctionType>(c))
+          return ptr;
         return c;
       };
       // C extends small integers at the call (Apple arm64, and x86_64

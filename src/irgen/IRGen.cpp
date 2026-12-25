@@ -11543,9 +11543,9 @@ class Gen {
               sema::hasModifier(p.modifiers, "inout")))
           continue;
         const Node *root = args[i];
-        while ((root->kind == NodeKind::Field ||
-                root->kind == NodeKind::Index) &&
-               !root->kids.empty())
+        while (
+            (root->kind == NodeKind::Field || root->kind == NodeKind::Index) &&
+            !root->kids.empty())
           root = root->kids[0].get();
         if (BindingPtr b = root->kind == NodeKind::Name && root->flags.empty()
                                ? lookup(root->text)

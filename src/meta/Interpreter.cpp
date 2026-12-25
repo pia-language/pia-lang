@@ -1733,7 +1733,9 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
   }
   if (name == "op") {
     const Node &n = needSyntax(args[0]);
-    if (n.kind == NodeKind::Binary || n.kind == NodeKind::Name)
+    if (n.kind == NodeKind::Binary || n.kind == NodeKind::Name ||
+        n.kind == NodeKind::Modifiers || n.kind == NodeKind::Quantifier ||
+        n.kind == NodeKind::Binder || n.kind == NodeKind::RangeBinder)
       return strValue(n.text);
     if (n.kind == NodeKind::Apply && !n.kids.empty() &&
         n.kids[0]->kind == NodeKind::Name)
