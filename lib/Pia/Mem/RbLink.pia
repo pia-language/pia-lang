@@ -1080,8 +1080,7 @@ let lemma inj_rows (k : type) (v : type) (a : Pia.Mem.RbTree.shape k v) (b : Pia
   requires fl_inj a && same_dead a b e
   requires m <= b.top
   ensures forall (i in 0 .. m) (j in 0 .. b.top). dj2 b i j
-  decreases m
-= if m = 0 then () else (inj_rows a b e (m - 1); inj_row a b e (m - 1) b.top)
+= for i in 0 .. m invariant forall (h in 0 .. i) (j in 0 .. b.top). dj2 b h j do inj_row a b e i b.top done
 
 (* The lists after node e, linked from no dead node and not books, is
    made live (e = 0 or e >= top: nothing dead is made live). *)
