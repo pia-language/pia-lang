@@ -1,0 +1,37 @@
+(* An object whose frames do not fit in a bound given as a number is not
+   written, and the error names the chain of calls that is too deep. The
+   1 KiB array of `sum` is partly in the red zone on x86_64, below the stack
+   pointer, and is counted whole.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --verify %s | FileCheck %s --check-prefix=PROOF
+// RUN: not piac --emit=obj -o %t/x.o --target=x86_64-unknown-linux-gnu %s 2>&1 | FileCheck %s
+// RUN: not piac --emit=obj -o %t/a.o --target=aarch64-unknown-linux-gnu %s 2>&1 | FileCheck %s
+// RUN: not piac --emit=bc -o %t/x.bc %s 2>&1 | FileCheck %s --check-prefix=THIN
+// RUN: test ! -e %t/x.o && test ! -e %t/a.o
+*)
+module Stack.Exceeded : Exceeded
+
+interface Exceeded = sig
+  let sum : (n : u8) -> u64
+  let pid : (x : u16) -> u32
+end
+
+let sum (n : u8) : u64
+  costs stack <= 1000
+= let xs : mutable [u64; 128] = zeros in
+  for i in 0 .. 128 do xs.[i] <- i ^ n done;
+  let s : mutable u64 = 0 in
+  for i in 0 .. 128 do s <- s +| xs.[i] done;
+  s
+
+let getpid () : i32 @stack(256) ensures true = extern "getpid"
+
+let pid (x : u16) : u32
+  costs stack <= 128
+= if getpid = 0 then 1 else x + 1
+
+(* PROOF: 0 failed
+   CHECK-DAG: stack_exceeded.pia:[[@LINE-14]]:3: error: 'sum' uses 1{{[0-9][0-9][0-9]}} bytes of stack, more than its bound of 1000: the frames are sum (1{{[0-9][0-9][0-9]}})
+   CHECK-DAG: stack_exceeded.pia:[[@LINE-5]]:3: error: 'pid' uses {{[0-9]+}} bytes of stack, more than its bound of 128: the frames are pid ({{[0-9]+}}), then getpid (256)
+   THIN: a ThinLTO link lays them out again; link the module with `piac --link`
+*)

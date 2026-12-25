@@ -1,0 +1,32 @@
+(* Forms of a stack bound that have no meaning (ADR 0119, section 2).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let rec down (n : u32) : u32
+  decreases n
+= if n = 0 then 0 else 1 +| down (n - 1) / 3
+
+let late (n : inout u8) : unit
+  costs stack <= frame late + old n
+= n <- 0
+
+let spent_stack (n : u8) : unit
+  costs stack <= 4096
+= for i in 0 .. n invariant spent stack <= 1 do () done
+
+let no_such (n : u8) : u8
+  costs stack <= frame nobody
+= n
+
+let not_a_name (n : u8) : u8
+  costs stack <= frame (down n)
+= n
+
+let plain (n : u8) : u8 @stack(64) = n
+
+(* CHECK-DAG: stack_errors.pia:[[@LINE-17]]:29: error: a stack bound is about the deepest point of the run, not its end, so it reads the parameters at entry and takes no 'old'
+   CHECK-DAG: stack_errors.pia:[[@LINE-13]]:29: error: the stack is given back at each return, so a stack bound is on the deepest point and there is no 'spent stack'
+   CHECK-DAG: stack_errors.pia:[[@LINE-11]]:24: error: 'nobody' is not a function of this module, so it has no frame to name
+   CHECK-DAG: stack_errors.pia:[[@LINE-8]]:25: error: 'frame' takes the name of a function, as in 'frame visit'
+   CHECK-DAG: stack_errors.pia:[[@LINE-6]]:25: error: @stack is only for a foreign declaration
+*)
