@@ -65,7 +65,9 @@ struct Options {
   // Functions whose `ensures` is checked by running, though C never calls
   // them: the ones a property's harness calls on the values it drew (ADR
   // 0101). In a build with any, `pia_test_holds e` and `pia_test_show
-  // name v` are the harness's own operations.
+  // name v` are the harness's own operations, and `ensures pia_test_kept e`
+  // is a clause that is proved and not run: what the harness needs of a
+  // container to give it back.
   std::vector<std::string> checked;
   // `piac --verify-only`'s selections. An imported generic's definition
   // check only lets its instances be proved by its module's proof, so it

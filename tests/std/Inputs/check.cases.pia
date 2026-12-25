@@ -1,7 +1,7 @@
 (* Rows that broke a property of check.pia, one call to a line. `piac --test
    --cases=DIR` wrote them and checks each one on every build; add your own the
    same way. *)
-c_middle 2 254
+c_middle 1 255
 c_bump [0; 1] 101
 c_abort 51
 c_digit 10

@@ -827,8 +827,8 @@ struct ShowLowering : mlir::OpConversionPattern<contract::ShowOp> {
     llvm::SmallVector<Value> values;
     for (mlir::ValueRange leaves : adaptor.getValues())
       values.append(leaves.begin(), leaves.end());
-    make<contract::ShowOp>(rw, op.getLoc(), values, op.getLabel(),
-                           op.getType());
+    make<contract::ShowOp>(rw, op.getLoc(), values, op.getLabel(), op.getType(),
+                           op.getVariantsAttr());
     rw.eraseOp(op);
     return mlir::success();
   }

@@ -1,0 +1,10 @@
+(* Tally of statics reached only through a concept (#1779), for
+   concept_run.pia. *)
+module Demo.Cells : Cells
+interface Cells = sig
+  let cell = let (t : type) => type { v : t }
+  let bump : (t : type) -> (x : t) -> u32
+end
+let cell = let (t : type) => type { v : t }
+let cell.count (t : type) : mutable u32 = 0
+let bump (t : type) (x : t) : u32 = cell.count t <- cell.count t +| 1; cell.count t

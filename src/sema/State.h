@@ -122,6 +122,10 @@ struct StaticFamily {
 
 inline constexpr const char *kStaticRefFlag = "static_ref";
 
+// On an `ensures` that a function has for the state it takes, not as
+// written: its proof keeps it, and a run of a test does not check it.
+inline constexpr const char *kStateClauseFlag = "state_clause";
+
 struct ModuleState {
   StateUse use;
   std::map<std::string, const StateDecl *> states; // by name
@@ -160,11 +164,17 @@ inline constexpr const char *kStatefulPrefix = "__pia_stateful_";
 // `init` is the module's init (syntax::moduleInit), or null: a module with
 // one exports `__pia_module_init`, which stores the initial values computed
 // at run time and runs its `@init`, and `main` gets the launch, which runs
-// every init in order before it (ADR 0033).
+// every init in order before it (ADR 0033). `entries` are more functions
+// entered from outside, as `piac --test`'s harness enters a case's caller.
 ModuleState
 moduleState(syntax::Node &program, const std::set<std::string> &statics,
             const syntax::ModuleInit *init,
-            std::vector<std::pair<syntax::SourceLoc, std::string>> &errors);
+            std::vector<std::pair<syntax::SourceLoc, std::string>> &errors,
+            const std::vector<std::string> &entries = {});
+
+// Takes away the wrappers of `names`, of a module's `maybeWrapped`, which
+// reach no state, and gives the functions behind them their names back.
+void dropWrappers(syntax::Node &program, const std::set<std::string> &names);
 
 // Takes away the wrappers of `names`, of a module's `maybeWrapped`, which
 // reach no state, and gives the functions behind them their names back.

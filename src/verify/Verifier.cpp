@@ -1161,6 +1161,8 @@ public:
       c.getDefiningOp()->moveBefore(solverBlock_, solverBlock_->begin());
   }
   const std::vector<Decl> &decls() const { return decls_; }
+  // What the query calls each parameter, by its index.
+  const std::vector<ParamSymbols> &params() const { return params_; }
   const std::vector<Decl> &witnesses() const { return witnesses_; }
 
  private:
@@ -1858,6 +1860,7 @@ public:
       Type sort = sortOf(t);
       if (!sort) return;
       arrays_[arg] = declare(sort, "");
+      symbolsOf(index).value = declaredName(arrays_[arg]);
       // An `out` buffer holds nothing yet: every element is empty
       // (ADR 0048, section 6).
       if (holdsSlices(t))
@@ -1866,6 +1869,8 @@ public:
                 ? emptyLengths()
                 : declare(mlir::smt::ArrayType::get(ctx_, bvType(), bvType()),
                           cat("lens ", name));
+      if (holdsSlices(t))
+        symbolsOf(index).lengths = declaredName(innerLengths_[arg]);
       auto shared = fn_.getArgAttrOfType<mlir::IntegerAttr>(
           index, PiaDialect::getLengthOfAttrName());
       if (auto a = mlir::dyn_cast<ArrayType>(t)) {
@@ -1877,14 +1882,32 @@ public:
         // would point into (#1191).
         Value len = lengths_.lookup(fn_.getArgument(shared.getInt()));
         lengths_[arg] = len;
+        symbolsOf(index).length = declaredName(len);
       } else {
         Value len = declare(bvType(), cat("len ", name));
         assertTerm(inRange(len, indexRange()));
         lengths_[arg] = len;
+        symbolsOf(index).length = declaredName(len);
       }
       return;
     }
-    if (auto v = havoc(t, name)) env_[arg] = *v;
+    if (auto v = havoc(t, name)) {
+      env_[arg] = *v;
+      symbolsOf(index).value = declaredName(*v);
+    }
+  }
+
+  // The name `v` is declared with, or "" when it is no declared constant.
+  static std::string declaredName(Value v) {
+    auto d = v ? v.getDefiningOp<mlir::smt::DeclareFunOp>()
+               : mlir::smt::DeclareFunOp();
+    return d && d.getNamePrefix() ? d.getNamePrefix()->str() : "";
+  }
+
+  ParamSymbols &symbolsOf(unsigned index) {
+    if (params_.size() <= index)
+      params_.resize(index + 1);
+    return params_[index];
   }
 
   // Whether `t` is a buffer whose elements are slices (ADR 0048).
@@ -10859,6 +10882,7 @@ public:
   // that never needed them much costlier.
   bool guards_ = false;
   unsigned guardDepth_ = 0; // how many guards the current op is under
+  std::vector<ParamSymbols> params_;
   std::vector<Decl> decls_, witnesses_;
   int counter_ = 0;
   int nextName_ = 0;
@@ -11138,6 +11162,7 @@ QueryShape shapeOf(mlir::Block &block) {
 struct Query : solve::Query {
   std::string smtlib;
   std::vector<Encoder::Decl> decls, witnesses;
+  std::vector<ParamSymbols> params;
   // The lead query, which names a failed goal's witnesses (#1264): its
   // script, its witnesses and the calls at them, and the symbols its
   // counterexample reads, the goal's and then those.
@@ -11567,6 +11592,7 @@ Query buildQuery(
   }
   enc.dropLeads();
   q.decls = enc.decls();
+  q.params = enc.params();
   q.witnesses = enc.witnesses();
   q.reached = enc.reachedTarget();
   q.theories = enc.usesTheories();
@@ -14211,6 +14237,33 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     out.push_back(std::move(f));
   }
   return out;
+}
+
+std::optional<CallRequires> callRequires(mlir::ModuleOp module,
+                                         mlir::func::FuncOp fn) {
+  module.getContext()->loadDialect<mlir::smt::SMTDialect>();
+  const ModuleScan scan(module);
+  const unsigned width = encodingWidth(module, fn);
+  std::vector<Goal> goals;
+  buildQuery(module, scan, fn, width, -1, goals);
+  // The intervals know what they prove, so only the rest is worth asking. A
+  // spec function that the property's ensures calls has a requires too, which
+  // says nothing of the rows.
+  auto hard = llvm::find_if(goals, [](const Goal &g) {
+    return g.kind == ObligationKind::requires_ && !g.skipped &&
+           !g.byIntervals && mlir::isa<mlir::func::CallOp>(g.op) &&
+           !g.op->hasAttr("pia.in_contract");
+  });
+  if (hard == goals.end())
+    return std::nullopt;
+  std::vector<Goal> unused;
+  Query q = buildQuery(module, scan, fn, width,
+                       static_cast<int>(hard - goals.begin()), unused,
+                       /*allAxioms=*/false, /*vacuity=*/true);
+  if (q.smtlib.empty() || !q.reached)
+    return std::nullopt;
+  q.params.resize(fn.getNumArguments());
+  return CallRequires{scriptOf(q.smtlib), width, std::move(q.params)};
 }
 
 std::vector<Outcome> verifyModule(mlir::ModuleOp module,

@@ -149,7 +149,7 @@ module {
     %0 = pia.constant 1 : !pia.int<0, 255>
     %1 = pia.shr %arg0, %0 : <0, 255>, <0, 255> -> <0, 255>
     %2 = pia.exact.convert %arg0 : !pia.int<0, 255> -> !pia.integer
-    %3 = call @half(%2) : (!pia.integer) -> !pia.integer
+    %3 = call @half(%2) {pia.in_contract} : (!pia.integer) -> !pia.integer
     %4 = pia.exact.convert %1 : !pia.int<0, 255> -> !pia.integer
     %5 = pia.exact.cmp eq %4, %3 : !pia.integer
     %6 = pia_contract.forall {

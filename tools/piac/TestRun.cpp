@@ -239,6 +239,8 @@ Tally reportProperty(const RunCase &c, const std::string &here,
   unsigned long long ran = p.held + p.undecided;
   std::string counts =
       cat(count(p.discarded, "row"), " discarded, seed ", p.seed);
+  if (p.seeded)
+    counts += cat(", ", count(p.seeded, "row"), " made from the solver's");
   if (p.fellBack)
     counts += cat(", a type's witness used in ", count(p.fellBack, "run"));
   if (c.verdict == "fail" || c.verdict == "stopped") {

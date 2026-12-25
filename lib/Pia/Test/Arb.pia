@@ -20,30 +20,36 @@ interface Arb = sig
       read back from `log`. Those after it are drawn from a PCG32 generator
       and written to `log` when `live`, and are 0 when not, or once `log` is
       full. `used` counts the choices made, and `fallbacks` the values that
-      a derived generator replaced by their type's witness. *)
+      a derived generator replaced by their type's witness. The buffers a
+      drawn value holds, such as a slice, are lent from `mem`, whose first
+      `taken` bytes are lent already. *)
   let source = let (r : region) => type {
     log : borrowed(r) mutable [u64];
+    mem : borrowed(r) mutable [u8];
     used : usize;
+    taken : usize;
     given : usize;
     live : bool;
     state : u64;
     fallbacks : u32
-  } where used <= len log && given <= len log
+  } where used <= len log && given <= len log && taken <= len mem
   (** Which type a call of `draw` is for: it carries no value. *)
   let want = let (t : type) => type | Want
   (** A type with a generator, `draw src size (w : want t) : t`. `size`
-      bounds how large the value is: 0 gives the smallest. *)
+      bounds how large the value is: 0 gives the smallest. A value may hold
+      buffers from `r`, the region of the source's memory. *)
   let meta Arbitrary : concept
-  (** A source of fresh choices, recorded in `log`. *)
-  let start : (log : mutable [u64]) -> (seed : u64) -> borrowed(log) mutable source
-    ensures len result.log = len log && result.used = 0 && result.given = 0 && result.live
+  (** A source of fresh choices, recorded in `log`, whose values keep their
+      buffers in `mem`. *)
+  let start : (log : mutable [u64]) -> (mem : mutable [u8]) -> (seed : u64) -> source
+    ensures len result.log = len log && len result.mem = len mem && result.used = 0 && result.given = 0 && result.live
   (** A source that repeats the first `n` choices in `log`, and then gives
       only 0. *)
-  let replay : (log : mutable [u64]) -> (n : usize) -> borrowed(log) mutable source
+  let replay : (log : mutable [u64]) -> (mem : mutable [u8]) -> (n : usize) -> source
     requires n <= len log
-    ensures len result.log = len log && result.used = 0 && result.given = n && result.live = false
+    ensures len result.log = len log && len result.mem = len mem && result.used = 0 && result.given = n && result.live = false
   (** Turns a source back to its start, to repeat its first n choices and
-      then give only 0. *)
+      then give only 0. No value drawn before is used after it. *)
   let rewind : (src : inout mutable source) -> (n : usize) -> unit
     requires n <= len src.log
     ensures len src.log = old (len src.log) && src.used = 0 && src.given = n && src.live = false
@@ -81,8 +87,23 @@ interface Arb = sig
   let draw : (src : inout mutable source) -> (size : u32) -> (w : want i16) -> i16
   let draw : (src : inout mutable source) -> (size : u32) -> (w : want i32) -> i32
   let draw : (src : inout mutable source) -> (size : u32) -> (w : want i64) -> i64
+  let draw : (src : inout mutable source) -> (size : u32) -> (w : want f32) -> f32
+  let draw : (src : inout mutable source) -> (size : u32) -> (w : want f64) -> f64
+  (** A slice of at most `size` values, in the source's memory. *)
+  let draw : (r : region) -> (t : type where Arbitrary t r) -> (src : inout mutable source r) -> (size : u32) -> (w : want [t]) -> borrowed(r) [t]
+  let draw : (r : region) -> (t : type where Arbitrary t r) -> (src : inout mutable source r) -> (size : u32) -> (w : want (Pia.Core.Option.option t)) -> borrowed(r) Pia.Core.Option.option t
+  (** n elements of the source's memory, or none when it has no room. *)
+  let room : (r : region) -> (t : type) -> (src : inout mutable source r) -> (n : usize) -> borrowed(r) mutable [t]
+    ensures len result = n || len result = 0
+    ensures len src.log = old (len src.log) && len src.mem = old (len src.mem) && src.used = old src.used && src.given = old src.given
+  (* What `room` is made of. *)
+  let lemma whole_elements : (k : int{0..1099511627776}) -> (e : int{1..65536}) -> unit
+    ensures (k * e) % e = 0
+  let take_bytes : (r : region) -> (src : inout mutable source r) -> (n : usize) -> borrowed(r) mutable [u8]
+    ensures len result = n || len result = 0
+    ensures len src.log = old (len src.log) && len src.mem = old (len src.mem) && src.used = old src.used && src.given = old src.given
   (** A value of any type that has a generator: `any<u8> src size`. *)
-  let any : (t : type where Arbitrary t) -> (src : inout mutable source) -> (size : u32) -> t
+  let any : (r : region) -> (t : type where Arbitrary t r) -> (src : inout mutable source r) -> (size : u32) -> borrowed(r) t
   (** One of the values listed. *)
   let one_of : (t : type) -> (src : inout mutable source) -> (xs : [t]) -> t
     requires 0 < len xs
@@ -93,15 +114,18 @@ interface Arb = sig
     requires 0 < len weights && len weights <= 65536 && 0 < weights.[0]
     ensures result < len weights && 0 < weights.[result]
   (** Fills xs with values, all of them. *)
-  let fill : (t : type where Arbitrary t) -> (src : inout mutable source) -> (size : u32) -> (xs : inout mutable [t]) -> unit
+  let fill : (r : region) -> (t : type where Arbitrary t r) -> (src : inout mutable source r) -> (size : u32) -> (xs : inout mutable [t]) -> unit
   (** Draws a list of at most `size` values into the start of xs, and gives
       its length. *)
-  let list_of : (t : type where Arbitrary t) -> (src : inout mutable source) -> (size : u32) -> (xs : inout mutable [t]) -> usize
+  let list_of : (r : region) -> (t : type where Arbitrary t r) -> (src : inout mutable source r) -> (size : u32) -> (xs : inout mutable [t]) -> usize
     ensures result <= len xs && result <= size
+  (** At most `size` characters of text, as UTF-8: letters first, then the
+      rest of ASCII, and characters of two, three and four bytes. *)
+  let text : (r : region) -> (src : inout mutable source r) -> (size : u32) -> borrowed(r) [u8]
   (** `f` of a value. *)
-  let map : (t : type where Arbitrary t) -> (u : type) -> (src : inout mutable source) -> (size : u32) -> (f : t -> u) -> u
+  let map : (r : region) -> (t : type where Arbitrary t r) -> (u : type) -> (src : inout mutable source r) -> (size : u32) -> (f : t -> u) -> borrowed(r) u
   (** A value `p` accepts, or None when `tries` draws gave none. *)
-  let filter : (t : type where Arbitrary t) -> (src : inout mutable source) -> (size : u32) -> (tries : u32) -> (p : t -> bool) -> Pia.Core.Option.option t
+  let filter : (r : region) -> (t : type where Arbitrary t r) -> (src : inout mutable source r) -> (size : u32) -> (tries : u32) -> (p : t -> bool) -> borrowed(r) Pia.Core.Option.option t
     ensures (match result with | Some x -> p x | None -> true)
   (** @derive(arbitrary) on a record or a distinct type: `draw`, which
       draws each field in order. Drawn fields that break a refinement or the
@@ -118,24 +142,35 @@ interface Arb = sig
   let meta arb_draw : syntax
   let meta arb_search : list
   let meta arb_mentions : bool
+  let meta arb_item : list
+  let meta arb_names : list
+  let meta arb_shape : list
+  let meta arb_is_payload : bool
+  let meta arb_reaches : bool
+  let meta arb_bind : syntax
+  let meta arb_fields : syntax
+  let meta arb_constructor : syntax
+  let meta arb_variant : list
+  let meta arb_record : list
 end
 
 let want = let (t : type) => type | Want
 
-let meta Arbitrary (t : type) : concept = sig
-  let draw : (src : inout mutable source) -> (size : u32) -> (w : want t) -> t
+let meta Arbitrary (t : type) (r : region) : concept = sig
+  let draw : (src : inout mutable source r) -> (size : u32) -> (w : want t) -> borrowed(r) t
 end
 
-let start (log : mutable [u64]) (seed : u64) : borrowed(log) mutable source
-= { log = log; used = 0; given = 0; live = true; state = seed; fallbacks = 0 }
+let start (log : mutable [u64]) (mem : mutable [u8]) (seed : u64) : source
+= { log = log; mem = mem; taken = 0; used = 0; given = 0; live = true; state = seed; fallbacks = 0 }
 
-let replay (log : mutable [u64]) (n : usize) : borrowed(log) mutable source
-= { log = log; used = 0; given = n; live = false; state = 0; fallbacks = 0 }
+let replay (log : mutable [u64]) (mem : mutable [u8]) (n : usize) : source
+= { log = log; mem = mem; taken = 0; used = 0; given = n; live = false; state = 0; fallbacks = 0 }
 
 let rewind (src : inout mutable source) (n : usize) : unit
 = src.used <- 0;
   src.given <- n;
   src.live <- false;
+  src.taken <- 0;
   src.fallbacks <- 0
 
 (* PCG32's step (O'Neill 2014), as Pia.Test.Gen's samples use it, and its
@@ -241,7 +276,65 @@ let draw (src : inout mutable source) (size : u32) (w : want i16) : i16 = signed
 let draw (src : inout mutable source) (size : u32) (w : want i32) : i32 = signed src size (min i32) (max i32)
 let draw (src : inout mutable source) (size : u32) (w : want i64) : i64 = signed src size (min i64) (max i64)
 
-let any (t : type where Arbitrary t) (src : inout mutable source) (size : u32) : t
+(* A float is a whole number, a number of halves, quarters or smaller parts,
+   any 32 or 64 bits, or one of those that programs forget. *)
+let draw (src : inout mutable source) (size : u32) (w : want f32) : f32
+= let how = below src 3 in
+  if how = 0 then f32 (signed src size (min i32) (max i32))
+  else if how = 1 then
+    (let n = signed src size (min i32) (max i32) in
+     let k = below src 23 in
+     f32 n / f32 (1u64 << k))
+  else if how = 2 then
+    (let b : u32 = below src (max u32) in from_bits b)
+  else
+    (let odd : [u32; 6] = [0x8000'0000u32; 0x7F80'0000u32; 0xFF80'0000u32; 0x7FC0'0000u32; 0x0000'0001u32; 0x7F7F'FFFFu32] in
+     from_bits (one_of<u32> src odd))
+let draw (src : inout mutable source) (size : u32) (w : want f64) : f64
+= let how = below src 3 in
+  if how = 0 then f64 (signed src size (min i32) (max i32))
+  else if how = 1 then
+    (let n = signed src size (min i32) (max i32) in
+     let k = below src 52 in
+     f64 n / f64 (1u64 << k))
+  else if how = 2 then from_bits (below src (max u64))
+  else
+    (let odd : [u64; 6] = [0x8000'0000'0000'0000u64; 0x7FF0'0000'0000'0000u64; 0xFFF0'0000'0000'0000u64; 0x7FF8'0000'0000'0000u64; 0x0000'0000'0000'0001u64; 0x7FEF'FFFF'FFFF'FFFFu64] in
+     from_bits (one_of<u64> src odd))
+
+(* k elements of e bytes are a whole number of elements. *)
+let lemma whole_elements (k : int{0..1099511627776}) (e : int{1..65536}) : unit
+= ()
+
+(* n bytes of the source's memory from the next multiple of 8. *)
+let take_bytes (r : region) (src : inout mutable source r) (n : usize) : borrowed(r) mutable [u8]
+= if src.taken > 1099511627776 then src.mem.[0 .. 0]
+  else
+    (let at : usize = ((src.taken + 7) >> 3) << 3 in
+     if at > len src.mem || n > len src.mem - at then src.mem.[0 .. 0]
+     else (src.taken <- at + n; src.mem.[at .. at + n]))
+
+(* Proved once over any size of t, as Pia.Mem.Heap.take is. *)
+let room (r : region) (t : type) (src : inout mutable source r) (n : usize) : borrowed(r) mutable [t]
+= if n > 65536 || size_of t > 65536 then (let none : mutable = src.mem.[0 .. 0] in cast none)
+  else
+    (let k : int{0..65536} = n in
+     let z : usize = k * size_of t in
+     whole_elements k (size_of t);
+     let got : mutable = take_bytes src z in
+     let w : mutable [t] = cast got in
+     if len w = n then w else (let none : mutable = src.mem.[0 .. 0] in cast none))
+
+let draw (r : region) (t : type where Arbitrary t r) (src : inout mutable source r) (size : u32) (w : want [t]) : borrowed(r) [t]
+= let n : usize = below src (if size < 65536 then size else 65536) in
+  let xs : mutable = room<t> src n in
+  fill src size xs;
+  xs
+
+let draw (r : region) (t : type where Arbitrary t r) (src : inout mutable source r) (size : u32) (w : want (Pia.Core.Option.option t)) : borrowed(r) Pia.Core.Option.option t
+= if below src 1 = 0 then None else Some (any<t> src size)
+
+let any (r : region) (t : type where Arbitrary t r) (src : inout mutable source r) (size : u32) : borrowed(r) t
 = let w : want t = Want in draw src size w
 
 let one_of (t : type) (src : inout mutable source) (xs : [t]) : t
@@ -267,27 +360,68 @@ let frequency (src : inout mutable source) (weights : [u32]) : usize
   done;
   at
 
-let fill (t : type where Arbitrary t) (src : inout mutable source) (size : u32) (xs : inout mutable [t]) : unit
+let fill (r : region) (t : type where Arbitrary t r) (src : inout mutable source r) (size : u32) (xs : inout mutable [t]) : unit
 = for i in 0 .. len xs
-    invariant src.used <= len src.log && src.given <= len src.log
+    invariant src.used <= len src.log && src.given <= len src.log && src.taken <= len src.mem
   do xs.[i] <- any<t> src size done
 
-let list_of (t : type where Arbitrary t) (src : inout mutable source) (size : u32) (xs : inout mutable [t]) : usize
+let list_of (r : region) (t : type where Arbitrary t r) (src : inout mutable source r) (size : u32) (xs : inout mutable [t]) : usize
 = let most : usize = if size < len xs then size else len xs in
   let n : usize = below src most in
   fill src size xs.[0 .. n];
   n
 
-let map (t : type where Arbitrary t) (u : type) (src : inout mutable source) (size : u32) (f : t -> u) : u
+(* The UTF-8 of one character, written at the start of xs, and how many bytes
+   it takes. Three in four are ASCII, 'a' the simplest, and the surrogates,
+   which no text holds, are stepped over. *)
+let put_char (src : inout mutable source) (xs : inout mutable [u8]) : int{1..4}
+  requires 4 <= len xs
+= let k = below src 11 in
+  if k < 8 then
+    (let c : u8 = below src (if k < 4 then 25 else 127) in
+     let a : u8 = 97 in
+     xs.[0] <- (if c < 31 then c + a else c - 31);
+     1)
+  else if k = 8 then
+    (let c : u32 = 128 + below src 1919 in
+     xs.[0] <- 192 + c / 64;
+     xs.[1] <- 128 + c % 64;
+     2)
+  else if k = 9 then
+    (let v : u32 = below src 61439 in
+     let c : u32 = if v < 53248 then 2048 + v else 4096 + v in
+     xs.[0] <- 224 + c / 4096;
+     xs.[1] <- 128 + c / 64 % 64;
+     xs.[2] <- 128 + c % 64;
+     3)
+  else
+    (let c : u32 = 65536 + below src 1048575 in
+     xs.[0] <- 240 + c / 262144;
+     xs.[1] <- 128 + c / 4096 % 64;
+     xs.[2] <- 128 + c / 64 % 64;
+     xs.[3] <- 128 + c % 64;
+     4)
+
+let text (r : region) (src : inout mutable source r) (size : u32) : borrowed(r) [u8]
+= let n : int{0..16384} = below src (if size < 16384 then size else 16384) in
+  let xs : mutable = room<u8> src (4 * n) in
+  let at : mutable usize = 0 in
+  for i in 0 .. len xs / 4
+    invariant at <= 4 * i && 4 * i <= len xs
+    invariant src.used <= len src.log && src.given <= len src.log && src.taken <= len src.mem
+  do at <- at + put_char src xs.[at ..] done;
+  xs.[0 .. at]
+
+let map (r : region) (t : type where Arbitrary t r) (u : type) (src : inout mutable source r) (size : u32) (f : t -> u) : borrowed(r) u
 = f (any<t> src size)
 
-let filter (t : type where Arbitrary t) (src : inout mutable source) (size : u32) (tries : u32) (p : t -> bool) : Pia.Core.Option.option t
+let filter (r : region) (t : type where Arbitrary t r) (src : inout mutable source r) (size : u32) (tries : u32) (p : t -> bool) : borrowed(r) Pia.Core.Option.option t
 = let got : mutable Pia.Core.Option.option t = None in
   let i : mutable u32 = 0 in
   let found : mutable bool = false in
   while i < tries && found = false
     invariant i <= tries
-    invariant src.used <= len src.log && src.given <= len src.log
+    invariant src.used <= len src.log && src.given <= len src.log && src.taken <= len src.mem
     invariant (match got with | Some x -> p x | None -> true)
     decreases tries - i
   do
@@ -379,14 +513,183 @@ let meta arb_search (doms : list) (conds : list) : list =
                 then env else []))
           [] rows)
 
+(* The program's type item named n, as [item] or []. *)
+let meta arb_item (n : string) : list =
+  filter (let (i) => kind i = "LetItem" && name i = n && length (arb_shape i) > 0) (listing ())
+(* A type item's record or variant type, as [type], or []: a family's is
+   the body of its lambda. *)
+let meta arb_shape (i : syntax) : list =
+  let v = nth (children i) 3 in
+  let body = if kind v = "Lambda" then nth (children v) (length (children v) - 1) else v in
+  if kind body = "TypeValue" then [nth (children body) 0] else []
+
+(* The type names in the syntax e. *)
+let meta arb_names (e : syntax) : list =
+  if kind e = "TypeName" then [name e]
+  else fold (let (acc) (c) => concat acc (arb_names c)) [] (children e)
+
+(* Whether a type that names `todo` holds a value of the type tn, through
+   the program's other types: tn is then recursive. *)
+let meta arb_reaches (tn : string) (todo : list) (seen : list) : bool =
+  if length todo = 0 then false
+  else
+    (let n = nth todo 0 in
+     let rest = map (let (i) => nth todo i) (filter (let (i) => i > 0) (range (length todo))) in
+     if n = tn then true
+     else if length (filter (let (s) => s = n) seen) > 0 then arb_reaches tn rest seen
+     else
+       (let inner = fold (let (acc) (i) => concat acc (arb_names (nth (arb_shape i) 0))) [] (arb_item n) in
+        arb_reaches tn (concat rest inner) (concat seen [n])))
+
+(* `rest` with v bound to a drawn value of the type ty. In a recursive type,
+   `again` is [the type; a value to give when a box cannot be made], and what
+   leads back to the type is drawn at arb_half, half the size, or left empty
+   when `none`. *)
+let meta arb_bind (v : string) (ty : syntax) (rest : syntax) (src : string) (size : string) (again : list) (none : bool) : syntax =
+  if length again = 0 || arb_reaches (nth again 0) (arb_names ty) [] = false then
+    (let g = arb_draw ty src size in `( let $v : $ty = $g in $rest ))
+  else
+    (let tn = nth again 0 in
+     let half = "arb_half" in
+     let by_hand = (let (why) => fail (concat (concat (concat "@derive(arbitrary) cannot draw '" tn) "': ") (concat why "; write 'draw' for it by hand"))) in
+     let items = if kind ty = "TypeName" then arb_item (name ty) else [] in
+     if kind ty = "SliceType" then
+       (if none then `( let $v : $ty = [] in $rest )
+        else
+          (let e = nth (children ty) 0 in
+           let xs = concat v "_xs" in
+           let one = concat v "_one" in
+           let n = concat v "_n" in
+           let i = concat v "_i" in
+           let below_ = "Pia.Test.Arb.below" in
+           let store = arb_bind one e `( $xs.[$i] <- $one ) src size again none in
+           `( let $n = $below_ $src (if $size < 4 then $size else 4) in
+              let $xs : mutable = Pia.Test.Arb.room<$e> $src $n in
+              (for $i in 0 .. len $xs
+                 invariant $src.used <= len $src.log && $src.given <= len $src.log && $src.taken <= len $src.mem
+               do $store done);
+              let $v = $xs in $rest )))
+     else if kind ty = "TypeApp" then
+       (let head = name (nth (children ty) 0) in
+        let own = arb_item head in
+        let arg = nth (children ty) 1 in
+        if length own > 0 && length (filter (let (b) => b = 46) (bytes head)) = 0 then
+          (let ps = filter (let (c) => kind c = "LParam") (children (nth (children (nth own 0)) 3)) in
+           let shape = nth (arb_shape (nth own 0)) 0 in
+           if length ps + 1 <> length (children ty) || kind shape <> "RecordType" then by_hand (concat "it holds itself through " head)
+           else
+             (let made = fold (let (e) (k) => subst e (name (nth (children (nth ps k)) 0)) (nth (children ty) (k + 1))) shape (range (length ps)) in
+              arb_fields v made (let (x) => `( let $v : $ty = $x in $rest )) src size again none))
+        else if head <> "Pia.Mem.Box.box" then by_hand (concat "it holds itself through " head)
+        else if none then by_hand "every value of it holds another"
+        else
+          (let make = "Pia.Mem.Box.make" in
+           let inner = concat v "_in" in
+           let failed = concat v "_oom" in
+           let base = nth again 1 in
+           arb_bind inner arg `( (match $make $inner with | Ok $v -> $rest | Err $failed -> $base) ) src size again none))
+     else if length items > 0 then
+       (let shape = nth (arb_shape (nth items 0)) 0 in
+        if kind shape = "RecordType" then arb_fields v shape (let (x) => `( let $v : $ty = $x in $rest )) src size again none
+        else if none then by_hand "every value of it holds another"
+        else
+          (let other = concat "arb_draw_" (name ty) in
+           `( let $v : $ty = $other $src $half in $rest )))
+     else by_hand "it holds itself in a way the derive does not know")
+
+(* `rest` of a record of the fields of `shape`, each drawn. *)
+let meta arb_fields (v : string) (shape : syntax) (rest : syntax -> syntax) (src : string) (size : string) (again : list) (none : bool) : syntax =
+  let decls = filter (let (d) => kind d = "FieldDecl") (children shape) in
+  let refined = concat (filter (let (d) => kind (nth (children (nth (children d) 0)) 2) <> "None") decls)
+                       (filter (let (d) => kind d <> "FieldDecl" && kind d <> "None" && kind d <> "Attrs") (children shape)) in
+  let checked = if length refined > 0 then
+      fail "@derive(arbitrary) cannot draw a refined field inside a constructor or a recursive type; name the refined type and derive it there, or write 'draw' by hand"
+    else true in
+  let at = (let (d) => concat (concat v "_") (name d)) in
+  let inits = map (let (d) => [name d; (let x = at d in `( $x ))]) decls in
+  let whole = rest `( { $inits } ) in
+  fold (let (acc) (d) => arb_bind (at d) (nth (children (nth (children d) 0)) 1) acc src size again none)
+       whole (reverse decls)
+
+(* A constructor of a variant with its payload drawn. *)
+let meta arb_constructor (c : string) (ty : syntax) (src : string) (size : string) (again : list) (none : bool) : syntax =
+  if kind ty = "Unit" then `( $c )
+  else
+    (let p = "arb_payload" in
+     if kind ty = "RecordType" then arb_fields p ty (let (x) => make_call c [x]) src size again none
+     else (let made = make_call c [p] in arb_bind p ty made src size again none))
+
+(* `draw` for a variant: which constructor, those without a payload first
+   and those that hold the type itself last, and then its payload. A
+   recursive type's values are drawn by a function of their own, which halves
+   the size at each step down and, at size 0, builds no constructor that
+   holds the type. *)
+let meta arb_variant (t : type_decl) : list =
+  let tn = name t in
+  let src = "arb_src" in
+  let size = "arb_size" in
+  let choice = "arb_type" in
+  let which = "arb_which" in
+  let checked = if length (children (nth (children t) 0)) > 0 then
+      fail (concat "@derive(arbitrary) needs a type with no parameters; write 'draw' by hand for '" (concat tn "'"))
+    else true in
+  let bare = (let (v) => kind (nth v 1) = "Unit") in
+  let deep = (let (v) => if bare v then false else arb_reaches tn (arb_names (nth v 1)) []) in
+  let plain = filter (let (v) => deep v = false) (variants t) in
+  let nested = filter deep (variants t) in
+  let vs = concat (concat (filter bare plain) (filter (let (v) => bare v = false) plain)) nested in
+  let last = length vs - 1 in
+  let first = nth vs 0 in
+  let base = if length plain > 0 then arb_constructor (nth first 0) (nth first 1) src size [] false
+             else arb_constructor (nth first 0) (nth first 1) src size [tn; `( () )] true in
+  let again = if length nested > 0 then [tn; base] else [] in
+  let build = (let (i) => arb_constructor (nth (nth vs i) 0) (nth (nth vs i) 1) src size again false) in
+  let pick = (let (lo) (hi) =>
+    fold (let (rest) (i) => (let v = build i in `( if $which = $i then $v else $rest )))
+         (build hi) (reverse (range hi))) in
+  let below_ = "Pia.Test.Arb.below" in
+  let source_of = "Pia.Test.Arb.source" in
+  let want_of = "Pia.Test.Arb.want" in
+  let chosen_of = (let (hi) => if hi = 0 then build 0 else (let c = pick 0 hi in `( let $which = $below_ $src $hi in $c ))) in
+  if length nested = 0 then
+    (let body = chosen_of last in
+     [ `( let draw (arb_region : region) ($src : inout mutable $source_of arb_region) ($size : u32) ($choice : $want_of $t) : borrowed(arb_region) $t = $body ) ])
+  else
+    (let deeper = concat "arb_draw_" tn in
+     let half = "arb_half" in
+     let small = if length plain > 0 then chosen_of (length plain - 1) else base in
+     let large = chosen_of last in
+     [ `( let rec $deeper (arb_region : region) ($src : inout mutable $source_of arb_region) ($size : u32) : borrowed(arb_region) $t
+            decreases $size
+          = if $size = 0 then $small else (let $half : u32 = $size / 2 in $large) );
+       `( let draw (arb_region : region) ($src : inout mutable $source_of arb_region) ($size : u32) ($choice : $want_of $t) : borrowed(arb_region) $t = $deeper $src $size ) ])
+
 let meta derive_arbitrary (t : type_decl) : list =
+  let shape = nth (children (nth (children t) 3)) 0 in
+  if kind shape = "Variants" then arb_variant t
+  else if arb_reaches (name t) (arb_names shape) [] = false then arb_record t
+  (* The record of a constructor's payload derives what its variant does. In
+     a recursive variant only the variant knows when to stop, and it draws
+     the payload's fields itself. *)
+  else if arb_is_payload (name t) then []
+  else fail (concat (concat "@derive(arbitrary) cannot draw the record '" (name t)) "', which holds itself; derive it on the variant it goes through, or write 'draw' by hand")
+
+(* Whether tn is the record piac made of a constructor's payload. *)
+let meta arb_is_payload (tn : string) : bool =
+  length (filter (let (i) =>
+    kind i = "LetItem" &&
+    length (filter (let (s) => kind s = "Variants" && length (filter (let (c) => concat (concat (name i) "_") (name c) = tn) (children s)) > 0) (arb_shape i)) > 0)
+    (listing ())) > 0
+
+(* `draw` for a record or a distinct type, and the test of its invariant. *)
+let meta arb_record (t : type_decl) : list =
   let tn = name t in
   let src = "arb_src" in
   let size = "arb_size" in
   let shape = children (nth (children t) 3) in
   let checked = (
     if kind (nth shape 0) <> "RecordType" then
-      fail (concat "@derive(arbitrary) needs a record or a distinct type; write 'draw' by hand for '" (concat tn "'"))
+      fail (concat "@derive(arbitrary) needs a record, a variant or a distinct type; write 'draw' by hand for '" (concat tn "'"))
     else if length (children (nth (children t) 0)) > 0 then
       fail (concat "@derive(arbitrary) needs a type with no parameters; write 'draw' by hand for '" (concat tn "'"))
     else true) in
@@ -452,4 +755,4 @@ let meta derive_arbitrary (t : type_decl) : list =
   let choice = "arb_type" in
   let source_of = "Pia.Test.Arb.source" in
   let want_of = "Pia.Test.Arb.want" in
-  concat (if length conds = 0 then [] else [test_item 0]) [ `( let draw ($src : inout mutable $source_of) ($size : u32) ($choice : $want_of $t) : $t = $body ) ]
+  concat (if length conds = 0 then [] else [test_item 0]) [ `( let draw (arb_region : region) ($src : inout mutable $source_of arb_region) ($size : u32) ($choice : $want_of $t) : borrowed(arb_region) $t = $body ) ]
