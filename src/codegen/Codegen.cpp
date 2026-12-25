@@ -4334,6 +4334,8 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
   // An array result becomes an output buffer its caller makes.
   if (mlir::failed(arrayResultsToBuffers(module)))
     return mlir::failure();
+  // An array a loop carries does not share the storage its steps clear.
+  giveCarriedArraysStorage(module);
 
   // A buffer whose elements are slices becomes a buffer of addresses and
   // one of lengths (ADR 0048, section 4).

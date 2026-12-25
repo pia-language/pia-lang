@@ -114,6 +114,7 @@ Every object `piac` writes carries a certificate in the `__TEXT,__pia_cert` sect
 ```sh
 piac --version                             # piac's version, the Pia ABI version and Z3's
 piac --solver-signature                    # SHA-256 of the pia-solve built with this piac; keys the proof cache (ADR 0115)
+piac --signature                           # SHA-256 of this piac, measured now, as its manifests record it (ADR 0138)
 piac --emit=goals -o goals/ f.pia          # write each SMT goal as goals/<sha256>.goal (zstd) instead of solving it
 piac --solve --show goals/<sha256>.goal    # print a goal file, a .verdict or a .manifest as text
 PIA_BUILDER_KEY=$(cat b.secret) pia-solve --signer=<key id> -o verdicts/ goals/   # signed verdicts

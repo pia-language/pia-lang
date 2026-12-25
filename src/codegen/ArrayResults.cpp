@@ -5,9 +5,12 @@
 
 #include "dialect/PiaDialect.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Config/llvm-config.h"
 
 namespace pia::codegen {
@@ -34,7 +37,153 @@ std::vector<unsigned> arrayResults(mlir::FunctionType ft) {
   return out;
 }
 
+// The buffers an array may be when a loop's step ends: which of the
+// loop's own carried arrays, and whether it may be one the step made.
+struct Sources {
+  llvm::BitVector carried;
+  bool made = false;
+};
+
+// A loop that carries values: `scf.for` or `scf.while`. `args` are the
+// carried values as a step starts, and `next` is the terminator operand
+// each takes its following value from.
+struct CarryingLoop {
+  mlir::Operation *op;
+  llvm::SmallVector<mlir::OpOperand *> inits;
+  llvm::SmallVector<mlir::BlockArgument> args;
+  llvm::SmallVector<mlir::OpOperand *> next;
+};
+
+CarryingLoop carryingLoop(mlir::Operation *op) {
+  CarryingLoop loop{op, {}, {}, {}};
+  if (auto f = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+    for (mlir::OpOperand &init : f.getInitArgsMutable())
+      loop.inits.push_back(&init);
+    llvm::append_range(loop.args, f.getRegionIterArgs());
+    for (mlir::OpOperand &v : f.getBody()->getTerminator()->getOpOperands())
+      loop.next.push_back(&v);
+  } else if (auto w = mlir::dyn_cast<mlir::scf::WhileOp>(op)) {
+    for (mlir::OpOperand &init : w.getInitsMutable())
+      loop.inits.push_back(&init);
+    llvm::append_range(loop.args, w.getBeforeArguments());
+    for (mlir::OpOperand &v : w.getYieldOp()->getOpOperands())
+      loop.next.push_back(&v);
+  }
+  return loop;
+}
+
+// Follows `v` back to the buffers it may be, through the conditionals and
+// inner loops that pass one on.
+void findSources(const CarryingLoop &loop, Value v, llvm::DenseSet<Value> &seen,
+                 Sources &out) {
+  if (!seen.insert(v).second)
+    return;
+  auto follow = [&](Value from) { findSources(loop, from, seen, out); };
+  if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(v)) {
+    mlir::Operation *owner = arg.getOwner()->getParentOp();
+    if (auto w = mlir::dyn_cast<mlir::scf::WhileOp>(owner);
+        w && arg.getOwner() == w.getAfterBody())
+      return follow(w.getConditionOp().getArgs()[arg.getArgNumber()]);
+    if (owner != loop.op && !loop.op->isProperAncestor(owner))
+      return;
+    CarryingLoop at = owner == loop.op ? loop : carryingLoop(owner);
+    auto it = llvm::find(at.args, arg);
+    if (it == at.args.end()) {
+      out.made = true;
+      return;
+    }
+    size_t i = it - at.args.begin();
+    if (owner == loop.op) {
+      out.carried.set(i);
+      return;
+    }
+    follow(at.inits[i]->get());
+    return follow(at.next[i]->get());
+  }
+  auto result = mlir::cast<mlir::OpResult>(v);
+  mlir::Operation *def = result.getOwner();
+  if (!loop.op->isProperAncestor(def))
+    return;
+  unsigned i = result.getResultNumber();
+  if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
+    follow(branch.thenYield().getOperand(i));
+    return follow(branch.elseYield().getOperand(i));
+  }
+  if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
+    follow(inner.getInitArgs()[i]);
+    return follow(inner.getYieldedValues()[i]);
+  }
+  if (auto inner = mlir::dyn_cast<mlir::scf::WhileOp>(def))
+    return follow(inner.getConditionOp().getArgs()[i]);
+  out.made = true;
+}
+
+// Gives each array the loop carries, and a step replaces, storage of its
+// own outside the loop.
+void giveStorage(mlir::Operation *op) {
+  CarryingLoop loop = carryingLoop(op);
+  size_t n = loop.args.size();
+  std::vector<Sources> from(n);
+  llvm::BitVector kept(n);
+  for (size_t i = 0; i < n; ++i) {
+    from[i].carried.resize(n);
+    if (!mlir::isa<ArrayType>(loop.args[i].getType()))
+      continue;
+    llvm::DenseSet<Value> seen;
+    findSources(loop, loop.next[i]->get(), seen, from[i]);
+    if (from[i].made)
+      kept.set(i);
+  }
+  if (kept.none())
+    return;
+  // An array that takes another's place must not change with it.
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (size_t i = 0; i < n; ++i)
+      if (!kept.test(i) && from[i].carried.anyCommon(kept)) {
+        kept.set(i);
+        grew = true;
+      }
+  }
+
+  mlir::OpBuilder before(op);
+  mlir::OpBuilder end(loop.next.front()->getOwner());
+  mlir::Location loc = op->getLoc();
+  // Every value a step's end reads from another array's storage is read
+  // before any storage is written, as the arrays take their new values at
+  // once.
+  llvm::SmallVector<Value> values(n);
+  for (int i : kept.set_bits()) {
+    values[i] = loop.next[i]->get();
+    llvm::BitVector others = from[i].carried;
+    others.reset(i);
+    if (!others.anyCommon(kept))
+      continue;
+    Value held = make<RegionOp>(end, loc, values[i].getType());
+    make<CopyOp>(end, loc, values[i], held);
+    values[i] = held;
+  }
+  for (int i : kept.set_bits()) {
+    Value init = loop.inits[i]->get();
+    Value storage = make<RegionOp>(before, loc, init.getType());
+    make<CopyOp>(before, loc, init, storage);
+    loop.inits[i]->set(storage);
+    if (values[i] != loop.args[i])
+      make<CopyOp>(end, loc, values[i], storage);
+    loop.next[i]->set(storage);
+  }
+}
+
 } // namespace
+
+void giveCarriedArraysStorage(mlir::ModuleOp module) {
+  // Inner loops first: what one hands back is then storage in its outer
+  // loop's step.
+  module.walk([](mlir::Operation *op) {
+    if (mlir::isa<mlir::scf::ForOp, mlir::scf::WhileOp>(op))
+      giveStorage(op);
+  });
+}
 
 mlir::LogicalResult arrayResultsToBuffers(mlir::ModuleOp module) {
   // The functions to change, with the positions of their array results.
