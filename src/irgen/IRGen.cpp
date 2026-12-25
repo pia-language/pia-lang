@@ -10169,6 +10169,56 @@ class Gen {
     return base;
   }
 
+  // Every place the storage of a buffer, or of a record of buffers, may
+  // be: its storageKey, also through casts, with one for each branch of an
+  // `if` on the way. `path` is the fields read from `v`, outermost first.
+  // Says whether there was an `if`.
+  static bool storageKeys(Value v, std::vector<llvm::StringRef> path,
+                          std::vector<StorageKey> &out) {
+    for (;;) {
+      if (auto s = v.getDefiningOp<SliceOp>()) {
+        v = s.getBuffer();
+      } else if (Value from = castSource(v)) {
+        v = from;
+      } else if (auto f = v.getDefiningOp<FieldOp>()) {
+        path.insert(path.begin(), f.getField());
+        v = f->getOperand(0);
+      } else if (auto rec = v.getDefiningOp<RecordOp>(); rec && !path.empty()) {
+        std::optional<unsigned> i =
+            mlir::cast<RecordType>(rec.getType()).fieldIndex(path.front());
+        if (!i)
+          break;
+        path.erase(path.begin());
+        v = rec->getOperand(*i);
+      } else if (auto branch = v.getDefiningOp<mlir::scf::IfOp>()) {
+        unsigned i = mlir::cast<mlir::OpResult>(v).getResultNumber();
+        storageKeys(branch.thenYield().getOperand(i), path, out);
+        storageKeys(branch.elseYield().getOperand(i), path, out);
+        return true;
+      } else {
+        break;
+      }
+    }
+    out.emplace_back(v, std::move(path));
+    return false;
+  }
+
+  // Whether an `if` chose one of two buffers and may have chosen the other:
+  // `if c then a else b` beside `a` (#1798).
+  static bool mayBeChosen(Value a, Value b) {
+    std::vector<StorageKey> as, bs;
+    bool chosen = storageKeys(a, {}, as);
+    chosen |= storageKeys(b, {}, bs);
+    return chosen && llvm::any_of(as, [&](const StorageKey &x) {
+             return llvm::any_of(bs, [&](const StorageKey &y) {
+               size_t n = std::min(x.second.size(), y.second.size());
+               return x.first == y.first &&
+                      std::equal(x.second.begin(), x.second.begin() + n,
+                                 y.second.begin());
+             });
+           });
+  }
+
   // A field read through records rebuilt from their fields, as `p.r <- v`
   // rebuilds `p`: the value the field was built from, or the read itself.
   static Value fieldSource(Value v) {
@@ -10350,6 +10400,7 @@ class Gen {
         bool shared = bx && by &&
                       sameStorage(fieldSource(bx), fieldSource(by)) &&
                       !distinctFields(bx, by);
+        shared |= mayBeChosen(vi, vj);
         if (!shared && ai && aj) {
           std::vector<BindingPtr> a = storageOf(*ai), b = storageOf(*aj);
           shared = llvm::any_of(a, [&](const BindingPtr &x) {
@@ -10530,6 +10581,16 @@ class Gen {
           Value sx = storageBuffer(x.value), sy = storageBuffer(y.value);
           one = sx && sy && sameStorage(sx, sy);
         }
+        auto mayShare = [&] {
+          fail(*args[y.arg],
+               cat(what, " may share storage, and ", mayBeWritten(x),
+                   ": pass views of one buffer "
+                   "that do not overlap, as in 'xs.[0 .. k]' and "
+                   "'xs.[k .. n]'"));
+          return false;
+        };
+        if (!one && mayBeChosen(x.value, y.value))
+          return mayShare();
         if (!one) {
           const std::vector<BindingPtr> &a = storageAt(i), &b = storageAt(j);
           // A region in common is an allocator in common, not storage:
@@ -10548,12 +10609,7 @@ class Gen {
                 (llvm::is_contained(b, rx) || llvm::is_contained(a, ry)))
               continue;
           }
-          fail(*args[y.arg],
-               cat(what, " may share storage, and ", mayBeWritten(x),
-                   ": pass views of one buffer "
-                   "that do not overlap, as in 'xs.[0 .. k]' and "
-                   "'xs.[k .. n]'"));
-          return false;
+          return mayShare();
         }
         Location l = loc(*args[y.arg]);
         // The callee's `noalias` rests on this goal (ADR 0098).
@@ -19018,12 +19074,12 @@ class Gen {
     return true;
   }
 
+  // `{ r = x; g = 0 }`: the record type comes from the context or, failing
+  // that, from the one record whose fields are exactly these.
   // Set while the value of a `mutable` local is a record literal: each
   // array the literal holds needs storage of its own (#1770).
   bool ownsArrays_ = false;
 
-  // `{ r = x; g = 0 }`: the record type comes from the context or, failing
-  // that, from the one record whose fields are exactly these.
   R genRecordLit(const Node &n, Type expected) {
     bool own = std::exchange(ownsArrays_, false);
     if (n.flags == "tuple") {
@@ -19148,8 +19204,8 @@ class Gen {
   }
 
   // `(a, b)` where no tuple type is expected: its type is the tuple of its
-  // elements' types (ADR 0112). `own` is genRecordLit's: whether each array
-  // needs storage of the tuple's own.
+  // elements' types (ADR 0112).
+  // `own` as in genRecordLit: each array gets storage of the tuple's own.
   R genTuple(const Node &n, const std::string &generic, bool own) {
     llvm::SmallVector<Value> fields;
     llvm::SmallVector<Type> types;
@@ -29774,7 +29830,9 @@ class Gen {
       b->refMap = mapNode;
       b->refKey = keyNode;
     }
-    if (holdsBuffer(v->type))
+    // A record of fixed arrays reads its value's too, unless it is
+    // `mutable`, whose arrays are its own.
+    if (holdsBuffer(v->type) || (holdsArray(v->type) && !ownsRecord))
       b->holds = heldBy(valueNode);
     rebound(b, valueNode);
     b->writable = writable(valueNode);
