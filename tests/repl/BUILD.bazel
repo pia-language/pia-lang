@@ -2,6 +2,7 @@ load("@rules_cc//cc:defs.bzl", "cc_test")
 load("@rules_python//python:defs.bzl", "py_test")
 load("//tests/lit:lit.bzl", "lit_tests")
 load("//tools:copts.bzl", "PIA_COPTS")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
 # `pia repl` end to end, through the JSON protocol and a pipe.
 # It verifies and JITs dozens of cells, so it runs in shards (each shard
@@ -16,6 +17,33 @@ py_test(
     data = ["//tools/pia"],
     main = "repl_test.py",
     shard_count = 4,
+)
+
+# `import` in cells, of modules that piac compiled for this machine.
+py_test(
+    name = "import_test",
+    srcs = ["import_test.py"],
+    args = [
+        "$(rootpath //tools/pia)",
+        "$(rootpath //tools/piac)",
+        "tests/modules/Inputs",
+    ] + select({
+        "//tools/piac:linux_x86_64": [
+            "--target=x86_64-unknown-linux-gnu",
+            "--cpu=x86-64-v3",
+        ],
+        "//conditions:default": [
+            "--target=arm64-apple-macosx14.0.0",
+            "--cpu=apple-m1",
+        ],
+    }),
+    data = [
+        "//tests/modules:import_inputs",
+        "//tools/pia",
+        "//tools/piac",
+    ],
+    main = "import_test.py",
+    target_compatible_with = PIA_TARGETS,
 )
 
 # `pia mcp`: the execute and poll tools over stdio.

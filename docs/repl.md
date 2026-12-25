@@ -207,6 +207,23 @@ count : mutable u16 = 20  (redefined, migrated from mutable u8)  (* 3 proved *)
 
 A state is an integer or a `bool` for now. Compiled programs have the same state, proved the same way, as [module state](tour.md#module-state) ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md)).
 
+## Imports
+
+A cell can import an interface of a compiled module, as a file does ([ADR 0039](adr/0039-module-and-interface-syntax.md)). Its functions are then proved against the interface's contracts, and calls run the module's own code:
+
+```sh
+piac --emit=interface -o build pixels.pia
+piac --emit=obj --target=x86_64-unknown-linux-gnu -o build/pixels.o pixels.pia
+pia repl --iface-path=build --module=build/pixels.o
+```
+
+`--iface-path=DIR` says where `import M.I` finds `M.I.piai`, and each `--module=FILE` names an object file that `piac --emit=obj` or `pia_library` made. A session links the object behind an import, and the objects that one needs in turn, once, when a cell imports it. The checks are those of a [link](abi.md#layer-2-the-certificate-check): the object must provide the very interface the cells are proved against, by its certificate. Goals its module accepted unproved are listed. With `--no-run`, an import needs only the interface.
+
+- **State.** A module's state lasts until the session ends or `:reset`. Its init runs when it is linked, after the inits it needs, and its state is dropped at the end ([ADR 0033](adr/0033-module-initialisation-and-registries.md)).
+- **Statics.** A static of a type ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md)), such as the default heap that containers allocate from, has one instance per type in a session, shared by cells and modules. An instance at a type that `:redef` changes starts again.
+- **An import is one entry of the environment.** `:env` lists it, and `:forget M.I` takes it out once nothing uses it. The session reads each interface once, so changing the file on disk changes nothing until `:reset`.
+- **Tasks.** A module's functions may keep state, and an interface does not say which do. So while a background task that uses imported modules or statics runs, other cells cannot run code that uses any.
+
 ## Commands
 
 | Command | |
@@ -227,7 +244,7 @@ A state is an integer or a `bool` for now. Compiled programs have the same state
 | `:help [<topic>]` | the list of commands and guide topics, or one topic of the language guide (see [MCP server](#mcp-server)) |
 | `:quit` | leave |
 
-`pia repl` takes the same `--allow-unproved=<spec>` flag as `piac`, and `--meta-cycles=N`, `--solver-rlimit=N` (the solver's limit per obligation, also `:limit`), `--timeout-ms=N` (a wall-clock safety net per obligation, ten minutes unless given) and `--no-run` (verify, but never compile or run). Files named on the command line are loaded first, each as one cell.
+`pia repl` takes the same `--allow-unproved=<spec>` flag as `piac`, and `--meta-cycles=N`, `--solver-rlimit=N` (the solver's limit per obligation, also `:limit`), `--timeout-ms=N` (a wall-clock safety net per obligation, ten minutes unless given) `--iface-path=DIR` and `--module=FILE` (see [Imports](#imports)), and `--no-run` (verify, but never compile or run). Files named on the command line are loaded first, each as one cell.
 
 ## What a cell costs
 
@@ -381,6 +398,8 @@ Neither is part of the Pia runtime. Compiled programs never contain the session,
 ## Limits
 
 - Each cell parses, lowers and encodes the whole environment again, though it solves only new goals and compiles only what it runs. That is quick for interactive sizes: with 200 one-goal definitions loaded, `1 + 1` takes about 0.15 s.
+- A cell checks every generic function its imports brought in, whether or not it uses them. With `Pia.Mem.HashMap` imported, each cell takes about 4 s ([#1783](https://github.com/pia-language/pia-lang/issues/1783)).
+- A deep recursion that runs in a cell overflows the stack in a background task ([#1784](https://github.com/pia-language/pia-lang/issues/1784)).
 - Values of integer, `bool`, `unit` and record types can be shown. Arrays and slices cannot be returned yet, so they cannot be shown either.
 - Everything [not compiled yet](status.md#known-limitations) is not available in the REPL either.
 - A task cannot be stopped before it finishes. Its termination is proved, but that does not bound how long it takes.

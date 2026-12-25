@@ -697,11 +697,25 @@ class StateTest(unittest.TestCase):
         self.assertFalse(r["ok"], r)
         self.assertIn("belongs to a state", kinds(r, "error")[0]["text"])
 
-    def test_statics_are_piac_only(self):
-        self.assertTrue(self.repl.run("let node = type { v : u32 }")["ok"])
+    # A static of a plain type is a state named through it (ADR 0120);
+    # import_test.py has those of generic types.
+    def test_static(self):
         r = self.repl.run("let node.count : mutable u32 = 0")
         self.assertFalse(r["ok"], r)
-        self.assertIn("is a static", kinds(r, "error")[0]["text"])
+        self.assertIn("not a type", kinds(r, "error")[0]["text"])
+        for code in ("let node = type { v : u32 }",
+                     "let node.count : mutable u32 = 4",
+                     "node.count <- 8"):
+            r = self.repl.run(code)
+            self.assertTrue(r["ok"], r)
+        [v] = kinds(self.repl.run("node.count"), "value")
+        self.assertEqual(v["value"], "8")
+        r = self.repl.run(":redef let node.count : mutable u32 "
+                          "invariant node.count <= 9 = 3")
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(self.repl.run("node.count <- 10")["ok"])
+        self.assertTrue(self.repl.run(":forget node.count")["ok"])
+        self.assertFalse(self.repl.run("node.count")["ok"])
 
 
 class TextTest(unittest.TestCase):
