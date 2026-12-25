@@ -1,0 +1,12 @@
+(* A type's attributes come after it. One before the '=' is an error, where
+   it used to be ignored, so the type here was not linear (#1741).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+(* CHECK: type_attr_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: a type's attributes come after it, as in 'let file = type ... @linear'
+*)
+let file @linear = type { id : u8 }
+
+(* CHECK: type_attr_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: a type's attributes come after it, as in 'let cell = type ... @linear'
+*)
+let cell @linear = let (t : type) => type { v : t }

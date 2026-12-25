@@ -88,7 +88,7 @@ pia_status prepare(pia_session *schema, const char *query, pia_result **why) {
 
 The definitions come with their proofs, so the fork proves only what is new, and the states come with the values they have at that moment. What compiled modules and statics keep starts again, and exports stay with the session they were made in. From then on the two share nothing: each can be used on its own thread, and either may end first. While a thread is in the parent, forking it says `PIA_BUSY`.
 
-A fork of a session with fifty small definitions takes 1 ms and, with a first definition of its own, 2.5 MB. That first cell still checks the types of everything the session holds, as every cell does, so it takes longer in a session with a large import that its definitions use ([#1783](https://github.com/pia-language/pia-lang/issues/1783)).
+A fork of a session with fifty small definitions takes 1 ms and, with a first definition of its own, 2.5 MB. Beside a large import a fork's cells take as long as the parent's: with one definition that uses `Pia.Mem.HashMap`, about 1 s for a definition that does not use the map and 3 s for one that does ([#1783](https://github.com/pia-language/pia-lang/issues/1783)).
 
 ## Threads
 

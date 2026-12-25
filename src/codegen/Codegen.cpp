@@ -1298,6 +1298,18 @@ struct EmptyLowering : mlir::OpConversionPattern<EmptyOp> {
   }
 };
 
+// What a local holds from here on, which DebugInfo.cpp takes away once it
+// has told the debugger.
+struct DebugLocalLowering : mlir::OpConversionPattern<DebugLocalOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(DebugLocalOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    rw.replaceOpWithNewOp<DebugLocalOp>(op, adaptor.getValues());
+    return mlir::success();
+  }
+};
+
 // A `with_arena`'s memory (#70): stack storage made once on entry to the
 // function, so a `with_arena` in a loop does not grow the stack, and
 // zeroed each time the `with_arena` is entered.
@@ -4663,6 +4675,9 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
                          mlir::index::IndexDialect, mlir::LLVM::LLVMDialect,
                          mlir::memref::MemRefDialect>();
   target.addIllegalDialect<PiaDialect, contract::ContractDialect>();
+  // It stays, for DebugInfo.cpp, once its value is lowered.
+  target.addDynamicallyLegalOp<DebugLocalOp>(
+      [&](DebugLocalOp op) { return types.isLegal(op.getOperation()); });
   // ViewLowering's descriptor-to-memref cast, which the LLVM lowering's
   // reconcile-unrealized-casts removes.
   target.addLegalOp<mlir::UnrealizedConversionCastOp>();
@@ -4686,11 +4701,11 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
       BitLowering<PopcountOp>, BitLowering<BSwapOp>, RotateLowering<RotlOp>,
       RotateLowering<RotrOp>, ConvertLowering, CmpLowering, ToIndexLowering,
       FromIndexLowering, LenLowering, LoadLowering, StoreLowering,
-      SliceLowering, EmptyLowering, ErasedLowering, WidenLowering,
-      NarrowLowering, SnapshotLowering, RegionLowering, CopyLowering,
-      ViewLowering, AtAddressLowering, AddressLowering, AbortLowering,
-      ConstArrayLowering, StateLowering, EmbedLowering, ForeignLowering,
-      RecMakeLowering, RecTagLowering, RecPayloadLowering,
+      SliceLowering, EmptyLowering, ErasedLowering, DebugLocalLowering,
+      WidenLowering, NarrowLowering, SnapshotLowering, RegionLowering,
+      CopyLowering, ViewLowering, AtAddressLowering, AddressLowering,
+      AbortLowering, ConstArrayLowering, StateLowering, EmbedLowering,
+      ForeignLowering, RecMakeLowering, RecTagLowering, RecPayloadLowering,
       FunctionConstantLowering, CallIndirectLowering, ClosureEnvLowering,
       ClosureUnpackLowering, ClosureStoreLowering, ReferenceEnvLowering,
       EnvReferenceLowering, ToOneAddressLowering, FromOneAddressLowering,
@@ -5226,7 +5241,9 @@ static LogicalResult optimiseBeforeLLVM(mlir::ModuleOp module) {
     if (!trips || trips->getActiveBits() > 32)
       continue;
     int64_t ops = 0;
-    loop.getBody()->walk([&](mlir::Operation *) { ++ops; });
+    // What only the debugger reads does not count: -g changes no code.
+    loop.getBody()->walk(
+        [&](mlir::Operation *op) { ops += !mlir::isa<DebugLocalOp>(op); });
     if (trips->getZExtValue() * ops > kFullUnrollBudget)
       continue;
     // A loop that cannot be unrolled is left for LLVM, not an error.
@@ -6531,7 +6548,7 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
       continue;
     auto it = threaded.find(f.getOperation());
     if (it == threaded.end() ||
-        !hasByReferenceEntry(f.getFunctionType(), it->second))
+        !hasByReferenceEntry(f.getFunctionType(), it->second.args))
       continue;
     auto ref = f.clone();
     std::string name = e.internal + byReferenceSuffix().str();
@@ -6541,7 +6558,7 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
     // Copied first: adding a key can move the map's values, and an entry
     // whose list was lost would keep passing by value under the name that
     // importers call by reference (#1815).
-    llvm::SmallVector<unsigned> back = it->second;
+    Threaded back = it->second;
     threaded[ref.getOperation()] = std::move(back);
     // The module's own calls, recursion in the clone included, go by
     // reference too; a use as a function value keeps the by-value entry.
@@ -7634,12 +7651,15 @@ bool emitObject(llvm::Module &module, const Options &options,
   std::unique_ptr<llvm::TargetMachine> tm = targetMachine(options, error);
   if (!tm) return false;
   dropAssumes(module);
+  dropMisplacedValues(module);
   // A stack bound is checked against the frames as they are laid out (ADR
   // 0119, section 3).
   if (hasStackBounds(module)) {
     bindSupportEagerly(module);
     return emitCheckingStacks(module, *tm, os, assembly, error);
   }
+  if (hasDebugInfo(module))
+    return emitWithDebugInfo(module, *tm, os, assembly, error);
   llvm::legacy::PassManager pm;
   if (tm->addPassesToEmitFile(pm, os, nullptr,
                               assembly ? llvm::CodeGenFileType::AssemblyFile

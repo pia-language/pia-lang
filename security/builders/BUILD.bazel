@@ -49,6 +49,7 @@ cc_library(
 )
 
 exports_files([
+    "ci-builder.pub",
     "test/test-builder.pub",
     "test/test-builder.secret",
 ])

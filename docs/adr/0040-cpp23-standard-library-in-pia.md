@@ -166,7 +166,7 @@ Where the library needs something the language does not have, the library waits 
 | Calls inside a callee's `ensures` are unconstrained at the caller | composing generic algorithms whose contracts name each other's spec functions |
 | Floats (M11), atomics and the concurrency runtime (M12) | phases 4 and 5 |
 | Cost proofs | proving C++'s complexity guarantees |
-| Payloads of fixed-array type in constructors, partial moves, `@derive(drop)` | some container element types |
+| Payloads of fixed-array type in constructors, partial moves (`@derive(drop)` is built, #546) | some container element types |
 
 ## Consequences
 

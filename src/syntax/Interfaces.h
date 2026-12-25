@@ -51,12 +51,22 @@ struct InterfaceArtifact {
 // `init`, the module's init (syntax/Init.h), puts the init graph on the
 // artifact's header and `@initialised(...)` on each exported function that
 // needs a module initialised.
+// `generated`, the items the program's metaprograms wrote (meta::Options),
+// has the exported definitions that needsGenerated finds missing from the
+// source; each is printed (syntax/Print.h), or refused if it cannot be.
 std::vector<InterfaceArtifact>
 interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                    Diagnostics &diags, const EmbedOptions *embeds = nullptr,
                    const std::map<std::string, std::string> *trusted = nullptr,
                    std::string_view file = {}, const ModuleInit *init = nullptr,
-                   const std::map<std::string, std::string> *oneTask = nullptr);
+                   const std::map<std::string, std::string> *oneTask = nullptr,
+                   const std::vector<NodePtr> *generated = nullptr);
+
+// Whether an interface of `program`, as parsed, lists a function exported
+// with its definition, such as a spec function, that the source does not
+// define: one of the module's metaprograms writes it, so its artifact needs
+// them run (#1863).
+bool needsGenerated(const Node &program);
 
 // The functions of `resolved`, a program after resolveImports, whose
 // contracts may rest on a trusted item, each with the first such item

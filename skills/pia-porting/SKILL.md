@@ -39,7 +39,7 @@ Port one function at a time, callee first, and read each failed goal as a questi
 | write inside a variant | `match o.g with \| Some (inout g) -> ... \| None -> ...`, in place, the tag kept | `if (auto *g = std::get_if<T>(&o.g))` | `if let Some(g) = &mut o.g` | `match` and rebuild | `if (o.g) \|*g\|` |
 | no value | a variant: `type \| Missing \| At of usize`; `Pia.Core.Option` | `nullptr`, `std::optional` | `Option<T>` | `option` | `?T` |
 | errors | closed variants in `result t e`, `e?`, `handle`, `a \| b` sets | `errno`, exceptions, `std::expected` | `Result`, `?` | `result`, exceptions | `!T`, `try`, `catch` |
-| cleanup | `defer e`, at every exit, before an error leaves | destructors, `goto out` | `Drop` | `Fun.protect` | `defer`, `errdefer` |
+| cleanup | `defer e`, at every exit, before an error leaves; a `drop (x : moved t) : unit`, or `@derive(drop)`, for a type that owns something | destructors, `goto out` | `Drop` | `Fun.protect` | `defer`, `errdefer` |
 | ownership | `borrowed` / `moved`, `in` / `out` / `inout`, `fixed` / `mutable` | `const T&`, `T&`, `T&&` | `&T`, `&mut T`, moves | none | pointers |
 | generics | `(t : type where Ord t)`, deduced at calls | templates | generics | polymorphism, functors | `comptime T: type` |
 | value parameters | `let block = let (t : type) (n : usize) => type ...`, `block u8 4`; `(b : block t n)` deduces `n` | `template <size_t N>` | const generics `<const N: usize>` | none | `comptime n: usize` |

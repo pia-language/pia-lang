@@ -200,15 +200,16 @@ class McpTest(unittest.TestCase):
         r = self.server.call("execute",
                              code="let diff (a : u8) (b : u8) : u8 requires a <= b = b - a")
         text = r["content"][0]["text"]
-        self.assertIn("1 by the solver) and 1 from the environment", text)
+        self.assertIn("1 by the solver) and 0 from the environment", text)
         self.assertIn("slowest solver goals in this cell:", text)
         self.assertIn("diff: '-' does not overflow u8 (proved, cost ", text)
-        # A failed goal has the cost of finding its counterexample. The
-        # environment's solver goal has a kept proof, so it is not solved again.
-        r = self.server.call("execute", code="let bad (a : u8) : u8 = a + 1")
+        # A failed goal has the cost of finding its counterexample. The goal of
+        # the function it uses has a kept proof, so it is not solved again.
+        r = self.server.call("execute",
+                             code="let bad (a : u8) : u8 = diff 0 a + 1")
         text = r["content"][0]["text"]
-        self.assertIn("1 from this cell", text)
-        self.assertIn("2 from the environment: 2 proved (1 by "
+        self.assertIn("2 from this cell", text)
+        self.assertIn("1 from the environment: 2 proved (1 by "
                       "kept proofs), 1 failed", text)
         self.assertIn("slowest solver goals in this cell:", text)
         self.assertNotIn("slowest solver goals from the environment:", text)

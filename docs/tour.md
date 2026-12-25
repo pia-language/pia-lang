@@ -662,6 +662,24 @@ let same (p : pixel) (q : pixel) : bool
 = p = q
 ```
 
+A type with a function `drop (x : moved t) : unit` is dropped at the end of the scope that owns it, on every path that has not moved it. `@derive(drop)` writes that function for a type made of parts that have one: a record drops its fields in declaration order, and a variant the payload of the constructor it holds. What a part's own `drop` requires is a goal of the derived one, so here each file is closed once, with a descriptor its type says is open:
+
+```ocaml
+let close_fd (fd : i32) : unit
+  requires fd >= 0
+= extern "close_fd"
+
+let file = type { fd : i32{0..} }
+let drop (f : moved file) : unit = close_fd f.fd
+
+let copying = type { src : file; dst : file; bytes : u64 } @derive(drop)
+let source = type | Empty | One of file | Copy of copying @derive(drop)
+
+let progress (c : moved copying) : u64 = c.bytes
+```
+
+`progress` owns `c`, so it closes both files after it has read `bytes`.
+
 A record can carry an invariant over its fields, written `where` after its closing brace. Every value of the type keeps it: a function may assume it of each parameter, and must prove it of its result and of each `out` or `inout` parameter it hands back, so no function restates it and none can break it. Here `width` cannot underflow, and `widen` keeps `lo <= hi`:
 
 ```ocaml

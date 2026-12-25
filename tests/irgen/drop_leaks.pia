@@ -1,0 +1,170 @@
+(* Every value with a drop is dropped once, whatever leaves it: a variant
+   holding one drops its payload (#1703), `_` drops what it matches in a
+   value the match takes apart (#1704), a temporary is dropped once what
+   borrows it is done (#1708), and an assignment drops the value it writes
+   over (#1709).
+// RUN: piac --emit=mlir --no-lint %s | FileCheck %s
+*)
+
+let file = type { fd : i32 }
+let closed (fd : i32) : unit ensures true = extern "closed_c"
+let drop (f : moved file) : unit = closed f.fd
+let mk (n : i32) : file = { fd = n }
+let two = type { a : file; b : file }
+let mk2 (n : i32) : two = { a = mk n; b = mk n }
+let peek (f : file) : i32 = f.fd
+let maybe = type | No | Yes of file | Many of two
+let held = type { m : maybe; f : file }
+
+(* CHECK-LABEL: func.func @forget(
+   CHECK: pia.cmp eq {{.*}} {pia.tag_test}
+   CHECK: %[[Y:.*]] = pia.field %arg0, "Yes"
+   CHECK: call @drop(%[[Y]])
+   CHECK: %[[M:.*]] = pia.field %arg0, "Many"
+   CHECK: %[[A:.*]] = pia.field %[[M]], "a"
+   CHECK: call @drop(%[[A]])
+   CHECK: %[[B:.*]] = pia.field %[[M]], "b"
+   CHECK: call @drop(%[[B]])
+   CHECK-NOT: call
+   CHECK: return
+*)
+let forget (m : moved maybe) : unit = ()
+
+(* A record's field that is one, in its place in the order.
+   CHECK-LABEL: func.func @forget_held(
+   CHECK-COUNT-3: call @drop(
+   CHECK: call @drop(
+   CHECK-NOT: call
+   CHECK: return
+*)
+let forget_held (h : moved held) : unit = ()
+
+(* The match only reads m, so it stays whole, and is dropped once, after.
+   CHECK-LABEL: func.func @look(
+   CHECK-NOT: call @drop(
+   CHECK: call @forget(
+   CHECK-NOT: call
+   CHECK: return
+*)
+let look (m : moved maybe) : bool =
+  let r = (match m with | No -> false | Yes _ -> true | Many _ -> true) in
+  forget m; r
+
+(* One arm takes a payload, so the others drop theirs.
+   CHECK-LABEL: func.func @some_named(
+   CHECK: pia.field %arg0, "Yes"
+   CHECK: call @drop(
+   CHECK: pia.field %arg0, "Many"
+   CHECK: call @drop(
+   CHECK: call @drop(
+   CHECK-NOT: call
+   CHECK: return
+*)
+let some_named (m : moved maybe) : i32 =
+  match m with | No -> 0 | Yes f -> f.fd | Many _ -> 1
+
+(* CHECK-LABEL: func.func @rest_unnamed(
+   CHECK: pia.field %arg0, "Yes"
+   CHECK: call @drop(
+   CHECK: pia.field %arg0, "Many"
+   CHECK: call @drop(
+   CHECK: call @drop(
+   CHECK-NOT: call
+   CHECK: return
+*)
+let rest_unnamed (m : moved maybe) : i32 =
+  match m with | Yes f -> f.fd | _ -> 1
+
+(* `f` owns the payload, so `whole` only reads it.
+   CHECK-LABEL: func.func @both_names(
+   CHECK: pia.field %arg0, "Yes1"
+   CHECK: call @drop(
+   CHECK-NOT: call
+   CHECK: return
+*)
+let one = type | Yes1 of file | No1
+let both_names (m : moved one) : i32 =
+  match m with | Yes1 f as whole -> f.fd | No1 -> 0
+
+(* What a pattern leaves of a temporary.
+   CHECK-LABEL: func.func @pattern(
+   CHECK: %[[T:.*]] = call @mk2(
+   CHECK: %[[A:.*]] = pia.field %[[T]], "a"
+   CHECK: call @drop(%[[A]])
+   CHECK: %[[B:.*]] = pia.field %[[T]], "b"
+   CHECK: call @drop(%[[B]])
+   CHECK-NOT: call
+   CHECK: return
+*)
+let pattern (n : i32) : i32 = let { a; _ } = mk2 n in a.fd
+
+(* CHECK-LABEL: func.func @lent(
+   CHECK: %[[F:.*]] = call @mk(
+   CHECK: call @peek(%[[F]])
+   CHECK: call @drop(%[[F]])
+   CHECK-NOT: call
+   CHECK: return
+*)
+let lent (n : i32) : i32 = peek (mk n)
+
+(* The field is moved to `keep`, and the rest dropped.
+   CHECK-LABEL: func.func @read(
+   CHECK: %[[T:.*]] = call @mk2(
+   CHECK: %[[A:.*]] = pia.field %[[T]], "a"
+   CHECK: %[[B:.*]] = pia.field %[[T]], "b"
+   CHECK: call @drop(%[[B]])
+   CHECK: call @keep(%[[A]])
+   CHECK-NOT: call
+   CHECK: return
+*)
+let keep (f : moved file) : unit = ()
+let read (n : i32) : unit = keep (mk2 n).a
+
+(* CHECK-LABEL: func.func @twice(
+   CHECK: %[[F:.*]] = call @mk(
+   CHECK: %[[G:.*]] = call @mk(
+   CHECK: call @drop(%[[F]])
+   CHECK: call @drop(%[[G]])
+   CHECK-NOT: call
+   CHECK: return
+*)
+let twice (n : i32) : i32 = let f : mutable file = mk n in f <- mk 2; f.fd
+
+(* Nothing is left to drop where the old value was moved to the new.
+   CHECK-LABEL: func.func @moved_first(
+   CHECK: call @mk(
+   CHECK-NOT: call @drop(
+   CHECK: call @again(
+   CHECK: call @drop(
+   CHECK-NOT: call
+   CHECK: return
+*)
+let again (f : moved file) : file = f
+let moved_first (n : i32) : i32 = let f : mutable file = mk n in f <- again f; f.fd
+
+(* A field, and a value an `inout` parameter holds.
+   CHECK-LABEL: func.func @replace(
+   CHECK: %[[OLD:.*]] = pia.field %arg0, "a"
+   CHECK: call @drop(%[[OLD]])
+   CHECK-NOT: call
+   CHECK: return
+*)
+let replace (t : inout mutable two) (f : moved file) : unit = t.a <- f
+
+(* CHECK-LABEL: func.func @reset(
+   CHECK: call @drop(%arg0)
+   CHECK-NOT: call
+   CHECK: return
+*)
+let reset (g : inout mutable file) (f : moved file) : unit = g <- f
+
+(* A name a metaprogram's quote binds is a local like any other.
+   CHECK-LABEL: func.func @quoted(
+   CHECK: %[[F:.*]] = call @mk(
+   CHECK: call @drop(%[[F]])
+   CHECK-NOT: call
+   CHECK: return
+*)
+let meta quoting (n : expr) : item =
+  `( let quoted () : i32 = let f = mk $n in f.fd )
+quoting `( 3 )

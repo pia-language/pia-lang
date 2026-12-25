@@ -297,7 +297,9 @@ slotOf(Value buffer, const llvm::StringMap<mlir::MemRefType> &packs) {
 // optimistically, as constants are propagated, so that a recursive
 // function that hands its own argument on still sees the view.
 void resolveStaticArgs(mlir::ModuleOp module,
-                       const llvm::StringMap<mlir::MemRefType> &packs) {
+                       const llvm::StringMap<mlir::MemRefType> &packs,
+                       const llvm::StringSet<> &fixed,
+                       const llvm::StringSet<> &forced) {
   if (packs.empty())
     return;
   llvm::StringMap<llvm::SmallVector<mlir::func::CallOp>> calls;
@@ -310,13 +312,36 @@ void resolveStaticArgs(mlir::ModuleOp module,
       else
         elsewhere.insert(name);
     }
+  // A private function nothing calls, or that only such functions call, is
+  // dropped later: what it passes says nothing, as a type's `drop` that no
+  // value here needs (#1862).
+  llvm::DenseSet<mlir::Operation *> live;
+  llvm::SmallVector<mlir::func::FuncOp> work;
+  for (auto f : module.getOps<mlir::func::FuncOp>())
+    if (!f.isExternal() &&
+        (!f.isPrivate() || elsewhere.contains(f.getSymName()) ||
+         fixed.contains(f.getSymName()) || forced.contains(f.getSymName())))
+      if (live.insert(f.getOperation()).second)
+        work.push_back(f);
+  while (!work.empty())
+    work.pop_back_val().walk([&](mlir::func::CallOp call) {
+      auto f = module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr());
+      if (f && !f.isExternal() && live.insert(f.getOperation()).second)
+        work.push_back(f);
+    });
+  for (auto &entry : calls)
+    llvm::erase_if(entry.second, [&](mlir::func::CallOp call) {
+      return !live.contains(call->getParentOfType<mlir::func::FuncOp>());
+    });
   // Each candidate argument's word, or nothing once two calls disagree.
   using Slot = std::optional<std::pair<llvm::StringRef, int64_t>>;
   llvm::DenseMap<Value, Slot> slots;
   llvm::SmallVector<mlir::func::FuncOp> funcs;
   for (auto f : module.getOps<mlir::func::FuncOp>()) {
     if (f.isExternal() || !f.isPrivate() ||
-        elsewhere.contains(f.getSymName()) || !calls.count(f.getSymName()))
+        elsewhere.contains(f.getSymName()) ||
+        !live.contains(f.getOperation()) || !calls.count(f.getSymName()) ||
+        calls[f.getSymName()].empty())
       continue;
     funcs.push_back(f);
     for (mlir::BlockArgument arg : f.getBody().front().getArguments())
@@ -412,6 +437,7 @@ struct Callee {
   llvm::SmallVector<Type> types;
   unsigned kept = 0;
   llvm::SmallVector<int64_t> offsets;
+  llvm::BitVector erased; // the values only the verifier reads
   int64_t size = 0;
 };
 
@@ -689,23 +715,23 @@ private:
     return touches;
   }
 
-  // `v` is a slice's first element's address, as a static's function
-  // stores it: `r`'s aligned pointer plus its offset in bytes.
-  static bool isAddressOf(Value v, Value r) {
+  // The slice whose first element's address `v` is, as a static's function
+  // stores it: the slice's aligned pointer plus its offset in bytes.
+  static Value addressedBy(Value v) {
     auto add = v.getDefiningOp<mlir::arith::AddIOp>();
     if (!add)
-      return false;
-    auto mt = mlir::cast<mlir::MemRefType>(r.getType());
-    Type e = mt.getElementType();
-    int64_t size = mlir::isa<mlir::IndexType>(e)
-                       ? kWord
-                       : (e.getIntOrFloatBitWidth() + 7) / 8;
+      return {};
     for (int i = 0; i < 2; ++i) {
       auto ptr =
           add.getOperand(i)
               .getDefiningOp<mlir::memref::ExtractAlignedPointerAsIndexOp>();
-      if (!ptr || ptr.getSource() != r)
+      if (!ptr)
         continue;
+      Value r = ptr.getSource();
+      Type e = mlir::cast<mlir::MemRefType>(r.getType()).getElementType();
+      int64_t size = mlir::isa<mlir::IndexType>(e)
+                         ? kWord
+                         : (e.getIntOrFloatBitWidth() + 7) / 8;
       Value off = add.getOperand(1 - i);
       if (auto mul = off.getDefiningOp<mlir::arith::MulIOp>()) {
         for (int j = 0; j < 2; ++j)
@@ -714,125 +740,241 @@ private:
             size = 1;
             break;
           }
-        if (size != 1)
-          return false;
-      } else if (size != 1) {
-        return false;
       }
+      if (size != 1)
+        return {};
       auto meta = off.getDefiningOp<mlir::memref::ExtractStridedMetadataOp>();
-      return meta && meta.getSource() == r && off == meta.getOffset();
+      return meta && meta.getSource() == r && off == meta.getOffset() ? r
+                                                                      : Value();
     }
-    return false;
+    return {};
   }
 
-  static bool isLengthOf(Value v, Value r) {
+  // The slice whose length `v` is.
+  static Value measuredBy(Value v) {
     auto dim = v.getDefiningOp<mlir::memref::DimOp>();
-    return dim && dim.getSource() == r && dim.getConstantIndex() == 0;
+    return dim && dim.getConstantIndex() == 0 ? dim.getSource() : Value();
   }
 
-  // Where in a static `call` may work on its threaded values in place:
-  // the static block and the offset of the callee's block in it. It may
-  // when right after it, before anything else reads or writes memory,
-  // every value it hands back is stored to the word of the static it
-  // would have in the block, or handed in that place to a later call that
-  // works in place there, or is not used and its word is read nowhere.
-  // Then whatever the call writes in the block is what the program would
-  // have stored there, and the callee itself does not reach the static.
-  std::optional<std::pair<llvm::StringRef, int64_t>> staticHome(
-      mlir::func::CallOp call,
-      const std::map<mlir::Operation *, std::pair<llvm::StringRef, int64_t>>
-          &inPlace) {
-    if (packs_.empty())
-      return std::nullopt;
-    Callee &c = *calleeOf(call);
-    for (Value v : call.getOperands())
-      if (slotOf(v, packs_))
-        return std::nullopt;
+  using Homes =
+      std::map<mlir::Operation *, std::pair<llvm::StringRef, int64_t>>;
+
+  // Follows the values a call hands back to the words of a static they
+  // are stored to, on every path after it, for `staticHome`.
+  struct HomeSearch {
+    // What is known on one path: which of the values are home, what else
+    // each value is known by, a branch's result among them, and which
+    // word each half of a slice went to.
+    struct Path {
+      llvm::BitVector home;
+      llvm::DenseMap<Value, unsigned> names;
+      llvm::SmallVector<std::optional<int64_t>> address, length;
+      bool done() const { return home.all(); }
+    };
+
+    Rewriter &r;
+    Callee &c;
+    const Homes &inPlace;
     std::optional<llvm::StringRef> pack;
     int64_t base = 0;
-    auto agree = [&](llvm::StringRef p, int64_t at, unsigned k) {
+
+    // Whether value `k` at byte `at` of `p` agrees on where the callee's
+    // block would start with every value placed so far.
+    bool agree(llvm::StringRef p, int64_t at, unsigned k) {
       int64_t b = at - c.offsets[k];
       if (pack && (*pack != p || base != b))
         return false;
       pack = p;
       base = b;
       return true;
-    };
-    unsigned n = c.threaded.size();
-    llvm::SmallVector<bool> found(n, false);
-    llvm::SmallVector<std::optional<int64_t>> address(n), length(n);
-    llvm::SmallVector<unsigned> unused;
-    unsigned left = n;
-    for (unsigned k = 0; k < n; ++k)
-      if (call.getResult(c.kept + k).use_empty()) {
-        found[k] = true;
-        unused.push_back(k);
-        --left;
+    }
+
+    static std::optional<unsigned> named(const Path &s, Value v) {
+      if (!v)
+        return std::nullopt;
+      auto it = s.names.find(v);
+      return it == s.names.end() ? std::nullopt
+                                 : std::optional<unsigned>(it->second);
+    }
+
+    bool store(mlir::memref::StoreOp st, Path &s) {
+      auto slot = slotOf(st.getMemRef(), r.packs_);
+      if (!slot)
+        return false;
+      Value v = st.getValueToStore();
+      if (auto k = named(s, v)) {
+        if (s.home.test(*k))
+          return true;
+        if (!agree(slot->first, slot->second, *k))
+          return false;
+        s.home.set(*k);
+        return true;
       }
-    for (mlir::Operation *op = call->getNextNode(); op && left;
-         op = op->getNextNode()) {
-      if (auto st = mlir::dyn_cast<mlir::memref::StoreOp>(op)) {
-        auto slot = slotOf(st.getMemRef(), packs_);
-        if (!slot)
-          return std::nullopt;
-        Value v = st.getValueToStore();
-        for (unsigned k = 0; k < n; ++k) {
-          if (found[k])
-            continue;
-          Value r = call.getResult(c.kept + k);
-          if (!isSlice(r.getType())) {
-            if (v != r)
-              continue;
-            if (!agree(slot->first, slot->second, k))
-              return std::nullopt;
-            found[k] = true;
-            --left;
-            continue;
-          }
-          if (isAddressOf(v, r))
-            address[k] = slot->second;
-          else if (isLengthOf(v, r))
-            length[k] = slot->second;
-          else
-            continue;
-          if (!address[k] || !length[k])
-            continue;
-          if (*length[k] != *address[k] + kWord ||
-              !agree(slot->first, *address[k], k))
-            return std::nullopt;
-          found[k] = true;
-          --left;
+      auto a = named(s, addressedBy(v)), l = named(s, measuredBy(v));
+      if (!a && !l)
+        return true;
+      unsigned k = a ? *a : *l;
+      if (s.home.test(k))
+        return true;
+      (a ? s.address : s.length)[k] = slot->second;
+      if (!s.address[k] || !s.length[k])
+        return true;
+      if (*s.length[k] != *s.address[k] + kWord ||
+          !agree(slot->first, *s.address[k], k))
+        return false;
+      s.home.set(k);
+      return true;
+    }
+
+    bool handOn(mlir::func::CallOp next,
+                const std::pair<llvm::StringRef, int64_t> &at, Path &s) {
+      const Callee &d = *r.calleeOf(next);
+      for (auto [j, a] : llvm::enumerate(d.threaded))
+        if (auto k = named(s, next.getOperand(a)); k && !s.home.test(*k)) {
+          if (!agree(at.first, at.second + d.offsets[j], *k))
+            return false;
+          s.home.set(*k);
         }
-        continue;
+      return true;
+    }
+
+    // Names each result of `branch` by the value that its arms yield: both,
+    // which end as `a` and `b`, or without `b` the one arm this path took.
+    void nameResults(mlir::scf::IfOp branch, const Path &a, const Path *b,
+                     mlir::scf::YieldOp ay, mlir::scf::YieldOp by, Path &out) {
+      for (unsigned i = 0; i < branch.getNumResults(); ++i) {
+        auto k = named(a, ay.getOperand(i));
+        if (!b) {
+          if (k)
+            out.names[branch.getResult(i)] = *k;
+          continue;
+        }
+        // On a path where the value is home already, whatever is stored
+        // over it is the program's.
+        auto l = named(*b, by.getOperand(i));
+        if (!k)
+          k = l && a.home.test(*l) ? l : std::nullopt;
+        if (k && (l == k || b->home.test(*k)))
+          out.names[branch.getResult(i)] = *k;
       }
-      auto next = mlir::dyn_cast<mlir::func::CallOp>(op);
-      if (auto it = next ? inPlace.find(op) : inPlace.end();
-          it != inPlace.end()) {
-        Callee &d = *calleeOf(next);
-        for (auto [j, a] : llvm::enumerate(d.threaded))
-          for (unsigned k = 0; k < n; ++k)
-            if (!found[k] && next.getOperand(a) == call.getResult(c.kept + k)) {
-              if (!agree(it->second.first, it->second.second + d.offsets[j], k))
-                return std::nullopt;
-              found[k] = true;
-              --left;
-            }
-        continue;
+    }
+
+    // Follows one block from `op` until every value is home or the block
+    // ends. False if something may read or write memory first.
+    bool follow(mlir::Operation *op, Path &s) {
+      for (; op && !s.done(); op = op->getNextNode()) {
+        if (op->hasTrait<mlir::OpTrait::IsTerminator>())
+          return true;
+        if (auto st = mlir::dyn_cast<mlir::memref::StoreOp>(op)) {
+          if (!store(st, s))
+            return false;
+          continue;
+        }
+        auto next = mlir::dyn_cast<mlir::func::CallOp>(op);
+        if (auto it = next ? inPlace.find(op) : inPlace.end();
+            it != inPlace.end()) {
+          if (!handOn(next, it->second, s))
+            return false;
+          continue;
+        }
+        if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
+          Path a = s, b = s;
+          if (!follow(&branch.thenBlock()->front(), a) ||
+              (branch.elseBlock() && !follow(&branch.elseBlock()->front(), b)))
+            return false;
+          s.home = a.home;
+          s.home &= b.home;
+          for (unsigned k = 0; k < c.threaded.size(); ++k) {
+            s.address[k] =
+                a.address[k] == b.address[k] ? a.address[k] : std::nullopt;
+            s.length[k] =
+                a.length[k] == b.length[k] ? a.length[k] : std::nullopt;
+          }
+          if (branch.getNumResults() > 0)
+            nameResults(branch, a, &b, branch.thenYield(), branch.elseYield(),
+                        s);
+          continue;
+        }
+        if (mlir::isa<mlir::memref::AllocaOp>(op))
+          continue;
+        if (op->getNumRegions() > 0 || !mlir::isMemoryEffectFree(op))
+          return false;
       }
-      if (op->getNumRegions() > 0 || !mlir::isMemoryEffectFree(op))
+      return true;
+    }
+  };
+
+  // Where in a static `call` may work on its threaded values in place:
+  // the static block and the offset of the callee's block in it. It may
+  // when after it, on every path and before anything else reads or writes
+  // memory, every value it hands back is stored to the word of the static
+  // it would have in the block, or handed in that place to a later call
+  // that works in place there, or is not used and its word is read
+  // nowhere. Then whatever the call writes in the block is what the
+  // program would have stored there, and the callee itself does not reach
+  // the static.
+  std::optional<std::pair<llvm::StringRef, int64_t>>
+  staticHome(mlir::func::CallOp call, const Homes &inPlace) {
+    if (packs_.empty())
+      return std::nullopt;
+    Callee &c = *calleeOf(call);
+    // A static the callee is lent: a view of one, or a parameter of this
+    // function that may be one.
+    for (Value v : call.getOperands()) {
+      auto t = mlir::dyn_cast<mlir::MemRefType>(v.getType());
+      if (slotOf(v, packs_) ||
+          (t && t.hasStaticShape() && mlir::isa<mlir::BlockArgument>(v)))
         return std::nullopt;
     }
-    if (left || !pack)
+    unsigned n = c.threaded.size();
+    HomeSearch search{*this, c, inPlace, std::nullopt, 0};
+    HomeSearch::Path s;
+    s.home.resize(n);
+    s.address.resize(n);
+    s.length.resize(n);
+    llvm::SmallVector<unsigned> unused;
+    for (unsigned k = 0; k < n; ++k) {
+      Value v = call.getResult(c.kept + k);
+      s.names[v] = k;
+      // A spec-only value holds nothing, whichever word it is given.
+      if (c.erased.test(k)) {
+        s.home.set(k);
+        continue;
+      }
+      if (v.use_empty()) {
+        s.home.set(k);
+        unused.push_back(k);
+      }
+    }
+    mlir::Block *block = call->getBlock();
+    if (!search.follow(call->getNextNode(), s))
       return std::nullopt;
+    // Past the end of a branch's arm the path goes on after the branch.
+    while (!s.done()) {
+      auto branch = mlir::dyn_cast<mlir::scf::IfOp>(block->getParentOp());
+      if (!branch)
+        return std::nullopt;
+      if (branch.getNumResults() > 0)
+        search.nameResults(
+            branch, s, nullptr,
+            mlir::cast<mlir::scf::YieldOp>(block->getTerminator()), {}, s);
+      block = branch->getBlock();
+      if (!search.follow(branch->getNextNode(), s))
+        return std::nullopt;
+    }
+    if (!search.pack)
+      return std::nullopt;
+    llvm::StringRef pack = *search.pack;
+    int64_t base = search.base;
     findReadSlots();
     for (unsigned k : unused)
       for (int64_t w = 0; w < *bytesOf(c.types[k]); w += kWord)
-        if (readSlots_.count({pack->str(), base + c.offsets[k] + w}))
+        if (readSlots_.count({pack.str(), base + c.offsets[k] + w}))
           return std::nullopt;
-    if (base < 0 || base + c.size > packs_.lookup(*pack).getNumElements() ||
-        touchesStatics(c.f, ownerOf(*pack)))
+    if (base < 0 || base + c.size > packs_.lookup(pack).getNumElements() ||
+        touchesStatics(c.f, ownerOf(pack)))
       return std::nullopt;
-    return std::pair{*pack, base};
+    return std::pair{pack, base};
   }
 
   // Whether every use of `f` is a direct call, from a function's body or
@@ -870,11 +1012,12 @@ private:
     if (f.isExternal() ? !isImportedPia(f) : !f.isPrivate())
       return std::nullopt;
     auto it = threaded.find(f.getOperation());
-    if (it == threaded.end() || it->second.empty())
+    if (it == threaded.end() || it->second.args.empty())
       return std::nullopt;
     Callee c;
     c.f = f;
-    c.threaded = it->second;
+    c.threaded = it->second.args;
+    c.erased = it->second.erased;
     mlir::FunctionType ft = f.getFunctionType();
     unsigned n = c.threaded.size();
     if (ft.getNumResults() < n)
@@ -979,7 +1122,7 @@ private:
             auto it = threaded.find(callee.getOperation());
             if (it == threaded.end())
               return;
-            back = &it->second;
+            back = &it->second.args;
           }
           int64_t bytes = 0;
           llvm::DenseSet<unsigned> seen;
@@ -1276,7 +1419,7 @@ private:
     // Which calls may work on a static in place, decided before any is
     // rewritten, last first, since a call that hands its values to the
     // next one is decided by it.
-    std::map<mlir::Operation *, std::pair<llvm::StringRef, int64_t>> inPlace;
+    Homes inPlace;
     for (mlir::func::CallOp call : llvm::reverse(calls))
       if (auto at = staticHome(call, inPlace))
         inPlace[call] = *at;
@@ -1635,11 +1778,13 @@ private:
 ThreadedArgs collectThreaded(mlir::ModuleOp module) {
   ThreadedArgs out;
   for (auto f : module.getOps<mlir::func::FuncOp>()) {
-    llvm::SmallVector<unsigned> at;
+    Threaded at;
     for (unsigned i = 0; i < f.getNumArguments(); ++i)
-      if (f.getArgAttr(i, "pia.threaded"))
-        at.push_back(i);
-    if (!at.empty())
+      if (f.getArgAttr(i, "pia.threaded")) {
+        at.args.push_back(i);
+        at.erased.push_back(bool(f.getArgAttr(i, "pia.erased")));
+      }
+    if (!at.args.empty())
       out[f.getOperation()] = std::move(at);
   }
   return out;
@@ -1653,7 +1798,7 @@ passByReference(mlir::ModuleOp module, const ThreadedArgs &threaded,
   // Every object lays out each record static the same way, so this runs
   // at every optimisation level.
   llvm::StringMap<mlir::MemRefType> packs = packStatics(module);
-  resolveStaticArgs(module, packs);
+  resolveStaticArgs(module, packs, fixed, forced);
   Rewriter r(module, packs);
   for (const auto &name : forced)
     r.force(name.getKey());

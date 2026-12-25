@@ -1,0 +1,28 @@
+(* Coal.Words: texts kept one after another in one buffer, for the tables
+   that are read from more files than are kept. *)
+module Coal.Words : Words
+
+import Coal.Text.Text
+
+interface Words = sig
+  let store = type { text : [u8]; used : u32; good : bool   (** whether all fitted *)
+    } where len text = 262144 && used <= 262144
+  (** The bytes lo .. hi of a store. *)
+  let words = type { lo : u32; hi : u32 } where lo <= hi && hi <= 262144
+  let none : words
+  (** Keeps w, and gives its place: `none` if there is no room. *)
+  let keep : (s : inout mutable store) -> (w : [u8]) -> words
+  let said : (s : store) -> (w : words) -> borrowed(s) [u8]
+    ensures len result <= 262144
+end
+
+let none () : words = { lo = 0; hi = 0 }
+
+let keep (s : inout mutable store) (w : [u8]) : words
+= let from : usize = s.used in
+  let to' = Coal.Text.put s.text from w in
+  if to' > 262144 then (s.good <- false; none)
+  else (s.used <- to'; { lo = from; hi = to' })
+
+let said (s : store) (w : words) : borrowed(s) [u8]
+= if w.lo <= w.hi && w.hi <= 262144 then s.text.[w.lo .. w.hi] else s.text.[0 .. 0]
