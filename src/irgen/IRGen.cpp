@@ -5041,9 +5041,10 @@ class Gen {
   }
 
   // A variant's payload is there only when the tag names its constructor,
-  // so what its type says holds only then, `when` (#1737): `Err 1` holds
-  // no `t` for the invariant of `result t u8`'s to be about.
-  bool refine(Value v, Type t, bool ensures, Value when = {},
+  // so what its type says holds unless the value is `absent` (#1737): `Err 1`
+  // holds no `t` for the invariant of `result t u8`'s to be about. It is
+  // `tag <> k || inv`, which Z3 proves more cheaply than an implication.
+  bool refine(Value v, Type t, bool ensures, Value absent = {},
               bool loop = false) {
     if (!refined(t)) return true;
     auto rec = mlir::cast<RecordType>(t);
@@ -5051,7 +5052,7 @@ class Gen {
     for (auto [name, ft] : llvm::zip(rec.getFieldNames(), rec.getFieldTypes()))
       if (mlir::isa<RecordType>(ft) && refined(ft)) {
         Location l = b_.getUnknownLoc();
-        Value there = when;
+        Value gone = absent;
         if (variant)
           if (const sema::Ctor *c = types_.ctorIn(name.getValue().str(), rec)) {
             Type tt = rec.getFieldTypes()[*rec.fieldIndex("tag")];
@@ -5060,12 +5061,12 @@ class Gen {
                 l, tt,
                 b_.getIntegerAttr(b_.getIntegerType(kWidth),
                                   llvm::APInt(kWidth, c->tag)));
-            there = cmp(l, CmpPredicate::eq, tag, k);
-            if (when)
-              there = create<mlir::arith::AndIOp>(l, when, there);
+            gone = cmp(l, CmpPredicate::ne, tag, k);
+            if (absent)
+              gone = create<mlir::arith::OrIOp>(l, absent, gone);
           }
         Value f = create<FieldOp>(l, ft, v, name);
-        if (!refine(f, ft, ensures, there, loop))
+        if (!refine(f, ft, ensures, gone, loop))
           return false;
       }
     const auto *refs = types_.refinements(rec.getName().str());
@@ -5115,8 +5116,8 @@ class Gen {
       R p = genPredicate(*pred);
       scopes_.pop_back();
       if (!p) return false;
-      if (when)
-        p->value = implies(l, when, p->value);
+      if (absent)
+        p->value = create<mlir::arith::OrIOp>(l, absent, p->value);
       if (loop) {
         create<contract::InvariantOp>(l, p->value);
       } else if (ensures) {
