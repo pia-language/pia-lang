@@ -145,7 +145,9 @@ Line counts are as of 2026-11-23. For a file over 1,500 lines, run `outline.py` 
 
 - `src/repl/Session.{h,cpp}` (3.1k lines) holds the persistent verified environment, `:redef`, the JIT and background tasks.
 - `src/repl/Modules.{h,cpp}` links the compiled modules that cells import into the process, checks their certificates, and runs their inits and drops.
+- `src/repl/Exports.{h,cpp}` are the functions a host calls (ADR 0139, section 4): the stub behind each address, the versions of its code, and which calls are in them.
 - `src/repl/Kernel.{h,cpp}` is an asynchronous job front for a session. `src/repl/Mcp.{h,cpp}` is the MCP server with the two tools `execute` and `poll`.
 - `src/repl/Guide.{h,cpp}` is the language guide `pia mcp` teaches with: its instructions, `:help <topic>`, `pia://guide/` resources and hints on failed cells. `src/repl/embed_guide.py` cuts it from the skills at build time, with the primer in `skills/pia-mcp/instructions.md`.
 - `src/repl/LineEditor.{h,cpp}` is the terminal line editor.
+- `src/embed/pia.h` is the C interface of an embedded session (ADR 0139, `docs/embedding.md`), `src/embed/Embed.cpp` its code over `Session`, and `src/embed/Stack.{h,cpp}` the large stack it works on, on the caller's thread. `src/verify/Budget.{h,cpp}` holds what a cell may spend and stops it. `tests/embedding` uses it from C.
 - `src/lsp/Server.{h,cpp}` is the LSP over a byte stream. `src/lsp/Analysis.{h,cpp}` analyses one document: symbols, hover, rename and lints. `src/lsp/Proofs.{h,cpp}` runs the deep proof check. `src/lsp/Json.{h,cpp}` is a small JSON library.

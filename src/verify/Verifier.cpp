@@ -5898,15 +5898,20 @@ public:
   }
 
   // A buffer a loop carries is a new one in an arbitrary iteration, whose
-  // contents and length the invariants say what they know of.
+  // contents and length the invariants say what they know of. A fixed
+  // array's length is its type's, whatever the body did to it (#1756).
   void freshBuffer(Value b) {
     Type sort = sortOf(b.getType());
     if (!sort)
       return;
     arrays_[b] = declare(sort, "", false);
-    Value len = declare(bvType(), "", false);
-    assertTerm(inRange(len, indexRange()));
-    lengths_[b] = len;
+    if (auto a = mlir::dyn_cast<ArrayType>(b.getType())) {
+      lengths_[b] = bv(APInt(64, a.getLength()));
+    } else {
+      Value len = declare(bvType(), "", false);
+      assertTerm(inRange(len, indexRange()));
+      lengths_[b] = len;
+    }
     if (holdsSlices(b.getType()))
       innerLengths_[b] = declare(
           mlir::smt::ArrayType::get(ctx_, bvType(), bvType()), "", false);
@@ -9899,6 +9904,7 @@ solve::Options solveOptions(const Options &options) {
   so.intBlast = options.intBlast;
   so.presburgerCheck = options.presburgerCheck;
   so.signature = std::string(pia::solver::signature());
+  so.budget = options.budget;
   return so;
 }
 
@@ -10178,9 +10184,10 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
   std::atomic<size_t> next{0};
   auto worker = [&] {
     for (size_t k; (k = next.fetch_add(1)) < pending.size();)
-      encode(pending[k]);
+      if (!options.budget || !options.budget->stopped())
+        encode(pending[k]);
   };
-  runWorkers(threads, worker);
+  runWorkers(threads, options.onCallingThread, worker);
 }
 
 // Frees the text of a job's queries, which solving does not read: it
@@ -10250,6 +10257,8 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
   std::atomic<unsigned> signedVerdicts{0};
   auto worker = [&] {
     for (size_t k; (k = next.fetch_add(1)) < order.size();) {
+      if (options.budget && options.budget->stopped())
+        return;
       size_t i = order[k];
       auto begin = std::chrono::steady_clock::now();
       Outcome &out = outcomes[jobs[i].outcome];
@@ -10293,7 +10302,7 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
                    .count();
     }
   };
-  runWorkers(threads, worker);
+  runWorkers(threads, options.onCallingThread, worker);
   st.signedVerdicts += signedVerdicts;
   for (const solve::Stats &j : js) {
     st.solved += j.solved;
@@ -10565,10 +10574,12 @@ void probeArms(mlir::ModuleOp module, const std::vector<Probe> &probes,
     module->walk([](mlir::Block *block) { block->recomputeOpOrder(); });
   std::atomic<size_t> next{0};
   auto worker = [&] {
+    Budget::Guard guard(options.budget);
     for (size_t k; (k = next.fetch_add(1)) < probes.size();)
-      probe(probes[k], results[k]);
+      if (!options.budget || !options.budget->stopped())
+        probe(probes[k], results[k]);
   };
-  runWorkers(threads, worker);
+  runWorkers(threads, options.onCallingThread, worker);
   llvm::DenseMap<Operation *, llvm::SmallVector<int64_t, 2>> dead;
   for (size_t k = 0; k < probes.size(); ++k) {
     const Result &res = results[k];
@@ -10613,10 +10624,12 @@ void onThreads(mlir::ModuleOp module, const Options &options, size_t n,
     module->walk([](mlir::Block *block) { block->recomputeOpOrder(); });
   std::atomic<size_t> next{0};
   auto worker = [&] {
+    Budget::Guard guard(options.budget);
     for (size_t k; (k = next.fetch_add(1)) < n;)
-      work(k);
+      if (!options.budget || !options.budget->stopped())
+        work(k);
   };
-  runWorkers(threads, worker);
+  runWorkers(threads, options.onCallingThread, worker);
 }
 
 // Solves the access probes (#807, verify/Accesses.h): for each pair of
@@ -11008,7 +11021,7 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
         narrow(*work[k], results[k]);
     };
     runWorkers(static_cast<unsigned>(std::min<size_t>(threads, work.size())),
-               worker);
+               options.onCallingThread, worker);
     std::vector<const Proof *> more;
     for (size_t k = 0; k < work.size(); ++k) {
       Result &res = results[k];
@@ -12772,6 +12785,8 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       listings[batch[k].getOperation()] = std::move(made[k]);
   };
   for (size_t idx = 0; idx < fnOrder.size(); ++idx) {
+    if (options.budget && options.budget->stopped())
+      break;
     if (idx == firstPass) settleGenerics();
     mlir::func::FuncOp fn = fnOrder[idx];
     if (provedElsewhere(fn))

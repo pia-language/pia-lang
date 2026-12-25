@@ -1,0 +1,5 @@
+# What the thread sanitizer reports that is not Pia's (.bazelrc, config tsan).
+exports_files(
+    ["tsan.supp"],
+    visibility = ["//tests:__subpackages__"],
+)
