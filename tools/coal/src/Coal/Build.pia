@@ -1,0 +1,386 @@
+(* Coal.Build: the steps of a build, from a package's folder to a program
+   (ADR 0138, section 3). Every step for one module is a program started by
+   Coal.Command, and as many run side by side as `jobs` allows. *)
+module Coal.Build : Build
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Sys.Fs.Fs
+import Pia.Sys.Process.Process
+import Coal.Evidence.Evidence
+import Coal.Text.Text
+import Coal.Hex.Hex
+import Coal.Sign.Sign
+import Coal.Gate.Gate
+import Coal.Order.Order
+import Coal.Path.Path
+import Coal.Command.Command
+import Coal.Plan.Plan
+import Coal.Site.Site
+
+interface Build = sig
+  (** What the steps share: the modules, and the hash of all that went into
+      each one's interface and into its object. *)
+  let work = type {
+    order : [u32; 1024];
+    faces : [u8; 32768]; objects : [u8; 32768];
+    cached : [bool; 1024] }
+  let fresh : work
+  (** The name of module m, and the path of its file. *)
+  let name_of : (p : Coal.Plan.plan) -> (m : u32) -> borrowed(p) [u8]
+    ensures len result <= 1048576
+  let file_of : (p : Coal.Plan.plan) -> (m : u32) -> borrowed(p) [u8]
+  (** Finds the package's modules, and those of the library that they
+      import, below the folder `library` if it is not empty. *)
+  let discover : (s : Coal.Site.site) -> (p : inout mutable Coal.Plan.plan) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (modules : [u8]) -> (library : [u8]) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> bool
+    requires len buf >= 1048576
+    ensures len buf = old (len buf)
+  (** Orders them, each after all that it imports. *)
+  let arrange : (p : Coal.Plan.plan) -> (w : inout mutable work) -> (err : Pia.Sys.Fs.file) -> bool
+  (** Writes every module's interfaces, and works out the two hashes. *)
+  let interfaces : (s : Coal.Site.site) -> (p : Coal.Plan.plan) -> (w : inout mutable work) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> bool
+    requires len buf >= 1048576 && len buf <= 4000000000
+    ensures len buf = old (len buf)
+end
+
+Coal.Text.word "k_piac" "piac"
+Coal.Text.word "k_imports" "--emit=imports"
+Coal.Text.word "k_interface" "--emit=interface"
+Coal.Text.word "k_no_lint" "--no-lint"
+Coal.Text.word "k_o" "-o"
+Coal.Text.word "k_iface_path" "--iface-path=build/iface"
+Coal.Text.word "k_iface" "build/iface"
+Coal.Text.word "k_iface_dir" "build/iface/"
+Coal.Text.word "k_lists" "build/imports/"
+Coal.Text.word "k_piai" ".piai"
+Coal.Text.word "k_dot" "."
+Coal.Text.word "k_library" "Pia"
+Coal.Text.word "k_line" "\n"
+Coal.Text.word "m_error" "coal: "
+Coal.Text.word "m_no_modules" "coal: there is no module under src/ for "
+Coal.Text.word "m_walk" "coal: cannot read the folders under src/\n"
+Coal.Text.word "m_big" "coal: the package has too many modules or imports: 1,024 and 8,192 are the most\n"
+Coal.Text.word "m_folder" "coal: cannot write to build/\n"
+Coal.Text.word "m_list" "coal: cannot read "
+Coal.Text.word "m_import" " imports "
+Coal.Text.word "m_unknown" ", which is in neither the package nor the library\n"
+Coal.Text.word "m_circle" "coal: these modules import one another in a circle:"
+Coal.Text.word "k_space" " "
+
+let fresh () : work
+= let order : mutable [u32; 1024] = zeros in
+  let hashes : mutable [u8; 32768] = zeros in
+  let cached : mutable [bool; 1024] = zeros in
+  { order = order; faces = hashes; objects = hashes; cached = cached }
+
+(* The name of module m. *)
+let name_of (p : Coal.Plan.plan) (m : u32) : borrowed(p) [u8]
+= if m < 1024 then Coal.Plan.said p p.units.[m].name else Coal.Plan.said p { lo = 0; hi = 0 }
+
+(* The path of module m's file, without its NUL. *)
+let file_of (p : Coal.Plan.plan) (m : u32) : borrowed(p) [u8]
+= let f = (if m < 1024 then Coal.Plan.said p p.units.[m].file else Coal.Plan.said p { lo = 0; hi = 0 }) in
+  if len f > 0 then f.[0 .. len f - 1] else f
+
+(* The path of module m's import list. *)
+let list_of (p : Coal.Plan.plan) (m : u32) (q : inout mutable Coal.Path.place) : unit
+= Coal.Path.clear q; Coal.Path.part q k_lists; Coal.Path.part q (name_of p m)
+
+(* The command that lists module m's imports. *)
+let ask_imports (p : Coal.Plan.plan) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : unit
+= list_of p m q;
+  Coal.Command.word b k_piac;
+  Coal.Command.word b k_imports;
+  Coal.Command.word b k_o;
+  Coal.Command.word b (Coal.Path.bare q);
+  Coal.Command.word b (file_of p m);
+  Coal.Command.finish b
+
+(* Adds the module `name` if it is new and the library's, and gives its
+   number, or p.count if it is in neither. *)
+let known (p : inout mutable Coal.Plan.plan) (name : [u8]) (library : [u8]) : u32
+  ensures result <= p.count && old p.count <= p.count
+= let m = Coal.Plan.find p name in
+  if m < p.count then m
+  else if len library = 0 || Coal.Text.is_module name = false || Coal.Text.is_under name k_library = false then p.count
+  else (
+    Coal.Plan.enter p library name true;
+    if m < p.count then m else p.count)
+
+(* Takes the imports of module m, listed in b.[0 .. n], into the plan. *)
+let take_list (p : inout mutable Coal.Plan.plan) (m : u32) (b : [u8]) (library : [u8]) (err : Pia.Sys.Fs.file) : bool
+  requires len b <= 1048576
+  ensures old p.count <= p.count
+= let at : mutable usize = 0 in
+  let more : mutable bool = true in
+  let good : mutable bool = true in
+  while more && at < len b
+    invariant at <= len b && old p.count <= p.count
+    invariant p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
+    decreases len b - at
+  do
+    match Coal.Plan.next_line b at with
+    | Import w ->
+      (let name = b.[w.lo .. w.hi] in
+       let u = known p name library in
+       if u < p.count then Coal.Plan.connect p m u
+       else (
+         Coal.Site.say err m_error; Coal.Site.say err (name_of p m);
+         Coal.Site.say err m_import; Coal.Site.say err name; Coal.Site.say err m_unknown;
+         good <- false))
+    | Interface _ -> ()
+    | Blank -> ()
+    | End -> more <- false
+  done;
+  good
+
+(* Reads module m's list into the plan. *)
+let read_list (p : inout mutable Coal.Plan.plan) (m : u32) (q : inout mutable Coal.Path.place) (library : [u8]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+  requires len buf >= 1048576
+  ensures len buf = old (len buf) && old p.count <= p.count
+= list_of p m q;
+  let n = Coal.Path.load q buf.[0 .. 1048576] in
+  if n < 1048576 then take_list p m buf.[0 .. n] library err
+  else (Coal.Site.say err m_list; Coal.Site.say err (Coal.Path.bare q); Coal.Site.say err k_line; false)
+
+(* Lists what the modules from .. to' import, side by side. *)
+let ask_wave (p : Coal.Plan.plan) (from : u32) (to' : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
+= Coal.Command.clear b;
+  for m in from .. to'
+    invariant b.used <= 524288 && b.words <= 4096 && b.count <= 64 && q.used <= 4095
+  do ask_imports p m b q done;
+  let went : mutable [bool; 64] = zeros in
+  Coal.Command.run b env err err went
+
+let read_wave (p : inout mutable Coal.Plan.plan) (from : u32) (to' : u32) (q : inout mutable Coal.Path.place) (library : [u8]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+  requires len buf >= 1048576
+  ensures len buf = old (len buf) && old p.count <= p.count
+= let good : mutable bool = true in
+  for m in from .. to'
+    invariant len buf = old (len buf) && old p.count <= p.count && q.used <= 4095
+    invariant p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
+  do
+    let read = read_list p m q library err buf in
+    if read = false then good <- false
+  done;
+  good
+
+let make_folder (q : inout mutable Coal.Path.place) (w : [u8]) : bool
+= Coal.Path.clear q; Coal.Path.part q w; Coal.Path.make q
+
+let discover (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (modules : [u8]) (library : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+= let walked = Coal.Plan.walk p modules in
+  Coal.Plan.sort p;
+  if walked = false then (Coal.Site.say err m_walk; false)
+  else if p.count = 0 then
+    (Coal.Site.say err m_no_modules; Coal.Site.say err modules; Coal.Site.say err k_line; false)
+  else if make_folder q k_lists = false then (Coal.Site.say err m_folder; false)
+  else (
+    let at : mutable u32 = 0 in
+    let good : mutable bool = true in
+    while good && at < p.count
+      invariant len buf = old (len buf) && at <= 1024 && at <= p.count && q.used <= 4095
+      invariant b.used <= 524288 && b.words <= 4096 && b.count <= 64
+      invariant p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
+      decreases (1024 - at) + (if good then 1 else 0)
+    do
+      let to' : u32 = if p.count - at < s.jobs then p.count else at + s.jobs in
+      let asked = ask_wave p at to' b q env err in
+      let read = read_wave p at to' q library err buf in
+      good <- asked && read;
+      at <- to'
+    done;
+    (if p.good = false then Coal.Site.say err m_big);
+    good && p.good)
+
+(* Says which modules import one another in a circle: from one that waits
+   to be built, n steps lead into the circle, and then round it. *)
+let say_circle (p : Coal.Plan.plan) (turn : [u32]) (from : u32) (err : Pia.Sys.Fs.file) : unit
+  requires len turn = p.count && from < p.count && Coal.Order.between p.edges.[0 .. p.edge_count] p.count
+= let m : mutable u32 = from in
+  for _ in 0 .. p.count
+    invariant m < p.count
+  do m <- Coal.Order.waits p.edges.[0 .. p.edge_count] turn p.count m done;
+  let first = m in
+  Coal.Site.say err m_circle;
+  let left : mutable u32 = p.count in
+  while left > 0
+    invariant m < p.count
+    decreases left
+  do
+    Coal.Site.say err k_space; Coal.Site.say err (name_of p m);
+    m <- Coal.Order.waits p.edges.[0 .. p.edge_count] turn p.count m;
+    left <- if m = first then 0 else left - 1
+  done;
+  Coal.Site.say err k_line
+
+let arrange (p : Coal.Plan.plan) (w : inout mutable work) (err : Pia.Sys.Fs.file) : bool
+= let turn : mutable [u32; 1024] = zeros in
+  let held : mutable [bool; 1024] = zeros in
+  let n = p.count in
+  if Coal.Order.between_is p.edges.[0 .. p.edge_count] n = false then false
+  else (
+    let r = Coal.Order.arrange p.edges.[0 .. p.edge_count] n turn.[0 .. n] w.order.[0 .. n] held.[0 .. n] in
+    if r = n then true else (say_circle p turn.[0 .. n] r err; false))
+
+(* The command that writes module m's interfaces. *)
+let ask_interface (p : Coal.Plan.plan) (m : u32) (b : inout mutable Coal.Command.batch) : unit
+= Coal.Command.word b k_piac;
+  Coal.Command.word b k_interface;
+  Coal.Command.word b k_no_lint;
+  Coal.Command.word b k_iface_path;
+  Coal.Command.word b k_o;
+  Coal.Command.word b k_iface;
+  Coal.Command.word b (file_of p m);
+  Coal.Command.finish b
+
+(* Whether every module that m imports has its interfaces. *)
+let ready (p : Coal.Plan.plan) (m : u32) (done' : [bool; 1024]) : bool
+= let i : mutable u32 = 0 in
+  while i < p.edge_count && (p.edges.[i].user <> m || (p.edges.[i].used < 1024 && done'.[p.edges.[i].used]))
+    invariant i <= 8192
+    decreases 8192 - i
+  do i <- i + 1 done;
+  i >= p.edge_count
+
+(* Writes the hash of b at place m of a list of hashes. *)
+let put_hash (hashes : inout mutable [u8; 32768]) (m : u32) (b : [u8]) : unit
+  requires len b <= 4294967295
+= let d : mutable [u8; 32] = zeros in
+  Coal.Sign.sha256 b d;
+  if m < 1024 then
+    for i in 0 .. 32 do hashes.[m * 32 + i] <- d.[i] done
+
+(* Puts hash m of a list at `at` in buf, and gives where it ends. *)
+let add_hash (buf : inout mutable [u8]) (at : usize) (hashes : [u8; 32768]) (m : u32) : usize
+  ensures len buf = old (len buf)
+= if m < 1024 then Coal.Text.put buf at hashes.[m * 32 .. m * 32 + 32] else max usize
+
+(* The hash of a file, which is read into buf. False if it cannot be. *)
+let hash_file (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) (d : out mutable [u8; 32]) : bool
+  requires len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let n = Coal.Path.load q buf in
+  if n < len buf then (Coal.Sign.sha256 buf.[0 .. n] d; true)
+  else (for i in 0 .. 32 do d.[i] <- 0 done; false)
+
+(* Adds the hash of the interfaces of each module that m imports. *)
+let add_imports (p : Coal.Plan.plan) (m : u32) (faces : [u8; 32768]) (all : inout mutable [u8; 65536]) (at : usize) : usize
+= let n : mutable usize = at in
+  for i in 0 .. p.edge_count do
+    if p.edges.[i].user = m then n <- add_hash all n faces p.edges.[i].used
+  done;
+  n
+
+(* Hashes the interfaces of m that its list names, one after another. *)
+let hash_faces (p : Coal.Plan.plan) (m : u32) (list : [u8]) (all : inout mutable [u8; 65536]) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : usize
+  requires len list <= 1048576 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let at : mutable usize = 0 in
+  let n : mutable usize = 0 in
+  let more : mutable bool = true in
+  while more
+    invariant at <= len list && len buf = old (len buf) && q.used <= 4095
+    decreases (len list - at) + (if more then 1 else 0)
+  do
+    match Coal.Plan.next_line list at with
+    | Interface w ->
+      (Coal.Path.clear q;
+       Coal.Path.part q k_iface_dir; Coal.Path.part q (name_of p m);
+       Coal.Path.part q k_dot; Coal.Path.part q list.[w.lo .. w.hi]; Coal.Path.part q k_piai;
+       let d : mutable [u8; 32] = zeros in
+       let read = hash_file q buf d in
+       n <- if read then Coal.Text.put all n d else max usize)
+    | Import _ -> ()
+    | Blank -> ()
+    | End -> more <- false
+  done;
+  n
+
+(* Works out module m's two hashes, once its interfaces are written. *)
+let hash_module (s : Coal.Site.site) (p : Coal.Plan.plan) (m : u32) (w : inout mutable work) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : bool
+  requires len buf >= 1048576 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let list : mutable [u8; 262144] = zeros in
+  let all : mutable [u8; 65536] = zeros in
+  let d : mutable [u8; 32] = zeros in
+  list_of p m q;
+  let n = Coal.Path.load q list in
+  if n >= 262144 then false
+  else (
+    let own = hash_faces p m list.[0 .. n] all q buf in
+    if own > 65536 then false
+    else (
+      Coal.Sign.sha256 all.[0 .. own] d;
+      let f0 = Coal.Text.put all 0 d in
+      let f1 = add_imports p m w.faces all f0 in
+      if f1 > 65536 then false
+      else (
+        put_hash w.faces m all.[0 .. f1];
+        Coal.Path.clear q; Coal.Path.part q (file_of p m);
+        let read = hash_file q buf d in
+        let o0 = Coal.Text.put all 0 s.piac in
+        let o1 = Coal.Text.put all o0 s.solver in
+        let o2 = Coal.Text.put all o1 s.id in
+        let o3 = Coal.Text.put all o2 d in
+        let o4 = add_imports p m w.faces all o3 in
+        let o5 = Coal.Text.put all o4 (file_of p m) in
+        if o5 > 65536 || read = false then false
+        else (put_hash w.objects m all.[0 .. o5]; true))))
+
+Coal.Text.word "m_hash" "coal: cannot read the interfaces or the file of "
+
+(* Hashes the modules of the wave from .. to' of the order. *)
+let hash_wave (s : Coal.Site.site) (p : Coal.Plan.plan) (from : u32) (to' : int{0..1024}) (w : inout mutable work) (done' : inout mutable [bool; 1024]) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+  requires len buf >= 1048576 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let good : mutable bool = true in
+  for k in from .. to'
+    invariant len buf = old (len buf) && q.used <= 4095 && len w.order = 1024
+  do
+    let m = w.order.[k] in
+    let hashed = hash_module s p m w q buf in
+    (if hashed = false then
+       (Coal.Site.say err m_hash; Coal.Site.say err (name_of p m); Coal.Site.say err k_line; good <- false));
+    (if m < 1024 then done'.[m] <- true)
+  done;
+  good
+
+(* Puts together the commands of the next wave, from place `from` of the
+   order on, and gives where it ends. *)
+let next_wave (s : Coal.Site.site) (p : Coal.Plan.plan) (from : u32) (order : [u32; 1024]) (done' : [bool; 1024]) (b : inout mutable Coal.Command.batch) : u32
+  requires from < p.count
+  ensures from < result && result <= p.count
+= Coal.Command.clear b;
+  ask_interface p order.[from] b;
+  let to' : mutable u32 = from + 1 in
+  while to' < p.count && to' - from < s.jobs && ready p order.[to'] done'
+    invariant from < to' && to' <= p.count
+    invariant b.used <= 524288 && b.words <= 4096 && b.count <= 64
+    decreases p.count - to'
+  do
+    ask_interface p order.[to'] b;
+    to' <- to' + 1
+  done;
+  to'
+
+let interfaces (s : Coal.Site.site) (p : Coal.Plan.plan) (w : inout mutable work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+= Coal.Path.clear q; Coal.Path.part q k_iface_dir;
+  if Coal.Path.empty_folder q = false then (Coal.Site.say err m_folder; false)
+  else (
+    let done' : mutable [bool; 1024] = zeros in
+    let went : mutable [bool; 64] = zeros in
+    let at : mutable u32 = 0 in
+    let good : mutable bool = true in
+    while good && at < p.count
+      invariant len buf = old (len buf) && at <= p.count && q.used <= 4095
+      invariant b.used <= 524288 && b.words <= 4096 && b.count <= 64
+      decreases (p.count - at) + (if good then 1 else 0)
+    do
+      let to' = next_wave s p at w.order done' b in
+      let ran = Coal.Command.run b env err err went in
+      let hashed = hash_wave s p at to' w done' q err buf in
+      good <- ran && hashed;
+      at <- to'
+    done;
+    good)

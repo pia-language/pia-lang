@@ -1,0 +1,417 @@
+(* coal: builds Pia packages, and links only modules whose every goal has a
+   signed proof (ADR 0138). *)
+module Coal.Main
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Mem.Alloc.Allocators
+import Pia.Sys.Fs.Fs
+import Pia.Sys.Pages.Pages
+import Pia.Sys.Process.Process
+import Coal.Evidence.Evidence
+import Coal.Text.Text
+import Coal.Toml.Toml
+import Coal.Package.Package
+import Coal.Hex.Hex
+import Coal.Sign.Sign
+import Coal.Gate.Gate
+import Coal.Order.Order
+import Coal.Path.Path
+import Coal.Command.Command
+import Coal.Plan.Plan
+import Coal.Site.Site
+import Coal.Build.Build
+import Coal.Prove.Prove
+
+Coal.Text.word "k_build" "build"
+Coal.Text.word "k_check" "check"
+Coal.Text.word "k_run" "run"
+Coal.Text.word "k_new" "new"
+Coal.Text.word "k_library" "--library="
+Coal.Text.word "k_jobs" "--jobs="
+Coal.Text.word "k_toml" "coal.toml"
+Coal.Text.word "k_piac" "piac"
+Coal.Text.word "k_link" "--link"
+Coal.Text.word "k_o" "-o"
+Coal.Text.word "k_program_o" "build/obj/program.o"
+Coal.Text.word "k_cc" "cc"
+Coal.Text.word "k_bin" "build/bin/"
+Coal.Text.word "k_link_key" "build/link.key"
+Coal.Text.word "k_slash" "/"
+Coal.Text.word "k_builder" "PIA_BUILDER_KEY="
+Coal.Text.word "k_line" "\n"
+Coal.Text.word "m_usage" "usage: coal new <folder>\n       coal build [--jobs=<n>] [--library=<folder>]\n       coal check [--jobs=<n>] [--library=<folder>]\n       coal run [--jobs=<n>] [--library=<folder>] [<argument>...]\n"
+Coal.Text.word "m_no_toml" "coal: there is no coal.toml in this folder; `coal new <folder>` makes a package\n"
+Coal.Text.word "m_toml" "coal.toml:"
+Coal.Text.word "m_colon" ": "
+Coal.Text.word "m_later" "coal: this coal does not build a package with dependencies or accepted goals yet\n"
+Coal.Text.word "m_memory" "coal: out of memory\n"
+Coal.Text.word "m_link" "coal: the link failed\n"
+Coal.Text.word "m_no_main" "coal: the package has no main in coal.toml, so there is nothing to run\n"
+Coal.Text.word "m_modules" " modules, "
+Coal.Text.word "m_compiled" " compiled; "
+Coal.Text.word "m_goals" " new goals, "
+Coal.Text.word "m_solved" " solved; every goal has a signed proof\n"
+Coal.Text.word "m_built" "coal: built "
+Coal.Text.word "t_read" "this is not TOML that coal reads"
+Coal.Text.word "t_table" "there is no such table in a coal.toml"
+Coal.Text.word "t_key" "there is no such key in this table"
+Coal.Text.word "t_twice" "this is given twice"
+Coal.Text.word "t_empty" "this is empty"
+Coal.Text.word "t_module" "this is not a module's name"
+Coal.Text.word "t_no_package" "there is no [package]"
+Coal.Text.word "t_no_name" "the package has no name"
+Coal.Text.word "t_no_version" "the package has no version"
+Coal.Text.word "t_no_modules" "the package has no modules"
+Coal.Text.word "t_main" "main is not one of the package's modules"
+Coal.Text.word "t_source" "a dependency has either a path or a git"
+Coal.Text.word "t_pin" "a git dependency has either a tag or a commit"
+Coal.Text.word "t_goal" "an accepted goal names the goal"
+Coal.Text.word "t_reason" "an accepted goal gives a reason"
+Coal.Text.word "t_many" "there are too many of these"
+
+let say_trouble (err : Pia.Sys.Fs.file) (t : Coal.Package.trouble) : unit
+= match t with
+  | Not_read -> Coal.Site.say err t_read
+  | Unknown_table -> Coal.Site.say err t_table
+  | Unknown_key -> Coal.Site.say err t_key
+  | Twice -> Coal.Site.say err t_twice
+  | Empty -> Coal.Site.say err t_empty
+  | Not_module -> Coal.Site.say err t_module
+  | No_package -> Coal.Site.say err t_no_package
+  | No_name -> Coal.Site.say err t_no_name
+  | No_version -> Coal.Site.say err t_no_version
+  | No_modules -> Coal.Site.say err t_no_modules
+  | Main_outside -> Coal.Site.say err t_main
+  | No_source -> Coal.Site.say err t_source
+  | No_pin -> Coal.Site.say err t_pin
+  | No_goal -> Coal.Site.say err t_goal
+  | No_reason -> Coal.Site.say err t_reason
+  | Too_many -> Coal.Site.say err t_many
+
+(* What the command line asks for. *)
+let ask = type | Build | Check | Run | New | Help
+let wish = type { what : ask; jobs : int{1..64}; library : [u8]; rest : usize }
+
+let starts (w : [u8]) (with' : [u8]) : bool
+  ensures result ==> len with' <= len w
+= len with' <= len w && Coal.Text.same w.[0 .. len with'] with'
+
+(* A number of one or two digits from 1 to 64, or 0. *)
+let jobs_of (w : [u8]) : int{0..64}
+= if len w = 1 && 49 <= w.[0] && w.[0] <= 57 then w.[0] - 48
+  else if len w = 2 && 49 <= w.[0] && w.[0] <= 54 && 48 <= w.[1] && w.[1] <= 57 then
+    (let n : u16 = (w.[0] - 48) * 10 + (w.[1] - 48) in if n <= 64 then n else 0)
+  else 0
+
+(* The library's folder with a slash at its end, or nothing. *)
+let folder_of (w : [u8]) (to' : out mutable [u8; 4096]) : int{0..4096}
+= let n = Coal.Text.put to' 0 w in
+  let e = Coal.Text.put to' n k_slash in
+  if len w = 0 || e > 4096 then 0 else e
+
+(* env without a PIA_BUILDER_KEY, and then with this one: how many. *)
+let with_key (env : [[u8]]) (key : [u8]) (to' : out mutable [[u8]; 1024]) : int{0..1024}
+= let n : mutable usize = 0 in
+  for i in 0 .. len env
+    invariant n <= 1023
+  do
+    if n < 1023 && starts env.[i] k_builder = false then (to'.[n] <- env.[i]; n <- n + 1)
+  done;
+  to'.[n] <- key;
+  n + 1
+
+(* Reads the command line: a word, options, and then what `run` hands on. *)
+let read_wish (args : [[u8]]) : wish
+  ensures result.rest <= len args
+= let none : [u8] = k_line.[0 .. 0] in
+  if len args < 2 then { what = Help; jobs = 4; library = none; rest = len args }
+  else (
+    let w = args.[1] in
+    let what : ask =
+      if Coal.Text.same w k_build then Build
+      else if Coal.Text.same w k_check then Check
+      else if Coal.Text.same w k_run then Run
+      else if Coal.Text.same w k_new then New else Help in
+    let jobs : mutable int{1..64} = 4 in
+    let from : mutable usize = 0 in
+    let good : mutable bool = true in
+    let more : mutable bool = true in
+    let i : mutable usize = 2 in
+    while more && i < len args
+      invariant i <= len args
+      decreases (len args - i) + (if more then 1 else 0)
+    do
+      let a = args.[i] in
+      if starts a k_library then (from <- i; i <- i + 1)
+      else if starts a k_jobs then
+        (let n = jobs_of a.[7 .. len a] in
+         (if n = 0 then good <- false else jobs <- n);
+         i <- i + 1)
+      else more <- false
+    done;
+    if good = false || (i < len args && (match what with | Run -> false | New -> false | _ -> true))
+    then { what = Help; jobs = 4; library = none; rest = len args }
+    else if from > 0 && from < len args && starts args.[from] k_library then
+      { what = what; jobs = jobs; library = args.[from].[10 .. len args.[from]]; rest = i }
+    else { what = what; jobs = jobs; library = none; rest = i })
+
+(* Whether w can be a package's name and so a file's: small letters,
+   digits, `-` and `_`, with a letter first. *)
+let is_name (w : [u8]) : bool
+  ensures result ==> len w > 0
+= if len w = 0 || len w > 200 || w.[0] < 97 || w.[0] > 122 then false
+  else (
+    let good : mutable bool = true in
+    for i in 0 .. len w do
+      let c = w.[i] in
+      if ((97 <= c && c <= 122) || (48 <= c && c <= 57) || c = 45 || c = 95) = false then good <- false
+    done;
+    good)
+
+let program_at (name : [u8]) (q : inout mutable Coal.Path.place) : unit
+= Coal.Path.clear q; Coal.Path.part q k_bin; Coal.Path.part q name
+
+(* The hash of all that a program is linked from. *)
+let link_key (p : Coal.Plan.plan) (w : Coal.Build.work) (name : [u8]) (key : out mutable [u8; 32]) : unit
+= let all : mutable [u8; 33024] = zeros in
+  for i in 0 .. p.count do
+    let m = w.order.[i] in
+    if m < 1024 then for j in 0 .. 32 do all.[i * 32 + j] <- w.objects.[m * 32 + j] done
+  done;
+  let n = Coal.Text.put all 32768 name in
+  let e : usize = if n <= 33024 then n else 33024 in
+  Coal.Sign.sha256 all.[0 .. e] key
+
+(* Whether the program is there, and was linked from what key says. *)
+let linked (key : [u8; 32]) (name : [u8]) (q : inout mutable Coal.Path.place) : bool
+= let had : mutable [u8; 64] = zeros in
+  Coal.Path.clear q; Coal.Path.part q k_link_key;
+  let n = Coal.Path.load q had in
+  program_at name q;
+  let there = Coal.Path.exists' q in
+  there && n = 32 && Coal.Text.same had.[0 .. 32] key
+
+(* Links the program, unless the one that is there was linked from the same
+   modules. *)
+let link (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (name : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+  requires len buf >= 1048576 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= Coal.Command.clear b;
+  Coal.Command.word b k_piac;
+  Coal.Command.word b k_link;
+  Coal.Command.word b k_o;
+  Coal.Command.word b k_program_o;
+  let opened = Coal.Prove.add_program s p w b q err buf in
+  Coal.Command.finish b;
+  if opened = false then false
+  else (
+    let key : mutable [u8; 32] = zeros in
+    link_key p w name key;
+    if linked key name q then true
+    else (
+      let went : mutable [bool; 64] = zeros in
+      let one = Coal.Command.run b env err err went in
+      program_at name q;
+      let made = Coal.Path.make q in
+      Coal.Command.clear b;
+      Coal.Command.word b k_cc;
+      Coal.Command.word b k_o;
+      Coal.Command.word b (Coal.Path.bare q);
+      Coal.Command.word b k_program_o;
+      Coal.Command.finish b;
+      if one = false || made = false || Coal.Command.run b env err err went = false then
+        (Coal.Site.say err m_link; false)
+      else (
+        Coal.Path.clear q; Coal.Path.part q k_link_key;
+        Coal.Path.save q key)))
+
+(* Reads coal.toml into text, and p from it: its length, or 0 once what is
+   wrong was said. *)
+let read_package (text : inout mutable [u8; 65536]) (p : out mutable Coal.Package.package) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) : int{0..65536}
+  ensures (result > 0 ==> Coal.Package.good_package text.[0 .. result] p)
+= let ds : mutable [Coal.Package.dependency; 64] = zeros in
+  let ws : mutable [Coal.Package.waiver; 256] = zeros in
+  Coal.Path.clear q; Coal.Path.part q k_toml;
+  let n = Coal.Path.load q text in
+  if n = 0 || n >= 65536 then
+    (Coal.Site.say err m_no_toml; none_in p; 0)
+  else
+    (match Coal.Package.read text.[0 .. n] p ds ws with
+     | Ok c ->
+       if c.dependencies > 0 || c.waivers > 0 then (Coal.Site.say err m_later; 0) else n
+     | Err e ->
+       (match e with
+        | At x ->
+          (Coal.Site.say err m_toml;
+           Coal.Site.say_number err (Coal.Toml.line_of text.[0 .. n] x.at);
+           Coal.Site.say err m_colon;
+           say_trouble err x.what;
+           Coal.Site.say err k_line;
+           0)))
+
+let none_in (p : out mutable Coal.Package.package) : unit
+= let s : Coal.Toml.span = { lo = 0; hi = 0 } in
+  p <- { name = s; version = s; modules = s; main = s }
+
+let report (p : Coal.Plan.plan) (t : Coal.Prove.tally) (err : Pia.Sys.Fs.file) : unit
+= Coal.Site.say err m_built;
+  Coal.Site.say_number err p.count; Coal.Site.say err m_modules;
+  Coal.Site.say_number err t.compiled; Coal.Site.say err m_compiled;
+  Coal.Site.say_number err t.goals; Coal.Site.say err m_goals;
+  Coal.Site.say_number err t.solved; Coal.Site.say err m_solved
+
+(* Proves the package's modules, and links its program if asked and it has
+   one. *)
+let build (linking : bool) (jobs : int{1..64}) (name : [u8]) (modules : [u8]) (main' : [u8]) (library : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : bool
+  requires len buf >= 1048576 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let s : mutable Coal.Site.site = Coal.Site.fresh in
+  let p : mutable Coal.Plan.plan = Coal.Plan.fresh in
+  let b : mutable Coal.Command.batch = Coal.Command.fresh in
+  let w : mutable Coal.Build.work = Coal.Build.fresh in
+  let t : mutable Coal.Prove.tally = { compiled = 0; solved = 0; goals = 0 } in
+  if Coal.Site.open' s env err = false then false
+  else (
+    s.jobs <- jobs;
+    if Coal.Build.discover s p b q modules library env err buf = false then false
+    else if Coal.Build.arrange p w err = false then false
+    else if Coal.Build.interfaces s p w b q env err buf = false then false
+    else (
+      let key : mutable [u8; 16384] = zeros in
+      let n = Coal.Site.secret s key in
+      let signing : mutable [[u8]; 1024] = zeros in
+      let k = with_key env key.[0 .. n] signing in
+      if Coal.Prove.prove s p w b q signing.[0 .. k] err buf t = false then false
+      else (
+        report p t err;
+        if linking && len main' > 0 then link s p w b q name env err buf else true)))
+
+(* Runs the program with the words from `rest` on, and gives its status. *)
+let run_program (name : [u8]) (args : [[u8]]) (rest : usize) (env : [[u8]]) (q : inout mutable Coal.Path.place) : u8
+  requires rest <= len args
+= let words' : mutable [[u8]; 1024] = zeros in
+  let n = len args - rest in
+  if n > 1023 then 1
+  else (
+    program_at name q;
+    words'.[0] <- name;
+    for i in 0 .. n do words'.[i + 1] <- args.[rest + i] done;
+    match Pia.Sys.Process.start (Coal.Path.whole q) words'.[0 .. n + 1] env with
+    | Err _ -> 1
+    | Ok p ->
+      (match Pia.Sys.Process.wait p with
+       | Ok e -> (match e with | Exited x -> x | Killed _ -> 1)
+       | Err _ -> 1))
+
+Coal.Text.word "n_bad" "coal: a package's name is small letters, digits, `-` and `_`, and starts with a letter\n"
+Coal.Text.word "n_there" "coal: there is a coal.toml there already\n"
+Coal.Text.word "n_write" "coal: cannot write there\n"
+Coal.Text.word "n_made" "coal: made "
+Coal.Text.word "n_toml1" "[package]\nname = \""
+Coal.Text.word "n_toml2" "\"\nversion = \"0.1.0\"\nmodules = \""
+Coal.Text.word "n_toml3" "\"\nmain = \""
+Coal.Text.word "n_toml4" ".Main\"\n"
+Coal.Text.word "n_src" "/src/"
+Coal.Text.word "n_main" "/Main.pia"
+Coal.Text.word "n_ignore" "/.gitignore"
+Coal.Text.word "n_build" "build/\n"
+Coal.Text.word "n_pia1" "module "
+Coal.Text.word "n_pia2" ".Main\n\n(** The larger of a and b. *)\nlet larger (a : u32) (b : u32) : u32\n  ensures result >= a && result >= b\n  ensures result = a || result = b\n= if a < b then b else a\n\nlet main () : u8 = if larger 2 3 = 3 then 0 else 1\n"
+
+(* The module for a package's name: `word-count` is `Word_count`. *)
+let module_of (name : [u8]) (to' : out mutable [u8; 256]) : int{0..256}
+  requires len name <= 200 && len name > 0
+= for i in 0 .. len name do
+    let c = name.[i] in
+    to'.[i] <- (if i = 0 && 97 <= c && c <= 122 then c - 32 else if c = 45 then 95 else c)
+  done;
+  len name
+
+(* Where the last part of a path starts. *)
+let last_part (w : [u8]) : usize
+  ensures result <= len w
+= let i : mutable usize = len w in
+  while i > 0 && w.[i - 1] <> 47
+    invariant i <= len w
+    decreases i
+  do i <- i - 1 done;
+  i
+
+let put_all (q : inout mutable Coal.Path.place) (folder : [u8]) (a : [u8]) (m : [u8]) (z : [u8]) (text : [u8]) : bool
+= Coal.Path.clear q; Coal.Path.part q folder;
+  Coal.Path.part q a; Coal.Path.part q m; Coal.Path.part q z;
+  let made = Coal.Path.make q in
+  let saved = Coal.Path.save q text in
+  made && saved
+
+(* Makes a package that builds: its coal.toml, a main and a .gitignore. *)
+let make_new (folder : [u8]) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) : bool
+= let name = folder.[last_part folder .. len folder] in
+  if is_name name = false || len name > 200 then (Coal.Site.say err n_bad; false)
+  else (
+    Coal.Path.clear q; Coal.Path.part q folder; Coal.Path.part q k_slash; Coal.Path.part q k_toml;
+    if Coal.Path.exists' q then (Coal.Site.say err n_there; false)
+    else (
+      let m : mutable [u8; 256] = zeros in
+      let k = module_of name m in
+      let text : mutable [u8; 2048] = zeros in
+      let a0 = Coal.Text.put text 0 n_toml1 in
+      let a1 = Coal.Text.put text a0 name in
+      let a2 = Coal.Text.put text a1 n_toml2 in
+      let a3 = Coal.Text.put text a2 m.[0 .. k] in
+      let a4 = Coal.Text.put text a3 n_toml3 in
+      let a5 = Coal.Text.put text a4 m.[0 .. k] in
+      let a6 = Coal.Text.put text a5 n_toml4 in
+      let e : usize = if a6 <= 2048 then a6 else 0 in
+      let one = put_all q folder k_slash k_toml k_slash.[0 .. 0] text.[0 .. e] in
+      let two = put_all q folder n_ignore k_slash.[0 .. 0] k_slash.[0 .. 0] n_build in
+      let b0 = Coal.Text.put text 0 n_pia1 in
+      let b1 = Coal.Text.put text b0 m.[0 .. k] in
+      let b2 = Coal.Text.put text b1 n_pia2 in
+      let three = b2 <= 2048 && put_all q folder n_src m.[0 .. k] n_main text.[0 .. b2] in
+      if one && two && three then
+        (Coal.Site.say err n_made; Coal.Site.say err folder; Coal.Site.say err k_line; true)
+      else (Coal.Site.say err n_write; false)))
+
+(* Builds, or checks, the package in this folder, and runs it if asked. *)
+let on_package (x : wish) (args : [[u8]]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : u8
+  requires len buf >= 1048576 && len buf <= 4000000000 && x.rest <= len args
+  ensures len buf = old (len buf)
+= let text : mutable [u8; 65536] = zeros in
+  let none : Coal.Toml.span = { lo = 0; hi = 0 } in
+  let p : mutable Coal.Package.package = { name = none; version = none; modules = none; main = none } in
+  let n = read_package text p q err in
+  if n = 0 then 1
+  else (
+    Coal.Package.good_package_is text.[0 .. n] p;
+    Coal.Toml.plain_is text.[0 .. n] p.name;
+    Coal.Toml.plain_is text.[0 .. n] p.modules;
+    Coal.Toml.plain_is text.[0 .. n] p.main;
+    let name = text.[p.name.lo .. p.name.hi] in
+    let library : mutable [u8; 4096] = zeros in
+    let l = folder_of x.library library in
+    let linking = (match x.what with | Check -> false | _ -> true) in
+    let running = (match x.what with | Run -> true | _ -> false) in
+    if is_name name = false then (Coal.Site.say err n_bad; 1)
+    else if running && p.main.lo = p.main.hi then (Coal.Site.say err m_no_main; 1)
+    else if build linking x.jobs name text.[p.modules.lo .. p.modules.hi] text.[p.main.lo .. p.main.hi] library.[0 .. l] env err q buf = false then 1
+    else if running then run_program name args x.rest env q
+    else 0)
+
+let main (args : [[u8]]) (env : [[u8]]) : u8
+= let err : Pia.Sys.Fs.file = { raw = 2 } in
+  let q : mutable Coal.Path.place = Coal.Path.fresh in
+  let x = read_wish args in
+  let status : u8 =
+    (match x.what with
+     | Help -> (Coal.Site.say err m_usage; 2)
+     | New ->
+       if x.rest < len args && make_new args.[x.rest] q err then 0
+       else (Coal.Site.say err m_usage; 2)
+     | _ ->
+       (let sp : mutable Pia.Sys.Pages.space program = { maps = 0 } in
+        match Pia.Sys.Pages.map sp 1073741824 with
+        | Err _ -> (Coal.Site.say err m_memory; 1)
+        | Ok buf -> on_package x args env err q buf)) in
+  match Pia.Sys.Fs.close err with | Ok -> status | Err _ -> status

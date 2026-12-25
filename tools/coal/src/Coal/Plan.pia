@@ -50,7 +50,7 @@ interface Plan = sig
     requires at <= len b && len b <= 1048576
     ensures at <= len b && old at <= at
     ensures (match result with
-      | End -> true
+      | End -> old at = len b
       | Import w -> w.hi <= len b && old at < at
       | Interface w -> w.hi <= len b && old at < at
       | Blank -> old at < at)

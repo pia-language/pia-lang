@@ -57,6 +57,184 @@ pia_library(
     ],
 )
 
+# Reads the TOML that coal's files use.
+pia_library(
+    name = "toml",
+    src = "src/Coal/Toml.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Words, module names and paths.
+pia_library(
+    name = "text",
+    src = "src/Coal/Text.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Reads coal.toml.
+pia_library(
+    name = "package",
+    src = "src/Coal/Package.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":toml",
+        ":text",
+    ],
+)
+
+# The order to build modules in.
+pia_library(
+    name = "order",
+    src = "src/Coal/Order.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Whole files and folders.
+pia_library(
+    name = "files",
+    src = "src/Coal/Files.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
+# The path of a file, and what coal does with one.
+pia_library(
+    name = "path",
+    src = "src/Coal/Path.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":files",
+        ":hex",
+        ":text",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
+# Runs other programs side by side.
+pia_library(
+    name = "command",
+    src = "src/Coal/Command.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+# The modules to build and what they import.
+pia_library(
+    name = "plan",
+    src = "src/Coal/Plan.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":order",
+        ":text",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
+# Where coal keeps things, the tools and the key.
+pia_library(
+    name = "site",
+    src = "src/Coal/Site.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":command",
+        ":evidence",
+        ":gate",
+        ":hex",
+        ":key",
+        ":path",
+        ":sign",
+        ":text",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+# Finds, orders and hashes a package's modules.
+pia_library(
+    name = "build",
+    src = "src/Coal/Build.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":command",
+        ":evidence",
+        ":gate",
+        ":hex",
+        ":order",
+        ":path",
+        ":plan",
+        ":sign",
+        ":site",
+        ":text",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+# Encodes, solves, gates and stores them.
+pia_library(
+    name = "prove",
+    src = "src/Coal/Prove.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":build",
+        ":command",
+        ":evidence",
+        ":gate",
+        ":hex",
+        ":order",
+        ":path",
+        ":plan",
+        ":sign",
+        ":site",
+        ":text",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+pia_binary(
+    name = "coal",
+    src = "src/Coal/Main.pia",
+    cc_deps = ["//src/sign:native"],
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":build",
+        ":command",
+        ":evidence",
+        ":gate",
+        ":hex",
+        ":order",
+        ":package",
+        ":path",
+        ":plan",
+        ":prove",
+        ":sign",
+        ":site",
+        ":text",
+        ":toml",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
 pia_binary(
     name = "evidence_run",
     src = "tests/evidence_run.pia",

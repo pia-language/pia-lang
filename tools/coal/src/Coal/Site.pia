@@ -23,6 +23,7 @@ interface Site = sig
     key : [u8; 1984]; id : [u8; 32];
     piac : [u8; 32]; solver : [u8; 32];  (** hashes of the tools *)
     jobs : int{1..64} }
+  let fresh : site
   (** Writes words, or a number, to a file such as this program's errors. *)
   let say : (log : Pia.Sys.Fs.file) -> (w : [u8]) -> unit
   let say_number : (log : Pia.Sys.Fs.file) -> (n : usize) -> unit
@@ -65,6 +66,11 @@ Coal.Text.word "m_tools" "coal: cannot ask piac for its signature; is it on PATH
 Coal.Text.word "m_key" "coal: cannot read or make this machine's key in "
 Coal.Text.word "m_new_key" "coal: made this machine's key in "
 Coal.Text.word "k_line" "\n"
+
+let fresh () : site
+= let key : mutable [u8; 1984] = zeros in
+  let hash : mutable [u8; 32] = zeros in
+  { home = Coal.Path.fresh; key = key; id = hash; piac = hash; solver = hash; jobs = 4 }
 
 let say (log : Pia.Sys.Fs.file) (w : [u8]) : unit
 = match Pia.Sys.Fs.write_all log w with | Ok -> () | Err _ -> ()
@@ -157,9 +163,7 @@ let make_key (s : site) (env : [[u8]]) (err : Pia.Sys.Fs.file) (b : inout mutabl
 let open' (s : out mutable site) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
 = let b : mutable Coal.Command.batch = Coal.Command.fresh in
   let q : mutable Coal.Path.place = Coal.Path.fresh in
-  let key : mutable [u8; 1984] = zeros in
-  let hash : mutable [u8; 32] = zeros in
-  s <- { home = q; key = key; id = hash; piac = hash; solver = hash; jobs = 4 };
+  s <- fresh;
   let own = ask k_signature s.piac env err b q in
   let solver = ask k_solver s.solver env err b q in
   if find_home s env = false then (say err m_home; false)
