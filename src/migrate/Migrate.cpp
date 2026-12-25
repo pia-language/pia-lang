@@ -33,7 +33,7 @@ const std::vector<Rule> &rules() {
                            hashMapImportsCost(),  heapMakesOwner(),
                            boxTakesTypeHeap(),    sparseMapImportsCost(),
                            nodesImportsCost(),    btreeImportsCost(),
-                           dropWeight()};
+                           dropWeight(),          typeAttributesAfter()};
     std::stable_sort(r.begin(), r.end(), [](const Rule &a, const Rule &b) {
       return commits(a.introduced) < commits(b.introduced);
     });
