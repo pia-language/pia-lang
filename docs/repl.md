@@ -248,7 +248,7 @@ pia repl --iface-path=build --module=build/pixels.o
 
 ## What a cell costs
 
-Every cell verifies the whole environment, so the environment is always a program that holds together. It does not solve every goal again. The session keeps each proof under a hash of the goal's whole query, the key of [piac's proof cache](verifier.md), so a cell solves only the goals no earlier cell proved: its own, and those of any definition a `:redef` changed what is known about. After the 159 goals of [sediment transport](sediment.pia.md)'s first steps, for example, `1 + 1` solves nothing. Nor does a cell compile everything: it compiles the definitions its expression reaches, except while a background task is running, when a cell compiles the whole environment so that the task's next calls find the current code.
+The environment is always a program that holds together, but a cell does not prove it all again. A cell that only adds functions, or only evaluates, leaves every earlier proof standing, so it looks just at the definitions it uses. One that changes, forgets or adds anything else verifies the whole environment, and solves only what it changed: the session keeps each proof under a hash of the goal's whole query, the key of [piac's proof cache](verifier.md), so a cell solves only the goals no earlier cell proved: its own, and those of any definition a `:redef` changed what is known about. After the 159 goals of [sediment transport](sediment.pia.md)'s first steps, for example, `1 + 1` solves nothing. Nor does a cell compile everything: it compiles the definitions its expression reaches, except while a background task is running, when a cell compiles the whole environment so that the task's next calls find the current code.
 
 Whether a goal is proved does not depend on how busy the machine is. The solver's limit is Z3's deterministic resource count, 200,000,000 per obligation, which is a minute or so of work for most goals. An error says when a goal reached it, and `:limit <n>` raises it for the cells that follow. A goal proved under one limit stays proved under any other.
 
@@ -285,7 +285,7 @@ Each event has a `kind`:
 
 `where` is `{"cell", "line", "column"}`. The exit status is 1 if any cell failed.
 
-A cell that reached the verifier also has `stats`, what its proof took: `cell_ms`, `verify_ms`, `solve_ms` (wall clock, over `threads` solver threads) and `run_ms` (milliseconds); `compiled`, how many functions of the environment were compiled to run the cell; `cell_goals`, `cell_intervals` and `cell_smt` for the cell's own goals; `goals`, `proved`, `failed`, `unproved` and `allowed` for the whole environment; `kept`, how many of those a proof the session kept answered; `smt`, how many went to the solver, and `cost`, Z3's resource count for them; and `costliest`, the slowest of those: up to three of the cell's own, then up to three of the environment's, each with `name`, `text`, `status`, `ms`, `cost`, `where` and `cell` (true for the cell's own). The text output leaves them out, since times differ from run to run.
+A cell that reached the verifier also has `stats`, what its proof took: `cell_ms`, `verify_ms`, `solve_ms` (wall clock, over `threads` solver threads) and `run_ms` (milliseconds); `compiled`, how many functions of the environment were compiled to run the cell; `cell_goals`, `cell_intervals` and `cell_smt` for the cell's own goals; `goals`, `proved`, `failed`, `unproved` and `allowed` for the cell and the definitions it was checked with; `kept`, how many of those a proof the session kept answered; `smt`, how many went to the solver, and `cost`, Z3's resource count for them; and `costliest`, the slowest of those: up to three of the cell's own, then up to three of the environment's, each with `name`, `text`, `status`, `ms`, `cost`, `where` and `cell` (true for the cell's own). The text output leaves them out, since times differ from run to run.
 
 ## MCP server
 
@@ -397,8 +397,8 @@ Neither is part of the Pia runtime. Compiled programs never contain the session,
 
 ## Limits
 
-- Each cell parses, lowers and encodes the whole environment again, though it solves only new goals and compiles only what it runs. That is quick for interactive sizes: with 200 one-goal definitions loaded, `1 + 1` takes about 0.15 s.
-- A library whose definitions a cell reaches is lowered and encoded again with every such cell, though its goals are not solved again. Importing `Pia.Mem.HashMap` adds about 0.7 s to each cell; a cell that adds a definition, or calls one that uses the map, takes 4 to 10 s ([#1783](https://github.com/pia-language/pia-lang/issues/1783)).
+- Each cell parses the whole environment again and lowers what it uses, though it solves only new goals and compiles only what it runs. That is quick for interactive sizes: with 200 one-goal definitions loaded, `1 + 1` takes about 0.15 s.
+- A library whose definitions a cell reaches is lowered again with every such cell, and compiled again when the cell runs them. Importing `Pia.Mem.HashMap` adds about 0.7 s to each cell; a definition that calls one using the map takes about 2 s, and a call that runs one about 7 s ([#1783](https://github.com/pia-language/pia-lang/issues/1783)).
 - Values of integer, `bool`, `unit` and record types can be shown. Arrays and slices cannot be returned yet, so they cannot be shown either.
 - Everything [not compiled yet](status.md#known-limitations) is not available in the REPL either.
 - A task cannot be stopped before it finishes. Its termination is proved, but that does not bound how long it takes.

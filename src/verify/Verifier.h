@@ -133,6 +133,10 @@ struct Options {
   // again and again (the REPL). It is used instead of `cacheDir`, and
   // whoever made it keeps it alive.
   ProofMemory *proofMemory = nullptr;
+  // Functions that need no proof here, since the caller has verified each
+  // one, as it stands and with the marks of its proofs on it, against
+  // definitions that all still hold. They have no outcomes.
+  const std::set<std::string> *known = nullptr;
   // `piac --emit=goals` (ADR 0115): write each SMT goal's goal file here,
   // named by its SHA-256, instead of solving it. The goal's outcome is
   // skipped, with the name in `goalFile`.

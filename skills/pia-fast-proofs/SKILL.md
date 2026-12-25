@@ -108,7 +108,7 @@ Before Z3, a goal whose arithmetic is linear (sums and products with constants: 
 
 ## In the REPL
 
-Each cell re-verifies the whole environment, so keep sessions small: `:reset` between unrelated investigations, and `:load` only the files you need. `--timeout-ms=N` sets the solver's limit per obligation. When a session's subject is settled, move it to a file and use the flags above.
+A cell that adds functions checks only what it uses, but a `:redef` or a new type re-verifies the whole environment, so keep sessions small: `:reset` between unrelated investigations, and `:load` only the files you need. `--timeout-ms=N` sets the solver's limit per obligation. When a session's subject is settled, move it to a file and use the flags above.
 
 ## Checklist
 

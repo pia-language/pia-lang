@@ -101,6 +101,56 @@ class ReplTest(unittest.TestCase):
         self.assertFalse(self.repl.run("(let t : token = { id = 7 } in t.id)")["ok"])
         self.assertTrue(self.repl.run("(let t : token = { id = 3 } in t.id)")["ok"])
 
+    # A cell that only adds functions looks at the ones it uses (#1783).
+    def test_new_functions_cost_what_they_use(self):
+        def goals(code):
+            r = self.repl.run(code)
+            self.assertTrue(r["ok"], r)
+            return r["stats"]["goals"], r["stats"]["smt"]
+        half = "let half (x : u8) : u8 ensures result <= x = x / 2"
+        n, smt = goals(half)
+        self.assertGreater(smt, 0)
+        self.assertEqual(goals("let inc (a : u8) : u16 = a + 1")[0], 1)
+        # It counts what it uses, by the proofs that still stand.
+        self.assertEqual(goals("let use (y : u8) : u8 ensures result <= y "
+                               "= half y")[0], n + 1)
+        self.assertEqual(goals("use 9")[1], 0)
+        # A new contract is what later definitions are proved against.
+        self.assertTrue(self.repl.run(
+            ":redef let inc (a : u8) : u16 requires a < 9 = a + 1")["ok"])
+        r = self.repl.run("let far (b : u8) : u16 = inc b")
+        self.assertFalse(r["ok"], r)
+        # A definition that was left out still has its names.
+        r = self.repl.run("let y : u8 = 3")
+        self.assertIn("shadows", kinds(r, "error")[0]["text"])
+
+    # A refused cell leaves no proof that a later one could take for its own.
+    def test_refused_functions_are_not_known(self):
+        self.assertTrue(self.repl.run(
+            "let inc (a : u8) : u16 = a + 1")["ok"])
+        bad = "let bad (x : u8) : u8 = x + 1"
+        for _ in range(2):
+            r = self.repl.run(bad + "\nlet good (x : u8) : u16 = inc x")
+            self.assertFalse(r["ok"], r)
+        self.assertFalse(self.repl.run("good 3")["ok"])
+        r = self.repl.run("let good (x : u8) : u8 = inc x")
+        self.assertFalse(r["ok"], r)
+
+    # A new `drop` changes functions that were proved without it.
+    def test_new_drop_is_proved_where_it_runs(self):
+        for code in ("let token = type { id : u8 }",
+                     "let id_of (t : moved token) : u8 = t.id",
+                     "let wrap (n : u8) : u8 = id_of { id = n }"):
+            self.assertTrue(self.repl.run(code)["ok"], code)
+        drop = ("let drop (t : moved token) : unit requires t.id < 5 = "
+                "match t with | { id } -> ()")
+        r = self.repl.run(drop)
+        self.assertFalse(r["ok"], r)
+        self.assertTrue(self.repl.run("wrap 9")["ok"])
+        self.assertTrue(self.repl.run(
+            drop.replace(" requires t.id < 5", ""))["ok"])
+        self.assertTrue(self.repl.run("wrap 9")["ok"])
+
     # The limit is Z3's resource count, not the clock (#332).
     def test_solver_limit(self):
         code = ("let ordered (a : int{0..59999}) (b : int{0..59999}) "
