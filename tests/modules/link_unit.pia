@@ -1,6 +1,7 @@
 (* `piac --link` optimises a program's modules as one unit (ADR 0076,
    step 6): a call into another module inlines, as within one module.
-   Compiled on its own, the call stays a call.
+   Compiled on its own, the call stays a call. The Pia link symbols are
+   the unit's own unless --keep-symbols leaves them for another Pia object.
 // RUN: rm -rf %t && mkdir -p %t
 // RUN: piac --emit=interface -o %t %S/Inputs/twice.pia
 // RUN: piac --emit=obj --bitcode=%t/twice.bc -o %t/twice.o %S/Inputs/twice.pia
@@ -9,6 +10,8 @@
 // RUN: piac --link --emit=asm -o %t/unit.s %t/use.bc %t/twice.bc
 // RUN: FileCheck --check-prefix=UNIT %s < %t/unit.s
 // RUN: piac --link -o %t/unit.o %t/use.bc %t/twice.bc
+// RUN: piac --link --emit=asm --keep-symbols -o %t/kept.s %t/use.bc %t/twice.bc
+// RUN: FileCheck --check-prefix=KEPT %s < %t/kept.s
 // RUN: not piac --link -o %t/none.o 2>&1 | FileCheck --check-prefix=USAGE %s
 *)
 (* SEPARATE-LABEL: {{^_?pia\$Use\$quad:}}
@@ -16,6 +19,8 @@
    UNIT-LABEL: {{^_?pia\$Use\$quad:}}
    UNIT-NOT: {{(call|\tbl).*}}twice
    UNIT: {{^_?pia\$Calc\$Twice\$twice:}}
+   UNIT-NOT: {{\.globl.*}}__pia$
+   KEPT-DAG: {{\.globl[[:space:]]+_?}}__pia$Calc$Twice$twice
    USAGE: usage: piac
 *)
 module Use : Quad

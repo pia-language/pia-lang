@@ -70,6 +70,13 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
 // so importers know which callee `ensures` they may optimise from.
 std::map<std::string, std::string> trustedContracts(const Node &resolved);
 
+// What `piac --emit=imports` prints, one item a line, for a build tool to
+// order modules by (ADR 0138): `module M` if the program names itself, then
+// `interface I` for each interface it writes an artifact of, then
+// `import M.I`, or `import M.I trusting`, for each one it needs, all in the
+// program's order. An `import T` of a theory it declares is not listed.
+std::string importList(const Node &program, Diagnostics &diags);
+
 // Replaces each `import M.I` with the items of `M.I.piai`, found in the
 // first directory of `paths` that has it, and rewrites `M.f` in the
 // program to name them. An `import T` of a theory the program declares is

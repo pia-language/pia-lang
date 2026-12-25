@@ -178,9 +178,9 @@ interface Releases = sig
     ensures result = x
 end
 
-(* The lease, not the allocator, crosses the call: an instance generic
-   over every allocator would be a blanket instance, which is not built
-   (#849). *)
+(* The lease, not the allocator, crosses the call: an element type then
+   says nothing of allocators, and the container gives the lease back to
+   its own (ADR 0114). *)
 let meta Release (t : type) (r : region) : concept = sig
   let holding : (x : t) -> bool
   let holder : (x : t) -> int

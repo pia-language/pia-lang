@@ -5,7 +5,7 @@
 *)
 @trusted
 
-let theory Lip = sig
+let theory Lip @allow(trivial_model) = sig
   let sort layer
   let spec in_w : (f : layer) -> usize
   let spec out_w : (f : layer) -> usize

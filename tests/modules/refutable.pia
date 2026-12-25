@@ -1,0 +1,29 @@
+(* A `@refutable` lemma (ADR 0102, section 3) is checked where its theory
+   is declared. An importer gets the theory without it, so it can neither
+   call it nor rest on what it claims, and an interface cannot list one.
+// RUN: rm -rf %t
+// RUN: mkdir %t
+// RUN: piac --verify %S/Inputs/refuted.pia | FileCheck --check-prefix=LIB %s
+// RUN: piac --emit=interface -o %t %S/Inputs/refuted.pia
+// RUN: FileCheck --check-prefix=ART %s < %t/Lib.Refuted.Refuteds.piai
+// RUN: not piac --verify --iface-path=%t %s | FileCheck %s
+// RUN: sed 's/^= ()$/= Lib.Refuted.Level.all_low l/' %s > %t/call.pia
+// RUN: not piac --verify --iface-path=%t %t/call.pia 2>&1 | FileCheck --check-prefix=CALL %s
+// RUN: sed 's/^  let theory Level$/  let lemma no : (x : u8) -> unit ensures x = 0/' %S/Inputs/refuted.pia > %t/listed.pia
+// RUN: sh -c 'printf "@refutable\nlet lemma no (x : u8) : unit ensures x = 0 = ()\n" >> "$0"' %t/listed.pia
+// RUN: not piac --emit=interface -o %t %t/listed.pia 2>&1 | FileCheck --check-prefix=LISTED %s
+*)
+import Lib.Refuted.Refuteds
+
+let lemma use (l : Lib.Refuted.Level.level) : unit
+  ensures Lib.Refuted.Level.value l = 0
+= ()
+
+(* LIB: refuted.pia:16:{{[0-9]+}}: proved: the claim of 'Level.all_low' does not follow from the axioms: refuted, as intended in the model 'bits'
+   ART: {{^}}  @refutable
+   ART: let lemma all_low
+   CHECK: failed: the postcondition holds
+   CHECK: 0 proved, 1 failed, 0 skipped
+   CALL: error: the module 'Lib.Refuted' has no 'Level'
+   LISTED: error: 'no' is @refutable: its claim need not hold, so it cannot be exported; remove it from the interface
+*)

@@ -36,7 +36,10 @@ filegroup(
         "Inputs/pixels.pia",
         "Inputs/tally_statics.pia",
     ],
-    visibility = ["//tests/repl:__pkg__"],
+    visibility = [
+        "//tests/embedding:__pkg__",
+        "//tests/repl:__pkg__",
+    ],
 )
 
 # Separate compilation end to end, on each target: Blend imports

@@ -55,6 +55,14 @@ public:
     ++round_;
   }
 
+  // Adds what `other` keeps. A key says all a proof depends on, so a proof
+  // is as good here as there.
+  void copyFrom(const ProofMemory &other) {
+    std::scoped_lock lock(mutex_, other.mutex_);
+    for (const auto &[key, kept] : other.entries_)
+      entries_.try_emplace(key, Kept{kept.entry, round_});
+  }
+
   size_t size() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return entries_.size();
