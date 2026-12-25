@@ -113,6 +113,9 @@
 //                                   with this piac (ADR 0115)
 //   piac --signature                print the SHA-256 of this piac, measured
 //                                   now, which its manifests record
+//   piac --library-dir              print where a toolchain keeps the proved
+//                                   library that came with this piac
+//                                   (ADR 0138), whether it is there or not
 //   piac --emit=goals -o DIR f.pia  --verify, but write each SMT goal to
 //                                   DIR as a goal file named by its SHA-256
 //                                   instead of solving it (ADR 0115), and
@@ -263,6 +266,7 @@ int usage() {
          "       piac --version [--advisories=<dir>]...\n"
          "       piac --solver-signature\n"
          "       piac --signature\n"
+         "       piac --library-dir\n"
          "       piac --emit=goals [--signer=<key id>] [--as-obj "
          "[--obj=<out.o>]] "
          "[--goals=<dir>] "
@@ -1655,8 +1659,7 @@ int checkProofsMain(const char *argv0, const std::string &object,
                     const std::string &manifestsDir,
                     const std::string &proofsDir, const std::string &output,
                     const std::string &reportIn, const std::string &reportOut,
-                    const std::string &bitcodeIn,
-                    const std::string &bitcodeOut,
+                    const std::string &bitcodeIn, const std::string &bitcodeOut,
                     const std::string &localKey) {
   namespace solve = pia::verify::solve;
   pia::cert::Read read = pia::cert::readObject(object);
@@ -2053,6 +2056,17 @@ int main(int argc, char **argv) {
         return 1;
       }
       std::cout << hash << "\n";
+      return 0;
+    }
+  // Beside piac's own file, as the toolchain's download has it.
+  for (int i = 1; i < argc; ++i)
+    if (std::string_view(argv[i]) == "--library-dir") {
+      static int marker;
+      llvm::SmallString<256> dir(
+          llvm::sys::fs::getMainExecutable(argv[0], &marker));
+      llvm::sys::path::remove_filename(dir);
+      llvm::sys::path::append(dir, "lib", "pia");
+      std::cout << dir.str().str() << "\n";
       return 0;
     }
   // Goal files, decided by the solving code pia-solve is built from, with

@@ -1,5 +1,5 @@
 load("@rules_cc//cc:defs.bzl", "cc_library")
-load("//tools:copts.bzl", "PIA_MLIR_COPTS")
+load("//tools:copts.bzl", "PIA_COPTS", "PIA_MLIR_COPTS")
 
 # Proof certificates in Pia objects: the format, reading them from object
 # files, the link check (docs/abi.md, ADR 0039 step 6), and the advisories
@@ -33,6 +33,20 @@ cc_library(
 # Signed module statements and their envelopes (ADR 0111, step 2): the
 # statement, the object hash, and the signature section, written with
 # LLVM's objcopy library. Apart from :cert, so piac does not link objcopy.
+# The list of a toolchain's library folder, signed by a builder (ADR 0138).
+cc_library(
+    name = "library_list",
+    srcs = ["LibraryList.cpp"],
+    hdrs = ["LibraryList.h"],
+    copts = PIA_COPTS,
+    strip_include_prefix = "/src",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/sign",
+        "//src/support:frame",
+    ],
+)
+
 cc_library(
     name = "provenance",
     srcs = ["Provenance.cpp"],
