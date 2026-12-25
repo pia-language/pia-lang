@@ -295,6 +295,41 @@ bool inhabitedByConstruction(const Node &type) {
   }
 }
 
+// What an axiom requires, as Pia writes it, or "" when it requires nothing
+// or only denies: `requires p ensures false` says that p never holds, so a
+// model that meets it has no values where it applies.
+std::string requirementOf(const Node &axiom) {
+  std::string out;
+  bool denies = false;
+  for (const NodePtr &c : axiom.kids[2]->kids) {
+    const Node &p = *c->kids[0];
+    if (c->kind == NodeKind::Requires)
+      out += cat(out.empty() ? "" : " && ", syntax::show(p));
+    else if (c->kind == NodeKind::Ensures)
+      denies |= p.kind == NodeKind::BoolLit && p.text == "false";
+  }
+  return denies ? "" : out;
+}
+
+// An axiom, or its lemma in a model, as the lemma that it can apply (ADR
+// 0102, section 2): its parameters and `requires`, and `ensures true`. The
+// verifier shows the hypotheses satisfiable rather than the goal.
+NodePtr appliesLemma(const Node &axiom, std::string name) {
+  NodePtr lemma = syntax::clone(axiom);
+  lemma->text = std::move(name);
+  lemma->kids[1] = unitResult(axiom.loc);
+  auto contracts = syntax::makeNode(NodeKind::Contracts, axiom.loc);
+  for (NodePtr &c : lemma->kids[2]->kids)
+    if (c->kind == NodeKind::Requires)
+      contracts->add(std::move(c));
+  auto ensures = syntax::makeNode(NodeKind::Ensures, axiom.loc);
+  ensures->add(syntax::makeNode(NodeKind::BoolLit, axiom.loc, "true"));
+  contracts->add(std::move(ensures));
+  lemma->kids[2] = std::move(contracts);
+  lemma->kids[3] = syntax::makeNode(NodeKind::Unit, axiom.loc);
+  return lemma;
+}
+
 // In an axiom of T, each sort and abstract function of T as the model's.
 void substitute(Node &n, const Theory &t, const std::string &model) {
   if ((n.kind == NodeKind::TypeName && t.sorts.count(n.text)) ||
@@ -491,6 +526,7 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
 
   std::vector<NodePtr> out;
   std::vector<NodePtr> models;
+  std::vector<std::string> unmodelled; // declared here; those with a model go
   for (NodePtr &item : program.kids) {
     if (item->kind == NodeKind::FileAttr) continue;
     if (item->kind == NodeKind::Theory && item->flags == "alias") continue;
@@ -513,6 +549,11 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
       continue;
     }
     Theory &t = theories.at(item->text);
+    // An imported theory, a box's and the compiler's own were checked where
+    // they are proved.
+    if (!hasFlag(*item, "imported") && !hasFlag(*item, "box") &&
+        !hasFlag(*item, "builtin"))
+      unmodelled.push_back(t.name);
     // A theory over types (#1404): every member takes its parameters, and
     // names the others applied to them.
     std::set<std::string> genericTypes, genericFns;
@@ -703,6 +744,18 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
         info->obligations[name] = {model->text, axiom->text};
         info->modelOf[name] = model->text;
       }
+      // The axiom can apply (ADR 0102, section 2): every model meets one
+      // whose `requires` never holds, so it would say nothing (#751).
+      if (std::string requirement = requirementOf(*axiom);
+          !requirement.empty()) {
+        std::string applies =
+            cat(model->text, ".applies", axiom->text.substr(t.name.size()));
+        if (info) {
+          info->applies[applies] = {model->text, axiom->text, requirement};
+          info->modelOf[applies] = model->text;
+        }
+        out.push_back(appliesLemma(*lemma, applies));
+      }
       out.push_back(std::move(lemma));
     }
     // Each carrier has a value (ADR 0102, section 1). SMT sorts are never
@@ -762,6 +815,26 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
         info->modelled[t.name] = model->text;
     }
   }
+  // A theory with no model in Pia, whose axioms are trusted, proved in Lean
+  // or met by foreign code, has each axiom checked against its others
+  // (ADR 0102, section 2).
+  if (info)
+    for (const std::string &name : unmodelled) {
+      const Theory &t = theories.at(name);
+      if (info->modelled.count(name))
+        continue;
+      for (const NodePtr &axiom : t.axioms) {
+        std::string requirement = requirementOf(*axiom);
+        if (requirement.empty())
+          continue;
+        std::string applies =
+            cat(name, ".applies", axiom->text.substr(name.size()));
+        NodePtr lemma = appliesLemma(*axiom, applies);
+        lemma->flags = "lemma model";
+        info->applies[applies] = {"", axiom->text, requirement};
+        out.push_back(std::move(lemma));
+      }
+    }
   std::string moduleName;
   for (const NodePtr &item : out)
     if (item->kind == NodeKind::ModuleHeader)
