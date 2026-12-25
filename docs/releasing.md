@@ -29,11 +29,12 @@ failed Linux jobs from being re-run, so macOS moved after the merge (Dean,
   the head of `main` as it then is. Nothing new on `main`, no run.
 - **A job GitHub found no machine for is run again.** GitHub cancels a macOS
   job after about 15 minutes without a machine, so
-  `.github/workflows/macos.yml` looks every 20 minutes, and on every push, and
-  re-runs what the last run lost, on the same commit, up to eight attempts.
-  The jobs that passed keep their results. A run where a job really failed is
-  never re-run: `main` moves on to its newest commit. A release's run gets the
-  same re-runs, and `main` leaves the machines to it while it is going
+  `.github/workflows/macos.yml` looks when a CI run ends, on every push to
+  `main` and on a schedule, and re-runs what the last run lost, on the same
+  commit, up to eight attempts. The jobs that passed keep their results. A run
+  where a job really failed is never re-run: `main` moves on to its newest
+  commit. A release's run gets the same re-runs until it is published, and
+  `main` leaves the machines to it while it is going
   (`tools/ci/macos_main.py`).
 - **Every night** CI tests `main` on macOS again, and proves the benchmark
   corpus on arm64, unless nothing landed that day.
