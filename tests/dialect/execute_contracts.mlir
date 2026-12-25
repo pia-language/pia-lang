@@ -46,6 +46,19 @@
 // CHECK-NOT: call @pia_test_clause
 // CHECK: return
 
+// A row a property drew is discarded unless its requires was computed and
+// held, and a failing one is printed (pia_contract.holds and show).
+// CHECK-LABEL: func.func @row(
+// CHECK: arith.cmpi slt
+// CHECK: func.call @pia$run$verdict
+// CHECK: scf.yield %false
+// CHECK-NOT: @pia_test_clause
+// CHECK: call @pia_test_char
+// CHECK: scf.for
+// CHECK: pia.load %arg1
+// CHECK: call @pia_test_int
+// CHECK: return
+
 // CHECK: func.func private @pia_test_clause(i32, i32) attributes {pia.c}
 
 // The spec function's code checks its `requires`, and evaluates only the
@@ -153,5 +166,12 @@ module {
     %7 = arith.andi %5, %6 : i1
     pia_contract.check %7
     return %1 : !pia.int<0, 255>
+  }
+  func.func @row(%arg0: !pia.int<0, 255>, %arg1: !pia.slice<!pia.int<0, 255>>) -> i1 {
+    %0 = pia.constant 9 : !pia.int<0, 255>
+    %1 = pia.cmp lt %arg0, %0 : <0, 255>, <0, 255>
+    %2 = pia_contract.holds %1
+    pia_contract.show "xs", %arg1 : !pia.slice<!pia.int<0, 255>> as !pia.slice<!pia.int<0, 255>>
+    return %2 : i1
   }
 }

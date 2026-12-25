@@ -4,6 +4,8 @@ load("//tools:copts.bzl", "PIA_MLIR_COPTS")
 load("//tools:link.bzl", "TOOL_LINKOPTS")
 
 PIAC_SRCS = [
+    "CaseFile.cpp",
+    "CaseFile.h",
     "Refine.cpp",
     "Refine.h",
     "Stats.cpp",

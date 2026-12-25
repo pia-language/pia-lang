@@ -428,7 +428,7 @@ class Gen {
     if (diags_.hasErrors()) return nullptr;
     collectLinear(program);
     collectSealed(program);
-    collectConstants();
+    collectConstants(program);
     collectEmbeds(program);
     if (diags_.hasErrors()) return nullptr;
     // Higher-order functions are called only through specialisations.
@@ -1688,7 +1688,21 @@ class Gen {
 
   // `let crc_table : [u32; 256] = [...]`: a top-level array of literals is
   // constant data, not a function. Each use reads it from read-only data.
-  void collectConstants() {
+  // One an interface lists is a function too, for the code of importers,
+  // which knows only its type: an instance of a generic that reads it calls
+  // the function (#1808).
+  void collectConstants(const Node &program) {
+    std::set<std::string> listed;
+    for (const syntax::NodePtr &header : program.kids)
+      if (header->kind == NodeKind::ModuleHeader)
+        for (const syntax::NodePtr &item : program.kids)
+          if (item->kind == NodeKind::Interface &&
+              llvm::any_of(header->kids[1]->kids, [&](const NodePtr &path) {
+                return path->text == item->text;
+              }))
+            for (const syntax::NodePtr &k : item->kids)
+              if (k->kind == NodeKind::SigVal)
+                listed.insert(k->text);
     for (auto it = sigs_.begin(); it != sigs_.end();) {
       const sema::FuncSig &sig = it->second;
       auto arr = mlir::dyn_cast_or_null<ArrayType>(sig.result);
@@ -1701,7 +1715,10 @@ class Gen {
       }
       if (auto values = constValues(body, arr))
         consts_[sig.name] = {arr, *values};
-      it = sigs_.erase(it);
+      if (listed.count(sig.name))
+        ++it;
+      else
+        it = sigs_.erase(it);
     }
   }
 
@@ -2748,6 +2765,14 @@ class Gen {
     // An instance is internal: C calls the generic's instances only through
     // Pia functions, which name concrete types.
     if (!sig.typeArgs.empty()) fn.setPrivate();
+    // The states and statics it takes, which the verifier compares where it
+    // matches an instance to its generic's proof (dischargedByGeneric).
+    llvm::SmallVector<mlir::Attribute> statics;
+    for (const sema::Param &p : sig.params)
+      if (p.isStatic)
+        statics.push_back(b_.getStringAttr(p.name));
+    if (!statics.empty())
+      fn->setAttr("pia.statics", b_.getArrayAttr(statics));
     // An instance at concrete types, which the verifier counts against its
     // generic's proof (ADR 0043). A lemma's instance is one too, so that a
     // generic function that calls a generic lemma is still an instance of
@@ -3477,6 +3502,7 @@ class Gen {
     // An instance of a generic drop, `drop<u16>`, is a drop too, and so is
     // one from another module, `Pia.Mem.Box.drop<u16>`.
     llvm::StringRef itemName = sig.item ? llvm::StringRef(sig.item->text) : "";
+    itemName.consume_front(sema::kStatefulPrefix); // an entered one (#1846)
     bool isDrop = itemName == "drop" || itemName.ends_with(".drop");
     dropping_ = isDrop && writtenParams(sig) == 1 ? sig.params[0].type : Type();
     // `= extern "symbol"`: a C function (#55).
@@ -3995,7 +4021,8 @@ class Gen {
       if (!p) return;
       // The caller of a run case checks its ensures by running (ADR 0101,
       // section 3).
-      if (llvm::is_contained(options_.entryPoints, name)) {
+      if (llvm::is_contained(options_.entryPoints, name) ||
+          llvm::is_contained(options_.checked, name)) {
         create<contract::CheckOp>(loc(*c), p->value);
         continue;
       }
@@ -6139,7 +6166,9 @@ class Gen {
     const char *usage = "@case takes spec, oracle or law, the function (or "
                         "the axiom), the case's number and, for a sampled "
                         "row, its seed, as in @case(spec, clamp, 3)";
-    if (!isLemma) {
+    // The oracle of a function with `inout` parameters is a function too,
+    // since a lemma takes none (#1711).
+    if (!isLemma && (a.kids.empty() || a.kids[0]->text != "oracle")) {
       fail(a, "@case applies only to a lemma");
       return false;
     }
@@ -10202,7 +10231,8 @@ class Gen {
     // `drop` allows.
     if (const Node &f = *n.kids[0];
         inInstance_ && n.kids.size() == 2 && f.kind == NodeKind::Name &&
-        f.text == "drop" && n.kids[1]->kind == NodeKind::Name)
+        (f.text == "drop" || f.text == cat(sema::kStatefulPrefix, "drop")) &&
+        n.kids[1]->kind == NodeKind::Name)
       if (BindingPtr b = lookup(n.kids[1]->text); b && dropsNothing(b->type))
         return unit();
     if (n.flags == "region") return genRegion(n, expected);
@@ -10493,6 +10523,24 @@ class Gen {
         if (argc != 1)
           return fail(n, cat("'", fn.text, "' takes one argument"));
         return genFloatBits(n, fn.text, *n.kids[1], expected);
+      }
+      if (!options_.checked.empty() && fn.text == "pia_test_holds" &&
+          argc == 1) {
+        R p = genPredicate(*n.kids[1]);
+        if (!p)
+          return p;
+        return TV{create<contract::HoldsOp>(loc(n), b_.getI1Type(), p->value)
+                      .getResult(),
+                  boolType()};
+      }
+      if (!options_.checked.empty() && fn.text == "pia_test_show" &&
+          argc == 2 && n.kids[1]->kind == NodeKind::Name) {
+        R v = genExpr(*n.kids[2], Type());
+        if (!v)
+          return v;
+        create<contract::ShowOp>(loc(n), v->value, n.kids[1]->text,
+                                 v->value.getType());
+        return unit();
       }
       if (fn.text == "size_of" && overloadSet("size_of").empty()) {
         if (argc != 1)
@@ -16936,7 +16984,9 @@ class Gen {
         if (types_.resolve(type) != Type(c->second.type))
           diags_.error(r.loc, cat(unmet, "'", r.text, "' has type ",
                                   typeName(c->second.type)));
-        continue;
+        if (!sigs_.count(r.text) ||
+            types_.resolve(type) != Type(c->second.type))
+          continue;
       }
       if (auto e = embeds_.find(r.text); e != embeds_.end()) {
         if (!syntax::findSigEmbedAttr(r)) {
@@ -22978,6 +23028,12 @@ class Gen {
   std::string dropFor(Type t) {
     if (!t || copied(t))
       return "";
+    // One that uses state and is entered from outside the module: its old
+    // name is the entry, which binds the state's globals itself, so what it
+    // changes would not be seen here (#1846).
+    std::string stateful = cat(sema::kStatefulPrefix, "drop");
+    if (meetsDrop(overloadSet(stateful), t))
+      return stateful;
     if (meetsDrop(overloadSet("drop"), t))
       return "drop";
     std::string from = moduleOf(t);
@@ -26912,7 +26968,7 @@ class Gen {
     if (hasDrop(b->type)) {
       syntax::NodePtr seq = syntax::makeNode(NodeKind::Sequence, at);
       seq->add(std::move(loop));
-      seq->add(call("drop"));
+      seq->add(call(dropFor(b->type).c_str()));
       loop = std::move(seq);
     }
     const Node &whileNode = *keep(std::move(loop));
@@ -32757,6 +32813,19 @@ class Gen {
       return fail(binder,
                   cat("'", binder.text, "' needs a type or a range, as in (",
                       binder.text, " in 0..n)"));
+    }
+
+    // `unit` has one value, so a quantifier over it is its body (#1733).
+    if (mlir::isa<mlir::NoneType>(t)) {
+      TV only = unit();
+      if (!checkFresh(binder.text, binder.loc))
+        return std::nullopt;
+      pushScope();
+      bind(binder.text, only.value, only.type, false);
+      R body = innermost ? genPredicate(*n.kids.back())
+                         : genQuantifier(n, index + 1);
+      popScope();
+      return body;
     }
 
     mlir::Operation *q =

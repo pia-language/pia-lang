@@ -68,6 +68,34 @@ def Contract_CheckOp : Contract_Op<"check"> {
   let assemblyFormat = "$predicate attr-dict";
 }
 
+def Contract_HoldsOp : Contract_Op<"holds"> {
+  let summary = "whether a condition holds, evaluated at run time in a test build";
+  let description = [{
+    How a property's harness decides whether a drawn row meets the
+    property's `requires` (ADR 0101, section 2). The result is true only
+    when the predicate was evaluated and held, so the verifier knows that a
+    true result implies the predicate, and nothing of a false one.
+    `executeContracts` compiles it as it does a `pia_contract.check`.
+  }];
+  let arguments = (ins I1:$predicate);
+  let results = (outs I1:$result);
+  let assemblyFormat = "$predicate attr-dict";
+}
+
+def Contract_ShowOp : Contract_Op<"show"> {
+  let summary = "report a value by name in a test build";
+  let description = [{
+    Prints `label = value` for the row that broke a property (ADR 0101,
+    section 4). `executeContracts` compiles it to calls of the harness's
+    `pia_test_char`, `pia_test_int` and `pia_test_float`. A record is passed
+    as its fields once records are scalarized, and `type` is still the type
+    the program gave it.
+  }];
+  let arguments = (ins Variadic<AnyType>:$values, StrAttr:$label,
+                       TypeAttr:$type);
+  let assemblyFormat = "$label `,` $values attr-dict `:` type($values) `as` $type";
+}
+
 def Contract_InvariantOp : Contract_Op<"invariant"> {
   let summary = "a loop invariant: holds on entry and is preserved by each iteration";
   let arguments = (ins I1:$predicate);

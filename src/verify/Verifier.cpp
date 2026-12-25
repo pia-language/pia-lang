@@ -349,10 +349,10 @@ std::string floatFitsClaim(FloatToIntOp op) {
 
 bool isContractSink(Operation *op) {
   return mlir::isa<contract::RequiresOp, contract::EnsuresOp, contract::CheckOp,
-                   contract::InvariantOp, contract::DecreasesOp,
-                   contract::AssertOp, contract::AssumeOp,
-                   contract::ObligationOp, contract::OldOp, contract::YieldOp,
-                   contract::TriggerOp>(op);
+                   contract::HoldsOp, contract::InvariantOp,
+                   contract::DecreasesOp, contract::AssertOp,
+                   contract::AssumeOp, contract::ObligationOp, contract::OldOp,
+                   contract::YieldOp, contract::TriggerOp>(op);
 }
 
 bool insideQuantifier(Operation *op) {
@@ -3743,8 +3743,16 @@ public:
       return true;
     }
     // Checked by running, never proved or assumed (ADR 0101, section 3).
-    if (mlir::isa<contract::CheckOp>(op))
+    if (mlir::isa<contract::CheckOp, contract::ShowOp>(op))
       return true;
+    // A row that met the condition when it ran meets it in the proof. One
+    // that did not may only have run out of steps.
+    if (auto h = mlir::dyn_cast<contract::HoldsOp>(op)) {
+      Value met = declare(boolType(), "");
+      assume(implies(met, term(h.getPredicate())));
+      env_[h.getResult()] = met;
+      return true;
+    }
     if (auto e = mlir::dyn_cast<contract::EnsuresOp>(op)) {
       // A lemma of a model check says which axiom it proves (ADR 0036).
       // And a function of a type that refines a theory, which of the
@@ -13746,6 +13754,44 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
     });
     return hit;
   };
+  // The statics `f` takes, by name, at the instance's types.
+  auto staticsAt = [&](mlir::func::FuncOp f) {
+    std::set<std::string> out;
+    auto taken = f->getAttrOfType<mlir::ArrayAttr>("pia.statics");
+    if (!taken)
+      return out;
+    auto from = proof->getAttrOfType<mlir::ArrayAttr>("pia.type_args");
+    auto to = inst->getAttrOfType<mlir::ArrayAttr>("pia.type_args");
+    for (auto key : taken.getAsRange<mlir::StringAttr>())
+      out.insert(from && to ? atTypesOf(key.getValue(), from, to)
+                            : key.getValue().str());
+    return out;
+  };
+  // The proof takes `count u8` and `count t` as two statics, which they are
+  // not at an instance where `t` is `u8` (#1895).
+  const std::set<std::string> held = staticsAt(proof);
+  if (!held.empty()) {
+    auto own = inst->getAttrOfType<mlir::ArrayAttr>("pia.statics");
+    if (held.size() !=
+        proof->getAttrOfType<mlir::ArrayAttr>("pia.statics").size())
+      return false;
+    for (const std::string &key : held)
+      if (!own || !llvm::is_contained(own.getAsRange<mlir::StringAttr>(), key))
+        return false;
+  }
+  // Whether the instance's callee `a` takes a static that the proof holds
+  // and does not give its own callee `b`, whose call it took to leave the
+  // static alone: a function that a concept requires may use any (#1894).
+  auto takesHeld = [&](mlir::func::FuncOp a, mlir::func::FuncOp b) {
+    auto taken = a->getAttrOfType<mlir::ArrayAttr>("pia.statics");
+    if (held.empty() || !taken)
+      return false;
+    const std::set<std::string> given = staticsAt(b);
+    return llvm::any_of(
+        taken.getAsRange<mlir::StringAttr>(), [&](mlir::StringAttr key) {
+          return held.count(key.str()) && !given.count(key.str());
+        });
+  };
   // Whether the calls of `inst`, or only those in its contract, are those
   // of `proof`. A callee both make at their own types, `tot<pile<u8>>` for
   // `tot<pile<t>>`, is taken on its contract, so the contract must mean the
@@ -13820,7 +13866,7 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
     for (auto [mineCall, theirCall] : llvm::zip(mine, theirs)) {
       mlir::func::FuncOp a = facts.functions.lookup(mineCall.getCallee());
       mlir::func::FuncOp b = facts.functions.lookup(theirCall.getCallee());
-      if (!a || !b)
+      if (!a || !b || takesHeld(a, b))
         return false;
       if (b->hasAttr("pia.generic_proof") &&
           b->hasAttr(PiaDialect::getAbstractAttrName())) {
@@ -15566,6 +15612,24 @@ void classifyTrust(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
       list.push_back(mlir::StringAttr::get(ctx, t));
     op->setAttr("pia.trusted", mlir::ArrayAttr::get(ctx, list));
   }
+}
+
+std::set<std::string> trustBehind(mlir::ModuleOp module,
+                                  const std::vector<Outcome> &outcomes,
+                                  const std::string &function) {
+  std::set<std::string> out;
+  if (auto f = module.lookupSymbol<mlir::func::FuncOp>(function)) {
+    if (f->hasAttr("pia.extern"))
+      out.insert(cat("the contract of the extern '", function, "'"));
+    else if (f->hasAttr("pia.trusted_contract"))
+      out.insert(
+          cat("the contract of '", function, "', trusted in its module"));
+  }
+  std::vector<std::set<std::string>> items = trustItems(module, outcomes, {});
+  for (size_t i = 0; i < outcomes.size(); ++i)
+    if (outcomes[i].function == function)
+      out.insert(items[i].begin(), items[i].end());
+  return out;
 }
 
 std::string solverVersion() {

@@ -520,6 +520,13 @@ def _pia_test_harness_impl(ctx):
     args = ["--test", "--harness=" + harness.path, "--test-object=" + obj.path]
     if ctx.attr.run_proved:
         args.append("--run-proved")
+    rows = [ctx.file.cases] if ctx.file.cases else []
+    for r in rows:
+        # piac finds a test file's rows by its name.
+        want = src.basename.removesuffix(".md").removesuffix(".pia") + ".cases.pia"
+        if r.basename != want:
+            fail("the case file of %s must be named %s, not %s" % (src.basename, want, r.basename))
+        args.append("--cases=" + r.dirname)
     args += _target_args(ctx)
     args += ["--iface-path=" + d.path for d in imported]
     deeper = _dep_interfaces(ctx, imported)
@@ -528,7 +535,7 @@ def _pia_test_harness_impl(ctx):
     ctx.actions.run(
         executable = ctx.executable._piac,
         arguments = args,
-        inputs = [src] + imported + deeper,
+        inputs = [src] + rows + imported + deeper,
         outputs = [harness, obj],
         mnemonic = "PiaTest",
         resource_set = _piac_resources,
@@ -551,6 +558,7 @@ are meant to fail.
     attrs = {
         "src": attr.label(allow_single_file = [".pia", ".pia.md"], mandatory = True),
         "deps": attr.label_list(providers = [PiaInfo]),
+        "cases": attr.label(allow_single_file = [".cases.pia"]),
         "run_proved": attr.bool(default = False),
         "_linux": attr.label(default = "@platforms//os:linux"),
         "_x86_64": attr.label(default = "@platforms//cpu:x86_64"),
@@ -562,7 +570,7 @@ are meant to fail.
     },
 )
 
-def pia_test(name, src, deps = [], srcs = [], run_proved = False, **kwargs):
+def pia_test(name, src, deps = [], srcs = [], run_proved = False, cases = None, **kwargs):
     """Runs the generated cases of the Pia test file `src` (ADR 0093).
 
     `src` imports `deps` (pia_library targets, Pia.Test.Gen's among them)
@@ -571,7 +579,9 @@ def pia_test(name, src, deps = [], srcs = [], run_proved = False, **kwargs):
     rows, each example, and with `run_proved` each row of a proved
     function, checking the ensures at run time on what the compiled code
     returned. `srcs` are C sources or objects that define the file's
-    externs. Other keyword arguments go to the cc_test.
+    externs. `cases` is the file's case file, `<src>.cases.pia`, which
+    `piac --test --cases=DIR` writes failing rows to: each row is checked
+    again. Other keyword arguments go to the cc_test.
     """
     tags = kwargs.get("tags", [])
     compatible = kwargs.get("target_compatible_with", [])
@@ -580,6 +590,7 @@ def pia_test(name, src, deps = [], srcs = [], run_proved = False, **kwargs):
         src = src,
         deps = deps,
         run_proved = run_proved,
+        cases = cases,
         tags = tags,
         target_compatible_with = compatible,
     )
