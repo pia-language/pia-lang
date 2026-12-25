@@ -70,6 +70,15 @@ Measured on CI with the builder key (#1438), decision 1's three actions made the
 
 When `PiaCheck` fails, it lists each goal with no signed proof, by location and claim, as `piac --verify` does; `piac --verify` on the module gives counterexamples. Without a builder key, Bazel still runs the one-process `PiaCompile`.
 
+### Amendment 2, 2026-12-25: verdicts and manifests are binary
+
+Verdicts, manifests and their seals were text. They are now binary, in the style of ADR 0111's envelopes: a name and a format number, big-endian lengths, and nothing optional without a flag that says so (Dean, 2026-12-15; #1549). [The layout](../provenance.md#verdicts-manifests-and-seals) is documented for tools other than piac.
+
+- **One encoding.** The bytes that are hashed and signed are the only bytes that say what they say. A reader takes a file only if writing back what it read gives the same file, which `src/verify/GoalFileTest.cpp` tries on every one-bit change of a verdict and a manifest. The text readers took lines in any order and repeated lines.
+- **Not protobuf**, whose bytes are not canonical, and small enough that coal reads it with a parser proved in Pia.
+- **Nothing it means has changed.** The signature is still over the verdict or manifest as its kind, the certificate still names the manifest by the SHA-256 of what is sealed, and `piac --check-proofs` asks what it asked. A new format changes `pia-solve`, so the solver signature, and with it every cached proof is made again once. No reader takes the text form: evidence is made and read by one toolchain's tools.
+- **Goal files stay text**, packed with zstd. They are SMT-LIB, which only the solver reads, and coal needs only their hash.
+
 ## How this holds against the ADR checklist
 
 - **Strongest guarantee by default.** Nothing is relaxed. Every goal is still decided by Z3 or the Presburger stage under the same rlimit, or by intervals or a Lean receipt as today. A verdict is reused only when the goal file, which contains the whole query and the rlimit, and the solver binary are byte-identical, which is a stronger key than today's proof cache, whose key leaves out the strategy ladder's code. The build trusts Bazel's cache to return what an action produced, as it already does for every object file.

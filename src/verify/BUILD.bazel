@@ -1,4 +1,4 @@
-load("@rules_cc//cc:defs.bzl", "cc_library")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tools:copts.bzl", "PIA_MLIR_COPTS")
 
@@ -67,6 +67,7 @@ cc_library(
         ":presburger",
         ":strategy",
         "//src/sign",
+        "//src/support:frame",
         "@llvm-project//llvm:Support",
         "@z3//:z3_static",
     ],
@@ -119,6 +120,19 @@ cc_library(
         "@llvm-project//mlir:Analysis",
         "@llvm-project//mlir:IR",
         "@llvm-project//mlir:SMTDialect",
+    ],
+)
+
+# Verdicts and manifests read back, and each has one encoding.
+cc_test(
+    name = "goal_file_test",
+    size = "small",
+    srcs = ["GoalFileTest.cpp"],
+    copts = PIA_MLIR_COPTS,
+    deps = [
+        ":solve",
+        "//src/support:frame",
+        "@googletest//:gtest_main",
     ],
 )
 
