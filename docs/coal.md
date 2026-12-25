@@ -124,13 +124,15 @@ let digits (a : u8) (b : u8) : int{0..2}
 
 Or put them in modules of their own under `tests/`, laid out as `src/` is: `tests/Tally/Tests/Counts.pia` holds `Tally.Tests.Counts`. Those modules can import the package's and one another. The package's cannot import them, and `coal build` leaves them out.
 
+With the last example's 2 written as 1, by mistake:
+
 ```text
 $ coal test
-coal: built 5 modules, 0 compiled; 0 new goals, 0 solved; every goal has a signed proof
+coal: built 4 modules, 0 compiled; 0 new goals, 0 solved; every goal has a signed proof
 coal: testing Tally.Count
-2 proved, 0 failed, 0 skipped
-src/Tally/Count.pia:17:7: failed: example 2: 'digits' returned 2 at a = 48, b = 49, where it expects 1
-3 run cases: 2 passed, 1 failed, 0 not decided
+34 proved, 0 failed, 0 skipped
+src/Tally/Count.pia:16:7: failed: example 2: 'digits' returned 2 at a = 48, b = 49, where it expects 1
+18 run cases: 17 passed, 1 failed, 0 not decided
 coal: tested 1 module, 1 failed
 ```
 
