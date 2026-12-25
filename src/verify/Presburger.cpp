@@ -674,7 +674,7 @@ private:
     std::vector<Value> args;
     unsigned var;
   };
-  static constexpr unsigned kInstances = 12, kDiffering = 2;
+  static constexpr unsigned kInstances = 12, kDiffering = 2, kWide = 128;
   void noteInstance(Operation *app, llvm::ArrayRef<Value> args, unsigned x) {
     std::vector<const void *> key{
         app->getName().getAsOpaquePointer(), what(app).getAsOpaquePointer(),
@@ -689,13 +689,45 @@ private:
     instances_[key].push_back({std::move(canonArgs), x});
   }
 
+  // A linear term up to its sign, so `x - y` and `y - x` are one key.
+  using LinKey = std::pair<std::map<unsigned, DynamicAPInt>, DynamicAPInt>;
+  static LinKey linKey(const Lin &l) {
+    bool flip = !l.coef.empty() && l.coef.begin()->second < 0;
+    LinKey k{l.coef, l.c};
+    if (flip) {
+      for (auto &[v, c] : k.first)
+        c = -c;
+      k.second = -k.second;
+    }
+    return k;
+  }
+
 public:
-  void congruence() {
+  // facts: the query's translated facts, whose equalities say which
+  // arguments of a wide group may meet.
+  void congruence(const std::vector<Dnf> &facts) {
+    // The differences the query equates somewhere, `x = y` under some
+    // guard: in a group of more than kInstances applications, as the
+    // `scan 8 t` at every level of a B+ tree descent's bound, only a pair
+    // whose differing arguments are among these gets a fact, so the
+    // pairs stay few where the query relates the arguments.
+    std::set<LinKey> stated;
+    auto collect = [&](const Dnf &f) {
+      for (const Conj &c : f)
+        for (const Atom &a : c)
+          if (a.eq && !a.e.isConstant())
+            stated.insert(linKey(a.e));
+    };
+    for (const Dnf &f : facts)
+      collect(f);
+    for (const Dnf &f : defs)
+      collect(f);
     // A copy: reading an argument may note more applications.
     auto groups = instances_;
     for (auto &[key, list] : groups) {
-      if (list.size() < 2 || list.size() > kInstances)
+      if (list.size() < 2 || list.size() > kWide)
         continue;
+      bool wide = list.size() > kInstances;
       for (size_t i = 0; i < list.size(); ++i)
         for (size_t j = i + 1; j < list.size(); ++j) {
           const Instance &a = list[i], &b = list[j];
@@ -723,6 +755,10 @@ public:
             }
             if (diff.coef.empty())
               continue;
+            if (wide && !stated.count(linKey(diff))) {
+              ok = false;
+              break;
+            }
             if (++differing > kDiffering) {
               ok = false;
               break;
@@ -1220,7 +1256,7 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
       scan(f);
   }
   if (clamped)
-    tr.congruence();
+    tr.congruence(facts);
   facts.insert(facts.end(), tr.defs.begin(), tr.defs.end());
   // The cone of influence: the facts that share a variable with the goal,
   // directly or through other facts.

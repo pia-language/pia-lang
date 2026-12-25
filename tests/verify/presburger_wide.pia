@@ -1,0 +1,31 @@
+(* In a goal over a clamped sum, the Presburger stage relates calls of one
+   function on equal arguments (congruence, tests/verify/presburger_congruence.pia).
+   A group of more than 12 such calls, as the `scan 8 t` at every level of
+   a B+ tree descent's bound, is related only where the query equates the
+   arguments, here under a guard, so the pairs stay few (BtreeNodes seek:
+   3.4M -> 0.08M). The false goal, where nothing equates them, must still
+   fail: the stage only proves, and `--presburger-check` has Z3 confirm
+   every goal it proves.
+// RUN: not piac --verify --no-lint --presburger-check %s | FileCheck %s
+*)
+
+let theory Weigh @allow(trivial_model) = sig
+  let spec heavy : (xs : [u32]) -> (n : usize) -> usize
+end
+
+(* Thirteen calls, and m equals the first when c holds. *)
+let equated (a : [u32]) (n0 : usize) (n1 : usize) (n2 : usize) (n3 : usize) (n4 : usize) (n5 : usize) (n6 : usize) (n7 : usize) (n8 : usize) (n9 : usize) (n10 : usize) (n11 : usize) (n12 : usize) (m : usize) (c : bool) : unit
+  requires Weigh.heavy a n0 <= 10 && Weigh.heavy a n1 <= 10 && Weigh.heavy a n2 <= 10 && Weigh.heavy a n3 <= 10 && Weigh.heavy a n4 <= 10 && Weigh.heavy a n5 <= 10 && Weigh.heavy a n6 <= 10 && Weigh.heavy a n7 <= 10 && Weigh.heavy a n8 <= 10 && Weigh.heavy a n9 <= 10 && Weigh.heavy a n10 <= 10 && Weigh.heavy a n11 <= 10 && Weigh.heavy a n12 <= 10 && (c ==> m = n0)
+  ensures c ==> (let h = Weigh.heavy a m in if h > 100 then 100 else h) <= 10
+= ()
+
+(* False: m may differ from every n. *)
+let apart (a : [u32]) (n0 : usize) (n1 : usize) (n2 : usize) (n3 : usize) (n4 : usize) (n5 : usize) (n6 : usize) (n7 : usize) (n8 : usize) (n9 : usize) (n10 : usize) (n11 : usize) (n12 : usize) (m : usize) (c : bool) : unit
+  requires Weigh.heavy a n0 <= 10 && Weigh.heavy a n1 <= 10 && Weigh.heavy a n2 <= 10 && Weigh.heavy a n3 <= 10 && Weigh.heavy a n4 <= 10 && Weigh.heavy a n5 <= 10 && Weigh.heavy a n6 <= 10 && Weigh.heavy a n7 <= 10 && Weigh.heavy a n8 <= 10 && Weigh.heavy a n9 <= 10 && Weigh.heavy a n10 <= 10 && Weigh.heavy a n11 <= 10 && Weigh.heavy a n12 <= 10
+  ensures c ==> (let h = Weigh.heavy a m in if h > 100 then 100 else h) <= 10
+= ()
+
+(* CHECK: presburger_wide.pia:[[@LINE-9]]:3: proved: the postcondition holds [presburger]
+   CHECK: presburger_wide.pia:[[@LINE-4]]:3: failed: the postcondition holds
+   CHECK: 1 proved, 1 failed, 0 skipped
+*)
