@@ -2202,7 +2202,10 @@ struct Session::Impl {
     codegen::resolveFacts(module);
     codegen::eraseContracts(module);
     bool lowered = mlir::succeeded(codegen::lowerToCore(module)) &&
-                   mlir::succeeded(codegen::lowerToLLVM(module));
+                   mlir::succeeded(codegen::lowerToLLVM(
+                       module, /*exportsOnly=*/false, /*optLevel=*/3,
+                       /*vectorBits=*/0, /*maskedBits=*/0, /*debugInfo=*/false,
+                       /*redefinable=*/true));
     if (lowered && roots)
       keepReachable(module, *roots);
     if (!lowered || mlir::failed(callThroughSlots(module, defs, gated)) ||

@@ -5235,11 +5235,15 @@ static constexpr int64_t kFullUnrollBudget = 64;
 // what folds then reaches LLVM already folded. Every pass here keeps IEEE
 // semantics: a folded float operation is computed in APFloat with the
 // operation's own rounding, so it gives the bits the machine would.
-static LogicalResult optimiseBeforeLLVM(mlir::ModuleOp module) {
+// SCCP looks into the functions a call reaches, so it is left out when a
+// function may be redefined under its callers.
+static LogicalResult optimiseBeforeLLVM(mlir::ModuleOp module,
+                                        bool redefinable) {
   mlir::MLIRContext *ctx = module.getContext();
   mlir::PassManager first(ctx);
   first.addPass(mlir::createCanonicalizerPass());
-  first.addPass(mlir::createSCCPPass());
+  if (!redefinable)
+    first.addPass(mlir::createSCCPPass());
   first.addPass(mlir::createCSEPass());
   first.addPass(mlir::createLoopInvariantCodeMotionPass());
   first.addPass(mlir::createControlFlowSinkPass());
@@ -6382,7 +6386,8 @@ std::string defaultCpu(const std::string &triple) {
 
 LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
                           unsigned optLevel, unsigned vectorBits,
-                          unsigned maskedBits, bool debugInfo) {
+                          unsigned maskedBits, bool debugInfo,
+                          bool redefinable) {
   mlir::MLIRContext *ctx = module.getContext();
   loadDialects(*ctx);
   // A caller that did not apply the lowerings, such as the REPL's JIT,
@@ -6553,7 +6558,7 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
         exports.push_back(f);
     for (mlir::func::FuncOp f : exports)
       f.setPublic();
-    if (mlir::failed(optimiseBeforeLLVM(module)))
+    if (mlir::failed(optimiseBeforeLLVM(module, redefinable)))
       return mlir::failure();
     for (mlir::func::FuncOp f : exports)
       f.setPrivate();

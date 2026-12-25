@@ -702,6 +702,9 @@ let lemma refit (r : region) (xs : [Pia.Text.String.string r]) (ys : [Pia.Text.S
 (* A new leaf of 2^s bytes holding w, pushed at the end. *)
 let add_leaf (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (v : inout mutable Pia.Mem.OwnedVec.vec (Pia.Text.String.string r) a ga r) (s : int{12..30}) (w : [u8]) : result unit Pia.Mem.Alloc.oom
 = let l = Pia.Mem.OwnedVec.take_bytes v (1u32 << s)? in
+  (* Taking the bytes leaves the elements as they were; saying so here keeps
+     the postcondition's proof from searching for it (#1844). *)
+  assert (forall (i in 0 .. old v.len). v.buf.slot.[i] = old (v.buf.slot.[i]));
   let x : mutable = Pia.Text.String.empty_in l in
   let ok = Pia.Text.String.append x w in
   Pia.Mem.OwnedVec.push v x

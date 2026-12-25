@@ -134,11 +134,12 @@ mlir::LogicalResult lowerToCore(mlir::ModuleOp module);
 // the model's `masked_bits`, lets a remainder narrower than a vector be
 // one masked vector. With `debugInfo`, every function gets a DWARF
 // subprogram and each op's Pia location becomes its line
-// (src/codegen/DebugInfo.h).
+// (src/codegen/DebugInfo.h). With `redefinable`, as in the REPL, no caller
+// is compiled to rely on what the body of a function it calls does.
 mlir::LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly = false,
                                 unsigned optLevel = 3, unsigned vectorBits = 0,
-                                unsigned maskedBits = 0,
-                                bool debugInfo = false);
+                                unsigned maskedBits = 0, bool debugInfo = false,
+                                bool redefinable = false);
 
 // Translates to LLVM IR for the target and, with `optimise`, optimises
 // it. Returns null and sets `error` on failure.
