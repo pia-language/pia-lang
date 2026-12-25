@@ -191,3 +191,12 @@ Everything it reads back is checked against its hash. A damaged entry is made ag
 The first build makes a key pair for this machine, in `~/.coal/key`, which only you can read. The tools sign every proof with it, and the gate takes only proofs with that signature. So a proof that is damaged, copied from another machine or written by some other program opens nothing. It is no protection from someone who can read your files.
 
 The program's certificate names the key. `pia-cert check` lists it as trusted beyond the proofs, and `pia-cert check --require-released` refuses it: a build from a laptop is never taken for one that the project's own builders made ([provenance](provenance.md)).
+
+You can mint the key yourself. coal makes one only when `~/.coal/key` holds none, so put a pair of your own there first, and it signs with that:
+
+```sh
+mkdir -p -m 700 ~/.coal/key
+pia-cert keygen --name=acme-laptops ~/.coal/key/local.secret ~/.coal/key/local.pub
+```
+
+An organisation can go further and build its own Pia, whose tools trust its builder and not this project's: [A fork with its own keys](provenance.md#a-fork-with-its-own-keys).
