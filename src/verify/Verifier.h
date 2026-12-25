@@ -27,6 +27,29 @@ struct ModelValue {
   std::string value;  // decimal, or true/false
 };
 
+// What a goal's query holds, counted on the terms the encoder made for it
+// (#1142): how much of each goal is quantifiers and from where, and how
+// much is data flattened into arrays. It says what a stage ahead of Z3
+// would have to take, before that stage is written.
+struct QueryShape {
+  // False for a goal no query was built for: one intervals, a signed
+  // verdict or the proof cache's keys decided.
+  bool counted = false;
+  unsigned asserts = 0; // the query's assertions
+  unsigned terms = 0;   // every term in them, quantifier bodies included
+  // Quantifiers by where they come from. `laws`: a theory's axioms.
+  // `specs`: a spec function's definition, over its parameters or unfolded
+  // in the goal. `contracts`: a `forall` or `exists` written in a contract,
+  // invariant or assertion, the function's or a callee's. `data`: the
+  // encoder's own, which state a buffer's elements or a function's range.
+  unsigned laws = 0, specs = 0, contracts = 0, data = 0;
+  unsigned selects = 0, stores = 0; // array reads and writes
+  unsigned applies = 0;             // uninterpreted functions applied
+  unsigned nonlinear = 0; // products and quotients of two non-constants
+  unsigned bitOps = 0;    // and, or, xor, not and shifts on bit-vectors
+  unsigned quantifiers() const { return laws + specs + contracts + data; }
+};
+
 struct Outcome {
   Status status = Status::Skipped;
   contract::ObligationKind kind = contract::ObligationKind::assert_;
@@ -80,6 +103,8 @@ struct Outcome {
   // The goal's id in its function (`pia.goal` on its op), or -1 for a
   // goal about the whole function.
   int64_t goal = -1;
+  // What its query holds, for `piac --goal-stats`.
+  QueryShape shape;
 };
 
 // The method of a goal assumed by Options::assumeEncoded, followed by its

@@ -123,6 +123,11 @@ using solve::kRecPrefix;
 constexpr llvm::StringLiteral kInterpreted[] = {
     "+", "-", "*", "/", "<", "<=", ">", ">=", "to_real", "bv2int"};
 
+// On a quantifier of a query: where it comes from (QueryShape).
+constexpr llvm::StringLiteral kOriginAttr = "pia.origin";
+constexpr llvm::StringLiteral kFromLaw = "law", kFromSpec = "spec",
+                              kFromContract = "contract", kFromData = "data";
+
 // Marks the declaration of a module's spec function in a query.
 constexpr llvm::StringLiteral kSpecFunAttr = "pia.spec_fun";
 
@@ -1059,6 +1064,25 @@ public:
 #else
     return b_.create<OpTy>(loc_, std::forward<Args>(args)...);
 #endif
+  }
+
+  // Marks a quantifier with where it comes from, for the query's shape
+  // (#1142). The export does not read it, so the query's text is the same.
+  template <typename OpTy> void markOrigin(OpTy q, llvm::StringRef origin) {
+    mlir::Operation *op = q;
+    op->setAttr(kOriginAttr, b_.getStringAttr(origin));
+  }
+
+  // Where a quantifier written in Pia comes from: a theory's axiom, a spec
+  // function's body, or a contract.
+  static llvm::StringRef writtenIn(Operation *quantifier) {
+    auto f = quantifier->getParentOfType<mlir::func::FuncOp>();
+    if (!f)
+      return kFromContract;
+    if (f->hasAttr(PiaDialect::getAxiomAttrName()))
+      return kFromLaw;
+    return f->hasAttr(PiaDialect::getSpecAttrName()) ? kFromSpec
+                                                     : kFromContract;
   }
 
   Type bvType() { return mlir::smt::BitVectorType::get(ctx_, width_); }
@@ -3735,8 +3759,9 @@ public:
       b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
       return body(vars[0]);
     };
-    return create<mlir::smt::ForallOp>(mlir::TypeRange{bvType()}, build)
-        .getResult();
+    auto q = create<mlir::smt::ForallOp>(mlir::TypeRange{bvType()}, build);
+    markOrigin(q, kFromData);
+    return q.getResult();
   }
 
   // A write through a buffer that an `if` or `match` chose: the verifier
@@ -7963,6 +7988,7 @@ public:
     auto q = create<mlir::smt::ForallOp>(
         mlir::TypeRange(sorts), body, llvm::ArrayRef<llvm::StringRef>(nameRefs),
         patterns);
+    markOrigin(q, kFromSpec);
     if (failed || !stated || unknowns_ != before) {
       eraseTerm(q);
       return;
@@ -8749,6 +8775,7 @@ public:
               return inRange(create<mlir::smt::ApplyFuncOp>(sort, f, xs),
                              range);
             });
+        markOrigin(all, kFromData);
         assertTerm(all.getResult());
       }
     }
@@ -8852,6 +8879,7 @@ public:
                   .getOperation()
             : create<mlir::smt::ExistsOp>(mlir::TypeRange(sorts), build)
                   .getOperation();
+    markOrigin(q, writtenIn(op));
     if (failed) {
       // The caller treats the quantifier as an unknown bool.
       eraseTerm(q);
@@ -8909,6 +8937,7 @@ public:
         return implies(range, defs);
       };
       auto facts = create<mlir::smt::ForallOp>(mlir::TypeRange(sorts), defsOnly);
+      markOrigin(facts, writtenIn(op));
       if (again) {
         eraseTerm(facts);
       } else {
@@ -9058,6 +9087,7 @@ public:
       auto q = create<mlir::smt::ForallOp>(mlir::TypeRange(sorts), body,
                                            llvm::ArrayRef<llvm::StringRef>(nameRefs),
                                            patterns);
+      markOrigin(q, kFromLaw);
       if (failed || unknowns_ != before) {
         eraseTerm(q);
         lostAxiom_ = true;
@@ -9357,6 +9387,63 @@ unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
 
 // A goal's query as the encoder made it: what solving reads (the base,
 // Solve.h), and what only the report and the encoder's callers read.
+// Whether a term is a constant, which makes a product or a quotient linear.
+bool isConstantTerm(Value v) {
+  Operation *def = v.getDefiningOp();
+  return def &&
+         mlir::isa<mlir::smt::BVConstantOp, mlir::smt::IntConstantOp>(def);
+}
+
+// What the query in `block` holds (QueryShape), counted on its ops rather
+// than on its text, so a count is exact and costs one walk.
+QueryShape shapeOf(mlir::Block &block) {
+  QueryShape s;
+  s.counted = true;
+  auto count = [&](Operation *op) {
+    if (mlir::isa<mlir::smt::DeclareFunOp, mlir::smt::YieldOp>(op))
+      return;
+    if (mlir::isa<mlir::smt::AssertOp>(op)) {
+      ++s.asserts;
+      return;
+    }
+    ++s.terms;
+    if (mlir::isa<mlir::smt::ForallOp, mlir::smt::ExistsOp>(op)) {
+      auto origin = op->getAttrOfType<mlir::StringAttr>(kOriginAttr);
+      llvm::StringRef o = origin ? origin.getValue() : llvm::StringRef();
+      if (o == kFromLaw)
+        ++s.laws;
+      else if (o == kFromSpec)
+        ++s.specs;
+      else if (o == kFromContract)
+        ++s.contracts;
+      else
+        ++s.data;
+    } else if (mlir::isa<mlir::smt::ArraySelectOp>(op)) {
+      ++s.selects;
+    } else if (mlir::isa<mlir::smt::ArrayStoreOp>(op)) {
+      ++s.stores;
+    } else if (mlir::isa<mlir::smt::ApplyFuncOp>(op)) {
+      ++s.applies;
+    } else if (mlir::isa<mlir::smt::BVMulOp, mlir::smt::IntMulOp,
+                         mlir::smt::BVSDivOp, mlir::smt::BVUDivOp,
+                         mlir::smt::BVSRemOp, mlir::smt::BVURemOp,
+                         mlir::smt::BVSModOp, mlir::smt::IntDivOp,
+                         mlir::smt::IntModOp>(op)) {
+      if (llvm::count_if(op->getOperands(),
+                         [](Value v) { return !isConstantTerm(v); }) > 1)
+        ++s.nonlinear;
+    } else if (mlir::isa<mlir::smt::BVAndOp, mlir::smt::BVOrOp,
+                         mlir::smt::BVXOrOp, mlir::smt::BVNotOp,
+                         mlir::smt::BVShlOp, mlir::smt::BVLShrOp,
+                         mlir::smt::BVAShrOp>(op)) {
+      ++s.bitOps;
+    }
+  };
+  for (Operation &op : block)
+    op.walk(count);
+  return s;
+}
+
 struct Query : solve::Query {
   std::string smtlib;
   std::vector<Encoder::Decl> decls, witnesses;
@@ -9374,6 +9461,7 @@ struct Query : solve::Query {
   std::set<std::string> opaque;       // opaque functions left unrevealed
   std::vector<std::string> contracts; // callees whose ensures it assumes
   std::vector<std::string> untrackedContracts; // of those, never tracked
+  QueryShape shape;                            // what it holds (#1142)
 };
 
 // The export declares a sort only where an op produces a value of it, so
@@ -9698,6 +9786,7 @@ Query buildQuery(
   q.axiomAsserts = axiomNames;
   q.asserts = k;
   dropUnusedSpecFuns(*block);
+  q.shape = shapeOf(*block);
   llvm::raw_string_ostream os(q.smtlib);
   mlir::smt::SMTEmissionOptions options;
   options.emitReset = false;
@@ -12257,6 +12346,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         llvm::errs() << "; " << out.where << ": " << out.claim << "\n"
                      << withStrategy(job.query.smtlib, job.strategy) << "\n";
       out.axioms = job.query.axioms;
+      out.shape = job.query.shape;
       // Everything the query was given that a proof may have used,
       // whatever its unsat core says: an earlier goal of the function,
       // assumed untracked, can stand in for any of them (ADR 0098).

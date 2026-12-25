@@ -1,0 +1,47 @@
+(* `piac --goal-stats=<file>` writes one JSON line per goal (#1142): the
+   stage that decided it and what its query holds, with each quantifier
+   counted by where it comes from. A theory's axiom is a `law`, a spec
+   function's definition a `spec`, a `forall` written in a contract a
+   `contract`, and the encoder's own quantifiers over a buffer are `data`.
+// RUN: piac --verify --no-lint --goal-stats=%t/goals.jsonl %s
+// RUN: FileCheck %s --input-file=%t/goals.jsonl
+*)
+@trusted
+
+let theory Counter @allow(trivial_model) = sig
+  let sort counter
+  let spec value : (c : counter) -> u8
+  let axiom value_small (c : counter) ensures value c <= 100
+end
+
+(* Decided by intervals: no query is built, so the line has no `query`. *)
+let small (a : u8) : u16 =
+  let b : u16 = a in
+  b + 1
+
+(* Its only quantifier is the theory's axiom. *)
+let lemma bounded (c : Counter.counter) : unit
+  ensures Counter.value c <= 100
+= ()
+
+(* The invariant's `forall` is written in a contract, and the store is an
+   array write. *)
+let fill (n : u64) (ys : inout mutable [u64]) : unit
+  requires n <= 1000 && len ys >= n
+  ensures forall (k in 0 .. n). ys.[k] = 7
+= for i in 0 .. n invariant forall (k in 0 .. i). ys.[k] = 7 do
+    ys.[i] <- 7
+  done
+
+(*
+// CHECK: "function":"small","kind":"nooverflow","written":false,"status":"proved","method":"intervals"
+// CHECK-NOT: "query"
+// CHECK: "function":"bounded","kind":"ensures","written":true,"status":"proved","method":"smt"
+// CHECK-SAME: "axioms":1,"query":{"asserts":{{[0-9]+}},"terms":{{[0-9]+}},"quantifiers":{"law":1,"spec":0,"contract":0,"data":0}
+// CHECK: "function":"fill","kind":"invariant"
+// CHECK-SAME: "quantifiers":{"law":0,"spec":0,"contract":1,"data":0},"selects":1,"stores":0
+// CHECK: "function":"fill","kind":"inbounds","written":false,"status":"proved","method":"presburger"
+// CHECK-SAME: "stores":1
+// CHECK: "function":"fill","kind":"ensures"
+// CHECK-SAME: "quantifiers":{"law":0,"spec":0,"contract":5,"data":0}
+*)

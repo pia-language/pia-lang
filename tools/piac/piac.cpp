@@ -74,6 +74,10 @@
 //   piac --check-goal-keys ...      with --proof-cache, encode the goals
 //                                   whose keys find a proof as well, failing
 //                                   any whose query is another one (tests)
+//   piac --goal-stats=<file> ...    write one JSON line per goal: the stage
+//                                   that decided it, what it cost, and what
+//                                   its query holds, quantifiers by origin
+//                                   (docs/verifier.md, "Statistics")
 //   piac --verify-stats ...         print a summary of the proof work, and
 //                                   how long it took, to stderr; with
 //                                   theories, each axiom's triggers and the
@@ -260,7 +264,8 @@ int usage() {
          "[--slice | --no-slice] "
          "[--no-int-blast] [--no-presburger] [--presburger-check] "
          "[--check-goal-keys] "
-         "[--verify-stats] [--stats=<file>] [--trust-report [--why]] "
+         "[--verify-stats] [--goal-stats=<file>] [--stats=<file>] "
+         "[--trust-report [--why]] "
          "[--check-vacuity]\n"
          "             [--explain-overloads=<file:line>]\n"
          "             [--no-lint[=<name>]]... [--costly-goal=<n>] "
@@ -871,6 +876,64 @@ void printStats(const pia::verify::Stats &st) {
       std::cerr << " " << v.name << "=" << v.value;
     std::cerr << "\n";
   }
+}
+
+// A string as a JSON string.
+std::string jsonText(const std::string &s) {
+  std::string out = "\"";
+  for (unsigned char c : s) {
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += static_cast<char>(c);
+    } else if (c < 0x20) {
+      char buf[8];
+      std::snprintf(buf, sizeof buf, "\\u%04x", c);
+      out += buf;
+    } else {
+      out += static_cast<char>(c);
+    }
+  }
+  return out + "\"";
+}
+
+// `--goal-stats=<file>`: one JSON line per goal (#1142), which
+// tools/bench/goal_survey.py sums over the corpus. A goal with no `query`
+// was decided without one being built.
+bool writeGoalStats(const std::string &path,
+                    const std::vector<pia::verify::Outcome> &outcomes) {
+  using pia::verify::Status;
+  std::ofstream out(path, std::ios::binary);
+  for (const pia::verify::Outcome &o : outcomes) {
+    out << "{\"where\":" << jsonText(o.where)
+        << ",\"function\":" << jsonText(o.function) << ",\"kind\":"
+        << jsonText(pia::contract::stringifyObligationKind(o.kind).str())
+        << ",\"written\":"
+        << (pia::verify::isContractGoal(o.kind) ? "true" : "false")
+        << ",\"status\":\""
+        << (o.status == Status::Proved   ? "proved"
+            : o.status == Status::Failed ? "failed"
+                                         : "skipped")
+        << "\",\"method\":"
+        << jsonText(o.status == Status::Proved ? o.method : std::string())
+        << ",\"generic\":" << (o.generic ? "true" : "false")
+        << ",\"cached\":" << (o.cached ? "true" : "false")
+        << ",\"fallback\":" << (o.fallback ? "true" : "false")
+        << ",\"cost\":" << o.cost << ",\"clauses\":" << o.clauses
+        << ",\"axioms\":" << o.axioms.size();
+    if (const pia::verify::QueryShape &q = o.shape; q.counted)
+      out << ",\"query\":{\"asserts\":" << q.asserts << ",\"terms\":" << q.terms
+          << ",\"quantifiers\":{\"law\":" << q.laws << ",\"spec\":" << q.specs
+          << ",\"contract\":" << q.contracts << ",\"data\":" << q.data
+          << "},\"selects\":" << q.selects << ",\"stores\":" << q.stores
+          << ",\"applies\":" << q.applies << ",\"nonlinear\":" << q.nonlinear
+          << ",\"bit_ops\":" << q.bitOps << "}";
+    out << "}\n";
+  }
+  out.close();
+  if (out)
+    return true;
+  std::cerr << "piac: cannot write " << path << "\n";
+  return false;
 }
 
 // The axioms each goal over a theory was given (ADR 0036).
@@ -1568,7 +1631,8 @@ int compile(mlir::ModuleOp module, const std::string &mode,
             const std::string &output, pia::codegen::Options options,
             const std::vector<std::string> &allowUnproved,
             const pia::verify::Options &verifyOptions, bool verifyStats,
-            bool lower, const std::string &reportPath, const Refiner &refine) {
+            const std::string &goalStatsPath, bool lower,
+            const std::string &reportPath, const Refiner &refine) {
   using pia::verify::Outcome;
   using pia::verify::Status;
   pia::verify::Stats stats;
@@ -1591,6 +1655,8 @@ int compile(mlir::ModuleOp module, const std::string &mode,
     printStats(stats);
     printGoalAxioms(outcomes);
   }
+  if (!goalStatsPath.empty() && !writeGoalStats(goalStatsPath, outcomes))
+    return 2;
   // Written before any failure returns, so a failed build still says why.
   if (!reportPath.empty() && !writeReport(reportPath, outcomes, stats))
     return 2;
@@ -2241,6 +2307,7 @@ int main(int argc, char **argv) {
   uint64_t metaMemoryMiB = 256;
   pia::meta::MetaStats metaStatsSink;
   std::string statsPath; // --stats: where to write what this run cost
+  std::string goalStatsPath; // --goal-stats: one JSON line per goal
   // Whether a goal is proved must not depend on load: since goals are
   // solved on every core, a wall-clock limit would turn proofs into
   // timeouts on a busy machine. So the deterministic rlimit decides, as in
@@ -2477,6 +2544,7 @@ int main(int argc, char **argv) {
       {"--comments", set(showComments)},
       {"--meta-stats", set(metaStats)},
       {"--stats=", text(statsPath)},
+      {"--goal-stats=", text(goalStatsPath)},
       {"--meta-memory=",
        [&](llvm::StringRef v) {
          return parseNumber(v, 1, 1ULL << 20, metaMemoryMiB);
@@ -3261,7 +3329,7 @@ int main(int argc, char **argv) {
       };
       if (module && codegen) {
         return compile(*module, mode, output, cg, allowUnproved, options,
-                       verifyStats, lower, reportPath, refine);
+                       verifyStats, goalStatsPath, lower, reportPath, refine);
       } else if (module && verify) {
         pia::verify::Stats stats;
         if (!chooseOverloads(*module, options)) {
@@ -3285,6 +3353,8 @@ int main(int argc, char **argv) {
           printStats(stats);
           printGoalAxioms(outcomes);
         }
+        if (!goalStatsPath.empty() && !writeGoalStats(goalStatsPath, outcomes))
+          return 2;
         if (trustReport)
           printTrustReport(*module, stats, outcomes, options.leanProofs,
                            allowUnproved, trustWhy, lower, cg.trustedFacts,
