@@ -736,6 +736,21 @@ def Pia_ViewOp : Pia_Op<"view"> {
   }];
 }
 
+def Pia_LoanOp : Pia_Op<"loan"> {
+  let summary = "a view of a buffer that someone else may write: `unsafe loan b`";
+  let description = [{
+    All of `buffer`, lent outside the loan rules, as Pia.Coro lends a slot
+    to the code on another stack: `unsafe` says the caller vouches for what
+    may be read and written and when, and the trust report lists it. The
+    verifier sees a new buffer of the same length whose contents and moved
+    slots it does not know. Codegen hides where the address came from, so
+    LLVM too takes the contents to be anyone's.
+  }];
+  let arguments = (ins Pia_Buffer:$buffer);
+  let results = (outs Pia_SliceType:$result);
+  let assemblyFormat = "$buffer attr-dict `:` type($buffer) `->` type($result)";
+}
+
 def Pia_AddressOp : Pia_Op<"address", [Pure]> {
   let summary = "the address of a slice's first element";
   let description = [{

@@ -1,0 +1,92 @@
+(* What a value moved into a call borrowed stays lent while the call's
+   `borrowed(v)` result is in use (#1799): it may not end, or be written in
+   any way.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let held = let (r : region) => type { at : borrowed(r) [u64]; tag : u8 } where len at = 4
+
+let token = type { n : u8 }
+
+let keep (t : type) (v : moved t) : borrowed(v) token = { n = 1 }
+
+let use (w : borrowed token) : u8 = w.n
+
+let fill (b : out mutable [u64]) : unit = for i in 0 .. len b do b.[i] <- 7 done
+
+let bump (@keeps b : inout mutable [u64]) : unit = for i in 0 .. len b do b.[i] <- 7 done
+
+(* CHECK: borrowed_moved_errors.pia:[[@LINE+4]]:3: error: this value is borrowed from 'xs', so it cannot outlive 'xs', whose scope ends here
+*)
+let leaves (n : u64) : token
+= let xs : [u64; 4] = [n; n; n; n] in
+  let h = { at = xs; tag = 0 } in
+  keep h
+
+(* CHECK: borrowed_moved_errors.pia:[[@LINE+5]]:3: error: 'xs' is lent to 'w', which keeps the loan, so it cannot be written here; 'w' is used later, at [[@LINE+6]]:7, and a borrow lasts until its last use
+*)
+let element (n : u64) : u8
+= let xs : mutable [u64; 4] = [n; n; n; n] in
+  let w = keep { at = xs; tag = 0 } in
+  xs.[0] <- 7;
+  use w
+
+(* CHECK: borrowed_moved_errors.pia:[[@LINE+5]]:3: error: 'xs' is lent to 'w', which keeps the loan
+*)
+let whole (n : u64) : u8
+= let xs : mutable [u64; 4] = [n; n; n; n] in
+  let w = keep { at = xs; tag = 0 } in
+  xs <- [1; 1; 1; 1];
+  use w
+
+(* CHECK: borrowed_moved_errors.pia:[[@LINE+5]]:8: error: 'xs' is lent to 'w', which keeps the loan
+*)
+let passed (n : u64) : u8
+= let xs : mutable [u64; 4] = [n; n; n; n] in
+  let w = keep { at = xs; tag = 0 } in
+  fill xs.[0 .. 2];
+  use w
+
+(* CHECK: borrowed_moved_errors.pia:[[@LINE+5]]:8: error: 'xs' is lent to 'w', which keeps the loan
+*)
+let kept (n : u64) : u8
+= let xs : mutable [u64; 4] = [n; n; n; n] in
+  let w = keep { at = xs; tag = 0 } in
+  bump xs;
+  use w
+
+(* CHECK: borrowed_moved_errors.pia:[[@LINE+6]]:3: error: 'xs' is lent to 'w', which keeps the loan
+*)
+let viewed (n : u64) : u8
+= let xs : mutable [u64; 4] = [n; n; n; n] in
+  let s : mutable [u64] = xs.[0 .. 2] in
+  let w = keep { at = xs; tag = 0 } in
+  s.[0] <- 7;
+  use w
+
+(* CHECK: borrowed_moved_errors.pia:[[@LINE+5]]:3: error: 'xs' is lent to 'w', which keeps the loan
+*)
+let captured (n : u64) : u8
+= let xs : mutable [u64; 4] = [n; n; n; n] in
+  let w = keep (let [borrowed xs] (i : u8) : u64 => xs.[0]) in
+  xs.[0] <- 7;
+  use w
+
+(* CHECK: borrowed_moved_errors.pia:[[@LINE+4]]:17: error: 'keep{{.*}}' keeps 'v' in its result, out of sight, so what is moved there may not be a lambda that captures an 'inout' variable
+*)
+let written (n : u64) : u8
+= let xs : mutable [u64; 4] = [n; n; n; n] in
+  let w = keep (let [inout xs] (i : u8) : unit => xs.[0] <- 1) in
+  use w
+
+(* CHECK: borrowed_moved_errors.pia:[[@LINE+8]]:5: error: 'xs' is lent to 'w', which keeps the loan, so it cannot be written here; 'w' was bound outside this loop, so its borrow lasts through the loop
+*)
+let looped (n : u64) : u8
+= let xs : mutable [u64; 4] = [n; n; n; n] in
+  let w = keep { at = xs; tag = 0 } in
+  let y : mutable u8 = 0 in
+  for i in 0 .. 4 do
+    y <- use w;
+    xs.[i] <- 7
+  done;
+  y

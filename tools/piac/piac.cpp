@@ -1243,6 +1243,11 @@ void printTrustReport(
          << "of foreign memory in '" << f.getSymName().str() << "'\n";
       ++n;
     });
+    f.walk([&](pia::LoanOp v) {
+      os << pia::verify::formatLoc(v.getLoc()) << ": trusted: the unsafe loan "
+         << "of a buffer in '" << f.getSymName().str() << "'\n";
+      ++n;
+    });
     // An `assume` is trusted (ADR 0023): the goals whose proofs used it
     // are those whose unsat core names it.
     f.walk([&](pia::contract::AssumeOp a) {

@@ -206,6 +206,25 @@ struct SliceLowering : mlir::OpConversionPattern<SliceOp> {
   }
 };
 
+// A loan of a buffer of slices is a loan of each of its buffers.
+struct LoanLowering : mlir::OpConversionPattern<LoanOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(LoanOp op, OneToNOpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    if (!heldSlice(op.getBuffer().getType()))
+      return mlir::failure();
+    Type t = SliceType::get(rw.getContext(), rw.getIndexType());
+    llvm::SmallVector<Value> views;
+    for (Value b : adaptor.getBuffer())
+      views.push_back(make<LoanOp>(rw, op.getLoc(), t, b));
+    llvm::SmallVector<llvm::SmallVector<Value>> results;
+    results.push_back(std::move(views));
+    rw.replaceOpWithMultiple(op, std::move(results));
+    return mlir::success();
+  }
+};
+
 struct EmptyLowering : mlir::OpConversionPattern<EmptyOp> {
   using OpConversionPattern::OpConversionPattern;
   mlir::LogicalResult
@@ -361,6 +380,40 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
   }
 };
 
+// A closure that captures a buffer of slices holds each of its buffers, in
+// order, where a borrowed reference to it is made, read back and stored
+// (ADR 0071, section 4).
+template <typename Op> struct ClosureLowering : mlir::OpConversionPattern<Op> {
+  using mlir::OpConversionPattern<Op>::OpConversionPattern;
+  mlir::LogicalResult matchAndRewrite(
+      Op op, typename mlir::OpConversionPattern<Op>::OneToNOpAdaptor adaptor,
+      mlir::ConversionPatternRewriter &rw) const override {
+    mlir::OperationState state(op->getLoc(), op->getName());
+    for (mlir::ValueRange group : adaptor.getOperands())
+      state.addOperands(group);
+    llvm::SmallVector<Type> results;
+    llvm::SmallVector<size_t> ends;
+    for (Type t : op->getResultTypes()) {
+      if (mlir::failed(this->getTypeConverter()->convertType(t, results)))
+        return mlir::failure();
+      ends.push_back(results.size());
+    }
+    state.addTypes(results);
+    state.addAttributes(op->getAttrs());
+    mlir::Operation *split = rw.create(state);
+    llvm::SmallVector<llvm::SmallVector<Value>> groups;
+    size_t next = 0;
+    for (size_t end : ends) {
+      llvm::SmallVector<Value> group;
+      for (; next < end; ++next)
+        group.push_back(split->getResult(next));
+      groups.push_back(std::move(group));
+    }
+    rw.replaceOpWithMultiple(op, std::move(groups));
+    return mlir::success();
+  }
+};
+
 bool usesSliceBuffers(mlir::ModuleOp module) {
   bool found = false;
   auto held = [](Type t) { return static_cast<bool>(heldSlice(t)); };
@@ -411,10 +464,13 @@ mlir::LogicalResult splitSliceBuffers(mlir::ModuleOp module) {
            types.isLegal(&f.getBody());
   });
   mlir::RewritePatternSet patterns(ctx);
-  patterns.add<LoadLowering, StoreLowering, LenLowering, SliceLowering,
-               EmptyLowering, ErasedLowering, ViewLowering, AddressLowering,
-               RegionLowering, CopyLowering, StateLowering, ForeignLowering>(
-      types, ctx);
+  patterns
+      .add<LoadLowering, StoreLowering, LenLowering, SliceLowering,
+           LoanLowering, EmptyLowering, ErasedLowering, ViewLowering,
+           AddressLowering, RegionLowering, CopyLowering, StateLowering,
+           ForeignLowering, ClosureLowering<ClosureEnvOp>,
+           ClosureLowering<ClosureUnpackOp>, ClosureLowering<ClosureStoreOp>>(
+          types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   mlir::populateCallOpTypeConversionPattern(patterns, types);

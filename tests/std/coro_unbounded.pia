@@ -1,0 +1,44 @@
+(* A coroutine whose body calls itself with no stated bound (ADR 0119, section
+   2): no stack is known to be big enough for it, so piac makes no object. A
+   body that says how deep it goes is started with `make_deep`, as in
+   Inputs/coro_run.pia.
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro/Switch.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro/Step.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro.pia
+// RUN: not piac --emit=obj --no-lint --iface-path=%t --iface-dep-path=%t --target=x86_64-unknown-linux-gnu -o %t/x.o %s 2>&1 | FileCheck %s
+
+CHECK: error: 'stack lambda@coro_unbounded.pia:{{[0-9:]+}}' has no number: 'walk' is recursive in the object, so its depth has no number; bound it over its measure with 'costs stack', and size the stack from that bound
+*)
+module CoroUnbounded : Unbounded
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Step.Steps { step }
+import Pia.Coro.Coroutines { yielder, coro, cancelled, make, yield, resume, cancel }
+
+interface Unbounded = sig
+  let first : (n : u64) -> u64
+end
+
+let rec walk (k : borrowed inout mutable yielder u64 u8) (n : u64) : unit
+  decreases int n
+= if n = 0 then () else
+  (walk k (n / 2);
+   (match yield k n with | Err _ -> () | Ok _ -> ());
+   walk k (n / 3))
+
+let first (n : u64) : u64
+= let body = let [n] (k : borrowed inout mutable yielder u64 u8) (x : moved u8) : u64 => (walk k n; 0) in
+  match make body with
+  | Err _ -> 0
+  | Ok c ->
+    let g : mutable = c in
+    let y = (if g.live then (match resume g 0 with | Yielded y -> y | Done d -> d) else 0) in
+    cancel g;
+    y

@@ -143,8 +143,8 @@ Zig is the nearest in spirit: explicit allocators, `defer`, error sets, no shado
 
 ## From Go and others
 
-- **Go:** multiple returns with `err` become `result t e`; `defer` is the same word but runs at every exit of its sequence, not only the function's; goroutines over disjoint data become `spread`; slices are views as in Go, but cannot grow (a `vec` does).
-- **Python, JavaScript:** dynamic values become variants; port the type each value really has, and the bounds the code assumes become range types.
+- **Go:** multiple returns with `err` become `result t e`; `defer` is the same word but runs at every exit of its sequence, not only the function's; goroutines over disjoint data become `spread`; a goroutine and an unbuffered channel used as a generator become a `Pia.Coro` coroutine, whose `yield` works at any call depth; slices are views as in Go, but cannot grow (a `vec` does).
+- **Python, JavaScript:** a generator becomes a `Pia.Coro` coroutine; dynamic values become variants; port the type each value really has, and the bounds the code assumes become range types.
 - **Ada/SPARK, Dafny, F\*:** contracts carry over almost directly (`requires`, `ensures`, `invariant`, `decreases`, ghost state as `spec`, and Dafny's `opaque` and `reveal` as `@opaque` on a spec function and `with f`); see [docs/comparison.md](../../docs/comparison.md).
 
 ## After the port

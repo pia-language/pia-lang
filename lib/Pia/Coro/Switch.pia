@@ -31,7 +31,7 @@ interface Contexts = sig
   let start : (from : inout mutable [u64]) -> (to : inout mutable [u64]) -> (stack : borrowed mutable [u64]) -> (entry : borrowed (u64 -> unit)) -> (arg : u64) -> unit
     requires len from = 8 && len to = 8 && len stack >= 8
     ensures len from = 8 && len to = 8
-    costs stack <= 512
+    costs stack <= 1024
   let switch : (from : inout mutable [u64]) -> (to : borrowed [u64]) -> unit
     requires len from = 8 && len to = 8
     ensures len from = 8

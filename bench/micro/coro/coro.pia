@@ -1,0 +1,151 @@
+(* Pia.Coro's coroutines on stacks of their own (#989), against
+   Boost.Context's, C++20's and Rust's (coro_boost.cpp, coro.cpp, coro.rs).
+   Each case takes the count n and the iteration count the driver chose and
+   times only its operations: the driver's clock runs between `clock_on` and
+   `clock_off`, which bench/micro/driver.cc defines, and `fail` says memory
+   ran out. Each returns a value made from everything a coroutine yielded,
+   and frees what it made. *)
+module CoroBench : Api
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { yielder, coro, cancelled, make, make_deep, yield, resume, cancel }
+import Pia.Coro.Stack.Frames
+import Pia.Coro.Step.Steps { step }
+
+interface Api @abi(c) = sig
+  let mb_resume : (n : int{1..4000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_spawn : (n : int{1..4000}) -> (iters : int{1..1000000000}) -> u64
+  let mb_walk : (n : int{1..4000}) -> (iters : int{1..1000000000}) -> u64
+end
+
+(* The driver's clock: it runs from `clock_on` to `clock_off`. *)
+let clock_on (u : i32) : i32
+  ensures true
+= extern "micro_resume"
+
+let clock_off (u : i32) : i32
+  ensures true
+= extern "micro_pause"
+
+(* Tells the driver the case could not do its work, here because memory ran
+   out, so it reports an error rather than a time. *)
+let fail (code : i32) : i32
+  ensures true
+= extern "micro_fail"
+
+(* resume: one coroutine that yields a counter plus what it was sent, resumed
+   n times an iteration; it is made and freed with the clock paused. *)
+let mb_resume (n : int{1..4000}) (iters : int{1..1000000000}) : u64
+= let rounds : u64 = iters in
+  let each : u64 = n in
+  let most : u64 = rounds * each + 1 in
+  let count = let [most] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+    (let sent : mutable u64 = x in
+     let i : mutable u64 = 0 in
+     let over : mutable bool = false in
+     while i < most && over = false decreases most - i do
+       (match yield k (i +| sent) with | Ok v -> sent <- v | Err _ -> over <- true);
+       i <- i + 1
+     done;
+     0) in
+  match make count with
+  | Err _ -> (let f = fail 1 in 0)
+  | Ok c ->
+    let g : mutable = c in
+    let total : mutable u64 = 0 in
+    let r0 = clock_on 0 in
+    for it in 0 .. iters do
+      for i in 0 .. n do
+        if g.live then
+          (match resume g 1 with | Yielded y -> total <- total +| y | Done _ -> ())
+      done
+    done;
+    let p0 = clock_off 0 in
+    cancel g;
+    total
+
+(* spawn: n coroutines an iteration, each made, resumed to its end, which
+   gives back what it was sent plus what it holds, and freed. *)
+let mb_spawn (n : int{1..4000}) (iters : int{1..1000000000}) : u64
+= let total : mutable u64 = 0 in
+  let r0 = clock_on 0 in
+  for it in 0 .. iters do
+    for i in 0 .. n do
+      let own : u64 = i in
+      let body = let [own] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 => own +| x in
+      match make body with
+      | Err _ -> (let f = fail 1 in ())
+      | Ok c ->
+        let g : mutable = c in
+        (if g.live then (match resume g 1 with | Yielded _ -> () | Done d -> total <- total +| d));
+        cancel g
+    done
+  done;
+  let p0 = clock_off 0 in
+  total
+
+(* A tree as a buffer of nodes: a child of 0 is no child. *)
+let node = type { key : u64; left : u32; right : u32 }
+
+(* The keys under node `i`, in order, by a recursion that yields at any
+   depth. *)
+let rec walk (ns : borrowed [node]) (k : borrowed inout mutable yielder u64 u64) (i : u32) (d : int{0..64}) : result unit cancelled @frame(512)
+  costs stack <= Pia.Coro.Stack.frames (d + 1) (frame walk) +| 1024
+  decreases d
+= Pia.Coro.Stack.frames_mono 1 (d + 1) (frame walk);
+  Pia.Coro.Stack.frames_one (frame walk);
+  if d > 0 && i > 0 && i < len ns then
+    (Pia.Coro.Stack.frames_call d (d + 1) (frame walk);
+     let n = ns.[i] in
+     walk ns k n.left (d - 1)?;
+     yield k n.key?;
+     walk ns k n.right (d - 1)?;
+     Ok ())
+  else Ok ()
+
+(* A walk of a tree at most `high` high, and the stack it needs. *)
+let keys = let (r : region) => type { nodes : borrowed(r) [node]; high : usize } where high <= 64
+
+let room (r : region) (g : borrowed keys r) : usize
+  ensures result = 1536 + (g.high + 1) * 512
+= 1536 + (g.high + 1) * 512
+
+let apply (r : region) (g : moved keys r) (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 @frame(512)
+  costs stack <= room g
+= let h : usize = g.high in
+  Pia.Coro.Stack.frames_within (h + 1) (frame walk) 512;
+  match walk g.nodes k 1 g.high with | Ok () -> 0 | Err _ -> 1
+
+(* A balanced tree of the n keys from lo up: node `at` holds the middle one,
+   and its left half starts at the next node. *)
+let rec plant (ns : borrowed out mutable [node]) (at : u32) (lo : int{0..4096}) (n : int{0..4096}) (d : usize) : unit
+  requires int at + n <= len ns && len ns <= 4096 && lo + n <= 4096
+  decreases d
+= if n > 0 && d > 0 then
+    (let l = n / 2 in
+     let r = n - l - 1 in
+     ns.[at] <- { key = lo + l; left = if l > 0 then at + 1 else 0; right = if r > 0 then at + 1 + l else 0 };
+     if l > 0 then plant ns (at + 1) lo l (d - 1);
+     if r > 0 then plant ns (at + 1 + l) (lo + l + 1) r (d - 1))
+
+(* walk: a tree of n keys walked in order by one generator an iteration,
+   which is made and freed inside the clock. *)
+let mb_walk (n : int{1..4000}) (iters : int{1..1000000000}) : u64
+= let ns : mutable [node; 4096] = zeros in
+  plant ns 1 1 n 13;
+  let total : mutable u64 = 0 in
+  let r0 = clock_on 0 in
+  for it in 0 .. iters do
+    match make_deep { nodes = ns; high = 13 } with
+    | Err _ -> (let f = fail 1 in ())
+    | Ok c ->
+      let g : mutable = c in
+      let i : mutable u64 = 0 in
+      while g.live && i <= 4096 decreases 4097 - i do
+        (match resume g 0 with | Yielded y -> total <- total +| y | Done _ -> ());
+        i <- i + 1
+      done;
+      cancel g
+  done;
+  let p0 = clock_off 0 in
+  total

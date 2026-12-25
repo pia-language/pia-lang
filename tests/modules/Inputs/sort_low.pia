@@ -1,0 +1,9 @@
+(* A theory whose sort sort_mid.pia puts in a generic type. *)
+module Pia.Sorts.Low : Low
+interface Low = sig
+  let theory T
+end
+let theory T = sig
+  let sort s
+  let spec none : s
+end

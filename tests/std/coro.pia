@@ -1,0 +1,9 @@
+(* Pia.Coro (ADR 0119): the module proves, and what it trusts is listed: the
+   facts about the slots after each switch, the one loan that ends at the next
+   resume, and the address of a coroutine's words. coro_run_test.c runs it,
+   and coro_errors.pia has what it refuses.
+// RUN: FileCheck %s < %S/../../lib/Pia/coro.goals
+*)
+
+(* CHECK: 0 failed, 0 skipped
+*)

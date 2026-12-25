@@ -1,0 +1,26 @@
+load("//bench/micro:defs.bzl", "micro_benchmark")
+
+# Pia.Coro's coroutines on stacks of their own (#989) against
+# Boost.Context's fibers, and against C++20's coroutines and Rust's async,
+# which have no stack: a resume, a coroutine's whole life, and a recursive
+# walk of a tree.
+micro_benchmark(
+    name = "coro",
+    cases = "cases.h",
+    cpp = "coro.cpp",
+    cpp_variants = {
+        "boost": {
+            "src": "coro_boost.cpp",
+            "deps": ["@boost.context"],
+        },
+    },
+    pia = "coro.pia",
+    pia_deps = [
+        "//lib/Pia:coro",
+        "//lib/Pia/Coro:stack",
+        "//lib/Pia/Coro:step",
+        "//lib/Pia/Coro:switch",
+        "//lib/Pia/Mem:alloc",
+    ],
+    rust = "coro.rs",
+)

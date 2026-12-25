@@ -6133,6 +6133,17 @@ public:
       out.push_back(bv(0));  // a placeholder: buffers are not terms
       return true;
     }
+    // `unsafe loan b`: as long as `b`, and what it holds is anyone's.
+    if (auto v = mlir::dyn_cast<LoanOp>(op)) {
+      Type sort = sortOf(v.getType());
+      Value len = lengths.lookup(v.getBuffer());
+      if (!sort || !len)
+        return false;
+      arrays[v.getResult()] = declare(sort, "", false);
+      lengths[v.getResult()] = len;
+      out.push_back(bv(0)); // a placeholder: buffers are not terms
+      return true;
+    }
     // A `with_arena`'s memory: a new array, every element zero.
     if (auto r = mlir::dyn_cast<RegionOp>(op)) {
       auto sort = mlir::dyn_cast_or_null<mlir::smt::ArrayType>(
@@ -8506,9 +8517,8 @@ public:
       cur.walk([&](Operation *op) {
         if (!ok)
           return;
-        if (isAtomicOp(op) ||
-            mlir::isa<ForeignOp, ViewOp, ArbitraryOp, AddressOp, AtAddressOp>(
-                op)) {
+        if (isAtomicOp(op) || mlir::isa<ForeignOp, ViewOp, LoanOp, ArbitraryOp,
+                                        AddressOp, AtAddressOp>(op)) {
           ok = false;
           return;
         }

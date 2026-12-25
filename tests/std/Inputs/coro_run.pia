@@ -1,0 +1,166 @@
+(* Coroutines through Pia.Coro's interface, run by ../coro_run_test.c: a
+   lambda that counts, a recursive walk of a tree, a generator that lends its
+   own buffer, one that is sent values, and one cancelled at every point. *)
+module CoroRun : Run
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { yielder, coro, cancelled, lent, make, make_deep, yield, resume, lend, next, cancel }
+import Pia.Coro.Stack.Frames
+import Pia.Coro.Step.Steps { step }
+
+(* A tree as a buffer of nodes: a child of 0 is no child. *)
+let node = type { key : u64; left : u32; right : u32 }
+
+interface Run @abi(c) = sig
+  let counted : (n : u64) -> (most : u64) -> u64
+  let tree : (n : u32) -> (most : u64) -> u64
+  let lending : (n : u64) -> u64
+  let summing : (n : u64) -> u64
+  let looped : (a : u64) -> u64
+end
+
+let mix (t : u64) (a : u64) (b : u64) : u64 @overflow(wrap) = t * a + b
+
+(* The first `most` values that `c` yields, mixed in order, and what it ends
+   with if it gets there. *)
+let drain (c : moved coro u64 u64 u64) (most : u64) : u64
+= let g : mutable = c in
+  let t : mutable u64 = 0 in
+  let i : mutable u64 = 0 in
+  while g.live && i < most decreases most - i do
+    (match resume g i with | Yielded y -> t <- mix t 31 y | Done d -> t <- mix d 1000000 t);
+    i <- i + 1
+  done;
+  cancel g;
+  t
+
+let counted (n : u64) (most : u64) : u64
+= let count = let [n] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+    (let i : mutable u64 = 0 in
+     let over : mutable bool = false in
+     while i < n && over = false decreases n - i do
+       (match yield k i with | Ok _ -> () | Err _ -> over <- true);
+       i <- i + 1
+     done;
+     if over then 8 else 7) in
+  match make count with
+  | Ok c -> drain c most
+  | Err _ -> 0
+
+(* The keys under node `i`, in order, from a recursion that suspends at any
+   depth: no state is kept but the stack. *)
+let rec walk (ns : borrowed [node]) (k : borrowed inout mutable yielder u64 u64) (i : u32) (d : int{0..64}) : result unit cancelled @frame(512)
+  costs stack <= Pia.Coro.Stack.frames (d + 1) (frame walk) +| 1024
+  decreases d
+= Pia.Coro.Stack.frames_mono 1 (d + 1) (frame walk);
+  Pia.Coro.Stack.frames_one (frame walk);
+  if d > 0 && i > 0 && i < len ns then
+    (Pia.Coro.Stack.frames_call d (d + 1) (frame walk);
+     let n = ns.[i] in
+     walk ns k n.left (d - 1)?;
+     yield k n.key?;
+     walk ns k n.right (d - 1)?;
+     Ok ())
+  else Ok ()
+
+(* A walk of a tree at most `high` high. *)
+let keys = let (r : region) => type { nodes : borrowed(r) [node]; high : usize } where high <= 64
+
+let room (r : region) (g : borrowed keys r) : usize
+  ensures result = 1536 + (g.high + 1) * 512
+= 1536 + (g.high + 1) * 512
+
+let apply (r : region) (g : moved keys r) (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 @frame(512)
+  costs stack <= room g
+= let h : usize = g.high in
+  Pia.Coro.Stack.frames_within (h + 1) (frame walk) 512;
+  match walk g.nodes k 1 g.high with | Ok () -> 7 | Err _ -> 8
+
+(* A tree of n keys, 1 to n, from the middle out: node i holds a range whose
+   left half starts at i + 1. *)
+let rec plant (ns : borrowed out mutable [node]) (at : u32) (lo : int{0..4096}) (n : int{0..4096}) (d : usize) : unit
+  requires int at + n <= len ns && len ns <= 4096 && lo + n <= 4096
+  decreases d
+= if n > 0 && d > 0 then
+    (let l = n / 2 in
+     let r = n - l - 1 in
+     ns.[at] <- { key = lo + l; left = if l > 0 then at + 1 else 0; right = if r > 0 then at + 1 + l else 0 };
+     if l > 0 then plant ns (at + 1) lo l (d - 1);
+     if r > 0 then plant ns (at + 1 + l) (lo + l + 1) r (d - 1))
+
+let tree (n : u32) (most : u64) : u64
+= if n >= 1024 then 0
+  else
+    (let ns : mutable [node; 1024] = zeros in
+     plant ns 1 1 n 12;
+     match make_deep { nodes = ns; high = 12 } with
+     | Ok c -> drain c most
+     | Err _ -> 0)
+
+(* Lends n slices of one buffer, which it fills again for each. *)
+let lending (n : u64) : u64
+= let body = let [n] (k : borrowed inout mutable yielder (lent u64) u64) (x : moved u64) : u64 =>
+    (let xs : mutable [u64; 4] = [0; 0; 0; 0] in
+     let i : mutable u64 = 0 in
+     let over : mutable bool = false in
+     while i < n && over = false decreases n - i do
+       for j in 0 .. 4 do xs.[j] <- i done;
+       (match lend k xs with | Ok _ -> () | Err _ -> over <- true);
+       i <- i + 1
+     done;
+     i) in
+  match make body with
+  | Err _ -> 0
+  | Ok c ->
+    let g : mutable = c in
+    let t : mutable u64 = 0 in
+    let i : mutable u64 = 0 in
+    while g.live && i < 1000 decreases 1000 - i do
+      (match next g 0 with
+       | Yielded s -> for j in 0 .. len s.at do t <- mix t 31 s.at.[j] done
+       | Done d -> t <- mix d 1000000 t);
+      i <- i + 1
+    done;
+    cancel g;
+    t
+
+(* Sums what it is sent, and yields the sum so far. *)
+let summing (n : u64) : u64
+= let body = let [n] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+    (let t : mutable u64 = x in
+     let i : mutable u64 = 0 in
+     let over : mutable bool = false in
+     while i < n && over = false decreases n - i do
+       (match yield k t with | Ok v -> t <- mix t 1 v | Err _ -> over <- true);
+       i <- i + 1
+     done;
+     t) in
+  match make body with
+  | Err _ -> 0
+  | Ok c -> drain c (n +| 1)
+
+(* Resumes, in a loop where it was bound outside it, a coroutine that borrows
+   a mutable buffer: a resume may write what the coroutine holds, which is
+   not a write behind its back. The buffer can be written once the coroutine
+   is gone. *)
+let looped (a : u64) : u64
+= let xs : mutable [u64; 4] = [a; 2; 3; 4] in
+  let body = let [borrowed xs] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+    (let over : mutable bool = false in
+     for i in 0 .. 4 do
+       if over = false then
+         (match yield k xs.[i] with | Ok _ -> () | Err _ -> over <- true)
+     done;
+     7) in
+  let t : mutable u64 = 0 in
+  (match make body with
+   | Err _ -> ()
+   | Ok c ->
+     let g : mutable = c in
+     for i in 0 .. 5 do
+       if g.live then
+         (match resume g 0 with | Yielded y -> t <- mix t 31 y | Done d -> t <- mix d 1000000 t)
+     done;
+     cancel g);
+  xs.[0] <- 1;
+  mix t 1 xs.[0]

@@ -1,0 +1,41 @@
+(* What an `unsafe loan` views is anyone's: a value stored through one is
+   not carried to a read through another, whether the element is a number,
+   a record or a slice.
+// RUN: piac --emit=llvm --no-lint %s | FileCheck %s
+*)
+module UnsafeLoan @trusted : Loans
+
+interface Loans = sig
+  let number : (xs : inout mutable [u64]) -> (x : u64) -> u64
+    requires len xs = 1
+  let record : (xs : inout mutable [pt]) -> (x : u64) -> u64
+    requires len xs = 1
+  let pt = type { a : u64; b : u8 }
+end
+
+let pt = type { a : u64; b : u8 }
+
+(* CHECK-LABEL: define i64 @"__pia$UnsafeLoan$number"
+   CHECK: store i64
+   CHECK: asm sideeffect ""
+   CHECK: [[A:%[0-9]+]] = load i64
+   CHECK: ret i64 [[A]]
+*)
+let number (xs : inout mutable [u64]) (x : u64) : u64
+= xs.[0] <- x;
+  let seen : [u64] = unsafe loan xs in
+  seen.[0]
+
+(* CHECK-LABEL: define i64 @"__pia$UnsafeLoan$record"
+   CHECK: store i64
+   CHECK: asm sideeffect ""
+   CHECK: load i64
+   CHECK: load i8
+   CHECK: ret i64
+*)
+let record (xs : inout mutable [pt]) (x : u64) : u64
+= let w : mutable [pt] = unsafe loan xs in
+  w.[0] <- { a = x; b = 1 };
+  let seen : [pt] = unsafe loan xs in
+  let p = seen.[0] in
+  if p.b = 0 then 0 else p.a
