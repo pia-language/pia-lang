@@ -30,6 +30,23 @@ Measured on a 4-core Intel Xeon at 2.10 GHz cloud container, shared with other w
 
 About 140 instructions of every Pia operation are the caller copying the heap's record back out of the block it passes by reference after each call, not the heap's own work (`take` is about 126 instructions, `give` about 89); that copy is the next thing to cut.
 
+### Giving idle memory back
+
+Since [#1258](https://github.com/pia-language/pia-lang/issues/1258) the heap also releases idle pages of blocks under 16 KiB, keeping 1 MiB of them warm for each of its two small tiers. These cases never leave that budget, so they show what the bookkeeping costs when nothing is released. Both sides were built the same way and run in turn on a shared 4-core cloud container, the best of 3 runs in nanoseconds:
+
+| Case | Before | After |
+| --- | ---: | ---: |
+| pair_64 | 25.5 | 27.6 |
+| pair_4k | 26.3 | 27.3 |
+| pair_64k | 28.2 | 28.6 |
+| pair_1m | 26.9 | 29.5 |
+| swap_64 | 33.7 | 35.8 |
+| swap_4k | 33.8 | 39.2 |
+| swap_64k | 40.4 | 43.1 |
+| swap_1m | 41.3 | 44.9 |
+
+`pair_64` went from about 229 to 295 instructions, most likely the ten words the queues add to the record that is copied around each call. A program past the budget pays for the system calls too: [ADR 0120](../../../docs/adr/0120-one-default-heap-per-type-in-module-state.md), section 4a, has that curve.
+
 ## Build times
 
 On the same machine, with `tools/bench/build_times.py --runs 1` and a `piac` from the branch that added this benchmark, in seconds. Pia's clean build proves the seven library modules the cases import; the full table is on [Build times](../../../docs/build-times.md).

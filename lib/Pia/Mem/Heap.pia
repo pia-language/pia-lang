@@ -1238,7 +1238,7 @@ let units_in (m : borrowed mutable [u8]) (n : int{1..2097152}) : borrowed(m) res
 (* How many idle pages a heap keeps charged to the process (#1258): 64 of
    tier 0, 16 KiB each, and 32 spans of tier 1, 32 KiB each, so 1 MiB of
    each. Boxing and dropping k 128-byte links over and over costs about
-   29 ns a box while they fit in that and about 55 ns past it, for the
+   26 ns a box while they fit in that and about 52 ns past it, for the
    system calls and page faults, and from 256 KiB to 4 MiB a budget moves
    only the k where that starts; each type's heap may hold its budget at
    once, so it is not larger. *)
