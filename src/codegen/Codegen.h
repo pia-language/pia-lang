@@ -87,6 +87,10 @@ struct Options {
   // With --emit=obj, also write the module's unoptimised LLVM bitcode here,
   // for `piac --link` (ADR 0076, step 6). Empty writes none.
   std::string bitcode;
+  // `piac --link --keep-symbols`: the linked unit's Pia link symbols stay
+  // external, for a Pia object compiled apart to call, as the test object
+  // of `piac --test --test-link=` does.
+  bool keepLinkSymbols = false;
   // The object's certificate (src/cert/Certificate.h), encoded, put in the
   // target's certificate section. Empty writes none.
   std::string certificate;
@@ -172,7 +176,8 @@ bool writeThinLTOBitcode(llvm::Module &module, const Options &options,
 // Links the bitcode of a program's Pia modules into one module and
 // optimises it as one unit (ADR 0076, step 6): LLVM inlines and vectorises
 // across module boundaries. A Pia link symbol (`__pia$...`) is internal to
-// the unit, since only Pia modules call it and all of them are here; a C
+// the unit, since only Pia modules call it and all of them are here (unless
+// `options.keepLinkSymbols`, for a Pia object linked with it later); a C
 // entry point and a witness symbol stay external. A module whose goals were
 // never checked (`manifest pending` in its certificate) is refused. Returns
 // null and sets `error` on failure.

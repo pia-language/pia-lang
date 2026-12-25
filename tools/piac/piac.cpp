@@ -286,7 +286,8 @@ int usage() {
          "       piac --emit=imports [-o <file>] <file.pia>\n"
          "       piac --emit=lean [-o <Statements.lean>] <file.pia>\n"
          "       piac --emit=spirv -o <out.spv> <file.mlir>\n"
-         "       piac --link [--emit=asm] -o <out.o> [--target=<triple>] "
+         "       piac --link [--emit=asm] [--keep-symbols] -o <out.o> "
+         "[--target=<triple>] "
          "[--cpu=<name>] [-O<n>] [-g] <module.bc>...\n"
          "       piac --emit=(obj|bc|asm|llvm|core|msl) [-o <out>] "
          "[--target=<triple>] [--cpu=<name>] [-O<n>] [-g] [--lower=on|off]\n"
@@ -1968,6 +1969,8 @@ int linkMain(int argc, char **argv) {
       output = argv[++i];
     else if (arg == "--emit=asm")
       assembly = true;
+    else if (arg == "--keep-symbols")
+      options.keepLinkSymbols = true;
     else if (arg.rfind("--target=", 0) == 0) {
       options.triple = arg.substr(9);
       namedTarget = true;
@@ -2842,8 +2845,10 @@ int main(int argc, char **argv) {
       irgenOptions.resolvedEmbeds = &cg.embeds;
       irgenOptions.debugNames = cg.debugInfo;
       irgenOptions.moduleState = &moduleState;
-      if (test.enabled)
+      if (test.enabled) {
         irgenOptions.entryPoints = pia::testmode::callers(runCases);
+        irgenOptions.exportMain = false;
+      }
       irgenOptions.verifyOnly = verifyOnly;
       std::vector<pia::syntax::Diagnostic> explanations;
       auto sameFile = [&](const std::string &a, const std::string &b) {

@@ -10678,6 +10678,84 @@ class Gen {
                llvm::utohexstr(llvm::xxh3_64bits(text)));
   }
 
+  // The symbol of the function a lambda becomes, `lambda@f.pia:12:9`, or
+  // the name of its closure type when it captures. One lambda in the
+  // source is a different function in each copy of the body around it: a
+  // specialisation of a higher-order function names its own argument where
+  // the lambda names the function's parameter, an instance of a generic
+  // has its own types, and a proof captures a stand-in where neither does
+  // (#1700). What it says and the types it reads tell the copies apart,
+  // and each after the first is numbered, `lambda@f.pia:12:9#2`. One made
+  // for a proof over stand-ins is `lambda@f.pia:12:9#over`, so what runs
+  // keeps the plain name.
+  std::string lambdaName(const Node &lam, const Arrow *arrow,
+                         const std::vector<std::string> &typeParams,
+                         const std::map<std::string, Type> &bound,
+                         const Captures *caps) {
+    std::string base = cat("lambda@", lambdaPlace(lam));
+    std::string key = lambdaText(lam);
+    if (!contract_ && !ghost_)
+      key += cat("|", adlModule_);
+    // A proof's copy may name another's, such as a `let`-bound lambda.
+    bool over = llvm::StringRef(key).contains("#over");
+    auto reads = [&](llvm::StringRef what, Type t) {
+      if (!t)
+        return;
+      key += cat("|", what, "=",
+                 reinterpret_cast<uintptr_t>(t.getAsOpaquePointer()));
+      over |= valueStandIns_.contains(t) || mentionsStandIn(t);
+    };
+    // The type parameters it names.
+    std::set<std::string> named;
+    syntax::preorder(lam, [&](const Node &n) {
+      if (!n.text.empty() && named.insert(n.text).second)
+        reads(n.text, types_.scoped(n.text));
+      return true;
+    });
+    // The types it leaves to the parameter it is passed for.
+    auto left = [&](llvm::StringRef what, const Node &type) {
+      if (!mentionsUnbound(type, typeParams, bound))
+        reads(what, quietly([&] { return resolveUnder(type, bound); }));
+    };
+    if (arrow) {
+      size_t i = 0;
+      bool ret = false;
+      for (const NodePtr &k : lam.kids) {
+        ret |= k->kind == NodeKind::RetAnnot;
+        if (k->kind != NodeKind::LParam)
+          continue;
+        bool typed = k->kids.size() > 1 && k->kids[1]->kind == NodeKind::Annot;
+        if (!typed && i < arrow->domains.size())
+          left(cat("arg#", i), *arrow->domains[i]->kids[1]);
+        ++i;
+      }
+      if (!ret)
+        left("result#", *arrow->result);
+    }
+    if (caps)
+      for (const Capture &c : *caps)
+        reads(cat(c.mode, " ", c.name), c.binding->type);
+    if (caps)
+      key += "|closure";
+    LambdaCopies &copies = lambdaCopies_[base];
+    auto [it, fresh] = copies.names.try_emplace(key);
+    if (fresh) {
+      unsigned n = over ? ++copies.over : ++copies.plain;
+      it->second = cat(base, over ? "#over" : "");
+      if (n > 1)
+        it->second += over ? cat(n) : cat("#", n);
+    }
+    return it->second;
+  }
+
+  // `f()` with the errors it reports dropped.
+  template <typename F> Type quietly(F f) {
+    size_t errors = diags_.count();
+    Type t = f();
+    diags_.truncate(errors);
+    return t;
+  }
+
   static NodePtr annotOf(const Node &type, syntax::SourceLoc at) {
     if (type.kind == NodeKind::Annot) return syntax::clone(type);
     auto annot = syntax::makeNode(NodeKind::Annot, at);
@@ -10732,13 +10810,12 @@ class Gen {
                                         const Captures *caps = nullptr,
                                         const std::map<std::string, Type> *bound = nullptr) {
     static const std::map<std::string, Type> none;
-    if (!bound) bound = &none;
-    std::string symbol = cat("lambda@", lambdaPlace(lam));
+    if (!bound)
+      bound = &none;
     // A lambda that captures is the `apply` of its closure type, whose
     // first parameter holds the captures (ADR 0044, section 6).
-    std::string closureType = closureName_.empty() ? symbol : closureName_;
-    if (caps)
-      symbol = cat("apply[", closureType, "]");
+    std::string closureType = lambdaName(lam, arrow, typeParams, *bound, caps);
+    std::string symbol = caps ? cat("apply[", closureType, "]") : closureType;
     if (sigs_.count(symbol)) return symbol;
     syntax::SourceLoc at = lam.loc;
     std::vector<const Node *> lparams;
@@ -11223,7 +11300,12 @@ class Gen {
                                    const std::vector<std::string> &typeParams,
                                    const std::string &what, const Captures &caps,
                                    const std::map<std::string, Type> *bound = nullptr) {
-    std::string name = cat("lambda@", lambdaPlace(lam));
+    static const std::map<std::string, Type> none;
+    // One lambda in the source may capture different things in different
+    // copies of its body, such as a higher-order function's proof and its
+    // specialisations: each gets its own closure type.
+    std::string name =
+        lambdaName(lam, arrow, typeParams, bound ? *bound : none, &caps);
     Closure c;
     llvm::SmallVector<mlir::StringAttr> names;
     llvm::SmallVector<Type> fields;
@@ -11231,27 +11313,11 @@ class Gen {
       names.push_back(b_.getStringAttr(k.name));
       fields.push_back(k.binding->type);
     }
-    // One lambda in the source may capture different things in different
-    // copies of its body, such as a higher-order function's proof and its
-    // specialisations: each gets its own closure type.
-    for (unsigned k = 2;; ++k) {
-      c.type = types_.named(name);
-      auto rt = mlir::dyn_cast_or_null<RecordType>(c.type);
-      if (!c.type) {
-        c.type = RecordType::get(&ctx_, name, names, fields);
-        types_.define(name, c.type);
-        break;
-      }
-      if (rt && rt.getFieldTypes() == llvm::ArrayRef<Type>(fields) &&
-          rt.getFieldNames() == llvm::ArrayRef<mlir::StringAttr>(names))
-        break;
-      name = cat("lambda@", lambdaPlace(lam), "#", k);
+    c.type = types_.named(name);
+    if (!c.type) {
+      c.type = RecordType::get(&ctx_, name, names, fields);
+      types_.define(name, c.type);
     }
-    struct Restore {
-      std::string &s, saved;
-      ~Restore() { s = saved; }
-    } restoreName{closureName_, closureName_};
-    closureName_ = name;
     std::optional<std::string> symbol =
         liftLambda(lam, arrow, typeParams, what, &caps, bound);
     if (!symbol) return std::nullopt;
@@ -12062,7 +12128,7 @@ class Gen {
           objects[p.text] = {c->type, *via};
           counted[p.text] = "apply";
           lambdaGiven.insert(p.text);
-          symbols.push_back(cat("lambda@", placeOf(a)));
+          symbols.push_back(typeName(c->type));
           if (effectful(*caps)) {
             if (!effectfulArrow(arrow))
               return fail(a, cat("this lambda writes a captured variable, and ",
@@ -14661,8 +14727,10 @@ class Gen {
     // `main` is the program's entry point, and is never in an interface.
     for (const std::string &symbol : overloads_["main"])
       if (!sigs_.at(symbol).overloaded) {
-        exports_[symbol] = header ? header->text : "";
-        abiC_.insert(symbol);
+        if (options_.exportMain) {
+          exports_[symbol] = header ? header->text : "";
+          abiC_.insert(symbol);
+        }
         checkMain(sigs_.at(symbol));
       }
     for (const std::string &name : options_.entryPoints)
@@ -28373,7 +28441,13 @@ class Gen {
   std::map<std::string, std::vector<sema::FuncSig>> hofs_;
   // The `apply`s of lambdas with referenced captures (ADR 0044).
   std::set<std::string> effectful_;
-  std::string closureName_;  // the closure type liftLambda makes `apply` for
+  // The names given to the copies of one lambda, by what tells them apart
+  // (lambdaName).
+  struct LambdaCopies {
+    std::map<std::string, std::string> names;
+    unsigned plain = 0, over = 0;
+  };
+  std::map<std::string, LambdaCopies> lambdaCopies_;
   // Higher-order functions proved once, by name, and the specialisations
   // each proof discharges (ADR 0044, step 6).
   std::map<std::string, std::string> hofProof_, provedBy_;

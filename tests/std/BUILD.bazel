@@ -351,6 +351,15 @@ pia_test(
     ],
 )
 
+# A test file with a main, which is not the harness's (#1786).
+pia_test(
+    name = "main_cases",
+    src = "Inputs/main_cases.pia",
+    run_proved = True,
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Test:gen"],
+)
+
 pia_test(
     name = "int_cases",
     src = "Inputs/int_cases.pia",
