@@ -64,7 +64,7 @@ Measured on CI with the builder key (#1438), decision 1's three actions made the
    - It checks that the manifest is sealed by a builder key piac trusts (C4), and that it was written by this piac and for this solver (C1, C3).
    - It checks that every goal the manifest lists has a trusted, signed, proved verdict (C2, C3, C4).
    - Only then does it copy the object, rewriting the line in place as `manifest checked <hash>`. The two words are the same length, so the object keeps its size.
-   - The bitcode and goal report are released only after the checked object exists.
+   - The bitcode is marked the same way (`--bitcode-from=<file> --bitcode=<file>`), and the goal report is written with it. `piac --link` refuses bitcode whose line says `pending`, so the gate does not depend on the build tool holding the bitcode back (#1690).
 4. **The link check refuses a pending object.** `pia-cert check` and the Bazel `PiaCertCheck` validation report an object whose manifest line says `pending`. So an object compiled on assumed proofs can be linked only after every one of its goals has been checked.
 5. **The check is a library function** (`solve::checkProofs`), and it reads only the manifest and the verdict files. A build tool other than Bazel can run the same gate before it links. That tool is `coal` (#1458), which is written in Pia; the manifest and verdict files move to a canonical binary format that Pia owns, so coal can read them (Dean, 2026-12-15).
 

@@ -13,7 +13,9 @@
 //   --allow-unproved=SPEC  accept unproved obligations in function SPEC, or
 //                          at SPEC = [cell]:line[:col] (also :allow)
 //   --meta-cycles=N        cap metaprogram expansion at N passes
-//   --timeout-ms=N         the solver's time limit per obligation
+//   --solver-rlimit=N      the solver's limit per obligation, in Z3's
+//                          deterministic resource count (also :limit)
+//   --timeout-ms=N         a safety net: its wall-clock limit per obligation
 //   --embed-path=DIR       search root for @embed(file = ...) (repeatable)
 //   --embed=LOGICAL=PATH   explicit file mapping for @embed (repeatable)
 //
@@ -45,12 +47,13 @@ using pia::repl::Session;
 int usage() {
   std::cerr << "usage: pia mcp [--no-run] [--allow-unproved=<spec>]... "
                "[--embed-path=<dir>]... [--embed=<logical>=<path>]... "
-               "[--meta-cycles=N] [--timeout-ms=N]\n"
+               "[--meta-cycles=N] [--solver-rlimit=N] [--timeout-ms=N]\n"
                "       pia repl [--json] [--input=text|json] "
                "[--output=text|json] [--no-run]\n"
                "                [--allow-unproved=<spec>]... "
                "[--embed-path=<dir>]... [--embed=<logical>=<path>]...\n"
-               "                [--meta-cycles=N] [--timeout-ms=N] "
+               "                [--meta-cycles=N] [--solver-rlimit=N] "
+               "[--timeout-ms=N] "
                "[file.pia ...]\n";
   return 2;
 }
@@ -206,6 +209,9 @@ int main(int argc, char **argv) {
         return usage();
     } else if (arg.rfind("--meta-cycles=", 0) == 0) {
       if (!number(14, options.meta.maxCycles))
+        return usage();
+    } else if (arg.rfind("--solver-rlimit=", 0) == 0) {
+      if (!number(16, options.rlimit))
         return usage();
     } else if (arg.rfind("--timeout-ms=", 0) == 0) {
       if (!number(13, options.timeoutMs))

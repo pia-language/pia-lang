@@ -1317,6 +1317,26 @@ let both_u8 (a : u8) (b : u8) : bool
 = both a b
 ```
 
+### Stack bounds
+
+`costs stack <= e` bounds the bytes of stack a function needs, from its entry to the deepest point below it, its own frame included ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)). A call gives its stack back when it returns, so the bound is on the deepest call, not the sum of them, and loops add nothing. How big a frame is only the compiled code knows, so a bound names it: `frame f` is the frame of `f`, and `cost of g x` what `g` needs.
+
+```ocaml
+let half (x : u32) : u32 = x / 2
+
+let quarter (x : u32) : u32
+  costs stack <= frame quarter + cost of half x
+= half (half x)
+
+let eighth (x : u32) : u32
+  costs stack <= 256
+= quarter (half x)
+```
+
+`quarter`'s bound is proved like any other contract, for every size its frames could have. `eighth`'s is a number, so the compiler checks it instead: when it writes the object it adds up the frames it laid out, inlined and spilled as they are, and refuses to write one that needs more, naming the chain of calls.
+
+A function with no recursion needs no clause for its callers to be bounded. A recursive one counts its frames over its measure, `costs stack <= frames (n + 1) (frame visit)`, with the lemmas of [`Pia.Coro.Stack`](library.md#pia-coro-stack). A C function states what it uses with `@stack(n)` on its `extern`, which is trusted and listed by `--trust-report`; without it, a function that calls it has no stack bound, and saying otherwise is an error.
+
 ## Function values
 
 A nameless `let` is a function literal, a lambda: there is no `fun` keyword. A parameter with a function type, `(p : u8 -> bool)`, takes a lambda or the name of a top-level function. Each call compiles to its own copy of the function with the argument called directly, so a lambda costs what writing its body in the loop would ([ADR 0044](adr/0044-function-values-and-lambdas.md)).

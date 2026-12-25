@@ -1,0 +1,61 @@
+(* Stack bounds (ADR 0119, section 2). `costs stack <= e` bounds the bytes
+   from a function's entry to the deepest point below it, its own frame
+   included. A call gives its stack back, so the bound is a peak: every
+   call site is a goal of its own, and loops add nothing. `frame f` is f's
+   frame, a constant of at least 16 bytes that the object gives.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Coro/Stack.pia
+// RUN: not piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Coro.Stack.Frames { frames, frames_call, frames_mono }
+
+let half (x : u32) : u32 = x / 2
+
+(* Two calls, one after the other, need the deeper one's stack, not both. *)
+let twice (x : u32) : u32
+  costs stack <= frame twice + cost of half x
+= half (half x)
+
+(* Nor does calling it n times. *)
+let many (n : u8) : u32
+  costs stack <= frame many + cost of half 0
+= let x : mutable u32 = 1000 in
+  for i in 0 .. n do x <- half x done;
+  x
+
+(* A recursion's bound counts its frames, over a measure of its argument. *)
+let rec bump (n : u32) : u64
+  costs stack <= frames (n + 1) (frame bump)
+  decreases n
+= frames_call n (n + 1) (frame bump);
+  if n = 0 then 0 else 1 +| bump (n - 1)
+
+(* A caller adds its frame to the bound at the argument it passes. *)
+let bump_byte (n : u8) : u64
+  costs stack <= frame bump_byte + frames 256 (frame bump)
+= frames_mono (n + 1) 256 (frame bump);
+  bump n
+
+(* Wrong: one frame short at the deepest call. *)
+let rec short (n : u32) : u64
+  costs stack <= frames n (frame short)
+  decreases n
+= if n = 0 then 0 else 1 +| short (n - 1)
+
+(* Wrong: only the callee's frame is counted. *)
+let missing (x : u32) : u32
+  costs stack <= cost of half x
+= half x
+
+(* CHECK-DAG: stack_bounds.pia:16:9: proved: the stack bound holds the call of 'half'
+   CHECK-DAG: stack_bounds.pia:16:3: proved: the stack bound holds the call of 'half'
+   CHECK-DAG: stack_bounds.pia:15:3: proved: the function's frame is within its stack bound
+   CHECK-DAG: stack_bounds.pia:22:27: proved: the stack bound holds the call of 'half'
+   CHECK-DAG: stack_bounds.pia:30:29: proved: the stack bound holds the call of 'bump'
+   CHECK-DAG: stack_bounds.pia:27:3: proved: the function's frame is within its stack bound
+   CHECK-DAG: stack_bounds.pia:36:3: proved: the stack bound holds the call of 'bump'
+   CHECK-DAG: stack_bounds.pia:42:29: failed: the stack bound holds the call of 'short'
+   CHECK-DAG: stack_bounds.pia:40:3: failed: the function's frame is within its stack bound
+   CHECK-DAG: stack_bounds.pia:47:3: failed: the stack bound holds the call of 'half'
+   CHECK-DAG: stack_bounds.pia:46:3: proved: the function's frame is within its stack bound
+   CHECK: 21 proved, 3 failed, 0 skipped
+*)

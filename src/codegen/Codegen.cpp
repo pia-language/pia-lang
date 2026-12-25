@@ -13,6 +13,7 @@
 #include "codegen/RowReads.h"
 #include "codegen/SliceBuffers.h"
 #include "codegen/SlimSlices.h"
+#include "codegen/StackCheck.h"
 #include "codegen/TailReturns.h"
 #include "codegen/Vectorize.h"
 #include "gpu/Place.h"
@@ -754,6 +755,8 @@ constexpr llvm::StringLiteral kEnds = "pia-ends";
 // The LLVM function attribute that marks an `@abi(c)` function's C entry
 // point (buildEntry), whose call to the function inlineCEntries inlines.
 constexpr llvm::StringLiteral kCEntry = "pia-c-entry";
+// The global that holds a module's certificate (addWitnesses).
+constexpr llvm::StringLiteral kCertGlobal = "pia$cert";
 
 template <typename OpTy, Arith kind>
 struct ArithLowering : mlir::OpConversionPattern<OpTy> {
@@ -3777,6 +3780,7 @@ void eraseContracts(mlir::ModuleOp module) {
         f->hasAttr(PiaDialect::getAxiomAttrName()))
       f.erase();
   // What is left is the code the proofs were about.
+  markStackSources(module);
   fenceEscapingProducts(module);
 }
 
@@ -4314,6 +4318,15 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
       for (auto [i, t] : llvm::enumerate(op.getResultTypes()))
         if (auto e = ext(t)) decl.setResultAttr(i, *e, b.getUnitAttr());
     }
+    // What each C function is trusted to use of the stack (ADR 0119): the
+    // most any declaration of it says.
+    for (ForeignOp op : foreign)
+      if (auto n = op->getAttrOfType<mlir::IntegerAttr>("pia.stack_extern")) {
+        mlir::Operation *decl = module.lookupSymbol(op.getSymbol());
+        auto old = decl->getAttrOfType<mlir::IntegerAttr>("pia.stack_extern");
+        if (!old || old.getInt() < n.getInt())
+          decl->setAttr("pia.stack_extern", n);
+      }
     // The trust marks are for the verifier and --trust-report only.
     module.walk([](mlir::Operation *op) {
       op->removeAttr("pia.extern");
@@ -6251,6 +6264,9 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
   for (const Entry &e : entries)
     if (ends.contains(e.internal))
       ends.insert(e.cname);
+  // An export's by-value entry only calls its by-reference one, which has
+  // the source's frame.
+  std::vector<StackMark> stacks = takeStackMarks(module);
   PiaSignatures piaSigs = collectPiaSignatures(module);
   if (mlir::failed(pm.run(module))) return mlir::failure();
   // One global per instance of a generic type's static in the program,
@@ -6303,6 +6319,7 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
   // conventions, are built.
   slimSlices(module, piaSigs);
   markEnds(module, ends);
+  putStackMarks(module, stacks);
   // Last, once every function exists and has its final linkage.
   if (debugInfo)
     addDebugScopes(module, optLevel > 0);
@@ -6434,7 +6451,7 @@ void addWitnesses(llvm::Module &m, const Options &options) {
         m.getContext(), options.certificate, /*AddNull=*/false);
     auto *cert = new llvm::GlobalVariable(
         m, bytes->getType(), /*isConstant=*/true,
-        llvm::GlobalValue::PrivateLinkage, bytes, "pia$cert");
+        llvm::GlobalValue::PrivateLinkage, bytes, kCertGlobal);
     cert->setSection(cert::sectionFor(options.triple));
     cert->setAlignment(llvm::Align(4));
     used.push_back(cert);
@@ -6995,6 +7012,12 @@ bool writeThinLTOBitcode(llvm::Module &module, const Options &options,
             "`piac --link` (ADR 0052, section 6)");
     return false;
   }
+  if (hasStackBounds(module)) {
+    error = "a stack bound is checked against the frames piac lays out, and "
+            "a ThinLTO link lays them out again; link the module with `piac "
+            "--link`, which checks them (ADR 0119, section 3)";
+    return false;
+  }
   std::unique_ptr<llvm::TargetMachine> tm = targetMachine(options, error);
   if (!tm)
     return false;
@@ -7084,6 +7107,46 @@ static void keepBoundingAssumes(llvm::Module &module) {
   }
 }
 
+// The text of the certificate a module's bitcode carries, empty when it has
+// none.
+static llvm::StringRef certificateText(const llvm::Module &m) {
+  const llvm::GlobalVariable *g =
+      m.getGlobalVariable(kCertGlobal, /*AllowInternal=*/true);
+  auto *bytes =
+      g && g->hasInitializer()
+          ? llvm::dyn_cast<llvm::ConstantDataArray>(g->getInitializer())
+          : nullptr;
+  return bytes && bytes->isString() ? bytes->getAsString() : llvm::StringRef();
+}
+
+bool markBitcodeChecked(const std::string &from, const std::string &to,
+                        const std::string &manifest, std::string &error) {
+  llvm::LLVMContext llvmCtx;
+  llvm::SMDiagnostic diag;
+  std::unique_ptr<llvm::Module> m = llvm::parseIRFile(from, diag, llvmCtx);
+  if (!m) {
+    error = cat(from, ": ", diag.getMessage().str());
+    return false;
+  }
+  std::string text = certificateText(*m).str();
+  std::string pending = cert::manifestLine(manifest, /*checked=*/false);
+  size_t at = text.find(pending);
+  if (at == std::string::npos) {
+    error = cat(from,
+                ": was not compiled with the object: its certificate "
+                "does not name the manifest ",
+                manifest, " as pending");
+    return false;
+  }
+  text.replace(at, pending.size(),
+               cert::manifestLine(manifest, /*checked=*/true));
+  // The two lines are the same length, so the global keeps its type.
+  m->getGlobalVariable(kCertGlobal, /*AllowInternal=*/true)
+      ->setInitializer(llvm::ConstantDataArray::getString(llvmCtx, text,
+                                                          /*AddNull=*/false));
+  return writeBitcode(*m, to, error);
+}
+
 std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
                                           llvm::LLVMContext &llvmCtx,
                                           const Options &options,
@@ -7107,6 +7170,25 @@ std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
       error = cat(path, " was compiled for ", m->getTargetTriple().str(),
                   ", not ", unit->getTargetTriple().str());
       return nullptr;
+    }
+    // Bitcode compiled before its goals were solved assumes them all, so
+    // it is linked only once `--check-proofs` has marked it (#1690).
+    if (llvm::StringRef text = certificateText(*m); !text.empty()) {
+      std::optional<cert::Certificate> c =
+          cert::decode(std::string_view(text.data(), text.size()), error);
+      if (!c) {
+        error = cat(path, ": ", error);
+        return nullptr;
+      }
+      if (!c->manifest.empty() && !c->manifestChecked) {
+        error = cat(path, ": ",
+                    c->module.empty() ? "the program"
+                                      : cat("module '", c->module, "'"),
+                    " was compiled before its goals were proved, and no proof "
+                    "of them was checked; run piac --check-proofs with "
+                    "--bitcode-from= and --bitcode=, and link what it writes");
+        return nullptr;
+      }
     }
     if (linker.linkInModule(std::move(m))) {
       error = cat("cannot link ", path);
@@ -7155,6 +7237,12 @@ bool emitObject(llvm::Module &module, const Options &options,
   std::unique_ptr<llvm::TargetMachine> tm = targetMachine(options, error);
   if (!tm) return false;
   dropAssumes(module);
+  // A stack bound is checked against the frames as they are laid out (ADR
+  // 0119, section 3).
+  if (hasStackBounds(module)) {
+    bindSupportEagerly(module);
+    return emitCheckingStacks(module, *tm, os, assembly, error);
+  }
   llvm::legacy::PassManager pm;
   if (tm->addPassesToEmitFile(pm, os, nullptr,
                               assembly ? llvm::CodeGenFileType::AssemblyFile
