@@ -12,6 +12,7 @@
 #include <memory>
 #include <ostream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "syntax/Token.h"
@@ -212,6 +213,13 @@ template <typename Pred> bool containsNode(const Node &root, Pred &&pred) {
 }
 
 NodePtr makeNode(NodeKind kind, SourceLoc loc, std::string text = "");
+
+// Whether `name` is a function the compiler itself defines, such as `len`,
+// which no program may define again.
+bool isCoreBuiltin(std::string_view name);
+
+// Whether `name` is a type the compiler itself defines, such as `u8`.
+bool isBuiltinTypeName(std::string_view name);
 
 // A deep copy of `node`.
 NodePtr clone(const Node &node);

@@ -13,6 +13,6 @@ let mk (k : type) : box k
   ensures view result = 0
 = { abs = 0; n = 0 }
 
-let main () : int
+let main () : i32
 = let b = mk<k = u32> in
-  int b.n
+  if b.n = 0 then 0 else 1

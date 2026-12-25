@@ -1,0 +1,16 @@
+(* The C entry point of a `main` that takes the command line (#547): C's
+   `int main(int argc, char **argv)`, with `argv` as the column of
+   addresses and a column of lengths made on the stack. A `u8` result is
+   widened to C's `int`.
+// RUN: piac --emit=llvm -O0 --target=x86_64-unknown-linux-gnu %s | FileCheck %s
+// RUN: piac --emit=llvm -O0 --target=arm64-apple-macosx14.0.0 %s | FileCheck %s
+// CHECK: define i32 @main(i32 %[[ARGC:.*]], ptr %[[ARGV:.*]])
+// CHECK: %[[N:.*]] = zext i32 %[[ARGC]] to i64
+// CHECK: %[[LENS:.*]] = alloca i64, i64 %[[N]]
+// CHECK: %[[ADDRS:.*]] = getelementptr inbounds nuw i64, ptr %[[ARGV]], i64 0
+// CHECK: %[[LENGTHS:.*]] = getelementptr inbounds nuw i64, ptr %[[LENS]], i64 0
+// CHECK: %[[STATUS:.*]] = call i8 @__pia_main(ptr %[[ADDRS]], i64 %[[N]], ptr %[[LENGTHS]], i64 %[[N]])
+// CHECK: %[[WIDE:.*]] = zext i8 %[[STATUS]] to i32
+// CHECK: ret i32 %[[WIDE]]
+*)
+let main (args : [[u8]]) : u8 = if len args > 1 then 0 else 64

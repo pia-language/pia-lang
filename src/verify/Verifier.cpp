@@ -100,7 +100,6 @@ constexpr llvm::StringLiteral kRealSort = "Real";
 
 // The solving library (ADR 0115).
 using solve::cacheLookup;
-using solve::cachePath;
 using solve::cacheStore;
 using solve::canIntBlast;
 using solve::coreAxioms;
@@ -134,8 +133,8 @@ llvm::SmallVector<Operation *> invariantOps(mlir::func::FuncOp fn) {
   return out;
 }
 
-// Every spec function of the module is declared for every query, but one
-// the query never applies is dropped before export. Z3's search depends on
+// A spec function is declared when a query asks for it, but one the query
+// never applies is dropped before export. Z3's search depends on
 // what a query declares, so a function a library adds must not change the
 // cost of a proof that never uses it.
 void dropUnusedSpecFuns(mlir::Block &block) {
@@ -413,8 +412,15 @@ bool contractOnly(mlir::func::FuncOp f) {
 class FunctionIndex {
 public:
   explicit FunctionIndex(mlir::ModuleOp module) {
-    for (auto f : module.getOps<mlir::func::FuncOp>())
+    for (auto f : module.getOps<mlir::func::FuncOp>()) {
+      order_.try_emplace(f.getOperation(), order_.size());
       functions_.try_emplace(f.getSymNameAttr(), f);
+    }
+  }
+  // Where `f` stands among the module's functions; one added since is last.
+  size_t order(mlir::func::FuncOp f) const {
+    auto it = order_.find(f.getOperation());
+    return it == order_.end() ? order_.size() : it->second;
   }
   // Only a name in the index, never a scan.
   mlir::func::FuncOp find(mlir::StringAttr name) const {
@@ -434,6 +440,7 @@ public:
 
 private:
   llvm::DenseMap<mlir::StringAttr, mlir::func::FuncOp> functions_;
+  llvm::DenseMap<Operation *, size_t> order_;
 };
 
 // An ordinary function whose body is a definition: one scalar result,
@@ -2971,29 +2978,22 @@ public:
       Value cur = arrays_.lookup(root), before = spreadBefore_.lookup(root);
       Value len = lengths_.lookup(root);
       Value iv = term(h.getIv());
-      Value owner =
-          h.getOwner() ? arrays_.lookup(rootOf(h.getOwner())) : Value();
-      if (!cur || !before || !len || !iv || (h.getOwner() && !owner))
+      std::optional<Shares> shares = sharesOf(h);
+      if (!cur || !before || !len || !iv || !shares)
         return true;
       auto at = mlir::cast<mlir::smt::ArrayType>(cur.getType());
       Value keep = forallIndex([&](Value c) {
         Value in = andOf(cmp(P::sge, c, bv(0)), cmp(P::slt, c, len));
-        Value own;
-        if (owner) {
-          auto ot = mlir::cast<mlir::smt::ArrayType>(owner.getType());
-          own =
-              eq(create<mlir::smt::ArraySelectOp>(ot.getRangeType(), owner, c),
-                 iv);
-        } else {
-          own = eq(c, iv);
-        }
+        Value own = andIf(shares->inView(*this, c),
+                          eq(shares->iterationOf(*this, c), iv));
         return implies(
             andOf(in, own),
             eq(create<mlir::smt::ArraySelectOp>(at.getRangeType(), cur, c),
                create<mlir::smt::ArraySelectOp>(at.getRangeType(), before, c)));
       });
       assume(keep);
-      derived_[cur] = {before, Value(), owner, iv};
+      if (shares->whole())
+        derived_[cur] = {before, Value(), shares->owner, iv};
       return true;
     }
     if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
@@ -3043,9 +3043,8 @@ public:
       Value root = rootOf(h.getBuffer());
       Value old = arrays_.lookup(root), len = lengths_.lookup(root);
       Value iv = term(h.getIv());
-      Value owner =
-          h.getOwner() ? arrays_.lookup(rootOf(h.getOwner())) : Value();
-      if (!old || !len || !iv || (h.getOwner() && !owner)) {
+      std::optional<Shares> shares = sharesOf(h);
+      if (!old || !len || !iv || !shares) {
         havocArray(root); // every cell unknown: sound, and stronger
         return true;
       }
@@ -3053,22 +3052,18 @@ public:
       Value fresh = declare(at, "", false);
       Value keep = forallIndex([&](Value c) {
         Value in = andOf(cmp(P::sge, c, bv(0)), cmp(P::slt, c, len));
-        Value own;
-        if (owner) {
-          auto ot = mlir::cast<mlir::smt::ArrayType>(owner.getType());
-          own =
-              eq(create<mlir::smt::ArraySelectOp>(ot.getRangeType(), owner, c),
-                 iv);
-        } else {
-          own = eq(c, iv);
-        }
+        // A cell outside the view written is no iteration's through it.
+        Value own = eq(shares->iterationOf(*this, c), iv);
+        if (Value inView = shares->inView(*this, c))
+          own = orOf(notOf(inView), own);
         return implies(
             andOf(in, own),
             eq(create<mlir::smt::ArraySelectOp>(at.getRangeType(), fresh, c),
                create<mlir::smt::ArraySelectOp>(at.getRangeType(), old, c)));
       });
       assume(keep);
-      derived_[fresh] = {old, Value(), owner, iv};
+      if (shares->whole())
+        derived_[fresh] = {old, Value(), shares->owner, iv};
       setArray(root, fresh);
       return true;
     }
@@ -5689,42 +5684,104 @@ public:
     return t;
   }
 
+  // How a HavocOthersOp shares a buffer's cells between a spread's
+  // iterations, in terms of the cells of its root: the buffer may be a
+  // view, whose cell `k` is the root's cell `start + k`, and so may the
+  // owner array (#1688). A whole buffer has no `start`.
+  struct Shares {
+    Value start, len;        // the view's first cell in its root, its length
+    Value owner, ownerStart; // the owner array's contents, and its view
+
+    bool whole() const { return !start && !ownerStart; }
+
+    // Whether the root's cell `c` is in the view; null when it always is.
+    Value inView(Encoder &v, Value c) const {
+      using P = mlir::smt::BVCmpPredicate;
+      if (!start)
+        return {};
+      Value k = v.bvBin("sub", c, start);
+      return v.andOf(v.cmp(P::sge, k, v.bv(0)), v.cmp(P::slt, k, len));
+    }
+
+    // The iteration that owns the root's cell `c`.
+    Value iterationOf(Encoder &v, Value c) const {
+      Value k = start ? v.bvBin("sub", c, start) : c;
+      if (!owner)
+        return k;
+      if (ownerStart)
+        k = v.bvBin("add", ownerStart, k);
+      auto ot = mlir::cast<mlir::smt::ArrayType>(owner.getType());
+      return v.create<mlir::smt::ArraySelectOp>(ot.getRangeType(), owner, k);
+    }
+  };
+
+  // Null when a buffer is not tracked cell by cell, as a cast view is not.
+  std::optional<Shares> sharesOf(contract::HavocOthersOp h) {
+    Shares out;
+    // Where a view starts in its root; null for a whole buffer.
+    auto startOf = [&](Value b, Value &start) {
+      Value root = rootOf(b);
+      if (same(b) == root)
+        return true;
+      if (!arrays_.count(root) || faces_.count(root))
+        return false;
+      start = elementIndex(b, bv(0), views_);
+      return bool(start);
+    };
+    if (!startOf(h.getBuffer(), out.start))
+      return std::nullopt;
+    if (out.start && !(out.len = lengths_.lookup(h.getBuffer())))
+      return std::nullopt;
+    if (h.getOwner()) {
+      out.owner = arrays_.lookup(rootOf(h.getOwner()));
+      if (!out.owner || !startOf(h.getOwner(), out.ownerStart))
+        return std::nullopt;
+    }
+    return out;
+  }
+
   // After a spread over lo .. hi: an iteration writes only the cells it
   // owns, so every cell of a written buffer that no iteration of the range
   // owns holds what it held before the loop. Without this, a spread over
   // part of a buffer would lose the rest of it (ADR 0068, section 9). The
   // spread's own HavocOthersOps at the start of the body name each written
-  // buffer and its owner array.
+  // buffer, or view of one, and its owner array. A buffer written through
+  // several views keeps the cells that no view gives to an iteration.
   void keepUnowned(mlir::Block &body, Value lb, Value ub,
                    const llvm::DenseMap<Value, Value> &before) {
     using P = mlir::smt::BVCmpPredicate;
+    llvm::MapVector<Value, llvm::SmallVector<std::optional<Shares>>> written;
     for (Operation &op : body) {
       auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
-      if (!h || !h->hasAttr("pia.from_start"))
-        continue;
-      Value root = rootOf(h.getBuffer());
+      if (h && h->hasAttr("pia.from_start"))
+        written[rootOf(h.getBuffer())].push_back(sharesOf(h));
+    }
+    for (const auto &entry : written) {
+      Value root = entry.first;
+      const auto &views = entry.second;
       Value cur = arrays_.lookup(root), old = before.lookup(root);
       Value len = lengths_.lookup(root);
-      Value owner =
-          h.getOwner() ? arrays_.lookup(rootOf(h.getOwner())) : Value();
-      if (!cur || !old || !len || (h.getOwner() && !owner))
+      if (!cur || !old || !len || llvm::is_contained(views, std::nullopt))
         continue;
       auto at = mlir::cast<mlir::smt::ArrayType>(cur.getType());
       assume(forallIndex([&](Value c) {
         Value in = andOf(cmp(P::sge, c, bv(0)), cmp(P::slt, c, len));
-        Value who = c;
-        if (owner) {
-          auto ot = mlir::cast<mlir::smt::ArrayType>(owner.getType());
-          who = create<mlir::smt::ArraySelectOp>(ot.getRangeType(), owner, c);
+        Value kept = in;
+        for (const std::optional<Shares> &view : views) {
+          Value who = view->iterationOf(*this, c);
+          Value owned = andOf(cmp(P::sle, lb, who), cmp(P::slt, who, ub));
+          kept = andOf(kept, notOf(andIf(view->inView(*this, c), owned)));
         }
-        Value owned = andOf(cmp(P::sle, lb, who), cmp(P::slt, who, ub));
         return implies(
-            andOf(in, notOf(owned)),
+            kept,
             eq(create<mlir::smt::ArraySelectOp>(at.getRangeType(), cur, c),
                create<mlir::smt::ArraySelectOp>(at.getRangeType(), old, c)));
       }));
     }
   }
+
+  // `a && b`, where a null `a` says nothing.
+  Value andIf(Value a, Value b) { return a ? andOf(a, b) : b; }
 
   // Whether a loop bound can be negative: only a signed `for` bound can.
   static bool mayBeNegative(Value bound) {
@@ -6927,11 +6984,11 @@ public:
 
   Value applySpecFun(mlir::func::FuncOp callee, unsigned k,
                      llvm::ArrayRef<Value> flat) {
-    auto it = specFuns_.find(callee.getOperation());
-    if (it == specFuns_.end() || k >= it->second.size())
+    llvm::SmallVector<Value> *funs = specFunsOf(callee);
+    if (!funs || k >= funs->size())
       return Value();
     Type rt = callee.getFunctionType().getResult(k);
-    Value fun = it->second[k];
+    Value fun = (*funs)[k];
     return flat.empty() ? fun
                         : create<mlir::smt::ApplyFuncOp>(
                               sortOf(rt), fun, mlir::ValueRange(flat));
@@ -6941,7 +6998,7 @@ public:
   // and promotes its recorded first call, so single calls add no SMT overhead
   // (#375).
   bool ensurePureSpecFun(mlir::func::FuncOp callee) {
-    if (specFuns_.count(callee.getOperation()))
+    if (specFunsOf(callee))
       return true;
     if (!isPureFunction(callee))
       return false;
@@ -7018,7 +7075,7 @@ public:
     llvm::SmallVector<Value> pc(pc_.begin(), pc_.end());
     if (guard)
       pc.push_back(guard);
-    if (specFuns_.count(callee.getOperation())) {
+    if (specFunsOf(callee)) {
       emitPureCallEqs(callee, args, results, pc);
       return;
     }
@@ -7100,15 +7157,14 @@ public:
   // record (#1393).
   Value abstractCall(mlir::func::FuncOp callee, llvm::ArrayRef<Value> args,
                      unsigned k = 0) {
-    auto it = specFuns_.find(callee.getOperation());
-    if (it == specFuns_.end() || k >= callee.getNumResults() ||
-        k >= it->second.size())
+    llvm::SmallVector<Value> *funs = specFunsOf(callee);
+    if (!funs || k >= callee.getNumResults() || k >= funs->size())
       return Value();
     for (Value a : args)
       if (!a) return Value();
     noteTheoryUse(callee);
     Type rt = callee.getFunctionType().getResult(k);
-    Value fun = it->second[k];
+    Value fun = (*funs)[k];
     Value app = args.empty() ? fun
                              : create<mlir::smt::ApplyFuncOp>(
                                    sortOf(rt), fun, mlir::ValueRange(args));
@@ -7130,6 +7186,8 @@ public:
   // The length of `f a`'s slice for an abstract `f` with a slice result,
   // or null for any other: like its contents, a function of the arguments.
   Value abstractLen(mlir::func::FuncOp callee, llvm::ArrayRef<Value> args) {
+    if (!specFunsOf(callee))
+      return Value();
     Value fun = abstractLens_.lookup(callee.getOperation());
     if (!fun)
       return Value();
@@ -7171,69 +7229,113 @@ public:
     return 1;
   }
 
+  // Marks where spec functions are declared, ahead of everything that may
+  // apply one. Nothing uses the mark, so dropUnusedSpecFuns erases it.
   void declareSpecFunctions() {
-    auto here = fn_->getAttrOfType<mlir::StringAttr>("pia.model");
-    // An `@target(m)` function sees m's functions too (ADR 0049).
-    if (!here)
-      here = fn_->getAttrOfType<mlir::StringAttr>("pia.target");
-    bool inGenericProof = fn_ && fn_->hasAttr("pia.generic_proof");
-    for (auto f : module_.getOps<mlir::func::FuncOp>()) {
-      if (!hasSpecDecl(f)) continue;
-      // A generic's proof's functions are over its sorts (ADR 0043).
-      if (f->hasAttr("pia.generic_proof") && !inGenericProof) continue;
-      // A model is sealed: outside it, a query never sees its functions.
-      if (auto m = f->getAttrOfType<mlir::StringAttr>("pia.model"))
-        if (!here || here != m) continue;
-      llvm::SmallVector<Type> domain;
-      bool ok = true;
-      for (auto [i, t] : llvm::enumerate(f.getFunctionType().getInputs())) {
-        Type sort = sortOf(t);
-        if (!sort) ok = false;
-        domain.push_back(sort);
-        if (mlir::isa<ArrayType, SliceType>(t)) domain.push_back(bvType());
-        if (holdsSlices(t) ||
-            (mlir::isa<ArrayType, SliceType>(t) && testsMoved(f, i)))
-          domain.push_back(mlir::smt::ArrayType::get(ctx_, bvType(), bvType()));
-      }
-      llvm::SmallVector<Value> funs;
-      for (Type r : f.getFunctionType().getResults()) {
-        Type sort = sortOf(r);
-        if (!sort) ok = false;
-        if (!ok) break;
-        Type ft = domain.empty()
-                      ? sort
-                      : mlir::smt::SMTFuncType::get(ctx_, domain, sort);
-        // A theory's functions keep their names, `Lip.lip`, so queries
-        // that combine theories never confuse them (ADR 0036).
-        if (!theoryOf(f).empty())
-          funs.push_back(create<mlir::smt::DeclareFunOp>(
-              ft, b_.getStringAttr(smtSymbol(f.getSymName()))));
-        else
-          funs.push_back(create<mlir::smt::DeclareFunOp>(
-              ft, b_.getStringAttr(specSymbol(f, funs.size()))));
-        funs.back().getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
-      }
-      if (ok && !funs.empty()) specFuns_[f.getOperation()] = std::move(funs);
-      // An abstract function's slice result is its contents and its
-      // length, each a function of the arguments, so two calls with the
-      // same arguments return the same slice (#1368).
-      if (ok && isAbstract(f) && f.getNumResults() == 1 &&
-          mlir::isa<SliceType>(f.getFunctionType().getResult(0)) &&
-          !holdsSlices(f.getFunctionType().getResult(0))) {
-        Type ft = domain.empty()
-                      ? bvType()
-                      : mlir::smt::SMTFuncType::get(ctx_, domain, bvType());
-        std::string name =
-            theoryOf(f).empty() ? specSymbol(f, 0) : smtSymbol(f.getSymName());
-        Value lenFun = create<mlir::smt::DeclareFunOp>(
-            ft, b_.getStringAttr(cat(name, "!len")));
-        lenFun.getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
-        abstractLens_[f.getOperation()] = lenFun;
-      }
-    }
+    Value mark = create<mlir::smt::DeclareFunOp>(
+        boolType(), b_.getStringAttr("spec.functions"));
+    specMark_ = mark.getDefiningOp();
+    specMark_->setAttr(kSpecFunAttr, b_.getUnitAttr());
   }
 
+  // The uninterpreted functions that stand for `f`'s results, or null when
+  // this query has none for it. Each is declared at its first use: declaring
+  // every spec function of the module in every query made encoding a module
+  // quadratic in its functions (#978, #334). They stand in the module's
+  // order whatever order they are asked for in, since Z3's search depends on
+  // the order of a query's declarations.
+  llvm::SmallVector<Value> *specFunsOf(mlir::func::FuncOp f) {
+    Operation *key = f.getOperation();
+    if (auto it = specFuns_.find(key); it != specFuns_.end())
+      return &it->second;
+    if (!f || !specMark_ || !specAsked_.insert(key).second || !specVisible(f))
+      return nullptr;
+    size_t order = scan_.functions.order(f);
+    auto next = specEnds_.lower_bound(order);
+    OpBuilder::InsertionGuard guard(b_);
+    Operation *before =
+        next == specEnds_.begin() ? specMark_ : std::prev(next)->second;
+    b_.setInsertionPointAfter(before);
+    declareSpecFunction(f);
+    // The builder stands after the last operation it made, if any.
+    if (Operation *last = &*std::prev(b_.getInsertionPoint()); last != before)
+      specEnds_[order] = last;
+    auto it = specFuns_.find(key);
+    return it == specFuns_.end() ? nullptr : &it->second;
+  }
 
+  // Whether a query of this function may see `f` as a spec function.
+  bool specVisible(mlir::func::FuncOp f) {
+    if (!hasSpecDecl(f))
+      return false;
+    // A generic's proof's functions are over its sorts (ADR 0043).
+    if (f->hasAttr("pia.generic_proof") &&
+        !(fn_ && fn_->hasAttr("pia.generic_proof")))
+      return false;
+    // A model is sealed: outside it, a query never sees its functions. An
+    // `@target(m)` function sees m's functions too (ADR 0049).
+    auto m = f->getAttrOfType<mlir::StringAttr>("pia.model");
+    if (!m)
+      return true;
+    auto here = fn_->getAttrOfType<mlir::StringAttr>("pia.model");
+    if (!here)
+      here = fn_->getAttrOfType<mlir::StringAttr>("pia.target");
+    return here && here == m;
+  }
+
+  void declareSpecFunction(mlir::func::FuncOp f) {
+    llvm::SmallVector<Type> domain;
+    bool ok = true;
+    for (auto [i, t] : llvm::enumerate(f.getFunctionType().getInputs())) {
+      Type sort = sortOf(t);
+      if (!sort)
+        ok = false;
+      domain.push_back(sort);
+      if (mlir::isa<ArrayType, SliceType>(t))
+        domain.push_back(bvType());
+      if (holdsSlices(t) ||
+          (mlir::isa<ArrayType, SliceType>(t) && testsMoved(f, i)))
+        domain.push_back(mlir::smt::ArrayType::get(ctx_, bvType(), bvType()));
+    }
+    llvm::SmallVector<Value> funs;
+    for (Type r : f.getFunctionType().getResults()) {
+      Type sort = sortOf(r);
+      if (!sort)
+        ok = false;
+      if (!ok)
+        break;
+      Type ft = domain.empty()
+                    ? sort
+                    : mlir::smt::SMTFuncType::get(ctx_, domain, sort);
+      // A theory's functions keep their names, `Lip.lip`, so queries
+      // that combine theories never confuse them (ADR 0036).
+      if (!theoryOf(f).empty())
+        funs.push_back(create<mlir::smt::DeclareFunOp>(
+            ft, b_.getStringAttr(smtSymbol(f.getSymName()))));
+      else
+        funs.push_back(create<mlir::smt::DeclareFunOp>(
+            ft, b_.getStringAttr(specSymbol(f, funs.size()))));
+      funs.back().getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
+    }
+    if (ok && !funs.empty())
+      specFuns_[f.getOperation()] = std::move(funs);
+    // An abstract function's slice result is its contents and its
+    // length, each a function of the arguments, so two calls with the
+    // same arguments return the same slice (#1368).
+    if (ok && isAbstract(f) && f.getNumResults() == 1 &&
+        mlir::isa<SliceType>(f.getFunctionType().getResult(0)) &&
+        !holdsSlices(f.getFunctionType().getResult(0))) {
+      Type ft = domain.empty()
+                    ? bvType()
+                    : mlir::smt::SMTFuncType::get(ctx_, domain, bvType());
+      std::string name =
+          theoryOf(f).empty() ? specSymbol(f, 0) : smtSymbol(f.getSymName());
+      Value lenFun = create<mlir::smt::DeclareFunOp>(
+          ft, b_.getStringAttr(cat(name, "!len")));
+      lenFun.getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
+      abstractLens_[f.getOperation()] = lenFun;
+    }
+  }
 
   // A definition: asserted, or a hypothesis of the enclosing quantifier.
   void define(Value fact) {
@@ -7365,7 +7467,7 @@ public:
             f.getNumResults() == 1)
           sadd_ = f;
     }
-    if (!sadd_ || !specFuns_.count(sadd_.getOperation()))
+    if (!sadd_ || !specFunsOf(sadd_))
       return Value();
     mlir::Block &entry = sadd_.getBody().front();
     Demand d;
@@ -7381,9 +7483,10 @@ public:
   }
 
   Value specCall(mlir::func::FuncOp callee, unsigned k, Demand &args) {
-    auto it = specFuns_.find(callee.getOperation());
-    if (it == specFuns_.end()) return Value();
-    size_t numFuns = it->second.size();
+    llvm::SmallVector<Value> *funs = specFunsOf(callee);
+    if (!funs)
+      return Value();
+    size_t numFuns = funs->size();
     noteTheoryUse(callee);
     mlir::Block &entry = callee.getBody().front();
     llvm::SmallVector<Value> flat;
@@ -8016,7 +8119,7 @@ public:
     mlir::func::FuncOp callee = calleeOf(call);
     if (!callee || callee.isExternal())
       return Value();
-    if (!specFuns_.count(callee.getOperation()) && !ensurePureSpecFun(callee))
+    if (!specFunsOf(callee) && !ensurePureSpecFun(callee))
       return Value();
     mlir::Block &entry = callee.getBody().front();
     Demand args;
@@ -8955,7 +9058,13 @@ public:
   // Spec functions (ADR 0023, group 5): one uninterpreted function per
   // result, the definitions being unfolded, and definitions made inside a
   // quantifier, which it takes as hypotheses.
-  llvm::DenseMap<Operation *, llvm::SmallVector<Value>> specFuns_;
+  // Node-based: specFunsOf returns pointers into it.
+  std::unordered_map<Operation *, llvm::SmallVector<Value>> specFuns_;
+  // Where specFunsOf declares, the functions it was asked for, and the last
+  // declaration of each it declared, by its place in the module.
+  Operation *specMark_ = nullptr;
+  llvm::DenseSet<Operation *> specAsked_;
+  std::map<size_t, Operation *> specEnds_;
   // The definitions of a counter's sums, and where define() collects
   // instead of asserting (costSum).
   std::vector<Value> costDefs_;
@@ -9543,7 +9652,7 @@ solve::Options solveOptions(const Options &options) {
              : options.slice == Options::Slice::Off
                  ? solve::Options::Slice::Off
                  : solve::Options::Slice::Auto;
-  so.cacheDir = options.cacheDir;
+  so.cache = {options.cacheDir, options.proofMemory};
   so.trackAxioms = options.trackAxioms;
   so.intBlast = options.intBlast;
   so.presburgerCheck = options.presburgerCheck;
@@ -9772,13 +9881,14 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
     std::vector<Goal> unused;
     // A goal the proof cache answers needs no Presburger translation.
     auto known = [&](const std::string &smtlib) {
-      if (options.cacheDir.empty() || options.presburgerCheck)
+      solve::ProofCache cache{options.cacheDir, options.proofMemory};
+      if (!cache || options.presburgerCheck)
         return false;
-      std::string key =
-          goalHash(keyed(scriptOf(smtlib), job.strategy,
-                         /*presburgerStage=*/true),
-                   options.rlimit, std::string(pia::solver::signature()));
-      return llvm::sys::fs::exists(cachePath(options.cacheDir, key));
+      std::string key = goalHash(keyed(scriptOf(smtlib), job.strategy,
+                                       /*presburgerStage=*/true),
+                                 solve::keyedRlimit(cache, options.rlimit),
+                                 std::string(pia::solver::signature()));
+      return solve::cacheHolds(cache, key);
     };
     job.query = buildQuery(
         module, scan, p.fn, p.width, static_cast<int>(p.goal), unused,
@@ -9920,6 +10030,7 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
         out.cost = js[i].cost;
         out.clauses = js[i].clauses;
       }
+      out.cached = js[i].cached;
       out.ms = std::chrono::duration<double, std::milli>(
                    std::chrono::steady_clock::now() - begin)
                    .count();
@@ -10540,15 +10651,16 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
     std::string key;
     SolverCost cachedCost;
     bool labelled = !q.axiomAsserts.empty() || !q.premiseAsserts.empty();
-    if (!options.cacheDir.empty() && labelled) {
+    solve::ProofCache cache{options.cacheDir, options.proofMemory};
+    if (cache && labelled) {
       // The labels are not in `smtlib`, so they are part of the key.
       std::string text = cat("narrowed premises\n", q.smtlib);
       for (auto &[i, label] : q.premiseAsserts)
         text += cat(i, " ", label, "\n");
-      key =
-          goalHash(text, options.rlimit, std::string(pia::solver::signature()));
+      key = goalHash(text, solve::keyedRlimit(cache, options.rlimit),
+                     std::string(pia::solver::signature()));
     }
-    if (!key.empty() && cacheLookup(options.cacheDir, key, cachedCost, &core)) {
+    if (!key.empty() && cacheLookup(cache, key, cachedCost, &core)) {
       // Found: `core` is what the solve below gave.
     } else if (labelled) {
       unsigned long long budget = std::max<unsigned long long>(
@@ -10583,7 +10695,7 @@ void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
         return;
       }
       if (!key.empty())
-        cacheStore(options.cacheDir, key, spent, &core);
+        cacheStore(cache, key, spent, &core);
     }
     std::set<std::string> premises;
     auto goalPremise = [&](Operation *op) {
@@ -10777,6 +10889,28 @@ Hypotheses askHypotheses(mlir::ModuleOp module, const ModuleScan &scan,
     return h;
   h.encoded = true;
   h.partial = q.truncated || !q.opaque.empty();
+  // A session asks once (#334), and keeps the values of a `sat` and the
+  // reason of an `unknown` that ran out of the budget for axioms. The key
+  // says the answer is to whether the facts can be met, so it is never read
+  // as a goal's proof.
+  std::string key;
+  if (options.proofMemory) {
+    key = goalHash(cat("a value exists\n", q.smtlib), 0,
+                   std::string(pia::solver::signature()));
+    if (auto e = options.proofMemory->find(key)) {
+      if (e->core.size() == 1) {
+        h.reason = e->core[0];
+      } else {
+        h.result = z3::sat;
+        for (size_t i = 0; i + 1 < e->core.size(); i += 2)
+          h.values.push_back({e->core[i], e->core[i + 1]});
+      }
+      out.cost = e->cost;
+      out.cached = true;
+      ++st.cached;
+      return h;
+    }
+  }
   z3::context ctx;
   z3::params p(ctx);
   p.set("timeout", options.timeoutMs);
@@ -10818,6 +10952,21 @@ Hypotheses askHypotheses(mlir::ModuleOp module, const ModuleScan &scan,
   }
   ++st.solved;
   st.cost += out.cost;
+  if (options.proofMemory &&
+      (h.result == z3::sat ||
+       (h.result == z3::unknown &&
+        h.reason.find("resource") != std::string::npos))) {
+    ProofMemory::Entry e;
+    e.cost = e.totalCost = out.cost;
+    if (h.result == z3::sat)
+      for (const ModelValue &v : h.values) {
+        e.core.push_back(v.name);
+        e.core.push_back(v.value);
+      }
+    else
+      e.core.push_back(h.reason);
+    options.proofMemory->store(key, std::move(e));
+  }
   return h;
 }
 
@@ -11455,6 +11604,20 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       c.where = formatLoc(first.getLoc());
       Query q = buildTheoryQuery(module, scan, first, theory);
       std::string script = scriptOf(q.smtlib);
+      // A session asks once (#334): this can spend its whole budget, seconds,
+      // and still not know. An entry's `core` is the status and its reason.
+      std::string key;
+      if (options.proofMemory) {
+        key = goalHash(
+            cat("theory is consistent\n", strategyOf(first), "\n", script),
+            options.rlimit, std::string(pia::solver::signature()));
+        if (auto e = options.proofMemory->find(key)) {
+          c.status = e->core[0];
+          c.reason = e->core[1];
+          st.theories.push_back(std::move(c));
+          continue;
+        }
+      }
       z3::context ctx;
       z3::params p(ctx);
       p.set("timeout", options.timeoutMs);
@@ -11497,6 +11660,11 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       } catch (const z3::exception &e) {
         c.status = "unchecked";
         c.reason = e.msg();
+      }
+      if (options.proofMemory && c.status != "inconsistent") {
+        ProofMemory::Entry e;
+        e.core = {c.status, c.reason};
+        options.proofMemory->store(key, std::move(e));
       }
       if (c.status == "inconsistent") {
         contradictory.insert(theory);
