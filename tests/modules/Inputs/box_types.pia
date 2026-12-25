@@ -1,0 +1,13 @@
+module Demo.Shapes : Shapes
+
+interface Shapes = sig
+  let file = type { fd : u32 }
+  let square = type { side : u8 }
+  let drop : (x : moved file) -> unit
+end
+
+let closed (fd : u32) : unit ensures true = extern "closed"
+
+let file = type { fd : u32 }
+let square = type { side : u8 }
+let drop (x : moved file) : unit = closed x.fd

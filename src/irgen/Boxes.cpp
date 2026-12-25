@@ -64,7 +64,7 @@ std::map<std::string, const Node *> concepts(const Node &program) {
   return out;
 }
 
-// A concept's name as part of an identifier.
+// A concept's or a type's name as part of an identifier.
 std::string mangle(const std::string &c) {
   std::string out;
   for (char ch : c) out += (ch == '.' ? '_' : ch);
@@ -87,9 +87,10 @@ std::string identOf(const std::string &text) {
 // The concept `view e` boxes (ADR 0105, views as boxes).
 const char *const kViewConcept = "Pia.Range.View";
 
-// How generated source names the concept `c`. An imported one is `M.C`,
-// which the parser would read as a field of `M`, so it is spelled as one
-// identifier and named back by renameConcept once parsed.
+// How generated source names the concept `c`, or a type in a `where`'s
+// expression. An imported one is `M.C`, which the parser would read as a
+// field of `M`, so it is spelled as one identifier and named back by
+// renameConcept once parsed.
 std::string conceptRef(const std::string &c) {
   return c.find('.') == std::string::npos ? c : cat("pia_concept_", mangle(c));
 }
@@ -329,11 +330,12 @@ std::string sharedSource(
   }
   for (const std::string &t : closed ? *closed : std::vector<std::string>{}) {
     const bool dropped = drops.count(t) != 0;
+    const std::string id = mangle(t);
     std::string wordsOf = theory, lay = theory, pack = theory, holdsT = theory;
-    append(wordsOf, "_words_", t);
-    append(lay, "_lay_", t);
-    append(pack, "_pack_", t);
-    append(holdsT, ".holds_", t);
+    append(wordsOf, "_words_", id);
+    append(lay, "_lay_", id);
+    append(pack, "_pack_", id);
+    append(holdsT, ".holds_", id);
     BoxOp g;
     g.kind = BoxOp::Give;
     g.lease = "pia$l$words";
@@ -544,17 +546,19 @@ std::string erasedSource(const std::string &cname, const Node &concept,
     out += cat("  let spec full_box : ", arg, " -> bool\n");
     if (closed)
       for (const std::string &t : *closed)
-        out += cat("  let spec holds_", t, " : ", arg, " -> bool\n");
+        out += cat("  let spec holds_", mangle(t), " : ", arg, " -> bool\n");
     // A box that holds a type is full, and holds at most one type.
     if (closed)
       for (size_t i = 0; i < closed->size(); ++i) {
-        const std::string &t = (*closed)[i];
+        const std::string t = mangle((*closed)[i]);
         out += cat("  let axiom holds_", t, "_full ", arg, "\n  ensures holds_",
                    t, " ", self, " ==> full_box ", self, "\n");
-        for (size_t j = i + 1; j < closed->size(); ++j)
-          out += cat("  let axiom holds_", t, "_", (*closed)[j], " ", arg,
-                     "\n  ensures holds_", t, " ", self, " ==> holds_",
-                     (*closed)[j], " ", self, " = false\n");
+        for (size_t j = i + 1; j < closed->size(); ++j) {
+          const std::string u = mangle((*closed)[j]);
+          out += cat("  let axiom holds_", t, "_", u, " ", arg,
+                     "\n  ensures holds_", t, " ", self, " ==> holds_", u, " ",
+                     self, " = false\n");
+        }
       }
     for (const Requirement &q : reqs) {
       bool ensures = false;
@@ -669,10 +673,10 @@ std::string erasedSource(const std::string &cname, const Node &concept,
         for (const Param &p : q.params)
           ps += cat(" (", (p.receiver ? self : p.name), " : ",
                     (p.receiver ? t : p.type), ")");
-        src +=
-            cat("let ", theory, "_thunk_", q.name, "_", t, ps, " : ", q.result,
-                requires(onValue), boxCosts(q.contracts, text, onValue),
-                "\n= ", q.name, args(q, self), "\n\n");
+        src += cat("let ", theory, "_thunk_", q.name, "_", mangle(t), ps, " : ",
+                   q.result, requires(onValue),
+                   boxCosts(q.contracts, text, onValue), "\n= ", q.name,
+                   args(q, self), "\n\n");
       }
     }
     std::map<std::string, std::string> onBox = outside;
@@ -693,14 +697,15 @@ std::string erasedSource(const std::string &cname, const Node &concept,
     // through the descriptor is left only where it cannot.
     if (closed)
       for (const std::string &t : *closed) {
-        const std::string direct = cat(theory, "_direct_", q.name, "_", t);
+        const std::string id = mangle(t);
+        const std::string direct = cat(theory, "_direct_", q.name, "_", id);
         BoxOp d;
         d.kind = BoxOp::Call;
         d.entry = ops[call].entry;
         d.words = words;
         d.direct = cat("pia$t$", t, "$", m, "$", d.entry);
         ops[direct] = d;
-        const std::string holds = cat(theory, ".holds_", t);
+        const std::string holds = cat(theory, ".holds_", id);
         src += cat("let ", direct, params(q, lent), " : ", q.result,
                    requires(onSelf), "\n  requires ", holds, " ", self,
                    "\n  ensures result = ", theory, ".", q.name, "_of",
@@ -783,23 +788,24 @@ std::string erasedSource(const std::string &cname, const Node &concept,
             ".full_box b\n= if ", isEmpty, " b then false else true\n\n");
     for (const std::string &t : *closed) {
       // The object, packed into the box with its descriptor.
-      const std::string pack = cat(theory, "_pack_", t);
+      const std::string id = mangle(t);
+      const std::string pack = cat(theory, "_pack_", id);
       BoxOp op;
       op.kind = BoxOp::Pack;
       op.descriptor = cat("pia$t$", t, "$", m);
       for (const Requirement *q : callable)
-        op.thunks.push_back(cat(theory, "_thunk_", q->name, "_", t));
+        op.thunks.push_back(cat(theory, "_thunk_", q->name, "_", id));
       const bool dropped = drops.count(t) != 0;
       if (dropped) {
         // The descriptor's drop entry: it owns the object the box holds,
         // which is dropped as any value is at the end of its scope, by the
         // type's drop or, when it has none, by its fields' (#1801).
-        op.drop = cat(theory, "_dropthunk_", t);
+        op.drop = cat(theory, "_dropthunk_", id);
         src += cat("let ", op.drop, " (", self, " : moved ", t, ") : unit",
                    dropCosts, "\n= ()\n\n");
       }
       ops[pack] = op;
-      const std::string holdsT = cat(theory, ".holds_", t);
+      const std::string holdsT = cat(theory, ".holds_", id);
       src += cat("let ", pack, " (v : ", (dropped ? "moved " : ""), t,
                  ") : ", boxType, "\n  ensures ", holdsT,
                  " result\n= abort ()\n\n");
@@ -835,8 +841,8 @@ std::string erasedSource(const std::string &cname, const Node &concept,
       // codegen knows, or none; and `Err` when the heap has no room, which
       // drops `v`.
       if (!lease.heap.empty()) {
-        const std::string give = cat(theory, "_give_", t);
-        const std::string place = cat(theory, "_place_", t);
+        const std::string give = cat(theory, "_give_", id);
+        const std::string place = cat(theory, "_place_", id);
         BoxOp g;
         g.kind = BoxOp::Give;
         g.lease = "pia$l$heap";
@@ -863,8 +869,8 @@ std::string erasedSource(const std::string &cname, const Node &concept,
       // `d`, and `consume<t> b` returns it, and both leave `b` empty. IRGen
       // treats `b` as moved from then, and only then: a mismatch is an
       // `Err` that leaves it as it was.
-      const std::string holds = cat(theory, "_holds_", t);
-      const std::string unpack = cat(theory, "_unpack_", t);
+      const std::string holds = cat(theory, "_holds_", id);
+      const std::string unpack = cat(theory, "_unpack_", id);
       BoxOp h;
       h.kind = BoxOp::Holds;
       h.descriptor = op.descriptor;
@@ -875,15 +881,15 @@ std::string erasedSource(const std::string &cname, const Node &concept,
       src += cat("let ", holds, " (b : ", lent,
                  ") : bool\n  ensures result "
                  "= ",
-                 theory, ".holds_", t, " b\n= abort ()\n\n");
+                 theory, ".holds_", id, " b\n= abort ()\n\n");
       src += cat("let ", unpack, " (b : ", lent, ") : ", t, "\n  requires ",
-                 theory, ".holds_", t, " b\n= abort ()\n\n");
+                 theory, ".holds_", id, " b\n= abort ()\n\n");
       // On `Ok` the box is empty; on `Err`, its state is as it was.
       std::string unchanged =
           cat(theory, ".full_box b = old (", theory, ".full_box b)");
       for (const std::string &u : *closed)
-        unchanged += cat(" && ", theory, ".holds_", u, " b = old (", theory,
-                         ".holds_", u, " b)");
+        unchanged += cat(" && ", theory, ".holds_", mangle(u), " b = old (",
+                         theory, ".holds_", mangle(u), " b)");
       const std::string emptied = cat(theory, ".full_box b = false");
       // An object with a drop goes into a slot it was moved out of, and
       // fills it (#1227).
@@ -917,16 +923,16 @@ std::string erasedSource(const std::string &cname, const Node &concept,
              "\n     Ok ())\n  else Err Mismatch\n\n";
       // The where is written as the operator expands, since this source
       // is parsed after expansion.
-      append(src, "let consume (t : type where eq t ", t,
+      append(src, "let consume (t : type where eq t ", conceptRef(t),
              ") (b : inout mutable ", boxType, ") : result ", t,
              " box_mismatch\n  ensures (match result with | Ok _ -> ", emptied,
              " | Err _ -> ", unchanged, ")\n= if ", holds,
              " b then\n    (let v = ", unpack, " b in\n     b <- ", empty,
              " b;\n     Ok v)\n  else Err Mismatch\n\n");
       // Which type a box holds, read at run time: `is<t> b`.
-      append(src, "let is (t : type where eq t ", t, ") (b : ", lent,
-             ") : bool\n  ensures result = ", holdsT, " b\n= ", holds,
-             " b\n\n");
+      append(src, "let is (t : type where eq t ", conceptRef(t),
+             ") (b : ", lent, ") : bool\n  ensures result = ", holdsT,
+             " b\n= ", holds, " b\n\n");
     }
   }
   if (!shared.shared.empty())
@@ -2201,6 +2207,9 @@ void expandErasedBoxes(
     for (NodePtr &k : extra->kids) {
       if (k->kind == NodeKind::FileAttr) continue;
       renameConcept(*k, c);
+      if (closed)
+        for (const std::string &t : *closed)
+          renameConcept(*k, t);
       if (!shared.shared.empty())
         for (const char *name : {".Lease"})
           renameConcept(*k, shared.pool + name);
