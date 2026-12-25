@@ -47,7 +47,7 @@ private theorem log_two_near :
 theorem reals : Pia.Float.Exp.reals := by
   refine ⟨{ rexp := Real.exp, pw := fun n => scaled 1 n,
             pos_le1 := ?_, lower := ?_, taylor := ?_, pw_def := ?_,
-            reduce := ?_, tiny_below := ?_ }⟩
+            reduce := ?_, tiny_below := ?_ }, rfl⟩
   · intro x hx
     exact ⟨Real.exp_pos x, Real.exp_le_one_iff.mpr hx⟩
   · intro x; linarith [Real.add_one_le_exp x]

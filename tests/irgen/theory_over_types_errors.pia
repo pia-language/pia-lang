@@ -15,7 +15,7 @@ let theory Pair = let (t : type where Eq t) => sig
   let spec fst : (x : p) -> t
 end
 
-let model lean_pair : Pair = by lean Pairs.pair
+let model lean_pair : Pair = by lean Pairs.pair with p = "k × t"
 
 (*
 // CHECK: theory_over_types_errors.pia:13:39: error: a theory over types modelled in Lean takes at most one 'Pia.Core.Order.Eq' or 'Pia.Core.Order.Ord' parameter and no other concept yet (#1405)

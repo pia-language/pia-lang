@@ -86,7 +86,7 @@ allowTrivialModel(const Node &program, std::string_view source,
 Rule trivialModel() {
   Rule r;
   r.id = "trivial-model";
-  r.introduced = "0.2.0+1400";
+  r.introduced = "0.2.0+1406";
   r.summary = "a theory with a one-point model says so";
   r.adr = "ADR 0102";
   r.find = find;

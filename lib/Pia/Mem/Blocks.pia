@@ -41,3 +41,4 @@ end
 
 \ A heap is the set of live blocks, with no bound on how many.
 let model sets : Blocks = by lean BlocksProofs.sets
+  with heap = "Int → Bool", none = "fun _ => false", live = "fun h b => h b"

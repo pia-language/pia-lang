@@ -133,6 +133,7 @@ interface Charconv = sig
     ensures v >= 0 ==> (result.ok <==> ndig v base 1 <= len dst)
     ensures v >= 0 && result.ok ==> result.used = ndig v base 1
     ensures v >= 0 && result.ok ==> digits_value 0 dst 0 result.used base = v
+    ensures v < 0 ==> (result.ok <==> 1 + ndig (0 - v) base 1 <= len dst)
     ensures v < 0 && result.ok ==> dst.[0] = 45 && result.used = 1 + ndig (0 - v) base 1
     ensures v < 0 && result.ok ==> digits_value 0 dst 1 result.used base = 0 - v
     ensures v >= 0 ==> (forall (k in 0 .. len dst). k < result.used ==> digit_of dst.[k] base < base)
@@ -142,6 +143,7 @@ interface Charconv = sig
     ensures v >= 0 ==> (result.ok <==> ndig v base 1 <= len dst)
     ensures v >= 0 && result.ok ==> result.used = ndig v base 1
     ensures v >= 0 && result.ok ==> digits_value 0 dst 0 result.used base = v
+    ensures v < 0 ==> (result.ok <==> 1 + ndig (0 - v) base 1 <= len dst)
     ensures v < 0 && result.ok ==> dst.[0] = 45 && result.used = 1 + ndig (0 - v) base 1
     ensures v < 0 && result.ok ==> digits_value 0 dst 1 result.used base = 0 - v
     ensures v >= 0 ==> (forall (k in 0 .. len dst). k < result.used ==> digit_of dst.[k] base < base)
@@ -151,6 +153,7 @@ interface Charconv = sig
     ensures v >= 0 ==> (result.ok <==> ndig v base 1 <= len dst)
     ensures v >= 0 && result.ok ==> result.used = ndig v base 1
     ensures v >= 0 && result.ok ==> digits_value 0 dst 0 result.used base = v
+    ensures v < 0 ==> (result.ok <==> 1 + ndig (0 - v) base 1 <= len dst)
     ensures v < 0 && result.ok ==> dst.[0] = 45 && result.used = 1 + ndig (0 - v) base 1
     ensures v < 0 && result.ok ==> digits_value 0 dst 1 result.used base = 0 - v
     ensures v >= 0 ==> (forall (k in 0 .. len dst). k < result.used ==> digit_of dst.[k] base < base)
@@ -160,6 +163,7 @@ interface Charconv = sig
     ensures v >= 0 ==> (result.ok <==> ndig v base 1 <= len dst)
     ensures v >= 0 && result.ok ==> result.used = ndig v base 1
     ensures v >= 0 && result.ok ==> digits_value 0 dst 0 result.used base = v
+    ensures v < 0 ==> (result.ok <==> 1 + ndig (0 - v) base 1 <= len dst)
     ensures v < 0 && result.ok ==> dst.[0] = 45 && result.used = 1 + ndig (0 - v) base 1
     ensures v < 0 && result.ok ==> digits_value 0 dst 1 result.used base = 0 - v
     ensures v >= 0 ==> (forall (k in 0 .. len dst). k < result.used ==> digit_of dst.[k] base < base)
@@ -602,6 +606,7 @@ let meta signed_to_chars (t : string) : item =
        ensures $!v >= 0 ==> ($!result.ok <==> ndig $!v $!base 1 <= len $!dst)
        ensures $!v >= 0 && $!result.ok ==> $!result.used = ndig $!v $!base 1
        ensures $!v >= 0 && $!result.ok ==> digits_value 0 $!dst 0 $!result.used $!base = $!v
+       ensures $!v < 0 ==> ($!result.ok <==> 1 + ndig (0 - $!v) $!base 1 <= len $!dst)
        ensures $!v < 0 && $!result.ok ==> $!dst.[0] = 45 && $!result.used = 1 + ndig (0 - $!v) $!base 1
        ensures $!v < 0 && $!result.ok ==> digits_value 0 $!dst 1 $!result.used $!base = 0 - $!v
        ensures $!v >= 0 ==> (forall (k in 0 .. len $!dst). k < $!result.used ==> digit_of $!dst.[k] $!base < $!base)

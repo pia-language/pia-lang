@@ -64,7 +64,7 @@ bool isByLean(const Node &item) {
 
 // `let model m : T = by lean N` (ADR 0061, section 2).
 bool isLeanModel(const Node &item) {
-  return item.kind == N::Model && item.flags == "lean" &&
+  return item.kind == N::Model && hasWord(item.flags, "lean") &&
          item.kids.size() == 2 && item.kids[1]->kind == N::ByLean;
 }
 
@@ -732,6 +732,15 @@ private:
           laws += " →\n    ";
         }
       }
+    // Each sort and function, in order, with its Lean type, for the terms
+    // the model pins.
+    struct Member {
+      std::string name, type;
+      bool sort = false, dependent = false;
+      std::vector<std::string> sorts;
+    };
+    std::vector<Member> members;
+    std::set<std::string> ownSorts;
     std::string out = cat("/-- The Pia theory `", theory.text,
                           "`: its sorts, functions and axioms. -/\nstructure ",
                           ident(theory.text), binders, " where\n");
@@ -743,6 +752,8 @@ private:
           fail(k->loc, "a sort abbreviation in a theory modelled in Lean has "
                        "no translation yet (ADR 0061, section 2)");
         sorts_[k->text] = ident(k->text);
+        ownSorts.insert(k->text);
+        members.push_back({k->text, "Type", true, false, {}});
         out += cat("  ", ident(k->text), " : Type\n");
         continue;
       }
@@ -759,10 +770,24 @@ private:
         if (t->kind == N::Annot && t->kids.size() > 1)
           t = t->kids[1].get();
         std::string arrow;
+        Member member{k->text, "", false, false, {}};
+        auto mentions = [&](const Node &type) {
+          const Node *n = &type;
+          if (n->kind == N::Annot && n->kids.size() > 1)
+            n = n->kids[1].get();
+          if (n->kind == N::TypeName && ownSorts.count(n->text)) {
+            member.dependent = true;
+            member.sorts.push_back(n->text);
+          }
+        };
         while (t->kind == N::ArrowType) {
+          mentions(*t->kids[0]->kids[1]);
           arrow += cat(plain(*t->kids[0]->kids[1], true), " → ");
           t = t->kids[1].get();
         }
+        mentions(*t);
+        member.type = arrow + plain(*t, false);
+        members.push_back(member);
         if (isRealType(*t))
           realFns_.insert(k->text);
         out += cat("  ", ident(k->text), " : ", arrow, plain(*t, false), "\n");
@@ -793,16 +818,99 @@ private:
     sorts_.clear();
     fields_.clear();
     realFns_.clear();
+    const std::string applied = args.empty()
+                                    ? ident(theory.text)
+                                    : cat("(", ident(theory.text), args, ")");
+    std::string states = cat("Nonempty ", applied);
+    // `with rsin = "Real.sin"` (ADR 0102, section 4): the statement is that
+    // the theory holds of the terms the model pins, `T.holds Real.sin ...`,
+    // with the rest of its sorts and functions left to the proof.
+    if (!item.kids[1]->kids.empty()) {
+      std::map<std::string, std::string> pinned;
+      for (const NodePtr &p : item.kids[1]->kids) {
+        std::string term = pinnedTerm(*p);
+        if (std::none_of(members.begin(), members.end(),
+                         [&](const Member &m) { return m.name == p->text; }))
+          fail(p->loc,
+               cat("the theory '", theory.text,
+                   "' has no sort or abstract function '", p->text, "'"));
+        else if (!pinned.emplace(p->text, term).second)
+          fail(p->loc, cat("'", p->text, "' is pinned twice"));
+      }
+      // A field `holds` would make `T.holds` its projection.
+      std::string holds = "holds", takes, equal, terms;
+      for (const NodePtr &k : theory.kids)
+        if (k->text == "holds")
+          holds = "holds'";
+      for (const Member &m : members) {
+        auto pin = pinned.find(m.name);
+        if (pin == pinned.end())
+          continue;
+        for (const std::string &s : m.sorts)
+          if (!pinned.count(s))
+            fail(item.kids[1]->loc,
+                 cat("the type of '", m.name, "' names the sort '", s,
+                     "', so pin '", s, "' too, as in 'with ", s,
+                     " = \"Nat\"'"));
+        const std::string field = ident(m.name);
+        takes += cat(" (", field, " : ", m.type, ")");
+        // The type of a function over a sort is the model's own until the
+        // sort is known, hence HEq.
+        equal += m.dependent ? cat(" ∧ HEq m'.", field, " ", field)
+                             : cat(" ∧ m'.", field, " = ", field);
+        terms += cat(" (", pin->second, ")");
+      }
+      const std::string name = cat(ident(theory.text), ".", holds);
+      out += cat("\n/-- `", theory.text,
+                 "` holds of these: they, with some value for the rest of "
+                 "its sorts and\nfunctions, meet every axiom. -/\n"
+                 "@[reducible] def ",
+                 name, binders, takes, " : Prop :=\n  ∃ m' : ", applied, ", ",
+                 (equal.empty() ? std::string("True") : equal.substr(5)), "\n");
+      states = cat(name, args, terms);
+    }
     return cat(out, "\n/-- The Pia model `", item.text, "` of `", theory.text,
                "`, proved by `", item.kids[1]->text, "`. -/\n@[reducible] def ",
                ident(item.text), " : Prop :=\n  ",
                (binders.empty()
                     ? std::string()
                     : cat("∀", binders, inhabited, ",\n    ", laws)),
-               "Nonempty ",
-               (args.empty() ? ident(theory.text)
-                             : cat("(", ident(theory.text), args, ")")),
-               "\n\n");
+               states, "\n\n");
+  }
+
+  // The Lean term of `rsin = "Real.sin"`. It goes into the statement in
+  // parentheses, so it must close what it opens, or it could end them and
+  // state something else, and it may hold no comment, string or command.
+  std::string pinnedTerm(const Node &pin) {
+    std::string text = pin.kids[0]->text;
+    if (text.size() >= 2)
+      text = text.substr(1, text.size() - 2);
+    auto bad = [&](const std::string &why) {
+      fail(pin.kids[0]->loc, cat("the Lean term of '", pin.text, "' ", why));
+      return std::string("default");
+    };
+    if (text.find_first_not_of(' ') == std::string::npos)
+      return bad("is empty");
+    std::string open;
+    for (size_t i = 0; i < text.size(); ++i) {
+      char c = text[i];
+      if (c == '"' || c == '\\' || c == '\n' || c == '\r' ||
+          text.compare(i, 2, "--") == 0 || text.compare(i, 2, "/-") == 0)
+        return bad("holds a string, an escape, a comment or a line break; "
+                   "write one plain term");
+      if (c == '(' || c == '[' || c == '{')
+        open += c;
+      if (c == ')' || c == ']' || c == '}') {
+        char want = c == ')' ? '(' : c == ']' ? '[' : '{';
+        if (open.empty() || open.back() != want)
+          return bad("closes a bracket it does not open");
+        open.pop_back();
+      }
+    }
+    if (!open.empty())
+      return bad("opens a bracket it does not close");
+    pinned = true;
+    return text;
   }
 
   static std::string conj(const std::vector<std::string> &ps) {
@@ -1231,6 +1339,7 @@ private:
 public:
   // Whether a translated item uses ℝ, which needs Mathlib.
   bool real_ = false;
+  bool pinned = false;
 
 private:
   std::set<std::string> realLocals_;
@@ -1263,11 +1372,20 @@ LeanFile emitLean(const Node &program, const std::string &ns,
     bool model = isLeanModel(*k);
     if ((!isByLean(*k) && !model) || !e.need(k->text, k->loc))
       continue;
-    file.statements.push_back(
-        {k->text, k->kids[model ? 1 : 3]->text, e.closure(k->text), k->loc});
+    file.statements.push_back({k->text,
+                               k->kids[model ? 1 : 3]->text,
+                               e.closure(k->text),
+                               k->loc,
+                               {},
+                               model ? k->kids[0]->text : std::string()});
+    if (model)
+      for (const NodePtr &p : k->kids[1]->kids)
+        file.statements.back().pins.emplace_back(
+            p->text, p->kids[0]->text.substr(1, p->kids[0]->text.size() - 2));
   }
   if (!file.statements.empty()) {
     file.real = e.real_;
+    file.pinned = e.pinned;
     // ℝ's operations are not computable, so neither are definitions over
     // it; the statements are only checked, never run.
     std::string body = e.text();

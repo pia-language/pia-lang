@@ -692,6 +692,16 @@ let lemma balance_step (bed : [u32]) (load : [u32]) (inflow : [u32]) (bed0 : [u3
     (lsum bed0 label nb (len bed)) (lsum load0 label nb (len bed)) (lsum inflow0 label nb (len bed))
 ```
 
+No cell lies in a basin below the first.
+
+```pia
+let lemma lsum_none (xs : [u32]) (label : [usize]) (n : usize) : unit
+  requires n <= len xs && len label = len xs && n <= max u32 + 1
+  ensures lsum xs label 0 n = 0
+  decreases n
+= if n > 0 then (lsum_none xs label (n - 1); assert label.[n - 1] >= 0)
+```
+
 The per-basin laws, summed over the basins below nb.
 
 ```pia
@@ -711,6 +721,9 @@ let lemma lsum_balance (bed : [u32]) (load : [u32]) (inflow : [u32]) (bed0 : [u3
     assert bsum bed label (nb - 1) (len bed) + bsum load label (nb - 1) (len bed) + bsum inflow label (nb - 1) (len bed) + gone.[nb - 1] =
       bsum bed0 label (nb - 1) (len bed) + bsum load0 label (nb - 1) (len bed) + bsum inflow0 label (nb - 1) (len bed);
     balance_step bed load inflow bed0 load0 inflow0 gone label nb)
+  else (
+    lsum_none bed label (len bed); lsum_none load label (len bed); lsum_none inflow label (len bed);
+    lsum_none bed0 label (len bed); lsum_none load0 label (len bed); lsum_none inflow0 label (len bed))
 ```
 
 A basin's sum is at most the whole sum.

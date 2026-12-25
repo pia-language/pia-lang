@@ -480,7 +480,7 @@ let accumulate_topo (fill : [u16]) (down : [usize]) (order : [usize]) (pos : [us
 // CHECK: sediment_order.pia:185:17: proved: '+' does not overflow usize [presburger]
 // CHECK: sediment_order.pia:185:5: proved: the precondition of 'mono' holds [presburger]
 // CHECK: sediment_order.pia:186:13: proved: the index is within bounds [presburger]
-// CHECK: sediment_order.pia:187:19: proved: '-' does not overflow usize [smt]
+// CHECK: sediment_order.pia:187:19: proved: '-' does not overflow usize [presburger]
 // CHECK: sediment_order.pia:187:5: proved: the index is within bounds [presburger]
 // CHECK: sediment_order.pia:188:16: proved: '+' does not overflow usize [presburger]
 // CHECK: sediment_order.pia:189:20: proved: '-' does not overflow usize [smt]

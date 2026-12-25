@@ -46,4 +46,13 @@ if coal run x; then
   echo "add_library: a program that uses the library gives a wrong answer" >&2
   exit 1
 fi
+cat >src/Hello/Main.pia <<'EOP'
+module Hello.Main
+
+let main () : u8 =
+  let xs : mutable [u32; 64] = zeros in
+  (spread i in 0 .. 64 do xs.[i] <- 7 done);
+  if xs.[63] = 7 then 0 else 1
+EOP
+coal run
 echo "ok: coal builds a program with the library in $dir"
