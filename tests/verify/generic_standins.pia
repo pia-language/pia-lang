@@ -3,7 +3,10 @@
    `low_total`'s holds, and `high_total`'s fails, at a stand-in of its
    own, though both name their parameter `t` (#1725). So it is with a call
    no concept decides: `read x` in `general` is the `pick` for every t, and
-   in `special`, which promises `Low t`, the one for a t with `Low`.
+   in `special`, which promises `Low t`, the one for a t with `Low`. A
+   constraint on another parameter counts where one of its functions could
+   be what is called: `Grades a t` has a `grade` that takes only a t, and
+   `Capped s` a `cap` that takes only a u8.
 // RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
 *)
 let meta Low (t : type) : concept = sig
@@ -47,10 +50,44 @@ let special (t : type where Low t) (x : pile t) : u8
   ensures result = 5
 = read x
 
+let meta Grades (a : type) (t : type) : concept = sig
+  let grade : (y : t) -> u8
+    ensures result = 50
+  let made : (x : a) -> u8
+end
+let grade (t : type) (y : t) : u8 ensures result = 5 = 5
+let mark (t : type) (y : t) : u8 ensures result = grade y = grade y
+
+let plain (t : type) (y : t) : u8
+  ensures result = 5
+= mark y
+let graded (t : type) (a : type where Grades a t) (x : a) (y : t) : u8
+  ensures result = 5
+= mark y
+
+let meta Capped (t : type) : concept = sig
+  let cap : (n : u8) -> u8
+    ensures result = 50
+  let of_t : (x : t) -> u8
+end
+let cap (t : type) (n : t) : u8 ensures result = 5 = 5
+let limit (t : type) (y : t) (n : u8) : u8 ensures result = cap n = cap n
+
+let uncapped (t : type) (y : t) : u8
+  ensures result = 5
+= limit y 1
+let capped (t : type) (y : t) (s : type where Capped s) (z : s) : u8
+  ensures result = 5
+= limit y 1
+
 (*
-// CHECK-DAG: proved: the law 'small' of Counted<pile<[[T:t'*]]>, [[T]]> holds [generic]
-// CHECK-DAG: failed: the law 'small' of Counted<pile<[[U:t'*]]>, [[U]]> holds [generic]
-// CHECK-DAG: generic_standins.pia:44:3: proved: the postcondition holds [generic]
-// CHECK-DAG: generic_standins.pia:47:3: failed: the postcondition holds [generic]
-// CHECK: 2 failed
+// CHECK-DAG: proved: the law 'small' of Counted<pile<t>, t> holds [generic]
+// CHECK-DAG: failed: the law 'small' of Counted<pile<t>, t> holds [generic]
+// CHECK-DAG: generic_standins.pia:47:3: proved: the postcondition holds [generic]
+// CHECK-DAG: generic_standins.pia:50:3: failed: the postcondition holds [generic]
+// CHECK-DAG: generic_standins.pia:62:3: proved: the postcondition holds [generic]
+// CHECK-DAG: generic_standins.pia:65:3: failed: the postcondition holds [generic]
+// CHECK-DAG: generic_standins.pia:77:3: proved: the postcondition holds [generic]
+// CHECK-DAG: generic_standins.pia:80:3: failed: the postcondition holds [generic]
+// CHECK: 4 failed
 *)

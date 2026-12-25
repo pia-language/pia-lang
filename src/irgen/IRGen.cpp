@@ -438,6 +438,12 @@ class Gen {
     checkGenericOverloads();
     checkPreconditionOverloads();
     if (diags_.hasErrors()) return nullptr;
+    std::vector<const sema::FuncSig *> generics;
+    for (const syntax::NodePtr &item : program.kids)
+      if (auto it = symbolOf.find(item.get()); it != symbolOf.end())
+        if (sigs_.at(it->second).isGeneric() && !isTheoryFact(*item))
+          generics.push_back(&sigs_.at(it->second));
+    nameStandIns(generics);
     // Each generic body is checked once, at its definition, against what
     // its constraints promise (ADR 0034, "Definition check").
     for (const syntax::NodePtr &item : program.kids)
@@ -497,6 +503,14 @@ class Gen {
         notes.push_back(
             b_.getStringAttr(cat(n.where, "\t", n.generic, "\t", n.why)));
       (*module)->setAttr("pia.not_parametric", b_.getArrayAttr(notes));
+    }
+    // The type parameters as written that stand-ins of other names are for,
+    // which the report writes instead.
+    if (!standInFor_.empty()) {
+      llvm::SmallVector<mlir::NamedAttribute> written;
+      for (const auto &[standIn, param] : standInFor_)
+        written.push_back(b_.getNamedAttr(standIn, b_.getStringAttr(param)));
+      (*module)->setAttr("pia.stand_ins", b_.getDictionaryAttr(written));
     }
     // With -g, each box over a concept and the types the module packs in
     // it, by descriptor, so the debugger is shown what a box holds
@@ -14955,52 +14969,142 @@ class Gen {
     return false;
   }
 
-  // What `generic` promises of its type parameters: its `where` clauses,
-  // each with the parameter it is written on. All of them count for each
-  // parameter, since a concept of one may name another, and a requirement
-  // joins the candidates of every call of its name.
-  static std::string constraintsKey(const sema::FuncSig &generic) {
+  // What `generic` promises of each of its type parameters, as text: two
+  // generics whose parameters have the same name and the same text can share
+  // a stand-in for it.
+  //
+  // What is made at some stand-ins, `max<t>`, can tell apart only the
+  // promises that speak of those stand-ins alone: a concept is looked up by
+  // its arguments, and a promised function is called with arguments of its
+  // parameters' types. So each promise is part of the text of one parameter
+  // it speaks of, and is part of every parameter's when it speaks of none.
+  // It names the other parameters of its concept too, so their texts join
+  // that parameter's. `Freeing a k` is then a promise of `a`, and a generic
+  // without it still shares a stand-in for `k`.
+  const std::map<std::string, std::string> &
+  promisesOf(const sema::FuncSig &generic) {
     std::ostringstream os;
+    os << fromModule(*generic.item) << ": "
+       << llvm::join(generic.typeParams, " ");
     for (const syntax::NodePtr &p : generic.item->kids[0]->kids)
       if (const Node *pred = wherePredicate(*p)) {
-        os << p->text << ": ";
+        os << "; " << p->text << ": ";
         syntax::dump(os, *pred);
       }
-    return os.str();
-  }
+    auto [it, made] = promisesOf_.try_emplace(os.str());
+    std::map<std::string, std::string> &out = it->second;
+    if (!made)
+      return out;
 
-  // `text` with each of the stand-ins `names` as the type parameter it
-  // stands for, `t` for `t'`.
-  static std::string asWritten(llvm::StringRef text,
-                               llvm::ArrayRef<std::string> names,
-                               llvm::ArrayRef<std::string> params) {
-    auto inName = [](char c) {
-      return llvm::isAlnum(c) || c == '_' || c == '\'';
-    };
-    std::string out;
-    while (!text.empty()) {
-      llvm::StringRef word = text.take_while(inName);
-      // A quote before a name, as in "constrain 't'", opens it.
-      size_t open = std::min(word.find_first_not_of('\''), word.size());
-      out += word.take_front(open).str();
-      llvm::StringRef name = word.drop_front(open);
-      for (auto [standIn, param] : llvm::zip(names, params))
-        if (standIn != param && name.consume_front(standIn)) {
-          // What is left can only be the quote that closes it.
-          if (name.empty() || name == "'") {
-            out += param;
-            break;
-          }
-          name = word.drop_front(open);
+    PromisesAside aside(*this);
+    AdlScope adl(adlModule_, fromModule(*generic.item));
+    const std::vector<std::string> &params = generic.typeParams;
+    std::map<std::string, Type> bound;
+    for (const std::string &t : params) {
+      bound[t] = RecordType::get(&ctx_, t, {}, {});
+      standIns_.insert(bound[t]);
+      archetypes_[bound[t]] = {t, {}, {}};
+    }
+    // A constraint that names no type is reported by the check itself.
+    size_t errors = diags_.count();
+    promiseConstraints(generic, bound);
+    diags_.truncate(errors);
+
+    std::map<std::string, std::set<std::string>> own, joins;
+    auto add = [&](llvm::ArrayRef<Type> speaksOf, const std::string &text) {
+      std::vector<std::string> to;
+      for (Type t : speaksOf)
+        for (const std::string &p : params)
+          if (to.empty() && builtFrom(t, bound[p]))
+            to.push_back(p);
+      if (to.empty())
+        to = params;
+      for (const std::string &p : to) {
+        own[p].insert(text);
+        for (llvm::StringRef rest = text; !rest.empty();) {
+          llvm::StringRef word = rest.take_while(inName);
+          if (llvm::is_contained(params, word))
+            joins[p].insert(word.str());
+          rest = rest.drop_front(std::max<size_t>(word.size(), 1));
         }
-      out += name.str();
-      text = text.drop_front(word.size());
-      if (!text.empty()) {
-        out += text.front();
-        text = text.drop_front();
       }
+    };
+    for (auto &[key, ca] : promisedArgs_)
+      add(ca.second, key);
+    for (const sema::FuncSig &r : promisedSigs_) {
+      std::vector<Type> takes;
+      for (const sema::Param &p : r.params)
+        takes.push_back(p.type);
+      add(takes,
+          cat(r.name, " : ", spellTypes(takes), " -> ", typeName(r.result)));
+    }
+    for (const std::string &t : params) {
+      std::set<std::string> joined = {t};
+      std::vector<std::string> todo = {t};
+      while (!todo.empty()) {
+        std::string p = std::move(todo.back());
+        todo.pop_back();
+        for (const std::string &q : joins[p])
+          if (joined.insert(q).second)
+            todo.push_back(q);
+      }
+      std::string &text = out[t];
+      for (const std::string &p : joined)
+        text += cat(p, ": ", llvm::join(own[p], ", "), "\n");
     }
     return out;
+  }
+
+  // Whether `t` is `part`, or a buffer or a record of it.
+  static bool builtFrom(Type t, Type part) {
+    if (t == part)
+      return true;
+    if (auto r = mlir::dyn_cast_or_null<RecordType>(t))
+      return llvm::any_of(r.getFieldTypes(),
+                          [&](Type f) { return builtFrom(f, part); });
+    if (auto a = mlir::dyn_cast_or_null<ArrayType>(t))
+      return builtFrom(a.getElementType(), part);
+    if (auto sl = mlir::dyn_cast_or_null<SliceType>(t))
+      return builtFrom(sl.getElementType(), part);
+    return false;
+  }
+
+  static bool inName(char c) {
+    return llvm::isAlnum(c) || c == '_' || c == '\'';
+  }
+
+  // Gives the stand-ins named as the type parameters are written, `t`, to
+  // the promises that most of the program's generics make of a `t`, so that
+  // few proofs are over a `t'`, and which ones does not depend on what is
+  // being proved.
+  void nameStandIns(llvm::ArrayRef<const sema::FuncSig *> generics) {
+    std::map<std::string, std::map<std::string, unsigned>> uses;
+    for (const sema::FuncSig *g : generics)
+      if (g->valueParams.empty())
+        for (const auto &[t, promises] : promisesOf(*g))
+          ++uses[t][promises];
+    for (const auto &[t, by] : uses) {
+      auto most = std::max_element(
+          by.begin(), by.end(),
+          [](const auto &a, const auto &b) { return a.second < b.second; });
+      standInOf_[{t, most->first}] = t;
+      standInNames_.insert(t);
+    }
+  }
+
+  // The name of the stand-in for the type parameter `t` of a generic that
+  // promises `promises` of it: one for each `t` and `promises`.
+  const std::string &standInName(const std::string &t,
+                                 const std::string &promises) {
+    std::string &name = standInOf_[{t, promises}];
+    if (name.empty()) {
+      name = t;
+      while (!standInNames_.insert(name).second)
+        name += '\'';
+      if (name != t)
+        standInFor_[name] = t;
+    }
+    return name;
   }
 
   // Generates the body of `symbol`, a generic, once with each type
@@ -15012,10 +15116,10 @@ class Gen {
   //
   // What a proof keeps is named after the stand-ins, `Same<t>.symmetric` or
   // `max<t>`, and is shared by the generics whose parameters have the same
-  // names. That holds only while the constraints on them are the same, since
-  // which function a call or a concept finds at `t` depends on what is
-  // promised of it: a generic whose constraints differ from those of the
-  // proofs kept so far has stand-ins of its own, `t'` (#1725).
+  // names. That holds only while the same is promised of them, since which
+  // function a call or a concept finds at `t` depends on it: a generic that
+  // promises something else of its `t` has a stand-in of its own for it,
+  // `t'` (#1725, promisesOf).
   void checkDefinition(const std::string &symbol) {
     const sema::FuncSig &generic = sigs_.at(symbol);
     // A value parameter has no stand-in: `vec u8 n` is a type only for a
@@ -15024,18 +15128,8 @@ class Gen {
       return;
     AdlScope adl(adlModule_, fromModule(*generic.item));
     std::map<std::string, Type> bound;
-    std::string constraints = constraintsKey(generic);
-    std::vector<std::string> names;
     for (const std::string &t : generic.typeParams) {
-      std::string name = t;
-      auto taken = [&] {
-        auto it = standInConstraints_.find(name);
-        return llvm::is_contained(names, name) ||
-               (it != standInConstraints_.end() && it->second != constraints);
-      };
-      while (taken())
-        name += '\'';
-      names.push_back(name);
+      std::string name = standInName(t, promisesOf(generic).at(t));
       Type a = RecordType::get(&ctx_, name, {}, {});
       bound[t] = a;
       archetypes_[a] = {t, {}, {}};
@@ -15091,16 +15185,13 @@ class Gen {
       notParametric(generic, "its signature applies a type-level "
                              "metaprogram to a type parameter");
     checking_ = false;
-    if (!kept.empty())
-      for (const std::string &name : names)
-        standInConstraints_.emplace(name, constraints);
     // An error names a type parameter as it is written, not its stand-in.
-    if (diags_.count() > errors && names != generic.typeParams) {
+    if (diags_.count() > errors && !standInFor_.empty()) {
       std::vector<syntax::Diagnostic> made(diags_.errors().begin() + errors,
                                            diags_.errors().end());
       diags_.truncate(errors);
       for (syntax::Diagnostic &d : made)
-        diags_.error(d.loc, asWritten(d.message, names, generic.typeParams));
+        diags_.error(d.loc, sema::asWritten(d.message, standInFor_));
     }
     // Nothing else the check made survives it.
     if (!kept.count(key))
@@ -16101,18 +16192,9 @@ class Gen {
   // or contract, which would need a proof.
   bool entails(const sema::FuncSig &a, const sema::FuncSig &b,
                const std::map<std::string, Type> &mapB) {
-    auto savedArch = std::move(archetypes_);
-    auto savedPromised = std::move(promised_);
-    // Those of a definition check this may be made in, whose proof would
-    // otherwise take a's promises as its own (keepGenericProof).
-    auto savedArgs = std::move(promisedArgs_);
-    auto savedSigs = std::move(promisedSigs_);
-    auto savedFns = std::move(promisedFns_);
-    archetypes_.clear();
-    promised_.clear();
-    promisedArgs_.clear();
-    promisedSigs_.clear();
-    promisedFns_.clear();
+    // Those of a definition check this may be made in are put away: its
+    // proof would otherwise take a's promises as its own (keepGenericProof).
+    PromisesAside aside(*this);
     std::map<std::string, Type> boundA = standIns(a);
     for (auto &[t, ty] : boundA) archetypes_[ty] = {t, {}, {}};
     bool ok = promiseConstraints(a, boundA);
@@ -16129,11 +16211,6 @@ class Gen {
       // A predicate is entailed when a states it too (ADR 0035).
       for (const Node *q : preds) ok = ok && !predicateUnmet(*q, mapB);
     }
-    archetypes_ = std::move(savedArch);
-    promised_ = std::move(savedPromised);
-    promisedArgs_ = std::move(savedArgs);
-    promisedSigs_ = std::move(savedSigs);
-    promisedFns_ = std::move(savedFns);
     return ok;
   }
 
@@ -27348,9 +27425,13 @@ class Gen {
   // reason when it is not (ADR 0034).
   std::map<std::string, const Node *> concepts_;
   std::map<std::string, std::optional<std::string>> met_;
-  // The constraints of the generics whose kept proofs use each stand-in,
-  // by its name (constraintsKey, #1725).
-  std::map<std::string, std::string> standInConstraints_;
+  // What each generic promises of its type parameters, by its module and
+  // constraints (promisesOf); the stand-in for each type parameter and the
+  // promises of it; and the names those have taken (#1725).
+  std::map<std::string, std::map<std::string, std::string>> promisesOf_;
+  std::map<std::pair<std::string, std::string>, std::string> standInOf_;
+  std::set<std::string> standInNames_;
+  std::map<std::string, std::string> standInFor_; // `t` by `t'`
   // Lemmas made for concepts' laws and requirement contracts.
   std::deque<syntax::NodePtr> synthesized_;
   // Each law lemma's goal, naming the law and the concept's arguments.
@@ -27383,6 +27464,25 @@ class Gen {
   std::map<std::string, std::pair<std::string, std::vector<Type>>> promisedArgs_;
   std::map<std::string, std::vector<sema::FuncSig *>> promisedFns_;
   std::deque<sema::FuncSig> promisedSigs_;
+  // The promises of the generic being checked, put away while another's are
+  // looked at, and put back.
+  struct PromisesAside {
+    Gen &gen;
+    decltype(Gen::archetypes_) archetypes;
+    decltype(Gen::promised_) promised;
+    decltype(Gen::promisedArgs_) args;
+    decltype(Gen::promisedSigs_) sigs;
+    decltype(Gen::promisedFns_) fns;
+    explicit PromisesAside(Gen &gen) : gen(gen) { swap(); }
+    ~PromisesAside() { swap(); }
+    void swap() {
+      std::swap(archetypes, gen.archetypes_);
+      std::swap(promised, gen.promised_);
+      std::swap(args, gen.promisedArgs_);
+      std::swap(sigs, gen.promisedSigs_);
+      std::swap(fns, gen.promisedFns_);
+    }
+  };
   // Each written function name and the symbols it may call (ADR 0034).
   std::map<std::string, std::vector<std::string>> overloads_;
   // The concepts and arguments being decided (unmet), and whether a

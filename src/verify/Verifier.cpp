@@ -12272,6 +12272,18 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     }
   if (options.narrowTrust)
     narrowTrust(module, proofs, goalOps, outcomes, options, st);
+  // The report names type parameters as they are written, not stand-ins.
+  if (auto names =
+          module->getAttrOfType<mlir::DictionaryAttr>("pia.stand_ins")) {
+    std::map<std::string, std::string> standIns;
+    for (mlir::NamedAttribute a : names)
+      standIns[a.getName().str()] =
+          mlir::cast<mlir::StringAttr>(a.getValue()).getValue().str();
+    for (Outcome &o : outcomes) {
+      o.claim = sema::asWritten(o.claim, standIns);
+      o.hint = sema::asWritten(o.hint, standIns);
+    }
+  }
   if (stats) *stats = st;
   return outcomes;
 }
