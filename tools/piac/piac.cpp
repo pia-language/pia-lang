@@ -2742,8 +2742,10 @@ int main(int argc, char **argv) {
       irgenOptions.resolvedEmbeds = &cg.embeds;
       irgenOptions.debugNames = cg.debugInfo;
       irgenOptions.moduleState = &moduleState;
-      if (test.enabled)
+      if (test.enabled) {
         irgenOptions.entryPoints = pia::testmode::callers(runCases);
+        irgenOptions.exportMain = false;
+      }
       irgenOptions.verifyOnly = verifyOnly;
       std::vector<pia::syntax::Diagnostic> explanations;
       auto sameFile = [&](const std::string &a, const std::string &b) {

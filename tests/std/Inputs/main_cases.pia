@@ -1,0 +1,13 @@
+(* A program's own run cases (#1786): piac --test keeps `main` out of the
+   file's C symbols, since the harness it is linked with has its own. The
+   pia_test main_cases builds and runs it. *)
+import Pia.Test.Gen.Gen as G
+
+let twice (x : int{0..9}) : u8
+  ensures result = 2 * x
+= x + x
+
+@test G.cases twice
+@test G.examples twice [[2; 4]]
+
+let main (args : [[u8]]) : u8 = if len args = 1 then twice 0 else 1
