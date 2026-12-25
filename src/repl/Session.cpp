@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <sstream>
@@ -1038,7 +1039,14 @@ struct Session::Impl {
   syntax::InterfaceFiles interfaces;
   std::unique_ptr<Modules> modules = std::make_unique<Modules>();
 
+  // The cell in progress. The mutex is for cancel, which another thread
+  // calls.
+  std::mutex budgetLock;
+  std::unique_ptr<verify::Budget> budget;
+
   explicit Impl(Options o) : options(std::move(o)) {
+    if (options.hostThread)
+      ctx.disableMultithreading();
     irgen::loadDialects(ctx);
     codegen::loadDialects(ctx);
     static bool targets = [] {
@@ -1111,6 +1119,28 @@ struct Session::Impl {
     e.text = std::move(text);
     e.where = w;
     out.push_back(std::move(e));
+  }
+
+  // Whether the cell has to end before its next step, with what it says. The
+  // steps in between are not interrupted, but for solving.
+  bool mustStop(CellResult &r) {
+    verify::Budget::Stop why = budget->check();
+    if (why == verify::Budget::Stop::No)
+      return false;
+    using Stop = verify::Budget::Stop;
+    const Limits &l = options.limits;
+    std::string text =
+        why == Stop::Cancelled ? "cancelled"
+        : why == Stop::Work    ? cat("over the limit on proof work, ", l.work)
+        : why == Stop::Memory
+            ? cat("over the limit on solver memory, ", l.memoryBytes, " bytes")
+            : cat("over the limit on time, ", l.deadlineMs, " ms");
+    r.events.clear();
+    error(r.events, cat(text, "; nothing was committed"), Where{r.cell, 0, 0});
+    r.ok = false;
+    r.status =
+        why == Stop::Cancelled ? CellStatus::Cancelled : CellStatus::OverLimit;
+    return true;
   }
 
   void takeDiagnostics(Attempt &a, const syntax::Diagnostics &d) {
@@ -1285,17 +1315,38 @@ struct Session::Impl {
     };
     // A metaprogram may call a proved function of the session, run
     // compiled in an engine of its own (ADR 0097).
-    if (options.run) {
+    if (options.run && options.evaluate) {
       comptime::Options ct;
       ct.file = "[cell]";
       ct.source = a.source;
       ct.verify.timeoutMs = options.timeoutMs;
       ct.verify.rlimit = options.rlimit;
       ct.verify.proofMemory = &proved;
+      ct.verify.jobs = options.threads;
+      ct.verify.onCallingThread = options.hostThread;
+      ct.verify.budget = budget.get();
       ct.meta = mo;
       mo.comptime = comptime::makeHost(std::move(ct));
     }
+    if (mustStop(r))
+      return r;
     meta::expand(*a.tree, d, mo);
+    if (mustStop(r))
+      return r;
+    syntax::preorder(*a.tree, [&](const Node &) {
+      ++r.stats.nodes;
+      return true;
+    });
+    if (options.limits.nodes && r.stats.nodes > options.limits.nodes) {
+      error(r.events,
+            cat("over the limit on program size: ", r.stats.nodes,
+                " syntax nodes, and the limit is ", options.limits.nodes,
+                "; nothing was committed"),
+            Where{cellNo, 0, 0});
+      r.ok = false;
+      r.status = CellStatus::OverLimit;
+      return r;
+    }
     takeDiagnostics(a, d);
     if (!a.errors.empty())
       return fail(r, std::move(a.errors));
@@ -1414,6 +1465,12 @@ struct Session::Impl {
     for (Item &it : items)
       if (it.kind == NodeKind::ExprItem && exprOffsets.count(it.offset))
         it.entry.kind = "expression";
+    if (!options.evaluate && mode != Mode::Type && !evals.empty()) {
+      error(r.events, "this session defines, and does not run expressions",
+            Where{cellNo, 0, 0});
+      r.ok = false;
+      return r;
+    }
     // What each older definition defines now: a metaprogram it calls may
     // generate different names than it did.
     for (size_t i = 0; i < base.size(); ++i) {
@@ -1688,6 +1745,8 @@ struct Session::Impl {
     });
     std::set<std::string> hiddenParams;
     mlir::OwningOpRef<mlir::ModuleOp> module;
+    if (mustStop(r))
+      return r;
     auto lower = [&] {
       syntax::Diagnostics gd;
       resolvedEmbeds.clear();
@@ -1746,6 +1805,8 @@ struct Session::Impl {
       return r;
     }
 
+    if (mustStop(r))
+      return r;
     std::map<std::string, mlir::func::FuncOp> fns;
     module->walk([&](mlir::func::FuncOp f) { fns[f.getSymName().str()] = f; });
     std::map<std::string, std::string> newTypes;
@@ -1814,10 +1875,16 @@ struct Session::Impl {
     vo.proofMemory = &proved;
     // The resource counts are free to keep, and say which goals cost most.
     vo.reportCost = true;
+    vo.jobs = options.threads;
+    vo.onCallingThread = options.hostThread;
+    vo.budget = budget.get();
     verify::Stats vst;
     auto verifyBegin = std::chrono::steady_clock::now();
     std::vector<verify::Outcome> outcomes =
         verify::verifyModule(*module, vo, &vst);
+    // Stopped, the outcomes are not the whole answer.
+    if (mustStop(r))
+      return r;
     // Which facts rest on trusted items, so the JIT leaves them out as
     // piac does by default (ADR 0098, section 2).
     verify::classifyTrust(*module, outcomes);
@@ -2124,7 +2191,8 @@ struct Session::Impl {
         if (redefined && live.count(n))
           e.text = swapText(n);
         r.events.push_back(std::move(e));
-        if (nullary.count(n) && results[n] && showable(results[n]))
+        if (options.evaluate && nullary.count(n) && results[n] &&
+            showable(results[n]))
           toRun.emplace_back(n, results[n]);
       }
       if (it.entry.kind == "state") {
@@ -2925,16 +2993,35 @@ CellResult Session::execute(std::string_view cell) {
   syntax::Compilation compilation;
   syntax::CompilationScope scope(compilation);
   unsigned n = ++impl_->cells;
+  {
+    const Limits &l = impl_->options.limits;
+    std::lock_guard<std::mutex> lock(impl_->budgetLock);
+    impl_->budget = std::make_unique<verify::Budget>(
+        verify::Budget::Limits{l.work, l.memoryBytes, l.deadlineMs});
+  }
   std::string t = trim(cell);
   CellResult r = !t.empty() && t[0] == ':'
                      ? impl_->command(t, n)
                      : impl_->code(cell, Impl::Mode::Define, n);
   r.stats.cellMs = msSince(begin);
   impl_->proved.endRound();
+  if (!r.ok && r.status == CellStatus::Installed)
+    r.status = CellStatus::Refused;
+  {
+    std::lock_guard<std::mutex> lock(impl_->budgetLock);
+    r.stats.work = impl_->budget->used();
+    impl_->budget.reset();
+  }
   return r;
 }
 
-void Session::reset() { impl_->command(":reset", ++impl_->cells); }
+void Session::cancel() {
+  std::lock_guard<std::mutex> lock(impl_->budgetLock);
+  if (impl_->budget)
+    impl_->budget->stop(verify::Budget::Stop::Cancelled);
+}
+
+void Session::reset() { execute(":reset"); }
 
 std::vector<std::string> Session::names() const {
   std::vector<std::string> out;

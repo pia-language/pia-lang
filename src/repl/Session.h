@@ -83,6 +83,7 @@ struct ProofStats {
   bool verified = false; // false for commands and cells that never got to
                          // the verifier
   double cellMs = 0;     // the whole cell, from parse to printed value
+  size_t nodes = 0;      // syntax nodes after expansion, all of the program's
   double verifyMs = 0;   // encoding and solving
   double solveMs = 0;    // wall clock, with goals solved in parallel
   unsigned threads = 0;  // solver threads
@@ -94,13 +95,33 @@ struct ProofStats {
   unsigned kept = 0;           // goals a kept proof answered, not solved
   unsigned smt = 0;            // goals this cell gave the solver
   unsigned long long cost = 0; // Z3's resource count over those
+  unsigned long long work = 0; // and over every query of the cell, which is
+                               // what Limits::work bounds
   // The slowest solver goals, slowest first: up to three of the cell's own,
   // then up to three the environment re-proved.
   std::vector<GoalCost> costliest;
 };
 
+// How a cell ended (ADR 0139, section 1). Only an installed cell changed the
+// session.
+enum class CellStatus {
+  Installed, // everything in it is proved and in place, or it answered
+  Refused,   // something in it is wrong or not proved
+  OverLimit, // it reached a limit of Limits, which an event names
+  Cancelled, // Session::cancel ended it
+};
+
+// What one cell may take; 0 for no limit.
+struct Limits {
+  unsigned long long work = 0;        // Z3's resource count, over its goals
+  unsigned long long memoryBytes = 0; // what a solver thread's terms take
+  size_t nodes = 0; // syntax nodes after expansion, the environment's too
+  unsigned deadlineMs = 0; // wall clock, checked between passes and in Z3
+};
+
 struct CellResult {
   unsigned cell = 0; // the cell's number, counting from 1
+  CellStatus status = CellStatus::Installed;
   bool ok = true;    // false when anything in the cell failed
   std::vector<Event> events;
   ProofStats stats;
@@ -126,6 +147,16 @@ struct Options {
   // object files of the modules that cells import, whose code they call.
   std::vector<std::string> interfacePaths;
   std::vector<std::string> moduleObjects;
+  Limits limits;
+  // Solver threads; 0 for one per core. With one and `hostThread`, the
+  // session starts no thread: it works on the one that called it, whose
+  // stack must be large (verify/Workers.h).
+  unsigned threads = 0;
+  bool hostThread = false;
+  // Whether a cell may run code: evaluate an expression or a constant, call
+  // compiled code from a metaprogram, or start a task. No limit stops code
+  // that runs. The initial value of a state is computed either way.
+  bool evaluate = true;
 };
 
 class Session {
@@ -138,6 +169,10 @@ public:
   // Runs one cell: code, or a command such as `:type e` (`:help` lists
   // them). Not thread safe: Kernel serialises calls from other threads.
   CellResult execute(std::string_view cell);
+
+  // Ends the cell in progress, if there is one, as soon as it can. Any
+  // thread may call it.
+  void cancel();
 
   // Empties the environment. Cell numbers keep counting.
   void reset();

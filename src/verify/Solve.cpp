@@ -1149,8 +1149,12 @@ std::vector<std::string> modelValues(z3::context &ctx, z3::model &m,
   return values;
 }
 
-void solveInContext(const Goal &job, const Options &options, Verdict &out,
+void solveInContext(const Goal &job, const Options &given, Verdict &out,
                     Stats &js) {
+  Options options = given;
+  const unsigned ownRlimit = given.rlimit;
+  if (options.budget)
+    options.rlimit = options.budget->rlimit(ownRlimit);
   if (!job.encoded) {
     out.proved = false;
     out.method = "the goal could not be encoded";
@@ -1233,6 +1237,10 @@ void solveInContext(const Goal &job, const Options &options, Verdict &out,
   auto charge = [&](SolverCost spent) {
     js.cost += spent.rlimit;
     js.clauses += spent.clauses;
+    if (options.budget) {
+      options.budget->charge(spent.rlimit);
+      options.rlimit = options.budget->rlimit(ownRlimit);
+    }
     return spent;
   };
   // A proof's counts, reported with reportCost: every query the goal took,
@@ -2204,8 +2212,22 @@ bool leadCounterexample(const std::string &script,
   }
 }
 
+static void solveStages(const Goal &job, const Options &options, Verdict &out,
+                        Stats &js);
+
 void solveStaged(const Goal &job, const Options &options, Verdict &out,
                  Stats &js) {
+  if (!options.budget)
+    return solveStages(job, options, out, js);
+  Options bounded = options;
+  bounded.timeoutMs = ~0u;     // none, so Z3 starts no timer thread
+  bounded.trackAxioms = false; // tracking is stopped by such a timer
+  Budget::Guard guard(options.budget);
+  solveStages(job, bounded, out, js);
+}
+
+static void solveStages(const Goal &job, const Options &options, Verdict &out,
+                        Stats &js) {
   const Query &q = *job.query;
   // A goal whose query asserts an `assume` goes to Z3, whose unsat core
   // says whether the proof rests on it (ADR 0098): FPL would have to
@@ -2263,6 +2285,8 @@ void solveStaged(const Goal &job, const Options &options, Verdict &out,
     }
     js.cost += linear.rlimit;
     js.clauses += linear.clauses;
+    if (options.budget)
+      options.budget->charge(linear.rlimit);
   }
   if (!proved) {
     if (sat && intBlastCounterexample(job, pins, options, out, js))
