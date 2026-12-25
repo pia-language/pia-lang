@@ -1,0 +1,19 @@
+(* The bound written on a range with an open side is one of its machine
+   type's values, and a range closed on both sides is an int's (#153).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+(*
+// CHECK: open_range_bound_errors.pia:[[#@LINE+2]]:12: error: 300 is not a value of u8
+*)
+let a (x : u8{300..}) : u8 = 0
+
+(*
+// CHECK: open_range_bound_errors.pia:[[#@LINE+2]]:12: error: 200 is not a value of i8
+*)
+let b (x : i8{..200}) : u8 = 0
+
+(*
+// CHECK: open_range_bound_errors.pia:[[#@LINE+2]]:12: error: only 'int' takes a range closed on both sides, as in int{0..255}; a machine type leaves one side open, as in u32{1..}
+*)
+let c (x : u32{1..4}) : u8 = 0

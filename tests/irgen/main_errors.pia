@@ -9,6 +9,6 @@ let main (n : u32) : u64
 
 (*
 // CHECK-DAG: main_errors.pia:7:3: error: 'main' cannot have a 'requires': the operating system starts it, and nothing proves the condition there; test it in the body
-// CHECK-DAG: main_errors.pia:6:11: error: 'main' takes nothing, or the command line as one read-only parameter, 'main (args : {{\[\[}}u8]])'
+// CHECK-DAG: main_errors.pia:6:11: error: 'main' takes nothing, or the command line and then the environment as read-only parameters, 'main (args : {{\[\[}}u8]]) (env : {{\[\[}}u8]])'
 // CHECK-DAG: main_errors.pia:6:1: error: 'main' gives the program's exit status, so its result is 'unit' or an integer that fits in 'i32', such as 'u8'
 *)

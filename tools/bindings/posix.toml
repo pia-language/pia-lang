@@ -20,6 +20,9 @@ headers = [
   "stdio.h",
   "sys/socket.h",
   "sys/un.h",
+  "sys/wait.h",
+  "dirent.h",
+  "spawn.h",
   "netinet/in.h",
   "netinet/tcp.h",
 ]
@@ -29,6 +32,13 @@ functions = [
   "ftruncate", "fstat", "unlink", "mkdir", "rmdir", "rename", "fcntl",
   "ioctl", "pipe", "dup", "dup2", "isatty", "getpid", "getpagesize",
   "_exit",
+  # Folders. readdir_r copies each entry to the caller's buffer, so no
+  # pointer into C's own memory reaches Pia, as readdir's would.
+  "opendir", "readdir_r", "closedir",
+  # Programs.
+  "posix_spawn", "posix_spawnp", "posix_spawn_file_actions_init",
+  "posix_spawn_file_actions_destroy", "posix_spawn_file_actions_adddup2",
+  "posix_spawnattr_init", "posix_spawnattr_destroy", "waitpid",
   # Sockets.
   "socket", "socketpair", "bind", "listen", "accept", "connect", "send",
   "recv", "sendto", "recvfrom", "shutdown", "setsockopt", "getsockopt",
@@ -63,8 +73,19 @@ constants = [
 ]
 structs = [
   "sockaddr", "sockaddr_in", "sockaddr_in6", "sockaddr_un",
-  "sockaddr_storage", "in_addr", "timespec", "pollfd", "stat",
+  "sockaddr_storage", "in_addr", "timespec", "pollfd", "stat", "dirent",
 ]
+# C types whose pointer is a handle that only C reads through. A row takes
+# it as a `usize`, and says with a spec function which ones are valid.
+handles = ["DIR"]
+
+# Objects that only C reads, which a row takes as `[u64]`, and the bytes
+# that its contract asks for. The generator fails on a target where the
+# object is larger.
+[buffers]
+posix_spawn_file_actions_t = 128
+posix_spawnattr_t = 512
+"struct dirent" = 1056
 
 [x86_64_linux]
 headers = [

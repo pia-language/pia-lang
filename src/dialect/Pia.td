@@ -1038,6 +1038,36 @@ def Pia_ErasedOp : Pia_Op<"erased", [Pure]> {
   let assemblyFormat = "attr-dict `:` type($result)";
 }
 
+// What executable contracts compile to (ADR 0101, section 3): a contract's
+// integers are held as signed 128-bit ones whatever their range types, so
+// that `result + 1` means what the proof means by it.
+def Pia_WidenOp : Pia_Op<"widen", [Pure]> {
+  let summary = "a range-typed integer as a signed 128-bit one";
+  let arguments = (ins Pia_AnyInt:$input);
+  let results = (outs I128:$result);
+  let assemblyFormat = "$input attr-dict `:` type($input)";
+}
+
+def Pia_NarrowOp : Pia_Op<"narrow", [Pure]> {
+  let summary = "a signed 128-bit integer known to lie in a range, as that range type";
+  let arguments = (ins I128:$input);
+  let results = (outs Pia_AnyInt:$result);
+  let assemblyFormat = "$input attr-dict `:` type($result)";
+}
+
+def Pia_SnapshotOp : Pia_Op<"snapshot", [SameOperandsAndResultType,
+                                      MemoryEffects<[MemAlloc, MemRead]>]> {
+  let summary = "a copy of a buffer as it is here, for a contract's `old`";
+  let description = [{
+    Only a test build makes one, at the entry of a function whose `ensures`
+    reads `old` elements. It comes from malloc and is never freed: the
+    process ends with the test.
+  }];
+  let arguments = (ins Pia_Buffer:$buffer);
+  let results = (outs Pia_Buffer:$result);
+  let assemblyFormat = "$buffer attr-dict `:` type($buffer)";
+}
+
 def Pia_ForeignOp : Pia_Op<"foreign"> {
   let summary = "call a C function: the body of an `extern` declaration";
   let description = [{

@@ -1,0 +1,28 @@
+(* A foreign function that takes a list of strings (#1697): C gets one
+   pointer, to addresses of copies that each end in a NUL, and the stack
+   they took is given back after the call. The function that makes them
+   probes the stack. tests/std:process_run_test runs one.
+// RUN: piac --emit=core %s 2>&1 | FileCheck %s
+// RUN: piac --emit=llvm -O2 %s 2>&1 | FileCheck --check-prefix=LLVM %s
+*)
+
+let count (n : i32) (args : [[u8]]) (last : u8) : i32 ensures true = extern "count"
+
+let main (args : [[u8]]) (env : [[u8]]) : i32 =
+  let hi : [u8; 2] = [104; 105] in
+  let two : [[u8]; 2] = [hi; hi.[0 .. 1]] in
+  let a = count 2 two 7 in
+  if a = 0 then count 3 env 8 else a
+
+(* CHECK: %[[SAVED:.*]] = llvm.intr.stacksave
+// CHECK: %[[LIST:.*]] = llvm.alloca %{{.*}} x !llvm.ptr
+// CHECK: %[[SIZE:.*]] = llvm.call @__pia_strings_size(
+// CHECK: %[[BYTES:.*]] = llvm.alloca %[[SIZE]] x i8
+// CHECK: llvm.call @__pia_strings_copy(%[[LIST]], %[[BYTES]],
+// CHECK: call @count(%{{.*}}, %[[LIST]], %{{.*}}) : (i32, !llvm.ptr, i8) -> i32
+// CHECK: llvm.intr.stackrestore %[[SAVED]]
+// CHECK-DAG: func.func private @count(i32, !llvm.ptr, i8 {llvm.zeroext}) -> i32
+// CHECK-DAG: llvm.func internal @__pia_strings_copy
+// LLVM: define {{.*}}i32 @main(i32 %0, ptr {{.*}}%1, ptr {{.*}}%2)
+// LLVM: "probe-stack"="inline-asm"
+*)

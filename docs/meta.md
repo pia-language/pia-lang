@@ -462,7 +462,7 @@ An imported function gets only run cases. Its module's proof of its body already
 
 `examples f [[inputs...; expected]; ...]` checks values a contract allows but need not imply, as `bit_floor 1000 = 512`: each row is `f`'s inputs and then the result expected there. A call whose argument names an overloaded function, as `Pia.Core.Bit.bit_floor` names one for each width, runs once for each overload. The lemmas are named after `symbol f` (`bit_floor_u16`), and each overload takes the example rows its types hold. `examples_at [u32] f rows` gives the rows to the overload whose parameters are those types, for a value whose answer depends on the width.
 
-`piac --test` proves the file as `--verify` does. It then compiles the file with a caller for each run case, `pia_test_case_i`, which calls `f` at the case's parameters under the case's `requires`. Calling through Pia this way picks the overload, the module's symbol and the calling convention, so an extern, an imported function and a local one are called alike. A C harness calls each caller at the row's inputs and checks the `ensures`, one clause at a time, on what it returned. The check is evaluated over 128-bit integers, with each `+`, `-`, `*` and `<<` checked for overflow, so it means what the contract means over unbounded integers: `ensures result + 1 = d` on an `int{-3..1}` result passes at `d = 2`. piac builds the harness with `$CC`, the file's object and the files given by `--test-link=` (objects of the modules the file imports, and C sources or objects that define its externs), runs it, and reports each case:
+`piac --test` proves the file as `--verify` does. It then compiles the file with a caller for each run case, `pia_test_case_i`, which calls `f` at the case's parameters under the case's `requires`. Calling through Pia this way picks the overload, the module's symbol and the calling convention, so an extern, an imported function and a local one are called alike. A C harness calls each caller at the row's inputs. The caller carries the case's `ensures`, which piac compiles into it as [a check of each clause](#contracts-as-code) on what `f` returned. The check is evaluated over 128-bit integers, with each operation checked for overflow, so it means what the contract means over unbounded integers: `ensures result + 1 = d` on an `int{-3..1}` result passes at `d = 2`. piac builds the harness with `$CC`, the file's object and the files given by `--test-link=` (objects of the modules the file imports, and C sources or objects that define its externs), runs it, and reports each case:
 
 ```console
 $ piac --test --test-link=Inputs/test_gen_run.c --test-link=gen.o --iface-path=. test_gen_run.pia
@@ -496,11 +496,39 @@ bit_cases.pia:6:7: passed: example 1: 'Pia.Core.Bit.countl_one' returns what it 
 20 run cases: 20 passed, 0 failed, 0 not decided
 ```
 
-A clause the harness cannot evaluate, such as a quantifier, a `real` or a call of another function (`gcd`'s `result = euclid a b`), is left out of the check, and the report says so; a case with no clause left is not run. A clause whose check leaves 128 bits, as `a * b` does for two `u64`s near the top, decides nothing, and a case whose every clause overflowed is reported as not decided rather than as a pass or a fail. Run cases pass and return only integers and `bool`s so far: a case of a function that takes or returns a record is not run.
+A clause that decides nothing at a row, such as `a * b` for two `u64`s near the top, which leaves 128 bits, is neither a pass nor a fail, and a case whose every clause decided nothing is reported as not decided. Run cases pass and return only integers and `bool`s so far, or return `()`: a case of a function that takes or returns a record is not run.
 
-`--harness=h.c --test-object=t.o` writes the harness and the file's object and stops, for a build system to link and run: each line the harness prints is `i pass|fail|overflow|pass-overflow result f case|example k`, and it exits 1 when a case failed. The `pia_test` Bazel rule (`tools/piac/pia.bzl`) does this for a test file and its `deps`, linking their objects and any C `srcs`, with `run_proved = True` for `--run-proved`. `tests/std:bit_cases` and `tests/std:int_cases` run every case and example of `Pia.Core.Bit` and `Pia.Core.Int` this way, on both targets. `--dump-cases` lists every run case with its inputs.
+`--harness=h.c --test-object=t.o` writes the harness and the file's object and stops, for a build system to link and run: each line the harness prints is `i verdict result f case|example k`, and it exits 1 when a case failed. The verdict is `pass`, `fail`, or the reason nothing was decided (`overflow`, `undefined` or `unfinished`), after `pass-` when some other clause held; piac prints the clauses it left out as it writes the harness. The `pia_test` Bazel rule (`tools/piac/pia.bzl`) does this for a test file and its `deps`, linking their objects and any C `srcs`, with `run_proved = True` for `--run-proved`. `tests/std:bit_cases` and `tests/std:int_cases` run every case and example of `Pia.Core.Bit` and `Pia.Core.Int` this way, on both targets. `--dump-cases` lists every run case with its inputs.
 
-`@test` before an item, such as `@test G.cases bad_max`, keeps it only in `piac --test`: every other build drops it before metaprograms run, so its cases add nothing to an ordinary build's proofs.
+`@test` before an item, such as `@test G.cases bad_max`, keeps it only in `piac --test`: every other build drops it before metaprograms run, so its cases add nothing to an ordinary build's proofs. A program can keep its tests beside its code this way: under `--test` a file's `main` is a function like the others, and the harness has the one that C runs.
+
+### Contracts as code
+
+In a test build, piac compiles an `ensures` into the program it runs ([ADR 0101](adr/0101-property-based-tests.md), section 3). It means at run time what it means in the proof:
+
+- Arithmetic is exact. A value that leaves 128 bits ends the clause as `overflow`.
+- A spec function with a body is compiled, with its `requires` checked at each call. A clause that calls one outside its `requires`, divides by zero or reads past the end of a buffer is `undefined`.
+- `forall` and `exists` are loops between the bounds their guards give, as in `forall (d in 2 .. n)` or `forall (k : int). 0 <= k && k < n ==> p k`, or over the values of a type of at most 2^24 on each side of zero. The loop stops at the first value that decides.
+- `old` reads the value on entry. A buffer is copied then.
+- `&&`, `||`, `==>`, `if` and `match` evaluate only the side that decides, so `i < len xs && xs.[i] = 0` reads nothing past the end.
+- A clause takes at most 2^26 steps, one for each iteration and each call of a spec function, and recurses at most 10,000 deep. One that needs more is `unfinished`.
+
+So a case can check a prime test against its definition:
+
+```ocaml
+let is_prime (n : u32) : bool
+  ensures result = (n >= 2 && (forall (d in 2 .. n) (e in 2 .. n). d * e <> n))
+= extern "is_prime"
+
+let lemma prime_91 (n : u32) (r : bool) : unit @case(run, is_prime, 1)
+  requires n = 91
+  ensures r = (n >= 2 && (forall (d in 2 .. n) (e in 2 .. n). d * e <> n))
+= ()
+```
+
+A `real`, a quantifier with no bounds, a theory's abstract function and a spec function without a body have no value at run time. A clause that uses one is left out of the check, and the report says which and why. A case with no clause left is not run.
+
+Each case is evidence at its inputs and never a proof: a clause that holds in every run is still an unproved goal to `piac --verify`. [tests/std/exec_contracts.pia](../tests/std/exec_contracts.pia) has a case of each kind.
 
 ### Theories and concepts
 
