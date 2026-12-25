@@ -1162,6 +1162,7 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
   pm.addPass(mlir::createConvertFuncToLLVMPass());
   pm.addPass(mlir::createReconcileUnrealizedCastsPass());
   std::vector<std::pair<std::string, Apart>> apartByName;
+  apartByName.reserve(apart.size());
   for (Apart &a : apart)
     apartByName.emplace_back(a.f.getSymName().str(), std::move(a));
   apart.clear();
