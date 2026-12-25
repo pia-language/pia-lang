@@ -9,6 +9,8 @@ interface Counting @abi(c) = sig
   let started : () -> bool
   let get : () -> u32
   let bump_by : (n : u32) -> unit
+  let visit : (id : u8) -> u8
+  let last_seen : () -> u8
 end
 
 let count : mutable u32 invariant count <= 100 = 0
@@ -27,3 +29,12 @@ let bump_by (n : u32) : unit
     invariant count <= 100
   do bump ()
   done
+
+(* `visit` names no state: its value's drop writes it (#1792). *)
+let last : mutable u8 = 0
+let token = type { id : u8 }
+let drop (t : moved token) : unit = match t with | { id } -> last <- id
+
+let visit (id : u8) : u8 = let t : token = { id = id } in t.id
+
+let last_seen () : u8 = last

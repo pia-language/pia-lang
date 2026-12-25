@@ -1661,46 +1661,81 @@ class Gen {
     size_t fat = flags.find("state_fresh:");
     if (fat != llvm::StringRef::npos)
       flags.substr(fat + 12).split(' ').first.split(fresh, ',', -1, false);
-    std::string prefix = moduleName_;
-    std::replace(prefix.begin(), prefix.end(), '.', '$');
     for (llvm::StringRef n : names) {
       auto d = ms->states.find(n.str());
       if (d == ms->states.end()) {
         fail(item, cat("unknown state '", n.str(), "'"));
         return false;
       }
-      const sema::StateDecl &decl = *d->second;
-      syntax::NodePtr annot = syntax::makeNode(NodeKind::Annot, decl.loc);
-      annot->add(syntax::makeNode(NodeKind::Modifiers, decl.loc,
-                                  "borrowed inout mutable"));
-      syntax::NodePtr arr = syntax::makeNode(NodeKind::ArrayType, decl.loc);
-      arr->add(syntax::clone(*decl.type));
-      arr->add(syntax::makeNode(NodeKind::IntLit, decl.loc, "1"));
-      annot->add(std::move(arr));
-      annot->add(syntax::makeNode(NodeKind::None, decl.loc));
-      Type t = types_.resolveAnnot(*keep(std::move(annot)));
-      if (!t)
+      if (!bindState(item, *d->second, llvm::is_contained(fresh, n)))
         return false;
-      llvm::SmallVector<mlir::Attribute> init;
-      for (int64_t v : decl.init)
-        init.push_back(b_.getI64IntegerAttr(v));
-      std::string symbol = cat(
-          "__pia_state_", (prefix.empty() ? "" : cat(prefix, "$")), n.str());
-      auto op = create<StateOp>(loc(item), t, b_.getStringAttr(symbol),
-                                b_.getArrayAttr(init));
-      BindingPtr b = bind(n.str(), op.getResult(), t, true);
-      b->modifiers = "borrowed inout mutable";
-      b->writable = true;
-      b->entry = op.getResult();
-      bool isFresh = llvm::is_contained(fresh, n);
-      if (!assumeStateHeld(item, op.getResult(), t, !isFresh))
+    }
+    return true;
+  }
+
+  // Binds the state `decl` to its global, and assumes what holds of it
+  // between calls into the module, unless it is `fresh`.
+  bool bindState(const Node &item, const sema::StateDecl &decl, bool fresh) {
+    std::string prefix = moduleName_;
+    std::replace(prefix.begin(), prefix.end(), '.', '$');
+    Type t = stateType(decl);
+    if (!t)
+      return false;
+    llvm::SmallVector<mlir::Attribute> init;
+    for (int64_t v : decl.init)
+      init.push_back(b_.getI64IntegerAttr(v));
+    std::string symbol = cat(
+        "__pia_state_", (prefix.empty() ? "" : cat(prefix, "$")), decl.name);
+    auto op = create<StateOp>(loc(item), t, b_.getStringAttr(symbol),
+                              b_.getArrayAttr(init));
+    BindingPtr b = bind(decl.name, op.getResult(), t, true);
+    b->modifiers = "borrowed inout mutable";
+    b->writable = true;
+    b->entry = op.getResult();
+    b->state = true;
+    b->lenders.push_back(regionBinding("program"));
+    if (!assumeStateHeld(item, op.getResult(), t, !fresh))
+      return false;
+    if (decl.entryInvariant && !fresh) {
+      R p = genPredicate(*keep(syntax::clone(*decl.entryInvariant)));
+      if (!p)
         return false;
-      if (decl.entryInvariant && !isFresh) {
-        R p = genPredicate(*keep(syntax::clone(*decl.entryInvariant)));
-        if (!p)
-          return false;
-        derivedAssume(loc(item), p->value);
-      }
+      derivedAssume(loc(item), p->value);
+    }
+    return true;
+  }
+
+  // Whether the lambda being generated captures the state `name`.
+  bool capturedHere(const std::string &name) {
+    BindingPtr self = lookup(kSelf);
+    auto rt = self ? mlir::dyn_cast<RecordType>(self->type) : RecordType();
+    return rt && rt.fieldIndex(name);
+  }
+
+  // The buffer `name` that a call at `n` passes for its callee: the one in
+  // scope, or, in a lambda that captures the state, its closure's.
+  const Node *staticArgument(const Node &n, const std::string &name) {
+    auto arg = syntax::makeNode(NodeKind::Name, n.loc, name);
+    if (!lookup(name) && capturedHere(name)) {
+      auto field = syntax::makeNode(NodeKind::Field, n.loc, name);
+      arg->text = kSelf;
+      field->add(std::move(arg));
+      arg = std::move(field);
+    }
+    return keep(std::move(arg));
+  }
+
+  // In the first run, a caller that no name says uses a state, such as one
+  // that drops a value at the end of its scope, does not hold the buffers a
+  // call of `sig` passes after `written` arguments: it reads their globals
+  // instead, and `close` gives it the buffers for the second run (#1792).
+  bool bindReached(const Node &n, const sema::FuncSig &sig, size_t written) {
+    for (size_t i = written; i < sig.params.size(); ++i) {
+      const std::string &name = sig.params[i].name;
+      if (lookup(name) || capturedHere(name) || !staticFamily(name))
+        continue;
+      if (!bindState(n, *options_.moduleState->states.at(name), false))
+        return false;
     }
     return true;
   }
@@ -1762,6 +1797,8 @@ class Gen {
   using StaticInstance = Options::StaticFootprints::Instance;
 
   std::string staticKey(const StaticInstance &i) {
+    if (i.args.empty())
+      return i.family; // a module state, which has one instance
     std::string k = cat(i.family, "<");
     for (size_t j = 0; j < i.args.size(); ++j)
       k += (j ? ", " : "") + typeName(i.args[j]);
@@ -1834,6 +1871,11 @@ class Gen {
       if (target->kind == NodeKind::Name && in.count(target->text))
         out.insert(target->text);
     }
+    // A lambda that captures one `inout` may write it when it is called.
+    if (n.kind == NodeKind::Captures)
+      for (const syntax::NodePtr &c : n.kids)
+        if (c->flags == "inout" && in.count(c->text))
+          out.insert(c->text);
     for (const syntax::NodePtr &k : n.kids)
       assignedInstances(*k, in, out);
   }
@@ -1990,31 +2032,59 @@ class Gen {
     return t;
   }
 
-  // In the second run, a function that reaches instances takes their
-  // buffers after its written parameters; an entry wrapper binds their
+  // `borrowed inout mutable [T; 1]`, the buffer of the module state `d`.
+  Type stateType(const sema::StateDecl &d) {
+    auto saved = types_.replaceTypeScopes({});
+    syntax::NodePtr annot = syntax::makeNode(NodeKind::Annot, d.loc);
+    annot->add(
+        syntax::makeNode(NodeKind::Modifiers, d.loc, "borrowed inout mutable"));
+    syntax::NodePtr arr = syntax::makeNode(NodeKind::ArrayType, d.loc);
+    arr->add(syntax::clone(*d.type));
+    arr->add(syntax::makeNode(NodeKind::IntLit, d.loc, "1"));
+    annot->add(std::move(arr));
+    annot->add(syntax::makeNode(NodeKind::None, d.loc));
+    Type t = types_.resolveAnnot(*keep(std::move(annot)));
+    types_.replaceTypeScopes(std::move(saved));
+    return t;
+  }
+
+  // A function takes the buffers of the module states it uses after its
+  // written parameters (sema::rewriteState lists them), then, in the second
+  // run, those of the instances it reaches. An entry wrapper binds their
   // globals instead.
   void ensureStaticParams(const sema::FuncSig &csig) {
-    const Options::StaticFootprints *fp = options_.footprints;
-    if (!fp || csig.isGeneric() || !csig.item ||
+    if (!options_.moduleState || csig.isGeneric() || !csig.item ||
         !staticParamsAdded_.insert(csig.name).second ||
         isStateEntry(*csig.item))
+      return;
+    auto &sig = const_cast<sema::FuncSig &>(csig);
+    auto add = [&](const std::string &name, Type t, syntax::SourceLoc at) {
+      sema::Param p;
+      p.name = name;
+      p.type = t;
+      p.modifiers = "borrowed inout mutable";
+      p.loc = at;
+      p.isStatic = true;
+      sig.params.push_back(std::move(p));
+    };
+    std::vector<std::string> taken = sema::statesTaken(*csig.item);
+    for (const std::string &s : taken) {
+      const sema::StateDecl &d = *options_.moduleState->states.at(s);
+      if (Type t = stateType(d))
+        add(s, t, d.loc);
+    }
+    const Options::StaticFootprints *fp = options_.footprints;
+    if (!fp)
       return;
     auto it = fp->footprint.find(csig.name);
     if (it == fp->footprint.end())
       return;
-    auto &sig = const_cast<sema::FuncSig &>(csig);
     for (auto &[key, inst] : it->second) {
       const sema::StaticFamily *f = staticFamily(inst.family);
-      Type t = f ? instanceType(*f, inst) : Type();
-      if (!t)
+      if (!f || llvm::is_contained(taken, key))
         continue;
-      sema::Param p;
-      p.name = key;
-      p.type = t;
-      p.modifiers = "borrowed inout mutable";
-      p.loc = csig.item->loc;
-      p.isStatic = true;
-      sig.params.push_back(std::move(p));
+      if (Type t = instanceType(*f, inst))
+        add(key, t, csig.item->loc);
     }
   }
 
@@ -2032,6 +2102,26 @@ class Gen {
       if (auto f = options_.footprints->footprint.find(sig.name);
           f != options_.footprints->footprint.end())
         fp = &f->second;
+    // The states the function takes itself, whose invariants
+    // sema::rewriteState has put in its contract. The first run notes the
+    // ones that are threaded as statics, for the functions that call it.
+    std::vector<std::string> taken = sema::statesTaken(orig);
+    if (options_.collect) {
+      std::map<std::string, StaticInstance> states;
+      for (const std::string &s : taken)
+        if (staticFamily(s))
+          states.emplace(s, StaticInstance{s, {}});
+      if (!states.empty()) {
+        options_.collect->direct[sig.name].insert(states.begin(), states.end());
+        assignedInstances(orig, states,
+                          options_.collect->directWrites[sig.name]);
+      }
+      if (!sig.params.empty() && sig.params[0].name == kSelf)
+        if (auto self = mlir::dyn_cast<RecordType>(sig.params[0].type))
+          for (mlir::StringAttr field : self.getFieldNames())
+            if (staticFamily(field.str()))
+              options_.collect->captured[sig.name].insert(field.str());
+    }
     if (!fp && !hasStaticRef(orig))
       return true;
     auto saved = types_.replaceTypeScopes({});
@@ -2053,12 +2143,20 @@ class Gen {
       entry = *fp;
     } else if (fp) {
       Node &contracts = *copy->kids[2];
-      // An instance the function never assigns, itself or through a call,
-      // keeps its value, as a module state it only reads does (#1254).
       const std::set<std::string> *wrote = nullptr;
       if (auto w = options_.footprints->writes.find(sig.name);
           w != options_.footprints->writes.end())
         wrote = &w->second;
+      // sema::rewriteState gave a frame to each state that no name in the
+      // function says it writes. The calls say more, such as a drop that
+      // writes one or which overload a name means, so they decide.
+      llvm::erase_if(contracts.kids, [&](const syntax::NodePtr &c) {
+        return c->kind == NodeKind::Ensures &&
+               c->kids[0]->flags == "state_frame" &&
+               fp->count(c->kids[0]->kids[0]->kids[0]->text);
+      });
+      // An instance the function never assigns, itself or through a call,
+      // keeps its value, as a module state it only reads does (#1254).
       for (auto &[key, inst] : *fp) {
         if (wrote && wrote->count(key))
           continue;
@@ -2083,14 +2181,14 @@ class Gen {
       }
       for (auto &[key, inst] : *fp) {
         const sema::StaticFamily *f = staticFamily(inst.family);
-        if (!f || !f->invariant)
+        if (!f || !f->invariant || llvm::is_contained(taken, key))
           continue;
         syntax::NodePtr p = instanceInvariant(*f, key);
         // In an instance of another module's generic, the invariant is the
         // static's module's to keep: only its functions write the static,
         // and each requires and ensures it, so the instance keeps it by
         // calling them, and its generic's proof still covers the rest.
-        if (!sig.typeArgs.empty() && !f->module.empty() &&
+        if (!sig.typeArgs.empty() && (!f->module.empty() || f->isState) &&
             !fromModule(orig).empty() && fromModule(orig) != f->module)
           if (std::string span = spanOf(*p); !span.empty())
             staticSpans_[sig.name].push_back(std::move(span));
@@ -2110,7 +2208,7 @@ class Gen {
         auto arr = f ? mlir::dyn_cast_or_null<ArrayType>(instanceType(*f, inst))
                      : ArrayType();
         if (!arr || !hasSlotState(arr.getElementType()) ||
-            copy->kids.size() <= 3)
+            copy->kids.size() <= 3 || llvm::is_contained(taken, key))
           continue;
         syntax::NodePtr idx = syntax::makeNode(NodeKind::Index, orig.loc);
         idx->add(syntax::makeNode(NodeKind::Name, orig.loc, key));
@@ -2141,6 +2239,11 @@ class Gen {
       if (lookup(key))
         continue;
       const sema::StaticFamily *f = staticFamily(inst.family);
+      if (f && f->isState) {
+        if (!bindState(item, *options_.moduleState->states.at(key), false))
+          return false;
+        continue;
+      }
       // Named by the module that owns the static, so every object that
       // uses an instance names one global (ADR 0120, section 2).
       std::string prefix = f && !f->module.empty() ? f->module : moduleName_;
@@ -2905,7 +3008,7 @@ class Gen {
     // one from another module, `Pia.Mem.Box.drop<u16>`.
     llvm::StringRef itemName = sig.item ? llvm::StringRef(sig.item->text) : "";
     bool isDrop = itemName == "drop" || itemName.ends_with(".drop");
-    dropping_ = isDrop && sig.params.size() == 1 ? sig.params[0].type : Type();
+    dropping_ = isDrop && writtenParams(sig) == 1 ? sig.params[0].type : Type();
     // `= extern "symbol"`: a C function (#55).
     std::string foreign;
     bool isExtern = externSymbol(bodyNode, foreign);
@@ -9106,7 +9209,11 @@ class Gen {
     std::string from = rt ? moduleOf(rt) : "";
     if (from.empty())
       return "";
-    std::string q = cat(from, ".", f.text);
+    // A function entered from outside is renamed behind its wrapper, with
+    // the calls of its name; the other module's keeps its own.
+    llvm::StringRef written = f.text;
+    written.consume_front(sema::kStatefulPrefix);
+    std::string q = cat(from, ".", written.str());
     auto hof = findHof(q);
     if (overloadSet(q).empty() && hof == hofs_.end())
       return "";
@@ -9347,8 +9454,9 @@ class Gen {
           return fail(fn, hint);
       if (!set.empty()) {
         std::vector<const Node *> args;
-        for (size_t i = 1; i < n.kids.size(); ++i)
-          args.push_back(n.kids[i].get());
+        if (!callsWithUnit(n, set))
+          for (size_t i = 1; i < n.kids.size(); ++i)
+            args.push_back(n.kids[i].get());
         // In a generic body, a call with an argument of a type parameter's
         // type must find what it calls among what the constraints promise.
         if (set.size() > 1 || (checking_ && !set[0]->isGeneric()))
@@ -10164,9 +10272,10 @@ class Gen {
     if (written.size() < sig.params.size() &&
         sig.params[written.size()].isStatic) {
       withStatics = written;
+      if (options_.collect && !bindReached(n, sig, written.size()))
+        return std::nullopt;
       for (size_t i = written.size(); i < sig.params.size(); ++i)
-        withStatics.push_back(
-            keep(syntax::makeNode(NodeKind::Name, n.loc, sig.params[i].name)));
+        withStatics.push_back(staticArgument(n, sig.params[i].name));
     }
     const std::vector<const Node *> &args =
         withStatics.empty() ? written : withStatics;
@@ -11404,17 +11513,27 @@ class Gen {
                          "as '[inout ",
                          root->text, "]' to write it"));
       }
-      if (k.kind == NodeKind::Name && k.flags.empty() && !params.count(k.text)) {
-        if (modeOf(k.text)) {
-          used.insert(k.text);
-        } else if (lookup(k.text) && !rejected.count(k.text) &&
-                   reported.insert(k.text).second) {
-          const std::string &x = k.text;
+      auto use = [&](const std::string &x) {
+        if (modeOf(x)) {
+          used.insert(x);
+        } else if (lookup(x) && !rejected.count(x) &&
+                   reported.insert(x).second) {
           error(k, cat("'", x,
                        "' is used but not captured: add it to the "
                        "capture list as [",
                        x, "] (copied), [borrowed ", x, "] or [inout ", x, "]"));
         }
+      };
+      if (k.kind == NodeKind::Name && k.flags.empty() &&
+          !params.count(k.text)) {
+        use(k.text);
+        // A function it calls takes module state from it: from its closure,
+        // or, for a state threaded as a static is, from its own caller.
+        if (!lookup(k.text))
+          for (const sema::FuncSig *f : overloadSet(k.text))
+            for (const std::string &s : sema::statesTaken(*f->item))
+              if (modeOf(s) || !staticFamily(s))
+                use(s);
       }
       for (const NodePtr &c : k.kids) walk(*c);
     };
@@ -11553,9 +11672,20 @@ class Gen {
                      "that calls it"));
       return std::nullopt;
     }
-    if (f.params.size() != arrow.domains.size()) {
+    // A reference is called as its arrow says, with no buffers after the
+    // arguments, so it may not reach a static either.
+    ensureStaticParams(f);
+    if (writtenParams(f) == arrow.domains.size() &&
+        (!sema::statesTaken(*f.item).empty() ||
+         (reference && f.params.size() != arrow.domains.size()))) {
+      fail(name, cat("'", name.text,
+                     "' uses module state, which a call through a function "
+                     "does not pass; pass a lambda that calls it"));
+      return std::nullopt;
+    }
+    if (writtenParams(f) != arrow.domains.size()) {
       fail(name, cat("'", name.text, "' takes ",
-                     plural(f.params.size(), "argument"), ", but ", what,
+                     plural(writtenParams(f), "argument"), ", but ", what,
                      " takes ", plural(arrow.domains.size(), "argument")));
       return std::nullopt;
     }
@@ -12116,6 +12246,19 @@ class Gen {
       return nullptr;
     ensureStaticParams(*set[0]);
     return writtenParams(*set[0]) > n.kids.size() - 1 ? set[0] : nullptr;
+  }
+
+  // Whether `n` is `bump ()`, a call of a function written with `()` that
+  // takes module state: like any that takes nothing it is called by its bare
+  // name, and one that takes state may be called with `()` too.
+  static bool callsWithUnit(const Node &n,
+                            const std::vector<sema::FuncSig *> &set) {
+    return n.kids.size() == 2 && n.kids[1]->kind == NodeKind::Unit &&
+           llvm::any_of(set, [](const sema::FuncSig *f) {
+             const std::vector<syntax::NodePtr> &ps = f->item->kids[0]->kids;
+             return ps.size() == 1 && ps[0]->kind == NodeKind::ParamUnit &&
+                    !sema::statesTaken(*f->item).empty();
+           });
   }
 
   // The parameters a call writes arguments for: all but the buffers of
@@ -12815,9 +12958,8 @@ class Gen {
       } else if (targs) {
         rejected.push_back(cat(label, " is not generic"));
         continue;
-      } else if (sig->params.size() != args.size()) {
-        rejected.push_back(
-            cat(label, " takes ", plural(sig->params.size(), "argument")));
+      } else if (size_t written = writtenParams(*sig); written != args.size()) {
+        rejected.push_back(cat(label, " takes ", plural(written, "argument")));
         continue;
       }
       Candidate c{sig,   cand->isGeneric(), bound, {}, cand, choice,
@@ -14302,8 +14444,10 @@ class Gen {
     for (sema::FuncSig *cand : overloadSet(r->text)) cands.push_back(cand);
     for (sema::FuncSig *cand : cands) {
       if (found) break;
-      if (cand->isGeneric() || cand->params.size() != ptypes.size() ||
-          cand->result != result)
+      // Generic code and a box's table call a requirement with its own
+      // arguments, so a function that takes module state does not meet one.
+      if (cand->isGeneric() || writtenParams(*cand) != ptypes.size() ||
+          cand->result != result || !sema::statesTaken(*cand->item).empty())
         continue;
       bool same = true;
       for (size_t i = 0; i < ptypes.size(); ++i)
@@ -14486,7 +14630,7 @@ class Gen {
     int count = 0;
     for (sema::FuncSig *cand : overloadSet(name)) {
       if (!cand->isGeneric()) {
-        if (cand->params.size() != ptypes.size() || !cand->result)
+        if (writtenParams(*cand) != ptypes.size() || !cand->result)
           continue;
         bool same = true;
         for (size_t i = 0; same && i < ptypes.size(); ++i)
@@ -14518,7 +14662,7 @@ class Gen {
       std::optional<std::string> soft;
       if (!substitute(trial, soft) || !trial.result)
         continue;
-      bool same = trial.params.size() == ptypes.size();
+      bool same = writtenParams(trial) == ptypes.size();
       for (size_t i = 0; same && i < ptypes.size(); ++i)
         same = trial.params[i].type == ptypes[i];
       if (same && found != trial.result) {
@@ -19865,6 +20009,36 @@ class Gen {
     return TV{view.getResult(), sl};
   }
 
+  // The boxed types passesNoState has reported.
+  std::set<std::string> stateInBox_;
+
+  // Whether the descriptor may hold `entry`, a function of the box's own
+  // that calls what the boxed type gives it. A call through the descriptor
+  // passes no state (#1226), so one that reaches module state, even by a
+  // value it drops, is an error.
+  bool passesNoState(const Node &body, const BoxOp &box,
+                     const std::string &entry, const sema::FuncSig &sig,
+                     std::string_view what) {
+    if (!options_.footprints)
+      return true;
+    auto f = options_.footprints->footprint.find(entry);
+    if (f == options_.footprints->footprint.end() || f->second.empty())
+      return true;
+    std::string of = sig.params.empty() || !sig.params.back().type
+                         ? box.descriptor
+                         : typeName(sig.params.back().type);
+    if (stateInBox_.insert(of).second)
+      diags_.error(
+          body.loc,
+          cat("a box holds a '", of, "', and ", what,
+              " it calls through its descriptor uses the module state '",
+              f->second.begin()->first,
+              "', but no state is passed there (#1226); keep it off "
+              "module state, or do not box a '",
+              of, "'"));
+    return false;
+  }
+
   // The body of a box's own op (ADR 0046): one `pia.box_pack`,
   // `pia.box_call`, `pia.box_holds`, `pia.box_unpack`, `pia.box_empty` or
   // `pia.box_drop` of the parameters, which codegen lowers through the
@@ -19887,11 +20061,17 @@ class Gen {
     mlir::Operation *op;
     if (box.kind == BoxOp::Pack) {
       llvm::SmallVector<mlir::Attribute> thunks;
-      for (const std::string &t : box.thunks)
+      for (const std::string &t : box.thunks) {
+        if (!passesNoState(body, box, t, sig, "a function"))
+          return std::nullopt;
         thunks.push_back(b_.getStringAttr(t));
+      }
       mlir::StringAttr drop;
-      if (!box.drop.empty())
+      if (!box.drop.empty()) {
+        if (!passesNoState(body, box, box.drop, sig, "the drop"))
+          return std::nullopt;
         drop = b_.getStringAttr(box.drop);
+      }
       mlir::StringAttr lease;
       if (!box.lease.empty())
         lease = b_.getStringAttr(box.lease);
@@ -20676,10 +20856,9 @@ class Gen {
 
   bool meetsDrop(const std::vector<sema::FuncSig *> &set, Type t) {
     for (const sema::FuncSig *f : set)
-      if (!f->isGeneric() && f->params.size() == 1 &&
-          f->params[0].type == t &&
-          sema::hasModifier(f->params[0].modifiers, "moved") &&
-          f->result && isUnit(f->result))
+      if (!f->isGeneric() && writtenParams(*f) == 1 && f->params[0].type == t &&
+          sema::hasModifier(f->params[0].modifiers, "moved") && f->result &&
+          isUnit(f->result))
         return true;
     for (sema::FuncSig *f : set) {
       if (!f->isGeneric())
@@ -28667,21 +28846,28 @@ void Options::StaticFootprints::close() {
   writes = directWrites;
   for (bool changed = true; changed;) {
     changed = false;
-    for (auto &[f, callees] : calls)
+    for (auto &[f, callees] : calls) {
+      auto cap = captured.find(f);
+      auto holds = [&](const std::string &k) {
+        return cap != captured.end() && cap->second.count(k) > 0;
+      };
       for (const std::string &c : callees) {
         if (c == f)
           continue;
         if (auto it = footprint.find(c); it != footprint.end()) {
           std::map<std::string, Instance> add = it->second;
           for (auto &[k, i] : add)
-            changed |= footprint[f].emplace(k, i).second;
+            if (!holds(k))
+              changed |= footprint[f].emplace(k, i).second;
         }
         if (auto it = writes.find(c); it != writes.end()) {
           std::set<std::string> add = it->second;
           for (const std::string &k : add)
-            changed |= writes[f].insert(k).second;
+            if (!holds(k))
+              changed |= writes[f].insert(k).second;
         }
       }
+    }
   }
 }
 

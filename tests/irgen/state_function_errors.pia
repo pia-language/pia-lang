@@ -1,0 +1,16 @@
+(* A function that uses module state takes its buffer from its caller, and a
+   call through a function parameter or a reference passes none, so its name
+   is not a function value. A lambda that calls it is.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+let count : mutable u32 = 0
+let tick (n : u32) : u32 = (count <- n); n
+let apply_to (f : u32 -> u32) (n : u32) : u32 = f n
+
+let passed (n : u32) : u32 = apply_to tick n
+let kept (n : u32) : u32 = let f : u32 -> u32 = tick in f n
+
+(*
+// CHECK: state_function_errors.pia:10:39: error: 'tick' uses module state, which a call through a function does not pass; pass a lambda that calls it
+// CHECK: state_function_errors.pia:11:49: error: 'tick' uses module state, which a call through a function does not pass; pass a lambda that calls it
+*)

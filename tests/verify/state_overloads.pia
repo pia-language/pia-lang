@@ -1,0 +1,37 @@
+(* The overloads of a name each take the module state they use, and a call
+   passes it to the one it means (#1767). An overload that uses none, or
+   only reads it, leaves it as it was, and a caller proves so.
+// RUN: piac --verify %s | FileCheck %s
+*)
+let count : mutable u32 invariant count <= 100 = 0
+let limit : mutable u32 = 9
+
+let bump (n : u8) : u8 = (if count < 100 then count <- count + 1 else ()); n
+let bump (n : u16) : u16 = n
+let bump (n : bool) : bool
+  ensures limit = 7
+= (limit <- 7); n
+
+let seen () : u32 ensures result = count = count
+let seen (over : u32) : bool ensures result = (count > over) = count > over
+
+(* An overload that calls another of its name. *)
+let twice (n : u8) : u8 = bump (bump n)
+let twice (n : u8) (m : u8) : u8 = (let a = twice n in ()); twice m
+
+let main () : i32 =
+  let before = count in
+  let wide : u16 = 3 in
+  let a = bump wide in
+  assert count = before;
+  let b = bump true in
+  assert limit = 7 && count = before;
+  let one : u8 = 1 in
+  let c = twice one one in
+  assert limit = 7 && count <= 100;
+  if seen 100 || seen () > 100 then 1 else 0
+
+(*
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+*)

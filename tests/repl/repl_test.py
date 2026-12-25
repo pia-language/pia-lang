@@ -669,6 +669,22 @@ class StateTest(unittest.TestCase):
         r = self.repl.run("let fresh : mutable u8 = old fresh")
         self.assertFalse(r["ok"], r)
 
+    def test_a_drop_that_uses_state_runs(self):
+        for code in ("let last : mutable u8 = 0",
+                     "let token = type { id : u8 }",
+                     "let drop (t : moved token) : unit\n"
+                     "  ensures last = t.id\n"
+                     "= match t with | { id } -> last <- id",
+                     "let use (i : u8) : u8\n  ensures last = i\n"
+                     "= let t : token = { id = i } in t.id"):
+            r = self.repl.run(code)
+            self.assertTrue(r["ok"], r)
+        # `use` names neither the state nor the drop that writes it (#1792).
+        self.assertEqual(self.value("use 7"), "7")
+        self.assertEqual(self.value("last"), "7")
+        self.value("(let t : token = { id = 9 } in t.id)")
+        self.assertEqual(self.value("last"), "9")
+
     def test_a_task_owns_its_state(self):
         for code in (HITS, HIT, RUN):
             self.assertTrue(self.repl.run(code)["ok"], code)

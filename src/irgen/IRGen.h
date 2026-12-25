@@ -76,6 +76,9 @@ struct Options {
     // The instances each function assigns, itself and through its calls.
     std::map<std::string, std::set<std::string>> directWrites, writes;
     std::map<std::string, std::map<std::string, Instance>> footprint;
+    // The states a lambda captures, `[inout count]`: its closure holds
+    // their buffers, so its calls do not reach them for its caller.
+    std::map<std::string, std::set<std::string>> captured;
     void close();
   };
   StaticFootprints *collect = nullptr;

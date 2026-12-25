@@ -9,6 +9,9 @@
 // one-element buffer, so the existing proofs about buffers, calls and `old`
 // apply unchanged. Each such definition also requires the invariant and
 // ensures it, and one that never writes the state ensures it is unchanged.
+// The item lists the states it takes (`statesTaken`), and IRGen adds their
+// buffers after its written parameters and passes them at each call, as it
+// does a static's, so neither overload resolution nor a concept counts them.
 //
 // The rewrite relies on the no-shadowing rule (ADR 0022): a name that is a
 // state's name means the state wherever it appears.
@@ -53,12 +56,16 @@ struct StateDecl {
 
 struct StateUse {
   std::vector<StateDecl> states; // in the order they are defined
-  // The states each rewritten definition takes, in that order.
+  // The states each rewritten definition takes, in that order; those of
+  // every overload of the name.
   std::map<std::string, std::vector<std::string>> uses;
-  std::set<std::string> writes; // definitions that may change a state
   // Definitions written with `()` that now take only states.
   std::set<std::string> unitFns;
 };
+
+// The states rewriteState found `item` to take, in the order of their
+// buffers. They are kept in the flags of its parameter list, `count,last`.
+std::vector<std::string> statesTaken(const syntax::Node &item);
 
 // Whether `item` is a state: a `let` with no parameters whose annotation
 // says `mutable`.
@@ -108,6 +115,9 @@ struct StaticFamily {
   // literal, whose scalar is `init`.
   syntax::NodePtr initExpr;
   syntax::SourceLoc loc;
+  // A module state (addThreadedStates): a family of one instance, with no
+  // type arguments, whose key is its name.
+  bool isState = false;
 };
 
 inline constexpr const char *kStaticRefFlag = "static_ref";
@@ -117,6 +127,16 @@ struct ModuleState {
   std::map<std::string, const StateDecl *> states; // by name
   std::map<std::string, StaticFamily> families;    // by name
 };
+
+// Fills `ms.states` from `ms.use`, with each state's invariant over its
+// buffer.
+void indexStates(ModuleState &ms);
+// Names do not always say which states a function uses: a drop is called
+// where a value goes out of scope (#1792), and only the types of a call's
+// arguments say which overload it means (#1767). So each state that a drop
+// or an overloaded function of `program` uses is threaded as a static is,
+// as a family of `ms`, for IRGen's first run to find what reaches it.
+void addThreadedStates(const syntax::Node &program, ModuleState &ms);
 
 // Adds `invariant pred` to every loop in `body`.
 void addLoopInvariant(syntax::Node &body, const syntax::Node &pred);

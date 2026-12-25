@@ -118,7 +118,9 @@ std::string shadowing(const std::string &n, unsigned cell) {
 // parameters. Their types are compared after lowering.
 bool sameParams(const Node &a, const Node &b) {
   const Node &pa = *a.kids[0], &pb = *b.kids[0];
-  if (pa.kids.size() != pb.kids.size())
+  // The states each takes come after its parameters.
+  if (pa.kids.size() != pb.kids.size() ||
+      sema::statesTaken(a) != sema::statesTaken(b))
     return false;
   for (size_t i = 0; i < pa.kids.size(); ++i)
     if (pa.kids[i]->kind != pb.kids[i]->kind)
@@ -1203,7 +1205,9 @@ struct Session::Impl {
     for (auto &[n, item] : oldItems)
       oldList.push_back(item.get());
     std::vector<std::pair<syntax::SourceLoc, std::string>> stateErrors;
-    StateUse su = rewriteState(
+    sema::ModuleState moduleState;
+    StateUse &su = moduleState.use;
+    su = rewriteState(
         *a.tree, oldList,
         [&](const Node &k) {
           const Segment *seg = segmentAt(a, k.loc.offset);
@@ -1214,6 +1218,34 @@ struct Session::Impl {
       error(a.errors, msg, where(a, loc.line, loc.column));
     if (!a.errors.empty())
       return fail(r, std::move(a.errors));
+    sema::indexStates(moduleState);
+    sema::addThreadedStates(*a.tree, moduleState);
+    // A definition or expression that drops a value whose drop uses state
+    // takes that state too, which only IRGen's first run can tell.
+    irgen::Options::StaticFootprints footprints;
+    auto findFootprints = [&] {
+      footprints = {};
+      mlir::ScopedDiagnosticHandler quiet(
+          &ctx, [](mlir::Diagnostic &) { return mlir::success(); });
+      irgen::Options first;
+      first.embeds = options.embeds;
+      first.source = a.source;
+      first.moduleState = &moduleState;
+      first.collect = &footprints;
+      syntax::Diagnostics ignored;
+      irgen::generate(*a.tree, kFile, ctx, ignored, first);
+      footprints.close();
+    };
+    if (!moduleState.families.empty()) {
+      findFootprints();
+      for (const auto &[symbol, reached] : footprints.footprint) {
+        std::vector<std::string> &uses =
+            su.uses[symbol.substr(0, symbol.find_first_of("(<"))];
+        for (const auto &[state, instance] : reached)
+          if (std::find(uses.begin(), uses.end(), state) == uses.end())
+            uses.push_back(state);
+      }
+    }
     std::set<std::string> stateNames;
     for (const StateDecl &d : su.states) {
       stateNames.insert(d.name);
@@ -1347,6 +1379,13 @@ struct Session::Impl {
     // source (ADR 0046), the combined one the tree was parsed from.
     irOpts.source = a.source;
     irOpts.resolvedEmbeds = &resolvedEmbeds;
+    irOpts.moduleState = &moduleState;
+    if (!moduleState.families.empty()) {
+      // The checks of what running tasks use are new functions.
+      if (!mustRefine.empty())
+        findFootprints();
+      irOpts.footprints = &footprints;
+    }
     mlir::OwningOpRef<mlir::ModuleOp> module =
         irgen::generate(*a.tree, kFile, ctx, gd, irOpts);
     takeDiagnostics(a, gd);

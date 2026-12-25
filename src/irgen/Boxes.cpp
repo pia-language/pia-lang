@@ -8,6 +8,7 @@
 #include <tuple>
 #include <vector>
 
+#include "sema/State.h"
 #include "support/Cat.h"
 #include "syntax/Interfaces.h"
 #include "syntax/Lexer.h"
@@ -1648,30 +1649,18 @@ droppedTypes(const Node &program,
     if (item->kind != NodeKind::LetItem || item->text != "drop" ||
         item->kids.empty() || item->kids[0]->kind != NodeKind::Params)
       continue;
-    // Module state (src/sema/State.cpp) has put a `borrowed inout mutable
-    // [s; 1]` parameter before the others for each state the drop uses.
     const Node &ps = *item->kids[0];
-    size_t states = 0;
-    while (states < ps.kids.size() &&
-           ps.kids[states]->kind == NodeKind::Param &&
-           !ps.kids[states]->kids.empty() &&
-           ps.kids[states]->kids[0]->kind == NodeKind::Annot &&
-           ps.kids[states]->kids[0]->kids.size() > 1 &&
-           ps.kids[states]->kids[0]->kids[1]->kind == NodeKind::ArrayType &&
-           hasWord(ps.kids[states]->kids[0]->kids[0]->text, "inout"))
-      ++states;
-    if (ps.kids.size() != states + 1 ||
-        ps.kids[states]->kind != NodeKind::Param ||
-        ps.kids[states]->kids.empty())
+    if (ps.kids.size() != 1 || ps.kids[0]->kind != NodeKind::Param ||
+        ps.kids[0]->kids.empty())
       continue;
-    const Node &annot = *ps.kids[states]->kids[0];
+    const Node &annot = *ps.kids[0]->kids[0];
     if (annot.kind != NodeKind::Annot || annot.kids.size() < 2 ||
         annot.kids[1]->kind != NodeKind::TypeName)
       continue;
     if (!hasWord(annot.kids[0]->text, "moved"))
       continue;
     out.insert(annot.kids[1]->text);
-    if (states > 0 && stateful)
+    if (stateful && !sema::statesTaken(*item).empty())
       (*stateful)[annot.kids[1]->text] = item.get();
   }
   return out;
@@ -2100,9 +2089,8 @@ void expandErasedBoxes(
         if (d == statefulDrops.end())
           continue;
         std::string states;
-        const Node &ps = *d->second->kids[0];
-        for (size_t i = 0; i + 1 < ps.kids.size(); ++i)
-          append(states, i ? ", '" : "'", ps.kids[i]->text, "'");
+        for (const std::string &state : sema::statesTaken(*d->second))
+          append(states, states.empty() ? "'" : ", '", state, "'");
         std::string message;
         append(message, "a box over '", c, "' holds a '", t,
                "', whose drop uses the module state ", states,
