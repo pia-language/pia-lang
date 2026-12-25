@@ -391,6 +391,9 @@ interface SparseHashes = sig
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (filled bs (64 * len bs) + 1) (Pia.Math.Cost.sadd 4 (cw ks x))) (Pia.Math.Cost.sadd 3 (hc x))
   (** The probe's walk from x's bucket b: x's slot, or the first empty slot on from b, round the end. Each step costs a compare, so the walk costs one step of 1 + hc x per entry, and one more for the empty slot that ends it. *)
   (** One step of the probe's walk on calls: full_at, place and the compare, within one more scan step. *)
+  let lemma shift_call : (a : usize) -> (w : usize) -> (s : usize) -> unit
+    requires s <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a 1) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 13 w))
+    ensures s <= Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd 14 (Pia.Math.Cost.sadd 1 w))
   let lemma walk_iter : (a : usize) -> (w : usize) -> (s : usize) -> unit
     requires s <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a 1) w
     ensures s <= Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd 1 w)
@@ -2613,6 +2616,11 @@ let lemma based (n : usize) (bs : [u64]) (ids : [u32]) (j : usize) : unit
 let probe (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (bs : [u64]) (ids : [u32]) (m : usize) (x : k) : usize
 = walk ks bs ids m x (bucket_of (hash x) m)
 
+(* One step of shift_run's walk on calls, the test and shift_step, fits
+   one more step of its arc. *)
+let lemma shift_call (a : usize) (w : usize) (s : usize) : unit
+= ()
+
 (* One step of the probe's walk on iterations fits one more scan step. *)
 let lemma walk_iter (a : usize) (w : usize) (s : usize) : unit
 = Pia.Math.Cost.sadd_assoc a 1 w
@@ -3101,6 +3109,8 @@ let shift_run (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed in
      unit_full (old ks) bs ids 0 14 i;
      untouched_at (old ks) ks bs ids p i;
      hole <- shift_step ks vs bs ids m hole i (old ks) p;
+     shift_call (arc (old ks) bs ids 0 14 p i) (hc (kat (old ks) bs ids i)) (spent calls);
+     walk_iter (arc (old ks) bs ids 0 0 p i) (hc (kat (old ks) bs ids i)) (spent iterations);
      c <- c + 1;
      i <- if i + 1 = n then 0 else i + 1)
   done;
