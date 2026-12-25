@@ -56,8 +56,13 @@ class ReplTest(unittest.TestCase):
         code = "let diff (a : u8) (b : u8) : u8 requires a <= b = b - a"
         s = self.repl.run(code)["stats"]
         self.assertEqual((s["kept"], s["smt"]), (0, 1), s)
+        s = self.repl.run("diff 1 3")["stats"]
+        self.assertEqual((s["kept"], s["smt"]), (1, 1), s)
+        # A cell that does not reach it does not even look at the proof.
         s = self.repl.run("1 + 1")["stats"]
-        self.assertEqual((s["kept"], s["smt"], s["cost"]), (1, 0, 0), s)
+        self.assertEqual((s["kept"], s["smt"], s["cost"]), (0, 0, 0), s)
+        self.assertEqual(kinds(self.repl.run(":type diff"), "type")[0]["type"],
+                         "(a : u8) -> (b : u8) -> u8")
         # A new contract makes a new goal, and the old one is still known.
         s = self.repl.run(":redef " + code.replace("a <= b", "a < b"))["stats"]
         self.assertGreater(s["smt"], 0, s)
@@ -85,6 +90,15 @@ class ReplTest(unittest.TestCase):
             ":redef let inc (a : u8) : u16 = a + 2")["ok"])
         [v] = kinds(self.repl.run("twice 3"), "value")
         self.assertEqual(v["value"], "10")
+
+    # A `drop` runs where a value of its type ends, which no source names.
+    def test_unnamed_drop_is_kept(self):
+        for code in ("let token = type { id : u8 }",
+                     "let drop (t : moved token) : unit requires t.id < 5 = "
+                     "match t with | { id } -> ()"):
+            self.assertTrue(self.repl.run(code)["ok"], code)
+        self.assertFalse(self.repl.run("(let t : token = { id = 7 } in t.id)")["ok"])
+        self.assertTrue(self.repl.run("(let t : token = { id = 3 } in t.id)")["ok"])
 
     # The limit is Z3's resource count, not the clock (#332).
     def test_solver_limit(self):

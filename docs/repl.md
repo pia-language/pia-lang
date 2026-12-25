@@ -398,7 +398,7 @@ Neither is part of the Pia runtime. Compiled programs never contain the session,
 ## Limits
 
 - Each cell parses, lowers and encodes the whole environment again, though it solves only new goals and compiles only what it runs. That is quick for interactive sizes: with 200 one-goal definitions loaded, `1 + 1` takes about 0.15 s.
-- A library whose definitions a session uses is lowered and encoded again with every cell, though its goals are not solved again. Importing `Pia.Mem.HashMap` adds about 0.7 s to each cell, and once a definition uses the map, each cell takes 4 to 10 s ([#1783](https://github.com/pia-language/pia-lang/issues/1783)).
+- A library whose definitions a cell reaches is lowered and encoded again with every such cell, though its goals are not solved again. Importing `Pia.Mem.HashMap` adds about 0.7 s to each cell; a cell that adds a definition, or calls one that uses the map, takes 4 to 10 s ([#1783](https://github.com/pia-language/pia-lang/issues/1783)).
 - A deep recursion that runs in a cell overflows the stack in a background task ([#1784](https://github.com/pia-language/pia-lang/issues/1784)).
 - Values of integer, `bool`, `unit` and record types can be shown. Arrays and slices cannot be returned yet, so they cannot be shown either.
 - Everything [not compiled yet](status.md#known-limitations) is not available in the REPL either.

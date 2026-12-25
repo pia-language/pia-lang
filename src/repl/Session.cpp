@@ -682,6 +682,80 @@ void collectTypeRefs(const Node &n, std::set<std::string> &out) {
     collectTypeRefs(*k, out);
 }
 
+// Every name written in `n`, in whatever role: a call, a field, a type, a
+// concept's requirement, and each part of a qualified name.
+void collectWords(const Node &n, std::set<std::string> &out) {
+  auto add = [&](llvm::StringRef text) {
+    if (text.empty())
+      return;
+    out.insert(text.str());
+    size_t from = 0;
+    auto part = [](char c) {
+      return std::isalnum(static_cast<unsigned char>(c)) || c == '_' ||
+             c == '\'';
+    };
+    for (size_t i = 0; i <= text.size(); ++i)
+      if (i == text.size() || !part(text[i])) {
+        if (i > from)
+          out.insert(text.slice(from, i).str());
+        from = i + 1;
+      }
+  };
+  add(n.text);
+  add(n.flags);
+  for (const NodePtr &k : n.kids)
+    collectWords(*k, out);
+}
+
+// Takes the definitions `may` allows that nothing else in the program names
+// out of it, and returns each with its place, for putBack. What a module
+// wrote, as `imported` says, names a definition of the session's only by a
+// requirement of a concept.
+std::vector<std::pair<size_t, NodePtr>>
+setAside(Node &tree, const std::function<bool(const Node &)> &may,
+         const std::function<bool(const Node &)> &imported) {
+  std::vector<bool> keep(tree.kids.size());
+  std::multimap<std::string, size_t> named;
+  std::vector<size_t> work;
+  for (size_t i = 0; i < tree.kids.size(); ++i)
+    if (may(*tree.kids[i]))
+      named.emplace(tree.kids[i]->text, i);
+    else
+      work.push_back(i);
+  while (!work.empty()) {
+    size_t i = work.back();
+    work.pop_back();
+    if (keep[i])
+      continue;
+    keep[i] = true;
+    const Node &item = *tree.kids[i];
+    if (named.empty() || (imported(item) && !syntax::isConceptItem(item)))
+      continue;
+    std::set<std::string> words;
+    collectWords(item, words);
+    for (const std::string &w : words) {
+      auto [from, to] = named.equal_range(w);
+      for (auto it = from; it != to; ++it)
+        work.push_back(it->second);
+      named.erase(from, to);
+    }
+  }
+  std::vector<std::pair<size_t, NodePtr>> aside;
+  std::vector<NodePtr> kept;
+  for (size_t i = 0; i < tree.kids.size(); ++i)
+    if (keep[i])
+      kept.push_back(std::move(tree.kids[i]));
+    else
+      aside.emplace_back(i, std::move(tree.kids[i]));
+  tree.kids = std::move(kept);
+  return aside;
+}
+
+void putBack(Node &tree, std::vector<std::pair<size_t, NodePtr>> aside) {
+  for (auto &[i, item] : aside)
+    tree.kids.insert(tree.kids.begin() + i, std::move(item));
+}
+
 const char *helpText =
     "Enter Pia code to define things or evaluate expressions, or a command:\n"
     "  :type <expr>      show an expression's type (or a definition's)\n"
@@ -1458,8 +1532,34 @@ struct Session::Impl {
     if (!r.ok)
       return r;
 
-    // Lower the whole environment and the cell, capturing MLIR's own
-    // diagnostics too.
+    // A cell of expressions leaves the environment as it is, and every
+    // definition in it proved when it was made. So the ones the expressions
+    // do not reach are left out: the cell costs what it uses (#1783). What
+    // the language itself looks up, `drop`, always stays.
+    bool onlyEvals =
+        !evals.empty() && mode != Mode::Spawn && replaced.empty() &&
+        forgotten.empty() && !anyTaskRunning() &&
+        std::all_of(items.begin(), items.end(), [](const Item &it) {
+          return it.entry.kind == "expression" && it.entry.names.empty();
+        });
+    std::vector<std::pair<size_t, NodePtr>> aside;
+    if (onlyEvals)
+      aside = setAside(
+          *a.tree,
+          [&](const Node &k) {
+            if (k.kind != NodeKind::LetItem || !k.flags.empty() ||
+                sema::isTypeItem(k) || k.text == "drop" || k.text == "main" ||
+                !(std::isalpha(static_cast<unsigned char>(k.text[0])) ||
+                  k.text[0] == '_'))
+              return false;
+            const Segment *s = segmentAt(a, k.loc.offset);
+            return s && s->entry >= 0 && base[s->entry].kind == "let" &&
+                   base[s->entry].head == k.text;
+          },
+          fromImport);
+
+    // Lower the environment and the cell, capturing MLIR's own diagnostics
+    // too.
     std::vector<Event> mlirErrors;
     mlir::ScopedDiagnosticHandler handler(&ctx, [&](mlir::Diagnostic &diag) {
       if (diag.getSeverity() == mlir::DiagnosticSeverity::Error)
@@ -1467,43 +1567,54 @@ struct Session::Impl {
               whereOf(a, verify::formatLoc(diag.getLocation())));
       return mlir::success();
     });
-    syntax::Diagnostics gd;
-    resolvedEmbeds.clear();
-    irgen::Options irOpts;
-    irOpts.embeds = options.embeds;
-    // A box over a concept copies its requirements' contracts from the
-    // source (ADR 0046), the combined one the tree was parsed from.
-    irOpts.source = a.source;
-    irOpts.resolvedEmbeds = &resolvedEmbeds;
-    irOpts.checkImportsOnUse = true;
-    // As piac does: a first run finds the instances each function reaches,
-    // and the second gives it their buffers.
-    irgen::Options::StaticFootprints footprints;
-    std::set<std::string> hiddenParams = stateNames;
-    if (!statics.families.empty()) {
-      irOpts.moduleState = &statics;
-      irgen::Options first = irOpts;
-      first.collect = &footprints;
-      first.resolvedEmbeds = nullptr;
-      syntax::Diagnostics ignored;
-      irgen::generate(*a.tree, kFile, ctx, ignored, first);
+    std::set<std::string> hiddenParams;
+    mlir::OwningOpRef<mlir::ModuleOp> module;
+    auto lower = [&] {
+      syntax::Diagnostics gd;
+      resolvedEmbeds.clear();
+      irgen::Options irOpts;
+      irOpts.embeds = options.embeds;
+      // A box over a concept copies its requirements' contracts from the
+      // source (ADR 0046), the combined one the tree was parsed from.
+      irOpts.source = a.source;
+      irOpts.resolvedEmbeds = &resolvedEmbeds;
+      irOpts.checkImportsOnUse = true;
+      // As piac does: a first run finds the instances each function reaches,
+      // and the second gives it their buffers.
+      irgen::Options::StaticFootprints footprints;
+      hiddenParams = stateNames;
+      if (!statics.families.empty()) {
+        irOpts.moduleState = &statics;
+        irgen::Options first = irOpts;
+        first.collect = &footprints;
+        first.resolvedEmbeds = nullptr;
+        syntax::Diagnostics ignored;
+        irgen::generate(*a.tree, kFile, ctx, ignored, first);
+        mlirErrors.clear();
+        footprints.close();
+        irOpts.footprints = &footprints;
+        for (const auto &[fn, instances] : footprints.footprint)
+          for (const auto &instance : instances)
+            hiddenParams.insert(instance.first);
+      }
+      module = irgen::generate(*a.tree, kFile, ctx, gd, irOpts);
+      takeDiagnostics(a, gd);
+      // A lowering's MLIR is checked here, although the JIT runs the body
+      // (ADR 0065, step 2).
+      if (module && a.errors.empty())
+        (void)codegen::checkLowerings(*module);
+      for (Event &e : mlirErrors)
+        a.errors.push_back(std::move(e));
       mlirErrors.clear();
-      footprints.close();
-      irOpts.footprints = &footprints;
-      for (const auto &[fn, instances] : footprints.footprint)
-        for (const auto &instance : instances)
-          hiddenParams.insert(instance.first);
+    };
+    lower();
+    if (!aside.empty() && (!module || !a.errors.empty())) {
+      // Say what is wrong as seen with the whole environment.
+      putBack(*a.tree, std::move(aside));
+      aside.clear();
+      a.errors.clear();
+      lower();
     }
-    mlir::OwningOpRef<mlir::ModuleOp> module =
-        irgen::generate(*a.tree, kFile, ctx, gd, irOpts);
-    takeDiagnostics(a, gd);
-    // A lowering's MLIR is checked here, although the JIT runs the body
-    // (ADR 0065, step 2).
-    if (module && a.errors.empty())
-      (void)codegen::checkLowerings(*module);
-    for (Event &e : mlirErrors)
-      a.errors.push_back(std::move(e));
-    mlirErrors.clear();
     if (!a.errors.empty()) {
       std::vector<std::string> changed = replaced;
       changed.insert(changed.end(), forgotten.begin(), forgotten.end());
@@ -1770,26 +1881,29 @@ struct Session::Impl {
       }
     }
 
-    // Commit the definitions; the expressions are not kept.
-    resetStatics(replaced);
-    resetStatics(forgotten);
-    std::vector<Entry> kept;
-    for (size_t i = 0; i < base.size(); ++i)
-      if (!doomed.count(static_cast<int>(i)))
-        kept.push_back(base[i]);
-    // A state that keeps its value keeps the proofs of its initial value.
-    for (const std::string &st : stateNames)
-      if (!cellStates.count(st) && this->proofs.count(st))
-        proofs[st] = this->proofs[st];
-    commit(kept, items, proofs, newTypes, *a.tree);
-    shapes.clear();
-    for (auto &[name, sh] : newShapes)
-      if (!internalName(name))
-        shapes[name] = sh;
-    stateUses.clear();
-    for (auto &[name, u] : su.uses)
-      if (!internalName(name))
-        stateUses[name] = u;
+    // Commit the definitions; the expressions are not kept. With nothing
+    // but expressions there is nothing to commit.
+    if (!onlyEvals) {
+      resetStatics(replaced);
+      resetStatics(forgotten);
+      std::vector<Entry> kept;
+      for (size_t i = 0; i < base.size(); ++i)
+        if (!doomed.count(static_cast<int>(i)))
+          kept.push_back(base[i]);
+      // A state that keeps its value keeps the proofs of its initial value.
+      for (const std::string &st : stateNames)
+        if (!cellStates.count(st) && this->proofs.count(st))
+          proofs[st] = this->proofs[st];
+      commit(kept, items, proofs, newTypes, *a.tree);
+      shapes.clear();
+      for (auto &[name, sh] : newShapes)
+        if (!internalName(name))
+          shapes[name] = sh;
+      stateUses.clear();
+      for (auto &[name, u] : su.uses)
+        if (!internalName(name))
+          stateUses[name] = u;
+    }
     for (auto it = stateSlots.begin(); it != stateSlots.end();)
       if (!stateNames.count(it->first)) {
         // Code may still name the old cell, so it is kept, not freed.
