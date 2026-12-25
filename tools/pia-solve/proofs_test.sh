@@ -43,7 +43,7 @@ PIA_BUILDER_KEY=$(cat "$secret") "$solve" --signer="$id" -o "$work/signed" \
   "$work/goals" || fail "signing pia-solve exited $?"
 # Only proofs are taken; a failed goal is solved again for its
 # counterexample.
-proved=$(cat "$work"/signed/*.verdict | grep -c '^result proved$' || true)
+proved=$("$solve" --show "$work"/signed/*.verdict | grep -c '^result proved$' || true)
 [ "$proved" -gt 0 ] || fail "no goal proved"
 run() { # run <name> <piac> <proofs dir>
   "$2" --verify --verify-stats --proofs="$3" "$file" >"$work/$1.out" 2>&1 || true
@@ -95,7 +95,9 @@ PIA_BUILDER_KEY=$(cat "$work/other.secret") "$piac" --emit=goals \
   --signer="$other" --verify-stats -o "$work/other-goals" "$file" >/dev/null 2>&1 || true
 mkdir -p "$work/changed-goals"
 for m in "$work"/goals/*.manifest; do
-  sed 's/^goal \(.\)/goal 0\1/' "$m" >"$work/changed-goals/$(basename "$m")"
+  # Byte 100 is in the statement, behind the seal's own first fields.
+  { head -c 99 "$m" && printf '\001' && tail -c +101 "$m"; } \
+    >"$work/changed-goals/$(basename "$m")"
 done
 for dir in unsigned-goals other-goals changed-goals; do
   [ "$(encoded "$dir" "$piac" "$work/$dir")" = "$all" ] || fail "read the $dir manifest"
@@ -114,8 +116,10 @@ as_obj() { # $1: name, $2: file
   PIA_BUILDER_KEY=$(cat "$secret") "$piac" --emit=goals --as-obj \
     --signer="$id" --verify-stats -o "$work/$1-goals" "$2" >/dev/null 2>&1 ||
     fail "$1: piac --emit=goals --as-obj failed"
-  grep -q '^probe-arms 1$' "$work/$1-goals"/*.manifest &&
-    grep -q '^narrow-trust 1$' "$work/$1-goals"/*.manifest ||
+  "$solve" --show "$work/$1-goals"/*.manifest >"$work/$1.manifest.txt" ||
+    fail "$1: pia-solve --show cannot read the manifest"
+  grep -q '^probe-arms 1$' "$work/$1.manifest.txt" &&
+    grep -q '^narrow-trust 1$' "$work/$1.manifest.txt" ||
     fail "$1: the --as-obj manifest does not list goals as --emit=obj does"
   PIA_BUILDER_KEY=$(cat "$secret") "$solve" --signer="$id" \
     -o "$work/$1-signed" "$work/$1-goals" ||

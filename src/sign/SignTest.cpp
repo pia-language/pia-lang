@@ -184,12 +184,12 @@ TEST(Keys, RejectsWrongIdAndAlgorithm) {
 
 } // namespace
 
-// Sealed text (verdicts, manifests): only the exact text, sealed as that
-// kind by a trusted key, comes back.
+// Sealed files (verdicts, manifests): only the exact statement, sealed as
+// that kind by a trusted key, comes back.
 TEST(Seal, RoundTripsAndRefusesTampering) {
   SecretKey key = testKey(7), other = testKey(8);
-  // The text may itself hold lines that look like a seal's.
-  std::string text = "pia-verdict 1\nsigned-by nobody\nresult proved\n";
+  // The statement may hold any bytes.
+  std::string text("PIASEL\0\1 proved \xff", 17);
   std::optional<std::string> sealed = seal("pia-verdict", text, key);
   ASSERT_TRUE(sealed);
   std::vector<PublicKey> trusted{key.publicKey()};
@@ -197,19 +197,36 @@ TEST(Seal, RoundTripsAndRefusesTampering) {
       unseal("pia-verdict", *sealed, trusted);
   ASSERT_TRUE(back);
   EXPECT_EQ(*back, text);
+  std::optional<Sealed> parts = readSeal(*sealed);
+  ASSERT_TRUE(parts);
+  EXPECT_EQ(parts->keyId, key.publicKey().id());
 
   EXPECT_FALSE(unseal("pia-manifest", *sealed, trusted));
   EXPECT_FALSE(unseal("pia-verdict", *sealed, {other.publicKey()}));
   EXPECT_FALSE(unseal("pia-verdict", *sealed, {}));
   EXPECT_FALSE(unseal("pia-verdict", text, trusted));
-  std::string changed = *sealed;
-  changed.replace(changed.find("proved"), 6, "failed");
-  EXPECT_FALSE(unseal("pia-verdict", changed, trusted));
-  // Another trusted key's seal is fine; the signed-by line picks the key.
+  // Another trusted key's seal is fine; the key id picks the key.
   std::optional<std::string> byOther = seal("pia-verdict", text, other);
   ASSERT_TRUE(byOther);
   EXPECT_TRUE(
       unseal("pia-verdict", *byOther, {key.publicKey(), other.publicKey()}));
-  // Text must end in a newline, so the seal's lines stay apart from it.
-  EXPECT_FALSE(seal("pia-verdict", "no newline", key));
+  EXPECT_FALSE(seal("pia-verdict", "", key));
+}
+
+// One encoding: no byte may be changed, dropped or added.
+TEST(Seal, HasOneEncoding) {
+  SecretKey key = testKey(7);
+  std::optional<std::string> sealed = seal("pia-verdict", "proved", key);
+  ASSERT_TRUE(sealed);
+  std::vector<PublicKey> trusted{key.publicKey()};
+  for (std::size_t n = 0; n < sealed->size(); ++n)
+    ASSERT_FALSE(readSeal(std::string_view(*sealed).substr(0, n))) << n;
+  EXPECT_FALSE(readSeal(*sealed + '\0'));
+  // Every byte before the signature, and some of the signature's.
+  std::size_t head = sealed->size() - Signature().size();
+  for (std::size_t i = 0; i < sealed->size(); i += i < head ? 1 : 97) {
+    std::string changed = *sealed;
+    changed[i] = static_cast<char>(changed[i] ^ 1);
+    ASSERT_FALSE(unseal("pia-verdict", changed, trusted)) << i;
+  }
 }

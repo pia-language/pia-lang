@@ -953,7 +953,7 @@ class Expander {
       for (const Node *o : overloads) {
         if (o)
           interp_.pin(overloaded, o);
-        values.push_back(interp_.eval(e));
+        values.push_back(interp_.evalCall(e));
       }
       if (!overloaded.empty())
         interp_.pin(overloaded, nullptr);
@@ -1015,7 +1015,7 @@ class Expander {
     std::vector<NodePtr> items;
     try {
       interp_.setSite(item.loc);
-      ValuePtr v = interp_.eval(call);
+      ValuePtr v = interp_.evalCall(call);
       produced(head.text, item.loc);
       if (v->kind == Value::Kind::List) {
         for (const ValuePtr &e : v->list)
@@ -1255,7 +1255,7 @@ class Expander {
     ValuePtr v;
     try {
       interp_.setSite(by->loc);
-      v = interp_.evalWith(*call, bindings);
+      v = interp_.evalCall(*call, bindings);
       produced(head.text, by->loc);
     } catch (const Deferred &d) {
       diags_.error(by->loc, cat(who, " needs the type '", d.type, "'"));
@@ -1351,7 +1351,7 @@ class Expander {
     ValuePtr v;
     try {
       interp_.setSite(lower->loc);
-      v = interp_.evalWith(e, bindings);
+      v = interp_.evalCall(e, bindings);
       produced(head.text, lower->loc);
     } catch (const Deferred &d) {
       diags_.error(lower->loc, cat(who, " needs the type '", d.type, "'"));

@@ -1,0 +1,46 @@
+(* The names of a metaprogram's builtins are not reserved. In a call the
+   program writes, a name is the program's item before it is a builtin
+   (#1829): `place`, `reverse` and `range` here are the functions below, also in a
+   list, in a lambda and as an overload, and `filter 3` runs the function.
+   In a metaprogram's body, `reverse` is still the builtin, and so is
+   `length`, which the program does not define.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let place (x : u8) : u8 = x
+
+let reverse (x : u8) : u8 = x
+let reverse (x : u16) : u16 = x
+
+let filter (x : u8) : u8 = 9
+
+let range (x : u8) (y : u8) : u8 = x
+
+let meta constant (n : string) (v : int) : item = `( let $n : u8 = $v )
+
+(* A constant per function, `place_k`, with the number of its parameters. *)
+let meta small (f : syntax) : item
+= let n = concat (symbol f) "_k" in
+  `( let $n : u8 = $(length (params_of f)) )
+let meta params_of (f : syntax) : list = param_types f
+
+let meta each (fs : list) : list = map small (reverse fs)
+
+let meta with_fn (g : syntax) : item = small (g 0)
+
+small place
+each [filter]
+small reverse
+constant "ran" (filter 3)
+constant "size" (length [1; 2])
+with_fn (let (x) => same range)
+let meta same (f : syntax) : syntax = f
+
+let check () : unit
+  ensures place_k = 1 && filter_k = 1 && range_k = 2 && ran = 9 && size = 2
+  ensures reverse_u8_k = 1 && reverse_u16_k = 1
+= ()
+
+(*
+// CHECK-NOT: failed
+// CHECK: 0 failed, 0 skipped
+*)

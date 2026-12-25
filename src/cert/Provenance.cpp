@@ -1,6 +1,7 @@
 // Signed module statements and envelopes (Provenance.h, ADR 0111 step 2).
 
 #include "cert/Provenance.h"
+#include "support/Frame.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -17,6 +18,10 @@
 #include "llvm/Support/raw_ostream.h"
 
 namespace pia::cert {
+
+using frame::putField;
+using frame::putU32;
+
 namespace {
 
 constexpr std::string_view kStatementHeader = "pia-module 1";
@@ -91,44 +96,6 @@ std::string symbolName(const llvm::object::ObjectFile &file,
     return "?";
   return "#" + sectionName(file, **sec);
 }
-
-void putU32(std::string &out, std::size_t n) {
-  for (int shift = 24; shift >= 0; shift -= 8)
-    out.push_back(static_cast<char>((n >> shift) & 0xff));
-}
-
-void putField(std::string &out, std::string_view field) {
-  putU32(out, field.size());
-  out.append(field);
-}
-
-// Reads the envelope's fields in order, refusing to run past its end.
-struct Reader {
-  std::string_view rest;
-  bool ok = true;
-
-  std::uint32_t u32() {
-    if (rest.size() < 4) {
-      ok = false;
-      return 0;
-    }
-    std::uint32_t n = 0;
-    for (int i = 0; i < 4; ++i)
-      n = (n << 8) | static_cast<unsigned char>(rest[i]);
-    rest.remove_prefix(4);
-    return n;
-  }
-  std::string_view bytes(std::size_t n) {
-    if (!ok || rest.size() < n) {
-      ok = false;
-      return {};
-    }
-    std::string_view out = rest.substr(0, n);
-    rest.remove_prefix(n);
-    return out;
-  }
-  std::string_view field() { return bytes(u32()); }
-};
 
 } // namespace
 
@@ -260,7 +227,7 @@ std::optional<Envelope> decodeEnvelope(std::string_view bytes,
     error = "not a Pia signature envelope";
     return std::nullopt;
   }
-  Reader r{bytes.substr(kEnvelopeMagic.size())};
+  frame::Reader r{bytes.substr(kEnvelopeMagic.size())};
   Envelope e;
   e.statement = std::string(r.field());
   std::uint32_t count = r.u32();
