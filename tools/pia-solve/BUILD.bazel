@@ -168,4 +168,5 @@ sh_test(
     ("compiled", "//tests/verify:arena.pia"),
     ("generic", "//tests/verify:generic_calls.pia"),
     ("guarded", ":testdata/guarded_spec.pia"),
+    ("local", "//tests/verify:arena.pia"),
 ]]
