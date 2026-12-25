@@ -8,7 +8,7 @@
 *)
 @trusted
 
-let theory Counter = sig
+let theory Counter @allow(trivial_model) = sig
   let sort counter
   let spec value : (c : counter) -> u8
   let axiom value_small (c : counter) ensures value c <= 100
