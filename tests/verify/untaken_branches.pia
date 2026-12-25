@@ -1,0 +1,85 @@
+(* What code computes in a branch not taken lies outside its type: at k = 0
+   the `k - 1` of `if k = 0 then 0 else k - 1` is -1, though a u8. The
+   encoding is exact there, so a fact it asserts on every path must hold of
+   -1 too. Each postcondition named `..._wrong` is false at k = 0 and used to
+   be proved, since a fact about the other branch, such as `0 <= (k - 1) % 3`
+   or a callee's `result = x`, had no value to be true of (#1843). Each has a
+   twin that holds.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let rem_wrong (k : u8) : u8 ensures k > 0 = if k = 0 then 0 else (k - 1) % 3
+let div_wrong (k : u8) : u8 ensures k > 0 = if k = 0 then 0 else (k - 1) / 3
+let rem_right (k : u8) : u8 ensures result < 3 = if k = 0 then 0 else (k - 1) % 3
+let div_right (k : u8) : u8 ensures 3 * result <= k = if k = 0 then 0 else (k - 1) / 3
+
+(* A call, by the callee's contract and by its value. *)
+let id (x : u8) : u8 ensures result = x = x
+let call_wrong (k : u8) : u8 ensures k > 0 = if k = 0 then 0 else id (k - 1)
+let call_right (k : u8) : u8 ensures k > 0 ==> result = k - 1 = if k = 0 then 0 else id (k - 1)
+
+(* A spec function in the callee's contract, and in a contract. *)
+let spec same (x : u8) : u8 = x
+let spec_id (x : u8) : u8 ensures result = same x = x
+let ensures_wrong (k : u8) : u8 ensures k > 0 = if k = 0 then 0 else spec_id (k - 1)
+let ensures_right (k : u8) : u8 ensures k > 0 ==> result = same (k - 1) = if k = 0 then 0 else spec_id (k - 1)
+let lemma contract_wrong (k : u8) : unit ensures k > 0 || same (k - 1) = 9 = ()
+let lemma left_wrong (k : u8) : unit ensures id (k - 1) = 9 || k > 0 = ()
+let lemma contract_right (k : u8) : unit ensures k = 0 || same (k - 1) = k - 1 = ()
+
+(* A slice's length. *)
+let spec size (a : [u8]) : usize = len a
+let sized (a : [u8]) : unit ensures size a >= 0 = ()
+let slice_wrong (k : usize) (a : [u8]) : unit ensures k > 0 = if k = 0 || k > len a then () else sized a.[0 .. k - 1]
+let slice_right (k : usize) (a : [u8]) : usize ensures result <= k = if k = 0 || k > len a then 0 else len a.[0 .. k - 1]
+
+(* An element stored, read back in code and by a spec function. *)
+let spec at (a : [u8]) (i : usize) : u8 requires i < len a = a.[i]
+let read (a : [u8]) : unit requires len a > 0 ensures at a 0 >= 0 = ()
+let store_wrong (k : u8) (a : inout mutable [u8]) : u8 requires len a > 0 ensures k > 0 = if k = 0 then 0 else (a.[0] <- k - 1; a.[0])
+let stored_wrong (k : u8) (a : inout mutable [u8]) : unit requires len a > 0 ensures k > 0 = if k = 0 then () else (a.[0] <- k - 1; read a)
+let store_right (k : u8) (a : inout mutable [u8]) : unit requires len a > 0 ensures k > 0 ==> a.[0] = k - 1 = if k = 0 then () else a.[0] <- k - 1
+
+(* A divisor, and signed operands. *)
+let divisor_wrong (k : u8) : u8 ensures k >= 2 = if k <= 2 then 0 else 200 % (k - 2)
+let id_i8 (x : i8) : i8 ensures result = x = x
+let signed_wrong (k : i8) : i8 ensures k > -128 = if k = -128 then 0 else id_i8 (k - 1)
+
+(* A field of a variant. *)
+let opt = type
+  | None
+  | Some of u8
+
+let spec value (o : opt) : u8 = match o with | None -> 0 | Some x -> x
+let look (o : opt) : unit ensures value o >= 0 = ()
+let variant_wrong (k : u8) : unit ensures k > 0 = if k = 0 then () else look (Some (k - 1))
+
+(* What a loop carries in, where its invariant is claimed on entry. *)
+let invariant_wrong (k : u8) : unit ensures k > 0
+= if k = 0 then ()
+  else (
+    let i : mutable u8 = k - 1 in
+    while i > 3 invariant i % 3 < 3 decreases i do i <- i - 1 done)
+let spec_invariant_wrong (k : u8) : unit ensures k > 0
+= if k = 0 then ()
+  else (
+    let i : mutable u8 = k - 1 in
+    while i > 3 invariant same i >= 0 decreases i do i <- i - 1 done)
+
+(* The false ones, and only those.
+// CHECK: untaken_branches.pia:11:29: failed: the postcondition holds
+// CHECK: untaken_branches.pia:12:29: failed: the postcondition holds
+// CHECK: untaken_branches.pia:18:30: failed: the postcondition holds
+// CHECK: untaken_branches.pia:24:33: failed: the postcondition holds
+// CHECK: untaken_branches.pia:26:42: failed: the postcondition holds
+// CHECK: untaken_branches.pia:27:38: failed: the postcondition holds
+// CHECK: untaken_branches.pia:33:47: failed: the postcondition holds
+// CHECK: untaken_branches.pia:39:75: failed: the postcondition holds
+// CHECK: untaken_branches.pia:40:78: failed: the postcondition holds
+// CHECK: untaken_branches.pia:44:33: failed: the postcondition holds
+// CHECK: untaken_branches.pia:46:32: failed: the postcondition holds
+// CHECK: untaken_branches.pia:55:35: failed: the postcondition holds
+// CHECK: untaken_branches.pia:58:37: failed: the postcondition holds
+// CHECK: untaken_branches.pia:63:42: failed: the postcondition holds
+// CHECK: 55 proved, 14 failed, 0 skipped
+*)

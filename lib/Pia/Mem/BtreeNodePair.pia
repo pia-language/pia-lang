@@ -89,6 +89,10 @@ interface BtreeNodePairs = sig
     requires forall (e in 0 .. 4294967296). (m * 8 <= e && e < m * 8 + 8) || vb.[e] = va.[e]
     requires forall (e in m * 8 .. m * 8 + 4). kb.[e] = ka.[e - m * 8 + l * 8 + 4] && vb.[e] = va.[e - m * 8 + l * 8 + 4]
     ensures pairs_all ka va ca la kb vb cb lb && pairs_all kb vb cb lb ka va ca la
+  (** Slot j of leaf l is element l * 8 + j. *)
+  let lemma slot_parts : (l : usize) -> (j : usize) -> unit
+    requires l < 536870912 && j < 8
+    ensures (l * 8 + j) / 8 = l && (l * 8 + j) % 8 = j
   (** x, with its value, went into leaf l at q, the keys from q up moving up one: every other pair stays, both ways. *)
   let lemma but_put : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : [k]) -> (va : [v]) -> (ca : [usize]) -> (la : [bool]) -> (kb : [k]) -> (vb : [v]) -> (cb : [usize]) -> (l : usize) -> (q : usize) -> (x : k) -> unit
     requires len ca = 536870912 && len ka = 4294967296 && len va = len ka && len la = len ca && len vb = len ka && len kb = len ka && len cb = len ca
@@ -636,6 +640,10 @@ let lemma all_split (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) 
     else ()
   done
 
+(* Apart from any map: a division beside one is slow. *)
+let lemma slot_parts (l : usize) (j : usize) : unit
+= ()
+
 (* x, with its value, went into leaf l at q, the keys from q up moving up one: every other pair stays, both ways. *)
 let lemma but_put (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (va : [v]) (ca : [usize]) (la : [bool]) (kb : [k]) (vb : [v]) (cb : [usize]) (l : usize) (q : usize) (x : k) : unit
   with pairs_but
@@ -664,8 +672,10 @@ let lemma but_put (k : type where Pia.Core.Order.Ord k) (v : type) (ka : [k]) (v
     if la.[n] && i < cb.[n] && Pia.Mem.Map.equiv kb.[s] x = false then (
       if n = l && q < i then (
         let t = s - 1 in
-        assert (t / 8 = l && t % 8 = i - 1 && l * 8 + (i - 1) + 1 = s && l * 8 + (i - 1) = t);
         let j = i - 1 in
+        assert (l * 8 + j + 1 = s && l * 8 + j = t);
+        slot_parts l j;
+        assert (t / 8 = l && t % 8 = j);
         assert (j < ca.[l] && q <= j);
         assert (kb.[l * 8 + j + 1] = ka.[l * 8 + j] && vb.[l * 8 + j + 1] = va.[l * 8 + j]);
         assert (la.[t / 8] && t % 8 < ca.[t / 8] && ka.[t] = kb.[s] && va.[t] = vb.[s]))
