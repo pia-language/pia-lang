@@ -1425,6 +1425,8 @@ let lemma least_ok (k : type where Pia.Core.Order.Ord k) (keys : [k]) (cnt : [us
     let b = least_in keys cnt llive x past (n - 1) in
     (* A goal for each kind of step, so the solver need not split on
        the if in the postcondition itself. *)
+    let q = n - 1 in
+    assert (q / 8 < len cnt && q % 8 < 8);
     if past then (
       if llive.[(n - 1) / 8] && (n - 1) % 8 < cnt.[(n - 1) / 8] && less x keys.[n - 1] && (b >= len keys || less keys.[n - 1] keys.[b])
       then assert (least_in keys cnt llive x past n = n - 1)

@@ -194,4 +194,19 @@ run 0 build
 printf 'abcd' >src/Plain/notes.txt
 run 0 build
 says "1 module, 0 compiled"
+cd ..
+
+# A key that its owner minted signs in place of one that coal makes.
+export COAL_HOME="$work/minted"
+mkdir -p "$COAL_HOME/key"
+pia-cert keygen --name=acme "$COAL_HOME/key/local.secret" "$COAL_HOME/key/local.pub" >/dev/null
+id=$(sed -n 's/^id //p' "$COAL_HOME/key/local.pub")
+run 0 new minted
+cd minted
+run 0 run
+says "1 module, 1 compiled"
+! grep -q "made this machine's key" "$work/log" || fail "coal made a key beside the minted one"
+[ "$(sed -n 's/^id //p' "$COAL_HOME/key/local.pub")" = "$id" ] || fail "coal replaced the minted key"
+pia-cert dump "$COAL_HOME"/modules/*.o >"$work/log"
+says "signer $id"
 echo "ok"
