@@ -577,8 +577,12 @@ struct HavocOthersLowering
       return mlir::failure();
     Value iv = adaptor.getIv().front();
     Value owner = op.getOwner() ? adaptor.getOwner().front() : Value();
-    for (Value b : adaptor.getBuffer())
-      make<contract::HavocOthersOp>(rw, op.getLoc(), b, iv, owner)
+    // `pia.written` names the buffer `iv` holds the new contents of, so
+    // each field's buffer is written from the same field's (#1735).
+    bool written = op->hasAttr("pia.written");
+    for (auto [k, b] : llvm::enumerate(adaptor.getBuffer()))
+      make<contract::HavocOthersOp>(rw, op.getLoc(), b,
+                                    written ? adaptor.getIv()[k] : iv, owner)
           ->setAttrs(op->getAttrDictionary());
     rw.eraseOp(op);
     return mlir::success();

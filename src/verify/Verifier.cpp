@@ -2992,6 +2992,13 @@ public:
       return true;
     }
     if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
+        h && h->hasAttr("pia.written")) {
+      if (chosen_.contains(rootOf(h.getBuffer())))
+        refuseChosenWrite(op);
+      writtenByLambda(h.getBuffer(), h.getIv());
+      return true;
+    }
+    if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
         h && h->hasAttr("pia.lent")) {
       // A loan whose lender a `@keeps` call may have written: its storage
       // is kept, so its length stands, but every element is unknown (ADR
@@ -3835,6 +3842,51 @@ public:
       return implies(outside, same);
     }));
     return r;
+  }
+
+  // A lambda wrote the slice `buffer` in place, and its closure's field,
+  // the slice `now`, says what it holds after the call (#1735): the
+  // elements and the length of `now`, with the rest of the storage
+  // `buffer` views as it was.
+  void writtenByLambda(Value buffer, Value now) {
+    Value root = rootOf(buffer), from = rootOf(now);
+    if (!arrays_.count(root))
+      return;
+    Value off = views_.lookup(buffer), len = lengths_.lookup(buffer);
+    Value arr = from == now ? arrays_.lookup(from) : Value();
+    if (arr && arr.getType() != arrays_[root].getType())
+      arr = Value();
+    if (Value held = lengths_.lookup(now); held && len)
+      assume(eq(held, len));
+    bool faced = faces_.count(root) || facesOfBytes_.count(root);
+    if (faced || (buffer != root && !(off && len))) {
+      havocArray(root);
+      return;
+    }
+    Value inner = arr ? innerLengths_.lookup(from) : Value();
+    if (buffer == root) {
+      havocArray(root);
+      if (arr)
+        setArray(root, arr);
+      if (inner && innerLengths_.count(root))
+        innerLengths_[root] = inner;
+      return;
+    }
+    Value after = writtenThrough(arrays_[root], off, len);
+    if (arr) {
+      using P = mlir::smt::BVCmpPredicate;
+      Type elem = mlir::cast<mlir::smt::ArrayType>(arr.getType()).getRangeType();
+      assume(forallIndex([&](Value j) {
+        Value in = andOf(cmp(P::sge, j, bv(0)), cmp(P::slt, j, len));
+        return implies(
+            in, eq(create<mlir::smt::ArraySelectOp>(elem, after,
+                                                    bvBin("add", off, j)),
+                   create<mlir::smt::ArraySelectOp>(elem, arr, j)));
+      }));
+    }
+    setArray(root, after);
+    if (innerLengths_.count(root))
+      innerLengths_[root] = declare(innerLengths_[root].getType(), "", false);
   }
 
   // The value semantics shared by the forward walk and demand encoding.

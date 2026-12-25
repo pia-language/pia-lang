@@ -1,0 +1,171 @@
+(* A lambda that writes a buffer it captures (#1735). A borrowed function
+   reference is two words, so what its lambda captures has to be compared
+   with the call's other arguments when the call is made: the callee is
+   proved with each buffer its own. And after any call that runs a lambda,
+   named or passed, every view of what it wrote has to see the write.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let run (f : borrowed (u64 -> u64)) : u64 = f 0
+let run_writing (f : inout u64 -> u64) : u64 = f 0
+
+let poke (xs : inout mutable [u64]) (f : borrowed (u64 -> u64)) : u64
+  requires len xs = 2
+  ensures len xs = 2 && result = 1
+= xs.[0] <- 1;
+  let _ = f 0 in
+  xs.[0]
+
+let peek (xs : [u64]) (f : borrowed (u64 -> u64)) : u64
+  requires len xs = 2
+  ensures result = xs.[0]
+= let _ = f 0 in
+  xs.[0]
+
+(* The call and the lambda write one buffer.
+   CHECK: lambda_writes.pia:[[@LINE+5]]:{{[0-9]+}}: failed: the argument for 'xs' of 'poke' and 'xs', which the lambda for 'f' captures, do not overlap
+*)
+let writes_both (xs : inout mutable [u64]) : u64
+  requires len xs = 2
+= poke xs (let [inout xs] (i : u64) : u64 =>
+             (if len xs > 0 then xs.[0] <- 2; 0))
+
+(* The lambda reads what the call writes.
+   CHECK: lambda_writes.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the argument for 'xs' of 'poke' and 'xs', which the lambda for 'f' captures, do not overlap
+*)
+let reads (xs : inout mutable [u64]) : u64 requires len xs = 2
+= poke xs (let [borrowed xs] (i : u64) : u64 =>
+             if len xs > 0 then xs.[0] else 0)
+
+(* The lambda writes what the call only reads.
+   CHECK: lambda_writes.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the argument for 'xs' of 'peek' and 'xs', which the lambda for 'f' captures, do not overlap
+*)
+let writes_read (xs : inout mutable [u64]) : u64 requires len xs = 2
+= peek xs (let [inout xs] (i : u64) : u64 =>
+             (if len xs > 0 then xs.[0] <- 2; 0))
+
+(* Two views of one buffer that overlap.
+   CHECK: lambda_writes.pia:[[@LINE+6]]:{{[0-9]+}}: failed: the argument for 'xs' of 'poke' and 'b', which the lambda for 'f' captures, do not overlap
+*)
+let overlap (xs : inout mutable [u64]) : u64 requires len xs = 4
+= let a : mutable = xs.[0 .. 2] in
+  let b : mutable = xs.[1 .. 3] in
+  poke a (let [inout b] (i : u64) : u64 =>
+            (if len b > 0 then b.[0] <- 2; 0))
+
+(* The lambda writes through a view: what lent it was written.
+   CHECK: lambda_writes.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let lender (xs : inout mutable [u64]) : u64
+  requires len xs = 2
+  ensures result = 7
+= xs.[0] <- 7;
+  let s : mutable = xs.[0 .. 1] in
+  let _ = run (let [inout s] (i : u64) : u64 =>
+                 (if len s > 0 then s.[0] <- 2; 0)) in
+  xs.[0]
+
+(* CHECK: lambda_writes.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let local_lender (n : u64) : u64
+  ensures result = 7
+= let a : mutable [u64; 2] = [7; 7] in
+  let s : mutable = a.[0 .. 1] in
+  let _ = run (let [inout s] (i : u64) : u64 =>
+                 (if len s > 0 then s.[0] <- 2; 0)) in
+  a.[0]
+
+(* The same in a loop.
+   CHECK: lambda_writes.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let looped (xs : inout mutable [u64]) (n : u64) : u64
+  requires len xs = 2
+  ensures result = 7
+= xs.[0] <- 7;
+  let s : mutable = xs.[0 .. 1] in
+  for i in 0 .. n do
+    let _ = run (let [inout s] (i : u64) : u64 =>
+                   (if len s > 0 then s.[0] <- 2; 0)) in
+    ()
+  done;
+  xs.[0]
+
+(* The lambda writes the buffer a view is of.
+   CHECK: lambda_writes.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let view (xs : inout mutable [u64]) : u64
+  requires len xs = 2
+  ensures result = 7
+= xs.[0] <- 7;
+  let s = xs.[0 .. 1] in
+  let _ = run (let [inout xs] (i : u64) : u64 =>
+                 (if len xs > 0 then xs.[0] <- 2; 0)) in
+  s.[0]
+
+(* After the lambda has run, a view and its buffer are still one storage.
+   CHECK: lambda_writes.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let still_one (xs : inout mutable [u64]) : u64
+  requires len xs = 2
+  ensures result = 7
+= let s : mutable = xs.[0 .. 1] in
+  let _ = run (let [inout xs] (i : u64) : u64 =>
+                 (if len xs > 0 then xs.[0] <- 2; 0)) in
+  s.[0] <- 7;
+  xs.[0] <- 3;
+  s.[0]
+
+(* CHECK: lambda_writes.pia:[[@LINE+4]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let still_one_writing (xs : inout mutable [u64]) : u64
+  requires len xs = 2
+  ensures result = 7
+= let s : mutable = xs.[0 .. 1] in
+  let _ = run_writing (let [inout xs] (i : u64) : u64 =>
+                         (if len xs > 0 then xs.[0] <- 2; 0)) in
+  s.[0] <- 7;
+  xs.[0] <- 3;
+  s.[0]
+
+(* CHECK-NOT: failed:
+*)
+
+(* Both only read. *)
+let reads_both (xs : [u64]) : u64
+  requires len xs = 2
+= peek xs (let [borrowed xs] (i : u64) : u64 =>
+             if len xs > 0 then xs.[0] else 0)
+
+(* Buffers of their own, and two halves of one. *)
+let apart (xs : inout mutable [u64]) (ys : inout mutable [u64]) (n : u64) : u64
+  requires len xs = 2 && len ys = 2
+  ensures result = 1
+= let c : mutable u64 = 0 in
+  poke xs (let [inout ys, n, inout c] (i : u64) : u64 =>
+             (c <- n; if len ys > 0 then ys.[0] <- 2; 0))
+
+let halves (xs : inout mutable [u64]) : u64
+  requires len xs = 4
+  ensures result = 1
+= let a : mutable = xs.[0 .. 2] in
+  let b : mutable = xs.[2 .. 4] in
+  poke a (let [inout b] (i : u64) : u64 =>
+            (if len b > 0 then b.[0] <- 2; 0))
+
+(* What the lambda's view does not cover is as it was, and a buffer the
+   lambda wrote keeps its length. *)
+let around (xs : inout mutable [u64]) : u64
+  requires len xs = 3
+  ensures len xs = 3 && result = 7
+= xs.[2] <- 7;
+  let s : mutable = xs.[0 .. 2] in
+  let _ = run (let [inout s] (i : u64) : u64 =>
+                 (if len s > 0 then s.[0] <- 2; 0)) in
+  xs.[2]
+
+let kept_length (xs : inout mutable [u64]) : u64
+  requires len xs = 2
+  ensures len xs = 2
+= let _ = run (let [inout xs] (i : u64) : u64 =>
+                 (if len xs > 0 then xs.[0] <- 2; 0)) in
+  xs.[1]

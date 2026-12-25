@@ -92,6 +92,9 @@ def Contract_HavocOthersOp : Contract_Op<"havoc_others"> {
     `spread`'s `ensures` is proved whatever the other iterations write.
     Iteration `iv` owns cell `c` when `owner[c] = iv`, or, without an
     owner, when `c = iv`.
+
+    With `pia.written`, a lambda wrote the slice `buffer` in place, and
+    `iv` is a slice that holds its elements after the call.
   }];
   let arguments = (ins AnyType:$buffer, AnyType:$iv, Optional<AnyType>:$owner);
   let assemblyFormat = "$buffer `,` $iv (`by` $owner^)? attr-dict `:` type($buffer) `,` type($iv) (`,` type($owner)^)?";
