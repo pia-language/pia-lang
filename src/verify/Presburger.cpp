@@ -548,7 +548,240 @@ private:
       // Otherwise t is only known to lie in its sort's range: weaker, sound.
       return Lin::var(t);
     }
+    if (mlir::isa<smt::ApplyFuncOp, smt::ArraySelectOp>(op))
+      return appTerm(op, v);
     return opaque(v);
+  }
+
+  // An application whose arguments choose, `f (ite c a b)`, is the choice of
+  // the applications, `ite c (f a) (f b)`, which holds of any function: a
+  // record merged where two paths meet, such as a table that a branch may
+  // have rebuilt, is passed to the specs of its fields in every fact after
+  // the merge, while the facts from before it name the fields themselves.
+  // Each case is the variable of the application to its own arguments, the
+  // same variable wherever those arguments recur, so the facts meet; Z3 does
+  // this by congruence, and without it the stage's problem had a point the
+  // query does not (NodeHash's room). At most kCases cases, else the
+  // application is one unknown, as before.
+  static constexpr unsigned kCases = 8;
+  struct AppCase {
+    Dnf cond;
+    unsigned var;
+  };
+  bool appCases(Operation *app, std::vector<Value> args, Dnf cond,
+                std::vector<AppCase> &out) {
+    for (Value a : args) {
+      auto ite = a.getDefiningOp<smt::IteOp>();
+      if (!ite)
+        continue;
+      Value c = canon(ite.getCond());
+      std::vector<Value> yes = args, no = args;
+      for (size_t i = 0; i < args.size(); ++i)
+        if (auto other = args[i].getDefiningOp<smt::IteOp>())
+          if (canon(other.getCond()) == c) {
+            yes[i] = canon(other.getThenValue());
+            no[i] = canon(other.getElseValue());
+          }
+      return appCases(app, std::move(yes), conjoin(cond, formula(c, true)),
+                      out) &&
+             appCases(app, std::move(no), conjoin(cond, formula(c, false)),
+                      out);
+    }
+    if (out.size() >= kCases || cond.size() > limits_.disjuncts)
+      return false;
+    out.push_back({std::move(cond), appVar(app, args)});
+    return true;
+  }
+
+  // The variable of the application of app's function to args, which an
+  // application of the query with the same arguments shares.
+  unsigned appVar(Operation *app, llvm::ArrayRef<Value> args) {
+    Value v = app->getResult(0);
+    std::vector<const void *> key{app->getName().getAsOpaquePointer(),
+                                  app->getAttrDictionary().getAsOpaquePointer(),
+                                  v.getType().getAsOpaquePointer(), nullptr};
+    for (Value x : args)
+      key.push_back(canon(x).getAsOpaquePointer());
+    unsigned x;
+    bool added = false;
+    if (auto it = shapes_.find(key); it != shapes_.end()) {
+      Value rep = it->second;
+      if (auto o = opaque_.find(rep); o != opaque_.end())
+        return o->second;
+      x = fresh(rangeOfType(v.getType()));
+      opaque_[rep] = x;
+      added = true;
+    } else {
+      auto [slot, isNew] = lifted_.try_emplace(key, 0u);
+      if (isNew)
+        slot->second = fresh(rangeOfType(v.getType()));
+      x = slot->second;
+      added = isNew;
+    }
+    if (added)
+      noteInstance(app, args, x);
+    return x;
+  }
+
+  // Congruence (Ackermann): two applications of one function whose
+  // arguments are equal are equal. Each application's variable is noted
+  // with its arguments; congruence() states, for two that differ only in
+  // a few numeric arguments, that one of those differs or the two are
+  // equal. Z3 has this from its congruence closure; without it, a fact
+  // about `full tags n` meets nothing about `full tags len` where the path
+  // says `n = len`.
+  struct Instance {
+    std::vector<Value> args;
+    unsigned var;
+  };
+  static constexpr unsigned kInstances = 12, kDiffering = 2;
+  void noteInstance(Operation *app, llvm::ArrayRef<Value> args, unsigned x) {
+    std::vector<const void *> key{
+        app->getName().getAsOpaquePointer(),
+        app->getAttrDictionary().getAsOpaquePointer(),
+        app->getResult(0).getType().getAsOpaquePointer()};
+    if (auto a = mlir::dyn_cast<smt::ApplyFuncOp>(app))
+      key.push_back(canon(a.getFunc()).getAsOpaquePointer());
+    else if (!args.empty())
+      key.push_back(canon(args[0]).getAsOpaquePointer()); // a select's array
+    std::vector<Value> canonArgs;
+    for (Value a : args)
+      canonArgs.push_back(canon(a));
+    instances_[key].push_back({std::move(canonArgs), x});
+  }
+
+public:
+  void congruence() {
+    // A copy: reading an argument may note more applications.
+    auto groups = instances_;
+    for (auto &[key, list] : groups) {
+      if (list.size() < 2 || list.size() > kInstances)
+        continue;
+      for (size_t i = 0; i < list.size(); ++i)
+        for (size_t j = i + 1; j < list.size(); ++j) {
+          const Instance &a = list[i], &b = list[j];
+          if (a.args.size() != b.args.size() || a.var == b.var)
+            continue;
+          Dnf d;
+          bool ok = true;
+          unsigned differing = 0;
+          for (size_t k = 0; k < a.args.size() && ok; ++k) {
+            if (a.args[k] == b.args[k])
+              continue;
+            if (!numeric(a.args[k].getType())) {
+              ok = false;
+              break;
+            }
+            // Arguments whose difference the ranges keep from 0, such as
+            // `n` and `n - 1` in a recursive spec's unfolding, never meet:
+            // the pair needs no fact, and a disjunction per such pair made
+            // the search run out of checks. A difference of 0 is no case.
+            Lin diff = minus(term(a.args[k]), term(b.args[k]));
+            Range r = rangeOf(diff);
+            if ((r.lo && *r.lo > 0) || (r.hi && *r.hi < 0)) {
+              ok = false;
+              break;
+            }
+            if (diff.coef.empty())
+              continue;
+            if (++differing > kDiffering) {
+              ok = false;
+              break;
+            }
+            Dnf u = unequal(term(a.args[k]), term(b.args[k]));
+            d.insert(d.end(), u.begin(), u.end());
+          }
+          if (!ok)
+            continue;
+          Dnf e = equal(Lin::var(a.var), Lin::var(b.var));
+          d.insert(d.end(), e.begin(), e.end());
+          defs.push_back(std::move(d));
+        }
+    }
+  }
+
+private:
+  // The cases of an application, or none where it chooses nothing or has
+  // too many.
+  std::vector<AppCase> casesOf(Operation *app) {
+    std::vector<Value> args;
+    bool chooses = false;
+    // Only a choice of a buffer, a record's part or a value of a sort,
+    // which the stage cannot name otherwise: a choice of numbers, such as
+    // the guarded argument of a recursive spec's unfolding, stays one
+    // unknown, as its cases only lengthened the search (spec_out_of_range).
+    for (Value a : app->getOperands()) {
+      args.push_back(canon(a));
+      chooses |= args.back().getDefiningOp<smt::IteOp>() &&
+                 !numeric(args.back().getType()) &&
+                 !mlir::isa<smt::BoolType>(args.back().getType());
+    }
+    std::vector<AppCase> cases;
+    if (!chooses || !appCases(app, std::move(args), truth(), cases))
+      cases.clear();
+    return cases;
+  }
+
+  Lin appTerm(Operation *app, Value v) {
+    std::vector<AppCase> cases = casesOf(app);
+    if (cases.empty()) {
+      Value c = canon(v);
+      bool known = opaque_.count(c);
+      Lin x = opaque(v);
+      if (!known)
+        noteInstance(app, llvm::to_vector(app->getOperands()),
+                     x.coef.begin()->first);
+      return x;
+    }
+    Range r;
+    for (size_t i = 0; i < cases.size(); ++i)
+      r = i ? hull(r, vars[cases[i].var].range, v.getType())
+            : vars[cases[i].var].range;
+    unsigned t = fresh(r);
+    Dnf def;
+    for (AppCase &c : cases) {
+      Dnf d =
+          conjoin(c.cond, atom({minus(Lin::var(t), Lin::var(c.var)), true}));
+      def.insert(def.end(), d.begin(), d.end());
+    }
+    if (def.size() <= limits_.disjuncts)
+      defs.push_back(std::move(def));
+    return Lin::var(t);
+  }
+
+  // A boolean application, by its cases: a 0/1 variable equal to the
+  // application's in the case that holds, defined beside the facts, so a
+  // formula that uses it gains no disjuncts.
+  Dnf appFormula(Operation *app, Value v, bool pos) {
+    Value key = canon(v);
+    unsigned b;
+    if (auto it = choices_.find(key); it != choices_.end()) {
+      b = it->second;
+    } else {
+      std::vector<AppCase> cases = casesOf(app);
+      if (cases.empty()) {
+        Value c = canon(v);
+        bool known = opaque_.count(c);
+        Dnf d = unknown(v, pos);
+        if (!known)
+          noteInstance(app, llvm::to_vector(app->getOperands()),
+                       opaque_.lookup(c));
+        return d;
+      }
+      b = fresh(rangeOfType(v.getType()));
+      choices_[key] = b;
+      Dnf def;
+      for (AppCase &c : cases) {
+        Dnf d =
+            conjoin(c.cond, atom({minus(Lin::var(b), Lin::var(c.var)), true}));
+        def.insert(def.end(), d.begin(), d.end());
+      }
+      if (def.size() <= limits_.disjuncts)
+        defs.push_back(std::move(def));
+    }
+    Lin x = Lin::var(b);
+    return pos ? atom({minus(x, Lin::constant(DynamicAPInt(1))), false})
+               : atom({x.scaled(DynamicAPInt(-1)), false});
   }
 
   // The value of the signed comparison `c` when the ranges of its sides
@@ -774,6 +1007,8 @@ private:
         return pos ? less(r, l, false) : less(l, r, true);
       }
     }
+    if (mlir::isa<smt::ApplyFuncOp, smt::ArraySelectOp>(op))
+      return appFormula(op, v, pos);
     return unknown(v, pos);
   }
 
@@ -813,6 +1048,11 @@ private:
   std::map<std::pair<void *, bool>, Dnf> formulas_;
   llvm::DenseMap<Value, Lin> terms_;
   llvm::DenseMap<Value, unsigned> declared_, opaque_;
+  // The applications that arguments chose (appVar) and the query lacks.
+  std::map<std::vector<const void *>, unsigned> lifted_;
+  // The 0/1 variables of boolean applications that arguments chose.
+  llvm::DenseMap<Value, unsigned> choices_;
+  std::map<std::vector<const void *>, std::vector<Instance>> instances_;
 };
 
 // The polyhedron's row for `e` over the cone's variables, renumbered.
@@ -909,6 +1149,31 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
     res.kind = Result::Kind::Proved; // the negation is false outright
     return nullptr;
   }
+  // A goal over a clamped sum, in itself or in a fact that shares one of
+  // its variables, such as a counter the query names: a cost goal. It gets
+  // congruence and the wider cone (Limits); other goals keep the stage's
+  // shorter search, which the pairs only lengthened (tests/verify/sediment).
+  bool clamped = false;
+  {
+    std::set<unsigned> near;
+    varsOf(facts[goalAt], near);
+    auto scan = [&](const Dnf &f) {
+      std::set<unsigned> vs;
+      varsOf(f, vs);
+      bool touches = false;
+      for (unsigned v : vs)
+        touches |= near.count(v) > 0;
+      if (touches)
+        for (unsigned v : vs)
+          clamped |= tr.clamps.count(v) > 0;
+    };
+    for (const Dnf &f : facts)
+      scan(f);
+    for (const Dnf &f : tr.defs)
+      scan(f);
+  }
+  if (clamped)
+    tr.congruence();
   facts.insert(facts.end(), tr.defs.begin(), tr.defs.end());
   // The cone of influence: the facts that share a variable with the goal,
   // directly or through other facts.
@@ -946,12 +1211,14 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
     res.why = "the goal has no affine variable";
     return nullptr;
   }
+  unsigned cap = clamped ? std::max(limits.variables, limits.clampedVariables)
+                         : limits.variables;
   // Past the limit, the cone keeps the facts nearest the goal, layer by
   // layer, while their variables fit: fewer facts only weaken the query,
   // so an empty set still proves the goal. A cost goal needs little more
   // than its own sums, whose callee costs are named (ADR 0128), while the
   // path conditions around them reach the whole body.
-  if (cone.size() > limits.variables) {
+  if (cone.size() > cap) {
     std::set<unsigned> kept = varsOfFact[goalAt];
     unsigned depth = 0;
     for (unsigned d = 1;; ++d) {
@@ -962,7 +1229,7 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
           any = true;
           next.insert(varsOfFact[i].begin(), varsOfFact[i].end());
         }
-      if (!any || next.size() > limits.variables)
+      if (!any || next.size() > cap)
         break;
       kept = std::move(next);
       depth = d;
@@ -973,7 +1240,7 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
     cone = std::move(kept);
   }
   res.variables = cone.size();
-  if (cone.size() > limits.variables) {
+  if (cone.size() > cap) {
     res.why = "too many variables";
     return nullptr;
   }
