@@ -115,6 +115,7 @@ Every object `piac` writes carries a certificate in the `__TEXT,__pia_cert` sect
 piac --version                             # piac's version, the Pia ABI version and Z3's
 piac --solver-signature                    # SHA-256 of the pia-solve built with this piac; keys the proof cache (ADR 0115)
 piac --signature                           # SHA-256 of this piac, measured now, as its manifests record it (ADR 0138)
+piac --library-dir                         # where a toolchain keeps the proved library that came with this piac (ADR 0138)
 piac --emit=goals -o goals/ f.pia          # write each SMT goal as goals/<sha256>.goal (zstd) instead of solving it
 piac --solve --show goals/<sha256>.goal    # print a goal file, a .verdict or a .manifest as text
 PIA_BUILDER_KEY=$(cat b.secret) pia-solve --signer=<key id> -o verdicts/ goals/   # signed verdicts
@@ -134,6 +135,7 @@ pia-cert check --stamp=ok.txt a.o b.o      # also write the result, for a build 
 pia-cert statement --compiler=$(which piac) --builder=ci --source=f.pia --import=dep.o -o f.st f.o   # the module's statement (ADR 0111)
 pia-cert sign --key=k.secret --role=builder --statement=f.st f.o   # add a signature: object section, or <file>.piasig for a .piai
 pia-cert verify --key=k.pub f.o            # the statement names these bytes and a given key's signature verifies
+pia-cert library --signer=<id> --compiler=piac dir   # sign the list of a library folder's files, dir/library.signed; --show FILE prints one (ADR 0138)
 ```
 
 An **advisory** (`security/advisories/PIA-YYYY-NNNN.toml`, compiled into `pia-cert`; [docs/advisories.md](../../docs/advisories.md)) names piac or solver versions that may have proved false goals. `pia-cert check` refuses an object whose `prover` or `solver` line is in an advisory's range, naming the advisory and the piac to rebuild with. Rebuild it; accept it only when you have checked the proofs another way, and then by name, which prints it as a trusted item. A `dev` prover (unstamped piac) is in no range.
