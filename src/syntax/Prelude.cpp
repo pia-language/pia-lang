@@ -244,7 +244,7 @@ let meta machine (sort : string) (states : type_decl) (start : expr) (edges : li
     events in
   let mname = concat sort "_states" in
   [ `( let theory machine_theory = sig $members end )
-  ; `( let model $mname : machine_theory = struct $model end ) ]
+  ; `( let model $mname : machine_theory @reference = struct $model end ) ]
 )pia";
   return source;
 }

@@ -85,6 +85,7 @@ struct Env {
 struct MetaError {
   syntax::SourceLoc loc;
   std::string message;
+  std::string unknown = {}; // the name that nothing defines, if that is why
 };
 
 // Thrown when a metaprogram asks for a type that is not defined yet. The

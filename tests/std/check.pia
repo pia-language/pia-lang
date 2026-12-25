@@ -12,6 +12,7 @@
 // RUN: piac --verify --iface-path=%t %s 2>&1 | FileCheck --check-prefix=PLAIN %s
 // RUN: not piac --test --iface-path=%t %S/Inputs/check_errors.pia 2>&1 | FileCheck %S/Inputs/check_errors.pia
 // RUN: not piac --test --iface-path=%t %S/Inputs/check_using.pia 2>&1 | FileCheck %S/Inputs/check_using.pia
+// RUN: not piac --test --iface-path=%t %S/Inputs/walk_errors.pia 2>&1 | FileCheck %S/Inputs/walk_errors.pia
 // RUN: not piac --test --runs=none %s 2>&1 | FileCheck --check-prefix=RUNS %s
 // RUNS: error: --runs needs a number of runs, at least 1
 // RUN: piac --test --shrink-budget=0 --harness=%t/harness.c --test-object=%t/test.o --iface-path=%t %s >/dev/null 2>&1 && grep -q "pia_budget = 0u" %t/harness.c

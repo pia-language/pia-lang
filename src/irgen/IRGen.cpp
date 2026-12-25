@@ -10698,6 +10698,11 @@ class Gen {
                       .getResult(),
                   boolType()};
       }
+      // What a walk asks of a value of a theory's sort (ADR 0101, section
+      // 5): p in the module that is proved, over the value a spec-only field
+      // holds, and q in the one that is run, over the reference model's.
+      if (!options_.checked.empty() && fn.text == "pia_test_as" && argc == 2)
+        return genExpr(*n.kids[options_.runsModels ? 2 : 1], expected);
       // A row written out: its array literals may stand for slices, since
       // nothing it makes leaves the harness's function.
       if (!options_.checked.empty() && fn.text == "pia_test_value" &&
@@ -34142,6 +34147,7 @@ generateOnce(const syntax::Node &program, std::string_view filename,
     syntax::NodePtr flat = syntax::clone(source);
     TheoryInfo info;
     info.copies = copies;
+    info.runsModels = options.runsModels;
     std::vector<Refinement> refinements = expandRefinements(*flat, diags);
     if (diags.hasErrors())
       return nullptr;

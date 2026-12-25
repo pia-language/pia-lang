@@ -381,7 +381,7 @@ A generator is a metaprogram that reads a function's signature and contract and 
 | `return_type f` | `f`'s return type, as written; a function without one is an error |
 | `range_of t` | the bounds `[lo; hi]` of an integer type: `u8`, `u64`, `i16`, a range `int{-2..2}`, or a type value |
 | `constructors t` | the constructor names of the variant type `t` (an item, or its name), as strings |
-| `subst e n v` | the syntax `e` with every name `n` replaced by `v`: syntax, a string (a name), an integer or a bool. Where `v` is a type, the type `n` is replaced too, which instantiates a generic's body. Pia has no shadowing, so this cannot capture |
+| `subst e n v` | the syntax `e` with every name `n` replaced by `v`: syntax, a string (a name), an integer or a bool. `n` may also be code, `` `( $s.view ) ``, which is replaced wherever the same code stands. Where `v` is a type, the type `n` is replaced too, which instantiates a generic's body. Pia has no shadowing, so this cannot capture |
 | `subst_after e p v` | the same, but leaving what `old` reads: `e` is an `ensures`, and `v` stands for the value of the parameter `p` after the call |
 | `ownership p` | who holds the parameter `p` after the call: `"borrowed"`, the caller, or `"moved"`, the function |
 | `access p` | how a call uses the parameter `p` (a `Param`, from `children`): `"in"`, `"out"` or `"inout"` |
@@ -532,7 +532,7 @@ let lemma prime_91 (n : u32) (r : bool) : unit @case(run, is_prime, 1)
 = ()
 ```
 
-A `real`, a quantifier with no bounds, a theory's abstract function and a spec function without a body have no value at run time. A clause that uses one is left out of the check, and the report says which and why. A case with no clause left is not run.
+A `real`, a quantifier with no bounds and a spec function without a body have no value at run time, and a theory's function has the one its [`@reference` model](verifier.md#spec-functions-and-lemmas) gives, if the file has that model. A clause that uses one is left out of the check, and the report says which and why. A case with no clause left is not run.
 
 Each case is evidence at its inputs and never a proof: a clause that holds in every run is still an unproved goal to `piac --verify`. [tests/std/exec_contracts.pia](../tests/std/exec_contracts.pia) has a case of each kind.
 
@@ -717,6 +717,85 @@ width 1 4294967295
 
 A row is a call of the function with a value for each parameter, so check the file in, and add the rows you care about by hand. Each one is a test of its own, whatever the seed draws next: it is proved first, run when its proof rests on something trusted, and reported at its line of the case file. A value that no literal writes, such as a tree of boxes, is kept as the choices that draw it, `Pia.Test.Gen.replay shallow 3 [1; 0; 5]`: the property, the size and the choices. Such a row means the same value for as long as the generator draws the same way. Nothing is ever removed from the file for you. In Bazel, `pia_test(cases = "cases/middle.cases.pia", ...)` checks the rows; the file's name must be the test file's.
 
+### Walks over an API
+
+A type used through a sequence of calls, such as a connection or a table in a C library, breaks on sequences and not on single calls. `G.walk T ops abs` ([ADR 0101](adr/0101-property-based-tests.md), section 5) draws sequences of its operations, runs each beside the [reference model](verifier.md#spec-functions-and-lemmas) of the theory `T`, and checks after every call that the two agree. This stack is in C, and its theory says what each call does:
+
+<!-- example: stack.pia -->
+```ocaml
+@trusted
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb
+import Pia.Test.Gen.Gen as G
+
+let theory Stack = sig
+  let sort stack
+  let spec empty : stack
+  let spec size : (s : stack) -> int
+  let spec top : (s : stack) -> u32
+  let spec push : (s : stack) -> (v : u32) -> stack
+  let axiom empty_size ensures size empty = 0
+  let axiom push_size (s : stack) (v : u32) ensures size (push s v) = size s + 1
+  let axiom push_top (s : stack) (v : u32) ensures top (push s v) = v
+end
+let summary = type { n : int; last : u32 }
+let model counts : Stack @reference = struct
+  let sort stack = summary
+  let spec empty : summary = { n = 0; last = 0 }
+  let spec size (s : summary) : int = s.n
+  let spec top (s : summary) : u32 = s.last
+  let spec push (s : summary) (v : u32) : summary = { n = s.n + 1; last = v }
+end
+let cstack = type { h : u32; spec view : Stack.stack }
+let new_ () : u32 = extern "cs_new"
+let push_ (h : u32) (v : u32) : unit = extern "cs_push"
+let size_ (h : u32) : usize = extern "cs_size"
+let top_ (h : u32) : u32 = extern "cs_top"
+let c_new () : cstack
+  ensures result.view = Stack.empty
+= { h = unsafe new_; view = Stack.empty }
+let c_push (s : inout mutable cstack) (v : u32) : unit
+  requires Stack.size s.view < 5
+  ensures s.view = Stack.push (old s.view) v
+= unsafe push_ s.h v; s.view <- Stack.push s.view v
+let c_size (s : cstack) : usize
+  ensures result = Stack.size s.view
+= let r = unsafe size_ s.h in (assume r = Stack.size s.view; r)
+let c_top (s : cstack) : u32
+  requires Stack.size s.view > 0
+  ensures result = Stack.top s.view
+= let r = unsafe top_ s.h in (assume r = Stack.top s.view; r)
+@test G.walk Stack
+  [ G.operation "empty" c_new; G.operation "push" c_push; G.operation "size" c_size; G.operation "top" c_top ] ()
+```
+
+With a `cs_push` that stores 0 in place of the fourth value, the walk finds the five calls that show it:
+
+```console
+$ piac --test --iface-path=. --test-link=stack.c --test-link=Order.o --test-link=Option.o --test-link=Arb.o --test-link=Gen.o stack.pia
+...
+54 proved, 0 failed, 0 skipped
+stack.pia:44:7: failed: the walk 'Stack_walk' does not hold at steps = [Stack_push 0; Stack_push 0; Stack_push 0; Stack_push 1; Stack_top], result = Stack_walk_broke_at 5 [run 17; 0 rows discarded, seed 120098574296745962, 8 rows made from the solver's; made smaller in 278 replays]
+  call: Stack_walk [Stack_push 0; Stack_push 0; Stack_push 0; Stack_push 1; Stack_top]
+1 run cases: 0 passed, 1 failed, 0 not decided
+```
+
+**The operations.** `G.operation "push" c_push` says that `c_push` does what the theory's `push` does.
+
+- The first operation that takes no state makes the one the walk starts from. A walk names exactly one, and it may take arguments and fail: an `Err` discards the row.
+- Every other operation takes the state once, `inout` or by value, among arguments that are drawn. It changes the state, inout or by returning the new one, or it reads something, and its result is compared with the theory's.
+- `G.operation_giving "pop" c_pop "top"` is one that does both: it changes the state as `pop` does, and returns what `top` said of the state before.
+- An operation whose `requires` does not hold in the current state is skipped. One that returns `Err` must leave the state as it was.
+
+**The abstraction.** `abs` gives the theory's value for a state: a spec function, or an ordinary one, whose result needs `@derive(eq)` if it is a record or a variant with payloads. Write `()` when the state cannot be read back, as this C stack's cannot. Its record then holds the theory's value in a spec field, its contracts say how each call changes it, and the walk puts the model's value there when it tests a `requires`.
+
+**What runs.** The proofs see only the theory's axioms, as always. The program that `piac --test` runs is compiled from the same file with each `@reference` model in place of its theory, so the theory's functions have values there. The model decides, so mark one that says what the theory means and not a summary. A walk is always run, since nothing proves what it tests, and a theory with no reference model in the file is an error.
+
+**Machines.** When `T` is a [`machine`](theories.md), the walk also plans rows from the axioms: first the fewest walks that make every transition the operations can, then the ones that make every pair of transitions in a row. A failing one is reported as `planned row 1 of the walk`. What they cannot reach is a note: `the planned rows of the walk over 'Conn' make 5 of the machine's 6 transitions, and 7 of the 7 pairs of those`. A walk whose maker takes arguments has no planned rows.
+
+`G.walk_with T ops abs opts` takes the options of `G.check_with`, and `G.closing finish`, which ends the state after each walk: a `@linear` state needs one. An operation that no walk ever called is reported with the warning `walk_misses`. `tests/std/Inputs/walk.pia` has a walk of each kind, and case files keep a walk's row like any other.
+
 ### Theories and concepts
 
 A generator over a theory ([theories.md](theories.md)) or a concept reads it through four more builtins ([ADR 0093](adr/0093-theory-case-spaces-covering-arrays-and-sampling.md), step 4). A theory's or a concept's name, as a top-level call's argument, stands for it, as a function's name does.
@@ -726,7 +805,7 @@ A generator over a theory ([theories.md](theories.md)) or a concept reads it thr
 | `members T` | the sorts, spec functions, axioms and lemmas of the theory `T`, or the requirements and laws of a concept with those of the concepts it includes, as items, in order |
 | `member_kind m` | `"sort"`, `"spec"`, `"axiom"`, `"lemma"` (a theory's) or `"law"` (a concept's) |
 | `signature s` | `[[types]; result]`: the parameter types and result type of a spec function, a concept's requirement or an arrow type, through its curried arrows; an axiom's, a lemma's or a law's result is `unit` |
-| `models T` | `[model; [[sort; carrier]; ...]; status]` for each model of `T` in scope, with each sort's carrier type and a status of `"proved"` (in Pia, or `by lean`), `"foreign"` (its spec functions are `extern`) or `"trusted"` (in a `@trusted` file). An imported theory's model is sealed, so it is one entry with no name and no carriers and the status its interface records; a theory with no model is `"trusted"` |
+| `models T` | `[model; [[sort; carrier]; ...]; status; reference]` for each model of `T` in scope, with each sort's carrier type and a status of `"proved"` (in Pia, or `by lean`), `"foreign"` (its spec functions are `extern`) or `"trusted"` (in a `@trusted` file). An imported theory's model is sealed, so it is one entry with no name and no carriers and the status its interface records; a theory with no model is `"trusted"`. `reference` says whether the model is marked `@reference`, and is false for an imported one |
 
 ```ocaml
 let theory Gauge = sig
@@ -848,7 +927,7 @@ let meta make_byte () : item = `( let byte = u8 )
 make_byte ()
 ```
 
-The loop stops when a pass changes nothing. A metaprogram still waiting then is an error that names the type it needed. `--meta-cycles=N` (default 32) caps the passes that may produce code. Reaching the cap is an error that names the metaprograms still producing code. Once expansion stops, the `let meta` items and operator declarations are removed, and Sema sees ordinary code. Sema defines types in dependency order, so a generated type may come after its uses.
+The loop stops when a pass changes nothing. A call whose argument is a name that nothing defines yet waits too, since another metaprogram may write it. A metaprogram still waiting then is an error that names what it needed. `--meta-cycles=N` (default 32) caps the passes that may produce code. Reaching the cap is an error that names the metaprograms still producing code. Once expansion stops, the `let meta` items and operator declarations are removed, and Sema sees ordinary code. Sema defines types in dependency order, so a generated type may come after its uses.
 
 ## Tests
 
@@ -860,11 +939,12 @@ The loop stops when a pass changes nothing. A metaprogram still waiting then is 
 | `operators.pia` | a user operator's precedence, renaming and `[toplevel]` resolution |
 | `syntax_match.pia` | quoted patterns in a metaprogram's `match`: splices, `$_`, `$!x`, and operators in a pattern expanded as the code's were |
 | `errors.pia` | undeclared operators, unknown derives, failing metaprograms, operators for a type |
-| `waiting.pia` | a derive waiting for a type that is never defined |
+| `waiting.pia`, `waiting_names.pia` | a derive waiting for a type that is never defined, and a call waiting for a function that another metaprogram writes |
+| `subst_syntax.pia` | `subst` of an expression |
+| `comptime_models.pia` | a compile-time call in a file whose model uses one of its types |
 | `cycles.pia` | `--meta-cycles` and its default |
 | `meta_stats.pia` | `--meta-stats`: runs, calls and steps per metaprogram, and a run that ran out of steps |
 | `comptime.pia`, `comptime_buffers.pia`, `comptime_cache.pia`, `comptime_errors.pia`, `comptime_modules.pia`, `comptime_stack.pia` | compile-time calls of proved functions: loops and recursion with cost bounds, a `requires` that calls a function, strings, lists, records and `arena`, the compiled-code cache, what is refused, and a module's metaprogram calling the module's functions, with an array result and `test_seed`, and `stack f` in a function called at compile time |
-| `comptime_models.pia` | a compile-time call in a file whose model uses one of its types |
 | `shadowing.pia`, `builtin_name.pia` | the no-shadowing rule, and that quote binders never trip it |
 | `comments.pia` | where comments attach, and that quotes, splices, derives and operators keep them |
 | `doc_lint.pia` | a metaprogram that walks `listing ()` and insists on doc comments |

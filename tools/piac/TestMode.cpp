@@ -44,8 +44,9 @@ Node *runAttribute(const Node &item) {
         a->kids[0]->kind == NodeKind::Name &&
         (a->kids[0]->text == "run" || a->kids[0]->text == "compiled" ||
          a->kids[0]->text == "example" || a->kids[0]->text == "law_run" ||
-         a->kids[0]->text == "prop" || a->kids[0]->text == "property" ||
-         a->kids[0]->text == "prop_row"))
+         a->kids[0]->text == "prop" || a->kids[0]->text == "walk" ||
+         a->kids[0]->text == "property" || a->kids[0]->text == "prop_row" ||
+         a->kids[0]->text == "prop_plan"))
       return a.get();
   return nullptr;
 }
@@ -465,6 +466,7 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
   Types types(program);
   std::map<std::string, ForeignModel> models = foreignModels(program);
   std::vector<RunCase> cases;
+  std::set<std::string> walks; // the functions whose runs are walks
   for (const NodePtr &item : program.kids) {
     Node *a = runAttribute(*item);
     if (!a)
@@ -473,7 +475,10 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
     c.loc = item->loc;
     c.kind = a->kids[0]->text;
     c.function = a->kids[1]->text;
-    if ((c.kind == "compiled" && !runProved) || c.kind == "prop")
+    if (c.kind == "walk")
+      walks.insert(item->text);
+    if ((c.kind == "compiled" && !runProved) || c.kind == "prop" ||
+        c.kind == "walk")
       continue;
     if (c.isRow()) {
       __int128 k, built;
@@ -602,6 +607,16 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
   for (const NodePtr &item : program.kids)
     if (item->kind == NodeKind::LetItem)
       items.emplace(item->text, item.get());
+  for (RunCase &c : cases) {
+    c.property.walk = walks.count(c.property.prop) != 0;
+    auto steps = items.find(cat(c.function, "_step"));
+    if (!c.property.walk || steps == items.end())
+      continue;
+    const Node &type = *steps->second->kids.back();
+    if (!type.kids.empty() && type.kids[0]->kind == NodeKind::Variants)
+      for (const NodePtr &k : type.kids[0]->kids)
+        c.property.operations.push_back(k->text);
+  }
   for (RunCase &c : cases)
     if (auto p = items.find(c.property.prop);
         c.isProperty() && p != items.end())
@@ -880,6 +895,11 @@ void leaveOut(std::vector<RunCase> &cases, const std::string &caller,
     if (c.isProperty() && c.caller == caller && c.unrunnable.empty()) {
       // Of a property's own function, only its test of a row's requires.
       c.unrunnable = cat("its requires cannot be tested on a row: ", why);
+    } else if (c.property.walk && c.function == caller &&
+               c.unrunnable.empty()) {
+      // A test that has no code never holds, so the walk would skip a call
+      // or call it wrong.
+      c.unrunnable = cat("a step cannot be compared with the model: ", why);
     } else if (checkedBy(c) == caller && c.unrunnable.empty()) {
       ++c.leftOut;
       if (c.partial.empty())
@@ -1226,6 +1246,7 @@ static int pia_check(pia_property f, int number, const char *name,
   pia_dice = seed;
   pia_pooled = 0;
   volatile uint64_t held = 0, undecided = 0, discarded = 0, fell = 0;
+  volatile uint64_t called = 0;
   volatile uint64_t state = seed, refused = 0;
   volatile uint32_t size = 0;
   pia_count = 0;
@@ -1276,7 +1297,10 @@ static int pia_check(pia_property f, int number, const char *name,
       if (from) ++seeded, pia_keep(pia_out[0]);
       else refused = 0;
       fell += pia_out[2] > 0;
-      const char *v = pia_verdict();
+      /* A walk says which operations it called, and whether a comparison
+         with its model had no answer. */
+      called |= pia_out[3] >> 2;
+      const char *v = pia_out[3] & 2 ? "undefined" : pia_verdict();
       if (!strcmp(v, "fail")) {
         verdict = "fail";
         pia_smallest(f, pia_out[0], size, 0);
@@ -1296,6 +1320,7 @@ static int pia_check(pia_property f, int number, const char *name,
   pia_text[pia_used] = 0;
   for (size_t i = 0; i < pia_used; ++i)
     if (pia_text[i] == '\n') pia_text[i] = '\t';
+  if (called) printf("called %d %llu\n", number, (unsigned long long)called);
   printf("%d %s %llu %llu %llu %llu %llu %llu %s property %llu", number, verdict,
          (unsigned long long)held, (unsigned long long)undecided,
          (unsigned long long)discarded, (unsigned long long)fell,
@@ -1341,9 +1366,11 @@ std::string harness(const std::vector<RunCase> &cases, unsigned long long runs,
   auto runnable = [](const RunCase &c) {
     return c.unrunnable.empty() && (!c.isProperty() || c.property.run);
   };
+  // The object calls what these define for a property that codegen found it
+  // cannot check too.
   const bool properties =
-      std::any_of(cases.begin(), cases.end(), [&](const RunCase &c) {
-        return c.isProperty() && runnable(c);
+      std::any_of(cases.begin(), cases.end(), [](const RunCase &c) {
+        return c.isProperty() && c.property.run;
       });
   if (properties)
     os << kPropertyRuns << "\n";
@@ -1457,6 +1484,12 @@ size_t readVerdicts(std::vector<RunCase> &cases, const std::string &output) {
     std::istringstream fields(line);
     std::string verdict, value;
     size_t n;
+    if (llvm::StringRef(line).starts_with("called ")) {
+      fields >> value >> n;
+      if (n > 0 && n <= cases.size())
+        fields >> cases[n - 1].property.called;
+      continue;
+    }
     if (fields >> n >> verdict >> value) {
       seen[n] = {verdict, value};
       lines[n] = line;

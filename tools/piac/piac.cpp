@@ -239,6 +239,7 @@
 #include "sema/State.h"
 #include "sign/Sign.h"
 #include "support/Cat.h"
+#include "transforms/ScalarizeRecords.h"
 #include "verify/GoalFile.h"
 #include "verify/RowSeeds.h"
 #include "verify/Verifier.h"
@@ -760,6 +761,12 @@ void classifyProperties(mlir::ModuleOp module,
     p.proof = open            ? pia::testmode::Proof::Unproved
               : items.empty() ? pia::testmode::Proof::Proved
                               : pia::testmode::Proof::Rests;
+    // The proof of a walk leaves out what each step is checked against,
+    // the reference model.
+    if (p.walk && !open) {
+      p.proof = pia::testmode::Proof::Tested;
+      p.restsOn.clear();
+    }
     p.run = runProved || p.proof != pia::testmode::Proof::Proved;
   }
 }
@@ -3842,13 +3849,34 @@ int main(int argc, char **argv) {
           findRows(*module, runCases);
           // The goal report went to std::cout; the run's report follows it.
           std::cout.flush();
+          // What runs uses a theory's reference model for its functions,
+          // which only the model gives values (ADR 0101, section 5). So it
+          // is a module of its own, made of the program that was proved.
+          mlir::MLIRContext runCtx;
+          mlir::OwningOpRef<mlir::ModuleOp> modelled;
+          if (pia::irgen::hasReferenceModel(*tree)) {
+            pia::irgen::Options runs = irgenOptions;
+            runs.runsModels = true;
+            runs.resolvedEmbeds = nullptr;
+            runs.explainLine = 0;
+            runs.explanations = nullptr;
+            modelled = pia::irgen::generate(*tree, file, runCtx, diags, runs);
+            if (!modelled) {
+              diags.print(std::cerr, file, source);
+              std::cerr << "piac: internal error: the program does not compile "
+                           "with its theories' reference models\n";
+              return 1;
+            }
+            (void)pia::transforms::scalarizeRecords(*modelled);
+          }
           int rc = pia::testmode::run(
               runCases, test, file,
               [&](const std::string &path) {
                 pia::codegen::ExecutedContracts executed;
                 cg.executed = &executed;
-                int rc = generateCode(*module, "--emit=obj", path, cg, options,
-                                      lower, outcomes, stats, testUnproved);
+                int rc = generateCode(modelled ? *modelled : *module,
+                                      "--emit=obj", path, cg, options, lower,
+                                      outcomes, stats, testUnproved);
                 cg.executed = nullptr;
                 // A caller that reaches module state, such as a default
                 // heap, is compiled under another name (ADR 0120).
