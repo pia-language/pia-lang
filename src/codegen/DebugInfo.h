@@ -61,6 +61,12 @@ void addDebugScopes(mlir::ModuleOp module, bool optimised);
 void finishDebugInfo(llvm::Module &module, const llvm::Triple &triple,
                      llvm::ArrayRef<Fact> facts);
 
+// Before instruction selection: a variable given a call's result further
+// down the block than the call is described as having no value there. LLVM's
+// instruction selection puts such a record right after the call, so the
+// debugger would show the value too early, and an older one in its place.
+void dropMisplacedValues(llvm::Module &module);
+
 } // namespace pia::codegen
 
 #endif // PIA_CODEGEN_DEBUGINFO_H

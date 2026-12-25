@@ -4,6 +4,8 @@ Date: 2026-12-09
 
 Status: Accepted (2026-12-09, with Dean's answers below). Amends [ADR 0084](0084-release-0-5-0-gates.md): the order of the milestone's libraries, and what is proved. The design was reviewed as a visual document first: [A prover for Pia, written in Pia](https://claude.ai/artifact/BZhkr7z9eJ7jZdc8o6KYUV), which holds the diagrams, the worked examples, the prior art and the measurements this ADR cites.
 
+Amended 2026-12-25 by [amendment 1](#amendment-1-2026-12-25-the-contract-and-law-stages-are-checked-contracts-first) below: what phase 2 checks, and in what order.
+
 Priority (Dean, 2026-12-09): low. Nothing here joins the release being cut now or competes with it. Its issues are labelled `release: next` or `release: later`.
 
 ## Context
@@ -102,3 +104,59 @@ Phases 2 to 8 stay at the milestone [a solver in Pia](../roadmap.md#a-solver-in-
 - Two provers run side by side for most of the plan, and `--solver=both` reports every disagreement as a bug.
 - Not building it leaves Z3 as the whole trusted base (Pia carries patches for two Z3 bugs found in one month, one a use-after-free), proof memory at up to 7.5 GB a module, slow goals the cost gate cannot see, and the browser tutorial and the reproving of untrusted prebuilt modules ([ADR 0111](0111-signed-provenance-for-modules.md)) depending on shipping all of Z3.
 - Nothing GPL is used. The prior art is cited as design, not code.
+
+## Amendment 1, 2026-12-25: the contract and law stages are checked, contracts first
+
+Status: Accepted (Dean, 2026-12-25). The design was written as a visual document first: [The contract and law stages, stated and checked](https://claude.ai/artifact/EnqLYkgtNtzNoySEEKjJia), with the diagrams, the worked examples, the prototypes and the measurements.
+
+### Why
+
+Phase 2 was certificates for the engines' answers. A count of the prover's bugs found few that a checked answer would have caught: of the 53 false proofs read, none came from Z3 answering `unsat` wrongly. They came from the stages before it, which decide what the goals are and what each may assume. Dean asked (2026-12-25) to start the proved checker now, in Pia, in parallel with the next release, to leave the Presburger stage (FPL) as it is, and to formalise the contract stage and the law stage. He then chose the contract checker as the first to build.
+
+### Decision
+
+1. **Two stages get rules stated in Lean, and a checker in Pia proved against them.**
+    - The **contract stage** turns `requires`, `ensures`, invariants and calls into goals. Its rules say, for each core op, which goals it raises and what is known after it.
+    - The **law stage** closes a goal by applying laws (a theory's axioms, lemmas, spec definitions, quantified contract facts) at given terms. Its proof is that list, and each law's guard must be met by an earlier step.
+2. **The C++ stages and Z3 search, and the checkers do not.** A checker reads what a stage wrote and accepts or refuses it, so a wrong goal, a wrong fact or a misused law can lose a proof but not grant one.
+3. **The contract checker recomputes and compares.** It works out from the core ops which goals the rules ask for, and does not read the encoder's own account of why a fact is allowed. A proved goal may assume fewer facts than the rules allow, never more.
+4. **It is built in two halves.**
+    - **Coverage**: every goal the rules ask for was raised, and is settled by a proof, or by a named rule that lets another proof stand in for it (a generic's proof, another module's, a theory's model). This needs the core ops and a list of goals by op, and no terms, so it does not wait for the goal graph.
+    - **Facts**: no goal assumes more than the rules allow. This needs each goal's facts and claim as terms, which is the part of the goal graph (phase 1c, #978) that is built for it.
+5. **piac writes one canonical binary file for it**, the *core file*: each function's core ops, its contracts, its goals by op, and how each goal was settled. It follows the rules verdicts and manifests follow ([ADR 0115](0115-proofs-keyed-by-their-queries.md), amendment 2): one encoding, and a reader that accepts only what it would write. The Pia library that reads it is the first piece of an IR in Pia. It writes MLIR later, when Pia code starts to produce goals.
+6. **FPL stays trusted, and is named.** A goal whose arithmetic FPL decides is reported as checked with its arithmetic by Presburger. Farkas certificates leave phase 2, and so does its need for #1147, since both checkers compare terms and compute with none.
+
+### Order
+
+These replace phase 2's row in section 3:
+
+| Step | What | Size | Language |
+| --- | --- | --- | --- |
+| 2a | The core file, and the coverage half of the contract checker | M | C++, Pia |
+| 2b | The contract rules in Lean, widened: first when another proof may stand in, then buffers, module state and erased calls | M | Lean |
+| 2c | The goal graph (phase 1c), as far as each goal's terms in the core file | M | C++ |
+| 2d | The facts half of the contract checker | M/L | Pia |
+| 2e | The law checker, with its lists taken from Z3's proofs | M/L | Pia, C++ |
+| 2f | A law search of our own, before Z3 | L | Pia, C++ |
+
+2a and 2b go side by side. 2a changes no query, so no proof cost and no cached proof moves.
+
+### What was measured
+
+- **Coverage can be read off the core ops.** A throwaway script counted six kinds of goal in `piac --emit=mlir` and compared them with the goal report: every count agreed on 211 of the 315 files of `tests/verify` that ran. Of the 104 that differ, 75 hold generic instances. Five of the others were looked into, and came down to rules the small model lacks or to the script's own counting. The rest are unexplained, and explaining each one is part of 2a.
+- **The rules in small are sound.** A Lean model of the contract stage over a core language of assertions, calls, branches and loops proves that a program whose goals all hold breaks no assertion and meets its contracts, and that leaving out the goal for `main`'s precondition (#1691) breaks this. It has no buffers, aliasing, module state, `spread`, errors, overflow or division.
+- **The law checker works in small.** About 150 lines of Pia, all 125 goals proved.
+- **Law lists are short.** Of 394 sampled goals that Z3 proved, 95% used at most three instances and none more than nine. The sample leaves out the trees, the hash maps and the heaps, which hold the hardest goals.
+
+### What stays trusted
+
+- **IRGen**, from source to core ops. A goal it should have written into the core ops and did not, as in #1688, is outside both halves.
+- **Ownership, aliasing and escape rules**, until the Lean rules cover loans and slot states.
+- **FPL**, and Z3 for the products, divisions and bit operations left after the instances (35% of the sample).
+- **piac's proof of the checkers**, which uses Z3. Their central lemmas are to be proved in Lean as well, and the law checker run on its own goals. What is still left to Z3 is listed.
+
+### How this holds against the ADR checklist
+
+- **Strongest guarantee by default.** Nothing is relaxed: every goal is still proved as it is today, and a check is added. A goal without one is never called checked. Whether an unchecked goal is a line in the report or an error is still open.
+- **Deferred steps.** After 2a alone, a program is checked for missing goals, not for facts its goals should not have assumed, so the report must say *coverage checked* and never *checked*. After 2d, law use still rests on Z3 until 2e, and the report says so.
+- **No version numbers, no workarounds in public APIs, like-for-like benchmarks.** No version is named, no public API changes, and no comparison is made.

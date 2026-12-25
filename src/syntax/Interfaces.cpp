@@ -1250,6 +1250,71 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
       if (required.count(baseOf(item->text)))
         uses[key].insert(item->text);
   }
+  // A value's drop runs where its owner's scope ends, or where another
+  // value replaces it, with no call in the text (#1731). A value's type is
+  // not known here either, but a definition that owns one names its type, a
+  // type or constructor that holds it, or a function that takes or gives
+  // it, so it uses the drop of every type it reaches that way.
+  std::map<std::string, std::set<std::string>> holds, dropsOf, signature;
+  for (const Node *item : defs) {
+    if (item->kids.size() > 3) {
+      const Node *value = item->kids[3].get();
+      if (value->kind == N::Lambda && !value->kids.empty())
+        value = value->kids.back().get();
+      if (value->kind == N::TypeValue) {
+        std::string type = baseOf(item->text);
+        std::set<std::string> names;
+        namesIn(*value, names);
+        for (const std::string &n : names)
+          holds[type].insert(baseOf(n));
+        for (const NodePtr &k : value->kids)
+          if (k->kind == N::Variants)
+            for (const NodePtr &c : k->kids)
+              holds[baseOf(c->text)].insert(type);
+        continue;
+      }
+    }
+    std::set<std::string> names;
+    namesIn(*item->kids[0], names);
+    namesIn(*item->kids[1], names);
+    for (const std::string &n : names)
+      signature[baseOf(item->text)].insert(baseOf(n));
+    if (baseOf(item->text) != "drop" || item->kids[0]->kids.empty())
+      continue;
+    // `drop (t : type) (b : moved mutable box t)` is the drop of `box`.
+    const Node &param = *item->kids[0]->kids.back();
+    if (param.kids.empty() || param.kids[0]->kids.size() < 2)
+      continue;
+    const Node *type = param.kids[0]->kids[1].get();
+    while (type->kind == N::TypeApp && !type->kids.empty())
+      type = type->kids[0].get();
+    dropsOf[baseOf(type->text)].insert(item->text);
+  }
+  if (!dropsOf.empty())
+    for (auto &[key, used] : uses) {
+      std::set<std::string> reached;
+      std::vector<std::string> todo;
+      auto reach = [&](const std::string &name) {
+        if (reached.insert(name).second)
+          todo.push_back(name);
+      };
+      for (const std::string &u : used) {
+        reach(baseOf(u));
+        if (auto g = signature.find(baseOf(u)); g != signature.end())
+          for (const std::string &n : g->second)
+            reach(n);
+      }
+      while (!todo.empty()) {
+        auto h = holds.find(todo.back());
+        todo.pop_back();
+        if (h != holds.end())
+          for (const std::string &n : h->second)
+            reach(n);
+      }
+      for (const auto &[type, drops] : dropsOf)
+        if (reached.count(type))
+          used.insert(drops.begin(), drops.end());
+    }
   // A type's `with` clause or `@derive` runs a metaprogram after the interfaces
   // are written, and what it makes, under names it computes, is not here to
   // read: where there is one, a call of a function this program does not
