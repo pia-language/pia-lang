@@ -3625,6 +3625,8 @@ public:
     // Kept in their types where they are made.
     if (mlir::isa<LoadOp, ArbitraryOp, RecPayloadOp, RecTagOp>(def))
       return rangeOf(type);
+    if (auto from = mlir::dyn_cast<FromIndexOp>(def))
+      return everywhereIndex(from.getInput(), type);
     if (callee || !fn_->isAncestor(def))
       return computedRange(v, type);
     if (auto w = mlir::dyn_cast<mlir::scf::WhileOp>(def))
@@ -3652,12 +3654,50 @@ public:
   }
   llvm::DenseMap<Value, std::optional<Interval>> everywhere_;
 
+  // `everywhere` for an index read as a `type`.
+  std::optional<Interval> everywhereIndex(Value index, IntType type) {
+    if (auto t = index.getDefiningOp<ToIndexOp>())
+      return everywhere(t.getInput());
+    if (auto l = index.getDefiningOp<LenOp>())
+      return maybeOutside(l.getBuffer()) ? std::nullopt
+                                         : std::optional(rangeOf(type));
+    auto arg = mlir::dyn_cast<mlir::BlockArgument>(index);
+    auto loop = arg ? mlir::dyn_cast<mlir::scf::ForOp>(
+                          arg.getOwner()->getParentOp())
+                    : nullptr;
+    // An arbitrary iteration's index is a constant of its own, which only
+    // the loop's path bounds: some value of its type satisfies what is said
+    // of it on every other path. `at` says which other values it takes.
+    if (!loop || arg != loop.getInductionVar() || !fn_->isAncestor(loop) ||
+        (cur_ && cur_->computed.contains(index)))
+      return std::nullopt;
+    for (Value bound : {loop.getLowerBound(), loop.getUpperBound()}) {
+      APInt c;
+      if (auto t = bound.getDefiningOp<ToIndexOp>()) {
+        if (!within(rangeOf(mlir::cast<IntType>(t.getInput().getType())), type))
+          return std::nullopt;
+      } else if (!bound.getDefiningOp<LenOp>() &&
+                 !(mlir::matchPattern(bound, mlir::m_ConstantInt(&c)) &&
+                   within({c.sextOrTrunc(192), c.sextOrTrunc(192)}, type))) {
+        return std::nullopt;
+      }
+    }
+    return rangeOf(type);
+  }
+
+  // Whether an index a loop starts, ends or steps by may be outside the
+  // type it is computed in on some path.
+  bool maybeOutsideIndex(Value index) {
+    if (auto t = index.getDefiningOp<ToIndexOp>())
+      return maybeOutside(t.getInput());
+    if (auto l = index.getDefiningOp<LenOp>())
+      return maybeOutside(l.getBuffer());
+    return !index.getDefiningOp<mlir::arith::ConstantIndexOp>();
+  }
+
   // `everywhere` for an op's result, from its operands' alone.
   std::optional<Interval> computedRange(Value v, IntType type) {
     Operation *op = v.getDefiningOp();
-    if (auto l = mlir::dyn_cast<LenOp>(op))
-      return maybeOutside(l.getBuffer()) ? std::nullopt
-                                         : std::optional(rangeOf(type));
     // Either arm's value, on any path.
     if (auto ifOp = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
       std::optional<Interval> either;
@@ -3726,21 +3766,25 @@ public:
            isSpecFunction(fn_) || slice->getBlock() != &fn_.getBody().front();
   }
 
-  // Whether `v` is code's, which its goals keep in its type wherever the
-  // path being walked runs. The path is then the better condition for a
-  // fact that needs the type: every goal on the path has it at hand, where
-  // `0 <= k - 1` would have to be worked out.
-  bool inTypeOnPath(Value v) {
-    if (cur_)
-      return false;
+  // Where `v` is in its type because code computed it: the path being
+  // walked, on which its goals keep it there, or none for a value no goal
+  // speaks of. The path is a better condition for a fact that needs the
+  // type than the type itself: every goal on the path has it at hand, where
+  // `0 <= k - 1` would have to be worked out. A parameter of a callee read
+  // at a call of code's has the call's path.
+  Value typedOn(Value v) {
     while (auto c = v.getDefiningOp<ConvertOp>()) {
       if (!c.isWidening())
         break;
       v = c.getInput();
     }
+    if (cur_)
+      return cur_->onPath.contains(v) ? cur_->path : Value();
     Operation *def = v.getDefiningOp();
-    return !def || (!spec_.contains(def) && fn_->isAncestor(def) &&
-                    !mlir::isa<contract::OldOp>(def));
+    if (def && (spec_.contains(def) || !fn_->isAncestor(def) ||
+                mlir::isa<contract::OldOp>(def)))
+      return Value();
+    return pathCondition();
   }
 
   // `t`, the term of `v`, where it is in `type`, and the type's least value
@@ -3750,8 +3794,8 @@ public:
   Value heldTo(Value t, Value v, IntType type) {
     if (!t || !maybeOutside(v))
       return t;
-    Value here = inTypeOnPath(v) ? pathCondition() : inRange(t, type);
-    return ite(here, t, bv(type.getLo()));
+    Value path = typedOn(v);
+    return ite(path ? path : inRange(t, type), t, bv(type.getLo()));
   }
 
   // Bit-blasting a division is slow: Z3 cannot show `a mod b < b` for
@@ -3789,24 +3833,22 @@ public:
       Value range = andOf(cmp(P::sge, r, zero), cmp(P::sle, r, a));
       if (mlir::isa<RemOp>(op))
         range = andOf(range, cmp(P::slt, r, c));
-      Value inside;
-      bool path = false;
+      Value inside, path;
       if (!rangeA || rangeA->first.isNegative()) {
-        if (inTypeOnPath(op->getOperand(0)))
-          path = true;
-        else
+        path = typedOn(op->getOperand(0));
+        if (!path)
           inside = cmp(P::sge, a, zero);
       }
       if (!rangeC || rangeC->first.isNegative()) {
-        if (inTypeOnPath(op->getOperand(1))) {
-          path = true;
+        if (Value p = typedOn(op->getOperand(1))) {
+          path = p;
         } else {
           Value positive = cmp(P::sgt, c, zero);
           inside = inside ? andOf(inside, positive) : positive;
         }
       }
       if (path)
-        inside = inside ? andOf(pathCondition(), inside) : pathCondition();
+        inside = inside ? andOf(path, inside) : path;
       facts = andOf(facts, inside ? implies(inside, range) : range);
     } else if (mlir::isa<DivOp>(op)) {
       // The quotient rounds towards zero, so it lies between zero and the
@@ -6152,6 +6194,10 @@ public:
                   mlir::ValueRange from) {
       Demand d;
       d.values[forOp.getInductionVar()] = i;
+      if (maybeOutsideIndex(forOp.getLowerBound()) ||
+          maybeOutsideIndex(forOp.getUpperBound()) ||
+          maybeOutsideIndex(forOp.getStep()))
+        d.computed.insert(forOp.getInductionVar());
       d.arrays = arrays_;
       d.lengths = lengths_;
       for (auto [arg, v, src] :
@@ -6746,9 +6792,10 @@ public:
             pre.loose.insert(formal);
           // A spec function's callers unfold its calls by the ranges, and
           // so does its own proof.
-          else if (!isSpecFunction(fn_) && inTypeOnPath(actual)) {
+          else if (Value path = isSpecFunction(fn_) ? Value()
+                                                    : typedOn(actual)) {
             pre.onPath.insert(formal);
-            pre.path = pathCondition();
+            pre.path = path;
           }
         }
         if (mlir::isa<ArrayType, SliceType>(actual.getType())) {
@@ -7751,6 +7798,8 @@ public:
       Demand bounds;
       bounds.call = true;
       bounds.computed = args.computed;
+      bounds.onPath = args.onPath;
+      bounds.path = args.path;
       bounds.values = args.values;
       bounds.arrays = args.arrays;
       bounds.lengths = args.lengths;
@@ -7866,6 +7915,8 @@ public:
       body.call = true;
       body.values = args.values;
       body.computed = args.computed;
+      body.onPath = args.onPath;
+      body.path = args.path;
       Value def;
       callee.walk([&](mlir::func::ReturnOp ret) {
         if (k < ret.getNumOperands()) def = demand(ret.getOperand(k), body);
@@ -7894,6 +7945,8 @@ public:
       post.call = true;
       post.values = args.values;
       post.computed = args.computed;
+      post.onPath = args.onPath;
+      post.path = args.path;
       post.arrays = args.arrays;
       post.lengths = args.lengths;
       post.inner = args.inner;
@@ -7993,6 +8046,8 @@ public:
     body.call = true;
     body.values = args.values;
     body.computed = args.computed;
+    body.onPath = args.onPath;
+    body.path = args.path;
     body.arrays = args.arrays;
     body.lengths = args.lengths;
     body.inner = args.inner;
@@ -8522,8 +8577,12 @@ public:
             a = o.getValue();
           if (a.getDefiningOp<SliceOp>() || d.computed.contains(a)) {
             args.computed.insert(formal);
-            if (cannotContradict(callee))
+            if (cannotContradict(callee)) {
               args.loose.insert(formal);
+            } else if (d.onPath.contains(a)) {
+              args.onPath.insert(formal);
+              args.path = d.path;
+            }
           }
           if (a.getDefiningOp<LoadOp>())
             args.loaded.insert(formal);
@@ -8634,6 +8693,13 @@ public:
                      !entry.getOps<contract::RequiresOp>().empty();
       bool consistent = !guarded && cannotContradict(callee);
       for (const Through &p : through) {
+        // A call of code's passes its path down with its arguments.
+        if (d.onPath.contains(p.param) && !consistent) {
+          args.computed.insert(p.formal);
+          args.onPath.insert(p.formal);
+          args.path = d.path;
+          continue;
+        }
         if (guarded || consistent) {
           args.computed.insert(p.formal);
           if (consistent)

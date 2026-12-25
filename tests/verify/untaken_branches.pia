@@ -66,6 +66,14 @@ let spec_invariant_wrong (k : u8) : unit ensures k > 0
     let i : mutable u8 = k - 1 in
     while i > 3 invariant same i >= 0 decreases i do i <- i - 1 done)
 
+(* What a loop's index takes on entry, in an iteration and at the end. *)
+let bound_wrong (k : u8) : unit ensures k > 0
+= if k = 0 then () else for i in 0 .. k - 1 invariant i / 2 <= i do () done
+let start_wrong (k : u8) : unit ensures k > 0
+= if k = 0 then () else for i in k - 1 .. k invariant i / 2 <= i && i % 3 < 3 do () done
+let index_right (k : u8) : unit ensures k >= 0
+= for i in 0 .. k invariant i / 2 <= i do assert i % 3 < 3 done
+
 (* The false ones, and only those.
 // CHECK: untaken_branches.pia:11:29: failed: the postcondition holds
 // CHECK: untaken_branches.pia:12:29: failed: the postcondition holds
@@ -81,5 +89,7 @@ let spec_invariant_wrong (k : u8) : unit ensures k > 0
 // CHECK: untaken_branches.pia:55:35: failed: the postcondition holds
 // CHECK: untaken_branches.pia:58:37: failed: the postcondition holds
 // CHECK: untaken_branches.pia:63:42: failed: the postcondition holds
-// CHECK: 55 proved, 14 failed, 0 skipped
+// CHECK: untaken_branches.pia:70:33: failed: the postcondition holds
+// CHECK: untaken_branches.pia:72:33: failed: the postcondition holds
+// CHECK: 65 proved, 16 failed, 0 skipped
 *)
