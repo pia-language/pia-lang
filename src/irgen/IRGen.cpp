@@ -408,6 +408,16 @@ class Gen {
                          "pointer: name its arrow as a type, as in 'let step "
                          "= type (x : i32) -> i32', and take a 'step' "
                          "(ADR 0071)"));
+      for (const syntax::NodePtr &p : it->second.item->kids[0]->kids)
+        if (sema::isFunctionParam(*p))
+          for (const Node *d : arrowOf(*p->kids[0]->kids[1]).domains)
+            if (takesUnit(*d))
+              diags_.error(d->loc,
+                           cat("the function '", p->text, "' of '",
+                               it->second.source(),
+                               "' takes unit, which no function's parameter "
+                               "is: give it a parameter of another type, or "
+                               "take the value it returns"));
       hofs_[it->second.source()].push_back(std::move(it->second));
       it = sigs_.erase(it);
     }
@@ -10862,6 +10872,22 @@ class Gen {
     return a;
   }
 
+  // Whether the parameter `d` of a function type is unit, written `()` or
+  // `unit`. It has no value, so no function's parameter is one.
+  static bool takesUnit(const Node &d) {
+    return d.kids[1]->kind == NodeKind::UnitType ||
+           (d.kids[1]->kind == NodeKind::TypeName && d.kids[1]->text == "unit");
+  }
+
+  // Whether `arrow` is `() -> t`, the type of a function that takes
+  // nothing, as `let f () : t` does (#1109).
+  static bool takesNothing(const Node &arrow) {
+    const Node &d = *arrow.kids[0];
+    return d.text.empty() && d.kids[1]->kind == NodeKind::UnitType &&
+           d.kids[0]->text.empty() &&
+           arrow.kids[1]->kind != NodeKind::ArrowType;
+  }
+
   std::string placeOf(const Node &n) const {
     return cat(llvm::sys::path::filename(file_.getValue()).str(), ":",
                n.loc.line, ":", n.loc.column);
@@ -13812,6 +13838,15 @@ class Gen {
           // A requirement that is not an arrow is a constant, as a
           // monoid's `let empty : t`: met by a top-level `let` of that
           // type, a function of no parameters (ADR 0106, section 4).
+          for (const Node *a = annot.kids[1].get();
+               a->kind == NodeKind::ArrowType; a = a->kids[1].get())
+            if (takesUnit(*a->kids[0]) &&
+                !(a == annot.kids[1].get() && takesNothing(*a)))
+              error(a->kids[0]->loc,
+                    cat("the requirement '", r->text,
+                        "' takes unit, which no function's parameter is; a "
+                        "function that takes nothing has type '() -> t', "
+                        "and is called by its name"));
           if (annot.kids[1]->kind != NodeKind::ArrowType) {
           } else if (!r->kids[2]->kids.empty()) {
             for (const Node *d = annot.kids[1].get();
@@ -14382,11 +14417,7 @@ class Gen {
     const Node *cur = r->kids[0]->kids[1].get();
     for (; cur->kind == NodeKind::ArrowType; cur = cur->kids[1].get()) {
       const Node &d = *cur->kids[0];
-      // `() -> t` takes nothing, as `let f () : t` does: a definition's
-      // `()` is no parameter of its signature (#1109).
-      if (d.text.empty() && d.kids[1]->kind == NodeKind::UnitType &&
-          d.kids[0]->text.empty() &&
-          cur->kids[1]->kind != NodeKind::ArrowType && names.empty())
+      if (names.empty() && takesNothing(*cur))
         continue;
       names.push_back(d.text);
       mods.push_back(d.kids[0]->text);
@@ -16866,7 +16897,8 @@ class Gen {
         std::vector<Type> ptypes;
         const Node *cur = r->kids[0]->kids[1].get();
         for (; cur->kind == NodeKind::ArrowType; cur = cur->kids[1].get())
-          ptypes.push_back(types_.resolve(*cur->kids[0]->kids[1]));
+          if (!ptypes.empty() || !takesNothing(*cur))
+            ptypes.push_back(types_.resolve(*cur->kids[0]->kids[1]));
         Type result = types_.resolve(*cur);
         bool found = false;
         for (const sema::FuncSig *f : promisedFns_[r->text]) {
@@ -17090,13 +17122,15 @@ class Gen {
       const Node *cur = r->kids[0]->kids[1].get();
       for (; cur->kind == NodeKind::ArrowType; cur = cur->kids[1].get()) {
         const Node &d = *cur->kids[0];
+        if (sig.params.empty() && takesNothing(*cur))
+          continue;
         sema::Param param;
         param.name = d.text.empty() ? "_" : d.text;
         param.modifiers = d.kids[0]->text;
         param.loc = d.loc;
         param.type = types_.resolve(*d.kids[1]);
         param.regions = regionsOfFlags(d.flags);
-        ok = ok && param.type;
+        ok = ok && param.type && !types_.isUnit(param.type);
         sig.params.push_back(std::move(param));
       }
       sig.result = types_.resolve(*cur);

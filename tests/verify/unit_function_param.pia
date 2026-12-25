@@ -1,0 +1,20 @@
+(* No function's parameter is unit, so a function parameter or a concept's
+   requirement that takes unit could never be met. Each is an error, where
+   it used to crash piac when called (#1813).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+
+(*
+// CHECK-DAG: :[[@LINE+2]]:14: error: the function 'f' of 'run' takes unit
+*)
+let run (f : unit -> unit) : unit = f ()
+
+(*
+// CHECK-DAG: :[[@LINE+2]]:15: error: the function 'f' of 'read' takes unit
+*)
+let read (f : () -> u8) : u8 = f ()
+
+(*
+// CHECK-DAG: :[[@LINE+2]]:22: error: the function 'f' of 'later' takes unit
+*)
+let later (f : u8 -> unit -> u8) : u8 = f 1 ()
