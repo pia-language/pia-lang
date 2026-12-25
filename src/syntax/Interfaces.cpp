@@ -1584,6 +1584,27 @@ std::map<std::string, std::string> oneTaskFunctions(const Node &resolved) {
   return reaching(resolved, /*oneTask=*/true);
 }
 
+namespace {
+
+struct EffectDef {
+  std::set<std::string> names;  // the names it uses, in full
+  std::set<std::string> bases;  // those known by their last part alone
+  std::set<std::string> claims; // those only its contracts use
+  StaticEffects does;
+  bool generic = false;
+};
+struct EffectGraph {
+  std::vector<EffectDef> defs;
+  std::map<std::string, std::vector<size_t>> byName;
+  std::vector<size_t> metas;
+};
+
+void merge(StaticEffects &into, const StaticEffects &from) {
+  into.changes.insert(from.changes.begin(), from.changes.end());
+  into.reads.insert(from.reads.begin(), from.reads.end());
+  into.reenters |= from.reenters;
+}
+
 // What each definition may do to its caller's statics (#1840), named by the
 // module that owns them. A definition may do what anything it names may do, so
 // the names are followed to a fixpoint. A type stands for its drops,
@@ -1591,12 +1612,7 @@ std::map<std::string, std::string> oneTaskFunctions(const Node &resolved) {
 // calls for every definition of that name in any module, since the types
 // are not known here. IRGen, which knows what each
 // call means, checks the marks against what it finds (checkStaticMarks).
-std::map<std::string, StaticEffects> staticEffects(const Node &resolved) {
-  auto merge = [](StaticEffects &into, const StaticEffects &from) {
-    into.changes.insert(from.changes.begin(), from.changes.end());
-    into.reads.insert(from.reads.begin(), from.reads.end());
-    into.reenters |= from.reenters;
-  };
+EffectGraph effectGraph(const Node &resolved) {
   auto baseOf = [](const std::string &name) {
     return name.substr(name.rfind('.') + 1);
   };
@@ -1610,16 +1626,11 @@ std::map<std::string, StaticEffects> staticEffects(const Node &resolved) {
                                 ? item->text
                                 : cat(module, ".", item->text);
   }
-  struct Def {
-    std::set<std::string> names;  // the names it uses, in full
-    std::set<std::string> bases;  // those known by their last part alone
-    std::set<std::string> claims; // those only its contracts use
-    StaticEffects does;
-    bool generic = false;
-  };
-  std::vector<Def> defs;
-  std::map<std::string, std::vector<size_t>> byName, byBase;
-  std::vector<size_t> metas;
+  EffectGraph graph;
+  std::vector<EffectDef> &defs = graph.defs;
+  std::map<std::string, std::vector<size_t>> &byName = graph.byName;
+  std::vector<size_t> &metas = graph.metas;
+  std::map<std::string, std::vector<size_t>> byBase;
   std::set<std::string> concepts;
   for (const NodePtr &item : resolved.kids)
     if (metaprogramItem(*item) && item->kids.size() > 3 &&
@@ -1693,7 +1704,7 @@ std::map<std::string, StaticEffects> staticEffects(const Node &resolved) {
   for (const NodePtr &item : resolved.kids) {
     if (item->kind != N::LetItem || statics.count(item->text))
       continue;
-    Def d;
+    EffectDef d;
     // What only claims something runs nothing, but it may read.
     if (specItem(*item) || hasWord(item->flags, "lemma")) {
       preorder(*item, [&](const Node &n) {
@@ -1832,7 +1843,7 @@ std::map<std::string, StaticEffects> staticEffects(const Node &resolved) {
   // any definition may use anything a metaprogram does.
   for (bool more = true; more;) {
     more = false;
-    for (Def &d : defs) {
+    for (EffectDef &d : defs) {
       const size_t before = d.does.changes.size() + d.does.reads.size();
       const bool reentered = d.does.reenters;
       auto add = [&](const std::vector<size_t> &ids) {
@@ -1857,6 +1868,14 @@ std::map<std::string, StaticEffects> staticEffects(const Node &resolved) {
               d.does.reenters != reentered;
     }
   }
+  return graph;
+}
+
+} // namespace
+
+std::map<std::string, StaticEffects> staticEffects(const Node &resolved) {
+  const EffectGraph graph = effectGraph(resolved);
+  const auto &[defs, byName, metas] = graph;
   std::map<std::string, StaticEffects> out;
   for (const NodePtr &item : resolved.kids) {
     if (item->kind != N::Interface)
@@ -1884,6 +1903,16 @@ std::map<std::string, StaticEffects> staticEffects(const Node &resolved) {
         out[k->text] = std::move(does);
     }
   }
+  return out;
+}
+
+std::set<std::string> mayReenter(const Node &resolved) {
+  const EffectGraph graph = effectGraph(resolved);
+  std::set<std::string> out;
+  for (const auto &[name, ids] : graph.byName)
+    for (size_t i : ids)
+      if (graph.defs[i].does.reenters)
+        out.insert(name);
   return out;
 }
 

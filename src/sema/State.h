@@ -139,7 +139,12 @@ void indexStates(ModuleState &ms);
 // operator's operands which type's function it calls. So each state that such
 // a function of `program` uses is threaded as a static is,
 // as a family of `ms`, for IRGen's first run to find what reaches it.
-void addThreadedStates(const syntax::Node &program, ModuleState &ms);
+// So is one that a function of `reentering` (syntax::mayReenter) uses: the
+// code it runs may come back and use the state, so IRGen lends it at each
+// call that may, as it lends a static (#1892).
+void addThreadedStates(const syntax::Node &program,
+                       const std::set<std::string> &reentering,
+                       ModuleState &ms);
 
 // The program's statics (ADR 0120, section 2), `let type.name` items, of
 // which `declared` names its own, read before imports add their `M.f`

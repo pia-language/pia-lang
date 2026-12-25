@@ -714,7 +714,9 @@ void indexStates(ModuleState &ms) {
   }
 }
 
-void addThreadedStates(const Node &program, ModuleState &ms) {
+void addThreadedStates(const Node &program,
+                       const std::set<std::string> &reentering,
+                       ModuleState &ms) {
   std::map<std::string, int> defined;
   for (const NodePtr &k : program.kids)
     if (k->kind == NodeKind::LetItem)
@@ -722,7 +724,7 @@ void addThreadedStates(const Node &program, ModuleState &ms) {
   for (const NodePtr &k : program.kids) {
     if (k->kind != NodeKind::LetItem ||
         (k->text != "drop" && defined[k->text] < 2 &&
-         !syntax::isOperatorFunction(*k)))
+         !syntax::isOperatorFunction(*k) && !reentering.count(k->text)))
       continue;
     for (const std::string &name : statesTaken(*k)) {
       if (ms.families.count(name))
@@ -935,6 +937,11 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
         !isStateItem(*k))
       before[k->text].push_back(syntax::clone(*k));
 
+  // Read before its states are taken out of the program.
+  std::set<std::string> reentering;
+  if (std::any_of(program.kids.begin(), program.kids.end(),
+                  [](const NodePtr &k) { return isStateItem(*k); }))
+    reentering = syntax::mayReenter(program);
   out.use =
       rewriteState(program, {}, [](const Node &) { return true; }, errors);
   indexStates(out);
@@ -956,7 +963,7 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     decl.init = {0};
   }
 
-  addThreadedStates(program, out);
+  addThreadedStates(program, reentering, out);
 
   const std::string setup = init ? init->setup : "";
   if (!setup.empty() && listed.count(setup))

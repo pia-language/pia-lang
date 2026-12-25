@@ -1561,6 +1561,7 @@ struct Session::Impl {
     std::vector<Node *> oldList;
     for (auto &[n, item] : oldItems)
       oldList.push_back(item.get());
+    const std::set<std::string> reentering = syntax::mayReenter(*a.tree);
     StateUse &su = moduleState.use;
     su = rewriteState(
         *a.tree, oldList,
@@ -1574,7 +1575,7 @@ struct Session::Impl {
     if (!a.errors.empty())
       return fail(r, std::move(a.errors));
     sema::indexStates(moduleState);
-    sema::addThreadedStates(*a.tree, moduleState);
+    sema::addThreadedStates(*a.tree, reentering, moduleState);
     // A definition or expression that drops a value whose drop uses state
     // takes that state too, which only IRGen's first run can tell.
     auto findFootprints = [&](irgen::Options first) {

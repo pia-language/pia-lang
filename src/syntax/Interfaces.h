@@ -92,6 +92,11 @@ bool needsGenerated(const Node &program);
 // does more than this says when it proves or compiles the module.
 std::map<std::string, StaticEffects> staticEffects(const Node &resolved);
 
+// The names of the definitions of `resolved` that may run code nobody can
+// name, themselves or through what they call or drop: more than do, never
+// fewer. Such code may come back to the module and use its state (#1892).
+std::set<std::string> mayReenter(const Node &resolved);
+
 // Whether an operator on a type calls the function `item`: `eq_t` and the
 // other names an operator gives, taking a `t` (ADR 0064).
 bool isOperatorFunction(const Node &item);
