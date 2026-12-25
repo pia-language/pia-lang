@@ -1,0 +1,27 @@
+(* An importer trusts an exported recursive generic's proof at a type
+   built from its own type parameter, as it does at a concrete type, and
+   does not prove the generic's body again there (#1811, fixed by #1670's
+   rule: only the copy the generic's own proof calls itself through keeps
+   the termination goals).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --no-lint --emit=interface -o %t %S/Inputs/recursive_exported.pia
+// RUN: piac --no-lint --verify --iface-path=%t %s | FileCheck %s
+*)
+import Demo.Recur.Recur
+
+let pair = let (t : type) => type { a : t }
+let spec size (t : type where Demo.Recur.Thing t) (x : pair t) : usize = 1
+let lemma use (t : type where Demo.Recur.Thing t) (x : pair t) : unit
+= Demo.Recur.down<pair t> x 3
+
+let one = type { b : u8 }
+let spec size (x : one) : usize = 1
+let lemma use_one (x : one) : unit
+= Demo.Recur.down<one> x 3
+
+(*
+// CHECK-NOT: measure
+// CHECK-NOT: postcondition
+// CHECK: 'Demo.Recur.down<one>' is an instance of the generic proof of 'Demo.Recur.down' [generic]
+// CHECK-NEXT: 1 proved, 0 failed, 0 skipped
+*)
