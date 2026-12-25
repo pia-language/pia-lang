@@ -619,12 +619,19 @@ private:
     return true;
   }
 
+  // What an operation is, as canon keys it: its properties, without the
+  // source text a call may carry.
+  static mlir::Attribute what(Operation *op) {
+    return op->getPropertiesStorageSize() != 0 ? op->getPropertiesAsAttribute()
+                                               : mlir::Attribute();
+  }
+
   // The variable of the application of app's function to args, which an
   // application of the query with the same arguments shares.
   unsigned appVar(Operation *app, llvm::ArrayRef<Value> args) {
     Value v = app->getResult(0);
     std::vector<const void *> key{app->getName().getAsOpaquePointer(),
-                                  app->getAttrDictionary().getAsOpaquePointer(),
+                                  what(app).getAsOpaquePointer(),
                                   v.getType().getAsOpaquePointer(), nullptr};
     for (Value x : args)
       key.push_back(canon(x).getAsOpaquePointer());
@@ -663,8 +670,7 @@ private:
   static constexpr unsigned kInstances = 12, kDiffering = 2;
   void noteInstance(Operation *app, llvm::ArrayRef<Value> args, unsigned x) {
     std::vector<const void *> key{
-        app->getName().getAsOpaquePointer(),
-        app->getAttrDictionary().getAsOpaquePointer(),
+        app->getName().getAsOpaquePointer(), what(app).getAsOpaquePointer(),
         app->getResult(0).getType().getAsOpaquePointer()};
     if (auto a = mlir::dyn_cast<smt::ApplyFuncOp>(app))
       key.push_back(canon(a.getFunc()).getAsOpaquePointer());
