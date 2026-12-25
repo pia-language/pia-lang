@@ -231,7 +231,7 @@ interface Slabs = sig
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
     ensures p.used = old p.used
     ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) (b.i & m)
-    costs calls <= 3
+    costs calls <= 2
     costs iterations <= 0
   let lemma empty : (t : type) -> (r : region) -> (p : slab t r) -> unit
     requires shape p && p.used = 0 && p.idle = 0
@@ -251,11 +251,42 @@ interface Slabs = sig
     ensures result ==> (forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false)
     costs calls <= p.used
     costs iterations <= p.used
+  (** No block of spans a to b - 1 is live when each is idle or past the spans in use, so an allocator may give their pages back to the system (#1258). *)
+  let lemma idle_free : (t : type) -> (r : region) -> (p : slab t r) -> (a : usize) -> (b : usize) -> unit
+    requires ok p
+    requires forall (y in a .. b). y < p.used ==> p.cls.[y] >= 7
+    ensures forall (x : u32). (x >> 9) >= a && (x >> 9) < b ==> Pia.Mem.Blocks.Blocks.live p.heap x = false
+  (** Block j of a span of class c whose bit is set is free, so it is not live. *)
+  let lemma bit_free : (t : type) -> (r : region) -> (p : slab t r) -> (s : usize) -> (j : u32) -> (i : u32) -> unit
+    requires ok p && s < p.used && p.cls.[s] < 7 && j < 64 && ((p.bits.[s] >> j) & 1) = 1
+    requires (i >> 9) = s && ((i >> 3) & 63) = j
+    ensures Pia.Mem.Blocks.Blocks.live p.heap i = false
+  (** A span in use is idle when no class lists one. *)
+  let lemma unlisted : (t : type) -> (r : region) -> (p : slab t r) -> (z : usize) -> unit
+    requires core p && z < p.used && p.cnt.[0] = 0 && p.cnt.[1] = 0 && p.cnt.[2] = 0 && p.cnt.[3] = 0 && p.cnt.[4] = 0 && p.cnt.[5] = 0 && p.cnt.[6] = 0
+    ensures p.cls.[z] >= 7
+  (** No block is live when no class lists a span. *)
+  let lemma all_idle : (t : type) -> (r : region) -> (p : slab t r) -> unit
+    requires ok p && p.cnt.[0] = 0 && p.cnt.[1] = 0 && p.cnt.[2] = 0 && p.cnt.[3] = 0 && p.cnt.[4] = 0 && p.cnt.[5] = 0 && p.cnt.[6] = 0
+    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false
+  (** A slab with no span used or idle, whatever its books hold, is well formed when it lends no block. *)
+  let lemma forgot : (t : type) -> (r : region) -> (p : slab t r) -> unit
+    requires shape p && p.used = 0 && p.idle = 0
+    requires forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false
+    ensures ok p
+  (** Forgets the spans of a slab none of whose classes lists one: it lends no block, before and after, and reads none of its books but tops and cnt until it has written them again, so an allocator may give its memory and the other books back to the system (#1258). *)
+  let renew : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> unit
+    requires ok p && p.cnt.[0] = 0 && p.cnt.[1] = 0 && p.cnt.[2] = 0 && p.cnt.[3] = 0 && p.cnt.[4] = 0 && p.cnt.[5] = 0 && p.cnt.[6] = 0
+    ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap
+    ensures p.used = 0 && p.idle = 0
+    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false
+    costs calls <= 0
+    costs iterations <= 0
   let reset : (t : type) -> (r : region) -> (p : inout mutable slab t r) -> unit
     requires p.n <= 8388608 && len p.bits = p.n && len p.cls = p.n && len p.pos = p.n && len p.tops = 7 && len p.cnt = 7 && p.id >= 0
     requires (if p.n <= 8388608 then p.n * 64 <= len p.mem && len p.lst = p.n * 8 else false)
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
-    ensures p.heap = Pia.Mem.Blocks.Blocks.none
+    ensures p.heap = Pia.Mem.Blocks.Blocks.none && p.used = 0
     costs calls <= 0
     costs iterations <= 7
 end
@@ -662,7 +693,10 @@ let give_masked (t : type) (r : region) (@keeps p : inout mutable slab t r) (b :
     refill p s nb;
     let c : int{0..6} = p.cls.[s] in
     full_bits p.cls.[s];
-    (if nb = mask c && p.idle < p.n then retire p s else ());
+    (* mask c, written out so that give makes one call fewer. *)
+    let c8 : u8 = c in
+    let whole : u64 = 18446744073709551615u64 >> (64u8 - (64u8 >> c8)) in
+    (if nb = whole && p.idle < p.n then retire p s else ());
     assert (forall (x : u32). taken p x = (x <> i && taken (old p) x));
     gave p (old p) i
 
@@ -695,6 +729,42 @@ let vacant (t : type) (r : region) (p : slab t r) : bool
     if c < 7 then (if p.bits.[y] <> mask c then all <- false else ()) else ()
   done;
   if all then (none_taken p; none_live p; true) else false
+
+(* A block of an idle span, or of one past those in use, is not taken. *)
+let lemma idle_free (t : type) (r : region) (p : slab t r) (a : usize) (b : usize) : unit
+  with taken, agree, span, cl
+= ()
+
+(* A block whose bit is set in its span's mask is free. *)
+let lemma bit_free (t : type) (r : region) (p : slab t r) (s : usize) (j : u32) (i : u32) : unit
+  with taken, span, blk, cl, has
+= agreeing p i
+
+(* A span in use is in its class's list, so when no class lists one it is
+   idle. *)
+let lemma unlisted (t : type) (r : region) (p : slab t r) (z : usize) : unit
+  with placed_in
+= let c = p.cls.[z] in
+  assert (c < 7 ==> (p.pos.[z] >> 3) < p.cnt.[c]);
+  assert (c < 7 ==> (c = 0 || c = 1 || c = 2 || c = 3 || c = 4 || c = 5 || c = 6))
+
+let lemma all_idle (t : type) (r : region) (p : slab t r) : unit
+= for z in 0 .. p.used
+    invariant forall (y in 0 .. z). p.cls.[y] >= 7
+  do unlisted p z done;
+  none_taken p; none_live p
+
+(* A slab with no span used or idle, whatever its books hold, is well
+   formed and lends no block. *)
+let lemma forgot (t : type) (r : region) (p : slab t r) : unit
+  with taken, agree
+= empty p
+
+let renew (t : type) (r : region) (@keeps p : inout mutable slab t r) : unit
+= all_idle p;
+  p.used <- 0;
+  p.idle <- 0;
+  forgot p
 
 (* Every span unused, so every block free: the slab's state before its
    first take, from buffers of the right lengths. *)
