@@ -29,6 +29,8 @@ interface Lock = sig
   (** The pin of that name, whatever it is for. *)
   let named : (l : pins) -> (name : [u8]) -> u8
     ensures result <= l.count
+  (** Whether both hold the same pins, in any order. *)
+  let same_pins : (a : pins) -> (b : pins) -> bool
   (** Adds a pin. False if there is no room. *)
   let push : (l : inout mutable pins) -> (name : [u8]) -> (git : [u8]) -> (tag : [u8]) -> (commit : [u8]) -> (source : [u8]) -> bool
   (** Reads a coal.lock into l, which is empty. False if coal did not write
@@ -97,6 +99,18 @@ let named (l : pins) (name : [u8]) : u8
     decreases l.count - i
   do i <- i + 1 done;
   i
+
+(* Whether l has that pin of m, to the last byte. *)
+let holds (l : pins) (m : pins) (x : pin) : bool
+= let i = find l (Coal.Words.said m.text x.name) (Coal.Words.said m.text x.git) (Coal.Words.said m.text x.tag) (Coal.Words.said m.text x.commit) in
+  i < l.count && i < 64
+  && Coal.Text.same (Coal.Words.said l.text l.items.[i].commit) (Coal.Words.said m.text x.commit)
+  && Coal.Text.same (Coal.Words.said l.text l.items.[i].source) (Coal.Words.said m.text x.source)
+
+let same_pins (a : pins) (b : pins) : bool
+= let all : mutable bool = a.count = b.count in
+  for i in 0 .. b.count do if holds a b b.items.[i] = false then all <- false done;
+  all
 
 let push (l : inout mutable pins) (name : [u8]) (git : [u8]) (tag : [u8]) (commit : [u8]) (source : [u8]) : bool
 = if l.count >= 64 then false

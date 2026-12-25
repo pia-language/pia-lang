@@ -46,6 +46,10 @@ interface Site = sig
   let verdict : (s : site) -> (q : inout mutable Coal.Path.place) -> (goal : [u8]) -> unit
     requires len goal = 32
   let verdicts : (s : site) -> (q : inout mutable Coal.Path.place) -> unit
+  (** Runs the commands in b and reads what they print: how much, or
+      `max usize`. *)
+  let answer : (b : Coal.Command.batch) -> (text : out mutable [u8]) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> (q : inout mutable Coal.Path.place) -> usize
+    ensures len text = old (len text) && (result <> max usize ==> result < len text)
 end
 
 Coal.Text.word "k_home" "HOME="
@@ -116,14 +120,8 @@ let verdicts (s : site) (q : inout mutable Coal.Path.place) : unit
 let verdict (s : site) (q : inout mutable Coal.Path.place) (goal : [u8]) : unit
 = verdicts s q; Coal.Path.digits q goal; Coal.Path.part q k_verdict
 
-(* Runs `piac <flag>` and reads what it prints: how much, or max usize. *)
-let ask (flag : [u8]) (text : out mutable [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : usize
-  ensures len text = old (len text) && (result <> max usize ==> result < len text)
-= Coal.Command.clear b;
-  Coal.Command.word b k_piac;
-  Coal.Command.word b flag;
-  Coal.Command.finish b;
-  Coal.Path.clear q;
+let answer (b : Coal.Command.batch) (text : out mutable [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (q : inout mutable Coal.Path.place) : usize
+= Coal.Path.clear q;
   Coal.Path.part q k_answer;
   if Coal.Path.make q = false then max usize
   else
@@ -135,6 +133,15 @@ let ask (flag : [u8]) (text : out mutable [u8]) (env : [[u8]]) (err : Pia.Sys.Fs
         let closed = (match Pia.Sys.Fs.close f with | Ok -> true | Err _ -> false) in
         let n = Coal.Path.load q text in
         if good && closed then n else max usize))
+
+(* Runs `piac <flag>` and reads what it prints. *)
+let ask (flag : [u8]) (text : out mutable [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : usize
+  ensures len text = old (len text) && (result <> max usize ==> result < len text)
+= Coal.Command.clear b;
+  Coal.Command.word b k_piac;
+  Coal.Command.word b flag;
+  Coal.Command.finish b;
+  answer b text env err q
 
 let ask_hash (flag : [u8]) (hash : out mutable [u8; 32]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : bool
 = let text : mutable [u8; 256] = zeros in

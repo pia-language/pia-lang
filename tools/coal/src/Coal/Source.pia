@@ -1,0 +1,105 @@
+(* Coal.Source: reads a package's coal.toml, and says what is wrong with
+   it and on which line. *)
+module Coal.Source : Source
+
+import Pia.Core.Order.Ops
+import Pia.Sys.Fs.Fs
+import Coal.Text.Text
+import Coal.Toml.Toml
+import Coal.Package.Package
+import Coal.Path.Path
+import Coal.Evidence.Evidence
+import Pia.Core.Option.Optional
+import Pia.Sys.Process.Process
+import Coal.Sign.Sign
+import Coal.Gate.Gate
+import Coal.Command.Command
+import Coal.Site.Site
+
+interface Source = sig
+  (** How long the coal.toml is, or 0 if it is no use, how many packages it
+      depends on and how many goals it accepts. *)
+  let sizes = type { n : int{0..65535}; dependencies : int{0..64}; waivers : int{0..256} }
+  let nothing : Coal.Package.package
+  (** Reads the coal.toml in a folder, whose path is empty or ends in a
+      slash. *)
+  let read : (folder : [u8]) -> (text : inout mutable [u8; 65536]) -> (p : out mutable Coal.Package.package) -> (ds : inout mutable [Coal.Package.dependency; 64]) -> (ws : inout mutable [Coal.Package.waiver; 256]) -> (q : inout mutable Coal.Path.place) -> (err : Pia.Sys.Fs.file) -> sizes
+    ensures result.n > 0 ==> Coal.Package.good_package text.[0 .. result.n] p
+    ensures result.n > 0 ==> (forall (i in 0 .. result.dependencies). Coal.Package.good_dependency text.[0 .. result.n] ds.[i])
+    ensures result.n > 0 ==> (forall (i in 0 .. result.waivers). Coal.Package.good_waiver text.[0 .. result.n] ws.[i])
+end
+
+Coal.Text.word "k_toml" "coal.toml"
+Coal.Text.word "k_line" "\n"
+Coal.Text.word "m_none" "coal: there is no coal.toml in "
+Coal.Text.word "m_no_toml" "coal: there is no coal.toml in this folder; `coal new <folder>` makes a package\n"
+Coal.Text.word "m_toml" "coal.toml:"
+Coal.Text.word "m_colon" ": "
+Coal.Text.word "m_empty" "coal.toml cannot be read, or is 64 KiB or more\n"
+Coal.Text.word "t_read" "this is not TOML that coal reads"
+Coal.Text.word "t_table" "there is no such table in a coal.toml"
+Coal.Text.word "t_key" "there is no such key in this table"
+Coal.Text.word "t_twice" "this is given twice"
+Coal.Text.word "t_empty" "this is empty"
+Coal.Text.word "t_module" "this is not a module's name"
+Coal.Text.word "t_no_package" "there is no [package]"
+Coal.Text.word "t_no_name" "the package has no name"
+Coal.Text.word "t_no_version" "the package has no version"
+Coal.Text.word "t_no_modules" "the package has no modules"
+Coal.Text.word "t_main" "main is not one of the package's modules"
+Coal.Text.word "t_source" "a dependency has either a path or a git"
+Coal.Text.word "t_pin" "a git dependency has either a tag or a commit"
+Coal.Text.word "t_goal" "an accepted goal names the goal"
+Coal.Text.word "t_reason" "an accepted goal gives a reason"
+Coal.Text.word "t_many" "there are too many of these"
+
+let say_trouble (err : Pia.Sys.Fs.file) (t : Coal.Package.trouble) : unit
+= match t with
+  | Not_read -> Coal.Site.say err t_read
+  | Unknown_table -> Coal.Site.say err t_table
+  | Unknown_key -> Coal.Site.say err t_key
+  | Twice -> Coal.Site.say err t_twice
+  | Empty -> Coal.Site.say err t_empty
+  | Not_module -> Coal.Site.say err t_module
+  | No_package -> Coal.Site.say err t_no_package
+  | No_name -> Coal.Site.say err t_no_name
+  | No_version -> Coal.Site.say err t_no_version
+  | No_modules -> Coal.Site.say err t_no_modules
+  | Main_outside -> Coal.Site.say err t_main
+  | No_source -> Coal.Site.say err t_source
+  | No_pin -> Coal.Site.say err t_pin
+  | No_goal -> Coal.Site.say err t_goal
+  | No_reason -> Coal.Site.say err t_reason
+  | Too_many -> Coal.Site.say err t_many
+
+let nothing () : Coal.Package.package
+= let s : Coal.Toml.span = { lo = 0; hi = 0 } in
+  { name = s; version = s; modules = s; main = s }
+
+let none () : sizes
+  ensures result.n = 0
+= { n = 0; dependencies = 0; waivers = 0 }
+
+let say_none (folder : [u8]) (there : bool) (err : Pia.Sys.Fs.file) : unit
+= if there then (Coal.Site.say err folder; Coal.Site.say err m_empty)
+  else if len folder = 0 then Coal.Site.say err m_no_toml
+  else (Coal.Site.say err m_none; Coal.Site.say err folder; Coal.Site.say err k_line)
+
+let read (folder : [u8]) (text : inout mutable [u8; 65536]) (p : out mutable Coal.Package.package) (ds : inout mutable [Coal.Package.dependency; 64]) (ws : inout mutable [Coal.Package.waiver; 256]) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) : sizes
+= Coal.Path.clear q; Coal.Path.part q folder; Coal.Path.part q k_toml;
+  let there = Coal.Path.exists' q in
+  let n = Coal.Path.load q text in
+  if n >= 65536 || n = 0 then (say_none folder there err; p <- nothing; none)
+  else
+    (match Coal.Package.read text.[0 .. n] p ds ws with
+     | Ok c -> { n = n; dependencies = c.dependencies; waivers = c.waivers }
+     | Err e ->
+       (match e with
+        | At x ->
+          (Coal.Site.say err folder;
+           Coal.Site.say err m_toml;
+           Coal.Site.say_number err (Coal.Toml.line_of text.[0 .. n] x.at);
+           Coal.Site.say err m_colon;
+           say_trouble err x.what;
+           Coal.Site.say err k_line;
+           none)))

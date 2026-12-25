@@ -18,6 +18,14 @@ import Coal.Command.Command
 import Coal.Plan.Plan
 import Coal.Site.Site
 import Coal.Shelf.Shelf
+import Coal.Toml.Toml
+import Coal.Package.Package
+import Coal.Words.Words
+import Coal.Lock.Lock
+import Coal.Source.Source
+import Coal.Tree.Tree
+import Coal.Fetch.Fetch
+import Coal.Depend.Depend
 
 interface Build = sig
   (** What the steps share: the modules, and the hash of all that went into
@@ -31,10 +39,10 @@ interface Build = sig
   let name_of : (p : Coal.Plan.plan) -> (m : u32) -> borrowed(p) [u8]
     ensures len result <= 1048576
   let file_of : (p : Coal.Plan.plan) -> (m : u32) -> borrowed(p) [u8]
-  (** Finds the package's modules, and those of the library that they
-      import: from its source, below the folder `library`, if that is not
+  (** Finds the package's modules, those that they import of the packages
+      it depends on, and those of the library: from its source, below the folder `library`, if that is not
       empty, and else the proved ones that came with the toolchain. *)
-  let discover : (s : Coal.Site.site) -> (p : inout mutable Coal.Plan.plan) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (modules : [u8]) -> (library : [u8]) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> bool
+  let discover : (s : Coal.Site.site) -> (p : inout mutable Coal.Plan.plan) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (w : Coal.Depend.packages) -> (library : [u8]) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> bool
     requires len buf >= 1048576 && len buf <= 4000000000
     ensures len buf = old (len buf)
   (** Orders them, each after all that it imports. *)
@@ -67,7 +75,7 @@ Coal.Text.word "m_big" "coal: the package has too many modules or imports: 1,024
 Coal.Text.word "m_folder" "coal: cannot write to build/\n"
 Coal.Text.word "m_list" "coal: cannot read "
 Coal.Text.word "m_import" " imports "
-Coal.Text.word "m_unknown" ", which is in neither the package nor the library\n"
+Coal.Text.word "m_unknown" ", which is in neither its package, what that depends on, nor the library\n"
 Coal.Text.word "m_circle" "coal: these modules import one another in a circle:"
 Coal.Text.word "k_space" " "
 Coal.Text.word "m_shelf" "coal: "
@@ -123,24 +131,41 @@ let ask_imports (p : Coal.Plan.plan) (m : u32) (b : inout mutable Coal.Command.b
   Coal.Command.word b (file_of p m);
   Coal.Command.finish b
 
-(* Adds the module `name` if it is new and the library's, and gives its
-   number, or p.count if it is in neither. *)
-let known (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (name : [u8]) (library : [u8]) : u32
+Coal.Text.word "k_src" "src/"
+
+(* Adds the module `name` of package k. *)
+let enter_of (p : inout mutable Coal.Plan.plan) (w : Coal.Depend.packages) (k : int{0..63}) (name : [u8]) : unit
+  ensures old p.count <= p.count && p.count <= old p.count + 1
+= let folder : mutable Coal.Path.place = Coal.Path.fresh in
+  Coal.Path.part folder (Coal.Words.said w.text w.items.[k].folder);
+  Coal.Path.part folder k_src;
+  Coal.Plan.enter p (Coal.Path.bare folder) name k
+
+(* The number of the module `name` for one of package i, which is added if
+   it is new and in a package that i depends on or in the library; p.count
+   if i may not import it, or there is none. *)
+let known (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (w : Coal.Depend.packages) (i : u8) (name : [u8]) (library : [u8]) : u32
   ensures result <= p.count && old p.count <= p.count
 = let m = Coal.Plan.find p name in
-  if m < p.count then m
+  let k = if i < 64 then Coal.Depend.owner w i name else w.count in
+  if m < p.count then
+    (let o = Coal.Plan.owner_of p m in
+     if o = 64 || Coal.Depend.sees w i o then m else p.count)
+  else if 0 < k && k < w.count && k < 64 && Coal.Text.is_module name then
+    (enter_of p w k name; if m < p.count then m else p.count)
   else if Coal.Text.is_module name = false || Coal.Text.is_under name k_library = false then p.count
   else if len library > 0 then
-    (Coal.Plan.enter p library name true; if m < p.count then m else p.count)
+    (Coal.Plan.enter p library name 64; if m < p.count then m else p.count)
   else if Coal.Shelf.has s name then
     (Coal.Plan.enter_shipped p name; if m < p.count then m else p.count)
   else p.count
 
 (* Takes the imports of module m, listed in b.[0 .. n], into the plan. *)
-let take_list (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (m : u32) (b : [u8]) (library : [u8]) (err : Pia.Sys.Fs.file) : bool
+let take_list (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (w : Coal.Depend.packages) (m : u32) (b : [u8]) (library : [u8]) (err : Pia.Sys.Fs.file) : bool
   requires len b <= 1048576
   ensures old p.count <= p.count
-= let at : mutable usize = 0 in
+= let owner = Coal.Plan.owner_of p m in
+  let at : mutable usize = 0 in
   let more : mutable bool = true in
   let good : mutable bool = true in
   while more && at < len b
@@ -149,9 +174,9 @@ let take_list (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (m : u32) 
     decreases len b - at
   do
     match Coal.Plan.next_line b at with
-    | Import w ->
-      (let name = b.[w.lo .. w.hi] in
-       let u = known s p name library in
+    | Import x ->
+      (let name = b.[x.lo .. x.hi] in
+       let u = known s p w owner name library in
        if u < p.count then Coal.Plan.connect p m u
        else (
          Coal.Site.say err m_error; Coal.Site.say err (name_of p m);
@@ -164,14 +189,14 @@ let take_list (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (m : u32) 
   good
 
 (* Reads module m's list into the plan. *)
-let read_list (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (m : u32) (q : inout mutable Coal.Path.place) (library : [u8]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+let read_list (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (w : Coal.Depend.packages) (m : u32) (q : inout mutable Coal.Path.place) (library : [u8]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
   requires len buf >= 1048576 && len buf <= 4000000000
   ensures len buf = old (len buf) && old p.count <= p.count
 = list_of p m q;
   let there = bring_if s p m k_dot.[0 .. 0] k_ext_imports q err buf in
   let n = Coal.Path.load q buf.[0 .. 1048576] in
   if there = false then false
-  else if n < 1048576 then take_list s p m buf.[0 .. n] library err
+  else if n < 1048576 then take_list s p w m buf.[0 .. n] library err
   else (Coal.Site.say err m_list; Coal.Site.say err (Coal.Path.bare q); Coal.Site.say err k_line; false)
 
 (* Lists what the modules from .. to' import, side by side. *)
@@ -183,7 +208,7 @@ let ask_wave (p : Coal.Plan.plan) (from : u32) (to' : u32) (b : inout mutable Co
   let went : mutable [bool; 64] = zeros in
   Coal.Command.run b env err err went
 
-let read_wave (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (from : u32) (to' : u32) (q : inout mutable Coal.Path.place) (library : [u8]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+let read_wave (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (w : Coal.Depend.packages) (from : u32) (to' : u32) (q : inout mutable Coal.Path.place) (library : [u8]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
   requires len buf >= 1048576 && len buf <= 4000000000
   ensures len buf = old (len buf) && old p.count <= p.count
 = let good : mutable bool = true in
@@ -191,7 +216,7 @@ let read_wave (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (from : u3
     invariant len buf = old (len buf) && old p.count <= p.count && q.used <= 4095
     invariant len p.text = 1048576 && len p.units = 1024 && len p.edges = 8192 && p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
   do
-    let read = read_list s p m q library err buf in
+    let read = read_list s p w m q library err buf in
     if read = false then good <- false
   done;
   good
@@ -199,8 +224,9 @@ let read_wave (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (from : u3
 let make_folder (q : inout mutable Coal.Path.place) (w : [u8]) : bool
 = Coal.Path.clear q; Coal.Path.part q w; Coal.Path.make q
 
-let discover (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (modules : [u8]) (library : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
-= let walked = Coal.Plan.walk p modules in
+let discover (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (w : Coal.Depend.packages) (library : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+= let modules = Coal.Words.said w.text w.items.[0].modules in
+  let walked = Coal.Plan.walk p modules in
   Coal.Plan.sort p;
   if walked = false then (Coal.Site.say err m_walk; false)
   else if p.count = 0 then
@@ -217,7 +243,7 @@ let discover (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (b : inout 
     do
       let to' : u32 = if p.count - at < s.jobs then p.count else at + s.jobs in
       let asked = ask_wave p at to' b q env err in
-      let read = read_wave s p at to' q library err buf in
+      let read = read_wave s p w at to' q library err buf in
       good <- asked && read;
       at <- to'
     done;

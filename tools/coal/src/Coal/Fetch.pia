@@ -1,0 +1,176 @@
+(* Coal.Fetch: source from a git repository, by the `git` on the PATH. Every
+   repository is kept in coal's home folder, and each commit's files are
+   checked out in a folder of their own beside it. What git gives is not
+   trusted: coal.lock holds the hash of the source. *)
+module Coal.Fetch : Fetch
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Sys.Fs.Fs
+import Pia.Sys.Process.Process
+import Coal.Evidence.Evidence
+import Coal.Text.Text
+import Coal.Hex.Hex
+import Coal.Sign.Sign
+import Coal.Gate.Gate
+import Coal.Path.Path
+import Coal.Command.Command
+import Coal.Toml.Toml
+import Coal.Words.Words
+import Coal.Lock.Lock
+import Coal.Site.Site
+
+interface Fetch = sig
+  (** Whether w can be a tag, and says only that to git. *)
+  let is_tag : (w : [u8]) -> bool
+  (** The folder of a commit's files. *)
+  let folder_of : (s : Coal.Site.site) -> (git : [u8]) -> (commit : [u8]) -> (q : inout mutable Coal.Path.place) -> unit
+    requires len git <= 4294967295
+  (** Fetches a tag, and gives the commit it is at: the length of its name,
+      40 or 64, or 0 if it cannot be fetched. *)
+  let find_tag : (s : Coal.Site.site) -> (git : [u8]) -> (tag : [u8]) -> (commit : out mutable [u8; 64]) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> int{0..64}
+    requires len git <= 4294967295
+  (** Checks a commit's files out anew, and fetches it first if it was not
+      found by its tag just now. *)
+  let check_out : (s : Coal.Site.site) -> (git : [u8]) -> (commit : [u8]) -> (fetched : bool) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> bool
+    requires len git <= 4294967295
+end
+
+Coal.Text.word "k_git" "git"
+Coal.Text.word "k_c" "-c"
+Coal.Text.word "k_no_hooks" "core.hooksPath=/dev/null"
+Coal.Text.word "k_no_crlf" "core.autocrlf=false"
+Coal.Text.word "k_lf" "core.eol=lf"
+Coal.Text.word "k_git_dir" "--git-dir="
+Coal.Text.word "k_init" "init"
+Coal.Text.word "k_quiet" "--quiet"
+Coal.Text.word "k_bare" "--bare"
+Coal.Text.word "k_fetch" "fetch"
+Coal.Text.word "k_depth" "--depth=1"
+Coal.Text.word "k_no_tags" "--no-tags"
+Coal.Text.word "k_end" "--"
+Coal.Text.word "k_from_tag" "+refs/tags/"
+Coal.Text.word "k_plus" "+"
+Coal.Text.word "k_to_tag" ":refs/coal/tags/"
+Coal.Text.word "k_to_commit" ":refs/coal/commits/"
+Coal.Text.word "k_rev_parse" "rev-parse"
+Coal.Text.word "k_verify" "--verify"
+Coal.Text.word "k_at_tag" "refs/coal/tags/"
+Coal.Text.word "k_peeled" "^{commit}"
+Coal.Text.word "k_worktree" "worktree"
+Coal.Text.word "k_add" "add"
+Coal.Text.word "k_force" "--force"
+Coal.Text.word "k_detach" "--detach"
+Coal.Text.word "k_rm" "rm"
+Coal.Text.word "k_rf" "-rf"
+Coal.Text.word "k_home" "git/"
+Coal.Text.word "k_repository" "/repository/"
+Coal.Text.word "k_slash" "/"
+
+(* git reads `:` and `*` in what it is asked to fetch as more than a name. *)
+let is_tag (w : [u8]) : bool
+= let i : mutable usize = 0 in
+  while i < len w && w.[i] <> 58 && w.[i] <> 42
+    invariant i <= len w
+    decreases len w - i
+  do i <- i + 1 done;
+  i = len w && Coal.Lock.is_plain w
+
+let at_repository (s : Coal.Site.site) (git : [u8]) (q : inout mutable Coal.Path.place) : unit
+  requires len git <= 4294967295
+= let d : mutable [u8; 32] = zeros in
+  Coal.Sign.sha256 git d;
+  Coal.Site.at_home s q k_home;
+  Coal.Path.digits q d
+
+let folder_of (s : Coal.Site.site) (git : [u8]) (commit : [u8]) (q : inout mutable Coal.Path.place) : unit
+= at_repository s git q;
+  Coal.Path.part q k_slash; Coal.Path.part q commit; Coal.Path.part q k_slash
+
+(* The first words of a git command on the repository whose folder is q. The
+   user's hooks do not run, and the files are the commit's byte for byte. *)
+let start_git (b : inout mutable Coal.Command.batch) (q : Coal.Path.place) : unit
+= Coal.Command.clear b;
+  Coal.Command.word b k_git;
+  Coal.Command.word b k_c; Coal.Command.word b k_no_hooks;
+  Coal.Command.word b k_c; Coal.Command.word b k_no_crlf;
+  Coal.Command.word b k_c; Coal.Command.word b k_lf;
+  Coal.Command.part b k_git_dir; Coal.Command.word b (Coal.Path.bare q)
+
+let go (b : inout mutable Coal.Command.batch) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
+= let went : mutable [bool; 64] = zeros in
+  Coal.Command.finish b;
+  Coal.Command.run b env err err went
+
+(* Makes the repository's folder, with nothing in it yet, or does no harm
+   to one that is there. *)
+let make_repository (s : Coal.Site.site) (git : [u8]) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
+  requires len git <= 4294967295
+= at_repository s git q; Coal.Path.part q k_repository;
+  if Coal.Path.make q = false then false
+  else (
+    start_git b q;
+    Coal.Command.word b k_init; Coal.Command.word b k_quiet; Coal.Command.word b k_bare;
+    go b env err)
+
+let start_fetch (b : inout mutable Coal.Command.batch) (q : Coal.Path.place) (git : [u8]) : unit
+= start_git b q;
+  Coal.Command.word b k_fetch; Coal.Command.word b k_quiet;
+  Coal.Command.word b k_depth; Coal.Command.word b k_no_tags;
+  Coal.Command.word b k_end; Coal.Command.word b git
+
+let fetch_tag (b : inout mutable Coal.Command.batch) (q : Coal.Path.place) (git : [u8]) (tag : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
+= start_fetch b q git;
+  Coal.Command.part b k_from_tag; Coal.Command.part b tag;
+  Coal.Command.part b k_to_tag; Coal.Command.word b tag;
+  go b env err
+
+let fetch_commit (b : inout mutable Coal.Command.batch) (q : Coal.Path.place) (git : [u8]) (commit : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
+= start_fetch b q git;
+  Coal.Command.part b k_plus; Coal.Command.part b commit;
+  Coal.Command.part b k_to_commit; Coal.Command.word b commit;
+  go b env err
+
+(* Has the repository with its tag or, if that is empty, its commit; or just
+   the repository, if there is neither. *)
+let have (s : Coal.Site.site) (git : [u8]) (tag : [u8]) (commit : [u8]) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
+  requires len git <= 4294967295
+= let made = make_repository s git b q env err in
+  if made = false || (len tag > 0 && is_tag tag = false) then false
+  else if len tag > 0 then fetch_tag b q git tag env err
+  else if len commit > 0 then fetch_commit b q git commit env err
+  else true
+
+let find_tag (s : Coal.Site.site) (git : [u8]) (tag : [u8]) (commit : out mutable [u8; 64]) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) : int{0..64}
+= for i in 0 .. 64 do commit.[i] <- 0 done;
+  let got = have s git tag k_git.[0 .. 0] b q env err in
+  if got = false then 0
+  else (
+    let text : mutable [u8; 128] = zeros in
+    start_git b q;
+    Coal.Command.word b k_rev_parse; Coal.Command.word b k_verify;
+    Coal.Command.part b k_at_tag; Coal.Command.part b tag; Coal.Command.word b k_peeled;
+    Coal.Command.finish b;
+    let n = Coal.Site.answer b text env err q in
+    if n = max usize || n = 0 || n > 65 then 0
+    else (
+      for i in 0 .. n - 1 do commit.[i] <- text.[i] done;
+      if Coal.Lock.is_commit commit.[0 .. n - 1] then n - 1 else 0))
+
+let check_out (s : Coal.Site.site) (git : [u8]) (commit : [u8]) (fetched : bool) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
+= if Coal.Lock.is_commit commit = false then false
+  else (
+    let got = have s git k_git.[0 .. 0] commit.[0 .. (if fetched then 0 else len commit)] b q env err in
+    let folder : mutable Coal.Path.place = Coal.Path.fresh in
+    folder_of s git commit folder;
+    if got = false || folder.good = false then false
+    else (
+      Coal.Command.clear b;
+      Coal.Command.word b k_rm; Coal.Command.word b k_rf; Coal.Command.word b k_end;
+      Coal.Command.word b (Coal.Path.bare folder);
+      let removed = go b env err in
+      start_git b q;
+      Coal.Command.word b k_worktree; Coal.Command.word b k_add;
+      Coal.Command.word b k_quiet; Coal.Command.word b k_force; Coal.Command.word b k_detach;
+      Coal.Command.word b (Coal.Path.bare folder); Coal.Command.word b commit;
+      removed && go b env err))

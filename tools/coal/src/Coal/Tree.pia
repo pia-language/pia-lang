@@ -27,8 +27,8 @@ Coal.Text.word "k_slash" "/"
 (* The files found: the bytes of their paths, and where each one's are. *)
 let place = type { lo : u32; hi : u32 } where lo <= hi && hi <= 524288
 let listing = type {
-  text : [u8; 524288]; used : u32; files : [place; 8192]; count : u16; good : bool
-} where used <= 524288 && count <= 8192
+  text : [u8]; used : u32; files : [place]; count : u16; good : bool
+} where len text = 524288 && len files = 8192 && used <= 524288 && count <= 8192
 
 let include_file (l : inout mutable listing) (path : [u8]) : unit
 = let from : usize = l.used in
@@ -55,7 +55,7 @@ let rec list (l : inout mutable listing) (q : inout mutable Coal.Path.place) (fr
      let more : mutable bool = true in
      let left : mutable u32 = 100000 in
      while more && left > 0
-       invariant q.used <= 4095 && l.used <= 524288 && l.count <= 8192 && Pia.Sys.Fs.reading d
+       invariant q.used <= 4095 && len l.text = 524288 && len l.files = 8192 && l.used <= 524288 && l.count <= 8192 && Pia.Sys.Fs.reading d
        decreases left
      do
        left <- left - 1;
@@ -85,11 +85,11 @@ let earlier (a : [u8]) (b : [u8]) : bool
    lists a folder in. *)
 let sort (l : inout mutable listing) : unit
 = for i in 1 .. l.count
-    invariant l.count = old l.count && l.used <= 524288
+    invariant l.count = old l.count && len l.text = 524288 && len l.files = 8192 && l.used <= 524288 && l.count <= 8192
   do
     let j : mutable u16 = i in
     while j > 0 && j < 8192 && earlier (said l l.files.[j]) (said l l.files.[j - 1])
-      invariant j <= i && l.count = old l.count && l.used <= 524288
+      invariant j <= i && l.count = old l.count && len l.text = 524288 && len l.files = 8192 && l.used <= 524288 && l.count <= 8192
       decreases j
     do
       let f = l.files.[j] in

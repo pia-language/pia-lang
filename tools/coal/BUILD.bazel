@@ -192,6 +192,117 @@ pia_library(
     ],
 )
 
+# Texts kept one after another.
+pia_library(
+    name = "words",
+    src = "src/Coal/Words.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":text",
+    ],
+)
+
+# Reads and writes coal.lock.
+pia_library(
+    name = "lock",
+    src = "src/Coal/Lock.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":text",
+        ":toml",
+        ":words",
+    ],
+)
+
+# The hash of a package's source.
+pia_library(
+    name = "tree",
+    src = "src/Coal/Tree.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":hex",
+        ":path",
+        ":sign",
+        ":text",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
+# Reads a package's coal.toml, and says what is wrong with it.
+pia_library(
+    name = "source",
+    src = "src/Coal/Source.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":command",
+        ":evidence",
+        ":gate",
+        ":package",
+        ":path",
+        ":sign",
+        ":site",
+        ":text",
+        ":toml",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+# Source from git repositories.
+pia_library(
+    name = "fetch",
+    src = "src/Coal/Fetch.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":command",
+        ":evidence",
+        ":gate",
+        ":hex",
+        ":lock",
+        ":path",
+        ":sign",
+        ":site",
+        ":text",
+        ":toml",
+        ":words",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+# The packages of a build, and the pins of those from git.
+pia_library(
+    name = "depend",
+    src = "src/Coal/Depend.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":command",
+        ":evidence",
+        ":fetch",
+        ":gate",
+        ":hex",
+        ":lock",
+        ":package",
+        ":path",
+        ":sign",
+        ":site",
+        ":source",
+        ":text",
+        ":toml",
+        ":tree",
+        ":words",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
 # Finds, orders and hashes a package's modules.
 pia_library(
     name = "build",
@@ -199,16 +310,24 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":command",
+        ":depend",
         ":evidence",
+        ":fetch",
         ":gate",
         ":hex",
+        ":lock",
         ":order",
+        ":package",
         ":path",
         ":plan",
         ":shelf",
         ":sign",
         ":site",
+        ":source",
         ":text",
+        ":toml",
+        ":tree",
+        ":words",
         "//lib/Pia/Core:option",
         "//lib/Pia/Core:order",
         "//lib/Pia/Sys:fs",
@@ -224,6 +343,7 @@ pia_library(
     deps = [
         ":build",
         ":command",
+        ":depend",
         ":evidence",
         ":gate",
         ":hex",
@@ -245,18 +365,25 @@ pia_library(
 COAL_DEPS = [
     ":build",
     ":command",
+    ":depend",
     ":evidence",
+    ":fetch",
     ":gate",
     ":hex",
+    ":lock",
     ":order",
     ":package",
     ":path",
     ":plan",
     ":prove",
+    ":shelf",
     ":sign",
     ":site",
+    ":source",
     ":text",
     ":toml",
+    ":tree",
+    ":words",
     "//lib/Pia/Core:option",
     "//lib/Pia/Core:order",
     "//lib/Pia/Mem:alloc",
@@ -394,6 +521,25 @@ sh_test(
     data = [
         ":coal",
         "//lib/Pia/Core:Ascii.pia",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Packages in folders and in git repositories: what may import what, and the
+# pins in coal.lock, which only `coal update` moves.
+sh_test(
+    name = "depend_test",
+    size = "medium",
+    srcs = ["tests/depend_test.sh"],
+    args = [
+        "$(rootpath :coal)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+    ],
+    data = [
+        ":coal",
         "//tools/pia-cert",
         "//tools/piac",
     ],
