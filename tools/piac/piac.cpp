@@ -74,6 +74,10 @@
 //   piac --check-goal-keys ...      with --proof-cache, encode the goals
 //                                   whose keys find a proof as well, failing
 //                                   any whose query is another one (tests)
+//   piac --goal-stats=<file> ...    write one JSON line per goal: the stage
+//                                   that decided it, what it cost, and what
+//                                   its query holds, quantifiers by origin
+//                                   (docs/verifier.md, "Statistics")
 //   piac --verify-stats ...         print a summary of the proof work, and
 //                                   how long it took, to stderr; with
 //                                   theories, each axiom's triggers and the
@@ -260,7 +264,8 @@ int usage() {
          "[--slice | --no-slice] "
          "[--no-int-blast] [--no-presburger] [--presburger-check] "
          "[--check-goal-keys] "
-         "[--verify-stats] [--stats=<file>] [--trust-report [--why]] "
+         "[--verify-stats] [--goal-stats=<file>] [--stats=<file>] "
+         "[--trust-report [--why]] "
          "[--check-vacuity]\n"
          "             [--explain-overloads=<file:line>]\n"
          "             [--no-lint[=<name>]]... [--costly-goal=<n>] "
@@ -389,15 +394,23 @@ std::string leanNamespace(const pia::syntax::Node &tree,
 std::string leanFileText(const pia::syntax::LeanFile &lean,
                          const std::string &file) {
   // Mathlib's ℝ for `real` (ADR 0061); an import comes before anything.
-  std::string out = lean.real ? "import Mathlib.Basic.Real.Basic\n\n" : "";
+  // A pinned term such as `Real.sin` may be anywhere in Mathlib.
+  std::string out;
+  if (lean.real)
+    out = lean.pinned ? "import Mathlib\n\n"
+                      : "import Mathlib.Basic.Real.Basic\n\n";
   out += pia::cat(
       "-- The statements of the lemmas of ", file,
       " proved in Lean, written by\n"
       "-- `piac --emit=lean` (ADR 0061). Do not edit: a receipt names each\n"
       "-- statement by the SHA-256 of its text and the definitions it uses.\n");
-  for (const pia::syntax::LeanStatement &s : lean.statements)
+  for (const pia::syntax::LeanStatement &s : lean.statements) {
     out += pia::cat("-- pia-lean-statement ", s.lemma, " ", s.theorem, " ",
                     statementHash(s.closure), "\n");
+    for (const auto &[member, term] : s.pins)
+      out +=
+          pia::cat("-- pia-lean-pin ", s.lemma, " ", member, " ", term, "\n");
+  }
   return pia::cat(out, "set_option linter.unusedVariables false\n\n",
                   lean.text);
 }
@@ -489,6 +502,10 @@ checkLean(const pia::syntax::LeanFile &lean,
     p.statement = best->statement;
     p.toolchain = best->toolchain;
     p.axioms = best->axioms;
+    // The terms are part of the statement, so a receipt whose hash agrees
+    // is for these.
+    p.theory = s.theory;
+    p.pins = s.pins;
     if (best->theorem != s.theorem) {
       p.why = "receipt for another theorem";
       p.hint = pia::cat("the receipt is for the Lean theorem '", best->theorem,
@@ -873,6 +890,64 @@ void printStats(const pia::verify::Stats &st) {
   }
 }
 
+// A string as a JSON string.
+std::string jsonText(const std::string &s) {
+  std::string out = "\"";
+  for (unsigned char c : s) {
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += static_cast<char>(c);
+    } else if (c < 0x20) {
+      char buf[8];
+      std::snprintf(buf, sizeof buf, "\\u%04x", c);
+      out += buf;
+    } else {
+      out += static_cast<char>(c);
+    }
+  }
+  return out + "\"";
+}
+
+// `--goal-stats=<file>`: one JSON line per goal (#1142), which
+// tools/bench/goal_survey.py sums over the corpus. A goal with no `query`
+// was decided without one being built.
+bool writeGoalStats(const std::string &path,
+                    const std::vector<pia::verify::Outcome> &outcomes) {
+  using pia::verify::Status;
+  std::ofstream out(path, std::ios::binary);
+  for (const pia::verify::Outcome &o : outcomes) {
+    out << "{\"where\":" << jsonText(o.where)
+        << ",\"function\":" << jsonText(o.function) << ",\"kind\":"
+        << jsonText(pia::contract::stringifyObligationKind(o.kind).str())
+        << ",\"written\":"
+        << (pia::verify::isContractGoal(o.kind) ? "true" : "false")
+        << ",\"status\":\""
+        << (o.status == Status::Proved   ? "proved"
+            : o.status == Status::Failed ? "failed"
+                                         : "skipped")
+        << "\",\"method\":"
+        << jsonText(o.status == Status::Proved ? o.method : std::string())
+        << ",\"generic\":" << (o.generic ? "true" : "false")
+        << ",\"cached\":" << (o.cached ? "true" : "false")
+        << ",\"fallback\":" << (o.fallback ? "true" : "false")
+        << ",\"cost\":" << o.cost << ",\"clauses\":" << o.clauses
+        << ",\"axioms\":" << o.axioms.size();
+    if (const pia::verify::QueryShape &q = o.shape; q.counted)
+      out << ",\"query\":{\"asserts\":" << q.asserts << ",\"terms\":" << q.terms
+          << ",\"quantifiers\":{\"law\":" << q.laws << ",\"spec\":" << q.specs
+          << ",\"contract\":" << q.contracts << ",\"data\":" << q.data
+          << "},\"selects\":" << q.selects << ",\"stores\":" << q.stores
+          << ",\"applies\":" << q.applies << ",\"nonlinear\":" << q.nonlinear
+          << ",\"bit_ops\":" << q.bitOps << "}";
+    out << "}\n";
+  }
+  out.close();
+  if (out)
+    return true;
+  std::cerr << "piac: cannot write " << path << "\n";
+  return false;
+}
+
 // The axioms each goal over a theory was given (ADR 0036).
 void printGoalAxioms(const std::vector<pia::verify::Outcome> &outcomes) {
   for (const pia::verify::Outcome &o : outcomes) {
@@ -946,6 +1021,16 @@ void printTrustReport(
          << (p.reason.empty() ? "" : pia::cat(" (", p.reason, ")"));
     os << "\n";
   }
+  // The models that say what their theories mean (ADR 0102, section 4).
+  if (auto references =
+          module->getAttrOfType<mlir::ArrayAttr>("pia.references"))
+    for (mlir::Attribute r : references) {
+      auto [theory, rest] =
+          mlir::cast<mlir::StringAttr>(r).getValue().split(' ');
+      auto [model, where] = rest.split(' ');
+      os << where.str() << ": the theory '" << theory.str()
+         << "' means what its reference model '" << model.str() << "' says\n";
+    }
   // `import T trusting`: the grants.
   if (auto grants = module->getAttrOfType<mlir::ArrayAttr>("pia.trusting"))
     for (mlir::Attribute g : grants) {
@@ -1193,6 +1278,23 @@ void printTrustReport(
       os << " " << a;
     os << (p->axioms.empty() ? " none" : "") << "; statement sha256 "
        << p->statement << ")\n";
+    // What a theory's Lean model says it means (ADR 0102, section 4).
+    if (!p->pins.empty()) {
+      os << pia::verify::formatLoc(f.getLoc()) << ": theory: '" << p->theory
+         << "' is modelled by ";
+      for (size_t i = 0; i < p->pins.size(); ++i)
+        os << (i ? ", " : "") << p->pins[i].second << " as "
+           << p->pins[i].first;
+      size_t at = p->toolchain.find("+mathlib@");
+      os << (at == std::string::npos
+                 ? pia::cat(" (", p->toolchain, ")")
+                 : pia::cat(" (Mathlib ", p->toolchain.substr(at + 9), ")"))
+         << "\n";
+    } else if (!p->theory.empty()) {
+      os << pia::verify::formatLoc(f.getLoc()) << ": theory: '" << p->theory
+         << "' is only shown to be consistent, since its Lean model pins no "
+            "term, allowed by '@allow(unpinned_model)'\n";
+    }
     if (why)
       usedBy(pia::cat("lean ", f.getSymName().str()));
   }
@@ -1441,7 +1543,7 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
       if (!p.proved)
         continue;
       cert->lean.push_back(
-          {lemma, p.statement, p.theorem, p.toolchain, p.axioms});
+          {lemma, p.statement, p.theorem, p.toolchain, p.axioms, p.pins});
       if (!p.trustsCompiler)
         continue;
       std::vector<std::string> compiler;
@@ -1568,7 +1670,8 @@ int compile(mlir::ModuleOp module, const std::string &mode,
             const std::string &output, pia::codegen::Options options,
             const std::vector<std::string> &allowUnproved,
             const pia::verify::Options &verifyOptions, bool verifyStats,
-            bool lower, const std::string &reportPath, const Refiner &refine) {
+            const std::string &goalStatsPath, bool lower,
+            const std::string &reportPath, const Refiner &refine) {
   using pia::verify::Outcome;
   using pia::verify::Status;
   pia::verify::Stats stats;
@@ -1591,6 +1694,8 @@ int compile(mlir::ModuleOp module, const std::string &mode,
     printStats(stats);
     printGoalAxioms(outcomes);
   }
+  if (!goalStatsPath.empty() && !writeGoalStats(goalStatsPath, outcomes))
+    return 2;
   // Written before any failure returns, so a failed build still says why.
   if (!reportPath.empty() && !writeReport(reportPath, outcomes, stats))
     return 2;
@@ -2241,6 +2346,7 @@ int main(int argc, char **argv) {
   uint64_t metaMemoryMiB = 256;
   pia::meta::MetaStats metaStatsSink;
   std::string statsPath; // --stats: where to write what this run cost
+  std::string goalStatsPath; // --goal-stats: one JSON line per goal
   // Whether a goal is proved must not depend on load: since goals are
   // solved on every core, a wall-clock limit would turn proofs into
   // timeouts on a busy machine. So the deterministic rlimit decides, as in
@@ -2477,6 +2583,7 @@ int main(int argc, char **argv) {
       {"--comments", set(showComments)},
       {"--meta-stats", set(metaStats)},
       {"--stats=", text(statsPath)},
+      {"--goal-stats=", text(goalStatsPath)},
       {"--meta-memory=",
        [&](llvm::StringRef v) {
          return parseNumber(v, 1, 1ULL << 20, metaMemoryMiB);
@@ -2753,11 +2860,62 @@ int main(int argc, char **argv) {
       if (!ignored.hasErrors())
         moduleInit = pia::syntax::moduleInit(*copy, copyImports, diags);
     }
+    // What the program's metaprograms run with.
+    if (!contracts && mode != "--dump-ast" && mode != "--check") {
+      meta.embeds = embedOptions;
+#ifndef PIA_NO_MLIR
+      // A metaprogram may size what it writes by the target, as a tile
+      // of `target_value "vector_bits" / 32` lanes (ADR 0087).
+      meta.target = [&cg, &targetValues](const std::string &name) {
+        return pia::irgen::targetModelValue(cg.triple, name, targetValues);
+      };
+      // A metaprogram may call a proved, ordinary function, which runs
+      // compiled (ADR 0097). It is proved first, as the program will be.
+      pia::comptime::Options ct;
+      ct.file = file;
+      ct.source = code;
+      ct.verify.timeoutMs = solverTimeoutMs;
+      ct.verify.rlimit = solverRlimit;
+      ct.verify.jobs = jobs;
+      ct.verify.intBlast = intBlast;
+      ct.verify.presburger = presburger;
+      ct.verify.presburgerCheck = presburgerCheck;
+      ct.verify.cacheDir = proofCache;
+      ct.meta = meta;
+      ct.memoryMiB = metaMemoryMiB;
+      meta.comptime = pia::comptime::makeHost(std::move(ct));
+#endif
+    }
+    // An interface may export the definition of a function that one of the
+    // module's metaprograms writes, such as a spec function (#1863). It is
+    // the one thing an artifact needs metaprograms run for, on a copy, since
+    // the interface is otherwise the source as written.
+    std::vector<pia::syntax::NodePtr> generated;
+    bool fromMeta = !diags.hasErrors() && !contracts &&
+                    (emitInterface || codegen) &&
+                    pia::syntax::needsGenerated(*tree);
+    if (fromMeta) {
+      pia::syntax::NodePtr copy = pia::syntax::clone(*tree);
+      pia::syntax::Diagnostics ignored; // compiling the program reports them
+      pia::syntax::Diagnostics &to = emitInterface ? diags : ignored;
+      pia::syntax::resolveImports(*copy, ifacePaths, to, nullptr,
+                                  ifaceDepPaths);
+      if (!to.hasErrors()) {
+        pia::testmode::applyTestItems(*copy, test.enabled);
+        pia::meta::Options options = meta;
+        options.generated = &generated;
+        pia::meta::expand(*copy, to, options);
+      }
+    }
     if (!diags.hasErrors() && emitInterface) {
-      for (const pia::syntax::InterfaceArtifact &a :
-           pia::syntax::interfaceArtifacts(*tree, source, literate, diags,
-                                           &embedOptions, &trustedExports, file,
-                                           &moduleInit)) {
+      std::vector<pia::syntax::InterfaceArtifact> artifacts =
+          pia::syntax::interfaceArtifacts(
+              *tree, source, literate, diags, &embedOptions, &trustedExports,
+              file, &moduleInit, fromMeta ? &generated : nullptr);
+      // A refused interface leaves no artifact for an importer to read.
+      if (diags.hasErrors())
+        artifacts.clear();
+      for (const pia::syntax::InterfaceArtifact &a : artifacts) {
         std::string path = pia::cat(output, "/", a.fileName());
         std::ofstream out(path, std::ios::binary);
         out << a.text;
@@ -2798,7 +2956,7 @@ int main(int argc, char **argv) {
       pia::syntax::Diagnostics ignored; // the module check reports them
       provided = pia::syntax::interfaceArtifacts(
           *tree, source, literate, ignored, &embedOptions, &trustedExports, {},
-          &moduleInit);
+          &moduleInit, fromMeta ? &generated : nullptr);
 #ifndef PIA_NO_MLIR
       // The functions the interfaces export as proved, which the verifier
       // must find proved without a trusted item (checked in generateCode).
@@ -2845,31 +3003,6 @@ int main(int argc, char **argv) {
 #endif
     if (!diags.hasErrors() && !contracts && mode != "--dump-ast" &&
         mode != "--check" && !emitInterface) {
-      meta.embeds = embedOptions;
-#ifndef PIA_NO_MLIR
-      // A metaprogram may size what it writes by the target, as a tile
-      // of `target_value "vector_bits" / 32` lanes (ADR 0087).
-      meta.target = [&cg, &targetValues](const std::string &name) {
-        return pia::irgen::targetModelValue(cg.triple, name, targetValues);
-      };
-#endif
-#ifndef PIA_NO_MLIR
-      // A metaprogram may call a proved, ordinary function, which runs
-      // compiled (ADR 0097). It is proved first, as the program will be.
-      pia::comptime::Options ct;
-      ct.file = file;
-      ct.source = code;
-      ct.verify.timeoutMs = solverTimeoutMs;
-      ct.verify.rlimit = solverRlimit;
-      ct.verify.jobs = jobs;
-      ct.verify.intBlast = intBlast;
-      ct.verify.presburger = presburger;
-      ct.verify.presburgerCheck = presburgerCheck;
-      ct.verify.cacheDir = proofCache;
-      ct.meta = meta;
-      ct.memoryMiB = metaMemoryMiB;
-      meta.comptime = pia::comptime::makeHost(std::move(ct));
-#endif
       pia::testmode::applyTestItems(*tree, test.enabled);
       if (metaStats)
         meta.stats = &metaStatsSink;
@@ -3245,7 +3378,7 @@ int main(int argc, char **argv) {
       };
       if (module && codegen) {
         return compile(*module, mode, output, cg, allowUnproved, options,
-                       verifyStats, lower, reportPath, refine);
+                       verifyStats, goalStatsPath, lower, reportPath, refine);
       } else if (module && verify) {
         pia::verify::Stats stats;
         if (!chooseOverloads(*module, options)) {
@@ -3269,6 +3402,8 @@ int main(int argc, char **argv) {
           printStats(stats);
           printGoalAxioms(outcomes);
         }
+        if (!goalStatsPath.empty() && !writeGoalStats(goalStatsPath, outcomes))
+          return 2;
         if (trustReport)
           printTrustReport(*module, stats, outcomes, options.leanProofs,
                            allowUnproved, trustWhy, lower, cg.trustedFacts,

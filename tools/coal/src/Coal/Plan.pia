@@ -1,0 +1,307 @@
+(* Coal.Plan: the modules to build and what each imports, found by walking
+   the package's folder and by reading what `piac --emit=imports` lists. *)
+module Coal.Plan : Plan
+
+import Pia.Core.Order.Ops
+import Pia.Sys.Fs.Fs
+import Coal.Text.Text
+import Coal.Order.Order
+
+interface Plan = sig
+  (** The bytes lo .. hi of a plan's text. *)
+  let words = type { lo : u32; hi : u32 } where lo <= hi && hi <= 1048576
+  (** A module: its name, its file and whether it is the library's. One
+      that the toolchain has proved is `shipped`, and has no file here.
+      `owner` is the number of its package, which is 64 for the library. *)
+  let unit_of = type { name : words; file : words; library : bool; shipped : bool; owner : u8 }
+  (** A function whose unproved goals coal.toml accepts. *)
+  let leave = type { user : u32; function : words }
+  let plan = type {
+    text : [u8]; used : u32;
+    units : [unit_of]; count : u32;
+    edges : [Coal.Order.edge]; edge_count : u32;
+    leaves : [leave]; leave_count : u32;
+    good : bool   (** whether everything fitted *)
+  } where len text = 1048576 && len units = 1024 && len edges = 8192 && used <= 1048576 && count <= 1024 && edge_count <= 8192
+  (** The words w of p; none if there are no such places. *)
+  let said : (p : plan) -> (w : words) -> borrowed(p) [u8]
+    ensures len result <= 1048576
+  (** The module with a name, or p.count if there is none. *)
+  let find : (p : plan) -> (name : [u8]) -> u32
+    ensures result <= p.count
+  (** Adds a module whose file is its name under a folder, which ends in a
+      slash. Its package is `owner`, or 64 if it is the library's. *)
+  let enter : (p : inout mutable plan) -> (folder : [u8]) -> (name : [u8]) -> (owner : int{0..64}) -> unit
+    ensures old p.count <= p.count && p.count <= old p.count + 1
+  (** Adds a module of the library that came with the toolchain. *)
+  let enter_shipped : (p : inout mutable plan) -> (name : [u8]) -> unit
+    ensures old p.count <= p.count && p.count <= old p.count + 1
+  (** Whether module m came with the toolchain. *)
+  let is_shipped : (p : plan) -> (m : u32) -> bool
+  (** The number of module m's package, 64 for the library's. *)
+  let owner_of : (p : plan) -> (m : u32) -> u8
+  (** Whether module m is one of the package's tests, which its own modules
+      may not import: its file is in `tests/` and not in `src/`. *)
+  let is_test : (p : plan) -> (m : u32) -> bool
+  (** Adds every module below `root` in `base`, the package's `src/` or its
+      `tests/`: the file of root itself and all in the folder of its name.
+      False if a folder could not be read. *)
+  let walk : (p : inout mutable plan) -> (base : [u8]) -> (root : [u8]) -> bool
+    ensures old p.count <= p.count
+  (** Puts the modules in the order of their names, so that a build does not
+      depend on the order in which the system lists a folder. *)
+  let sort : (p : inout mutable plan) -> unit
+    ensures p.count = old p.count
+  (** What one line of an import list says. *)
+  let line = type
+    | Import of words   (** the module that an import names *)
+    | Interface of words
+    | Blank
+    | End
+  (** Reads the line of b at `at`, whose places it gives, and moves on. *)
+  let next_line : (b : [u8]) -> (at : inout mutable usize) -> line
+    requires at <= len b && len b <= 1048576
+    ensures at <= len b && old at <= at
+    ensures (match result with
+      | End -> old at = len b
+      | Import w -> w.hi <= len b && old at < at
+      | Interface w -> w.hi <= len b && old at < at
+      | Blank -> old at < at)
+  (** Accepts the unproved goals of the function that `goal` names, as
+      `Tally.Main.half`. False if the package has no such module, or names
+      no function, or there is no room. *)
+  let accept : (p : inout mutable plan) -> (goal : [u8]) -> bool
+    ensures p.count = old p.count
+  (** Adds an edge, that user imports used. *)
+  let connect : (p : inout mutable plan) -> (user : u32) -> (used : u32) -> unit
+    ensures p.count = old p.count
+end
+
+Coal.Text.word "k_import" "import "
+Coal.Text.word "k_interface" "interface "
+Coal.Text.word "k_pia" ".pia"
+Coal.Text.word "k_tests" "tests/"
+Coal.Text.word "k_dot" "."
+Coal.Text.word "k_slash" "/"
+
+let said (p : plan) (w : words) : borrowed(p) [u8]
+= if w.lo <= w.hi && w.hi <= 1048576 then p.text.[w.lo .. w.hi] else p.text.[0 .. 0]
+
+let find (p : plan) (name : [u8]) : u32
+= let i : mutable u32 = 0 in
+  while i < p.count && Coal.Text.same (said p p.units.[i].name) name = false
+    invariant i <= p.count
+    decreases p.count - i
+  do i <- i + 1 done;
+  i
+
+let enter (p : inout mutable plan) (folder : [u8]) (name : [u8]) (owner : int{0..64}) : unit
+= let at0 : usize = p.used in
+  let at1 = Coal.Text.put p.text at0 name in
+  let at2 = Coal.Text.put p.text at1 folder in
+  let at3 = Coal.Text.put_path p.text at2 name in
+  let at4 = Coal.Text.put p.text at3 k_pia in
+  if p.count = 1024 || at1 = max usize || at2 = max usize || at3 = max usize || at4 >= 1048576 then
+    p.good <- false
+  else (
+    p.text.[at4] <- 0;
+    p.units.[p.count] <- { name = { lo = at0; hi = at1 }; file = { lo = at1; hi = at4 + 1 }; library = owner = 64; shipped = false; owner = owner };
+    p.used <- at4 + 1;
+    p.count <- p.count + 1)
+
+let enter_shipped (p : inout mutable plan) (name : [u8]) : unit
+= let from : usize = p.used in
+  let to' = Coal.Text.put p.text from name in
+  if p.count = 1024 || to' > 1048576 then p.good <- false
+  else (
+    p.units.[p.count] <- { name = { lo = from; hi = to' }; file = { lo = to'; hi = to' }; library = true; shipped = true; owner = 64 };
+    p.used <- to';
+    p.count <- p.count + 1)
+
+let is_shipped (p : plan) (m : u32) : bool = m < 1024 && p.units.[m].shipped
+
+let owner_of (p : plan) (m : u32) : u8 = if m < 1024 then p.units.[m].owner else 64
+
+let is_test (p : plan) (m : u32) : bool
+= if m >= 1024 || owner_of p m <> 0 then false
+  else (
+    let f = said p p.units.[m].file in
+    len f >= 6 && Coal.Text.same f.[0 .. 6] k_tests)
+
+(* Whether w ends in end'. *)
+let ends_in (w : [u8]) (end' : [u8]) : bool
+  ensures result ==> len end' <= len w
+= len end' <= len w && Coal.Text.same w.[len w - len end' .. len w] end'
+
+let has_dot (w : [u8]) : bool
+= let i : mutable usize = 0 in
+  while i < len w && w.[i] <> 46
+    invariant i <= len w
+    decreases len w - i
+  do i <- i + 1 done;
+  i < len w
+
+(* Walks, in base, the folder that path.[0 .. at] names, which ends in a slash, for
+   the modules whose names start with name.[0 .. n]. *)
+let rec below (p : inout mutable plan) (base : [u8]) (path : inout mutable [u8; 4096]) (at : int{1..4095}) (name : inout mutable [u8; 2048]) (n : int{0..2047}) (depth : u8) : bool
+  ensures old p.count <= p.count
+  decreases depth
+= path.[at] <- 0;
+  match Pia.Sys.Fs.open_folder path.[0 .. at + 1] with
+  | Err e -> (match e with | NotDir -> true | NoEntry -> true | _ -> false)
+  | Ok d ->
+    (let entry : mutable [u8; 1024] = zeros in
+     let good : mutable bool = true in
+     let more : mutable bool = true in
+     let left : mutable u32 = 1000000 in
+     while more && left > 0
+       invariant len p.text = 1048576 && len p.units = 1024 && len p.edges = 8192 && p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
+       invariant old p.count <= p.count && Pia.Sys.Fs.reading d
+       decreases left
+     do
+       left <- left - 1;
+       match Pia.Sys.Fs.next_entry d entry with
+       | Err _ -> (good <- false; more <- false)
+       | Ok k ->
+         if k = 0 then more <- false
+         else (
+           let file = ends_in entry.[0 .. k] k_pia in
+           let stem : usize = if file then k - 4 else k in
+           let n0 = Coal.Text.put name n k_dot in
+           let n1 = Coal.Text.put name n0 entry.[0 .. stem] in
+           if n1 < 2048 && has_dot entry.[0 .. stem] = false && Coal.Text.is_module entry.[0 .. stem] then (
+             if file then enter p base name.[0 .. n1] 0
+             else (
+               let a0 = Coal.Text.put path at entry.[0 .. k] in
+               let a1 = Coal.Text.put path a0 k_slash in
+               if a1 >= 4096 || depth = 0 then good <- false
+               else good <- below p base path a1 name n1 (depth - 1) && good)))
+     done;
+     let closed = (match Pia.Sys.Fs.close_folder d with | Ok -> true | Err _ -> false) in
+     closed && good && left > 0)
+
+(* Whether the file at path can be read. *)
+let exists' (path : [u8]) : bool
+  requires len path >= 1 && path.[len path - 1] = 0
+= match Pia.Sys.Fs.open_read path with
+  | Err _ -> false
+  | Ok f -> (match Pia.Sys.Fs.close f with | Ok -> true | Err _ -> true)
+
+let walk (p : inout mutable plan) (base : [u8]) (root : [u8]) : bool
+= let path : mutable [u8; 4096] = zeros in
+  let name : mutable [u8; 2048] = zeros in
+  let n = Coal.Text.put name 0 root in
+  let a0 = Coal.Text.put path 0 base in
+  let a1 = Coal.Text.put_path path a0 root in
+  let a2 = Coal.Text.put path a1 k_pia in
+  if n >= 2048 || a2 >= 4096 then false
+  else (
+    path.[a2] <- 0;
+    let there = exists' path.[0 .. a2 + 1] in
+    let a3 = Coal.Text.put path a1 k_slash in
+    if a3 = 0 || a3 >= 4096 then false
+    else (
+      let good = below p base path a3 name n 64 in
+      if there then enter p base root 0;
+      good))
+
+(* Whether a comes before b, byte by byte. *)
+let earlier (a : [u8]) (b : [u8]) : bool
+= let i : mutable usize = 0 in
+  while i < len a && i < len b && a.[i] = b.[i]
+    invariant i <= len a && i <= len b
+    decreases len a - i
+  do i <- i + 1 done;
+  if i < len b then (if i < len a then a.[i] < b.[i] else true) else false
+
+let sort (p : inout mutable plan) : unit
+= for i in 1 .. p.count
+    invariant p.count = old p.count
+    invariant len p.text = 1048576 && len p.units = 1024 && len p.edges = 8192 && p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
+  do
+    let j : mutable u32 = i in
+    while j > 0 && j < 1024 && earlier (said p p.units.[j].name) (said p p.units.[j - 1].name)
+      invariant j <= i && p.count = old p.count
+      invariant len p.text = 1048576 && len p.units = 1024 && len p.edges = 8192 && p.used <= 1048576 && p.count <= 1024 && p.edge_count <= 8192
+      decreases j
+    do
+      let u = p.units.[j] in
+      p.units.[j] <- p.units.[j - 1];
+      p.units.[j - 1] <- u;
+      j <- j - 1
+    done
+  done
+
+(* Whether b has w at `at`. *)
+let starts (b : [u8]) (at : usize) (w : [u8]) : bool
+  requires at <= len b
+  ensures result ==> len w <= len b - at
+= len w <= len b - at && Coal.Text.same b.[at .. at + len w] w
+
+(* Where the word at `at` ends: at a space or the end of the line. *)
+let word_end (b : [u8]) (at : usize) (to' : usize) : usize
+  requires at <= to' && to' <= len b
+  ensures at <= result && result <= to'
+= let i : mutable usize = at in
+  while i < to' && b.[i] <> 32
+    invariant at <= i && i <= to'
+    decreases to' - i
+  do i <- i + 1 done;
+  i
+
+(* Where the last dot in at .. to' is, or `at` if there is none. *)
+let last_dot (b : [u8]) (at : usize) (to' : usize) : usize
+  requires at <= to' && to' <= len b
+  ensures at <= result && result <= to'
+= let i : mutable usize = to' in
+  while i > at && (i = to' || b.[i] <> 46)
+    invariant at <= i && i <= to'
+    decreases i
+  do i <- i - 1 done;
+  i
+
+let next_line (b : [u8]) (at : inout mutable usize) : line
+= let from = at in
+  if from = len b then End
+  else (
+    let e : mutable usize = from in
+    while e < len b && b.[e] <> 10
+      invariant from <= e && e <= len b && at = old at
+      decreases len b - e
+    do e <- e + 1 done;
+    at <- (if e < len b then e + 1 else e);
+    if starts b from k_import && from + 7 <= e then
+      (let w = word_end b (from + 7) e in
+       Import { lo = from + 7; hi = last_dot b (from + 7) w })
+    else if starts b from k_interface && from + 10 <= e then
+      Interface { lo = from + 10; hi = word_end b (from + 10) e }
+    else Blank)
+
+(* Where the last part of a goal's name starts: past its last dot. *)
+let last_part (w : [u8]) : usize
+  ensures result <= len w
+= let i : mutable usize = len w in
+  while i > 0 && w.[i - 1] <> 46
+    invariant i <= len w
+    decreases i
+  do i <- i - 1 done;
+  i
+
+let accept (p : inout mutable plan) (goal : [u8]) : bool
+= let k = last_part goal in
+  let m = if k = 0 then p.count else find p goal.[0 .. k - 1] in
+  let at0 : usize = p.used in
+  let at1 = Coal.Text.put p.text at0 goal.[k .. len goal] in
+  if k = len goal || m >= p.count || m >= 1024 || at1 > 1048576 || p.leave_count >= 256 || p.leave_count >= len p.leaves then false
+  else if p.units.[m].library then false
+  else (
+    p.leaves.[p.leave_count] <- { user = m; function = { lo = at0; hi = at1 } };
+    p.used <- at1;
+    p.leave_count <- p.leave_count + 1;
+    true)
+
+let connect (p : inout mutable plan) (user : u32) (used : u32) : unit
+= if p.edge_count = 8192 then p.good <- false
+  else (
+    p.edges.[p.edge_count] <- { user = user; used = used };
+    p.edge_count <- p.edge_count + 1)

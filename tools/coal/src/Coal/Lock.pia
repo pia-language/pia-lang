@@ -1,0 +1,229 @@
+(* Coal.Lock: coal.lock, which says for each git dependency the commit it is
+   at and the hash of its source there (ADR 0138, decision 2). coal writes
+   it, and only `coal update` moves a pin that is in it. *)
+module Coal.Lock : Lock
+
+import Coal.Toml.Toml
+import Coal.Text.Text
+import Coal.Words.Words
+
+interface Lock = sig
+  (** A dependency's name, its repository, the tag that coal.toml asks for,
+      or none if it asks for a commit, and what that was found to be: the
+      commit, in hex, and the hash of the source, as 64 digits. *)
+  let pin = type {
+    name : Coal.Words.words; git : Coal.Words.words; tag : Coal.Words.words;
+    commit : Coal.Words.words; source : Coal.Words.words }
+  let pins = type { text : Coal.Words.store; items : [pin; 64]; count : u8 } where count <= 64
+  (** Whether w can be a repository's address or a tag, for git and in a
+      file of coal's: printing characters without quotes, and no `-` first,
+      which git would take for an option. *)
+  let is_plain : (w : [u8]) -> bool
+  (** Whether w is a commit's whole name, 40 or 64 small hex digits. *)
+  let is_commit : (w : [u8]) -> bool
+    ensures result ==> len w = 40 || len w = 64
+  (** The pin for a dependency, or l.count if there is none: by its name,
+      its repository, and its tag or, if that is empty, its commit. *)
+  let find : (l : pins) -> (name : [u8]) -> (git : [u8]) -> (tag : [u8]) -> (commit : [u8]) -> u8
+    ensures result <= l.count
+  (** The pin of that name, whatever it is for. *)
+  let named : (l : pins) -> (name : [u8]) -> u8
+    ensures result <= l.count
+  (** Whether both hold the same pins, in any order. *)
+  let same_pins : (a : pins) -> (b : pins) -> bool
+  (** Adds a pin. False if there is no room. *)
+  let push : (l : inout mutable pins) -> (name : [u8]) -> (git : [u8]) -> (tag : [u8]) -> (commit : [u8]) -> (source : [u8]) -> bool
+  (** Reads a coal.lock into l, which is empty. False if coal did not write
+      it so. *)
+  let read : (b : [u8]) -> (l : inout mutable pins) -> bool
+    requires len b <= 4000000000
+  (** Writes l, and the toolchain's version, as a coal.lock: its length, or
+      `max usize` if it does not fit. *)
+  let write : (l : pins) -> (version : [u8]) -> (to : inout mutable [u8]) -> usize
+    ensures len to = old (len to)
+    ensures result <> max usize ==> result <= len to
+end
+
+Coal.Text.word "k_package" "package"
+Coal.Text.word "k_toolchain" "toolchain"
+Coal.Text.word "k_name" "name"
+Coal.Text.word "k_git" "git"
+Coal.Text.word "k_tag" "tag"
+Coal.Text.word "k_commit" "commit"
+Coal.Text.word "k_source" "sha256"
+Coal.Text.word "w_top" "# Written by coal. `coal update` moves the pins.\n\n[toolchain]\npiac = \""
+Coal.Text.word "w_item" "\"\n\n[[package]]\nname = \""
+Coal.Text.word "w_git" "\"\ngit = \""
+Coal.Text.word "w_tag" "\"\ntag = \""
+Coal.Text.word "w_commit" "\"\ncommit = \""
+Coal.Text.word "w_source" "\"\nsha256 = \""
+Coal.Text.word "w_end" "\"\n"
+
+let is_plain (w : [u8]) : bool
+= let i : mutable usize = 0 in
+  while i < len w && w.[i] > 32 && w.[i] < 127 && w.[i] <> 34 && w.[i] <> 39 && w.[i] <> 92
+    invariant i <= len w
+    decreases len w - i
+  do i <- i + 1 done;
+  len w > 0 && i = len w && w.[0] <> 45
+
+let is_hex (w : [u8]) : bool
+= let i : mutable usize = 0 in
+  while i < len w && ((48 <= w.[i] && w.[i] <= 57) || (97 <= w.[i] && w.[i] <= 102))
+    invariant i <= len w
+    decreases len w - i
+  do i <- i + 1 done;
+  i = len w
+
+let is_commit (w : [u8]) : bool = (len w = 40 || len w = 64) && is_hex w
+
+(* Whether pin x is for that dependency. *)
+let is_for (l : pins) (x : pin) (name : [u8]) (git : [u8]) (tag : [u8]) (commit : [u8]) : bool
+= Coal.Text.same (Coal.Words.said l.text x.name) name
+  && Coal.Text.same (Coal.Words.said l.text x.git) git
+  && Coal.Text.same (Coal.Words.said l.text x.tag) tag
+  && (len tag > 0 || Coal.Text.same (Coal.Words.said l.text x.commit) commit)
+
+let find (l : pins) (name : [u8]) (git : [u8]) (tag : [u8]) (commit : [u8]) : u8
+= let i : mutable u8 = 0 in
+  while i < l.count && is_for l l.items.[i] name git tag commit = false
+    invariant i <= l.count
+    decreases l.count - i
+  do i <- i + 1 done;
+  i
+
+let named (l : pins) (name : [u8]) : u8
+= let i : mutable u8 = 0 in
+  while i < l.count && Coal.Text.same (Coal.Words.said l.text l.items.[i].name) name = false
+    invariant i <= l.count
+    decreases l.count - i
+  do i <- i + 1 done;
+  i
+
+(* Whether l has that pin of m, to the last byte. *)
+let holds (l : pins) (m : pins) (x : pin) : bool
+= let i = find l (Coal.Words.said m.text x.name) (Coal.Words.said m.text x.git) (Coal.Words.said m.text x.tag) (Coal.Words.said m.text x.commit) in
+  i < l.count && i < 64
+  && Coal.Text.same (Coal.Words.said l.text l.items.[i].commit) (Coal.Words.said m.text x.commit)
+  && Coal.Text.same (Coal.Words.said l.text l.items.[i].source) (Coal.Words.said m.text x.source)
+
+let same_pins (a : pins) (b : pins) : bool
+= let all : mutable bool = a.count = b.count in
+  for i in 0 .. b.count do if holds a b b.items.[i] = false then all <- false done;
+  all
+
+let push (l : inout mutable pins) (name : [u8]) (git : [u8]) (tag : [u8]) (commit : [u8]) (source : [u8]) : bool
+= if l.count >= 64 then false
+  else (
+    let n = Coal.Words.keep l.text name in
+    let g = Coal.Words.keep l.text git in
+    let t = Coal.Words.keep l.text tag in
+    let c = Coal.Words.keep l.text commit in
+    let s = Coal.Words.keep l.text source in
+    l.items.[l.count] <- { name = n; git = g; tag = t; commit = c; source = s };
+    l.count <- l.count + 1;
+    l.text.good)
+
+(* The pin being read, as places in the file; one at 0 is not there yet. *)
+let part = type { name : Coal.Toml.span; git : Coal.Toml.span; tag : Coal.Toml.span; commit : Coal.Toml.span; source : Coal.Toml.span }
+
+let spec sound (b : [u8]) (x : part) : bool @opaque
+= Coal.Toml.plain b x.name && Coal.Toml.plain b x.git && Coal.Toml.plain b x.tag
+  && Coal.Toml.plain b x.commit && Coal.Toml.plain b x.source
+
+let nowhere (b : [u8]) : Coal.Toml.span
+  ensures Coal.Toml.plain b result && result.lo = 0
+  with Coal.Toml.plain
+= { lo = 0; hi = 0 }
+
+let nothing (b : [u8]) : part
+  ensures sound b result
+  with sound
+= { name = nowhere b; git = nowhere b; tag = nowhere b; commit = nowhere b; source = nowhere b }
+
+let is (b : [u8]) (s : Coal.Toml.span) (w : [u8]) : bool
+  requires Coal.Toml.plain b s
+= (Coal.Toml.plain_is b s; Coal.Text.same b.[s.lo .. s.hi] w)
+
+(* Takes a key and its value. False if there is no such key or it is there
+   already. *)
+let set (b : [u8]) (x : inout mutable part) (t : Coal.Toml.pair) : bool
+  requires sound b x && Coal.Toml.plain b t.key && Coal.Toml.plain b t.value
+  ensures sound b x
+  with sound
+= let y = x in
+  let v = t.value in
+  if is b t.key k_name && y.name.lo = 0 then (x <- { name = v; git = y.git; tag = y.tag; commit = y.commit; source = y.source }; true)
+  else if is b t.key k_git && y.git.lo = 0 then (x <- { name = y.name; git = v; tag = y.tag; commit = y.commit; source = y.source }; true)
+  else if is b t.key k_tag && y.tag.lo = 0 then (x <- { name = y.name; git = y.git; tag = v; commit = y.commit; source = y.source }; true)
+  else if is b t.key k_commit && y.commit.lo = 0 then (x <- { name = y.name; git = y.git; tag = y.tag; commit = v; source = y.source }; true)
+  else if is b t.key k_source && y.source.lo = 0 then (x <- { name = y.name; git = y.git; tag = y.tag; commit = y.commit; source = v }; true)
+  else false
+
+(* Adds the pin that was read, if it has all that it must. *)
+let take (b : [u8]) (x : part) (l : inout mutable pins) : bool
+  requires sound b x
+  with sound
+= Coal.Toml.plain_is b x.name; Coal.Toml.plain_is b x.git; Coal.Toml.plain_is b x.tag;
+  Coal.Toml.plain_is b x.commit; Coal.Toml.plain_is b x.source;
+  let source = b.[x.source.lo .. x.source.hi] in
+  if x.name.lo = 0 || is_plain b.[x.git.lo .. x.git.hi] = false
+     || is_commit b.[x.commit.lo .. x.commit.hi] = false
+     || len source <> 64 || is_hex source = false then false
+  else push l b.[x.name.lo .. x.name.hi] b.[x.git.lo .. x.git.hi] b.[x.tag.lo .. x.tag.hi] b.[x.commit.lo .. x.commit.hi] source
+
+let take_if (there : bool) (b : [u8]) (x : part) (l : inout mutable pins) : bool
+  requires sound b x
+= if there then take b x l else true
+
+let set_if (there : bool) (b : [u8]) (x : inout mutable part) (t : Coal.Toml.pair) : bool
+  requires sound b x && Coal.Toml.plain b t.key && Coal.Toml.plain b t.value
+  ensures sound b x
+= if there then set b x t else true
+
+let read (b : [u8]) (l : inout mutable pins) : bool
+= let c : mutable Coal.Toml.cursor = { at = 0; inline = false } in
+  let x : mutable part = nothing b in
+  let inside : mutable bool = false in
+  let good : mutable bool = true in
+  let more : mutable bool = true in
+  while more
+    invariant c.at <= len b && sound b x
+    invariant l.count <= 64 && len l.text.text = 262144 && l.text.used <= 262144
+    decreases (len b - c.at) + (if more then 1 else 0)
+  do
+    match Coal.Toml.next b c with
+    | Table t -> (more <- inside = false && is b t k_toolchain; good <- more)
+    | Item t ->
+      (let taken = take_if inside b x l in
+       more <- taken && is b t k_package; good <- more;
+       x <- nothing b; inside <- true)
+    | Text t -> (more <- set_if inside b x t; good <- more)
+    | Open _ -> (good <- false; more <- false)
+    | Close -> (good <- false; more <- false)
+    | Bad _ -> (good <- false; more <- false)
+    | Done -> (good <- take_if inside b x l; more <- false)
+  done;
+  good
+
+let write (l : pins) (version : [u8]) (to : inout mutable [u8]) : usize
+= let n0 = Coal.Text.put to 0 w_top in
+  let n : mutable usize = Coal.Text.put to n0 version in
+  for i in 0 .. l.count
+    invariant len to = old (len to)
+    invariant n <> max usize ==> n <= len to
+  do
+    let x = l.items.[i] in
+    let a = Coal.Text.put to n w_item in
+    let b = Coal.Text.put to a (Coal.Words.said l.text x.name) in
+    let c = Coal.Text.put to b w_git in
+    let d = Coal.Text.put to c (Coal.Words.said l.text x.git) in
+    let tagged = x.tag.lo < x.tag.hi in
+    let e = Coal.Text.put to d w_tag.[0 .. (if tagged then len w_tag else 0)] in
+    let f = Coal.Text.put to e (Coal.Words.said l.text x.tag) in
+    let g = Coal.Text.put to f w_commit in
+    let h = Coal.Text.put to g (Coal.Words.said l.text x.commit) in
+    let j = Coal.Text.put to h w_source in
+    n <- Coal.Text.put to j (Coal.Words.said l.text x.source)
+  done;
+  Coal.Text.put to n w_end

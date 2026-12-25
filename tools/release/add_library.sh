@@ -1,0 +1,49 @@
+#!/bin/sh
+# Adds coal and the proved library to a release that is laid out as its
+# tarball unpacks, and tries them (ADR 0138, decision 7).
+#
+#   PIA_BUILDER_KEY=<secret key> tools/release/add_library.sh <dir> <library> <coal>
+#
+# <dir> has piac and pia-cert as they are shipped: the list that the key
+# signs, lib/pia/library.signed, is for that very piac, so nothing may strip
+# or sign piac afterwards. <library> is what //lib:library builds, and <coal>
+# is //tools/coal, which must trust the key.
+set -eu
+[ $# = 3 ] || { sed -n '2,11p' "$0" >&2; exit 2; }
+dir=$(cd "$1" && pwd -P)
+library=$2
+coal=$3
+id=$(printf '%s\n' "${PIA_BUILDER_KEY:-}" | sed -n 's/^id //p')
+[ -n "$id" ] || { echo "add_library: PIA_BUILDER_KEY holds no secret key" >&2; exit 1; }
+
+rm -rf "$dir/lib/pia"
+mkdir -p "$dir/lib/pia"
+cp -L "$library"/* "$dir/lib/pia/"
+chmod 644 "$dir/lib/pia"/*
+"$dir/pia-cert" library --signer="$id" --compiler="$dir/piac" "$dir/lib/pia"
+rm -f "$dir/coal"
+cp -L "$coal" "$dir/coal"
+chmod 755 "$dir/coal"
+# What signed the list is of no use to the programs below.
+unset PIA_BUILDER_KEY
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+export PATH="$dir:$PATH" COAL_HOME="$work/home"
+coal new hello
+cd hello
+cat >src/Hello/Main.pia <<'EOP'
+module Hello.Main
+
+import Pia.Core.Ascii.Ascii
+
+let main (args : [[u8]]) : u8
+= if len args = 2 && len args.[1] > 0 && Pia.Core.Ascii.is_digit args.[1].[0] then 0 else 1
+EOP
+coal run 7
+if coal run x; then
+  echo "add_library: a program that uses the library gives a wrong answer" >&2
+  exit 1
+fi
+echo "ok: coal builds a program with the library in $dir"

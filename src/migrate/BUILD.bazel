@@ -28,6 +28,7 @@ cc_library(
         "rules/TrivialModel.cpp",
         "rules/TypeAttributesAfter.cpp",
         "rules/TypeMakesDistinct.cpp",
+        "rules/UnpinnedModel.cpp",
     ],
     hdrs = [
         "Migrate.h",

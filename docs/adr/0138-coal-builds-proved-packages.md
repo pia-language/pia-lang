@@ -52,7 +52,9 @@ The steps were run by hand on `tally`, a word counter of two modules that import
 
 7. **The toolchain ships the library proved.** Today's download holds no library module, and proving the library is too much to ask of a user: the B+ tree benchmark alone took 729 s to build from clean. It gains the library's interfaces, objects and bitcode, `pia-solve` and coal, and one list of their hashes signed by CI's builder key. CI makes them through the same gate. The release root key (#1551) is not needed for this.
 
-8. **Bazel's rules stay, and share the evidence.** Both sides read the same manifests and verdicts, in the canonical binary format Pia owns (#1549). Bazel builds the first coal; CI then has that coal build coal and compares the two, and checks that coal and Bazel accept and refuse the same modules.
+8. **Bazel's rules stay, and share the evidence.** Both sides read the same manifests and verdicts, in the canonical binary format Pia owns (#1549). Bazel builds the first coal; CI then has that coal build coal and compares the two, and checks that coal and Bazel accept and refuse the same modules. *As built:* `tools/coal/tests/self_test.sh`, a Bazel test. The first coal and the one it builds differ in how they are linked, so the test compares the second with a third that the second links.
+
+9. **C code is in the package, named and trusted aloud** (C files and prebuilt libraries: Dean, 2026-12-25). An `[[c]]` entry in `coal.toml` names a C file or a prebuilt library (`.a`, `.o`) under the package's `c/`, and a reason. coal compiles the files, links both, and prints every entry at every build. A dependency's C code stops the build until the package being built names that dependency with `trust-c` and a reason, because C code can break what was proved of the Pia linked with it. What is in `c/` counts in the source hash of `coal.lock`. System libraries and shared ones cannot be named, so a program is linked from nothing that its packages do not hold but the C library.
 
 ## What coal proves
 
@@ -64,16 +66,21 @@ The steps were run by hand on `tally`, a word counter of two modules that import
 | Readers | the `coal.toml`, lock and manifest readers stay in bounds on any input, and end |
 | Processes | every process started is waited for, and its exit status looked at |
 
-The operating system calls, the C signature code already in `piac` (HACL* and mldsa-native), and `piac` and the solver themselves stay trusted, and the trust report lists them. coal does not make a proof stronger. It makes sure none is skipped.
+The operating system calls, and `piac` and the solver themselves, stay trusted, and the trust report lists them. (As first built, so did the C signature code in `piac`, HACL* and mldsa-native. coal now checks hashes and signatures with `Pia.Crypto`, proved against FIPS 180-4, FIPS 204 and RFC 8032 (Dean, 2026-12-25), and links no C library but the system's. Signing, which `piac` and `pia-cert` do, keeps the C.) coal does not make a proof stronger. It makes sure none is skipped.
 
 ## Implementation steps
 
 1. A Pia `main` with arguments (#547), then starting processes and listing folders (#1697).
 2. The binary manifest and verdict format, with a reader proved in Pia (#1549).
-3. Hashes and signatures callable from Pia, by contract over the C code in `piac`.
+3. Hashes and signatures callable from Pia. *As built:* first by contract over the C code in `piac`, then in Pia itself, as `Pia.Crypto`.
 4. `coal new`, `build`, `run` and `check` for a package with no dependencies: the TOML reader, order, store, gate and link, with `--emit=imports` and `--local-key`.
-5. The proved library, `pia-solve` and coal in the toolchain download, on Linux and macOS.
-6. `coal test`, `coal update`, and folder and git dependencies.
+5. The proved library and coal in the toolchain download, on Linux and macOS. *As built:* the library is each module's interfaces, imports and bitcode, which is what coal links, so its objects are not shipped; and `pia-solve` is not either, because `piac --solve` is the same code.
+6. `coal test`, `coal update`, and folder and git dependencies. *As built:*
+   - A package's modules may import its own, those of the packages it names, and the library, so what a dependency depends on stays its own affair. Only the root package's `[[allow-unproved]]` entries count.
+   - A package's source hash is a SHA-256 over the hash of each file and its path, in order, for `coal.toml` and everything in `src/` and `c/`. It is checked at every build, not only after a fetch.
+   - A package from git cannot depend on a folder, which would be one on the machine that builds it.
+   - `coal test` runs `piac --test` on each module under `tests/` and each under `src/` with an `@test` item. It links each with `piac --link --keep-symbols` of the modules it imports, which the gate let through. The signing key is not in a test's environment.
+   - A module's `@embed` files are looked for in the folder its own file is in. A metaprogram can write an `@embed`, so coal does not list the files a module takes: a module that says `@embed`, or imports one that does, is keyed by the hash of every file in its package's `src/` and `tests/` that is not a module.
 
 The public docs and the skill pack change with each step. All six are for the next minor release.
 
@@ -81,7 +88,7 @@ The public docs and the skill pack change with each step. All six are for the ne
 
 - **Strongest guarantee by default.** coal links nothing with an unproved goal. An `--allow-unproved` is named in `coal.toml` with its reason and printed by every build. The local key is accepted only where a flag names it, and the certificate records it.
 - **Deferred steps.** A registry, and prebuilt modules from other publishers, wait for a later release: the registry by Dean's answer above, the modules for the trust policy (#1552). Without them a dependency is fetched as source and proved, which is the stronger form.
-- **No workarounds in public APIs.** `coal.toml` lists no files, flags or build order.
+- **No workarounds in public APIs.** `coal.toml` lists no Pia files, flags or build order. It does list C code, because each piece is something a person decides to trust.
 - **Like-for-like benchmarks.** Where coal's build times are published beside Bazel's or another language's tool, both start clean, or both from a warm store, and the page says which ([build-times.md](../build-times.md)).
 
 ## Consequences

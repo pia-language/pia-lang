@@ -1,0 +1,70 @@
+(* Coal.Files: whole files, and the folders they go in. A path ends in a
+   NUL, as Pia.Sys.Fs takes it. *)
+module Coal.Files : Files
+
+import Pia.Core.Order.Ops
+import Pia.Sys.Fs.Fs
+
+interface Files = sig
+  (** Reads a file into buf, and gives its length, or `max usize` if it is
+      not there, cannot be read or is longer than buf less a byte. *)
+  let load : (path : [u8]) -> (buf : out mutable [u8]) -> usize
+    requires len path >= 1 && path.[len path - 1] = 0
+    ensures len buf = old (len buf)
+    ensures result <> max usize ==> result < len buf
+  (** Writes a file whole: to `beside` first, and then in one step over
+      `path`, so that no reader sees half of it. *)
+  let save : (path : [u8]) -> (beside : [u8]) -> (bytes : [u8]) -> bool
+    requires len path >= 1 && path.[len path - 1] = 0
+    requires len beside >= 1 && beside.[len beside - 1] = 0
+  (** Makes the folder of a path that ends in `/` before its NUL, and those
+      it is in. True if it is there afterwards. *)
+  let make : (path : inout mutable [u8]) -> bool
+    requires len path >= 1 && path.[len path - 1] = 0
+    ensures len path = old (len path) && len path >= 1 && path.[len path - 1] = 0
+end
+
+let load (path : [u8]) (buf : out mutable [u8]) : usize
+= match Pia.Sys.Fs.open_read path with
+  | Err _ -> max usize
+  | Ok f ->
+    (let n : mutable usize = 0 in
+     let more : mutable bool = true in
+     let good : mutable bool = true in
+     while more && n < len buf
+       invariant n <= len buf && len buf = old (len buf)
+       decreases (len buf - n) + (if more then 1 else 0)
+     do
+       match Pia.Sys.Fs.read_some f buf.[n .. len buf] with
+       | Ok k -> (if k = 0 then more <- false else n <- n + k)
+       | Err _ -> (good <- false; more <- false)
+     done;
+     let closed = (match Pia.Sys.Fs.close f with | Ok -> true | Err _ -> false) in
+     if closed && good && more = false && n < len buf then n else max usize)
+
+let save (path : [u8]) (beside : [u8]) (bytes : [u8]) : bool
+= match Pia.Sys.Fs.create beside 420 with
+  | Err _ -> false
+  | Ok f ->
+    (let written = (match Pia.Sys.Fs.write_all f bytes with | Ok -> true | Err _ -> false) in
+     let closed = (match Pia.Sys.Fs.close f with | Ok -> true | Err _ -> false) in
+     if written && closed then
+       (match Pia.Sys.Fs.rename beside path with | Ok -> true | Err _ -> false)
+     else false)
+
+let make (path : inout mutable [u8]) : bool
+= let good : mutable bool = true in
+  let i : mutable usize = 1 in
+  while good && i < len path
+    invariant len path = old (len path) && len path >= 1 && path.[len path - 1] = 0
+    decreases len path - i
+  do
+    (if path.[i] = 47 then
+       (path.[i] <- 0;
+        good <- (match Pia.Sys.Fs.make_folder path.[0 .. i + 1] 493 with
+          | Ok -> true
+          | Err e -> (match e with | Exists -> true | _ -> false));
+        path.[i] <- 47));
+    i <- i + 1
+  done;
+  good

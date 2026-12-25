@@ -28,6 +28,11 @@ struct LeanStatement {
   // change to the lemma or to anything it means makes old receipts stale.
   std::string closure;
   SourceLoc loc;
+  // What a model pins (ADR 0102, section 4): each sort or function of its
+  // theory with the Lean term it is, `rsin` and `Real.sin`.
+  std::vector<std::pair<std::string, std::string>> pins;
+  // The theory a model is of; empty for a lemma.
+  std::string theory;
 };
 
 struct LeanFile {
@@ -35,6 +40,8 @@ struct LeanFile {
   std::string text;
   // Whether they use `real`, as Mathlib's ℝ, so the file imports Mathlib.
   bool real = false;
+  // Whether a model pins a Lean term, which may be any of Mathlib's.
+  bool pinned = false;
   std::vector<LeanStatement> statements;
 };
 

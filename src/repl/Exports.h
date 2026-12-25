@@ -106,7 +106,7 @@ reachedFrom(mlir::ModuleOp m, const mlir::SymbolTable &symbols,
 mlir::OwningOpRef<mlir::ModuleOp> reachable(mlir::ModuleOp m,
                                             const mlir::SymbolTable &symbols,
                                             const std::string &root);
-std::string digest(mlir::ModuleOp m);
+std::string digest(mlir::Operation *op);
 
 } // namespace pia::repl
 

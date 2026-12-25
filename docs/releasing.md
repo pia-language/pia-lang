@@ -21,7 +21,10 @@ failed Linux jobs from being re-run, so macOS moved after the merge (Dean,
   `prove (macOS arm64, shard K/4)`, prove the library and leave it in the
   remote cache, then three test shards, `bazel test (macOS arm64, shard K/3)`,
   build and test the rest, while `package (macOS arm64)` builds the release
-  binaries beside them. CI runs
+  binaries beside them. Then `add the library (macOS arm64)` puts coal and
+  the proved library in the download and signs the list of its files with the
+  builder key (`tools/release/add_library.sh`), as the Linux job does for its
+  own. CI runs
   on `main` one at a time and GitHub keeps only the newest waiting run, so
   while a macOS run is going the commits that land wait, and the next run
   tests the head of `main` as it then is. A run replaced this way shows as
@@ -51,7 +54,7 @@ and that run tests the commit on macOS itself. Its `publish-release` job tags
 and publishes only when, in that same run and on that same commit:
 
 - every `prove (macOS arm64)` and `bazel test (macOS arm64)` shard passed, and
-  `package (macOS arm64)` passed,
+  `package (macOS arm64)` and `add the library (macOS arm64)` passed,
 - `bazel test (Linux x86_64)` passed, with the licence audit,
 - the proof benchmark gate passed, and
 - `MODULE.bazel` and the Linux `piac --version` say the release's version, and

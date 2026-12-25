@@ -136,7 +136,7 @@ let theory RealExp = sig
   let axiom tiny_below (x : real) requires x <= -104.0 ensures rexp x <= 1.0e-45
 end
 
-let model reals : RealExp = by lean ExpProofs.reals
+let model reals : RealExp = by lean ExpProofs.reals with rexp = "Real.exp"
 
 (* t7 on |r| <= 0.36, where exp is in [0.69, 1.44]. *)
 let lemma t7_range (r : real) : unit
