@@ -103,4 +103,4 @@ The public docs and the skill pack change with each step. All six are for the ne
 - **An unsigned local store**, trusted as `piac --proof-cache` is. Any program could write a verdict that the gate accepts.
 - **No reuse of local proofs.** Safe, but every build would prove everything again.
 - **`package.pia`.** More expressive, but it must be compiled and run before coal knows what to build.
-- **A registry now.** It needs hosting, accounts and the trust policy first.
+- **A central registry**, such as npm, crates.io, PyPI or RubyGems. It concentrates risk with little reward (Dean, 2026-12-25). What a later release may add is an index that scrapes public repositories, where a build opts in by name to prebuilt modules that their publishers sign with their own keys, and an organisation disallows or revokes keys in its own policy ([#1874](https://github.com/pia-language/pia-lang/issues/1874)). It needs the trust policy (#1552) first.
