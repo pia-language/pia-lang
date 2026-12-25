@@ -86,6 +86,8 @@ The **witness** is the value that proves a type inhabited, which [ADR 0102](0102
 
 **Hand-written generators** are instances of `Arbitrary`, or plain functions given to one parameter with `G.using "xs" sorted_vec`. Combinators in `Pia.Test.Arb` (`one_of`, `frequency`, `list_of`, `map`, `filter`, `sized`) are ordinary proved functions too.
 
+*As built ([#744](https://github.com/pia-language/pia-lang/issues/744)):* overloads cannot differ by their result type alone, so `draw` takes a third argument, `w : want t`, that only names the type, and `any<t> src size` supplies it. A source holds its log as a slice the caller lends, `borrowed(log) mutable source`. Every generator takes `size`, so `sized` has nothing to add and is not built. `frequency` returns the index to branch on, and `one_of` picks among listed values. A small magnitude is drawn by its width in bits, each up to `size` as likely as another. A witness that `@witness` does not name is searched for among the edges of the fields the invariant mentions, at expansion; the solver finds it with [#748](https://github.com/pia-language/pia-lang/issues/748). An invariant with a quantifier needs a hand-written `draw`.
+
 **Preconditions.** A property's `requires` restricts its inputs, in three tiers, cheapest first:
 
 1. **In the type.** A bound written as a range or an invariant is met by construction. The existing `range_requires` lint already moves constant bounds into types; it is the first advice for a property that discards many cases.

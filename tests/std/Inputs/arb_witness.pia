@@ -1,0 +1,10 @@
+(* A witness that breaks the invariant it stands for is a failed goal, as
+   any wrong result is. Run by tests/std/arb.pia. *)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb
+
+(*
+// WIT: [[@LINE+2]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let far = type { a : u32; b : u32 } where a = b + 1000 @derive(arbitrary) @witness({ a = 1; b = 0 })
