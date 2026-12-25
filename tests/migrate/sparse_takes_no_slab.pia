@@ -7,7 +7,7 @@
    The rule reads the syntax only, so this needs no interfaces.
 // RUN: cp %s %t.pia
 // RUN: not piac migrate --check --from=0.1.0+985 %t.pia | FileCheck %s
-// RUN: piac migrate --from=0.1.0+985 %t.pia
+// RUN: not piac migrate --from=0.1.0+985 %t.pia
 // RUN: piac migrate --check --from=0.1.0+985 %t.pia | FileCheck %s --allow-empty --check-prefix=NONE
 // RUN: FileCheck %s --check-prefix=MIGRATED < %t.pia
 *)

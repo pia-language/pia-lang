@@ -7,7 +7,7 @@
 // RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
 // RUN: cp %s %t/old.pia
 // RUN: not piac migrate --check %t/old.pia | FileCheck %s
-// RUN: piac migrate %t/old.pia
+// RUN: not piac migrate %t/old.pia
 // RUN: FileCheck %s --check-prefix=MIGRATED < %t/old.pia
 // RUN: piac migrate --check %t/old.pia | FileCheck %s --allow-empty --check-prefix=NONE
 // RUN: piac --verify --no-lint --iface-path=%t %t/old.pia | FileCheck %s --check-prefix=PROVED

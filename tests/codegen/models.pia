@@ -10,7 +10,7 @@
 // CHECK: return
 // CHECK-NOT: m.
 *)
-let theory T = sig
+let theory T @allow(trivial_model) = sig
   let sort s
   let spec f : (x : s) -> u8
   let axiom small (x : s) ensures f x < 10

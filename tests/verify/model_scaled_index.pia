@@ -11,7 +11,7 @@
 let spec mulw (a : i32) (b : i32) : i32 @overflow(wrap)
 = a * b
 
-let theory Pairs = sig
+let theory Pairs @allow(trivial_model) = sig
   let sort pairs
   let spec first : (p : pairs) -> (i : usize) -> i32
   let spec square : (p : pairs) -> pairs

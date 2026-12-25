@@ -536,6 +536,7 @@ class Gen {
     checkGhosts();
     checkAxioms();
     checkModels();
+    checkRefutable();
     if (diags_.hasErrors()) return nullptr;
     // An exported generic's proof is trusted by every importer, which
     // instantiates the definition without proving it again (ADR 0039), so
@@ -2676,6 +2677,14 @@ class Gen {
         fn->setAttr("pia.theory_over_types", b_.getUnitAttr());
       }
       fn->setAttr("pia.theory", b_.getStringAttr(theory + args));
+      if (auto d = theoryInfo_.declared.find(theory);
+          isAxiom && d != theoryInfo_.declared.end()) {
+        fn->setAttr("pia.one_point",
+                    b_.getStringAttr(d->second.oneValue ? "allow" : "ask"));
+        fn->setAttr("pia.theory_at",
+                    mlir::cast<mlir::Attribute>(
+                        mlir::LocationAttr(loc(d->second.loc))));
+      }
       if (auto m = theoryInfo_.modelled.find(theory);
           m != theoryInfo_.modelled.end())
         fn->setAttr("pia.modelled", b_.getStringAttr(m->second));
@@ -2724,6 +2733,14 @@ class Gen {
                     b_.getStringAttr("the value '@witness' names is not one "
                                      "of the sort's type: it breaks the "
                                      "type's refinements or invariant"));
+    }
+    if (llvm::StringRef(item.text).ends_with(cat(".", kSearched)))
+      fn->setAttr("pia.searched", b_.getUnitAttr());
+    if (hasFlag(item, "refutable")) {
+      fn->setAttr("pia.refutable", b_.getUnitAttr());
+      fn->setAttr("pia.obligation",
+                  b_.getStringAttr(cat("the claim of '", item.text,
+                                       "' does not follow from the axioms")));
     }
     // The check that an axiom can apply (ADR 0102, section 2).
     if (auto a = theoryInfo_.applies.find(itemNameOf(sig));
@@ -5387,6 +5404,24 @@ class Gen {
         for (const std::string &d : calls[c]) work.push_back(d);
       }
     }
+  }
+
+  // A `@refutable` lemma's claim is false in some model of the axioms, so
+  // nothing may assume it (ADR 0102, section 3).
+  void checkRefutable() {
+    std::set<std::string> refutable;
+    for (auto f : module_.getOps<mlir::func::FuncOp>())
+      if (f->hasAttr("pia.refutable"))
+        refutable.insert(f.getSymName().str());
+    if (refutable.empty())
+      return;
+    module_.walk([&](mlir::func::CallOp c) {
+      if (refutable.count(c.getCallee().str()))
+        diags_.error(sourceLoc(c.getLoc()),
+                     cat("'", c.getCallee().str(),
+                         "' is @refutable: its claim need not hold, so no "
+                         "proof can call it (ADR 0102)"));
+    });
   }
 
   // A model defines each abstract function with the theory's type, its
@@ -30264,7 +30299,8 @@ mlir::OwningOpRef<mlir::ModuleOp>
 generateOnce(const syntax::Node &program, std::string_view filename,
              mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
              const Options &options,
-             std::vector<TypeTheoryReq> *discoveredTypeTheories = nullptr);
+             std::vector<TypeTheoryReq> *discoveredTypeTheories = nullptr,
+             bool copies = true);
 mlir::OwningOpRef<mlir::ModuleOp>
 generateWithTypeTheories(const syntax::Node &program, std::string_view filename,
                          mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
@@ -30650,7 +30686,7 @@ mlir::OwningOpRef<mlir::ModuleOp>
 generateOnce(const syntax::Node &program, std::string_view filename,
              mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
              const Options &options,
-             std::vector<TypeTheoryReq> *discoveredTypeTheories) {
+             std::vector<TypeTheoryReq> *discoveredTypeTheories, bool copies) {
   // Region parameters (ADR 0042, step 2) are erased into marks first.
   syntax::NodePtr erased;
   RegionInfo regions;
@@ -30683,8 +30719,10 @@ generateOnce(const syntax::Node &program, std::string_view filename,
   if (hasTheories(source)) {
     syntax::NodePtr flat = syntax::clone(source);
     TheoryInfo info;
+    info.copies = copies;
     flattenTheories(*flat, diags, &info);
     if (diags.hasErrors()) return nullptr;
+    const bool copied = copies && !info.witnesses.empty();
     info.targetOf = std::move(targetOf);
     // Trust grants, `import T trusting`, for --trust-report.
     llvm::SmallVector<mlir::Attribute> grants;
@@ -30697,7 +30735,23 @@ generateOnce(const syntax::Node &program, std::string_view filename,
     gen.setTypeTheoryRequests(discoveredTypeTheories);
     gen.setRegionInfo(regions);
     gen.setTrusted(isTrustedFile(program));
+    const size_t before = diags.count();
+    const size_t requests =
+        discoveredTypeTheories ? discoveredTypeTheories->size() : 0;
     auto module = gen.run(*flat);
+    // A copy in a model only explains a failed goal, and may be refused
+    // where the program is not, such as when it makes a value of a type that
+    // holds the theory's sort (#1807); an error in a function shows again in
+    // its copy too. So only what the program says without them counts.
+    if (copied && diags.count() > before) {
+      diags.truncate(before);
+      if (discoveredTypeTheories)
+        discoveredTypeTheories->erase(discoveredTypeTheories->begin() +
+                                          requests,
+                                      discoveredTypeTheories->end());
+      return generateOnce(program, filename, ctx, diags, options,
+                          discoveredTypeTheories, /*copies=*/false);
+    }
     if (module && !grants.empty())
       (*module)->setAttr("pia.trusting", mlir::ArrayAttr::get(&ctx, grants));
     return module;

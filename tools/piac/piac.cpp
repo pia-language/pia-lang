@@ -226,6 +226,7 @@
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/FileUtilities.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
@@ -919,6 +920,17 @@ void printTrustReport(
       os << "unchecked: the solver could not decide whether its axioms are "
             "consistent"
          << (c.reason.empty() ? "" : pia::cat(" (", c.reason, ")"));
+    os << "\n";
+  }
+  // The theories not known to tell their values apart (ADR 0102).
+  for (const pia::verify::OnePointModel &p : stats.onePoints) {
+    os << p.where << ": the theory '" << p.theory << "' ";
+    if (p.found)
+      os << "has a one-point model, allowed by '@allow(trivial_model)'"
+         << (p.shown.empty() ? "" : ": ") << p.shown;
+    else
+      os << "is unchecked for a one-point model: the solver could not decide"
+         << (p.reason.empty() ? "" : pia::cat(" (", p.reason, ")"));
     os << "\n";
   }
   // `import T trusting`: the grants.
@@ -1821,6 +1833,45 @@ int checkProofsMain(const char *argv0, const std::string &object,
   return 0;
 }
 
+#ifndef PIA_NO_MLIR
+// Which of `theories`, declared in `file`, have a one-point model (ADR 0102,
+// section 3): this same piac says, asked about those theories alone. None,
+// when the file does not compile here.
+std::optional<std::set<std::string>>
+onePointTheories(const std::string &self, const std::string &file,
+                 const std::vector<std::string> &flags,
+                 const std::vector<std::string> &theories) {
+  llvm::SmallString<128> said;
+  if (llvm::sys::fs::createTemporaryFile("piac-migrate", "txt", said))
+    return std::nullopt;
+  llvm::FileRemover remove(said);
+  std::vector<std::string> args = {self, "--verify"};
+  args.insert(args.end(), flags.begin(), flags.end());
+  for (const std::string &t : theories)
+    args.push_back(pia::cat("--verify-only=", t));
+  args.push_back(file);
+  std::vector<llvm::StringRef> argRefs(args.begin(), args.end());
+  llvm::StringRef none = "", out = said;
+  if (llvm::sys::ExecuteAndWait(self, argRefs, std::nullopt,
+                                {none, out, none}) < 0)
+    return std::nullopt;
+  auto text = llvm::MemoryBuffer::getFile(said, /*IsText=*/true);
+  // The last line of a goal report counts its goals: with none, the file
+  // did not compile.
+  if (!text || !(*text)->getBuffer().contains(" proved, "))
+    return std::nullopt;
+  std::set<std::string> found;
+  llvm::SmallVector<llvm::StringRef> lines;
+  (*text)->getBuffer().split(lines, '\n');
+  for (llvm::StringRef line : lines)
+    if (line.contains(" [trivial_model: "))
+      for (const std::string &t : theories)
+        if (line.contains(pia::cat(": the theory '", t, "' ")))
+          found.insert(t);
+  return found;
+}
+#endif
+
 int migrateMain(int argc, char **argv) {
   std::string from;
   bool check = false;
@@ -1878,6 +1929,51 @@ int migrateMain(int argc, char **argv) {
       rewrites += applied;
       source = std::move(next);
     }
+    auto write = [&] {
+      std::ofstream out(file, std::ios::binary);
+      out << source;
+      if (!out)
+        std::cerr << "piac: cannot write " << file << "\n";
+      return bool(out);
+    };
+    if (!check && source != original && !write())
+      return 2;
+#ifndef PIA_NO_MLIR
+    // The proofs run this same piac, found the way the driver finds itself,
+    // since argv[0] may be a bare name from PATH.
+    std::string self = llvm::sys::fs::getMainExecutable(
+        argv[0], reinterpret_cast<void *>(&migrateMain));
+    // The one rule that takes the solver, asked once the rest are applied.
+    if (pia::migrate::applies(pia::migrate::trivialModel(), from)) {
+      pia::syntax::Diagnostics diags;
+      pia::syntax::NodePtr tree =
+          pia::syntax::parseProgram(source, diags, literate);
+      std::vector<std::string> ask;
+      if (!diags.hasErrors())
+        ask = pia::migrate::trivialModelCandidates(*tree);
+      if (!ask.empty()) {
+        auto weak = onePointTheories(self, file, passed, ask);
+        if (!weak) {
+          std::cerr << "piac: note: " << file
+                    << ": its theories were not searched for one-point "
+                       "models, since it does not compile here; it may need "
+                       "--iface-path\n";
+        } else {
+          std::vector<pia::syntax::Lint> allow =
+              pia::migrate::allowTrivialModel(*tree, source, *weak);
+          if (check) {
+            found.insert(found.end(), allow.begin(), allow.end());
+          } else if (!allow.empty()) {
+            size_t applied = 0;
+            source = pia::migrate::apply(source, allow, applied);
+            rewrites += applied;
+            if (!write())
+              return 2;
+          }
+        }
+      }
+    }
+#endif
     for (const pia::syntax::Lint &l : found) {
       bool rewrite = !l.edits.empty() && l.preferred;
       pending |= rewrite;
@@ -1891,20 +1987,11 @@ int migrateMain(int argc, char **argv) {
     }
     if (check || source == original)
       continue;
-    std::ofstream out(file, std::ios::binary);
-    out << source;
-    if (!out) {
-      std::cerr << "piac: cannot write " << file << "\n";
-      return 2;
-    }
     std::cout << file << ": " << rewrites
               << (rewrites == 1 ? " rewrite" : " rewrites") << "\n";
 #ifndef PIA_NO_MLIR
     // A rewrite is checked by proof, not trusted (ADR 0073, section 5).
-    // The proof runs this same piac, found the way the driver finds
-    // itself, since argv[0] may be a bare name from PATH.
-    std::string self = llvm::sys::fs::getMainExecutable(
-        argv[0], reinterpret_cast<void *>(&migrateMain));
+    std::cout.flush();
     std::vector<llvm::StringRef> args = {self, "--verify"};
     for (const std::string &p : passed)
       args.push_back(p);
@@ -3086,7 +3173,8 @@ int main(int argc, char **argv) {
                     << (inObject == 1 ? " stack bound" : " stack bounds")
                     << " in bytes not checked here; compiling the module "
                        "checks each against its frames\n";
-        if (!verifyOnly.empty() && stats.goals == 0) {
+        if (!verifyOnly.empty() && stats.goals == 0 &&
+            stats.theoriesAsked == 0) {
           std::cerr << "piac: error: --verify-only selects no goal\n";
           return 1;
         }

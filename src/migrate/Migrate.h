@@ -18,6 +18,7 @@
 #ifndef PIA_MIGRATE_MIGRATE_H
 #define PIA_MIGRATE_MIGRATE_H
 
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -42,6 +43,10 @@ struct Rule {
 // Every rule, oldest first.
 const std::vector<Rule> &rules();
 
+// Whether a source written for `from` may need `rule`: it was introduced
+// after `from`, or `from` is empty.
+bool applies(const Rule &rule, std::string_view from);
+
 // What the rules introduced after `from` find in `program`, in rule order
 // and then source order. An empty `from` runs every rule. With `builds`,
 // only the rules that report in every build run.
@@ -55,6 +60,15 @@ std::vector<syntax::Lint> find(const syntax::Node &program,
 // counts the lints whose edits went in.
 std::string apply(std::string_view source,
                   const std::vector<syntax::Lint> &lints, size_t &applied);
+
+// The rule `trivial-model` takes the solver (ADR 0102, section 3). These are
+// the theories in `program` to ask it about, and the `@allow` each of
+// `theories`, those found to have a one-point model, takes.
+Rule trivialModel();
+std::vector<std::string> trivialModelCandidates(const syntax::Node &program);
+std::vector<syntax::Lint>
+allowTrivialModel(const syntax::Node &program, std::string_view source,
+                  const std::set<std::string> &theories);
 
 } // namespace pia::migrate
 

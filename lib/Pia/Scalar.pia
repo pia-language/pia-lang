@@ -54,8 +54,8 @@ interface Scalar = sig
 end
 
 (** A fold of steps over two vectors: the shape of a dot product, a
-    matmul cell and a reduction. *)
-let theory Fold = sig
+    matmul cell and a reduction, for any step over any elements. *)
+let theory Fold @allow(trivial_model) = sig
   let sort acc
   let sort elem
   let sort vec

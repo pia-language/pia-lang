@@ -79,6 +79,10 @@ NodePtr parseContractFragment(std::string_view source, Diagnostics &diags);
 // that has no `@solver` of its own: it is copied into their attributes.
 void applyTheoryAttrs(Node &theory, const Node &attrs);
 
+// Whether an attribute is `@allow(trivial_model)`, which accepts a theory
+// with a one-point model (ADR 0102, section 3).
+bool allowsTrivialModel(const Node &attr);
+
 }  // namespace pia::syntax
 
 #endif  // PIA_SYNTAX_PARSER_H
