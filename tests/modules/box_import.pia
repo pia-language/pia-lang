@@ -1,0 +1,43 @@
+(* A box over a concept holds types imported from another module, by the
+   names the importer knows them by (#1837): one with a drop, which the
+   descriptor calls, and one without.
+// RUN: piac --emit=interface -o %t %S/Inputs/box_types.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// RUN: piac --emit=llvm --no-lint -O0 --iface-path=%t %s -o - | FileCheck --check-prefix=LLVM %s
+*)
+module Demo.Draw : Draw
+import Demo.Shapes.Shapes { file, square }
+
+interface Draw = sig
+  let run : (n : u32) -> u32
+end
+
+let oom = type | OutOfMemory
+let heap = type | Heap
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Shape (t : type) : concept = sig
+  let area : (s : t) -> u32 ensures result <= 65025
+end
+
+let area (s : file) : u32 ensures result <= 65025 = 1
+let area (s : square) : u32 ensures result <= 65025 = s.side * s.side
+
+let of_box (b : borrowed box Shape) : u32
+  requires full b
+  ensures result <= 65026
+= if is<file> b then area b else area b + 1
+
+let run (n : u32) : u32
+= let f : file = { fd = n } in
+  let s : square = { side = 3 } in
+  let a = (match make Heap f with | Ok b -> of_box b | Err _ -> 0) in
+  let c = (match make Heap s with | Ok b -> of_box b | Err _ -> 0) in
+  a + c
+
+(*
+// CHECK: 0 failed, 0 skipped
+// LLVM: @"pia$t$Demo.Shapes.file$Shape" = {{.*}} ptr @"pia$t$Demo.Shapes.file$Shape$drop"
+// LLVM-LABEL: define {{.*}} @erased_Shape_dropthunk_Demo_Shapes_file(
+// LLVM-NEXT: call void @"__pia$Demo$Shapes$drop"(
+*)

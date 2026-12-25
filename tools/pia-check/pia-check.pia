@@ -1,12 +1,14 @@
 (* pia-check <file>: checks the core file that `piac --core-file=<file>`
-   wrote, as Pia.Check.Coverage does. Its status is 0 when the coverage of
-   the functions' contracts is checked, 1 when a goal is missing or not
-   proved, and 2 when the file cannot be read or is no core file. *)
+   wrote, as Pia.Check.Coverage and Pia.Check.Facts do. Its status is 0 when
+   the coverage of the functions' contracts is checked and no goal assumes
+   what comes later, 1 when a goal is missing, not proved or assumes that,
+   and 2 when the file cannot be read or is no core file. *)
 import Pia.Mem.Alloc.Allocators
 import Pia.Sys.Pages.Pages as G
 import Pia.Sys.Fs.Fs as F
 import Pia.Check.CoreFile.Reader as R
 import Pia.Check.Coverage.Coverage as C
+import Pia.Check.Facts.Facts as P
 
 let put (o : F.file) (b : [u8]) : unit =
   match F.write_all o b with | Ok -> () | Err _ -> ()
@@ -29,6 +31,8 @@ says "say_rest" ": the proof it rests on is not in the file, or did not hold"
 says "say_callee" ": nothing proves the contract of the function called"
 says "say_settling" ": settled in a way the rules do not know"
 says "say_checked" "coverage checked: each goal the contract rules ask for was raised and proved"
+says "say_later" ": a goal assumes a fact from a later operation"
+says "say_placed" "order checked: no goal assumes a fact from a later operation, but for a loop's own"
 says "say_own" " functions by their own goals"
 says "say_instance" " by the proof of the generic they come from"
 says "say_lean" " by Lean"
@@ -83,41 +87,60 @@ let tell (o : F.file) (how : [u32]) (k : u32) : bool
 
 (* Name s of the file b. *)
 let name (b : [u8]) (n : R.counts) (w : [u32]) (s : usize) : [u8]
-  requires 24 + 4 * R.size n <= len b && len w = R.size n
-= let e = 4 * n.fns + 4 * n.ops + 3 * n.goals in
-  let base = 24 + 4 * (e + n.names) in
+  requires 36 + 4 * R.size n <= len b && len w = R.size n
+= let e = R.rows_of n in
+  let base = 36 + 4 * (e + n.names) in
   if s >= n.names then b.[0 .. 0]
   else (
     let lo : usize = if s = 0 then 0 else w.[e + s - 1] in
     let hi : usize = w.[e + s] in
     if lo <= hi && base + hi <= len b then b.[base + lo .. base + hi] else b.[0 .. 0])
 
+(* Names function f and its operation op: "f: <operation> <callee>". *)
+let say_place (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (f : usize) (op : usize) : unit
+  requires 36 + 4 * R.size n <= len b && len w = R.size n && R.shaped c && f < len c.fname
+= let colon : [u8; 2] = [58; 32] in
+  let space : [u8; 1] = [32] in
+  put o (name b n w c.fname.[f]);
+  if op < len c.oname then (
+    put o colon;
+    put o (name b n w c.oname.[op]);
+    let g = name b n w c.callee.[op] in
+    if len g = 0 then () else (put o space; put o g))
+  else ()
+
 (* Says what is wrong with a function: "f: <operation> <callee>: what". *)
 let say_fault (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (v : C.verdict) : unit
-  requires 24 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
+  requires 36 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
 = if v.f >= len c.fname then say_format o
   else (
-    let colon : [u8; 2] = [58; 32] in
-    let space : [u8; 1] = [32] in
-    put o (name b n w c.fname.[v.f]);
     let in_body = (match v.fault with | Goal -> true | Callee -> true | _ -> false) in
-    (if in_body && v.op < len c.oname then (
-       put o colon;
-       put o (name b n w c.oname.[v.op]);
-       let g = name b n w c.callee.[v.op] in
-       if len g = 0 then () else (put o space; put o g))
-     else ());
+    (if in_body then say_place o b n w c v.f v.op else put o (name b n w c.fname.[v.f]));
     match v.fault with
     | Rest -> say_rest o
     | Callee -> say_callee o
     | Settling -> say_settling o
     | _ -> say_missed o)
 
+(* Checks what the goals of c may assume. *)
+let judge_facts (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) : u8
+  requires 36 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
+  requires len c.fname = n.fns && len c.kind = n.goals && len c.class = n.names
+= let l = R.logic_of n w in
+  if R.in_logic l n.fns n.goals n.names = false then (say_format o; 2)
+  else (
+    let v = P.check c l in
+    if v.ok then (say_placed o; 0)
+    else (
+      match v.slip with
+      | Later -> ((if v.f < len c.fname then say_place o b n w c v.f v.op else ()); say_later o; 1)
+      | _ -> (say_format o; 2)))
+
 (* Checks the file b, with the words w and the bytes class and q to work
    in. *)
 let judge (o : F.file) (b : [u8]) (n : R.counts) (w : inout mutable [u32]) (at : inout mutable [u32])
           (class : inout mutable [u8]) (q : inout mutable [u8]) : u8
-  requires 24 + 4 * R.size n <= len b && len w = R.size n
+  requires 36 + 4 * R.size n <= len b && len w = R.size n
   requires len at = n.names && len class = n.names && len q = n.ops
 = if R.read b n w class = false then (say_format o; 2)
   else (
@@ -129,6 +152,9 @@ let judge (o : F.file) (b : [u8]) (n : R.counts) (w : inout mutable [u32]) (at :
         (match v.fault with | Names -> say_twice o | _ -> say_fault o b n w c v);
         1)
       else (
+        let code = judge_facts o b n w c in
+        if code <> 0 then code
+        else (
         say_checked o;
         (if tell o c.how 0 then say_own o else ());
         (if tell o c.how 1 then say_instance o else ());
@@ -137,14 +163,14 @@ let judge (o : F.file) (b : [u8]) (n : R.counts) (w : inout mutable [u32]) (at :
         (if tell o c.how 4 then say_elsewhere o else ());
         (if tell o c.how 5 then say_dropped o else ());
         (if tell o c.how 6 then say_copy o else ());
-        0)))
+        0))))
 
 (* Checks the file b, in memory from s. *)
 let run (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) : u8
 = match R.start b with
   | Err -> (say_format o; 2)
   | Ok n ->
-    let e = 4 * n.fns + 4 * n.ops + 3 * n.goals + n.names in
+    let e = R.rows_of n + n.names in
     if size_of u32 <> 4 then (say_memory o; 2)
     else
       (match G.map s (4 * e + 1) with

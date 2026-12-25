@@ -1,0 +1,32 @@
+(* A drop that uses module state and that the interface lists: a function
+   of the module sees what it changes where a value goes out of scope, as
+   it does when the drop is not listed, and the drop does not drop its own
+   argument (#1846).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+module Demo.Tickets : Tickets
+
+interface Tickets = sig
+  let ticket = type { n : u64 }
+  let drop : (x : moved ticket) -> unit
+  let used : (n : u64) -> u64
+end
+
+let ticket = type { n : u64 }
+
+let total : mutable u64 = 0
+
+let drop (x : moved ticket) : unit
+= total <- 1
+
+let used (n : u64) : u64
+= total <- 0;
+  (let t : ticket = { n = n } in ());
+  (* CHECK: state_drop_exported.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (total = 0);
+  total
+
+(*
+// CHECK: proved, 1 failed, 0 skipped
+*)

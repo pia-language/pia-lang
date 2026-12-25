@@ -1,0 +1,25 @@
+(* A generic that holds a static while it calls what a concept requires, for
+   static_instances_import.pia. *)
+module Demo.Through : Throughs
+
+interface Throughs = sig
+  let tally = let (t : type) => type { x : t }
+  let meta Poke : concept
+  let set : (t : type) -> (x : t) -> (n : u32) -> unit
+  let through : (t : type where Poke t) -> (x : t) -> u32 ensures result = 5
+end
+
+let tally = let (t : type) => type { x : t }
+let tally.hits (t : type) : mutable u32 = 0
+
+let meta Poke (t : type) : concept = sig
+  let poke : (x : t) -> u32
+end
+
+let set (t : type) (x : t) (n : u32) : unit = tally.hits t <- n
+
+let through (t : type where Poke t) (x : t) : u32
+  ensures result = 5
+= tally.hits t <- 5;
+  let _ = poke x in
+  tally.hits t

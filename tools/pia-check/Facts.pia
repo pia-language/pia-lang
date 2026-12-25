@@ -1,0 +1,228 @@
+(* Pia.Check.Facts: what a goal may assume (ADR 0122, amendment 1), as far as
+   the core file tells it without reading what a term means. A goal is about
+   one point of a function, so it may assume nothing that comes later: a fact
+   from a later operation is one that the proof of an earlier goal could not
+   have, and two goals that each assume the other prove nothing. Only a loop
+   goes back: that its invariant holds after an iteration, and that its
+   measure goes down, may assume what the loop's body did. That an invariant
+   holds on entry, the first goal it raises, may not.
+
+   What `check` does not say: that a fact holds, or that the operation it
+   names is the one it comes from, which are piac's word; or that a goal asks
+   what the rules mean it to. *)
+module Pia.Check.Facts : Facts
+
+import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, logical }
+
+interface Facts = sig
+  (** Operation e is l or nested in it, each 1 more than its place in the
+      function whose first operation is `base`. *)
+  let spec under : (parent : [u32]) -> (base : usize) -> (e : usize) -> (l : usize) -> bool
+    requires base <= len parent && e <= len parent - base
+  (** Each of the facts that end at x is from an operation up to `at`, or
+      from one in the loop l, of the function whose operations are lo to hi
+      and whose facts start at `xb`. *)
+  let spec ordered : (parent : [u32]) -> (before : [u32]) -> (from : [u32]) -> (lo : usize) -> (hi : usize) -> (xb : usize) -> (at : usize) -> (loop : usize) -> (x : usize) -> bool
+    requires len from = len before && lo <= hi && hi <= len parent
+  (** How many rows of a table of n rows row i owns. *)
+  let spec owned : (ends : [u32]) -> (n : usize) -> (i : usize) -> usize
+    requires rising ends n && i < len ends
+    ensures first ends i <= n && result <= n - first ends i && first ends i + result = ends.[i]
+  (** The loop whose body goal g of operation i may assume the facts of, or 0
+      for none. *)
+  let spec again : (c : core) -> (i : usize) -> (g : usize) -> usize
+    requires shaped c && i < len c.oname
+  (** Goal g of operation i of function f names facts and a term of f, and
+      assumes nothing from a later operation, but for its loop's. *)
+  let spec goal_placed : (c : core) -> (l : logic) -> (f : usize) -> (i : usize) -> (g : usize) -> bool
+    requires shaped c && logical l (len c.fname) (len c.kind) (len c.class)
+    requires f < len c.fname && first c.fend f <= i && i < c.fend.[f] && g < len c.kind
+  (** Every goal of operation i. *)
+  let spec op_placed : (c : core) -> (l : logic) -> (f : usize) -> (i : usize) -> bool
+    requires shaped c && logical l (len c.fname) (len c.kind) (len c.class)
+    requires f < len c.fname && first c.fend f <= i && i < c.fend.[f]
+  (** The term t is applied to terms before it, of the function whose terms
+      start at `base`. *)
+  let spec built : (l : logic) -> (base : usize) -> (t : usize) -> bool
+    requires base <= t && t < len l.aend && rising l.aend (len l.arg)
+  (** Function f's terms are built from its own, its facts state them, and
+      its goals are placed. *)
+  let spec fn_placed : (c : core) -> (l : logic) -> (f : usize) -> bool
+    requires shaped c && logical l (len c.fname) (len c.kind) (len c.class) && f < len c.fname
+  let spec placed : (c : core) -> (l : logic) -> bool
+    requires shaped c && logical l (len c.fname) (len c.kind) (len c.class)
+  (** What is wrong: a term or a fact that names none of its function's, or
+      a goal that assumes what comes later. *)
+  let slip = type | Placed | Shape | Later
+  (** What a check found: when it is not ok, the first function with a slip
+      and its operation op. *)
+  let finding = type { ok : bool; f : usize; op : usize; slip : slip }
+  let check : (c : core) -> (l : logic) -> finding
+    requires shaped c && logical l (len c.fname) (len c.kind) (len c.class)
+    ensures result.ok ==> placed c l
+    ensures result.f <= len c.fname && result.op <= len c.oname
+end
+
+let rec spec under (parent : [u32]) (base : usize) (e : usize) (l : usize) : bool @opaque
+  decreases e
+= e <> 0 && (e = l || (parent.[base + e - 1] < e && under parent base parent.[base + e - 1] l))
+
+let rec spec ordered (parent : [u32]) (before : [u32]) (from : [u32]) (lo : usize) (hi : usize) (xb : usize) (at : usize) (loop : usize) (x : usize) : bool @opaque
+  decreases x
+= x = 0 ||
+  (x <= len before && xb <= len before - x &&
+   from.[xb + x - 1] <= hi - lo &&
+   (from.[xb + x - 1] <= at || under parent lo from.[xb + x - 1] loop) &&
+   before.[xb + x - 1] < x &&
+   ordered parent before from lo hi xb at loop before.[xb + x - 1])
+
+let spec again (c : core) (i : usize) (g : usize) : usize
+= let k = c.class.[c.oname.[i]] in
+  if k = 4 || (k = 3 && g > first c.oend i) then c.parent.[i] else 0
+
+let spec owned (ends : [u32]) (n : usize) (i : usize) : usize
+= ends.[i] - first ends i
+
+let spec goal_placed (c : core) (l : logic) (f : usize) (i : usize) (g : usize) : bool @opaque
+= l.facts.[g] <= owned l.xend (len l.before) f &&
+  l.asks.[g] <= owned l.tend (len l.top) f &&
+  ordered c.parent l.before l.from (first c.fend f) c.fend.[f] (first l.xend f) (i - first c.fend f + 1) (again c i g) l.facts.[g]
+
+let spec op_placed (c : core) (l : logic) (f : usize) (i : usize) : bool @opaque
+= forall (g in first c.oend i .. c.oend.[i]). goal_placed c l f i g
+
+let spec built (l : logic) (base : usize) (t : usize) : bool @opaque
+= forall (a in first l.aend t .. l.aend.[t]). l.arg.[a] < t - base
+
+let spec fn_placed (c : core) (l : logic) (f : usize) : bool @opaque
+= (forall (t in first l.tend f .. l.tend.[f]). built l (first l.tend f) t) &&
+  (forall (x in first l.xend f .. l.xend.[f]). l.term.[x] < l.tend.[f] - first l.tend f) &&
+  (forall (i in first c.fend f .. c.fend.[f]). op_placed c l f i)
+
+let spec placed (c : core) (l : logic) : bool
+= forall (f in 0 .. len c.fname). fn_placed c l f
+
+(* Whether operation e is l or nested in it. *)
+let is_under (parent : [u32]) (base : usize) (e : usize) (l : usize) : bool
+  requires base <= len parent && e <= len parent - base
+  ensures result = under parent base e l
+with under
+= let at : mutable usize = e in
+  let going : mutable bool = true in
+  let found : mutable bool = false in
+  while going
+    invariant at <= e
+    invariant going ==> found = false && under parent base at l = under parent base e l
+    invariant going = false ==> found = under parent base e l
+    decreases at + (if going then 1 else 0)
+  do
+    if at = 0 then going <- false
+    else if at = l then (found <- true; going <- false)
+    else (
+      let up : usize = parent.[base + at - 1] in
+      if up < at then at <- up else going <- false)
+  done;
+  found
+
+(* Whether the facts that end at x are from no later operation than `at`,
+   but for the loop's. *)
+let in_order (parent : [u32]) (before : [u32]) (from : [u32]) (lo : usize) (hi : usize) (xb : usize) (at : usize) (loop : usize) (x : usize) : bool
+  requires len from = len before && lo <= hi && hi <= len parent
+  requires xb <= len before && x <= len before - xb
+  ensures result ==> ordered parent before from lo hi xb at loop x
+with ordered
+= let y : mutable usize = x in
+  let ok : mutable bool = true in
+  while ok && y > 0
+    invariant y <= x
+    invariant ok ==> (ordered parent before from lo hi xb at loop y ==> ordered parent before from lo hi xb at loop x)
+    decreases y + (if ok then 1 else 0)
+  do
+    let e : usize = from.[xb + y - 1] in
+    let b : usize = before.[xb + y - 1] in
+    if b < y && e <= hi - lo && (e <= at || is_under parent lo e loop) then y <- b
+    else ok <- false
+  done;
+  ok
+
+let goal_ok (c : core) (l : logic) (f : usize) (i : usize) (g : usize) : bool
+  requires shaped c && logical l (len c.fname) (len c.kind) (len c.class)
+  requires f < len c.fname && first c.fend f <= i && i < c.fend.[f] && g < len c.kind
+  ensures result ==> goal_placed c l f i g
+with goal_placed
+= let lo : usize = if f = 0 then 0 else c.fend.[f - 1] in
+  let xb : usize = if f = 0 then 0 else l.xend.[f - 1] in
+  let tb : usize = if f = 0 then 0 else l.tend.[f - 1] in
+  let gb : usize = if i = 0 then 0 else c.oend.[i - 1] in
+  let k = c.class.[c.oname.[i]] in
+  let loop : usize = if k = 4 || (k = 3 && g > gb) then c.parent.[i] else 0 in
+  l.facts.[g] <= l.xend.[f] - xb && l.asks.[g] <= l.tend.[f] - tb &&
+  in_order c.parent l.before l.from lo c.fend.[f] xb (i - lo + 1) loop l.facts.[g]
+
+let op_ok (c : core) (l : logic) (f : usize) (i : usize) : bool
+  requires shaped c && logical l (len c.fname) (len c.kind) (len c.class)
+  requires f < len c.fname && first c.fend f <= i && i < c.fend.[f]
+  ensures result ==> op_placed c l f i
+with op_placed
+= let lo : usize = if i = 0 then 0 else c.oend.[i - 1] in
+  let ok : mutable bool = true in
+  for g in lo .. c.oend.[i]
+    invariant ok ==> (forall (h in lo .. g). goal_placed c l f i h)
+  do ok <- ok && goal_ok c l f i g done;
+  ok
+
+let term_ok (l : logic) (base : usize) (t : usize) : bool
+  requires base <= t && t < len l.aend && rising l.aend (len l.arg)
+  ensures result ==> built l base t
+with built
+= let lo : usize = if t = 0 then 0 else l.aend.[t - 1] in
+  let ok : mutable bool = true in
+  for a in lo .. l.aend.[t]
+    invariant ok ==> (forall (b in lo .. a). l.arg.[b] < t - base)
+  do ok <- ok && l.arg.[a] < t - base done;
+  ok
+
+(* Whether function f's terms and facts name only its own terms. *)
+let terms_ok (c : core) (l : logic) (f : usize) : bool
+  requires shaped c && logical l (len c.fname) (len c.kind) (len c.class) && f < len c.fname
+  ensures result ==> (forall (t in first l.tend f .. l.tend.[f]). built l (first l.tend f) t)
+  ensures result ==> (forall (x in first l.xend f .. l.xend.[f]). l.term.[x] < l.tend.[f] - first l.tend f)
+= let tb : usize = if f = 0 then 0 else l.tend.[f - 1] in
+  let xb : usize = if f = 0 then 0 else l.xend.[f - 1] in
+  let ok : mutable bool = true in
+  for t in tb .. l.tend.[f]
+    invariant ok ==> (forall (s in tb .. t). built l tb s)
+  do ok <- ok && term_ok l tb t done;
+  let good : mutable bool = true in
+  for x in xb .. l.xend.[f]
+    invariant good ==> (forall (y in xb .. x). l.term.[y] < l.tend.[f] - tb)
+  do good <- good && l.term.[x] < l.tend.[f] - tb done;
+  ok && good
+
+let fn_ok (c : core) (l : logic) (f : usize) : finding
+  requires shaped c && logical l (len c.fname) (len c.kind) (len c.class) && f < len c.fname
+  ensures result.ok ==> fn_placed c l f
+  ensures result.f = f && result.op <= len c.oname
+with fn_placed
+= let lo : usize = if f = 0 then 0 else c.fend.[f - 1] in
+  if terms_ok c l f = false then { ok = false; f = f; op = lo; slip = Shape }
+  else (
+    let ok : mutable bool = true in
+    let bad : mutable usize = lo in
+    for i in lo .. c.fend.[f]
+      invariant bad <= len c.oname
+      invariant ok ==> (forall (j in lo .. i). op_placed c l f j)
+    do
+      if ok then (if op_ok c l f i then () else (ok <- false; bad <- i)) else ()
+    done;
+    { ok = ok; f = f; op = bad; slip = (if ok then Placed else Later) })
+
+(* The check: true only for tables in which no goal assumes a fact from a
+   later operation, but for a loop's own. *)
+let check (c : core) (l : logic) : finding
+= let r : mutable finding = { ok = true; f = 0; op = 0; slip = Placed } in
+  for f in 0 .. len c.fname
+    invariant r.f <= len c.fname && r.op <= len c.oname
+    invariant r.ok ==> (forall (g in 0 .. f). fn_placed c l g)
+  do if r.ok then r <- fn_ok c l f else () done;
+  r

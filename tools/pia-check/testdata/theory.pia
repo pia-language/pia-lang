@@ -1,0 +1,20 @@
+(* A theory over types and its model, for check_test.sh. *)
+let theory Bag = let (t : type) => sig
+  let sort bag
+  let spec none : bag
+  let spec size : (b : bag) -> int
+  let spec put : (b : bag) -> (v : t) -> bag
+  let axiom none_size ensures size none = 0
+  let axiom put_size (b : bag) (v : t) ensures size (put b v) = size b + 1
+end
+
+let model counts : Bag = struct
+  let sort bag = int
+  let spec none : bag = 0
+  let spec size (b : bag) : int = b
+  let spec put (b : bag) (v : t) : bag = b + 1
+end
+
+let lemma one (v : u8) : unit
+  ensures Bag.size (Bag.put Bag.none<t = u8> v) = 1
+= ()

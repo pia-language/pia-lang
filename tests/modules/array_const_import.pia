@@ -1,0 +1,27 @@
+(* An importer's instance of a generic reads an array constant of the
+   generic's module, and so does the importer's own code. The module that
+   exports the constant defines the symbol they call (#1808); one that no
+   interface lists stays data alone.
+// RUN: piac --emit=interface -o %t %S/Inputs/array_const.pia
+// RUN: piac --emit=llvm --no-lint %S/Inputs/array_const.pia -o - | FileCheck --check-prefix=DEF %s
+// RUN: piac --emit=llvm --no-lint --iface-path=%t %s -o - | FileCheck --check-prefix=USE %s
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+module Demo.Reader : Reader
+import Demo.Table.Table
+
+interface Reader @abi(c) = sig
+  let through : (i : int{0..3}) -> u8
+  let direct : (i : int{0..3}) -> u8
+end
+
+let through (i : int{0..3}) : u8 = Demo.Table.get 0u8 i
+let direct (i : int{0..3}) : u8 = Demo.Table.table.[i]
+
+(*
+// DEF-NOT: hidden
+// DEF: define {{.*}} @"__pia$Demo$Table$table"(
+// DEF-NOT: hidden
+// USE: declare {{.*}} @"__pia$Demo$Table$table"(
+// CHECK: 0 failed, 0 skipped
+*)
