@@ -72,6 +72,7 @@ nav:
   - Getting started: getting-started.md
   - Building packages with coal: coal.md
   - The REPL: repl.md
+  - Embedding sessions: embedding.md
   - Agent skills and MCP: agents.md
   - Pia and other verified languages: comparison.md
   - What a proved build guarantees: threat-model.md
