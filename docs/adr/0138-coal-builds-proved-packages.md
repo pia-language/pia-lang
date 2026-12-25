@@ -54,7 +54,7 @@ The steps were run by hand on `tally`, a word counter of two modules that import
 
 8. **Bazel's rules stay, and share the evidence.** Both sides read the same manifests and verdicts, in the canonical binary format Pia owns (#1549). Bazel builds the first coal; CI then has that coal build coal and compares the two, and checks that coal and Bazel accept and refuse the same modules.
 
-9. **C code is in the package, named and trusted aloud.** An `[[c]]` entry in `coal.toml` names a C file or a prebuilt library (`.a`, `.o`) under the package's `c/`, and a reason. coal compiles the files, links both, and prints every entry at every build. A dependency's C code stops the build until the package being built names that dependency with `trust-c` and a reason, because C code can break what was proved of the Pia linked with it. What is in `c/` counts in the source hash of `coal.lock`. System libraries and shared ones cannot be named, so a program is linked from nothing that its packages do not hold but the C library.
+9. **C code is in the package, named and trusted aloud** (C files and prebuilt libraries: Dean, 2026-12-25). An `[[c]]` entry in `coal.toml` names a C file or a prebuilt library (`.a`, `.o`) under the package's `c/`, and a reason. coal compiles the files, links both, and prints every entry at every build. A dependency's C code stops the build until the package being built names that dependency with `trust-c` and a reason, because C code can break what was proved of the Pia linked with it. What is in `c/` counts in the source hash of `coal.lock`. System libraries and shared ones cannot be named, so a program is linked from nothing that its packages do not hold but the C library.
 
 ## What coal proves
 
