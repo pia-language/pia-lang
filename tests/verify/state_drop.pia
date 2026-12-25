@@ -1,0 +1,81 @@
+(* A `drop` that uses module state runs wherever a value goes out of scope,
+   and the function it runs in takes the state, though no name in it says
+   so (#1792).
+// RUN: not piac --verify %s | FileCheck %s
+*)
+let last : mutable u8 = 0
+let live : mutable u32 invariant live <= 100 = 0
+
+let token = type { id : u8 }
+let pair = type { first : token; second : token }
+
+let drop (t : moved token) : unit
+  ensures last = t.id
+= match t with | { id } -> last <- id
+
+let use (i : u8) : u8
+  ensures last = i
+  ensures result = i
+= let t : token = { id = i } in t.id
+
+(* A parameter it owns, and a caller of a function that drops. *)
+let eat (t : moved token) : unit ensures last = t.id = ()
+let feed (i : u8) : unit ensures last = i = eat { id = i }
+
+(* A record's fields, each dropped in turn. *)
+let both (a : u8) (b : u8) : unit
+  ensures last = b
+= let p : pair = { first = { id = a }; second = { id = b } } in ()
+
+(* An instance of a generic drops its value; one at u8 changes nothing. *)
+let gone (t : type) (x : moved t) : unit = ()
+
+(* In a loop, and with another state's invariant kept. *)
+let many (n : u8) : unit =
+  let i : mutable u8 = 0 in
+  while i < n
+    decreases n - i
+  do
+    let t : token = { id = i } in
+    (if live < 100 then live <- live + 1 else ());
+    i <- i + 1
+  done
+
+(* Lambdas: one that drops takes the state from its caller, and one that
+   captures the state passes its closure's. A loop in a lambda that does
+   not capture a state has no invariant of it. *)
+let each (xs : [u8]) (f : inout u8 -> unit) : unit =
+  for i in 0 .. len xs do f xs.[i] done
+let drops (xs : [u8]) : unit =
+  each xs (let (x : u8) : unit => let t : token = { id = x } in ())
+let set (i : u8) : unit = last <- i
+let sets (xs : [u8]) : unit =
+  each xs (let [inout last] (x : u8) : unit => set x)
+let apply_to (f : u8 -> u8) (n : u8) : u8 = f n
+let looped (n : u8) : u8
+= (if live < 100 then live <- live + 1 else ());
+  apply_to (let [n] (x : u8) : u8 =>
+    (let i : mutable u8 = 0 in
+     while i < x decreases x - i do i <- i + 1 done;
+     n)) 3
+
+let wrong (i : u8) : unit
+  ensures last = old last
+= let t : token = { id = i } in ()
+
+let main () : i32 =
+  let a = use 7 in
+  assert last = 7;
+  gone 9u8;
+  assert last = 7;
+  gone (let t : token = { id = 3 } in t);
+  many 4;
+  feed 5;
+  if last = 5 then 0 else 1
+
+(*
+// CHECK-NOT: failed:
+// CHECK: state_drop.pia:63:3: failed: the postcondition holds
+// CHECK-NOT: failed:
+// CHECK: 1 failed, 0 skipped
+*)
