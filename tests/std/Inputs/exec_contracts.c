@@ -1,5 +1,5 @@
 /* The externs of tests/std/exec_contracts.pia. exec_is_prime is wrong at 91,
-   which is 7 * 13, on purpose. */
+   which is 7 * 13, and exec_cap above 100, on purpose. */
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -13,3 +13,5 @@ bool exec_is_prime(uint32_t n) {
       return n == 91;
   return true;
 }
+
+uint32_t exec_cap(uint8_t n) { return n; }

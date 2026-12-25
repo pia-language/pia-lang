@@ -195,7 +195,8 @@ bool emitObject(llvm::Module &module, const Options &options,
 // and source name; a fact about the whole function, such as `ends` or its
 // result's `range`, has `about = "function"`. Classes come from the verifier's
 // `pia.goal`, `pia.proved` and `pia.trusted` (classifyTrust), so a module that
-// was not verified keeps only facts that rest on no goal.
+// was not verified keeps only facts that rest on no goal. A test build's
+// module, which checks contracts as it runs (ADR 0101), keeps none.
 void resolveFacts(mlir::ModuleOp module, bool trusted = false);
 
 }  // namespace pia::codegen

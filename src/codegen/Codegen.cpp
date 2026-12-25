@@ -5184,8 +5184,18 @@ void resolveFacts(mlir::ModuleOp module, bool trusted) {
   mlir::Builder b(ctx);
   llvm::SmallVector<mlir::Attribute> resolved;
   using Class = Goals::Class;
+  // A module that checks contracts as it runs keeps no facts: the checks are
+  // there because a contract they rest on, an extern's say, may be false,
+  // and LLVM would fold a check away from the very fact it checks.
+  const bool checks = module
+                          .walk([](mlir::Operation *op) {
+                            return mlir::isa<contract::CheckOp>(op)
+                                       ? mlir::WalkResult::interrupt()
+                                       : mlir::WalkResult::advance();
+                          })
+                          .wasInterrupted();
   auto keeps = [&](Class c) {
-    return c == Class::Proved || (c == Class::Trusted && trusted);
+    return !checks && (c == Class::Proved || (c == Class::Trusted && trusted));
   };
   auto record = [&](llvm::StringRef kind, Class c,
                     llvm::ArrayRef<mlir::Attribute> items,

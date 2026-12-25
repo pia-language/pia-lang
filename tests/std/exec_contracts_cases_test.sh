@@ -23,4 +23,7 @@ unfinished 20000 same case 2
 pass-unfinished 100000 same case 3
 fail 7 same case 4
 pass 7 same case 5
+pass 100 cap case 1
+fail 101 cap case 2
+fail 102 capped case 1
 EXPECTED

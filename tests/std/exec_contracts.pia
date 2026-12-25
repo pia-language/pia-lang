@@ -147,6 +147,32 @@ let lemma only_real (n : u32) (r : u32) : unit @case(run, same, 6)
   ensures to_real 1.0f32 = 1.0
 = ()
 
+(* C returns n as it is. The bound is a fact that an ordinary build gives
+   LLVM, which must not remove its check here. *)
+let cap (n : u8) : u32
+  ensures result <= 100
+= extern "exec_cap"
+
+let lemma cap_holds (n : u8) (r : u32) : unit @case(run, cap, 1)
+  requires n = 100
+  ensures r <= 100
+= ()
+
+let lemma cap_broken (n : u8) (r : u32) : unit @case(run, cap, 2)
+  requires n = 101
+  ensures r <= 100
+= ()
+
+(* Proved, given cap's contract. *)
+let capped (n : u8) : u32
+  ensures result <= 101
+= cap n + 1
+
+let lemma capped_broken (n : u8) (r : u32) : unit @case(run, capped, 1)
+  requires n = 101
+  ensures r <= 101
+= ()
+
 (* CHECK-NOT: : failed:
    CHECK: note: a clause of case 5: 'same' is not checked at run time: it quantifies over 'k', which has no bounds a loop can run between
    CHECK: skipped: case 6: 'same' cannot be checked at run time: it computes with real numbers, which have no run-time value
