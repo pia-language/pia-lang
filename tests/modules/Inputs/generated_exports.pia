@@ -1,0 +1,59 @@
+module Lib.Generated : Api
+import Lib.Family.Api
+
+(* Every function here is written by a metaprogram, and exported with its
+   definition, so the artifact needs its text (#1863). *)
+interface Api = sig
+  let shape = type | Dot | Box of u8
+  let spec limit : (v : u8) -> u8
+  let spec sum : (n : int{0..100}) -> int
+  let spec sorted : (xs : borrowed [u8]) -> bool
+  let spec scale : (v : u8) -> int
+    ensures result >= 0
+  let spec area : (s : shape) -> int
+  let spec six : (n : int) -> int
+  let spec mix : (w : int) -> int
+  let spec same_point : (a : point) -> (b : point) -> bool
+  let point = type { x : u8; y : u8 }
+  let either : (t : type) -> (c : bool) -> (a : t) -> (b : t) -> t
+  let total : (t : type) -> (xs : borrowed [t]) -> (f : t -> u8) -> u8
+  let twice : (f : u8 -> u8) -> (x : u8) -> u8
+  let limit_of : (v : u8) -> u8
+    ensures result = limit v
+end
+
+let shape = type | Dot | Box of u8
+
+(* An interface names a definition's parameters, so the quote writes them as
+   they are, `$!v`. *)
+let meta family (k : int) (p : string) : item =
+  `( let spec limit ($!v : u8) : u8 = if $!v > $k then $k else $!v
+     let rec spec sum ($!n : int{0..100}) : int
+       decreases $!n
+       = if $!n = 0 then 0 else $!n + sum ($!n - 1)
+     let spec sorted ($!xs : borrowed [u8]) : bool =
+       forall (i in 0 .. len $!xs) (j in 0 .. len $!xs).
+         i <= j ==> $!xs.[i] <= $!xs.[j]
+     let spec scale ($!v : u8) : int = $!v * $k + limit $!v
+     let spec area ($!s : shape) : int =
+       match $!s with | $!Dot -> 0 | Box w -> w * w
+     (* The quote's `w` and the `w` its caller names stay apart. *)
+     let spec mix ($p : int) : int = let w = $p * 10 in w + $p
+     let either ($!t : type) ($!c : bool) ($!a : $!t) ($!b : $!t) : $!t =
+       if $!c then $!a else $!b
+     let total ($!t : type) ($!xs : borrowed [$!t]) ($!f : $!t -> u8) : u8 =
+       let none = 0u8 in
+       if len $!xs = 0 then none else $!f $!xs.[0]
+     let twice ($!f : u8 -> u8) ($!x : u8) : u8 = $!f ($!f $!x)
+     let limit_of ($!v : u8) : u8 ensures $!result = limit $!v
+       = if $!v > $k then $k else $!v )
+
+family 3 "w"
+Lib.Family.scaled "six" 3
+
+let meta derive_same (d : decl) : item =
+  let f = concat "same_" (name d) in
+  `( let spec $f ($!a : $d) ($!b : $d) : bool =
+       $!a.x = $!b.x && $!a.y = $!b.y )
+
+let point = type { x : u8; y : u8 } @derive(same)

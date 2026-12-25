@@ -1,0 +1,6 @@
+module M : G
+interface G = sig
+  let spec g : (v : int) -> int
+end
+let meta mk (k : int) : item = fail "no such family"
+mk 3

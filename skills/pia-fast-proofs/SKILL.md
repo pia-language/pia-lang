@@ -80,6 +80,8 @@ When compiling (`--emit=obj` and the rest) at `-O1` and above, a second line, `v
 
 Compare `cost`, not milliseconds, when you judge a change to a proof: it does not depend on load, and varies by only about 1% run to run. `python3 tools/bench/proof_bench.py --piac bazel-bin/tools/piac/piac --baseline tools/bench/baseline.json --out bench.json` runs the whole corpus, and CI fails when the cost of any corpus file grows by more than 10%. When a change makes a file legitimately costlier, such as new goals, record its new cost in the same pull request: `python3 tools/bench/proof_bench.py --piac bazel-bin/tools/piac/piac --passes=parallel --only=lib/Pia/Core/Charconv.pia --write-baseline` updates just that file's entry (cost does not depend on the machine, so the iMac or a cloud session's prebuilt `piac` will do), or `--write-baseline --merge=bench-1.json --merge=bench-2.json --merge=bench-3.json` takes every file from CI's `proof-bench-linux-*` artifacts.
 
+To see where a file's cost comes from goal by goal, `--goal-stats=<file>` writes one line of JSON per goal: the stage that decided it (`intervals`, `presburger`, `generic`, `lean` or `smt`), its cost, and what its query holds. `query.quantifiers` counts the quantifiers by origin: `law` (a theory's axioms), `spec` (a spec function's definition, unfolded into the goal), `contract` (a `forall` written in a contract or invariant) and `data` (the encoder's own, over a buffer). Many `spec` quantifiers in the costly goals mean a lower layer's definitions are leaking into them, which is the case for a theory (the `pia-theories` skill). `python3 tools/bench/goal_survey.py --piac <piac> --only <path>` sums the lines over corpus files.
+
 ## 4. Threads
 
 Proving uses one thread per core by default. `--jobs=N` sets it. Lower it only when the machine is shared; results do not change with it, only wall time.
@@ -108,7 +110,7 @@ Before Z3, a goal whose arithmetic is linear (sums and products with constants: 
 
 ## In the REPL
 
-Each cell re-verifies the whole environment, so keep sessions small: `:reset` between unrelated investigations, and `:load` only the files you need. `--timeout-ms=N` sets the solver's limit per obligation. When a session's subject is settled, move it to a file and use the flags above.
+A cell that adds functions checks only what it uses, but a `:redef` or a new type re-verifies the whole environment, so keep sessions small: `:reset` between unrelated investigations, and `:load` only the files you need. `--timeout-ms=N` sets the solver's limit per obligation. When a session's subject is settled, move it to a file and use the flags above.
 
 ## Checklist
 

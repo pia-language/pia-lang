@@ -70,6 +70,7 @@ validation:
 nav:
   - Home: index.md
   - Getting started: getting-started.md
+  - Building packages with coal: coal.md
   - The REPL: repl.md
   - Embedding sessions: embedding.md
   - Agent skills and MCP: agents.md

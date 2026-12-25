@@ -1,0 +1,115 @@
+(* Coal.Path: the path of a file, put together a part at a time, and what
+   coal does with whole files. *)
+module Coal.Path : Path
+
+import Pia.Core.Order.Ops
+import Pia.Sys.Fs.Fs
+import Coal.Text.Text
+import Coal.Files.Files
+import Coal.Hex.Hex
+
+interface Path = sig
+  (** A path of up to 4,095 bytes. *)
+  let place = type { text : [u8; 4096]; used : u16; good : bool } where used <= 4095
+  (** An empty path. *)
+  let fresh : place
+  let clear : (q : inout mutable place) -> unit
+  (** Adds w at the end. A path that got too long names no file. *)
+  let part : (q : inout mutable place) -> (w : [u8]) -> unit
+  (** Adds a hash as 64 hex digits. *)
+  let digits : (q : inout mutable place) -> (hash : [u8]) -> unit
+    requires len hash = 32
+  (** The path without the NUL at its end, and with it, as the system takes
+      it. *)
+  let bare : (q : place) -> borrowed(q) [u8]
+    ensures len result <= 4095
+  let whole : (q : inout mutable place) -> borrowed(q) [u8]
+    ensures len result >= 1 && len result <= 4096 && result.[len result - 1] = 0
+    ensures q.used = old q.used && q.good = old q.good
+  (** Goes back to a shorter path. *)
+  let cut : (q : inout mutable place) -> (to' : u16) -> unit
+  (** Reads the file into buf: its length, or `max usize`. *)
+  let load : (q : inout mutable place) -> (buf : out mutable [u8]) -> usize
+    ensures len buf = old (len buf)
+    ensures result <> max usize ==> result < len buf
+    ensures q.used = old q.used
+  let exists' : (q : inout mutable place) -> bool
+    ensures q.used = old q.used
+  (** Writes the file whole, by way of one beside it. *)
+  let save : (q : inout mutable place) -> (bytes : [u8]) -> bool
+  (** Makes the folders on the way to it, all that come before a slash. *)
+  let make : (q : inout mutable place) -> bool
+  (** Makes an empty folder of a path that ends in a slash, without the
+      files that were in it. *)
+  let empty_folder : (q : inout mutable place) -> bool
+  let remove : (q : inout mutable place) -> unit
+end
+
+Coal.Text.word "k_new" ".new"
+
+let fresh () : place
+= let text : mutable [u8; 4096] = zeros in { text = text; used = 0; good = true }
+
+let clear (q : inout mutable place) : unit = q.used <- 0; q.good <- true
+
+let part (q : inout mutable place) (w : [u8]) : unit
+= let n = Coal.Text.put q.text q.used w in
+  if n <= 4095 then q.used <- n else q.good <- false
+
+let digits (q : inout mutable place) (hash : [u8]) : unit
+= let hex : mutable [u8; 64] = zeros in
+  Coal.Hex.encode hash hex;
+  part q hex
+
+let bare (q : place) : borrowed(q) [u8] = q.text.[0 .. q.used]
+
+let whole (q : inout mutable place) : borrowed(q) [u8]
+= if q.good = false then q.text.[0] <- 0 else q.text.[q.used] <- 0;
+  if q.good = false then q.text.[0 .. 1] else q.text.[0 .. q.used + 1]
+
+let cut (q : inout mutable place) (to' : u16) : unit
+= if to' < q.used then q.used <- to'
+
+let load (q : inout mutable place) (buf : out mutable [u8]) : usize
+= Coal.Files.load (whole q) buf
+
+let exists' (q : inout mutable place) : bool
+= match Pia.Sys.Fs.open_read (whole q) with
+  | Err _ -> false
+  | Ok f -> (match Pia.Sys.Fs.close f with | Ok -> true | Err _ -> true)
+
+let save (q : inout mutable place) (bytes : [u8]) : bool
+= let beside : mutable [u8; 4100] = zeros in
+  let n = Coal.Text.put beside 0 (bare q) in
+  let m = Coal.Text.put beside n k_new in
+  if m >= 4100 then false
+  else (beside.[m] <- 0; Coal.Files.save (whole q) beside.[0 .. m + 1] bytes)
+
+let make (q : inout mutable place) : bool
+= q.good && (q.text.[q.used] <- 0; Coal.Files.make q.text.[0 .. q.used + 1])
+
+let remove (q : inout mutable place) : unit
+= match Pia.Sys.Fs.remove (whole q) with | Ok -> () | Err _ -> ()
+
+let empty_folder (q : inout mutable place) : bool
+= if make q = false then false
+  else (
+    let base = q.used in
+    match Pia.Sys.Fs.open_folder (whole q) with
+    | Err _ -> false
+    | Ok d ->
+      (let entry : mutable [u8; 1024] = zeros in
+       let good : mutable bool = true in
+       let more : mutable bool = true in
+       let left : mutable u32 = 1000000 in
+       while more && left > 0
+         invariant q.used <= 4095 && Pia.Sys.Fs.reading d
+         decreases left
+       do
+         left <- left - 1;
+         match Pia.Sys.Fs.next_entry d entry with
+         | Err _ -> (good <- false; more <- false)
+         | Ok k -> (if k = 0 then more <- false else (part q entry.[0 .. k]; remove q; cut q base))
+       done;
+       let closed = (match Pia.Sys.Fs.close_folder d with | Ok -> true | Err _ -> false) in
+       closed && good && left > 0))

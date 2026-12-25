@@ -1,0 +1,14 @@
+(* A definition a metaprogram writes that cannot go into its module's
+   interface as source is refused, never left out for importers to trip on,
+   and no artifact is written (#1863).
+// RUN: not piac --emit=interface -o %t %S/Inputs/generated_unlisted.pia 2>&1 | FileCheck --check-prefix=UNLISTED %s
+// RUN: not piac --emit=interface -o %t %S/Inputs/generated_captured.pia 2>&1 | FileCheck --check-prefix=CAPTURED %s
+// RUN: not piac --emit=interface -o %t %S/Inputs/generated_missing.pia 2>&1 | FileCheck --check-prefix=MISSING %s
+// RUN: not piac --emit=interface -o %t %S/Inputs/generated_failed.pia 2>&1 | FileCheck --check-prefix=FAILED %s
+// RUN: not ls %t/M.G.piai
+
+// UNLISTED: generated_unlisted.pia:7:1: error: 'g' is exported with its definition, which uses 'h', which the interface 'G' does not list
+// CAPTURED: generated_captured.pia:8:1: error: a metaprogram wrote 'g', which is exported with its definition, and that cannot be written as source: it binds the name 'h' and uses the module's 'h' too
+// MISSING: generated_missing.pia:2:1: error: the interface 'G' lists 'g', which importers need the definition of, and neither the module nor its metaprograms define it
+// FAILED: generated_failed.pia:6:1: error: the metaprogram 'mk' failed: no such family
+*)

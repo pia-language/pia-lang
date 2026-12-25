@@ -1,0 +1,7 @@
+module M : G
+interface G = sig
+  let spec g : (v : int) -> int
+end
+let spec h (v : int) : int = v
+let meta mk (k : int) : item = `( let spec g ($!v : int) : int = h $!v + $k )
+mk 3

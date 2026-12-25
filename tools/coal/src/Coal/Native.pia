@@ -1,0 +1,180 @@
+(* Coal.Native: the C code that packages have. No proof covers it, so every
+   build names each file and the reason to trust it, as coal.toml gives them
+   (ADR 0138, decision 9). *)
+module Coal.Native : Native
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Sys.Fs.Fs
+import Pia.Sys.Process.Process
+import Coal.Evidence.Evidence
+import Coal.Text.Text
+import Coal.Hex.Hex
+import Coal.Sign.Sign
+import Coal.Gate.Gate
+import Coal.Path.Path
+import Coal.Command.Command
+import Coal.Site.Site
+import Coal.Toml.Toml
+import Coal.Package.Package
+import Coal.Words.Words
+import Coal.Lock.Lock
+import Coal.Source.Source
+import Coal.Tree.Tree
+import Coal.Fetch.Fetch
+import Coal.Depend.Depend
+
+interface Native = sig
+  (** Says each file and why it is trusted. *)
+  let say_all : (w : Coal.Depend.packages) -> (err : Pia.Sys.Fs.file) -> unit
+  (** Compiles the C files, unless the objects that are there came from the
+      same ones. `key` gets the hash of the names and of all that is in the
+      c/ of each package that has C code. *)
+  let compile : (s : Coal.Site.site) -> (w : Coal.Depend.packages) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> (key : out mutable [u8; 32]) -> bool
+    requires len buf >= 1048576 && len buf <= 4000000000
+    ensures len buf = old (len buf)
+  (** Adds the objects and libraries to a command, each after `flag`, in
+      the order that the coal.toml files have them. *)
+  let link_in : (w : Coal.Depend.packages) -> (flag : [u8]) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> unit
+end
+
+Coal.Text.word "k_cc" "cc"
+Coal.Text.word "k_c" "-c"
+Coal.Text.word "k_o2" "-O2"
+Coal.Text.word "k_o" "-o"
+Coal.Text.word "k_i" "-I"
+Coal.Text.word "k_folder" "build/c/"
+Coal.Text.word "k_key" "build/c/key"
+Coal.Text.word "k_ext_o" ".o"
+Coal.Text.word "k_c_folder" "c"
+Coal.Text.word "k_colon" ": "
+Coal.Text.word "k_line" "\n"
+Coal.Text.word "m_trusts" "coal: not proved, trusted as C code: "
+Coal.Text.word "m_read" "coal: cannot read the files under a package's c/\n"
+Coal.Text.word "m_compile" "coal: the C code does not compile\n"
+
+(* The words of the store, whatever package has them. *)
+let said (w : Coal.Depend.packages) (x : Coal.Words.words) : borrowed(w) [u8]
+  ensures len result <= 262144
+= Coal.Words.said w.text x
+
+(* The folder of package k. *)
+let folder_of (w : Coal.Depend.packages) (k : u8) : borrowed(w) [u8]
+= if k < 64 then said w w.items.[k].folder else said w Coal.Words.none
+
+let say_all (w : Coal.Depend.packages) (err : Pia.Sys.Fs.file) : unit
+= for i in 0 .. w.native_count do
+    let c = w.natives.[i] in
+    Coal.Site.say err m_trusts; Coal.Site.say err (said w c.file);
+    Coal.Site.say err k_colon; Coal.Site.say err (said w c.reason); Coal.Site.say err k_line
+  done
+
+(* The path of the object of C file i. *)
+let object_at (i : u8) (q : inout mutable Coal.Path.place) : unit
+= let digits : [u8; 2] = [48 + i / 10 % 10; 48 + i % 10] in
+  Coal.Path.clear q; Coal.Path.part q k_folder; Coal.Path.part q digits; Coal.Path.part q k_ext_o
+
+(* The command that compiles C file i, with its package's c/ to look for
+   headers in. *)
+let ask (w : Coal.Depend.packages) (i : int{0..63}) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : unit
+= let c = w.natives.[i] in
+  Coal.Command.word b k_cc;
+  Coal.Command.word b k_c;
+  Coal.Command.word b k_o2;
+  Coal.Command.part b k_i;
+  Coal.Command.part b (folder_of w c.owner);
+  Coal.Command.word b k_c_folder;
+  Coal.Command.word b k_o;
+  object_at i q;
+  Coal.Command.word b (Coal.Path.bare q);
+  Coal.Command.word b (said w c.file);
+  Coal.Command.finish b
+
+(* Whether package k has C code. *)
+let has_c (w : Coal.Depend.packages) (k : u8) : bool
+= let i : mutable u8 = 0 in
+  while i < w.native_count && w.natives.[i].owner <> k
+    invariant i <= w.native_count
+    decreases w.native_count - i
+  do i <- i + 1 done;
+  i < w.native_count
+
+(* d becomes the hash of itself and what is in b. *)
+let mix (d : inout mutable [u8; 32]) (b : [u8]) : unit
+  requires len b <= 4000000000
+= let both : mutable [u8; 64] = zeros in
+  let h : mutable [u8; 32] = zeros in
+  Coal.Sign.sha256 b h;
+  for i in 0 .. 32 do both.[i] <- d.[i]; both.[32 + i] <- h.[i] done;
+  Coal.Sign.sha256 both d
+
+(* The hash of the names and of each c/. *)
+let hash_all (w : Coal.Depend.packages) (buf : inout mutable [u8]) (key : out mutable [u8; 32]) : bool
+  requires len buf >= 1048576 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let good : mutable bool = true in
+  for i in 0 .. 32 do key.[i] <- 0 done;
+  for i in 0 .. w.native_count do mix key (said w w.natives.[i].file) done;
+  for k in 0 .. w.count
+    invariant len buf = old (len buf)
+  do
+    if k < 64 && has_c w k then (
+      let d : mutable [u8; 32] = zeros in
+      let read = Coal.Tree.hash_c (said w w.items.[k].folder) buf d in
+      mix key d;
+      if read = false then good <- false)
+  done;
+  good
+
+(* Compiles the C files from .. to', side by side. *)
+let compile_wave (w : Coal.Depend.packages) (from : u8) (to' : int{0..64}) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
+= Coal.Command.clear b;
+  for i in from .. to'
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64 && q.used <= 4095
+  do if i < 64 && w.natives.[i].library = false then ask w i b q done;
+  let went : mutable [bool; 64] = zeros in
+  Coal.Command.run b env err err went
+
+let compile_all (s : Coal.Site.site) (w : Coal.Depend.packages) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
+= let at : mutable u8 = 0 in
+  let good : mutable bool = true in
+  while good && at < w.native_count
+    invariant at <= w.native_count && q.used <= 4095
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
+    decreases (w.native_count - at) + (if good then 1 else 0)
+  do
+    let to' : u8 = if w.native_count - at < s.jobs then w.native_count else at + s.jobs in
+    good <- compile_wave w at to' b q env err;
+    at <- to'
+  done;
+  good
+
+(* Whether the objects that are there were made from what key says. *)
+let made (key : [u8; 32]) (q : inout mutable Coal.Path.place) : bool
+= let had : mutable [u8; 64] = zeros in
+  Coal.Path.clear q; Coal.Path.part q k_key;
+  let n = Coal.Path.load q had in
+  n = 32 && Coal.Text.same had.[0 .. 32] key
+
+let compile (s : Coal.Site.site) (w : Coal.Depend.packages) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) (key : out mutable [u8; 32]) : bool
+= let read = hash_all w buf key in
+  if w.native_count = 0 then true
+  else if read = false then (Coal.Site.say err m_read; false)
+  else if made key q then true
+  else (
+    Coal.Path.clear q; Coal.Path.part q k_folder;
+    let there = Coal.Path.empty_folder q in
+    let compiled = compile_all s w b q env err in
+    Coal.Path.clear q; Coal.Path.part q k_key;
+    if there && compiled then Coal.Path.save q key
+    else (Coal.Site.say err m_compile; false))
+
+let link_in (w : Coal.Depend.packages) (flag : [u8]) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : unit
+= for i in 0 .. w.native_count
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64 && q.used <= 4095
+  do
+    let c = w.natives.[i] in
+    object_at i q;
+    Coal.Command.part b flag;
+    Coal.Command.word b (if c.library then said w c.file else Coal.Path.bare q)
+  done

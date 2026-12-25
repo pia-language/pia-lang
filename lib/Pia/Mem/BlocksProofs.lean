@@ -15,6 +15,7 @@ theorem sets : Pia.Mem.Blocks.sets :=
      give := fun h b => fun c => decide (c ≠ b) && h c,
      none_live := fun _ _ => rfl,
      take_live := fun _ _ _ _ => rfl,
-     give_live := fun _ _ _ _ => rfl }⟩
+     give_live := fun _ _ _ _ => rfl },
+   rfl, HEq.rfl, HEq.rfl⟩
 
 end BlocksProofs

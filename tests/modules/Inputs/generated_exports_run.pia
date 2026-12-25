@@ -1,0 +1,9 @@
+(* Runs the functions a metaprogram wrote in Lib.Generated (#1863): exits 0
+   when the program links and each gives what it promises. *)
+import Lib.Generated.Api
+
+let main () : i32 =
+  let small = Lib.Generated.limit_of 200 in
+  let either = Lib.Generated.either<u8> false 1 2 in
+  let twice = Lib.Generated.twice (let (x : u8) => x / 2) 12 in
+  if small = 3 && either = 2 && twice = 3 then 0 else 1

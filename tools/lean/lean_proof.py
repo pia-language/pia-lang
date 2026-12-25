@@ -90,6 +90,10 @@ def main():
             text = f.read()
         lemmas = re.findall(r"^-- pia-lean-statement (\S+) (\S+) ([0-9a-f]{64})$",
                             text, flags=re.M)
+        # What a theory's model pins (ADR 0102, section 4). The terms are in
+        # the statement, so its hash covers them; the receipt spells them
+        # out for a reader.
+        pins = re.findall(r"^-- pia-lean-pin (\S+) (\S+) (.+)$", text, flags=re.M)
         ns = re.search(r"^namespace (\S+)$", text, flags=re.M)
         if not lemmas or not ns:
             sys.stderr.write(f"lean_proof: {a.src} has no lemma proved in Lean\n")
@@ -144,7 +148,7 @@ def main():
                 f"theorem {theorem}",
                 f"toolchain {toolchain}",
                 "axioms " + " ".join(axioms),
-            ]) + "\n")
+            ] + [f"pin {member} {term}" for l, member, term in pins if l == lemma]) + "\n")
         with open(a.out, "w") as f:
             f.write("\n".join(receipts))
         return 0

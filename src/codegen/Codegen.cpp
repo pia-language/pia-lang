@@ -6595,7 +6595,7 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
       continue;
     auto it = threaded.find(f.getOperation());
     if (it == threaded.end() ||
-        !hasByReferenceEntry(f.getFunctionType(), it->second))
+        !hasByReferenceEntry(f.getFunctionType(), it->second.args))
       continue;
     auto ref = f.clone();
     std::string name = e.internal + byReferenceSuffix().str();
@@ -6605,7 +6605,7 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
     // Copied first: adding a key can move the map's values, and an entry
     // whose list was lost would keep passing by value under the name that
     // importers call by reference (#1815).
-    llvm::SmallVector<unsigned> back = it->second;
+    Threaded back = it->second;
     threaded[ref.getOperation()] = std::move(back);
     // The module's own calls, recursion in the clone included, go by
     // reference too; a use as a function value keeps the by-value entry.

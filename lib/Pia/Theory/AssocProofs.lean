@@ -288,6 +288,6 @@ def model (_hr : ∀ a, same a a = true)
 
 theorem lists : Pia.Theory.Assoc.lists := by
   intro k same v _ _ hr hs ht
-  exact ⟨model same hr hs ht⟩
+  exact ⟨model same hr hs ht, rfl, HEq.rfl, HEq.rfl, HEq.rfl⟩
 
 end AssocProofs

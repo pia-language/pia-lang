@@ -15,6 +15,7 @@ exports_files([
     "demo.md",
     "embedding.md",
     "design.md",
+    "coal.md",
     "getting-started.md",
     "idioms.md",
     "json.md",

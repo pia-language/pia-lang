@@ -123,6 +123,11 @@ using solve::kRecPrefix;
 constexpr llvm::StringLiteral kInterpreted[] = {
     "+", "-", "*", "/", "<", "<=", ">", ">=", "to_real", "bv2int"};
 
+// On a quantifier of a query: where it comes from (QueryShape).
+constexpr llvm::StringLiteral kOriginAttr = "pia.origin";
+constexpr llvm::StringLiteral kFromLaw = "law", kFromSpec = "spec",
+                              kFromContract = "contract", kFromData = "data";
+
 // Marks the declaration of a module's spec function in a query.
 constexpr llvm::StringLiteral kSpecFunAttr = "pia.spec_fun";
 
@@ -1059,6 +1064,25 @@ public:
 #else
     return b_.create<OpTy>(loc_, std::forward<Args>(args)...);
 #endif
+  }
+
+  // Marks a quantifier with where it comes from, for the query's shape
+  // (#1142). The export does not read it, so the query's text is the same.
+  template <typename OpTy> void markOrigin(OpTy q, llvm::StringRef origin) {
+    mlir::Operation *op = q;
+    op->setAttr(kOriginAttr, b_.getStringAttr(origin));
+  }
+
+  // Where a quantifier written in Pia comes from: a theory's axiom, a spec
+  // function's body, or a contract.
+  static llvm::StringRef writtenIn(Operation *quantifier) {
+    auto f = quantifier->getParentOfType<mlir::func::FuncOp>();
+    if (!f)
+      return kFromContract;
+    if (f->hasAttr(PiaDialect::getAxiomAttrName()))
+      return kFromLaw;
+    return f->hasAttr(PiaDialect::getSpecAttrName()) ? kFromSpec
+                                                     : kFromContract;
   }
 
   Type bvType() { return mlir::smt::BitVectorType::get(ctx_, width_); }
@@ -3735,8 +3759,9 @@ public:
       b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
       return body(vars[0]);
     };
-    return create<mlir::smt::ForallOp>(mlir::TypeRange{bvType()}, build)
-        .getResult();
+    auto q = create<mlir::smt::ForallOp>(mlir::TypeRange{bvType()}, build);
+    markOrigin(q, kFromData);
+    return q.getResult();
   }
 
   // A write through a buffer that an `if` or `match` chose: the verifier
@@ -7963,6 +7988,7 @@ public:
     auto q = create<mlir::smt::ForallOp>(
         mlir::TypeRange(sorts), body, llvm::ArrayRef<llvm::StringRef>(nameRefs),
         patterns);
+    markOrigin(q, kFromSpec);
     if (failed || !stated || unknowns_ != before) {
       eraseTerm(q);
       return;
@@ -8749,6 +8775,7 @@ public:
               return inRange(create<mlir::smt::ApplyFuncOp>(sort, f, xs),
                              range);
             });
+        markOrigin(all, kFromData);
         assertTerm(all.getResult());
       }
     }
@@ -8852,6 +8879,7 @@ public:
                   .getOperation()
             : create<mlir::smt::ExistsOp>(mlir::TypeRange(sorts), build)
                   .getOperation();
+    markOrigin(q, writtenIn(op));
     if (failed) {
       // The caller treats the quantifier as an unknown bool.
       eraseTerm(q);
@@ -8909,6 +8937,7 @@ public:
         return implies(range, defs);
       };
       auto facts = create<mlir::smt::ForallOp>(mlir::TypeRange(sorts), defsOnly);
+      markOrigin(facts, writtenIn(op));
       if (again) {
         eraseTerm(facts);
       } else {
@@ -9058,6 +9087,7 @@ public:
       auto q = create<mlir::smt::ForallOp>(mlir::TypeRange(sorts), body,
                                            llvm::ArrayRef<llvm::StringRef>(nameRefs),
                                            patterns);
+      markOrigin(q, kFromLaw);
       if (failed || unknowns_ != before) {
         eraseTerm(q);
         lostAxiom_ = true;
@@ -9357,6 +9387,63 @@ unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
 
 // A goal's query as the encoder made it: what solving reads (the base,
 // Solve.h), and what only the report and the encoder's callers read.
+// Whether a term is a constant, which makes a product or a quotient linear.
+bool isConstantTerm(Value v) {
+  Operation *def = v.getDefiningOp();
+  return def &&
+         mlir::isa<mlir::smt::BVConstantOp, mlir::smt::IntConstantOp>(def);
+}
+
+// What the query in `block` holds (QueryShape), counted on its ops rather
+// than on its text, so a count is exact and costs one walk.
+QueryShape shapeOf(mlir::Block &block) {
+  QueryShape s;
+  s.counted = true;
+  auto count = [&](Operation *op) {
+    if (mlir::isa<mlir::smt::DeclareFunOp, mlir::smt::YieldOp>(op))
+      return;
+    if (mlir::isa<mlir::smt::AssertOp>(op)) {
+      ++s.asserts;
+      return;
+    }
+    ++s.terms;
+    if (mlir::isa<mlir::smt::ForallOp, mlir::smt::ExistsOp>(op)) {
+      auto origin = op->getAttrOfType<mlir::StringAttr>(kOriginAttr);
+      llvm::StringRef o = origin ? origin.getValue() : llvm::StringRef();
+      if (o == kFromLaw)
+        ++s.laws;
+      else if (o == kFromSpec)
+        ++s.specs;
+      else if (o == kFromContract)
+        ++s.contracts;
+      else
+        ++s.data;
+    } else if (mlir::isa<mlir::smt::ArraySelectOp>(op)) {
+      ++s.selects;
+    } else if (mlir::isa<mlir::smt::ArrayStoreOp>(op)) {
+      ++s.stores;
+    } else if (mlir::isa<mlir::smt::ApplyFuncOp>(op)) {
+      ++s.applies;
+    } else if (mlir::isa<mlir::smt::BVMulOp, mlir::smt::IntMulOp,
+                         mlir::smt::BVSDivOp, mlir::smt::BVUDivOp,
+                         mlir::smt::BVSRemOp, mlir::smt::BVURemOp,
+                         mlir::smt::BVSModOp, mlir::smt::IntDivOp,
+                         mlir::smt::IntModOp>(op)) {
+      if (llvm::count_if(op->getOperands(),
+                         [](Value v) { return !isConstantTerm(v); }) > 1)
+        ++s.nonlinear;
+    } else if (mlir::isa<mlir::smt::BVAndOp, mlir::smt::BVOrOp,
+                         mlir::smt::BVXOrOp, mlir::smt::BVNotOp,
+                         mlir::smt::BVShlOp, mlir::smt::BVLShrOp,
+                         mlir::smt::BVAShrOp>(op)) {
+      ++s.bitOps;
+    }
+  };
+  for (Operation &op : block)
+    op.walk(count);
+  return s;
+}
+
 struct Query : solve::Query {
   std::string smtlib;
   std::vector<Encoder::Decl> decls, witnesses;
@@ -9374,6 +9461,7 @@ struct Query : solve::Query {
   std::set<std::string> opaque;       // opaque functions left unrevealed
   std::vector<std::string> contracts; // callees whose ensures it assumes
   std::vector<std::string> untrackedContracts; // of those, never tracked
+  QueryShape shape;                            // what it holds (#1142)
 };
 
 // The export declares a sort only where an op produces a value of it, so
@@ -9556,58 +9644,73 @@ void foldOpaqueFields(mlir::Block &block, mlir::smt::AssertOp goal,
         d.display.find('.') != std::string::npos && !shown.contains(d.exported);
 }
 
-// `smtlib` with each stand-in renamed to the type parameter it is for,
-// where the query says nothing of that name: a proof over `t'` alone is
-// asked as one over `t` is. Z3's search follows the names in a query, so
-// without this a goal's cost moved whenever another generic took the plain
-// name. No symbol of the query has the new name as a word, so no two become
-// one. An axiom's label, in bars, is not a symbol of the query.
-std::string plainStandIns(const std::string &smtlib,
-                          mlir::DictionaryAttr standIns) {
+// Where `name` next stands as a word in `smtlib`, from `at`: npos if it does
+// not. An axiom's label, in bars, is not a symbol of the query, so a word
+// inside one is passed over.
+size_t findWord(llvm::StringRef smtlib, llvm::StringRef name, size_t at) {
   auto inWord = [](char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
   };
-  // Calls `each` with every run of `text` that is a word outside bars, or
-  // that is not.
-  auto split = [&](llvm::StringRef text, auto each) {
-    size_t from = 0;
-    bool label = false;
-    while (from < text.size()) {
-      size_t to = from;
-      bool word = !label && inWord(text[from]);
-      if (word)
-        while (to < text.size() && inWord(text[to]))
-          ++to;
-      else
-        while (to < text.size() && (label || !inWord(text[to])))
-          if (text[to++] == '|')
-            label = !label;
-      each(text.slice(from, to), word);
-      from = to;
-    }
-  };
-  std::set<llvm::StringRef> words;
-  split(smtlib, [&](llvm::StringRef run, bool word) {
-    if (word)
-      words.insert(run);
-  });
-  std::map<std::string, std::string, std::less<>> renamed;
-  std::set<std::string, std::less<>> taken;
-  for (mlir::NamedAttribute s : standIns) {
-    std::string from = smtSymbol(s.getName());
-    std::string to = smtSymbol(mlir::cast<mlir::StringAttr>(s.getValue()));
-    if (words.count(from) && !words.count(to) && taken.insert(to).second)
-      renamed[from] = to;
+  for (at = smtlib.find(name, at); at != llvm::StringRef::npos;
+       at = smtlib.find(name, at + 1)) {
+    size_t end = at + name.size();
+    if ((at && inWord(smtlib[at - 1])) ||
+        (end < smtlib.size() && inWord(smtlib[end])))
+      continue;
+    // A label is on one line, so its bars are too.
+    size_t line = smtlib.rfind('\n', at);
+    line = line == llvm::StringRef::npos ? 0 : line + 1;
+    if (smtlib.slice(line, at).count('|') % 2 == 0)
+      return at;
   }
-  if (renamed.empty())
-    return smtlib;
-  std::string out;
-  out.reserve(smtlib.size());
-  split(smtlib, [&](llvm::StringRef run, bool word) {
-    auto it = word ? renamed.find(run) : renamed.end();
-    out += it == renamed.end() ? run : llvm::StringRef(it->second);
-  });
+  return llvm::StringRef::npos;
+}
+
+// The stand-ins among `standIns` that the query in `block` can name, as
+// symbols, each with the type parameter it is for. Every symbol of a query is
+// declared, so its declared names, sorts and datatypes (`recs`) say, and the
+// text of a query that has none, as most have, is never searched (#1869).
+std::vector<std::pair<std::string, std::string>>
+standInsNamed(mlir::Block &block, mlir::DictionaryAttr standIns,
+              const std::set<std::string> &sorts, const std::string &recs) {
+  std::string names = recs;
+  for (const std::string &s : sorts)
+    names.append(s).push_back('\n');
+  for (auto d : block.getOps<mlir::smt::DeclareFunOp>())
+    if (auto prefix = d.getNamePrefix(); prefix && prefix->contains('<'))
+      names.append(prefix->begin(), prefix->end()).push_back('\n');
+  std::vector<std::pair<std::string, std::string>> out;
+  for (mlir::NamedAttribute s : standIns)
+    if (std::string from = smtSymbol(s.getName());
+        findWord(names, from, 0) != llvm::StringRef::npos)
+      out.emplace_back(from,
+                       smtSymbol(mlir::cast<mlir::StringAttr>(s.getValue())));
   return out;
+}
+
+// Renames each stand-in in `smtlib` to the type parameter it is for, where
+// the query says nothing of that name: a proof over `t'` alone is asked as
+// one over `t` is. Z3's search follows the names in a query, so without this
+// a goal's cost moved whenever another generic took the plain name. No
+// symbol of the query has the new name as a word, so no two become one.
+void plainStandIns(
+    std::string &smtlib,
+    const std::vector<std::pair<std::string, std::string>> &standIns) {
+  for (const auto &[from, to] : standIns) {
+    size_t at = findWord(smtlib, from, 0);
+    if (at == std::string::npos ||
+        findWord(smtlib, to, 0) != llvm::StringRef::npos)
+      continue;
+    std::string out;
+    out.reserve(smtlib.size());
+    size_t done = 0;
+    for (; at != llvm::StringRef::npos; at = findWord(smtlib, from, done)) {
+      out.append(smtlib, done, at - done).append(to);
+      done = at + from.size();
+    }
+    out.append(smtlib, done);
+    smtlib = std::move(out);
+  }
 }
 
 Query buildQuery(
@@ -9697,7 +9800,14 @@ Query buildQuery(
     }
   q.axiomAsserts = axiomNames;
   q.asserts = k;
+  // The lead query was exported with the declarations dropped next.
+  auto standIns = module->getAttrOfType<mlir::DictionaryAttr>("pia.stand_ins");
+  std::vector<std::pair<std::string, std::string>> leadStandIns;
+  if (standIns && !leadText.empty())
+    leadStandIns =
+        standInsNamed(*block, standIns, enc.sorts(), enc.datatypeDecls());
   dropUnusedSpecFuns(*block);
+  q.shape = shapeOf(*block);
   llvm::raw_string_ostream os(q.smtlib);
   mlir::smt::SMTEmissionOptions options;
   options.emitReset = false;
@@ -9711,16 +9821,18 @@ Query buildQuery(
       q.plain = withDatatypes(declareSorts(text, sorts), recs);
     q.smtlib =
         withDatatypes(declareSorts(nameAxioms(text, axiomNames), sorts), recs);
+    if (standIns) {
+      auto named = standInsNamed(*block, standIns, sorts, recs);
+      plainStandIns(q.smtlib, named);
+      plainStandIns(q.plain, named);
+    }
     if (!leadText.empty())
       q.leadSmtlib = withDatatypes(
           declareSorts(nameAxioms(interpretedSMTLIB(leadText), axiomNames),
                        enc.sorts()),
           recs);
   }
-  if (auto standIns =
-          module->getAttrOfType<mlir::DictionaryAttr>("pia.stand_ins"))
-    for (std::string *text : {&q.smtlib, &q.plain, &q.leadSmtlib})
-      *text = plainStandIns(*text, standIns);
+  plainStandIns(q.leadSmtlib, leadStandIns);
   if (q.leadSmtlib.empty())
     q.leads.clear();
   for (const auto *list : {&q.decls, &q.witnesses, &q.leads})
@@ -12257,6 +12369,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         llvm::errs() << "; " << out.where << ": " << out.claim << "\n"
                      << withStrategy(job.query.smtlib, job.strategy) << "\n";
       out.axioms = job.query.axioms;
+      out.shape = job.query.shape;
       // Everything the query was given that a proof may have used,
       // whatever its unsat core says: an earlier goal of the function,
       // assumed untracked, can stand in for any of them (ADR 0098).
@@ -12756,6 +12869,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     std::vector<Goal> goals;
   };
   llvm::DenseMap<Operation *, Listing> listings;
+  auto known = [&](mlir::func::FuncOp fn) {
+    return options.known && options.known->count(fn.getSymName().str());
+  };
   auto dischargedInstance = [&](mlir::func::FuncOp fn) {
     auto inst = fn->getAttrOfType<mlir::StringAttr>("pia.instance_of");
     return inst && provedOnce.count(inst.getValue().str()) &&
@@ -12771,7 +12887,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       mlir::func::FuncOp fn = fnOrder[k];
       if (provedElsewhere(fn) || fn->hasAttr("pia.lean") ||
           fn->hasAttr(PiaDialect::getAxiomAttrName()) ||
-          dischargedInstance(fn) ||
+          dischargedInstance(fn) || known(fn) ||
           (!options.only.empty() && !selectsAny(options.only, fn)))
         continue;
       batch.push_back(fn);
@@ -12789,7 +12905,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       break;
     if (idx == firstPass) settleGenerics();
     mlir::func::FuncOp fn = fnOrder[idx];
-    if (provedElsewhere(fn))
+    if (provedElsewhere(fn) || known(fn))
       continue;
     // A lemma proved in Lean is proved by its receipt, which `piac`
     // checked against the statement it has now (ADR 0061).
