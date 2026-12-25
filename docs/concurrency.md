@@ -489,8 +489,8 @@ When an index depends on data, such as a histogram whose bin comes from a pixel,
 ```console
 $ piac --verify hist.pia
 hist.pia:3:30: failed: the iteration owns the cell it writes in 'counts' (c = i)
-  counterexample: i = 65278, i' = 256, c = 0, px.[i] = 6, px.[i'] = 6, len px = 65535, len counts = 8
-  hint: iterations i = 65278 and i' = 256 both write counts.[0]
+  counterexample: i = 66050, i' = 28760, c = 0, px.[i] = 4, px.[i'] = 4, len px = 99067, len counts = 8
+  hint: iterations i = 66050 and i' = 28760 both write counts.[0]
 ```
 
 This is built for `spread` ([tour](tour.md#parallel-loops)). There are two ways to fix it: give each task its own `counts` and merge them with `all_reduce add`, or make the bins `atomic<u32>` and use `atomic_add relaxed`.

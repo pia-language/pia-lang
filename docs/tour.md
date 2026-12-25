@@ -1745,8 +1745,8 @@ hist.pia:3:38: proved: the index is within bounds [presburger]
 hist.pia:3:45: proved: the divisor is not zero [intervals]
 hist.pia:3:45: proved: '/' does not overflow usize [intervals]
 hist.pia:3:30: failed: the iteration owns the cell it writes in 'counts' (c = i)
-  counterexample: i = 65278, i' = 256, c = 0, px.[i] = 6, px.[i'] = 6, len px = 65535, len counts = 8
-  hint: iterations i = 65278 and i' = 256 both write counts.[0]
+  counterexample: i = 66050, i' = 28760, c = 0, px.[i] = 4, px.[i'] = 4, len px = 99067, len counts = 8
+  hint: iterations i = 66050 and i' = 28760 both write counts.[0]
 hist.pia:3:30: proved: the index is within bounds [presburger]
 4 proved, 1 failed, 0 skipped
 ```

@@ -2716,9 +2716,10 @@ public:
 
   // Assertions that only say what a fresh constant is, each with that
   // constant, in the order they are made: the cells a spread's iteration
-  // owns, and its tile's ends (#76). Some value of the constant always
-  // meets its definition, so where nothing else in a query reads it, the
-  // query holds just as well without it.
+  // owns, when that is a tile, and the tile's ends (#76). Some value of the
+  // constant always meets its definition, so where nothing else in a query
+  // reads it, the query holds just as well without it. The queries of a
+  // spread with no tiles stay as they are: dropping it there made them slower.
   std::vector<std::pair<Value, Operation *>> definitions_;
 
   // Whether an assertion other than `except` reads `v`.
@@ -3232,7 +3233,9 @@ public:
             eq(create<mlir::smt::ArraySelectOp>(at.getRangeType(), cur, c),
                create<mlir::smt::ArraySelectOp>(at.getRangeType(), before, c)));
       });
-      definitions_.emplace_back(cur, assume(keep));
+      Operation *made = assume(keep);
+      if (shares->tiled())
+        definitions_.emplace_back(cur, made);
       if (shares->whole())
         derived_[cur] = {before, Value(), shares->owner, iv};
       return true;
@@ -3327,7 +3330,9 @@ public:
             eq(create<mlir::smt::ArraySelectOp>(at.getRangeType(), fresh, c),
                create<mlir::smt::ArraySelectOp>(at.getRangeType(), old, c)));
       });
-      definitions_.emplace_back(fresh, assume(keep));
+      Operation *made = assume(keep);
+      if (shares->tiled())
+        definitions_.emplace_back(fresh, made);
       if (shares->whole())
         derived_[fresh] = {old, Value(), shares->owner, iv};
       setArray(root, fresh);
@@ -6301,6 +6306,9 @@ public:
     bool whole() const {
       return !start && !ownerStart && !base && !size && !lead;
     }
+
+    // Whether an iteration owns a tile (#76).
+    bool tiled() const { return base || size || lead; }
 
     // Whether the root's cell `c` is in the view; null when it always is.
     Value inView(Encoder &v, Value c) const {
