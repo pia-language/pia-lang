@@ -1475,6 +1475,7 @@ struct Session::Impl {
     // source (ADR 0046), the combined one the tree was parsed from.
     irOpts.source = a.source;
     irOpts.resolvedEmbeds = &resolvedEmbeds;
+    irOpts.checkImportsOnUse = true;
     // As piac does: a first run finds the instances each function reaches,
     // and the second gives it their buffers.
     irgen::Options::StaticFootprints footprints;
