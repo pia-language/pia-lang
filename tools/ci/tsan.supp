@@ -1,0 +1,7 @@
+# What `bazel test --config=tsan` reports that is not Pia's (ADR 0139, step 1).
+
+# libgcc is not instrumented, so the lock it takes to find the unwind tables
+# that LLVM registers for new code is not seen. By library, since a `race:`
+# line has each report look up its symbols first, a minute in a binary with
+# LLVM in it.
+called_from_lib:libgcc_s.so

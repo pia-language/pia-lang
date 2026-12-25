@@ -1574,6 +1574,14 @@ class Gen {
     return create<RecordOp>(l, rt, fields);
   }
 
+  // Whether an expression makes the arrays its value holds: a call, whose
+  // result has storage of its own, an array literal, or `zeros`. Any other
+  // may read them from a local, a parameter or a buffer.
+  bool makesArrays(const Node &n) {
+    return n.kind == NodeKind::Apply || n.kind == NodeKind::ListLit ||
+           isZeros(n);
+  }
+
   // Whether a record holds an array, in a field at any depth.
   bool holdsArray(Type t) {
     if (mlir::isa<ArrayType>(t)) return true;
@@ -10275,6 +10283,33 @@ class Gen {
                        fieldSource(fb->getOperand(0)));
   }
 
+  // Whether two buffers are different fixed array fields of one record, or
+  // of the records it holds, as `s.key` and `s.id` or `m.a.key` and `m.id`
+  // are. A record holds its arrays inline, each its own (ownArrays), so
+  // the two are apart (#1758). What a loan field reads is not the record's.
+  static bool distinctArrays(Value a, Value b) {
+    if (!mlir::isa<ArrayType>(a.getType()) ||
+        !mlir::isa<ArrayType>(b.getType()))
+      return false;
+    auto path = [](Value v, std::vector<llvm::StringRef> &out) -> Value {
+      while (auto f = v.getDefiningOp<FieldOp>()) {
+        Value rec = f->getOperand(0);
+        auto rt = mlir::dyn_cast<RecordType>(rec.getType());
+        std::optional<unsigned> i =
+            rt ? rt.fieldIndex(f.getField()) : std::nullopt;
+        if (!i || rt.isLentField(*i))
+          return Value();
+        out.push_back(f.getField());
+        v = rec;
+      }
+      std::reverse(out.begin(), out.end());
+      return v;
+    };
+    std::vector<llvm::StringRef> pa, pb;
+    Value ra = path(a, pa), rb = path(b, pb);
+    return ra && ra == rb && pa != pb;
+  }
+
   // Whether two buffers, or records holding buffers, are read through
   // paths of fields from one value that part at fields owning their
   // slices, as `m.kp.seps.slot` and `m.up.kids.slot` part at `kp` and
@@ -10320,6 +10355,8 @@ class Gen {
             !mlir::isa<SliceType>(vj.getType()))
           continue;
         Value bx = bufferOf(vi), by = bufferOf(vj);
+        if (bx && by && distinctArrays(bx, by))
+          continue;
         Value sx = storageBuffer(vi), sy = storageBuffer(vj);
         // Two views of one buffer, as a heap carved from one mapping holds
         // (#1018): apart when their spans do not overlap. One buffer
@@ -10507,7 +10544,9 @@ class Gen {
           continue;
         std::string what = argumentsFor(x, y, sig);
         Value bx = bufferOf(x.value), by = bufferOf(y.value);
-        if (bx && by && (distinctFields(bx, by) || apartOwned(bx, by)))
+        if (bx && by &&
+            (distinctFields(bx, by) || distinctArrays(bx, by) ||
+             apartOwned(bx, by)))
           continue;
         // A record of buffers, such as a slab, kept in one owner, and a
         // buffer kept in another.
@@ -19043,15 +19082,20 @@ class Gen {
     return true;
   }
 
+  // Set while the value of a `mutable` local is a record literal: each
+  // array the literal holds needs storage of its own (#1770).
+  bool ownsArrays_ = false;
+
   // `{ r = x; g = 0 }`: the record type comes from the context or, failing
   // that, from the one record whose fields are exactly these.
   R genRecordLit(const Node &n, Type expected) {
+    bool own = std::exchange(ownsArrays_, false);
     if (n.flags == "tuple") {
       std::string generic = cat("__pia_tuple", n.kids.size());
       auto want = mlir::dyn_cast_or_null<RecordType>(expected);
       const sema::Instance *in = want ? types_.instanceOf(want) : nullptr;
       if (!in || in->generic != generic)
-        return genTuple(n, generic);
+        return genTuple(n, generic, own);
     }
     auto rt = mlir::dyn_cast_or_null<RecordType>(expected);
     if (rt && types_.isVariant(rt))
@@ -19137,15 +19181,23 @@ class Gen {
         sources.emplace_back(name.str(), &lv, c->value);
         continue;
       }
-      R v = genExpr(*init->kids[0], ft);
+      const Node &fv = *init->kids[0];
+      bool nested = own && fv.kind == NodeKind::RecordLit;
+      ownsArrays_ = nested;
+      R v = genExpr(fv, ft);
+      ownsArrays_ = false;
       if (!v) return v;
-      R c = coerce(*v, ft, *init->kids[0]);
+      R c = coerce(*v, ft, fv);
       if (!c) return c;
       // An array field is the record's own: one read from a mutable local
-      // is copied, so a later write to the local does not reach it.
-      const Node &fv = *init->kids[0];
-      if (auto at = mlir::dyn_cast<ArrayType>(ft);
-          at && !contract_ && !ghost_ && fv.kind == NodeKind::Name)
+      // is copied, so a later write to the local does not reach it. A
+      // mutable record's are copied from anywhere, so a write to the record
+      // does not reach what it was built from (#1770).
+      if (own && !contract_ && !ghost_) {
+        if (!nested && !makesArrays(fv))
+          c->value = ownArrays(loc(fv), c->value);
+      } else if (auto at = mlir::dyn_cast<ArrayType>(ft);
+                 at && !contract_ && !ghost_ && fv.kind == NodeKind::Name)
         if (BindingPtr fb = lookup(fv.text); fb && fb->writable && !fb->isParam) {
           Value storage = create<RegionOp>(loc(fv), at);
           create<CopyOp>(loc(fv), c->value, storage);
@@ -19160,8 +19212,9 @@ class Gen {
   }
 
   // `(a, b)` where no tuple type is expected: its type is the tuple of its
-  // elements' types (ADR 0112).
-  R genTuple(const Node &n, const std::string &generic) {
+  // elements' types (ADR 0112). `own` is genRecordLit's: whether each array
+  // needs storage of the tuple's own.
+  R genTuple(const Node &n, const std::string &generic, bool own) {
     llvm::SmallVector<Value> fields;
     llvm::SmallVector<Type> types;
     std::vector<std::tuple<std::string, const Node *, Value>> sources;
@@ -19169,6 +19222,8 @@ class Gen {
       R v = genExpr(*f->kids[0], Type());
       if (!v)
         return v;
+      if (own && !contract_ && !ghost_ && !makesArrays(*f->kids[0]))
+        v->value = ownArrays(loc(*f->kids[0]), v->value);
       fields.push_back(v->value);
       types.push_back(v->type);
       sources.emplace_back(f->text, f->kids[0].get(), v->value);
@@ -19467,6 +19522,10 @@ class Gen {
             it->first.second[key.size()] == '.')
           moved_.erase(it->second);
       Location l = loc(n);
+      // Copied, as a whole record assigned is: `w.y <- w.x` leaves the two
+      // apart (#1770).
+      if (!specValue && !contract_ && !ghost_)
+        c->value = ownArrays(l, c->value);
       llvm::SmallVector<Value> fields;
       for (auto [j, name] : llvm::enumerate(rt.getFieldNames()))
         fields.push_back(j == *i ? c->value
@@ -29760,6 +29819,9 @@ class Gen {
                       !constantElements(valueNode);
       ownStorage = isMut || computed || isSpecLet || isZeros(valueNode);
     }
+    // A pattern's `inout` binder is a loan of its source, not a copy.
+    bool ownsRecord = sema::hasModifier(modifiers, "mutable") && !contract_ &&
+                      !ghost_ && !isSpecLet && !refLets_.count(&n);
     R v;
     if (ownStorage && isSpecLet) {
       // Its value is specification, which may read other spec state, and
@@ -29781,7 +29843,9 @@ class Gen {
       const Node *savedRefLet = refLet_;
       if (valueNode.kind == NodeKind::Index)
         refLet_ = &valueNode;
+      ownsArrays_ = ownsRecord && valueNode.kind == NodeKind::RecordLit;
       v = genExpr(valueNode, declared);
+      ownsArrays_ = false;
       refLet_ = savedRefLet;
       // Arrays are values: a local bound to another array's storage, a
       // name or a field of one, gets a copy, so a later write to the
@@ -29794,6 +29858,11 @@ class Gen {
         v = TV{storage, at};
         ownStorage = true;
       }
+      // So is a record's array: a write to one of a `mutable` record
+      // reaches nothing the record was built from (#1770).
+      if (v && ownsRecord && valueNode.kind != NodeKind::RecordLit &&
+          !makesArrays(valueNode))
+        v->value = ownArrays(loc(valueNode), v->value);
     }
     if (!v) return v;
     if (declared) {

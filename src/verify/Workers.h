@@ -22,8 +22,16 @@ constexpr unsigned kWorkerStackBytes = 64u << 20;
 
 // Runs `worker` on `threads` threads (at least one), each with a stack of
 // kWorkerStackBytes, and waits for them. The calling thread only waits, so
-// no work runs on a stack whose size depends on how piac was started.
-template <typename Worker> void runWorkers(unsigned threads, Worker &&worker) {
+// no work runs on a stack whose size depends on how piac was started. With
+// `here`, one worker runs on the calling thread instead, which has such a
+// stack already, for a host that lets its libraries start no threads (ADR
+// 0139, section 2).
+template <typename Worker>
+void runWorkers(unsigned threads, bool here, Worker &&worker) {
+  if (here && threads <= 1) {
+    worker();
+    return;
+  }
   std::vector<llvm::thread> pool;
   pool.reserve(threads ? threads : 1);
   for (unsigned t = 0; t < (threads ? threads : 1); ++t)
