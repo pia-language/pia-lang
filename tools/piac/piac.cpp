@@ -27,7 +27,12 @@
 //                                   --harness=FILE with the object to
 //                                   --test-object=FILE; --dump-cases lists
 //                                   the cases and their inputs; --seed=N
-//                                   mixes N into every sampled row's seed
+//                                   mixes N into every sampled row's seed;
+//                                   --runs=N random rows for each property
+//                                   (ADR 0101), a failing one made smaller
+//                                   in --shrink-budget=N replays (500);
+//                                   --cases=DIR keeps failing rows in
+//                                   DIR/<file>.cases.pia and checks them
 //   piac --allow-unproved=SPEC ...  let --verify and codegen accept unproved
 //                                   obligations:
 //                                   all of them in function SPEC, or the ones
@@ -207,6 +212,7 @@
 #include "llvm/ADT/StringRef.h"
 
 #ifndef PIA_NO_MLIR
+#include "CaseFile.h"
 #include "Refine.h"
 #include "cert/Advisory.h"
 #include "cert/Certificate.h"
@@ -277,7 +283,8 @@ int usage() {
          "             [--report=<file>] <file.pia>\n"
          "       piac --test [--run-proved] [--dump-cases] [--seed=N] "
          "[--harness=<out.c> --test-object=<out.o>]\n"
-         "             [--test-link=<file.c|file.o>]... <file.pia>, with "
+         "             [--runs=N] [--shrink-budget=N] [--cases=<dir>] "
+         "[--test-link=<file.c|file.o>]... <file.pia>, with "
          "--verify's options\n"
          "       piac --version [--advisories=<dir>]...\n"
          "       piac --solver-signature\n"
@@ -676,6 +683,57 @@ std::vector<const pia::verify::Outcome *> unaccepted(
       std::cerr << "piac: warning: --allow-unproved=" << allowUnproved[i]
                 << " matches no unproved obligation\n";
   return out;
+}
+
+// What the proof made of each property of `piac --test` (ADR 0101, section
+// 1). Adds the function of each one the solver gave up on to `gaveUp`, and
+// makes its goal one that is not proved rather than one that failed: no
+// counterexample says it is false, so its runs are worth having.
+void classifyProperties(mlir::ModuleOp module,
+                        std::vector<pia::verify::Outcome> &outcomes,
+                        std::vector<pia::testmode::RunCase> &cases,
+                        bool runProved, std::set<std::string> &gaveUp) {
+  for (pia::testmode::RunCase &c : cases) {
+    if (!c.isProperty())
+      continue;
+    // The property's function calls f, by the symbol of the overload the
+    // case is for.
+    std::set<std::string> called;
+    if (auto prop = module.lookupSymbol<mlir::func::FuncOp>(c.property.prop))
+      prop.walk([&](mlir::func::CallOp call) {
+        llvm::StringRef name = call.getCallee();
+        if (name.consume_front(c.function) &&
+            (name.empty() ||
+             !(llvm::isAlnum(name[0]) || name[0] == '_' || name[0] == '\'')))
+          called.insert(call.getCallee().str());
+      });
+    std::set<std::string> items;
+    bool open = false;
+    for (const std::string &f : called) {
+      for (pia::verify::Outcome &o : outcomes) {
+        if (o.function != f || o.status == pia::verify::Status::Proved)
+          continue;
+        if (o.status == pia::verify::Status::Failed) {
+          if (!llvm::StringRef(o.method).starts_with("the solver gave up"))
+            continue;
+          o.status = pia::verify::Status::Skipped;
+        }
+        open = true;
+        gaveUp.insert(f);
+      }
+      std::set<std::string> behind =
+          pia::verify::trustBehind(module, outcomes, f);
+      items.insert(behind.begin(), behind.end());
+    }
+    pia::testmode::Property &p = c.property;
+    p.restsOn.clear();
+    for (const std::string &i : items)
+      p.restsOn += (p.restsOn.empty() ? "" : ", ") + i;
+    p.proof = open            ? pia::testmode::Proof::Unproved
+              : items.empty() ? pia::testmode::Proof::Proved
+                              : pia::testmode::Proof::Rests;
+    p.run = runProved || p.proof != pia::testmode::Proof::Proved;
+  }
 }
 
 // The unproved obligations some `--allow-unproved` accepts, which are
@@ -2576,6 +2634,8 @@ int main(int argc, char **argv) {
   // Test mode (ADR 0093): `@test` items kept, and run cases checked by a C
   // harness that calls them through the file's object (TestRun.h).
   pia::testmode::RunOptions test;
+  // The case file --cases names, and what it holds.
+  std::string casesPath, casesText;
   std::vector<pia::testmode::RunCase> runCases;
   std::vector<std::string> leanReceipts;
   std::string proofCache;
@@ -2836,6 +2896,10 @@ int main(int argc, char **argv) {
     if (badEmbed)
       return usage();
     if (pia::testmode::parseFlag(arg, test)) {
+      if (!test.badFlag.empty()) {
+        std::cerr << "piac: error: " << test.badFlag << "\n";
+        return 2;
+      }
       verify |= test.enabled;
       continue;
     }
@@ -3236,6 +3300,21 @@ int main(int argc, char **argv) {
     if (!diags.hasErrors() && !contracts && mode != "--dump-ast" &&
         mode != "--check" && !emitInterface) {
       pia::testmode::applyTestItems(*tree, test.enabled);
+      // The rows kept of properties that once failed are properties too.
+      if (test.enabled && !test.casesDir.empty()) {
+        casesPath = pia::testmode::caseFilePath(test.casesDir, file);
+        if (std::ifstream rows(casesPath); rows) {
+          std::stringstream text;
+          text << rows.rdbuf();
+          casesText = text.str();
+          pia::syntax::Diagnostics rowDiags;
+          pia::testmode::addRows(*tree, casesText, casesPath, rowDiags);
+          if (rowDiags.hasErrors()) {
+            rowDiags.print(std::cerr, casesPath, casesText);
+            return 1;
+          }
+        }
+      }
       if (metaStats)
         meta.stats = &metaStatsSink;
       std::vector<pia::syntax::Diagnostic> notes;
@@ -3329,6 +3408,7 @@ int main(int argc, char **argv) {
       if (test.enabled) {
         irgenOptions.entryPoints = pia::testmode::callers(runCases);
         irgenOptions.exportMain = false;
+        irgenOptions.checked = pia::testmode::checkedProperties(runCases);
       }
       irgenOptions.verifyOnly = verifyOnly;
       std::vector<pia::syntax::Diagnostic> explanations;
@@ -3465,7 +3545,7 @@ int main(int argc, char **argv) {
       options.probeArms = (codegen || asObject) && cg.optLevel > 0;
       // A goal that never used the trusted item its function's queries
       // were given keeps its facts (#758): asked only where facts are read.
-      options.narrowTrust = codegen || asObject || trustReport;
+      options.narrowTrust = codegen || asObject || trustReport || test.enabled;
       options.leanProofs =
           checkLean(lean, receipts, pia::irgen::isTrustedFile(*tree));
       // Which axioms each proof used is only reported by these, and kept
@@ -3684,32 +3764,54 @@ int main(int argc, char **argv) {
                          ? static_cast<unsigned long long>(costlyClauses)
                          : kCostlyClauses);
         if (mode == "--emit=mlir") module->print(llvm::outs());
+        // A property the solver gave up on is still run (ADR 0101, section
+        // 1). Its runs are evidence beside the goal, which stays unproved.
+        std::set<std::string> gaveUp;
+        if (test.enabled) {
+          classifyProperties(*module, outcomes, runCases, test.runProved,
+                             gaveUp);
+          failed = std::any_of(outcomes.begin(), outcomes.end(),
+                               [](const pia::verify::Outcome &o) {
+                                 return o.status == pia::verify::Status::Failed;
+                               });
+        }
         // A skipped goal is not proved, so it fails verification too unless
         // --allow-unproved accepts it, as it does for codegen.
         size_t allowed = 0;
+        std::vector<std::string> testUnproved = allowUnproved;
         // With --emit=goals, a goal written to its file is pia-solve's to
         // decide, not unproved.
         std::vector<pia::verify::Outcome> undecided;
         for (const pia::verify::Outcome &o : outcomes)
           if (o.goalFile.empty())
             undecided.push_back(o);
-        size_t unproved = unaccepted(undecided, allowUnproved, allowed).size();
-        if (!failed && unproved > 0)
+        std::vector<const pia::verify::Outcome *> open =
+            unaccepted(undecided, allowUnproved, allowed);
+        size_t unproved = open.size();
+        bool runsOpen = test.enabled && !failed && unproved > 0 &&
+                        std::all_of(open.begin(), open.end(),
+                                    [&](const pia::verify::Outcome *o) {
+                                      return gaveUp.count(o->function) > 0;
+                                    });
+        if (runsOpen)
+          testUnproved.insert(testUnproved.end(), gaveUp.begin(), gaveUp.end());
+        if (!failed && unproved > 0 && !runsOpen)
           std::cerr << "piac: error: " << obligations(unproved)
                     << " not proved; accept specific ones with "
                        "--allow-unproved=<function> or "
                        "--allow-unproved=<file:line[:col]>\n";
-        if (failed || unproved > 0) return 1;
+        if (failed || (unproved > 0 && !runsOpen))
+          return 1;
         if (test.enabled) {
           // The goal report went to std::cout; the run's report follows it.
           std::cout.flush();
-          return pia::testmode::run(
+          int rc = pia::testmode::run(
               runCases, test, file,
               [&](const std::string &path) {
                 pia::codegen::ExecutedContracts executed;
                 cg.executed = &executed;
                 int rc = generateCode(*module, "--emit=obj", path, cg, options,
-                                      lower, outcomes, stats, allowUnproved);
+                                      lower, outcomes, stats, testUnproved);
                 cg.executed = nullptr;
                 for (const pia::codegen::NotRunnable &n : executed.notRunnable)
                   pia::testmode::leaveOut(runCases, n.function, n.why);
@@ -3718,6 +3820,7 @@ int main(int argc, char **argv) {
                 return rc;
               },
               llvm::outs(), llvm::errs());
+          return rc ? rc : unproved > 0;
         }
       } else if (module) {
         if (mlir::failed(pia::codegen::checkLowerings(*module)))
@@ -3728,7 +3831,8 @@ int main(int argc, char **argv) {
 #endif
   }
   if (diags.hasErrors()) {
-    diags.print(std::cerr, file, source);
+    pia::testmode::printErrors(std::cerr, diags, file, source, casesPath,
+                               casesText);
     return 1;
   }
   return 0;

@@ -1,0 +1,13 @@
+(* What G.check refuses, run by tests/std/check.pia. *)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb
+import Pia.Test.Gen.Gen as G
+
+let c_scale (a : f32) : u8 ensures result > 0 = extern "c_scale"
+let c_quiet (x : u8) : unit = extern "c_quiet"
+
+\ CHECK-DAG: error: f32 does not meet Pia.Test.Arb.Arbitrary
+@test G.check c_scale
+\ CHECK-DAG: error: 'c_quiet' is a foreign function without a contract
+@test G.check c_quiet

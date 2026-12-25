@@ -144,6 +144,7 @@ cc_library(
     deps = [
         "//src/dialect",
         "//src/support:cat",
+        "//src/transforms",
         "@llvm-project//llvm:Support",
         "@llvm-project//mlir:ArithDialect",
         "@llvm-project//mlir:FuncDialect",
