@@ -82,6 +82,7 @@ struct Query {
   // The symbols a counterexample reports, in the order it reports them.
   std::vector<Symbol> symbols;
   bool truncated = false;           // an unfolding stopped at the fuel
+  bool lostSpecCall = false;        // a spec function's call has any value
   std::vector<std::string> axioms;  // the axioms it was given
   std::vector<std::string> assumes; // the `assume`s it asserts
   // A generic's proof over sorts (ADR 0043): which axioms it used is not
