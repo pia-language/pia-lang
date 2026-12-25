@@ -10775,11 +10775,10 @@ class Gen {
   // is not. genCast lets neither size be anything but a multiple of the
   // other.
   std::pair<uint64_t, bool> castRatio(Type from, Type to) {
-    if (checking_ && llvm::any_of(std::initializer_list<Type>{from, to},
-                                  [&](Type t) {
-                                    return standIns_.contains(t) ||
-                                           mentionsStandIn(t);
-                                  }))
+    if (checking_ &&
+        llvm::any_of(std::initializer_list<Type>{from, to}, [&](Type t) {
+          return standIns_.contains(t) || mentionsStandIn(t);
+        }))
       return {0, false};
     uint64_t f = elementBytes(from), t = elementBytes(to);
     if (f == 0 || t == 0)
@@ -10815,10 +10814,9 @@ class Gen {
     };
     Value view = bufferOf(s.getBuffer());
     if (Value src = view == base ? Value() : castSource(view)) {
-      auto [k, down] =
-          scaled ? castRatio(elementType(src.getType()),
-                             elementType(view.getType()))
-                 : std::pair<uint64_t, bool>{0, false};
+      auto [k, down] = scaled ? castRatio(elementType(src.getType()),
+                                          elementType(view.getType()))
+                              : std::pair<uint64_t, bool>{0, false};
       if (k == 0)
         return spanOf(l, src, base, scaled);
       *scaled = true;
@@ -11322,8 +11320,7 @@ class Gen {
         }
         Location l = loc(*args[y.arg]);
         // The callee's `noalias` rests on this goal (ADR 0098).
-        apartGoal(l, x.value, y.value,
-                  cat(what, " do not overlap"), sig.name);
+        apartGoal(l, x.value, y.value, cat(what, " do not overlap"), sig.name);
       }
     }
     return true;
