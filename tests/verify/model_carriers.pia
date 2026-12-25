@@ -34,7 +34,7 @@ let three (n : u8) : u8
 (* A record whose invariant some value meets: the solver finds it. *)
 let mid = type { v : u8 } where v > 100 && v < 200
 
-let theory Small = sig
+let theory Small @allow(trivial_model) = sig
   let sort s
   let spec f : (x : s) -> u8
   let axiom big (x : s) ensures f x > 100
@@ -58,7 +58,7 @@ let model wrong : Small = struct
 end
 
 (* A builtin carrier has a value by construction: no goal for it. *)
-let theory Count = sig
+let theory Count @allow(trivial_model) = sig
   let sort c
   let spec n : (x : c) -> int
   let axiom nonneg (x : c) ensures n x >= 0

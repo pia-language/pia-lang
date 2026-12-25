@@ -25,7 +25,7 @@ Design: [docs/design.md](docs/design.md) covers the language and [docs/architect
 | What | Command | Where |
 | --- | --- | --- |
 | everything | `bazel build //... && bazel test //...` | CI (`.github/workflows/ci.yml`): Linux x86_64 on pull requests and in the merge queue, which are the merge gate; macOS arm64 after commits land on main, and before a release ([docs/releasing.md](docs/releasing.md)). Push the branch and read its checks. Claude Code cloud sessions build with `--config=cloud` (BuildBuddy remote execution, set up by `tools/cloud/setup.sh`); the iMac runs only the GPU demos. |
-| prebuilt `pia` and `piac` | `B=$(tools/cloud/fetch-piac.sh)` (green `main`), `tools/cloud/fetch-piac.sh --branch <b>` (CI's build of a branch) | through `gh api`, because `gh release download` needs GraphQL, which cloud sessions are refused; the moving `latest` prerelease is updated on green `main` runs (`.github/workflows/ci.yml`) |
+| prebuilt `pia` and `piac` | `B=$(tools/cloud/fetch-piac.sh)` (green `main`), `tools/cloud/fetch-piac.sh --branch <b>` (CI's build of a branch) | through `gh api`, because `gh release download` needs GraphQL, which cloud sessions are refused; the moving `latest` prerelease is updated on `main` for each platform as its own checks pass, so the two can be different commits (`.github/workflows/ci.yml`) |
 | the checks CI fails a push on that need no Bazel | `tools/precheck.sh` | run before every push: codemap, skills, docs, migration, clang-format, and the examples of changed skills and tested docs pages proved with the prebuilt piac |
 | why a push went red | `python3 tools/ci/checks.py [<branch> \| <pr>]` | each check, and the failing lines of each failed job's log; `--gate` prints the quality gate's lines even when it passed |
 | how long CI and the merge queue take | `python3 tools/ci/ci_times.py --days 14 --dashboard <dir>` | per-job and per-step times, runner waits, merge-queue times; the CSV files the build and CI dashboard reads |
@@ -86,7 +86,7 @@ Each area has its own map with its own "to change X" table, so read only the one
 | `tests/irgen` | `--emit=mlir` | |
 | `tests/codegen` | lowering lit tests and C harnesses | the run tests need arm64 macOS or a matching host |
 | `tests/debug` | `piac -g` debug info: lit tests, `text_test.sh` (no code changes at `-O3`) and `debugger_test.sh` (gdb or lldb) | CI runs the debugger script after the tests |
-| `tests/release` | `link_test.sh`: a release layout (`piac`, `lib/`) links and runs a spread and, on macOS, a spread on the GPU (`glow.pia`) with plain `cc` (#895) | CI runs it after the tests, and on each tarball before it is published |
+| `tests/release` | `link_test.sh`: a release layout (`piac`, `lib/`) links and runs a spread and, on macOS, a spread on the GPU (`glow.pia`) with plain `cc` (#895) | CI runs it after the tests, and on each tarball before it is published. `publish_latest_test.py`: what `tools/release/publish_latest.py` puts in the `latest` prerelease when the platforms' builds differ |
 | `tests/meta` | `--dump-expanded` and proofs of expanded code | |
 | `tests/modules` | interfaces and imports across files | inputs in `tests/modules/Inputs` |
 | `tests/cert` | the certificate format and link check, and advisories (`advisory_test`: the file format, version order, matching, with a fake engine), on certificates made in memory (gtest) | old formats, other ABI versions and engine lists, which piac cannot be made to write |

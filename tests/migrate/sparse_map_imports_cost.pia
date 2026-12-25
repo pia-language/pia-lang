@@ -4,7 +4,7 @@
    the imports, so this file needs no interfaces.
 // RUN: mkdir -p %t && cp %s %t/old.pia
 // RUN: not piac migrate --check %t/old.pia | FileCheck %s
-// RUN: piac migrate %t/old.pia
+// RUN: not piac migrate %t/old.pia
 // RUN: FileCheck %s --check-prefix=MIGRATED < %t/old.pia
 // RUN: piac migrate --check %t/old.pia | FileCheck %s --allow-empty --check-prefix=NONE
 // RUN: piac migrate --from=0.1.0+1205 --check %s | FileCheck %s --allow-empty --check-prefix=NONE

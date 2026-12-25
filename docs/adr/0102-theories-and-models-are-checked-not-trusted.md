@@ -80,6 +80,8 @@ let lemma page_not_fixed : unit
 
 piac asks for a model of `Target`'s axioms where `page_size <> 4096` and reports `refuted, as intended: page_size = 16384`. If none exists, the theory says more than it should, which is an error. A `@refutable` lemma cannot be called. It is how a theory that is meant to be portable, as `Target` is across triples, or open, as a protocol theory is across conforming peers, keeps that property as it grows. The models already in scope are tried first, since one of them is often the counter-model.
 
+As built (2026-12-24, #752): `@allow(trivial_model)` goes after the theory's name, `let theory Lip @allow(trivial_model) = sig`. `unknown` from the one-point search is listed in the trust report and is not an error; `unknown` for a `@refutable` lemma is one. An importer gets a theory without its `@refutable` lemmas. The migration rule asks the solver, through `piac --verify-only=<theory>`, since the syntax cannot tell. Four of the compiler's and library's own theories are allowed rather than fixed: `Memory`, `Tso` and `Armv8`, because an execution of one event is a consistent one and an axiom against it would be false, and `Pia.Scalar.Fold`, which states the shape of a fold for any step, over any element type.
+
 ### 4. A theory's intended model is part of what is proved
 
 A model shows that the axioms can be met. The model that says what the theory *means* is a particular one, and it should be named where it is checked.

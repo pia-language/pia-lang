@@ -41,7 +41,7 @@ let lemma room (t : Lib.Meter.Meter.tick) : unit
 (*
 // ART:      {{^}}interface Gauges = sig{{$}}
 // ART-NEXT: {{^}}  let theory Gauge @modelled{{$}}
-// ART:      {{^}}let theory Gauge = sig{{$}}
+// ART:      {{^}}let theory Gauge @allow(trivial_model) = sig{{$}}
 // ART-NEXT: {{^}}  let sort reading{{$}}
 // ART:      {{^}}  let axiom value_small (r : reading) ensures value r <= 100{{$}}
 // ART-NOT:  model

@@ -8,7 +8,7 @@
 *)
 @trusted
 
-let theory Gauge = sig
+let theory Gauge @allow(trivial_model) = sig
   let sort gauge
   let spec level : (g : gauge) -> u8
   let spec raise : (g : gauge) -> gauge
@@ -34,7 +34,7 @@ end
 
 (* No model: the requires of `never` contradicts `small`. That `none` can
    never apply is its own doing, so it is no error. *)
-let theory Trusted = sig
+let theory Trusted @allow(trivial_model) = sig
   let sort s
   let spec f : (x : s) -> u8
   let axiom small (x : s) ensures f x < 10

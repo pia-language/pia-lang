@@ -14,7 +14,7 @@ let theory Counted = sig
   let axiom put_size (m : s) ensures size (put m) = size m + 1
 end
 
-let theory Keyed = sig
+let theory Keyed @allow(trivial_model) = sig
   let sort s
   let spec size : (m : s) -> int
   let spec has : (m : s) -> (x : u32) -> bool
