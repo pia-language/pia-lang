@@ -57,6 +57,11 @@ struct StackMark {
 std::vector<StackMark> takeStackMarks(mlir::ModuleOp module);
 void putStackMarks(mlir::ModuleOp module, const std::vector<StackMark> &marks);
 
+// Puts what a proxy says of the code it calls, through a function reference
+// or a box, on the indirect call itself, and has the proxy inlined, so the
+// bound travels with the call. Run before any optimisation.
+void markIndirectCalls(llvm::Module &m);
+
 // Whether `m` has a function with a stack bound.
 bool hasStackBounds(const llvm::Module &m);
 

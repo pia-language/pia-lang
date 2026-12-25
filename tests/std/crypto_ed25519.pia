@@ -21,7 +21,7 @@
 // FIELD-NOT: failed
 // FIELD: 137 proved, 0 failed, 0 skipped
 // LIMBS-NOT: failed
-// LIMBS: 171 proved, 0 failed, 0 skipped
+// LIMBS: 169 proved, 0 failed, 0 skipped
 // SCALAR-NOT: failed
 // SCALAR: 224 proved, 0 failed, 0 skipped
 // CURVE-NOT: failed

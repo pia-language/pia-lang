@@ -1,0 +1,43 @@
+(* Stack bounds through function references and boxes (ADR 0119, section
+   2). A reference's type and a box's concept say what a call through them
+   may use. Every function a reference is made from, and every type that is
+   boxed, is held to it in the object, and a caller adds it to its frame.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// RUN: piac --emit=obj --no-lint -o %t/x.o --bitcode=%t/x.bc --target=x86_64-unknown-linux-gnu %s
+// RUN: piac --link -o %t/linked.o --target=x86_64-unknown-linux-gnu %t/x.bc
+// RUN: piac --emit=obj --no-lint -O0 -o %t/x0.o --target=x86_64-unknown-linux-gnu %s
+// RUN: piac --emit=obj --no-lint -o %t/a.o --target=aarch64-unknown-linux-gnu %s
+// RUN: sed 's/costs stack <= 240/costs stack <= 60/' %s > %t/low.pia
+// RUN: not piac --emit=obj --no-lint -o %t/low.o --target=x86_64-unknown-linux-gnu %t/low.pia 2>&1 | FileCheck %s --check-prefix=LOW
+*)
+module Stack.Through : Through
+
+interface Through = sig
+  let pick : (k : u8) -> (x : u8) -> u8
+  let pick_framed : (k : u8) -> (x : u8) -> u8
+end
+
+let step = type { f : (x : u8) -> u8 costs stack <= 240 }
+
+let third (x : u8) : u8 = x / 3
+
+let spread_out (x : u8) : u8 =
+  let a : mutable [u8; 128] = zeros in
+  for i in 0 .. 128 do a.[i] <- x ^ i done;
+  a.[x % 128]
+
+let pick (k : u8) (x : u8) : u8
+  costs stack <= 340
+= let t : mutable [step; 2] = [{ f = third }; { f = spread_out }] in
+  t.[k % 2].f x
+
+let pick_framed (k : u8) (x : u8) : u8
+  costs stack <= frame pick_framed + 240
+= let t : mutable [step; 2] = [{ f = third }; { f = spread_out }] in
+  t.[k % 2].f x
+
+(* CHECK-DAG: proved: the stack bound holds the call of 'step.f
+   CHECK: 0 failed, 0 skipped
+   LOW: 'spread_out' uses {{[0-9]+}} bytes of stack, more than its bound of 60
+*)

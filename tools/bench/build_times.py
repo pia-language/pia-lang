@@ -207,13 +207,25 @@ def build_pia(args, config, modules, deps, work, tag):
         row["cold_s"] = median_of(args.runs, cold)
         timed(base + ["--proof-cache=" + warm_cache])  # fills the cache
         row["warm_s"] = median_of(args.runs, warm)
+        goal_keys = os.path.join(warm_cache, "goals")
+
+        # A rebuild that encodes every goal, for the split below: proving is
+        # what a clean build adds to it, and code generation what it adds to
+        # --verify.
+        def encoding():
+            shutil.rmtree(goal_keys, ignore_errors=True)
+            return timed(base + ["--proof-cache=" + warm_cache])
+
+        encoding_s = median_of(args.runs, encoding)
         verify = ([args.piac, "--verify", "--verify-stats"] + iface_args + allow +
                   PIAC_LIMITS + ["--jobs=%d" % args.jobs, "--proof-cache=" + warm_cache, src])
-        # Encoding the goals for Z3 happens whether or not a goal's proof is
-        # cached; --verify-stats says how long it took.
+        # Encoding every goal, with every proof cached: without the keys that
+        # find a goal before it is encoded (<cache>/goals), piac encodes each
+        # to look it up. --verify-stats says how long it took.
         encodes = []
 
         def front_end():
+            shutil.rmtree(goal_keys, ignore_errors=True)
             start = time.perf_counter()
             out = subprocess.run(verify, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                  text=True, check=False).stdout
@@ -223,8 +235,8 @@ def build_pia(args, config, modules, deps, work, tag):
             return elapsed
         row["front_end_s"] = median_of(args.runs, front_end)
         row["encode_s"] = statistics.median(encodes)
-        row["prove_s"] = max(0.0, row["cold_s"] - row["warm_s"])
-        row["codegen_s"] = max(0.0, row["warm_s"] - row["front_end_s"])
+        row["prove_s"] = max(0.0, row["cold_s"] - encoding_s)
+        row["codegen_s"] = max(0.0, encoding_s - row["front_end_s"])
         row["object"], row["bitcode"] = obj, bc
         rows[path] = row
         print("%s %s: interface %.2f s, cold %.2f s, warm %.2f s" %

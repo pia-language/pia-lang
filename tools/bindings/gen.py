@@ -110,11 +110,21 @@ def strip_const(t):
     return re.sub(r"\b(const|volatile|restrict|__restrict)\b", "", t).strip()
 
 
+# C types whose pointer is a handle that only C reads through, from the
+# manifest's `handles`: an address, `usize`, whose row says when it is valid.
+HANDLES = set()
+
+
 def pia_type(qual, desugared, is_result):
     """The Pia type of a C type, or None with the reason it has none yet."""
     name = strip_const(qual)
     if name in TYPEDEFS:
         return TYPEDEFS[name], None
+    if name.endswith("*") and name[:-1].strip() in HANDLES:
+        return "usize", None
+    # `char *const argv[]`, which C only reads: codegen makes it of a list.
+    if not is_result and re.fullmatch(r"char \*\s*const \*", desugared):
+        return "[[u8]]", None
     d = re.sub(r"\s+", " ", strip_const(desugared))
     d = re.sub(r"\bint\b", "", d).strip() if d not in ("int", "unsigned int") else d
     d = {"unsigned": "unsigned int", "long": "long", "short": "short"}.get(d, d)
@@ -270,6 +280,8 @@ def fits(pia, value):
 def generate(target, clang):
     with open(MANIFEST, "rb") as f:
         manifest = tomllib.load(f)
+    HANDLES.update(manifest["all"].get("handles", []))
+    buffers = manifest.get("buffers", {})
     sections = [manifest["all"], manifest.get(target, {})]
     headers = [h for s in sections for h in s.get("headers", [])]
     functions = [n for s in sections for n in s.get("functions", [])]
@@ -292,6 +304,8 @@ def generate(target, clang):
     probe = [includes, "#include <cstddef>\n#include <tuple>\n#include <type_traits>\nnamespace pia_probe {\n", "template <auto V> struct v {};\n"]
     for i, n in enumerate(constants):
         probe.append(f"v<+({n})> c{i};\ndecltype(+({n})) t{i};\n")
+    for i, n in enumerate(buffers):
+        probe.append(f"v<sizeof({n})> bs{i};\nv<alignof({n})> ba{i};\n")
     # Each function's result and parameter types, desugared to the types
     # C passes: a header can hide them behind typedefs, macros or glibc's
     # transparent __SOCKADDR_ARG union. A pointer to each is a variable,
@@ -329,6 +343,13 @@ def generate(target, clang):
             collect(child)
 
     collect(cxx_ast)
+
+    # A row takes an object that only C reads as a buffer of `[u64]`, whose
+    # length its contract states. It must hold the object on every target.
+    for i, (n, limit) in enumerate(buffers.items()):
+        size, align = values[f"bs{i}"], values[f"ba{i}"]
+        if size > limit or align > 8:
+            fail(f"{n} is {size} bytes, aligned to {align}, on {target}, more than the {limit} its rows ask for")
 
     consts = []
     for i, n in enumerate(constants):
@@ -431,7 +452,9 @@ def read_overlay():
     rows, current = [], None
     for line in interface.splitlines()[1:-1]:
         t = line.strip()
-        if t.startswith("let "):
+        if t.startswith("let spec "):
+            current = None
+        elif t.startswith("let "):
             current = [t, []]
             rows.append(current)
         elif t.startswith(("requires ", "ensures ")) and current:
@@ -467,6 +490,28 @@ def read_overlay():
 MODIFIERS = {"borrowed", "moved", "in", "out", "inout", "fixed", "mutable"}
 
 
+def fits_pointee(ptype, canon):
+    """Whether a row's buffer type says more of what a C pointer points at
+    than bytes: `[u64]` for a struct or a pointer, whose alignment it gives,
+    and `[i32]` for an `int`."""
+    pointee = re.sub(r"\s+", " ", strip_const(canon))
+    if not pointee.endswith("*"):
+        return False
+    pointee = pointee[:-1].strip()
+    if pointee.endswith("*") or pointee not in BUILTINS and pointee != "void":
+        return ptype == "[u64]"
+    return pointee not in ("char", "void") and ptype == f"[{BUILTINS.get(pointee)}]"
+
+
+def narrows(ptype, ctype):
+    """Whether `int{0..N}` is a part of an unsigned C type of at most 32
+    bits. C extends such an argument at the call, so it arrives whole, and
+    one row holds for a typedef whose width differs between the targets
+    (mode_t)."""
+    m = re.fullmatch(r"int\{0\.\.(\d+)\}", ptype)
+    return bool(m) and ctype in ("u8", "u16", "u32") and fits(ctype, int(m.group(1)))
+
+
 def join(row, fn, target):
     """Fails unless the row fits the header's declaration on this target."""
     where = f"row {row.name} ({fn.spelled}) on {target}"
@@ -486,7 +531,7 @@ def join(row, fn, target):
     if not fn.variadic and len(row.params) != named:
         fail(f"{where}: C takes {named} parameters, the row {len(row.params)}")
     for (pname, mods, ptype), (_, ctype, canon) in zip(row.params, fn.params):
-        if ptype != ctype:
+        if ptype != ctype and not fits_pointee(ptype, canon) and not narrows(ptype, ctype):
             fail(f"{where}: '{pname}' is {canon} in C, which is {ctype} in Pia, not {ptype}")
         if ("mutable" in mods or "out" in mods) and canon.startswith("const "):
             fail(f"{where}: '{pname}' is {canon}, so C does not write it: drop mutable and out")
@@ -504,6 +549,10 @@ def emit(target, consts, layouts, fns, skipped, overlay):
     by_name = {f.name: f for f in fns}
     const_types = {n: t for n, t, _ in consts}
     const_values = {n: v for n, _, v in consts}
+    # A row may show importers a field's offset, which targets differ in.
+    const_types.update(
+        {f"{n}_{f}_offset": "usize" for n, _, _, fields in layouts for f, *_ in fields}
+    )
     covered = set()
     row_lines = []
     # A constant row with an alias is the target's own constant for it,
@@ -538,6 +587,11 @@ def emit(target, consts, layouts, fns, skipped, overlay):
 
     names = {n for n, _, _ in consts}
     out = [header(target), "module Pia.Sys.Posix : Posix\n\n", interface]
+    specs = re.findall(r"^  let spec (\w+) : (\(.*\)) -> bool$", interface, re.M)
+    if specs:
+        out.append(SECTION_SPECS)
+        for name, params in specs:
+            out.append(f"let spec {name} {params.replace(' -> ', ' ')} : bool @opaque = true\n")
     out.append(SECTION_CONSTANTS)
     out.extend(f"let {n} : {t} = {v}\n" for n, t, v in consts)
     out.extend(aliased)
@@ -582,6 +636,11 @@ def header(target):
    Importers see only the interface, so its constants' values stay here. *)
 """
 
+
+SECTION_SPECS = """
+(* What only C can make true: a row that makes the object ensures it, and
+   importers see no body, so no other value is known to be one. *)
+"""
 
 SECTION_CONSTANTS = """
 (* Constants: each macro or enumerator's value, with the type C gives it. *)

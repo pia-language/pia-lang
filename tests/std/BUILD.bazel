@@ -129,6 +129,7 @@ filegroup(
         "//lib/Pia/Mem:owned_vec",
         "//lib/Pia/Sys:fs",
         "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:process",
         "//lib/Pia/Text/Json:dom",
         "//lib/Pia/Text/Json:lex",
         "//lib/Pia/Text/Json:read",
@@ -168,6 +169,7 @@ lit_tests(
     srcs = glob(["*.pia"]),
     data = [
         "Inputs/hof_overloads.pia",
+        "Inputs/process_misuse.pia",
         "Inputs/qualified_concept_args.pia",
         "Inputs/ratio_errors.pia",
         "Inputs/view_box_run.pia",
@@ -318,6 +320,7 @@ lit_tests(
         "//lib/Pia/Mem:Vec.pia",
         "//lib/Pia/Mem:OwnedVec.pia",
         "//lib/Pia/Sys:Fs.pia",
+        "//lib/Pia/Sys:Process.pia",
         "//lib/Pia/Sys:Pages.pia",
         "//lib/Pia/Sys/Gen:arm64_macos.pia",
         "//lib/Pia/Text/Json:Derive.pia",
@@ -1938,6 +1941,27 @@ sh_test(
     srcs = ["fs_run_test.sh"],
     args = ["$(rootpath :fs_run)"],
     data = [":fs_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Pia.Sys.Process (#1697): process_run starts the program its arguments
+# name, and the test runs programs through it.
+pia_binary(
+    name = "process_run",
+    src = "Inputs/process_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:posix",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
+sh_test(
+    name = "process_run_test",
+    srcs = ["process_run_test.sh"],
+    args = ["$(rootpath :process_run)"],
+    data = [":process_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

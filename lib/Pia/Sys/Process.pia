@@ -1,0 +1,119 @@
+(* Pia.Sys.Process: starting other programs and waiting for them, over the
+   trusted rows of Pia.Sys.Posix (#1697, ADR 0057). Written once for both
+   targets.
+
+   - A program gets the arguments and the environment it is given, and
+     nothing by default: `main (args : [[u8]]) (env : [[u8]])` has this
+     program's own environment, to hand on.
+   - There is no shell, so no argument is split, expanded or quoted.
+   - A `process` is @linear: a program that starts one and never waits for
+     it does not compile, since the system keeps a process that ended until
+     its parent asks how. It is @sealed, so a pid to wait for is always one
+     that `start` gave.
+
+   Not here yet: pipes to and from the program, a folder to start it in,
+   and signals. *)
+module Pia.Sys.Process : Process
+
+import Pia.Sys.Posix.Posix
+import Pia.Sys.Fs.Fs
+
+interface Process = sig
+  (** A program that `start` started and nothing has waited for. *)
+  let process = type { pid : i32 } @linear @sealed
+  (** How a program ended: its exit status, or the signal that killed it. *)
+  let ending = type | Exited of u8 | Killed of int{1..127}
+  (** Starts a program with args, whose first is by custom its own name, and
+      env, each `NAME=value`. The program is a path that ends in a NUL, or a
+      name with no `/`, which is looked for in this program's PATH. It
+      shares this program's input, output and errors. `Invalid` when a
+      string of args or env holds a NUL, which would cut it short. *)
+  let start : (program : [u8]) -> (args : [[u8]]) -> (env : [[u8]]) -> result process Pia.Sys.Fs.errno
+    requires len program >= 1 && program.[len program - 1] = 0
+  (** The same, with the program's output written to `out` and its errors to
+      `err`, which may be one file. Both stay open here. *)
+  let start_to : (program : [u8]) -> (args : [[u8]]) -> (env : [[u8]]) -> (output : Pia.Sys.Fs.file) -> (errors : Pia.Sys.Fs.file) -> result process Pia.Sys.Fs.errno
+    requires len program >= 1 && program.[len program - 1] = 0
+  (** Waits until p ends, and says how. *)
+  let wait : (p : moved process) -> result ending Pia.Sys.Fs.errno
+end
+
+let process = type { pid : i32 } @linear @sealed
+
+let ending = type | Exited of u8 | Killed of int{1..127}
+
+(* Whether no string of xs holds a NUL. *)
+let whole (xs : [[u8]]) : bool
+  ensures result ==> (forall i in 0 .. len xs. forall j in 0 .. len xs.[i]. xs.[i].[j] <> 0)
+= let ok : mutable bool = true in
+  let i : mutable usize = 0 in
+  while ok && i < len xs
+    invariant i <= len xs
+    invariant ok ==> (forall k in 0 .. i. forall j in 0 .. len xs.[k]. xs.[k].[j] <> 0)
+    decreases len xs - i
+  do
+    let x = xs.[i] in
+    let j : mutable usize = 0 in
+    while j < len x && x.[j] <> 0
+      invariant j <= len x
+      invariant forall k in 0 .. j. x.[k] <> 0
+      decreases len x - j
+    do j <- j + 1 done;
+    ok <- j = len x;
+    i <- i + 1
+  done;
+  ok
+
+(* Starts program with its output and errors on the descriptors given, or
+   on this program's own where one is negative. *)
+let launch (program : [u8]) (args : [[u8]]) (env : [[u8]]) (output : i32) (errors : i32) : result process Pia.Sys.Fs.errno
+  requires len program >= 1 && program.[len program - 1] = 0
+= if whole args = false || whole env = false then Err Pia.Sys.Fs.Invalid
+  else (
+    let actions : mutable [u64; 16] = zeros in
+    let attr : mutable [u64; 64] = zeros in
+    let pid : mutable [i32; 1] = [0] in
+    let code : mutable i32 = Pia.Sys.Posix.posix_spawn_file_actions_init actions in
+    if code <> 0 then Err (Pia.Sys.Fs.decode code)
+    else (
+      if output >= 0 then
+        code <- Pia.Sys.Posix.posix_spawn_file_actions_adddup2 actions output Pia.Sys.Posix.stdout_fileno;
+      if code = 0 && errors >= 0 then
+        code <- Pia.Sys.Posix.posix_spawn_file_actions_adddup2 actions errors Pia.Sys.Posix.stderr_fileno;
+      if code = 0 then (
+        code <- Pia.Sys.Posix.posix_spawnattr_init attr;
+        if code = 0 then (
+          code <- Pia.Sys.Posix.posix_spawnp pid program actions attr args env;
+          let _ = Pia.Sys.Posix.posix_spawnattr_destroy attr in ()));
+      let _ = Pia.Sys.Posix.posix_spawn_file_actions_destroy actions in
+      if code <> 0 then Err (Pia.Sys.Fs.decode code) else Ok { pid = pid.[0] }))
+
+let start (program : [u8]) (args : [[u8]]) (env : [[u8]]) : result process Pia.Sys.Fs.errno
+= launch program args env (-1) (-1)
+
+let start_to (program : [u8]) (args : [[u8]]) (env : [[u8]]) (output : Pia.Sys.Fs.file) (errors : Pia.Sys.Fs.file) : result process Pia.Sys.Fs.errno
+= launch program args env output.raw errors.raw
+
+(* waitpid's status, laid out alike on both targets: the signal in the low
+   seven bits, and with none, the exit status in the next byte. *)
+let ending_of (status : i32) : ending =
+  let signal = status & 127 in
+  if signal = 0 then Exited ((status >> 8) & 255) else Killed signal
+
+let wait (p : moved process) : result ending Pia.Sys.Fs.errno =
+  match p with
+  | { pid } ->
+    let status : mutable [i32; 1] = [0] in
+    let got : mutable i32 = -1 in
+    let code : mutable i32 = Pia.Sys.Posix.eintr in
+    (* A signal this program handles can interrupt the wait, which then
+       starts again. The count proves that it ends. *)
+    let left : mutable u32 = 4294967295 in
+    while got < 0 && code = Pia.Sys.Posix.eintr && left > 0
+      decreases left
+    do
+      left <- left - 1;
+      got <- Pia.Sys.Posix.waitpid pid status 0;
+      if got < 0 then code <- Pia.Sys.Posix.errno
+    done;
+    if got < 0 then Err (Pia.Sys.Fs.decode code) else Ok (ending_of status.[0])

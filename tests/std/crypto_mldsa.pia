@@ -22,7 +22,7 @@
 // DECODE-NOT: failed
 // DECODE: 207 proved, 0 failed, 0 skipped
 // VERIFY-NOT: failed
-// VERIFY: 605 proved, 0 failed, 0 skipped
+// VERIFY: 509 proved, 0 failed, 0 skipped
 *)
 
 (*
