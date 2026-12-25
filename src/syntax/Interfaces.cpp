@@ -1220,10 +1220,9 @@ bool callerClause(const Node &c);
 // after a space, with the entry's parameter names renamed to the
 // definition's and imported names as `qualified` writes them: what the
 // definition would state had it written them.
-std::string
-inheritedClauses(const std::vector<Token> &tokens, const Node &program,
-                 const InheritedContract &h,
-                 const std::map<uint32_t, std::string> &qualified) {
+std::string inheritedClauses(const std::vector<Token> &tokens,
+                             const Node &program, const InheritedContract &h,
+                             const std::map<uint32_t, std::string> &qualified) {
   // Where the entry's text ends: the next entry, or the interface's `end`.
   uint32_t limit = static_cast<uint32_t>(-1);
   bool after = false;
