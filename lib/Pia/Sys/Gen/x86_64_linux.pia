@@ -578,141 +578,141 @@ let io_uring_cqe_big_cqe_offset : usize = 16  \ __u64[], 0 bytes
    against the C declaration above it. *)
 
 \ int open(const char *, int, ...)
-let open (path : [u8]) (flags : i32) : i32 @variadic(2)
+let open (path : [u8]) (flags : i32) : i32 @variadic(2) @threadsafe
   requires len path >= 1 && path.[len path - 1] = 0
   ensures result >= -1
 = extern "open"
 
 \ int open(const char *, int, ...)
-let open_mode (path : [u8]) (flags : i32) (mode : u32) : i32 @variadic(2)
+let open_mode (path : [u8]) (flags : i32) (mode : u32) : i32 @variadic(2) @threadsafe
   requires len path >= 1 && path.[len path - 1] = 0
   requires mode <= 4095
   ensures result >= -1
 = extern "open"
 
 \ int close(int)
-let close (fd : i32) : i32
+let close (fd : i32) : i32 @threadsafe
   ensures result >= -1 && result <= 0
 = extern "close"
 
 \ ssize_t read(int, void *, size_t)
-let read (fd : i32) (buf : out mutable [u8]) (n : usize) : isize
+let read (fd : i32) (buf : out mutable [u8]) (n : usize) : isize @threadsafe
   requires n <= len buf
   ensures result >= -1 && result <= n
 = extern "read"
 
 \ ssize_t write(int, const void *, size_t)
-let write (fd : i32) (buf : [u8]) (n : usize) : isize
+let write (fd : i32) (buf : [u8]) (n : usize) : isize @threadsafe
   requires n <= len buf
   ensures result >= -1 && result <= n
 = extern "write"
 
 \ ssize_t pread(int, void *, size_t, __off_t)
-let pread (fd : i32) (buf : out mutable [u8]) (n : usize) (offset : i64) : isize
+let pread (fd : i32) (buf : out mutable [u8]) (n : usize) (offset : i64) : isize @threadsafe
   requires n <= len buf && offset >= 0
   ensures result >= -1 && result <= n
 = extern "pread"
 
 \ ssize_t pwrite(int, const void *, size_t, __off_t)
-let pwrite (fd : i32) (buf : [u8]) (n : usize) (offset : i64) : isize
+let pwrite (fd : i32) (buf : [u8]) (n : usize) (offset : i64) : isize @threadsafe
   requires n <= len buf && offset >= 0
   ensures result >= -1 && result <= n
 = extern "pwrite"
 
 \ __off_t lseek(int, __off_t, int)
-let lseek (fd : i32) (offset : i64) (whence : i32) : i64
+let lseek (fd : i32) (offset : i64) (whence : i32) : i64 @threadsafe
   ensures result >= -1
 = extern "lseek"
 
 \ int fsync(int)
-let fsync (fd : i32) : i32
+let fsync (fd : i32) : i32 @threadsafe
   ensures result >= -1 && result <= 0
 = extern "fsync"
 
 \ int ftruncate(int, __off_t)
-let ftruncate (fd : i32) (length : i64) : i32
+let ftruncate (fd : i32) (length : i64) : i32 @threadsafe
   requires length >= 0
   ensures result >= -1 && result <= 0
 = extern "ftruncate"
 
 \ int unlink(const char *)
-let unlink (path : [u8]) : i32
+let unlink (path : [u8]) : i32 @threadsafe
   requires len path >= 1 && path.[len path - 1] = 0
   ensures result >= -1 && result <= 0
 = extern "unlink"
 
 \ int mkdir(const char *, __mode_t)
-let mkdir (path : [u8]) (mode : int{0..4095}) : i32
+let mkdir (path : [u8]) (mode : int{0..4095}) : i32 @threadsafe
   requires len path >= 1 && path.[len path - 1] = 0
   ensures result >= -1 && result <= 0
 = extern "mkdir"
 
 \ int rmdir(const char *)
-let rmdir (path : [u8]) : i32
+let rmdir (path : [u8]) : i32 @threadsafe
   requires len path >= 1 && path.[len path - 1] = 0
   ensures result >= -1 && result <= 0
 = extern "rmdir"
 
 \ int rename(const char *, const char *)
-let rename (from : [u8]) (new : [u8]) : i32
+let rename (from : [u8]) (new : [u8]) : i32 @threadsafe
   requires len from >= 1 && from.[len from - 1] = 0
   requires len new >= 1 && new.[len new - 1] = 0
   ensures result >= -1 && result <= 0
 = extern "rename"
 
 \ DIR * opendir(const char *)
-let opendir (path : [u8]) : usize
+let opendir (path : [u8]) : usize @threadsafe
   requires len path >= 1 && path.[len path - 1] = 0
   ensures result = 0 || folder_open result
 = extern "opendir"
 
 \ int readdir_r(DIR *restrict, struct dirent *restrict, struct dirent **restrict)
-let readdir_r (dir : usize) (entry : out mutable [u64]) (found : out mutable [u64]) : i32
+let readdir_r (dir : usize) (entry : out mutable [u64]) (found : out mutable [u64]) : i32 @threadsafe
   requires folder_open dir
   requires len entry >= 132 && len found >= 1
   ensures len entry = old (len entry) && len found = old (len found)
 = extern "readdir_r"
 
 \ int closedir(DIR *)
-let closedir (dir : usize) : i32
+let closedir (dir : usize) : i32 @threadsafe
   requires folder_open dir
   ensures result >= -1 && result <= 0
 = extern "closedir"
 
 \ int posix_spawn_file_actions_init(posix_spawn_file_actions_t *)
-let posix_spawn_file_actions_init (actions : out mutable [u64]) : i32
+let posix_spawn_file_actions_init (actions : out mutable [u64]) : i32 @threadsafe
   requires len actions >= 16
   ensures len actions = old (len actions)
   ensures result = 0 ==> actions_made actions
 = extern "posix_spawn_file_actions_init"
 
 \ int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *, int, int)
-let posix_spawn_file_actions_adddup2 (actions : inout mutable [u64]) (fd : i32) (newfd : i32) : i32
+let posix_spawn_file_actions_adddup2 (actions : inout mutable [u64]) (fd : i32) (newfd : i32) : i32 @threadsafe
   requires len actions >= 16 && actions_made actions
   ensures len actions = old (len actions) && actions_made actions
 = extern "posix_spawn_file_actions_adddup2"
 
 \ int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t *)
-let posix_spawn_file_actions_destroy (actions : inout mutable [u64]) : i32
+let posix_spawn_file_actions_destroy (actions : inout mutable [u64]) : i32 @threadsafe
   requires len actions >= 16 && actions_made actions
   ensures len actions = old (len actions)
 = extern "posix_spawn_file_actions_destroy"
 
 \ int posix_spawnattr_init(posix_spawnattr_t *)
-let posix_spawnattr_init (attr : out mutable [u64]) : i32
+let posix_spawnattr_init (attr : out mutable [u64]) : i32 @threadsafe
   requires len attr >= 64
   ensures len attr = old (len attr)
   ensures result = 0 ==> attr_made attr
 = extern "posix_spawnattr_init"
 
 \ int posix_spawnattr_destroy(posix_spawnattr_t *)
-let posix_spawnattr_destroy (attr : inout mutable [u64]) : i32
+let posix_spawnattr_destroy (attr : inout mutable [u64]) : i32 @threadsafe
   requires len attr >= 64 && attr_made attr
   ensures len attr = old (len attr)
 = extern "posix_spawnattr_destroy"
 
 \ int posix_spawnp(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const *, char *const *)
-let posix_spawnp (pid : out mutable [i32]) (path : [u8]) (actions : [u64]) (attr : [u64]) (argv : [[u8]]) (envp : [[u8]]) : i32
+let posix_spawnp (pid : out mutable [i32]) (path : [u8]) (actions : [u64]) (attr : [u64]) (argv : [[u8]]) (envp : [[u8]]) : i32 @threadsafe
   requires len pid >= 1 && len path >= 1 && path.[len path - 1] = 0
   requires len actions >= 16 && actions_made actions
   requires len attr >= 64 && attr_made attr
@@ -721,19 +721,19 @@ let posix_spawnp (pid : out mutable [i32]) (path : [u8]) (actions : [u64]) (attr
 = extern "posix_spawnp"
 
 \ __pid_t waitpid(__pid_t, int *, int)
-let waitpid (pid : i32) (status : out mutable [i32]) (options : i32) : i32
+let waitpid (pid : i32) (status : out mutable [i32]) (options : i32) : i32 @threadsafe
   requires len status >= 1
   ensures len status = old (len status)
   ensures result >= -1
 = extern "waitpid"
 
 \ int isatty(int)
-let isatty (fd : i32) : i32
+let isatty (fd : i32) : i32 @threadsafe
   ensures result >= 0 && result <= 1
 = extern "isatty"
 
 \ int * __errno_location(void)
-let errno () : i32 @deref
+let errno () : i32 @deref @threadsafe
   ensures true
 = extern "__errno_location"
 
@@ -742,147 +742,147 @@ let errno () : i32 @deref
    buffer, and a variadic function takes only its named parameters. *)
 
 \ int fstat(int, struct stat *)
-let fstat (fd : i32) (buf : [u8]) : i32
+let fstat (fd : i32) (buf : [u8]) : i32 @threadsafe
 = extern "fstat"
 
 \ int fcntl(int, int, ...)
-let fcntl (fd : i32) (cmd : i32) : i32 @variadic(2)
+let fcntl (fd : i32) (cmd : i32) : i32 @variadic(2) @threadsafe
 = extern "fcntl"
 
 \ int ioctl(int, unsigned long, ...)
-let ioctl (fd : i32) (request : u64) : i32 @variadic(2)
+let ioctl (fd : i32) (request : u64) : i32 @variadic(2) @threadsafe
 = extern "ioctl"
 
 \ int pipe(int *)
-let pipe (pipedes : [u8]) : i32
+let pipe (pipedes : [u8]) : i32 @threadsafe
 = extern "pipe"
 
 \ int dup(int)
-let dup (fd : i32) : i32
+let dup (fd : i32) : i32 @threadsafe
 = extern "dup"
 
 \ int dup2(int, int)
-let dup2 (fd : i32) (fd2 : i32) : i32
+let dup2 (fd : i32) (fd2 : i32) : i32 @threadsafe
 = extern "dup2"
 
 \ __pid_t getpid(void)
-let getpid () : i32
+let getpid () : i32 @threadsafe
 = extern "getpid"
 
 \ int getpagesize(void)
-let getpagesize () : i32
+let getpagesize () : i32 @threadsafe
 = extern "getpagesize"
 
 \ void _exit(int) __attribute__((noreturn))
-let _exit (status : i32) : unit
+let _exit (status : i32) : unit @threadsafe
 = extern "_exit"
 
 \ int posix_spawn(pid_t *restrict, const char *restrict, const posix_spawn_file_actions_t *restrict, const posix_spawnattr_t *restrict, char *const *restrict, char *const *restrict)
-let posix_spawn (pid : [u8]) (path : [u8]) (file_actions : [u8]) (attrp : [u8]) (argv : [[u8]]) (envp : [[u8]]) : i32
+let posix_spawn (pid : [u8]) (path : [u8]) (file_actions : [u8]) (attrp : [u8]) (argv : [[u8]]) (envp : [[u8]]) : i32 @threadsafe
 = extern "posix_spawn"
 
 \ int socket(int, int, int)
-let socket (domain : i32) (type_ : i32) (protocol : i32) : i32
+let socket (domain : i32) (type_ : i32) (protocol : i32) : i32 @threadsafe
 = extern "socket"
 
 \ int socketpair(int, int, int, int *)
-let socketpair (domain : i32) (type_ : i32) (protocol : i32) (fds : [u8]) : i32
+let socketpair (domain : i32) (type_ : i32) (protocol : i32) (fds : [u8]) : i32 @threadsafe
 = extern "socketpair"
 
 \ int bind(int, __CONST_SOCKADDR_ARG, socklen_t)
-let bind (fd : i32) (addr : [u8]) (len_ : u32) : i32
+let bind (fd : i32) (addr : [u8]) (len_ : u32) : i32 @threadsafe
 = extern "bind"
 
 \ int listen(int, int)
-let listen (fd : i32) (n : i32) : i32
+let listen (fd : i32) (n : i32) : i32 @threadsafe
 = extern "listen"
 
 \ int accept(int, __SOCKADDR_ARG, socklen_t *restrict)
-let accept (fd : i32) (addr : [u8]) (addr_len : [u8]) : i32
+let accept (fd : i32) (addr : [u8]) (addr_len : [u8]) : i32 @threadsafe
 = extern "accept"
 
 \ int connect(int, __CONST_SOCKADDR_ARG, socklen_t)
-let connect (fd : i32) (addr : [u8]) (len_ : u32) : i32
+let connect (fd : i32) (addr : [u8]) (len_ : u32) : i32 @threadsafe
 = extern "connect"
 
 \ ssize_t send(int, const void *, size_t, int)
-let send (fd : i32) (buf : [u8]) (n : usize) (flags : i32) : isize
+let send (fd : i32) (buf : [u8]) (n : usize) (flags : i32) : isize @threadsafe
 = extern "send"
 
 \ ssize_t recv(int, void *, size_t, int)
-let recv (fd : i32) (buf : [u8]) (n : usize) (flags : i32) : isize
+let recv (fd : i32) (buf : [u8]) (n : usize) (flags : i32) : isize @threadsafe
 = extern "recv"
 
 \ ssize_t sendto(int, const void *, size_t, int, __CONST_SOCKADDR_ARG, socklen_t)
-let sendto (fd : i32) (buf : [u8]) (n : usize) (flags : i32) (addr : [u8]) (addr_len : u32) : isize
+let sendto (fd : i32) (buf : [u8]) (n : usize) (flags : i32) (addr : [u8]) (addr_len : u32) : isize @threadsafe
 = extern "sendto"
 
 \ ssize_t recvfrom(int, void *restrict, size_t, int, __SOCKADDR_ARG, socklen_t *restrict)
-let recvfrom (fd : i32) (buf : [u8]) (n : usize) (flags : i32) (addr : [u8]) (addr_len : [u8]) : isize
+let recvfrom (fd : i32) (buf : [u8]) (n : usize) (flags : i32) (addr : [u8]) (addr_len : [u8]) : isize @threadsafe
 = extern "recvfrom"
 
 \ int shutdown(int, int)
-let shutdown (fd : i32) (how : i32) : i32
+let shutdown (fd : i32) (how : i32) : i32 @threadsafe
 = extern "shutdown"
 
 \ int setsockopt(int, int, int, const void *, socklen_t)
-let setsockopt (fd : i32) (level : i32) (optname : i32) (optval : [u8]) (optlen : u32) : i32
+let setsockopt (fd : i32) (level : i32) (optname : i32) (optval : [u8]) (optlen : u32) : i32 @threadsafe
 = extern "setsockopt"
 
 \ int getsockopt(int, int, int, void *restrict, socklen_t *restrict)
-let getsockopt (fd : i32) (level : i32) (optname : i32) (optval : [u8]) (optlen : [u8]) : i32
+let getsockopt (fd : i32) (level : i32) (optname : i32) (optval : [u8]) (optlen : [u8]) : i32 @threadsafe
 = extern "getsockopt"
 
 \ int getsockname(int, __SOCKADDR_ARG, socklen_t *restrict)
-let getsockname (fd : i32) (addr : [u8]) (len_ : [u8]) : i32
+let getsockname (fd : i32) (addr : [u8]) (len_ : [u8]) : i32 @threadsafe
 = extern "getsockname"
 
 \ int getpeername(int, __SOCKADDR_ARG, socklen_t *restrict)
-let getpeername (fd : i32) (addr : [u8]) (len_ : [u8]) : i32
+let getpeername (fd : i32) (addr : [u8]) (len_ : [u8]) : i32 @threadsafe
 = extern "getpeername"
 
 \ int poll(struct pollfd *, nfds_t, int)
-let poll (fds : [u8]) (nfds : u64) (timeout : i32) : i32
+let poll (fds : [u8]) (nfds : u64) (timeout : i32) : i32 @threadsafe
 = extern "poll"
 
 \ int nanosleep(const struct timespec *, struct timespec *)
-let nanosleep (requested_time : [u8]) (remaining : [u8]) : i32
+let nanosleep (requested_time : [u8]) (remaining : [u8]) : i32 @threadsafe
 = extern "nanosleep"
 
 \ int clock_gettime(clockid_t, struct timespec *)
-let clock_gettime (clock_id : i32) (tp : [u8]) : i32
+let clock_gettime (clock_id : i32) (tp : [u8]) : i32 @threadsafe
 = extern "clock_gettime"
 
 \ int munmap(void *, size_t)
-let munmap (addr : [u8]) (len_ : usize) : i32
+let munmap (addr : [u8]) (len_ : usize) : i32 @threadsafe
 = extern "munmap"
 
 \ int madvise(void *, size_t, int)
-let madvise (addr : [u8]) (len_ : usize) (advice : i32) : i32
+let madvise (addr : [u8]) (len_ : usize) (advice : i32) : i32 @threadsafe
 = extern "madvise"
 
 \ int accept4(int, __SOCKADDR_ARG, socklen_t *restrict, int)
-let accept4 (fd : i32) (addr : [u8]) (addr_len : [u8]) (flags : i32) : i32
+let accept4 (fd : i32) (addr : [u8]) (addr_len : [u8]) (flags : i32) : i32 @threadsafe
 = extern "accept4"
 
 \ int pipe2(int *, int)
-let pipe2 (pipedes : [u8]) (flags : i32) : i32
+let pipe2 (pipedes : [u8]) (flags : i32) : i32 @threadsafe
 = extern "pipe2"
 
 \ int epoll_create1(int)
-let epoll_create1 (flags : i32) : i32
+let epoll_create1 (flags : i32) : i32 @threadsafe
 = extern "epoll_create1"
 
 \ int epoll_ctl(int, int, int, struct epoll_event *)
-let epoll_ctl (epfd : i32) (op : i32) (fd : i32) (event : [u8]) : i32
+let epoll_ctl (epfd : i32) (op : i32) (fd : i32) (event : [u8]) : i32 @threadsafe
 = extern "epoll_ctl"
 
 \ int epoll_wait(int, struct epoll_event *, int, int)
-let epoll_wait (epfd : i32) (events : [u8]) (maxevents : i32) (timeout : i32) : i32
+let epoll_wait (epfd : i32) (events : [u8]) (maxevents : i32) (timeout : i32) : i32 @threadsafe
 = extern "epoll_wait"
 
 \ int eventfd(unsigned int, int)
-let eventfd (count : u32) (flags : i32) : i32
+let eventfd (count : u32) (flags : i32) : i32 @threadsafe
 = extern "eventfd"
 
 \ long syscall(long, ...)

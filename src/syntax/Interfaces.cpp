@@ -518,6 +518,10 @@ NodePtr importedFunction(const Node &val, const std::string &module,
       // trusted item, so callers' facts from it are trusted (ADR 0098).
       else if (a->kind == N::Attribute && a->text == "trusted")
         item->flags += " trusted";
+      // `@one_task`: it may call a foreign function that is not known to be
+      // safe to call from several tasks (docs/concurrency.md, section 3).
+      else if (a->kind == N::Attribute && a->text == "one_task")
+        item->flags += " one_task";
     }
   qualify(*params, module, members, names);
   qualify(*ret, module, members, names);
@@ -746,6 +750,64 @@ bool hofItem(const Node &item) {
 bool inlinedItem(const Node &item) {
   return genericItem(item) || metaprogramItem(item) || specItem(item) ||
          viewResultItem(item) || hofItem(item);
+}
+
+// Whether a foreign declaration says calls of it may overlap.
+bool threadsafe(const Node &item) {
+  if (item.kids.size() < 2 || item.kids[1]->kids.size() < 2)
+    return false;
+  for (const NodePtr &a : item.kids[1]->kids[1]->kids)
+    if (a->kind == N::Attribute && a->text == "threadsafe")
+      return true;
+  return false;
+}
+
+// Module state (ADR 0120), `let s : mutable t = e`, or a static of a generic
+// type, `let box.cache (t : type) : mutable T = e`: every task shares it.
+bool sharedStateItem(const Node &item) {
+  if (metaprogramItem(item) || item.kids.size() < 4 ||
+      item.kids[1]->kind != N::RetAnnot || item.kids[1]->kids.empty() ||
+      item.kids[1]->kids[0]->kind != N::Annot ||
+      item.kids[1]->kids[0]->kids[0]->text != "mutable")
+    return false;
+  return std::all_of(item.kids[0]->kids.begin(), item.kids[0]->kids.end(),
+                     [](const NodePtr &p) {
+                       return p->kind == N::Param && !p->kids.empty() &&
+                              p->kids[0]->kids.size() > 1 &&
+                              p->kids[0]->kids[1]->kind == N::TypeKind;
+                     });
+}
+
+// The prefix of the function that an operator calls on a type which defines
+// it, as `=` calls `eq_<type>` (ADR 0064); null for any other operator.
+const char *typeOperator(const std::string &op) {
+  static const std::map<std::string, const char *> names = {
+      {"=", "eq"},  {"<>", "eq"}, {"<", "lt"},  {"<=", "le"},
+      {">", "gt"},  {">=", "ge"}, {"+", "add"}, {"-", "sub"},
+      {"*", "mul"}, {"/", "div"}, {"%", "rem"}};
+  auto it = names.find(op);
+  return it == names.end() ? nullptr : it->second;
+}
+
+// Whether `item` is what the operator `op` calls on its first parameter's
+// type: `eq_t (x : t) (y : t)`, or one that an import names `M.eq_t`.
+bool definesOperator(const Node &item, const std::string &op) {
+  const std::string &name = item.text;
+  std::string prefix = op + "_";
+  size_t at =
+      name.compare(0, prefix.size(), prefix) == 0 ? 0 : name.find("." + prefix);
+  if (at == std::string::npos)
+    return false;
+  auto last = [](const std::string &s) { return s.substr(s.rfind('.') + 1); };
+  std::string type = last(name.substr(name.find(prefix, at) + prefix.size()));
+  return std::any_of(item.kids[0]->kids.begin(), item.kids[0]->kids.end(),
+                     [&](const NodePtr &p) {
+                       return containsNode(*p, [&](const Node &n) {
+                         return (n.kind == N::TypeName ||
+                                 n.kind == N::TypeInst) &&
+                                last(n.text) == type;
+                       });
+                     });
 }
 
 // The names an item uses, as names and as types.
@@ -1093,12 +1155,15 @@ void qualifyNames(Node &n, const ImportNames &names) {
 
 }  // namespace
 
-std::map<std::string, std::string> trustedContracts(const Node &resolved) {
+// What trustedContracts looks for (`oneTask` false), or oneTaskFunctions: the
+// two follow the same uses from different functions.
+static std::map<std::string, std::string> reaching(const Node &resolved,
+                                                   bool oneTask) {
   // The theories whose axioms no model proved: a local one with axioms and
   // no `let model`, or an import its interface marks `@trusted`.
   std::set<std::string> theories;
   for (const NodePtr &item : resolved.kids) {
-    if (item->kind != N::Theory)
+    if (item->kind != N::Theory || oneTask)
       continue;
     if (hasWord(item->flags, "imported")) {
       if (hasWord(item->flags, "trusted"))
@@ -1156,14 +1221,20 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
   std::map<std::string, std::set<std::string>> uses;
   std::vector<std::string> walkers;
   std::map<std::string, std::set<std::string>> constrained;
+  std::map<std::string, std::set<std::string>> operators;
   for (const Node *item : defs) {
     std::string &w = why[keyOf(*item)];
-    if (w.empty() && hasWord(item->flags, "trusted"))
+    if (oneTask && hasWord(item->flags, "one_task"))
+      w = cat("'", item->text, "', which its module keeps to one task");
+    if (oneTask && w.empty() && sharedStateItem(*item))
+      w = cat("the module state '", item->text, "'");
+    if (!oneTask && w.empty() && hasWord(item->flags, "trusted"))
       w = cat("the contract of '", item->text, "', which its module trusts");
     if (w.empty() && item->kids.size() > 3) {
       const Node &body = *item->kids[3];
       if (body.kind == N::Apply && !body.kids.empty() &&
-          body.kids[0]->kind == N::Name && body.kids[0]->text == "extern")
+          body.kids[0]->kind == N::Name && body.kids[0]->text == "extern" &&
+          !(oneTask && (specItem(*item) || threadsafe(*item))))
         w = cat("the extern '", item->text, "'");
     }
     // A generic's proof over sorts takes its concepts' laws and
@@ -1179,7 +1250,7 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
             p->kids[0]->kids[2]->kind != N::None)
           namesIn(*p->kids[0]->kids[2], constrained[keyOf(*item)]);
     preorder(*item, [&](const Node &n) {
-      if (!w.empty())
+      if (!w.empty() || oneTask)
         return false;
       // A lowering may not be proved to refine the body (ADR 0065).
       if (n.kind == N::Attribute && n.text == "lower") {
@@ -1198,6 +1269,12 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
       return true;
     });
     namesIn(*item, uses[keyOf(*item)]);
+    preorder(*item, [&](const Node &n) {
+      if (n.kind == N::Binary)
+        if (const char *op = typeOperator(n.text))
+          operators[keyOf(*item)].insert(op);
+      return true;
+    });
     // A walk over a container, `for x in m`, calls the functions that m's
     // type's module gives it (ADR 0105), which its text never names.
     if (containsNode(*item, [](const Node &n) {
@@ -1211,6 +1288,17 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
   auto baseOf = [](const std::string &name) {
     return name.substr(name.rfind('.') + 1);
   };
+  // `x = y` on a type of the program calls its `eq_<type>` (#1791). The
+  // operands' types are not known here, so an operator uses the function
+  // of every type that defines it.
+  auto operatorUses = [&](const std::string &key, const std::string &op) {
+    for (const Node *item : defs)
+      if (definesOperator(*item, op))
+        uses[key].insert(item->text);
+  };
+  for (const auto &[key, ops] : operators)
+    for (const std::string &op : ops)
+      operatorUses(key, op);
   // m's type is not known here, so a walk uses every definition of each
   // walk function, local or imported: never fewer than it calls (#1047).
   for (const std::string &key : walkers)
@@ -1323,13 +1411,30 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
   // One that a metaprogram quotes counts only if this program may run that
   // metaprogram: if any text outside the metaprograms, or in one it runs,
   // is its name. An interface's entry or an import only lists it.
-  auto derives = [](const Node &item) {
-    return containsNode(item, [](const Node &n) {
+  // The prelude's own derives call nothing but a type's operators, so what
+  // they make may be called from any task if those may.
+  std::multimap<std::string, const Node *> metas;
+  std::set<std::string> metaNames;
+  for (const NodePtr &item : resolved.kids)
+    if (metaprogramItem(*item))
+      metaNames.insert(baseOf(item->text));
+  auto preludeDerive = [&](const Node &derive) {
+    static const std::set<std::string> names = {"eq", "ord", "add", "scale",
+                                                "bounds"};
+    return !derive.kids.empty() &&
+           std::all_of(derive.kids.begin(), derive.kids.end(),
+                       [&](const NodePtr &k) {
+                         return k->kind == N::Name && names.count(k->text) &&
+                                !metaNames.count("derive_" + k->text);
+                       });
+  };
+  auto derives = [&](const Node &item) {
+    return containsNode(item, [&](const Node &n) {
       return (n.kind == N::TypeValue && n.kids.size() > 3) ||
-             (n.kind == N::Attribute && n.text == "derive");
+             (n.kind == N::Attribute && n.text == "derive" &&
+              !(oneTask && preludeDerive(n)));
     });
   };
-  std::multimap<std::string, const Node *> metas;
   std::vector<const Node *> run;
   for (const NodePtr &item : resolved.kids)
     if (metaprogramItem(*item))
@@ -1353,33 +1458,58 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
       return true;
     });
   }
-  if (derived)
-    for (const NodePtr &item : resolved.kids) {
-      if (item->kind != N::LetItem || metaprogramItem(*item))
-        continue;
-      std::string &w = why[item->text];
-      // Its lambdas are its own, and their bodies are read here too. A
-      // parameter may be a function that a metaprogram made, so a call of
-      // one counts.
-      std::set<std::string> local;
-      preorder(*item, [&](const Node &n) {
-        if (n.kind == N::LetIn && n.kids.size() > 3 &&
-            n.kids[3]->kind == N::Lambda)
-          local.insert(n.text);
-        return true;
-      });
-      preorder(*item, [&](const Node &n) {
-        if (!w.empty())
-          return false;
-        if (n.kind == N::Apply && !n.kids.empty() &&
-            n.kids[0]->kind == N::Name && n.kids[0]->flags.empty() &&
-            !why.count(n.kids[0]->text) && !local.count(n.kids[0]->text) &&
-            !isCoreBuiltin(n.kids[0]->text) &&
-            !isBuiltinTypeName(n.kids[0]->text))
-          w = cat("'", n.kids[0]->text, "', which a metaprogram may make");
-        return true;
-      });
-    }
+  // The first function an item calls that the program does not define. Its
+  // lambdas are its own, and their bodies are read too. A parameter may be a
+  // function that a metaprogram made, so a call of one counts.
+  auto undefinedCall = [&](const Node &item) {
+    std::set<std::string> local;
+    preorder(item, [&](const Node &n) {
+      if (n.kind == N::LetIn && n.kids.size() > 3 &&
+          n.kids[3]->kind == N::Lambda)
+        local.insert(n.text);
+      return true;
+    });
+    std::string found;
+    preorder(item, [&](const Node &n) {
+      if (!found.empty())
+        return false;
+      if (n.kind == N::Apply && !n.kids.empty() && n.kids[0]->kind == N::Name &&
+          n.kids[0]->flags.empty() && !why.count(n.kids[0]->text) &&
+          !local.count(n.kids[0]->text) && !isCoreBuiltin(n.kids[0]->text) &&
+          !isBuiltinTypeName(n.kids[0]->text))
+        found = n.kids[0]->text;
+      return true;
+    });
+    return found;
+  };
+  // Whether a metaprogram of the program may define the operator `op` of a
+  // type, under a name it computes: `concat "eq_" (name t)`.
+  auto metaMakes = [&](const std::string &op) {
+    return std::any_of(
+        resolved.kids.begin(), resolved.kids.end(), [&](const NodePtr &item) {
+          return metaprogramItem(*item) &&
+                 containsNode(*item, [&](const Node &n) {
+                   return n.kind == N::StringLit &&
+                          n.text.find(op + "_") != std::string::npos;
+                 });
+        });
+  };
+  for (const NodePtr &item : resolved.kids) {
+    if (item->kind != N::LetItem || metaprogramItem(*item))
+      continue;
+    std::string call = undefinedCall(*item);
+    // `eq_t`, made by @derive(eq), compares t's fields.
+    if (!call.empty())
+      operatorUses(keyOf(*item), "eq");
+    std::string &w = why[item->text];
+    if (!derived || !w.empty())
+      continue;
+    if (!call.empty())
+      w = cat("'", call, "', which a metaprogram may make");
+    for (const std::string &op : operators[keyOf(*item)])
+      if (w.empty() && metaMakes(op))
+        w = cat("'", op, "_...', which a metaprogram may make");
+  }
   for (bool changed = true; changed;) {
     changed = false;
     for (auto &[name, used] : uses) {
@@ -1392,7 +1522,7 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
           if (!w.empty() || key == name || it == why.end() ||
               it->second.empty())
             continue;
-          w = cat("the contract of '", u, "'");
+          w = cat(oneTask ? "'" : "the contract of '", u, "'");
           changed = true;
         }
     }
@@ -1426,6 +1556,14 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
     }
   }
   return out;
+}
+
+std::map<std::string, std::string> trustedContracts(const Node &resolved) {
+  return reaching(resolved, /*oneTask=*/false);
+}
+
+std::map<std::string, std::string> oneTaskFunctions(const Node &resolved) {
+  return reaching(resolved, /*oneTask=*/true);
 }
 
 namespace {
@@ -1599,6 +1737,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                    Diagnostics &diags, const EmbedOptions *embeds,
                    const std::map<std::string, std::string> *trusted,
                    std::string_view file, const ModuleInit *init,
+                   const std::map<std::string, std::string> *oneTask,
                    const std::vector<NodePtr> *generated) {
   std::vector<InterfaceArtifact> out;
   const Node *header = nullptr;
@@ -1768,13 +1907,16 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       if (k->kids.size() > 1 && k->kids[1]->kind == N::Attrs)
         for (const NodePtr &a : k->kids[1]->kids)
           if (a->kind == N::Attribute &&
-              (a->text == "trusted" || a->text == "initialised"))
+              (a->text == "trusted" || a->text == "initialised" ||
+               a->text == "one_task"))
             diags.error(a->loc, cat("in an interface, write 'let ", k->text,
                                     "' without @", a->text,
                                     "; piac --emit=interface records it"));
       std::string marks;
       if (trusted && trusted->count(k->text))
         marks += " @trusted";
+      if (oneTask && oneTask->count(k->text))
+        marks += " @one_task";
       // The modules it needs initialised (ADR 0033), so an importer's init
       // that calls it is ordered after them.
       if (init)

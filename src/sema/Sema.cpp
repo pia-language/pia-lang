@@ -1277,6 +1277,10 @@ mlir::Type functionReferenceType(const Node &arrow, TypeResolver &types,
                          "no modifiers yet (ADR 0071)");
       return {};
     }
+    // `() -> t` takes nothing, as `let f () : t` does.
+    if (cur == &arrow && isUnitDomain(d) &&
+        cur->kids[1]->kind != NodeKind::ArrowType)
+      continue;
     mlir::Type t = types.resolve(*d.kids[1]);
     if (!t)
       return {};
@@ -2075,6 +2079,11 @@ bool isTypeParam(const Node &p) {
   return p.kind == NodeKind::Param && !p.kids.empty() &&
          p.kids[0]->kind == NodeKind::Annot &&
          p.kids[0]->kids[1]->kind == NodeKind::TypeKind;
+}
+
+bool isUnitDomain(const Node &domain) {
+  return domain.text.empty() && domain.kids.size() > 1 &&
+         domain.kids[1]->kind == NodeKind::UnitType;
 }
 
 bool isFunctionParam(const Node &p) {

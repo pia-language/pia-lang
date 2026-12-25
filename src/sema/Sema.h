@@ -570,6 +570,9 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
 // Whether a parameter is a type parameter: `(t : type)`.
 bool isTypeParam(const syntax::Node &param);
 
+// Whether a function type's domain is `()`: `() -> t` takes nothing.
+bool isUnitDomain(const syntax::Node &domain);
+
 // Whether a parameter has a function type: `(p : u8 -> bool)` (ADR 0044).
 bool isFunctionParam(const syntax::Node &param);
 
