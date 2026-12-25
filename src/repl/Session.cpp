@@ -1013,6 +1013,10 @@ struct Session::Impl {
   // The digests of the other functions of those cells: what the known proofs
   // may rest on and that has no proof of its own here, or not a whole one.
   std::map<std::string, std::string> restsOn;
+  // The definitions whose slots point at code that is as good as those
+  // proofs, each with the engine that holds it: a cell that runs one calls
+  // that code. Only code no task may run, which does not count its calls.
+  std::map<std::string, std::shared_ptr<mlir::ExecutionEngine>> codeOf;
 
   // State (ADR 0031, "State"): each state's storage, which compiled code
   // reaches as `__pia_state_<name>`, and the states each definition takes.
@@ -2142,7 +2146,7 @@ struct Session::Impl {
       engine =
           options.run ? compile(*module, defs, r, mlirErrors, true) : nullptr;
       std::vector<std::string> busy;
-      if (!engine || !install(engine, defs, quiet, busy)) {
+      if (!engine || !install(engine, defs, quiet, busy, true)) {
         std::vector<std::string> changed, callers;
         std::string why;
         for (const auto &[n, w] : refinesWhy) {
@@ -2292,7 +2296,7 @@ struct Session::Impl {
             std::vector<std::string> busy;
             if (!engine)
               return;
-            install(engine, defs, {}, busy);
+            install(engine, defs, {}, busy, live);
           }
           // A state this cell defines starts at its initial value.
           for (const std::string &st : cellStates) {
@@ -2417,14 +2421,24 @@ struct Session::Impl {
 
   // Compiles the verified module into a new JIT engine whose calls between
   // `defs` go through their slots and gates. With `roots`, the engine holds
-  // only what those symbols reach. Null if it cannot be compiled.
+  // only what those symbols reach and an earlier cell did not compile. Null
+  // if it cannot be compiled.
   std::shared_ptr<mlir::ExecutionEngine>
   compile(mlir::ModuleOp module, const std::set<std::string> &defs,
           CellResult &r, std::vector<Event> &mlirErrors, bool gated,
           const std::set<std::string> *roots = nullptr) {
     bool lowered = lowerForJit(module);
-    if (lowered && roots)
+    if (lowered && roots) {
+      for (const auto &entry : codeOf)
+        if (auto f = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(
+                kInternalPrefix + entry.first);
+            f && !f.isExternal()) {
+          f.getBody().dropAllReferences();
+          f.getBody().getBlocks().clear();
+          f.setLinkage(mlir::LLVM::Linkage::External);
+        }
       keepReachable(module, *roots);
+    }
     if (!lowered || mlir::failed(callThroughSlots(module, defs, gated)) ||
         mlir::failed(addThunks(module, pendingThunks))) {
       for (Event &e : mlirErrors)
@@ -2517,6 +2531,11 @@ struct Session::Impl {
       };
       for (const auto &[n, slot] : slots)
         add(kSlotPrefix + n, slot.get());
+      for (const auto &entry : codeOf)
+        if (auto f = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(
+                kInternalPrefix + entry.first);
+            f && f.isExternal())
+          add(kInternalPrefix + entry.first, slots[entry.first]->load());
       for (const auto &[n, gate] : gates)
         add(kGatePrefix + n, gate.get());
       for (const auto &[n, st] : stateSlots)
@@ -2583,6 +2602,7 @@ struct Session::Impl {
   void forgetProofs() {
     known.clear();
     restsOn.clear();
+    codeOf.clear();
   }
 
   // Puts the known functions in the place of the same ones in `module`, and
@@ -2913,7 +2933,7 @@ struct Session::Impl {
   bool install(const std::shared_ptr<mlir::ExecutionEngine> &engine,
                const std::set<std::string> &defs,
                const std::set<std::string> &quiet,
-               std::vector<std::string> &busy) {
+               std::vector<std::string> &busy, bool gated) {
     std::map<std::string, void *> code;
     for (const std::string &n : defs) {
       llvm::Expected<void *> fp = engine->lookup(kInternalPrefix + n);
@@ -2954,8 +2974,13 @@ struct Session::Impl {
       }
       std::this_thread::yield();
     }
-    for (const auto &[n, fp] : code)
+    if (gated)
+      codeOf.clear();
+    for (const auto &[n, fp] : code) {
       slots[n]->store(fp, std::memory_order_release);
+      if (!gated)
+        codeOf.emplace(n, engine);
+    }
     for (Gate *g : held)
       g->blocked.store(0, std::memory_order_seq_cst);
     reapEngines();
