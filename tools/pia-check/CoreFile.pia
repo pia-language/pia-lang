@@ -1,0 +1,271 @@
+(* Pia.Check.CoreFile: reads a core file, what `piac --core-file=<file>`
+   writes of a module it has verified (ADR 0122, amendment 1): each
+   function's core operations and the goals each one raised.
+   docs/verifier.md, "The core file", gives the layout.
+
+   `read` is proved to accept only tables whose every index is in range, so
+   the checker over them (Pia.Check.Coverage) needs no test of its own, and
+   every entry is the word of the file that the layout puts there. It
+   trusts piac that a name is listed once: two spellings of one name would
+   be two names. *)
+module Pia.Check.CoreFile : Reader
+
+interface Reader = sig
+  (** The tables. A function's operations, and an operation's goals, start
+      where those of the row before end. A name is an index into `class`,
+      which says what it means to the rules. *)
+  let core = type {
+    fname : [u32]; how : [u32]; fend : [u32];
+    oname : [u32]; parent : [u32]; callee : [u32]; oend : [u32];
+    kind : [u32]; status : [u32];
+    class : [u8]
+  }
+  (** Where row i's rows of the next table start. *)
+  let spec first : (ends : [u32]) -> (i : usize) -> usize
+    requires i <= len ends
+  (** Whether the rows that end at `ends` are the n rows of a table. *)
+  let spec rising : (ends : [u32]) -> (n : usize) -> bool
+  let spec below : (xs : [u32]) -> (n : usize) -> bool
+  (** Every index in the tables is in range. *)
+  let spec shaped : (c : core) -> bool
+  (** The big-endian word at byte k. *)
+  let spec word : (b : [u8]) -> (k : usize) -> u32
+    requires k + 4 <= len b
+  (** The counts at the start of a file: names, functions, operations and
+      goals. *)
+  let counts = type { names : usize; fns : usize; ops : usize; goals : usize }
+    where names <= 0xffff_ffff && fns <= 0xffff_ffff && ops <= 0xffff_ffff && goals <= 0xffff_ffff
+  (** How many words the tables take. *)
+  let spec size : (n : counts) -> usize
+  (** Whether c is the n words of w from `from`. *)
+  let spec column : (c : [u32]) -> (w : [u32]) -> (from : usize) -> (n : usize) -> bool
+  (** The counts of the file b, or Err when it is no core file of this
+      format or is cut short. *)
+  let start : (b : [u8]) -> result counts unit
+    ensures (match result with | Ok n -> 24 + 4 * size n <= len b | Err -> true)
+  (** The tables, as views of the file's words. *)
+  let tables : (n : counts) -> (w : [u32]) -> (class : [u8]) -> core
+    requires len w = size n && len class = n.names
+    ensures len result.fname = n.fns && len result.how = n.fns && len result.fend = n.fns
+    ensures len result.oname = n.ops && len result.parent = n.ops && len result.callee = n.ops && len result.oend = n.ops
+    ensures len result.kind = n.goals && len result.status = n.goals
+    ensures column result.fname w 0 n.fns
+    ensures column result.how w n.fns n.fns
+    ensures column result.fend w (3 * n.fns) n.fns
+    ensures column result.oname w (4 * n.fns) n.ops
+    ensures column result.parent w (4 * n.fns + n.ops) n.ops
+    ensures column result.callee w (4 * n.fns + 2 * n.ops) n.ops
+    ensures column result.oend w (4 * n.fns + 3 * n.ops) n.ops
+    ensures column result.kind w (4 * n.fns + 4 * n.ops) n.goals
+    ensures column result.status w (4 * n.fns + 4 * n.ops + n.goals) n.goals
+    ensures len result.class = n.names && (forall (s in 0 .. n.names). result.class.[s] = class.[s])
+  (** The bytes where the names' text starts. *)
+  let spec text : (n : counts) -> usize
+  (** Reads the words and the names' meanings of the file b. False when an
+      index is out of range. *)
+  let read : (b : [u8]) -> (n : counts) -> (w : inout mutable [u32]) -> (class : inout mutable [u8]) -> bool
+    requires text n <= len b && len w = size n && len class = n.names
+    ensures len w = size n && len class = n.names
+    ensures forall (i in 0 .. len w). w.[i] = word b (24 + 4 * i)
+  (** Whether every index in the tables is in range. *)
+  let in_shape : (c : core) -> bool
+    requires len c.how = len c.fname && len c.fend = len c.fname
+    requires len c.parent = len c.oname && len c.callee = len c.oname && len c.oend = len c.oname
+    requires len c.status = len c.kind && len c.oname <= 0xffff_ffff && len c.fname <= 0xffff_ffff
+    ensures result ==> shaped c
+end
+
+let spec same (a : [u8]) (b : [u8]) : bool @opaque =
+  len a = len b && (forall (i in 0 .. len a). a.[i] = b.[i])
+
+let equal (a : [u8]) (b : [u8]) : bool
+  ensures result = same a b
+with same
+= if len a <> len b then false
+  else (
+    let ok : mutable bool = true in
+    for i in 0 .. len a
+      invariant ok = (forall (j in 0 .. i). a.[j] = b.[j])
+    do ok <- ok && a.[i] = b.[i] done;
+    ok)
+
+(* Writes `class_of`, the number of the row whose text a name is or 0 for
+   none, and `classify`, which computes it. The parameter is spliced in, as
+   a name in a quote is renamed and the interface states this one. *)
+let meta classes (rows : list) : list =
+  let x = "name" in
+  let chain = let (test) => fold (let (rest) (row) =>
+    let bs = bytes (nth row 1) in
+    let n = length bs in
+    let k = nth row 0 in
+    `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest )) `( 0 ) (reverse rows) in
+  [ `( let spec class_of ($x : [u8]) : u8 @opaque = $(chain "same") );
+    `( let classify ($x : [u8]) : u8 ensures $!result = class_of $x with class_of = $(chain "equal") ) ]
+
+classes [
+  [ 1; "pia_contract.requires" ];
+  [ 2; "pia_contract.ensures" ];
+  [ 3; "pia_contract.invariant" ];
+  [ 4; "pia_contract.decreases" ];
+  [ 5; "pia_contract.assert" ];
+  [ 6; "pia_contract.obligation" ];
+  [ 7; "pia.abort" ];
+  [ 8; "func.call" ];
+  [ 9; "pia_contract.forall" ];
+  [ 10; "pia_contract.exists" ];
+  [ 11; "main" ] ]
+
+let spec word (b : [u8]) (k : usize) : u32 @opaque
+= let b0 : u32 = b.[k] in
+  let b1 : u32 = b.[k + 1] in
+  let b2 : u32 = b.[k + 2] in
+  let b3 : u32 = b.[k + 3] in
+  b0 * 0x100_0000 + b1 * 0x1_0000 + b2 * 0x100 + b3
+
+let read_word (b : [u8]) (k : usize) : u32
+  requires k + 4 <= len b
+  ensures result = word b k
+with word
+= let b0 : u32 = b.[k] in
+  let b1 : u32 = b.[k + 1] in
+  let b2 : u32 = b.[k + 2] in
+  let b3 : u32 = b.[k + 3] in
+  b0 * 0x100_0000 + b1 * 0x1_0000 + b2 * 0x100 + b3
+
+let words (b : [u8]) (w : inout mutable [u32]) : unit
+  requires 24 + 4 * len w <= len b && len w <= 0xffff_ffff_ffff
+  ensures len w = old (len w) && (forall (i in 0 .. len w). w.[i] = word b (24 + 4 * i))
+= for i in 0 .. len w
+    invariant len w = old (len w) && (forall (j in 0 .. i). w.[j] = word b (24 + 4 * j))
+  do w.[i] <- read_word b (24 + 4 * i)
+  done
+
+let spec first (ends : [u32]) (i : usize) : usize
+= if i = 0 then 0 else ends.[i - 1]
+
+let spec rising (ends : [u32]) (n : usize) : bool =
+  (forall (i in 0 .. len ends). first ends i <= ends.[i] && ends.[i] <= n) &&
+  first ends (len ends) = n
+
+let spec below (xs : [u32]) (n : usize) : bool = forall (i in 0 .. len xs). xs.[i] < n
+
+let spec shaped (c : core) : bool =
+  len c.how = len c.fname && len c.fend = len c.fname &&
+  len c.parent = len c.oname && len c.callee = len c.oname && len c.oend = len c.oname &&
+  len c.status = len c.kind &&
+  below c.fname (len c.class) && below c.oname (len c.class) && below c.callee (len c.class) &&
+  rising c.fend (len c.oname) && rising c.oend (len c.kind) &&
+  len c.oname <= 0xffff_ffff && len c.fname <= 0xffff_ffff
+
+let spec size (n : counts) : usize = 4 * n.fns + 4 * n.ops + 3 * n.goals + n.names
+
+let start (b : [u8]) : result counts unit
+= let magic : [u8; 8] = [0x50; 0x49; 0x41; 0x43; 0x4F; 0x52; 0; 1] in
+  if len b < 24 then Err
+  else if equal b.[0 .. 8] magic = false then Err
+  else (
+    let names : usize = read_word b 8 in
+    let fns : usize = read_word b 12 in
+    let ops : usize = read_word b 16 in
+    let goals : usize = read_word b 20 in
+    if 24 + 4 * (4 * fns + 4 * ops + 3 * goals + names) <= len b
+    then Ok { names = names; fns = fns; ops = ops; goals = goals }
+    else Err)
+
+let spec column (c : [u32]) (w : [u32]) (from : usize) (n : usize) : bool @opaque =
+  len c = n && from <= len w && n <= len w - from && (forall (i in 0 .. n). c.[i] = w.[from + i])
+
+let lemma is_column (w : [u32]) (from : usize) (n : usize) : unit
+  requires from <= len w && n <= len w - from
+  ensures column w.[from .. from + n] w from n
+with column
+= ()
+
+let tables (n : counts) (w : [u32]) (class : [u8]) : core
+= let f = n.fns in
+  let o = 4 * n.fns in
+  let g = o + 4 * n.ops in
+  is_column w 0 f;
+  is_column w f f;
+  is_column w (3 * f) f;
+  is_column w o n.ops;
+  is_column w (o + n.ops) n.ops;
+  is_column w (o + 2 * n.ops) n.ops;
+  is_column w (o + 3 * n.ops) n.ops;
+  is_column w g n.goals;
+  is_column w (g + n.goals) n.goals;
+  { fname = w.[0 .. f];
+    how = w.[f .. f + f];
+    fend = w.[3 * f .. 3 * f + f];
+    oname = w.[o .. o + n.ops];
+    parent = w.[o + n.ops .. o + n.ops + n.ops];
+    callee = w.[o + 2 * n.ops .. o + 2 * n.ops + n.ops];
+    oend = w.[o + 3 * n.ops .. o + 3 * n.ops + n.ops];
+    kind = w.[g .. g + n.goals];
+    status = w.[g + n.goals .. g + n.goals + n.goals];
+    class = class }
+
+let all_below (xs : [u32]) (n : usize) : bool
+  ensures result = below xs n
+= let ok : mutable bool = true in
+  for i in 0 .. len xs
+    invariant ok = (forall (j in 0 .. i). xs.[j] < n)
+  do ok <- ok && xs.[i] < n done;
+  ok
+
+let all_rising (ends : [u32]) (n : usize) : bool
+  ensures result ==> rising ends n
+= let ok : mutable bool = true in
+  let last : mutable usize = 0 in
+  for i in 0 .. len ends
+    invariant last = first ends i
+    invariant ok ==> (forall (j in 0 .. i). first ends j <= ends.[j] && ends.[j] <= n)
+  do
+    let e : usize = ends.[i] in
+    ok <- ok && last <= e && e <= n;
+    last <- e
+  done;
+  ok && last = n
+
+let in_shape (c : core) : bool
+= let n = len c.class in
+  all_below c.fname n && all_below c.oname n && all_below c.callee n &&
+  all_rising c.fend (len c.oname) && all_rising c.oend (len c.kind)
+
+let spec text (n : counts) : usize = 24 + 4 * size n
+
+(* What the name that is bytes lo to hi of `names` means, or 255 when it is
+   not in them. *)
+let spec meaning (names : [u8]) (lo : usize) (hi : usize) : u8 @opaque =
+  if lo <= hi && hi <= len names then class_of names.[lo .. hi] else 255
+
+let mean (names : [u8]) (lo : usize) (hi : usize) : u8
+  ensures result = meaning names lo hi
+with meaning
+= if lo <= hi && hi <= len names then classify names.[lo .. hi] else 255
+
+(* Fills `class` with what each name means, the bytes of `names` that end at
+   its place in `ends`; false when a name is not in them. *)
+let classify_all (names : [u8]) (ends : [u32]) (class : inout mutable [u8]) : bool
+  requires len class = len ends
+  ensures len class = len ends
+  ensures forall (s in 0 .. len ends). class.[s] = meaning names (first ends s) ends.[s]
+  ensures result = (forall (s in 0 .. len ends). class.[s] <> 255)
+= let ok : mutable bool = true in
+  let last : mutable usize = 0 in
+  for s in 0 .. len ends
+    invariant len class = len ends && last = first ends s
+    invariant forall (r in 0 .. s). class.[r] = meaning names (first ends r) ends.[r]
+    invariant ok = (forall (r in 0 .. s). class.[r] <> 255)
+  do
+    let k = mean names last ends.[s] in
+    class.[s] <- k;
+    ok <- ok && k <> 255;
+    last <- ends.[s]
+  done;
+  ok
+
+let read (b : [u8]) (n : counts) (w : inout mutable [u32]) (class : inout mutable [u8]) : bool
+= words b w;
+  let e = 4 * n.fns + 4 * n.ops + 3 * n.goals in
+  classify_all b.[24 + 4 * (e + n.names) .. len b] w.[e .. e + n.names] class

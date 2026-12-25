@@ -1,0 +1,61 @@
+(* `defer?` (#109, ADR 0028): every cleanup that can fail is accounted for,
+   and one that nothing could answer for is an error.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let io = type | Missing | Full
+let shut = type | Lost of u8
+let file = type { id : u8 } @linear
+let open_it (id : u8) : result file io =
+  if id = 0 then Err Missing else Ok { id = id }
+let write (f : borrowed inout mutable file) (x : u8) : result unit io =
+  if x < 200 then Ok () else Err Full
+let close (f : moved file) : result unit shut =
+  let { id } = f in if id > 9 then Err (Lost id) else Ok ()
+let note (x : u8) : unit = ()
+
+(* A file is live across the '?', and only a 'defer?' closes it on both
+   ways out.
+   CHECK: defer_fallible_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'f' has the @linear type file, so it must be consumed on every path out of its scope, by passing it as 'moved' or returning it; it is consumed on only some paths
+*)
+let no_cleanup (id : u8) (x : u8) : result u8 io =
+  let f : mutable file = open_it id? in
+  write f x?;
+  (match close f with | Ok -> Ok 1 | Err _ -> Ok 2)
+
+(* CHECK: defer_fallible_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: a scope with a 'defer?' ends with 'Err' when a cleanup fails, so 'plain_error' must return 'result t (cleanup_error io c)'
+*)
+let plain_error (id : u8) : result u8 io =
+  let f = open_it id? in
+  defer? close f; Ok 1
+
+(* CHECK: defer_fallible_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: a scope with a 'defer?' ends with 'Err' when a cleanup fails, so 'no_result' must return 'result t (cleanup_error e c)'
+*)
+let no_result (id : u8) : u8 =
+  let f : file = { id = id } in
+  defer? close f; 1
+
+(* CHECK: defer_fallible_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: the errors of 'wrong_error' keep a failed cleanup as io, but this scope's 'defer?' fails with shut
+*)
+let wrong_error (id : u8) : result u8 (cleanup_error io io) =
+  let f = open_it id? in
+  defer? close f; Ok 1
+
+(* CHECK: defer_fallible_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: the errors of 'one_of_two' keep a failed cleanup as shut, but this scope has 2 'defer?'s: write a tuple of their results, in the order they run, the last registered first
+*)
+let one_of_two (id : u8) : result u8 (cleanup_error io shut) =
+  let f : file = { id = id } in let g : file = { id = id } in
+  defer? close g; defer? close f;
+  Ok 1
+
+(* CHECK: defer_fallible_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: this exit can raise Cleanup, which no arm of the handler at
+*)
+let no_arm (id : u8) : u8 =
+  (let f = open_it id? in defer? close f; 1 handle | Failed _ -> 2)
+
+(* CHECK: defer_fallible_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: a 'defer?' in a loop body needs a 'handle' on that body
+*)
+let looped (n : u8) : result unit (cleanup_error io shut) =
+  for i in 0..n do
+    let f : file = { id = i } in defer? close f; note i
+  done; Ok ()

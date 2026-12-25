@@ -59,6 +59,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                    Diagnostics &diags, const EmbedOptions *embeds = nullptr,
                    const std::map<std::string, std::string> *trusted = nullptr,
                    std::string_view file = {}, const ModuleInit *init = nullptr,
+                   const std::map<std::string, std::string> *oneTask = nullptr,
                    const std::vector<NodePtr> *generated = nullptr);
 
 // Whether an interface of `program`, as parsed, lists a function exported
@@ -78,6 +79,13 @@ bool needsGenerated(const Node &program);
 // interfaceArtifacts marks each exported function listed here `@trusted`,
 // so importers know which callee `ensures` they may optimise from.
 std::map<std::string, std::string> trustedContracts(const Node &resolved);
+
+// The functions of `resolved` that may call a foreign function not declared
+// `@threadsafe`, or that may use module state, each with what it names to get
+// there, found the same way.
+// interfaceArtifacts marks each exported one `@one_task`, so an importer's
+// spread may not call it (docs/concurrency.md, section 3).
+std::map<std::string, std::string> oneTaskFunctions(const Node &resolved);
 
 // What `piac --emit=imports` prints, one item a line, for a build tool to
 // order modules by (ADR 0138): `module M` if the program names itself, then

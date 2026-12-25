@@ -145,7 +145,11 @@ struct Rewriter {
   NodePtr param(const StateDecl &d) const {
     NodePtr p = makeNode(NodeKind::Param, d.loc, d.name);
     NodePtr a = makeNode(NodeKind::Annot, d.loc);
-    a->add(makeNode(NodeKind::Modifiers, d.loc, "borrowed inout mutable"));
+    // Marked, so a function that uses state is told from one that takes a
+    // buffer (sema::usesState).
+    Node *mods =
+        a->add(makeNode(NodeKind::Modifiers, d.loc, "borrowed inout mutable"));
+    mods->flags = "state";
     NodePtr arr = makeNode(NodeKind::ArrayType, d.loc);
     arr->add(syntax::clone(*d.type));
     arr->add(makeNode(NodeKind::IntLit, d.loc, "1"));

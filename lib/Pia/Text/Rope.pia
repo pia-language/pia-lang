@@ -295,7 +295,7 @@ interface Ropes = sig
     ensures n <= start s c
   (** The leaves before the last are below n. *)
   let lemma under : (s : int{12..30}) -> (n : usize) -> (c : usize) -> unit
-    requires n <= 281474976710656 && c > 0
+    requires n <= 281474976710656 && c > 0 && c <= 16777216
     requires c = (n + (width s) - 1) >> s
     ensures (start s (c - 1)) < n
   (** Fills the last leaf's room from w. *)

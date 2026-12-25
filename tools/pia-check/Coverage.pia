@@ -1,0 +1,284 @@
+(* Pia.Check.Coverage: the coverage rules of contracts (ADR 0122, amendment
+   1). A function that is settled by its own goals must have raised every
+   goal the rules ask for, and each must be proved: one for a postcondition,
+   an assertion, an obligation, an `abort ()` or a loop's measure, two for
+   an invariant, and one for each precondition of a function that is called
+   by code that runs. tests/lean/Contract.lean proves in Lean that a program
+   whose goals of these kinds hold meets its contracts, so a goal the
+   verifier forgot to raise is a hole in the proof.
+
+   What `check` does not say: that a goal assumes only what it may, or that
+   the proof a function was settled by, when it is not its own, may stand in
+   for it. *)
+module Pia.Check.Coverage : Coverage
+
+import Pia.Check.CoreFile.Reader { core, first, rising, below, shaped }
+
+interface Coverage = sig
+  (** The preconditions stated between operations lo and hi. *)
+  let spec stated : (oname : [u32]) -> (parent : [u32]) -> (class : [u8]) -> (lo : usize) -> (hi : usize) -> usize
+    requires len parent = len oname && below oname (len class) && lo <= hi && hi <= len oname
+    ensures result <= hi - lo
+  (** The proved goals of kind k between goals lo and hi; of any kind for 99. *)
+  let spec proved : (kind : [u32]) -> (status : [u32]) -> (k : u32) -> (lo : usize) -> (hi : usize) -> usize
+    requires len status = len kind && lo <= hi && hi <= len kind
+    ensures result <= hi - lo
+  (** The operation that operation i is nested in, in the function whose first
+      operation is `base`. *)
+  let spec nested : (parent : [u32]) -> (base : usize) -> (i : usize) -> bool
+    requires i < len parent && base <= i
+  (** Whether operation i is within a quantifier's body, where a call is part of
+      a formula and not something that runs. *)
+  let spec inside : (oname : [u32]) -> (parent : [u32]) -> (class : [u8]) -> (base : usize) -> (i : usize) -> bool
+    requires len parent = len oname && below oname (len class) && base <= i && i < len oname
+    requires forall (j in base .. i + 1). nested parent base j
+  (** The function g is the one operation i calls, and as many of the goals i
+      raised are proved preconditions as g states. *)
+  let spec meets : (c : core) -> (i : usize) -> (g : usize) -> bool
+    requires shaped c && i < len c.oname && g < len c.fname
+  (** What the rules ask of operation i, and that it is proved. *)
+  let spec op_covered : (c : core) -> (base : usize) -> (i : usize) -> bool
+    requires shaped c && base <= i && i < len c.oname
+    requires forall (j in base .. i + 1). nested c.parent base j
+  (** Every operation of function f, and `main` asks nothing of whoever starts
+      the program. *)
+  let spec fn_covered : (c : core) -> (f : usize) -> bool
+    requires shaped c && f < len c.fname
+  (** No two functions have one name, so a call names one function. *)
+  let spec unique : (c : core) -> bool
+  (** Every function settled by its own goals has each goal the rules ask
+      for, proved, and no two functions have one name. *)
+  let spec covered : (c : core) -> bool
+    requires shaped c
+  (** What a check found: when it is not ok, the first function f and
+      operation op that a goal is missing for, or for f the number of
+      functions when two have one name. *)
+  let verdict = type { ok : bool; f : usize; op : usize }
+  (** Checks the tables, with a word for each name in `at` and a byte for
+      each operation in `q` to work in. *)
+  let check : (c : core) -> (at : inout mutable [u32]) -> (q : inout mutable [u8]) -> verdict
+    requires shaped c && len at = len c.class && len q = len c.oname
+    ensures result.ok ==> covered c
+    ensures result.f <= len c.fname && result.op <= len c.oname
+end
+
+(* The preconditions stated between operations lo and hi. *)
+let rec spec stated (oname : [u32]) (parent : [u32]) (class : [u8]) (lo : usize) (hi : usize) : usize @opaque
+  decreases hi - lo
+= if lo = hi then 0
+  else stated oname parent class lo (hi - 1) +
+       (if class.[oname.[hi - 1]] = 1 && parent.[hi - 1] = 0 then 1 else 0)
+
+(* The proved goals of kind k between goals lo and hi; of any kind for 99. *)
+let rec spec proved (kind : [u32]) (status : [u32]) (k : u32) (lo : usize) (hi : usize) : usize @opaque
+  decreases hi - lo
+= if lo = hi then 0
+  else proved kind status k lo (hi - 1) +
+       (if (kind.[hi - 1] = k || k = 99) && status.[hi - 1] = 0 then 1 else 0)
+
+let count_stated (oname : [u32]) (parent : [u32]) (class : [u8]) (lo : usize) (hi : usize) : usize
+  requires len parent = len oname && below oname (len class) && lo <= hi && hi <= len oname
+  ensures result = stated oname parent class lo hi
+with stated
+= let n : mutable usize = 0 in
+  for i in lo .. hi
+    invariant n = stated oname parent class lo i
+  do
+    if class.[oname.[i]] = 1 && parent.[i] = 0 then n <- n + 1 else ()
+  done;
+  n
+
+let count_proved (kind : [u32]) (status : [u32]) (k : u32) (lo : usize) (hi : usize) : usize
+  requires len status = len kind && lo <= hi && hi <= len kind
+  ensures result = proved kind status k lo hi
+with proved
+= let n : mutable usize = 0 in
+  for i in lo .. hi
+    invariant n = proved kind status k lo i
+  do
+    if (kind.[i] = k || k = 99) && status.[i] = 0 then n <- n + 1 else ()
+  done;
+  n
+
+(* The operation that operation i is nested in, in the function whose first
+   operation is `base`. *)
+let spec nested (parent : [u32]) (base : usize) (i : usize) : bool
+= parent.[i] <= i - base
+
+(* Whether operation i is within a quantifier's body, where a call is part of
+   a formula and not something that runs. *)
+let rec spec inside (oname : [u32]) (parent : [u32]) (class : [u8]) (base : usize) (i : usize) : bool @opaque
+  decreases i
+= parent.[i] <> 0 &&
+  (class.[oname.[base + parent.[i] - 1]] = 9 || class.[oname.[base + parent.[i] - 1]] = 10 ||
+   inside oname parent class base (base + parent.[i] - 1))
+
+(* The function g is the one operation i calls, and as many of the goals i
+   raised are proved preconditions as g states. *)
+let spec meets (c : core) (i : usize) (g : usize) : bool
+= c.fname.[g] = c.callee.[i] &&
+  proved c.kind c.status 0 (first c.oend i) c.oend.[i] >=
+    stated c.oname c.parent c.class (first c.fend g) c.fend.[g]
+
+(* What the rules ask of operation i, and that it is proved. *)
+let spec op_covered (c : core) (base : usize) (i : usize) : bool @opaque
+= let k = c.class.[c.oname.[i]] in
+  let lo = first c.oend i in
+  let hi = c.oend.[i] in
+  if k = 2 then proved c.kind c.status 1 lo hi >= 1
+  else if k = 3 then proved c.kind c.status 2 lo hi >= 2
+  else if k = 4 then c.parent.[i] = 0 || proved c.kind c.status 3 lo hi >= 1
+  else if k = 5 || k = 7 then proved c.kind c.status 4 lo hi >= 1
+  else if k = 6 then proved c.kind c.status 99 lo hi >= 1
+  else if k = 8 then
+    inside c.oname c.parent c.class base i || (exists (g in 0 .. len c.fname). meets c i g)
+  else true
+
+(* Every operation of function f, and `main` asks nothing of whoever starts
+   the program. *)
+let spec fn_covered (c : core) (f : usize) : bool @opaque
+= let base = first c.fend f in
+  (forall (i in base .. c.fend.[f]). nested c.parent base i) &&
+  (forall (i in base .. c.fend.[f]). op_covered c base i) &&
+  (c.class.[c.fname.[f]] = 11 ==> stated c.oname c.parent c.class base c.fend.[f] = 0)
+
+(* No two functions have one name, so a call names one function. *)
+let spec unique (c : core) : bool =
+  forall (f in 0 .. len c.fname) (g in 0 .. len c.fname). c.fname.[f] = c.fname.[g] ==> f = g
+
+(* Every function settled by its own goals has each goal the rules ask for,
+   proved. *)
+let spec covered (c : core) : bool
+= unique c && (forall (f in 0 .. len c.fname). c.how.[f] = 0 ==> fn_covered c f)
+
+(* Function names to functions: 0 for a name of none, or 1 more than its
+   index. *)
+let spec index (c : core) (at : [u32]) : bool
+  requires shaped c
+= len at = len c.class &&
+  (forall (s in 0 .. len at). at.[s] <> 0 ==> at.[s] <= len c.fname && c.fname.[at.[s] - 1] = s)
+
+(* Fills `at`, and whether no name is there twice. *)
+let fill (c : core) (at : inout mutable [u32]) : bool
+  requires shaped c && len at = len c.class
+  ensures len at = len c.class && index c at
+  ensures result ==> unique c
+= let ok : mutable bool = true in
+  for s in 0 .. len at
+    invariant len at = len c.class && (forall (r in 0 .. s). at.[r] = 0)
+  do at.[s] <- 0 done;
+  for f in 0 .. len c.fname
+    invariant index c at
+    invariant forall (s in 0 .. len at). at.[s] <= f
+    invariant ok ==> (forall (g in 0 .. f). at.[c.fname.[g]] = g + 1)
+  do
+    let s = c.fname.[f] in
+    if at.[s] = 0 then at.[s] <- f + 1 else ok <- false
+  done;
+  ok
+
+(* Whether operation i is within a quantifier, from the mark of the
+   operation it is nested in. *)
+let within (c : core) (base : usize) (q : [u8]) (i : usize) : bool
+  requires shaped c && len q = len c.oname && base <= i && i < len c.oname
+  requires forall (j in base .. i + 1). nested c.parent base j
+  requires forall (j in base .. i). (q.[j] <> 0) = inside c.oname c.parent c.class base j
+  ensures result = inside c.oname c.parent c.class base i
+with inside
+= let p = c.parent.[i] in
+  if p = 0 then false
+  else (
+    let up : usize = base + p - 1 in
+    let k = c.class.[c.oname.[up]] in
+    k = 9 || k = 10 || q.[up] <> 0)
+
+(* Marks in q the operations of function f within a quantifier; false when
+   an operation is nested in none before it. *)
+let mark (c : core) (f : usize) (q : inout mutable [u8]) : bool
+  requires shaped c && f < len c.fname && len q = len c.oname
+  ensures len q = len c.oname
+  ensures result ==>
+    (forall (i in first c.fend f .. c.fend.[f]). nested c.parent (first c.fend f) i) &&
+    (forall (i in first c.fend f .. c.fend.[f]).
+       (q.[i] <> 0) = inside c.oname c.parent c.class (first c.fend f) i)
+= let base : usize = if f = 0 then 0 else c.fend.[f - 1] in
+  let ok : mutable bool = true in
+  for i in base .. c.fend.[f]
+    invariant len q = len c.oname
+    invariant ok ==> (forall (j in base .. i). nested c.parent base j)
+    invariant ok ==> (forall (j in base .. i). (q.[j] <> 0) = inside c.oname c.parent c.class base j)
+  do
+    if ok && c.parent.[i] <= i - base then (
+      let w = within c base q i in
+      q.[i] <- (if w then 1 else 0))
+    else ok <- false
+  done;
+  ok
+
+(* Whether a call has a proved goal for each precondition of what it calls. *)
+let call_ok (c : core) (at : [u32]) (i : usize) : bool
+  requires shaped c && index c at && i < len c.oname
+  ensures result ==> (exists (g in 0 .. len c.fname). meets c i g)
+= let a = at.[c.callee.[i]] in
+  if a = 0 then false
+  else (
+    let g : usize = a - 1 in
+    let from : usize = if g = 0 then 0 else c.fend.[g - 1] in
+    let lo : usize = if i = 0 then 0 else c.oend.[i - 1] in
+    let need = count_stated c.oname c.parent c.class from c.fend.[g] in
+    let have = count_proved c.kind c.status 0 lo c.oend.[i] in
+    if have >= need then (assert (meets c i g); true) else false)
+
+(* Whether operation i has the goals the rules ask for. *)
+let op_ok (c : core) (at : [u32]) (base : usize) (i : usize) (quantified : bool) : bool
+  requires shaped c && index c at && base <= i && i < len c.oname
+  requires forall (j in base .. i + 1). nested c.parent base j
+  requires quantified = inside c.oname c.parent c.class base i
+  ensures result ==> op_covered c base i
+with op_covered
+= let k = c.class.[c.oname.[i]] in
+  let lo : usize = if i = 0 then 0 else c.oend.[i - 1] in
+  let hi : usize = c.oend.[i] in
+  if k = 2 then count_proved c.kind c.status 1 lo hi >= 1
+  else if k = 3 then count_proved c.kind c.status 2 lo hi >= 2
+  else if k = 4 then c.parent.[i] = 0 || count_proved c.kind c.status 3 lo hi >= 1
+  else if k = 5 || k = 7 then count_proved c.kind c.status 4 lo hi >= 1
+  else if k = 6 then count_proved c.kind c.status 99 lo hi >= 1
+  else if k = 8 then quantified || call_ok c at i
+  else true
+
+(* Function f, settled by its own goals. *)
+let fn_ok (c : core) (at : [u32]) (q : inout mutable [u8]) (f : usize) : verdict
+  requires shaped c && index c at && f < len c.fname && len q = len c.oname
+  ensures len q = len c.oname
+  ensures result.ok ==> fn_covered c f
+  ensures result.f = f && result.op <= len c.oname
+with fn_covered
+= let base : usize = if f = 0 then 0 else c.fend.[f - 1] in
+  let marked = mark c f q in
+  let ok : mutable bool = marked in
+  let bad : mutable usize = base in
+  for i in base .. c.fend.[f]
+    invariant bad <= len c.oname
+    invariant ok ==> marked && (forall (j in base .. i). op_covered c base j)
+  do
+    if ok then
+      (if op_ok c at base i (q.[i] <> 0) then () else (ok <- false; bad <- i))
+    else ()
+  done;
+  if ok && c.class.[c.fname.[f]] = 11 && count_stated c.oname c.parent c.class base c.fend.[f] <> 0
+  then { ok = false; f = f; op = base }
+  else { ok = ok; f = f; op = bad }
+
+(* The coverage check: true only for tables in which every function settled
+   by its own goals has each goal the rules ask for, proved. *)
+let check (c : core) (at : inout mutable [u32]) (q : inout mutable [u8]) : verdict
+= let r : mutable verdict = { ok = fill c at; f = len c.fname; op = 0 } in
+  for f in 0 .. len c.fname
+    invariant len q = len c.oname && index c at
+    invariant r.f <= len c.fname && r.op <= len c.oname
+    invariant r.ok ==> unique c && (forall (g in 0 .. f). c.how.[g] = 0 ==> fn_covered c g)
+  do
+    if r.ok && c.how.[f] = 0 then r <- fn_ok c at q f else ()
+  done;
+  r

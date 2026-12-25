@@ -1,0 +1,12 @@
+(* A `drop` runs at exits where nothing could take its error, so one that can
+   fail is an error, whichever way it says so (#109, ADR 0028).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let io = type | Full
+let own = type { n : u8 }
+let write_it (n : u8) : result unit io = if n > 9 then Err Full else Ok ()
+
+(* CHECK: drop_fails_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: a 'drop' cannot fail, since it runs at exits where nothing could take its error; return unit, or mark the type @linear and release it with 'defer?'
+*)
+let drop (x : moved own) : result unit io = write_it x.n

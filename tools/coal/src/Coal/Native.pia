@@ -1,6 +1,7 @@
 (* Coal.Native: the C code that packages have. No proof covers it, so every
    build names each file and the reason to trust it, as coal.toml gives them
-   (ADR 0138, decision 9). *)
+   (ADR 0138, decision 9). And the runtimes that come with piac, which
+   programs with a `spread` link with. *)
 module Coal.Native : Native
 
 import Pia.Core.Order.Ops
@@ -36,6 +37,15 @@ interface Native = sig
   (** Adds the objects and libraries to a command, each after `flag`, in
       the order that the coal.toml files have them. *)
   let link_in : (w : Coal.Depend.packages) -> (flag : [u8]) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> unit
+  (** The runtimes that spreads call: the one on the CPU, and with it the
+      one that places a spread on the GPU. They come with piac. *)
+  let runtime = type | Neither | Cpu | Gpu
+  (** Those that an object calls. *)
+  let called : (object : [u8]) -> runtime
+  (** Those that this toolchain has. *)
+  let shipped : (s : Coal.Site.site) -> (q : inout mutable Coal.Path.place) -> runtime
+  (** Adds them to a command, each word after `flag`. *)
+  let link_runtime : (s : Coal.Site.site) -> (r : runtime) -> (flag : [u8]) -> (b : inout mutable Coal.Command.batch) -> unit
 end
 
 Coal.Text.word "k_cc" "cc"
@@ -49,6 +59,18 @@ Coal.Text.word "k_ext_o" ".o"
 Coal.Text.word "k_c_folder" "c"
 Coal.Text.word "k_colon" ": "
 Coal.Text.word "k_line" "\n"
+Coal.Text.word "k_calls_async" "mlirAsyncRuntime"
+Coal.Text.word "k_calls_metal" "pia_gpu_"
+Coal.Text.word "k_async_so" "libmlir_async_runtime.so"
+Coal.Text.word "k_async_dylib" "libmlir_async_runtime.dylib"
+Coal.Text.word "k_metal_a" "libpia_metal_shim.a"
+Coal.Text.word "k_l" "-L"
+Coal.Text.word "k_rpath" "-Wl,-rpath,"
+Coal.Text.word "k_async" "-lmlir_async_runtime"
+Coal.Text.word "k_metal" "-lpia_metal_shim"
+Coal.Text.word "k_framework" "-framework"
+Coal.Text.word "k_metal_api" "Metal"
+Coal.Text.word "k_foundation" "Foundation"
 Coal.Text.word "m_trusts" "coal: not proved, trusted as C code: "
 Coal.Text.word "m_read" "coal: cannot read the files under a package's c/\n"
 Coal.Text.word "m_compile" "coal: the C code does not compile\n"
@@ -178,3 +200,36 @@ let link_in (w : Coal.Depend.packages) (flag : [u8]) (b : inout mutable Coal.Com
     Coal.Command.part b flag;
     Coal.Command.word b (if c.library then said w c.file else Coal.Path.bare q)
   done
+
+let called (object : [u8]) : runtime
+= if Coal.Text.holds object k_calls_metal then Gpu
+  else if Coal.Text.holds object k_calls_async then Cpu
+  else Neither
+
+let at_runtime (s : Coal.Site.site) (w : [u8]) (q : inout mutable Coal.Path.place) : bool
+= Coal.Path.clear q; Coal.Path.part q (Coal.Path.bare s.runtime); Coal.Path.part q w;
+  Coal.Path.exists' q
+
+let shipped (s : Coal.Site.site) (q : inout mutable Coal.Path.place) : runtime
+= let linux = at_runtime s k_async_so q in
+  let macos = at_runtime s k_async_dylib q in
+  let metal = at_runtime s k_metal_a q in
+  if metal then Gpu else if linux || macos then Cpu else Neither
+
+let on_cpu (s : Coal.Site.site) (flag : [u8]) (b : inout mutable Coal.Command.batch) : unit
+= Coal.Command.part b flag; Coal.Command.part b k_l; Coal.Command.word b (Coal.Path.bare s.runtime);
+  Coal.Command.part b flag; Coal.Command.part b k_rpath; Coal.Command.word b (Coal.Path.bare s.runtime);
+  Coal.Command.part b flag; Coal.Command.word b k_async
+
+let on_gpu (flag : [u8]) (b : inout mutable Coal.Command.batch) : unit
+= Coal.Command.part b flag; Coal.Command.word b k_metal;
+  Coal.Command.part b flag; Coal.Command.word b k_framework;
+  Coal.Command.part b flag; Coal.Command.word b k_metal_api;
+  Coal.Command.part b flag; Coal.Command.word b k_framework;
+  Coal.Command.part b flag; Coal.Command.word b k_foundation
+
+let link_runtime (s : Coal.Site.site) (r : runtime) (flag : [u8]) (b : inout mutable Coal.Command.batch) : unit
+= match r with
+  | Neither -> ()
+  | Cpu -> on_cpu s flag b
+  | Gpu -> (on_cpu s flag b; on_gpu flag b)

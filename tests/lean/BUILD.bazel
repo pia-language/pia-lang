@@ -89,6 +89,14 @@ lean_check_test(
     src = "CallRule.lean",
 )
 
+# The rules of the contract checker (ADR 0122, amendment 1): a program whose
+# goals of each kind hold meets its contracts, `main` may ask nothing of its
+# caller, and when another proof may stand in for a function's own.
+lean_check_test(
+    name = "contract_test",
+    src = "Contract.lean",
+)
+
 # Relaxing a callee to what one caller's contract needs (ADR 0107): sound
 # through a proved clone, invisible where the caller's contract is
 # functional, unsound in place, with no weakest choice across calls, and

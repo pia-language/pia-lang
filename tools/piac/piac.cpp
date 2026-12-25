@@ -265,6 +265,7 @@ int usage() {
          "[--no-int-blast] [--no-presburger] [--presburger-check] "
          "[--check-goal-keys] "
          "[--verify-stats] [--goal-stats=<file>] [--stats=<file>] "
+         "[--core-file=<file>] "
          "[--trust-report [--why]] "
          "[--check-vacuity]\n"
          "             [--explain-overloads=<file:line>]\n"
@@ -1144,7 +1145,11 @@ void printTrustReport(
       os << pia::verify::formatLoc(f.getLoc())
          << ": trusted: the contract of the foreign function '"
          << f.getSymName().str() << "' (C symbol '" << sym.getValue().str()
-         << "')\n";
+         << "')"
+         << (f->hasAttr("pia.threadsafe")
+                 ? ", and that calls of it may overlap (@threadsafe)"
+                 : "")
+         << "\n";
       ++n;
     }
     // Nothing checks what a C function uses of the stack (ADR 0119).
@@ -1686,6 +1691,10 @@ int compile(mlir::ModuleOp module, const std::string &mode,
   {
     pia::piac::stats::Phase phase("verify");
     outcomes = pia::verify::verifyModule(module, verifyOptions, &stats);
+    if (stats.coreUnwritten) {
+      std::cerr << "piac: " << verifyOptions.coreFile << ": cannot write\n";
+      return 2;
+    }
     if (!refine(module, stats, outcomes))
       return 1;
   }
@@ -2345,6 +2354,7 @@ int main(int argc, char **argv) {
   // The arena a compile-time call that allocates gets (ADR 0097).
   uint64_t metaMemoryMiB = 256;
   pia::meta::MetaStats metaStatsSink;
+  std::string coreFile;  // --core-file: where to write the core file
   std::string statsPath; // --stats: where to write what this run cost
   std::string goalStatsPath; // --goal-stats: one JSON line per goal
   // Whether a goal is proved must not depend on load: since goals are
@@ -2582,6 +2592,11 @@ int main(int argc, char **argv) {
       {"--literate", set(literate)},
       {"--comments", set(showComments)},
       {"--meta-stats", set(metaStats)},
+      {"--core-file=",
+       [&](llvm::StringRef v) {
+         coreFile = v.str();
+         return verify = !v.empty();
+       }},
       {"--stats=", text(statsPath)},
       {"--goal-stats=", text(goalStatsPath)},
       {"--meta-memory=",
@@ -2685,6 +2700,9 @@ int main(int argc, char **argv) {
     output = objPath;
     verify = false;
   }
+  // A core file lists every goal's outcome, so it needs them all, decided.
+  if (!coreFile.empty() && (!verifyOnly.empty() || !goalsDir.empty()))
+    return usage();
   if (verify && mode.empty()) mode = "--verify";
   if (verify && mode != "--verify" && mode != "--emit=mlir") return usage();
   if (mode.empty() || file.empty()) return usage();
@@ -2844,6 +2862,8 @@ int main(int argc, char **argv) {
     // source and the imported interfaces' marks (ADR 0098, section 5), on
     // a copy, since the program's own imports are resolved later.
     std::map<std::string, std::string> trustedExports;
+    // Those that may call a foreign function only one task may call.
+    std::map<std::string, std::string> oneTaskExports;
     // The module's init, its order and what each function needs
     // initialised (ADR 0033), read from the same copy.
     pia::syntax::ModuleInit moduleInit;
@@ -2857,6 +2877,8 @@ int main(int argc, char **argv) {
                                   ifaceDepPaths);
       if (emitInterface || codegen)
         trustedExports = pia::syntax::trustedContracts(*copy);
+      if (emitInterface || codegen)
+        oneTaskExports = pia::syntax::oneTaskFunctions(*copy);
       if (!ignored.hasErrors())
         moduleInit = pia::syntax::moduleInit(*copy, copyImports, diags);
     }
@@ -2909,9 +2931,10 @@ int main(int argc, char **argv) {
     }
     if (!diags.hasErrors() && emitInterface) {
       std::vector<pia::syntax::InterfaceArtifact> artifacts =
-          pia::syntax::interfaceArtifacts(
-              *tree, source, literate, diags, &embedOptions, &trustedExports,
-              file, &moduleInit, fromMeta ? &generated : nullptr);
+          pia::syntax::interfaceArtifacts(*tree, source, literate, diags,
+                                          &embedOptions, &trustedExports, file,
+                                          &moduleInit, &oneTaskExports,
+                                          fromMeta ? &generated : nullptr);
       // A refused interface leaves no artifact for an importer to read.
       if (diags.hasErrors())
         artifacts.clear();
@@ -2956,7 +2979,7 @@ int main(int argc, char **argv) {
       pia::syntax::Diagnostics ignored; // the module check reports them
       provided = pia::syntax::interfaceArtifacts(
           *tree, source, literate, ignored, &embedOptions, &trustedExports, {},
-          &moduleInit, fromMeta ? &generated : nullptr);
+          &moduleInit, &oneTaskExports, fromMeta ? &generated : nullptr);
 #ifndef PIA_NO_MLIR
       // The functions the interfaces export as proved, which the verifier
       // must find proved without a trusted item (checked in generateCode).
@@ -3212,6 +3235,7 @@ int main(int argc, char **argv) {
       options.presburgerCheck = presburgerCheck;
       options.checkGoalKeys = checkGoalKeys;
       options.only = verifyOnly;
+      options.coreFile = coreFile;
       options.checkVacuity = checkVacuity;
       // A build that optimises drops the match arms and error handlers a
       // proof shows cannot run (#685), so it asks which those are.
@@ -3311,6 +3335,7 @@ int main(int argc, char **argv) {
         }
         pia::verify::Options o = options;
         o.only.clear();
+        o.coreFile.clear();
         std::map<std::string, const pia::piac::Refinement *> goals;
         for (const pia::piac::Refinement &r : rs.refinements) {
           o.only.push_back(r.name);
@@ -3384,6 +3409,10 @@ int main(int argc, char **argv) {
         {
           pia::piac::stats::Phase phase("verify");
           outcomes = pia::verify::verifyModule(*module, options, &stats);
+          if (stats.coreUnwritten) {
+            std::cerr << "piac: " << coreFile << ": cannot write\n";
+            return 2;
+          }
           if (!refine(*module, stats, outcomes))
             return 1;
         }

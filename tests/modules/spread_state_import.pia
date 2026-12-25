@@ -1,0 +1,30 @@
+(* Module state across modules (#1740): every task shares it, and an
+   importer cannot see it, so an interface marks `@one_task` each function
+   that uses it, itself or through others, and a spread may not call one.
+// RUN: piac --emit=interface -o %t %S/Inputs/counts_state.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/Ticks.Counts.piai
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// PIAI: let tick : () -> u32 @one_task
+// PIAI: let through : (k : u32) -> u32 @one_task
+// PIAI: let peek : () -> u32 @one_task
+// PIAI: let plain : (k : u32) -> u32{{$}}
+*)
+import Ticks.Counts
+
+let plain (dst : out mutable [u32]) : unit =
+  spread i in 0 .. len dst do dst.[i] <- Ticks.plain 3 done
+
+(* Outside a spread there is one task. *)
+let alone () : u32 = Ticks.tick
+
+(* CHECK-NOT: error
+// CHECK: spread_state_import.pia:[[@LINE+3]]:{{[0-9]+}}: error: a spread cannot call 'Ticks.tick': iterations run at the same time, and its module says only one task may call it (@one_task), since it may use the module's state
+*)
+let tick (dst : out mutable [u32]) : unit =
+  spread i in 0 .. len dst do dst.[i] <- Ticks.tick done
+(* CHECK-NOT: error
+// CHECK: spread_state_import.pia:[[@LINE+3]]:{{[0-9]+}}: error: a spread cannot call 'Ticks.through'
+*)
+let through (dst : out mutable [u32]) : unit =
+  spread i in 0 .. len dst do dst.[i] <- Ticks.through 1 done
+(* CHECK-NOT: error *)

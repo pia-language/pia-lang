@@ -8,12 +8,14 @@ cc_library(
     name = "verify",
     srcs = [
         "Accesses.cpp",
+        "CoreFile.cpp",
         "GoalKey.cpp",
         "Reindex.cpp",
         "Verifier.cpp",
     ],
     hdrs = [
         "Accesses.h",
+        "CoreFile.h",
         "GoalKey.h",
         "Reindex.h",
         "Verifier.h",
@@ -29,6 +31,7 @@ cc_library(
         "//src/dialect",
         "//src/sema",
         "//src/support:cat",
+        "//src/support:frame",
         "//src/sign",
         "//src/transforms",
         "//tools/pia-solve:signature",
@@ -137,6 +140,19 @@ cc_test(
     copts = PIA_MLIR_COPTS,
     deps = [
         ":solve",
+        "//src/support:frame",
+        "@googletest//:gtest_main",
+    ],
+)
+
+# The core file's bytes, which the contract checker reads.
+cc_test(
+    name = "core_file_test",
+    size = "small",
+    srcs = ["CoreFileTest.cpp"],
+    copts = PIA_MLIR_COPTS,
+    deps = [
+        ":verify",
         "//src/support:frame",
         "@googletest//:gtest_main",
     ],

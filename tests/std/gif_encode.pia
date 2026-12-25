@@ -21,7 +21,7 @@
 (* The LZW encoder and the sub-block writer.
 // LZWE-NOT: warning
 // LZWE-NOT: failed
-// LZWE: 163 proved, 0 failed, 0 skipped
+// LZWE: 165 proved, 0 failed, 0 skipped
 *)
 
 (* The container.
