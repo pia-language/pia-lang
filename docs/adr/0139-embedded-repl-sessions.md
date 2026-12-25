@@ -70,6 +70,7 @@ A Pia module wraps the C interface. A session is `@linear`, so it must be closed
 5. Forks.
 6. The Pia module, submitting in the caller's thread.
 7. Submitting as a sender on the task pool, which needs the pool ([#1605](https://github.com/pia-language/pia-lang/issues/1605)). This is [#1730](https://github.com/pia-language/pia-lang/issues/1730), for a later release.
+8. The library in the toolchain download ([#1883](https://github.com/pia-language/pia-lang/issues/1883)), as one shared library that exports only `pia_*`. *As built:* the same file holds the `pia` tool, which is then a program of a few kilobytes over it. On its own the library would add 49 MB to a download of 127 MB; shared, it adds 34 KB. coal links it for a package that imports `Pia.Repl`.
 
 ## Consequences
 

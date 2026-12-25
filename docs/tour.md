@@ -489,7 +489,7 @@ let fold_halves (xs : inout mutable [u8]) : unit
 
 A call gives each `inout` argument its new value when it returns, so nothing else in the call may write the same place, or one of the writes would be lost. `put s (tick s)`, where `tick` writes `s` too, is an error that says to bind `tick s` with `let` first, and so are one variable passed for two `inout` parameters and a lambda that writes it. Two fields of one record are two places (`tests/irgen/inout_twice_errors.pia`, `tests/verify/inout_arguments.pia`).
 
-A record that holds a buffer counts as that buffer. Two parameters whose types share a region share an allocator, not storage, so two buffers it lent are still apart, but one record passed twice, or two records that borrow one buffer, are an error (`tests/irgen/region_overlap_errors.pia`). A record's own borrowed buffers are apart: a record literal or a field assignment that would put one buffer in two fields is an error, so a call may pass two different buffer fields of one record, one to be written, as `Pia.Mem.HashMap` passes its keys, values and tags to one kernel (`tests/irgen/record_buffers_apart.pia`). A record holds its fixed arrays inline, so two array fields, of one record or of records inside it, are always apart, and one call may write `s.key` and read `s.id` (`tests/verify/record_arrays_apart.pia`). Two views of one buffer may be two fields when they overlap in no element, which is a goal as at a call: so a heap can carve its books from one mapping, `{ mem = cast m.[0 .. 2048]; bits = cast m.[2048 .. 4096] }`, where a `cast` view counts as the bytes it was made from. Bytes that a local holds only as a loan from a region outlive the local, so such views may leave the function in the record (`tests/verify/record_carve.pia`). Two paths from one value that part at fields each holding their buffers alone, a lease or a linear record, are apart too, so a map may pass its keys, held by a lease, and its slab, held in a linear record, to one kernel (`tests/irgen/owned_records_apart.pia`).
+A record that holds a buffer counts as that buffer. Two parameters whose types share a region share an allocator, not storage, so two buffers it lent are still apart, but one record passed twice, or two records that borrow one buffer, are an error (`tests/irgen/region_overlap_errors.pia`). So are a buffer and one an `if` may have chosen from it, as in `copy a (if c then a else b)`, and a record's array under two names, as in `let k = s in copy s.key k.key` (`tests/irgen/chosen_overlap_errors.pia`). A record's own borrowed buffers are apart: a record literal or a field assignment that would put one buffer in two fields is an error, so a call may pass two different buffer fields of one record, one to be written, as `Pia.Mem.HashMap` passes its keys, values and tags to one kernel (`tests/irgen/record_buffers_apart.pia`). A record holds its fixed arrays inline, so two array fields, of one record or of records inside it, are always apart, and one call may write `s.key` and read `s.id` (`tests/verify/record_arrays_apart.pia`). Two views of one buffer may be two fields when they overlap in no element, which is a goal as at a call: so a heap can carve its books from one mapping, `{ mem = cast m.[0 .. 2048]; bits = cast m.[2048 .. 4096] }`, where a `cast` view counts as the bytes it was made from. Bytes that a local holds only as a loan from a region outlive the local, so such views may leave the function in the record (`tests/verify/record_carve.pia`). Two paths from one value that part at fields each holding their buffers alone, a lease or a linear record, are apart too, so a map may pass its keys, held by a lease, and its slab, held in a linear record, to one kernel (`tests/irgen/owned_records_apart.pia`).
 
 A value borrowed from another, as `borrowed(p)` in a result type says, keeps its lender from changing while the borrow is live: the lender cannot be moved, assigned, or passed `out` or `inout`, since a write may move what the borrow views. The exception is a parameter marked `@keeps`, which promises that every loan taken from its argument survives the call, and piac checks the promise: the function may write the buffers its parameter holds element by element and change its fields that hold no buffer, but may not replace a buffer, by assignment or by passing it on to a parameter that is not `@keeps`. After such a call a loan still views the same storage, so its length is known, but the call may have written the elements, so what was known of them is forgotten (`tests/verify/borrow_keeps_forget.pia`). So `take` below may be called while an earlier ticket is live, and a hash map's `insert`, which may grow the table and move every entry, may not ([ADR 0103](adr/0103-loans-end-at-writes-unless-kept.md); `tests/verify/borrow_keeps.pia`, `tests/irgen/borrow_keeps_errors.pia`):
 
@@ -1741,6 +1741,40 @@ blur.pia:3:43: proved: '-' does not overflow usize [presburger]
 blur.pia:3:38: failed: the iteration owns the cell it reads in 'v' (c = i)
 ...
 4 proved, 1 failed, 0 skipped
+```
+
+Below a failed goal, piac names two iterations that meet and the cell they meet at. The cell may come from data, as in a histogram, where two pixels can fall in one bin:
+
+<!-- example: hist.pia -->
+<!-- expect: fail -->
+```ocaml
+let histogram (px : [u8]) (counts : inout mutable [u32]) : unit
+  requires len counts = 8 && len px <= 100000
+= spread i in 0 .. len px do counts.[px.[i] / 32] <- 1 done
+```
+
+```console
+$ piac --verify hist.pia
+hist.pia:3:38: proved: the index is within bounds [presburger]
+hist.pia:3:45: proved: the divisor is not zero [intervals]
+hist.pia:3:45: proved: '/' does not overflow usize [intervals]
+hist.pia:3:30: failed: the iteration owns the cell it writes in 'counts' (c = i)
+  counterexample: i = 66050, i' = 28760, c = 0, px.[i] = 4, px.[i'] = 4, len px = 99067, len counts = 8
+  hint: iterations i = 66050 and i' = 28760 both write counts.[0]
+hist.pia:3:30: proved: the index is within bounds [presburger]
+4 proved, 1 failed, 0 skipped
+```
+
+An iteration may write a whole tile. piac reads which cells are whose from the indices the body writes at: `v.[k * i + j]` gives iteration `i` the cells `k * i .. k * i + k`, where `k` is a literal or a `usize` from before the loop, and `v.[i - lo]` the one cell `i - lo`. That is only a guess at who owns what, and every access is still a goal, so an index that leaves its tile fails:
+
+<!-- example: tiles.pia -->
+```ocaml
+let halve_rows (px : borrowed inout mutable [u8]) (w : usize) (h : usize) : unit
+  requires w <= 65536 && h <= 65536 && len px = w * h
+= spread y in 0 .. h do
+    let row = w * y in
+    for x in 0 .. w do px.[row + x] <- px.[row + x] / 2 done
+  done
 ```
 
 A call in the body may be given a slice of a buffer the spread writes. The goal is then that the iteration owns every cell of the slice, so `f v.[i .. i + 1]` proves and `f v` fails. Two views of one buffer can be written side by side when they do not overlap:

@@ -646,6 +646,34 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# A package that imports Pia.Repl, which links with libpia beside piac.
+sh_test(
+    name = "sessions_test",
+    size = "medium",
+    srcs = ["tests/sessions_test.sh"],
+    args = [
+        "$(rootpath :coal)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+    ] + select({
+        "@platforms//os:macos": ["$(rootpath //src/embed:libpia.dylib)"],
+        "//conditions:default": ["$(rootpath //src/embed:libpia.so)"],
+    }) + ["$(rootpath //lib/Pia:Repl.pia)"],
+    data = [
+        ":coal",
+        "//lib/Pia:Repl.pia",
+        "//lib/Pia/Core:Option.pia",
+        "//lib/Pia/Core:Order.pia",
+        "//lib/Pia/Test:Gen.pia",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ] + select({
+        "@platforms//os:macos": ["//src/embed:libpia.dylib"],
+        "//conditions:default": ["//src/embed:libpia.so"],
+    }),
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Programs with a `spread`, which link with the runtime beside piac.
 sh_test(
     name = "spread_test",

@@ -22,10 +22,15 @@ them. This file proves, over a small language of code:
 6. `callee_needed`: without that condition it is false. Instances were once
    discharged without comparing what their callees' contracts mean at the
    instance's types (#1724, #1748).
+7. `state_sound`: an importer is proved from interfaces that say nothing of
+   a module's state. That is sound when the module's own functions ask for
+   and keep the state's invariant, at every call they make as well.
+8. `reentry_needed`: without it at the calls it is false, since the code a
+   module calls may call back into the module (#1892).
 
-The model is small on purpose: one state, no buffers, aliasing, module
-state, spreads, errors, overflow or division, and a loop forgets all but
-its invariant. Calls that are erased, recursion and termination are in
+The model is small on purpose: one flat state, no spreads, errors, overflow
+or division, and a loop forgets all but its invariant. Buffers, aliasing and
+erased code are in ContractBuffers.lean, recursion and termination in
 CallRule.lean.
 -/
 namespace Pia.Contract
@@ -329,9 +334,181 @@ theorem callee_needed : ∃ (P : Fn → Code Int) (C : Fn → Contract Int)
     exact ⟨by simp [goals], fun t ⟨_, _, h⟩ => h⟩
   · exact .call trivial .set
 
+/-! ### Module state -/
+
+/-- A contract with a state's invariant asked for and kept. -/
+def Contract.keep (I : S → Prop) (k : Contract S) : Contract S :=
+  ⟨fun s => k.pre s ∧ I s, fun s t => k.post s t ∧ I t⟩
+
+/-- The code with the state's invariant at each loop. -/
+def Code.keep (I : S → Prop) : Code S → Code S
+  | .seq a b => .seq (a.keep I) (b.keep I)
+  | .ite b x y => .ite b (x.keep I) (y.keep I)
+  | .loop b i x => .loop b (fun s => i s ∧ I s) (x.keep I)
+  | c => c
+
+/-- Code that cannot write the state: each of its own steps keeps `I`. -/
+def Outside (I : S → Prop) : Code S → Prop
+  | .set f => ∀ s, I s → I (f s)
+  | .seq a b => Outside I a ∧ Outside I b
+  | .ite _ x y => Outside I x ∧ Outside I y
+  | .loop _ _ x => Outside I x
+  | _ => True
+
+/-- Code outside the module, proved without a word about the state, is
+proved with the invariant asked for and kept at every call. -/
+theorem outside_goals (I : S → Prop) (D : Fn → Contract S) : ∀ (c : Code S) (K L : S → Prop),
+    Outside I c → (∀ s, L s → K s ∧ I s) → (∀ g ∈ goals D c K, Holds g) →
+    (∀ g ∈ goals (fun f => (D f).keep I) (c.keep I) L, Holds g) ∧
+    (∀ t, after (fun f => (D f).keep I) (c.keep I) L t → after D c K t ∧ I t) := by
+  intro c
+  induction c with
+  | set f =>
+    intro K L ho hl _
+    refine ⟨by simp [Code.keep, goals], ?_⟩
+    rintro t ⟨s, hs, rfl⟩
+    exact ⟨⟨s, (hl s hs).1, rfl⟩, ho s (hl s hs).2⟩
+  | seq a b iha ihb =>
+    intro K L ho hl hg
+    simp only [goals, List.mem_append] at hg
+    obtain ⟨ga, aa⟩ := iha K L ho.1 hl (fun g m => hg g (.inl m))
+    obtain ⟨gb, ab⟩ := ihb _ _ ho.2 aa (fun g m => hg g (.inr m))
+    refine ⟨fun g m => ?_, ab⟩
+    simp only [Code.keep, goals, List.mem_append] at m
+    exact m.elim (ga g) (gb g)
+  | ite b x y ihx ihy =>
+    intro K L ho hl hg
+    simp only [goals, List.mem_append] at hg
+    obtain ⟨gx, ax⟩ := ihx (fun s => K s ∧ b s) (fun s => L s ∧ b s) ho.1
+      (fun s h => ⟨⟨(hl s h.1).1, h.2⟩, (hl s h.1).2⟩) (fun g m => hg g (.inl m))
+    obtain ⟨gy, ay⟩ := ihy (fun s => K s ∧ ¬ b s) (fun s => L s ∧ ¬ b s) ho.2
+      (fun s h => ⟨⟨(hl s h.1).1, h.2⟩, (hl s h.1).2⟩) (fun g m => hg g (.inr m))
+    refine ⟨fun g m => ?_, ?_⟩
+    · simp only [Code.keep, goals, List.mem_append] at m
+      exact m.elim (gx g) (gy g)
+    · rintro t (h | h)
+      · exact ⟨.inl (ax t h).1, (ax t h).2⟩
+      · exact ⟨.inr (ay t h).1, (ay t h).2⟩
+  | assert p =>
+    intro K L _ hl hg
+    refine ⟨fun g m s h => ?_, fun t h => ⟨⟨(hl t h.1).1, h.2⟩, (hl t h.1).2⟩⟩
+    simp only [Code.keep, goals, List.mem_singleton] at m
+    subst m
+    exact hg (K, p) (by simp [goals]) s (hl s h).1
+  | call f =>
+    intro K L _ hl hg
+    refine ⟨fun g m s h => ?_, ?_⟩
+    · simp only [Code.keep, goals, List.mem_singleton] at m
+      subst m
+      exact ⟨hg (K, (D f).pre) (by simp [goals]) s (hl s h).1, (hl s h).2⟩
+    · rintro t ⟨s, hs, h, hi⟩
+      exact ⟨⟨s, (hl s hs).1, h⟩, hi⟩
+  | loop b i x ih =>
+    intro K L ho hl hg
+    obtain ⟨gx, ax⟩ := ih (fun s => i s ∧ b s) (fun s => (i s ∧ I s) ∧ b s) ho
+      (fun s h => ⟨⟨h.1.1, h.2⟩, h.1.2⟩) (fun g m => hg g (by simp [goals, m]))
+    refine ⟨fun g m => ?_, fun t h => ⟨⟨h.1.1, h.2⟩, h.1.2⟩⟩
+    simp only [Code.keep, goals, List.mem_cons] at m
+    rcases m with rfl | rfl | m
+    · exact fun s h => ⟨hg (K, i) (by simp [goals]) s (hl s h).1, (hl s h).2⟩
+    · exact fun s h => ⟨hg (after D x (fun s => i s ∧ b s), i) (by simp [goals]) s (ax s h).1,
+        (ax s h).2⟩
+    · exact gx g m
+
+/-- Invariants are for the proof: writing more of them changes no run. -/
+theorem run_keep (I : S → Prop) (P P' : Fn → Code S) (C : Fn → Contract S)
+    (hp : ∀ f, P' f = P f ∨ P' f = (P f).keep I) : ∀ c s o, Run P C c s o →
+    Run P' C c s o ∧ Run P' C (c.keep I) s o := by
+  intro c s o h
+  induction h with
+  | set => exact ⟨.set, .set⟩
+  | seq _ _ a b => exact ⟨.seq a.1 b.1, .seq a.2 b.2⟩
+  | seqB _ a => exact ⟨.seqB a.1, .seqB a.2⟩
+  | then_ h _ a => exact ⟨.then_ h a.1, .then_ h a.2⟩
+  | else_ h _ a => exact ⟨.else_ h a.1, .else_ h a.2⟩
+  | holds h => exact ⟨.holds h, .holds h⟩
+  | fails h => exact ⟨.fails h, .fails h⟩
+  | @call f u o h _ a =>
+    have : Run P' C (P' f) u o := by
+      rcases hp f with e | e <;> rw [e]
+      · exact a.1
+      · exact a.2
+    exact ⟨.call h this, .call h this⟩
+  | callB h => exact ⟨.callB h, .callB h⟩
+  | done h => exact ⟨.done h, .done h⟩
+  | again h _ _ a b => exact ⟨.again h a.1 b.1, .again h a.2 b.2⟩
+  | againB h _ a => exact ⟨.againB h a.1, .againB h a.2⟩
+
+/-- Importers are proved from interfaces that do not mention a module's
+state. That is sound when each of the module's functions is proved with the
+invariant asked for and kept, at every call it makes too, so that whatever
+it calls may call back; when nothing outside writes the state; and when the
+state starts with its invariant. -/
+theorem state_sound (I : S → Prop) (P : Fn → Code S) (D : Fn → Contract S) (inside : Fn → Prop)
+    (hin : ∀ f, inside f → VerifiedFn (fun g => (D g).keep I) (P f) ((D f).keep I))
+    (hout : ∀ f, ¬ inside f → VerifiedFn D (P f) (D f) ∧ Outside I (P f))
+    (main : Fn) (s : S) (hs : (D main).pre s) (hi : I s) :
+    ∀ o, Run P (fun g => (D g).keep I) (P main) s o →
+      ∃ t, o = .ok t ∧ (D main).post s t ∧ I t := by
+  classical
+  intro o h
+  let P' : Fn → Code S := fun f => if inside f then P f else (P f).keep I
+  have hp : ∀ f, P' f = P f ∨ P' f = (P f).keep I := fun f => by
+    by_cases hf : inside f
+    · exact .inl (ite_eq_left hf)
+    · exact .inr (ite_eq_right hf)
+  have hv : Verified P' (fun g => (D g).keep I) := fun f => by
+    by_cases hf : inside f
+    · simpa only [P', ite_eq_left hf] using hin f hf
+    · simp only [P', ite_eq_right hf]
+      intro s₀ h₀
+      obtain ⟨hg, hq⟩ := (hout f hf).1 s₀ h₀.1
+      obtain ⟨g', a'⟩ := outside_goals I D (P f) (fun s => s = s₀) (fun s => s = s₀) (hout f hf).2
+        (fun s h => ⟨h, h ▸ h₀.2⟩) hg
+      exact ⟨g', fun t h => ⟨hq t (a' t h).1, (a' t h).2⟩⟩
+  have h' : Run P' (fun g => (D g).keep I) (P' main) s o := by
+    obtain ⟨a, b⟩ := run_keep I P P' _ hp _ _ _ h
+    rcases hp main with e | e <;> rw [e]
+    · exact a
+    · exact b
+  obtain ⟨hg, hq⟩ := hv main s ⟨hs, hi⟩
+  obtain ⟨t, ht, ha⟩ := run_sound P' _ hv _ _ _ h' (fun x => x = s) rfl hg
+  exact ⟨t, ht, hq t ha⟩
+
+/-- #1892: a module's function breaks the invariant, calls code it was
+given on the interface alone, and mends it. The code calls `get`, which is
+in the module and assumes the invariant. The state is `s.1` and a result is
+`s.2`: 0 is `run`, 1 the code it was given, 2 `get`, and 1 is proved to give
+at most 100. Every function is proved, and `run` gives 200. -/
+theorem reentry_needed : ∃ (P : Fn → Code (Int × Int)) (D : Fn → Contract (Int × Int))
+    (I : Int × Int → Prop),
+    VerifiedFn D (P 0) ((D 0).keep I) ∧ (VerifiedFn D (P 1) (D 1) ∧ Outside I (P 1)) ∧
+    (∀ f, f ≠ 0 → f ≠ 1 → VerifiedFn (fun g => (D g).keep I) (P f) ((D f).keep I)) ∧
+    ∃ s t, (D 0).pre s ∧ I s ∧ Run P D (P 0) s (.ok t) ∧ ¬ (D 0).post s t := by
+  refine ⟨fun f => if f = 0 then .seq (.set fun s => (200, s.2)) (.seq (.call 1) (.set fun s => (0, s.2)))
+      else if f = 1 then .call 2 else .set fun s => (s.1, s.1),
+    fun _ => ⟨fun _ => True, fun _ t => t.2 ≤ 100⟩, fun s => s.1 ≤ 100, ?_, ⟨?_, trivial⟩, ?_,
+    (0, 0), (0, 200), trivial, by simp, ?_, by simp⟩
+  · intro s₀ _
+    refine ⟨by simp [goals, Holds], ?_⟩
+    rintro t ⟨s, ⟨_, _, h⟩, rfl⟩
+    exact ⟨h, by simp⟩
+  · intro s₀ _
+    refine ⟨by simp [goals, Holds], ?_⟩
+    rintro t ⟨_, _, h⟩
+    exact h
+  · intro f h0 h1 s₀ hp
+    simp only [h0, h1, ite_false]
+    refine ⟨by simp [goals], ?_⟩
+    rintro t ⟨s, rfl, rfl⟩
+    exact ⟨hp.2, hp.2⟩
+  · exact .seq .set (.seq (.call trivial (.call trivial .set)) .set)
+
 #print axioms program_sound
 #print axioms entry_needed
 #print axioms settled_sound
 #print axioms instance_ok
 #print axioms callee_needed
+#print axioms state_sound
+#print axioms reentry_needed
 end Pia.Contract

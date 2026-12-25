@@ -40,6 +40,8 @@ interface Build = sig
   (** The name of module m, and the path of its file. *)
   let name_of : (p : Coal.Plan.plan) -> (m : u32) -> borrowed(p) [u8]
     ensures len result <= 1048576
+  (** Whether a module of that name is among those to build. *)
+  let has_module : (p : Coal.Plan.plan) -> (name : [u8]) -> bool
   let file_of : (p : Coal.Plan.plan) -> (m : u32) -> borrowed(p) [u8]
   (** Has piac look for the files that module m embeds in the folder its
       own file is in. *)
@@ -102,6 +104,13 @@ let fresh () : work
 (* The name of module m. *)
 let name_of (p : Coal.Plan.plan) (m : u32) : borrowed(p) [u8]
 = if m < 1024 then Coal.Plan.said p p.units.[m].name else Coal.Plan.said p { lo = 0; hi = 0 }
+
+let has_module (p : Coal.Plan.plan) (name : [u8]) : bool
+= let i : mutable u32 = 0 in
+  while i < p.count && Coal.Text.same (name_of p i) name = false
+    decreases p.count - i
+  do i <- i + 1 done;
+  i < p.count
 
 (* The path of module m's file, without its NUL. *)
 let file_of (p : Coal.Plan.plan) (m : u32) : borrowed(p) [u8]

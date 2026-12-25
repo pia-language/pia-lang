@@ -1,0 +1,53 @@
+(* A `forall` in a spec function reads each element in its type's range
+   where the spec is to be shown, as one written out in the goal does: a
+   `[u32]`'s element that is an index is not negative (#1752).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let spec all (es : [u32]) (turn : [u32]) : bool
+= forall (i in 0 .. len es). es.[i] < len turn && turn.[es.[i]] = 7
+let f (es : [u32]) (turn : [u32]) : unit
+  requires forall (i in 0 .. len es). es.[i] < len turn
+  requires forall (j in 0 .. len turn). turn.[j] = 7
+  ensures all es turn
+= ()
+
+(* Through a spec the `forall` calls, and one that calls a `forall`. *)
+let spec one (es : [u32]) (turn : [u32]) (i : usize) : bool
+  requires i < len es
+= es.[i] < len turn && turn.[es.[i]] = 7
+let spec each (es : [u32]) (turn : [u32]) : bool
+= forall (i in 0 .. len es). one es turn i
+let spec both (es : [u32]) (turn : [u32]) : bool
+= all es turn && each es turn
+let g (es : [u32]) (turn : [u32]) : unit
+  requires forall (i in 0 .. len es). es.[i] < len turn
+  requires forall (j in 0 .. len turn). turn.[j] = 7
+  ensures both es turn
+= ()
+
+(* Assumed, it still says what it says. *)
+let read (es : [u32]) (turn : [u32]) (i : usize) : u32
+  requires i < len es && all es turn
+  ensures result = 7
+= turn.[es.[i]]
+
+(* Wrong: cell 0 may hold anything. *)
+let wrong (es : [u32]) (turn : [u32]) : unit
+  requires forall (i in 0 .. len es). es.[i] < len turn
+  requires forall (j in 1 .. len turn). turn.[j] = 7
+  ensures all es turn
+= ()
+
+(* Expected report, in order.
+// CHECK: spec_forall_ranges.pia:11:3: proved: the postcondition holds [smt]
+// CHECK: spec_forall_ranges.pia:17:3: proved: the index is within bounds [presburger]
+// CHECK: spec_forall_ranges.pia:17:30: proved: the index is within bounds [presburger]
+// CHECK: spec_forall_ranges.pia:17:24: proved: the index is within bounds [smt]
+// CHECK: spec_forall_ranges.pia:25:3: proved: the postcondition holds [smt]
+// CHECK: spec_forall_ranges.pia:32:9: proved: the index is within bounds [presburger]
+// CHECK: spec_forall_ranges.pia:32:3: proved: the index is within bounds [smt]
+// CHECK: spec_forall_ranges.pia:31:3: proved: the postcondition holds [smt]
+// CHECK: spec_forall_ranges.pia:38:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: i = {{-?[0-9]+}}, len es = {{-?[0-9]+}}, len turn = {{-?[0-9]+}}
+// CHECK: 8 proved, 1 failed, 0 skipped
+*)

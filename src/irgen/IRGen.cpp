@@ -46,6 +46,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Config/llvm-config.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -10650,6 +10651,56 @@ class Gen {
     return base;
   }
 
+  // Every place the storage of a buffer, or of a record of buffers, may
+  // be: its storageKey, also through casts, with one for each branch of an
+  // `if` on the way. `path` is the fields read from `v`, outermost first.
+  // Says whether there was an `if`.
+  static bool storageKeys(Value v, std::vector<llvm::StringRef> path,
+                          std::vector<StorageKey> &out) {
+    for (;;) {
+      if (auto s = v.getDefiningOp<SliceOp>()) {
+        v = s.getBuffer();
+      } else if (Value from = castSource(v)) {
+        v = from;
+      } else if (auto f = v.getDefiningOp<FieldOp>()) {
+        path.insert(path.begin(), f.getField());
+        v = f->getOperand(0);
+      } else if (auto rec = v.getDefiningOp<RecordOp>(); rec && !path.empty()) {
+        std::optional<unsigned> i =
+            mlir::cast<RecordType>(rec.getType()).fieldIndex(path.front());
+        if (!i)
+          break;
+        path.erase(path.begin());
+        v = rec->getOperand(*i);
+      } else if (auto branch = v.getDefiningOp<mlir::scf::IfOp>()) {
+        unsigned i = mlir::cast<mlir::OpResult>(v).getResultNumber();
+        storageKeys(branch.thenYield().getOperand(i), path, out);
+        storageKeys(branch.elseYield().getOperand(i), path, out);
+        return true;
+      } else {
+        break;
+      }
+    }
+    out.emplace_back(v, std::move(path));
+    return false;
+  }
+
+  // Whether an `if` chose one of two buffers and may have chosen the other:
+  // `if c then a else b` beside `a` (#1798).
+  static bool mayBeChosen(Value a, Value b) {
+    std::vector<StorageKey> as, bs;
+    bool chosen = storageKeys(a, {}, as);
+    chosen |= storageKeys(b, {}, bs);
+    return chosen && llvm::any_of(as, [&](const StorageKey &x) {
+             return llvm::any_of(bs, [&](const StorageKey &y) {
+               size_t n = std::min(x.second.size(), y.second.size());
+               return x.first == y.first &&
+                      std::equal(x.second.begin(), x.second.begin() + n,
+                                 y.second.begin());
+             });
+           });
+  }
+
   // A field read through records rebuilt from their fields, as `p.r <- v`
   // rebuilds `p`: the value the field was built from, or the read itself.
   static Value fieldSource(Value v) {
@@ -10831,6 +10882,7 @@ class Gen {
         bool shared = bx && by &&
                       sameStorage(fieldSource(bx), fieldSource(by)) &&
                       !distinctFields(bx, by);
+        shared |= mayBeChosen(vi, vj);
         if (!shared && ai && aj) {
           std::vector<BindingPtr> a = storageOf(*ai), b = storageOf(*aj);
           shared = llvm::any_of(a, [&](const BindingPtr &x) {
@@ -11011,6 +11063,16 @@ class Gen {
           Value sx = storageBuffer(x.value), sy = storageBuffer(y.value);
           one = sx && sy && sameStorage(sx, sy);
         }
+        auto mayShare = [&] {
+          fail(*args[y.arg],
+               cat(what, " may share storage, and ", mayBeWritten(x),
+                   ": pass views of one buffer "
+                   "that do not overlap, as in 'xs.[0 .. k]' and "
+                   "'xs.[k .. n]'"));
+          return false;
+        };
+        if (!one && mayBeChosen(x.value, y.value))
+          return mayShare();
         if (!one) {
           const std::vector<BindingPtr> &a = storageAt(i), &b = storageAt(j);
           // A region in common is an allocator in common, not storage:
@@ -11029,12 +11091,7 @@ class Gen {
                 (llvm::is_contained(b, rx) || llvm::is_contained(a, ry)))
               continue;
           }
-          fail(*args[y.arg],
-               cat(what, " may share storage, and ", mayBeWritten(x),
-                   ": pass views of one buffer "
-                   "that do not overlap, as in 'xs.[0 .. k]' and "
-                   "'xs.[k .. n]'"));
-          return false;
+          return mayShare();
         }
         Location l = loc(*args[y.arg]);
         // The callee's `noalias` rests on this goal (ADR 0098).
@@ -19645,12 +19702,12 @@ class Gen {
     return true;
   }
 
+  // `{ r = x; g = 0 }`: the record type comes from the context or, failing
+  // that, from the one record whose fields are exactly these.
   // Set while the value of a `mutable` local is a record literal: each
   // array the literal holds needs storage of its own (#1770).
   bool ownsArrays_ = false;
 
-  // `{ r = x; g = 0 }`: the record type comes from the context or, failing
-  // that, from the one record whose fields are exactly these.
   R genRecordLit(const Node &n, Type expected) {
     bool own = std::exchange(ownsArrays_, false);
     if (n.flags == "tuple") {
@@ -19777,8 +19834,8 @@ class Gen {
   }
 
   // `(a, b)` where no tuple type is expected: its type is the tuple of its
-  // elements' types (ADR 0112). `own` is genRecordLit's: whether each array
-  // needs storage of the tuple's own.
+  // elements' types (ADR 0112).
+  // `own` as in genRecordLit: each array gets storage of the tuple's own.
   R genTuple(const Node &n, const std::string &generic, bool own) {
     llvm::SmallVector<Value> fields;
     llvm::SmallVector<Type> types;
@@ -23576,7 +23633,8 @@ class Gen {
         if (auto bt = mlir::dyn_cast<SliceType>(by.getType()))
           if (mlir::isa<IntType, mlir::FloatType>(bt.getElementType()))
             through = by;
-      auto h = create<contract::HavocOthersOp>(l, v, v, through);
+      auto h = create<contract::HavocOthersOp>(l, v, v, through, Value(),
+                                               Value(), Value());
       h->setAttr("pia.lent", b_.getUnitAttr());
       return;
     }
@@ -23902,7 +23960,8 @@ class Gen {
         return;
       if (!nested && by && storageKey(v) == storageKey(by))
         return;
-      auto h = create<contract::HavocOthersOp>(l, v, v, Value());
+      auto h = create<contract::HavocOthersOp>(l, v, v, Value(), Value(),
+                                               Value(), Value());
       h->setAttr("pia.lent", b_.getUnitAttr());
       if (nested && !header)
         h->setAttr("pia.cells", b_.getUnitAttr());
@@ -24355,7 +24414,8 @@ class Gen {
       Value now = create<FieldOp>(l, t, closure, field).getResult();
       Value was = target->value;
       if (auto st = mlir::dyn_cast<SliceType>(t)) {
-        create<contract::HavocOthersOp>(l, was, now, Value())
+        create<contract::HavocOthersOp>(l, was, now, Value(), Value(), Value(),
+                                        Value())
             ->setAttr("pia.written", b_.getUnitAttr());
         Value self = fieldSource(bufferOf(was));
         if (!wroteThrough(n, target, llvm::ArrayRef<Value>(self),
@@ -27081,7 +27141,8 @@ class Gen {
       BindingPtr wb = lookup(name);
       if (!wb || !elementType(wb->type))
         continue;
-      auto h = create<contract::HavocOthersOp>(l, wb->value, gpuOk, Value());
+      auto h = create<contract::HavocOthersOp>(l, wb->value, gpuOk, Value(),
+                                               Value(), Value(), Value());
       h->setAttr("pia.unless_ok", b_.getUnitAttr());
     }
     R r = gpuItem(n, "__pia_gpu_result", true);
@@ -27094,12 +27155,22 @@ class Gen {
   // The innermost `spread` being generated: its loop variable, and for each
   // buffer the body writes, the owner array that says which of its cells an
   // iteration owns (none: the identity, iteration i owns cell i).
+  // The cells an iteration owns when they are not cell `i` or an owner
+  // array's (#76): those from `base` on, in tiles of `size`, or the one that
+  // gives `i` when `lead` is added. Which iteration owns a cell is a function
+  // of the cell, so no two share one.
+  struct SpreadTile {
+    Value base, size, lead; // each null when it changes nothing
+    std::string text;       // `c = i - lo`, for a goal's claim
+  };
+
   struct SpreadScope {
     std::string var;
     Value iv;                          // the loop variable, at its range type
     std::set<const Binding *> outside; // the bindings in scope before it
     std::set<std::string> written;     // the buffers the body writes
     std::map<std::string, BindingPtr> owners;
+    std::map<std::string, SpreadTile> tiles;
     bool footprint = false; // a function's @owns, not a spread
     // Collectives (ADR 0086): the range, the buffers a collective published,
     // readable everywhere until the next collective, and the if, for and
@@ -27245,10 +27316,15 @@ class Gen {
       by = cat(owner->second->name, ".[c] = ", spread_->var);
     } else {
       cell = create<FromIndexOp>(l, types_.usize(), idx);
-      by = cat("c = ", spread_->var);
+      by = ownedBy(nullptr, tileOfView(buf->value));
     }
-    Value ok = cmp(l, CmpPredicate::eq, cell, spread_->iv);
-    auto a = create<contract::AssertOp>(l, ok);
+    Value ok = owner != spread_->owners.end()
+                   ? cmp(l, CmpPredicate::eq, cell, spread_->iv)
+                   : inTile(l, cell, tileOfView(buf->value));
+    Value reached = owner != spread_->owners.end()
+                        ? create<FromIndexOp>(l, types_.usize(), idx)
+                        : cell;
+    auto a = accessGoal(l, ok, {spread_->iv, reached}, buf->name, write);
     a->setAttr("pia.claim",
                b_.getStringAttr(cat("the iteration owns the cell it ",
                                     std::string(write ? "writes" : "reads"),
@@ -27256,6 +27332,19 @@ class Gen {
     spread_->goals.insert(
         {buf->value.getAsOpaquePointer(), idx.getAsOpaquePointer()});
     return true;
+  }
+
+  // The goal `ok` of an access, with the iteration and the cells it
+  // reaches, which explain it should it fail (#76).
+  contract::AssertOp accessGoal(Location l, Value ok,
+                                llvm::ArrayRef<Value> access,
+                                const std::string &name, bool write) {
+    auto a = create<contract::AssertOp>(l, ok, access);
+    a->setAttr("pia.races", b_.getStringAttr(name));
+    a->setAttr("pia.var", b_.getStringAttr(spread_->var));
+    if (write)
+      a->setAttr("pia.writes", b_.getUnitAttr());
+    return a;
   }
 
   // --- every access of a spread's body (#1688) -----------------------------
@@ -27742,6 +27831,270 @@ class Gen {
     return nullptr;
   }
 
+  // The tile of a view, or null when an iteration owns the cell of its own
+  // number.
+  const SpreadTile *tileOfView(Value view) {
+    for (const auto &[name, tile] : spread_->tiles)
+      if (BindingPtr b = lookup(name); b && sameView(b->value, view))
+        return &tile;
+    return nullptr;
+  }
+
+  contract::HavocOthersOp forgetOthers(Location l, Value buffer, Value iv,
+                                       const BindingPtr &owner,
+                                       const SpreadTile *tile) {
+    if (owner || !tile)
+      return create<contract::HavocOthersOp>(l, buffer, iv,
+                                             owner ? owner->value : Value(),
+                                             Value(), Value(), Value());
+    return create<contract::HavocOthersOp>(l, buffer, iv, Value(), tile->base,
+                                           tile->size, tile->lead);
+  }
+
+  // What a goal says of the cells an iteration owns.
+  std::string ownedBy(const BindingPtr &owner, const SpreadTile *tile) {
+    if (owner)
+      return cat(owner->name, ".[c] = ", spread_->var);
+    return tile ? tile->text : cat("c = ", spread_->var);
+  }
+
+  // A tile's first cell and the one after its last.
+  std::pair<Value, Value> tileEnds(Location l, const SpreadTile &tile) {
+    Type usize = types_.usize();
+    auto proof = OverflowModeAttr::get(&ctx_, OverflowMode::proof);
+    Value first = create<MulOp>(l, usize, tile.size, spread_->iv, proof);
+    if (tile.base)
+      first = create<AddOp>(l, usize, tile.base, first, proof);
+    return {first, create<AddOp>(l, usize, first, tile.size, proof)};
+  }
+
+  // Whether cell `c` is in the iteration's tile. The differences are only
+  // of what the other half of the goal says is no smaller, and a tile's
+  // ends are exact, as a contract's arithmetic is.
+  Value inTile(Location l, Value c, const SpreadTile *tile) {
+    if (!tile)
+      return cmp(l, CmpPredicate::eq, c, spread_->iv);
+    Type usize = types_.usize();
+    auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
+    if (tile->lead)
+      return create<mlir::arith::AndIOp>(
+          l, cmp(l, CmpPredicate::le, tile->lead, spread_->iv),
+          cmp(l, CmpPredicate::eq, c,
+              create<SubOp>(l, usize, spread_->iv, tile->lead, wrap)));
+    Value at = c;
+    if (tile->size) {
+      auto [first, end] = tileEnds(l, *tile);
+      return create<mlir::arith::AndIOp>(l, cmp(l, CmpPredicate::le, first, c),
+                                         cmp(l, CmpPredicate::lt, c, end));
+    }
+    if (tile->base)
+      at = create<SubOp>(l, usize, c, tile->base, wrap);
+    Value own = cmp(l, CmpPredicate::eq, at, spread_->iv);
+    if (!tile->base)
+      return own;
+    return create<mlir::arith::AndIOp>(
+        l, cmp(l, CmpPredicate::le, tile->base, c), own);
+  }
+
+  // An index of a spread's body as `scale * var + rest`, read from its text.
+  struct TileIndex {
+    const Node *scale = nullptr; // null for 1, when `scaled`
+    bool scaled = false;         // whether the loop variable is in it
+    std::multiset<std::string> plus, minus; // names from before the spread
+    uint64_t literal = 0;
+  };
+
+  // A usize from before the spread, which its body cannot change.
+  BindingPtr tileName(const Node &n, const SpreadScope &sc) {
+    if (n.kind != NodeKind::Name)
+      return nullptr;
+    BindingPtr b = lookup(n.text);
+    return b && sc.outside.count(b.get()) && b->value && !b->isMutable &&
+                   !b->spec && b->type == types_.usize()
+               ? b
+               : nullptr;
+  }
+
+  static std::optional<uint64_t> tileLiteral(const Node &n) {
+    uint64_t v = 0;
+    if (n.kind != NodeKind::IntLit ||
+        llvm::StringRef(n.text).getAsInteger(10, v))
+      return std::nullopt;
+    return v;
+  }
+
+  // The `+`, `-` or `*` that `n` is, a call of the prelude's function for
+  // it, and its operands; 0 for anything else.
+  static char indexOp(const Node &n, const Node *&a, const Node *&c) {
+    if (n.kind != NodeKind::Apply || n.kids.size() != 3 ||
+        n.kids[0]->kind != NodeKind::Name || n.kids[0]->flags != "prelude")
+      return 0;
+    a = n.kids[1].get();
+    c = n.kids[2].get();
+    return llvm::StringSwitch<char>(n.kids[0]->text)
+        .Case("add", '+')
+        .Case("sub", '-')
+        .Case("mul", '*')
+        .Default(0);
+  }
+
+  // Adds `n`, or takes it away, to `out`; false when it is no such sum. What
+  // is neither the variable nor known before the spread, such as an inner
+  // loop's variable, is left out: the goal says that it stays in the tile.
+  bool readIndex(const Node &n, bool add, const SpreadScope &sc,
+                 const std::map<std::string, const Node *> &lets,
+                 TileIndex &out, unsigned depth = 0) {
+    if (depth > 16)
+      return false;
+    if (n.kind == NodeKind::Name) {
+      if (n.text == sc.var) {
+        if (!add || out.scaled)
+          return false;
+        out.scaled = true;
+        return true;
+      }
+      if (auto it = lets.find(n.text); it != lets.end())
+        return readIndex(*it->second, add, sc, lets, out, depth + 1);
+      if (tileName(n, sc))
+        (add ? out.plus : out.minus).insert(n.text);
+      return true;
+    }
+    if (auto v = tileLiteral(n)) {
+      if (add)
+        out.literal += *v;
+      return true;
+    }
+    const Node *a = nullptr, *c = nullptr;
+    char op = indexOp(n, a, c);
+    if (op == '+' || op == '-')
+      return readIndex(*a, add, sc, lets, out, depth + 1) &&
+             readIndex(*c, add == (op == '+'), sc, lets, out, depth + 1);
+    if (op == '*')
+      for (auto [var, scale] : {std::pair{a, c}, std::pair{c, a}}) {
+        if (var->kind != NodeKind::Name || var->text != sc.var)
+          continue;
+        if (!add || out.scaled ||
+            (!tileLiteral(*scale) && !tileName(*scale, sc)))
+          return false;
+        out.scaled = true;
+        out.scale = scale;
+        return true;
+      }
+    return !syntax::containsNode(n, [&](const Node &x) {
+      return x.kind == NodeKind::Name && x.text == sc.var;
+    });
+  }
+
+  // The tiles of the buffers a spread's body indexes, read from the indices
+  // it writes at (#76). `dst.[4 * i + j]` gives tiles of 4, and
+  // `dst.[i - lo]` cell `i - lo`. This only proposes who owns what: each
+  // access is a goal, so a wrong guess fails and never lets a race through.
+  void findTiles(Location l, const Node &body, SpreadScope &sc) {
+    std::map<std::string, const Node *> lets;
+    std::map<std::string, std::vector<const Node *>> writes, all;
+    std::function<void(const Node &)> scan = [&](const Node &n) {
+      if (n.kind == NodeKind::Assert || n.kind == NodeKind::Assume)
+        return;
+      if (n.kind == NodeKind::LetIn && n.kids.size() > 3 &&
+          n.kids[0]->kids.empty())
+        lets.emplace(n.text, n.kids[3].get());
+      auto indexed = [](const Node &x) {
+        return x.kind == NodeKind::Index && x.kids.size() == 2 &&
+               x.kids[0]->kind == NodeKind::Name;
+      };
+      if (indexed(n)) {
+        const Node *at = n.kids[1].get();
+        all[n.kids[0]->text].push_back(
+            at->kind == NodeKind::Range ? at->kids[0].get() : at);
+      }
+      if (n.kind == NodeKind::Assign && indexed(*n.kids[0]))
+        writes[n.kids[0]->kids[0]->text].push_back(n.kids[0]->kids[1].get());
+      for (const syntax::NodePtr &k : n.kids)
+        if (k)
+          scan(*k);
+    };
+    scan(body);
+    for (const auto &[name, every] : all) {
+      if (sc.owners.count(name))
+        continue;
+      auto w = writes.find(name);
+      const auto &indices = w == writes.end() ? every : w->second;
+      std::optional<TileIndex> tile;
+      auto scaleText = [](const TileIndex &t) {
+        return t.scale ? t.scale->text : std::string("1");
+      };
+      bool ok = true;
+      for (const Node *n : indices) {
+        TileIndex t;
+        ok = ok && readIndex(*n, true, sc, lets, t) && t.scaled;
+        if (!ok)
+          break;
+        if (!tile) {
+          tile = t;
+          continue;
+        }
+        ok = scaleText(*tile) == scaleText(t);
+        tile->literal = std::min(tile->literal, t.literal);
+        // Only what every index adds moves the first tile.
+        for (auto part : {&TileIndex::plus, &TileIndex::minus}) {
+          std::multiset<std::string> both;
+          std::set_intersection(((*tile).*part).begin(), ((*tile).*part).end(),
+                                (t.*part).begin(), (t.*part).end(),
+                                std::inserter(both, both.begin()));
+          (*tile).*part = std::move(both);
+        }
+      }
+      if (!ok || !tile)
+        continue;
+      SpreadTile out;
+      if (!tile->minus.empty()) {
+        // `i - lo`, one cell for each iteration.
+        if (tile->minus.size() > 1 || !tile->plus.empty() || tile->literal ||
+            tile->scale)
+          continue;
+        out.lead = lookup(*tile->minus.begin())->value;
+        out.text = cat("c = ", sc.var, " - ", *tile->minus.begin());
+        sc.tiles[name] = std::move(out);
+        continue;
+      }
+      Type usize = types_.usize();
+      auto constant = [&](uint64_t v) -> Value {
+        return create<ConstantOp>(l, usize,
+                                  b_.getIntegerAttr(b_.getIntegerType(kWidth),
+                                                    llvm::APInt(kWidth, v)));
+      };
+      std::string from;
+      auto add = [&](Value v, const std::string &text) {
+        out.base = out.base
+                       ? Value(create<AddOp>(
+                             l, usize, out.base, v,
+                             OverflowModeAttr::get(&ctx_, OverflowMode::wrap)))
+                       : v;
+        from = from.empty() ? text : cat(from, " + ", text);
+      };
+      for (const std::string &p : tile->plus)
+        add(lookup(p)->value, p);
+      if (tile->literal)
+        add(constant(tile->literal), std::to_string(tile->literal));
+      if (out.base)
+        out.text = cat("c = ", from, " + ", sc.var);
+      if (tile->scale) {
+        auto v = tileLiteral(*tile->scale);
+        if (v && *v == 0)
+          continue;
+        if (!v || *v != 1) {
+          out.size = v ? constant(*v) : lookup(tile->scale->text)->value;
+          std::string first = cat(from.empty() ? from : cat(from, " + "),
+                                  tile->scale->text, " * ", sc.var);
+          out.text =
+              cat("c in ", first, " .. ", first, " + ", tile->scale->text);
+        }
+      }
+      if (out.base || out.size)
+        sc.tiles[name] = std::move(out);
+    }
+  }
+
   // The goal that the iteration owns every cell of its view that `a`
   // reaches.
   void ownedAccess(const SpreadAccess &a, const std::string &name,
@@ -27760,17 +28113,21 @@ class Gen {
     Value from;
     for (SliceOp s : a.slices)
       from = from ? plus(from, cell(s.getLo())) : cell(s.getLo());
-    std::string by = owner ? cat(owner->name, ".[c] = ", spread_->var)
-                           : cat("c = ", spread_->var);
+    const SpreadTile *tile = owner ? nullptr : tileOfView(a.view);
+    std::string by = ownedBy(owner, tile);
     Value ok;
+    llvm::SmallVector<Value> access{spread_->iv};
     if (a.index) {
       Value at = from ? plus(from, cell(a.index)) : cell(a.index);
-      ok = ownedCell(l, at, from ? Value() : a.index, owner);
+      access.push_back(at);
+      ok = owner ? ownedCell(l, at, from ? Value() : a.index, owner)
+                 : inTile(l, at, tile);
     } else {
       Value len = cell(create<LenOp>(l, b_.getIndexType(), a.buffer));
       if (!from)
         from = cell(create<mlir::arith::ConstantIndexOp>(l, 0));
       Value to = plus(from, len);
+      access.append({from, to});
       if (owner) {
         auto all = create<contract::ForallOp>(l, b_.getI1Type());
         all->setAttr("pia.binder", b_.getStringAttr("c"));
@@ -27786,16 +28143,25 @@ class Gen {
       } else {
         Value zero = cell(create<mlir::arith::ConstantIndexOp>(l, 0));
         Value one = cell(create<mlir::arith::ConstantIndexOp>(l, 1));
-        ok = create<mlir::arith::OrIOp>(
-            l, cmp(l, CmpPredicate::eq, len, zero),
-            create<mlir::arith::AndIOp>(
-                l, cmp(l, CmpPredicate::eq, len, one),
-                cmp(l, CmpPredicate::eq, from, spread_->iv)));
+        Value own;
+        if (tile && tile->size) {
+          auto [first, end] = tileEnds(l, *tile);
+          own = create<mlir::arith::AndIOp>(
+              l, cmp(l, CmpPredicate::le, first, from),
+              cmp(l, CmpPredicate::le, to, end));
+        } else {
+          own = create<mlir::arith::AndIOp>(
+              l, cmp(l, CmpPredicate::eq, len, one), inTile(l, from, tile));
+        }
+        ok = create<mlir::arith::OrIOp>(l, cmp(l, CmpPredicate::eq, len, zero),
+                                        own);
       }
     }
     if (ok.getDefiningOp<contract::ForallOp>())
       b_.setInsertionPoint(a.op);
-    auto as = create<contract::AssertOp>(l, ok);
+    auto as = accessGoal(l, ok, access, name, a.write);
+    if (!a.callee.empty())
+      as->setAttr("pia.passes", b_.getUnitAttr());
     as->setAttr("pia.claim",
                 b_.getStringAttr(
                     a.callee.empty()
@@ -28184,6 +28550,8 @@ class Gen {
     Value lb = toIndex(l, bounds->first.value);
     Value ub = toIndex(l, bounds->second.value);
     Value step = create<mlir::arith::ConstantIndexOp>(l, 1);
+    if (t == types_.usize())
+      findTiles(l, body, sc);
     auto forOp = create<mlir::scf::ForOp>(l, lb, ub, step, mlir::ValueRange{});
     forOp->setAttr("pia.spread", b_.getUnitAttr());
     // Codegen splits the body into phases at its collectives (ADR 0086,
@@ -28216,8 +28584,10 @@ class Gen {
         if (!wb || !sc.outside.count(wb.get()))
           continue;
         auto owner = sc.owners.find(name);
-        Value ov = owner != sc.owners.end() ? owner->second->value : Value();
-        auto h = create<contract::HavocOthersOp>(l, wb->value, i, ov);
+        auto tile = sc.tiles.find(name);
+        auto h = forgetOthers(
+            l, wb->value, i, owner != sc.owners.end() ? owner->second : nullptr,
+            tile != sc.tiles.end() ? &tile->second : nullptr);
         h->setAttr("pia.from_start", b_.getUnitAttr());
       }
       enterLoop(l, body);
@@ -28238,8 +28608,7 @@ class Gen {
         for (auto &[view, owner] : found) {
           OpBuilder::InsertionGuard atStart(b_);
           b_.setInsertionPointAfter(i.getDefiningOp());
-          auto h = create<contract::HavocOthersOp>(
-              l, view, i, owner ? owner->value : Value());
+          auto h = forgetOthers(l, view, i, owner, tileOfView(view));
           h->setAttr("pia.from_start", b_.getUnitAttr());
         }
       // Each `ensures` is proved at the end of one iteration, with every
@@ -28253,14 +28622,11 @@ class Gen {
           BindingPtr wb = lookup(name);
           if (!wb || !spread_->outside.count(wb.get()))
             continue;
-          auto owner = spread_->owners.find(name);
-          Value ov =
-              owner != spread_->owners.end() ? owner->second->value : Value();
-          create<contract::HavocOthersOp>(l, wb->value, spread_->iv, ov);
+          forgetOthers(l, wb->value, spread_->iv, ownerOfView(wb->value),
+                       tileOfView(wb->value));
         }
         for (auto &[view, owner] : found)
-          create<contract::HavocOthersOp>(l, view, spread_->iv,
-                                          owner ? owner->value : Value());
+          forgetOthers(l, view, spread_->iv, owner, tileOfView(view));
         for (const syntax::NodePtr &a : annots.kids) {
           SpreadScope saved = *spread_;
           spread_.reset();
@@ -28478,10 +28844,8 @@ class Gen {
       BindingPtr wb = lookup(name);
       if (!wb || !spread_->outside.count(wb.get()))
         continue;
-      auto owner = spread_->owners.find(name);
-      Value ov =
-          owner != spread_->owners.end() ? owner->second->value : Value();
-      create<contract::HavocOthersOp>(l, wb->value, spread_->iv, ov);
+      forgetOthers(l, wb->value, spread_->iv, ownerOfView(wb->value),
+                   tileOfView(wb->value));
     }
     for (const Node *inv : std::vector<const Node *>(spread_->shared))
       if (!shareInvariant(l, *inv))
@@ -31407,7 +31771,9 @@ class Gen {
       b->refMap = mapNode;
       b->refKey = keyNode;
     }
-    if (holdsBuffer(v->type))
+    // A record of fixed arrays reads its value's too, unless it is
+    // `mutable`, whose arrays are its own.
+    if (holdsBuffer(v->type) || (holdsArray(v->type) && !ownsRecord))
       b->holds = heldBy(valueNode);
     rebound(b, valueNode);
     b->writable = writable(valueNode);

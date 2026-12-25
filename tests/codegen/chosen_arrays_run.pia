@@ -1,0 +1,52 @@
+(* A record's fixed array written after an `if` left it in one of two states
+   (#1769), run as a program: every write lands in the record, whichever
+   branch ran, and in no record it was assigned from. Its exit status is 0,
+   or has a bit for each that gives the wrong answer. *)
+let site = type { key : [u8; 4]; uses : u8 }
+
+let put (s : inout mutable site) (x : u8) : unit
+  ensures s.key.[0] = x && s.key.[1] = old s.key.[1]
+= s.key.[0] <- x
+
+let twice (c : bool) (s : inout mutable site) : unit
+  ensures s.key.[0] = 2
+  ensures s.key.[1] = (if c then 7 else old s.key.[1])
+= (if c then (put s 1; s.key.[1] <- 7));
+  put s 2
+
+let replaced (c : bool) (s : inout mutable site) (t : inout mutable site) : u8
+  ensures result = old t.key.[0]
+= (if c then s <- t);
+  put s 9;
+  t.key.[0]
+
+(** The array goes round a loop, and through an `if` in it. *)
+let looped (s : inout mutable site) : unit
+  ensures s.key.[0] = 4
+= put s 4;
+  for i in 0 .. 5
+    invariant s.key.[0] = 4
+  do
+    (if i % 2 = 1 then put s 4);
+    s.key.[3] <- 6
+  done
+
+let ran (c : bool) (l : [u8; 4]) : u8
+= let s : mutable site = { key = l; uses = 0 } in
+  let t : mutable site = { key = l; uses = 0 } in
+  twice c s;
+  let want = if c then 7u8 else l.[1] in
+  let a = if s.key.[0] = 2 && s.key.[1] = want then 0u8 else 1u8 in
+  let kept = replaced c s t in
+  let b = if kept = l.[0] && s.key.[0] = 9 then 0u8 else 2u8 in
+  looped s;
+  let d = if s.key.[0] = 4 && s.key.[3] = 6 then 0u8 else 4u8 in
+  a + b + d
+
+let main () : u8
+= let l : mutable [u8; 4] = zeros in
+  l.[0] <- 3;
+  l.[1] <- 5;
+  let yes = ran true l in
+  let no = ran false l in
+  if yes = 0 then no else yes
