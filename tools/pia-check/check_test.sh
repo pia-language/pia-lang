@@ -1,7 +1,8 @@
 #!/bin/sh
 # pia-check on the core files piac writes: a proved module is covered; a
 # goal that failed, was not raised or was raised for another rule is
-# noticed; and a file that is cut short or is not one is refused.
+# noticed, as is a function that rests on what proves nothing; and a file
+# that is cut short or is not one is refused.
 set -eu
 piac=$1
 check=$2
@@ -35,7 +36,8 @@ put() {
 
 "$piac" --verify --core-file="$core" "$src" >"$tmp/report" || fail "piac"
 expect 0 "$core" "coverage checked"
-expect 0 "$core" "3 functions by their own goals"
+expect 0 "$core" "4 functions by their own goals"
+expect 0 "$core" "1 by the proof of the generic they come from"
 
 fns=$(word 1)
 ops=$(word 2)
@@ -60,7 +62,38 @@ while [ "$g" -lt "$goals" ]; do
   fi
   g=$((g + 1))
 done
-[ "$tried" = 5 ] || fail "$tried contract goals, not 5"
+[ "$tried" = 6 ] || fail "$tried contract goals, not 6"
+
+# How a function is settled: an instance whose proof did not hold, a call of
+# a function that proves nothing, and a way there are no rules for.
+how=$((4 + fns))
+why=$((4 + 2 * fns))
+f=0
+instances=0
+while [ "$f" -lt "$fns" ]; do
+  if [ "$(word $((how + f)))" = 1 ]; then
+    d=0
+    while [ "$(word $((4 + d)))" != "$(word $((why + f)))" ]; do d=$((d + 1)); done
+    cp "$core" "$tmp/bad.core"
+    put "$tmp/bad.core" $((how + d)) 5
+    expect 1 "$tmp/bad.core" "total: func.call size<u8>: nothing proves"
+    cp "$core" "$tmp/bad.core"
+    put "$tmp/bad.core" $((how + f)) 5
+    expect 1 "$tmp/bad.core" "total: func.call size<u8>: nothing proves"
+    instances=$((instances + 1))
+  fi
+  cp "$core" "$tmp/bad.core"
+  put "$tmp/bad.core" $((how + f)) 7
+  expect 1 "$tmp/bad.core" ": "
+  if [ "$f" = 0 ]; then
+    expect 1 "$tmp/bad.core" "settled in a way the rules do not know"
+    # It names no proof, so it cannot rest on one.
+    put "$tmp/bad.core" "$how" 1
+    expect 1 "$tmp/bad.core" "the proof it rests on is not in the file"
+  fi
+  f=$((f + 1))
+done
+[ "$instances" = 1 ] || fail "$instances instances, not 1"
 
 # An index out of range, a file cut short, and other files.
 cp "$core" "$tmp/bad.core"

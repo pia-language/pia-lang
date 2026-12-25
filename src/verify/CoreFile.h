@@ -16,11 +16,12 @@ namespace pia::verify::core {
 // How a function is settled. The numbers are the file's.
 enum class Settled : std::uint32_t {
   Own = 0,       // by the goals listed at its operations
-  Instance = 1,  // by the generic's proof that `why` names (ADR 0043)
+  Instance = 1,  // by the generic's proof, the function `why` (ADR 0043)
   Lean = 2,      // by a receipt for the Lean theorem that `why` names
   Axiom = 3,     // it is an axiom of the theory that `why` names
   Elsewhere = 4, // for the reason `why` names, the mark on the function
   Dropped = 5,   // it is a shared proof that did not hold, and proves nothing
+  Copy = 6,      // a copy at a proof's stand-ins, by the proof `why`
 };
 
 struct Goal {

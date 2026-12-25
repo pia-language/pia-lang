@@ -22,7 +22,7 @@ TEST(CoreFile, Layout) {
   std::string bytes = write({f, g});
 
   frame::Reader r{bytes};
-  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\1", 8)));
+  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\2", 8)));
   // Strings in order: "", "f", "func.call", "g", "less", "pia.import",
   // "pre", "scf.if".
   for (std::uint32_t n : {8, 2, 2, 2})
@@ -45,7 +45,7 @@ TEST(CoreFile, Layout) {
 }
 
 TEST(CoreFile, EmptyModule) {
-  EXPECT_EQ(write({}), std::string("PIACOR\0\1", 8) + std::string(16, '\0'));
+  EXPECT_EQ(write({}), std::string("PIACOR\0\2", 8) + std::string(16, '\0'));
 }
 
 } // namespace

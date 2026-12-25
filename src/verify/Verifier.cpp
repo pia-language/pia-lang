@@ -12825,7 +12825,10 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     core::Function f;
     f.name = fn.getSymName().str();
     llvm::StringRef mark = elsewhereMark(fn);
-    if (!mark.empty()) {
+    if (mark == "pia.proved_by") {
+      f.settled = core::Settled::Copy;
+      f.why = cat("definition of ", text(fn, "pia.proved_by"));
+    } else if (!mark.empty()) {
       f.settled = core::Settled::Elsewhere;
       f.why = mark.str();
     } else if (fn->hasAttr("pia.lean")) {
@@ -12847,7 +12850,7 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
                  return outcomes[i].method == "generic";
                })) {
       f.settled = core::Settled::Instance;
-      f.why = text(fn, "pia.instance_of");
+      f.why = cat("definition of ", text(fn, "pia.instance_of"));
     }
     llvm::DenseMap<Operation *, uint32_t> indexOf;
     fn.walk<mlir::WalkOrder::PreOrder>([&](Operation *op) {

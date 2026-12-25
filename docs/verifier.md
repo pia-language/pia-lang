@@ -203,18 +203,35 @@ pia-check f.core
 
 `main` may have no `requires`, as nothing proves one where the program starts, and no two functions may have one name. `pia-check` exits with 0 and says `coverage checked`, with 1 and names the first operation whose goal is missing or not proved, or with 2 when the file is not a core file.
 
-What is proved is that a file it accepts has those goals (`covered` in [Coverage.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Coverage.pia)). What it does not check yet:
+A function settled some other way has no goals of its own to check, so `pia-check` checks what it rests on:
+
+- An instance of a generic names the function that proves the generic. That function must be in the file and settled by its own goals, which the table covers, or marked as proved in the module that exports it.
+- A function settled by its own goals, or an instance, may call only functions whose contract something proves or answers for: one with its own goals, one that rests on a proof as above, a Lean theorem, an axiom, an import or an `extern`. It may not rely on a shared proof that did not hold, or on a copy made only to explain a failure.
+- A function settled in a way these rules do not know is refused, so a new way in the verifier needs a new rule here.
+
+What is proved is that a file it accepts meets these rules (`covered` in [Coverage.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Coverage.pia)). What it does not check yet:
 
 - That a goal assumes only what it may, which needs the terms of each goal.
-- That a function not settled by its own goals may be: it counts those that rest on a generic's proof, a Lean receipt, an axiom, or another function's or module's proof.
+- That a generic's proof gives what its instance claims. That also needs each function the instance calls to promise at least what the generic's proof took from it (`instance_ok` and `callee_needed` in [Contract.lean](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Contract.lean)), which are terms.
+- What other modules, Lean receipts and `extern` contracts say: it counts them.
 - Goals about a type (overflow, bounds, a zero divisor) and termination goals at calls.
 - That the core file says what the module says. piac writes both.
 
-**The core file.** Numbers are 32-bit and big-endian. It starts with the bytes `PIACOR`, 0 and the format, 1, then the number of strings, functions, operations and goals, then these tables, each column by column, and then the strings' text. A string is named by its place among the strings, which are distinct and in ascending order of their bytes. Where a table names an end, a row's part starts where the part of the row before it ended.
+**The rules in Lean.** [Contract.lean](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Contract.lean) and [ContractBuffers.lean](https://github.com/pia-language/pia-lang/blob/main/tests/lean/ContractBuffers.lean) state the contract rules over small languages of code and prove that they suffice. For each condition below they also give a program that goes wrong without it. `pia-check` does not test these conditions yet.
+
+| Rule | It holds when |
+| --- | --- |
+| After a call, the caller still knows each buffer the callee's contract does not list as `out` or `inout` (`program_sound`) | functions write only what their contracts list (`writes_needed`), and a call lends a buffer that is written under one name only (`apart_needed`) |
+| An importer's proof may leave out a module's state (`state_sound`) | the module's functions ask for the state's invariant and keep it, at each call they make too, since what they call may call back (`reentry_needed`) |
+| Code that is proved and then erased changes no result (`erased_sound`) | it writes only spec state, which code that runs does not read, and it ends (`ends_needed`) |
+
+piac does not yet meet the second when a module calls a function reference or a box that it was given ([#1892](https://github.com/pia-language/pia-lang/issues/1892)).
+
+**The core file.** Numbers are 32-bit and big-endian. It starts with the bytes `PIACOR`, 0 and the format, 2, then the number of strings, functions, operations and goals, then these tables, each column by column, and then the strings' text. A string is named by its place among the strings, which are distinct and in ascending order of their bytes. Where a table names an end, a row's part starts where the part of the row before it ended.
 
 | Table | Columns |
 | --- | --- |
-| functions | name; how it is settled (0 its own goals, 1 its generic's proof, 2 Lean, 3 an axiom, 4 elsewhere, 5 a shared proof that did not hold); what settles it, such as the generic's name or the mark that says it is imported; where its operations end |
+| functions | name; how it is settled (0 its own goals, 1 its generic's proof, 2 Lean, 3 an axiom, 4 elsewhere, 5 a shared proof that did not hold, 6 a copy in a generic's proof, by the proof of what it copies); what settles it, which for 1 and 6 is the name of the function that proves it, and for 4 the mark that says why; where its operations end |
 | operations, in the order the verifier walks them | name; the operation it is nested in, as 0 for none or 1 more than its index in the function; the function it calls, or the empty string; where its goals end |
 | goals | kind, as in `pia_contract`'s `ObligationKind`; status (0 proved, 1 failed, 2 skipped); claim |
 | strings | where its text ends |
