@@ -1,0 +1,179 @@
+(* pia-check <file>: checks the core file that `piac --core-file=<file>`
+   wrote, as Pia.Check.Coverage does. Its status is 0 when the coverage of
+   the functions' contracts is checked, 1 when a goal is missing or not
+   proved, and 2 when the file cannot be read or is no core file. *)
+import Pia.Mem.Alloc.Allocators
+import Pia.Sys.Pages.Pages as G
+import Pia.Sys.Fs.Fs as F
+import Pia.Check.CoreFile.Reader as R
+import Pia.Check.Coverage.Coverage as C
+
+let put (o : F.file) (b : [u8]) : unit =
+  match F.write_all o b with | Ok -> () | Err _ -> ()
+
+(* Writes a function f that writes the line s. *)
+let meta says (f : string) (s : string) : item =
+  let bs = concat (bytes s) [ 10 ] in
+  let n = length bs in
+  `( let $f (o : F.file) : unit =
+       let $!t : [u8; $n] = [ $bs ] in
+       put o $!t )
+
+says "say_usage" "usage: pia-check <core file>"
+says "say_unread" "pia-check: the file cannot be read"
+says "say_memory" "pia-check: out of memory"
+says "say_format" "pia-check: not a core file this pia-check reads"
+says "say_twice" "pia-check: two functions have one name"
+says "say_missed" ": a goal the rules ask for is missing or not proved"
+says "say_checked" "coverage checked: each goal the contract rules ask for was raised and proved"
+says "say_own" " functions by their own goals"
+says "say_instance" " by the proof of the generic they come from"
+says "say_lean" " by Lean"
+says "say_axiom" " axioms, assumed"
+says "say_elsewhere" " declared, imported or proved for another function"
+says "say_dropped" " shared proofs dropped"
+
+(* Writes n in decimal. *)
+let put_number (o : F.file) (n : usize) : unit =
+  let digits : mutable [u8; 20] = zeros in
+  let left : mutable usize = n in
+  let i : mutable usize = 20 in
+  let more : mutable bool = true in
+  while more && i > 0
+    invariant i <= 20
+    decreases i
+  do
+    i <- i - 1;
+    digits.[i] <- 48 + left % 10;
+    left <- left / 10;
+    more <- left > 0
+  done;
+  put o digits.[i .. 20]
+
+(* Reads all of f into b: how many bytes, or None for an error or for a file
+   that fills b. *)
+let slurp (f : F.file) (b : inout mutable [u8]) : result usize unit
+  ensures len b = old (len b)
+  ensures (match result with | Ok n -> n <= len b | Err -> true)
+= let n : mutable usize = 0 in
+  let more : mutable bool = true in
+  let failed : mutable bool = false in
+  while more && n < len b
+    invariant len b = old (len b) && n <= len b
+    decreases len b - n + (if more then 1 else 0)
+  do
+    match F.read_some f b.[n .. len b] with
+    | Err _ -> (failed <- true; more <- false)
+    | Ok got -> if got = 0 then more <- false else n <- n + got
+  done;
+  if failed || more then Err else Ok n
+
+(* Writes how many functions were settled in the way k, and whether any
+   were: nothing for none. *)
+let tell (o : F.file) (how : [u32]) (k : u32) : bool
+= let n : mutable usize = 0 in
+  for i in 0 .. len how
+    invariant n <= i
+  do if how.[i] = k then n <- n + 1 else () done;
+  if n = 0 then false else (put_number o n; true)
+
+(* Name s of the file b. *)
+let name (b : [u8]) (n : R.counts) (w : [u32]) (s : usize) : [u8]
+  requires 24 + 4 * R.size n <= len b && len w = R.size n
+= let e = 4 * n.fns + 4 * n.ops + 3 * n.goals in
+  let base = 24 + 4 * (e + n.names) in
+  if s >= n.names then b.[0 .. 0]
+  else (
+    let lo : usize = if s = 0 then 0 else w.[e + s - 1] in
+    let hi : usize = w.[e + s] in
+    if lo <= hi && base + hi <= len b then b.[base + lo .. base + hi] else b.[0 .. 0])
+
+(* Says which goal is missing: "f: the goals of <operation> <callee> are
+   missing or not proved". *)
+let say_missing (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (v : C.verdict) : unit
+  requires 24 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
+= if v.f >= len c.fname || v.op >= len c.oname then say_format o
+  else (
+    let colon : [u8; 2] = [58; 32] in
+    let space : [u8; 1] = [32] in
+    put o (name b n w c.fname.[v.f]);
+    put o colon;
+    put o (name b n w c.oname.[v.op]);
+    let g = name b n w c.callee.[v.op] in
+    (if len g = 0 then () else (put o space; put o g));
+    say_missed o)
+
+(* Checks the file b, with the words w and the bytes class and q to work
+   in. *)
+let judge (o : F.file) (b : [u8]) (n : R.counts) (w : inout mutable [u32]) (at : inout mutable [u32])
+          (class : inout mutable [u8]) (q : inout mutable [u8]) : u8
+  requires 24 + 4 * R.size n <= len b && len w = R.size n
+  requires len at = n.names && len class = n.names && len q = n.ops
+= if R.read b n w class = false then (say_format o; 2)
+  else (
+    let c = R.tables n w class in
+    if R.in_shape c = false then (say_format o; 2)
+    else (
+      let v = C.check c at q in
+      if v.ok = false then (
+        (if v.f = len c.fname then say_twice o else say_missing o b n w c v);
+        1)
+      else (
+        say_checked o;
+        (if tell o c.how 0 then say_own o else ());
+        (if tell o c.how 1 then say_instance o else ());
+        (if tell o c.how 2 then say_lean o else ());
+        (if tell o c.how 3 then say_axiom o else ());
+        (if tell o c.how 4 then say_elsewhere o else ());
+        (if tell o c.how 5 then say_dropped o else ());
+        0)))
+
+(* Checks the file b, in memory from s. *)
+let run (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) : u8
+= match R.start b with
+  | Err -> (say_format o; 2)
+  | Ok n ->
+    let e = 4 * n.fns + 4 * n.ops + 3 * n.goals + n.names in
+    if size_of u32 <> 4 then (say_memory o; 2)
+    else
+      (match G.map s (4 * e + 1) with
+       | Err _ -> (say_memory o; 2)
+       | Ok m1 ->
+         match G.map s (n.names + n.ops + 1) with
+         | Err _ -> (say_memory o; 2)
+         | Ok m2 ->
+           match G.map s (4 * n.names + 1) with
+           | Err _ -> (say_memory o; 2)
+           | Ok m3 ->
+             let w : mutable [u32] = cast m1.[0 .. 4 * e] in
+             let at : mutable [u32] = cast m3.[0 .. 4 * n.names] in
+             if len w <> e || len at <> n.names then (say_memory o; 2)
+             else judge o b n w at m2.[0 .. n.names] m2.[n.names .. n.names + n.ops])
+
+(* The file named by `path`, which ends in a NUL. *)
+let check_file (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (path : [u8]) : u8
+  requires len path >= 1 && path.[len path - 1] = 0
+= match F.open_read path with
+  | Err _ -> (say_unread o; 2)
+  | Ok f ->
+    let got = (match G.map s 0x4000_0000 with
+      | Err _ -> (say_memory o; 2)
+      | Ok b ->
+        match slurp f b with
+        | Err -> (say_unread o; 2)
+        | Ok n -> run s o b.[0 .. n]) in
+    (match F.close f with | Ok -> got | Err _ -> got)
+
+let main (args : [[u8]]) : u8 =
+  let o : F.file = { raw = 1 } in
+  let s : mutable G.space = { maps = 0 } in
+  let path : mutable [u8; 4096] = zeros in
+  let code =
+    (if len args <> 2 then (say_usage o; 2)
+     else if len args.[1] >= 4096 then (say_unread o; 2)
+     else (
+       let a = args.[1] in
+       for i in 0 .. len a do (if i < 4095 then path.[i] <- a.[i] else ()) done;
+       path.[4095] <- 0;
+       check_file s o path)) in
+  match F.close o with | Ok -> code | Err _ -> code

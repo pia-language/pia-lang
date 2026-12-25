@@ -164,6 +164,10 @@ struct Options {
   // decision 8, C1). The vacuity check and trust narrowing still ask
   // what they ask of those goals, building the queries themselves.
   std::string manifestsDir;
+  // `piac --core-file=<file>` (ADR 0122, amendment 1): write the module's
+  // core file (CoreFile.h) here, once its goals are decided. Not with
+  // `only`, which leaves goals out.
+  std::string coreFile;
   // Prove only the goals these specs select: a function name, a module
   // (its file name, such as "edges.pia"), or a location "file:line" or
   // "file:line:col". Empty selects every goal. Unselected goals are left out
@@ -254,6 +258,8 @@ struct Stats {
   // The SHA-256 of the manifest file written, sealed if it was; empty when
   // none was written.
   std::string manifestHash;
+  // With Options::coreFile: whether the file could not be written.
+  bool coreUnwritten = false;
   // Goals --verify-only left out. A function none of whose goals it can
   // select counts once: its goals are never built (#1423).
   unsigned unselected = 0;

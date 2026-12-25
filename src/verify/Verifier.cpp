@@ -34,6 +34,7 @@
 #include "support/Cat.h"
 #include "transforms/ScalarizeRecords.h"
 #include "verify/Accesses.h"
+#include "verify/CoreFile.h"
 #include "verify/GoalFile.h"
 #include "verify/GoalKey.h"
 #include "verify/Presburger.h"
@@ -12107,29 +12108,106 @@ std::optional<solve::Manifest> trustedManifest(const std::string &name,
 
 // Whether a function raises no goal of its own here: another function's
 // proof, another module's, or nothing but trust stands behind it.
+static llvm::StringRef elsewhereMark(mlir::func::FuncOp fn) {
+  // A declaration has no code.
+  if (fn.isExternal())
+    return "declaration";
+  for (llvm::StringRef mark : {
+           // An imported function is proved by its own module (ADR 0039).
+           llvm::StringRef(PiaDialect::getImportAttrName()),
+           // A foreign function's contract is trusted, not proved (#55). So
+           // is a mutable function reference's proxy: every function the
+           // reference can hold was checked against the proxy's contract
+           // where it was bound (ADR 0071).
+           llvm::StringRef("pia.extern"),
+           llvm::StringRef("pia.proxy"),
+           // A spec function from another module's interface is proved there.
+           llvm::StringRef("pia.spec_from"),
+           // A witness copy only explains another function's failures.
+           llvm::StringRef("pia.witness_of"),
+           // A specialisation at a proof's stand-ins of a function proved
+           // once is proved by that proof (settleGenerics).
+           llvm::StringRef("pia.proved_by"),
+           // An imported generic's proof was made by its module (ADR 0043).
+           llvm::StringRef("pia.generic_imported"),
+           // A law or requirement contract of an imported concept, at a type
+           // of its module, was proved by that module (ADR 0039, step 6).
+           llvm::StringRef("pia.certified"),
+           // A named cost's definition is its function's bound, which that
+           // function's proof checks where it is written (ADR 0128, rung A).
+           llvm::StringRef("pia.cost_name"),
+       })
+    if (fn->hasAttr(mark))
+      return mark;
+  return {};
+}
+
 static bool provedElsewhere(mlir::func::FuncOp fn) {
-  // An imported function is proved by its own module (ADR 0039).
-  return fn.isExternal() || fn->hasAttr(PiaDialect::getImportAttrName()) ||
-         // A foreign function's contract is trusted, not proved (#55). So is
-         // a mutable function reference's proxy: every function the
-         // reference can hold was checked against the proxy's contract where
-         // it was bound (ADR 0071).
-         fn->hasAttr("pia.extern") || fn->hasAttr("pia.proxy") ||
-         // A spec function from another module's interface is proved there.
-         fn->hasAttr("pia.spec_from") ||
-         // A witness copy only explains another function's failures.
-         fn->hasAttr("pia.witness_of") ||
-         // A specialisation at a proof's stand-ins of a function proved once
-         // is proved by that proof (settleGenerics).
-         fn->hasAttr("pia.proved_by") ||
-         // An imported generic's proof was made by its module (ADR 0043).
-         fn->hasAttr("pia.generic_imported") ||
-         // A law or requirement contract of an imported concept, at a type
-         // of its module, was proved by that module (ADR 0039, step 6).
-         fn->hasAttr("pia.certified") ||
-         // A named cost's definition is its function's bound, which that
-         // function's proof checks where it is written (ADR 0128, rung A).
-         fn->hasAttr("pia.cost_name");
+  return !elsewhereMark(fn).empty();
+}
+
+// The module as its core file holds it, with its goals' outcomes. `dropped`
+// says which shared proofs did not hold, so that their goals were dropped.
+static std::vector<core::Function>
+coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
+       llvm::ArrayRef<Operation *> opOf,
+       llvm::function_ref<bool(mlir::func::FuncOp)> dropped) {
+  llvm::DenseMap<Operation *, llvm::SmallVector<size_t, 2>> outcomesOf;
+  for (auto [i, op] : llvm::enumerate(opOf))
+    outcomesOf[op].push_back(i);
+  auto text = [](mlir::func::FuncOp fn, llvm::StringRef name) {
+    auto a = fn->getAttrOfType<mlir::StringAttr>(name);
+    return a ? a.getValue().str() : std::string();
+  };
+  std::vector<core::Function> out;
+  for (auto fn : module.getOps<mlir::func::FuncOp>()) {
+    core::Function f;
+    f.name = fn.getSymName().str();
+    llvm::StringRef mark = elsewhereMark(fn);
+    if (!mark.empty()) {
+      f.settled = core::Settled::Elsewhere;
+      f.why = mark.str();
+    } else if (fn->hasAttr("pia.lean")) {
+      f.settled = core::Settled::Lean;
+      f.why = text(fn, "pia.lean");
+    } else if (fn->hasAttr(PiaDialect::getAxiomAttrName())) {
+      f.settled = core::Settled::Axiom;
+      f.why = theoryOf(fn);
+    } else if (fn->hasAttr("pia.applies") || fn->hasAttr("pia.carrier")) {
+      // One question about an axiom or a model, not a function's proof
+      // (ADR 0102).
+      f.settled = core::Settled::Elsewhere;
+      f.why = fn->hasAttr("pia.applies") ? "pia.applies" : "pia.carrier";
+    } else if (dropped(fn)) {
+      f.settled = core::Settled::Dropped;
+      f.why = text(fn, "pia.generic_proof");
+    } else if (fn->hasAttr("pia.instance_of") &&
+               llvm::any_of(outcomesOf.lookup(fn), [&](size_t i) {
+                 return outcomes[i].method == "generic";
+               })) {
+      f.settled = core::Settled::Instance;
+      f.why = text(fn, "pia.instance_of");
+    }
+    llvm::DenseMap<Operation *, uint32_t> indexOf;
+    fn.walk<mlir::WalkOrder::PreOrder>([&](Operation *op) {
+      if (op == fn)
+        return;
+      core::Op o;
+      o.name = op->getName().getStringRef().str();
+      if (op->getParentOp() != fn)
+        o.parent = indexOf.at(op->getParentOp()) + 1;
+      if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
+        o.callee = call.getCallee().str();
+      for (size_t i : outcomesOf.lookup(op))
+        o.goals.push_back({static_cast<uint32_t>(outcomes[i].kind),
+                           static_cast<uint32_t>(outcomes[i].status),
+                           outcomes[i].claim});
+      indexOf[op] = static_cast<uint32_t>(f.ops.size());
+      f.ops.push_back(std::move(o));
+    });
+    out.push_back(std::move(f));
+  }
+  return out;
 }
 
 std::vector<Outcome> verifyModule(mlir::ModuleOp module,
@@ -13154,6 +13232,24 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       continue;
     if (auto h = fn->getAttrOfType<mlir::StringAttr>("pia.case_failure"))
       outcomes[i].hint = h.getValue().str();
+  }
+  if (!options.coreFile.empty()) {
+    std::set<std::string> exported;
+    for (auto fn : module.getOps<mlir::func::FuncOp>())
+      if (fn->hasAttr("pia.exported_proof"))
+        if (auto g = fn->getAttrOfType<mlir::StringAttr>("pia.generic_proof"))
+          exported.insert(g.getValue().str());
+    // As settleGenerics drops them.
+    auto dropped = [&](mlir::func::FuncOp fn) {
+      auto g = fn->getAttrOfType<mlir::StringAttr>("pia.generic_proof");
+      return g &&
+             (g.getValue().ends_with("#proof") || fn->hasAttr("pia.sized")) &&
+             !provedOnce.count(g.getValue().str()) &&
+             !exported.count(g.getValue().str());
+    };
+    if (!writeAtomically(options.coreFile,
+                         core::write(coreOf(module, outcomes, opOf, dropped))))
+      st.coreUnwritten = true;
   }
   if (options.checkVacuity) checkVacuity(module, proofs, outcomes, opOf, options, st);
   // `--emit=goals` writes goals, not code: the build that compiles the

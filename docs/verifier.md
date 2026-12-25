@@ -97,7 +97,7 @@ Each remaining goal becomes one query in the upstream `smt` dialect. The query i
 
 **Calls** use the callee's contract, not its body. Its preconditions become goals, with the arguments substituted. The result is a fresh value of the result type. The callee's postconditions are assumed about it, with `old` reading the arguments as they were before the call. A call under `old`, as in `ensures held m = old (held m)`, is the call the walk made with the parameters' entry values, so it means what the callee's contract says; this holds for a parameter holding a buffer too, when the callee's postconditions read no buffer's elements (tests/verify/old_calls.pia). A function with a spec-only result whose body only computes on its parameters, such as `held (m : bump) : Alloc.heap = m.h`, is unfolded at its callers like a pure function of scalars. A callee that returns one of its parameters unchanged gives a result equal to that argument. Repeated calls of a pure function — one in the module that writes no parameters and performs no atomic, foreign or unsafe operations — are bound to one uninterpreted function per result field, so mentioning a call several times in a contract (or across code and a contract) refers to the same value (tests/verify/pure_contract_calls.pia). Buffers the callee may write (`out` or `inout`) are fresh arrays afterwards. Recursion needs nothing special.
 
-**What the rule guarantees** is proved in Lean, in [tests/lean/CallRule.lean](../tests/lean/CallRule.lean) (checked by `//tests/lean:call_rule_test`). For code that runs, the rule is sound with no termination argument: every run that returns meets its contract. For a call that never runs, a lemma call or a call in a contract, it is sound only because each callee terminates, which is why a call within a cycle of the call graph is a termination goal ([Termination](#termination)). A caller's proof holds for every implementation of its callees that is verified against their contracts, and a weaker precondition with a stronger postcondition keeps it, which is what separate builds and the certificate check rely on. What the rule gives up is precision: a contract weaker than its body proves less than the body would. Within a module, a pure function of scalars is unfolded at its callers ("Pure functions of scalars" below), but an importer sees only its contract, so the same call can prove in its own module and fail in another. [ADR 0076](adr/0076-transparent-exports.md) (Accepted, not built yet) will export such bodies so that a module boundary never changes what proves.
+**What the rule guarantees** is proved in Lean, in [tests/lean/CallRule.lean](../tests/lean/CallRule.lean) (checked by `//tests/lean:call_rule_test`). For code that runs, the rule is sound with no termination argument: every run that returns meets its contract. For a call that never runs, a lemma call or a call in a contract, it is sound only because each callee terminates, which is why a call within a cycle of the call graph is a termination goal ([Termination](#termination)). A caller's proof holds for every implementation of its callees that is verified against their contracts, and a weaker precondition with a stronger postcondition keeps it, which is what separate builds and the certificate check rely on. The rules for the goals of a body, and for when another proof may stand in for a function's own, are in [tests/lean/Contract.lean](../tests/lean/Contract.lean) (`//tests/lean:contract_test`). What the rule gives up is precision: a contract weaker than its body proves less than the body would. Within a module, a pure function of scalars is unfolded at its callers ("Pure functions of scalars" below), but an importer sees only its contract, so the same call can prove in its own module and fail in another. [ADR 0076](adr/0076-transparent-exports.md) (Accepted, not built yet) will export such bodies so that a module boundary never changes what proves.
 
 **`old e`** reads the function's arrays as they were on entry.
 
@@ -168,6 +168,43 @@ verify-stats: goals=243 unselected=0 intervals=21 skipped=0 solved=222 cached=0 
 ```
 
 `solved` counts the queries sent to Z3, `cached` the goals the cache answered, `sliced` the queries slicing made smaller, `unsliced` the slices solved again in full, `intblast` the nonlinear goals Z3's int-blasting solver proved (`--no-int-blast` turns it off), `presburger` the goals FPL proved without Z3 (`--no-presburger` turns it off), and `cost` Z3's resource count over every query. The rest of the line splits the goals by where they came from ([ADR 0037](adr/0037-idiomatic-pia-and-lints.md)): `type`, `type_smt` and `type_cost` for goals the types of values raise (overflow and narrowing, bounds, divisors, shifts, exhaustiveness, out parameters), and `contract`, `contract_smt` and `contract_cost` for written ones (preconditions at calls, postconditions, invariants, measures, assertions, laws), with how many of each needed the solver and what they cost. The line ends with `clauses`, the clauses Z3 made over every query ([ADR 0113](adr/0113-count-the-clauses-z3-makes.md)), then `cached_cost` and `cached_clauses`: what the goals the proof cache answered cost when they were solved, every query each took included, so `cost` plus `cached_cost` is what the run would have counted without the cache. Then comes `signed`, the goals that builder-signed verdicts proved (`--proofs`), and last `keyed`, those of the `cached` goals that were found before they were encoded. Z3 bit-blasts a division or remainder lazily, during its search, and its resource count does not count that work, so a goal can take minutes at a low cost; the clauses it made count it. `--solver-cost` prints each goal's as `(clauses N)` after its cost, and the proof cache keeps them with the cost. After the report, a goal that cost a tenth of the rlimit or more, or for which Z3 made 20,000,000 clauses or more, gets a `costly_goal` warning ([Idiomatic Pia](idioms.md#decomposed-reasoning)). `tools/bench/proof_bench.py` runs these over the benchmark corpus on one thread and on every core, and CI fails when the cost or the clauses of any corpus file grow by more than 10%. On pull requests CI proves each file once, on every core, in six shards on Linux (`--passes=parallel`, `--shard=K/6`); the nightly run proves on one thread too. Z3's resource count varies by about 1% from run to run, since some of Z3's hash tables depend on memory addresses, so the benchmark compares reports exactly and costs within 5% over `tools/bench/baseline.json`. The nightly macOS shards compare against `tools/bench/baseline-macos.json` instead: the arm64 target proves goals that x86_64 does not, such as a box's 128-byte cache line, so its costs differ for good, and `piac --verify --target=arm64-apple-darwin` on Linux gives the same numbers as a Mac. Pull request and merge queue shards restore a proof cache that main's runs wrote (`proof_bench.py --proof-cache`), so they solve only the goals whose queries changed and count the rest at the cost main recorded; the nightly run starts with an empty cache, solves everything and writes the cache afresh, and pull requests never write it.
+
+## The contract checker
+
+A goal the verifier forgets to raise is a hole in the proof that no solver can see. `pia-check`, written in Pia and proved, looks for that ([ADR 0122](adr/0122-a-prover-in-pia-is-a-ladder-of-engines-behind-one-proved-checker.md), amendment 1). It reads the **core file** of a module, which lists its operations and the goals each one raised, and checks that the goals the contract rules ask for are all there and all proved:
+
+```sh
+piac --verify --core-file=f.core f.pia
+pia-check f.core
+```
+
+| Operation, in a function settled by its own goals | Goals it must have, proved |
+| --- | --- |
+| `ensures` | one |
+| a loop's `invariant` | two: on entry, and after an iteration |
+| a loop's `decreases` | one |
+| `assert`, `abort ()`, an obligation | one |
+| a call that runs, so not one within a `forall` or an `exists` | one for each `requires` of the function it calls, which must be in the module |
+
+`main` may have no `requires`, as nothing proves one where the program starts, and no two functions may have one name. `pia-check` exits with 0 and says `coverage checked`, with 1 and names the first operation whose goal is missing or not proved, or with 2 when the file is not a core file.
+
+What is proved is that a file it accepts has those goals (`covered` in [Coverage.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Coverage.pia)). What it does not check yet:
+
+- That a goal assumes only what it may, which needs the terms of each goal.
+- That a function not settled by its own goals may be: it counts those that rest on a generic's proof, a Lean receipt, an axiom, or another function's or module's proof.
+- Goals about a type (overflow, bounds, a zero divisor) and termination goals at calls.
+- That the core file says what the module says. piac writes both.
+
+**The core file.** Numbers are 32-bit and big-endian. It starts with the bytes `PIACOR`, 0 and the format, 1, then the number of strings, functions, operations and goals, then these tables, each column by column, and then the strings' text. A string is named by its place among the strings, which are distinct and in ascending order of their bytes. Where a table names an end, a row's part starts where the part of the row before it ended.
+
+| Table | Columns |
+| --- | --- |
+| functions | name; how it is settled (0 its own goals, 1 its generic's proof, 2 Lean, 3 an axiom, 4 elsewhere, 5 a shared proof that did not hold); what settles it, such as the generic's name or the mark that says it is imported; where its operations end |
+| operations, in the order the verifier walks them | name; the operation it is nested in, as 0 for none or 1 more than its index in the function; the function it calls, or the empty string; where its goals end |
+| goals | kind, as in `pia_contract`'s `ObligationKind`; status (0 proved, 1 failed, 2 skipped); claim |
+| strings | where its text ends |
+
+`--core-file` lists every goal's outcome, so it is refused with `--verify-only` and `--emit=goals`.
 
 ## Loops
 
