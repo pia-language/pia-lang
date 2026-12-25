@@ -1,0 +1,92 @@
+(* Coal.Text: the words, names and paths that coal compares and puts
+   together, all in the caller's buffers. *)
+module Coal.Text : Text
+
+interface Text = sig
+  (** `word "k_name" "name"` declares k_name, the bytes of "name". *)
+  let meta word : item
+  (** Whether a and b hold the same bytes. *)
+  let same : (a : [u8]) -> (b : [u8]) -> bool
+    ensures result <==> (len a = len b && (forall (i in 0 .. len a). a.[i] = b.[i]))
+  (** Whether w is a module's name: words joined by dots, each a capital
+      letter and then letters, digits and underscores. So the path that is
+      made of it has no `..` and no empty part. *)
+  let is_module : (w : [u8]) -> bool
+    ensures result ==> len w > 0 && (forall (i in 0 .. len w). w.[i] >= 46 && w.[i] <> 47 && w.[i] < 127)
+  (** Whether module w is `root` or starts with `root.`. *)
+  let is_under : (w : [u8]) -> (root : [u8]) -> bool
+    ensures result ==> len root <= len w
+  (** Writes w at `at` in to, and gives where it ends, or `max usize` if it
+      does not fit or `at` is that already. So a path is put together by
+      one call after another, and its end is looked at once. *)
+  let put : (to : inout mutable [u8]) -> (at : usize) -> (w : [u8]) -> usize
+    ensures len to = old (len to)
+    ensures result <> max usize ==> result = at + len w && result <= len to
+    ensures result <> max usize ==> (forall (i in 0 .. at). to.[i] = old to.[i])
+    ensures result <> max usize ==> (forall (i in 0 .. len w). to.[at + i] = w.[i])
+  (** The same for module w as a path: each dot becomes a slash. *)
+  let put_path : (to : inout mutable [u8]) -> (at : usize) -> (w : [u8]) -> usize
+    ensures len to = old (len to)
+    ensures result <> max usize ==> result = at + len w && result <= len to
+    ensures result <> max usize ==> (forall (i in 0 .. at). to.[i] = old to.[i])
+end
+
+let meta word (n : string) (s : string) : item =
+  let bs = bytes s in
+  let k = length bs in
+  `( let $n : [u8; $k] = [ $bs ] )
+
+let same (a : [u8]) (b : [u8]) : bool
+= if len a <> len b then false else
+  (let i : mutable usize = 0 in
+   while i < len a && a.[i] = b.[i]
+     invariant i <= len a
+     invariant forall (k in 0 .. i). a.[k] = b.[k]
+     decreases len a - i
+   do i <- i + 1 done;
+   i = len a)
+
+let is_capital (c : u8) : bool = c >= 65 && c <= 90
+
+let is_inner (c : u8) : bool
+  ensures result ==> c >= 48 && c < 127
+= (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c = 95
+
+let is_module (w : [u8]) : bool
+= let i : mutable usize = 0 in
+  let first : mutable bool = true in
+  let good : mutable bool = true in
+  while good && i < len w
+    invariant i <= len w
+    invariant good ==> (forall (k in 0 .. i). w.[k] >= 46 && w.[k] <> 47 && w.[k] < 127)
+    invariant first = false ==> i > 0
+    decreases (len w - i) + (if good then 1 else 0)
+  do
+    let c = w.[i] in
+    if first then (if is_capital c then (first <- false; i <- i + 1) else good <- false)
+    else if c = 46 then (first <- true; i <- i + 1)
+    else if is_inner c then i <- i + 1
+    else good <- false
+  done;
+  good && first = false
+
+let is_under (w : [u8]) (root : [u8]) : bool
+= len root <= len w && same w.[0 .. len root] root
+  && (len w = len root || w.[len root] = 46)
+
+let put (to : inout mutable [u8]) (at : usize) (w : [u8]) : usize
+= if at > len to || len to = max usize || len w > len to - at then max usize else
+  (for i in 0 .. len w
+     invariant len to = old (len to)
+     invariant forall (k in 0 .. at). to.[k] = old to.[k]
+     invariant forall (k in 0 .. i). to.[at + k] = w.[k]
+   do to.[at + i] <- w.[i] done;
+   at + len w)
+
+let put_path (to : inout mutable [u8]) (at : usize) (w : [u8]) : usize
+= if at > len to || len to = max usize || len w > len to - at then max usize else
+  (for i in 0 .. len w
+     invariant len to = old (len to)
+     invariant forall (k in 0 .. at). to.[k] = old to.[k]
+   do to.[at + i] <- (if w.[i] = 46 then 47 else w.[i]) done;
+   at + len w)

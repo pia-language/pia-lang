@@ -1,0 +1,408 @@
+(* Coal.Package: what a coal.toml says (ADR 0138, decision 1), as places in
+   the file's own bytes. A table or key that coal does not know, a key given
+   twice and a name that is not a module's are errors, so a misspelt line is
+   never passed over. *)
+module Coal.Package : Package
+
+import Coal.Toml.Toml
+import Coal.Text.Text
+
+interface Package = sig
+  (** The package itself. A place that starts at 0 is a key not given,
+      since no string's text can. *)
+  let package = type {
+    name : Coal.Toml.span; version : Coal.Toml.span;
+    modules : Coal.Toml.span; main : Coal.Toml.span }
+  (** A package this one uses: a folder, or a git repository at a tag or a
+      commit. *)
+  let dependency = type {
+    name : Coal.Toml.span; path : Coal.Toml.span; git : Coal.Toml.span;
+    tag : Coal.Toml.span; commit : Coal.Toml.span }
+  (** A goal accepted unproved, and why. *)
+  let waiver = type { goal : Coal.Toml.span; reason : Coal.Toml.span }
+  let trouble = type
+    | Not_read       (** TOML that coal's files do not use, or none at all *)
+    | Unknown_table | Unknown_key | Twice | Empty
+    | Not_module     (** not a module's name *)
+    | No_package | No_name | No_version | No_modules
+    | Main_outside   (** main is not one of the package's modules *)
+    | No_source      (** a dependency with not just one of path and git *)
+    | No_pin         (** a git dependency with not just one of tag and commit *)
+    | No_goal | No_reason
+    | Too_many
+  (** What is wrong, and where. *)
+  let problem = type { what : trouble; at : usize }
+  let failure = type | At of problem
+  let spec at_of : (e : failure) -> usize
+  let counts = type { dependencies : usize; waivers : usize }
+  let spec good_package : (b : [u8]) -> (p : package) -> bool
+  let spec good_dependency : (b : [u8]) -> (d : dependency) -> bool
+  let spec good_waiver : (b : [u8]) -> (w : waiver) -> bool
+  (** Every place in p is in b, and holds no control character. *)
+  let lemma good_package_is : (b : [u8]) -> (p : package) -> unit
+    requires good_package b p
+    ensures Coal.Toml.plain b p.name && Coal.Toml.plain b p.version
+    ensures Coal.Toml.plain b p.modules && Coal.Toml.plain b p.main
+  let lemma good_dependency_is : (b : [u8]) -> (d : dependency) -> unit
+    requires good_dependency b d
+    ensures Coal.Toml.plain b d.name && Coal.Toml.plain b d.path
+    ensures Coal.Toml.plain b d.git && Coal.Toml.plain b d.tag && Coal.Toml.plain b d.commit
+  let lemma good_waiver_is : (b : [u8]) -> (w : waiver) -> unit
+    requires good_waiver b w
+    ensures Coal.Toml.plain b w.goal && Coal.Toml.plain b w.reason
+  (** Reads a coal.toml. *)
+  let read : (b : [u8]) -> (p : out mutable package) -> (ds : out mutable [dependency]) -> (ws : out mutable [waiver]) -> result counts failure
+    requires len b <= 4000000000
+    ensures len ds = old (len ds) && len ws = old (len ws)
+    ensures (match result with
+      | Ok n -> good_package b p
+          && n.dependencies <= len ds && (forall (i in 0 .. n.dependencies). good_dependency b ds.[i])
+          && n.waivers <= len ws && (forall (i in 0 .. n.waivers). good_waiver b ws.[i])
+      | Err e -> at_of e <= len b)
+end
+
+Coal.Text.word "k_package" "package"
+Coal.Text.word "k_dependencies" "dependencies"
+Coal.Text.word "k_unproved" "allow-unproved"
+Coal.Text.word "k_name" "name"
+Coal.Text.word "k_version" "version"
+Coal.Text.word "k_modules" "modules"
+Coal.Text.word "k_main" "main"
+Coal.Text.word "k_path" "path"
+Coal.Text.word "k_git" "git"
+Coal.Text.word "k_tag" "tag"
+Coal.Text.word "k_commit" "commit"
+Coal.Text.word "k_goal" "goal"
+Coal.Text.word "k_reason" "reason"
+
+let spec at_of (e : failure) : usize = match e with | At x -> x.at
+
+let spec good_package (b : [u8]) (p : package) : bool @opaque
+= Coal.Toml.plain b p.name && Coal.Toml.plain b p.version
+  && Coal.Toml.plain b p.modules && Coal.Toml.plain b p.main
+
+let spec good_dependency (b : [u8]) (d : dependency) : bool @opaque
+= Coal.Toml.plain b d.name && Coal.Toml.plain b d.path
+  && Coal.Toml.plain b d.git && Coal.Toml.plain b d.tag && Coal.Toml.plain b d.commit
+
+let spec good_waiver (b : [u8]) (w : waiver) : bool @opaque
+= Coal.Toml.plain b w.goal && Coal.Toml.plain b w.reason
+
+let lemma good_package_is (b : [u8]) (p : package) : unit with good_package = ()
+let lemma good_dependency_is (b : [u8]) (d : dependency) : unit with good_dependency = ()
+let lemma good_waiver_is (b : [u8]) (w : waiver) : unit with good_waiver = ()
+
+(** Whether the place s of b holds the word w. *)
+let is (b : [u8]) (s : Coal.Toml.span) (w : [u8]) : bool
+  requires Coal.Toml.plain b s
+= (Coal.Toml.plain_is b s; Coal.Text.same b.[s.lo .. s.hi] w)
+
+(** Whether s names a module. *)
+let names_module (b : [u8]) (s : Coal.Toml.span) : bool
+  requires Coal.Toml.plain b s
+= (Coal.Toml.plain_is b s; Coal.Text.is_module b.[s.lo .. s.hi])
+
+(** No place yet: the start of the file. *)
+let nowhere (b : [u8]) : Coal.Toml.span
+  ensures Coal.Toml.plain b result && result.lo = 0
+  with Coal.Toml.plain
+= { lo = 0; hi = 0 }
+
+(** The place for a key's value: `was` must be none yet, and v some text. *)
+let fill (b : [u8]) (was : Coal.Toml.span) (t : Coal.Toml.pair) : result Coal.Toml.span failure
+  requires Coal.Toml.plain b t.key && Coal.Toml.plain b t.value && Coal.Toml.plain b was
+  ensures (match result with | Ok s -> Coal.Toml.plain b s | Err e -> at_of e <= len b)
+= Coal.Toml.plain_is b t.key;
+  Coal.Toml.plain_is b t.value;
+  if was.lo > 0 then Err (At { what = Twice; at = t.key.lo })
+  else if t.value.lo = t.value.hi then Err (At { what = Empty; at = t.value.lo })
+  else Ok t.value
+
+(** A key of the [package] table. *)
+let set_package (b : [u8]) (p : package) (t : Coal.Toml.pair) : result package failure
+  requires good_package b p && Coal.Toml.plain b t.key && Coal.Toml.plain b t.value
+  ensures (match result with | Ok q -> good_package b q | Err e -> at_of e <= len b)
+  with good_package
+= Coal.Toml.plain_is b t.key;
+  Coal.Toml.plain_is b t.value;
+  if is b t.key k_name then
+    (let s = fill b p.name t? in
+     Ok { name = s; version = p.version; modules = p.modules; main = p.main })
+  else if is b t.key k_version then
+    (let s = fill b p.version t? in
+     Ok { name = p.name; version = s; modules = p.modules; main = p.main })
+  else if is b t.key k_modules then
+    (let s = fill b p.modules t? in
+     if names_module b s then Ok { name = p.name; version = p.version; modules = s; main = p.main }
+     else Err (At { what = Not_module; at = t.value.lo }))
+  else if is b t.key k_main then
+    (let s = fill b p.main t? in
+     if names_module b s then Ok { name = p.name; version = p.version; modules = p.modules; main = s }
+     else Err (At { what = Not_module; at = t.value.lo }))
+  else Err (At { what = Unknown_key; at = t.key.lo })
+
+(** A key of a dependency. *)
+let set_dependency (b : [u8]) (d : dependency) (t : Coal.Toml.pair) : result dependency failure
+  requires good_dependency b d && Coal.Toml.plain b t.key && Coal.Toml.plain b t.value
+  ensures (match result with | Ok q -> good_dependency b q | Err e -> at_of e <= len b)
+  with good_dependency
+= Coal.Toml.plain_is b t.key;
+  if is b t.key k_path then
+    (let s = fill b d.path t? in
+     Ok { name = d.name; path = s; git = d.git; tag = d.tag; commit = d.commit })
+  else if is b t.key k_git then
+    (let s = fill b d.git t? in
+     Ok { name = d.name; path = d.path; git = s; tag = d.tag; commit = d.commit })
+  else if is b t.key k_tag then
+    (let s = fill b d.tag t? in
+     Ok { name = d.name; path = d.path; git = d.git; tag = s; commit = d.commit })
+  else if is b t.key k_commit then
+    (let s = fill b d.commit t? in
+     Ok { name = d.name; path = d.path; git = d.git; tag = d.tag; commit = s })
+  else Err (At { what = Unknown_key; at = t.key.lo })
+
+(** A key of an [[allow-unproved]] entry. *)
+let set_waiver (b : [u8]) (w : waiver) (t : Coal.Toml.pair) : result waiver failure
+  requires good_waiver b w && Coal.Toml.plain b t.key && Coal.Toml.plain b t.value
+  ensures (match result with | Ok q -> good_waiver b q | Err e -> at_of e <= len b)
+  with good_waiver
+= Coal.Toml.plain_is b t.key;
+  if is b t.key k_goal then (let s = fill b w.goal t? in Ok { goal = s; reason = w.reason })
+  else if is b t.key k_reason then (let s = fill b w.reason t? in Ok { goal = w.goal; reason = s })
+  else Err (At { what = Unknown_key; at = t.key.lo })
+
+(** What is still missing from the package, if anything. *)
+let missing (b : [u8]) (p : package) (seen : bool) : result unit failure
+  requires good_package b p
+  ensures (match result with | Ok -> true | Err e -> at_of e <= len b)
+= good_package_is b p;
+  if seen = false then Err (At { what = No_package; at = 0 })
+  else if p.name.lo = 0 then Err (At { what = No_name; at = 0 })
+  else if p.version.lo = 0 then Err (At { what = No_version; at = 0 })
+  else if p.modules.lo = 0 then Err (At { what = No_modules; at = 0 })
+  else
+    (Coal.Toml.plain_is b p.modules;
+     Coal.Toml.plain_is b p.main;
+     if p.main.lo > 0
+        && Coal.Text.is_under b.[p.main.lo .. p.main.hi] b.[p.modules.lo .. p.modules.hi] = false
+     then Err (At { what = Main_outside; at = p.main.lo }) else Ok ())
+
+(** Whether the dependency has all that it must. *)
+let whole (b : [u8]) (d : dependency) : result unit failure
+  requires good_dependency b d
+  ensures (match result with | Ok -> true | Err e -> at_of e <= len b)
+= good_dependency_is b d;
+  Coal.Toml.plain_is b d.name;
+  if (d.path.lo > 0) = (d.git.lo > 0) then Err (At { what = No_source; at = d.name.lo })
+  else if d.git.lo > 0 && (d.tag.lo > 0) = (d.commit.lo > 0) then Err (At { what = No_pin; at = d.name.lo })
+  else if d.path.lo > 0 && (d.tag.lo > 0 || d.commit.lo > 0) then Err (At { what = No_pin; at = d.name.lo })
+  else Ok ()
+
+(** Whether an entry has its goal and its reason; `at` is the entry's. *)
+let excused (w : waiver) (at : usize) : result unit failure
+  ensures (match result with | Ok -> true | Err e -> at_of e = at)
+= if w.goal.lo = 0 then Err (At { what = No_goal; at = at })
+  else if w.reason.lo = 0 then Err (At { what = No_reason; at = at })
+  else Ok ()
+
+(* The table that the reader is in. *)
+let place = type | Outside | In_package | In_dependencies | In_dependency | In_waiver
+
+(* What has been read so far. `entry` is where the dependency or the waiver
+   being read starts. *)
+let state = type {
+  p : package; d : dependency; w : waiver; place : place; entry : usize;
+  seen : bool; listed : bool; n : usize; m : usize }
+
+let spec good (b : [u8]) (s : state) : bool @opaque
+= good_package b s.p && good_dependency b s.d && good_waiver b s.w && s.entry <= len b
+
+(** Whether the first n dependencies, and the first m waivers, are good. *)
+let spec dependencies_kept (b : [u8]) (ds : [dependency]) (n : usize) : bool @opaque
+= n <= len ds && (forall (i in 0 .. n). good_dependency b ds.[i])
+let spec waivers_kept (b : [u8]) (ws : [waiver]) (m : usize) : bool @opaque
+= m <= len ws && (forall (i in 0 .. m). good_waiver b ws.[i])
+
+(** Puts d after the first n, unless there is no room. *)
+let keep_dependency (b : [u8]) (ds : inout mutable [dependency]) (n : usize) (d : dependency) : bool
+  requires dependencies_kept b ds n && good_dependency b d
+  ensures len ds = old (len ds)
+  ensures result ==> n < len ds && dependencies_kept b ds (n + 1)
+  with dependencies_kept
+= if n < len ds then (ds.[n] <- d; true) else false
+
+let keep_waiver (b : [u8]) (ws : inout mutable [waiver]) (m : usize) (w : waiver) : bool
+  requires waivers_kept b ws m && good_waiver b w
+  ensures len ws = old (len ws)
+  ensures result ==> m < len ws && waivers_kept b ws (m + 1)
+  with waivers_kept
+= if m < len ws then (ws.[m] <- w; true) else false
+
+(** Whether one of the first n dependencies has the name s. *)
+let taken (b : [u8]) (ds : [dependency]) (n : usize) (s : Coal.Toml.span) : bool
+  requires Coal.Toml.plain b s && dependencies_kept b ds n
+  with dependencies_kept
+= let found : mutable bool = false in
+  Coal.Toml.plain_is b s;
+  for i in 0 .. n do
+    good_dependency_is b ds.[i];
+    if is b ds.[i].name b.[s.lo .. s.hi] then found <- true
+  done;
+  found
+
+let stop (what : trouble) (at : usize) : result unit failure
+  ensures (match result with | Ok -> false | Err e -> at_of e = at)
+= Err (At { what = what; at = at })
+
+let no_dependency (b : [u8]) (name : Coal.Toml.span) : dependency
+  requires Coal.Toml.plain b name
+  ensures good_dependency b result
+  with good_dependency
+= { name = name; path = nowhere b; git = nowhere b; tag = nowhere b; commit = nowhere b }
+
+let no_waiver (b : [u8]) : waiver
+  ensures good_waiver b result
+  with good_waiver
+= { goal = nowhere b; reason = nowhere b }
+
+let no_package (b : [u8]) : package
+  ensures good_package b result
+  with good_package
+= { name = nowhere b; version = nowhere b; modules = nowhere b; main = nowhere b }
+
+(** Stores the waiver being read, if one is: the next table has started, or
+    the file has ended. *)
+let finish (b : [u8]) (s : inout mutable state) (ws : inout mutable [waiver]) : result unit failure
+  requires good b s && waivers_kept b ws s.m
+  ensures len ws = old (len ws) && s.n = old s.n
+  ensures (match result with | Ok -> good b s && waivers_kept b ws s.m | Err e -> at_of e <= len b)
+  with good
+= match s.place with
+  | In_waiver ->
+    (excused s.w s.entry?;
+     if keep_waiver b ws s.m s.w = false then stop Too_many s.entry
+     else (s.m <- s.m + 1; s.w <- no_waiver b; s.place <- Outside; Ok ()))
+  | _ -> Ok ()
+
+(** Stores the dependency being read. *)
+let finish_dependency (b : [u8]) (s : inout mutable state) (ds : inout mutable [dependency]) : result unit failure
+  requires good b s && dependencies_kept b ds s.n
+  ensures len ds = old (len ds) && s.m = old s.m
+  ensures (match result with | Ok -> good b s && dependencies_kept b ds s.n | Err e -> at_of e <= len b)
+  with good
+= whole b s.d?;
+  if keep_dependency b ds s.n s.d = false then stop Too_many s.entry
+  else (s.n <- s.n + 1; s.place <- In_dependencies; Ok ())
+
+(** Starts the table called t. *)
+let start_table (b : [u8]) (s : inout mutable state) (t : Coal.Toml.span) : result unit failure
+  requires good b s && Coal.Toml.plain b t
+  ensures s.n = old s.n && s.m = old s.m
+  ensures (match result with | Ok -> good b s | Err e -> at_of e <= len b)
+  with good
+= Coal.Toml.plain_is b t;
+  if is b t k_package then
+    (if s.seen then stop Twice t.lo else (s.seen <- true; s.place <- In_package; Ok ()))
+  else if is b t k_dependencies then
+    (if s.listed then stop Twice t.lo else (s.listed <- true; s.place <- In_dependencies; Ok ()))
+  else stop Unknown_table t.lo
+
+(** Starts an entry of the list called t. *)
+let start_entry (b : [u8]) (s : inout mutable state) (t : Coal.Toml.span) : result unit failure
+  requires good b s && Coal.Toml.plain b t
+  ensures s.n = old s.n && s.m = old s.m
+  ensures (match result with | Ok -> good b s | Err e -> at_of e <= len b)
+  with good
+= Coal.Toml.plain_is b t;
+  if is b t k_unproved then (s.place <- In_waiver; s.entry <- t.lo; Ok ())
+  else stop Unknown_table t.lo
+
+(** Starts the dependency called t. *)
+let start_dependency (b : [u8]) (s : inout mutable state) (t : Coal.Toml.span) (ds : [dependency]) : result unit failure
+  requires good b s && Coal.Toml.plain b t && dependencies_kept b ds s.n
+  ensures s.n = old s.n && s.m = old s.m
+  ensures (match result with | Ok -> good b s | Err e -> at_of e <= len b)
+  with good
+= Coal.Toml.plain_is b t;
+  match s.place with
+  | In_dependencies ->
+    (if t.lo = t.hi then stop Empty t.lo
+     else if taken b ds s.n t then stop Twice t.lo
+     else (s.d <- no_dependency b t; s.entry <- t.lo; s.place <- In_dependency; Ok ()))
+  | _ -> stop Unknown_key t.lo
+
+(** Takes the pair t in the table that the reader is in. *)
+let take (b : [u8]) (s : inout mutable state) (t : Coal.Toml.pair) : result unit failure
+  requires good b s && Coal.Toml.plain b t.key && Coal.Toml.plain b t.value
+  ensures s.n = old s.n && s.m = old s.m
+  ensures (match result with | Ok -> good b s | Err e -> at_of e <= len b)
+  with good
+= Coal.Toml.plain_is b t.key;
+  match s.place with
+  | In_package -> (let p = set_package b s.p t? in s.p <- p; Ok ())
+  | In_dependency -> (let d = set_dependency b s.d t? in s.d <- d; Ok ())
+  | In_waiver -> (let w = set_waiver b s.w t? in s.w <- w; Ok ())
+  | In_dependencies -> stop No_source t.key.lo
+  | Outside -> stop Unknown_key t.key.lo
+
+let start_state (b : [u8]) : state
+  ensures good b result && result.n = 0 && result.m = 0
+  with good
+= let p = no_package b in
+  let d = no_dependency b (nowhere b) in
+  let w = no_waiver b in
+  { p = p; d = d; w = w; place = Outside; entry = 0; seen = false; listed = false; n = 0; m = 0 }
+
+let none_stored (b : [u8]) (ds : [dependency]) (ws : [waiver]) : unit
+  ensures dependencies_kept b ds 0 && waivers_kept b ws 0
+  with dependencies_kept, waivers_kept
+= ()
+
+(** Takes the next piece of the file. Gives whether there is more. *)
+let step (b : [u8]) (c : inout mutable Coal.Toml.cursor) (s : inout mutable state) (ds : inout mutable [dependency]) (ws : inout mutable [waiver]) : result bool failure
+  requires len b <= 4000000000 && c.at <= len b && good b s && dependencies_kept b ds s.n && waivers_kept b ws s.m
+  ensures len ds = old (len ds) && len ws = old (len ws)
+  ensures (match result with
+    | Ok more -> c.at <= len b && good b s && dependencies_kept b ds s.n && waivers_kept b ws s.m
+        && (more ==> old c.at < c.at) && old c.at <= c.at
+    | Err e -> at_of e <= len b)
+= match Coal.Toml.next b c with
+  | Bad x -> Err (At { what = Not_read; at = x })
+  | Table t -> (finish b s ws?; start_table b s t?; Ok true)
+  | Item t -> (finish b s ws?; start_entry b s t?; Ok true)
+  | Open t -> (start_dependency b s t ds?; Ok true)
+  | Close -> (finish_dependency b s ds?; Ok true)
+  | Text t -> (take b s t?; Ok true)
+  | Done -> (finish b s ws?; Ok false)
+
+(** What the state holds at the end of the file. *)
+let conclude (b : [u8]) (s : state) (p : out mutable package) (ds : [dependency]) (ws : [waiver]) : result counts failure
+  requires good b s && dependencies_kept b ds s.n && waivers_kept b ws s.m
+  ensures (match result with
+    | Ok n -> good_package b p
+        && n.dependencies <= len ds && (forall (i in 0 .. n.dependencies). good_dependency b ds.[i])
+        && n.waivers <= len ws && (forall (i in 0 .. n.waivers). good_waiver b ws.[i])
+    | Err e -> at_of e <= len b)
+  with good, dependencies_kept, waivers_kept
+= p <- s.p;
+  missing b s.p s.seen?;
+  Ok { dependencies = s.n; waivers = s.m }
+
+let read (b : [u8]) (p : out mutable package) (ds : out mutable [dependency]) (ws : out mutable [waiver]) : result counts failure
+= let c : mutable Coal.Toml.cursor = { at = 0; inline = false } in
+  let s : mutable state = start_state b in
+  let more : mutable bool = true in
+  let wrong : mutable failure = At { what = Not_read; at = 0 } in
+  let good_so_far : mutable bool = true in
+  none_stored b ds ws;
+  while more
+    invariant good_so_far ==> c.at <= len b && good b s && dependencies_kept b ds s.n && waivers_kept b ws s.m
+    invariant good_so_far = false ==> more = false && at_of wrong <= len b
+    invariant len ds = old (len ds) && len ws = old (len ws)
+    decreases (if more then len b - c.at + 1 else 0)
+  do
+    match step b c s ds ws with
+    | Ok m -> more <- m
+    | Err e -> (wrong <- e; good_so_far <- false; more <- false)
+  done;
+  if good_so_far then conclude b s p ds ws else (p <- s.p; Err wrong)

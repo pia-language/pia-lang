@@ -44,6 +44,24 @@ interface Gate = sig
     requires len files = Coal.Evidence.goals m
     ensures result <==> (forall (i in 0 .. Coal.Evidence.goals m).
       len files.[i] <= 4000000000 && backed k kind files.[i] m (Coal.Evidence.goal_at m i))
+  (** Whether the file f is a verdict that k signed for the goal g, the one
+      at `at` of m. *)
+  let is_backed : (k : signer) -> (kind : [u8]) -> (f : [u8]) -> (m : [u8]) -> (at : usize) -> (g : Coal.Evidence.goal) -> bool
+    requires len kind <= 64 && len f <= 4000000000 && g.hash.lo = Coal.Evidence.field_end m at
+    requires g.hash.lo <= len m && Coal.Evidence.every_at m at < len m
+    requires g.every = (m.[Coal.Evidence.every_at m at] = 1)
+    ensures result = backed k kind f m at
+  (** Says that the gate opened for a module, by the number its caller gave
+      it. Only `pass` makes one, and what links a program asks for one of
+      each of its modules. *)
+  let passed = type { who : u32 } @sealed
+  let pass : (who : u32) -> (k : signer) -> (kind : [u8]) -> (m : [u8]) -> (files : [[u8]]) -> Pia.Core.Option.option passed
+    requires Coal.Evidence.small m && Coal.Evidence.is_manifest m && len kind <= 64
+    requires len files = Coal.Evidence.goals m
+    ensures (match result with
+      | Some t -> t.who = who && (forall (i in 0 .. Coal.Evidence.goals m).
+          len files.[i] <= 4000000000 && backed k kind files.[i] m (Coal.Evidence.goal_at m i))
+      | None -> true)
 end
 
 let signer = type { bytes : [u8]; id : [u8] } where len bytes = 1984 && len id = 32
@@ -127,10 +145,6 @@ let is_backs_to (f : [u8]) (e : usize) (m : [u8]) (at : usize) (g : Coal.Evidenc
 = is_backs f.[12 .. e] m at g
 
 let is_backed (k : signer) (kind : [u8]) (f : [u8]) (m : [u8]) (at : usize) (g : Coal.Evidence.goal) : bool
-  requires len kind <= 64 && len f <= 4000000000 && g.hash.lo = Coal.Evidence.field_end m at
-  requires g.hash.lo <= len m && Coal.Evidence.every_at m at < len m
-  requires g.every = (m.[Coal.Evidence.every_at m at] = 1)
-  ensures result = backed k kind f m at
   with backed
 = match open_seal k kind f with
   | None -> false
@@ -158,3 +172,8 @@ let gate (k : signer) (kind : [u8]) (m : [u8]) (files : [[u8]]) : bool
        else good <- false
      done;
      good)
+
+let passed = type { who : u32 } @sealed
+
+let pass (who : u32) (k : signer) (kind : [u8]) (m : [u8]) (files : [[u8]]) : Pia.Core.Option.option passed
+= if gate k kind m files then Some { who = who } else None

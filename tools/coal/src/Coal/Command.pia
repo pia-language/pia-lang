@@ -1,0 +1,109 @@
+(* Coal.Command: other programs, run side by side. A batch holds commands
+   put together a word at a time; `run` starts them all and waits for every
+   one, so none is left running. *)
+module Coal.Command : Command
+
+import Pia.Sys.Fs.Fs
+import Pia.Sys.Process.Process
+
+interface Command = sig
+  (** Up to 64 commands, of 4,096 words and 512 KiB in all. *)
+  let batch = type {
+    text : [u8; 524288];  (** the words, a NUL after each *)
+    ends : [u32; 4096];   (** where each word's NUL is *)
+    last : [u16; 64];     (** the word after each command's last *)
+    used : u32; words : u16; count : u8;
+    good : bool           (** whether everything fitted *)
+  } where used <= 524288 && words <= 4096 && count <= 64
+  (** An empty batch. *)
+  let fresh : batch
+  let clear : (b : inout mutable batch) -> unit
+    ensures b.count = 0
+  (** Adds w to the word being written. *)
+  let part : (b : inout mutable batch) -> (w : [u8]) -> unit
+    ensures b.count = old b.count
+  (** Ends the word, and the next begins. *)
+  let close : (b : inout mutable batch) -> unit
+    ensures b.count = old b.count
+  (** The word w. *)
+  let word : (b : inout mutable batch) -> (w : [u8]) -> unit
+    ensures b.count = old b.count
+  (** Ends the command: its first word is the program. *)
+  let finish : (b : inout mutable batch) -> unit
+  (** Runs them all at once with env, their output and errors written to
+      the files given, and says of each whether it ended with
+      status 0. False if one did not, or could not start, or did not fit. *)
+  let run : (b : batch) -> (env : [[u8]]) -> (output : Pia.Sys.Fs.file) -> (errors : Pia.Sys.Fs.file) -> (went : out mutable [bool; 64]) -> bool
+end
+
+let fresh () : batch
+= let text : mutable [u8; 524288] = zeros in
+  let ends : mutable [u32; 4096] = zeros in
+  let last : mutable [u16; 64] = zeros in
+  { text = text; ends = ends; last = last; used = 0; words = 0; count = 0; good = true }
+
+let clear (b : inout mutable batch) : unit
+= b.used <- 0; b.words <- 0; b.count <- 0; b.good <- true
+
+let part (b : inout mutable batch) (w : [u8]) : unit
+= if len w > 524288 - b.used then b.good <- false
+  else (
+    let from = b.used in
+    for i in 0 .. len w
+      invariant b.used = from && b.count = old b.count && b.words = old b.words
+    do b.text.[from + i] <- w.[i] done;
+    b.used <- from + len w)
+
+let close (b : inout mutable batch) : unit
+= if b.used = 524288 || b.words = 4096 then b.good <- false
+  else (
+    b.text.[b.used] <- 0;
+    b.ends.[b.words] <- b.used;
+    b.used <- b.used + 1;
+    b.words <- b.words + 1)
+
+let word (b : inout mutable batch) (w : [u8]) : unit
+= part b w; close b
+
+let finish (b : inout mutable batch) : unit
+= if b.count = 64 then b.good <- false
+  else (b.last.[b.count] <- b.words; b.count <- b.count + 1)
+
+(* Starts the command of the words lo .. hi. *)
+let start (b : batch) (lo : usize) (hi : usize) (env : [[u8]]) (output : Pia.Sys.Fs.file) (errors : Pia.Sys.Fs.file) : result Pia.Sys.Process.process Pia.Sys.Fs.errno
+= if lo >= hi || hi > 4096 then Err Pia.Sys.Fs.Invalid
+  else (
+    let args : mutable [[u8]; 4096] = zeros in
+    let good : mutable bool = true in
+    for i in lo .. hi do
+      let from : usize = if i = 0 then 0 else b.ends.[i - 1] + 1 in
+      let to' : usize = b.ends.[i] in
+      if from <= to' && to' <= 524288 then args.[i - lo] <- b.text.[from .. to'] else good <- false
+    done;
+    let from : usize = if lo = 0 then 0 else b.ends.[lo - 1] + 1 in
+    let nul : usize = b.ends.[lo] in
+    if good && from <= nul && nul < 524288 && b.text.[nul] = 0 then
+      Pia.Sys.Process.start_to b.text.[from .. nul + 1] args.[0 .. hi - lo] env output errors
+    else Err Pia.Sys.Fs.Invalid)
+
+(* Starts command k and those after it, and then waits for it. *)
+let rec run_from (b : batch) (k : usize) (env : [[u8]]) (output : Pia.Sys.Fs.file) (errors : Pia.Sys.Fs.file) (went : inout mutable [bool; 64]) : unit
+  decreases 64 - k
+= if k < b.count then (
+    let lo : usize = if k = 0 then 0 else b.last.[k - 1] in
+    match start b lo b.last.[k] env output errors with
+    | Err _ -> (went.[k] <- false; run_from b (k + 1) env output errors went)
+    | Ok p ->
+      (run_from b (k + 1) env output errors went;
+       went.[k] <- (match Pia.Sys.Process.wait p with
+         | Ok e -> (match e with | Exited s -> s = 0 | Killed _ -> false)
+         | Err _ -> false)))
+
+let run (b : batch) (env : [[u8]]) (output : Pia.Sys.Fs.file) (errors : Pia.Sys.Fs.file) (went : out mutable [bool; 64]) : bool
+= for i in 0 .. 64 do went.[i] <- false done;
+  if b.good = false then false
+  else (
+    run_from b 0 env output errors went;
+    let all : mutable bool = true in
+    for k in 0 .. b.count do if went.[k] = false then all <- false done;
+    all)
