@@ -13,6 +13,7 @@
 #include "codegen/RowReads.h"
 #include "codegen/SliceBuffers.h"
 #include "codegen/SlimSlices.h"
+#include "codegen/StackCheck.h"
 #include "codegen/TailReturns.h"
 #include "codegen/Vectorize.h"
 #include "gpu/Place.h"
@@ -1325,6 +1326,65 @@ struct ErasedLowering : mlir::OpConversionPattern<ErasedOp> {
       return mlir::success();
     }
     rw.replaceOpWithNewOp<mlir::arith::ConstantOp>(op, t, rw.getZeroAttr(t));
+    return mlir::success();
+  }
+};
+
+// A contract's integers in a test build (ADR 0101, section 3).
+struct WidenLowering : mlir::OpConversionPattern<WidenOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(WidenOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    Repr r = reprOf(mlir::cast<IntType>(op.getInput().getType()));
+    rw.replaceOp(op,
+                 resize(rw, op.getLoc(), adaptor.getInput(), r.isSigned, 128));
+    return mlir::success();
+  }
+};
+
+struct NarrowLowering : mlir::OpConversionPattern<NarrowOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(NarrowOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    Repr r = reprOf(mlir::cast<IntType>(op.getResult().getType()));
+    rw.replaceOp(op, resize(rw, op.getLoc(), adaptor.getInput(),
+                            /*isSigned=*/true, r.width));
+    return mlir::success();
+  }
+};
+
+// Copied element by element: memref.copy of a slice, whose offset is
+// dynamic, may lower to a call of MLIR's own runtime, which a test's
+// harness does not link.
+struct SnapshotLowering : mlir::OpConversionPattern<SnapshotOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(SnapshotOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    Location loc = op.getLoc();
+    Value src = adaptor.getBuffer();
+    auto type = mlir::cast<mlir::MemRefType>(src.getType());
+    auto plain = mlir::MemRefType::get(type.getShape(), type.getElementType());
+    Value n = make<mlir::memref::DimOp>(rw, loc, src, 0);
+    llvm::SmallVector<Value> sizes;
+    if (type.isDynamicDim(0))
+      sizes.push_back(n);
+    Value copy = make<mlir::memref::AllocOp>(rw, loc, plain, sizes);
+    Value zero = make<mlir::arith::ConstantIndexOp>(rw, loc, 0);
+    Value one = make<mlir::arith::ConstantIndexOp>(rw, loc, 1);
+    auto loop = make<mlir::scf::ForOp>(rw, loc, zero, n, one);
+    {
+      OpBuilder::InsertionGuard guard(rw);
+      rw.setInsertionPointToStart(loop.getBody());
+      Value at = loop.getInductionVar();
+      Value x = make<mlir::memref::LoadOp>(rw, loc, src, at);
+      make<mlir::memref::StoreOp>(rw, loc, x, copy, at);
+    }
+    if (plain != type)
+      copy = make<mlir::memref::CastOp>(rw, loc, type, copy);
+    rw.replaceOp(op, copy);
     return mlir::success();
   }
 };
@@ -3026,7 +3086,7 @@ constexpr llvm::StringLiteral kErased = "pia.erased";
 constexpr llvm::StringLiteral kInternalPrefix = "__pia_";
 
 bool isContractStatement(mlir::Operation *op) {
-  return mlir::isa<contract::RequiresOp, contract::EnsuresOp,
+  return mlir::isa<contract::RequiresOp, contract::EnsuresOp, contract::CheckOp,
                    contract::InvariantOp, contract::DecreasesOp,
                    contract::AssertOp, contract::AssumeOp,
                    contract::ObligationOp, contract::HavocOthersOp,
@@ -3779,6 +3839,7 @@ void eraseContracts(mlir::ModuleOp module) {
         f->hasAttr(PiaDialect::getAxiomAttrName()))
       f.erase();
   // What is left is the code the proofs were about.
+  markStackSources(module);
   fenceEscapingProducts(module);
 }
 
@@ -4316,6 +4377,15 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
       for (auto [i, t] : llvm::enumerate(op.getResultTypes()))
         if (auto e = ext(t)) decl.setResultAttr(i, *e, b.getUnitAttr());
     }
+    // What each C function is trusted to use of the stack (ADR 0119): the
+    // most any declaration of it says.
+    for (ForeignOp op : foreign)
+      if (auto n = op->getAttrOfType<mlir::IntegerAttr>("pia.stack_extern")) {
+        mlir::Operation *decl = module.lookupSymbol(op.getSymbol());
+        auto old = decl->getAttrOfType<mlir::IntegerAttr>("pia.stack_extern");
+        if (!old || old.getInt() < n.getInt())
+          decl->setAttr("pia.stack_extern", n);
+      }
     // The trust marks are for the verifier and --trust-report only.
     module.walk([](mlir::Operation *op) {
       op->removeAttr("pia.extern");
@@ -4351,10 +4421,11 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
       BitLowering<PopcountOp>, BitLowering<BSwapOp>, RotateLowering<RotlOp>,
       RotateLowering<RotrOp>, ConvertLowering, CmpLowering, ToIndexLowering,
       FromIndexLowering, LenLowering, LoadLowering, StoreLowering,
-      SliceLowering, EmptyLowering, ErasedLowering, RegionLowering,
-      CopyLowering, ViewLowering, AtAddressLowering, AddressLowering,
-      AbortLowering, ConstArrayLowering, StateLowering, EmbedLowering,
-      ForeignLowering, RecMakeLowering, RecTagLowering, RecPayloadLowering,
+      SliceLowering, EmptyLowering, ErasedLowering, WidenLowering,
+      NarrowLowering, SnapshotLowering, RegionLowering, CopyLowering,
+      ViewLowering, AtAddressLowering, AddressLowering, AbortLowering,
+      ConstArrayLowering, StateLowering, EmbedLowering, ForeignLowering,
+      RecMakeLowering, RecTagLowering, RecPayloadLowering,
       FunctionConstantLowering, CallIndirectLowering, ClosureEnvLowering,
       ClosureUnpackLowering, ClosureStoreLowering, ReferenceEnvLowering,
       EnvReferenceLowering, ToOneAddressLowering, FromOneAddressLowering,
@@ -5129,8 +5200,18 @@ void resolveFacts(mlir::ModuleOp module, bool trusted) {
   mlir::Builder b(ctx);
   llvm::SmallVector<mlir::Attribute> resolved;
   using Class = Goals::Class;
+  // A module that checks contracts as it runs keeps no facts: the checks are
+  // there because a contract they rest on, an extern's say, may be false,
+  // and LLVM would fold a check away from the very fact it checks.
+  const bool checks = module
+                          .walk([](mlir::Operation *op) {
+                            return mlir::isa<contract::CheckOp>(op)
+                                       ? mlir::WalkResult::interrupt()
+                                       : mlir::WalkResult::advance();
+                          })
+                          .wasInterrupted();
   auto keeps = [&](Class c) {
-    return c == Class::Proved || (c == Class::Trusted && trusted);
+    return !checks && (c == Class::Proved || (c == Class::Trusted && trusted));
   };
   auto record = [&](llvm::StringRef kind, Class c,
                     llvm::ArrayRef<mlir::Attribute> items,
@@ -6253,6 +6334,9 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
   for (const Entry &e : entries)
     if (ends.contains(e.internal))
       ends.insert(e.cname);
+  // An export's by-value entry only calls its by-reference one, which has
+  // the source's frame.
+  std::vector<StackMark> stacks = takeStackMarks(module);
   PiaSignatures piaSigs = collectPiaSignatures(module);
   if (mlir::failed(pm.run(module))) return mlir::failure();
   // One global per instance of a generic type's static in the program,
@@ -6305,6 +6389,7 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
   // conventions, are built.
   slimSlices(module, piaSigs);
   markEnds(module, ends);
+  putStackMarks(module, stacks);
   // Last, once every function exists and has its final linkage.
   if (debugInfo)
     addDebugScopes(module, optLevel > 0);
@@ -6997,6 +7082,12 @@ bool writeThinLTOBitcode(llvm::Module &module, const Options &options,
             "`piac --link` (ADR 0052, section 6)");
     return false;
   }
+  if (hasStackBounds(module)) {
+    error = "a stack bound is checked against the frames piac lays out, and "
+            "a ThinLTO link lays them out again; link the module with `piac "
+            "--link`, which checks them (ADR 0119, section 3)";
+    return false;
+  }
   std::unique_ptr<llvm::TargetMachine> tm = targetMachine(options, error);
   if (!tm)
     return false;
@@ -7216,6 +7307,12 @@ bool emitObject(llvm::Module &module, const Options &options,
   std::unique_ptr<llvm::TargetMachine> tm = targetMachine(options, error);
   if (!tm) return false;
   dropAssumes(module);
+  // A stack bound is checked against the frames as they are laid out (ADR
+  // 0119, section 3).
+  if (hasStackBounds(module)) {
+    bindSupportEagerly(module);
+    return emitCheckingStacks(module, *tm, os, assembly, error);
+  }
   llvm::legacy::PassManager pm;
   if (tm->addPassesToEmitFile(pm, os, nullptr,
                               assembly ? llvm::CodeGenFileType::AssemblyFile

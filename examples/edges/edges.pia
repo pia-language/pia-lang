@@ -53,11 +53,12 @@ let mean_at (src : [u8]) (w : usize) (m : usize) : u8
 
 (* Blurs the row that starts at `r`, apart from its first and last
    pixels. *)
-let blur_row (src : [u8]) (w : usize) (r : usize) (dst : inout mutable [u8])
+let blur_row (src : [u8]) (w : usize{3..}) (r : usize) (dst : inout mutable [u8])
   : unit
-  requires len dst = len src && w >= 3 && w <= r && r + w + w <= len src
+  requires len dst = len src && w <= r && r + w + w <= len src
 =
-  for x in 1..w - 1 do
+  let last : usize = w - 1 in
+  for x in 1..last do
     assert x + 1 < w;
     assert r + x + 1 < r + w;
     dst.[r + x] <- mean_at src w (r + x)
@@ -103,11 +104,12 @@ let strength_at (src : [u8]) (w : usize) (m : usize) : u8
 
 (* The edge strength of the row that starts at `r`, apart from its first
    and last pixels. *)
-let sobel_row (src : [u8]) (w : usize) (r : usize) (dst : inout mutable [u8])
+let sobel_row (src : [u8]) (w : usize{3..}) (r : usize) (dst : inout mutable [u8])
   : unit
-  requires len dst = len src && w >= 3 && w <= r && r + w + w <= len src
+  requires len dst = len src && w <= r && r + w + w <= len src
 =
-  for x in 1..w - 1 do
+  let last : usize = w - 1 in
+  for x in 1..last do
     assert x + 1 < w;
     assert r + x + 1 < r + w;
     dst.[r + x] <- strength_at src w (r + x)

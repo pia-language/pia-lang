@@ -28,6 +28,8 @@ class raw_pwrite_stream;
 
 namespace pia::codegen {
 
+struct ExecutedContracts;
+
 // The targets piac compiles for (ADR 0049). The default is the host piac
 // was built for, and `--target` and `--cpu` choose another. Bazel always
 // passes both, from the platform it builds for (tools/piac/targets.bzl).
@@ -93,6 +95,9 @@ struct Options {
   // Raw binary blobs resolved from `@embed` bindings (ADR 0070), emitted
   // directly as LLVM ConstantDataArrays.
   std::vector<syntax::EmbeddedBlob> embeds;
+  // In a test build (`piac --test`), the callers' checks are compiled
+  // (ExecutableContracts.h), and what has no code is listed here.
+  ExecutedContracts *executed = nullptr;
 };
 
 // The witness symbol of interface `iface` of `module`, whose canonical
@@ -199,7 +204,8 @@ bool emitObject(llvm::Module &module, const Options &options,
 // and source name; a fact about the whole function, such as `ends` or its
 // result's `range`, has `about = "function"`. Classes come from the verifier's
 // `pia.goal`, `pia.proved` and `pia.trusted` (classifyTrust), so a module that
-// was not verified keeps only facts that rest on no goal.
+// was not verified keeps only facts that rest on no goal. A test build's
+// module, which checks contracts as it runs (ADR 0101), keeps none.
 void resolveFacts(mlir::ModuleOp module, bool trusted = false);
 
 }  // namespace pia::codegen
