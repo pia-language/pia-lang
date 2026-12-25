@@ -63,6 +63,10 @@ struct Options {
   // The module's state (ADR 0120), from sema::moduleState: an entry
   // wrapper (flag `state_entry:`) binds each state it names to its global.
   const sema::ModuleState *moduleState = nullptr;
+  // Checks an imported generic's definition only once an instance of it is
+  // made. Its own module proved it, and the check here only lets instances
+  // be discharged by that proof (#1783).
+  bool checkImportsOnUse = false;
   // Statics of generic types (ADR 0120, section 2) are threaded one buffer
   // per instance, and which instances a function reaches depends on the
   // type arguments of its calls, which only IRGen deduces. So piac runs

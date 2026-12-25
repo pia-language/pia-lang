@@ -10,6 +10,10 @@
 //   --input=text|json      how cells arrive on standard input
 //   --output=text|json     how results are written
 //   --no-run               verify cells, but never compile or run them
+//   --iface-path=DIR       where imports find interface artifacts
+//                          (repeatable)
+//   --module=FILE          the object file of a module that cells import
+//                          (repeatable)
 //   --allow-unproved=SPEC  accept unproved obligations in function SPEC, or
 //                          at SPEC = [cell]:line[:col] (also :allow)
 //   --meta-cycles=N        cap metaprogram expansion at N passes
@@ -45,12 +49,14 @@ using pia::repl::CellResult;
 using pia::repl::Session;
 
 int usage() {
-  std::cerr << "usage: pia mcp [--no-run] [--allow-unproved=<spec>]... "
+  std::cerr << "usage: pia mcp [--no-run] [--iface-path=<dir>]... "
+               "[--module=<file.o>]... [--allow-unproved=<spec>]... "
                "[--embed-path=<dir>]... [--embed=<logical>=<path>]... "
                "[--meta-cycles=N] [--solver-rlimit=N] [--timeout-ms=N]\n"
                "       pia repl [--json] [--input=text|json] "
                "[--output=text|json] [--no-run]\n"
-               "                [--allow-unproved=<spec>]... "
+               "                [--iface-path=<dir>]... "
+               "[--module=<file.o>]... [--allow-unproved=<spec>]... "
                "[--embed-path=<dir>]... [--embed=<logical>=<path>]...\n"
                "                [--meta-cycles=N] [--solver-rlimit=N] "
                "[--timeout-ms=N] "
@@ -200,6 +206,10 @@ int main(int argc, char **argv) {
       jsonOut = arg == "--output=json";
     } else if (arg == "--no-run") {
       options.run = false;
+    } else if (arg.rfind("--iface-path=", 0) == 0 && arg.size() > 13) {
+      options.interfacePaths.push_back(arg.substr(13));
+    } else if (arg.rfind("--module=", 0) == 0 && arg.size() > 9) {
+      options.moduleObjects.push_back(arg.substr(9));
     } else if (arg.rfind("--allow-unproved=", 0) == 0 && arg.size() > 17) {
       options.allowUnproved.push_back(arg.substr(17));
     } else if (bool badEmbed = false;

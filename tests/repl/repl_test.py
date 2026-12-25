@@ -10,6 +10,7 @@ pipe.
 import json
 import subprocess
 import sys
+import time
 import unittest
 
 PIA = None
@@ -56,8 +57,13 @@ class ReplTest(unittest.TestCase):
         code = "let diff (a : u8) (b : u8) : u8 requires a <= b = b - a"
         s = self.repl.run(code)["stats"]
         self.assertEqual((s["kept"], s["smt"]), (0, 1), s)
+        s = self.repl.run("diff 1 3")["stats"]
+        self.assertEqual((s["kept"], s["smt"]), (1, 1), s)
+        # A cell that does not reach it does not even look at the proof.
         s = self.repl.run("1 + 1")["stats"]
-        self.assertEqual((s["kept"], s["smt"], s["cost"]), (1, 0, 0), s)
+        self.assertEqual((s["kept"], s["smt"], s["cost"]), (0, 0, 0), s)
+        self.assertEqual(kinds(self.repl.run(":type diff"), "type")[0]["type"],
+                         "(a : u8) -> (b : u8) -> u8")
         # A new contract makes a new goal, and the old one is still known.
         s = self.repl.run(":redef " + code.replace("a <= b", "a < b"))["stats"]
         self.assertGreater(s["smt"], 0, s)
@@ -85,6 +91,15 @@ class ReplTest(unittest.TestCase):
             ":redef let inc (a : u8) : u16 = a + 2")["ok"])
         [v] = kinds(self.repl.run("twice 3"), "value")
         self.assertEqual(v["value"], "10")
+
+    # A `drop` runs where a value of its type ends, which no source names.
+    def test_unnamed_drop_is_kept(self):
+        for code in ("let token = type { id : u8 }",
+                     "let drop (t : moved token) : unit requires t.id < 5 = "
+                     "match t with | { id } -> ()"):
+            self.assertTrue(self.repl.run(code)["ok"], code)
+        self.assertFalse(self.repl.run("(let t : token = { id = 7 } in t.id)")["ok"])
+        self.assertTrue(self.repl.run("(let t : token = { id = 3 } in t.id)")["ok"])
 
     # The limit is Z3's resource count, not the clock (#332).
     def test_solver_limit(self):
@@ -420,6 +435,74 @@ class LiveTest(unittest.TestCase):
         self.assertEqual((t["status"], t["type"], t["value"]), ("done", "usize", "1000"))
         self.assertEqual(kinds(self.repl.run(":tasks"), "task")[0]["value"], "1000")
 
+    # A recursion that is a loop in a cell is one in a task too, where every
+    # call is counted (#1784).
+    def test_deep_recursion_in_a_task(self):
+        for code in ("let rec down (n : u32) (x : u8) : u8 decreases n = "
+                     "if n = 0 then x else down (n - 1) (x ^ 1)",
+                     "let rec even (n : u32) : bool decreases n = "
+                     "if n = 0 then true else odd (n - 1)\n"
+                     "let rec odd (n : u32) : bool decreases n = "
+                     "if n = 0 then false else even (n - 1)"):
+            r = self.repl.run(code)
+            self.assertTrue(r["ok"], r)
+        for n, (expr, value) in enumerate((("down 20000001 6", "7"),
+                                           ("even 20000001", "false")), 1):
+            self.assertTrue(self.repl.run(f":spawn {expr}")["ok"])
+            [t] = kinds(self.repl.run(f":wait {n}"), "task")
+            self.assertEqual((t["status"], t["value"]), ("done", value))
+        # And with a record as the result, in a cell as well.
+        self.repl.run("let pair = type { a : u32; b : u32 }")
+        r = self.repl.run("let rec walk (n : u32) (x : u32) : pair "
+                          "decreases n = if n = 0 then { a = x; b = n } "
+                          "else walk (n - 1) (x ^ 1)")
+        self.assertTrue(r["ok"], r)
+        [v] = kinds(self.repl.run("walk 20000001 6"), "value")
+        self.assertEqual(v["value"], "{ a = 7; b = 0 }")
+
+    # The code a call started in stays until the call ends, however often
+    # the definition changes meanwhile (#1795).
+    def test_code_in_use_is_not_freed(self):
+        def work(k):
+            return ("let work (k : u64) : u64 requires k <= 4000000000 "
+                    "ensures result <= 100 = let s : mutable u64 = 0 in "
+                    "for i in 0 .. k invariant s <= 96 "
+                    f"do s <- (s * 31 + i) % 97 done; (s & 1) + {k}")
+        for code in (work(1),
+                     "let outer (n : u64) : u64 requires n <= 1000 = "
+                     "let s : mutable u64 = 0 in "
+                     "for i in 0 .. n invariant s <= 100 * i "
+                     "do s <- s + work 20000000 done; s"):
+            r = self.repl.run(code)
+            self.assertTrue(r["ok"], r)
+        self.assertTrue(self.repl.run(":spawn outer 60")["ok"])
+        for k in range(2, 12):
+            r = self.repl.run(":redef " + work(k))
+            self.assertTrue(r["ok"], r)
+            time.sleep(0.15)
+        [t] = kinds(self.repl.run(":wait 1"), "task")
+        self.assertEqual(t["status"], "done", t)
+
+    # The counts stay right when a call is a definition's last act: a change
+    # that does not refine gets in between two of them, and only there.
+    def test_swap_between_last_calls(self):
+        for code in ("let unit_of (a : u64) : u64 requires a < 1000 "
+                     "ensures result = 1 = 1",
+                     "let via (a : u64) : u64 requires a < 1000 "
+                     "ensures result <= 2 = unit_of a",
+                     "let sum (n : u64) : u64 requires n <= 8000000000 = "
+                     "let s : mutable u64 = 0 in "
+                     "for i in 0 .. n invariant s <= 2 * i "
+                     "do s <- s + via 5 done; s"):
+            r = self.repl.run(code)
+            self.assertTrue(r["ok"], r)
+        self.assertTrue(self.repl.run(f":spawn sum {LONG // 4}")["ok"])
+        r = self.repl.run(":redef let unit_of (a : u64) : u64 "
+                          "requires a < 1000 ensures result <= 2 = 2")
+        self.assertTrue(r["ok"], r)
+        [t] = kinds(self.repl.run(":wait 1"), "task")
+        self.assertGreater(int(t["value"]), LONG // 4)
+
     def test_refinement_swaps_into_a_running_task(self):
         task = self.spawn()
         # The same contract and a new body: proved against the old contract,
@@ -685,6 +768,29 @@ class StateTest(unittest.TestCase):
         self.value("(let t : token = { id = 9 } in t.id)")
         self.assertEqual(self.value("last"), "9")
 
+    # An expression takes the states of the session and binds the instances
+    # of generic statics, here in one call.
+    def test_a_state_and_a_generic_static_together(self):
+        for code in ("let closed : mutable u8 = 0",
+                     "let file = type { id : u8 }",
+                     "let drop (f : moved file) : unit\n"
+                     "= match f with | { id } -> closed <- id",
+                     "let node = let (t : type) => type { v : t }",
+                     "let node.count (t : type) : mutable u8 = 0",
+                     "let bump (t : type) (x : t) : u8\n"
+                     "= if node.count t < 9 then node.count t <- "
+                     "node.count t + 1 else (); node.count t",
+                     "let three : u8 = 3",
+                     "let use (i : u8) : u8\n"
+                     "= let f : file = { id = i } in bump f.id"):
+            r = self.repl.run(code)
+            self.assertTrue(r["ok"], r)
+        self.assertEqual(self.value("use 7"), "1")
+        self.assertEqual(self.value("closed"), "7")
+        self.assertEqual(self.value("bump three"), "2")
+        self.assertEqual(self.value("use 8"), "3")
+        self.assertEqual(self.value("closed"), "8")
+
     def test_a_task_owns_its_state(self):
         for code in (HITS, HIT, RUN):
             self.assertTrue(self.repl.run(code)["ok"], code)
@@ -713,11 +819,25 @@ class StateTest(unittest.TestCase):
         self.assertFalse(r["ok"], r)
         self.assertIn("belongs to a state", kinds(r, "error")[0]["text"])
 
-    def test_statics_are_piac_only(self):
-        self.assertTrue(self.repl.run("let node = type { v : u32 }")["ok"])
+    # A static of a plain type is a state named through it (ADR 0120);
+    # import_test.py has those of generic types.
+    def test_static(self):
         r = self.repl.run("let node.count : mutable u32 = 0")
         self.assertFalse(r["ok"], r)
-        self.assertIn("is a static", kinds(r, "error")[0]["text"])
+        self.assertIn("not a type", kinds(r, "error")[0]["text"])
+        for code in ("let node = type { v : u32 }",
+                     "let node.count : mutable u32 = 4",
+                     "node.count <- 8"):
+            r = self.repl.run(code)
+            self.assertTrue(r["ok"], r)
+        [v] = kinds(self.repl.run("node.count"), "value")
+        self.assertEqual(v["value"], "8")
+        r = self.repl.run(":redef let node.count : mutable u32 "
+                          "invariant node.count <= 9 = 3")
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(self.repl.run("node.count <- 10")["ok"])
+        self.assertTrue(self.repl.run(":forget node.count")["ok"])
+        self.assertFalse(self.repl.run("node.count")["ok"])
 
 
 class TextTest(unittest.TestCase):
