@@ -1,0 +1,40 @@
+(* Importers of Pia.Crypto see only its interfaces, and that is enough to
+   know that where a message is cut does not change its hash, and what a
+   signature check refuses.
+// RUN: mkdir -p %t
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Message.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Sha512.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Field.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Limbs.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Scalar.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Curve.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Crypto/Ed25519/Verify.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Crypto.Message.Messages as M
+import Pia.Crypto.Sha512.Sha512 as H
+import Pia.Crypto.Ed25519.Scalar.Scalar as S
+import Pia.Crypto.Ed25519.Verify.Verify as V
+
+(* The same digest, wherever the message is cut. *)
+let cuts (m : [u8]) (a : usize) (b : usize) (x : inout mutable [u8; 64]) (y : inout mutable [u8; 64]) : unit
+  requires len m <= 1000000 && a <= len m && b <= len m && a <= 65536 && b <= 65536
+  ensures forall (i in 0 .. 64). x.[i] = y.[i]
+= M.halves m a;
+  M.halves m b;
+  H.hash (M.whole m) m.[0 .. a] m.[a .. len m] x;
+  H.hash (M.whole m) m.[0 .. b] m.[b .. len m] y
+
+(* A signature whose second half is L or more is refused, so nobody can add
+   L to a good one and have another. *)
+let refused (key : [u8; 32]) (m : [u8]) (sign : [u8; 64]) : bool
+  requires len m <= 1000000
+  requires S.number (M.whole sign) 32 32 >= S.order
+  ensures result = false
+= M.halves m 0;
+  V.verify key (M.whole m) m.[0 .. 0] m.[0 .. len m] sign
+
+(* Every goal is proved.
+// CHECK-NOT: failed
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)

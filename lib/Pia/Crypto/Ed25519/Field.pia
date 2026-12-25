@@ -1,0 +1,149 @@
+(* Pia.Crypto.Ed25519.Field: the integers modulo p = 2^255 - 19, as numbers from 0
+   up to p. *)
+module Pia.Crypto.Ed25519.Field : Field
+
+interface Field = sig
+  let spec p : int
+  (** x modulo p, and how many times p goes into x. *)
+  let spec modp : (x : int) -> int
+    requires x >= 0
+  let spec times_p : (x : int) -> int
+    requires x >= 0
+  let spec fadd : (a : int) -> (b : int) -> int
+    requires a >= 0 && b >= 0
+  let spec fsub : (a : int) -> (b : int) -> int
+    requires a >= 0 && b >= 0 && b <= p
+  let spec fmul : (a : int) -> (b : int) -> int
+    requires a >= 0 && b >= 0
+  (** a to the power of n. *)
+  let spec fpow : (a : int) -> (n : int) -> int
+    requires a >= 0 && n >= 0
+  let lemma mul_mod : (a : int) -> (b : int) -> unit
+    requires a >= 0 && b >= 0
+    ensures fmul (modp a) (modp b) = modp (a * b)
+  let lemma add_mod : (a : int) -> (b : int) -> unit
+    requires a >= 0 && b >= 0
+    ensures fadd (modp a) (modp b) = modp (a + b)
+  let lemma sub_mod : (a : int) -> (b : int) -> (k : int) -> unit
+    requires a >= 0 && b >= 0 && a + p * k - b >= 0
+    ensures fsub (modp a) (modp b) = modp (a + p * k - b)
+  let lemma pow_one : (a : int) -> unit
+    requires a >= 0 && a < p
+    ensures fpow a 1 = a
+  let lemma pow_add : (a : int) -> (m : int) -> (n : int) -> unit
+    requires a >= 0 && m >= 0 && n >= 0
+    ensures fmul (fpow a m) (fpow a n) = fpow a (m + n)
+  let lemma modp_split : (x : int) -> unit
+    requires x >= 0
+    ensures x = p * times_p x + modp x && 0 <= modp x && modp x < p && times_p x >= 0
+  (** The one number below p that differs from x by a multiple of p. *)
+  let lemma modp_is : (x : int) -> (q : int) -> (r : int) -> unit
+    requires x >= 0 && x = p * q + r && 0 <= r && r < p
+    ensures modp x = r
+end
+
+let spec p : int = 57896044618658097711785492504343953926634992332820282019728792003956564819949
+
+let rec spec modp (x : int) : int @opaque
+  requires x >= 0
+  ensures result >= 0 && result < p
+  decreases x
+= if x < p then x else modp (x - p)
+
+let rec spec times_p (x : int) : int @opaque
+  decreases x
+= if x < p then 0 else 1 + times_p (x - p)
+
+let lemma modp_split (x : int) : unit
+  decreases x
+  with modp, times_p
+= if x < p then () else modp_split (x - p)
+
+let lemma modp_is (x : int) (q : int) (r : int) : unit
+= modp_split x
+
+let spec fadd (a : int) (b : int) : int
+= modp (a + b)
+let spec fsub (a : int) (b : int) : int
+= modp (a + p - b)
+let spec fmul (a : int) (b : int) : int @opaque
+  requires a >= 0 && b >= 0
+  ensures result >= 0 && result < p
+= modp (a * b)
+
+(* A product's answer does not depend on which numbers stand for a and b. *)
+let lemma cancel (a : int) (b : int) (q : int) (r : int) (x : int) : unit
+  requires a = p * q + r && x = a * b
+  ensures x = p * (q * b) + r * b
+= ()
+
+let lemma sign_up (a : int) (b : int) : unit
+  requires a >= 0 && b >= 0
+  ensures a * b >= 0
+= ()
+
+let lemma left (a : int) (b : int) : unit
+  requires a >= 0 && b >= 0
+  ensures modp (modp a * b) = modp (a * b)
+= modp_split a; sign_up a b; sign_up (modp a) b;
+  modp_split (modp a * b);
+  cancel a b (times_p a) (modp a) (a * b);
+  modp_is (a * b) (times_p a * b + times_p (modp a * b)) (modp (modp a * b))
+
+let lemma swap (a : int) (b : int) : unit
+  requires a >= 0 && b >= 0
+  ensures fmul a b = fmul b a
+  with fmul
+= ()
+
+(** The operations take any number for its remainder. *)
+let lemma mul_mod (a : int) (b : int) : unit
+  with fmul
+= modp_split a; modp_split b; left a (modp b); left b a
+
+let lemma add_mod (a : int) (b : int) : unit
+= modp_split a; modp_split b; modp_split (modp a + modp b);
+  modp_is (a + b) (times_p a + times_p b + times_p (modp a + modp b)) (modp (modp a + modp b))
+
+let lemma sub_mod (a : int) (b : int) (k : int) : unit
+= modp_split a; modp_split b; modp_split (modp a + p - modp b);
+  modp_is (a + p * k - b) (times_p a - times_p b + k - 1 + times_p (modp a + p - modp b)) (modp (modp a + p - modp b))
+
+let lemma three (a : int) (b : int) (c : int) : unit
+  ensures (a * b) * c = a * (b * c)
+= ()
+
+let lemma group (a : int) (b : int) (c : int) : unit
+  requires a >= 0 && b >= 0 && c >= 0
+  ensures fmul (fmul a b) c = fmul a (fmul b c)
+  with fmul
+= sign_up a b; sign_up b c; left (a * b) c; left (b * c) a; three a b c
+
+let rec spec fpow (a : int) (n : int) : int @opaque
+  requires a >= 0 && n >= 0
+  ensures result >= 0 && result < p
+  decreases n
+= if n = 0 then 1 else fmul a (fpow a (n - 1))
+
+let lemma pow_next (a : int) (n : int) : unit
+  requires a >= 0 && n >= 0
+  ensures fpow a 0 = 1 && fpow a (n + 1) = fmul a (fpow a n)
+  with fpow
+= ()
+
+let lemma one_mul (a : int) : unit
+  requires a >= 0 && a < p
+  ensures fmul 1 a = a && fmul a 1 = a
+  with fmul
+= modp_is a 0 a
+
+let lemma pow_one (a : int) : unit
+= pow_next a 0; one_mul a
+
+let lemma pow_add (a : int) (m : int) (n : int) : unit
+  decreases m
+= if m = 0 then (pow_next a 0; one_mul (fpow a n))
+  else (
+    pow_next a (m - 1); pow_next a (m - 1 + n);
+    group a (fpow a (m - 1)) (fpow a n);
+    pow_add a (m - 1) n)
