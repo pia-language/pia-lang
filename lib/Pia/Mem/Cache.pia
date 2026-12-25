@@ -37,6 +37,8 @@ interface Caches = sig
   (** A slot of t's object cache back to it. *)
   let give : (t : type) -> (b : moved Pia.Mem.Pool.lease t program) -> unit
     requires b.owner = home
+  (** Gives every idle page of t's object cache back to the system at once, the warm ones it keeps so that a loop that boxes and drops costs no system call included (#1258). It looks at each span the cache has in use. *)
+  let trim : (t : type) -> unit
 end
 
 let spec home : int = Pia.Mem.Heap.home - 1
@@ -77,6 +79,15 @@ let give (t : type) (b : moved Pia.Mem.Pool.lease t program) : unit
      objects.cache t <- Vacant p;
      match b with | { slot; _ } -> ())
 
+let trim (t : type) : unit
+= let c = objects.cache t in
+  match c with
+  | Ready m ->
+    let h : mutable = m in
+    Pia.Mem.Heap.trim h;
+    objects.cache t <- Ready h
+  | Vacant p -> objects.cache t <- Vacant p
+
 let put (xs : inout mutable [u64]) (v : u64) : unit
   requires len xs = 1
   ensures len xs = 1 && xs.[0] = v
@@ -90,4 +101,5 @@ let checks () : result u64 Pia.Mem.Alloc.oom
   put c.slot 7;
   let v = c.slot.[0] in
   give c;
+  trim<u64>;
   Ok v
