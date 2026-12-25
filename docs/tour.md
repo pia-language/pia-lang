@@ -436,7 +436,7 @@ let first_of_reversed (xs : [u8; 4]) : u8
 
 The caller sees only `reversed`'s contract, and that is enough for `first_of_reversed`.
 
-`abort ()` stops the program. Its precondition is `false`, so every `abort` is a goal that it is never reached: it marks a case the contracts rule out.
+`abort ()` stops the program. Its precondition is `false`, so every `abort` is a goal that it is never reached: it marks a case the contracts rule out. It has whatever type is wanted where it stands: an integer, a bool, or a record or variant ([tests/verify/abort_record.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/abort_record.pia)).
 
 ### Parameter modifiers
 

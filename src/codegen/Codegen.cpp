@@ -2559,6 +2559,18 @@ struct AbortLowering : mlir::OpConversionPattern<AbortOp> {
             make<mlir::arith::ConstantOp>(rw, loc, i, rw.getIntegerAttr(i, 0)));
         continue;
       }
+      // A record's buffer field (#1744): a slice of no elements, or an
+      // inline array of ones nobody reads.
+      if (auto m = mlir::dyn_cast_or_null<mlir::MemRefType>(c)) {
+        if (m.hasStaticShape() && m.getLayout().isIdentity()) {
+          results.push_back(make<mlir::memref::AllocaOp>(rw, loc, m));
+          continue;
+        }
+        auto none = mlir::MemRefType::get({0}, m.getElementType());
+        Value storage = make<mlir::memref::AllocaOp>(rw, loc, none);
+        results.push_back(make<mlir::memref::CastOp>(rw, loc, m, storage));
+        continue;
+      }
       // A record never made: zeros of its layout, before the trap.
       if (!c || !mlir::LLVM::isCompatibleType(c))
         return mlir::failure();
