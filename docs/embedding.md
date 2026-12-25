@@ -26,7 +26,13 @@ int main(void) {
 }
 ```
 
-With Bazel, a C or C++ target depends on `//src/embed`. The releases do not have the library yet.
+With Bazel, a C or C++ target depends on `//src/embed`. Without it, use what comes in the [toolchain download](agents.md), from the next minor release on: `lib/libpia.so` (`libpia.dylib` on macOS) and `include/embed/pia.h`. With `PIA` as the folder of `piac`, such as `~/.local/pia`:
+
+```sh
+cc -o host host.c -I$PIA/include -L$PIA/lib -lpia -Wl,-rpath,$PIA/lib
+```
+
+The library exports only names that start with `pia_`, so the LLVM and Z3 inside it cannot meet another copy in your program. The `pia` tool runs from the same file. To run the program on another machine, take the library along and give the link an rpath that finds it there.
 
 Every submission ends in one status, and only the first one changes the session:
 
@@ -175,7 +181,7 @@ priced.pia:7:1: trusted: that the function reference 'c_discount' returns meets 
 - **`check_f`** says why there is no `f`: it gives the receipt of the export. `R.text` and `R.json` copy a receipt's words into a buffer of the caller's.
 - **The trust report** lists the library's functions and each exported contract. The program trusts the session for them, and the session proves them.
 
-A Bazel `pia_binary` that uses it has `//lib/Pia:repl` in its `deps` and `//src/embed:from_pia` in its `cc_deps`. The releases have the module but not the C library it calls, so a [`coal`](coal.md) package can prove against it and cannot link it yet ([#1883](https://github.com/pia-language/pia-lang/issues/1883)). Submitting proves the cell on the thread that calls. A sender that a scheduler can start is planned for a later release ([#1730](https://github.com/pia-language/pia-lang/issues/1730)).
+A Bazel `pia_binary` that uses it has `//lib/Pia:repl` in its `deps` and `//src/embed:from_pia` in its `cc_deps`. A [`coal`](coal.md#programs-that-embed-sessions) package only imports it: coal links the library that came with `piac`. Submitting proves the cell on the thread that calls. A sender that a scheduler can start is planned for a later release ([#1730](https://github.com/pia-language/pia-lang/issues/1730)).
 
 ## What can go wrong
 
