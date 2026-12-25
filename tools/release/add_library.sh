@@ -4,12 +4,12 @@
 #
 #   PIA_BUILDER_KEY=<secret key> tools/release/add_library.sh <dir> <library> <coal>
 #
-# <dir> has piac and pia-cert as they are shipped: the list that the key
-# signs, lib/pia/library.signed, is for that very piac, so nothing may strip
-# or sign piac afterwards. <library> is what //lib:library builds, and <coal>
+# <dir> has lib/libpia (add_embed.sh), and piac and pia-cert as they are
+# shipped: the list that the key signs, lib/pia/library.signed, is for that
+# very piac, so nothing may strip or sign piac afterwards. <library> is what //lib:library builds, and <coal>
 # is //tools/coal, which must trust the key.
 set -eu
-[ $# = 3 ] || { sed -n '2,11p' "$0" >&2; exit 2; }
+[ $# = 3 ] || { sed -n '2,12p' "$0" >&2; exit 2; }
 dir=$(cd "$1" && pwd -P)
 library=$2
 coal=$3
@@ -53,6 +53,29 @@ let main () : u8 =
   let xs : mutable [u32; 64] = zeros in
   (spread i in 0 .. 64 do xs.[i] <- 7 done);
   if xs.[63] = 7 then 0 else 1
+EOP
+coal run
+# lib/libpia, which Pia.Repl calls (tools/release/add_embed.sh).
+cat >src/Hello/Main.pia <<'EOP'
+module Hello.Main
+
+import Pia.Repl.Repl as R
+import Pia.Core.Option.Optional
+
+R.submits "add_half" "let half (x : u8) : u8 ensures result <= x = x / 2"
+
+let main () : u8
+= match R.options_new with
+  | None -> 1
+  | Some options ->
+    (let made = R.start options in
+     R.options_free options;
+     match made with
+     | None -> 2
+     | Some s ->
+       (let ready = R.installed (add_half s) in
+        R.finish s;
+        if ready then 0 else 3))
 EOP
 coal run
 echo "ok: coal builds a program with the library in $dir"

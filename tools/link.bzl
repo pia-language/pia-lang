@@ -23,7 +23,9 @@ _BASE_LINKOPTS = select({
 # from the LTO objects, which ld deletes unless told where to keep them.
 # Only the tools are told: as a --linkopt the path also reached the test
 # links that CMake runs to build Z3, in a sandbox that cannot write there.
-TOOL_LINKOPTS = _BASE_LINKOPTS + select({
+LTO_OBJECTS_LINKOPTS = select({
     "//tools:lto_objects": ["-Wl,-object_path_lto,$(PIA_LTO_OBJECTS)"],
     "//conditions:default": [],
 })
+
+TOOL_LINKOPTS = _BASE_LINKOPTS + LTO_OBJECTS_LINKOPTS

@@ -25,13 +25,17 @@ says "say_memory" "pia-check: out of memory"
 says "say_format" "pia-check: not a core file this pia-check reads"
 says "say_twice" "pia-check: two functions have one name"
 says "say_missed" ": a goal the rules ask for is missing or not proved"
+says "say_rest" ": the proof it rests on is not in the file, or did not hold"
+says "say_callee" ": nothing proves the contract of the function called"
+says "say_settling" ": settled in a way the rules do not know"
 says "say_checked" "coverage checked: each goal the contract rules ask for was raised and proved"
 says "say_own" " functions by their own goals"
 says "say_instance" " by the proof of the generic they come from"
 says "say_lean" " by Lean"
 says "say_axiom" " axioms, assumed"
-says "say_elsewhere" " declared, imported or proved for another function"
+says "say_elsewhere" " declared, imported or made to explain a failure"
 says "say_dropped" " shared proofs dropped"
+says "say_copy" " copies in a generic's proof, by the proof of what they copy"
 
 (* Writes n in decimal. *)
 let put_number (o : F.file) (n : usize) : unit =
@@ -88,20 +92,26 @@ let name (b : [u8]) (n : R.counts) (w : [u32]) (s : usize) : [u8]
     let hi : usize = w.[e + s] in
     if lo <= hi && base + hi <= len b then b.[base + lo .. base + hi] else b.[0 .. 0])
 
-(* Says which goal is missing: "f: the goals of <operation> <callee> are
-   missing or not proved". *)
-let say_missing (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (v : C.verdict) : unit
+(* Says what is wrong with a function: "f: <operation> <callee>: what". *)
+let say_fault (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (v : C.verdict) : unit
   requires 24 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
-= if v.f >= len c.fname || v.op >= len c.oname then say_format o
+= if v.f >= len c.fname then say_format o
   else (
     let colon : [u8; 2] = [58; 32] in
     let space : [u8; 1] = [32] in
     put o (name b n w c.fname.[v.f]);
-    put o colon;
-    put o (name b n w c.oname.[v.op]);
-    let g = name b n w c.callee.[v.op] in
-    (if len g = 0 then () else (put o space; put o g));
-    say_missed o)
+    let in_body = (match v.fault with | Goal -> true | Callee -> true | _ -> false) in
+    (if in_body && v.op < len c.oname then (
+       put o colon;
+       put o (name b n w c.oname.[v.op]);
+       let g = name b n w c.callee.[v.op] in
+       if len g = 0 then () else (put o space; put o g))
+     else ());
+    match v.fault with
+    | Rest -> say_rest o
+    | Callee -> say_callee o
+    | Settling -> say_settling o
+    | _ -> say_missed o)
 
 (* Checks the file b, with the words w and the bytes class and q to work
    in. *)
@@ -116,7 +126,7 @@ let judge (o : F.file) (b : [u8]) (n : R.counts) (w : inout mutable [u32]) (at :
     else (
       let v = C.check c at q in
       if v.ok = false then (
-        (if v.f = len c.fname then say_twice o else say_missing o b n w c v);
+        (match v.fault with | Names -> say_twice o | _ -> say_fault o b n w c v);
         1)
       else (
         say_checked o;
@@ -126,6 +136,7 @@ let judge (o : F.file) (b : [u8]) (n : R.counts) (w : inout mutable [u32]) (at :
         (if tell o c.how 3 then say_axiom o else ());
         (if tell o c.how 4 then say_elsewhere o else ());
         (if tell o c.how 5 then say_dropped o else ());
+        (if tell o c.how 6 then say_copy o else ());
         0)))
 
 (* Checks the file b, in memory from s. *)

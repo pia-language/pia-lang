@@ -15,7 +15,7 @@ interface Reader = sig
       where those of the row before end. A name is an index into `class`,
       which says what it means to the rules. *)
   let core = type {
-    fname : [u32]; how : [u32]; fend : [u32];
+    fname : [u32]; how : [u32]; why : [u32]; fend : [u32];
     oname : [u32]; parent : [u32]; callee : [u32]; oend : [u32];
     kind : [u32]; status : [u32];
     class : [u8]
@@ -46,11 +46,12 @@ interface Reader = sig
   (** The tables, as views of the file's words. *)
   let tables : (n : counts) -> (w : [u32]) -> (class : [u8]) -> core
     requires len w = size n && len class = n.names
-    ensures len result.fname = n.fns && len result.how = n.fns && len result.fend = n.fns
+    ensures len result.fname = n.fns && len result.how = n.fns && len result.why = n.fns && len result.fend = n.fns
     ensures len result.oname = n.ops && len result.parent = n.ops && len result.callee = n.ops && len result.oend = n.ops
     ensures len result.kind = n.goals && len result.status = n.goals
     ensures column result.fname w 0 n.fns
     ensures column result.how w n.fns n.fns
+    ensures column result.why w (2 * n.fns) n.fns
     ensures column result.fend w (3 * n.fns) n.fns
     ensures column result.oname w (4 * n.fns) n.ops
     ensures column result.parent w (4 * n.fns + n.ops) n.ops
@@ -69,7 +70,7 @@ interface Reader = sig
     ensures forall (i in 0 .. len w). w.[i] = word b (24 + 4 * i)
   (** Whether every index in the tables is in range. *)
   let in_shape : (c : core) -> bool
-    requires len c.how = len c.fname && len c.fend = len c.fname
+    requires len c.how = len c.fname && len c.why = len c.fname && len c.fend = len c.fname
     requires len c.parent = len c.oname && len c.callee = len c.oname && len c.oend = len c.oname
     requires len c.status = len c.kind && len c.oname <= 0xffff_ffff && len c.fname <= 0xffff_ffff
     ensures result ==> shaped c
@@ -113,7 +114,18 @@ classes [
   [ 8; "func.call" ];
   [ 9; "pia_contract.forall" ];
   [ 10; "pia_contract.exists" ];
-  [ 11; "main" ] ]
+  [ 11; "main" ];
+  [ 12; "pia.generic_imported" ];
+  [ 13; "declaration" ];
+  [ 13; "pia.import" ];
+  [ 13; "pia.extern" ];
+  [ 13; "pia.proxy" ];
+  [ 13; "pia.spec_from" ];
+  [ 13; "pia.certified" ];
+  [ 13; "pia.cost_name" ];
+  [ 14; "pia.witness_of" ];
+  [ 14; "pia.applies" ];
+  [ 14; "pia.carrier" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in
@@ -150,17 +162,17 @@ let spec rising (ends : [u32]) (n : usize) : bool =
 let spec below (xs : [u32]) (n : usize) : bool = forall (i in 0 .. len xs). xs.[i] < n
 
 let spec shaped (c : core) : bool =
-  len c.how = len c.fname && len c.fend = len c.fname &&
+  len c.how = len c.fname && len c.why = len c.fname && len c.fend = len c.fname &&
   len c.parent = len c.oname && len c.callee = len c.oname && len c.oend = len c.oname &&
   len c.status = len c.kind &&
-  below c.fname (len c.class) && below c.oname (len c.class) && below c.callee (len c.class) &&
+  below c.fname (len c.class) && below c.why (len c.class) && below c.oname (len c.class) && below c.callee (len c.class) &&
   rising c.fend (len c.oname) && rising c.oend (len c.kind) &&
   len c.oname <= 0xffff_ffff && len c.fname <= 0xffff_ffff
 
 let spec size (n : counts) : usize = 4 * n.fns + 4 * n.ops + 3 * n.goals + n.names
 
 let start (b : [u8]) : result counts unit
-= let magic : [u8; 8] = [0x50; 0x49; 0x41; 0x43; 0x4F; 0x52; 0; 1] in
+= let magic : [u8; 8] = [0x50; 0x49; 0x41; 0x43; 0x4F; 0x52; 0; 2] in
   if len b < 24 then Err
   else if equal b.[0 .. 8] magic = false then Err
   else (
@@ -187,6 +199,7 @@ let tables (n : counts) (w : [u32]) (class : [u8]) : core
   let g = o + 4 * n.ops in
   is_column w 0 f;
   is_column w f f;
+  is_column w (2 * f) f;
   is_column w (3 * f) f;
   is_column w o n.ops;
   is_column w (o + n.ops) n.ops;
@@ -196,6 +209,7 @@ let tables (n : counts) (w : [u32]) (class : [u8]) : core
   is_column w (g + n.goals) n.goals;
   { fname = w.[0 .. f];
     how = w.[f .. f + f];
+    why = w.[2 * f .. 2 * f + f];
     fend = w.[3 * f .. 3 * f + f];
     oname = w.[o .. o + n.ops];
     parent = w.[o + n.ops .. o + n.ops + n.ops];
@@ -229,7 +243,7 @@ let all_rising (ends : [u32]) (n : usize) : bool
 
 let in_shape (c : core) : bool
 = let n = len c.class in
-  all_below c.fname n && all_below c.oname n && all_below c.callee n &&
+  all_below c.fname n && all_below c.why n && all_below c.oname n && all_below c.callee n &&
   all_rising c.fend (len c.oname) && all_rising c.oend (len c.kind)
 
 let spec text (n : counts) : usize = 24 + 4 * size n

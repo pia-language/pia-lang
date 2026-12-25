@@ -1,0 +1,53 @@
+(* A call may not write a buffer and read one an `if` chose from it, or a
+   record's array under another name (#1798). A buffer the `if` cannot have
+   chosen passes.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let site = type { key : [u8; 4]; id : [u8; 4]; uses : u8 }
+let view = type { a : [u8]; b : [u8] }
+
+let copy (a : inout mutable [u8]) (b : [u8]) : unit = ()
+
+let direct (c : bool) (a : inout mutable [u8]) (b : [u8]) : unit
+= copy a (if c then a else b)
+
+let named (c : bool) (a : inout mutable [u8]) (b : [u8]) : unit
+= let k = if c then a else b in
+  copy a k
+
+let nested (c : bool) (d : bool) (a : inout mutable [u8]) (b : [u8]) : unit
+= let k = if c then b else if d then a.[0 ..] else b in
+  copy a k
+
+let field (c : bool) (s : inout mutable site) (t : site) : unit
+= let k = if c then s else t in
+  copy s.key k.key
+
+let pair (c : bool) (a : [u8]) (b : [u8]) : view
+= { a = a; b = if c then a else b }
+
+let after_loop (s : inout mutable site) : unit
+= let k = s in
+  for i in 0 .. 3 do s.uses <- 1 done;
+  copy s.key k.key
+
+let apart (c : bool) (a : inout mutable [u8]) (b : [u8]) (d : [u8]) : unit
+= copy a (if c then b else d)
+
+let other_field (c : bool) (s : inout mutable site) (t : site) : unit
+= let k = if c then s else t in
+  copy s.key k.id
+
+let own (c : bool) (s : inout mutable site) (t : site) : unit
+= let k : mutable = if c then s else t in
+  copy s.key k.key
+
+(*
+// CHECK: chosen_overlap_errors.pia:12:11: error: the arguments for 'a' and 'b' of 'copy' may share storage, and 'a' may be written
+// CHECK: chosen_overlap_errors.pia:16:10: error: the arguments for 'a' and 'b' of 'copy' may share storage
+// CHECK: chosen_overlap_errors.pia:20:10: error: the arguments for 'a' and 'b' of 'copy' may share storage
+// CHECK: chosen_overlap_errors.pia:24:14: error: the arguments for 'a' and 'b' of 'copy' may share storage
+// CHECK: chosen_overlap_errors.pia:27:16: error: the fields 'a' and 'b' of view may share storage
+// CHECK: chosen_overlap_errors.pia:32:14: error: the arguments for 'a' and 'b' of 'copy' may share storage
+// CHECK-NOT: error:
+*)

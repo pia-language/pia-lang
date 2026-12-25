@@ -1,7 +1,8 @@
 (* Coal.Native: the C code that packages have. No proof covers it, so every
    build names each file and the reason to trust it, as coal.toml gives them
-   (ADR 0138, decision 9). And the runtimes that come with piac, which
-   programs with a `spread` link with. *)
+   (ADR 0138, decision 9). And the libraries that come with piac: the
+   runtimes, which programs with a `spread` link with, and the one that
+   embeds Pia sessions. *)
 module Coal.Native : Native
 
 import Pia.Core.Order.Ops
@@ -44,8 +45,13 @@ interface Native = sig
   let called : (object : [u8]) -> runtime
   (** Those that this toolchain has. *)
   let shipped : (s : Coal.Site.site) -> (q : inout mutable Coal.Path.place) -> runtime
-  (** Adds them to a command, each word after `flag`. *)
-  let link_runtime : (s : Coal.Site.site) -> (r : runtime) -> (flag : [u8]) -> (b : inout mutable Coal.Command.batch) -> unit
+  (** The library module that calls the library with Pia sessions. *)
+  let sessions : [u8]
+  (** Says that a program trusts that library. *)
+  let say_sessions : (err : Pia.Sys.Fs.file) -> unit
+  (** Adds the runtimes to a command, and the library with Pia sessions if
+      `embeds`, each word after `flag`. *)
+  let link_shipped : (s : Coal.Site.site) -> (r : runtime) -> (embeds : bool) -> (flag : [u8]) -> (b : inout mutable Coal.Command.batch) -> unit
 end
 
 Coal.Text.word "k_cc" "cc"
@@ -67,11 +73,14 @@ Coal.Text.word "k_metal_a" "libpia_metal_shim.a"
 Coal.Text.word "k_l" "-L"
 Coal.Text.word "k_rpath" "-Wl,-rpath,"
 Coal.Text.word "k_async" "-lmlir_async_runtime"
+Coal.Text.word "k_sessions" "-lpia"
+Coal.Text.word "k_sessions_module" "Pia.Repl"
 Coal.Text.word "k_metal" "-lpia_metal_shim"
 Coal.Text.word "k_framework" "-framework"
 Coal.Text.word "k_metal_api" "Metal"
 Coal.Text.word "k_foundation" "Foundation"
 Coal.Text.word "m_trusts" "coal: not proved, trusted as C code: "
+Coal.Text.word "m_sessions" "libpia, which comes with piac: Pia.Repl calls it to prove and run cells\n"
 Coal.Text.word "m_read" "coal: cannot read the files under a package's c/\n"
 Coal.Text.word "m_compile" "coal: the C code does not compile\n"
 
@@ -216,10 +225,22 @@ let shipped (s : Coal.Site.site) (q : inout mutable Coal.Path.place) : runtime
   let metal = at_runtime s k_metal_a q in
   if metal then Gpu else if linux || macos then Cpu else Neither
 
-let on_cpu (s : Coal.Site.site) (flag : [u8]) (b : inout mutable Coal.Command.batch) : unit
-= Coal.Command.part b flag; Coal.Command.part b k_l; Coal.Command.word b (Coal.Path.bare s.runtime);
-  Coal.Command.part b flag; Coal.Command.part b k_rpath; Coal.Command.word b (Coal.Path.bare s.runtime);
-  Coal.Command.part b flag; Coal.Command.word b k_async
+let sessions () : [u8] = k_sessions_module
+
+let say_sessions (err : Pia.Sys.Fs.file) : unit
+= Coal.Site.say err m_trusts; Coal.Site.say err m_sessions
+
+(* Where the libraries are, for the link and for the program when it runs. *)
+let look_there (wanted : bool) (s : Coal.Site.site) (flag : [u8]) (b : inout mutable Coal.Command.batch) : unit
+= if wanted then (
+    Coal.Command.part b flag; Coal.Command.part b k_l; Coal.Command.word b (Coal.Path.bare s.runtime);
+    Coal.Command.part b flag; Coal.Command.part b k_rpath; Coal.Command.word b (Coal.Path.bare s.runtime))
+
+let on_sessions (wanted : bool) (flag : [u8]) (b : inout mutable Coal.Command.batch) : unit
+= if wanted then (Coal.Command.part b flag; Coal.Command.word b k_sessions)
+
+let on_cpu (flag : [u8]) (b : inout mutable Coal.Command.batch) : unit
+= Coal.Command.part b flag; Coal.Command.word b k_async
 
 let on_gpu (flag : [u8]) (b : inout mutable Coal.Command.batch) : unit
 = Coal.Command.part b flag; Coal.Command.word b k_metal;
@@ -228,8 +249,11 @@ let on_gpu (flag : [u8]) (b : inout mutable Coal.Command.batch) : unit
   Coal.Command.part b flag; Coal.Command.word b k_framework;
   Coal.Command.part b flag; Coal.Command.word b k_foundation
 
-let link_runtime (s : Coal.Site.site) (r : runtime) (flag : [u8]) (b : inout mutable Coal.Command.batch) : unit
-= match r with
+let link_shipped (s : Coal.Site.site) (r : runtime) (embeds : bool) (flag : [u8]) (b : inout mutable Coal.Command.batch) : unit
+= let spreads = (match r with | Neither -> false | _ -> true) in
+  look_there (spreads || embeds) s flag b;
+  on_sessions embeds flag b;
+  match r with
   | Neither -> ()
-  | Cpu -> on_cpu s flag b
-  | Gpu -> (on_cpu s flag b; on_gpu flag b)
+  | Cpu -> on_cpu flag b
+  | Gpu -> (on_cpu flag b; on_gpu flag b)
