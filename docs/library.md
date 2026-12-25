@@ -535,8 +535,15 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Crypto.Sha256`](../lib/Pia/Crypto/Sha256.pia) | SHA-256 (FIPS 180-4) |
 | [`Pia.Crypto.Sha512`](../lib/Pia/Crypto/Sha512.pia) | SHA-512 (FIPS 180-4), over any `Message` |
 | [`Pia.Crypto.Keccak`](../lib/Pia/Crypto/Keccak.pia) | SHAKE128 and SHAKE256 (FIPS 202), over any `Message` |
-| [`Pia.Crypto.Ed25519.Verify`](../lib/Pia/Crypto/Ed25519/Verify.pia) | `verify`, whether an Ed25519 signature is good, proved to answer as RFC 8032's own program in section 6 does. [`Field`](../lib/Pia/Crypto/Ed25519/Field.pia) is arithmetic modulo 2^255 - 19, [`Limbs`](../lib/Pia/Crypto/Ed25519/Limbs.pia) the same in ten limbs, [`Scalar`](../lib/Pia/Crypto/Ed25519/Scalar.pia) numbers modulo the group's order and [`Curve`](../lib/Pia/Crypto/Ed25519/Curve.pia) the points |
-| [`Pia.Crypto.MlDsa.Verify`](../lib/Pia/Crypto/MlDsa/Verify.pia) | `verify`, whether an ML-DSA-65 signature is good, proved to answer as FIPS 204's algorithms 3 and 8 do. [`Ring`](../lib/Pia/Crypto/MlDsa/Ring.pia) is the polynomials and their transform, [`Sample`](../lib/Pia/Crypto/MlDsa/Sample.pia) those drawn from a hash and [`Decode`](../lib/Pia/Crypto/MlDsa/Decode.pia) what the bytes of a key and a signature say |
+| [`Pia.Crypto.Ed25519.Verify`](../lib/Pia/Crypto/Ed25519/Verify.pia) | `verify`, whether an Ed25519 signature is good, proved to answer as RFC 8032's own program in section 6 does |
+| [`Pia.Crypto.Ed25519.Field`](../lib/Pia/Crypto/Ed25519/Field.pia) | The integers modulo 2^255 - 19, as numbers |
+| [`Pia.Crypto.Ed25519.Limbs`](../lib/Pia/Crypto/Ed25519/Limbs.pia) | The same in ten limbs of 26 bits, which the program computes with |
+| [`Pia.Crypto.Ed25519.Scalar`](../lib/Pia/Crypto/Ed25519/Scalar.pia) | 256-bit numbers, and numbers modulo the order of Ed25519's base point |
+| [`Pia.Crypto.Ed25519.Curve`](../lib/Pia/Crypto/Ed25519/Curve.pia) | The points of edwards25519: decoding, adding and scaling them |
+| [`Pia.Crypto.MlDsa.Verify`](../lib/Pia/Crypto/MlDsa/Verify.pia) | `verify`, whether an ML-DSA-65 signature is good, proved to answer as FIPS 204's algorithms 3 and 8 do |
+| [`Pia.Crypto.MlDsa.Ring`](../lib/Pia/Crypto/MlDsa/Ring.pia) | Polynomials modulo 8380417, and the number-theoretic transform and its inverse |
+| [`Pia.Crypto.MlDsa.Sample`](../lib/Pia/Crypto/MlDsa/Sample.pia) | Polynomials drawn from a stream of hashed bytes |
+| [`Pia.Crypto.MlDsa.Decode`](../lib/Pia/Crypto/MlDsa/Decode.pia) | What the bytes of a key and a signature say |
 
 ## The system and the GPU
 
