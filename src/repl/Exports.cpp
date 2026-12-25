@@ -115,8 +115,8 @@ void forwardAttributes(mlir::LLVM::LLVMFuncOp from, mlir::LLVM::LLVMFuncOp to,
                        mlir::LLVM::CallOp call) {
   mlir::Builder b(from.getContext());
   if (mlir::ArrayAttr args = from.getArgAttrsAttr()) {
-    to.setArgAttrsAttr(b.getArrayAttr(
-        args.getValue().drop_front(args.size() - to.getNumArguments())));
+    to.setArgAttrsAttr(
+        b.getArrayAttr(args.getValue().take_front(to.getNumArguments())));
     call.setArgAttrsAttr(args);
   }
   if (mlir::ArrayAttr results = from.getResAttrsAttr()) {

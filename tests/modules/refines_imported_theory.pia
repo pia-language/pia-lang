@@ -1,0 +1,24 @@
+(* A type that implements a theory of another module (ADR 0102, section 5).
+   Its functions can have the names of the theory's, which are then found
+   without `@implements`.
+// RUN: piac --emit=interface -o %t %S/Inputs/stack_theory.pia
+// RUN: piac --verify --trust-report --iface-path=%t %s | FileCheck %s
+*)
+import Lib.St.Sts
+let tally = type { spec abs : Lib.St.Stack.stack; n : u32 }
+  where int n = Lib.St.Stack.size abs
+  @refines(Lib.St.Stack, view)
+let spec view (t : tally) : Lib.St.Stack.stack = t.abs
+let empty () : tally = { abs = Lib.St.Stack.empty; n = 0 }
+let size (t : tally) : u32 = t.n
+let push (t : inout mutable tally) (v : u32) : unit @implements(Lib.St.Stack.push)
+  requires t.n < 1000
+= t <- { abs = Lib.St.Stack.push t.abs v; n = t.n + 1 }
+
+(* CHECK: the theory 'Lib.St.Stack.stack' is refined by 'tally': 3 operations proved
+   CHECK-NEXT: 'empty' implements 'Lib.St.Stack.empty'
+   CHECK-NEXT: 'size' implements 'Lib.St.Stack.size'
+   CHECK-NEXT: 'push' implements 'Lib.St.Stack.push'
+   CHECK: 0 trusted items
+   CHECK: 10 proved, 0 failed, 0 skipped
+*)

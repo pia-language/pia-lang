@@ -82,6 +82,22 @@ bool readLean(std::istringstream &words, const std::string &name,
   return true;
 }
 
+// The rest of a `refines <type> <sort> <operation> <function> <by>` line,
+// whose first three words are already read.
+bool readRefines(std::istringstream &words, const std::string &type,
+                 const std::string &sort, Certificate &c) {
+  Refines r{type, sort, "", "", ""};
+  words >> r.operation >> r.function >> r.by;
+  const bool none = r.function == "-";
+  if (sort.empty() || r.function.empty() || none != (r.by == "spec-only") ||
+      (!none && r.by != "goal" && r.by != "trusted"))
+    return false;
+  if (none)
+    r.function.clear();
+  c.refines.push_back(std::move(r));
+  return true;
+}
+
 // The parts of `list`, separated by `; `, or none for `-`.
 std::vector<std::string> splitList(llvm::StringRef list) {
   std::vector<std::string> out;
@@ -212,6 +228,9 @@ std::string encode(const Certificate &c) {
     for (const auto &[member, term] : f.pins)
       body += cat("pinned ", f.name, " ", member, " ", term, "\n");
   }
+  for (const Refines &r : c.refines)
+    body += cat("refines ", r.type, " ", r.sort, " ", r.operation, " ",
+                r.function.empty() ? "-" : r.function, " ", r.by, "\n");
   if (!c.optimiseFrom.empty())
     body += cat("optimise-from ", c.optimiseFrom, "\n");
   for (const TrustedFact &f : c.trustedFacts)
@@ -334,6 +353,9 @@ std::optional<Certificate> decode(std::string_view bytes, std::string &error) {
       c.signer = name;
     } else if (kind == "proved" && name == "lean" && format >= 3 &&
                readLean(words, hash, c)) {
+      continue;
+    } else if (kind == "refines" && format >= 9 &&
+               readRefines(words, name, hash, c)) {
       continue;
     } else if (kind == "pinned" && format >= 8 && !hash.empty() &&
                !c.lean.empty() && c.lean.back().name == name) {

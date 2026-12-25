@@ -627,6 +627,10 @@ void dump(const Certificate &c) {
       std::cout << "pinned " << f.name << " " << member << " = " << term
                 << "\n";
   }
+  for (const pia::cert::Refines &r : c.refines)
+    std::cout << "refines " << r.type << " " << r.sort << " " << r.operation
+              << (r.function.empty() ? "" : " by ") << r.function << " ("
+              << r.by << ")\n";
   if (c.init) {
     std::cout << "init after";
     for (size_t i = 0; i < c.init->after.size(); ++i)

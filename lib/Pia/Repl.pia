@@ -1,0 +1,410 @@
+(* Pia.Repl: sessions of proved Pia code inside a Pia program (ADR 0139,
+   section 6), over the C interface of src/embed/pia.h. That library is
+   trusted: every extern below is a contract piac assumes, and piac --verify
+   --trust-report lists each one.
+
+   - `session`, `options` and `receipt` are @linear: what is made is ended, on
+     every path.
+   - A cell is proved on the thread that submits it, and is installed whole or
+     not at all. The receipt says which, and why.
+   - `R.exports "f" t` declares `f`, which takes a session's function `f` as a
+     reference of the arrow type `t`. The session proves the function against
+     the contract of `t`, and the reference is lent from the session, so a
+     program that ends the session first does not compile.
+
+   One thread at a time may be in a session: a call from a second one gets the
+   verdict `Busy`. Any thread may call what a session exports, or `cancel`. *)
+module Pia.Repl : Repl
+
+import Pia.Core.Option.Optional
+
+interface Repl = sig
+  (** What became of a cell. Only `Installed` changes the session. *)
+  let verdict = type
+    | Installed | Refused | Over_limit | Cancelled | Busy | Invalid
+  (** The limits of one cell: Z3's resource count over its goals, the bytes
+      Z3 holds on each solver thread, syntax nodes after expansion, and
+      milliseconds of wall clock. *)
+  let limit = type | Work | Solver_memory | Nodes | Deadline_ms
+  (** What sessions start with. *)
+  let options = type { raw : u64 } @linear
+  (** An environment of proved definitions. *)
+  let session = type { raw : u64 } @linear
+  (** What a cell said. *)
+  let receipt = type { raw : u64 } @linear
+
+  (** The default options, or None if memory runs out. *)
+  let options_new : Pia.Core.Option.option options
+  let options_free : (o : moved options) -> unit
+  (** Sets a limit; 0 is none. *)
+  let set_limit : (o : options) -> (l : limit) -> (value : u64) -> unit
+  (** Solver threads: 1, the default, is the thread that submits, and 0 is
+      one for each core. *)
+  let set_threads : (o : options) -> (n : u32) -> unit
+  (** Whether a cell may run code. Off by default, since no limit stops code
+      that runs. *)
+  let set_evaluate : (o : options) -> (on : bool) -> unit
+  (** Where `import M.I` finds `M.I.piai`. The path ends in a NUL. *)
+  let add_interface_path : (o : options) -> (path : [u8]) -> unit
+    requires len path >= 1 && path.[len path - 1] = 0
+  (** The object file of a module that cells import. The path ends in a
+      NUL. *)
+  let add_module : (o : options) -> (path : [u8]) -> unit
+    requires len path >= 1 && path.[len path - 1] = 0
+
+  (** A session with these options, or None if memory runs out. *)
+  let start : (o : options) -> Pia.Core.Option.option session
+  (** A session with everything `s` has defined, already proved, and the
+      values its states have now. None if memory runs out or another thread
+      is in `s`. *)
+  let fork : (s : session) -> Pia.Core.Option.option session
+  (** Changes a limit for the cells that follow. *)
+  let limit_session : (s : session) -> (l : limit) -> (value : u64) -> unit
+  (** Ends the session and frees its code. *)
+  let finish : (s : moved session) -> unit
+
+  (** Submits a cell: definitions with new names. *)
+  let submit : (s : session) -> (cell : [u8]) -> receipt
+  (** The same for definitions that replace the ones of their names. *)
+  let redefine : (s : session) -> (cell : [u8]) -> receipt
+  (** Removes a definition that nothing uses. The name ends in a NUL. *)
+  let forget : (s : session) -> (name : [u8]) -> receipt
+    requires len name >= 1 && name.[len name - 1] = 0
+  (** Ends the cell that another thread has in progress, if there is one. *)
+  let cancel : (s : session) -> unit
+
+  let verdict_of : (r : receipt) -> verdict
+  (** Copies what `pia repl` would print, as much as fits in `into`, and
+      returns the length of all of it. `json` is the same for `pia repl
+      --json`. *)
+  let text : (r : receipt) -> (into : out mutable [u8]) -> usize
+  let json : (r : receipt) -> (into : out mutable [u8]) -> usize
+  (** Z3's resource count and the syntax nodes that the cell took. *)
+  let work : (r : receipt) -> u64
+  let nodes : (r : receipt) -> u64
+  let discard : (r : moved receipt) -> unit
+  (** Whether the cell was installed, ending the receipt. *)
+  let installed : (r : moved receipt) -> bool
+
+  (** `R.exports "f" t`, for an arrow type `t` with a name, declares
+      `f (s : session) : borrowed(s) option t`, the session's function `f` if
+      it has one that meets the contract of `t`, and `check_f (s : session) :
+      receipt`, which says why not. *)
+  let meta exports : list
+  (** `R.submits "f" "code"` declares `f (s : session) : receipt`, which submits
+      the code, and `R.redefines "f" "code"` the same to redefine. *)
+  let meta submits : list
+  let meta redefines : list
+  (* What `exports` is made of, which its importers run. *)
+  let meta contains : bool
+  let meta core_words : list
+  let meta refuse : string
+  let meta words : string
+  let meta show_type : string
+  let meta show : string
+  let meta show_binder : string
+  let meta show_quantifier : string
+  let meta domains : list
+  let meta innermost : syntax
+  let meta clause : string
+  let meta arrow_of : syntax
+  let meta declaration : string
+  let meta sends : list
+end
+
+let verdict = type
+  | Installed | Refused | Over_limit | Cancelled | Busy | Invalid
+
+let limit = type | Work | Solver_memory | Nodes | Deadline_ms
+
+let options = type { raw : u64 } @linear
+
+let session = type { raw : u64 } @linear
+
+let receipt = type { raw : u64 } @linear
+
+let c_options_new () : u64
+  ensures true
+= extern "pia_options_new"
+let c_options_free (o : u64) : unit
+  ensures true
+= extern "pia_options_free"
+let c_options_set_limit (o : u64) (l : i32) (value : u64) : i32
+  requires l >= 0 && l <= 3
+= extern "pia_options_set_limit"
+let c_options_set_threads (o : u64) (n : u32) : unit
+  ensures true
+= extern "pia_options_set_threads"
+let c_options_set_evaluate (o : u64) (on : i32) : unit
+  ensures true
+= extern "pia_options_set_evaluate"
+let c_options_add_interface_path (o : u64) (path : [u8]) : unit
+  requires len path >= 1 && path.[len path - 1] = 0
+= extern "pia_options_add_interface_path"
+let c_options_add_module (o : u64) (path : [u8]) : unit
+  requires len path >= 1 && path.[len path - 1] = 0
+= extern "pia_options_add_module"
+let c_session_new (o : u64) : u64
+  ensures true
+= extern "pia_session_new"
+let c_session_fork (s : u64) : u64
+  ensures true
+= extern "pia_repl_fork"
+let c_session_set_limit (s : u64) (l : i32) (value : u64) : i32
+  requires l >= 0 && l <= 3
+= extern "pia_session_set_limit"
+let c_session_free (s : u64) : unit
+  ensures true
+= extern "pia_session_free"
+let c_submit (s : u64) (cell : [u8]) (n : usize) : u64
+  requires n <= len cell
+= extern "pia_repl_submit"
+let c_redefine (s : u64) (cell : [u8]) (n : usize) : u64
+  requires n <= len cell
+= extern "pia_repl_redefine"
+let c_forget (s : u64) (name : [u8]) : u64
+  requires len name >= 1 && name.[len name - 1] = 0
+= extern "pia_repl_forget"
+let c_cancel (s : u64) : unit
+  ensures true
+= extern "pia_cancel"
+let c_status (r : u64) : i32
+  ensures result >= 0 && result <= 5
+= extern "pia_repl_status"
+let c_text (r : u64) (into : out mutable [u8]) (n : usize) : usize
+  requires n <= len into
+= extern "pia_repl_text"
+let c_json (r : u64) (into : out mutable [u8]) (n : usize) : usize
+  requires n <= len into
+= extern "pia_repl_json"
+let c_work (r : u64) : u64
+  ensures true
+= extern "pia_repl_work"
+let c_nodes (r : u64) : u64
+  ensures true
+= extern "pia_repl_nodes"
+let c_receipt_free (r : u64) : unit
+  ensures true
+= extern "pia_repl_receipt_free"
+
+let limit_index (l : limit) : int{0..3} = match l with
+  | Work -> 0
+  | Solver_memory -> 1
+  | Nodes -> 2
+  | Deadline_ms -> 3
+
+let options_new () : Pia.Core.Option.option options =
+  let raw = c_options_new in
+  if raw = 0 then None else Some { raw = raw }
+
+let options_free (o : moved options) : unit =
+  match o with | { raw } -> c_options_free raw
+
+let set_limit (o : options) (l : limit) (value : u64) : unit =
+  let _ = c_options_set_limit o.raw (limit_index l) value in ()
+
+let set_threads (o : options) (n : u32) : unit = c_options_set_threads o.raw n
+
+let set_evaluate (o : options) (on : bool) : unit =
+  c_options_set_evaluate o.raw (if on then 1 else 0)
+
+let add_interface_path (o : options) (path : [u8]) : unit =
+  c_options_add_interface_path o.raw path
+
+let add_module (o : options) (path : [u8]) : unit =
+  c_options_add_module o.raw path
+
+let start (o : options) : Pia.Core.Option.option session =
+  let raw = c_session_new o.raw in
+  if raw = 0 then None else Some { raw = raw }
+
+let fork (s : session) : Pia.Core.Option.option session =
+  let raw = c_session_fork s.raw in
+  if raw = 0 then None else Some { raw = raw }
+
+let limit_session (s : session) (l : limit) (value : u64) : unit =
+  let _ = c_session_set_limit s.raw (limit_index l) value in ()
+
+let finish (s : moved session) : unit =
+  match s with | { raw } -> c_session_free raw
+
+let submit (s : session) (cell : [u8]) : receipt =
+  { raw = c_submit s.raw cell (len cell) }
+
+let redefine (s : session) (cell : [u8]) : receipt =
+  { raw = c_redefine s.raw cell (len cell) }
+
+let forget (s : session) (name : [u8]) : receipt =
+  { raw = c_forget s.raw name }
+
+let cancel (s : session) : unit = c_cancel s.raw
+
+let verdict_of (r : receipt) : verdict =
+  let status = c_status r.raw in
+  if status = 0 then Installed
+  else if status = 1 then Refused
+  else if status = 2 then Over_limit
+  else if status = 3 then Cancelled
+  else if status = 4 then Busy
+  else Invalid
+
+let text (r : receipt) (into : out mutable [u8]) : usize =
+  c_text r.raw into (len into)
+
+let json (r : receipt) (into : out mutable [u8]) : usize =
+  c_json r.raw into (len into)
+
+let work (r : receipt) : u64 = c_work r.raw
+
+let nodes (r : receipt) : u64 = c_nodes r.raw
+
+let discard (r : moved receipt) : unit =
+  match r with | { raw } -> c_receipt_free raw
+
+let installed (r : moved receipt) : bool =
+  let ok = c_status r.raw = 0 in
+  discard r;
+  ok
+
+(* The declaration that `exports` sends: the arrow type as the header of a
+   function, with every operation written as the core function it stands for.
+   The session reads the contract in its own environment, so it may only say
+   what means the same there: core words, its parameters, `result` and what it
+   binds itself. *)
+
+let meta contains (xs : list) (x : string) : bool =
+  fold (let (yes) (y) => yes || y = x) false xs
+
+let meta core_words () : list =
+  ["eq"; "ne"; "lt"; "le"; "gt"; "ge"; "add"; "sub"; "mul"; "div"; "rem";
+   "add_sat"; "sub_sat"; "and"; "or"; "implies"; "iff"; "band"; "bor";
+   "bxor"; "bnot"; "shl"; "shr"; "clz"; "ctz"; "popcount"; "bswap"; "rotl";
+   "rotr"; "len"; "old"]
+
+let meta refuse (what : string) : string =
+  fail (concat what "; the session reads the contract of an exported type by itself, so it takes core operations on integers and bools, len, indexing, old, if and quantifiers, of its parameters and result")
+
+let meta words (parts : list) : string =
+  fold (let (all) (p) => concat all (concat " " p)) "" parts
+
+let meta show_type (t : syntax) : string =
+  let k = kind t in
+  let part = (let (i) => nth (children t) i) in
+  if k = "TypeName" then
+    (if contains ["u8"; "u16"; "u32"; "u64"; "usize"; "i8"; "i16"; "i32"; "i64"; "bool"; "unit"; "f32"; "f64"] (name t)
+     then name t
+     else refuse (concat (concat "the type '" (name t)) "' is not a built-in one"))
+  else if k = "RangeType" then
+    words ["int{"; concat "" (nth (range_of t) 0); ".."; concat "" (nth (range_of t) 1); "}"]
+  else if k = "SliceType" then words ["["; show_type (part 0); "]"]
+  else if k = "ArrayType" && kind (part 1) = "IntLit" then
+    words ["["; show_type (part 0); ";"; concat "" (value (part 1)); "]"]
+  else refuse (concat "an exported function cannot have a parameter or result of the kind " k)
+
+let meta show (known : list) (e : syntax) : string =
+  let k = kind e in
+  let part = (let (i) => nth (children e) i) in
+  if k = "IntLit" then concat "" (value e)
+  else if k = "BoolLit" then (if value e then "true" else "false")
+  else if k = "Name" then
+    (if contains known (op e) || contains (core_words ()) (op e) then op e
+     else refuse (concat (concat "'" (op e)) "' is this program's own"))
+  else if k = "Neg" then words ["(-"; show known (part 0); ")"]
+  else if k = "Apply" then
+    concat (concat "(" (fold (let (all) (a) => concat all (concat (show known a) " ")) "" (children e))) ")"
+  else if k = "Index" then concat (show known (part 0)) (words [".["; show known (part 1); "]"])
+  else if k = "Range" then words [show known (part 0); ".."; show known (part 1)]
+  else if k = "If" && length (children e) = 3 then
+    words ["(if"; show known (part 0); "then"; show known (part 1); "else"; show known (part 2); ")"]
+  else if k = "Quantifier" then show_quantifier known e
+  else refuse (concat "the contract has something of the kind " k)
+
+let meta show_binder (known : list) (b : syntax) : string =
+  let over = nth (children b) 0 in
+  if kind b = "RangeBinder" then words ["("; op b; "in"; show known over; ")"]
+  else if kind over = "None" then op b
+  else words ["("; op b; ":"; show_type over; ")"]
+
+(* The binders, then the body, which may name them. *)
+let meta show_quantifier (known : list) (e : syntax) : string =
+  let last = length (children e) - 1 in
+  let binders = map (let (i) => nth (children e) i) (range last) in
+  let inside = concat known (map (let (b) => op b) binders) in
+  words ["("; op e;
+         words (map (let (b) => show_binder inside b) binders); ". ";
+         show inside (nth (children e) last); ")"]
+
+(* An arrow type's parameters as `[name; modifiers and type]`, through its
+   curried arrows, and then its innermost arrow. *)
+let meta domains (a : syntax) (n : int) : list =
+  let d = nth (children a) 0 in
+  let t = concat (op (nth (children d) 0)) (concat " " (show_type (nth (children d) 1))) in
+  let own = name d in
+  let p = [if own = "" then concat "arg" n else own; t] in
+  let r = nth (children a) 1 in
+  if kind r = "ArrowType" then concat [p] (domains r (n + 1)) else [p]
+
+let meta innermost (a : syntax) : syntax =
+  if kind (nth (children a) 1) = "ArrowType" then innermost (nth (children a) 1) else a
+
+let meta clause (known : list) (c : syntax) : string =
+  let word = if kind c = "Requires" then "requires"
+             else if kind c = "Ensures" then "ensures"
+             else refuse (concat "the contract has a clause of the kind " (kind c)) in
+  words [word; show known (nth (children c) 0)]
+
+let meta arrow_of (t : syntax) : syntax =
+  let bad = (let (u) => fail "'exports' needs a function's name as a string and the name of an arrow type, as in: let step = type (x : u8) -> u8 ensures result <= x") in
+  if kind t <> "LetItem" || length (children t) < 4 then bad ()
+  else if kind (nth (children t) 3) <> "TypeValue" then bad ()
+  else
+    (let r = nth (children (nth (children t) 3)) 0 in
+     let f = if kind r = "RecordType" && length (children r) > 0 then nth (children r) 0 else r in
+     let a = if kind f = "FieldDecl" then nth (children f) 0 else f in
+     let u = if kind a = "Annot" then nth (children a) 1 else a in
+     if kind u = "ArrowType" then u else bad ())
+
+let meta declaration (f : string) (t : syntax) : string =
+  let a = arrow_of t in
+  let ps = domains a 0 in
+  let known = concat ["result"] (map (let (p) => nth p 0) ps) in
+  let last = innermost a in
+  let kids = children last in
+  let clauses = if length kids > 2 then map (let (c) => clause known c) (children (nth kids 2)) else [] in
+  concat "let " (words [f;
+         words (map (let (p) => words ["("; nth p 0; ":"; nth p 1; ")"]) ps);
+         ":"; show_type (nth kids 1); words clauses])
+
+let meta exports (f : string) (t : syntax) : list =
+  let sent = bytes (declaration f t) in
+  let size = length sent in
+  let n = name t in
+  let text = concat "text_" f in
+  let c = concat "c_" f in
+  let check = concat "check_" f in
+  let c_check = concat "c_check_" f in
+  [ `( let $text : [u8; $size] = [ $sent ] );
+    `( let $c (s : u64) (cell : [u8]) (n : usize) : Pia.Core.Option.option $n
+         requires n <= len cell
+       = $!extern "pia_repl_export" );
+    `( let $c_check (s : u64) (cell : [u8]) (n : usize) : u64
+         requires n <= len cell
+       = $!extern "pia_repl_check" );
+    `( let $f (s : Pia.Repl.session) : borrowed(s) Pia.Core.Option.option $n =
+         $c s.raw $text (len $text) );
+    `( let $check (s : Pia.Repl.session) : Pia.Repl.receipt =
+         { raw = $c_check s.raw $text (len $text) } ) ]
+
+let meta sends (f : string) (code : string) (again : bool) : list =
+  let sent = bytes code in
+  let size = length sent in
+  let text = concat "text_" f in
+  [ `( let $text : [u8; $size] = [ $sent ] );
+    (if again then
+       `( let $f (s : Pia.Repl.session) : Pia.Repl.receipt = Pia.Repl.redefine s $text )
+     else
+       `( let $f (s : Pia.Repl.session) : Pia.Repl.receipt = Pia.Repl.submit s $text )) ]
+
+let meta submits (f : string) (code : string) : list = sends f code false
+
+let meta redefines (f : string) (code : string) : list = sends f code true

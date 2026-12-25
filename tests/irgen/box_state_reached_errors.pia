@@ -1,0 +1,39 @@
+(* What a boxed type's functions reach only by a value they drop counts as
+   their use of module state too: the descriptor passes none, so the box is
+   an error, not a call that lacks the state (#1226, #1792).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let oom = type | OutOfMemory
+let heap = type | Heap
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Shape (t : type) : concept = sig
+  let area : (s : t) -> u32
+end
+
+let closes : mutable u32 invariant closes <= 1000 = 0
+let file = type { fd : u32 }
+let outer = type { f : file }
+let named = type { id : u32 }
+let area (s : outer) : u32 = 1
+let area (s : named) : u32 = let f : file = { fd = 1 } in s.id
+let drop (x : moved file) : unit = if closes < 1000 then closes <- closes + 1 else ()
+
+let eat (f : moved file) : unit = ()
+let drop (o : moved outer) : unit = match o with | { f } -> eat f
+
+(* CHECK: box_state_reached_errors.pia:[[@LINE+3]]:24: error: a box holds a 'outer', and the drop it calls through its descriptor uses the module state 'closes'
+// CHECK: box_state_reached_errors.pia:[[@LINE+2]]:24: error: a box holds a 'named', and a function it calls through its descriptor uses the module state 'closes', but no state is passed there (#1226); keep it off module state, or do not box a 'named'
+*)
+let held (b : borrowed box Shape) : u32 requires full b = area b
+
+let main () : i32
+= let f : outer = { f = { fd = 3 } } in
+  let g : named = { id = 3 } in
+  (match make Heap f with
+   | Ok b -> (let n = held b in ())
+   | Err _ -> ());
+  (match make Heap g with
+   | Ok b -> (let n = held b in ())
+   | Err _ -> ());
+  if closes = 1 then 0 else 1

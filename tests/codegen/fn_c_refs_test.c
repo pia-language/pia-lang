@@ -18,6 +18,9 @@ int16_t apply_s(int16_t (*f)(int16_t), int16_t x) { return f(x); }
 bool test_c(bool (*f)(uint8_t), uint8_t x) { return f(x); }
 uint8_t maybe_c(step f, uint8_t x) { return f ? f(x) : 250; }
 step find_c(uint8_t k) { return k ? inc : NULL; }
+typedef void (*any)(void);
+static uint64_t next(uint64_t x) { return x + 1; }
+any look_up_c(uint8_t k) { return k ? (any)next : (any)dbl; }
 typedef uint32_t (*measure)(const uint8_t *, size_t);
 uint32_t measure_c(measure f, const uint8_t *xs, size_t n) {
   return f(xs, n) + 100;
@@ -31,6 +34,7 @@ uint8_t apply_ext(step f, uint8_t x);
 step give(uint8_t k);
 uint8_t run_maybe(bool pass, uint8_t x);
 uint8_t run_found(uint8_t k, uint8_t x);
+uint64_t run_looked_up(uint8_t x, uint64_t y);
 uint32_t count_c(const uint8_t *xs, size_t n);
 uint32_t pick_measure(uint8_t k, const uint8_t *xs, size_t n);
 
@@ -67,6 +71,9 @@ int main(void) {
   }
   for (int x = -1200; x < 1200; ++x)
     EXPECT(neg_all(x) == (x > -1000 && x < 1000 ? -x : x), "neg_all(%d)", x);
+
+  EXPECT(run_looked_up(30, 7) == 8, "run_looked_up(30, 7)");
+  EXPECT(run_looked_up(20, 7) == 7, "run_looked_up(20, 7)");
 
   uint8_t xs[] = {1, 2, 3, 5, 8};
   EXPECT(count_c(xs, 5) == 103, "count_c");

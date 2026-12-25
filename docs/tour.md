@@ -104,6 +104,20 @@ let main () : i32 = (bump (); bump (); if get () = 2 then 0 else 1)
 
 - **How it is proved.** It is proved as the [REPL's state](repl.md#state) is: every function that uses a state, directly or through a call, takes it as a one-element buffer, requires the invariant and ensures it, and keeps it at every loop, and one that never writes the state ensures it is unchanged. The initial value is proved to meet the invariant. A function that could break it, such as `count <- count + 1`, fails at the invariant.
 - **How it runs.** Each state is one global in the object, holding its initial value when the program starts. `main` and the functions an interface lists are entered from outside, so each gets a wrapper under its own name that binds the globals and assumes the invariants, which hold between calls since only the module's own functions write its state. Importers see only the interface: nothing of the state ([tests/modules/module_state_import.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/module_state_import.pia)).
+- **Drops and overloads.** A `drop` may use module state, and it runs wherever a value goes out of scope, so a function that only lets one end there takes the state too: `use` below proves what its value's drop wrote. Each overload of a name takes only the state it uses itself ([tests/verify/state_drop.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/state_drop.pia), [tests/verify/state_overloads.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/state_overloads.pia)):
+
+```ocaml
+let last : mutable u8 = 0
+let token = type { id : u8 }
+let drop (t : moved token) : unit
+  ensures last = t.id
+= match t with | { id } -> last <- id
+
+let use (i : u8) : u8
+  ensures last = i
+= let t : token = { id = i } in t.id
+```
+
 - **Statics.** State can belong to a type, as a C++ `static` data member belongs to its class. It is written with the type's name before its own, needs no keyword, and is declared only in the module that defines the type. Each static is a state of its own, so a function that writes `node.count` is proved to leave `leaf.count` as it was ([tests/verify/statics.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/statics.pia)):
 
 ```ocaml
@@ -692,7 +706,7 @@ let widen (s : inout mutable span) : unit
 = s.hi <- s.hi + 1
 ```
 
-A field can also carry a refinement of its own, `v : u8 where v <= 100`, which the record's invariant may rely on. [The verifier](verifier.md#theories) has the details.
+A field can also carry a refinement of its own, `v : u8 where v <= 100`, which the record's invariant may rely on. [The verifier](verifier.md#theories) has the details. In a variant, the payload's invariant holds where the payload is there: a function that returns `result span u8` proves it of what it puts in `Ok`, and nothing of a span when it returns `Err 1` ([tests/verify/variant_payload_invariants.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/variant_payload_invariants.pia)).
 
 A record marked `@sealed` is made only by the module that defines it, and by the modules it names: anywhere else, a literal of it or a write to one of its fields is an error. Importers still read its fields, pass it on and take it apart. So every value of the type came from its module's functions, and whatever they ensure of it holds of all of them. A lease is sealed this way, so that holding one proves an allocator lent it ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), step 9):
 

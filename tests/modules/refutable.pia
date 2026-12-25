@@ -24,6 +24,6 @@ let lemma use (l : Lib.Refuted.Level.level) : unit
    ART: let lemma all_low
    CHECK: failed: the postcondition holds
    CHECK: 0 proved, 1 failed, 0 skipped
-   CALL: error: the module 'Lib.Refuted' has no 'Level'
+   CALL: error: the theory 'Lib.Refuted.Level' has no 'all_low'
    LISTED: error: 'no' is @refutable: its claim need not hold, so it cannot be exported; remove it from the interface
 *)

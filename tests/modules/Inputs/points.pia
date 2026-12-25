@@ -1,0 +1,10 @@
+(* A record and a function on it, for state_overload_import.pia. *)
+module Demo.Points : Points
+
+interface Points = sig
+  let pt = type { a : u8 }
+  let get : (p : pt) -> u8 ensures result = p.a
+end
+
+let pt = type { a : u8 }
+let get (p : pt) : u8 = p.a

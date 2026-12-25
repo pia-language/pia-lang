@@ -59,7 +59,7 @@ A fork starts with its parent's definitions and may use its parent's proofs. A p
 
 ### 6. A Pia interface where misuse does not compile
 
-A Pia module wraps the C interface. A session is `@linear`, so it must be closed. An exported reference is lent from its session, so it cannot outlive it, and its type is an arrow type with its contract, which callers may rely on. The trust report lists that contract as proved by the session. Submitting is also a `Pia.Exec` sender, which a scheduler starts and which completes with a receipt, a refusal, or stopped. A cell's text and result live in the task's arena.
+A Pia module wraps the C interface. A session is `@linear`, so it must be closed. An exported reference is lent from its session, so it cannot outlive it, and its type is an arrow type with its contract, which callers may rely on. The program's proofs trust the session for that contract, and the trust report lists it, as a function reference that C returns. The session proves it when it exports the function, in an environment of its own, so the contract may use only what means the same there: core operations, the parameters and `result`. Submitting is also a `Pia.Exec` sender (step 7), which a scheduler starts and which completes with a receipt, a refusal, or stopped.
 
 ## Steps
 

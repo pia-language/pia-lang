@@ -143,7 +143,9 @@ std::string shadowing(const std::string &n, unsigned cell) {
 // parameters. Their types are compared after lowering.
 bool sameParams(const Node &a, const Node &b) {
   const Node &pa = *a.kids[0], &pb = *b.kids[0];
-  if (pa.kids.size() != pb.kids.size())
+  // The states each takes come after its parameters.
+  if (pa.kids.size() != pb.kids.size() ||
+      sema::statesTaken(a) != sema::statesTaken(b))
     return false;
   for (size_t i = 0; i < pa.kids.size(); ++i)
     if (pa.kids[i]->kind != pb.kids[i]->kind)
@@ -732,7 +734,9 @@ addThunks(mlir::ModuleOp m,
     mlir::LLVM::LLVMFunctionType ty = entry.getFunctionType();
     if (ty.getNumParams() < states.size())
       return mlir::failure();
-    for (size_t i = 0; i < states.size(); ++i)
+    // IRGen puts the states after the parameters it was written with.
+    const size_t written = ty.getNumParams() - states.size();
+    for (size_t i = written; i < ty.getNumParams(); ++i)
       if (!mlir::isa<mlir::LLVM::LLVMPointerType>(ty.getParamType(i)))
         return mlir::failure();
     for (const std::string &st : states)
@@ -743,20 +747,18 @@ addThunks(mlir::ModuleOp m,
                                     mlir::LLVM::Linkage::External,
                                     kStatePrefix + st, mlir::Attribute());
       }
-    llvm::SmallVector<mlir::Type> rest(ty.getParams().begin() + states.size(),
-                                       ty.getParams().end());
+    llvm::SmallVector<mlir::Type> rest(ty.getParams().begin(),
+                                       ty.getParams().begin() + written);
     auto thunkTy = mlir::LLVM::LLVMFunctionType::get(ty.getReturnType(), rest);
     b.setInsertionPointToEnd(m.getBody());
     auto thunk = build<mlir::LLVM::LLVMFuncOp>(b, m.getLoc(),
                                                kThunkPrefix + eval, thunkTy);
     mlir::Block *blk = thunk.addEntryBlock(b);
     b.setInsertionPointToStart(blk);
-    llvm::SmallVector<mlir::Value> args;
+    llvm::SmallVector<mlir::Value> args(blk->getArguments());
     for (const std::string &st : states)
       args.push_back(build<mlir::LLVM::AddressOfOp>(b, m.getLoc(), ptr,
                                                     kStatePrefix + st));
-    for (mlir::BlockArgument a : blk->getArguments())
-      args.push_back(a);
     auto call = build<mlir::LLVM::CallOp>(b, m.getLoc(), entry, args);
     forwardAttributes(entry, thunk, call);
     if (mlir::isa<mlir::LLVM::LLVMVoidType>(ty.getReturnType()))
@@ -1549,16 +1551,18 @@ struct Session::Impl {
     // here on. Each instance of a generic one, such as the default heap of a
     // type, is threaded by IRGen, and its storage is the session's.
     std::vector<std::pair<syntax::SourceLoc, std::string>> stateErrors;
-    sema::ModuleState statics;
-    statics.families = sema::rewriteStatics(*a.tree, ownStatics, stateErrors);
-    for (const auto &[name, f] : statics.families)
+    sema::ModuleState moduleState;
+    moduleState.families =
+        sema::rewriteStatics(*a.tree, ownStatics, stateErrors);
+    for (const auto &[name, f] : moduleState.families)
       newItems.erase(name); // replaced by its initial value's function
 
     // State: every definition that uses one takes it as a buffer.
     std::vector<Node *> oldList;
     for (auto &[n, item] : oldItems)
       oldList.push_back(item.get());
-    StateUse su = rewriteState(
+    StateUse &su = moduleState.use;
+    su = rewriteState(
         *a.tree, oldList,
         [&](const Node &k) {
           const Segment *seg = segmentAt(a, k.loc.offset);
@@ -1569,6 +1573,48 @@ struct Session::Impl {
       error(a.errors, msg, where(a, loc.line, loc.column));
     if (!a.errors.empty())
       return fail(r, std::move(a.errors));
+    sema::indexStates(moduleState);
+    sema::addThreadedStates(*a.tree, moduleState);
+    // A definition or expression that drops a value whose drop uses state
+    // takes that state too, which only IRGen's first run can tell.
+    auto findFootprints = [&](irgen::Options first) {
+      irgen::Options::StaticFootprints found;
+      mlir::ScopedDiagnosticHandler quiet(
+          &ctx, [](mlir::Diagnostic &) { return mlir::success(); });
+      first.collect = &found;
+      first.resolvedEmbeds = nullptr;
+      syntax::Diagnostics ignored;
+      irgen::generate(*a.tree, kFile, ctx, ignored, first);
+      found.close();
+      return found;
+    };
+    auto isState = [&](const std::string &family) {
+      auto f = moduleState.families.find(family);
+      return f != moduleState.families.end() && f->second.isState;
+    };
+    irgen::Options irOpts;
+    irOpts.embeds = options.embeds;
+    // A box over a concept copies its requirements' contracts from the
+    // source (ADR 0046), the combined one the tree was parsed from.
+    irOpts.source = a.source;
+    irOpts.resolvedEmbeds = &resolvedEmbeds;
+    irOpts.checkImportsOnUse = true;
+    irOpts.moduleState = &moduleState;
+    if (llvm::any_of(moduleState.families,
+                     [](const auto &f) { return f.second.isState; }))
+      for (const auto &[symbol, reached] : findFootprints(irOpts).footprint) {
+        std::vector<std::string> states;
+        for (const auto &[key, instance] : reached)
+          if (isState(instance.family))
+            states.push_back(key);
+        if (states.empty())
+          continue;
+        std::vector<std::string> &uses =
+            su.uses[symbol.substr(0, symbol.find_first_of("(<"))];
+        for (const std::string &st : states)
+          if (std::find(uses.begin(), uses.end(), st) == uses.end())
+            uses.push_back(st);
+      }
     std::set<std::string> stateNames;
     for (const StateDecl &d : su.states) {
       stateNames.insert(d.name);
@@ -1619,8 +1665,9 @@ struct Session::Impl {
       }
 
     // An expression, or a state's initial value, is entered from outside,
-    // so it binds the instances of statics it reaches.
-    if (!statics.families.empty()) {
+    // so it binds the instances of statics it reaches. Its thunk gives it
+    // the states.
+    if (!moduleState.families.empty()) {
       std::set<std::string> entries;
       for (const auto &e : evals)
         entries.insert(e.first);
@@ -1630,7 +1677,7 @@ struct Session::Impl {
         entries.insert(e->wrapper);
       for (NodePtr &k : a.tree->kids)
         if (k->kind == NodeKind::LetItem && entries.count(k->text))
-          k->flags += k->flags.empty() ? "state_entry:" : " state_entry:";
+          k->flags += k->flags.empty() ? "session_entry" : " session_entry";
     }
 
     // A module's functions may keep state, and an interface does not say
@@ -1831,32 +1878,19 @@ struct Session::Impl {
     auto lower = [&] {
       syntax::Diagnostics gd;
       resolvedEmbeds.clear();
-      irgen::Options irOpts;
-      irOpts.embeds = options.embeds;
-      // A box over a concept copies its requirements' contracts from the
-      // source (ADR 0046), the combined one the tree was parsed from.
-      irOpts.source = a.source;
-      irOpts.resolvedEmbeds = &resolvedEmbeds;
-      irOpts.checkImportsOnUse = true;
       // As piac does: a first run finds the instances each function reaches,
       // and the second gives it their buffers.
       irgen::Options::StaticFootprints footprints;
       hiddenParams = stateNames;
-      if (!statics.families.empty()) {
-        irOpts.moduleState = &statics;
-        irgen::Options first = irOpts;
-        first.collect = &footprints;
-        first.resolvedEmbeds = nullptr;
-        syntax::Diagnostics ignored;
-        irgen::generate(*a.tree, kFile, ctx, ignored, first);
-        mlirErrors.clear();
-        footprints.close();
+      if (!moduleState.families.empty()) {
+        footprints = findFootprints(irOpts);
         irOpts.footprints = &footprints;
         for (const auto &[fn, instances] : footprints.footprint)
           for (const auto &instance : instances)
             hiddenParams.insert(instance.first);
       }
       module = irgen::generate(*a.tree, kFile, ctx, gd, irOpts);
+      irOpts.footprints = nullptr;
       takeDiagnostics(a, gd);
       // A lowering's MLIR is checked here, although the JIT runs the body
       // (ADR 0065, step 2).

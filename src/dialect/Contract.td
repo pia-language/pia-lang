@@ -206,6 +206,7 @@ def Contract_ObligationKind : I32EnumAttr<"ObligationKind", "where a proof goal 
       I32EnumAttrCase<"nonzero", 10>,   // a divisor is not zero
       I32EnumAttrCase<"shift", 11>,     // a shift amount is below the width
       I32EnumAttrCase<"emptyslot", 12>, // an owning element written over owns nothing
+      I32EnumAttrCase<"cleanup", 13>,   // an exit's cleanup loses no error
     ]> {
   let cppNamespace = "::pia::contract";
 }

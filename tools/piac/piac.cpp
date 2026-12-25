@@ -218,6 +218,7 @@
 #include "gpu/Place.h"
 #include "gpu/Spirv.h"
 #include "irgen/IRGen.h"
+#include "irgen/Refinements.h"
 #include "irgen/Target.h"
 #include "irgen/Theories.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -265,6 +266,7 @@ int usage() {
          "[--no-int-blast] [--no-presburger] [--presburger-check] "
          "[--check-goal-keys] "
          "[--verify-stats] [--goal-stats=<file>] [--stats=<file>] "
+         "[--core-file=<file>] "
          "[--trust-report [--why]] "
          "[--check-vacuity]\n"
          "             [--explain-overloads=<file:line>]\n"
@@ -989,6 +991,51 @@ bool loweringProved(const pia::codegen::Lowering &l,
   return stated;
 }
 
+// A type that refines a sort of a theory (ADR 0102, section 5), as IRGen
+// records it in `pia.refines`, with what became of its obligations.
+struct Refined {
+  std::string type, sort, where;
+  unsigned proved = 0, trusted = 0, unproved = 0, specOnly = 0;
+  std::vector<std::pair<std::string, std::string>> functions;
+};
+
+std::vector<Refined>
+refinedTheories(mlir::ModuleOp module,
+                const std::vector<pia::verify::Outcome> &outcomes) {
+  std::vector<Refined> out;
+  auto all = module->getAttrOfType<mlir::ArrayAttr>("pia.refines");
+  if (!all)
+    return out;
+  std::map<std::string, bool> proved; // a claim -> whether each goal of it is
+  for (const pia::verify::Outcome &o : outcomes) {
+    auto it = proved.emplace(o.claim, true).first;
+    it->second &= o.status == pia::verify::Status::Proved;
+  }
+  for (mlir::Attribute a : all) {
+    std::vector<std::string> parts;
+    for (mlir::Attribute s : mlir::cast<mlir::ArrayAttr>(a))
+      parts.push_back(mlir::cast<mlir::StringAttr>(s).getValue().str());
+    Refined r;
+    r.type = parts[0];
+    r.sort = parts[1];
+    r.where = parts[2];
+    for (size_t i = 3; i + 2 < parts.size(); i += 3) {
+      if (parts[i + 1].empty()) {
+        ++r.specOnly;
+        continue;
+      }
+      auto it =
+          proved.find(pia::irgen::implementsClaim(parts[i + 1], parts[i]));
+      ++(parts[i + 2] == "trusted"          ? r.trusted
+         : it != proved.end() && it->second ? r.proved
+                                            : r.unproved);
+      r.functions.emplace_back(parts[i], parts[i + 1]);
+    }
+    out.push_back(std::move(r));
+  }
+  return out;
+}
+
 void printTrustReport(
     mlir::ModuleOp module, const pia::verify::Stats &stats,
     const std::vector<pia::verify::Outcome> &outcomes,
@@ -1031,6 +1078,23 @@ void printTrustReport(
       os << where.str() << ": the theory '" << theory.str()
          << "' means what its reference model '" << model.str() << "' says\n";
     }
+  // The types that refine a theory (ADR 0102, section 5): each function that
+  // implements one of the theory's was proved to, or is C, whose contract is
+  // trusted.
+  for (const Refined &r : refinedTheories(module, outcomes)) {
+    os << r.where << ": the theory '" << r.sort << "' is refined by '" << r.type
+       << "': " << r.proved << (r.proved == 1 ? " operation" : " operations")
+       << " proved";
+    if (r.trusted)
+      os << ", " << r.trusted << " trusted";
+    if (r.unproved)
+      os << ", " << r.unproved << " unproved";
+    if (r.specOnly)
+      os << ", " << r.specOnly << " only specified";
+    os << "\n";
+    for (const auto &[operation, function] : r.functions)
+      os << "  '" << function << "' implements '" << operation << "'\n";
+  }
   // `import T trusting`: the grants.
   if (auto grants = module->getAttrOfType<mlir::ArrayAttr>("pia.trusting"))
     for (mlir::Attribute g : grants) {
@@ -1137,6 +1201,9 @@ void printTrustReport(
     ++n;
   }
   for (auto f : module.getOps<mlir::func::FuncOp>()) {
+    // A function's copy in a theory's model trusts what the function does.
+    if (f->hasAttr("pia.witness_of"))
+      continue;
     // A foreign model's extern has no contract of its own: the theory's
     // axioms are its contract, and each is listed below.
     if (auto sym = f->getAttrOfType<mlir::StringAttr>("pia.extern");
@@ -1543,6 +1610,19 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
     for (const pia::codegen::Lowering &l : lowerings)
       if (!loweringProved(l, outcomes))
         cert->trusted.push_back({"lowering", l.function, l.hash, l.ops});
+    // What implements each theory (ADR 0102, section 5).
+    if (auto all = module->getAttrOfType<mlir::ArrayAttr>("pia.refines"))
+      for (mlir::Attribute a : all) {
+        auto parts = mlir::cast<mlir::ArrayAttr>(a);
+        auto part = [&](size_t i) {
+          return mlir::cast<mlir::StringAttr>(parts[i]).getValue().str();
+        };
+        for (size_t i = 3; i + 2 < parts.size(); i += 3)
+          cert->refines.push_back({part(0), part(1), part(i), part(i + 1),
+                                   part(i + 1).empty()        ? "spec-only"
+                                   : part(i + 2) == "trusted" ? "trusted"
+                                                              : "goal"});
+      }
     for (const auto &[lemma, p] : verifyOptions.leanProofs) {
       if (!p.proved)
         continue;
@@ -1690,6 +1770,10 @@ int compile(mlir::ModuleOp module, const std::string &mode,
   {
     pia::piac::stats::Phase phase("verify");
     outcomes = pia::verify::verifyModule(module, verifyOptions, &stats);
+    if (stats.coreUnwritten) {
+      std::cerr << "piac: " << verifyOptions.coreFile << ": cannot write\n";
+      return 2;
+    }
     if (!refine(module, stats, outcomes))
       return 1;
   }
@@ -2349,6 +2433,7 @@ int main(int argc, char **argv) {
   // The arena a compile-time call that allocates gets (ADR 0097).
   uint64_t metaMemoryMiB = 256;
   pia::meta::MetaStats metaStatsSink;
+  std::string coreFile;  // --core-file: where to write the core file
   std::string statsPath; // --stats: where to write what this run cost
   std::string goalStatsPath; // --goal-stats: one JSON line per goal
   // Whether a goal is proved must not depend on load: since goals are
@@ -2586,6 +2671,11 @@ int main(int argc, char **argv) {
       {"--literate", set(literate)},
       {"--comments", set(showComments)},
       {"--meta-stats", set(metaStats)},
+      {"--core-file=",
+       [&](llvm::StringRef v) {
+         coreFile = v.str();
+         return verify = !v.empty();
+       }},
       {"--stats=", text(statsPath)},
       {"--goal-stats=", text(goalStatsPath)},
       {"--meta-memory=",
@@ -2689,6 +2779,9 @@ int main(int argc, char **argv) {
     output = objPath;
     verify = false;
   }
+  // A core file lists every goal's outcome, so it needs them all, decided.
+  if (!coreFile.empty() && (!verifyOnly.empty() || !goalsDir.empty()))
+    return usage();
   if (verify && mode.empty()) mode = "--verify";
   if (verify && mode != "--verify" && mode != "--emit=mlir") return usage();
   if (mode.empty() || file.empty()) return usage();
@@ -3132,9 +3225,19 @@ int main(int argc, char **argv) {
         first.explanations = nullptr;
         first.explainLine = 0;
         first.resolvedEmbeds = nullptr;
-        pia::syntax::Diagnostics ignored;
-        pia::irgen::generate(*tree, file, ctx, ignored, first);
-        footprints.close();
+        auto run = [&] {
+          footprints = {};
+          pia::syntax::Diagnostics ignored;
+          pia::irgen::generate(*tree, file, ctx, ignored, first);
+          footprints.close();
+        };
+        run();
+        // An entered function that reaches no state needs no wrapper.
+        bool rerun = false;
+        pia::sema::dropWrappers(
+            *tree, footprints.unreached(moduleState.maybeWrapped, rerun));
+        if (rerun)
+          run();
         irgenOptions.footprints = &footprints;
       }
       {
@@ -3221,6 +3324,7 @@ int main(int argc, char **argv) {
       options.presburgerCheck = presburgerCheck;
       options.checkGoalKeys = checkGoalKeys;
       options.only = verifyOnly;
+      options.coreFile = coreFile;
       options.checkVacuity = checkVacuity;
       // A build that optimises drops the match arms and error handlers a
       // proof shows cannot run (#685), so it asks which those are.
@@ -3320,6 +3424,7 @@ int main(int argc, char **argv) {
         }
         pia::verify::Options o = options;
         o.only.clear();
+        o.coreFile.clear();
         std::map<std::string, const pia::piac::Refinement *> goals;
         for (const pia::piac::Refinement &r : rs.refinements) {
           o.only.push_back(r.name);
@@ -3393,6 +3498,10 @@ int main(int argc, char **argv) {
         {
           pia::piac::stats::Phase phase("verify");
           outcomes = pia::verify::verifyModule(*module, options, &stats);
+          if (stats.coreUnwritten) {
+            std::cerr << "piac: " << coreFile << ": cannot write\n";
+            return 2;
+          }
           if (!refine(*module, stats, outcomes))
             return 1;
         }

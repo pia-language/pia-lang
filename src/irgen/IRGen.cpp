@@ -1,6 +1,7 @@
 #include "irgen/IRGen.h"
 #include "irgen/Boxes.h"
 #include "irgen/Memory.h"
+#include "irgen/Refinements.h"
 #include "irgen/Regions.h"
 #include "irgen/Target.h"
 #include "irgen/Theories.h"
@@ -368,6 +369,16 @@ class Gen {
     if (!definesResult(program))
       prelude += "let result = let (t : type) (e : type) => type | Ok of t | "
                  "Err of e\n";
+    // The errors of a scope with a `defer?` (ADR 0028): the scope's own,
+    // the failed cleanup's, or both, so neither hides the other.
+    if ((syntax::containsNode(program, isFallibleDefer) ||
+         namesType(program, "cleanup_error") ||
+         namesType(program, "cleanup_both")) &&
+        !definesItem(program, "cleanup_error"))
+      prelude += "let cleanup_both = let (e : type) (c : type) => type "
+                 "{ error : e; cleanup : c }\n"
+                 "let cleanup_error = let (e : type) (c : type) => type "
+                 "| Failed of e | Cleanup of c | Both of cleanup_both e c\n";
     // Tuples (ADR 0112) are the generic records `__pia_tupleN`, made for
     // the arities the program writes.
     for (size_t arity : tupleArities(program)) {
@@ -477,6 +488,7 @@ class Gen {
     if (diags_.hasErrors()) return nullptr;
     checkGenericOverloads();
     checkPreconditionOverloads();
+    checkDrops();
     if (diags_.hasErrors()) return nullptr;
     std::vector<const sema::FuncSig *> generics;
     for (const syntax::NodePtr &item : program.kids)
@@ -1928,54 +1940,90 @@ class Gen {
     size_t fat = flags.find("state_fresh:");
     if (fat != llvm::StringRef::npos)
       flags.substr(fat + 12).split(' ').first.split(fresh, ',', -1, false);
-    std::string prefix = moduleName_;
-    std::replace(prefix.begin(), prefix.end(), '.', '$');
     for (llvm::StringRef n : names) {
       auto d = ms->states.find(n.str());
       if (d == ms->states.end()) {
         fail(item, cat("unknown state '", n.str(), "'"));
         return false;
       }
-      const sema::StateDecl &decl = *d->second;
-      syntax::NodePtr annot = syntax::makeNode(NodeKind::Annot, decl.loc);
-      annot->add(syntax::makeNode(NodeKind::Modifiers, decl.loc,
-                                  "borrowed inout mutable"));
-      syntax::NodePtr arr = syntax::makeNode(NodeKind::ArrayType, decl.loc);
-      arr->add(syntax::clone(*decl.type));
-      arr->add(syntax::makeNode(NodeKind::IntLit, decl.loc, "1"));
-      annot->add(std::move(arr));
-      annot->add(syntax::makeNode(NodeKind::None, decl.loc));
-      Type t = types_.resolveAnnot(*keep(std::move(annot)));
-      if (!t)
+      if (!bindState(item, *d->second, llvm::is_contained(fresh, n)))
         return false;
-      llvm::SmallVector<mlir::Attribute> init;
-      for (int64_t v : decl.init)
-        init.push_back(b_.getI64IntegerAttr(v));
-      std::string symbol = cat(
-          "__pia_state_", (prefix.empty() ? "" : cat(prefix, "$")), n.str());
-      auto op = create<StateOp>(loc(item), t, b_.getStringAttr(symbol),
-                                b_.getArrayAttr(init));
-      BindingPtr b = bind(n.str(), op.getResult(), t, true);
-      b->modifiers = "borrowed inout mutable";
-      b->writable = true;
-      b->entry = op.getResult();
-      bool isFresh = llvm::is_contained(fresh, n);
-      if (!assumeStateHeld(item, op.getResult(), t, !isFresh))
+    }
+    return true;
+  }
+
+  // Binds the state `decl` to its global, and assumes what holds of it
+  // between calls into the module, unless it is `fresh`.
+  bool bindState(const Node &item, const sema::StateDecl &decl, bool fresh) {
+    std::string prefix = moduleName_;
+    std::replace(prefix.begin(), prefix.end(), '.', '$');
+    Type t = stateType(decl);
+    if (!t)
+      return false;
+    llvm::SmallVector<mlir::Attribute> init;
+    for (int64_t v : decl.init)
+      init.push_back(b_.getI64IntegerAttr(v));
+    std::string symbol = cat(
+        "__pia_state_", (prefix.empty() ? "" : cat(prefix, "$")), decl.name);
+    auto op = create<StateOp>(loc(item), t, b_.getStringAttr(symbol),
+                              b_.getArrayAttr(init));
+    BindingPtr b = bind(decl.name, op.getResult(), t, true);
+    b->modifiers = "borrowed inout mutable";
+    b->writable = true;
+    b->entry = op.getResult();
+    b->state = true;
+    b->lenders.push_back(regionBinding("program"));
+    if (!assumeStateHeld(item, op.getResult(), t, !fresh))
+      return false;
+    if (decl.entryInvariant && !fresh) {
+      R p = genPredicate(*keep(syntax::clone(*decl.entryInvariant)));
+      if (!p)
         return false;
-      if (decl.entryInvariant && !isFresh) {
-        R p = genPredicate(*keep(syntax::clone(*decl.entryInvariant)));
-        if (!p)
-          return false;
-        derivedAssume(loc(item), p->value);
-      }
+      derivedAssume(loc(item), p->value);
+    }
+    return true;
+  }
+
+  // Whether the lambda being generated captures the state `name`.
+  bool capturedHere(const std::string &name) {
+    BindingPtr self = lookup(kSelf);
+    auto rt = self ? mlir::dyn_cast<RecordType>(self->type) : RecordType();
+    return rt && rt.fieldIndex(name);
+  }
+
+  // The buffer `name` that a call at `n` passes for its callee: the one in
+  // scope, or, in a lambda that captures the state, its closure's.
+  const Node *staticArgument(const Node &n, const std::string &name) {
+    auto arg = syntax::makeNode(NodeKind::Name, n.loc, name);
+    if (!lookup(name) && capturedHere(name)) {
+      auto field = syntax::makeNode(NodeKind::Field, n.loc, name);
+      arg->text = kSelf;
+      field->add(std::move(arg));
+      arg = std::move(field);
+    }
+    return keep(std::move(arg));
+  }
+
+  // In the first run, a caller that no name says uses a state, such as one
+  // that drops a value at the end of its scope, does not hold the buffers a
+  // call of `sig` passes after `written` arguments: it reads their globals
+  // instead, and `close` gives it the buffers for the second run (#1792).
+  bool bindReached(const Node &n, const sema::FuncSig &sig, size_t written) {
+    for (size_t i = written; i < sig.params.size(); ++i) {
+      const std::string &name = sig.params[i].name;
+      if (lookup(name) || capturedHere(name) || !staticFamily(name))
+        continue;
+      if (!bindState(n, *options_.moduleState->states.at(name), false))
+        return false;
     }
     return true;
   }
 
   // Whether an element of type `elem` has a slot state, `moved s.[i]`
-  // (#1227): it is linear or has a drop, and owns no slices.
+  // (#1227): it is linear or something is dropped with it, and it owns no
+  // slices.
   bool hasSlotState(Type elem) {
-    return elem && (isLinear(elem) || hasDrop(elem)) && !ownsSlices(elem);
+    return elem && hasOneOwner(elem) && !ownsSlices(elem);
   }
 
   // The parameters of `sig` that are states, of the module's own or of a
@@ -2029,6 +2077,8 @@ class Gen {
   using StaticInstance = Options::StaticFootprints::Instance;
 
   std::string staticKey(const StaticInstance &i) {
+    if (i.args.empty())
+      return i.family; // a module state, which has one instance
     std::string k = cat(i.family, "<");
     for (size_t j = 0; j < i.args.size(); ++j)
       k += (j ? ", " : "") + typeName(i.args[j]);
@@ -2054,6 +2104,12 @@ class Gen {
 
   static bool isStateEntry(const Node &item) {
     return item.flags.find("state_entry:") != std::string::npos;
+  }
+  // What a REPL session enters itself: an expression, or a state's initial
+  // value. It binds the statics it reaches, as an entry wrapper does, and
+  // takes the states, which are the session's.
+  static bool isSessionEntry(const Node &item) {
+    return item.flags.find("session_entry") != std::string::npos;
   }
 
   // Each static ref in `n` becomes the name of its instance's buffer, its
@@ -2101,6 +2157,11 @@ class Gen {
       if (target->kind == NodeKind::Name && in.count(target->text))
         out.insert(target->text);
     }
+    // A lambda that captures one `inout` may write it when it is called.
+    if (n.kind == NodeKind::Captures)
+      for (const syntax::NodePtr &c : n.kids)
+        if (c->flags == "inout" && in.count(c->text))
+          out.insert(c->text);
     for (const syntax::NodePtr &k : n.kids)
       assignedInstances(*k, in, out);
   }
@@ -2257,31 +2318,60 @@ class Gen {
     return t;
   }
 
-  // In the second run, a function that reaches instances takes their
-  // buffers after its written parameters; an entry wrapper binds their
+  // `borrowed inout mutable [T; 1]`, the buffer of the module state `d`.
+  Type stateType(const sema::StateDecl &d) {
+    auto saved = types_.replaceTypeScopes({});
+    syntax::NodePtr annot = syntax::makeNode(NodeKind::Annot, d.loc);
+    annot->add(
+        syntax::makeNode(NodeKind::Modifiers, d.loc, "borrowed inout mutable"));
+    syntax::NodePtr arr = syntax::makeNode(NodeKind::ArrayType, d.loc);
+    arr->add(syntax::clone(*d.type));
+    arr->add(syntax::makeNode(NodeKind::IntLit, d.loc, "1"));
+    annot->add(std::move(arr));
+    annot->add(syntax::makeNode(NodeKind::None, d.loc));
+    Type t = types_.resolveAnnot(*keep(std::move(annot)));
+    types_.replaceTypeScopes(std::move(saved));
+    return t;
+  }
+
+  // A function takes the buffers of the module states it uses after its
+  // written parameters (sema::rewriteState lists them), then, in the second
+  // run, those of the instances it reaches. An entry wrapper binds their
   // globals instead.
   void ensureStaticParams(const sema::FuncSig &csig) {
-    const Options::StaticFootprints *fp = options_.footprints;
-    if (!fp || csig.isGeneric() || !csig.item ||
+    if (!options_.moduleState || csig.isGeneric() || !csig.item ||
         !staticParamsAdded_.insert(csig.name).second ||
         isStateEntry(*csig.item))
+      return;
+    auto &sig = const_cast<sema::FuncSig &>(csig);
+    auto add = [&](const std::string &name, Type t, syntax::SourceLoc at) {
+      sema::Param p;
+      p.name = name;
+      p.type = t;
+      p.modifiers = "borrowed inout mutable";
+      p.loc = at;
+      p.isStatic = true;
+      sig.params.push_back(std::move(p));
+    };
+    std::vector<std::string> taken = sema::statesTaken(*csig.item);
+    for (const std::string &s : taken) {
+      const sema::StateDecl &d = *options_.moduleState->states.at(s);
+      if (Type t = stateType(d))
+        add(s, t, d.loc);
+    }
+    const Options::StaticFootprints *fp = options_.footprints;
+    if (!fp)
       return;
     auto it = fp->footprint.find(csig.name);
     if (it == fp->footprint.end())
       return;
-    auto &sig = const_cast<sema::FuncSig &>(csig);
     for (auto &[key, inst] : it->second) {
       const sema::StaticFamily *f = staticFamily(inst.family);
-      Type t = f ? instanceType(*f, inst) : Type();
-      if (!t)
+      if (!f || llvm::is_contained(taken, key) ||
+          (!f->isState && isSessionEntry(*csig.item)))
         continue;
-      sema::Param p;
-      p.name = key;
-      p.type = t;
-      p.modifiers = "borrowed inout mutable";
-      p.loc = csig.item->loc;
-      p.isStatic = true;
-      sig.params.push_back(std::move(p));
+      if (Type t = instanceType(*f, inst))
+        add(key, t, csig.item->loc);
     }
   }
 
@@ -2299,6 +2389,33 @@ class Gen {
       if (auto f = options_.footprints->footprint.find(sig.name);
           f != options_.footprints->footprint.end())
         fp = &f->second;
+    std::map<std::string, StaticInstance> states; // a session entry's
+    if (fp && isSessionEntry(orig)) {
+      for (const auto &[key, inst] : *fp) {
+        const sema::StaticFamily *f = staticFamily(inst.family);
+        (f && f->isState ? states : entry).emplace(key, inst);
+      }
+      fp = &states;
+    }
+    // The states the function takes itself, whose invariants
+    // sema::rewriteState has put in its contract. The first run notes the
+    // ones that are threaded as statics, for the functions that call it.
+    std::vector<std::string> taken = sema::statesTaken(orig);
+    if (options_.collect) {
+      std::map<std::string, StaticInstance> own;
+      for (const std::string &s : taken)
+        if (staticFamily(s))
+          own.emplace(s, StaticInstance{s, {}});
+      if (!own.empty()) {
+        options_.collect->direct[sig.name].insert(own.begin(), own.end());
+        assignedInstances(orig, own, options_.collect->directWrites[sig.name]);
+      }
+      if (!sig.params.empty() && sig.params[0].name == kSelf)
+        if (auto self = mlir::dyn_cast<RecordType>(sig.params[0].type))
+          for (mlir::StringAttr field : self.getFieldNames())
+            if (staticFamily(field.str()))
+              options_.collect->captured[sig.name].insert(field.str());
+    }
     if (!fp && !hasStaticRef(orig))
       return true;
     auto saved = types_.replaceTypeScopes({});
@@ -2320,12 +2437,20 @@ class Gen {
       entry = *fp;
     } else if (fp) {
       Node &contracts = *copy->kids[2];
-      // An instance the function never assigns, itself or through a call,
-      // keeps its value, as a module state it only reads does (#1254).
       const std::set<std::string> *wrote = nullptr;
       if (auto w = options_.footprints->writes.find(sig.name);
           w != options_.footprints->writes.end())
         wrote = &w->second;
+      // sema::rewriteState gave a frame to each state that no name in the
+      // function says it writes. The calls say more, such as a drop that
+      // writes one or which overload a name means, so they decide.
+      llvm::erase_if(contracts.kids, [&](const syntax::NodePtr &c) {
+        return c->kind == NodeKind::Ensures &&
+               c->kids[0]->flags == "state_frame" &&
+               fp->count(c->kids[0]->kids[0]->kids[0]->text);
+      });
+      // An instance the function never assigns, itself or through a call,
+      // keeps its value, as a module state it only reads does (#1254).
       for (auto &[key, inst] : *fp) {
         if (wrote && wrote->count(key))
           continue;
@@ -2350,7 +2475,7 @@ class Gen {
       }
       for (auto &[key, inst] : *fp) {
         const sema::StaticFamily *f = staticFamily(inst.family);
-        if (!f || !f->invariant)
+        if (!f || !f->invariant || llvm::is_contained(taken, key))
           continue;
         syntax::NodePtr p = instanceInvariant(*f, key);
         // In an instance of a generic of any other module, this one
@@ -2358,7 +2483,7 @@ class Gen {
         // functions write the static, and each requires and ensures it, so
         // the instance keeps it by calling them, and its generic's proof
         // still covers the rest.
-        if (!sig.typeArgs.empty() && !f->module.empty() &&
+        if (!sig.typeArgs.empty() && (!f->module.empty() || f->isState) &&
             fromModule(orig) != f->module)
           if (std::string span = spanOf(*p); !span.empty())
             staticSpans_[sig.name].push_back(std::move(span));
@@ -2378,7 +2503,7 @@ class Gen {
         auto arr = f ? mlir::dyn_cast_or_null<ArrayType>(instanceType(*f, inst))
                      : ArrayType();
         if (!arr || !hasSlotState(arr.getElementType()) ||
-            copy->kids.size() <= 3)
+            copy->kids.size() <= 3 || llvm::is_contained(taken, key))
           continue;
         syntax::NodePtr idx = syntax::makeNode(NodeKind::Index, orig.loc);
         idx->add(syntax::makeNode(NodeKind::Name, orig.loc, key));
@@ -2409,6 +2534,11 @@ class Gen {
       if (lookup(key))
         continue;
       const sema::StaticFamily *f = staticFamily(inst.family);
+      if (f && f->isState) {
+        if (!bindState(item, *options_.moduleState->states.at(key), false))
+          return false;
+        continue;
+      }
       // Named by the module that owns the static, so every object that
       // uses an instance names one global (ADR 0120, section 2).
       std::string prefix = f && !f->module.empty() ? f->module : moduleName_;
@@ -3230,6 +3360,7 @@ class Gen {
     frames_.emplace_back();
     frames_.back().result = sig.result;
     frames_.back().function = sig.source();
+    frames_.back().fallible = fallibleDefers(bodyNode);
     // `drop` itself takes its argument apart rather than dropping it.
     struct DropScope {
       Type &t;
@@ -3240,7 +3371,7 @@ class Gen {
     // one from another module, `Pia.Mem.Box.drop<u16>`.
     llvm::StringRef itemName = sig.item ? llvm::StringRef(sig.item->text) : "";
     bool isDrop = itemName == "drop" || itemName.ends_with(".drop");
-    dropping_ = isDrop && sig.params.size() == 1 ? sig.params[0].type : Type();
+    dropping_ = isDrop && writtenParams(sig) == 1 ? sig.params[0].type : Type();
     // `= extern "symbol"`: a C function (#55).
     std::string foreign;
     bool isExtern = externSymbol(bodyNode, foreign);
@@ -3721,7 +3852,10 @@ class Gen {
         create<contract::CheckOp>(loc(*c), p->value);
         continue;
       }
-      create<contract::EnsuresOp>(loc(*c), p->value);
+      auto e = create<contract::EnsuresOp>(loc(*c), p->value);
+      // That the function implements a theory's (ADR 0102, section 5).
+      if (!c->text.empty())
+        e->setAttr("pia.claim", b_.getStringAttr(c->text));
     }
     // A bound with `old` is read here, where the parameters hold their
     // final values, as an ensures is.
@@ -5331,13 +5465,33 @@ class Gen {
     return {c, t};
   }
 
-  bool refine(Value v, Type t, bool ensures) {
+  // A variant's payload is there only when the tag names its constructor,
+  // so what its type says holds unless the value is `absent` (#1737): `Err 1`
+  // holds no `t` for the invariant of `result t u8`'s to be about. It is
+  // `tag <> k || inv`, which Z3 proves more cheaply than an implication.
+  bool refine(Value v, Type t, bool ensures, Value absent = {}) {
     if (!refined(t)) return true;
     auto rec = mlir::cast<RecordType>(t);
+    const bool variant = types_.isVariant(rec);
     for (auto [name, ft] : llvm::zip(rec.getFieldNames(), rec.getFieldTypes()))
-      if (mlir::isa<RecordType>(ft)) {
-        Value f = create<FieldOp>(b_.getUnknownLoc(), ft, v, name);
-        if (!refine(f, ft, ensures)) return false;
+      if (mlir::isa<RecordType>(ft) && refined(ft)) {
+        Location l = b_.getUnknownLoc();
+        Value gone = absent;
+        if (variant)
+          if (const sema::Ctor *c = types_.ctorIn(name.getValue().str(), rec)) {
+            Type tt = rec.getFieldTypes()[*rec.fieldIndex("tag")];
+            Value tag = create<FieldOp>(l, tt, v, b_.getStringAttr("tag"));
+            Value k = create<ConstantOp>(
+                l, tt,
+                b_.getIntegerAttr(b_.getIntegerType(kWidth),
+                                  llvm::APInt(kWidth, c->tag)));
+            gone = cmp(l, CmpPredicate::ne, tag, k);
+            if (absent)
+              gone = create<mlir::arith::OrIOp>(l, absent, gone);
+          }
+        Value f = create<FieldOp>(l, ft, v, name);
+        if (!refine(f, ft, ensures, gone))
+          return false;
       }
     const auto *refs = types_.refinements(rec.getName().str());
     if (!refs) return true;
@@ -5386,6 +5540,8 @@ class Gen {
       R p = genPredicate(*pred);
       scopes_.pop_back();
       if (!p) return false;
+      if (absent)
+        p->value = create<mlir::arith::OrIOp>(l, absent, p->value);
       if (ensures) {
         create<contract::EnsuresOp>(l, p->value);
       } else {
@@ -9677,7 +9833,11 @@ class Gen {
     std::string from = rt ? moduleOf(rt) : "";
     if (from.empty())
       return "";
-    std::string q = cat(from, ".", f.text);
+    // A function entered from outside is renamed behind its wrapper, with
+    // the calls of its name; the other module's keeps its own.
+    llvm::StringRef written = f.text;
+    written.consume_front(sema::kStatefulPrefix);
+    std::string q = cat(from, ".", written.str());
     bool object = n.flags == kAppliesObject;
     if (overloadSet(q).empty() && (object || findHof(q) == hofs_.end()))
       return "";
@@ -10297,7 +10457,20 @@ class Gen {
   // record holds no storage a call could write (#1238).
   bool holdsBuffer(Type t) {
     return t && (mlir::isa<ArrayType, SliceType>(t) ||
-                 mayBorrow(t, 0, /*inCode=*/true));
+                 (!onlyReferences(t) && mayBorrow(t, 0, /*inCode=*/true)));
+  }
+
+  // Whether all that a `t` can borrow is code: function references share no
+  // storage that a call could write.
+  bool onlyReferences(Type t, unsigned depth = 0) {
+    if (mlir::isa<mlir::FunctionType>(t))
+      return true;
+    auto rt = mlir::dyn_cast<RecordType>(t);
+    return rt && depth <= 8 && rt.getLentFields().empty() &&
+           !holdsRegionField(rt) &&
+           llvm::all_of(rt.getFieldTypes(), [&](Type f) {
+             return copied(f) || onlyReferences(f, depth + 1);
+           });
   }
 
   // The local or parameter an argument names, through fields and
@@ -11018,9 +11191,10 @@ class Gen {
     if (written.size() < sig.params.size() &&
         sig.params[written.size()].isStatic) {
       withStatics = written;
+      if (options_.collect && !bindReached(n, sig, written.size()))
+        return std::nullopt;
       for (size_t i = written.size(); i < sig.params.size(); ++i)
-        withStatics.push_back(
-            keep(syntax::makeNode(NodeKind::Name, n.loc, sig.params[i].name)));
+        withStatics.push_back(staticArgument(n, sig.params[i].name));
     }
     const std::vector<const Node *> &args =
         withStatics.empty() ? written : withStatics;
@@ -11192,7 +11366,10 @@ class Gen {
     // region's parameters borrow, not the arguments themselves: so `alloc
     // v.alloc n` does not lend `v` to the buffer it stores in `v`.
     if (!sig.resultRegions.empty() && !contract_ && !ghost_) {
-      if (sig.lentType) lentTypes_.insert(sig.lentType.getAsOpaquePointer());
+      if (sig.lentType) {
+        lentTypes_.insert(sig.lentType.getAsOpaquePointer());
+        markReferencesLent(sig.lentType);
+      }
       addLenders(lenders, regionLenders(sig, sig.resultRegions, args));
     }
     // A result that says no loan of its own holds what its arguments with
@@ -11200,13 +11377,16 @@ class Gen {
     // #1763): a view passed through borrows what it borrowed, a slice of a
     // fixed array borrows the array, and a slice of a value that owns its
     // slices borrows that value, unless the value is moved.
+    // So does one with function references, once some are lent, as those a
+    // session exports are (ADR 0139).
     if (sig.resultLender.empty() && sig.resultRegions.empty() && !contract_ &&
-        !ghost_ && sig.result && holdsSlices(sig.result))
+        !ghost_ && sig.result &&
+        (holdsSlices(sig.result) || holdsLentReferences(sig.result)))
       for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
         const sema::Param &p = sig.params[i];
         bool arrays = p.type && holdsArrays(p.type);
         if (p.spec || p.isStatic || !p.regions.empty() ||
-            (!arrays && !holdsSlices(p.type)))
+            (!arrays && !holdsSlices(p.type) && !holdsLentReferences(p.type)))
           continue;
         if (arrays)
           if (BindingPtr b = arrayLender(*args[i], operands[i]))
@@ -11221,7 +11401,10 @@ class Gen {
         passedOn_.insert(&n);
       }
     if (!sig.resultLender.empty() && !contract_ && !ghost_) {
-      if (sig.lentType) lentTypes_.insert(sig.lentType.getAsOpaquePointer());
+      if (sig.lentType) {
+        lentTypes_.insert(sig.lentType.getAsOpaquePointer());
+        markReferencesLent(sig.lentType);
+      }
       size_t i = 0;
       while (sig.params[i].name != sig.resultLender) ++i;
       const Node &a = *args[i];
@@ -11549,6 +11732,34 @@ class Gen {
         if (!from.empty())
           markSlicesLent(p.type);
       }
+      // A callee may store a lent function reference in any argument that it
+      // writes and that can hold one: its own parameter does not say that
+      // the reference is lent.
+      Lenders stored;
+      for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i)
+        if (const sema::Param &p = sig.params[i];
+            !p.spec && holdsLentReferences(p.type))
+          addLenders(stored, lendersOf(*args[i]));
+      for (size_t i = 0;
+           !stored.empty() && i < sig.params.size() && i < args.size(); ++i) {
+        const sema::Param &p = sig.params[i];
+        if (p.spec || !holdsLentReferences(p.type) ||
+            !(sema::hasModifier(p.modifiers, "out") ||
+              sema::hasModifier(p.modifiers, "inout")))
+          continue;
+        const Node *root = args[i];
+        while (
+            (root->kind == NodeKind::Field || root->kind == NodeKind::Index) &&
+            !root->kids.empty())
+          root = root->kids[0].get();
+        if (BindingPtr b = root->kind == NodeKind::Name && root->flags.empty()
+                               ? lookup(root->text)
+                               : nullptr) {
+          Lenders from = stored;
+          llvm::erase_if(from, [&](const BindingPtr &x) { return x == b; });
+          addLenders(b->lenders, from);
+        }
+      }
     }
     // Recorded even when empty: a call's result borrows only what its
     // result type says.
@@ -11657,6 +11868,9 @@ class Gen {
                              "could outlive its lender (ADR 0046)"));
         if (options_.viewWidens)
           recordViewWiden(generic, t->second, n.loc);
+        if (options_.droppedInBoxes &&
+            (hasDrop(t->second) || dropsFields(t->second)))
+          options_.droppedInBoxes->insert(sema::typeName(t->second));
       }
     // The first run's `widen` of a view that holds its container by loan
     // (ADR 0105, views as boxes): the second's is `borrowed(v)`, and so is
@@ -12347,7 +12561,7 @@ class Gen {
                         "' yet (ADR 0052); pass it as a borrowed parameter"));
           continue;
         }
-        if ((isLinear(b->type) || hasDrop(b->type)) && c->flags != "moved") {
+        if (hasOneOwner(b->type) && c->flags != "moved") {
           error(*c, cat("'", c->text, "' has the type ", typeName(b->type),
                         ", which is linear or has a 'drop'; move it into the "
                         "lambda, as in '[moved ",
@@ -12406,17 +12620,27 @@ class Gen {
                          "as '[inout ",
                          root->text, "]' to write it"));
       }
-      if (k.kind == NodeKind::Name && k.flags.empty() && !params.count(k.text)) {
-        if (modeOf(k.text)) {
-          used.insert(k.text);
-        } else if (lookup(k.text) && !rejected.count(k.text) &&
-                   reported.insert(k.text).second) {
-          const std::string &x = k.text;
+      auto use = [&](const std::string &x) {
+        if (modeOf(x)) {
+          used.insert(x);
+        } else if (lookup(x) && !rejected.count(x) &&
+                   reported.insert(x).second) {
           error(k, cat("'", x,
                        "' is used but not captured: add it to the "
                        "capture list as [",
                        x, "] (copied), [borrowed ", x, "] or [inout ", x, "]"));
         }
+      };
+      if (k.kind == NodeKind::Name && k.flags.empty() &&
+          !params.count(k.text)) {
+        use(k.text);
+        // A function it calls takes module state from it: from its closure,
+        // or, for a state threaded as a static is, from its own caller.
+        if (!lookup(k.text))
+          for (const sema::FuncSig *f : overloadSet(k.text))
+            for (const std::string &s : sema::statesTaken(*f->item))
+              if (modeOf(s) || !staticFamily(s))
+                use(s);
       }
       for (const NodePtr &c : k.kids) walk(*c);
     };
@@ -12575,9 +12799,17 @@ class Gen {
                      "that calls it"));
       return std::nullopt;
     }
-    if (f.params.size() != arrow.domains.size()) {
+    // A reference is called as its arrow says, with no buffers after the
+    // arguments, so it may not reach a static either.
+    ensureStaticParams(f);
+    if (writtenParams(f) == arrow.domains.size() && reference &&
+        f.params.size() != arrow.domains.size()) {
+      failStateValue(name, f);
+      return std::nullopt;
+    }
+    if (writtenParams(f) != arrow.domains.size()) {
       fail(name, cat("'", name.text, "' takes ",
-                     plural(f.params.size(), "argument"), ", but ", what,
+                     plural(writtenParams(f), "argument"), ", but ", what,
                      " takes ", plural(arrow.domains.size(), "argument")));
       return std::nullopt;
     }
@@ -13172,12 +13404,15 @@ class Gen {
   // An error for a function that uses module state given as a value:
   // whoever calls it would write the state without saying so.
   bool refuseStateValue(const Node &at, const sema::FuncSig &f) {
-    if (!f.item || !sema::usesState(*f.item))
+    if (!f.item || sema::statesTaken(*f.item).empty())
       return false;
+    failStateValue(at, f);
+    return true;
+  }
+  void failStateValue(const Node &at, const sema::FuncSig &f) {
     fail(at, cat("'", f.source(),
                  "' uses its module's state, so it cannot be passed as a "
                  "function yet: call it where the state is in scope"));
-    return true;
   }
 
   // `f a` with parameters left is `let [a] (x : t) => f a x`: a local
@@ -13880,9 +14115,8 @@ class Gen {
       } else if (targs) {
         rejected.push_back(cat(label, " is not generic"));
         continue;
-      } else if (sig->params.size() != args.size()) {
-        rejected.push_back(
-            cat(label, " takes ", plural(sig->params.size(), "argument")));
+      } else if (size_t written = writtenParams(*sig); written != args.size()) {
+        rejected.push_back(cat(label, " takes ", plural(written, "argument")));
         continue;
       }
       Candidate c{sig,   cand->isGeneric(), bound, {}, cand, choice,
@@ -15396,8 +15630,10 @@ class Gen {
     for (sema::FuncSig *cand : overloadSet(r->text)) cands.push_back(cand);
     for (sema::FuncSig *cand : cands) {
       if (found) break;
-      if (cand->isGeneric() || cand->params.size() != ptypes.size() ||
-          cand->result != result)
+      // Generic code and a box's table call a requirement with its own
+      // arguments, so a function that takes module state does not meet one.
+      if (cand->isGeneric() || writtenParams(*cand) != ptypes.size() ||
+          cand->result != result || !sema::statesTaken(*cand->item).empty())
         continue;
       bool same = true;
       for (size_t i = 0; i < ptypes.size(); ++i)
@@ -15584,7 +15820,7 @@ class Gen {
     int count = 0;
     for (sema::FuncSig *cand : overloadSet(name)) {
       if (!cand->isGeneric()) {
-        if (cand->params.size() != ptypes.size() || !cand->result)
+        if (writtenParams(*cand) != ptypes.size() || !cand->result)
           continue;
         bool same = true;
         for (size_t i = 0; same && i < ptypes.size(); ++i)
@@ -15616,7 +15852,7 @@ class Gen {
       std::optional<std::string> soft;
       if (!substitute(trial, soft) || !trial.result)
         continue;
-      bool same = trial.params.size() == ptypes.size();
+      bool same = writtenParams(trial) == ptypes.size();
       for (size_t i = 0; same && i < ptypes.size(); ++i)
         same = trial.params[i].type == ptypes[i];
       if (same && found != trial.result) {
@@ -19162,8 +19398,7 @@ class Gen {
     if (!contract_ && !ghost_ && ownsSlices(elem))
       noteMoveOut(n, buf->value, *idx, v, elem);
     else if (!contract_ && !ghost_ &&
-             (isLinear(elem) || hasDrop(elem) || standIns_.contains(elem)) &&
-             !launchItem_)
+             (hasOneOwner(elem) || standIns_.contains(elem)) && !launchItem_)
       noteMoveOutOwner(n, buf->value, *idx, v, elem);
     return TV{v, elem};
   }
@@ -20082,8 +20317,7 @@ class Gen {
   // have been moved out of (#1227). The verifier proves it from the mark.
   void fillElement(StoreOp store, Type elem) {
     if (contract_ || ghost_ || (launchItem_ && !ownsSlices(elem)) ||
-        !(ownsSlices(elem) || isLinear(elem) || hasDrop(elem) ||
-          standIns_.contains(elem)))
+        !(ownsSlices(elem) || hasOneOwner(elem) || standIns_.contains(elem)))
       return;
     store->setAttr("pia.fills", b_.getUnitAttr());
   }
@@ -20564,7 +20798,7 @@ class Gen {
   // gives that record's memory back.
   bool ownsSlices(Type t, unsigned depth = 0) {
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
-    if (!rt || depth > 8 || !(isLinear(t) || hasDrop(t)))
+    if (!rt || depth > 8 || !hasOneOwner(t))
       return false;
     for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
       if (!rt.isLentField(i) &&
@@ -20580,7 +20814,7 @@ class Gen {
     if (ownsSlices(t))
       return true;
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
-    if (!rt || !(isLinear(t) || hasDrop(t)))
+    if (!rt || !hasOneOwner(t))
       return false;
     for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
       if (!rt.isLentField(i) && holdsSlices(f))
@@ -20603,6 +20837,40 @@ class Gen {
       return;
     for (Type f : rt.getFieldTypes())
       markSlicesLent(f, depth + 1);
+  }
+
+  // Calls `visit` on the function references a `t` holds, in itself, in a
+  // field or in its elements, until it returns true.
+  template <typename Visit>
+  bool anyReference(Type t, Visit &&visit, unsigned depth = 0) {
+    if (!t || depth > 8)
+      return false;
+    if (mlir::isa<mlir::FunctionType>(t))
+      return visit(t);
+    if (auto rt = mlir::dyn_cast<RecordType>(t))
+      return llvm::any_of(rt.getFieldTypes(), [&](Type f) {
+        return anyReference(f, visit, depth + 1);
+      });
+    if (Type e = elementType(t))
+      return anyReference(e, visit, depth + 1);
+    return false;
+  }
+
+  // Track loans of every function reference a `t` holds: the code of one in
+  // a value that a call lent ends with the lender, wherever a `match`, a
+  // field or a call takes it (ADR 0139).
+  void markReferencesLent(Type t) {
+    anyReference(t, [&](Type f) {
+      lentTypes_.insert(f.getAsOpaquePointer());
+      return false;
+    });
+  }
+
+  // Whether a `t` can hold a function reference that a call lent.
+  bool holdsLentReferences(Type t) {
+    return anyReference(t, [&](Type f) {
+      return lentTypes_.count(f.getAsOpaquePointer()) > 0;
+    });
   }
 
   // Whether a value of type t holds a slice, in itself or in a field.
@@ -21289,6 +21557,36 @@ class Gen {
     return TV{view.getResult(), sl};
   }
 
+  // The boxed types passesNoState has reported.
+  std::set<std::string> stateInBox_;
+
+  // Whether the descriptor may hold `entry`, a function of the box's own
+  // that calls what the boxed type gives it. A call through the descriptor
+  // passes no state (#1226), so one that reaches module state, even by a
+  // value it drops, is an error.
+  bool passesNoState(const Node &body, const BoxOp &box,
+                     const std::string &entry, const sema::FuncSig &sig,
+                     std::string_view what) {
+    if (!options_.footprints)
+      return true;
+    auto f = options_.footprints->footprint.find(entry);
+    if (f == options_.footprints->footprint.end() || f->second.empty())
+      return true;
+    std::string of = sig.params.empty() || !sig.params.back().type
+                         ? box.descriptor
+                         : typeName(sig.params.back().type);
+    if (stateInBox_.insert(of).second)
+      diags_.error(
+          body.loc,
+          cat("a box holds a '", of, "', and ", what,
+              " it calls through its descriptor uses the module state '",
+              f->second.begin()->first,
+              "', but no state is passed there (#1226); keep it off "
+              "module state, or do not box a '",
+              of, "'"));
+    return false;
+  }
+
   // The body of a box's own op (ADR 0046): one `pia.box_pack`,
   // `pia.box_call`, `pia.box_holds`, `pia.box_unpack`, `pia.box_empty` or
   // `pia.box_drop` of the parameters, which codegen lowers through the
@@ -21311,11 +21609,17 @@ class Gen {
     mlir::Operation *op;
     if (box.kind == BoxOp::Pack) {
       llvm::SmallVector<mlir::Attribute> thunks;
-      for (const std::string &t : box.thunks)
+      for (const std::string &t : box.thunks) {
+        if (!passesNoState(body, box, t, sig, "a function"))
+          return std::nullopt;
         thunks.push_back(b_.getStringAttr(t));
+      }
       mlir::StringAttr drop;
-      if (!box.drop.empty())
+      if (!box.drop.empty()) {
+        if (!passesNoState(body, box, box.drop, sig, "the drop"))
+          return std::nullopt;
         drop = b_.getStringAttr(box.drop);
+      }
       mlir::StringAttr lease;
       if (!box.lease.empty())
         lease = b_.getStringAttr(box.lease);
@@ -22066,6 +22370,33 @@ class Gen {
 
   // --- `drop` (#85) -----------------------------------------------------
 
+  // A `drop` runs where nothing could take an error, so one that returns a
+  // `result` is an error here rather than a function no exit calls (ADR
+  // 0028): a value whose release can fail is @linear, and `defer?`
+  // releases it.
+  void checkDrops() {
+    for (const sema::FuncSig *f : overloadSet("drop")) {
+      if (!f->item || !fromModule(*f->item).empty())
+        continue;
+      std::vector<const Node *> ps = valueParamsOf(*f);
+      if (ps.size() != 1 || ps[0]->kids.empty() ||
+          ps[0]->kids[0]->kind != NodeKind::Annot ||
+          !sema::hasModifier(ps[0]->kids[0]->kids[0]->text, "moved"))
+        continue;
+      const Node *ret = retAnnotOf(*f);
+      bool fails = f->result ? isResultType(f->result)
+                             : ret && firstNode(*ret, [](const Node &n) {
+                                 return n.kind == NodeKind::TypeName &&
+                                        n.text == "result";
+                               });
+      if (fails)
+        diags_.error(f->item->loc,
+                     "a 'drop' cannot fail, since it runs at exits where "
+                     "nothing could take its error; return unit, or mark the "
+                     "type @linear and release it with 'defer?'");
+    }
+  }
+
   // A type has a drop when a `drop (x : moved t) : unit` is in scope: the
   // `Drop` concept, met by name like any other (ADR 0034). A generic one,
   // such as `drop (t : type) (b : moved box t)`, gives a drop to each type
@@ -22100,10 +22431,9 @@ class Gen {
 
   bool meetsDrop(const std::vector<sema::FuncSig *> &set, Type t) {
     for (const sema::FuncSig *f : set)
-      if (!f->isGeneric() && f->params.size() == 1 &&
-          f->params[0].type == t &&
-          sema::hasModifier(f->params[0].modifiers, "moved") &&
-          f->result && isUnit(f->result))
+      if (!f->isGeneric() && writtenParams(*f) == 1 && f->params[0].type == t &&
+          sema::hasModifier(f->params[0].modifiers, "moved") && f->result &&
+          isUnit(f->result))
         return true;
     for (sema::FuncSig *f : set) {
       if (!f->isGeneric())
@@ -22148,6 +22478,12 @@ class Gen {
     return !contract_ && !ghost_ && !internalName(b->name) &&
            b->type != dropping_ && !isRefType(b->type) && b->refMode.empty() &&
            !b->borrowedPart && (hasDrop(b->type) || dropsFields(b->type));
+  }
+
+  // Whether a value of `t` has one owner, which consumes or drops it: a
+  // second copy would be dropped twice (#1805).
+  bool hasOneOwner(Type t) {
+    return isLinear(t) || hasDrop(t) || dropsFields(t);
   }
 
   // Whether a `t` with no drop of its own holds a field that has one, in
@@ -24170,8 +24506,7 @@ class Gen {
     }
     // A ref is a handle on its container's value, read through where it
     // is used: only `drop r` moves it (ADR 0103).
-    if (!(isLinear(b->type) || hasDrop(b->type) || dropsFields(b->type)) ||
-        isRefType(b->type))
+    if (!hasOneOwner(b->type) || isRefType(b->type))
       return;
     moved_[b] = Move{
         n.loc, "consumed by its use as a value", false, &n, false, loopDepth_};
@@ -24185,7 +24520,7 @@ class Gen {
   void consumeField(const Node &n, Type ft) {
     if (contract_ || ghost_ || specPlace_ || writingBack_)
       return;
-    if (!(isLinear(ft) || hasDrop(ft) || dropsFields(ft)) || isRefType(ft))
+    if (!hasOneOwner(ft) || isRefType(ft))
       return;
     std::vector<std::string> path;
     BindingPtr b = placeOf(n, path);
@@ -29143,7 +29478,46 @@ class Gen {
     // that leaves the scope runs them, innermost first, before its error
     // reaches the handler or the caller.
     std::vector<const Node *> defers;
+    // The most `defer?`s that one path through the scope registers: with
+    // any, the scope's errors are a `cleanup_error`.
+    unsigned fallible = 0;
+    Type raised; // the last error type a `?` of the scope passed on
   };
+
+  static bool isFallibleDefer(const Node &n) {
+    return n.kind == NodeKind::Defer && n.flags == "?";
+  }
+
+  // The most `defer?`s one path through the scope `root` registers.
+  static unsigned fallibleDefers(const Node &root) {
+    unsigned most = 0;
+    std::vector<std::pair<const Node *, unsigned>> todo{{&root, 0}};
+    while (!todo.empty()) {
+      auto [n, before] = todo.back();
+      todo.pop_back();
+      most = std::max(most, before);
+      switch (n->kind) {
+      case NodeKind::LetIn:
+        todo.emplace_back(n->kids[4].get(), before);
+        break;
+      case NodeKind::Sequence:
+        todo.emplace_back(n->kids[1].get(),
+                          before + isFallibleDefer(*n->kids[0]));
+        break;
+      case NodeKind::If:
+        for (size_t i = 1; i < n->kids.size(); ++i)
+          todo.emplace_back(n->kids[i].get(), before);
+        break;
+      case NodeKind::Match:
+        for (size_t i = 1; i < n->kids.size(); ++i)
+          todo.emplace_back(n->kids[i]->kids[1].get(), before);
+        break;
+      default:
+        break;
+      }
+    }
+    return most;
+  }
 
   // Each `with_arena n (let (a) => body)` in `n` becomes
   // `let a : mutable arena = { mem = #region n; used = 0 } in body`, a `let`
@@ -29266,6 +29640,14 @@ class Gen {
         arities.insert(2);
       }
       return false;
+    });
+    // A handled scope with several `defer?`s keeps what each returned in a
+    // tuple, which the program need not write (genFallibleExit).
+    syntax::preorder(program, [&](const Node &n) {
+      if (n.kind == NodeKind::Handle)
+        if (unsigned k = fallibleDefers(*n.kids[0]); k > 1)
+          arities.insert(k);
+      return true;
     });
     return arities;
   }
@@ -29574,7 +29956,18 @@ class Gen {
     };
 
     syntax::NodePtr onErr;
-    if (!f.handle) {
+    f.raised = err;
+    if (f.fallible) {
+      if (!f.handle && !failableResult(t, f, err))
+        return std::nullopt;
+      onErr = syntax::makeNode(NodeKind::Cleanup, at);
+      onErr->flags = "raise";
+      onErr->add(name(hidden, ""));
+      for (size_t i = f.defers.size(); i-- > 0;)
+        onErr->add(syntax::clone(*f.defers[i]));
+      if (f.handle)
+        onErr->add(armsAssigned(f));
+    } else if (!f.handle) {
       Type fr = f.result;
       if (!fr)
         return fail(t, cat("'?' passes the error on to the caller, so '",
@@ -29609,12 +30002,24 @@ class Gen {
     // Cleanup runs first, innermost first, on the way out (ADR 0028). The
     // error is the `?`'s own immutable payload, read after the cleanup, so
     // no cleanup can change or replace it.
-    for (const Node *d : f.defers) {
-      auto seq = syntax::makeNode(NodeKind::Sequence, at);
-      seq->add(syntax::clone(*d));
-      seq->add(std::move(onErr));
-      onErr = std::move(seq);
+    // The `cleanup` goal says so of each such exit.
+    if (!f.fallible && llvm::any_of(f.defers, [](const Node *d) {
+          return d->kind != NodeKind::Apply || d->flags != "drop";
+        })) {
+      auto kept = syntax::makeNode(NodeKind::Cleanup, at);
+      kept->flags = "keep";
+      kept->add(std::move(onErr));
+      kept->add(name(hidden, ""));
+      onErr = std::move(kept);
     }
+    if (!f.fallible)
+      for (const Node *d : f.defers) {
+        auto seq = syntax::makeNode(NodeKind::Sequence, at);
+        seq->add(syntax::clone(*d));
+        seq->add(std::move(onErr));
+        onErr = std::move(seq);
+      }
+    raised_[hidden] = r->value;
 
     syntax::NodePtr okValue = isUnit(ok)
                                   ? syntax::makeNode(NodeKind::Unit, at)
@@ -29645,8 +30050,35 @@ class Gen {
   // `d` after it, and each `?` that leaves the scope runs it before its
   // error goes on, so every exit's cleanup is ordinary code there, which
   // the verifier walks like the rest.
+  //
+  // `defer? d; rest`, for a `d` that can fail, does the same, and the
+  // errors of its scope become a `cleanup_error` (genFallibleExit).
   R genDefer(const Node &n, Type expected) {
-    const Node &d = *n.kids[0]->kids[0];
+    bool fallible = isFallibleDefer(*n.kids[0]);
+    const Node *cleanup = fallible ? n.kids[0].get() : n.kids[0]->kids[0].get();
+    if (fallible) {
+      if (contract_ || ghost_ || frames_.empty())
+        return fail(*n.kids[0], "'defer?' is code, not part of a contract");
+      Frame &f = frames_.back();
+      if (f.loops)
+        return fail(*n.kids[0],
+                    "a 'defer?' in a loop body needs a 'handle' on that body, "
+                    "as in 'do defer? close f; step i handle | Cleanup c -> "
+                    "() done': its error cannot leave the loop");
+      if (!f.tails.count(&n))
+        return fail(*n.kids[0],
+                    "this 'defer?' cannot end its scope from here: the scope "
+                    "still needs a value from the part it is in; give that "
+                    "part its own 'handle'");
+      if (!f.handle && !failableResult(*n.kids[0], f, Type()))
+        return std::nullopt;
+      if (f.handle) {
+        syntax::NodePtr with = syntax::clone(*cleanup);
+        with->add(armsAssigned(f));
+        cleanup = keep(std::move(with));
+      }
+    }
+    const Node &d = *cleanup;
     if (const Node *t = firstTry(d))
       return fail(*t, "cleanup cannot fail, so a 'defer' cannot pass an "
                       "error on with '?'; 'match' the result there");
@@ -29697,8 +30129,13 @@ class Gen {
       case NodeKind::Sequence:
       case NodeKind::Arm:
         return copy({1});
-      case NodeKind::Cleanup:
-        return copy({0});
+      // An exit: an inner cleanup runs right after its value, before the
+      // cleanups registered earlier.
+      case NodeKind::Cleanup: {
+        auto c = copy({});
+        c->kids.insert(c->kids.begin() + 1, syntax::clone(d));
+        return c;
+      }
       case NodeKind::If:
         if (n.kids.size() > 2 && n.kids[2]->kind != NodeKind::None)
           return copy({1, 2});
@@ -29718,18 +30155,470 @@ class Gen {
     return c;
   }
 
+  // The handler's arms of `f`, beside an exit that chooses among them only
+  // when it is generated (genFallibleExit): the branches around the exit
+  // are asked before then which locals they assign.
+  static syntax::NodePtr armsAssigned(const Frame &f) {
+    auto arms = syntax::makeNode(NodeKind::Cleanup, f.handle->loc);
+    arms->flags = "arms";
+    for (size_t i = 1; i < f.handle->kids.size(); ++i)
+      arms->add(syntax::clone(*f.handle->kids[i]->kids[1]));
+    return arms;
+  }
+
+  // Whether the function of the frame `f`, whose scope has a `defer?` or
+  // passes the error type `err` on out of one, returns a `result` whose
+  // errors are a `cleanup_error` that takes `err`.
+  bool failableResult(const Node &at, const Frame &f, Type err) {
+    std::string e = err ? typeName(err) : "e";
+    auto wants = [&](const std::string &what) {
+      fail(at,
+           cat("a scope with a 'defer?' ends with 'Err' when a cleanup fails, "
+               "so '",
+               f.function, "' must return 'result t (cleanup_error ", e, " ",
+               f.fallible > 1 ? "(result unit c1, .., result unit cn)" : "c",
+               ")', where c is what the cleanup fails with",
+               f.fallible > 1 ? ", in the order the cleanups run" : "",
+               ", or the scope needs a 'handle'; ", what));
+      return false;
+    };
+    if (!f.result)
+      return wants("its return type is not written");
+    const sema::Instance *set =
+        isResultType(f.result)
+            ? types_.instanceOf(types_.instanceOf(f.result)->args[1])
+            : nullptr;
+    if (!set || set->generic != "cleanup_error")
+      return wants(cat("it returns ", typeName(f.result)));
+    if (err && err != set->args[0] && !inErrorSet(err, set->args[0]))
+      return wants(cat("its errors are ", typeName(set->args[0])));
+    return true;
+  }
+
+  // The goal that the error the `?` bound to `hidden` raised is the one
+  // that goes on after the cleanup, scalar by scalar.
+  void errorKeptGoal(Location l, Value raised, Value now) {
+    Value same = boolConst(l, true);
+    std::function<void(Value, Value)> compare = [&](Value a, Value c) {
+      auto rt = mlir::dyn_cast<RecordType>(a.getType());
+      if (rt) {
+        for (auto [name, t] : llvm::zip(rt.getFieldNames(), rt.getFieldTypes()))
+          compare(create<FieldOp>(l, t, a, name),
+                  create<FieldOp>(l, t, c, name));
+        return;
+      }
+      if (mlir::isa<IntType>(a.getType()))
+        same = create<mlir::arith::AndIOp>(l, same,
+                                           cmp(l, CmpPredicate::eq, a, c));
+    };
+    compare(raised, now);
+    auto o = create<contract::ObligationOp>(
+        l, contract::ObligationKind::cleanup, same);
+    o->setAttr("pia.claim",
+               b_.getStringAttr("the cleanup keeps the error in flight"));
+  }
+
+  // The arms of the frame's handler that take `kind`, one of
+  // `cleanup_error`'s constructors, as a match on its payload, the local
+  // `payload`: `| Failed Missing -> a | Failed e -> b` as `| Missing -> a
+  // | e -> b`. An arm that takes every error binds the whole value, made
+  // with the type `whole`. Null after an error.
+  syntax::NodePtr armsOfCleanup(const Node &at, Frame &f,
+                                const std::string &kind,
+                                const std::string &payload,
+                                const std::string &whole) {
+    const Node &h = *f.handle;
+    auto m = syntax::makeNode(NodeKind::Match, at.loc);
+    m->add(syntax::makeNode(NodeKind::Name, at.loc, payload));
+    bool all = false;
+    for (size_t i = 1; i < h.kids.size() && !all; ++i) {
+      const Node &arm = *h.kids[i];
+      const Node &pat = corePattern(*arm.kids[0]);
+      bool any = pat.kind == NodeKind::PVar && !types_.isCtorName(pat.text);
+      if (!any && (pat.text != kind || pat.kids.size() != 1))
+        continue;
+      std::set<std::string> own;
+      collectBinds(arm, own);
+      if (const Node *late = unboundHere(*arm.kids[1], f, own)) {
+        fail(*late, cat("this arm is reached from the exit at ", where(at),
+                        ", where '", late->text,
+                        "' is not bound; an arm may use only what is bound at "
+                        "every exit that reaches it (ADR 0028)"));
+        return nullptr;
+      }
+      f.armsUsed.insert(&arm);
+      syntax::NodePtr body = syntax::clone(*arm.kids[1]);
+      // `e -> ..` and `Failed x as e -> ..` name the whole error.
+      std::string named = arm.kids[0]->kind == NodeKind::PAs
+                              ? arm.kids[0]->text
+                              : (any && pat.text != "_" ? pat.text : "");
+      if (!named.empty()) {
+        if (whole.empty()) {
+          fail(*arm.kids[0],
+               cat("no '?' before this exit says what '", named,
+                   "' failed with, so its type is unknown there; add an arm "
+                   "'| Cleanup c -> ...' before it"));
+          return nullptr;
+        }
+        auto value = syntax::makeNode(NodeKind::Apply, at.loc);
+        value->add(syntax::makeNode(NodeKind::Name, at.loc, kind));
+        value->add(syntax::makeNode(NodeKind::Name, at.loc, payload));
+        body = letOf(named, whole, std::move(value), std::move(body),
+                     arm.kids[0]->loc);
+      }
+      auto a = syntax::makeNode(NodeKind::Arm, arm.loc);
+      a->add(any ? syntax::makeNode(NodeKind::PVar, pat.loc, "_")
+                 : syntax::clone(*pat.kids[0]));
+      a->add(std::move(body));
+      const Node &inner = *a->kids[0];
+      all = any ||
+            (inner.kind == NodeKind::PVar && !types_.isCtorName(inner.text));
+      m->add(std::move(a));
+    }
+    if (m->kids.size() == 1) {
+      fail(at, cat("this exit can raise ", kind,
+                   ", which no arm of the handler at ", where(h),
+                   " takes; add an arm '| ", kind,
+                   " x -> ...', or a catch-all '| _ -> ...'"));
+      return nullptr;
+    }
+    return m;
+  }
+
+  // `let name : type = value in body`, for a type the scope names.
+  static syntax::NodePtr letOf(const std::string &name, const std::string &type,
+                               syntax::NodePtr value, syntax::NodePtr body,
+                               syntax::SourceLoc at) {
+    auto let = syntax::makeNode(NodeKind::LetIn, at, name);
+    let->add(syntax::makeNode(NodeKind::Params, at));
+    Node *ret = let->add(syntax::makeNode(NodeKind::RetAnnot, at));
+    Node *annot = ret->add(syntax::makeNode(NodeKind::Annot, at));
+    annot->add(syntax::makeNode(NodeKind::Modifiers, at));
+    annot->add(syntax::makeNode(NodeKind::TypeName, at, type));
+    annot->add(syntax::makeNode(NodeKind::None, at));
+    ret->add(syntax::makeNode(NodeKind::Attrs, at));
+    let->add(syntax::makeNode(NodeKind::Contracts, at));
+    let->add(std::move(value));
+    let->add(std::move(body));
+    return let;
+  }
+
+  // An exit from a scope with a `defer?`: a normal one, whose first child
+  // is the exit's value, or a `raise`, whose first child names the result
+  // that a `?` found to be `Err`. Every cleanup registered so far runs,
+  // innermost first, and what each `defer?` returned is kept. Then:
+  //
+  //                    no cleanup failed    one did
+  //   a value          the value            Cleanup c
+  //   an error e       Failed e             Both { error = e; cleanup = c }
+  //
+  // `c` is the one `defer?`'s error, or, in a scope with several, the
+  // tuple of what each returned, in the order they run, with `Ok` for one
+  // not registered yet. So no error is lost, and none is allocated for.
+  R genFallibleExit(const Node &n, Type expected) {
+    using syntax::makeNode;
+    Frame &f = frames_.back();
+    bool raise = n.flags == "raise";
+    syntax::SourceLoc at = n.loc;
+    std::string id = std::to_string(tryCounter_++);
+    pushScope();
+    struct Pop {
+      Gen &g;
+      bool types = false;
+      ~Pop() {
+        if (types)
+          g.types_.popTypeScope();
+        g.popScope();
+      }
+    } pop{*this};
+    std::string value = raise ? n.kids[0]->text : cat("#exit", id);
+    bool noValue = false;
+    Type valueType = expected;
+    if (!raise) {
+      R v = genExpr(*n.kids[0], expected);
+      if (!v)
+        return v;
+      if (!(noValue = isUnit(v->type))) {
+        BindingPtr b = bind(value, v->value, v->type, false);
+        b->lenders = lendersOf(*n.kids[0]);
+        b->writable = writable(*n.kids[0]);
+      }
+      valueType = v->type;
+    }
+    std::vector<std::string> ran;
+    std::vector<Type> ranTypes, errors;
+    for (size_t i = 1; i < n.kids.size(); ++i) {
+      if (n.kids[i]->flags == "arms")
+        continue;
+      bool fallible = isFallibleDefer(*n.kids[i]);
+      const Node &d = fallible ? *n.kids[i]->kids[0] : *n.kids[i];
+      R c = genExpr(d, Type());
+      if (!c)
+        return c;
+      if (!fallible) {
+        if (!isUnit(c->type))
+          return fail(d, notUnit(c->type));
+        continue;
+      }
+      const sema::Instance *inst =
+          isResultType(c->type) ? types_.instanceOf(c->type) : nullptr;
+      if (!inst || !isUnit(inst->args[0]))
+        return fail(d, cat("a 'defer?' runs a cleanup that can fail, so its "
+                           "expression must have type 'result unit c', but "
+                           "this has type ",
+                           typeName(c->type),
+                           isUnit(c->type) ? "; use 'defer'" : ""));
+      ran.push_back(cat("#ran", id, "_", ran.size()));
+      bind(ran.back(), c->value, c->type, false);
+      ranTypes.push_back(c->type);
+      errors.push_back(inst->args[1]);
+    }
+    auto nameOf = [&](const std::string &text) {
+      return makeNode(NodeKind::Name, at, text);
+    };
+    auto builtin = [&](const char *which, const std::string &of,
+                       const char *ctor) {
+      auto a = makeNode(NodeKind::Apply, at);
+      a->add(makeNode(NodeKind::Name, at, which))->flags = "prelude";
+      a->add(nameOf(of));
+      a->add(nameOf(ctor));
+      return a;
+    };
+    auto apply = [&](const char *ctor, syntax::NodePtr arg) {
+      auto a = makeNode(NodeKind::Apply, at);
+      a->add(nameOf(ctor));
+      a->add(std::move(arg));
+      return a;
+    };
+    // The cleanups not registered yet have the later-run places before
+    // them empty: an inner `defer?` runs first.
+    size_t missing = f.fallible - ran.size();
+    auto failure = [&]() -> syntax::NodePtr {
+      if (f.fallible == 1)
+        return builtin("#payload", ran[0], "Err");
+      auto t = makeNode(NodeKind::RecordLit, at);
+      t->flags = "tuple";
+      for (size_t i = 0; i < f.fallible; ++i) {
+        Node *k = t->add(makeNode(NodeKind::FieldInit, at, cat("_", i)));
+        k->add(i < missing ? apply("Ok", makeNode(NodeKind::Unit, at))
+                           : nameOf(ran[i - missing]));
+      }
+      return t;
+    };
+    auto both = [&](syntax::NodePtr error) {
+      auto rec = makeNode(NodeKind::RecordLit, at);
+      rec->add(makeNode(NodeKind::FieldInit, at, "error"))
+          ->add(std::move(error));
+      rec->add(makeNode(NodeKind::FieldInit, at, "cleanup"))->add(failure());
+      return rec;
+    };
+    auto armOf = [&](Node &m, const char *ctor, const std::string &payload,
+                     syntax::NodePtr body) {
+      Node *a = m.add(makeNode(NodeKind::Arm, at));
+      Node *p = a->add(makeNode(NodeKind::PCtor, at, ctor));
+      p->add(makeNode(NodeKind::PVar, at, payload));
+      a->add(std::move(body));
+    };
+
+    // What the exit gives when no cleanup failed, and when one did.
+    syntax::NodePtr clean, failed;
+    if (raise) {
+      Value now = create<FieldOp>(
+          loc(n), types_.instanceOf(lookup(value)->type)->args[1],
+          lookup(value)->value, b_.getStringAttr("Err"));
+      if (!f.defers.empty())
+        errorKeptGoal(loc(n),
+                      create<FieldOp>(loc(n), now.getType(), raised_[value],
+                                      b_.getStringAttr("Err")),
+                      now);
+    }
+    if (!f.handle) {
+      Type set = types_.instanceOf(f.result)->args[1];
+      Type wants = types_.instanceOf(set)->args[1];
+      if (!cleanupTypes(n, f, wants, ranTypes, errors, missing))
+        return std::nullopt;
+      if (raise) {
+        clean =
+            apply("Err", apply("Failed", builtin("#payload", value, "Err")));
+        if (!ran.empty())
+          failed = apply(
+              "Err", apply("Both", both(builtin("#payload", value, "Err"))));
+      } else {
+        clean = nameOf(value);
+        // The scope's own `Err (Failed e)` keeps `e` beside the cleanup's
+        // error. One that already holds a cleanup's would lose it.
+        auto inner = makeNode(NodeKind::Match, at);
+        std::string own = cat("#own_error", id);
+        inner->add(nameOf(own));
+        armOf(*inner, "Failed", cat(own, "f"),
+              apply("Err", apply("Both", both(nameOf(cat(own, "f"))))));
+        for (const char *ctor : {"Cleanup", "Both"}) {
+          auto lost = makeNode(NodeKind::Cleanup, at);
+          lost->flags = "lost";
+          armOf(*inner, ctor, "_", std::move(lost));
+        }
+        failed = makeNode(NodeKind::Match, at);
+        failed->add(nameOf(value));
+        Node *ok = failed->add(makeNode(NodeKind::Arm, at));
+        if (isUnit(types_.instanceOf(f.result)->args[0])) {
+          ok->add(makeNode(NodeKind::PVar, at, "Ok"));
+        } else {
+          Node *p = ok->add(makeNode(NodeKind::PCtor, at, "Ok"));
+          p->add(makeNode(NodeKind::PVar, at, "_"));
+        }
+        ok->add(apply("Err", apply("Cleanup", failure())));
+        armOf(*failed, "Err", own, std::move(inner));
+      }
+      valueType = f.result;
+    } else {
+      // The handler's arms, for this exit's own types.
+      Type c;
+      if (!ran.empty()) {
+        if (f.fallible == 1) {
+          c = errors[0];
+        } else {
+          std::vector<Type> all(missing, ranTypes[0]);
+          all.insert(all.end(), ranTypes.begin(), ranTypes.end());
+          c = types_.instantiate(cat("__pia_tuple", f.fallible), all, at);
+          if (!c)
+            return std::nullopt;
+        }
+      }
+      std::string whole;
+      std::map<std::string, Type> names;
+      if (c)
+        names[cat("#failure", id)] = c;
+      if (c && f.raised) {
+        Type args[] = {f.raised, c};
+        whole = cat("#whole", id);
+        names[whole] = types_.instantiate("cleanup_error", args, at);
+        names[cat("#both", id)] = types_.instantiate("cleanup_both", args, at);
+      }
+      types_.pushTypeScope(names);
+      pop.types = true;
+      std::string part = cat("#part", id);
+      if (raise) {
+        std::string e = cat("#error", id);
+        BindingPtr h = lookup(value);
+        Type et = types_.instanceOf(h->type)->args[1];
+        BindingPtr b = bind(
+            e, create<FieldOp>(loc(n), et, h->value, b_.getStringAttr("Err")),
+            et, false);
+        b->lenders = h->lenders;
+        b->writable = h->writable;
+        clean = armsOfCleanup(n, f, "Failed", e, whole);
+        if (!clean)
+          return std::nullopt;
+        if (!ran.empty()) {
+          failed = armsOfCleanup(n, f, "Both", part, whole);
+          if (!failed)
+            return std::nullopt;
+          failed = letOf(part, cat("#both", id), both(nameOf(e)),
+                         std::move(failed), at);
+        }
+      } else {
+        clean = noValue ? makeNode(NodeKind::Unit, at) : nameOf(value);
+        failed = armsOfCleanup(n, f, "Cleanup", part, whole);
+        if (!failed)
+          return std::nullopt;
+        failed =
+            letOf(part, cat("#failure", id), failure(), std::move(failed), at);
+      }
+    }
+    syntax::NodePtr chain = std::move(clean);
+    if (failed) {
+      // Whether any failed, from the last back.
+      syntax::NodePtr any = builtin("#is", ran.back(), "Err");
+      for (size_t i = ran.size() - 1; i-- > 0;) {
+        auto either = makeNode(NodeKind::If, at);
+        either->add(builtin("#is", ran[i], "Err"));
+        either->add(makeNode(NodeKind::BoolLit, at, "true"));
+        either->add(std::move(any));
+        any = std::move(either);
+      }
+      auto choose = makeNode(NodeKind::If, at);
+      choose->add(std::move(any));
+      choose->add(std::move(failed));
+      choose->add(std::move(chain));
+      chain = std::move(choose);
+    }
+    const Node &made = *keep(std::move(chain));
+    R out = genExpr(made, valueType);
+    passLenders(n, made);
+    return out;
+  }
+
+  // Whether the function's `cleanup_error e wants` holds what the cleanups
+  // at the exit `n` can fail with.
+  bool cleanupTypes(const Node &n, const Frame &f, Type wants,
+                    const std::vector<Type> &ran,
+                    const std::vector<Type> &errors, size_t missing) {
+    if (ran.empty())
+      return true;
+    auto mismatch = [&](const std::string &has) {
+      fail(n, cat("the errors of '", f.function, "' keep a failed cleanup as ",
+                  typeName(wants), ", but ", has));
+      return false;
+    };
+    if (f.fallible == 1) {
+      if (errors[0] == wants || inErrorSet(errors[0], wants))
+        return true;
+      return mismatch(
+          cat("this scope's 'defer?' fails with ", typeName(errors[0])));
+    }
+    const sema::Instance *t = types_.instanceOf(wants);
+    if (!t || t->generic != cat("__pia_tuple", f.fallible))
+      return mismatch(cat("this scope has ", f.fallible,
+                          " 'defer?'s: write a tuple of their results, in the "
+                          "order they run, the last registered first"));
+    for (size_t i = 0; i < ran.size(); ++i)
+      if (t->args[missing + i] != ran[i])
+        return mismatch(cat("the 'defer?' that runs in place ", missing + i + 1,
+                            " returns ", typeName(ran[i])));
+    return true;
+  }
+
+  std::string notUnit(Type t) {
+    return cat("a 'defer' runs only for its effect, so its expression "
+               "must have type unit, but this has type ",
+               typeName(t));
+  }
+
   // An exit from a `defer`'s scope: its value, then the cleanup.
   R genCleanup(const Node &n, Type expected) {
+    if (n.flags == "keep") {
+      BindingPtr h = lookup(n.kids[1]->text);
+      Location l = loc(n);
+      Type e = types_.instanceOf(h->type)->args[1];
+      errorKeptGoal(
+          l, create<FieldOp>(l, e, raised_[h->name], b_.getStringAttr("Err")),
+          create<FieldOp>(l, e, h->value, b_.getStringAttr("Err")));
+      R v = genExpr(*n.kids[0], expected);
+      passLenders(n, *n.kids[0]);
+      return v;
+    }
+    if (n.flags == "lost") {
+      auto o = create<contract::ObligationOp>(
+          loc(n), contract::ObligationKind::cleanup, boolConst(loc(n), false));
+      o->setAttr("pia.claim",
+                 b_.getStringAttr("no earlier cleanup's error is lost"));
+      // Proved unreachable; the exit's type still wants a value.
+      Value d = defaultValue(loc(n), expected);
+      if (!d)
+        return fail(n, cat("cannot build a value of ", typeName(expected)));
+      return TV{d, expected};
+    }
+    if (n.flags == "raise" || llvm::any_of(n.kids, [](const NodePtr &k) {
+          return isFallibleDefer(*k);
+        }))
+      return genFallibleExit(n, expected);
     R v = genExpr(*n.kids[0], expected);
     if (!v) return v;
     for (size_t i = 1; i < n.kids.size(); ++i) {
       R c = genExpr(*n.kids[i], Type());
       if (!c) return c;
       if (!isUnit(c->type))
-        return fail(*n.kids[i],
-                    cat("a 'defer' runs only for its effect, so its expression "
-                        "must have type unit, but this has type ",
-                        typeName(c->type)));
+        return fail(*n.kids[i], notUnit(c->type));
     }
     return v;
   }
@@ -29747,6 +30636,7 @@ class Gen {
     f.handle = &n;
     f.result = frames_.back().result;
     f.function = frames_.back().function;
+    f.fallible = fallibleDefers(*n.kids[0]);
     collectBinds(*n.kids[0], f.binds);
     frames_.push_back(std::move(f));
     addTails(*n.kids[0]);
@@ -29754,7 +30644,7 @@ class Gen {
     Frame done = std::move(frames_.back());
     frames_.pop_back();
     if (!r) return r;
-    if (!done.sites)
+    if (!done.sites && !done.fallible)
       return fail(n, "nothing in this scope passes an error on with '?', so "
                      "its handler is never used");
     for (size_t i = 1; i < n.kids.size(); ++i) {
@@ -31268,6 +32158,8 @@ class Gen {
   std::map<std::pair<std::string, std::string>, std::string> standInOf_;
   std::set<std::string> standInNames_;
   std::map<std::string, std::string> standInFor_; // `t` by `t'`
+  // The result each `?` found, by its hidden name (genTry).
+  std::map<std::string, Value> raised_;
   // Lemmas made for concepts' laws and requirement contracts.
   std::deque<syntax::NodePtr> synthesized_;
   // Each law lemma's goal, naming the law and the concept's arguments.
@@ -31418,22 +32310,53 @@ void Options::StaticFootprints::close() {
   writes = directWrites;
   for (bool changed = true; changed;) {
     changed = false;
-    for (auto &[f, callees] : calls)
+    for (auto &[f, callees] : calls) {
+      auto cap = captured.find(f);
+      auto holds = [&](const std::string &k) {
+        return cap != captured.end() && cap->second.count(k) > 0;
+      };
       for (const std::string &c : callees) {
         if (c == f)
           continue;
         if (auto it = footprint.find(c); it != footprint.end()) {
           std::map<std::string, Instance> add = it->second;
           for (auto &[k, i] : add)
-            changed |= footprint[f].emplace(k, i).second;
+            if (!holds(k))
+              changed |= footprint[f].emplace(k, i).second;
         }
         if (auto it = writes.find(c); it != writes.end()) {
           std::set<std::string> add = it->second;
           for (const std::string &k : add)
-            changed |= writes[f].insert(k).second;
+            if (!holds(k))
+              changed |= writes[f].insert(k).second;
         }
       }
+    }
   }
+}
+
+std::set<std::string>
+Options::StaticFootprints::unreached(const std::set<std::string> &names,
+                                     bool &rerun) const {
+  std::set<std::string> reached, instances;
+  for (const auto &[symbol, keys] : footprint) {
+    llvm::StringRef rest = symbol;
+    if (keys.empty() || !rest.consume_front(sema::kStatefulPrefix))
+      continue;
+    // `take(heap, usize)`, or an instance of a generic: `take#2<u8>`.
+    size_t end = rest.find_first_of("(<#");
+    std::string name = rest.substr(0, end).str();
+    size_t args = rest.find_first_of("(<");
+    bool instance = args != llvm::StringRef::npos && rest[args] == '<';
+    (instance ? instances : reached).insert(name);
+  }
+  std::set<std::string> out;
+  for (const std::string &name : names)
+    if (!reached.count(name)) {
+      out.insert(name);
+      rerun |= instances.count(name) > 0;
+    }
+  return out;
 }
 
 mlir::OwningOpRef<mlir::ModuleOp> generate(const syntax::Node &programIn,
@@ -31669,6 +32592,7 @@ generateInherited(const syntax::Node &programIn, std::string_view filename,
     std::vector<Options::ViewWiden> views;
     Options firstOptions = options;
     firstOptions.viewWidens = &views;
+    firstOptions.droppedInBoxes = &facts.dropped;
     auto module =
         generateWithTypeTheories(*first, filename, ctx, scratch, firstOptions);
     for (const Options::ViewWiden &w : views) {
@@ -31807,10 +32731,19 @@ generateOnce(const syntax::Node &program, std::string_view filename,
                                : erased ? *erased
                                         : program;
   // Theories (ADR 0036) become ordinary items with qualified names.
-  if (hasTheories(source)) {
+  if (hasTheories(source) || hasRefinements(source)) {
     syntax::NodePtr flat = syntax::clone(source);
     TheoryInfo info;
     info.copies = copies;
+    std::vector<Refinement> refinements = expandRefinements(*flat, diags);
+    if (diags.hasErrors())
+      return nullptr;
+    // The functions that implement a theory are copied into its model, where
+    // a wrong one has a counterexample.
+    if (copies)
+      for (const Refinement &r : refinements)
+        for (const Refinement::Operation &o : r.operations)
+          info.implementing[o.function] = r.sort.substr(0, r.sort.rfind('.'));
     flattenTheories(*flat, diags, &info);
     if (diags.hasErrors()) return nullptr;
     const bool copied = copies && !info.witnesses.empty();
@@ -31821,6 +32754,25 @@ generateOnce(const syntax::Node &program, std::string_view filename,
       grants.push_back(
           mlir::StringAttr::get(&ctx, cat(theory, " ", std::string(filename),
                                           ":", at.line, ":", at.column)));
+    // What refines each theory, for --trust-report and the certificate:
+    // the type, the sort, where, and each of the theory's functions with
+    // the one that implements it, or none if it is only specified.
+    llvm::SmallVector<mlir::Attribute> refines;
+    for (const Refinement &r : refinements) {
+      llvm::SmallVector<mlir::Attribute> parts;
+      for (const std::string &s :
+           {r.type, r.sort,
+            cat(std::string(filename), ":", r.loc.line, ":", r.loc.column)})
+        parts.push_back(mlir::StringAttr::get(&ctx, s));
+      for (const Refinement::Operation &o : r.operations)
+        for (const std::string &s :
+             {o.name, o.function, std::string(o.foreign ? "trusted" : "")})
+          parts.push_back(mlir::StringAttr::get(&ctx, s));
+      for (const std::string &name : r.specOnly)
+        for (const std::string &s : {name, std::string(), std::string()})
+          parts.push_back(mlir::StringAttr::get(&ctx, s));
+      refines.push_back(mlir::ArrayAttr::get(&ctx, parts));
+    }
     // The `@reference` models, for --trust-report.
     llvm::SmallVector<mlir::Attribute> references;
     for (const TheoryInfo::Reference &r : info.references)
@@ -31838,7 +32790,8 @@ generateOnce(const syntax::Node &program, std::string_view filename,
     auto module = gen.run(*flat);
     // A copy in a model only explains a failed goal, and may be refused
     // where the program is not, such as when it makes a value of a type that
-    // holds the theory's sort (#1807); an error in a function shows again in
+    // holds the theory's sort (#1807) or when an adapter names the type it
+    // is over a copy of; an error in a function shows again in
     // its copy too. So only what the program says without them counts.
     if (copied && diags.count() > before) {
       diags.truncate(before);
@@ -31854,6 +32807,8 @@ generateOnce(const syntax::Node &program, std::string_view filename,
     if (module && !references.empty())
       (*module)->setAttr("pia.references",
                          mlir::ArrayAttr::get(&ctx, references));
+    if (module && !refines.empty())
+      (*module)->setAttr("pia.refines", mlir::ArrayAttr::get(&ctx, refines));
     return module;
   }
   Gen gen(ctx, filename, diags, options);

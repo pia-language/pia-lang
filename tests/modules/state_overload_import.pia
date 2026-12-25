@@ -1,0 +1,28 @@
+(* An exported function that uses module state, and an imported function of
+   the same name: `get p` still finds Demo.Points.get by the type of `p`,
+   and `get n` this module's own (#1767).
+// RUN: piac --emit=interface -o %t %S/Inputs/points.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+module Demo.Getter : Getter
+import Demo.Points.Points { pt }
+
+interface Getter = sig
+  let get : (n : u8) -> u8 ensures result = n
+  let both : (n : u8) -> u8 ensures result = n
+end
+
+let count : mutable u8 = 0
+
+let get (n : u8) : u8 = (count <- n); n
+
+let both (n : u8) : u8 =
+  let p : pt = { a = n } in
+  let m = get n in
+  assert m = n;
+  get p
+
+(*
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+*)
