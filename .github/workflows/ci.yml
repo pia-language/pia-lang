@@ -1397,6 +1397,38 @@ jobs:
           path: bench-${{ matrix.shard }}.json
           if-no-files-found: ignore
 
+  # Sessions of Pia on many threads, under the thread sanitizer (ADR 0139,
+  # step 1). It builds LLVM and Z3 again, instrumented, so it runs only at
+  # night and by hand, and only on remote executors.
+  thread-sanitizer:
+    name: thread sanitizer (Linux)
+    if: >-
+      needs.changes.outputs.idle != 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+        run: |
+          if [ -z "$BUILDBUDDY_API_KEY" ]; then
+            echo "::warning::No BUILDBUDDY_API_KEY secret, so nothing ran."
+            exit 0
+          fi
+          {
+            echo "common --config=rbe"
+            echo "common --remote_header=x-buildbuddy-api-key=$BUILDBUDDY_API_KEY"
+            echo "common --build_metadata=ROLE=CI"
+          } > user.bazelrc
+          env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME \
+            bazel test --config=ci --config=tsan \
+            //tests/repl:kernel_test //tests/embedding:embed_test \
+            //tests/embedding:export_test //tests/embedding:fork_test
+
   # `merge queue gate` is the one check the merge queue requires. In a queue
   # group it passes only if the Linux job passed on the merged result. A
   # skipped `needs` would count as passing, hence always() and the explicit

@@ -28,7 +28,17 @@ diff --git a/src/util/memory_manager.cpp b/src/util/memory_manager.cpp
  #include<vector>
  #include<algorithm>
  #include "util/mutex.h"
-@@ -266,7 +267,53 @@
+@@ -219,7 +220,9 @@
+ #endif
+ }
+ 
+ unsigned long long memory::get_allocation_count() {
++    // pia-lang: under the lock its writers hold.
++    lock_guard lock(*g_memory_mux);
+     return g_memory_alloc_count;
+ }
+ 
+@@ -266,7 +269,53 @@
  thread_local long long g_memory_thread_alloc_size    = 0;
  thread_local long long g_memory_thread_alloc_count   = 0;
  

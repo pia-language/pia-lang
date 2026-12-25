@@ -73,6 +73,8 @@ static void *query(void *arg) {
 
 int main(void) {
   pia_session *s = pia_session_new(NULL), *t = NULL;
+  /* The thread sanitizer makes proofs many times slower. */
+  pia_session_set_limit(s, PIA_LIMIT_DEADLINE_MS, 0);
   uint64_t work = cell(s, mid, PIA_INSTALLED);
   CHECK(work > 0);
   cell(s, "let total : mutable u32 = 0", PIA_INSTALLED);

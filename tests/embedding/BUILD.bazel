@@ -6,6 +6,7 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 cc_test(
     name = "embed_test",
     srcs = ["embed_test.c"],
+    data = ["//tools/ci:tsan.supp"],
     linkopts = ["-lpthread"],
     deps = ["//src/embed"],
 )
@@ -13,6 +14,7 @@ cc_test(
 cc_test(
     name = "export_test",
     srcs = ["export_test.c"],
+    data = ["//tools/ci:tsan.supp"],
     linkopts = ["-lpthread"],
     deps = ["//src/embed"],
 )
@@ -20,6 +22,7 @@ cc_test(
 cc_test(
     name = "fork_test",
     srcs = ["fork_test.c"],
+    data = ["//tools/ci:tsan.supp"],
     linkopts = ["-lpthread"],
     deps = ["//src/embed"],
 )
