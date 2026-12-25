@@ -1,0 +1,230 @@
+(* A slice kept in an element of a buffer of slices still views the buffer
+   it came from (#1715): a write to that buffer, by any name, reaches what
+   the element reads, so nothing the verifier knew of it stands. Before,
+   the element kept the contents it had when it was stored, and each `stale`
+   postcondition below was proved.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let list = type { ls : [[u8]; 1]; n : u8 }
+let part = type { data : [u8]; n : u8 }
+let owner = type { slot : [u8]; n : u8 } @linear
+
+(* CHECK: stored_slices.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let stale_literal (k : u8) : u8
+  ensures result = 1
+= let b : mutable [u8; 2] = [1; 1] in
+  let l : [[u8]; 1] = [b] in
+  b.[0] <- 9; l.[0].[0]
+
+(* CHECK: stored_slices.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let stale_store (k : u8) : u8
+  ensures result = 1
+= let b : mutable [u8; 2] = [1; 1] in
+  let c : [u8; 2] = [1; 1] in
+  let l : mutable [[u8]; 1] = [c] in
+  l.[0] <- b; b.[0] <- 9; l.[0].[0]
+
+(* A buffer the caller lent.
+   CHECK: stored_slices.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_param (s : inout mutable [u8]) : u8
+  requires len s > 0
+  ensures result = 1
+= s.[0] <- 1; (let l : [[u8]; 1] = [s] in s.[0] <- 9; l.[0].[0])
+
+(* A field's buffer.
+   CHECK: stored_slices.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_field (p : inout mutable part) : u8
+  requires len p.data > 0
+  ensures result = 1
+= p.data.[0] <- 1;
+  (let l : [[u8]; 1] = [p.data] in p.data.[0] <- 9; l.[0].[0])
+
+(* A record that holds the array, an array of records, and elements that
+   own their slices.
+   CHECK: stored_slices.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let stale_in_record (k : u8) : u8
+  ensures result = 1
+= let b : mutable [u8; 2] = [1; 1] in
+  let l : list = { ls = [b]; n = 0 } in
+  b.[0] <- 9; l.ls.[0].[0]
+
+(* CHECK: stored_slices.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let stale_records (k : u8) : u8
+  ensures result = 1
+= let b : mutable [u8; 2] = [1; 1] in
+  let l : [part; 1] = [{ data = b; n = 0 }] in
+  b.[0] <- 9; l.[0].data.[0]
+
+(* CHECK: stored_slices.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let stale_owned (k : u8) : u8
+  ensures result = 1
+= let b : mutable [u8; 2] = [1; 1] in
+  let l : [owner; 1] = [{ slot = b; n = 0 }] in
+  b.[0] <- 9; l.[0].slot.[0]
+
+(* The slice read back from the element, a slice of the list, and a copy.
+   CHECK: stored_slices.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let stale_element (k : u8) : u8
+  ensures result = 1
+= let b : mutable [u8; 2] = [1; 1] in
+  let l : [[u8]; 1] = [b] in
+  let e = l.[0] in
+  b.[0] <- 9; e.[0]
+
+(* CHECK: stored_slices.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let stale_slice (k : u8) : u8
+  ensures result = 1
+= let b : mutable [u8; 2] = [1; 1] in
+  let l : [[u8]; 1] = [b] in
+  let m = l.[0 .. 1] in
+  b.[0] <- 9; m.[0].[0]
+
+(* CHECK: stored_slices.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let stale_copy (k : u8) : u8
+  ensures result = 1
+= let b : mutable [u8; 2] = [1; 1] in
+  let l : [[u8]; 1] = [b] in
+  let m : mutable [[u8]; 1] = l in
+  b.[0] <- 9; m.[0].[0]
+
+(* Through calls: one returns the element, one stores it.
+   CHECK: stored_slices.pia:[[@LINE+7]]:3: failed: the postcondition holds
+*)
+let first (l : [[u8]]) : [u8]
+  requires len l > 0 && len l.[0] > 0
+  ensures len result = len l.[0] && result.[0] = l.[0].[0]
+= l.[0]
+let stale_result (k : u8) : u8
+  ensures result = 1
+= let b : mutable [u8; 2] = [1; 1] in
+  let l : [[u8]; 1] = [b] in
+  let e = first l in
+  b.[0] <- 9; e.[0]
+
+(* CHECK: stored_slices.pia:[[@LINE+7]]:3: failed: the postcondition holds
+*)
+let put (l : borrowed(s) inout mutable [[u8]]) (s : [u8]) : unit
+  requires len l > 0 && len s > 0
+  ensures len l = old (len l) && len l.[0] = len s && l.[0].[0] = s.[0]
+= l.[0] <- s
+let stale_put (k : u8) : u8
+  ensures result = 1
+= let b : mutable [u8; 2] = [1; 1] in
+  let c : [u8; 2] = [1; 1] in
+  let l : mutable [[u8]; 1] = [c] in
+  put l b; b.[0] <- 9; l.[0].[0]
+
+(* A callee whose list may borrow from the buffer it writes.
+   CHECK: stored_slices.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_lender (l : borrowed(s) inout mutable [[u8]]) (s : inout mutable [u8]) : unit
+  requires len l > 0 && len s > 0 && len l.[0] > 0
+  ensures len l = old (len l) && l.[0].[0] = old (l.[0].[0])
+= s.[0] <- 9
+
+(* In a loop, the store comes after the write that the next turn makes.
+   CHECK: stored_slices.pia:[[@LINE+9]]:5: failed: the loop invariant holds after each iteration
+*)
+let stale_loop (k : u8) : u8
+  ensures result = 0
+= let b : mutable [u8; 2] = [0; 0] in
+  let c : [u8; 2] = [0; 0] in
+  let l : mutable [[u8]; 1] = [c] in
+  let r : mutable u8 = 0 in
+  for i in 0 .. 3
+    invariant len l.[0] = 2 && l.[0].[0] = 0 && b.[0] = 0 && r = 0
+  do
+    b.[0] <- 9; r <- l.[0].[0]; b.[0] <- 0; l.[0] <- b
+  done;
+  r
+
+(* An array the loop's body makes is made again in the same storage.
+   CHECK: stored_slices.pia:[[@LINE+8]]:5: failed: the loop invariant holds after each iteration
+*)
+let remade (k : u8) : u8
+  ensures result = 1
+= let c : [u8; 2] = [1; 1] in
+  let l : mutable [[u8]; 2] = [c; c] in
+  for i in 0 .. 2
+    invariant len l.[0] = 2 && len l.[1] = 2
+    invariant i = 0 || l.[0].[0] = 0
+  do
+    let j : u8 = (if i = 0 then 0 else 1) in
+    let t : [u8; 2] = [j; 1] in l.[i] <- t
+  done;
+  l.[0].[0] + 1
+
+(* A slice read from an element is not the element: storing another there
+   leaves it as it was.
+   CHECK: stored_slices.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let replaced (k : u8) : u8
+  ensures result = 2
+= let b : [u8; 2] = [1; 1] in
+  let c : [u8; 2] = [2; 2] in
+  let l : mutable [[u8]; 1] = [b] in
+  let e = l.[0] in
+  l.[0] <- c; e.[0]
+
+(* The same for an element that is a record.
+   CHECK: stored_slices.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let replaced_record (k : u8) : u8
+  ensures result = 2
+= let b : [u8; 2] = [1; 1] in
+  let c : [u8; 2] = [2; 2] in
+  let l : mutable [part; 1] = [{ data = b; n = 0 }] in
+  let e = l.[0] in
+  l.[0] <- { data = c; n = 0 }; e.data.[0]
+
+(* A closure that writes the buffer it captures.
+   CHECK: stored_slices.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let once (f : inout u8 -> unit) (x : u8) : unit = f x
+let stale_closure (k : u8) : u8
+  ensures result = 1
+= let b : mutable [u8; 2] = [1; 1] in
+  let l : [[u8]; 1] = [b] in
+  once (let [inout b] (x : u8) : unit => b.[0] <- x) 9; l.[0].[0]
+
+(* CHECK-NOT: failed:
+   What still proves: the element's length, elements that view nothing the
+   write reached, and a fresh store after the write. *)
+let lengths (k : u8) : usize
+  ensures result = 2
+= let b : mutable [u8; 2] = [1; 1] in
+  let l : [[u8]; 1] = [b] in
+  b.[0] <- 9; len l.[0]
+
+let apart (k : u8) : u8
+  ensures result = 1
+= let b : mutable [u8; 2] = [1; 1] in
+  let d : mutable [u8; 2] = [1; 1] in
+  let l : [[u8]; 1] = [b] in
+  d.[0] <- 9; l.[0].[0]
+
+let kept (k : u8) : u8
+  ensures result = 1
+= let b : [u8; 2] = [1; 1] in
+  let c : [u8; 2] = [2; 2] in
+  let l : mutable [[u8]; 1] = [b] in
+  let e = l.[0] in
+  l.[0] <- c; e.[0]
+
+let again (k : u8) : u8
+  ensures result = 9
+= let b : mutable [u8; 2] = [1; 1] in
+  let l : mutable [[u8]; 1] = [b] in
+  let d : mutable [u8; 2] = [3; 3] in
+  b.[0] <- 9; put l b; d.[0] <- 4; put l b; l.[0].[0]

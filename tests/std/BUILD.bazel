@@ -353,6 +353,15 @@ pia_test(
     ],
 )
 
+# A test file with a main, which is not the harness's (#1786).
+pia_test(
+    name = "main_cases",
+    src = "Inputs/main_cases.pia",
+    run_proved = True,
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Test:gen"],
+)
+
 pia_test(
     name = "int_cases",
     src = "Inputs/int_cases.pia",
@@ -2117,6 +2126,36 @@ cc_test(
     srcs = [
         "heap_release_run_test.c",
         ":heap_release_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# A heap gives idle memory back while it runs (#1258): a million boxes and
+# 8,192 blocks of 4 KiB given back leave no more than the warm budget, and
+# trimming leaves nothing.
+pia_library(
+    name = "heap_reclaim_run",
+    src = "Inputs/heap_reclaim_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:box",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:segments",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:posix",
+    ],
+)
+
+cc_test(
+    name = "heap_reclaim_run_test",
+    srcs = [
+        "heap_reclaim_run_test.c",
+        ":heap_reclaim_run",
     ],
     target_compatible_with = PIA_TARGETS,
 )

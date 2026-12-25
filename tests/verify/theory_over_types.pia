@@ -74,5 +74,5 @@ let lemma nothing (x : u16) : unit ensures S.mem S.empty<u16> x = false = ()
 // CHECK: theory_over_types.pia:59:34: proved: the postcondition holds
 // CHECK: theory_over_types.pia:62:36: proved: the postcondition holds
 // CHECK: theory_over_types.pia:54:1: proved: 'put<u16>' is an instance of the generic proof of 'put' [generic]
-// CHECK: 9 proved, 1 failed, 0 skipped
+// CHECK: 10 proved, 1 failed, 0 skipped
 *)

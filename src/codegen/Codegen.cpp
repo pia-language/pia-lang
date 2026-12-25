@@ -1913,9 +1913,31 @@ struct ClosureStoreLowering : mlir::OpConversionPattern<ClosureStoreOp> {
         closureWords(rw, op, adaptor.getClosure());
     if (!words)
       return mlir::failure();
+    auto i64 = rw.getI64Type();
     auto ptr = mlir::LLVM::LLVMPointerType::get(rw.getContext());
-    storeWords(rw, loc, make<mlir::LLVM::IntToPtrOp>(rw, loc, ptr, env),
-               *words);
+    Value base = make<mlir::LLVM::IntToPtrOp>(rw, loc, ptr, env);
+    int64_t k = 0;
+    for (Value v : adaptor.getClosure()) {
+      Value at = bytesAfter(rw, loc, base, 8 * k);
+      auto m = mlir::dyn_cast<mlir::MemRefType>(v.getType());
+      // A fixed array is the lambda's own copy, in a frame that ends with
+      // the call: its elements go into the maker's array, whose address
+      // the closure keeps (#1746).
+      if (m && !m.isDynamicDim(0)) {
+        Value addr = make<mlir::LLVM::LoadOp>(rw, loc, i64, at);
+        Value n = make<mlir::arith::ConstantIndexOp>(rw, loc, m.getDimSize(0));
+        make<mlir::memref::CopyOp>(rw, loc, v, sliceAt(rw, loc, m, addr, n));
+        ++k;
+        continue;
+      }
+      make<mlir::LLVM::StoreOp>(rw, loc, (*words)[k], at);
+      ++k;
+      if (m) {
+        make<mlir::LLVM::StoreOp>(rw, loc, (*words)[k],
+                                  bytesAfter(rw, loc, base, 8 * k));
+        ++k;
+      }
+    }
     rw.eraseOp(op);
     return mlir::success();
   }
@@ -2585,6 +2607,18 @@ struct AbortLowering : mlir::OpConversionPattern<AbortOp> {
       if (auto i = mlir::dyn_cast_or_null<mlir::IntegerType>(c)) {
         results.push_back(
             make<mlir::arith::ConstantOp>(rw, loc, i, rw.getIntegerAttr(i, 0)));
+        continue;
+      }
+      // A record's buffer field (#1744): a slice of no elements, or an
+      // inline array of ones nobody reads.
+      if (auto m = mlir::dyn_cast_or_null<mlir::MemRefType>(c)) {
+        if (m.hasStaticShape() && m.getLayout().isIdentity()) {
+          results.push_back(make<mlir::memref::AllocaOp>(rw, loc, m));
+          continue;
+        }
+        auto none = mlir::MemRefType::get({0}, m.getElementType());
+        Value storage = make<mlir::memref::AllocaOp>(rw, loc, none);
+        results.push_back(make<mlir::memref::CastOp>(rw, loc, m, storage));
         continue;
       }
       // A record never made: zeros of its layout, before the trap.
@@ -4434,6 +4468,8 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
   // An array result becomes an output buffer its caller makes.
   if (mlir::failed(arrayResultsToBuffers(module)))
     return mlir::failure();
+  // An array a loop carries does not share the storage its steps clear.
+  giveCarriedArraysStorage(module);
 
   // A buffer whose elements are slices becomes a buffer of addresses and
   // one of lengths (ADR 0048, section 4).

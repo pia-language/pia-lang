@@ -143,5 +143,6 @@ Run the same command as in step 1, before and after, and compare `cost=`, `encod
 | an opaque spec of a record no longer holds after writing a spec-only field | an opaque spec of a record is a new term after any field write | re-assert it with `with` after the write, and add `p.heap = old p.heap` to mutators that leave the heap alone |
 | a client goal does not see an axiom | its trigger never matches: arithmetic in the trigger, or a converted parameter | trigger on plain terms of the caller's exact types |
 | a model proves axioms that say nothing | the sort's type has no value, so any axioms hold | piac checks this and reports it; give the sort a type with a value, or `@witness(e)` (ADR 0102) |
+| `the axiom 'T.a' can apply` fails | its `requires` never holds, so every model meets it and it says nothing | fix the `requires`, or give the model a value the axiom speaks of; to say that something never happens, write `ensures false` |
 | two theories cannot share a sort | not supported yet | theories that take theories as parameters are designed (ADR 0129) |
 | a false goal over theory axioms "gives up" instead of a counterexample | axioms over buffers run without MBQI, and a theory whose models are infinite has no finite counterexample | try the goal in the model (piac does for complete witnesses), or check it at small values in `pia repl` |

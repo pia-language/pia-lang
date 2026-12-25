@@ -225,6 +225,14 @@ struct TheoryCheck {
   std::vector<std::string> core;
 };
 
+// The values with which an axiom's `requires` holds, found by the check that
+// the axiom can apply (ADR 0102, section 2). `model` is empty for a theory
+// with no model in Pia.
+struct AxiomInstance {
+  std::string axiom, model;
+  std::vector<ModelValue> values;
+};
+
 struct Stats {
   unsigned goals = 0;        // selected goals
   // The SHA-256 of the manifest file written, sealed if it was; empty when
@@ -296,6 +304,9 @@ struct Stats {
   std::vector<std::pair<std::string, std::vector<std::string>>> triggers;
   // The consistency check of each trusted theory (ADR 0036).
   std::vector<TheoryCheck> theories;
+  // Where each axiom with a `requires` applies in its model (ADR 0102, section
+  // 2).
+  std::vector<AxiomInstance> axiomInstances;
 };
 
 // Whether a goal of this kind is written in a contract, rather than raised

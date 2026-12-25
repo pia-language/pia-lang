@@ -1,0 +1,87 @@
+(* A slice stored in an element of an `inout` buffer of slices lends that
+   buffer what the slice views, so the function must say so (#1716):
+   otherwise a slice of a caller's local array would outlive its frame.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+(* CHECK: stored_slice_errors.pia:[[@LINE+5]]:3: error: 'put' stores a value borrowed from 's' in 'l'; say so in its parameter, as in '(l : borrowed(s) inout mutable {{\[\[}}u8]])'
+*)
+let put (l : inout mutable [[u8]]) (s : [u8]) : unit
+  requires len l >= 1
+  ensures len l = old (len l)
+= l.[0] <- s
+
+(* In a buffer that a record's field holds.
+   CHECK: stored_slice_errors.pia:[[@LINE+4]]:27: error: 'put_field' stores a value borrowed from 's' in 'r'; say so in its parameter, as in '(r : borrowed(s) inout mutable list)'
+*)
+let list = type { ls : [[u8]]; n : u8 }
+let put_field (r : inout mutable list) (s : [u8]) : unit
+  requires len r.ls > 0 = r.ls.[0] <- s
+
+(* A buffer the caller lends for writing is the caller's too.
+   CHECK: stored_slice_errors.pia:[[@LINE+4]]:3: error: 'put_writable' stores a value borrowed from 's' in 'l'; say so in its parameter, as in '(l : borrowed(s) inout mutable {{\[\[}}u8]])'
+*)
+let put_writable (l : inout mutable [[u8]]) (s : inout mutable [u8]) : unit
+  requires len l >= 1
+= l.[0] <- s
+
+(* With the loan said, the caller cannot lend its own frame's buffer.
+   CHECK: stored_slice_errors.pia:[[@LINE+9]]:3: error: 'inner' stores in 'l' a value borrowed from 't', which ends with 'inner'; 'l' outlives it
+*)
+let put_said (l : borrowed(s) inout mutable [[u8]]) (s : [u8]) : unit
+  requires len l >= 1
+  ensures len l = old (len l)
+= l.[0] <- s
+
+let inner (l : inout mutable [[u8]]) : unit
+  requires len l >= 1 =
+  let t : mutable [u8; 4] = [1; 2; 3; 4] in
+  put_said l t
+
+(* An array of slices, and a slice read from its element, borrow what the
+   elements do.
+   CHECK: stored_slice_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: this value is borrowed from 'b', so it cannot outlive 'b', whose scope ends here
+*)
+let literal (k : u8) : [[u8]; 1]
+= let b : mutable [u8; 2] = [1; 1] in [b]
+
+(* CHECK: stored_slice_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: this value is borrowed from 'b', so it cannot outlive 'b', whose scope ends here
+*)
+let element (k : u8) : [u8]
+= let b : mutable [u8; 2] = [1; 1] in
+  let l : [[u8]; 1] = [b] in l.[0]
+
+(* CHECK: stored_slice_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: this value is borrowed from 'b', so it cannot outlive 'b', whose scope ends here
+*)
+let wrap (s : [u8]) : [[u8]; 1]
+= let l : [[u8]; 1] = [s] in l
+let wrapped (k : u8) : [[u8]; 1]
+= let b : mutable [u8; 2] = [1; 1] in wrap b
+
+(* A call that writes the buffer an element of its other argument views.
+   CHECK: stored_slice_errors.pia:[[@LINE+7]]:36: error: the arguments for 's' and 'l' of 'write' may share storage, and 's' may be written: a slice kept in an element of 'l' may view 'b'
+*)
+let write (l : [[u8]]) (s : inout mutable [u8]) : unit
+  requires len l > 0 && len s > 0
+= s.[0] <- 9
+let shared (k : u8) : unit
+= let b : mutable [u8; 2] = [1; 1] in
+  let l : [[u8]; 1] = [b] in write l b
+
+(* CHECK-NOT: error
+   A list may hold what its caller lent for as long. *)
+let outer (l : borrowed(s) inout mutable [[u8]]) (s : [u8]) : unit
+  requires len l >= 1
+= put_said l s
+
+(* A record whose element views the record's own buffer, passed to a call
+   that may write it.
+   CHECK: stored_slice_errors.pia:[[@LINE+8]]:28: error: 'r' of 'poke' may be written, and a slice kept in an element of 'r' may view one of its own buffers, which the callee takes to be apart
+*)
+let pair = type { data : [u8]; ls : [[u8]] }
+let poke (r : inout mutable pair) : unit
+  requires len r.data > 0
+= r.data.[0] <- 9
+let own (r : inout mutable pair) : unit
+  requires len r.data > 0 && len r.ls > 0
+= r.ls.[0] <- r.data; poke r
