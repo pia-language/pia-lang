@@ -71,6 +71,9 @@
 //                                   of deciding them with FPL (ADR 0020)
 //   piac --presburger-check ...     solve the goals FPL proves with Z3 as
 //                                   well, failing any Z3 refutes (tests)
+//   piac --check-goal-keys ...      with --proof-cache, encode the goals
+//                                   whose keys find a proof as well, failing
+//                                   any whose query is another one (tests)
 //   piac --verify-stats ...         print a summary of the proof work, and
 //                                   how long it took, to stderr; with
 //                                   theories, each axiom's triggers and the
@@ -204,6 +207,7 @@
 #include "cert/Advisory.h"
 #include "cert/Certificate.h"
 #include "codegen/Codegen.h"
+#include "codegen/ExecutableContracts.h"
 #include "codegen/Lowerings.h"
 #include "comptime/Comptime.h"
 #include "dialect/PiaDialect.h"
@@ -212,7 +216,10 @@
 #include "irgen/IRGen.h"
 #include "irgen/Target.h"
 #include "irgen/Theories.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Parser/Parser.h"
@@ -251,6 +258,7 @@ int usage() {
          "             [--proof-cache=<dir>] [--proofs=<dir> [--goals=<dir>]] "
          "[--slice | --no-slice] "
          "[--no-int-blast] [--no-presburger] [--presburger-check] "
+         "[--check-goal-keys] "
          "[--verify-stats] [--stats=<file>] [--trust-report [--why]] "
          "[--check-vacuity]\n"
          "             [--explain-overloads=<file:line>]\n"
@@ -816,7 +824,7 @@ void printStats(const pia::verify::Stats &st) {
             << " intblast=" << st.intBlasted << " presburger=" << st.presburger
             << " clauses=" << st.clauses << " cached_cost=" << st.cachedCost
             << " cached_clauses=" << st.cachedClauses
-            << " signed=" << st.signedVerdicts << "\n";
+            << " signed=" << st.signedVerdicts << " keyed=" << st.keyed << "\n";
   // Theories (ADR 0036): each axiom's triggers. Their own prefix keeps the
   // line above the only `verify-stats:` line.
   // --check-vacuity's extra queries, on a line of their own.
@@ -1294,6 +1302,7 @@ void recordVerify(const pia::verify::Stats &st) {
   stats::count("goals", st.goals);
   stats::count("solved", st.solved);
   stats::count("cached", st.cached);
+  stats::count("keyed", st.keyed);
   stats::count("solver_cost", st.cost);
   stats::count("encode_ms", static_cast<uint64_t>(st.encodeMs));
   stats::count("solve_ms", static_cast<uint64_t>(st.solveMs));
@@ -1349,6 +1358,13 @@ int generateCode(mlir::ModuleOp module, const std::string &mode,
   pia::verify::classifyTrust(module, outcomes);
   if (!checkExportMarks(module))
     return 1;
+  if (options.executed) {
+    module.getContext()
+        ->loadDialect<mlir::arith::ArithDialect, mlir::func::FuncDialect,
+                      mlir::memref::MemRefDialect, mlir::scf::SCFDialect>();
+    if (mlir::failed(pia::codegen::executeContracts(module, *options.executed)))
+      return 1;
+  }
   pia::codegen::resolveFacts(module, options.trustedFacts);
   std::vector<pia::cert::TrustedFact> usedTrusted = trustedFactsUsed(module);
   pia::codegen::eraseContracts(module);
@@ -2175,6 +2191,7 @@ int main(int argc, char **argv) {
   bool intBlast = true; // --no-int-blast turns it off (ADR 0066)
   bool presburger = true;       // --no-presburger turns it off (ADR 0020)
   bool presburgerCheck = false; // --presburger-check: Z3 checks FPL's proofs
+  bool checkGoalKeys = false;   // --check-goal-keys: encode what they find too
   bool verifyStats = false;
   bool checkVacuity = false;
   bool trustReport = false;
@@ -2310,6 +2327,7 @@ int main(int argc, char **argv) {
       {"--no-int-blast", set(intBlast, false)},
       {"--no-presburger", set(presburger, false)},
       {"--presburger-check", set(presburgerCheck)},
+      {"--check-goal-keys", set(checkGoalKeys)},
       {"--verify-stats", set(verifyStats)},
       {"--check-vacuity", act([&] { verify = checkVacuity = true; })},
       {"--trust-report", set(trustReport)},
@@ -2961,6 +2979,7 @@ int main(int argc, char **argv) {
       options.intBlast = intBlast;
       options.presburger = presburger;
       options.presburgerCheck = presburgerCheck;
+      options.checkGoalKeys = checkGoalKeys;
       options.only = verifyOnly;
       options.checkVacuity = checkVacuity;
       // A build that optimises drops the match arms and error handlers a
@@ -3097,6 +3116,7 @@ int main(int argc, char **argv) {
         stats.skipped += s2.skipped;
         stats.solved += s2.solved;
         stats.cached += s2.cached;
+        stats.keyed += s2.keyed;
         stats.intBlasted += s2.intBlasted;
         stats.opaque += s2.opaque;
         stats.presburger += s2.presburger;
@@ -3200,8 +3220,16 @@ int main(int argc, char **argv) {
           return pia::testmode::run(
               runCases, test, file,
               [&](const std::string &path) {
-                return generateCode(*module, "--emit=obj", path, cg, options,
-                                    lower, outcomes, stats, allowUnproved);
+                pia::codegen::ExecutedContracts executed;
+                cg.executed = &executed;
+                int rc = generateCode(*module, "--emit=obj", path, cg, options,
+                                      lower, outcomes, stats, allowUnproved);
+                cg.executed = nullptr;
+                for (const pia::codegen::NotRunnable &n : executed.notRunnable)
+                  pia::testmode::leaveOut(runCases, n.function, n.why);
+                for (const auto &[caller, clauses] : executed.clauses)
+                  pia::testmode::settleClauses(runCases, caller, clauses);
+                return rc;
               },
               llvm::outs(), llvm::errs());
         }

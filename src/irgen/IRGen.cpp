@@ -963,6 +963,11 @@ class Gen {
     if (lookup(name)) what = "a local of the same name";
     else if (ownFunction(name))
       what = cat("the function '", name, "'");
+    // The program's own constants and types are not in scope in imported
+    // code, whose module names its own with their path.
+    else if (!adlModule_.empty() && adlModule_ != moduleName_ &&
+             !types_.builtin(name) && !sema::isCoreBuiltin(name))
+      return true;
     else if (consts_.count(name))
       what = cat("the constant '", name, "'");
     else if (embeds_.count(name))
@@ -3330,6 +3335,12 @@ class Gen {
       if (c->kind != NodeKind::Ensures) continue;
       R p = genPredicate(*c->kids[0]);
       if (!p) return;
+      // The caller of a run case checks its ensures by running (ADR 0101,
+      // section 3).
+      if (llvm::is_contained(options_.entryPoints, name)) {
+        create<contract::CheckOp>(loc(*c), p->value);
+        continue;
+      }
       create<contract::EnsuresOp>(loc(*c), p->value);
     }
     // A bound with `old` is read here, where the parameters hold their
@@ -3605,6 +3616,35 @@ class Gen {
 
   // Whether a call of `sig` is itself an event on `counter`: every call of
   // code is one on `calls`, and a call of `f` one on `f`.
+  // The one call a generated wrapper makes is the call of the wrapper.
+  bool isWrapper(const std::string &symbol) const {
+    if (wrappers_.count(symbol) || proxies_.count(symbol) ||
+        llvm::StringRef(symbol).ends_with(".contract"))
+      return true;
+    auto sig = sigs_.find(symbol);
+    return sig != sigs_.end() && sig->second.item &&
+           (hasFlag(*sig->second.item, "box_forward") ||
+            hasFlag(*sig->second.item, "box_thunk"));
+  }
+
+  // A function whose one call is trusted to meet the bound it states: a
+  // proxy, through a reference or a box, or what forwards to one. Codegen
+  // inlines it, so its caller's frame holds its own.
+  bool isTransparent(const std::string &symbol) const {
+    if (proxies_.count(symbol))
+      return true;
+    auto sig = sigs_.find(symbol);
+    return sig != sigs_.end() && sig->second.item &&
+           (hasFlag(*sig->second.item, "box_op") ||
+            hasFlag(*sig->second.item, "box_forward"));
+  }
+
+  // Whether `f`'s calls go to code its caller does not see: through a
+  // function reference, or through a box.
+  static bool callsThrough(mlir::Operation *op) {
+    return mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op);
+  }
+
   static bool isEvent(const sema::FuncSig &sig, const std::string &counter) {
     if (counter == "calls")
       return true;
@@ -3621,7 +3661,7 @@ class Gen {
     r.walk([&](mlir::Operation *op) {
       if (found)
         return mlir::WalkResult::interrupt();
-      if (mlir::isa<mlir::func::CallIndirectOp>(op)) {
+      if (callsThrough(op)) {
         found = true;
         return mlir::WalkResult::interrupt();
       }
@@ -3692,7 +3732,8 @@ class Gen {
     if (!provesContract()) {
       f->setAttr("pia.stack_limit", b_.getI64IntegerAttr(n));
       f->setAttr("pia.stack_where", mlir::LocationAttr(loc(clause)));
-      stackLimits_.emplace_back(costSymbol_, &clause);
+      if (!isTransparent(costSymbol_))
+        stackLimits_.emplace_back(costSymbol_, &clause);
     }
     Counter k;
     k.name = clause.text;
@@ -3771,6 +3812,8 @@ class Gen {
   // `below` where it makes a call, fit.
   void genStackGoal(const Counter &k, Location l, Value below,
                     const std::string &where) {
+    if (isTransparent(costSymbol_))
+      return;
     Value depth = below;
     if (!provesContract()) {
       depth = stackConstant(l, costSymbol_ + ".frame");
@@ -3872,8 +3915,16 @@ class Gen {
     f.getBody().walk([&](mlir::Operation *op) {
       if (op->hasAttr("pia.in_contract"))
         return mlir::WalkResult::advance();
-      if (mlir::isa<mlir::func::CallIndirectOp>(op)) {
-        why = "calls through a function reference, whose stack nothing bounds";
+      if (callsThrough(op)) {
+        why = mlir::isa<BoxDropOp>(op)
+                  ? "drops what a box holds; its concept can state a bound, "
+                    "as in 'let drop : (x : moved t) -> unit costs stack <= "
+                    "128'"
+              : mlir::isa<BoxCallOp>(op)
+                  ? "calls what a box holds, whose concept states no bound on "
+                    "the stack"
+                  : "calls through a function reference, whose type states no "
+                    "bound on the stack";
         ok = false;
         return mlir::WalkResult::interrupt();
       }
@@ -3958,6 +4009,20 @@ class Gen {
     });
     for (mlir::Operation *op : dead)
       op->erase();
+    // What a proxy states is not its own depth but its indirect call's,
+    // which the object is told (StackCheck.h).
+    for (auto f : module_.getOps<mlir::func::FuncOp>()) {
+      if (!isTransparent(f.getSymName().str()) ||
+          (!f->hasAttr("pia.stack_limit") && !f->hasAttr("pia.stack_bound")))
+        continue;
+      if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_limit"))
+        f->setAttr("pia.stack_through", n);
+      else
+        f->setAttr("pia.stack_through", b_.getI64IntegerAttr(-1));
+      f->removeAttr("pia.stack_limit");
+      f->removeAttr("pia.stack_bound");
+      f->removeAttr("pia.stack_where");
+    }
     for (const auto &[symbol, clause] : stackLimits_) {
       std::set<std::string> visiting;
       std::string why;
@@ -4121,8 +4186,7 @@ class Gen {
       }
       // The proof that a function honours a requirement's bound calls it
       // once, and that call is the requirement's, not an event of its own.
-      if (isEvent(sig, k.name) &&
-          !llvm::StringRef(costSymbol_).ends_with(".contract"))
+      if (isEvent(sig, k.name) && !isWrapper(costSymbol_))
         // `1 + bound`, in the order bounds write it (`sadd 1 (...)`).
         part = costSadd_ ? addCost(l, counterConst(l, 1), part)
                          : addCost(l, part, counterConst(l, 1));
@@ -4132,6 +4196,13 @@ class Gen {
   }
 
   std::string sourceName(const std::string &symbol) {
+    // A proxy, `borrowed#op@call` or `op.raw#op@f.pia:6:20`, is the
+    // reference or the type it is made for.
+    if (proxies_.count(symbol)) {
+      llvm::StringRef s = llvm::StringRef(symbol).split('@').first;
+      s.consume_front("borrowed#");
+      return s.split(".raw#").first.str();
+    }
     auto it = sigs_.find(symbol);
     return it != sigs_.end() && it->second.item ? it->second.source() : symbol;
   }
@@ -4673,6 +4744,17 @@ class Gen {
             return e;
           total = satAdd(total, std::max(*t, *e));
           continue;
+        }
+        if (callsThrough(&op)) {
+          why = mlir::isa<BoxDropOp>(op)
+                    ? "drops what a box holds; its concept can state a bound, "
+                      "as in 'let drop : (x : moved t) -> unit costs calls <= "
+                      "2'"
+                : mlir::isa<BoxCallOp>(op)
+                    ? "calls what a box holds; its concept can state a bound"
+                    : "calls through a function reference; its type can state "
+                      "a bound, as in 'x -> y costs calls <= 2'";
+          return std::nullopt;
         }
         if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
           std::string g = call.getCallee().str();
@@ -5987,6 +6069,8 @@ class Gen {
         return lic->field;
       return t;
     };
+    markOperand(lhs);
+    markOperand(rhs);
     if ((isLiteral(lhs) && !isLiteral(rhs)) ||
         (isLiteral(lhs) && suffixed(rhs) && !suffixed(lhs))) {
       R r = genExpr(rhs, expected);
@@ -5994,7 +6078,7 @@ class Gen {
       r = throughRef(rhs, *r);
       if (!r)
         return std::nullopt;
-      R l = genExpr(lhs, exactBeside(lhs, litType(r->type)));
+      R l = genExpr(lhs, exactBeside(lhs, litType(r->type), isArith(op)));
       if (!l) return std::nullopt;
       return std::make_pair(*l, *r);
     }
@@ -6025,7 +6109,70 @@ class Gen {
       if (const sema::FuncSig *sig = recordOpSig(op, rt))
         if (sig->params.size() == 2)
           want = sig->params[1].type;
-    return exactBeside(rhs, want);
+    return exactBeside(rhs, want, isArith(op));
+  }
+
+  // Notes that `n` is an operand, whose value an operator takes: arithmetic
+  // there need not have the type its context expects (exactArithType).
+  void markOperand(const Node &n) { operands_.insert(&n); }
+
+  // Whether `t` is a range type narrower than the machine integer that
+  // stores it, such as int{0..99}, rather than a machine type.
+  static bool isRangeTyped(Type t) {
+    auto it = mlir::dyn_cast_or_null<IntType>(t);
+    if (!it)
+      return false;
+    unsigned w = it.getStorageWidth();
+    llvm::APInt lo = widen(it.getLo()), hi = widen(it.getHi());
+    if (it.isSigned())
+      return lo != llvm::APInt::getSignedMinValue(w).sext(kWidth) ||
+             hi != llvm::APInt::getSignedMaxValue(w).sext(kWidth);
+    return !lo.isZero() || hi != llvm::APInt::getMaxValue(w).zext(kWidth);
+  }
+
+  // Whether arithmetic here on a value of a range type has the exact range
+  // of its result (#151): code whose overflow is a goal. A contract's
+  // arithmetic is exact already, and `wrap`, `saturate` and `trap` act at
+  // the range they are written on.
+  bool exactRanges() const {
+    return !contract_ && !ghost_ && arithMode() == OverflowMode::proof;
+  }
+
+  // The type of `n`, `a op c` on values of integer types `a` and `c` at
+  // least one of which is a range type: the exact range of its result, so
+  // `x - 1` with `x : int{1..64}` is an int{0..63}. It is cut to 64 bits,
+  // unsigned unless an operand or the type `expected` can be negative, and
+  // the goal that the operation does not overflow then says the rest. None
+  // where neither is a range type, or where the value goes to a place of
+  // type `expected`, rather than into another operator, and that type holds
+  // both operands: the arithmetic then happens at the type written.
+  Type exactArithType(const Node &n, llvm::StringRef mnemonic, IntType a,
+                      IntType c, Type expected, unsigned shiftWidth = 0) {
+    if (!exactRanges() || (!isRangeTyped(a) && !isRangeTyped(c)))
+      return {};
+    auto want = mlir::dyn_cast_or_null<IntType>(expected);
+    if (want && !operands_.count(&n) && join(join(a, c), want) == want)
+      return {};
+    auto exact = exactArithRange(mnemonic, a.getLo(), a.getHi(), c.getLo(),
+                                 c.getHi(), shiftWidth);
+    if (!exact)
+      return {};
+    bool isSigned = a.isSigned() || c.isSigned() || (want && want.isSigned());
+    return within64(exact->first, exact->second, isSigned);
+  }
+
+  // [lo, hi] cut to the values of i64, or of u64; none if it has none.
+  Type within64(const llvm::APInt &lo, const llvm::APInt &hi, bool isSigned) {
+    unsigned w = lo.getBitWidth();
+    llvm::APInt least = isSigned ? llvm::APInt::getSignedMinValue(64).sext(w)
+                                 : llvm::APInt(w, 0);
+    llvm::APInt most = isSigned ? llvm::APInt::getSignedMaxValue(64).sext(w)
+                                : llvm::APInt::getMaxValue(64).zext(w);
+    llvm::APInt l = lo.slt(least) ? least : lo;
+    llvm::APInt h = hi.sgt(most) ? most : hi;
+    if (l.sgt(h))
+      return {};
+    return IntType::get(&ctx_, widen(l), widen(h));
   }
 
   // The type a literal beside a value of type `t` takes. In a contract,
@@ -6034,7 +6181,18 @@ class Gen {
   // `result` mean what they say (#934); the other side then joins `int`.
   // A literal that fits keeps `t`, so ordinary contracts keep their
   // encoding.
-  Type exactBeside(const Node &lit, Type t) {
+  //
+  // In code, a literal beside a value of a range type has its own value's
+  // range where it does not fit `t`, so `x < 200` with `x : int{0..99}`
+  // compares, and as an operand of arithmetic whose type is exact
+  // (`arith`), so `x - 1` has the range it says (#151).
+  Type exactBeside(const Node &lit, Type t, bool arith = false) {
+    if (!contract_ && !ghost_ && isRangeTyped(t))
+      if (std::optional<llvm::APInt> v = unsuffixedInt(lit))
+        if (!mlir::cast<IntType>(t).contains(*v) || (arith && exactRanges()))
+          if (within64(*v, *v, v->isNegative()) &&
+              (v->isNegative() || v->getActiveBits() <= 64))
+            return IntType::get(&ctx_, *v, *v);
     if (!contract_ || !mlir::isa_and_nonnull<IntType>(t))
       return t;
     bool neg = lit.kind == NodeKind::Neg && lit.kids.size() == 1;
@@ -6256,6 +6414,7 @@ class Gen {
         break;
       lent_.erase(outer.lhs);
       writable_.erase(outer.lhs);
+      markOperand(*outer.lhs);
       spine.push_back({outer.lhs, p->op, p->lhs, p->rhs, inner});
     }
     const Link &first = spine.back();
@@ -6277,6 +6436,7 @@ class Gen {
                                "of that type (ADR 0041)"));
       noteLenders(below, *v);
       const Link &link = spine[i];
+      markOperand(*link.rhs);
       R r = genExpr(*link.rhs, rhsType(*v, *link.rhs, link.op));
       if (!r)
         return r;
@@ -6321,6 +6481,24 @@ class Gen {
     // the context expects; the amount keeps its own type.
     if (isShift(op))
       return genShift(n, op, lhs, rhs, lhsNode, expected);
+    if (op != "+|" && op != "-|")
+      if (auto lt = mlir::dyn_cast<IntType>(lhs.type))
+        if (auto rt = mlir::dyn_cast<IntType>(rhs.type))
+          if (Type t = exactArithType(n, arithMnemonic(op), lt, rt, expected))
+            return TV{createArith(loc(n), op, t, lhs.value, rhs.value), t};
+    // A literal that does not fit the range it is beside has nothing to
+    // wrap, saturate or trap at unless the context gives a type.
+    if (!contract_ && !ghost_ && arithMode() != OverflowMode::proof &&
+        !expected)
+      for (auto [lit, other] :
+           {std::pair{&lhsNode, rhs.type}, std::pair{&rhsNode, lhs.type}})
+        if (std::optional<llvm::APInt> v = literalValue(*lit);
+            v && isRangeTyped(other) &&
+            !mlir::cast<IntType>(other).contains(*v))
+          return fail(*lit, cat(llvm::toString(*v, 10, true),
+                                " does not fit in ", typeName(other),
+                                ", where this arithmetic happens; give the "
+                                "result a type, as in 'let y : u32 = ...'"));
     if (auto want = mlir::dyn_cast_or_null<IntType>(expected)) {
       auto lt = mlir::dyn_cast<IntType>(lhs.type);
       auto rt = mlir::dyn_cast<IntType>(rhs.type);
@@ -6339,7 +6517,25 @@ class Gen {
       return std::nullopt;
     Value a = u->first.value, c = u->second.value;
     Type t = u->first.type;
-    Location l = loc(n);
+    return TV{createArith(loc(n), op, t, a, c), t};
+  }
+
+  static llvm::StringRef arithMnemonic(const std::string &op) {
+    return op == "+"    ? "add"
+           : op == "-"  ? "sub"
+           : op == "*"  ? "mul"
+           : op == "/"  ? "div"
+           : op == "&"  ? "band"
+           : op == "|"  ? "bor"
+           : op == "^"  ? "bxor"
+           : op == "<<" ? "shl"
+           : op == ">>" ? "shr"
+                        : "rem";
+  }
+
+  // `a op c` as a value of type `t`, in the overflow mode written here.
+  Value createArith(Location l, const std::string &op, Type t, Value a,
+                    Value c) {
     OverflowMode m =
         op == "+|" || op == "-|" ? OverflowMode::saturate : arithMode();
     auto mode = OverflowModeAttr::get(&ctx_, m);
@@ -6358,9 +6554,13 @@ class Gen {
       v = create<BOrOp>(l, t, a, c, mode);
     else if (op == "^")
       v = create<BXorOp>(l, t, a, c, mode);
+    else if (op == "<<")
+      v = create<ShlOp>(l, t, a, c, mode);
+    else if (op == ">>")
+      v = create<ShrOp>(l, t, a, c, mode);
     else
       v = create<RemOp>(l, t, a, c, mode);
-    return TV{v, t};
+    return v;
   }
 
   // --- floats (M11; ADR 0004, ADR 0012) ----------------------------------
@@ -6779,6 +6979,30 @@ class Gen {
     if (!lt || !rt)
       return fail(n, cat("'", op, "' needs integer operands, found ",
                          typeName(lhs.type), " and ", typeName(rhs.type)));
+    // A range type's shift has the exact range of its result, as its other
+    // arithmetic does (#151). The amount must be below the width of the
+    // value shifted, so that value is widened to what the context expects,
+    // and then to hold every amount its type allows, up to 64 bits: `1 << k`
+    // with `k : int{0..31}` shifts 32 bits.
+    if (isRangeTyped(lt)) {
+      auto want = mlir::dyn_cast_or_null<IntType>(expected);
+      IntType wide = want ? join(lt, want) : lt;
+      if (llvm::APInt most = widen(rt.getHi());
+          most.sge(wide.getStorageWidth())) {
+        uint64_t bits =
+            most.sge(64) ? 64 : llvm::PowerOf2Ceil(most.getZExtValue() + 1);
+        wide = join(wide, mlir::cast<IntType>(types_.builtin(
+                              cat(wide.isSigned() ? "i" : "u", bits))));
+      }
+      auto mnemonic = arithMnemonic(op);
+      if (Type t = exactArithType(n, mnemonic, lt, rt, expected,
+                                  wide.getStorageWidth())) {
+        R l2 = coerce(lhs, wide, lhsNode);
+        if (!l2)
+          return std::nullopt;
+        return TV{createArith(loc(n), op, t, l2->value, rhs.value), t};
+      }
+    }
     if (auto want = mlir::dyn_cast_or_null<IntType>(expected)) {
       IntType j = join(lt, want);
       R l2 = coerce(lhs, j, lhsNode);
@@ -6786,12 +7010,7 @@ class Gen {
       lhs = *l2;
       lt = j;
     }
-    auto mode = OverflowModeAttr::get(&ctx_, arithMode());
-    Value v = op == "<<" ? Value(create<ShlOp>(loc(n), lt, lhs.value,
-                                               rhs.value, mode))
-                         : Value(create<ShrOp>(loc(n), lt, lhs.value,
-                                               rhs.value, mode));
-    return TV{v, lt};
+    return TV{createArith(loc(n), op, lt, lhs.value, rhs.value), lt};
   }
 
   // The instance of the generic that owns constructor `name`, when the
@@ -8653,6 +8872,7 @@ class Gen {
       if (!lit) return fail(operand, "invalid integer literal");
       return genIntConst(n, -lit->value, lit->suffix, expected);
     }
+    markOperand(operand);
     R v = genExpr(operand, expected);
     if (!v) return v;
     // IEEE negation flips the sign, so -0.0 and 0.0 differ and it is exact.
@@ -8674,11 +8894,20 @@ class Gen {
     if (!t)
       return fail(
           n, cat("'-' needs an integer or a float, found ", typeName(v->type)));
-    Value zero = create<ConstantOp>(
-        loc(n), t, b_.getIntegerAttr(b_.getIntegerType(kWidth), 0));
+    // The negation of a range type's value has the exact range too (#151).
+    if (exactRanges() && isRangeTyped(t))
+      if (Type nt = within64(-widen(t.getHi()), -widen(t.getLo()), true)) {
+        Type none =
+            IntType::get(&ctx_, llvm::APInt(kWidth, 0), llvm::APInt(kWidth, 0));
+        Value z = create<ConstantOp>(
+            loc(n), none, b_.getIntegerAttr(b_.getIntegerType(kWidth), 0));
+        return TV{createArith(loc(n), "-", nt, z, v->value), nt};
+      }
     if (!t.contains(llvm::APInt(kWidth, 0)))
       return fail(n, cat("cannot negate a value of ", typeName(t),
                          ", whose range does not include 0"));
+    Value zero = create<ConstantOp>(
+        loc(n), t, b_.getIntegerAttr(b_.getIntegerType(kWidth), 0));
     Value r = create<SubOp>(loc(n), t, zero, v->value,
                             OverflowModeAttr::get(&ctx_, arithMode()));
     return TV{r, t};
@@ -8736,6 +8965,10 @@ class Gen {
     llvm::APInt magnitude = negative ? -bound : bound;
     auto lit = syntax::makeNode(NodeKind::IntLit, n.loc,
                                 llvm::toString(magnitude, 10, false));
+    // Beside a range type, the bound has its own value's range, as a
+    // literal has: `x + max u8` with `x : int{0..99}` (#151).
+    if (operands_.count(&n) && !contract_ && !ghost_ && isRangeTyped(expected))
+      expected = IntType::get(&ctx_, bound, bound);
     if (!negative)
       return genExpr(*keep(std::move(lit)), expected);
     auto neg = syntax::makeNode(NodeKind::Neg, n.loc);
@@ -9026,6 +9259,13 @@ class Gen {
 
   R genApply(const Node &n, Type expected) {
     if (n.flags == "drop") return genDrop(n);
+    // `drop x` in an instance at a type with no drop, which its concept's
+    // `drop` allows.
+    if (const Node &f = *n.kids[0];
+        inInstance_ && n.kids.size() == 2 && f.kind == NodeKind::Name &&
+        f.text == "drop" && n.kids[1]->kind == NodeKind::Name)
+      if (BindingPtr b = lookup(n.kids[1]->text); b && dropsNothing(b->type))
+        return unit();
     if (n.flags == "region") return genRegion(n, expected);
     if (std::optional<R> b = genTypeBound(n, expected))
       return *b;
@@ -10788,7 +11028,10 @@ class Gen {
                              std::optional<syntax::SourceLoc> at = std::nullopt) {
     if (!arrow.contracts) return;
     for (const NodePtr &c : arrow.contracts->kids) {
-      if (c->kind != kind) continue;
+      // Its cost bounds go with what it ensures.
+      if (c->kind != kind &&
+          !(kind == NodeKind::Ensures && c->kind == NodeKind::Costs))
+        continue;
       NodePtr copy = syntax::clone(*c);
       if (at) relocateTree(*copy, *at);
       renameNames(*copy, rename, nullptr);
@@ -11442,6 +11685,7 @@ class Gen {
     sigs_.emplace(symbol, std::move(sig));
     overloads_[symbol].push_back(symbol);
     pendingInstances_.push_back(symbol);
+    wrappers_.insert(symbol);
     return symbol;
   }
 
@@ -11503,6 +11747,7 @@ class Gen {
     sigs_.emplace(symbol, std::move(sig));
     overloads_[symbol].push_back(symbol);
     pendingInstances_.push_back(symbol);
+    wrappers_.insert(symbol);
     return symbol;
   }
 
@@ -14084,6 +14329,24 @@ class Gen {
     return false;
   }
 
+  bool dropsNothing(const Node &req, llvm::ArrayRef<Type> ptypes,
+                    llvm::ArrayRef<std::string> mods, Type result) {
+    return req.text == "drop" && ptypes.size() == 1 && mods[0] == "moved" &&
+           isUnit(result) && dropsNothing(ptypes[0]);
+  }
+
+  // Whether a `t` may go out of scope and nothing in it has a drop, a
+  // variant's payloads included.
+  bool dropsNothing(Type t) {
+    if (isLinear(t) || hasDrop(t))
+      return false;
+    if (auto rt = mlir::dyn_cast<RecordType>(t))
+      for (auto [j, ft] : llvm::enumerate(rt.getFieldTypes()))
+        if (!rt.isSpecField(j) && !rt.isLentField(j) && !dropsNothing(ft))
+          return false;
+    return true;
+  }
+
   // Why no function meets the requirement `r`, a `let name : type`
   // contracts item of a concept or an interface, or nothing when one does:
   // a function with that name, exactly that type and modifiers, and a
@@ -14164,6 +14427,10 @@ class Gen {
         continue;
       found = genericMeeting(*cand, ptypes, mods, result);
     }
+    // Dropping a value of a type with no drop does nothing, so such a type
+    // meets a concept's `drop` (genApply makes the call nothing).
+    if (!found && !strict && dropsNothing(*r, ptypes, mods, result))
+      return std::nullopt;
     if (!found)
       return cat("no function '", spelled, "'");
     // A parameter the concept's requirements only read lends nothing to
@@ -14648,8 +14915,9 @@ class Gen {
   // --- modules (ADR 0039) ---------------------------------------------
 
   // Checks that the operating system can start `main` (#547): it takes
-  // nothing or the command line, gives an exit status, and asks nothing of
-  // a caller, since no Pia code calls it to prove a `requires` (#1691).
+  // nothing, or the command line and perhaps the environment, gives an exit
+  // status, and asks nothing of a caller, since no Pia code calls it to prove a
+  // `requires` (#1691).
   void checkMain(const sema::FuncSig &sig) {
     if (!sig.item)
       return;
@@ -14665,11 +14933,13 @@ class Gen {
                      "'main' cannot have a 'requires': the operating system "
                      "starts it, and nothing proves the condition there; "
                      "test it in the body");
-    if (!sig.params.empty() &&
-        (sig.params.size() != 1 || !isCommandLine(sig.params[0])))
-      diags_.error(sig.params[0].loc,
-                   "'main' takes nothing, or the command line as one "
-                   "read-only parameter, 'main (args : [[u8]])'");
+    for (auto [i, p] : llvm::enumerate(sig.params))
+      if (i >= 2 || !isStrings(p)) {
+        diags_.error(p.loc, "'main' takes nothing, or the command line and "
+                            "then the environment as read-only parameters, "
+                            "'main (args : [[u8]]) (env : [[u8]])'");
+        break;
+      }
     checkExitStatus(sig);
   }
 
@@ -14682,9 +14952,10 @@ class Gen {
                    "'unit' or an integer that fits in 'i32', such as 'u8'");
   }
 
-  // Whether a parameter of `main` can hold the command line: a slice of
-  // byte slices that the function only reads for the length of the call.
-  static bool isCommandLine(const sema::Param &p) {
+  // Whether a parameter of `main` can hold the command line or the
+  // environment: a slice of byte slices that the function only reads for
+  // the length of the call.
+  static bool isStrings(const sema::Param &p) {
     auto args = mlir::dyn_cast_or_null<SliceType>(p.type);
     auto arg =
         args ? mlir::dyn_cast<SliceType>(args.getElementType()) : SliceType();
@@ -19504,6 +19775,21 @@ class Gen {
     return false;
   }
 
+  // Whether a foreign function's parameter is a list of C strings: a slice
+  // of byte slices the function only reads, which C gets as an array of
+  // their addresses with `NULL` after the last, as `execve` takes argv.
+  static bool isStringList(const sema::Param &p) {
+    auto list = mlir::dyn_cast<SliceType>(p.type);
+    auto text =
+        list ? mlir::dyn_cast<SliceType>(list.getElementType()) : SliceType();
+    auto byte =
+        text ? mlir::dyn_cast<IntType>(text.getElementType()) : IntType();
+    return byte && byte.getLo() == 0 && byte.getHi() == 255 &&
+           p.modifiers.find("mutable") == std::string::npos &&
+           p.modifiers.find("out") == std::string::npos &&
+           p.modifiers.find("moved") == std::string::npos;
+  }
+
   // The payload of the constructor that holds the reference in an
   // `option` of one, from the variant down to the reference: each record
   // type and the name of its one field.
@@ -19574,9 +19860,10 @@ class Gen {
     if (length_)
       return genForeignSlice(body, symbol, sig, entry);
     for (const sema::Param &p : sig.params)
-      if (!foreignType(p.type)) {
+      if (!foreignType(p.type) && !isStringList(p)) {
         diags_.error(p.loc, cat("a foreign function takes integers, floats, "
-                                "bools and buffers of integers or floats for "
+                                "bools, buffers of integers or floats and "
+                                "read-only lists of strings, '[[u8]]', for "
                                 "now, but '",
                                 p.name, "' has type ", typeName(p.type)));
         return std::nullopt;
@@ -19609,6 +19896,10 @@ class Gen {
     if (!isUnit(sig.result))
       results.push_back(raw(sig.result));
     llvm::SmallVector<Value> args;
+    llvm::SmallVector<int64_t> stringLists;
+    for (auto [i, p] : llvm::enumerate(sig.params))
+      if (isStringList(p))
+        stringLists.push_back(int64_t(i));
     for (Value a : entry->getArguments()) {
       Type t = a.getType();
       if (std::optional<std::string> f = arrowField(t))
@@ -19629,6 +19920,8 @@ class Gen {
       args.push_back(a);
     }
     auto op = create<ForeignOp>(l, results, b_.getStringAttr(symbol), args);
+    if (!stringLists.empty())
+      op->setAttr("pia.string_lists", b_.getDenseI64ArrayAttr(stringLists));
     if (stackNode_)
       op->setAttr("pia.stack_extern", b_.getI64IntegerAttr(stack_));
     if (variadic_)
@@ -22087,6 +22380,18 @@ class Gen {
     R c = coerce(ops->second, j, hi);
     if (!a || !c) return std::nullopt;
     return std::make_pair(*a, *c);
+  }
+
+  // The value of `n` if it is a literal, as unsuffixedInt, or the bound of
+  // a type, `max u8`.
+  std::optional<llvm::APInt> literalValue(const Node &n) {
+    if (n.kind == NodeKind::Apply && n.kids.size() == 2 &&
+        boundName(*n.kids[0]) &&
+        (n.kids[0]->text == "min" || n.kids[0]->text == "max"))
+      if (auto t =
+              mlir::dyn_cast_or_null<IntType>(boundOperandType(*n.kids[1])))
+        return widen(n.kids[0]->text == "min" ? t.getLo() : t.getHi());
+    return unsuffixedInt(n);
   }
 
   // The value of `n` if it is an integer literal with no suffix, such as
@@ -27296,6 +27601,7 @@ class Gen {
     sigs_.emplace(symbol, std::move(sig));
     overloads_[symbol].push_back(symbol);
     pendingInstances_.push_back(symbol);
+    wrappers_.insert(symbol);
     if (proxy)
       proxies_.insert(symbol);
     return symbol;
@@ -28207,6 +28513,7 @@ class Gen {
   std::map<const Node *, std::vector<BindingPtr>> held_;
   std::map<std::string, BindingPtr> regionBindings_;  // per function
   std::set<const void *> lentTypes_;  // the types borrowed results borrow
+  llvm::DenseSet<const Node *> operands_; // see markOperand
   std::set<const Node *> writable_;    // borrowed buffers that may be written
   // The `let`s irgen makes, for a pattern's binders and the like, which
   // need no `mutable` to be written through (#1166).
@@ -28336,6 +28643,9 @@ class Gen {
   std::set<std::string> references_;
   // The functions calls through mutable references go to (ADR 0071).
   std::set<std::string> proxies_;
+  // Functions IRGen makes to check a function against a contract and call
+  // it: the one call each makes is the caller's own event, not another.
+  std::set<std::string> wrappers_;
   // The functions whose body reads a closure at an address, for borrowed
   // references (ADR 0071, section 4).
   std::set<std::string> closureUnpacks_, closureStores_;

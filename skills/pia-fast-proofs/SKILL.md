@@ -41,7 +41,7 @@ two.pia:7:3: proved: the postcondition holds [presburger]
 
 ## 2. Cache proved goals
 
-`--proof-cache=<dir>` keeps one file per proved goal, keyed by the SHA-256 of the Z3 version, the rlimit and the query. An unchanged query is not solved again. Since calls are encoded from contracts, editing a callee's *body* leaves its callers' queries, and so their cache entries, unchanged; editing its *contract* invalidates them. Failures are never cached, so a cached run can never hide a failure. If an advisory revokes your Z3 ([docs/advisories.md](../../docs/advisories.md)), piac warns and skips the cache: upgrade piac.
+`--proof-cache=<dir>` keeps one file per proved goal, keyed by the SHA-256 of the Z3 version, the rlimit and the query. An unchanged query is not solved again. Since calls are encoded from contracts, editing a callee's *body* leaves its callers' queries, and so their cache entries, unchanged; editing its *contract* invalidates them. A function that changed in nothing it reaches is not even encoded: `keyed=` in the statistics counts the cached goals found that way, and moving a function by some lines keeps them. Failures are never cached, so a cached run can never hide a failure. `--check-goal-keys` encodes the goals found that way as well and fails any whose query is not the one proved: a check of piac itself, for tests. If an advisory revokes your Z3 ([docs/advisories.md](../../docs/advisories.md)), piac warns and skips the cache: upgrade piac.
 
 A second run of an unchanged file answers from the cache (here on a two-function file):
 

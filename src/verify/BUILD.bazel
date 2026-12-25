@@ -8,11 +8,13 @@ cc_library(
     name = "verify",
     srcs = [
         "Accesses.cpp",
+        "GoalKey.cpp",
         "Reindex.cpp",
         "Verifier.cpp",
     ],
     hdrs = [
         "Accesses.h",
+        "GoalKey.h",
         "Reindex.h",
         "Verifier.h",
     ],
@@ -30,6 +32,7 @@ cc_library(
         "//src/sign",
         "//src/transforms",
         "//tools/pia-solve:signature",
+        "@llvm-project//llvm:Object",
         "@llvm-project//llvm:Support",
         "@llvm-project//mlir:ArithDialect",
         "@llvm-project//mlir:FuncDialect",

@@ -49,6 +49,7 @@ cc_library(
     strip_include_prefix = "/src",
     visibility = ["//visibility:public"],
     deps = [
+        ":executable_contracts",
         "//src/cert",
         "//src/dialect",
         "//src/gpu",
@@ -128,5 +129,30 @@ cc_library(
         "@llvm-project//mlir:VectorToLLVM",
         "@llvm-project//mlir:VectorToSCF",
         "@llvm-project//mlir:VectorTransforms",
+    ],
+)
+
+# Contracts as code in a test build (ADR 0101, section 3). Its own library,
+# so pia-opt runs the pass without LLVM's code generators.
+cc_library(
+    name = "executable_contracts",
+    srcs = ["ExecutableContracts.cpp"],
+    hdrs = ["ExecutableContracts.h"],
+    copts = PIA_MLIR_COPTS,
+    strip_include_prefix = "/src",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//src/dialect",
+        "//src/support:cat",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:ArithDialect",
+        "@llvm-project//mlir:FuncDialect",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:MemRefDialect",
+        "@llvm-project//mlir:Parser",
+        "@llvm-project//mlir:Pass",
+        "@llvm-project//mlir:SCFDialect",
+        "@llvm-project//mlir:SideEffectInterfaces",
+        "@llvm-project//mlir:Support",
     ],
 )

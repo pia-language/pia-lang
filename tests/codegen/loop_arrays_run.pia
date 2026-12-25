@@ -1,0 +1,84 @@
+(* Arrays a loop carries from step to step (#1760), run as a program: a
+   record handed to a function each step, in a `for`, a `while` with a step
+   that skips it, and a loop in a loop; one built from the last; and two
+   that change places, by a call and in place. Its exit status has a bit
+   for each that gives the wrong answer. *)
+let work = type { a : [u8; 4]; n : u8 }
+let two = type { a : [u8; 4]; b : [u8; 4] }
+
+let put (w : inout mutable work) (i : int{0..3}) : unit
+  ensures w.a.[i] = 7 && (forall (k in 0 .. 4). k <> i ==> w.a.[k] = old w.a.[k])
+= w.a.[i] <- 7
+
+let swap (t : two) : two
+  ensures (forall (k in 0 .. 4). result.a.[k] = t.b.[k] && result.b.[k] = t.a.[k])
+= { a = t.b; b = t.a }
+
+let digits (a : u32) (b : u32) (c : u32) (d : u32) : u32 @overflow(wrap)
+= a * 1000 + b * 100 + c * 10 + d
+
+(** Every write a call makes is there after the loop. *)
+let marks (n : int{0..4}) : u32
+= let l : mutable [u8; 4] = zeros in
+  let w : mutable work = { a = l; n = 0 } in
+  for i in 0 .. n do put w i done;
+  digits w.a.[0] w.a.[1] w.a.[2] w.a.[3]
+
+(** The same in a while loop, with only some steps writing. *)
+let some_marks (n : int{0..4}) : u32
+= let l : mutable [u8; 4] = zeros in
+  let w : mutable work = { a = l; n = 0 } in
+  let i : mutable int{0..4} = 0 in
+  while i < n
+    invariant i <= n
+    decreases n - i
+  do (if i <> 1 then put w i else ()); i <- i + 1 done;
+  digits w.a.[0] w.a.[1] w.a.[2] w.a.[3]
+
+(** A step that makes the next array from the last one. *)
+let grow (n : int{0..9}) : u32
+= let l : mutable [u8; 4] = zeros in
+  let w : mutable work = { a = l; n = 0 } in
+  for i in 0 .. n
+  do
+    let m : mutable [u8; 4] = zeros in
+    m.[0] <- w.a.[0] +| 1;
+    m.[1] <- w.a.[0];
+    w <- { a = m; n = 0 }
+  done;
+  digits 0 0 w.a.[0] w.a.[1]
+
+(** Two arrays that change places each step. *)
+let swaps (n : int{0..9}) : u32
+= let l : mutable [u8; 4] = zeros in
+  let m : mutable [u8; 4] = zeros in
+  l.[0] <- 1; m.[0] <- 2;
+  let t : mutable two = { a = l; b = m } in
+  for i in 0 .. n do t <- swap t done;
+  digits 0 0 t.a.[0] t.b.[0]
+
+(** A loop in a loop, whose array both carry. *)
+let nested (n : int{0..2}) : u32
+= let l : mutable [u8; 4] = zeros in
+  let w : mutable work = { a = l; n = 0 } in
+  for i in 0 .. n do
+    for j in 0 .. 2 do put w (i * 2 + j) done
+  done;
+  digits w.a.[0] w.a.[1] w.a.[2] w.a.[3]
+
+(** Swapping in place, with no call. *)
+let turns (n : int{0..9}) : u32
+= let l : mutable [u8; 4] = zeros in
+  let m : mutable [u8; 4] = zeros in
+  l.[0] <- 1; m.[0] <- 2;
+  let t : mutable two = { a = l; b = m } in
+  for i in 0 .. n do t <- { a = t.b; b = t.a } done;
+  digits 0 0 t.a.[0] t.b.[0]
+
+let bit (ok : bool) (b : u8) : u8 = if ok then 0 else b
+
+(** 0, or a bit for each loop that lost a write. *)
+let main () : u8
+= (((((bit (marks 3 = 7770) 1 | bit (some_marks 4 = 7077) 2)
+  | bit (grow 3 = 32) 4) | bit (swaps 3 = 21) 8)
+  | bit (nested 2 = 7777) 16) | bit (turns 3 = 21) 32)

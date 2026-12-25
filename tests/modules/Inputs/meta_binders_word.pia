@@ -1,0 +1,5 @@
+(* An attribute's word in an imported metaprogram's quote, for
+   tests/modules/meta_binders.pia. *)
+import Lib.Binders.Api
+
+Lib.Binders.word "w" "check"

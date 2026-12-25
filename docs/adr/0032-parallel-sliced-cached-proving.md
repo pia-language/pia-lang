@@ -62,3 +62,13 @@ Dean asked for the sequential encoding to go, since piac's own build times were 
 - A profile of one query's build found half of it in `interpretedSMTLIB`, which built 14 strings for every line of the query to test which declarations to drop. It now matches the declarations in place, which takes a third off each query; the rest is MLIR's SMT-LIB export.
 - base64 at `--jobs=4`, same goals (207: 90 by intervals, 117 by Z3) and the same Z3 cost (269,351,079): encoding 36.4 s to 7.6 s, the whole verify 50 s to 22 s, and a rebuild with every proof cached about 44 s to 19 s. On one thread the encoding takes 25.6 s, so the threads give 3.4 times on 4 cores.
 - Skipping the encoding of a function whose source and imports have not changed, so that a rebuild encodes nothing it does not have to, is the next step for rebuilds.
+
+## Amendment (2026-12-24): goals found before they are encoded
+
+The step above, for a rebuild that encodes nothing it does not have to ([#1086](https://github.com/pia-language/pia-lang/issues/1086)). `Pia.Mem.BtreeMap` spent 144 to 182 seconds of a 234 to 265-second rebuild encoding goals only to look them up.
+
+- **A second key.** A goal's query is a function of what the encoder reads: the goal's function, the functions, axioms and types it reaches, the options and piac. `src/verify/GoalKey.h` hashes those, and the proof cache keeps each proof under that key too, in `goals/<build id>/`, with what the report reads of the query (its axioms and premises). The first key stays: it answers across builds of piac and across edits that change what a function reaches but not its query.
+- **It covers more than the query does**, never less: everything reached by name, bodies included, and every axiom that could join the query. The entry is piac's own claim about its own encoder, so it names the build by the linker's build id, and no other build reads it.
+- **`--check-goal-keys` tests it**: it encodes every goal the key finds and compares the queries. Edited copies of library modules, one operator changed at a time, are how the key was tried.
+- **Queries declare only the sorts they use.** The check found that every query declared the sorts of every spec function in its module, so adding a generic, or moving a lambda by one line, changed them all and lost every cached proof. Solver costs are the same without them.
+- **Goals are listed on `--jobs` threads**, 64 functions at a time, since the listing is what is left. BtreeMap's rebuild takes 52 seconds, 13 of them in the verifier's encoding and listing, with the same report.
