@@ -1,0 +1,9 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+py_test(
+    name = "macos_main_test",
+    srcs = ["macos_main_test.py"],
+    data = ["//tools/ci:macos_main"],
+    main = "macos_main_test.py",
+    size = "small",
+)

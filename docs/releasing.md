@@ -17,19 +17,24 @@ scarce, and a macOS job still waiting in a pull request's run kept that run's
 failed Linux jobs from being re-run, so macOS moved after the merge (Dean,
 2026-12-14).
 
-- **Every push to `main`** runs the macOS jobs, in batches: four proof shards,
+- **`main` is tested one commit at a time**, in CI runs named "macOS on
+  main": four proof shards,
   `prove (macOS arm64, shard K/4)`, prove the library and leave it in the
   remote cache, then three test shards, `bazel test (macOS arm64, shard K/3)`,
   build and test the rest, while `package (macOS arm64)` builds the release
   binaries beside them. Then `add the library (macOS arm64)` puts coal and
   the proved library in the download and signs the list of its files with the
   builder key (`tools/release/add_library.sh`), as the Linux job does for its
-  own. CI runs
-  on `main` one at a time and GitHub keeps only the newest waiting run, so
-  while a macOS run is going the commits that land wait, and the next run
-  tests the head of `main` as it then is. A run replaced this way shows as
-  cancelled; the one after it covers its commits. Nothing new on `main`, no
-  run.
+  own. The commits that land while a run is going wait for the next one, which tests
+  the head of `main` as it then is. Nothing new on `main`, no run.
+- **A job GitHub found no machine for is run again.** GitHub cancels a macOS
+  job after about 15 minutes without a machine, so
+  `.github/workflows/macos.yml` looks every 20 minutes, and on every push, and
+  re-runs what the last run lost, on the same commit, up to eight attempts.
+  The jobs that passed keep their results. A run where a job really failed is
+  never re-run: `main` moves on to its newest commit. A release's run gets the
+  same re-runs, and `main` leaves the machines to it while it is going
+  (`tools/ci/macos_main.py`).
 - **Every night** CI tests `main` on macOS again, and proves the benchmark
   corpus on arm64, unless nothing landed that day.
 - **A red macOS run on `main`** files a `bug` + `P0` issue titled "macOS tests
@@ -41,7 +46,7 @@ failed Linux jobs from being re-run, so macOS moved after the merge (Dean,
 - **The moving `latest` prerelease** takes each platform's build from `main`
   when that platform's own checks pass: Linux after `bazel test (Linux
   x86_64)`, macOS after that and every macOS job. GitHub cancels a macOS shard
-  it finds no machine for, and that no longer holds the Linux build back. The
+  it finds no machine for, and that does not hold the Linux build back. The
   release's notes give the commit each platform's build came from. A versioned
   release still needs both platforms, below.
 - **To try a branch on macOS before it lands**, run the workflow by hand on it:
@@ -104,7 +109,7 @@ fix it needs, cherry-picked like the fixes below.
    branch only ever holds what `main` already proved. A fix that does not
    apply cleanly is adapted in that pull request and says why. A fix that
    needs a feature from `main` waits for the next minor release.
-3. **Pushes to `release/**`** run the macOS tests like pushes to `main`. Pull
+3. **Pushes to `release/**`** run the macOS tests themselves. Pull
    requests into the branch get the usual Linux checks.
 4. **Cut it** with the checklist above, on the branch: the version bump and
    `docs/releases/<version>.md` go in a pull request into `release/0.x`, and
