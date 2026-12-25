@@ -22,8 +22,10 @@ failed Linux jobs from being re-run, so macOS moved after the merge (Dean,
   `prove (macOS arm64, shard K/4)`, prove the library and leave it in the
   remote cache, then three test shards, `bazel test (macOS arm64, shard K/3)`,
   build and test the rest, while `package (macOS arm64)` builds the release
-  binaries beside them. The
-  commits that land while a run is going wait for the next one, which tests
+  binaries beside them. Then `add the library (macOS arm64)` puts coal and
+  the proved library in the download and signs the list of its files with the
+  builder key (`tools/release/add_library.sh`), as the Linux job does for its
+  own. The commits that land while a run is going wait for the next one, which tests
   the head of `main` as it then is. Nothing new on `main`, no run.
 - **A job GitHub found no machine for is run again.** GitHub cancels a macOS
   job after about 15 minutes without a machine, so
@@ -57,7 +59,7 @@ and that run tests the commit on macOS itself. Its `publish-release` job tags
 and publishes only when, in that same run and on that same commit:
 
 - every `prove (macOS arm64)` and `bazel test (macOS arm64)` shard passed, and
-  `package (macOS arm64)` passed,
+  `package (macOS arm64)` and `add the library (macOS arm64)` passed,
 - `bazel test (Linux x86_64)` passed, with the licence audit,
 - the proof benchmark gate passed, and
 - `MODULE.bazel` and the Linux `piac --version` say the release's version, and

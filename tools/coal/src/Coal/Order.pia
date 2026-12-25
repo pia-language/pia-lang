@@ -1,0 +1,173 @@
+(* Coal.Order: the order to build modules in (ADR 0138). A module is a
+   number below n, and an edge says that `user` imports `used`. *)
+module Coal.Order : Order
+
+interface Order = sig
+  let edge = type { user : u32; used : u32 }
+  (** Whether every edge is between modules below n. *)
+  let spec between : (es : [edge]) -> (n : u32) -> bool
+  let between_is : (es : [edge]) -> (n : u32) -> bool
+    ensures result = between es n
+  (** Whether turn and order are each other's inverse: every module below n
+      has one turn below n, and every turn one module. *)
+  let spec each_once : (turn : [u32]) -> (order : [u32]) -> (n : u32) -> bool
+  let each_once_at : (turn : [u32]) -> (order : [u32]) -> (n : u32) -> (k : u32) -> unit
+    requires each_once turn order n && k < n
+    ensures n <= len turn && n <= len order && order.[k] < n && turn.[order.[k]] = k
+    ensures turn.[k] < n && order.[turn.[k]] = k
+  (** Whether every module comes after all that it imports. *)
+  let spec imports_first : (es : [edge]) -> (turn : [u32]) -> bool
+  (** Puts the modules in order: order.[k] is the module to build k-th, and
+      turn.[m] when m is built. That is done if the result is n. If it is
+      less, there is no such order, since imports go round in a circle, and
+      `waits` leads to the circle from that module. *)
+  let arrange : (es : [edge]) -> (n : u32) -> (turn : out mutable [u32]) -> (order : out mutable [u32]) -> (held : out mutable [bool]) -> u32
+    requires between es n && n < max u32
+    requires len turn = n && len order = n && len held = n
+    ensures len turn = n && len order = n && len held = n
+    ensures result <= n
+    ensures result = n ==> each_once turn order n && imports_first es turn
+  (** One module that m imports and that has no turn, or m itself if there
+      is none. After `arrange` failed, following it goes round the
+      circle. *)
+  let waits : (es : [edge]) -> (turn : [u32]) -> (n : u32) -> (m : u32) -> u32
+    requires between es n && len turn = n && m < n
+    ensures result < n
+end
+
+let spec between (es : [edge]) (n : u32) : bool @opaque
+= forall (i in 0 .. len es). es.[i].user < n && es.[i].used < n
+
+let between_is (es : [edge]) (n : u32) : bool
+  with between
+= let i : mutable usize = 0 in
+  while i < len es && es.[i].user < n && es.[i].used < n
+    invariant i <= len es
+    invariant forall (k in 0 .. i). es.[k].user < n && es.[k].used < n
+    decreases len es - i
+  do i <- i + 1 done;
+  i = len es
+
+(* The same for the first k turns: a module without one has `max u32`. *)
+let spec placed (turn : [u32]) (order : [u32]) (n : u32) (k : u32) : bool @opaque
+= n <= len turn && n <= len order && k <= n
+  && (forall (i in 0 .. k). order.[i] < n && turn.[order.[i]] = i)
+  && (forall (m in 0 .. n). turn.[m] = max u32 || (turn.[m] < k && order.[turn.[m]] = m))
+
+let spec each_once (turn : [u32]) (order : [u32]) (n : u32) : bool @opaque
+= n <= len turn && n <= len order
+  && (forall (i in 0 .. n). order.[i] < n && turn.[order.[i]] = i)
+  && (forall (m in 0 .. n). turn.[m] < n && order.[turn.[m]] = m)
+
+let each_once_at (turn : [u32]) (order : [u32]) (n : u32) (k : u32) : unit
+  with each_once
+= ()
+
+let spec imports_first (es : [edge]) (turn : [u32]) : bool @opaque
+= forall (i in 0 .. len es). es.[i].used < len turn && es.[i].user < len turn
+    && turn.[es.[i].used] < turn.[es.[i].user]
+
+(* Whether every module that has a turn comes after all that it imports. *)
+let spec so_far (es : [edge]) (turn : [u32]) : bool @opaque
+= forall (i in 0 .. len es). es.[i].used < len turn && es.[i].user < len turn
+    && (turn.[es.[i].user] <> max u32 ==> turn.[es.[i].used] < turn.[es.[i].user])
+
+(* Whether held.[m] is true for each m that imports a module with no turn. *)
+let spec marked (es : [edge]) (turn : [u32]) (held : [bool]) (k : usize) : bool @opaque
+= k <= len es && (forall (i in 0 .. k). es.[i].used < len turn && es.[i].user < len held
+    && (turn.[es.[i].used] = max u32 ==> held.[es.[i].user]))
+
+let mark (es : [edge]) (n : u32) (turn : [u32]) (held : out mutable [bool]) : unit
+  requires between es n && len turn = n && len held = n
+  ensures len held = n && marked es turn held (len es)
+  with between, marked
+= for m in 0 .. n
+    invariant len held = n
+  do held.[m] <- false done;
+  for i in 0 .. len es
+    invariant len held = n
+    invariant forall (j in 0 .. i). turn.[es.[j].used] = max u32 ==> held.[es.[j].user]
+  do if turn.[es.[i].used] = max u32 then held.[es.[i].user] <- true done
+
+(** A module with no turn that waits for none, or n. *)
+let ready (n : u32) (turn : [u32]) (held : [bool]) : u32
+  requires len turn = n && len held = n
+  ensures result <= n
+  ensures result < n ==> turn.[result] = max u32 && held.[result] = false
+= let m : mutable u32 = 0 in
+  while m < n && (turn.[m] <> max u32 || held.[m])
+    invariant m <= n
+    decreases n - m
+  do m <- m + 1 done;
+  m
+
+(* One more turn, k, for m, which waits for nothing. *)
+let place (es : [edge]) (n : u32) (turn : inout mutable [u32]) (order : inout mutable [u32]) (held : [bool]) (k : u32) (m : u32) : unit
+  requires len turn = n && len order = n && len held = n && k < n && m < n && n < max u32
+  requires placed turn order n k && so_far es turn && marked es turn held (len es)
+  requires turn.[m] = max u32 && held.[m] = false
+  ensures len turn = n && len order = n && placed turn order n (k + 1) && so_far es turn
+  with placed, so_far, marked
+= assert (forall (i in 0 .. len es). es.[i].user = m ==> turn.[es.[i].used] < k);
+  turn.[m] <- k;
+  order.[k] <- m;
+  assert (forall (i in 0 .. len es). turn.[es.[i].user] <> max u32 ==> turn.[es.[i].used] < turn.[es.[i].user])
+
+(* The first module with no turn. *)
+let unplaced (n : u32) (turn : [u32]) : u32
+  requires len turn = n
+  ensures result <= n
+  ensures result = n ==> (forall (j in 0 .. n). turn.[j] <> max u32)
+= let m : mutable u32 = 0 in
+  while m < n && turn.[m] <> max u32
+    invariant m <= n
+    invariant forall (j in 0 .. m). turn.[j] <> max u32
+    decreases n - m
+  do m <- m + 1 done;
+  m
+
+let none_placed (es : [edge]) (n : u32) (turn : out mutable [u32]) (order : [u32]) : unit
+  requires between es n && len turn = n && len order = n
+  ensures len turn = n && placed turn order n 0 && so_far es turn
+  with between, placed, so_far
+= for m in 0 .. n
+    invariant len turn = n
+    invariant forall (j in 0 .. m). turn.[j] = max u32
+  do turn.[m] <- max u32 done;
+  assert (forall (i in 0 .. len es). turn.[es.[i].user] = max u32 && turn.[es.[i].used] = max u32)
+
+let all_placed (es : [edge]) (n : u32) (turn : [u32]) (order : [u32]) : unit
+  requires len turn = n && len order = n && placed turn order n n && so_far es turn
+  requires forall (j in 0 .. n). turn.[j] <> max u32
+  ensures each_once turn order n && imports_first es turn
+  with placed, so_far, each_once, imports_first
+= assert (forall (i in 0 .. len es). turn.[es.[i].user] <> max u32 && turn.[es.[i].used] < turn.[es.[i].user]);
+  assert (forall (i in 0 .. n). turn.[i] < n)
+
+let arrange (es : [edge]) (n : u32) (turn : out mutable [u32]) (order : out mutable [u32]) (held : out mutable [bool]) : u32
+= for i in 0 .. n invariant len order = n do order.[i] <- 0 done;
+  none_placed es n turn order;
+  let k : mutable u32 = 0 in
+  let more : mutable bool = true in
+  while more && k < n
+    invariant k <= n && len turn = n && len order = n && len held = n
+    invariant placed turn order n k && so_far es turn
+    decreases (n - k) + (if more then 1 else 0)
+  do
+    mark es n turn held;
+    let m = ready n turn held in
+    if m = n then more <- false
+    else (place es n turn order held k m; k <- k + 1)
+  done;
+  let u = unplaced n turn in
+  if u < n then u
+  else if k < n then 0 \ never: with a turn each, there are n turns
+  else (all_placed es n turn order; n)
+
+let waits (es : [edge]) (turn : [u32]) (n : u32) (m : u32) : u32
+  with between
+= let r : mutable u32 = m in
+  for i in 0 .. len es
+    invariant r < n
+  do if es.[i].user = m && turn.[es.[i].used] = max u32 then r <- es.[i].used done;
+  r

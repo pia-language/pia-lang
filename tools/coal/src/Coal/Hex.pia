@@ -1,0 +1,84 @@
+(* Coal.Hex: bytes as lowercase hex digits, as goal files, keys and store
+   entries are named, and back. One spelling for each byte: a reader that
+   took 'A' for 'a' would give one entry two names. *)
+module Coal.Hex : Hex
+
+interface Hex = sig
+  (** The digit for n below 16, one of 0 to 9 and a to f. *)
+  let spec digit : (n : u8) -> u8
+  (** Whether c is a digit, and which number it is; 0 if it is none. *)
+  let spec is_digit : (c : u8) -> bool
+  let spec value : (c : u8) -> u8
+  (** The byte whose digits are h and l. *)
+  let spec byte : (h : u8) -> (l : u8) -> u8
+  (** Writes b as two digits for each byte. *)
+  let encode : (b : [u8]) -> (d : out mutable [u8]) -> unit
+    requires len b <= 0x1000'0000'0000'0000 && len d = 2 * len b
+    ensures len d = old (len d)
+    ensures forall (i in 0 .. len b). d.[2 * i] = digit (b.[i] >> 4) && d.[2 * i + 1] = digit (b.[i] & 15)
+  (** Reads digits s into d, and says whether they were all digits. *)
+  let decode : (s : [u8]) -> (d : out mutable [u8]) -> bool
+    requires len d <= 0x1000'0000'0000'0000 && len s = 2 * len d
+    ensures len d = old (len d)
+    ensures result ==> (forall (i in 0 .. len d). is_digit s.[2 * i] && is_digit s.[2 * i + 1]
+      && d.[i] = byte s.[2 * i] s.[2 * i + 1])
+    ensures result = false ==> (exists (i in 0 .. len s). is_digit s.[i] = false)
+end
+
+let spec digit (n : u8) : u8 = if n < 10 then 48 + n else if n < 16 then 87 + n else 0
+
+let spec is_digit (c : u8) : bool = 48 <= c && c <= 57 || 97 <= c && c <= 102
+
+let spec value (c : u8) : u8
+  ensures result < 16
+= if 48 <= c && c <= 57 then c - 48 else if 97 <= c && c <= 102 then c - 87 else 0
+
+let spec byte (h : u8) (l : u8) : u8 @opaque = 16 * value h + value l
+
+let digit_of (n : u8) : u8
+  ensures result = digit n
+= if n < 10 then 48 + n else if n < 16 then 87 + n else 0
+
+let value_of (c : u8) : int{0..15}
+  ensures result = value c
+= if 48 <= c && c <= 57 then c - 48 else if 97 <= c && c <= 102 then c - 87 else 0
+
+let byte_of (h : u8) (l : u8) : u8
+  ensures result = byte h l
+  with byte
+= let x : u8 = value_of h in
+  let y : u8 = value_of l in
+  16 * x + y
+
+let digit_is (c : u8) : bool
+  ensures result = is_digit c
+= 48 <= c && c <= 57 || 97 <= c && c <= 102
+
+let encode (b : [u8]) (d : out mutable [u8]) : unit
+= for i in 0 .. len b
+    invariant len d = 2 * len b
+    invariant forall (k in 0 .. i). d.[2 * k] = digit (b.[k] >> 4) && d.[2 * k + 1] = digit (b.[k] & 15)
+  do
+    d.[2 * i] <- digit_of (b.[i] >> 4);
+    d.[2 * i + 1] <- digit_of (b.[i] & 15)
+  done
+
+let decode (s : [u8]) (d : out mutable [u8]) : bool
+= let i : mutable usize = 0 in
+  while i < len d && digit_is s.[2 * i] && digit_is s.[2 * i + 1]
+    invariant i <= len d && len d = old (len d)
+    invariant forall (k in 0 .. i). is_digit s.[2 * k] && is_digit s.[2 * k + 1]
+      && d.[k] = byte s.[2 * k] s.[2 * k + 1]
+    decreases len d - i
+  do
+    d.[i] <- byte_of s.[2 * i] s.[2 * i + 1];
+    i <- i + 1
+  done;
+  i = len d
+
+(* What decode reads of encode's digits is the byte. *)
+let lemma back (b : u8) : unit
+  ensures is_digit (digit (b >> 4)) && is_digit (digit (b & 15))
+  ensures byte (digit (b >> 4)) (digit (b & 15)) = b
+  with byte
+= ()

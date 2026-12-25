@@ -6,6 +6,8 @@
 | --- | --- |
 | `pair_<size>` | take a block, write its first byte, give it back |
 | `swap_<size>` | take two blocks, write both, give the first back before the second (one operation is the pair) |
+| `default_64` | `pair_64` on `u8`'s default heap, `Pia.Mem.Heap.global u8`, which a container that names no allocator uses |
+| `box` | make a box of a `u64`, read it back and free it: `Pia.Mem.Box.make` and `unbox` against `new` and `delete`, and Rust's `Box` |
 
 The Pia side makes one heap with the clock paused and closes it after; `heap_test` checks that every case returns the same value in all three languages.
 
@@ -47,12 +49,23 @@ Since [#1258](https://github.com/pia-language/pia-lang/issues/1258) the heap als
 
 `pair_64` went from about 229 to 295 instructions, most likely the ten words the queues add to the record that is copied around each call. A program past the budget pays for the system calls too: [ADR 0120](../../../docs/adr/0120-one-default-heap-per-type-in-module-state.md), section 4a, has that curve.
 
+### Heaps held in statics
+
+A type's default heap and its object cache are each one static record of about sixty words. Until [#1862](https://github.com/pia-language/pia-lang/issues/1862) a call that took one was given a copy, and the copy was stored back after it, whenever the caller branched on the call's result, as every caller of `take` does. The compiler now follows those branches and lets the call work on the static itself ([Codegen](../../../docs/codegen.md)). Both sides were built the same way and run one after the other on a 4-core Intel Xeon at 2.10 GHz cloud container, the median of 3 repetitions:
+
+| Case | Before, ns | After, ns | C++, ns | Rust, ns | Before, instructions | After, instructions | C++ | Rust |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| box | 105.9 | 50.7 | 17.7 | 15.9 | 589 | 278 | 176 | 159 |
+| default_64 | 83.6 | 91.9 | 8.5 | 12.4 | 800 | 800 | 144 | 162 |
+
+The times vary by about a quarter between runs on this shared machine; the instructions do not vary, and the other cases' did not change. `default_64` still copies: the heap's `take` and `give` are in another module, which owns the static, and an interface does not yet say whether a function touches it.
+
 ## Build times
 
-On the same machine, with `tools/bench/build_times.py --runs 1` and a `piac` from the branch that added this benchmark, in seconds. Pia's clean build proves the seven library modules the cases import; the full table is on [Build times](../../../docs/build-times.md).
+On the same kind of machine, with `tools/bench/build_times.py --runs 1` and a `piac` from the branch that added the `default_64` and `box` cases, in seconds. Pia's clean build proves the nine library modules the cases import, `Pia.Mem.Heap` in 194 s of it; the full table is on [Build times](../../../docs/build-times.md).
 
 | Program | Clean build | Front end | Encoding | Proving | Code generation | Rebuild |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Pia | 129.39 | 4.89 | 5.87 | 116.98 | 1.69 | 12.43 |
-| C++ | 0.64 | | | | | 0.64 |
-| Rust | 5.85 | | | | | 5.85 |
+| Pia | 242.72 | 37.01 | 35.35 | 158.16 | 12.20 | 31.15 |
+| C++ | 0.27 | | | | | 0.27 |
+| Rust | 1.56 | | | | | 1.56 |

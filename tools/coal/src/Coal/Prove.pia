@@ -1,0 +1,604 @@
+(* Coal.Prove: encodes the modules that are new, decides the goals that
+   have no signed proof yet, and puts what the gate lets through in the
+   machine's store. *)
+module Coal.Prove : Prove
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Sys.Fs.Fs
+import Pia.Sys.Process.Process
+import Coal.Evidence.Evidence
+import Coal.Text.Text
+import Coal.Hex.Hex
+import Coal.Sign.Sign
+import Coal.Gate.Gate
+import Coal.Order.Order
+import Coal.Path.Path
+import Coal.Command.Command
+import Coal.Plan.Plan
+import Coal.Site.Site
+import Coal.Build.Build
+import Coal.Shelf.Shelf
+
+interface Prove = sig
+  (** How many modules were compiled and how many goals solved. *)
+  let tally = type { compiled : u32; solved : u32; goals : u32 }
+  (** Makes every module's checked object and bitcode be in the store, with
+      a signed proof of each of its goals beside it. `env` holds this
+      machine's secret key, for the tools that sign. *)
+  let prove : (s : Coal.Site.site) -> (p : Coal.Plan.plan) -> (w : inout mutable Coal.Build.work) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> (t : inout mutable tally) -> bool
+    requires len buf >= 1048576 && len buf <= 4000000000
+    ensures len buf = old (len buf)
+  (** Has piac accept the unproved goals of module m that coal.toml
+      accepts, which the object's certificate then names. *)
+  let accepted : (p : Coal.Plan.plan) -> (m : u32) -> (b : inout mutable Coal.Command.batch) -> unit
+    ensures b.count = old b.count
+  (** Adds the bitcode of the wanted modules to a command, each by the leave that
+      the gate gives after it saw a signed proof of all the module's goals.
+      A module that it stops is forgotten, so `prove` makes it again. *)
+  let add_program : (s : Coal.Site.site) -> (p : Coal.Plan.plan) -> (w : Coal.Build.work) -> (wanted : [bool; 1024]) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> bool
+    requires len buf >= 1048576 && len buf <= 4000000000
+    ensures len buf = old (len buf)
+end
+
+Coal.Text.word "k_piac" "piac"
+Coal.Text.word "k_emit" "--emit=goals"
+Coal.Text.word "k_as_obj" "--as-obj"
+Coal.Text.word "k_no_lint" "--no-lint"
+Coal.Text.word "k_signer" "--signer="
+Coal.Text.word "k_obj" "--obj="
+Coal.Text.word "k_bitcode" "--bitcode="
+Coal.Text.word "k_bitcode_from" "--bitcode-from="
+Coal.Text.word "k_goals_at" "--goals="
+Coal.Text.word "k_proofs_at" "--proofs="
+Coal.Text.word "k_local_key" "--local-key="
+Coal.Text.word "k_check_proofs" "--check-proofs"
+Coal.Text.word "k_solve" "--solve"
+Coal.Text.word "k_accept" "--allow-unproved="
+Coal.Text.word "k_o" "-o"
+Coal.Text.word "k_iface_path" "--iface-path=build/iface"
+Coal.Text.word "k_goals" "build/goals"
+Coal.Text.word "k_goals_dir" "build/goals/"
+Coal.Text.word "k_gates" "build/gates/"
+Coal.Text.word "k_objects" "build/obj/"
+Coal.Text.word "k_slash" "/"
+Coal.Text.word "k_goal" ".goal"
+Coal.Text.word "k_pending_o" ".pending.o"
+Coal.Text.word "k_pending_bc" ".pending.bc"
+Coal.Text.word "k_ext_o" ".o"
+Coal.Text.word "k_ext_bc" ".bc"
+Coal.Text.word "k_ext_manifest" ".manifest"
+Coal.Text.word "k_ext_sum" ".sum"
+Coal.Text.word "k_modules" "modules/"
+Coal.Text.word "k_public" "key/local.pub"
+Coal.Text.word "k_manifests" "pia-manifest"
+Coal.Text.word "k_verdicts" "pia-verdict"
+Coal.Text.word "k_line" "\n"
+Coal.Text.word "m_folder" "coal: cannot write to build/ or to the store\n"
+Coal.Text.word "m_manifest" "coal: there is no manifest that this machine's key signed for "
+Coal.Text.word "m_shelf" "coal: "
+Coal.Text.word "m_unlisted" " is not what the builder of this toolchain signed; install the toolchain again\n"
+Coal.Text.word "m_gate" "coal: a goal has no signed proof, so the gate stays shut for "
+
+(* The path of what the store has for module m, with an ending. *)
+let entry (s : Coal.Site.site) (w : Coal.Build.work) (m : u32) (ending' : [u8]) (q : inout mutable Coal.Path.place) : unit
+= let d : mutable [u8; 32] = zeros in
+  (if m < 1024 then for i in 0 .. 32 do d.[i] <- w.objects.[m * 32 + i] done);
+  Coal.Site.at_home s q k_modules;
+  Coal.Path.digits q d;
+  Coal.Path.part q ending'
+
+(* The path of one of the build's own files for module m. *)
+let own (p : Coal.Plan.plan) (m : u32) (folder : [u8]) (ending' : [u8]) (q : inout mutable Coal.Path.place) : unit
+= Coal.Path.clear q; Coal.Path.part q folder; Coal.Path.part q (Coal.Build.name_of p m); Coal.Path.part q ending'
+
+(* Puts the hash of a file at `at` in sum; false if it cannot be read. *)
+let sum_file (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) (sum : inout mutable [u8; 96]) (at : int{0..64}) : bool
+  requires len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let n = Coal.Path.load q buf in
+  if n < len buf then (
+    let d : mutable [u8; 32] = zeros in
+    Coal.Sign.sha256 buf.[0 .. n] d;
+    for i in 0 .. 32 do sum.[at + i] <- d.[i] done;
+    true)
+  else false
+
+(* Hashes the three files that the store has for module m. *)
+let sum_entry (s : Coal.Site.site) (w : Coal.Build.work) (m : u32) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) (sum : inout mutable [u8; 96]) : bool
+  requires len buf <= 4000000000
+  ensures len buf = old (len buf)
+= entry s w m k_ext_o q;
+  let a = sum_file q buf sum 0 in
+  entry s w m k_ext_bc q;
+  let b = sum_file q buf sum 32 in
+  entry s w m k_ext_manifest q;
+  let c = sum_file q buf sum 64 in
+  a && b && c
+
+(* Whether the store has module m, with every byte as it was put there. *)
+let stored (s : Coal.Site.site) (w : Coal.Build.work) (m : u32) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : bool
+  requires len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let want : mutable [u8; 128] = zeros in
+  entry s w m k_ext_sum q;
+  let n = Coal.Path.load q want in
+  if n <> 96 then false
+  else (
+    let sum : mutable [u8; 96] = zeros in
+    let read = sum_entry s w m q buf sum in
+    read && Coal.Text.same sum want.[0 .. 96])
+
+(* Adds an option whose value is a path. *)
+let option_at (b : inout mutable Coal.Command.batch) (name : [u8]) (q : Coal.Path.place) : unit
+  ensures b.count = old b.count
+= Coal.Command.part b name; Coal.Command.part b (Coal.Path.bare q); Coal.Command.close b
+
+let signer (s : Coal.Site.site) (b : inout mutable Coal.Command.batch) : unit
+  ensures b.count = old b.count
+= let hex : mutable [u8; 64] = zeros in
+  Coal.Hex.encode s.id hex;
+  Coal.Command.part b k_signer; Coal.Command.part b hex; Coal.Command.close b
+
+(* Has piac accept the unproved goals of module m that coal.toml accepts.
+   It names them in the object's certificate, and not in the manifest. *)
+let accepted (p : Coal.Plan.plan) (m : u32) (b : inout mutable Coal.Command.batch) : unit
+= for i in 0 .. p.leave_count
+    invariant b.count = old b.count
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
+  do
+    if i < len p.leaves && p.leaves.[i].user = m then (
+      Coal.Command.part b k_accept;
+      Coal.Command.part b (Coal.Plan.said p p.leaves.[i].function);
+      Coal.Command.close b)
+  done
+
+(* The command that encodes module m, and compiles it, pending. *)
+let ask_encode (s : Coal.Site.site) (p : Coal.Plan.plan) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : unit
+= Coal.Command.word b k_piac;
+  Coal.Command.word b k_emit;
+  Coal.Command.word b k_as_obj;
+  Coal.Command.word b k_no_lint;
+  signer s b;
+  accepted p m b;
+  Coal.Build.embed_from p m b;
+  own p m k_objects k_pending_o q; option_at b k_obj q;
+  own p m k_objects k_pending_bc q; option_at b k_bitcode q;
+  own p m k_gates k_slash q; option_at b k_goals_at q;
+  Coal.Command.word b k_o;
+  Coal.Command.word b k_goals;
+  Coal.Command.word b k_iface_path;
+  Coal.Command.word b (Coal.Build.file_of p m);
+  Coal.Command.finish b
+
+(* The command that checks module m's pending object against the verdicts,
+   and writes the checked one to the store. *)
+let ask_check (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : unit
+= Coal.Command.word b k_piac;
+  Coal.Command.word b k_check_proofs;
+  own p m k_objects k_pending_o q; Coal.Command.word b (Coal.Path.bare q);
+  own p m k_gates k_slash q; option_at b k_goals_at q;
+  Coal.Site.verdicts s q; option_at b k_proofs_at q;
+  Coal.Site.at_home s q k_public; option_at b k_local_key q;
+  own p m k_objects k_pending_bc q; option_at b k_bitcode_from q;
+  entry s w m k_ext_bc q; option_at b k_bitcode q;
+  Coal.Command.word b k_o;
+  entry s w m k_ext_o q; Coal.Command.word b (Coal.Path.bare q);
+  Coal.Command.finish b
+
+(* Reads the manifest that piac wrote for module m into buf: its length, or
+   0. The folder was emptied before, so it has just one. *)
+let load_manifest (p : Coal.Plan.plan) (m : u32) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : usize
+  ensures len buf = old (len buf) && result <= len buf
+= own p m k_gates k_slash q;
+  match Pia.Sys.Fs.open_folder (Coal.Path.whole q) with
+  | Err _ -> 0
+  | Ok d ->
+    (let entry' : mutable [u8; 1024] = zeros in
+     let more : mutable bool = true in
+     let left : mutable u32 = 1000 in
+     let found : mutable usize = 0 in
+     while more && left > 0
+       invariant found <= 1024 && Pia.Sys.Fs.reading d && q.used <= 4095
+       decreases left
+     do
+       left <- left - 1;
+       match Pia.Sys.Fs.next_entry d entry' with
+       | Err _ -> more <- false
+       | Ok k ->
+         if k = 0 then more <- false
+         else if k >= 9 && Coal.Text.same entry'.[k - 9 .. k] k_ext_manifest then (found <- k; more <- false)
+     done;
+     let closed = (match Pia.Sys.Fs.close_folder d with | Ok -> true | Err _ -> false) in
+     if closed = false || found = 0 then 0
+     else (
+       Coal.Path.part q entry'.[0 .. found];
+       let n = Coal.Path.load q buf in
+       if n < len buf then n else 0))
+
+(* Removes the goal file of a hash if it is decided. *)
+let drop_goal (decided : bool) (hash : [u8]) (q : inout mutable Coal.Path.place) : unit
+  requires len hash = 32
+= Coal.Path.clear q; Coal.Path.part q k_goals_dir; Coal.Path.digits q hash; Coal.Path.part q k_goal;
+  if decided then Coal.Path.remove q
+
+(* Removes the goals of the manifest m, whose folder is build/goals, that
+   already have a signed proof, and counts all and those left. *)
+let drop_decided (s : Coal.Site.site) (k : Coal.Gate.signer) (m : [u8]) (r : Coal.Evidence.manifest) (q : inout mutable Coal.Path.place) (rest : inout mutable [u8]) : u32
+  requires Coal.Evidence.small m && Coal.Evidence.is_manifest m && len m <= 4000000000 && len rest <= 4000000000
+  requires r.count = Coal.Evidence.goals m && r.first = Coal.Evidence.goal_at m 0
+  ensures len rest = old (len rest) && result <= r.count
+= let at : mutable usize = r.first in
+  let left : mutable u32 = 0 in
+  for i in 0 .. r.count
+    invariant at = Coal.Evidence.goal_at m i && left <= i
+    invariant len rest = old (len rest) && q.used <= 4095
+  do
+    let g = Coal.Evidence.read_goal m i at in
+    let hash = m.[g.hash.lo .. g.hash.hi] in
+    Coal.Site.verdict s q hash;
+    let n = Coal.Path.load q rest in
+    let good = n < len rest && Coal.Gate.is_backed k k_verdicts rest.[0 .. n] m at g in
+    drop_goal good hash q;
+    (if good = false then left <- left + 1);
+    at <- g.next
+  done;
+  left
+
+(* This machine's key as two buffers of their own (#1758). *)
+let copy_key (s : Coal.Site.site) (key : out mutable [u8; 1984]) (id : out mutable [u8; 32]) : unit
+= for i in 0 .. 1984 do key.[i] <- s.key.[i] done;
+  for i in 0 .. 32 do id.[i] <- s.id.[i] done
+
+(* The same for the manifest m, which the key signed. *)
+let count_in (s : Coal.Site.site) (k : Coal.Gate.signer) (m : [u8]) (q : inout mutable Coal.Path.place) (rest : inout mutable [u8]) (t : inout mutable tally) : bool
+  requires len m <= 4000000000 && len rest <= 4000000000
+  ensures len rest = old (len rest)
+= match Coal.Evidence.read_manifest m with
+  | None -> false
+  | Some r ->
+    (let left = drop_decided s k m r q rest in
+     t.solved <- t.solved +| left;
+     t.goals <- t.goals +| r.count;
+     true)
+
+(* Counts the goals of module m that need solving, and removes the others'
+   goal files. *)
+let count_new (s : Coal.Site.site) (p : Coal.Plan.plan) (m : u32) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) (t : inout mutable tally) : bool
+  requires len buf >= 1048576 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let half : usize = len buf / 2 in
+  let n = load_manifest p m q buf.[0 .. half] in
+  let key : mutable [u8; 1984] = zeros in
+  let id : mutable [u8; 32] = zeros in
+  copy_key s key id;
+  let k : Coal.Gate.signer = { bytes = key; id = id } in
+  let good : mutable bool = false in
+  (match Coal.Gate.open_seal k k_manifests buf.[0 .. n] with
+   | None -> ()
+   | Some e ->
+     good <- count_in s k buf.[e.lo .. e.hi] q buf.[half .. len buf] t);
+  (if good = false then
+     (Coal.Site.say err m_manifest; Coal.Site.say err (Coal.Build.name_of p m); Coal.Site.say err k_line));
+  good
+
+(* Loads the verdict files for m's goals into rest, one after another, and
+   notes where each ends. False if they do not fit. *)
+let load_verdicts (s : Coal.Site.site) (m : [u8]) (r : Coal.Evidence.manifest) (q : inout mutable Coal.Path.place) (rest : inout mutable [u8]) (ends : inout mutable [u32; 16384]) : bool
+  requires Coal.Evidence.small m && Coal.Evidence.is_manifest m && len m <= 4000000000 && len rest <= 4000000000
+  requires r.count = Coal.Evidence.goals m && r.first = Coal.Evidence.goal_at m 0 && r.count <= 16384
+  ensures len rest = old (len rest)
+= let at : mutable usize = r.first in
+  let used : mutable u32 = 0 in
+  let good : mutable bool = true in
+  for i in 0 .. r.count
+    invariant at = Coal.Evidence.goal_at m i && used <= len rest
+    invariant len rest = old (len rest) && q.used <= 4095
+  do
+    let g = Coal.Evidence.read_goal m i at in
+    Coal.Site.verdict s q m.[g.hash.lo .. g.hash.hi];
+    let n = Coal.Path.load q rest.[used .. len rest] in
+    (if n < len rest - used then used <- used + n else good <- false);
+    ends.[i] <- used;
+    at <- g.next
+  done;
+  good
+
+(* Asks the gate about module m, whose manifest m and verdicts are read. *)
+let ask_gate (who : u32) (k : Coal.Gate.signer) (m : [u8]) (r : Coal.Evidence.manifest) (rest : [u8]) (ends : [u32; 16384]) : Pia.Core.Option.option Coal.Gate.passed
+  requires Coal.Evidence.small m && Coal.Evidence.is_manifest m
+  requires r.count = Coal.Evidence.goals m && r.count <= 16384
+  ensures (match result with | Some t -> t.who = who | None -> true)
+= let files : mutable [[u8]; 16384] = zeros in
+  for i in 0 .. r.count do
+    let lo : u32 = if i = 0 then 0 else ends.[i - 1] in
+    let hi = ends.[i] in
+    if lo <= hi && hi <= len rest then files.[i] <- rest.[lo .. hi]
+  done;
+  Coal.Gate.pass who k k_verdicts m files.[0 .. r.count]
+
+(* Adds the bitcode of the module that the gate let through. *)
+let add_bitcode (s : Coal.Site.site) (w : Coal.Build.work) (t : Coal.Gate.passed) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : unit
+  ensures b.count = old b.count
+= entry s w t.who k_ext_bc q; Coal.Command.word b (Coal.Path.bare q)
+
+(* Adds module who's bitcode if the gate opens for its manifest m. *)
+let gate_in (s : Coal.Site.site) (w : Coal.Build.work) (who : u32) (k : Coal.Gate.signer) (m : [u8]) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (rest : inout mutable [u8]) : bool
+  requires len m <= 4000000000 && len rest <= 4000000000
+  ensures len rest = old (len rest)
+= match Coal.Evidence.read_manifest m with
+  | None -> false
+  | Some r ->
+    if r.count > 16384 then false
+    else (
+      let ends : mutable [u32; 16384] = zeros in
+      if load_verdicts s m r q rest ends = false then false
+      else
+        (match ask_gate who k m r rest ends with
+         | None -> false
+         | Some t -> (add_bitcode s w t b q; true)))
+
+let add_module (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+  requires len buf >= 1048576 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let half : usize = len buf / 2 in
+  let key : mutable [u8; 1984] = zeros in
+  let id : mutable [u8; 32] = zeros in
+  copy_key s key id;
+  let k : Coal.Gate.signer = { bytes = key; id = id } in
+  let good : mutable bool = false in
+  entry s w m k_ext_manifest q;
+  let n = Coal.Path.load q buf.[0 .. half] in
+  (if n < half then
+     (match Coal.Gate.open_seal k k_manifests buf.[0 .. n] with
+      | None -> ()
+      | Some e ->
+        good <- gate_in s w m k buf.[e.lo .. e.hi] b q buf.[half .. len buf]));
+  (if good = false then
+     (Coal.Site.say err m_gate; Coal.Site.say err (Coal.Build.name_of p m); Coal.Site.say err k_line));
+  good
+
+(* The same for a module that came with the toolchain, by the list that its
+   builder signed. *)
+let add_shipped (s : Coal.Site.site) (p : Coal.Plan.plan) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+  requires len buf <= 4000000000
+  ensures len buf = old (len buf)
+= match Coal.Shelf.admit s m (Coal.Build.name_of p m) q buf with
+  | None ->
+    (Coal.Site.say err m_shelf; Coal.Site.say err (Coal.Path.bare q); Coal.Site.say err m_unlisted; false)
+  | Some _ -> (Coal.Command.word b (Coal.Path.bare q); true)
+
+(* The same, and forgets the module if it stops there. *)
+let add_or_forget (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+  requires len buf >= 1048576 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let good = add_module s p w m b q err buf in
+  entry s w m k_ext_sum q;
+  if good = false then Coal.Path.remove q;
+  good
+
+let add_program (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (wanted : [bool; 1024]) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+= let good : mutable bool = true in
+  for i in 0 .. p.count
+    invariant len buf = old (len buf) && q.used <= 4095
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
+  do
+    let m = w.order.[i] in
+    let added = (if m >= 1024 || wanted.[m] = false then true
+      else if Coal.Plan.is_shipped p m then add_shipped s p m b q err buf else add_or_forget s p w m b q err buf) in
+    if added = false then good <- false
+  done;
+  good
+
+(* Notes which modules the store has, and counts the others. *)
+let look (s : Coal.Site.site) (p : Coal.Plan.plan) (w : inout mutable Coal.Build.work) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : u32
+  requires len buf <= 4000000000
+  ensures len buf = old (len buf) && result <= p.count
+= let new : mutable u32 = 0 in
+  for m in 0 .. p.count
+    invariant len buf = old (len buf) && q.used <= 4095 && new <= m && len w.cached = 1024
+  do
+    let has = (if Coal.Plan.is_shipped p m then true else stored s w m q buf) in
+    w.cached.[m] <- has;
+    (if has = false then new <- new + 1)
+  done;
+  new
+
+(* The first module from m on that the store does not have, or p.count. *)
+let next_new (p : Coal.Plan.plan) (w : Coal.Build.work) (m : u32) : u32
+  requires m <= p.count
+  ensures m <= result && result <= p.count
+= let i : mutable u32 = m in
+  while i < p.count && w.cached.[i]
+    invariant m <= i && i <= p.count
+    decreases p.count - i
+  do i <- i + 1 done;
+  i
+
+(* Puts together the commands that encode the next new modules, from m on, and
+   gives the first after them. *)
+let encode_wave (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : u32
+  requires m < p.count
+  ensures m < result && result <= p.count
+= Coal.Command.clear b;
+  ask_encode s p m b q;
+  let i : mutable u32 = next_new p w (m + 1) in
+  let n : mutable u32 = 1 in
+  while i < p.count && n < s.jobs
+    invariant m < i && i <= p.count && q.used <= 4095 && n <= s.jobs
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
+    decreases p.count - i
+  do
+    ask_encode s p i b q;
+    i <- next_new p w (i + 1);
+    n <- n + 1
+  done;
+  i
+
+(* Encodes the new modules, `jobs` at a time. *)
+let encode (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
+= let went : mutable [bool; 64] = zeros in
+  let m : mutable u32 = next_new p w 0 in
+  let good : mutable bool = true in
+  while good && m < p.count
+    invariant m <= p.count && q.used <= 4095
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
+    decreases (p.count - m) + (if good then 1 else 0)
+  do
+    m <- encode_wave s p w m b q;
+    good <- Coal.Command.run b env err err went
+  done;
+  good
+
+(* Puts together the commands that check the next new modules, from m on, and
+   gives the first after them. *)
+let check_wave (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : u32
+  requires m < p.count
+  ensures m < result && result <= p.count
+= Coal.Command.clear b;
+  ask_check s p w m b q;
+  let i : mutable u32 = next_new p w (m + 1) in
+  let n : mutable u32 = 1 in
+  while i < p.count && n < s.jobs
+    invariant m < i && i <= p.count && q.used <= 4095 && n <= s.jobs
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
+    decreases p.count - i
+  do
+    ask_check s p w i b q;
+    i <- next_new p w (i + 1);
+    n <- n + 1
+  done;
+  i
+
+Coal.Text.word "m_why" "coal: "
+Coal.Text.word "m_why2" " is not proved; `piac --verify --iface-path=build/iface "
+Coal.Text.word "m_why3" "` shows why\n"
+
+(* Says how to look at each module of the wave from m on that failed. *)
+let say_failed (p : Coal.Plan.plan) (w : Coal.Build.work) (m : u32) (went : [bool; 64]) (err : Pia.Sys.Fs.file) : unit
+  requires m <= p.count
+= let i : mutable u32 = m in
+  let n : mutable u32 = 0 in
+  while i < p.count && n < 64
+    invariant i <= p.count
+    decreases p.count - i
+  do
+    (if went.[n] = false then (
+       Coal.Site.say err m_why; Coal.Site.say err (Coal.Build.name_of p i);
+       Coal.Site.say err m_why2; Coal.Site.say err (Coal.Build.file_of p i);
+       Coal.Site.say err m_why3));
+    i <- next_new p w (i + 1);
+    n <- n + 1
+  done
+
+(* The same for checking them, which names the goals that failed. *)
+let check (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
+= let went : mutable [bool; 64] = zeros in
+  let m : mutable u32 = next_new p w 0 in
+  let good : mutable bool = true in
+  while m < p.count
+    invariant m <= p.count && q.used <= 4095
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
+    decreases p.count - m
+  do
+    let next = check_wave s p w m b q in
+    let ran = Coal.Command.run b env err err went in
+    (if ran = false then (say_failed p w m went err; good <- false));
+    m <- next
+  done;
+  good
+
+(* Solves the goals left in build/goals, if any, and signs what it finds. *)
+let solve (needed : bool) (s : Coal.Site.site) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) : unit
+= Coal.Command.clear b;
+  Coal.Command.word b k_piac;
+  Coal.Command.word b k_solve;
+  signer s b;
+  Coal.Command.word b k_o;
+  Coal.Site.verdicts s q;
+  Coal.Command.word b (Coal.Path.bare q);
+  Coal.Command.word b k_goals;
+  Coal.Command.finish b;
+  let went : mutable [bool; 64] = zeros in
+  \ A goal that fails is the gate's to refuse, not this step's.
+  let _ = needed && Coal.Command.run b env err err went in ()
+
+(* Puts module m's manifest beside its checked object, and the hashes of
+   all three last, so that an entry with hashes is whole. *)
+let keep (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (m : u32) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : bool
+  requires len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let n = load_manifest p m q buf in
+  entry s w m k_ext_manifest q;
+  let saved = Coal.Path.save q buf.[0 .. n] in
+  let sum : mutable [u8; 96] = zeros in
+  let read = sum_entry s w m q buf sum in
+  entry s w m k_ext_sum q;
+  if saved && read then Coal.Path.save q sum else false
+
+let keep_all (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : bool
+  requires len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let good : mutable bool = true in
+  for m in 0 .. p.count
+    invariant len buf = old (len buf) && q.used <= 4095
+  do
+    if w.cached.[m] = false then
+      (let kept = keep s p w m q buf in
+       if kept = false then good <- false)
+  done;
+  good
+
+(* Counts what is new in every module that is. *)
+let count_all (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) (t : inout mutable tally) : bool
+  requires len buf >= 1048576 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let good : mutable bool = true in
+  for m in 0 .. p.count
+    invariant len buf = old (len buf) && q.used <= 4095
+  do
+    if w.cached.[m] = false then
+      (let read = count_new s p m q err buf t in
+       if read = false then good <- false)
+  done;
+  good
+
+(* Makes the folders a build writes to, empty where old files would count. *)
+let folders (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (q : inout mutable Coal.Path.place) : bool
+= let good : mutable bool = true in
+  for m in 0 .. p.count
+    invariant q.used <= 4095
+  do
+    if w.cached.[m] = false then
+      (own p m k_gates k_slash q;
+       let made = Coal.Path.empty_folder q in
+       if made = false then good <- false)
+  done;
+  Coal.Path.clear q; Coal.Path.part q k_goals_dir;
+  let a = Coal.Path.empty_folder q in
+  Coal.Path.clear q; Coal.Path.part q k_objects;
+  let c = Coal.Path.make q in
+  Coal.Site.at_home s q k_modules;
+  let d = Coal.Path.make q in
+  Coal.Site.verdicts s q;
+  let e = Coal.Path.make q in
+  good && a && c && d && e
+
+(* Checks the new modules, once their goals are solved, and keeps them. *)
+let finish_all (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+  requires len buf <= 4000000000
+  ensures len buf = old (len buf)
+= if check s p w b q env err = false then false
+  else if keep_all s p w q buf = false then (Coal.Site.say err m_folder; false)
+  else true
+
+let prove (s : Coal.Site.site) (p : Coal.Plan.plan) (w : inout mutable Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) (t : inout mutable tally) : bool
+= let new = look s p w q buf in
+  t.compiled <- new;
+  if new = 0 then true
+  else if folders s p w q = false then (Coal.Site.say err m_folder; false)
+  else if encode s p w b q env err = false then false
+  else if count_all s p w q err buf t = false then false
+  else (
+    solve (t.solved > 0) s b q env err;
+    finish_all s p w b q env err buf)

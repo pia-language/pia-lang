@@ -1,0 +1,59 @@
+(* Coal.Key: reads the public key files that `pia-cert keygen` writes (ADR
+   0111; docs/provenance.md, "Keys"): `pia-public-key 1`, the algorithm, the
+   key and its id, and perhaps a name, a line each. *)
+module Coal.Key : Key
+
+import Coal.Hex.Hex
+import Coal.Sign.Sign
+
+interface Key = sig
+  (** Reads the key and its id from a key file. False if it is none, or if
+      its id is not the key's: the SHA-256 of the algorithm's name and the
+      key. *)
+  let read : (text : [u8]) -> (bytes : out mutable [u8]) -> (id : out mutable [u8]) -> bool
+    requires len text <= 65536 && len bytes = 1984 && len id = 32
+    ensures len bytes = old (len bytes) && len id = old (len id)
+end
+
+(* "pia-public-key 1", "algorithm mldsa65+ed25519" and "key ", a line each:
+   what comes before the key's digits. *)
+let start : [u8; 47] =
+  [112; 105; 97; 45; 112; 117; 98; 108; 105; 99; 45; 107; 101; 121; 32;
+   49; 10; 97; 108; 103; 111; 114; 105; 116; 104; 109; 32; 109; 108; 100;
+   115; 97; 54; 53; 43; 101; 100; 50; 53; 53; 49; 57; 10; 107; 101; 121;
+   32]
+
+(* The end of that line and "id ", which come before the id's digits. *)
+let middle : [u8; 4] = [10; 105; 100; 32]
+
+let algorithm : [u8; 15] =
+  [109; 108; 100; 115; 97; 54; 53; 43; 101; 100; 50; 53; 53; 49; 57]
+
+let has (b : [u8]) (at : int{0..65536}) (w : [u8]) : bool
+  requires len b <= 65536 && len w <= 64
+= if at + len w > len b then false else
+  (let i : mutable usize = 0 in
+   while i < len w && b.[at + i] = w.[i]
+     invariant i <= len w
+     decreases len w - i
+   do i <- i + 1 done;
+   i = len w)
+
+(* The key's digits are 47 .. 4015 of the file, the id's 4019 .. 4083. *)
+let read (text : [u8]) (bytes : out mutable [u8]) (id : out mutable [u8]) : bool
+= if len text > 4083 && has text 0 start && has text 4015 middle && text.[4083] = 10
+     && Coal.Hex.decode text.[47 .. 4015] bytes && Coal.Hex.decode text.[4019 .. 4083] id then
+    (let named : mutable [u8; 1999] = zeros in
+     for i in 0 .. 15 do named.[i] <- algorithm.[i] done;
+     for i in 0 .. 1984
+       invariant len bytes = 1984
+     do named.[15 + i] <- bytes.[i] done;
+     let hash : mutable [u8; 32] = zeros in
+     Coal.Sign.sha256 named hash;
+     let i : mutable usize = 0 in
+     while i < 32 && hash.[i] = id.[i]
+       invariant i <= 32
+       decreases 32 - i
+     do i <- i + 1 done;
+     i = 32)
+  else false

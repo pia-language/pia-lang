@@ -1,0 +1,64 @@
+(* What Coal.Evidence makes of the file on standard input, for
+   evidence_test.sh: 0 for a verdict that says proved, 1 for one that does
+   not, 2 for a manifest, whose goal files' hashes go to standard output as
+   32 bytes each, and 3 for anything else. A sealed file is taken for what
+   is sealed, its signature unchecked. *)
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Sys.Fs.Fs
+import Coal.Evidence.Evidence
+
+(** Fills buf from the file: how much there is, or 0 if it does not fit. *)
+let load (f : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : usize
+  ensures result <= len buf
+= let n : mutable usize = 0 in
+  let more : mutable bool = true in
+  let good : mutable bool = true in
+  while more && n < len buf
+    invariant n <= len buf
+    decreases (len buf - n) + (if more then 1 else 0)
+  do
+    match Pia.Sys.Fs.read_some f buf.[n .. len buf] with
+    | Ok k -> (if k = 0 then more <- false else n <- n + k)
+    | Err _ -> (good <- false; more <- false)
+  done;
+  if good && more = false then n else 0
+
+(** Writes each goal's hash. False if a write fails. *)
+let hashes (to : Pia.Sys.Fs.file) (b : [u8]) (m : Coal.Evidence.manifest) : bool
+  requires Coal.Evidence.small b && Coal.Evidence.is_manifest b
+  requires m.count = Coal.Evidence.goals b && m.first = Coal.Evidence.goal_at b 0
+= let at : mutable usize = m.first in
+  let good : mutable bool = true in
+  for i in 0 .. m.count
+    invariant at = Coal.Evidence.goal_at b i
+  do
+    let g = Coal.Evidence.read_goal b i at in
+    (match Pia.Sys.Fs.write_all to b.[g.hash.lo .. g.hash.hi] with
+     | Ok -> ()
+     | Err _ -> good <- false);
+    at <- g.next
+  done;
+  good
+
+let kind (to : Pia.Sys.Fs.file) (b : [u8]) : u8
+  requires Coal.Evidence.small b
+= match Coal.Evidence.read_verdict b with
+  | Some v -> (if v.proved then 0 else 1)
+  | None ->
+    (match Coal.Evidence.read_manifest b with
+     | Some m -> (if hashes to b m then 2 else 4)
+     | None -> 3)
+
+let main () : u8
+= let buf : mutable [u8; 262144] = zeros in
+  let from : Pia.Sys.Fs.file = { raw = 0 } in
+  let to : Pia.Sys.Fs.file = { raw = 1 } in
+  let n = load from buf in
+  let r = match Coal.Evidence.read_seal buf.[0 .. n] with
+    | Some s -> kind to buf.[s.statement.lo .. s.statement.hi]
+    | None -> kind to buf.[0 .. n] in
+  let closed = match Pia.Sys.Fs.close from with | Ok -> true | Err _ -> false in
+  let closed' = match Pia.Sys.Fs.close to with | Ok -> true | Err _ -> false in
+  if closed && closed' then r else 5
