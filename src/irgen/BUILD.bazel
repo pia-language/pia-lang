@@ -28,6 +28,7 @@ cc_library(
     name = "irgen",
     srcs = [
         "Boxes.cpp",
+        "Generators.cpp",
         "IRGen.cpp",
         "Memory.cpp",
         "Refinements.cpp",
@@ -37,6 +38,7 @@ cc_library(
     ],
     hdrs = [
         "Boxes.h",
+        "Generators.h",
         "IRGen.h",
         "Memory.h",
         "Refinements.h",

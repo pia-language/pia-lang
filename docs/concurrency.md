@@ -39,7 +39,7 @@ There are two ways to build them:
 | Calling a suspending function | only from another suspending one ("function colouring") | from anywhere |
 | Foreign code on the stack | never across a suspension | possible, and unsafe if foreign code keeps pointers into the stack |
 
-This page first chose stackless coroutines only, because a stack's size was "a proof goal Pia cannot discharge in general". [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md) discharges it, and Pia has both kinds. Stackless frames, lowered through `llvm.coro.*` with a size known at compile time, serve generators and `@suspends` functions whose suspensions are all in their own body. Stackful coroutines and green threads serve code that suspends deep in its callees, and their stacks are not guessed, grown or segmented: their size is proved.
+This page first chose stackless coroutines only, because a stack's size was "a proof goal Pia cannot discharge in general". [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md) discharges it, and Pia has both kinds. Stackless frames, with a size known at compile time, serve generators and `@suspends` functions whose suspensions are all in their own body. Generators are built ([tour](tour.md#generators)): a generator's frame is a plain value that never allocates, which piac splits out of the body itself, after the proof. Stackful coroutines and green threads serve code that suspends deep in its callees, and their stacks are not guessed, grown or segmented: their size is proved.
 
 - **A stack is a lease from a stack allocator.** `Pia.Coro.stacks` is a freeing allocator ([ADR 0100](adr/0100-freeing-allocators.md)) over the default page heap. A coroutine's handle owns its stack as a `@linear` lease and gives it back when the coroutine finishes or is cancelled. Inside the stack, each call takes a frame from the top and its return gives it back. The stack never moves, so a borrow into a frame stays valid across a suspension.
 - **Its size is a proved bound.** `costs stack <= e` ([ADR 0062](adr/0062-cost-bounds-in-contracts.md)) bounds a function's deepest point in bytes, over spec constants `frame f`. Without recursion it is inferred; a recursive function states it over its `decreases` measure, as `height t * frame visit`. `make` and `spawn` evaluate the bound with the coroutine's arguments and take a block of that size, so a small generator gets a small block from a slab span and a deep recursion gets a stack sized for its input.
@@ -75,8 +75,11 @@ let read_exact (c : borrowed inout conn) (dst : borrowed out mutable [u8; n]) : 
   Ok ()
 
 (* A stackless generator: yields each row, suspends between them. *)
-let rows (img : borrowed in [u8; w * h]) : gen<[u8; w]> =
-  for y in 0..h do yield img.[y * w .. (y + 1) * w] done
+let rows (img : borrowed [u8]) (w : usize) (h : usize) : gen [u8]
+  requires w <= 64 && h <= 64 && len img = w * h
+= for y in 0 .. h invariant len yielded = y do
+    yield img.[y * w .. (y + 1) * w]
+  done
 
 (* A stackful generator, on its own stack: yields each key of a tree in order. The
    recursion states its stack bound over its measure; make evaluates it for

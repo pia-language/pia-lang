@@ -1,0 +1,25 @@
+(* What a generator's frame cannot hold (#77). The frame is a plain value of
+   what the body keeps, which its caller may copy or leave at any step.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let level : mutable u32 = 5
+let peek () : u32 = level
+
+(* CHECK-DAG: generator_frame_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: the generator 'state' reads module state, 'level', which may change between its steps; read what it needs first and pass that
+*)
+let state (n : u32) : gen u32 = yield level; yield n
+
+(* CHECK-DAG: generator_frame_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: the generator 'through' reads module state, 'level'
+*)
+let through (n : u32) : gen u32 = yield peek (); yield n
+
+(* CHECK-DAG: generator_frame_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: a generator cannot take 'xs' as 'inout mutable': its caller runs between its steps, so it may only read what it is given
+*)
+let writes (xs : inout mutable [u32]) : gen u32 = yield 1
+
+(* CHECK-DAG: generator_frame_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: a generator runs one step at a time on its caller's stack, so the stack bound goes on the function that walks it
+*)
+let deep (n : u32) : gen u32
+  costs stack <= 128
+= yield n

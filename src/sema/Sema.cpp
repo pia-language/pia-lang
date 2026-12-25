@@ -2294,6 +2294,7 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
       ok = false;
     }
     sig.resultLender.clear();
+    sig.moreLenders.clear();
     sig.lentModifiers.clear();
     sig.resultRegions = regionsOf(ret.flags);
     sig.lentFromRegion = false;
@@ -2322,6 +2323,8 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
         const Node &lent = *findLentAnnot(*ret.kids[0]);
         sig.lentType = view ? mlir::Type() : types.resolveAnnot(lent);
         sig.lentModifiers = lent.kids[0]->text;
+        for (size_t i = 1; i < lent.kids[0]->kids.size(); ++i)
+          sig.moreLenders.push_back(lent.kids[0]->kids[i]->text);
       }
     }
   }

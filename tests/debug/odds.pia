@@ -1,0 +1,22 @@
+let odds (xs : [u32]) (low : u32) : gen u32
+  requires len xs <= 1000
+= let seen : mutable u32 = 0 in
+  for i in 0 .. len xs
+    invariant len yielded <= i
+  do
+    let x = xs.[i] in
+    if x % 2 = 1 && x >= low then
+      (seen <- seen +| 1;
+       yield x)
+    else ()
+  done;
+  yield seen
+
+let main () : i32 =
+  let ys : [u32; 5] = [4; 7; 8; 11; 13] in
+  let sum : mutable u32 = 0 in
+  let g = odds ys.[0 .. 5] 5 in
+  for y in g do
+    sum <- sum +| y
+  done;
+  if sum = 34 then 0 else 1

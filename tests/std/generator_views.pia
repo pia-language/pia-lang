@@ -1,0 +1,73 @@
+(* A generator through Pia.Range (#77, ADR 0105): its frame meets `View`, so
+   the consumers, `zip` and the view types take one as they take any view, and
+   what is proved of them follows from the generator's own contract.
+
+   - `has`, `first_of` and `shorter` are exact: `any`, `first` and `zip` read
+     the frame through the laws.
+   - `field_walk` walks a frame kept in a record's field.
+   - `view_walk` walks a stored view over a frame.
+   - `one_more` claims what the contract does not say.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Range.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t --iface-path=%t %S/../../lib/Pia/Core/Option.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Pia.Range.Laws
+import Pia.Core.Option.Optional
+
+let count_up (n : int{0..1000}) : gen u64
+  ensures len result = n && forall (k in 0 .. n). result.[k] = k + 7
+= for i in 0 .. n
+    invariant len yielded = i && forall (k in 0 .. i). yielded.[k] = k + 7
+  do yield i + 7 done
+
+let doubled (xs : borrowed [u32]) : gen u64
+  ensures len result = len xs && forall (k in 0 .. len xs). result.[k] = 2 * xs.[k]
+= for i in 0 .. len xs
+    invariant len yielded = i && forall (k in 0 .. i). yielded.[k] = 2 * xs.[k]
+  do yield 2 * xs.[i] done
+
+let holder = type { h : count_up'gen; tag : u32 }
+
+let field_walk (n : int{0..1000}) : u64
+= let r : holder = { h = count_up n; tag = 3 } in
+  let s : mutable u64 = 0 in
+  for x in r.h |> drop 2 |> take_while (let (v : u64) => v < 20)
+    invariant s <= 1'000'000
+  do s <- if s < 900'000 then s + x else s done;
+  s
+
+let sum_twice (xs : borrowed [u32]) : u64
+= let s : mutable u64 = 0 in
+  for (i, x) in doubled xs |> enumerate
+    invariant s <= 1'000'000
+  do assert x = 2 * xs.[i];
+     s <- if s < 900'000 then s + x % 1000 else s done;
+  s
+
+let has (n : int{0..1000}) : bool
+  ensures result = (n >= 4)
+= count_up n |> any (let (v : u64) => v = 10)
+
+let first_of (n : int{1..1000}) : u64
+  ensures result = 7
+= match count_up n |> first with | Some x -> x | None -> 7
+
+let shorter (n : int{0..1000}) (m : int{0..1000}) : usize
+  ensures result = (if n < m then n else m)
+= count_up n |> zip (count_up m) |> count
+
+let view_walk (n : int{0..1000}) : u64
+= let v = count_up n |> filter (let (x : u64) => x % 3 = 0) in
+  let s : mutable u64 = 0 in
+  for x in v |> take 4
+    invariant s <= 1'000'000
+  do s <- if s < 900'000 then s + x else s done;
+  s
+
+let one_more (n : int{0..1000}) : usize
+  ensures result = n + 1
+= count_up n |> count
+(* CHECK: generator_views.pia:[[@LINE-2]]:3: failed: the postcondition holds
+   CHECK: {{[0-9]+}} proved, 1 failed, 0 skipped
+*)

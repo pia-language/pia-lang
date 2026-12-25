@@ -1,0 +1,230 @@
+(* Generators run from C (#77): each frame steps through the values its
+   body yields, in order, and a walk of one inlines its stages. The C side
+   computes the same sequences with plain loops. *)
+module Generators : Runs
+
+(* What generators_run_test.c calls, by its C names. *)
+interface Runs @abi(c) = sig
+  let h_nested : (n : u32) -> (m : u32) -> u64
+    requires n <= 50 && m <= 50
+  let h_mixed : (n : u32) -> (start : f64) -> u64
+    requires n <= 50
+  let h_evens : (xs : [u32]) -> u64
+  let h_collatz : (n : u32) -> (fuel0 : u32) -> u64
+    requires fuel0 <= 1'000
+  let walked : (n : u32) -> (m : u32) -> u64
+    requires n <= 50 && m <= 50
+  let halted : (xs : [u32]) -> (limit : u32) -> u64
+  let how_many : (xs : [u32]) -> u64
+  let kinds : (n : u8) -> u64
+  let h_rows : (img : [u8]) -> (w : usize) -> (h : usize) -> u64
+    requires w <= 64 && h <= 64 && len img = w * h
+  let suffixes : (img : [u8]) -> u64
+    requires 0 < len img && len img <= 4096
+  let generic_sum : (xs : [u32]) -> (n : u32) -> u32
+    requires n <= 100
+  let row_bytes : (xs : [u8]) -> u64
+    requires len xs = 64
+  let zip_sum : (xs : [u32]) -> (ys : [u32]) -> u32
+    requires len xs = len ys && len xs <= 1'000
+end
+
+let pt = type { x : u32; w : f64; odd : bool }
+
+(* Two loops, one inside the other, with a yield in each and one after. *)
+let nested (n : u32) (m : u32) : gen u32
+  requires n <= 50 && m <= 50
+= for i in 0 .. n
+    invariant len yielded <= i * 51
+  do
+    yield 1'000 + i;
+    for j in 0 .. m
+      invariant len yielded <= i * 51 + 1 + j
+    do if j % 2 = 0 then yield i * 100 + j else () done
+  done;
+  yield 7
+
+(* State that changes both before and after the yield, of several types. *)
+let mixed (n : u32) (start : f64) : gen pt
+  requires n <= 50
+= let w : mutable f64 = start in
+  let odd : mutable bool = false in
+  for i in 0 .. n
+    invariant len yielded = i
+  do
+    yield { x = i; w = w; odd = odd };
+    w <- w + 0.5;
+    odd <- (odd = false)
+  done
+
+let evens (xs : [u32]) : gen u32
+= for i in 0 .. len xs
+    invariant len yielded <= i
+  do if xs.[i] % 2 = 0 then yield xs.[i] else () done
+
+let collatz (n : u32) (fuel : u32) : gen u32
+  requires fuel <= 1'000
+= let k : mutable u32 = n in
+  let f : mutable u32 = fuel in
+  while f > 0 && k > 1
+    invariant len yielded = fuel - f && f <= fuel
+    decreases f
+  do
+    yield k;
+    k <- if k % 2 = 0 then k / 2 else if k < 1'000'000 then 3 * k + 1 else 1;
+    f <- f - 1
+  done
+
+let h_nested (n : u32) (m : u32) : u64
+= let g : mutable nested'gen = nested n m in
+  let h : mutable u64 = 17 in
+  let fuel : mutable u32 = 5'000 in
+  while fuel > 0 && more g
+    invariant ok g
+    decreases fuel
+  do h <- (h % 1'000'000'007) * 31 + item g; step g; fuel <- fuel - 1 done;
+  h
+
+let h_mixed (n : u32) (start : f64) : u64
+= let g : mutable mixed'gen = mixed n start in
+  let h : mutable u64 = 17 in
+  let fuel : mutable u32 = 5'000 in
+  while fuel > 0 && more g
+    invariant ok g
+    decreases fuel
+  do h <- (h % 1'000'000'007) * 31 + (item g).x + (if (item g).odd then 1000 else 0) + (if (item g).w > 3.0 then 70 else 0); step g; fuel <- fuel - 1 done;
+  h
+
+let h_evens (xs : [u32]) : u64
+= let g : mutable evens'gen = evens xs in
+  let h : mutable u64 = 17 in
+  let fuel : mutable u32 = 5'000 in
+  while fuel > 0 && more g
+    invariant ok g
+    decreases fuel
+  do h <- (h % 1'000'000'007) * 31 + item g; step g; fuel <- fuel - 1 done;
+  h
+
+let h_collatz (n : u32) (fuel0 : u32) : u64
+= let g : mutable collatz'gen = collatz n fuel0 in
+  let h : mutable u64 = 17 in
+  let fuel : mutable u32 = 5'000 in
+  while fuel > 0 && more g
+    invariant ok g
+    decreases fuel
+  do h <- (h % 1'000'000'007) * 31 + item g; step g; fuel <- fuel - 1 done;
+  h
+
+(* A walk steps a copy of the frame, and each stage is part of the loop. *)
+let walked (n : u32) (m : u32) : u64
+= let h : mutable u64 = 17 in
+  for (i, x) in nested n m
+      |> filter (let (v : u32) => v % 3 > 0)
+      |> map (let (v : u32) => v / 2)
+      |> drop 1
+      |> take 40
+      |> enumerate
+  do h <- (h % 1'000'000'007) * 31 + x + i % 1'000 done;
+  h
+
+let halted (xs : [u32]) (limit : u32) : u64
+= let h : mutable u64 = 17 in
+  for x in evens xs |> take_while (let [limit] (v : u32) => v < limit)
+  do h <- (h % 1'000'000'007) * 31 + x done;
+  h
+
+let how_many (xs : [u32]) : u64 = evens xs |> count
+
+(* What a generator may yield: tuples, variants, floats, slices of what it
+   borrows, and records that hold one. *)
+let signed (n : u8) : gen (u8, bool)
+= yield (n, true); yield (n, false)
+
+let colour = type | Red | Blue of u8
+
+let colours (n : u8) : gen colour
+  ensures len result = 2 && result.[0] = Red && result.[1] = Blue n
+= yield Red; yield (Blue n)
+
+let halves () : gen f32 = yield 1.5; yield 2.5
+
+let kinds (n : u8) : u64
+= let t : mutable u64 = 0 in
+  for (a, b) in signed n do if b then t <- t +| a else () done;
+  for c in colours n do
+    match c with | Red -> () | Blue k -> t <- t +| 10 * k
+  done;
+  for x in halves () do if x > 2.0 then t <- t +| 5 else () done;
+  t
+
+let rows (img : borrowed [u8]) (w : usize) (h : usize) : gen [u8]
+  requires w <= 64 && h <= 64 && len img = w * h
+  ensures len result = h && forall (k in 0 .. h). len result.[k] = w
+= for y in 0 .. h
+    invariant len yielded = y && forall (k in 0 .. y). len yielded.[k] = w
+  do yield img.[y * w .. (y + 1) * w] done
+
+let h_rows (img : [u8]) (w : usize) (h : usize) : u64
+= let t : mutable u64 = 0 in
+  for r in rows img w h do
+    for i in 0 .. len r do t <- (t % 1'000) * 3 + r.[i] done
+  done;
+  t
+
+let rest = type { bytes : borrowed [u8]; at : usize }
+
+let rests (img : [u8]) : gen rest
+  requires len img <= 4096
+  ensures len result = len img
+  ensures forall (k in 0 .. len img). len result.[k].bytes = len img - k
+= for i in 0 .. len img
+    invariant len yielded = i
+    invariant forall (k in 0 .. i). len yielded.[k].bytes = len img - k
+  do yield { bytes = img.[i ..]; at = i } done
+
+let suffixes (img : [u8]) : u64
+= let t : mutable u64 = 0 in
+  for (i, r) in rests img |> enumerate do
+    assert len r.bytes > 0;
+    t <- t +| r.bytes.[0] * (r.at % 1'000)
+  done;
+  t
+
+let zipped (xs : borrowed [u32]) (ys : borrowed [u32]) : gen u32
+  requires len xs = len ys && len xs <= 1'000
+= for i in 0 .. len xs
+    invariant len yielded = 2 * i
+  do yield xs.[i]; yield ys.[i] done
+
+let zip_sum (xs : [u32]) (ys : [u32]) : u32
+  requires len xs = len ys && len xs <= 1'000
+= let t : mutable u32 = 0 in
+  for v in zipped xs ys do t <- (t % 1'000) * 3 + v % 1'000 done;
+  t
+
+(* Generic ones: the frame keeps a `t`, whatever it is, across a yield. *)
+let twice (t : type) (xs : [t]) (last : t) : gen t
+= for i in 0 .. len xs
+    invariant len yielded <= 2 * i
+    invariant len xs <= 1'000'000 || len yielded = 0
+  do if len xs <= 1'000'000 then (let x = xs.[i] in yield x; yield x) else () done;
+  if len xs <= 1'000'000 then yield last else ()
+
+let pair = type { a : u32; w : f64; odd : bool }
+
+let generic_sum (xs : [u32]) (n : u32) : u32
+= let t : mutable u32 = 0 in
+  for x in twice xs n do t <- (t % 1'000) * 3 + x % 1'000 done;
+  let p : [pair; 2] = [{ a = n; w = 2.5; odd = true }; { a = n + 1; w = 0.5; odd = false }] in
+  for q in twice p.[0 ..] { a = 7; w = 9.0; odd = true } do
+    t <- (t % 1'000) * 3 + q.a % 1'000 + (if q.w > 2.0 then 10 else 0) + (if q.odd then 1 else 0)
+  done;
+  t
+
+let row_bytes (xs : [u8]) : u64
+= let parts : mutable [[u8]; 4] = [xs.[0 .. 1]; xs.[1 .. 8]; xs.[8 .. 8]; xs.[8 .. 64]] in
+  let t : mutable u64 = 0 in
+  for r in twice parts.[0 ..] xs do
+    for i in 0 .. len r do t <- (t % 1'000) * 3 + r.[i] done
+  done;
+  t

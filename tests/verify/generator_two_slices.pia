@@ -1,0 +1,115 @@
+(* A generator lent from two slices (#77): its frame borrows both, so a
+   write to either while it is walked is seen.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let larger (xs : borrowed [u32]) (ys : borrowed [u32]) : gen u32
+  requires len xs = len ys
+  ensures len result = len xs
+  ensures forall (k in 0 .. len xs). result.[k] = (if xs.[k] < ys.[k] then ys.[k] else xs.[k])
+= for i in 0 .. len xs
+    invariant len yielded = i
+    invariant forall (k in 0 .. i). yielded.[k] = (if xs.[k] < ys.[k] then ys.[k] else xs.[k])
+  do yield (if xs.[i] < ys.[i] then ys.[i] else xs.[i]) done
+
+let at_most (xs : [u32]) (ys : [u32]) : u32
+  requires len xs = len ys
+  requires forall (k in 0 .. len xs). xs.[k] <= 3 && ys.[k] <= 4
+  ensures result <= 4
+= let t : mutable u32 = 0 in
+  for m in larger xs ys invariant t <= 4 do t <- m done;
+  t
+
+let firsts (xs : borrowed [u32]) (ys : borrowed [u32]) : gen u32
+  requires len xs > 0 && len ys > 0
+  ensures len result = 2 && result.[0] = xs.[0] && result.[1] = ys.[0]
+= yield xs.[0]; yield ys.[0]
+
+let fresh (xs : [u32]) (ys : inout mutable [u32]) : u32
+  requires len xs > 0 && len ys > 0
+  ensures result = old xs.[0]
+= let g = firsts xs ys in
+  let v = item g in
+  ys.[0] <- 7;
+  v
+
+(* Each of these writes a lender first, so what the contract said of the
+   elements is no longer known. *)
+let stale (xs : [u32]) (ys : inout mutable [u32]) : u32
+  requires len xs > 0 && len ys > 0
+  ensures result = old xs.[0]
+= let g = firsts xs ys in
+  ys.[0] <- 7;
+  item g
+
+let stale_too (xs : inout mutable [u32]) (ys : [u32]) : u32
+  requires len xs > 0 && len ys > 0
+  ensures result = old xs.[0]
+= let g = firsts xs ys in
+  xs.[0] <- 7;
+  item g
+
+(* Expected report, in order.
+// CHECK: generator_two_slices.pia:10:5: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_two_slices.pia:11:5: proved: the loop invariant holds on entry [smt]
+// CHECK: generator_two_slices.pia:12:16: proved: the index is within bounds [presburger]
+// CHECK: generator_two_slices.pia:12:25: proved: the index is within bounds [presburger]
+// CHECK: generator_two_slices.pia:12:37: proved: the index is within bounds [presburger]
+// CHECK: generator_two_slices.pia:12:49: proved: the index is within bounds [presburger]
+// CHECK: generator_two_slices.pia:12:6: proved: the number of values yielded fits in usize [presburger]
+// CHECK: generator_two_slices.pia:10:5: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_two_slices.pia:11:5: proved: the loop invariant holds after each iteration [smt]
+// CHECK: generator_two_slices.pia:7:3: proved: the postcondition holds [presburger]
+// CHECK: generator_two_slices.pia:8:3: proved: the postcondition holds [smt]
+// CHECK: generator_two_slices.pia:19:12: proved: the precondition of 'larger' holds [presburger]
+// CHECK: generator_two_slices.pia:19:25: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_two_slices.pia:19:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_two_slices.pia:19:3: proved: the loop invariant holds on entry [smt]
+// CHECK: generator_two_slices.pia:19:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_two_slices.pia:19:3: proved: the precondition of 'more(larger'gen)' holds [presburger]
+// CHECK: generator_two_slices.pia:19:3: proved: the precondition of 'item(larger'gen)' holds [presburger]
+// CHECK: generator_two_slices.pia:19:3: proved: the precondition of 'step(larger'gen)' holds [presburger]
+// CHECK: generator_two_slices.pia:19:25: proved: the loop invariant holds after each iteration [smt]
+// CHECK: generator_two_slices.pia:19:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_two_slices.pia:19:3: proved: the loop invariant holds after each iteration [smt]
+// CHECK: generator_two_slices.pia:19:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_two_slices.pia:19:3: proved: the measure decreases [presburger]
+// CHECK: generator_two_slices.pia:17:3: proved: the postcondition holds [presburger]
+// CHECK: generator_two_slices.pia:25:9: proved: the index is within bounds [presburger]
+// CHECK: generator_two_slices.pia:25:3: proved: the number of values yielded fits in usize [intervals]
+// CHECK: generator_two_slices.pia:25:23: proved: the index is within bounds [presburger]
+// CHECK: generator_two_slices.pia:25:17: proved: the number of values yielded fits in usize [intervals]
+// CHECK: generator_two_slices.pia:24:3: proved: the postcondition holds [smt]
+// CHECK: generator_two_slices.pia:30:11: proved: the precondition of 'firsts' holds [presburger]
+// CHECK: generator_two_slices.pia:31:11: proved: the precondition of 'item(firsts'gen)' holds [presburger]
+// CHECK: generator_two_slices.pia:32:3: proved: the index is within bounds [presburger]
+// CHECK: generator_two_slices.pia:29:3: proved: the postcondition holds [smt]
+// CHECK: generator_two_slices.pia:40:11: proved: the precondition of 'firsts' holds [presburger]
+// CHECK: generator_two_slices.pia:41:3: proved: the index is within bounds [presburger]
+// CHECK: generator_two_slices.pia:42:3: failed: the precondition of 'item(firsts'gen)' holds
+// CHECK-NEXT: counterexample: len xs = {{-?[0-9]+}}, len ys = {{-?[0-9]+}}
+// CHECK: generator_two_slices.pia:39:3: proved: the postcondition holds [smt]
+// CHECK: generator_two_slices.pia:47:11: proved: the precondition of 'firsts' holds [presburger]
+// CHECK: generator_two_slices.pia:48:3: proved: the index is within bounds [presburger]
+// CHECK: generator_two_slices.pia:49:3: failed: the precondition of 'item(firsts'gen)' holds
+// CHECK-NEXT: counterexample: len xs = {{-?[0-9]+}}, len ys = {{-?[0-9]+}}
+// CHECK: generator_two_slices.pia:46:3: proved: the postcondition holds [smt]
+// CHECK: generator_two_slices.pia:5:1: proved: the postcondition holds [smt]
+// CHECK: generator_two_slices.pia:5:1: proved: the precondition of 'more(larger'gen)' holds [presburger]
+// CHECK: generator_two_slices.pia:5:1: proved: the postcondition holds [smt]
+// CHECK: generator_two_slices.pia:5:1: proved: the precondition of 'more(larger'gen)' holds [presburger]
+// CHECK: generator_two_slices.pia:5:1: proved: the precondition of 'larger'next' holds [presburger]
+// CHECK: generator_two_slices.pia:5:1: proved: the postcondition holds [presburger]
+// CHECK: generator_two_slices.pia:5:1: proved: the postcondition holds [smt]
+// CHECK: generator_two_slices.pia:5:1: proved: the postcondition holds [presburger]
+// CHECK: generator_two_slices.pia:5:1: proved: the postcondition holds [presburger]
+// CHECK: generator_two_slices.pia:22:1: proved: the postcondition holds [smt]
+// CHECK: generator_two_slices.pia:22:1: proved: the precondition of 'more(firsts'gen)' holds [presburger]
+// CHECK: generator_two_slices.pia:22:1: proved: the postcondition holds [smt]
+// CHECK: generator_two_slices.pia:22:1: proved: the precondition of 'more(firsts'gen)' holds [presburger]
+// CHECK: generator_two_slices.pia:22:1: proved: the precondition of 'firsts'next' holds [presburger]
+// CHECK: generator_two_slices.pia:22:1: proved: the postcondition holds [presburger]
+// CHECK: generator_two_slices.pia:22:1: proved: the postcondition holds [smt]
+// CHECK: generator_two_slices.pia:22:1: proved: the postcondition holds [presburger]
+// CHECK: generator_two_slices.pia:22:1: proved: the postcondition holds [presburger]
+// CHECK: 58 proved, 2 failed, 0 skipped
+*)

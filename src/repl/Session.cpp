@@ -477,6 +477,24 @@ struct Entry {
   std::vector<std::string> names; // what it defines, after expansion
 };
 
+// Whether `t` is a generator's frame (irgen/Generators.h), whose second
+// field is the value it stands at.
+bool isFrame(mlir::Type t) {
+  auto r = mlir::dyn_cast_or_null<RecordType>(t);
+  // A generic one's is named with its types, `up'gen<u32>`.
+  return r && r.getName().split('<').first.ends_with("'gen") &&
+         r.getFieldTypes().size() > 1;
+}
+
+// A type as the user writes it: a generator's frame is a `gen t`.
+std::string shownType(mlir::Type t) {
+  if (!t)
+    return "unit";
+  if (isFrame(t))
+    return cat("gen ", shownType(mlir::cast<RecordType>(t).getFieldTypes()[1]));
+  return sema::typeName(t);
+}
+
 // Where a stretch of the combined source came from.
 struct Segment {
   uint32_t offset = 0, end = 0; // byte range in the combined source
@@ -507,9 +525,9 @@ std::string functionType(mlir::func::FuncOp fn,
             i, PiaDialect::getModifiersAttrName()))
       mods = cat(a.getValue().str(), " ");
     out += cat("(", (name.empty() ? std::string("_") : name), " : ", mods,
-               sema::typeName(t.getInput(i)), ") -> ");
+               shownType(t.getInput(i)), ") -> ");
   }
-  out += t.getNumResults() ? sema::typeName(t.getResult(0)) : "unit";
+  out += t.getNumResults() ? shownType(t.getResult(0)) : "unit";
   return out;
 }
 
@@ -587,6 +605,17 @@ std::string formatValue(mlir::Type t, const unsigned char *p) {
   if (auto it = mlir::dyn_cast<IntType>(t))
     return formatInt(it, p);
   auto r = mlir::cast<RecordType>(t);
+  // A generator shows the value it stands at, not its frame.
+  if (isFrame(t)) {
+    mlir::Type item = r.getFieldTypes()[1];
+    uint32_t state = 0;
+    std::memcpy(&state, p, sizeof state);
+    std::optional<Layout> l = layoutOf(item);
+    if (state == 0 || !l)
+      return state == 0 ? "<generator, at its end>" : "<generator>";
+    size_t at = (sizeof state + l->align - 1) / l->align * l->align;
+    return cat("<generator, at ", formatValue(item, p + at), ">");
+  }
   // A distinct type (ADR 0064) is one field named `raw#<type>`: it shows
   // as the conversion that makes it, `length 5`.
   if (r.getFieldTypes().size() == 1) {
@@ -1973,7 +2002,7 @@ struct Session::Impl {
         Event e;
         e.kind = Event::Kind::Type;
         e.text = trim(text);
-        e.type = t ? sema::typeName(t) : "unit";
+        e.type = shownType(t);
         r.events.push_back(std::move(e));
       }
       return r;
@@ -3042,7 +3071,7 @@ struct Session::Impl {
       if (name.rfind(kEvalPrefix, 0) == 0) {
         Event e;
         e.kind = Event::Kind::Value;
-        e.type = t ? sema::typeName(t) : "unit";
+        e.type = shownType(t);
         e.value = value;
         r.events.push_back(std::move(e));
       } else {
@@ -3077,7 +3106,7 @@ struct Session::Impl {
     task->id = ++taskCount;
     task->cell = r.cell;
     task->expr = pendingSpawn;
-    task->type = t ? sema::typeName(t) : "unit";
+    task->type = shownType(t);
     task->reach = reachOf(pendingSpawnRefs);
     task->states = pendingSpawnStates;
     task->shared = pendingSpawnShared;

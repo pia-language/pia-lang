@@ -1,0 +1,22 @@
+(* C has no type for a generator's frame, whose size is not part of its
+   module's C interface (#77). A type a generator yields is listed, as any
+   exported function's is.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+module Demo.Abi : Cs, Ps
+
+interface Cs @abi(c) = sig
+  (* CHECK-DAG: [[@LINE+2]]:3: error: 'one' is a generator, whose frame C has no type for; export a function that walks it
+  *)
+  let one : (n : u8) -> gen u8
+end
+
+interface Ps = sig
+  (* CHECK-DAG: [[@LINE+2]]:3: error: 'pairs' is exported, but its type names 'pair', which no interface of 'Demo.Abi' lists
+  *)
+  let pairs : (n : u8) -> gen pair
+end
+
+let pair = type { a : u8; b : u8 }
+let one (n : u8) : gen u8 = yield n
+let pairs (n : u8) : gen pair = yield { a = n; b = n }

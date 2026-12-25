@@ -1,0 +1,32 @@
+(* A theory's function may return a record that holds slices: each slice is a
+   function of the arguments, its contents and its length, as a slice result
+   alone is (#1836). Before, a spec that read one was never unfolded.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let token = type { text : [u8]; line : usize }
+
+let theory Lex = sig
+  let spec token_at : (k : usize) -> token
+end
+
+let spec is_first (t : token) : bool = t.line = 3 && t.text = (Lex.token_at 0).text
+
+let line_of (t : token) : usize
+  requires is_first t
+  ensures result = 3
+= t.line
+
+let text_of (t : token) (u : token) : [u8]
+  requires is_first t && is_first u
+  ensures result = u.text
+  ensures len result = len (Lex.token_at 0).text
+= t.text
+
+(* Another argument, another token.
+// CHECK: spec_slice_record.pia:[[@LINE+5]]:3: failed: the postcondition holds
+// CHECK: {{[0-9]+}} proved, 1 failed, 0 skipped
+*)
+let other (t : token) : usize
+  requires is_first t
+  ensures result = len (Lex.token_at 1).text
+= len t.text
