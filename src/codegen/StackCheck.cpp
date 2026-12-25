@@ -636,9 +636,9 @@ void bindSupportEagerly(llvm::Module &m) {
 }
 
 // TargetMachine::addPassesToEmitFile, with ReadFrames before the printer and
-// WriteDepths after it when `frames` is given, and with debug info without the pass that drops
-// repeated records: on x86-64 it does not see the instruction references
-// between them, so it drops one that ends an old value (#1858).
+// WriteDepths after it when `frames` is given, and with debug info without the
+// pass that drops repeated records: on x86-64 it does not see the instruction
+// references between them, so it drops one that ends an old value (#1858).
 static bool emit(llvm::Module &m, llvm::TargetMachine &tm,
                  llvm::raw_pwrite_stream &os, bool assembly, Frames *frames,
                  std::string &error) {
