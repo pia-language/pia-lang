@@ -598,7 +598,7 @@ let accumulate_topo (fill : [u16]) (down : [usize]) (order : [usize]) (pos : [us
 // CHECK: sediment_order.pia:359:22: proved: '+' does not overflow u32 [presburger]
 // CHECK: sediment_order.pia:359:8: proved: the precondition of 'set' holds [presburger]
 // CHECK: sediment_order.pia:360:23: proved: '+' does not overflow usize [presburger]
-// CHECK: sediment_order.pia:345:5: proved: the loop invariant holds after each iteration [smt]
+// CHECK: sediment_order.pia:345:5: proved: the loop invariant holds after each iteration [presburger]
 // CHECK: sediment_order.pia:346:5: proved: the loop invariant holds after each iteration [smt]
 // CHECK: sediment_order.pia:347:5: proved: the loop invariant holds after each iteration [smt]
 // CHECK: sediment_order.pia:348:5: proved: the loop invariant holds after each iteration [smt]

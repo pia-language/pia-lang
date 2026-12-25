@@ -1,0 +1,87 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+load("//tools/translations:translations.bzl", "translations_test")
+
+# Whether Z3, the compiled code and Lean agree on what a spec function is
+# (ADR 0102, section 7): in every library module where one can be called with
+# values that are drawn, and in the files Lean's translation is tested with. The number is how many functions have to be compared: three
+# quarters of what was when the module was added, since the solver may give up
+# on another call after a change to piac.
+[translations_test(
+    name = module[len("//lib/Pia"):].strip("/:").replace("/", "_").replace(":", "_").lower() + "_test",
+    size = "small",
+    at_least = at_least,
+    module = module,
+    target_compatible_with = PIA_TARGETS,
+) for module, at_least in {
+    "//lib/Pia:linalg": 1,
+    "//lib/Pia:math": 8,
+    "//lib/Pia:time": 3,
+    "//lib/Pia/Compress:huffman": 4,
+    "//lib/Pia/Compress:zlib": 3,
+    "//lib/Pia/Compress/Inflate:spec": 5,
+    "//lib/Pia/Core:charconv": 3,
+    "//lib/Pia/Core:digits": 1,
+    "//lib/Pia/Core:hash": 1,
+    "//lib/Pia/Core:int": 1,
+    "//lib/Pia/Core:order": 1,
+    "//lib/Pia/Core:utf8": 6,
+    "//lib/Pia/Core/Algo:binary_search": 1,
+    "//lib/Pia/Core/Algo:permutation": 1,
+    "//lib/Pia/Core/Algo:remove": 1,
+    "//lib/Pia/Core/Algo:search": 1,
+    "//lib/Pia/Float:attention": 1,
+    "//lib/Pia/Float:exp": 1,
+    "//lib/Pia/Format:safetensors": 3,
+    "//lib/Pia/Image:bits": 5,
+    "//lib/Pia/Image:raster": 1,
+    "//lib/Pia/Image/Gif:encode": 2,
+    "//lib/Pia/Image/Gif:ref": 1,
+    "//lib/Pia/Image/Gif:spec": 7,
+    "//lib/Pia/Llm:llama": 1,
+    "//lib/Pia/Llm:tokenizer": 2,
+    "//lib/Pia/Math:cost": 2,
+    "//lib/Pia/Mem:btree_insert": 1,
+    "//lib/Pia/Mem:btree_map": 1,
+    "//lib/Pia/Mem:btree_node_insert": 3,
+    "//lib/Pia/Mem:btree_pools": 1,
+    "//lib/Pia/Mem:cache": 1,
+    "//lib/Pia/Mem:hash_map": 6,
+    "//lib/Pia/Mem:heap": 1,
+    "//lib/Pia/Mem:map": 2,
+    "//lib/Pia/Mem:nodes": 3,
+    "//lib/Pia/Mem:pool": 1,
+    "//lib/Pia/Mem:rb_deficit": 1,
+    "//lib/Pia/Mem:rb_insert": 1,
+    "//lib/Pia/Mem:rb_link": 1,
+    "//lib/Pia/Mem:rb_rename": 1,
+    "//lib/Pia/Mem:release": 2,
+    "//lib/Pia/Mem:slab": 3,
+    "//lib/Pia/Mem:vec": 1,
+    "//lib/Pia/Text:string": 1,
+    "//lib/Pia/Text/Json:lex": 3,
+    "//lib/Pia/Text/Json:shape": 1,
+    "//lib/Pia/Text/Json:spec": 20,
+    "//lib/Pia/Text/Json:write": 2,
+}.items()]
+
+[translations_test(
+    name = "lean_%s_test" % name,
+    size = "small",
+    src = "//tests/lean:%s.pia" % name,
+    at_least = at_least,
+    target_compatible_with = PIA_TARGETS,
+) for name, at_least in {
+    "bytes": 1,
+    "slices": 1,
+    "sums": 3,
+    "variants": 2,
+}.items()]
+
+sh_test(
+    name = "report_test",
+    size = "small",
+    srcs = ["report_test.sh"],
+    args = ["$(rootpath //tools/translations:compare)"],
+    data = ["//tools/translations:compare"],
+)

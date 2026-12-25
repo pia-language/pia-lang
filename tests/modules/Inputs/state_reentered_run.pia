@@ -1,0 +1,9 @@
+(* A function reference that comes back to the module which calls it changes
+   that module's state (#1892), and the module reads the new value. The exit
+   status is the verdict. *)
+import Reentered.State.Hooks { run, bump, get }
+
+let twice (k : u8) : u8 = let _ = bump k in bump k
+
+let main () : i32 =
+  if run { f = twice } = 7 && get 0 = 7 then 0 else 1

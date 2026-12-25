@@ -1,4 +1,6 @@
+load("@rules_cc//cc:defs.bzl", "cc_test")
 load("//tests/lit:lit.bzl", "lit_tests")
+load("//tools/piac:targets.bzl", "PIAC_TARGET_FLAGS", "PIA_TARGETS")
 
 # The litmus battery for Pia.Memory, RC11 (ADR 0052, section 4), one file
 # per family, and the theory's own model (theory.pia).
@@ -7,4 +9,46 @@ lit_tests(
     srcs = glob(["*.pia"]),
     data = ["//src/irgen:Memory.pia"],
     tools = ["//tools/piac"],
+)
+
+# The battery as code, run on the machine (ADR 0102, section 7): battery.py
+# makes each test's threads into Pia functions, and litmus_test.c runs them
+# together and looks for an outcome the models forbid.
+genrule(
+    name = "battery",
+    srcs = glob(["*.pia"]),
+    outs = [
+        "hardware/battery.pia",
+        "hardware/battery.h",
+    ],
+    cmd = "$(location hardware/battery.py) $(OUTS) $(SRCS)",
+    tools = ["hardware/battery.py"],
+)
+
+genrule(
+    name = "battery_obj",
+    srcs = ["hardware/battery.pia"],
+    outs = ["battery.o"],
+    # Many threads of the battery are the same code, which the lints say.
+    cmd = "$(location //tools/piac) --emit=obj --no-lint " + PIAC_TARGET_FLAGS + " -o $@ $<",
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "litmus_test",
+    size = "small",
+    srcs = [
+        "hardware/battery.h",
+        "hardware/litmus_test.c",
+        ":battery_obj",
+    ],
+    linkopts = ["-lpthread"],
+    # What it asks is the machine, which Bazel does not see: it runs every
+    # time, not only when piac or the battery changes.
+    tags = [
+        "external",
+        "no-cache",
+    ],
+    target_compatible_with = PIA_TARGETS,
 )

@@ -6,17 +6,22 @@
 // RUN: piac --emit=interface -o %t %S/Inputs/static_generic.pia
 // RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
 *)
-import Demo.Through.Throughs { Poke, set, through }
+import Demo.Through.Throughs { Poke, set, reset, through }
 
 let poke (x : u8) : u32 = 1
 let poke (x : u16) : u32 = set x 9; 1
 
+(* `reset` changes it in its own module, which its interface says. *)
+let poke (x : u64) : u32 = reset (); 1
+
 let fine (x : u8) : u32 ensures result = 5 = through x
 let use (x : u16) : u32 ensures result = 5 = through x
+let other (x : u64) : u32 ensures result = 5 = through x
 
 (*
 // CHECK-NOT: through<u16>' is an instance
 // CHECK: Demo.Through.through<u8>' is an instance of the generic proof
 // CHECK: failed: the postcondition holds
-// CHECK: 1 failed
+// CHECK: failed: the postcondition holds
+// CHECK: 2 failed
 *)

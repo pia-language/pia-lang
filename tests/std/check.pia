@@ -65,7 +65,8 @@ let c_abort (a : u8) : u8
   ensures result = a
 = extern "c_abort"
 
-\ Almost no row meets this requires.
+\ Almost no row meets this requires, and the solver gives none for a
+\ parameter with a generator of its own.
 let c_rare (a : u32) : u32
   requires a = 7
   ensures result = 7
@@ -119,9 +120,12 @@ let lemma ordered (s : span) (k : u8) : unit
 let odd (src : inout mutable A.source) (size : u32) : u8
 = (A.any<u8> src size | 1)
 
+let anyhow (src : inout mutable A.source) (size : u32) : u32
+= (A.any<u32> src size | 0)
+
 (*
 // Everything is proved first, given the contracts of the externs.
-// CHECK: 173 proved, 0 failed, 0 skipped
+// CHECK: 165 proved, 0 failed, 0 skipped
 // CHECK: check.pia:[[#]]:7: property 'c_max': 40 runs, sizes 0 to 100, seed 1033677670765982926
 // CHECK: property 'c_abort': 20 runs, sizes 0 to 100, seed 7
 // CHECK: property 'c_odd': 50 runs, sizes 0 to 8, seed 2832123939472076215
@@ -133,7 +137,7 @@ let odd (src : inout mutable A.source) (size : u32) : u8
 @test G.check c_middle
 @test G.check c_bump
 @test G.check_with c_abort [G.runs 20; G.seed 7]
-@test G.check c_rare
+@test G.check_with c_rare [G.using "a" anyhow]
 @test G.check_with c_odd [G.using "x" odd; G.runs 50; G.max_size 8]
 @test G.check c_three
 @test G.check c_digit
