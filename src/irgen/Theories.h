@@ -75,6 +75,8 @@ struct TheoryInfo {
   // A theory modelled in Lean (ADR 0061, section 2) -> its model, whose
   // proof is the Lean lemma of that name: there is nothing of it in Pia.
   std::map<std::string, std::string> leanModelled;
+  // Whether clients get those copies; a `@refutable` lemma always does.
+  bool copies = true;
   // `m.witness.f` -> `f`: a client with the model's definitions in place
   // of the theory's, where a failed goal looks for a counterexample.
   std::map<std::string, std::string> witnesses;

@@ -28831,7 +28831,8 @@ mlir::OwningOpRef<mlir::ModuleOp>
 generateOnce(const syntax::Node &program, std::string_view filename,
              mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
              const Options &options,
-             std::vector<TypeTheoryReq> *discoveredTypeTheories = nullptr);
+             std::vector<TypeTheoryReq> *discoveredTypeTheories = nullptr,
+             bool copies = true);
 mlir::OwningOpRef<mlir::ModuleOp>
 generateWithTypeTheories(const syntax::Node &program, std::string_view filename,
                          mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
@@ -29217,7 +29218,7 @@ mlir::OwningOpRef<mlir::ModuleOp>
 generateOnce(const syntax::Node &program, std::string_view filename,
              mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
              const Options &options,
-             std::vector<TypeTheoryReq> *discoveredTypeTheories) {
+             std::vector<TypeTheoryReq> *discoveredTypeTheories, bool copies) {
   // Region parameters (ADR 0042, step 2) are erased into marks first.
   syntax::NodePtr erased;
   RegionInfo regions;
@@ -29250,8 +29251,10 @@ generateOnce(const syntax::Node &program, std::string_view filename,
   if (hasTheories(source)) {
     syntax::NodePtr flat = syntax::clone(source);
     TheoryInfo info;
+    info.copies = copies;
     flattenTheories(*flat, diags, &info);
     if (diags.hasErrors()) return nullptr;
+    const bool copied = copies && !info.witnesses.empty();
     info.targetOf = std::move(targetOf);
     // Trust grants, `import T trusting`, for --trust-report.
     llvm::SmallVector<mlir::Attribute> grants;
@@ -29264,7 +29267,23 @@ generateOnce(const syntax::Node &program, std::string_view filename,
     gen.setTypeTheoryRequests(discoveredTypeTheories);
     gen.setRegionInfo(regions);
     gen.setTrusted(isTrustedFile(program));
+    const size_t before = diags.count();
+    const size_t requests =
+        discoveredTypeTheories ? discoveredTypeTheories->size() : 0;
     auto module = gen.run(*flat);
+    // A copy in a model only explains a failed goal, and may be refused
+    // where the program is not, such as when it makes a value of a type that
+    // holds the theory's sort (#1807); an error in a function shows again in
+    // its copy too. So only what the program says without them counts.
+    if (copied && diags.count() > before) {
+      diags.truncate(before);
+      if (discoveredTypeTheories)
+        discoveredTypeTheories->erase(discoveredTypeTheories->begin() +
+                                          requests,
+                                      discoveredTypeTheories->end());
+      return generateOnce(program, filename, ctx, diags, options,
+                          discoveredTypeTheories, /*copies=*/false);
+    }
     if (module && !grants.empty())
       (*module)->setAttr("pia.trusting", mlir::ArrayAttr::get(&ctx, grants));
     return module;

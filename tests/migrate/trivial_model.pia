@@ -6,7 +6,7 @@
 // RUN: mkdir %t
 // RUN: cp %s %t/old.pia
 // RUN: not piac migrate --check %t/old.pia | FileCheck --check-prefix=FOUND %s
-// RUN: piac migrate --check --from=0.2.0+1369 %t/old.pia
+// RUN: piac migrate --check --from=0.2.0+1400 %t/old.pia
 // RUN: piac migrate %t/old.pia | FileCheck --check-prefix=PROVED %s
 // RUN: FileCheck --check-prefix=NEW %s < %t/old.pia
 // RUN: piac migrate --check %t/old.pia

@@ -8,6 +8,7 @@
 
 #include "sema/Sema.h"
 #include "support/Cat.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringRef.h"
 
 namespace pia::irgen {
@@ -891,6 +892,17 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
     // spec-only field (ADR 0041): the witness cannot replace the sort
     // inside them, so their users get no copy.
     std::set<std::string> holders;
+    // A value of one may be written without the type's name (#1807), by a
+    // literal with the record's fields or by a variant's constructor.
+    std::map<std::string, std::string> fieldsOf; // each literal's type
+    std::map<std::string, std::string> ctorOf;   // each constructor's type
+    auto fieldNames = [](const Node &n, NodeKind kind) {
+      std::set<std::string> names;
+      for (const NodePtr &f : n.kids)
+        if (f->kind == kind)
+          names.insert(f->text);
+      return llvm::join(names, " ");
+    };
     std::function<bool(const Node &)> holds = [&](const Node &n) {
       if (n.kind == NodeKind::TypeName && holders.count(n.text)) return true;
       for (const NodePtr &k : n.kids)
@@ -906,6 +918,13 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
             !holders.count(item->text) &&
             (mentions(*item->kids[3]) || holds(*item->kids[3]))) {
           holders.insert(item->text);
+          syntax::preorder(*item->kids[3], [&](const Node &n) {
+            if (n.kind == NodeKind::RecordType)
+              fieldsOf[fieldNames(n, NodeKind::FieldDecl)] = item->text;
+            if (n.kind == NodeKind::Ctor)
+              ctorOf[n.text] = item->text;
+            return true;
+          });
           changed = true;
         }
     }
@@ -916,6 +935,8 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
           (hasFlag(*item, "theory") && !hasFlag(*item, "refutable")) ||
           hasFlag(*item, "model") || item->kids[3]->kind == NodeKind::None ||
           (!hasFlag(*item, "lemma") && !hasFlag(*item, "spec")))
+        continue;
+      if (!info->copies && !hasFlag(*item, "refutable"))
         continue;
       if (mentions(*item)) users[item->text] = item.get();
     }
@@ -937,6 +958,11 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
               !t.sorts.count(n.text))
             return false;
           if (n.kind == NodeKind::TypeName && holders.count(n.text))
+            return false;
+          if (n.kind == NodeKind::RecordLit &&
+              fieldsOf.count(fieldNames(n, NodeKind::FieldInit)))
+            return false;
+          if (n.kind == NodeKind::Name && ctorOf.count(n.text))
             return false;
           if (n.kind == NodeKind::Name && n.flags.empty() &&
               topLevel.count(n.text) && !ok.count(n.text)) {
