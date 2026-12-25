@@ -21,8 +21,9 @@ let take (r : region) (s : borrowed inout mutable space r) (n : usize) : borrowe
 let directory (r : region) (s : borrowed inout mutable space r) (n : int{0..65536}) : borrowed(r) out mutable [lease u64 r]
   ensures len result = n || len result = 0
   ensures forall (j in 0 .. len result). len result.[j].slot = 0
-= let b : mutable = take s (n * 20) in
-  if len b = n * 20 then cast b else cast (take s 0)
+= let bytes : usize = n * 20 in
+  let b : mutable = take s bytes in
+  if len b = bytes then cast b else cast (take s 0)
 
 (* A lease stored in an element that owns nothing, as every element of
    a fresh directory, and read back through it. *)

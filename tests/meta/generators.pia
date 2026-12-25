@@ -156,5 +156,5 @@ reflect Ord
    AST:  (LetItem "Ord_spec_less_of_t_t_to_bool"
    Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 18 proved, 0 failed, 0 skipped
+// CHECK: 17 proved, 0 failed, 0 skipped
 *)

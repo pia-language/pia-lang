@@ -1,0 +1,99 @@
+(* A box's stack bound (ADR 0119, section 2): the concept says what a call
+   through the box may use, each type that is boxed is held to it in the
+   object at its entry, and a caller adds it to its frame, whatever the box
+   holds.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// RUN: piac --emit=obj --no-lint -o %t/x.o --target=x86_64-unknown-linux-gnu %s
+// RUN: piac --emit=obj --no-lint -O0 -o %t/x0.o --target=x86_64-unknown-linux-gnu %s
+// RUN: piac --emit=obj --no-lint -o %t/a.o --target=aarch64-unknown-linux-gnu %s
+// RUN: sed 's/costs stack <= 96/costs stack <= 12/' %s > %t/low.pia
+// RUN: not piac --emit=obj --no-lint -o %t/low.o --target=x86_64-unknown-linux-gnu %t/low.pia 2>&1 | FileCheck %s --check-prefix=LOW
+*)
+module Stack.Box : Run
+
+interface Run = sig
+  let square = type { side : u8 }
+  let rect = type { w : u8; h : u8 }
+  let oom = type | OutOfMemory
+  let boxed : (sq : borrowed mutable [square]) -> (rc : borrowed mutable [rect]) -> (xs : borrowed inout mutable [box Shape]) -> result u32 oom
+    requires len sq = 1 && len rc = 1 && len xs = 2
+    requires forall (i in 0 .. len xs). unknown xs.[i]
+    ensures (match result with
+             | Ok _ -> forall (i in 0 .. len xs). full xs.[i]
+             | Err _ -> forall (i in 0 .. len xs). unknown xs.[i])
+  let total : (xs : [box Shape]) -> u32
+    requires len xs = 2 && forall (i in 0 .. len xs). full xs.[i]
+    ensures result <= 20000
+end
+
+let oom = type | OutOfMemory
+let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+
+let alloc (t : type) (r : region) (m : inout mutable bump t r) (n : usize) : result (borrowed(r) out mutable [t]) oom
+  requires m.used <= len m.mem
+  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
+  ensures (match result with
+           | Ok b -> len b = n
+           | Err _ -> true)
+= if n <= len m.mem - m.used then
+    (let start = m.used in
+     m.used <- start + n;
+     Ok m.mem.[start .. start + n])
+  else Err OutOfMemory
+
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (box t r) oom
+  requires m.used <= len m.mem
+  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
+  ensures (match result with
+           | Ok b -> len b.slot = 1 && b.state = 1
+           | Err _ -> true)
+= let s : mutable = alloc m 1? in
+  s.[0] <- v;
+  Ok { slot = s; state = 1 }
+
+let meta Shape (t : type) : concept = sig
+  let area : (s : t) -> u32 ensures result <= 10000 costs stack <= 96
+  let fits : (s : t) -> (w : u32) -> bool requires w > 0
+  let lemma bounded (a : t) ensures area a <= 10000
+end
+
+let square = type { side : u8 }
+let area (s : square) : u32 ensures result <= 10000 =
+  if s.side <= 100 then s.side * s.side else 10000
+let fits (s : square) (w : u32) : bool requires w > 0 = s.side <= w
+
+let rect = type { w : u8; h : u8 }
+let area (s : rect) : u32 ensures result <= 10000 =
+  if s.w <= 100 && s.h <= 100 then s.w * s.h else 10000
+
+let fits (s : rect) (w : u32) : bool requires w > 0 = s.w <= w
+
+let total (xs : [box Shape]) : u32
+  requires len xs = 2
+  ensures result <= 20000
+  costs stack <= frame total + 96
+  requires forall (i in 0 .. len xs). full xs.[i]
+= area xs.[0] + area xs.[1]
+
+let boxed (sq : borrowed mutable [square]) (rc : borrowed mutable [rect]) (xs : borrowed inout mutable [box Shape]) : result u32 oom
+  requires len sq = 1 && len rc = 1 && len xs = 2
+  requires forall (i in 0 .. len xs). unknown xs.[i]
+  ensures (match result with
+           | Ok _ -> forall (i in 0 .. len xs). full xs.[i]
+           | Err _ -> forall (i in 0 .. len xs). unknown xs.[i])
+= let ms : mutable bump square = { mem = sq; used = 0 } in
+  let mr : mutable bump rect = { mem = rc; used = 0 } in
+  let a = make ms { side = 3 }? in
+  let b = make mr { w = 2; h = 5 }? in
+  xs.[0] <- widen a;
+  xs.[1] <- widen b;
+  Ok (total xs)
+
+
+(* CHECK-DAG: proved: the stack bound holds the call of 'area'
+   CHECK: 0 failed, 0 skipped
+   LOW: uses {{[0-9]+}} bytes of stack, more than its bound of 12
+*)

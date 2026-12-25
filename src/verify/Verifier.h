@@ -118,6 +118,10 @@ struct Options {
   // cache. The hash covers the whole query, the solver version and the
   // rlimit, so a hit is the proof the solver would find again.
   std::string cacheDir;
+  // Test only (--check-goal-keys): a goal whose proof the cache holds under
+  // its key (GoalKey.h) is encoded all the same, and fails if its queries
+  // are not the ones that were proved.
+  bool checkGoalKeys = false;
   // The same cache in memory, for a session that verifies one environment
   // again and again (the REPL). It is used instead of `cacheDir`, and
   // whoever made it keeps it alive.
@@ -234,6 +238,8 @@ struct Stats {
   unsigned skipped = 0;
   unsigned solved = 0;       // queries sent to Z3
   unsigned cached = 0;       // goals the proof cache answered
+  // Of those, the goals found by their keys, before encoding them (#1086).
+  unsigned keyed = 0;
   unsigned signedVerdicts = 0; // goals a signed verdict proved (--proofs)
   // --check-vacuity: the goals checked, those proved from a contradiction,
   // those the check's budget could not decide, and Z3's resource count.

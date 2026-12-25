@@ -56,6 +56,18 @@ def Contract_EnsuresOp : Contract_Op<"ensures"> {
   let assemblyFormat = "$predicate attr-dict";
 }
 
+def Contract_CheckOp : Contract_Op<"check"> {
+  let summary = "a condition a test build evaluates at run time";
+  let description = [{
+    The `ensures` of a caller that `piac --test` runs (ADR 0101, section 3).
+    It is neither proved nor assumed: the verifier passes it by, and
+    `executeContracts` (src/codegen/ExecutableContracts.h) compiles it to
+    code that reports whether it held.
+  }];
+  let arguments = (ins I1:$predicate);
+  let assemblyFormat = "$predicate attr-dict";
+}
+
 def Contract_InvariantOp : Contract_Op<"invariant"> {
   let summary = "a loop invariant: holds on entry and is preserved by each iteration";
   let arguments = (ins I1:$predicate);

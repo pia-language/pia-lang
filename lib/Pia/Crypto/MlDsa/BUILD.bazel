@@ -1,0 +1,54 @@
+load("//tools/piac:pia.bzl", "pia_library")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+# Pia.Crypto.MlDsa: whether an ML-DSA-65 signature is good, proved to be what
+# FIPS 204's algorithms 3 and 8 answer. tests/std/crypto_mldsa.pia checks
+# every module's goals, and :crypto_run_test runs the check on NIST's ACVP
+# vectors and beside mldsa-native.
+
+package(default_visibility = ["//visibility:public"])
+
+# Its tests read the source, to write its interfaces.
+exports_files([
+    "Decode.pia",
+    "Ring.pia",
+    "Sample.pia",
+    "Verify.pia",
+])
+
+# Polynomials modulo 8380417 and the number-theoretic transform.
+pia_library(
+    name = "ring",
+    src = "Ring.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Polynomials drawn from a stream of bytes.
+pia_library(
+    name = "sample",
+    src = "Sample.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Crypto:message"],
+)
+
+# What the bytes of a key and a signature say.
+pia_library(
+    name = "decode",
+    src = "Decode.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Crypto:message"],
+)
+
+# The signature check.
+pia_library(
+    name = "verify",
+    src = "Verify.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":decode",
+        ":ring",
+        ":sample",
+        "//lib/Pia/Crypto:keccak",
+        "//lib/Pia/Crypto:message",
+    ],
+)

@@ -1,0 +1,49 @@
+(* The module tests/modules/meta_binders.pia imports: metaprograms and
+   functions whose binders have the names of the module's own exports. *)
+module Lib.Binders : Api
+
+interface Api = sig
+  let meta row : int
+  let meta total : int
+  let meta count : int
+  let meta local : int
+  let meta both : int
+  let meta spliced : item
+  let meta word : item
+  let cell = type { a : u8 }
+  let twice : (x : u8) -> u16
+  let meta runs : int
+end
+
+let meta row (n : int) : int = n + 10
+
+(* A lambda's parameter, and the export where nothing binds its name. *)
+let meta total (rows : list) : int
+= fold (let (acc) (row) => acc + length row) 0 rows + row 0
+
+(* A pattern's name. *)
+let meta count (rows : list) : int
+= match rows with
+  | row -> length row
+
+(* A local value: `row 1` before the `in` is still the export. *)
+let meta local (n : int) : int = let row = row 1 in row + n
+
+(* `total` is a parameter here, `row` the export. *)
+let meta both (total : int) : int = row total
+
+(* In a quote, `cell` is the module's type; the parameter is `$cell`. *)
+let meta spliced (name : string) (cell : int) : item
+= `( let $name (x : cell) : u8 ensures $!result = $cell = $cell )
+
+(* `row` in `@case` says what kind of case it is, and names nothing. *)
+let meta word (name : string) (f : string) : item
+= `( let lemma $name (x : u8) : unit @case(row, $f, 1) ensures x = x = () )
+
+let cell = type { a : u8 }
+
+let twice (x : u8) : u16 = x + x
+
+(* A function called at compile time, and a parameter of its name. *)
+let meta runs (xs : list) : int
+= fold (let (acc) (twice) => acc + twice) 0 xs + twice 4

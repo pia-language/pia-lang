@@ -1,0 +1,71 @@
+(* What dropping a box costs (ADR 0119, section 2): a box's drop calls the
+   drop of whatever it holds, so the concept bounds it, as it bounds the
+   calls it promises. Each type that is boxed is held to it at its
+   descriptor's drop entry; one with no drop has nothing to hold.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// RUN: piac --emit=obj --no-lint -o %t/x.o --target=x86_64-unknown-linux-gnu %s
+// RUN: piac --emit=obj --no-lint -O0 -o %t/x0.o --target=x86_64-unknown-linux-gnu %s
+// RUN: piac --emit=obj --no-lint -o %t/a.o --target=aarch64-unknown-linux-gnu %s
+// RUN: sed 's/costs stack <= 400/costs stack <= 200/' %s > %t/low.pia
+// RUN: not piac --emit=obj --no-lint -O0 -o %t/low.o --target=x86_64-unknown-linux-gnu %t/low.pia 2>&1 | FileCheck %s --check-prefix=LOW
+// RUN: sed '/^  let drop : /,/calls <= 2/d' %s > %t/none.pia
+// RUN: not piac --verify --no-lint %t/none.pia 2>&1 | FileCheck %s --check-prefix=NONE
+*)
+module Stack.Drop : Run
+
+interface Run = sig
+  let file = type { fd : i32 }
+  let square = type { side : u8 }
+  let kept : (s : borrowed mutable [file]) -> u32
+    requires len s = 1 && moved s.[0] = false
+    costs stack <= 1024
+    costs calls <= 9
+  let plain : (s : borrowed mutable [square]) -> u32
+    requires len s = 1
+    costs stack <= 1024
+end
+
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Shape (t : type) : concept = sig
+  let area : (s : t) -> u32
+    ensures result <= 10000
+    costs stack <= 96
+    costs calls <= 1
+  let drop : (s : moved t) -> unit
+    costs stack <= 400
+    costs calls <= 2
+end
+
+let square = type { side : u8 }
+let area (s : square) : u32 ensures result <= 10000 =
+  if s.side <= 100 then s.side * s.side else 10000
+
+let file = type { fd : i32 }
+let area (s : file) : u32 ensures result <= 10000 = 1
+let closed (fd : i32) : unit @stack(256)
+  ensures true
+= extern "closed_c"
+let drop (h : moved file) : unit = closed h.fd
+
+let kept (s : borrowed mutable [file]) : u32
+  requires len s = 1 && moved s.[0] = false
+  costs stack <= 1024
+  costs calls <= 9
+= let d : mutable box file = { slot = s; state = 1 } in
+  let b : box Shape = widen d in
+  area b
+
+let plain (s : borrowed mutable [square]) : u32
+  requires len s = 1
+  costs stack <= 1024
+= let d : mutable box square = { slot = s; state = 1 } in
+  let b : box Shape = widen d in
+  area b
+
+(* CHECK: 51 proved, 0 failed, 0 skipped
+   LOW: 'erased_Shape_dropthunk_file' uses {{[0-9]+}} bytes of stack, more than its bound of 200
+   NONE: 'drop' has no bound on calls, so the cost of 'kept' on calls cannot be proved
+   NONE: the stack bound of 'kept' cannot be proved: {{.*}} drops what a box holds; its concept can state a bound
+*)

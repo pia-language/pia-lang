@@ -107,7 +107,7 @@ let is_same_hash (a : [u8]) (i : usize) (b : [u8]) (j : usize) : bool
 (* Whether k signed b.[12 .. e], by the signature that ends the file b. *)
 let spec signed_to (k : signer) (kind : [u8]) (b : [u8]) (e : usize) : bool @opaque
 = 12 <= e && e <= len b && len b - e = 3428
-  && Coal.Sign.Crypto.signed k.bytes kind b.[12 .. e] b.[e + 55 .. len b]
+  && Coal.Sign.signed k.bytes kind b.[12 .. e] b.[e + 55 .. len b]
 
 let spec sealed (k : signer) (kind : [u8]) (b : [u8]) : bool @opaque
 = Coal.Evidence.small b && Coal.Evidence.is_seal b
@@ -207,7 +207,7 @@ let spec lists (l : [u8]) (piac : [u8]) (name : [u8]) (body : [u8]) (i : u32) : 
 
 let spec is_hash_of (body : [u8]) (l : [u8]) (at : usize) : bool @opaque
 = at <= len l && 32 <= len l - at
-  && (forall (n in 0 .. 32). Coal.Sign.Crypto.digest body n = l.[at + n])
+  && (forall (n in 0 .. 32). Coal.Sign.digest body n = l.[at + n])
 
 let spec lists_to (f : [u8]) (e : usize) (piac : [u8]) (name : [u8]) (body : [u8]) (i : u32) : bool @opaque
 = 12 <= e && e <= len f && lists f.[12 .. e] piac name body i

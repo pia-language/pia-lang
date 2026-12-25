@@ -41,5 +41,5 @@ let whole (d : R.dims) : bool
 
 (* Every goal is proved.
 // CHECK-NOT: failed
-// CHECK: 21 proved, 0 failed, 0 skipped
+// CHECK: 20 proved, 0 failed, 0 skipped
 *)

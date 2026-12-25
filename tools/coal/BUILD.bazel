@@ -25,12 +25,28 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
 )
 
-# SHA-256 and signature checks, by contract over //src/sign:native, which a
-# program that uses it lists in its cc_deps.
+# SHA-256 and Pia's composite signatures, over Pia.Crypto.
+CRYPTO = [
+    "//lib/Pia/Crypto:keccak",
+    "//lib/Pia/Crypto:message",
+    "//lib/Pia/Crypto:sha256",
+    "//lib/Pia/Crypto:sha512",
+    "//lib/Pia/Crypto/Ed25519:curve",
+    "//lib/Pia/Crypto/Ed25519:field",
+    "//lib/Pia/Crypto/Ed25519:limbs",
+    "//lib/Pia/Crypto/Ed25519:scalar",
+    "//lib/Pia/Crypto/Ed25519:verify",
+    "//lib/Pia/Crypto/MlDsa:decode",
+    "//lib/Pia/Crypto/MlDsa:ring",
+    "//lib/Pia/Crypto/MlDsa:sample",
+    "//lib/Pia/Crypto/MlDsa:verify",
+]
+
 pia_library(
     name = "sign",
     src = "src/Coal/Sign.pia",
     target_compatible_with = PIA_TARGETS,
+    deps = CRYPTO,
 )
 
 # Reads public key files.
@@ -460,7 +476,6 @@ COAL_DEPS = [
 pia_binary(
     name = "coal",
     src = "src/Coal/Main.pia",
-    cc_deps = ["//src/sign:native"],
     target_compatible_with = PIA_TARGETS,
     deps = COAL_DEPS + [":builder"],
 )
@@ -492,7 +507,6 @@ pia_binary(
     name = "coal_test_builder",
     testonly = True,
     src = "src/Coal/Main.pia",
-    cc_deps = ["//src/sign:native"],
     target_compatible_with = PIA_TARGETS,
     deps = COAL_DEPS + [":test_builder"],
 )
@@ -535,7 +549,6 @@ sh_test(
 pia_binary(
     name = "gate_run",
     src = "tests/gate_run.pia",
-    cc_deps = ["//src/sign:native"],
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":evidence",

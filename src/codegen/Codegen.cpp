@@ -657,6 +657,12 @@ struct FunctionConstantLowering
       Location loc = op.getLoc();
       auto thunk = make<mlir::func::FuncOp>(rw, loc, name, wide);
       thunk.setPrivate();
+      // The type's stack bound is on what the reference reaches: this.
+      if (auto to = module.lookupSymbol<mlir::func::FuncOp>(op.getValue()))
+        for (llvm::StringRef a :
+             {"pia.stack_limit", "pia.stack_where", "pia.stack_source"})
+          if (mlir::Attribute bound = to->getAttr(a))
+            thunk->setAttr(a, bound);
       mlir::Block *body = thunk.addEntryBlock();
       rw.setInsertionPointToStart(body);
       llvm::SmallVector<Value> args;
@@ -1326,6 +1332,65 @@ struct ErasedLowering : mlir::OpConversionPattern<ErasedOp> {
       return mlir::success();
     }
     rw.replaceOpWithNewOp<mlir::arith::ConstantOp>(op, t, rw.getZeroAttr(t));
+    return mlir::success();
+  }
+};
+
+// A contract's integers in a test build (ADR 0101, section 3).
+struct WidenLowering : mlir::OpConversionPattern<WidenOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(WidenOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    Repr r = reprOf(mlir::cast<IntType>(op.getInput().getType()));
+    rw.replaceOp(op,
+                 resize(rw, op.getLoc(), adaptor.getInput(), r.isSigned, 128));
+    return mlir::success();
+  }
+};
+
+struct NarrowLowering : mlir::OpConversionPattern<NarrowOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(NarrowOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    Repr r = reprOf(mlir::cast<IntType>(op.getResult().getType()));
+    rw.replaceOp(op, resize(rw, op.getLoc(), adaptor.getInput(),
+                            /*isSigned=*/true, r.width));
+    return mlir::success();
+  }
+};
+
+// Copied element by element: memref.copy of a slice, whose offset is
+// dynamic, may lower to a call of MLIR's own runtime, which a test's
+// harness does not link.
+struct SnapshotLowering : mlir::OpConversionPattern<SnapshotOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(SnapshotOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    Location loc = op.getLoc();
+    Value src = adaptor.getBuffer();
+    auto type = mlir::cast<mlir::MemRefType>(src.getType());
+    auto plain = mlir::MemRefType::get(type.getShape(), type.getElementType());
+    Value n = make<mlir::memref::DimOp>(rw, loc, src, 0);
+    llvm::SmallVector<Value> sizes;
+    if (type.isDynamicDim(0))
+      sizes.push_back(n);
+    Value copy = make<mlir::memref::AllocOp>(rw, loc, plain, sizes);
+    Value zero = make<mlir::arith::ConstantIndexOp>(rw, loc, 0);
+    Value one = make<mlir::arith::ConstantIndexOp>(rw, loc, 1);
+    auto loop = make<mlir::scf::ForOp>(rw, loc, zero, n, one);
+    {
+      OpBuilder::InsertionGuard guard(rw);
+      rw.setInsertionPointToStart(loop.getBody());
+      Value at = loop.getInductionVar();
+      Value x = make<mlir::memref::LoadOp>(rw, loc, src, at);
+      make<mlir::memref::StoreOp>(rw, loc, x, copy, at);
+    }
+    if (plain != type)
+      copy = make<mlir::memref::CastOp>(rw, loc, type, copy);
+    rw.replaceOp(op, copy);
     return mlir::success();
   }
 };
@@ -3170,7 +3235,7 @@ constexpr llvm::StringLiteral kErased = "pia.erased";
 constexpr llvm::StringLiteral kInternalPrefix = "__pia_";
 
 bool isContractStatement(mlir::Operation *op) {
-  return mlir::isa<contract::RequiresOp, contract::EnsuresOp,
+  return mlir::isa<contract::RequiresOp, contract::EnsuresOp, contract::CheckOp,
                    contract::InvariantOp, contract::DecreasesOp,
                    contract::AssertOp, contract::AssumeOp,
                    contract::ObligationOp, contract::HavocOthersOp,
@@ -4190,6 +4255,11 @@ static LogicalResult addBoxEntries(mlir::ModuleOp module) {
         callArgs.push_back(callArgs[i]);
       }
       auto call = make<mlir::func::CallOp>(b, loc, thunk, callArgs);
+      // The concept's stack bound is on what the box's call reaches, the
+      // entry, whose frame the thunk's own bound leaves out.
+      for (llvm::StringRef a : {"pia.stack_limit", "pia.stack_where"})
+        if (mlir::Attribute bound = thunk->getAttr(a))
+          entry->setAttr(a, bound);
       if (outline && k == "drop")
         giveBack(b, loc, bytesAfter(b, loc, at, -kBoxObject), base);
       mlir::ValueRange back = call.getResults();
@@ -4516,10 +4586,11 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
       BitLowering<PopcountOp>, BitLowering<BSwapOp>, RotateLowering<RotlOp>,
       RotateLowering<RotrOp>, ConvertLowering, CmpLowering, ToIndexLowering,
       FromIndexLowering, LenLowering, LoadLowering, StoreLowering,
-      SliceLowering, EmptyLowering, ErasedLowering, RegionLowering,
-      CopyLowering, ViewLowering, AtAddressLowering, AddressLowering,
-      AbortLowering, ConstArrayLowering, StateLowering, EmbedLowering,
-      ForeignLowering, RecMakeLowering, RecTagLowering, RecPayloadLowering,
+      SliceLowering, EmptyLowering, ErasedLowering, WidenLowering,
+      NarrowLowering, SnapshotLowering, RegionLowering, CopyLowering,
+      ViewLowering, AtAddressLowering, AddressLowering, AbortLowering,
+      ConstArrayLowering, StateLowering, EmbedLowering, ForeignLowering,
+      RecMakeLowering, RecTagLowering, RecPayloadLowering,
       FunctionConstantLowering, CallIndirectLowering, ClosureEnvLowering,
       ClosureUnpackLowering, ClosureStoreLowering, ReferenceEnvLowering,
       EnvReferenceLowering, ToOneAddressLowering, FromOneAddressLowering,
@@ -5336,8 +5407,18 @@ void resolveFacts(mlir::ModuleOp module, bool trusted) {
   mlir::Builder b(ctx);
   llvm::SmallVector<mlir::Attribute> resolved;
   using Class = Goals::Class;
+  // A module that checks contracts as it runs keeps no facts: the checks are
+  // there because a contract they rest on, an extern's say, may be false,
+  // and LLVM would fold a check away from the very fact it checks.
+  const bool checks = module
+                          .walk([](mlir::Operation *op) {
+                            return mlir::isa<contract::CheckOp>(op)
+                                       ? mlir::WalkResult::interrupt()
+                                       : mlir::WalkResult::advance();
+                          })
+                          .wasInterrupted();
   auto keeps = [&](Class c) {
-    return c == Class::Proved || (c == Class::Trusted && trusted);
+    return !checks && (c == Class::Proved || (c == Class::Trusted && trusted));
   };
   auto record = [&](llvm::StringRef kind, Class c,
                     llvm::ArrayRef<mlir::Attribute> items,
@@ -7161,6 +7242,7 @@ std::unique_ptr<llvm::Module> translate(mlir::ModuleOp module,
   lowerOrdered(*m);
   probeStringLists(*m);
   markEffects(*m);
+  markIndirectCalls(*m);
   std::vector<CEntry> cEntries = takeCEntries(*m);
   finishDebugInfo(*m, tm->getTargetTriple(), facts);
   fenceLicensedCalls(*m);

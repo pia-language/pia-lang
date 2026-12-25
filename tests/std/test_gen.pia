@@ -52,7 +52,7 @@ G.cases mix
    CHECK: proved: case 16: some result can meet the ensures of 'max_c'
    CHECK-NOT: 'max_c' meets its ensures
    CHECK-NOT: : failed:
-   CHECK: 197 proved, 0 failed, 0 skipped
+   CHECK: 196 proved, 0 failed, 0 skipped
 
    28 of clamp's 64 rows meet lo <= hi. below's n is 0, 1, 254 or 255
    from u8, and 9, 10 and 11 from its requires; only 0, 1 and 9 meet it,

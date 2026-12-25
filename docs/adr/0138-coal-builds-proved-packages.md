@@ -66,13 +66,13 @@ The steps were run by hand on `tally`, a word counter of two modules that import
 | Readers | the `coal.toml`, lock and manifest readers stay in bounds on any input, and end |
 | Processes | every process started is waited for, and its exit status looked at |
 
-The operating system calls, the C signature code already in `piac` (HACL* and mldsa-native), and `piac` and the solver themselves stay trusted, and the trust report lists them. coal does not make a proof stronger. It makes sure none is skipped.
+The operating system calls, and `piac` and the solver themselves, stay trusted, and the trust report lists them. (As first built, so did the C signature code in `piac`, HACL* and mldsa-native. coal now checks hashes and signatures with `Pia.Crypto`, proved against FIPS 180-4, FIPS 204 and RFC 8032 (Dean, 2026-12-25), and links no C library but the system's. Signing, which `piac` and `pia-cert` do, keeps the C.) coal does not make a proof stronger. It makes sure none is skipped.
 
 ## Implementation steps
 
 1. A Pia `main` with arguments (#547), then starting processes and listing folders (#1697).
 2. The binary manifest and verdict format, with a reader proved in Pia (#1549).
-3. Hashes and signatures callable from Pia, by contract over the C code in `piac`.
+3. Hashes and signatures callable from Pia. *As built:* first by contract over the C code in `piac`, then in Pia itself, as `Pia.Crypto`.
 4. `coal new`, `build`, `run` and `check` for a package with no dependencies: the TOML reader, order, store, gate and link, with `--emit=imports` and `--local-key`.
 5. The proved library and coal in the toolchain download, on Linux and macOS. *As built:* the library is each module's interfaces, imports and bitcode, which is what coal links, so its objects are not shipped; and `pia-solve` is not either, because `piac --solve` is the same code.
 6. `coal test`, `coal update`, and folder and git dependencies. *As built:*
