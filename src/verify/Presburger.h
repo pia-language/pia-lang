@@ -23,6 +23,12 @@ struct Limits {
   unsigned disjuncts = 64;
   // Variables in the goal's cone of influence.
   unsigned variables = 160;
+  // Variables in the cone of a goal that compares a clamped sum, as a cost
+  // bound does. Its facts reach back through the calls and the merges of
+  // the body, and the stage settles it where Z3 bit-blasts the sums: 1,000
+  // made NodeHash's cost goals 58M -> 1.5M, where 160 cut the facts they
+  // need. Other goals keep the smaller cone, whose searches stay short.
+  unsigned clampedVariables = 1000;
   // Rational emptiness checks in the search over disjuncts. A check on a
   // tableau of 70 variables with 64-bit bounds takes about a millisecond,
   // so past this a goal is cheaper for Z3; the proofs FPL finds mostly

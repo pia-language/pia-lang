@@ -441,7 +441,7 @@ let steps (n : usize) (fill : [u16]) (down : [usize]) (order : [usize]) (capacit
 // CHECK: sediment_transport.pia:206:5: proved: the precondition of 'sum' holds [presburger]
 // CHECK: sediment_transport.pia:206:25: proved: the precondition of 'sum' holds [presburger]
 // CHECK: sediment_transport.pia:206:53: proved: the precondition of 'sum' holds [presburger]
-// CHECK: sediment_transport.pia:205:3: proved: the postcondition holds [smt]
+// CHECK: sediment_transport.pia:205:3: proved: the postcondition holds [presburger]
 // CHECK: sediment_transport.pia:215:3: proved: the postcondition holds [presburger]
 // CHECK: sediment_transport.pia:222:12: proved: the precondition of 'sum' holds [presburger]
 // CHECK: sediment_transport.pia:222:32: proved: the precondition of 'sum' holds [presburger]

@@ -1,0 +1,60 @@
+(* The Presburger stage reads a spec call, or a read of a buffer, whose
+   arguments choose a buffer, `f (if c then a else b)`, as the call on the
+   branch that holds, and, in a goal over a clamped sum as a cost bound's
+   is, two calls of one function on equal arguments as equal (congruence). Z3 has both from its congruence closure; without them a
+   cost goal after a path merge, such as a hash table a branch may have
+   rebuilt, went to Z3 and was bit-blasted (NodeHash's room: 11M -> 65K).
+   The false goals beside each must still fail: the stage only proves, and
+   `--presburger-check` has Z3 confirm every goal it proves.
+// RUN: not piac --verify --no-lint --presburger-check %s | FileCheck %s
+*)
+
+let theory Weigh @allow(trivial_model) = sig
+  let spec heavy : (xs : [u32]) -> (n : usize) -> usize
+end
+
+(* A merged buffer is one of its branches. *)
+let pick (a : [u32]) (b : [u32]) (n : usize) (c : bool) : unit
+  requires Weigh.heavy a n <= 10 && Weigh.heavy b n <= 10
+  ensures Weigh.heavy (if c then a else b) n <= 10
+= ()
+
+(* False: only one branch is bounded. *)
+let half (a : [u32]) (b : [u32]) (n : usize) (c : bool) : unit
+  requires Weigh.heavy a n <= 10
+  ensures Weigh.heavy (if c then a else b) n <= 10
+= ()
+
+(* Equal arguments, equal calls, in a goal over a clamped sum, as a cost
+   bound's is: `if h > 100 then 100 else h` is how a counter saturates. *)
+let shifted (a : [u32]) (n : usize) (m : usize) : unit
+  requires Weigh.heavy a n <= 10 && m = n
+  ensures (let h = Weigh.heavy a m in if h > 100 then 100 else h) <= 10
+= ()
+
+(* False: m may differ from n. *)
+let apart (a : [u32]) (n : usize) (m : usize) : unit
+  requires Weigh.heavy a n <= 10
+  ensures (let h = Weigh.heavy a m in if h > 100 then 100 else h) <= 10
+= ()
+
+(* A read of a merged buffer is a read of one branch. *)
+let read (a : [u32]) (b : [u32]) (i : usize) (c : bool) : unit
+  requires i < len a && i < len b && a.[i] <= 10 && b.[i] <= 10
+  ensures (if c then a else b).[i] <= 10
+= ()
+
+(* False: b's element is unbounded. *)
+let misread (a : [u32]) (b : [u32]) (i : usize) (c : bool) : unit
+  requires i < len a && i < len b && a.[i] <= 10
+  ensures (if c then a else b).[i] <= 10
+= ()
+
+(* CHECK: presburger_congruence.pia:[[@LINE-34]]:3: proved: the postcondition holds [presburger]
+   CHECK: presburger_congruence.pia:[[@LINE-29]]:3: failed: the postcondition holds
+   CHECK: presburger_congruence.pia:[[@LINE-23]]:3: proved: the postcondition holds [presburger]
+   CHECK: presburger_congruence.pia:[[@LINE-18]]:3: failed: the postcondition holds
+   CHECK: presburger_congruence.pia:[[@LINE-13]]:3: proved: the postcondition holds [presburger]
+   CHECK: presburger_congruence.pia:[[@LINE-8]]:3: failed: the postcondition holds
+   CHECK: 3 proved, 3 failed, 0 skipped
+*)
