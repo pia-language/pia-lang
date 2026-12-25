@@ -1,0 +1,27 @@
+(* A loop invariant to prove on entry assumes that each element it reads is
+    in its type's range, also an element that only the definition of a call
+    reads. Here the precondition has met the same call already, so its
+    definition is known, and the range must be assumed all the same (#1320).
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+(** True of every buffer a program can hold, by the range of u32 alone. *)
+let spec counts (xs : [u32]) (i : usize) : bool
+  requires i < len xs
+= xs.[i] <= 4294967295
+
+let walk (xs : [u32]) (n : usize) : usize
+  requires 0 < len xs && (counts xs 0 || n = 0)
+  ensures result = n
+= let k : mutable usize = 0 in
+  while k < n
+    invariant counts xs 0
+    invariant k <= n
+    decreases n - k
+  do k <- k + 1 done;
+  k
+
+(*
+// CHECK: repeated_call_ranges.pia:18:5: proved: the loop invariant holds on entry
+// CHECK: 10 proved, 0 failed, 0 skipped
+*)

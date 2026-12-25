@@ -10,12 +10,14 @@ cc_library(
         "Accesses.cpp",
         "GoalKey.cpp",
         "Reindex.cpp",
+        "Repeats.cpp",
         "Verifier.cpp",
     ],
     hdrs = [
         "Accesses.h",
         "GoalKey.h",
         "Reindex.h",
+        "Repeats.h",
         "Verifier.h",
     ],
     copts = PIA_MLIR_COPTS,
@@ -43,6 +45,23 @@ cc_library(
         "@llvm-project//mlir:TargetSMTLIB",
         "@llvm-project//mlir:TransformUtils",
         "@z3//:z3_static",
+    ],
+)
+
+# A query's script is the same bytes with its repeats exported once (#1320).
+cc_test(
+    name = "repeats_test",
+    size = "small",
+    srcs = ["RepeatsTest.cpp"],
+    copts = PIA_MLIR_COPTS,
+    deps = [
+        ":verify",
+        "@googletest//:gtest_main",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Parser",
+        "@llvm-project//mlir:SMTDialect",
+        "@llvm-project//mlir:TargetSMTLIB",
     ],
 )
 
