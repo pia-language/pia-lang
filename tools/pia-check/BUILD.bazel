@@ -4,9 +4,9 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
 # The contract checker (ADR 0122, amendment 1), in Pia and proved: it reads
 # the core file `piac --core-file=<file>` writes, and checks that every goal
-# the contract rules ask for was raised and proved, and that none assumes a
-# fact from a later operation. It is built by the piac
-# it checks, whose proofs of it are as good as any other's.
+# the contract rules ask for was raised and proved, that none assumes a fact
+# from a later operation, and which facts are what a call promises. It is
+# built by the piac it checks, whose proofs of it are as good as any other's.
 pia_library(
     name = "core_file",
     src = "CoreFile.pia",
@@ -27,12 +27,20 @@ pia_library(
     deps = [":core_file"],
 )
 
+pia_library(
+    name = "calls",
+    src = "Calls.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":core_file"],
+)
+
 pia_binary(
     name = "pia-check",
     src = "pia-check.pia",
     target_compatible_with = PIA_TARGETS,
     visibility = ["//visibility:public"],
     deps = [
+        ":calls",
         ":core_file",
         ":coverage",
         ":facts",

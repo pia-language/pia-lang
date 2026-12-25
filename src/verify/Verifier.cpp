@@ -979,6 +979,87 @@ public:
     walkBlock(entry, nullptr);
   }
 
+  // Asserts the function's contract as stepCall reads it at a call, over
+  // constants for the parameters, the results and what the call leaves in
+  // the buffers it writes, each clause marked `requires` or `ensures`
+  // (--core-file). A precondition with no term is stated as `false`, which
+  // no call meets; a postcondition with none is one no call assumes.
+  void runContract() {
+    declareSpecFunctions();
+    mlir::Block &entry = fn_.getBody().front();
+    Demand pre;
+    pre.call = true;
+    for (unsigned i = 0; i < entry.getNumArguments(); ++i) {
+      mlir::BlockArgument a = entry.getArgument(i);
+      declareParam(a, i);
+      if (mlir::isa<ArrayType, SliceType>(a.getType())) {
+        pre.arrays[a] = arrays_.lookup(a);
+        pre.lengths[a] = lengths_.lookup(a);
+        if (holdsSlices(a.getType()))
+          pre.inner[a] = innerLengths_.lookup(a);
+        else if (testsMoved(fn_, i))
+          pre.inner[a] = heldOf(a);
+      } else {
+        pre.values[a] = term(a);
+      }
+    }
+    auto state = [&](Value p, llvm::StringRef what) {
+      assertTerm(p)->setAttr("pia.axiom", b_.getStringAttr(what));
+    };
+    for (auto r : entry.getOps<contract::RequiresOp>()) {
+      Value p = demand(r.getPredicate(), pre);
+      state(p ? p : boolConst(false), "requires");
+    }
+    Demand post = pre;
+    post.memo.clear();
+    post.oldArrays = pre.arrays;
+    post.oldInner = pre.inner;
+    for (unsigned i = 0; i < entry.getNumArguments(); ++i) {
+      mlir::BlockArgument a = entry.getArgument(i);
+      if (pre.arrays.count(a) && isWritable(a)) {
+        havocArray(a);
+        made_.push_back(post.arrays[a] = arrays_.lookup(a));
+        if (pre.inner.count(a))
+          made_.push_back(post.inner[a] = holdsSlices(a.getType())
+                                              ? innerLengths_.lookup(a)
+                                              : heldOf(a));
+      }
+    }
+    fn_.walk([&](mlir::func::ReturnOp ret) {
+      for (Value v : ret.getOperands()) {
+        if (post.values.count(v) || post.arrays.count(v))
+          continue;
+        if (mlir::isa<ArrayType, SliceType>(v.getType())) {
+          Type sort = sortOf(v.getType());
+          if (!sort)
+            continue;
+          made_.push_back(post.arrays[v] = declare(sort, "", false));
+          if (auto t = mlir::dyn_cast<ArrayType>(v.getType()))
+            post.lengths[v] = bv(APInt(64, t.getLength()));
+          else
+            made_.push_back(post.lengths[v] = declare(bvType(), "", false));
+          post.values[v] = bv(0);
+        } else if (auto h = havoc(v.getType())) {
+          made_.push_back(post.values[v] = *h);
+        }
+      }
+    });
+    fn_.walk([&](contract::EnsuresOp e) {
+      if (Value p = demand(e.getPredicate(), post))
+        state(p, "ensures");
+    });
+  }
+
+  // Whether only the target goal's query has the constant `name`: a later
+  // goal's may have another by that name.
+  bool ownName(llvm::StringRef name) const {
+    int n = 0;
+    return name.consume_front("pia_") && !name.getAsInteger(10, n) &&
+           n >= ownNames_;
+  }
+  // The constants of runContract that stand for what a call makes.
+  llvm::ArrayRef<Value> made() const { return made_; }
+
   bool reachedTarget() const { return done_; }
   // The assertion of the target goal's negation, once it is reached.
   mlir::smt::AssertOp goalAssertion() const { return goalAssert_; }
@@ -3183,6 +3264,7 @@ public:
         labelPremise(assume(assumeAs_ ? assumeAs_ : term), cat("goal ", index));
       return;
     }
+    ownNames_ = nextName_;
     // A cost goal's query, alone, holds the definitions of its counter's
     // sums (costSum).
     if (llvm::StringRef(claim).starts_with("the cost on"))
@@ -6595,6 +6677,7 @@ public:
     // buffer, which meet their type's invariant (#1504).
     llvm::DenseSet<Value> loaded;
   };
+  llvm::SmallVector<Value> made_;
   Demand *cur_ = nullptr; // the demand being encoded, for faceKey and rootOf
 
   // --- loops -------------------------------------------------------------
@@ -10862,6 +10945,7 @@ public:
   std::vector<Decl> decls_, witnesses_;
   int counter_ = 0;
   int nextName_ = 0;
+  int ownNames_ = INT_MAX; // the first name only the target's query has
   int quantifierDepth_ = 0;
   // Floats as reals (ADR 0038): on when a contract uses `to_real`, and the
   // real value of each float term made outside a quantifier.
@@ -11413,6 +11497,7 @@ struct CoreTerms {
   llvm::DenseMap<Operation *, core::Terms> functions;
   // By outcome, and whether it is the fallback's query, which has more facts.
   std::map<std::pair<size_t, bool>, core::Asked> goals;
+  std::set<std::pair<std::string, unsigned>> widths; // of functions encoded
 };
 
 // Adds the query in `block` to its function's terms. It reads each assertion as
@@ -11436,7 +11521,8 @@ core::Asked coreTerms(core::Terms &terms, mlir::Block &block,
     core::Term t;
     t.sort = text(v.getType());
     if (auto d = mlir::dyn_cast<mlir::smt::DeclareFunOp>(op)) {
-      t.op = cat("const ", d.getNamePrefix().value_or("").str());
+      llvm::StringRef name = d.getNamePrefix().value_or("");
+      t.op = cat(enc.ownName(name) ? "own " : "const ", name.str());
       return made[v] = terms.term(std::move(t));
     }
     t.op = op->getName().getStringRef().str();
@@ -11483,6 +11569,9 @@ core::Asked coreTerms(core::Terms &terms, mlir::Block &block,
       f.axiom = n.getValue().str();
     out.facts = terms.fact(std::move(f)) + 1;
   }
+  for (Value v : enc.made())
+    if (v && v.getDefiningOp<mlir::smt::DeclareFunOp>())
+      out.facts = terms.fact({out.facts, term(v), 0, "new"}) + 1;
   return out;
 }
 
@@ -11494,6 +11583,30 @@ llvm::DenseMap<Operation *, uint32_t> coreIndex(mlir::func::FuncOp fn) {
       out.try_emplace(op, out.size());
   });
   return out;
+}
+
+// A function's contract at a width, as calls at that width read it.
+core::Asked contractTerms(mlir::ModuleOp module, const ModuleScan &scan,
+                          mlir::func::FuncOp fn, unsigned width,
+                          core::Terms &terms) {
+  OpBuilder b(module.getContext());
+  mlir::OwningOpRef<mlir::ModuleOp> scratch =
+      mlir::ModuleOp::create(b.getUnknownLoc());
+  b.setInsertionPointToEnd(scratch->getBody());
+#if LLVM_VERSION_MAJOR >= 21
+  auto solver = mlir::smt::SolverOp::create(
+      b, b.getUnknownLoc(), mlir::TypeRange{}, mlir::ValueRange{});
+#else
+  auto solver = b.create<mlir::smt::SolverOp>(
+      b.getUnknownLoc(), mlir::TypeRange{}, mlir::ValueRange{});
+#endif
+  mlir::Block *block = b.createBlock(&solver.getBodyRegion());
+  b.setInsertionPointToEnd(block);
+  std::vector<Goal> goals;
+  Encoder enc(module, scan, fn, width, -1, b, goals);
+  enc.runContract();
+  enc.constantsFirst();
+  return coreTerms(terms, *block, enc, {});
 }
 
 Query buildQuery(
@@ -11543,6 +11656,7 @@ Query buildQuery(
     std::lock_guard<std::mutex> lock(coreFile->mutex);
     coreFile->goals[{outcome, allAxioms}] =
         coreTerms(coreFile->functions[fn], *block, enc, indexOf);
+    coreFile->widths.insert({fn.getSymName().str(), width});
   }
   // What it asserts more than once is exported once (#1320).
   Repeats repeats;
@@ -14141,10 +14255,23 @@ static bool provedElsewhere(mlir::func::FuncOp fn) {
 
 // The module as its core file holds it, with its goals' outcomes. `dropped`
 // says which shared proofs did not hold, so that their goals were dropped.
+// Whether a call of `fn` has a precondition to meet or a postcondition to
+// assume.
+static bool statesContract(mlir::func::FuncOp fn) {
+  return fn
+      .walk([](Operation *op) {
+        return mlir::isa<contract::RequiresOp, contract::EnsuresOp>(op)
+                   ? mlir::WalkResult::interrupt()
+                   : mlir::WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 static std::vector<core::Function>
 coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
        llvm::ArrayRef<Operation *> opOf,
-       llvm::function_ref<bool(mlir::func::FuncOp)> dropped, CoreTerms &terms) {
+       llvm::function_ref<bool(mlir::func::FuncOp)> dropped, CoreTerms &terms,
+       const ModuleScan &scan) {
   llvm::DenseMap<Operation *, llvm::SmallVector<size_t, 2>> outcomesOf;
   for (auto [i, op] : llvm::enumerate(opOf))
     outcomesOf[op].push_back(i);
@@ -14207,6 +14334,26 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     });
     if (auto t = terms.functions.find(fn); t != terms.functions.end())
       f.terms = std::move(t->second);
+    core::arrange(f);
+    out.push_back(std::move(f));
+  }
+  // The contracts the calls read, at each width a caller was encoded at.
+  mlir::SymbolTable symbols(module);
+  std::set<std::pair<std::string, unsigned>> called;
+  for (const auto &[name, width] : terms.widths)
+    if (auto fn = symbols.lookup<mlir::func::FuncOp>(name))
+      fn.walk([&, w = width](mlir::func::CallOp c) {
+        called.insert({c.getCallee().str(), w});
+      });
+  for (const auto &[name, width] : called) {
+    auto fn = symbols.lookup<mlir::func::FuncOp>(name);
+    if (!fn || fn.isExternal() || !statesContract(fn))
+      continue;
+    core::Function f;
+    f.name = cat("contract ", name, " ", width);
+    f.settled = core::Settled::Contract;
+    f.why = name;
+    f.contract = contractTerms(module, scan, fn, width, f.terms).facts;
     core::arrange(f);
     out.push_back(std::move(f));
   }
@@ -15264,9 +15411,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
              !provedOnce.count(g.getValue().str()) &&
              !exported.count(g.getValue().str());
     };
-    if (!writeAtomically(
-            options.coreFile,
-            core::write(coreOf(module, outcomes, opOf, dropped, coreTermsOf))))
+    if (!writeAtomically(options.coreFile,
+                         core::write(coreOf(module, outcomes, opOf, dropped,
+                                            coreTermsOf, scan))))
       st.coreUnwritten = true;
   }
   if (options.checkVacuity) checkVacuity(module, proofs, outcomes, opOf, options, st);

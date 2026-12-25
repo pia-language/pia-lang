@@ -32,7 +32,7 @@ TEST(CoreFile, Layout) {
   std::string bytes = write({f, g});
 
   frame::Reader r{bytes};
-  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\3", 8)));
+  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\4", 8)));
   // Strings in order: "", "S", "a", "ax", "f", "func.call", "g", "less",
   // "no", "pia.import", "pre", "scf.if". Then how many functions,
   // operations, goals, terms, arguments and facts.
@@ -61,8 +61,27 @@ TEST(CoreFile, Layout) {
   EXPECT_TRUE(r.ok);
 }
 
+// A contract keeps its clauses, which no goal reads.
+TEST(CoreFile, Contract) {
+  Function f;
+  f.name = "contract f 68";
+  f.settled = Settled::Contract;
+  f.why = "f";
+  f.terms.term({"unread", "S", {}});
+  std::uint32_t a = f.terms.term({"a", "S", {}});
+  std::uint32_t before = f.terms.fact({0, a, 0, "requires"});
+  f.contract = f.terms.fact({before + 1, a, 0, "ensures"}) + 1;
+  arrange(f);
+  ASSERT_EQ(f.terms.terms().size(), 1u);
+  EXPECT_EQ(f.terms.terms()[0].op, "a");
+  ASSERT_EQ(f.terms.facts().size(), 2u);
+  EXPECT_EQ(f.terms.facts()[0].axiom, "requires");
+  EXPECT_EQ(f.terms.facts()[1].before, 1u);
+  EXPECT_EQ(f.contract, 2u);
+}
+
 TEST(CoreFile, EmptyModule) {
-  EXPECT_EQ(write({}), std::string("PIACOR\0\3", 8) + std::string(28, '\0'));
+  EXPECT_EQ(write({}), std::string("PIACOR\0\4", 8) + std::string(28, '\0'));
 }
 
 } // namespace
