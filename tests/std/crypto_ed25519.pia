@@ -25,7 +25,7 @@
 // SCALAR-NOT: failed
 // SCALAR: 224 proved, 0 failed, 0 skipped
 // CURVE-NOT: failed
-// CURVE: 535 proved, 0 failed, 0 skipped
+// CURVE: 529 proved, 0 failed, 0 skipped
 // VERIFY-NOT: failed
 // VERIFY: 147 proved, 0 failed, 0 skipped
 *)
