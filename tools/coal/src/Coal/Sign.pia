@@ -1,0 +1,55 @@
+(* Coal.Sign: SHA-256 and Pia's composite signatures (ADR 0111, section
+   10.2) for coal, over the C code that piac itself uses: HACL* and
+   mldsa-native, through src/sign/Native.cpp.
+
+   What a hash and a signature are is not defined here. The theory Crypto
+   names what that code computes, `digest` and `signed`, and says nothing
+   else of them, so a proof can use only what the two trusted contracts
+   below give: which bytes were hashed or checked, and that nothing was
+   accepted without the check. *)
+module Coal.Sign : Sign
+
+interface Sign = sig
+  let theory Crypto
+  (** Writes b's SHA-256. *)
+  let sha256 : (b : [u8]) -> (d : out mutable [u8]) -> unit
+    requires len b <= 4294967295 && len d = 32
+    ensures len d = old (len d)
+    ensures forall (i in 0 .. 32). d.[i] = Crypto.digest b i
+  (** Checks both halves of a signature, ML-DSA-65 and Ed25519. The key is
+      `pia-cert keygen`'s 1,984 bytes and the signature 3,373. *)
+  let verify : (key : [u8]) -> (kind : [u8]) -> (statement : [u8]) -> (signature : [u8]) -> bool
+    requires len key = 1984 && len signature = 3373
+    requires len kind <= 64 && len statement <= 4000000000
+    ensures result = Crypto.signed key kind statement signature
+end
+
+let theory Crypto = sig
+  (** Byte i of b's SHA-256. *)
+  let spec digest : (b : [u8]) -> (i : usize) -> u8
+  (** Whether signature is key's over statement, signed as a kind. *)
+  let spec signed : (key : [u8]) -> (kind : [u8]) -> (statement : [u8]) -> (signature : [u8]) -> bool
+end
+
+(* The theory has no axioms, so any functions meet it. These stay sealed. *)
+let model any : Crypto = struct
+  let spec digest (b : [u8]) (i : usize) : u8 = 0
+  let spec signed (key : [u8]) (kind : [u8]) (statement : [u8]) (signature : [u8]) : bool = false
+end
+
+let c_sha256 (b : [u8]) (n : usize) (d : out mutable [u8]) : unit
+  requires n = len b && n <= 4294967295 && len d = 32
+  ensures len d = old (len d)
+  ensures forall (i in 0 .. 32). d.[i] = Crypto.digest b i
+= extern "pia_sha256"
+
+let c_verify (key : [u8]) (kind : [u8]) (k : usize) (statement : [u8]) (n : usize) (signature : [u8]) : u8
+  requires len key = 1984 && len signature = 3373
+  requires k = len kind && n = len statement && k <= 64 && n <= 4000000000
+  ensures result <= 1 && (result = 1 <==> Crypto.signed key kind statement signature)
+= extern "pia_verify"
+
+let sha256 (b : [u8]) (d : out mutable [u8]) : unit = c_sha256 b (len b) d
+
+let verify (key : [u8]) (kind : [u8]) (statement : [u8]) (signature : [u8]) : bool
+= c_verify key kind (len kind) statement (len statement) signature = 1

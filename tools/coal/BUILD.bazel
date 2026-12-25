@@ -18,6 +18,45 @@ pia_library(
     ],
 )
 
+# Bytes as hex digits, and back.
+pia_library(
+    name = "hex",
+    src = "src/Coal/Hex.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# SHA-256 and signature checks, by contract over //src/sign:native, which a
+# program that uses it lists in its cc_deps.
+pia_library(
+    name = "sign",
+    src = "src/Coal/Sign.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Reads public key files.
+pia_library(
+    name = "key",
+    src = "src/Coal/Key.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":hex",
+        ":sign",
+    ],
+)
+
+# The gate: opens only with a signed proof of every goal in a manifest.
+pia_library(
+    name = "gate",
+    src = "src/Coal/Gate.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":evidence",
+        ":sign",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+    ],
+)
+
 pia_binary(
     name = "evidence_run",
     src = "tests/evidence_run.pia",
@@ -45,6 +84,45 @@ sh_test(
     ],
     data = [
         ":evidence_run",
+        "//tests/verify:loops.pia",
+        "//tools/pia-cert",
+        "//tools/pia-solve",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "gate_run",
+    src = "tests/gate_run.pia",
+    cc_deps = ["//src/sign:native"],
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":evidence",
+        ":gate",
+        ":key",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+    ],
+)
+
+# It opens for what piac and pia-solve signed, and for nothing less.
+sh_test(
+    name = "gate_test",
+    size = "small",
+    srcs = ["tests/gate_test.sh"],
+    args = [
+        "$(rootpath :gate_run)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-solve)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath //tests/verify:arena.pia)",
+        "$(rootpath //tests/verify:loops.pia)",
+    ],
+    data = [
+        ":gate_run",
+        "//tests/verify:arena.pia",
         "//tests/verify:loops.pia",
         "//tools/pia-cert",
         "//tools/pia-solve",
