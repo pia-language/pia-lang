@@ -1418,10 +1418,10 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
       concepts[baseOf(item->text)] = item.get();
   std::function<void(const std::string &, std::set<std::string> &,
                      std::set<std::string> &)>
-      requirements = [&](const std::string &concept,
+      requirements = [&](const std::string &conceptName,
                          std::set<std::string> &seen,
                          std::set<std::string> &out) {
-        auto c = concepts.find(baseOf(concept));
+        auto c = concepts.find(baseOf(conceptName));
         if (c == concepts.end() || !seen.insert(c->first).second)
           return;
         for (const NodePtr &r : c->second->kids[3]->kids) {

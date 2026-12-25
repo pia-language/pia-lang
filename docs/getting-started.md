@@ -5,7 +5,7 @@ This page builds `piac`, proves a first program, compiles it, and sets up VS Cod
 ## Requirements
 
 - **Bazelisk.** Pia builds with Bazel, at the version in `.bazelversion`. [Bazelisk](https://github.com/bazelbuild/bazelisk) reads that file and fetches the right Bazel. On macOS, `brew install bazelisk`.
-- **A C++17 compiler.** On macOS, Xcode or its command line tools. On Linux, Clang or GCC.
+- **A C++23 compiler with `std::format`.** On macOS, Xcode 15 or its command line tools. On Linux, GCC 13, or Clang with the C++ library of GCC 13. LLVM, MLIR and Z3 build as C++17.
 - **Network access** to the Bazel Central Registry and GitHub for the first build, which fetches LLVM, MLIR and Z3.
 
 Pia is developed on Apple silicon Macs, and builds, proves, compiles and runs on Linux x86_64 too ([ADR 0049](adr/0049-targets-are-theories.md)).

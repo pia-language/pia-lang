@@ -82,7 +82,7 @@ Some more guidance:
 
 The compiler, the language server and the tools follow the [LLVM Coding Standards](https://llvm.org/docs/CodingStandards.html). Read them once; most of what follows is a reminder of the parts that come up most, and of the few places where Pia adds to them.
 
-The language is C++17 (`.bazelrc`).
+The language is C++23 for Pia's own `.cpp` files, set per file in `.bazelrc`. LLVM, MLIR and Z3 build as C++17. The macOS build uses Apple's libc++, which lags: a library feature newer than `std::format` needs a run of the branch on macOS (`gh workflow run ci.yml --ref <branch>`).
 
 ### Formatting
 
@@ -131,7 +131,7 @@ The code is built on MLIR and calls its APIs everywhere, so following MLIR keeps
 - **Prefer LLVM's and MLIR's containers and utilities** where the surrounding code uses them (`SmallVector`, `StringRef`, `llvm::any_of`), and the standard library where it does not. Code in `src/syntax` does not link LLVM, so that `pia-lsp` can share it, and uses the standard library only.
 - **No RTTI**, as in LLVM: use `isa`, `cast` and `dyn_cast` rather than `dynamic_cast`.
 - **Errors are values**: `std::optional`, `llvm::Expected`, `mlir::LogicalResult` or `FailureOr`. Do not add new exceptions. The parser and the metaprogram interpreter throw internally to unwind to a recovery point, and catch before anything crosses their public API; keep it that way.
-- **Build a string in one buffer** (Dean, 2026-12-16). Never join pieces with a chain of `+`, which makes a temporary `std::string` for each step. Use `pia::cat(a, b, c)` from `src/support/Cat.h` for one expression: it sizes the buffer once from its pieces (strings, `StringRef`s, literals, chars and integers), needs only the standard library, and so works in `src/syntax` too. Or use LLVM's: `llvm::Twine` for one expression (`(llvm::Twine(a) + b + c).str()` joins the pieces lazily into one buffer, but never store a `Twine`), `llvm::raw_string_ostream` or `llvm::raw_svector_ostream` to stream into a string as it grows, or `llvm::formatv` for a format string. `std::format` is the preferred form once Pia's own code builds as C++23 (#1518).
+- **Build a string in one buffer** (Dean, 2026-12-16). Never join pieces with a chain of `+`, which makes a temporary `std::string` for each step. Use `pia::cat(a, b, c)` from `src/support/Cat.h` for one expression: it sizes the buffer once from its pieces (strings, `StringRef`s, literals, chars and integers), needs only the standard library, and so works in `src/syntax` too. Or use LLVM's: `llvm::Twine` for one expression (`(llvm::Twine(a) + b + c).str()` joins the pieces lazily into one buffer, but never store a `Twine`), `llvm::raw_string_ostream` or `llvm::raw_svector_ostream` to stream into a string as it grows, or `llvm::formatv` for a format string. `std::format` is the preferred form for a sentence with values in it (#1518), as in `std::format("'{}' takes {} arguments, not {}", name, want, got)`: the text reads as it prints, and the compiler checks it against its arguments. It has no formatter for LLVM's types, so give it `x.str()`, or use `cat` where a piece is a `StringRef`.
 - **Keep functions short.** A function that does not fit on a screen usually hides two or three smaller ones with names worth reading.
 
 ### clang-tidy
