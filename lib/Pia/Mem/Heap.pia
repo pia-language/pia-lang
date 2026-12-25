@@ -378,7 +378,7 @@ let take_in (r : region) (p : inout mutable Pia.Mem.Slab.slab u8 r) (t : u32) (u
   costs iterations <= 0
 = let c = Pia.Mem.Slab.class_of k in
   Pia.Mem.Slab.grow p c;
-  if p.tops.[c] = 0 then (Pia.Mem.Slab.kept p (old p); Err Pia.Mem.Alloc.OutOfMemory)
+  if p.tops.[c] = 0 then (Pia.Mem.Slab.kept p (old p); fits_kept (old p) p u; Err Pia.Mem.Alloc.OutOfMemory)
   else
     (let i = Pia.Mem.Slab.pick p c in
      Pia.Mem.Slab.took p (old p) i;
@@ -388,8 +388,31 @@ let take_in (r : region) (p : inout mutable Pia.Mem.Slab.slab u8 r) (t : u32) (u
      assert (at + z <= p.n * 64 && z >= k);
      scaled at (at + z) u;
      scaled (at + z) (p.n * 64) u;
+     scaled k z u;
+     units_span at z u;
      let b : mutable Pia.Mem.Pool.lease u8 = { slot = p.mem.[at * u .. (at + z) * u]; i = ((t << 30) | i); owner = o } in
+     fits_kept (old p) p u;
      Ok b)
+
+(* A slab that fit u-byte units still does while it is well formed and
+   keeps its blocks and its memory. *)
+let lemma fits_kept (r : region) (p0 : Pia.Mem.Slab.slab u8 r) (p : Pia.Mem.Slab.slab u8 r) (u : usize) : unit
+  requires fits p0 u && Pia.Mem.Slab.ok p && p.n = p0.n && len p.mem = len p0.mem
+  ensures fits p u
+= ()
+
+(* n spans of 64 units take at least 64 n bytes, whatever the unit. *)
+let lemma units_cover (n : int{1..2097152}) (u : usize) : unit
+  requires u = 8 || u = 512 || u = 32768 || u = 2097152
+  ensures n * 64 <= n * 64 * u
+= ()
+
+(* The units from a to a + z, u bytes each, span z * u bytes. *)
+let lemma units_span (a : usize) (z : usize) (u : usize) : unit
+  requires u = 8 || u = 512 || u = 32768 || u = 2097152
+  requires a + z <= 134217728
+  ensures (a + z) * u - a * u = z * u
+= ()
 
 (* a units of u bytes are no more than b of them. *)
 let lemma scaled (a : usize) (b : usize) (u : usize) : unit
@@ -457,14 +480,8 @@ let take (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.Mem.P
              heap's again, and pages it may have released are charged to
              the process again before it is lent (#1074). *)
           (if len b.slot % 16384 = 0 then
-             (let x : u64 = b.i & 1073741823 in
-              let s : usize = x >> 9 in
-              let z : u64 = 1u64 << (x & 7) in
-              let um : u64 = (18446744073709551615u64 >> ((64 -| z) & 63)) << ((((x >> 3) & 63) * z) & 63) in
-              let d : u64 = popcount (h.kept.k1.[s] & um) in
-              h.kept.k1.[s] <- h.kept.k1.[s] & ~um;
-              h.cached <- h.cached -| d * 512;
-              if d < z then Pia.Sys.Pages.reuse b.slot else ())
+             (let s : usize = (b.i & 1073741823) >> 9 in
+              h.kept.k1.[s] <- reclaim h.kept.k1.[s] h.cached b.slot b.i 512)
            else ());
           agreeing (old h) b.i;
           h.heap <- Pia.Mem.Blocks.Blocks.take h.heap b.i;
@@ -479,14 +496,8 @@ let take (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.Mem.P
              heap's again, and pages it may have released are charged to
              the process again before it is lent (#1074). *)
           (if len b.slot % 16384 = 0 then
-             (let x : u64 = b.i & 1073741823 in
-              let s : usize = x >> 9 in
-              let z : u64 = 1u64 << (x & 7) in
-              let um : u64 = (18446744073709551615u64 >> ((64 -| z) & 63)) << ((((x >> 3) & 63) * z) & 63) in
-              let d : u64 = popcount (h.kept.k2.[s] & um) in
-              h.kept.k2.[s] <- h.kept.k2.[s] & ~um;
-              h.cached <- h.cached -| d * 32768;
-              if d < z then Pia.Sys.Pages.reuse b.slot else ())
+             (let s : usize = (b.i & 1073741823) >> 9 in
+              h.kept.k2.[s] <- reclaim h.kept.k2.[s] h.cached b.slot b.i 32768)
            else ());
           agreeing (old h) b.i;
           h.heap <- Pia.Mem.Blocks.Blocks.take h.heap b.i;
@@ -501,20 +512,79 @@ let take (r : region) (h : inout mutable heap r) (n : usize) : result (Pia.Mem.P
              heap's again, and pages it may have released are charged to
              the process again before it is lent (#1074). *)
           (if len b.slot % 16384 = 0 then
-             (let x : u64 = b.i & 1073741823 in
-              let s : usize = x >> 9 in
-              let z : u64 = 1u64 << (x & 7) in
-              let um : u64 = (18446744073709551615u64 >> ((64 -| z) & 63)) << ((((x >> 3) & 63) * z) & 63) in
-              let d : u64 = popcount (h.kept.k3.[s] & um) in
-              h.kept.k3.[s] <- h.kept.k3.[s] & ~um;
-              h.cached <- h.cached -| d * 2097152;
-              if d < z then Pia.Sys.Pages.reuse b.slot else ())
+             (let s : usize = (b.i & 1073741823) >> 9 in
+              h.kept.k3.[s] <- reclaim h.kept.k3.[s] h.cached b.slot b.i 2097152)
            else ());
           agreeing (old h) b.i;
           h.heap <- Pia.Mem.Blocks.Blocks.take h.heap b.i;
           took_at h (old h) b.i;
           spans_is h; spans_is (old h); spans_grew h (old h) 3;
           Ok b))
+
+(* A block of whole pages that tier 1, 2 or 3 lends again, its units u
+   bytes each: w is the tier's kept units for the block's span, and the
+   result is what they become, with the block's units no longer kept and
+   no longer counted in cached; pages give may have released are charged
+   again, as Pia.Sys.Pages.reuse does. Each tier's arm of take was the
+   same steps on its own fields, so every goal in take carried all
+   three; here they are proved once, at a symbolic unit. It calls advise
+   itself, not reuse, so take's calls stay within its contract's bound. *)
+let reclaim (w : u64) (cached : inout mutable usize) (b : [u8]) (i : u32) (u : int{512..2097152}) : u64
+  requires len b % 16384 = 0
+  ensures cached <= old cached
+  costs calls <= 2
+  costs iterations <= 0
+= let x : u64 = i & 1073741823 in
+  let z : u64 = 1u64 << (x & 7) in
+  let um : u64 = (18446744073709551615u64 >> ((64 -| z) & 63)) << ((((x >> 3) & 63) * z) & 63) in
+  let d : u64 = popcount (w & um) in
+  cached <- cached -| d * u;
+  (if d < z then
+     (let a = Pia.Sys.Posix.madv_reuse in
+      if a <> 0 then (let _ = advise b (len b) a in ()) else ())
+   else ());
+  w & ~um
+
+(* Tier 1, 2 or 3 takes block i back, its units u bytes each, and keeps
+   the block's whole pages charged while the cache has room (see give).
+   w is the tier's kept units for the block's span, and the result is
+   what they become.
+   Each tier's arm of give was the same steps on its own fields, so every
+   goal in give carried all three; here they are proved once, at a
+   symbolic unit. It calls advise itself, not forget, so give's calls
+   stay within the bound its contract states. *)
+let give_in (r : region) (@keeps p : inout mutable Pia.Mem.Slab.slab u8 r) (w : u64) (cached : inout mutable usize) (b : moved mutable Pia.Mem.Pool.lease u8 r) (i : u32) (u : int{512..2097152}) : u64
+  requires u = 512 || u = 32768 || u = 2097152
+  requires fits p u && cached <= 4194304
+  requires i = (b.i & 1073741823) && Pia.Mem.Blocks.Blocks.live p.heap i
+  ensures fits p u && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.used = old p.used
+  ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) i
+  ensures cached <= 4194304
+  costs calls <= 6
+  costs iterations <= 0
+= Pia.Mem.Slab.placed p i;
+  Pia.Mem.Slab.within p i;
+  Pia.Mem.Slab.based i;
+  let x2 : u64 = i in
+  let s : usize = x2 >> 9 in
+  let z : u64 = 1u64 << (x2 & 7) in
+  let at : usize = s * 64 + ((x2 >> 3) & 63) * z in
+  scaled (at + z) (p.n * 64) u;
+  units_span at z u;
+  Pia.Mem.Slab.give_masked p b 1073741823;
+  if (z * u) % 16384 = 0 then
+    (let um : u64 = (18446744073709551615u64 >> ((64 -| z) & 63)) << ((((x2 >> 3) & 63) * z) & 63) in
+     let d : u64 = popcount (w & um) in
+     let more : usize = (z - d) * u in
+     if cached + more <= 4194304 then
+       (cached <- cached + more;
+        w | um)
+     else
+       (cached <- cached -| d * u;
+        let m = p.mem.[at * u .. (at + z) * u] in
+        let _ = advise m (len m) Pia.Sys.Posix.madv_release in
+        w & ~um))
+  else w
 
 let give (r : region) (@keeps h : inout mutable heap r) (b : moved mutable Pia.Mem.Pool.lease u8 r) : unit
 = spans_is h;
@@ -545,77 +615,26 @@ let give (r : region) (@keeps h : inout mutable heap r) (b : moved mutable Pia.M
       gave_at h (old h) x;
       spans_is h)
    else if t = 1 then
-     (Pia.Mem.Slab.placed h.s1 i;
-      Pia.Mem.Slab.within h.s1 i;
-      Pia.Mem.Slab.based i;
-      let x2 : u64 = i in
-      let s : usize = x2 >> 9 in
-      let z : u64 = 1u64 << (x2 & 7) in
-      let at : usize = s * 64 + ((x2 >> 3) & 63) * z in
-      scaled (at + z) (h.s1.n * 64) 512;
-      Pia.Mem.Slab.give_masked h.s1 b 1073741823;
-      (if (z * 512) % 16384 = 0 then
-         (let um : u64 = (18446744073709551615u64 >> ((64 -| z) & 63)) << ((((x2 >> 3) & 63) * z) & 63) in
-          let d : u64 = popcount (h.kept.k1.[s] & um) in
-          let more : usize = (z - d) * 512 in
-          if h.cached + more <= 4194304 then
-            (h.kept.k1.[s] <- h.kept.k1.[s] | um;
-             h.cached <- h.cached + more)
-          else
-            (h.kept.k1.[s] <- h.kept.k1.[s] & ~um;
-             h.cached <- h.cached -| d * 512;
-             forget h.s1.mem.[at * 512 .. (at + z) * 512]))
-       else ());
+     (Pia.Mem.Slab.within h.s1 i;
+      let s : usize = i >> 9 in
+      let w = give_in h.s1 h.kept.k1.[s] h.cached b i 512 in
+      h.kept.k1.[s] <- w;
       h.heap <- Pia.Mem.Blocks.Blocks.give h.heap x;
       gave_at h (old h) x;
       spans_is h)
    else if t = 2 then
-     (Pia.Mem.Slab.placed h.s2 i;
-      Pia.Mem.Slab.within h.s2 i;
-      Pia.Mem.Slab.based i;
-      let x2 : u64 = i in
-      let s : usize = x2 >> 9 in
-      let z : u64 = 1u64 << (x2 & 7) in
-      let at : usize = s * 64 + ((x2 >> 3) & 63) * z in
-      scaled (at + z) (h.s2.n * 64) 32768;
-      Pia.Mem.Slab.give_masked h.s2 b 1073741823;
-      (if (z * 32768) % 16384 = 0 then
-         (let um : u64 = (18446744073709551615u64 >> ((64 -| z) & 63)) << ((((x2 >> 3) & 63) * z) & 63) in
-          let d : u64 = popcount (h.kept.k2.[s] & um) in
-          let more : usize = (z - d) * 32768 in
-          if h.cached + more <= 4194304 then
-            (h.kept.k2.[s] <- h.kept.k2.[s] | um;
-             h.cached <- h.cached + more)
-          else
-            (h.kept.k2.[s] <- h.kept.k2.[s] & ~um;
-             h.cached <- h.cached -| d * 32768;
-             forget h.s2.mem.[at * 32768 .. (at + z) * 32768]))
-       else ());
+     (Pia.Mem.Slab.within h.s2 i;
+      let s : usize = i >> 9 in
+      let w = give_in h.s2 h.kept.k2.[s] h.cached b i 32768 in
+      h.kept.k2.[s] <- w;
       h.heap <- Pia.Mem.Blocks.Blocks.give h.heap x;
       gave_at h (old h) x;
       spans_is h)
    else
-     (Pia.Mem.Slab.placed h.s3 i;
-      Pia.Mem.Slab.within h.s3 i;
-      Pia.Mem.Slab.based i;
-      let x2 : u64 = i in
-      let s : usize = x2 >> 9 in
-      let z : u64 = 1u64 << (x2 & 7) in
-      let at : usize = s * 64 + ((x2 >> 3) & 63) * z in
-      scaled (at + z) (h.s3.n * 64) 2097152;
-      Pia.Mem.Slab.give_masked h.s3 b 1073741823;
-      (if (z * 2097152) % 16384 = 0 then
-         (let um : u64 = (18446744073709551615u64 >> ((64 -| z) & 63)) << ((((x2 >> 3) & 63) * z) & 63) in
-          let d : u64 = popcount (h.kept.k3.[s] & um) in
-          let more : usize = (z - d) * 2097152 in
-          if h.cached + more <= 4194304 then
-            (h.kept.k3.[s] <- h.kept.k3.[s] | um;
-             h.cached <- h.cached + more)
-          else
-            (h.kept.k3.[s] <- h.kept.k3.[s] & ~um;
-             h.cached <- h.cached -| d * 2097152;
-             forget h.s3.mem.[at * 2097152 .. (at + z) * 2097152]))
-       else ());
+     (Pia.Mem.Slab.within h.s3 i;
+      let s : usize = i >> 9 in
+      let w = give_in h.s3 h.kept.k3.[s] h.cached b i 2097152 in
+      h.kept.k3.[s] <- w;
       h.heap <- Pia.Mem.Blocks.Blocks.give h.heap x;
       gave_at h (old h) x;
       spans_is h));
@@ -809,6 +828,7 @@ let slab_in (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (@ke
   let cnt : [u32] = cast m.[on .. on + 28] in
   if len bits = n && len pos = n && len lst = n * 8 && len tops = 7 && len cnt = 7 then
     (let p : mutable Pia.Mem.Slab.slab u8 = { mem = m.[0 .. a]; bits = bits; cls = m.[oc .. oc + n]; pos = pos; lst = lst; tops = tops; cnt = cnt; n = n; used = 0; idle = 0; heap = Pia.Mem.Blocks.Blocks.none; id = id } in
+     units_cover n u;
      Pia.Mem.Slab.reset p;
      Ok p)
   else Err Pia.Mem.Alloc.OutOfMemory
