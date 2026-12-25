@@ -1,10 +1,12 @@
 (* Pia.Check.CoreFile: reads a core file, what `piac --core-file=<file>`
    writes of a module it has verified (ADR 0122, amendment 1): each
-   function's core operations and the goals each one raised.
+   function's core operations, the goals each one raised, and what each goal
+   assumes and asks.
    docs/verifier.md, "The core file", gives the layout.
 
    `read` is proved to accept only tables whose every index is in range, so
-   the checker over them (Pia.Check.Coverage) needs no test of its own, and
+   the checkers over them (Pia.Check.Coverage and Pia.Check.Facts) need no
+   test of their own, and
    every entry is the word of the file that the layout puts there. It
    trusts piac that a name is listed once: two spellings of one name would
    be two names. *)
@@ -20,6 +22,19 @@ interface Reader = sig
     kind : [u32]; status : [u32];
     class : [u8]
   }
+  (** The terms and facts of the goals. A function's terms and facts, and a
+      term's arguments, start where those of the row before end. A goal's
+      `facts` is 1 more than its last fact, and its `asks` 1 more than the
+      term of what it asks, counted in the function, or 0 for none. A fact
+      follows those that end at `before`, says that its `term` holds, and is
+      from the step of an operation, `from`, or of none for 0. *)
+  let logic = type {
+    tend : [u32]; xend : [u32];
+    claim : [u32]; facts : [u32]; asks : [u32];
+    top : [u32]; sort : [u32]; aend : [u32];
+    arg : [u32];
+    before : [u32]; term : [u32]; from : [u32]; axiom : [u32]
+  }
   (** Where row i's rows of the next table start. *)
   let spec first : (ends : [u32]) -> (i : usize) -> usize
     requires i <= len ends
@@ -28,21 +43,28 @@ interface Reader = sig
   let spec below : (xs : [u32]) -> (n : usize) -> bool
   (** Every index in the tables is in range. *)
   let spec shaped : (c : core) -> bool
+  (** Every row of l is in range too, in a file of nf functions, ng goals and
+      ns names. What counts in a function, Pia.Check.Facts checks. *)
+  let spec logical : (l : logic) -> (nf : usize) -> (ng : usize) -> (ns : usize) -> bool
   (** The big-endian word at byte k. *)
   let spec word : (b : [u8]) -> (k : usize) -> u32
     requires k + 4 <= len b
-  (** The counts at the start of a file: names, functions, operations and
-      goals. *)
-  let counts = type { names : usize; fns : usize; ops : usize; goals : usize }
-    where names <= 0xffff_ffff && fns <= 0xffff_ffff && ops <= 0xffff_ffff && goals <= 0xffff_ffff
-  (** How many words the tables take. *)
+  (** The counts at the start of a file: names, functions, operations, goals,
+      terms, their arguments, and facts. *)
+  let counts = type { names : usize; fns : usize; ops : usize; goals : usize; terms : usize; args : usize; facts : usize }
+    where names <= 0xffff_ffff && fns <= 0xffff_ffff && ops <= 0xffff_ffff && goals <= 0xffff_ffff &&
+          terms <= 0xffff_ffff && args <= 0xffff_ffff && facts <= 0xffff_ffff
+  (** How many words come before the names' ends, and in all the tables. *)
+  let spec rows : (n : counts) -> usize
   let spec size : (n : counts) -> usize
+  let rows_of : (n : counts) -> usize
+    ensures result = rows n
   (** Whether c is the n words of w from `from`. *)
   let spec column : (c : [u32]) -> (w : [u32]) -> (from : usize) -> (n : usize) -> bool
   (** The counts of the file b, or Err when it is no core file of this
       format or is cut short. *)
   let start : (b : [u8]) -> result counts unit
-    ensures (match result with | Ok n -> 24 + 4 * size n <= len b | Err -> true)
+    ensures (match result with | Ok n -> 36 + 4 * size n <= len b | Err -> true)
   (** The tables, as views of the file's words. *)
   let tables : (n : counts) -> (w : [u32]) -> (class : [u8]) -> core
     requires len w = size n && len class = n.names
@@ -53,13 +75,33 @@ interface Reader = sig
     ensures column result.how w n.fns n.fns
     ensures column result.why w (2 * n.fns) n.fns
     ensures column result.fend w (3 * n.fns) n.fns
-    ensures column result.oname w (4 * n.fns) n.ops
-    ensures column result.parent w (4 * n.fns + n.ops) n.ops
-    ensures column result.callee w (4 * n.fns + 2 * n.ops) n.ops
-    ensures column result.oend w (4 * n.fns + 3 * n.ops) n.ops
-    ensures column result.kind w (4 * n.fns + 4 * n.ops) n.goals
-    ensures column result.status w (4 * n.fns + 4 * n.ops + n.goals) n.goals
+    ensures column result.oname w (6 * n.fns) n.ops
+    ensures column result.parent w (6 * n.fns + n.ops) n.ops
+    ensures column result.callee w (6 * n.fns + 2 * n.ops) n.ops
+    ensures column result.oend w (6 * n.fns + 3 * n.ops) n.ops
+    ensures column result.kind w (6 * n.fns + 4 * n.ops) n.goals
+    ensures column result.status w (6 * n.fns + 4 * n.ops + n.goals) n.goals
     ensures len result.class = n.names && (forall (s in 0 .. n.names). result.class.[s] = class.[s])
+  let logic_of : (n : counts) -> (w : [u32]) -> logic
+    requires len w = size n
+    ensures len result.tend = n.fns && len result.xend = n.fns
+    ensures len result.claim = n.goals && len result.facts = n.goals && len result.asks = n.goals
+    ensures len result.top = n.terms && len result.sort = n.terms && len result.aend = n.terms
+    ensures len result.arg = n.args
+    ensures len result.before = n.facts && len result.term = n.facts && len result.from = n.facts && len result.axiom = n.facts
+    ensures column result.tend w (4 * n.fns) n.fns
+    ensures column result.xend w (5 * n.fns) n.fns
+    ensures column result.claim w (6 * n.fns + 4 * n.ops + 2 * n.goals) n.goals
+    ensures column result.facts w (6 * n.fns + 4 * n.ops + 3 * n.goals) n.goals
+    ensures column result.asks w (6 * n.fns + 4 * n.ops + 4 * n.goals) n.goals
+    ensures column result.top w (6 * n.fns + 4 * n.ops + 5 * n.goals) n.terms
+    ensures column result.sort w (6 * n.fns + 4 * n.ops + 5 * n.goals + n.terms) n.terms
+    ensures column result.aend w (6 * n.fns + 4 * n.ops + 5 * n.goals + 2 * n.terms) n.terms
+    ensures column result.arg w (6 * n.fns + 4 * n.ops + 5 * n.goals + 3 * n.terms) n.args
+    ensures column result.before w (6 * n.fns + 4 * n.ops + 5 * n.goals + 3 * n.terms + n.args) n.facts
+    ensures column result.term w (6 * n.fns + 4 * n.ops + 5 * n.goals + 3 * n.terms + n.args + n.facts) n.facts
+    ensures column result.from w (6 * n.fns + 4 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 2 * n.facts) n.facts
+    ensures column result.axiom w (6 * n.fns + 4 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 3 * n.facts) n.facts
   (** The bytes where the names' text starts. *)
   let spec text : (n : counts) -> usize
   (** Reads the words and the names' meanings of the file b. False when an
@@ -67,13 +109,19 @@ interface Reader = sig
   let read : (b : [u8]) -> (n : counts) -> (w : inout mutable [u32]) -> (class : inout mutable [u8]) -> bool
     requires text n <= len b && len w = size n && len class = n.names
     ensures len w = size n && len class = n.names
-    ensures forall (i in 0 .. len w). w.[i] = word b (24 + 4 * i)
+    ensures forall (i in 0 .. len w). w.[i] = word b (36 + 4 * i)
   (** Whether every index in the tables is in range. *)
   let in_shape : (c : core) -> bool
     requires len c.how = len c.fname && len c.why = len c.fname && len c.fend = len c.fname
     requires len c.parent = len c.oname && len c.callee = len c.oname && len c.oend = len c.oname
     requires len c.status = len c.kind && len c.oname <= 0xffff_ffff && len c.fname <= 0xffff_ffff
     ensures result ==> shaped c
+  let in_logic : (l : logic) -> (nf : usize) -> (ng : usize) -> (ns : usize) -> bool
+    requires len l.tend = nf && len l.xend = nf && len l.claim = ng && len l.facts = ng && len l.asks = ng
+    requires len l.sort = len l.top && len l.aend = len l.top
+    requires len l.term = len l.before && len l.from = len l.before && len l.axiom = len l.before
+    requires len l.top <= 0xffff_ffff && len l.before <= 0xffff_ffff
+    ensures result ==> logical l nf ng ns
 end
 
 let spec same (a : [u8]) (b : [u8]) : bool @opaque =
@@ -125,7 +173,8 @@ classes [
   [ 13; "pia.cost_name" ];
   [ 14; "pia.witness_of" ];
   [ 14; "pia.applies" ];
-  [ 14; "pia.carrier" ] ]
+  [ 14; "pia.carrier" ];
+  [ 14; "pia.searched" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in
@@ -145,11 +194,11 @@ with word
   b0 * 0x100_0000 + b1 * 0x1_0000 + b2 * 0x100 + b3
 
 let words (b : [u8]) (w : inout mutable [u32]) : unit
-  requires 24 + 4 * len w <= len b && len w <= 0xffff_ffff_ffff
-  ensures len w = old (len w) && (forall (i in 0 .. len w). w.[i] = word b (24 + 4 * i))
+  requires 36 + 4 * len w <= len b && len w <= 0xffff_ffff_ffff
+  ensures len w = old (len w) && (forall (i in 0 .. len w). w.[i] = word b (36 + 4 * i))
 = for i in 0 .. len w
-    invariant len w = old (len w) && (forall (j in 0 .. i). w.[j] = word b (24 + 4 * j))
-  do w.[i] <- read_word b (24 + 4 * i)
+    invariant len w = old (len w) && (forall (j in 0 .. i). w.[j] = word b (36 + 4 * j))
+  do w.[i] <- read_word b (36 + 4 * i)
   done
 
 let spec first (ends : [u32]) (i : usize) : usize
@@ -169,19 +218,33 @@ let spec shaped (c : core) : bool =
   rising c.fend (len c.oname) && rising c.oend (len c.kind) &&
   len c.oname <= 0xffff_ffff && len c.fname <= 0xffff_ffff
 
-let spec size (n : counts) : usize = 4 * n.fns + 4 * n.ops + 3 * n.goals + n.names
+let spec logical (l : logic) (nf : usize) (ng : usize) (ns : usize) : bool =
+  len l.tend = nf && len l.xend = nf && len l.claim = ng && len l.facts = ng && len l.asks = ng &&
+  len l.sort = len l.top && len l.aend = len l.top &&
+  len l.term = len l.before && len l.from = len l.before && len l.axiom = len l.before &&
+  below l.claim ns && below l.top ns && below l.sort ns && below l.axiom ns &&
+  rising l.tend (len l.top) && rising l.xend (len l.before) && rising l.aend (len l.arg) &&
+  len l.top <= 0xffff_ffff && len l.before <= 0xffff_ffff
+
+let spec rows (n : counts) : usize =
+  6 * n.fns + 4 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 4 * n.facts
+
+let spec size (n : counts) : usize = rows n + n.names
 
 let start (b : [u8]) : result counts unit
-= let magic : [u8; 8] = [0x50; 0x49; 0x41; 0x43; 0x4F; 0x52; 0; 2] in
-  if len b < 24 then Err
+= let magic : [u8; 8] = [0x50; 0x49; 0x41; 0x43; 0x4F; 0x52; 0; 3] in
+  if len b < 36 then Err
   else if equal b.[0 .. 8] magic = false then Err
   else (
     let names : usize = read_word b 8 in
     let fns : usize = read_word b 12 in
     let ops : usize = read_word b 16 in
     let goals : usize = read_word b 20 in
-    if 24 + 4 * (4 * fns + 4 * ops + 3 * goals + names) <= len b
-    then Ok { names = names; fns = fns; ops = ops; goals = goals }
+    let terms : usize = read_word b 24 in
+    let args : usize = read_word b 28 in
+    let facts : usize = read_word b 32 in
+    if 36 + 4 * (6 * fns + 4 * ops + 5 * goals + 3 * terms + args + 4 * facts + names) <= len b
+    then Ok { names = names; fns = fns; ops = ops; goals = goals; terms = terms; args = args; facts = facts }
     else Err)
 
 let spec column (c : [u32]) (w : [u32]) (from : usize) (n : usize) : bool @opaque =
@@ -194,23 +257,22 @@ with column
 = ()
 
 let tables (n : counts) (w : [u32]) (class : [u8]) : core
-= let f = n.fns in
-  let o = 4 * n.fns in
+= let o = 6 * n.fns in
   let g = o + 4 * n.ops in
-  is_column w 0 f;
-  is_column w f f;
-  is_column w (2 * f) f;
-  is_column w (3 * f) f;
+  is_column w 0 n.fns;
+  is_column w n.fns n.fns;
+  is_column w (2 * n.fns) n.fns;
+  is_column w (3 * n.fns) n.fns;
   is_column w o n.ops;
   is_column w (o + n.ops) n.ops;
   is_column w (o + 2 * n.ops) n.ops;
   is_column w (o + 3 * n.ops) n.ops;
   is_column w g n.goals;
   is_column w (g + n.goals) n.goals;
-  { fname = w.[0 .. f];
-    how = w.[f .. f + f];
-    why = w.[2 * f .. 2 * f + f];
-    fend = w.[3 * f .. 3 * f + f];
+  { fname = w.[0 .. n.fns];
+    how = w.[n.fns .. n.fns + n.fns];
+    why = w.[2 * n.fns .. 2 * n.fns + n.fns];
+    fend = w.[3 * n.fns .. 3 * n.fns + n.fns];
     oname = w.[o .. o + n.ops];
     parent = w.[o + n.ops .. o + n.ops + n.ops];
     callee = w.[o + 2 * n.ops .. o + 2 * n.ops + n.ops];
@@ -218,6 +280,38 @@ let tables (n : counts) (w : [u32]) (class : [u8]) : core
     kind = w.[g .. g + n.goals];
     status = w.[g + n.goals .. g + n.goals + n.goals];
     class = class }
+
+let logic_of (n : counts) (w : [u32]) : logic
+= let g = 6 * n.fns + 4 * n.ops in
+  let t = g + 5 * n.goals in
+  let a = t + 3 * n.terms in
+  let x = a + n.args in
+  is_column w (4 * n.fns) n.fns;
+  is_column w (5 * n.fns) n.fns;
+  is_column w (g + 2 * n.goals) n.goals;
+  is_column w (g + 3 * n.goals) n.goals;
+  is_column w (g + 4 * n.goals) n.goals;
+  is_column w t n.terms;
+  is_column w (t + n.terms) n.terms;
+  is_column w (t + 2 * n.terms) n.terms;
+  is_column w a n.args;
+  is_column w x n.facts;
+  is_column w (x + n.facts) n.facts;
+  is_column w (x + 2 * n.facts) n.facts;
+  is_column w (x + 3 * n.facts) n.facts;
+  { tend = w.[4 * n.fns .. 4 * n.fns + n.fns];
+    xend = w.[5 * n.fns .. 5 * n.fns + n.fns];
+    claim = w.[g + 2 * n.goals .. g + 2 * n.goals + n.goals];
+    facts = w.[g + 3 * n.goals .. g + 3 * n.goals + n.goals];
+    asks = w.[g + 4 * n.goals .. g + 4 * n.goals + n.goals];
+    top = w.[t .. t + n.terms];
+    sort = w.[t + n.terms .. t + n.terms + n.terms];
+    aend = w.[t + 2 * n.terms .. t + 2 * n.terms + n.terms];
+    arg = w.[a .. a + n.args];
+    before = w.[x .. x + n.facts];
+    term = w.[x + n.facts .. x + n.facts + n.facts];
+    from = w.[x + 2 * n.facts .. x + 2 * n.facts + n.facts];
+    axiom = w.[x + 3 * n.facts .. x + 3 * n.facts + n.facts] }
 
 let all_below (xs : [u32]) (n : usize) : bool
   ensures result = below xs n
@@ -246,7 +340,14 @@ let in_shape (c : core) : bool
   all_below c.fname n && all_below c.why n && all_below c.oname n && all_below c.callee n &&
   all_rising c.fend (len c.oname) && all_rising c.oend (len c.kind)
 
-let spec text (n : counts) : usize = 24 + 4 * size n
+let in_logic (l : logic) (nf : usize) (ng : usize) (ns : usize) : bool
+= all_below l.claim ns && all_below l.top ns && all_below l.sort ns && all_below l.axiom ns &&
+  all_rising l.tend (len l.top) && all_rising l.xend (len l.before) && all_rising l.aend (len l.arg)
+
+let spec text (n : counts) : usize = 36 + 4 * size n
+
+let rows_of (n : counts) : usize @allow(duplicate_function, generic_candidate)
+= 6 * n.fns + 4 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 4 * n.facts
 
 (* What the name that is bytes lo to hi of `names` means, or 255 when it is
    not in them. *)
@@ -281,5 +382,5 @@ let classify_all (names : [u8]) (ends : [u32]) (class : inout mutable [u8]) : bo
 
 let read (b : [u8]) (n : counts) (w : inout mutable [u32]) (class : inout mutable [u8]) : bool
 = words b w;
-  let e = 4 * n.fns + 4 * n.ops + 3 * n.goals in
-  classify_all b.[24 + 4 * (e + n.names) .. len b] w.[e .. e + n.names] class
+  let e = rows_of n in
+  classify_all b.[36 + 4 * (e + n.names) .. len b] w.[e .. e + n.names] class
