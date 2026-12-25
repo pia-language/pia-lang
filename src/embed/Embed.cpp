@@ -175,12 +175,12 @@ void pia_options_set_evaluate(pia_options *options, int evaluate) {
 
 void pia_options_add_interface_path(pia_options *options, const char *path) {
   if (options && path)
-    options->repl.interfacePaths.push_back(path);
+    options->repl.interfacePaths.emplace_back(path);
 }
 
 void pia_options_add_module(pia_options *options, const char *path) {
   if (options && path)
-    options->repl.moduleObjects.push_back(path);
+    options->repl.moduleObjects.emplace_back(path);
 }
 
 pia_session *pia_session_new(const pia_options *options) {

@@ -1028,6 +1028,7 @@ struct Session::Impl {
 
   std::vector<Export *> allExports() const {
     std::vector<Export *> out;
+    out.reserve(exports.size());
     for (const auto &e : exports)
       out.push_back(e.get());
     if (exporting)

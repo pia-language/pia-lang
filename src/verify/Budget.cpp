@@ -1,9 +1,11 @@
 #include "verify/Budget.h"
 
-// From third_party/z3/thread_guard.patch.
+// From third_party/z3/thread_guard.patch, with C names, as Z3's own are.
+// NOLINTBEGIN(readability-identifier-naming)
 extern "C" void pia_z3_thread_guard(void const *stop, uint64_t maxBytes,
                                     unsigned ms);
 extern "C" int pia_z3_thread_stopped();
+// NOLINTEND(readability-identifier-naming)
 
 namespace pia::verify {
 

@@ -27,6 +27,7 @@ struct Call {
 
 // makecontext passes ints, so the pointer comes in two halves.
 void enter(unsigned high, unsigned low) {
+  // NOLINTNEXTLINE(performance-no-int-to-ptr): it was one before the call.
   auto *call = reinterpret_cast<Call *>(
       static_cast<uintptr_t>((static_cast<uint64_t>(high) << 32) | low));
   call->work();

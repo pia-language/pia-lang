@@ -2217,8 +2217,10 @@ static void solveStages(const Goal &job, const Options &options, Verdict &out,
 
 void solveStaged(const Goal &job, const Options &options, Verdict &out,
                  Stats &js) {
-  if (!options.budget)
-    return solveStages(job, options, out, js);
+  if (!options.budget) {
+    solveStages(job, options, out, js);
+    return;
+  }
   Options bounded = options;
   bounded.timeoutMs = ~0u;     // none, so Z3 starts no timer thread
   bounded.trackAxioms = false; // tracking is stopped by such a timer
