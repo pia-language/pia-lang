@@ -847,6 +847,15 @@ void printStats(const pia::verify::Stats &st) {
       std::cerr << (i ? " | " : "") << "(" << triggers[i] << ")";
     std::cerr << "\n";
   }
+  // The values with which each axiom's `requires` holds (ADR 0102).
+  for (const pia::verify::AxiomInstance &a : st.axiomInstances) {
+    std::cerr << "verify-stats-instance: " << a.axiom;
+    if (!a.model.empty())
+      std::cerr << " model=" << a.model;
+    for (const pia::verify::ModelValue &v : a.values)
+      std::cerr << " " << v.name << "=" << v.value;
+    std::cerr << "\n";
+  }
 }
 
 // The axioms each goal over a theory was given (ADR 0036).
@@ -2760,8 +2769,10 @@ int main(int argc, char **argv) {
       irgenOptions.resolvedEmbeds = &cg.embeds;
       irgenOptions.debugNames = cg.debugInfo;
       irgenOptions.moduleState = &moduleState;
-      if (test.enabled)
+      if (test.enabled) {
         irgenOptions.entryPoints = pia::testmode::callers(runCases);
+        irgenOptions.exportMain = false;
+      }
       irgenOptions.verifyOnly = verifyOnly;
       std::vector<pia::syntax::Diagnostic> explanations;
       auto sameFile = [&](const std::string &a, const std::string &b) {

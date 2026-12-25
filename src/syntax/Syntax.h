@@ -258,6 +258,10 @@ std::optional<MachineBounds> machineBounds(const std::string &name);
 // each node's comments come first among its children (`--comments`).
 void dump(std::ostream &os, const Node &node, bool comments = false);
 
+// A term as Pia writes it, for a report: `Stack.depth (Stack.push s 3)`.
+// What it has no short form for, such as a `match`, shows as `...`.
+std::string show(const Node &e);
+
 }  // namespace pia::syntax
 
 #endif  // PIA_SYNTAX_SYNTAX_H
