@@ -77,8 +77,9 @@ let churn (k : inout mutable book) (m : u8) (d : u8) : u64
   done;
   if d = 0 then k.a +| k.top else (let r = churn k m (d - 1) in r +| k.sum)
 
+(* No field is a constant, which would reach the loops as one. *)
 let run (x : u64) (n : u8) : u64
-= let k : mutable book = { n = 0; top = 0; sum = 0; a = 1; b = 2; c = 3; d = 4; e = 5; f = 6; g = 7; h = 8; i = 9 } in
+= let k : mutable book = { n = x % 4; top = x +| 2; sum = x +| 3; a = x +| 4; b = x +| 5; c = x +| 6; d = x +| 7; e = x +| 8; f = x +| 9; g = x +| 10; h = x +| 11; i = x +| 12 } in
   let acc : mutable u64 = 0 in
   for j in 0 .. n do
     acc <- acc +| settle k (x +| j) 2;

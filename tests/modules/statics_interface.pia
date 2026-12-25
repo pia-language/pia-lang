@@ -1,0 +1,27 @@
+(* An interface lists a function that reaches a static of a generic type
+   (ADR 0120). Its contract is proved by a function that calls it, since
+   the call may write the static, which no lemma can (#1771).
+// RUN: piac --verify %s | FileCheck %s
+*)
+module Counted : Counter
+
+interface Counter = sig
+  let same : (n : u32) -> u32
+    ensures result = n
+end
+
+let box = let (t : type) => type { v : t }
+
+let box.count (t : type) : mutable u32 invariant box.count t <= 100 = 0
+
+let tick (t : type) (x : t) : unit =
+  if box.count t < 100 then box.count t <- box.count t + 1 else ()
+
+let same (n : u32) : u32
+  ensures result = n
+= tick n;
+  n
+
+(*
+// CHECK: 0 failed, 0 skipped
+*)

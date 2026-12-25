@@ -16,6 +16,7 @@ interface Limits = sig
   let sum : (n : u8) -> u64
   let pid : (x : u16) -> u32
   let deep : (n : u8) -> u64
+  let often : (n : u8) -> u32
 end
 
 (* The array is in the frame: 1 KiB and a little more. *)
@@ -33,6 +34,16 @@ let getpid () : i32 @stack(256) ensures true = extern "getpid"
 let pid (x : u16) : u32
   costs stack <= 320
 = if getpid = 0 then 1 else x + 1
+
+(* Several calls of one foreign function may load its address once and call
+   through a register, which is no call through a reference. *)
+let getuid () : u32 @stack(256) ensures true = extern "getuid"
+
+let often (n : u8) : u32
+  costs stack <= 400
+= let t : mutable u32 = getuid in
+  for i in 0 .. n do t <- (t ^ getuid) ^ (getuid / 2) done;
+  t ^ getuid
 
 let deep (n : u8) : u64
   costs stack <= 2400

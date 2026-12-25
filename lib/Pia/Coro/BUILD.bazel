@@ -3,7 +3,10 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["Stack.pia"])
+exports_files([
+    "Stack.pia",
+    "Switch.pia",
+])
 
 # Pia.Coro.Stack (ADR 0119, section 2): the opaque `frames n f`, n frames of
 # f bytes, that a recursive function's `costs stack` bound is written with,
@@ -11,5 +14,15 @@ exports_files(["Stack.pia"])
 pia_library(
     name = "stack",
     src = "Stack.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Pia.Coro.Switch (ADR 0119, section 5): the switch between stacks, a trusted
+# lowering to one block of assembly per target. tests/std/coro_switch.pia
+# checks its goals and its trusted items, and tests/std/coro_switch_run_test.c
+# that every register a call must keep is kept.
+pia_library(
+    name = "switch",
+    src = "Switch.pia",
     target_compatible_with = PIA_TARGETS,
 )

@@ -1,0 +1,180 @@
+(* Pia.Coro.Switch: the switch between stacks that coroutines are built on
+   (ADR 0119, section 5). A context is where a suspended stack goes on: its
+   stack pointer, its frame and base pointers, the address of its next
+   instruction and its floating-point control words. `prepare c stack
+   entry arg` makes the context of a new stack, on which the first switch to
+   it runs `entry arg`, and `switch from to` suspends the running code in
+   `from` and goes on with `to`.
+
+   Each is one block of assembly per target, a trusted lowering. It names
+   every other register as changed, so the compiler saves the ones that
+   hold something, and only those, in the caller's own frame, where the
+   stack bound counts them. The registers the block saves itself are the
+   ones LLVM keeps for its own use: the frame pointer and the base pointer.
+   tests/std/coro_switch_run_test.c fills every register a call must keep and
+   checks each one across a chain of stacks.
+
+   A closure that captures lives in the frame that called `prepare`, so the
+   first switch to the context must come before that frame returns: `start`
+   does both, and what the closure wrote by the first switch back is seen
+   after it.
+
+   Nothing here says that a context is fresh or that a stack is live: that
+   is what Pia.Coro proves of the handles it gives out. *)
+module Pia.Coro.Switch @trusted : Contexts
+
+interface Contexts = sig
+  let prepare : (c : inout mutable [u64]) -> (stack : borrowed mutable [u64]) -> (entry : borrowed (u64 -> unit)) -> (arg : u64) -> unit
+    requires len c = 8 && len stack >= 8
+    ensures len c = 8
+    costs stack <= 256
+  let start : (from : inout mutable [u64]) -> (to : inout mutable [u64]) -> (stack : borrowed mutable [u64]) -> (entry : borrowed (u64 -> unit)) -> (arg : u64) -> unit
+    requires len from = 8 && len to = 8 && len stack >= 8
+    ensures len from = 8 && len to = 8
+    costs stack <= 512
+  let switch : (from : inout mutable [u64]) -> (to : borrowed [u64]) -> unit
+    requires len from = 8 && len to = 8
+    ensures len from = 8
+    costs stack <= 256
+end
+
+(* The lines of an assembly block. *)
+let meta block (ls : list) : string =
+  fold (let (s : string) (l : string) => concat s (concat l "\\0A")) "" ls
+
+(* The registers `rs`, as an assembly block's changes. *)
+let meta changes (rs : list) (s : string) : string =
+  fold (let (s : string) (r : string) => concat s (concat ",~{" (concat r "}"))) s rs
+
+(* `p0` to `pn`. *)
+let meta numbered (p : string) (lo : int) (hi : int) : list =
+  map (let (i : int) => concat p (lo + i)) (range (hi - lo + 1))
+
+(* `%b`, the address of the first word of the buffer `b`, which may start
+   part way into its storage. *)
+let meta address (b : syntax) : string =
+  let n = name b in
+  let v = concat "%" n in
+  concat (concat (concat v (concat "_s, " (concat v (concat "_o, " (concat v (concat "_n, " (concat v "_d = memref.extract_strided_metadata $"))))))) (concat n (concat " : $" (concat n ".type -> memref<i64>, index, index, index\n"))))
+    (concat (concat v (concat "_p = memref.extract_aligned_pointer_as_index " (concat v "_s : memref<i64> -> index\n")))
+      (concat (concat v (concat "_a = arith.index_cast " (concat v "_p : index to i64\n")))
+        (concat (concat v (concat "_w = arith.index_cast " (concat v "_o : index to i64\n")))
+          (concat (concat v (concat "_b = arith.muli " (concat v "_w, %word : i64\n")))
+            (concat v (concat " = arith.addi " (concat v (concat "_a, " (concat v "_b : i64\n")))))))))
+
+let meta eight : string = "%word = arith.constant 8 : i64\n"
+
+(* The block `code`, which overwrites the registers `regs`, on two
+   addresses it may overwrite too. *)
+let meta switching (from : syntax) (to : syntax) (code : string) (regs : string) : string =
+  concat eight (concat (address from) (concat (address to)
+    (concat (concat "%changed = llvm.inline_asm has_side_effects \"" (concat code (concat "\", \"" (concat regs "\" %"))))
+      (concat (name from) (concat ", %" (concat (name to) " : (i64, i64) -> !llvm.struct<(i64, i64)>"))))))
+
+(* The block `code` on the context `c`, the top of `stack` below two words
+   for the argument, rounded down to the 16 bytes both targets align a stack
+   to, the function's code and its closure, and its argument. *)
+let meta preparing (c : syntax) (stack : syntax) (entry : syntax) (arg : syntax) (code : string) (regs : string) : string =
+  let n = name stack in
+  let top = concat (concat "%size = arith.index_cast %" (concat n "_n : index to i64\n%bytes = arith.muli %size, %word : i64\n%end = arith.addi %"))
+    (concat n ", %bytes : i64\n%mask = arith.constant -16 : i64\n%top = arith.andi %end, %mask : i64\n%down = arith.constant -16 : i64\n%sp = arith.addi %top, %down : i64\n") in
+  let operands = concat (concat "\" %" (concat (name c) ", %sp, $")) (concat (name entry) (concat ", $" (concat (name entry) (concat ".env, $" (concat (name arg) " : (i64, i64, !llvm.ptr, i64, i64) -> ()"))))) in
+  concat eight (concat (address c) (concat (address stack) (concat top
+    (concat "llvm.inline_asm has_side_effects \"" (concat code (concat "\", \"" (concat regs operands)))))))
+
+(* --- x86_64, the System V convention ---------------------------------- *)
+
+(* The context: rsp, rbp, rbx, rip, then mxcsr and the x87 control word. *)
+let meta x86_64_switch (from : syntax) (to : syntax) : string =
+  switching from to
+    (block ["movq %rsp, (%rdi)"; "movq %rbp, 8(%rdi)"; "movq %rbx, 16(%rdi)";
+            "leaq 1f(%rip), %rax"; "movq %rax, 24(%rdi)";
+            "stmxcsr 32(%rdi)"; "fnstcw 36(%rdi)";
+            "movq (%rsi), %rsp"; "movq 8(%rsi), %rbp"; "movq 16(%rsi), %rbx";
+            "ldmxcsr 32(%rsi)"; "fldcw 36(%rsi)";
+            "jmpq *24(%rsi)"; "1:"])
+    (changes (concat ["rax"; "rcx"; "rdx"] (concat (numbered "r" 8 15)
+        (concat (numbered "xmm" 0 31) (concat (numbered "k" 0 7) ["memory"; "dirflag"; "fpsr"; "flags"]))))
+      "={di},={si},0,1")
+
+(* The first switch lands at `1:`, with the function in rbp, its closure in
+   rbx and its argument on the stack. A backtrace ends there: no frame called it. *)
+let meta x86_64_prepare (c : syntax) (stack : syntax) (entry : syntax) (arg : syntax) : string =
+  preparing c stack entry arg
+    (block ["movq %r8, (%rsi)"; "movq %rsi, (%rdi)"; "movq %rdx, 8(%rdi)"; "movq %rcx, 16(%rdi)";
+            "leaq 1f(%rip), %rax"; "movq %rax, 24(%rdi)";
+            "stmxcsr 32(%rdi)"; "fnstcw 36(%rdi)"; "jmp 2f"; "1:";
+            ".cfi_remember_state"; ".cfi_undefined rip";
+            "movq %rbx, %rdi"; "movq (%rsp), %rsi"; "movq %rbp, %rax"; "xorl %ebp, %ebp";
+            "callq *%rax"; "ud2"; ".cfi_restore_state"; "2:"])
+    (changes ["rax"; "memory"; "flags"] "{di},{si},{dx},{cx},{r8}")
+
+(* --- arm64, AAPCS64 and Apple's variant -------------------------------- *)
+
+(* The context: sp, x29, x19, the address to go on at, then fpcr. x18 is the
+   platform's, and is left alone. *)
+let meta arm64_switch (from : syntax) (to : syntax) : string =
+  switching from to
+    (block ["mov x9, sp"; "stp x9, x29, [x0]"; "adr x9, 1f"; "stp x19, x9, [x0, #16]";
+            "mrs x9, fpcr"; "str x9, [x0, #32]";
+            "ldr x9, [x1, #32]"; "msr fpcr, x9";
+            "ldp x9, x29, [x1]"; "mov sp, x9"; "ldp x19, x9, [x1, #16]";
+            "br x9"; "1:"])
+    (changes (concat (numbered "x" 2 17) (concat (numbered "x" 20 28)
+        (concat ["lr"] (concat (numbered "v" 0 31) ["memory"; "cc"]))))
+      "={x0},={x1},0,1")
+
+(* The first switch lands at `1:`, with the function in x29, its closure in
+   x19 and its argument on the stack. *)
+let meta arm64_prepare (c : syntax) (stack : syntax) (entry : syntax) (arg : syntax) : string =
+  preparing c stack entry arg
+    (block ["str x4, [x1]"; "stp x1, x2, [x0]"; "adr x9, 1f"; "stp x3, x9, [x0, #16]";
+            "mrs x9, fpcr"; "str x9, [x0, #32]"; "b 2f"; "1:";
+            ".cfi_remember_state"; ".cfi_undefined x30";
+            "mov x0, x19"; "ldr x1, [sp]"; "mov x9, x29"; "mov x29, xzr"; "mov x30, xzr";
+            "blr x9"; "brk #1"; ".cfi_restore_state"; "2:"])
+    (changes ["x9"; "memory"] "{x0},{x1},{x2},{x3},{x4}")
+
+(* --- the functions ------------------------------------------------------ *)
+
+(* What runs in place of a switch when nothing lowers it (--lower=off): the
+   program stops, since no Pia code can move to another stack. *)
+let unlowered () : unit @stack(64) ensures false = extern "abort"
+
+let switch_x86_64 (from : inout mutable [u64]) (to : borrowed [u64]) : unit
+  @target(x86_64_linux) @lower(x86_64_switch from to)
+  requires len from = 8 && len to = 8
+  ensures len from = 8
+= unlowered
+
+let switch_arm64 (from : inout mutable [u64]) (to : borrowed [u64]) : unit
+  @target(arm64_macos) @lower(arm64_switch from to)
+  requires len from = 8 && len to = 8
+  ensures len from = 8
+= unlowered
+
+let switch (from : inout mutable [u64]) (to : borrowed [u64]) : unit
+= if Target.is x86_64_linux then switch_x86_64 from to
+  else if Target.is arm64_macos then switch_arm64 from to
+  else unlowered
+
+let prepare_x86_64 (c : inout mutable [u64]) (stack : borrowed mutable [u64]) (entry : borrowed (u64 -> unit)) (arg : u64) : unit
+  @target(x86_64_linux) @lower(x86_64_prepare c stack entry arg)
+  requires len c = 8 && len stack >= 8
+  ensures len c = 8
+= unlowered
+
+let prepare_arm64 (c : inout mutable [u64]) (stack : borrowed mutable [u64]) (entry : borrowed (u64 -> unit)) (arg : u64) : unit
+  @target(arm64_macos) @lower(arm64_prepare c stack entry arg)
+  requires len c = 8 && len stack >= 8
+  ensures len c = 8
+= unlowered
+
+let prepare (c : inout mutable [u64]) (stack : borrowed mutable [u64]) (entry : borrowed (u64 -> unit)) (arg : u64) : unit
+= if Target.is x86_64_linux then prepare_x86_64 c stack entry arg
+  else if Target.is arm64_macos then prepare_arm64 c stack entry arg
+  else unlowered
+
+let start (from : inout mutable [u64]) (to : inout mutable [u64]) (stack : borrowed mutable [u64]) (entry : borrowed (u64 -> unit)) (arg : u64) : unit
+= prepare to stack entry arg;
+  switch from to

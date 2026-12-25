@@ -1,0 +1,41 @@
+(* A loop that hands a sealed value to its module's functions keeps the
+   type's invariant without stating it, as only that module can change the
+   value (ADR 0120, step 9). A record of this module may be between two
+   writes, so its loop states what it keeps.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/sealed_loop.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Gauges.Gauges { gauge, zero, up }
+
+let climb (n : u32) : u32
+= let g : mutable gauge = zero 10 in
+  let i : mutable u32 = 0 in
+  while i < n decreases n - i do
+    up g;
+    i <- i + 1
+  done;
+  g.most - g.at
+
+(* The same where a record of this module holds it. *)
+let pair = type { g : gauge; n : u32 }
+
+let climb_in (n : u32) : u32
+= let p : mutable pair = { g = zero 10; n = 0 } in
+  for i in 0 .. n do
+    up p.g
+  done;
+  p.g.most - p.g.at
+
+let span = type { lo : u32; hi : u32 } where lo < hi
+
+let shift (n : u32) : u32
+= let s : mutable span = { lo = 0; hi = 9 } in
+  for i in 0 .. n do
+    s.lo <- s.lo / 2
+  done;
+  s.hi - s.lo
+
+(* CHECK: sealed_loop.pia:[[@LINE-2]]:8: failed: '-' does not overflow u32
+   CHECK: proved, 1 failed, 0 skipped
+*)

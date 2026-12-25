@@ -1,0 +1,33 @@
+(* An overloaded function that reaches a static of a generic type (ADR 0120)
+   is chosen by the arguments the call writes: the static's buffer, which
+   the caller passes for it, is not one of them (#1768).
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+let box = let (t : type) => type { v : t }
+
+let box.count (t : type) : mutable u32 invariant box.count t <= 100 = 0
+
+let tick (t : type) (x : t) : unit =
+  if box.count t < 100 then box.count t <- box.count t + 1 else ()
+
+let bump (n : u32) : u32
+  ensures result = 32
+= tick n;
+  32
+
+let bump (n : bool) : u32
+  ensures result = 1
+= tick n;
+  1
+
+let main () : i32 =
+  assert bump 7u32 = 32;
+  assert bump true = 1;
+  0
+
+(*
+// CHECK: statics_overloads.pia:25:3: proved: the assertion holds
+// CHECK: statics_overloads.pia:26:3: proved: the assertion holds
+// CHECK: 0 failed, 0 skipped
+*)

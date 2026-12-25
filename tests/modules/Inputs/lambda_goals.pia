@@ -1,0 +1,18 @@
+(* For ../lambda_goals.pia: `views` is proved at each instance, so the
+   goals of the lambdas in it, in a contract or not, are the importer's. *)
+module Goals : Goals
+
+interface Goals = sig
+  let spec use : (f : type where Function f usize u8) -> (i : usize) -> (c : f) -> u8
+  let run : (f : type where Function f usize u8) -> (i : usize) -> (c : f) -> u8
+  let views : (t : type) -> (x : t) -> (xs : borrowed [u8]) -> (a : usize) -> u8
+end
+
+let spec use (f : type where Function f usize u8) (i : usize) (c : f) : u8 = c i
+
+let run (f : type where Function f usize u8) (i : usize) (c : f) : u8 = c i
+
+let views (t : type) (x : t) (xs : borrowed [u8]) (a : usize) : u8
+= let spec z : [t; 4] = zeros in
+  assert (use a (let [borrowed xs] (j : usize) : u8 => xs.[j]) >= 0);
+  run a (let [borrowed xs] (k : usize) : u8 => xs.[k])

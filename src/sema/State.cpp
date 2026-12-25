@@ -968,17 +968,37 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     else
       owners.insert(f.module);
   }
-  std::set<std::string> reaching;
-  for (const NodePtr &k : program.kids)
-    if (k->kind == NodeKind::LetItem && owners.count(importedFrom(*k)))
-      reaching.insert(k->text);
-  std::function<bool(const Node &)> mentions = [&](const Node &n) {
+  // A body names its own module's functions, and a requirement a concept
+  // promises, by their last names alone (`inner x`, not `Middle.inner x`).
+  // IRGen finds the function from the types, so here such a name stands for
+  // every function of that last name, unless this module has its own.
+  auto last = [](const std::string &name) {
+    return name.substr(name.rfind('.') + 1);
+  };
+  std::set<std::string> own, reaching, bare;
+  auto reach = [&](const std::string &name) {
+    bare.insert(last(name));
+    return reaching.insert(name).second;
+  };
+  for (const NodePtr &k : program.kids) {
+    if (k->kind != NodeKind::LetItem)
+      continue;
+    std::string from = importedFrom(*k);
+    if (from.empty())
+      own.insert(k->text);
+    else if (owners.count(from))
+      reach(k->text);
+  }
+  std::function<bool(const Node &, bool)> mentions = [&](const Node &n,
+                                                         bool imported) {
     if (n.kind == NodeKind::Quote || n.kind == NodeKind::Interface)
       return false;
-    if (n.kind == NodeKind::Name && n.flags.empty() && reaching.count(n.text))
+    if (n.kind == NodeKind::Name && n.flags.empty() &&
+        (reaching.count(n.text) ||
+         ((imported || !own.count(n.text)) && bare.count(n.text))))
       return true;
     for (const NodePtr &k : n.kids)
-      if (mentions(*k))
+      if (mentions(*k, imported))
         return true;
     return false;
   };
@@ -986,10 +1006,8 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     grew = false;
     for (const NodePtr &k : program.kids)
       if (k->kind == NodeKind::LetItem && !reaching.count(k->text) &&
-          mentions(*k)) {
-        reaching.insert(k->text);
-        grew = true;
-      }
+          mentions(*k, !importedFrom(*k).empty()))
+        grew |= reach(k->text);
   }
   auto reaches = [&](const std::string &name) {
     return ownFamilies || reaching.count(name) > 0;
@@ -1306,7 +1324,9 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
 }
 
 void addLoopInvariant(Node &n, const Node &pred) {
-  if (n.kind == NodeKind::Quote)
+  // A lambda is a function of its own, with the invariants of what it
+  // reaches.
+  if (n.kind == NodeKind::Quote || n.kind == NodeKind::Lambda)
     return;
   if (n.kind == NodeKind::For || n.kind == NodeKind::While)
     for (NodePtr &k : n.kids)

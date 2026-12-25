@@ -1,0 +1,27 @@
+(* A function that reaches a static of a generic type (ADR 0120) holds the
+   static's invariant across its own loops, and not across the loops of a
+   lambda in it, which is a function of its own (#1773).
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+let box = let (t : type) => type { v : t }
+
+let box.count (t : type) : mutable u32 invariant box.count t <= 100 = 0
+
+let tick (t : type) (x : t) : unit =
+  if box.count t < 100 then box.count t <- box.count t + 1 else ()
+
+let apply_to (f : u32 -> u32) (n : u32) : u32 = f n
+
+let use (n : u32) : u32
+= tick n;
+  apply_to (let [n] (x : u32) : u32 =>
+    (let i : mutable u32 = 0 in
+     while i < x decreases x - i do i <- i + 1 done;
+     n)) 3
+
+let main () : i32 = let _ = use 5 in 0
+
+(*
+// CHECK: 0 failed, 0 skipped
+*)

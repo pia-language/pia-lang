@@ -1,0 +1,22 @@
+(* `stack f` in a function that a metaprogram calls (ADR 0119, section 3):
+   the call runs from an object, whose frames are laid out, so it reads the
+   number the object has. `leaf` keeps 1,024 bytes.
+// RUN: piac --dump-expanded %s 2>&1 | FileCheck %s
+*)
+let leaf (n : u64) : u64
+= let b : mutable [u64; 128] = zeros in
+  b.[n % 128] <- n;
+  b.[(n / 7) % 128]
+
+let kilobytes (most : u8) : u8
+= let k = stack leaf / 1024 in
+  if k < most then k else most
+
+let meta constant (name : string) (v : int) : item =
+  `( let $name : u8 = $v )
+
+constant "depth_of_leaf" (kilobytes 100)
+
+(* CHECK: (LetItem "depth_of_leaf"
+   CHECK: (IntLit "1")
+*)

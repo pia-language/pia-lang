@@ -1,0 +1,56 @@
+(* A promised frame, `@frame(n)` (ADR 0119, section 2). The proof reads that
+   `frame f` is at most n, so a bound over frames becomes a number that code
+   can compute before there is a stack, and a function that promises its own
+   frame has a bound in bytes proved, not only checked in the object. The
+   object holds each promise (tests/codegen/stack_frame_exceeded.pia).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Coro/Stack.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+// RUN: piac --emit=obj -o %t/x.o --iface-path=%t --target=x86_64-unknown-linux-gnu %s
+// RUN: piac --emit=obj -o %t/a.o --iface-path=%t --target=aarch64-unknown-linux-gnu %s
+*)
+module Stack.Frame : Promised
+
+import Pia.Coro.Stack.Frames { frames, frames_call, frames_mono, frames_one, frames_within }
+
+interface Promised = sig
+  let sum : (n : u32) -> u64
+    costs stack <= 11000
+  let depth_for : (d : usize) -> usize
+    requires d <= 1000
+end
+
+(* A recursion d deep. *)
+let rec walk (lo : u32) (hi : u32) (d : usize) : u64 @frame(256)
+  costs stack <= frames (d + 1) (frame walk)
+  requires d <= 1000
+  decreases d
+= frames_mono 1 (d + 1) (frame walk);
+  frames_one (frame walk);
+  if lo < hi && d > 0 then
+    (frames_call d (d + 1) (frame walk);
+     let m = lo + (hi - lo) / 2 in
+     walk lo m (d - 1) +| walk (m +| 1) hi (d - 1))
+  else lo
+
+(* What a walk d deep needs, in bytes, for code to use. *)
+let depth_for (d : usize) : usize
+  requires d <= 1000
+  ensures result >= frames (d + 1) (frame walk)
+= frames_within (d + 1) (frame walk) 256;
+  (d + 1) * 256
+
+(* `walk`'s bound is no number, but this one is, since both frames are
+   promised. *)
+let sum (n : u32) : u64 @frame(256)
+  costs stack <= 10752
+= frames_within 41 (frame walk) 256;
+  walk 0 n 40
+
+(* Its caller's number is checked in the object, which reads `sum`'s. *)
+let twice (n : u32) : u64
+  costs stack <= 11264
+= sum n +| sum (n / 2)
+
+(* CHECK: 0 failed, 0 skipped
+*)

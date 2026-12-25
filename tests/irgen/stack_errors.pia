@@ -24,9 +24,21 @@ let not_a_name (n : u8) : u8
 
 let plain (n : u8) : u8 @stack(64) = n
 
-(* CHECK-DAG: stack_errors.pia:[[@LINE-17]]:29: error: a stack bound is about the deepest point of the run, not its end, so it reads the parameters at entry and takes no 'old'
-   CHECK-DAG: stack_errors.pia:[[@LINE-13]]:29: error: the stack is given back at each return, so a stack bound is on the deepest point and there is no 'spent stack'
-   CHECK-DAG: stack_errors.pia:[[@LINE-11]]:24: error: 'nobody' is not a function of this module, so it has no frame to name
-   CHECK-DAG: stack_errors.pia:[[@LINE-8]]:25: error: 'frame' takes the name of a function, as in 'frame visit'
-   CHECK-DAG: stack_errors.pia:[[@LINE-6]]:25: error: @stack is only for a foreign declaration
+let no_size (n : u8) : u8 @frame = n
+
+let too_small (n : u8) : u8 @frame(8) = n
+
+let foreign : (n : u8) -> u8 @frame(64) = extern "foreign"
+
+let spec ghostly (n : u8) : u8 @frame(64) = n
+
+(* CHECK-DAG: stack_errors.pia:[[@LINE-25]]:29: error: a stack bound is about the deepest point of the run, not its end, so it reads the parameters at entry and takes no 'old'
+   CHECK-DAG: stack_errors.pia:[[@LINE-21]]:29: error: the stack is given back at each return, so a stack bound is on the deepest point and there is no 'spent stack'
+   CHECK-DAG: stack_errors.pia:[[@LINE-19]]:24: error: 'nobody' is not a function of this module, so it has no frame to name
+   CHECK-DAG: stack_errors.pia:[[@LINE-16]]:25: error: 'frame' takes the name of a function, as in 'frame visit'
+   CHECK-DAG: stack_errors.pia:[[@LINE-14]]:25: error: @stack is only for a foreign declaration
+   CHECK-DAG: stack_errors.pia:[[@LINE-13]]:27: error: @frame takes the most bytes the function's own frame may have, 16 or more, as in @frame(512)
+   CHECK-DAG: stack_errors.pia:[[@LINE-12]]:29: error: @frame takes the most bytes the function's own frame may have, 16 or more, as in @frame(512)
+   CHECK-DAG: stack_errors.pia:[[@LINE-11]]:30: error: @frame is for a Pia function, whose frame this compiler lays out
+   CHECK-DAG: stack_errors.pia:[[@LINE-10]]:32: error: @frame is only for a function that is compiled; this one is specification
 *)

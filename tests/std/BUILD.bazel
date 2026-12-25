@@ -135,6 +135,7 @@ filegroup(
         "//lib/Pia:scalar",
         "//lib/Pia:wrap",
         "//lib/Pia/Coro:stack",
+        "//lib/Pia/Coro:switch",
         "//lib/Pia/Math:cost",
         "//lib/Pia/Math:log",
         "//lib/Pia/Test:gen",
@@ -220,6 +221,7 @@ lit_tests(
         "//lib/Pia:Math.pia",
         "//lib/Pia:Simd.pia",
         "//lib/Pia/Coro:Stack.pia",
+        "//lib/Pia/Coro:Switch.pia",
         "//lib/Pia/Math:Cost.pia",
         "//lib/Pia/Math:Log.pia",
         "//lib/Pia/Compress:Huffman.pia",
@@ -2450,5 +2452,24 @@ sh_test(
     srcs = ["test_gen_laws_foreign_cases_test.sh"],
     args = ["$(rootpath :test_gen_laws_foreign_cases)"],
     data = [":test_gen_laws_foreign_cases"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# ADR 0119, section 5: a chain of stacks that switch to one another a thousand
+# times. coro_switch_run_test.c gives each its own pattern in every register a
+# call must keep, and its own rounding mode, and checks them after each switch.
+pia_library(
+    name = "coro_switch_run",
+    src = "Inputs/coro_switch_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Coro:switch"],
+)
+
+cc_test(
+    name = "coro_switch_run_test",
+    srcs = [
+        "coro_switch_run_test.c",
+        ":coro_switch_run",
+    ],
     target_compatible_with = PIA_TARGETS,
 )

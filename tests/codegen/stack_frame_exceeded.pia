@@ -1,0 +1,25 @@
+(* A frame larger than its `@frame(n)`: the object is not written, and the
+   error is at the promise (ADR 0119, section 3).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --verify %s | FileCheck %s --check-prefix=PROOF
+// RUN: not piac --emit=obj -o %t/x.o --target=x86_64-unknown-linux-gnu %s 2>&1 | FileCheck %s
+// RUN: not piac --emit=obj -o %t/a.o --target=aarch64-unknown-linux-gnu %s 2>&1 | FileCheck %s
+// RUN: test ! -e %t/x.o && test ! -e %t/a.o
+*)
+module Stack.Wide : Wide
+
+interface Wide = sig
+  let sum : (n : u8) -> u64
+end
+
+let sum (n : u8) : u64 @frame(512)
+  costs stack <= frame sum
+= let xs : mutable [u64; 128] = zeros in
+  for i in 0 .. 128 do xs.[i] <- i ^ n done;
+  let s : mutable u64 = 0 in
+  for i in 0 .. 128 do s <- s +| xs.[i] done;
+  s
+
+(* PROOF: 0 failed
+   CHECK: stack_frame_exceeded.pia:[[@LINE-9]]:24: error: the frame of 'sum' is 1{{[0-9][0-9][0-9]}} bytes, more than its @frame(512)
+*)
