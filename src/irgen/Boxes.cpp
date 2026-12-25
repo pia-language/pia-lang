@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "support/Cat.h"
+#include "syntax/Compilation.h"
 #include "syntax/Interfaces.h"
 #include "syntax/Lexer.h"
 #include "syntax/Parser.h"
@@ -27,15 +28,19 @@ using K = syntax::TokenKind;
 // program is cloned after this pass, so the flag travels and the name
 // finds the reason.
 std::map<std::string, std::string> &uncallable() {
-  static std::map<std::string, std::string> reasons;
-  return reasons;
+  struct Notes {
+    std::map<std::string, std::string> reasons;
+  };
+  return syntax::Compilation::current().notes<Notes>().reasons;
 }
 
 // By function name, for the functions flagged "box_op", whose bodies are a
 // box's own ops; like uncallable(), it outlives the program's clone.
 std::map<std::string, BoxOp> &boxOps() {
-  static std::map<std::string, BoxOp> ops;
-  return ops;
+  struct Notes {
+    std::map<std::string, BoxOp> ops;
+  };
+  return syntax::Compilation::current().notes<Notes>().ops;
 }
 
 // The generic type items whose first parameter is `@unsized`.
@@ -157,6 +162,13 @@ struct Law {
   std::vector<const Node *> contracts;
 };
 
+// Whether `q` is the concept's word on how its types are dropped, `let
+// drop : (x : moved t) -> unit`.
+bool isDropRequirement(const Requirement &q) {
+  return q.name == "drop" && q.params.size() == 1 && q.params[0].receiver &&
+         q.params[0].mods == "moved" && q.result == "unit";
+}
+
 // Rewrites a contract's tokens: names in `rename` become their
 // replacement, so the text can move to another place.
 struct Text {
@@ -195,6 +207,21 @@ std::vector<uint32_t> contractEnds(const std::vector<const Node *> &cs,
   for (size_t i = 0; i < cs.size(); ++i)
     out.push_back(i + 1 < cs.size() ? cs[i + 1]->loc.offset
                                     : text.endAfter(cs[i]->loc.offset));
+  return out;
+}
+
+// What a requirement's bounds say of a call through a box: those on the
+// stack and the event counters. A bound on a function of the concept's
+// module counts nothing a box's caller names.
+std::string boxCosts(const std::vector<const Node *> &cs, Text &text,
+                     const std::map<std::string, std::string> &rename) {
+  std::string out;
+  std::vector<uint32_t> ends = contractEnds(cs, text);
+  for (size_t i = 0; i < cs.size(); ++i)
+    if (cs[i]->kind == NodeKind::Costs &&
+        (cs[i]->text == "stack" || cs[i]->text == "calls" ||
+         cs[i]->text == "iterations"))
+      out += cat("\n  ", text.contract(*cs[i], ends[i], rename));
   return out;
 }
 
@@ -379,7 +406,7 @@ std::string erasedSource(const std::string &cname, const Node &concept,
   if (closed)
     for (const std::string &t : *closed)
       owning |= drops.count(t) != 0;
-  const std::string lent = owning ? cat("borrowed ", boxType) : boxType;
+  std::string lent = owning ? cat("borrowed ", boxType) : boxType;
   std::string tparam;
   for (const NodePtr &p : concept.kids[0]->kids)
     if (p->kind == NodeKind::Param) {
@@ -447,6 +474,24 @@ std::string erasedSource(const std::string &cname, const Node &concept,
                               "concepts it includes yet (ADR 0046, step 4)"));
     }
   }
+  // The receiver is the box itself, `b`, a value of box_C: in the
+  // theory, the uninterpreted functions take it whole, so one box is one
+  // object to them.
+  const std::string self = "self_";
+  // `let drop : (x : moved t) -> unit` in the concept says how each type it
+  // boxes is dropped, and what that may cost: the box's own drop, which is
+  // no requirement to forward. Its bounds bind the descriptor's drop entry.
+  std::string dropCosts;
+  for (auto q = reqs.begin(); q != reqs.end();) {
+    if (!isDropRequirement(*q)) {
+      ++q;
+      continue;
+    }
+    dropCosts = boxCosts(q->contracts, text, {{q->params[0].name, self}});
+    owning = true;
+    lent = cat("borrowed ", boxType);
+    q = reqs.erase(q);
+  }
   // The callable requirements, as the theory's functions.
   std::map<std::string, std::string> inTheory;   // req -> req_of
   std::map<std::string, std::string> outside;    // req -> theory.req_of
@@ -466,13 +511,10 @@ std::string erasedSource(const std::string &cname, const Node &concept,
     std::string out;
     std::vector<uint32_t> ends = contractEnds(cs, text);
     for (size_t i = 0; i < cs.size(); ++i)
-      out += cat("\n  ", text.contract(*cs[i], ends[i], rename));
+      if (cs[i]->kind != NodeKind::Costs) // code's, not an axiom's
+        out += cat("\n  ", text.contract(*cs[i], ends[i], rename));
     return out;
   };
-  // The receiver is the box itself, `b`, a value of box_C: in the
-  // theory, the uninterpreted functions take it whole, so one box is one
-  // object to them.
-  const std::string self = "self_";
   auto params = [&](const Requirement &q, const std::string &recvType) {
     std::string ps;
     for (const Param &p : q.params)
@@ -605,10 +647,11 @@ std::string erasedSource(const std::string &cname, const Node &concept,
     // caller is told the contract and no more. The use check at widen
     // justifies it. Before the widened types are known, a stand-in.
     const std::string call = cat(theory, "_call_", q.name);
-    src += cat("let ", call, params(q, lent), " : ", q.result, requires(onSelf),
-               "\n  requires ", theory, ".full_box ", self,
-               "\n  ensures result = ", theory, ".", q.name, "_of",
-               args(q, self), "\n= abort ()\n\n");
+    src +=
+        cat("let ", call, params(q, lent), " : ", q.result, requires(onSelf),
+            "\n  requires ", theory, ".full_box ", self,
+            "\n  ensures result = ", theory, ".", q.name, "_of", args(q, self),
+            boxCosts(q.contracts, text, onSelf), "\n= abort ()\n\n");
     if (closed) {
       BoxOp op;
       op.kind = BoxOp::Call;
@@ -627,7 +670,8 @@ std::string erasedSource(const std::string &cname, const Node &concept,
                     (p.receiver ? t : p.type), ")");
         src +=
             cat("let ", theory, "_thunk_", q.name, "_", t, ps, " : ", q.result,
-                requires(onValue), "\n= ", q.name, args(q, self), "\n\n");
+                requires(onValue), boxCosts(q.contracts, text, onValue),
+                "\n= ", q.name, args(q, self), "\n\n");
       }
     }
     std::map<std::string, std::string> onBox = outside;
@@ -636,11 +680,11 @@ std::string erasedSource(const std::string &cname, const Node &concept,
       ps += cat(" (", p.name, " : ", (p.receiver ? lent : p.type), ")");
     // Only a full box has an object to call: a goal at each call, proved
     // from the state the caller's contract or its own code gives the box.
-    src +=
-        cat("let ", q.name, ps, " : ", q.result, requires(onBox),
-            "\n  requires ", theory, ".full_box ", recv,
-            "\n  ensures result = ", theory, ".", q.name, "_of", args(q, recv),
-            "\n= ", theory, "_call_", q.name, args(q, recv), "\n\n");
+    src += cat("let ", q.name, ps, " : ", q.result, requires(onBox),
+               "\n  requires ", theory, ".full_box ", recv,
+               "\n  ensures result = ", theory, ".", q.name, "_of",
+               args(q, recv), boxCosts(q.contracts, text, onBox),
+               "\n= ", theory, "_call_", q.name, args(q, recv), "\n\n");
     // A call whose box is proved to hold a `t` costs nothing (Dean,
     // 2026-11-30): an overload for each type, told apart by its
     // precondition, `holds_t`, calls that type's entry by name. The
@@ -659,12 +703,14 @@ std::string erasedSource(const std::string &cname, const Node &concept,
         src += cat("let ", direct, params(q, lent), " : ", q.result,
                    requires(onSelf), "\n  requires ", holds, " ", self,
                    "\n  ensures result = ", theory, ".", q.name, "_of",
-                   args(q, self), "\n= abort ()\n\n");
+                   args(q, self), boxCosts(q.contracts, text, onSelf),
+                   "\n= abort ()\n\n");
         src +=
             cat("let ", q.name, ps, " : ", q.result, requires(onBox),
                 "\n  requires ", theory, ".full_box ", recv, "\n  requires ",
                 holds, " ", recv, "\n  ensures result = ", theory, ".", q.name,
-                "_of", args(q, recv), "\n= ", direct, args(q, recv), "\n\n");
+                "_of", args(q, recv), boxCosts(q.contracts, text, onBox),
+                "\n= ", direct, args(q, recv), "\n\n");
         directs.insert(q.name);
       }
   }
@@ -704,10 +750,10 @@ std::string erasedSource(const std::string &cname, const Node &concept,
       BoxOp d;
       d.kind = BoxOp::Drop;
       ops[dropThrough] = d;
-      src += cat("let ", dropThrough, " (b : moved ", boxType,
-                 ") : unit = abort ()\n\n");
-      src += cat("let drop (b : moved ", boxType, ") : unit = ", dropThrough,
-                 " b\n\n");
+      src += cat("let ", dropThrough, " (", self, " : moved ", boxType,
+                 ") : unit", dropCosts, "\n= abort ()\n\n");
+      src += cat("let drop (", self, " : moved ", boxType, ") : unit",
+                 dropCosts, "\n= ", dropThrough, " ", self, "\n\n");
     }
     // The empty box `take` and `consume` leave: the concept's one static
     // control block.
@@ -747,8 +793,8 @@ std::string erasedSource(const std::string &cname, const Node &concept,
         // The descriptor's drop entry: the type's drop, called on the
         // object the box holds.
         op.drop = cat(theory, "_dropthunk_", t);
-        src += cat("let ", op.drop, " (", self, " : moved ", t,
-                   ") : unit = drop ", self, "\n\n");
+        src += cat("let ", op.drop, " (", self, " : moved ", t, ") : unit",
+                   dropCosts, "\n= drop ", self, "\n\n");
       }
       ops[pack] = op;
       const std::string holdsT = cat(theory, ".holds_", t);
@@ -1454,7 +1500,8 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
     const std::string call = cat(theory, "_call_", q.name);
     append(src, "let ", call, params(q, self, boxType, boxMods), " : ",
            q.result, contracts(q, NodeKind::Requires, onSelf),
-           post(self, onSelf), "\n= abort ()\n\n");
+           post(self, onSelf), boxCosts(q.contracts, text, onSelf),
+           "\n= abort ()\n\n");
     const int entryNo = static_cast<int>(
         std::find(callable.begin(), callable.end(), &q) - callable.begin());
     if (closed) {
@@ -1471,13 +1518,15 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
         if (q.inout)
           inoutThunks.insert(thunk);
         append(src, "let ", thunk, params(q, self, t, mods), " : ", q.result,
-               contracts(q, NodeKind::Requires, onValue), "\n= ", q.name,
+               contracts(q, NodeKind::Requires, onValue),
+               boxCosts(q.contracts, text, onValue), "\n= ", q.name,
                args(q, self), "\n\n");
       }
     }
     append(src, "let ", q.name, params(q, recv, boxType, boxMods), " : ",
            q.result, contracts(q, NodeKind::Requires, onBox), post(recv, onBox),
-           "\n= ", call, args(q, recv), "\n\n");
+           boxCosts(q.contracts, text, onBox), "\n= ", call, args(q, recv),
+           "\n\n");
     // Where the verifier proves which type the box holds, the call is to
     // that type's entry by name: the box is erased to its value there.
     if (closed)
@@ -1495,11 +1544,12 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
         append(src, "let ", direct, params(q, self, boxType, boxMods), " : ",
                q.result, contracts(q, NodeKind::Requires, onSelf),
                "\n  requires ", holds, " ", self, post(self, onSelf),
-               "\n= abort ()\n\n");
+               boxCosts(q.contracts, text, onSelf), "\n= abort ()\n\n");
         append(src, "let ", q.name, params(q, recv, boxType, boxMods), " : ",
                q.result, contracts(q, NodeKind::Requires, onBox),
                "\n  requires ", holds, " ", recv, post(recv, onBox),
-               "\n= ", direct, args(q, recv), "\n\n");
+               boxCosts(q.contracts, text, onBox), "\n= ", direct,
+               args(q, recv), "\n\n");
         directs.insert(q.name);
       }
   }
@@ -1847,8 +1897,10 @@ void checkStates(const Node &program, const std::set<std::string> &boxes,
 
 // The boxes made so far; like boxOps(), it outlives the program's clone.
 static std::set<std::string> &conceptBoxes() {
-  static std::set<std::string> names;
-  return names;
+  struct Notes {
+    std::set<std::string> names;
+  };
+  return syntax::Compilation::current().notes<Notes>().names;
 }
 
 bool isConceptBox(const std::string &name) {
@@ -1956,6 +2008,14 @@ bool expandView(Node &program, const std::string &id, const std::string &entry,
     if (k->kind == NodeKind::FileAttr)
       continue;
     renameConcept(*k, kViewConcept);
+    // A requirement's function on the box only forwards, and a thunk only
+    // calls the type's own (IRGen's `wrappers_`).
+    if (k->kind == NodeKind::LetItem) {
+      if (directs.count(k->text))
+        flag(*k, "box_forward");
+      else if (k->text.find("_thunk_") != std::string::npos)
+        flag(*k, "box_thunk");
+    }
     if (k->kind == NodeKind::LetItem && directs.count(k->text) &&
         seen[k->text]++ > 0)
       flag(*k, "box_direct");
@@ -2158,9 +2218,17 @@ void expandErasedBoxes(
           renameConcept(*k, shared.shared + name);
       // A requirement's overloads after the first call a type's entry by
       // name, each for the one type its precondition proves.
-      if (k->kind == NodeKind::LetItem && directs.count(k->text) &&
-          seen[k->text]++ > 0)
-        k->flags += k->flags.empty() ? "box_direct" : " box_direct";
+      if (k->kind == NodeKind::LetItem && directs.count(k->text)) {
+        k->flags += k->flags.empty() ? "box_forward" : " box_forward";
+        if (seen[k->text]++ > 0)
+          k->flags += " box_direct";
+      } else if (k->kind == NodeKind::LetItem && k->text == "drop") {
+        k->flags += k->flags.empty() ? "box_forward" : " box_forward";
+      } else if (k->kind == NodeKind::LetItem &&
+                 (k->text.find("_thunk_") != std::string::npos ||
+                  k->text.find("_dropthunk_") != std::string::npos)) {
+        k->flags += k->flags.empty() ? "box_thunk" : " box_thunk";
+      }
       // Its axioms hold of every type `widen` boxes, by the use check. The
       // box's theory is consistent when its shape's is, which the verifier
       // checks, so only the shape's is checked.

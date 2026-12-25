@@ -35,6 +35,7 @@
 #include "transforms/ScalarizeRecords.h"
 #include "verify/Accesses.h"
 #include "verify/GoalFile.h"
+#include "verify/GoalKey.h"
 #include "verify/Presburger.h"
 #include "verify/Reindex.h"
 #include "verify/Solve.h"
@@ -966,9 +967,14 @@ public:
     triggers.reserve(axioms.size());
     for (auto f : axioms)
       triggers.push_back(&scan_.triggersOf(module_, f));
+    // Whether an axiom can apply is asked of the theory's others: with
+    // itself, one that denies its own `requires` would never apply.
+    auto asked = fn_ ? fn_->getAttrOfType<mlir::StringAttr>("pia.applies")
+                     : mlir::StringAttr();
     std::vector<bool> sent(axioms.size(), false);
     for (size_t i = 0; i < axioms.size(); ++i)
-      sent[i] = llvm::is_contained(sentAxioms_, axioms[i].getSymName().str());
+      sent[i] = llvm::is_contained(sentAxioms_, axioms[i].getSymName().str()) ||
+                (asked && axioms[i].getSymName() == asked.getValue());
     // A generic's proof (ADR 0043) may use only the theories of the
     // concepts its own constraints promise.
     std::set<std::string> allowed;
@@ -3005,11 +3011,29 @@ public:
       return true;
     }
     if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
+        h && h->hasAttr("pia.written")) {
+      if (chosen_.contains(rootOf(h.getBuffer())))
+        refuseChosenWrite(op);
+      writtenByLambda(h.getBuffer(), h.getIv());
+      return true;
+    }
+    if (auto h = mlir::dyn_cast<contract::HavocOthersOp>(op);
         h && h->hasAttr("pia.lent")) {
       // A loan whose lender a `@keeps` call may have written: its storage
       // is kept, so its length stands, but every element is unknown (ADR
       // 0103, step 2).
       Value root = rootOf(h.getBuffer());
+      // What the slices in a buffer's elements view was written (#1715):
+      // the slices stand, with their lengths, and their contents are
+      // unknown. A field buffer that holds no slices is as it was.
+      if (h->hasAttr("pia.cells")) {
+        Value arr = arrays_.lookup(root);
+        auto at = arr ? mlir::dyn_cast<mlir::smt::ArrayType>(arr.getType())
+                      : mlir::smt::ArrayType();
+        if (at && mlir::isa<mlir::smt::ArrayType>(at.getRangeType()))
+          setArray(root, declare(arr.getType(), "", false));
+        return true;
+      }
       // A lender written through a view of one of its faces: the store or
       // call already forgot exactly what overlaps (ADR 0130).
       if (Value by = h.getOwner()) {
@@ -3832,6 +3856,51 @@ public:
       return implies(outside, same);
     }));
     return r;
+  }
+
+  // A lambda wrote the slice `buffer` in place, and its closure's field,
+  // the slice `now`, says what it holds after the call (#1735): the
+  // elements and the length of `now`, with the rest of the storage
+  // `buffer` views as it was.
+  void writtenByLambda(Value buffer, Value now) {
+    Value root = rootOf(buffer), from = rootOf(now);
+    if (!arrays_.count(root))
+      return;
+    Value off = views_.lookup(buffer), len = lengths_.lookup(buffer);
+    Value arr = from == now ? arrays_.lookup(from) : Value();
+    if (arr && arr.getType() != arrays_[root].getType())
+      arr = Value();
+    if (Value held = lengths_.lookup(now); held && len)
+      assume(eq(held, len));
+    bool faced = faces_.count(root) || facesOfBytes_.count(root);
+    if (faced || (buffer != root && !(off && len))) {
+      havocArray(root);
+      return;
+    }
+    Value inner = arr ? innerLengths_.lookup(from) : Value();
+    if (buffer == root) {
+      havocArray(root);
+      if (arr)
+        setArray(root, arr);
+      if (inner && innerLengths_.count(root))
+        innerLengths_[root] = inner;
+      return;
+    }
+    Value after = writtenThrough(arrays_[root], off, len);
+    if (arr) {
+      using P = mlir::smt::BVCmpPredicate;
+      Type elem =
+          mlir::cast<mlir::smt::ArrayType>(arr.getType()).getRangeType();
+      assume(forallIndex([&](Value j) {
+        Value in = andOf(cmp(P::sge, j, bv(0)), cmp(P::slt, j, len));
+        return implies(in, eq(create<mlir::smt::ArraySelectOp>(
+                                  elem, after, bvBin("add", off, j)),
+                              create<mlir::smt::ArraySelectOp>(elem, arr, j)));
+      }));
+    }
+    setArray(root, after);
+    if (innerLengths_.count(root))
+      innerLengths_[root] = declare(innerLengths_[root].getType(), "", false);
   }
 
   // The value semantics shared by the forward walk and demand encoding.
@@ -4886,8 +4955,13 @@ public:
         Value len = create<mlir::smt::ArraySelectOp>(bvType(), lens, at);
         lengths[ld.getResult()] = len;
         if (&arrays == &arrays_) {
-          parent_[ld.getResult()] = {root, at};
-          children_[root].push_back(ld.getResult());
+          // A slice the element only shares is never written through, and
+          // is not the element: it keeps what it views when the buffer's
+          // element is replaced (#1715).
+          if (!ld->hasAttr("pia.shared")) {
+            parent_[ld.getResult()] = {root, at};
+            children_[root].push_back(ld.getResult());
+          }
           // An element is a slice, whose length is an index, 0 to the
           // usize max: the element lengths array does not say so itself
           // (#962). Only on the walk, where `at` names no bound variable,
@@ -9295,6 +9369,36 @@ std::string declareSorts(const std::string &smtlib,
   return out;
 }
 
+// The sorts among `sorts` that the query in `block` names, or its datatype
+// declarations `recs` do. Declaring a spec function notes the sorts of its
+// signature, and a query drops the functions it declared and did not use,
+// so without this it declared sorts that nothing in it names.
+std::set<std::string> sortsNamed(mlir::Block &block, const std::string &recs,
+                                 const std::set<std::string> &sorts) {
+  std::set<std::string> named;
+  llvm::DenseSet<Type> seen;
+  auto note = [&](Type t) {
+    if (!seen.insert(t).second)
+      return;
+    t.walk([&](mlir::smt::SortType s) {
+      named.insert(s.getIdentifier().getValue().str());
+    });
+  };
+  block.walk([&](Operation *op) {
+    for (Type t : op->getResultTypes())
+      note(t);
+    for (mlir::Region &region : op->getRegions())
+      for (mlir::Block &inner : region)
+        for (Type t : inner.getArgumentTypes())
+          note(t);
+  });
+  std::set<std::string> out;
+  for (const std::string &s : sorts)
+    if (named.count(s) || recs.find(s) != std::string::npos)
+      out.insert(s);
+  return out;
+}
+
 // The query with the declarations of its datatypes (ADR 0047) after its
 // sorts, which their fields may use, and before anything that uses them.
 std::string withDatatypes(const std::string &smtlib, const std::string &decls) {
@@ -9504,10 +9608,11 @@ Query buildQuery(
   else {
     std::string text = interpretedSMTLIB(q.smtlib);
     std::string recs = enc.datatypeDecls();
+    std::set<std::string> sorts = sortsNamed(*block, recs, enc.sorts());
     if (!axiomNames.empty() || !q.premiseAsserts.empty())
-      q.plain = withDatatypes(declareSorts(text, enc.sorts()), recs);
-    q.smtlib = withDatatypes(
-        declareSorts(nameAxioms(text, axiomNames), enc.sorts()), recs);
+      q.plain = withDatatypes(declareSorts(text, sorts), recs);
+    q.smtlib =
+        withDatatypes(declareSorts(nameAxioms(text, axiomNames), sorts), recs);
     if (!leadText.empty())
       q.leadSmtlib = withDatatypes(
           declareSorts(nameAxioms(interpretedSMTLIB(leadText), axiomNames),
@@ -9648,7 +9753,38 @@ struct Job {
   // `@solver(...)`: the Z3 strategy every query of the goal is solved
   // with, or empty for Z3's default (ADR 0036).
   std::string strategy = {};
+  // With a proof cache: the goal's key (GoalKey.h), under which its proof is
+  // kept, and with --check-goal-keys the hash of the queries the proof found
+  // there was of, which this job's must match. Without an initializer the
+  // jobs made before their key is known would leave a field out, an error.
+  std::string key = {};         // NOLINT(readability-redundant-member-init)
+  std::string provedQuery = {}; // NOLINT(readability-redundant-member-init)
 };
+
+// What --check-goal-keys compares: the goal's queries, as solving reads them.
+std::string queryHash(const Job &job) {
+  return solve::sha256(cat(job.script, "\nfallback\n", job.fallbackScript,
+                           "\nwitness\n", job.witnessScript));
+}
+
+// Keeps a proved goal's proof under its key, with what a run that finds it
+// reports: a goal the proof cache answers costs every query it took (#867).
+void storeByKey(const Job &job, const Options &options, const Outcome &out,
+                const solve::Stats &js) {
+  GoalProof p;
+  p.method = out.method;
+  p.totalCost = js.cost + js.cachedCost;
+  p.totalClauses = js.clauses + js.cachedClauses;
+  p.cost = std::max(out.cost, p.totalCost);
+  p.clauses = std::max(out.clauses, p.totalClauses);
+  p.fallback = out.fallback;
+  p.axioms = out.axioms;
+  p.premises = out.premises;
+  p.axiomsUsed = out.axiomsUsed;
+  if (options.checkGoalKeys)
+    p.query = queryHash(job);
+  writeGoalProof(options.cacheDir, job.key, p);
+}
 
 // What solving reads of the verifier's options.
 solve::Options solveOptions(const Options &options) {
@@ -10037,6 +10173,14 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
       if (options.reportCost && out.status == Status::Failed && !out.cost) {
         out.cost = js[i].cost;
         out.clauses = js[i].clauses;
+      }
+      if (!jobs[i].key.empty() && out.status == Status::Proved) {
+        if (jobs[i].provedQuery.empty()) {
+          storeByKey(jobs[i], options, out, js[i]);
+        } else if (jobs[i].provedQuery != queryHash(jobs[i])) {
+          out.status = Status::Failed;
+          out.method = "its key found the proof of another query";
+        }
       }
       out.cached = js[i].cached;
       out.ms = std::chrono::duration<double, std::milli>(
@@ -10873,83 +11017,193 @@ void checkVacuity(mlir::ModuleOp module, const std::vector<Proof> &proofs,
   opOf = std::move(ops);
 }
 
-// A model's carrier (ADR 0102, section 1): the lemma `m.carrier.s (x : t)`
-// with `pia.carrier` holds when some x meets t's refinements and
-// invariant, which is its goal's hypotheses without the negated goal (as
-// --check-vacuity asks them) being satisfiable. SMT sorts are never empty,
-// so without this a model over a type with no values meets any axioms
-// (#741). `unsat` and `unknown` both fail the model.
-void checkCarrier(mlir::ModuleOp module, const ModuleScan &scan,
-                  mlir::func::FuncOp fn, unsigned width, size_t goal,
-                  const Options &options, Stats &st, Outcome &out) {
+// Whether a goal's hypotheses can hold: the goal's query without its negated
+// claim, as --check-vacuity asks it. `sat` gives the parameters' values.
+struct Hypotheses {
+  bool encoded = false;
+  // Whether a spec function in it was left uninterpreted, opaque or past
+  // its fuel, so that `sat` is an answer only as far as it unfolds.
+  bool partial = false;
+  z3::check_result result = z3::unknown;
+  std::string reason; // for `unknown`
+  std::vector<ModelValue> values;
+};
+
+Hypotheses askHypotheses(mlir::ModuleOp module, const ModuleScan &scan,
+                         mlir::func::FuncOp fn, unsigned width, size_t goal,
+                         bool allAxioms, const Options &options, Stats &st,
+                         Outcome &out) {
+  Hypotheses h;
   std::vector<Goal> unused;
   Query q = buildQuery(module, scan, fn, width, static_cast<int>(goal), unused,
-                       /*allAxioms=*/false, /*vacuity=*/true);
-  out.status = Status::Failed;
-  if (q.smtlib.empty() || !q.reached) {
-    out.method = "piac could not encode the type's facts";
-    out.hint = "name a value of the type with '@witness(e)' after it";
-    return;
-  }
-  // A session asks once (#334). The key says the answer is that the facts can
-  // be met, so it is never read as a goal's proof.
+                       allAxioms, /*vacuity=*/true);
+  if (q.smtlib.empty() || !q.reached)
+    return h;
+  h.encoded = true;
+  h.partial = q.truncated || !q.opaque.empty();
+  // A session asks once (#334), and keeps the values of a `sat` and the
+  // reason of an `unknown` that ran out of the budget for axioms. The key
+  // says the answer is to whether the facts can be met, so it is never read
+  // as a goal's proof.
   std::string key;
   if (options.proofMemory) {
     key = goalHash(cat("a value exists\n", q.smtlib), 0,
                    std::string(pia::solver::signature()));
     if (auto e = options.proofMemory->find(key)) {
-      out.status = Status::Proved;
-      out.method = "smt";
+      if (e->core.size() == 1) {
+        h.reason = e->core[0];
+      } else {
+        h.result = z3::sat;
+        for (size_t i = 0; i + 1 < e->core.size(); i += 2)
+          h.values.push_back({e->core[i], e->core[i + 1]});
+      }
       out.cost = e->cost;
       out.cached = true;
       ++st.cached;
-      return;
+      return h;
     }
   }
   z3::context ctx;
   z3::params p(ctx);
   p.set("timeout", options.timeoutMs);
-  if (options.rlimit)
-    p.set("rlimit", options.rlimit);
+  // Over a theory's own axioms only `unsat` is an answer, so Z3 does not
+  // search for a model of them, which took nearly all of the cost.
+  if (allAxioms) {
+    p.set("auto_config", false);
+    p.set("smt.mbqi", false);
+  }
+  // Z3's model search over quantified axioms may not stop at the timeout,
+  // so a query with axioms has the consistency check's budget (#1027).
+  unsigned rlimit = options.rlimit;
+  if (!q.axioms.empty())
+    rlimit = rlimit ? std::min(rlimit, kTheoryCheckRlimit) : kTheoryCheckRlimit;
+  if (rlimit)
+    p.set("rlimit", rlimit);
   z3::solver solver(ctx);
   solver.set(p);
-  z3::check_result r = z3::unknown;
-  std::string reason;
   try {
     solver.from_string(scriptOf(q.smtlib).c_str());
     unsigned long long before = rlimitCount(solver);
     auto started = std::chrono::steady_clock::now();
-    r = solver.check();
+    h.result = solver.check();
     out.ms = msSince(started);
     out.cost = rlimitCount(solver) - before;
-    if (r == z3::unknown)
-      reason = solver.reason_unknown();
+    if (h.result == z3::unknown)
+      h.reason = solver.reason_unknown();
+    if (h.result == z3::sat) {
+      z3::model m = solver.get_model();
+      std::vector<std::string> values =
+          solve::modelValues(ctx, m, q.symbols, width);
+      for (size_t i = 0; i < q.decls.size() && i < values.size(); ++i)
+        h.values.push_back(
+            {q.decls[i].display, displayValue(q.decls[i], values[i])});
+    }
   } catch (const z3::exception &e) {
-    reason = e.msg();
+    h.result = z3::unknown;
+    h.reason = e.msg();
   }
   ++st.solved;
   st.cost += out.cost;
-  if (r == z3::sat) {
-    out.status = Status::Proved;
-    out.method = "smt";
-    if (options.proofMemory) {
-      ProofMemory::Entry e;
-      e.cost = e.totalCost = out.cost;
-      options.proofMemory->store(key, std::move(e));
-    }
+  if (options.proofMemory &&
+      (h.result == z3::sat ||
+       (h.result == z3::unknown &&
+        h.reason.find("resource") != std::string::npos))) {
+    ProofMemory::Entry e;
+    e.cost = e.totalCost = out.cost;
+    if (h.result == z3::sat)
+      for (const ModelValue &v : h.values) {
+        e.core.push_back(v.name);
+        e.core.push_back(v.value);
+      }
+    else
+      e.core.push_back(h.reason);
+    options.proofMemory->store(key, std::move(e));
+  }
+  return h;
+}
+
+// A model's carrier (ADR 0102, section 1): the lemma `m.carrier.s (x : t)`
+// with `pia.carrier` holds when some x meets t's refinements and
+// invariant, which is its goal's hypotheses being satisfiable. SMT sorts
+// are never empty, so without this a model over a type with no values
+// meets any axioms (#741). `unsat` and `unknown` both fail the model.
+void checkCarrier(mlir::ModuleOp module, const ModuleScan &scan,
+                  mlir::func::FuncOp fn, unsigned width, size_t goal,
+                  const Options &options, Stats &st, Outcome &out) {
+  Hypotheses h = askHypotheses(module, scan, fn, width, goal,
+                               /*allAxioms=*/false, options, st, out);
+  out.status = Status::Failed;
+  if (!h.encoded) {
+    out.method = "piac could not encode the type's facts";
+    out.hint = "name a value of the type with '@witness(e)' after it";
     return;
   }
-  if (r == z3::unsat) {
+  if (h.result == z3::sat) {
+    out.status = Status::Proved;
+    out.method = "smt";
+    return;
+  }
+  if (h.result == z3::unsat) {
     out.method = "no value meets the type's refinements and invariant";
     out.hint = "a model whose sort has no values meets any axioms, "
                "contradictory ones too, so everything that uses the theory "
                "would be proved: give the sort a type that has values";
     return;
   }
-  out.method = cat("the solver found no value of the type",
-                   (reason.empty() ? std::string() : cat(" (", reason, ")")));
+  out.method =
+      cat("the solver found no value of the type",
+          (h.reason.empty() ? std::string() : cat(" (", h.reason, ")")));
   out.hint = "name a value of the type with '@witness(e)' after it, as in "
              "'let sort s = t @witness(e)'";
+}
+
+// An axiom that can apply (ADR 0102, section 2): the lemma `m.applies.a`,
+// the axiom's parameters and `requires`, holds when some values of the
+// model's types meet them. An axiom whose `requires` never holds is met by
+// every model and says nothing (#751). In a theory with no model in Pia the
+// same is asked over the theory's other axioms, where only `unsat` is an
+// answer: the solver often cannot build a model of quantified axioms, and
+// the trust report lists them as trusted either way. Returns whether the
+// outcome is one to report.
+bool checkApplies(mlir::ModuleOp module, const ModuleScan &scan,
+                  mlir::func::FuncOp fn, unsigned width, size_t goal,
+                  const Options &options, Stats &st, Outcome &out) {
+  bool modelled = fn->hasAttr("pia.model");
+  Hypotheses h = askHypotheses(module, scan, fn, width, goal,
+                               /*allAxioms=*/!modelled, options, st, out);
+  std::string axiom =
+      fn->getAttrOfType<mlir::StringAttr>("pia.applies").getValue().str();
+  std::string requirement =
+      fn->getAttrOfType<mlir::StringAttr>("pia.applies_requires")
+          .getValue()
+          .str();
+  if (h.result == z3::sat) {
+    AxiomInstance found;
+    found.axiom = axiom;
+    if (modelled)
+      found.model =
+          fn->getAttrOfType<mlir::StringAttr>("pia.model").getValue().str();
+    found.values = std::move(h.values);
+    st.axiomInstances.push_back(std::move(found));
+    if (h.partial)
+      out.claim += ", as far as its spec functions unfold";
+    out.status = Status::Proved;
+    out.method = "smt";
+    return modelled;
+  }
+  out.status = Status::Failed;
+  if (h.result == z3::unsat) {
+    out.method = cat("its requires never holds: ", requirement);
+    out.hint = "an axiom that never applies says nothing, and every model "
+               "meets it: fix its 'requires', or delete the axiom";
+    return true;
+  }
+  out.method =
+      h.encoded
+          ? cat("the solver found no values that meet its requires",
+                (h.reason.empty() ? std::string() : cat(" (", h.reason, ")")))
+          : std::string("piac could not encode its requires");
+  return modelled;
 }
 
 // Whether `f` always returns: no `while` without a measure, and no call
@@ -11328,6 +11582,33 @@ std::optional<solve::Manifest> trustedManifest(const std::string &name,
   return m;
 }
 
+// Whether a function raises no goal of its own here: another function's
+// proof, another module's, or nothing but trust stands behind it.
+static bool provedElsewhere(mlir::func::FuncOp fn) {
+  // An imported function is proved by its own module (ADR 0039).
+  return fn.isExternal() || fn->hasAttr(PiaDialect::getImportAttrName()) ||
+         // A foreign function's contract is trusted, not proved (#55). So is
+         // a mutable function reference's proxy: every function the
+         // reference can hold was checked against the proxy's contract where
+         // it was bound (ADR 0071).
+         fn->hasAttr("pia.extern") || fn->hasAttr("pia.proxy") ||
+         // A spec function from another module's interface is proved there.
+         fn->hasAttr("pia.spec_from") ||
+         // A witness copy only explains another function's failures.
+         fn->hasAttr("pia.witness_of") ||
+         // A specialisation at a proof's stand-ins of a function proved once
+         // is proved by that proof (settleGenerics).
+         fn->hasAttr("pia.proved_by") ||
+         // An imported generic's proof was made by its module (ADR 0043).
+         fn->hasAttr("pia.generic_imported") ||
+         // A law or requirement contract of an imported concept, at a type
+         // of its module, was proved by that module (ADR 0039, step 6).
+         fn->hasAttr("pia.certified") ||
+         // A named cost's definition is its function's bound, which that
+         // function's proof checks where it is written (ADR 0128, rung A).
+         fn->hasAttr("pia.cost_name");
+}
+
 std::vector<Outcome> verifyModule(mlir::ModuleOp module,
                                   const Options &options, Stats *stats) {
   auto start = std::chrono::steady_clock::now();
@@ -11425,6 +11706,20 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       return std::nullopt;
     return v;
   };
+  // The goals' keys, by which the proof cache answers a goal before it is
+  // encoded (#1086). --emit=goals wants every query, and --dump-smt and
+  // --presburger-check read it, so they encode as before. A session's cache
+  // in memory, used instead of the directory, is keyed by queries alone.
+  std::optional<GoalKeys> keys;
+  if (!options.cacheDir.empty() && !options.proofMemory &&
+      options.goalsDir.empty() && !options.dumpSmt &&
+      !options.presburgerCheck && !programId().empty())
+    keys.emplace(
+        module, manifestOptions(options, solvingOptions), scan.floatReals,
+        [&](mlir::func::FuncOp f) { return scan.runsOnDevice(f); },
+        [&](size_t n, llvm::function_ref<void(size_t)> work) {
+          onThreads(module, options, n, work);
+        });
   // What the manifest records of each encoded goal: what the report reads
   // from its queries. Its goal file is named once it is written.
   std::map<size_t, solve::Manifest::Entry> manifestEntries;
@@ -11482,6 +11777,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     }
     pending.clear();
   };
+  // Theories whose axioms contradict each other, reported as such: that
+  // one of the axioms cannot apply then says nothing more.
+  std::set<std::string> contradictory;
   // A trusted theory, one with axioms and no model, is checked for
   // consistency once (ADR 0036): are its axioms satisfiable?
   if (options.only.empty()) {
@@ -11562,6 +11860,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         options.proofMemory->store(key, std::move(e));
       }
       if (c.status == "inconsistent") {
+        contradictory.insert(theory);
         Outcome out;
         out.kind = ObligationKind::assert_;
         out.where = c.where;
@@ -11871,34 +12170,46 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       }
     proofs = std::move(keptProofs);
   };
+  // Each function's goals. Listing them walks the function as encoding one
+  // does, and with every proof cached it is most of what is left to do, so
+  // the next functions' are listed together, on --jobs threads.
+  struct Listing {
+    unsigned width = 0;
+    std::vector<Goal> goals;
+  };
+  llvm::DenseMap<Operation *, Listing> listings;
+  auto dischargedInstance = [&](mlir::func::FuncOp fn) {
+    auto inst = fn->getAttrOfType<mlir::StringAttr>("pia.instance_of");
+    return inst && provedOnce.count(inst.getValue().str()) &&
+           dischargedByGeneric(module, fn, inst.getValue().str(), provedOnce);
+  };
+  auto listFrom = [&](size_t idx) {
+    constexpr size_t kListChunk = 64;
+    // Which instances need no listing is known only once settleGenerics has
+    // run, so one pass does not list the next one's functions.
+    size_t end = idx < firstPass ? firstPass : fnOrder.size();
+    std::vector<mlir::func::FuncOp> batch;
+    for (size_t k = idx; k < end && batch.size() < kListChunk; ++k) {
+      mlir::func::FuncOp fn = fnOrder[k];
+      if (provedElsewhere(fn) || fn->hasAttr("pia.lean") ||
+          fn->hasAttr(PiaDialect::getAxiomAttrName()) ||
+          dischargedInstance(fn) ||
+          (!options.only.empty() && !selectsAny(options.only, fn)))
+        continue;
+      batch.push_back(fn);
+    }
+    std::vector<Listing> made(batch.size());
+    onThreads(module, options, batch.size(), [&](size_t k) {
+      made[k].width = encodingWidth(module, batch[k], &symbols);
+      buildQuery(module, scan, batch[k], made[k].width, -1, made[k].goals);
+    });
+    for (size_t k = 0; k < batch.size(); ++k)
+      listings[batch[k].getOperation()] = std::move(made[k]);
+  };
   for (size_t idx = 0; idx < fnOrder.size(); ++idx) {
     if (idx == firstPass) settleGenerics();
     mlir::func::FuncOp fn = fnOrder[idx];
-    // An imported function is proved by its own module (ADR 0039).
-    if (fn.isExternal() || fn->hasAttr(PiaDialect::getImportAttrName()))
-      continue;
-    // A foreign function's contract is trusted, not proved (#55). So is a
-    // mutable function reference's proxy: every function the reference
-    // can hold was checked against the proxy's contract where it was
-    // bound (ADR 0071).
-    if (fn->hasAttr("pia.extern") || fn->hasAttr("pia.proxy"))
-      continue;
-    // A spec function from another module's interface is proved there.
-    if (fn->hasAttr("pia.spec_from")) continue;
-    // A witness copy only explains another function's failures.
-    if (fn->hasAttr("pia.witness_of")) continue;
-    // A specialisation at a proof's stand-ins of a function proved once
-    // is proved by that proof (settleGenerics).
-    if (fn->hasAttr("pia.proved_by")) continue;
-    // An imported generic's proof was made by its module (ADR 0043).
-    if (fn->hasAttr("pia.generic_imported"))
-      continue;
-    // A law or requirement contract of an imported concept, at a type of
-    // its module, was proved by that module (ADR 0039, step 6).
-    if (fn->hasAttr("pia.certified")) continue;
-    // A named cost's definition is its function's bound, which that
-    // function's proof checks where it is written (ADR 0128, rung A).
-    if (fn->hasAttr("pia.cost_name"))
+    if (provedElsewhere(fn))
       continue;
     // A lemma proved in Lean is proved by its receipt, which `piac`
     // checked against the statement it has now (ADR 0061).
@@ -11947,8 +12258,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     }
     // An instance of a generic proved over sorts is proved by that proof.
     if (auto inst = fn->getAttrOfType<mlir::StringAttr>("pia.instance_of"))
-      if (provedOnce.count(inst.getValue().str()) &&
-          dischargedByGeneric(module, fn, inst.getValue().str(), provedOnce)) {
+      if (dischargedInstance(fn)) {
         Outcome out;
         out.kind = contract::ObligationKind::ensures;
         out.where = formatLoc(fn.getLoc());
@@ -11981,9 +12291,24 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       ++st.unselected;
       continue;
     }
-    unsigned width = encodingWidth(module, fn, &symbols);
-    std::vector<Goal> goals;
-    buildQuery(module, scan, fn, width, -1, goals);
+    if (!listings.count(fn.getOperation()))
+      listFrom(idx);
+    const Listing listed = std::move(listings[fn.getOperation()]);
+    listings.erase(fn.getOperation());
+    const unsigned width = listed.width;
+    const std::vector<Goal> &goals = listed.goals;
+    // Found when the function's first SMT goal asks for it.
+    std::string digest;
+    auto keyOf = [&](size_t goal, const Outcome &out) -> std::string {
+      if (!keys)
+        return "";
+      if (digest.empty())
+        digest = keys->function(fn, witnessOf.count(fn.getSymName().str())
+                                        ? witnessOf[fn.getSymName().str()]
+                                        : mlir::func::FuncOp());
+      return goalKey(digest, goal, width,
+                     contract::stringifyObligationKind(out.kind), out.claim);
+    };
     bool encodeGuarded =
         !options.goalsDir.empty() && fn->hasAttr(PiaDialect::getSpecAttrName());
     if (options.narrowTrust) {
@@ -11992,7 +12317,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         ops.push_back(g.op);
     }
     for (size_t i = 0; i < goals.size(); ++i) {
-      Goal &g = goals[i];
+      const Goal &g = goals[i];
       // A probe is solved after the proofs, on its own budget, and only
       // marks its arm: it is not an outcome (#685).
       if (g.probeArm >= 0) {
@@ -12014,7 +12339,21 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         partial.insert(g.op);
         continue;
       }
+      // The question whether an axiom can apply is one goal. What its
+      // `requires` raises is proved with the axiom.
+      if (auto axiom = fn->getAttrOfType<mlir::StringAttr>("pia.applies")) {
+        std::string theory = axiom.getValue().rsplit('.').first.str();
+        if (g.kind != ObligationKind::ensures || contradictory.count(theory) ||
+            !checkApplies(module, scan, fn, width, i, options, st, out))
+          continue;
+        ++st.goals;
+        opOf.push_back(g.op);
+        outcomes.push_back(std::move(out));
+        continue;
+      }
       ++st.goals;
+      std::string key;
+      std::optional<GoalProof> known;
       if (fn->hasAttr("pia.carrier") && g.kind == ObligationKind::ensures &&
           !g.skipped) {
         checkCarrier(module, scan, fn, width, i, options, st, out);
@@ -12050,6 +12389,32 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         // ask themselves, for the few goals that rest on a trusted item.
         if (options.checkVacuity || options.narrowTrust)
           proofs.push_back({outcomes.size(), fn, i, width, nullptr});
+      } else if (key = keyOf(i, out),
+                 known = key.empty() ? std::nullopt
+                                     : readGoalProof(options.cacheDir, key);
+                 known && !options.checkGoalKeys) {
+        // Proved before from everything its encoding reads: neither encoded
+        // nor solved (#1086). It is reported as a goal whose query the proof
+        // cache answers.
+        ++st.cached;
+        ++st.keyed;
+        out.cached = true;
+        st.cachedCost += known->totalCost;
+        st.cachedClauses += known->totalClauses;
+        out.status = Status::Proved;
+        out.method = known->method;
+        if (options.reportCost) {
+          out.cost = known->cost;
+          out.clauses = known->clauses;
+        }
+        out.fallback = known->fallback;
+        out.axioms = std::move(known->axioms);
+        out.premises = std::move(known->premises);
+        out.axiomsUsed = std::move(known->axiomsUsed);
+        if (fn->hasAttr(PiaDialect::getSpecAttrName()))
+          specGoals.push_back({outcomes.size(), fn, i, width, g.guarded});
+        if (options.checkVacuity || options.narrowTrust)
+          proofs.push_back({outcomes.size(), fn, i, width, nullptr});
       } else {
         // The goal's queries are encoded later, with the other goals',
         // on --jobs threads (encodePending). Only what needs this walk's
@@ -12078,6 +12443,10 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         Job job{outcomes.size(), Query{}, width, ""};
         job.autoSlice = fn->hasAttr(PiaDialect::getRecordBuffersAttrName());
         job.strategy = strategyOf(fn);
+        job.key = std::move(key);
+        // An entry made without --check-goal-keys has no hash to check.
+        if (known)
+          job.provedQuery = std::move(known->query);
         jobs.push_back(std::move(job));
         pending.push_back(p);
         if (writeManifest)

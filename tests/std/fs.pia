@@ -1,4 +1,4 @@
-(* Pia.Sys.Fs (#57): files over Pia.Sys.Posix, proved from the rows'
+(* Pia.Sys.Fs (#57, #1697): files and folders over Pia.Sys.Posix, proved from the rows'
    contracts alone. It imports Posix's interface, which is the same on
    both targets, so this test proves the one module for both.
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
@@ -10,7 +10,7 @@
 (* Every goal is proved, with no warning.
 // CHECK-NOT: warning
 // CHECK-NOT: failed
-// CHECK: 24 proved, 0 failed, 0 skipped
+// CHECK: 60 proved, 0 failed, 0 skipped
 *)
 
 (* The interface keeps each row's contract.
@@ -18,4 +18,7 @@
 // IFACE: let read_some
 // IFACE: ensures (match result with | Ok n -> n <= len buf | Err _ -> true)
 // IFACE: let close : (f : moved file)
+// IFACE: let folder = type { raw : usize } @linear @sealed
+// IFACE: let next_entry
+// IFACE: requires reading d && len name >= 1024
 *)

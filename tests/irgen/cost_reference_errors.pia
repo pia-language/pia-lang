@@ -1,0 +1,23 @@
+(* A bound over a call through a function reference whose type states none
+   is an error, never a count of one (#1705).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+let id (x : u8) : u8 = x
+let spin (x : u8) : u8 =
+  let s : mutable u8 = 0 in
+  for i in 0 .. x do s <- id s done;
+  s
+
+let run (x : u8) : u8
+  costs calls <= 1
+= let h : mutable (u8 -> u8) = spin in
+  h x
+
+let op = type (x : u8) -> u8
+let deep (f : borrowed op) (x : u8) : u8
+  costs stack <= 256
+= f x
+
+(* CHECK-DAG: cost_reference_errors.pia:14:3: error: 'h' has no bound on calls, so the cost of 'run' on calls cannot be proved; {{.*}} calls through a function reference; its type can state a bound
+   CHECK-DAG: cost_reference_errors.pia:18:3: error: the stack bound of 'deep' cannot be proved: 'deep' calls 'op', which calls through a function reference, whose type states no bound on the stack
+*)
