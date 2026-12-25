@@ -1,0 +1,50 @@
+(* The proof cache answers a goal by its key, a hash of what its encoding
+   reads, before the goal is encoded (#1086), and the report is the one a
+   run without the cache prints. `keyed` counts those goals.
+// RUN: rm -rf "$TEST_TMPDIR/cache" && mkdir -p "$TEST_TMPDIR/moved" "$TEST_TMPDIR/edited" "$TEST_TMPDIR/weaker"
+// RUN: piac --verify %s > "$TEST_TMPDIR/plain"
+// RUN: FileCheck %s < "$TEST_TMPDIR/plain"
+// RUN: piac --verify --proof-cache="$TEST_TMPDIR/cache" --verify-stats --check-goal-keys %s 2>&1 >/dev/null | FileCheck %s --check-prefix=COLD
+// RUN: piac --verify --proof-cache="$TEST_TMPDIR/cache" --verify-stats %s 2>&1 > "$TEST_TMPDIR/warm" | FileCheck %s --check-prefix=WARM
+// RUN: diff "$TEST_TMPDIR/plain" "$TEST_TMPDIR/warm"
+
+   Lines added above the functions move every goal and lose no proof.
+// RUN: { echo; echo; cat %s; } > "$TEST_TMPDIR/moved/goal_keys.pia"
+// RUN: piac --verify --proof-cache="$TEST_TMPDIR/cache" --verify-stats "$TEST_TMPDIR/moved/goal_keys.pia" 2>&1 >/dev/null | FileCheck %s --check-prefix=WARM
+
+   An edit of one function's body leaves the others' keys alone. With
+   --check-goal-keys each goal found by its key is encoded as well, and
+   fails if its query is not the one that was proved.
+// RUN: sed 's/a + 1 (. bump .)/1 + a/' %s > "$TEST_TMPDIR/edited/goal_keys.pia"
+// RUN: piac --verify --proof-cache="$TEST_TMPDIR/cache" --check-goal-keys "$TEST_TMPDIR/edited/goal_keys.pia" | FileCheck %s
+// RUN: piac --verify --proof-cache="$TEST_TMPDIR/cache" --verify-stats "$TEST_TMPDIR/edited/goal_keys.pia" 2>&1 >/dev/null | FileCheck %s --check-prefix=WARM
+
+   A weaker definition of a spec function its caller's contract uses is
+   part of the caller's key: the old proof is not found, and it fails.
+// RUN: sed 's/= x < 50/= x < 500/' %s > "$TEST_TMPDIR/weaker/goal_keys.pia"
+// RUN: not piac --verify --proof-cache="$TEST_TMPDIR/cache" "$TEST_TMPDIR/weaker/goal_keys.pia" | FileCheck %s --check-prefix=WEAKER
+*)
+
+let spec small (x : usize) : bool = x < 50
+
+let bump (a : usize) : usize
+  requires a < 1000
+  ensures result = a + 1
+= a + 1 (* bump *)
+
+let double (a : usize) : usize
+  requires small a
+  ensures result < 100 && result = a + a
+= a + a
+
+let twice (a : usize) : usize
+  requires a < 100
+  ensures result = a + 2
+= bump (bump a)
+
+(*
+// COLD: verify-stats: {{.*}} cached=0 {{.*}} keyed=0
+// WARM: verify-stats: {{.*}} solved=0 cached=[[N:[1-9][0-9]*]] {{.*}} encode_ms={{.*}} keyed=[[N]]
+// CHECK: 0 failed
+// WEAKER: failed: {{.*}}postcondition
+*)

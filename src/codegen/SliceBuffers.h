@@ -12,6 +12,11 @@
 
 namespace pia::codegen {
 
+// On a `pia.foreign`, the operands that are lists of strings, `[[u8]]`,
+// which C takes as `char *const *`. Once splitSliceBuffers has run they
+// are the lists' addresses, each with its lengths as the next operand.
+inline constexpr llvm::StringLiteral kStringLists = "pia.string_lists";
+
 mlir::LogicalResult splitSliceBuffers(mlir::ModuleOp module);
 
 } // namespace pia::codegen

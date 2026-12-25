@@ -31,6 +31,11 @@ proves:
    its body computes (inlining it) proves every property that holds, and
    `strongest_not_modular` shows the price: such a proof does not survive a
    change to the callee's body that keeps its contract.
+6. `stack_sound`: a stack bound (`costs stack`, ADR 0119) proved call by
+   call holds at every moment of a run, whether or not it returns, and
+   `stack_descends`: each call leaves a smaller bound, so recursion hidden
+   behind a box or a function reference cannot be proved with a bound that
+   does not shrink (`hidden_cycle` is the case of two).
 
 The model is deliberately small: one integer parameter and result per
 function, and a body is a tree of calls whose continuations are Lean
@@ -379,6 +384,92 @@ theorem strongest_not_modular :
     decide
   · exact Exec.call Exec.ret Exec.ret
 
+/-! ## 6. Stack bounds
+
+`costs stack <= e` (ADR 0119, section 2). `fr f` is `f`'s frame and `bound f x`
+its stated bound, over every function: one called through a box or a function
+reference has the bound of its requirement or arrow, which its own proof meets,
+so the caller's goal is the same whether or not it sees the callee. -/
+
+/-- `Calls P b g a`: running `b` gets to a call of `g a`. It need not return,
+so this also covers runs that go on forever. -/
+inductive Calls (P : Program) : Body → Fn → Int → Prop where
+  | here {g a k} : Calls P (.call g a k) g a
+  | after {g a k r h b} :
+      Exec P (P.body g a) r → Calls P (k r) h b → Calls P (.call g a k) h b
+
+/-- `Deep P fr f x d`: a run of `f x` has a moment when it uses `d` bytes, its
+own frame and those of the calls it is inside. -/
+inductive Deep (P : Program) (fr : Fn → Nat) : Fn → Int → Nat → Prop where
+  | own {f x} : Deep P fr f x (fr f)
+  | inner {f x g a d} :
+      Calls P (P.body f x) g a → Deep P fr g a d → Deep P fr f x (fr f + d)
+
+/-- The goals of a stack bound: at each call, under what the calls before it
+ensure, the caller's frame and the callee's bound fit in `e`. -/
+def wpS (C : Contracts) (bound : Fn → Int → Nat) (own e : Nat) : Body → Prop
+  | .ret _ => True
+  | .call g a k =>
+      own + bound g a ≤ e ∧ ∀ r, C.post g a r → wpS C bound own e (k r)
+  | .ghost _ _ b => wpS C bound own e b
+
+def VerifiedS (C : Contracts) (fr : Fn → Nat) (bound : Fn → Int → Nat)
+    (P : Program) : Prop :=
+  ∀ f x, C.pre f x →
+    fr f ≤ bound f x ∧ wpS C bound (fr f) (bound f x) (P.body f x)
+
+/-- What the goals say of every call a verified body gets to. -/
+theorem call_fits (C : Contracts) (fr : Fn → Nat) (bound : Fn → Int → Nat)
+    (P : Program) (hv : Verified C P) (hng : ∀ f x, NoGhost (P.body f x))
+    (own e : Nat) :
+    ∀ b g a, Calls P b g a → NoGhost b → ∀ Q, wp C b Q →
+      wpS C bound own e b → C.pre g a ∧ own + bound g a ≤ e := by
+  intro b g a h
+  induction h with
+  | here => intro _ Q hw hs; exact ⟨hw.1, hs.1⟩
+  | @after g a k r h b hr _ ih =>
+    intro hn Q hw hs
+    have hp : C.post g a r := partial_sound C P hv hng g a r hw.1 hr
+    exact ih (hn r) Q (hw.2 r hp) (hs.2 r hp)
+
+/-- A verified stack bound holds at every moment of every run. -/
+theorem stack_sound (C : Contracts) (fr : Fn → Nat) (bound : Fn → Int → Nat)
+    (P : Program) (hv : Verified C P) (hng : ∀ f x, NoGhost (P.body f x))
+    (hs : VerifiedS C fr bound P) :
+    ∀ f x d, Deep P fr f x d → C.pre f x → d ≤ bound f x := by
+  intro f x d h
+  induction h with
+  | own => intro hpre; exact (hs _ _ hpre).1
+  | @inner f x g a d hc _ ih =>
+    intro hpre
+    obtain ⟨hg, hle⟩ := call_fits C fr bound P hv hng _ _ _ _ _ hc (hng f x) _
+      (hv f x hpre) (hs f x hpre).2
+    have := ih hg
+    omega
+
+/-- Every call leaves a smaller bound, since a frame is never empty. So a
+cycle of calls, through any number of boxes and references that no one proof
+sees, is proved only if the bound goes down around it, and the bound itself is
+the measure that ends the recursion. -/
+theorem stack_descends (C : Contracts) (fr : Fn → Nat)
+    (bound : Fn → Int → Nat) (P : Program) (hv : Verified C P)
+    (hng : ∀ f x, NoGhost (P.body f x)) (hs : VerifiedS C fr bound P)
+    (hfr : ∀ f, 0 < fr f) :
+    ∀ f x g a, C.pre f x → Calls P (P.body f x) g a →
+      bound g a < bound f x := by
+  intro f x g a hpre hc
+  obtain ⟨_, hle⟩ := call_fits C fr bound P hv hng _ _ _ _ _ hc (hng f x) _
+    (hv f x hpre) (hs f x hpre).2
+  have := hfr f
+  omega
+
+/-- The hidden cycle of ADR 0119: `f` calls a box whose requirement promises
+`b`, and the instance behind it calls `f` back. The two goals contradict each
+other, so one of them fails. -/
+theorem hidden_cycle (frameF frameM boundF b : Nat) (hf : 0 < frameF)
+    (h1 : frameF + b ≤ boundF) (h2 : frameM + boundF ≤ b) : False := by
+  omega
+
 end Pia.CallRule
 
 -- The proofs use only Lean's own axioms; CI fails on `sorryAx`.
@@ -391,3 +482,5 @@ end Pia.CallRule
 #print axioms Pia.CallRule.precision_gap
 #print axioms Pia.CallRule.strongest_complete
 #print axioms Pia.CallRule.strongest_not_modular
+#print axioms Pia.CallRule.stack_sound
+#print axioms Pia.CallRule.stack_descends

@@ -1,0 +1,38 @@
+(* A quoted function's parameters get fresh names, and so does each use of
+   them in a type: a type parameter, a region, and a value that a type
+   takes, `block n` (#1765).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let cur = let (r : region) => type { b : borrowed(r) [u8] }
+
+let block = let (n : usize) => type { cells : [u8; n] }
+
+let meta same (f : string) : item = `( let $f (t : type) (x : t) : t = x )
+same "same_of"
+
+let meta bytes (f : string) : item
+= `( let $f (r : region) (c : cur r) : borrowed(r) [u8] = c.b )
+bytes "bytes_of"
+
+let meta twin (f : string) : item
+= `( let $f = let (t : type) (n : usize) => type { a : block n; b : t } )
+twin "pair"
+
+(* Spliced code keeps its own names: `t` here is the type below. *)
+let t = type { a : u8 }
+
+let meta pick (f : string) (e : type) : item
+= `( let $f (t : type) (x : t) (y : $e) : $e = y )
+pick "pick_t" t
+
+let use (x : u8) (y : t) : u8
+  ensures result = y.a
+= let z = pick_t (same_of x) y in
+  z.a
+
+let second (p : pair u16 4) : u16 requires p.a.cells.[3] = 1 = p.b
+
+(*
+// CHECK-NOT: failed
+// CHECK: 0 failed, 0 skipped
+*)

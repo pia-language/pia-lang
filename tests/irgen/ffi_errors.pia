@@ -15,7 +15,7 @@ let plain (x : i32) : i32 = raw x
 *)
 let needless (x : i32) : i32 = unsafe clamp x
 
-(* CHECK: ffi_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: a foreign function takes integers, floats, bools and buffers of integers or floats for now, but 'p' has type point
+(* CHECK: ffi_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: a foreign function takes integers, floats, bools, buffers of integers or floats and read-only lists of strings, '{{\[\[}}u8]]', for now, but 'p' has type point
 *)
 let by_record (p : point) : i32 ensures true = extern "by_record"
 

@@ -1,0 +1,8 @@
+(* The importer's own parameter shadows its type, for
+   tests/modules/param_names.pia: still an error. *)
+import Lib.Params.Api
+
+let span = type { a : u8 }
+
+(* Pia has no shadowing (ADR 0022). *)
+let bad (span : u8) : u8 = Lib.Params.same span

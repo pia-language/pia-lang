@@ -1,0 +1,27 @@
+(* An imported function's parameters are its own module's names, so the
+   importer's types and constants of the same names are not shadowed by
+   them, and do not capture them in its contract (#1721). The importer's
+   own parameters are still checked (ADR 0022).
+// RUN: piac --emit=interface -o %t %S/Inputs/param_names.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// RUN: not piac --verify --iface-path=%t %S/Inputs/param_names_own.pia 2>&1 | FileCheck --check-prefix=OWN %s
+*)
+import Lib.Params.Api
+
+let span = type { a : u8 }
+
+let limit : u8 = 200
+
+let small (x : u8) : u8 requires x <= 5 ensures result <= x
+= Lib.Params.half x
+
+let keep (x : u8) : u8 ensures result = x = Lib.Params.same x
+
+let copied (x : u8) : u8 ensures result = x = Lib.Params.copy x
+
+(*
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+
+// OWN: param_names_own.pia:8:{{[0-9]+}}: error: 'span' shadows the type 'span'
+*)
