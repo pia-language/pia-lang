@@ -122,6 +122,10 @@ struct Options {
   // changes together (ADR 0031, "Live redefinition").
   unsigned quiesceMs = 2000;
   bool run = true; // false: verify, but never compile or run
+  // Where `import M.I` finds `M.I.piai`, as piac's --iface-path, and the
+  // object files of the modules that cells import, whose code they call.
+  std::vector<std::string> interfacePaths;
+  std::vector<std::string> moduleObjects;
 };
 
 class Session {

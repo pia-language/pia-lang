@@ -118,6 +118,16 @@ struct ModuleState {
   std::map<std::string, StaticFamily> families;    // by name
 };
 
+// The program's statics (ADR 0120, section 2), `let type.name` items, of
+// which `declared` names its own, read before imports add their `M.f`
+// items. A static of a plain type becomes one name, which rewriteState then
+// treats as a state. Each generic one is returned by name, its item replaced
+// by the `__pia_init_` function that proves its initial value and its uses
+// by `static_ref` names.
+std::map<std::string, StaticFamily>
+rewriteStatics(syntax::Node &program, const std::set<std::string> &declared,
+               std::vector<std::pair<syntax::SourceLoc, std::string>> &errors);
+
 // Adds `invariant pred` to every loop in `body`.
 void addLoopInvariant(syntax::Node &body, const syntax::Node &pred);
 

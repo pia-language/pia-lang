@@ -1094,7 +1094,9 @@ def Pia_ForeignOp : Pia_Op<"foreign"> {
     body of `let crc32_z ... = extern "crc32_z"` (#55). The verifier never
     looks inside: callers rely on the declaration's contract, which is
     trusted. Codegen calls the C symbol, passing a buffer as its data
-    pointer.
+    pointer. `pia.inout` lists the arguments C takes by address, the
+    `inout` and `out` scalars, counted as C counts them: codegen passes a stack slot that holds each,
+    and the op's last results are what C left in the slots.
   }];
   let arguments = (ins StrAttr:$symbol, Variadic<AnyType>:$args);
   let results = (outs Variadic<AnyType>:$results);
