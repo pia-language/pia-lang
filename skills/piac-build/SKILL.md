@@ -12,6 +12,19 @@ bazel build //tools/piac //tools/pia //tools/pia-lsp //tools/pia-cert
 piac=bazel-bin/tools/piac/piac
 ```
 
+## A package of modules: coal
+
+For more than one module, or a program to run, use `coal` rather than running `piac` step by step ([docs/coal.md](../../docs/coal.md)). It orders the modules by their imports, proves them side by side, keeps proofs and objects in `~/.coal`, and links only what has a signed proof of every goal.
+
+```sh
+bazel build //tools/coal          # not in the toolchain download yet
+coal new tally && cd tally        # coal.toml, src/Tally/Main.pia
+coal check                        # prove and compile
+coal run --library=$PIA/lib a b   # link and run with arguments; --library only if it imports Pia.*
+```
+
+`coal.toml` has `name`, `version`, `modules` (one prefix: `Tally` covers `Tally` and `Tally.*`) and `main`; `src/Tally/Count.pia` holds `Tally.Count`. To accept a goal that has no query (a loop with no `decreases`), add `[[allow-unproved]]` with `goal = "Tally.Main.half"` and a `reason`; never do that for a goal that failed, which it cannot accept anyway. When a build stops at a goal, run the `piac --verify --iface-path=build/iface <file>` it prints for the counterexample. Dependencies are not built yet.
+
 ## The pipeline, and where each flag stops it
 
 | Command | Stops after |

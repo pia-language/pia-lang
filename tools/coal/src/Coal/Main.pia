@@ -53,6 +53,7 @@ Coal.Text.word "m_memory" "coal: out of memory\n"
 Coal.Text.word "m_link" "coal: the link failed\n"
 Coal.Text.word "m_no_main" "coal: the package has no main in coal.toml, so there is nothing to run\n"
 Coal.Text.word "m_modules" " modules, "
+Coal.Text.word "m_module" " module, "
 Coal.Text.word "m_compiled" " compiled; "
 Coal.Text.word "m_goals" " new goals, "
 Coal.Text.word "m_solved" " solved; every goal has a signed proof\n"
@@ -257,7 +258,8 @@ let none_in (p : out mutable Coal.Package.package) : unit
 
 let report (p : Coal.Plan.plan) (t : Coal.Prove.tally) (err : Pia.Sys.Fs.file) : unit
 = Coal.Site.say err m_built;
-  Coal.Site.say_number err p.count; Coal.Site.say err m_modules;
+  Coal.Site.say_number err p.count;
+  (if p.count = 1 then Coal.Site.say err m_module else Coal.Site.say err m_modules);
   Coal.Site.say_number err t.compiled; Coal.Site.say err m_compiled;
   Coal.Site.say_number err t.goals; Coal.Site.say err m_goals;
   Coal.Site.say_number err t.solved;

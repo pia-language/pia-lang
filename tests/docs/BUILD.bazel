@@ -7,6 +7,7 @@ DOCS = [
     "//:README.md",
     "//docs:index.md",
     "//docs:getting-started.md",
+    "//docs:coal.md",
     "//docs:demo.md",
     "//docs:tour.md",
     "//docs:idioms.md",

@@ -14,6 +14,7 @@ exports_files([
     "cases/zlib-gzip-extra.pia.md",
     "demo.md",
     "design.md",
+    "coal.md",
     "getting-started.md",
     "idioms.md",
     "json.md",

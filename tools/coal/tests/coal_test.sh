@@ -43,9 +43,9 @@ says "coal.toml there already"
 cd tally
 run 0 run
 says "coal: made this machine's key"
-says "1 modules, 1 compiled"
+says "1 module, 1 compiled"
 run 0 build
-says "1 modules, 0 compiled; 0 new goals, 0 solved"
+says "1 module, 0 compiled; 0 new goals, 0 solved"
 
 # Modules that import one another, and one of the library's.
 cat >src/Tally/Count.pia <<'EOF'
@@ -110,7 +110,7 @@ mv m src/Tally/Main.pia
 rm -rf build
 run 1 build --library="$library"
 says "src/Tally/Main.pia:6:3: unproved: the value fits in u8"
-says "unproved"
+says "Tally.Main is not proved; \`piac --verify --iface-path=build/iface src/Tally/Main.pia\` shows why"
 [ ! -e build/bin/tally ] || fail "it linked an unproved program"
 
 # A loop with no measure is nothing that a solver can prove. It builds once

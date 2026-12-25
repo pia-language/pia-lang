@@ -451,6 +451,27 @@ let check_wave (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (
   done;
   i
 
+Coal.Text.word "m_why" "coal: "
+Coal.Text.word "m_why2" " is not proved; `piac --verify --iface-path=build/iface "
+Coal.Text.word "m_why3" "` shows why\n"
+
+(* Says how to look at each module of the wave from m on that failed. *)
+let say_failed (p : Coal.Plan.plan) (w : Coal.Build.work) (m : u32) (went : [bool; 64]) (err : Pia.Sys.Fs.file) : unit
+  requires m <= p.count
+= let i : mutable u32 = m in
+  let n : mutable u32 = 0 in
+  while i < p.count && n < 64
+    invariant i <= p.count
+    decreases p.count - i
+  do
+    (if went.[n] = false then (
+       Coal.Site.say err m_why; Coal.Site.say err (Coal.Build.name_of p i);
+       Coal.Site.say err m_why2; Coal.Site.say err (Coal.Build.file_of p i);
+       Coal.Site.say err m_why3));
+    i <- next_new p w (i + 1);
+    n <- n + 1
+  done
+
 (* The same for checking them, which names the goals that failed. *)
 let check (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
 = let went : mutable [bool; 64] = zeros in
@@ -461,9 +482,10 @@ let check (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : i
     invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
     decreases p.count - m
   do
-    m <- check_wave s p w m b q;
+    let next = check_wave s p w m b q in
     let ran = Coal.Command.run b env err err went in
-    if ran = false then good <- false
+    (if ran = false then (say_failed p w m went err; good <- false));
+    m <- next
   done;
   good
 
