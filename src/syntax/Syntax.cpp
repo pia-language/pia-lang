@@ -166,6 +166,23 @@ void renameBindersApart(Node &root, const std::string &tag) {
   });
 }
 
+std::optional<MachineBounds> machineBounds(const std::string &name) {
+  static const std::map<std::string, MachineBounds> table = {
+      {"u8", {"0", "255"}},
+      {"u16", {"0", "65535"}},
+      {"u32", {"0", "4294967295"}},
+      {"u64", {"0", "18446744073709551615"}},
+      {"usize", {"0", "18446744073709551615"}},
+      {"i8", {"-128", "127"}},
+      {"i16", {"-32768", "32767"}},
+      {"i32", {"-2147483648", "2147483647"}},
+      {"i64", {"-9223372036854775808", "9223372036854775807"}},
+      {"isize", {"-9223372036854775808", "9223372036854775807"}},
+  };
+  auto it = table.find(name);
+  return it == table.end() ? std::nullopt : std::make_optional(it->second);
+}
+
 bool sigInline(const Node &sig) {
   if (sig.kind != NodeKind::SigVal || sig.kids.size() < 2 ||
       sig.kids[1]->kind != NodeKind::Attrs)

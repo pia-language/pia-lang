@@ -1,0 +1,3 @@
+let share (n : u32) (parts : u32{1..}) : u32 = n / parts
+let negative = i32{..-1}
+let first (xs : [usize{3..}]) : usize requires len xs > 0 = xs.[0]

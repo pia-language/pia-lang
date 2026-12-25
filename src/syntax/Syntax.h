@@ -10,6 +10,7 @@
 #define PIA_SYNTAX_SYNTAX_H
 
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -70,7 +71,7 @@ namespace pia::syntax {
   X(TypeName)      /* text=name */                                           \
   X(TypeKind)      /* the type of types */                                   \
   X(TypeInst)      /* text=name; type arguments */                           \
-  X(RangeType)     /* text=name; lo, hi */                                   \
+  X(RangeType)     /* text=name; lo, hi; flags: u32 for u32{1..} */          \
   X(SliceType)     /* element */                                             \
   X(ArrayType)     /* element, length */                                     \
   X(RecordType)    /* FieldDecl* */                                          \
@@ -244,6 +245,13 @@ bool sigInline(const Node &sig);
 // `let meta widen (t : type) : type = ...`. Such metaprograms outlive
 // expansion, since types and `where` predicates call them.
 bool isTypeLevelMetaItem(const Node &item);
+
+// The least and greatest values of the machine integer type `name`, such as
+// "0" and "255" for u8, in decimal; none for any other name.
+struct MachineBounds {
+  std::string lo, hi;
+};
+std::optional<MachineBounds> machineBounds(const std::string &name);
 
 // Writes the tree as an indented S-expression, one node per line. This is the
 // `piac --dump-ast` format that the golden tests compare. With `comments`,
