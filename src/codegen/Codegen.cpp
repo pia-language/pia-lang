@@ -2604,6 +2604,15 @@ struct AbortLowering : mlir::OpConversionPattern<AbortOp> {
   }
 };
 
+// The arguments C takes by address, `inout` and `out` scalars (#1723),
+// counted as C counts them, a list of strings as one. What C left in each is
+// one of the op's last results.
+llvm::ArrayRef<int64_t> inoutArgs(ForeignOp op) {
+  if (auto at = op->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.inout"))
+    return at.asArrayRef();
+  return {};
+}
+
 // The helpers that make a list of C strings, `char *const argv[]`, from
 // Pia's list of slices.
 constexpr llvm::StringLiteral kStringsSize = "__pia_strings_size";
@@ -2726,7 +2735,8 @@ Value stringList(OpBuilder &b, Location loc, Value addresses, Value lengths,
 
 // `pia.foreign`: a call of the C function, which the pre-pass in
 // lowerToCore declared. A buffer is passed as a pointer to its first
-// element (#55).
+// element (#55), and an `inout` scalar as the address of a stack slot,
+// read back after the call.
 struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult matchAndRewrite(
@@ -2774,29 +2784,72 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
       }
       args.push_back(v);
     }
+    // A bool is a byte in memory, as C's is, and an i1 as a value; a
+    // function reference is its address.
+    Type i1 = rw.getI1Type(), i8 = rw.getI8Type();
+    llvm::SmallVector<std::pair<Value, Type>> slots;
+    for (int64_t i : inoutArgs(op)) {
+      Value v = args[i];
+      Type type = v.getType();
+      if (type == i1)
+        v = make<mlir::LLVM::ZExtOp>(rw, loc, i8, v);
+      else if (mlir::isa<mlir::FunctionType>(type))
+        v = make<mlir::UnrealizedConversionCastOp>(rw, loc, ptr, v)
+                .getResult(0);
+      Value slot;
+      {
+        // At the function's entry, so that a loop makes one slot.
+        mlir::OpBuilder::InsertionGuard guard(rw);
+        auto fn = op->getParentOfType<mlir::func::FuncOp>();
+        rw.setInsertionPointToStart(&fn.getBody().front());
+        Value one = make<mlir::LLVM::ConstantOp>(rw, loc, rw.getI64Type(),
+                                                 rw.getI64IntegerAttr(1));
+        slot = make<mlir::LLVM::AllocaOp>(rw, loc, ptr, v.getType(), one);
+      }
+      make<mlir::LLVM::StoreOp>(rw, loc, v, slot);
+      args[i] = slot;
+      slots.push_back({slot, type});
+    }
+    // The op's results: C's own, then what it left in each slot.
+    auto finish = [&](mlir::ValueRange own) {
+      llvm::SmallVector<Value> all(own);
+      for (auto [slot, type] : slots) {
+        bool isFunction = mlir::isa<mlir::FunctionType>(type);
+        Type held = type == i1 ? i8 : isFunction ? Type(ptr) : type;
+        Value v = make<mlir::LLVM::LoadOp>(rw, loc, held, slot);
+        if (isFunction)
+          v = make<mlir::UnrealizedConversionCastOp>(rw, loc, type, v)
+                  .getResult(0);
+        if (type == i1)
+          v = make<mlir::LLVM::ICmpOp>(
+              rw, loc, mlir::LLVM::ICmpPredicate::ne, v,
+              make<mlir::LLVM::ConstantOp>(rw, loc, i8,
+                                           rw.getI8IntegerAttr(0)));
+        all.push_back(v);
+      }
+      rw.replaceOp(op, all);
+      return mlir::success();
+    };
     if (op->hasAttr("pia.variadic") || op->hasAttr("pia.deref")) {
       auto module = op->getParentOfType<mlir::ModuleOp>();
       auto callee = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(op.getSymbol());
       if (!callee)
         return rw.notifyMatchFailure(op, "no llvm.func declaration");
       auto call = make<mlir::LLVM::CallOp>(rw, loc, callee, args);
-      if (!op->hasAttr("pia.deref")) {
-        rw.replaceOp(op, call->getResults());
-        return mlir::success();
-      }
+      if (!op->hasAttr("pia.deref"))
+        return finish(call->getResults());
       // C returned a pointer to the result: read it here, so that the
       // pointer never reaches Pia (ADR 0057, section 5).
       Type result = getTypeConverter()->convertType(op.getResult(0).getType());
       auto load = make<mlir::LLVM::LoadOp>(rw, loc, result, call.getResult());
-      rw.replaceOp(op, load.getResult());
-      return mlir::success();
+      return finish(load.getResult());
     }
     llvm::SmallVector<Type> results;
-    for (Type t : op.getResultTypes())
+    for (Type t : llvm::drop_end(op.getResultTypes(), slots.size()))
       results.push_back(getTypeConverter()->convertType(t));
-    rw.replaceOpWithNewOp<mlir::func::CallOp>(op, op.getSymbol(), results,
-                                              args);
-    return mlir::success();
+    auto call =
+        make<mlir::func::CallOp>(rw, loc, op.getSymbol(), results, args);
+    return finish(call.getResults());
   }
 };
 
@@ -4535,7 +4588,18 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
       llvm::SmallVector<Type> args, results;
       for (Value a : passed)
         args.push_back(cType(a.getType()));
-      for (Type t : op.getResultTypes()) results.push_back(cType(t));
+      // C takes an `inout` scalar by address and returns nothing for it.
+      llvm::ArrayRef<int64_t> inout = inoutArgs(op);
+      for (int64_t i : inout)
+        args[i] = ptr;
+      auto own = llvm::drop_end(op.getResultTypes(), inout.size());
+      for (Type t : own)
+        results.push_back(cType(t));
+      auto extArg = [&](size_t i) -> std::optional<llvm::StringRef> {
+        if (llvm::is_contained(inout, static_cast<int64_t>(i)))
+          return std::nullopt;
+        return ext(passed[i].getType());
+      };
       OpBuilder b(ctx);
       b.setInsertionPointToEnd(module.getBody());
       // A C variadic function is an llvm.func with `...`, because
@@ -4556,12 +4620,12 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
             mlir::LLVM::LLVMFunctionType::get(result, args,
                                               /*isVarArg=*/named.has_value()));
         decl->setAttr("pia.c", b.getUnitAttr());
-        for (auto [i, a] : llvm::enumerate(passed))
+        for (size_t i = 0; i < passed.size(); ++i)
           if (!named || static_cast<int64_t>(i) < *named)
-            if (auto e = ext(a.getType()))
+            if (auto e = extArg(i))
               decl.setArgAttr(i, *e, b.getUnitAttr());
         if (!deref)
-          for (Type t : op.getResultTypes())
+          for (Type t : own)
             if (auto e = ext(t))
               decl.setResultAttr(0, *e, b.getUnitAttr());
         continue;
@@ -4570,10 +4634,10 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
           b, op.getLoc(), sym, b.getFunctionType(args, results));
       decl.setPrivate();
       decl->setAttr("pia.c", b.getUnitAttr());
-      for (auto [i, a] : llvm::enumerate(passed))
-        if (auto e = ext(a.getType()))
+      for (size_t i = 0; i < passed.size(); ++i)
+        if (auto e = extArg(i))
           decl.setArgAttr(i, *e, b.getUnitAttr());
-      for (auto [i, t] : llvm::enumerate(op.getResultTypes()))
+      for (auto [i, t] : llvm::enumerate(own))
         if (auto e = ext(t)) decl.setResultAttr(i, *e, b.getUnitAttr());
     }
     // What each C function is trusted to use of the stack (ADR 0119): the

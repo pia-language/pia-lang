@@ -55,6 +55,8 @@ let pct (x : i32) : i32
 
 An `extern` with no contract can only be called as `unsafe f x`, and nothing is known about its result.
 
+A buffer goes to C as a pointer to its first element. An `inout` or `out` scalar goes by address too, so `void c_bump(uint32_t *x)` is `let bump (x : inout mutable u32) : unit ensures x = old x + 1 = extern "c_bump"`, and what C wrote is the variable's value after the call.
+
 Two attributes after the return type change how the call is made. `@variadic(n)` is a C variadic function with `n` named parameters, such as `open`. `@deref` is a C function that returns a pointer to the integer result, which the call reads, such as `__errno_location`. POSIX is already declared, per target, in `Pia.Sys.Posix` (`lib/Pia/Sys/Posix.pia`): import its interface rather than writing externs.
 
 ## Modules
