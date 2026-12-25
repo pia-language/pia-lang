@@ -7650,12 +7650,15 @@ bool emitObject(llvm::Module &module, const Options &options,
   std::unique_ptr<llvm::TargetMachine> tm = targetMachine(options, error);
   if (!tm) return false;
   dropAssumes(module);
+  dropMisplacedValues(module);
   // A stack bound is checked against the frames as they are laid out (ADR
   // 0119, section 3).
   if (hasStackBounds(module)) {
     bindSupportEagerly(module);
     return emitCheckingStacks(module, *tm, os, assembly, error);
   }
+  if (hasDebugInfo(module))
+    return emitWithDebugInfo(module, *tm, os, assembly, error);
   llvm::legacy::PassManager pm;
   if (tm->addPassesToEmitFile(pm, os, nullptr,
                               assembly ? llvm::CodeGenFileType::AssemblyFile

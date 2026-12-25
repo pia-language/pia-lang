@@ -37,7 +37,8 @@ if [ "$(uname)" != Darwin ]; then
 fi
 cp "$here/lines.pia" "$here/lines_main.c" "$here/types.pia" "$here/types_main.c" \
   "$here/simd.pia" "$here/simd_main.c" "$here/box.pia" "$here/box_main.c" \
-  "$here/shapes.pia" "$here/smooth.pia" "$here/places.pia" .
+  "$here/shapes.pia" "$here/smooth.pia" "$here/places.pia" \
+  "$here/assigned.pia" "$here/assigned.c" .
 "$piac" --emit=obj -g -O0 --no-lint -o lines.o lines.pia
 cc -g -O0 -o lines lines_main.c lines.o
 "$piac" --emit=obj -g -O0 --no-lint -o types.o types.pia
@@ -190,6 +191,28 @@ for v in 103 203 73; do
   grep -Eq "= $v\$" places.txt ||
     { echo "FAIL: places.pia: no value $v, so a local shows a stale value"; exit 1; }
 done
+
+# assigned.pia is optimised (#1858): in the frame that calls `seen`, `m` is
+# never the 5 it held before `m <- b`, and is 77 once it is given that.
+"$piac" --emit=obj -g -O2 --no-lint -o assigned.o assigned.pia
+cc -O0 -o assigned assigned.c assigned.o
+if [ "$(uname)" = Darwin ]; then
+  dsymutil assigned
+  lldb --batch -o 'breakpoint set --name seen_c' -o run -o continue \
+    -o continue -o continue -o 'up 2' -o 'frame variable m' -o continue \
+    -o 'up 2' -o 'frame variable m' -o continue -o 'up 2' \
+    -o 'frame variable m' -o kill ./assigned > assigned.txt 2>&1 || true
+else
+  gdb -nx -batch -ex 'break seen_c' -ex run -ex continue -ex continue \
+    -ex continue -ex 'up 2' -ex 'print m' -ex continue -ex 'up 2' \
+    -ex 'print m' -ex continue -ex 'up 2' -ex 'print m' -ex kill \
+    ./assigned > assigned.txt 2>&1 || true
+fi
+cat assigned.txt
+grep -Eq '= 5$' assigned.txt &&
+  { echo "FAIL: assigned.pia: 'm' shows the 5 it held before 'm <- b'"; exit 1; }
+grep -Eq '= 77$' assigned.txt ||
+  { echo "FAIL: assigned.pia: 'm' is not 77 after 'm <- 77'"; exit 1; }
 
 # shapes.pia is docs/debugging.md's program, a whole program whose `main`
 # is Pia, and these are its sessions' commands: a source listing, breakpoints on a function and a line, a

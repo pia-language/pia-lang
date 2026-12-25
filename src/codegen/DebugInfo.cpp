@@ -11,8 +11,10 @@
 #include "mlir/Dialect/LLVMIR/Transforms/Passes.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/Dominance.h"
 #include "mlir/IR/Location.h"
 #include "mlir/Interfaces/DataLayoutInterfaces.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/PassManager.h"
 #include "sema/Sema.h"
 #include "support/Cat.h"
@@ -484,6 +486,95 @@ mlir::Value lowered(mlir::Value v) {
   return cast && cast.getInputs().size() == 1 ? cast.getInputs()[0] : v;
 }
 
+// What an assignment gives a local in optimised code, from the function's
+// location (`debugSet` in IRGen.cpp).
+struct Set {
+  Local local;
+  mlir::FileLineColLoc from, to; // `to` is null for the function's end
+  bool kills;
+  mlir::ArrayAttr pieces;
+
+  mlir::DictionaryAttr piece(llvm::StringRef path) const {
+    for (auto p : pieces.getAsRange<mlir::DictionaryAttr>())
+      if (p.getAs<mlir::StringAttr>("name").getValue().split('.').second ==
+          path)
+        return p;
+    return {};
+  }
+};
+
+std::vector<Set> setsOf(mlir::Location loc) {
+  std::vector<Set> out;
+  loc->walk([&](mlir::Location l) {
+    auto f = mlir::dyn_cast<mlir::FusedLoc>(l);
+    auto list = f ? mlir::dyn_cast_or_null<mlir::ArrayAttr>(f.getMetadata())
+                  : mlir::ArrayAttr();
+    if (!list)
+      return mlir::WalkResult::advance();
+    for (auto d : list.getAsRange<mlir::DictionaryAttr>()) {
+      auto meta = d.getAs<mlir::DictionaryAttr>("meta");
+      out.push_back({{d.getAs<mlir::StringAttr>("name").getValue(), "",
+                      meta.getAs<mlir::TypeAttr>("type").getValue(), meta},
+                     d.getAs<mlir::FileLineColLoc>("from"),
+                     d.getAs<mlir::FileLineColLoc>("to"),
+                     d.contains("kills"),
+                     d.getAs<mlir::ArrayAttr>("pieces")});
+    }
+    return mlir::WalkResult::interrupt();
+  });
+  return out;
+}
+
+// The ops that run first after the assignment `set` stands for. Lowering
+// keeps the program's order for ops with effects and for branches, so the
+// first of those from the source after it is one, with the ops before it
+// that are from there too: a pure op may have been hoisted, and is no sign
+// by itself. A copy of the code that a pass made, such as the loop that
+// finishes a vectorised one, has a place of its own.
+llvm::SmallVector<mlir::Operation *>
+placesOf(mlir::LLVM::LLVMFuncOp f, const Set &set, mlir::DominanceInfo &dom) {
+  auto position = [](mlir::FileLineColLoc l) {
+    return std::pair(l.getLine(), l.getColumn());
+  };
+  auto follows = [&](mlir::Operation &op) {
+    mlir::FileLineColLoc l = fileLoc(op.getLoc());
+    return l && l.getFilename() == set.from.getFilename() &&
+           position(l) > position(set.from) &&
+           (!set.to || position(l) <= position(set.to));
+  };
+  llvm::SmallVector<mlir::Operation *> out;
+  for (mlir::Block &block : f.getBody()) {
+    if (llvm::any_of(out, [&](mlir::Operation *p) {
+          return dom.dominates(p->getBlock(), &block);
+        }))
+      continue;
+    for (mlir::Operation &op : block) {
+      if (!follows(op) || (!op.hasTrait<mlir::OpTrait::IsTerminator>() &&
+                           mlir::isMemoryEffectFree(&op)))
+        continue;
+      mlir::Operation *place = &op;
+      for (mlir::Operation *p = op.getPrevNode(); p; p = p->getPrevNode()) {
+        if (follows(*p))
+          place = p;
+        else if (!p->hasTrait<mlir::OpTrait::ConstantLike>())
+          break;
+      }
+      out.push_back(place);
+      break;
+    }
+  }
+  return out;
+}
+
+// A Pia constant as one of the LLVM type its local has.
+mlir::TypedAttr constantOf(mlir::Attribute value, mlir::Type t) {
+  auto i = mlir::dyn_cast<mlir::IntegerAttr>(value);
+  auto to = mlir::dyn_cast_or_null<mlir::IntegerType>(t);
+  if (!i || !to)
+    return {};
+  return mlir::IntegerAttr::get(to, i.getValue().sextOrTrunc(to.getWidth()));
+}
+
 // Describes each local and parameter IRGen named to the debugger. A
 // variable is its name and Pia type within the function: Pia has no
 // shadowing, so the name is unique while it is in scope, and each
@@ -498,7 +589,8 @@ mlir::Value lowered(mlir::Value v) {
 // and described by `llvm.intr.dbg.declare`, so it can be read anywhere in
 // its function.
 void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
-                  mlir::LLVM::DIFileAttr file, bool optimised) {
+                  mlir::LLVM::DIFileAttr file, bool optimised,
+                  llvm::ArrayRef<Set> sets) {
   mlir::MLIRContext *ctx = f.getContext();
   auto ptrType = mlir::LLVM::LLVMPointerType::get(ctx);
   uint64_t ptrBits = mlir::DataLayout::closest(f).getTypeSizeInBits(ptrType);
@@ -508,6 +600,9 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
         values; // one, a slice's two, or a descriptor's five
     mlir::Location at;
     mlir::Operation *after; // null for a block argument
+    // Where an assignment gave the local a value computed before (`Set`).
+    mlir::Operation *before = nullptr;
+    mlir::TypedAttr constant = {}; // with no `values`, what it is if known
   };
   struct Var {
     std::string name;
@@ -563,11 +658,23 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
       }
   };
 
+  // The values that ops named for each `Set`, by its number and piece.
+  std::map<std::pair<int64_t, std::string>, llvm::SmallVector<mlir::Value>>
+      given;
+  auto isGiven = [&](const Local &local, mlir::Value value) {
+    auto set = local.meta.getAs<mlir::IntegerAttr>("set");
+    if (set)
+      given[{set.getInt(), local.path.str()}].push_back(value);
+    return bool(set);
+  };
+
   for (mlir::Block &block : f.getBody()) {
     // A buffer parameter is five arguments, in the descriptor's order.
     llvm::MapVector<std::pair<size_t, size_t>, Def> buffers;
     for (mlir::BlockArgument a : block.getArguments())
       for (const Local &local : localsOf(a.getLoc())) {
+        if (isGiven(local, a))
+          continue;
         size_t v = varOf(local);
         size_t i = v == none ? none : pieceOf(v, local.path);
         if (i == none)
@@ -627,6 +734,8 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
       if (op.getNumResults() != 1)
         continue;
       for (const Local &local : localsOf(op.getLoc())) {
+        if (isGiven(local, op.getResult(0)))
+          continue;
         size_t v = varOf(local);
         if (v == none)
           continue;
@@ -646,6 +755,50 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
       auto [v, i, at] = key;
       note(v, op->getLoc(), 0);
       vars[v].defs.push_back({i, {op->getResult(0)}, op->getLoc(), op});
+    }
+  }
+  // What assignments gave locals, in the order the program has them. Every
+  // place is found before any debug record is made.
+  mlir::DominanceInfo dominance(f);
+  for (auto [number, set] : llvm::enumerate(sets)) {
+    size_t v = varOf(set.local);
+    if (v == none)
+      continue;
+    const Layout &layout = vars[v].layout;
+    for (mlir::Operation *place : placesOf(f, set, dominance)) {
+      for (auto [i, p] : llvm::enumerate(layout.pieces)) {
+        Def def{i, {}, set.from, nullptr, place};
+        mlir::DictionaryAttr piece = set.piece(p.path);
+        if (auto k = piece ? piece.get("value") : mlir::Attribute()) {
+          def.constant = constantOf(k, p.llvm);
+        } else if (auto holder = piece ? piece.getAs<mlir::StringAttr>("holder")
+                                       : mlir::StringAttr()) {
+          // One argument, or a buffer's several, of one block.
+          auto [root, path] = holder.getValue().split('.');
+          const Def *found = nullptr;
+          size_t count = 0;
+          for (const Var &w : vars)
+            if (w.name == root)
+              for (const Def &d : w.defs)
+                if (!d.after && !d.before &&
+                    w.layout.pieces[d.piece].path == path) {
+                  found = &d;
+                  ++count;
+                }
+          if (count == 1 && dominance.dominates(found->values[0], place) &&
+              (p.llvm ? found->values[0].getType() == p.llvm
+                      : found->values.size() > 1))
+            def.values = found->values;
+        } else {
+          for (mlir::Value value : given[{int64_t(number), p.path}])
+            if (fits(v, i, value) && dominance.dominates(value, place))
+              def.values = {value};
+        }
+        if (def.values.empty() && !def.constant && !set.kills)
+          continue;
+        note(v, set.from, 0);
+        vars[v].defs.push_back(std::move(def));
+      }
     }
   }
   llvm::erase_if(vars, [](const Var &v) { return v.defs.empty(); });
@@ -690,7 +843,9 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
                                                 : fragment(ctx, offset, bits);
     };
     auto at = [&](const Def &d) {
-      if (d.after)
+      if (d.before)
+        b.setInsertionPoint(d.before);
+      else if (d.after)
         b.setInsertionPointAfter(d.after);
       else
         b.setInsertionPointToStart(mlir::Value(d.values[0]).getParentBlock());
@@ -699,6 +854,30 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
       for (const Def &d : v.defs) {
         const Piece &p = layout.pieces[d.piece];
         at(d);
+        // A constant, or none: neither makes an instruction.
+        if (d.values.empty()) {
+          auto none = [&](mlir::Type t) {
+            return mlir::LLVM::PoisonOp::create(b, d.at, t);
+          };
+          if (!p.llvm) {
+            if (p.slice)
+              mlir::LLVM::DbgValueOp::create(b, d.at, none(b.getI64Type()),
+                                             info,
+                                             part(p.offset + ptrBits, ptrBits));
+            mlir::LLVM::DbgValueOp::create(b, d.at, none(ptrType), info,
+                                           array ? deref
+                                                 : part(p.offset, ptrBits));
+            continue;
+          }
+          mlir::Value value;
+          if (d.constant)
+            value = mlir::LLVM::ConstantOp::create(b, d.at, p.llvm, d.constant);
+          else
+            value = none(p.llvm);
+          mlir::LLVM::DbgValueOp::create(b, d.at, value, info,
+                                         part(p.offset, p.bits));
+          continue;
+        }
         if (p.llvm) {
           mlir::LLVM::DbgValueOp::create(b, d.at, d.values[0], info,
                                          part(p.offset, p.bits));
@@ -1064,8 +1243,11 @@ void addDebugScopes(mlir::ModuleOp module, bool optimised) {
                        : mlir::StringAttr::get(ctx, symbol),
         where, line, line, flags, noType, /*retainedNodes=*/{},
         notes[symbol.str()]);
-    f->setLoc(mlir::FusedLoc::get(ctx, {f.getLoc()}, sub));
-    addVariables(f, sub, file, optimised);
+    std::vector<Set> sets = setsOf(f.getLoc());
+    f->setLoc(mlir::FusedLoc::get(
+        ctx, {sets.empty() ? f.getLoc() : mlir::Location(fileLoc(f.getLoc()))},
+        sub));
+    addVariables(f, sub, file, optimised, sets);
     // They have said what they had to.
     f.walk([](pia::DebugLocalOp op) {
       llvm::SmallVector<mlir::Value> held(op.getValues());
@@ -1084,6 +1266,31 @@ void addDebugScopes(mlir::ModuleOp module, bool optimised) {
   options.emissionKind = mlir::LLVM::DIEmissionKind::Full;
   pm.addPass(mlir::LLVM::createDIScopeForLLVMFuncOpPass(options));
   (void)pm.run(module);
+}
+
+// A call is several nodes to SelectionDAG, all with the call's place in the
+// program, and ScheduleDAGSDNodes emits every record of a node whose place
+// it has already seen at once, whatever the record's own place.
+void dropMisplacedValues(llvm::Module &module) {
+  for (llvm::Function &f : module) {
+    for (llvm::BasicBlock &block : f) {
+      // The calls that are not the last instruction before this one.
+      llvm::SmallPtrSet<const llvm::Value *, 16> passed;
+      const llvm::Value *previous = nullptr;
+      for (llvm::Instruction &i : block) {
+        for (llvm::DbgVariableRecord &r :
+             llvm::filterDbgVars(i.getDbgRecordRange())) {
+          if (r.isDbgValue() &&
+              llvm::any_of(r.location_ops(),
+                           [&](llvm::Value *v) { return passed.contains(v); }))
+            r.setKillLocation();
+        }
+        if (llvm::isa_and_nonnull<llvm::CallBase>(previous))
+          passed.insert(previous);
+        previous = &i;
+      }
+    }
+  }
 }
 
 void finishDebugInfo(llvm::Module &module, const llvm::Triple &triple,

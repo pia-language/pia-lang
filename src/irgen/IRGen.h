@@ -53,6 +53,9 @@ struct Options {
   // With debugNames, also say where a local takes a value computed before,
   // as `m <- b` does, by an op (`debugPlace` in IRGen.cpp).
   bool debugPlaces = false;
+  // The same for optimised code, told in the function's location, which
+  // changes no code (`debugSet` in IRGen.cpp).
+  bool debugSets = false;
   // Functions that get a C entry point under their own name, as `main`
   // does: the callers of `piac --test`'s run cases (ADR 0093).
   std::vector<std::string> entryPoints;
