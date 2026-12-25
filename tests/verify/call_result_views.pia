@@ -1,0 +1,277 @@
+(* A call's result may be a slice the call was given, or a view of one, and
+   nothing in the program says that they share storage when the result's type
+   names no lender (#1810). A write to that storage, by any name, reaches the
+   result, so nothing the verifier knew of its elements stands. Before, the
+   result kept the contents it had when the call returned, and each `stale`
+   postcondition below was proved.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let part = type { data : [u8]; n : u8 }
+
+let same (xs : [u8]) : [u8]
+  ensures len result = len xs && (forall (i in 0 .. len xs). result.[i] = xs.[i])
+= xs
+
+let lent (xs : [u8]) : borrowed(xs) [u8]
+  ensures len result = len xs && (forall (i in 0 .. len xs). result.[i] = xs.[i])
+= xs
+
+let keep (p : borrowed(xs) inout mutable part) (xs : [u8]) : unit
+  ensures len p.data = len xs && (forall (i in 0 .. len xs). p.data.[i] = xs.[i])
+= p.data <- xs
+
+let set_kept (@keeps xs : inout mutable [u8]) : unit
+  requires 0 < len xs
+  ensures xs.[0] = 1
+= xs.[0] <- 1
+
+let set_part (@keeps p : inout mutable part) : unit
+  requires 0 < len p.data
+  ensures len p.data = len (old p.data) && p.data.[0] = 1
+= p.data.[0] <- 1
+
+let set (xs : inout mutable [u8]) : unit
+  requires 0 < len xs
+  ensures xs.[0] = 1
+= xs.[0] <- 1
+
+(* A write to the parameter.
+   CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_write (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let g = same xs in xs.[0] <- 1; g.[0]
+
+(* To a field of one.
+   CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_field (p : inout mutable part) : u8
+  requires 0 < len p.data && p.data.[0] = 5
+  ensures result = 5
+= let g = same p.data in p.data.[0] <- 1; g.[0]
+
+(* By a call.
+   CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_call (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let g = same xs in set xs; g.[0]
+
+(* The call was given a part of it.
+   CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_part (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let g = same xs.[0 .. 1] in xs.[0] <- 1; g.[0]
+
+(* Through another view, taken before the call.
+   CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_view (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let s : mutable = xs in
+  let g = same xs in
+  s.[0] <- 1; g.[0]
+
+(* Through the view the call was given, of an array of this function.
+   CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_local (x : u8) : u8
+  requires x = 5
+  ensures result = 5
+= let m : mutable [u8; 2] = [x; x] in
+  let s : mutable [u8] = m.[0 .. 2] in
+  let g = same s in
+  s.[0] <- 1; g.[0]
+
+(* A result kept in a record, and one assigned to a field.
+   CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_record (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let p = { data = same xs; n = 1 } in xs.[0] <- 1; p.data.[0]
+
+(* CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_assigned (xs : inout mutable [u8]) (ys : [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let p : mutable = { data = ys; n = 1 } in
+  p.data <- same xs; xs.[0] <- 1;
+  if 0 < len p.data then p.data.[0] else 5
+
+(* A part of a result, a result passed on, and one of two values.
+   CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_cut (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let g = same xs in
+  let k = g.[0 .. 1] in
+  xs.[0] <- 1; k.[0]
+
+(* CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_twice (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let g = same (same xs) in xs.[0] <- 1; g.[0]
+
+(* CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_either (xs : inout mutable [u8]) (c : bool) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let g = if c then same xs else xs in xs.[0] <- 1; g.[0]
+
+(* Written in a loop, after the call.
+   CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_loop (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let g = same xs in
+  for i in 0 .. 2 invariant len g = len xs do xs.[0] <- 1 done;
+  g.[0]
+
+(* A result whose type names its lender, given a view: a write to what the
+   view is of reaches it, and so does one through another view.
+   CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_lent_view (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let s = xs.[0 .. 1] in
+  let g = lent s in
+  xs.[0] <- 1; g.[0]
+
+(* CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_lent_other (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let s : mutable = xs in
+  let g = lent xs in
+  s.[0] <- 1; g.[0]
+
+(* CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_lent_field (p : inout mutable part) : u8
+  requires 0 < len p.data && p.data.[0] = 5
+  ensures result = 5
+= let s : mutable = p.data in
+  let g = lent p.data in
+  s.[0] <- 1; g.[0]
+
+(* CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_lent_part (p : inout mutable part) : u8
+  requires 0 < len p.data && p.data.[0] = 5
+  ensures result = 5
+= let g = lent p.data in p.data.[0] <- 1; g.[0]
+
+(* A parameter lent for writing, stored where a loan of it is kept.
+   CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_kept (xs : mutable [u8]) (ys : [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let p : mutable = { data = ys; n = 1 } in
+  keep p xs.[0 .. 1]; set xs;
+  if 0 < len p.data then p.data.[0] else 5
+
+(* A write by a call, to the lender, to a view of it, and to what a lent view
+   is of.
+   CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_lent_call (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let g = lent xs in set_kept xs; g.[0]
+
+(* CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_lent_call_view (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let s : mutable = xs in
+  let g = lent xs in
+  set s; g.[0]
+
+(* CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_lent_call_part (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let g = lent xs in set xs.[0 .. 1]; g.[0]
+
+(* CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_lent_call_under (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let s = xs.[0 .. 1] in
+  let g = lent s in
+  set xs; g.[0]
+
+(* CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let stale_lent_call_field (p : inout mutable part) : u8
+  requires 0 < len p.data && p.data.[0] = 5
+  ensures result = 5
+= let s = p.data in
+  let g = lent s in
+  set_part p; g.[0]
+
+(* CHECK-NOT: failed:
+   What still proves: what was read before the write, a write to other
+   storage, the result's length, and a call made after the write. *)
+let before (xs : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5
+  ensures result = 5
+= let g = same xs in
+  let v = g.[0] in
+  xs.[0] <- 1; v
+
+let apart (xs : inout mutable [u8]) (ys : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5 && 0 < len ys
+  ensures result = 5
+= let g = same xs in ys.[0] <- 1; g.[0]
+
+let length (xs : inout mutable [u8]) : usize
+  requires 0 < len xs
+  ensures result = len xs
+= let g = same xs in xs.[0] <- 1; len g
+
+let after (xs : inout mutable [u8]) : u8
+  requires 0 < len xs
+  ensures result = 1
+= xs.[0] <- 1; let g = same xs in g.[0]
+
+let lent_apart (xs : inout mutable [u8]) (ys : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5 && 0 < len ys
+  ensures result = 5
+= let s = xs.[0 .. 1] in
+  let g = lent s in
+  ys.[0] <- 1; g.[0]
+
+let lent_call_apart (xs : inout mutable [u8]) (ys : inout mutable [u8]) : u8
+  requires 0 < len xs && xs.[0] = 5 && 0 < len ys
+  ensures result = 5
+= let g = lent xs in set ys; g.[0]
+
+(* Two fields of one record are apart, so a call that writes one leaves what
+   is known of the other. *)
+let two = type { a : [u8]; b : [u8] }
+let fields_apart (@keeps t : inout mutable two) : u8
+  requires 0 < len t.a && 0 < len t.b && t.b.[0] = 5
+  ensures result = 5
+= let x : mutable = t.a in
+  let y = t.b in
+  set x; y.[0]

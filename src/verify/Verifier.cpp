@@ -3775,6 +3775,13 @@ public:
     return true;
   }
 
+  // Whether two terms are constants that differ.
+  static bool distinctConstants(Value a, Value b) {
+    auto x = a.getDefiningOp<mlir::smt::BVConstantOp>();
+    auto y = b.getDefiningOp<mlir::smt::BVConstantOp>();
+    return x && y && x.getValue().getValue() != y.getValue().getValue();
+  }
+
   // Whether `inner` is `outer` or nested in it, so a value `outer` defined
   // earlier may be used at the end of `inner`.
   static bool encloses(mlir::Block *outer, mlir::Block *inner) {
@@ -3838,6 +3845,19 @@ public:
                        stride == 1 ? i : bvBin("mul", i, bv(stride)))));
       return implies(inside, same);
     }));
+    // Two slices of one buffer with equal ends are one value, however the
+    // ends are written, so a spec function that is not unfolded gives them
+    // one result (#1742). Their arrays agree below their length, which
+    // extensionality needs of every index. They are said to be equal here,
+    // rather than each to its root past its length: a contract may equate
+    // slices of two buffers, which says nothing of what lies beyond them.
+    for (const View &m : viewArrays_)
+      if ((spec || m.spec || (viewCall_ && m.call == viewCall_)) &&
+          encloses(m.block, block) && sameTerm(m.root, root) &&
+          m.stride == stride && !distinctConstants(m.off, off) &&
+          !distinctConstants(m.len, len))
+        assertTerm(
+            implies(andOf(eq(m.off, off), eq(m.len, len)), eq(m.array, v)));
     viewArrays_.push_back({block, root, off, len, v, viewCall_, spec, stride});
     return v;
   }

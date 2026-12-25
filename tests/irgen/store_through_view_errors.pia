@@ -1,0 +1,56 @@
+(* A slice local views another value's elements, so what is stored through it
+   is lent to that value too (#1799): an 'inout' parameter must say what it
+   keeps, and a local's storage may not be kept past its frame.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let kept = type { at : [u8]; n : u8 }
+let slab = type { slot : [kept]; m : u8 }
+
+(* CHECK: error: 'field' stores a value borrowed from 'w' in 'o'; say so in its parameter, as in '(o : borrowed(w) inout mutable slab)'
+*)
+let field (o : inout mutable slab) (w : [u8]) : unit
+  requires 0 < len o.slot
+= let s : mutable = o.slot in s.[0] <- { at = w; n = 1 }
+
+(* CHECK: error: 'part' stores a value borrowed from 'w' in 'o'; say so in its parameter, as in '(o : borrowed(w) inout [kept])'
+*)
+let part (o : inout [kept]) (w : [u8]) : unit
+  requires 0 < len o
+= let s : mutable = o.[0 .. 1] in s.[0] <- { at = w; n = 1 }
+
+(* Through two views, and one field of the element.
+   CHECK: error: 'twice' stores a value borrowed from 'w' in 'o'; say so
+*)
+let twice (o : inout mutable slab) (w : [u8]) : unit
+  requires 0 < len o.slot
+= let s : mutable = o.slot in
+  let t : mutable = s.[0 .. 1] in
+  t.[0].at <- w
+
+(* Through a call that says what it keeps.
+   CHECK: error: 'called' stores a value borrowed from 'w' in 'o'; say so
+*)
+let keep (s : borrowed(w) inout [kept]) (w : [u8]) : unit
+  requires 0 < len s
+= s.[0] <- { at = w; n = 1 }
+let called (o : inout mutable slab) (w : [u8]) : unit
+  requires 0 < len o.slot
+= let s : mutable = o.slot in keep s w
+
+(* CHECK: error: 'frame' stores in 'o' a value borrowed from 'm', which ends with 'frame'
+*)
+let frame (o : inout mutable slab) (x : u8) : unit
+  requires 0 < len o.slot
+= let m : [u8; 2] = [x; 2] in
+  let s : mutable = o.slot in
+  s.[0] <- { at = m; n = 1 }
+
+(* Said, or storing nothing that borrows. CHECK-NOT: error:
+*)
+let ok_said (o : borrowed(w) inout mutable slab) (w : [u8]) : unit
+  requires 0 < len o.slot
+= let s : mutable = o.slot in s.[0] <- { at = w; n = 1 }
+let ok_count (o : inout mutable slab) (n : u8) : unit
+  requires 0 < len o.slot
+= let s : mutable = o.slot in s.[0].n <- n
