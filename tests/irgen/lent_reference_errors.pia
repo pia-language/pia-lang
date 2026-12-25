@@ -1,0 +1,59 @@
+(* A function reference that is lent, as the code a session exports is
+   (Pia.Repl, ADR 0139), ends with its lender wherever it goes: through a
+   call, in a record, or out of an option (#1825).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let option = let (t : type) => type | None | Some of t
+let session = type { raw : u64 } @linear
+let step = type (x : u8) -> u8 ensures result <= x
+let holder = type { f : step }
+
+let c_one (s : u64) : step ensures true = extern "one"
+let c_find (s : u64) : option step ensures true = extern "find"
+let find (s : session) : borrowed(s) option step = c_find s.raw
+let one (s : session) : borrowed(s) step = c_one s.raw
+let finish (s : moved session) : unit = match s with | { raw } -> ()
+
+let wrap (f : step) : holder = { f = f }
+let keep (h : inout mutable holder) (f : step) : unit = h.f <- f
+
+(* CHECK: lent_reference_errors.pia:[[@LINE+4]]:54: error: 's' is lent to 'h', so it cannot be moved to 'finish' here
+*)
+let matched (s : moved session) (x : u8) : u8 =
+  match find s with
+  | Some f -> (let h : holder = { f = f } in (finish s; h.f x))
+  | None -> (finish s; 0)
+
+(* CHECK: lent_reference_errors.pia:[[@LINE+3]]:3: error: 'given' returns a value borrowed from 's'; say so in its result type, as in ': borrowed(s) step'
+*)
+let given (s : session) (d : step) : step =
+  match find s with | Some f -> f | None -> d
+
+(* CHECK: lent_reference_errors.pia:[[@LINE+4]]:10: error: 's' is lent to 'h', so it cannot be moved to 'finish' here
+*)
+let wrapped (s : moved session) (x : u8) : u8 =
+  let h = wrap (one s) in
+  finish s; h.f x
+
+(* CHECK: lent_reference_errors.pia:[[@LINE+5]]:10: error: 's' is lent to 'h', so it cannot be moved to 'finish' here
+*)
+let kept (s : moved session) (d : step) (x : u8) : u8 =
+  let h : mutable holder = { f = d } in
+  keep h (one s);
+  finish s; h.f x
+
+(* CHECK: lent_reference_errors.pia:[[@LINE+3]]:3: error: 'stored' stores a value borrowed from 's' in 'h'
+*)
+let stored (s : moved session) (h : inout mutable holder) : unit =
+  keep h (one s);
+  finish s
+
+(* A reference that is not lent, and one whose session outlives it.
+   CHECK-NOT: error:
+*)
+let fine (s : session) (d : step) (x : u8) : u8 =
+  let g = one s in
+  let h : mutable holder = { f = d } in
+  keep h g;
+  keep h d;
+  h.f (g x)

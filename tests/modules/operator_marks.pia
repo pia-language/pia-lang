@@ -1,0 +1,14 @@
+(* An operator on a type calls the function that defines it, as `=` calls
+   `eq_t` (#1791). So an interface marks an export that uses one as if it
+   called that function by name, itself or for a field, in a comparison
+   that @derive(eq) makes. The derive itself marks nothing `@one_task`.
+// RUN: piac --emit=interface -o %t %S/Inputs/operator_exports.pia
+// RUN: FileCheck %s < %t/Lib.Operators.Api.piai
+// CHECK: let direct : (x : t) -> (y : t) -> bool @trusted @one_task{{$}}
+// CHECK: let by_operator : (x : t) -> (y : t) -> bool @trusted @one_task{{$}}
+// CHECK: let differ : (x : t) -> (y : t) -> bool @trusted @one_task{{$}}
+// CHECK: let through_field : (x : outer) -> (y : outer) -> bool @trusted @one_task{{$}}
+// CHECK: let derived_call : (x : outer) -> (y : outer) -> bool @trusted @one_task{{$}}
+// CHECK: let less : (x : t) -> (y : t) -> bool{{$}}
+// CHECK: let more : (x : u8) -> (y : u8) -> bool{{$}}
+*)

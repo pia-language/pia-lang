@@ -1,0 +1,79 @@
+(* A type that implements a theory (ADR 0102, section 5). `@refines` names
+   the sort its values stand for and the function that says which value each
+   one is. Each of the theory's functions over the sort is implemented by a
+   function marked with it, which gets the commuting square as a
+   postcondition, and callers use it.
+// RUN: piac --verify --trust-report %s | FileCheck %s
+*)
+let theory Stack = sig
+  let sort stack
+  let spec empty : stack
+  let spec size : (s : stack) -> int
+  let spec top : (s : stack) -> u32
+  let spec push : (s : stack) -> (v : u32) -> stack
+  let axiom empty_size ensures size empty = 0
+  let axiom push_size (s : stack) (v : u32) ensures size (push s v) = size s + 1
+  let axiom push_top (s : stack) (v : u32) ensures top (push s v) = v
+  \ How deep a stack ever was: said of a stack, and kept by no code.
+  let spec peak : (s : stack) -> int @spec_only
+  let axiom peak_size (s : stack) ensures peak s >= size s
+end
+
+let summary = type { n : int; last : u32 }
+let model counts : Stack = struct
+  let sort stack = summary
+  let spec empty : summary = { n = 0; last = 0 }
+  let spec size (s : summary) : int = s.n
+  let spec top (s : summary) : u32 = s.last
+  let spec push (s : summary) (v : u32) : summary = { n = s.n + 1; last = v }
+  let spec peak (s : summary) : int = s.n
+end
+
+(* The code keeps a count and the last element, and the stack they are of
+   as a spec-only field. *)
+let tally = type { spec abs : Stack.stack; n : u32; last : u32 }
+  where int n = Stack.size abs
+  @refines(Stack.stack, view)
+let spec view (t : tally) : Stack.stack = t.abs
+
+let none () : tally @implements(Stack.empty)
+= { abs = Stack.empty; n = 0; last = 0 }
+
+(* A machine integer stands for the theory's `int`. *)
+let depth (t : tally) : u32 @implements(Stack.size) = t.n
+
+let peek (t : tally) : u32 @implements(Stack.top)
+  requires t.last = Stack.top t.abs
+= t.last
+
+(* One that updates its stack: over `old t` and the new `t`. *)
+let put (t : inout mutable tally) (v : u32) : unit @implements(Stack.push)
+  requires t.n < 1000
+  ensures t.last = Stack.top t.abs
+= t <- { abs = Stack.push t.abs v; n = t.n + 1; last = v }
+
+(* One that can fail: where it does not. It takes more than the theory's
+   function does, so its parameters are matched by name. *)
+let try_put (most : u32) (s : tally) (v : u32) : result tally u8
+  @implements(Stack.push)
+= if s.n >= most then Err 1
+  else Ok { abs = Stack.push s.abs v; n = s.n + 1; last = v }
+
+(* A client reasons through the theory. *)
+let twice (t : inout mutable tally) : u32
+  requires t.n < 100
+  ensures result = 7 && Stack.size (view t) = Stack.size (view (old t)) + 2
+= put t 3; put t 7; peek t
+
+(* CHECK: refines.pia:36:3: the theory 'Stack.stack' is refined by 'tally': 5 operations proved, 1 only specified
+   CHECK-NEXT: 'none' implements 'Stack.empty'
+   CHECK-NEXT: 'depth' implements 'Stack.size'
+   CHECK-NEXT: 'peek' implements 'Stack.top'
+   CHECK-NEXT: 'put' implements 'Stack.push'
+   CHECK-NEXT: 'try_put' implements 'Stack.push'
+   CHECK: 0 trusted items
+   CHECK: proved: 'none' implements 'Stack.empty'
+   CHECK: proved: 'put' implements 'Stack.push'
+   CHECK: proved: 'try_put' implements 'Stack.push'
+   CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)

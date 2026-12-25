@@ -1,0 +1,31 @@
+(* A type that refines a theory implements each of its functions, with
+   parameters that match (ADR 0102, section 5).
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+let theory Stack = sig
+  let sort stack
+  let spec empty : stack
+  let spec size : (s : stack) -> int
+  let spec push : (s : stack) -> (v : u32) -> stack
+  let axiom push_size (s : stack) (v : u32) ensures size (push s v) = size s + 1
+end
+let model counts : Stack = struct
+  let sort stack = int
+  let spec empty : int = 0
+  let spec size (s : int) : int = s
+  let spec push (s : int) (v : u32) : int = s + 1
+end
+let tally = type { spec abs : Stack.stack; n : u32 } @refines(Stack, view)
+let spec view (t : tally) : Stack.stack = t.abs
+let depth (t : tally) : u32 @implements(Stack.size)
+  requires int t.n = Stack.size t.abs
+= t.n
+(* CHECK: [[#@LINE+2]]:38: error: 'put' cannot implement 'Stack.push': it neither returns nor writes a 'stack'
+*)
+let put (t : tally) (v : u32) : unit @implements(Stack.push) = ()
+(* CHECK: [[#@LINE+2]]:50: error: 'more' cannot implement 'Stack.push': it takes 3 parameters where the theory's takes 2, so each of the theory's is matched by name, and it has no 's'
+*)
+let more (t : tally) (v : u32) (w : u32) : tally @implements(Stack.push) = t
+(* The type's own error comes once its functions are read.
+   CHECK: refines_missing.pia:18:54: error: 'tally' refines 'Stack.stack', and nothing implements 'Stack.empty': write a function of that name, mark one with '@implements(Stack.empty)', or, if it is there only to specify, mark it '@spec_only' in the theory
+*)

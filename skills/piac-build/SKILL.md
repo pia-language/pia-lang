@@ -76,7 +76,7 @@ An `extern` with no contract can only be called as `unsafe f x`, and nothing is 
 
 A buffer goes to C as a pointer to its first element. An `inout` or `out` scalar goes by address too, so `void c_bump(uint32_t *x)` is `let bump (x : inout mutable u32) : unit ensures x = old x + 1 = extern "c_bump"`, and what C wrote is the variable's value after the call.
 
-Two attributes after the return type change how the call is made. `@variadic(n)` is a C variadic function with `n` named parameters, such as `open`. `@deref` is a C function that returns a pointer to the integer result, which the call reads, such as `__errno_location`. POSIX is already declared, per target, in `Pia.Sys.Posix` (`lib/Pia/Sys/Posix.pia`): import its interface rather than writing externs.
+Three attributes after the return type say more about the C function. `@variadic(n)` is a C variadic function with `n` named parameters, such as `open`. `@deref` is a C function that returns a pointer to the integer result, which the call reads, such as `__errno_location`. `@threadsafe` says that calls of it may overlap, which a `spread` needs to reach it. POSIX is already declared, per target, in `Pia.Sys.Posix` (`lib/Pia/Sys/Posix.pia`): import its interface rather than writing externs.
 
 ## Modules
 
@@ -142,6 +142,7 @@ PIA_BUILDER_KEY=$(cat b.secret) pia-solve --signer=<key id> -o verdicts/ goals/ 
 piac --verify --proofs=verdicts/ f.pia     # take builder-signed proofs instead of solving (same proof flags as --emit=goals)
 PIA_BUILDER_KEY=$(cat b.secret) piac --emit=goals --signer=<key id> -o goals/ f.pia   # also a signed manifest
 piac --verify --goals=goals/ --proofs=verdicts/ f.pia   # goals with signed proofs are not even encoded
+piac --verify --core-file=f.core f.pia     # also list the module's operations and their goals; `pia-check f.core` then checks that no goal the contract rules ask for is missing
 piac --emit=goals --as-obj -o goals/ f.pia   # list goals as --emit=obj would, for: piac --emit=obj --goals=goals/ --proofs=verdicts/ ...
 piac --emit=goals --as-obj --goals=m/ --obj=f.o -o goals/ f.pia   # also compile the object now, pending its proofs (pia-cert check refuses it)
 piac --check-proofs f.o --goals=m/ --proofs=verdicts/ --report-from=pending.goals --report=f.goals -o checked.o   # seconds: every goal has a signed proof, so mark it checked; the report gets each goal's engine

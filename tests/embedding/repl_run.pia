@@ -1,0 +1,110 @@
+(* Pia.Repl from a Pia program (ADR 0139, section 6), linked with the library
+   that src/embed/pia.h declares: 0, or the number of the first step that went
+   wrong. *)
+import Pia.Repl.Repl as R
+import Pia.Core.Option.Optional
+
+let step = type (x : u8) -> (by : int{1..9}) -> u8
+  requires x > by
+  ensures result < x && (if by = 3 then result = 0 else true)
+
+let count = type (xs : [u8]) -> (v : u8) -> usize
+  requires len xs >= 1
+  ensures result <= len xs
+  ensures result = 0 ==> (forall i in 0 .. len xs. xs.[i] <> v)
+
+R.exports "down" step
+R.exports "count_of" count
+R.exports "missing" step
+
+R.submits "add_down" "let down (x : u8) (by : int{1..9}) : u8 requires x >= by ensures result <= x - by && (by = 3 ==> result = 0) = if by = 3 then 0 else x - by"
+R.submits "add_count" "let count_of (xs : [u8]) (v : u8) : usize ensures result <= len xs ensures result = 0 ==> (forall i in 0 .. len xs. xs.[i] <> v) = let n : mutable usize = 0 in for i in 0 .. len xs invariant n <= i invariant n = 0 ==> (forall j in 0 .. i. xs.[j] <> v) do if xs.[i] = v then n <- n + 1 done; n"
+R.submits "add_neither" "let neither (xs : [u8]) (v : u8) : usize ensures result <= len xs ensures result = 0 ==> (forall i in 0 .. len xs. xs.[i] <> v && xs.[i] <> 0) = let n : mutable usize = 0 in for i in 0 .. len xs invariant n <= i invariant n = 0 ==> (forall j in 0 .. i. xs.[j] <> v && xs.[j] <> 0) do if xs.[i] = v || xs.[i] = 0 then n <- n + 1 done; n"
+R.submits "add_wrong" "let wrong (x : u8) : u8 = x + 1"
+R.submits "add_more" "let more (x : u8) : u8 = x / 2"
+(* The first breaks what `step` promises, and the second keeps it. *)
+R.redefines "redefine_up" "let down (x : u8) (by : int{1..9}) : u8 requires x >= by ensures result = x = x"
+R.redefines "redefine_half" "let down (x : u8) (by : int{1..9}) : u8 ensures result = 0 = 0"
+
+let is_refused (r : moved R.receipt) : bool =
+  let v = R.verdict_of r in
+  R.discard r;
+  match v with | Refused -> true | _ -> false
+
+let is_over (r : moved R.receipt) : bool =
+  let v = R.verdict_of r in
+  R.discard r;
+  match v with | Over_limit -> true | _ -> false
+
+(* What the session's functions give through their references. *)
+let calls (s : R.session) : i32 =
+  match down s with
+  | None -> 4
+  | Some f ->
+    (let xs : [u8; 4] = [7; 1; 7; 3] in
+     match count_of s with
+     | None -> 5
+     | Some g ->
+       if f 10 4 <> 6 then 6
+       else if f 10 3 <> 0 then 7
+       else if g xs 7 <> 2 then 8
+       else 0)
+
+(* A reference follows the definition that a cell replaces, and the session
+   refuses one that would break its contract. *)
+let replaced (s : R.session) : i32 =
+  match down s with
+  | None -> 9
+  | Some f ->
+    if (is_refused (redefine_up s)) = false then 10
+    else if f 10 4 <> 6 then 11
+    else if (R.installed (redefine_half s)) = false then 12
+    else if f 10 4 <> 0 then 13
+    else 0
+
+(* A fork has what its parent had, and neither sees what the other adds. *)
+let forked (s : R.session) : i32 =
+  match R.fork s with
+  | None -> 14
+  | Some t ->
+    (let added = R.installed (add_more t) in
+     let code = (match down t with | None -> 15 | Some f -> if f 10 3 = 0 then 0 else 16) in
+     let again = R.installed (add_more s) in
+     R.limit_session t Work 1;
+     let over = is_over (add_neither t) in
+     R.finish t;
+     if added = false then 17 else if again = false then 18 else if over = false then 19 else code)
+
+let session_steps (s : R.session) : i32 =
+  if (R.installed (add_down s)) = false then 1
+  else if (is_refused (add_wrong s)) = false then 2
+  else if (R.installed (add_count s)) = false then 3
+  else if (is_refused (check_missing s)) = false then 20
+  else if (R.installed (check_down s)) = false then 21
+  else
+    (let r = add_wrong s in
+     let said : mutable [u8; 64] = zeros in
+     let size = R.text r said in
+     let work = R.work r in
+     R.discard r;
+     if size <= 64 || said.[0] = 0 then 22
+     else
+       (let a = calls s in
+        if a <> 0 then a
+        else
+          (let b = forked s in
+           if b <> 0 then b else replaced s)))
+
+let main () : i32 =
+  match R.options_new with
+  | None -> 30
+  | Some o ->
+    (R.set_limit o Deadline_ms 60000;
+     let made = R.start o in
+     R.options_free o;
+     match made with
+     | None -> 31
+     | Some s ->
+       (let code = session_steps s in
+        R.finish s;
+        code))

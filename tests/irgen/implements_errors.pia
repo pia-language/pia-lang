@@ -1,0 +1,31 @@
+(* What `@implements` refuses of a function (ADR 0102, section 5).
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+let theory Stack = sig
+  let sort stack
+  let spec empty : stack
+  let spec size : (s : stack) -> int
+  let spec push : (s : stack) -> (v : u32) -> stack
+  let axiom push_size (s : stack) (v : u32) ensures size (push s v) = size s + 1
+end
+let model counts : Stack = struct
+  let sort stack = int
+  let spec empty : int = 0
+  let spec size (s : int) : int = s
+  let spec push (s : int) (v : u32) : int = s + 1
+end
+let tally = type { spec abs : Stack.stack; n : u32 } @refines(Stack, view)
+let spec view (t : tally) : Stack.stack = t.abs
+
+(* CHECK: [[#@LINE+2]]:23: error: @implements takes a theory's function, as in '@implements(Stack.push)'
+*)
+let f (x : u32) : u32 @implements(size) = x
+(* CHECK: [[#@LINE+2]]:23: error: 'Stack.pop' is not an abstract function of a theory in this program
+*)
+let g (x : u32) : u32 @implements(Stack.pop) = x
+(* CHECK: [[#@LINE+2]]:23: error: 'h' cannot implement 'Stack.size', since it takes and returns no type that refines a sort of it; mark the type, as in '@refines(Stack.stack, view)'
+*)
+let h (x : u32) : u32 @implements(Stack.size) = x
+(* CHECK: [[#@LINE+2]]:30: error: 'i' does not run, so it cannot implement 'Stack.size'
+*)
+let spec i (t : tally) : int @implements(Stack.size) = Stack.size t.abs

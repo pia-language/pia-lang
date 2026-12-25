@@ -21,3 +21,11 @@ cc_library(
         "@llvm-project//llvm:Support",
     ],
 )
+
+# What lib/Pia/Repl.pia calls.
+cc_library(
+    name = "from_pia",
+    srcs = ["FromPia.cpp"],
+    visibility = ["//visibility:public"],
+    deps = [":embed"],
+)

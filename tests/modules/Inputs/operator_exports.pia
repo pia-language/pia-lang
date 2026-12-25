@@ -1,0 +1,34 @@
+(* The module tests/modules/operator_marks.pia checks the interface of. *)
+module Lib.Operators : Api
+
+interface Api = sig
+  let t = type { a : u8 }
+  let outer = type { f : t; g : u8 }
+  let plain = type { a : u8 }
+  let direct : (x : t) -> (y : t) -> bool
+  let by_operator : (x : t) -> (y : t) -> bool
+  let differ : (x : t) -> (y : t) -> bool
+  let through_field : (x : outer) -> (y : outer) -> bool
+  let derived_call : (x : outer) -> (y : outer) -> bool
+  let less : (x : t) -> (y : t) -> bool
+  let more : (x : u8) -> (y : u8) -> bool
+end
+
+let c_rand () : i32 ensures true = extern "rand"
+
+let t = type { a : u8 }
+let eq_t (x : t) (y : t) : bool ensures result <==> x.a = y.a
+= let r = c_rand in x.a = y.a || r < r
+let lt_t (x : t) (y : t) : bool = x.a > y.a
+let outer = type { f : t; g : u8 } @derive(eq)
+let plain = type { a : u8 } @derive(eq)
+
+let direct (x : t) (y : t) : bool = eq_t x y
+let by_operator (x : t) (y : t) : bool = x = y
+let differ (x : t) (y : t) : bool = x <> y
+let through_field (x : outer) (y : outer) : bool = x = y
+let derived_call (x : outer) (y : outer) : bool = eq_outer x y
+
+(* `<` calls lt_t, which calls nothing foreign. *)
+let less (x : t) (y : t) : bool = x < y
+let more (x : u8) (y : u8) : bool = x > y

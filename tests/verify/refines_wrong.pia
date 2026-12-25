@@ -1,0 +1,41 @@
+(* A function that does not do what the theory's does fails with a
+   counterexample in the theory's model, at once (ADR 0102, section 5,
+   #1732): over the axioms alone it has none that the solver finds.
+// RUN: not piac --verify --solver-rlimit=20000000 %s | FileCheck %s
+*)
+let theory Stack = sig
+  let sort stack
+  let spec empty : stack
+  let spec size : (s : stack) -> int
+  let spec push : (s : stack) -> (v : u32) -> stack
+  let axiom empty_size ensures size empty = 0
+  let axiom push_size (s : stack) (v : u32) ensures size (push s v) = size s + 1
+end
+
+let model counts : Stack = struct
+  let sort stack = int
+  let spec empty : int = 0
+  let spec size (s : int) : int = s
+  let spec push (s : int) (v : u32) : int = s + 1
+end
+
+let tally = type { spec abs : Stack.stack; n : u32 }
+  where int n = Stack.size abs
+  @refines(Stack, view)
+let spec view (t : tally) : Stack.stack = t.abs
+
+let none () : tally @implements(Stack.empty) = { abs = Stack.empty; n = 0 }
+
+(* It stops counting at 3. *)
+let depth (t : tally) : u32 @implements(Stack.size)
+= if t.n > 3 then 3 else t.n
+
+(* It forgets the push. *)
+let put (t : inout mutable tally) (v : u32) : unit @implements(Stack.push) = ()
+
+(* CHECK: refines_wrong.pia:30:29: failed: 'depth' implements 'Stack.size'
+   CHECK-NEXT: counterexample in the model 'counts': t.abs = [[N:[0-9]+]], t.n = [[N]]
+   CHECK: refines_wrong.pia:34:52: failed: 'put' implements 'Stack.push'
+   CHECK-NEXT: counterexample in the model 'counts':
+   CHECK: {{[0-9]+}} proved, 2 failed, 0 skipped
+*)

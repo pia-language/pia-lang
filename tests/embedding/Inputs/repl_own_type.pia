@@ -1,0 +1,7 @@
+import Pia.Repl.Repl as R
+import Pia.Core.Option.Optional
+
+let point = type { x : u8; y : u8 }
+let step = type (p : point) -> u8
+
+R.exports "first" step

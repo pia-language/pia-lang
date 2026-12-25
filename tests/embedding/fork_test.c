@@ -48,10 +48,9 @@ static fn export_at(int line, pia_session *s, const char *text) {
 }
 #define exported(s, text) export_at(__LINE__, s, text)
 
-static const char *mid =
-    "let mid (a : u32) (b : u32) (c : u32) : u32 "
-    "requires a < 1000 && b < 1000 && c < 1000 "
-    "ensures result <= 1000000 = (a * b + b * c) / 2";
+static const char *mid = "let mid (a : u32) (b : u32) (c : u32) : u32 "
+                         "requires a < 1000 && b < 1000 && c < 1000 "
+                         "ensures result <= 1000000 = (a * b + b * c) / 2";
 
 static void *query(void *arg) {
   pia_session *s = NULL;
@@ -63,8 +62,7 @@ static void *query(void *arg) {
     return NULL;
   cell(s, "let q (x : u32) : u32 requires x < 1000 = mid x 2 x + total",
        PIA_REFUSED);
-  cell(s, "let q (x : u32) : u32 requires x < 1000 = mid x 2 x",
-       PIA_INSTALLED);
+  cell(s, "let q (x : u32) : u32 requires x < 1000 = mid x 2 x", PIA_INSTALLED);
   fn q = exported(s, "let q (x : u32) : u32 requires x < 1000");
   CHECK(q && q(21) == 42);
   pia_session_free(s);
@@ -78,9 +76,10 @@ int main(void) {
   uint64_t work = cell(s, mid, PIA_INSTALLED);
   CHECK(work > 0);
   cell(s, "let total : mutable u32 = 0", PIA_INSTALLED);
-  cell(s, "let step (n : u32) : u32 = "
-          "total <- (if total < 4000000 && n < 10 then total + n else 0); "
-          "total",
+  cell(s,
+       "let step (n : u32) : u32 = "
+       "total <- (if total < 4000000 && n < 10 then total + n else 0); "
+       "total",
        PIA_INSTALLED);
   fn step = exported(s, "let step (n : u32) : u32");
   if (!step)

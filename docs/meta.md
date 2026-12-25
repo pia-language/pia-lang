@@ -274,7 +274,7 @@ The goal is the lemma, as written, before its operators expand:
 | `params g` | its parameters' names, as strings; of a concept, its type parameters |
 | `name g` | the lemma's name |
 | `children x` | the parts of the syntax `x`, as a list: an operator's two operands, a call's function and arguments, an `if`'s condition and branches |
-| `op x` | an operator's spelling (`"&&"`), the name a call applies, a name's text, or `""` |
+| `op x` | an operator's spelling (`"&&"`), the name a call applies, a name's text, a quantifier's word, the name it binds, a parameter's modifiers (`"inout mutable"`), or `""` |
 | `make_call f args` | the call of `f` (a name, as a string or syntax) on the list `args` (syntax, or strings for names) |
 
 A step is an expression: a lemma call, an `assert`, an `if` for a case split, or a call or `assert` that instantiates a quantified fact at particular arguments. `` `( fuel 4 ) `` is a hint rather than code: it puts `@fuel(4)` on the lemma. A tactic that returns an item or a value that is not syntax is an error.
