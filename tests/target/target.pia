@@ -1,0 +1,36 @@
+(* What piac holds of the machine it compiles for (src/irgen/Target.pia,
+   ADR 0049), for target_test.c to compare with what the machine says of
+   itself (ADR 0102, section 7). *)
+module Machine : Model
+
+interface Model @abi(c) = sig
+  let ptr_bits : () -> usize
+  let little_endian : () -> bool
+  let max_align : () -> usize
+  let page_size : () -> usize
+  let cache_line : () -> usize
+  let vector_bits : () -> usize
+  let rmw_flags : () -> bool
+  let store_releases : () -> bool
+  let load_acquires : () -> bool
+  let masked_bits : () -> usize
+  let l1d_bytes : () -> usize
+  let l2_bytes : () -> usize
+  let heap_bytes : () -> usize
+  let rope_shift : () -> usize
+end
+
+let ptr_bits () : usize = Target.ptr_bits
+let little_endian () : bool = Target.little_endian
+let max_align () : usize = Target.max_align
+let page_size () : usize = Target.page_size
+let cache_line () : usize = Target.cache_line
+let vector_bits () : usize = Target.vector_bits
+let rmw_flags () : bool = Target.rmw_flags
+let store_releases () : bool = Target.store_releases
+let load_acquires () : bool = Target.load_acquires
+let masked_bits () : usize = Target.masked_bits
+let l1d_bytes () : usize = Target.l1d_bytes
+let l2_bytes () : usize = Target.l2_bytes
+let heap_bytes () : usize = Target.heap_bytes
+let rope_shift () : usize = Target.rope_shift

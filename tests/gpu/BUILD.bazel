@@ -143,7 +143,11 @@ cc_test(
         "float_litmus_test.c",
         ":float_litmus",
     ],
+    # It measures the GPU and its driver, which Bazel does not see, so it runs
+    # every time and not only when its inputs change (ADR 0102, section 7).
     tags = [
+        "external",
+        "no-cache",
         "requires-gpu",
         "requires-metal",
     ],
