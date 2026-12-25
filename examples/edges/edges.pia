@@ -57,7 +57,8 @@ let blur_row (src : [u8]) (w : usize{3..}) (r : usize) (dst : inout mutable [u8]
   : unit
   requires len dst = len src && w <= r && r + w + w <= len src
 =
-  for x in 1..w - 1 do
+  let last : usize = w - 1 in
+  for x in 1..last do
     assert x + 1 < w;
     assert r + x + 1 < r + w;
     dst.[r + x] <- mean_at src w (r + x)
@@ -107,7 +108,8 @@ let sobel_row (src : [u8]) (w : usize{3..}) (r : usize) (dst : inout mutable [u8
   : unit
   requires len dst = len src && w <= r && r + w + w <= len src
 =
-  for x in 1..w - 1 do
+  let last : usize = w - 1 in
+  for x in 1..last do
     assert x + 1 < w;
     assert r + x + 1 < r + w;
     dst.[r + x] <- strength_at src w (r + x)
