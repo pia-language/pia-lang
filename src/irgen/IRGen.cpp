@@ -22532,9 +22532,8 @@ class Gen {
     if (g->kind == NodeKind::Instantiate && !g->kids.empty())
       g = g->kids[0].get();
     return g->kind == NodeKind::Name &&
-           llvm::any_of(overloadSet(g->text), [&](const sema::FuncSig *s) {
-             return passesOn(*s);
-           });
+           llvm::any_of(overloadSet(g->text),
+                        [&](const sema::FuncSig *s) { return passesOn(*s); });
   }
 
   // `b` was bound to, or its elements were given, a value that views `v`.
@@ -22843,8 +22842,8 @@ class Gen {
   // A lender forgetLoans follows.
   struct LoanWork {
     BindingPtr lender;
-    bool any;   // its loans are forgotten whatever they view it as
-    bool held;  // it was reached through storage held without a loan
+    bool any;  // its loans are forgotten whatever they view it as
+    bool held; // it was reached through storage held without a loan
   };
 
   void forgetLoans(Location l, const BindingPtr &lender, Type elem,
