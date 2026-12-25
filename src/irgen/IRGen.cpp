@@ -9238,11 +9238,11 @@ class Gen {
     if (from.empty())
       return "";
     std::string q = cat(from, ".", f.text);
-    auto hof = findHof(q);
-    if (overloadSet(q).empty() && hof == hofs_.end())
+    bool object = n.flags == kAppliesObject;
+    if (overloadSet(q).empty() && (object || findHof(q) == hofs_.end()))
       return "";
     std::vector<sema::FuncSig *> here = overloadSet(f.text);
-    if (auto h = findHof(f.text); h != hofs_.end())
+    if (auto h = findHof(f.text); !object && h != hofs_.end())
       for (sema::FuncSig &sig : h->second)
         here.push_back(&sig);
     if (mayTakeFirst(here, rt))
@@ -9448,6 +9448,7 @@ class Gen {
       if (BindingPtr g = lookup(fn.text);
           mlir::isa<RecordType>(g->type) && !overloadSet("apply").empty()) {
         auto call = syntax::makeNode(NodeKind::Apply, n.loc);
+        call->flags = kAppliesObject;
         call->add(syntax::makeNode(NodeKind::Name, fn.loc, "apply"));
         for (const NodePtr &k : n.kids) call->add(syntax::clone(*k));
         return genApply(*keep(std::move(call)), expected);
@@ -9469,7 +9470,8 @@ class Gen {
       // In code from another module, its higher-order functions by their
       // own names, as its other functions are found (ADR 0039, section 6;
       // #257).
-      if (auto h = findHof(fn.text); h != hofs_.end()) {
+      if (auto h = findHof(fn.text);
+          h != hofs_.end() && n.flags != kAppliesObject) {
         std::vector<const Node *> args;
         for (size_t i = 1; i < n.kids.size(); ++i)
           args.push_back(n.kids[i].get());
@@ -12015,6 +12017,7 @@ class Gen {
     auto item = syntax::makeNode(NodeKind::LetItem, at, symbol);
     Node *params = item->add(syntax::makeNode(NodeKind::Params, at));
     auto call = syntax::makeNode(NodeKind::Apply, at);
+    call->flags = kAppliesObject;
     call->add(syntax::makeNode(NodeKind::Name, at, "apply"));
     for (size_t i = 0; i < apParams.size(); ++i) {
       std::string pname = i == 0 ? ap.params[0].name
@@ -12056,14 +12059,23 @@ class Gen {
     });
   }
 
+  // The flag of a call `apply g x` made from `g x`, for a function object
+  // `g`, or for a concept's requirement: it means the object's own `apply`,
+  // or the requirement, never a higher-order function the program gives the
+  // same name (#1833).
+  static constexpr const char *kAppliesObject = "object";
+
   static void applyThrough(Node &root, const std::string &p,
                            const std::string &via) {
     syntax::preorder(root, [&](Node &n) {
       if (n.kind == NodeKind::Apply && !n.kids.empty() &&
           n.kids[0]->kind == NodeKind::Name && n.kids[0]->text == p &&
-          n.kids[0]->flags.empty())
+          n.kids[0]->flags.empty()) {
         n.kids.insert(n.kids.begin(),
                       syntax::makeNode(NodeKind::Name, n.kids[0]->loc, via));
+        if (via == "apply")
+          n.flags = kAppliesObject;
+      }
       return true;
     });
   }
@@ -12326,6 +12338,11 @@ class Gen {
     // types clash with the types of the named arguments does not fit.
     std::vector<sema::FuncSig *> values;
     for (sema::FuncSig *sig : overloadSet(name)) {
+      // A closure's `apply` is not one the program wrote, so its own
+      // higher-order `apply` is what `apply c x` names.
+      if (!viableHofs.empty() &&
+          llvm::StringRef(sig->name).starts_with("apply["))
+        continue;
       std::string label =
           sig->isGeneric()
               ? cat("the generic '", name, "' at line ", sig->item->loc.line)
@@ -12723,7 +12740,11 @@ class Gen {
             set.size() == 1)
           counted[p.text] = set[0]->source();
     }
-    std::string key = cat(hof.name, "[", llvm::join(symbols, ", "), "]");
+    // A specialisation of the program's own `apply` at a closure must not
+    // take the name of the closure's, `apply[lambda@f.pia:12:9]` (#1833).
+    std::string key =
+        cat(hof.name == "apply" && !objects.empty() ? "apply#own" : hof.name,
+            "[", llvm::join(symbols, ", "), "]");
     auto it = sigs_.find(key);
     if (it == sigs_.end()) {
       NodePtr item = syntax::clone(*hof.item);
@@ -15015,6 +15036,7 @@ class Gen {
     std::map<std::string, std::string> rename;
     auto params = syntax::makeNode(NodeKind::Params, at);
     auto call = syntax::makeNode(NodeKind::Apply, at);
+    call->flags = kAppliesObject;
     call->add(syntax::makeNode(NodeKind::Name, at, req.text));
     const Node *cur = req.kids[0]->kids[1].get();
     for (size_t i = 0; i < names.size(); ++i, cur = cur->kids[1].get()) {
@@ -15092,6 +15114,7 @@ class Gen {
     std::map<std::string, std::string> rename;
     auto params = syntax::makeNode(NodeKind::Params, at);
     auto call = syntax::makeNode(NodeKind::Apply, at);
+    call->flags = kAppliesObject;
     call->add(syntax::makeNode(NodeKind::Name, at, req.text));
     const Node *cur = req.kids[0]->kids[1].get();
     for (size_t i = 0; i < names.size(); ++i, cur = cur->kids[1].get()) {
@@ -16871,6 +16894,7 @@ class Gen {
     item->flags = "axiom theory";
     Node *params = item->add(syntax::makeNode(NodeKind::Params, at));
     auto call = syntax::makeNode(NodeKind::Apply, at);
+    call->flags = kAppliesObject;
     call->add(syntax::makeNode(NodeKind::Name, at, req.text));
     const Node *cur = req.kids[0]->kids[1].get();
     std::vector<std::string> names;
@@ -28302,6 +28326,7 @@ class Gen {
     // stage (ADR 0105, section 5): applied through its `apply`.
     if (!ft && applyFor(f->type, n.kids.size() - 1)) {
       auto call = syntax::makeNode(NodeKind::Apply, n.loc);
+      call->flags = kAppliesObject;
       call->add(syntax::makeNode(NodeKind::Name, fn.loc, "apply"));
       call->add(syntax::clone(fn));
       for (size_t i = 1; i < n.kids.size(); ++i)
