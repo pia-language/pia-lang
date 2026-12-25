@@ -963,6 +963,11 @@ class Gen {
     if (lookup(name)) what = "a local of the same name";
     else if (ownFunction(name))
       what = cat("the function '", name, "'");
+    // The program's own constants and types are not in scope in imported
+    // code, whose module names its own with their path.
+    else if (!adlModule_.empty() && adlModule_ != moduleName_ &&
+             !types_.builtin(name) && !sema::isCoreBuiltin(name))
+      return true;
     else if (consts_.count(name))
       what = cat("the constant '", name, "'");
     else if (embeds_.count(name))

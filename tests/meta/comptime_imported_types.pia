@@ -1,0 +1,20 @@
+(* A compile-time call beside an import whose functions take the module's
+   own types (#1718). The program compiled for the call keeps the imported
+   functions, so it keeps the types they name, though `two` uses neither.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/Inputs/typed_module.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+*)
+import Shop.Api
+
+let two (x : u8) : u8 = 2
+
+let meta constant (name : string) (v : int) : item = `( let $name : u8 = $v )
+
+constant "c" (two 1)
+
+let check () : unit ensures c = 2 = ()
+
+(*
+// CHECK: proved: the postcondition holds
+// CHECK: 1 proved, 0 failed, 0 skipped
+*)
