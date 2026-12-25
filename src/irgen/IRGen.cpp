@@ -1,5 +1,6 @@
 #include "irgen/IRGen.h"
 #include "irgen/Boxes.h"
+#include "irgen/Generators.h"
 #include "irgen/Memory.h"
 #include "irgen/Refinements.h"
 #include "irgen/Regions.h"
@@ -41,6 +42,7 @@
 #include "syntax/Init.h"
 #include "syntax/Interfaces.h"
 #include "syntax/Parser.h"
+#include "transforms/Generators.h"
 #include "transforms/ScalarizeRecords.h"
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/DenseSet.h"
@@ -106,6 +108,9 @@ struct Binding {
   // checked against it, and what a result that names another lender holds:
   // the other checks skip it.
   bool selfLent = false;
+  // The sequence a generator's body yields (Generators.h). It is only for the
+  // proof, so a write into it writes nothing that it is lent from.
+  bool isSequence = false;
   // Whether it is one of a parameter this function may write or was given to
   // keep. A value that holds only this loan names nothing of this function's
   // that a write to the parameter could be checked against (`onlyOwnLoans`).
@@ -466,6 +471,8 @@ class Gen {
     for (auto &[symbol, sig] : sigs_) {
       symbolOf[sig.item] = symbol;
       if (sig.adapter.empty()) overloads_[sig.source()].push_back(symbol);
+      if (frameFunction(sig))
+        overloads_[cat("#", sig.source())].push_back(symbol);
     }
     // `Function`, the concept of function values (ADR 0044, section 4),
     // comes with the language, unless the program brings its own.
@@ -547,6 +554,7 @@ class Gen {
     }
     if (diags_.hasErrors()) return nullptr;
     checkOneTask(program);
+    checkGenerators(program);
     resolveCosts();
     resolveStacks();
     if (diags_.hasErrors())
@@ -1027,12 +1035,24 @@ class Gen {
     return b;
   }
 
+  // Whether `sig` is one piac declared over a generator's frame.
+  static bool frameFunction(const sema::FuncSig &sig) {
+    return sig.item &&
+           llvm::StringRef(sig.item->flags).contains(irgen::kFrameFunction);
+  }
+
   // Whether `name` is a function a binding may not reuse: in code from
   // another module, one of that module's (#870), since the importer's own
   // names are not in scope where the code was written.
   bool ownFunction(const std::string &name) {
-    if (adlModule_.empty() || name.find('.') != std::string::npos)
-      return overloads_.count(name);
+    if (adlModule_.empty() || name.find('.') != std::string::npos) {
+      auto it = overloads_.find(name);
+      return it != overloads_.end() &&
+             !llvm::all_of(it->second, [&](const std::string &symbol) {
+               auto s = sigs_.find(symbol);
+               return s != sigs_.end() && frameFunction(s->second);
+             });
+    }
     return overloads_.count(cat(adlModule_, ".", name));
   }
 
@@ -1337,6 +1357,14 @@ class Gen {
   void setValues(const std::vector<BindingPtr> &bs, mlir::ValueRange vs) {
     for (size_t i = 0; i < bs.size(); ++i) {
       bs[i]->value = vs[i];
+      // MLIR gives a loop's argument the place of its first value, whose
+      // name is another local's in `let m : mutable t = n`.
+      if (auto a = mlir::dyn_cast<mlir::BlockArgument>(vs[i]);
+          a && options_.debugNames &&
+          !mlir::isa_and_nonnull<mlir::func::FuncOp>(
+              a.getOwner()->getParentOp()))
+        if (auto at = a.getLoc()->findInstanceOf<mlir::FileLineColLoc>())
+          a.setLoc(at);
       debugName(vs[i], bs[i]->name, bs[i]->type);
     }
   }
@@ -1374,10 +1402,37 @@ class Gen {
   // a `let`'s value.
   void debugName(Value v, llvm::StringRef name, Type t,
                  const Node *where = nullptr, const Node *init = nullptr) {
-    if (!options_.debugNames || contract_ || ghost_ || !v || !t ||
-        name.empty() || name.starts_with("__") ||
-        name.find_first_of("#$ ") != llvm::StringRef::npos)
+    if (!options_.debugNames || contract_ || ghost_ || !v || !t)
       return;
+    std::string shown = debugShown(name);
+    if (shown.empty())
+      return;
+    // A constant is no op once lowered, so it is computed nowhere.
+    bool here = computedHere(v) && !v.getDefiningOp<ConstantOp>();
+    mlir::DictionaryAttr about = debugMeta(t);
+    if (options_.debugPlaces && !here)
+      debugPlace(v, shown, about, where ? loc(*where) : lineOf(v.getLoc()));
+    else if (options_.debugSets && where && !here)
+      debugSet(v, shown, about, t, init ? *init : *where, /*kills=*/!init);
+    else
+      debugPiece(v, shown, about, t);
+  }
+
+  // The name a debugger shows local `name` by, or "" for one that only
+  // piac knows of. The generator that `for y in g` walks is a copy of `g`
+  // in a hidden local, shown as `y$gen`, or `walk$gen` for a pattern, which no
+  // Pia name can be and both gdb and lldb can read.
+  std::string debugShown(llvm::StringRef name) const {
+    if (auto it = debugWalks_.find(name.str()); it != debugWalks_.end())
+      return it->second;
+    if (name.empty() || name.starts_with("__") || name == kYieldedLength ||
+        name == "yielded" || name.find_first_of("#$ ") != llvm::StringRef::npos)
+      return "";
+    return name.str();
+  }
+
+  // What the debugger is told of a local of type `t`.
+  mlir::DictionaryAttr debugMeta(Type t) {
     llvm::SmallVector<mlir::NamedAttribute> meta{
         b_.getNamedAttr("type", mlir::TypeAttr::get(t)),
         b_.getNamedAttr("name", b_.getStringAttr(sema::typeName(t)))};
@@ -1390,15 +1445,29 @@ class Gen {
     if (const sema::TypeResolver::TypeLowering *tl = typeLowering(t);
         tl && tl->vector)
       meta.push_back(b_.getNamedAttr("vector", b_.getStringAttr(tl->field)));
-    // A constant is no op once lowered, so it is computed nowhere.
-    bool here = computedHere(v) && !v.getDefiningOp<ConstantOp>();
-    mlir::DictionaryAttr about = b_.getDictionaryAttr(meta);
-    if (options_.debugPlaces && !here)
-      debugPlace(v, name, about, where ? loc(*where) : lineOf(v.getLoc()));
-    else if (options_.debugSets && where && !here)
-      debugSet(v, name, about, t, init ? *init : *where, /*kills=*/!init);
-    else
-      debugPiece(v, name.str(), about, t);
+    return b_.getDictionaryAttr(meta);
+  }
+
+  // At a `yield` (#77): the value each local in scope holds. A value's own
+  // name does not say, since `let old = n in n <- n + 1` leaves it both.
+  void debugYield(const Node &n) {
+    if (!options_.debugNames || contract_ || ghost_)
+      return;
+    for (const auto &scope : scopes_)
+      for (const auto &[name, x] : scope) {
+        if (!x || x->isParam || x->spec || !x->value || !x->type ||
+            moved_.count(x) || holdsBuffer(x->type))
+          continue;
+        std::string shown = debugShown(name);
+        if (shown.empty())
+          continue;
+        auto held = create<DebugLocalOp>(
+            mlir::NameLoc::get(
+                b_.getStringAttr(shown),
+                mlir::FusedLoc::get(&ctx_, {loc(n)}, debugMeta(x->type))),
+            mlir::ValueRange{x->value});
+        held->setAttr("pia.at_yield", b_.getUnitAttr());
+      }
   }
 
   // Optimised, an op of its own would change what MLIR's passes do, so what
@@ -2875,8 +2944,19 @@ class Gen {
     // A box's pack and calls (ADR 0046, the cache-line amendment): their
     // bodies are the box's own ops, and callers see only their contracts,
     // which the use check at widen justifies.
-    if (boxOp(item).kind != BoxOp::None)
+    // So are a generator's frame and its steps (#77), which the proof of
+    // its body justifies.
+    if (boxOp(item).kind != BoxOp::None || generatorOf(item))
       fn->setAttr("pia.proxy", b_.getUnitAttr());
+    // An imported generator was proved by its own module.
+    else if ((hasFlag(item, "generator_body") ||
+              hasFlag(item, irgen::kFrameFunction)) &&
+             !hasFlag(item, "spec") && !fromModule(item).empty())
+      fn->setAttr("pia.generic_imported", b_.getUnitAttr());
+    // The sequence a generator yields, which only its proof has.
+    if (llvm::StringRef(item.flags).contains("generator_body") &&
+        !sig.params.empty())
+      fn.setArgAttr(sig.params.size() - 1, "pia.sequence", b_.getUnitAttr());
     if (references_.count(sig.name))
       fn->setAttr("pia.reference", b_.getUnitAttr());
     if (auto e = exports_.find(sig.name); e != exports_.end()) {
@@ -2898,6 +2978,11 @@ class Gen {
     // codegen may pass by reference instead (codegen/ByReference.h).
     for (size_t i : threaded(sig))
       fn.setArgAttr(i, "pia.threaded", b_.getUnitAttr());
+    // A generator writes to nothing it borrows, so stepping its frame leaves
+    // the slices in it as they are (#77).
+    for (size_t i = 0; i < sig.params.size(); ++i)
+      if (isFrame(sig.params[i].type))
+        fn.setArgAttr(i, "pia.stores_nothing", b_.getUnitAttr());
     for (size_t i = 0; i < sig.params.size(); ++i) {
       if (!sig.params[i].modifiers.empty())
         fn.setArgAttr(i, PiaDialect::getModifiersAttrName(),
@@ -3669,6 +3754,16 @@ class Gen {
                      "'= extern \"symbol\"'");
       return;
     }
+    // A generator's frame keeps what it yielded last, and each walk reads
+    // it from there, so it is no one's to move or to drop.
+    if (!isSpec && hasFlag(item, irgen::kFrameFunction) && sig.result &&
+        (isLinear(sig.result) || hasDrop(sig.result))) {
+      fail(item, cat("a generator cannot yield '", typeName(sig.result),
+                     "', which has one owner: its frame keeps each value until "
+                     "the next step, and may be copied; yield what the walk "
+                     "needs to make one"));
+      return;
+    }
     // A function with `@owns(buf, owner, b)` checks every access to `buf`
     // as a spread iteration `b` would (ADR 0060).
     if (!owns_.empty() && !footprintScope(item))
@@ -3686,9 +3781,10 @@ class Gen {
              : envReferences_.count(sig.name)
                  ? genEnvReferenceCall(bodyNode, sig, entry)
              : box.kind != BoxOp::None ? genBoxOp(bodyNode, box, sig, entry)
-             : isExtern ? genForeign(bodyNode, foreign, sig, entry)
-             : isSpec   ? genSpecBody(bodyNode, sig.result)
-                        : genExpr(*bodyPtr, sig.result);
+             : generatorOf(item) ? genGeneratorOp(bodyNode, item, sig, entry)
+             : isExtern          ? genForeign(bodyNode, foreign, sig, entry)
+             : isSpec            ? genSpecBody(bodyNode, sig.result)
+                                 : genExpr(*bodyPtr, sig.result);
     // A function with a footprint keeps to it however it reaches its
     // buffers (#1688).
     if (body && spread_ && spread_->footprint &&
@@ -3708,6 +3804,15 @@ class Gen {
           continue;
         bool state = p.isStatic || (options_.moduleState &&
                                     options_.moduleState->states.count(p.name));
+        if (b->isSequence)
+          for (const BindingPtr &l : lendersBehind(b->lenders))
+            if (l->frame && l != b) {
+              fail(bodyNode,
+                   cat("this generator yields a slice of '", l->name,
+                       "', which ends when the generator is left; yield a "
+                       "slice of a parameter, or the elements themselves"));
+              return;
+            }
         for (const BindingPtr &l : b->lenders) {
           if (!l->frame || l == b)
             continue;
@@ -3753,6 +3858,9 @@ class Gen {
           // allocator's heap after an inout call on `m.bytes`, is lent
           // from that record, which it cannot outlive.
           if (l == b || l == b->selfLoan)
+            continue;
+          // The frame is lent from what the generator's items are.
+          if (b->isSequence && lentByParams(l))
             continue;
           if (l->region && !l->regionOf.empty() && l->regionOf != p.name) {
             fail(bodyNode, cat("'", name, "' stores in '", b->name,
@@ -3828,7 +3936,8 @@ class Gen {
         if (l->selfLent && sig.resultLender.empty() &&
             sig.resultRegions.empty())
           continue;
-        if (l->selfLent && l->name != sig.resultLender) {
+        if (l->selfLent && l->name != sig.resultLender &&
+            !llvm::is_contained(sig.moreLenders, l->name)) {
           std::string m = cat("'", name, "' returns a value borrowed from '",
                               l->name, "', and its result type says ");
           fail(bodyNode,
@@ -3871,7 +3980,8 @@ class Gen {
                              l->name, ") ", typeName(body->type), "'"));
           return;
         }
-        if (!l->region && l->name != sig.resultLender) {
+        if (!l->region && l->name != sig.resultLender &&
+            !llvm::is_contained(sig.moreLenders, l->name)) {
           fail(bodyNode,
                cat("'", name, "' returns a value borrowed from '", l->name,
                    "'; say so in its result type, as in "
@@ -4364,6 +4474,11 @@ class Gen {
         found = true;
         return mlir::WalkResult::interrupt();
       }
+      if (auto step = mlir::dyn_cast<pia::GeneratorOp>(op)) {
+        found = mayReach(step.getBody().str(), counter, seen);
+        return found ? mlir::WalkResult::interrupt()
+                     : mlir::WalkResult::advance();
+      }
       auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
       if (!call || call->hasAttr("pia.in_contract"))
         return mlir::WalkResult::advance();
@@ -4681,6 +4796,12 @@ class Gen {
                     "bound on the stack";
         ok = false;
         return mlir::WalkResult::interrupt();
+      }
+      // A generator's step runs a part of its body, which the object holds
+      // in place of the body, with its own frame.
+      if (auto step = mlir::dyn_cast<pia::GeneratorOp>(op)) {
+        ok = stackCloses(step.getBody().str(), visiting, why);
+        return ok ? mlir::WalkResult::advance() : mlir::WalkResult::interrupt();
       }
       auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
       if (!call)
@@ -5503,6 +5624,27 @@ class Gen {
           total = satAdd(total, std::max(*t, *e));
           continue;
         }
+        // Starting a generator, or a step of one, costs at most what the
+        // whole run of its body does, which its own `costs` bounds.
+        if (auto step = mlir::dyn_cast<pia::GeneratorOp>(op)) {
+          std::string body = step.getBody().str();
+          auto sig = sigs_.find(body);
+          const Node *clause =
+              sig != sigs_.end() ? costClause(sig->second, counter) : nullptr;
+          if (clause && clause->kids[0]->kind != NodeKind::IntLit) {
+            why = cat("is a generator, whose bound on ", counter,
+                      " depends on its arguments");
+            return std::nullopt;
+          }
+          std::optional<uint64_t> run =
+              clause
+                  ? std::optional<uint64_t>(std::stoull(clause->kids[0]->text))
+                  : inferredCost(body, counter, visiting, why);
+          if (!run)
+            return run;
+          total = satAdd(total, *run);
+          continue;
+        }
         if (callsThrough(&op)) {
           why = mlir::isa<BoxDropOp>(op)
                     ? "drops what a box holds; its concept can state a bound, "
@@ -5618,6 +5760,8 @@ class Gen {
       trusted |= w == "trusted";
       if (w == "one_task")
         fn->setAttr("pia.one_task", b_.getUnitAttr());
+      if (w == "impure")
+        fn->setAttr("pia.impure", b_.getUnitAttr());
     }
     fn->setAttr(PiaDialect::getImportAttrName(), b_.getStringAttr(from));
     if (trusted)
@@ -11902,37 +12046,43 @@ class Gen {
         lentTypes_.insert(sig.lentType.getAsOpaquePointer());
         markReferencesLent(sig.lentType);
       }
-      size_t i = 0;
-      while (sig.params[i].name != sig.resultLender) ++i;
-      const Node &a = *args[i];
-      lenders = lendersOf(a);
+      std::vector<std::string> from = {sig.resultLender};
+      llvm::append_range(from, sig.moreLenders);
       bool writes = sema::hasModifier(sig.lentModifiers, "out") ||
                     sema::hasModifier(sig.lentModifiers, "inout") ||
                     sema::hasModifier(sig.lentModifiers, "mutable");
-      BindingPtr b = a.kind == NodeKind::Name && a.flags.empty()
-                         ? lookup(a.text)
-                         : nullptr;
-      // A field or element of a named value that lends nothing else, read
-      // only, borrows that value: `view t.leaves.buf.slot.[k]` lends `t`
-      // (#1141). A string is a variant, which a `borrowed` binder cannot
-      // take yet, so this is the only way to lend from one held in a
-      // buffer. A view keeps the lenders it has.
-      if (!b && onlyOwnLoans(lenders) && !writes &&
-          (a.kind == NodeKind::Field || a.kind == NodeKind::Index))
-        b = rootOf(a);
-      // The callee may return any view from its lender's region, which other
-      // arguments lend into as well (#1763).
-      addLenders(lenders, regionLenders(sig, sig.params[i].regions, args));
-      if (b && !loanApart(b, a, sig.name, writes))
-        return std::nullopt;
-      if (b)
-        addLenders(lenders, {b});
-      else if (onlyOwnLoans(lenders))
-        return fail(a, cat("the result of '", sig.name, "' is borrowed from '",
-                           sig.params[i].name,
-                           "', so this argument must "
-                           "be a named value, whose scope the borrow can "
-                           "end in; bind it with 'let' first"));
+      for (const std::string &lender : from) {
+        size_t i = 0;
+        while (sig.params[i].name != lender)
+          ++i;
+        const Node &a = *args[i];
+        Lenders its = lendersOf(a);
+        BindingPtr b = a.kind == NodeKind::Name && a.flags.empty()
+                           ? lookup(a.text)
+                           : nullptr;
+        // A field or element of a named value that lends nothing else, read
+        // only, borrows that value: `view t.leaves.buf.slot.[k]` lends `t`
+        // (#1141). A string is a variant, which a `borrowed` binder cannot
+        // take yet, so this is the only way to lend from one held in a
+        // buffer. A view keeps the lenders it has.
+        if (!b && onlyOwnLoans(its) && !writes &&
+            (a.kind == NodeKind::Field || a.kind == NodeKind::Index))
+          b = rootOf(a);
+        // The callee may return any view from its lender's region, which
+        // other arguments lend into as well (#1763).
+        addLenders(its, regionLenders(sig, sig.params[i].regions, args));
+        if (b && !loanApart(b, a, sig.name, writes))
+          return std::nullopt;
+        if (b)
+          addLenders(its, {b});
+        else if (onlyOwnLoans(its))
+          return fail(a, cat("the result of '", sig.name,
+                             "' is borrowed from '", sig.params[i].name,
+                             "', so this argument must "
+                             "be a named value, whose scope the borrow can "
+                             "end in; bind it with 'let' first"));
+        addLenders(lenders, its);
+      }
     }
     // Each `out` or `inout` argument gets the callee's new value: a mutable
     // variable, or a field of one, as in `take g.small`, which rebuilds `g`
@@ -12076,11 +12226,12 @@ class Gen {
     // lenders' storage through the call, as `bump c` does when `c` holds a
     // slice lent from `x` (#1209): each lender's buffers take unknown
     // elements, all but those the argument is itself, which the call's
-    // write already reached.
+    // write already reached. A step of a generator writes only its frame,
+    // never what that is lent from, since its body may only compute.
     if (out && !contract_ && !ghost_)
       for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
         const sema::Param &p = sig.params[i];
-        if (p.spec || !p.type || !holdsSlice(p.type) ||
+        if (p.spec || !p.type || isFrame(p.type) || !holdsOwnSlice(p.type) ||
             !(sema::hasModifier(p.modifiers, "out") ||
               sema::hasModifier(p.modifiers, "inout")))
           continue;
@@ -12118,7 +12269,7 @@ class Gen {
     if (out && !contract_ && !ghost_)
       for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
         const sema::Param &p = sig.params[i];
-        if (p.spec || !p.type || !mayWriteThrough(p))
+        if (p.spec || !p.type || !mayWriteThrough(p) || isFrame(p.type))
           continue;
         BindingPtr rb = rootOf(*args[i]);
         if (!rb)
@@ -17186,6 +17337,15 @@ class Gen {
       }
       if (sigs_.at(symbol).isGeneric() || !sigs_.at(symbol).typeArgs.empty())
         continue;
+      // A generator is exported with its definition: an importer lays out
+      // the frame itself, so there is no link symbol.
+      if (generatorOf(*sigs_.at(symbol).item)) {
+        if (hasAbiC(iface))
+          diags_.error(r.loc, cat("'", r.text,
+                                  "' is a generator, whose frame C has no type "
+                                  "for; export a function that walks it"));
+        continue;
+      }
       // A function in a C interface keeps its C name.
       exports_.emplace(symbol, header.text);
       if (hasAbiC(iface)) abiC_.insert(symbol);
@@ -17206,12 +17366,14 @@ class Gen {
   // an error, since nothing would prove it at all.
   // Whether a definition's contract `def` is the interface's `req`
   // exactly. A definition's `with` reveals are how it is proved, not part
-  // of its contract, and an interface cannot state them.
+  // of its contract, and an interface cannot state them; nor can it state
+  // where a generator's new frame is, which piac says of each.
   static bool sameContract(const Node &def, const Node &req) {
     auto clauses = [](const Node &cs) {
       std::vector<const Node *> out;
       for (const syntax::NodePtr &c : cs.kids)
-        if (c->kind != NodeKind::Reveal && c->kind != NodeKind::Comment)
+        if (c->kind != NodeKind::Reveal && c->kind != NodeKind::Comment &&
+            c->flags != irgen::kFrameFunction)
           out.push_back(c.get());
       return out;
     };
@@ -17255,7 +17417,8 @@ class Gen {
     bool costs = llvm::any_of(req.kids[2]->kids, [](const NodePtr &c) {
       return c->kind == NodeKind::Costs;
     });
-    bool lemma = !costs && !writesParam(*req.kids[0]->kids[1]);
+    bool lemma =
+        !costs && !writesParam(*req.kids[0]->kids[1]) && !generatorOf(def);
     auto item = syntax::makeNode(NodeKind::LetItem, at, symbol);
     if (lemma)
       item->flags = "lemma";
@@ -17410,8 +17573,13 @@ class Gen {
                                          const std::set<std::string> &shown) {
     if ((type.kind == NodeKind::TypeName || type.kind == NodeKind::TypeInst) &&
         typeItem(type.text) && !shown.count(type.text) &&
-        type.text.find('.') == std::string::npos)
+        type.text.find('.') == std::string::npos) {
+      // A generator's frame has no name to list, but what it yields does.
+      if (llvm::StringRef(type.text).ends_with("'gen"))
+        return privateType(*typeItem(type.text)->kids[3]->kids[0]->kids[1],
+                           shown);
       return type.text;
+    }
     for (const syntax::NodePtr &k : type.kids)
       if (std::optional<std::string> name = privateType(*k, shown))
         return name;
@@ -17946,8 +18114,8 @@ class Gen {
                     mlir::scf::YieldOp, mlir::scf::WhileOp,
                     mlir::scf::ConditionOp, mlir::scf::ForOp, LoadOp, StoreOp,
                     SliceOp, LenOp, RecordOp, FieldOp, ArbitraryOp, EmptyOp,
-                    MovedOp, ViewOp, AddressOp, ClosureEnvOp, ClosureUnpackOp,
-                    ClosureStoreOp, DebugLocalOp>(op))
+                    MovedOp, ViewOp, AddressOp, GeneratorOp, ClosureEnvOp,
+                    ClosureUnpackOp, ClosureStoreOp, DebugLocalOp>(op))
         return;
       if (op->getDialect() &&
           op->getDialect()->getNamespace() == "pia_contract")
@@ -20051,6 +20219,20 @@ class Gen {
     return false;
   }
 
+  // Whether a `t` holds a slice that its holder may write through: one
+  // outside every `borrowed` field, whose loans are read-only (ADR 0105).
+  static bool holdsOwnSlice(Type t) {
+    if (mlir::isa<SliceType>(t))
+      return true;
+    auto rt = mlir::dyn_cast<RecordType>(t);
+    if (!rt)
+      return false;
+    for (auto [i, ft] : llvm::enumerate(rt.getFieldTypes()))
+      if (!rt.isLentField(i) && holdsOwnSlice(ft))
+        return true;
+    return false;
+  }
+
   // An element read only to be borrowed was not moved out: erase the
   // emptying store and what fed it.
   void keepElement(const Node &n) {
@@ -20537,6 +20719,35 @@ class Gen {
   }
 
   R genAssign(const Node &n) {
+    // The write and the count that a generator's `yield` stands for
+    // (Generators.h).
+    if (n.flags == "yield") {
+      if (n.kids[0]->kind == NodeKind::Index && !keepsAcross(n))
+        return std::nullopt;
+      BindingPtr sequence = lookup("yielded");
+      if (sequence)
+        sequence->isSequence = true;
+      if (n.kids[0]->kind != NodeKind::Index)
+        debugYield(n);
+      NodePtr write = syntax::clone(n);
+      write->flags.clear();
+      R r = genAssign(*write);
+      // Only the write into the sequence is marked: a store or a sum in the
+      // value that the program yields keeps its own goals.
+      BindingPtr length = lookup(irgen::kYieldedLength);
+      if (!r || !sequence || !length)
+        return r;
+      for (mlir::Operation &op : llvm::reverse(*b_.getInsertionBlock())) {
+        auto store = mlir::dyn_cast<StoreOp>(op);
+        if (store ? store.getBuffer() == sequence->value
+                  : op.getNumResults() == 1 && mlir::isa<AddOp>(op) &&
+                        op.getResult(0) == length->value) {
+          op.setAttr("pia.yielded", b_.getUnitAttr());
+          break;
+        }
+      }
+      return r;
+    }
     // An `inout` binder's write back into its source, at the end of its
     // loan, which is what the loan was for.
     if (n.flags == "writeback" && !writingBack_) {
@@ -20840,7 +21051,8 @@ class Gen {
         return fail(obj,
                     cat("cannot write to '", obj.text, "': ",
                         (b->isParam ? "declare the parameter 'out' or 'inout'"
-                                    : "declare the local 'mutable'")));
+                         : b->isMutable ? "what it holds was borrowed read-only"
+                                        : "declare the local 'mutable'")));
       // A lambda that captures the buffer reads it until its last use.
       if (!contract_ && !ghost_)
         for (const auto &scope : scopes_)
@@ -22157,6 +22369,99 @@ class Gen {
     auto view = create<ViewOp>(l, sl, op.getResult(0), n);
     view->setAttr("pia.may_fail", b_.getUnitAttr());
     return TV{view.getResult(), sl};
+  }
+
+  // The generator whose frame `item` makes or steps (Generators.h), if it
+  // does: the name of the function that proves it.
+  static std::optional<std::string> generatorOf(const Node &item) {
+    llvm::StringRef flags = item.flags;
+    if (flags.contains("generator_start"))
+      return generatorBody(item.text);
+    if (flags.contains("generator_next"))
+      return generatorBody(llvm::StringRef(item.text)
+                               .drop_back(llvm::StringRef("'next").size())
+                               .str());
+    return std::nullopt;
+  }
+
+  static std::string usesState(llvm::StringRef name, llvm::StringRef state) {
+    return cat("the generator '", name.str(), "' reads module state, '",
+               state.str(),
+               "', which may change between its steps; read what it needs "
+               "first and pass that");
+  }
+
+  // The body of the function that makes a generator's frame, or of the one
+  // that steps it: one `pia.generator`, whose code is split from the
+  // generator's body once that is proved.
+  R genGeneratorOp(const Node &body, const Node &item, const sema::FuncSig &sig,
+                   Block *entry) {
+    bool start = llvm::StringRef(item.flags).contains("generator_start");
+    Type frame = start ? sig.result : sig.params.front().type;
+    llvm::SmallVector<Value> args(entry->getArguments().begin(),
+                                  entry->getArguments().end());
+    // A generic generator's instance runs its body's at the same types.
+    std::string runs = *generatorOf(item);
+    if (!sig.typeArgs.empty()) {
+      const sema::FuncSig *generic = nullptr;
+      for (const sema::FuncSig *s : overloadSet(runs))
+        generic = s;
+      Choice choice;
+      if (!generic || constraintsUnmet(*generic, sig.typeArgs, {}, &choice))
+        return fail(body, cat("'", runs, "' has no instance at these types"));
+      const sema::FuncSig *inst =
+          genericInstance(*generic, sig.typeArgs, choice);
+      if (!inst)
+        return std::nullopt;
+      runs = inst->name;
+    }
+    // A static of a generic type is known to be used only once its instances
+    // are (ADR 0120); frameable refuses a state that a name shows.
+    if (options_.footprints)
+      if (auto f = options_.footprints->footprint.find(runs);
+          f != options_.footprints->footprint.end() && !f->second.empty()) {
+        if (start)
+          fail(item, usesState(item.text, f->second.begin()->first));
+        return std::nullopt;
+      }
+    auto op = create<GeneratorOp>(
+        loc(body), mlir::TypeRange{frame}, b_.getStringAttr(runs),
+        start ? b_.getUnitAttr() : mlir::UnitAttr(), args);
+    if (options_.debugNames)
+      op->setAttr("pia.frame", mlir::TypeAttr::get(frame));
+    if (start)
+      return TV{op->getResult(0), sig.result};
+    if (BindingPtr g = lookup(sig.params.front().name))
+      g->value = op->getResult(0);
+    return unit();
+  }
+
+  static constexpr const char *kYieldInSpread =
+      "a 'yield' cannot suspend an iteration of a 'spread', whose iterations "
+      "run at once";
+  // Whether every local in scope at the `yield` `n` may stay in the frame
+  // while the generator is suspended: one with a drop may not, since a
+  // frame is copied and left without running to its end.
+  bool keepsAcross(const Node &n) {
+    if (spread_)
+      return fail(n, kYieldInSpread), false;
+    for (const auto &scope : scopes_)
+      for (const auto &[name, x] : scope) {
+        if (!x || x->isParam || moved_.count(x))
+          continue;
+        if (x->arena || x->region)
+          return fail(n, "a 'yield' cannot be inside a 'with_arena', whose "
+                         "memory is gone when the frame is left"),
+                 false;
+        if (needsDrop(x) || isLinear(x->type))
+          return fail(n, cat("'", x->name,
+                             "' has a drop, so a generator's "
+                             "frame cannot keep it across a 'yield': a frame "
+                             "is a plain value, which may be copied or left "
+                             "before its end; let it go before the 'yield'")),
+                 false;
+      }
+    return true;
   }
 
   // The boxed types passesNoState has reported.
@@ -23925,7 +24230,10 @@ class Gen {
       default:
         break;
     }
-    if (w) writable_.insert(&n);
+    // What a record's `borrowed` field holds is read-only, whoever holds the
+    // record and whatever name it goes by (ADR 0105).
+    if (w && loanIn(n).empty())
+      writable_.insert(&n);
     if (!l.empty()) lent_[&n] = std::move(l);
   }
 
@@ -24840,6 +25148,32 @@ class Gen {
     }
   }
 
+  // `from` and everything they are lent from in turn.
+  static std::vector<BindingPtr>
+  lendersBehind(const std::vector<BindingPtr> &from) {
+    std::vector<BindingPtr> all;
+    std::vector<BindingPtr> work = from;
+    while (!work.empty()) {
+      BindingPtr x = work.back();
+      work.pop_back();
+      if (!x || llvm::is_contained(all, x))
+        continue;
+      all.push_back(x);
+      work.insert(work.end(), x->lenders.begin(), x->lenders.end());
+    }
+    return all;
+  }
+
+  // Whether `l` is a read-only parameter, or a view lent only from such
+  // parameters, which outlive the frame of the generator they are given to.
+  static bool lentByParams(const BindingPtr &l) {
+    return llvm::all_of(lendersBehind({l}), [](const BindingPtr &x) {
+      if (x->isParam || x->selfLent)
+        return !writableValue(*x);
+      return !x->frame && !x->region && !x->arena && !x->lenders.empty();
+    });
+  }
+
   // `b` is a view lent from its lenders, and `at` just wrote `buffer`
   // through it, so it wrote their storage too (#824). A lender a caller
   // lent read-only may not be written. Views are not yet modelled as
@@ -24860,7 +25194,7 @@ class Gen {
   bool wroteThrough(const Node &at, const BindingPtr &b,
                     llvm::ArrayRef<Value> self, Type elem, Value by = Value(),
                     bool named = false) {
-    if (!b || contract_ || ghost_ || b->lenders.empty())
+    if (!b || contract_ || ghost_ || b->lenders.empty() || b->isSequence)
       return true;
     bool cells = named && elem && !ownsSlicesWithin(elem);
     std::vector<BindingPtr> work;
@@ -25789,6 +26123,38 @@ class Gen {
     return -1;
   }
 
+  // Whether `t` is a generator's frame, f'gen: a view of what is left of
+  // the sequence, walked by the functions piac declared over it.
+  bool isFrame(Type t) {
+    auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+    if (!rt)
+      return false;
+    // `f'gen`, or `f'gen<u32>` of a generic one.
+    llvm::StringRef f = rt.getName().split('<').first;
+    return f.consume_back("'gen") &&
+           !overloadSet(cat(f.str(), "'next")).empty();
+  }
+  // Whether `s` returns a frame. A generic generator has no result type
+  // until it is instantiated.
+  bool makesFrame(const sema::FuncSig &s) {
+    return isFrame(s.result) ||
+           (s.item &&
+            llvm::StringRef(s.item->flags).contains("generator_start"));
+  }
+  // Whether the pipeline `v` walks a generator: its stages, and a view
+  // value's layers, end at a frame, or at a call that returns one.
+  bool overFrame(const Node &v) {
+    const Node *src = &v;
+    for (const Node *next = nullptr; stageOf(*src, next);)
+      src = next;
+    if (src->kind == NodeKind::Apply)
+      return returnsFrame(*src);
+    Type t = placeType(*src);
+    while (viewKind(t) > 0)
+      t = types_.instanceOf(mlir::cast<RecordType>(t))->args[0];
+    return isFrame(t);
+  }
+
   // The parameter and result types of the walk function `what` of `rt`'s
   // module that takes `arity` arguments with rt first, instantiated at
   // rt's type arguments: `begin m lo hi` gives the key type, `item m lo
@@ -25871,6 +26237,8 @@ class Gen {
     }
     if (rangeViewSource(*v))
       return true;
+    if (stages > 0 && overFrame(*v))
+      return true;
     if (stages == 0 || v->kind != NodeKind::Name || !v->flags.empty())
       return false;
     BindingPtr b = lookup(v->text);
@@ -25880,6 +26248,8 @@ class Gen {
   // The type of the entries a view gives.
   Type viewElement(Type t) {
     auto rt = mlir::cast<RecordType>(t);
+    if (isFrame(t))
+      return rt.getFieldTypes()[*rt.fieldIndex("gen'item")];
     const sema::Instance *in = types_.instanceOf(rt);
     switch (viewKind(t)) {
     case 0: {
@@ -25970,7 +26340,7 @@ class Gen {
       R other = genExpr(*st->fn, Type());
       if (!other)
         return other;
-      if (viewKind(other->type) < 0)
+      if (viewKind(other->type) < 0 && !isFrame(other->type))
         return fail(*st->fn,
                     cat("'zip' pairs a view with another view, such as "
                         "'b.[lo .. hi]', and this is ",
@@ -26102,14 +26472,19 @@ class Gen {
       path = field(path, "inner");
       t = types_.instanceOf(t)->args[0];
     }
-    for (const char *part : {"src", "lo", "hi"})
-      e.lets.emplace_back(base + part, field(path, part));
-    syntax::NodePtr range = syntax::makeNode(NodeKind::Range, at);
-    range->add(syntax::makeNode(NodeKind::Name, at, cat(base, "lo")));
-    range->add(syntax::makeNode(NodeKind::Name, at, cat(base, "hi")));
-    e.source = syntax::makeNode(NodeKind::Index, at);
-    e.source->add(syntax::makeNode(NodeKind::Name, at, cat(base, "src")));
-    e.source->add(std::move(range));
+    if (isFrame(t)) {
+      e.lets.emplace_back(base + "src", syntax::clone(*path));
+      e.source = syntax::makeNode(NodeKind::Name, at, base + "src");
+    } else {
+      for (const char *part : {"src", "lo", "hi"})
+        e.lets.emplace_back(base + part, field(path, part));
+      syntax::NodePtr range = syntax::makeNode(NodeKind::Range, at);
+      range->add(syntax::makeNode(NodeKind::Name, at, cat(base, "lo")));
+      range->add(syntax::makeNode(NodeKind::Name, at, cat(base, "hi")));
+      e.source = syntax::makeNode(NodeKind::Index, at);
+      e.source->add(syntax::makeNode(NodeKind::Name, at, cat(base, "src")));
+      e.source->add(std::move(range));
+    }
     for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
       e.source = stageNode(
           it->first,
@@ -26160,51 +26535,62 @@ class Gen {
     return body;
   }
 
-  // The view value a walk's or a consumer's source names, after its
-  // written stages: a local, or a field of one, whose type is a view.
-  std::optional<Type> viewValue(const Node &v) {
+  // The type of a local, or of a field of one; null for anything else.
+  Type placeType(const Node &v) {
     if (v.kind == NodeKind::Name && v.flags.empty()) {
       BindingPtr b = lookup(v.text);
-      if (b && viewKind(b->type) >= 0)
-        return b->type;
-      return std::nullopt;
+      return b ? b->type : Type();
     }
     if (v.kind != NodeKind::Field)
-      return std::nullopt;
+      return Type();
     std::vector<std::string> path;
     BindingPtr root = placeOf(v, path);
     if (!root)
-      return std::nullopt;
+      return Type();
     Type t = root->type;
     for (const std::string &p : path) {
       auto rt = mlir::dyn_cast<RecordType>(t);
       std::optional<unsigned> i = rt ? rt.fieldIndex(p) : std::nullopt;
       if (!i)
-        return std::nullopt;
+        return Type();
       t = rt.getFieldTypes()[*i];
     }
-    if (viewKind(t) < 0)
-      return std::nullopt;
     return t;
+  }
+  // The view value a walk's or a consumer's source names, after its
+  // written stages: a local, or a field of one, whose type is a view.
+  std::optional<Type> viewValue(const Node &v) {
+    Type t = placeType(v);
+    return viewKind(t) >= 0 ? std::optional<Type>(t) : std::nullopt;
   }
 
   // Whether `v` is a call of a function that returns a view, such as one
   // whose result is written `: borrowed(m) view`.
   bool returnsView(const Node &v) {
-    if (v.kind != NodeKind::Apply || v.kids.empty())
-      return false;
-    const Node &head = *v.kids[0];
-    if (head.kind != NodeKind::Name || !head.flags.empty() || lookup(head.text))
-      return false;
-    std::vector<sema::FuncSig *> set = overloadSet(head.text);
-    return !set.empty() && llvm::all_of(set, [&](const sema::FuncSig *s) {
-      if (s->viewResult || viewKind(s->result) >= 0)
+    return resultsAre(v, [&](const sema::FuncSig *s) {
+      if (s->viewResult || viewKind(s->result) >= 0 || makesFrame(*s))
         return true;
       // A `view e` box, as a function an interface shows returns one.
       auto rt = mlir::dyn_cast_or_null<RecordType>(s->result);
       return rt && rt.getName().starts_with("box_view_") &&
              isConceptBox(rt.getName().str());
     });
+  }
+  // Whether `v` calls a generator, or a function that returns a frame.
+  bool returnsFrame(const Node &v) {
+    return resultsAre(v,
+                      [&](const sema::FuncSig *s) { return makesFrame(*s); });
+  }
+  // Whether `v` calls a function by name and `is` holds of each overload.
+  bool resultsAre(const Node &v,
+                  llvm::function_ref<bool(const sema::FuncSig *)> is) {
+    if (v.kind != NodeKind::Apply || v.kids.empty())
+      return false;
+    const Node &head = *v.kids[0];
+    if (head.kind != NodeKind::Name || !head.flags.empty() || lookup(head.text))
+      return false;
+    std::vector<sema::FuncSig *> set = overloadSet(head.text);
+    return !set.empty() && llvm::all_of(set, is);
   }
 
   // `f v` that returns a view, walked or consumed with `stages` after it:
@@ -26546,13 +26932,26 @@ class Gen {
     std::reverse(stages.begin(), stages.end());
     // A pipeline that zips is a view value, consumed by Pia.Range's
     // consumers, proved once over View (ADR 0105, step 3).
-    if (pipelineZips(*full)) {
+    // So is one over a generator, for the exact answer its laws give;
+    // without Pia.Range it is a walk, which bounds a count only.
+    bool zips = pipelineZips(*full);
+    if (zips || overFrame(*full)) {
       if (isExtend)
-        return R(fail(n, "'extend' inserts the entries of a container's "
-                         "range through filters only, and a zip pairs two "
-                         "views; walk it and insert each pair"));
+        return R(fail(n, zips ? "'extend' inserts the entries of a container's "
+                                "range through filters only, and a zip pairs "
+                                "two views; walk it and insert each pair"
+                              : "'extend' inserts the entries of a container's "
+                                "range, and this is a generator; walk it and "
+                                "insert each value"));
       if (isFold)
         return foldByWalk(n, *full, expected);
+      if (!zips && overloadSet("Pia.Range.count_view").empty())
+        return consumeByWalk(n, *full,
+                             isCount   ? 0
+                             : isAny   ? 1
+                             : isEvery ? 2
+                                       : 3,
+                             q, expected);
       if (overloadSet("Pia.Range.count_view").empty())
         return R(fail(*full, "a zip is consumed through Pia.Range's View "
                              "concept: import Pia.Range.Laws (ADR 0105, "
@@ -26966,7 +27365,7 @@ class Gen {
     R v = genExpr(src, Type());
     if (!v)
       return v;
-    if (viewKind(v->type) < 0)
+    if (viewKind(v->type) < 0 && !isFrame(v->type))
       return fail(src,
                   cat("a zip walks a view, and this is ", typeName(v->type)));
     pushScope();
@@ -27072,13 +27471,18 @@ class Gen {
         return fail(*other, "a walk of a set operation takes two "
                             "containers by name, as in 'for x in a & b'");
     }
-    if (src->kind != NodeKind::Name || !src->flags.empty())
+    // A generator's frame is its own cursor: the walk steps a copy of it,
+    // through `more g`, `item g` and `step g`.
+    const bool frame = !range && !other && isFrame(placeType(*src));
+    if (!frame && (src->kind != NodeKind::Name || !src->flags.empty()))
       return fail(*src, "a for loop walks a range 'lo..hi', or a container "
                         "by name, as in 'for e in m' or 'for e in all m'");
-    BindingPtr b = lookup(src->text);
+    std::vector<std::string> srcPath;
+    BindingPtr b = src->kind == NodeKind::Name ? lookup(src->text)
+                                               : placeOf(*src, srcPath);
     if (!b)
       return fail(*src, cat("unknown name '", src->text, "'"));
-    auto rt = mlir::dyn_cast<RecordType>(b->type);
+    auto rt = mlir::dyn_cast<RecordType>(frame ? placeType(*src) : b->type);
     if (!rt)
       return fail(*src, cat("a for loop walks a range 'lo..hi' or an Iterable "
                             "container, not ",
@@ -27102,10 +27506,12 @@ class Gen {
     }
     std::string from = moduleOf(rt);
     auto fn = [&](const char *what) {
-      return from.empty() ? std::string(what) : cat(from, ".", what);
+      if (from.empty())
+        return frame ? cat("#", what) : std::string(what);
+      return cat(from, ".", what);
     };
     for (const char *what : {"begin", "more", "item", "advance", "left"})
-      if (overloadSet(fn(what)).empty())
+      if (!frame && overloadSet(fn(what)).empty())
         return fail(*src, cat(typeName(rt), " cannot be walked: '", fn(what),
                               "' is not defined, which the Iterable concept "
                               "needs (ADR 0105)"));
@@ -27117,6 +27523,8 @@ class Gen {
     };
     // m, then a range's bounds, then the cursor unless this is `begin`.
     auto args = [&](syntax::NodePtr &c) {
+      if (frame)
+        return;
       c->add(syntax::clone(*src));
       if (other) {
         c->add(syntax::clone(*other));
@@ -27147,7 +27555,7 @@ class Gen {
     }
     {
       syntax::NodePtr inv = syntax::makeNode(NodeKind::Invariant, at);
-      inv->add(call(fn("cursor")));
+      inv->add(call(fn(frame ? "ok" : "cursor")));
       loopAnnots->add(std::move(inv));
     }
     // The state of take, drop, take_while, enumerate and a consumer's
@@ -27165,7 +27573,7 @@ class Gen {
       return stages[i].kind == StageKind::Count ? stages[i].fn->text
                                                 : state(i, 's');
     };
-    auto counts = [](const Stage &st) {
+    static constexpr auto counts = [](const Stage &st) {
       return st.kind == StageKind::Enumerate || st.kind == StageKind::Count;
     };
     auto apply2 = [&](const char *f, syntax::NodePtr a, syntax::NodePtr b) {
@@ -27182,6 +27590,19 @@ class Gen {
     };
     bool anyCount = llvm::any_of(stages, counts);
     std::string start = cat(cursor, "c0");
+    auto atStart = [&](const char *f) {
+      syntax::NodePtr c = call(fn(f));
+      c->kids.back() = name(start);
+      return c;
+    };
+    if (frame) {
+      // The walk stays on the run it started with, so what the generator
+      // ensures of its values holds of each entry.
+      syntax::NodePtr same = call(fn("same_run"));
+      same->add(name(start));
+      invariant(std::move(same));
+      invariant(apply2("le", atStart("taken"), call(fn("taken"))));
+    }
     for (size_t i = 0; i < stages.size(); ++i) {
       const Stage &st = stages[i];
       if (st.kind == StageKind::Take || st.kind == StageKind::Drop)
@@ -27190,12 +27611,26 @@ class Gen {
         continue;
       invariant(apply2("eq", name(state(i, 'h')),
                        syntax::makeNode(NodeKind::BoolLit, at, "false")));
-      syntax::NodePtr from = call(fn("left"));
-      from->kids.back() = name(start);
-      if (st.kind == StageKind::Enumerate && st.fn)
-        from = apply2("add", syntax::clone(*st.fn), std::move(from));
-      invariant(apply2("le", apply2("add", name(counter(i)), call(fn("left"))),
-                       std::move(from)));
+      const bool from0 = st.kind == StageKind::Count || !st.fn;
+      // With nothing before it that drops an entry, the count is the
+      // place in the sequence, which a generator's contract speaks of.
+      const bool exact =
+          frame && from0 &&
+          std::all_of(stages.begin(), stages.begin() + i, [](const Stage &p) {
+            return p.kind == StageKind::Map || counts(p) ||
+                   p.kind == StageKind::Take;
+          });
+      if (exact) {
+        invariant(apply2("eq", call(fn("taken")),
+                         apply2("add", atStart("taken"), name(counter(i)))));
+      } else {
+        syntax::NodePtr from = atStart("left");
+        if (!from0)
+          from = apply2("add", syntax::clone(*st.fn), std::move(from));
+        invariant(apply2("le",
+                         apply2("add", name(counter(i)), call(fn("left"))),
+                         std::move(from)));
+      }
       // Every entry that reached this stage passed each take before it.
       for (size_t j = 0; j < i; ++j)
         if (stages[j].kind == StageKind::Take)
@@ -27383,9 +27818,14 @@ class Gen {
       };
       let->add(through(0, entry));
     }
-    syntax::NodePtr step = syntax::makeNode(NodeKind::Assign, at);
-    step->add(name(cursor));
-    step->add(call(fn("advance")));
+    syntax::NodePtr step;
+    if (frame) {
+      step = call(fn("step"));
+    } else {
+      step = syntax::makeNode(NodeKind::Assign, at);
+      step->add(name(cursor));
+      step->add(call(fn("advance")));
+    }
     syntax::NodePtr seq = syntax::makeNode(NodeKind::Sequence, at);
     seq->add(std::move(let));
     seq->add(std::move(step));
@@ -27523,14 +27963,32 @@ class Gen {
     syntax::NodePtr begin = syntax::makeNode(NodeKind::Apply, at);
     begin->add(name(fn("begin")));
     args(begin);
+    if (frame)
+      begin = syntax::clone(*src);
     R c = genExpr(*keep(std::move(begin)), Type());
     if (!c) {
       popScope();
       return c;
     }
-    bind(cursor, c->value, c->type, true);
-    if (anyCount)
-      bind(start, c->value, c->type, false);
+    if (frame)
+      debugWalks_[cursor] =
+          cat(debugShown(pattern.text).empty() ? "walk" : pattern.text, "$gen");
+    // A frame may borrow a slice, so its copy is lent from what it is.
+    bind(cursor, c->value, c->type, true)->lenders =
+        frame ? lendersOf(*src) : Lenders();
+    if (anyCount || frame)
+      bind(start, c->value, c->type, false)->lenders =
+          frame ? lendersOf(*src) : Lenders();
+    if (frame) {
+      // What the frame borrows is lent to the walk until the loop ends.
+      const size_t walks = walking_.size();
+      for (const BindingPtr &lender : lendersOf(*src))
+        walking_.emplace_back(lender, src);
+      R w = genExpr(whileNode, Type());
+      walking_.resize(walks);
+      popScope();
+      return w;
+    }
     walking_.emplace_back(b, src);
     if (other)
       walking_.emplace_back(lookup(other->text), other);
@@ -28729,6 +29187,70 @@ class Gen {
                         [&](Type f) { return holdsCode(f, depth + 1); });
   }
 
+  // A generator's run is its parameters' alone, so that two copies of a
+  // frame, stepped apart, give the same values (Generators.cpp). Its body may
+  // only compute: it may not reach a foreign function, whose answers may
+  // change, or code it cannot see. Module state is refused before, as a
+  // parameter the frame cannot keep.
+  void checkGenerators(const Node &program) {
+    module_.walk([&](mlir::func::FuncOp gen) {
+      auto sig = sigs_.find(gen.getSymName().str());
+      if (sig == sigs_.end() || !sig->second.item ||
+          !llvm::StringRef(sig->second.item->flags).contains("generator_body"))
+        return;
+      std::set<mlir::Operation *> seen;
+      std::string foreign;
+      bool unseen = false;
+      std::function<bool(mlir::Operation *)> reaches =
+          [&](mlir::Operation *op) -> bool {
+        if (op->hasAttr("pia.in_contract"))
+          return false;
+        if (mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op))
+          return unseen = true;
+        mlir::func::FuncOp f;
+        if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
+          f = module_.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+        if (!f || f->hasAttr(PiaDialect::getSpecAttrName()) ||
+            f->hasAttr(PiaDialect::getLemmaAttrName()))
+          return false;
+        auto callee = sigs_.find(f.getSymName().str());
+        if (f->hasAttr("pia.extern") || f->hasAttr("pia.one_task") ||
+            f->hasAttr("pia.impure")) {
+          foreign = callee == sigs_.end() ? f.getSymName().str()
+                                          : callee->second.source();
+          return true;
+        }
+        if (f->hasAttr(PiaDialect::getImportAttrName()) &&
+            llvm::any_of(f.getArgumentTypes(),
+                         [&](Type t) { return holdsCode(t); }))
+          return unseen = true;
+        if (!seen.insert(f).second)
+          return false;
+        return f
+            .walk([&](mlir::Operation *inner) {
+              return reaches(inner) ? mlir::WalkResult::interrupt()
+                                    : mlir::WalkResult::advance();
+            })
+            .wasInterrupted();
+      };
+      gen.walk([&](mlir::Operation *op) {
+        if (!reaches(op))
+          return mlir::WalkResult::advance();
+        failAt(program, op->getLoc(),
+               unseen
+                   ? "a generator cannot call through a function reference or "
+                     "a box: the function it holds may answer differently "
+                     "each time, and two copies of a generator must yield the "
+                     "same values"
+                   : cat("a generator cannot reach '", foreign,
+                         "', which may answer differently each time, since "
+                         "two copies of a generator must yield the same "
+                         "values; call it first and pass what it gave"));
+        return mlir::WalkResult::interrupt();
+      });
+    });
+  }
+
   // A foreign function not declared `@threadsafe` may be called from one
   // task only (docs/concurrency.md, section 3), so no spread's body may
   // reach one, through any number of calls. Nor may it call through a
@@ -29008,6 +29530,10 @@ class Gen {
       return fail(n, "a spread in a function with a cost clause is not "
                      "supported yet (ADR 0062)");
     std::vector<BindingPtr> vars = carried({&body});
+    if (llvm::any_of(vars, [](const BindingPtr &v) {
+          return v->name == irgen::kYieldedLength;
+        }))
+      return fail(n, kYieldInSpread);
     if (!vars.empty())
       return fail(n, cat("a spread body cannot assign '", vars[0]->name,
                          "', which is declared outside it: iterations run at "
@@ -32417,7 +32943,7 @@ class Gen {
     if (!contract_ && !ghost_ && mlir::isa<SliceType>(v->type) &&
         (valueNode.kind == NodeKind::Index ||
          valueNode.kind == NodeKind::Field) &&
-        writableArgument(valueNode))
+        loanIn(valueNode).empty() && writableArgument(valueNode))
       b->writable = true;
     // A slice local is written, directly or through a call, only when it
     // is declared `mutable`: `let a : mutable = m` (Dean, #1166). A
@@ -32738,6 +33264,8 @@ class Gen {
   // `let r = m.[k]`'s value, which lends the ref itself (ADR 0103).
   const Node *refLet_ = nullptr;
   unsigned walkCount_ = 0;
+  // The hidden local that walks a generator, and what a debugger calls it.
+  std::map<std::string, std::string> debugWalks_;
   // The containers walks are going over, innermost last, each with the
   // name that starts its walk: a walk lends its container for the whole
   // loop, so nothing in the body may write it (ADR 0105, section 2).
@@ -33328,10 +33856,130 @@ std::string instanceSource(llvm::StringRef name) {
   return cat(out, ")");
 }
 
+// What the frame of each generator of `programIn` keeps, as source:
+// what its body in `module` reads after it stops and made before it.
+std::optional<GeneratorFrames> frameSlots(const syntax::Node &programIn,
+                                          mlir::ModuleOp module,
+                                          syntax::Diagnostics &diags) {
+  mlir::MLIRContext &ctx = *module.getContext();
+  mlir::OwningOpRef<mlir::ModuleOp> flat = module.clone();
+  // A generic one's proof is over types with no fields, named as its type
+  // parameters. Each stands for one number here, of a range no other type
+  // has, so that a value of it that the frame keeps is found as one.
+  std::map<std::string, Type> marks;
+  for (const syntax::NodePtr &item : programIn.kids)
+    if (isGenerator(*item))
+      for (const syntax::NodePtr &p : item->kids[0]->kids)
+        if (sema::isTypeParam(*p) && !marks.count(p->text)) {
+          llvm::APInt mark =
+              llvm::APInt::getSignedMinValue(128) + (marks.size() + 1);
+          marks[p->text] = IntType::get(&ctx, mark, mark);
+        }
+  if (!marks.empty()) {
+    mlir::AttrTypeReplacer standIns;
+    standIns.addReplacement([&](RecordType t) -> std::optional<Type> {
+      auto it = marks.find(t.getName().str());
+      if (it == marks.end() || !t.getFieldTypes().empty())
+        return std::nullopt;
+      return it->second;
+    });
+    standIns.recursivelyReplaceElementsIn(*flat, /*replaceAttrs=*/true,
+                                          /*replaceLocs=*/false,
+                                          /*replaceTypes=*/true);
+  }
+  if (mlir::failed(transforms::scalarizeRecords(*flat))) {
+    diags.error(programIn.loc, "a generator's records could not be split");
+    return std::nullopt;
+  }
+  GeneratorFrames frames;
+  for (const syntax::NodePtr &item : programIn.kids) {
+    if (!isGenerator(*item))
+      continue;
+    const std::string proof = generatorBody(item->text);
+    auto body = flat->lookupSymbol<mlir::func::FuncOp>(proof);
+    if (!body)
+      body =
+          flat->lookupSymbol<mlir::func::FuncOp>(cat("definition of ", proof));
+    if (!body)
+      continue;
+    std::optional<transforms::GeneratorError> error;
+    auto kept = transforms::generatorSlots(body, error);
+    if (!kept) {
+      syntax::SourceLoc at = item->loc;
+      mlir::Location where = error->loc;
+      if (auto n = mlir::dyn_cast<mlir::NameLoc>(where))
+        where = n.getChildLoc();
+      if (auto l = mlir::dyn_cast<mlir::FileLineColLoc>(where)) {
+        at.line = l.getLine();
+        at.column = l.getColumn();
+      }
+      diags.error(at, error->message);
+      continue;
+    }
+    for (Type t : *kept) {
+      auto mark = llvm::find_if(marks, [&](auto &m) { return m.second == t; });
+      frames[item->text].push_back(mark != marks.end() ? mark->first
+                                                       : sema::typeName(t));
+    }
+  }
+  if (diags.hasErrors())
+    return std::nullopt;
+  return frames;
+}
+
+// A program with stackless generators (#77, Generators.h). A first
+// run, with frames that keep nothing, finds what each has to keep, and the
+// second declares a slot for each. A frame may keep another, as one that
+// walks another generator does, and is then as large as that one turned out
+// to be: so until no frame grows.
+mlir::OwningOpRef<mlir::ModuleOp>
+generateGenerators(const syntax::Node &programIn, std::string_view filename,
+                   mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
+                   const Options &options) {
+  GeneratorFrames frames;
+  size_t most = 1 + llvm::count_if(programIn.kids, [](const auto &item) {
+                  return isGenerator(*item);
+                });
+  for (size_t run = 0;; ++run) {
+    syntax::NodePtr program = syntax::clone(programIn);
+    expandGenerators(*program, run ? &frames : nullptr, diags);
+    if (diags.hasErrors())
+      return nullptr;
+    auto module = generateInherited(*program, filename, ctx, diags, options);
+    if (!module || diags.hasErrors())
+      return nullptr;
+    std::optional<GeneratorFrames> now = frameSlots(programIn, *module, diags);
+    if (!now)
+      return nullptr;
+    if (*now == frames)
+      return module;
+    if (run == most) {
+      for (const syntax::NodePtr &item : programIn.kids)
+        if (isGenerator(*item) && (*now)[item->text] != frames[item->text]) {
+          diags.error(item->loc,
+                      cat("the frame of '", item->text,
+                          "' would hold a frame of its own, so it has no size; "
+                          "let that one go before the next stop"));
+          break;
+        }
+      return nullptr;
+    }
+    frames = std::move(*now);
+  }
+}
+
 mlir::OwningOpRef<mlir::ModuleOp>
 generateInherited(const syntax::Node &programIn, std::string_view filename,
                   mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
                   const Options &options) {
+  checkListedGenerators(programIn, diags);
+  if (diags.hasErrors())
+    return nullptr;
+  if (llvm::any_of(programIn.kids, [](const syntax::NodePtr &item) {
+        return isGenerator(*item);
+      })) {
+    return generateGenerators(programIn, filename, ctx, diags, options);
+  }
   if (!hasErasedBoxes(programIn))
     return generateWithTypeTheories(programIn, filename, ctx, diags, options);
   // A box over a concept (ADR 0046) becomes its own record and theory. A

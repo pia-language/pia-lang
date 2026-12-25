@@ -202,6 +202,21 @@ LogicalResult PiaDialect::verifyRegionArgAttribute(Operation *op, unsigned,
     return op->emitError() << "'pia.threaded' on argument " << argIndex
                            << " must be a unit attribute";
   }
+  // The buffer of what a generator yields, which only its proof has (#77).
+  if (attr.getName() == "pia.sequence") {
+    if (isa<UnitAttr>(attr.getValue()))
+      return success();
+    return op->emitError() << "'pia.sequence' on argument " << argIndex
+                           << " must be a unit";
+  }
+  // `{pia.stores_nothing}`: the function writes to no slice in the argument,
+  // a generator's frame (#77).
+  if (attr.getName() == "pia.stores_nothing") {
+    if (isa<UnitAttr>(attr.getValue()))
+      return success();
+    return op->emitError() << "'pia.stores_nothing' on argument " << argIndex
+                           << " must be a unit";
+  }
   if (attr.getName() == "pia.lower_threaded") {
     if (isa<UnitAttr>(attr.getValue()))
       return success();

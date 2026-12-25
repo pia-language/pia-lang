@@ -1,0 +1,78 @@
+(* A walk of a generator (#77) steps a copy of its frame. Each value the
+   body sees is one the generator ensures, in its place in the sequence,
+   and the stages of a pipeline fold into the loop.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let count_up (n : int{0..1000}) : gen u64
+  ensures len result = n && forall (k in 0 .. n). result.[k] = k + 7
+= for i in 0 .. n
+    invariant len yielded = i && forall (k in 0 .. i). yielded.[k] = k + 7
+  do yield i + 7 done
+
+(* A frame that borrows a slice holds a loan of it. *)
+let widened (xs : borrowed [u32]) : gen u64
+  ensures len result = len xs
+  ensures forall (k in 0 .. len xs). result.[k] = xs.[k] + 1
+= for i in 0 .. len xs
+    invariant len yielded = i
+    invariant forall (k in 0 .. i). yielded.[k] = xs.[k] + 1
+  do yield xs.[i] + 1 done
+
+let bounded (n : int{0..1000}) : unit
+= for x in count_up n do assert 7 <= x && x <= 1'006 done
+
+let placed (xs : borrowed [u32]) : unit
+= for (i, x) in widened xs |> enumerate do assert x = xs.[i] + 1 done
+
+(* `more`, `item` and the rest are piac's names, not this file's. *)
+let named (left : u64) (step : u64) : u64
+= let s : mutable u64 = 0 in
+  for item in count_up 5
+    invariant s <= 1'000'000
+  do s <- if s < 900'000 then s + item + left % 3 + step % 3 else s done;
+  s
+
+let holder = type { src : count_up'gen; tag : u32 }
+
+let staged (n : int{0..1000}) : u64
+  ensures result <= 100
+= let r : holder = { src = count_up n; tag = 3 } in
+  let s : mutable u64 = 0 in
+  for x in r.src
+      |> filter (let (v : u64) => v % 2 = 0)
+      |> map (let (v : u64) => v / 2)
+      |> drop 2
+      |> take_while (let (v : u64) => v < 20)
+      |> take 5
+    invariant s <= 100
+  do s <- if s <= 80 && x <= 20 then s + x else s done;
+  s
+
+let at_most (n : int{0..1000}) : usize
+  ensures result <= 3
+= count_up n |> take 3 |> count
+
+(* The caller may also step a frame itself. *)
+let by_hand (n : int{2..1000}) : u64
+  ensures result = 8
+= let g : mutable = count_up n in
+  step g;
+  item g
+
+(* A false claim about a value fails with a witness.
+// CHECK: generator_walks.pia:[[@LINE+4]]:44: failed: the assertion holds
+// CHECK-NEXT: counterexample: n = {{[0-9]+}}
+*)
+let too_low (n : int{0..1000}) : unit
+= for (i, x) in count_up n |> enumerate do assert x = i + 8 done
+
+(* A write to what a frame borrows ends what is known of the frame.
+// CHECK: generator_walks.pia:[[@LINE+7]]:22: failed: the precondition of 'step(widened'gen)' holds
+// CHECK: {{[0-9]+}} proved, 2 failed, 0 skipped
+*)
+let clash (xs : inout mutable [u32]) : unit
+  requires len xs > 1
+= let g : mutable = widened xs in
+  xs.[0] <- 1;
+  if len xs > 1 then step g else ()

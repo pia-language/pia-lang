@@ -3163,6 +3163,8 @@ int main(int argc, char **argv) {
     std::map<std::string, pia::syntax::StaticEffects> staticEffects;
     // Those that may call a foreign function only one task may call.
     std::map<std::string, std::string> oneTaskExports;
+    // Those that may call any foreign function.
+    std::map<std::string, std::string> impureExports;
     // The module's init, its order and what each function needs
     // initialised (ADR 0033), read from the same copy.
     pia::syntax::ModuleInit moduleInit;
@@ -3180,6 +3182,8 @@ int main(int argc, char **argv) {
         staticEffects = pia::syntax::staticEffects(*copy);
       if (emitInterface || codegen)
         oneTaskExports = pia::syntax::oneTaskFunctions(*copy);
+      if (emitInterface || codegen)
+        impureExports = pia::syntax::impureFunctions(*copy);
       if (!ignored.hasErrors())
         moduleInit = pia::syntax::moduleInit(*copy, copyImports, diags);
     }
@@ -3234,7 +3238,7 @@ int main(int argc, char **argv) {
       std::vector<pia::syntax::InterfaceArtifact> artifacts =
           pia::syntax::interfaceArtifacts(
               *tree, source, literate, diags, &embedOptions, &trustedExports,
-              file, &moduleInit, &oneTaskExports,
+              file, &moduleInit, &oneTaskExports, &impureExports,
               fromMeta ? &generated : nullptr, &staticEffects);
       // A refused interface leaves no artifact for an importer to read.
       if (diags.hasErrors())
@@ -3280,8 +3284,8 @@ int main(int argc, char **argv) {
       pia::syntax::Diagnostics ignored; // the module check reports them
       provided = pia::syntax::interfaceArtifacts(
           *tree, source, literate, ignored, &embedOptions, &trustedExports, {},
-          &moduleInit, &oneTaskExports, fromMeta ? &generated : nullptr,
-          &staticEffects);
+          &moduleInit, &oneTaskExports, &impureExports,
+          fromMeta ? &generated : nullptr, &staticEffects);
 #ifndef PIA_NO_MLIR
       // The functions the interfaces export as proved, which the verifier
       // must find proved without a trusted item (checked in generateCode).

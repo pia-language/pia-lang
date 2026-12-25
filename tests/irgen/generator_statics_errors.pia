@@ -1,0 +1,13 @@
+(* A generator may not use a static of a generic type either (#77, ADR 0120):
+   its caller runs between its steps, and may change it.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let tally (t : type) = type { x : t }
+let tally.hits (t : type) : mutable u32 = 0
+let hits (t : type) : u32 = tally.hits t
+
+(* CHECK: generator_statics_errors.pia:[[@LINE+2]]:1: error: the generator 'counted' reads module state, 'tally.hits<u8>', which may change between its steps; read what it needs first and pass that
+*)
+let counted (n : u32) : gen u32 = yield hits<u8>; yield n
+let main () : i32 = for x in counted 3 do () done; 0

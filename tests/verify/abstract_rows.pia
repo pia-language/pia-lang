@@ -1,0 +1,53 @@
+(* An abstract function of a slice of slices is a function of its contents,
+   its length and its elements' lengths, so two calls on the same rows are
+   equal, in code and in contracts, and after a row changes they may not be.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let theory S = sig
+  let spec size : (rows : [[u8]]) -> usize
+end
+
+let same_rows (rows : [[u8]]) : unit = assert S.size rows = S.size rows
+
+let table = type { rows : borrowed [[u8]]; at : usize }
+let theory T = sig
+  let spec place : (t : table) -> usize
+end
+
+let same_table (t : table) : unit = assert T.place t = T.place t
+
+let kept (rows : inout mutable [[u8]]) : unit
+  ensures S.size rows = old (S.size rows)
+= ()
+
+let after (rows : inout mutable [[u8]]) (n : usize) : unit
+  requires S.size rows = n
+  ensures S.size rows = n
+= kept rows
+
+(* These replace a row. *)
+let changed (rows : borrowed(r) inout mutable [[u8]]) (r : [u8]) : unit
+  requires len rows > 0
+  ensures S.size rows = old (S.size rows)
+= rows.[0] <- r
+
+let shorter (rows : inout mutable [[u8]]) : unit
+  requires len rows > 0 && len rows.[0] > 0
+  ensures S.size rows = old (S.size rows)
+= rows.[0] <- rows.[0].[1 ..]
+
+(* Expected report, in order.
+// CHECK: abstract_rows.pia:10:40: proved: the assertion holds [presburger]
+// CHECK: abstract_rows.pia:17:37: proved: the assertion holds [presburger]
+// CHECK: abstract_rows.pia:20:3: proved: the postcondition holds [presburger]
+// CHECK: abstract_rows.pia:25:3: proved: the postcondition holds [presburger]
+// CHECK: abstract_rows.pia:32:3: proved: the index is within bounds [presburger]
+// CHECK: abstract_rows.pia:31:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: lens rows = {{-?[0-9]+}}, len rows = {{-?[0-9]+}}, len r = {{-?[0-9]+}}
+// CHECK: abstract_rows.pia:37:15: proved: the index is within bounds [presburger]
+// CHECK: abstract_rows.pia:37:15: proved: the slice is within bounds [presburger]
+// CHECK: abstract_rows.pia:37:3: proved: the index is within bounds [presburger]
+// CHECK: abstract_rows.pia:36:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: lens rows = {{-?[0-9]+}}, len rows = {{-?[0-9]+}}
+// CHECK: 8 proved, 2 failed, 0 skipped
+*)

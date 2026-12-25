@@ -2,7 +2,7 @@
 
 Date: 2026-11-21
 
-Status: Accepted (2026-11-21, with deadlock freedom for channel communication added at Dean's request). Its first bullet is amended by [ADR 0119](0119-coroutines-on-stacks-proved-big-enough.md) (Accepted 2026-12-07): stackless coroutines stay, and stackful coroutines and green threads on stacks proved big enough join them.
+Status: Accepted (2026-11-21, with deadlock freedom for channel communication added at Dean's request). Its first bullet is amended by [ADR 0119](0119-coroutines-on-stacks-proved-big-enough.md) (Accepted 2026-12-07): stackless coroutines stay, and stackful coroutines and green threads on stacks proved big enough join them. The same bullet is amended again by Dean's choice of 2026-12-25: a generator's frame is a plain value that never allocates, which piac splits out of the body itself, rather than an `llvm.coro.*` frame ([amendment](#amendment-2026-12-25-a-generators-frame-is-a-plain-value)).
 
 ## Context
 
@@ -30,3 +30,15 @@ Dean wants coroutines or green threads in Pia, locking and synchronisation and c
 - Races between processes, for example on the file system, are out of scope.
 - Channel protocols join the interface, so changing how an exported function uses a channel changes its interface hash.
 - Implementation is tracked in [#74](https://github.com/pia-language/pia-lang/issues/74).
+
+## Amendment (2026-12-25): a generator's frame is a plain value
+
+Dean was asked where a stackless generator's frame lives (#77), and chose "a plain value that never allocates" over frames that LLVM lays out and a pool lends. LLVM's coroutine passes fix a frame's size only when they run, long after piac has laid out the types that would hold one, and they take its memory from an allocator unless they can prove it unneeded.
+
+- **The frame.** Calling a generator `f` gives a record: a state, the value it stands at, `f`'s parameters, and a slot for each local that is live across a `yield`. It is copied, stored in a field and passed like any other record, and a copy is a second generator. A frame made from a slice borrows the slice.
+- **The proof walks the body once.** The body is proved as one function that writes each value to a buffer only the proof has, `yielded`, against a contract on the whole sequence. Its loops need a `decreases`, so the sequence is finite. That one proof speaks for every way of running the body in steps because the body is pure: it may not write what it is lent, use module state, or reach a foreign function, a function reference or a box.
+- **The code is split afterwards.** Once contracts are erased, `src/transforms/Generators.cpp` turns the body into branches, ends a block at each `yield`, and makes one function that enters the body at a frame's state. No `llvm.coro.*` intrinsic is used, so the split does not depend on LLVM's inlining.
+- **Walks reason about a place along a run.** A theory made for each generator has a sort of runs, with a length and a value at each position. A frame is a place along one run, and a step moves the place by one, so no goal about a step needs a quantifier. The splitting is trusted, as the outlining of a `spread`'s body is.
+- **Modules.** A generator is exported with its body, since an importer must know the frame's size. Its interface carries `@impure` on functions that may reach C ([ADR 0069](0069-pure-and-impure-functions.md)), so that a generator which calls one is refused in the importer too.
+
+`wait` and `@suspends` functions, whose frames outlive the call that made them, are still to be built.

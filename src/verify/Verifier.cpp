@@ -3380,6 +3380,15 @@ public:
     definitions_.clear();
   }
 
+  static bool yields(Operation *op) { return op->hasAttr("pia.yielded"); }
+
+  static std::string overflowClaim(Operation *op) {
+    std::string type = sema::typeName(op->getResult(0).getType());
+    if (yields(op))
+      return cat("the number of values yielded fits in ", type);
+    return cat(opSpelling(op), " does not overflow ", type);
+  }
+
   // A field buffer's copy of a load, store or slice whose bound the first
   // field's copy carries (transforms/ScalarizeRecords.cpp).
   static bool boundsShared(Operation *op) {
@@ -3427,6 +3436,9 @@ public:
   void boundsGoal(Operation *op, std::string claim, Value term,
                   bool byIntervals,
                   std::vector<std::pair<std::string, Value>> witnesses) {
+    // A generator's sequence has no end (#77): nothing to prove or to know.
+    if (yields(op))
+      return;
     if (boundsShared(op)) {
       assume(term);
       return;
@@ -3482,9 +3494,7 @@ public:
       if (mlir::isa<ShlOp, ShrOp>(op))
         out.push_back({ObligationKind::shift, shiftClaim(op)});
       if (*m == OverflowMode::proof && !mlir::isa<RemOp>(op))
-        out.push_back({ObligationKind::nooverflow,
-                       cat(opSpelling(op), " does not overflow ",
-                           sema::typeName(op->getResult(0).getType()))});
+        out.emplace_back(ObligationKind::nooverflow, overflowClaim(op));
     }
     if (mlir::isa<RotlOp, RotrOp>(op))
       out.push_back({ObligationKind::shift, shiftClaim(op)});
@@ -3501,7 +3511,7 @@ public:
       if (!f.getType().contains(APInt::getMaxValue(64).zext(kBoundWidth)))
         out.push_back({ObligationKind::nooverflow,
                        cat("the index fits in ", sema::typeName(f.getType()))});
-    if (mlir::isa<LoadOp, StoreOp>(op) && !boundsShared(op))
+    if (mlir::isa<LoadOp, StoreOp>(op) && !boundsShared(op) && !yields(op))
       out.push_back({ObligationKind::inbounds, "the index is within bounds"});
     if (auto store = mlir::dyn_cast<StoreOp>(op);
         store && store->hasAttr("pia.fills") &&
@@ -4183,8 +4193,7 @@ public:
           if (*m == OverflowMode::proof && !mlir::isa<RemOp>(op)) {
             Value exact = exactArith(op, a, c);
             auto rt = mlir::cast<IntType>(op->getResult(0).getType());
-            goal(ObligationKind::nooverflow, op,
-                 cat(opSpelling(op), " does not overflow ", sema::typeName(rt)),
+            goal(ObligationKind::nooverflow, op, overflowClaim(op),
                  inRange(exact, rt), arithByIntervals(op), {{"result", exact}});
           }
         }
@@ -6842,6 +6851,9 @@ public:
     if (!callWrites(call, i))
       return false;
     mlir::func::FuncOp f = calleeOf(call);
+    if (f && f.getArgAttr(i, "pia.stores_nothing") &&
+        mlir::isa<SliceType>(call.getOperand(i).getType()))
+      return false;
     if (!f || call->hasAttr("pia.unsafe") || f.isExternal() ||
         f->hasAttr(PiaDialect::getImportAttrName()) ||
         f->hasAttr("pia.extern") || f->hasAttr("pia.proxy") ||
@@ -7924,6 +7936,25 @@ public:
     return viewArray(lens, off, len);
   }
 
+  // The same for an argument of a call that a contract makes, whose length
+  // is `len`: under `old`, the lengths on entry. Null when they are unknown.
+  Value innerArg(Value actual, Demand &d, Value len) {
+    if (auto o = actual.getDefiningOp<contract::OldOp>())
+      if (d.oldArrays && o.getValue() == rootOf(o.getValue()))
+        return d.oldInner ? d.oldInner->lookup(o.getValue())
+                          : entryInner_.lookup(o.getValue());
+    Value root = rootOf(actual);
+    Value lens = d.inner.lookup(root);
+    if (!lens)
+      lens = innerLengths_.lookup(root);
+    if (!lens || actual == root)
+      return lens;
+    Value off = d.views.lookup(actual);
+    if (!off)
+      off = views_.lookup(actual);
+    return off && len ? viewArray(lens, off, len) : Value();
+  }
+
   // Where the value of a call that only feeds contracts matters: the
   // guards of the short-circuit operators it is the right operand of, on
   // its way to the contract. `a ==> f x` is `not a || f x`, so f x is read
@@ -8165,7 +8196,14 @@ public:
     // arguments is below this function's at entry, and not negative.
     if (hasBody && callee != fn_ && sameRecursiveGroup(fn_, callee)) {
       auto mine = measureOf(fn_), theirs = measureOf(callee);
-      if (!mine || !theirs) {
+      bool steps = false;
+      callee.walk([&](GeneratorOp) { steps = true; });
+      if (steps) {
+        // The frame would hold a frame of its own.
+        skipped(ObligationKind::decreases, call, "the recursion terminates",
+                cat("the generator '", callee.getSymName().str(),
+                    "' runs itself, which a generator cannot"));
+      } else if (!mine || !theirs) {
         std::string missing =
             (!mine ? fn_.getSymName() : callee.getSymName()).str();
         skipped(ObligationKind::decreases, call, "the recursion terminates",
@@ -8213,51 +8251,35 @@ public:
     }
     // A theory's abstract function is uninterpreted; a record result is
     // one function per field (#1393).
-    if (isAbstract(callee) && call.getNumResults() > 1) {
+    if (isAbstract(callee) && call.getNumResults() > 0) {
       llvm::SmallVector<Value> args;
       for (Value a : call.getOperands()) {
-        if (holdsSlices(a.getType())) {
-          args.push_back(Value());
-        } else if (mlir::isa<ArrayType, SliceType>(a.getType())) {
+        if (mlir::isa<ArrayType, SliceType>(a.getType())) {
           args.push_back(calleeArray(a));
           args.push_back(lengths_.lookup(a));
+          if (holdsSlices(a.getType()))
+            args.push_back(calleeInner(a));
         } else {
           args.push_back(term(a));
         }
       }
       for (unsigned k = 0; k < call.getNumResults(); ++k) {
-        // A field that is a buffer stays the fresh buffer it is.
-        if (mlir::isa<ArrayType, SliceType>(call.getResult(k).getType()))
+        Value res = call.getResult(k);
+        // A fixed array in a record stays the fresh buffer it is.
+        if (call.getNumResults() > 1 && mlir::isa<ArrayType>(res.getType()))
           continue;
-        Value r = env_.lookup(call.getResult(k));
         Value app = abstractCall(callee, args, k);
+        Value r = env_.lookup(res);
         if (app && r && app.getType() == r.getType())
           assume(eq(r, app));
-      }
-    }
-    if (isAbstract(callee) && call.getNumResults() == 1) {
-      llvm::SmallVector<Value> args;
-      for (Value a : call.getOperands()) {
-        if (holdsSlices(a.getType())) {
-          args.push_back(Value());
-        } else if (mlir::isa<ArrayType, SliceType>(a.getType())) {
-          args.push_back(calleeArray(a));
-          args.push_back(lengths_.lookup(a));
-        } else {
-          args.push_back(term(a));
+        // A slice is its fresh contents and length, each the function's.
+        if (Value len = abstractLen(callee, args, k)) {
+          Value arr = arrays_.lookup(res), held = lengths_.lookup(res);
+          if (app && arr && app.getType() == arr.getType())
+            assume(eq(arr, app));
+          if (held)
+            assume(eq(held, len));
         }
-      }
-      Value app = abstractCall(callee, args);
-      Value r = env_.lookup(call.getResult(0));
-      if (app && r) assume(eq(r, app));
-      // A slice is its fresh contents and length, each the function's.
-      if (Value len = abstractLen(callee, args)) {
-        Value res = call.getResult(0);
-        Value arr = arrays_.lookup(res), held = lengths_.lookup(res);
-        if (app && arr && app.getType() == arr.getType())
-          assume(eq(arr, app));
-        if (held)
-          assume(eq(held, len));
       }
     }
     // A spec function's result is its definition applied to the arguments,
@@ -8921,12 +8943,13 @@ public:
     return app;
   }
 
-  // The length of `f a`'s slice for an abstract `f` with a slice result,
+  // The length of the slice that is `f a`'s result k, for an abstract `f`,
   // or null for any other: like its contents, a function of the arguments.
-  Value abstractLen(mlir::func::FuncOp callee, llvm::ArrayRef<Value> args) {
+  Value abstractLen(mlir::func::FuncOp callee, llvm::ArrayRef<Value> args,
+                    unsigned k = 0) {
     if (!specFunsOf(callee))
       return Value();
-    Value fun = abstractLens_.lookup(callee.getOperation());
+    Value fun = abstractLens_.lookup({callee.getOperation(), k});
     if (!fun)
       return Value();
     for (Value a : args)
@@ -9063,19 +9086,23 @@ public:
       specFuns_[f.getOperation()] = std::move(funs);
     // An abstract function's slice result is its contents and its
     // length, each a function of the arguments, so two calls with the
-    // same arguments return the same slice (#1368).
-    if (ok && isAbstract(f) && f.getNumResults() == 1 &&
-        mlir::isa<SliceType>(f.getFunctionType().getResult(0)) &&
-        !holdsSlices(f.getFunctionType().getResult(0))) {
+    // same arguments return the same slice (#1368). So is each slice of a
+    // record it returns.
+    if (!ok || !isAbstract(f))
+      return;
+    for (auto [k, t] : llvm::enumerate(f.getFunctionType().getResults())) {
+      if (!mlir::isa<SliceType>(t) || holdsSlices(t))
+        continue;
       Type ft = domain.empty()
                     ? bvType()
                     : mlir::smt::SMTFuncType::get(ctx_, domain, bvType());
       std::string name =
           theoryOf(f).empty() ? specSymbol(f, 0) : smtSymbol(f.getSymName());
+      std::string suffix = f.getNumResults() == 1 ? "!len" : cat("!len", k);
       Value lenFun = create<mlir::smt::DeclareFunOp>(
-          ft, b_.getStringAttr(cat(name, "!len")));
+          ft, b_.getStringAttr(cat(name, suffix)));
       lenFun.getDefiningOp()->setAttr(kSpecFunAttr, b_.getUnitAttr());
-      abstractLens_[f.getOperation()] = lenFun;
+      abstractLens_[{f.getOperation(), static_cast<unsigned>(k)}] = lenFun;
     }
   }
 
@@ -10314,23 +10341,22 @@ public:
       // function's domain has it.
       llvm::SmallVector<Value> args;
       for (Value a : call.getOperands()) {
-        if (holdsSlices(a.getType())) {
-          args.push_back(Value());
-        } else if (mlir::isa<ArrayType, SliceType>(a.getType())) {
+        if (mlir::isa<ArrayType, SliceType>(a.getType())) {
           auto [arr, len] = bufferArg(a, d);
           args.push_back(arr);
           args.push_back(len);
+          if (holdsSlices(a.getType()))
+            args.push_back(innerArg(a, d, len));
         } else {
           args.push_back(demand(a, d));
         }
       }
       unsigned k = mlir::cast<mlir::OpResult>(v).getResultNumber();
-      if (call.getNumResults() == 1 ||
-          !mlir::isa<ArrayType, SliceType>(v.getType()))
+      if (call.getNumResults() == 1 || !mlir::isa<ArrayType>(v.getType()))
         result = abstractCall(calleeOf(call), args, k);
       // A slice result is a buffer: its contents and its length, which
       // later reads and `len` find, with a placeholder value (#1368).
-      if (Value len = abstractLen(calleeOf(call), args);
+      if (Value len = abstractLen(calleeOf(call), args, k);
           len && result && mlir::isa<mlir::smt::ArrayType>(result.getType())) {
         d.arrays[v] = result;
         d.lengths[v] = len;
@@ -11012,7 +11038,7 @@ public:
   // and each unfolding brings terms of its own (Pia.Llm.Tokenizer's `vt`).
   llvm::DenseSet<Value> unfoldedFuns_;
   // The length function of each abstract function with a slice result.
-  llvm::DenseMap<Operation *, Value> abstractLens_;
+  llvm::DenseMap<std::pair<Operation *, unsigned>, Value> abstractLens_;
   // How many of pc_'s guards come from something other than an `if` that
   // yields a value: a statement `if`, a loop or an iteration.
   unsigned statementGuards_ = 0;
@@ -14125,9 +14151,15 @@ static void markRecursiveGroups(mlir::ModuleOp module) {
   for (auto fn : fns)
     byName[fn.getSymNameAttr()] = fn.getOperation();
   for (unsigned i = 0; i < fns.size(); ++i)
-    fns[i].walk([&](mlir::func::CallOp c) {
-      auto hit = byName.find(c.getCalleeAttr().getAttr());
-      if (hit != byName.end())
+    fns[i].walk([&](Operation *op) {
+      mlir::StringAttr callee;
+      if (auto c = mlir::dyn_cast<mlir::func::CallOp>(op))
+        callee = c.getCalleeAttr().getAttr();
+      // A generator's steps run its body, whose proof they rest on.
+      else if (auto g = mlir::dyn_cast<GeneratorOp>(op))
+        callee = g.getBodyAttr();
+      auto hit = byName.find(callee);
+      if (callee && hit != byName.end())
         edges[i].push_back(index[hit->second]);
     });
   // Tarjan's algorithm, iterative so a long chain of calls cannot exhaust
@@ -15474,6 +15506,11 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
       continue;
     if (auto h = fn->getAttrOfType<mlir::StringAttr>("pia.case_failure"))
       outcomes[i].hint = h.getValue().str();
+    // A loop that yields forgets how many it had yielded before (#77).
+    if (outcomes[i].kind == ObligationKind::nooverflow &&
+        opOf[i]->hasAttr("pia.yielded") && outcomes[i].hint.empty())
+      outcomes[i].hint = "bound them in the invariant of the loop that yields, "
+                         "as in 'invariant len yielded <= i'";
   }
   if (!options.coreFile.empty()) {
     std::set<std::string> exported;
