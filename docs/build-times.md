@@ -18,7 +18,7 @@ For each module it times four commands, and the tables split them into these col
 | --- | --- |
 | **Clean build** | `piac --emit=obj --bitcode` with an empty proof cache: every goal proved, then the object compiled. Summed over the modules, plus the link. |
 | **Front end** | Parsing, expanding the metaprograms, type checking and generating the IR, and writing the interface. |
-| **Encoding** | Encoding every goal as an SMT query. `piac` does this on `--jobs` threads, one goal per thread at a time (ADR 0032), and does it again on a rebuild, to look each goal up in the proof cache. `piac --verify-stats` reports it as `encode_ms`. |
+| **Encoding** | Encoding every goal as an SMT query. `piac` does this on `--jobs` threads, one goal per thread at a time (ADR 0032), and on a rebuild only for the goals whose function, or anything it reaches, has changed ([#1086](https://github.com/pia-language/pia-lang/issues/1086)). `piac --verify-stats` reports it as `encode_ms`. |
 | **Proving** | Z3 solving the queries, on `--jobs` threads: the clean build less the rebuild. |
 | **Code generation** | Lowering through MLIR and LLVM at `-O3` to an object: the rebuild less a `piac --verify` that reads every proof from the cache. |
 | **Link** | `piac --link -O3`, which optimises a program's modules as one unit where the program is built that way, then the C compiler on the C harness. |
@@ -144,7 +144,7 @@ On Dean's Apple M3, `stories` builds clean in 437 s and rebuilds in 180 s; [llm-
 
 - **Small programs build about as fast as C.** The three small codegen benchmarks prove and compile in under a second, and Zig, from clean, takes longer.
 - **A clean build of a large program is mostly Z3.** In `stories`, 390 of 636 seconds are Z3 solving, and two modules, `Pia.Format.Safetensors` and `Pia.Text.Json.Read`, take 240 of them. On a machine with enough cores, Bazel proves the modules in parallel, and the clean build takes about as long as Safetensors.
-- **A rebuild is mostly encoding.** The proof cache skips Z3, but `piac` still encodes every goal to look it up. In the streams demo that was 474 of a 514-second rebuild, measured when encoding ran on one thread. It now runs on `--jobs` threads, and each query is built about a third faster (ADR 0032, amendment of 2026-12-02); skipping the encoding of a function whose source and imports have not changed is the next speed-up for builds.
+- **A rebuild no longer encodes what has not changed.** The rebuild times above were measured when `piac` encoded every goal to look it up in the proof cache, which was most of a rebuild: 474 of 514 seconds in the streams demo, on one thread. It now finds an unchanged goal before encoding it ([#1086](https://github.com/pia-language/pia-lang/issues/1086)). `Pia.Mem.BtreeMap`, 3,699 goals on a 4-core cloud container, rebuilds in 52 seconds instead of 234 to 265, 13 of them listing goals and the rest mostly the front end.
 
 ## Keeping this page current
 

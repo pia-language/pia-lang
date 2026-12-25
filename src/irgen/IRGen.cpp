@@ -987,6 +987,11 @@ class Gen {
     if (lookup(name)) what = "a local of the same name";
     else if (ownFunction(name))
       what = cat("the function '", name, "'");
+    // The program's own constants and types are not in scope in imported
+    // code, whose module names its own with their path.
+    else if (!adlModule_.empty() && adlModule_ != moduleName_ &&
+             !types_.builtin(name) && !sema::isCoreBuiltin(name))
+      return true;
     else if (consts_.count(name))
       what = cat("the constant '", name, "'");
     else if (embeds_.count(name))
@@ -2666,6 +2671,19 @@ class Gen {
                                      "of the sort's type: it breaks the "
                                      "type's refinements or invariant"));
     }
+    // The check that an axiom can apply (ADR 0102, section 2).
+    if (auto a = theoryInfo_.applies.find(itemNameOf(sig));
+        a != theoryInfo_.applies.end()) {
+      const TheoryInfo::Applies &what = a->second;
+      fn->setAttr("pia.applies", b_.getStringAttr(what.axiom));
+      fn->setAttr("pia.applies_requires", b_.getStringAttr(what.requirement));
+      fn->setAttr(
+          "pia.obligation",
+          b_.getStringAttr(cat("the axiom '", what.axiom, "' can apply",
+                               what.model.empty()
+                                   ? std::string()
+                                   : cat(" in the model '", what.model, "'"))));
+    }
     // A concept's law at a type says which law it is (requirementsUnmet).
     if (auto l = lawClaims_.find(sig.name); l != lawClaims_.end()) {
       fn->setAttr("pia.obligation", b_.getStringAttr(l->second));
@@ -3710,6 +3728,35 @@ class Gen {
 
   // Whether a call of `sig` is itself an event on `counter`: every call of
   // code is one on `calls`, and a call of `f` one on `f`.
+  // The one call a generated wrapper makes is the call of the wrapper.
+  bool isWrapper(const std::string &symbol) const {
+    if (wrappers_.count(symbol) || proxies_.count(symbol) ||
+        llvm::StringRef(symbol).ends_with(".contract"))
+      return true;
+    auto sig = sigs_.find(symbol);
+    return sig != sigs_.end() && sig->second.item &&
+           (hasFlag(*sig->second.item, "box_forward") ||
+            hasFlag(*sig->second.item, "box_thunk"));
+  }
+
+  // A function whose one call is trusted to meet the bound it states: a
+  // proxy, through a reference or a box, or what forwards to one. Codegen
+  // inlines it, so its caller's frame holds its own.
+  bool isTransparent(const std::string &symbol) const {
+    if (proxies_.count(symbol))
+      return true;
+    auto sig = sigs_.find(symbol);
+    return sig != sigs_.end() && sig->second.item &&
+           (hasFlag(*sig->second.item, "box_op") ||
+            hasFlag(*sig->second.item, "box_forward"));
+  }
+
+  // Whether `f`'s calls go to code its caller does not see: through a
+  // function reference, or through a box.
+  static bool callsThrough(mlir::Operation *op) {
+    return mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op);
+  }
+
   static bool isEvent(const sema::FuncSig &sig, const std::string &counter) {
     if (counter == "calls")
       return true;
@@ -3726,7 +3773,7 @@ class Gen {
     r.walk([&](mlir::Operation *op) {
       if (found)
         return mlir::WalkResult::interrupt();
-      if (mlir::isa<mlir::func::CallIndirectOp>(op)) {
+      if (callsThrough(op)) {
         found = true;
         return mlir::WalkResult::interrupt();
       }
@@ -3797,7 +3844,8 @@ class Gen {
     if (!provesContract()) {
       f->setAttr("pia.stack_limit", b_.getI64IntegerAttr(n));
       f->setAttr("pia.stack_where", mlir::LocationAttr(loc(clause)));
-      stackLimits_.emplace_back(costSymbol_, &clause);
+      if (!isTransparent(costSymbol_))
+        stackLimits_.emplace_back(costSymbol_, &clause);
     }
     Counter k;
     k.name = clause.text;
@@ -3876,6 +3924,8 @@ class Gen {
   // `below` where it makes a call, fit.
   void genStackGoal(const Counter &k, Location l, Value below,
                     const std::string &where) {
+    if (isTransparent(costSymbol_))
+      return;
     Value depth = below;
     if (!provesContract()) {
       depth = stackConstant(l, costSymbol_ + ".frame");
@@ -3977,8 +4027,16 @@ class Gen {
     f.getBody().walk([&](mlir::Operation *op) {
       if (op->hasAttr("pia.in_contract"))
         return mlir::WalkResult::advance();
-      if (mlir::isa<mlir::func::CallIndirectOp>(op)) {
-        why = "calls through a function reference, whose stack nothing bounds";
+      if (callsThrough(op)) {
+        why = mlir::isa<BoxDropOp>(op)
+                  ? "drops what a box holds; its concept can state a bound, "
+                    "as in 'let drop : (x : moved t) -> unit costs stack <= "
+                    "128'"
+              : mlir::isa<BoxCallOp>(op)
+                  ? "calls what a box holds, whose concept states no bound on "
+                    "the stack"
+                  : "calls through a function reference, whose type states no "
+                    "bound on the stack";
         ok = false;
         return mlir::WalkResult::interrupt();
       }
@@ -4063,6 +4121,20 @@ class Gen {
     });
     for (mlir::Operation *op : dead)
       op->erase();
+    // What a proxy states is not its own depth but its indirect call's,
+    // which the object is told (StackCheck.h).
+    for (auto f : module_.getOps<mlir::func::FuncOp>()) {
+      if (!isTransparent(f.getSymName().str()) ||
+          (!f->hasAttr("pia.stack_limit") && !f->hasAttr("pia.stack_bound")))
+        continue;
+      if (auto n = f->getAttrOfType<mlir::IntegerAttr>("pia.stack_limit"))
+        f->setAttr("pia.stack_through", n);
+      else
+        f->setAttr("pia.stack_through", b_.getI64IntegerAttr(-1));
+      f->removeAttr("pia.stack_limit");
+      f->removeAttr("pia.stack_bound");
+      f->removeAttr("pia.stack_where");
+    }
     for (const auto &[symbol, clause] : stackLimits_) {
       std::set<std::string> visiting;
       std::string why;
@@ -4226,8 +4298,7 @@ class Gen {
       }
       // The proof that a function honours a requirement's bound calls it
       // once, and that call is the requirement's, not an event of its own.
-      if (isEvent(sig, k.name) &&
-          !llvm::StringRef(costSymbol_).ends_with(".contract"))
+      if (isEvent(sig, k.name) && !isWrapper(costSymbol_))
         // `1 + bound`, in the order bounds write it (`sadd 1 (...)`).
         part = costSadd_ ? addCost(l, counterConst(l, 1), part)
                          : addCost(l, part, counterConst(l, 1));
@@ -4237,6 +4308,13 @@ class Gen {
   }
 
   std::string sourceName(const std::string &symbol) {
+    // A proxy, `borrowed#op@call` or `op.raw#op@f.pia:6:20`, is the
+    // reference or the type it is made for.
+    if (proxies_.count(symbol)) {
+      llvm::StringRef s = llvm::StringRef(symbol).split('@').first;
+      s.consume_front("borrowed#");
+      return s.split(".raw#").first.str();
+    }
     auto it = sigs_.find(symbol);
     return it != sigs_.end() && it->second.item ? it->second.source() : symbol;
   }
@@ -4779,6 +4857,17 @@ class Gen {
           total = satAdd(total, std::max(*t, *e));
           continue;
         }
+        if (callsThrough(&op)) {
+          why = mlir::isa<BoxDropOp>(op)
+                    ? "drops what a box holds; its concept can state a bound, "
+                      "as in 'let drop : (x : moved t) -> unit costs calls <= "
+                      "2'"
+                : mlir::isa<BoxCallOp>(op)
+                    ? "calls what a box holds; its concept can state a bound"
+                    : "calls through a function reference; its type can state "
+                      "a bound, as in 'x -> y costs calls <= 2'";
+          return std::nullopt;
+        }
         if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op)) {
           std::string g = call.getCallee().str();
           auto callee = module_.lookupSymbol<mlir::func::FuncOp>(g);
@@ -5244,7 +5333,8 @@ class Gen {
       const std::string &item = entry.first;
       const std::string &model = entry.second;
       if (theoryInfo_.obligations.count(item) ||
-          theoryInfo_.carriers.count(item) || theoryInfo_.witnesses.count(item))
+          theoryInfo_.applies.count(item) || theoryInfo_.carriers.count(item) ||
+          theoryInfo_.witnesses.count(item))
         continue;
       auto f = module_.lookupSymbol<mlir::func::FuncOp>(item);
       if (!f) continue;
@@ -9284,6 +9374,13 @@ class Gen {
 
   R genApply(const Node &n, Type expected) {
     if (n.flags == "drop") return genDrop(n);
+    // `drop x` in an instance at a type with no drop, which its concept's
+    // `drop` allows.
+    if (const Node &f = *n.kids[0];
+        inInstance_ && n.kids.size() == 2 && f.kind == NodeKind::Name &&
+        f.text == "drop" && n.kids[1]->kind == NodeKind::Name)
+      if (BindingPtr b = lookup(n.kids[1]->text); b && dropsNothing(b->type))
+        return unit();
     if (n.flags == "region") return genRegion(n, expected);
     if (std::optional<R> b = genTypeBound(n, expected))
       return *b;
@@ -11345,7 +11442,10 @@ class Gen {
                              std::optional<syntax::SourceLoc> at = std::nullopt) {
     if (!arrow.contracts) return;
     for (const NodePtr &c : arrow.contracts->kids) {
-      if (c->kind != kind) continue;
+      // Its cost bounds go with what it ensures.
+      if (c->kind != kind &&
+          !(kind == NodeKind::Ensures && c->kind == NodeKind::Costs))
+        continue;
       NodePtr copy = syntax::clone(*c);
       if (at) relocateTree(*copy, *at);
       renameNames(*copy, rename, nullptr);
@@ -12020,6 +12120,7 @@ class Gen {
     sigs_.emplace(symbol, std::move(sig));
     overloads_[symbol].push_back(symbol);
     pendingInstances_.push_back(symbol);
+    wrappers_.insert(symbol);
     return symbol;
   }
 
@@ -12081,6 +12182,7 @@ class Gen {
     sigs_.emplace(symbol, std::move(sig));
     overloads_[symbol].push_back(symbol);
     pendingInstances_.push_back(symbol);
+    wrappers_.insert(symbol);
     return symbol;
   }
 
@@ -14663,6 +14765,24 @@ class Gen {
     return false;
   }
 
+  bool dropsNothing(const Node &req, llvm::ArrayRef<Type> ptypes,
+                    llvm::ArrayRef<std::string> mods, Type result) {
+    return req.text == "drop" && ptypes.size() == 1 && mods[0] == "moved" &&
+           isUnit(result) && dropsNothing(ptypes[0]);
+  }
+
+  // Whether a `t` may go out of scope and nothing in it has a drop, a
+  // variant's payloads included.
+  bool dropsNothing(Type t) {
+    if (isLinear(t) || hasDrop(t))
+      return false;
+    if (auto rt = mlir::dyn_cast<RecordType>(t))
+      for (auto [j, ft] : llvm::enumerate(rt.getFieldTypes()))
+        if (!rt.isSpecField(j) && !rt.isLentField(j) && !dropsNothing(ft))
+          return false;
+    return true;
+  }
+
   // Why no function meets the requirement `r`, a `let name : type`
   // contracts item of a concept or an interface, or nothing when one does:
   // a function with that name, exactly that type and modifiers, and a
@@ -14743,6 +14863,10 @@ class Gen {
         continue;
       found = genericMeeting(*cand, ptypes, mods, result);
     }
+    // Dropping a value of a type with no drop does nothing, so such a type
+    // meets a concept's `drop` (genApply makes the call nothing).
+    if (!found && !strict && dropsNothing(*r, ptypes, mods, result))
+      return std::nullopt;
     if (!found)
       return cat("no function '", spelled, "'");
     // A parameter the concept's requirements only read lends nothing to
@@ -15227,8 +15351,9 @@ class Gen {
   // --- modules (ADR 0039) ---------------------------------------------
 
   // Checks that the operating system can start `main` (#547): it takes
-  // nothing or the command line, gives an exit status, and asks nothing of
-  // a caller, since no Pia code calls it to prove a `requires` (#1691).
+  // nothing, or the command line and perhaps the environment, gives an exit
+  // status, and asks nothing of a caller, since no Pia code calls it to prove a
+  // `requires` (#1691).
   void checkMain(const sema::FuncSig &sig) {
     if (!sig.item)
       return;
@@ -15244,11 +15369,13 @@ class Gen {
                      "'main' cannot have a 'requires': the operating system "
                      "starts it, and nothing proves the condition there; "
                      "test it in the body");
-    if (!sig.params.empty() &&
-        (sig.params.size() != 1 || !isCommandLine(sig.params[0])))
-      diags_.error(sig.params[0].loc,
-                   "'main' takes nothing, or the command line as one "
-                   "read-only parameter, 'main (args : [[u8]])'");
+    for (auto [i, p] : llvm::enumerate(sig.params))
+      if (i >= 2 || !isStrings(p)) {
+        diags_.error(p.loc, "'main' takes nothing, or the command line and "
+                            "then the environment as read-only parameters, "
+                            "'main (args : [[u8]]) (env : [[u8]])'");
+        break;
+      }
     checkExitStatus(sig);
   }
 
@@ -15261,9 +15388,10 @@ class Gen {
                    "'unit' or an integer that fits in 'i32', such as 'u8'");
   }
 
-  // Whether a parameter of `main` can hold the command line: a slice of
-  // byte slices that the function only reads for the length of the call.
-  static bool isCommandLine(const sema::Param &p) {
+  // Whether a parameter of `main` can hold the command line or the
+  // environment: a slice of byte slices that the function only reads for
+  // the length of the call.
+  static bool isStrings(const sema::Param &p) {
     auto args = mlir::dyn_cast_or_null<SliceType>(p.type);
     auto arg =
         args ? mlir::dyn_cast<SliceType>(args.getElementType()) : SliceType();
@@ -15302,8 +15430,10 @@ class Gen {
     // `main` is the program's entry point, and is never in an interface.
     for (const std::string &symbol : overloads_["main"])
       if (!sigs_.at(symbol).overloaded) {
-        exports_[symbol] = header ? header->text : "";
-        abiC_.insert(symbol);
+        if (options_.exportMain) {
+          exports_[symbol] = header ? header->text : "";
+          abiC_.insert(symbol);
+        }
         checkMain(sigs_.at(symbol));
       }
     for (const std::string &name : options_.entryPoints)
@@ -20128,6 +20258,21 @@ class Gen {
     return false;
   }
 
+  // Whether a foreign function's parameter is a list of C strings: a slice
+  // of byte slices the function only reads, which C gets as an array of
+  // their addresses with `NULL` after the last, as `execve` takes argv.
+  static bool isStringList(const sema::Param &p) {
+    auto list = mlir::dyn_cast<SliceType>(p.type);
+    auto text =
+        list ? mlir::dyn_cast<SliceType>(list.getElementType()) : SliceType();
+    auto byte =
+        text ? mlir::dyn_cast<IntType>(text.getElementType()) : IntType();
+    return byte && byte.getLo() == 0 && byte.getHi() == 255 &&
+           p.modifiers.find("mutable") == std::string::npos &&
+           p.modifiers.find("out") == std::string::npos &&
+           p.modifiers.find("moved") == std::string::npos;
+  }
+
   // The payload of the constructor that holds the reference in an
   // `option` of one, from the variant down to the reference: each record
   // type and the name of its one field.
@@ -20198,9 +20343,10 @@ class Gen {
     if (length_)
       return genForeignSlice(body, symbol, sig, entry);
     for (const sema::Param &p : sig.params)
-      if (!foreignType(p.type)) {
+      if (!foreignType(p.type) && !isStringList(p)) {
         diags_.error(p.loc, cat("a foreign function takes integers, floats, "
-                                "bools and buffers of integers or floats for "
+                                "bools, buffers of integers or floats and "
+                                "read-only lists of strings, '[[u8]]', for "
                                 "now, but '",
                                 p.name, "' has type ", typeName(p.type)));
         return std::nullopt;
@@ -20233,6 +20379,10 @@ class Gen {
     if (!isUnit(sig.result))
       results.push_back(raw(sig.result));
     llvm::SmallVector<Value> args;
+    llvm::SmallVector<int64_t> stringLists;
+    for (auto [i, p] : llvm::enumerate(sig.params))
+      if (isStringList(p))
+        stringLists.push_back(int64_t(i));
     for (Value a : entry->getArguments()) {
       Type t = a.getType();
       if (std::optional<std::string> f = arrowField(t))
@@ -20253,6 +20403,8 @@ class Gen {
       args.push_back(a);
     }
     auto op = create<ForeignOp>(l, results, b_.getStringAttr(symbol), args);
+    if (!stringLists.empty())
+      op->setAttr("pia.string_lists", b_.getDenseI64ArrayAttr(stringLists));
     if (stackNode_)
       op->setAttr("pia.stack_extern", b_.getI64IntegerAttr(stack_));
     if (variadic_)
@@ -28576,6 +28728,7 @@ class Gen {
     sigs_.emplace(symbol, std::move(sig));
     overloads_[symbol].push_back(symbol);
     pendingInstances_.push_back(symbol);
+    wrappers_.insert(symbol);
     if (proxy)
       proxies_.insert(symbol);
     return symbol;
@@ -29626,6 +29779,9 @@ class Gen {
   std::set<std::string> references_;
   // The functions calls through mutable references go to (ADR 0071).
   std::set<std::string> proxies_;
+  // Functions IRGen makes to check a function against a contract and call
+  // it: the one call each makes is the caller's own event, not another.
+  std::set<std::string> wrappers_;
   // The functions whose body reads a closure at an address, for borrowed
   // references (ADR 0071, section 4).
   std::set<std::string> closureUnpacks_, closureStores_;

@@ -118,6 +118,10 @@ struct Options {
   // cache. The hash covers the whole query, the solver version and the
   // rlimit, so a hit is the proof the solver would find again.
   std::string cacheDir;
+  // Test only (--check-goal-keys): a goal whose proof the cache holds under
+  // its key (GoalKey.h) is encoded all the same, and fails if its queries
+  // are not the ones that were proved.
+  bool checkGoalKeys = false;
   // The same cache in memory, for a session that verifies one environment
   // again and again (the REPL). It is used instead of `cacheDir`, and
   // whoever made it keeps it alive.
@@ -221,6 +225,14 @@ struct TheoryCheck {
   std::vector<std::string> core;
 };
 
+// The values with which an axiom's `requires` holds, found by the check that
+// the axiom can apply (ADR 0102, section 2). `model` is empty for a theory
+// with no model in Pia.
+struct AxiomInstance {
+  std::string axiom, model;
+  std::vector<ModelValue> values;
+};
+
 struct Stats {
   unsigned goals = 0;        // selected goals
   // The SHA-256 of the manifest file written, sealed if it was; empty when
@@ -234,6 +246,8 @@ struct Stats {
   unsigned skipped = 0;
   unsigned solved = 0;       // queries sent to Z3
   unsigned cached = 0;       // goals the proof cache answered
+  // Of those, the goals found by their keys, before encoding them (#1086).
+  unsigned keyed = 0;
   unsigned signedVerdicts = 0; // goals a signed verdict proved (--proofs)
   // --check-vacuity: the goals checked, those proved from a contradiction,
   // those the check's budget could not decide, and Z3's resource count.
@@ -290,6 +304,9 @@ struct Stats {
   std::vector<std::pair<std::string, std::vector<std::string>>> triggers;
   // The consistency check of each trusted theory (ADR 0036).
   std::vector<TheoryCheck> theories;
+  // Where each axiom with a `requires` applies in its model (ADR 0102, section
+  // 2).
+  std::vector<AxiomInstance> axiomInstances;
 };
 
 // Whether a goal of this kind is written in a contract, rather than raised

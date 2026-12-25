@@ -1,0 +1,69 @@
+(* Every axiom can apply (ADR 0102, section 2; #751). An axiom whose
+   `requires` never holds is met by every model and says nothing, which is
+   usually a typo, so the model check also finds values of the model's
+   types that meet it. A theory with no model has each axiom's `requires`
+   checked against its other axioms, where only a contradiction is an
+   error.
+// RUN: not piac --verify --verify-stats %s 2>&1 | FileCheck %s
+*)
+@trusted
+
+let theory Gauge = sig
+  let sort gauge
+  let spec level : (g : gauge) -> u8
+  let spec raise : (g : gauge) -> gauge
+  let axiom step (g : gauge)
+    requires level g < 200
+    ensures level (raise g) = level g + 1
+  \ `>` typed for `<`: this holds of no gauge.
+  let axiom typo (g : gauge)
+    requires level g > 10 && level g < 5
+    ensures level (raise g) = 0
+  \ A denial: its `requires` never holds because the axiom says so.
+  let axiom bounded (g : gauge) requires level g > 200 ensures false
+end
+
+let reading = type { v : u8 } where v <= 200
+
+let model readings : Gauge = struct
+  let sort gauge = reading
+  let spec level (g : reading) : u8 = g.v
+  let spec raise (g : reading) : reading =
+    if g.v < 200 then { v = g.v + 1 } else g
+end
+
+(* No model: the requires of `never` contradicts `small`. That `none` can
+   never apply is its own doing, so it is no error. *)
+let theory Trusted = sig
+  let sort s
+  let spec f : (x : s) -> u8
+  let axiom small (x : s) ensures f x < 10
+  let axiom never (x : s) requires f x > 20 ensures f x = 3
+  let axiom none (x : s) requires f x = 7 ensures f x = 8
+end
+
+(* A theory whose axioms contradict each other is reported as that. *)
+let theory Broken = sig
+  let sort t
+  let spec h : (x : t) -> u8
+  let axiom zero (x : t) ensures h x = 0
+  let axiom one (x : t) ensures h x = 1
+  let axiom two (x : t) requires h x > 1 ensures h x = 2
+end
+
+(* Expected report, in order. The values an axiom applies at in a
+   model are its instance, which --verify-stats lists. Over a theory with no
+   model only a contradiction is looked for, which is far cheaper.
+// CHECK: verify-stats-instance: Gauge.step model=readings g.v={{[0-9]+}}
+// CHECK-NOT: verify-stats-instance:
+// CHECK: failed: the axioms of the theory 'Broken' are consistent
+// CHECK: axioms_apply.pia:15:3: proved: the axiom 'Gauge.step' can apply in the model 'readings' [smt]
+// CHECK: axioms_apply.pia:19:3: failed: the axiom 'Gauge.typo' can apply in the model 'readings' [its requires never holds: Gauge.level g > 10 && Gauge.level g < 5]
+// CHECK-NEXT: hint: an axiom that never applies says nothing
+// CHECK: axioms_apply.pia:21:5: proved: the model 'readings' meets the axiom 'Gauge.typo'
+// CHECK-NOT: the axiom 'Gauge.bounded' can apply
+// CHECK: axioms_apply.pia:23:56: proved: the model 'readings' meets the axiom 'Gauge.bounded'
+// CHECK: axioms_apply.pia:41:3: failed: the axiom 'Trusted.never' can apply [its requires never holds: Trusted.f x > 20]
+// CHECK-NOT: the axiom 'Broken.two' can apply
+// CHECK: 16 proved, 3 failed, 0 skipped
+*)
