@@ -23,6 +23,7 @@ interface Site = sig
     key : [u8; 1984]; id : [u8; 32];
     piac : [u8; 32]; solver : [u8; 32];  (** hashes of the tools *)
     library : Coal.Path.place;   (** the toolchain's proved library, or no path *)
+    runtime : Coal.Path.place;   (** the folder of the libraries that spreads link with *)
     builder : [u8; 1984]; builder_id : [u8; 32];  (** the key that signed it *)
     jobs : int{1..64} }
   let fresh : site
@@ -81,7 +82,7 @@ let fresh () : site
 = let key : mutable [u8; 1984] = zeros in
   let hash : mutable [u8; 32] = zeros in
   { home = Coal.Path.fresh; key = key; id = hash; piac = hash; solver = hash;
-    library = Coal.Path.fresh; builder = key; builder_id = hash; jobs = 4 }
+    library = Coal.Path.fresh; runtime = Coal.Path.fresh; builder = key; builder_id = hash; jobs = 4 }
 
 let trust (s : inout mutable site) (key : [u8; 1984]) (id : [u8; 32]) : unit
 = s.builder <- key; s.builder_id <- id
@@ -148,12 +149,14 @@ let ask_hash (flag : [u8]) (hash : out mutable [u8; 32]) (env : [[u8]]) (err : P
   let n = ask flag text env err b q in
   n <> max usize && n >= 64 && Coal.Hex.decode text.[0 .. 64] hash
 
-(* Finds the library that came with piac. A toolchain may have none. *)
+(* Finds the library that came with piac, in `pia/` of the folder that its
+   runtimes are in. A toolchain may have none. *)
 let find_library (s : inout mutable site) (env : [[u8]]) (err : Pia.Sys.Fs.file) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : bool
 = let text : mutable [u8; 4096] = zeros in
   let n = ask k_library text env err b q in
-  if n = max usize || n = 0 then false
+  if n = max usize || n < 5 then false
   else (
+    Coal.Path.clear s.runtime; Coal.Path.part s.runtime text.[0 .. n - 4];
     Coal.Path.clear q; Coal.Path.part q text.[0 .. n - 1]; Coal.Path.part q k_slash;
     Coal.Path.clear s.library; Coal.Path.part s.library (Coal.Path.bare q);
     Coal.Path.part q k_list;

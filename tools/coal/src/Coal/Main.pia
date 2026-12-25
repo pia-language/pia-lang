@@ -160,15 +160,16 @@ let program_at (name : [u8]) (q : inout mutable Coal.Path.place) : unit
 = Coal.Path.clear q; Coal.Path.part q k_bin; Coal.Path.part q name
 
 (* The hash of all that a program is linked from: `c` is that of its C
-   code. *)
-let link_key (p : Coal.Plan.plan) (w : Coal.Build.work) (name : [u8]) (c : [u8; 32]) (key : out mutable [u8; 32]) : unit
-= let all : mutable [u8; 33024] = zeros in
+   code, and the program names the folder of its runtimes. *)
+let link_key (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (name : [u8]) (c : [u8; 32]) (key : out mutable [u8; 32]) : unit
+= let all : mutable [u8; 37120] = zeros in
   for i in 0 .. p.count do
     let m = w.order.[i] in
     if m < 1024 then for j in 0 .. 32 do all.[i * 32 + j] <- w.objects.[m * 32 + j] done
   done;
-  let n = Coal.Text.put all (Coal.Text.put all 32768 c) name in
-  let e : usize = if n <= 33024 then n else 33024 in
+  let k = Coal.Text.put all (Coal.Text.put all 32768 c) name in
+  let n = Coal.Text.put all k (Coal.Path.bare s.runtime) in
+  let e : usize = if n <= 37120 then n else 37120 in
   Coal.Sign.sha256 all.[0 .. e] key
 
 (* Whether the program is there, and was linked from what key says. *)
@@ -182,16 +183,20 @@ let linked (key : [u8; 32]) (name : [u8]) (q : inout mutable Coal.Path.place) : 
 
 (* Links the program with the command that `prove_all` put in b, unless the
    one that is there was linked from the same modules. *)
-let link (p : Coal.Plan.plan) (w : Coal.Build.work) (ps : Coal.Depend.packages) (c : [u8; 32]) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (name : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) : bool
+let link (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (ps : Coal.Depend.packages) (c : [u8; 32]) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (name : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+  ensures len buf = old (len buf)
 = (
     let key : mutable [u8; 32] = zeros in
-    link_key p w name c key;
+    link_key s p w name c key;
     if linked key name q then true
     else (
       let went : mutable [bool; 64] = zeros in
       Coal.Path.clear q; Coal.Path.part q k_program_o;
       let room = Coal.Path.make q in
       let one = Coal.Command.run b env err err went in
+      let n = Coal.Path.load q buf in
+      let e : usize = if n < len buf then n else 0 in
+      let calls = Coal.Native.called buf.[0 .. e] in
       program_at name q;
       let made = Coal.Path.make q in
       Coal.Command.clear b;
@@ -200,6 +205,7 @@ let link (p : Coal.Plan.plan) (w : Coal.Build.work) (ps : Coal.Depend.packages) 
       Coal.Command.word b (Coal.Path.bare q);
       Coal.Command.word b k_program_o;
       Coal.Native.link_in ps k_line.[0 .. 0] b q;
+      Coal.Native.link_runtime s calls k_line.[0 .. 0] b;
       Coal.Command.finish b;
       if room = false || one = false || made = false || Coal.Command.run b env err err went = false then
         (Coal.Site.say err m_link; false)
@@ -371,7 +377,7 @@ let build (moving : bool) (then' : aim) (jobs : int{1..64}) (toml : [u8]) (ws : 
         report p t err;
         match then' with
         | Stop -> true
-        | Link -> if len main' > 0 then link p w ps c b q name env err else true
+        | Link -> if len main' > 0 then link s p w ps c b q name env err buf else true
         | Try -> Coal.Test.test s p w ps b q env err buf)))
 
 (* Runs the program with the words from `rest` on, and gives its status. *)

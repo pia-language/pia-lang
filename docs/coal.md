@@ -129,6 +129,10 @@ A dependency's C code is trusted by you alone, as its unproved goals are. A buil
 codec = { git = "https://example.org/codec", tag = "v1.2.0", trust-c = "we read its c/ at v1.2.0" }
 ```
 
+## Programs with a `spread`
+
+A [`spread`](tour.md#parallel-loops) runs on a runtime that comes with `piac`, in the `lib/` beside it. coal links it into a program that has one, in its own modules or in those it imports, and into no other. The program looks for it where your toolchain has it, so to run the program on another machine, take `lib/libmlir_async_runtime` along and see [debugging.md](debugging.md#threads-a-spread) for the link. On macOS a spread with `@place(gpu)` links with the Metal shim there too.
+
 ## Tests
 
 A proof covers what a contract says. A test is for the rest: that a function gives the values you expect, and that a C function you declare with `extern` keeps the contract it is trusted for. [`Pia.Test.Gen`](meta.md#run-cases) writes tests from contracts and tables of examples. Put them beside the code, each behind `@test`, which leaves it out of an ordinary build:
