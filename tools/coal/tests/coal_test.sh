@@ -109,7 +109,7 @@ sed 's/if n < 50 then n else 49/n/' src/Tally/Main.pia >m
 mv m src/Tally/Main.pia
 rm -rf build
 run 1 build --library="$library"
-says "src/Tally/Main.pia:7"
+says "src/Tally/Main.pia:6:3: unproved: the value fits in u8"
 says "unproved"
 [ ! -e build/bin/tally ] || fail "it linked an unproved program"
 
