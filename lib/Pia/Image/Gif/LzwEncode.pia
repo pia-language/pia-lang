@@ -138,6 +138,7 @@ let encode (px : [u8]) (m : int{2..8}) (h : borrowed inout mutable [u8]) (dst : 
            started <- false;
            clear_hash h));
         cur <- c);
+      assert pos + 12 <= 24 * i + 24;
       i <- i + 1)
   done;
   if bad < len px then Err (BadIndex bad)
@@ -149,6 +150,7 @@ let encode (px : [u8]) (m : int{2..8}) (h : borrowed inout mutable [u8]) (dst : 
        started <- true;
        (if dnx = (one << width) && width < 12 then (let w1 : u8 = width in width <- w1 + 1) else ()))
      else ());
+    assert pos <= 24 * len px + 12;
     B.write_bits dst pos width (clear + 1);
     pos <- pos + width;
     Ok ((pos + 7) / 8))
