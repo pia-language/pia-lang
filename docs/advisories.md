@@ -35,7 +35,7 @@ The advisories are compiled into `pia-cert`, so every `pia_library` build checks
 - `pia-cert check a.o b.o` refuses each object an advisory matches. The refusal names the module, the version that proved it, the advisory, and the piac to rebuild with.
 - `pia-cert check --advisories=<dir> a.o b.o` adds the advisories in a newer directory, so an old toolchain can be checked against today's list. A file there replaces a compiled-in advisory with the same id.
 - `pia-cert check --accept-advisory=PIA-2026-0001:Image.Pixels ...` lets that one module through. The acceptance is printed as a trusted item (`trusted advisory PIA-2026-0001 Image.Pixels`), so trusting a known-faulty proof is never silent. An acceptance that names an unknown advisory is an error, and one that matches nothing draws a warning.
-- `pia-cert check --require-released ...` also refuses objects from an unstamped (`dev`) piac, for a deployment that wants only published compilers.
+- `pia-cert check --require-released ...` also refuses objects from an unstamped (`dev`) piac, and objects whose proofs are signed by a key that is not a project builder's ([abi.md](abi.md)), for a deployment that wants only published compilers.
 - `pia-cert check --require-proved-facts ...` refuses objects built with `piac --optimise-from=trusted` that used a fact resting on a trusted item, which their certificates list ([abi.md](abi.md#the-certificate-format), [ADR 0098](adr/0098-optimising-from-proved-facts.md)).
 - `pia-cert advisories` lists the advisories the check applies, and `--advisories=<dir>` adds to the list.
 

@@ -21,7 +21,8 @@ fail() {
   echo "FAIL: $*"
   exit 1
 }
-id=$(sed -n 's/^id //p' "$(dirname "$secret")/test-builder.pub")
+pub=$(dirname "$secret")/test-builder.pub
+id=$(sed -n 's/^id //p' "$pub")
 
 checked() { # $1: name, $2: file
   d="$work/$1-split"
@@ -60,6 +61,50 @@ checked() { # $1: name, $2: file
   if "$plain_piac" --check-proofs "$d/pending.o" --goals="$d/m" \
     --proofs="$d/v" -o "$d/plain.o" >/dev/null 2>&1; then
     fail "$1: a piac that does not trust the key checked the object"
+  fi
+  # Unless --local-key names it, as coal names the machine's own key (ADR
+  # 0138, section 5); a file that is no key, or another key, will not do.
+  # The object goes on saying whose key it was. A manifest is for the piac
+  # that wrote it, so this one writes its own.
+  if [ "$1" = compiled ]; then
+    PIA_BUILDER_KEY=$(cat "$secret") "$plain_piac" --emit=goals --as-obj \
+      --signer="$id" --goals="$d/lm" --obj="$d/mine.o" -o "$d/lg" "$2" \
+      >/dev/null 2>&1 || fail "$1: the plain piac's --emit=goals --obj failed"
+    if "$plain_piac" --check-proofs "$d/mine.o" --goals="$d/lm" \
+      --proofs="$d/v" -o "$d/plain.o" >/dev/null 2>"$d/err"; then
+      fail "$1: a key nobody named was trusted"
+    fi
+    grep -q "signed by key $id, which this piac does not trust" "$d/err" ||
+      fail "$1: the refusal does not name the key: $(cat "$d/err")"
+    for k in "$2" "$d/none.pub" "$d/other.pub"; do
+      if "$plain_piac" --check-proofs "$d/mine.o" --goals="$d/lm" \
+        --proofs="$d/v" --local-key="$k" -o "$d/plain.o" >/dev/null 2>&1; then
+        fail "$1: --local-key=$k checked the object"
+      fi
+      [ "$k" != "$d/none.pub" ] ||
+        "$cert" keygen "$d/other.secret" "$d/other.pub" >/dev/null
+    done
+    "$plain_piac" --check-proofs "$d/mine.o" --goals="$d/lm" \
+      --proofs="$d/v" --local-key="$pub" -o "$d/local.o" ||
+      fail "$1: --local-key did not take the key's proofs"
+    # A machine's key adds to the builders', and never replaces the signer
+    # the object names.
+    if "$plain_piac" --check-proofs "$d/mine.o" --goals="$d/lm" \
+      --proofs="$d/unsigned" --local-key="$pub" -o "$d/no.o" >/dev/null 2>&1; then
+      fail "$1: --local-key took unsigned verdicts"
+    fi
+    "$cert" dump "$d/local.o" | grep -q "^signer $id (not a project builder)" ||
+      fail "$1: the certificate does not name the signer"
+    "$cert" check "$d/local.o" | grep -q "trusted key $id" ||
+      fail "$1: pia-cert check does not list the key as trusted"
+    if "$cert" check --require-released "$d/local.o" >"$d/out" 2>&1; then
+      fail "$1: --require-released took proofs a machine's key signed"
+    fi
+    grep -q "signed by key $id, not a project builder's" "$d/out" ||
+      fail "$1: --require-released did not say why: $(cat "$d/out")"
+    if "$plain_piac" --verify --local-key="$pub" "$2" >/dev/null 2>&1; then
+      fail "$1: --local-key was accepted outside --check-proofs"
+    fi
   fi
   "$piac" --check-proofs "$d/pending.o" --goals="$d/m" --proofs="$d/v" \
     --report-from="$d/pending.goals" --report="$d/checked.goals" \

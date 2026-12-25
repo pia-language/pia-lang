@@ -103,7 +103,7 @@
 namespace pia::cert {
 
 // The newest format this code reads and writes.
-inline constexpr unsigned kFormat = 7;
+inline constexpr unsigned kFormat = 8;
 
 // The Pia ABI version (docs/abi.md, ADR 0073): the calling convention, the
 // canonical interface serialisation and what a certificate means. Bump it
@@ -194,6 +194,11 @@ struct Certificate {
   // object keeps its size). The link check refuses a pending object.
   std::string manifest;
   bool manifestChecked = false;
+  // Format 8 (ADR 0138, section 5): the id of the key that sealed the
+  // manifest, `signer <64 hex digits>`, empty when nothing did. `piac
+  // --check-proofs` takes only evidence sealed by this key, so an object
+  // whose proofs a machine's own key signed says so for good.
+  std::string signer;
 
   // The `allowed_unproved` flag (docs/abi.md): some obligation of the
   // module was accepted unproved.

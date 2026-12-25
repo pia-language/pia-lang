@@ -16,7 +16,9 @@
 //       --accept-advisory=<id>:<module>
 //                                  let <module> through although <id>
 //                                  revokes it; it becomes a trusted item
-//       --require-released         refuse objects from an unstamped piac
+//       --require-released         refuse objects from an unstamped piac,
+//                                  and ones whose proofs are signed by a
+//                                  key that is not a project builder's
 //       --require-proved-facts     refuse objects whose code was optimised
 //                                  from facts resting on trusted items
 //                                  (piac --optimise-from=trusted)
@@ -81,6 +83,7 @@
 #include "cert/Certificate.h"
 #include "cert/Facts.h"
 #include "cert/Provenance.h"
+#include "security/builders/Builders.h"
 #include "sign/Sign.h"
 #include "support/Cat.h"
 
@@ -474,6 +477,14 @@ void dumpEnvelope(const pia::cert::Envelope &e) {
               << "\n";
 }
 
+// Whether `id` names a key in security/builders, compiled in here as in piac.
+bool isBuilder(const std::string &id) {
+  for (const pia::sign::PublicKey &key : pia::builders::trusted())
+    if (key.id() == id)
+      return true;
+  return false;
+}
+
 void dump(const Certificate &c) {
   std::cout << "module " << (c.module.empty() ? "(program)" : c.module) << "\n";
   // Formats 1 and 2 record no ABI version or prover (ADR 0073).
@@ -520,6 +531,10 @@ void dump(const Certificate &c) {
   }
   if (!c.manifest.empty())
     std::cout << pia::cert::manifestLine(c.manifest, c.manifestChecked);
+  if (!c.signer.empty())
+    std::cout << "signer " << c.signer
+              << (isBuilder(c.signer) ? " (a project builder)\n"
+                                      : " (not a project builder)\n");
   // Formats 1 to 3 do not say what the optimiser believed (ADR 0098).
   if (!c.optimiseFrom.empty())
     std::cout << "optimise-from " << c.optimiseFrom << "\n";
@@ -708,6 +723,16 @@ int main(int argc, char **argv) {
           pia::cat("'", path, "' was built by an unstamped piac (",
                    (cert.prover.empty() ? "unknown" : cert.prover),
                    "), and --require-released refuses those"));
+    // Proofs a machine's own key signed are only as good as that machine
+    // (ADR 0138, section 5): fine to link, never a release.
+    if (!cert.signer.empty() && !isBuilder(cert.signer)) {
+      if (requireReleased)
+        problems.push_back(pia::cat(
+            "'", path, "' has proofs signed by key ", cert.signer,
+            ", not a project builder's, and --require-released refuses those"));
+      else
+        trusted.push_back(pia::cat("trusted key ", cert.signer, " ", name));
+    }
     // Code optimised from a trusted fact is only as sound as the trusted
     // items under it, so the check says so, and can refuse it (ADR 0098,
     // section 5).

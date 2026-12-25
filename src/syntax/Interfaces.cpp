@@ -1845,6 +1845,35 @@ std::map<std::string, std::string> &definitionTexts() {
 }
 } // namespace
 
+static void namesNoInterface(const std::string &path, SourceLoc at,
+                             Diagnostics &diags) {
+  diags.error(at, cat("'import ", path,
+                      "' names no interface: an import "
+                      "names one interface of a module, as in 'import ",
+                      path, ".I'"));
+}
+
+std::string importList(const Node &program, Diagnostics &diags) {
+  std::set<std::string> theories;
+  for (const NodePtr &item : program.kids)
+    if (item->kind == N::Theory)
+      theories.insert(item->text);
+  std::string module, provided, imported;
+  for (const NodePtr &item : program.kids) {
+    if (item->kind == N::ModuleHeader) {
+      module = cat("module ", item->text, "\n");
+    } else if (item->kind == N::Interface) {
+      provided += cat("interface ", item->text, "\n");
+    } else if (item->kind == N::Import && !theories.count(item->text)) {
+      if (item->text.find('.') == std::string::npos)
+        namesNoInterface(item->text, item->loc, diags);
+      imported += cat("import ", item->text,
+                      item->flags == "trusting" ? " trusting" : "", "\n");
+    }
+  }
+  return cat(module, provided, imported);
+}
+
 std::string importedDefinitionText(const std::string &qualified) {
   auto it = definitionTexts().find(qualified);
   return it == definitionTexts().end() ? std::string() : it->second;
@@ -1885,10 +1914,7 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
     Imported &imp = item ? visible : hid;
     size_t dot = path.rfind('.');
     if (dot == std::string::npos) {
-      diags.error(at, cat("'import ", path,
-                          "' names no interface: an import "
-                          "names one interface of a module, as in 'import ",
-                          path, ".I'"));
+      namesNoInterface(path, at, diags);
       return;
     }
     if (!item) {
