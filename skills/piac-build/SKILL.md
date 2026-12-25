@@ -124,6 +124,7 @@ piac --verify --goals=goals/ --proofs=verdicts/ f.pia   # goals with signed proo
 piac --emit=goals --as-obj -o goals/ f.pia   # list goals as --emit=obj would, for: piac --emit=obj --goals=goals/ --proofs=verdicts/ ...
 piac --emit=goals --as-obj --goals=m/ --obj=f.o -o goals/ f.pia   # also compile the object now, pending its proofs (pia-cert check refuses it)
 piac --check-proofs f.o --goals=m/ --proofs=verdicts/ --report-from=pending.goals --report=f.goals -o checked.o   # seconds: every goal has a signed proof, so mark it checked; the report gets each goal's engine
+# add --bitcode=f.bc to the compile, and --bitcode-from=f.bc --bitcode=checked.bc to the check, for piac --link, which refuses pending bitcode
 pia-solve -o verdicts/ goals/              # decide them (or piac --solve); a .verdict per goal, none on a wall-clock timeout
 pia-cert dump f.o                          # print the certificate
 pia-cert facts f.o                         # the facts a -g build wrote, kept and dropped

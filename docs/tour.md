@@ -1317,6 +1317,26 @@ let both_u8 (a : u8) (b : u8) : bool
 = both a b
 ```
 
+### Stack bounds
+
+`costs stack <= e` bounds the bytes of stack a function needs, from its entry to the deepest point below it, its own frame included ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)). A call gives its stack back when it returns, so the bound is on the deepest call, not the sum of them, and loops add nothing. How big a frame is only the compiled code knows, so a bound names it: `frame f` is the frame of `f`, and `cost of g x` what `g` needs.
+
+```ocaml
+let half (x : u32) : u32 = x / 2
+
+let quarter (x : u32) : u32
+  costs stack <= frame quarter + cost of half x
+= half (half x)
+
+let eighth (x : u32) : u32
+  costs stack <= 256
+= quarter (half x)
+```
+
+`quarter`'s bound is proved like any other contract, for every size its frames could have. `eighth`'s is a number, so the compiler checks it instead: when it writes the object it adds up the frames it laid out, inlined and spilled as they are, and refuses to write one that needs more, naming the chain of calls.
+
+A function with no recursion needs no clause for its callers to be bounded. A recursive one counts its frames over its measure, `costs stack <= frames (n + 1) (frame visit)`, with the lemmas of [`Pia.Coro.Stack`](library.md#pia-coro-stack). A C function states what it uses with `@stack(n)` on its `extern`, which is trusted and listed by `--trust-report`; without it, a function that calls it has no stack bound, and saying otherwise is an error.
+
 ## Function values
 
 A nameless `let` is a function literal, a lambda: there is no `fun` keyword. A parameter with a function type, `(p : u8 -> bool)`, takes a lambda or the name of a top-level function. Each call compiles to its own copy of the function with the argument called directly, so a lambda costs what writing its body in the loop would ([ADR 0044](adr/0044-function-values-and-lambdas.md)).
@@ -1637,6 +1657,25 @@ blur.pia:3:43: proved: '-' does not overflow usize [presburger]
 blur.pia:3:38: failed: the iteration owns the cell it reads in 'v' (c = i)
 ...
 4 proved, 1 failed, 0 skipped
+```
+
+A call in the body may be given a slice of a buffer the spread writes. The goal is then that the iteration owns every cell of the slice, so `f v.[i .. i + 1]` proves and `f v` fails. Two views of one buffer can be written side by side when they do not overlap:
+
+<!-- example: halves.pia -->
+```ocaml
+let mark (v : borrowed inout mutable [u32]) (x : u32) : unit
+  requires len v = 1
+  ensures v.[0] = x
+= v.[0] <- x
+
+let halves (v : borrowed inout mutable [u32]) (k : usize) : unit
+  requires k < 1000 && len v = 2 * k
+= let lo : mutable [u32] = v.[0 .. k] in
+  let hi : mutable [u32] = v.[k ..] in
+  spread i in 0 .. k do
+    mark lo.[i .. i + 1] 1;
+    mark hi.[i .. i + 1] 2
+  done
 ```
 
 A spread whose iteration `i` writes only cell `i` can run on the GPU instead: `@place(gpu)` after its range moves the body into a GPU kernel, and the proof stays the same. A placed spread can fail at run time, if there is no GPU or it runs out of memory, so it is a `result` the caller handles ([D8 directions and the picture on the GPU](placed.pia.md), [ADR 0068](adr/0068-gpu-compute-through-spirv-and-metal.md)). The body may use integers and `f32`, with `+`, `-`, `*` and comparisons on floats. A float `a * b + c` rounds twice on the GPU, as it does in the proof, unless `@fp(contract)` lets the GPU fuse it. Float code that may run there is proved from the GPU's float model, which lets a subnormal be read as zero ([floats as reals](verifier.md#floats-as-reals)). On a target with no Metal, such as Linux, a placed loop is still checked and then evaluates to `Err Gpu_unavailable`. `piac --emit=msl` prints the kernel a placed spread becomes.
