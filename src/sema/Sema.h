@@ -326,6 +326,14 @@ class TypeResolver {
     typeScopes_.push_back(std::move(s));
   }
   void popTypeScope() { typeScopes_.pop_back(); }
+  // What the type parameter `name` is bound to here, or null when no scope
+  // binds it.
+  mlir::Type scoped(const std::string &name) const {
+    for (auto s = typeScopes_.rbegin(); s != typeScopes_.rend(); ++s)
+      if (auto it = s->find(name); it != s->end())
+        return it->second;
+    return {};
+  }
   // Replaces every type scope, returning the old ones: a generic
   // function's signature sees only its own type parameters.
   std::vector<std::map<std::string, mlir::Type>> replaceTypeScopes(

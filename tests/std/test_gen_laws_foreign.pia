@@ -50,7 +50,7 @@ end
    C: uint8_t v_x = (uint8_t)0ULL;
    C: uint8_t v_probe_1 = pia_test_law_2_1(v_x);
    C: uint8_t v_probe_2 = pia_test_law_2_2(v_x);
-   C: bool ok = (!((true && (((__int128)v_probe_1) < ((__int128)255ULL)))) || (((__int128)v_probe_2) == pia_add(((__int128)v_probe_1), ((__int128)1ULL))));
+   C: pia_test_law_2(v_x, v_probe_1, v_probe_2);
    C: printf(" Stack.push_depth law 1\n");
 
    PLAIN: test_gen_laws_foreign.pia:[[@LINE-31]]:3: trusted: the axiom 'Stack.empty_depth', since the theory 'Stack' has a foreign model, 'c_stack', whose laws are run, not proved

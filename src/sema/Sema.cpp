@@ -134,12 +134,7 @@ std::string floatText(const llvm::APFloat &value) {
 }
 
 bool isBuiltinTypeName(std::string_view name) {
-  static const char *names[] = {"u8",  "u16",  "u32",   "u64",   "i8",   "i16",
-                                "i32", "i64",  "usize", "isize", "bool", "unit",
-                                "int", "real", "f32",   "f64"};
-  for (const char *n : names)
-    if (name == n) return true;
-  return false;
+  return syntax::isBuiltinTypeName(name);
 }
 
 mlir::Type specOnlyPart(mlir::Type t) {
@@ -614,12 +609,24 @@ mlir::Type TypeResolver::resolve(const Node &type) {
       return unitType();
     case NodeKind::RangeType: {
       if (type.text != "int") {
-        diags_.error(type.loc, "only 'int' takes a range, as in int{0..255}");
+        diags_.error(type.loc,
+                     cat("only 'int' takes a range closed on both sides, as "
+                         "in int{0..255}; a machine type leaves one side "
+                         "open, as in u32{1..}"));
         return {};
       }
       auto lo = constantBound(*type.kids[0]);
       auto hi = constantBound(*type.kids[1]);
       if (!lo || !hi) return {};
+      // `u8{300..}`: the written bound must be one of the type's values.
+      if (!type.flags.empty())
+        if (auto base = mlir::dyn_cast_or_null<IntType>(builtin(type.flags)))
+          for (const llvm::APInt &v : {*lo, *hi})
+            if (!base.contains(v)) {
+              diags_.error(type.loc, cat(llvm::toString(v, 10, true),
+                                         " is not a value of ", type.flags));
+              return {};
+            }
       if (lo->sgt(*hi)) {
         diags_.error(type.loc, "the range's lower bound exceeds its upper bound");
         return {};
@@ -955,23 +962,7 @@ bool TypeResolver::unify(const Node &written, mlir::Type actual,
 }
 
 bool isCoreBuiltin(std::string_view name) {
-  // A table laid out by hand, in groups.
-  // clang-format off
-  static const std::set<std::string, std::less<>> names = {
-      "add", "sub", "add_sat", "sub_sat", "mul", "div", "rem",
-      "eq",  "ne",  "lt",      "gt",      "le",  "ge",
-      "and", "or",  "implies", "iff",     "len", "old",
-      "band", "bor", "bxor", "bnot", "shl", "shr", "abort",
-      "clz", "ctz", "popcount", "bswap", "rotl", "rotr",
-      // Atomics (ADR 0052). Their orders are not reserved: an order is
-      // read from the order position of these builtins alone, so a
-      // function may still be called `release`.
-      "atomic_new", "atomic_load", "atomic_store", "atomic_swap",
-      "atomic_cas", "atomic_add", "atomic_sub", "atomic_and", "atomic_or",
-      "atomic_xor", "atomic_min", "atomic_max", "fence",
-  };
-  // clang-format on
-  return names.count(name);
+  return syntax::isCoreBuiltin(name);
 }
 
 namespace {

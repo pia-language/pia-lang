@@ -22,7 +22,7 @@ pia=bazel-bin/tools/pia/pia
 
 Files named on the command line are loaded first, each as one cell: `pia repl lib.pia < cells.pia`. The exit status is 1 if any cell failed (on a pipe or with JSON input), so a session file works as a test.
 
-Other flags: `--no-run` (verify, never compile or run), `--allow-unproved=<spec>` (as for piac), `--timeout-ms=N` (the solver's limit per obligation) and `--meta-cycles=N`.
+Other flags: `--no-run` (verify, never compile or run), `--allow-unproved=<spec>` (as for piac), `--solver-rlimit=N` (the solver's limit per obligation, as piac's flag of that name), `--timeout-ms=N` (a wall-clock safety net) and `--meta-cycles=N`.
 
 ### Where a cell ends on a pipe
 
@@ -62,6 +62,7 @@ Counterexample values are strings, since they can exceed 64 bits. Look at `ok` f
 | `:env` | definitions with the cell each came from |
 | `:source <name>` | a definition's source |
 | `:redef <code>` | replace definitions; everything that uses them is proved again |
+| `:limit [<n>]` | show or set the solver's resource limit per goal |
 | `:forget <name>` | remove a definition nothing uses |
 | `:allow [<spec>]` | accept unproved obligations in a function or at `[cell]:line[:col]`; no argument lists them |
 | `:spawn <expr>`, `:tasks`, `:wait <n>` | background tasks |

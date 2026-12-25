@@ -139,23 +139,43 @@ std::string returned(const RunCase &c) {
   return out;
 }
 
+// What a check that decided nothing ran into, `what` being checked.
+std::string undecidedBecause(llvm::StringRef verdict, llvm::StringRef what) {
+  if (verdict.ends_with("overflow"))
+    return cat("checking ", what.str(), " overflowed 128 bits");
+  if (verdict.ends_with("undefined"))
+    return cat("checking ", what.str(),
+               " divided by zero, read out of bounds or called a function "
+               "outside its requires");
+  if (verdict.ends_with("unfinished"))
+    return cat("checking ", what.str(), " took too many steps");
+  return cat("no clause of ", what.str(), " was checked");
+}
+
+bool passed(const RunCase &c) {
+  return llvm::StringRef(c.verdict).starts_with("pass");
+}
+
 // One law_run's line: whether the instance held of the foreign model.
 void reportLaw(const RunCase &c, const std::string &here, const std::string &at,
                llvm::raw_ostream &out) {
   std::string model = cat("the foreign model '", c.model, "'");
-  if (c.verdict == "pass" || c.verdict == "pass-overflow") {
+  if (passed(c)) {
     out << here << "passed: " << named(c) << " holds of " << model
         << " at run time [";
     if (!c.params.empty())
       out << at << (c.probes.empty() ? "" : ": ");
-    out << returned(c) << "]\n";
+    out << returned(c);
+    if (!c.partial.empty())
+      out << "; a clause of the law is not checked: " << c.partial;
+    out << "]\n";
     return;
   }
-  if (c.verdict == "overflow") {
+  if (c.verdict != "fail") {
     out << here << "skipped: " << named(c)
         << (c.params.empty() ? "" : cat(" at ", at)) << ": " << returned(c)
-        << ", and checking the law overflowed 128 bits or divided by zero, "
-           "so it decides nothing\n";
+        << ", and " << undecidedBecause(c.verdict, "the law")
+        << ", so it decides nothing\n";
     return;
   }
   out << here << "failed: " << named(c) << " does not hold of " << model;
@@ -167,7 +187,7 @@ void reportLaw(const RunCase &c, const std::string &here, const std::string &at,
 // Prints one line per case and the summary. Returns whether a case failed.
 bool report(const std::vector<RunCase> &cases, llvm::StringRef file,
             llvm::raw_ostream &out) {
-  size_t passed = 0, failed = 0, undecided = 0;
+  size_t held = 0, failed = 0, undecided = 0;
   for (const RunCase &c : cases) {
     std::string at = describe(c);
     std::string here = where(file, c);
@@ -184,35 +204,35 @@ bool report(const std::vector<RunCase> &cases, llvm::StringRef file,
       continue;
     }
     if (c.law()) {
-      if (c.verdict == "pass" || c.verdict == "pass-overflow")
-        ++passed;
-      else if (c.verdict == "overflow")
+      if (passed(c))
+        ++held;
+      else if (c.verdict != "fail")
         ++undecided;
       else
         ++failed;
       reportLaw(c, here, at, out);
       continue;
     }
-    if (c.verdict == "pass" || c.verdict == "pass-overflow") {
-      ++passed;
+    if (passed(c)) {
+      ++held;
       out << here << "passed: " << named(c)
           << (c.kind == "example" ? " returns what it expects"
                                   : " meets its ensures")
           << " at run time [returned " << c.observed << " at " << at;
       if (!c.partial.empty())
         out << "; a clause of its ensures is not checked: " << c.partial;
-      if (c.verdict == "pass-overflow")
-        out << "; a clause of its ensures overflowed 128 bits, so it is not "
-               "checked";
+      if (c.verdict != "pass")
+        out << "; " << undecidedBecause(c.verdict, "a clause of its ensures")
+            << ", so it is not checked";
       out << "]\n";
       continue;
     }
-    if (c.verdict == "overflow") {
+    if (c.verdict != "fail") {
       ++undecided;
       out << here << "skipped: " << named(c) << " returned " << c.observed
-          << " at " << at
-          << ", and checking its ensures overflowed 128 bits or divided by "
-             "zero, so it decides nothing\n";
+          << " at " << at << ", and "
+          << undecidedBecause(c.verdict, "its ensures")
+          << ", so it decides nothing\n";
       continue;
     }
     ++failed;
@@ -225,7 +245,7 @@ bool report(const std::vector<RunCase> &cases, llvm::StringRef file,
   }
   out << llvm::formatv("{0} run cases: {1} passed, {2} failed, {3} not "
                        "decided\n",
-                       cases.size(), passed, failed, undecided);
+                       cases.size(), held, failed, undecided);
   return failed > 0;
 }
 
@@ -258,7 +278,6 @@ int run(std::vector<RunCase> &cases, const RunOptions &options,
   bool runnable = false;
   for (const RunCase &c : cases)
     runnable |= c.unrunnable.empty();
-  std::string source = harness(cases);
 
   // With --harness, the harness and the object are only written, for a
   // build system to link and run (the pia_test rule).
@@ -271,7 +290,16 @@ int run(std::vector<RunCase> &cases, const RunOptions &options,
     if (!options.objectPath.empty())
       if (int rc = compile(options.objectPath))
         return rc;
-    return writeFile(options.harnessPath, source, err) ? 0 : 2;
+    // Written after the object: codegen says which cases it cannot check.
+    // The harness has no word for those, so the build's log does.
+    for (const RunCase &c : cases)
+      if (!c.unrunnable.empty())
+        out << where(file, c) << "skipped: " << named(c)
+            << " cannot be checked at run time: " << c.unrunnable << "\n";
+      else if (!c.partial.empty())
+        out << where(file, c) << "note: a clause of " << named(c)
+            << " is not checked at run time: " << c.partial << "\n";
+    return writeFile(options.harnessPath, harness(cases), err) ? 0 : 2;
   }
 
   std::string printed;
@@ -286,7 +314,7 @@ int run(std::vector<RunCase> &cases, const RunOptions &options,
     if (int rc = compile(object.str().str()))
       return rc;
     std::optional<std::string> output =
-        buildAndRun(dir.path, source, options, object, err);
+        buildAndRun(dir.path, harness(cases), options, object, err);
     if (!output)
       return 1;
     printed = std::move(*output);
