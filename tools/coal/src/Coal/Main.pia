@@ -94,16 +94,17 @@ let folder_of (w : [u8]) (to' : out mutable [u8; 4096]) : int{0..4096}
   let e = Coal.Text.put to' n k_slash in
   if len w = 0 || e > 4096 then 0 else e
 
-(* env without a PIA_BUILDER_KEY, and then with this one: how many. *)
-let with_key (env : [[u8]]) (key : [u8]) (to' : out mutable [[u8]; 1024]) : int{0..1024}
+(* env without a PIA_BUILDER_KEY, as far as there is room: how many. *)
+let without_key (env : [[u8]]) (to' : borrowed(env) out mutable [[u8]]) : usize
+  requires len to' <= 1024
+  ensures result <= len to' && len to' = old (len to')
 = let n : mutable usize = 0 in
   for i in 0 .. len env
-    invariant n <= 1023
+    invariant n <= len to' && len to' = old (len to')
   do
-    if n < 1023 && starts env.[i] k_builder = false then (to'.[n] <- env.[i]; n <- n + 1)
+    if n < len to' && starts env.[i] k_builder = false then (to'.[n] <- env.[i]; n <- n + 1)
   done;
-  to'.[n] <- key;
-  n + 1
+  n
 
 (* Reads the command line: a word, options, and then what `run` hands on. *)
 let read_wish (args : [[u8]]) : wish
@@ -362,9 +363,10 @@ let build (moving : bool) (then' : aim) (jobs : int{1..64}) (toml : [u8]) (ws : 
       let key : mutable [u8; 16384] = zeros in
       let n = Coal.Site.secret s key in
       let signing : mutable [[u8]; 1024] = zeros in
-      let k = with_key env key.[0 .. n] signing in
+      signing.[0] <- key.[0 .. n];
+      let k = without_key env signing.[1 .. 1024] in
       if compiled = false then false
-      else if prove_all s p w b q signing.[0 .. k] err buf t = false then false
+      else if prove_all s p w b q signing.[0 .. k + 1] err buf t = false then false
       else (
         report p t err;
         match then' with
