@@ -46,12 +46,14 @@ let pick (log : borrowed inout mutable [u8; 2]) (b : bool) : u8
 // CHECK: defer.pia:16:3: proved: the index is within bounds [intervals]
 // CHECK: defer.pia:16:23: proved: the index is within bounds [intervals]
 // CHECK: defer.pia:15:3: proved: the postcondition holds [smt]
+// CHECK: defer.pia:25:17: proved: the cleanup keeps the error in flight [presburger]
 // CHECK: defer.pia:20:3: proved: the postcondition holds [smt]
 // CHECK: defer.pia:21:3: proved: the postcondition holds [presburger]
+// CHECK: defer.pia:33:18: proved: the cleanup keeps the error in flight [presburger]
 // CHECK: defer.pia:35:14: proved: the index is within bounds [intervals]
 // CHECK: defer.pia:35:22: proved: '-' does not overflow u8 [presburger]
 // CHECK: defer.pia:30:3: proved: the postcondition holds [smt]
 // CHECK: defer.pia:31:3: proved: the postcondition holds [presburger]
 // CHECK: defer.pia:39:3: proved: the postcondition holds [smt]
-// CHECK: 12 proved, 0 failed, 0 skipped
+// CHECK: 14 proved, 0 failed, 0 skipped
 *)

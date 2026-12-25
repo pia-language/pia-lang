@@ -1,0 +1,76 @@
+(* A file written and closed on every exit, with a close that can fail
+   (#109, ADR 0028): `defer?` closes it once whichever way the scope ends,
+   and the error it reports is the scope's own, the close's, or both.
+   defer_fallible_run_test.c is the system: it opens, writes and closes the
+   files, fails when it is told to, and counts the closes.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// CHECK: 0 failed
+*)
+
+module DeferFallible : Run
+
+interface Run @abi(c) = sig
+  let save_code : (id : i32) -> (byte : u8) -> i32
+  let copy_code : (a : i32) -> (b : i32) -> (byte : u8) -> i32
+end
+
+let io = type | Missing | Full
+let shut = type | Lost of i32
+
+let file = type { fd : i32 } @linear
+
+let open_c (id : i32) : i32
+= extern "test_open"
+let write_c (fd : i32) (byte : u8) : i32
+= extern "test_write"
+let close_c (fd : i32) : i32
+= extern "test_close"
+
+let open_it (id : i32) : result file io =
+  let fd = unsafe open_c id in
+  if fd < 0 then Err Missing else Ok { fd = fd }
+
+let write (f : borrowed inout mutable file) (byte : u8) : result unit io
+  ensures f.fd = old f.fd
+= if unsafe write_c f.fd byte < 0 then Err Full else Ok ()
+
+let close (f : moved file) : result unit shut =
+  let { fd } = f in
+  if unsafe close_c fd < 0 then Err (Lost fd) else Ok ()
+
+let save (id : i32) (byte : u8) : result u8 (cleanup_error io shut) =
+  let f : mutable file = open_it id? in
+  defer? close f;
+  write f byte?;
+  Ok byte
+
+(* 0 when it saved, 1 or 2 for the scope's error, 100 more when the close
+   failed too, and 100 when only the close did. *)
+let save_code (id : i32) (byte : u8) : i32 =
+  match save id byte with
+  | Ok _ -> 0
+  | Err e ->
+    (match e with
+     | Failed x -> (match x with | Missing -> 1 | Full -> 2)
+     | Cleanup _ -> 100
+     | Both b -> (match b.error with | Missing -> 101 | Full -> 102))
+
+(* Two files: both are closed, the second first, and each close's result is
+   kept. *)
+let copy_code (a : i32) (b : i32) (byte : u8) : i32 =
+  (let f : mutable file = open_it a? in
+   defer? close f;
+   let g : mutable file = open_it b? in
+   defer? close g;
+   write g byte?;
+   0
+   handle
+   | Failed _ -> 1
+   | Cleanup c -> closes c
+   | Both x -> 1 + closes x.cleanup)
+
+let closes (c : (result unit shut, result unit shut)) : i32
+  ensures result >= 0 && result <= 110
+=
+  (match c._0 with | Ok -> 0 | Err _ -> 10)
+  + (match c._1 with | Ok -> 0 | Err _ -> 100)

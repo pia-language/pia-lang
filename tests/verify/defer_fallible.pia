@@ -1,0 +1,132 @@
+(* `defer? e` (#109, ADR 0028): a cleanup that can fail, such as closing a
+   file opened for writing. It runs at every exit from its scope, and the
+   scope's errors become a `cleanup_error`: `Failed e` for the scope's own
+   error, `Cleanup c` when only the cleanup failed, and `Both` when both
+   did, so neither error hides the other.
+// RUN: piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let io = type | Missing | Full
+let shut = type | Lost of u8
+
+(* An open file: closing it can lose the last write, so it is @linear and
+   must be closed. *)
+let file = type { id : u8; bad : bool } @linear
+
+let open_it (id : u8) (bad : bool) : result file io
+  ensures (match result with | Ok f -> f.id = id && f.bad = bad && id <> 0
+           | Err e -> id = 0 && (match e with | Missing -> true | Full -> false))
+= if id = 0 then Err Missing else Ok { id = id; bad = bad }
+
+let write (f : borrowed inout mutable file) (x : u8) : result unit io
+  ensures f.id = old f.id && f.bad = old f.bad
+  ensures (match result with | Ok -> x < 200
+           | Err e -> x >= 200 && (match e with | Missing -> false | Full -> true))
+= if x < 200 then Ok () else Err Full
+
+let close (f : moved file) : result unit shut
+  ensures (match result with | Ok -> f.bad = false
+           | Err e -> f.bad && (match e with | Lost n -> n = f.id))
+= let { id; bad } = f in
+  if bad then Err (Lost id) else Ok ()
+
+(* A write that fails and a close that fails are told apart on every exit. *)
+let save (id : u8) (bad : bool) (x : u8) : result u8 (cleanup_error io shut)
+  ensures (match result with
+           | Ok v -> v = x && id <> 0 && x < 200 && bad = false
+           | Err e -> (match e with
+                       | Failed _ -> id = 0 || (x >= 200 && bad = false)
+                       | Cleanup _ -> id <> 0 && x < 200 && bad
+                       | Both _ -> id <> 0 && x >= 200 && bad))
+=
+  let f : mutable file = open_it id bad? in
+  defer? close f;
+  write f x?;
+  Ok x
+
+(* A handler covers the aggregate like any closed error set. Its arms run
+   after the cleanup, once per exit that reaches them. *)
+let saved (id : u8) (bad : bool) (x : u8) : u8
+  ensures (id <> 0 && x < 200 && bad = false ==> result = 0)
+  ensures (id <> 0 && x < 200 && bad ==> result = id)
+  ensures (id = 0 ==> result = 1)
+  ensures (id <> 0 && x >= 200 ==> result = (if bad then 3 else 2))
+= (let f : mutable file = open_it id bad? in
+   defer? close f;
+   write f x?;
+   0
+   handle
+   | Failed Missing -> 1
+   | Failed Full -> 2
+   | Cleanup c -> (match c with | Lost n -> n)
+   | Both _ -> 3)
+
+(* Two cleanups: the last registered runs first. Each result is kept, in
+   the order they run, whichever failed. *)
+let copy (a : u8) (b : u8) (bad_a : bool) (bad_b : bool) (x : u8)
+  : result unit (cleanup_error io (result unit shut, result unit shut))
+  ensures (match result with
+           | Ok -> bad_a = false && bad_b = false
+           | Err e -> (match e with
+                       | Failed _ -> a = 0 || bad_a = false
+                       | Cleanup c -> a <> 0 && b <> 0 && x < 200
+                         && ((match c._0 with | Ok -> false | Err _ -> true) = bad_b)
+                         && ((match c._1 with | Ok -> false | Err _ -> true) = bad_a)
+                       | Both c -> a <> 0 && (b = 0 || x >= 200)
+                         && ((match c.cleanup._1 with | Ok -> false | Err _ -> true) = bad_a)))
+=
+  let f : mutable file = open_it a bad_a? in
+  defer? close f;
+  let g : mutable file = open_it b bad_b? in
+  defer? close g;
+  write g x?;
+  Ok ()
+
+(* A plain `defer` and a `defer?` in one scope run in reverse order too,
+   and a loop's body has a handler of its own. *)
+let count_failures (n : u8) (total : borrowed inout mutable [u8; 1]) : u8
+=
+  let failures : mutable u8 = 0 in
+  for i in 0..n
+    invariant failures <= i
+  do
+    (let f : mutable file = open_it 1 (i > 3)? in
+     defer (total.[0] <- i);
+     defer? close f;
+     write f i?
+     handle
+     | _ -> failures <- failures + 1)
+  done;
+  failures
+
+(* Expected report, in order.
+// CHECK: defer_fallible.pia:17:3: proved: the postcondition holds [presburger]
+// CHECK: defer_fallible.pia:22:3: proved: the postcondition holds [presburger]
+// CHECK: defer_fallible.pia:23:3: proved: the postcondition holds [presburger]
+// CHECK: defer_fallible.pia:28:3: proved: the postcondition holds [presburger]
+// CHECK: defer_fallible.pia:45:3: proved: no earlier cleanup's error is lost [presburger]
+// CHECK: defer_fallible.pia:45:3: proved: no earlier cleanup's error is lost [presburger]
+// CHECK: defer_fallible.pia:44:12: proved: the cleanup keeps the error in flight [presburger]
+// CHECK: defer_fallible.pia:35:3: proved: the postcondition holds [smt]
+// CHECK: defer_fallible.pia:56:13: proved: the cleanup keeps the error in flight [presburger]
+// CHECK: defer_fallible.pia:50:3: proved: the postcondition holds [presburger]
+// CHECK: defer_fallible.pia:51:3: proved: the postcondition holds [smt]
+// CHECK: defer_fallible.pia:52:3: proved: the postcondition holds [smt]
+// CHECK: defer_fallible.pia:53:3: proved: the postcondition holds [smt]
+// CHECK: defer_fallible.pia:83:3: proved: no earlier cleanup's error is lost [presburger]
+// CHECK: defer_fallible.pia:83:3: proved: no earlier cleanup's error is lost [presburger]
+// CHECK: defer_fallible.pia:82:12: proved: the cleanup keeps the error in flight [presburger]
+// CHECK: defer_fallible.pia:80:41: proved: the cleanup keeps the error in flight [presburger]
+// CHECK: defer_fallible.pia:68:3: proved: the postcondition holds [smt]
+// CHECK: defer_fallible.pia:91:5: proved: the loop invariant holds on entry [presburger]
+// CHECK: defer_fallible.pia:90:7: proved: the index fits in u8 [presburger]
+// CHECK: defer_fallible.pia:94:13: proved: the index is within bounds [intervals]
+// CHECK: defer_fallible.pia:98:34: proved: '+' does not overflow u8 [presburger]
+// CHECK: defer_fallible.pia:94:13: proved: the index is within bounds [intervals]
+// CHECK: defer_fallible.pia:96:15: proved: the cleanup keeps the error in flight [presburger]
+// CHECK: defer_fallible.pia:98:34: proved: '+' does not overflow u8 [presburger]
+// CHECK: defer_fallible.pia:98:34: proved: '+' does not overflow u8 [presburger]
+// CHECK: defer_fallible.pia:98:34: proved: '+' does not overflow u8 [presburger]
+// CHECK: defer_fallible.pia:91:5: proved: the loop invariant holds after each iteration [smt]
+// CHECK: 28 proved, 0 failed, 0 skipped
+*)
