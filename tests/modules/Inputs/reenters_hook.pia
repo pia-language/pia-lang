@@ -1,0 +1,27 @@
+(* Code a caller hands over, called now or kept in module state for later,
+   for reenters_import.pia. *)
+module Reenters.Hook : Hook
+
+interface Hook = sig
+  let hook = type { f : u64 -> u64; n : u64 }
+  let run : (f : borrowed (u64 -> u64)) -> (x : u64) -> u64
+  let set : (h : hook) -> unit
+  let fire : (x : u64) -> u64
+  let count : () -> u64
+end
+
+let hook = type { f : u64 -> u64; n : u64 }
+
+let same (x : u64) : u64 = x
+
+let mk (n : u64) : hook = { f = same; n = n }
+
+let held : mutable hook = mk 1
+
+let run (f : borrowed (u64 -> u64)) (x : u64) : u64 = f x
+
+let set (h : hook) : unit = held <- h
+
+let fire (x : u64) : u64 = held.f x
+
+let count () : u64 = held.n

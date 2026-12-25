@@ -105,6 +105,12 @@ interface Gen = sig
   let meta check_with : list
   let meta check_row : list
   let meta property_of : list
+  let meta build : list
+  let meta build_with : list
+  let meta containers : list
+  let meta container_of : list
+  let meta clauses_of : list
+  let meta builder : list
   let meta runs : list
   let meta max_size : list
   let meta using : list
@@ -1269,13 +1275,94 @@ let meta cases_with (f : syntax) (opts : list) : list =
                   [] (range (length rows)) in
   report_atoms f rows; made
 
+(* The library's containers: the type, the modules of its operations and of
+   `empty`, whether it is made of values, map entries or keys, and the spec
+   functions that hold of one built by inserting into an empty one. A
+   property's `requires` may state those; the harness proves them. *)
+let meta containers () : list =
+  let hashed = ["valid"; "agree"] in
+  let sparse = ["valid"; "agree"; "owns"; "lent"] in
+  [["Pia.Mem.Vec.vec"; "Pia.Mem.Vec"; "Pia.Mem.Vec"; "values"; ["valid"]];
+   ["Pia.Mem.Map.flat_map"; "Pia.Mem.Map"; "Pia.Mem.Flat"; "entries"; hashed];
+   ["Pia.Mem.Map.flat_set"; "Pia.Mem.Map"; "Pia.Mem.Flat"; "keys"; hashed];
+   ["Pia.Mem.BtreeMap.btree_map"; "Pia.Mem.BtreeMap"; "Pia.Mem.BtreeMap"; "entries"; hashed];
+   ["Pia.Mem.BtreeMap.btree_set"; "Pia.Mem.BtreeMap"; "Pia.Mem.BtreeMap"; "keys"; hashed];
+   ["Pia.Mem.HashMap.flat_hash_map"; "Pia.Mem.HashMap"; "Pia.Mem.HashMap"; "entries"; hashed];
+   ["Pia.Mem.HashMap.flat_hash_set"; "Pia.Mem.HashMap"; "Pia.Mem.HashMap"; "keys"; hashed];
+   ["Pia.Mem.SparseHash.flat_sparse_hash_map"; "Pia.Mem.SparseHash"; "Pia.Mem.SparseHash"; "entries"; sparse];
+   ["Pia.Mem.SparseHash.flat_sparse_hash_set"; "Pia.Mem.SparseHash"; "Pia.Mem.SparseHash"; "keys"; sparse];
+   ["Pia.Mem.NodeHash.hash_map"; "Pia.Mem.NodeHash"; "Pia.Mem.NodeHash"; "entries"; hashed];
+   ["Pia.Mem.NodeHash.hash_set"; "Pia.Mem.NodeHash"; "Pia.Mem.NodeHash"; "keys"; hashed];
+   ["Pia.Mem.NodeSparse.sparse_hash_map"; "Pia.Mem.NodeSparse"; "Pia.Mem.NodeSparse"; "entries"; hashed];
+   ["Pia.Mem.NodeSparse.sparse_hash_set"; "Pia.Mem.NodeSparse"; "Pia.Mem.NodeSparse"; "keys"; hashed]]
+(* The row of `containers` for the type ty, with its type arguments, or []. *)
+let meta container_of (ty : syntax) : list =
+  if kind ty = "TypeName" then
+    \ A name for one, `let ages = Pia.Mem.Map.flat_map ...`.
+    (let named = filter (let (i) => kind i = "LetItem" && name i = name ty) (listing ()) in
+     let value_ = if length named = 0 then () else nth (children (nth named 0)) 3 in
+     let meant = if kind value_ = "TypeValue" then nth (children value_) 0 else value_ in
+     if kind meant <> "Apply" && kind meant <> "TypeApp" then []
+     else (let v = meant in
+           container_of (nth (param_types `( let pia_t (pia_x : $v) : unit = () )) 0)))
+  else if kind ty <> "TypeApp" then []
+  else
+    (let head = name (nth (children ty) 0) in
+     let args = filter (let (i) => i > 0) (range (length (children ty))) in
+     if head = "Pia.Text.String.string" then [head; "Pia.Text.String"; ""; "text"; []; []]
+     else fold (let (acc) (c) => if nth c 0 = head then concat c [map (let (i) => nth (children ty) i) args] else acc)
+               [] (containers ()))
+(* The clauses of e, a conjunction, one by one. *)
+let meta clauses_of (e : syntax) : list =
+  if kind e = "Apply" && length (children e) = 3 && op e = "and" then concat (clauses_of (nth (children e) 1)) (clauses_of (nth (children e) 2))
+  else [e]
+(* `mk`, which builds the container ty from a slice of its entries, as
+   [entry type; items]. An `Err`, when the memory ran out, discards the row.
+   A map's entries are a record of the file's own, `mk`_entry, which can
+   derive its generator, unless the caller names a generator (`given`). *)
+let meta builder (mk : string) (ty : syntax) (given : bool) : list =
+  let c = container_of ty in
+  let home = nth c 1 in
+  let targs = nth c 5 in
+  let xs = "pia_xs" in let v = "pia_built" in let full = "pia_full" in let i = "pia_i" in
+  if nth c 3 = "text" then [nth (param_types `( let pia_t (pia_x : u8) : unit = () )) 0; []]
+  else
+    (let k = nth targs 0 in
+     let pairs = nth c 3 = "entries" in
+     let own = concat mk "_entry" in
+     let entry = if pairs = false then k
+                 else if given then
+                   (let t = nth targs 1 in nth (param_types `( let pia_t (pia_x : Pia.Mem.Map.entry $k $t) : unit = () )) 0)
+                 else nth (param_types `( let pia_t (pia_x : $own) : unit = () )) 0 in
+     let entry_fields = if pairs then [["key"; k]; ["value"; nth targs 1]] else [] in
+     let empty_ = concat (nth c 2) ".empty" in
+     let made = subst (if nth c 3 = "entries" then (let t = nth targs 1 in `( pia_empty<$k, $t> )) else `( pia_empty<$k> )) "pia_empty" empty_ in
+     let insert_ = concat home (if nth c 3 = "values" then ".push" else ".insert") in
+     let free_ = concat home ".free" in
+     let put = if nth c 3 = "entries" then `( $insert_ $v $xs.[$i].key $xs.[$i].value ) else `( $insert_ $v $xs.[$i] ) in
+     let good = conj (map (let (s) => make_call (concat (concat home ".") s) [v]) (nth c 4)) in
+     let step = if nth c 3 = "values" then `( match $put with | Ok -> () | Err _ -> $full <- true )
+                else `( match $put with | Ok _ -> () | Err _ -> $full <- true ) in
+     [entry;
+      concat (if pairs && given = false then [`( let $own = type { $entry_fields } @derive(arbitrary) )] else [])
+      [`( let $mk ($xs : [$entry]) : result $ty Pia.Mem.Alloc.oom
+            ensures (match $!result with | Ok $v -> $good | Err _ -> true)
+          = let $v : mutable = $made ? in
+            let $full : mutable bool = false in
+            for $i in 0 .. len $xs
+              invariant $good
+            do
+              if $full then () else $step
+            done;
+            if $full then ($free_ $v; Err Pia.Mem.Alloc.OutOfMemory) else Ok $v )]])
+
 (* What `check_with` writes for f, with parameters `(x : t) (y : u)`:
 
    - f_row, a record of the parameters no option draws, whose
      @derive(arbitrary) gives its generator;
    - f_holds, tagged @case(prop, f, 1): f's parameters and contract, and a
      call of f. Its ensures is what piac compiles to code and checks;
-   - f_draw, tagged @case(property, f, f_holds, runs, max_size, seed): the
+   - f_draw, tagged @case(property, f, f_holds, runs, max_size, seed, built): the
      entry the C harness calls for each run. It draws a row, reports a row
      that f's requires refuses, and otherwise calls f_holds. With
      pia_live false it repeats the first pia_given choices of pia_log, so
@@ -1285,6 +1372,19 @@ let meta cases_with (f : syntax) (opts : list) : list =
 let meta runs (n : int) : list = ["runs"; n]
 let meta max_size (n : int) : list = ["max_size"; n]
 let meta using (p : string) (gen : syntax) : list = ["using"; p; name gen]
+(* `build "p" make` draws what `make` takes and gives p what it returns, for a
+   type with no generator that no library function builds: a box over a
+   concept, a container of the user's own. A `make` that returns a `result`
+   discards the row with `Err`. `build_with "p" make free` calls `free` on
+   it after the run. *)
+let meta build (p : string) (make : syntax) : list = build_with p make ()
+let meta build_with (p : string) (make : syntax) (free : syntax) : list =
+  let ts = param_types make in
+  let ret = return_type make in
+  if length ts <> 1 then fail (concat (concat "build: '" (name make)) "' must take one parameter, what to build the value from")
+  else ["build"; p; name make; nth ts 0;
+        kind ret = "TypeApp" && name (nth (children ret) 0) = "result";
+        if kind free = "Unit" then "" else name free]
 let meta check_with (f : syntax) (opts : list) : list = property_of f opts [] 0
 (* `check_row f k quoted`, with quoted a call of f in quotes, is one row of f's
    property written out, as `piac --test --cases=DIR` keeps the rows that
@@ -1304,9 +1404,11 @@ let meta property_of (f : syntax) (opts : list) (given_row : list) (k : int) : l
   let ps = filter (let (p) => kind p = "Param") (children (nth (children f) 0)) in
   let types = param_types f in
   let gens = map (let (p) => filter (let (o) => nth o 0 = "using" && nth o 1 = p) opts) (params f) in
-  let unknown = filter (let (o) => nth o 0 = "using" && length (filter (let (p) => p = nth o 1) (params f)) = 0) opts in
+  let builds = map (let (p) => filter (let (o) => nth o 0 = "build" && nth o 1 = p) opts) (params f) in
+  let homes = map container_of types in
+  let unknown = filter (let (o) => (nth o 0 = "using" || nth o 0 = "build") && length (filter (let (p) => p = nth o 1) (params f)) = 0) opts in
   let checked = (if length unknown > 0 then
-      fail (concat (concat (concat (concat "using: '" fname) "' has no parameter '") (nth (nth unknown 0) 1)) "'")
+      fail (concat (concat (concat (concat (concat (nth (nth unknown 0) 0) ": '") fname) "' has no parameter '") (nth (nth unknown 0) 1)) "'")
     else true) in
   let ret = return_type f in
   let returns = (kind ret <> "UnitType" && (kind ret = "TypeName" && name ret = "unit") = false) in
@@ -1317,35 +1419,119 @@ let meta property_of (f : syntax) (opts : list) (given_row : list) (k : int) : l
   let post = conclusion f in
   let call = make_call fname (params f) in
   let pre = conj (hypotheses f) in
-  let one = if length (hypotheses f) = 0 then `( let $prop $ps : $ret @case(prop, $fname, 1) ensures $post = $call )
-            else `( let $prop $ps : $ret @case(prop, $fname, 1) requires $pre ensures $post = $call ) in
   let arg = (let (p) => concat "arg_" p) in
-  let log = "pia_log" in let cells = "pia_cells" in let given = "pia_given" in
+  let log = "pia_log" in let mem = "pia_mem" in let cells = "pia_cells" in let given = "pia_given" in
   let live = "pia_live" in let state = "pia_state" in let size = "pia_size" in
   let show = "pia_show" in let src = "pia_src" in let drawn = "pia_row" in let got = "pia_result" in
   let indices = range (length ps) in
-  let derived = if is_row then [] else filter (let (i) => length (nth gens i) = 0) indices in
-  let fields = map (let (i) => [nth (params f) i; nth types i]) derived in
+  let has_build = (let (i) => length (nth builds i) > 0) in
+  let has_home = (let (i) => length (nth builds i) = 0 && length (nth homes i) > 0) in
+  let is_built = (let (i) => has_build i || has_home i) in
+  let is_text = (let (i) => has_home i && nth (nth homes i) 3 = "text") in
+  let makers_ = map (let (i) => if has_home i then builder (concat (concat sym "_build_") (nth (params f) i)) (nth types i) (length (nth gens i) > 0) else []) indices in
+  \ What the harness draws for each parameter.
+  let drawn_types = map (let (i) => if has_build i then nth (nth (nth builds i) 0) 3
+                                    else if has_home i then (let e = nth (nth makers_ i) 0 in nth (param_types `( let pia_t (pia_x : [$e]) : unit = () )) 0)
+                                    else nth types i) indices in
+  let derived = if is_row then [] else filter (let (i) => length (nth gens i) = 0 && is_text i = false) indices in
+  let fields = map (let (i) => [nth (params f) i; nth drawn_types i]) derived in
+  let from = (let (p) => concat "from_" p) in
+  \ The parameters drawn first and as their types are, as bits, which are the
+  \ ones the solver can give a value.
+  let leading = nth (fold (let (acc) (i) =>
+                        (let bit = fold (let (b) (j) => 2 * b) 1 (range i) in
+                         if nth acc 1 || is_built i || i > 62 then [nth acc 0; true]
+                         else [nth acc 0 + bit; false]))
+                      [0; false] derived) 0 in
+  let built = if length (filter has_build indices) > 0 then 2 else if length (filter has_home indices) > 0 then 1 else 0 in
   let args = map arg (params f) in
-  let test = if length (hypotheses f) = 0 then `( true )
-             else (let met = fold (let (e) (p) => subst e p (let a = arg p in `( $a ))) pre (params f) in
+  \ Whether the clause c says that what the harness builds for a parameter
+  \ is sound, `valid v`. The harness proves it of what it builds, so it is
+  \ not tested on the row, and f keeps it, so the harness can give the
+  \ value back.
+  let sound = (let (c) => length (filter (let (i) => is_built i && kind c = "Apply" && length (children c) = 2 &&
+                                             op (nth (children c) 1) = nth (params f) i &&
+                                             (has_build i ||
+                                              length (filter (let (s) => op c = concat (concat (nth (nth homes i) 1) ".") s) (nth (nth homes i) 4)) > 0))
+                                         indices) > 0) in
+  let ends = filter (let (c) => kind c <> "BoolLit") (clauses_of post) in
+  let checked_ = conj (filter (let (c) => sound c = false) ends) in
+  let kept_ = conj (filter sound ends) in
+  let kept_by = "pia_test_kept" in
+  let one = if length (filter sound ends) = 0 then
+              (if length (hypotheses f) = 0 then `( let $prop $ps : $ret @case(prop, $fname, 1) ensures $post = $call )
+               else `( let $prop $ps : $ret @case(prop, $fname, 1) requires $pre ensures $post = $call ))
+            else if length (hypotheses f) = 0 then `( let $prop $ps : $ret @case(prop, $fname, 1) ensures $checked_ ensures $kept_by $kept_ = $call )
+            else `( let $prop $ps : $ret @case(prop, $fname, 1) requires $pre ensures $checked_ ensures $kept_by $kept_ = $call ) in
+  let given_ = fold (let (acc) (h) => concat acc (clauses_of h)) [] (hypotheses f) in
+  let tests = filter (let (c) => sound c = false && kind c <> "BoolLit") given_ in
+  let test = if length tests = 0 then `( true )
+             else (let met = fold (let (e) (p) => subst e p (let a = arg p in `( $a ))) (conj tests) (params f) in
                    let holds_ = "pia_test_holds" in `( $holds_ $met )) in
   let shows = (let (rest) =>
-    fold (let (acc) (p) => (let a = arg p in let sh = "pia_test_show" in `( (if $show then $sh $p $a else ()); $acc )))
-         rest (reverse (params f))) in
+    fold (let (acc) (i) => (let p = nth (params f) i in
+                            let a = if is_built i then from p else arg p in
+                            let sh = "pia_test_show" in `( (if $show then $sh $p $a else ()); $acc )))
+         rest (reverse indices)) in
   let run = make_call prop args in
   let ran = if returns then
               (let sh = "pia_test_show" in
                `( let $got = $run in (if $show then $sh $result $got else ()); $cells.[3] <- 1 ))
             else `( $run; $cells.[3] <- 1 ) in
-  let tested = `( if $test then $(shows ran) else $cells.[3] <- 0 ) in
-  let report = if is_row then `( $cells.[0] <- 0; $cells.[1] <- 0; $cells.[2] <- 0; $tested )
-               else `( $cells.[0] <- $src.used; $cells.[1] <- $src.state; $cells.[2] <- $src.fallbacks; $tested ) in
+  \ The function that gives back what the harness built for the
+  \ parameter i, or "".
+  let freer = (let (i) => if has_build i then nth (nth (nth builds i) 0) 5
+                          else if has_home i then concat (nth (nth homes i) 1) ".free"
+                          else "") in
+  let kept = (let (i) => ownership (nth ps i) <> "moved") in
+  let give_back = (let (i) (rest) =>
+      let free_ = freer i in
+      let a = arg (nth (params f) i) in
+      if free_ = "" then rest
+      else if is_text i then (let heap = concat "heap_" (nth (params f) i) in `( $free_ $heap $a; $rest ))
+      else `( $free_ $a; $rest )) in
+  \ A row the requires refuses never reaches f, so what f would have
+  \ taken by move goes back here.
+  let discard = fold (let (rest) (i) => if kept i then rest else give_back i rest) `( $cells.[3] <- 0 ) indices in
+  let tested = if length tests = 0 then shows ran else `( if $test then $(shows ran) else $discard ) in
+  \ The containers, each built from what was drawn and given back after
+  \ the run, unless f takes it by move.
+  let made = fold (let (rest) (i) =>
+      let p = nth (params f) i in
+      let a = arg p in
+      let xs = from p in
+      let ty = nth types i in
+      let v = "pia_made" in
+      let freed = if kept i && freer i <> "" then `( $rest; $(give_back i `( () )) ) else rest in
+      if has_build i then
+        (let b = nth (nth builds i) 0 in
+         let call_ = make_call (nth b 2) [xs] in
+         if nth b 4 then `( match $call_ with | Err _ -> $cells.[3] <- 0 | Ok $v -> (let $a : mutable $ty = $v in $freed) )
+         else `( let $a : mutable $ty = $call_ in $freed ))
+      else if is_text i then
+        (let heap = concat "heap_" p in
+         `( if len $xs > 65536 then $cells.[3] <- 0 else
+            (match Pia.Mem.Heap.share<u8> with
+            | Err _ -> $cells.[3] <- 0
+            | Ok $v ->
+              (let $heap : mutable = $v in
+               (match Pia.Text.String.copy $heap $xs with
+                | Err _ -> $cells.[3] <- 0
+                | Ok $a -> $freed);
+               Pia.Mem.Heap.close $heap)) ))
+      else if has_home i then
+        (let mk = concat (concat sym "_build_") p in
+         `( match $mk $xs with | Err _ -> $cells.[3] <- 0 | Ok $v -> (let $a : mutable $ty = $v in $freed) ))
+      else rest)
+    tested (reverse indices) in
+  let report = if is_row then `( $cells.[0] <- 0; $cells.[1] <- 0; $cells.[2] <- 0; $made )
+               else `( $cells.[0] <- $src.used; $cells.[1] <- $src.state; $cells.[2] <- $src.fallbacks; $made ) in
   let bound = fold (let (rest) (i) =>
                       let p = nth (params f) i in
-                      let a = arg p in
-                      let ty = nth types i in
-                      let v = (if is_row then nth given_row i
+                      let a = if is_built i then from p else arg p in
+                      let ty = nth drawn_types i in
+                      let v = (if is_row then (let given_value = nth given_row i in let value_ = "pia_test_value" in `( $value_ $given_value ))
+                               else if is_text i && length (nth gens i) = 0 then `( Pia.Test.Arb.text $src $size )
                                else if length (nth gens i) = 0 then `( $drawn.$p )
                                else make_call (nth (nth (nth gens i) 0) 2) [src; size]) in
                       `( let $a : mutable $ty = $v in $rest ))
@@ -1357,17 +1543,18 @@ let meta property_of (f : syntax) (opts : list) (given_row : list) (k : int) : l
   let sd = if opt_has opts "seed" then opt_int opts "seed" 0 else seed_for (concat sym "_check") (test_seed ()) in
   let start = "Pia.Test.Arb.start" in
   let harness = if is_row then
-    `( let $draw ($log : inout mutable [u64]) ($cells : inout mutable [u64]) ($given : usize) ($live : bool) ($state : u64) ($size : u32) ($show : bool) : unit
-         @case(prop_row, $fname, $prop, $k)
+    `( let $draw ($log : inout mutable [u64]) ($mem : inout mutable [u8]) ($cells : inout mutable [u64]) ($given : usize) ($live : bool) ($state : u64) ($size : u32) ($show : bool) : unit
+         @case(prop_row, $fname, $prop, $k, $built)
          requires len $cells = 4 && $given <= len $log
        = $body )
     else
-    `( let $draw ($log : inout mutable [u64]) ($cells : inout mutable [u64]) ($given : usize) ($live : bool) ($state : u64) ($size : u32) ($show : bool) : unit
-         @case(property, $fname, $prop, $n_runs, $most, $sd)
+    `( let $draw ($log : inout mutable [u64]) ($mem : inout mutable [u8]) ($cells : inout mutable [u64]) ($given : usize) ($live : bool) ($state : u64) ($size : u32) ($show : bool) : unit
+         @case(property, $fname, $prop, $n_runs, $most, $sd, $built, $leading)
          requires len $cells = 4 && $given <= len $log
-       = let $src : mutable = $start $log $state in
+       = let $src : mutable = $start $log $mem $state in
          $src.live <- $live; $src.given <- $given;
          $body ) in
-  concat (if length derived = 0 then [] else [`( let $row = type { $fields } @derive(arbitrary) )])
+  concat (concat (if length derived = 0 then [] else [`( let $row = type { $fields } @derive(arbitrary) )])
+                 (fold (let (acc) (m) => if length m = 0 then acc else concat acc (nth m 1)) [] makers_))
          [one; harness]
 let meta check (f : syntax) : list = check_with f []

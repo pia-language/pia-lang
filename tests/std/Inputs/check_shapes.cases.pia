@@ -1,0 +1,9 @@
+(* Rows that broke a property of check_shapes.pia, one call to a line. `piac --test
+   --cases=DIR` wrote them and checks each one on every build; add your own the
+   same way. *)
+overs [0; 0; 10]
+c_abs (-1.00000012)
+picked (Some 1000)
+lined (Line 1000)
+nested (Arr { items = [Null; Null]; used = 0 }) 0
+Pia.Test.Gen.replay shallow 3 [1; 0; 5]

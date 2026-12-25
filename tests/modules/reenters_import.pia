@@ -1,0 +1,59 @@
+(* A function of another module may run code it is given, or was given, and
+   that code may use this module's statics (#1841). piac marks it
+   `@reenters` in the interface, by the call it makes, and not a function
+   that only holds or reads such code. The module is proved without `run`,
+   which it cannot export yet (#1726).
+// RUN: piac --emit=interface -o %t %S/Inputs/reenters_hook.pia
+// RUN: FileCheck --check-prefix=IFACE --input-file=%t/Reenters.Hook.Hook.piai %s
+// RUN: sed '/^  let run :/d' %S/Inputs/reenters_hook.pia > %t/hook.pia
+// RUN: piac --verify --no-lint %t/hook.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Reenters.Hook.Hook { run, fire, count }
+
+let holder = let (t : type) => type { v : t }
+
+let holder.count (t : type) : mutable u64 invariant holder.count t <= 100 = 0
+
+let bump (t : type) (x : t) : u64 = holder.count t <- 1; 1
+
+let seen (t : type) (x : t) : u64
+  ensures result = holder.count t
+= holder.count t
+
+let given (n : u64) : u64
+= let a = seen n in
+  let r = run (let [n] (x : u64) : u64 => bump n) 3 in
+  let b = seen n in
+  assert (b <= 100);
+  (* CHECK: reenters_import.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (a = b);
+  r
+
+let kept (n : u64) : u64
+= let a = seen n in
+  let r = fire 3 in
+  let b = seen n in
+  (* CHECK: reenters_import.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (a = b);
+  r
+
+(* One that runs no such code leaves them alone. *)
+let apart (n : u64) : u64
+= let a = seen n in
+  let r = count in
+  let b = seen n in
+  assert (a = b);
+  r
+
+(* CHECK: proved, 2 failed
+   IFACE: let run : {{.*}} -> u64 @reenters
+   IFACE: let set : (h : hook) -> unit
+   IFACE-NOT: @reenters
+   IFACE: let fire : (x : u64) -> u64 {{.*}}@reenters
+   IFACE: let count : () -> u64
+   IFACE-NOT: @reenters
+   IFACE: end
+*)

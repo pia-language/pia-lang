@@ -1,0 +1,26 @@
+(* A function that reads or writes a static meets a concept's requirement
+   as any other does (#1779): the static's buffer is a parameter piac adds,
+   not one of those the requirement's type is held against.
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+let meta Named (t : type) : concept = sig let tag : (x : t) -> u32 end
+
+let cell = let (t : type) => type { v : t }
+
+let cell.count (t : type) : mutable u32 = 0
+
+let bump (t : type) (x : t) : u32 ensures result = 5
+= cell.count t <- 5; 5
+
+let tag (x : u8) : u32 ensures result = 5 = bump x
+
+let use (t : type where Named t) (x : t) : u32 = tag x
+
+let main () : i32 = if use 3u8 = 5 then 0 else 1
+
+(*
+// CHECK-NOT: error
+// CHECK-NOT: failed:
+// CHECK: 0 failed, 0 skipped
+*)

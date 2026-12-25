@@ -1,0 +1,44 @@
+(* A property whose parameter is a box over a concept (ADR 0101, section 2):
+   the test names the function that boxes a type meeting it, from a variant
+   that says which, so a row shows the variant. The pia_test target
+   check_boxes runs it, on 100 boxes of either type. *)
+module Boxes
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb as A
+import Pia.Test.Gen.Gen as G
+
+let oom = type | OutOfMemory
+let heap = type | Heap
+
+let c_echo (x : u32) : u32
+  ensures result = x
+= extern "c_echo"
+
+let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
+
+let meta Shape (t : type) : concept = sig
+  let area : (s : t) -> u32 ensures result <= 10000
+end
+let square = type { side : u8 }
+let area (s : square) : u32 ensures result <= 10000 =
+  if s.side <= 100 then s.side * s.side else 10000
+let strip = type { long : u16 }
+let area (s : strip) : u32 ensures result <= 10000 =
+  if s.long <= 10000 then s.long else 10000
+
+\ Which shape goes in the box.
+let pick = type | Square of u8 | Strip of u16 @derive(arbitrary)
+let shape_of (p : pick) : result (box Shape) oom
+  ensures (match result with | Ok b -> full b | Err _ -> true)
+= match p with
+  | Square n -> (let q : square = { side = n } in make Heap q)
+  | Strip n -> (let s : strip = { long = n } in make Heap s)
+
+let grown (s : box Shape) : u32
+  requires full s
+  ensures result <= 10000
+= c_echo (area s)
+
+@test G.check_with grown [G.build "s" shape_of]

@@ -89,11 +89,16 @@ def Contract_ShowOp : Contract_Op<"show"> {
     section 4). `executeContracts` compiles it to calls of the harness's
     `pia_test_char`, `pia_test_int` and `pia_test_float`. A record is passed
     as its fields once records are scalarized, and `type` is still the type
-    the program gave it.
+    the program gave it. `variants` has the constructors of each variant in
+    it, in tag order, under the name of the record that lays it out.
   }];
   let arguments = (ins Variadic<AnyType>:$values, StrAttr:$label,
-                       TypeAttr:$type);
-  let assemblyFormat = "$label `,` $values attr-dict `:` type($values) `as` $type";
+                       TypeAttr:$type,
+                       OptionalAttr<DictionaryAttr>:$variants);
+  let assemblyFormat = [{
+    $label `,` $values attr-dict `:` type($values) `as` $type
+    (`variants` $variants^)?
+  }];
 }
 
 def Contract_InvariantOp : Contract_Op<"invariant"> {

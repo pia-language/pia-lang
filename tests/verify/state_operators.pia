@@ -1,0 +1,54 @@
+(* An operator on a type calls the type's own function, which may use module
+   state: the operator passes it, as a call that names the function does.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let compared : mutable u32 = 0
+
+let pair = type { l : u32 }
+let eq_pair (x : pair) (y : pair) : bool
+ensures result <==> x.l = y.l
+ensures compared = x.l
+= (compared <- x.l); x.l = y.l
+
+let lt_pair (x : pair) (y : pair) : bool
+ensures result <==> x.l < y.l
+ensures compared = y.l
+= (compared <- y.l); x.l < y.l
+
+let add_pair (x : pair) (y : pair) : pair
+requires x.l < 1000
+requires y.l < 1000
+ensures result.l = x.l + y.l
+ensures compared = 7
+= (compared <- 7); { l = x.l + y.l }
+
+(* What the operator leaves in the state is known after it. *)
+let alike (x : pair) (y : pair) : bool
+ensures result <==> x.l = y.l
+ensures compared = x.l
+= x = y
+
+let differ (x : pair) (y : pair) : bool
+ensures result <==> x.l <> y.l
+ensures compared = x.l
+= x <> y
+
+let below (x : pair) (y : pair) : bool
+ensures compared = y.l
+= x < y
+
+let sum (x : pair) (y : pair) : pair
+requires x.l < 1000
+requires y.l < 1000
+ensures compared = 7
+= x + y
+
+(* It does change the state. *)
+let stale (x : pair) (y : pair) : bool
+ensures compared = old compared
+= x = y
+
+(*
+// CHECK: state_operators.pia:48:1: failed: the postcondition holds
+// CHECK: 18 proved, 1 failed
+*)
