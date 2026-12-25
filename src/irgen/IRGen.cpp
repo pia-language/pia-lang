@@ -418,6 +418,16 @@ class Gen {
                          "pointer: name its arrow as a type, as in 'let step "
                          "= type (x : i32) -> i32', and take a 'step' "
                          "(ADR 0071)"));
+      for (const syntax::NodePtr &p : it->second.item->kids[0]->kids)
+        if (sema::isFunctionParam(*p))
+          for (const Node *d : arrowOf(*p->kids[0]->kids[1]).domains)
+            if (takesUnit(*d))
+              diags_.error(d->loc,
+                           cat("the function '", p->text, "' of '",
+                               it->second.source(),
+                               "' takes unit, which no function's parameter "
+                               "is: give it a parameter of another type, or "
+                               "take the value it returns"));
       hofs_[it->second.source()].push_back(std::move(it->second));
       it = sigs_.erase(it);
     }
@@ -9246,11 +9256,11 @@ class Gen {
     if (from.empty())
       return "";
     std::string q = cat(from, ".", f.text);
-    auto hof = findHof(q);
-    if (overloadSet(q).empty() && hof == hofs_.end())
+    bool object = n.flags == kAppliesObject;
+    if (overloadSet(q).empty() && (object || findHof(q) == hofs_.end()))
       return "";
     std::vector<sema::FuncSig *> here = overloadSet(f.text);
-    if (auto h = findHof(f.text); h != hofs_.end())
+    if (auto h = findHof(f.text); !object && h != hofs_.end())
       for (sema::FuncSig &sig : h->second)
         here.push_back(&sig);
     if (mayTakeFirst(here, rt))
@@ -9456,6 +9466,7 @@ class Gen {
       if (BindingPtr g = lookup(fn.text);
           mlir::isa<RecordType>(g->type) && !overloadSet("apply").empty()) {
         auto call = syntax::makeNode(NodeKind::Apply, n.loc);
+        call->flags = kAppliesObject;
         call->add(syntax::makeNode(NodeKind::Name, fn.loc, "apply"));
         for (const NodePtr &k : n.kids) call->add(syntax::clone(*k));
         return genApply(*keep(std::move(call)), expected);
@@ -9477,7 +9488,8 @@ class Gen {
       // In code from another module, its higher-order functions by their
       // own names, as its other functions are found (ADR 0039, section 6;
       // #257).
-      if (auto h = findHof(fn.text); h != hofs_.end()) {
+      if (auto h = findHof(fn.text);
+          h != hofs_.end() && n.flags != kAppliesObject) {
         std::vector<const Node *> args;
         for (size_t i = 1; i < n.kids.size(); ++i)
           args.push_back(n.kids[i].get());
@@ -11119,6 +11131,22 @@ class Gen {
     return a;
   }
 
+  // Whether the parameter `d` of a function type is unit, written `()` or
+  // `unit`. It has no value, so no function's parameter is one.
+  static bool takesUnit(const Node &d) {
+    return d.kids[1]->kind == NodeKind::UnitType ||
+           (d.kids[1]->kind == NodeKind::TypeName && d.kids[1]->text == "unit");
+  }
+
+  // Whether `arrow` is `() -> t`, the type of a function that takes
+  // nothing, as `let f () : t` does (#1109).
+  static bool takesNothing(const Node &arrow) {
+    const Node &d = *arrow.kids[0];
+    return d.text.empty() && d.kids[1]->kind == NodeKind::UnitType &&
+           d.kids[0]->text.empty() &&
+           arrow.kids[1]->kind != NodeKind::ArrowType;
+  }
+
   std::string placeOf(const Node &n) const {
     return cat(llvm::sys::path::filename(file_.getValue()).str(), ":",
                n.loc.line, ":", n.loc.column);
@@ -11481,20 +11509,25 @@ class Gen {
         constrained |= sema::isTypeParam(*q) &&
                        q->kids[0]->kids[2]->kind != NodeKind::None;
       sigs_.emplace(symbol, std::move(sig));
-      overloads_[symbol].push_back(symbol);
+      addOverload(symbol, symbol);
       if (constrained) pendingInstances_.push_back(kDefinition + symbol);
       return symbol;
     }
     if (!sema::resolveSignature(sig, types_, diags_)) return std::nullopt;
     if (!sig.result && !inferResult(sig, lam)) return std::nullopt;
     sigs_.emplace(symbol, std::move(sig));
-    // Listed once: a lambda lifted again after a generic's definition
-    // check, which keeps no functions, is the same overload.
-    std::vector<std::string> &set = overloads_[caps ? "apply" : symbol];
-    if (!llvm::is_contained(set, symbol))
-      set.push_back(symbol);
+    addOverload(caps ? "apply" : symbol, symbol);
     pendingInstances_.push_back(symbol);
     return symbol;
+  }
+
+  // Lists `symbol` as an overload of `name`, once: a function made again
+  // after a generic's definition check, which keeps no signatures, is the
+  // same overload, not a second one its calls could mean (#1794).
+  void addOverload(const std::string &name, const std::string &symbol) {
+    std::vector<std::string> &set = overloads_[name];
+    if (!llvm::is_contained(set, symbol))
+      set.push_back(symbol);
   }
 
   // A pending entry that checks a generic's definition, not an instance.
@@ -11877,7 +11910,7 @@ class Gen {
       if (!sema::resolveSignature(sig, types_, diags_)) return std::nullopt;
       std::string dsym = sig.name;
       sigs_.emplace(dsym, std::move(sig));
-      overloads_["drop"].push_back(dsym);
+      addOverload("drop", dsym);
       pendingInstances_.push_back(dsym);
     }
     auto lit = syntax::makeNode(NodeKind::RecordLit, lam.loc);
@@ -11961,7 +11994,7 @@ class Gen {
     synthesized_.push_back(std::move(item));
     if (!sema::resolveSignature(sig, types_, diags_)) return std::nullopt;
     sigs_.emplace(symbol, std::move(sig));
-    overloads_[symbol].push_back(symbol);
+    addOverload(symbol, symbol);
     pendingInstances_.push_back(symbol);
     wrappers_.insert(symbol);
     return symbol;
@@ -12002,6 +12035,7 @@ class Gen {
     auto item = syntax::makeNode(NodeKind::LetItem, at, symbol);
     Node *params = item->add(syntax::makeNode(NodeKind::Params, at));
     auto call = syntax::makeNode(NodeKind::Apply, at);
+    call->flags = kAppliesObject;
     call->add(syntax::makeNode(NodeKind::Name, at, "apply"));
     for (size_t i = 0; i < apParams.size(); ++i) {
       std::string pname = i == 0 ? ap.params[0].name
@@ -12023,7 +12057,7 @@ class Gen {
     synthesized_.push_back(std::move(item));
     if (!sema::resolveSignature(sig, types_, diags_)) return std::nullopt;
     sigs_.emplace(symbol, std::move(sig));
-    overloads_[symbol].push_back(symbol);
+    addOverload(symbol, symbol);
     pendingInstances_.push_back(symbol);
     wrappers_.insert(symbol);
     return symbol;
@@ -12043,14 +12077,23 @@ class Gen {
     });
   }
 
+  // The flag of a call `apply g x` made from `g x`, for a function object
+  // `g`, or for a concept's requirement: it means the object's own `apply`,
+  // or the requirement, never a higher-order function the program gives the
+  // same name (#1833).
+  static constexpr const char *kAppliesObject = "object";
+
   static void applyThrough(Node &root, const std::string &p,
                            const std::string &via) {
     syntax::preorder(root, [&](Node &n) {
       if (n.kind == NodeKind::Apply && !n.kids.empty() &&
           n.kids[0]->kind == NodeKind::Name && n.kids[0]->text == p &&
-          n.kids[0]->flags.empty())
+          n.kids[0]->flags.empty()) {
         n.kids.insert(n.kids.begin(),
                       syntax::makeNode(NodeKind::Name, n.kids[0]->loc, via));
+        if (via == "apply")
+          n.flags = kAppliesObject;
+      }
       return true;
     });
   }
@@ -12313,6 +12356,11 @@ class Gen {
     // types clash with the types of the named arguments does not fit.
     std::vector<sema::FuncSig *> values;
     for (sema::FuncSig *sig : overloadSet(name)) {
+      // A closure's `apply` is not one the program wrote, so its own
+      // higher-order `apply` is what `apply c x` names.
+      if (!viableHofs.empty() &&
+          llvm::StringRef(sig->name).starts_with("apply["))
+        continue;
       std::string label =
           sig->isGeneric()
               ? cat("the generic '", name, "' at line ", sig->item->loc.line)
@@ -12710,7 +12758,11 @@ class Gen {
             set.size() == 1)
           counted[p.text] = set[0]->source();
     }
-    std::string key = cat(hof.name, "[", llvm::join(symbols, ", "), "]");
+    // A specialisation of the program's own `apply` at a closure must not
+    // take the name of the closure's, `apply[lambda@f.pia:12:9]` (#1833).
+    std::string key =
+        cat(hof.name == "apply" && !objects.empty() ? "apply#own" : hof.name,
+            "[", llvm::join(symbols, ", "), "]");
     auto it = sigs_.find(key);
     if (it == sigs_.end()) {
       NodePtr item = syntax::clone(*hof.item);
@@ -12750,7 +12802,7 @@ class Gen {
         pendingInstances_.push_back(key);
       }
       it = sigs_.emplace(key, std::move(sig)).first;
-      overloads_[key].push_back(key);
+      addOverload(key, key);
       // Discharged by the higher-order function's proof, unless a closure
       // writes through it, which the proof does not cover, or a cost
       // clause counts a function the body may call besides through the
@@ -14085,6 +14137,15 @@ class Gen {
           // A requirement that is not an arrow is a constant, as a
           // monoid's `let empty : t`: met by a top-level `let` of that
           // type, a function of no parameters (ADR 0106, section 4).
+          for (const Node *a = annot.kids[1].get();
+               a->kind == NodeKind::ArrowType; a = a->kids[1].get())
+            if (takesUnit(*a->kids[0]) &&
+                !(a == annot.kids[1].get() && takesNothing(*a)))
+              error(a->kids[0]->loc,
+                    cat("the requirement '", r->text,
+                        "' takes unit, which no function's parameter is; a "
+                        "function that takes nothing has type '() -> t', "
+                        "and is called by its name"));
           if (annot.kids[1]->kind != NodeKind::ArrowType) {
           } else if (!r->kids[2]->kids.empty()) {
             for (const Node *d = annot.kids[1].get();
@@ -14655,11 +14716,7 @@ class Gen {
     const Node *cur = r->kids[0]->kids[1].get();
     for (; cur->kind == NodeKind::ArrowType; cur = cur->kids[1].get()) {
       const Node &d = *cur->kids[0];
-      // `() -> t` takes nothing, as `let f () : t` does: a definition's
-      // `()` is no parameter of its signature (#1109).
-      if (d.text.empty() && d.kids[1]->kind == NodeKind::UnitType &&
-          d.kids[0]->text.empty() &&
-          cur->kids[1]->kind != NodeKind::ArrowType && names.empty())
+      if (names.empty() && takesNothing(*cur))
         continue;
       names.push_back(d.text);
       mods.push_back(d.kids[0]->text);
@@ -14997,6 +15054,7 @@ class Gen {
     std::map<std::string, std::string> rename;
     auto params = syntax::makeNode(NodeKind::Params, at);
     auto call = syntax::makeNode(NodeKind::Apply, at);
+    call->flags = kAppliesObject;
     call->add(syntax::makeNode(NodeKind::Name, at, req.text));
     const Node *cur = req.kids[0]->kids[1].get();
     for (size_t i = 0; i < names.size(); ++i, cur = cur->kids[1].get()) {
@@ -15074,6 +15132,7 @@ class Gen {
     std::map<std::string, std::string> rename;
     auto params = syntax::makeNode(NodeKind::Params, at);
     auto call = syntax::makeNode(NodeKind::Apply, at);
+    call->flags = kAppliesObject;
     call->add(syntax::makeNode(NodeKind::Name, at, req.text));
     const Node *cur = req.kids[0]->kids[1].get();
     for (size_t i = 0; i < names.size(); ++i, cur = cur->kids[1].get()) {
@@ -16853,6 +16912,7 @@ class Gen {
     item->flags = "axiom theory";
     Node *params = item->add(syntax::makeNode(NodeKind::Params, at));
     auto call = syntax::makeNode(NodeKind::Apply, at);
+    call->flags = kAppliesObject;
     call->add(syntax::makeNode(NodeKind::Name, at, req.text));
     const Node *cur = req.kids[0]->kids[1].get();
     std::vector<std::string> names;
@@ -17139,7 +17199,8 @@ class Gen {
         std::vector<Type> ptypes;
         const Node *cur = r->kids[0]->kids[1].get();
         for (; cur->kind == NodeKind::ArrowType; cur = cur->kids[1].get())
-          ptypes.push_back(types_.resolve(*cur->kids[0]->kids[1]));
+          if (!ptypes.empty() || !takesNothing(*cur))
+            ptypes.push_back(types_.resolve(*cur->kids[0]->kids[1]));
         Type result = types_.resolve(*cur);
         bool found = false;
         for (const sema::FuncSig *f : promisedFns_[r->text]) {
@@ -17363,13 +17424,15 @@ class Gen {
       const Node *cur = r->kids[0]->kids[1].get();
       for (; cur->kind == NodeKind::ArrowType; cur = cur->kids[1].get()) {
         const Node &d = *cur->kids[0];
+        if (sig.params.empty() && takesNothing(*cur))
+          continue;
         sema::Param param;
         param.name = d.text.empty() ? "_" : d.text;
         param.modifiers = d.kids[0]->text;
         param.loc = d.loc;
         param.type = types_.resolve(*d.kids[1]);
         param.regions = regionsOfFlags(d.flags);
-        ok = ok && param.type;
+        ok = ok && param.type && !types_.isUnit(param.type);
         sig.params.push_back(std::move(param));
       }
       sig.result = types_.resolve(*cur);
@@ -28144,7 +28207,7 @@ class Gen {
       return std::nullopt;
     sig.params[0].type = ft;
     sigs_.emplace(symbol, std::move(sig));
-    overloads_[symbol].push_back(symbol);
+    addOverload(symbol, symbol);
     pendingInstances_.push_back(symbol);
     proxies_.insert(symbol);
     return symbol;
@@ -28319,6 +28382,7 @@ class Gen {
     // stage (ADR 0105, section 5): applied through its `apply`.
     if (!ft && applyFor(f->type, n.kids.size() - 1)) {
       auto call = syntax::makeNode(NodeKind::Apply, n.loc);
+      call->flags = kAppliesObject;
       call->add(syntax::makeNode(NodeKind::Name, fn.loc, "apply"));
       call->add(syntax::clone(fn));
       for (size_t i = 1; i < n.kids.size(); ++i)
@@ -28404,7 +28468,7 @@ class Gen {
     if (!first.empty())
       sig.params[0].type = firstType;
     sigs_.emplace(symbol, std::move(sig));
-    overloads_[symbol].push_back(symbol);
+    addOverload(symbol, symbol);
     pendingInstances_.push_back(symbol);
     wrappers_.insert(symbol);
     if (proxy)
@@ -28516,7 +28580,7 @@ class Gen {
     if (!target)
       return std::nullopt;
     if (!overloads_.count(*target))
-      overloads_[*target].push_back(*target);
+      addOverload(*target, *target);
     syntax::SourceLoc at = a.loc;
     auto call = syntax::makeNode(NodeKind::Apply, at);
     call->add(syntax::makeNode(NodeKind::Name, at, *target));
@@ -28710,7 +28774,7 @@ class Gen {
     if (!sema::resolveSignature(sig, types_, diags_))
       return std::nullopt;
     sigs_.emplace(symbol, std::move(sig));
-    overloads_[symbol].push_back(symbol);
+    addOverload(symbol, symbol);
     pendingInstances_.push_back(symbol);
     proxies_.insert(symbol);
     closureUnpacks_.insert(symbol);
@@ -28750,7 +28814,7 @@ class Gen {
     if (!sema::resolveSignature(sig, types_, diags_))
       return std::nullopt;
     sigs_.emplace(symbol, std::move(sig));
-    overloads_[symbol].push_back(symbol);
+    addOverload(symbol, symbol);
     pendingInstances_.push_back(symbol);
     proxies_.insert(symbol);
     closureStores_.insert(symbol);
