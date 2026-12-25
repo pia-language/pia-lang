@@ -1,7 +1,8 @@
 (* Runs Pia.Sys.Fs's compiled code, linked by pia_binary, in the test's
    temporary directory: 0 when a file written and read back holds the
-   bytes written, and a missing file is a NoEntry; otherwise the number
-   of the first step that went wrong. *)
+   bytes written, a missing file is a NoEntry, and a folder made, listed
+   and removed gives what was put in it; otherwise the number of the first
+   step that went wrong. *)
 import Pia.Sys.Fs.Fs as F
 import Pia.Sys.Posix.Posix as P
 
@@ -22,6 +23,59 @@ let round_trip (path : [u8]) : result i32 F.errno
   shut'?;
   if n = 5 && back.[0] = 1 && back.[3] = 250 && back.[4] = 5 then Ok 0 else Ok 2
 
+(* The entries of the folder at path, or 100 on an error, and whether each
+   one's name is the byte want. *)
+let entries (path : [u8]) (want : u8) : (usize, bool)
+  requires len path >= 1 && path.[len path - 1] = 0
+= match F.open_folder path with
+  | Err _ -> (100, false)
+  | Ok d ->
+    let name : mutable [u8; 1024] = zeros in
+    let count : mutable usize = 0 in
+    let all : mutable bool = true in
+    let more : mutable bool = true in
+    while more && count < 50
+      invariant count <= 50
+      decreases 50 - count + (if more then 1 else 0)
+    do
+      match F.next_entry d name with
+      | Err _ -> (all <- false; more <- false)
+      | Ok n ->
+        if n = 0 then more <- false
+        else (
+          all <- all && n = 1 && name.[0] = want;
+          count <- count + 1)
+    done;
+    (match F.close_folder d with | Ok -> (count, all) | Err _ -> (100, false))
+
+let failed (r : result unit F.errno) : bool = match r with | Ok -> false | Err _ -> true
+
+(* Makes the folder "d.tmp", puts a file in it, renames it, and removes
+   both: 0, or the number of the step that went wrong. *)
+let folders (k : i32) : i32 =
+  let dir : [u8; 6] = [0x64; 0x2E; 0x74; 0x6D; 0x70; 0x00] in
+  let a : [u8; 8] = [0x64; 0x2E; 0x74; 0x6D; 0x70; 0x2F; 0x61; 0x00] in
+  let b : [u8; 8] = [0x64; 0x2E; 0x74; 0x6D; 0x70; 0x2F; 0x62; 0x00] in
+  if failed (F.make_folder dir 493) then 10
+  else if failed (F.make_folder dir 493) = false then 11
+  else (
+    let (none, _) = entries dir 0x61 in
+    if none <> 0 then 12
+    else if (match round_trip a with | Ok c -> c <> 0 | Err _ -> true) then 13
+    else (
+      let (one, named) = entries dir 0x61 in
+      if one <> 1 || named = false then 14
+      else if failed (F.rename a b) then 15
+      else (
+        let (still, renamed) = entries dir 0x62 in
+        if still <> 1 || renamed = false then 16
+        else if failed (F.remove_folder dir) = false then 17
+        else if failed (F.remove b) then 18
+        else if failed (F.remove_folder dir) then 19
+        else (
+          let (gone, _) = entries dir 0x62 in
+          if gone <> 100 then 20 else 0))))
+
 let main () : i32 =
   (* "fs.tmp" and "no.tmp", each ending in a NUL. *)
   let path : [u8; 7] = [0x66; 0x73; 0x2E; 0x74; 0x6D; 0x70; 0x00] in
@@ -33,4 +87,4 @@ let main () : i32 =
   else
     (match F.open_read none with
      | Ok f -> (match F.close f with | Ok -> 4 | Err e' -> 4)
-     | Err e' -> (match e' with | NoEntry -> 0 | _ -> 5))
+     | Err e' -> (match e' with | NoEntry -> folders 0 | _ -> 5))

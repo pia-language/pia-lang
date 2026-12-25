@@ -48,6 +48,14 @@ let main (args : [[u8]]) : u8 =
 
 The first slice is the name the program was started by, as in C, and there may be none at all, so the length is tested before `args.[1]`: the goal that the index is in bounds is what asks for it. An argument is bytes rather than text, since the operating system does not promise UTF-8. The slices are the operating system's own memory, which `main` only reads.
 
+A second parameter is the environment, one `NAME=value` for each variable:
+
+```ocaml
+let main (args : [[u8]]) (env : [[u8]]) : u8 = if len env = 0 then 1 else 0
+```
+
+A program sees its environment only this way, so a function that depends on it says so in its parameters. [`Pia.Sys.Process`](library.md) starts another program with the arguments and the environment it is given: `start program args env` hands this one's on ([tests/std/Inputs/process_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/Inputs/process_run.pia)).
+
 The result is `unit`, which is exit status 0, or an integer that fits in `i32`. Use `u8`: a Unix parent process sees only the low eight bits, so a `u8` arrives as it was given. `main` cannot have a `requires`, because the operating system starts it and nothing would prove the condition there. A program needs no runtime for any of this; `cc` links the object as it is ([tests/codegen/main_args_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/main_args_run.pia), [tests/irgen/main_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/main_errors.pia)).
 
 ### No shadowing
