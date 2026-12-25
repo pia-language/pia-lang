@@ -7,6 +7,12 @@ name: macOS on main
 on:
   push:
     branches: [main]
+  # Whichever CI run ends: main's macOS run or a release's, which this waits
+  # for, or any other, which serves as a clock. GitHub's schedule alone is not
+  # enough: in its first three hours here it never fired.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
   schedule:
     - cron: "*/20 * * * *"
   workflow_dispatch:

@@ -1,0 +1,13 @@
+(* An exported array constant, read by an exported generic, for
+   array_const_import.pia. *)
+module Demo.Table : Table
+
+interface Table = sig
+  let table : [u8; 4]
+  let get : (t : type) -> (x : t) -> (i : int{0..3}) -> u8
+end
+
+let table : [u8; 4] = [1; 2; 3; 4]
+let hidden : [u8; 2] = [5; 6]
+let get (t : type) (x : t) (i : int{0..3}) : u8 = table.[i]
+let own (i : int{0..1}) : u8 = hidden.[i]

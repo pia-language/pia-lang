@@ -28,7 +28,8 @@ def decide(runs, head=NEW, **verdicts):
 
 class Verdict(unittest.TestCase):
     def verdict(self, *jobs):
-        jobs = [{"conclusion": c, "says": says} for c, says in jobs]
+        jobs = [{"name": name[0] if name else "job", "conclusion": c, "says": says}
+                for c, says, *name in jobs]
         return macos_main.verdict(jobs, lambda job: job["says"])
 
     def test_lost_only_when_machines_are_all_that_was_missing(self):
@@ -40,6 +41,11 @@ class Verdict(unittest.TestCase):
         self.assertEqual(self.verdict(lost, ("timed_out", [])), "failed")
         # Cancelled by hand.
         self.assertEqual(self.verdict(lost, ("cancelled", ["The run was canceled by @someone."])), "failed")
+
+    def test_a_published_release_is_done(self):
+        lost = ("cancelled", [NO_MACHINE])
+        self.assertEqual(self.verdict(lost, ("success", [], "publish release")), "passed")
+        self.assertEqual(self.verdict(lost, ("skipped", [], "publish release")), "lost")
 
 
 class Decide(unittest.TestCase):

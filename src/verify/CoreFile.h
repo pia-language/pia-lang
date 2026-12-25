@@ -2,14 +2,16 @@
 #define PIA_VERIFY_COREFILE_H
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 // The core file (ADR 0122, amendment 1): what the contract checker reads of
 // a verified module. It holds each function's core operations in the order
 // the verifier walks them, the goals each one raised, and how a function
-// that raised none was settled. It says nothing of what a goal assumes.
+// that raised none was settled, and what each goal assumes and asks.
 // docs/verifier.md, "The core file", gives the layout.
 namespace pia::verify::core {
 
@@ -24,10 +26,61 @@ enum class Settled : std::uint32_t {
   Copy = 6,      // a copy at a proof's stand-ins, by the proof `why`
 };
 
+// A term of a query: an operator with its attributes, a declared constant
+// or a bound variable, its sort, and the terms it is applied to, each made
+// before it.
+struct Term {
+  std::string op;
+  std::string sort;
+  std::vector<std::uint32_t> args;
+  bool operator<(const Term &t) const {
+    return std::tie(op, sort, args) < std::tie(t.op, t.sort, t.args);
+  }
+};
+
+// One more fact of a query: `term`, after the facts that end at `before`.
+struct Fact {
+  std::uint32_t before = 0; // 0 for none, or 1 more than a fact's index
+  std::uint32_t term = 0;
+  // The operation whose step assumed it, as Op::parent names one; 0 for a
+  // fact of the parameters, a definition or an axiom.
+  std::uint32_t from = 0;
+  std::string axiom; // the axiom or `assume` it is, or empty
+  bool operator<(const Fact &f) const {
+    return std::tie(before, term, from, axiom) <
+           std::tie(f.before, f.term, f.from, f.axiom);
+  }
+};
+
+// The terms and facts of a function's queries, each held once. Goals that
+// start with the same facts share them.
+class Terms {
+public:
+  std::uint32_t term(Term t);
+  std::uint32_t fact(Fact f);
+  const std::vector<Term> &terms() const { return terms_; }
+  const std::vector<Fact> &facts() const { return facts_; }
+
+private:
+  std::vector<Term> terms_;
+  std::vector<Fact> facts_;
+  std::map<Term, std::uint32_t> termAt_;
+  std::map<Fact, std::uint32_t> factAt_;
+};
+
+// What a goal's query says, by Terms: 0 for a goal with no query, or 1 more
+// than the index of its last fact and of what it asks, which is the negated
+// claim with the conditions of the path to it.
+struct Asked {
+  std::uint32_t facts = 0;
+  std::uint32_t asks = 0;
+};
+
 struct Goal {
   std::uint32_t kind = 0;   // contract::ObligationKind
   std::uint32_t status = 0; // verify::Status
   std::string claim;
+  Asked asked = {};
 };
 
 struct Op {
@@ -44,7 +97,13 @@ struct Function {
   Settled settled = Settled::Own;
   std::string why;
   std::vector<Op> ops;
+  Terms terms;
 };
+
+// Numbers the function's terms and facts by the order its goals read them,
+// so that the file does not depend on the order the queries were built in,
+// and drops those that no goal reads.
+void arrange(Function &function);
 
 // The file's bytes. One value has one encoding.
 std::string write(const std::vector<Function> &functions);

@@ -9,8 +9,8 @@ hosted"). In December 2026 that was one job in three, so of eight macOS jobs
 some were nearly always lost, and no run finished. The next push then tested
 another commit from the start.
 
-.github/workflows/macos.yml runs this script on every push to main and every
-20 minutes. Each time it does at most one thing for main:
+.github/workflows/macos.yml runs this script on every push to main, when any
+CI run ends, and on a schedule. Each time it does at most one thing for main:
 
 - nothing, while a macOS run (ci.yml, dispatched with `macos` set) is going;
 - re-run what that run lost, if machines are all it lacked. GitHub re-runs
@@ -47,6 +47,10 @@ def verdict(jobs, annotations):
     """What a completed run's newest attempt came to: `passed`, `failed`, or
     `lost` when jobs without a machine are all that went wrong. `annotations`
     gives a job's messages."""
+    # A published release is done, whatever its macOS benchmark, which gates
+    # nothing, came to.
+    if any(job["name"] == "publish release" and job["conclusion"] == "success" for job in jobs):
+        return "passed"
     lost = False
     for job in jobs:
         if job["conclusion"] in ("success", "skipped", "neutral"):

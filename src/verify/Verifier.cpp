@@ -60,6 +60,7 @@
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/SHA256.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace pia::verify {
@@ -1022,6 +1023,11 @@ public:
   // core names every one the proof used.
   void setTrackPremises(bool v) { trackPremises_ = v; }
   void setParamDefs(bool v) { paramDefs_ = v; }
+  // Whether to keep the operation that each assertion was made at.
+  void setTrackSteps(bool v) { trackSteps_ = v; }
+  Operation *stepOf(Operation *assertion) const {
+    return steps_.lookup(assertion);
+  }
   bool wantsParamDefs() const { return wantsParamDefs_; }
 
   // The consistency check of a trusted theory (ADR 0036): every axiom of
@@ -1636,7 +1642,10 @@ public:
   }
   Operation *assertTerm(Value t) {
     facts_.push_back(t);
-    return create<mlir::smt::AssertOp>(t);
+    auto a = create<mlir::smt::AssertOp>(t);
+    if (trackSteps_ && step_)
+      steps_[a] = step_;
+    return a;
   }
 
   Value inRange(Value t, IntType ty) {
@@ -3604,6 +3613,7 @@ public:
         }
         continue;
       }
+      llvm::SaveAndRestore<Operation *> at(step_, &op);
       if (!step(&op)) return false;
       if (done_) return false;
     }
@@ -10918,6 +10928,11 @@ public:
   std::set<std::string> theoryFuns_;
   std::set<std::string> sorts_;  // the theory sorts the query uses
   mlir::smt::AssertOp goalAssert_;
+  // For the core file: the operation being stepped through, and the one
+  // each assertion was made at.
+  bool trackSteps_ = false;
+  Operation *step_ = nullptr;
+  llvm::DenseMap<Operation *, Operation *> steps_;
   std::vector<std::string> sentAxioms_;
   bool quantifiesBuffers_ = false; // an axiom sent binds a buffer
   std::vector<std::string> sentAssumes_;
@@ -11383,13 +11398,103 @@ void plainStandIns(
   }
 }
 
+// What the core file says of the goals' queries (--core-file), gathered as
+// they are built, on many threads.
+struct CoreTerms {
+  std::mutex mutex;
+  llvm::DenseMap<Operation *, core::Terms> functions;
+  // By outcome, and whether it is the fallback's query, which has more facts.
+  std::map<std::pair<size_t, bool>, core::Asked> goals;
+};
+
+// Adds the query in `block` to its function's terms. It reads each assertion as
+// the encoder made it, before any is folded or exported.
+core::Asked coreTerms(core::Terms &terms, mlir::Block &block,
+                      const Encoder &enc,
+                      const llvm::DenseMap<Operation *, uint32_t> &indexOf) {
+  auto text = [](auto what) {
+    std::string out;
+    llvm::raw_string_ostream(out) << what;
+    return out;
+  };
+  llvm::DenseMap<Value, uint32_t> made;
+  // A bound variable is named by how many are bound around it, so a
+  // quantifier is one term wherever it stands.
+  unsigned bound = 0;
+  std::function<uint32_t(Value)> term = [&](Value v) -> uint32_t {
+    if (auto it = made.find(v); it != made.end())
+      return it->second;
+    Operation *op = v.getDefiningOp();
+    core::Term t;
+    t.sort = text(v.getType());
+    if (auto d = mlir::dyn_cast<mlir::smt::DeclareFunOp>(op)) {
+      t.op = cat("const ", d.getNamePrefix().value_or("").str());
+      return made[v] = terms.term(std::move(t));
+    }
+    t.op = op->getName().getStringRef().str();
+    for (mlir::NamedAttribute a : op->getAttrs())
+      if (!a.getName().getValue().starts_with("pia."))
+        t.op += cat(" ", a.getName().getValue().str(), "=", text(a.getValue()));
+    for (Value o : op->getOperands())
+      t.args.push_back(term(o));
+    // A quantifier's regions: its body, then its patterns.
+    unsigned outer = bound;
+    for (mlir::Region &r : op->getRegions())
+      for (mlir::Block &b : r) {
+        bound = outer;
+        t.op += cat(" binds=", b.getNumArguments());
+        for (mlir::BlockArgument a : b.getArguments()) {
+          uint32_t k =
+              terms.term({cat("bound ", bound++), text(a.getType()), {}});
+          made[a] = k;
+          t.args.push_back(k);
+        }
+        Operation *yield = b.getTerminator();
+        t.op += cat(" gives=", yield->getNumOperands());
+        for (Value o : yield->getOperands())
+          t.args.push_back(term(o));
+      }
+    bound = outer;
+    return made[v] = terms.term(std::move(t));
+  };
+  core::Asked out;
+  for (Operation &op : block) {
+    auto a = mlir::dyn_cast<mlir::smt::AssertOp>(op);
+    if (!a)
+      continue;
+    uint32_t t = term(a.getInput());
+    if (a == enc.goalAssertion()) {
+      out.asks = t + 1;
+      continue;
+    }
+    core::Fact f{out.facts, t, 0, ""};
+    if (Operation *at = enc.stepOf(a))
+      if (auto it = indexOf.find(at); it != indexOf.end())
+        f.from = it->second + 1;
+    if (auto n = a->getAttrOfType<mlir::StringAttr>("pia.axiom"))
+      f.axiom = n.getValue().str();
+    out.facts = terms.fact(std::move(f)) + 1;
+  }
+  return out;
+}
+
+// The place of each operation of a function in the core file.
+llvm::DenseMap<Operation *, uint32_t> coreIndex(mlir::func::FuncOp fn) {
+  llvm::DenseMap<Operation *, uint32_t> out;
+  fn.walk<mlir::WalkOrder::PreOrder>([&](Operation *op) {
+    if (op != fn)
+      out.try_emplace(op, out.size());
+  });
+  return out;
+}
+
 Query buildQuery(
     mlir::ModuleOp module, const ModuleScan &scan, mlir::func::FuncOp fn,
     unsigned width, int target, std::vector<Goal> &goals,
     bool allAxioms = false, bool vacuity = false, bool presburgerStage = false,
     const std::function<bool(const std::string &)> &known = nullptr,
     bool trackPremises = false, bool guards = false, bool paramDefs = false,
-    bool showBodies = true) {
+    bool showBodies = true, CoreTerms *coreFile = nullptr, size_t outcome = 0) {
   mlir::MLIRContext *ctx = module.getContext();
   OpBuilder b(ctx);
   mlir::OwningOpRef<mlir::ModuleOp> scratch =
@@ -11410,6 +11515,7 @@ Query buildQuery(
   enc.setShowBodies(showBodies);
   enc.setTrackPremises(trackPremises);
   enc.setParamDefs(paramDefs);
+  enc.setTrackSteps(coreFile != nullptr);
   // Every query of a function raises the same goals, probes included, so
   // a goal's index means the same in each (#685).
   enc.setProbes(module->hasAttr(kProbeArms));
@@ -11424,6 +11530,12 @@ Query buildQuery(
   b.create<mlir::smt::YieldOp>(b.getUnknownLoc());
 #endif
   Query q;
+  if (coreFile && enc.goalAssertion()) {
+    auto indexOf = coreIndex(fn);
+    std::lock_guard<std::mutex> lock(coreFile->mutex);
+    coreFile->goals[{outcome, allAxioms}] =
+        coreTerms(coreFile->functions[fn], *block, enc, indexOf);
+  }
   // What it asserts more than once is exported once (#1320).
   Repeats repeats;
   if (target >= 0)
@@ -11946,7 +12058,7 @@ struct PendingJob {
 // ops (Operation::isBeforeInBlock), is computed for every block first.
 void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
                 const std::vector<PendingJob> &pending, std::vector<Job> &jobs,
-                const Options &options) {
+                const Options &options, CoreTerms *coreFile) {
   unsigned threads = options.jobs
                          ? options.jobs
                          : std::max(1u, std::thread::hardware_concurrency());
@@ -11977,7 +12089,7 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
         options.presburger && !p.guards, known, p.trackPremises, p.guards,
         /*paramDefs=*/false,
         // The fallback shows them, or askGuarded's query does.
-        /*showBodies=*/false);
+        /*showBodies=*/false, coreFile, job.outcome);
     job.script = scriptOf(job.query.smtlib);
     job.encoded = !job.query.smtlib.empty() && job.query.reached;
     if (!job.query.theories && !job.query.leftUnshown)
@@ -12010,7 +12122,8 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
         buildQuery(module, scan, p.fn, p.width, static_cast<int>(p.goal),
                    unused2, /*allAxioms=*/true, /*vacuity=*/false,
                    /*presburgerStage=*/false, nullptr,
-                   /*trackPremises=*/false, p.guards);
+                   /*trackPremises=*/false, p.guards, /*paramDefs=*/false,
+                   /*showBodies=*/true, coreFile, job.outcome);
     if (all.axioms.size() > job.query.axioms.size() || job.query.leftUnshown) {
       job.fallbackScript = scriptOf(all.smtlib);
       job.fallback = std::move(all);
@@ -13607,6 +13720,44 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
     });
     return hit;
   };
+  // The statics `f` takes, by name, at the instance's types.
+  auto staticsAt = [&](mlir::func::FuncOp f) {
+    std::set<std::string> out;
+    auto taken = f->getAttrOfType<mlir::ArrayAttr>("pia.statics");
+    if (!taken)
+      return out;
+    auto from = proof->getAttrOfType<mlir::ArrayAttr>("pia.type_args");
+    auto to = inst->getAttrOfType<mlir::ArrayAttr>("pia.type_args");
+    for (auto key : taken.getAsRange<mlir::StringAttr>())
+      out.insert(from && to ? atTypesOf(key.getValue(), from, to)
+                            : key.getValue().str());
+    return out;
+  };
+  // The proof takes `count u8` and `count t` as two statics, which they are
+  // not at an instance where `t` is `u8` (#1895).
+  const std::set<std::string> held = staticsAt(proof);
+  if (!held.empty()) {
+    auto own = inst->getAttrOfType<mlir::ArrayAttr>("pia.statics");
+    if (held.size() !=
+        proof->getAttrOfType<mlir::ArrayAttr>("pia.statics").size())
+      return false;
+    for (const std::string &key : held)
+      if (!own || !llvm::is_contained(own.getAsRange<mlir::StringAttr>(), key))
+        return false;
+  }
+  // Whether the instance's callee `a` takes a static that the proof holds
+  // and does not give its own callee `b`, whose call it took to leave the
+  // static alone: a function that a concept requires may use any (#1894).
+  auto takesHeld = [&](mlir::func::FuncOp a, mlir::func::FuncOp b) {
+    auto taken = a->getAttrOfType<mlir::ArrayAttr>("pia.statics");
+    if (held.empty() || !taken)
+      return false;
+    const std::set<std::string> given = staticsAt(b);
+    return llvm::any_of(
+        taken.getAsRange<mlir::StringAttr>(), [&](mlir::StringAttr key) {
+          return held.count(key.str()) && !given.count(key.str());
+        });
+  };
   // Whether the calls of `inst`, or only those in its contract, are those
   // of `proof`. A callee both make at their own types, `tot<pile<u8>>` for
   // `tot<pile<t>>`, is taken on its contract, so the contract must mean the
@@ -13681,7 +13832,7 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
     for (auto [mineCall, theirCall] : llvm::zip(mine, theirs)) {
       mlir::func::FuncOp a = facts.functions.lookup(mineCall.getCallee());
       mlir::func::FuncOp b = facts.functions.lookup(theirCall.getCallee());
-      if (!a || !b)
+      if (!a || !b || takesHeld(a, b))
         return false;
       if (b->hasAttr("pia.generic_proof") &&
           b->hasAttr(PiaDialect::getAbstractAttrName())) {
@@ -13985,7 +14136,7 @@ static bool provedElsewhere(mlir::func::FuncOp fn) {
 static std::vector<core::Function>
 coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
        llvm::ArrayRef<Operation *> opOf,
-       llvm::function_ref<bool(mlir::func::FuncOp)> dropped) {
+       llvm::function_ref<bool(mlir::func::FuncOp)> dropped, CoreTerms &terms) {
   llvm::DenseMap<Operation *, llvm::SmallVector<size_t, 2>> outcomesOf;
   for (auto [i, op] : llvm::enumerate(opOf))
     outcomesOf[op].push_back(i);
@@ -14010,11 +14161,14 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     } else if (fn->hasAttr(PiaDialect::getAxiomAttrName())) {
       f.settled = core::Settled::Axiom;
       f.why = theoryOf(fn);
-    } else if (fn->hasAttr("pia.applies") || fn->hasAttr("pia.carrier")) {
-      // One question about an axiom or a model, not a function's proof
-      // (ADR 0102).
+    } else if (fn->hasAttr("pia.applies") || fn->hasAttr("pia.carrier") ||
+               fn->hasAttr("pia.searched")) {
+      // One question about an axiom, a model or a theory, not a function's
+      // proof (ADR 0102).
       f.settled = core::Settled::Elsewhere;
-      f.why = fn->hasAttr("pia.applies") ? "pia.applies" : "pia.carrier";
+      f.why = fn->hasAttr("pia.applies")   ? "pia.applies"
+              : fn->hasAttr("pia.carrier") ? "pia.carrier"
+                                           : "pia.searched";
     } else if (dropped(fn)) {
       f.settled = core::Settled::Dropped;
       f.why = text(fn, "pia.generic_proof");
@@ -14025,7 +14179,7 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       f.settled = core::Settled::Instance;
       f.why = cat("definition of ", text(fn, "pia.instance_of"));
     }
-    llvm::DenseMap<Operation *, uint32_t> indexOf;
+    const llvm::DenseMap<Operation *, uint32_t> indexOf = coreIndex(fn);
     fn.walk<mlir::WalkOrder::PreOrder>([&](Operation *op) {
       if (op == fn)
         return;
@@ -14038,10 +14192,14 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       for (size_t i : outcomesOf.lookup(op))
         o.goals.push_back({static_cast<uint32_t>(outcomes[i].kind),
                            static_cast<uint32_t>(outcomes[i].status),
-                           outcomes[i].claim});
-      indexOf[op] = static_cast<uint32_t>(f.ops.size());
+                           outcomes[i].claim,
+                           // Of the query that gave the outcome.
+                           terms.goals[{i, outcomes[i].fallback}]});
       f.ops.push_back(std::move(o));
     });
+    if (auto t = terms.functions.find(fn); t != terms.functions.end())
+      f.terms = std::move(t->second);
+    core::arrange(f);
     out.push_back(std::move(f));
   }
   return out;
@@ -14113,6 +14271,8 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   std::map<Operation *, std::vector<Goal>> witnessGoals;
   // The SMT goals listed but not yet encoded, each with its job.
   std::vector<PendingJob> pending;
+  CoreTerms coreTermsOf;
+  CoreTerms *coreTerms = options.coreFile.empty() ? nullptr : &coreTermsOf;
   // A spec function's SMT goals, asked again with its guards if one under a
   // guard fails (#973; Encoder::guards_).
   struct SpecGoal {
@@ -14164,7 +14324,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   auto encodePending = [&]() {
     if (pending.empty())
       return;
-    encodeJobs(module, scan, pending, jobs, options);
+    encodeJobs(module, scan, pending, jobs, options, coreTerms);
     for (const PendingJob &p : pending) {
       Job &job = jobs[p.job];
       Outcome &out = outcomes[job.outcome];
@@ -14444,18 +14604,21 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
                          static_cast<int>(sg.goal), unused, /*allAxioms=*/false,
                          /*vacuity=*/false,
                          /*presburgerStage=*/false, nullptr,
-                         /*trackPremises=*/false, /*guards=*/true),
+                         /*trackPremises=*/false, /*guards=*/true,
+                         /*paramDefs=*/false, /*showBodies=*/true, coreTerms,
+                         sg.outcome),
               sg.width, ""};
       job.script = scriptOf(job.query.smtlib);
       job.encoded = !job.query.smtlib.empty() && job.query.reached;
       job.autoSlice = sg.fn->hasAttr(PiaDialect::getRecordBuffersAttrName());
       job.strategy = strategyOf(sg.fn);
       std::vector<Goal> unused2;
-      Query all = buildQuery(module, scan, sg.fn, sg.width,
-                             static_cast<int>(sg.goal), unused2,
-                             /*allAxioms=*/true, /*vacuity=*/false,
-                             /*presburgerStage=*/false, nullptr,
-                             /*trackPremises=*/false, /*guards=*/true);
+      Query all = buildQuery(
+          module, scan, sg.fn, sg.width, static_cast<int>(sg.goal), unused2,
+          /*allAxioms=*/true, /*vacuity=*/false,
+          /*presburgerStage=*/false, nullptr,
+          /*trackPremises=*/false, /*guards=*/true,
+          /*paramDefs=*/false, /*showBodies=*/true, coreTerms, sg.outcome);
       if (all.axioms.size() > job.query.axioms.size()) {
         job.fallbackScript = scriptOf(all.smtlib);
         job.fallback = std::move(all);
@@ -14663,6 +14826,11 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         keptProofs.push_back(pr);
       }
     proofs = std::move(keptProofs);
+    std::map<std::pair<size_t, bool>, core::Asked> keptTerms;
+    for (auto &[of, asked] : coreTermsOf.goals)
+      if (of.first < movedTo.size() && movedTo[of.first] != SIZE_MAX)
+        keptTerms[{movedTo[of.first], of.second}] = asked;
+    coreTermsOf.goals = std::move(keptTerms);
   };
   // Each function's goals. Listing them walks the function as encoding one
   // does, and with every proof cached it is most of what is left to do, so
@@ -15088,8 +15256,9 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
              !provedOnce.count(g.getValue().str()) &&
              !exported.count(g.getValue().str());
     };
-    if (!writeAtomically(options.coreFile,
-                         core::write(coreOf(module, outcomes, opOf, dropped))))
+    if (!writeAtomically(
+            options.coreFile,
+            core::write(coreOf(module, outcomes, opOf, dropped, coreTermsOf))))
       st.coreUnwritten = true;
   }
   if (options.checkVacuity) checkVacuity(module, proofs, outcomes, opOf, options, st);
