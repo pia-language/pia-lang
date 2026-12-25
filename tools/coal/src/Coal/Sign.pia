@@ -17,6 +17,13 @@ import Pia.Crypto.MlDsa.Verify.Verify as Ml
 interface Sign = sig
   (** What is signed: a statement as a kind. *)
   let framed = type { kind : M.Bytes.seq; statement : M.Bytes.seq }
+  (** The frame's first bytes: "PIASIG2", then the algorithm's name after its
+      length. *)
+  let name : [u8; 26]
+  (** Byte i of a number as four, the highest first. *)
+  let spec big : (n : u32) -> (i : int{0..3}) -> u8
+  (** The frame's own bytes, with none of the kind's: the name, and the
+      lengths of a kind of n bytes, before it, and of the statement, after it. *)
   let spec head : (n : int{0..64}) -> (size : u32) -> (i : usize) -> u8
   let spec span : (x : framed) -> usize
   let spec byte : (x : framed) -> (i : usize) -> u8
@@ -48,12 +55,14 @@ let tag : [u8; 3] = [0x70; 0x69; 0x61]
 let name : [u8; 26] = [0x50; 0x49; 0x41; 0x53; 0x49; 0x47; 0x32; 0; 0; 0; 15;
   0x6D; 0x6C; 0x64; 0x73; 0x61; 0x36; 0x35; 0x2B; 0x65; 0x64; 0x32; 0x35; 0x35; 0x31; 0x39]
 
-(* Byte i of a number as four, the highest first. *)
-let big (n : u32) (i : int{0..3}) : u8
+let spec big (n : u32) (i : int{0..3}) : u8
+= if i = 0 then (n >> 24) & 255 else if i = 1 then (n >> 16) & 255
+  else if i = 2 then (n >> 8) & 255 else n & 255
+
+let big_byte (n : u32) (i : int{0..3}) : u8
+  ensures result = big n i
 = let b : u8 = (n >> (24 - 8 * i)) & 255 in b
 
-(* The frame's own bytes, with none of the kind's: the name, and the lengths
-   of a kind of n bytes, before it, and of the statement, after it. *)
 let spec head (n : int{0..64}) (size : u32) (i : usize) : u8
 = if i < 26 then name.[i]
   else if i < 30 then big n (i - 26)
@@ -64,9 +73,9 @@ let spec head (n : int{0..64}) (size : u32) (i : usize) : u8
 let head_byte (n : int{0..64}) (size : u32) (i : usize) : u8
   ensures result = head n size i
 = if i < 26 then name.[i]
-  else if i < 30 then big n (i - 26)
+  else if i < 30 then big_byte n (i - 26)
   else if i - 30 < n then 0
-  else if i - 30 - n < 4 then big size (i - 30 - n)
+  else if i - 30 - n < 4 then big_byte size (i - 30 - n)
   else 0
 
 let spec span (x : framed) : usize
