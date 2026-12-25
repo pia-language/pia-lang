@@ -909,7 +909,7 @@ private:
     }
     if (!open.empty())
       return bad("opens a bracket it does not close");
-    pins_ = true;
+    pinned = true;
     return text;
   }
 
@@ -1339,7 +1339,7 @@ private:
 public:
   // Whether a translated item uses ℝ, which needs Mathlib.
   bool real_ = false;
-  bool pins_ = false;
+  bool pinned = false;
 
 private:
   std::set<std::string> realLocals_;
@@ -1385,7 +1385,7 @@ LeanFile emitLean(const Node &program, const std::string &ns,
   }
   if (!file.statements.empty()) {
     file.real = e.real_;
-    file.pinned = e.pins_;
+    file.pinned = e.pinned;
     // ℝ's operations are not computable, so neither are definitions over
     // it; the statements are only checked, never run.
     std::string body = e.text();
