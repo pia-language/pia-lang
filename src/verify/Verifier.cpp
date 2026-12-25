@@ -909,6 +909,7 @@ public:
   }
   // Whether a recursive spec function was left uninterpreted at its fuel.
   bool truncated() const { return truncated_; }
+  bool lostSpecCall() const { return lostSpecCall_; }
   const std::set<std::string> &opaqueHidden() const { return opaqueHidden_; }
   void setVacuity(bool v) { vacuity_ = v; }
   void setGuards(bool g) { guards_ = g; }
@@ -8568,6 +8569,9 @@ public:
       // or, inside a quantifier, of its type at each value of the bound
       // variables it reads.
       ++unknowns_;
+      if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+          call && calleeOf(call) && isSpecFunction(calleeOf(call)))
+        lostSpecCall_ = true;
       if (quantifierDepth_ > 0)
         result = boundUnknown(op, v, d);
       if (!result) {
@@ -9221,6 +9225,9 @@ public:
   std::vector<std::string> untrackedContracts_; // those as definitions
   unsigned minFuel_ = 0;  // a lemma's @fuel (ADR 0036, tactics)
   bool truncated_ = false;  // an unfolding stopped at the fuel (#188)
+  // A spec function's call that demand() could not encode, such as one on
+  // the slice another spec function returns: any value stands for it.
+  bool lostSpecCall_ = false;
   // ADR 0063: the opaque functions revealed where the walk is, how many
   // each open block revealed, the calls whose definition an opaque
   // function kept out (for a later reveal), and the opaque functions a
@@ -9534,6 +9541,60 @@ void foldOpaqueFields(mlir::Block &block, mlir::smt::AssertOp goal,
         d.display.find('.') != std::string::npos && !shown.contains(d.exported);
 }
 
+// `smtlib` with each stand-in renamed to the type parameter it is for,
+// where the query says nothing of that name: a proof over `t'` alone is
+// asked as one over `t` is. Z3's search follows the names in a query, so
+// without this a goal's cost moved whenever another generic took the plain
+// name. No symbol of the query has the new name as a word, so no two become
+// one. An axiom's label, in bars, is not a symbol of the query.
+std::string plainStandIns(const std::string &smtlib,
+                          mlir::DictionaryAttr standIns) {
+  auto inWord = [](char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+  };
+  // Calls `each` with every run of `text` that is a word outside bars, or
+  // that is not.
+  auto split = [&](llvm::StringRef text, auto each) {
+    size_t from = 0;
+    bool label = false;
+    while (from < text.size()) {
+      size_t to = from;
+      bool word = !label && inWord(text[from]);
+      if (word)
+        while (to < text.size() && inWord(text[to]))
+          ++to;
+      else
+        while (to < text.size() && (label || !inWord(text[to])))
+          if (text[to++] == '|')
+            label = !label;
+      each(text.slice(from, to), word);
+      from = to;
+    }
+  };
+  std::set<llvm::StringRef> words;
+  split(smtlib, [&](llvm::StringRef run, bool word) {
+    if (word)
+      words.insert(run);
+  });
+  std::map<std::string, std::string, std::less<>> renamed;
+  std::set<std::string, std::less<>> taken;
+  for (mlir::NamedAttribute s : standIns) {
+    std::string from = smtSymbol(s.getName());
+    std::string to = smtSymbol(mlir::cast<mlir::StringAttr>(s.getValue()));
+    if (words.count(from) && !words.count(to) && taken.insert(to).second)
+      renamed[from] = to;
+  }
+  if (renamed.empty())
+    return smtlib;
+  std::string out;
+  out.reserve(smtlib.size());
+  split(smtlib, [&](llvm::StringRef run, bool word) {
+    auto it = word ? renamed.find(run) : renamed.end();
+    out += it == renamed.end() ? run : llvm::StringRef(it->second);
+  });
+  return out;
+}
+
 Query buildQuery(
     mlir::ModuleOp module, const ModuleScan &scan, mlir::func::FuncOp fn,
     unsigned width, int target, std::vector<Goal> &goals,
@@ -9595,6 +9656,7 @@ Query buildQuery(
   q.theories = enc.usesTheories();
   q.quantifiesBuffers = enc.quantifiesBuffers();
   q.truncated = enc.truncated();
+  q.lostSpecCall = enc.lostSpecCall();
   q.opaque = enc.opaqueHidden();
   q.axioms = enc.sentAxioms();
   q.genericProof = fn->hasAttr("pia.generic_proof");
@@ -9639,6 +9701,10 @@ Query buildQuery(
                        enc.sorts()),
           recs);
   }
+  if (auto standIns =
+          module->getAttrOfType<mlir::DictionaryAttr>("pia.stand_ins"))
+    for (std::string *text : {&q.smtlib, &q.plain, &q.leadSmtlib})
+      *text = plainStandIns(*text, standIns);
   if (q.leadSmtlib.empty())
     q.leads.clear();
   for (const auto *list : {&q.decls, &q.witnesses, &q.leads})
@@ -10065,8 +10131,12 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
       return;
     if (p.witnessFn) {
       std::vector<Goal> unused3;
+      // With the goal's own guards, or the copy assumes what they keep from
+      // the goal, and its counterexample is not one to the goal (#973).
       Query wq = buildQuery(module, scan, p.witnessFn, p.witnessWidth,
-                            p.witnessGoal, unused3);
+                            p.witnessGoal, unused3, /*allAxioms=*/false,
+                            /*vacuity=*/false, /*presburgerStage=*/false,
+                            nullptr, /*trackPremises=*/false, p.guards);
       if (!wq.smtlib.empty() && wq.reached) {
         job.witnessScript = scriptOf(wq.smtlib);
         job.witnessWidth = p.witnessWidth;
@@ -10074,6 +10144,9 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
             p.witnessFn->getAttrOfType<mlir::StringAttr>("pia.model")
                 .getValue()
                 .str();
+        // A model of a query that gave a spec function's call any value is
+        // no more a counterexample than one that ran out of fuel.
+        wq.truncated |= wq.lostSpecCall;
         job.witness = std::move(wq);
       }
     }
@@ -11290,12 +11363,92 @@ static std::string shownInstance(llvm::StringRef name) {
   return out + name.str();
 }
 
+namespace {
+// What dischargedByGeneric looks up for each instance, gathered once:
+// lookupSymbol scans the module.
+struct GenericFacts {
+  llvm::StringMap<mlir::func::FuncOp> functions;
+  // The laws and requirement contracts that proofs assume of a concept at
+  // stand-ins, by its key, `Ord<t>`: those that call another generic, which
+  // may be another function at an instance's types (#1748).
+  llvm::StringMap<std::vector<mlir::func::FuncOp>> assumed;
+  // The use checks that prove them, by the concept at its types, `Ord<u8>`.
+  llvm::StringMap<std::vector<mlir::func::FuncOp>> checks;
+
+  explicit GenericFacts(mlir::ModuleOp module) {
+    for (auto f : module.getOps<mlir::func::FuncOp>()) {
+      functions[f.getSymName()] = f;
+      if (auto key = f->getAttrOfType<mlir::StringAttr>("pia.use_check"))
+        checks[key.getValue()].push_back(f);
+    }
+    for (auto f : module.getOps<mlir::func::FuncOp>()) {
+      if (!f->hasAttr("pia.generic_proof"))
+        continue;
+      bool axiom = f->hasAttr(PiaDialect::getAxiomAttrName());
+      if (!axiom && !f->hasAttr("pia.requirement"))
+        continue;
+      bool callsGeneric = false;
+      f.walk([&](mlir::func::CallOp c) {
+        auto callee = functions.lookup(c.getCallee());
+        callsGeneric |= callee && callee->hasAttr("pia.generic_proof") &&
+                        !callee->hasAttr(PiaDialect::getAbstractAttrName()) &&
+                        !callee->hasAttr("pia.generic_eq") && callee != f;
+      });
+      if (!callsGeneric)
+        continue;
+      // `Ord<t>.less.contract` and `Ord<t>.irreflexive.law`, or the
+      // requirement itself, `Freeing<a>.take`.
+      llvm::StringRef key = f.getSymName().rsplit('.').first;
+      assumed[axiom ? key.rsplit('.').first : key].push_back(f);
+    }
+  }
+};
+} // namespace
+
+// The function an instance or a copy at stand-ins was made of, by the name
+// of the proof that proves it, or null.
+static mlir::StringAttr madeOf(mlir::func::FuncOp f) {
+  for (llvm::StringRef name :
+       {"pia.instance_of", "pia.proved_by", "pia.stand_in_of"})
+    if (auto of = f->getAttrOfType<mlir::StringAttr>(name))
+      return of;
+  return {};
+}
+
+// `key`, a concept at a proof's stand-ins such as `Counted<pile<t>, t>`,
+// at the types `to` that an instance has for them.
+static std::string atTypesOf(llvm::StringRef key, mlir::ArrayAttr from,
+                             mlir::ArrayAttr to) {
+  auto inName = [](char c) {
+    return llvm::isAlnum(c) || c == '_' || c == '\'' || c == '.' || c == '#';
+  };
+  std::string out;
+  while (!key.empty()) {
+    llvm::StringRef word = key.take_while(inName);
+    if (word.empty()) {
+      out += key.front();
+      key = key.drop_front();
+      continue;
+    }
+    key = key.drop_front(word.size());
+    for (auto [f, t] : llvm::zip(from.getAsRange<mlir::StringAttr>(),
+                                 to.getAsRange<mlir::StringAttr>()))
+      if (f.getValue() == word) {
+        word = t.getValue();
+        break;
+      }
+    out += word;
+  }
+  return out;
+}
+
 static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
                                 const std::string &generic,
-                                const std::set<std::string> &provedOnce) {
-  auto proof =
-      module.lookupSymbol<mlir::func::FuncOp>(cat("definition of ", generic));
-  if (!proof) return false;
+                                const GenericFacts &facts) {
+  mlir::func::FuncOp proof =
+      facts.functions.lookup(cat("definition of ", generic));
+  if (!proof)
+    return false;
   // A store that moves a linear element into or out of its slot has a
   // goal on the slot's state at the instance that the proof, over a stand-
   // in that may be copied, never had (#1333): the instance is proved. A
@@ -11366,77 +11519,174 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
     });
     return hit;
   };
-  llvm::SmallVector<mlir::func::CallOp> mine, theirs;
-  // A callee's cost bound is read through calls of its contract, which
-  // may differ at the instance (a concrete requirement with a constant
-  // bound), and which the concept's use check proved within the
-  // requirement's bound the proof reads (#1246).
-  // Where the proof has `=` on a stand-in, the instance at a record calls
-  // the record's derived equality, which is the same relation.
-  inst.walk([&](mlir::func::CallOp c) {
-    if (c->hasAttr("pia.cost_bound"))
-      return;
-    if (!spans.empty() && inSpan(c.getLoc()))
-      return;
-    auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
-    if (!callee || !callee->hasAttr("pia.structural_eq"))
-      mine.push_back(c);
-  });
-  // A requirement's precondition, which the proof states at each call
-  // because the requirement's uninterpreted function cannot (ADR 0044), is
-  // checked at the instance by its concrete callee instead, on a contract
-  // the use check proved weaker.
-  proof.walk([&](mlir::func::CallOp c) {
-    if (c->hasAttr("pia.requirement_pre") || c->hasAttr("pia.cost_bound"))
-      return;
-    // `size_of t` over sorts is a call of `pia.size_of<t>`, at the instance
-    // a constant (#1513).
-    auto callee = module.lookupSymbol<mlir::func::FuncOp>(c.getCallee());
-    if (!callee || (!callee->hasAttr("pia.generic_eq") &&
-                    !callee->hasAttr("pia.generic_size")))
-      theirs.push_back(c);
-  });
-  if (mine.size() != theirs.size()) return false;
-  for (size_t i = 0; i < mine.size(); ++i) {
-    auto a = module.lookupSymbol<mlir::func::FuncOp>(mine[i].getCallee());
-    auto b = module.lookupSymbol<mlir::func::FuncOp>(theirs[i].getCallee());
-    if (!a || !b) return false;
-    if (b->hasAttr("pia.generic_proof") &&
-        b->hasAttr(PiaDialect::getAbstractAttrName())) {
-      if (!returns(module, a)) return false;
-      continue;
-    }
-    // A requirement that writes or returns a record, which the proof calls
-    // on its contract (#770): the instance calls the function that meets
-    // it, whose contract the use check proved implies the requirement's,
-    // and which, like any callee, its own proof showed returns.
-    if (b->hasAttr("pia.generic_proof") && b->hasAttr("pia.requirement"))
-      continue;
-    if (b->hasAttr("pia.generic_proof")) {
-      std::string base = b.getSymName().split('<').first.str();
-      auto of = a->getAttrOfType<mlir::StringAttr>("pia.instance_of");
-      // A higher-order function the proof calls at its stand-ins, proved by
-      // that function's own proof: the instance's call must be an instance
-      // of the same proof.
-      if (auto by = b->getAttrOfType<mlir::StringAttr>("pia.proved_by")) {
-        if (!of || of.getValue() != by.getValue()) return false;
+  // Whether the calls of `inst`, or only those in its contract, are those
+  // of `proof`. A callee both make at their own types, `tot<pile<u8>>` for
+  // `tot<pile<t>>`, is taken on its contract, so the contract must mean the
+  // same there too: one that calls `count` would otherwise speak of the
+  // generic `count` in the proof and of a more specific one at the instance
+  // (#1724). A spec function is unfolded, so all its calls count.
+  std::set<std::pair<Operation *, Operation *>> seen;
+  std::function<bool(mlir::func::FuncOp, mlir::func::FuncOp, bool)> sameCalls;
+  auto sameContract = [&](mlir::func::FuncOp a, mlir::func::FuncOp b) {
+    if (a.isExternal() || b.isExternal() ||
+        !seen.insert({a.getOperation(), b.getOperation()}).second)
+      return true;
+    return sameCalls(a, b, !a->hasAttr(PiaDialect::getSpecAttrName()));
+  };
+  // The calls of `f` to match, or only those in its contract.
+  auto callsOf = [&](mlir::func::FuncOp f, bool contract) {
+    llvm::SmallVector<mlir::func::CallOp> calls;
+    f.walk([&](mlir::func::CallOp c) {
+      // A callee's cost bound is read through calls of its contract, which
+      // may differ at the instance (a concrete requirement with a constant
+      // bound), and which the concept's use check proved within the
+      // requirement's bound the proof reads (#1246).
+      // A requirement's precondition, which the proof states at each call
+      // because the requirement's uninterpreted function cannot (ADR 0044),
+      // is checked at the instance by its concrete callee instead, on a
+      // contract the use check proved weaker.
+      if (c->hasAttr("pia.cost_bound") || c->hasAttr("pia.requirement_pre") ||
+          (contract && !c->hasAttr("pia.in_contract")))
+        return;
+      if (!spans.empty() && inSpan(c.getLoc()))
+        return;
+      // Where the proof has `=` on a stand-in, the instance at a record
+      // calls the record's derived equality, which is the same relation.
+      // `size_of t` over sorts is a call of `pia.size_of<t>`, at the
+      // instance a constant (#1513).
+      mlir::func::FuncOp callee = facts.functions.lookup(c.getCallee());
+      if (!callee || (!callee->hasAttr("pia.structural_eq") &&
+                      !callee->hasAttr("pia.generic_eq") &&
+                      !callee->hasAttr("pia.generic_size")))
+        calls.push_back(c);
+    });
+    return calls;
+  };
+  // The cost piac inferred for each callee with no clause on a counter: an
+  // instance's callee may reach a costlier function than the proof's did,
+  // and the proof's bound holds only of what it added up (#1749).
+  auto inferredCosts = [](mlir::func::FuncOp f) {
+    std::map<std::pair<llvm::StringRef, llvm::StringRef>, llvm::APInt> costs;
+    f.walk([&](ConstantOp c) {
+      if (auto of = c->getAttrOfType<mlir::ArrayAttr>("pia.inferred_cost"))
+        costs.try_emplace({mlir::cast<mlir::StringAttr>(of[0]).getValue(),
+                           mlir::cast<mlir::StringAttr>(of[1]).getValue()},
+                          c.getValue());
+    });
+    return costs;
+  };
+  auto myCosts = inferredCosts(inst), proofCosts = inferredCosts(proof);
+  auto costsNoMore = [&](mlir::func::FuncOp a, mlir::func::FuncOp b) {
+    for (auto &[of, cost] : myCosts)
+      if (of.first == a.getSymName()) {
+        auto theirs = proofCosts.find({b.getSymName(), of.second});
+        if (theirs == proofCosts.end() || cost.ugt(theirs->second))
+          return false;
+      }
+    return true;
+  };
+  sameCalls = [&](mlir::func::FuncOp inst, mlir::func::FuncOp proof,
+                  bool contract) {
+    auto mine = callsOf(inst, contract), theirs = callsOf(proof, contract);
+    if (mine.size() != theirs.size())
+      return false;
+    for (auto [mineCall, theirCall] : llvm::zip(mine, theirs)) {
+      mlir::func::FuncOp a = facts.functions.lookup(mineCall.getCallee());
+      mlir::func::FuncOp b = facts.functions.lookup(theirCall.getCallee());
+      if (!a || !b)
+        return false;
+      if (b->hasAttr("pia.generic_proof") &&
+          b->hasAttr(PiaDialect::getAbstractAttrName())) {
+        if (!returns(module, a))
+          return false;
         continue;
       }
-      // A spec function over function values, such as a law, made at the
-      // proof's abstract function and at the instance's argument: the
-      // same definition of each argument (ADR 0044, step 6).
-      if (a->hasAttr(PiaDialect::getSpecAttrName()) &&
-          b->hasAttr(PiaDialect::getSpecAttrName()) &&
-          a.getSymName().split('[').first == b.getSymName().split('[').first &&
-          b.getSymName().contains('['))
+      // A requirement that writes or returns a record, which the proof calls
+      // on its contract (#770): the instance calls the function that meets
+      // it, whose contract the use check proved implies the requirement's,
+      // and which, like any callee, its own proof showed returns.
+      if (b->hasAttr("pia.generic_proof") && b->hasAttr("pia.requirement"))
         continue;
-      if (!of || of.getValue() != base) return false;
-      continue;
+      if (b->hasAttr("pia.generic_proof")) {
+        // A higher-order function the proof calls at its stand-ins, proved by
+        // that function's own proof: the instance's call must be an instance
+        // of the same proof. So must one of another generic.
+        auto by = b->getAttrOfType<mlir::StringAttr>("pia.proved_by");
+        std::string base =
+            by ? by.getValue().str() : b.getSymName().split('<').first.str();
+        mlir::StringAttr of = madeOf(a);
+        // A spec function over function values, such as a law, made at the
+        // proof's abstract function and at the instance's argument: the
+        // same definition of each argument (ADR 0044, step 6).
+        bool overFunction = !by && a->hasAttr(PiaDialect::getSpecAttrName()) &&
+                            b->hasAttr(PiaDialect::getSpecAttrName()) &&
+                            a.getSymName().split('[').first ==
+                                b.getSymName().split('[').first &&
+                            b.getSymName().contains('[');
+        if ((!overFunction && (!of || of.getValue() != base)) ||
+            !sameContract(a, b) || !costsNoMore(a, b))
+          return false;
+        continue;
+      }
+      if (a.getSymName() != b.getSymName())
+        return false;
     }
-    if (a.getSymName() != b.getSymName()) return false;
-  }
-  (void)provedOnce;
-  return true;
+    return true;
+  };
+  // Whether what the proof assumed of its concepts is what their use checks
+  // prove at the instance's types. A requirement's `ensures result = helper
+  // x` is, unless `helper` is another function there (#1748).
+  auto sameAssumptions = [&]() {
+    auto concepts = proof->getAttrOfType<mlir::ArrayAttr>("pia.concepts");
+    if (!concepts || facts.assumed.empty())
+      return true;
+    auto from = proof->getAttrOfType<mlir::ArrayAttr>("pia.type_args");
+    auto to = inst->getAttrOfType<mlir::ArrayAttr>("pia.type_args");
+    for (auto c : concepts.getAsRange<mlir::StringAttr>()) {
+      auto assumed = facts.assumed.find(c.getValue());
+      if (assumed == facts.assumed.end())
+        continue;
+      if (!from || !to || from.size() != to.size())
+        return false;
+      std::string key = atTypesOf(c.getValue(), from, to);
+      if (key == c.getValue())
+        continue;
+      for (mlir::func::FuncOp fact : assumed->second) {
+        llvm::StringRef name = fact.getSymName().drop_front(c.size() + 1);
+        // At another proof's stand-ins, the concept may be promised too.
+        mlir::func::FuncOp check =
+            facts.functions.lookup(cat(key, ".", name.str()));
+        bool law = name.consume_back(".law");
+        name.consume_back(".contract");
+        auto checks = facts.checks.find(key);
+        if (!check && checks != facts.checks.end())
+          for (mlir::func::FuncOp f : checks->second) {
+            // `Ord<u8>.irreflexive`, or `Ord<u8>.M.less(u8).contract` for the
+            // function that meets `less`.
+            llvm::StringRef proves = f.getSymName();
+            if (!proves.consume_front(key) || !proves.consume_front("."))
+              continue;
+            if (proves.consume_back(".contract") == law)
+              continue;
+            if (!law) {
+              proves = proves.take_until(
+                  [](char c) { return llvm::StringRef("<(#[").contains(c); });
+              if (proves.contains('.'))
+                proves = proves.rsplit('.').second;
+            }
+            if (proves != name)
+              continue;
+            if (check)
+              return false;
+            check = f;
+          }
+        if (!check || !sameCalls(check, fact, /*contract=*/true))
+          return false;
+      }
+    }
+    return true;
+  };
+  return sameCalls(inst, proof, /*contract=*/false) && sameAssumptions();
 }
 
 // Marks each function in a cycle of two or more functions that call each
@@ -11918,14 +12168,18 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         })
         .wasInterrupted();
   };
+  const GenericFacts facts(module);
   for (auto fn : module.getOps<mlir::func::FuncOp>())
     if (auto g = fn->getAttrOfType<mlir::StringAttr>("pia.stand_in_of"))
       if (!fn->hasAttr("pia.recursive_group"))
-        if (auto d = module.lookupSymbol<mlir::func::FuncOp>(
-                ("definition of " + g.getValue()).str());
+        if (auto d =
+                facts.functions.lookup(("definition of " + g.getValue()).str());
             d && !d.isExternal() &&
             d->getAttrOfType<mlir::StringAttr>("pia.generic_proof") == g &&
-            !(calls(fn, fn.getSymName()) && calls(d, fn.getSymName())))
+            !(calls(fn, fn.getSymName()) && calls(d, fn.getSymName())) &&
+            // Its calls may find other functions at these stand-ins, as at an
+            // instance's types (#1750).
+            dischargedByGeneric(module, fn, g.getValue().str(), facts))
           fn->setAttr("pia.proved_by", g);
   // ADR 0043: generics' proofs over sorts are solved first, and an instance
   // of a generic whose proof all held is discharged by it (step 2).
@@ -12201,7 +12455,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   auto dischargedInstance = [&](mlir::func::FuncOp fn) {
     auto inst = fn->getAttrOfType<mlir::StringAttr>("pia.instance_of");
     return inst && provedOnce.count(inst.getValue().str()) &&
-           dischargedByGeneric(module, fn, inst.getValue().str(), provedOnce);
+           dischargedByGeneric(module, fn, inst.getValue().str(), facts);
   };
   auto listFrom = [&](size_t idx) {
     constexpr size_t kListChunk = 64;
@@ -12644,6 +12898,18 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
     }
   if (options.narrowTrust)
     narrowTrust(module, proofs, goalOps, outcomes, options, st);
+  // The report names type parameters as they are written, not stand-ins.
+  if (auto names =
+          module->getAttrOfType<mlir::DictionaryAttr>("pia.stand_ins")) {
+    std::map<std::string, std::string> standIns;
+    for (mlir::NamedAttribute a : names)
+      standIns[a.getName().str()] =
+          mlir::cast<mlir::StringAttr>(a.getValue()).getValue().str();
+    for (Outcome &o : outcomes) {
+      o.claim = sema::asWritten(o.claim, standIns);
+      o.hint = sema::asWritten(o.hint, standIns);
+    }
+  }
   if (stats) *stats = st;
   return outcomes;
 }

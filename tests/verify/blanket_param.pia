@@ -1,0 +1,45 @@
+(* A concept is met at a type parameter by a function generic in it, when
+   the parameter's constraints meet that function's (#849): every `t` with
+   `Ord t` meets `Same t` through the `same` below, so `both`, which
+   promises only `Ord t`, may call `alike`, which asks for `Same t`. The
+   law and the contract of `Same` are proved once, for every such `t`.
+// RUN: piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let meta Same (t : type) : concept = sig
+  let same : (a : t) -> (b : t) -> bool
+  let lemma refl (a : t) ensures same a a
+end
+
+let meta Ord (t : type) : concept = sig
+  let less : (a : t) -> (b : t) -> bool
+  let lemma irreflexive (a : t) ensures less a a = false
+end
+
+let same (t : type where Ord t) (a : t) (b : t) : bool
+  ensures result = (less a b = false && less b a = false)
+= less a b = false && less b a = false
+
+let alike (t : type where Same t) (a : t) (b : t) : bool
+  ensures result = same a b
+  ensures a = b ==> result
+= same a b
+
+let both (t : type where Ord t) (a : t) (b : t) : bool
+  ensures result = (less a b = false && less b a = false)
+= alike a b
+
+(* Another generic promises `Same t` itself: its proof keeps the promise's
+   `same`, not the one above (#1725). *)
+let twice (t : type where Same t) (a : t) (b : t) : bool
+  ensures result = same a b
+= alike a b
+
+let less (a : u8) (b : u8) : bool ensures result = (a < b) = a < b
+let at_u8 (a : u8) (b : u8) : bool ensures result = (a = b) = both a b
+
+(*
+// CHECK-DAG: proved: the law 'refl' of Same<t> holds [generic]
+// CHECK-DAG: proved: 'both<u8>' is an instance of the generic proof of 'both'
+// CHECK-DAG: proved: the law 'refl' of Same<u8> holds
+// CHECK: 0 failed
+*)
