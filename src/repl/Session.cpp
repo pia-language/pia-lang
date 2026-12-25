@@ -1555,6 +1555,7 @@ struct Session::Impl {
       });
       std::set<std::string> seen;
       std::vector<std::string> work;
+      work.reserve(evals.size() + cellStates.size());
       for (const auto &e : evals)
         work.push_back(e.first);
       for (const std::string &st : cellStates)

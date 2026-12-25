@@ -85,10 +85,12 @@ Modules::load(const std::vector<std::string> &paths,
                    "the module and its interface from the same source");
     want(o);
   }
-  // By index, since `need` grows. checkLink reports what nothing provides.
+  // By index, since `need` grows, which would invalidate the iterators of a
+  // range-based loop. checkLink reports what nothing provides.
+  // NOLINTNEXTLINE(modernize-loop-convert)
   for (size_t i = 0; i < need.size(); ++i) {
-    std::vector<cert::Interface> requires_ = need[i]->cert.requires_;
-    for (const cert::Interface &r : requires_)
+    std::vector<cert::Interface> wanted = need[i]->cert.requires_;
+    for (const cert::Interface &r : wanted)
       want(provider(r.name));
   }
 
