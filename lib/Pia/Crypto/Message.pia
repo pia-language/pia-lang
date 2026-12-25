@@ -19,6 +19,11 @@ interface Messages = sig
   let spec byte : (m : text) -> (i : usize) -> u8
   (** p and m hold x's bytes, one after the other. *)
   let spec split : (t : type where Message t) -> (x : t) -> (p : [u8]) -> (m : [u8]) -> bool
+  let lemma joined : (t : type where Message t) -> (x : t) -> (p : [u8]) -> (m : [u8]) -> unit
+    requires len p <= 65536 && len m <= 1152921504606846975 && span x = len p + len m
+    requires forall (i in 0 .. len p). p.[i] = byte x i
+    requires forall (i in 0 .. len m). m.[i] = byte x (len p + i)
+    ensures split<t> x p m
   let lemma split_size : (t : type where Message t) -> (x : t) -> (p : [u8]) -> (m : [u8]) -> unit
     requires split<t> x p m
     ensures len p <= 65536 && len m <= 1152921504606846975 && span x = len p + len m
@@ -78,6 +83,10 @@ let spec split (t : type where Message t) (x : t) (p : [u8]) (m : [u8]) : bool @
 = len p <= 65536 && len m <= 1152921504606846975 && span x = len p + len m
   && (forall (e in 0 .. len p). p.[e] = byte x e)
   && (forall (e in 0 .. len m). m.[e] = byte x (len p + e))
+
+let lemma joined (t : type where Message t) (x : t) (p : [u8]) (m : [u8]) : unit
+  with split
+= ()
 
 let lemma split_size (t : type where Message t) (x : t) (p : [u8]) (m : [u8]) : unit
   requires split<t> x p m

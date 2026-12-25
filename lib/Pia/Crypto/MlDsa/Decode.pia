@@ -1,0 +1,246 @@
+(* Pia.Crypto.MlDsa.Decode: what the bytes of an ML-DSA-65 public key and
+   signature say (FIPS 204, section 7.1), and the high bits of a coefficient
+   (section 7.4).
+
+   A key is 32 bytes of seed and six polynomials t1 of 10-bit coefficients.
+   A signature is 48 bytes of c~, five polynomials z of 20-bit ones, and 61
+   bytes that list the places of the hint: 55 places, then where each of the
+   six rows ends. *)
+module Pia.Crypto.MlDsa.Decode : Decode
+
+import Pia.Crypto.Message.Messages as Message
+
+interface Decode = sig
+  let zq = int{0..8380416}
+  (** Ten bits from bit n of two bytes, times 2^13 (algorithms 18 and 23,
+      and line 9 of algorithm 8). *)
+  let ten : (a : u8) -> (b : u8) -> (n : u8) -> zq
+    requires n <= 6
+  let spec high_at : (key : Message.Bytes.seq) -> (r : usize) -> (j : usize) -> zq
+    requires r < 6 && j < 256
+  let read_high : (key : [u8; 1952]) -> (r : usize) -> (a : out mutable [zq; 256]) -> unit
+    requires r < 6
+    ensures forall (e in 0 .. 256). a.[e] = high_at (Message.Bytes.seen key) r e
+
+  (** Twenty bits, from the low or the high half of the first byte. *)
+  let twenty : (a : u8) -> (b : u8) -> (c : u8) -> (odd : bool) -> int{0..1048575}
+  let spec raw_at : (sig' : Message.Bytes.seq) -> (n : usize) -> int{0..1048575}
+    requires n < 1280
+  (** Algorithm 19: 2^19 less the number, modulo q. *)
+  let less : (w : int{0..1048575}) -> zq
+  let spec z_at : (sig' : Message.Bytes.seq) -> (s : usize) -> (j : usize) -> zq
+    requires s < 5 && j < 256
+  (** Line 13 of algorithm 8: z's infinity norm is below 2^19 - 196. *)
+  let small : (w : int{0..1048575}) -> bool
+  let spec short : (sig' : Message.Bytes.seq) -> bool
+  let read_z : (sig' : [u8; 3309]) -> (s : usize) -> (a : out mutable [zq; 256]) -> unit
+    requires s < 5
+    ensures forall (e in 0 .. 256). a.[e] = z_at (Message.Bytes.seen sig') s e
+  let is_short : (sig' : [u8; 3309]) -> bool
+    ensures result = short (Message.Bytes.seen sig')
+
+  (** Algorithm 21. Byte n of the hint, and where row r of it starts, which is
+      where the row before ends. *)
+  let spec note : (sig' : Message.Bytes.seq) -> (n : usize) -> u8
+    requires n < 61
+  let spec cut : (sig' : Message.Bytes.seq) -> (r : usize) -> u8
+    requires r <= 6
+  (** The rows end in order, and place n is above the one before it in its
+      row, or is 0 after the last row. *)
+  let spec ordered : (sig' : Message.Bytes.seq) -> bool
+  let spec placed : (sig' : Message.Bytes.seq) -> (n : usize) -> bool
+    requires n < 55
+  let spec tidy : (sig' : Message.Bytes.seq) -> bool
+  let is_tidy : (sig' : [u8; 3309]) -> bool
+    ensures result = tidy (Message.Bytes.seen sig')
+  (** Whether j is one of the places lo to hi. *)
+  let spec marked : (sig' : Message.Bytes.seq) -> (j : usize) -> (lo : usize) -> (hi : usize) -> bool
+    requires hi <= 55
+  let spec hint_at : (sig' : Message.Bytes.seq) -> (r : usize) -> (j : usize) -> bool
+    requires r < 6
+  let read_hint : (sig' : [u8; 3309]) -> (r : usize) -> (h : out mutable [bool; 256]) -> unit
+    requires r < 6 && tidy (Message.Bytes.seen sig')
+    ensures forall (e in 0 .. 256). h.[e] = hint_at (Message.Bytes.seen sig') r e
+
+  (** Algorithms 36, 37 and 40, for 2 * gamma2 = 523776. *)
+  let use_hint : (h : bool) -> (w : zq) -> int{0..15}
+end
+
+let zq = int{0..8380416}
+
+let ten (a : u8) (b : u8) (n : u8) : zq
+  requires n <= 6
+= let a' : u32 = a in let b' : u32 = b in (((a' | (b' << 8)) >> n) & 1023) * 8192
+
+let spec high_at (key : Message.Bytes.seq) (r : usize) (j : usize) : zq @opaque
+  requires r < 6 && j < 256
+= let o : usize = 32 + 320 * r + 5 * (j / 4) + j % 4 in
+  ten (Message.Bytes.at key o) (Message.Bytes.at key (o + 1)) (2 * (j % 4))
+
+let lemma high_is (key : [u8; 1952]) (r : usize) (j : usize) : unit
+  requires r < 6 && j < 256
+  ensures (high_at (Message.Bytes.seen key) r j
+    = ten key.[32 + 320 * r + 5 * (j / 4) + j % 4] key.[33 + 320 * r + 5 * (j / 4) + j % 4] (2 * (j % 4)))
+  with high_at
+= Message.seen_bytes key 0
+
+let read_high (key : [u8; 1952]) (r : usize) (a : out mutable [zq; 256]) : unit
+= for j in 0 .. 256
+    invariant forall (e in 0 .. j). a.[e] = high_at (Message.Bytes.seen key) r e
+  do
+    let o : usize = 32 + 320 * r + 5 * (j / 4) + j % 4 in
+    high_is key r j;
+    a.[j] <- ten key.[o] key.[o + 1] (2 * (j % 4))
+  done
+
+let twenty (a : u8) (b : u8) (c : u8) (odd : bool) : int{0..1048575}
+= let a' : u32 = a in let b' : u32 = b in let c' : u32 = c in
+  let all : u32 = (a' | (b' << 8) | (c' << 16)) in
+  if odd then all >> 4 else all & 1048575
+
+let spec raw_at (sig' : Message.Bytes.seq) (n : usize) : int{0..1048575} @opaque
+  requires n < 1280
+= let o : usize = 48 + 5 * (n / 2) + 2 * (n % 2) in
+  twenty (Message.Bytes.at sig' o) (Message.Bytes.at sig' (o + 1)) (Message.Bytes.at sig' (o + 2)) (n % 2 = 1)
+
+let raw (sig' : [u8; 3309]) (n : usize) : int{0..1048575}
+  requires n < 1280
+  ensures result = raw_at (Message.Bytes.seen sig') n
+  with raw_at
+= let o : usize = 48 + 5 * (n / 2) + 2 * (n % 2) in
+  Message.seen_bytes sig' 0;
+  twenty sig'.[o] sig'.[o + 1] sig'.[o + 2] (n % 2 = 1)
+
+let less (w : int{0..1048575}) : zq
+= if w <= 524288 then 524288 - w else (let w' : u32 = w in 8904705 - w')
+
+let spec z_at (sig' : Message.Bytes.seq) (s : usize) (j : usize) : zq
+  requires s < 5 && j < 256
+= less (raw_at sig' (256 * s + j))
+
+let small (w : int{0..1048575}) : bool = w > 196 && w < 1048380
+let spec short (sig' : Message.Bytes.seq) : bool
+= forall (n in 0 .. 1280). small (raw_at sig' n)
+
+let read_z (sig' : [u8; 3309]) (s : usize) (a : out mutable [zq; 256]) : unit
+= for j in 0 .. 256
+    invariant forall (e in 0 .. j). a.[e] = z_at (Message.Bytes.seen sig') s e
+  do a.[j] <- less (raw sig' (256 * s + j)) done
+
+let is_short (sig' : [u8; 3309]) : bool
+= let ok : mutable bool = true in
+  for n in 0 .. 1280
+    invariant ok = (forall (e in 0 .. n). small (raw_at (Message.Bytes.seen sig') e))
+  do ok <- ok && small (raw sig' n) done;
+  ok
+
+let spec note (sig' : Message.Bytes.seq) (n : usize) : u8 @opaque
+  requires n < 61
+= Message.Bytes.at sig' (3248 + n)
+
+let read_note (sig' : [u8; 3309]) (n : usize) : u8
+  requires n < 61
+  ensures result = note (Message.Bytes.seen sig') n
+  with note
+= Message.seen_bytes sig' 0;
+  sig'.[3248 + n]
+
+let spec cut (sig' : Message.Bytes.seq) (r : usize) : u8
+  requires r <= 6
+= if r = 0 then 0 else note sig' (54 + r)
+
+let read_cut (sig' : [u8; 3309]) (r : usize) : u8
+  requires r <= 6
+  ensures result = cut (Message.Bytes.seen sig') r
+= if r = 0 then 0 else read_note sig' (54 + r)
+
+let spec ordered (sig' : Message.Bytes.seq) : bool
+= cut sig' 1 <= cut sig' 2 && cut sig' 2 <= cut sig' 3 && cut sig' 3 <= cut sig' 4
+  && cut sig' 4 <= cut sig' 5 && cut sig' 5 <= cut sig' 6 && cut sig' 6 <= 55
+
+let spec placed (sig' : Message.Bytes.seq) (n : usize) : bool
+  requires n < 55
+= if n >= cut sig' 6 then note sig' n = 0
+  else n = 0 || n = cut sig' 1 || n = cut sig' 2 || n = cut sig' 3 || n = cut sig' 4
+    || n = cut sig' 5 || note sig' (n - 1) < note sig' n
+
+let spec tidy (sig' : Message.Bytes.seq) : bool
+= ordered sig' && (forall (n in 0 .. 55). placed sig' n)
+
+let is_ordered (sig' : [u8; 3309]) : bool
+  ensures result = ordered (Message.Bytes.seen sig')
+= let a = read_cut sig' 1 in let b = read_cut sig' 2 in let c = read_cut sig' 3 in
+  let d = read_cut sig' 4 in let e = read_cut sig' 5 in let f = read_cut sig' 6 in
+  a <= b && b <= c && c <= d && d <= e && e <= f && f <= 55
+
+let is_placed (sig' : [u8; 3309]) (n : usize) : bool
+  requires n < 55
+  ensures result = placed (Message.Bytes.seen sig') n
+= let x = read_note sig' n in
+  if n >= read_cut sig' 6 then x = 0
+  else if n = 0 then true
+  else n = read_cut sig' 1 || n = read_cut sig' 2 || n = read_cut sig' 3 || n = read_cut sig' 4
+    || n = read_cut sig' 5 || read_note sig' (n - 1) < x
+
+let is_tidy (sig' : [u8; 3309]) : bool
+= let ok : mutable bool = is_ordered sig' in
+  for n in 0 .. 55
+    invariant ok = (ordered (Message.Bytes.seen sig') && (forall (e in 0 .. n). placed (Message.Bytes.seen sig') e))
+  do ok <- ok && is_placed sig' n done;
+  ok
+
+let spec marked (sig' : Message.Bytes.seq) (j : usize) (lo : usize) (hi : usize) : bool @opaque
+  requires hi <= 55
+  decreases hi
+= hi > lo && hi > 0 && (note sig' (hi - 1) = j || marked sig' j lo (hi - 1))
+
+let lemma unmarked (sig' : Message.Bytes.seq) (j : usize) (lo : usize) : unit
+  requires lo <= 55
+  ensures marked sig' j lo lo = false
+  with marked
+= ()
+
+let lemma marked_next (sig' : Message.Bytes.seq) (j : usize) (lo : usize) (hi : usize) : unit
+  requires hi < 55 && lo <= hi
+  ensures marked sig' j lo (hi + 1) = (note sig' hi = j || marked sig' j lo hi)
+  with marked
+= ()
+
+let spec hint_at (sig' : Message.Bytes.seq) (r : usize) (j : usize) : bool
+  requires r < 6
+= cut sig' (r + 1) <= 55 && marked sig' j (cut sig' r) (cut sig' (r + 1))
+
+let mark (h : inout mutable [bool; 256]) (spec y : Message.Bytes.seq) (lo : usize) (n : usize) (x : u8) : unit
+  requires n < 55 && lo <= n && x = note y n
+  requires forall (e in 0 .. 256). h.[e] = marked y e lo n
+  ensures forall (e in 0 .. 256). h.[e] = marked y e lo (n + 1)
+= for i in 0 .. 256
+    invariant forall (e in 0 .. i). marked y e lo (n + 1) = (note y n = e || marked y e lo n)
+  do marked_next y i lo n done;
+  h.[x] <- true
+
+let read_hint (sig' : [u8; 3309]) (r : usize) (h : out mutable [bool; 256]) : unit
+= let lo : usize = read_cut sig' r in
+  let hi : usize = read_cut sig' (r + 1) in
+  for j in 0 .. 256
+    invariant forall (e in 0 .. j). h.[e] = marked (Message.Bytes.seen sig') e lo lo
+  do
+    unmarked (Message.Bytes.seen sig') j lo;
+    h.[j] <- false
+  done;
+  for n in lo .. hi
+    invariant forall (e in 0 .. 256). h.[e] = marked (Message.Bytes.seen sig') e lo n
+  do mark h (Message.Bytes.seen sig') lo n (read_note sig' n) done
+
+(* The low bits are w mod 523776, from -261887 to 261888, and the high bits
+   what is left, over 523776. The top of the range counts as 0 with low bits
+   one less, which are not above 0. *)
+let use_hint (h : bool) (w : zq) : int{0..15}
+= let w' : u32 = w in
+  let low : u32 = w' % 523776 in
+  let up : bool = low <= 261888 in
+  let high : u32 = if up then w' / 523776 else w' / 523776 + 1 in
+  let base : u32 = high & 15 in
+  if h = false then base
+  else if up && low > 0 then (base + 1) & 15
+  else (base + 15) & 15

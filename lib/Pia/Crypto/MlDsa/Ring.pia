@@ -54,6 +54,28 @@ interface Ring = sig
   let lemma back_same : (t : type where Poly t) -> (p : t) -> (a : [zq; 256]) -> unit
     requires forall (e in 0 .. 256). a.[e] = coef p e
     ensures forall (e in 0 .. 256). back (of_buffer a) 8 e = back<t> p 8 e
+  (** The parts of the functions above, which an importer compiles for its
+      own messages. *)
+  let lemma ahead_same_at : (t : type where Poly t) -> (p : t) -> (a : [zq; 256]) -> (l : usize) -> (j : usize) -> unit
+    requires l <= 8 && j < 256
+    requires forall (e in 0 .. 256). a.[e] = coef p e
+    ensures ahead (of_buffer a) l j = ahead<t> p l j
+  let lemma back_same_at : (t : type where Poly t) -> (p : t) -> (a : [zq; 256]) -> (l : usize) -> (j : usize) -> unit
+    requires l <= 8 && j < 256
+    requires forall (e in 0 .. 256). a.[e] = coef p e
+    ensures back (of_buffer a) l j = back<t> p l j
+  let lemma ahead_zero : (t : type where Poly t) -> (p : t) -> (j : usize) -> unit
+    requires j < 256
+    ensures ahead<t> p 0 j = coef p j
+  let lemma ahead_next : (t : type where Poly t) -> (p : t) -> (l : int{1..8}) -> (j : int{0..255}) -> unit
+    ensures (ahead<t> p l j
+      = fold (upper l j) zetas.[turn l j] (ahead<t> p (l - 1) j) (ahead<t> p (l - 1) (mate l j)))
+  let lemma back_zero : (t : type where Poly t) -> (p : t) -> (j : usize) -> unit
+    requires j < 256
+    ensures back<t> p 0 j = coef p j
+  let lemma back_next : (t : type where Poly t) -> (p : t) -> (l : int{1..8}) -> (j : int{0..255}) -> unit
+    ensures (back<t> p l j
+      = unfold (upper_back l j) zetas.[turn_back l j] (back<t> p (l - 1) j) (back<t> p (l - 1) (mate_back l j)))
 end
 
 let zq = int{0..8380416}
@@ -188,9 +210,6 @@ let ahead_layers (spec p : held) (l : int{1..7}) (a : inout mutable [zq; 256]) :
   ahead_layer p (l + 1) b a
 
 let lemma ahead_same_at (t : type where Poly t) (p : t) (a : [zq; 256]) (l : usize) (j : usize) : unit
-  requires l <= 8 && j < 256
-  requires forall (e in 0 .. 256). a.[e] = coef p e
-  ensures ahead (of_buffer a) l j = ahead<t> p l j
   decreases l
 = if l = 0 then (ahead_zero (of_buffer a) j; ahead_zero<t> p j)
   else (
@@ -198,8 +217,6 @@ let lemma ahead_same_at (t : type where Poly t) (p : t) (a : [zq; 256]) (l : usi
     ahead_same_at<t> p a (l - 1) j; ahead_same_at<t> p a (l - 1) (mate l j))
 
 let lemma ahead_same (t : type where Poly t) (p : t) (a : [zq; 256]) : unit
-  requires forall (e in 0 .. 256). a.[e] = coef p e
-  ensures forall (e in 0 .. 256). ahead (of_buffer a) 8 e = ahead<t> p 8 e
 = for j in 0 .. 256
     invariant forall (e in 0 .. j). ahead (of_buffer a) 8 e = ahead<t> p 8 e
   do ahead_same_at<t> p a 8 j done
@@ -273,9 +290,6 @@ let back_layers (spec p : held) (l : int{1..7}) (a : inout mutable [zq; 256]) : 
   back_layer p (l + 1) b a
 
 let lemma back_same_at (t : type where Poly t) (p : t) (a : [zq; 256]) (l : usize) (j : usize) : unit
-  requires l <= 8 && j < 256
-  requires forall (e in 0 .. 256). a.[e] = coef p e
-  ensures back (of_buffer a) l j = back<t> p l j
   decreases l
 = if l = 0 then (back_zero (of_buffer a) j; back_zero<t> p j)
   else (
@@ -283,8 +297,6 @@ let lemma back_same_at (t : type where Poly t) (p : t) (a : [zq; 256]) (l : usiz
     back_same_at<t> p a (l - 1) j; back_same_at<t> p a (l - 1) (mate_back l j))
 
 let lemma back_same (t : type where Poly t) (p : t) (a : [zq; 256]) : unit
-  requires forall (e in 0 .. 256). a.[e] = coef p e
-  ensures forall (e in 0 .. 256). back (of_buffer a) 8 e = back<t> p 8 e
 = for j in 0 .. 256
     invariant forall (e in 0 .. j). back (of_buffer a) 8 e = back<t> p 8 e
   do back_same_at<t> p a 8 j done

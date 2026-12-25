@@ -115,10 +115,19 @@ interface Keccak = sig
     ensures block_of r i = b && place_of r i = q
   let spec part_of : (a : [u64; 25]) -> (k : usize) -> (j : usize) -> (i : usize) -> u64
     requires i < 25 && k <= 24 && j <= 2
-  let lemma follows : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (n : usize) -> (a : [u64; 25]) -> (k : usize) -> (j : usize) -> (i : usize) -> unit
-    requires i < 25 && k <= 24 && j <= 2 && fits<t> r x && n < 72057594037927936
-    requires forall (e in 0 .. 25). a.[e] = lane<t> r x n 0 0 e
-    ensures part_of a k j i = lane<t> r x n k j i
+  let lemma follow_column : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (n : usize) -> (a : [u64; 25]) -> (k : usize) -> unit
+    requires fits<t> r x && n < 72057594037927936 && k < 24
+    requires forall (e in 0 .. 25). part_of a k 0 e = lane<t> r x n k 0 e
+    ensures forall (e in 0 .. 25). part_of a k 1 e = lane<t> r x n k 1 e
+  let lemma follow_rolled : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (n : usize) -> (a : [u64; 25]) -> (k : usize) -> unit
+    requires fits<t> r x && n < 72057594037927936 && k < 24
+    requires forall (e in 0 .. 25). part_of a k 0 e = lane<t> r x n k 0 e
+    requires forall (e in 0 .. 25). part_of a k 1 e = lane<t> r x n k 1 e
+    ensures forall (e in 0 .. 25). part_of a k 2 e = lane<t> r x n k 2 e
+  let lemma follow_crossed : (t : type where Message.Message t) -> (r : u8) -> (x : t) -> (n : usize) -> (a : [u64; 25]) -> (k : usize) -> unit
+    requires fits<t> r x && n < 72057594037927936 && k < 24
+    requires forall (e in 0 .. 25). part_of a k 2 e = lane<t> r x n k 2 e
+    ensures forall (e in 0 .. 25). part_of a (k + 1) 0 e = lane<t> r x n (k + 1) 0 e
   let part : (t : type where Message.Message t) -> (r : u8) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (i : usize) -> u32
     requires fits<t> r x && Message.split<t> x p m && i < 18446744073709551612
     ensures result = half<t> r x i
@@ -392,33 +401,32 @@ let lemma lane_crossed (t : type where Message.Message t) (r : u8) (x : t) (n : 
   with lane
 = ()
 
-(* The rounds of a buffer that holds x's lanes are x's own. *)
-let lemma follows (t : type where Message.Message t) (r : u8) (x : t) (n : usize) (a : [u64; 25]) (k : usize) (j : usize) (i : usize) : unit
-  decreases k * 3 + j
-= if j = 2 then (
-    lane_rolled<t> r x n k i; rolled_is a k i;
-    follows<t> r x n a k 0 source.[i];
-    follows<t> r x n a k 1 (right source.[i] 4);
-    follows<t> r x n a k 1 (right source.[i] 1))
-  else if j = 1 then (
-    lane_column<t> r x n k i; column_is a k i;
-    follows<t> r x n a k 0 (i % 5); follows<t> r x n a k 0 (i % 5 + 5);
-    follows<t> r x n a k 0 (i % 5 + 10); follows<t> r x n a k 0 (i % 5 + 15);
-    follows<t> r x n a k 0 (i % 5 + 20))
-  else if k > 0 then (
-    lane_crossed<t> r x n (k - 1) i; crossed_is a (k - 1) i;
-    follows<t> r x n a (k - 1) 2 i;
-    follows<t> r x n a (k - 1) 2 (right i 1);
-    follows<t> r x n a (k - 1) 2 (right i 2))
-  else start_of a
+(* The rounds of a buffer that holds x's lanes are x's own, a part of a round
+   at a time. *)
+let lemma follow_column (t : type where Message.Message t) (r : u8) (x : t) (n : usize) (a : [u64; 25]) (k : usize) : unit
+= for i in 0 .. 25
+    invariant forall (e in 0 .. i). part_of a k 1 e = lane<t> r x n k 1 e
+  do lane_column<t> r x n k i; column_is a k i done
+
+let lemma follow_rolled (t : type where Message.Message t) (r : u8) (x : t) (n : usize) (a : [u64; 25]) (k : usize) : unit
+= for i in 0 .. 25
+    invariant forall (e in 0 .. i). part_of a k 2 e = lane<t> r x n k 2 e
+  do lane_rolled<t> r x n k i; rolled_is a k i done
+
+let lemma follow_crossed (t : type where Message.Message t) (r : u8) (x : t) (n : usize) (a : [u64; 25]) (k : usize) : unit
+= for i in 0 .. 25
+    invariant forall (e in 0 .. i). part_of a (k + 1) 0 e = lane<t> r x n (k + 1) 0 e
+  do lane_crossed<t> r x n k i; crossed_is a k i done
 
 let lemma follow (t : type where Message.Message t) (r : u8) (x : t) (n : usize) (a : [u64; 25]) : unit
-  requires fits<t> r x && n < 72057594037927936
-  requires forall (e in 0 .. 25). a.[e] = lane<t> r x n 0 0 e
-  ensures forall (e in 0 .. 25). part_of a 24 0 e = lane<t> r x n 24 0 e
-= for i in 0 .. 25
-    invariant forall (e in 0 .. i). part_of a 24 0 e = lane<t> r x n 24 0 e
-  do follows<t> r x n a 24 0 i done
+= start_of a;
+  for k in 0 .. 24
+    invariant forall (e in 0 .. 25). part_of a k 0 e = lane<t> r x n k 0 e
+  do
+    follow_column<t> r x n a k;
+    follow_rolled<t> r x n a k;
+    follow_crossed<t> r x n a k
+  done
 
 (* The message's bytes and words, read straight from m where they lie there. *)
 let lemma inside (t : type where Message.Message t) (r : u8) (x : t) (i : usize) : unit
