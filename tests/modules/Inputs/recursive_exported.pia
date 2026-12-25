@@ -1,0 +1,14 @@
+(* An exported recursive generic, proved once in its own module, for
+   tests/modules/recursive_generic_import.pia. *)
+module Demo.Recur : Recur
+interface Recur = sig
+  let meta Thing : concept
+  let lemma down : (t : type where Thing t) -> (x : t) -> (k : usize) -> unit
+    ensures k = k
+end
+let meta Thing (t : type) : concept = sig
+  let spec size : (x : t) -> usize
+end
+let lemma down (t : type where Thing t) (x : t) (k : usize) : unit
+  decreases k
+= if k = 0 then () else down<t> x (k - 1)
