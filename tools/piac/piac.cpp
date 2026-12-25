@@ -847,6 +847,15 @@ void printStats(const pia::verify::Stats &st) {
       std::cerr << (i ? " | " : "") << "(" << triggers[i] << ")";
     std::cerr << "\n";
   }
+  // The values with which each axiom's `requires` holds (ADR 0102).
+  for (const pia::verify::AxiomInstance &a : st.axiomInstances) {
+    std::cerr << "verify-stats-instance: " << a.axiom;
+    if (!a.model.empty())
+      std::cerr << " model=" << a.model;
+    for (const pia::verify::ModelValue &v : a.values)
+      std::cerr << " " << v.name << "=" << v.value;
+    std::cerr << "\n";
+  }
 }
 
 // The axioms each goal over a theory was given (ADR 0036).

@@ -1,12 +1,12 @@
 (* The built-in theory Memory (ADR 0052, section 4) and the hardware
    models Tso and Armv8 (section 5) are consistent: each model meets
-   every axiom of its theory. Programs that use Memory do not
-   prove this again. The file it checks is the one compiled into piac,
-   src/irgen/Memory.pia.
+   every axiom of its theory, each of which applies somewhere in it (ADR
+   0102, section 2). Programs that use Memory do not prove this again. The
+   file it checks is the one compiled into piac, src/irgen/Memory.pia.
 // RUN: piac --verify --trust-report %S/../../src/irgen/Memory.pia | FileCheck %s --check-prefix=MODEL
 // RUN: not piac --verify %s | FileCheck %s
 // MODEL: 0 trusted items
-// MODEL: 63 proved, 0 failed, 0 skipped
+// MODEL: 120 proved, 0 failed, 0 skipped
 *)
 
 (* Message passing, from the axioms: a release store read by an acquire
