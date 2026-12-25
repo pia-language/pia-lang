@@ -58,7 +58,7 @@ modules = "Tally"        # every module here is Tally or Tally.*
 main = "Tally.Main"      # leave it out for a library
 ```
 
-A module's path is its name: `src/Tally/Count.pia` holds `Tally.Count`. There is no list of files, flags or build order, because coal finds those out. A key or table that coal does not know is an error with its line, so a misspelt one is never passed over.
+A module's path is its name: `src/Tally/Count.pia` holds `Tally.Count`. A file that a module embeds, `@embed(file = "list.txt")`, goes beside it: `src/Tally/list.txt`. There is no list of modules, flags or build order, because coal finds those out. A key or table that coal does not know is an error with its line, so a misspelt one is never passed over.
 
 ### Goals you accept unproved
 
@@ -182,7 +182,7 @@ coal: Tally.Main is not proved; `piac --verify --iface-path=build/iface src/Tall
 
 ## What it does again, and what it keeps
 
-coal keeps signed proofs and compiled modules in `~/.coal`, or in `$COAL_HOME`, for all your packages. A module is compiled again when its source, the interfaces it imports, the goals you accept in it, or `piac` changed. A goal is solved again only when its own bytes or the solver changed. So after an edit to one function, most goals of its module are not solved again, and no other module is touched unless an interface changed.
+coal keeps signed proofs and compiled modules in `~/.coal`, or in `$COAL_HOME`, for all your packages. A module is compiled again when its source, the interfaces it imports, the goals you accept in it, or `piac` changed. One that embeds a file, or imports one that does, is compiled again when any file of its package that is not a module changed. A goal is solved again only when its own bytes or the solver changed. So after an edit to one function, most goals of its module are not solved again, and no other module is touched unless an interface changed.
 
 Everything it reads back is checked against its hash. A damaged entry is made again.
 

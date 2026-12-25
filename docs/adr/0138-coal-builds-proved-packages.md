@@ -80,6 +80,7 @@ The operating system calls, the C signature code already in `piac` (HACL* and ml
    - A package's source hash is a SHA-256 over the hash of each file and its path, in order, for `coal.toml` and everything in `src/` and `c/`. It is checked at every build, not only after a fetch.
    - A package from git cannot depend on a folder, which would be one on the machine that builds it.
    - `coal test` runs `piac --test` on each module under `tests/` and each under `src/` with an `@test` item. It links each with `piac --link --keep-symbols` of the modules it imports, which the gate let through. The signing key is not in a test's environment.
+   - A module's `@embed` files are looked for in the folder its own file is in. A metaprogram can write an `@embed`, so coal does not list the files a module takes: a module that says `@embed`, or imports one that does, is keyed by the hash of every file in its package's `src/` and `tests/` that is not a module.
 
 The public docs and the skill pack change with each step. All six are for the next minor release.
 

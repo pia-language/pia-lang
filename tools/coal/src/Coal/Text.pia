@@ -8,6 +8,8 @@ interface Text = sig
   (** Whether a and b hold the same bytes. *)
   let same : (a : [u8]) -> (b : [u8]) -> bool
     ensures result <==> (len a = len b && (forall (i in 0 .. len a). a.[i] = b.[i]))
+  (** Whether w is somewhere in b. *)
+  let holds : (b : [u8]) -> (w : [u8]) -> bool
   (** Whether w is a module's name: words joined by dots, each a capital
       letter and then letters, digits and underscores. So the path that is
       made of it has no `..` and no empty part. *)
@@ -45,6 +47,14 @@ let same (a : [u8]) (b : [u8]) : bool
      decreases len a - i
    do i <- i + 1 done;
    i = len a)
+
+let holds (b : [u8]) (w : [u8]) : bool
+= let i : mutable usize = 0 in
+  while i < len b && (len w > len b - i || same b.[i .. i + len w] w = false)
+    invariant i <= len b
+    decreases len b - i
+  do i <- i + 1 done;
+  i < len b
 
 let is_capital (c : u8) : bool = c >= 65 && c <= 90
 

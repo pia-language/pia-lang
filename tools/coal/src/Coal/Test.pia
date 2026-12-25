@@ -68,15 +68,6 @@ Coal.Text.word "m_module" " module, "
 Coal.Text.word "m_modules" " modules, "
 Coal.Text.word "m_failed" " failed\n"
 
-(* Whether b holds w. *)
-let holds (b : [u8]) (w : [u8]) : bool
-= let i : mutable usize = 0 in
-  while i < len b && (len w > len b - i || Coal.Text.same b.[i .. i + len w] w = false)
-    invariant i <= len b
-    decreases len b - i
-  do i <- i + 1 done;
-  i < len b
-
 (* Whether module m is the package's own and has a test in it. *)
 let has_test (p : Coal.Plan.plan) (m : u32) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : bool
   ensures len buf = old (len buf)
@@ -85,7 +76,7 @@ let has_test (p : Coal.Plan.plan) (m : u32) (q : inout mutable Coal.Path.place) 
   else (
     Coal.Path.clear q; Coal.Path.part q (Coal.Build.file_of p m);
     let n = Coal.Path.load q buf in
-    n < len buf && holds buf.[0 .. n] k_mark)
+    n < len buf && Coal.Text.holds buf.[0 .. n] k_mark)
 
 (* Marks all that module m imports, and all that those do: how many. The
    order has every module after its imports, so one walk back is enough. *)
@@ -144,6 +135,7 @@ let ask_test (p : Coal.Plan.plan) (w : Coal.Build.work) (ps : Coal.Depend.packag
   Coal.Command.word b k_no_lint;
   Coal.Command.word b k_cache;
   Coal.Command.word b k_iface_path;
+  Coal.Build.embed_from p m b;
   Coal.Prove.accepted p m b;
   object_of p m q;
   link_with (n > 0) (Coal.Path.bare q) b;
@@ -165,7 +157,7 @@ let say_lines (text : [u8]) (err : Pia.Sys.Fs.file) : unit
       decreases len text - e
     do e <- e + 1 done;
     let line = text.[at .. e] in
-    (if holds line k_proved = false && holds line k_passed = false then
+    (if Coal.Text.holds line k_proved = false && Coal.Text.holds line k_passed = false then
        (Coal.Site.say err line; Coal.Site.say err k_line));
     at <- (if e < len text then e + 1 else e)
   done

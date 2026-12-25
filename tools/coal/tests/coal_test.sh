@@ -165,4 +165,33 @@ sed 's/Tally.Other : Other/Tally.Round : Round/; s/Tally.Round.Round/Tally.Other
   src/Tally/Other.pia >src/Tally/Round.pia
 run 1 check --library="$library"
 says "import one another in a circle:"
+
+# A file beside a module that embeds it: a change to it makes the module
+# again, and one to a file beside a package with no `@embed` does not.
+cd "$work"
+run 0 new words
+cd words
+printf 'abc' >src/Words/list.txt
+cat >src/Words/Main.pia <<'EOF'
+module Words.Main
+let list : [u8] @embed(file = "list.txt")
+let main () : u8 = if len list = 3 then 0 else 1
+EOF
+run 0 run
+run 0 run
+says "1 module, 0 compiled"
+printf 'abcd' >src/Words/list.txt
+run 1 run
+says "1 module, 1 compiled"
+rm src/Words/list.txt
+run 1 build
+says "embedded file 'list.txt' was not found"
+cd ..
+run 0 new plain
+cd plain
+printf 'abc' >src/Plain/notes.txt
+run 0 build
+printf 'abcd' >src/Plain/notes.txt
+run 0 build
+says "1 module, 0 compiled"
 echo "ok"

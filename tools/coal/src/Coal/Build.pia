@@ -33,12 +33,22 @@ interface Build = sig
   let work = type {
     order : [u32; 1024];
     faces : [u8; 32768]; objects : [u8; 32768];
-    cached : [bool; 1024] }
+    cached : [bool; 1024];
+    embeds : [bool; 1024];  (** whether a module, or one it imports, embeds files *)
+    data : [u8; 2048] }     (** for each package, the hash of what it can embed *)
   let fresh : work
   (** The name of module m, and the path of its file. *)
   let name_of : (p : Coal.Plan.plan) -> (m : u32) -> borrowed(p) [u8]
     ensures len result <= 1048576
   let file_of : (p : Coal.Plan.plan) -> (m : u32) -> borrowed(p) [u8]
+  (** Has piac look for the files that module m embeds in the folder its
+      own file is in. *)
+  let embed_from : (p : Coal.Plan.plan) -> (m : u32) -> (b : inout mutable Coal.Command.batch) -> unit
+    ensures b.count = old b.count
+  (** Hashes the files that the modules of each package can embed. *)
+  let weigh : (ps : Coal.Depend.packages) -> (w : inout mutable work) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> bool
+    requires len buf >= 1048576 && len buf <= 4000000000
+    ensures len buf = old (len buf)
   (** Finds the package's modules, those that they import of the packages
       it depends on, and those of the library: from its source, below the
       folder `library`, if that is not empty, and else the proved ones that
@@ -86,7 +96,8 @@ let fresh () : work
 = let order : mutable [u32; 1024] = zeros in
   let hashes : mutable [u8; 32768] = zeros in
   let cached : mutable [bool; 1024] = zeros in
-  { order = order; faces = hashes; objects = hashes; cached = cached }
+  let data : mutable [u8; 2048] = zeros in
+  { order = order; faces = hashes; objects = hashes; cached = cached; embeds = cached; data = data }
 
 (* The name of module m. *)
 let name_of (p : Coal.Plan.plan) (m : u32) : borrowed(p) [u8]
@@ -306,6 +317,35 @@ let arrange (p : Coal.Plan.plan) (w : inout mutable work) (err : Pia.Sys.Fs.file
     let r = Coal.Order.arrange p.edges.[0 .. p.edge_count] n turn.[0 .. n] w.order.[0 .. n] held.[0 .. n] in
     if r = n then true else (say_circle p turn.[0 .. n] r err; false))
 
+Coal.Text.word "k_embed_path" "--embed-path="
+Coal.Text.word "k_embed" "@embed"
+Coal.Text.word "m_data" "coal: cannot read the files under src/ or tests/ of "
+
+let embed_from (p : Coal.Plan.plan) (m : u32) (b : inout mutable Coal.Command.batch) : unit
+= let f = file_of p m in
+  let i : mutable usize = len f in
+  while i > 0 && f.[i - 1] <> 47
+    invariant i <= len f
+    decreases i
+  do i <- i - 1 done;
+  if Coal.Plan.owner_of p m < 64 && i > 0 then
+    (Coal.Command.part b k_embed_path; Coal.Command.part b f.[0 .. i]; Coal.Command.close b)
+
+let weigh (ps : Coal.Depend.packages) (w : inout mutable work) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+= let good : mutable bool = true in
+  for k in 0 .. ps.count
+    invariant len buf = old (len buf)
+  do
+    if k < 64 then (
+      let d : mutable [u8; 32] = zeros in
+      let read = Coal.Tree.hash_data (Coal.Words.said ps.text ps.items.[k].folder) buf d in
+      for i in 0 .. 32 do w.data.[k * 32 + i] <- d.[i] done;
+      if read = false then
+        (Coal.Site.say err m_data; Coal.Site.say err (Coal.Words.said ps.text ps.items.[k].name);
+         Coal.Site.say err k_line; good <- false))
+  done;
+  good
+
 (* The command that writes module m's interfaces. *)
 let ask_interface (p : Coal.Plan.plan) (m : u32) (b : inout mutable Coal.Command.batch) : unit
 = Coal.Command.word b k_piac;
@@ -314,6 +354,7 @@ let ask_interface (p : Coal.Plan.plan) (m : u32) (b : inout mutable Coal.Command
   Coal.Command.word b k_iface_path;
   Coal.Command.word b k_o;
   Coal.Command.word b k_iface;
+  embed_from p m b;
   Coal.Command.word b (file_of p m);
   Coal.Command.finish b
 
@@ -382,6 +423,25 @@ let hash_faces (s : Coal.Site.site) (p : Coal.Plan.plan) (m : u32) (list : [u8])
   done;
   n
 
+(* Whether a module that m imports embeds files, or can have m do so: a
+   metaprogram may write an `@embed`. *)
+let import_embeds (p : Coal.Plan.plan) (m : u32) (embeds : [bool; 1024]) : bool
+= let any' : mutable bool = false in
+  for i in 0 .. p.edge_count do
+    if p.edges.[i].user = m && p.edges.[i].used < 1024 && embeds.[p.edges.[i].used] then any' <- true
+  done;
+  any'
+
+(* Adds the hash of what module m's package can embed, if it may matter. *)
+let add_data (p : Coal.Plan.plan) (m : u32) (w : work) (all : inout mutable [u8; 65536]) (at : usize) : usize
+= let k = Coal.Plan.owner_of p m in
+  if k < 64 && m < 1024 && w.embeds.[m] then Coal.Text.put all at w.data.[k * 32 .. k * 32 + 32] else at
+
+(* Notes whether module m embeds files, given its own file's text. *)
+let note_embeds (p : Coal.Plan.plan) (m : u32) (text : [u8]) (w : inout mutable work) : unit
+= let has = Coal.Text.holds text k_embed || import_embeds p m w.embeds in
+  if m < 1024 then w.embeds.[m] <- has
+
 (* Adds the functions of m whose unproved goals are accepted, each after a
    space, so that a change to them makes the module again. *)
 let add_leaves (p : Coal.Plan.plan) (m : u32) (all : inout mutable [u8; 65536]) (at : usize) : usize
@@ -422,14 +482,18 @@ let hash_module (s : Coal.Site.site) (p : Coal.Plan.plan) (m : u32) (w : inout m
       else (
         put_hash w.faces m all.[0 .. f1];
         source_of s p m q;
-        let read = hash_file q buf d in
+        let n1 = Coal.Path.load q buf in
+        let read = n1 < len buf in
+        let text = buf.[0 .. (if read then n1 else 0)] in
+        Coal.Sign.sha256 text d;
+        note_embeds p m text w;
         let o0 = Coal.Text.put all 0 s.piac in
         let o1 = Coal.Text.put all o0 s.solver in
         let o2 = Coal.Text.put all o1 s.id in
         let o3 = Coal.Text.put all o2 d in
         let o4 = add_imports p m w.faces all o3 in
         let o5 = Coal.Text.put all o4 (file_of p m) in
-        let o6 = add_leaves p m all o5 in
+        let o6 = add_leaves p m all (add_data p m w all o5) in
         if o6 > 65536 || read = false then false
         else (put_hash w.objects m all.[0 .. o6]; true))))
 

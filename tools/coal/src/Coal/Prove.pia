@@ -161,6 +161,7 @@ let ask_encode (s : Coal.Site.site) (p : Coal.Plan.plan) (m : u32) (b : inout mu
   Coal.Command.word b k_no_lint;
   signer s b;
   accepted p m b;
+  Coal.Build.embed_from p m b;
   own p m k_objects k_pending_o q; option_at b k_obj q;
   own p m k_objects k_pending_bc q; option_at b k_bitcode q;
   own p m k_gates k_slash q; option_at b k_goals_at q;

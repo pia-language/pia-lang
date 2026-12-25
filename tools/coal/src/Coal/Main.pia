@@ -353,6 +353,7 @@ let build (moving : bool) (then' : aim) (jobs : int{1..64}) (toml : [u8]) (ws : 
     else if Coal.Build.discover (match then' with | Try -> true | _ -> false) s p b q ps library env err buf = false then false
     else if accept_all toml ws p err = false then false
     else if Coal.Build.arrange p w err = false then false
+    else if Coal.Build.weigh ps w err buf = false then false
     else if Coal.Build.interfaces s p w b q env err buf = false then false
     else (
       Coal.Native.say_all ps err;
