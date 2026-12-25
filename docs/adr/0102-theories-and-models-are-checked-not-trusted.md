@@ -60,6 +60,8 @@ An axiom whose `requires` cannot hold says nothing, so an axiom that is meant to
 
 A trusted theory, with no model, gets the same check against its axioms: for each axiom, are the other axioms together with its `requires` satisfiable? `unsat` is the same error, naming the axioms in the core.
 
+As built (2026-12-24, #751): an axiom whose `ensures` is `false` is a denial. It says that its `requires` never holds, so a model that meets it has nowhere it applies, and it is not asked. For a theory with no model in Pia, the axiom asked about is left out of its own query for the same reason, and `unknown` is not an error, since the solver often cannot build a model of quantified axioms. In a model, `unknown` is an error.
+
 *Every check in sections 1 to 4 is an error (Dean, 2026-12-01). Sections 1 and 2 catch a theory that is wrong, and have no opt-out. Sections 3 and 4 catch a theory that is weak or whose meaning is unrecorded. That is sometimes intended, as with `Lip`'s summary model, so each has a named opt-out, `@allow(trivial_model)` or `@allow(unpinned_model)`, written on the theory or model. Every opt-out is listed in the trust report, so a weak theory is a visible, reviewed choice.*
 
 ### 3. The theory says enough

@@ -214,8 +214,8 @@ let theory Hammer = sig
     ensures r1 = r2
 end
 
-let model quiet : Hammer = struct
-  let spec flipped (r : u32) : bool = false
+let model bad_row : Hammer = struct
+  let spec flipped (r : u32) : bool = r = 7
   let spec noise (r : u32) : u64 = 1
 end
 
@@ -248,8 +248,8 @@ let theory Hammer = sig
     ensures r1 = r2
 end
 
-let model quiet : Hammer = struct
-  let spec flipped (r : u32) : bool = false
+let model bad_row : Hammer = struct
+  let spec flipped (r : u32) : bool = r = 7
   let spec noise (r : u32) : u64 = 1
 end
 
@@ -264,8 +264,11 @@ let lemma two_copies (v : u64) (r1 : u32) (r2 : u32) : unit
 ```
 
 When they disagree, the program reports corruption instead of returning
-a wrong value. The model `quiet` proves the fault model consistent, which
-is the check that keeps a theory's axioms from proving anything at all.
+a wrong value. The model `bad_row`, where only row 7 is ever disturbed, proves the fault
+model consistent, which is the check that keeps a theory's axioms from
+proving anything at all. It has to have a disturbed row: a model where
+none ever is would meet both axioms without either applying, and piac
+rejects that.
 The fault model is as good as its bound. `one_victim` is the claim that
 copies placed far enough apart can't both be hit, and ADR 0104 plans to
 make that a proof too: a guard-row allocator over a DRAM row map measured
@@ -277,7 +280,7 @@ Every goal on this page is proved:
 ```console
 $ piac --verify spectre-rowhammer.pia.md
 ...
-14 proved, 0 failed, 0 skipped
+16 proved, 0 failed, 0 skipped
 ```
 
 ## What is built and what is designed

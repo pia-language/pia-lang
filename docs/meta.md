@@ -500,7 +500,7 @@ A clause that decides nothing at a row, such as `a * b` for two `u64`s near the 
 
 `--harness=h.c --test-object=t.o` writes the harness and the file's object and stops, for a build system to link and run: each line the harness prints is `i verdict result f case|example k`, and it exits 1 when a case failed. The verdict is `pass`, `fail`, or the reason nothing was decided (`overflow`, `undefined` or `unfinished`), after `pass-` when some other clause held; piac prints the clauses it left out as it writes the harness. The `pia_test` Bazel rule (`tools/piac/pia.bzl`) does this for a test file and its `deps`, linking their objects and any C `srcs`, with `run_proved = True` for `--run-proved`. `tests/std:bit_cases` and `tests/std:int_cases` run every case and example of `Pia.Core.Bit` and `Pia.Core.Int` this way, on both targets. `--dump-cases` lists every run case with its inputs.
 
-`@test` before an item, such as `@test G.cases bad_max`, keeps it only in `piac --test`: every other build drops it before metaprograms run, so its cases add nothing to an ordinary build's proofs.
+`@test` before an item, such as `@test G.cases bad_max`, keeps it only in `piac --test`: every other build drops it before metaprograms run, so its cases add nothing to an ordinary build's proofs. A program can keep its tests beside its code this way: under `--test` a file's `main` is a function like the others, and the harness has the one that C runs.
 
 ### Contracts as code
 
