@@ -74,5 +74,5 @@ G.cases bump
    CHECK: proved: case 1: 'Same.reflexive' holds of these values [presburger]
    CHECK: proved: case 16: 'Same.symmetric' holds of these values [presburger]
    CHECK-NOT: failed
-   CHECK: 90 proved, 0 failed, 0 skipped
+   CHECK: 91 proved, 0 failed, 0 skipped
 *)

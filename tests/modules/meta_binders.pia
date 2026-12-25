@@ -1,0 +1,33 @@
+(* A name that an imported definition binds, such as a lambda's parameter,
+   means that binding in its scope, as it does in its own file, though the
+   module exports a metaprogram or a function of the same name (#1757).
+   Elsewhere the name is the module's.
+// RUN: piac --emit=interface -o %t %S/Inputs/meta_binders.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// RUN: piac --dump-expanded --iface-path=%t %S/Inputs/meta_binders_word.pia | FileCheck --check-prefix=WORD %s
+*)
+import Lib.Binders.Api
+
+let meta constant (name : string) (v : int) : item = `( let $name : u8 = $v )
+
+constant "a" (Lib.Binders.total [[1; 2]; [3]])
+constant "b" (Lib.Binders.count [1; 2; 3])
+constant "c" (Lib.Binders.local 2)
+constant "d" (Lib.Binders.both 5)
+constant "e" (Lib.Binders.runs [1; 2])
+Lib.Binders.spliced "f" 7
+
+let check () : unit
+  ensures a = 13 && b = 3 && c = 13 && d = 15 && e = 11
+= ()
+
+let use (x : Lib.Binders.cell) : u8 ensures result = 7 = f x
+
+(*
+// CHECK-NOT: failed
+// CHECK: proved: the postcondition holds
+// CHECK: 0 failed, 0 skipped
+
+// WORD: (Attribute "case"
+// WORD-NEXT: (Name "row"
+*)

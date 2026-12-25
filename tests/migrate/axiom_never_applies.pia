@@ -1,0 +1,21 @@
+(* Migration rule axiom-never-applies (ADR 0102, section 2): the model
+   check proves that each axiom can apply, so one whose `requires` no value
+   meets is an error. The rule reports an axiom that holds a term between
+   bounds that leave nothing. It has no rewrite, since only a person can say
+   which fact was meant.
+// RUN: cp %s %t.pia
+// RUN: piac migrate --check --from=0.2.0+1367 %t.pia | FileCheck %s
+*)
+let theory T = sig
+  let sort s
+  let spec f : (x : s) -> u8
+  let axiom typo (x : s) requires f x > 10 && f x < 5 ensures f x = 0
+  let axiom twice (x : s) requires f x = 3 requires 4 <= f x ensures f x = 0
+  let axiom fine (x : s) requires 5 < f x && f x < 10 ensures f x <> 0
+  let axiom denies (x : s) requires f x > 9 && f x < 2 ensures false
+end
+
+(* CHECK: {{.*}}:12:3: [axiom-never-applies] the axiom 'typo' never applies, since its 'requires' leaves 'f x' no value
+   CHECK: {{.*}}:13:3: [axiom-never-applies] the axiom 'twice' never applies
+   CHECK-NOT: axiom-never-applies
+*)

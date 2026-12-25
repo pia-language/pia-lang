@@ -1807,10 +1807,33 @@ class QuoteBuilder {
     if (binds && !n.text.empty() && n.text[0] != '$' &&
         !renamed_.count(n.text))
       renamed_[n.text] = cat(n.text, "#", ++in_.fresh_);
+    // `(t : type)` and `(r : region)` are named by types too.
+    if (const std::string *type = boundType(n))
+      types_.insert(*type);
     // A theory's or model's members are items, meant to be seen, so their
     // names stay; their parameters and binders are renamed (ADR 0036).
     bool members = n.kind == NodeKind::Theory || n.kind == NodeKind::Model;
     for (const NodePtr &k : n.kids) collectBinders(*k, members);
+  }
+
+  // The name of the parameter `p`, a function's or a lambda's, if it is a
+  // type or a region that the quote names.
+  static const std::string *boundType(const Node &p) {
+    const Node *annot = nullptr;
+    const std::string *name = &p.text;
+    if (p.kind == NodeKind::Param && !p.kids.empty()) {
+      annot = p.kids[0].get();
+    } else if (p.kind == NodeKind::LParam && p.kids.size() > 1 &&
+               p.kids[0]->kind == NodeKind::PVar) {
+      annot = p.kids[1].get();
+      name = &p.kids[0]->text;
+    }
+    if (!annot || annot->kids.size() < 2 || name->empty() || (*name)[0] == '$')
+      return nullptr;
+    const Node &t = *annot->kids[1];
+    bool type = t.kind == NodeKind::TypeKind ||
+                (t.kind == NodeKind::TypeName && t.text == "region");
+    return type ? name : nullptr;
   }
 
   ValuePtr var(const std::string &spliced) {
@@ -1885,7 +1908,9 @@ class QuoteBuilder {
            p.text[0] == '$' && p.text[1] != '!';
   }
 
-  NodePtr copy(const Node &n, bool typePos) {
+  // `typeArg`: `n` is an argument of a type, such as `n` in `grid n`, which
+  // may be a value.
+  NodePtr copy(const Node &n, bool typePos, bool typeArg = false) {
     syntax::SourceLoc site = in_.site_;
     if (n.kind == NodeKind::Splice) {
       NodePtr out;
@@ -1913,6 +1938,10 @@ class QuoteBuilder {
       out->text = n.text.substr(2);
     } else if (hasBinderText(n.kind) && !n.text.empty() && n.text[0] == '$') {
       out->text = text(var(n.text));
+    } else if (n.kind == NodeKind::TypeName) {
+      auto r = renamed_.find(n.text);
+      if (r != renamed_.end() && (typeArg || types_.count(n.text)))
+        out->text = r->second;
     } else if (n.kind != NodeKind::Field && n.kind != NodeKind::FieldInit &&
                n.kind != NodeKind::PField &&
                (hasBinderText(n.kind) || n.kind == NodeKind::Name)) {
@@ -2062,7 +2091,9 @@ class QuoteBuilder {
         out->add(fromValue(v, false));
         continue;
       }
-      out->add(copy(*n.kids[i], isTypePosition(n.kind, i)));
+      bool typeArg = (n.kind == NodeKind::TypeApp && i > 0) ||
+                     n.kind == NodeKind::TypeInst;
+      out->add(copy(*n.kids[i], isTypePosition(n.kind, i), typeArg));
     }
     return out;
   }
@@ -2070,6 +2101,8 @@ class QuoteBuilder {
   Interpreter &in_;
   EnvPtr env_;
   std::map<std::string, std::string> renamed_;
+  // The renamed names that are types or regions.
+  std::set<std::string> types_;
 };
 
 ValuePtr Interpreter::quote(const Node &n, const EnvPtr &env) {

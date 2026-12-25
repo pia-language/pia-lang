@@ -1,5 +1,6 @@
 #include "syntax/Interfaces.h"
 #include "support/Cat.h"
+#include "syntax/Compilation.h"
 #include "syntax/Init.h"
 
 #include "syntax/Tolerance.h"
@@ -192,10 +193,113 @@ void rewrite(Node &root, const Imported &imp, Diagnostics &diags) {
   });
 }
 
+bool hasWord(const std::string &flags, const std::string &word);
+
+// The names the pattern `p` binds. In a pattern that quotes code, `$x`
+// binds `x`.
+void patternNames(const Node &p, std::vector<std::string> &out) {
+  preorder(p, [&](const Node &n) {
+    if (!n.text.empty() && n.text[0] == '$')
+      out.push_back(n.text.substr(1));
+    else if (n.kind == N::PVar || n.kind == N::PAs ||
+             (n.kind == N::PField &&
+              (n.kids.empty() || n.kids[0]->kind == N::None)))
+      out.push_back(n.text);
+    return true;
+  });
+}
+
+// The names `n` binds around its child `i`, beyond those bound around `n`.
+std::vector<std::string> boundAround(const Node &n, size_t i) {
+  std::vector<std::string> out;
+  auto params = [&](const Node &ps) {
+    for (const NodePtr &p : ps.kids)
+      if (p->kind == N::Param)
+        out.push_back(p->text);
+  };
+  // `(x : t) -> ...`: each parameter an arrow type names.
+  auto domains = [&](const Node &type) {
+    for (const Node *t = &type; t->kind == N::ArrowType; t = t->kids[1].get())
+      if (!t->kids[0]->text.empty())
+        out.push_back(t->kids[0]->text);
+  };
+  switch (n.kind) {
+  case N::LetItem:
+  case N::SigLemma:
+    if (!n.kids.empty())
+      params(*n.kids[0]);
+    break;
+  case N::LetIn: {
+    // The value sees the name only if it is a function or recursive.
+    bool body = i + 1 == n.kids.size();
+    bool sees = !n.kids[0]->kids.empty() || hasWord(n.flags, "rec");
+    if (!body)
+      params(*n.kids[0]);
+    if (body || sees)
+      out.push_back(n.text);
+    break;
+  }
+  case N::Lambda:
+    for (const NodePtr &k : n.kids) {
+      if (k->kind == N::LParam)
+        patternNames(*k->kids[0], out);
+      if (k->kind == N::Captures)
+        for (const NodePtr &c : k->kids)
+          out.push_back(c->text);
+    }
+    break;
+  case N::Arm:
+    patternNames(*n.kids[0], out);
+    break;
+  case N::For:
+  case N::Spread:
+    if (i > 1)
+      patternNames(*n.kids[0], out);
+    break;
+  case N::ArrayFor:
+    if (i == 0)
+      out.push_back(n.text);
+    break;
+  case N::Quantifier:
+    for (size_t b = 0; b < i; ++b)
+      out.push_back(n.kids[b]->text);
+    break;
+  case N::RefinementType:
+    if (i == 1)
+      out.push_back(n.text);
+    break;
+  case N::ArrowType:
+    if (i > 0)
+      domains(n);
+    break;
+  case N::SigVal:
+    if (i > 0 && n.kids[0]->kids.size() > 1)
+      domains(*n.kids[0]->kids[1]);
+    break;
+  default:
+    break;
+  }
+  return out;
+}
+
+// Whether the child `i` of `n` is a word an attribute takes, such as `wrap`
+// in `@overflow(wrap)` or `spec` in `@case(spec, f, 3)`, not a name in
+// scope.
+bool attributeWord(const Node &n, size_t i) {
+  static const std::set<std::string> words = {"allow",  "derive", "fp",
+                                              "harden", "json",   "place",
+                                              "solver", "target", "overflow"};
+  return n.kind == N::Attribute && n.kids[i]->kind == N::Name &&
+         (words.count(n.text) || (n.text == "case" && i == 0));
+}
+
 // Names of the interface's own items, inside its contracts, are its
 // module's: `f` is `M.f`, unless a parameter of the item has that name.
 // The same for the types it shows, in types and contracts, except a
-// generic type's own parameters.
+// generic type's own parameters. A name bound around a use, as a lambda's
+// parameter is around its body, is not the module's either (#1757). What a
+// metaprogram binds is not in scope in the code it quotes, only in the
+// quote's splices.
 void qualify(Node &root, const std::string &module,
              const std::set<std::string> &members,
              const std::set<std::string> &rootParams,
@@ -203,11 +307,15 @@ void qualify(Node &root, const std::string &module,
              const std::set<std::string> &theories = {}) {
   // Its own stack (#642). Each entry carries the names bound around it;
   // `scopes` keeps the sets a theory or model adds alive.
+  // Within a quote, `metaParams` and `metaTypes` are those of the
+  // metaprogram around it.
   struct Item {
     Node *node;
     const std::set<std::string> *params, *typeParams;
+    const std::set<std::string> *metaParams = nullptr, *metaTypes = nullptr;
   };
   std::deque<std::set<std::string>> scopes;
+  static const std::set<std::string> none;
   std::vector<Item> todo{{&root, &rootParams, &rootTypeParams}};
   while (!todo.empty()) {
     Item it = todo.back();
@@ -215,6 +323,15 @@ void qualify(Node &root, const std::string &module,
     Node &n = *it.node;
     const std::set<std::string> *params = it.params;
     const std::set<std::string> *typeParams = it.typeParams;
+    const std::set<std::string> *metaParams = it.metaParams;
+    const std::set<std::string> *metaTypes = it.metaTypes;
+    if (n.kind == N::Quote && !metaParams) {
+      metaParams = std::exchange(params, &none);
+      metaTypes = std::exchange(typeParams, &none);
+    } else if (n.kind == N::Splice && metaParams) {
+      params = std::exchange(metaParams, nullptr);
+      typeParams = std::exchange(metaTypes, nullptr);
+    }
     // Inside a quoted `let theory` or `let model` in an exported
     // metaprogram, the theory's/model's own members stay unqualified (ADR
     // 0088, section 3).
@@ -265,8 +382,28 @@ void qualify(Node &root, const std::string &module,
           members.count(head) && !typeParams->count(head))
         n.text = cat(module, ".", n.text);
     }
-    for (auto k = n.kids.rbegin(); k != n.kids.rend(); ++k)
-      todo.push_back({k->get(), params, typeParams});
+    for (size_t i = n.kids.size(); i-- > 0;) {
+      if (attributeWord(n, i))
+        continue;
+      // Only a name that would be qualified needs a scope of its own.
+      const std::set<std::string> *inner = params, *innerTypes = typeParams;
+      for (const std::string &b : boundAround(n, i)) {
+        if (!members.count(b) && !theories.count(b))
+          continue;
+        if (!inner->count(b)) {
+          std::set<std::string> with = *inner;
+          with.insert(b);
+          inner = &scopes.emplace_back(std::move(with));
+        }
+        if (!innerTypes->count(b)) {
+          std::set<std::string> with = *innerTypes;
+          with.insert(b);
+          innerTypes = &scopes.emplace_back(std::move(with));
+        }
+      }
+      todo.push_back(
+          {n.kids[i].get(), inner, innerTypes, metaParams, metaTypes});
+    }
   }
 }
 
@@ -535,7 +672,8 @@ void callNames(const Node &n, std::set<std::string> &out, bool quoted) {
 }
 
 // Names a metaprogram's call of a carried function through its module,
-// `M.f`, outside quotes only, so the code its quotes write is unchanged.
+// `M.f`, outside quotes only, so the code its quotes write is unchanged. A
+// name bound around the call is not the function (#1757).
 void qualifyCalls(Node &n, const std::string &module,
                   const std::set<std::string> &names,
                   const std::set<std::string> &params, bool quoted) {
@@ -547,9 +685,17 @@ void qualifyCalls(Node &n, const std::string &module,
   else if (!quoted && n.kind == N::Name && n.flags.empty() &&
            names.count(n.text) && !params.count(n.text))
     n.text = cat(module, ".", n.text);
-  for (const NodePtr &k : n.kids)
-    if (k)
-      qualifyCalls(*k, module, names, params, quoted);
+  for (size_t i = 0; i < n.kids.size(); ++i) {
+    std::set<std::string> inner;
+    if (!quoted)
+      for (const std::string &b : boundAround(n, i))
+        if (names.count(b) && !params.count(b))
+          inner.insert(b);
+    if (!inner.empty())
+      inner.insert(params.begin(), params.end());
+    qualifyCalls(*n.kids[i], module, names, inner.empty() ? params : inner,
+                 quoted);
+  }
 }
 
 // Whether an item is a static, `let node.count : mutable u32 = 0` or a
@@ -1943,14 +2089,18 @@ std::string InterfaceArtifact::identity() const {
 }
 
 std::map<std::string, std::vector<NodePtr>> &comptimeDefinitions() {
-  static std::map<std::string, std::vector<NodePtr>> defs;
-  return defs;
+  struct Notes {
+    std::map<std::string, std::vector<NodePtr>> defs;
+  };
+  return Compilation::current().notes<Notes>().defs;
 }
 
 namespace {
 std::map<std::string, std::string> &definitionTexts() {
-  static std::map<std::string, std::string> texts;
-  return texts;
+  struct Notes {
+    std::map<std::string, std::string> texts;
+  };
+  return Compilation::current().notes<Notes>().texts;
 }
 } // namespace
 

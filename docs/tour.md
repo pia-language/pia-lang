@@ -48,6 +48,14 @@ let main (args : [[u8]]) : u8 =
 
 The first slice is the name the program was started by, as in C, and there may be none at all, so the length is tested before `args.[1]`: the goal that the index is in bounds is what asks for it. An argument is bytes rather than text, since the operating system does not promise UTF-8. The slices are the operating system's own memory, which `main` only reads.
 
+A second parameter is the environment, one `NAME=value` for each variable:
+
+```ocaml
+let main (args : [[u8]]) (env : [[u8]]) : u8 = if len env = 0 then 1 else 0
+```
+
+A program sees its environment only this way, so a function that depends on it says so in its parameters. [`Pia.Sys.Process`](library.md) starts another program with the arguments and the environment it is given: `start program args env` hands this one's on ([tests/std/Inputs/process_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/Inputs/process_run.pia)).
+
 The result is `unit`, which is exit status 0, or an integer that fits in `i32`. Use `u8`: a Unix parent process sees only the low eight bits, so a `u8` arrives as it was given. `main` cannot have a `requires`, because the operating system starts it and nothing would prove the condition there. A program needs no runtime for any of this; `cc` links the object as it is ([tests/codegen/main_args_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/main_args_run.pia), [tests/irgen/main_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/main_errors.pia)).
 
 ### No shadowing
@@ -428,7 +436,7 @@ let first_of_reversed (xs : [u8; 4]) : u8
 
 The caller sees only `reversed`'s contract, and that is enough for `first_of_reversed`.
 
-`abort ()` stops the program. Its precondition is `false`, so every `abort` is a goal that it is never reached: it marks a case the contracts rule out.
+`abort ()` stops the program. Its precondition is `false`, so every `abort` is a goal that it is never reached: it marks a case the contracts rule out. It has whatever type is wanted where it stands: an integer, a bool, or a record or variant ([tests/verify/abort_record.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/abort_record.pia)).
 
 ### Parameter modifiers
 
@@ -1371,6 +1379,16 @@ let eighth (x : u32) : u32
 
 A function with no recursion needs no clause for its callers to be bounded. A recursive one counts its frames over its measure, `costs stack <= frames (n + 1) (frame visit)`, with the lemmas of [`Pia.Coro.Stack`](library.md#pia-coro-stack). A C function states what it uses with `@stack(n)` on its `extern`, which is trusted and listed by `--trust-report`; without it, a function that calls it has no stack bound, and saying otherwise is an error.
 
+A call that goes somewhere the caller cannot see is bounded by what the callee promised. A function type states its bound after its result, and whatever is passed for it is held to that:
+
+```ocaml
+let apply_twice (f : u32 -> u32 costs stack <= 128) (x : u32) : u32
+  costs stack <= frame apply_twice + 128
+= f (f x)
+```
+
+A box over a concept works the same way: a requirement's `costs stack <= 96` bounds a call through the box, and each type's own function must meet it. Dropping a box runs the drop of whatever it holds, so a concept that is boxed on a bounded stack also says what that may use, `let drop : (x : moved t) -> unit costs stack <= 128`. A type with nothing to drop meets that as it is.
+
 ## Function values
 
 A nameless `let` is a function literal, a lambda: there is no `fun` keyword. A parameter with a function type, `(p : u8 -> bool)`, takes a lambda or the name of a top-level function. Each call compiles to its own copy of the function with the argument called directly, so a lambda costs what writing its body in the loop would ([ADR 0044](adr/0044-function-values-and-lambdas.md)).
@@ -1621,7 +1639,7 @@ let captured (y : u8) (k : u8) : u8 requires y < 100 ensures result > y =
              if x < k then x + 2 else x + 1) y
 ```
 
-A borrowed reference lasts only for the call it is passed to, so it can be called and passed on to another `borrowed` parameter of the same arrow, but not stored. It may hold a lambda that writes what it captures. The arrow cannot say how often the callee calls it, so after the call the variables it writes are any values of their types, and the caller checks what it needs:
+A borrowed reference lasts only for the call it is passed to, so it can be called and passed on to another `borrowed` parameter of the same arrow, but not stored. It may hold a lambda that writes what it captures. A buffer the lambda captures must not overlap one the same call passes, when either may write it: the function is proved with each buffer its own. The arrow cannot say how often the callee calls it, so after the call the variables it writes are any values of their types, and the caller checks what it needs:
 
 ```ocaml
 let twice (f : borrowed (u8 -> unit)) (y : u8) : unit =
