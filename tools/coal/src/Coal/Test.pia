@@ -127,7 +127,7 @@ let link_with (there : bool) (object : [u8]) (b : inout mutable Coal.Command.bat
 
 (* The command that tests module m. It has whatever runtimes there are, since
    piac compiles the test and what is in it is not known yet. *)
-let ask_test (s : Coal.Site.site) (runtime : Coal.Native.runtime) (p : Coal.Plan.plan) (w : Coal.Build.work) (ps : Coal.Depend.packages) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : unit
+let ask_test (s : Coal.Site.site) (runtime : Coal.Native.runtime) (embeds : bool) (p : Coal.Plan.plan) (w : Coal.Build.work) (ps : Coal.Depend.packages) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : unit
 = let wanted : mutable [bool; 1024] = zeros in
   let n = imports_of p w.order m wanted in
   Coal.Command.word b k_piac;
@@ -141,7 +141,7 @@ let ask_test (s : Coal.Site.site) (runtime : Coal.Native.runtime) (p : Coal.Plan
   object_of p m q;
   link_with (n > 0) (Coal.Path.bare q) b;
   Coal.Native.link_in ps k_test_link b q;
-  Coal.Native.link_runtime s runtime k_test_link b;
+  Coal.Native.link_shipped s runtime embeds k_test_link b;
   Coal.Command.word b (Coal.Build.file_of p m);
   Coal.Command.finish b
 
@@ -201,11 +201,12 @@ let test_wave (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (p
     (Coal.Site.say err m_link; len who)
   else (
     let runtime = Coal.Native.shipped s q in
+    let embeds = Coal.Build.has_module p Coal.Native.sessions in
     Coal.Command.clear b;
     for i in 0 .. len who
       invariant q.used <= 4095
       invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
-    do ask_test s runtime p w ps who.[i] b q done;
+    do ask_test s runtime embeds p w ps who.[i] b q done;
     let _ = Coal.Command.run_apart b env k_out went in
     let bad : mutable u32 = 0 in
     for i in 0 .. len who

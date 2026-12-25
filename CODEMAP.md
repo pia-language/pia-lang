@@ -86,7 +86,7 @@ Each area has its own map with its own "to change X" table, so read only the one
 | `tests/irgen` | `--emit=mlir` | |
 | `tests/codegen` | lowering lit tests and C harnesses | the run tests need arm64 macOS or a matching host |
 | `tests/debug` | `piac -g` debug info: lit tests, `text_test.sh` (no code changes at `-O3`) and `debugger_test.sh` (gdb or lldb) | CI runs the debugger script after the tests |
-| `tests/release` | `link_test.sh`: a release layout (`piac`, `lib/`) links and runs a spread and, on macOS, a spread on the GPU (`glow.pia`) with plain `cc` (#895) | CI runs it after the tests, and on each tarball before it is published. `publish_latest_test.py`: what `tools/release/publish_latest.py` puts in the `latest` prerelease when the platforms' builds differ |
+| `tests/release` | `link_test.sh`: a release layout (`piac`, `lib/`) links and runs a spread, a C program that embeds a session (`session.c`) and, on macOS, a spread on the GPU (`glow.pia`) with plain `cc` (#895), and runs `pia` | CI runs it after the tests, and on each tarball before it is published. `publish_latest_test.py`: what `tools/release/publish_latest.py` puts in the `latest` prerelease when the platforms' builds differ |
 | `tests/meta` | `--dump-expanded` and proofs of expanded code | |
 | `tests/modules` | interfaces and imports across files | inputs in `tests/modules/Inputs` |
 | `tests/cert` | the certificate format and link check, and advisories (`advisory_test`: the file format, version order, matching, with a fake engine), on certificates made in memory (gtest) | old formats, other ABI versions and engine lists, which piac cannot be made to write |
