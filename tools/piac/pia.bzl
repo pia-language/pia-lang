@@ -227,22 +227,28 @@ def _pia_library_impl(ctx):
     # 0098, section 5), so importers can start on them while this module is
     # still being proved.
     imported = [dep[PiaInfo].interfaces for dep in ctx.attr.deps]
-    interfaces = ctx.actions.declare_directory(ctx.label.name + ".piai")
-    ctx.actions.run(
-        executable = piac,
-        arguments = ["--emit=interface", "-o", interfaces.path] +
-                    ["--iface-path=" + d.path for d in imported] +
-                    embed_args + [src.path],
-        inputs = [src] + embed_files + imported,
-        outputs = [interfaces],
-        mnemonic = "PiaInterface",
-        progress_message = "Writing the interfaces of %s" % src.short_path,
-    )
 
     # Strict dependencies: a module sees the interfaces of the modules it
     # declares, never those they import in turn, nor any object file. Those
     # interfaces are read only for the definitions its deps export (#1383).
     deeper = _dep_interfaces(ctx, imported)
+
+    # An exported definition that a metaprogram writes is made by running it
+    # (#1863), as the compile does, so it is given the same target.
+    interfaces = ctx.actions.declare_directory(ctx.label.name + ".piai")
+    ctx.actions.run(
+        executable = piac,
+        arguments = ["--emit=interface", "-o", interfaces.path] +
+                    _target_args(ctx) +
+                    ["--iface-path=" + d.path for d in imported] +
+                    ["--iface-dep-path=" + d.path for d in deeper] +
+                    embed_args + [src.path],
+        inputs = [src] + embed_files + imported + deeper,
+        outputs = [interfaces],
+        mnemonic = "PiaInterface",
+        progress_message = "Writing the interfaces of %s" % src.short_path,
+    )
+
     obj = ctx.actions.declare_file(ctx.label.name + ".o")
     bc = ctx.actions.declare_file(ctx.label.name + ".bc")
 

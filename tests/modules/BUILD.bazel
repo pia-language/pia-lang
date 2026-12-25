@@ -102,6 +102,37 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Definitions a metaprogram writes, exported with their text (#1863): the
+# module's object and its artifact, made by separate actions, agree on it,
+# or the importer would not link.
+pia_library(
+    name = "family",
+    src = "Inputs/family.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_library(
+    name = "generated_exports",
+    src = "Inputs/generated_exports.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":family"],
+)
+
+pia_binary(
+    name = "generated_exports_run",
+    src = "Inputs/generated_exports_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":generated_exports"],
+)
+
+sh_test(
+    name = "generated_exports_run_test",
+    srcs = ["shapes_run_test.sh"],
+    args = ["$(rootpath :generated_exports_run)"],
+    data = [":generated_exports_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # An exported overload at the module's own type links under one symbol in
 # the module and its importer (#447).
 pia_library(

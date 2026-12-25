@@ -1,0 +1,39 @@
+(* What an interface exports with its definition, a spec, generic or
+   higher-order function, may be written by a metaprogram: the artifact has
+   its text, as if the module had it written out, and importers prove from
+   it (#1863). The local `w` that `mix`'s quote binds is renamed apart from
+   the parameter its caller named `w`.
+// RUN: piac --emit=interface -o %t %S/Inputs/family.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/generated_exports.pia
+// RUN: FileCheck %s < %t/Lib.Generated.Api.piai
+// RUN: piac --verify --iface-path=%t %S/Inputs/generated_exports.pia | FileCheck --check-prefix=MODULE %s
+// RUN: piac --verify --iface-path=%t %s | FileCheck --check-prefix=USE %s
+
+// CHECK:      {{^}}let spec limit (v : u8) : u8{{$}}
+// CHECK-NEXT: {{^}}= if (v > 3) then 3 else v{{$}}
+// CHECK:      {{^}}let spec scale (v : u8) : int ensures (result >= 0){{$}}
+// CHECK:      {{^}}let spec mix (w : int) : int{{$}}
+// CHECK-NEXT: {{^}}= let w_2 = (w * 10) in (w_2 + w){{$}}
+// CHECK-NOT:  limit_of
+// CHECK:      {{^}}let spec six (n : int) : int{{$}}
+// CHECK-NEXT: {{^}}= (Lib.Family.double n) * 3{{$}}
+// CHECK:      {{^}}let spec same_point (a : point) (b : point) : bool{{$}}
+// MODULE: 6 proved, 0 failed, 0 skipped
+// USE: 14 proved, 0 failed, 0 skipped
+*)
+import Lib.Generated.Api
+let a (v : u8) : u8 ensures result = Lib.Generated.limit v = Lib.Generated.limit_of v
+let b () : unit ensures Lib.Generated.limit 9 = 3 = ()
+let c () : unit ensures Lib.Generated.sum 0 = 0 = ()
+let d (xs : borrowed [u8]) : unit
+  requires Lib.Generated.sorted xs && len xs = 2
+  ensures xs.[0] <= xs.[1]
+= ()
+let e (v : u8) : unit ensures Lib.Generated.scale v >= 0 = ()
+let f (v : u8) : u8 ensures result = v = Lib.Generated.either<u8> true v 3
+let g (v : u8) : u8 ensures result = v = Lib.Generated.twice (let (x : u8) => x) v
+let h () : unit ensures Lib.Generated.area (Lib.Generated.Box 3) = 9 = ()
+let m (xs : borrowed [u8]) : u8 = Lib.Generated.total<u8> xs (let (x : u8) => x)
+let i () : unit ensures Lib.Generated.six 1 = 6 = ()
+let j () : unit ensures Lib.Generated.mix 1 = 11 = ()
+let k (p : Lib.Generated.point) : unit ensures Lib.Generated.same_point p p = ()

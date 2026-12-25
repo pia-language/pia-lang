@@ -1,0 +1,12 @@
+module Lib.Family : Api
+
+interface Api = sig
+  let spec double : (n : int) -> int
+  let meta scaled : string -> int -> item
+end
+
+let spec double (n : int) : int = n * 2
+
+(* What it writes names this module's `double`. *)
+let meta scaled (name : string) (k : int) : item =
+  `( let spec $name ($!n : int) : int = double $!n * $k )

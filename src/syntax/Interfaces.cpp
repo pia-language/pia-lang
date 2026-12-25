@@ -20,6 +20,7 @@
 
 #include "syntax/Lexer.h"
 #include "syntax/Parser.h"
+#include "syntax/Print.h"
 
 namespace pia::syntax {
 
@@ -1453,13 +1454,87 @@ std::string importsLine(const Node &program) {
   return out.empty() ? out : cat("@imports", out, "\n");
 }
 
+// How many functions exported with their definitions an interface lists by
+// each name, which overloads share, less how many the source defines.
+std::map<std::string, int> undefinedExports(const Node &program,
+                                            const Node &iface) {
+  std::map<std::string, int> out;
+  for (const NodePtr &k : iface.kids)
+    if (inlinedSig(*k))
+      ++out[k->text];
+  for (const NodePtr &def : program.kids)
+    if (auto at = out.find(def->text); at != out.end() && inlinedItem(*def))
+      --at->second;
+  for (auto at = out.begin(); at != out.end();)
+    at = at->second > 0 ? std::next(at) : out.erase(at);
+  return out;
+}
+
+// The items of `generated` that `iface` exports with their definitions and
+// `missing` names, as the definitions importers read: with plain names, and
+// the contract each takes from the interface if it states none (ADR 0077).
+std::vector<NodePtr> generatedExports(const Node &program, const Node &iface,
+                                      const std::map<std::string, int> &missing,
+                                      const std::vector<NodePtr> &generated,
+                                      std::set<std::string> taken,
+                                      Diagnostics &diags) {
+  // A binder may be named neither as a definition nor as a constructor,
+  // which a pattern would match instead.
+  for (const auto &[name, full] : importNames(program).unqualified)
+    taken.insert(name);
+  auto takeCtors = [&](const Node &root) {
+    preorder(root, [&](const Node &n) {
+      if (n.kind == N::Ctor)
+        taken.insert(n.text);
+      return true;
+    });
+  };
+  takeCtors(program);
+  for (const NodePtr &g : generated)
+    takeCtors(*g);
+  auto whole = makeNode(N::Program, program.loc);
+  for (const NodePtr &item : program.kids)
+    if (item->kind == N::ModuleHeader || item.get() == &iface)
+      whole->add(clone(*item));
+  size_t first = whole->kids.size();
+  for (const NodePtr &g : generated)
+    if (missing.count(g->text) && inlinedItem(*g))
+      whole->add(clone(*g));
+  Diagnostics ignored; // resolving the program reports them
+  inheritInterfaceContracts(*whole, ignored);
+  std::vector<NodePtr> out;
+  for (size_t i = first; i < whole->kids.size(); ++i) {
+    NodePtr def = std::move(whole->kids[i]);
+    if (def->kids.size() > 2)
+      def->kids[2]->flags.clear(); // the text states the clauses
+    if (std::optional<std::string> clash = plainNames(*def, taken)) {
+      diags.error(def->loc,
+                  cat("a metaprogram wrote '", def->text,
+                      "', which is exported with its definition, and that "
+                      "cannot be written as source: it binds the name '",
+                      *clash, "' and uses the module's '", *clash, "' too"));
+      continue;
+    }
+    out.push_back(std::move(def));
+  }
+  return out;
+}
+
 } // namespace
+
+bool needsGenerated(const Node &program) {
+  for (const NodePtr &item : program.kids)
+    if (item->kind == N::Interface && !undefinedExports(program, *item).empty())
+      return true;
+  return false;
+}
 
 std::vector<InterfaceArtifact>
 interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                    Diagnostics &diags, const EmbedOptions *embeds,
                    const std::map<std::string, std::string> *trusted,
-                   std::string_view file, const ModuleInit *init) {
+                   std::string_view file, const ModuleInit *init,
+                   const std::vector<NodePtr> *generated) {
   std::vector<InterfaceArtifact> out;
   const Node *header = nullptr;
   for (const NodePtr &item : program.kids)
@@ -1826,6 +1901,10 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
     std::set<std::string> topLevel;
     for (const NodePtr &other : program.kids)
       if (other->kind == N::LetItem) topLevel.insert(other->text);
+    if (generated)
+      for (const NodePtr &g : *generated)
+        if (g->kind == N::LetItem)
+          topLevel.insert(g->text);
     // A shown type's `with` clause runs in importers, so the metaprogram it
     // names must be listed in the interface too (ADR 0088, section 3).
     for (const NodePtr &k : item->kids) {
@@ -1873,9 +1952,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       a.text += canonical(tokens, start, qualified);
     }
     std::vector<const Node *> exported;
-    for (size_t i = 0; i < program.kids.size(); ++i) {
-      const Node &def = *program.kids[i];
-      if (!inlined.count(def.text) || !inlinedItem(def)) continue;
+    auto checkUses = [&](const Node &def) {
       std::set<std::string> uses;
       namesIn(def, uses);
       for (const std::string &u : uses)
@@ -1887,6 +1964,12 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                                    "', which "
                                    "the interface '",
                                    item->text, "' does not list"));
+    };
+    for (size_t i = 0; i < program.kids.size(); ++i) {
+      const Node &def = *program.kids[i];
+      if (!inlined.count(def.text) || !inlinedItem(def))
+        continue;
+      checkUses(def);
       uint32_t end = i + 1 < program.kids.size()
                          ? program.kids[i + 1]->loc.offset
                          : static_cast<uint32_t>(source.size());
@@ -1918,6 +2001,37 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       }
       a.text += sourcePositions(file, positions);
       a.text += text;
+    }
+    // One a metaprogram wrote has no source to copy, so it is printed
+    // (#1863). It must not be left out: importers would find a name the
+    // interface lists with no definition.
+    std::vector<NodePtr> made;
+    if (generated) {
+      std::map<std::string, int> missing = undefinedExports(program, *item);
+      made = generatedExports(program, *item, missing, *generated, topLevel,
+                              diags);
+      for (const NodePtr &def : made)
+        --missing[def->text];
+      for (const auto &[name, left] : missing)
+        if (left > 0 && !diags.hasErrors())
+          diags.error(item->loc,
+                      cat("the interface '", item->text, "' lists '", name,
+                          "', which importers need the definition of, and "
+                          "neither the module nor its metaprograms define it"));
+      for (const NodePtr &def : made) {
+        checkUses(*def);
+        std::string why;
+        if (std::optional<std::string> text = printItem(*def, why)) {
+          a.text += *text;
+          exported.push_back(def.get());
+        } else {
+          diags.error(def->loc,
+                      cat("a metaprogram wrote '", def->text,
+                          "', which is exported with its definition, and "
+                          "that has no source form to export: ",
+                          why));
+        }
+      }
     }
     // A static of a listed type (ADR 0120, section 2) goes with it, as a
     // generic definition does: importers instantiate this module's generic
@@ -2012,7 +2126,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
             break;
           }
         bool same = copy && sameShape(*def, *copy);
-        if (copy && !same && !qualified.empty()) {
+        if (copy && !same) {
           NodePtr ours = clone(*def), theirs = clone(*copy);
           qualifyNames(*ours, importedNames);
           qualifyNames(*theirs, importedNames);
