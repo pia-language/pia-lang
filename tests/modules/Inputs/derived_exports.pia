@@ -1,0 +1,26 @@
+(* The module tests/modules/derive_trusted.pia checks the interface of. *)
+module Lib.Derived : Api
+
+interface Api = sig
+  let t = type { a : u8 }
+  let longer : (x : u8) -> (xs : [u8]) -> u32 costs calls <= 0
+  let bits : (x : u8) -> u32 ensures result <= 8
+  let widen : (x : u32) -> f32 costs calls <= 0
+  let helped : (x : u8) -> u8 ensures result = x costs calls <= 1
+  let same : (x : t) -> (y : t) -> bool costs calls <= 1
+end
+
+let t = type { a : u8 } @derive(eq)
+
+let longer (x : u8) (xs : [u8]) : u32 costs calls <= 0
+= if len xs > 3 then 1 else 2
+
+let bits (x : u8) : u32 ensures result <= 8 = popcount x
+
+let widen (x : u32) : f32 costs calls <= 0 = f32 x
+
+let helped (x : u8) : u8 ensures result = x costs calls <= 1
+= let keep = let (y : u8) : u8 ensures result = y => y in
+  keep x
+
+let same (x : t) (y : t) : bool costs calls <= 1 = eq_t x y

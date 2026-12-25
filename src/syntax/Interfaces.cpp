@@ -1103,21 +1103,62 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved) {
   // are written, and what it makes, under names it computes, is not here to
   // read: where there is one, a call of a function this program does not
   // define may be a call of what it made (ADR 0088, section 3).
-  bool derived = containsNode(resolved, [](const Node &n) {
-    return (n.kind == N::TypeValue && n.kids.size() > 3) ||
-           (n.kind == N::Attribute && n.text == "derive");
-  });
+  // One that a metaprogram quotes counts only if this program may run that
+  // metaprogram: if any text outside the metaprograms, or in one it runs,
+  // is its name. An interface's entry or an import only lists it.
+  auto derives = [](const Node &item) {
+    return containsNode(item, [](const Node &n) {
+      return (n.kind == N::TypeValue && n.kids.size() > 3) ||
+             (n.kind == N::Attribute && n.text == "derive");
+    });
+  };
+  std::multimap<std::string, const Node *> metas;
+  std::vector<const Node *> run;
+  for (const NodePtr &item : resolved.kids)
+    if (metaprogramItem(*item))
+      metas.emplace(baseOf(item->text), item.get());
+    else
+      run.push_back(item.get());
+  bool derived = false;
+  while (!derived && !run.empty()) {
+    const Node *item = run.back();
+    run.pop_back();
+    derived = derives(*item);
+    preorder(*item, [&](const Node &n) {
+      if (n.kind == N::Import)
+        return false;
+      if (n.kind == N::SigVal)
+        return true;
+      auto [from, to] = metas.equal_range(baseOf(n.text));
+      for (auto it = from; it != to; ++it)
+        run.push_back(it->second);
+      metas.erase(from, to);
+      return true;
+    });
+  }
   if (derived)
     for (const NodePtr &item : resolved.kids) {
       if (item->kind != N::LetItem || metaprogramItem(*item))
         continue;
       std::string &w = why[item->text];
+      // Its lambdas are its own, and their bodies are read here too. A
+      // parameter may be a function that a metaprogram made, so a call of
+      // one counts.
+      std::set<std::string> local;
+      preorder(*item, [&](const Node &n) {
+        if (n.kind == N::LetIn && n.kids.size() > 3 &&
+            n.kids[3]->kind == N::Lambda)
+          local.insert(n.text);
+        return true;
+      });
       preorder(*item, [&](const Node &n) {
         if (!w.empty())
           return false;
         if (n.kind == N::Apply && !n.kids.empty() &&
             n.kids[0]->kind == N::Name && n.kids[0]->flags.empty() &&
-            !why.count(n.kids[0]->text))
+            !why.count(n.kids[0]->text) && !local.count(n.kids[0]->text) &&
+            !isCoreBuiltin(n.kids[0]->text) &&
+            !isBuiltinTypeName(n.kids[0]->text))
           w = cat("'", n.kids[0]->text, "', which a metaprogram may make");
         return true;
       });
@@ -1447,6 +1488,9 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         if (parens == 0 &&
             (t.kind == K::Requires || t.kind == K::Ensures ||
              t.kind == K::Reads || t.kind == K::End ||
+             (t.kind == K::Ident && t.text == "costs" &&
+              i + 2 < tokens.size() && tokens[i + 1].kind == K::Ident &&
+              tokens[i + 2].text == "<=") ||
              (t.kind == K::Let &&
               !(i + 1 < tokens.size() && tokens[i + 1].kind == K::LParen))))
           break;

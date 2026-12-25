@@ -195,23 +195,23 @@ class McpTest(unittest.TestCase):
         text = r["content"][0]["text"]
         self.assertIn("took ", text)
         self.assertIn("goals: 1 from this cell (1 by intervals, 0 by the solver) "
-                      "and 0 re-proved from the environment: 1 proved", text)
+                      "and 0 from the environment: 1 proved", text)
         # A relation between parameters needs the solver, so it is timed.
         r = self.server.call("execute",
                              code="let diff (a : u8) (b : u8) : u8 requires a <= b = b - a")
         text = r["content"][0]["text"]
-        self.assertIn("1 by the solver) and 1 re-proved from the environment", text)
+        self.assertIn("1 by the solver) and 1 from the environment", text)
         self.assertIn("slowest solver goals in this cell:", text)
         self.assertIn("diff: '-' does not overflow u8 (proved, cost ", text)
-        # A failed goal is the cell's own, listed before the environment's
-        # re-proofs, and has the cost of finding its counterexample.
+        # A failed goal has the cost of finding its counterexample. The
+        # environment's solver goal has a kept proof, so it is not solved again.
         r = self.server.call("execute", code="let bad (a : u8) : u8 = a + 1")
         text = r["content"][0]["text"]
         self.assertIn("1 from this cell", text)
-        self.assertIn("2 re-proved from the environment: 2 proved, 1 failed", text)
-        own = text.index("slowest solver goals in this cell:")
-        env = text.index("slowest solver goals re-proved from the environment:")
-        self.assertLess(own, env)
+        self.assertIn("2 from the environment: 2 proved (1 by "
+                      "kept proofs), 1 failed", text)
+        self.assertIn("slowest solver goals in this cell:", text)
+        self.assertNotIn("slowest solver goals from the environment:", text)
         self.assertIn("bad: '+' does not overflow u8 (failed, cost ", text)
         self.assertNotIn("(failed, cost 0)", text)
 

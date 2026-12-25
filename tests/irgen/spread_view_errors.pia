@@ -1,0 +1,25 @@
+(* A spread body that reaches a buffer it writes in a way that does not say
+   which cells (#1688): through a view another function returned, made in
+   the body or before the spread.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let tail (v : borrowed [u32]) : borrowed(v) [u32]
+  requires len v > 0
+= v.[1 ..]
+
+let returned (v : borrowed inout mutable [u32]) : unit
+  requires len v > 3
+= spread i in 0 .. 2 do
+    let w = tail v.[0 .. 2] in v.[i] <- w.[0]
+  done
+
+let lent (v : borrowed inout mutable [u32]) : unit
+  requires len v > 3
+= let w = tail v in
+  spread i in 0 .. 2 do v.[i] <- w.[0] done
+
+(*
+// CHECK: spread_view_errors.pia:14:41: error: this read of a buffer made in this spread's body may share storage with 'v', which the spread writes: index the buffer itself, or a slice of it, so that the cells each iteration reaches can be proved its own (ADR 0060)
+// CHECK: spread_view_errors.pia:20:34: error: this read of 'w' may share storage with 'v', which the spread writes
+*)
