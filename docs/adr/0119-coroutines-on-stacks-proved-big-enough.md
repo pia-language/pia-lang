@@ -247,7 +247,10 @@ Nothing is deferred that leaves a name weaker than it says. Proved stacks withou
 - `ReadFrames` counts what a leaf keeps in the red zone in its frame, so the per-target margin of section 3 has only the switch's save area and foreign code to cover.
 - ThinLTO bitcode of a module with stack bounds is refused, since frames would be laid out after the check; `piac --link` checks them again.
 - Until section 6's switch to the system stack is built (step 5), a call of an extern without `@stack(n)` has no bound, which is an error where one is needed.
-- Bounds through function references, boxes and drops, bounds inferred across modules, the evaluated bounds in the certificate and the hidden-cycle lemma come next in steps 1 and 2; until then each is an error, never a guess.
+- A call through a function reference or a box costs what its arrow or requirement states, on every counter and not only the stack; before, a bound on `calls` or `iterations` over such a call left it out (#1705). Codegen puts the bound on the indirect call, and holds every entry it can reach to it, the box descriptor's and the C ABI adapter's included.
+- A box's drop is bounded by its concept's `drop` requirement, `let drop : (x : moved t) -> unit costs stack <= 128`, which a type with nothing to drop meets. Section 2's fixed `S(t)` is then this number for a `box c`, and the drop function's own bound for any other type.
+- The hidden-cycle argument of section 2 is `stack_sound`, `stack_descends` and `hidden_cycle` in tests/lean/CallRule.lean.
+- Bounds inferred across modules, the evaluated bounds in the certificate, and the stack an allocator uses to take back a box's out-of-line object come next in steps 1 and 2; until then each is an error, never a guess.
 
 ## Consequences
 
