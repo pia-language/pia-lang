@@ -12,13 +12,8 @@
 
 #include "mlir/Dialect/SMT/IR/SMTOps.h"
 #include "mlir/IR/Block.h"
-#include "llvm/ADT/StringRef.h"
 
 namespace pia::verify::presburger {
-
-// Marks an `or` of a goal whose first operand is an application of a spec
-// function and whose second is its body: the stage asks the first alone.
-inline constexpr llvm::StringLiteral kShownAttr = "pia.shown";
 
 // How far the stage may go before it hands a goal on to Z3. FPL is exact
 // and has no resource limit of its own, so these bound its work.

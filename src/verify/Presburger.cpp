@@ -660,11 +660,6 @@ private:
     if (auto n = mlir::dyn_cast<smt::NotOp>(op))
       return formula(n.getInput(), !pos);
     bool isAnd = mlir::isa<smt::AndOp>(op), isOr = mlir::isa<smt::OrOp>(op);
-    // An application of a spec function, or its body: denied, the first
-    // alone, since the body's cases use up the search's limits, and a denial
-    // that says less can only prove less (#1752).
-    if (isOr && !pos && op->hasAttr(kShownAttr))
-      return formula(op->getOperand(0), pos);
     if (isAnd || isOr) {
       // A conjunction when `and` is asserted or `or` denied.
       if (isAnd == pos) {

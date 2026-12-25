@@ -991,6 +991,8 @@ public:
   const std::set<std::string> &opaqueHidden() const { return opaqueHidden_; }
   void setVacuity(bool v) { vacuity_ = v; }
   void setGuards(bool g) { guards_ = g; }
+  void setShowBodies(bool v) { showBodies_ = v; }
+  bool leftUnshown() const { return leftUnshown_; }
   void setProbes(bool v) { probes_ = v; }
   // Narrowing the trusted class (ADR 0098, #758): the facts a query takes
   // from the function's own proof, each earlier goal, each loop invariant
@@ -2985,6 +2987,7 @@ public:
     // facts about it is proved as before.
     wantsParamDefs_ = !definedApps_.empty() && readsAny(term, definedApps_);
     Value path = pathCondition();
+    leftUnshown_ = hasUnshown(term);
     Value asked = goalTerm(term);
     Value negated = andOf(path, notOf(asked));
     // The negated goal with its quantifiers' witnesses named (witnessed),
@@ -6398,6 +6401,12 @@ public:
   llvm::SmallVector<Value> bodyLoadRanges_;
   llvm::DenseMap<Value, Value> goalVersion_;
   llvm::DenseMap<Value, Value> plainVersion_; // goalVersion_ reversed
+  // Whether a goal shows its specs by their bodies (showByBody). Where it
+  // does not, the bools whose goal versions would have, and whether the
+  // goal is one of them.
+  bool showBodies_ = true;
+  llvm::DenseSet<Value> unshown_;
+  bool leftUnshown_ = false;
 
   // Erases an op of the query, and forgets the goal versions in it or of
   // it, so that no later op at the same address finds a stale one.
@@ -6412,6 +6421,7 @@ public:
           goalVersion_.erase(q);
           plainVersion_.erase(r);
         }
+        unshown_.erase(r);
       }
     });
     op->erase();
@@ -6452,6 +6462,23 @@ public:
       return create<mlir::smt::OrOp>(boolType(), parts);
     }
     return t;
+  }
+
+  // Whether goalTerm visits a term of `t` that `is` holds of.
+  static bool goalHas(Value t, llvm::function_ref<bool(Value)> is) {
+    if (is(t))
+      return true;
+    Operation *def = t.getDefiningOp();
+    if (auto i = mlir::dyn_cast_or_null<mlir::smt::ImpliesOp>(def))
+      return goalHas(i.getRhs(), is);
+    if (mlir::isa_and_nonnull<mlir::smt::AndOp, mlir::smt::OrOp>(def))
+      return llvm::any_of(def->getOperands(),
+                          [&](Value o) { return goalHas(o, is); });
+    return false;
+  }
+  bool hasUnshown(Value t) const {
+    return !unshown_.empty() &&
+           goalHas(t, [&](Value v) { return unshown_.contains(v); });
   }
 
   // Erases `root`, which nothing uses, and each op of the same block that
@@ -7450,6 +7477,8 @@ public:
           // A goal on the result may show what one on the application may.
           if (Value g = goalVersion_.lookup(app))
             setGoalVersion(r, orShown(r, andOf(same, g)));
+          if (unshown_.contains(app))
+            unshown_.insert(r);
         }
       }
     } else if (hasBody && !call->hasAttr("pia.unsafe") &&
@@ -8603,21 +8632,27 @@ public:
   // of a `[u32]` that is an index is not negative
   // (#1752). Only the goal says so: as part of the definition, every query
   // that applies the function had the body twice, and one took 11 GB. Nor is
-  // it for every element read: Pia.Mem.Nodes's proof cost a fifth more.
+  // it for every element read: Pia.Mem.Nodes's proof cost a fifth more. And
+  // a goal is asked without it first, and with it only when that fails
+  // (encodeJobs): docs/streams.pia.md's proof cost a sixth more.
   void showByBody(Value app, Value pre, Value def) {
     if (def.getType() != boolType())
       return;
+    if (!showBodies_) {
+      if (goalHas(def, [&](Value v) {
+            return goalVersion_.contains(v) || unshown_.contains(v);
+          }))
+        unshown_.insert(app);
+      return;
+    }
     Value shown = goalTerm(def);
     if (shown == def)
       return;
     setGoalVersion(app, orShown(app, andOf(pre, shown)));
   }
-  // `app || shown`, marked for the Presburger stage, which asks `app` alone.
   Value orShown(Value app, Value shown) {
-    auto either = create<mlir::smt::OrOp>(boolType(),
-                                          llvm::SmallVector<Value>{app, shown});
-    either->setAttr(presburger::kShownAttr, b_.getUnitAttr());
-    return either;
+    return create<mlir::smt::OrOp>(boolType(),
+                                   llvm::SmallVector<Value>{app, shown});
   }
   void setGoalVersion(Value plain, Value goal) {
     goalVersion_[plain] = goal;
@@ -9598,6 +9633,7 @@ public:
     }
     bool failed = false, hadDefs = false;
     Value goalBody, plain;
+    bool unshown = false; // its body has one of unshown_
     auto build = [&](OpBuilder &ob, Location, mlir::ValueRange vars) -> Value {
       OpBuilder::InsertionGuard guard(b_);
       b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
@@ -9648,6 +9684,7 @@ public:
       // body the goal version too. Built beside the plain body, and kept
       // only in the goal version's copy of it.
       if (!failed) {
+        unshown = hasUnshown(p);
         Value g = goalTerm(p);
         if (!loads.empty() || g != p) {
           Value inRanges = boolConst(true);
@@ -9686,6 +9723,8 @@ public:
       dropFrom(goalBody);
       setGoalVersion(q->getResult(0), g->getResult(0));
     }
+    if (unshown)
+      unshown_.insert(q->getResult(0));
     // The definitions are facts for every value of the bound variables,
     // whatever the quantifier's polarity, so they are also asserted on
     // their own: as hypotheses alone, an assumed `forall` whose body calls
@@ -10182,6 +10221,7 @@ struct Query : solve::Query {
   bool reached = false;
   bool theories = false;              // it applies a theory function
   bool lostAxiom = false;             // an axiom it could not encode
+  bool leftUnshown = false;           // Encoder::showByBody would add to it
   std::set<std::string> opaque;       // opaque functions left unrevealed
   std::vector<std::string> contracts; // callees whose ensures it assumes
   std::vector<std::string> untrackedContracts; // of those, never tracked
@@ -10426,7 +10466,8 @@ Query buildQuery(
     unsigned width, int target, std::vector<Goal> &goals,
     bool allAxioms = false, bool vacuity = false, bool presburgerStage = false,
     const std::function<bool(const std::string &)> &known = nullptr,
-    bool trackPremises = false, bool guards = false, bool paramDefs = false) {
+    bool trackPremises = false, bool guards = false, bool paramDefs = false,
+    bool showBodies = true) {
   mlir::MLIRContext *ctx = module.getContext();
   OpBuilder b(ctx);
   mlir::OwningOpRef<mlir::ModuleOp> scratch =
@@ -10444,6 +10485,7 @@ Query buildQuery(
   Encoder enc(module, scan, fn, width, target, b, goals);
   enc.setVacuity(vacuity);
   enc.setGuards(guards);
+  enc.setShowBodies(showBodies);
   enc.setTrackPremises(trackPremises);
   enc.setParamDefs(paramDefs);
   // Every query of a function raises the same goals, probes included, so
@@ -10486,6 +10528,7 @@ Query buildQuery(
   q.opaque = enc.opaqueHidden();
   q.axioms = enc.sentAxioms();
   q.lostAxiom = enc.lostAxiom();
+  q.leftUnshown = enc.leftUnshown();
   q.genericProof = fn->hasAttr("pia.generic_proof");
   q.assumes = enc.sentAssumes();
   q.contracts = enc.sentContracts();
@@ -10553,7 +10596,7 @@ Query buildQuery(
     std::vector<Goal> scratchGoals;
     Query d = buildQuery(module, scan, fn, width, target, scratchGoals,
                          allAxioms, vacuity, /*presburgerStage=*/false, nullptr,
-                         trackPremises, guards, /*paramDefs=*/true);
+                         trackPremises, guards, /*paramDefs=*/true, showBodies);
     if (d.symbols.size() == q.symbols.size() && d.smtlib != q.smtlib) {
       q.defined = d.smtlib;
       if (d.leadSymbols.size() == q.leadSymbols.size())
@@ -10824,12 +10867,16 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
   // A goal that failed with a quantifier where it is not negated is asked
   // again with the quantifier's witness named: the lead query, whose model
   // gives every value the counterexample shows. Without its model, the
-  // goal's own counterexample stands.
+  // goal's own counterexample stands. A fallback that has no more axioms
+  // than the goal is the goal with its specs' bodies shown.
   bool led = false;
-  if (!v.proved && v.method == "counterexample" &&
-      v.answer == solve::Answer::Goal && !job.query.leadSmtlib.empty()) {
+  bool own = v.answer == solve::Answer::Goal ||
+             (v.answer == solve::Answer::Fallback &&
+              job.fallback->axioms.size() == job.query.axioms.size());
+  if (!v.proved && v.method == "counterexample" && own &&
+      !answer.leadSmtlib.empty()) {
     std::vector<std::string> values;
-    const Query &q = job.query;
+    const Query &q = answer;
     // With the spec definitions first, which find the model at once
     // where the lead query alone can search to its budget (#618).
     for (const std::string *script : {&q.definedLead, &q.leadSmtlib})
@@ -10917,7 +10964,8 @@ struct PendingJob {
 };
 
 // Encodes each pending goal's queries into its job: the goal's own, the
-// one in the model's witness copy and the fallback with every axiom.
+// one in the model's witness copy and the fallback with every axiom, which
+// also shows the goal's specs by their bodies (Encoder::showByBody).
 // Each query is a pure function of the module, the function and the goal,
 // built in a scratch module of its own, so goals are encoded on --jobs
 // threads and the queries are the same as on one. The module is only
@@ -10953,12 +11001,15 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
         module, scan, p.fn, p.width, static_cast<int>(p.goal), unused,
         /*allAxioms=*/false, /*vacuity=*/false,
         // askGuarded's query, which this is, has no Presburger stage.
-        options.presburger && !p.guards, known, p.trackPremises, p.guards);
+        options.presburger && !p.guards, known, p.trackPremises, p.guards,
+        /*paramDefs=*/false,
+        // The fallback shows them, or askGuarded's query does.
+        /*showBodies=*/false);
     job.script = scriptOf(job.query.smtlib);
     job.encoded = !job.query.smtlib.empty() && job.query.reached;
-    if (!job.query.theories)
+    if (!job.query.theories && !job.query.leftUnshown)
       return;
-    if (p.witnessFn) {
+    if (p.witnessFn && job.query.theories) {
       std::vector<Goal> unused3;
       // With the goal's own guards, or the copy assumes what they keep from
       // the goal, and its counterexample is not one to the goal (#973).
@@ -10987,7 +11038,7 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
                    unused2, /*allAxioms=*/true, /*vacuity=*/false,
                    /*presburgerStage=*/false, nullptr,
                    /*trackPremises=*/false, p.guards);
-    if (all.axioms.size() > job.query.axioms.size()) {
+    if (all.axioms.size() > job.query.axioms.size() || job.query.leftUnshown) {
       job.fallbackScript = scriptOf(all.smtlib);
       job.fallback = std::move(all);
     }
