@@ -91,10 +91,18 @@ lean_check_test(
 
 # The rules of the contract checker (ADR 0122, amendment 1): a program whose
 # goals of each kind hold meets its contracts, `main` may ask nothing of its
-# caller, and when another proof may stand in for a function's own.
+# caller, when another proof may stand in for a function's own, and what a
+# module owes the state its importers do not see.
 lean_check_test(
     name = "contract_test",
     src = "Contract.lean",
+)
+
+# The same rules where functions lend each other buffers: what a caller still
+# knows after a call, and code that is proved and erased.
+lean_check_test(
+    name = "contract_buffers_test",
+    src = "ContractBuffers.lean",
 )
 
 # Relaxing a callee to what one caller's contract needs (ADR 0107): sound

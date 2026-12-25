@@ -215,6 +215,16 @@ What is proved is that a file it accepts meets these rules (`covered` in [Covera
 - Goals about a type (overflow, bounds, a zero divisor) and termination goals at calls.
 - That the core file says what the module says. piac writes both.
 
+**The rules in Lean.** [Contract.lean](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Contract.lean) and [ContractBuffers.lean](https://github.com/pia-language/pia-lang/blob/main/tests/lean/ContractBuffers.lean) state the contract rules over small languages of code and prove that they suffice. For each condition below they also give a program that goes wrong without it. `pia-check` does not test these conditions yet.
+
+| Rule | It holds when |
+| --- | --- |
+| After a call, the caller still knows each buffer the callee's contract does not list as `out` or `inout` (`program_sound`) | functions write only what their contracts list (`writes_needed`), and a call lends a buffer that is written under one name only (`apart_needed`) |
+| An importer's proof may leave out a module's state (`state_sound`) | the module's functions ask for the state's invariant and keep it, at each call they make too, since what they call may call back (`reentry_needed`) |
+| Code that is proved and then erased changes no result (`erased_sound`) | it writes only spec state, which code that runs does not read, and it ends (`ends_needed`) |
+
+piac does not yet meet the second when a module calls a function reference or a box that it was given ([#1892](https://github.com/pia-language/pia-lang/issues/1892)).
+
 **The core file.** Numbers are 32-bit and big-endian. It starts with the bytes `PIACOR`, 0 and the format, 2, then the number of strings, functions, operations and goals, then these tables, each column by column, and then the strings' text. A string is named by its place among the strings, which are distinct and in ascending order of their bytes. Where a table names an end, a row's part starts where the part of the row before it ended.
 
 | Table | Columns |
