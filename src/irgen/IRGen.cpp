@@ -101,8 +101,12 @@ struct Binding {
   // where a call's result or a record's lent field says so.
   std::shared_ptr<Binding> selfLoan;
   // Whether this is such a loan. Only what an `inout` parameter keeps is
-  // checked against it: the other checks skip it.
+  // checked against it, and what a result that names another lender holds:
+  // the other checks skip it.
   bool selfLent = false;
+  // The same for a fixed array parameter, whose storage is its caller's: a
+  // slice of it holds this loan, and a copy of the array holds none (#1763).
+  std::shared_ptr<Binding> arrayLoan;
   // A match's binder of a part of a value this function only borrows: it
   // borrows that part too, so its scope's end does not drop it (#1241).
   bool borrowedPart = false;
@@ -751,7 +755,7 @@ class Gen {
               l, static_cast<int64_t>(a.getLength()));
           // A slice of a local array's own storage points into this
           // frame, so it is lent from the array (#960).
-          if (BindingPtr b = frameArray(at)) {
+          if (BindingPtr b = arrayLender(at)) {
             addLenders(lent_[&at], {b});
             lentTypes_.insert(target.getAsOpaquePointer());
           }
@@ -2437,12 +2441,13 @@ class Gen {
       // A read-only parameter's slices are its caller's: what is read
       // from it is lent from it, unless its type says which region it
       // borrows from, whose loans its lenders already are (#1456).
-      // So is a buffer it lent for writing: that is its caller's too.
+      // So is a buffer it lent for writing, and the slices in a record it
+      // passes `inout` or `moved`, unless the record owns them (#1763).
       if (!p.isStatic && !p.spec && b->lenders.empty() &&
           (mlir::isa_and_nonnull<SliceType>(p.type) ||
-           (!sema::hasModifier(p.modifiers, "inout") &&
-            !sema::hasModifier(p.modifiers, "out"))) &&
-          !sema::hasModifier(p.modifiers, "moved") && holdsSlices(p.type)) {
+           (!writes(p) && !sema::hasModifier(p.modifiers, "moved")) ||
+           !ownsSlicesWithin(p.type)) &&
+          holdsSlices(p.type)) {
         b->selfLoan = std::make_shared<Binding>(*b);
         b->selfLoan->selfLent = true;
         markSlicesLent(p.type);
@@ -2450,6 +2455,10 @@ class Gen {
         // One the function may write: an `if` that chooses between two such
         // slices is as writable as they are.
         markSlicesLent(p.type);
+      }
+      if (!p.isStatic && !p.spec && mlir::isa_and_nonnull<ArrayType>(p.type)) {
+        b->arrayLoan = std::make_shared<Binding>(*b);
+        b->arrayLoan->selfLent = true;
       }
     }
     // A caller may pass a buffer whose elements already view the parameter
@@ -3158,10 +3167,27 @@ class Gen {
         // static lends, such as a lease from a heap it holds, may leave.
         if (l->region && l->regionOf.empty() && l->name == "program")
           continue;
-        // A result read from a read-only parameter needs no `borrowed`:
-        // each caller lends it what that argument borrows (#1465).
-        if (l->selfLent)
+        // A result read from a parameter needs no `borrowed`: each caller
+        // lends it what that argument borrows (#1465). One that names a
+        // lender holds only that loan at each caller, so it may view
+        // nothing else (#1763).
+        if (l->selfLent && sig.resultLender.empty() &&
+            sig.resultRegions.empty())
           continue;
+        if (l->selfLent && l->name != sig.resultLender) {
+          std::string m = cat("'", name, "' returns a value borrowed from '",
+                              l->name, "', and its result type says ");
+          fail(bodyNode,
+               sig.resultLender.empty()
+                   ? cat(m, "'borrowed(", sig.resultRegions[0], ")'; if '",
+                         l->name, "' is in that region, say so, as in '(",
+                         l->name, " : borrowed(", sig.resultRegions[0], ") ",
+                         typeName(l->type), ")'")
+                   : cat(m, "'borrowed(", sig.resultLender,
+                         ")'; leave that out if the result may view either, "
+                         "and each caller keeps both lent"));
+          return;
+        }
         if (l->region && !l->regionOf.empty()) {
           fail(bodyNode,
                cat("'", name, "' returns a value borrowed from what '",
@@ -9296,6 +9322,61 @@ class Gen {
     return v;
   }
 
+  // Whether the field at `p` of `x` is the value at `q` of `y`, seen through
+  // records taken apart and built again: `g.a` stays what it was when only
+  // `g.b` is written (withField).
+  static bool sameField(Value x, std::vector<std::string> p, Value y,
+                        std::vector<std::string> q) {
+    // `v` and the path `p` into it, with the path's outermost field last.
+    auto settle = [](Value &v, std::vector<std::string> &p) {
+      std::reverse(p.begin(), p.end());
+      while (true) {
+        if (auto f = v.getDefiningOp<FieldOp>()) {
+          p.push_back(f.getField().str());
+          v = f->getOperand(0);
+          continue;
+        }
+        auto rec = v.getDefiningOp<RecordOp>();
+        if (!rec || p.empty())
+          return;
+        std::optional<unsigned> i =
+            mlir::cast<RecordType>(rec.getType()).fieldIndex(p.back());
+        if (!i)
+          return;
+        p.pop_back();
+        v = rec->getOperand(*i);
+      }
+    };
+    settle(x, p);
+    settle(y, q);
+    return x == y && p == q;
+  }
+
+  // Keep the value a call's argument `a` was read from, if it names a local
+  // or a field of one: a write by another argument after it shows as a
+  // change (#1753).
+  void notePlaceRead(const Node &a) {
+    const Node *root = &a;
+    while (root->kind == NodeKind::Field && !root->kids.empty())
+      root = root->kids[0].get();
+    BindingPtr b = root->kind == NodeKind::Name && root->flags.empty()
+                       ? lookup(root->text)
+                       : nullptr;
+    if (b && b->isMutable)
+      placeRead_[&a] = b->value;
+    else
+      placeRead_.erase(&a);
+  }
+
+  // `g.a.b`, as the source names a field of a local.
+  static std::string placeName(const BindingPtr &b,
+                               const std::vector<std::string> &path) {
+    std::string out = b->name;
+    for (const std::string &f : path)
+      out.append(".").append(f);
+    return out;
+  }
+
   // Whether two buffers are different borrowed buffer fields of one
   // record. Those are apart: a record literal, and an assignment to one of
   // its fields, prove each borrowed buffer it holds apart from the others
@@ -9844,6 +9925,8 @@ class Gen {
       if (specArg)
         contract_ = false;
       if (!a) return a;
+      if (!early || i >= early->size() || !(*early)[i])
+        notePlaceRead(*args[i]);
       R c = coerce(*a, sig.params[i].type, *args[i]);
       if (!c) return c;
       if (writes(sig.params[i]) && isConstantData(c->value))
@@ -9899,22 +9982,29 @@ class Gen {
       if (sig.lentType) lentTypes_.insert(sig.lentType.getAsOpaquePointer());
       addLenders(lenders, regionLenders(sig, sig.resultRegions, args));
     }
-    // A result that says no loan of its own holds what its read-only
-    // arguments with slices lend, as the callee may return them or views
-    // of them (#1465): a view passed through borrows what it borrowed,
-    // and a slice of a value that owns its slices borrows that value.
+    // A result that says no loan of its own holds what its arguments with
+    // slices lend, as the callee may return them or views of them (#1465,
+    // #1763): a view passed through borrows what it borrowed, a slice of a
+    // fixed array borrows the array, and a slice of a value that owns its
+    // slices borrows that value, unless the value is moved.
     if (sig.resultLender.empty() && sig.resultRegions.empty() && !contract_ &&
         !ghost_ && sig.result && holdsSlices(sig.result))
       for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
         const sema::Param &p = sig.params[i];
+        bool array = mlir::isa_and_nonnull<ArrayType>(p.type);
         if (p.spec || p.isStatic || !p.regions.empty() ||
-            sema::hasModifier(p.modifiers, "inout") ||
-            sema::hasModifier(p.modifiers, "out") ||
-            sema::hasModifier(p.modifiers, "moved") || !holdsSlices(p.type))
+            (!array && !holdsSlices(p.type)))
           continue;
+        if (array) {
+          if (BindingPtr b = arrayLender(*args[i]))
+            addLenders(lenders, {b});
+          if (!lenders.empty())
+            markSlicesLent(sig.result);
+          continue;
+        }
         addLenders(lenders, lendersOf(*args[i]));
-        if (ownsSlices(p.type) && args[i]->kind == NodeKind::Name &&
-            args[i]->flags.empty())
+        if (ownsSlices(p.type) && !sema::hasModifier(p.modifiers, "moved") &&
+            args[i]->kind == NodeKind::Name && args[i]->flags.empty())
           if (BindingPtr b = lookup(args[i]->text))
             addLenders(lenders, {b});
         if (!lenders.empty())
@@ -9940,6 +10030,9 @@ class Gen {
       if (!b && lenders.empty() && !writes &&
           (a.kind == NodeKind::Field || a.kind == NodeKind::Index))
         b = rootOf(a);
+      // The callee may return any view from its lender's region, which other
+      // arguments lend into as well (#1763).
+      addLenders(lenders, regionLenders(sig, sig.params[i].regions, args));
       if (b && !loanApart(b, a, sig.name, writes))
         return std::nullopt;
       if (b)
@@ -9986,6 +10079,36 @@ class Gen {
                 "', so the call gives it a new value: pass a "
                 "mutable variable, as in 'let x : mutable ",
                 typeName(sig.params[i].type), " = ...'"));
+      // The call's new value replaces this place, so nothing else in the
+      // call may write it: neither another argument, whose write came after
+      // this one was read, nor the callee through a second parameter
+      // (#1753).
+      if (auto read = placeRead_.find(&a);
+          read != placeRead_.end() &&
+          !sameField(read->second, path, b->value, path))
+        return fail(a, cat("another argument of '", sig.name, "' writes '",
+                           placeName(b, path), "', which is lent to '",
+                           sig.params[i].name,
+                           "' for the call, so that write would be lost; "
+                           "bind that argument with 'let' first"));
+      for (size_t k = writesBefore; k < borrowedWrites_.size(); ++k)
+        for (const auto &[name, written] : borrowedWrites_[k].refs)
+          if (written == b)
+            return fail(a, cat("the lambda for '",
+                               sig.params[borrowedWrites_[k].arg].name,
+                               "' of '", sig.name, "' writes '", b->name,
+                               "', which is lent to '", sig.params[i].name,
+                               "' for the call, so one write would be lost"));
+      for (const Rebind &o : rebind) {
+        size_t shared = std::min(o.path.size(), path.size());
+        if (o.b == b &&
+            std::equal(path.begin(), path.begin() + shared, o.path.begin()))
+          return fail(a, cat("'", placeName(b, path), "' and '",
+                             placeName(b, o.path), "' are both written by '",
+                             sig.name,
+                             "', and one write would be lost; pass places "
+                             "that do not overlap"));
+      }
       rebind.push_back({b, std::move(path)});
     }
     // An `out` or `inout` buffer is written in place, not rebound, so its
@@ -10276,6 +10399,7 @@ class Gen {
       if (p.flags == "spec")
         contract_ = true;
       early[i] = genExpr(*args[i], Type());
+      notePlaceRead(*args[i]);
       contract_ = savedContract;
       if (!early[i]) return std::nullopt;
       if (!types_.unify(annot, early[i]->type, params, bound))
@@ -12237,6 +12361,7 @@ class Gen {
         early[i] = genExpr(*args[i], allSpec ? spec : Type());
         contract_ = savedContract;
         if (!early[i]) return std::nullopt;
+        notePlaceRead(*args[i]);
         // Made before a candidate is chosen, a linear name reads as
         // consumed, so a later argument could not borrow it (`has c c.n`,
         // #951). Where no candidate moves it, it is only borrowed; where
@@ -20702,6 +20827,17 @@ class Gen {
     return b && b->frame ? b : nullptr;
   }
 
+  // What a slice of the array `n` names is lent from: a local array, or an
+  // array parameter's caller (#1763).
+  BindingPtr arrayLender(const Node &n) {
+    if (BindingPtr b = frameArray(n))
+      return b;
+    if (contract_ || ghost_ || n.kind != NodeKind::Name || !n.flags.empty())
+      return nullptr;
+    BindingPtr b = lookup(n.text);
+    return b ? b->arrayLoan : nullptr;
+  }
+
   // The local arrays whose own storage `n`'s value points into. An
   // element written with it holds a loan of this frame (#960).
   Lenders frameLenders(const Node &n) {
@@ -20829,7 +20965,7 @@ class Gen {
     // A slice of a local array's own storage is lent from the array
     // (#960), so its type may borrow.
     if (n.kind == NodeKind::Index && n.kids[1]->kind == NodeKind::Range &&
-        frameArray(*n.kids[0]))
+        arrayLender(*n.kids[0]))
       lentTypes_.insert(r.type.getAsOpaquePointer());
     if (contract_ || ghost_ || lent_.count(&n) || !mayBorrow(r.type)) return;
     Lenders l;
@@ -20875,7 +21011,7 @@ class Gen {
         if (n.kids[1]->kind == NodeKind::Range) {
           l = lendersOf(*n.kids[0]);
           w = writable(*n.kids[0]);
-          if (BindingPtr b = frameArray(*n.kids[0]))
+          if (BindingPtr b = arrayLender(*n.kids[0]))
             addLenders(l, {b});
         } else if (viewsStorage(r.type) && !ownsSlicesWithin(r.type)) {
           // A slice the element only shares borrows what the buffer's
@@ -28548,6 +28684,8 @@ class Gen {
   std::map<std::string, std::pair<std::string, mlir::FunctionType>>
       envReferences_;
   std::vector<BorrowedWrite> borrowedWrites_;
+  // What each argument that names a place was read from (notePlaceRead).
+  std::map<const Node *, Value> placeRead_;
   std::map<const void *, std::string> placeholders_; // by function type
   // The reference a call through it passes to its proxy (ADR 0071).
   std::set<const Node *> referenceSelf_;
