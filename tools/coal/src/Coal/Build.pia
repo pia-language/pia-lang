@@ -40,9 +40,10 @@ interface Build = sig
     ensures len result <= 1048576
   let file_of : (p : Coal.Plan.plan) -> (m : u32) -> borrowed(p) [u8]
   (** Finds the package's modules, those that they import of the packages
-      it depends on, and those of the library: from its source, below the folder `library`, if that is not
-      empty, and else the proved ones that came with the toolchain. *)
-  let discover : (s : Coal.Site.site) -> (p : inout mutable Coal.Plan.plan) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (w : Coal.Depend.packages) -> (library : [u8]) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> bool
+      it depends on, and those of the library: from its source, below the
+      folder `library`, if that is not empty, and else the proved ones that
+      came with the toolchain. Its tests are among them if `testing`. *)
+  let discover : (testing : bool) -> (s : Coal.Site.site) -> (p : inout mutable Coal.Plan.plan) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (w : Coal.Depend.packages) -> (library : [u8]) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> bool
     requires len buf >= 1048576 && len buf <= 4000000000
     ensures len buf = old (len buf)
   (** Orders them, each after all that it imports. *)
@@ -70,7 +71,7 @@ Coal.Text.word "k_library" "Pia"
 Coal.Text.word "k_line" "\n"
 Coal.Text.word "m_error" "coal: "
 Coal.Text.word "m_no_modules" "coal: there is no module under src/ for "
-Coal.Text.word "m_walk" "coal: cannot read the folders under src/\n"
+Coal.Text.word "m_walk" "coal: cannot read the folders under src/ or tests/\n"
 Coal.Text.word "m_big" "coal: the package has too many modules or imports: 1,024 and 8,192 are the most\n"
 Coal.Text.word "m_folder" "coal: cannot write to build/\n"
 Coal.Text.word "m_list" "coal: cannot read "
@@ -132,6 +133,9 @@ let ask_imports (p : Coal.Plan.plan) (m : u32) (b : inout mutable Coal.Command.b
   Coal.Command.finish b
 
 Coal.Text.word "k_src" "src/"
+Coal.Text.word "k_tests" "tests/"
+Coal.Text.word "m_twin" "coal: src/ and tests/ both have a file for "
+Coal.Text.word "m_test" ", which is under tests/, so only tests may import it\n"
 
 (* Adds the module `name` of package k. *)
 let enter_of (p : inout mutable Coal.Plan.plan) (w : Coal.Depend.packages) (k : int{0..63}) (name : [u8]) : unit
@@ -177,10 +181,12 @@ let take_list (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (w : Coal.
     | Import x ->
       (let name = b.[x.lo .. x.hi] in
        let u = known s p w owner name library in
-       if u < p.count then Coal.Plan.connect p m u
+       let closed = Coal.Plan.is_test p u && Coal.Plan.is_test p m = false in
+       if u < p.count && closed = false then Coal.Plan.connect p m u
        else (
          Coal.Site.say err m_error; Coal.Site.say err (name_of p m);
-         Coal.Site.say err m_import; Coal.Site.say err name; Coal.Site.say err m_unknown;
+         Coal.Site.say err m_import; Coal.Site.say err name;
+         (if closed then Coal.Site.say err m_test else Coal.Site.say err m_unknown);
          good <- false))
     | Interface _ -> ()
     | Blank -> ()
@@ -224,11 +230,31 @@ let read_wave (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (w : Coal.
 let make_folder (q : inout mutable Coal.Path.place) (w : [u8]) : bool
 = Coal.Path.clear q; Coal.Path.part q w; Coal.Path.make q
 
-let discover (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (w : Coal.Depend.packages) (library : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+(* Adds the package's tests, if asked. *)
+let walk_tests (testing : bool) (p : inout mutable Coal.Plan.plan) (modules : [u8]) : bool
+  ensures old p.count <= p.count
+= if testing then Coal.Plan.walk p k_tests modules else true
+
+(* The first of the sorted modules with the same name as the next, or
+   p.count. *)
+let find_twin (p : Coal.Plan.plan) : u32
+  ensures result <= p.count
+= let i : mutable u32 = 0 in
+  while i + 1 < p.count && Coal.Text.same (name_of p i) (name_of p (i + 1)) = false
+    invariant i <= p.count
+    decreases p.count - i
+  do i <- i + 1 done;
+  if i + 1 < p.count then i else p.count
+
+let discover (testing : bool) (s : Coal.Site.site) (p : inout mutable Coal.Plan.plan) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (w : Coal.Depend.packages) (library : [u8]) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
 = let modules = Coal.Words.said w.text w.items.[0].modules in
-  let walked = Coal.Plan.walk p modules in
+  let walked = Coal.Plan.walk p k_src modules in
+  let tests = walk_tests testing p modules in
   Coal.Plan.sort p;
-  if walked = false then (Coal.Site.say err m_walk; false)
+  let twin = find_twin p in
+  if walked = false || tests = false then (Coal.Site.say err m_walk; false)
+  else if twin < p.count then
+    (Coal.Site.say err m_twin; Coal.Site.say err (name_of p twin); Coal.Site.say err k_line; false)
   else if p.count = 0 then
     (Coal.Site.say err m_no_modules; Coal.Site.say err modules; Coal.Site.say err k_line; false)
   else if make_folder q k_lists = false then (Coal.Site.say err m_folder; false)

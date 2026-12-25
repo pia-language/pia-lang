@@ -361,6 +361,39 @@ pia_library(
     ],
 )
 
+pia_library(
+    name = "test",
+    src = "src/Coal/Test.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":build",
+        ":command",
+        ":depend",
+        ":evidence",
+        ":fetch",
+        ":gate",
+        ":hex",
+        ":lock",
+        ":order",
+        ":package",
+        ":path",
+        ":plan",
+        ":prove",
+        ":shelf",
+        ":sign",
+        ":site",
+        ":source",
+        ":text",
+        ":toml",
+        ":tree",
+        ":words",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:process",
+    ],
+)
+
 # All that Main.pia imports but the builder's key.
 COAL_DEPS = [
     ":build",
@@ -380,6 +413,7 @@ COAL_DEPS = [
     ":sign",
     ":site",
     ":source",
+    ":test",
     ":text",
     ":toml",
     ":tree",
@@ -540,6 +574,28 @@ sh_test(
     ],
     data = [
         ":coal",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# `coal test`: examples beside the code and in modules under tests/, one that
+# fails, and what a test may import that the package may not.
+sh_test(
+    name = "test_test",
+    size = "medium",
+    srcs = ["tests/test_test.sh"],
+    args = [
+        "$(rootpath :coal)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath //lib/Pia/Core:Ascii.pia)",
+    ],
+    data = [
+        ":coal",
+        "//lib/Pia/Core:Ascii.pia",
+        "//lib/Pia/Test:Gen.pia",
         "//tools/pia-cert",
         "//tools/piac",
     ],

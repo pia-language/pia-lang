@@ -32,6 +32,13 @@ interface Command = sig
       the files given, and says of each whether it ended with
       status 0. False if one did not, or could not start, or did not fit. *)
   let run : (b : batch) -> (env : [[u8]]) -> (output : Pia.Sys.Fs.file) -> (errors : Pia.Sys.Fs.file) -> (went : out mutable [bool; 64]) -> bool
+  (** The same, but what each prints goes to a file of its own, errors too:
+      the path `to'` and then its number, as two digits. *)
+  let run_apart : (b : batch) -> (env : [[u8]]) -> (to' : [u8]) -> (went : out mutable [bool; 64]) -> bool
+  (** Writes the path that `run_apart` has for command k, with a NUL: its
+      length without it, or 0 if it does not fit. *)
+  let apart : (to' : [u8]) -> (k : int{0..63}) -> (path : out mutable [u8; 256]) -> usize
+    ensures result < 256 && path.[result] = 0
 end
 
 let clear (b : inout mutable batch) : unit
@@ -97,6 +104,48 @@ let run (b : batch) (env : [[u8]]) (output : Pia.Sys.Fs.file) (errors : Pia.Sys.
   if b.good = false then false
   else (
     run_from b 0 env output errors went;
+    let all : mutable bool = true in
+    for k in 0 .. b.count do if went.[k] = false then all <- false done;
+    all)
+
+let apart (to' : [u8]) (k : int{0..63}) (path : out mutable [u8; 256]) : usize
+= for i in 0 .. 256 do path.[i] <- 0 done;
+  let n : usize = if len to' > 250 then 0 else len to' in
+  if n = 0 then (path.[0] <- 0; 0)
+  else (
+    for i in 0 .. n do path.[i] <- to'.[i] done;
+    path.[n] <- 48 + k / 10;
+    path.[n + 1] <- 48 + k % 10;
+    path.[n + 2] <- 0;
+    n + 2)
+
+(* Starts the words lo .. hi with a file of their own to write to. *)
+let start_apart (b : batch) (lo : usize) (hi : usize) (env : [[u8]]) (to' : [u8]) (k : int{0..63}) : result Pia.Sys.Process.process Pia.Sys.Fs.errno
+= let path : mutable [u8; 256] = zeros in
+  let n = apart to' k path in
+  match Pia.Sys.Fs.create path.[0 .. n + 1] 420 with
+  | Err e -> Err e
+  | Ok f ->
+    (let p = start b lo hi env f f in
+     match Pia.Sys.Fs.close f with | Ok -> p | Err _ -> p)
+
+let rec apart_from (b : batch) (k : usize) (env : [[u8]]) (to' : [u8]) (went : inout mutable [bool; 64]) : unit
+  decreases 64 - k
+= if k < b.count then (
+    let lo : usize = if k = 0 then 0 else b.last.[k - 1] in
+    match start_apart b lo b.last.[k] env to' k with
+    | Err _ -> (went.[k] <- false; apart_from b (k + 1) env to' went)
+    | Ok p ->
+      (apart_from b (k + 1) env to' went;
+       went.[k] <- (match Pia.Sys.Process.wait p with
+         | Ok e -> (match e with | Exited s -> s = 0 | Killed _ -> false)
+         | Err _ -> false)))
+
+let run_apart (b : batch) (env : [[u8]]) (to' : [u8]) (went : out mutable [bool; 64]) : bool
+= for i in 0 .. 64 do went.[i] <- false done;
+  if b.good = false then false
+  else (
+    apart_from b 0 env to' went;
     let all : mutable bool = true in
     for k in 0 .. b.count do if went.[k] = false then all <- false done;
     all)

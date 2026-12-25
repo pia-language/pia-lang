@@ -29,10 +29,14 @@ interface Prove = sig
   let prove : (s : Coal.Site.site) -> (p : Coal.Plan.plan) -> (w : inout mutable Coal.Build.work) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> (t : inout mutable tally) -> bool
     requires len buf >= 1048576 && len buf <= 4000000000
     ensures len buf = old (len buf)
-  (** Adds the bitcode of every module to a command, each by the leave that
+  (** Has piac accept the unproved goals of module m that coal.toml
+      accepts, which the object's certificate then names. *)
+  let accepted : (p : Coal.Plan.plan) -> (m : u32) -> (b : inout mutable Coal.Command.batch) -> unit
+    ensures b.count = old b.count
+  (** Adds the bitcode of the wanted modules to a command, each by the leave that
       the gate gives after it saw a signed proof of all the module's goals.
       A module that it stops is forgotten, so `prove` makes it again. *)
-  let add_program : (s : Coal.Site.site) -> (p : Coal.Plan.plan) -> (w : Coal.Build.work) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> bool
+  let add_program : (s : Coal.Site.site) -> (p : Coal.Plan.plan) -> (w : Coal.Build.work) -> (wanted : [bool; 1024]) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> bool
     requires len buf >= 1048576 && len buf <= 4000000000
     ensures len buf = old (len buf)
 end
@@ -139,7 +143,6 @@ let signer (s : Coal.Site.site) (b : inout mutable Coal.Command.batch) : unit
 (* Has piac accept the unproved goals of module m that coal.toml accepts.
    It names them in the object's certificate, and not in the manifest. *)
 let accepted (p : Coal.Plan.plan) (m : u32) (b : inout mutable Coal.Command.batch) : unit
-  ensures b.count = old b.count
 = for i in 0 .. p.leave_count
     invariant b.count = old b.count
     invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
@@ -373,14 +376,15 @@ let add_or_forget (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work
   if good = false then Coal.Path.remove q;
   good
 
-let add_program (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+let add_program (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (wanted : [bool; 1024]) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
 = let good : mutable bool = true in
   for i in 0 .. p.count
     invariant len buf = old (len buf) && q.used <= 4095
     invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
   do
     let m = w.order.[i] in
-    let added = (if Coal.Plan.is_shipped p m then add_shipped s p m b q err buf else add_or_forget s p w m b q err buf) in
+    let added = (if m >= 1024 || wanted.[m] = false then true
+      else if Coal.Plan.is_shipped p m then add_shipped s p m b q err buf else add_or_forget s p w m b q err buf) in
     if added = false then good <- false
   done;
   good

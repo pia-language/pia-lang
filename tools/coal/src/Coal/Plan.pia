@@ -40,10 +40,13 @@ interface Plan = sig
   let is_shipped : (p : plan) -> (m : u32) -> bool
   (** The number of module m's package, 64 for the library's. *)
   let owner_of : (p : plan) -> (m : u32) -> u8
-  (** Adds every module below `root` in a package's `src/`: the file of root
-      itself and all in the folder of its name. False if a folder could not
-      be read. *)
-  let walk : (p : inout mutable plan) -> (root : [u8]) -> bool
+  (** Whether module m is one of the package's tests, which its own modules
+      may not import: its file is in `tests/` and not in `src/`. *)
+  let is_test : (p : plan) -> (m : u32) -> bool
+  (** Adds every module below `root` in `base`, the package's `src/` or its
+      `tests/`: the file of root itself and all in the folder of its name.
+      False if a folder could not be read. *)
+  let walk : (p : inout mutable plan) -> (base : [u8]) -> (root : [u8]) -> bool
     ensures old p.count <= p.count
   (** Puts the modules in the order of their names, so that a build does not
       depend on the order in which the system lists a folder. *)
@@ -77,7 +80,7 @@ end
 Coal.Text.word "k_import" "import "
 Coal.Text.word "k_interface" "interface "
 Coal.Text.word "k_pia" ".pia"
-Coal.Text.word "k_src" "src/"
+Coal.Text.word "k_tests" "tests/"
 Coal.Text.word "k_dot" "."
 Coal.Text.word "k_slash" "/"
 
@@ -119,6 +122,12 @@ let is_shipped (p : plan) (m : u32) : bool = m < 1024 && p.units.[m].shipped
 
 let owner_of (p : plan) (m : u32) : u8 = if m < 1024 then p.units.[m].owner else 64
 
+let is_test (p : plan) (m : u32) : bool
+= if m >= 1024 || owner_of p m <> 0 then false
+  else (
+    let f = said p p.units.[m].file in
+    len f >= 6 && Coal.Text.same f.[0 .. 6] k_tests)
+
 (* Whether w ends in end'. *)
 let ends_in (w : [u8]) (end' : [u8]) : bool
   ensures result ==> len end' <= len w
@@ -132,9 +141,9 @@ let has_dot (w : [u8]) : bool
   do i <- i + 1 done;
   i < len w
 
-(* Walks the folder that path.[0 .. at] names, which ends in a slash, for
+(* Walks, in base, the folder that path.[0 .. at] names, which ends in a slash, for
    the modules whose names start with name.[0 .. n]. *)
-let rec below (p : inout mutable plan) (path : inout mutable [u8; 4096]) (at : int{1..4095}) (name : inout mutable [u8; 2048]) (n : int{0..2047}) (depth : u8) : bool
+let rec below (p : inout mutable plan) (base : [u8]) (path : inout mutable [u8; 4096]) (at : int{1..4095}) (name : inout mutable [u8; 2048]) (n : int{0..2047}) (depth : u8) : bool
   ensures old p.count <= p.count
   decreases depth
 = path.[at] <- 0;
@@ -161,12 +170,12 @@ let rec below (p : inout mutable plan) (path : inout mutable [u8; 4096]) (at : i
            let n0 = Coal.Text.put name n k_dot in
            let n1 = Coal.Text.put name n0 entry.[0 .. stem] in
            if n1 < 2048 && has_dot entry.[0 .. stem] = false && Coal.Text.is_module entry.[0 .. stem] then (
-             if file then enter p k_src name.[0 .. n1] 0
+             if file then enter p base name.[0 .. n1] 0
              else (
                let a0 = Coal.Text.put path at entry.[0 .. k] in
                let a1 = Coal.Text.put path a0 k_slash in
                if a1 >= 4096 || depth = 0 then good <- false
-               else good <- below p path a1 name n1 (depth - 1) && good)))
+               else good <- below p base path a1 name n1 (depth - 1) && good)))
      done;
      let closed = (match Pia.Sys.Fs.close_folder d with | Ok -> true | Err _ -> false) in
      closed && good && left > 0)
@@ -178,11 +187,11 @@ let exists' (path : [u8]) : bool
   | Err _ -> false
   | Ok f -> (match Pia.Sys.Fs.close f with | Ok -> true | Err _ -> true)
 
-let walk (p : inout mutable plan) (root : [u8]) : bool
+let walk (p : inout mutable plan) (base : [u8]) (root : [u8]) : bool
 = let path : mutable [u8; 4096] = zeros in
   let name : mutable [u8; 2048] = zeros in
   let n = Coal.Text.put name 0 root in
-  let a0 = Coal.Text.put path 0 k_src in
+  let a0 = Coal.Text.put path 0 base in
   let a1 = Coal.Text.put_path path a0 root in
   let a2 = Coal.Text.put path a1 k_pia in
   if n >= 2048 || a2 >= 4096 then false
@@ -192,8 +201,8 @@ let walk (p : inout mutable plan) (root : [u8]) : bool
     let a3 = Coal.Text.put path a1 k_slash in
     if a3 = 0 || a3 >= 4096 then false
     else (
-      let good = below p path a3 name n 64 in
-      if there then enter p k_src root 0;
+      let good = below p base path a3 name n 64 in
+      if there then enter p base root 0;
       good))
 
 (* Whether a comes before b, byte by byte. *)

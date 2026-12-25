@@ -1,0 +1,252 @@
+(* Coal.Test: runs a package's tests (ADR 0138, step 6). `piac --test`
+   proves the `@test` items of a module and runs its cases, in a program that
+   is linked from the modules it imports. Those come by the gate, as a
+   build's do. *)
+module Coal.Test : Test
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Sys.Fs.Fs
+import Pia.Sys.Process.Process
+import Coal.Evidence.Evidence
+import Coal.Text.Text
+import Coal.Hex.Hex
+import Coal.Sign.Sign
+import Coal.Gate.Gate
+import Coal.Order.Order
+import Coal.Path.Path
+import Coal.Command.Command
+import Coal.Plan.Plan
+import Coal.Site.Site
+import Coal.Shelf.Shelf
+import Coal.Toml.Toml
+import Coal.Package.Package
+import Coal.Words.Words
+import Coal.Lock.Lock
+import Coal.Source.Source
+import Coal.Tree.Tree
+import Coal.Fetch.Fetch
+import Coal.Depend.Depend
+import Coal.Build.Build
+import Coal.Prove.Prove
+
+interface Test = sig
+  (** Tests each module under the package's `tests/`, and each under `src/`
+      that has an `@test` item, as many side by side as `jobs` allows. Says
+      what failed, and whether nothing did. Every module must be in the
+      store. `env` is what the tests see, so it holds no key. *)
+  let test : (s : Coal.Site.site) -> (p : Coal.Plan.plan) -> (w : Coal.Build.work) -> (b : inout mutable Coal.Command.batch) -> (q : inout mutable Coal.Path.place) -> (env : [[u8]]) -> (err : Pia.Sys.Fs.file) -> (buf : inout mutable [u8]) -> bool
+    requires len buf >= 1048576 && len buf <= 4000000000
+    ensures len buf = old (len buf)
+end
+
+Coal.Text.word "k_piac" "piac"
+Coal.Text.word "k_link" "--link"
+Coal.Text.word "k_keep" "--keep-symbols"
+Coal.Text.word "k_o" "-o"
+Coal.Text.word "k_test" "--test"
+Coal.Text.word "k_run_proved" "--run-proved"
+Coal.Text.word "k_no_lint" "--no-lint"
+Coal.Text.word "k_cache" "--proof-cache=build/cache"
+Coal.Text.word "k_iface_path" "--iface-path=build/iface"
+Coal.Text.word "k_test_link" "--test-link="
+Coal.Text.word "k_folder" "build/tests/"
+Coal.Text.word "k_out" "build/tests/out"
+Coal.Text.word "k_ext_o" ".o"
+Coal.Text.word "k_mark" "@test"
+Coal.Text.word "k_proved" ": proved: "
+Coal.Text.word "k_passed" ": passed: "
+Coal.Text.word "k_line" "\n"
+Coal.Text.word "m_none" "coal: the package has no tests: no module under tests/, and none under src/ with an @test item\n"
+Coal.Text.word "m_folder" "coal: cannot write to build/tests/\n"
+Coal.Text.word "m_testing" "coal: testing "
+Coal.Text.word "m_link" "coal: cannot link the modules that the tests import\n"
+Coal.Text.word "m_lost" "coal: cannot read what the test printed\n"
+Coal.Text.word "m_tested" "coal: tested "
+Coal.Text.word "m_module" " module, "
+Coal.Text.word "m_modules" " modules, "
+Coal.Text.word "m_failed" " failed\n"
+
+(* Whether b holds w. *)
+let holds (b : [u8]) (w : [u8]) : bool
+= let i : mutable usize = 0 in
+  while i < len b && (len w > len b - i || Coal.Text.same b.[i .. i + len w] w = false)
+    invariant i <= len b
+    decreases len b - i
+  do i <- i + 1 done;
+  i < len b
+
+(* Whether module m is the package's own and has a test in it. *)
+let has_test (p : Coal.Plan.plan) (m : u32) (q : inout mutable Coal.Path.place) (buf : inout mutable [u8]) : bool
+  ensures len buf = old (len buf)
+= if Coal.Plan.owner_of p m <> 0 then false
+  else if Coal.Plan.is_test p m then true
+  else (
+    Coal.Path.clear q; Coal.Path.part q (Coal.Build.file_of p m);
+    let n = Coal.Path.load q buf in
+    n < len buf && holds buf.[0 .. n] k_mark)
+
+(* Marks all that module m imports, and all that those do: how many. The
+   order has every module after its imports, so one walk back is enough. *)
+let imports_of (p : Coal.Plan.plan) (order : [u32; 1024]) (m : u32) (wanted : out mutable [bool; 1024]) : u32
+= for i in 0 .. 1024 do wanted.[i] <- false done;
+  let n : mutable u32 = 0 in
+  let i : mutable u32 = p.count in
+  while i > 0
+    invariant i <= p.count && n <= 8192 * (p.count - i)
+    decreases i
+  do
+    i <- i - 1;
+    let u = order.[i] in
+    if u = m || (u < 1024 && wanted.[u]) then
+      (let from = n in
+       for j in 0 .. p.edge_count
+         invariant n <= from + j
+       do
+         let e = p.edges.[j] in
+         if e.user = u && e.used < 1024 && wanted.[e.used] = false then (wanted.[e.used] <- true; n <- n + 1)
+       done)
+  done;
+  n
+
+(* The path of the object that has all that module m imports. *)
+let object_of (p : Coal.Plan.plan) (m : u32) (q : inout mutable Coal.Path.place) : unit
+= Coal.Path.clear q; Coal.Path.part q k_folder; Coal.Path.part q (Coal.Build.name_of p m); Coal.Path.part q k_ext_o
+
+(* The command that links what module m imports, if it imports anything. *)
+let ask_link (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+  requires len buf >= 1048576 && len buf <= 4000000000
+  ensures len buf = old (len buf)
+= let wanted : mutable [bool; 1024] = zeros in
+  if imports_of p w.order m wanted = 0 then true
+  else (
+    Coal.Command.word b k_piac;
+    Coal.Command.word b k_link;
+    Coal.Command.word b k_keep;
+    Coal.Command.word b k_o;
+    object_of p m q; Coal.Command.word b (Coal.Path.bare q);
+    let good = Coal.Prove.add_program s p w wanted b q err buf in
+    Coal.Command.finish b;
+    good)
+
+(* Has the test linked with the object at a path, if there is one. *)
+let link_with (there : bool) (object : [u8]) (b : inout mutable Coal.Command.batch) : unit
+= if there then (Coal.Command.part b k_test_link; Coal.Command.part b object; Coal.Command.close b)
+
+(* The command that tests module m. *)
+let ask_test (p : Coal.Plan.plan) (w : Coal.Build.work) (m : u32) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) : unit
+= let wanted : mutable [bool; 1024] = zeros in
+  let n = imports_of p w.order m wanted in
+  Coal.Command.word b k_piac;
+  Coal.Command.word b k_test;
+  Coal.Command.word b k_run_proved;
+  Coal.Command.word b k_no_lint;
+  Coal.Command.word b k_cache;
+  Coal.Command.word b k_iface_path;
+  Coal.Prove.accepted p m b;
+  object_of p m q;
+  link_with (n > 0) (Coal.Path.bare q) b;
+  Coal.Command.word b (Coal.Build.file_of p m);
+  Coal.Command.finish b
+
+(* Says each line of text but those of goals that proved and cases that
+   passed. *)
+let say_lines (text : [u8]) (err : Pia.Sys.Fs.file) : unit
+= let at : mutable usize = 0 in
+  while at < len text
+    invariant at <= len text
+    decreases len text - at
+  do
+    let e : mutable usize = at in
+    while e < len text && text.[e] <> 10
+      invariant at <= e && e <= len text
+      decreases len text - e
+    do e <- e + 1 done;
+    let line = text.[at .. e] in
+    (if holds line k_proved = false && holds line k_passed = false then
+       (Coal.Site.say err line; Coal.Site.say err k_line));
+    at <- (if e < len text then e + 1 else e)
+  done
+
+(* Says what the test of module m, command k of its wave, printed. *)
+let show (p : Coal.Plan.plan) (m : u32) (k : int{0..63}) (q : inout mutable Coal.Path.place) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : unit
+  ensures len buf = old (len buf)
+= Coal.Site.say err m_testing; Coal.Site.say err (Coal.Build.name_of p m); Coal.Site.say err k_line;
+  let path : mutable [u8; 256] = zeros in
+  let n = Coal.Command.apart k_out k path in
+  Coal.Path.clear q; Coal.Path.part q path.[0 .. n];
+  let k' = Coal.Path.load q buf in
+  if k' < len buf then say_lines buf.[0 .. k'] err else Coal.Site.say err m_lost
+
+(* How many links fit in one batch, each of up to all the modules. *)
+let wave (s : Coal.Site.site) (p : Coal.Plan.plan) : int{1..64}
+= let words : u32 = p.count + 8 in
+  let bytes : u32 = words * (s.home.used + 100) in
+  let a : u32 = 4096 / words in
+  let c : u32 = 524288 / bytes in
+  let n : u32 = if a < c then a else c in
+  if n = 0 then 1 else if n < s.jobs then n else s.jobs
+
+(* Tests the modules of one wave, and gives how many failed. *)
+let test_wave (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (who : [u32]) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : u32
+  requires len buf >= 1048576 && len buf <= 4000000000 && len who <= 64
+  ensures len buf = old (len buf) && result <= len who
+= let went : mutable [bool; 64] = zeros in
+  let good : mutable bool = true in
+  Coal.Command.clear b;
+  for i in 0 .. len who
+    invariant len buf = old (len buf) && q.used <= 4095
+    invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
+  do
+    let added = ask_link s p w who.[i] b q err buf in
+    if added = false then good <- false
+  done;
+  if good = false || Coal.Command.run b env err err went = false then
+    (Coal.Site.say err m_link; len who)
+  else (
+    Coal.Command.clear b;
+    for i in 0 .. len who
+      invariant q.used <= 4095
+      invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
+    do ask_test p w who.[i] b q done;
+    let _ = Coal.Command.run_apart b env k_out went in
+    let bad : mutable u32 = 0 in
+    for i in 0 .. len who
+      invariant bad <= i && len buf = old (len buf) && q.used <= 4095
+    do
+      show p who.[i] i q err buf;
+      if went.[i] = false then bad <- bad + 1
+    done;
+    bad)
+
+let test (s : Coal.Site.site) (p : Coal.Plan.plan) (w : Coal.Build.work) (b : inout mutable Coal.Command.batch) (q : inout mutable Coal.Path.place) (env : [[u8]]) (err : Pia.Sys.Fs.file) (buf : inout mutable [u8]) : bool
+= let who : mutable [u32; 1024] = zeros in
+  let n : mutable u32 = 0 in
+  for m in 0 .. p.count
+    invariant n <= m && len buf = old (len buf) && q.used <= 4095
+  do
+    let has = has_test p m q buf in
+    if has then (who.[n] <- m; n <- n + 1)
+  done;
+  Coal.Path.clear q; Coal.Path.part q k_folder;
+  let there = Coal.Path.empty_folder q in
+  if n = 0 then (Coal.Site.say err m_none; true)
+  else if there = false then (Coal.Site.say err m_folder; false)
+  else (
+    let step' : u32 = wave s p in
+    let at : mutable u32 = 0 in
+    let bad : mutable u32 = 0 in
+    while at < n
+      invariant at <= n && bad <= at && len buf = old (len buf) && q.used <= 4095
+      invariant len b.text = 524288 && len b.ends = 4096 && b.used <= 524288 && b.words <= 4096 && b.count <= 64
+      decreases n - at
+    do
+      let to' : u32 = if n - at < step' then n else at + step' in
+      let failed' = test_wave s p w who.[at .. to'] b q env err buf in
+      bad <- bad + failed';
+      at <- to'
+    done;
+    Coal.Site.say err m_tested; Coal.Site.say_number err n;
+    (if n = 1 then Coal.Site.say err m_module else Coal.Site.say err m_modules);
+    Coal.Site.say_number err bad; Coal.Site.say err m_failed;
+    bad = 0)
