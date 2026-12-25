@@ -1,0 +1,48 @@
+(* A lambda passed as a reference may use a static of a generic type that its
+   caller uses too (#1841). The caller lends the static for the call: it
+   meets its invariant before, and is only known to meet it after.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let holder = let (t : type) => type { v : t }
+
+let holder.count (t : type) : mutable u64 invariant holder.count t <= 100 = 0
+
+let bump (t : type) (x : t) : u64 = holder.count t <- 1; 1
+
+let count (t : type) (x : t) : u64 ensures result = holder.count t = holder.count t
+
+let run (f : borrowed (u64 -> u64)) : u64 = f 3
+
+let use (n : u64) : u64
+= let a = count n in
+  let r = run (let [n] (x : u64) : u64 => bump n) in
+  let b = count n in
+  assert (b <= 100);
+  (* CHECK: statics_reentered.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (a = b);
+  r
+
+(* So does a call of a function that makes such a call. *)
+let through (n : u64) : u64
+= let a = count n in
+  let r = use n in
+  let b = count n in
+  (* CHECK: statics_reentered.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (a = b);
+  r
+
+let broken (n : u64) : u64
+= holder.count u64 <- 200;
+  (* CHECK: statics_reentered.pia:[[@LINE+2]]:11: failed: 'holder.count<usize>' meets its invariant where 'run' may run code that uses it
+  *)
+  let r = run (let [n] (x : u64) : u64 => n) in
+  holder.count u64 <- 0;
+  r
+
+let main () : i32 = if use 5 = 1 && through 5 = 1 then 0 else 1
+
+(* CHECK: proved, 3 failed
+
+*)

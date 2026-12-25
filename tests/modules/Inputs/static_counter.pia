@@ -1,0 +1,23 @@
+module Demo.Counter : Counter
+
+interface Counter = sig
+  let holder = let (t : type) => type { v : t }
+  let bump : (t : type) -> (x : t) -> u64
+  let count : (t : type) -> (x : t) -> u64
+  let same : (n : u64) -> u64
+end
+
+let holder = let (t : type) => type { v : t }
+let holder.count (t : type) : mutable u64
+  invariant holder.count t <= 100
+= 0
+
+let bump (t : type) (x : t) : u64
+= holder.count t <- (if holder.count t < 100 then holder.count t + 1 else 0);
+  holder.count t
+
+let same (n : u64) : u64 = n
+
+let count (t : type) (x : t) : u64
+  ensures result = holder.count t
+= holder.count t

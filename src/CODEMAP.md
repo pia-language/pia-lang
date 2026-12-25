@@ -72,7 +72,7 @@ Line counts are as of 2026-11-23. For a file over 1,500 lines, run `outline.py` 
 ### src/sema: semantic analysis
 
 - `src/sema/Sema.{h,cpp}` handles type resolution, `FuncSig`, range types and their joins, variants as tagged records, concepts and overload ranking.
-- `src/sema/State.{h,cpp}` is state with invariants (ADR 0031, ADR 0120): `rewriteState` lists on every definition that uses a state the states it takes, with the invariant as its contract, and handles `old` migration in the REPL. IRGen adds the one-element buffers (`ensureStaticParams`) and passes them at calls; a state that a `drop` or an overloaded function uses is found by IRGen's first run, as a generic type's static is (`addThreadedStates`). The REPL and piac both run it.
+- `src/sema/State.{h,cpp}` is state with invariants (ADR 0031, ADR 0120): `rewriteState` lists on every definition that uses a state the states it takes, with the invariant as its contract, and handles `old` migration in the REPL. IRGen adds the one-element buffers (`ensureStaticParams`) and passes them at calls; a state that a `drop`, an operator's or an overloaded function uses, or one that may run code nobody can name (`mayReenter`, #1892), is found by IRGen's first run, as a generic type's static is (`addThreadedStates`). The REPL and piac both run it. What a call may do to a static its caller holds (`@changes`, `@reenters`, #1840) is inferred by `staticEffects` in `src/syntax/Interfaces.cpp`, checked by `checkStaticMarks` in `tools/piac/piac.cpp`, and applied by `shareStatics` in IRGen.
 
 ### src/irgen: AST to MLIR (the largest area)
 

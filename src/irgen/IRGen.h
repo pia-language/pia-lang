@@ -93,6 +93,14 @@ struct Options {
     };
     std::map<std::string, std::map<std::string, Instance>> direct;
     std::map<std::string, std::set<std::string>> calls;
+    // The functions that may run code nobody can name, themselves and
+    // through their calls: through a reference or a box, or on another
+    // stack (`@reenters`). It may come back to any static.
+    std::set<std::string> directReenters, reenters;
+    // The families that each function may change without taking their
+    // buffers, itself and through its calls: an imported function's
+    // `@changes` (#1840), which binds the globals of its own instances.
+    std::map<std::string, std::set<std::string>> directChanges, changes;
     // The instances each function assigns, itself and through its calls.
     std::map<std::string, std::set<std::string>> directWrites, writes;
     std::map<std::string, std::map<std::string, Instance>> footprint;

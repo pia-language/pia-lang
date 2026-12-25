@@ -138,11 +138,17 @@ struct ModuleState {
 // buffer.
 void indexStates(ModuleState &ms);
 // Names do not always say which states a function uses: a drop is called
-// where a value goes out of scope (#1792), and only the types of a call's
-// arguments say which overload it means (#1767). So each state that a drop
-// or an overloaded function of `program` uses is threaded as a static is,
+// where a value goes out of scope (#1792), only the types of a call's
+// arguments say which overload it means (#1767), and only those of an
+// operator's operands which type's function it calls. So each state that such
+// a function of `program` uses is threaded as a static is,
 // as a family of `ms`, for IRGen's first run to find what reaches it.
-void addThreadedStates(const syntax::Node &program, ModuleState &ms);
+// So is one that a function of `reentering` (syntax::mayReenter) uses: the
+// code it runs may come back and use the state, so IRGen lends it at each
+// call that may, as it lends a static (#1892).
+void addThreadedStates(const syntax::Node &program,
+                       const std::set<std::string> &reentering,
+                       ModuleState &ms);
 
 // The program's statics (ADR 0120, section 2), `let type.name` items, of
 // which `declared` names its own, read before imports add their `M.f`
