@@ -1,0 +1,62 @@
+(* Pia.Test.Arb (ADR 0101, section 2): generators over a source of recorded
+   choices, and @derive(arbitrary). Arb.pia's own goals prove the integer
+   generators and the combinators. The derives below are proved through its
+   interface: every value a derived draw returns meets its type's ranges,
+   refinements and invariant. tests/std/Inputs/arb_cases.pia runs them, and
+   tests/std/Inputs/arb_errors.pia has the types the derive refuses.
+// RUN: FileCheck --check-prefix=GOALS %s < %S/../../lib/Pia/Test/arb.goals
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface -o %t --iface-path=%t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface -o %t --iface-path=%t %S/../../lib/Pia/Test/Arb.pia
+// RUN: piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
+// RUN: not piac --verify --iface-path=%t %S/Inputs/arb_errors.pia 2>&1 | FileCheck --check-prefix=ERR %S/Inputs/arb_errors.pia
+// RUN: not piac --verify --iface-path=%t %S/Inputs/arb_witness.pia 2>&1 | FileCheck --check-prefix=WIT %S/Inputs/arb_witness.pia
+*)
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb as A
+
+(* Every goal of the library is proved.
+// GOALS-NOT: failed
+// GOALS: 187 proved, 0 failed, 0 skipped
+*)
+
+let pixel = type { r : u8; g : u8; level : int{-3..9}; on : bool } @derive(arbitrary)
+let span = type { lo : u32; hi : u32 } where lo <= hi @derive(arbitrary)
+
+(* A record of derived records, and of arrays of them. *)
+let tile = type { cells : [pixel; 4]; at : span; tag : [u16; 3] } @derive(arbitrary)
+
+(* A distinct type draws the value it holds. *)
+let length = type u32 @derive(arbitrary)
+
+(* A field's own refinement is tested with the invariant. *)
+let small = type { v : u8 where v <= 100 } @derive(arbitrary)
+
+(* A sum that leaves 64 bits is no valid extent, and the test says so. *)
+let extent = type { off : u32; n : u64; tag : bool } where off + n <= 4096 @derive(arbitrary)
+
+(* No edge of v and k meets this, so the type names its witness. *)
+let odd = type { v : u8; k : u8 } where v * 3 = k + 1 @derive(arbitrary) @witness({ v = 1; k = 2 })
+
+(* A generator written by hand: its result type is its proof. *)
+let near_diagonal (src : inout mutable A.source) (size : u32) : span
+= let lo : int{0..1000} = A.unsigned src size 0 1000 in
+  let d : int{0..9} = A.unsigned src size 0 9 in
+  { lo = lo; hi = lo + d }
+
+(* A caller knows the invariant of what it draws. *)
+let width (seed : u64) (size : u32) : u32
+= let log : mutable [u64; 64] = zeros in
+  let src : mutable = A.start log seed in
+  let t = A.any<tile> src size in
+  let x = A.any<extent> src size in
+  let s = near_diagonal src size in
+  let w : u32 = t.at.hi - t.at.lo in
+  let n : int{0..4096} = x.off + x.n in
+  if w > 9 then n else s.hi - s.lo
+
+(*
+// CHECK-NOT: failed
+// CHECK: 78 proved, 0 failed, 0 skipped
+*)
