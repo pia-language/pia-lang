@@ -12,6 +12,7 @@ exports_files([
     "Fs.pia",
     "Pages.pia",
     "Posix.pia",
+    "Process.pia",
 ])
 
 pia_library(
@@ -31,6 +32,18 @@ pia_library(
     src = "Fs.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [":posix"],
+)
+
+# Starting programs and waiting for them (#1697): tests/std/process.pia
+# checks its goals, and :process_run_test runs programs through it.
+pia_library(
+    name = "process",
+    src = "Process.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":fs",
+        ":posix",
+    ],
 )
 
 # Pages from the system, mmap and madvise as contracted externs (ADR 0100,

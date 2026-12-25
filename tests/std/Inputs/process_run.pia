@@ -1,0 +1,58 @@
+(* Runs the program its arguments name, with the arguments after it and
+   this program's environment (Pia.Sys.Process, #1697), and ends as it did:
+   its exit status, 128 more than the signal that killed it, or, when it
+   could not be started, 250 for no such program and 251 for another error.
+   A first argument `-` sends its output and errors to the file out.tmp.
+   252 says an argument that holds a NUL was let through, and 253 a usage
+   error. process_run_test.sh runs it. *)
+import Pia.Sys.Fs.Fs as F
+import Pia.Sys.Process.Process as P
+
+let finish (started : moved (result P.process F.errno)) : u8 =
+  match started with
+  | Ok p ->
+    (match P.wait p with
+     | Ok e -> (match e with | Exited n -> n | Killed s -> (let n : u8 = s in n + 128))
+     | Err _ -> 251)
+  | Err e -> (match e with | NoEntry -> 250 | _ -> 251)
+
+(* The program's name, which `start` takes with a NUL at its end. *)
+let run (args : [[u8]]) (env : [[u8]]) (to_file : bool) : u8
+  requires len args >= 1
+= let name = args.[0] in
+  let path : mutable [u8; 4096] = zeros in
+  if len name >= 4096 then 253
+  else (
+    let i : mutable usize = 0 in
+    while i < len name
+      invariant i <= len name
+      decreases len name - i
+    do path.[i] <- name.[i]; i <- i + 1 done;
+    path.[len name] <- 0;
+    let program = path.[0 .. len name + 1] in
+    if to_file = false then finish (P.start program args env)
+    else (
+      let path_out : [u8; 8] = [111; 117; 116; 46; 116; 109; 112; 0] in
+      match F.create path_out 420 with
+      | Err _ -> 251
+      | Ok f ->
+        let status = finish (P.start_to program args env f f) in
+        (match F.close f with | Ok -> status | Err _ -> 251)))
+
+(* Whether an argument that C would cut short at a NUL is refused. *)
+let refuses_nul (env : [[u8]]) : bool =
+  let sh : [u8; 3] = [115; 104; 0] in
+  let cut : [u8; 3] = [97; 0; 98] in
+  let args : [[u8]; 2] = [sh.[0 .. 2]; cut] in
+  match P.start sh args env with
+  | Ok p -> (match P.wait p with | Ok _ -> false | Err _ -> false)
+  | Err e -> (match e with | Invalid -> true | _ -> false)
+
+let main (args : [[u8]]) (env : [[u8]]) : u8 =
+  if refuses_nul env = false then 252
+  else if len args < 2 then 253
+  else (
+    let first = args.[1] in
+    if len first = 1 && first.[0] = 45 then
+      (if len args < 3 then 253 else run args.[2 .. len args] env true)
+    else run args.[1 .. len args] env false)

@@ -1,0 +1,26 @@
+(* Pia.Sys.Process (#1697): starting and waiting for programs, proved from
+   the rows' contracts alone, so this proves the one module for both
+   targets. process_run_test runs it.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Fs.pia
+// RUN: FileCheck %s < %S/../../lib/Pia/Sys/process.goals
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Process.pia
+// RUN: FileCheck --check-prefix=IFACE %s < %t/Pia.Sys.Process.Process.piai
+// RUN: not piac --verify --iface-path=%t %S/Inputs/process_misuse.pia 2>&1 | FileCheck --check-prefix=MISUSE %s
+*)
+
+(* Every goal is proved, with no warning.
+// CHECK-NOT: warning
+// CHECK-NOT: failed
+// CHECK: 49 proved, 0 failed, 0 skipped
+*)
+
+(* A process is waited for exactly once, and only `start` makes one.
+// IFACE: let process = type { pid : i32 } @linear @sealed
+// IFACE: let wait : (p : moved process)
+*)
+
+(* What Inputs/process_misuse.pia does is refused.
+// MISUSE-DAG: Pia.Sys.Process.process is sealed
+// MISUSE-DAG: 'p' has the @linear type Pia.Sys.Process.process, so it must be consumed on every path
+*)

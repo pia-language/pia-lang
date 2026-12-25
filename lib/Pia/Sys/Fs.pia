@@ -1,4 +1,4 @@
-(* Pia.Sys.Fs: files, over the trusted rows of Pia.Sys.Posix (ADR 0023,
+(* Pia.Sys.Fs: files and folders, over the trusted rows of Pia.Sys.Posix (ADR 0023,
    ADR 0057). Written once for both targets: the errno values and open
    flags are Posix's opaque constants, so nothing here depends on Linux's
    or Darwin's numbers, and every goal is proved from the rows' contracts.
@@ -7,8 +7,10 @@
    @linear, so a program that forgets to close one does not compile, and
    one that closes it twice is a use after a move.
 
-   Not here yet: hiding `raw` from importers (an interface cannot make a
-   record's fields private yet), `fstat`, and seeking. *)
+   A `folder` is @sealed too, because its handle is an address that C reads
+   through: only `open_folder` makes one.
+
+   Not here yet: `fstat` and seeking. *)
 module Pia.Sys.Fs : Fs
 
 import Pia.Sys.Posix.Posix
@@ -19,6 +21,8 @@ interface Fs = sig
   let errno = type
     | Again | BadFd | Interrupted | Invalid | IoError | NoSpace | NoEntry
     | Denied | Exists | IsDir | NotDir | TooMany | Broken | Other of i32
+  (** What the errno value e means. *)
+  let decode : (e : i32) -> errno
   (** An open file descriptor, which must be closed exactly once. *)
   let file = type { raw : i32 } @linear
   (** Opens a file to read. The path ends in a NUL. *)
@@ -38,6 +42,40 @@ interface Fs = sig
   (** Closes f. It is closed even when this fails, as close(2) says, so
       it must not be closed again. *)
   let close : (f : moved file) -> result unit errno
+  (** Makes a folder with the permission bits mode (before the umask). The
+      path ends in a NUL, here and below. *)
+  let make_folder : (path : [u8]) -> (mode : int{0..4095}) -> result unit errno
+    requires len path >= 1 && path.[len path - 1] = 0
+  (** Removes a folder, which must be empty. *)
+  let remove_folder : (path : [u8]) -> result unit errno
+    requires len path >= 1 && path.[len path - 1] = 0
+  (** Removes a file. *)
+  let remove : (path : [u8]) -> result unit errno
+    requires len path >= 1 && path.[len path - 1] = 0
+  (** Renames a file or a folder in one step, over a file already at `new`,
+      so that whoever opens `new` sees the old file or the new one whole. *)
+  let rename : (from : [u8]) -> (new : [u8]) -> result unit errno
+    requires len from >= 1 && from.[len from - 1] = 0
+    requires len new >= 1 && new.[len new - 1] = 0
+  (** An open folder, which must be closed exactly once. Only this module
+      makes one, so its handle is always the system's. *)
+  let folder = type { raw : usize } @linear @sealed
+  (** Whether d is open, which every folder from open_folder is until it is
+      closed. *)
+  let spec reading : (d : folder) -> bool
+  (** Opens a folder to read its entries' names. *)
+  let open_folder : (path : [u8]) -> result folder errno
+    requires len path >= 1 && path.[len path - 1] = 0
+    ensures (match result with | Ok d -> reading d | Err _ -> true)
+  (** Copies the next entry's name to the start of name, with no NUL, and
+      gives its length, or 0 after the last entry. The entries come in no
+      order, and `.` and `..` are left out. *)
+  let next_entry : (d : folder) -> (name : out mutable [u8]) -> result usize errno
+    requires reading d && len name >= 1024
+    ensures (match result with | Ok n -> n <= len name | Err _ -> true)
+  (** Closes d. *)
+  let close_folder : (d : moved folder) -> result unit errno
+    requires reading d
 end
 
 let errno = type
@@ -119,3 +157,75 @@ let close (f : moved file) : result unit errno =
   | { raw } ->
     if Pia.Sys.Posix.close raw = 0 then Ok ()
     else Err (decode Pia.Sys.Posix.errno)
+
+let finished (r : i32) : result unit errno =
+  if r = 0 then Ok () else Err (decode Pia.Sys.Posix.errno)
+
+let make_folder (path : [u8]) (mode : int{0..4095}) : result unit errno
+= finished (Pia.Sys.Posix.mkdir path mode)
+
+let remove_folder (path : [u8]) : result unit errno
+= finished (Pia.Sys.Posix.rmdir path)
+
+let remove (path : [u8]) : result unit errno
+= finished (Pia.Sys.Posix.unlink path)
+
+let rename (from : [u8]) (new : [u8]) : result unit errno
+= finished (Pia.Sys.Posix.rename from new)
+
+let folder = type { raw : usize } @linear @sealed
+
+let spec reading (d : folder) : bool = Pia.Sys.Posix.folder_open d.raw
+
+let open_folder (path : [u8]) : result folder errno
+= let h = Pia.Sys.Posix.opendir path in
+  if h = 0 then Err (decode Pia.Sys.Posix.errno) else Ok { raw = h }
+
+(* Copies the bytes of entry from its name to the NUL that ends it, at most
+   as many as name holds, and gives how many there were. *)
+let copy_name (entry : [u8]) (name : out mutable [u8]) : usize
+  requires len entry = 1056 && len name >= 1024
+  ensures len name = old (len name) && result <= len name
+= let from = Pia.Sys.Posix.dirent_d_name_offset in
+  let n : mutable usize = 0 in
+  while n < 992 && entry.[from + n] <> 0
+    invariant n <= 992 && len name = old (len name)
+    decreases 992 - n
+  do
+    name.[n] <- entry.[from + n];
+    n <- n + 1
+  done;
+  n
+
+(* `.` or `..`, or no name at all. *)
+let is_dots (name : [u8]) (n : usize) : bool
+  requires len name >= 1024
+= n = 0 || (n = 1 && name.[0] = 46) || (n = 2 && name.[0] = 46 && name.[1] = 46)
+
+let next_entry (d : folder) (name : out mutable [u8]) : result usize errno
+= let entry : mutable [u64; 132] = zeros in
+  let found : mutable [u64; 1] = [0] in
+  let n : mutable usize = 0 in
+  let code : mutable i32 = 0 in
+  let more : mutable bool = true in
+  let left : mutable u32 = 4294967295 in
+  (* A folder has one `.` and one `..`, so this passes over two at most;
+     the count is what proves that it ends. *)
+  while more && left > 0
+    invariant n <= len name && len name = old (len name)
+    decreases left
+  do
+    left <- left - 1;
+    code <- Pia.Sys.Posix.readdir_r d.raw entry found;
+    if code <> 0 || found.[0] = 0 then (n <- 0; more <- false)
+    else (
+      let bytes : [u8] = cast entry.[0 .. 132] in
+      (* A cast says that it may be empty, for memory that is not aligned. *)
+      n <- (if len bytes = 1056 then copy_name bytes name else 0);
+      more <- is_dots name n)
+  done;
+  if code <> 0 then Err (decode code) else if more then Err IoError else Ok n
+
+let close_folder (d : moved folder) : result unit errno =
+  match d with
+  | { raw } -> finished (Pia.Sys.Posix.closedir raw)
