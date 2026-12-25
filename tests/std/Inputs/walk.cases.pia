@@ -1,0 +1,5 @@
+(* Rows that broke a property of walk.pia, one call to a line. `piac --test
+   --cases=DIR` wrote them and checks each one on every build; add your own the
+   same way. *)
+Stack_walk [Stack_push 0; Stack_push 0; Stack_push 0; Stack_push 1; Stack_top]
+Conn_walk [Conn_dial; Conn_hang; Conn_hang; Conn_recycle]

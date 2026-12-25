@@ -1,0 +1,46 @@
+(* The locals a loop carries with `piac -g`: each field of a record has its
+   place in the local, and a local that starts as another one keeps its own
+   name.
+// RUN: piac --emit=llvm --no-lint -g -O0 %s | FileCheck %s
+*)
+let pt = type { x : u32; y : u32 }
+
+let swap (n : u32) (from : u32) : u32
+= let p : mutable pt = { x = 1; y = 2 } in
+  let k : mutable u32 = from % 4 in
+  while k < n
+    decreases n - k
+  do
+    p <- { x = p.y; y = p.x };
+    k <- k + 1
+  done;
+  p.x
+
+(* CHECK-LABEL: define internal i32 @swap(
+// CHECK: [[P:%[0-9]+]] = alloca [8 x i8]
+// CHECK-NEXT: #dbg_declare(ptr [[P]], [[PV:![0-9]+]],
+// CHECK: [[X:%[0-9]+]] = phi i32 [ {{.*}} ], [ 1, %{{[0-9]+}} ]
+// CHECK: [[Y:%[0-9]+]] = phi i32 [ {{.*}} ], [ 2, %{{[0-9]+}} ]
+// CHECK-DAG: store i32 [[X]], ptr [[P]]
+// CHECK-DAG: [[PY:%[0-9]+]] = getelementptr i8, ptr [[P]], i32 4
+// CHECK-DAG: store i32 [[Y]], ptr [[PY]]
+*)
+let later (n : u32) : u32
+= let first = n % 7 in
+  let m : mutable u32 = first in
+  while m < n
+    decreases n - m
+  do
+    m <- m + 1
+  done;
+  m +| first
+
+(* CHECK-LABEL: define internal i32 @later(
+// CHECK-DAG: #dbg_declare(ptr [[M:%[0-9]+]], [[MV:![0-9]+]],
+// CHECK-DAG: #dbg_declare(ptr [[F:%[0-9]+]], [[FV:![0-9]+]],
+// CHECK: [[MN:%[0-9]+]] = phi i32
+// CHECK-NEXT: store i32 [[MN]], ptr [[M]]
+// CHECK-DAG: [[PV]] = !DILocalVariable(name: "p",
+// CHECK-DAG: [[MV]] = !DILocalVariable(name: "m",
+// CHECK-DAG: [[FV]] = !DILocalVariable(name: "first",
+*)

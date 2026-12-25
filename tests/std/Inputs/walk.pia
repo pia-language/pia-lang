@@ -1,0 +1,107 @@
+(* Walks (ADR 0101, section 5): `G.walk T ops abs` calls a type's operations
+   in random orders beside the reference model of the theory T, and checks
+   that they agree. walk_test runs them against walk.c. *)
+@trusted
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb
+import Pia.Test.Gen.Gen as G
+
+\ A stack in C, which loses the fourth value pushed. Its state holds the
+\ theory's, so the walk needs no abstraction: the contracts say it.
+let theory Stack = sig
+  let sort stack
+  let spec empty : stack
+  let spec size : (s : stack) -> int
+  let spec top : (s : stack) -> u32
+  let spec push : (s : stack) -> (v : u32) -> stack
+  let axiom empty_size ensures size empty = 0
+  let axiom push_size (s : stack) (v : u32) ensures size (push s v) = size s + 1
+  let axiom push_top (s : stack) (v : u32) ensures top (push s v) = v
+end
+let summary = type { n : int; last : u32 }
+let model counts : Stack @reference = struct
+  let sort stack = summary
+  let spec empty : summary = { n = 0; last = 0 }
+  let spec size (s : summary) : int = s.n
+  let spec top (s : summary) : u32 = s.last
+  let spec push (s : summary) (v : u32) : summary = { n = s.n + 1; last = v }
+end
+let cstack = type { h : u32; spec view : Stack.stack }
+let new_ () : u32 = extern "cs_new"
+let push_ (h : u32) (v : u32) : unit = extern "cs_push"
+let size_ (h : u32) : usize = extern "cs_size"
+let top_ (h : u32) : u32 = extern "cs_top"
+let c_new () : cstack
+  ensures result.view = Stack.empty
+= { h = unsafe new_; view = Stack.empty }
+let c_push (s : inout mutable cstack) (v : u32) : unit
+  requires Stack.size s.view < 5
+  ensures s.view = Stack.push (old s.view) v
+= unsafe push_ s.h v; s.view <- Stack.push s.view v
+let c_size (s : cstack) : usize
+  ensures result = Stack.size s.view
+= let r = unsafe size_ s.h in (assume r = Stack.size s.view; r)
+let c_top (s : cstack) : u32
+  requires Stack.size s.view > 0
+  ensures result = Stack.top s.view
+= let r = unsafe top_ s.h in (assume r = Stack.top s.view; r)
+@test G.walk Stack
+  [ G.operation "empty" c_new; G.operation "push" c_push; G.operation "size" c_size; G.operation "top" c_top ] ()
+
+\ Operations with arguments, a maker and a step that can fail (a failed
+\ step leaves the model where it was), one giving a result of its own, and
+\ one that no walk may call, which is a warning.
+let theory Bank = sig
+  let sort bank
+  let spec opened : (cap : u32) -> (seed : u8) -> bank
+  let spec total : (b : bank) -> int
+  let spec put : (b : bank) -> (who : u8) -> (n : u32) -> bank
+  let spec last : (b : bank) -> u8
+  let spec reset : (b : bank) -> bank
+  let axiom opened_total (cap : u32) (seed : u8) ensures total (opened cap seed) = 0
+  let axiom put_total (b : bank) (who : u8) (n : u32) ensures total (put b who n) = total b + n
+  let axiom put_last (b : bank) (who : u8) (n : u32) ensures last (put b who n) = who
+  let axiom reset_total (b : bank) ensures total (reset b) = 0
+end
+let book = type { sum : int; who : u8 }
+let model books : Bank @reference = struct
+  let sort bank = book
+  let spec opened (cap : u32) (seed : u8) : book = { sum = 0; who = seed }
+  let spec total (b : book) : int = b.sum
+  let spec last (b : book) : u8 = b.who
+  let spec put (b : book) (who : u8) (n : u32) : book = { sum = b.sum + n; who = who }
+  let spec reset (b : book) : book = { sum = 0; who = b.who }
+end
+let full = type | Full
+let account = type { sum : u64; who : u8; cap : u32 }
+let open_ (cap : u32) (seed : u8) : result account full
+  requires cap > 0
+= if cap = 77 then Err Full else Ok { sum = 0; who = seed; cap = cap }
+let deposit (who : u8) (a : inout mutable account) (n : u32) : result u8 full
+= if n > a.cap || a.sum > 1000000000 then Err Full else (let was = a.who in a.sum <- a.sum + n; a.who <- who; Ok was)
+let balance (a : account) : u64 = a.sum
+let cleared (a : account) : account = { sum = 0; who = a.who; cap = a.cap }
+let never (a : account) : u8 requires a.sum = 12345678 = a.who
+let spec abs (a : account) : book = { sum = a.sum; who = a.who }
+@test G.walk Bank
+  [ G.operation "opened" open_; G.operation_giving "put" deposit "last"; G.operation "total" balance;
+    G.operation "reset" cleared; G.operation "last" never ] abs
+
+\ A machine's transitions are walked first, then the pairs of them.
+\ Recycling goes back to the wrong state, four calls in, and nothing here
+\ makes the reset. The socket is linear, so the walk is told how to end one.
+let phase = type | Idle | Open | Half | Closed
+let theory Conn = machine "conn" phase Idle
+  [ edge Idle "dial" Open; edge Open "hang" Half; edge Half "hang" Closed; edge Open "send" Open; edge Half "reset" Idle; edge Closed "recycle" Idle ]
+let sock = type { st : u8 } @linear
+let make () : sock = { st = 0 }
+let dial (s : inout mutable sock) : unit requires s.st = 0 = s.st <- 1
+let hang (s : inout mutable sock) : unit requires s.st = 1 || s.st = 2 = s.st <- s.st + 1
+let send (s : inout mutable sock) : unit requires s.st = 1 = ()
+let recycle (s : inout mutable sock) : unit requires s.st = 3 = s.st <- 1
+let see (s : sock) : phase = if s.st = 0 then Idle else if s.st = 1 then Open else if s.st = 2 then Half else Closed
+let finish (s : moved sock) : unit = let { st } = s in ()
+@test G.walk_with Conn
+  [ G.operation "start" make; G.operation "dial" dial; G.operation "hang" hang; G.operation "send" send;
+    G.operation "recycle" recycle; G.operation "at" see ] see [ G.closing finish ]

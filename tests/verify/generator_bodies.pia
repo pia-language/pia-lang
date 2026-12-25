@@ -1,0 +1,172 @@
+(* A generator is proved by one walk of its whole body, against the sequence
+   it yields: `result` in its `ensures`, `yielded` in its invariants (#77).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let point = type { x : u32; y : u32 }
+
+let count_up (n : u64) : gen u64
+  requires n <= 1'000
+  ensures len result = n && forall (k in 0 .. n). result.[k] = k + 7
+= for i in 0 .. n
+    invariant len yielded = i && forall (k in 0 .. i). yielded.[k] = k + 7
+  do yield i + 7 done
+
+let nonzero (xs : [u32]) : gen u32
+  ensures len result <= len xs
+  ensures forall (k in 0 .. len result). result.[k] > 0
+= for i in 0 .. len xs
+    invariant len yielded <= i
+    invariant forall (k in 0 .. len yielded). yielded.[k] > 0
+  do if xs.[i] > 0 then yield xs.[i] else () done
+
+let points (n : u32) : gen point
+  ensures len result = 1 && result.[0].x = n && result.[0].y = 2
+= yield { x = n; y = 2 }
+
+let none (n : u32) : gen u32
+  ensures len result = 0
+= ()
+
+(* False claims are refused: nothing about the sequence is assumed. *)
+let too_many (n : u32) : gen u32
+  ensures len result = 1
+= yield n; yield n
+
+let false_claim (n : u32) : gen u32
+  ensures 1 = 2
+= yield n
+
+let misread (n : u32) : gen u32
+= yield n; assert yielded.[0] = n; yield 3; assert yielded.[0] = 3
+
+(* What the yielded value does keeps its own goals. *)
+let bad_load (xs : [u64]) : gen u64
+= yield xs.[7]
+
+let bad_store (n : u64) : gen u64
+= let t : mutable [u64; 4] = [n; n; n; n] in yield (t.[n] <- 1; 3)
+
+(* Expected report, in order.
+// CHECK: generator_bodies.pia:12:5: proved: the loop invariant holds on entry [smt]
+// CHECK: generator_bodies.pia:13:14: proved: '+' does not overflow usize [presburger]
+// CHECK: generator_bodies.pia:13:6: proved: the number of values yielded fits in usize [presburger]
+// CHECK: generator_bodies.pia:12:5: proved: the loop invariant holds after each iteration [smt]
+// CHECK: generator_bodies.pia:10:3: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:19:5: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_bodies.pia:20:5: proved: the loop invariant holds on entry [smt]
+// CHECK: generator_bodies.pia:21:9: proved: the index is within bounds [presburger]
+// CHECK: generator_bodies.pia:21:31: proved: the index is within bounds [presburger]
+// CHECK: generator_bodies.pia:21:25: proved: the number of values yielded fits in usize [presburger]
+// CHECK: generator_bodies.pia:19:5: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_bodies.pia:20:5: proved: the loop invariant holds after each iteration [smt]
+// CHECK: generator_bodies.pia:16:3: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:17:3: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:25:3: proved: the number of values yielded fits in usize [intervals]
+// CHECK: generator_bodies.pia:24:3: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:28:3: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:34:3: proved: the number of values yielded fits in usize [intervals]
+// CHECK: generator_bodies.pia:34:12: proved: the number of values yielded fits in usize [intervals]
+// CHECK: generator_bodies.pia:33:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: n = {{-?[0-9]+}}, len yielded = {{-?[0-9]+}}
+// CHECK: generator_bodies.pia:38:3: proved: the number of values yielded fits in usize [intervals]
+// CHECK: generator_bodies.pia:37:3: failed: the postcondition holds
+// CHECK-NEXT: counterexample: n = {{-?[0-9]+}}, len yielded = {{-?[0-9]+}}
+// CHECK: generator_bodies.pia:41:3: proved: the number of values yielded fits in usize [intervals]
+// CHECK: generator_bodies.pia:41:12: proved: the assertion holds [smt]
+// CHECK: generator_bodies.pia:41:36: proved: the number of values yielded fits in usize [intervals]
+// CHECK: generator_bodies.pia:41:45: failed: the assertion holds
+// CHECK-NEXT: counterexample: n = {{-?[0-9]+}}, len yielded = {{-?[0-9]+}}
+// CHECK: generator_bodies.pia:45:9: failed: the index is within bounds
+// CHECK-NEXT: counterexample: len xs = {{-?[0-9]+}}, len yielded = {{-?[0-9]+}}, index = {{-?[0-9]+}}, length = {{-?[0-9]+}}
+// CHECK: generator_bodies.pia:45:3: proved: the number of values yielded fits in usize [intervals]
+// CHECK: generator_bodies.pia:48:31: proved: the index is within bounds [intervals]
+// CHECK: generator_bodies.pia:48:34: proved: the index is within bounds [intervals]
+// CHECK: generator_bodies.pia:48:37: proved: the index is within bounds [intervals]
+// CHECK: generator_bodies.pia:48:40: proved: the index is within bounds [intervals]
+// CHECK: generator_bodies.pia:48:53: failed: the index is within bounds
+// CHECK-NEXT: counterexample: n = {{-?[0-9]+}}, len yielded = {{-?[0-9]+}}, index = {{-?[0-9]+}}, length = {{-?[0-9]+}}
+// CHECK: generator_bodies.pia:48:46: proved: the number of values yielded fits in usize [intervals]
+// CHECK: generator_bodies.pia:8:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:8:1: proved: the precondition of 'more(count_up'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:8:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:8:1: proved: the precondition of 'more(count_up'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:8:1: proved: the precondition of 'count_up'next' holds [presburger]
+// CHECK: generator_bodies.pia:8:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:8:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:8:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:8:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:15:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:15:1: proved: the precondition of 'more(nonzero'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:15:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:15:1: proved: the precondition of 'more(nonzero'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:15:1: proved: the precondition of 'nonzero'next' holds [presburger]
+// CHECK: generator_bodies.pia:15:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:15:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:15:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:15:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:23:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:23:1: proved: the precondition of 'more(points'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:23:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:23:1: proved: the precondition of 'more(points'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:23:1: proved: the precondition of 'points'next' holds [presburger]
+// CHECK: generator_bodies.pia:23:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:23:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:23:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:23:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:27:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:27:1: proved: the precondition of 'more(none'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:27:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:27:1: proved: the precondition of 'more(none'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:27:1: proved: the precondition of 'none'next' holds [presburger]
+// CHECK: generator_bodies.pia:27:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:27:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:27:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:27:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:32:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:32:1: proved: the precondition of 'more(too_many'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:32:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:32:1: proved: the precondition of 'more(too_many'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:32:1: proved: the precondition of 'too_many'next' holds [presburger]
+// CHECK: generator_bodies.pia:32:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:32:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:32:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:32:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:36:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:36:1: proved: the precondition of 'more(false_claim'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:36:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:36:1: proved: the precondition of 'more(false_claim'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:36:1: proved: the precondition of 'false_claim'next' holds [presburger]
+// CHECK: generator_bodies.pia:36:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:36:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:36:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:36:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:40:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:40:1: proved: the precondition of 'more(misread'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:40:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:40:1: proved: the precondition of 'more(misread'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:40:1: proved: the precondition of 'misread'next' holds [presburger]
+// CHECK: generator_bodies.pia:40:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:40:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:40:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:40:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:44:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:44:1: proved: the precondition of 'more(bad_load'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:44:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:44:1: proved: the precondition of 'more(bad_load'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:44:1: proved: the precondition of 'bad_load'next' holds [presburger]
+// CHECK: generator_bodies.pia:44:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:44:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:44:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:44:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:47:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:47:1: proved: the precondition of 'more(bad_store'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:47:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:47:1: proved: the precondition of 'more(bad_store'gen)' holds [presburger]
+// CHECK: generator_bodies.pia:47:1: proved: the precondition of 'bad_store'next' holds [presburger]
+// CHECK: generator_bodies.pia:47:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:47:1: proved: the postcondition holds [smt]
+// CHECK: generator_bodies.pia:47:1: proved: the postcondition holds [presburger]
+// CHECK: generator_bodies.pia:47:1: proved: the postcondition holds [presburger]
+// CHECK: 110 proved, 5 failed, 0 skipped
+*)

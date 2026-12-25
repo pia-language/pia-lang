@@ -1,0 +1,72 @@
+(* What `piac -g` says of a generator's frame (#77): its state by the line
+   of the `yield` it is stopped at, its parameters, and the locals each
+   `yield` keeps, with a record's fields and generic instances. The two
+   locals that are one value, `was` and `p`, share a union.
+// RUN: piac --emit=llvm --no-lint -g -O0 %s | FileCheck %s
+*)
+let pt = type { x : u32; y : u32 }
+let shape = type | Dot of pt | Empty
+let metres = type u32
+
+let walk (n : int{0..100}) : gen pt
+  ensures len result = 2 * n
+= let p : mutable pt = { x = 1; y = 2 } in
+  let s : mutable shape = Empty in
+  let m : mutable metres = metres 3 in
+  for i in 0 .. n
+    invariant len yielded = 2 * i
+  do
+    let was = p in
+    p <- { x = was.y; y = was.x };
+    yield p; yield was;
+    s <- Dot was;
+    m <- metres (i % 100);
+    p <- (match s with | Dot q -> { x = q.x; y = u32 m } | Empty -> p)
+  done
+
+let tick (t : type) (x : t) : gen t = yield x; yield x
+
+let main () : i32 =
+  let sum : mutable u32 = 0 in
+  for q in walk 3 do
+    sum <- sum +| q.x
+  done;
+  for (i, b) in tick true |> enumerate do
+    sum <- sum +| (if b then 1 else 0)
+  done;
+  if sum > 0 then 0 else 1
+
+(* The states, and the frame as they read it.
+// CHECK-DAG: [[STATE:![0-9]+]] = distinct !DICompositeType(tag: DW_TAG_enumeration_type, name: "walk'gen.state", {{.*}}size: 32, elements: [[STATES:![0-9]+]])
+// CHECK-DAG: [[STATES]] = !{[[ENDED:![0-9]+]], [[AT1:![0-9]+]], [[AT2:![0-9]+]]}
+// CHECK-DAG: [[ENDED]] = !DIEnumerator(name: "ended", value: 0, isUnsigned: true)
+// CHECK-DAG: [[AT1]] = !DIEnumerator(name: "line_21", value: 1, isUnsigned: true)
+// CHECK-DAG: [[AT2]] = !DIEnumerator(name: "line_21_col_14", value: 2, isUnsigned: true)
+// CHECK-DAG: [[WALK:![0-9]+]] = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "walk'gen", size: 320, elements: [[WF:![0-9]+]])
+// CHECK-DAG: [[WF]] = !{[[WSTATE:![0-9]+]], [[WITEM:![0-9]+]], [[WPARAMS:![0-9]+]], [[WLOCALS:![0-9]+]]}
+// CHECK-DAG: [[WSTATE]] = !DIDerivedType(tag: DW_TAG_member, name: "state", baseType: [[STATE]], size: 32)
+// CHECK-DAG: [[WITEM]] = !DIDerivedType(tag: DW_TAG_member, name: "item", baseType: {{![0-9]+}}, size: 64, offset: 32)
+// CHECK-DAG: [[WPARAMS]] = !DIDerivedType(tag: DW_TAG_member, name: "params", baseType: {{![0-9]+}}, size: 8, offset: 96)
+// CHECK-DAG: [[WLOCALS]] = !DIDerivedType(tag: DW_TAG_member, name: "locals", baseType: [[LOCALS:![0-9]+]], size: 136, offset: 128)
+// What each `yield` keeps. `s` and `m` are written before they are read
+// again, so they are not kept.
+// CHECK-DAG: [[LOCALS]] = distinct !DICompositeType(tag: DW_TAG_union_type, name: "walk'gen.locals", size: 136, elements: [[PLACES:![0-9]+]])
+// CHECK-DAG: [[PLACES]] = !{[[P1:![0-9]+]], [[P2:![0-9]+]]}
+// CHECK-DAG: [[P1]] = !DIDerivedType(tag: DW_TAG_member, name: "line_21", baseType: [[L1:![0-9]+]], size: 136)
+// CHECK-DAG: [[L1]] = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "walk'gen.line_21", size: 136, elements: [[LF:![0-9]+]])
+// CHECK-DAG: [[LF]] = !{[[SAME:![0-9]+]], [[I:![0-9]+]]}
+// CHECK-DAG: [[I]] = !DIDerivedType(tag: DW_TAG_member, name: "i", baseType: {{![0-9]+}}, size: 8, offset: 128)
+// CHECK-DAG: [[SAME]] = !DIDerivedType(tag: DW_TAG_member, baseType: [[UNION:![0-9]+]], size: 64, offset: 64)
+// CHECK-DAG: [[UNION]] = distinct !DICompositeType(tag: DW_TAG_union_type, size: 64, elements: [[UF:![0-9]+]])
+// CHECK-DAG: [[UF]] = !{[[WAS:![0-9]+]], [[P:![0-9]+]]}
+// CHECK-DAG: [[WAS]] = !DIDerivedType(tag: DW_TAG_member, name: "was", baseType: {{![0-9]+}}, size: 64)
+// CHECK-DAG: [[P]] = !DIDerivedType(tag: DW_TAG_member, name: "p", baseType: {{![0-9]+}}, size: 64)
+// A generic one is a type for each instance.
+// CHECK-DAG: [[TICK:![0-9]+]] = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "tick'gen<bool>", size: 64,
+// The copies that the loops walk, and the body as a function.
+// CHECK-DAG: !DILocalVariable(name: "q$gen", {{.*}}type: [[WALK]])
+// CHECK-DAG: !DILocalVariable(name: "walk$gen", {{.*}}type: [[TICK]])
+// CHECK-DAG: [[BODY:![0-9]+]] = distinct !DISubprogram(name: "walk.body",
+// CHECK-DAG: !DILocalVariable(name: "was", scope: [[BODY]],
+// CHECK-DAG: !DILocalVariable(name: "i", scope: [[BODY]],
+*)

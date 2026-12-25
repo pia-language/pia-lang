@@ -1,0 +1,27 @@
+(* A generator may only compute (#77): two copies of its frame, stepped
+   apart, must yield the same values, so it reaches no foreign function,
+   threadsafe or not, and no code that piac cannot see.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let roll () : i32
+  ensures true
+= extern "rand"
+let absolute (n : i32) : i32 @threadsafe
+  ensures true
+= extern "abs"
+let wrapped (n : i32) : i32 = absolute n
+
+(* CHECK-DAG: generator_calls_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: a generator cannot reach 'roll', which may answer differently each time, since two copies of a generator must yield the same values; call it first and pass what it gave
+*)
+let dice (n : u32) : gen i32 = yield 1; let k = roll () in yield k
+
+(* CHECK-DAG: generator_calls_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: a generator cannot reach 'absolute'
+*)
+let far (n : i32) : gen i32 = yield 1; yield wrapped n
+
+let step_fn = type (x : i32) -> i32
+
+(* CHECK-DAG: generator_calls_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: a generator cannot call through a function reference or a box
+*)
+let by_ref (f : step_fn) : gen i32 = yield 1; yield f 2

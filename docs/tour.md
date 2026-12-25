@@ -1722,6 +1722,92 @@ let chosen (y : u8) (pick : bool) : u8 requires y < 100 ensures result > y =
 
 A stored reference takes integers, bools, floats, and fixed arrays and slices of them, and returns a scalar or unit, for now. At the C boundary a reference of a distinct arrow type is a C function pointer: an `extern` can take one, so C calls back into Pia, or return one of C's, and an `@abi(c)` export can take one ([codegen](codegen.md#foreign-functions)). What C does with it is trusted and listed by `--trust-report`. An `option` of a reference is one address, `NULL` for `None`, which an export and an `extern` alike take and return ([codegen](codegen.md#c-abi)). A fixed array parameter is a pointer to its first element there, so `qsort` can call a Pia comparator, and a slice parameter is that pointer and its length. Copies of a mutable reference into a local come later.
 
+## Generators
+
+A generator is a function that gives a sequence of values, one at a time ([ADR 0027](adr/0027-coroutines-and-race-freedom.md)). Its result type is `gen t`, and `yield e` in its body gives the next value and stops there until the next one is asked for. Its contract speaks of the whole sequence as if it were a slice: `len result` is how many values it gives, and `result.[k]` is the value at position `k`:
+
+<!-- example: squares.pia -->
+```ocaml
+let squares (n : int{0..1000}) : gen u64
+  ensures len result = n
+  ensures forall (k in 0 .. n). result.[k] = k * k
+= for i in 0 .. n
+    invariant len yielded = i
+    invariant forall (k in 0 .. i). yielded.[k] = k * k
+  do yield i * i done
+
+let nonzero (xs : [u8]) : gen u8
+  ensures len result <= len xs
+  ensures forall (k in 0 .. len result). result.[k] > 0
+= for i in 0 .. len xs
+    invariant len yielded <= i
+    invariant forall (k in 0 .. len yielded). yielded.[k] > 0
+  do if xs.[i] > 0 then yield xs.[i] else () done
+
+let checked (n : int{0..1000}) : unit
+= for (i, x) in squares n |> enumerate do assert x = i * i done
+
+let ratios (total : u32) (xs : [u8]) : u32
+= let sum : mutable u32 = 0 in
+  for x in nonzero xs do sum <- sum +| total / x done;
+  sum
+```
+
+In the body, `yielded` is the sequence so far. Only invariants and asserts may read it, since the compiled code keeps no such sequence. A loop that yields says in its invariant how many values it has yielded, because their number must fit in a `usize`. The body is proved once, from start to end, as if nothing stopped it. That proof holds however the generator is run, because a body may only compute and read: it may not write what its caller lent it, use module state, or call C. It must also be proved to end, so a loop with no `decreases` is a goal left open, as it is anywhere else.
+
+A `for` loop walks a generator, and so do the stages and consumers of a [pipeline](#records), such as `take 5`, `filter p`, `enumerate` and `count`. Each value in the walk has what the generator's `ensures` says of it, which is why `total / x` above needs no check for zero. With `import Pia.Range.Laws`, a generator is a `View`, so `zip`, `first`, `any` and the rest of `Pia.Range` take one too, and a view of one can be stored or passed on.
+
+Calling a generator runs its body up to its first `yield` and gives back a plain value, its frame: the parameters, the value it stands at, and the locals the body still needs. The frame never allocates, its size is known when the program is compiled, and a copy of it is a second generator that goes its own way. A frame made from a slice borrows it, so the slice outlives the generator, and writing to the slice ends what is known of the values still to come.
+
+A claim the contract does not support fails in the walk:
+
+<!-- example: countdown.pia -->
+<!-- expect: fail -->
+```ocaml
+let countdown (n : u8) : gen u8
+  ensures len result = n
+= let k : mutable u8 = n in
+  while k > 0
+    invariant len yielded + k = n
+    decreases k
+  do yield k; k <- k - 1 done
+
+let positive (n : u8) : unit
+= for x in countdown n do assert x > 0 done
+```
+
+```console
+$ piac --verify countdown.pia
+countdown.pia:5:5: proved: the loop invariant holds on entry [presburger]
+countdown.pia:7:6: proved: the number of values yielded fits in usize [presburger]
+...
+countdown.pia:10:27: failed: the assertion holds
+  counterexample: n = 8
+...
+25 proved, 1 failed, 0 skipped
+```
+
+`countdown` never yields zero, but its `ensures` only gives the length. Adding `ensures forall (k in 0 .. n). result.[k] = n - k`, with the same fact about `yielded` in the invariant, proves the assert.
+
+A module exports a generator by listing it, `let squares : (n : int{0..1000}) -> gen u64`, with its contract. As with a generic function, the interface carries the body too, so that an importer can lay out the frame, but the proof stays with the module that made it.
+
+A generator may be generic. Its body is proved once, for every type, and each use compiles a frame for its own type:
+
+<!-- example: repeated.pia -->
+```ocaml
+let repeated (t : type) (x : t) (n : int{0..100}) : gen t
+  ensures len result = n && forall (k in 0 .. n). result.[k] = x
+= for i in 0 .. n
+    invariant len yielded = i && forall (k in 0 .. i). yielded.[k] = x
+  do yield x done
+
+let filled (w : f64) (b : bool) : unit
+= for x in repeated w 3 do assert x = w done;
+  for x in repeated b 5 do assert x = b done
+```
+
+A generator may borrow from several slices, and its frame is lent from all of them, so writing any of them ends what its contract says (`tests/verify/generator_two_slices.pia`). It cannot yield a value with a `drop` or a `@linear` one. A coroutine that must suspend inside a function it calls needs a stack of its own, which is [designed](concurrency.md#1-coroutines-on-stacks-of-their-own) but not built.
+
 ## Parallel loops
 
 `spread` is a `for` loop whose iterations run at the same time, on every core ([ADR 0060](adr/0060-spread-v0-ownership-and-runtime.md)). It is proved one iteration at a time, with one more goal at every access to a buffer the body writes: the iteration owns that cell. By default iteration `i` owns cell `i`; `@owns(buf, owner)` says iteration `b` owns the cells `c` with `owner.[c] = b` instead. No two iterations own a cell, so a proved `spread` has no data race:

@@ -530,6 +530,10 @@ NodePtr importedFunction(const Node &val, const std::string &module,
       // safe to call from several tasks (docs/concurrency.md, section 3).
       else if (a->kind == N::Attribute && a->text == "one_task")
         item->flags += " one_task";
+      // `@impure`: it may call a foreign function, whose answer may change
+      // from call to call (ADR 0069).
+      else if (a->kind == N::Attribute && a->text == "impure")
+        item->flags += " impure";
     }
   qualify(*params, module, members, names);
   qualify(*ret, module, members, names);
@@ -647,12 +651,33 @@ bool hofSig(const Node &val) {
   return false;
 }
 
+// Whether a type is `gen t`, a generator's result.
+bool genType(const Node &t) {
+  return t.kind == N::TypeApp && t.kids.size() == 2 &&
+         t.kids[0]->kind == N::TypeName && t.kids[0]->text == "gen";
+}
+
+// Whether a sig entry is a generator, `(n : u32) -> gen u32` (#77). Its
+// frame's size is known only from its body, so importers need the body.
+bool generatorSig(const Node &val) {
+  if (val.kids.empty() || val.kids[0]->kids.size() < 2)
+    return false;
+  const Node *cur = val.kids[0].get();
+  while (cur->kids.size() > 1 && cur->kids[1]->kind == N::ArrowType)
+    cur = cur->kids[1].get();
+  const Node *last = cur->kids[1].get();
+  if (last->kind == N::Annot && last->kids.size() > 1)
+    last = last->kids[1].get();
+  return genType(*last);
+}
+
 // Whether a sig entry is exported with its definition: a concept, a spec
-// function, a generic or higher-order function (ADR 0039), or one marked
-// `@inline`.
+// function, a generic or higher-order function (ADR 0039), a generator, or
+// one marked `@inline`.
 bool inlinedSig(const Node &k) {
-  return k.kind == N::SigVal && (k.flags == "meta" || k.flags == "spec" ||
-                                 genericSig(k) || hofSig(k) || sigInline(k));
+  return k.kind == N::SigVal &&
+         (k.flags == "meta" || k.flags == "spec" || genericSig(k) ||
+          hofSig(k) || generatorSig(k) || sigInline(k));
 }
 
 // A metaprogram, concepts included, is exported with its definition,
@@ -755,9 +780,18 @@ bool hofItem(const Node &item) {
   return false;
 }
 
+// Whether an item is a generator, as generatorSig.
+bool generatorItem(const Node &item) {
+  return item.kind == N::LetItem && item.kids.size() > 3 &&
+         item.kids[1]->kind == N::RetAnnot && !item.kids[1]->kids.empty() &&
+         item.kids[1]->kids[0]->kind == N::Annot &&
+         item.kids[1]->kids[0]->kids.size() > 1 &&
+         genType(*item.kids[1]->kids[0]->kids[1]);
+}
+
 bool inlinedItem(const Node &item) {
-  return genericItem(item) || metaprogramItem(item) || specItem(item) ||
-         viewResultItem(item) || hofItem(item);
+  return generatorItem(item) || genericItem(item) || metaprogramItem(item) ||
+         specItem(item) || viewResultItem(item) || hofItem(item);
 }
 
 // Whether a foreign declaration says calls of it may overlap.
@@ -1173,10 +1207,12 @@ void qualifyNames(Node &n, const ImportNames &names) {
 
 } // namespace
 
-// What trustedContracts looks for (`oneTask` false), or oneTaskFunctions: the
-// two follow the same uses from different functions.
+// What trustedContracts, oneTaskFunctions and impureFunctions look for: they
+// follow the same uses from different functions.
+enum class Seek { Trust, OneTask, Impure };
 static std::map<std::string, std::string> reaching(const Node &resolved,
-                                                   bool oneTask) {
+                                                   Seek seek) {
+  const bool oneTask = seek != Seek::Trust;
   // The theories whose axioms no model proved: a local one with axioms and
   // no `let model`, or an import its interface marks `@trusted`.
   std::set<std::string> theories;
@@ -1242,6 +1278,8 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
   std::map<std::string, std::set<std::string>> operators;
   for (const Node *item : defs) {
     std::string &w = why[keyOf(*item)];
+    if (seek == Seek::Impure && hasWord(item->flags, "impure"))
+      w = cat("'", item->text, "', which its module says is impure");
     if (oneTask && hasWord(item->flags, "one_task"))
       w = cat("'", item->text, "', which its module keeps to one task");
     if (oneTask && w.empty() && sharedStateItem(*item))
@@ -1252,7 +1290,8 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
       const Node &body = *item->kids[3];
       if (body.kind == N::Apply && !body.kids.empty() &&
           body.kids[0]->kind == N::Name && body.kids[0]->text == "extern" &&
-          !(oneTask && (specItem(*item) || threadsafe(*item))))
+          !(oneTask && specItem(*item)) &&
+          !(seek == Seek::OneTask && threadsafe(*item)))
         w = cat("the extern '", item->text, "'");
     }
     // A generic's proof over sorts takes its concepts' laws and
@@ -1577,11 +1616,15 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
 }
 
 std::map<std::string, std::string> trustedContracts(const Node &resolved) {
-  return reaching(resolved, /*oneTask=*/false);
+  return reaching(resolved, Seek::Trust);
 }
 
 std::map<std::string, std::string> oneTaskFunctions(const Node &resolved) {
-  return reaching(resolved, /*oneTask=*/true);
+  return reaching(resolved, Seek::OneTask);
+}
+
+std::map<std::string, std::string> impureFunctions(const Node &resolved) {
+  return reaching(resolved, Seek::Impure);
 }
 
 namespace {
@@ -2088,6 +2131,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                    const std::map<std::string, std::string> *trusted,
                    std::string_view file, const ModuleInit *init,
                    const std::map<std::string, std::string> *oneTask,
+                   const std::map<std::string, std::string> *impure,
                    const std::vector<NodePtr> *generated,
                    const std::map<std::string, StaticEffects> *effects) {
   std::vector<InterfaceArtifact> out;
@@ -2259,7 +2303,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         for (const NodePtr &a : k->kids[1]->kids)
           if (a->kind == N::Attribute &&
               (a->text == "trusted" || a->text == "initialised" ||
-               a->text == "one_task"))
+               a->text == "one_task" || a->text == "impure"))
             diags.error(a->loc, cat("in an interface, write 'let ", k->text,
                                     "' without @", a->text,
                                     "; piac --emit=interface records it"));
@@ -2268,6 +2312,9 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         marks += " @trusted";
       if (oneTask && oneTask->count(k->text))
         marks += " @one_task";
+      // What only one task may call is impure already.
+      else if (impure && impure->count(k->text))
+        marks += " @impure";
       // The modules it needs initialised (ADR 0033), so an importer's init
       // that calls it is ordered after them.
       if (init)

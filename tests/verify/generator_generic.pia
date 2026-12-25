@@ -1,0 +1,225 @@
+(* A generic generator (#77): its body and its contract are proved once,
+   over a stand-in for `t`, and each walk learns what they say at its own
+   type.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let copied (t : type) (xs : [t]) : gen t
+  ensures len result = len xs && forall (k in 0 .. len xs). result.[k] = xs.[k]
+= for i in 0 .. len xs
+    invariant len yielded = i && forall (k in 0 .. i). yielded.[k] = xs.[k]
+  do yield xs.[i] done
+
+(* A value of `t` that the frame keeps from one step to the next. *)
+let twice (t : type) (x : t) (n : int{0..100}) : gen t
+  ensures len result = 2 * n
+= for i in 0 .. n
+    invariant len yielded = 2 * i
+  do let y = x in yield y; yield y done
+
+let zipped (a : type) (b : type) (xs : [a]) (ys : [b]) : gen (a, b)
+  requires len xs = len ys
+  ensures len result = len xs
+= for i in 0 .. len xs
+    invariant len yielded = i
+  do yield (xs.[i], ys.[i]) done
+
+let same_numbers (xs : [u32]) : unit
+= for (i, x) in copied xs |> enumerate do assert x = xs.[i] done
+
+(* From a generic function, at its own `t`. *)
+let first_of (t : type) (xs : [t]) : t
+  requires len xs > 0
+  ensures result = xs.[0]
+= let g = copied xs in item g
+
+let walked (t : type) (xs : [t]) (u : t) : usize
+  requires len xs <= 100
+  ensures result <= 100
+= let n : mutable usize = 0 in
+  for (i, x) in copied xs |> enumerate
+    invariant n <= 100
+  do n <- if i < 100 then i else 100 done;
+  n
+
+(* At a slice: the frame is lent from what `rows` lends. *)
+let total (rows : [[u8]]) : usize
+= let t : mutable usize = 0 in
+  for r in copied rows do t <- t +| len r done;
+  t
+
+let pairs (xs : [u32]) (ys : [bool]) (w : f64) : u32
+  requires len xs = len ys
+= let t : mutable u32 = 0 in
+  for (x, y) in zipped xs ys do t <- if y then t +| x else t done;
+  for x in twice w 3 do t <- if x > 1.0 then t +| 1 else t done;
+  t
+
+(* The frame theory's own names are nobody else's. *)
+let run (n : u32) : u32 = n
+
+(* The contract does not say this. *)
+let too_much (xs : [u32]) : unit
+= for (i, x) in copied xs |> enumerate do assert x = xs.[0] done
+
+(* Expected report, in order.
+// CHECK: generator_generic.pia:9:5: proved: the loop invariant holds on entry [generic]
+// CHECK: generator_generic.pia:10:12: proved: the index is within bounds [generic]
+// CHECK: generator_generic.pia:10:6: proved: the number of values yielded fits in usize [generic]
+// CHECK: generator_generic.pia:9:5: proved: the loop invariant holds after each iteration [generic]
+// CHECK: generator_generic.pia:7:3: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:16:5: proved: the loop invariant holds on entry [generic]
+// CHECK: generator_generic.pia:17:19: proved: the number of values yielded fits in usize [generic]
+// CHECK: generator_generic.pia:17:28: proved: the number of values yielded fits in usize [generic]
+// CHECK: generator_generic.pia:16:5: proved: the loop invariant holds after each iteration [generic]
+// CHECK: generator_generic.pia:14:3: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:23:5: proved: the loop invariant holds on entry [generic]
+// CHECK: generator_generic.pia:24:13: proved: the index is within bounds [generic]
+// CHECK: generator_generic.pia:24:21: proved: the index is within bounds [generic]
+// CHECK: generator_generic.pia:24:6: proved: the number of values yielded fits in usize [generic]
+// CHECK: generator_generic.pia:23:5: proved: the loop invariant holds after each iteration [generic]
+// CHECK: generator_generic.pia:21:3: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:33:24: proved: the precondition of 'item<t>' holds [generic]
+// CHECK: generator_generic.pia:32:3: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:40:5: proved: the loop invariant holds on entry [generic]
+// CHECK: generator_generic.pia:39:3: proved: the loop invariant holds on entry [generic]
+// CHECK: generator_generic.pia:39:3: proved: the loop invariant holds on entry [generic]
+// CHECK: generator_generic.pia:39:3: proved: the loop invariant holds on entry [generic]
+// CHECK: generator_generic.pia:39:3: proved: the loop invariant holds on entry [generic]
+// CHECK: generator_generic.pia:39:3: proved: the loop invariant holds on entry [generic]
+// CHECK: generator_generic.pia:39:3: proved: the precondition of 'more<t>' holds [generic]
+// CHECK: generator_generic.pia:39:3: proved: the precondition of 'item<t>' holds [generic]
+// CHECK: generator_generic.pia:39:3: proved: the precondition of 'step<t>' holds [generic]
+// CHECK: generator_generic.pia:39:3: proved: '+' does not overflow usize [generic]
+// CHECK: generator_generic.pia:40:5: proved: the loop invariant holds after each iteration [generic]
+// CHECK: generator_generic.pia:39:3: proved: the loop invariant holds after each iteration [generic]
+// CHECK: generator_generic.pia:39:3: proved: the loop invariant holds after each iteration [generic]
+// CHECK: generator_generic.pia:39:3: proved: the loop invariant holds after each iteration [generic]
+// CHECK: generator_generic.pia:39:3: proved: the loop invariant holds after each iteration [generic]
+// CHECK: generator_generic.pia:39:3: proved: the loop invariant holds after each iteration [generic]
+// CHECK: generator_generic.pia:39:3: proved: the measure decreases [generic]
+// CHECK: generator_generic.pia:37:3: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:6:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:6:1: proved: the precondition of 'more<t>' holds [generic]
+// CHECK: generator_generic.pia:6:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:6:1: proved: the precondition of 'more<t>' holds [generic]
+// CHECK: generator_generic.pia:6:1: proved: the precondition of 'copied'next<t>' holds [generic]
+// CHECK: generator_generic.pia:6:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:6:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:6:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:6:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:13:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:13:1: proved: the precondition of 'more#2<t>' holds [generic]
+// CHECK: generator_generic.pia:13:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:13:1: proved: the precondition of 'more#2<t>' holds [generic]
+// CHECK: generator_generic.pia:13:1: proved: the precondition of 'twice'next<t>' holds [generic]
+// CHECK: generator_generic.pia:13:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:13:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:13:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:13:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:19:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:19:1: proved: the precondition of 'more#3<a, b>' holds [generic]
+// CHECK: generator_generic.pia:19:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:19:1: proved: the precondition of 'more#3<a, b>' holds [generic]
+// CHECK: generator_generic.pia:19:1: proved: the precondition of 'zipped'next<a, b>' holds [generic]
+// CHECK: generator_generic.pia:19:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:19:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:19:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:19:1: proved: the postcondition holds [generic]
+// CHECK: generator_generic.pia:27:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_generic.pia:27:3: proved: the loop invariant holds on entry [smt]
+// CHECK: generator_generic.pia:27:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_generic.pia:27:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_generic.pia:27:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_generic.pia:27:3: proved: the precondition of 'more<u32>' holds [presburger]
+// CHECK: generator_generic.pia:27:3: proved: the precondition of 'item<u32>' holds [presburger]
+// CHECK: generator_generic.pia:27:43: proved: the assertion holds [smt]
+// CHECK: generator_generic.pia:27:3: proved: the precondition of 'step<u32>' holds [presburger]
+// CHECK: generator_generic.pia:27:3: proved: '+' does not overflow usize [presburger]
+// CHECK: generator_generic.pia:27:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_generic.pia:27:3: proved: the loop invariant holds after each iteration [smt]
+// CHECK: generator_generic.pia:27:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_generic.pia:27:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_generic.pia:27:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_generic.pia:27:3: proved: the measure decreases [presburger]
+// CHECK: generator_generic.pia:47:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_generic.pia:47:3: proved: the loop invariant holds on entry [smt]
+// CHECK: generator_generic.pia:47:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_generic.pia:47:3: proved: the precondition of 'more<[u8]>' holds [presburger]
+// CHECK: generator_generic.pia:47:3: proved: the precondition of 'item<[u8]>' holds [presburger]
+// CHECK: generator_generic.pia:47:3: proved: the precondition of 'step<[u8]>' holds [presburger]
+// CHECK: generator_generic.pia:47:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_generic.pia:47:3: proved: the loop invariant holds after each iteration [smt]
+// CHECK: generator_generic.pia:47:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_generic.pia:47:3: proved: the measure decreases [presburger]
+// CHECK: generator_generic.pia:53:17: proved: the precondition of 'zipped<u32, bool>' holds [presburger]
+// CHECK: generator_generic.pia:53:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_generic.pia:53:3: proved: the loop invariant holds on entry [smt]
+// CHECK: generator_generic.pia:53:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_generic.pia:53:3: proved: the precondition of 'more#3<u32, bool>' holds [presburger]
+// CHECK: generator_generic.pia:53:3: proved: the precondition of 'item#3<u32, bool>' holds [presburger]
+// CHECK: generator_generic.pia:53:3: proved: the precondition of 'step#3<u32, bool>' holds [presburger]
+// CHECK: generator_generic.pia:53:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_generic.pia:53:3: proved: the loop invariant holds after each iteration [smt]
+// CHECK: generator_generic.pia:53:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_generic.pia:53:3: proved: the measure decreases [presburger]
+// CHECK: generator_generic.pia:54:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_generic.pia:54:3: proved: the loop invariant holds on entry [smt]
+// CHECK: generator_generic.pia:54:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_generic.pia:54:3: proved: the precondition of 'more#2<f64>' holds [presburger]
+// CHECK: generator_generic.pia:54:3: proved: the precondition of 'item#2<f64>' holds [presburger]
+// CHECK: generator_generic.pia:54:3: proved: the precondition of 'step#2<f64>' holds [presburger]
+// CHECK: generator_generic.pia:54:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_generic.pia:54:3: proved: the loop invariant holds after each iteration [smt]
+// CHECK: generator_generic.pia:54:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_generic.pia:54:3: proved: the measure decreases [presburger]
+// CHECK: generator_generic.pia:62:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_generic.pia:62:3: proved: the loop invariant holds on entry [smt]
+// CHECK: generator_generic.pia:62:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_generic.pia:62:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_generic.pia:62:3: proved: the loop invariant holds on entry [presburger]
+// CHECK: generator_generic.pia:62:3: proved: the precondition of 'more<u32>' holds [presburger]
+// CHECK: generator_generic.pia:62:3: proved: the precondition of 'item<u32>' holds [presburger]
+// CHECK: generator_generic.pia:62:43: failed: the assertion holds
+// CHECK-NEXT: counterexample: len xs = {{-?[0-9]+}}
+// CHECK: generator_generic.pia:62:3: proved: the precondition of 'step<u32>' holds [presburger]
+// CHECK: generator_generic.pia:62:3: proved: '+' does not overflow usize [presburger]
+// CHECK: generator_generic.pia:62:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_generic.pia:62:3: proved: the loop invariant holds after each iteration [smt]
+// CHECK: generator_generic.pia:62:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_generic.pia:62:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_generic.pia:62:3: proved: the loop invariant holds after each iteration [presburger]
+// CHECK: generator_generic.pia:62:3: proved: the measure decreases [presburger]
+// CHECK: generator_generic.pia:6:1: proved: 'ok<u32>' is an instance of the generic proof of 'ok' [generic]
+// CHECK: generator_generic.pia:6:1: proved: 'same_run<u32>' is an instance of the generic proof of 'same_run' [generic]
+// CHECK: generator_generic.pia:6:1: proved: 'taken<u32>' is an instance of the generic proof of 'taken' [generic]
+// CHECK: generator_generic.pia:6:1: proved: 'left<u32>' is an instance of the generic proof of 'left' [generic]
+// CHECK: generator_generic.pia:6:1: proved: 'more<u32>' is an instance of the generic proof of 'more' [generic]
+// CHECK: generator_generic.pia:6:1: proved: 'item<u32>' is an instance of the generic proof of 'item' [generic]
+// CHECK: generator_generic.pia:6:1: proved: 'step<u32>' is an instance of the generic proof of 'step' [generic]
+// CHECK: generator_generic.pia:6:1: proved: 'ok<[u8]>' is an instance of the generic proof of 'ok' [generic]
+// CHECK: generator_generic.pia:6:1: proved: 'same_run<[u8]>' is an instance of the generic proof of 'same_run' [generic]
+// CHECK: generator_generic.pia:6:1: proved: 'taken<[u8]>' is an instance of the generic proof of 'taken' [generic]
+// CHECK: generator_generic.pia:6:1: proved: 'left<[u8]>' is an instance of the generic proof of 'left' [generic]
+// CHECK: generator_generic.pia:6:1: proved: 'more<[u8]>' is an instance of the generic proof of 'more' [generic]
+// CHECK: generator_generic.pia:6:1: proved: 'item<[u8]>' is an instance of the generic proof of 'item' [generic]
+// CHECK: generator_generic.pia:6:1: proved: 'step<[u8]>' is an instance of the generic proof of 'step' [generic]
+// CHECK: generator_generic.pia:19:1: proved: 'ok#3<u32, bool>' is an instance of the generic proof of 'ok#3' [generic]
+// CHECK: generator_generic.pia:19:1: proved: 'same_run#3<u32, bool>' is an instance of the generic proof of 'same_run#3' [generic]
+// CHECK: generator_generic.pia:19:1: proved: 'taken#3<u32, bool>' is an instance of the generic proof of 'taken#3' [generic]
+// CHECK: generator_generic.pia:19:1: proved: 'left#3<u32, bool>' is an instance of the generic proof of 'left#3' [generic]
+// CHECK: generator_generic.pia:19:1: proved: 'more#3<u32, bool>' is an instance of the generic proof of 'more#3' [generic]
+// CHECK: generator_generic.pia:19:1: proved: 'item#3<u32, bool>' is an instance of the generic proof of 'item#3' [generic]
+// CHECK: generator_generic.pia:19:1: proved: 'step#3<u32, bool>' is an instance of the generic proof of 'step#3' [generic]
+// CHECK: generator_generic.pia:13:1: proved: 'ok#2<f64>' is an instance of the generic proof of 'ok#2' [generic]
+// CHECK: generator_generic.pia:13:1: proved: 'same_run#2<f64>' is an instance of the generic proof of 'same_run#2' [generic]
+// CHECK: generator_generic.pia:13:1: proved: 'taken#2<f64>' is an instance of the generic proof of 'taken#2' [generic]
+// CHECK: generator_generic.pia:13:1: proved: 'left#2<f64>' is an instance of the generic proof of 'left#2' [generic]
+// CHECK: generator_generic.pia:13:1: proved: 'more#2<f64>' is an instance of the generic proof of 'more#2' [generic]
+// CHECK: generator_generic.pia:13:1: proved: 'item#2<f64>' is an instance of the generic proof of 'item#2' [generic]
+// CHECK: generator_generic.pia:13:1: proved: 'step#2<f64>' is an instance of the generic proof of 'step#2' [generic]
+// CHECK: generator_generic.pia:6:1: proved: 'copied'body<u32>' is an instance of the generic proof of 'copied'body' [generic]
+// CHECK: generator_generic.pia:6:1: proved: 'copied'body<[u8]>' is an instance of the generic proof of 'copied'body' [generic]
+// CHECK: generator_generic.pia:19:1: proved: 'zipped'body<u32, bool>' is an instance of the generic proof of 'zipped'body' [generic]
+// CHECK: generator_generic.pia:13:1: proved: 'twice'body<f64>' is an instance of the generic proof of 'twice'body' [generic]
+// CHECK: 157 proved, 1 failed, 0 skipped
+*)

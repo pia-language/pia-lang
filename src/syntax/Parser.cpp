@@ -625,6 +625,15 @@ class Parser {
     if (at(K::With))
       contracts->add(reveal(/*clause=*/true));
 
+    // `yield e` suspends the body of a function that returns `gen t`, and is
+    // a name everywhere else, a function local to that body included (#77).
+    bool outer = generator_;
+    generator_ = returnsGen(*n->kids[1]);
+    struct Leave {
+      bool &now, was;
+      ~Leave() { now = was; }
+    } leave{generator_, outer};
+
     NodePtr body;
     if (hasEmbedAttr(*n->kids[1])) {
       if (bodyless != Bodyless::No)
@@ -668,6 +677,7 @@ class Parser {
     n->add(std::move(body));
 
     if (allowIn && accept(K::In)) {
+      generator_ = outer; // what follows `in` is the outer body's
       n->kind = N::LetIn;
       arrowLetContracts(*n);
       n->add(seq());
@@ -1952,7 +1962,24 @@ class Parser {
     return stmt();
   }
 
+  // Whether a result is written `gen t`.
+  static bool returnsGen(const Node &ret) {
+    return ret.kind == N::RetAnnot && !ret.kids.empty() &&
+           ret.kids[0]->kind == N::Annot && ret.kids[0]->kids.size() > 1 &&
+           ret.kids[0]->kids[1]->kind == N::TypeApp &&
+           ret.kids[0]->kids[1]->kids[0]->kind == N::TypeName &&
+           ret.kids[0]->kids[1]->kids[0]->text == "gen";
+  }
+
   NodePtr lambda(bool elemBody) {
+    bool outer = generator_;
+    generator_ = false; // a lambda is a function of its own
+    NodePtr n = lambdaOf(elemBody);
+    generator_ = outer;
+    return n;
+  }
+
+  NodePtr lambdaOf(bool elemBody) {
     auto n = makeNode(N::Lambda, loc());
     std::vector<std::pair<std::string, NodePtr>> lambdaPatterns;
     take();  // let
@@ -2129,6 +2156,12 @@ class Parser {
     SourceLoc start = loc();
     if (at(K::With))
       return reveal(/*clause=*/false);
+    if (generator_ && at(K::Ident) && text() == "yield") {
+      auto n = makeNode(N::Yield, start);
+      take();
+      n->add(binary(0));
+      return n;
+    }
     switch (kind()) {
       case K::If: {
         take();
@@ -2982,6 +3015,7 @@ class Parser {
   const Node *parenArrow_ = nullptr;
   bool contractMode_ = false;  // parsing a requires/ensures predicate
   bool clauseEnded_ = false;   // the predicate has ended at a body `=`
+  bool generator_ = false;     // in the body of a function returning `gen t`
   bool bitOr_ = false;         // `|` is bitwise or here (binaryInfo)
   bool tolerance_ = false;     // `within` ends the real of a `~=`
   // The patterns of the parameters `params()` just read, by the names it

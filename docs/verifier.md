@@ -448,7 +448,7 @@ let model numbers : Counter @reference = struct
 end
 ```
 
-It changes nothing in a proof, since clients never see a model, and `--trust-report` names it. A theory has at most one. Do not mark a summary model, one that keeps only the bounds the axioms speak of. See `tests/verify/reference_model.pia`.
+It changes nothing in a proof, since clients never see a model, and `--trust-report` names it. The program `piac --test` runs uses it for the theory's functions, and [`G.walk`](meta.md#walks-over-an-api) tests an implementation beside it. A theory has at most one. Do not mark a summary model, one that keeps only the bounds the axioms speak of. See `tests/verify/reference_model.pia`.
 
 **Code that implements a theory** ([ADR 0102](adr/0102-theories-and-models-are-checked-not-trusted.md), section 5). A type whose values stand for a theory's sort says so with `@refines`, which names the sort and the spec function that gives the value each one stands for. Each function that implements one of the theory's is marked `@implements`:
 
@@ -742,7 +742,7 @@ let lemma block_bound (a : Lip.layer) (b : Lip.layer) : unit
 
 **Buffers.** An axiom's parameter may be a buffer of values, `(l : [u8])`, which it quantifies as an array and a length. A call of a theory function passes a buffer the same way, so `Canon.count l k b` names `l`'s contents and length, and the call does not write `l`. A read of the parameter past its length is 0, in the axiom and the model alike, so an axiom cannot claim more of an out-of-range element than the model proves. A query whose axioms quantify over buffers turns off Z3's `auto_config` and model-based quantifier instantiation: with them, a false goal over arrays searched for minutes; without, it fails at once as "the solver gave up" ([theories.md](theories.md#counting-over-a-buffer), tests/verify/theory_buffers.pia). A buffer of buffers is an error, `an axiom's buffer parameters hold values, not buffers`.
 
-**Record results.** A theory function whose result is a record, `let spec g : (x : u32) -> pt`, is one uninterpreted function per field once records are scalarized, so two calls with the same arguments give the same record and `ensures result = th.g x` follows from a callee that promises the same (#1393, tests/verify/theory_record_results.pia). A trigger may name such a term, `@trigger(pick s x)`: the pattern uses one of its fields' functions, which names the same application (#1537, tests/verify/theory_record_triggers.pia).
+**Record results.** A theory function whose result is a record, `let spec g : (x : u32) -> pt`, is one uninterpreted function per field once records are scalarized, so two calls with the same arguments give the same record and `ensures result = th.g x` follows from a callee that promises the same (#1393, tests/verify/theory_record_results.pia). A field that is a slice is two functions, its contents and its length (#1836, tests/verify/spec_slice_record.pia). A trigger may name such a term, `@trigger(pick s x)`: the pattern uses one of its fields' functions, which names the same application (#1537, tests/verify/theory_record_triggers.pia).
 
 **Models.** A model gives each sort of a theory a type and each abstract function a definition:
 

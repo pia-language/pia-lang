@@ -1,0 +1,37 @@
+(* What a generator's body cannot do between its yields (#77).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let held = type { p : u32 }
+let drop (h : moved mutable held) : unit = ()
+
+(* CHECK-DAG: generator_body_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'h' has a drop, so a generator's frame cannot keep it across a 'yield'
+*)
+let holds (n : u32) : gen u32
+= let h : held = { p = n } in yield h.p; yield n
+
+(* CHECK-DAG: generator_body_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: a 'yield' cannot suspend an iteration of a 'spread', whose iterations run at once
+*)
+let split (n : u32) : gen u32
+= spread i in 0 .. 4
+  do yield i done
+
+(* CHECK-DAG: generator_body_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: a generator cannot yield 'held', which has one owner: its frame keeps each value until the next step, and may be copied
+*)
+let owned (n : u32) : gen held = yield { p = n }
+
+(* A slice may be yielded only from what outlives the frame.
+// CHECK-DAG: generator_body_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this generator yields a slice of 'a', which ends when the generator is left
+*)
+let own (n : int{0..10}) : gen [u8]
+= let a : mutable [u8; 4] = [1; 2; 3; 4] in
+  for i in 0 .. n do let v = a.[0 ..] in yield v done
+
+(* A generic one's frame holds what it is given, a slice's loan too.
+// CHECK-DAG: generator_body_errors.pia:[[@LINE+6]]:{{[0-9]+}}: error: this value is borrowed from 'a', so it cannot outlive 'a', whose scope ends here
+*)
+let any (t : type) (x : t) : gen t ensures len result = 1 = yield x
+
+let dead () : [u8]
+= let a : mutable [u8; 4] = [1; 2; 3; 4] in
+  let g = any a.[0 ..] in item g

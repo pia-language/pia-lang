@@ -5,7 +5,7 @@
 // RUN: FileCheck --check-prefix=PIAI %s < %t/Dice.Rolls.piai
 // RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
 // PIAI: let roll : () -> i32 @trusted @one_task
-// PIAI: let safe : () -> i32 @trusted{{$}}
+// PIAI: let safe : () -> i32 @trusted @impure{{$}}
 // PIAI: let six : () -> i32{{$}}
 *)
 import Dice.Rolls

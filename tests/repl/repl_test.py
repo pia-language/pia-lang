@@ -948,6 +948,28 @@ class TextTest(unittest.TestCase):
         self.assertIn("sum : (a : u8) -> (b : u8) -> u16", run.stdout)
         self.assertIn("- : u16 = 3", run.stdout)
 
+    def test_a_generator(self):
+        script = (
+            "let up (n : int{0..9}) : gen u8\n"
+            "  ensures len result = n\n"
+            "= for i in 0 .. n invariant len yielded = i do yield i + 5 done\n"
+            "let total (n : int{0..9}) : u8\n"
+            "= let t : mutable u8 = 0 in\n"
+            "  for x in up n do t <- t +| x done; t\n"
+            "total 3\n"
+            "up 2\n"
+            "up 0\n"
+            "let twice (t : type) (x : t) : gen t = yield x; yield x\n"
+            "twice true\n")
+        run = subprocess.run([PIA, "repl"], input=script, capture_output=True,
+                             text=True, timeout=120)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("up : (n : int{0..9}) -> gen u8", run.stdout)
+        self.assertIn("- : u8 = 18", run.stdout)
+        self.assertIn("- : gen u8 = <generator, at 5>", run.stdout)
+        self.assertIn("- : gen u8 = <generator, at its end>", run.stdout)
+        self.assertIn("- : gen bool = <generator, at true>", run.stdout)
+
     def test_pipe_failure_exit_status(self):
         run = subprocess.run([PIA, "repl"], input="let bad (a : u8) : u8 = a + 1\n",
                              capture_output=True, text=True, timeout=120)

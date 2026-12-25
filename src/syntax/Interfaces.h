@@ -71,6 +71,7 @@ std::vector<InterfaceArtifact> interfaceArtifacts(
     const std::map<std::string, std::string> *trusted = nullptr,
     std::string_view file = {}, const ModuleInit *init = nullptr,
     const std::map<std::string, std::string> *oneTask = nullptr,
+    const std::map<std::string, std::string> *impure = nullptr,
     const std::vector<NodePtr> *generated = nullptr,
     const std::map<std::string, StaticEffects> *effects = nullptr);
 
@@ -119,6 +120,12 @@ std::map<std::string, std::string> trustedContracts(const Node &resolved);
 // interfaceArtifacts marks each exported one `@one_task`, so an importer's
 // spread may not call it (docs/concurrency.md, section 3).
 std::map<std::string, std::string> oneTaskFunctions(const Node &resolved);
+
+// The functions of `resolved` that may call any foreign function or use
+// module state, so that two calls with the same arguments may differ (ADR
+// 0069). interfaceArtifacts marks each exported one `@impure`, unless it is
+// `@one_task`, which says as much, so an importer's generator may not call it.
+std::map<std::string, std::string> impureFunctions(const Node &resolved);
 
 // What `piac --emit=imports` prints, one item a line, for a build tool to
 // order modules by (ADR 0138): `module M` if the program names itself, then
