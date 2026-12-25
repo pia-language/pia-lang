@@ -240,6 +240,7 @@
 #include "sign/Sign.h"
 #include "support/Cat.h"
 #include "verify/GoalFile.h"
+#include "verify/RowSeeds.h"
 #include "verify/Verifier.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/IR/LLVMContext.h"
@@ -683,6 +684,33 @@ std::vector<const pia::verify::Outcome *> unaccepted(
       std::cerr << "piac: warning: --allow-unproved=" << allowUnproved[i]
                 << " matches no unproved obligation\n";
   return out;
+}
+
+// Asks the solver for rows that meet the requires of each property that will
+// run (ADR 0101, section 2), which the generator may seldom draw.
+void findRows(mlir::ModuleOp module,
+              std::vector<pia::testmode::RunCase> &cases) {
+  auto function = [&](const std::string &name) {
+    auto f = module.lookupSymbol<mlir::func::FuncOp>(name);
+    return f ? f
+             : module.lookupSymbol<mlir::func::FuncOp>(
+                   std::string(pia::sema::kStatefulPrefix) + name);
+  };
+  for (pia::testmode::RunCase &c : cases) {
+    pia::testmode::Property &p = c.property;
+    if (!c.isProperty() || c.isRow() || !p.run)
+      continue;
+    mlir::func::FuncOp prop = function(p.prop), draw = function(c.caller);
+    if (!prop || !draw)
+      continue;
+    pia::verify::SeedOptions options;
+    options.size = p.maxSize;
+    options.drawn = p.drawn;
+    options.seed = p.seed;
+    for (std::vector<uint64_t> &row :
+         pia::verify::rowSeeds(module, prop, draw, options))
+      p.seeds.emplace_back(row.begin(), row.end());
+  }
 }
 
 // What the proof made of each property of `piac --test` (ADR 0101, section
@@ -2510,6 +2538,7 @@ int main(int argc, char **argv) {
   pia::testmode::RunOptions test;
   // The case file --cases names, and what it holds.
   std::string casesPath, casesText;
+  std::vector<pia::testmode::Replay> replays;
   std::vector<pia::testmode::RunCase> runCases;
   std::vector<std::string> leanReceipts;
   std::string proofCache;
@@ -3178,7 +3207,8 @@ int main(int argc, char **argv) {
           text << rows.rdbuf();
           casesText = text.str();
           pia::syntax::Diagnostics rowDiags;
-          pia::testmode::addRows(*tree, casesText, casesPath, rowDiags);
+          replays =
+              pia::testmode::addRows(*tree, casesText, casesPath, rowDiags);
           if (rowDiags.hasErrors()) {
             rowDiags.print(std::cerr, casesPath, casesText);
             return 1;
@@ -3208,6 +3238,16 @@ int main(int argc, char **argv) {
       if (!diags.hasErrors())
         pia::syntax::inheritInterfaceContracts(*tree, diags);
     }
+    // Run cases are checked by running, never proved (ADR 0093), so only
+    // test mode reads them, and nothing past here sees them. The harness enters
+    // their callers, which bind the module's states as `main` does.
+    if (!diags.hasErrors() && test.enabled) {
+      runCases = pia::testmode::runCases(*tree, diags, test.runProved, replays);
+      if (mode != "--dump-expanded" && mode != "--dump-ast")
+        pia::testmode::addCallers(*tree, runCases);
+    }
+    if (!diags.hasErrors() && mode != "--dump-expanded" && mode != "--dump-ast")
+      pia::testmode::dropRunCases(*tree);
     // Module state (ADR 0120): every function that uses a state takes it
     // as a buffer, and the functions entered from outside get wrappers that
     // bind the states' globals.
@@ -3220,21 +3260,13 @@ int main(int argc, char **argv) {
                               pia::sema::isImportedStatic(*k);
                      }))) {
       std::vector<std::pair<pia::syntax::SourceLoc, std::string>> errs;
-      moduleState = pia::sema::moduleState(*tree, statics, &moduleInit, errs);
+      moduleState = pia::sema::moduleState(*tree, statics, &moduleInit, errs,
+                                           pia::testmode::callers(runCases));
       for (auto &[at, msg] : errs)
         diags.error(at, msg);
     }
     if (!diags.hasErrors() && mode == "--dump-expanded")
       pia::syntax::dump(std::cout, *tree, showComments);
-    // Run cases are checked by running, never proved (ADR 0093), so only
-    // test mode reads them, and nothing past here sees them.
-    if (!diags.hasErrors() && test.enabled) {
-      runCases = pia::testmode::runCases(*tree, diags, test.runProved);
-      if (mode != "--dump-expanded" && mode != "--dump-ast")
-        pia::testmode::addCallers(*tree, runCases);
-    }
-    if (!diags.hasErrors() && mode != "--dump-expanded" && mode != "--dump-ast")
-      pia::testmode::dropRunCases(*tree);
 #ifndef PIA_NO_MLIR
     // The statements of the lemmas proved in Lean, which their receipts
     // must match (ADR 0061). They are translated after the metaprograms
@@ -3669,6 +3701,7 @@ int main(int argc, char **argv) {
         if (failed || (unproved > 0 && !runsOpen))
           return 1;
         if (test.enabled) {
+          findRows(*module, runCases);
           // The goal report went to std::cout; the run's report follows it.
           std::cout.flush();
           int rc = pia::testmode::run(
@@ -3679,10 +3712,17 @@ int main(int argc, char **argv) {
                 int rc = generateCode(*module, "--emit=obj", path, cg, options,
                                       lower, outcomes, stats, testUnproved);
                 cg.executed = nullptr;
+                // A caller that reaches module state, such as a default
+                // heap, is compiled under another name (ADR 0120).
+                auto written = [](llvm::StringRef name) {
+                  name.consume_front(pia::sema::kStatefulPrefix);
+                  return name.str();
+                };
                 for (const pia::codegen::NotRunnable &n : executed.notRunnable)
-                  pia::testmode::leaveOut(runCases, n.function, n.why);
+                  pia::testmode::leaveOut(runCases, written(n.function), n.why);
                 for (const auto &[caller, clauses] : executed.clauses)
-                  pia::testmode::settleClauses(runCases, caller, clauses);
+                  pia::testmode::settleClauses(runCases, written(caller),
+                                               clauses);
                 return rc;
               },
               llvm::outs(), llvm::errs());

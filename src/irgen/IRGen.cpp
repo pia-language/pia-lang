@@ -1783,6 +1783,9 @@ class Gen {
     return false;
   }
 
+  // Inside `pia_test_value`: a case file's row, in a test build.
+  bool rowValue_ = false;
+
   // The same, in a variant's payload as well.
   static bool holdsArrays(Type t, unsigned depth = 0) {
     if (mlir::isa<ArrayType>(t))
@@ -2500,6 +2503,7 @@ class Gen {
         old->add(value());
         same->add(std::move(old));
         syntax::NodePtr e = syntax::makeNode(NodeKind::Ensures, orig.loc);
+        e->flags = sema::kStateClauseFlag;
         e->add(std::move(same));
         contracts.add(std::move(e));
       }
@@ -2521,6 +2525,7 @@ class Gen {
         r->add(syntax::clone(*p));
         contracts.kids.insert(contracts.kids.begin(), std::move(r));
         syntax::NodePtr e = syntax::makeNode(NodeKind::Ensures, p->loc);
+        e->flags = sema::kStateClauseFlag;
         e->add(syntax::clone(*p));
         contracts.add(std::move(e));
         if (copy->kids.size() > 3)
@@ -3907,12 +3912,19 @@ class Gen {
           loc(item), stateHeld(item, fn.getBody().front().getArgument(i)));
     for (const syntax::NodePtr &c : contracts.kids) {
       if (c->kind != NodeKind::Ensures) continue;
-      R p = genPredicate(*c->kids[0]);
+      // `pia_test_kept p`: a clause the harness needs of what it built, to
+      // give it back, so it is proved and not checked by running.
+      const Node &clause = *c->kids[0];
+      bool kept = !options_.checked.empty() && clause.kind == NodeKind::Apply &&
+                  clause.kids.size() == 2 &&
+                  clause.kids[0]->text == "pia_test_kept";
+      R p = genPredicate(kept ? *clause.kids[1] : clause);
       if (!p) return;
       // The caller of a run case checks its ensures by running (ADR 0101,
       // section 3).
-      if (llvm::is_contained(options_.entryPoints, name) ||
-          llvm::is_contained(options_.checked, name)) {
+      if (!kept && c->flags != sema::kStateClauseFlag &&
+          (llvm::is_contained(options_.entryPoints, name) ||
+           llvm::is_contained(options_.checked, name))) {
         create<contract::CheckOp>(loc(*c), p->value);
         continue;
       }
@@ -6532,9 +6544,14 @@ class Gen {
       case NodeKind::ListLit: {
         // `[]` where a slice is expected: a slice of no elements, as a
         // record of slices starts before it is lent any (#1254).
-        if (auto st = mlir::dyn_cast_or_null<SliceType>(expected);
-            st && n.kids.empty())
+        auto st = mlir::dyn_cast_or_null<SliceType>(expected);
+        if (st && n.kids.empty())
           return TV{create<EmptyOp>(loc(n), st).getResult(), st};
+        if (st && rowValue_) {
+          R array = genLocalArray(
+              n, ArrayType::get(&ctx_, n.kids.size(), st.getElementType()));
+          return array ? coerce(*array, st, n) : array;
+        }
         auto arr = mlir::dyn_cast_or_null<ArrayType>(expected);
         if (!arr)
           return fail(n, "an array literal needs its type from the context, "
@@ -7802,6 +7819,33 @@ class Gen {
       fail(at, cat("internal error: no constructor '", name, "' in ",
                    typeName(variant)));
     return c;
+  }
+
+  // The constructors of every variant in `t`, by the name of its record: a
+  // record type does not say which of its tags is which (`pia_test_show`).
+  void shownVariants(Type t, std::set<std::string> &seen,
+                     llvm::SmallVectorImpl<mlir::NamedAttribute> &out) {
+    while (mlir::isa<ArrayType, SliceType>(t))
+      t = mlir::isa<ArrayType>(t) ? mlir::cast<ArrayType>(t).getElementType()
+                                  : mlir::cast<SliceType>(t).getElementType();
+    auto rt = mlir::dyn_cast<RecordType>(t);
+    if (!rt && !mlir::isa<RecType>(t))
+      return;
+    if (!seen.insert(typeName(t)).second)
+      return;
+    std::vector<const sema::Ctor *> ctors = types_.ctorsOf(t);
+    llvm::SmallVector<mlir::Attribute> names;
+    names.reserve(ctors.size());
+    for (const sema::Ctor *c : ctors) {
+      names.push_back(b_.getStringAttr(c->name));
+      if (c->payload)
+        shownVariants(c->payload, seen, out);
+    }
+    if (rt && !ctors.empty())
+      out.push_back(b_.getNamedAttr(rt.getName(), b_.getArrayAttr(names)));
+    if (rt && ctors.empty())
+      for (Type field : rt.getFieldTypes())
+        shownVariants(field, seen, out);
   }
 
   // A variant value: its tag, the payload in its constructor's field, and a
@@ -10389,13 +10433,25 @@ class Gen {
                       .getResult(),
                   boolType()};
       }
+      // A row written out: its array literals may stand for slices, since
+      // nothing it makes leaves the harness's function.
+      if (!options_.checked.empty() && fn.text == "pia_test_value" &&
+          argc == 1) {
+        llvm::SaveAndRestore<bool> row(rowValue_, true);
+        return genExpr(*n.kids[1], expected);
+      }
       if (!options_.checked.empty() && fn.text == "pia_test_show" &&
           argc == 2 && n.kids[1]->kind == NodeKind::Name) {
         R v = genExpr(*n.kids[2], Type());
         if (!v)
           return v;
-        create<contract::ShowOp>(loc(n), v->value, n.kids[1]->text,
-                                 v->value.getType());
+        llvm::SmallVector<mlir::NamedAttribute> variants;
+        std::set<std::string> seen;
+        shownVariants(v->value.getType(), seen, variants);
+        create<contract::ShowOp>(
+            loc(n), v->value, n.kids[1]->text, v->value.getType(),
+            variants.empty() ? mlir::DictionaryAttr()
+                             : b_.getDictionaryAttr(variants));
         return unit();
       }
       if (fn.text == "size_of" && overloadSet("size_of").empty()) {

@@ -1,0 +1,33 @@
+(* A compile-time call in a file with a theory whose model gives a sort one
+   of the file's own types (#1847): the types that the theories and models
+   name are compiled with the function called.
+// RUN: piac --verify %s | FileCheck %s
+*)
+let theory Small = sig
+  let sort s
+  let spec least : s
+  let spec most : s
+  let spec size : (x : s) -> int
+  let axiom size_least : unit ensures size least = 0
+  let axiom size_most : unit ensures size most = 9
+  let axiom size_small (x : s) ensures size x <= 9
+end
+
+let digit = type { v : u8 where v <= 9 }
+
+let model digits : Small = struct
+  let sort s = digit
+  let spec least : digit = { v = 0 }
+  let spec most : digit = { v = 9 }
+  let spec size (x : digit) : int = x.v
+end
+
+let twice (n : u8) : u16 = n + n
+
+let meta doubled (n : int) : item = `( let four : u16 = $(twice n) )
+doubled 2
+
+let lemma is_four : unit ensures 2 + 2 = 4 = ()
+
+(* CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
+*)

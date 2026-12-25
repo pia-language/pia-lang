@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <iterator>
 #include <set>
 #include <sstream>
@@ -166,7 +167,7 @@ const std::map<std::string, size_t> &metaBuiltins() {
       {"children", 1},   {"op", 1},         {"make_call", 2},
       // A parameter, for a quote to splice into a parameter list (the
       // litmus metaprogram, ADR 0052).
-      {"param", 2}, {"access", 1},
+      {"param", 2}, {"access", 1}, {"ownership", 1},
       // Pia.Live, in the REPL only (ADR 0031).
       {"redefine", 1},
       // Types, in type-level metaprograms (ADR 0035).
@@ -1716,12 +1717,19 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
     // `subst_after` replaces a parameter's value after the call, in an
     // `ensures`: what `old` reads is the value before it.
     const bool after = name == "subst_after";
+    const bool isTypeCode =
+        to->kind == NodeKind::TypeName || to->kind == NodeKind::TypeApp ||
+        to->kind == NodeKind::SliceType || to->kind == NodeKind::ArrayType ||
+        to->kind == NodeKind::RangeType;
     NodePtr out = clone(e);
     std::function<void(NodePtr &)> walk = [&](NodePtr &n) {
       if (after && n->kind == NodeKind::Apply && !n->kids.empty() &&
           n->kids[0]->kind == NodeKind::Name && n->kids[0]->text == "old")
         return;
-      if (n->kind == NodeKind::Name && n->text == from) {
+      // A name in a type gives way to a type only, so an expression put in
+      // for a value never lands where a type belongs.
+      if (n->text == from && (n->kind == NodeKind::Name ||
+                              (n->kind == NodeKind::TypeName && isTypeCode))) {
         n = clone(*to);
         return;
       }
@@ -1782,13 +1790,17 @@ ValuePtr Interpreter::callBuiltin(const std::string &name,
     p->add(std::move(annot));
     return syntaxValue(std::move(p));
   }
-  if (name == "access") {
-    // How a call uses a parameter: "in", "out" or "inout" (#1711).
+  if (name == "access" || name == "ownership") {
+    // How a call uses a parameter: "in", "out" or "inout" (#1711); and
+    // whether it keeps it: "borrowed" or "moved" (#747).
     const Node &p = needSyntax(args[0]);
     if (p.kind != NodeKind::Param || p.kids.empty() || p.kids[0]->kids.empty())
-      throw MetaError{site_, cat("'access' needs a parameter, found ",
+      throw MetaError{site_, cat("'", name, "' needs a parameter, found ",
                                  syntax::nodeKindName(p.kind))};
     const std::string mods = cat(" ", p.kids[0]->kids[0]->text, " ");
+    if (name == "ownership")
+      return strValue(mods.find(" moved ") != std::string::npos ? "moved"
+                                                                : "borrowed");
     for (const char *way : {"inout", "out"})
       if (mods.find(cat(" ", way, " ")) != std::string::npos)
         return strValue(way);
@@ -1866,6 +1878,11 @@ class QuoteBuilder {
                  n.kind == NodeKind::Binder ||
                  n.kind == NodeKind::RangeBinder ||
                  (n.kind == NodeKind::LetItem && !top);
+    // `| None -> ...`: a constructor with no payload is written as a
+    // variable is, and is no name of the quote's own (#1800).
+    if (n.kind == NodeKind::PVar && !n.text.empty() && n.text[0] >= 'A' &&
+        n.text[0] <= 'Z')
+      binds = false;
     if (binds && !n.text.empty() && n.text[0] != '$' &&
         !renamed_.count(n.text))
       renamed_[n.text] = cat(n.text, "#", ++in_.fresh_);
@@ -1930,7 +1947,7 @@ class QuoteBuilder {
                                 "'with_doc' to document generated code"};
         if (typePos && n.kind == NodeKind::LetItem)
           return makeNode(NodeKind::TypeName, site, n.text);
-        return clone(n);
+        return typePos ? asType(n) : clone(n);
       }
       case K::Str:
         return makeNode(typePos ? NodeKind::TypeName : NodeKind::Name, site,
@@ -1951,6 +1968,37 @@ class QuoteBuilder {
                                   kindName(v->kind), " into code")};
     }
   }
+  // A copy of `n` in the place of a type. What a name for a type stands
+  // for, `let ages = map u8 u32`, is written as an expression, so a
+  // metaprogram that reads it and splices it writes the type.
+  static NodePtr asType(const Node &n) {
+    NodePtr out = clone(n);
+    std::function<void(Node &)> turn = [&](Node &e) {
+      if (e.kind == NodeKind::Name) {
+        e.kind = NodeKind::TypeName;
+        e.flags.clear();
+      } else if (e.kind == NodeKind::Field && e.kids.size() == 1) {
+        // `Pia.Mem.Map.flat_map`, a name with its module's path.
+        turn(*e.kids[0]);
+        if (e.kids[0]->kind != NodeKind::TypeName)
+          return;
+        e.kind = NodeKind::TypeName;
+        e.text = cat(e.kids[0]->text, ".", e.text);
+        e.kids.clear();
+      } else if (e.kind == NodeKind::Apply) {
+        e.kind = NodeKind::TypeApp;
+      } else if (e.kind == NodeKind::ListLit && e.kids.size() == 1) {
+        e.kind = NodeKind::SliceType;
+      } else {
+        return;
+      }
+      for (const NodePtr &k : e.kids)
+        turn(*k);
+    };
+    turn(*out);
+    return out;
+  }
+
   // A quote's comments come along, at the expansion site (ADR 0029).
   // Hygiene never looks inside them.
   void copyComments(const Node &from, Node &to, bool front) {

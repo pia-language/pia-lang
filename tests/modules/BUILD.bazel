@@ -221,6 +221,38 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# A static that `main` reaches only through a concept's requirement in an
+# imported generic (#1779): its global is bound all the same.
+pia_library(
+    name = "concept_cells",
+    src = "Inputs/concept_cells.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_library(
+    name = "concept_names",
+    src = "Inputs/concept_names.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "concept_run",
+    src = "Inputs/concept_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":concept_cells",
+        ":concept_names",
+    ],
+)
+
+sh_test(
+    name = "concept_run_test",
+    srcs = ["concept_run_test.sh"],
+    args = ["$(rootpath :concept_run)"],
+    data = [":concept_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # A failing @init after three that ran: the launch drops their state in
 # reverse and exits with status 70 before `main`.
 pia_library(

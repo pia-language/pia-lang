@@ -64,6 +64,12 @@ namespace {
 
 using Errors = std::vector<std::pair<syntax::SourceLoc, std::string>>;
 
+// A name as written, or as a quote wrote it: a metaprogram's code reads and
+// writes the module's states too.
+bool isPlainName(const Node &n) {
+  return n.kind == NodeKind::Name && (n.flags.empty() || n.flags == "toplevel");
+}
+
 // The parameter through which a state's new initial value reads the value
 // it replaces.
 constexpr const char *kOldName = "__pia_old";
@@ -72,9 +78,7 @@ struct Rewriter {
   std::map<std::string, const StateDecl *> states;
   std::vector<std::string> order; // state names
 
-  bool plain(const Node &n) const {
-    return n.kind == NodeKind::Name && n.flags.empty();
-  }
+  bool plain(const Node &n) const { return isPlainName(n); }
 
   // `s.[0]`, the state's value.
   NodePtr value(const std::string &s, syntax::SourceLoc loc) const {
@@ -144,6 +148,7 @@ struct Rewriter {
         r->add(syntax::clone(*inv));
         before.push_back(std::move(r));
         NodePtr e = makeNode(NodeKind::Ensures, d.invariant->loc);
+        e->flags = kStateClauseFlag;
         e->add(std::move(inv));
         after.push_back(std::move(e));
       }
@@ -156,6 +161,7 @@ struct Rewriter {
         old->add(value(s, item.loc));
         same->add(std::move(old));
         NodePtr e = makeNode(NodeKind::Ensures, item.loc);
+        e->flags = kStateClauseFlag;
         e->add(std::move(same));
         after.push_back(std::move(e));
       }
@@ -222,8 +228,7 @@ bool replaceOld(NodePtr &n, const std::string &name,
     return false;
   if (n->kind == NodeKind::Apply && n->kids.size() == 2 &&
       n->kids[0]->kind == NodeKind::Name && n->kids[0]->text == "old" &&
-      n->kids[1]->kind == NodeKind::Name && n->kids[1]->flags.empty() &&
-      n->kids[1]->text == name) {
+      isPlainName(*n->kids[1]) && n->kids[1]->text == name) {
     n = with();
     return true;
   }
@@ -235,7 +240,7 @@ bool replaceOld(NodePtr &n, const std::string &name,
 
 // Replaces `name` by `result`, for an invariant read as a postcondition.
 void toResult(Node &n, const std::string &name) {
-  if (n.kind == NodeKind::Name && n.flags.empty() && n.text == name)
+  if (isPlainName(n) && n.text == name)
     n.text = "result";
   for (NodePtr &k : n.kids)
     toResult(*k, name);
@@ -266,7 +271,7 @@ NodePtr oldParam(const Node &oldType, syntax::SourceLoc at) {
 // Replaces each mention of state `name` by `__pia_old.[0]`, to read the old
 // invariant as a precondition on the old value.
 void toOld(NodePtr &n, const std::string &name) {
-  if (n->kind == NodeKind::Name && n->flags.empty() && n->text == name) {
+  if (isPlainName(*n) && n->text == name) {
     n = oldValue(n->loc);
     return;
   }
@@ -294,6 +299,7 @@ NodePtr initFunction(Node &k, StateDecl &d, const std::vector<Node *> &extra,
   NodePtr cs = makeNode(NodeKind::Contracts, k.loc);
   if (d.invariant) {
     NodePtr e = makeNode(NodeKind::Ensures, d.invariant->loc);
+    e->flags = kStateClauseFlag;
     NodePtr inv = syntax::clone(*d.invariant);
     toResult(*inv, d.name);
     e->add(std::move(inv));
@@ -490,7 +496,7 @@ namespace {
 void toValue(NodePtr &n, const std::string &name) {
   if (n->kind == NodeKind::Quote)
     return;
-  if (n->kind == NodeKind::Name && n->flags.empty() && n->text == name) {
+  if (isPlainName(*n) && n->text == name) {
     syntax::SourceLoc at = n->loc;
     NodePtr i = makeNode(NodeKind::Index, at);
     i->add(std::move(n));
@@ -526,7 +532,7 @@ std::optional<int64_t> literal(const Node &n) {
 void renameCalls(Node &n, const std::map<std::string, std::string> &to) {
   if (n.kind == NodeKind::Quote || n.kind == NodeKind::Interface)
     return;
-  if (n.kind == NodeKind::Name && n.flags.empty())
+  if (isPlainName(n))
     if (auto r = to.find(n.text); r != to.end())
       n.text = r->second;
   for (NodePtr &k : n.kids)
@@ -535,7 +541,7 @@ void renameCalls(Node &n, const std::map<std::string, std::string> &to) {
 
 bool namesAny(const Node &n,
               const std::map<std::string, const StateDecl *> &s) {
-  if (n.kind == NodeKind::Name && n.flags.empty() && s.count(n.text))
+  if (isPlainName(n) && s.count(n.text))
     return true;
   for (const NodePtr &k : n.kids)
     if (namesAny(*k, s))
@@ -610,8 +616,7 @@ void nameFamilies(NodePtr &n, const std::map<std::string, StaticFamily> &fams) {
     return;
   if (n->kind == NodeKind::Apply && n->kids.size() >= 2 &&
       n->kids[0]->kind == NodeKind::Field && n->kids[0]->kids.size() == 1 &&
-      n->kids[0]->kids[0]->kind == NodeKind::Name &&
-      n->kids[0]->kids[0]->flags.empty()) {
+      isPlainName(*n->kids[0]->kids[0])) {
     std::string name = cat(n->kids[0]->kids[0]->text, ".", n->kids[0]->text);
     auto f = fams.find(name);
     if (f != fams.end() && n->kids.size() - 1 == f->second.params.size()) {
@@ -649,7 +654,7 @@ void resultFor(NodePtr &n, const std::string &family) {
 void nameStatics(Node &n, const std::set<std::string> &statics) {
   for (NodePtr &k : n.kids) {
     if (k->kind == NodeKind::Field && k->kids.size() == 1 &&
-        k->kids[0]->kind == NodeKind::Name && k->kids[0]->flags.empty() &&
+        isPlainName(*k->kids[0]) &&
         statics.count(cat(k->kids[0]->text, ".", k->text))) {
       NodePtr name =
           makeNode(NodeKind::Name, k->loc, cat(k->kids[0]->text, ".", k->text));
@@ -665,7 +670,7 @@ void nameStatics(Node &n, const std::set<std::string> &statics) {
 void fuseDotted(Node &n, const std::set<std::string> &dotted) {
   for (NodePtr &k : n.kids) {
     if (k->kind == NodeKind::Field && k->kids.size() == 1 &&
-        k->kids[0]->kind == NodeKind::Name && k->kids[0]->flags.empty() &&
+        isPlainName(*k->kids[0]) &&
         dotted.count(cat(k->kids[0]->text, ".", k->text))) {
       k = makeNode(NodeKind::Name, k->loc, cat(k->kids[0]->text, ".", k->text));
       continue;
@@ -695,7 +700,7 @@ bool replaceName(NodePtr &n, const std::string &from, NodePtr &to) {
 
 // Each `name` in `n` becomes a use of the static `name`.
 void flagState(Node &n, const std::string &name) {
-  if (n.kind == NodeKind::Name && n.flags.empty() && n.text == name)
+  if (isPlainName(n) && n.text == name)
     n.flags = kStaticRefFlag;
   for (NodePtr &k : n.kids)
     flagState(*k, name);
@@ -904,6 +909,7 @@ rewriteStatics(Node &program, const std::set<std::string> &declared,
       for (NodePtr &k : program.kids)
         if (k->kind == NodeKind::LetItem && k->text == kInitPrefix + name) {
           NodePtr e = makeNode(NodeKind::Ensures, f.invariant->loc);
+          e->flags = kStateClauseFlag;
           NodePtr inv = syntax::clone(*f.invariant);
           resultFor(inv, name);
           e->add(std::move(inv));
@@ -915,12 +921,14 @@ rewriteStatics(Node &program, const std::set<std::string> &declared,
 }
 
 ModuleState moduleState(Node &program, const std::set<std::string> &declared,
-                        const syntax::ModuleInit *init, Errors &errors) {
+                        const syntax::ModuleInit *init, Errors &errors,
+                        const std::vector<std::string> &entries) {
   ModuleState out;
   out.families = rewriteStatics(program, declared, errors);
   // The functions entered from outside: `main` and those an interface
   // lists, as written, before their states are added.
   std::set<std::string> listed{"main"};
+  listed.insert(entries.begin(), entries.end());
   for (const NodePtr &k : program.kids)
     if (k->kind == NodeKind::Interface)
       for (const NodePtr &sig : k->kids)

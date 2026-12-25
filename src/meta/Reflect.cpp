@@ -319,6 +319,9 @@ std::optional<std::string> nodeName(const Node &n) {
   case NodeKind::SigType:
   case NodeKind::SigLemma:
   case NodeKind::SigTheory:
+  case NodeKind::FieldDecl:
+  case NodeKind::Ctor:
+  case NodeKind::PVar:
     return n.text;
   case NodeKind::Domain:
     // `(a : t) -> r` names its domain; `t -> r` does not.

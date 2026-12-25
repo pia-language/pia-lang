@@ -142,7 +142,10 @@ NodePtr asType(const Node &e, const std::set<std::string> &types,
         app->add(clone(a));
         continue;
       }
-      NodePtr t = asType(a, types, generics, values);
+      // The region of what lives as long as the program (ADR 0120).
+      NodePtr t = a.kind == NodeKind::Name && a.text == "program"
+                      ? makeNode(NodeKind::TypeName, a.loc, a.text)
+                      : asType(a, types, generics, values);
       if (!t)
         return nullptr;
       app->add(std::move(t));
@@ -230,7 +233,8 @@ class Expander {
       makeDistinct();
       convertCalls();
       for (const NodePtr &item : program_.kids)
-        if (isTypeItem(*item)) types_.insert(item->text);
+        if (isTypeItem(*item) || isGenericTypeItem(*item))
+          types_.insert(item->text);
       bool changed = runPass();
       if (diags_.errors().size() != errors) break;
       if (!changed) {

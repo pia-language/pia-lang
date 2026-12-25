@@ -460,7 +460,8 @@ void applyTestItems(Node &program, bool testMode) {
 }
 
 std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
-                              bool runProved) {
+                              bool runProved,
+                              const std::vector<Replay> &replays) {
   Types types(program);
   std::map<std::string, ForeignModel> models = foreignModels(program);
   std::vector<RunCase> cases;
@@ -475,14 +476,15 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
     if ((c.kind == "compiled" && !runProved) || c.kind == "prop")
       continue;
     if (c.isRow()) {
-      __int128 k;
-      if (a->kids.size() != 4 || a->kids[2]->kind != NodeKind::Name ||
-          !literal(*a->kids[3], k)) {
+      __int128 k, built;
+      if (a->kids.size() != 5 || a->kids[2]->kind != NodeKind::Name ||
+          !literal(*a->kids[3], k) || !literal(*a->kids[4], built)) {
         diags.error(a->loc,
-                    "@case(prop_row, f, p, k) needs the property's function "
-                    "and the row's number");
+                    "@case(prop_row, f, p, k, built) needs the property's "
+                    "function and two numbers");
         continue;
       }
+      c.property.built = static_cast<int>(built);
       c.property.prop = a->kids[2]->text;
       c.property.runs = 1;
       c.number = static_cast<int>(k);
@@ -491,19 +493,23 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
       continue;
     }
     if (c.isProperty()) {
-      __int128 n[3] = {0, 0, 0};
-      bool ok = a->kids.size() == 6 && a->kids[2]->kind == NodeKind::Name;
-      for (size_t i = 0; ok && i < 3; ++i)
+      __int128 n[5] = {0, 0, 0, 0, 0};
+      bool ok = a->kids.size() == 8 && a->kids[2]->kind == NodeKind::Name;
+      for (size_t i = 0; ok && i < 5; ++i)
         ok = literal(*a->kids[i + 3], n[i]) && n[i] >= 0;
       if (!ok) {
-        diags.error(a->loc, "@case(property, f, p, runs, max_size, seed) needs "
-                            "the property's function and three numbers");
+        diags.error(a->loc,
+                    "@case(property, f, p, runs, max_size, seed, "
+                    "built, drawn) needs the property's function and five "
+                    "numbers");
         continue;
       }
       c.property.prop = a->kids[2]->text;
       c.property.runs = static_cast<unsigned long long>(n[0]);
       c.property.maxSize = static_cast<unsigned long long>(n[1]);
       c.property.seed = static_cast<unsigned long long>(n[2]);
+      c.property.built = static_cast<int>(n[3]);
+      c.property.drawn = static_cast<unsigned long long>(n[4]);
       c.seed = text128(n[2]);
       c.caller = item->text;
       cases.push_back(std::move(c));
@@ -604,6 +610,29 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
           c.property.args.push_back(
               {q->text, spelling(typeOf(*q)), isWritten(*q)});
         }
+  // A row kept as its choices is drawn by the property that drew it first.
+  for (const Replay &r : replays) {
+    auto of = std::find_if(cases.begin(), cases.end(), [&](const RunCase &c) {
+      return c.kind == "property" && c.function == r.function;
+    });
+    if (of == cases.end()) {
+      diags.error(r.loc, cat("this row is the choices of a property of '",
+                             r.function, "', which the file does not check"));
+      continue;
+    }
+    RunCase c;
+    c.kind = "prop_row";
+    c.function = of->function;
+    c.caller = of->caller;
+    c.loc = r.loc;
+    c.number = r.number;
+    c.property = of->property;
+    c.property.runs = 1;
+    c.property.maxSize = r.size;
+    c.property.choices = r.choices;
+    c.property.replay = true;
+    cases.push_back(std::move(c));
+  }
   // Two overloads of f share f's name and their cases' numbers, so each
   // case names its parameters' types too.
   std::map<std::string, std::set<std::string>> shapes;
@@ -878,26 +907,31 @@ size_t dropRunCases(Node &program) {
 namespace {
 
 // The part of the harness that runs properties. A property's function takes
-// the log of choices and its length, four cells it reports in (the choices
-// used, the generator's next state, the fallbacks to a witness and whether
-// the row met the requires), how many choices to repeat, whether to draw
-// after those, the generator's state, the size, and whether to print the
-// row. A run that breaks a clause, or that a signal stops, is a failure of
-// the choices it drew, and `pia_shrink` looks for simpler ones that fail the
-// same way: shorter, then smaller from the first on, since a source gives 0
-// past its choices and 0 is always the simplest draw (ADR 0101, section 4).
-// Every candidate is drawn again by the generator, so each is a value its
+// the log of choices and its length, memory for the values' buffers, four cells
+// it reports in (the choices used, the generator's next state, the fallbacks to
+// a witness and whether the row met the requires), how many choices to repeat,
+// whether to draw after those, the generator's state, the size, and whether to
+// print the row. A run that breaks a clause, or that a signal stops, is a
+// failure of the choices it drew, and `pia_shrink` looks for simpler ones that
+// fail the same way: shorter, then smaller from the first on, since a source
+// gives 0 past its choices and 0 is always the simplest draw (ADR 0101, section
+// 4). Every candidate is drawn again by the generator, so each is a value its
 // type allows, and is tested against the requires. The last is repeated once
 // more to print its values.
 const char *const kPropertyRuns = R"c(
+#include <math.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <string.h>
 #define PIA_CHOICES 65536
-typedef void (*pia_property)(uint64_t *log, uint64_t choices, uint64_t *out,
+typedef void (*pia_property)(uint64_t *log, uint64_t choices, uint8_t *mem,
+                             uint64_t bytes, uint64_t *out,
                              uint64_t cells, uint64_t given, bool live,
                              uint64_t state, uint32_t size, bool show);
 static uint64_t pia_log[PIA_CHOICES], pia_out[4];
+/* The buffers the values drawn hold. */
+#define PIA_BYTES 8388608
+static _Alignas(16) uint8_t pia_mem[PIA_BYTES];
 static char pia_text[4096];
 static size_t pia_used;
 void pia_test_char(int32_t c);
@@ -916,12 +950,29 @@ void pia_test_int(int64_t v, int32_t form) {
   else snprintf(s, sizeof s, "%llu", (unsigned long long)v);
   pia_write(s);
 }
-void pia_test_float(double v);
-void pia_test_float(double v) {
+void pia_test_float(double v, int32_t width);
+void pia_test_float(double v, int32_t width) {
+  /* What is not a number a literal can write is given by its bits. */
   char s[64];
-  snprintf(s, sizeof s, "%.17g", v);
+  bool applied = width < 0, single = width == 32 || width == -32;
+  if (!isfinite(v)) {
+    float f = (float)v;
+    uint32_t half;
+    uint64_t bits;
+    memcpy(&half, &f, sizeof half);
+    memcpy(&bits, &v, sizeof bits);
+    snprintf(s, sizeof s, "(from_bits %llu%s)",
+             single ? (unsigned long long)half : (unsigned long long)bits,
+             single ? "u32" : "u64");
+    pia_write(s);
+    return;
+  }
+  applied = applied && signbit(v);
+  snprintf(s, sizeof s, single ? "%.9g" : "%.17g", v);
+  if (applied) pia_write("(");
   pia_write(s);
-  if (!strpbrk(s, ".en")) pia_write(".0");
+  if (!strpbrk(s, ".e")) pia_write(".0");
+  if (applied) pia_write(")");
 }
 static sigjmp_buf pia_stopped;
 static const int pia_signals[] = {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT,
@@ -937,7 +988,7 @@ static uint64_t pia_best[PIA_CHOICES], pia_next[PIA_CHOICES];
 static size_t pia_count;
 static uint64_t pia_replays, pia_budget;
 static uint32_t pia_size;
-static bool pia_by_signal;
+static bool pia_by_signal, pia_kept;
 /* Whether the first n choices of pia_next fail as the run did. If so they
    are the best. */
 static bool pia_try(pia_property f, size_t n) {
@@ -955,7 +1006,7 @@ static bool pia_try(pia_property f, size_t n) {
   if (sigsetjmp(pia_stopped, 1)) {
     if (!pia_by_signal) return false;
   } else {
-    f(pia_log, PIA_CHOICES, pia_out, 4, given, 0, 0, pia_size, 0);
+    f(pia_log, PIA_CHOICES, pia_mem, PIA_BYTES, pia_out, 4, given, 0, 0, pia_size, 0);
     if (pia_by_signal || !pia_out[3] || strcmp(pia_verdict(), "fail"))
       return false;
     /* Choices it did not use say nothing. */
@@ -985,6 +1036,57 @@ static void pia_lower(pia_property f, size_t i) {
     d /= 2;
   }
 }
+/* Lowers every choice equal to the i-th together, as when the requires says
+   that two values are the same. */
+static void pia_lower_equal(pia_property f, size_t i) {
+  for (uint64_t d = i < pia_count ? pia_best[i] : 0; d; d /= 2) {
+    bool lower = true;
+    while (lower && i < pia_count && d <= pia_best[i]) {
+      uint64_t c = pia_best[i];
+      size_t same = 0;
+      pia_reset();
+      for (size_t j = 0; j < pia_count; ++j)
+        if (pia_next[j] == c) pia_next[j] = c - d, ++same;
+      lower = same > 1 && pia_try(f, pia_count);
+    }
+  }
+}
+/* The best without the k choices at i, which draw one element of the list
+   whose length is choice j. With `told`, a parameter after the list is its
+   length again, as C is given it, so the last choice equal to it is one less
+   too. */
+static bool pia_drop(pia_property f, size_t j, size_t i, size_t k, bool told) {
+  if (j >= pia_count || i + k > pia_count || !pia_best[j]) return false;
+  pia_reset();
+  if (told) {
+    size_t m = pia_count - 1;
+    while (m >= i + k && pia_next[m] != pia_best[j]) --m;
+    if (m < i + k) return false;
+    --pia_next[m];
+  }
+  --pia_next[j];
+  memmove(pia_next + i, pia_next + i + k,
+          (pia_count - i - k) * sizeof *pia_next);
+  return pia_try(f, pia_count - k);
+}
+/* Takes from choice i what it can and gives it to choice j. */
+static bool pia_shift(pia_property f, size_t i, size_t j) {
+  bool better = false;
+  for (uint64_t d = i < pia_count ? pia_best[i] : 0; d;) {
+    if (j >= pia_count) return better;
+    if (d <= pia_best[i] && pia_best[j] <= UINT64_MAX - d) {
+      pia_reset();
+      pia_next[i] -= d;
+      pia_next[j] += d;
+      if (pia_try(f, pia_count)) {
+        better = true;
+        continue;
+      }
+    }
+    d /= 2;
+  }
+  return better;
+}
 static void pia_shrink(pia_property f) {
   for (uint64_t before = pia_budget + 1; before != pia_replays;) {
     before = pia_replays;
@@ -1005,11 +1107,7 @@ static void pia_shrink(pia_property f) {
         for (size_t i = j + 1; i + k <= pia_count && pia_best[j] &&
                                pia_best[j] <= PIA_CHOICES && i - j <= pia_best[j] * k;
              i += k) {
-          pia_reset();
-          --pia_next[j];
-          memmove(pia_next + i, pia_next + i + k,
-                  (pia_count - i - k) * sizeof *pia_next);
-          better |= pia_try(f, pia_count - k);
+          if (pia_drop(f, j, i, k, 0) || pia_drop(f, j, i, k, 1)) better = true;
         }
     /* With a block of them 0. */
     for (size_t k = 8; k > 1; k /= 2)
@@ -1022,6 +1120,7 @@ static void pia_shrink(pia_property f) {
     for (size_t i = 0; i < pia_count; ++i) {
       uint64_t c = pia_best[i];
       pia_lower(f, i);
+      pia_lower_equal(f, i);
       better |= i >= pia_count || pia_best[i] != c;
     }
     /* Neighbours in order. */
@@ -1032,6 +1131,11 @@ static void pia_shrink(pia_property f) {
         pia_next[i + 1] = pia_best[i];
         better |= pia_try(f, pia_count);
       }
+    /* When nothing else helps, one lower and a later one as much higher, as
+       when the row fails for their sum. */
+    for (size_t k = 1; !better && k <= 2; ++k)
+      for (size_t i = 0; i + k < pia_count; ++i)
+        better |= pia_shift(f, i, i + k);
     if (!better && was == pia_count) return;
   }
 }
@@ -1046,7 +1150,7 @@ static void pia_smallest(pia_property f, uint64_t n, uint32_t size,
   pia_count = (size_t)n;
   while (pia_count && !pia_log[pia_count - 1]) --pia_count;
   memcpy(pia_best, pia_log, pia_count * sizeof *pia_best);
-  pia_shrink(f);
+  if (!pia_kept) pia_shrink(f);
   memset(pia_log, 0, sizeof pia_log);
   memcpy(pia_log, pia_best, pia_count * sizeof *pia_best);
   /* The row is printed before the property is called, so one that stops the
@@ -1054,16 +1158,80 @@ static void pia_smallest(pia_property f, uint64_t n, uint32_t size,
   printed = 0;
   if (!sigsetjmp(pia_stopped, 1) && !printed) {
     printed = 1;
-    f(pia_log, PIA_CHOICES, pia_out, 4, pia_count, 0, 0, size, 1);
+    f(pia_log, PIA_CHOICES, pia_mem, PIA_BYTES, pia_out, 4, pia_count, 0, 0, size, 1);
   }
 }
+/* Rows that meet the requires and that others are changed from: the solver's,
+   and what came of them. */
+#define PIA_POOL 32
+#define PIA_SEED 1024
+static uint64_t pia_pool[PIA_POOL][PIA_SEED], pia_dice;
+static size_t pia_pool_used[PIA_POOL], pia_pooled;
+static uint64_t pia_roll(uint64_t n) {
+  /* SplitMix64 (Steele, Lea and Flood 2014). */
+  uint64_t z = pia_dice += 0x9e3779b97f4a7c15u;
+  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9u;
+  z = (z ^ (z >> 27)) * 0x94d049bb133111ebu;
+  return (z ^ (z >> 31)) % n;
+}
+/* Keeps the first n choices of pia_log, in a new place or a random one. */
+static void pia_keep(uint64_t n) {
+  if (!n || n > PIA_SEED) return;
+  size_t at = pia_pooled < PIA_POOL ? pia_pooled++ : (size_t)pia_roll(PIA_POOL);
+  memcpy(pia_pool[at], pia_log, (size_t)n * sizeof *pia_log);
+  pia_pool_used[at] = (size_t)n;
+}
+/* Writes a kept row to pia_log with a few choices changed, and returns how
+   many it has. */
+static size_t pia_mutant(void) {
+  size_t at = (size_t)pia_roll(pia_pooled), n = pia_pool_used[at];
+  memcpy(pia_log, pia_pool[at], n * sizeof *pia_log);
+  for (uint64_t k = 1 + pia_roll(3); k; --k) {
+    size_t i = (size_t)pia_roll(n), j = (size_t)pia_roll(n);
+    uint64_t c = pia_log[i];
+    switch (pia_roll(7)) {
+    case 0: pia_log[i] = c + 1; break;
+    case 1: pia_log[i] = c ? c - 1 : 0; break;
+    case 2: pia_log[i] = pia_roll(UINT64_MAX) >> pia_roll(64); break;
+    case 3: pia_log[i] = pia_log[j]; break;
+    /* The largest of most types, since a source takes the remainder. */
+    case 5: pia_log[i] = UINT64_MAX; break;
+    case 4: pia_log[i] = pia_log[j], pia_log[j] = c; break;
+    default:
+      /* One element of a list more or less, whose length is an earlier
+         choice. */
+      if (j >= i) break;
+      if (pia_roll(2) && n < PIA_SEED) {
+        memmove(pia_log + i + 1, pia_log + i, (n - i) * sizeof *pia_log);
+        ++pia_log[j], ++n;
+      } else if (pia_log[j]) {
+        memmove(pia_log + i, pia_log + i + 1, (n - i - 1) * sizeof *pia_log);
+        --pia_log[j], pia_log[--n] = 0;
+      }
+    }
+  }
+  return n;
+}
+/* Checks `runs` rows drawn from the seed, or, with `kept`, the one row drawn
+   from its n choices at the size `most`. `found` has the solver's rows, each
+   as how many choices it has and then those, and ends with 0. They are run
+   first, in at most half of the runs, and once the requires has refused four
+   rows in a row, rows changed from them stand in for most drawn ones. */
 static int pia_check(pia_property f, int number, const char *name,
-                     uint64_t runs, uint64_t most, uint64_t seed) {
+                     uint64_t runs, uint64_t most, uint64_t seed,
+                     const uint64_t *kept, uint64_t n, const uint64_t *found) {
+  const uint64_t *volatile next = found;
+  volatile uint64_t given = n, seeded = 0, ran = 0;
+  volatile bool from = false;
+  pia_dice = seed;
+  pia_pooled = 0;
   volatile uint64_t held = 0, undecided = 0, discarded = 0, fell = 0;
   volatile uint64_t state = seed, refused = 0;
   volatile uint32_t size = 0;
+  pia_count = 0;
   memset(pia_log, 0, sizeof pia_log);
   pia_out[0] = 0;
+  pia_kept = kept != 0;
   const char *volatile why = "unchecked";
   const char *volatile verdict = "";
   pia_used = 0;
@@ -1074,23 +1242,39 @@ static int pia_check(pia_property f, int number, const char *name,
     pia_smallest(f, pia_out[0], size, 1);
   } else {
     pia_catch(pia_stop);
-    while (held + undecided < runs && discarded < 10 * runs) {
+    while (held + undecided < runs && discarded < (kept ? 1 : 10 * runs)) {
       /* The size grows from 0 to the most over the runs, and while rows are
          refused, which small values may all be. */
       uint64_t done = held + undecided;
       uint64_t s = (runs < 2 ? most : most * done / (runs - 1)) + refused;
       size = (uint32_t)(s < most ? s : most);
       memset(pia_log, 0, sizeof(uint64_t) * (size_t)pia_out[0]);
+      from = true;
+      if (*next && ran < runs / 2) {
+        given = *next;
+        memcpy(pia_log, next + 1, (size_t)given * sizeof *pia_log);
+        next += given + 1;
+      } else if (pia_pooled && refused >= 4 && pia_roll(8)) {
+        given = pia_mutant();
+      } else {
+        from = false;
+        given = n;
+      }
+      if (from) size = (uint32_t)most;
+      ++ran;
       pia_out[0] = PIA_CHOICES;
       pia_start();
-      f(pia_log, PIA_CHOICES, pia_out, 4, 0, 1, state, size, 0);
+      if (kept) memcpy(pia_log, kept, (size_t)n * sizeof *kept);
+      f(pia_log, PIA_CHOICES, pia_mem, PIA_BYTES, pia_out, 4, given, !kept,
+        state, size, 0);
       if (!pia_out[3]) {
         ++discarded;
         ++refused;
         state = pia_out[1];
         continue;
       }
-      refused = 0;
+      if (from) ++seeded, pia_keep(pia_out[0]);
+      else refused = 0;
       fell += pia_out[2] > 0;
       const char *v = pia_verdict();
       if (!strcmp(v, "fail")) {
@@ -1112,10 +1296,13 @@ static int pia_check(pia_property f, int number, const char *name,
   pia_text[pia_used] = 0;
   for (size_t i = 0; i < pia_used; ++i)
     if (pia_text[i] == '\n') pia_text[i] = '\t';
-  printf("%d %s %llu %llu %llu %llu %llu %s property\t%s\n", number, verdict,
+  printf("%d %s %llu %llu %llu %llu %llu %llu %s property %llu", number, verdict,
          (unsigned long long)held, (unsigned long long)undecided,
          (unsigned long long)discarded, (unsigned long long)fell,
-         (unsigned long long)pia_replays, name, pia_text);
+         (unsigned long long)pia_replays, (unsigned long long)seeded, name, (unsigned long long)size);
+  for (size_t i = 0; i < pia_count; ++i)
+    printf(" %llu", (unsigned long long)pia_best[i]);
+  printf("\t%s\n", pia_text);
   fflush(stdout);
   return !strcmp(verdict, "fail") || !strcmp(verdict, "stopped");
 }
@@ -1172,8 +1359,8 @@ std::string harness(const std::vector<RunCase> &cases, unsigned long long runs,
       continue;
     if (c.isProperty()) {
       declare("void", c.caller,
-              {"uint64_t *", "uint64_t", "uint64_t *", "uint64_t", "uint64_t",
-               "bool", "uint64_t", "uint32_t", "bool"});
+              {"uint64_t *", "uint64_t", "uint8_t *", "uint64_t", "uint64_t *",
+               "uint64_t", "uint64_t", "bool", "uint64_t", "uint32_t", "bool"});
       continue;
     }
     std::vector<std::string> params;
@@ -1203,9 +1390,27 @@ std::string harness(const std::vector<RunCase> &cases, unsigned long long runs,
       continue;
     if (c.isProperty()) {
       const Property &p = c.property;
+      std::string kept = "0";
+      if (p.replay) {
+        // One more than there are, since C has no empty array.
+        kept = cat("kept_", n + 1);
+        os << "  static const uint64_t " << kept << "[] = {";
+        for (unsigned long long v : p.choices)
+          os << v << "ull, ";
+        os << "0};\n";
+      }
+      std::string found = cat("found_", n + 1);
+      os << "  static const uint64_t " << found << "[] = {";
+      for (const std::vector<unsigned long long> &row : p.seeds) {
+        os << row.size() << ", ";
+        for (unsigned long long v : row)
+          os << v << "ull, ";
+      }
+      os << "0};\n";
       os << "  failed |= pia_check(" << c.caller << ", " << n + 1 << ", \""
          << c.function << "\", " << (p.runs ? p.runs : runs) << "u, "
-         << p.maxSize << "u, " << p.seed << "ull);\n";
+         << p.maxSize << "u, " << p.seed << "ull, " << kept << ", "
+         << p.choices.size() << "u, " << found << ");\n";
       continue;
     }
     os << "  { /* " << c.label() << " " << c.number << " of " << c.function
@@ -1269,15 +1474,23 @@ size_t readVerdicts(std::vector<RunCase> &cases, const std::string &output) {
     }
     c.verdict = v->second.first;
     if (c.isProperty()) {
-      // `i verdict held undecided discarded fell-back replays f property`,
-      // and the row after tabs.
+      // `i verdict held undecided discarded fell-back replays seeded f
+      // property`,
+      // the size and the choices, and the row after tabs.
       const std::string &text = lines[i + 1];
       std::istringstream fields(text);
       std::string skip;
       Property &p = c.property;
       fields >> skip >> skip >> p.held >> p.undecided >> p.discarded >>
-          p.fellBack >> p.replays;
+          p.fellBack >> p.replays >> p.seeded;
       size_t tab = text.find('\t');
+      std::istringstream drawn(text.substr(0, tab));
+      for (int i = 0; i < 10; ++i) // up to `f property`
+        drawn >> skip;
+      drawn >> p.size;
+      p.choices.clear();
+      for (unsigned long long v; drawn >> v;)
+        p.choices.push_back(v);
       c.observed = tab == std::string::npos ? "" : text.substr(tab + 1);
       continue;
     }
