@@ -3,6 +3,7 @@
 #include "sema/Sema.h"
 #include "syntax/Embeds.h"
 #include "syntax/Init.h"
+#include "syntax/Interfaces.h"
 #include "syntax/Parser.h"
 
 #include "support/Cat.h"
@@ -720,7 +721,8 @@ void addThreadedStates(const Node &program, ModuleState &ms) {
       ++defined[k->text];
   for (const NodePtr &k : program.kids) {
     if (k->kind != NodeKind::LetItem ||
-        (k->text != "drop" && defined[k->text] < 2))
+        (k->text != "drop" && defined[k->text] < 2 &&
+         !syntax::isOperatorFunction(*k)))
       continue;
     for (const std::string &name : statesTaken(*k)) {
       if (ms.families.count(name))

@@ -6084,6 +6084,9 @@ public:
       out.push_back(bv(0));  // a placeholder: buffers are not terms
       return true;
     }
+    // What it means for the proof is its `havoc_others`.
+    if (mlir::isa<ShareOp>(op))
+      return true;
     // `unsafe view addr n`: foreign memory, trusted to be there and to
     // overlap no other buffer; its contents are unknown.
     if (auto v = mlir::dyn_cast<ViewOp>(op)) {
@@ -8516,9 +8519,8 @@ public:
       cur.walk([&](Operation *op) {
         if (!ok)
           return;
-        if (isAtomicOp(op) ||
-            mlir::isa<ForeignOp, ViewOp, ArbitraryOp, AddressOp, AtAddressOp>(
-                op)) {
+        if (isAtomicOp(op) || mlir::isa<ForeignOp, ViewOp, ShareOp, ArbitraryOp,
+                                        AddressOp, AtAddressOp>(op)) {
           ok = false;
           return;
         }
@@ -13748,9 +13750,32 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   // Whether the instance's callee `a` takes a static that the proof holds
   // and does not give its own callee `b`, whose call it took to leave the
   // static alone: a function that a concept requires may use any (#1894).
+  // So may it one that it changes in another module, or in code that comes
+  // back (#1840).
+  auto mayReenter = [](mlir::func::FuncOp f) {
+    return f->hasAttr("pia.may_reenter") || f->hasAttr("pia.reenters");
+  };
+  auto mayChange = [](mlir::func::FuncOp f) {
+    std::set<std::string> out;
+    for (const char *name : {"pia.may_change", "pia.changes"})
+      if (auto families = f->getAttrOfType<mlir::ArrayAttr>(name))
+        for (auto family : families.getAsRange<mlir::StringAttr>())
+          out.insert(family.str());
+    return out;
+  };
   auto takesHeld = [&](mlir::func::FuncOp a, mlir::func::FuncOp b) {
+    if (held.empty() || mayReenter(b))
+      return false;
+    if (mayReenter(a))
+      return true;
+    const std::set<std::string> changed = mayChange(a), known = mayChange(b);
+    for (const std::string &key : held) {
+      const std::string family = key.substr(0, key.find('<'));
+      if (changed.count(family) && !known.count(family))
+        return true;
+    }
     auto taken = a->getAttrOfType<mlir::ArrayAttr>("pia.statics");
-    if (held.empty() || !taken)
+    if (!taken)
       return false;
     const std::set<std::string> given = staticsAt(b);
     return llvm::any_of(

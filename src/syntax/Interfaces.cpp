@@ -516,7 +516,11 @@ NodePtr importedFunction(const Node &val, const std::string &module,
   Node *attrs = ret->add(makeNode(N::Attrs, at));
   if (val.kids.size() > 1 && val.kids[1]->kind == N::Attrs)
     for (const NodePtr &a : val.kids[1]->kids) {
-      if (a->kind == N::Attribute && a->text == "collective")
+      // `@changes(...)`: a caller's copies of those statics are stale after
+      // the call (#1840).
+      if (a->kind == N::Attribute &&
+          (a->text == "collective" || a->text == "changes" ||
+           a->text == "reads" || a->text == "reenters"))
         attrs->add(clone(*a));
       // `@trusted`: its module's proof of its contract may rest on a
       // trusted item, so callers' facts from it are trusted (ADR 0098).
@@ -784,13 +788,13 @@ bool sharedStateItem(const Node &item) {
 
 // The prefix of the function that an operator calls on a type which defines
 // it, as `=` calls `eq_<type>` (ADR 0064); null for any other operator.
+const std::map<std::string, const char *> kTypeOperators = {
+    {"=", "eq"},  {"<>", "eq"}, {"<", "lt"},  {"<=", "le"},
+    {">", "gt"},  {">=", "ge"}, {"+", "add"}, {"-", "sub"},
+    {"*", "mul"}, {"/", "div"}, {"%", "rem"}};
 const char *typeOperator(const std::string &op) {
-  static const std::map<std::string, const char *> names = {
-      {"=", "eq"},  {"<>", "eq"}, {"<", "lt"},  {"<=", "le"},
-      {">", "gt"},  {">=", "ge"}, {"+", "add"}, {"-", "sub"},
-      {"*", "mul"}, {"/", "div"}, {"%", "rem"}};
-  auto it = names.find(op);
-  return it == names.end() ? nullptr : it->second;
+  auto it = kTypeOperators.find(op);
+  return it == kTypeOperators.end() ? nullptr : it->second;
 }
 
 // Whether `item` is what the operator `op` calls on its first parameter's
@@ -813,6 +817,16 @@ bool definesOperator(const Node &item, const std::string &op) {
                        });
                      });
 }
+
+} // namespace
+
+bool isOperatorFunction(const Node &item) {
+  return std::any_of(
+      kTypeOperators.begin(), kTypeOperators.end(),
+      [&](const auto &op) { return definesOperator(item, op.second); });
+}
+
+namespace {
 
 // The names an item uses, as names and as types.
 void namesIn(const Node &root, std::set<std::string> &out,
@@ -1157,7 +1171,7 @@ void qualifyNames(Node &n, const ImportNames &names) {
   });
 }
 
-}  // namespace
+} // namespace
 
 // What trustedContracts looks for (`oneTask` false), or oneTaskFunctions: the
 // two follow the same uses from different functions.
@@ -1570,6 +1584,309 @@ std::map<std::string, std::string> oneTaskFunctions(const Node &resolved) {
   return reaching(resolved, /*oneTask=*/true);
 }
 
+// What each definition may do to its caller's statics (#1840), named by the
+// module that owns them. A definition may do what anything it names may do, so
+// the names are followed to a fixpoint. A type stands for its drops,
+// which run where no text says so, and what a concept requires or a walk
+// calls for every definition of that name in any module, since the types
+// are not known here. IRGen, which knows what each
+// call means, checks the marks against what it finds (checkStaticMarks).
+std::map<std::string, StaticEffects> staticEffects(const Node &resolved) {
+  auto merge = [](StaticEffects &into, const StaticEffects &from) {
+    into.changes.insert(from.changes.begin(), from.changes.end());
+    into.reads.insert(from.reads.begin(), from.reads.end());
+    into.reenters |= from.reenters;
+  };
+  auto baseOf = [](const std::string &name) {
+    return name.substr(name.rfind('.') + 1);
+  };
+  std::string module;
+  std::map<std::string, std::string> statics; // as named here, and in full
+  for (const NodePtr &item : resolved.kids) {
+    if (item->kind == N::ModuleHeader)
+      module = item->text;
+    if (item->kind == N::LetItem && staticItem(*item) && genericItem(*item))
+      statics[item->text] = item->flags.find("from:") != std::string::npos
+                                ? item->text
+                                : cat(module, ".", item->text);
+  }
+  struct Def {
+    std::set<std::string> names;  // the names it uses, in full
+    std::set<std::string> bases;  // those known by their last part alone
+    std::set<std::string> claims; // those only its contracts use
+    StaticEffects does;
+    bool generic = false;
+  };
+  std::vector<Def> defs;
+  std::map<std::string, std::vector<size_t>> byName, byBase;
+  std::vector<size_t> metas;
+  std::set<std::string> concepts;
+  for (const NodePtr &item : resolved.kids)
+    if (metaprogramItem(*item) && item->kids.size() > 3 &&
+        item->kids[3]->kind == N::Sig)
+      concepts.insert(item->text);
+  std::set<std::string> functions, defined;
+  for (const NodePtr &item : resolved.kids) {
+    defined.insert(item->text);
+    if (ordinaryFunction(*item))
+      functions.insert(item->text);
+  }
+  // The types that hold code, themselves or in a type they name: C may call
+  // what an extern gives it.
+  std::set<std::string> code;
+  for (bool more = true; more;) {
+    more = false;
+    for (const NodePtr &item : resolved.kids)
+      if (item->kind == N::LetItem && item->kids.size() > 3 &&
+          !code.count(item->text) &&
+          containsNode(*item->kids[3], [&](const Node &n) {
+            return n.kind == N::TypeValue &&
+                   containsNode(n, [&](const Node &t) {
+                     return t.kind == N::ArrowType ||
+                            (t.kind == N::TypeName && code.count(t.text));
+                   });
+          }))
+        more = code.insert(item->text).second;
+  }
+  // Whether the field `f` that a call applies is a function's qualified name
+  // and not code held in a value: a local, a state, or a constant.
+  auto namesFunction = [&](const Node &f, const std::set<std::string> &values) {
+    const auto name = dotted(f);
+    if (!name)
+      return false;
+    if (defined.count(*name) && !values.count(*name))
+      return true;
+    for (size_t at = name->find('.'); at != std::string::npos;
+         at = name->find('.', at + 1)) {
+      const std::string of = name->substr(0, at);
+      if (values.count(of) || statics.count(of) || defined.count(of))
+        return false;
+    }
+    return f.kind == N::Field;
+  };
+  // Whether anything here is boxed over a concept.
+  const bool boxes = containsNode(resolved, [&](const Node &n) {
+    return n.kind == N::TypeApp && n.kids.size() > 1 &&
+           n.kids[1]->kind == N::TypeName && concepts.count(n.kids[1]->text);
+  });
+  bool derives = false;
+  // `M.f`, before anything resolves it, or a static.
+  auto noteName = [&](const Node &n, std::set<std::string> &names,
+                      StaticEffects &does) {
+    auto name = dotted(n);
+    if (!name)
+      return;
+    if (auto s = statics.find(*name); s != statics.end())
+      does.reads.insert(s->second);
+    names.insert(*name);
+  };
+  // The operator functions a type may define, by operator: what `x = y`
+  // calls, whose operands' types are not known here (#1791).
+  auto operatorUses = [&](const Node &n, std::set<std::string> &names) {
+    if (n.kind != N::Binary)
+      return;
+    if (const char *op = typeOperator(n.text))
+      for (const NodePtr &item : resolved.kids)
+        if (item->kind == N::LetItem && definesOperator(*item, op))
+          names.insert(item->text);
+  };
+  for (const NodePtr &item : resolved.kids) {
+    if (item->kind != N::LetItem || statics.count(item->text))
+      continue;
+    Def d;
+    // What only claims something runs nothing, but it may read.
+    if (specItem(*item) || hasWord(item->flags, "lemma")) {
+      preorder(*item, [&](const Node &n) {
+        noteName(n, d.claims, d.does);
+        return true;
+      });
+      byName[item->text].push_back(defs.size());
+      defs.push_back(std::move(d));
+      continue;
+    }
+    d.generic = genericItem(*item);
+    // Its locals, but for lambdas and second names for a function, `let f =
+    // g`, which a call names.
+    std::set<std::string> values;
+    preorder(*item, [&](const Node &n) {
+      const bool known =
+          n.kind == N::LetIn && n.kids.size() > 3 &&
+          (n.kids[3]->kind == N::Lambda ||
+           (n.kids[3]->kind == N::Name && n.kids[1]->kind == N::None &&
+            functions.count(n.kids[3]->text)));
+      // A parameter of a named arrow type; one whose arrow is written is
+      // `borrowed`, below, or taken by value and so known at each call.
+      const bool code = n.kind == N::Param && !n.kids.empty() &&
+                        n.kids[0]->kids.size() > 1 &&
+                        n.kids[0]->kids[1]->kind != N::ArrowType;
+      if (n.kind == N::PVar || code || (n.kind == N::LetIn && !known))
+        values.insert(n.text);
+      return true;
+    });
+    if (item->kids.size() > 3 && item->kids[3]->kind == N::Apply &&
+        !item->kids[3]->kids.empty() &&
+        item->kids[3]->kids[0]->text == "extern")
+      d.does.reenters = containsNode(*item->kids[0], [&](const Node &n) {
+        return n.kind == N::ArrowType ||
+               (n.kind == N::TypeName && code.count(n.text));
+      });
+    // Its contract runs nothing.
+    for (size_t i = 0; i < item->kids.size(); ++i)
+      if (i != 2)
+        namesIn(*item->kids[i], d.names);
+    preorder(*item, [&](const Node &n) {
+      if (n.kind == N::Contracts) {
+        preorder(n, [&](const Node &c) {
+          noteName(c, d.claims, d.does);
+          return true;
+        });
+        return false;
+      }
+      if (n.kind == N::Attribute && (n.text == "changes" || n.text == "reads"))
+        for (const NodePtr &arg : n.kids)
+          (n.text == "reads" ? d.does.reads : d.does.changes)
+              .insert(arg->text.substr(1, arg->text.size() - 2));
+      if (n.kind == N::Attribute && n.text == "reenters")
+        d.does.reenters = true;
+      // Code behind a function reference, `borrowed (a -> b)` or a type's
+      // field or argument, or behind a box over a concept, `box C` or
+      // `view e`, which `widen` and `make` give without naming it.
+      if (n.kind == N::Annot && n.kids.size() > 1 &&
+          n.kids[1]->kind == N::ArrowType &&
+          hasWord(n.kids[0]->text, "borrowed"))
+        d.does.reenters = true;
+      if (n.kind == N::TypeName && n.text == "view")
+        d.does.reenters = true;
+      if (n.kind == N::TypeApp)
+        for (size_t i = 1; i < n.kids.size(); ++i)
+          if (n.kids[i]->kind == N::ArrowType ||
+              (n.kids[i]->kind == N::TypeName &&
+               concepts.count(n.kids[i]->text)))
+            d.does.reenters = true;
+      if (boxes && n.kind == N::Name) {
+        std::string base = baseOf(n.text);
+        if (base == "widen" || base == "make" || base == "make_in")
+          d.does.reenters = true;
+      }
+      // A call of a value: of a local that is not a lambda of its own, a
+      // field of anything, module state included, or an element.
+      if (n.kind == N::Apply && !n.kids.empty()) {
+        const Node &f = *n.kids[0];
+        if (f.kind == N::Index || f.kind == N::Field ||
+            (f.kind == N::Name && values.count(f.text)))
+          d.does.reenters |= !namesFunction(f, values);
+      }
+      // One that a metaprogram quotes counts where it runs.
+      derives |= !metaprogramItem(*item) &&
+                 ((n.kind == N::TypeValue && n.kids.size() > 3) ||
+                  (n.kind == N::Attribute && n.text == "derive"));
+      noteName(n, d.names, d.does);
+      operatorUses(n, d.names);
+      // A concept's requirements, which a generic over it may call.
+      if (n.kind == N::SigVal)
+        d.bases.insert(n.text);
+      // A walk calls what the container's module gives it (ADR 0105).
+      if (n.kind == N::For && n.kids.size() > 1 && n.kids[1]->kind != N::Range)
+        for (const char *walk : {"begin", "more", "item", "advance", "left"})
+          d.bases.insert(walk);
+      if (n.kind == N::Assign && !n.kids.empty()) {
+        // `box.cache t <- e`, `box.cache t.f.[i] <- e`: some prefix of the
+        // place is the static.
+        for (const Node *at = n.kids[0].get();;) {
+          if (auto name = dotted(*at); name && statics.count(*name)) {
+            d.does.changes.insert(statics[*name]);
+            break;
+          }
+          if (at->kids.empty())
+            break;
+          at = at->kids[0].get();
+        }
+      }
+      return true;
+    });
+    // An imported generic names its own module's items by their last names.
+    if (size_t at = item->flags.find("from:"); at != std::string::npos) {
+      std::string from = item->flags.substr(at + 5);
+      from = from.substr(0, from.find(' '));
+      std::set<std::string> own;
+      for (const std::string &n : d.names)
+        if (std::string full = cat(from, ".", n); defined.count(full))
+          own.insert(std::move(full));
+      d.names.merge(own);
+    }
+    size_t id = defs.size();
+    if (metaprogramItem(*item))
+      metas.push_back(id);
+    byName[item->text].push_back(id);
+    byBase[baseOf(item->text)].push_back(id);
+    // A type's drop runs wherever a value of it goes out of scope.
+    if (baseOf(item->text) == "drop" && !item->kids[0]->kids.empty()) {
+      std::set<std::string> types;
+      namesIn(*item->kids[0], types);
+      for (const std::string &t : types)
+        byName[t].push_back(id);
+    }
+    defs.push_back(std::move(d));
+  }
+  // What a `with` clause or `@derive` makes has names computed later, so
+  // any definition may use anything a metaprogram does.
+  for (bool more = true; more;) {
+    more = false;
+    for (Def &d : defs) {
+      const size_t before = d.does.changes.size() + d.does.reads.size();
+      const bool reentered = d.does.reenters;
+      auto add = [&](const std::vector<size_t> &ids) {
+        for (size_t i : ids)
+          if (&defs[i] != &d)
+            merge(d.does, defs[i].does);
+      };
+      for (const std::string &n : d.names)
+        if (auto it = byName.find(n); it != byName.end())
+          add(it->second);
+      for (const std::string &n : d.bases)
+        if (auto it = byBase.find(n); it != byBase.end())
+          add(it->second);
+      for (const std::string &n : d.claims)
+        if (auto it = byName.find(n); it != byName.end())
+          for (size_t i : it->second)
+            d.does.reads.insert(defs[i].does.reads.begin(),
+                                defs[i].does.reads.end());
+      if (derives)
+        add(metas);
+      more |= d.does.changes.size() + d.does.reads.size() != before ||
+              d.does.reenters != reentered;
+    }
+  }
+  std::map<std::string, StaticEffects> out;
+  for (const NodePtr &item : resolved.kids) {
+    if (item->kind != N::Interface)
+      continue;
+    for (const NodePtr &k : item->kids) {
+      if (k->kind != N::SigVal || !k->flags.empty())
+        continue;
+      // The definition is not a generic of the same name, unless it is an
+      // instance of one; where nothing here has the name, a metaprogram
+      // makes it.
+      std::vector<size_t> ids = metas;
+      if (auto it = byName.find(k->text); it != byName.end()) {
+        ids = it->second;
+        std::vector<size_t> plain;
+        for (size_t i : ids)
+          if (!defs[i].generic)
+            plain.push_back(i);
+        if (!plain.empty())
+          ids = plain;
+      }
+      StaticEffects does;
+      for (size_t i : ids)
+        merge(does, defs[i].does);
+      if (does.reenters || !does.changes.empty() || !does.reads.empty())
+        out[k->text] = std::move(does);
+    }
+  }
+  return out;
+}
+
 namespace {
 
 bool callerClause(const Node &c);
@@ -1742,7 +2059,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                    const std::map<std::string, std::string> *trusted,
                    std::string_view file, const ModuleInit *init,
                    const std::map<std::string, std::string> *oneTask,
-                   const std::vector<NodePtr> *generated) {
+                   const std::vector<NodePtr> *generated,
+                   const std::map<std::string, StaticEffects> *effects) {
   std::vector<InterfaceArtifact> out;
   const Node *header = nullptr;
   for (const NodePtr &item : program.kids)
@@ -1926,6 +2244,37 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       if (init)
         if (auto n = init->needs.find(k->text); n != init->needs.end())
           marks += cat(" ", initialisedMark(n->second));
+      // What it may do to its caller's statics (#1840), but for what the
+      // entry says already. A generic's definition is exported instead.
+      if (effects)
+        if (auto e = effects->find(k->text); e != effects->end()) {
+          StaticEffects does = e->second;
+          if (k->kids.size() > 1 && k->kids[1]->kind == N::Attrs)
+            for (const NodePtr &a : k->kids[1]->kids) {
+              if (a->text == "reenters")
+                does.reenters = false;
+              if (a->text == "changes" || a->text == "reads")
+                for (const NodePtr &arg : a->kids) {
+                  std::string s = arg->text.substr(1, arg->text.size() - 2);
+                  does.reads.erase(s);
+                  if (a->text == "changes")
+                    does.changes.erase(s);
+                }
+            }
+          for (const std::string &c : does.changes)
+            does.reads.erase(c);
+          auto mark = [&](const char *name, const std::set<std::string> &of) {
+            std::string list;
+            for (const std::string &s : of)
+              list += cat(list.empty() ? "\"" : ", \"", s, "\"");
+            if (!list.empty())
+              marks += cat(" @", name, "(", list, ")");
+          };
+          mark("changes", does.changes);
+          mark("reads", does.reads);
+          if (does.reenters)
+            marks += " @reenters";
+        }
       if (marks.empty())
         continue;
       // The mark goes after the last token of the type and its attributes:

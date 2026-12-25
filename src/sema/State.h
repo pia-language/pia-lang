@@ -134,9 +134,10 @@ struct ModuleState {
 // buffer.
 void indexStates(ModuleState &ms);
 // Names do not always say which states a function uses: a drop is called
-// where a value goes out of scope (#1792), and only the types of a call's
-// arguments say which overload it means (#1767). So each state that a drop
-// or an overloaded function of `program` uses is threaded as a static is,
+// where a value goes out of scope (#1792), only the types of a call's
+// arguments say which overload it means (#1767), and only those of an
+// operator's operands which type's function it calls. So each state that such
+// a function of `program` uses is threaded as a static is,
 // as a family of `ms`, for IRGen's first run to find what reaches it.
 void addThreadedStates(const syntax::Node &program, ModuleState &ms);
 

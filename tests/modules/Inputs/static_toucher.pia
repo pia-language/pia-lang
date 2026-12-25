@@ -1,0 +1,35 @@
+module Demo.Toucher : Toucher
+import Demo.Counter.Counter
+
+interface Toucher = sig
+  let ticket = type { n : u64 }
+  let touch : (n : u64) -> u64
+  let twice : (n : u64) -> u64
+  let peek : (n : u64) -> u64
+  let drop : (x : moved ticket) -> unit
+  let apply : (n : u64) -> u64
+  let apart : (n : u64) -> u64
+  let alike : (a : u64) -> (b : u64) -> bool
+end
+
+let ticket = type { n : u64 }
+let drop (x : moved ticket) : unit = let _ = Demo.Counter.bump x.n in ()
+
+let touch (n : u64) : u64 = Demo.Counter.bump n
+
+(* Only the drop of `t` changes the count. *)
+let twice (n : u64) : u64 = let t : ticket = { n = n } in 2
+
+let peek (n : u64) : u64 = Demo.Counter.count n
+
+(* A qualified call is no call of code held in a value. *)
+let apart (n : u64) : u64 = Demo.Counter.same n
+
+let run (f : borrowed (u64 -> u64)) : u64 = f 3
+let apply (n : u64) : u64 = run (let [n] (x : u64) : u64 => n)
+
+(* `x = y` calls the type's own function, which changes the count. *)
+let pair = type { l : u64 }
+let eq_pair (x : pair) (y : pair) : bool = let _ = Demo.Counter.bump x.l in x.l = y.l
+let alike (a : u64) (b : u64) : bool
+= let x : pair = { l = a } in let y : pair = { l = b } in x = y

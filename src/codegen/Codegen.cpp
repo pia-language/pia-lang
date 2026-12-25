@@ -2575,6 +2575,30 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
 
 // An element of a buffer of slices, rebuilt from its address and length
 // (ADR 0048, section 4).
+// An empty block that is told the buffer's address and says it changes
+// memory: LLVM then takes the buffer to be read and written by it, and by any
+// call after it, whatever the function was promised of its parameters.
+struct ShareLowering : mlir::OpConversionPattern<ShareOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(ShareOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    Value b = adaptor.getBuffer();
+    if (!mlir::isa<mlir::MemRefType>(b.getType()))
+      return mlir::failure();
+    Location loc = op.getLoc();
+    Value addr = make<mlir::arith::IndexCastOp>(rw, loc, rw.getI64Type(),
+                                                firstAddress(rw, loc, b));
+    make<mlir::LLVM::InlineAsmOp>(
+        rw, loc, mlir::TypeRange{}, mlir::ValueRange{addr}, "", "r,~{memory}",
+        /*has_side_effects=*/true,
+        /*is_align_stack=*/false, mlir::LLVM::tailcallkind::TailCallKind::None,
+        /*convergent=*/false, mlir::LLVM::AsmDialectAttr(), mlir::ArrayAttr());
+    rw.eraseOp(op);
+    return mlir::success();
+  }
+};
+
 struct AtAddressLowering : mlir::OpConversionPattern<AtAddressOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult
@@ -4768,6 +4792,8 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
   patterns.add<IntToFloatLowering, FloatToIntLowering,
                BitcastLowering<ToBitsOp>, BitcastLowering<FromBitsOp>>(types,
                                                                        ctx);
+  // A buffer shared for a call (ADR 0120).
+  patterns.add<ShareLowering>(types, ctx);
   // Atomics (ADR 0052).
   patterns.add<AtomicNewLowering, AtomicLoadLowering, AtomicStoreLowering,
                AtomicCasLowering, AtomicRmwLowering, FenceLowering>(types, ctx);

@@ -796,6 +796,132 @@ bool checkExportMarks(mlir::ModuleOp module) {
   return ok;
 }
 
+// Refuses a module that exports a function which may do more to its
+// caller's statics than its interface says (#1840): importers' proofs keep
+// what they know of a static across a call by the marks, and
+// syntax::staticEffects reads the source, where what a call means is not
+// always known. The author can write the mark that it missed.
+bool checkStaticMarks(
+    const pia::syntax::Node &tree, mlir::ModuleOp module,
+    const pia::irgen::Options::StaticFootprints &footprints,
+    const pia::sema::ModuleState &state,
+    const std::map<std::string, pia::syntax::StaticEffects> &said,
+    pia::syntax::Diagnostics &diags) {
+  std::map<std::string, const pia::syntax::Node *> entries;
+  std::string name;
+  for (const pia::syntax::NodePtr &item : tree.kids) {
+    if (item->kind == pia::syntax::NodeKind::ModuleHeader)
+      name = item->text;
+    if (item->kind == pia::syntax::NodeKind::Interface)
+      for (const pia::syntax::NodePtr &k : item->kids)
+        if (k->kind == pia::syntax::NodeKind::SigVal && k->flags.empty())
+          entries[k->text] = k.get();
+  }
+  if (entries.empty())
+    return true;
+  // What each function does, itself and then through its calls.
+  std::map<std::string, pia::syntax::StaticEffects> does;
+  std::map<std::string, std::set<std::string>> callees;
+  for (auto f : module.getOps<mlir::func::FuncOp>()) {
+    std::string symbol = f.getSymName().str();
+    pia::syntax::StaticEffects &e = does[symbol];
+    e.reenters = f->hasAttr("pia.reenters");
+    if (auto changes = f->getAttrOfType<mlir::ArrayAttr>("pia.changes"))
+      for (auto c : changes.getAsRange<mlir::StringAttr>())
+        e.changes.insert(c.str());
+    if (auto reads = f->getAttrOfType<mlir::ArrayAttr>("pia.reads"))
+      for (auto r : reads.getAsRange<mlir::StringAttr>())
+        e.reads.insert(r.str());
+    auto w = footprints.writes.find(symbol);
+    if (auto held = footprints.footprint.find(symbol);
+        held != footprints.footprint.end())
+      for (const auto &[key, instance] : held->second) {
+        auto family = state.families.find(instance.family);
+        if (family == state.families.end() || family->second.params.empty())
+          continue;
+        const bool writes =
+            w != footprints.writes.end() && w->second.count(key);
+        (writes ? e.changes : e.reads)
+            .insert(family->second.module.empty()
+                        ? pia::cat(name, ".", family->first)
+                        : family->first);
+      }
+    f.walk([&](mlir::func::CallOp c) {
+      callees[symbol].insert(c.getCallee().str());
+    });
+  }
+  for (bool more = true; more;) {
+    more = false;
+    for (auto &[f, calls] : callees) {
+      pia::syntax::StaticEffects &e = does[f];
+      auto size = [&] {
+        return e.changes.size() + e.reads.size() + e.reenters;
+      };
+      const size_t before = size();
+      for (const std::string &c : calls)
+        if (auto it = does.find(c); it != does.end() && c != f) {
+          e.changes.insert(it->second.changes.begin(),
+                           it->second.changes.end());
+          e.reads.insert(it->second.reads.begin(), it->second.reads.end());
+          e.reenters |= it->second.reenters;
+        }
+      more |= size() != before;
+    }
+  }
+  bool ok = true;
+  for (auto &[symbol, e] : does) {
+    // `f`, or `f(u32)` for an overload; `f<u32>` is a generic's instance.
+    std::string base = symbol.substr(0, symbol.find('('));
+    auto entry = entries.find(base);
+    if (entry == entries.end())
+      continue;
+    pia::syntax::StaticEffects listed;
+    if (auto s = said.find(base); s != said.end())
+      listed = s->second;
+    if (const pia::syntax::Node &k = *entry->second; k.kids.size() > 1)
+      for (const pia::syntax::NodePtr &a : k.kids[1]->kids) {
+        listed.reenters |= a->text == "reenters";
+        if (a->text == "changes")
+          for (const pia::syntax::NodePtr &arg : a->kids)
+            listed.changes.insert(arg->text.substr(1, arg->text.size() - 2));
+        if (a->text == "reads")
+          for (const pia::syntax::NodePtr &arg : a->kids)
+            listed.reads.insert(arg->text.substr(1, arg->text.size() - 2));
+      }
+    if (listed.reenters)
+      continue; // any static may change
+    std::string changes, reads;
+    for (const std::string &c : e.changes)
+      if (!listed.changes.count(c))
+        changes += pia::cat(changes.empty() ? "@changes(\"" : ", \"", c, "\"");
+    for (const std::string &r : e.reads)
+      if (!listed.reads.count(r) && !listed.changes.count(r) &&
+          !e.changes.count(r))
+        reads += pia::cat(reads.empty() ? "@reads(\"" : ", \"", r, "\"");
+    std::string missing;
+    if (e.reenters) {
+      missing = "@reenters";
+    } else {
+      if (!changes.empty())
+        missing = pia::cat(changes, ")");
+      if (!reads.empty())
+        missing += pia::cat(missing.empty() ? "" : " ", reads, ")");
+    }
+    if (missing.empty())
+      continue;
+    const bool onlyReads = !e.reenters && changes.empty();
+    diags.error(entry->second->loc,
+                pia::cat("'", base, "' may ", (onlyReads ? "read" : "change"),
+                         " statics that its interface does not say it does, ",
+                         "and importers would ",
+                         (onlyReads ? "keep their new values from it"
+                                    : "prove from their old values"),
+                         "; write ", missing, " after its type"));
+    ok = false;
+  }
+  return ok;
+}
+
 // Chooses between overloads told apart by their preconditions, and warns
 // at each call through a box whose type is not proved, since it costs a
 // load and an indirect call where a proved one costs nothing.
@@ -2941,6 +3067,7 @@ int main(int argc, char **argv) {
     // source and the imported interfaces' marks (ADR 0098, section 5), on
     // a copy, since the program's own imports are resolved later.
     std::map<std::string, std::string> trustedExports;
+    std::map<std::string, pia::syntax::StaticEffects> staticEffects;
     // Those that may call a foreign function only one task may call.
     std::map<std::string, std::string> oneTaskExports;
     // The module's init, its order and what each function needs
@@ -2956,6 +3083,8 @@ int main(int argc, char **argv) {
                                   ifaceDepPaths);
       if (emitInterface || codegen)
         trustedExports = pia::syntax::trustedContracts(*copy);
+      if (emitInterface || codegen || mode == "--verify")
+        staticEffects = pia::syntax::staticEffects(*copy);
       if (emitInterface || codegen)
         oneTaskExports = pia::syntax::oneTaskFunctions(*copy);
       if (!ignored.hasErrors())
@@ -3010,10 +3139,10 @@ int main(int argc, char **argv) {
     }
     if (!diags.hasErrors() && emitInterface) {
       std::vector<pia::syntax::InterfaceArtifact> artifacts =
-          pia::syntax::interfaceArtifacts(*tree, source, literate, diags,
-                                          &embedOptions, &trustedExports, file,
-                                          &moduleInit, &oneTaskExports,
-                                          fromMeta ? &generated : nullptr);
+          pia::syntax::interfaceArtifacts(
+              *tree, source, literate, diags, &embedOptions, &trustedExports,
+              file, &moduleInit, &oneTaskExports,
+              fromMeta ? &generated : nullptr, &staticEffects);
       // A refused interface leaves no artifact for an importer to read.
       if (diags.hasErrors())
         artifacts.clear();
@@ -3058,7 +3187,8 @@ int main(int argc, char **argv) {
       pia::syntax::Diagnostics ignored; // the module check reports them
       provided = pia::syntax::interfaceArtifacts(
           *tree, source, literate, ignored, &embedOptions, &trustedExports, {},
-          &moduleInit, &oneTaskExports, fromMeta ? &generated : nullptr);
+          &moduleInit, &oneTaskExports, fromMeta ? &generated : nullptr,
+          &staticEffects);
 #ifndef PIA_NO_MLIR
       // The functions the interfaces export as proved, which the verifier
       // must find proved without a trusted item (checked in generateCode).
@@ -3246,6 +3376,10 @@ int main(int argc, char **argv) {
       }
       if (module)
         pia::piac::stats::count("mlir_ops_irgen", countOps(*module));
+      if (module && !diags.hasErrors() &&
+          !checkStaticMarks(*tree, *module, footprints, moduleState,
+                            staticEffects, diags))
+        module = nullptr;
       for (const pia::syntax::Diagnostic &d : explanations)
         std::cerr << file << ":" << d.loc.line << ":" << d.loc.column
                   << ": note: " << d.message << "\n";

@@ -29,11 +29,16 @@ let fine (x : u8) (y : u16) : u32 = through x + both y
 let use (x : u16) : u32 = through x
 let same (x : u8) : u32 = both x
 
+(* One that runs code nobody can name, which may come back (#1840). *)
+let hook = type { f : (k : u16) -> u16 }
+let poke (h : hook) : u32 = let _ = h.f 1 in 1
+let back (x : hook) : u32 = through x
+
 (*
 // CHECK-DAG: statics_instances.pia:17:3: proved: the postcondition holds [generic]
 // CHECK-DAG: 'through<u8>' is an instance of the generic proof of 'through' [generic]
 // CHECK-DAG: 'both<u16>' is an instance of the generic proof of 'both' [generic]
 // CHECK-DAG: statics_instances.pia:17:3: failed: the postcondition holds
 // CHECK-DAG: statics_instances.pia:23:3: failed: the postcondition holds
-// CHECK: proved, 2 failed
+// CHECK: proved, 3 failed
 *)
