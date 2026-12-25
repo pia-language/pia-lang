@@ -80,6 +80,15 @@ build:lto -c opt
 build:lto --copt=-flto=thin --linkopt=-flto=thin
 build:lto --host_copt=-flto=thin --host_linkopt=-flto=thin
 
+# The thread sanitizer, for tests that share Pia between threads (ci.yml, job
+# thread-sanitizer). A test must have //tools/ci:tsan.supp in its data. After
+# another config (`--config=cloud --config=tsan`), since it turns ThinLTO off:
+# each test's own LTO of LLVM took most of the build.
+build:tsan --copt=-fsanitize=thread --linkopt=-fsanitize=thread
+build:tsan --features=-thin_lto
+test:tsan --test_env=TSAN_OPTIONS=suppressions=tools/ci/tsan.supp
+test:tsan --test_timeout=900
+
 # Stamped builds: piac's version from git (src/version, ADR 0073), for the
 # binaries CI publishes. Only those are stamped, since a stamped piac
 # changes with every commit and so would every test that runs it.

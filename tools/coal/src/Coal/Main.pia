@@ -96,7 +96,7 @@ let folder_of (w : [u8]) (to' : out mutable [u8; 4096]) : int{0..4096}
 
 (* env without a PIA_BUILDER_KEY, as far as there is room: how many. *)
 let without_key (env : [[u8]]) (to' : borrowed(env) out mutable [[u8]]) : usize
-  requires len to' <= 1024
+  requires len to' <= 4096
   ensures result <= len to' && len to' = old (len to')
 = let n : mutable usize = 0 in
   for i in 0 .. len env
@@ -368,9 +368,9 @@ let build (moving : bool) (then' : aim) (jobs : int{1..64}) (toml : [u8]) (ws : 
       let compiled = Coal.Native.compile s ps b q env err buf c in
       let key : mutable [u8; 16384] = zeros in
       let n = Coal.Site.secret s key in
-      let signing : mutable [[u8]; 1024] = zeros in
+      let signing : mutable [[u8]; 4097] = zeros in
       signing.[0] <- key.[0 .. n];
-      let k = without_key env signing.[1 .. 1024] in
+      let k = without_key env signing.[1 .. 4097] in
       if compiled = false then false
       else if prove_all s p w b q signing.[0 .. k + 1] err buf t = false then false
       else (
@@ -495,8 +495,12 @@ let on_package (x : wish) (args : [[u8]]) (env : [[u8]]) (err : Pia.Sys.Fs.file)
     else if running then run_program name args x.rest env q
     else 0)
 
+(* Nothing that coal runs sees a PIA_BUILDER_KEY that coal was given: what
+   signs gets this machine's key, and the rest get none. *)
 let main (args : [[u8]]) (env : [[u8]]) : u8
-= let err : Pia.Sys.Fs.file = { raw = 2 } in
+= let own : mutable [[u8]; 4096] = zeros in
+  let k = without_key env own.[0 .. 4096] in
+  let err : Pia.Sys.Fs.file = { raw = 2 } in
   let q : mutable Coal.Path.place = Coal.Path.fresh in
   let x = read_wish args in
   let status : u8 =
@@ -509,5 +513,5 @@ let main (args : [[u8]]) (env : [[u8]]) : u8
        (let sp : mutable Pia.Sys.Pages.space program = { maps = 0 } in
         match Pia.Sys.Pages.map sp 1073741824 with
         | Err _ -> (Coal.Site.say err m_memory; 1)
-        | Ok buf -> on_package x args env err q buf)) in
+        | Ok buf -> on_package x args own.[0 .. k] err q buf)) in
   match Pia.Sys.Fs.close err with | Ok -> status | Err _ -> status

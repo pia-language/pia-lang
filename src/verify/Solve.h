@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "verify/Budget.h"
 #include "verify/Presburger.h"
 #include "verify/ProofMemory.h"
 #include "z3++.h"
@@ -62,6 +63,9 @@ struct Options {
   // The solver signature of the code deciding the goals (ADR 0115,
   // //tools/pia-solve:signature), which keys the proof cache.
   std::string signature;
+  // What this goal shares with others, or null (Budget.h). It bounds the
+  // time as well, so the queries get no timer of their own.
+  Budget *budget = nullptr;
 };
 
 // The sort of a symbol a counterexample reports.

@@ -29,6 +29,8 @@ exec "$real" "\$@"
 EOF
 chmod +x "$work/bin/cc"
 export PATH="$work/bin:$PATH" COAL_HOME="$work/home"
+# A key in coal's own environment, as CI has, goes to nothing that it runs.
+export PIA_BUILDER_KEY=outer
 
 run() {
   want=$1
