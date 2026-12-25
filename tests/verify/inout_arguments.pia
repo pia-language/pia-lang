@@ -1,0 +1,48 @@
+(* The new value of an 'inout' argument is what the call gave it, beside
+   writes the call's other arguments make to other places (#1753). A write to
+   the same place is an error: tests/irgen/inout_twice_errors.pia.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// CHECK-NOT: failed
+// CHECK: 0 failed, 0 skipped
+*)
+
+let pair = type { a : u32; b : u32 }
+
+let tick (s : inout mutable u32) : u32
+  requires s < 1000
+  ensures s = old s + 1 && result = old s
+= let r : u32 = s in s <- r + 1; r
+
+let put (s : inout mutable u32) (v : u32) : unit
+  requires s < 2000 && v < 2000
+  ensures s = old s + v
+= s <- s + v
+
+(* The argument bound first, as the error says. *)
+let bound () : u32
+  ensures result = 11
+= let s : mutable u32 = 5 in
+  let v = tick s in
+  put s v;
+  s
+
+(* Two fields of one record are two places: both writes are kept. *)
+let two_fields () : pair
+  ensures result.a = 6 && result.b = 2
+= let g : mutable pair = { a = 5; b = 1 } in
+  put g.a (tick g.b);
+  g
+
+(* The argument may read the place, and may be written before it is read. *)
+let reads () : u32
+  ensures result = 10
+= let s : mutable u32 = 5 in
+  put s s;
+  s
+
+let other () : u32
+  ensures result = 9
+= let s : mutable u32 = 5 in
+  let t : mutable u32 = 4 in
+  put s (tick t);
+  s

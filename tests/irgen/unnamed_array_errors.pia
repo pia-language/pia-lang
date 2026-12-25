@@ -1,0 +1,69 @@
+(* An array with no name, such as one a call returns, is kept in the frame of
+   the function that made it, so a slice of it may not leave that frame
+   (#1766). Nor may a slice of an array inside a local record, or of an
+   element read from a buffer, which is a copy.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let two (x : u8) : [u8; 4] = [x; x; x; x]
+let first (b : [u8]) : [u8] = b
+let kept = type { k : [u8]; n : u8 }
+let small = type { a : [u8; 4]; n : u8 }
+let text = type | Inline of small | Num of u8
+let mk (x : u8) : text = Inline { a = [x; x; x; x]; n = 1 }
+
+(* CHECK: unnamed_array_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'whole' returns a view of an array made in this call, whose storage ends with it; return the array itself, or write into a buffer the caller passes
+*)
+let whole (x : u8) : [u8] = two x
+(* CHECK: error: 'passed' returns a view of an array made in this call
+*)
+let passed (x : u8) : [u8] = first (two x)
+(* CHECK: error: 'part' returns a view of an array made in this call
+*)
+let part (x : u8) : [u8] = (two x).[0 .. 2]
+(* CHECK: error: 'either' returns a view of an array made in this call
+*)
+let either (x : u8) (c : bool) : [u8] = if c then two x else two 1
+(* CHECK: error: 'named' returns a view of an array made in this call
+*)
+let named (x : u8) : [u8] = let s : [u8] = two x in s
+(* CHECK: error: 'in_record' returns a view of an array made in this call
+*)
+let in_record (x : u8) : kept = { k = two x; n = 1 }
+(* CHECK: error: 'stored' stores in 'o' a view of an array made in this call, whose storage ends with it; write into a buffer the caller passes instead
+*)
+let stored (o : inout mutable kept) (x : u8) : unit = o.k <- two x
+(* CHECK: error: 'element' returns a view of an array made in this call
+*)
+let element (xs : [small]) : [u8] requires 0 < len xs = xs.[0].a
+(* CHECK: error: 'payload' returns a view of an array made in this call
+*)
+let payload (x : u8) : [u8] =
+  match mk x with | Inline i -> i.a.[0 .. 2] | Num _ -> []
+
+(* A local's own name, where it has one.
+   CHECK: error: this value is borrowed from 't', so it cannot outlive 't', whose scope ends here
+*)
+let let_bound (x : u8) : [u8] = let t : [u8; 4] = two x in t
+(* CHECK: error: this value is borrowed from 'r', so it cannot outlive 'r'
+*)
+let field (x : u8) : [u8] =
+  let r : small = { a = two x; n = 1 } in r.a.[0 .. 2]
+
+(* A loop's next iteration makes its array in the same storage.
+   CHECK: error: 's' outlives the loop's body, and this views an array made in it, whose storage the next iteration uses again; copy the array into a mutable local declared before the loop
+*)
+let looped (x : u8) : u8 =
+  let s : mutable kept = { k = first (two 1); n = 1 } in
+  for i in 0 .. 3 do s <- { k = first (two x); n = 1 } done;
+  s.n
+
+(* A parameter's array is the caller's, a payload's included, and lends what
+   the type says. Constant data outlives every call. CHECK-NOT: error:
+*)
+let ok_used (x : u8) : usize = len (first (two x))
+let ok_view (s : text) : borrowed(s) [u8] =
+  match s with | Inline i -> i.a.[0 .. 2] | Num _ -> []
+let ok_param (t : small) : [u8] = let u = t in u.a.[0 .. 2]
+let ok_if (b : [u8; 2]) (c : bool) : [u8] = let i = 0 in if c then b else b
+let ok_constant () : [u8] = let t : [u8; 2] = [1; 2] in t
