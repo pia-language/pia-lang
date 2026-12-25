@@ -47,6 +47,7 @@ Line counts are as of 2026-11-23. For a file over 1,500 lines, run `outline.py` 
 - `src/syntax/Parser.{h,cpp}` (1.8k lines) is recursive descent with precedence climbing over the prelude's operator table.
 - `src/syntax/Prelude.cpp` is the prelude source as a Pia string: the operators, `fold_and`, `derive_eq` and `machine`.
 - `src/syntax/Comments.{h,cpp}` attaches comments to nodes (ADR 0029). It also reads literate `.pia.md`.
+- `src/syntax/Print.{h,cpp}` writes a `let` item back as source, for a definition a metaprogram made that its interface exports (`generatedExports` in `Interfaces.cpp`, #1863); `plainNames` undoes hygiene's names first. Tests in `tests/modules/generated_exports.pia`, `tests/modules/generated_export_errors.pia`.
 - `src/syntax/Tolerance.{h,cpp}` is the tolerance form `a ~= e within b` (`toleranceNode`) and the bound derived for `a ~= e` without `within`: `deriveTolerances`, run after each parse, follows a function's body forward from its preconditions' bounds and fills in the clause; `interfaceArtifacts` in `Interfaces.cpp` publishes the same bound (ADR 0038, step 6). Tests in `tests/verify/tolerance.pia`, `tests/irgen/tolerance_errors.pia`, `tests/modules/tolerance_derived.pia`.
 - `src/syntax/RecTypes.{h,cpp}` finds the type items that refer to themselves, alone or in cycles, for sema's `let rec` checks and the `needless_rec` lint (ADR 0047).
 - `src/syntax/Diagnostics.h` holds the diagnostics, printed with a caret under the column.
