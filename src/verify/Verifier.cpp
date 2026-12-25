@@ -12400,6 +12400,44 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
     });
     return hit;
   };
+  // The statics `f` takes, by name, at the instance's types.
+  auto staticsAt = [&](mlir::func::FuncOp f) {
+    std::set<std::string> out;
+    auto taken = f->getAttrOfType<mlir::ArrayAttr>("pia.statics");
+    if (!taken)
+      return out;
+    auto from = proof->getAttrOfType<mlir::ArrayAttr>("pia.type_args");
+    auto to = inst->getAttrOfType<mlir::ArrayAttr>("pia.type_args");
+    for (auto key : taken.getAsRange<mlir::StringAttr>())
+      out.insert(from && to ? atTypesOf(key.getValue(), from, to)
+                            : key.getValue().str());
+    return out;
+  };
+  // The proof takes `count u8` and `count t` as two statics, which they are
+  // not at an instance where `t` is `u8` (#1895).
+  const std::set<std::string> held = staticsAt(proof);
+  if (!held.empty()) {
+    auto own = inst->getAttrOfType<mlir::ArrayAttr>("pia.statics");
+    if (held.size() !=
+        proof->getAttrOfType<mlir::ArrayAttr>("pia.statics").size())
+      return false;
+    for (const std::string &key : held)
+      if (!own || !llvm::is_contained(own.getAsRange<mlir::StringAttr>(), key))
+        return false;
+  }
+  // Whether the instance's callee `a` takes a static that the proof holds
+  // and does not give its own callee `b`, whose call it took to leave the
+  // static alone: a function that a concept requires may use any (#1894).
+  auto takesHeld = [&](mlir::func::FuncOp a, mlir::func::FuncOp b) {
+    auto taken = a->getAttrOfType<mlir::ArrayAttr>("pia.statics");
+    if (held.empty() || !taken)
+      return false;
+    const std::set<std::string> given = staticsAt(b);
+    return llvm::any_of(
+        taken.getAsRange<mlir::StringAttr>(), [&](mlir::StringAttr key) {
+          return held.count(key.str()) && !given.count(key.str());
+        });
+  };
   // Whether the calls of `inst`, or only those in its contract, are those
   // of `proof`. A callee both make at their own types, `tot<pile<u8>>` for
   // `tot<pile<t>>`, is taken on its contract, so the contract must mean the
@@ -12474,7 +12512,7 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
     for (auto [mineCall, theirCall] : llvm::zip(mine, theirs)) {
       mlir::func::FuncOp a = facts.functions.lookup(mineCall.getCallee());
       mlir::func::FuncOp b = facts.functions.lookup(theirCall.getCallee());
-      if (!a || !b)
+      if (!a || !b || takesHeld(a, b))
         return false;
       if (b->hasAttr("pia.generic_proof") &&
           b->hasAttr(PiaDialect::getAbstractAttrName())) {

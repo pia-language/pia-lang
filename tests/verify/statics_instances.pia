@@ -1,0 +1,39 @@
+(* A generic is proved once, and an instance that meets other statics than
+   its proof did is proved on its own: one whose function for a concept
+   changes a static the generic holds (#1894), and one where two statics of
+   the proof are the same (#1895).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let tally = let (t : type) => type { x : t }
+let tally.hits (t : type) : mutable u32 = 0
+
+let meta Poke (t : type) : concept = sig
+  let poke : (x : t) -> u32
+end
+let poke (x : u8) : u32 = 1
+let poke (x : u16) : u32 = tally.hits u8 <- 9; 1
+
+let through (t : type where Poke t) (x : t) : u32
+  ensures result = 5
+= tally.hits u8 <- 5;
+  let _ = poke x in
+  tally.hits u8
+
+let both (t : type) (x : t) : u32
+  ensures result = 5
+= tally.hits u8 <- 5;
+  tally.hits t <- 9;
+  tally.hits u8
+
+let fine (x : u8) (y : u16) : u32 = through x + both y
+let use (x : u16) : u32 = through x
+let same (x : u8) : u32 = both x
+
+(*
+// CHECK-DAG: statics_instances.pia:17:3: proved: the postcondition holds [generic]
+// CHECK-DAG: 'through<u8>' is an instance of the generic proof of 'through' [generic]
+// CHECK-DAG: 'both<u16>' is an instance of the generic proof of 'both' [generic]
+// CHECK-DAG: statics_instances.pia:17:3: failed: the postcondition holds
+// CHECK-DAG: statics_instances.pia:23:3: failed: the postcondition holds
+// CHECK: proved, 2 failed
+*)
