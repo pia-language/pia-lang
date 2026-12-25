@@ -1,0 +1,28 @@
+(* An untyped lambda bound by `let` in a generic function is made once for
+   the check of the generic's definition and again at each instance. It is
+   one function, so its calls are not ambiguous with themselves (#1794).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let same (t : type) (x : t) (k : u32) : u32
+  ensures result = k
+= let c = let (n) => n in c k
+
+let literal (t : type) (x : t) : u32
+  ensures result = 3
+= let c = let (n) => n in c 3u32
+
+let one (t : type) (x : t) (n : u32) : u32 = n
+
+(* The lambda calls another generic. *)
+let calls (t : type) (x : t) : u32 =
+  let c = let (n) => one n 7 in c x
+
+(*
+// CHECK: 7 proved, 0 failed, 0 skipped
+*)
+let use (k : u32) : u32
+  ensures result = k
+= let a = literal 3u16 in
+  let b = calls 4u8 in
+  if a = 3 && b <= 7 then same 1u8 k else k

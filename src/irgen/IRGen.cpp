@@ -11224,20 +11224,25 @@ class Gen {
         constrained |= sema::isTypeParam(*q) &&
                        q->kids[0]->kids[2]->kind != NodeKind::None;
       sigs_.emplace(symbol, std::move(sig));
-      overloads_[symbol].push_back(symbol);
+      addOverload(symbol, symbol);
       if (constrained) pendingInstances_.push_back(kDefinition + symbol);
       return symbol;
     }
     if (!sema::resolveSignature(sig, types_, diags_)) return std::nullopt;
     if (!sig.result && !inferResult(sig, lam)) return std::nullopt;
     sigs_.emplace(symbol, std::move(sig));
-    // Listed once: a lambda lifted again after a generic's definition
-    // check, which keeps no functions, is the same overload.
-    std::vector<std::string> &set = overloads_[caps ? "apply" : symbol];
-    if (!llvm::is_contained(set, symbol))
-      set.push_back(symbol);
+    addOverload(caps ? "apply" : symbol, symbol);
     pendingInstances_.push_back(symbol);
     return symbol;
+  }
+
+  // Lists `symbol` as an overload of `name`, once: a function made again
+  // after a generic's definition check, which keeps no signatures, is the
+  // same overload, not a second one its calls could mean (#1794).
+  void addOverload(const std::string &name, const std::string &symbol) {
+    std::vector<std::string> &set = overloads_[name];
+    if (!llvm::is_contained(set, symbol))
+      set.push_back(symbol);
   }
 
   // A pending entry that checks a generic's definition, not an instance.
@@ -11599,7 +11604,7 @@ class Gen {
       if (!sema::resolveSignature(sig, types_, diags_)) return std::nullopt;
       std::string dsym = sig.name;
       sigs_.emplace(dsym, std::move(sig));
-      overloads_["drop"].push_back(dsym);
+      addOverload("drop", dsym);
       pendingInstances_.push_back(dsym);
     }
     auto lit = syntax::makeNode(NodeKind::RecordLit, lam.loc);
@@ -11683,7 +11688,7 @@ class Gen {
     synthesized_.push_back(std::move(item));
     if (!sema::resolveSignature(sig, types_, diags_)) return std::nullopt;
     sigs_.emplace(symbol, std::move(sig));
-    overloads_[symbol].push_back(symbol);
+    addOverload(symbol, symbol);
     pendingInstances_.push_back(symbol);
     wrappers_.insert(symbol);
     return symbol;
@@ -11745,7 +11750,7 @@ class Gen {
     synthesized_.push_back(std::move(item));
     if (!sema::resolveSignature(sig, types_, diags_)) return std::nullopt;
     sigs_.emplace(symbol, std::move(sig));
-    overloads_[symbol].push_back(symbol);
+    addOverload(symbol, symbol);
     pendingInstances_.push_back(symbol);
     wrappers_.insert(symbol);
     return symbol;
@@ -12472,7 +12477,7 @@ class Gen {
         pendingInstances_.push_back(key);
       }
       it = sigs_.emplace(key, std::move(sig)).first;
-      overloads_[key].push_back(key);
+      addOverload(key, key);
       // Discharged by the higher-order function's proof, unless a closure
       // writes through it, which the proof does not cover, or a cost
       // clause counts a function the body may call besides through the
@@ -27339,7 +27344,7 @@ class Gen {
       return std::nullopt;
     sig.params[0].type = ft;
     sigs_.emplace(symbol, std::move(sig));
-    overloads_[symbol].push_back(symbol);
+    addOverload(symbol, symbol);
     pendingInstances_.push_back(symbol);
     proxies_.insert(symbol);
     return symbol;
@@ -27599,7 +27604,7 @@ class Gen {
     if (!first.empty())
       sig.params[0].type = firstType;
     sigs_.emplace(symbol, std::move(sig));
-    overloads_[symbol].push_back(symbol);
+    addOverload(symbol, symbol);
     pendingInstances_.push_back(symbol);
     wrappers_.insert(symbol);
     if (proxy)
@@ -27711,7 +27716,7 @@ class Gen {
     if (!target)
       return std::nullopt;
     if (!overloads_.count(*target))
-      overloads_[*target].push_back(*target);
+      addOverload(*target, *target);
     syntax::SourceLoc at = a.loc;
     auto call = syntax::makeNode(NodeKind::Apply, at);
     call->add(syntax::makeNode(NodeKind::Name, at, *target));
@@ -27905,7 +27910,7 @@ class Gen {
     if (!sema::resolveSignature(sig, types_, diags_))
       return std::nullopt;
     sigs_.emplace(symbol, std::move(sig));
-    overloads_[symbol].push_back(symbol);
+    addOverload(symbol, symbol);
     pendingInstances_.push_back(symbol);
     proxies_.insert(symbol);
     closureUnpacks_.insert(symbol);
@@ -27945,7 +27950,7 @@ class Gen {
     if (!sema::resolveSignature(sig, types_, diags_))
       return std::nullopt;
     sigs_.emplace(symbol, std::move(sig));
-    overloads_[symbol].push_back(symbol);
+    addOverload(symbol, symbol);
     pendingInstances_.push_back(symbol);
     proxies_.insert(symbol);
     closureStores_.insert(symbol);
