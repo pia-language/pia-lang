@@ -36,11 +36,10 @@ let top : u16 = max octet + 1
 // CHECK: type_aliases.pia:18:3: proved: the postcondition holds [presburger]
 // CHECK: type_aliases.pia:22:3: proved: the postcondition holds [presburger]
 // CHECK: type_aliases.pia:27:5: proved: the divisor is not zero [intervals]
-// CHECK: type_aliases.pia:27:5: proved: '/' does not overflow int{0..100} [intervals]
-// CHECK: type_aliases.pia:27:5: proved: the value fits in int{0..50} [presburger]
+// CHECK: type_aliases.pia:27:5: proved: '/' does not overflow int{0..50} [intervals]
 // CHECK: type_aliases.pia:26:3: proved: the postcondition holds [presburger]
 // CHECK: type_aliases.pia:31:3: proved: the index is within bounds [intervals]
 // CHECK: type_aliases.pia:30:3: proved: the postcondition holds [presburger]
 // CHECK: type_aliases.pia:33:27: proved: '+' does not overflow u16 [intervals]
-// CHECK: 9 proved, 0 failed, 0 skipped
+// CHECK: 8 proved, 0 failed, 0 skipped
 *)

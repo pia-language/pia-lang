@@ -128,6 +128,8 @@ type_atom: IDENT (DOT IDENT)*                         -> type_name
          | TYPE                                      -> type_kind
          | IDENT (DOT IDENT)* TARGS_OPEN targs TARGS_CLOSE (DOT IDENT)? -> type_inst
          | IDENT LBRACE_ADJ add_e DOTDOT add_e RBRACE -> range_type
+         | IDENT LBRACE_ADJ add_e DOTDOT RBRACE       -> range_type
+         | IDENT LBRACE_ADJ DOTDOT add_e RBRACE       -> range_type
          | LBRACKET type RBRACKET                    -> slice_type
          | LBRACKET type SEMI expr RBRACKET          -> array_type
          | LBRACE field_decls RBRACE                 -> record_type
@@ -290,6 +292,8 @@ qbinder: IDENT (COLON type)?                       -> qbinder_typed
         | atom
 
 ?atom: IDENT LBRACE_ADJ add_e DOTDOT add_e RBRACE -> range_value
+     | IDENT LBRACE_ADJ add_e DOTDOT RBRACE       -> range_value
+     | IDENT LBRACE_ADJ DOTDOT add_e RBRACE       -> range_value
      | IDENT                                   -> name
      | INT                                     -> int_lit
      | FLOAT                                   -> float_lit

@@ -8,7 +8,7 @@ Every feature `piac` builds today, with the page that explains it and a working 
 
 | Feature | Explained in | Examples |
 | --- | --- | --- |
-| Bounded integers, range types and overflow modes | [tour](tour.md#integers), [design](design.md#primitive-types-and-overflow) | [overflow](../tests/verify/overflow.pia) |
+| Bounded integers, range types and overflow modes | [tour](tour.md#integers), [design](design.md#primitive-types-and-overflow) | [overflow](../tests/verify/overflow.pia), [range_arith](../tests/verify/range_arith.pia), [open_ranges](../tests/verify/open_ranges.pia) |
 | Digit separators, `min t` and `max t` | [tour](tour.md#integers), [grammar](grammar.md#literals) | [digit_separators](../tests/verify/digit_separators.pia), [type_bounds](../tests/verify/type_bounds.pia) |
 | Bit operators and the builtins `clz`, `ctz`, `popcount`, `bswap`, `rotl`, `rotr` | [verifier](verifier.md#intervals-first), [Pia.Core.Bit](library.md#core) | [bits](../tests/verify/bits.pia), [bit_counts](../tests/verify/bit_counts.pia) |
 | No shadowing, and primed names such as `x'` | [tour](tour.md#no-shadowing) | [primes](../tests/verify/primes.pia) |

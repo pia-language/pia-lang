@@ -192,6 +192,22 @@ let clamp_byte (x : u32) : u8 = if x < 256 then x else 255
 
 The narrowing in `clamp_byte` is proved by the branch it is on.
 
+Arithmetic happens at the type its context expects, and otherwise at the type of its operands: two `u8` values add as a `u8`, and that the sum fits is a goal. Range types do better. Where nothing says what type the result has, it is the exact range of the result, so a bound in a type never makes arithmetic fail that a wider type with a `requires` would allow:
+
+```ocaml
+let below (x : int{1..64}) : u8 = let d = x - 1 in d                   (* d : int{0..63} *)
+let average (x : int{0..200}) (y : int{0..200}) : u8 = (x + y) / 2     (* x + y : int{0..400} *)
+```
+
+One side of a machine type's range may be left open: `u32{1..}` is a `u32` that is not zero, and `i32{..-1}` a negative `i32`. It is the same type as the range written out, `int{1..4294967295}`, and is stored as the machine type.
+
+```ocaml
+let share (n : u32) (parts : u32{1..}) : u32 = n / parts
+let before (i : usize{1..}) : usize = i - 1
+```
+
+The result stays unsigned while its operands are, so the difference of two counts still has to be proved not to go below zero. Write a signed type, `let d : i8 = x - y in`, where it may. Nothing is wider than 64 bits: past that, the goal is back.
+
 Ranges carry facts the prover uses for free. Here the index can never be out of bounds, and the divisor can never be zero, because the parameter types say so. A bound on one value belongs in its type rather than in a `requires` clause, so that it travels with the value ([Idiomatic Pia](idioms.md)):
 
 ```ocaml
@@ -836,7 +852,7 @@ tree.pia:13:48: proved: the index is within bounds [presburger]
 tree.pia:13:42: proved: the recursion terminates: 't' is smaller in each recursive call [presburger]
 tree.pia:14:34: proved: '+' does not overflow int{0..2000000} [intervals]
 tree.pia:15:42: proved: '-' does not overflow u32 [presburger]
-tree.pia:15:58: proved: '+' does not overflow u32 [presburger]
+tree.pia:15:58: proved: '+' does not overflow int{0..4296967295} [intervals]
 tree.pia:9:3: proved: the value fits in int{0..1000000} [presburger]
 8 proved, 0 failed, 0 skipped
 ```

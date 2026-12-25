@@ -568,12 +568,24 @@ mlir::Type TypeResolver::resolve(const Node &type) {
       return unitType();
     case NodeKind::RangeType: {
       if (type.text != "int") {
-        diags_.error(type.loc, "only 'int' takes a range, as in int{0..255}");
+        diags_.error(type.loc,
+                     cat("only 'int' takes a range closed on both sides, as "
+                         "in int{0..255}; a machine type leaves one side "
+                         "open, as in u32{1..}"));
         return {};
       }
       auto lo = constantBound(*type.kids[0]);
       auto hi = constantBound(*type.kids[1]);
       if (!lo || !hi) return {};
+      // `u8{300..}`: the written bound must be one of the type's values.
+      if (!type.flags.empty())
+        if (auto base = mlir::dyn_cast_or_null<IntType>(builtin(type.flags)))
+          for (const llvm::APInt &v : {*lo, *hi})
+            if (!base.contains(v)) {
+              diags_.error(type.loc, cat(llvm::toString(v, 10, true),
+                                         " is not a value of ", type.flags));
+              return {};
+            }
       if (lo->sgt(*hi)) {
         diags_.error(type.loc, "the range's lower bound exceeds its upper bound");
         return {};

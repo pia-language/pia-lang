@@ -18,13 +18,11 @@ let add_px (a : u8) (b : u8) : u8 @overflow(saturate) = a + b
 *)
 let next (x : u8) : u8 = x + 1
 
-(* Mixed ranges meet at their join, here int{-3..255}; the result narrows
-   back to u8, which is a proof obligation.
+(* Beside a range type, the difference has its exact range (#151), here
+   int{-5..258}; the result narrows to u8, which is a proof obligation.
 // CHECK-LABEL: func.func @mixed
-// CHECK: %[[WA:.*]] = pia.convert %{{.*}} : <0, 255> -> <-3, 255>
-// CHECK: %[[WB:.*]] = pia.convert %{{.*}} : <-3, 5> -> <-3, 255>
-// CHECK: %[[S:.*]] = pia.sub %[[WA]], %[[WB]] : <-3, 255>, <-3, 255> -> <-3, 255>
-// CHECK: pia.convert %[[S]] : <-3, 255> -> <0, 255>
+// CHECK: %[[S:.*]] = pia.sub %{{.*}}, %{{.*}} : <0, 255>, <-3, 5> -> <-5, 258>
+// CHECK: pia.convert %[[S]] : <-5, 258> -> <0, 255>
 *)
 let mixed (a : u8) (b : int{-3..5}) : u8 = a - b
 
