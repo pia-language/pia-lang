@@ -26,6 +26,7 @@ cc_library(
         "rules/VecTakesFreeing.cpp",
         "rules/MapTakesFreeing.cpp",
         "rules/TrivialModel.cpp",
+        "rules/TypeAttributesAfter.cpp",
         "rules/TypeMakesDistinct.cpp",
     ],
     hdrs = [
