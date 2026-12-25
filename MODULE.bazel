@@ -72,6 +72,11 @@ bazel_dep(name = "z3", version = "5.4.1")
 # freed a term while the arithmetic solver still used it: an ASSERTION
 # VIOLATION in ast.cpp, then a segfault. intblast_term_refs.patch holds them;
 # drop it once upstream fixes https://github.com/Z3Prover/z3/issues/11959.
+#
+# thread_guard.patch lets a thread bound the memory its own solving may take,
+# and be stopped by another thread, for sessions embedded in a program that
+# solves on its own threads (ADR 0139, section 3). Without a guard, nothing
+# changes.
 archive_override(
     module_name = "z3",
     integrity = "sha256-WQAsyGrrhFeYpssgD48J5SBbIM1/qwMWvvsuNV45bIM=",
@@ -80,6 +85,7 @@ archive_override(
         "//third_party/z3:qfbv_memory_independent.patch",
         "//third_party/z3:mod_mul_rewrite.patch",
         "//third_party/z3:intblast_term_refs.patch",
+        "//third_party/z3:thread_guard.patch",
     ],
     strip_prefix = "z3-z3-5.4.1",
     urls = ["https://github.com/Z3Prover/z3/releases/download/z3-5.4.1/z3-5.4.1-source.tar.gz"],

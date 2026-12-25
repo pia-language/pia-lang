@@ -281,6 +281,27 @@ TEST(Certificate, ManifestRoundTripsAndKeepsItsSize) {
       decode(raw(7, "module M\nmanifest proved " + c.manifest + "\n"), error));
 }
 
+TEST(Certificate, SignerRoundTrips) {
+  Certificate c = make("A");
+  c.manifest = std::string(64, 'a');
+  c.signer = kHash;
+  std::string error;
+  std::optional<Certificate> back = decode(encode(c), error);
+  ASSERT_TRUE(back) << error;
+  EXPECT_EQ(back->signer, kHash);
+  std::string body = "module M\n" + manifestLine(c.manifest, false);
+  std::string signer = "signer " + kHash + "\n";
+  EXPECT_TRUE(decode(raw(8, body + signer), error)) << error;
+  // Format 7 has no such line, it names one key, for a manifest it follows,
+  // and an id is 64 lowercase hex digits.
+  EXPECT_FALSE(decode(raw(7, body + signer), error));
+  EXPECT_FALSE(decode(raw(8, body + signer + signer), error));
+  EXPECT_FALSE(decode(raw(8, "module M\n" + signer), error));
+  EXPECT_FALSE(decode(raw(8, body + "signer abc\n"), error));
+  EXPECT_FALSE(
+      decode(raw(8, body + "signer " + std::string(64, 'G') + "\n"), error));
+}
+
 TEST(Certificate, LinkRefusesAPendingManifest) {
   Certificate pending = make("B");
   pending.manifest = std::string(64, 'b');

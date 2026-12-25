@@ -34,9 +34,10 @@
 # start without it and solve everything.
 #
 # Runs on main (and manual runs) package and upload stripped `pia`, `piac` and
-# `pia-lsp` binaries (`pia-macos-arm64` and `pia-linux-x86_64`, kept 14 days). When both
-# platforms pass on `main`, `publish-latest` also updates the moving `latest`
-# GitHub prerelease (`pia-linux-x86_64.tar.gz`, `pia-macos-arm64.tar.gz`, and
+# `pia-lsp` binaries (`pia-macos-arm64` and `pia-linux-x86_64`, kept 14 days). When a
+# platform passes on `main`, `publish-latest-linux` or `publish-latest-macos`
+# also updates its build in the moving `latest` GitHub prerelease
+# (`pia-linux-x86_64.tar.gz` or `pia-macos-arm64.tar.gz`, and
 # `SHA256SUMS.txt`) so sessions and users can fetch them with
 # `gh release download latest -R pia-language/pia-lang --pattern 'pia-linux-x86_64.tar.gz'`
 # (or `pia-macos-arm64.tar.gz`, or the GitHub Releases URL) without building
@@ -321,7 +322,7 @@ jobs:
   # manual runs only. It runs beside the proof and test shards, not after
   # them, since it proves nothing and its 40 minutes used to come after
   # theirs; what it uploads is published only once they all pass
-  # (`publish-latest`, `publish-release`). Apple ld cannot run Bazel's
+  # (`publish-latest-macos`, `publish-release`). Apple ld cannot run Bazel's
   # distributed ThinLTO, so each link does the LTO itself, on this runner's
   # 3 cores; the tests and pull requests build without it (#893). The job
   # keeps a disk cache of its own, since its objects are LLVM bitcode.
@@ -1420,6 +1421,38 @@ jobs:
           path: bench-${{ matrix.shard }}.json
           if-no-files-found: ignore
 
+  # Sessions of Pia on many threads, under the thread sanitizer (ADR 0139,
+  # step 1). It builds LLVM and Z3 again, instrumented, so it runs only at
+  # night and by hand, and only on remote executors.
+  thread-sanitizer:
+    name: thread sanitizer (Linux)
+    if: >-
+      needs.changes.outputs.idle != 'true' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test
+        env:
+          BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
+        run: |
+          if [ -z "$BUILDBUDDY_API_KEY" ]; then
+            echo "::warning::No BUILDBUDDY_API_KEY secret, so nothing ran."
+            exit 0
+          fi
+          {
+            echo "common --config=rbe"
+            echo "common --remote_header=x-buildbuddy-api-key=$BUILDBUDDY_API_KEY"
+            echo "common --build_metadata=ROLE=CI"
+          } > user.bazelrc
+          env -u ANDROID_HOME -u ANDROID_SDK_ROOT -u ANDROID_NDK_HOME \
+            bazel test --config=ci --config=tsan \
+            //tests/repl:kernel_test //tests/embedding:embed_test \
+            //tests/embedding:export_test //tests/embedding:fork_test
+
   # `merge queue gate` is the one check the merge queue requires. In a queue
   # group it passes only if the Linux job passed on the merged result. A
   # skipped `needs` would count as passing, hence always() and the explicit
@@ -1490,13 +1523,48 @@ jobs:
     steps:
       - run: echo "Checked in the merge queue, not here."
 
-  # Publishes both platform tarballs and their checksums to the moving `latest`
-  # GitHub prerelease once both macOS and Linux succeed on `main`. Marked
-  # prerelease so it never displaces future versioned releases, and moves the
-  # `latest` git tag explicitly via the Git Refs API (`gh release edit --target`
-  # does not move an already-existing lightweight tag).
-  publish-latest:
-    name: publish latest release
+  # Publishes each platform's tarballs to the moving `latest` GitHub
+  # prerelease, on `main`, once that platform's own checks pass. The two are
+  # apart because GitHub often has no macOS machine for a shard and cancels
+  # it, and while one job waited for both platforms `latest` stayed four days
+  # behind a green Linux. So the two platforms' builds can come from different
+  # commits: the release notes name each one's, and
+  # tools/release/publish_latest.py replaces only its own platform's assets
+  # and never moves a platform back. They take turns, since both write the
+  # notes and SHA256SUMS.txt.
+  publish-latest-linux:
+    name: publish latest (Linux x86_64)
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main' &&
+      needs.changes.outputs.idle != 'true' &&
+      needs.linux.result == 'success'
+    needs: [changes, linux]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: publish-latest
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: pia-linux-x86_64
+          path: dist
+
+      - name: Publish them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release/publish_latest.py linux-x86_64 dist
+
+  # The macOS build needs the Linux job too: it has the licence audit, and it
+  # is the merge gate.
+  publish-latest-macos:
+    name: publish latest (macOS arm64)
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == 'refs/heads/main' &&
@@ -1508,86 +1576,24 @@ jobs:
     needs: [changes, prove-macos, test, package-macos, linux]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: publish-latest
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
-      - name: Download Linux binaries
-        uses: actions/download-artifact@v4
-        with:
-          name: pia-linux-x86_64
-          path: dist
+      - uses: actions/checkout@v4
 
-      - name: Download macOS binaries
+      - name: Download the binaries
         uses: actions/download-artifact@v4
         with:
           name: pia-macos-arm64
           path: dist
 
-      - name: Generate checksums
-        run: |
-          (cd dist && sha256sum pia-linux-x86_64.tar.gz pia-linux-x86_64-debug.tar.gz pia-macos-arm64.tar.gz pia-macos-arm64-debug.tar.gz > SHA256SUMS.txt)
-          cat dist/SHA256SUMS.txt
-
-      - name: Update latest prerelease
+      - name: Publish them
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-
-          short_sha="${GITHUB_SHA:0:12}"
-          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-          title="Latest build (${short_sha})"
-          notes=$(cat <<EOF
-          Prebuilt \`pia\`, \`piac\` and \`pia-lsp\` binaries from \`main\` commit ${GITHUB_SHA}.
-
-          - Workflow run: ${run_url}
-          - Assets: \`pia-linux-x86_64.tar.gz\`, \`pia-macos-arm64.tar.gz\`, \`SHA256SUMS.txt\`, and the debug info, \`pia-linux-x86_64-debug.tar.gz\` (\`.debug\` and \`.dwp\` files) and \`pia-macos-arm64-debug.tar.gz\` (\`.dSYM\` bundles): unpack it beside the binaries for gdb or lldb
-
-          Download with GitHub CLI:
-          \`\`\`sh
-          gh release download latest -R ${GITHUB_REPOSITORY} --pattern 'pia-linux-x86_64.tar.gz'
-          # or on Apple silicon macOS:
-          gh release download latest -R ${GITHUB_REPOSITORY} --pattern 'pia-macos-arm64.tar.gz'
-          \`\`\`
-          EOF
-          )
-
-          # Move the lightweight `latest` tag to this commit (or create it on
-          # the first run). `gh release edit --target` does not move an existing
-          # git tag.
-          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/latest" >/dev/null 2>&1; then
-            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/latest" \
-              -f sha="${GITHUB_SHA}" \
-              -F force=true >/dev/null
-          else
-            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-              -f ref="refs/tags/latest" \
-              -f sha="${GITHUB_SHA}" >/dev/null
-          fi
-
-          if gh release view latest >/dev/null 2>&1; then
-            gh release edit latest \
-              --prerelease \
-              --target "${GITHUB_SHA}" \
-              --title "${title}" \
-              --notes "${notes}"
-          else
-            gh release create latest \
-              --prerelease \
-              --verify-tag \
-              --target "${GITHUB_SHA}" \
-              --title "${title}" \
-              --notes "${notes}"
-          fi
-
-          gh release upload latest \
-            dist/pia-linux-x86_64.tar.gz \
-            dist/pia-linux-x86_64-debug.tar.gz \
-            dist/pia-macos-arm64.tar.gz \
-            dist/pia-macos-arm64-debug.tar.gz \
-            dist/SHA256SUMS.txt \
-            --clobber
+        run: python3 tools/release/publish_latest.py macos-arm64 dist
 
   # Cuts a release (ADR 0080, section 1) from a manual run with `release`
   # set, once both platforms' tests, the licence audit and the proof

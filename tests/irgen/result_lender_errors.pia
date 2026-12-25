@@ -1,0 +1,111 @@
+(* A result that says 'borrowed(a)' holds only that loan at each caller, so
+   the function may return nothing that another parameter lent (#1763). A
+   result that names no lender holds what every argument lends, whichever way
+   it is passed.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let two = type { a : [u8]; b : [u8] }
+let holder = type { k : [u8]; used : usize }
+let region_holder = let (r : region) => type { h : borrowed(r) [u8] }
+
+(* CHECK: result_lender_errors.pia:[[@LINE+2]]:53: error: 'pick' returns a value borrowed from 'b', and its result type says 'borrowed(a)'; leave that out if the result may view either, and each caller keeps both lent
+*)
+let pick (a : [u8]) (b : [u8]) : borrowed(a) [u8] = b
+
+(* In a record, beside a part of the lender it names.
+   CHECK: result_lender_errors.pia:[[@LINE+2]]:52: error: 'both' returns a value borrowed from 'b', and its result type says 'borrowed(a)'
+*)
+let both (a : [u8]) (b : [u8]) : borrowed(a) two = { a = a; b = b }
+
+(* However the parameter is passed.
+   CHECK: result_lender_errors.pia:[[@LINE+3]]:3: error: 'of_inout' returns a value borrowed from 'b', and
+*)
+let of_inout (a : [u8]) (b : inout [u8]) : borrowed(a) [u8] =
+  b
+
+(* CHECK: result_lender_errors.pia:[[@LINE+3]]:3: error: 'of_moved' returns a value borrowed from 'b', and
+*)
+let of_moved (a : [u8]) (b : moved [u8]) : borrowed(a) [u8] =
+  b
+
+(* CHECK: result_lender_errors.pia:[[@LINE+3]]:3: error: 'of_record' returns a value borrowed from 'h', and
+*)
+let of_record (a : [u8]) (h : inout mutable holder) : borrowed(a) [u8] =
+  h.k
+
+(* A fixed array's storage is the caller's too.
+   CHECK: result_lender_errors.pia:[[@LINE+3]]:3: error: 'of_array' returns a value borrowed from 'b', and
+*)
+let of_array (a : [u8]) (b : [u8; 2]) : borrowed(a) [u8] =
+  b.[0 .. 2]
+
+(* A region is a lender as well.
+   CHECK: result_lender_errors.pia:[[@LINE+3]]:3: error: 'of_region' returns a value borrowed from 'b', and its result type says 'borrowed(r)'; if 'b' is in that region, say so, as in '(b : borrowed(r) [u8])'
+*)
+let of_region (r : region) (p : borrowed region_holder r) (b : [u8]) : borrowed(r) [u8] =
+  b
+
+(* A parameter lent from a region may return any view in that region, so each
+   argument in it lends the result.
+*)
+let in_region (r : region) (p : borrowed region_holder r) (a : borrowed(r) [u8]) (b : borrowed(r) [u8]) : borrowed(a) [u8] = b
+(* CHECK: result_lender_errors.pia:[[@LINE+4]]:3: error: this value is borrowed from 'm', so it cannot outlive 'm', whose scope ends here
+*)
+let region_escapes (r : region) (p : borrowed region_holder r) (a : [u8]) (x : u8) : borrowed(a) [u8] =
+  let m : [u8; 2] = [x; 2] in
+  in_region p a m.[0 .. 2]
+
+(* A result that names no lender. *)
+let same (b : inout [u8]) : [u8] = b
+(* CHECK: result_lender_errors.pia:[[@LINE+4]]:3: error: this value is borrowed from 'm', so it cannot outlive 'm'
+*)
+let inout_escapes (x : u8) : [u8] =
+  let m : mutable [u8; 2] = [x; 2] in
+  same m.[0 .. 2]
+
+let pass (h : moved holder) : holder = h
+(* CHECK: result_lender_errors.pia:[[@LINE+4]]:3: error: this value is borrowed from 'm', so it cannot outlive 'm'
+*)
+let moved_escapes (x : u8) : holder =
+  let m : [u8; 2] = [x; 2] in
+  let h = { k = m.[0 .. 2]; used = 0 } in
+  pass h
+
+let get (h : inout mutable holder) : [u8] = h.k
+(* CHECK: result_lender_errors.pia:[[@LINE+4]]:3: error: this value is borrowed from 'm', so it cannot outlive 'm'
+*)
+let record_escapes (x : u8) : [u8] =
+  let m : [u8; 2] = [x; 2] in
+  let h : mutable = { k = m.[0 .. 2]; used = 0 } in
+  get h
+
+let all (b : [u8; 2]) : [u8] = b
+(* CHECK: result_lender_errors.pia:[[@LINE+4]]:3: error: this value is borrowed from 'm', so it cannot outlive 'm'
+*)
+let array_escapes (x : u8) : [u8] =
+  let m : [u8; 2] = [x; 2] in
+  all m
+
+(* What a parameter lends is stored only where the type says so.
+   CHECK: result_lender_errors.pia:[[@LINE+3]]:3: error: 'keep_moved' stores a value borrowed from 'w' in 'h'; say so in its parameter, as in '(h : borrowed(w) inout mutable holder)'
+*)
+let keep_moved (h : inout mutable holder) (w : moved [u8]) : unit =
+  h.k <- w
+
+(* CHECK: result_lender_errors.pia:[[@LINE+3]]:3: error: 'keep_array' stores a value borrowed from 'w' in 'h'; say so
+*)
+let keep_array (h : inout mutable holder) (w : [u8; 2]) : unit =
+  h.k <- w.[0 .. 2]
+
+(* These are accepted. CHECK-NOT: error:
+*)
+let ok_either (a : [u8]) (b : [u8]) (c : bool) : [u8] = if c then a else b
+let ok_named (a : [u8]) (b : [u8]) : borrowed(a) [u8] =
+  if len a > len b then a.[0 .. len b] else a
+let ok_array (a : [u8]) (b : [u8; 2]) : borrowed(b) [u8] = b.[0 .. 2]
+let ok_copy (a : [u8]) (b : [u8; 2]) : [u8; 2] = b
+let ok_kept (a : [u8]) (x : u8) : u8 =
+  let m : [u8; 2] = [x; 2] in
+  let v = ok_either a m.[0 .. 2] true in
+  if len v > 0 then v.[0] else 0

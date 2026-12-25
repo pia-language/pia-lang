@@ -1,0 +1,346 @@
+(* Pia.Crypto.Ed25519.Scalar: 256-bit numbers in eight words, and numbers modulo L,
+   the order of edwards25519's base point (RFC 8032, section 5.1). *)
+module Pia.Crypto.Ed25519.Scalar : Scalar
+
+import Pia.Crypto.Message.Messages as Message
+
+interface Scalar = sig
+  let spec order : int
+  (** The n bytes of x from byte i, the lowest first, as a number. *)
+  let spec number : (t : type where Message.Message t) -> (x : t) -> (i : usize) -> (n : usize) -> int
+    requires i <= 1024 && n <= 1024
+  let spec modl : (x : int) -> int
+    requires x >= 0
+  let spec half : (x : int) -> int
+    requires x >= 0
+    ensures result >= 0 && 2 * result <= x
+  let spec odd : (x : int) -> bool
+    requires x >= 0
+  let lemma halves : (q : int) -> (b : int) -> unit
+    requires q >= 0 && 0 <= b && b <= 1
+    ensures half (2 * q + b) = q && odd (2 * q + b) = (b = 1)
+
+  let words = type { w0 : u32; w1 : u32; w2 : u32; w3 : u32; w4 : u32; w5 : u32; w6 : u32; w7 : u32 }
+  let spec worth : (x : words) -> int
+  let load : (b : [u8]) -> (o : usize) -> words
+    requires o + 32 <= len b && len b <= 1024 && o <= 1024
+    ensures worth result = number (Message.whole b) o 32
+  let is_none : (x : words) -> bool
+    ensures result = (worth x = 0)
+  (** The lowest bit, and the rest. *)
+  let split : (x : words) -> (words, bool)
+    ensures worth result.0 = half (worth x) && result.1 = odd (worth x)
+  let below_l : (x : words) -> bool
+    ensures result = (worth x < order)
+  (** A 64-byte hash modulo L. *)
+  let reduce : (b : [u8; 64]) -> words
+    ensures worth result = modl (number (Message.whole b) 0 64)
+  let lemma number_same : (t : type where Message.Message t) -> (x : t) -> (b : [u8; 64]) -> unit
+    requires forall (e in 0 .. 64). b.[e] = Message.byte x e
+    ensures number (Message.whole b) 0 64 = number<t> x 0 64
+  (** The parts of the functions above, which an importer compiles for its
+      own messages. *)
+  let lemma number_none : (t : type where Message.Message t) -> (x : t) -> (i : usize) -> unit
+    requires i <= 1024
+    ensures number<t> x i 0 = 0
+  let lemma number_next : (t : type where Message.Message t) -> (x : t) -> (i : usize) -> (n : usize) -> unit
+    requires i < 1024 && n < 1024
+    ensures number<t> x i (n + 1) = int (Message.byte x i) + 256 * number<t> x (i + 1) n
+end
+
+(** L, 2^252 and a bit. *)
+let spec order : int = 7237005577332262213973186563042994240857116359379907606001950938285454250989
+
+let spec number (t : type where Message.Message t) (x : t) (i : usize) (n : usize) : int @opaque
+  requires i <= 1024 && n <= 1024
+  ensures result >= 0
+  decreases n
+= if n = 0 || i = 1024 then 0 else int (Message.byte x i) + 256 * number<t> x (i + 1) (n - 1)
+
+let lemma number_none (t : type where Message.Message t) (x : t) (i : usize) : unit
+  with number
+= ()
+
+let lemma number_next (t : type where Message.Message t) (x : t) (i : usize) (n : usize) : unit
+  with number
+= ()
+
+(* The same bytes make the same number, taken from the top down. *)
+let lemma number_same (t : type where Message.Message t) (x : t) (b : [u8; 64]) : unit
+= number_none (Message.whole b) 64; number_none<t> x 64;
+  Message.seen_bytes b 0;
+  for k in 0 .. 64
+    invariant number (Message.whole b) (64 - k) k = number<t> x (64 - k) k
+  do
+    number_next (Message.whole b) (63 - k) k;
+    number_next<t> x (63 - k) k
+  done
+
+let rec spec modl (x : int) : int @opaque
+  requires x >= 0
+  ensures result >= 0 && result < order
+  decreases x
+= if x < order then x else modl (x - order)
+
+let rec spec times_l (x : int) : int @opaque
+  requires x >= 0
+  ensures result >= 0
+  decreases x
+= if x < order then 0 else 1 + times_l (x - order)
+
+let lemma modl_split (x : int) : unit
+  requires x >= 0
+  ensures x = order * times_l x + modl x
+  decreases x
+  with modl, times_l
+= if x < order then () else modl_split (x - order)
+
+let lemma modl_is (x : int) (q : int) (r : int) : unit
+  requires x >= 0 && x = order * q + r && 0 <= r && r < order
+  ensures modl x = r
+= modl_split x
+
+let rec spec half (x : int) : int @opaque
+  decreases x
+= if x < 2 then 0 else 1 + half (x - 2)
+
+let rec spec odd (x : int) : bool @opaque
+  decreases x
+= if x < 2 then x = 1 else odd (x - 2)
+
+let lemma halves (q : int) (b : int) : unit
+  decreases q
+  with half, odd
+= if q = 0 then () else halves (q - 1) b
+
+let words = type { w0 : u32; w1 : u32; w2 : u32; w3 : u32; w4 : u32; w5 : u32; w6 : u32; w7 : u32 }
+let spec worth (x : words) : int
+  ensures result >= 0
+= int x.w0
+  + 4294967296 * int x.w1
+  + 18446744073709551616 * int x.w2
+  + 79228162514264337593543950336 * int x.w3
+  + 340282366920938463463374607431768211456 * int x.w4
+  + 1461501637330902918203684832716283019655932542976 * int x.w5
+  + 6277101735386680763835789423207666416102355444464034512896 * int x.w6
+  + 26959946667150639794667015087019630673637144422540572481103610249216 * int x.w7
+
+let is_none (x : words) : bool
+= x.w0 = 0 && x.w1 = 0 && x.w2 = 0 && x.w3 = 0 && x.w4 = 0 && x.w5 = 0 && x.w6 = 0 && x.w7 = 0
+
+(* Four bytes as a word. *)
+let word (a : u8) (b : u8) (c : u8) (d : u8) : u32
+  ensures int result = int a + 256 * int b + 65536 * int c + 16777216 * int d
+= let b' : u32 = b in let c' : u32 = c in let d' : u32 = d in
+  a + 256 * b' + 65536 * c' + 16777216 * d'
+
+let lemma byte_is (b : [u8]) (o : usize) : unit
+  requires o < len b
+  ensures int (Message.byte (Message.whole b) o) = int b.[o]
+= Message.seen_bytes b 0
+
+let lemma number_four (b : [u8]) (o : usize) (n : usize) : unit
+  requires o + 4 <= len b && len b <= 1024 && o <= 1020 && n <= 1000
+  ensures (number (Message.whole b) o (n + 4)
+    = int b.[o] + 256 * int b.[o + 1] + 65536 * int b.[o + 2] + 16777216 * int b.[o + 3]
+      + 4294967296 * number (Message.whole b) (o + 4) n)
+= byte_is b o; byte_is b (o + 1); byte_is b (o + 2); byte_is b (o + 3);
+  number_next (Message.whole b) o (n + 3); number_next (Message.whole b) (o + 1) (n + 2);
+  number_next (Message.whole b) (o + 2) (n + 1); number_next (Message.whole b) (o + 3) n
+
+let word_at (b : [u8]) (o : usize) (spec n : usize) : u32
+  requires o + 4 <= len b && len b <= 1024 && o <= 1020 && n <= 1000
+  ensures number (Message.whole b) o (n + 4) = int result + 4294967296 * number (Message.whole b) (o + 4) n
+= number_four b o n;
+  word b.[o] b.[o + 1] b.[o + 2] b.[o + 3]
+
+let load (b : [u8]) (o : usize) : words
+= let w0' = word_at b (o + 0) 28 in
+  let w1' = word_at b (o + 4) 24 in
+  let w2' = word_at b (o + 8) 20 in
+  let w3' = word_at b (o + 12) 16 in
+  let w4' = word_at b (o + 16) 12 in
+  let w5' = word_at b (o + 20) 8 in
+  let w6' = word_at b (o + 24) 4 in
+  let w7' = word_at b (o + 28) 0 in
+  number_none (Message.whole b) (o + 32);
+  { w0 = w0'; w1 = w1'; w2 = w2'; w3 = w3'; w4 = w4'; w5 = w5'; w6 = w6'; w7 = w7' }
+
+(* A word shifted right by one, with the bit that comes in from above. *)
+let shift (w : u32) (above : int{0..1}) : u32
+  ensures 2 * int result + low_bit w = int w + 4294967296 * int above
+  with low_bit
+= let a : u32 = above in w / 2 + 2147483648 * a
+
+let spec low_bit (w : u32) : int @opaque = int (w % 2)
+let bit (w : u32) : int{0..1}
+  ensures int result = low_bit w
+  with low_bit
+= w % 2
+
+let split (x : words) : (words, bool)
+= let b0 = bit x.w0 in let b1 = bit x.w1 in let b2 = bit x.w2 in let b3 = bit x.w3 in let b4 = bit x.w4 in let b5 = bit x.w5 in let b6 = bit x.w6 in let b7 = bit x.w7 in 
+  let r : words = { w0 = shift x.w0 b1; w1 = shift x.w1 b2; w2 = shift x.w2 b3; w3 = shift x.w3 b4; w4 = shift x.w4 b5; w5 = shift x.w5 b6; w6 = shift x.w6 b7; w7 = shift x.w7 0 } in
+  halves (worth r) (int b0);
+  (r, b0 = 1)
+
+(* x - l - b, with what it borrows from the word above. *)
+let take (x : u32) (l : u32) (b : int{0..1}) : (lo : u32, out' : int{0..1})
+  ensures int x - int l - int b = int lo - 4294967296 * int out'
+= let x' : u64 = x in
+  let t : u64 = x' + 4294967296 - l - b in
+  if t >= 4294967296 then (t - 4294967296, 0) else (t, 1)
+
+let lemma worth_range (x : words) : unit
+  ensures 0 <= worth x && worth x < 115792089237316195423570985008687907853269984665640564039457584007913129639936
+= ()
+
+(* Eight words of a difference, and of a double. *)
+let lemma differ (x0 : int) (r0 : int) (b0 : int) (x1 : int) (r1 : int) (b1 : int) (x2 : int) (r2 : int) (b2 : int) (x3 : int) (r3 : int) (b3 : int) (x4 : int) (r4 : int) (b4 : int) (x5 : int) (r5 : int) (b5 : int) (x6 : int) (r6 : int) (b6 : int) (x7 : int) (r7 : int) (b7 : int) : unit
+  requires x0 - 1559614445 - 0 = r0 - 4294967296 * b0
+  requires x1 - 1477600026 - b0 = r1 - 4294967296 * b1
+  requires x2 - 2734136534 - b1 = r2 - 4294967296 * b2
+  requires x3 - 350157278 - b2 = r3 - 4294967296 * b3
+  requires x4 - 0 - b3 = r4 - 4294967296 * b4
+  requires x5 - 0 - b4 = r5 - 4294967296 * b5
+  requires x6 - 0 - b5 = r6 - 4294967296 * b6
+  requires x7 - 268435456 - b6 = r7 - 4294967296 * b7
+  ensures (r0
+  + 4294967296 * r1
+  + 18446744073709551616 * r2
+  + 79228162514264337593543950336 * r3
+  + 340282366920938463463374607431768211456 * r4
+  + 1461501637330902918203684832716283019655932542976 * r5
+  + 6277101735386680763835789423207666416102355444464034512896 * r6
+  + 26959946667150639794667015087019630673637144422540572481103610249216 * r7
+    = x0
+  + 4294967296 * x1
+  + 18446744073709551616 * x2
+  + 79228162514264337593543950336 * x3
+  + 340282366920938463463374607431768211456 * x4
+  + 1461501637330902918203684832716283019655932542976 * x5
+  + 6277101735386680763835789423207666416102355444464034512896 * x6
+  + 26959946667150639794667015087019630673637144422540572481103610249216 * x7 - order + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * b7)
+= ()
+
+let lemma doubled (h : int) (x0 : int) (d0 : int) (c0 : int) (x1 : int) (d1 : int) (c1 : int) (x2 : int) (d2 : int) (c2 : int) (x3 : int) (d3 : int) (c3 : int) (x4 : int) (d4 : int) (c4 : int) (x5 : int) (d5 : int) (c5 : int) (x6 : int) (d6 : int) (c6 : int) (x7 : int) (d7 : int) (c7 : int) : unit
+  requires 2 * x0 + h = d0 + 4294967296 * c0
+  requires 2 * x1 + c0 = d1 + 4294967296 * c1
+  requires 2 * x2 + c1 = d2 + 4294967296 * c2
+  requires 2 * x3 + c2 = d3 + 4294967296 * c3
+  requires 2 * x4 + c3 = d4 + 4294967296 * c4
+  requires 2 * x5 + c4 = d5 + 4294967296 * c5
+  requires 2 * x6 + c5 = d6 + 4294967296 * c6
+  requires 2 * x7 + c6 = d7 + 4294967296 * c7
+  ensures (2 * (x0
+  + 4294967296 * x1
+  + 18446744073709551616 * x2
+  + 79228162514264337593543950336 * x3
+  + 340282366920938463463374607431768211456 * x4
+  + 1461501637330902918203684832716283019655932542976 * x5
+  + 6277101735386680763835789423207666416102355444464034512896 * x6
+  + 26959946667150639794667015087019630673637144422540572481103610249216 * x7) + h
+    = d0
+  + 4294967296 * d1
+  + 18446744073709551616 * d2
+  + 79228162514264337593543950336 * d3
+  + 340282366920938463463374607431768211456 * d4
+  + 1461501637330902918203684832716283019655932542976 * d5
+  + 6277101735386680763835789423207666416102355444464034512896 * d6
+  + 26959946667150639794667015087019630673637144422540572481103610249216 * d7 + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * c7)
+= ()
+
+let lemma borrowed_is (x : int) (r : int) (b : int) : unit
+  requires r = x - order + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * b && 0 <= x && 0 <= r && r < 115792089237316195423570985008687907853269984665640564039457584007913129639936 && 0 <= b && b <= 1
+  ensures (b = 1) = (x < order)
+= ()
+
+(* x - L where L is not above x. *)
+let less_l (x : words) : (small : bool, rest : words)
+  ensures small = (worth x < order)
+  ensures small = false ==> worth rest = worth x - order
+= let r0, b0 = take x.w0 1559614445 0 in
+  let r1, b1 = take x.w1 1477600026 b0 in
+  let r2, b2 = take x.w2 2734136534 b1 in
+  let r3, b3 = take x.w3 350157278 b2 in
+  let r4, b4 = take x.w4 0 b3 in
+  let r5, b5 = take x.w5 0 b4 in
+  let r6, b6 = take x.w6 0 b5 in
+  let r7, b7 = take x.w7 268435456 b6 in
+  let r : words = { w0 = r0; w1 = r1; w2 = r2; w3 = r3; w4 = r4; w5 = r5; w6 = r6; w7 = r7 } in
+  differ (int x.w0) (int r0) (int b0) (int x.w1) (int r1) (int b1) (int x.w2) (int r2) (int b2) (int x.w3) (int r3) (int b3) (int x.w4) (int r4) (int b4) (int x.w5) (int r5) (int b5) (int x.w6) (int r6) (int b6) (int x.w7) (int r7) (int b7);
+  worth_range x; worth_range r;
+  borrowed_is (worth x) (worth r) (int b7);
+  (b7 = 1, r)
+
+let below_l (x : words) : bool
+= let small, rest = less_l x in small
+
+let twice (w : u32) (h : int{0..1}) : (lo : u32, out' : int{0..1})
+  ensures 2 * int w + int h = int lo + 4294967296 * int out'
+= let w' : u64 = w in
+  let t : u64 = 2 * w' + h in
+  if t >= 4294967296 then (t - 4294967296, 1) else (t, 0)
+
+let twice_all (r : words) (h : int{0..1}) : (d : words, c : int{0..1})
+  ensures 2 * worth r + int h = worth d + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * int c
+= let d0, c0 = twice r.w0 h in
+  let d1, c1 = twice r.w1 c0 in
+  let d2, c2 = twice r.w2 c1 in
+  let d3, c3 = twice r.w3 c2 in
+  let d4, c4 = twice r.w4 c3 in
+  let d5, c5 = twice r.w5 c4 in
+  let d6, c6 = twice r.w6 c5 in
+  let d7, c7 = twice r.w7 c6 in
+  doubled (int h) (int r.w0) (int d0) (int c0) (int r.w1) (int d1) (int c1) (int r.w2) (int d2) (int c2) (int r.w3) (int d3) (int c3) (int r.w4) (int d4) (int c4) (int r.w5) (int d5) (int c5) (int r.w6) (int d6) (int c6) (int r.w7) (int d7) (int c7);
+  ({ w0 = d0; w1 = d1; w2 = d2; w3 = d3; w4 = d4; w5 = d5; w6 = d6; w7 = d7 }, c7)
+
+(* 2 v + h modulo L, from v modulo L. *)
+let lemma push_is (v : int) (h : int) (d : int) (c : int) : unit
+  requires v >= 0 && 0 <= h && h <= 1 && 2 * modl v + h = d + 115792089237316195423570985008687907853269984665640564039457584007913129639936 * c && 0 <= d && 0 <= c
+  ensures d < order ==> modl (2 * v + h) = d
+  ensures d >= order ==> modl (2 * v + h) = d - order
+= modl_split v;
+  if d < order then modl_is (2 * v + h) (2 * times_l v) d
+  else modl_is (2 * v + h) (2 * times_l v + 1) (d - order)
+
+(* One more bit of a number, from the top: v so far is r modulo L. *)
+let push (r : words) (h : int{0..1}) (spec v : int) : words
+  requires v >= 0 && worth r = modl v
+  ensures worth result = modl (2 * v + int h)
+= let d, c = twice_all r h in
+  push_is v (int h) (worth d) (int c);
+  let small, rest = less_l d in
+  if small then d else rest
+
+let low_of (x : u8) : (rest : u8, b : int{0..1})
+  ensures int x = 2 * int rest + int b
+= (x / 2, x % 2)
+
+let push_byte (r : words) (x : u8) (spec v : int) : words
+  requires v >= 0 && worth r = modl v
+  ensures worth result = modl (256 * v + int x)
+= let x1, b0 = low_of x in let x2, b1 = low_of x1 in let x3, b2 = low_of x2 in
+  let x4, b3 = low_of x3 in let x5, b4 = low_of x4 in let x6, b5 = low_of x5 in
+  let x7, b6 = low_of x6 in let x8, b7 = low_of x7 in
+  let r7 = push r b7 v in
+  let r6 = push r7 b6 (2 * v + int x7) in
+  let r5 = push r6 b5 (4 * v + int x6) in
+  let r4 = push r5 b4 (8 * v + int x5) in
+  let r3 = push r4 b3 (16 * v + int x4) in
+  let r2 = push r3 b2 (32 * v + int x3) in
+  let r1 = push r2 b1 (64 * v + int x2) in
+  push r1 b0 (128 * v + int x1)
+
+let reduce (b : [u8; 64]) : words
+= let r : mutable words = { w0 = 0; w1 = 0; w2 = 0; w3 = 0; w4 = 0; w5 = 0; w6 = 0; w7 = 0 } in
+  number_none (Message.whole b) 64;
+  modl_is 0 0 0;
+  Message.seen_bytes b 0;
+  for k in 0 .. 64
+    invariant worth r = modl (number (Message.whole b) (64 - k) k)
+  do
+    number_next (Message.whole b) (63 - k) k;
+    r <- push_byte r b.[63 - k] (number (Message.whole b) (64 - k) k)
+  done;
+  r

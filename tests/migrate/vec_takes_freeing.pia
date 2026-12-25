@@ -6,7 +6,7 @@
    reads the syntax only, so this needs no interfaces.
 // RUN: cp %s %t.pia
 // RUN: not piac migrate --check --from=0.1.0+1030 %t.pia | FileCheck %s
-// RUN: piac migrate --from=0.1.0+1030 %t.pia | FileCheck %s --check-prefix=LEFT
+// RUN: not piac migrate --from=0.1.0+1030 %t.pia | FileCheck %s --check-prefix=LEFT
 // RUN: FileCheck %s --check-prefix=MIGRATED < %t.pia
 *)
 

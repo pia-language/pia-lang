@@ -613,7 +613,7 @@ int solveGoalFiles(llvm::StringRef tool, const std::vector<std::string> &inputs,
   unsigned threads =
       jobs ? jobs : std::max(1u, std::thread::hardware_concurrency());
   threads = std::max<size_t>(1, std::min<size_t>(threads, files.size()));
-  runWorkers(threads, worker);
+  runWorkers(threads, /*here=*/false, worker);
   int result = 0;
   for (size_t i = 0; i < files.size(); ++i) {
     if (!messages[i].empty())

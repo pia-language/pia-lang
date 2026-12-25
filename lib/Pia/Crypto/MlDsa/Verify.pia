@@ -1,0 +1,508 @@
+(* Pia.Crypto.MlDsa.Verify: whether a signature is one ML-DSA-65 accepts
+   (FIPS 204, algorithms 3 and 8).
+
+   The specification below is the standard's algorithm with every value named
+   by what it is computed from: a hash's input is a record of its parts, and
+   a polynomial a record of the bytes it comes from. `verify` keeps the
+   buffers, and is proved to answer `verifies`. Nothing here is secret, so
+   nothing is written to take the same time for every input. *)
+module Pia.Crypto.MlDsa.Verify : Verify
+
+import Pia.Crypto.Message.Messages as Message
+import Pia.Crypto.Keccak.Keccak as Keccak
+import Pia.Crypto.MlDsa.Ring.Ring as Ring
+import Pia.Crypto.MlDsa.Sample.Sample as Sample
+import Pia.Crypto.MlDsa.Decode.Decode as Decode
+
+interface Verify = sig
+  let zq = int{0..8380416}
+  (** Algorithm 32: the seed of the matrix's entry in row r and column s, and
+      the SHAKE128 stream it is drawn from. *)
+  let entry = type { key : Message.Bytes.seq; r : int{0..5}; s : int{0..4} }
+  let spec span : (m : entry) -> usize
+  let spec byte : (m : entry) -> (i : usize) -> u8
+  let grid = type { e : entry }
+  let spec span : (m : grid) -> usize
+  let spec byte : (m : grid) -> (i : usize) -> u8
+  (** The first 48 bytes of a signature, c~, and the SHAKE256 stream the
+      challenge is drawn from. *)
+  let seal = type { sign : Message.Bytes.seq }
+  let spec span : (m : seal) -> usize
+  let spec byte : (m : seal) -> (i : usize) -> u8
+  let toss = type { c : seal }
+  let spec span : (m : toss) -> usize
+  let spec byte : (m : toss) -> (i : usize) -> u8
+  (** The polynomials z of column s, 2^13 t1 of row r, and the challenge c. *)
+  let zpoly = type { sign : Message.Bytes.seq; s : int{0..4} }
+  let spec coef : (p : zpoly) -> (j : usize) -> zq
+    requires j < 256
+  let tpoly = type { key : Message.Bytes.seq; r : int{0..5} }
+  let spec coef : (p : tpoly) -> (j : usize) -> zq
+    requires j < 256
+  let cpoly = type { from : toss }
+  let spec coef : (p : cpoly) -> (j : usize) -> zq
+    requires j < 256
+  (** Line 9: the matrix by z, summed over the first n columns, less c by
+      2^13 t1, all of them transformed. *)
+  let pair = type { key : Message.Bytes.seq; sign : Message.Bytes.seq }
+  let spec dot : (k : pair) -> (r : usize) -> (n : usize) -> (j : usize) -> zq
+    requires r < 6
+    requires n <= 5 && j < 256
+  let mix = type { k : pair; r : int{0..5} }
+  let spec coef : (p : mix) -> (j : usize) -> zq
+    requires j < 256
+  (** Line 10, and byte i of its encoding (algorithm 28). *)
+  let spec high : (k : pair) -> (r : usize) -> (j : usize) -> int{0..15}
+    requires r < 6
+    requires j < 256
+  let spec high_byte : (k : pair) -> (i : usize) -> u8
+    requires i < 768
+  (** What is asked of the bytes before any hash is compared: the hint and z
+      are in range, and the streams were long enough. *)
+  let spec entry_of : (key : Message.Bytes.seq) -> (n : usize) -> grid
+    requires n < 30
+  let spec toss_of : (sign : Message.Bytes.seq) -> toss
+  let spec sound : (k : pair) -> bool
+  (** Algorithm 3, line 5: the message with its context; line 7 of algorithm
+      8 puts the hash of the key before it and calls the hash of that mu. *)
+  let own = type { key : Message.Bytes.seq }
+  let spec span : (m : own) -> usize
+  let spec byte : (m : own) -> (i : usize) -> u8
+  let tagged = let (t : type) => type { key : Message.Bytes.seq; context : Message.Bytes.seq; m : t }
+  let spec span : (t : type where Message.Message t) -> (x : tagged t) -> usize
+  let spec byte : (t : type where Message.Message t) -> (x : tagged t) -> (i : usize) -> u8
+  (** Line 12: mu and the encoded high bits. *)
+  let ending = let (t : type) => type { x : tagged t; k : pair }
+  let spec span : (t : type where Message.Message t) -> (x : ending t) -> usize
+  let spec byte : (t : type where Message.Message t) -> (x : ending t) -> (i : usize) -> u8
+  (** Algorithm 3's answer for a message m with a context. *)
+  let spec verifies : (t : type where Message.Message t) -> (key : Message.Bytes.seq) -> (context : Message.Bytes.seq) -> (m : t) -> (sign : Message.Bytes.seq) -> bool
+
+  (** The buffers' side. The message comes as two slices, one after the
+      other, so a short prefix needs no copy of what follows it. *)
+  let verify : (t : type where Message.Message t) -> (key : [u8; 1952]) -> (context : [u8]) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (sign : [u8; 3309]) -> bool
+    requires Message.split<t> x p m && len context <= 255 && len p <= 1024 && len m <= 1152921504606845000
+    ensures result = verifies<t> (Message.Bytes.seen key) (Message.Bytes.seen context) x (Message.Bytes.seen sign)
+  (** The parts of the functions above, which an importer compiles for its
+      own messages. *)
+  let spec zhat : (sign : Message.Bytes.seq) -> (e : usize) -> zq
+    requires e < 1280
+  let two : (lo : int{0..15}) -> (hi : int{0..15}) -> u8
+  let spec own_of : (key : Message.Bytes.seq) -> own
+  let respond : (key : [u8; 1952]) -> (sign : [u8; 3309]) -> (w : inout mutable [u8; 768]) -> bool
+    ensures result = sound { key = Message.Bytes.seen key; sign = Message.Bytes.seen sign }
+    ensures (result ==> (forall (e in 0 .. 768).
+      w.[e] = high_byte { key = Message.Bytes.seen key; sign = Message.Bytes.seen sign } e))
+  let compare : (t : type where Message.Message t) -> (key : [u8; 1952]) -> (context : [u8]) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (spec y : tagged t) -> (spec k : pair) -> (sign : [u8; 3309]) -> (w : [u8; 768]) -> bool
+    requires Message.split<t> x p m && len context <= 255 && len p <= 1024 && len m <= 1152921504606845000
+    requires y.key = Message.Bytes.seen key && y.context = Message.Bytes.seen context && y.m = x
+    requires k.sign = Message.Bytes.seen sign
+    requires (forall (e in 0 .. 768).
+      w.[e] = high_byte k e)
+    ensures (result = (forall (i in 0 .. 48).
+      Keccak.output<ending t> 136 (ending_of<t> y k) i
+      = Message.Bytes.at (Message.Bytes.seen sign) i))
+  let spec ending_of : (t : type where Message.Message t) -> (y : tagged t) -> (k : pair) -> ending t
+  let hash_of : (t : type where Message.Message t) -> (r : u8) -> (spec x : t) -> (b : [u8]) -> (d : out mutable [u8]) -> unit
+    requires Keccak.fits<t> r x && len b = Message.span x && len b <= 65536 && len d <= 1048576
+    requires forall (i in 0 .. len b). b.[i] = Message.byte x i
+    ensures len d = old (len d)
+    ensures forall (i in 0 .. len d). d.[i] = Keccak.output<t> r x i
+  let front : (t : type where Message.Message t) -> (key : [u8; 1952]) -> (context : [u8]) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (spec y : tagged t) -> (f : inout mutable [u8; 1345]) -> unit
+    requires Message.split<t> x p m && len context <= 255 && len p <= 1024 && len m <= 1152921504606845000
+    requires y.key = Message.Bytes.seen key && y.context = Message.Bytes.seen context && y.m = x
+    ensures Message.split<tagged t> y f.[0 .. 66 + len context + len p] m
+  let front_key : (t : type where Message.Message t) -> (key : [u8; 1952]) -> (n : u8) -> (spec y : tagged t) -> (f : inout mutable [u8; 1345]) -> unit
+    requires y.key = Message.Bytes.seen key && Message.Bytes.size y.context = n
+    ensures forall (e in 0 .. 66). f.[e] = byte y e
+  let front_context : (t : type where Message.Message t) -> (context : [u8]) -> (spec y : tagged t) -> (f : inout mutable [u8; 1345]) -> unit
+    requires len context <= 255 && y.context = Message.Bytes.seen context
+    requires forall (e in 0 .. 66). f.[e] = byte y e
+    ensures forall (e in 0 .. 66 + len context). f.[e] = byte y e
+  let front_message : (t : type where Message.Message t) -> (n : usize) -> (spec x : t) -> (p : [u8]) -> (m : [u8]) -> (spec y : tagged t) -> (f : inout mutable [u8; 1345]) -> unit
+    requires n <= 255 && Message.Bytes.size y.context = n && y.m = x
+    requires Message.split<t> x p m && len p <= 1024
+    requires forall (e in 0 .. 66 + n). f.[e] = byte y e
+    ensures forall (e in 0 .. 66 + n + len p). f.[e] = byte y e
+  let lemma rest_at : (t : type where Message.Message t) -> (n : usize) -> (x : t) -> (p : [u8]) -> (m : [u8]) -> (y : tagged t) -> (i : usize) -> unit
+    requires n <= 255 && Message.Bytes.size y.context = n && y.m = x && i < len m
+    requires Message.split<t> x p m && len p <= 1024 && len m <= 1152921504606845000
+    ensures m.[i] = byte y (66 + n + len p + i)
+  let lemma context_at : (t : type where Message.Message t) -> (y : tagged t) -> (i : usize) -> unit
+    requires Message.Bytes.size y.context <= 255 && i < Message.Bytes.size y.context
+    ensures byte y (66 + i) = Message.Bytes.at y.context i
+  let lemma message_at : (t : type where Message.Message t) -> (y : tagged t) -> (i : usize) -> unit
+    requires Message.Bytes.size y.context <= 255 && i <= 1152921504606846975
+    ensures byte y (66 + Message.Bytes.size y.context + i) = Message.byte y.m i
+end
+
+let zq = int{0..8380416}
+
+let spec span (m : entry) : usize = 34
+let spec byte (m : entry) (i : usize) : u8
+= if i = 32 then m.s else if i = 33 then m.r else Message.Bytes.at m.key i
+let spec span (m : grid) : usize = 1008
+let spec byte (m : grid) (i : usize) : u8
+= if i < 1008 then Keccak.output 168 m.e i else 0
+let spec span (m : seal) : usize = 48
+let spec byte (m : seal) (i : usize) : u8 = Message.Bytes.at m.sign i
+let spec span (m : toss) : usize = 264
+let spec byte (m : toss) (i : usize) : u8
+= if i < 264 then Keccak.output 136 m.c i else 0
+
+let spec coef (p : zpoly) (j : usize) : zq
+= Decode.z_at p.sign p.s j
+let spec coef (p : tpoly) (j : usize) : zq
+= Decode.high_at p.key p.r j
+let spec coef (p : cpoly) (j : usize) : zq
+= Sample.ball_at p.from j
+
+let spec entry_of (key : Message.Bytes.seq) (n : usize) : grid
+= { e = { key = key; r = n / 5; s = n % 5 } }
+let spec toss_of (sign : Message.Bytes.seq) : toss = { c = { sign = sign } }
+
+let spec zhat (sign : Message.Bytes.seq) (e : usize) : zq @opaque
+= Ring.ahead { sign = sign; s = e / 256 } 8 (e % 256)
+
+let spec dot (k : pair) (r : usize) (n : usize) (j : usize) : zq @opaque
+  decreases n
+= if n = 0 then 0
+  else Ring.plus (dot k r (n - 1) j)
+    (Ring.times (Sample.uniform_at (entry_of k.key (5 * r + (n - 1))) j) (zhat k.sign (256 * (n - 1) + j)))
+
+let spec coef (p : mix) (j : usize) : zq
+= Ring.minus (dot p.k p.r 5 j)
+    (Ring.times (Ring.ahead { from = toss_of p.k.sign } 8 j) (Ring.ahead { key = p.k.key; r = p.r } 8 j))
+
+let spec high (k : pair) (r : usize) (j : usize) : int{0..15} @opaque
+= Decode.use_hint (Decode.hint_at k.sign r j) (Ring.scaled (Ring.back { k = k; r = r } 8 j))
+
+(* Two four-bit numbers in a byte, the first one low. *)
+let two (lo : int{0..15}) (hi : int{0..15}) : u8
+= let hi' : u8 = hi in lo + 16 * hi'
+
+let spec high_byte (k : pair) (i : usize) : u8 @opaque
+= two (high k (i / 128) (2 * (i % 128))) (high k (i / 128) (2 * (i % 128) + 1))
+
+let spec sound (k : pair) : bool
+= Decode.tidy k.sign && Decode.short k.sign && Sample.done_ball (toss_of k.sign)
+  && (forall (n in 0 .. 30). Sample.full (entry_of k.key n))
+
+(* The key, hashed whole. *)
+let spec span (m : own) : usize = 1952
+let spec byte (m : own) (i : usize) : u8 = Message.Bytes.at m.key i
+let spec own_of (key : Message.Bytes.seq) : own
+= { key = key }
+
+let spec span (t : type where Message.Message t) (x : tagged t) : usize
+= if Message.Bytes.size x.context <= 255 && Message.span x.m <= 1152921504606846500
+  then 66 + Message.Bytes.size x.context + Message.span x.m else 0
+let spec byte (t : type where Message.Message t) (x : tagged t) (i : usize) : u8
+= if i < 64 then Keccak.output 136 (own_of x.key) i
+  else if i = 64 then 0
+  else if i = 65 then (if Message.Bytes.size x.context <= 255 then Message.Bytes.size x.context else 0)
+  else if i - 66 < Message.Bytes.size x.context then Message.Bytes.at x.context (i - 66)
+  else Message.byte x.m (i - 66 - Message.Bytes.size x.context)
+
+let spec span (t : type where Message.Message t) (x : ending t) : usize = 832
+let spec byte (t : type where Message.Message t) (x : ending t) (i : usize) : u8
+= if i < 64 then Keccak.output<tagged t> 136 x.x i
+  else if i < 832 then high_byte x.k (i - 64) else 0
+
+let spec ending_of (t : type where Message.Message t) (y : tagged t) (k : pair) : ending t
+= { x = y; k = k }
+let spec mix_of (k : pair) (r : usize) : mix
+  requires r < 6
+= { k = k; r = r }
+
+let spec verifies (t : type where Message.Message t) (key : Message.Bytes.seq) (context : Message.Bytes.seq) (m : t) (sign : Message.Bytes.seq) : bool
+= sound { key = key; sign = sign }
+  && (forall (i in 0 .. 48).
+    Keccak.output<ending t> 136 { x = { key = key; context = context; m = m }; k = { key = key; sign = sign } } i
+    = Message.Bytes.at sign i)
+
+(* The hash of a buffer that holds a message. *)
+let hash_of (t : type where Message.Message t) (r : u8) (spec x : t) (b : [u8]) (d : out mutable [u8]) : unit
+= Message.joined<t> x b b.[0 .. 0];
+  Keccak.shake<t> r x b b.[0 .. 0] d
+
+(* One entry of the matrix, drawn from its stream. *)
+let draw_entry (key : [u8; 1952]) (r : usize) (s : usize) (a : out mutable [zq; 256]) : bool
+  requires r < 6 && s < 5
+  ensures result = Sample.full (entry_of (Message.Bytes.seen key) (5 * r + s))
+  ensures result ==> (forall (e in 0 .. 256). a.[e] = Sample.uniform_at (entry_of (Message.Bytes.seen key) (5 * r + s)) e)
+= let seed : mutable [u8; 34] = zeros in
+  let stream : mutable [u8; 1008] = zeros in
+  Message.seen_bytes key 0;
+  for i in 0 .. 32
+    invariant forall (e in 0 .. i). seed.[e] = Message.Bytes.at (Message.Bytes.seen key) e
+  do seed.[i] <- key.[i] done;
+  seed.[32] <- s;
+  seed.[33] <- r;
+  hash_of 168 (entry_of (Message.Bytes.seen key) (5 * r + s)).e seed stream;
+  Sample.uniform_same (entry_of (Message.Bytes.seen key) (5 * r + s)) stream;
+  Sample.uniform stream a
+
+let draw_challenge (sign : [u8; 3309]) (a : out mutable [zq; 256]) : bool
+  ensures result = Sample.done_ball (toss_of (Message.Bytes.seen sign))
+  ensures forall (e in 0 .. 256). a.[e] = Ring.ahead { from = toss_of (Message.Bytes.seen sign) } 8 e
+= let stream : mutable [u8; 264] = zeros in
+  Message.seen_bytes sign 0;
+  hash_of 136 (toss_of (Message.Bytes.seen sign)).c sign.[0 .. 48] stream;
+  Sample.ball_same (toss_of (Message.Bytes.seen sign)) stream;
+  let ok = Sample.challenge stream a in
+  Ring.ahead_same { from = toss_of (Message.Bytes.seen sign) } a;
+  Ring.transform a;
+  ok
+
+let read_zhat (sign : [u8; 3309]) (s : usize) (a : out mutable [zq; 256]) : unit
+  requires s < 5
+  ensures forall (e in 0 .. 256). a.[e] = Ring.ahead { sign = Message.Bytes.seen sign; s = s } 8 e
+= Decode.read_z sign s a;
+  Ring.ahead_same { sign = Message.Bytes.seen sign; s = s } a;
+  Ring.transform a
+
+let lemma zhat_is (sign : Message.Bytes.seq) (s : usize) (j : usize) : unit
+  requires s < 5
+  requires j < 256
+  ensures zhat sign (256 * s + j) = Ring.ahead { sign = sign; s = s } 8 j
+  with zhat
+= ()
+
+let keep_zhat (sign : [u8; 3309]) (s : usize) (z : inout mutable [zq; 1280]) : unit
+  requires s < 5
+  requires forall (e in 0 .. 256 * s). z.[e] = zhat (Message.Bytes.seen sign) e
+  ensures forall (e in 0 .. 256 * s + 256). z.[e] = zhat (Message.Bytes.seen sign) e
+= let a : mutable [zq; 256] = zeros in
+  read_zhat sign s a;
+  for j in 0 .. 256
+    invariant forall (e in 0 .. 256 * s + j). z.[e] = zhat (Message.Bytes.seen sign) e
+  do
+    zhat_is (Message.Bytes.seen sign) s j;
+    z.[256 * s + j] <- a.[j]
+  done
+
+let read_zhats (sign : [u8; 3309]) (z : out mutable [zq; 1280]) : unit
+  ensures forall (e in 0 .. 1280). z.[e] = zhat (Message.Bytes.seen sign) e
+= for s in 0 .. 5
+    invariant forall (e in 0 .. 256 * s). z.[e] = zhat (Message.Bytes.seen sign) e
+  do keep_zhat sign s z done
+
+let lemma dot_none (k : pair) (r : usize) (j : usize) : unit
+  requires r < 6
+  requires j < 256
+  ensures dot k r 0 j = 0
+  with dot
+= ()
+
+let lemma dot_next (k : pair) (r : usize) (s : usize) (j : usize) : unit
+  requires r < 6 && s < 5
+  requires j < 256
+  ensures (dot k r (s + 1) j
+    = Ring.plus (dot k r s j) (Ring.times (Sample.uniform_at (entry_of k.key (5 * r + s)) j) (zhat k.sign (256 * s + j))))
+  with dot
+= ()
+
+(* One more column of a row. *)
+let add_column (key : [u8; 1952]) (spec k : pair) (r : usize) (s : usize) (z : [zq; 1280]) (acc : inout mutable [zq; 256]) : bool
+  requires r < 6 && s < 5
+  requires k.key = Message.Bytes.seen key
+  requires forall (e in 0 .. 1280). z.[e] = zhat k.sign e
+  requires forall (e in 0 .. 256). acc.[e] = dot k r s e
+  ensures result = Sample.full (entry_of k.key (5 * r + s))
+  ensures result ==> (forall (e in 0 .. 256). acc.[e] = dot k r (s + 1) e)
+= let a : mutable [zq; 256] = zeros in
+  if draw_entry key r s a then (
+    for j in 0 .. 256
+      invariant forall (e in 0 .. j). acc.[e] = dot k r (s + 1) e
+      invariant forall (e in j .. 256). acc.[e] = dot k r s e
+    do
+      dot_next k r s j;
+      acc.[j] <- Ring.plus acc.[j] (Ring.times a.[j] z.[256 * s + j])
+    done;
+    true)
+  else false
+
+let add_row (key : [u8; 1952]) (spec k : pair) (r : usize) (z : [zq; 1280]) (acc : out mutable [zq; 256]) : bool
+  requires r < 6
+  requires k.key = Message.Bytes.seen key
+  requires forall (e in 0 .. 1280). z.[e] = zhat k.sign e
+  ensures result = (forall (n in 5 * r .. 5 * r + 5). Sample.full (entry_of k.key n))
+  ensures result ==> (forall (e in 0 .. 256). acc.[e] = dot k r 5 e)
+= let ok : mutable bool = true in
+  for j in 0 .. 256
+    invariant forall (e in 0 .. j). acc.[e] = dot k r 0 e
+  do
+    dot_none k r j;
+    acc.[j] <- 0
+  done;
+  for s in 0 .. 5
+    invariant ok = (forall (n in 5 * r .. 5 * r + s). Sample.full (entry_of k.key n))
+    invariant ok ==> (forall (e in 0 .. 256). acc.[e] = dot k r s e)
+  do if ok then ok <- add_column key k r s z acc else () done;
+  ok
+
+let read_that (key : [u8; 1952]) (r : usize) (a : out mutable [zq; 256]) : unit
+  requires r < 6
+  ensures forall (e in 0 .. 256). a.[e] = Ring.ahead { key = Message.Bytes.seen key; r = r } 8 e
+= Decode.read_high key r a;
+  Ring.ahead_same { key = Message.Bytes.seen key; r = r } a;
+  Ring.transform a
+
+(* The row less c by t1, transformed back. *)
+let finish_row (key : [u8; 1952]) (spec k : pair) (r : usize) (c : [zq; 256]) (acc : inout mutable [zq; 256]) : unit
+  requires r < 6
+  requires k.key = Message.Bytes.seen key
+  requires forall (e in 0 .. 256). c.[e] = Ring.ahead { from = toss_of k.sign } 8 e
+  requires forall (e in 0 .. 256). acc.[e] = dot k r 5 e
+  ensures forall (e in 0 .. 256). acc.[e] = Ring.scaled (Ring.back { k = k; r = r } 8 e)
+= let t' : mutable [zq; 256] = zeros in
+  read_that key r t';
+  for j in 0 .. 256
+    invariant forall (e in 0 .. j). acc.[e] = coef (mix_of k r) e
+    invariant forall (e in j .. 256). acc.[e] = dot k r 5 e
+  do acc.[j] <- Ring.minus acc.[j] (Ring.times c.[j] t'.[j]) done;
+  Ring.back_same { k = k; r = r } acc;
+  Ring.restore acc
+
+let lemma high_is (k : pair) (r : usize) (j : usize) : unit
+  requires r < 6
+  requires j < 256
+  ensures (high k r j
+    = Decode.use_hint (Decode.hint_at k.sign r j) (Ring.scaled (Ring.back { k = k; r = r } 8 j)))
+  with high
+= ()
+
+let lemma high_byte_is (k : pair) (r : usize) (i : usize) : unit
+  requires r < 6
+  requires i < 128
+  ensures high_byte k (128 * r + i) = two (high k r (2 * i)) (high k r (2 * i + 1))
+  with high_byte
+= ()
+
+let pack (spec k : pair) (r : usize) (h : [bool; 256]) (acc : [zq; 256]) (w : inout mutable [u8; 768]) : unit
+  requires r < 6
+  requires forall (e in 0 .. 256). h.[e] = Decode.hint_at k.sign r e
+  requires forall (e in 0 .. 256). acc.[e] = Ring.scaled (Ring.back { k = k; r = r } 8 e)
+  requires forall (e in 0 .. 128 * r). w.[e] = high_byte k e
+  ensures forall (e in 0 .. 128 * r + 128). w.[e] = high_byte k e
+= for i in 0 .. 128
+    invariant forall (e in 0 .. 128 * r + i). w.[e] = high_byte k e
+  do
+    high_is k r (2 * i); high_is k r (2 * i + 1); high_byte_is k r i;
+    w.[128 * r + i] <- two (Decode.use_hint h.[2 * i] acc.[2 * i]) (Decode.use_hint h.[2 * i + 1] acc.[2 * i + 1])
+  done
+
+let row (key : [u8; 1952]) (sign : [u8; 3309]) (spec k : pair) (r : usize) (z : [zq; 1280]) (c : [zq; 256]) (w : inout mutable [u8; 768]) : bool
+  requires r < 6
+  requires k.key = Message.Bytes.seen key && k.sign = Message.Bytes.seen sign && Decode.tidy k.sign
+  requires forall (e in 0 .. 1280). z.[e] = zhat k.sign e
+  requires forall (e in 0 .. 256). c.[e] = Ring.ahead { from = toss_of k.sign } 8 e
+  requires forall (e in 0 .. 128 * r). w.[e] = high_byte k e
+  ensures result = (forall (n in 5 * r .. 5 * r + 5). Sample.full (entry_of k.key n))
+  ensures result ==> (forall (e in 0 .. 128 * r + 128). w.[e] = high_byte k e)
+= let acc : mutable [zq; 256] = zeros in
+  let h : mutable [bool; 256] = zeros in
+  if add_row key k r z acc then (
+    finish_row key k r c acc;
+    Decode.read_hint sign r h;
+    pack k r h acc w;
+    true)
+  else false
+
+let rows (key : [u8; 1952]) (sign : [u8; 3309]) (spec k : pair) (c : [zq; 256]) (w : inout mutable [u8; 768]) : bool
+  requires k.key = Message.Bytes.seen key && k.sign = Message.Bytes.seen sign && Decode.tidy k.sign
+  requires forall (e in 0 .. 256). c.[e] = Ring.ahead { from = toss_of k.sign } 8 e
+  ensures result = (forall (n in 0 .. 30). Sample.full (entry_of k.key n))
+  ensures result ==> (forall (e in 0 .. 768). w.[e] = high_byte k e)
+= let z : mutable [zq; 1280] = zeros in
+  let ok : mutable bool = true in
+  read_zhats sign z;
+  for r in 0 .. 6
+    invariant ok = (forall (n in 0 .. 5 * r). Sample.full (entry_of k.key n))
+    invariant ok ==> (forall (e in 0 .. 128 * r). w.[e] = high_byte k e)
+  do if ok then ok <- row key sign k r z c w else () done;
+  ok
+
+(** Everything but the hashes of the message: whether the bytes are sound,
+    and then the encoded high bits. *)
+let respond (key : [u8; 1952]) (sign : [u8; 3309]) (w : inout mutable [u8; 768]) : bool
+= let c : mutable [zq; 256] = zeros in
+  if Decode.is_tidy sign && Decode.is_short sign then (
+    if draw_challenge sign c then
+      rows key sign { key = Message.Bytes.seen key; sign = Message.Bytes.seen sign } c w
+    else false)
+  else false
+
+(* Where the context and the message are in the bytes that mu hashes. *)
+let lemma context_at (t : type where Message.Message t) (y : tagged t) (i : usize) : unit
+= ()
+
+let lemma message_at (t : type where Message.Message t) (y : tagged t) (i : usize) : unit
+= ()
+
+(* mu is the hash of the key, the context and the message. The front holds
+   all but the message's second slice, and is written in three steps. *)
+let front_key (t : type where Message.Message t) (key : [u8; 1952]) (n : u8) (spec y : tagged t) (f : inout mutable [u8; 1345]) : unit
+= Message.seen_bytes key 0;
+  hash_of 136 (own_of (Message.Bytes.seen key)) key f.[0 .. 64];
+  f.[64] <- 0;
+  f.[65] <- n
+
+let front_context (t : type where Message.Message t) (context : [u8]) (spec y : tagged t) (f : inout mutable [u8; 1345]) : unit
+= for i in 0 .. len context
+    invariant forall (e in 0 .. 66 + i). f.[e] = byte y e
+  do
+    context_at<t> y i;
+    f.[66 + i] <- context.[i]
+  done
+
+let front_message (t : type where Message.Message t) (n : usize) (spec x : t) (p : [u8]) (m : [u8]) (spec y : tagged t) (f : inout mutable [u8; 1345]) : unit
+= for i in 0 .. len p
+    invariant forall (e in 0 .. 66 + n + i). f.[e] = byte y e
+  do
+    Message.in_front<t> x p m i;
+    message_at<t> y i;
+    f.[66 + n + i] <- p.[i]
+  done
+
+let lemma rest_at (t : type where Message.Message t) (n : usize) (x : t) (p : [u8]) (m : [u8]) (y : tagged t) (i : usize) : unit
+= Message.in_back<t> x p m i;
+  message_at<t> y (len p + i)
+
+let front (t : type where Message.Message t) (key : [u8; 1952]) (context : [u8]) (spec x : t) (p : [u8]) (m : [u8]) (spec y : tagged t) (f : inout mutable [u8; 1345]) : unit
+= Message.split_size<t> x p m;
+  front_key<t> key (len context) y f;
+  front_context<t> context y f;
+  front_message<t> (len context) x p m y f;
+  for i in 0 .. len m
+    invariant forall (e in 0 .. i). m.[e] = byte y (66 + len context + len p + e)
+  do
+    rest_at<t> (len context) x p m y i
+  done;
+  Message.joined<tagged t> y f.[0 .. 66 + len context + len p] m
+
+let verify (t : type where Message.Message t) (key : [u8; 1952]) (context : [u8]) (spec x : t) (p : [u8]) (m : [u8]) (sign : [u8; 3309]) : bool
+= let w : mutable [u8; 768] = zeros in
+  if respond key sign w then
+    compare<t> key context x p m { key = Message.Bytes.seen key; context = Message.Bytes.seen context; m = x } { key = Message.Bytes.seen key; sign = Message.Bytes.seen sign } sign w
+  else false
+
+let compare (t : type where Message.Message t) (key : [u8; 1952]) (context : [u8]) (spec x : t) (p : [u8]) (m : [u8]) (spec y : tagged t) (spec k : pair) (sign : [u8; 3309]) (w : [u8; 768]) : bool
+= let f : mutable [u8; 1345] = zeros in
+  let b : mutable [u8; 832] = zeros in
+  let d : mutable [u8; 48] = zeros in
+  let ok : mutable bool = true in
+  front<t> key context x p m y f;
+  Message.split_size<t> x p m;
+  Keccak.shake<tagged t> 136 y f.[0 .. 66 + len context + len p] m b.[0 .. 64];
+  for i in 0 .. 768
+    invariant (forall (e in 0 .. 64 + i). b.[e]
+      = byte (ending_of<t> y k) e)
+  do b.[64 + i] <- w.[i] done;
+  hash_of<ending t> 136 (ending_of<t> y k) b d;
+  Message.seen_bytes sign 0;
+  for i in 0 .. 48
+    invariant ok = (forall (e in 0 .. i). d.[e] = Message.Bytes.at (Message.Bytes.seen sign) e)
+  do ok <- ok && d.[i] = sign.[i] done;
+  ok

@@ -1,0 +1,78 @@
+(* What a generic's proof took as a fact must hold at the instance too, or
+   the instance is proved on its own. A type `pile u8` has functions of its
+   own here, more specific than the generic ones the proofs call.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let pile = let (t : type) => type { n : u8; e : t }
+
+(* A requirement's contract that names a function outside the concept
+   (#1748): the use check proves `size x = 50` at `pile u8`, where the
+   proof of `five` assumed 5. The contract alone calls `size`, which is
+   part of the proof then (#1751). *)
+let size (t : type) (x : t) : u8 ensures result = 5 = 5
+let size (x : pile u8) : u8 ensures result = 50 = 50
+
+let meta Sized (t : type) : concept = sig
+  let sized : (x : t) -> u8
+    ensures result = size x
+end
+let sized (x : pile u8) : u8 ensures result = 50 = 50
+let sized (x : u16) : u8 ensures result = 5 = 5
+
+let five (t : type where Sized t) (x : t) : u8
+  ensures result = 5
+= sized x
+
+let five_u16 (x : u16) : u8 ensures result = 5 = five x
+let five_pile (x : pile u8) : u8 ensures result = 5 = five x
+
+(* A law that names one. *)
+let meta Lawful (t : type) : concept = sig
+  let held : (x : t) -> u8
+  let lemma holds (x : t) ensures held x = size x
+end
+let held (x : pile u8) : u8 ensures result = 50 = 50
+let held (x : u16) : u8 ensures result = 5 = 5
+
+let held_five (t : type where Lawful t) (x : t) : u8
+  ensures result = 5
+= held x
+
+let held_u16 (x : u16) : u8 ensures result = 5 = held_five x
+let held_pile (x : pile u8) : u8 ensures result = 5 = held_five x
+
+(* The cost piac infers for a callee with no clause (#1749). *)
+let step (t : type) (x : pile t) : unit costs iterations <= 8 = ()
+let step (x : pile u8) : unit costs iterations <= 80 = ()
+let steps (t : type) (x : pile t) : unit = step x
+
+let cheap (t : type) (x : pile t) : unit
+  costs iterations <= 8
+= steps x
+
+let cheap_u16 (x : pile u16) : unit costs iterations <= 8 = cheap x
+let cheap_u8 (x : pile u8) : unit costs iterations <= 8 = cheap x
+
+(* A generic called at another's type parameters (#1750): `whole<pile<t>>`
+   calls the `part` for piles, which `whole`'s own proof does not cover. *)
+let part (t : type) (x : t) : u8 ensures result = 5 = 5
+let part (t : type) (x : pile t) : u8 ensures result = 50 = 50
+
+let whole (a : type) (x : a) : u8
+  ensures result = 5
+= part x
+
+let whole_pile (t : type) (x : pile t) : u8
+  ensures result = 5
+= whole x
+
+(*
+// CHECK-DAG: proved: 'five<u16>' is an instance of the generic proof of 'five'
+// CHECK-DAG: proved: 'held_five<u16>' is an instance of the generic proof of 'held_five'
+// CHECK-DAG: proved: 'cheap<u16>' is an instance of the generic proof of 'cheap'
+// CHECK-DAG: instance_assumptions.pia:23:3: failed: the postcondition holds
+// CHECK-DAG: instance_assumptions.pia:38:3: failed: the postcondition holds
+// CHECK-DAG: instance_assumptions.pia:50:3: failed: the cost on iterations is within its bound
+// CHECK-DAG: instance_assumptions.pia:62:3: failed: the postcondition holds [generic]
+// CHECK: 4 failed
+*)

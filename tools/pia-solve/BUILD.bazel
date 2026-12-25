@@ -71,6 +71,7 @@ sh_test(
         "$(rootpath //tools/piac)",
         "$(rootpath :pia-solve)",
         "$(rootpath //tests/verify:bits.pia)",
+        "$(rootpath //tests/verify:goals_model_copy.pia)",
         "$(rootpath //tests/verify:loops.pia)",
         "$(rootpath //tests/verify:soft_failure.pia)",
         "$(rootpath //tests/verify:theory_closure.pia)",
@@ -78,6 +79,7 @@ sh_test(
     data = [
         ":pia-solve",
         "//tests/verify:bits.pia",
+        "//tests/verify:goals_model_copy.pia",
         "//tests/verify:loops.pia",
         "//tests/verify:soft_failure.pia",
         "//tests/verify:theory_closure.pia",
@@ -166,4 +168,5 @@ sh_test(
     ("compiled", "//tests/verify:arena.pia"),
     ("generic", "//tests/verify:generic_calls.pia"),
     ("guarded", ":testdata/guarded_spec.pia"),
+    ("local", "//tests/verify:arena.pia"),
 ]]

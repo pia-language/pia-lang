@@ -9,7 +9,7 @@
 *)
 @trusted
 
-let theory Good = sig
+let theory Good @allow(trivial_model) = sig
   let sort s
   let spec f : (x : s) -> u8
   let spec g : (x : s) -> u8

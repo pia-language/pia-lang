@@ -11,8 +11,10 @@ cc_binary(
     linkopts = TOOL_LINKOPTS,
     visibility = ["//visibility:public"],
     deps = [
+        "//security/builders",
         "//src/support:cat",
         "//src/cert",
+        "//src/cert:library_list",
         "//src/cert:provenance",
         "//src/sign",
     ],
@@ -45,5 +47,22 @@ sh_test(
         "//tests/modules:Inputs/blend.pia",
         "//tests/modules:Inputs/pixels.pia",
         "//tools/piac",
+    ],
+)
+
+# The signed list of a library folder: what it lists, and what it refuses.
+sh_test(
+    name = "library_test",
+    size = "small",
+    srcs = ["library_test.sh"],
+    args = [
+        "$(rootpath :pia-cert)",
+        "$(rootpath //security/builders:test/test-builder.secret)",
+        "$(rootpath //security/builders:test/test-builder.pub)",
+    ],
+    data = [
+        ":pia-cert",
+        "//security/builders:test/test-builder.pub",
+        "//security/builders:test/test-builder.secret",
     ],
 )

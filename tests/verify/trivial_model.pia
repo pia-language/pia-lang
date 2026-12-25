@@ -1,0 +1,60 @@
+(* A theory whose axioms hold when each of its sorts has one value cannot
+   tell any two of them apart, so what is proved from it may say nothing
+   (ADR 0102, section 3). piac searches each theory for such a model and
+   reports it as `trivial_model`. A theory that is meant to be that weak
+   says `@allow(trivial_model)`, and the trust report lists it.
+// RUN: not piac --verify --trust-report %s | FileCheck %s
+// RUN: not piac --verify-only=Flat %s | FileCheck --check-prefix=ONE %s
+// RUN: piac --verify-only=Counted %s | FileCheck --check-prefix=NONE %s
+*)
+@trusted
+
+(* Every stack may be the empty one: `<=` lets a push add nothing. *)
+let theory Flat = sig
+  let sort stack
+  let spec empty : stack
+  let spec push : (s : stack) -> (v : u8) -> stack
+  let spec size : (s : stack) -> int
+  let axiom size_empty ensures size empty = 0
+  let axiom size_push (s : stack) (v : u8) ensures size (push s v) <= size s + 1
+end
+
+(* A push adds one, so no two depths are the same stack. *)
+let theory Counted = sig
+  let sort stack
+  let spec empty : stack
+  let spec push : (s : stack) -> (v : u8) -> stack
+  let spec size : (s : stack) -> int
+  let axiom size_empty ensures size empty = 0
+  let axiom size_push (s : stack) (v : u8) ensures size (push s v) = size s + 1
+end
+
+(* Weak on purpose, and said so. *)
+let theory Weak @allow(trivial_model) = sig
+  let sort t
+  let spec f : (x : t) -> int
+  let axiom pos (x : t) ensures f x >= 0
+end
+
+(* Over types, it is searched once. *)
+let theory Bag = let (k : type) => sig
+  let sort bag
+  let spec size : (b : bag) -> int
+  let axiom pos (b : bag) ensures size b >= 0
+end
+
+(* No sort of its own: there is nothing for it to tell apart. *)
+let theory Limits = sig
+  let spec most : int
+  let axiom small ensures most <= 100
+end
+
+(* CHECK-DAG: trivial_model.pia:33:1: the theory 'Weak' has a one-point model, allowed by '@allow(trivial_model)': Weak.f _ = 0
+   CHECK-DAG: trivial_model.pia:13:1: failed: the theory 'Flat' tells the values of its sorts apart [trivial_model: its axioms hold when each sort has one value, with Flat.size _ = 0]
+   CHECK-DAG: hint: add the axioms that say how values differ, or accept a theory this weak with '@allow(trivial_model)' after its name
+   CHECK-DAG: trivial_model.pia:40:1: failed: the theory 'Bag' tells the values of its sorts apart
+   CHECK: 0 proved, 2 failed, 0 skipped
+   ONE: the theory 'Flat' tells the values of its sorts apart [trivial_model
+   ONE: 0 proved, 1 failed, 0 skipped
+   NONE: 0 proved, 0 failed, 0 skipped
+*)

@@ -140,7 +140,7 @@ void find(const Rule &rule, const Node &program, std::string_view,
 
 Rule axiomNeverApplies() {
   return {"axiom-never-applies",
-          "0.2.0+1368",
+          "0.2.0+1389",
           "an axiom whose 'requires' no value meets is an error",
           "ADR 0102",
           /*inBuilds=*/false,
