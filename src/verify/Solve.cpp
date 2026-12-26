@@ -999,7 +999,9 @@ std::string successorCases(const std::string &script) {
     llvm::StringRef rhs(script.data() + rhsAt, rhsEnd - rhsAt);
     lhs = lhs.trim();
     llvm::StringRef name(script.data() + nameAt, nameEnd - nameAt);
-    if (llvm::StringRef base = isOne(rhs) ? lhs : isOne(lhs) ? rhs : "";
+    if (llvm::StringRef base = isOne(rhs)   ? lhs
+                               : isOne(lhs) ? rhs
+                                            : "";
         !base.empty() && !base.contains('('))
       succ[name] = base.str();
     else if (llvm::StringRef down = isNegOne(rhs)   ? lhs
