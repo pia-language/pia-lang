@@ -13,7 +13,8 @@
    it is read from (Elements.pia). A fact that is right in that way needs nothing at all.
    tests/lean/CallFacts.lean proves that rule. What a division gives is stated
    in the same way, over its two operands, and tests/lean/Division.lean proves
-   that.
+   that; and so is what a value of a recursive type is, over it, by
+   tests/lean/Recursive.lean.
 
    `find` looks for the terms and `check` judges what it found. That the
    clauses are true of the function is piac's word, given once for a function

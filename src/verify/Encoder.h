@@ -302,6 +302,10 @@ public:
   void runLaws(llvm::ArrayRef<mlir::func::FuncOp> axioms);
   enum class Division { Any, Positive, Unsigned, Quotient, Remainder };
   void runDivision(Division of);
+  void runRecursive(RecType t);
+  static std::string recSort(llvm::StringRef name) {
+    return (kRecPrefix + smtSymbol(name)).str();
+  }
   const std::vector<std::string> &sentAxioms() const { return sentAxioms_; }
   // Whether an axiom of the query, or one of its triggers' copies, could
   // not be encoded, so that a model of the query need not meet it.
@@ -395,10 +399,6 @@ private:
     bool ok = true;
   };
 
-  static std::string recSort(llvm::StringRef name) {
-    return (kRecPrefix + smtSymbol(name)).str();
-  }
-
   std::string bufSort(Type wide);
 
   const RecInfo *recInfo(llvm::StringRef name);
@@ -420,6 +420,8 @@ private:
                   Value cond);
 
   void recLeast(Value v, RecType t);
+
+  Value recIs(Value v, RecType t, llvm::StringRef ctor);
 
   std::string recDecls();
 

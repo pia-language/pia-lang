@@ -35,6 +35,7 @@ inner=${18}
 aborts=${19}
 made=${20}
 reread=${21}
+held=${22}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -889,6 +890,31 @@ term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) 
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((term + 6)) "$(word $((term + 5)))"
 expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+
+# What a value of a recursive type is, and each that it holds: the last three
+# rows, which are no more once the operator that says how deep one is is not
+# the one that the goals read. Each clause is read, but two of a type with one
+# constructor whose values nothing builds: its tag, and what a buffer is that
+# is put in one.
+core=$tmp/held.core
+"$piac" --verify --no-lint --core-file="$core" "$held" >/dev/null ||
+  fail "piac, on held"
+expect 0 "$core" "0 more are taken on the compiler's word"
+fns=$(word 1)
+facts=$(word 6)
+axiom=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 3 * facts))
+none=$(word "$axiom")
+x=$(word $((7 + 5 * fns + fns - 4)))
+[ "$((facts - x))" = 21 ] || fail "three recursive types have not 21 clauses"
+unread=
+while [ "$x" != "$facts" ]; do
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((axiom + x)) "$none"
+  out=$("$check" "$tmp/bad.core") || fail "a clause of a recursive type gone"
+  ! echo "$out" | grep -q "^0 more are taken" || unread="$unread $((facts - x))"
+  x=$((x + 1))
+done
+[ "$unread" = " 14 9" ] || fail "clauses of recursive types not read:$unread"
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

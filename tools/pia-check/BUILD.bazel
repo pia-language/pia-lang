@@ -288,6 +288,7 @@ sh_test(
         "$(rootpath testdata/aborts.pia)",
         "$(rootpath testdata/made.pia)",
         "$(rootpath testdata/again.pia)",
+        "$(rootpath testdata/held.pia)",
     ],
     data = [
         "testdata/aborts.pia",
@@ -299,6 +300,7 @@ sh_test(
         "testdata/names.pia",
         "testdata/inner.pia",
         "testdata/again.pia",
+        "testdata/held.pia",
         "testdata/made.pia",
         "testdata/nested.pia",
         "testdata/elements.pia",

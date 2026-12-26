@@ -1831,6 +1831,35 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       core::arrange(f);
       out.push_back(std::move(f));
     }
+  // What a value of each recursive type is, at each width a goal has one.
+  std::map<std::pair<std::string, unsigned>, mlir::func::FuncOp> recursive;
+  for (auto d : module.getOps<DatatypeOp>()) {
+    std::set<std::string> uses;
+    for (const core::Function &f : out)
+      if (llvm::any_of(
+              f.terms.terms(),
+              [sort = Encoder::recSort(d.getSymName())](const core::Term &t) {
+                return llvm::StringRef(t.sort).contains(sort);
+              }))
+        uses.insert(f.name);
+    for (const auto &[name, width] : terms.widths)
+      if (uses.contains(name))
+        if (auto fn = symbols.lookup<mlir::func::FuncOp>(name))
+          recursive.emplace(std::pair(d.getSymName().str(), width), fn);
+  }
+  for (const auto &[key, fn] : recursive) {
+    core::Function f;
+    f.name = cat("recursive ", key.first, " ", key.second);
+    f.settled = core::Settled::Meaning;
+    f.why = "recursive";
+    auto type = RecType::get(module.getContext(), key.first);
+    f.contract =
+        statedTerms(module, scan, fn, key.second, f.terms, [&](Encoder &enc) {
+          enc.runRecursive(type);
+        }).facts;
+    core::arrange(f);
+    out.push_back(std::move(f));
+  }
   // The axioms that the goals assume, at each width one was encoded at.
   std::map<unsigned, std::set<std::string>> assumed;
   std::map<std::string, std::set<std::string>> assumedBy;

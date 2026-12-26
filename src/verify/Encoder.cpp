@@ -1421,6 +1421,85 @@ void Encoder::recLeast(Value v, RecType t) {
   assertTerm(intCmp(IP::ge, recMeasure("size", v, t), intConst(APInt(64, 1))));
 }
 
+// That `ctor` made v, or nothing where no other could. What a value holds
+// is read on every path, and one that another constructor made has nothing
+// there that is smaller than it.
+Value Encoder::recIs(Value v, RecType t, llvm::StringRef ctor) {
+  unsigned tag = 0;
+  const RecInfo *ri = recInfo(t.getName());
+  if (!recCtor(t, ctor, tag) || ri->ctors.size() < 2)
+    return {};
+  return eq(recApply(cat(ri->sort, ".tag"), {v}, bvType()), bv(tag));
+}
+
+// What the walk says of a value of a recursive type and of what it holds,
+// over a constant for the value (--core-file): its least depth and size, that
+// its tag, integers and lengths are in their ranges, and that each value it
+// holds is smaller. tests/lean/Recursive.lean proves it of trees.
+void Encoder::runRecursive(RecType t) {
+  using P = mlir::smt::BVCmpPredicate;
+  // The buffers' sorts are numbered as they are first met: as in `run`.
+  for (auto d : module_.getOps<DatatypeOp>())
+    recInfo(d.getSymName());
+  const RecInfo *ri = recInfo(t.getName());
+  if (!ri || !ri->ok)
+    return;
+  Value x = declare(sortOf(t), "", false);
+  Value i = declare(bvType(), "", false);
+  mlir::Block *block = b_.getInsertionBlock();
+  Operation *last = block->empty() ? nullptr : &block->back();
+  recLeast(x, t);
+  auto size = static_cast<int64_t>(ri->ctors.size());
+  assertTerm(inRange(
+      recApply(cat(ri->sort, ".tag"), {x}, bvType()),
+      IntType::get(ctx_, APInt(kBoundWidth, 0), APInt(kBoundWidth, size - 1))));
+  std::vector<Type> wide;
+  DatatypeOp d;
+  for (auto op : module_.getOps<DatatypeOp>())
+    if (op.getSymName() == t.getName())
+      d = op;
+  for (auto [c, name] :
+       llvm::zip(ri->ctors, d.getCtors().getAsValueRange<mlir::StringAttr>())) {
+    unsigned k = 0;
+    std::map<int, Value> lengths;
+    for (auto [leaf, group] : llvm::zip(c.leaves, c.group)) {
+      Value field = recApply(cat(c.name, ".", k), {x}, c.sorts[k]);
+      if (auto it = mlir::dyn_cast<IntType>(leaf))
+        assertTerm(inRange(field, it));
+      if (auto ct = mlir::dyn_cast<RecType>(leaf))
+        recSmaller(field, ct, x, t, recIs(x, t, name));
+      if (!mlir::isa<ArrayType, SliceType>(leaf)) {
+        ++k;
+        continue;
+      }
+      Value len = recApply(cat(c.name, ".", k + 1), {x}, c.sorts[k + 1]);
+      assertTerm(inRange(len, indexRange()));
+      if (group >= 0)
+        if (auto [at, first] = lengths.try_emplace(group, len); !first)
+          assertTerm(eq(at->second, len));
+      Value held = recApply(cat(bufSort(c.wide[k]), ".at"), {field}, c.wide[k]);
+      if (RecType ct = recElement(leaf))
+        recSmaller(create<mlir::smt::ArraySelectOp>(sortOf(ct), held, i), ct, x,
+                   t, andOf(cmp(P::sge, i, bv(0)), cmp(P::slt, i, len)));
+      for (unsigned end = k + (holdsSlices(leaf) ? 3 : 2); k < end; ++k)
+        if (c.wide[k] && !llvm::is_contained(wide, c.wide[k]))
+          wide.push_back(c.wide[k]);
+    }
+  }
+  // A buffer put in a value is the array of its handle.
+  for (Type w : wide) {
+    std::string so = bufSort(w);
+    Value a = declare(w, "", false);
+    Value h = recApply(cat(so, ".of"), {a}, mlir::smt::SortType::get(ctx_, so));
+    assertTerm(eq(recApply(cat(so, ".at"), {h}, w), a));
+  }
+  for (Operation &op :
+       llvm::make_range(last ? std::next(last->getIterator()) : block->begin(),
+                        block->end()))
+    if (mlir::isa<mlir::smt::AssertOp>(op))
+      op.setAttr("pia.axiom", b_.getStringAttr("always"));
+}
+
 // The datatypes the query uses and those they hold, declared as one
 // group, each with its tag function, and the measures it uses with
 // their axioms. Empty when it uses none.

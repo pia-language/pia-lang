@@ -139,6 +139,13 @@ lean_check_test(
     src = "Division.lean",
 )
 
+# How deep and how large a value of a recursive type is, and each that it
+# holds: what piac tells the goals of a recursion on one.
+lean_check_test(
+    name = "recursive_test",
+    src = "Recursive.lean",
+)
+
 # How great a number a sum, a mask, a shift, a quotient or a remainder may be:
 # what pia-check's Sizes.pia takes each operator to give.
 lean_check_test(
