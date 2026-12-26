@@ -757,18 +757,21 @@ put "$tmp/bad.core" $((term + x)) "$(word $((term + x + 2)))"
 expect 0 "$tmp/bad.core" "1 more are a loop's invariant"
 
 # A precondition that is a `forall` asks for it of elements in their type's
-# range, which holds of any, so what the call promises after it counts; not
-# when nothing says what that range is. The lengths of the slices that a call
-# hands back and gives a new value are each matched to their own clause.
+# range, which holds of any, so what the call promises after it counts, and
+# so does an invariant that the goal on entry asks for in that way; not when
+# nothing says what that range is. The lengths of the slices that a call hands
+# back and gives a new value are each matched to their own clause.
 core=$tmp/slices.core
 "$piac" --verify --no-lint --core-file="$core" "$slices" >/dev/null ||
   fail "piac, on slices"
 expect 0 "$core" "6 facts that goals assume are what the contract of a function called promises"
 expect 0 "$core" "5 more say what a goal of the same operation"
-expect 0 "$core" "2 more are taken on the compiler's word"
+expect 0 "$core" "4 more are a loop's invariant"
+expect 0 "$core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/cells/Cells/' "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "4 facts that goals assume are what the contract of a function called promises"
 expect 0 "$tmp/bad.core" "2 more say what a goal of the same operation"
+expect 0 "$tmp/bad.core" "2 more are a loop's invariant"
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then
