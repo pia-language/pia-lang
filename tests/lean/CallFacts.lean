@@ -23,7 +23,8 @@ the call's own terms put for the contract's constants. This file proves:
    So it is a `follow` of 4, and a precondition may be proved from it.
    `nested_sound` (tools/pia-check/Nested.pia): and so does a fact that is made
    of such clauses, one under a quantifier too, where the terms put for a
-   clause's constants may read its variable if the clause has no quantifier.
+   clause's constants may read its variable, but none that a quantifier of the
+   clause's own has there.
 6. `name_sound` and `repeat_sound` (tools/pia-check/Steps.pia): a fact that
    says what a new name is can be met, whatever is true; and what a goal
    proved, from names and from facts that hold, holds though those names are
@@ -66,7 +67,7 @@ the call's own terms put for the contract's constants. This file proves:
    `entry_needed` of a body that assumes more than its contract asks for,
    `bare_needed` of an axiom that names a constant, `one_needed` of a loop
    that takes steps of two, `flat_needed` of a clause with a quantifier that
-   is given a term with a variable, and `left_needed`,
+   is given a term with the variable it binds, and `left_needed`,
    `kept_needed` and `lead_needed` of an invariant that no goal proved after an
    iteration, that reads a constant whose changes the rule does not see, or
    that was proved on entry on another path, `unsaid_needed` of a constant
@@ -78,7 +79,8 @@ the callee's goals prove them (`Meets`), that a loop starts with the values
 in its goals on entry, which read nothing that it changes, and goes on from the
 ones in its goals after an iteration (`Reached`), that a `while` loop goes on by the
 condition the file has for it, over the constants it lists, that what piac says of a function in
-a specification is true of it (`Means`), that some value of the sorts and
+a specification is true of it (`Means`) and binds the variables it reads
+(`Scoped`), that some value of the sorts and
 functions of a theory meets its axioms, which is what its model proves, and that each constant is one row of
 the file, so a term here is the tree that a row stands for.
 -/
@@ -513,40 +515,113 @@ arguments are there: f binds none. -/
 def Point (S : Sem U) (f : Op) : Prop :=
   ∀ gs hs e e', gs.map (· e) = hs.map (· e') → S.op f gs e = S.op f hs e'
 
+/-- The variables' values, but x for variable v. -/
+def Env.at (e : Env U) (v : Nat) (x : U) : Env U := fun w => if w = v then x else e w
+
+/-- What f says depends on a variable only where one of its arguments does: a
+quantifier has the variable it binds among them. -/
+def Local (S : Sem U) : Prop :=
+  ∀ f gs v, (∀ g ∈ gs, ∀ e x, g (e.at v x) = g e) → ∀ e x, S.op f gs (e.at v x) = S.op f gs e
+
+/-- f is a quantifier: what it says is what its body is at each value of its
+variable, whatever that is called. -/
+def Binds (S : Sem U) (f : Op) : Prop :=
+  ∀ (i j : Nat) (g h : Env U → U) (e e' : Env U), (∀ x, g (e.at i x) = h (e'.at j x)) →
+    S.op f [fun e => e i, g] e = S.op f [fun e => e j, h] e'
+
 mutual
-/-- No quantifier and none of its variables is in the term: `replaced` in
-Nested.pia, as a quantifier has the variables it binds among its terms. -/
-def Flat (S : Sem U) : Term → Prop
+/-- The variable v is not in the term: what `reach` says of it in Nested.pia
+is no more than v's own place. -/
+def Skips (v : Nat) : Term → Prop
   | .con _ => True
-  | .var _ => False
-  | .app f ts => Point S f ∧ Flats S ts
-def Flats (S : Sem U) : List Term → Prop
+  | .var w => w ≠ v
+  | .app _ ts => Skipss v ts
+def Skipss (v : Nat) : List Term → Prop
   | [] => True
-  | t :: ts => Flat S t ∧ Flats S ts
+  | t :: ts => Skips v t ∧ Skipss v ts
 end
+
+/-- The variables that a clause reads are bound in it, or in `vs`. -/
+inductive Scoped (S : Sem U) : List Nat → Term → Prop where
+  | con {vs c} : Scoped S vs (.con c)
+  | var {vs v} : v ∈ vs → Scoped S vs (.var v)
+  | point {vs f ts} : Point S f → (∀ t ∈ ts, Scoped S vs t) → Scoped S vs (.app f ts)
+  | bind {vs f v t} : Binds S f → Scoped S (v :: vs) t → Scoped S vs (.app f [.var v, t])
+
+mutual
+/-- The clause with `s c` put for each constant c and the variable `r v` for
+each variable v. -/
+def rename (s : Nat → Term) (r : Nat → Nat) : Term → Term
+  | .con c => s c
+  | .var v => .var (r v)
+  | .app f ts => .app f (renames s r ts)
+def renames (s : Nat → Term) (r : Nat → Nat) : List Term → List Term
+  | [] => []
+  | t :: ts => rename s r t :: renames s r ts
+end
+
+/-- `all_replaced`: two variables of the clause have two names, and no term put
+for a constant reads one of them. -/
+structure Apart (s : Nat → Term) (r : Nat → Nat) : Prop where
+  two : ∀ v w, r v = r w → v = w
+  none : ∀ c v, Skips (r v) (s c)
 
 section
 omit [Inhabited U]
 mutual
-/-- Any terms may be put for the constants of such a term, one that reads a
-quantifier's variable too: it says of their values at e what it says. -/
-theorem eval_open (S : Sem U) (a : Asg U) (s : Nat → Term) (e e' : Env U) :
-    ∀ t, Flat S t → eval S a (put s t) e = eval S (fun c => eval S a (s c) e) t e'
-  | .con _, _ => by simp [put, eval]
-  | .var _, h => by simp [Flat] at h
-  | .app f ts, h => by
-      simp only [Flat] at h
-      simp only [put, eval]
-      exact h.1 _ _ _ _ (evals_open S a s e e' ts h.2)
-theorem evals_open (S : Sem U) (a : Asg U) (s : Nat → Term) (e e' : Env U) :
-    ∀ ts, Flats S ts → (evals S a (puts s ts)).map (· e) =
-      (evals S (fun c => eval S a (s c) e) ts).map (· e')
-  | [], _ => by simp [puts, evals]
-  | t :: ts, h => by
-      simp only [Flats] at h
-      simp only [puts, evals, List.map_cons]
-      rw [eval_open S a s e e' t h.1, evals_open S a s e e' ts h.2]
+theorem eval_skips (S : Sem U) (hl : Local S) (a : Asg U) (v : Nat) :
+    ∀ t, Skips v t → ∀ e x, eval S a t (e.at v x) = eval S a t e
+  | .con _, _, _, _ => by simp [eval]
+  | .var w, h, e, x => by simp only [Skips] at h; simp [eval, Env.at, h]
+  | .app f ts, h, e, x => by
+      simp only [eval]
+      exact hl f _ v (evals_skips S hl a v ts (by simpa [Skips] using h)) e x
+theorem evals_skips (S : Sem U) (hl : Local S) (a : Asg U) (v : Nat) :
+    ∀ ts, Skipss v ts → ∀ g ∈ evals S a ts, ∀ e x, g (e.at v x) = g e
+  | [], _, g, hg => by simp [evals] at hg
+  | t :: ts, h, g, hg => by
+      simp only [Skipss] at h
+      simp only [evals, List.mem_cons] at hg
+      rcases hg with rfl | hg
+      · exact eval_skips S hl a v t h.1
+      · exact evals_skips S hl a v ts h.2 g hg
 end
+
+/-- Any terms may be put for the constants of a clause, ones that read the
+variable of a quantifier around it too, if the clause's own variables are
+apart from them: it says of their values what it says. `b` are those. -/
+theorem eval_rename (S : Sem U) (hl : Local S) (a b : Asg U) {s : Nat → Term} {r : Nat → Nat}
+    (hr : Apart s r) {vs : List Nat} {t : Term} (h : Scoped S vs t) :
+    ∀ e e', (∀ c, eval S a (s c) e = b c) → (∀ v ∈ vs, e (r v) = e' v) →
+      eval S a (rename s r t) e = eval S b t e' := by
+  induction h with
+  | con => intro e e' hc _; simpa [rename, eval] using hc _
+  | var hv => intro e e' _ he; simpa [rename, eval] using he _ hv
+  | @point vs f ts hf _ ih =>
+      intro e e' hc he
+      simp only [rename, eval]
+      refine hf _ _ _ _ ?_
+      have : ∀ us : List Term, (∀ t ∈ us, t ∈ ts) →
+          (evals S a (renames s r us)).map (· e) = (evals S b us).map (· e') := by
+        intro us
+        induction us with
+        | nil => intro _; simp [renames, evals]
+        | cons t us ihu =>
+            intro hu
+            simp only [renames, evals, List.map_cons]
+            rw [ih t (hu t (by simp)) e e' hc he, ihu fun u h => hu u (by simp [h])]
+      exact this ts fun _ => id
+  | @bind vs f v t hf _ ih =>
+      intro e e' hc he
+      simp only [rename, renames, eval, evals]
+      refine hf (r v) v _ _ e e' fun x => ih _ _ ?_ ?_
+      · intro c; rw [eval_skips S hl a (r v) (s c) (hr.none c v)]; exact hc c
+      · intro w hw
+        by_cases h : w = v
+        · simp [Env.at, h]
+        · have : r w ≠ r v := fun e => h (hr.two _ _ e)
+          simp only [Env.at, h, this, ite_false]
+          exact he w ((List.mem_cons.1 hw).resolve_left h)
 
 theorem within_at (S : Sem U) (a : Asg U) (e : Env U) {t z : Term} (h : Within t z) :
     S.yes (eval S a t e) → S.yes (eval S a z e) := by
@@ -575,24 +650,27 @@ theorem owed_sound (S : Sem U) (a : Asg U) (e : Env U) {facts ps : List Term} {z
   | both _ _ hg hh => simp only [eval, evals, S.both]; exact ⟨hg, hh⟩
 
 /-- `sure`: what is made of such clauses. `Rows` are the meanings the file
-states, `every` the quantifier and `same` equality. Under a quantifier the
-conditions outside, which may read a variable of its name, are left. -/
+states, `every` the quantifier and `same` equality. Under a quantifier only
+those conditions outside are kept that do not read its variable: `past_var`. -/
 inductive Built (S : Sem U) (Rows : Meaning → Prop) (every same : Op) (facts : List Term) :
     List Term → Term → Prop where
   | tru {ps} : Built S Rows every same facts ps (.app .tru [])
   | same {ps g} : Built S Rows every same facts ps (.app same [g, g])
   | path {ps p z} : p ∈ ps → Within p z → Built S Rows every same facts ps z
-  | told {ps M s} : Rows M → Flat S M.says → (∀ r ∈ M.asks, Flat S r ∧ Owed S facts ps (put s r)) →
-      Built S Rows every same facts ps (put s M.says)
+  | told {ps M s r} : Rows M → Apart s r → Scoped S [] M.says →
+      (∀ q ∈ M.asks, Scoped S [] q ∧ Owed S facts ps (rename s r q)) →
+      Built S Rows every same facts ps (rename s r M.says)
   | both {ps g h} : Built S Rows every same facts ps g → Built S Rows every same facts ps h →
       Built S Rows every same facts ps (.app .both [g, h])
   | under {ps p t} : Built S Rows every same facts (p :: ps) t →
       Built S Rows every same facts ps (.app .imp [p, t])
-  | all {ps v t} : Built S Rows every same facts [] t → Built S Rows every same facts ps (.app every [v, t])
+  | all {ps qs v t} : (∀ q ∈ qs, q ∈ ps ∧ Skips v q) → Built S Rows every same facts qs t →
+      Built S Rows every same facts ps (.app every [.var v, t])
 
 theorem built_sound (S : Sem U) {Rows : Meaning → Prop} {every same : Op}
     (hm : ∀ M, Rows M → Means S M)
-    (hall : ∀ v g e, (∀ e', S.yes (g e')) → S.yes (S.op every [v, g] e))
+    (hl : Local S)
+    (hall : ∀ v g e, (∀ x, S.yes (g (e.at v x))) → S.yes (S.op every [fun e => e v, g] e))
     (hsame : ∀ g e, S.yes (S.op same [g, g] e))
     (a : Asg U) {facts : List Term} (hf : ∀ t ∈ facts, Holds S a t) {ps : List Term} {t : Term}
     (h : Built S Rows every same facts ps t) :
@@ -601,26 +679,30 @@ theorem built_sound (S : Sem U) {Rows : Meaning → Prop} {every same : Op}
   | tru => intro e _; simp only [eval, evals]; exact S.tru e
   | same => intro e _; simp only [eval, evals]; exact hsame _ e
   | path hp hw => intro e h; exact within_at S a e hw (h _ hp)
-  | told hM hs hr =>
+  | told hM hap hs hr =>
       intro e h
-      rw [eval_open S a _ e (fun _ => default) _ hs]
-      refine hm _ hM _ fun r hr' => ?_
-      have := owed_sound S a e (hr r hr').2 hf h
-      rwa [eval_open S a _ e (fun _ => default) _ (hr r hr').1] at this
+      rw [eval_rename S hl a _ hap hs e (fun _ => default) (fun _ => rfl) (by simp)]
+      refine hm _ hM _ fun q hq => ?_
+      have := owed_sound S a e (hr q hq).2 hf h
+      rwa [eval_rename S hl a _ hap (hr q hq).1 e (fun _ => default) (fun _ => rfl) (by simp)] at this
   | both _ _ hg hh => intro e h; simp only [eval, evals, S.both]; exact ⟨hg e h, hh e h⟩
   | under _ ih =>
       intro e h; simp only [eval, evals, S.imp]
       exact fun hp => ih e (by simpa using ⟨hp, h⟩)
-  | all _ ih => intro e _; simp only [eval, evals]; exact hall _ _ _ fun e' => ih e' (by simp)
+  | all hq _ ih =>
+      intro e h; simp only [eval, evals]
+      refine hall _ _ _ fun x => ih _ fun q hm => ?_
+      rw [eval_skips S hl a _ q (hq q hm).2]; exact h q (hq q hm).1
 
 /-- `nested`: a fact that is so, under no condition, holds. -/
 theorem nested_sound (S : Sem U) {Rows : Meaning → Prop} {every same : Op}
     (hm : ∀ M, Rows M → Means S M)
-    (hall : ∀ v g e, (∀ e', S.yes (g e')) → S.yes (S.op every [v, g] e))
+    (hl : Local S)
+    (hall : ∀ v g e, (∀ x, S.yes (g (e.at v x))) → S.yes (S.op every [fun e => e v, g] e))
     (hsame : ∀ g e, S.yes (S.op same [g, g] e))
     (a : Asg U) {facts : List Term} (hf : ∀ t ∈ facts, Holds S a t) {t : Term}
     (h : Built S Rows every same facts [] t) : Holds S a t :=
-  built_sound S hm hall hsame a hf h _ (by simp)
+  built_sound S hm hl hall hsame a hf h _ (by simp)
 
 /-! ### What a goal proved -/
 

@@ -293,7 +293,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             M.check c l w m plain';
             D.find c l plain' rule' clause' off'' v at new;
             let m' : M.table = { rule = rule'; clause = clause'; off = off''; subst = v } in
-            D.check c l w m' plain';
+            D.check c l w m' phase plain';
             S.names c l w plain';
             A.find c l phase new;
             A.check c l phase laws';

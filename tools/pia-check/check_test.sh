@@ -31,6 +31,7 @@ told=${14}
 whiles=${15}
 carried=${16}
 slices=${17}
+inner=${18}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -440,6 +441,42 @@ while [ "$tried" -lt 7 ]; do
   f=$((f + 1))
 done
 [ "$tried" = 7 ] || fail "$tried clauses under a quantifier, not 7"
+
+# A definition with a quantifier of its own, at each value of the variables of
+# two others: its variable stands apart from both, which its arguments read, so
+# not when it is the variable of one of them.
+core=$tmp/inner.core
+"$piac" --verify --no-lint --core-file="$core" "$inner" >/dev/null ||
+  fail "piac, on the inner"
+expect 0 "$core" "4 more say nothing, name a value, or say what"
+expect 0 "$core" "
+0 more are taken on the compiler's word"
+terms=$(word 4)
+column=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3)))
+strings=$((column + 3 * terms + $(word 5) + 4 * $(word 6)))
+text=$((8 + 4 * (strings + $(word 0))))
+# variable <n>: the first term that is the variable `bound <n>`.
+variable() {
+  from=$(($(LC_ALL=C grep -abo "bound $1" "$core" | head -n 1 | cut -d: -f1) - text))
+  s=0
+  while [ "$(word $((strings + s)))" -le "$from" ]; do s=$((s + 1)); done
+  t=0
+  while [ "$(word $((column + t)))" != "$s" ]; do t=$((t + 1)); done
+  echo "$t"
+}
+args=$((column + 3 * terms))
+last=$(word $((column + 2 * terms + $(word $((7 + 4 * $(word 1) + 1))) - 1)))
+own=$(variable 2)
+for other in 0 1; do
+  to=$(variable "$other")
+  cp "$core" "$tmp/bad.core"
+  a=0
+  while [ "$a" -lt "$last" ]; do
+    [ "$(word $((args + a)))" != "$own" ] || put "$tmp/bad.core" $((args + a)) "$to"
+    a=$((a + 1))
+  done
+  expect 0 "$tmp/bad.core" "3 more say nothing, name a value, or say what"
+done
 
 # The definition of a function given a loaded element holds where the element
 # is in the parameter's range, which is as wide as the elements' or wider.
