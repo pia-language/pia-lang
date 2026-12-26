@@ -34,6 +34,8 @@ interface Net = sig
   (** Reads what there is, at most len buf bytes, and 0 once the other side has ended its writes. *)
   let receive : (s : borrowed socket) -> (buf : out mutable [u8]) -> result usize errno
     ensures (match result with | Ok n -> n <= len buf | Err _ -> true)
+  (** Blocks the thread until there is something to read, or the other side has ended. It may come back early, so read what there is and ask again. *)
+  let until_ready : (s : borrowed socket) -> unit
   (** Writes what there is room for. *)
   let send_some : (s : borrowed socket) -> (buf : [u8]) -> result usize errno
     ensures (match result with | Ok n -> n <= len buf | Err _ -> true)
@@ -253,6 +255,19 @@ let receive (s : borrowed socket) (buf : out mutable [u8]) : result usize errno
 = let r = recv s.raw buf (len buf) 0 in
   if r < 0 then Err last
   else (let n : usize = r in Ok n)
+
+(* poll(2). A pollfd is the descriptor, and in the next word what to look for
+   and what there was. *)
+let poll (fds : inout mutable [i32]) (n : usize) (ms : i32) : i32 @threadsafe @blocking
+  requires 2 * n <= len fds
+  ensures len fds = old (len fds)
+= extern "poll"
+
+(* POLLIN is 1 on both. *)
+let until_ready (s : borrowed socket) : unit
+= let one : mutable [i32; 2] = [s.raw; 1] in
+  let _ = poll one 1 (-1) in
+  ()
 
 let send_some (s : borrowed socket) (buf : [u8]) : result usize errno
 = (* MSG_NOSIGNAL *)

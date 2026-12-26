@@ -156,6 +156,7 @@ filegroup(
         "//lib/Pia/Task:fibre",
         "//lib/Pia/Task:queue",
         "//lib/Pia:io",
+        "//lib/Pia/Io:offload",
         "//lib/Pia/Io:timers",
         "//lib/Pia:wrap",
         "//lib/Pia:coro",
@@ -223,6 +224,7 @@ lit_tests(
         "//lib/Pia:Exec.pia",
         "//lib/Pia:Chan.pia",
         "//lib/Pia:Io.pia",
+        "//lib/Pia/Io:Offload.pia",
         "//lib/Pia/Io:Timers.pia",
         "//lib/Pia:Sync.pia",
         "//lib/Pia:Task.pia",
@@ -692,6 +694,27 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :io_stream_run)"],
     data = [":io_stream_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/io_offload_run.pia: jobs that block, on threads beside the tasks (#79).
+pia_binary(
+    name = "io_offload_run",
+    src = "Inputs/io_offload_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:io",
+        "//lib/Pia:task",
+        "//lib/Pia/Io:offload",
+        "//lib/Pia/Sys:poll",
+    ],
+)
+
+sh_test(
+    name = "io_offload_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :io_offload_run)"],
+    data = [":io_offload_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

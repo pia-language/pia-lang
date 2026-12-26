@@ -3349,6 +3349,8 @@ int main(int argc, char **argv) {
     std::map<std::string, std::string> oneTaskExports;
     // Those that may call any foreign function.
     std::map<std::string, std::string> impureExports;
+    // Those that may keep their thread waiting.
+    std::map<std::string, std::string> blockingExports;
     // The module's init, its order and what each function needs
     // initialised (ADR 0033), read from the same copy.
     pia::syntax::ModuleInit moduleInit;
@@ -3368,6 +3370,8 @@ int main(int argc, char **argv) {
         oneTaskExports = pia::syntax::oneTaskFunctions(*copy);
       if (emitInterface || codegen)
         impureExports = pia::syntax::impureFunctions(*copy);
+      if (emitInterface || codegen)
+        blockingExports = pia::syntax::blockingFunctions(*copy);
       if (!ignored.hasErrors())
         moduleInit = pia::syntax::moduleInit(*copy, copyImports, diags);
     }
@@ -3423,7 +3427,8 @@ int main(int argc, char **argv) {
           pia::syntax::interfaceArtifacts(
               *tree, source, literate, diags, &embedOptions, &trustedExports,
               file, &moduleInit, &oneTaskExports, &impureExports,
-              fromMeta ? &generated : nullptr, &staticEffects);
+              fromMeta ? &generated : nullptr, &staticEffects,
+              &blockingExports);
       // A refused interface leaves no artifact for an importer to read.
       if (diags.hasErrors())
         artifacts.clear();
@@ -3469,7 +3474,7 @@ int main(int argc, char **argv) {
       provided = pia::syntax::interfaceArtifacts(
           *tree, source, literate, ignored, &embedOptions, &trustedExports, {},
           &moduleInit, &oneTaskExports, &impureExports,
-          fromMeta ? &generated : nullptr, &staticEffects);
+          fromMeta ? &generated : nullptr, &staticEffects, &blockingExports);
 #ifndef PIA_NO_MLIR
       // The functions the interfaces export as proved, which the verifier
       // must find proved without a trusted item (checked in generateCode).

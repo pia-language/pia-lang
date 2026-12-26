@@ -695,6 +695,7 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Sync.Promise`](../lib/Pia/Sync/Promise.pia) | A value to come: a `promise`, which one task has to `keep`, and its `future`, which others `read` or one may `take`; and `once`, a value that is set at most once ([Promises](#promises)) |
 | [`Pia.Io`](../lib/Pia/Io.pia) | Tasks that wait for the world outside ([#79](https://github.com/pia-language/pia-lang/issues/79)): `open_io` gives a thread its loop, `sleep` stops a task for a while, `listen`, `accept`, `connect`, `read` and `write_all` talk to other programs, `limit_to` and `stop` end a wait, and `close_io` ends the loop ([Tasks that sleep](#tasks-that-sleep), [Streams](#streams)) |
 | [`Pia.Io.Timers`](../lib/Pia/Io/Timers.pia) | What is due when, the earliest first: a binary heap over a slice, whose order is proved. `Pia.Io` keeps its sleepers in one |
+| [`Pia.Io.Offload`](../lib/Pia/Io/Offload.pia) | Threads for what blocks: `open_pool` makes a pool with a limit, `offload` runs a function on one of its threads while only the task that asked waits, and `close_pool` ends them ([Work that blocks](#work-that-blocks)) |
 | [`Pia.Gpu`](../lib/Pia/Gpu.pia) | Devices, buffers and kernels on the GPU through a Metal host shim, which `--trust-report` lists as trusted ([ADR 0068](adr/0068-gpu-compute-through-spirv-and-metal.md)) |
 
 A spread marked `@place(gpu)` runs on the GPU without calling `Pia.Gpu` itself: [the GPU demo](placed.pia.md) shows one.
@@ -964,6 +965,49 @@ let main () : i32
 - **Several tasks may share one.** One can read it while another writes. Two that read at once each get some of the bytes, and which is up to chance.
 
 [The test](../tests/std/Inputs/io_stream_run.pia) runs a server with ten clients at once, each of which sends a megabyte and checks what comes back.
+
+### Work that blocks
+
+Some calls keep their thread waiting whatever the program does: a flush to a disk, or a wait for another program. A function that `wait`s may not make one, because every task on its thread would stop ([`@blocking`](codegen.md)). `Pia.Io.Offload` runs it on another thread, and only the task that asked waits:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sync/Signal.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Thread.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Io/Offload.pia
+```
+
+<!-- example: flushing.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Io.Ios { open_io, close_io }
+import Pia.Io.Offload.Offloads { pool, open_pool, offload, close_pool }
+import Pia.Task.Tasks { run }
+
+let fsync (fd : i32) : i32 @threadsafe @blocking
+  ensures true
+= extern "fsync"
+
+(* Whether what was written to `fd` is on the disk. *)
+let flushed (p : borrowed pool) (fd : i32) : bool @suspends
+= match wait (offload p (let [fd] (n : u32) : bool => fsync fd = 0)) with
+  | Ok ok -> ok
+  | Err _ -> false
+
+let flush (fd : i32) : bool
+= match open_io with
+  | Err _ -> false
+  | Ok l ->
+    match open_pool l 4 with
+    | Err _ -> (close_io l; false)
+    | Ok p -> let r = run (flushed p fd) in close_pool p; close_io l; r
+```
+
+- **A pool has a limit.** `open_pool l 4` has at most four threads. Each starts when a job needs it and stays for the next, and a job that finds them all busy waits for its turn.
+- **A job is a lambda that takes a `u32`**, which it may ignore. It may borrow what its caller holds, since the caller waits until it is done. What it captures and what it returns must be [`Sendable`](concurrency.md#types-sendable-and-shareable), and it may not use module state, the default heaps among it.
+- **`offload` fails with `trouble`** when there is no memory for the job or no thread could be started. The job has then not run.
+- **The pool ends last.** It is `@linear` and each job borrows it, so `close_pool` comes after every job, and it ends the threads.
+
+[The test](../tests/std/Inputs/io_offload_run.pia) runs jobs of 50 ms side by side while another task goes on every millisecond.
 
 ### Cancelling a task
 

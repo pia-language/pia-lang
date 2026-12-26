@@ -1199,6 +1199,61 @@ void Gen::checkOneTask(const Node &program) {
   });
 }
 
+// A function that waits shares its thread with other tasks, so it may not
+// call, through any number of calls, a foreign function declared `@blocking`
+// (docs/concurrency.md, "Blocking calls"). `@allow(blocking)` on it, or on a
+// function between the two, accepts that. What a function reference or a box
+// holds is not known here, so a call through one is not checked.
+void Gen::checkBlocking(const Node &program) {
+  llvm::DenseSet<mlir::Operation *> seen;
+  // The blocking function that `op` reaches, or null.
+  std::function<mlir::func::FuncOp(mlir::Operation *)> reach =
+      [&](mlir::Operation *op) -> mlir::func::FuncOp {
+    auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+    if (!call || op->hasAttr("pia.in_contract"))
+      return {};
+    auto f = module_.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+    if (!f || f->hasAttr("pia.spec") || f->hasAttr("pia.lemma") ||
+        f->hasAttr("pia.may_block"))
+      return {};
+    if (f->hasAttr("pia.blocking"))
+      return f;
+    // One that waits is checked by itself.
+    if (f->hasAttr("pia.suspends") || !seen.insert(f).second)
+      return {};
+    mlir::func::FuncOp found;
+    f.walk([&](mlir::Operation *inner) {
+      found = reach(inner);
+      return found ? mlir::WalkResult::interrupt()
+                   : mlir::WalkResult::advance();
+    });
+    return found;
+  };
+  auto nameOf = [&](mlir::func::FuncOp f) {
+    auto it = sigs_.find(f.getSymName().str());
+    return it == sigs_.end() ? f.getSymName().str() : it->second.source();
+  };
+  for (auto fn : module_.getOps<mlir::func::FuncOp>()) {
+    if (!fn->hasAttr("pia.suspends") || fn->hasAttr("pia.may_block"))
+      continue;
+    fn.walk([&](mlir::Operation *op) {
+      seen.clear();
+      mlir::func::FuncOp blocks = reach(op);
+      if (!blocks)
+        return;
+      auto callee = module_.lookupSymbol<mlir::func::FuncOp>(
+          mlir::cast<mlir::func::CallOp>(op).getCallee());
+      failAt(
+          program, op->getLoc(),
+          cat("a function that waits cannot call '", nameOf(blocks), "'",
+              callee == blocks ? "" : cat(", through '", nameOf(callee), "'"),
+              ": it is @blocking, so it may keep every task on this "
+              "thread from going on; mark the function that waits "
+              "@allow(blocking) to accept that"));
+    });
+  }
+}
+
 // Sets up the footprint checks of a function with `@owns` (ADR 0060):
 // its owned buffers can only be indexed, measured, or passed to a call
 // with a footprint of its own, and every access is a goal.

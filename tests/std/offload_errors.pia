@@ -1,0 +1,55 @@
+(* What `offload` refuses (#79): a job that takes or returns what may not leave
+   its task, and a pool closed while a job may still run.
+   offload_state_errors.pia has a job that uses module state.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Fs.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Poll.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Net.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io/Timers.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Signal.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Thread.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io/Offload.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// CHECK: :[[#]]:15: error: {{.*}} does not meet Sendable
+// CHECK: :[[#]]:15: error: Pia.Task.Queue.line does not meet Sendable: a value of 'Pia.Task.Queue.line' stays with the task that made it
+// CHECK: :[[#]]:25: error: 'p' is lent to 'h', so it cannot be moved to 'Pia.Io.Offload.close_pool' here
+// CHECK-NOT: error:
+*)
+import Pia.Io.Offload.Offloads { pool, offload, close_pool }
+import Pia.Task.Queue.Queues { line, no_line }
+import Pia.Task.Tasks { spawn, join, run }
+
+(* A line of waiting tasks belongs to the thread they are on. *)
+let first (l : line) (n : u32) : u32 = n
+let takes (p : borrowed pool) (l : line) : u32 @suspends
+= match wait (offload p (let [l] (n : u32) : u32 => first l n)) with
+  | Ok r -> r
+  | Err _ -> 0
+
+let gives (p : borrowed pool) : u32 @suspends
+= match wait (offload p (let (n : u32) : line => no_line)) with
+  | Ok _ -> 1
+  | Err _ -> 0
+
+(* The pool waits for its jobs, since each borrows it. *)
+let job (p : borrowed pool) : u32 @suspends
+= match wait (offload p (let (n : u32) : u32 => n)) with
+  | Ok r -> r
+  | Err _ -> 0
+
+let early (p : moved pool) : u32 @suspends
+= match spawn (job p) with
+  | Err f -> (let r = run f in close_pool p; r)
+  | Ok h -> (close_pool p; wait (join h))

@@ -414,6 +414,23 @@ def threadsafe(symbol):
     return "" if symbol in ONE_TASK else " @threadsafe"
 
 
+# The calls that may wait for a disk, another process or the other end, for as
+# long as it takes. A function of a program that waits may not call one, since
+# every other task on its thread would stop too (docs/concurrency.md, "Blocking
+# calls"). close, fcntl and the calls that set a socket up do not wait.
+BLOCKING = {
+    "accept", "connect", "fstat", "fsync", "ftruncate", "mkdir", "nanosleep",
+    "open", "opendir", "poll", "pread", "pwrite", "read", "readdir_r", "recv",
+    "recvfrom", "rename", "rmdir", "send", "sendto", "unlink", "waitpid",
+    "write",
+}
+
+
+def blocking(symbol):
+    """The attribute that keeps a C function out of one that waits."""
+    return " @blocking" if symbol in BLOCKING else ""
+
+
 class Fn:
     """A C function as the header declares it: its signature as spelled,
     each parameter's name, Pia type and canonical C type, its Pia result
@@ -594,7 +611,7 @@ def emit(target, consts, layouts, fns, skipped, overlay):
         attrs = f" @variadic({row.variadic})" if row.variadic is not None else ""
         if row.deref:
             attrs = " @deref"
-        attrs += threadsafe(symbol)
+        attrs += threadsafe(symbol) + blocking(symbol)
         row_lines.append(f"\n\\ {by_name[symbol].spelled}\n")
         row_lines.append(f"let {row.name} {params} : {row.result}{attrs}\n")
         row_lines.extend(f"  {c}\n" for c in row.contract)
@@ -637,7 +654,7 @@ def emit(target, consts, layouts, fns, skipped, overlay):
         taken = set(names)
         pieces = [f"({param_name(p, k, taken)} : {t})" for k, (p, t, _) in enumerate(fn.params)]
         attrs = f" @variadic({len(fn.params)})" if fn.variadic else ""
-        attrs += threadsafe(fn.name)
+        attrs += threadsafe(fn.name) + blocking(fn.name)
         # A line comment, since a C pointer's "*)" would end a (* comment.
         out.append(f"\n\\ {fn.spelled}\n")
         out.append(f"let {fn.name} {' '.join(pieces) or '()'} : {fn.result}{attrs}\n= extern \"{fn.name}\"\n")

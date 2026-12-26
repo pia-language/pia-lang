@@ -3400,6 +3400,7 @@ private:
   void checkGenerators(const Node &program);
 
   void checkOneTask(const Node &program);
+  void checkBlocking(const Node &program);
 
   // The `@owns` attributes of the function being generated.
   std::vector<const Node *> owns_;
@@ -3929,6 +3930,7 @@ private:
   // `@deref` on the item being generated, or null.
   const Node *deref_ = nullptr;
   const Node *threadsafe_ = nullptr; // `@threadsafe` on it, or null
+  const Node *blocking_ = nullptr;   // `@blocking` on it, or null
   // `@length(n)` on a foreign declaration: the C function returns a
   // pointer to `n` elements, which the call turns into a slice.
   const Node *length_ = nullptr;

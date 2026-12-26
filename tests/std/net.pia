@@ -8,7 +8,7 @@
 
 (*
 // LINUX-NOT: failed
-// LINUX: 105 proved, 0 failed, 0 skipped
+// LINUX: 109 proved, 0 failed, 0 skipped
 // MACOS-NOT: failed
-// MACOS: 107 proved, 0 failed, 0 skipped
+// MACOS: 111 proved, 0 failed, 0 skipped
 *)

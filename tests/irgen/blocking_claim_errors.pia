@@ -1,0 +1,5 @@
+(* `@blocking` is a claim about C; piac finds which Pia functions reach one.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+// CHECK: blocking_claim_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: @blocking is only for a foreign declaration
+*)
+let id (x : i32) : i32 @blocking = x

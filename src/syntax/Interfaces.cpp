@@ -535,6 +535,9 @@ NodePtr importedFunction(const Node &val, const std::string &module,
       // from call to call (ADR 0069).
       else if (a->kind == N::Attribute && a->text == "impure")
         item->flags += " impure";
+      // `@blocking`: it may keep its thread waiting.
+      else if (a->kind == N::Attribute && a->text == "blocking")
+        item->flags += " blocking";
     }
   qualify(*params, module, members, names);
   qualify(*ret, module, members, names);
@@ -841,13 +844,19 @@ bool inlinedItem(const Node &item) {
 }
 
 // Whether a foreign declaration says calls of it may overlap.
-bool threadsafe(const Node &item) {
+bool declared(const Node &item, const char *mark) {
   if (item.kids.size() < 2 || item.kids[1]->kids.size() < 2)
     return false;
   for (const NodePtr &a : item.kids[1]->kids[1]->kids)
-    if (a->kind == N::Attribute && a->text == "threadsafe")
+    if (a->kind == N::Attribute && a->text == mark)
       return true;
   return false;
+}
+
+// `wait e`, so the definition around it suspends.
+bool waits(const Node &n) {
+  return n.kind == N::Apply && n.kids.size() == 2 &&
+         n.kids[0]->kind == N::Name && n.kids[0]->text == "wait";
 }
 
 // Module state (ADR 0120), `let s : mutable t = e`, or a static of a generic
@@ -1253,9 +1262,10 @@ void qualifyNames(Node &n, const ImportNames &names) {
 
 } // namespace
 
-// What trustedContracts, oneTaskFunctions and impureFunctions look for: they
-// follow the same uses from different functions.
-enum class Seek { Trust, OneTask, Impure };
+// What trustedContracts, oneTaskFunctions, impureFunctions and
+// blockingFunctions look for: they follow the same uses from different
+// functions.
+enum class Seek { Trust, OneTask, Impure, Blocking };
 static std::map<std::string, std::string> reaching(const Node &resolved,
                                                    Seek seek) {
   const bool oneTask = seek != Seek::Trust;
@@ -1326,9 +1336,12 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
     std::string &w = why[keyOf(*item)];
     if (seek == Seek::Impure && hasWord(item->flags, "impure"))
       w = cat("'", item->text, "', which its module says is impure");
-    if (oneTask && hasWord(item->flags, "one_task"))
+    if (seek == Seek::Blocking && hasWord(item->flags, "blocking"))
+      w = cat("'", item->text, "', which its module says may block");
+    if (oneTask && seek != Seek::Blocking && hasWord(item->flags, "one_task"))
       w = cat("'", item->text, "', which its module keeps to one task");
-    if (oneTask && w.empty() && sharedStateItem(*item))
+    if (oneTask && seek != Seek::Blocking && w.empty() &&
+        sharedStateItem(*item))
       w = cat("the module state '", item->text, "'");
     if (!oneTask && w.empty() && hasWord(item->flags, "trusted"))
       w = cat("the contract of '", item->text, "', which its module trusts");
@@ -1337,7 +1350,8 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
       if (body.kind == N::Apply && !body.kids.empty() &&
           body.kids[0]->kind == N::Name && body.kids[0]->text == "extern" &&
           !(oneTask && specItem(*item)) &&
-          !(seek == Seek::OneTask && threadsafe(*item)))
+          !(seek == Seek::OneTask && declared(*item, "threadsafe")) &&
+          !(seek == Seek::Blocking && !declared(*item, "blocking")))
         w = cat("the extern '", item->text, "'");
     }
     // A generic's proof over sorts takes its concepts' laws and
@@ -1371,6 +1385,10 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
         }
       return true;
     });
+    // One that waits is checked by itself, so its callers are not told.
+    if (seek == Seek::Blocking &&
+        (allowsBlocking(*item) || containsNode(*item, waits)))
+      continue;
     namesIn(*item, uses[keyOf(*item)]);
     preorder(*item, [&](const Node &n) {
       if (n.kind == N::Binary)
@@ -1666,6 +1684,21 @@ std::map<std::string, std::string> oneTaskFunctions(const Node &resolved) {
 
 std::map<std::string, std::string> impureFunctions(const Node &resolved) {
   return reaching(resolved, Seek::Impure);
+}
+
+std::map<std::string, std::string> blockingFunctions(const Node &resolved) {
+  return reaching(resolved, Seek::Blocking);
+}
+
+bool allowsBlocking(const Node &item) {
+  if (item.kids.size() < 2 || item.kids[1]->kids.size() < 2)
+    return false;
+  for (const NodePtr &a : item.kids[1]->kids[1]->kids)
+    if (a->kind == N::Attribute && a->text == "allow")
+      for (const NodePtr &k : a->kids)
+        if (k->text == "blocking")
+          return true;
+  return false;
 }
 
 namespace {
@@ -2222,7 +2255,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                    const std::map<std::string, std::string> *oneTask,
                    const std::map<std::string, std::string> *impure,
                    const std::vector<NodePtr> *generated,
-                   const std::map<std::string, StaticEffects> *effects) {
+                   const std::map<std::string, StaticEffects> *effects,
+                   const std::map<std::string, std::string> *blocking) {
   std::vector<InterfaceArtifact> out;
   const Node *header = nullptr;
   for (const NodePtr &item : program.kids)
@@ -2457,7 +2491,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         for (const NodePtr &a : k->kids[1]->kids)
           if (a->kind == N::Attribute &&
               (a->text == "trusted" || a->text == "initialised" ||
-               a->text == "one_task" || a->text == "impure"))
+               a->text == "one_task" || a->text == "impure" ||
+               a->text == "blocking"))
             diags.error(a->loc, cat("in an interface, write 'let ", k->text,
                                     "' without @", a->text,
                                     "; piac --emit=interface records it"));
@@ -2469,6 +2504,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
       // What only one task may call is impure already.
       else if (impure && impure->count(k->text))
         marks += " @impure";
+      if (blocking && blocking->count(k->text))
+        marks += " @blocking";
       // The modules it needs initialised (ADR 0033), so an importer's init
       // that calls it is ordered after them.
       if (init)

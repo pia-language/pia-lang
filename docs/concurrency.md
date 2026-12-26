@@ -373,7 +373,9 @@ Generic code that takes a function, such as `map`, should work for both colours.
 
 ### Blocking calls
 
-A foreign call that blocks, such as `read` on a pipe or a long `fsync`, would stall a worker thread and every task queued on it. Foreign declarations ([stdlib.md](stdlib.md#8-posix-trusted-declarations-and-typed-wrappers)) say so with `@blocking`. Calling a `@blocking` function from `@suspends` code is an error unless it goes through `Pia.Task.offload`, which runs it on a separate blocking pool and suspends until it returns. This is Tokio's `spawn_blocking` and Go's handoff of a blocked `M`, made a compile-time rule.
+A foreign call that blocks, such as `read` on a pipe or a long `fsync`, would stall a worker thread and every task queued on it. Foreign declarations ([stdlib.md](stdlib.md#8-posix-trusted-declarations-and-typed-wrappers)) say so with `@blocking`. Calling a `@blocking` function from `@suspends` code is an error unless it goes through `Pia.Io.Offload.offload`, which runs it on a separate blocking pool and suspends until it returns. This is Tokio's `spawn_blocking` and Go's handoff of a blocked `M`, made a compile-time rule.
+
+**As built** so far (#79): `@blocking` on a foreign declaration, the mark it gives each function that reaches one in an interface, and the error in a function that waits ([codegen.md](codegen.md)). `@allow(blocking)` on the function that waits accepts the call. `Pia.Io.Offload` is the pool ([library](library.md#work-that-blocks)): it belongs to one loop, starts its threads as jobs need them up to a limit, and each tells the loop through a socket that its job is done.
 
 ### The scheduler is Pia
 

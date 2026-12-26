@@ -3,7 +3,10 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["Timers.pia"])
+exports_files([
+    "Offload.pia",
+    "Timers.pia",
+])
 
 # Pia.Io.Timers (#79): the heap of who sleeps until when, over a slice.
 # tests/std/io.pia checks its goals.
@@ -12,4 +15,25 @@ pia_library(
     src = "Timers.pia",
     target_compatible_with = PIA_TARGETS,
     deps = ["//lib/Pia/Task:queue"],
+)
+
+# Pia.Io.Offload (#79): threads for what would block.
+# tests/std:io_offload_run_test runs it.
+pia_library(
+    name = "offload",
+    src = "Offload.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:io",
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Sync:signal",
+        "//lib/Pia/Sys:net",
+        "//lib/Pia/Sys:thread",
+        "//lib/Pia/Task:queue",
+    ],
 )

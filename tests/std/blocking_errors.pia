@@ -1,0 +1,48 @@
+(* What may keep its thread waiting may not run in a function that waits: every
+   other task on the thread would stop too (#79). It is found through any
+   number of calls, and in another module by the mark in its interface.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// CHECK: :[[#]]:3: error: a function that waits cannot call 'settle_disk': it is @blocking, so it may keep every task on this thread from going on; mark the function that waits @allow(blocking) to accept that
+// CHECK: :[[#]]:3: error: a function that waits cannot call 'settle_disk', through 'settle': it is @blocking
+// CHECK: :[[#]]:3: error: a function that waits cannot call 'Pia.Sys.Posix.fsync': it is @blocking
+// CHECK-NOT: error:
+*)
+import Pia.Task.Tasks { pause }
+import Pia.Sys.Posix.Posix
+
+let settle_disk (fd : i32) : i32 @threadsafe @blocking
+  ensures true
+= extern "fsync"
+
+let settle (fd : i32) : bool = settle_disk fd = 0
+
+let direct (fd : i32) : i32 @suspends
+= wait pause;
+  settle_disk fd
+
+let through (fd : i32) : bool @suspends
+= wait pause;
+  settle fd
+
+let elsewhere (fd : i32) : i32 @suspends
+= wait pause;
+  Pia.Sys.Posix.fsync fd
+
+(* One that accepts it is accepted, and so is a caller that waits for it. *)
+let accepts (fd : i32) : bool @suspends @allow(blocking)
+= wait pause;
+  settle fd
+
+let caller (fd : i32) : bool @suspends = wait (accepts fd)
