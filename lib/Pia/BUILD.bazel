@@ -32,10 +32,12 @@ pia_library(
     src = "Coro.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        "//lib/Pia/Coro:memory",
         "//lib/Pia/Coro:step",
         "//lib/Pia/Coro:switch",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:cache",
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:pool",
     ],

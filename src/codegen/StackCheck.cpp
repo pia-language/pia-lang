@@ -1,9 +1,11 @@
 #include "codegen/StackCheck.h"
+#include "codegen/Stages.h"
 
 #include <algorithm>
 #include <map>
 #include <optional>
 
+#include "cert/Certificate.h"
 #include "dialect/PiaDialect.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -384,7 +386,65 @@ public:
                       "' has no number: ", why);
       settle(g, d.value_or(0));
     }
+    recordStacks(m, all);
     return true;
+  }
+
+  // Adds the stack each exported function with a bound uses to the module's
+  // certificate. A linked program's bitcode holds one for each module, and
+  // which of them a function belongs to is not known there, so those stay
+  // as their own objects had them.
+  void recordStacks(llvm::Module &m, Depths &depths) {
+    llvm::GlobalVariable *old = m.getGlobalVariable(kCertGlobal, true);
+    size_t certs = llvm::count_if(m.globals(), [](const auto &g) {
+      return g.getName().starts_with(kCertGlobal);
+    });
+    if (!old || certs != 1 || !old->hasInitializer())
+      return;
+    auto *bytes =
+        llvm::dyn_cast<llvm::ConstantDataArray>(old->getInitializer());
+    std::string error;
+    std::optional<cert::Certificate> c;
+    if (bytes && bytes->isString())
+      c = cert::decode(bytes->getAsString().str(), error);
+    if (!c)
+      return;
+    c->stacks.clear();
+    llvm::StringSet<> seen;
+    for (const auto &[name, frame] : frames_) {
+      const llvm::Function *f = m.getFunction(name);
+      if (!f || !f->hasExternalLinkage() || !f->hasFnAttribute(kSource))
+        continue;
+      cert::StackUse use;
+      use.function = depths.source(name);
+      std::string why;
+      if (f->hasFnAttribute(kArgs)) {
+        use.bytes = Depths::bytes(frame);
+      } else if (uint64_t limit = 0;
+                 f->hasFnAttribute(kLimit) &&
+                 !f->getFnAttribute(kLimit).getValueAsString().getAsInteger(
+                     10, limit)) {
+        std::optional<uint64_t> d = depths.of(name, why);
+        if (!d)
+          continue; // check() reports it
+        use.bytes = *d;
+        use.limit = limit;
+      } else {
+        continue;
+      }
+      if (seen.insert(use.function).second)
+        c->stacks.push_back(std::move(use));
+    }
+    if (c->stacks.empty())
+      return;
+    llvm::Constant *text = llvm::ConstantDataArray::getString(
+        m.getContext(), cert::encode(*c), /*AddNull=*/false);
+    auto *cert = new llvm::GlobalVariable(m, text->getType(), true,
+                                          old->getLinkage(), text, "", old);
+    cert->copyAttributesFrom(old);
+    old->replaceAllUsesWith(cert);
+    cert->takeName(old);
+    old->eraseFromParent();
   }
 
   static void settle(llvm::GlobalVariable &g, uint64_t bytes) {

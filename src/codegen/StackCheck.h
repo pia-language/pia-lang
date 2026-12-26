@@ -96,7 +96,8 @@ void switchForeignCalls(llvm::Module &m);
 // generator calls.
 void bindSupportEagerly(llvm::Module &m);
 
-// Emits `m` as emitObject does and checks its stack bounds. False, with
+// Emits `m` as emitObject does and checks its stack bounds. The certificate
+// in `m`, if it has one, gets what each exported function uses. False, with
 // `error` set, when one does not hold or the target cannot emit.
 bool emitCheckingStacks(llvm::Module &m, llvm::TargetMachine &tm,
                         llvm::raw_pwrite_stream &os, bool assembly,

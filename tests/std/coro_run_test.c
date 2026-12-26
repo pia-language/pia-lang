@@ -1,10 +1,16 @@
 // Runs Inputs/coro_run.pia (ADR 0119): coroutines on stacks of their own, each
 // checked against the same values made by a loop, and cancelled at every point.
 // One calls back into this file, which must then be on the thread's own stack.
+// A call with no bound runs on a big stack, and must fault past its end.
 
 #include <inttypes.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 uint64_t counted(uint64_t n, uint64_t most);
 uint64_t tree(uint32_t n, uint64_t most);
@@ -12,6 +18,10 @@ uint64_t lending(uint64_t n);
 uint64_t summing(uint64_t n);
 uint64_t looped(uint64_t a);
 uint64_t calling(uint64_t n, uint64_t most);
+uint64_t sink(uint32_t n, uint64_t bytes);
+uint64_t sinking(uint32_t n, uint64_t most);
+uint64_t kept(uint64_t n, uint64_t most);
+bool backs(uint64_t at, uint64_t bytes);
 
 static int failed;
 
@@ -46,6 +56,30 @@ uint64_t hungry(uint64_t a, double x, uint64_t b, uint64_t c, uint64_t d,
   check("called back", a, counted(5, 3), mixed(0, 5, 3));
   check("arguments", a, x == 0.5 && (uintptr_t)&x % sizeof x == 0, 1);
   return a + b + 2 * c + 3 * d + 4 * e + 5 * f + 6 * g + big[512] - 1;
+}
+
+// What `depth` in coro_run.pia makes, from the innermost call out.
+static uint64_t depths(uint32_t n) {
+  uint64_t s = 5;
+  for (uint32_t i = 1; i <= n; ++i)
+    s ^= i;
+  for (uint32_t i = 0; i < n; ++i)
+    s = s * 3 + 1;
+  return s;
+}
+
+// Whether a recursion n deep on `bytes` of stack stops the process, in a child.
+static int faults(uint32_t n, uint64_t bytes) {
+  fflush(stdout);
+  pid_t child = fork();
+  if (child == 0) {
+    struct rlimit none = {0, 0};
+    setrlimit(RLIMIT_CORE, &none);
+    _exit(sink(n, bytes) == 0);
+  }
+  int status = 0;
+  return child > 0 && waitpid(child, &status, 0) == child &&
+         WIFSIGNALED(status);
 }
 
 int main(void) {
@@ -90,10 +124,38 @@ int main(void) {
             most > n ? 291 * UINT64_C(1000000) + t : t);
     }
 
+  // Calls that recurse with no bound, far deeper than a coroutine's stack or
+  // this thread's would take, and one that runs past the end of its stack.
+  for (uint32_t n = 1; n <= 1000000; n *= 10)
+    check("sink", n, sink(n, UINT64_C(1) << 30), depths(n));
+  for (uint64_t most = 0; most < 8; ++most) {
+    uint64_t t = 0;
+    for (uint64_t i = 0; i < 5 && i < most; ++i)
+      t = t * 31 + depths(200000);
+    check("sinking", most, sinking(200000, most),
+          most > 5 ? depths(100000) * 1000000 + t : t);
+  }
+  check("past the end", 0, faults(1000000, 16384), 1);
+  check("within the end", 0, faults(100, 16384), 0);
+
+  // On memory taken up front.
+  for (uint64_t most = 0; most < 40; ++most)
+    check("kept", most, kept(30, most), mixed(0, 30, most));
+  // Pages that cannot be backed are an answer, not a fault.
+  enum { kBytes = 1 << 20 };
+  char *at = mmap(NULL, kBytes, PROT_READ | PROT_WRITE,
+                  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  check("backed", 0, backs((uintptr_t)at + 100, kBytes - 200), 1);
+  check("closed", 0, mprotect(at, kBytes, PROT_NONE) == 0, 1);
+  check("not backed", 0, backs((uintptr_t)at + 100, kBytes - 200), 0);
+  munmap(at, kBytes);
+
   // Stacks and slots are given back: more coroutines than memory could hold.
   uint64_t sum = 0;
   for (int i = 0; i < 200000; ++i)
     sum += counted(10, 3);
+  for (int i = 0; i < 20000; ++i)
+    check("big stacks reused", 0, sink(10, UINT64_C(1) << 32), depths(10));
   check("reused", 0, sum, 200000 * mixed(0, 10, 3));
 
   if (!failed)

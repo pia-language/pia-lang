@@ -1426,7 +1426,7 @@ let eighth (x : u32) : u32
 
 A function with no recursion needs no clause for its callers to be bounded. A recursive one counts its frames over its measure, `costs stack <= frames (n + 1) (frame visit)`, with the lemmas of [`Pia.Coro.Stack`](library.md#pia-coro-stack). A C function runs on the thread's own stack when a function with a stack bound calls it: the call crosses over and back, and counts 256 bytes. `@stack(n)` on its `extern`, which is trusted and listed by `--trust-report`, says how much it uses, and the call then runs in place. A function of another module whose interface states no bound crosses over the same way, unless it takes a function, a box or a coroutine: it could then suspend the stack it is called from, and the bound is an error.
 
-`@frame(n)` promises that a function's own frame is at most n bytes. The compiler refuses the object if it is larger, and the proof may use the number, so a bound over frames becomes one in bytes. That is how a caller of a recursive function gets a number, and how code finds, before it makes a stack, how large it has to be:
+`@frame(n)` promises that a function's own frame is at most n bytes. The compiler refuses the object if it is larger, and the proof may use the number, so a bound over frames becomes one in bytes. In an interface's entry it holds for the module's importers too, and the definition must promise as much ([tests/std/frame_import.pia](https://github.com/pia-language/pia-lang/blob/main/tests/std/frame_import.pia)). That is how a caller of a recursive function gets a number, and how code finds, before it makes a stack, how large it has to be:
 
 ```ocaml
 let step (x : u32) : u32 @frame(128)

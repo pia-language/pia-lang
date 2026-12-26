@@ -30,8 +30,9 @@ The vocabulary types, concepts and algorithms that everything else is built from
 | [`Pia.Math.Log`](../lib/Pia/Math/Log.pia) | `bits`, `log2` and `clog2` over `usize`, the binary logarithms cost bounds are written with, and their laws as lemmas: halving takes a digit off, and `bits` is monotone; `bits` is opaque, so a goal uses the lemmas ([ADR 0062](adr/0062-cost-bounds-in-contracts.md)) |
 | [`Pia.Coro.Stack`](../lib/Pia/Coro/Stack.pia) | `frames n f`, the bytes of n frames of f bytes, that a recursive function's `costs stack` bound is written with, and its lemmas `frames_zero`, `frames_one`, `frames_step`, `frames_mono`, `frames_call` and `frames_within`, which gives the bytes of frames promised with `@frame(n)`; opaque, so goals stay linear ([below](#pia-coro-stack), [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)) |
 | [`Pia.Coro.Switch`](../lib/Pia/Coro/Switch.pia) | The switch between stacks under coroutines: `prepare c stack f x` makes the context of a new stack that runs `f x`, `switch from to` suspends the running code in `from` and goes on with `to`, and `start from to stack f x` does both, for an `f` that captures from the frame that calls it, and `enter c` and `leave` around a resume say where the thread's own stack was left, for the C calls made meanwhile; a trusted `@lower` to assembly on x86_64 and arm64, tested by filling every register a call must keep ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md), section 5). It proves nothing of which stack is live, which the coroutines built on it do |
-| [`Pia.Coro`](../lib/Pia/Coro.pia) | Coroutines on stacks of their own: `make` starts one, `resume` runs it to its next `yield` or its end, and `cancel` ends it and gives its stack back. A body suspends at any depth, through its `yielder`, on a stack as large as its code needs; `make_deep` sizes the stack by the arguments, for a recursion. `lend` and `next` pass a slice of the coroutine's own buffer ([below](#pia-coro), [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)) |
+| [`Pia.Coro`](../lib/Pia/Coro.pia) | Coroutines on stacks of their own: `make` starts one, `resume` runs it to its next `yield` or its end, and `cancel` ends it and gives its stack back. A body suspends at any depth, through its `yielder`, on a stack as large as its code needs; `make_committed` takes the stack's memory when it is made, `on_big_stack` runs a call with no bound, and `make_deep` sizes the stack by the arguments, for a recursion. `lend` and `next` pass a slice of the coroutine's own buffer ([below](#pia-coro), [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)) |
 | [`Pia.Coro.Step`](../lib/Pia/Coro/Step.pia) | `step y d`, what running a generator gives: `Yielded` of a value on the way, or `Done` with what it ended with |
+| [`Pia.Coro.Memory`](../lib/Pia/Coro/Memory.pia) | The memory under a stack: `commit at n` has the system back a range with memory now and says whether it could, and `guarded n` maps a stack with a page below it that no code may touch. `Pia.Coro` calls both |
 | [`Pia.Math`](../lib/Pia/Math.pia) | `sqrt` on `f32` and `f64`, proved correctly rounded over its bits and compiled to the hardware instruction by `@lower` ([ADR 0078](adr/0078-pia-lib-ops-with-proved-substitutions.md)) |
 | [`Pia.Time`](../lib/Pia/Time.pia) | C++'s `<chrono>` durations, as types a metaprogram makes over a ratio |
 | [`Pia.Test.Arb`](../lib/Pia/Test/Arb.pia) | Random values for tests: a source of recorded choices that a replay repeats, the concept `Arbitrary`, generators for integers, `bool`, floats, slices, options and UTF-8 text, combinators, and `@derive(arbitrary)` for records, distinct types, fixed arrays, variants and recursive types, each proved to return a value its type allows ([ADR 0101](adr/0101-property-based-tests.md), [meta](meta.md#random-values)) |
@@ -118,6 +119,10 @@ $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Cache.pia
 ```
 
 ```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Coro/Memory.pia
+```
+
+```console
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Coro/Switch.pia
 ```
 
@@ -184,6 +189,10 @@ A body can yield from any depth, by passing its `yielder` on. One that recurses 
 `lend k b` yields a slice of the body's own buffer, copying nothing, and `next g x` reads it. The slice is lent from the coroutine, so using it after the next `next` or `cancel` is an error (`tests/std/coro_errors.pia`).
 
 A coroutine runs on the thread that resumes it, and one at a time. A call of a C function in a body runs on the thread's own stack, so C gets the room it would have in a C program, and may call back into Pia and run coroutines there. So does a call into another module whose interface states no stack bound, such as the heap's, which is how a body makes a vector, a box or a coroutine of its own. `@stack(n)` on an `extern` keeps the call on the coroutine's stack, which saves two switches.
+
+**A call that nothing bounds** runs on a stack of its own. `on_big_stack n f x` maps n bytes with a page below them that no code may touch, runs `f x` there and gives the stack back. Running past the end stops the program, as on a thread's stack, and never writes to other memory. The caller's own bound counts only the way there and back, so a coroutine can call a recursive parser it has no bound for. `--trust-report` lists each use.
+
+**Memory as a stack grows.** A stack is address space until its pages are touched, so a system that is out of memory when a stack grows ends the program, as it does for any thread. `make_committed` and `make_deep_committed` have the system back the whole stack when it is made, so the lack is `Err OutOfMemory` there. On Linux that uses `MADV_POPULATE_WRITE`, or locking the pages where the kernel is older than 5.14, and on macOS locking them. A system set to overcommit may still end another process to find the memory.
 
 ### Algorithms
 

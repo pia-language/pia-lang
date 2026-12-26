@@ -299,7 +299,7 @@ R Gen::genOverloadedCall(const Node &n, const std::string &name,
       // takes another number of arguments cannot be chosen.
       bool movedHere = llvm::any_of(set, [&](const sema::FuncSig *cand) {
         if (!cand->isGeneric())
-          return i >= cand->params.size() ||
+          return writtenParams(*cand) == args.size() &&
                  sema::hasModifier(cand->params[i].modifiers, "moved");
         std::vector<const Node *> vps = valueParamsOf(*cand);
         if (vps.size() != args.size())

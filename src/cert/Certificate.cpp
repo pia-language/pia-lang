@@ -302,10 +302,41 @@ std::string encode(const Certificate &c) {
     body += cat("trusted unproved ", u.line, ":", u.column, " in ", u.function,
                 ": ", claim, "\n");
   }
+  for (const StackUse &s : c.stacks)
+    body += s.limit ? cat("stack ", s.bytes, " of ", *s.limit, " in ",
+                          s.function, "\n")
+                    : cat("stack frame ", s.bytes, " in ", s.function, "\n");
   std::string out(kMagic, 4);
   putU32(out, kFormat);
   putU32(out, uint32_t(body.size()));
   return out + body;
+}
+
+// `stack 96 of 512 in f` or `stack frame 48 in f`, whose first two words
+// after `stack` are read. A generic instance's name has spaces.
+static bool readStack(std::istringstream &words, const std::string &first,
+                      const std::string &second, Certificate &c) {
+  auto number = [](const std::string &w, uint64_t &out) {
+    return !llvm::StringRef(w).getAsInteger(10, out);
+  };
+  StackUse s;
+  std::string in;
+  if (first == "frame") {
+    if (!number(second, s.bytes))
+      return false;
+  } else {
+    std::string most;
+    uint64_t limit = 0;
+    if (!number(first, s.bytes) || second != "of" || !(words >> most) ||
+        !number(most, limit))
+      return false;
+    s.limit = limit;
+  }
+  if (!(words >> in) || in != "in" ||
+      !std::getline(words >> std::ws, s.function))
+    return false;
+  c.stacks.push_back(std::move(s));
+  return true;
 }
 
 std::optional<Certificate> decode(std::string_view bytes, std::string &error) {
@@ -394,6 +425,9 @@ std::optional<Certificate> decode(std::string_view bytes, std::string &error) {
                    std::string::npos &&
                hash.empty() && !c.manifest.empty() && c.signer.empty()) {
       c.signer = name;
+    } else if (kind == "stack" && format >= 11 &&
+               readStack(words, name, hash, c)) {
+      continue;
     } else if (kind == "proved" && name == "lean" && format >= 3 &&
                readLean(words, hash, c)) {
       continue;

@@ -302,6 +302,40 @@ TEST(Certificate, UnprovedLinesNeedFormat5AndTheFlag) {
   EXPECT_FALSE(old->allowedUnproved());
 }
 
+TEST(Certificate, StacksRoundTrip) {
+  Certificate c = make("M");
+  c.stacks.push_back({"blend", 96, 512});
+  c.stacks.push_back({"walk<i32, 8>", 48, std::nullopt});
+  std::string bytes = encode(c);
+  EXPECT_NE(bytes.find("\nstack 96 of 512 in blend\n"), std::string::npos);
+  EXPECT_NE(bytes.find("\nstack frame 48 in walk<i32, 8>\n"),
+            std::string::npos);
+  std::string error;
+  std::optional<Certificate> d = decode(bytes, error);
+  ASSERT_TRUE(d) << error;
+  ASSERT_EQ(d->stacks.size(), 2u);
+  EXPECT_EQ(d->stacks[0].function, "blend");
+  EXPECT_EQ(d->stacks[0].bytes, 96u);
+  EXPECT_EQ(d->stacks[0].limit, 512u);
+  EXPECT_EQ(d->stacks[1].function, "walk<i32, 8>");
+  EXPECT_EQ(d->stacks[1].bytes, 48u);
+  EXPECT_FALSE(d->stacks[1].limit);
+  EXPECT_EQ(encode(*d), bytes);
+}
+
+TEST(Certificate, StackLinesNeedFormat11) {
+  std::string error;
+  EXPECT_TRUE(decode(raw(11, "module M\nstack 96 of 512 in f\n"), error))
+      << error;
+  EXPECT_FALSE(decode(raw(10, "module M\nstack 96 of 512 in f\n"), error));
+  for (const char *bad :
+       {"stack 96 in f", "stack 96 of in f", "stack x of 512 in f",
+        "stack 96 of 512 f", "stack 96 of 512 in", "stack frame in f",
+        "stack frame -1 in f"})
+    EXPECT_FALSE(decode(raw(11, std::string("module M\n") + bad + "\n"), error))
+        << bad;
+}
+
 TEST(Certificate, LinkNeedsOneAbiAndTarget) {
   EXPECT_TRUE(checkLink({{"a.o", make("A")}, {"b.o", make("B")}}).empty());
 

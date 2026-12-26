@@ -1,11 +1,13 @@
 (* Coroutines through Pia.Coro's interface, run by ../coro_run_test.c: a
    lambda that counts, a recursive walk of a tree, a generator that lends its
    own buffer, one that is sent values, one that calls C from inside another,
-   and one cancelled at every point. *)
+   one that recurses with no bound on a big stack, one on a stack whose memory is
+   taken when it is made, and one cancelled at every point. *)
 module CoroRun : Run
 
 import Pia.Mem.Alloc.Allocators
-import Pia.Coro.Coroutines { yielder, coro, cancelled, lent, make, make_deep, yield, resume, lend, next, cancel }
+import Pia.Coro.Memory.Memory
+import Pia.Coro.Coroutines { yielder, coro, cancelled, lent, make, make_deep, make_committed, on_big_stack, yield, resume, lend, next, cancel }
 import Pia.Coro.Stack.Frames
 import Pia.Coro.Step.Steps { step }
 
@@ -19,6 +21,10 @@ interface Run @abi(c) = sig
   let summing : (n : u64) -> u64
   let looped : (a : u64) -> u64
   let calling : (n : u64) -> (most : u64) -> u64
+  let sinking : (n : u32) -> (most : u64) -> u64
+  let sink : (n : u32) -> (bytes : int{16384..1099511627776}) -> u64
+  let kept : (n : u64) -> (most : u64) -> u64
+  let backs : (at : u64) -> (bytes : u64) -> bool
 end
 
 let mix (t : u64) (a : u64) (b : u64) : u64 @overflow(wrap) = t * a + b
@@ -199,3 +205,46 @@ let calling (n : u64) (most : u64) : u64
   match make outer with
   | Ok c -> drain c most
   | Err _ -> 0
+
+(* A recursion that states no bound on its stack, which the object has no
+   number for. *)
+let rec depth (n : u32) (s : u64) : u64
+  decreases n
+= if n = 0 then s else mix (depth (n - 1) (s ^ n)) 3 1
+
+(* On a stack of as many bytes as the caller says. *)
+let sink (n : u32) (bytes : int{16384..1099511627776}) : u64
+= match on_big_stack bytes (let (m : moved u32) : u64 => depth m 5) n with
+  | Ok d -> d
+  | Err _ -> 1
+
+(* From a coroutine, which has a small stack of its own, for each value. *)
+let sinking (n : u32) (most : u64) : u64
+= let body = let [n] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+    (let i : mutable u32 = 0 in
+     let over : mutable bool = false in
+     while i < 5 && over = false decreases 5 - i do
+       (match yield k (sink n 67108864) with | Ok _ -> () | Err _ -> over <- true);
+       i <- i + 1
+     done;
+     sink (n / 2) 67108864) in
+  match make body with
+  | Ok c -> drain c most
+  | Err _ -> 0
+
+(* As counted, on a stack whose memory is taken when it is made. *)
+let kept (n : u64) (most : u64) : u64
+= let count = let [n] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+    (let i : mutable u64 = 0 in
+     let over : mutable bool = false in
+     while i < n && over = false decreases n - i do
+       (match yield k i with | Ok _ -> () | Err _ -> over <- true);
+       i <- i + 1
+     done;
+     7) in
+  match make_committed count with
+  | Ok c -> drain c most
+  | Err _ -> 0
+
+(* Whether the system can back that range with memory. *)
+let backs (at : u64) (bytes : u64) : bool = Pia.Coro.Memory.commit at bytes

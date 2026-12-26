@@ -1,0 +1,14 @@
+(* An overload that takes another number of arguments cannot be chosen, so
+   it does not make a borrowed argument read as moved (#1845).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let pair = type { a : u8; b : u8 } @linear
+let see (x : u8) (p : borrowed inout mutable pair) (y : u8) : u8 = x ^ p.a ^ y
+let see (x : u8) (p : moved pair) : u8 = match p with | { a; b } -> x ^ a ^ b
+let main () : i32
+= let p : mutable pair = { a = 1; b = 2 } in
+  let r = see 0 p p.b in
+  match p with | { a; b } -> if r = 3 then 0 else 1
+
+(* CHECK: 4 proved, 0 failed, 0 skipped
+*)

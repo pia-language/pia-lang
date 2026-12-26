@@ -119,10 +119,20 @@
 //   tested law Stack.push_size 12
 //   tested by 0.3.0 x86_64-unknown-linux-gnu
 //   tested with <hash> stack.c
+//
+// Format 11 adds the stack each exported function with a `costs stack` bound
+// uses in this object (ADR 0119, section 3): the bytes read from the frames
+// as laid out for the target on the `abi` line, and the limit it states. One
+// whose bound is over its arguments has its own frame's bytes instead, which
+// are what the bound's `frame f` stands for:
+//
+//   stack 96 of 512 in blend
+//   stack frame 48 in walk
 
 #ifndef PIA_CERT_CERTIFICATE_H
 #define PIA_CERT_CERTIFICATE_H
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -132,7 +142,7 @@
 namespace pia::cert {
 
 // The newest format this code reads and writes.
-inline constexpr unsigned kFormat = 10;
+inline constexpr unsigned kFormat = 11;
 
 // The Pia ABI version (docs/abi.md, ADR 0073): the calling convention, the
 // canonical interface serialisation and what a certificate means. Bump it
@@ -213,6 +223,13 @@ struct Unproved {
   std::string claim;    // what was not proved, as the goal report says it
 };
 
+// The stack an exported function uses in the object (format 11, ADR 0119).
+struct StackUse {
+  std::string function;
+  uint64_t bytes = 0; // all it needs, or its own frame when `limit` is none
+  std::optional<uint64_t> limit; // the bytes its bound states
+};
+
 // The module's init (format 6, ADR 0033): the modules whose inits must run
 // before it, and the error type its `@init` may fail with, empty for none.
 // From these lines alone the program's init order is computed.
@@ -239,6 +256,7 @@ struct Certificate {
   std::string optimiseFrom;
   std::vector<TrustedFact> trustedFacts;
   std::vector<Unproved> unproved;
+  std::vector<StackUse> stacks;
   std::optional<InitDeps> init; // none when the module has no init
   // Format 7 (ADR 0115, amendment 1): an object compiled before its SMT
   // goals were solved records the SHA-256 of the signed manifest that lists

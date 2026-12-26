@@ -680,6 +680,14 @@ void dump(const Certificate &c) {
   for (const pia::cert::Unproved &u : c.unproved)
     std::cout << "trusted unproved at " << u.line << ":" << u.column << " in '"
               << u.function << "': " << u.claim << "\n";
+  for (const pia::cert::StackUse &s : c.stacks) {
+    std::cout << "stack " << s.bytes << " bytes";
+    if (s.limit)
+      std::cout << " of the " << *s.limit << " stated by";
+    else
+      std::cout << " in each frame of";
+    std::cout << " '" << s.function << "'\n";
+  }
 }
 
 std::string range(const pia::cert::Range &r) {

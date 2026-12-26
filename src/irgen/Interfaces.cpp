@@ -519,6 +519,21 @@ void Gen::checkInterface(const Node &header, const Node &iface,
                                 "for; export a function that walks it"));
       continue;
     }
+    // `@frame(n)` in the entry is what importers prove with, so the
+    // definition promises as much, which the object check holds it to.
+    if (std::optional<uint64_t> said = entryFrame(r)) {
+      std::optional<uint64_t> own = framePromise(sigs_.at(symbol));
+      if (!own || *own > *said) {
+        diags_.error(r.loc,
+                     cat(unmet, "the entry of '", r.text, "' promises '@frame(",
+                         std::to_string(*said), ")', and its definition ",
+                         own ? cat("only '@frame(", std::to_string(*own), ")'")
+                             : std::string("promises nothing"),
+                         "; write '@frame(", std::to_string(*said),
+                         ")' after the definition's result type"));
+        continue;
+      }
+    }
     // A function in a C interface keeps its C name.
     exports_.emplace(symbol, header.text);
     if (hasAbiC(iface))

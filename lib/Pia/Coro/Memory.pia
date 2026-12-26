@@ -1,0 +1,72 @@
+(* Pia.Coro.Memory: the memory under a stack that Pia.Coro's `make` does not
+   cover (ADR 0119, section 1b).
+
+   `commit b` has the system back every page of `b` now, so a stack whose
+   block was committed takes no page from the system as it grows, and a lack
+   of memory is `false` here instead of a fault later. Linux backs them with
+   MADV_POPULATE_WRITE (5.14 and later). Before that, and on Darwin, the pages
+   are locked and unlocked again, which backs each one.
+
+   `guarded n` maps n bytes for a stack whose depth nothing bounds, with a
+   page below them that no code may touch: running past the end is a fault
+   there, never a write to someone else's memory. It gives the address of the
+   first byte above that page, or 0 when the system has no room, and
+   `unmap at n` gives all of it back.
+
+   The caller says that the range is a block it holds, or one that `guarded`
+   gave and nothing uses any more. *)
+module Pia.Coro.Memory @trusted : Memory
+
+import Pia.Sys.Posix.Posix
+
+interface Memory = sig
+  let guarded : (n : int{16384..1099511627776}) -> u64
+  let unmap : (at : u64) -> (n : int{16384..1099511627776}) -> unit
+    requires at >= 16384
+  (** Whether the system has backed the n bytes from the address `at` with memory. *)
+  let commit : (at : u64) -> (n : usize) -> bool
+end
+
+(* Addresses, not slices: the range is the system's to know, and no element
+   of it is read or written here. *)
+let mmap (at : u64) (n : usize) (prot : i32) (flags : i32) (fd : i32) (off : i64) : u64 ensures true = extern "mmap"
+let munmap (at : u64) (n : usize) : i32 ensures true = extern "munmap"
+let mprotect (at : u64) (n : usize) (prot : i32) : i32 ensures true = extern "mprotect"
+let madvise (at : u64) (n : usize) (advice : i32) : i32 ensures true = extern "madvise"
+let mlock (at : u64) (n : usize) : i32 ensures true = extern "mlock"
+let munlock (at : u64) (n : usize) : i32 ensures true = extern "munlock"
+
+(* A whole number of pages on every target. *)
+let page : usize = 16384
+
+let whole (n : int{16384..1099511627776}) : usize
+  ensures result >= n && result <= n + 16384
+= (n + 16383) / 16384 * 16384
+
+let guarded (n : int{16384..1099511627776}) : u64
+= let size = whole n + page in
+  let at = mmap 0 size (Pia.Sys.Posix.prot_read | Pia.Sys.Posix.prot_write)
+    (Pia.Sys.Posix.map_private | Pia.Sys.Posix.map_anon | Pia.Sys.Posix.map_noreserve) (-1) 0 in
+  \ MAP_FAILED is the last address.
+  if at = 0 || at > 281474976710656 then 0
+  \ PROT_NONE is 0.
+  else if mprotect at page 0 <> 0 then (let _ = munmap at size in 0)
+  else at + 16384
+
+let unmap (at : u64) (n : int{16384..1099511627776}) : unit
+= let _ = munmap (at - 16384) (whole n + page) in ()
+
+let populate (at : u64) (n : usize) : bool
+= if Target.is x86_64_linux then madvise at n 23 = 0 else false
+
+let commit (at : u64) (n : usize) : bool
+= if at > 281474976710656 || n > 281474976710656 then false
+  else
+    \ The pages the range touches. The rest of the first and the last hold
+    \ other blocks of the same heap, which backing does not change.
+    (let one : int{1..16384} = if Target.is x86_64_linux then 4096 else 16384 in
+     let from = at / one * one in
+     let size = (at - from + n + one - 1) / one * one in
+     if populate from size then true
+     else if mlock from size <> 0 then false
+     else (let _ = munlock from size in true))

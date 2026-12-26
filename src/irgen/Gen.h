@@ -821,9 +821,13 @@ private:
 
   bool runsApart(const sema::FuncSig &sig);
 
+  bool takesNoCode(const sema::FuncSig &sig);
+
   static std::optional<uint64_t> foreignStack(const sema::FuncSig &sig);
 
   static std::optional<uint64_t> framePromise(const sema::FuncSig &sig);
+  static std::optional<uint64_t> entryFrame(const Node &entry);
+  static const Node *attributeOf(const Node &attrs, std::string_view name);
   static std::optional<uint64_t> frameBytes(const Node &a);
 
   Value stackDepth(const Node &n, const sema::FuncSig &sig);

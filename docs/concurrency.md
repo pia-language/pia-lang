@@ -49,7 +49,7 @@ This page first chose stackless coroutines only, because a stack's size was "a p
 - **Foreign code runs on the worker's own stack.** A foreign call switches to the OS thread's stack and back, unless its extern states a trusted `@stack(n)`. No foreign frame is on a stack at a suspension.
 - **A capability marks a deep suspension.** A function that may switch stacks takes a `yielder t` (a coroutine's) or a `fibre` (a green thread's), or passes one it was given. It is an ordinary function with no rewrite, so a suspension in any callee costs only an argument. `@suspends` keeps marking stackless functions, and a green thread may `wait` on one.
 
-A stackful coroutine whose stack bound is not proved is a compile error. `--allow-unproved=stack:<function>` accepts it, with a fixed stack behind a guard page, as a trust item.
+A stackful coroutine whose stack bound is not proved is a compile error. `Pia.Coro.on_big_stack n f x` runs one call with no bound on a stack of its own, behind a guard page, as a trust item.
 
 ### Syntax
 

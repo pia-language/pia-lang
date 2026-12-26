@@ -55,6 +55,8 @@ A proof over `frame f` is only as good as the frames the code generator lays out
 
 The stack a function switches to is not part of its own bound. [`Pia.Coro.Switch`](library.md) is one block of assembly per target, and names every register it does not save itself as overwritten, so what LLVM saves around a switch is in the frame that is counted. A block with unwind rules in it (`.cfi_undefined`, which ends a backtrace where a stack starts) gives every function of its module an unwind table, since those rules are an error outside one.
 
+What each exported function needs is also written in the object's certificate, for the object's target, beside the bound it states ([abi.md](abi.md#the-certificate-format)). tests/std/stack_depth_run_test.c runs functions on a stack filled with a pattern and compares how deep each one went with the number piac read.
+
 `piac --link` keeps the bounds through the bitcode and checks them again in the linked object, whose frames are different. `--emit=bc` refuses a module with stack bounds, because a ThinLTO link lays the frames out after piac is done. tests/codegen/stack_limits.pia, stack_exceeded.pia, stack_frame_exceeded.pia, stack_through.pia, stack_box.pia and stack_box_drop.pia check both targets.
 
 ## Types

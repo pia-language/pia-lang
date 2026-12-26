@@ -441,10 +441,13 @@ bool Gen::cannotSuspend(Type t, unsigned depth) {
 bool Gen::runsApart(const sema::FuncSig &sig) {
   return sig.item && !fromModule(*sig.item).empty() &&
          hasFlag(*sig.item, "import") && !costClause(sig, "stack") &&
-         cannotSuspend(sig.result) &&
-         llvm::all_of(sig.params, [&](const sema::Param &p) {
-           return p.spec || (p.type && cannotSuspend(p.type));
-         });
+         cannotSuspend(sig.result) && takesNoCode(sig);
+}
+
+bool Gen::takesNoCode(const sema::FuncSig &sig) {
+  return llvm::all_of(sig.params, [&](const sema::Param &p) {
+    return p.spec || (p.type && cannotSuspend(p.type));
+  });
 }
 
 // The most stack a call of a C function takes where it is made: its
@@ -473,10 +476,22 @@ std::optional<uint64_t> Gen::framePromise(const sema::FuncSig &sig) {
     return std::nullopt;
   for (const syntax::NodePtr &attrs : sig.item->kids[1]->kids)
     if (attrs->kind == NodeKind::Attrs)
-      for (const syntax::NodePtr &a : attrs->kids)
-        if (a->kind == NodeKind::Attribute && a->text == "frame")
-          return frameBytes(*a);
+      if (const Node *a = attributeOf(*attrs, "frame"))
+        return frameBytes(*a);
   return std::nullopt;
+}
+
+// The same on an interface's entry.
+std::optional<uint64_t> Gen::entryFrame(const Node &entry) {
+  const Node *a = attributeOf(*entry.kids[1], "frame");
+  return a ? frameBytes(*a) : std::nullopt;
+}
+
+const Node *Gen::attributeOf(const Node &attrs, std::string_view name) {
+  for (const syntax::NodePtr &a : attrs.kids)
+    if (a->kind == NodeKind::Attribute && a->text == name)
+      return a.get();
+  return nullptr;
 }
 
 std::optional<uint64_t> Gen::frameBytes(const Node &a) {

@@ -151,6 +151,7 @@ filegroup(
         "//lib/Pia/Task:queue",
         "//lib/Pia:wrap",
         "//lib/Pia:coro",
+        "//lib/Pia/Coro:memory",
         "//lib/Pia/Coro:stack",
         "//lib/Pia/Coro:switch",
         "//lib/Pia/Math:cost",
@@ -173,6 +174,7 @@ lit_tests(
     name = "std_tests",
     srcs = glob(["*.pia"]),
     data = [
+        "Inputs/frame_tree.pia",
         "Inputs/hof_overloads.pia",
         "Inputs/process_misuse.pia",
         "Inputs/qualified_concept_args.pia",
@@ -249,6 +251,7 @@ lit_tests(
         "//lib/Pia:Simd.pia",
         "//lib/Pia:Coro.pia",
         "//lib/Pia/Coro:Stack.pia",
+        "//lib/Pia/Coro:Memory.pia",
         "//lib/Pia/Coro:Step.pia",
         "//lib/Pia/Coro:Switch.pia",
         "//lib/Pia/Math:Cost.pia",
@@ -379,7 +382,10 @@ lit_tests(
         "rb_tree_erase_edges.pia": "large",
         "time_civil.pia": "large",
     },
-    tools = ["//tools/piac"],
+    tools = [
+        "//tools/pia-cert",
+        "//tools/piac",
+    ],
 )
 
 # Pia.Core.Bit's and Pia.Core.Int's generated cases and examples, run on
@@ -3118,13 +3124,15 @@ cc_test(
 )
 
 # ADR 0119: coroutines made through Pia.Coro's interface, checked by
-# coro_run_test.c against the same values made by a loop.
+# coro_run_test.c against the same values made by a loop. One runs a call
+# with no bound on a big stack.
 pia_library(
     name = "coro_run",
     src = "Inputs/coro_run.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
         "//lib/Pia:coro",
+        "//lib/Pia/Coro:memory",
         "//lib/Pia/Coro:stack",
         "//lib/Pia/Coro:step",
         "//lib/Pia/Mem:alloc",
@@ -3136,6 +3144,24 @@ cc_test(
     srcs = [
         "coro_run_test.c",
         ":coro_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# ADR 0119, section 8: the depth piac reads from the frames of a function,
+# against how deep it goes on a stack filled with a pattern.
+pia_library(
+    name = "stack_depth_run",
+    src = "Inputs/stack_depth_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Coro:stack"],
+)
+
+cc_test(
+    name = "stack_depth_run_test",
+    srcs = [
+        "stack_depth_run_test.c",
+        ":stack_depth_run",
     ],
     target_compatible_with = PIA_TARGETS,
 )

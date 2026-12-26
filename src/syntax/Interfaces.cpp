@@ -512,7 +512,8 @@ NodePtr importedFunction(const Node &val, const std::string &module,
   annot->add(clone(*type));
   annot->add(makeNode(N::None, at));
   // `@collective(xs)` comes with the entry: an importer's calls gather
-  // their arguments and run it once for the spread (ADR 0086).
+  // their arguments and run it once for the spread (ADR 0086). So do
+  // `@reenters` and `@frame(n)`, which an importer's proofs read.
   Node *attrs = ret->add(makeNode(N::Attrs, at));
   if (val.kids.size() > 1 && val.kids[1]->kind == N::Attrs)
     for (const NodePtr &a : val.kids[1]->kids) {
@@ -520,7 +521,7 @@ NodePtr importedFunction(const Node &val, const std::string &module,
       // the call (#1840).
       if (a->kind == N::Attribute &&
           (a->text == "collective" || a->text == "changes" ||
-           a->text == "reads" || a->text == "reenters"))
+           a->text == "reads" || a->text == "reenters" || a->text == "frame"))
         attrs->add(clone(*a));
       // `@trusted`: its module's proof of its contract may rest on a
       // trusted item, so callers' facts from it are trusted (ADR 0098).
