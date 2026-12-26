@@ -220,6 +220,27 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# A module that keeps what it is given, borrowed from `program` (#1941). Its
+# name has a dot and its state is set by a call, which the launch runs (#1944).
+pia_library(
+    name = "program_keeper",
+    src = "Inputs/program_keeper.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "program_keeper_run",
+    src = "Inputs/program_keeper_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":program_keeper"],
+)
+
+sh_test(
+    name = "program_keeper_run_test",
+    srcs = [":program_keeper_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # A static of a generic type shared across objects (ADR 0120, section 2):
 # Demo.Tally's count8 and the importer's instances of tick name one weak
 # global per instance.

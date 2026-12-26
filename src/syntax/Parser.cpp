@@ -1324,6 +1324,10 @@ class Parser {
         m->add(makeNode(N::Name, loc(), text()));
         take();
         take();
+        // `(x : borrowed(r) moved t)`: a parameter that is moved in, and
+        // whose loans are from the region `r` (#1941).
+        if (at(K::Moved))
+          addWord("moved");
       }
     } else if (at(K::Moved)) {
       addWord("moved");

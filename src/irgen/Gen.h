@@ -2665,6 +2665,24 @@ private:
 
   Lenders loansOf(const Node &n);
 
+  static BindingPtr endsEarly(const Lenders &from);
+
+  bool inProgramField(Type record, llvm::StringRef field);
+
+  bool viewsOnlyProgram(Type t, bool program = false, unsigned depth = 0);
+
+  bool keepsProgram(const Node &value, Type record, llvm::StringRef field,
+                    const Lenders &from);
+
+  // Whether this is the body of an instance of a generic, whose own check,
+  // over unknown types, says what each region's loans are. An instance knows
+  // less: what its elements borrow is mixed with them.
+  bool instanceOnly() const { return inInstance_ && !defining_; }
+
+  static std::string spellLender(const BindingPtr &x);
+
+  std::string sayProgram(const BindingPtr &x);
+
   // Whether `from` names no lender but parameters' own loans, of parameters
   // this function may write or was given to keep (#1810).
   static bool onlyOwnLoans(const Lenders &from) {
@@ -3861,6 +3879,8 @@ private:
     std::vector<const Node *> predicates; // the `where` that are not concepts
   };
   bool checking_ = false;
+  // Generating the definition itself in that check, not a function it uses.
+  bool defining_ = false;
   // Overloads with the same parameter types, most specific precondition
   // first, by each one's symbol; and the call being made open between them.
   std::map<std::string, std::vector<std::string>> preconditionOrder_;

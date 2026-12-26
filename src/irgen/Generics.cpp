@@ -317,7 +317,10 @@ void Gen::checkDefinition(const std::string &symbol) {
   bool generated = false;
   if (sema::resolveSignature(check, types_, diags_) && !opaqueStandIn_) {
     sigs_.emplace(key, std::move(check));
-    genFunction(key);
+    {
+      llvm::SaveAndRestore<bool> definition(defining_, true);
+      genFunction(key);
+    }
     generated = true;
   }
   // A body that passed the check is proved once, over its type

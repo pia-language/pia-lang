@@ -1,0 +1,24 @@
+(* Keeps what it is given in a state, so it takes only what `program` lends
+   (#1941). program_loans.pia imports it. *)
+module Demo.Keep : Keep
+interface Keep = sig
+  let view = let (r : region) => type { s : borrowed(r) [u32] }
+  let own = type { v : view program; n : u32 } @linear
+  let keep : (v : view program) -> unit
+  let keep_all : (xs : borrowed(program) [u32]) -> unit
+  let put : (x : borrowed(program) moved own) -> unit
+  let held : () -> view program
+  let read : () -> u32
+end
+
+let view = let (r : region) => type { s : borrowed(r) [u32] }
+let own = type { v : view program; n : u32 } @linear
+let kept = type { v : view program }
+let first () : kept = { v = { s = [] } }
+let state : mutable kept = first ()
+
+let keep (v : view program) : unit = state.v <- v
+let keep_all (xs : borrowed(program) [u32]) : unit = state.v <- { s = xs }
+let put (x : borrowed(program) moved own) : unit = let { v; _ } = x in keep v
+let held () : view program = state.v
+let read () : u32 = if len state.v.s > 0 then state.v.s.[0] else 0

@@ -1,0 +1,40 @@
+(* What borrows only from `program`, the region of module state, may be kept
+   in a state: a parameter says so in its type, or with `borrowed(program)`,
+   and a type says so in its fields (#1941).
+// RUN: piac --verify %s | FileCheck %s
+// CHECK-NOT: error
+// CHECK: 0 failed
+*)
+let view = let (t : type) (r : region) => type { s : borrowed(r) [t] }
+let kept = type { v : view u32 program }
+
+let first () : kept = { v = { s = [] } }
+let state : mutable kept = first ()
+
+let table : [u32; 3] = [1; 2; 3]
+
+(* By a parameter's type, and by its lender. *)
+let keep (v : view u32 program) : unit ensures state.v = v = state.v <- v
+let keep_all (xs : borrowed(program) [u32]) : unit = state.v <- { s = xs }
+
+(* A constant, what a state holds, and what a function returns from
+   `program` all last. *)
+let same (v : view u32 program) : view u32 program ensures result = v = v
+let held () : view u32 program = state.v
+let constant () : unit = keep { s = table }; keep_all table
+let again () : unit = keep (same (held ()))
+
+(* A type whose fields are from `program` says so for its values, moved or
+   not, and a value of any type may be moved in with only such loans. *)
+let own = type { v : view u32 program; n : u32 } @linear
+let put (x : moved own) : unit = let { v; _ } = x in keep v
+let put_any (x : borrowed(program) moved own) : unit = put x
+let make (n : u32) : own = { v = { s = table }; n = n }
+let stores (n : u32) : unit = put (make n); put_any (make n)
+
+(* An element of a box in `program` is in no region, so the box is accepted
+   for each type of element. *)
+let cell = let (t : type) => type { v : view t program; n : u32 } @linear
+let release (t : type) (v : view t program) : usize = len v.s
+let open_up (t : type) (c : moved cell t) : usize = let { v; _ } = c in release v
+let sizes (a : moved cell u8) (b : moved cell [u8]) : usize = open_up a +| open_up b

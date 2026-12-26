@@ -197,6 +197,20 @@ let swap (t : type) (x : moved cell t) : slot (cell t) =
   prev
 ```
 
+- **What a state may keep.** Storing what a caller lent is an error too, since it may end when the call does. A function that keeps its argument in a state says that it borrows only from `program`, by its type, `(v : view program)`, or with `borrowed(program)`, and each call is checked: a constant, what a state holds and what lives on a [default heap](library.md#memory) last, and a local array does not. For a value that is moved in, write `(x : borrowed(program) moved t)` ([tests/verify/program_loans.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/program_loans.pia), [tests/irgen/program_loans_errors.pia](https://github.com/pia-language/pia-lang/blob/main/tests/irgen/program_loans_errors.pia)):
+
+```ocaml
+let kept = type { xs : [u32] }
+let nothing () : kept = { xs = [] }
+let current : mutable kept = nothing ()
+
+let table : [u32; 3] = [1; 2; 3]
+
+let use_table (xs : borrowed(program) [u32]) : unit = current.xs <- xs
+
+let setup () : unit = use_table table
+```
+
 - **Statics across modules.** An interface that lists a generic type lists its statics too, so a generic function of that module that another module instantiates reaches the instance it needs. Only the owning module's functions read or write a static; the importer names it nowhere. Each instance is one weak global named by the owning module, `__pia_static_Demo$Tally$box.n_u8_`, so every object that uses `box.n u8` shares one value ([tests/modules/statics_across.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/statics_across.pia), [tally_run_test.sh](https://github.com/pia-language/pia-lang/blob/main/tests/modules/tally_run_test.sh)).
 - **A call may change a static its caller holds.** Two modules that use `box.count u64` use one state, so a call into another module may change what the caller knows. `piac --emit=interface` works out which exported functions do, through what they call and drop, and records it after the function's type: `let touch : (n : u64) -> u64 @changes("Demo.Counter.holder.count")`. At a call of `touch`, each instance of that static the caller holds must meet its invariant, and afterwards only the invariant is known ([static_changes.pia](https://github.com/pia-language/pia-lang/blob/main/tests/modules/static_changes.pia)). A call of a function reference, or through a box over a concept, runs code the caller cannot name, so it does the same to every static the caller holds, and an exported function that makes one is marked `@reenters` ([statics_reentered.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/statics_reentered.pia)). One that only reads such a static is marked `@reads("...")`, and one with no mark touches none. You do not write the marks. If piac finds, when it proves the module, that a function does more than its interface was given, it says which mark to add by hand.
 - **Default heaps are statics.** Each element type's default heap is the library's static `Pia.Mem.Heap.typed.default t`, which maps nothing until it is first taken from, and each type's box cache is the static `objects.cache t`. So `Pia.Mem.Box.make v ?` and a container's `empty<t>` ([the standard library](library.md#memory)) name no allocator, and still give back every block they take ([ADR 0120](adr/0120-one-default-heap-per-type-in-module-state.md), sections 6 and 7). This is where a C or C++ program's static pools and per-class allocators go.
