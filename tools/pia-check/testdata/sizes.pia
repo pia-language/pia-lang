@@ -39,3 +39,18 @@ let chosen (x : u8) (b : bool) : u8
   requires low (if b then x & 15 else 21)
   ensures (if b then x & 15 else 21) < 99
 = 7
+
+(* A loop that adds to a number and keeps it at a greatest one: an iteration
+   leaves the lesser of a sum and that, so no goal asks if it is a `u8`, nor
+   does a fact say so of it. *)
+let capped (n : int{0..9}) : u8
+= let x : mutable u8 = 33 in
+  let k : mutable int{0..9} = n in
+  while k > 0
+    invariant x >= 24 && k <= n
+    decreases k
+  do
+    x <- x +| 44;
+    k <- k - 1
+  done;
+  x

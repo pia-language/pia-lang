@@ -194,6 +194,7 @@ pia_library(
         ":calls",
         ":core_file",
         ":ranges",
+        ":sizes",
         ":steps",
         ":terms",
     ],

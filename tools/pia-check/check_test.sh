@@ -558,22 +558,25 @@ done
 
 # How great a number may be that a mask, a shift, a quotient, a remainder, a
 # sum or a condition makes, by what it is made of: not where one of those is
-# below 0, or gives a number that is too great, nor of a quotient by 0.
+# below 0, or gives a number that is too great, nor of a quotient by 0. So is
+# a count that a loop keeps at a greatest one: not when it starts below 0, or
+# what is added is.
 core=$tmp/sizes.core
 "$piac" --verify --no-lint --core-file="$core" "$sizes" >"$tmp/report" ||
   fail "piac, on sizes"
-expect 0 "$core" "18 more say nothing, name a value"
+expect 0 "$core" "19 more say nothing, name a value"
+expect 0 "$core" "3 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
-for change in "63 -1" "128 999" "8 7" "10 00" "87 00" "55 56" "21 -1" "2550 2560" "200 201"; do
+for change in "63 -1" "128 999" "8 7" "10 00" "87 00" "55 56" "21 -1" "2550 2560" "200 201" "33 -1" "44 -1"; do
   LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
 done
 # One that is no better known still fits, where the other of the two does.
 LC_ALL=C sed "s/<15>/<-1>/g" "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
-# And a sum may wrap in a sort that has no bits to spare.
+# And the two sums may wrap in a sort that has no bits to spare.
 LC_ALL=C sed 's/!smt.bv<68>/!smt.bv<64>/g' "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"
 
 # What a function assumes of its own contract has names for what the calls in
 # it return: not when the contract asks for something else, and not when the

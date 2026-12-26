@@ -118,11 +118,12 @@ theorem below {w : Nat} {x y : BitVec w} {h : Nat} (hx : Fits x h) (hy : y.msb =
   have := Nat.mod_lt x.toNat (Nat.pos_of_ne_zero h0)
   omega
 
-/-- Two numbers of 63 bits, in 68 bits or in 132. -/
-theorem total {w : Nat} {x y : BitVec w} {h k : Nat} (hw : 65 ≤ w) (hx : Fits x h) (hy : Fits y k)
-    (hh : h < 2 ^ 63) (hk : k < 2 ^ 63) : Fits (x + y) (h + k) := by
+/-- Two numbers whose greatest come to less than 2 to the 66, in 68 bits or in
+132. -/
+theorem total {w : Nat} {x y : BitVec w} {h k : Nat} (hw : 68 ≤ w) (hx : Fits x h) (hy : Fits y k)
+    (hh : h + k < 2 ^ 66) : Fits (x + y) (h + k) := by
   rw [fits_iff] at *
-  have hp : 2 ^ 64 ≤ 2 ^ (w - 1) := Nat.pow_le_pow_right (by omega) (by omega)
+  have hp : 2 ^ 67 ≤ 2 ^ (w - 1) := Nat.pow_le_pow_right (by omega) (by omega)
   have hq : 2 ^ w = 2 * 2 ^ (w - 1) := by rw [← Nat.pow_succ']; congr 1; omega
   have ht : (x + y).toNat = x.toNat + y.toNat := by
     rw [BitVec.toNat_add, Nat.mod_eq_of_lt (by omega)]
