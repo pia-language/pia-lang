@@ -13,7 +13,7 @@ namespace {
 TEST(CoreFile, Layout) {
   Function f;
   f.name = "f";
-  f.ops.push_back({"scf.if", 0, "", {}});
+  f.ops.push_back({"scf.if", 0, "", 0, {}});
   // A constant `a`, `not a`, and a term that no goal reads.
   f.terms.term({"unread", "S", {}});
   std::uint32_t a = f.terms.term({"a", "S", {}});
@@ -23,6 +23,7 @@ TEST(CoreFile, Layout) {
   f.ops.push_back({"func.call",
                    1,
                    "g",
+                   no + 1,
                    {{0, 0, "pre", {fact + 1, no + 1}}, {3, 2, "less"}}});
   arrange(f);
   Function g;
@@ -32,7 +33,7 @@ TEST(CoreFile, Layout) {
   std::string bytes = write({f, g});
 
   frame::Reader r{bytes};
-  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\x09", 8)));
+  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\x0a", 8)));
   // Strings in order: "", "S", "a", "ax", "f", "func.call", "g", "less",
   // "no", "pia.import", "pre", "scf.if". Then how many functions,
   // operations, goals, terms, arguments and facts.
@@ -42,8 +43,8 @@ TEST(CoreFile, Layout) {
   // end, where their terms do and where their facts do.
   for (std::uint32_t n : {4, 6, 0, 4, 0, 9, 2, 2, 2, 2, 1, 1})
     EXPECT_EQ(r.u32(), n);
-  // Operations: name, parent, callee, where their goals end.
-  for (std::uint32_t n : {11, 5, 0, 1, 0, 6, 0, 2})
+  // Operations: name, parent, callee, where their goals end, loop.
+  for (std::uint32_t n : {11, 5, 0, 1, 0, 6, 0, 2, 0, 2})
     EXPECT_EQ(r.u32(), n);
   // Goals: kind, status, claim, last fact, what it asks.
   for (std::uint32_t n : {0, 3, 0, 2, 10, 7, 1, 0, 2, 0})
@@ -80,8 +81,22 @@ TEST(CoreFile, Contract) {
   EXPECT_EQ(f.contract, 2u);
 }
 
+// What a loop does is kept too, by its new number.
+TEST(CoreFile, Loop) {
+  Function f;
+  f.name = "f";
+  f.terms.term({"unread", "S", {}});
+  std::uint32_t a = f.terms.term({"a", "S", {}});
+  std::uint32_t loop = f.terms.term({"loop", "S", {a}});
+  f.ops.push_back({"scf.while", 0, "", loop + 1, {}});
+  arrange(f);
+  ASSERT_EQ(f.terms.terms().size(), 2u);
+  EXPECT_EQ(f.terms.terms()[1].op, "loop");
+  EXPECT_EQ(f.ops[0].loop, 2u);
+}
+
 TEST(CoreFile, EmptyModule) {
-  EXPECT_EQ(write({}), std::string("PIACOR\0\x09", 8) + std::string(28, '\0'));
+  EXPECT_EQ(write({}), std::string("PIACOR\0\x0a", 8) + std::string(28, '\0'));
 }
 
 } // namespace
