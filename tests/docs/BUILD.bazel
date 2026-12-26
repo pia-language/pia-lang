@@ -133,6 +133,7 @@ py_test(
         "//lib/Pia/Core:Order.pia",
         "//lib/Pia/Core:Hash.pia",
         "//lib/Pia/Mem:Cache.pia",
+        "//lib/Pia/Task:Fibre.pia",
         "//lib/Pia/Task:Queue.pia",
         "//lib/Pia:Coro.pia",
         "//lib/Pia/Coro:Memory.pia",

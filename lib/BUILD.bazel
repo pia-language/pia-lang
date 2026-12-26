@@ -140,6 +140,7 @@ pia_library_folder(
         "//lib/Pia/Sys:pages",
         "//lib/Pia/Sys:posix",
         "//lib/Pia/Sys:process",
+        "//lib/Pia/Task:fibre",
         "//lib/Pia/Task:queue",
         "//lib/Pia/Test:arb",
         "//lib/Pia/Test:gen",

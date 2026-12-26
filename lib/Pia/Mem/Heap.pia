@@ -1455,15 +1455,34 @@ let start (p : moved permit) : result (heap program) permit
 (* Tier 0 takes a sixteenth of h, at most the 2^21 spans a block number
    can name (1 GiB of blocks up to 512 B), tier 1 an eighth, tier 2 a
    quarter and tier 3 a half: at 32 GiB, 1 GiB, 4 GiB, 8 GiB and 16 GiB. *)
-let rec start_at (p : moved permit) (h : usize) : result (heap program) permit
-  requires p.k <= 1 && h >= 268435456 && h <= 549755813888
-  ensures (match result with | Ok g -> ok g && g.id = home - p.k && g.heap = Pia.Mem.Blocks.Blocks.none | Err q -> q.k = p.k)
-  decreases h
+let reserve (k : int{0..1}) (h : int{268435456..549755813888}) : result (heap program) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok g -> ok g && g.id = home - k && g.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
 = let sp : mutable Pia.Sys.Pages.space program = { maps = 0 } in
   let n0 : usize = if h / 8192 > 2097152 then 2097152 else h / 8192 in
-  match build sp (home - p.k) n0 (h / 262144) (h / 8388608) (h / 268435456) with
-  | Ok g -> (match p with | { k } -> Ok g)
-  | Err _ -> if h / 2 >= 268435456 then start_at p (h / 2) else Err p
+  build sp (home - k) n0 (h / 262144) (h / 8388608) (h / 268435456)
+
+let failed (r : borrowed result (heap program) Pia.Mem.Alloc.oom) : bool
+  ensures result = (match r with | Ok _ -> false | Err _ -> true)
+= match r with | Ok g -> false | Err _ -> true
+
+(* A loop, so the depth of its stack is a number, as code on a stack of its
+   own needs (ADR 0119): any allocation may be the one that starts a heap. *)
+let start_at (p : moved permit) (h : int{268435456..549755813888}) : result (heap program) permit
+  requires p.k <= 1
+  ensures (match result with | Ok g -> ok g && g.id = home - p.k && g.heap = Pia.Mem.Blocks.Blocks.none | Err q -> q.k = p.k)
+= let k : int{0..1} = p.k in
+  let half : mutable int{268435456..549755813888} = h in
+  let got : mutable result (heap program) Pia.Mem.Alloc.oom = reserve k h in
+  while half / 2 >= 268435456 && failed got
+    invariant (match got with | Ok g -> ok g && g.id = home - k && g.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
+    decreases half
+  do
+    half <- half / 2;
+    got <- reserve k half
+  done;
+  match got with
+  | Ok g -> (match p with | { _ } -> Ok g)
+  | Err _ -> Err p
 
 (* A container's handle on t's default heap, the Pia.Mem.Pool.Freeing
    instance a container made without naming an allocator holds (ADR 0120,

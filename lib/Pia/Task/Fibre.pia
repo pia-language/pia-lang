@@ -1,0 +1,155 @@
+(* Pia.Task.Fibre (#986, ADR 0119): green threads, tasks that each have a
+   stack of their own. The body is an ordinary function that takes a `fibre`,
+   and whoever holds the fibre, any number of calls deep, can stop the task
+   and let others run.
+
+   A green thread is a coroutine of `Pia.Coro` that the queue of `Pia.Task`
+   resumes. Its node in the queue is in the coroutine's own block, so starting
+   one takes one block of the heap and waking one takes nothing. Both kinds of
+   task are in one queue and may wait for each other.
+
+   Trusted for this: a node stays in its place from `spawn` until the thread is
+   joined, and a fibre is held only on the stack it stands for. *)
+module Pia.Task.Fibre @trusted : Fibres
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { coro, yielder, make, make_deep, seated, seat_of, own_seat, turn, give_way, ended }
+import Pia.Task.Queue.Queues { node, held, install, over, park, settle }
+import Pia.Task.Tasks { Task, task, pause, reap }
+
+interface Fibres = sig
+  (** What lets a green thread stop, wherever its body passes it. *)
+  let fibre = type { at : u64 } @linear @sealed
+  (** A green thread's body: a function object whose `apply` takes the fibre. *)
+  let meta Body : concept
+  (** A body whose stack bound is over its arguments: `room g` is the bytes that `apply g` needs. *)
+  let meta Deep : concept
+  (** A green thread that was spawned, which whoever holds it joins. Until then what its body borrows stays lent. *)
+  let thread = let (r : type) => type { it : coro u8 u8 r } @linear @sealed @concurrent
+  (** Starts a task that runs `apply g` on a stack as deep as that code goes. It takes its turn after those that wait for theirs. *)
+  let spawn : (r : type) -> (f : type where Body f r) -> (g : moved f) -> borrowed(g) result (thread r) Pia.Mem.Alloc.oom
+  (** `spawn` for a body whose bound is over its arguments. *)
+  let spawn_deep : (r : type) -> (f : type where Deep f r) -> (g : moved f) -> borrowed(g) result (thread r) Pia.Mem.Alloc.oom
+  (** Lets the others run, and goes on when its turn comes again, or after `Pia.Task.Queue.sleep` when it is woken. *)
+  let rest : (k : borrowed inout mutable fibre) -> unit @reenters
+    costs stack <= 2048
+  (** Runs a function that waits, on this green thread's stack: each time it stops, the green thread does. *)
+  let await : (t : type) -> (r : type where Task t r) -> (k : borrowed inout mutable fibre) -> (first : moved t) -> r @reenters
+    requires ok first
+    ensures promised first result
+  (** Waits on this green thread for another to end, and is what its body returned. *)
+  let join : (r : type) -> (k : borrowed inout mutable fibre) -> (h : moved thread r) -> r @reenters
+  (** Waits on this green thread for a task that `Pia.Task.spawn` started. *)
+  let join : (t : type) -> (r : type where Task t r) -> (k : borrowed inout mutable fibre) -> (h : moved task t r) -> r @reenters
+    ensures promised h.runs result
+  (** `join` for a function that waits: `wait (joined h)`. *)
+  let joined : (r : type) -> (h : moved thread r) -> r @suspends
+  (** Runs `apply g` as a green thread, with every task it spawns, on this OS thread, and is what it returned. *)
+  let run : (r : type) -> (f : type where Body f r) -> (g : moved f) -> result r Pia.Mem.Alloc.oom
+  (** What the queue runs a green thread by. *)
+  let go : (at : u64) -> bool @reenters
+    requires held at
+  let enlist : (r : type) -> (c : borrowed coro u8 u8 r) -> unit
+  let deep = let (f : type) => type { g : f }
+  let room : (r : type) -> (f : type where Deep f r) -> (b : borrowed deep f) -> usize
+    ensures result = 1024 +| room b.g
+  let apply : (r : type) -> (f : type where Deep f r) -> (b : moved deep f) -> (k : borrowed inout mutable yielder u8 u8) -> (x : moved u8) -> r @frame(512)
+    costs stack <= room b
+  let start : (r : type) -> (f : type where Body f r) -> (g : moved f) -> (at : u64) -> r
+end
+
+let fibre = type { at : u64 } @linear @sealed
+
+let meta Body (f : type) (r : type) : concept = sig
+  let apply : (g : moved f) -> (k : borrowed inout mutable fibre) -> r
+end
+
+let meta Deep (f : type) (r : type) : concept = sig
+  let room : (g : borrowed f) -> usize
+  let apply : (g : moved f) -> (k : borrowed inout mutable fibre) -> r
+    costs stack <= room g
+end
+
+let thread = let (r : type) => type { it : coro u8 u8 r } @linear @sealed @concurrent
+
+let go (at : u64) : bool = assume seated at; turn at
+
+(* What a new stack runs: the body, given the fibre of the coroutine at `at`. *)
+let start (r : type) (f : type where Body f r) (g : moved f) (at : u64) : r
+= let k : mutable fibre = { at = at } in
+  let v = apply g k in
+  match k with | { _ } -> ();
+  v
+
+let enlist (r : type) (c : borrowed coro u8 u8 r) : unit
+= let at = seat_of c in
+  assume held at;
+  install at { go = go; next = 0; waiter = 0; state = 0 }
+
+let spawn (r : type) (f : type where Body f r) (g : moved f) : borrowed(g) result (thread r) Pia.Mem.Alloc.oom
+= let code = let [moved g] (k : borrowed inout mutable yielder u8 u8) (x : moved u8) : r => start g (own_seat k) in
+  match make code with
+  | Err e -> Err e
+  | Ok c -> enlist c; Ok { it = c }
+
+(* A body whose bound is over its arguments, as `Pia.Coro` takes one: what
+   `start` adds to the stack is in the room beside the body's own. *)
+let deep = let (f : type) => type { g : f }
+
+let room (r : type) (f : type where Deep f r) (b : borrowed deep f) : usize
+= 1024 +| room b.g
+
+let apply (r : type) (f : type where Deep f r) (b : moved deep f) (k : borrowed inout mutable yielder u8 u8) (x : moved u8) : r @frame(512)
+  costs stack <= room b
+= let { g } = b in
+  let s : mutable fibre = { at = own_seat k } in
+  let v = apply g s in
+  match s with | { _ } -> ();
+  v
+
+let spawn_deep (r : type) (f : type where Deep f r) (g : moved f) : borrowed(g) result (thread r) Pia.Mem.Alloc.oom
+= let b : deep f = { g = g } in
+  match make_deep<u8, u8, r, deep f> b with
+  | Err e -> Err e
+  | Ok c -> enlist c; Ok { it = c }
+
+let rest (k : borrowed inout mutable fibre) : unit
+= assume seated k.at; give_way k.at
+
+let await (t : type) (r : type where Task t r) (k : borrowed inout mutable fibre) (first : moved t) : r
+= let it : mutable t = first in
+  while is_done it = false
+    invariant ok it && same_task it first
+    decreases left it
+  do
+    resume it;
+    if is_done it = false then rest k
+  done;
+  outcome it
+
+let join (r : type) (k : borrowed inout mutable fibre) (h : moved thread r) : r
+= let at = seat_of h.it in
+  assume held at;
+  if over at = false then (park at; rest k);
+  let { it } = h in ended it
+
+let join (t : type) (r : type where Task t r) (k : borrowed inout mutable fibre) (h : moved task t r) : r
+= assume held h.at;
+  if over h.at = false then (park h.at; rest k);
+  reap h
+
+let joined (r : type) (h : moved thread r) : r @suspends
+= let at = seat_of h.it in
+  assume held at;
+  if over at = false then (park at; wait pause);
+  let { it } = h in ended it
+
+let run (r : type) (f : type where Body f r) (g : moved f) : result r Pia.Mem.Alloc.oom
+= match spawn g with
+  | Err e -> Err e
+  | Ok h ->
+    let at = seat_of h.it in
+    assume held at;
+    park at;
+    settle;
+    let { it } = h in Ok (ended it)

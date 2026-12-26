@@ -148,6 +148,7 @@ filegroup(
         "//lib/Pia:range",
         "//lib/Pia:scalar",
         "//lib/Pia:task",
+        "//lib/Pia/Task:fibre",
         "//lib/Pia/Task:queue",
         "//lib/Pia:wrap",
         "//lib/Pia:coro",
@@ -3075,6 +3076,29 @@ sh_test(
     srcs = ["test_gen_laws_foreign_cases_test.sh"],
     args = ["$(rootpath :test_gen_laws_foreign_cases)"],
     data = [":test_gen_laws_foreign_cases"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_fibre_run.pia: green threads on the same queue (#986).
+pia_binary(
+    name = "task_fibre_run",
+    src = "Inputs/task_fibre_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":task_self",
+        "//lib/Pia:task",
+        "//lib/Pia/Coro:stack",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Task:fibre",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+sh_test(
+    name = "task_fibre_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_fibre_run)"],
+    data = [":task_fibre_run"],
     target_compatible_with = PIA_TARGETS,
 )
 
