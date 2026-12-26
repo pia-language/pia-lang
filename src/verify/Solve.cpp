@@ -440,8 +440,10 @@ constexpr unsigned long long kNonExtensionalRlimit = 4000000;
 
 // The budget of the turn after it, with Z3's `smt` core alone. The goals it
 // is for, frames of B+ tree nodes and of Pia.Mem.Nodes whose slices' lengths
-// are tied to their fields (#2001), take 0.1M to 2.1M there.
-constexpr unsigned long long kCoreRlimit = 4000000;
+// are tied to their fields (#2001), take 0.1M to 2.1M there. It also has what
+// the turn before left: that one gives up early on such a goal, and spends
+// all it has on one that neither proves.
+constexpr unsigned long long kCoreRlimit = 1000000;
 
 // The budget of the attempt in `solve` with a successor bound's cases
 // (#1239). Extending a range fact by one point takes 0.17M there and
@@ -1577,22 +1579,20 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
           options.rlimit ? std::min<unsigned long long>(options.rlimit, budget)
                          : budget);
     };
-    struct Turn {
-      bool core;
-      unsigned rlimit;
-    };
-    std::vector<Turn> turns{{false, within(kNonExtensionalRlimit)}};
-    if (job.strategy.empty())
-      turns.push_back({true, within(kCoreRlimit)});
-    for (Turn turn : turns)
+    unsigned long long left = 0;
+    for (bool core : {false, true}) {
+      if (core && !job.strategy.empty())
+        break;
+      unsigned rlimit =
+          within(core ? kCoreRlimit + left : kNonExtensionalRlimit);
       try {
         z3::context ectx;
-        z3::solver weak = turn.core ? z3::solver(ectx, z3::solver::simple())
-                                    : solverFor(ectx, job.strategy);
+        z3::solver weak = core ? z3::solver(ectx, z3::solver::simple())
+                               : solverFor(ectx, job.strategy);
         z3::params ep(ectx);
         ep.set("timeout", options.timeoutMs);
-        ep.set("rlimit", turn.rlimit);
-        if (!turn.core)
+        ep.set("rlimit", rlimit);
+        if (!core)
           ep.set("smt.array.extensional", false);
         if (q.quantifiesBuffers ||
             (job.fallback && job.fallback->quantifiesBuffers)) {
@@ -1620,8 +1620,10 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
         }
         if (r == z3::sat)
           break;
+        left = rlimit - std::min<unsigned long long>(rlimit, spent.rlimit);
       } catch (const z3::exception &) {
       }
+    }
   }
   // A quantified goal whose range bounds are successors, `u < e + 1`, is
   // next tried with each such bound's two cases beside it

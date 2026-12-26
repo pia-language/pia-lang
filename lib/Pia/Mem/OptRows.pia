@@ -277,7 +277,7 @@ let shift_up_row (t : type) (r : region) (o : inout mutable orows t r) (l : usiz
     let e : mutable usize = b + n in
     while e > b + p
       invariant b + p <= e && e <= b + n && len o.v = 4294967296
-      invariant forall (u in e .. b + n). o.v.[u + 1] = old (o.v.[u])
+      invariant forall (u in 0 .. len o.v). e < u && u <= b + n ==> o.v.[u] = old (o.v.[u - 1])
       invariant forall (u in 0 .. len o.v). (e < u && u <= b + n) || o.v.[u] = old (o.v.[u])
       invariant spent calls <= 0 && spent iterations <= b + n - e
       decreases e
