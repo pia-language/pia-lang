@@ -36,6 +36,11 @@ the call's own terms put for the contract's constants. This file proves:
 9. `loop_sound` (tools/pia-check/Loops.pia): what a loop's goals prove of the
    values it starts with, and of those an iteration leaves, holds at each
    iteration, and `leave_sound`: of the values after the loop.
+   `at_most_sound` (tools/pia-check/Ranges.pia): what the facts of a goal say
+   of a value's range, on its path, holds, which is how a loop keeps a value
+   in one when no goal asks for that. `filled_sound`
+   (tools/pia-check/Elements.pia): so does what they say of the elements of a
+   buffer, by what was stored there.
 10. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
    that what the call makes is new, that two things it makes have two names,
    that the preconditions were proved without the promise, or that the terms
@@ -434,19 +439,50 @@ theorem names_met (S : Sem U) {N : Nat → Prop} (a : Asg U) {ds : List (Nat × 
       · simp [b']
       · simp only [b', hne d hd', ite_false]; exact hd d hd'
 
+/-- What a goal assumes, the last fact first: each is one that holds (`first`),
+or is `plain`: whatever the names' values are (`P`), it holds where those
+before it do. -/
+inductive Sure (S : Sem U) (P : Asg U → Prop) (first : Term → Prop) : List Term → Prop where
+  | nil : Sure S P first []
+  | first {t ts} : Sure S P first ts → first t → Sure S P first (t :: ts)
+  | plain {t ts} : Sure S P first ts → (∀ a, P a → (∀ z ∈ ts, Holds S a z) → Holds S a t) →
+      Sure S P first (t :: ts)
+
+theorem sure_sound (S : Sem U) {P : Asg U → Prop} {first : Term → Prop} {ts : List Term}
+    (h : Sure S P first ts) (a : Asg U) (hp : P a) (hf : ∀ t, first t → Holds S a t) :
+    ∀ t ∈ ts, Holds S a t := by
+  induction h with
+  | nil => simp
+  | first _ ht ih =>
+      intro t hm
+      rcases List.mem_cons.1 hm with rfl | hm
+      · exact hf _ ht
+      · exact ih t hm
+  | plain _ ht ih =>
+      intro t hm
+      rcases List.mem_cons.1 hm with rfl | hm
+      · exact ht a hp ih
+      · exact ih t hm
+
 /-- `repeated`: a goal was proved from facts that hold and read no name, from
-facts that hold of any values (`sure`), and from names. What it claims reads no
-name, so it holds whatever values the names have. -/
-theorem repeat_sound (S : Sem U) {N : Nat → Prop} {facts sure : List Term}
+names, and from `plain` facts among them. A plain fact holds of any values, as
+a definition does, or of any that agree with these but on the names, as what
+the function's own contract asks for does, or follows from those before it, as
+what a buffer's elements are does. What the goal claims reads no name, so it
+holds whatever values the names have. -/
+theorem repeat_sound (S : Sem U) {N : Nat → Prop} {facts known : List Term}
     {ds : List (Nat × Term)} {q : Term} (hds : Names N ds)
-    (hf : ∀ t ∈ facts, Free N t) (hs : ∀ t ∈ sure, ∀ a, Holds S a t) (hq : Free N q)
-    (hg : ∀ a, (∀ t ∈ facts, Holds S a t) → (∀ t ∈ sure, Holds S a t) →
-      (∀ d ∈ ds, a d.1 = eval S a d.2 (fun _ => default)) → Holds S a q)
-    (a : Asg U) (ha : ∀ t ∈ facts, Holds S a t) : Holds S a q := by
+    (hf : ∀ t ∈ facts, Free N t) (hq : Free N q) (a : Asg U) (ha : ∀ t ∈ facts, Holds S a t)
+    (hk : Sure S (fun b => ∀ c, ¬ N c → b c = a c)
+      (fun t => t ∈ facts ∨ ∃ d ∈ ds, ∀ b, b d.1 = eval S b d.2 (fun _ => default) → Holds S b t) known)
+    (hg : ∀ b, (∀ t ∈ known, Holds S b t) → Holds S b q) : Holds S a q := by
   obtain ⟨b, hb, hd⟩ := names_met S a hds
   have same : ∀ t, Free N t → (Holds S b t ↔ Holds S a t) := fun t ht => by
     unfold Holds; rw [eval_free S hb t ht]
-  exact (same q hq).1 (hg b (fun t ht => (same t (hf t ht)).2 (ha t ht)) (fun t ht => hs t ht b) hd)
+  refine (same q hq).1 (hg b (sure_sound S hk b hb fun t ht => ?_))
+  rcases ht with ht | ⟨d, hm, h⟩
+  · exact (same t (hf t ht)).2 (ha t ht)
+  · exact h b (hd d hm)
 
 /-! ### What a function's goals start from -/
 
@@ -658,6 +694,162 @@ theorem leave_sound (S : Sem U) {L K : Loop} (hL : L.Fits) (hK : K.Fits) {body b
   | after hr hm =>
       obtain ⟨hf, hxs⟩ := loop_sound S hL apart hb hx hn a ha hr hm
       exact (holds_image S _ hK.next _).1 (hl _ hf hxs hm.2)
+
+/-! ### What is at most what -/
+
+/-- `on_way`: what the conditions `so`, which hold, and `no`, which do not,
+say between them. -/
+inductive OnWay (so no : List Term) : Term → Prop where
+  | tru : OnWay so no (.app .tru [])
+  | so {q z} : q ∈ so → Within q z → OnWay so no z
+  | no {q} : q ∈ no → OnWay so no (.app .neg [q])
+  | both {y z} : OnWay so no y → OnWay so no z → OnWay so no (.app .both [y, z])
+
+/-- `bounds`: the fact says that u is at most v, or so of a wider range. `Up`
+is `up_to`: the same term, or two literals in order. -/
+inductive Bounds (le : Op) (Up : Term → Term → Prop) (so no : List Term) (u v : Term) : Term → Prop where
+  | says {p q} : Up u p → Up q v → Bounds le Up so no u v (.app le [p, q])
+  | left {y z} : Bounds le Up so no u v y → Bounds le Up so no u v (.app .both [y, z])
+  | right {y z} : Bounds le Up so no u v z → Bounds le Up so no u v (.app .both [y, z])
+  | on {p z} : OnWay so no p → Bounds le Up so no u v z → Bounds le Up so no u v (.app .imp [p, z])
+
+/-- `at_most`: by the facts, u is at most v where the conditions `so` hold and
+`no` do not. -/
+inductive AtMost (le ite : Op) (Up : Term → Term → Prop) (facts : List Term) :
+    List Term → List Term → Term → Term → Prop where
+  | up {so no u v} : Up u v → AtMost le ite Up facts so no u v
+  | fact {so no u v t} : t ∈ facts → Bounds le Up so no u v t → AtMost le ite Up facts so no u v
+  | low {so no c x y v} : AtMost le ite Up facts (c :: so) no x v → AtMost le ite Up facts so (c :: no) y v →
+      AtMost le ite Up facts so no (.app ite [c, x, y]) v
+  | high {so no c x y u} : AtMost le ite Up facts (c :: so) no u x → AtMost le ite Up facts so (c :: no) u y →
+      AtMost le ite Up facts so no u (.app ite [c, x, y])
+
+theorem on_way_sound (S : Sem U) (a : Asg U) {so no : List Term} (hs : ∀ q ∈ so, Holds S a q)
+    (hn : ∀ q ∈ no, ¬ Holds S a q) {z : Term} (h : OnWay so no z) : Holds S a z := by
+  induction h with
+  | tru => simp [Holds, eval, evals, S.tru]
+  | so hq hw => exact within_sound S a hw (hs _ hq)
+  | no hq => have := hn _ hq; unfold Holds at *; simpa only [eval, evals, S.neg] using this
+  | both _ _ iy iz => unfold Holds at *; simp only [eval, evals, S.both]; exact ⟨iy, iz⟩
+
+/-- Ranges.pia: a range that a loop keeps a value in (`stays_in` in Loops.pia)
+follows from what a goal may assume, so it holds of what the loop starts with
+and of what an iteration leaves, as `loop_sound` and `leave_sound` ask of an
+invariant. -/
+theorem at_most_sound (S : Sem U) {le ite : Op} {Up : Term → Term → Prop}
+    (trans : ∀ g h k e, S.yes (S.op le [g, h] e) → S.yes (S.op le [h, k] e) → S.yes (S.op le [g, k] e))
+    (yes : ∀ c x y e, S.yes (c e) → S.op ite [c, x, y] e = x e)
+    (not : ∀ c x y e, ¬ S.yes (c e) → S.op ite [c, x, y] e = y e)
+    (cong : ∀ g g' h h' e, g e = g' e → h e = h' e → S.op le [g, h] e = S.op le [g', h'] e)
+    (a : Asg U) (hu : ∀ u v, Up u v → Holds S a (.app le [u, v])) {facts : List Term}
+    (hf : ∀ t ∈ facts, Holds S a t) {so no : List Term} {u v : Term}
+    (h : AtMost le ite Up facts so no u v) :
+    (∀ q ∈ so, Holds S a q) → (∀ q ∈ no, ¬ Holds S a q) → Holds S a (.app le [u, v]) := by
+  have bound : ∀ {so no u v t}, Bounds le Up so no u v t → (∀ q ∈ so, Holds S a q) →
+      (∀ q ∈ no, ¬ Holds S a q) → Holds S a t → Holds S a (.app le [u, v]) := by
+    intro so no u v t hb hs hn
+    induction hb with
+    | says hp hq =>
+        intro ht
+        exact wider_sound S trans a ht (.inr (hu _ _ hp)) (.inr (hu _ _ hq))
+    | left _ ih => intro ht; unfold Holds at ht; simp only [eval, evals, S.both] at ht; exact ih ht.1
+    | right _ ih => intro ht; unfold Holds at ht; simp only [eval, evals, S.both] at ht; exact ih ht.2
+    | on hp _ ih =>
+        intro ht; unfold Holds at ht; simp only [eval, evals, S.imp] at ht
+        exact ih (ht (on_way_sound S a hs hn hp))
+  have more : ∀ {P : Term → Prop} {c : Term} {qs : List Term}, P c → (∀ q ∈ qs, P q) → ∀ q ∈ c :: qs, P q := by
+    intro P c qs hc hq q hm
+    rcases List.mem_cons.1 hm with rfl | hm
+    · exact hc
+    · exact hq q hm
+  induction h with
+  | up h => intro _ _; exact hu _ _ h
+  | fact ht hb => intro hs hn; exact bound hb hs hn (hf _ ht)
+  | @low so no c x y v _ _ ix iy =>
+      intro hs hn
+      by_cases hc : Holds S a c
+      · have := ix (more hc hs) hn
+        unfold Holds at *; simp only [eval, evals] at *
+        rwa [cong _ (eval S a x) _ (eval S a v) _ (yes _ _ _ _ hc) rfl]
+      · have := iy hs (more hc hn)
+        unfold Holds at *; simp only [eval, evals] at *
+        rwa [cong _ (eval S a y) _ (eval S a v) _ (not _ _ _ _ hc) rfl]
+  | @high so no c x y u _ _ ix iy =>
+      intro hs hn
+      by_cases hc : Holds S a c
+      · have := ix (more hc hs) hn
+        unfold Holds at *; simp only [eval, evals] at *
+        rwa [cong _ (eval S a u) _ (eval S a x) _ rfl (yes _ _ _ _ hc)]
+      · have := iy hs (more hc hn)
+        unfold Holds at *; simp only [eval, evals] at *
+        rwa [cong _ (eval S a u) _ (eval S a y) _ rfl (not _ _ _ _ hc)]
+
+/-! ### What the elements of a buffer are -/
+
+/-- `filled`: by the facts, each element of the buffer is at least u and at most
+v, where the conditions `so` hold and `no` do not. `Said` is `said`: the
+contract says it of a buffer. -/
+inductive Filled (le ite store broad : Op) (Up : Term → Term → Prop) (Said : Term → Prop)
+    (facts : List Term) (u v : Term) : List Term → List Term → Term → Prop where
+  | said {so no a} : Said a → Filled le ite store broad Up Said facts u v so no a
+  | broad {so no z} : AtMost le ite Up facts so no u z → AtMost le ite Up facts so no z v →
+      Filled le ite store broad Up Said facts u v so no (.app broad [z])
+  | store {so no a i z} : AtMost le ite Up facts so no u z → AtMost le ite Up facts so no z v →
+      Filled le ite store broad Up Said facts u v so no a →
+      Filled le ite store broad Up Said facts u v so no (.app store [a, i, z])
+  | ite {so no c a b} : Filled le ite store broad Up Said facts u v (c :: so) no a →
+      Filled le ite store broad Up Said facts u v so (c :: no) b →
+      Filled le ite store broad Up Said facts u v so no (.app ite [c, a, b])
+
+/-- Elements.pia: an element of a buffer is in the range that each value stored
+there is in, and that the buffer it was made of keeps to. `sel` reads an
+element: of one stored to, the value stored or the one there before. -/
+theorem filled_sound (S : Sem U) {le ite store broad : Op} {Up : Term → Term → Prop}
+    {Said : Term → Prop} (sel : U → U → U)
+    (trans : ∀ g h k e, S.yes (S.op le [g, h] e) → S.yes (S.op le [h, k] e) → S.yes (S.op le [g, k] e))
+    (yes : ∀ c x y e, S.yes (c e) → S.op ite [c, x, y] e = x e)
+    (not : ∀ c x y e, ¬ S.yes (c e) → S.op ite [c, x, y] e = y e)
+    (cong : ∀ g g' h h' e, g e = g' e → h e = h' e → S.op le [g, h] e = S.op le [g', h'] e)
+    (stored : ∀ b i z e j, sel (S.op store [b, i, z] e) j = z e ∨ sel (S.op store [b, i, z] e) j = sel (b e) j)
+    (same : ∀ z e j, sel (S.op broad [z] e) j = z e)
+    (a : Asg U) (hu : ∀ u v, Up u v → Holds S a (.app le [u, v])) {facts : List Term}
+    (hf : ∀ t ∈ facts, Holds S a t) {u v : Term}
+    (hs : ∀ b, Said b → ∀ j,
+      S.yes (S.op le [eval S a u, fun _ => sel (eval S a b fun _ => default) j] fun _ => default) ∧
+      S.yes (S.op le [fun _ => sel (eval S a b fun _ => default) j, eval S a v] fun _ => default))
+    {so no : List Term} {b : Term} (h : Filled le ite store broad Up Said facts u v so no b) :
+    (∀ q ∈ so, Holds S a q) → (∀ q ∈ no, ¬ Holds S a q) → ∀ j,
+      S.yes (S.op le [eval S a u, fun _ => sel (eval S a b fun _ => default) j] fun _ => default) ∧
+      S.yes (S.op le [fun _ => sel (eval S a b fun _ => default) j, eval S a v] fun _ => default) := by
+  have value : ∀ {so no z}, AtMost le ite Up facts so no u z → AtMost le ite Up facts so no z v →
+      (∀ q ∈ so, Holds S a q) → (∀ q ∈ no, ¬ Holds S a q) → ∀ x, x = eval S a z (fun _ => default) →
+      S.yes (S.op le [eval S a u, fun _ => x] fun _ => default) ∧
+      S.yes (S.op le [fun _ => x, eval S a v] fun _ => default) := by
+    intro so no z hl hh hs hn x hx
+    have h1 := at_most_sound S trans yes not cong a hu hf hl hs hn
+    have h2 := at_most_sound S trans yes not cong a hu hf hh hs hn
+    unfold Holds at h1 h2; simp only [eval, evals] at h1 h2
+    exact ⟨by rwa [cong _ (eval S a u) (fun _ => x) (eval S a z) _ rfl hx],
+      by rwa [cong (fun _ => x) (eval S a z) _ (eval S a v) _ hx rfl]⟩
+  have more : ∀ {P : Term → Prop} {c : Term} {qs : List Term}, P c → (∀ q ∈ qs, P q) → ∀ q ∈ c :: qs, P q := by
+    intro P c qs hc hq q hm
+    rcases List.mem_cons.1 hm with rfl | hm
+    · exact hc
+    · exact hq q hm
+  induction h with
+  | said hb => intro _ _; exact hs _ hb
+  | broad hl hh => intro hs hn j; exact value hl hh hs hn _ (by simp only [eval, evals, same])
+  | store hl hh _ ih =>
+      intro hs hn j
+      simp only [eval, evals]
+      rcases stored (eval S a _) (eval S a _) (eval S a _) (fun _ => default) j with h | h
+      · rw [h]; exact value hl hh hs hn _ rfl
+      · rw [h]; exact ih hs hn j
+  | @ite so no c x y _ _ ix iy =>
+      intro hs hn j
+      by_cases hc : Holds S a c
+      · simp only [eval, evals, yes _ (eval S a x) (eval S a y) _ hc]; exact ix (more hc hs) hn j
+      · simp only [eval, evals, not _ (eval S a x) (eval S a y) _ hc]; exact iy hs (more hc hn) j
 
 /-! ### Each condition is needed
 

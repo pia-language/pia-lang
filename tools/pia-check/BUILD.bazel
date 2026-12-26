@@ -113,12 +113,37 @@ pia_library(
 )
 
 pia_library(
+    name = "ranges",
+    src = "Ranges.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":literals",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "elements",
+    src = "Elements.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":calls",
+        ":core_file",
+        ":entry",
+        ":ranges",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "loops",
     src = "Loops.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":calls",
         ":core_file",
+        ":ranges",
         ":steps",
         ":terms",
     ],
@@ -134,12 +159,14 @@ pia_binary(
         ":cells",
         ":core_file",
         ":coverage",
+        ":elements",
         ":entry",
         ":facts",
         ":laws",
         ":literals",
         ":loops",
         ":meaning",
+        ":ranges",
         ":steps",
         ":terms",
         "//lib/Pia/Mem:alloc",
@@ -160,12 +187,16 @@ sh_test(
         "$(rootpath testdata/meaning.pia)",
         "$(rootpath testdata/cells.pia)",
         "$(rootpath testdata/calls.pia)",
+        "$(rootpath testdata/ranges.pia)",
+        "$(rootpath testdata/elements.pia)",
     ],
     data = [
         "testdata/calls.pia",
         "testdata/cells.pia",
         "testdata/covered.pia",
+        "testdata/elements.pia",
         "testdata/meaning.pia",
+        "testdata/ranges.pia",
         "testdata/theory.pia",
         ":pia-check",
         "//tools/piac",

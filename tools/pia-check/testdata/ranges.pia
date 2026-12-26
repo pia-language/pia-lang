@@ -1,0 +1,18 @@
+(* A loop that changes a number and says of it only what bounds it by another,
+   for check_test.sh: that the number is a `u32` is what no goal asks for. It
+   starts as one of a narrower type, and an iteration leaves one of two
+   values, each a `u32` on the path that gives it: a difference there and a
+   literal. *)
+let wind (n : int{0..4294967290}) : u32
+  requires n >= 17
+  ensures result <= n
+= let x : mutable u32 = n in
+  let k : mutable int{0..9} = 9 in
+  while k > 0
+    invariant x <= n
+    decreases k
+  do
+    x <- (if x > 25 then x - 25 else 17);
+    k <- k - 1
+  done;
+  x

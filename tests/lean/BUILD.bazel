@@ -131,6 +131,13 @@ lean_check_test(
     src = "Literals.lean",
 )
 
+# What a quotient and a remainder are, at any width: what piac tells the goals
+# after a division, and pia-check's Meaning.pia holds them to.
+lean_check_test(
+    name = "division_test",
+    src = "Division.lean",
+)
+
 # Relaxing a callee to what one caller's contract needs (ADR 0107): sound
 # through a proved clone, invisible where the caller's contract is
 # functional, unsound in place, with no weakest choice across calls, and

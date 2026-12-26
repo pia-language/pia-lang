@@ -1,0 +1,224 @@
+(* Pia.Check.Ranges: which facts say that a loop keeps a value in its type's
+   range (ADR 0122, amendment 1). No goal asks for that by itself: each value
+   that a loop starts with, or that an iteration leaves, is one that some
+   operation made in its range, a literal, or one or the other of such, by a
+   condition. So the facts that a goal of the loop assumes say it, each perhaps
+   on the path where its operation was reached.
+
+   What is asked here is that some number is at most another one, of what holds
+   on a path. It does when a fact says so, on a path that this one goes on
+   from; when a fact says it of a wider range; when both are literals; and when
+   it does for each of the two values that a condition chooses from, on the
+   path where it chooses that one.
+
+   tests/lean/CallFacts.lean proves the rule (`at_most_sound`). *)
+module Pia.Check.Ranges : Ranges
+
+import Pia.Check.CoreFile.Reader { logic }
+import Pia.Check.Terms.Terms { get, means, takes, arg_of, row, meaning, is_takes, nth_arg }
+import Pia.Check.Literals.Literals { under, is_under }
+
+interface Ranges = sig
+  (** Where a value is asked about, each 1 more than a term or 0 for none: a
+      path, the last two conditions that hold there, and the last two that do
+      not. *)
+  let way = type { path : u32; so : u32; so' : u32; no : u32; no' : u32 }
+  (** z is t, or a part of it. *)
+  let spec part : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (z : u32) -> (n : u32) -> bool
+  (** z is the condition q, 1 more than its term, or a part of it. *)
+  let spec given : (class : [u8]) -> (l : logic) -> (tb : u32) -> (q : u32) -> (z : u32) -> bool
+  (** z says that the condition q does not hold. *)
+  let spec denied : (class : [u8]) -> (l : logic) -> (tb : u32) -> (q : u32) -> (z : u32) -> bool
+  (** z holds on the way w. *)
+  let spec on_way : (class : [u8]) -> (l : logic) -> (tb : u32) -> (w : way) -> (z : u32) -> (n : u32) -> bool
+  (** The term u is v, or they are literals and it is no greater. *)
+  let spec up_to : (class : [u8]) -> (l : logic) -> (tb : u32) -> (u : u32) -> (v : u32) -> bool
+  (** The fact t says that u is at most v, on the way w. *)
+  let spec bounds : (class : [u8]) -> (l : logic) -> (tb : u32) -> (w : way) -> (t : u32) -> (u : u32) -> (v : u32) -> (n : u32) -> bool
+  (** So does one of the facts that end at y. *)
+  let spec bounded : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (v : u32) -> (y : u32) -> bool
+  (** The way w, where the condition q holds, or does not. *)
+  let spec into : (w : way) -> (q : u32) -> (holds : bool) -> way
+  (** Term t chooses one of two values by a condition. *)
+  let spec chosen : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> bool
+  (** u is at most v on the way w, by the facts that end at y. *)
+  let spec at_most : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (v : u32) -> (y : u32) -> (n : u32) -> bool
+  let is_at_most : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (v : u32) -> (y : u32) -> (n : u32) -> bool
+    ensures result ==> at_most class l tb xb w u v y n
+end
+
+let rec spec part (class : [u8]) (l : logic) (tb : u32) (t : u32) (z : u32) (n : u32) : bool @opaque
+  decreases n
+= t = z ||
+  n <> 0 && means class l.top (tb + t) = 18 && takes l (tb + t) 2 &&
+  (part class l tb (arg_of l (tb + t) 0) z (n - 1) || part class l tb (arg_of l (tb + t) 1) z (n - 1))
+
+let spec given (class : [u8]) (l : logic) (tb : u32) (q : u32) (z : u32) : bool @opaque
+= q <> 0 && part class l tb (q - 1) z 32
+
+let spec denied (class : [u8]) (l : logic) (tb : u32) (q : u32) (z : u32) : bool @opaque
+= q <> 0 && means class l.top (tb + z) = 19 && takes l (tb + z) 1 && arg_of l (tb + z) 0 = q - 1
+
+let rec spec on_way (class : [u8]) (l : logic) (tb : u32) (w : way) (z : u32) (n : u32) : bool @opaque
+  decreases n
+= means class l.top (tb + z) = 21 || given class l tb w.path z || given class l tb w.so z || given class l tb w.so' z ||
+  denied class l tb w.no z || denied class l tb w.no' z ||
+  (n <> 0 && means class l.top (tb + z) = 18 && takes l (tb + z) 2 &&
+   on_way class l tb w (arg_of l (tb + z) 0) (n - 1) && on_way class l tb w (arg_of l (tb + z) 1) (n - 1))
+
+let spec up_to (class : [u8]) (l : logic) (tb : u32) (u : u32) (v : u32) : bool @opaque
+= u = v ||
+  means class l.top (tb + u) = 29 && means class l.top (tb + v) = 29 &&
+  under l (get l.top (tb + u)) (get l.top (tb + v))
+
+let rec spec bounds (class : [u8]) (l : logic) (tb : u32) (w : way) (t : u32) (u : u32) (v : u32) (n : u32) : bool @opaque
+  decreases n
+= takes l (tb + t) 2 &&
+  (means class l.top (tb + t) = 30 && up_to class l tb u (arg_of l (tb + t) 0) && up_to class l tb (arg_of l (tb + t) 1) v ||
+   n <> 0 &&
+   (means class l.top (tb + t) = 18 &&
+    (bounds class l tb w (arg_of l (tb + t) 0) u v (n - 1) || bounds class l tb w (arg_of l (tb + t) 1) u v (n - 1)) ||
+    means class l.top (tb + t) = 20 && on_way class l tb w (arg_of l (tb + t) 0) 32 &&
+    bounds class l tb w (arg_of l (tb + t) 1) u v (n - 1)))
+
+let rec spec bounded (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (v : u32) (y : u32) : bool @opaque
+  decreases y
+= y <> 0 &&
+  (bounds class l tb w (get l.term (xb + y - 1)) u v 8 ||
+   get l.before (xb + y - 1) < y && bounded class l tb xb w u v (get l.before (xb + y - 1)))
+
+let spec into (w : way) (q : u32) (holds : bool) : way @opaque
+= let t : u32 = if q < max u32 then q + 1 else 0 in
+  if holds then { path = w.path; so = t; so' = w.so; no = w.no; no' = w.no' }
+  else { path = w.path; so = w.so; so' = w.so'; no = t; no' = w.no }
+
+let spec chosen (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool @opaque
+= means class l.top (tb + t) = 36 && takes l (tb + t) 3
+
+let rec spec at_most (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (v : u32) (y : u32) (n : u32) : bool @opaque
+  decreases n
+= up_to class l tb u v || bounded class l tb xb w u v y ||
+  n <> 0 &&
+  (chosen class l tb u &&
+   at_most class l tb xb (into w (arg_of l (tb + u) 0) true) (arg_of l (tb + u) 1) v y (n - 1) &&
+   at_most class l tb xb (into w (arg_of l (tb + u) 0) false) (arg_of l (tb + u) 2) v y (n - 1) ||
+   chosen class l tb v &&
+   at_most class l tb xb (into w (arg_of l (tb + v) 0) true) u (arg_of l (tb + v) 1) y (n - 1) &&
+   at_most class l tb xb (into w (arg_of l (tb + v) 0) false) u (arg_of l (tb + v) 2) y (n - 1))
+
+let rec is_part (class : [u8]) (l : logic) (tb : u32) (t : u32) (z : u32) (n : u32) : bool
+  ensures result = part class l tb t z n
+  decreases n
+with part
+= if t = z then true
+  else if n = 0 then false
+  else (
+    let base : usize = tb in
+    let a = base + t in
+    if meaning class l.top a = 18 && is_takes l a 2 then
+      is_part class l tb (nth_arg l a 1) z (n - 1) || is_part class l tb (nth_arg l a 0) z (n - 1)
+    else false)
+
+let is_given (class : [u8]) (l : logic) (tb : u32) (q : u32) (z : u32) : bool
+  ensures result = given class l tb q z
+with given
+= if q = 0 then false else is_part class l tb (q - 1) z 32
+
+let is_denied (class : [u8]) (l : logic) (tb : u32) (q : u32) (z : u32) : bool
+  ensures result = denied class l tb q z
+with denied
+= if q = 0 then false
+  else (
+    let base : usize = tb in
+    let a = base + z in
+    meaning class l.top a = 19 && is_takes l a 1 && nth_arg l a 0 = q - 1)
+
+let rec is_on_way (class : [u8]) (l : logic) (tb : u32) (w : way) (z : u32) (n : u32) : bool
+  ensures result = on_way class l tb w z n
+  decreases n
+with on_way
+= let base : usize = tb in
+  let a = base + z in
+  if meaning class l.top a = 21 then true
+  else if is_given class l tb w.path z || is_given class l tb w.so z || is_given class l tb w.so' z then true
+  else if is_denied class l tb w.no z || is_denied class l tb w.no' z then true
+  else if n = 0 || meaning class l.top a <> 18 || is_takes l a 2 = false then false
+  else is_on_way class l tb w (nth_arg l a 1) (n - 1) && is_on_way class l tb w (nth_arg l a 0) (n - 1)
+
+let is_up_to (class : [u8]) (l : logic) (tb : u32) (u : u32) (v : u32) : bool
+  ensures result = up_to class l tb u v
+with up_to
+= if u = v then true
+  else (
+    let base : usize = tb in
+    meaning class l.top (base + u) = 29 && meaning class l.top (base + v) = 29 &&
+    is_under l (row l.top (base + u)) (row l.top (base + v)))
+
+let rec does_bound (class : [u8]) (l : logic) (tb : u32) (w : way) (t : u32) (u : u32) (v : u32) (n : u32) : bool
+  ensures result = bounds class l tb w t u v n
+  decreases n
+with bounds
+= let base : usize = tb in
+  let a = base + t in
+  let k = meaning class l.top a in
+  if (k <> 30 && k <> 18 && k <> 20) || is_takes l a 2 = false then false
+  else (
+    let p = nth_arg l a 0 in
+    let q = nth_arg l a 1 in
+    if k = 30 then is_up_to class l tb u p && is_up_to class l tb q v
+    else if n = 0 then false
+    else if k = 18 then does_bound class l tb w p u v (n - 1) || does_bound class l tb w q u v (n - 1)
+    else does_bound class l tb w q u v (n - 1) && is_on_way class l tb w p 32)
+
+let is_bounded (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (v : u32) (last : u32) : bool
+  ensures result ==> bounded class l tb xb w u v last
+with bounded
+= let y : mutable u32 = last in
+  let going : mutable bool = true in
+  let found : mutable bool = false in
+  let base : usize = xb in
+  while going
+    invariant going ==> (bounded class l tb xb w u v y ==> bounded class l tb xb w u v last)
+    invariant found ==> bounded class l tb xb w u v last
+    decreases y + (if going then 1 else 0)
+  do
+    if y = 0 then going <- false
+    else (
+      let at = base + y - 1 in
+      let b = row l.before at in
+      if does_bound class l tb w (row l.term at) u v 8 then (found <- true; going <- false)
+      else if b < y then y <- b
+      else going <- false)
+  done;
+  found
+
+let is_chosen (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool
+  ensures result = chosen class l tb t
+with chosen
+= let base : usize = tb in
+  meaning class l.top (base + t) = 36 && is_takes l (base + t) 3
+
+let go (w : way) (q : u32) (holds : bool) : way
+  ensures result = into w q holds
+with into
+= let t : u32 = if q < max u32 then q + 1 else 0 in
+  if holds then { path = w.path; so = t; so' = w.so; no = w.no; no' = w.no' }
+  else { path = w.path; so = w.so; so' = w.so'; no = t; no' = w.no }
+
+let rec is_at_most (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (v : u32) (y : u32) (n : u32) : bool
+  decreases n
+with at_most
+= if is_up_to class l tb u v then true
+  else if is_bounded class l tb xb w u v y then true
+  else if n = 0 then false
+  else (
+    let base : usize = tb in
+    if is_chosen class l tb u then (
+      let q = nth_arg l (base + u) 0 in
+      is_at_most class l tb xb (go w q true) (nth_arg l (base + u) 1) v y (n - 1) &&
+      is_at_most class l tb xb (go w q false) (nth_arg l (base + u) 2) v y (n - 1))
+    else if is_chosen class l tb v then (
+      let q = nth_arg l (base + v) 0 in
+      is_at_most class l tb xb (go w q true) u (nth_arg l (base + v) 1) y (n - 1) &&
+      is_at_most class l tb xb (go w q false) u (nth_arg l (base + v) 2) y (n - 1))
+    else false)

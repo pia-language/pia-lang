@@ -302,6 +302,38 @@ Value Encoder::heldTo(Value t, Value v, IntType type) {
   return ite(path ? path : inRange(t, type), t, bv(type.getLo()));
 }
 
+// That the quotient `q` and the remainder `m` rebuild the dividend.
+Value Encoder::rebuilds(Value a, Value c, Value q, Value m) {
+  return eq(bvBin("add", bvBin("mul", q, c), m), a);
+}
+
+// Where `r`, the quotient or the remainder of operands that are not negative,
+// lies.
+Value Encoder::divided(Value a, Value c, Value r, bool remainder) {
+  using P = mlir::smt::BVCmpPredicate;
+  Value range = andOf(cmp(P::sge, r, bv(0)), cmp(P::sle, r, a));
+  return remainder ? andOf(range, cmp(P::slt, r, c)) : range;
+}
+
+// What divisionLemma says of operands whose types have no negative value, over
+// constants for them (--core-file). tests/lean/Division.lean proves it.
+void Encoder::runDivision() {
+  using P = mlir::smt::BVCmpPredicate;
+  Value a = declare(bvType(), "", false), c = declare(bvType(), "", false);
+  Value zero = bv(0);
+  Value q = bvBin("sdiv", a, c), m = bvBin("srem", a, c);
+  auto state = [&](Value p, llvm::StringRef what) {
+    assertTerm(p)->setAttr("pia.axiom", b_.getStringAttr(what));
+  };
+  state(cmp(P::sle, zero, a), "requires");
+  state(cmp(P::sle, zero, c), "requires");
+  for (bool remainder : {false, true})
+    state(implies(notOf(eq(c, zero)),
+                  andOf(rebuilds(a, c, q, m),
+                        divided(a, c, remainder ? m : q, remainder))),
+          "ensures");
+}
+
 // Bit-blasting a division is slow: Z3 cannot show `a mod b < b` for
 // 68-bit values within its timeout, nor `(a / b) * b + a mod b = a` for
 // 32-bit ones. So the facts of truncating division are stated beside the
@@ -332,13 +364,11 @@ void Encoder::divisionLemma(Operation *op, Value a, Value c, Value r) {
   Value zero = bv(0);
   Value q = mlir::isa<DivOp>(op) ? r : bvBin("sdiv", a, c);
   Value m = mlir::isa<RemOp>(op) ? r : bvBin("srem", a, c);
-  Value facts = eq(bvBin("add", bvBin("mul", q, c), m), a);
+  Value facts = rebuilds(a, c, q, m);
   std::optional<Interval> rangeA = everywhere(op->getOperand(0));
   std::optional<Interval> rangeC = everywhere(op->getOperand(1));
   if (nonNegative) {
-    Value range = andOf(cmp(P::sge, r, zero), cmp(P::sle, r, a));
-    if (mlir::isa<RemOp>(op))
-      range = andOf(range, cmp(P::slt, r, c));
+    Value range = divided(a, c, r, mlir::isa<RemOp>(op));
     Value inside, path;
     if (!rangeA || rangeA->first.isNegative()) {
       path = typedOn(op->getOperand(0));

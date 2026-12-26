@@ -34,6 +34,11 @@ interface Entry = sig
   let spec cell : (c : core) -> (l : logic) -> (shut : [u8]) -> (kb : u32) -> (tb : u32) -> (x : usize) -> (e : usize) -> (i : u32) -> bool
   (** The rule, in the function that x is a fact of. *)
   let spec entry_ok : (c : core) -> (l : logic) -> (w : work) -> (pair : [u32]) -> (x : usize) -> bool
+  (** The contracts of one function, at each width it was read at, are among
+      the rows that say what it is, which follow each other. `at` has 1 more
+      than the first for each name. *)
+  let index : (c : core) -> (at : inout mutable [u32]) -> unit
+    ensures len at = old (len at)
   (** Works out `pair`, with a word for each name in `at` and for each term in
       `new` to work in. What it finds is for `check` to judge. *)
   let find : (c : core) -> (l : logic) -> (pair : inout mutable [u32]) -> (at : inout mutable [u32]) -> (new : inout mutable [u32]) -> unit
@@ -157,11 +162,7 @@ let mark_fn (c : core) (l : logic) (w : work) (pair : [u32]) (good : inout mutab
     done
   done
 
-(* The contracts of one function, at each width it was read at, are among the
-   rows that say what it is, which follow each other. `at` has 1 more than the
-   first for each name. *)
 let index (c : core) (at : inout mutable [u32]) : unit
-  ensures len at = old (len at)
 = for s in 0 .. len at
     invariant len at = old (len at)
   do at.[s] <- 0 done;

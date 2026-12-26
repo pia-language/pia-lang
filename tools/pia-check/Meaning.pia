@@ -9,7 +9,9 @@
    that one number is no greater than another and is right, or joins two that
    are so, or is what the function's own contract says of any element of a
    buffer it is given (Cells.pia). A fact that is right in that way needs nothing at all.
-   tests/lean/CallFacts.lean proves that rule.
+   tests/lean/CallFacts.lean proves that rule. What a division gives is stated
+   in the same way, over its two operands, and tests/lean/Division.lean proves
+   that.
 
    `find` looks for the terms and `check` judges what it found. That the
    clauses are true of the function is piac's word, given once for a function
@@ -382,12 +384,13 @@ let check (c : core) (l : logic) (w : work) (m : table) (good : inout mutable [u
 
 (* The first function of a specification that the term u calls, reading no
    more than n deep: 1 more than its name, or 0. For `f x = body` and for
-   `lo <= f x && f x <= hi` it is f. *)
+   `lo <= f x && f x <= hi` it is f. A division stands for the row that says
+   what a quotient and a remainder are. *)
 let rec called (c : core) (l : logic) (tb : u32) (u : u32) (n : u32) : u32
   decreases n
 = let base : usize = tb in
   let a = base + u in
-  if meaning c.class l.top a = 25 then (
+  if meaning c.class l.top a = 25 || meaning c.class l.top a = 40 then (
     let s = row l.top a in
     if s < 0xffff_ffff then s + 1 else 0)
   else if n = 0 then 0
@@ -526,7 +529,7 @@ let find (c : core) (l : logic) (shut : [u8]) (rule : inout mutable [u32]) (clau
         let what = meaning c.class l.axiom e in
         let s : usize =
           (if what = 24 || (what = 16 && e + 1 = row l.xend k)
-           then called c l (from_row l.tend k) (row l.term e) 4 else 0) in
+           then called c l (from_row l.tend k) (row l.term e) 6 else 0) in
         if s <> 0 && row at (s - 1) = 0 then put at (s - 1) (k + 1) else ()
       done
   done;

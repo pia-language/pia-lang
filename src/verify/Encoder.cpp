@@ -639,7 +639,8 @@ void Encoder::run() {
 // in a specification gives the value it means there (--core-file). A
 // precondition with no term is stated as `false`, which no call meets; a
 // postcondition with none is one no call assumes. What a parameter's type says
-// is marked `typed`, and what it says of each element of a buffer `cells`.
+// is marked `typed`, and what it says of each element of a buffer `cells`; of
+// one that a call makes, that is `always` so.
 void Encoder::runContract() {
   declareSpecFunctions();
   mlir::Block &entry = fn_.getBody().front();
@@ -739,28 +740,44 @@ void Encoder::runContract() {
     if (Value p = demand(e.getPredicate(), post))
       state(p, "ensures");
   });
-  // Each element of a buffer it is given is in its type's range: stated
-  // of one that any index may be put for, after the constants that the
-  // goals of the body have too.
-  for (mlir::BlockArgument a : entry.getArguments()) {
-    Type element;
-    if (auto t = mlir::dyn_cast<ArrayType>(a.getType()))
-      element = t.getElementType();
-    else if (auto t = mlir::dyn_cast<SliceType>(a.getType()))
-      element = t.getElementType();
-    auto range = mlir::dyn_cast_or_null<IntType>(element);
-    if (!range && element && mlir::isa<mlir::IndexType>(element))
-      range = indexRange();
-    Value buffer = pre.arrays.lookup(a);
-    if (!range || !buffer)
-      continue;
-    if (!anyIndex_)
-      anyIndex_ = declare(bvType(), "", false);
-    state(inRange(create<mlir::smt::ArraySelectOp>(sortOf(element), buffer,
-                                                   anyIndex_),
-                  range),
-          "cells");
-  }
+  // Each element of a buffer it is given is in its type's range, and each of
+  // one that a call makes: stated after the constants that the goals of the
+  // body have too.
+  for (mlir::BlockArgument a : entry.getArguments())
+    if (Value p = anyElement(a.getType(), pre.arrays.lookup(a)))
+      state(p, "cells");
+  for (mlir::BlockArgument a : entry.getArguments())
+    if (Value after = post.arrays.lookup(a);
+        after && after != pre.arrays.lookup(a))
+      if (Value p = anyElement(a.getType(), after))
+        state(p, "always");
+  llvm::SmallDenseSet<Value> results;
+  fn_.walk([&](mlir::func::ReturnOp ret) {
+    for (Value v : ret.getOperands())
+      if (!pre.arrays.count(v) && results.insert(v).second)
+        if (Value p = anyElement(v.getType(), post.arrays.lookup(v)))
+          state(p, "always");
+  });
+}
+
+// That an element of `buffer`, of type `t`, is in its type's range, at an
+// index that any may be put for; null where the type gives it none.
+Value Encoder::anyElement(Type t, Value buffer) {
+  Type element;
+  if (auto a = mlir::dyn_cast<ArrayType>(t))
+    element = a.getElementType();
+  else if (auto s = mlir::dyn_cast<SliceType>(t))
+    element = s.getElementType();
+  auto range = mlir::dyn_cast_or_null<IntType>(element);
+  if (!range && element && mlir::isa<mlir::IndexType>(element))
+    range = indexRange();
+  if (!range || !buffer)
+    return Value();
+  if (!anyIndex_)
+    anyIndex_ = declare(bvType(), "", false);
+  return inRange(
+      create<mlir::smt::ArraySelectOp>(sortOf(element), buffer, anyIndex_),
+      range);
 }
 
 // Asserts what calls of the function in a specification state of its
@@ -853,6 +870,8 @@ void Encoder::runAbstract(bool meaning) {
         ranged(made.length = make(bvType()), t);
     }
     abstractResult(fn_, args, k, made, state);
+    if (Value p = made.array ? anyElement(t, made.array) : Value())
+      state(p);
   }
 }
 

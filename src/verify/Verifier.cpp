@@ -1672,6 +1672,30 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     if (meant.count(key) != 0)
       add(core::Settled::Meaning, "meaning ");
   }
+  // What a division gives, at each width a goal divides at.
+  std::set<std::string> dividing;
+  for (const core::Function &f : out)
+    if (llvm::any_of(f.terms.terms(), [](const core::Term &t) {
+          return t.op == "smt.bv.sdiv" || t.op == "smt.bv.srem";
+        }))
+      dividing.insert(f.name);
+  std::map<unsigned, mlir::func::FuncOp> divided;
+  for (const auto &[name, width] : terms.widths)
+    if (dividing.count(name) != 0)
+      if (auto fn = symbols.lookup<mlir::func::FuncOp>(name))
+        divided.emplace(width, fn);
+  for (const auto &[width, fn] : divided) {
+    core::Function f;
+    f.name = cat("division ", width);
+    f.settled = core::Settled::Meaning;
+    f.why = "division";
+    f.contract =
+        statedTerms(module, scan, fn, width, f.terms, [&](Encoder &enc) {
+          enc.runDivision();
+        }).facts;
+    core::arrange(f);
+    out.push_back(std::move(f));
+  }
   // The axioms that the goals assume, at each width one was encoded at.
   std::map<unsigned, std::set<std::string>> assumed;
   std::map<std::string, std::set<std::string>> assumedBy;
@@ -2571,6 +2595,17 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
         ++st.intervals;
         out.status = Status::Proved;
         out.method = "intervals";
+        // The core file says what the goal asks, as it does of the others,
+        // so that a fact which repeats it can be checked.
+        if (coreTerms) {
+          std::vector<Goal> unused;
+          buildQuery(module, scan, fn, width, static_cast<int>(i), unused,
+                     /*allAxioms=*/false, /*vacuity=*/false,
+                     /*presburgerStage=*/false, nullptr,
+                     /*trackPremises=*/false, /*guards=*/false,
+                     /*paramDefs=*/false, /*showBodies=*/false, coreTerms,
+                     outcomes.size());
+        }
       } else if (std::optional<solve::Verdict> v =
                      signedProof(fn, i, width, out)) {
         // Proved by a builder-signed verdict for the goal file the signed
