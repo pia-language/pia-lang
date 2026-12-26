@@ -1,0 +1,27 @@
+(* A query declares the spec functions it uses in the order of their
+   names (#1947). Z3's search depends on the order of a query's
+   declarations, and they used to stand in the module's order, where an
+   instance such as `Pia.Mem.Slab.ok<u8>` stands wherever it was first
+   made. A `--verify-only` run makes fewer instances, so the same goal
+   came out with its declarations in another order, and could cost three
+   times as much as in a run of the whole file. Here `zeta` comes before
+   `alpha` in the module, and after it in the query.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=goals --no-lint -o %t %s
+// RUN: piac --solve --show %t/*.goal | FileCheck %s
+// RUN: piac --verify --no-lint %s | FileCheck --check-prefix=PROVED %s
+*)
+
+let spec zeta (x : u8) : bool = x < 200
+let spec alpha (x : u8) : bool = x < 100
+
+let both (x : u8) : u8
+  requires zeta x && alpha x
+  ensures result < 100
+= x
+
+(*
+// CHECK: (declare-fun spec.alpha
+// CHECK: (declare-fun spec.zeta
+// PROVED: 0 failed
+*)
