@@ -182,6 +182,104 @@ Gen::Lenders Gen::regionLenders(const sema::FuncSig &sig,
   return out;
 }
 
+// A call returns what may be a view of any buffer that an argument for one of
+// its result's regions holds (#1957): both hold one more loan, `shared`.
+void Gen::shareStorage(const sema::FuncSig &sig,
+                       const std::vector<const Node *> &args,
+                       Lenders &lenders) {
+  bool fresh = sema::hasModifier(sig.lentModifiers, "out");
+  if (fresh)
+    llvm::erase_if(lenders, [](const BindingPtr &x) { return x->fresh; });
+  if (!sig.result)
+    return;
+  for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
+    const sema::Param &p = sig.params[i];
+    // One the result says it is lent from lends it already.
+    if (p.name == sig.resultLender ||
+        llvm::is_contained(sig.moreLenders, p.name) ||
+        llvm::none_of(p.regions, [&](const std::string &r) {
+          return llvm::is_contained(sig.resultRegions, r);
+        }))
+      continue;
+    // A value with one owner that comes with a new value of its argument, as
+    // a box does with the allocator's, is made in memory that one lent.
+    bool made = writes(p) && !sharesSlices(sig.result, /*sealedOnly=*/false);
+    addLenders(lenders, sharedWith(p, *args[i], sig.result, fresh || made));
+  }
+}
+
+// Whether a `t` holds a slice that something else may hold too: not one in a
+// value with one owner, which holds its slices alone. Any module may build
+// such a value from a slice it shares, unless its type is sealed, as a
+// lease's is, so with `sealedOnly` only the sealed ones count as owners.
+bool Gen::sharesSlices(Type t, bool sealedOnly, unsigned depth) {
+  if (mlir::isa<SliceType>(t))
+    return true;
+  if (auto a = mlir::dyn_cast<ArrayType>(t))
+    return depth <= 8 &&
+           sharesSlices(a.getElementType(), sealedOnly, depth + 1);
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt || depth > 8)
+    return false;
+  if (hasOneOwner(t) &&
+      (!sealedOnly || sealed_.contains(rt.getName().split('<').first.str())))
+    return false;
+  for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+    if (!rt.isSpecField(i) && !rt.isLentField(i) &&
+        sharesSlices(f, sealedOnly, depth + 1))
+      return true;
+  return false;
+}
+
+// The loan that a `t`, which a call made and which may hold slices that the
+// argument `a` for `p` holds, has with `a`; none when it can hold none of
+// them. `fresh` says that the call lent it from what `a` holds.
+Gen::Lenders Gen::sharedWith(const sema::Param &p, const Node &a, Type t,
+                             bool fresh) {
+  if (p.spec || p.isStatic || !p.type ||
+      !sharesSlices(p.type, /*sealedOnly=*/false) ||
+      !sharesSlices(t, /*sealedOnly=*/true) || !mayView(t, p.type))
+    return {};
+  BindingPtr b = rootOf(a);
+  if (!b || b->region || b->state)
+    return {};
+  auto loan = std::make_shared<Binding>();
+  loan->name = b->name;
+  loan->region = loan->shared = true;
+  loan->fresh = fresh;
+  // What was read from `b` before is a view of the same storage: of what it
+  // lends now too, though not what it lent before (#1957).
+  std::vector<BindingPtr> views;
+  for (const auto &scope : scopes_)
+    for (const auto &[name, x] : scope)
+      if (x && x != b && !x->region && x->type && holdsSlices(x->type) &&
+          (llvm::is_contained(x->holds, b) ||
+           llvm::is_contained(x->lenders, b)) &&
+          !(fresh && llvm::any_of(x->lenders, [&](const BindingPtr &y) {
+              return y->fresh && y->allocator.lock() == b;
+            })))
+        views.push_back(x);
+  Lenders out = {loan};
+  if (fresh) {
+    loan->allocator = b;
+    for (const Node *f = &a; f->kind == NodeKind::Field; f = f->kids[0].get())
+      loan->allocatorAt.insert(loan->allocatorAt.begin(), f->text);
+    if (!views.empty()) {
+      auto seen = std::make_shared<Binding>();
+      seen->name = b->name;
+      seen->region = seen->shared = true;
+      for (const BindingPtr &x : views)
+        addLenders(x->lenders, {seen});
+      out.push_back(seen);
+    }
+  } else {
+    for (const BindingPtr &x : views)
+      addLenders(x->lenders, {loan});
+  }
+  addLenders(b->lenders, {loan});
+  return out;
+}
+
 // The local a field path such as `t.a.b` starts from, if it is one.
 BindingPtr Gen::fieldRoot(const Node &n) {
   if (n.kind != NodeKind::Field)
@@ -1024,7 +1122,7 @@ bool Gen::lendsStorage(const BindingPtr &b) {
     BindingPtr x = work.back();
     work.pop_back();
     if (!x || !seen.insert(x.get()).second || x->kept ||
-        (!x->ofState && (x->region || x->arena)))
+        (!x->ofState && !x->shared && (x->region || x->arena)))
       continue;
     return true;
   }
@@ -1368,7 +1466,7 @@ void Gen::enterLoop(Location l, const Node &body) {
   if (contract_ || ghost_)
     return;
   std::set<Binding *> remade;
-  auto store = [&](const Node &place, const Node &value) {
+  auto store = [&](const Node &place, const Node &value, bool assigned) {
     BindingPtr h = rootOf(place);
     if (!h || !viewsStorage(h->type))
       return;
@@ -1376,6 +1474,23 @@ void Gen::enterLoop(Location l, const Node &body) {
     bool inner = false;
     std::set<std::string> seen;
     viewedBy(value, v, &body, &inner, &seen);
+    // `h` itself views it too: a write of either, also ahead of the store,
+    // is seen by the other (#1965).
+    // An element stored is not the buffer: `cells` has what it views.
+    bool whole = !syntax::containsNode(place, [](const Node &k) {
+      return k.kind == NodeKind::Index;
+    }) && (assigned || !mlir::isa<SliceType>(h->type));
+    if (whole && !h->region && sharesSlices(h->type, /*sealedOnly=*/true))
+      for (const BindingPtr &x : v.whole)
+        if (x != h && !x->region && x->type && mayView(h->type, x->type) &&
+            (holdsArrays(x->type) ||
+             sharesSlices(x->type, /*sealedOnly=*/false))) {
+          auto loan = std::make_shared<Binding>();
+          loan->name = x->name;
+          loan->region = loan->shared = true;
+          addLenders(h->lenders, {loan});
+          addLenders(x->lenders, {loan});
+        }
     if (!holdsViews(h->type) && !v.element)
       return;
     h->fromCells |= v.element && !holdsViews(h->type);
@@ -1385,7 +1500,7 @@ void Gen::enterLoop(Location l, const Node &body) {
   };
   syntax::preorder(body, [&](const Node &n) {
     if (n.kind == NodeKind::Assign && n.kids.size() > 1)
-      store(*n.kids[0], *n.kids[1]);
+      store(*n.kids[0], *n.kids[1], /*assigned=*/true);
     if (n.kind != NodeKind::Apply || n.kids.empty())
       return true;
     const Node *f = n.kids[0].get();
@@ -1399,7 +1514,7 @@ void Gen::enterLoop(Location l, const Node &body) {
         for (size_t j = 0; j < sig->params.size() && j + 1 < n.kids.size(); ++j)
           if (j != i && (sig->params[j].name == p.lender ||
                          (writes(p) && shareRegion(p, sig->params[j]))))
-            store(*n.kids[i + 1], *n.kids[j + 1]);
+            store(*n.kids[i + 1], *n.kids[j + 1], /*assigned=*/false);
       }
     return true;
   });
@@ -1702,6 +1817,44 @@ bool Gen::mayWriteLent(const Node &a, Value v, Type t) {
   return false;
 }
 
+// `writer` wrote the buffers `self`. If it is fresh memory that an allocator
+// lent, `loan`, what the allocator holds has changed; and if it is the
+// allocator's own memory, so has what that lent.
+void Gen::wroteFresh(Location l, const Binding &loan, const BindingPtr &writer,
+                     Type elem, llvm::ArrayRef<Value> self, Value by) {
+  BindingPtr b = loan.allocator.lock();
+  if (!b || !b->value)
+    return;
+  llvm::SmallVector<mlir::Operation *> reads;
+  Value held = b->value;
+  for (const std::string &f : loan.allocatorAt) {
+    auto rt = mlir::dyn_cast<RecordType>(held.getType());
+    std::optional<unsigned> i = rt ? rt.fieldIndex(f) : std::nullopt;
+    if (!i)
+      return;
+    held = create<FieldOp>(l, rt.getFieldTypes()[*i], held, f).getResult();
+    reads.push_back(held.getDefiningOp());
+  }
+  if (writer != b) {
+    forgetBuffers(l, held, held.getType(), elem, self, by);
+  } else {
+    llvm::SmallVector<Value> own;
+    sliceLeaves(l, held, held.getType(), own, reads);
+    if (llvm::any_of(own, [&](Value o) {
+          return llvm::any_of(self,
+                              [&](Value v) { return v && sameStorage(o, v); });
+        }))
+      for (const auto &scope : scopes_)
+        for (const auto &[name, x] : scope)
+          if (x && x != b && x->value && x->type &&
+              llvm::any_of(x->lenders, [&](const BindingPtr &y) {
+                return y.get() == &loan;
+              }))
+            forgetBuffers(l, x->value, x->type, elem, self, by);
+  }
+  eraseDeadFields(reads);
+}
+
 // `at` writes storage of `b`: an error while a value that keeps a loan of
 // it out of sight (Binding::kept) is used later. `through` is what the
 // write went through: a value's own write is not behind its back.
@@ -1810,7 +1963,12 @@ bool Gen::wroteThrough(const Node &at, const BindingPtr &b,
       continue;
     // What a state holds is one value wherever it is read, so a write
     // through one read of it is seen by the others.
-    if (x->ofState && x->region)
+    // So is one through a view that a call returned, or through what the
+    // call was given. A call that is given an allocator writes nothing that
+    // it lent before.
+    if (x->fresh && !mayWrite)
+      wroteFresh(loc(at), *x, b, elem, self, by);
+    if (x->region && (x->ofState || (x->shared && !x->fresh)))
       forgetBorrowers(loc(at), x, elem, self, b.get(), false, by);
     if (x->region || x->arena || x->selfLent || x->kept)
       continue;

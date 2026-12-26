@@ -1,0 +1,16 @@
+(* A view that a call returned from a region may be of the buffer its argument
+   holds, so the two are not passed to one call that may write either (#1957).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let hold = let (r : region) => type { s : borrowed(r) mutable [u32] }
+let part (r : region) (h : borrowed hold r) : borrowed(r) mutable [u32] = h.s
+
+let both (r : region) (h : inout mutable hold r) (c : borrowed(r) inout mutable [u32]) : unit
+  requires len h.s > 0 && len c > 0
+= h.s.[0] <- 5; c.[0] <- 7
+
+(* CHECK: region_view_errors.pia:[[@LINE+4]]:38: error: the arguments for 'h' and 'c' of 'both' may share storage, and 'h' may be written
+*)
+let twice (r : region) (h : inout mutable hold r) : unit
+  requires len h.s = 1
+= let c : mutable = part h in both h c

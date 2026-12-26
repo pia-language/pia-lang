@@ -1,0 +1,162 @@
+(* What a call returns from a region may be a view of any buffer that an
+   argument in the region holds, so a write through either is seen by the
+   other (#1957). Each `_stale` function claims the value from before the
+   write, and fails. What an allocator lends, `borrowed(r) out`, is apart from
+   all but the allocator's own memory.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let hold = let (r : region) => type { s : borrowed(r) mutable [u32] }
+
+let part (r : region) (h : borrowed hold r) : borrowed(r) mutable [u32]
+  ensures result = h.s
+= h.s
+
+let nine (r : region) (h : inout mutable hold r) : unit
+  requires len h.s = 1
+  ensures len h.s = 1 && h.s.[0] = 9
+= h.s.[0] <- 9
+
+(* CHECK: region_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let view_stale (r : region) (h : inout mutable hold r) : u32
+  requires len h.s = 1
+  ensures result = 5
+= let c : mutable = part h in
+  h.s.[0] <- 5;
+  c.[0] <- 7;
+  h.s.[0]
+
+(* CHECK: region_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let read_stale (r : region) (h : inout mutable hold r) : u32
+  requires len h.s = 1
+  ensures result = 5
+= h.s.[0] <- 5;
+  let c = part h in
+  h.s.[0] <- 7;
+  c.[0]
+
+(* The write is in a call.
+CHECK: region_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let call_stale (r : region) (h : inout mutable hold r) : u32
+  requires len h.s = 1
+  ensures result = 5
+= let c : mutable = part h in
+  c.[0] <- 5;
+  nine h;
+  c.[0]
+
+(* Two views of one buffer.
+CHECK: region_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let two_stale (r : region) (h : inout mutable hold r) : u32
+  requires len h.s = 1
+  ensures result = 5
+= let c : mutable = part h in
+  let d : mutable = part h in
+  c.[0] <- 5;
+  d.[0] <- 7;
+  c.[0]
+
+(* A slice read from the record before the call.
+CHECK: region_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let slice_stale (r : region) (h : inout mutable hold r) : u32
+  requires len h.s = 1
+  ensures result = 5
+= let d = h.s in
+  h.s.[0] <- 5;
+  let c : mutable = part h in
+  c.[0] <- 7;
+  d.[0]
+
+(* The call stores the view in another argument. *)
+let keep (r : region) (v : inout mutable hold r) (h : borrowed hold r) : unit
+  ensures v.s = h.s
+= v <- h
+
+(* CHECK: region_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let kept_stale (r : region) (h : inout mutable hold r) (v : inout mutable hold r) : u32
+  requires len h.s = 1
+  ensures result = 5
+= h.s.[0] <- 5;
+  keep v h;
+  h.s.[0] <- 7;
+  v.s.[0]
+
+(* One owner does not make it another buffer: any module may build an `own`. *)
+let own = let (r : region) => type { at : borrowed(r) mutable [u32] } @linear
+let own_part (r : region) (h : borrowed hold r) : borrowed(r) own r
+  ensures result.at = h.s
+= { at = h.s }
+let eat (r : region) (o : moved own r) : unit = match o with | { at } -> ()
+
+(* CHECK: region_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let own_stale (r : region) (h : inout mutable hold r) : u32
+  requires len h.s = 1
+  ensures result = 5
+= h.s.[0] <- 5;
+  let o = own_part h in
+  h.s.[0] <- 7;
+  let x = o.at.[0] in
+  eat o;
+  x
+
+let bump = let (r : region) => type { mem : borrowed(r) mutable [u32]; used : usize }
+let alloc (r : region) (m : inout mutable bump r) (n : usize) : borrowed(r) out mutable [u32]
+  requires m.used <= len m.mem && n <= len m.mem - m.used
+  ensures len result = n && len m.mem = old (len m.mem) && m.used = old m.used + n
+= let start = m.used in
+  m.used <- start + n;
+  m.mem.[start .. start + n]
+
+(* The allocator's own memory holds what it lent.
+CHECK: region_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let memory_stale (r : region) (m : inout mutable bump r) : u32
+  requires len m.mem = 4 && m.used = 0
+  ensures result = 5
+= m.mem.[0] <- 5;
+  let a : mutable = alloc m 1 in
+  a.[0] <- 7;
+  m.mem.[0]
+
+(* CHECK: region_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let lent_stale (r : region) (m : inout mutable bump r) : u32
+  requires len m.mem = 4 && m.used = 0
+  ensures result = 5
+= let a : mutable = alloc m 1 in
+  a.[0] <- 5;
+  m.mem.[0] <- 7;
+  a.[0]
+
+(* So does a view of that memory from before the call.
+CHECK: region_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let earlier_stale (r : region) (m : inout mutable bump r) : u32
+  requires len m.mem = 4 && m.used = 0
+  ensures result = 5
+= let all : mutable = m.mem in
+  let a : mutable = alloc m 1 in
+  a.[0] <- 5;
+  all.[0] <- 7;
+  a.[0]
+
+(* Two buffers from an allocator are apart, and it may lend more.
+CHECK: region_views.pia:[[@LINE+4]]:3: proved: the postcondition holds
+*)
+let apart (r : region) (m : inout mutable bump r) : u32
+  requires len m.mem = 4 && m.used = 0
+  ensures result = 5
+= let a : mutable = alloc m 1 in
+  a.[0] <- 5;
+  let b : mutable = alloc m 1 in
+  b.[0] <- 7;
+  a.[0]
+
+(* CHECK: 10 failed, 0 skipped
+*)

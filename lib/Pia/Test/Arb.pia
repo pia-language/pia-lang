@@ -93,13 +93,13 @@ interface Arb = sig
   let draw : (r : region) -> (t : type where Arbitrary t r) -> (src : inout mutable source r) -> (size : u32) -> (w : want [t]) -> borrowed(r) [t]
   let draw : (r : region) -> (t : type where Arbitrary t r) -> (src : inout mutable source r) -> (size : u32) -> (w : want (Pia.Core.Option.option t)) -> borrowed(r) Pia.Core.Option.option t
   (** n elements of the source's memory, or none when it has no room. *)
-  let room : (r : region) -> (t : type) -> (src : inout mutable source r) -> (n : usize) -> borrowed(r) mutable [t]
+  let room : (r : region) -> (t : type) -> (src : inout mutable source r) -> (n : usize) -> borrowed(r) out mutable [t]
     ensures len result = n || len result = 0
     ensures len src.log = old (len src.log) && len src.mem = old (len src.mem) && src.used = old src.used && src.given = old src.given
   (* What `room` is made of. *)
   let lemma whole_elements : (k : int{0..1099511627776}) -> (e : int{1..65536}) -> unit
     ensures (k * e) % e = 0
-  let take_bytes : (r : region) -> (src : inout mutable source r) -> (n : usize) -> borrowed(r) mutable [u8]
+  let take_bytes : (r : region) -> (src : inout mutable source r) -> (n : usize) -> borrowed(r) out mutable [u8]
     ensures len result = n || len result = 0
     ensures len src.log = old (len src.log) && len src.mem = old (len src.mem) && src.used = old src.used && src.given = old src.given
   (** A value of any type that has a generator: `any<u8> src size`. *)
@@ -307,7 +307,7 @@ let lemma whole_elements (k : int{0..1099511627776}) (e : int{1..65536}) : unit
 = ()
 
 (* n bytes of the source's memory from the next multiple of 8. *)
-let take_bytes (r : region) (src : inout mutable source r) (n : usize) : borrowed(r) mutable [u8]
+let take_bytes (r : region) (src : inout mutable source r) (n : usize) : borrowed(r) out mutable [u8]
 = if src.taken > 1099511627776 then src.mem.[0 .. 0]
   else
     (let at : usize = ((src.taken + 7) >> 3) << 3 in
@@ -315,7 +315,7 @@ let take_bytes (r : region) (src : inout mutable source r) (n : usize) : borrowe
      else (src.taken <- at + n; src.mem.[at .. at + n]))
 
 (* Proved once over any size of t, as Pia.Mem.Heap.take is. *)
-let room (r : region) (t : type) (src : inout mutable source r) (n : usize) : borrowed(r) mutable [t]
+let room (r : region) (t : type) (src : inout mutable source r) (n : usize) : borrowed(r) out mutable [t]
 = if n > 65536 || size_of t > 65536 then (let none : mutable = src.mem.[0 .. 0] in cast none)
   else
     (let k : int{0..65536} = n in
