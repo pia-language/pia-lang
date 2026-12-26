@@ -574,8 +574,9 @@ core::Asked contractTerms(mlir::ModuleOp module, const ModuleScan &scan,
   else
     enc.runContract();
   enc.constantsFirst();
-  // The facts of the calls in a body are theirs to state.
-  return coreTerms(terms, *block, enc, {}, /*markedOnly=*/meaning);
+  // The facts of the calls in a body, and the ranges of the parameters, are
+  // theirs to state.
+  return coreTerms(terms, *block, enc, {}, /*markedOnly=*/true);
 }
 
 } // namespace
@@ -1530,18 +1531,6 @@ static bool provedElsewhere(mlir::func::FuncOp fn) {
 
 // The module as its core file holds it, with its goals' outcomes. `dropped`
 // says which shared proofs did not hold, so that their goals were dropped.
-// Whether a call of `fn` has a precondition to meet or a postcondition to
-// assume.
-static bool statesContract(mlir::func::FuncOp fn) {
-  return fn
-      .walk([](Operation *op) {
-        return mlir::isa<contract::RequiresOp, contract::EnsuresOp>(op)
-                   ? mlir::WalkResult::interrupt()
-                   : mlir::WalkResult::advance();
-      })
-      .wasInterrupted();
-}
-
 static std::vector<core::Function>
 coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
        llvm::ArrayRef<Operation *> opOf,
@@ -1647,12 +1636,13 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       f.contract = contractTerms(module, scan, fn, width, f.terms,
                                  settled == core::Settled::Meaning)
                        .facts;
-      if (f.contract == 0 && settled == core::Settled::Meaning)
+      // Nothing to say of a call.
+      if (f.contract == 0)
         return;
       core::arrange(f);
       out.push_back(std::move(f));
     };
-    if (called.count(key) != 0 && statesContract(fn))
+    if (called.count(key) != 0)
       add(core::Settled::Contract, "contract ");
     add(core::Settled::Meaning, "meaning ");
   }

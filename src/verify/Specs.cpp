@@ -350,6 +350,25 @@ bool Encoder::sameEachTime(mlir::func::FuncOp callee, const Demand &args) {
          });
 }
 
+// For runContract: that each of `results`, new constants, is what the
+// function gives for the arguments, as stepCall says of a call in code of
+// one that a specification may call too.
+void Encoder::stateValue(llvm::ArrayRef<Value> results, const Demand &pre) {
+  const bool specified =
+      isSpecFunction(fn_) || definesValue(fn_) || contractOnly(fn_);
+  if (!specified && (!isPureFunction(fn_) || !ensurePureSpecFun(fn_)))
+    return;
+  llvm::SmallVector<Value> flat;
+  if (!specified && !flatSpecArgs(fn_, pre, flat))
+    return;
+  for (auto [k, r] : llvm::enumerate(results)) {
+    Demand args = pre;
+    Value app = specified ? specCall(fn_, k, args) : applySpecFun(fn_, k, flat);
+    if (app && r && app.getType() == r.getType())
+      assertTerm(eq(r, app))->setAttr("pia.axiom", b_.getStringAttr("always"));
+  }
+}
+
 // For runMeaning: `fact`, where `pre` holds.
 void Encoder::stateMeaning(Value pre, Value fact) {
   auto mark = [&](Value p, llvm::StringRef what) {

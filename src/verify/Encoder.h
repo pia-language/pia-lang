@@ -1334,6 +1334,8 @@ private:
 
   bool sameEachTime(mlir::func::FuncOp callee, const Demand &args);
 
+  void stateValue(llvm::ArrayRef<Value> results, const Demand &pre);
+
   void stateMeaning(Value pre, Value fact);
 
   Value specCallAnew(mlir::func::FuncOp callee, unsigned k, Demand &args);

@@ -633,7 +633,9 @@ void Encoder::run() {
 
 // Asserts the function's contract as stepCall reads it at a call, over
 // constants for the parameters, the results and what the call leaves in
-// the buffers it writes, each clause marked `requires` or `ensures`
+// the buffers it writes, each clause marked `requires` or `ensures`, or
+// `always` where a call's facts say it on any path: the range of a result,
+// and that a function in a specification gives the value it means there
 // (--core-file). A precondition with no term is stated as `false`, which
 // no call meets; a postcondition with none is one no call assumes.
 void Encoder::runContract() {
@@ -677,24 +679,47 @@ void Encoder::runContract() {
                                             : heldOf(a));
     }
   }
+  // What a call makes for a result, with its range.
+  auto scalar = [&](Type t) {
+    std::optional<Value> v = havoc(t);
+    if (!v)
+      return Value();
+    made_.push_back(*v);
+    if (auto it = mlir::dyn_cast<IntType>(t))
+      state(inRange(*v, it), "always");
+    else if (mlir::isa<mlir::IndexType>(t))
+      state(inRange(*v, indexRange()), "always");
+    return *v;
+  };
   fn_.walk([&](mlir::func::ReturnOp ret) {
+    llvm::SmallVector<Value> given;
     for (Value v : ret.getOperands()) {
-      if (post.values.count(v) || post.arrays.count(v))
-        continue;
-      if (mlir::isa<ArrayType, SliceType>(v.getType())) {
+      if (post.arrays.count(v)) {
+        given.push_back(Value());
+      } else if (post.values.count(v)) {
+        // A parameter's value, or another result's, is a new one at a call.
+        given.push_back(scalar(v.getType()));
+      } else if (mlir::isa<ArrayType, SliceType>(v.getType())) {
+        given.push_back(Value());
         Type sort = sortOf(v.getType());
         if (!sort)
           continue;
         made_.push_back(post.arrays[v] = declare(sort, "", false));
-        if (auto t = mlir::dyn_cast<ArrayType>(v.getType()))
+        if (auto t = mlir::dyn_cast<ArrayType>(v.getType())) {
           post.lengths[v] = bv(APInt(64, t.getLength()));
-        else
+          given.back() = post.arrays[v];
+        } else {
           made_.push_back(post.lengths[v] = declare(bvType(), "", false));
+          state(inRange(post.lengths[v], indexRange()), "always");
+        }
         post.values[v] = bv(0);
-      } else if (auto h = havoc(v.getType())) {
-        made_.push_back(post.values[v] = *h);
+      } else {
+        given.push_back(scalar(v.getType()));
+        if (given.back())
+          post.values[v] = given.back();
       }
     }
+    stateValue(given, pre);
   });
   fn_.walk([&](contract::EnsuresOp e) {
     if (Value p = demand(e.getPredicate(), post))
