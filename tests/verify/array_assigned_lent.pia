@@ -1,0 +1,26 @@
+(* A whole array assigned to a local is written in place, so a slice that a
+   call lent from it sees the new elements (#1921).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let pick (xs : borrowed [u8]) : borrowed(xs) [u8]
+  ensures len result = len xs && (if len xs > 0 then result.[0] = xs.[0] else true)
+= xs
+let view () : u8
+= let xs : mutable [u8; 4] = [1; 2; 3; 4] in
+  let s = pick xs in
+  let a = if len s > 0 then s.[0] else 1 in
+  xs <- [4; 3; 2; 1];
+  assert ((if len s > 0 then s.[0] else 1) = a);
+  a
+let own () : unit
+= let xs : mutable [u8; 4] = [1; 2; 3; 4] in
+  let s = xs.[..] in
+  xs <- [4; 3; 2; 1];
+  assert (s.[0] = 4);
+  assert (s.[0] = 1)
+
+(* CHECK: :13:3: failed: the assertion holds
+// CHECK: :19:3: proved: the assertion holds
+// CHECK: :20:3: failed: the assertion holds
+// CHECK: 2 failed, 0 skipped
+*)

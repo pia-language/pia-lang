@@ -662,7 +662,123 @@ seen = 2
 
 At `-O0`, a local of the body that the frame did not keep has no value until the body sets it again, as an unset variable in C.
 
-Tasks and `wait` ([ADR 0027](adr/0027-coroutines-and-race-freedom.md)) are designed but not built yet ([#77](https://github.com/pia-language/pia-lang/issues/77)); a suspended one will show its chain of awaits in place of a stack. Stackful coroutines and green threads run on stacks of their own ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)), so a suspended one has a real stack: a `pia fibres` command for gdb and lldb will list the suspended coroutines and tasks, and `bt` on one walks its frames from its saved registers to its entry, with its locals and the place it waits.
+### A chain of waits
+
+A function that waits ([#77](https://github.com/pia-language/pia-lang/issues/77)) may stop far from where it was started: `total` waits on `double`, which waits on `pause`. While it is stopped, none of them is on a stack. The task's frame holds all of it, and `-g` describes the frame as the stack it stands for. `tests/debug/waits.pia` runs such a task to its end:
+
+<!-- example: waits.pia -->
+<!-- source: tests/debug/waits.pia -->
+```ocaml
+let meta Task (t : type) (r : type) : concept = sig
+  let spec ok : (it : t) -> bool
+  let spec ended : (it : t) -> bool
+  let spec left : (it : t) -> usize
+  let is_done : (it : t) -> bool
+    ensures result = ended it
+  let resume : (it : inout mutable t) -> unit
+    requires ok it && ended it = false
+    ensures ok it
+    ensures left it < old (left it)
+  let outcome : (it : moved t) -> r
+    requires ok it && ended it
+end
+
+let pause () : unit @suspends ensures true = extern "pia_task_pause"
+
+let double (n : int{0..1'000}) : int{0..2'000} @suspends =
+  wait pause;
+  2 * n
+
+let total (count : int{0..1'000}) : u32 @suspends =
+  let sum : mutable u32 = 0 in
+  for i in 0 .. count
+    invariant sum <= 2'000 * i
+  do
+    sum <- sum + wait (double i)
+  done;
+  sum
+
+let run (t : type) (r : type where Task t r) (first : moved t) : r
+  requires ok first
+= let it : mutable t = first in
+  while is_done it = false
+    invariant ok it
+    decreases left it
+  do resume it done;
+  outcome it
+
+let main () : i32 =
+  if run (total 4) = 12 then 0 else 1
+```
+
+Stop where `run` resumes the task, before its first step and at its third stop:
+
+```text
+(gdb) break waits.pia:36
+(gdb) run
+
+Breakpoint 1, run<total'frame, u32> () at waits.pia:36
+36	  do resume it done;
+(gdb) print it.state
+$1 = not_started
+(gdb) continue 3
+
+Breakpoint 1, run<total'frame, u32> () at waits.pia:36
+36	  do resume it done;
+(gdb) print it
+$2 = {state = line_26_double_18, value = 0, params = {count = 4}, locals = {line_26_double_18 = {total = {sum = 2, i = 2}, double = {n = 2}}}}
+```
+
+Read the state from left to right, as a stack from its entry: line 26 of `total` waits on `double`, which is stopped at line 18. A task's frame differs from a generator's in these parts:
+
+- `state` is `not_started` until the first step, since making a task runs nothing, then the chain of waits, and `ended` once it returned.
+- `value` is what it returned, once `state` is `ended`.
+- `locals`, under the name of each state, has a struct for each function in the chain, the task's own first. A parameter of a function that is waited on is one of its locals here. An array the frame keeps is a pointer to its elements, as an array field of a record is: `print *it.locals.line_26_double_18.double.seen` prints them.
+
+A breakpoint in a function that is waited on works as in any other, and the backtrace is the chain of waits, with each function's own locals, down to what resumed the task:
+
+```text
+(gdb) break waits.pia:19
+(gdb) continue
+
+Breakpoint 2, double (n=2) at waits.pia:19
+19	  2 * n
+(gdb) backtrace
+#0  double (n=2) at waits.pia:19
+#1  total.body (count=4) at waits.pia:26
+#2  0x00005555555551da in total'next (task'it=...) at waits.pia:21
+#3  0x000055555555526a in resume (task'it=...) at waits.pia:21
+#4  0x00005555555554d3 in run<total'frame, u32> () at waits.pia:36
+#5  0x000055555555516b in __pia_main () at waits.pia:40
+#6  0x0000555555555186 in main () at waits.pia:39
+(gdb) up
+#1  total.body (count=4) at waits.pia:26
+26	    sum <- sum + wait (double i)
+(gdb) info locals
+i = 2
+sum = 2
+```
+
+lldb shows the same:
+
+```text
+(lldb) frame variable it
+(total'frame) it = {
+  state = line_26_double_18
+  value = 0
+  params = (count = 4)
+  locals = {
+    line_26_double_18 = {
+      total = (sum = 2, i = 2)
+      double = (n = 2)
+    }
+  }
+}
+(lldb) expression -- it.locals.line_26_double_18.total.sum
+(unsigned int) $0 = 2
+```
+
+Stackful coroutines and green threads run on stacks of their own ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)), so a suspended one has a real stack: a `pia fibres` command for gdb and lldb will list the suspended coroutines and tasks, and `bt` on one walks its frames from its saved registers to its entry, with its locals and the place it waits.
 
 ## The proved facts in the binary
 

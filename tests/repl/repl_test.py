@@ -970,6 +970,22 @@ class TextTest(unittest.TestCase):
         self.assertIn("- : gen u8 = <generator, at its end>", run.stdout)
         self.assertIn("- : gen bool = <generator, at true>", run.stdout)
 
+    def test_a_task(self):
+        with open("tests/debug/waits.pia") as f:
+            tasks = f.read().split("let main")[0]
+        run = subprocess.run(
+            [PIA, "repl"], capture_output=True, text=True, timeout=120,
+            input=tasks + "run (total 4)\nrun (double 21)\n")
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertIn("- : u32 = 12", run.stdout)
+        self.assertIn(" = 42", run.stdout)
+        run = subprocess.run(
+            [PIA, "repl"], capture_output=True, text=True, timeout=120,
+            input=tasks + "wait (double 3)\n")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("this cell waits, and nothing would resume it",
+                      run.stdout)
+
     def test_pipe_failure_exit_status(self):
         run = subprocess.run([PIA, "repl"], input="let bad (a : u8) : u8 = a + 1\n",
                              capture_output=True, text=True, timeout=120)

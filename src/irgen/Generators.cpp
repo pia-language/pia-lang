@@ -1,6 +1,7 @@
 #include "irgen/Generators.h"
 
 #include <algorithm>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -400,6 +401,61 @@ let $f $tp(gen'n : u8) : $of
 = abort ()
 )";
 
+// The frame of a function $f that may suspend, for a caller that runs it as a
+// task, and the functions over it. A task is linear, so it runs to its end
+// once. Its `course` is this one run of it, of which all that is known is
+// what $f promises of the value it ends with: another run, given the same,
+// may end with another value. `left` is how many more times it stops, which
+// is finite because $f's body is proved to end.
+constexpr const char *kTaskSource = R"(@trusted
+let $frame = type { task'state : u32$value$fields } @linear
+
+let theory $seq = sig
+  let sort task'course
+  let spec task'course_of : (task'it : $frame) -> task'course
+  let spec task'stops : (task'it : $frame) -> usize
+  let spec task'post : (task'c : task'course) -> (task'v : gen'item_type) -> bool
+end
+
+let spec ended (task'it : $frame) : bool = task'it.task'state = 0
+
+let spec ok (task'it : $frame) : bool
+= ended task'it ==> $seq.task'post ($seq.task'course_of task'it) $outcome
+
+let spec promised (task'it : $frame) (task'v : gen'item_type) : bool
+= $seq.task'post ($seq.task'course_of task'it) task'v
+
+let spec left (task'it : $frame) : usize = $seq.task'stops task'it
+
+let spec same_task (task'it : $frame) (task'was : $frame) : bool
+= $seq.task'course_of task'it = $seq.task'course_of task'was
+
+let is_done (task'it : $frame) : bool
+  ensures result = ended task'it
+= task'it.task'state = 0
+
+let $f'next (task'it : inout mutable $frame) : unit
+  requires ok task'it && ended task'it = false
+  ensures ok task'it && same_task task'it (old task'it)
+  ensures left task'it < old (left task'it)
+= abort ()
+
+let resume (task'it : inout mutable $frame) : unit
+  requires ok task'it && ended task'it = false
+  ensures ok task'it && same_task task'it (old task'it)
+  ensures left task'it < old (left task'it)
+= $f'next task'it
+
+let outcome (task'it : moved $frame) : gen'item_type
+  requires ok task'it && ended task'it
+  ensures promised task'it result
+= let { $taken; _ } = task'it in $given
+
+let $f'task (gen'n : u8) : $frame
+  ensures ok result
+= abort ()
+)";
+
 // `text` with each `$name` replaced.
 std::string
 filled(std::string text,
@@ -512,7 +568,166 @@ bool addFrame(const Node &gen, const std::vector<std::string> &slots,
   return true;
 }
 
+bool hasWord(std::string_view words, std::string_view w) {
+  while (!words.empty()) {
+    size_t end = words.find(' ');
+    if (words.substr(0, end) == w)
+      return true;
+    words = end == std::string_view::npos ? "" : words.substr(end + 1);
+  }
+  return false;
+}
+
+void rename(Node &n, const char *from, const char *to) {
+  syntax::preorder(n, [&](Node &k) {
+    if (isName(k, from))
+      k.text = to;
+    return true;
+  });
+}
+
+bool isUnitType(const Node &t) {
+  return t.kind == N::UnitType || (t.kind == N::TypeName && t.text == "unit");
+}
+
+// `ensures E` of a function run as a task, of the frame it is given: any
+// value the task may end with, `v`, has `E` of it.
+NodePtr promise(const Node &ensures, const Node &value,
+                const std::string &theory) {
+  syntax::Diagnostics local;
+  // `()` is the only value of its type, so there is none to say `forall` of.
+  const bool unit = isUnitType(value);
+  NodePtr made = syntax::parseProgram(
+      cat("let f (x : u8) : u8 ensures ",
+          unit ? "" : "forall (task'v : gen'item_type). ", theory,
+          ".task'post (", theory, ".task'course_of result) ",
+          unit ? "()" : "task'v", " ==> gen'claim\n= x\n"),
+      local);
+  NodePtr c = std::move(made->kids[0]->kids[2]->kids[0]);
+  placeTypes(c, value, *makeNode(N::Params, ensures.loc));
+  NodePtr claim = syntax::clone(*ensures.kids[0]);
+  if (unit)
+    syntax::preorder(*claim, [&](Node &k) {
+      if (isName(k, "result")) {
+        k.kind = N::Unit;
+        k.text.clear();
+      }
+      return true;
+    });
+  else
+    rename(*claim, "result", "task'v");
+  relocate(*c, ensures.loc);
+  std::function<void(NodePtr &)> place = [&](NodePtr &n) {
+    if (isName(*n, "gen'claim")) {
+      n = std::move(claim);
+      return;
+    }
+    for (NodePtr &k : n->kids)
+      if (k && claim)
+        place(k);
+  };
+  place(c);
+  return c;
+}
+
+// The declarations of the frame of `f`, which may suspend and is run as a
+// task, and the functions over it.
+bool addTask(const Node &f, const std::vector<std::string> &slots,
+             std::vector<NodePtr> &items, syntax::Diagnostics &diags) {
+  const syntax::SourceLoc at = f.loc;
+  const Node &params = *f.kids[0];
+  auto refuse = [&](syntax::SourceLoc where, const std::string &why) {
+    diags.error(where, cat("'", f.text, "' cannot be run as a task: ", why));
+    return false;
+  };
+  if (f.kids[1]->kind != N::RetAnnot || f.kids[1]->kids.empty() ||
+      f.kids[1]->kids[0]->kind != N::Annot)
+    return refuse(at, "its result type must be written");
+  const Node &ret = *f.kids[1]->kids[0];
+  const Node &value = *ret.kids[1];
+  const bool unit = isUnitType(value);
+  if (std::vector<std::string> states = sema::statesTaken(f); !states.empty())
+    return refuse(at, cat("it uses the module state '", states[0],
+                          "', which other tasks may change between its "
+                          "steps"));
+  if (value.kind == N::SliceType || !ret.kids[0]->text.empty())
+    return refuse(at, "its result is borrowed, and the frame it would be "
+                      "read from is gone when the task ends");
+  std::string fields;
+  for (size_t i = 0; i < params.kids.size(); ++i) {
+    const Node &p = *params.kids[i];
+    if (p.kind == N::ParamUnit)
+      continue;
+    if (sema::isTypeParam(p))
+      return refuse(p.loc, "it is generic, and a task's frame has a fixed "
+                           "type for now");
+    if (p.kind != N::Param || p.kids.empty() || p.kids[0]->kind != N::Annot)
+      return refuse(p.loc, "each parameter needs a name and a type");
+    const std::string &mods = p.kids[0]->kids[0]->text;
+    if (!mods.empty() && mods != "in")
+      return refuse(p.loc, cat("it takes '", p.text, "' as '", mods,
+                               "', and a task outlives the call that makes "
+                               "it"));
+    if (p.kids[0]->kids[1]->kind == N::SliceType)
+      return refuse(p.loc, cat("it borrows the slice '", p.text,
+                               "', and a task outlives the call that makes "
+                               "it"));
+    fields += cat("; task'", p.text, " : ", paramType(i));
+  }
+  for (size_t i = 0; i < slots.size(); ++i)
+    fields += cat("; task'slot", i, " : ", slots[i]);
+  const std::string base = frameBase(f.text);
+  // A task that returns `()` has nothing to keep of it.
+  const std::string src = filled(
+      kTaskSource, {{"$frame", cat(base, "'frame")},
+                    {"$seq", cat(base, "'seq")},
+                    {"$value", unit ? "" : "; task'value : gen'item_type"},
+                    {"$outcome", unit ? "()" : "task'it.task'value"},
+                    {"$taken", unit ? "task'state" : "task'value"},
+                    {"$given", unit ? "()" : "task'value"},
+                    {"$fields", fields},
+                    {"$f", base}});
+  syntax::Diagnostics local;
+  NodePtr made = syntax::parseProgram(src, local);
+  if (local.hasErrors() || !made)
+    return refuse(at, cat("its frame could not be made:\n", src));
+  const std::string make = cat(base, "'task");
+  for (NodePtr &k : made->kids) {
+    if (k->kind == N::FileAttr)
+      continue;
+    placeTypes(k, value, params);
+    relocate(*k, at);
+    if (k->kind == N::Theory)
+      k->flags += k->flags.empty() ? "box" : " box";
+    else if (k->text == cat(base, "'next"))
+      k->flags = cat("task_next of:", f.text);
+    else if (k->text == make) {
+      k->flags = cat("task_start of:", f.text);
+      k->kids[0] = syntax::clone(params);
+      for (NodePtr &c : k->kids[2]->kids)
+        c->flags = kFrameFunction;
+      for (const NodePtr &c : f.kids[2]->kids) {
+        if (c->kind == N::Requires)
+          k->kids[2]->add(syntax::clone(*c));
+        if (c->kind == N::Ensures)
+          k->kids[2]->add(promise(*c, value, cat(base, "'seq")));
+      }
+    } else if (k->text != cat(base, "'frame"))
+      k->flags += k->flags.empty() ? kFrameFunction : cat(" ", kFrameFunction);
+    items.push_back(std::move(k));
+  }
+  return true;
+}
+
 } // namespace
+
+std::string taskMaker(const std::string &name) {
+  return frameBase(name) + "'task";
+}
+
+bool isTask(const Node &item) {
+  return item.kind == N::LetItem && hasWord(item.flags, "task");
+}
 
 std::string generatorBody(const std::string &name) {
   return frameBase(name) + "'body";
@@ -624,6 +839,16 @@ void expandGenerators(Node &program, const GeneratorFrames *frames,
   std::vector<NodePtr> generators;
   bool refused = false;
   for (NodePtr &item : program.kids) {
+    if (isTask(*item)) {
+      std::vector<std::string> slots;
+      if (frames)
+        if (auto it = frames->find(item->text); it != frames->end())
+          slots = it->second;
+      refused |= !addTask(*item, slots, made, diags);
+      item->flags = cat(item->flags, "_body");
+      items.push_back(std::move(item));
+      continue;
+    }
     if (!isGenerator(*item)) {
       items.push_back(std::move(item));
       continue;

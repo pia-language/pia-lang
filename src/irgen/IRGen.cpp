@@ -4,6 +4,7 @@
 #include "irgen/Memory.h"
 #include "irgen/Refinements.h"
 #include "irgen/Regions.h"
+#include "irgen/Suspends.h"
 #include "irgen/Target.h"
 #include "irgen/Theories.h"
 #include "verify/Strategy.h"
@@ -108,6 +109,8 @@ struct Binding {
   // checked against it, and what a result that names another lender holds:
   // the other checks skip it.
   bool selfLent = false;
+  // Whether this is a state's loan: every read of the state holds it.
+  bool ofState = false;
   // The sequence a generator's body yields (Generators.h). It is only for the
   // proof, so a write into it writes nothing that it is lent from.
   bool isSequence = false;
@@ -671,6 +674,14 @@ class Gen {
   bool isUnit(Type t) { return types_.isUnit(t); }
   bool isBool(Type t) { return t && t.isInteger(1); }
   TV unit() { return {Value(), unitType()}; }
+
+  // `v` as an argument: `()`, which has no value, is one that
+  // ScalarizeRecords drops from the call (#1831).
+  Value argument(const TV &v, const Node &n) {
+    if (v.value || !isUnit(v.type))
+      return v.value;
+    return create<ErasedOp>(loc(n), unitType());
+  }
 
   std::string typeName(Type t) { return sema::typeName(t); }
   // The functions whose instance buffers are added (ensureStaticParams).
@@ -1454,15 +1465,17 @@ class Gen {
     return b_.getDictionaryAttr(meta);
   }
 
-  // At a `yield` (#77): the value each local in scope holds. A value's own
-  // name does not say, since `let old = n in n <- n + 1` leaves it both.
+  // At a `yield` or a `wait` (#77): the value each local in scope holds. A
+  // value's own name does not say, since `let old = n in n <- n + 1` leaves it
+  // both.
   void debugYield(const Node &n) {
     if (!options_.debugNames || contract_ || ghost_)
       return;
     for (const auto &scope : scopes_)
       for (const auto &[name, x] : scope) {
         if (!x || x->isParam || x->spec || !x->value || !x->type ||
-            moved_.count(x) || holdsBuffer(x->type))
+            moved_.count(x) ||
+            (holdsBuffer(x->type) && !mlir::isa<ArrayType>(x->type)))
           continue;
         std::string shown = debugShown(name);
         if (shown.empty())
@@ -2072,6 +2085,7 @@ class Gen {
     b->entry = op.getResult();
     b->state = true;
     b->lenders.push_back(regionBinding("program"));
+    lendState(b);
     if (!assumeStateHeld(item, op.getResult(), t, !fresh))
       return false;
     if (decl.entryInvariant && !fresh) {
@@ -2706,6 +2720,7 @@ class Gen {
         continue;
       auto arr = mlir::dyn_cast<ArrayType>(b->type);
       if (after) {
+        forgetBorrowers(l, b, Type());
         auto h = create<contract::HavocOthersOp>(l, b->value, b->value, Value(),
                                                  Value(), Value(), Value());
         h->setAttr("pia.lent", b_.getUnitAttr());
@@ -2777,6 +2792,7 @@ class Gen {
       b->entry = op.getResult();
       b->state = true;
       b->lenders.push_back(regionBinding("program"));
+      lendState(b);
       if (!assumeStateHeld(item, op.getResult(), t, true))
         return false;
       if (f->invariant) {
@@ -2958,10 +2974,14 @@ class Gen {
     // its body justifies.
     if (boxOp(item).kind != BoxOp::None || generatorOf(item))
       fn->setAttr("pia.proxy", b_.getUnitAttr());
-    // An imported generator was proved by its own module.
-    else if ((hasFlag(item, "generator_body") ||
-              hasFlag(item, irgen::kFrameFunction)) &&
-             !hasFlag(item, "spec") && !fromModule(item).empty())
+    const bool suspends = hasFlag(item, kSuspends);
+    if (suspends)
+      fn->setAttr("pia.suspends", b_.getUnitAttr());
+    // An imported generator, or a function that suspends, was proved by its
+    // own module.
+    if ((suspends || hasFlag(item, "generator_body") ||
+         hasFlag(item, irgen::kFrameFunction)) &&
+        !hasFlag(item, "spec") && !fromModule(item).empty())
       fn->setAttr("pia.generic_imported", b_.getUnitAttr());
     // The sequence a generator yields, which only its proof has.
     if (llvm::StringRef(item.flags).contains("generator_body") &&
@@ -3089,6 +3109,7 @@ class Gen {
       if (p.isStatic) {
         b->state = true;
         b->lenders.push_back(regionBinding("program"));
+        lendState(b);
       }
       // A parameter of a type with regions, which names none, has one of
       // its own.
@@ -4140,7 +4161,10 @@ class Gen {
     for (size_t i : threaded(sig))
       rets.push_back(lookup(sig.params[i].name)->value);
     pushScope();
-    if (hasResult) bind("result", rets[0], result, false);
+    if (hasResult)
+      bind("result", rets[0], result, false);
+    else if (isUnit(result))
+      bind("result", Value(), result, false);
     // So does a result: the function proves its fields' refinements.
     if (hasResult && !refine(rets[0], result, true)) return;
     // And so does each out or inout parameter it hands back, or a body
@@ -5835,6 +5859,8 @@ class Gen {
       Value r = create<ArbitraryOp>(loc(item), sig.result).getResult();
       rets.push_back(r);
       bind("result", r, sig.result, false);
+    } else if (sig.result) {
+      bind("result", Value(), sig.result, false);
     }
     // A threaded parameter's final value is unknown but for the `ensures`.
     for (size_t i : threaded(sig)) {
@@ -12040,7 +12066,7 @@ class Gen {
                         cat("it cannot be passed to '", sig.name, "', whose '",
                             param.name, "' is not '@keeps'")))
         return std::nullopt;
-      operands.push_back(c->value);
+      operands.push_back(argument(*c, *args[i]));
     }
     Lenders lenders;
     // A result that mentions a region borrows what the arguments for that
@@ -12359,9 +12385,10 @@ class Gen {
         if (p.spec || !p.type || !mlir::isa<ArrayType, SliceType>(p.type) ||
             !mayWriteThrough(p))
           continue;
+        // What a state's own slices view is written too, not only the state.
         if (BindingPtr rb = rootOf(*args[i]))
-          forgetCallLoans(loc(n), rb, elementType(p.type), operands[i],
-                          rebound);
+          forgetCallLoans(loc(n), rb, rb->state ? Type() : elementType(p.type),
+                          operands[i], rebound);
       }
       for (size_t k = 0; k < through.size() && k < rebind.size(); ++k)
         if (rebind[k].b && rebind[k].path.empty() &&
@@ -19323,7 +19350,7 @@ class Gen {
         param.loc = d.loc;
         param.type = types_.resolve(*d.kids[1]);
         param.regions = regionsOfFlags(d.flags);
-        ok = ok && param.type && !types_.isUnit(param.type);
+        ok = ok && param.type;
         sig.params.push_back(std::move(param));
       }
       sig.result = types_.resolve(*cur);
@@ -19633,6 +19660,12 @@ class Gen {
     // clause on the function itself does (#1202).
     if (contract_)
       call->setAttr("pia.in_contract", b_.getUnitAttr());
+    if (llvm::StringRef(n.flags).contains(kWaitedCall)) {
+      call->setAttr("pia.waited", b_.getUnitAttr());
+      mlir::OpBuilder::InsertionGuard guard(b_);
+      b_.setInsertionPoint(call);
+      debugYield(n);
+    }
     if (!costs_.empty() && !contract_ && !ghost_ &&
         !countCall(n, sig, operands, call))
       return std::nullopt;
@@ -21057,6 +21090,10 @@ class Gen {
             lendElements(b, lendersOf(valueNode));
           rebound(b, valueNode);
           forgetViews(loc(n), {b}, at.getElementType(), b->value);
+          // The verifier sees the copy in a slice taken here, `xs.[..]`, but
+          // not in one that a call lent (#1921).
+          forgetBorrowers(loc(n), b, at.getElementType(), {b->value}, nullptr,
+                          false, b->value);
         }
         return unit();
       }
@@ -22523,6 +22560,9 @@ class Gen {
     llvm::StringRef flags = item.flags;
     if (flags.contains("generator_start"))
       return generatorBody(item.text);
+    // A task's functions say what they run: `task_next of:M.f`.
+    if (flags.contains("task_start") || flags.contains("task_next"))
+      return flags.split("of:").second.split(' ').first.str();
     if (flags.contains("generator_next"))
       return generatorBody(llvm::StringRef(item.text)
                                .drop_back(llvm::StringRef("'next").size())
@@ -22530,7 +22570,13 @@ class Gen {
     return std::nullopt;
   }
 
-  static std::string usesState(llvm::StringRef name, llvm::StringRef state) {
+  static std::string usesState(llvm::StringRef name, llvm::StringRef state,
+                               bool task) {
+    if (task)
+      return cat("'", name.split('(').first.str(),
+                 "' cannot be run as a task: it uses the module state '",
+                 state.str(),
+                 "', which other tasks may change between its steps");
     return cat("the generator '", name.str(), "' reads module state, '",
                state.str(),
                "', which may change between its steps; read what it needs "
@@ -22542,7 +22588,8 @@ class Gen {
   // generator's body once that is proved.
   R genGeneratorOp(const Node &body, const Node &item, const sema::FuncSig &sig,
                    Block *entry) {
-    bool start = llvm::StringRef(item.flags).contains("generator_start");
+    bool task = llvm::StringRef(item.flags).contains("task_");
+    bool start = llvm::StringRef(item.flags).contains("_start");
     Type frame = start ? sig.result : sig.params.front().type;
     llvm::SmallVector<Value> args(entry->getArguments().begin(),
                                   entry->getArguments().end());
@@ -22567,12 +22614,14 @@ class Gen {
       if (auto f = options_.footprints->footprint.find(runs);
           f != options_.footprints->footprint.end() && !f->second.empty()) {
         if (start)
-          fail(item, usesState(item.text, f->second.begin()->first));
+          fail(item, usesState(task ? runs : item.text,
+                               f->second.begin()->first, task));
         return std::nullopt;
       }
     auto op = create<GeneratorOp>(
         loc(body), mlir::TypeRange{frame}, b_.getStringAttr(runs),
-        start ? b_.getUnitAttr() : mlir::UnitAttr(), args);
+        start ? b_.getUnitAttr() : mlir::UnitAttr(),
+        task ? b_.getUnitAttr() : mlir::UnitAttr(), args);
     if (options_.debugNames)
       op->setAttr("pia.frame", mlir::TypeAttr::get(frame));
     if (start)
@@ -24038,7 +24087,43 @@ class Gen {
     return lookup(root->text);
   }
 
+  // What a state lends besides `program`: a loan of its own, so that a write
+  // of memory it holds is seen by each value read from it (#1920).
+  static void lendState(const BindingPtr &b) {
+    b->selfLoan = std::make_shared<Binding>();
+    b->selfLoan->name = "program";
+    b->selfLoan->region = b->selfLoan->ofState = true;
+    b->lenders.push_back(b->selfLoan);
+  }
+
+  // A part of a state, or of a copy of one, holds the state's slices however
+  // it is read, so it carries the state's loan.
   Lenders lendersOf(const Node &n) {
+    Lenders out = loansOf(n);
+    if (contract_ || ghost_)
+      return out;
+    const Node *root = &n;
+    while (true) {
+      const Node *whole = wholeOf(root);
+      if (whole->kind == NodeKind::Index && !whole->kids.empty())
+        whole = whole->kids[0].get();
+      if (whole == root)
+        break;
+      root = whole;
+    }
+    if (root->kind == NodeKind::Name)
+      if (BindingPtr b = lookup(root->text); b && !b->region) {
+        Lenders own = b->lenders;
+        if (b->selfLoan)
+          own.push_back(b->selfLoan);
+        for (const BindingPtr &x : own)
+          if (x->ofState)
+            addLenders(out, {x});
+      }
+    return out;
+  }
+
+  Lenders loansOf(const Node &n) {
     auto it = lent_.find(&n);
     if (it != lent_.end()) return it->second;
     // A name read without `genExpr`, such as the hidden scrutinee of
@@ -24730,15 +24815,15 @@ class Gen {
 
   // Whether `b` borrows, directly or through another borrower, from a
   // value whose storage a write through `b` could reach: not a region or
-  // an arena, whose loans are fresh memory.
+  // an arena, whose loans are fresh memory, unless the region is a state's.
   static bool lendsStorage(const BindingPtr &b) {
     std::vector<BindingPtr> work(b->lenders.begin(), b->lenders.end());
     std::set<Binding *> seen = {b.get()};
     while (!work.empty()) {
       BindingPtr x = work.back();
       work.pop_back();
-      if (!x || !seen.insert(x.get()).second || x->region || x->arena ||
-          x->kept)
+      if (!x || !seen.insert(x.get()).second || x->kept ||
+          (!x->ofState && (x->region || x->arena)))
         continue;
       return true;
     }
@@ -25313,7 +25398,7 @@ class Gen {
                    Value by, const std::set<Binding *> *rebound) {
     if (contract_ || ghost_ || !lender)
       return;
-    bool bytes = mlir::isa<SliceType>(lender->type);
+    bool bytes = mlir::isa_and_nonnull<SliceType>(lender->type);
     std::vector<LoanWork> work = {{lender, bytes, false}};
     std::set<Binding *> seen = {lender.get()};
     if (skip)
@@ -25503,8 +25588,13 @@ class Gen {
       // A read-only parameter lends its own slices only for what an
       // `inout` parameter may keep (#1456); writes through them are
       // checked as before.
-      if (!x || !seen.insert(x.get()).second || x->region || x->arena ||
-          x->selfLent || x->kept)
+      if (!x || !seen.insert(x.get()).second)
+        continue;
+      // What a state holds is one value wherever it is read, so a write
+      // through one read of it is seen by the others.
+      if (x->ofState && x->region)
+        forgetBorrowers(loc(at), x, elem, self, b.get(), false, by);
+      if (x->region || x->arena || x->selfLent || x->kept)
         continue;
       if (x->isParam && !writableValue(*x)) {
         fail(at, cat("'", b->name, "' is lent from '", x->name, "', which ",
@@ -34195,16 +34285,31 @@ std::optional<GeneratorFrames> frameSlots(const syntax::Node &programIn,
   }
   GeneratorFrames frames;
   for (const syntax::NodePtr &item : programIn.kids) {
-    if (!isGenerator(*item))
+    if (!isGenerator(*item) && !isTask(*item))
       continue;
-    const std::string proof = generatorBody(item->text);
+    const std::string proof =
+        isTask(*item) ? item->text : generatorBody(item->text);
     auto body = flat->lookupSymbol<mlir::func::FuncOp>(proof);
     if (!body)
       body =
           flat->lookupSymbol<mlir::func::FuncOp>(cat("definition of ", proof));
-    if (!body)
-      continue;
     std::optional<transforms::GeneratorError> error;
+    if (!body) {
+      // One proved at each instance has no body over its type parameters,
+      // whose names the slots of its frame need.
+      for (auto f : flat->getOps<mlir::func::FuncOp>())
+        if (f.getSymName().starts_with(cat(proof, "<")))
+          if (auto kept = transforms::generatorSlots(f, error);
+              !kept || !kept->empty()) {
+            diags.error(item->loc,
+                        cat("'", item->text,
+                            "' cannot be proved once for every type, so its "
+                            "frame cannot keep a local across a 'yield' yet; "
+                            "write it for one type"));
+            break;
+          }
+      continue;
+    }
     auto kept = transforms::generatorSlots(body, error);
     if (!kept) {
       syntax::SourceLoc at = item->loc;
@@ -34218,29 +34323,33 @@ std::optional<GeneratorFrames> frameSlots(const syntax::Node &programIn,
       diags.error(at, error->message);
       continue;
     }
-    for (Type t : *kept) {
+    auto spelled = [&](auto &&self, Type t) -> std::string {
+      if (auto a = mlir::dyn_cast<ArrayType>(t))
+        return cat("[", self(self, a.getElementType()), "; ", a.getLength(),
+                   "]");
       auto mark = llvm::find_if(marks, [&](auto &m) { return m.second == t; });
-      frames[item->text].push_back(mark != marks.end() ? mark->first
-                                                       : sema::typeName(t));
-    }
+      return mark != marks.end() ? mark->first : sema::typeName(t);
+    };
+    for (Type t : *kept)
+      frames[item->text].push_back(spelled(spelled, t));
   }
   if (diags.hasErrors())
     return std::nullopt;
   return frames;
 }
 
-// A program with stackless generators (#77, Generators.h). A first
+// A program with stackless generators and tasks (#77, Generators.h). A first
 // run, with frames that keep nothing, finds what each has to keep, and the
-// second declares a slot for each. A frame may keep another, as one that
-// walks another generator does, and is then as large as that one turned out
-// to be: so until no frame grows.
+// second declares a slot for each. A frame may keep another, as a task does
+// that spawned one there was no memory for, and is then as large as that one
+// turned out to be: so until no frame grows.
 mlir::OwningOpRef<mlir::ModuleOp>
 generateGenerators(const syntax::Node &programIn, std::string_view filename,
                    mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
                    const Options &options) {
   GeneratorFrames frames;
   size_t most = 1 + llvm::count_if(programIn.kids, [](const auto &item) {
-                  return isGenerator(*item);
+                  return isGenerator(*item) || isTask(*item);
                 });
   for (size_t run = 0;; ++run) {
     syntax::NodePtr program = syntax::clone(programIn);
@@ -34257,7 +34366,8 @@ generateGenerators(const syntax::Node &programIn, std::string_view filename,
       return module;
     if (run == most) {
       for (const syntax::NodePtr &item : programIn.kids)
-        if (isGenerator(*item) && (*now)[item->text] != frames[item->text]) {
+        if ((isGenerator(*item) || isTask(*item)) &&
+            (*now)[item->text] != frames[item->text]) {
           diags.error(item->loc,
                       cat("the frame of '", item->text,
                           "' would hold a frame of its own, so it has no size; "
@@ -34274,11 +34384,18 @@ mlir::OwningOpRef<mlir::ModuleOp>
 generateInherited(const syntax::Node &programIn, std::string_view filename,
                   mlir::MLIRContext &ctx, syntax::Diagnostics &diags,
                   const Options &options) {
+  if (mentionsSuspends(programIn)) {
+    syntax::NodePtr waiting = syntax::clone(programIn);
+    expandWaits(*waiting, diags);
+    if (diags.hasErrors())
+      return nullptr;
+    return generateInherited(*waiting, filename, ctx, diags, options);
+  }
   checkListedGenerators(programIn, diags);
   if (diags.hasErrors())
     return nullptr;
   if (llvm::any_of(programIn.kids, [](const syntax::NodePtr &item) {
-        return isGenerator(*item);
+        return isGenerator(*item) || isTask(*item);
       })) {
     return generateGenerators(programIn, filename, ctx, diags, options);
   }

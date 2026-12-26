@@ -35,6 +35,7 @@ py_test(
         "//examples/edges:edges.pia",
         "//examples/edges:edges_buggy.pia",
         "//tests/debug:odds.pia",
+        "//tests/debug:waits.pia",
         "//tests/debug:shapes.pia",
         "//tests/debug:smooth.pia",
         "//src/irgen:Target.pia",

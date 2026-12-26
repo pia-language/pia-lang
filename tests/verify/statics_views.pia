@@ -1,0 +1,49 @@
+(* A static's memory is one, however it is read: a write through one copy of
+   the record that holds it is seen by the slices read from it before, in the
+   same function, in one that is called, and in code nobody can name (#1920).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let back (x : u8) : unit @reenters ensures true = extern "c_back"
+let hold = let (r : region) => type { m : borrowed(r) mutable [u8] }
+let box = let (t : type) => type { v : t }
+let box.held (t : type) : mutable hold program = { m = [] }
+let put (r : region) (h : inout mutable hold r) (x : u8) : unit
+  requires len h.m > 0
+= h.m.[0] <- x
+let poke (x : u8) : unit
+= if len (box.held u8).m > 0 then
+    (let h : mutable = box.held u8 in put h x; box.held u8 <- h)
+let named (x : u8) : unit
+= let s = (box.held u8).m in
+  if len s > 0 then
+    (let a = s.[0] in
+     poke x;
+     assert (s.[0] = a))
+let here (x : u8) : unit
+= let s = (box.held u8).m in
+  if len s > 0 then
+    (let a = s.[0] in
+     let h : mutable = box.held u8 in
+     put h x;
+     box.held u8 <- h;
+     assert (s.[0] = a))
+let reentered (x : u8) : unit
+= let s = (box.held u8).m in
+  if len s > 0 then
+    (let a = s.[0] in
+     back x;
+     assert (s.[0] = a))
+(* What is read after the write is known. *)
+let again (x : u8) : unit
+= poke x;
+  let s = (box.held u8).m in
+  if len s > 0 then
+    (let a = s.[0] in
+     assert (s.[0] = a))
+
+(* CHECK: :21:6: failed: the assertion holds
+// CHECK: :29:6: failed: the assertion holds
+// CHECK: :35:6: failed: the assertion holds
+// CHECK: :42:6: proved: the assertion holds
+// CHECK: 3 failed, 0 skipped
+*)

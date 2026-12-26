@@ -51,7 +51,7 @@ Dean chose to keep both kinds (2026-12-06):
 | --- | --- | --- |
 | For | generators and `@suspends` functions whose suspensions are all `wait` and `yield` in their own body | green threads, and coroutines that suspend deep in their callees |
 | Lowering | a state machine with a frame of known size, which piac splits itself for generators ([ADR 0027's amendment](0027-coroutines-and-race-freedom.md#amendment-2026-12-25-a-generators-frame-is-a-plain-value)) | ordinary code, and the switch of section 5 |
-| Memory | for a generator, a plain value that never allocates (Dean, 2026-12-25); for a `@suspends` function, a lease from a `pool` of frames | a stack of the proved size, a lease from `Pia.Coro.stacks` |
+| Memory | for a generator, a plain value that never allocates (Dean, 2026-12-25); for a `@suspends` function, a plain value too, one frame for it and all it waits on, which only `spawn` puts in a block from a `pool` (Dean, 2026-12-25) | a stack of the proved size, a lease from `Pia.Coro.stacks` |
 | How suspension shows | the `@suspends` effect, which colours callers | a capability parameter: `yielder t` for a coroutine, `fibre` for a task |
 | Made by | calling the function; `spawn s f` when `f` is `@suspends` | `Pia.Coro.make f`; `spawn s f` when `f` takes a `fibre` |
 

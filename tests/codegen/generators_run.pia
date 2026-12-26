@@ -28,6 +28,8 @@ interface Runs @abi(c) = sig
     requires len xs = 64
   let zip_sum : (xs : [u32]) -> (ys : [u32]) -> u32
     requires len xs = len ys && len xs <= 1'000
+  let from_arrays : (n : u32) -> u32
+  let arrays_twice : (n : u32) -> u32
 end
 
 let pt = type { x : u32; w : f64; odd : bool }
@@ -228,6 +230,27 @@ let row_bytes (xs : [u8]) : u64
   for r in twice parts.[0 ..] xs do
     for i in 0 .. len r do t <- (t % 1'000) * 3 + r.[i] done
   done;
+  t
+
+(* Arrays of records and of arrays live in the frame between yields. *)
+let entry = type { a : u32; b : u16 }
+let recs (n : u32) : gen u32 ensures len result = 2
+= let buf : mutable [entry; 2] = [{ a = n; b = 1 }; { a = 7; b = 2 }] in
+  let nest : mutable [[u32; 2]; 2] = [[n; n]; [1; 2]] in
+  yield (buf.[0].a);
+  buf.[1].a <- n;
+  yield (buf.[1].a / 2 + nest.[1].[1])
+let from_arrays (n : u32) : u32
+= let t : mutable u32 = 0 in
+  for x in recs n do t <- (t % 1'000) * 3 + x % 1'000 done;
+  t
+(* A generator walked twice starts where it was both times: a step leaves the
+   arrays of the frame it was given alone. *)
+let arrays_twice (n : u32) : u32
+= let g = recs n in
+  let t : mutable u32 = 0 in
+  for x in g do t <- (t % 1'000) * 3 + x % 1'000 done;
+  for x in g do t <- (t % 1'000) * 3 + x % 1'000 done;
   t
 
 (* One that walks another: its frame keeps the other's, whatever that one

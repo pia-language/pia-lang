@@ -6628,8 +6628,9 @@ public:
     if (!callWrites(call, i))
       return false;
     mlir::func::FuncOp f = calleeOf(call);
-    if (f && f.getArgAttr(i, "pia.stores_nothing") &&
-        mlir::isa<SliceType>(call.getOperand(i).getType()))
+    // An array in a frame is the frame's own, a value that a step returns
+    // anew, so another name for it reads what it did too.
+    if (f && f.getArgAttr(i, "pia.stores_nothing"))
       return false;
     if (!f || call->hasAttr("pia.unsafe") || f.isExternal() ||
         f->hasAttr(PiaDialect::getImportAttrName()) ||

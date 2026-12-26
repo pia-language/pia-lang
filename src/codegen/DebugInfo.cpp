@@ -1,9 +1,11 @@
 #include "codegen/DebugInfo.h"
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "dialect/PiaDialect.h"
@@ -18,6 +20,7 @@
 #include "mlir/Pass/PassManager.h"
 #include "sema/Sema.h"
 #include "support/Cat.h"
+#include "transforms/WaitLoc.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/BinaryFormat/Dwarf.h"
 #include "llvm/IR/DebugInfoMetadata.h"
@@ -55,6 +58,8 @@ mlir::FileLineColLoc fileLoc(mlir::Location loc) {
     return fileLoc(n.getChildLoc());
   if (auto o = mlir::dyn_cast<mlir::OpaqueLoc>(loc))
     return fileLoc(o.getFallbackLocation());
+  if (transforms::WaitedAt w = transforms::waitedAt(loc))
+    return fileLoc(w.own);
   if (auto c = mlir::dyn_cast<mlir::CallSiteLoc>(loc))
     return fileLoc(c.getCaller());
   if (auto fused = mlir::dyn_cast<mlir::FusedLoc>(loc))
@@ -82,10 +87,21 @@ struct Local {
   llvm::StringRef root, path;
   mlir::Type type;
   mlir::DictionaryAttr meta;
+  // For a local of a waited function, the function and the wait it is at.
+  mlir::Attribute function;
+  mlir::LocationAttr wait;
 };
 
 llvm::SmallVector<Local> localsOf(mlir::Location loc) {
   llvm::SmallVector<Local> out;
+  if (transforms::WaitedAt w = transforms::waitedAt(loc)) {
+    out = localsOf(w.own);
+    for (Local &l : out) {
+      l.function = w.function;
+      l.wait = w.wait;
+    }
+    return out;
+  }
   loc->walk([&](mlir::Location l) {
     auto n = mlir::dyn_cast<mlir::NameLoc>(l);
     if (!n)
@@ -98,7 +114,7 @@ llvm::SmallVector<Local> localsOf(mlir::Location loc) {
         meta ? meta.getAs<mlir::TypeAttr>("type") : mlir::TypeAttr();
     if (type) {
       auto [root, path] = n.getName().getValue().split('.');
-      out.push_back({root, path, type.getValue(), meta});
+      out.push_back({root, path, type.getValue(), meta, {}, {}});
     }
     return mlir::WalkResult::skip();
   });
@@ -378,6 +394,11 @@ private:
   //
   //   { state; item; params { n; .. }; locals { line_5 { i; .. }; .. } }
   //
+  // A task's holds what it returned as `value`, and its state names its
+  // chain of waits: `line_9_next_4` is stopped at line 4 of `next`, which
+  // line 9 waits on, and its locals are a struct for each function of the
+  // chain, by its name.
+  //
   // `state` is an enumeration, `ended` or the line of the `yield` the
   // generator is stopped at. `locals` is a union with a struct for each
   // `yield` that has locals to resume with, by the same name, since a slot
@@ -390,17 +411,21 @@ private:
     // `gen'state`, `gen'item`, a `gen'n` for each parameter, and the slots,
     // `gen'slot0` and on, which come last.
     std::vector<Part> parts, params;
+    // A task that returns nothing holds no value.
+    auto returned = info.getAs<mlir::IntegerAttr>("task");
+    const size_t fixed = returned && returned.getInt() == 0 ? 1 : 2;
     llvm::SmallVector<uint64_t> slots;
     for (mlir::LLVM::DINodeAttr field : fields) {
       auto d = mlir::cast<mlir::LLVM::DIDerivedTypeAttr>(field);
       Part p;
       llvm::StringRef n = d.getName().getValue();
-      n.consume_front("gen'");
+      if (!n.consume_front("gen'"))
+        n.consume_front("task'");
       p.name = n.str();
       p.type = d.getBaseType();
       p.size = d.getSizeInBits();
       p.offset = d.getOffsetInBits();
-      if (parts.size() < 2)
+      if (parts.size() < fixed)
         parts.push_back(std::move(p));
       else if (p.name == cat("slot", slots.size()))
         slots.push_back(p.offset);
@@ -416,44 +441,81 @@ private:
           /*isUnsigned=*/true));
     };
     state("ended", 0);
+    if (info.get("task"))
+      state("not_started", 0xffffffff);
     std::set<std::string> taken;
     for (auto [k, a] : llvm::enumerate(info.getAs<mlir::ArrayAttr>("yields"))) {
       auto yield = mlir::cast<mlir::DictionaryAttr>(a);
-      mlir::FileLineColLoc at = fileLoc(yield.getAs<mlir::LocationAttr>("at"));
-      std::string place = cat("line_", at ? at.getLine() : 0);
+      mlir::Location stop = yield.getAs<mlir::LocationAttr>("at");
+      mlir::FileLineColLoc at = fileLoc(stop);
+      std::string place = std::to_string(at ? at.getLine() : 0);
+      for (mlir::Location l = stop;;) {
+        transforms::WaitedAt w = transforms::waitedAt(l);
+        if (!w)
+          break;
+        l = w.wait;
+        mlir::FileLineColLoc from = fileLoc(l);
+        place = cat(from ? from.getLine() : 0, "_", w.name(), "_", place);
+      }
+      place = cat("line_", place);
       if (taken.count(place))
         place = cat(place, "_col_", at ? at.getColumn() : 0);
       if (taken.count(place))
         place = cat(place, "_", k + 1);
       taken.insert(place);
       state(place, k + 1);
-      // Each local's scalars, by its name.
+      // Each local's scalars, by its name, with the wait it is at.
       struct Held {
         Local local;
         std::map<std::string, uint64_t> at;
       };
-      llvm::MapVector<llvm::StringRef, Held> held;
+      llvm::MapVector<std::pair<mlir::Attribute, llvm::StringRef>, Held> held;
       auto used = yield.getAs<mlir::DenseI64ArrayAttr>("slots").asArrayRef();
       for (auto [slot, l] :
            llvm::zip(used, yield.getAs<mlir::ArrayAttr>("locals")))
         for (const Local &local :
              localsOf(mlir::Location(mlir::cast<mlir::LocationAttr>(l))))
           if (size_t(slot) < slots.size()) {
-            Held &h = held[local.root];
+            Held &h = held[{waitOf(local), local.root}];
             h.local = local;
             h.at[local.path.str()] = slots[slot];
           }
-      std::vector<Part> here;
-      for (auto &[root, h] : held) {
-        Types types(ctx_, h.local.meta.getAs<mlir::DictionaryAttr>("cases"),
-                    ptrBits_, boxes_, frames_);
-        if (std::optional<Part> p =
-                types.kept(root, h.local.type, "", h.at, cat(name, ".", place)))
-          here.push_back(std::move(*p));
+      // What each function in the chain of waits keeps, the task's own
+      // first, as a debugger lists a stack from its entry.
+      std::vector<Part> chain;
+      const bool waits = bool(transforms::waitedAt(stop));
+      for (mlir::Location l = stop;;) {
+        transforms::WaitedAt w = transforms::waitedAt(l);
+        std::string function =
+            w ? w.name().str() : name.substr(0, name.rfind('\''));
+        std::string within = cat(name, ".", place);
+        if (waits)
+          within = cat(within, ".", function);
+        std::vector<Part> here;
+        for (auto &[key, h] : held) {
+          if (key.first != (w ? mlir::Attribute(mlir::LocationAttr(w.wait))
+                              : mlir::Attribute()))
+            continue;
+          Types types(ctx_, h.local.meta.getAs<mlir::DictionaryAttr>("cases"),
+                      ptrBits_, boxes_, frames_);
+          if (std::optional<Part> p =
+                  types.kept(key.second, h.local.type, "", h.at, within))
+            here.push_back(std::move(*p));
+        }
+        if (!here.empty())
+          chain.insert(chain.begin(),
+                       together(structure, waits ? function : place, within,
+                                std::move(here), slots.front()));
+        if (!w)
+          break;
+        l = w.wait;
       }
-      if (!here.empty())
-        places.push_back(together(structure, place, cat(name, ".", place),
-                                  std::move(here), slots.front()));
+      // A slot may hold a local of two of them, such as an argument.
+      if (waits && !chain.empty())
+        places.push_back(together(llvm::dwarf::DW_TAG_union_type, place,
+                                  cat(name, ".", place), std::move(chain)));
+      else if (!chain.empty())
+        places.push_back(std::move(chain.front()));
     }
     parts[0].type =
         composite(llvm::dwarf::DW_TAG_enumeration_type, cat(name, ".state"),
@@ -471,6 +533,11 @@ private:
     return composite(structure, name, {}, bits, members);
   }
 
+  // The wait whose function `l` is a local of, or null.
+  static mlir::Attribute waitOf(const Local &l) {
+    return l.wait ? mlir::Attribute(l.wait) : mlir::Attribute();
+  }
+
   // The local or field `name` of type `t`, whose scalars are where `at`
   // says, by their paths in the local: a frame has a slot for each scalar
   // field of a record, wherever there was room. None when it keeps no part
@@ -485,7 +552,8 @@ private:
     if (!r) {
       auto it = at.find(path);
       Layout l = it == at.end() ? Layout() : get(t);
-      if (!l.scalar())
+      // An array is a pointer to its elements, as a record's array field is.
+      if (!l.scalar() && !(l.array && l.pieces.size() == 1))
         return std::nullopt;
       return Part{name.str(), l.type, l.size, it->second, {}};
     }
@@ -748,8 +816,12 @@ std::vector<Set> setsOf(mlir::Location loc) {
       return mlir::WalkResult::advance();
     for (auto d : list.getAsRange<mlir::DictionaryAttr>()) {
       auto meta = d.getAs<mlir::DictionaryAttr>("meta");
-      out.push_back({{d.getAs<mlir::StringAttr>("name").getValue(), "",
-                      meta.getAs<mlir::TypeAttr>("type").getValue(), meta},
+      out.push_back({{d.getAs<mlir::StringAttr>("name").getValue(),
+                      "",
+                      meta.getAs<mlir::TypeAttr>("type").getValue(),
+                      meta,
+                      {},
+                      {}},
                      d.getAs<mlir::FileLineColLoc>("from"),
                      d.getAs<mlir::FileLineColLoc>("to"),
                      d.contains("kills"),
@@ -823,9 +895,10 @@ mlir::TypedAttr constantOf(mlir::Attribute value, mlir::Type t) {
 // slot that every value of it is stored to, laid out as its DWARF type is,
 // and described by `llvm.intr.dbg.declare`, so it can be read anywhere in
 // its function.
-void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
-                  mlir::LLVM::DIFileAttr file, bool optimised,
-                  llvm::ArrayRef<Set> sets) {
+void addVariables(
+    mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
+    mlir::LLVM::DIFileAttr file, bool optimised, llvm::ArrayRef<Set> sets,
+    llvm::function_ref<mlir::LLVM::DISubprogramAttr(mlir::Attribute)> waited) {
   mlir::MLIRContext *ctx = f.getContext();
   auto ptrType = mlir::LLVM::LLVMPointerType::get(ctx);
   uint64_t ptrBits = mlir::DataLayout::closest(f).getTypeSizeInBits(ptrType);
@@ -845,9 +918,10 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
     unsigned line = 0, arg = 0;
     mlir::LLVM::DIFileAttr file;
     std::vector<Def> defs;
+    mlir::Attribute function; // the waited function it is a local of, if any
   };
   std::vector<Var> vars;
-  std::map<std::pair<std::string, const void *>, size_t> byKey;
+  std::map<std::tuple<std::string, const void *, const void *>, size_t> byKey;
   auto module = f->getParentOfType<mlir::ModuleOp>();
   auto boxes =
       module ? module->getAttrOfType<mlir::DictionaryAttr>("pia.debug_boxes")
@@ -859,8 +933,10 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
   // The variable a local names, or `none` for one whose type the debugger
   // is not told of yet.
   auto varOf = [&](const Local &local) -> size_t {
-    auto key =
-        std::make_pair(local.root.str(), local.type.getAsOpaquePointer());
+    auto key = std::make_tuple(
+        local.root.str(), local.type.getAsOpaquePointer(),
+        local.wait ? mlir::Attribute(local.wait).getAsOpaquePointer()
+                   : nullptr);
     auto [it, fresh] = byKey.emplace(key, vars.size());
     if (fresh) {
       Types types(ctx, local.meta.getAs<mlir::DictionaryAttr>("cases"), ptrBits,
@@ -869,7 +945,15 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
       auto r = mlir::dyn_cast<pia::RecordType>(local.type);
       Layout layout = lanes && r ? types.vector(r, lanes.getValue())
                                  : types.get(local.type);
-      vars.push_back({local.root.str(), std::move(layout), 0, 0, file, {}});
+      vars.push_back({local.root.str(),
+                      std::move(layout),
+                      0,
+                      0,
+                      file,
+                      {},
+                      local.function});
+      if (auto arg = local.meta.getAs<mlir::IntegerAttr>("arg"))
+        vars.back().arg = unsigned(arg.getInt());
     }
     return vars[it->second].layout.type ? it->second : none;
   };
@@ -884,12 +968,32 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
     const Piece &p = vars[v].layout.pieces[i];
     return p.llvm ? value.getType() == p.llvm : isDescriptor(value.getType());
   };
+  // Whether `value` is a loop's counter, kept as an index wider than piece
+  // `i`, whose low bits it is.
+  auto isWider = [&](mlir::Value value, size_t v, size_t i) {
+    auto have = mlir::dyn_cast<mlir::IntegerType>(value.getType());
+    auto want = mlir::dyn_cast_or_null<mlir::IntegerType>(
+        vars[v].layout.pieces[i].llvm);
+    return have && want && have.getWidth() > want.getWidth();
+  };
   auto note = [&](size_t v, mlir::Location at, unsigned arg) {
     Var &var = vars[v];
     if (arg)
       var.arg = var.arg ? std::min(var.arg, arg) : arg;
-    // The variable is declared where its first value is.
-    if (mlir::FileLineColLoc where = fileLoc(at))
+    // The variable is declared where its first value is, wherever codegen
+    // moved its storage to (`atStart` in Codegen.cpp).
+    mlir::Location first = at;
+    at->walk([&](mlir::Location l) {
+      auto f = mlir::dyn_cast<mlir::FusedLoc>(l);
+      auto meta =
+          f ? mlir::dyn_cast_or_null<mlir::DictionaryAttr>(f.getMetadata())
+            : mlir::DictionaryAttr();
+      if (auto declared =
+              meta ? meta.getAs<mlir::LocationAttr>("declared") : nullptr)
+        first = mlir::Location(declared);
+      return mlir::WalkResult::advance();
+    });
+    if (mlir::FileLineColLoc where = fileLoc(first))
       if (var.line == 0 || where.getLine() < var.line) {
         var.line = where.getLine();
         var.file = diFile(ctx, where.getFilename().getValue());
@@ -969,7 +1073,8 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
             continue;
           note(v, op.getLoc(), 0);
           for (auto [i, value] : llvm::zip(held, here.getValues()))
-            if (mlir::Value low = lowered(value); fits(v, i, low))
+            if (mlir::Value low = lowered(value);
+                fits(v, i, low) || isWider(low, v, i))
               vars[v].defs.push_back({i, {low}, op.getLoc(), &op});
         }
         continue;
@@ -1077,7 +1182,8 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
     // An array is its elements, in memory where its data pointer points.
     bool array = bool(layout.array);
     auto info = mlir::LLVM::DILocalVariableAttr::get(
-        ctx, sub, mlir::StringAttr::get(ctx, v.name), v.file, v.line, v.arg,
+        ctx, v.function ? waited(v.function) : sub,
+        mlir::StringAttr::get(ctx, v.name), v.file, v.line, v.arg,
         /*alignInBits=*/0, array ? layout.array : layout.type,
         mlir::LLVM::DIFlags::Zero);
     // The part of the variable at `offset`: all of it, or a fragment.
@@ -1167,8 +1273,8 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
     auto slot = mlir::LLVM::AllocaOp::create(
         b, prologue, ptrType, slotType, one,
         layout.scalar() ? 0 : unsigned(layout.align / 8));
-    mlir::LLVM::DbgDeclareOp::create(b, declared, slot, info,
-                                     array ? deref : whole);
+    mlir::LLVM::DbgDeclareOp::create(b, v.function ? v.defs[0].at : declared,
+                                     slot, info, array ? deref : whole);
     for (const Def &d : v.defs) {
       const Piece &p = layout.pieces[d.piece];
       at(d);
@@ -1187,7 +1293,10 @@ void addVariables(mlir::LLVM::LLVMFuncOp f, mlir::LLVM::DISubprogramAttr sub,
             llvm::ArrayRef<mlir::LLVM::GEPArg>{int32_t(offset / 8)});
       };
       if (p.llvm) {
-        mlir::LLVM::StoreOp::create(b, loc, d.values[0], addr(p.offset));
+        mlir::Value value = d.values[0];
+        if (value.getType() != p.llvm)
+          value = mlir::LLVM::TruncOp::create(b, loc, p.llvm, value);
+        mlir::LLVM::StoreOp::create(b, loc, value, addr(p.offset));
         continue;
       }
       mlir::Value aligned, offset, len;
@@ -1462,6 +1571,42 @@ void addDebugScopes(mlir::ModuleOp module, bool optimised) {
 
   auto noType =
       mlir::LLVM::DISubroutineTypeAttr::get(ctx, llvm::dwarf::DW_CC_normal, {});
+  auto flagsOf = [&](bool local) {
+    auto flags = mlir::LLVM::DISubprogramFlags::Definition;
+    if (optimised)
+      flags = flags | mlir::LLVM::DISubprogramFlags::Optimized;
+    if (local)
+      flags = flags | mlir::LLVM::DISubprogramFlags::LocalToUnit;
+    return flags;
+  };
+  // A function that is waited on has no code of its own, only copies of it
+  // in the tasks that wait on it: to a debugger, inlined calls (#77).
+  llvm::DenseMap<mlir::Attribute, mlir::LLVM::DISubprogramAttr> waitedOn;
+  auto waited = [&](mlir::Attribute function) {
+    mlir::LLVM::DISubprogramAttr &sub = waitedOn[function];
+    if (sub)
+      return sub;
+    auto d = mlir::cast<mlir::DictionaryAttr>(function);
+    mlir::FileLineColLoc at = fileLoc(d.getAs<mlir::LocationAttr>("at"));
+    unsigned line = at ? at.getLine() : 0;
+    sub = mlir::LLVM::DISubprogramAttr::get(
+        ctx, mlir::DistinctAttr::create(mlir::UnitAttr::get(ctx)), unit, file,
+        d.getAs<mlir::StringAttr>("wait"), mlir::StringAttr(),
+        at ? diFile(ctx, at.getFilename().getValue()) : file, line, line,
+        flagsOf(true), noType, /*retainedNodes=*/{}, /*annotations=*/{});
+    return sub;
+  };
+  // An index a `pia.debug_local` names is an integer by now, behind a cast.
+  module.walk([](pia::DebugLocalOp op) {
+    for (mlir::OpOperand &o : op->getOpOperands())
+      if (auto cast = o.get().getDefiningOp<mlir::UnrealizedConversionCastOp>();
+          cast && cast.getNumOperands() == 1) {
+        o.set(cast.getOperand(0));
+        if (cast->use_empty())
+          cast.erase();
+      }
+  });
+  std::vector<std::pair<mlir::Operation *, mlir::Location>> inWaits;
   for (auto f : module.getOps<mlir::LLVM::LLVMFuncOp>()) {
     if (f.isExternal())
       continue;
@@ -1473,12 +1618,8 @@ void addDebugScopes(mlir::ModuleOp module, bool optimised) {
     unsigned line = at ? at.getLine() : 0;
     llvm::StringRef symbol = f.getSymName();
     llvm::StringRef name = piaName(symbol);
-    auto flags = mlir::LLVM::DISubprogramFlags::Definition;
-    if (optimised)
-      flags = flags | mlir::LLVM::DISubprogramFlags::Optimized;
-    if (f.getLinkage() == mlir::LLVM::Linkage::Internal ||
-        f.getLinkage() == mlir::LLVM::Linkage::Private)
-      flags = flags | mlir::LLVM::DISubprogramFlags::LocalToUnit;
+    auto flags = flagsOf(f.getLinkage() == mlir::LLVM::Linkage::Internal ||
+                         f.getLinkage() == mlir::LLVM::Linkage::Private);
     auto sub = mlir::LLVM::DISubprogramAttr::get(
         ctx, mlir::DistinctAttr::create(mlir::UnitAttr::get(ctx)), unit, file,
         mlir::StringAttr::get(ctx, name),
@@ -1490,7 +1631,7 @@ void addDebugScopes(mlir::ModuleOp module, bool optimised) {
     f->setLoc(mlir::FusedLoc::get(
         ctx, {sets.empty() ? f.getLoc() : mlir::Location(fileLoc(f.getLoc()))},
         sub));
-    addVariables(f, sub, file, optimised, sets);
+    addVariables(f, sub, file, optimised, sets, waited);
     // They have said what they had to.
     f.walk([](pia::DebugLocalOp op) {
       llvm::SmallVector<mlir::Value> held(op.getValues());
@@ -1499,6 +1640,28 @@ void addDebugScopes(mlir::ModuleOp module, bool optimised) {
         if (auto cast = v.getDefiningOp<mlir::UnrealizedConversionCastOp>();
             cast && cast->use_empty())
           cast.erase();
+    });
+    auto in = [&](mlir::LLVM::DISubprogramAttr scope,
+                  mlir::Location l) -> mlir::Location {
+      mlir::FileLineColLoc at = fileLoc(l);
+      if (!at)
+        at = mlir::FileLineColLoc::get(ctx, "<unknown>", 0, 0);
+      mlir::Attribute s = scope;
+      auto from = diFile(ctx, at.getFilename().getValue());
+      if (scope.getFile() != from)
+        s = mlir::LLVM::DILexicalBlockFileAttr::get(ctx, scope, from, 0);
+      return mlir::FusedLoc::get(ctx, {at}, s);
+    };
+    std::function<mlir::Location(mlir::Location)> scoped =
+        [&](mlir::Location l) -> mlir::Location {
+      if (transforms::WaitedAt w = transforms::waitedAt(l))
+        return mlir::CallSiteLoc::get(in(waited(w.function), w.own),
+                                      scoped(w.wait));
+      return in(sub, l);
+    };
+    f.walk([&](mlir::Operation *op) {
+      if (transforms::waitedAt(op->getLoc()))
+        inWaits.emplace_back(op, scoped(op->getLoc()));
     });
   }
   // MLIR's own pass scopes what is left: an op from another file (a
@@ -1509,6 +1672,9 @@ void addDebugScopes(mlir::ModuleOp module, bool optimised) {
   options.emissionKind = mlir::LLVM::DIEmissionKind::Full;
   pm.addPass(mlir::LLVM::createDIScopeForLLVMFuncOpPass(options));
   (void)pm.run(module);
+  // The pass knows no function for a call site, and gives it this one's.
+  for (auto &[op, loc] : inWaits)
+    op->setLoc(loc);
 }
 
 // A call is several nodes to SelectionDAG, all with the call's place in the

@@ -125,6 +125,21 @@ void findSources(const CarryingLoop &loop, Value v, llvm::DenseSet<Value> &seen,
   out.made = true;
 }
 
+// Whether a value at `l` is a local, which `-g` says with its name and type
+// (`debugName` in src/irgen/IRGen.cpp).
+bool isLocal(mlir::Location l) {
+  bool found = false;
+  l->walk([&](mlir::Location at) {
+    if (auto named = mlir::dyn_cast<mlir::NameLoc>(at))
+      if (auto f = mlir::dyn_cast<mlir::FusedLoc>(named.getChildLoc()))
+        if (auto meta =
+                mlir::dyn_cast_or_null<mlir::DictionaryAttr>(f.getMetadata()))
+          found |= bool(meta.get("type"));
+    return found ? mlir::WalkResult::interrupt() : mlir::WalkResult::advance();
+  });
+  return found;
+}
+
 // Gives each array the loop carries, and a step replaces, storage of its
 // own outside the loop.
 void giveStorage(mlir::Operation *op) {
@@ -174,6 +189,9 @@ void giveStorage(mlir::Operation *op) {
     Value init = loop.inits[i]->get();
     Value storage = make<RegionOp>(before, loc, init.getType());
     make<CopyOp>(before, loc, init, storage);
+    // With -g the storage is the local the loop carries, from here on.
+    if (mlir::Location local = loop.args[i].getLoc(); isLocal(local))
+      make<DebugLocalOp>(before, local, mlir::ValueRange{storage});
     loop.inits[i]->set(storage);
     if (values[i] != loop.args[i])
       make<CopyOp>(end, loc, values[i], storage);

@@ -1,0 +1,227 @@
+(* Functions that suspend, compiled and run against plain C (#77): each stops
+   where it waits on `pause`, however deep, and whatever runs the task
+   resumes it. *)
+module Waits : Runs
+
+(* What waits_run_test.c calls, by its C names. *)
+interface Runs @abi(c) = sig
+  let ran : (n : u32) -> u32
+    requires n < 100
+    ensures result = n + 1
+  let summed : (n : u32) -> u32
+    requires n <= 50
+  let stops : (n : u32) -> u64
+    requires n <= 50
+  let branch : (n : u32) -> u64
+    requires n <= 50
+  let table : (n : u32) -> (m : u32) -> u64
+    requires n <= 20 && m <= 20
+  let climb : (n : u32) -> u64
+    requires n <= 50
+  let told : (n : u32) -> u64
+    requires n <= 50
+  let turns : (n : u32) -> (m : u32) -> u64
+    requires n <= 50 && m <= 50
+  let filled : (n : u32) -> u32
+    requires n < 100
+  let swapped : (n : u32) -> u32
+    requires n < 100
+end
+
+let meta Task (t : type) (r : type) : concept = sig
+  let spec ok : (it : t) -> bool
+  let spec ended : (it : t) -> bool
+  let spec left : (it : t) -> usize
+  let spec promised : (it : t) -> (v : r) -> bool
+  let spec same_task : (it : t) -> (was : t) -> bool
+  let is_done : (it : t) -> bool
+    ensures result = ended it
+  let resume : (it : inout mutable t) -> unit
+    requires ok it && ended it = false
+    ensures ok it && same_task it (old it)
+    ensures left it < old (left it)
+  let outcome : (it : moved t) -> r
+    requires ok it && ended it
+    ensures promised it result
+  let lemma same (a : t) ensures same_task a a
+  let lemma chain (a : t) (b : t) (c : t)
+    requires same_task a b && same_task b c
+    ensures same_task a c
+  let lemma keeps (a : t) (b : t) (v : r)
+    requires same_task a b
+    ensures promised a v = promised b v
+end
+
+let pause () : unit @suspends ensures true = extern "pia_task_pause"
+
+let run (t : type) (r : type where Task t r) (first : moved t) : r
+  requires ok first
+  ensures promised first result
+= let it : mutable t = first in
+  while is_done it = false
+    invariant ok it && same_task it first
+    decreases left it
+  do resume it done;
+  outcome it
+
+let next (n : u32) : u32 @suspends
+  requires n < 100
+  ensures result = n + 1
+= wait pause; let m = n + 1 in wait pause; m
+
+(* Stops twice for each number, two functions deep. *)
+let sum_to (n : u32) : u32 @suspends
+  requires n <= 50
+= let s : mutable u32 = 0 in
+  for i in 0 .. n
+    invariant s <= 100 * i
+  do s <- s + wait (next i) done;
+  s
+
+(* Waits on one side of a branch only, so it may end without stopping. *)
+let some_wait (n : u32) : u32 @suspends
+  requires n <= 50
+  ensures result <= 52
+= let r : mutable u32 = n in
+  if n % 2 = 1 then (
+    r <- wait (next n);
+    if r % 4 = 2 then r <- wait (next r)
+  );
+  r
+
+(* Two loops deep, with a value kept across each stop of the inner one. *)
+let rows (n : u32) (m : u32) : u32 @suspends
+  requires n <= 20 && m <= 20
+= let s : mutable u32 = 0 in
+  for i in 0 .. n
+    invariant s <= 1'040 * i
+  do
+    let before = s in
+    for j in 0 .. m
+      invariant s <= before + 52 * j
+    do s <- s + wait (some_wait j) done
+  done;
+  s
+
+(* The condition of a loop waits. *)
+let climb_to (n : u32) : u32 @suspends
+  requires n <= 50
+= let k : mutable u32 = 0 in
+  while wait (next k) < n
+    invariant k <= n
+    decreases n - k
+  do k <- k + 1 done;
+  k
+
+(* Returns nothing, and tells C where it is after each stop. *)
+let tell (k : u32) : unit ensures true = extern "tell"
+
+let say (n : u32) : unit @suspends
+  requires n <= 50
+= for i in 0 .. n
+  do
+    wait pause;
+    tell i
+  done;
+  tell 1'000
+
+let say_twice (n : u32) : unit @suspends
+  requires n <= 50
+= wait (say n);
+  wait (say (n / 2))
+
+(* How often a task that returns nothing was resumed. *)
+let finished (t : type where Task t unit) (first : moved t) : u64
+  requires ok first
+= let it : mutable t = first in
+  let count : mutable u64 = 0 in
+  while is_done it = false
+    invariant ok it
+    decreases left it
+  do
+    count <- count +| 1;
+    resume it
+  done;
+  outcome it;
+  count
+
+(* A thousand times what the task ends with, and how often it was resumed. *)
+let counted (t : type where Task t u32) (first : moved t) : u64
+  requires ok first
+= let it : mutable t = first in
+  let count : mutable u64 = 0 in
+  while is_done it = false
+    invariant ok it
+    decreases left it
+  do
+    count <- count +| 1;
+    resume it
+  done;
+  let v : u64 = outcome it in
+  v * 1'000 +| count
+
+(* Runs two tasks turn about, and says how many turns that took beside what
+   they ended with. *)
+let both (t : type) (u : type where Task t u32 && Task u u32) (first : moved t) (second : moved u) : u64
+  requires ok first && ok second
+= let a : mutable t = first in
+  let b : mutable u = second in
+  let count : mutable u64 = 0 in
+  while is_done a = false || is_done b = false
+    invariant ok a && ok b
+    decreases left a + left b
+  do
+    count <- count +| 1;
+    (if is_done a then () else resume a);
+    (if is_done b then () else resume b)
+  done;
+  let x = outcome a in
+  let y = outcome b in
+  let ends : u64 = x in
+  let more : u64 = y in
+  count +| ends +| more
+
+let ran (n : u32) : u32 = run (next n)
+let summed (n : u32) : u32 = run (sum_to n)
+let stops (n : u32) : u64 = counted (sum_to n)
+let branch (n : u32) : u64 = counted (some_wait n)
+let table (n : u32) (m : u32) : u64 = counted (rows n m)
+let climb (n : u32) : u64 = counted (climb_to n)
+let turns (n : u32) (m : u32) : u64 = both (sum_to n) (sum_to m)
+let told (n : u32) : u64 = finished (say_twice n)
+
+(* An array lives in the frame while its function is stopped. *)
+let fill (n : u32) : u32 @suspends
+  requires n < 100
+= let buf : mutable [u32; 4] = [0; 0; 0; 0] in
+  buf.[1] <- n;
+  wait pause;
+  buf.[2] <- n + 1;
+  for i in 0 .. 4 do buf.[i] <- buf.[i] / 2 + 10; wait pause done;
+  buf.[1] +| buf.[2] +| buf.[0]
+
+(* Two arrays that a loop writes across its stops, then one more once the
+   first is done with. *)
+let two (n : u32) : u32 @suspends
+  requires n < 100
+= let a : mutable [u32; 4] = [1; 2; 3; 4] in
+  let b : mutable [u32; 4] = [5; 6; 7; 8] in
+  a.[0] <- n;
+  wait pause;
+  b.[0] <- a.[0] +| 1;
+  let x = a.[3] in
+  for i in 0 .. n do
+     let t = b.[1] in
+     b.[1] <- a.[1] / 2 + 3; a.[1] <- t; 
+     wait pause;
+     a.[2] <- (i + 7) % 100
+  done;
+  wait pause;
+  let c : mutable [u32; 4] = [0; 0; 0; 9] in
+  wait pause;
+  c.[1] <- b.[1];
+  wait pause;
+  c.[3] +| c.[1] +| b.[0] +| x +| b.[3]
+
+let filled (n : u32) : u32 = run (fill n)
+let swapped (n : u32) : u32 = run (two n)

@@ -15,6 +15,8 @@
 # (src/runtime/async/BUILD.bazel).
 # odds.pia and frame.pia stop where a generator is walked, and read what is
 # in its frame and on no stack: the line it is stopped at and its locals.
+# waits.pia does the same for a task and its chain of waits, and held.pia
+# for arrays that a frame or a loop keeps.
 #
 #   tests/debug/debugger_test.sh <piac> <libmlir_async_runtime.{so,dylib}>
 set -eu
@@ -40,6 +42,7 @@ fi
 cp "$here/lines.pia" "$here/lines_main.c" "$here/types.pia" "$here/types_main.c" \
   "$here/simd.pia" "$here/simd_main.c" "$here/box.pia" "$here/box_main.c" \
   "$here/shapes.pia" "$here/smooth.pia" "$here/odds.pia" "$here/frame.pia" \
+  "$here/waits.pia" "$here/held.pia" \
   "$here/places.pia" "$here/assigned.pia" "$here/assigned.c" .
 "$piac" --emit=obj -g -O0 --no-lint -o lines.o lines.pia
 cc -g -O0 -o lines lines_main.c lines.o
@@ -376,6 +379,77 @@ fi
 cat frame.txt
 while IFS= read -r line; do
   grep -Eq -- "$line" frame.txt || { echo "FAIL: frame.pia: no line matching '$line'"; exit 1; }
+done <<EOF
+$expect
+EOF
+
+# waits.pia, the task docs/debugging.md debugs: its third stop is in `double`,
+# which line 26 of `total` waits on, and the frame has the locals of both.
+# Then a stop after the wait, where `double` is a frame of the backtrace.
+"$piac" --emit=obj -g -O0 -o waits.o waits.pia
+cc -o waits waits.o
+if [ "$(uname)" = Darwin ]; then
+  dsymutil waits
+  lldb --batch -o 'breakpoint set -f waits.pia -l 36' -o run -o continue \
+    -o continue -o continue -o 'frame variable it' \
+    -o 'expression -- it.locals.line_26_double_18.total.sum' \
+    -o 'breakpoint set -f waits.pia -l 19' -o continue -o 'thread backtrace' \
+    -o up -o 'frame variable' -o kill ./waits > waits.txt 2>&1 || true
+  expect='^  state = line_26_double_18$
+total = \(sum = 2, i = 2\)$
+double = \(n = 2\)$
+\) \$0 = 2$
+frame #0: .*double\(n=2\) at waits\.pia:19
+frame #1: .*total\.body\(count=4\) at waits\.pia:26
+\) sum = 2$'
+else
+  gdb -nx -batch -ex 'break waits.pia:36' -ex run -ex 'print it.state' \
+    -ex 'continue 3' -ex 'print it' -ex 'break waits.pia:19' -ex continue \
+    -ex backtrace -ex up -ex 'info locals' -ex kill \
+    ./waits > waits.txt 2>&1 || true
+  expect='^\$1 = not_started$
+^\$2 = \{state = line_26_double_18, value = 0, params = \{count = 4\}, locals = \{line_26_double_18 = \{total = \{sum = 2, i = 2\}, double = \{n = 2\}\}\}\}$
+^#0  double \(n=2\) at waits\.pia:19$
+^#1  total\.body \(count=4\) at waits\.pia:26$
+^#[0-9]+  .* in __pia_main \(\) at waits\.pia:40$
+^sum = 2$'
+fi
+cat waits.txt
+while IFS= read -r line; do
+  grep -Eq -- "$line" waits.txt || { echo "FAIL: waits.pia: no line matching '$line'"; exit 1; }
+done <<EOF
+$expect
+EOF
+
+# held.pia: an array a task keeps while it is stopped, one of a function that
+# is running again, and one in a record that a loop replaces at each step.
+"$piac" --emit=obj -g -O0 --no-lint -o held.o held.pia
+cc -o held held.o
+if [ "$(uname)" = Darwin ]; then
+  dsymutil held
+  lldb --batch -o 'breakpoint set -f held.pia -l 39' -o run -o continue \
+    -o continue -o continue \
+    -o 'frame variable *it.locals.line_29_double_20.double.seen' \
+    -o 'breakpoint set -f held.pia -l 22' -o continue -o 'frame variable seen' \
+    -o 'breakpoint disable' -o 'breakpoint set -f held.pia -l 53' \
+    -o continue -o continue -o continue -o 'frame variable *r.data' \
+    -o kill ./held > held.txt 2>&1 || true
+  expect='double\.seen = \(\[0\] = 1, \[1\] = 42, \[2\] = 3\)$
+\) seen = \(\[0\] = 6, \[1\] = 42, \[2\] = 3\)$
+\) \*r\.data = \(\[0\] = 1, \[1\] = 4, \[2\] = 3, \[3\] = 4\)$'
+else
+  gdb -nx -batch -ex 'break held.pia:39' -ex run -ex 'continue 3' \
+    -ex 'print *it.locals.line_29_double_20.double.seen' \
+    -ex 'break held.pia:22' -ex continue -ex 'print seen' -ex 'delete' \
+    -ex 'break held.pia:53' -ex continue -ex 'continue 2' \
+    -ex 'print *r.data' -ex kill ./held > held.txt 2>&1 || true
+  expect='^\$1 = \{1, 42, 3\}$
+^\$2 = \{6, 42, 3\}$
+^\$3 = \{1, 4, 3, 4\}$'
+fi
+cat held.txt
+while IFS= read -r line; do
+  grep -Eq -- "$line" held.txt || { echo "FAIL: held.pia: no line matching '$line'"; exit 1; }
 done <<EOF
 $expect
 EOF
