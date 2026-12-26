@@ -1159,9 +1159,9 @@ void Encoder::leafGroups(Type t, llvm::SmallVectorImpl<int> &out, int &next) {
       leafGroups(f, out, next);
     return;
   }
-  if (RecordType r = elementRecord(t)) {
+  if (elementRecord(t)) {
     llvm::SmallVector<Type> fields;
-    transforms::recordLeaves(r, fields);
+    transforms::recordLeaves(t, fields);
     int g = next++;
     for (size_t i = 0; i < fields.size(); ++i)
       out.push_back(g);

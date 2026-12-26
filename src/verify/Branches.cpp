@@ -773,16 +773,35 @@ bool Encoder::mayBeNegative(Value bound) {
   return valueRange(t.getInput()).first.isNegative();
 }
 
+// The length `b` shares with an earlier one of `group`, whose place
+// `shares` gives for each, or null.
+Value Encoder::sharedLength(Value b, mlir::ValueRange group,
+                            mlir::Attribute shares) {
+  auto of = mlir::dyn_cast_or_null<mlir::DenseI64ArrayAttr>(shares);
+  if (!of || of.size() != int64_t(group.size()))
+    return {};
+  size_t i = llvm::find(group, b) - group.begin();
+  if (i == group.size() || of[i] < 0)
+    return {};
+  return lengths_.lookup(group[of[i]]);
+}
+
 // A buffer a loop carries is a new one in an arbitrary iteration, whose
 // contents and length the invariants say what they know of. A fixed
-// array's length is its type's, whatever the body did to it (#1756).
-void Encoder::freshBuffer(Value b) {
+// array's length is its type's, whatever the body did to it (#1756). The
+// field buffers of a slice of records have one length: `shares`, an
+// attribute of the loop, names for each of `group` the one whose length it
+// has (#2001).
+void Encoder::freshBuffer(Value b, mlir::ValueRange group,
+                          mlir::Attribute shares) {
   Type sort = sortOf(b.getType());
   if (!sort)
     return;
   arrays_[b] = declare(sort, "", false);
   if (auto a = mlir::dyn_cast<ArrayType>(b.getType())) {
     lengths_[b] = bv(APInt(64, a.getLength()));
+  } else if (Value of = sharedLength(b, group, shares)) {
+    lengths_[b] = of;
   } else {
     Value len = declare(bvType(), "", false);
     assertTerm(inRange(len, indexRange()));
@@ -914,9 +933,10 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
   for (Value arg : forOp.getRegionIterArgs())
     if (auto v = havoc(arg.getType()))
       env_[arg] = *v;
+  mlir::Attribute carried = forOp->getAttr("pia.carried_lengths");
   for (Value arg : forOp.getRegionIterArgs())
     if (isBuffer(arg))
-      freshBuffer(arg);
+      freshBuffer(arg, forOp.getRegionIterArgs(), carried);
   noteCarried(forOp.getRegionIterArgs(), forOp.getInitArgs(), forOp);
   havocBuffers(written, heldOnly);
   // Recognize unit-step additive float reductions under `@fp(reassoc)`
@@ -1017,7 +1037,7 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
   llvm::SmallVector<Value> results;
   for (Value r : forOp.getResults()) {
     if (isBuffer(r))
-      freshBuffer(r);
+      freshBuffer(r, forOp.getResults(), carried);
     auto v = havoc(r.getType());
     if (v)
       env_[r] = *v;
@@ -1164,9 +1184,10 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
   for (Value arg : before.getArguments())
     if (auto v = havoc(arg.getType()))
       env_[arg] = *v;
+  mlir::Attribute carried = w->getAttr("pia.carried_lengths");
   for (Value arg : before.getArguments())
     if (isBuffer(arg))
-      freshBuffer(arg);
+      freshBuffer(arg, before.getArguments(), carried);
   noteCarried(before.getArguments(), w.getInits(), w);
   noteCarried(after.getArguments(), w.getInits(), w);
   havocBuffers(written, heldOnly);
@@ -1232,7 +1253,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
   llvm::SmallVector<Value> finals;
   for (Value arg : before.getArguments()) {
     if (isBuffer(arg))
-      freshBuffer(arg);
+      freshBuffer(arg, before.getArguments(), carried);
     auto v = havoc(arg.getType());
     finals.push_back(v ? *v : Value());
   }
@@ -1272,7 +1293,7 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
       if (arg && arg.getOwner() == &before)
         passOn(r, v);
       else
-        freshBuffer(r);
+        freshBuffer(r, w.getResults(), w->getAttr("pia.result_lengths"));
       continue;
     }
     Value t = k + 1 < exit.size() ? exit[k + 1] : demand(v, d);

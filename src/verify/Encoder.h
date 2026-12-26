@@ -1211,7 +1211,8 @@ private:
 
   static bool mayBeNegative(Value bound);
 
-  void freshBuffer(Value b);
+  void freshBuffer(Value b, mlir::ValueRange group, mlir::Attribute shares);
+  Value sharedLength(Value b, mlir::ValueRange group, mlir::Attribute shares);
 
   bool stepFor(mlir::scf::ForOp forOp);
 

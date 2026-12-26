@@ -112,6 +112,9 @@ VERIFY_EXEMPT = {
     # An IRGen regression: functions that take a function, overloaded on
     # the record type of a value argument, are told apart.
     "hof_overload.pia",
+    # A verifier regression (#2001): the field buffers of a slice of records
+    # have one length, also when a call returns it or a loop carries it.
+    "slice_lengths.pia",
     # A verifier regression (#1191): a slice of records with 48 fields
     # shares one length without reading freed memory.
     "record_slice_many_fields.pia",

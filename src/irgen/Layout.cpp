@@ -86,7 +86,7 @@ uint64_t Gen::recordBytes(Type t, bool raw) {
     // lays out its leaves as the outer record's (ScalarizeRecords). One of
     // no fields, such as a lambda that captures nothing, has none.
     if (auto inner = mlir::dyn_cast<RecordType>(f)) {
-      if (inner.getFieldTypes().empty())
+      if (transforms::holdsNoCode(inner))
         continue;
       uint64_t b = recordBytes(f, raw);
       if (b == 0)
@@ -128,13 +128,15 @@ uint64_t Gen::sliceBytes(Type e) {
   auto er = mlir::dyn_cast<RecordType>(e);
   if (mlir::isa<SliceType>(e))
     return 0;
-  if (!er || er.getFieldTypes().empty())
+  if (!er || er.getFieldTypes().empty() || transforms::holdsNoCode(er))
     return 16;
   uint64_t total = 0;
   for (auto [i, f] : llvm::enumerate(er.getFieldTypes())) {
     if (er.isSpecField(i) || mlir::isa<UnboundedIntType, RealType, SortType>(f))
       continue;
-    if (mlir::isa<RecordType>(f)) {
+    if (auto inner = mlir::dyn_cast<RecordType>(f)) {
+      if (transforms::holdsNoCode(inner))
+        continue;
       uint64_t b = sliceBytes(f);
       if (b == 0)
         return 0;
