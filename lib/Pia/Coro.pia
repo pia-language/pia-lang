@@ -109,7 +109,7 @@ interface Coroutines = sig
     ensures (match result with | Ok c -> c.live | Err _ -> true)
   let made_deep : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d && Deep f y v d) -> (q : key) -> (g : moved f) -> (now : bool) -> borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
     ensures (match result with | Ok c -> c.live | Err _ -> true)
-  let called : (a : type) -> (b : type) -> (f : type where Call f a b) -> (q : key) -> (back : slot b program) -> (g : moved f) -> (x : moved a) -> (at : u64) -> unit
+  let called : (a : type) -> (b : type) -> (f : type where Call f a b) -> (r : region) -> (q : key) -> (back : slot b r) -> (g : moved f) -> (x : moved a) -> (at : u64) -> unit
   let seat : (t : type) -> (r : region) -> (q : key) -> (@keeps l : borrowed inout mutable Pia.Mem.Pool.lease t r) -> borrowed(l) slot t r
     requires len l.slot = 1
     ensures l = old l
@@ -440,7 +440,7 @@ let seat (t : type) (r : region) (q : key) (@keeps l : borrowed inout mutable Pi
 
 (* What the big stack runs: the call, then the way back, by the contexts at
    the address `at`, whose words are in the frame of on_big_stack. *)
-let called (a : type) (b : type) (f : type where Call f a b) (q : key) (back : slot b program) (g : moved f) (x : moved a) (at : u64) : unit
+let called (a : type) (b : type) (f : type where Call f a b) (r : region) (q : key) (back : slot b r) (g : moved f) (x : moved a) (at : u64) : unit
 = let ws : mutable [u64] = unsafe view at 16 in
   put q back.at (apply g x);
   Pia.Coro.Switch.switch ws.[8 .. 16] ws.[0 .. 8]
