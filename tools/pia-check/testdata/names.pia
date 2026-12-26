@@ -8,6 +8,16 @@ let spec half (x : u32) : u32 @opaque
 let spec fine (x : u32) : bool @opaque
 = x <> 77
 
+\ Not opaque: the goals say twice what a call of it is, by its name and by its
+\ definition.
+let spec alike (x : u32) (y : u32) : bool
+= x = y
+
+let twin (x : u32) (y : u32) : u32
+  requires alike x y
+  ensures result = x
+= y
+
 let room (x : u32) (n : u32) : u32
   requires x <= 1000
   requires n < half x

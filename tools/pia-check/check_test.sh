@@ -663,7 +663,7 @@ expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
 core=$tmp/names.core
 "$piac" --verify --no-lint --core-file="$core" "$names" >/dev/null ||
   fail "piac, on names"
-expect 0 "$core" "12 more say what the function's own contract asks of its callers"
+expect 0 "$core" "15 more say what the function's own contract asks of its callers"
 expect 0 "$core" "0 more are taken on the compiler's word"
 fns=$(word 1)
 term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
@@ -675,10 +675,23 @@ renamed() {
   x=$(($(word $((7 + 5 * fns + f))) - $2))
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((term + x)) "$(word $((term + x - 1)))"
-  expect 0 "$tmp/bad.core" "11 more say what the function's own contract asks of its callers"
+  expect 0 "$tmp/bad.core" "14 more say what the function's own contract asks of its callers"
 }
 renamed 7 6
 renamed 0 14
+# --require-facts refuses a file with a fact that no rule answers for, and
+# names the function; it takes the good one, and the wrong flag not at all.
+out=$("$check" --require-facts "$core") || fail "--require-facts, on names: $out"
+status=0
+out=$("$check" --require-facts "$tmp/bad.core") || status=$?
+[ "$status" = 1 ] || fail "--require-facts: status $status, not 1: $out"
+case $out in
+*"both: "*": a goal assumes a fact on the compiler's word"*) ;;
+*) fail "--require-facts names no function: $out" ;;
+esac
+status=0
+"$check" --require-fact "$core" >/dev/null || status=$?
+[ "$status" = 2 ] || fail "a flag it does not know: status $status, not 2"
 
 # A loop's invariant that calls a function has a name for what the call gives,
 # and its goals have the call: not when the fact that says what the name is

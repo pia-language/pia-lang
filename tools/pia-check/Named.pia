@@ -33,7 +33,7 @@ interface Named = sig
   let is_binds_none : (k : u8) -> bool
     ensures result = binds_none k
   (** What the last of the facts that end at y to say so says that q is, 1 more
-      than the term, or 0. *)
+      than the term, or 0: the value of a function, where one says that. *)
   let name_of : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (q : u32) -> (y : u32) -> u32
 end
 
@@ -74,16 +74,20 @@ let is_binds_none (k : u8) : bool @allow(duplicate_function, generic_candidate)
 let name_of (class : [u8]) (l : logic) (tb : u32) (xb : u32) (q : u32) (last : u32) : u32
 = let y : mutable u32 = last in
   let got : mutable u32 = 0 in
+  let more : mutable bool = true in
   let base : usize = xb in
   let base' : usize = tb in
-  while got = 0 && y <> 0
+  while more && y <> 0
     decreases y
   do
     let x = base + y - 1 in
     let b = row l.before x in
     let a = base' + row l.term x in
-    if meaning class l.top a = 27 && is_takes l a 2 && nth_arg l a 0 = q && nth_arg l a 1 < max u32 then
-      got <- nth_arg l a 1 + 1
+    if meaning class l.top a = 27 && is_takes l a 2 && nth_arg l a 0 = q && nth_arg l a 1 < max u32 then (
+      let v = nth_arg l a 1 in
+      let f = meaning class l.top (base' + v) = 41 in
+      (if got = 0 || f then got <- v + 1 else ());
+      more <- f = false)
     else ();
     y <- (if b < y then b else 0)
   done;
