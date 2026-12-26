@@ -1,0 +1,80 @@
+(* A local array whose elements have one owner (#1986). Its literal fills the
+   slots, an element read as a value leaves its slot, and every slot must be
+   empty where the array's scope ends, so no value is lost. Elements with a
+   'drop' that nothing moved out are dropped there.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let door = type { n : u32 } @linear
+let close (x : moved door) : unit = match x with | { n } -> ()
+
+let file = type { n : u32 }
+let drop (x : moved file) : unit = ()
+let shut (x : moved file) : unit = drop x
+
+let oom = type | Bad
+let check (n : u32) : result u32 oom = if n = 0 then Err Bad else Ok n
+
+let kept (a : moved door) (b : moved door) : unit
+= let hs : mutable [door; 2] = [a; b] in
+  close hs.[1];
+  close hs.[0]
+
+(* CHECK: owner_arrays.pia:[[@LINE+3]]:3: failed: every element of 'lost' was moved out by the end of its scope
+*)
+let loses (a : moved door) (b : moved door) : unit
+= let lost : mutable [door; 2] = [a; b] in
+  close lost.[1]
+
+(* CHECK: owner_arrays.pia:[[@LINE+5]]:9: failed: the element is in its slot
+*)
+let twice (a : moved door) : unit
+= let hs : mutable [door; 1] = [a] in
+  close hs.[0];
+  close hs.[0]
+
+(* CHECK: owner_arrays.pia:[[@LINE+4]]:3: failed: the slot it fills was moved out of
+*)
+let over (a : moved door) (b : moved door) : unit
+= let hs : mutable [door; 1] = [a] in
+  hs.[0] <- b;
+  close hs.[0]
+
+(* Slots of 'zeros' start empty. *)
+let filled (a : moved door) : unit
+= let hs : mutable [door; 40] = zeros in
+  hs.[7] <- a;
+  close hs.[7]
+
+let all (a : moved door) (b : moved door) : unit
+= let hs : mutable [door; 2] = [a; b] in
+  for i in 0 .. 2
+    invariant forall (j in 0 .. i). moved hs.[j]
+    invariant forall (j in i .. 2). moved hs.[j] = false
+  do
+    close hs.[i]
+  done
+
+(* The way out through '?' is an end of the scope too.
+CHECK: owner_arrays.pia:[[@LINE+3]]:3: failed: every element of 'left' was moved out by the end of its scope
+*)
+let early (a : moved door) (n : u32) : result u32 oom
+= let left : mutable [door; 1] = [a] in
+  let m = check n ? in
+  close left.[0];
+  Ok m
+
+(* Both files are dropped, on each way out. *)
+let dropped (a : moved file) (b : moved file) (n : u32) : result u32 oom
+= let fs : [file; 2] = [a; b] in
+  let m = check n ? in
+  Ok (if fs.[0].n = m then 1 else 0)
+
+(* Once one was moved out, the others are not dropped here.
+CHECK: owner_arrays.pia:[[@LINE+3]]:3: failed: every element of 'some' was moved out by the end of its scope
+*)
+let part (a : moved file) (b : moved file) : unit
+= let some : mutable [file; 2] = [a; b] in
+  shut some.[0]
+
+(* CHECK: 5 failed, 0 skipped
+*)

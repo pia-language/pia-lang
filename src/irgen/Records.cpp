@@ -732,13 +732,14 @@ R Gen::genIndex(const Node &n) {
 void Gen::noteMoveOutOwner(const Node &n, Value buf, Value idx, Value v,
                            Type elem) {
   const Node &place = *n.kids[0];
-  if (!writable(place) && !writablePath(place)) {
+  if (!dropsSlots_ && !writable(place) && !writablePath(place)) {
     // A stand-in is copied at a plain instance; a linear one is checked
     // where it is made.
     if (!standIns_.contains(elem))
       copiedOwner_[&n] = {n.loc, elem};
     return;
   }
+  slotTaken(place, n, true);
   auto store = create<StoreOp>(loc(n), v, buf, idx);
   store->setAttr("pia.moved_out", b_.getUnitAttr());
   movedOut_[&n] = store;
@@ -752,11 +753,12 @@ void Gen::noteMoveOutOwner(const Node &n, Value buf, Value idx, Value v,
 // (`unconsume`).
 void Gen::noteMoveOut(const Node &n, Value buf, Value idx, Value v, Type elem) {
   const Node &place = *n.kids[0];
-  if (!writable(place) && !writablePath(place)) {
+  if (!dropsSlots_ && !writable(place) && !writablePath(place)) {
     copiedOut_[&n] = n.loc;
     return;
   }
   Location l = loc(n);
+  slotTaken(place, n, true);
   auto store = create<StoreOp>(l, emptied(l, v, elem), buf, idx);
   store->setAttr("pia.moved_out", b_.getUnitAttr());
   movedOut_[&n] = store;
@@ -815,6 +817,7 @@ void Gen::keepElement(const Node &n) {
   auto m = movedOut_.find(&n);
   if (m == movedOut_.end())
     return;
+  slotTaken(*n.kids[0], n, false);
   mlir::Operation *store = m->second;
   movedOut_.erase(m);
   // The store, then each record, field read, view and constant made

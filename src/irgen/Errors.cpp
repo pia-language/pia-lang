@@ -554,7 +554,8 @@ R Gen::genTry(const Node &n, const Node &t, Type expected) {
   // no cleanup can change or replace it.
   // The `cleanup` goal says so of each such exit.
   if (!f.fallible && llvm::any_of(f.defers, [](const Node *d) {
-        return d->kind != NodeKind::Apply || d->flags != "drop";
+        return d->kind != NodeKind::Apply ||
+               (d->flags != "drop" && d->flags != "slots");
       })) {
     auto kept = syntax::makeNode(NodeKind::Cleanup, at);
     kept->flags = "keep";

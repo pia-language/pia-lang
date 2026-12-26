@@ -37,6 +37,9 @@ Value Encoder::heldBaseline(Value root, const llvm::DenseSet<Value> &written) {
   // out of its slot, as its slices come out empty (#1141).
   if (root.getDefiningOp<ViewOp>())
     return emptyLengths();
+  // Nor does an array's storage before anything is stored in it (#1986).
+  if (root.getDefiningOp<RegionOp>())
+    return emptyLengths();
   if (Value v = heldEntry_.lookup(root))
     return v;
   auto arg = mlir::dyn_cast<mlir::BlockArgument>(root);

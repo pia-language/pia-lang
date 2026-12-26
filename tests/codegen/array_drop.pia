@@ -1,0 +1,38 @@
+(* The elements of a local array are dropped once where its scope ends, on
+   each way out, and one moved out is dropped by its new owner only (#1986).
+   array_drop_test.c counts the drops of each file.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// CHECK: 0 failed, 0 skipped
+*)
+module ArrayDrop : Files
+
+interface Files @abi(c) = sig
+  let both : (a : i32) -> (b : i32) -> (early : bool) -> i32
+  let swapped : (a : i32) -> (b : i32) -> i32
+end
+
+let closed (fd : i32) : unit ensures true = extern "closed_c"
+let file = type { fd : i32 }
+let drop (x : moved file) : unit = closed x.fd
+let shut (x : moved file) : i32 = x.fd
+
+let bad = type | Bad
+let check (early : bool) : result i32 bad = if early then Err Bad else Ok 1
+
+let run (a : i32) (b : i32) (early : bool) : result i32 bad
+= let fs : [file; 2] = [{ fd = a }; { fd = b }] in
+  let k = check early ? in
+  Ok (if fs.[1].fd = b then k else 0)
+
+let both (a : i32) (b : i32) (early : bool) : i32
+= match run a b early with
+  | Ok k -> k
+  | Err _ -> 2
+
+(* Takes the first out, puts another in its slot, and then takes both. *)
+let swapped (a : i32) (b : i32) : i32
+= let fs : mutable [file; 1] = [{ fd = a }] in
+  let x = shut fs.[0] in
+  fs.[0] <- { fd = b };
+  let y = shut fs.[0] in
+  if x = y then 1 else 0

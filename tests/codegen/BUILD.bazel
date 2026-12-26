@@ -1006,6 +1006,26 @@ cc_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# array_drop.pia, a local array of files with a drop; array_drop_test.c counts
+# each file's drops (#1986).
+genrule(
+    name = "array_drop_obj",
+    srcs = ["array_drop.pia"],
+    outs = ["array_drop.o"],
+    cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "array_drop_run_test",
+    srcs = [
+        "array_drop_test.c",
+        ":array_drop_obj",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # box_drop.pia, a box over a concept that drops its object through its
 # descriptor (ADR 0046, the cache-line amendment); box_drop_test.c counts
 # each object's drops.

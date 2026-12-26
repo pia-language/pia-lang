@@ -67,8 +67,10 @@ let stale_records (k : u8) : u8
 let stale_owned (k : u8) : u8
   ensures result = 1
 = let b : mutable [u8; 2] = [1; 1] in
-  let l : [owner; 1] = [{ slot = b; n = 0 }] in
-  b.[0] <- 9; l.[0].slot.[0]
+  let l : mutable [owner; 1] = [{ slot = b; n = 0 }] in
+  b.[0] <- 9;
+  let r = l.[0].slot.[0] in
+  match l.[0] with | { slot; n } -> r
 
 (* The slice read back from the element, a slice of the list, and a copy.
    CHECK: stored_slices.pia:[[@LINE+3]]:3: failed: the postcondition holds

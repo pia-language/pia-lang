@@ -1438,6 +1438,11 @@ bool Gen::constantElements(const Node &lit) {
 // elements stored into it one by one, or another array copied in.
 R Gen::genLocalArray(const Node &value, ArrayType arr) {
   Location l = loc(value);
+  bool owners = !contract_ && !ghost_ && ownerArray(arr);
+  if (owners && (!letStorage_ || ownerArray(arr.getElementType()) ||
+                 (value.kind != NodeKind::ListLit && !isZeros(value))))
+    return fail(value, ownerArrayMessage(arr));
+  letStorage_ = false;
   Value storage = create<RegionOp>(l, arr);
   // A region's elements start as zero.
   if (isZeros(value))
@@ -1462,7 +1467,9 @@ R Gen::genLocalArray(const Node &value, ArrayType arr) {
         return c;
       Value at =
           create<mlir::arith::ConstantIndexOp>(loc(k), static_cast<int64_t>(i));
-      create<StoreOp>(loc(k), c->value, storage, at);
+      auto store = create<StoreOp>(loc(k), c->value, storage, at);
+      if (!launchItem_)
+        fillElement(store, elem);
       if (array)
         viewsOf(array, k);
     }
