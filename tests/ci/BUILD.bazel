@@ -7,3 +7,14 @@ py_test(
     main = "macos_main_test.py",
     size = "small",
 )
+
+py_test(
+    name = "imac_tests_test",
+    srcs = ["imac_tests_test.py"],
+    data = [
+        "//tools/ci:macos_main",
+        "//tools/imac:macos_tests",
+    ],
+    main = "imac_tests_test.py",
+    size = "small",
+)
