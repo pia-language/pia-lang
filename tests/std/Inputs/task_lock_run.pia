@@ -1,0 +1,117 @@
+(* Locks that own their data (#80): what tasks do under one adds up, what the
+   data's type says holds each time, and a box in one is given back. *)
+import Pia.Task.Tasks { run, run_deterministic, spawn, join, pause }
+import Pia.Sync.Locks { mutex, rwlock, mutex_of, rwlock_of, lock, lock2, read, write, into_inner }
+import Pia.Mem.Box.Boxes
+
+let pool = type { free : u32; used : u32 } where free <= 8 && used <= 8 && free + used = 8
+
+let take (m : borrowed mutex pool) : bool @suspends
+= wait (lock m (let (p : inout mutable pool) : bool =>
+    if p.free > 0 then (p <- { free = p.free - 1; used = p.used + 1 }; true) else false))
+
+let ten (m : borrowed mutex pool) : u32 @suspends
+= let n : mutable u32 = 0 in
+  for i in 0 .. 10 do
+    (if wait (take m) then n <- n +| 1);
+    wait pause
+  done;
+  n
+
+(* Two tasks ask for twenty in all, and get the eight there are. *)
+let shared () : u32 @suspends
+= match mutex_of { free = 8; used = 0 } with
+  | Err _ -> 0
+  | Ok m ->
+    let n = (match spawn (ten m) with
+      | Err f -> run f
+      | Ok h -> let x = wait (ten m) in x +| wait (join h)) in
+    let p : pool = into_inner m in
+    n +| (if p.used = 8 then 100 else 0)
+
+let account = type { cents : u32 }
+
+let pay (a : borrowed mutex account) (b : borrowed mutex account) (cents : u32) : bool @suspends
+= if a.at = b.at then true
+  else wait (lock2 a b (let [cents] (x : inout mutable account) (y : inout mutable account) : bool =>
+    if x.cents >= cents && y.cents <= 1'000'000 && cents <= 1'000'000
+    then (x.cents <- x.cents - cents; y.cents <- y.cents + cents; true) else false))
+
+let back_and_forth (a : borrowed mutex account) (b : borrowed mutex account) (cents : u32) : unit @suspends
+= for i in 0 .. 50 do
+    (let _ = wait (pay a b cents) in ());
+    wait pause
+  done
+
+(* Payments both ways at once end, and no money is made or lost. *)
+let bank () : u32 @suspends
+= let one : account = { cents = 500 } in
+  let two : account = { cents = 500 } in
+  match mutex_of one with
+  | Err _ -> 0
+  | Ok a ->
+    match mutex_of two with
+    | Err _ -> (let x : account = into_inner a in x.cents)
+    | Ok b ->
+      (match spawn (back_and_forth a b 7) with
+       | Err f -> run f
+       | Ok h -> (wait (back_and_forth b a 5); wait (join h)));
+      let x : account = into_inner a in
+      let y : account = into_inner b in
+      x.cents +| y.cents
+
+let table = type { low : u32; high : u32 } where low <= high
+
+let look (l : borrowed rwlock table) : u32 @suspends
+= let bad : mutable u32 = 0 in
+  for i in 0 .. 20 do
+    (bad <- bad +| wait (read l (let (t : borrowed table) : u32 => if t.high - t.low = 10 then 0 else 1)));
+    wait pause
+  done;
+  bad
+
+(* Readers never see half of what the writer does. *)
+let readers () : u32 @suspends
+= match rwlock_of { low = 0; high = 10 } with
+  | Err _ -> 1
+  | Ok l ->
+    let bad = (match spawn (look l) with
+      | Err f -> run f
+      | Ok h ->
+        for i in 0 .. 20 do
+          let k : int{0..19} = i in
+          wait (write l (let [k] (t : inout mutable table) : unit => t <- { low = k; high = k + 10 }));
+          wait pause
+        done;
+        wait (join h)) in
+    let t : table = into_inner l in
+    bad +| (if t.low = 19 then 0 else 1)
+
+let parcel = type { b : Pia.Mem.Box.box u32 } where Pia.Mem.Box.ok b && Pia.Mem.Box.full b
+
+(* A lock on what owns memory. *)
+let boxed () : u32 @suspends
+= match Pia.Mem.Box.make<u32> 41 with
+  | Err _ -> 0
+  | Ok b ->
+    let p : parcel = { b = b } in
+    match mutex_of p with
+    | Err q -> (let { b = c } = q in Pia.Mem.Box.unbox c)
+    | Ok m ->
+      let x = wait (lock m (let (q : inout mutable parcel) : u32 => Pia.Mem.Box.get q.b)) in
+      let { b = d } = into_inner m in
+      x +| (if Pia.Mem.Box.unbox d = 41 then 1 else 0)
+
+let main () : i32
+= if run shared <> 108 then 1
+  else if run bank <> 1000 then 2
+  else if run readers <> 0 then 3
+  else if run boxed <> 42 then 4
+  else
+    (let bad : mutable i32 = 0 in
+     for seed in 1 .. 64 do
+       (if run_deterministic seed shared <> 108 then bad <- 5);
+       (if run_deterministic seed bank <> 1000 then bad <- 6);
+       (if run_deterministic seed readers <> 0 then bad <- 7)
+     done;
+     bad)

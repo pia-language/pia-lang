@@ -686,6 +686,10 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Task.Idle`](../lib/Pia/Task/Idle.pia) | Which workers of a scheduler sleep, on a buffer of atomic words, so that a new task wakes one of them and not all. `rest` puts a worker on the list, `rouse` gives the one to wake, or none while a worker hunts for tasks, and `hunt` and `found` start and end that. That no task waits while every worker sleeps is proved for any number of workers, given that threads agree on the order of their steps, which is proved for small cases under RC11 and both targets' memory models ([idle](../tests/memory/idle.pia)) |
 | [`Pia.Task.Shared`](../lib/Pia/Task/Shared.pia) | The queue that all workers share, first in, first out and of any length: `put`, which any thread may call and which never waits, `take` and `some`. The tasks are linked, so it takes no memory. Trusted, since it follows their addresses |
 | [`Pia.Task.Cancel`](../lib/Pia/Task/Cancel.pia) | A token that asks tasks to stop: `make`, `cancel`, `is_cancelled`, `check`, which fails with `Cancelled`, and `pause_or`, which pauses first ([Cancelling a task](#cancelling-a-task)) |
+| [`Pia.Chan`](../lib/Pia/Chan.pia) | Channels between tasks ([#80](https://github.com/pia-language/pia-lang/issues/80)): `make`, `send`, which moves a value in and waits for room, `recv`, `select`, which receives from whichever of two has a value, `clone` for another sender, and `close` for each end ([Channels between tasks](#channels-between-tasks)) |
+| [`Pia.Sync`](../lib/Pia/Sync.pia) | Locks between tasks ([#80](https://github.com/pia-language/pia-lang/issues/80)) that own their data: `mutex_of`, `lock` and `lock2`, `rwlock_of`, `read` and `write`, and `into_inner`, which ends one ([Locks that own their data](#locks-that-own-their-data)) |
+| [`Pia.Sync.Signal`](../lib/Pia/Sync/Signal.pia) | What else tasks wait for: an `event` that `set` says has happened and `until` waits for, a `semaphore` whose permits `acquire` and `release` hand round, and a `barrier` that `arrive` waits at until all have come ([Events, permits and barriers](#events-permits-and-barriers)) |
+| [`Pia.Sync.Promise`](../lib/Pia/Sync/Promise.pia) | A value to come: a `promise`, which one task has to `keep`, and its `future`, which others `read` or one may `take`; and `once`, a value that is set at most once ([Promises](#promises)) |
 | [`Pia.Gpu`](../lib/Pia/Gpu.pia) | Devices, buffers and kernels on the GPU through a Metal host shim, which `--trust-report` lists as trusted ([ADR 0068](adr/0068-gpu-compute-through-spirv-and-metal.md)) |
 
 A spread marked `@place(gpu)` runs on the GPU without calling `Pia.Gpu` itself: [the GPU demo](placed.pia.md) shows one.
@@ -819,6 +823,185 @@ let first_of (stop : borrowed token) : result u32 cancelled @suspends
 - **Nothing it owns is lost.** The task leaves by its own code, so what it holds is dropped or handed back as on any other path, and `join` still returns what it returned.
 - **The token outlives those that look at it.** It is lent to each task until the task is joined, so dropping it before then is an error.
 - **It works between threads.** What the token holds is an [atomic cell](codegen.md#atomics), so it is `Sendable` and `Shareable`. What the caller wrote before `cancel` is there for a task that sees it.
+
+### Channels between tasks
+
+`Pia.Chan` moves values from one task to another. `make<t> n` gives the two ends of a channel with room for `n` values: any number of tasks send, and one receives. `send` waits while there is no room and `recv` while there is nothing:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Chan.pia
+```
+
+<!-- example: counting.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Task.Tasks { run, spawn, join }
+import Pia.Chan.Chans { make, send, recv, close, sender, receiver }
+
+(* Sends 0, 1, ... and closes its end. Stops early when nobody listens. *)
+let count (tx : moved sender u32) (n : u32) : unit @suspends
+= let on : mutable bool = true in
+  for i in 0 .. n do
+    if on then
+      (match wait (send tx i) with
+       | Ok -> ()
+       | Err _ -> on <- false)
+  done;
+  close tx
+
+(* Adds what arrives until the last sender is closed, 1'000 values at most. *)
+let add_up (rx : moved receiver u32) : u32 @suspends
+= let sum : mutable u32 = 0 in
+  let on : mutable bool = true in
+  for i in 0 .. 1'000 do
+    if on then
+      (match wait (recv rx) with
+       | Ok x -> sum <- sum +| x
+       | Err _ -> on <- false)
+  done;
+  close rx;
+  sum
+
+let both () : u32 @suspends
+= match make<u32> 4 with
+  | Err _ -> 0
+  | Ok { tx; rx } ->
+    match spawn (count tx 100) with
+    | Err late -> (close rx; run late; 0)
+    | Ok counting ->
+      let sum = wait (add_up rx) in
+      wait (join counting);
+      sum
+```
+
+- **What is sent is the receiver's.** `send` takes a `moved` value, so the sender can no longer reach it and nobody races on it. The value is `Sendable`, and borrows only from the program: a view of the sender's own array is refused, since that task may end first. A value with something to say, such as a box that is full, is a record whose `where` says it.
+- **Each end learns when the other is closed.** Both are `@linear`, so every path closes them. When the last sender is closed and all it sent has been received, `recv` returns `Err Closed`. When the receiver is closed, `send` gives the value back, `Err x`, also to a task that was waiting for room. What was sent and not received is dropped with the channel.
+- **More senders.** `clone tx` is another sender, closed on its own, and tasks may also borrow one sender between them. A receiver is for one task at a time, so lending it to a spawned task is an error.
+- **From two at once.** `wait (select a b)` waits for either of two receivers, and gives `First x`, `Second y`, or `Neither` once both channels have ended. When both have values it takes from each in turn, so a busy channel cannot hold back a quiet one.
+- **First come, first served.** Values arrive in the order they were sent, and tasks that wait for room get it in the order they came. Waiting takes no memory: a task stands in line through its own frame, and the values lie in the block that `make` allocated.
+- **It is trusted.** The proof covers the ring of values. That its memory stays until both ends are closed, and that no value is read before it is there, is assumed for now and listed in the [trust report](verifier.md). The model checker ([#81](https://github.com/pia-language/pia-lang/issues/81)) is to prove it.
+
+### Locks that own their data
+
+A lock in `Pia.Sync` owns what it guards. The only way to reach the data is to hand `lock` a function, which gets it to change and cannot keep it, so no code can forget the lock. What the data's type says of itself, its `where`, holds whenever nobody has the lock:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sync.pia
+```
+
+<!-- example: slots.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Task.Tasks { spawn, join, run }
+import Pia.Sync.Locks { mutex, mutex_of, lock, into_inner }
+
+(* The lock's promise: it holds whenever nobody has the lock. *)
+let pool = type { free : u32; used : u32 } where free <= 8 && used <= 8 && free + used = 8
+
+let take (slots : borrowed mutex pool) : bool @suspends
+= wait (lock slots (let (p : inout mutable pool) : bool =>
+    if p.free > 0 then (p <- { free = p.free - 1; used = p.used + 1 }; true)
+    else false))
+
+let two_tasks () : u32 @suspends
+= match mutex_of { free = 8; used = 0 } with
+  | Err _ -> 0
+  | Ok slots ->
+    (match spawn (take slots) with
+     | Err late -> (let _ = run late in ())
+     | Ok other ->
+       (let mine = wait (take slots) in
+        let theirs = wait (join other) in ()));
+    let left : pool = into_inner slots in
+    left.used
+```
+
+- **The type is the lock's invariant.** The function may assume `free + used = 8` and has to leave it so. Without `used = p.used + 1` the proof fails, with a counterexample.
+- **Nobody waits while they have a lock.** The function is a lambda, and those cannot `wait`, so a lock is given back soon. Nor can it capture another lock, so no two tasks can each hold what the other wants, and locks need no order that the program declares.
+- **`lock2 a b f` takes two**, for a payment between two accounts. It always takes them in the same order. They must be different locks, which `if a.at = b.at then ... else ...` settles.
+- **`rwlock_of x` makes a lock for many readers.** `read l f` runs beside other readers and lends the data to `f`. `write l f` runs alone.
+- **First come, first served.** Each task draws a number and is served in that order, a writer among readers too, so none is overtaken for ever. Waiting stops the task and not its thread.
+- **The lock is `@linear`.** `into_inner` ends it and gives the data back, once no task borrows it. A lock on a box or a map is fine, and what it holds is `Sendable`.
+- **It is trusted** that only the task whose turn it is reaches the data. The model checker ([#81](https://github.com/pia-language/pia-lang/issues/81)) is to prove it.
+
+### Events, permits and barriers
+
+`Pia.Sync.Signal` has three more things that a task can wait for. Here three tasks share two permits, so at most two of them are at work at once:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sync/Signal.pia
+```
+
+<!-- example: permits.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Task.Tasks { spawn, join, run, pause }
+import Pia.Sync.Signal.Signals { semaphore, make_semaphore, acquire, release, close }
+
+let fetch (slots : borrowed semaphore) (n : u32) : u32 @suspends
+= let p = wait (acquire slots) in
+  wait pause;
+  release p;
+  n
+
+let three () : u32 @suspends
+= match make_semaphore 2 with
+  | Err _ -> 0
+  | Ok slots ->
+    let sum = (match spawn (fetch slots 1) with
+      | Err late -> run late
+      | Ok a ->
+        (match spawn (fetch slots 2) with
+         | Err late -> let x = run late in x +| wait (join a)
+         | Ok b -> let mine = wait (fetch slots 3) in
+                   let x = wait (join a) in
+                   mine +| x +| wait (join b))) in
+    close slots;
+    sum
+```
+
+- **A permit has to be released.** It is `@linear`, so a path that forgets it is an error, and it borrows its semaphore, which so cannot be closed while one is out. Unlike a lock, a permit may be held across a `wait`.
+- **A wake hands over what was waited for.** A permit that comes back goes to the first task in line, so none that is woken finds that another was quicker, and none is overtaken for ever.
+- **An `event` happens once, for all.** `set e` lets every task in `until e` go on, and those that come later do not wait. `clear e` starts over. An event with a `mutex` beside it does what a condition variable does, and no wake is lost: whoever comes after `set` sees that it is set.
+- **A `barrier` for n tasks** holds each one in `arrive b` until all n have come. It gives `true` to the last, which can then do what one task has to do, and it is ready for the next round.
+- **It is trusted** as the locks are.
+
+### Promises
+
+`make_promise` gives a promise and its future. One task keeps the promise, with a value it moves in, and others wait for it:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sync/Promise.pia
+```
+
+<!-- example: reply.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Task.Tasks { spawn, join, run, pause }
+import Pia.Sync.Promise.Promises { promise, make_promise, keep, take }
+
+(* A request with the way to answer it. *)
+let request = type { n : u32; reply : promise u32 } @linear
+
+let serve (r : moved request) : unit @suspends
+= let { n; reply } = r in
+  wait pause;
+  keep reply (n +| 1)
+
+let ask (n : u32) : u32 @suspends
+= match make_promise<u32> with
+  | Err _ -> 0
+  | Ok { promise = reply; future = answer } ->
+    (match spawn (serve { n = n; reply = reply }) with
+     | Err late -> run late
+     | Ok serving -> wait (join serving));
+    wait (take answer)
+```
+
+- **A promise is kept.** It is `@linear`, so a task that has one gives a value on every path. No one who waits finds that the promise was dropped, and `take` has no error to handle.
+- **`take f` ends the future** and gives the value to one task. `read f g` runs `g` on it and leaves it there, for any number of tasks.
+- **`once` is a value set at most once**, by whichever task is first. `offer o x` sets it, or gives `x` back. `read o g` waits until it is set. `read_or o make g` does not wait: it makes the value if there is none.
+- **It is trusted** as the locks are.
 
 ### Green threads
 

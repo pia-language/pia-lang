@@ -1,0 +1,109 @@
+(* What tasks wait for besides a lock and a channel (#80): an event, a permit,
+   the others at a barrier. *)
+import Pia.Task.Tasks { run, run_deterministic, spawn, join, pause }
+import Pia.Sync.Signal.Signals { event, semaphore, barrier, make_event, set, clear, is_set, until, make_semaphore, acquire, release, make_barrier, arrive, close }
+import Pia.Sync.Locks { mutex, mutex_of, lock, into_inner }
+
+let tally = type { now : u32; most : u32; ended : u32 }
+
+let after (e : borrowed event) (m : borrowed mutex tally) : u32 @suspends
+= wait (until e);
+  let t = wait (lock m (let (x : inout mutable tally) : u32 => x.now)) in
+  t
+
+(* Both tasks that wait see what was written before the event. *)
+let events () : u32 @suspends
+= match make_event with
+  | Err _ -> 0
+  | Ok e ->
+    (match mutex_of { now = 0; most = 0; ended = 0 } with
+     | Err _ -> (close e; 0)
+     | Ok m ->
+       let n = (match spawn (after e m) with
+         | Err f -> (set e; run f)
+         | Ok a ->
+           (match spawn (after e m) with
+            | Err f -> (set e; run f +| wait (join a))
+            | Ok b ->
+              (wait pause;
+               wait (lock m (let (x : inout mutable tally) : unit => x.now <- 21));
+               set e;
+               wait (until e);
+               wait (join a) +| wait (join b)))) in
+       let _ = into_inner m in
+       close e;
+       n)
+
+(* Works with a permit in hand, and counts how many do at once. *)
+let work (s : borrowed semaphore) (m : borrowed mutex tally) : unit @suspends
+= for i in 0 .. 10 do
+    let p = wait (acquire s) in
+    wait (lock m (let (x : inout mutable tally) : unit =>
+      let n = x.now +| 1 in x.now <- n; if n > x.most then x.most <- n));
+    wait pause;
+    wait (lock m (let (x : inout mutable tally) : unit =>
+      x.now <- x.now -| 1; x.ended <- x.ended +| 1));
+    release p
+  done
+
+let three (s : borrowed semaphore) (m : borrowed mutex tally) : unit @suspends
+= match spawn (work s m) with
+  | Err f -> run f
+  | Ok a ->
+    (match spawn (work s m) with
+     | Err f -> (run f; wait (join a))
+     | Ok b -> (wait (work s m); wait (join a); wait (join b)))
+
+(* Thirty pieces of work, never more than two at once. *)
+let permits () : u32 @suspends
+= match make_semaphore 2 with
+  | Err _ -> 0
+  | Ok s ->
+    (match mutex_of { now = 0; most = 0; ended = 0 } with
+     | Err _ -> (close s; 0)
+     | Ok m ->
+       wait (three s m);
+       let t : tally = into_inner m in
+       close s;
+       if t.most <= 2 && t.now = 0 then t.ended else 0)
+
+let rounds (b : borrowed barrier) (m : borrowed mutex tally) : u32 @suspends
+= let bad : mutable u32 = 0 in
+  let last : mutable u32 = 0 in
+  for i in 0 .. 10 do
+    wait (lock m (let (x : inout mutable tally) : unit => x.now <- x.now +| 1));
+    (if wait (arrive b) then last <- last +| 1);
+    let k : int{0..9} = i in
+    let n = wait (lock m (let (x : inout mutable tally) : u32 => x.now)) in
+    (if n < 2 * k + 2 then bad <- bad +| 100)
+  done;
+  bad +| last
+
+(* Nobody goes past the barrier before both have come, ten times over, and
+   one of the two is the last each time. *)
+let meetings () : u32 @suspends
+= match make_barrier 2 with
+  | Err _ -> 0
+  | Ok b ->
+    (match mutex_of { now = 0; most = 0; ended = 0 } with
+     | Err _ -> (close b; 0)
+     | Ok m ->
+       let n = (match spawn (rounds b m) with
+         | Err f -> run f
+         | Ok h -> let x = wait (rounds b m) in x +| wait (join h)) in
+       let _ = into_inner m in
+       close b;
+       n)
+
+let main () : i32
+= if run events <> 42 then 1
+  else if run permits <> 30 then 2
+  else if run meetings <> 10 then 3
+  else
+    (let bad : mutable i32 = 0 in
+     for seed in 1 .. 64 do
+       (if run_deterministic seed events <> 42 then bad <- 4);
+       (if run_deterministic seed permits <> 30 then bad <- 5);
+       (if run_deterministic seed meetings <> 10 then bad <- 6)
+     done;
+     bad)

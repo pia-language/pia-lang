@@ -8,6 +8,7 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "Chan.pia",
     "Coro.pia",
     "Exec.pia",
     "Fn.pia",
@@ -19,6 +20,7 @@ exports_files([
     "Repl.pia",
     "Scalar.pia",
     "Simd.pia",
+    "Sync.pia",
     "Task.pia",
     "Time.pia",
     "Wrap.pia",
@@ -112,6 +114,39 @@ pia_library(
         "//lib/Pia/Mem:cache",
         "//lib/Pia/Mem:pool",
         "//lib/Pia/Task:queue",
+    ],
+)
+
+# Pia.Chan (#80): channels between tasks. tests/std:task_chan_run_test runs
+# them.
+pia_library(
+    name = "chan",
+    src = "Chan.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Task:queue",
+        ":task",
+    ],
+)
+
+# Pia.Sync (#80): locks that own their data. tests/std:task_lock_run_test
+# runs them.
+pia_library(
+    name = "sync",
+    src = "Sync.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Task:queue",
+        ":task",
     ],
 )
 

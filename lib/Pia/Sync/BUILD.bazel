@@ -1,0 +1,40 @@
+load("//tools/piac:pia.bzl", "pia_library")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Promise.pia",
+    "Signal.pia",
+])
+
+# Pia.Sync.Signal (#80): events, semaphores and barriers.
+# tests/std:task_signal_run_test runs it.
+pia_library(
+    name = "signal",
+    src = "Signal.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+# Pia.Sync.Promise (#80): promises, futures and values set once.
+# tests/std:task_promise_run_test runs it.
+pia_library(
+    name = "promise",
+    src = "Promise.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Task:queue",
+    ],
+)

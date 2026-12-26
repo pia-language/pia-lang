@@ -2664,11 +2664,14 @@ R Gen::genLetIn(const Node &n, Type expected) {
       return v;
   }
   if (isUnit(v->type)) {
-    if (!types_.standsForUnit())
-      return fail(valueNode, cat("'", n.text, "' would have type unit"));
     // In a generic's instance at unit, `let r = f x in e` runs `f x`, and
     // each `r` in `e` is `()`.
-    return genExpr(*keep(withUnit(*n.kids[4], n.text)), expected);
+    if (types_.standsForUnit())
+      return genExpr(*keep(withUnit(*n.kids[4], n.text)), expected);
+    // In an instance the type may be a parameter's, which the generic cannot
+    // tell from any other (#1958).
+    if (!inInstance_)
+      return fail(valueNode, cat("'", n.text, "' would have type unit"));
   }
   bool ownsSlots = !contract_ && !ghost_ && !isSpecLet && ownerArray(v->type);
   if (ownsSlots && valueNode.kind != NodeKind::ListLit && !isZeros(valueNode))

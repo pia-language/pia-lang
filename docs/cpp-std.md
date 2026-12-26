@@ -130,7 +130,7 @@ All of these are designed in [ADR 0027](adr/0027-coroutines-and-race-freedom.md)
 | --- | --- | --- | --- |
 | `<atomic>` | core atomic builtins on `atomic<T>` | Core | phase 5 |
 | `<thread>`, `<stop_token>` | `Pia.Task`: structured scopes and cancellation tokens | Idiom | phase 5 |
-| `<mutex>`, `<shared_mutex>`, `<condition_variable>`, `<semaphore>`, `<latch>`, `<barrier>` | `Pia.Sync`: locks that own their data, with lock levels | Idiom | phase 5 |
+| `<mutex>`, `<shared_mutex>`, `<condition_variable>`, `<semaphore>`, `<latch>`, `<barrier>` | `Pia.Sync`: locks that own their data; `Pia.Sync.Signal`: `event` for a condition variable, `semaphore`, `barrier`, each for tasks | Idiom | on one thread |
 | `<future>` | `Pia.Task`'s `join`, and `Pia.Chan` | Idiom | phase 5 |
 
 ## Pia-only modules

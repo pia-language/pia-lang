@@ -1,0 +1,218 @@
+(* What tasks wait for besides a lock and a channel (#80, ADR 0027): an event
+   that has happened, a permit of a semaphore, the others at a barrier, and a
+   value that another task promised.
+
+   The tasks that wait stand in a line through their own cells, so waiting
+   takes no memory, and a wake hands over what was waited for: a permit given
+   back belongs to the first in line at once, so none that comes later can
+   take it and none that is woken finds nothing there. A wait that nothing can
+   end stops the program, as every deadlock does.
+
+   Trusted for this: a signal's memory is its own from when it is made until
+   it is closed. That nobody waits then is the ownership rule: whoever waits
+   borrows what the one that closes it has to own. *)
+module Pia.Sync.Signal @trusted : Signals
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Queue.Queues { line, no_line, stand, call, dismiss, address }
+import Pia.Task.Tasks { pause }
+
+interface Signals = sig
+  (** What a signal's memory holds: the tasks that wait, what is free or has arrived, how many it takes, and whether it is set. *)
+  let signal = type { waiters : line; count : u32; full : u32; set : bool } @sealed
+  (** Something that happens, and that any number of tasks wait for. *)
+  let event = type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+  (** Permits, of which each is had by one task at a time. *)
+  let semaphore = type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+  (** One of a semaphore's permits, which has to be released. *)
+  let permit = type { home : borrowed semaphore } @linear @sealed
+  (** A point that a fixed number of tasks reach before any goes past it. *)
+  let barrier = type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
+  let theory Cells
+  (** What `make_event` and the others are made of. `held at` says that a signal is at `at`, which nothing outside this module proves. *)
+  let spec held : (at : u64) -> bool
+  let fresh : (count : u32) -> (full : u32) -> result (u64, u32) Pia.Mem.Alloc.oom
+  let finish : (at : u64) -> (block : u32) -> unit
+    requires held at
+  let look : (at : u64) -> signal
+    requires held at
+  let keep : (at : u64) -> (s : signal) -> unit
+    requires held at
+  let must_wait : (at : u64) -> bool
+    requires held at
+  let must_wait_for_one : (at : u64) -> bool
+    requires held at
+  let give_one : (at : u64) -> unit
+    requires held at
+  let must_wait_for_all : (at : u64) -> bool
+    requires held at
+  (** An event that has not happened yet. *)
+  let make_event : () -> result event Pia.Mem.Alloc.oom
+  (** Says that `e` has happened, and lets every task that waits for it go on. *)
+  let set : (e : borrowed event) -> unit
+  (** Says that `e` is still to happen, again. *)
+  let clear : (e : borrowed event) -> unit
+  (** Whether `e` has happened. *)
+  let is_set : (e : borrowed event) -> bool
+  (** Waits until `e` has happened, which it may have already. *)
+  let until : (e : borrowed event) -> unit @suspends
+    ensures true
+  let close : (e : moved event) -> unit
+  (** A semaphore with `n` permits. *)
+  let make_semaphore : (n : u32) -> result semaphore Pia.Mem.Alloc.oom
+    requires n > 0
+  (** A permit, once one is free. Tasks get them in the order they came. *)
+  let acquire : (s : borrowed semaphore) -> borrowed(s) permit @suspends
+    ensures true
+  (** Gives a permit back, to the first task that waits for one. *)
+  let release : (p : moved permit) -> unit
+  let close : (s : moved semaphore) -> unit
+  (** A barrier for `n` tasks. *)
+  let make_barrier : (n : u32) -> result barrier Pia.Mem.Alloc.oom
+    requires n > 0
+  (** Waits until `n` tasks have come this far. True for the last one to come. The barrier can then be used again. *)
+  let arrive : (b : borrowed barrier) -> bool @suspends
+    ensures true
+  let close : (b : moved barrier) -> unit
+end
+
+let signal = type { waiters : line; count : u32; full : u32; set : bool } @sealed
+let event = type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+let semaphore = type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+let permit = type { home : borrowed semaphore } @linear @sealed
+let barrier = type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+
+let theory Cells = sig
+  let spec here : (at : u64) -> bool
+end
+let model anywhere : Cells = struct
+  let spec here (at : u64) : bool = true
+end
+
+let spec held (at : u64) : bool = Cells.here at
+
+(* A new signal: its address and its block. *)
+let fresh (count : u32) (full : u32) : result (u64, u32) Pia.Mem.Alloc.oom
+= match Pia.Mem.Cache.take<signal> with
+  | Err e -> Err e
+  | Ok l ->
+    let { slot; i; _ } = l in
+    slot.[0] <- { waiters = no_line; count = count; full = full; set = false };
+    let bytes : [u8] = cast slot in
+    Ok (address bytes, i)
+
+let finish (at : u64) (block : u32) : unit
+  requires held at
+= let slot : mutable [signal] = unsafe view at 1 in
+  Pia.Mem.Cache.give<signal> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
+
+(* The signal at `at`, read and written back whole: nothing else reads it in
+   between, since the code there does not stop. *)
+let look (at : u64) : signal
+  requires held at
+= let w : [signal] = unsafe view at 1 in w.[0]
+
+let keep (at : u64) (s : signal) : unit
+  requires held at
+= let w : mutable [signal] = unsafe view at 1 in w.[0] <- s
+
+let make_event () : result event Pia.Mem.Alloc.oom
+= match fresh 0 0 with
+  | Err e -> Err e
+  | Ok (at, block) -> Ok { at = at; block = block }
+
+let set (e : borrowed event) : unit
+= assume held e.at;
+  let s : mutable signal = look e.at in
+  s.set <- true;
+  dismiss s.waiters;
+  keep e.at s
+
+let clear (e : borrowed event) : unit
+= assume held e.at;
+  let s : mutable signal = look e.at in
+  s.set <- false;
+  keep e.at s
+
+let is_set (e : borrowed event) : bool
+= assume held e.at; (look e.at).set
+
+(* Whether the event is still to happen, and if so, stands in line for it. *)
+let must_wait (at : u64) : bool
+  requires held at
+= let s : mutable signal = look at in
+  (if s.set = false then (stand s.waiters; keep at s));
+  s.set = false
+
+let until (e : borrowed event) : unit @suspends
+  ensures true
+= assume held e.at;
+  if must_wait e.at then wait pause
+
+let close (e : moved event) : unit
+= let { at; block } = e in assume held at; finish at block
+
+let make_semaphore (n : u32) : result semaphore Pia.Mem.Alloc.oom
+  requires n > 0
+= match fresh n n with
+  | Err e -> Err e
+  | Ok (at, block) -> Ok { at = at; block = block }
+
+(* Takes a permit, or stands in line for one. *)
+let must_wait_for_one (at : u64) : bool
+  requires held at
+= let s : mutable signal = look at in
+  let none = s.count = 0 in
+  (if none then stand s.waiters else s.count <- s.count -| 1);
+  keep at s;
+  none
+
+(* A permit goes to the first in line, or back to the free ones. *)
+let give_one (at : u64) : unit
+  requires held at
+= let s : mutable signal = look at in
+  (if call s.waiters = false then s.count <- s.count +| 1);
+  keep at s
+
+let acquire (s : borrowed semaphore) : borrowed(s) permit @suspends
+  ensures true
+= assume held s.at;
+  (if must_wait_for_one s.at then wait pause);
+  { home = s }
+
+let release (p : moved permit) : unit
+= let at = p.home.at in
+  let { home = _ } = p in
+  assume held at;
+  give_one at
+
+let close (s : moved semaphore) : unit
+= let { at; block } = s in assume held at; finish at block
+
+let make_barrier (n : u32) : result barrier Pia.Mem.Alloc.oom
+  requires n > 0
+= match fresh 0 n with
+  | Err e -> Err e
+  | Ok (at, block) -> Ok { at = at; block = block }
+
+(* Stands in line for the others, or lets them go if this is the last one. *)
+let must_wait_for_all (at : u64) : bool
+  requires held at
+= let s : mutable signal = look at in
+  s.count <- s.count +| 1;
+  let more = s.count < s.full in
+  (if more then stand s.waiters else (s.count <- 0; dismiss s.waiters));
+  keep at s;
+  more
+
+let arrive (b : borrowed barrier) : bool @suspends
+  ensures true
+= assume held b.at;
+  let waits = must_wait_for_all b.at in
+  (if waits then wait pause);
+  waits = false
+
+let close (b : moved barrier) : unit
+= let { at; block } = b in assume held at; finish at block

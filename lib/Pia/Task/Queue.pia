@@ -54,6 +54,26 @@ interface Queues = sig
   let wake : (at : u64) -> unit
     requires at = 0 || held at
     costs stack <= 1024
+  (** Tasks that wait in a line for something another will do, first in, first
+      out, linked through their own cells, so waiting takes no memory. *)
+  let line = type { first : u64; last : u64 } @sealed
+  let no_line : () -> line
+  (** Says that the task that stops next waits at the end of `l`, until `call`
+      reaches it: no `wake` does. *)
+  let stand : (l : inout mutable line) -> unit
+    costs stack <= 1024
+  (** Lets the first task in `l` go on, if there is one, and says whether
+      there was. *)
+  let call : (l : inout mutable line) -> bool
+    costs stack <= 1024
+  (** Lets every task in `l` go on. *)
+  let dismiss : (l : inout mutable line) -> unit
+    costs stack <= 1024
+  (** Takes the task that runs now out of `l`, if it is the first there. One
+      that stood in several lines, alone in each, leaves the others so when it
+      goes on. *)
+  let quit : (l : inout mutable line) -> unit
+    costs stack <= 1024
   (** Lets the others run: until the task that the last `park` named has
       ended, until a wake after a `sleep`, or else for one turn. *)
   let settle : () -> unit @reenters
@@ -83,6 +103,9 @@ let ready : u64 = 0
 let asleep : u64 = 1
 let woken : u64 = 2
 let done_with : u64 = 3
+(* In a line and still running, and in one and out of the queue. *)
+let lining : u64 = 4
+let lined : u64 = 5
 
 (* Where a buffer is. *)
 let meta address_of (b : syntax) : string =
@@ -116,7 +139,10 @@ let tail : mutable u64 = 0
 let running : mutable u64 = 0
 let parking : mutable u64 = 0
 let resting : mutable bool = false
-(* A wake of the task that `run` was given, which has no cell. *)
+(* The task that `run` was given has no cell, so it stands in a line as zero
+   is not a task: by a number that is no address, with its links here. *)
+let root : u64 = 1
+let root_next : mutable u64 = 0
 let roused : mutable bool = false
 
 (* How many tasks are in the queue. *)
@@ -172,6 +198,46 @@ let parked () : u64
 = let on = parking in parking <- 0; assume on = 0 || held on; on
 let rested () : bool = let r = resting in resting <- false; r
 
+let line = type { first : u64; last : u64 } @sealed
+let no_line () : line = { first = 0; last = 0 }
+
+let after (n : u64) : u64 = if n = root then root_next else next_of n
+let link (n : u64) (to : u64) : unit = if n = root then root_next <- to else set_next n to
+
+let stand (l : inout mutable line) : unit
+= let n = if running = 0 then root else running in
+  link n 0;
+  (if l.last = 0 then l.first <- n else link l.last n);
+  l.last <- n;
+  (if n = root then roused <- false else set_state n lining);
+  resting <- true
+
+let call (l : inout mutable line) : bool
+= let n = l.first in
+  if n = 0 then false
+  else
+    (l.first <- after n;
+     (if l.first = 0 then l.last <- 0);
+     (if n = root then roused <- true
+      else if state_of n = lined then (set_state n ready; enqueue n)
+      else set_state n woken);
+     true)
+
+let dismiss (l : inout mutable line) : unit
+= let left : mutable u64 = 18'446'744'073'709'551'615 in
+  while l.first <> 0 && left > 0
+    decreases left
+  do
+    (let _ = call l in ());
+    left <- left - 1
+  done
+
+let quit (l : inout mutable line) : unit
+= let n = if running = 0 then root else running in
+  if l.first = n then
+    (l.first <- after n;
+     if l.first = 0 then l.last <- 0)
+
 let over (at : u64) : bool = state_of at = done_with
 let park (at : u64) : unit = parking <- at
 let self () : u64 = running
@@ -210,6 +276,7 @@ let turn () : bool @reenters
         let j = waiter_of n in
         if j <> 0 then enqueue j)
       else if on <> 0 && over on = false then set_waiter on n
+      else if rest && state_of n = lining then set_state n lined
       else if rest && state_of n <> woken then set_state n asleep
       else
         ((if rest then set_state n ready);

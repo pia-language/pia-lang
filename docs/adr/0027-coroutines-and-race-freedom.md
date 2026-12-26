@@ -50,3 +50,9 @@ Dean was asked where a stackless generator's frame lives (#77), and chose "a pla
 - **`@suspends` is inferred in a module and written in its interface.** The body goes in the interface, as a generator's does, since an importer lays out the frame; the proof stays with its module.
 - **One leaf.** A task stops only where it waits on the foreign function `pia_task_pause`, which is never called: the split makes it the stop. Other C code cannot suspend.
 - **Not built yet:** running a function as a task when it is generic, takes an `inout` parameter or uses module state.
+
+## Amendment (2026-12-26): a `mutex` needs no level
+
+The static lock levels above rule out two tasks that each hold what the other wants. As built in `Pia.Sync` (#80), a `mutex` or an `rwlock` cannot be part of such a pair. Taking one is `@suspends`, and the function that runs under a lock is a lambda, which can neither wait nor capture another lock. So no task asks for a lock while it has one, and nothing has to be declared. `lock2` holds two and always takes them in the same order.
+
+`@level(n)` and `@acquires(n)` stay the design for `spin_mutex`, whose `lock` does not wait, so that one could be taken inside another.
