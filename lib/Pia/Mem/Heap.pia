@@ -795,6 +795,17 @@ let lemma idle_is (r : region) (p : Pia.Mem.Slab.slab u8 r) (g : usize) : unit
   with idle_page
 = ()
 
+(* Whether tier 0's page g is idle, worked out in a call of its own, so
+   that a caller with a call to spare keeps the 32 spans' bounds out of its
+   own goals. *)
+let page_idle (r : region) (p : borrowed Pia.Mem.Slab.slab u8 r) (g : usize) : bool
+  requires g <= 65536 && len p.cls >= p.used
+  ensures result = idle_page p g
+  costs calls <= 0
+  costs iterations <= 0
+  with idle_page
+= (p |~ g)
+
 (* The same for the eight spans from a, so that idle_at looks for its span
    among four eights and then eight spans, not 32 at once. *)
 let spec idle_eight (r : region) (p : Pia.Mem.Slab.slab u8 r) (a : usize) : bool @opaque =
@@ -868,7 +879,7 @@ let settle0 (r : region) (@keeps h : inout mutable heap r) (s : usize) : unit
      let _ = advise_tier h.s0.mem (len h.s0.mem +| ((n * 8 + 16383) / 16384 * 16384 + (n + 16383) / 16384 * 16384 + (n * 4 + 16383) / 16384 * 16384 + (n * 32 + 16383) / 16384 * 16384)) Pia.Sys.Posix.madv_release in ())
   else
     (let g : usize = s / 32 in
-     if h.w0.at.[g] <> 2 && (h.s0 |~ g) then
+     if h.w0.at.[g] <> 2 && page_idle h.s0 g then
        (if h.w0.at.[g] = 1 then h.w0.at.[g] <- 2
         else
           (let k = h.hand0 in
@@ -879,7 +890,7 @@ let settle0 (r : region) (@keeps h : inout mutable heap r) (s : usize) : unit
            (* The page to release: g when o goes round again, else o. *)
            let again = still && h.w0.at.[o] = 2 in
            let gone = if again then g else o in
-           (if still then (idle_is h.s0 g; idle_is h.s0 o) else ());
+           (if still then idle_is h.s0 o else ());
            (if v > 0 && v <= h.s0.n / 32 + 1 then h.w0.at.[o] <- (if again then 1 else if still then 3 else 0) else ());
            h.w0.at.[g] <- (if again then 3 else 1);
            (if again then () else h.w0.ring.[k] <- g + 1);
@@ -925,6 +936,15 @@ let settle1 (r : region) (@keeps h : inout mutable heap r) (s : usize) : unit
      else ())
   else ()
 
+(* Units a and b of tier p, of units of u bytes, a span of 64 apart at
+   most, start and end inside its memory, in order. *)
+let lemma in_mem (r : region) (p : Pia.Mem.Slab.slab u8 r) (u : usize) (a : usize) (b : usize) : unit
+  requires (u = 512 || u = 32768 || u = 2097152) && fits p u
+  requires a <= b && b <= p.n * 64
+  ensures a * u <= b * u && b * u <= len p.mem
+= scaled a b u;
+  scaled b (p.n * 64) u
+
 (* Releases the freed blocks of whole pages that tier p, of units of u
    bytes, keeps charged in span s: those with a bit in held_at. *)
 let forget_kept (r : region) (p : Pia.Mem.Slab.slab u8 r) (s : usize) (held_at : u64) (u : usize) (advice : i32) : unit
@@ -932,9 +952,9 @@ let forget_kept (r : region) (p : Pia.Mem.Slab.slab u8 r) (s : usize) (held_at :
   costs calls <= 64
   costs iterations <= 64
 = let c = p.cls.[s] in
-  scaled (s * 64 + 64) (p.n * 64) u;
   if c >= 7 then
-    (Pia.Mem.Slab.idle_free p s (s + 1);
+    (in_mem p u (s * 64) (s * 64 + 64);
+     Pia.Mem.Slab.idle_free p s (s + 1);
      release_free p s (s + 1);
      let _ = advise p.mem.[s * 64 * u .. (s * 64 + 64) * u] (64 * u) advice in ())
   else
@@ -946,8 +966,7 @@ let forget_kept (r : region) (p : Pia.Mem.Slab.slab u8 r) (s : usize) (held_at :
        if from + z <= 64 && ((p.bits.[s] >> j) & 1) = 1 && ((held_at >> from) & 1) = 1 then
          (let i : u32 = (s << 9) | (j << 3) | c in
           Pia.Mem.Slab.bit_free p s j i;
-          scaled (s * 64 + from + z) (s * 64 + 64) u;
-          scaled (s * 64 + from) (s * 64 + from + z) u;
+          in_mem p u (s * 64 + from) (s * 64 + from + z);
           let part = p.mem.[(s * 64 + from) * u .. (s * 64 + from + z) * u] in
           let _ = advise part (len part) advice in ())
        else ()
@@ -973,11 +992,10 @@ let trim0 (r : region) (@keeps h : inout mutable heap r) (advice : i32) : unit
   else
     for g in 0 .. h.s0.used / 32 + 1
       invariant shaped h && trimmed h (old h)
-      invariant spent calls <= g && spent iterations <= g
+      invariant spent calls <= 2 * g && spent iterations <= g
     do
-      if g < h.s0.n / 32 && h.w0.at.[g] <> 3 && (h.s0 |~ g) then
+      if g < h.s0.n / 32 && h.w0.at.[g] <> 3 && page_idle h.s0 g then
         (h.w0.at.[g] <- 3;
-         idle_is h.s0 g;
          page_free h.s0 g;
          let _ = advise h.s0.mem.[g * 16384 .. g * 16384 + 16384] 16384 advice in ())
       else ()

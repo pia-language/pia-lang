@@ -220,6 +220,10 @@ interface HashMaps = sig
   let lemma calls_step : (a : usize) -> (h : usize) -> (s : usize) -> unit
     requires s <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd 1 h)) 2
     ensures s <= Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd 2 (Pia.Math.Cost.sadd 1 h))
+  (** One step of a backward shift on iterations fits one more unit_at. *)
+  let lemma iters_step : (a : usize) -> (h : usize) -> (s : usize) -> unit
+    requires s <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd a 1) h
+    ensures s <= Pia.Math.Cost.sadd a (Pia.Math.Cost.sadd 0 (Pia.Math.Cost.sadd 1 h))
   let spec at_key : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (at : usize) -> (x : k) -> bool
   (** In a table of unique keys, x is at one slot at most. *)
   let lemma only_slot : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (p : usize) -> (x : k) -> unit
@@ -282,6 +286,14 @@ interface HashMaps = sig
   (** Moves the key at i, and its value, back to hole, whose key is gone. *)
   let shift_one : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : borrowed inout mutable [k]) -> (vs : borrowed inout mutable [t]) -> (tags : borrowed inout mutable [u8]) -> (m : usize) -> (hole : usize) -> (i : usize) -> unit
   (** Slot j is placed once the hole is emptied at the end of the shift. *)
+  (** A run from b past a hole h to j, where j is not on the run from h to i, holds i too. *)
+  let lemma on_past : (b : usize) -> (j : usize) -> (h : usize) -> (i : usize) -> unit
+    requires on b j h && on h i j = false && i <> j && i <> h
+    ensures on b j i
+  (** The run from the slot after i back round to p lies inside the run from i, and misses i and any h on the run from p to i. *)
+  let lemma on_ahead : (n : usize) -> (p : usize) -> (i : usize) -> (h : usize) -> unit
+    requires p < n && i < n && on p i h
+    ensures forall (j in 0 .. n). on (if i + 1 = n then 0 else i + 1) p j ==> on i p j && j <> i && j <> h
   let lemma closed_at : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags0 : [u8]) -> (tags : [u8]) -> (m : usize) -> (hole : usize) -> (i : usize) -> (j : usize) -> unit
   let lemma closed_spots : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags0 : [u8]) -> (tags : [u8]) -> (m : usize) -> (hole : usize) -> (i : usize) -> unit
   let lemma closed_unique : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags0 : [u8]) -> (tags : [u8]) -> (hole : usize) -> unit
@@ -601,7 +613,9 @@ interface HashMaps = sig
   (** stored_in one slot on, and over the whole table. *)
   let lemma key_step : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> (n : usize) -> unit
     requires 0 < n && n <= len ks && len tags = len ks
-    ensures forall (z : k). stored_in ks tags n z = (stored_in ks tags (n - 1) z || (tags.[n - 1] <> 0 && same ks.[n - 1] z))
+    ensures forall (z : k). stored_in ks tags (n - 1) z ==> stored_in ks tags n z
+    ensures forall (z : k). tags.[n - 1] <> 0 && same ks.[n - 1] z ==> stored_in ks tags n z
+    ensures forall (z : k). stored_in ks tags n z ==> stored_in ks tags (n - 1) z || (tags.[n - 1] <> 0 && same ks.[n - 1] z)
   (**  *)
   let lemma key_ends : (k : type where Pia.Core.Hash.Hash k) -> (ks : [k]) -> (tags : [u8]) -> unit
     requires len tags = len ks
@@ -637,8 +651,12 @@ interface HashMaps = sig
   (** The prefixes' facts one slot on, and over the whole table. *)
   let lemma in_step : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (tags : [u8]) -> (n : usize) -> unit
     requires 0 < n && n <= len ks && len vs = len ks && len tags = len ks
-    ensures forall (z : k). stored_in ks tags n z = (stored_in ks tags (n - 1) z || (tags.[n - 1] <> 0 && same ks.[n - 1] z))
-    ensures forall (z : k) (w : t). paired_in ks vs tags n z w = (paired_in ks vs tags (n - 1) z w || (tags.[n - 1] <> 0 && same ks.[n - 1] z && vs.[n - 1] = w))
+    ensures forall (z : k). stored_in ks tags (n - 1) z ==> stored_in ks tags n z
+    ensures forall (z : k). tags.[n - 1] <> 0 && same ks.[n - 1] z ==> stored_in ks tags n z
+    ensures forall (z : k). stored_in ks tags n z ==> stored_in ks tags (n - 1) z || (tags.[n - 1] <> 0 && same ks.[n - 1] z)
+    ensures forall (z : k) (w : t). paired_in ks vs tags (n - 1) z w ==> paired_in ks vs tags n z w
+    ensures forall (z : k) (w : t). tags.[n - 1] <> 0 && same ks.[n - 1] z && vs.[n - 1] = w ==> paired_in ks vs tags n z w
+    ensures forall (z : k) (w : t). paired_in ks vs tags n z w ==> paired_in ks vs tags (n - 1) z w || (tags.[n - 1] <> 0 && same ks.[n - 1] z && vs.[n - 1] = w)
   (**  *)
   let lemma in_none : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (tags : [u8]) -> unit
     ensures forall (z : k). stored_in ks tags 0 z = false
@@ -1422,6 +1440,10 @@ let lemma arc_step (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]
 let lemma calls_step (a : usize) (h : usize) (s : usize) : unit
 = ()
 
+(* One step of a backward shift on iterations fits one more unit_at. *)
+let lemma iters_step (a : usize) (h : usize) (s : usize) : unit
+= Pia.Math.Cost.sadd_assoc a 1 h
+
 let lemma arc_within (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags : [u8]) (z : usize) (e : usize) (b : usize) (i : usize) : unit
   with arc
 = if b <= i then heft_within ks tags z e b i
@@ -1990,6 +2012,14 @@ let shift_one (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed in
   shifted_live (old ks) (old vs) (old tags) ks vs tags hole i;
   full_same (old tags) tags (len tags)
 
+(* The run from the slot after i back round to p lies inside the run from i, and misses i and any h on the run from p to i. *)
+let lemma on_ahead (n : usize) (p : usize) (i : usize) (h : usize) : unit
+= ()
+
+(* A run from b past a hole h to j, where j is not on the run from h to i, holds i too. *)
+let lemma on_past (b : usize) (j : usize) (h : usize) (i : usize) : unit
+= ()
+
 (* Slot j is placed once the hole is emptied at the end of the shift. *)
 let lemma closed_at (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags0 : [u8]) (tags : [u8]) (m : usize) (hole : usize) (i : usize) (j : usize) : unit
   requires 0 < m && len tags0 = len ks && len tags = len ks
@@ -2004,7 +2034,7 @@ let lemma closed_at (k : type where Pia.Core.Hash.Hash k) (ks : [k]) (tags0 : [u
 = if j <> hole then
     (assert (spot ks tags0 m j);
      if tags0.[j] <> 0 && on (bucket (hash ks.[j]) m) j hole && (on hole i j = false) then
-       assert (on (bucket (hash ks.[j]) m) j i)
+       on_past (bucket (hash ks.[j]) m) j hole i
      else ())
   else ()
 
@@ -2175,8 +2205,10 @@ let shift_back (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : borrowed i
     decreases n - c
   do
     (assert (ks.[i] = old (ks.[i]));
+     on_ahead n p i hole;
      let h = hash ks.[i] in
-     assert (spent calls <= Pia.Math.Cost.sadd (arc (old ks) (old tags) 0 2 p i) (Pia.Math.Cost.sadd 1 (hc (old (ks.[i])))));
+     assert (spent calls <= Pia.Math.Cost.sadd (arc (old ks) (old tags) 0 2 p i) (Pia.Math.Cost.sadd 1 (hc ks.[i])));
+     iters_step (arc (old ks) (old tags) 0 0 p i) (hc ks.[i]) (spent iterations);
      let b = slot_of h m in
      (* Move the key back when its run from its bucket passes the hole. *)
      (if (if b <= i then b <= hole && hole < i else b <= hole || hole < i) then (shift_one ks vs tags m hole i; hole <- i) else ());
@@ -2646,8 +2678,10 @@ let shift_back_copied (k : type where Pia.Core.Hash.Hash k) (t : type) (ks : bor
     decreases n - c
   do
     (assert (ks.[i] = old (ks.[i]));
+     on_ahead n p i hole;
      let h = hash ks.[i] in
-     assert (spent calls <= Pia.Math.Cost.sadd (arc (old ks) (old tags) 0 2 p i) (Pia.Math.Cost.sadd 1 (hc (old (ks.[i])))));
+     assert (spent calls <= Pia.Math.Cost.sadd (arc (old ks) (old tags) 0 2 p i) (Pia.Math.Cost.sadd 1 (hc ks.[i])));
+     iters_step (arc (old ks) (old tags) 0 0 p i) (hc ks.[i]) (spent iterations);
      let b = slot_of h m in
      (* Move the key back when its run from its bucket passes the hole. *)
      (if (if b <= i then b <= hole && hole < i else b <= hole || hole < i) then (shift_one_copied ks vs tags m hole i; hole <- i) else ());
@@ -2770,8 +2804,10 @@ let shift_back_key (k : type where Pia.Core.Hash.Hash k) (ks : borrowed inout mu
     decreases n - c
   do
     (assert (ks.[i] = old (ks.[i]));
+     on_ahead n p i hole;
      let h = hash ks.[i] in
-     assert (spent calls <= Pia.Math.Cost.sadd (arc (old ks) (old tags) 0 2 p i) (Pia.Math.Cost.sadd 1 (hc (old (ks.[i])))));
+     assert (spent calls <= Pia.Math.Cost.sadd (arc (old ks) (old tags) 0 2 p i) (Pia.Math.Cost.sadd 1 (hc ks.[i])));
+     iters_step (arc (old ks) (old tags) 0 0 p i) (hc ks.[i]) (spent iterations);
      let b = slot_of h m in
      (if (if b <= i then b <= hole && hole < i else b <= hole || hole < i) then (shift_key ks tags m hole i; hole <- i) else ());
      calls_step (arc (old ks) (old tags) 0 2 p i) (hc (old (ks.[i]))) (spent calls);
@@ -3751,6 +3787,7 @@ let take_slot (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k 
   freed_hole m.keys.slot m.tags.slot p;
   held_gave<k, v> m.kalloc m.valloc (old m.galloc) m.galloc m.keys.i m.keys.owner m.vals.i m.vals.owner m.tags.i m.tags.owner;
   assert (heft m.keys.slot m.tags.slot 0 2 0 (len m.keys.slot) = heft (old m.keys.slot) (old m.tags.slot) 0 2 0 (len (old m.keys.slot)));
+  assert (heft m.keys.slot m.tags.slot 0 0 0 (len m.keys.slot) = heft (old m.keys.slot) (old m.tags.slot) 0 0 0 (len (old m.keys.slot)));
   assert (drops m.keys.slot m.vals.slot m.tags.slot 0 (len m.keys.slot) = drops (old m.keys.slot) (old m.vals.slot) (old m.tags.slot) 0 (len (old m.keys.slot)));
   let ks : mutable = m.keys.slot in
   let vs : mutable = m.vals.slot in
