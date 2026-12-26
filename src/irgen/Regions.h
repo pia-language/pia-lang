@@ -24,11 +24,20 @@ bool hasRegions(const syntax::Node &program);
 //   removed, and so is each region argument of a type application;
 // - a function parameter whose type mentions regions is flagged
 //   "regions:r,s", and so is the result annotation;
-// - a `borrowed(r)` lender that names a region is flagged "region";
+// - a `borrowed(r)` lender that names a region is flagged "region", and a
+//   parameter's before `moved` goes, once its flags name the region;
 // - a record field `borrowed(r) [t]` loses its modifiers, and `vec.buf`
 //   is recorded in `lentFields`, since a value holding it may borrow.
+//
+// `program`, the region of module state (ADR 0120, section 3), is a region of
+// every function without a parameter for it.
 struct RegionInfo {
   std::set<std::string> lentFields;  // "type.field"
+  // Fields whose type passes on a region of the type they are in, as `alloc`
+  // does, and those whose type names `program` and no other: whatever holds
+  // one of these, what is in it outlives every call (#1941).
+  std::set<std::string> regionFields;
+  std::set<std::string> programFields;
 };
 void eraseRegions(syntax::Node &program, syntax::Diagnostics &diags,
                   RegionInfo &info);

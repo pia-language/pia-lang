@@ -1,0 +1,43 @@
+(* A state holds only loans from `program` (ADR 0120, section 3), however they
+   reach it: through a parameter, a call, a field or a result (#1941).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+let view = let (r : region) => type { s : borrowed(r) [u32] }
+let kept = type { v : view program }
+let any = type { s : [u32] }
+let first () : kept = { v = { s = [] } }
+let none () : any = { s = [] }
+let state : mutable kept = first ()
+let other : mutable any = none ()
+let keep (v : view program) : unit = state.v <- v
+let keep_all (xs : borrowed(program) [u32]) : unit = state.v <- { s = xs }
+
+let fill (n : u32) : unit =
+  let xs : [u32; 2] = [n; n] in
+  keep { s = xs }
+let pass (xs : [u32]) : unit = keep_all xs
+let from (r : region) (v : view r) : unit = keep v
+let store (xs : [u32]) : unit = other.s <- xs
+let store_from (r : region) (v : view r) : unit = other.s <- v.s
+let build (xs : [u32]) : kept = { v = { s = xs } }
+let change (k : inout mutable kept) (xs : [u32]) : unit = k.v <- { s = xs }
+let give (xs : [u32]) : view program = { s = xs }
+let into (r : region) (to : inout mutable view r) (v : view r) : unit = to.s <- v.s
+let swap (k : inout mutable kept) (n : u32) : unit =
+  let xs : [u32; 2] = [n; n] in
+  let v : view program = { s = xs } in
+  into k.v v
+
+let main () : i32 = 0
+
+(*
+// CHECK: program_loans_errors.pia:17:8: error: 'v' of 'keep' borrows only from 'program', which outlives every call, and this is borrowed from 'xs', which may end before the program does
+// CHECK: program_loans_errors.pia:18:41: error: 'xs' of 'keep_all' borrows only from 'program', which outlives every call, and this is borrowed from 'xs', which may end before the program does; if what 'xs' borrows is from 'program', say so, as in '(xs : borrowed(program) [u32])'
+// CHECK: program_loans_errors.pia:19:50: error: 'v' of 'keep' borrows only from 'program', which outlives every call, and this is borrowed from the region 'r', which may end before the program does
+// CHECK: program_loans_errors.pia:20:33: error: 'store' stores in the state 'other' a value borrowed from 'xs', which may end before the program does; a state holds only loans from 'program', which outlives every call (ADR 0120); if what 'xs' borrows is from 'program', say so, as in '(xs : borrowed(program) [u32])'
+// CHECK: program_loans_errors.pia:21:51: error: 'store_from' stores in the state 'other' a value borrowed from the region 'r', which may end before the program does; a state holds only loans from 'program', which outlives every call (ADR 0120)
+// CHECK: program_loans_errors.pia:22:39: error: 'v' of 'kept' borrows only from 'program', which outlives every call, and this is borrowed from 'xs', which may end before the program does; if what 'xs' borrows is from 'program', say so, as in '(xs : borrowed(program) [u32])'
+// CHECK: program_loans_errors.pia:23:66: error: 'v' of 'kept' borrows only from 'program', which outlives every call, and this is borrowed from 'xs', which may end before the program does; if what 'xs' borrows is from 'program', say so, as in '(xs : borrowed(program) [u32])'
+// CHECK: program_loans_errors.pia:24:40: error: 'give' returns a value borrowed from 'xs', and its result type says 'borrowed(program)'; if 'xs' is in that region, say so, as in '(xs : borrowed(program) [u32])'
+// CHECK: program_loans_errors.pia:29:8: error: 'v' of 'kept' borrows only from 'program', which outlives every call, and this is borrowed from 'xs', which may end before the program does
+*)

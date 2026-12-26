@@ -161,6 +161,9 @@ Gen::Lenders Gen::regionLenders(const sema::FuncSig &sig,
                                 const std::vector<std::string> &regions,
                                 const std::vector<const Node *> &args) {
   Lenders out;
+  // `program` lends by itself, whatever the arguments are.
+  if (llvm::is_contained(regions, "program"))
+    out.push_back(regionBinding("program"));
   for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i)
     for (const std::string &r : sig.params[i].regions)
       if (llvm::is_contained(regions, r)) {
@@ -242,6 +245,95 @@ Gen::Lenders Gen::loansOf(const Node &n) {
       return out;
     }
   return {};
+}
+
+// The first of `from` that may end before the program does. The region
+// `program` and what module state lends do not (ADR 0120, section 3).
+BindingPtr Gen::endsEarly(const Lenders &from) {
+  for (const BindingPtr &x : from) {
+    if (x->state || x->ofState ||
+        (x->region && x->regionOf.empty() && x->name == "program"))
+      continue;
+    if (!x->kept)
+      return x;
+    if (BindingPtr y = endsEarly(x->lenders))
+      return y;
+  }
+  return nullptr;
+}
+
+// Whether the type of `field` in `record` says that what it holds is from
+// `program`.
+bool Gen::inProgramField(Type record, llvm::StringRef field) {
+  auto rt = mlir::dyn_cast_or_null<RecordType>(record);
+  return rt && regionInfo_.programFields.count(
+                   cat(rt.getName().split('<').first, ".", field));
+}
+
+// Whether every slice in a `t` is from the region `program`, as its type
+// says, so that a value of it is lent from nothing that ends. `program` says
+// whether the regions of `t` itself are. What an element holds is in no
+// region its type names, so its own type decides.
+bool Gen::viewsOnlyProgram(Type t, bool program, unsigned depth) {
+  if (depth > 8)
+    return false;
+  if (mlir::isa_and_nonnull<SliceType>(t) && !program)
+    return false;
+  if (Type e = t ? elementType(t) : Type())
+    return viewsOnlyProgram(e, false, depth + 1);
+  auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+  if (!rt)
+    return t && !holdsSlices(t) && !mlir::isa<RecType>(t);
+  std::string base = rt.getName().split('<').first.str();
+  for (auto [i, f] : llvm::enumerate(rt.getFieldNames())) {
+    if (rt.isSpecField(i))
+      continue;
+    if (rt.isLentField(i))
+      return false;
+    std::string field = cat(base, ".", f.str());
+    bool own = regionInfo_.lentFields.count(field) ||
+               regionInfo_.regionFields.count(field);
+    if (!viewsOnlyProgram(rt.getFieldTypes()[i],
+                          own ? program : inProgramField(rt, f), depth + 1))
+      return false;
+  }
+  return true;
+}
+
+// A field whose type says `program` is given only what is from it, so that
+// whoever reads it may keep it (#1941).
+bool Gen::keepsProgram(const Node &value, Type record, llvm::StringRef field,
+                       const Lenders &from) {
+  if (contract_ || ghost_ || instanceOnly() || !inProgramField(record, field))
+    return true;
+  BindingPtr x = endsEarly(from);
+  if (!x)
+    return true;
+  fail(value, cat("'", field, "' of '", typeName(record),
+                  "' borrows only from 'program', which outlives every call, "
+                  "and this is borrowed from ",
+                  spellLender(x), ", which may end before the program does",
+                  sayProgram(x)));
+  return false;
+}
+
+std::string Gen::spellLender(const BindingPtr &x) {
+  if (x->temporary)
+    return "an array made in this call";
+  if (x->region && !x->regionOf.empty())
+    return cat("what '", x->regionOf, "' borrows from");
+  return cat(x->region ? "the region '" : "'", x->name, "'");
+}
+
+// How a parameter says that the loan `x` is from `program`, where one can.
+std::string Gen::sayProgram(const BindingPtr &x) {
+  BindingPtr p = x->region && !x->regionOf.empty() ? lookup(x->regionOf) : x;
+  if (!p || p->region || !(p->selfLent || p->isParam) || !p->type)
+    return "";
+  return cat("; if what '", p->name, "' borrows is from 'program', say so, ",
+             "as in '(", p->name, " : borrowed(program) ",
+             sema::hasModifier(p->modifiers, "moved") ? "moved " : "",
+             typeName(p->type), ")'");
 }
 
 // The local array whose own storage `n` names, if it does: a slice of

@@ -6,7 +6,7 @@
 # the contract, the path or the proof before it does not bear it out, as is
 # what a function in a specification means, where that and what it asks for
 # say so, a name that is given one value, what a goal proved, and what the
-# function's own contract asks for; and a file that is cut short or is not one is refused.
+# function's own contract asks for, and which of two numbers is the greater; and a file that is cut short or is not one is refused.
 set -eu
 piac=$1
 check=$2
@@ -44,8 +44,8 @@ put() {
 expect 0 "$core" "coverage checked"
 expect 0 "$core" "order checked"
 expect 0 "$core" "5 facts that goals assume are what the contract of a function called promises"
-expect 0 "$core" "4 more say nothing, name a value, or say what a function in a specification means"
-expect 0 "$core" "2 more say what a goal of the same operation proved"
+expect 0 "$core" "5 more say nothing, name a value, or say what a function in a specification means"
+expect 0 "$core" "1 more say what a goal of the same operation proved"
 expect 0 "$core" "7 more say what the function's own contract asks of its callers"
 expect 0 "$core" "4 functions by their own goals"
 expect 0 "$core" "1 by the proof of the generic they come from"
@@ -217,7 +217,7 @@ x=$xs
 while [ "$(word $((before + x)))" = $((x - xs)) ]; do x=$((x + 1)); done
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((term + x + 1)) "$(word $((term + x)))"
-names 3
+names 4
 
 # What total may assume where it starts is what its contract, the last row,
 # says of its length: that it is one, and that it is at most 1000. A clause
@@ -244,7 +244,7 @@ while [ "$g" -lt "$goals" ]; do
     cp "$core" "$tmp/bad.core"
     put "$tmp/bad.core" $((proved + g)) 1
     expect 0 "$tmp/bad.core" "coverage checked"
-    case $out in *"1 more say what a goal of the same"*) tried=$((tried + 1)) ;; esac
+    case $out in *"0 more say what a goal of the same"*) tried=$((tried + 1)) ;; esac
   fi
   g=$((g + 1))
 done
@@ -274,7 +274,7 @@ expect 2 "$tmp/none.core" "cannot be read"
 core=$tmp/meaning.core
 "$piac" --verify --core-file="$core" "$meaning" >"$tmp/report" ||
   fail "piac, on the meaning"
-expect 0 "$core" "36 more say nothing, name a value, or say what a function in a specification means"
+expect 0 "$core" "48 more say nothing, name a value, or say what a function in a specification means"
 fns=$(word 1)
 how=$((7 + fns))
 term=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
@@ -286,15 +286,27 @@ last=$(($(word $((7 + 5 * fns + f))) - 1))
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((term + last)) "$(word $((term + base)))"
 expect 0 "$tmp/bad.core" "facts that goals assume"
-case $out in *"36 more say nothing"*) fail "the definition of sum is not read" ;; esac
+case $out in *"48 more say nothing"*) fail "the definition of sum is not read" ;; esac
 x=$((base + 1))
 while [ "$x" -lt $((last - 1)) ]; do
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((term + x)) "$(word $((term + last)))"
   expect 0 "$tmp/bad.core" "facts that goals assume"
-  case $out in *"36 more say nothing"*) fail "clause $((x - base)) of sum is not asked for" ;; esac
+  case $out in *"48 more say nothing"*) fail "clause $((x - base)) of sum is not asked for" ;; esac
   x=$((x + 1))
 done
+
+# What it asks of a literal, that it is in the range of its type, no fact
+# says: it is right in itself. With another number for the range's end it is
+# only where that is no less, which one that starts with 0, or is below 0, is
+# not known to be.
+ends() {
+  LC_ALL=C sed "s/<18446744073709551615>/<$1>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "$2 more say nothing, name a value"
+}
+ends 98446744073709551615 48
+ends 08446744073709551615 44
+ends -8446744073709551615 44
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

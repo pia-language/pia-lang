@@ -1,0 +1,13 @@
+(* program_keeper.pia's user: what it keeps is borrowed from the program, so
+   each call is allowed. The exit status is the verdict. *)
+import Demo.Keep.Keep { view, own, keep, keep_all, put, held, read }
+
+let table : [u32; 3] = [1; 2; 3]
+let lasts () : u32 =
+  keep { s = table };
+  keep_all table;
+  keep (held ());
+  put { v = held (); n = 1 };
+  read ()
+
+let main () : i32 = if lasts () = 1 then 0 else 1

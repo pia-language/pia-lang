@@ -232,7 +232,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
 let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (at : inout mutable [u32]) : u8
   requires 36 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
   requires len c.fname = n.fns && len c.kind = n.goals && len c.class = n.names
-= let l = R.logic_of n w in
+= let l = R.logic_of n w b in
   if R.in_logic l n.fns n.goals n.names = false then (say_format o; 2)
   else (
     let v = P.check c l in

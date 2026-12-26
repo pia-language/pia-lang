@@ -242,6 +242,137 @@ bool Gen::dropOverwritten(const BindingPtr &b, const Node &place, Type t) {
   return genExpr(dropNode(syntax::clone(place), t), unitType()).has_value();
 }
 
+// Whether the value `v` of type `t` holds nothing @linear, as a bool the
+// verifier can prove: a variant holds none while its constructor has no
+// @linear payload. Null for a type whose every value is @linear.
+Value Gen::holdsNoLinear(Location l, Value v, Type t) {
+  auto constant = [&](bool b) -> Value {
+    return create<ConstantOp>(l, boolType(), b_.getBoolAttr(b));
+  };
+  if (!isLinear(t))
+    return constant(true);
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt || markedLinear(t))
+    return nullptr;
+  Value all;
+  auto also = [&](Value c) {
+    all = all ? create<mlir::arith::AndIOp>(l, all, c).getResult() : c;
+  };
+  if (types_.isVariant(t)) {
+    Type tt = rt.getFieldTypes()[*rt.fieldIndex("tag")];
+    Value tag = create<FieldOp>(l, tt, v, b_.getStringAttr("tag"));
+    for (const sema::Ctor *c : types_.ctorsOf(t)) {
+      if (!c->payload || !isLinear(c->payload))
+        continue;
+      Value k =
+          create<ConstantOp>(l, tt,
+                             b_.getIntegerAttr(b_.getIntegerType(kWidth),
+                                               llvm::APInt(kWidth, c->tag)));
+      Value other = cmp(l, CmpPredicate::ne, tag, k);
+      if (Value inner = holdsNoLinear(
+              l, create<FieldOp>(l, c->payload, v, b_.getStringAttr(c->name)),
+              c->payload))
+        other = create<mlir::arith::OrIOp>(l, other, inner);
+      also(other);
+    }
+    return all;
+  }
+  for (auto [j, name] : llvm::enumerate(rt.getFieldNames())) {
+    Type ft = rt.getFieldTypes()[j];
+    if (rt.isLentField(j) || !isLinear(ft))
+      continue;
+    Value c = holdsNoLinear(l, create<FieldOp>(l, ft, v, name), ft);
+    if (!c)
+      return nullptr;
+    also(c);
+  }
+  return all;
+}
+
+// Adds to `claim` that `v`, the part of `b` at `path`, holds nothing
+// @linear that was not moved out. False, with an error at `place`, where
+// it always does.
+bool Gen::noLinearLeft(const BindingPtr &b, const Node &place, Value v, Type t,
+                       std::vector<std::string> &path, Value &claim) {
+  if (!isLinear(t) || partsConsumed(b, t, path))
+    return true;
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  Location l = loc(place);
+  // Some part of it was moved out: what is left is told field by field.
+  if (rt && !types_.isVariant(t) && !markedLinear(t)) {
+    for (auto [j, name] : llvm::enumerate(rt.getFieldNames())) {
+      Type ft = rt.getFieldTypes()[j];
+      if (rt.isLentField(j) || !isLinear(ft))
+        continue;
+      path.push_back(name.getValue().str());
+      bool ok = noLinearLeft(b, place, create<FieldOp>(l, ft, v, name), ft,
+                             path, claim);
+      path.pop_back();
+      if (!ok)
+        return false;
+    }
+    return true;
+  }
+  std::string whole = spellPath(b->name, path);
+  if (auto m = movedPart(b, path, true)) {
+    fail(place, cat("'", whole,
+                    "' is consumed on only some paths to here, so the "
+                    "@linear value this assignment writes over may be lost; "
+                    "consume it on every path"));
+    return false;
+  }
+  Value c = holdsNoLinear(l, v, t);
+  if (!c) {
+    fail(place, cat("'", whole, "' still holds a value of the @linear type ",
+                    typeName(t),
+                    ", which this assignment would lose; consume it first, by "
+                    "passing it as 'moved' or matching it"));
+    return false;
+  }
+  claim = claim ? create<mlir::arith::AndIOp>(l, claim, c).getResult() : c;
+  return true;
+}
+
+// An assignment over the mutable local or parameter `b`, or its field
+// `place`, loses what it holds, so that must be nothing @linear (#1940),
+// as a slot of a buffer must have been moved out of before it is filled
+// (#1333). Whether a variant holds one is the verifier's to prove. An
+// `out` or a borrowed parameter is as for a drop (dropOverwritten).
+bool Gen::linearOverwritten(const BindingPtr &b, const Node &place, Type t) {
+  if (writingBack_ || contract_ || ghost_ || !isLinear(t) ||
+      internalName(b->name) || !b->refMode.empty() || b->borrowedPart ||
+      (b->isParam && !sema::hasModifier(b->modifiers, "moved") &&
+       !sema::hasModifier(b->modifiers, "inout")))
+    return true;
+  if (auto m = moved_.find(b); m != moved_.end()) {
+    if (!m->second.maybe)
+      return true;
+    fail(place, cat("'", b->name,
+                    "' is consumed on only some paths to here, so the "
+                    "@linear value this assignment writes over may be lost; "
+                    "consume it on every path"));
+    return false;
+  }
+  std::vector<std::string> path;
+  Value old = b->value;
+  if (place.kind == NodeKind::Field) {
+    path.push_back(place.text);
+    old = create<FieldOp>(loc(place), t, old, b_.getStringAttr(place.text));
+  }
+  Value claim;
+  if (!noLinearLeft(b, place, old, t, path, claim))
+    return false;
+  if (claim) {
+    auto o = create<contract::ObligationOp>(
+        loc(place), contract::ObligationKind::emptyslot, claim);
+    o->setAttr("pia.claim",
+               b_.getStringAttr(cat("'", spellPath(b->name, path),
+                                    "', written over here, holds no "
+                                    "@linear value")));
+  }
+  return true;
+}
+
 // The call an exit's drop makes, `drop place`, or for `#walk place` the
 // `match` that takes the variant apart: each arm owns the payload it
 // binds, so the end of the arm drops it by its own type (ADR 0072,

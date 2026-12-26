@@ -17,7 +17,9 @@ the call's own terms put for the contract's constants. This file proves:
    contradicts is a point that no values reach.
 5. `meaning_sound`: a clause that holds of every argument where what it asks
    for does (tools/pia-check/Meaning.pia), with closed terms for its
-   constants, follows from facts and conditions that say what it asks for.
+   constants, follows from facts and conditions that say what it asks for,
+   but for what is right in itself, such as that 2 is no greater than 5
+   (Literals.lean).
    So it is a `follow` of 4, and a precondition may be proved from it.
 6. `name_sound` and `repeat_sound` (tools/pia-check/Steps.pia): a fact that
    says what a new name is can be met, whatever is true; and what a goal
@@ -339,21 +341,40 @@ structure Meaning where
 def Means (S : Sem U) (M : Meaning) : Prop :=
   ∀ a : Asg U, (∀ r ∈ M.asks, Holds S a r) → Holds S a M.says
 
-/-- `stated`: each thing asked for is a part of a condition the fact is under
-or of a fact before it. -/
+/-- `had`: t is a part of a condition or of a fact before, or is right whatever
+the constants are, or joins two that are had. Meaning.pia takes as right that
+one literal is no greater than another (`under_sound` in Literals.lean). -/
+inductive Had (S : Sem U) (known : List Term) : Term → Prop where
+  | part {t z} : t ∈ known → Within t z → Had S known z
+  | right {z} : (∀ a, Holds S a z) → Had S known z
+  | both {g h} : Had S known g → Had S known h → Had S known (.app .both [g, h])
+
+theorem had_sound (S : Sem U) (a : Asg U) {known : List Term} {z : Term} (h : Had S known z)
+    (ha : ∀ t ∈ known, Holds S a t) : Holds S a z := by
+  induction h with
+  | part ht hw => exact within_sound S a hw (ha _ ht)
+  | right hr => exact hr a
+  | both _ _ hg hh => unfold Holds at *; simp only [eval, evals, S.both]; exact ⟨hg, hh⟩
+
+/-- `stated`: each thing asked for is had. -/
 theorem meaning_sound (S : Sem U) {M : Meaning} {s : Nat → Term} (hm : Means S M)
     (hs : ∀ c, Closed (s c)) (facts ps : List Term)
-    (hr : ∀ r ∈ M.asks, ∃ t, (t ∈ ps ∨ t ∈ facts) ∧ Within t (put s r))
+    (hr : ∀ r ∈ M.asks, Had S (ps ++ facts) (put s r))
     (a : Asg U) (ha : ∀ t ∈ facts, Holds S a t) : Holds S a (on ps (put s M.says)) := by
   rw [holds_on]
   intro hps
   have := hm (at_ S a s) fun r h => by
-    obtain ⟨t, ht, hw⟩ := hr r h
-    have := within_sound S a hw (ht.elim (hps t) (ha t))
+    have := had_sound S a (hr r h) fun t ht =>
+      (List.mem_append.1 ht).elim (hps t) (ha t)
     unfold Holds at this ⊢
     rwa [eval_image S a hs] at this
   unfold Holds at this ⊢
   rwa [eval_image S a hs]
+
+/-- `evident`: a fact that is right in itself, under any conditions. -/
+theorem evident_sound (S : Sem U) (a : Asg U) (ps : List Term) {z : Term} (h : Had S [] z) :
+    Holds S a (on ps z) := by
+  rw [holds_on]; intro _; exact had_sound S a h (by simp)
 
 /-- `idle`: a fact that says nothing. -/
 theorem idle_sound (S : Sem U) (a : Asg U) (ps : List Term) :

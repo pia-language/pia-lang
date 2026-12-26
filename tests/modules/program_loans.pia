@@ -1,0 +1,19 @@
+(* A module says in its interface that it keeps what it is given, and each
+   importer's call is checked for it (#1941). Its state is set by a call,
+   and its name has a dot (#1944).
+// RUN: piac --emit=interface -o %t %S/Inputs/program_keeper.pia
+// RUN: piac --verify --no-lint %S/Inputs/program_keeper.pia | FileCheck --check-prefix=DEF %s
+// RUN: not piac --emit=mlir --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// DEF: 13 proved, 0 failed
+// CHECK: program_loans.pia:[[#]]:8: error: 'v' of 'Demo.Keep.keep' borrows only from 'program', which outlives every call, and this is borrowed from 'xs', which may end before the program does
+// CHECK: program_loans.pia:[[#]]:41: error: 'xs' of 'Demo.Keep.keep_all' borrows only from 'program', {{.*}} say so, as in '(xs : borrowed(program) [u32])'
+// CHECK: program_loans.pia:[[#]]:46: error: 'v' of 'Demo.Keep.own' borrows only from 'program',
+// CHECK-NOT: error:
+*)
+import Demo.Keep.Keep { view, own, keep, keep_all, put }
+
+let local (n : u32) : unit =
+  let xs : [u32; 2] = [n; n] in
+  keep { s = xs }
+let lent (xs : [u32]) : unit = keep_all xs
+let moved_in (xs : [u32]) : unit = put { v = { s = xs }; n = 1 }

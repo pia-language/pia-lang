@@ -695,16 +695,27 @@ void nameStatics(Node &n, const std::set<std::string> &statics) {
   }
 }
 
+// `a.b.c` parsed as fields of a name, written back out; empty for any other
+// expression.
+std::string dottedPath(const Node &n) {
+  if (isPlainName(n))
+    return n.text;
+  if (n.kind != NodeKind::Field || n.kids.size() != 1)
+    return "";
+  std::string path = dottedPath(*n.kids[0]);
+  return path.empty() ? path : cat(path, ".", n.text);
+}
+
 // `a.b` parsed as a field of a name, where `a.b` is one name the passes
-// before made (a static, an imported function), becomes that name.
+// before made (a static, an imported function), becomes that name. The part
+// before the last dot may be a module's dotted name.
 void fuseDotted(Node &n, const std::set<std::string> &dotted) {
   for (NodePtr &k : n.kids) {
-    if (k->kind == NodeKind::Field && k->kids.size() == 1 &&
-        isPlainName(*k->kids[0]) &&
-        dotted.count(cat(k->kids[0]->text, ".", k->text))) {
-      k = makeNode(NodeKind::Name, k->loc, cat(k->kids[0]->text, ".", k->text));
-      continue;
-    }
+    if (k->kind == NodeKind::Field)
+      if (std::string path = dottedPath(*k); dotted.count(path)) {
+        k = makeNode(NodeKind::Name, k->loc, path);
+        continue;
+      }
     fuseDotted(*k, dotted);
   }
 }
