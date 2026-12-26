@@ -104,8 +104,10 @@ struct Function {
   // For a contract, 1 more than its last clause: facts over constants for
   // the parameters, the results and the buffers after a call, whose `axiom`
   // is `requires`, `ensures`, `always` for one that needs no `requires`,
-  // `typed` for what a parameter's type says, or `new` for a constant that
-  // the call makes. A meaning has neither of the last two.
+  // `typed` for what a parameter's type says, `cells` for what it says of
+  // each element of a buffer, over a constant `any ` that any index may be
+  // put for, or `new` for a constant that the call makes. A meaning has none
+  // of the last three.
   std::uint32_t contract = 0;
 };
 

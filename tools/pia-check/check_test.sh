@@ -46,7 +46,7 @@ expect 0 "$core" "order checked"
 expect 0 "$core" "5 facts that goals assume are what the contract of a function called promises"
 expect 0 "$core" "5 more say nothing, name a value, or say what a function in a specification means"
 expect 0 "$core" "1 more say what a goal of the same operation proved"
-expect 0 "$core" "7 more say what the function's own contract asks of its callers"
+expect 0 "$core" "9 more say what the function's own contract asks of its callers"
 expect 0 "$core" "4 functions by their own goals"
 expect 0 "$core" "1 by the proof of the generic they come from"
 
@@ -229,11 +229,24 @@ x=$(word $((7 + 6 * fns - 2)))
 for e in "$x" $((x + 1)); do
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((axiom + e)) "$none"
-  own 6
+  own 8
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((term + e)) "$(word $((term + x + 2)))"
-  own 6
+  own 8
 done
+
+# Its two loads read elements that are in the range the contract says any
+# element of the buffer is in: not when it says so of the length, or of
+# what the call makes, the last clause.
+e=$(($(word $((7 + 6 * fns - 1))) - 2))
+for t in $((x + 1)) $((e + 1)); do
+  cp "$core" "$tmp/bad.core"
+  put "$tmp/bad.core" $((term + e)) "$(word $((term + t)))"
+  own 7
+done
+cp "$core" "$tmp/bad.core"
+put "$tmp/bad.core" $((axiom + e)) "$none"
+own 7
 
 # What the goal that a sum does not overflow proved is a fact after it, and
 # is on the compiler's word when that goal was not proved.

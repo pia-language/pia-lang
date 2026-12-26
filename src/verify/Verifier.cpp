@@ -761,7 +761,9 @@ public:
   // `always` where a call's facts say it on any path: the range of a result,
   // and that a function in a specification gives the value it means there
   // (--core-file). A precondition with no term is stated as `false`, which
-  // no call meets; a postcondition with none is one no call assumes.
+  // no call meets; a postcondition with none is one no call assumes. What a
+  // parameter's type says is marked `typed`, and what it says of each element
+  // of a buffer `cells`.
   void runContract() {
     declareSpecFunctions();
     mlir::Block &entry = fn_.getBody().front();
@@ -858,6 +860,28 @@ public:
       if (Value p = demand(e.getPredicate(), post))
         state(p, "ensures");
     });
+    // Each element of a buffer it is given is in its type's range: stated
+    // of one that any index may be put for, after the constants that the
+    // goals of the body have too.
+    for (mlir::BlockArgument a : entry.getArguments()) {
+      Type element;
+      if (auto t = mlir::dyn_cast<ArrayType>(a.getType()))
+        element = t.getElementType();
+      else if (auto t = mlir::dyn_cast<SliceType>(a.getType()))
+        element = t.getElementType();
+      auto range = mlir::dyn_cast_or_null<IntType>(element);
+      if (!range && element && mlir::isa<mlir::IndexType>(element))
+        range = indexRange();
+      Value buffer = pre.arrays.lookup(a);
+      if (!range || !buffer)
+        continue;
+      if (!anyIndex_)
+        anyIndex_ = declare(bvType(), "", false);
+      state(inRange(create<mlir::smt::ArraySelectOp>(sortOf(element), buffer,
+                                                     anyIndex_),
+                    range),
+            "cells");
+    }
   }
 
   // Asserts what calls of the function in a specification state of its
@@ -902,6 +926,8 @@ public:
   }
   // The constants of runContract that stand for what a call makes.
   llvm::ArrayRef<Value> made() const { return made_; }
+  // Its constant that any index may be put for.
+  Value anyIndex() const { return anyIndex_; }
 
   bool reachedTarget() const { return done_; }
   // The assertion of the target goal's negation, once it is reached.
@@ -6557,6 +6583,7 @@ public:
     llvm::DenseSet<Value> loaded;
   };
   llvm::SmallVector<Value> made_;
+  Value anyIndex_;        // see runContract
   Demand *cur_ = nullptr; // the demand being encoded, for faceKey and rootOf
 
   // --- loops -------------------------------------------------------------
@@ -11450,7 +11477,10 @@ core::Asked coreTerms(core::Terms &terms, mlir::Block &block,
     t.sort = text(v.getType());
     if (auto d = mlir::dyn_cast<mlir::smt::DeclareFunOp>(op)) {
       llvm::StringRef name = d.getNamePrefix().value_or("");
-      t.op = cat(enc.ownName(name) ? "own " : "const ", name.str());
+      t.op = cat(v == enc.anyIndex() ? "any "
+                 : enc.ownName(name) ? "own "
+                                     : "const ",
+                 name.str());
       return made[v] = terms.term(std::move(t));
     }
     t.op = op->getName().getStringRef().str();

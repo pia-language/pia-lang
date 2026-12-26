@@ -5,13 +5,17 @@
    preconditions, which every caller proves, and what the types of its
    parameters say. The core file states both once, in the contract, over
    constants that have the names they have in the function's goals. A fact is
-   one of these when it is the same term, name for name.
+   one of these when it is the same term, name for name. What the type of a
+   buffer says of its elements the contract states of the one at an index that
+   it does not name, so there a fact may have any index that is no
+   quantifier's variable.
 
    tests/lean/CallFacts.lean proves the rule. *)
 module Pia.Check.Entry : Entry
 
 import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, logical }
-import Pia.Check.Terms.Terms { get, flag, means, start, paired, all_paired, alike_made, row, mark, meaning, from_row, is_alike_made, put, unify }
+import Pia.Check.Calls.Calls { work, arg_kept, term_kept, kept, fn_ok }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, nth_arg, is_takes, takes, paired, all_paired, alike_made, row, mark, meaning, from_row, is_alike_made, put, unify }
 
 interface Entry = sig
   (** Term t of the contract whose terms start at kb is, where `pair` has a
@@ -24,17 +28,23 @@ interface Entry = sig
   (** Clause e, of the contract whose terms start at kb, is a precondition or
       what a parameter's type says, and fact x says it. *)
   let spec asked : (c : core) -> (l : logic) -> (pair : [u32]) -> (kb : u32) -> (x : usize) -> (e : usize) -> bool
+  (** Term p of the contract is term q of the function, no more than n deep,
+      but for a constant that any index may be put for: that is i. *)
+  let spec at_index : (class : [u8]) -> (l : logic) -> (kb : u32) -> (tb : u32) -> (i : u32) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
+  (** Clause e says what the elements of a buffer are, and fact x says it of
+      the one at i, which is in no quantifier's body. *)
+  let spec cell : (c : core) -> (l : logic) -> (shut : [u8]) -> (kb : u32) -> (tb : u32) -> (x : usize) -> (e : usize) -> (i : u32) -> bool
   (** The rule, in the function that x is a fact of. *)
-  let spec entry_ok : (c : core) -> (l : logic) -> (pair : [u32]) -> (x : usize) -> bool
+  let spec entry_ok : (c : core) -> (l : logic) -> (w : work) -> (pair : [u32]) -> (x : usize) -> bool
   (** Works out `pair`, with a word for each name in `at` and for each term in
       `new` to work in. What it finds is for `check` to judge. *)
   let find : (c : core) -> (l : logic) -> (pair : inout mutable [u32]) -> (at : inout mutable [u32]) -> (new : inout mutable [u32]) -> unit
     ensures len pair = old (len pair) && len at = old (len at) && len new = old (len new)
   (** Marks in `good` the facts that the function's own contract asks for. *)
-  let check : (c : core) -> (l : logic) -> (pair : [u32]) -> (good : inout mutable [u8]) -> unit
+  let check : (c : core) -> (l : logic) -> (w : work) -> (pair : [u32]) -> (good : inout mutable [u8]) -> unit
     requires len good = len l.before
     ensures len good = len l.before
-    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> entry_ok c l pair x
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> entry_ok c l w pair x
 end
 
 let spec twin (l : logic) (pair : [u32]) (kb : u32) (tb : u32) (te : u32) (t : u32) : bool @opaque
@@ -52,10 +62,27 @@ let spec asked (c : core) (l : logic) (pair : [u32]) (kb : u32) (x : usize) (e :
 = (means c.class l.axiom e = 15 || means c.class l.axiom e = 28) &&
   get pair (kb + get l.term e) = int (get l.term x) + 1
 
-let spec entry_ok (c : core) (l : logic) (pair : [u32]) (x : usize) : bool @opaque
+let rec spec at_index (class : [u8]) (l : logic) (kb : u32) (tb : u32) (i : u32) (p : u32) (q : u32) (n : u32) : bool @opaque
+  decreases n
+= get l.sort (kb + p) = get l.sort (tb + q) &&
+  (if means class l.top (kb + p) = 31 then q = i
+   else
+     get l.top (kb + p) = get l.top (tb + q) &&
+     (takes l (kb + p) 0 && takes l (tb + q) 0 ||
+      n <> 0 && takes l (kb + p) 2 && takes l (tb + q) 2 &&
+      at_index class l kb tb i (arg_of l (kb + p) 0) (arg_of l (tb + q) 0) (n - 1) &&
+      at_index class l kb tb i (arg_of l (kb + p) 1) (arg_of l (tb + q) 1) (n - 1)))
+
+let spec cell (c : core) (l : logic) (shut : [u8]) (kb : u32) (tb : u32) (x : usize) (e : usize) (i : u32) : bool @opaque
+= means c.class l.axiom e = 32 && flag shut (tb + i) <> 0 &&
+  at_index c.class l kb tb i (get l.term e) (get l.term x) 4
+
+let spec entry_ok (c : core) (l : logic) (w : work) (pair : [u32]) (x : usize) : bool @opaque
 = exists (f in 0 .. len c.fname) (k in 0 .. len c.fname).
-    start l.xend f <= x && x < get l.xend f && own c l pair f k &&
-    (exists (e in start l.xend k .. get l.xend k). asked c l pair (start l.tend k) x e)
+    start l.xend f <= x && x < get l.xend f && own c l pair f k && kept c l w f &&
+    (exists (e in start l.xend k .. get l.xend k).
+       asked c l pair (start l.tend k) x e ||
+       (exists (i in 0 .. 0xffff_ffff). cell c l w.shut (start l.tend k) (start l.tend f) x e i))
 
 let is_twin (l : logic) (pair : [u32]) (kb : u32) (tb : u32) (te : u32) (t : u32) : bool
   ensures result ==> twin l pair kb tb te t
@@ -94,30 +121,82 @@ with asked
   let t : u64 = row l.term x in
   (what = 15 || what = 28) && row pair (base + row l.term e) = t + 1
 
-let lemma enters (c : core) (l : logic) (pair : [u32]) (f : usize) (k : usize) (x : usize) (e : usize) : unit
-  requires f < len c.fname && k < len c.fname
+let rec is_at_index (class : [u8]) (l : logic) (kb : u32) (tb : u32) (i : u32) (p : u32) (q : u32) (n : u32) : bool
+  ensures result ==> at_index class l kb tb i p q n
+  decreases n
+with at_index
+= let base : usize = kb in
+  let base' : usize = tb in
+  let g = base + p in
+  let h = base' + q in
+  if row l.sort g <> row l.sort h then false
+  else if meaning class l.top g = 31 then q = i
+  else if row l.top g <> row l.top h then false
+  else if is_takes l g 0 && is_takes l h 0 then true
+  else if n = 0 || is_takes l g 2 = false || is_takes l h 2 = false then false
+  else
+    is_at_index class l kb tb i (nth_arg l g 0) (nth_arg l h 0) (n - 1) &&
+    is_at_index class l kb tb i (nth_arg l g 1) (nth_arg l h 1) (n - 1)
+
+(* What is in q where the constant that any index may be put for is in p: 1
+   more than the term, or 0. For `is_cell` to judge. *)
+let rec index_in (class : [u8]) (l : logic) (kb : u32) (tb : u32) (p : u32) (q : u32) (n : u32) : u32
+  decreases n
+= let base : usize = kb in
+  let base' : usize = tb in
+  let g = base + p in
+  if meaning class l.top g = 31 then (if q < 0xffff_ffff then q + 1 else 0)
+  else if n = 0 || is_takes l g 2 = false then 0
+  else (
+    let i = index_in class l kb tb (nth_arg l g 0) (nth_arg l (base' + q) 0) (n - 1) in
+    if i <> 0 then i else index_in class l kb tb (nth_arg l g 1) (nth_arg l (base' + q) 1) (n - 1))
+
+let is_cell (c : core) (l : logic) (shut : [u8]) (kb : u32) (tb : u32) (x : usize) (e : usize) (i : u32) : bool
+  ensures result ==> cell c l shut kb tb x e i
+with cell
+= let base : usize = tb in
+  if meaning c.class l.axiom e <> 32 || mark shut (base + i) = 0 then false
+  else is_at_index c.class l kb tb i (row l.term e) (row l.term x) 4
+
+let lemma indexes (c : core) (l : logic) (w : work) (pair : [u32]) (f : usize) (k : usize) (x : usize) (e : usize) (i : u32) : unit
+  requires f < len c.fname && k < len c.fname && kept c l w f
+  requires start l.xend f <= x && x < get l.xend f && own c l pair f k
+  requires start l.xend k <= e && e < get l.xend k
+  requires i < 0xffff_ffff && cell c l w.shut (start l.tend k) (start l.tend f) x e i
+  ensures entry_ok c l w pair x
+with entry_ok
+= ()
+
+let lemma enters (c : core) (l : logic) (w : work) (pair : [u32]) (f : usize) (k : usize) (x : usize) (e : usize) : unit
+  requires f < len c.fname && k < len c.fname && kept c l w f
   requires start l.xend f <= x && x < get l.xend f && own c l pair f k
   requires start l.xend k <= e && e < get l.xend k && asked c l pair (start l.tend k) x e
-  ensures entry_ok c l pair x
+  ensures entry_ok c l w pair x
 with entry_ok
 = ()
 
 (* Marks what function f's contract, row k, asks for. *)
-let mark_fn (c : core) (l : logic) (pair : [u32]) (good : inout mutable [u8]) (f : usize) (k : usize) : unit
-  requires len good = len l.before && f < len c.fname && k < len c.fname && own c l pair f k
-  requires forall (x in 0 .. len good). good.[x] <> 0 ==> entry_ok c l pair x
+let mark_fn (c : core) (l : logic) (w : work) (pair : [u32]) (good : inout mutable [u8]) (f : usize) (k : usize) : unit
+  requires len good = len l.before && f < len c.fname && k < len c.fname && own c l pair f k && kept c l w f
+  requires forall (x in 0 .. len good). good.[x] <> 0 ==> entry_ok c l w pair x
   ensures len good = len l.before
-  ensures forall (x in 0 .. len good). good.[x] <> 0 ==> entry_ok c l pair x
+  ensures forall (x in 0 .. len good). good.[x] <> 0 ==> entry_ok c l w pair x
 = let kb = from_row l.tend k in
+  let tb = from_row l.tend f in
   for x in from_row l.xend f .. row l.xend f
     invariant len good = len l.before
-    invariant forall (y in 0 .. len good). good.[y] <> 0 ==> entry_ok c l pair y
+    invariant forall (y in 0 .. len good). good.[y] <> 0 ==> entry_ok c l w pair y
   do
     for e in from_row l.xend k .. row l.xend k
       invariant len good = len l.before
-      invariant forall (y in 0 .. len good). good.[y] <> 0 ==> entry_ok c l pair y
+      invariant forall (y in 0 .. len good). good.[y] <> 0 ==> entry_ok c l w pair y
     do
-      if x < len good && is_asked c l pair kb x e then (enters c l pair f k x e; good.[x] <- 1) else ()
+      if x >= len good then ()
+      else if is_asked c l pair kb x e then (enters c l w pair f k x e; good.[x] <- 1)
+      else if meaning c.class l.axiom e = 32 then (
+        let i = index_in c.class l kb tb (row l.term e) (row l.term x) 4 in
+        if i <> 0 && is_cell c l w.shut kb tb x e (i - 1) then (indexes c l w pair f k x e (i - 1); good.[x] <- 1) else ())
+      else ()
     done
   done
 
@@ -164,20 +243,20 @@ let find (c : core) (l : logic) (pair : inout mutable [u32]) (at : inout mutable
       done)
   done
 
-let check (c : core) (l : logic) (pair : [u32]) (good : inout mutable [u8]) : unit
+let check (c : core) (l : logic) (w : work) (pair : [u32]) (good : inout mutable [u8]) : unit
 = for x in 0 .. len good
     invariant len good = len l.before && (forall (y in 0 .. x). good.[y] = 0)
   do good.[x] <- 0 done;
   for f in 0 .. len c.fname
     invariant len good = len l.before
-    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> entry_ok c l pair x
+    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> entry_ok c l w pair x
   do
-    if row c.how f >= 7 then ()
+    if row c.how f >= 7 || fn_ok c l w f = false then ()
     else
       for k in 0 .. len c.fname
         invariant len good = len l.before
-        invariant forall (x in 0 .. len good). good.[x] <> 0 ==> entry_ok c l pair x
+        invariant forall (x in 0 .. len good). good.[x] <> 0 ==> entry_ok c l w pair x
       do
-        if row c.how k = 7 && row c.why k = row c.fname f && is_own c l pair f k then mark_fn c l pair good f k else ()
+        if row c.how k = 7 && row c.why k = row c.fname f && is_own c l pair f k then mark_fn c l w pair good f k else ()
       done
   done

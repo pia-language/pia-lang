@@ -147,7 +147,7 @@ with same
 (* Writes `class_of`, the number of the row whose text a name is or 0 for
    none, and `classify`, which computes it. A constant that piac numbered is
    22, a bound variable 23, a specification function 25, and a constant of
-   one goal's query 26, and a number 29, whatever the number or name. The parameter is spliced in, as
+   one goal's query 26, one that any index may be put for 31, and a number 29, whatever the number or name. The parameter is spliced in, as
    a name in a quote is renamed and the interface states this one. *)
 let meta classes (rows : list) : list =
   let x = "name" in
@@ -156,7 +156,7 @@ let meta classes (rows : list) : list =
     let n = length bs in
     `( if len $x >= $n && (let $!t : [u8; $n] = [ $bs ] in $test $x.[0 .. $n] $!t) then $k else $rest ) in
   let numbered = let (test) =>
-    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const spec." 25 (prefixed test "own " 26 (prefixed test "smt.bv.constant value=#smt.bv<" 29 `( 0 ))))) in
+    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const spec." 25 (prefixed test "own " 26 (prefixed test "any " 31 (prefixed test "smt.bv.constant value=#smt.bv<" 29 `( 0 )))))) in
   let chain = let (test) => fold (let (rest) (row) =>
     let bs = bytes (nth row 1) in
     let n = length bs in
@@ -199,6 +199,7 @@ classes [
   [ 24; "always" ];
   [ 27; "smt.eq" ];
   [ 28; "typed" ];
+  [ 32; "cells" ];
   [ 30; "smt.bv.cmp pred=1 : i64" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
@@ -257,7 +258,7 @@ let spec rows (n : counts) : usize =
 let spec size (n : counts) : usize = rows n + n.names
 
 let start (b : [u8]) : result counts unit
-= let magic : [u8; 8] = [0x50; 0x49; 0x41; 0x43; 0x4F; 0x52; 0; 7] in
+= let magic : [u8; 8] = [0x50; 0x49; 0x41; 0x43; 0x4F; 0x52; 0; 8] in
   if len b < 36 then Err
   else if equal b.[0 .. 8] magic = false then Err
   else (

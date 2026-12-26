@@ -214,7 +214,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             let _ = K.check c l k m6.[0 .. facts] in
             S.repeats c l k m7.[0 .. facts];
             E.find c l born at new;
-            E.check c l born m8.[0 .. facts];
+            E.check c l w born m8.[0 .. facts];
             let n, plain, again, entry, rest = tally c l m6.[0 .. facts] m5.[0 .. facts] m7.[0 .. facts] m8.[0 .. facts] in
             put_number o n;
             say_calls o;

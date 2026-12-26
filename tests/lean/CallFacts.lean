@@ -27,7 +27,8 @@ the call's own terms put for the contract's constants. This file proves:
    not there or have other values.
 7. `entry_sound` (tools/pia-check/Entry.pia): what the goals of a function
    prove, from what its own contract asks for and nothing else, holds at each
-   call that meets that.
+   call that meets that. `cell_sound`: what its contract says of any element
+   of a buffer holds of the one at an index that is a closed term.
 8. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
    that what the call makes is new, that two things it makes have two names,
    that the preconditions were proved without the promise, or that the terms
@@ -446,6 +447,22 @@ theorem entry_sound (S : Sem U) {asks facts : List Term} {q : Term} {s : Nat →
   have image : ∀ t, Holds S b (put s t) ↔ Holds S (at_ S b s) t := by
     intro t; unfold Holds; rw [eval_image S b hs]
   exact (image q).2 (hg _ fun t ht => (image t).1 (hb t (hf t ht)))
+
+/-- `cell`: a clause that holds whatever the constant k is, as what a buffer's
+type says of its elements does of any index, holds with a closed term for k,
+and each other constant as it is. -/
+theorem cell_sound (S : Sem U) {q i : Term} {k : Nat} (hi : Closed i) (a : Asg U)
+    (h : ∀ u : U, Holds S (fun c => if c = k then u else a c) q) :
+    Holds S a (put (fun c => if c = k then i else .con c) q) := by
+  have hs : ∀ c, Closed ((fun c => if c = k then i else .con c) c) := by
+    intro c; by_cases hc : c = k <;> simp [hc, hi, Closed]
+  have := h (eval S a i (fun _ => default))
+  unfold Holds at this ⊢
+  rw [eval_image S a hs]
+  have e : at_ S a (fun c => if c = k then i else .con c) =
+      fun c => if c = k then eval S a i (fun _ => default) else a c := by
+    funext c; by_cases hc : c = k <;> simp [at_, hc, eval]
+  rwa [e]
 
 /-! ### Each condition is needed
 
