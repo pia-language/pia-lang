@@ -6,18 +6,16 @@
 // RUN: piac --emit=core %s | FileCheck %s
 *)
 let oom = type | OutOfMemory
-let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
 
 let alloc (t : type) (r : region) (m : inout mutable bump t r) (n : usize) : result (borrowed(r) out mutable [t]) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b = n
            | Err _ -> true)
-= if n <= len m.mem - m.used then
-    (let start = m.used in
-     m.used <- start + n;
-     Ok m.mem.[start .. start + n])
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
   else Err OutOfMemory
 
 let box = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int } @linear
@@ -26,8 +24,6 @@ let spec ok (t : type) (b : box t) : bool = len b.slot = 1 && (b.state = 0 || b.
 let spec full (t : type) (b : box t) : bool = b.state = 1
 
 let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (box t r) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> ok b && full b && b.slot.[0] = v
            | Err _ -> true)
@@ -63,8 +59,7 @@ let set_at (t : type) (r : region) (s : region) (v : inout mutable vec t r s) (i
 
 (* Moves every box into a larger buffer from m. *)
 let grow (t : type) (r : region) (s : region) (m : inout mutable bump (box t r) s) (v : inout mutable vec t r s) : result unit oom
-  requires good v && m.used <= len m.mem && len v.buf < 1000000
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
+  requires good v && len v.buf < 1000000
   ensures good v && v.len = old v.len
   ensures forall (j in 0 .. v.len). v.buf.[j].slot.[0] = old (v.buf.[j].slot.[0])
   ensures (match result with
@@ -85,8 +80,8 @@ let grow (t : type) (r : region) (s : region) (m : inout mutable bump (box t r) 
 let run (slots : borrowed mutable [u16]) (cells : borrowed mutable [box u16]) (more : borrowed mutable [box u16]) : u16
   requires len cells >= 1 && len cells < 1000000
   requires forall (i in 0 .. len cells). len cells.[i].slot = 0
-= let m : mutable bump u16 = { mem = slots; used = 0 } in
-  let mb : mutable bump (box u16) = { mem = more; used = 0 } in
+= let m : mutable bump u16 = { mem = slots } in
+  let mb : mutable bump (box u16) = { mem = more } in
   let v : mutable vec u16 = { buf = cells; len = 0 } in
   match make m 7 with
   | Err _ -> 0
@@ -123,8 +118,8 @@ let run (slots : borrowed mutable [u16]) (cells : borrowed mutable [box u16]) (m
    gets length 0, and the new element gets both.
 // CHECK-LABEL: func.func private @"grow<u16>"(
 // CHECK: scf.for
-// CHECK: memref.store %{{.*}}, %arg4[%[[I:[a-z0-9]+]]] : memref<?xindex
-// CHECK-NEXT: memref.store %c0, %arg5[%[[I]]] : memref<?xindex
+// CHECK: memref.store %{{.*}}, %arg3[%[[I:[a-z0-9]+]]] : memref<?xindex
+// CHECK-NEXT: memref.store %c0, %arg4[%[[I]]] : memref<?xindex
 
    Reading through a box rebuilds its slot from the address and length.
 // CHECK-LABEL: func.func private @"get_at<u16>"(

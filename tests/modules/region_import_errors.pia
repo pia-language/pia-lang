@@ -9,8 +9,7 @@ import Mem.Bump.Bumps
 *)
 let leak (r : region) (m : borrowed Mem.Bump.bump u8 r) : [u8] = m.mem
 
-(* CHECK: region_import_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'take' returns a value borrowed from the region 'r'; say so in its result type
+(* CHECK: region_import_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'take' returns a value borrowed from the region 'r'; say so in its result type
 *)
 let take (r : region) (m : inout mutable Mem.Bump.bump u8 r) : result [u8] Mem.Bump.oom
-  requires m.used <= len m.mem
 = Mem.Bump.alloc m 3

@@ -65,8 +65,8 @@ let round_trip_route (x : i32) (has_last : bool) (text : borrowed inout mutable 
 (* The route s denotes as a document, as its code; -1 if s is no
    document and -2 if it is one that is not a route. *)
 let read_route_dom (s : [u8]) (cells : borrowed mutable [Pia.Text.Json.Dom.json]) (mems : borrowed mutable [Pia.Text.Json.Dom.member]) : i64 =
-  let vs : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.json = { mem = cells; used = 0 } in
-  let ms : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.member = { mem = mems; used = 0 } in
+  let vs : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.json = { mem = cells } in
+  let ms : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.member = { mem = mems } in
   match Pia.Text.Json.Dom.parse s 4 vs ms with
   | Err _ -> -1
   | Ok v -> if check_json_route s v then route_code (from_dom_json_route s v) else -2
@@ -74,8 +74,8 @@ let read_route_dom (s : [u8]) (cells : borrowed mutable [Pia.Text.Json.Dom.json]
 (* round_trip_route's route as a document over text, read back, as its
    code; -1 if to_dom made none. *)
 let round_trip_route_dom (x : i32) (has_last : bool) (text : borrowed inout mutable [u8]) (cells : borrowed mutable [Pia.Text.Json.Dom.json]) (mems : borrowed mutable [Pia.Text.Json.Dom.member]) : i64 =
-  let vs : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.json = { mem = cells; used = 0 } in
-  let ms : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.member = { mem = mems; used = 0 } in
+  let vs : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.json = { mem = cells } in
+  let ms : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.member = { mem = mems } in
   let nx : i32 = if x = -2147483648 then 0 else 0 - x in
   let last : O.option point = if has_last then Some { x = 0; y = 3; ok = true } else None in
   match to_dom_json_route { a = { x = x; y = 1; ok = true }; b = { x = nx; y = 2; ok = false }; last = last } text vs ms with

@@ -32,6 +32,7 @@ R Gen::genExpr(const Node &n, Type expected) {
     contract_ = false;
     return r;
   }
+  unsigned checked = freshChecked_;
   R r = genExprOf(n, expected);
   if (r && !contract_ && !ghost_ && isSpecScalar(r->type))
     return fail(n, cat("this expression has ", specOnlyMessage(r->type),
@@ -39,6 +40,11 @@ R Gen::genExpr(const Node &n, Type expected) {
                        "a field, local or parameter of that type (ADR 0041)"));
   if (r)
     noteLenders(n, *r);
+  // What a branch of `n` returns was checked where it was made.
+  if (r && freshResult_ && !contract_ && !ghost_ && checked == freshChecked_ &&
+      frames_.size() == 1 && frames_.back().tails.contains(&n) &&
+      !checkFreshResult(n, *r))
+    return std::nullopt;
   return r;
 }
 

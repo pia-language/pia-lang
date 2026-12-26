@@ -14,14 +14,14 @@ let meta Allocator (a : type) (t : type) (r : region) : concept = sig
     ensures (match result with | Ok b -> len b = n | Err _ -> true)
 end
 
-let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
 
 let alloc (t : type) (r : region) (m : inout mutable bump t r) (n : usize) : result (borrowed(r) out mutable [t]) oom
   ensures (match result with | Ok b -> len b = n | Err _ -> true)
-= if m.used <= len m.mem && n <= len m.mem - m.used then
-    (let start = m.used in
-     m.used <- start + n;
-     Ok m.mem.[start .. start + n])
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
   else Err OutOfMemory
 
 let vec = let (t : type) (a : type) (r : region) => type { alloc : a; buf : borrowed(r) mutable [t]; len : usize }
@@ -51,9 +51,9 @@ let push (t : type) (r : region) (a : type where Allocator a t r) (v : inout mut
 
 (* The same bump serves vectors of u16 and of u32. *)
 let two (small : borrowed mutable [u16]) (wide : borrowed mutable [u32]) : result usize oom =
-  let ms : bump u16 = { mem = small; used = 0 } in
+  let ms : bump u16 = { mem = small } in
   let vs : mutable vec u16 (bump u16) = { alloc = ms; buf = small.[0 .. 0]; len = 0 } in
-  let mw : bump u32 = { mem = wide; used = 0 } in
+  let mw : bump u32 = { mem = wide } in
   let vw : mutable vec u32 (bump u32) = { alloc = mw; buf = wide.[0 .. 0]; len = 0 } in
   push vs 700?;
   push vw 70000?;
@@ -61,10 +61,9 @@ let two (small : borrowed mutable [u16]) (wide : borrowed mutable [u32]) : resul
   Ok (vs.len + vw.len)
 
 (* Expected report, in order.
-// CHECK: generic_meets_concept.pia:21:44: proved: '-' does not overflow usize [generic]
-// CHECK: generic_meets_concept.pia:23:22: proved: '+' does not overflow usize [generic]
-// CHECK: generic_meets_concept.pia:24:31: proved: '+' does not overflow usize [generic]
-// CHECK: generic_meets_concept.pia:24:9: proved: the slice is within bounds [generic]
+// CHECK: generic_meets_concept.pia:22:24: proved: the slice is within bounds [generic]
+// CHECK: generic_meets_concept.pia:23:15: proved: the slice is within bounds [generic]
+// CHECK: generic_meets_concept.pia:24:6: proved: what 'alloc' lends is apart from what 'm' still holds [generic]
 // CHECK: generic_meets_concept.pia:20:3: proved: the postcondition holds [generic]
 // CHECK: generic_meets_concept.pia:39:45: proved: '*' does not overflow usize [generic]
 // CHECK: generic_meets_concept.pia:39:51: proved: '+' does not overflow usize [generic]
@@ -90,5 +89,5 @@ let two (small : borrowed mutable [u16]) (wide : borrowed mutable [u32]) : resul
 // CHECK: generic_meets_concept.pia:19:1: proved: 'alloc<u32>' is an instance of the generic proof of 'alloc' [generic]
 // CHECK: generic_meets_concept.pia:14:5: proved: the postcondition holds [presburger]
 // CHECK: generic_meets_concept.pia:29:1: proved: 'push<u32, bump<u32>>' is an instance of the generic proof of 'push' [generic]
-// CHECK: 29 proved, 0 failed, 0 skipped
+// CHECK: 28 proved, 0 failed, 0 skipped
 *)

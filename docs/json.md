@@ -166,8 +166,8 @@ let rec nodes (r : region) (v : Pia.Text.Json.Dom.json r) : int{0..1000000} =
 
 (* The values in the text, or 0 if it is not one document. *)
 let count (s : [u8]) (cells : borrowed mutable [Pia.Text.Json.Dom.json]) (mems : borrowed mutable [Pia.Text.Json.Dom.member]) : int{0..1000000} =
-  let vs : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.json = { mem = cells; used = 0 } in
-  let ms : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.member = { mem = mems; used = 0 } in
+  let vs : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.json = { mem = cells } in
+  let ms : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.member = { mem = mems } in
   match Pia.Text.Json.Dom.parse s 16 vs ms with
   | Ok v -> nodes v
   | Err _ -> 0

@@ -1526,6 +1526,24 @@ private:
                               llvm::ArrayRef<Value> operands,
                               llvm::ArrayRef<BorrowedWrite> lambdas);
 
+  // The function whose body is generated, when what it returns is new memory
+  // of a region (lendsFresh), and how many of its results were
+  // checked.
+  const sema::FuncSig *freshResult_ = nullptr;
+  unsigned freshChecked_ = 0;
+  // What its calls returned as such memory, and for each other value that a
+  // call returned, or left in an argument, those it may hold buffers of.
+  llvm::DenseSet<Value> lentOut_;
+  llvm::DenseMap<Value, std::vector<Value>> givenBack_;
+
+  static void sourceKeys(Value v, std::vector<llvm::StringRef> path,
+                         std::vector<StorageKey> &out, bool &chosen,
+                         std::set<std::pair<void *, size_t>> &seen);
+
+  bool lendsFresh(const sema::FuncSig &sig);
+
+  bool checkFreshResult(const Node &n, const TV &result);
+
   bool checkViewsApart(const sema::FuncSig &sig,
                        const std::vector<const Node *> &args,
                        llvm::ArrayRef<Passed> passed);

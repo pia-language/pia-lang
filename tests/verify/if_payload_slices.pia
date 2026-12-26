@@ -9,10 +9,11 @@
 
 let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : u32; owner : int } @linear
 
-let branch (r : region) (w : borrowed(r) inout mutable [lease u64 r]) (k : bool) : result (lease (lease u64 r) r) bool
-  requires forall (j in 0 .. len w). len w.[j].slot = 0
+let branch (r : region) (b : moved lease (lease u64 r) r) (k : bool) : result (lease (lease u64 r) r) bool
+  requires forall (j in 0 .. len b.slot). len b.slot.[j].slot = 0
   ensures (match result with | Ok d -> forall (j in 0 .. len d.slot). len d.slot.[j].slot = 0 | Err _ -> true)
-= if k then Ok { slot = w; i = 0; owner = 0 } else Err false
+= match b with
+  | { slot; i; _ } -> if k then Ok { slot = slot; i = i; owner = 0 } else Err false
 
 let cast_in_branch (r : region) (b : moved lease u8 r) (k : bool) : result (lease (lease u64 r) r) bool
   requires len b.slot = 40
@@ -25,6 +26,7 @@ let cast_in_branch (r : region) (b : moved lease u8 r) (k : bool) : result (leas
 
 (* CHECK: if_payload_slices.pia:[[@LINE+3]]:3: failed: the postcondition holds
    CHECK-NOT: failed: *)
-let wrong (r : region) (w : borrowed(r) inout mutable [lease u64 r]) (k : bool) : result (lease (lease u64 r) r) bool
+let wrong (r : region) (b : moved lease (lease u64 r) r) (k : bool) : result (lease (lease u64 r) r) bool
   ensures (match result with | Ok d -> forall (j in 0 .. len d.slot). len d.slot.[j].slot = 0 | Err _ -> true)
-= if k then Ok { slot = w; i = 0; owner = 0 } else Err false
+= match b with
+  | { slot; i; _ } -> if k then Ok { slot = slot; i = i; owner = 0 } else Err false

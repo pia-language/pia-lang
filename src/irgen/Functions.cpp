@@ -1037,6 +1037,12 @@ void Gen::genFunction(const std::string &name) {
   llvm::SaveAndRestore<bool> launch(
       launchItem_, llvm::StringRef(item.flags).starts_with("module_init"));
   BoxOp box = boxOp(item);
+  // Memory from a region that no one else holds (#1967).
+  llvm::SaveAndRestore<const sema::FuncSig *> freshResult(
+      freshResult_,
+      !isSpec && !ghost_ && !isExtern && lendsFresh(sig) ? &sig : nullptr);
+  lentOut_.clear();
+  givenBack_.clear();
   R body = closureUnpacks_.count(sig.name)
                ? genClosureUnpack(bodyNode, sig, entry)
            : closureStores_.count(sig.name) ? genClosureStore(bodyNode, entry)

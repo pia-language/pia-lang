@@ -10,18 +10,16 @@
 // RUN: not piac --verify --no-lint %s | FileCheck %s
 *)
 let oom = type | OutOfMemory
-let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
 
 let alloc (t : type) (r : region) (m : inout mutable bump t r) (n : usize) : result (borrowed(r) out mutable [t]) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b = n
            | Err _ -> true)
-= if n <= len m.mem - m.used then
-    (let start = m.used in
-     m.used <- start + n;
-     Ok m.mem.[start .. start + n])
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
   else Err OutOfMemory
 
 let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
@@ -89,8 +87,7 @@ let careless (r : region) (v : borrowed shapes r) : u32
 
 (* Moves every box into a larger buffer. *)
 let grow (r : region) (v : inout mutable shapes r) (m : inout mutable bump (box Shape) r) (n : usize) : result unit oom
-  requires good v && m.used <= len m.mem && n >= len v.buf
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
+  requires good v && n >= len v.buf
   ensures good v && v.len = old v.len
 = let nb : mutable = alloc m n? in
   let ob = v.buf in
@@ -113,5 +110,5 @@ let run (sq : borrowed mutable [square]) (rc : borrowed mutable [rect]) (xs : bo
   push v (widen c);
   total v
 
-(* CHECK: 74 proved, 1 failed, 0 skipped
+(* CHECK: 70 proved, 1 failed, 0 skipped
 *)

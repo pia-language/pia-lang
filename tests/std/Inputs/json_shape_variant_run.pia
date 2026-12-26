@@ -47,8 +47,8 @@ let signal_code (g : signal) : i64 =
 (* The signal s denotes as a document, as its code; -1 if s is no
    document and -2 if it is one that is not a signal. *)
 let read_signal_dom (s : [u8]) (cells : borrowed mutable [Pia.Text.Json.Dom.json]) (mems : borrowed mutable [Pia.Text.Json.Dom.member]) : i64 =
-  let vs : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.json = { mem = cells; used = 0 } in
-  let ms : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.member = { mem = mems; used = 0 } in
+  let vs : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.json = { mem = cells } in
+  let ms : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.member = { mem = mems } in
   match Pia.Text.Json.Dom.parse s 4 vs ms with
   | Err _ -> -1
   | Ok v -> if check_json_signal s v then signal_code (from_dom_json_signal s v) else -2
@@ -57,8 +57,8 @@ let read_signal_dom (s : [u8]) (cells : borrowed mutable [Pia.Text.Json.Dom.json
    (-5, 6, true), as a document over text, read back, as its code; -1
    if to_dom made none. *)
 let round_trip_signal_dom (k : int{0..4}) (text : borrowed inout mutable [u8]) (cells : borrowed mutable [Pia.Text.Json.Dom.json]) (mems : borrowed mutable [Pia.Text.Json.Dom.member]) : i64 =
-  let vs : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.json = { mem = cells; used = 0 } in
-  let ms : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.member = { mem = mems; used = 0 } in
+  let vs : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.json = { mem = cells } in
+  let ms : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.member = { mem = mems } in
   let g : signal =
     if k = 0 then Off else if k = 1 then On true else if k = 2 then Level 7
     else if k = 3 then Peak 512 else Spot { x = -5; y = 6; ok = true } in

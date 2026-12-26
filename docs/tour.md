@@ -1124,25 +1124,21 @@ A generic function is compiled once per type it is used with, so every call is d
 
 ```ocaml
 let oom = type | OutOfMemory
-let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
 
 let alloc (t : type) (r : region) (m : inout mutable bump t r) (n : usize) : result (borrowed(r) out mutable [t]) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b = n
            | Err _ -> true)
-= if n <= len m.mem - m.used then
-    (let start = m.used in
-     m.used <- start + n;
-     Ok m.mem.[start .. start + n])
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
   else Err OutOfMemory
 
 let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
 
 let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (box t r) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b.slot = 1 && b.state = 1
            | Err _ -> true)
@@ -1174,8 +1170,8 @@ let two (sq : borrowed mutable [square]) (rc : borrowed mutable [rect]) (xs : bo
   ensures (match result with
            | Ok _ -> forall (i in 0 .. len xs). full xs.[i]
            | Err _ -> forall (i in 0 .. len xs). unknown xs.[i])
-= let ms : mutable bump square = { mem = sq; used = 0 } in
-  let mr : mutable bump rect = { mem = rc; used = 0 } in
+= let ms : mutable bump square = { mem = sq } in
+  let mr : mutable bump rect = { mem = rc } in
   let a = make ms { side = 3 }? in
   let b = make mr { w = 2; h = 5 }? in
   xs.[0] <- widen a;
@@ -1193,6 +1189,8 @@ let side (x : box Shape) : u8
   | Ok v -> v.side
   | Err _ -> 0
 ```
+
+`alloc`'s result is `borrowed(r) out`, memory from the region `r` that nothing else holds, and that is proved: what it returns must be apart from what `m` still holds, so a bump allocator returns the front of its memory and keeps the rest. One that kept all of `m.mem` and counted what it had lent would get a failed goal (`tests/verify/fresh_result.pia`).
 
 A box's type parameter is `@unsized`, which lets it be a concept as well as a type. `make` fills a `box square` and a `box rect` from two bump allocators, so each allocation is visible and may fail, and `widen` turns each into a `box Shape`. `widen` is where the use check runs: the boxed type must meet `Shape`, contracts and laws included, so whatever a `box Shape` holds, `area`'s `ensures result <= 10000` is true of it, and `total`'s bound is proved through the boxes without knowing which types they hold. (Its `@allow(range_ensures)` keeps the bound in a contract, since a requirement whose result is a range type cannot be called through a box yet.)
 

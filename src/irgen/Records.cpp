@@ -1464,8 +1464,9 @@ R Gen::genAssign(const Node &n) {
       if (!checkApartFields(rt, sources, sources.size() - 1))
         return std::nullopt;
       if (Value bv = bufferOf(c->value))
+        // A slice of the field itself replaces what it views (#1973).
         if (auto f = fieldSource(bv).getDefiningOp<FieldOp>();
-            f &&
+            f && f.getField() != place.text &&
             sameStorage(fieldSource(f->getOperand(0)), fieldSource(b->value)))
           return fail(valueNode,
                       cat("the field '", place.text, "' of ", typeName(rt),
