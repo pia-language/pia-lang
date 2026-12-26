@@ -23,7 +23,7 @@ let alloc (@keeps m : borrowed inout mutable bump) (n : usize) : result (borrowe
   else Err OutOfMemory
 
 (* Two loans, one after the other, each written and read back. *)
-let pair (storage : borrowed [u8]) : result u8 oom =
+let pair (storage : borrowed mutable [u8]) : result u8 oom =
   let m : mutable bump = { mem = storage; used = 0 } in
   let a : mutable = alloc m 4? in
   a.[0] <- 1;

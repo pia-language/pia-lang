@@ -24,7 +24,7 @@ let both (@keeps p : inout mutable pool) : unit
   ensures p.cap = 1
 = poke p; bump p
 
-let kept (x : u8) (m : [u8]) : u8
+let kept (x : u8) (m : borrowed mutable [u8]) : u8
   ensures result = x
 =
   let p : mutable pool = { cap = x; mem = m } in

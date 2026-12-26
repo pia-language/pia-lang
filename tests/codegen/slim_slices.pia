@@ -17,7 +17,7 @@
 module SlimSlices : Api
 
 interface Api @abi(c) = sig
-  let run : (xs : borrowed mutable [i32]) -> (ys : borrowed [i32]) -> i32
+  let run : (xs : borrowed mutable [i32]) -> (ys : borrowed mutable [i32]) -> i32
     requires len xs >= 3 && len ys >= 2 && len ys <= 1000
 end
 
@@ -44,7 +44,7 @@ let bump (r : region) (k : u8) (v : inout mutable views r) : unit
   decreases k
 = if k = 0 then () else (v.a.[0] <- v.a.[0] +| 1; bump (k - 1) v)
 
-let run (xs : borrowed mutable [i32]) (ys : borrowed [i32]) : i32
+let run (xs : borrowed mutable [i32]) (ys : borrowed mutable [i32]) : i32
 = let s = sum (tail ys) in
   let v : mutable views = { a = xs.[0 .. 1]; b = ys.[0 .. 1]; c = xs.[1 .. 2]; d = ys.[1 .. 2]; e = xs.[2 .. 3] } in
   bump 3 v;

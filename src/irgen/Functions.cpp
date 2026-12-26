@@ -337,7 +337,10 @@ void Gen::genFunction(const std::string &name) {
     if (!p.isStatic && !p.spec && b->lenders.empty() &&
         (mlir::isa_and_nonnull<SliceType>(p.type) ||
          (!writes(p) && !sema::hasModifier(p.modifiers, "moved")) ||
-         !ownsSlicesWithin(p.type)) &&
+         !ownsSlicesWithin(p.type) ||
+         (sema::hasModifier(p.modifiers, "moved") &&
+          !sema::hasModifier(p.modifiers, "mutable") &&
+          holdsPlainSlice(p.type))) &&
         holdsSlices(p.type)) {
       b->selfLoan = std::make_shared<Binding>(*b);
       b->selfLoan->selfLent = true;

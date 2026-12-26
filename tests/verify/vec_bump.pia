@@ -79,7 +79,7 @@ let push (@keeps m : borrowed inout mutable bump) (v : borrowed(m) inout mutable
   Ok ()
 
 (* Two pushes, the second of which grows the vector. *)
-let demo (storage : borrowed [u8]) : result u8 oom =
+let demo (storage : borrowed mutable [u8]) : result u8 oom =
   let m : mutable bump = { mem = storage; used = 0 } in
   let v : mutable vec = with_capacity m 1? in
   push m v 7?;

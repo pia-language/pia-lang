@@ -420,7 +420,7 @@ let square (i : int{0..3}) : u16
 = squares.[i]
 ```
 
-A local that holds a slice is written, by index or by passing it to an `out` or `inout` parameter, only when it is `mutable` and what it views may be written: a writable parameter, a `mutable` local or record, or a slice of one. A read-only parameter, a local that is not `mutable` and a `cast` view are refused at the call as at `xs.[i] <- v` ([tests/irgen/inout_buffer_errors.pia](../tests/irgen/inout_buffer_errors.pia)):
+A local that holds a slice is written, by index or by passing it to an `out` or `inout` parameter, only when it is `mutable` and what it views may be written: a writable parameter, a `mutable` local or record, or a slice of one. A read-only parameter, a local that is not `mutable` and a `cast` view are refused at the call as at `xs.[i] <- v` ([tests/irgen/inout_buffer_errors.pia](../tests/irgen/inout_buffer_errors.pia)): A record is no way round this: one built from a slice of a read-only parameter may not be passed where the callee can write the record's slices (`inout`, or `moved mutable`). Take the parameter `borrowed mutable`, or declare the field `borrowed`, which is never written.
 
 ```ocaml
 let zero (dst : out mutable [u8]) : unit =
@@ -520,7 +520,7 @@ let take (@keeps p : inout mutable pool) : borrowed(p) ticket
   p.next <- n + 1;
   { n = n }
 
-let two (m : [u8]) : u8 =
+let two (m : borrowed mutable [u8]) : u8 =
   let p : mutable pool = { next = 0; mem = m } in
   let a = take p in
   let b = take p in

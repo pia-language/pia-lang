@@ -1,0 +1,45 @@
+(* What a record of slices may still do (#1956): a callee writes the slices of
+   one built from a buffer that may be written, and the caller sees it; a
+   field declared `borrowed` is never written; and a buffer of views is written
+   without the views being so.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let view = type { at : [u32] }
+let poke (o : borrowed inout mutable view) : unit
+  requires len o.at > 0
+  ensures len o.at = len (old o).at && o.at.[0] = 1
+= o.at.[0] <- 1
+
+let lent (xs : borrowed mutable [u32]) : unit
+  requires len xs > 0
+= let o : mutable view = { at = xs } in poke o
+
+let local () : u32
+  ensures result = 1
+= let a : mutable [u32; 4] = [7; 0; 0; 0] in
+  let o : mutable view = { at = a } in
+  poke o;
+  a.[0]
+
+(* A reader beside the buffer it writes. *)
+let copier = type { from : borrowed [u32]; to : [u32]; n : usize }
+let step (c : borrowed inout mutable copier) : unit
+= if c.n < len c.from && c.n < len c.to then
+    (c.to.[c.n] <- c.from.[c.n]; c.n <- c.n + 1)
+
+let copy (xs : borrowed [u32]) (out_ : borrowed mutable [u32]) : unit
+= let c : mutable copier = { from = xs; to = out_; n = 0 } in step c
+
+(* Words kept as views of a text that is only read. *)
+let words = type { ls : [[u8]]; n : usize }
+let push (t : borrowed(s) inout mutable words) (s : [u8]) : unit
+= if t.n < len t.ls then (t.ls.[t.n] <- s; t.n <- t.n + 1)
+
+let split (text : borrowed [u8]) (ls : borrowed(text) inout mutable [[u8]]) : unit
+  requires len text >= 2
+= let t : mutable words = { ls = ls; n = 0 } in
+  push t text.[0 .. 1];
+  push t text.[1 .. 2]
+
+(* CHECK: 0 failed, 0 skipped
+*)

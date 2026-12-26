@@ -1,0 +1,27 @@
+(* A body that captures a slice its caller may only read: the coroutine is
+   resumed and cancelled, and neither writes what it reads (#1956).
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro/Switch.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro/Step.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro.pia
+// RUN: piac --verify --no-lint --iface-path=%t --iface-dep-path=%t %s | FileCheck %s
+// CHECK: 0 failed, 0 skipped
+*)
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Step.Steps { step }
+import Pia.Coro.Coroutines { yielder, coro, cancelled, lent, make, yield, resume, lend, next, cancel }
+let words = type { text : borrowed [u8] }
+let apply (g : moved words) (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64
+= (if len g.text > 0 then (match yield k 1 with | Ok _ -> () | Err _ -> ())); 0
+let sum (text : borrowed [u8]) : u64
+= match make<y = u64, v = u64, d = u64> { text = text } with
+  | Err _ -> 0
+  | Ok c -> let g : mutable = c in
+    let r = (if g.live then (match resume g 0 with | Yielded y -> y | Done d -> d) else 0) in
+    cancel g; r

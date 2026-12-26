@@ -1,0 +1,62 @@
+(* A slice of a read-only parameter, put in a record, may not reach a callee
+   that can write the record's slices: the caller would keep what it knew of
+   them (#1956).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let view = type { at : [u32] }
+let poke (o : borrowed inout mutable view) : unit = if len o.at > 0 then o.at.[0] <- 1
+
+(* CHECK: lent_record_errors.pia:[[@LINE+3]]:46: error: this holds a slice of 'xs', which this function borrows read-only, and the call may write it; take 'xs' 'borrowed mutable', or keep the slice in a field declared 'borrowed'
+*)
+let plain (xs : borrowed [u32]) : unit
+= let o : mutable view = { at = xs } in poke o
+
+let own = type { at : [u32] } @linear
+let eat (o : moved own) : unit = match o with | { at } -> ()
+let poke_own (o : borrowed inout mutable own) : unit = if len o.at > 0 then o.at.[0] <- 1
+
+(* CHECK: lent_record_errors.pia:[[@LINE+5]]:12: error: this holds a slice of 'xs', which this function borrows read-only,
+*)
+let through_local (xs : borrowed [u32]) : unit
+= let v = xs in
+  let o : mutable own = { at = v } in
+  poke_own o;
+  eat o
+
+let nest = type { o : own } @linear
+let poke_nest (o : borrowed inout mutable nest) : unit = if len o.o.at > 0 then o.o.at.[0] <- 1
+
+(* CHECK: lent_record_errors.pia:[[@LINE+4]]:13: error: this holds a slice of 'xs', which this function borrows read-only,
+*)
+let nested (xs : borrowed [u32]) : unit
+= let o : mutable nest = { o = { at = xs } } in
+  poke_nest o;
+  match o with | { o = p } -> eat p
+
+let take (o : moved mutable own) : unit = (if len o.at > 0 then o.at.[0] <- 1); eat o
+
+(* CHECK: lent_record_errors.pia:[[@LINE+2]]:50: error: this holds a slice of 'xs', which this function borrows read-only,
+*)
+let moved_in (xs : borrowed [u32]) : unit = take { at = xs }
+
+(* CHECK: lent_record_errors.pia:[[@LINE+2]]:91: error: this holds a slice of 'xs', which this function borrows read-only,
+*)
+let ranged (xs : borrowed [u32]) : unit = let o : own = { at = xs.[0 .. len xs] } in take o
+
+(* CHECK: lent_record_errors.pia:[[@LINE+2]]:79: error: this holds a slice of 's', which this function borrows read-only,
+*)
+let of_field (s : borrowed view) : unit = let o : own = { at = s.at } in take o
+
+(* A moved parameter that is not mutable is read-only here, whatever takes it.
+CHECK: lent_record_errors.pia:[[@LINE+2]]:45: error: this holds a slice of 'o', which this function borrows read-only,
+*)
+let laundered (o : moved own) : unit = take o
+
+let wrap (xs : borrowed [u32]) : own = { at = xs }
+
+(* CHECK: lent_record_errors.pia:[[@LINE+4]]:12: error: this holds a slice of 'xs', which this function borrows read-only,
+*)
+let from_call (xs : borrowed [u32]) : unit
+= let o : mutable own = wrap xs in
+  poke_own o;
+  eat o

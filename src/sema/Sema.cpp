@@ -2160,6 +2160,16 @@ mlir::Type TypeResolver::rangeType() {
   return RecordType::get(ctx, "range", names, fieldTypes);
 }
 
+// Whether a `t` is a number, a bool, or a record or variant of them, and so
+// lends nothing of its own.
+static bool onlyNumbers(mlir::Type t, TypeResolver &types) {
+  if (auto rt = mlir::dyn_cast<RecordType>(t))
+    return !rt.getFieldTypes().empty() &&
+           llvm::all_of(rt.getFieldTypes(),
+                        [&](mlir::Type f) { return onlyNumbers(f, types); });
+  return mlir::isa<IntType, mlir::FloatType>(t) || t == types.boolType();
+}
+
 bool resolveSignature(FuncSig &sig, TypeResolver &types,
                       syntax::Diagnostics &diags) {
   const Node &item = *sig.item;
@@ -2239,6 +2249,15 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
       ok = false;
       continue;
     }
+    // A read-only slice of numbers, or of records of them, is in a region only
+    // where it says so, by `borrowed(r)`: that a container keeps its `t`s in
+    // `r` puts a slice of strings there, whose elements it may keep, and not
+    // `(xs : [t])` at u32, whose elements it copies (#1956).
+    if (auto st = mlir::dyn_cast<SliceType>(param.type);
+        st && !findLender(annot) &&
+        (param.modifiers.empty() || param.modifiers == "borrowed") &&
+        onlyNumbers(st.getElementType(), types))
+      param.regions.clear();
     // `(f : borrowed op)` may hold a closure (ADR 0071, section 4).
     if (hasModifier(param.modifiers, "borrowed"))
       if (mlir::Type b =
