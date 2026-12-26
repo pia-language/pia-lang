@@ -95,7 +95,7 @@ Line counts are as of 2026-11-23. For a file over 1,500 lines, run `outline.py` 
 - `src/irgen/Boxes.{h,cpp}` expands `box` over a concept (ADR 0046).
 - `src/irgen/Suspends.{h,cpp}` finds the functions that may suspend (#77), from `@suspends` and by inference, makes each `wait (g a)` the call `g a` for the proof, and reports a `wait` where nothing can stop and a suspending call that is not waited on.
 - `src/irgen/Generators.{h,cpp}` expands a generator, `let f ... : gen t` (#77), into `f'body`, the function its proof is about, and the frame `f'gen` with its theory `f'seq` and the functions that walk it. `generateGenerators` in `src/irgen/IRGen.cpp` runs it twice, the first time to find what the frame keeps; `checkGenerators` there refuses a body that is not pure.
-- `src/irgen/Regions.{h,cpp}` erases region parameters (ADR 0042).
+- `src/irgen/Regions.{h,cpp}` erases region parameters (ADR 0042), and says which fields are in `program`; `endsEarly`, `viewsOnlyProgram` and `keepsProgram` in `src/irgen/Loans.cpp` check that what must last does (#1941).
 
 ### src/dialect: MLIR dialects (ODS)
 

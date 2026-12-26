@@ -326,7 +326,9 @@ void Gen::genFunction(const std::string &name) {
     // A parameter of a type with regions, which names none, has one of
     // its own.
     if (p.regions.empty() && holdsRegionField(p.type))
-      b->lenders.push_back(regionBinding(cat("'", p.name, "'"), p.name));
+      b->lenders.push_back(viewsOnlyProgram(p.type)
+                               ? regionBinding("program")
+                               : regionBinding(cat("'", p.name, "'"), p.name));
     // A read-only parameter's slices are its caller's: what is read
     // from it is lent from it, unless its type says which region it
     // borrows from, whose loans its lenders already are (#1456).
@@ -1059,7 +1061,22 @@ void Gen::genFunction(const std::string &name) {
             return;
           }
       for (const BindingPtr &l : b->lenders) {
-        if (!l->frame || l == b)
+        if (l == b)
+          continue;
+        // What a caller lent may end once this returns, so only a loan
+        // that says it is from `program` stays (#1941).
+        if (const BindingPtr x =
+                state && !l->frame ? endsEarly({l}) : nullptr) {
+          fail(
+              bodyNode,
+              cat("'", name, "' stores in the state '", b->name,
+                  "' a value borrowed from ", spellLender(x),
+                  ", which may end before the program does; a state holds only "
+                  "loans from 'program', which outlives every call (ADR 0120)",
+                  sayProgram(x)));
+          return;
+        }
+        if (!l->frame)
           continue;
         if (l->temporary) {
           fail(bodyNode, cat("'", name, "' stores in '", b->name,
@@ -1102,6 +1119,9 @@ void Gen::genFunction(const std::string &name) {
         // allocator's heap after an inout call on `m.bytes`, is lent
         // from that record, which it cannot outlive.
         if (l == b || l->kept || l == b->selfLoan)
+          continue;
+        // What `program` lends may stay anywhere.
+        if (l->region && l->regionOf.empty() && l->name == "program")
           continue;
         // The frame is lent from what the generator's items are.
         if (b->isSequence && lentByParams(l))
