@@ -241,8 +241,14 @@ A definition that states no `requires`, `ensures`, `costs` or `reads` takes the 
 - **Parse input that arrives in pieces**: the parser calls `yield` for the next piece wherever it runs out, and the driver resumes it with one.
 - **Join stages**: one driver resumes the source, then the next stage with what it yielded. A stage cannot own the coroutine before it (#1866).
 - **Hand out big items**: `lend k buf` in the body and `next g x` outside, which copies nothing. Read the view before the next `next`.
+- **Use both kinds**: a stackless generator (`gen t`) for the flat part, walked by `for` inside the coroutine's body, which yields from the calls it makes.
 
-In all of them: guard each `resume` with `if g.live`, bound the driving loop with a count that decreases, set a flag on `Err Cancelled` in a loop (a `?` cannot leave a loop body yet), and end with `cancel g` on every path. For a flat loop with no state worth keeping, write the loop. Tasks that run at the same time are designed and not built yet.
+In all of them: guard each `resume` with `if g.live`, bound the driving loop with a count that decreases, set a flag on `Err Cancelled` in a loop (a `?` cannot leave a loop body yet), and end with `cancel g` on every path. For a flat loop with no state worth keeping, write the loop.
+
+`Pia.Task.Fibre` runs green threads that take turns on one OS thread. Its shapes, on the same page:
+
+- **Split a job**: `spawn` a body that captures its share as `[borrowed part]`, do the rest in place, then `join`. Handle `spawn`'s `Err` by doing the share in place too.
+- **Rounds over a shared state**: everyone reads a view of it, `join` them all, then write. A write before the last `join` is an error.
 
 ## Pitfalls
 

@@ -1,0 +1,42 @@
+(* Epochs over a shared state: in each round both players choose what to do
+   from the same state, which nobody writes meanwhile, and the state changes
+   once both have chosen. *)
+module Patterns.Epochs : Rounds
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Fibre.Fibres { fibre, run, spawn, join, rest }
+
+interface Rounds @abi(c) = sig
+  let fight : (first : u32) -> (second : u32) -> (rounds : u8) -> u32
+end
+
+(* How hard player `who` hits: a quarter of their health, chosen after a few
+   steps that let the others run. *)
+let act (k : borrowed inout mutable fibre) (health : borrowed [u32]) (who : usize) : u32
+= for i in 0 .. 3 do rest k done;
+  if who < len health then health.[who] / 4 + 1 else 0
+
+(* One round, or false when there is no memory for the other player. *)
+let round (k : borrowed inout mutable fibre) (health : borrowed inout mutable [u32]) : bool
+  requires len health = 2
+= let now = health.[0 .. 2] in
+  match spawn (let [borrowed now] (k : borrowed inout mutable fibre) : u32 => act k now 1) with
+  | Err _ -> false
+  | Ok other ->
+    let given = act k now 0 in
+    let taken = join k other in
+    health.[0] <- health.[0] -| taken;
+    health.[1] <- health.[1] -| given;
+    true
+
+(* What the first player has left after the rounds. *)
+let left (k : borrowed inout mutable fibre) (first : u32) (second : u32) (rounds : u8) : u32
+= let health : mutable [u32; 2] = [first; second] in
+  let ok : mutable bool = true in
+  for r in 0 .. rounds do (if ok then ok <- round k health) done;
+  health.[0]
+
+let fight (first : u32) (second : u32) (rounds : u8) : u32
+= match run (let [first, second, rounds] (k : borrowed inout mutable fibre) : u32 => left k first second rounds) with
+  | Err _ -> 0
+  | Ok health -> health

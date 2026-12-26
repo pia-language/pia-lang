@@ -1835,7 +1835,7 @@ let filled (w : f64) (b : bool) : unit
   for x in repeated b 5 do assert x = b done
 ```
 
-A generator may borrow from several slices, and its frame is lent from all of them, so writing any of them ends what its contract says (`tests/verify/generator_two_slices.pia`). It cannot yield a value with a `drop` or a `@linear` one. A generator that must yield from inside a function it calls needs a stack of its own, which is [designed](concurrency.md#1-coroutines-on-stacks-of-their-own) but not built.
+A generator may borrow from several slices, and its frame is lent from all of them, so writing any of them ends what its contract says (`tests/verify/generator_two_slices.pia`). It cannot yield a value with a `drop` or a `@linear` one. A generator that must yield from inside a function it calls needs a stack of its own, which [`Pia.Coro`](library.md#pia-coro) gives it.
 
 ## Functions that wait
 

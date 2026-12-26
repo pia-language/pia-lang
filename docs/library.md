@@ -188,7 +188,7 @@ A body can yield from any depth, by passing its `yielder` on. One that recurses 
 
 `lend k b` yields a slice of the body's own buffer, copying nothing, and `next g x` reads it. The slice is lent from the coroutine, so using it after the next `next` or `cancel` is an error (`tests/std/coro_errors.pia`).
 
-[Coroutine patterns](coroutine-patterns.md) has the shapes to start from: a walk of a tree, a parser that asks for input, a pipeline, and a generator that lends its rows.
+[Coroutine patterns](coroutine-patterns.md) has the shapes to start from: a walk of a tree, a parser that asks for input, a pipeline, a generator that lends its rows, a stackless generator inside a coroutine, and green threads that share a job or play in rounds.
 
 A coroutine runs on the thread that resumes it, and one at a time. A call of a C function in a body runs on the thread's own stack, so C gets the room it would have in a C program, and may call back into Pia and run coroutines there. So does a call into another module whose interface states no stack bound, such as the heap's, which is how a body makes a vector, a box or a coroutine of its own. `@stack(n)` on an `extern` keeps the call on the coroutine's stack, which saves two switches.
 

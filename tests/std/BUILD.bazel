@@ -3228,12 +3228,17 @@ cc_test(
             "//lib/Pia/Coro:stack",
             "//lib/Pia/Coro:step",
             "//lib/Pia/Mem:alloc",
+            "//lib/Pia/Task:fibre",
+            "//lib/Pia/Task:queue",
         ],
     )
     for name in [
         "ask",
+        "epochs",
+        "mixed",
         "pipeline",
         "rows",
+        "scatter",
         "tree",
     ]
 ]
@@ -3243,8 +3248,11 @@ cc_test(
     srcs = [
         "coro_patterns_test.c",
         ":coro_pattern_ask",
+        ":coro_pattern_epochs",
+        ":coro_pattern_mixed",
         ":coro_pattern_pipeline",
         ":coro_pattern_rows",
+        ":coro_pattern_scatter",
         ":coro_pattern_tree",
     ],
     target_compatible_with = PIA_TARGETS,
