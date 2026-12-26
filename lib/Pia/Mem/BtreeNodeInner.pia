@@ -87,6 +87,13 @@ interface BtreeNodeInners = sig
     ensures Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w && Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
     costs calls <= 90
     costs iterations <= 14
+  (** What has moved up one from `e` on, and at `e - 1`, has moved up one from
+      `e - 1` on. *)
+  let lemma su_down : (t : type) -> (was : [t]) -> (now : [t]) -> (e : usize) -> (hi : usize) -> unit
+    requires 0 < e && e <= hi && hi < len now && len was = len now
+    requires now.[e] = was.[e - 1]
+    requires forall (i in e .. hi). now.[i + 1] = was.[i]
+    ensures forall (i in e - 1 .. hi). now.[i + 1] = was.[i]
   (** Node q's slots 0 .. n - 1 move up one, to 1 .. n; only row q changes. *)
   let su_row : (t : type) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (q : usize) -> (n : usize) -> unit
     requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g (q / 64) && q < 536870912 && n < 8 && len g.v = 4294967296
@@ -437,10 +444,6 @@ let inner_borrow_right (k : type where Pia.Core.Order.Ord k) (v : type) (ka : ty
    on. By cases, and apart from su_row: as one goal it is a matter of luck
    whether the solver finds this step or times out. *)
 let lemma su_down (t : type) (was : [t]) (now : [t]) (e : usize) (hi : usize) : unit
-  requires 0 < e && e <= hi && hi < len now && len was = len now
-  requires now.[e] = was.[e - 1]
-  requires forall (i in e .. hi). now.[i + 1] = was.[i]
-  ensures forall (i in e - 1 .. hi). now.[i + 1] = was.[i]
 = assert (forall (i in e - 1 .. hi). i = e - 1 || now.[i + 1] = was.[i]);
   assert (forall (i in e - 1 .. hi). i <> e - 1 || now.[i + 1] = was.[i])
 
