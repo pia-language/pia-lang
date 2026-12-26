@@ -691,6 +691,9 @@ uint64_t castLeafBytes(Type leaf) {
     return ft.getWidth() / 8;
   if (auto it = mlir::dyn_cast<mlir::IntegerType>(e))
     return llvm::PowerOf2Ceil(std::max(1u, (it.getWidth() + 7) / 8));
+  // A function reference is its address; only an `unsafe view` has one.
+  if (mlir::isa<mlir::FunctionType>(e))
+    return 8;
   return 0;
 }
 
@@ -710,7 +713,9 @@ uint64_t castLeafAlign(Type leaf) {
 // address plus n times the sizes before it. The first view checks the
 // alignment and says how many elements there are; the others share its
 // length. Each is filled: slices empty, integers with their default, so a
-// buffer of leases owns nothing until something is stored in it.
+// buffer of leases owns nothing until something is stored in it. An
+// `unsafe view` (`pia.raw`) lays its elements out the same way and fills
+// nothing: they are there already.
 struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
   using OpConversionPattern::OpConversionPattern;
   mlir::LogicalResult
@@ -735,6 +740,7 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       auto r = mlir::dyn_cast<RecordType>(elementOf(leaf));
       return overSorts && r && r.getFieldTypes().empty();
     };
+    const bool raw = op->hasAttr("pia.raw");
     llvm::SmallVector<uint64_t> bytes;
     for (auto [i, t] : llvm::enumerate(leafTypes)) {
       uint64_t b = spec[i] ? 0 : castLeafBytes(t);
@@ -781,7 +787,12 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       if (auto it = mlir::dyn_cast<IntType>(elementOf(leafTypes[j])))
         if (!it.contains(llvm::APInt(it.getLo().getBitWidth(), 0)))
           fill = it.getLo().getSExtValue();
-      view->setAttr("pia.fill", rw.getIntegerAttr(i64, fill));
+      if (raw) {
+        view->setAttr("pia.raw", rw.getUnitAttr());
+        view->setAttr("pia.unsafe", rw.getUnitAttr());
+      } else {
+        view->setAttr("pia.fill", rw.getIntegerAttr(i64, fill));
+      }
       if (!shared)
         shared = make<LenOp>(rw, op.getLoc(), rw.getIndexType(), view);
       views[j] = view;
@@ -1251,21 +1262,21 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
   });
 
   mlir::RewritePatternSet patterns(ctx);
-  patterns.add<ShareLowering>(types, ctx);
-  patterns.add<
-      RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
-      HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
-      SliceLowering, LoanLowering, LenLowering, MovedLowering, ViewLowering,
-      AddressLowering, RecMakeLowering, RecPayloadLowering, RegionLowering,
-      StateLowering, CopyLowering, TriggerLowering, ShowLowering, UnitLowering,
-      FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
-      FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
-      FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
-      FlattenLowering<BoxGiveOp>, FlattenLowering<GeneratorOp>,
-      FlattenLowering<DebugLocalOp>, FlattenLowering<ClosureEnvOp>,
-      FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>,
-      FlattenLowering<AbortOp>, QuantifierLowering<contract::ForallOp>,
-      QuantifierLowering<contract::ExistsOp>>(types, ctx);
+  patterns
+      .add<RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
+           HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
+           SliceLowering, LoanLowering, LenLowering, MovedLowering,
+           ViewLowering, ShareLowering, AddressLowering, RecMakeLowering,
+           RecPayloadLowering, RegionLowering, StateLowering, CopyLowering,
+           TriggerLowering, ShowLowering, UnitLowering,
+           FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
+           FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
+           FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
+           FlattenLowering<BoxGiveOp>, FlattenLowering<GeneratorOp>,
+           FlattenLowering<DebugLocalOp>, FlattenLowering<ClosureEnvOp>,
+           FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>,
+           FlattenLowering<AbortOp>, QuantifierLowering<contract::ForallOp>,
+           QuantifierLowering<contract::ExistsOp>>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   // A call keeps its attributes, as a box op does: MLIR's own call

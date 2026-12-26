@@ -1009,8 +1009,7 @@ void Gen::debugYield(const Node &n) {
   for (const auto &scope : scopes_)
     for (const auto &[name, x] : scope) {
       if (!x || x->isParam || x->spec || !x->value || !x->type ||
-          moved_.count(x) ||
-          (holdsBuffer(x->type) && !mlir::isa<ArrayType>(x->type)))
+          moved_.count(x))
         continue;
       std::string shown = debugShown(name);
       if (shown.empty())
@@ -1725,7 +1724,53 @@ bool Gen::hasStaticRef(const Node &n) {
 // the instances its function reaches (#1841).
 bool Gen::isStateEntry(const Node &item) {
   return item.flags.find("state_entry:") != std::string::npos ||
-         hasFlag(item, "reference_entry");
+         hasFlag(item, "reference_entry") || stepsTask(item);
+}
+
+// Records what the applied types in `t` were made from, for typeNow.
+void Gen::noteApplied(Type t) {
+  if (!options_.collect || !t)
+    return;
+  while (true) {
+    if (auto s = mlir::dyn_cast<SliceType>(t))
+      t = s.getElementType();
+    else if (auto a = mlir::dyn_cast<ArrayType>(t))
+      t = a.getElementType();
+    else
+      break;
+  }
+  const sema::Instance *inst = types_.instanceOf(t);
+  if (!inst || !options_.collect->applied
+                    .try_emplace(t.getAsOpaquePointer(),
+                                 Options::StaticFootprints::Applied{
+                                     inst->generic, inst->args})
+                    .second)
+    return;
+  for (Type a : inst->args)
+    noteApplied(a);
+}
+
+// `t`, a type of the run that found the footprints, as this run has it. A
+// type parameter's stand-in, a record with no fields, is the same in both.
+Type Gen::typeNow(Type t) {
+  if (!t || !options_.footprints)
+    return t;
+  if (auto s = mlir::dyn_cast<SliceType>(t))
+    return SliceType::get(&ctx_, typeNow(s.getElementType()));
+  if (auto a = mlir::dyn_cast<ArrayType>(t))
+    return ArrayType::get(&ctx_, a.getLength(), typeNow(a.getElementType()));
+  const auto &applied = options_.footprints->applied;
+  if (auto it = applied.find(t.getAsOpaquePointer()); it != applied.end()) {
+    llvm::SmallVector<Type> args;
+    for (Type a : it->second.args)
+      args.push_back(typeNow(a));
+    Type now = types_.instantiate(it->second.generic, args, {});
+    return now ? now : t;
+  }
+  if (auto r = mlir::dyn_cast<RecordType>(t); r && !r.getFieldTypes().empty())
+    if (Type now = types_.named(r.getName().str()))
+      return now;
+  return t;
 }
 
 // Each static ref in `n` becomes the name of its instance's buffer, its
@@ -1745,6 +1790,7 @@ bool Gen::nameInstances(syntax::NodePtr &n,
                      "not one"));
         return false;
       }
+      noteApplied(t);
       inst.args.push_back(t);
     }
     std::string key = staticKey(inst);
@@ -1917,7 +1963,7 @@ Type Gen::instanceType(const sema::StaticFamily &f,
                        const StaticInstance &inst) {
   std::map<std::string, Type> scope;
   for (size_t i = 0; i < f.params.size() && i < inst.args.size(); ++i)
-    scope[f.params[i]] = inst.args[i];
+    scope[f.params[i]] = typeNow(inst.args[i]);
   auto saved = types_.replaceTypeScopes({});
   types_.pushTypeScope(scope);
   syntax::NodePtr annot = syntax::makeNode(NodeKind::Annot, f.loc);
@@ -2158,6 +2204,11 @@ const Node *Gen::resultAttr(const Node *item, llvm::StringRef name) {
         if (a->kind == NodeKind::Attribute && a->text == name)
           return a.get();
   return nullptr;
+}
+
+bool Gen::saysReenters(const Node *item) {
+  return resultAttr(item, "reenters") != nullptr ||
+         (item && (stepsTask(*item) || hasFlag(*item, kSuspends)));
 }
 
 // The function being made runs code nobody can name.

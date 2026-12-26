@@ -336,7 +336,10 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
       offset = o.getInt();
     auto addrs = make<ViewOp>(rw, op.getLoc(), t, addr, len);
     addrs->setAttrs(op->getAttrs());
-    addrs->setAttr("pia.fill", rw.getIntegerAttr(i64, 0));
+    // An `unsafe view` reads the slices that are there.
+    const bool raw = op->hasAttr("pia.raw");
+    if (!raw)
+      addrs->setAttr("pia.fill", rw.getIntegerAttr(i64, 0));
     Value n = make<LenOp>(rw, op.getLoc(), rw.getIndexType(), addrs);
     llvm::SmallVector<Value> views{addrs.getResult()};
     // Elements that are buffers of slices themselves (#1325) have one
@@ -344,7 +347,8 @@ struct ViewLowering : mlir::OpConversionPattern<ViewOp> {
     for (unsigned j = 1; j < splitCount(op.getType()); ++j) {
       auto next = make<ViewOp>(rw, op.getLoc(), t, addr, n);
       next->setAttr("pia.offset", rw.getIntegerAttr(i64, offset + 8 * j));
-      next->setAttr("pia.fill", rw.getIntegerAttr(i64, 0));
+      if (!raw)
+        next->setAttr("pia.fill", rw.getIntegerAttr(i64, 0));
       views.push_back(next);
     }
     llvm::SmallVector<llvm::SmallVector<Value>> results;

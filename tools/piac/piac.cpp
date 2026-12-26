@@ -974,7 +974,7 @@ bool checkStaticMarks(
       listed = s->second;
     if (const pia::syntax::Node &k = *entry->second; k.kids.size() > 1)
       for (const pia::syntax::NodePtr &a : k.kids[1]->kids) {
-        listed.reenters |= a->text == "reenters";
+        listed.reenters |= pia::syntax::isReenters(*a);
         if (a->text == "changes")
           for (const pia::syntax::NodePtr &arg : a->kids)
             listed.changes.insert(arg->text.substr(1, arg->text.size() - 2));

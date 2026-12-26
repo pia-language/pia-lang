@@ -1,0 +1,141 @@
+(* Tasks (#78, ADR 0027): what `g a` is when `g` is a function that waits,
+   and what runs them.
+
+   A task is a frame, a plain `@linear` value that has run nothing when it is
+   made. `resume` runs it to its next stop, `is_done` says whether it has
+   ended, and `outcome` takes what it returned.
+
+   `spawn` moves a frame into a cell of its own, where it runs beside the task
+   that spawned it, and `join` waits for what it returns. The tasks that can go
+   on are in one queue, first in, first out, and one thread runs them: a task
+   runs until it stops, then the next one does. A cell's memory is the default
+   heap's.
+
+   Trusted for this: a task's frame changes only as `step` runs it, so it is
+   the one that was spawned, further on. *)
+module Pia.Task @trusted : Tasks
+import Pia.Task.Queue.Queues { node, held, address, get, put, install, over, park, settle, shuffle, restore }
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+
+interface Tasks = sig
+  (** `Task t r`: `t` is the frame of a function that waits and returns an
+      `r`. Each such function gives its frame these. *)
+  let meta Task : concept
+  (** A spawned task's memory. *)
+  let cell = let (t : type) => type { node : [u64; 4]; it : t } @linear @sealed
+  (** A task that was spawned: `runs` is the frame it started from. Whoever
+      holds it joins it, and until then what the frame borrows stays lent. *)
+  let task = let (t : type) (r : type) => type { at : u64; block : u32; spec runs : t } @linear @sealed @concurrent
+  (** Stops the task that waits on it, and lets the others run. Every other
+      function that waits stops because it waits, in the end, on this one. *)
+  let pause : () -> unit @suspends @reenters
+    ensures true
+  (** Runs `first` to its end on this thread, with every task it spawns, and
+      is what it returned. *)
+  let run : (t : type) -> (r : type where Task t r) -> (first : moved t) -> r
+    requires ok first
+    ensures promised first result
+  (** `run`, with the tasks taking turns in an order that `seed` chooses. The
+      same seed gives the same order, so a test that fails for one fails each
+      time. *)
+  let run_deterministic : (t : type) -> (r : type where Task t r) -> (seed : u64) -> (first : moved t) -> r
+    requires ok first
+    ensures promised first result
+  (** Starts `first` as a task of its own, which takes its turn after those
+      that wait for theirs. With no memory for it, gives it back. *)
+  let spawn : (t : type) -> (r : type where Task t r) -> (first : moved t) -> result (task t r) t
+    requires ok first
+    ensures (match result with | Ok h -> same_task h.runs first | Err f -> ok f && same_task f first)
+  (** What the queue runs a task by: one turn of the task in the cell at `at`,
+      and whether it has ended. *)
+  let step : (t : type) -> (r : type where Task t r) -> (at : u64) -> bool @reenters
+    requires held at
+  (** Waits for a task to end, and is what it returned. *)
+  let join : (t : type) -> (r : type where Task t r) -> (h : moved task t r) -> r @suspends
+    ensures promised h.runs result
+end
+
+let meta Task (t : type) (r : type) : concept = sig
+  (* The task can go on: it has not ended, or its outcome is there. *)
+  let spec ok : (it : t) -> bool
+  let spec ended : (it : t) -> bool
+  (* How many more times it stops. *)
+  let spec left : (it : t) -> usize
+  (* It may return `v`: what its function's `ensures` says of the result. *)
+  let spec promised : (it : t) -> (v : r) -> bool
+  (* `it` is `was`, further on. *)
+  let spec same_task : (it : t) -> (was : t) -> bool
+  let is_done : (it : t) -> bool
+    ensures result = ended it
+  let resume : (it : inout mutable t) -> unit @reenters
+    requires ok it && ended it = false
+    ensures ok it && same_task it (old it)
+    ensures left it < old (left it)
+  let outcome : (it : moved t) -> r
+    requires ok it && ended it
+    ensures promised it result
+  let lemma same (a : t) ensures same_task a a
+  let lemma chain (a : t) (b : t) (c : t)
+    requires same_task a b && same_task b c
+    ensures same_task a c
+  let lemma keeps (a : t) (b : t) (v : r)
+    requires same_task a b
+    ensures promised a v = promised b v
+end
+
+let pause () : unit @suspends @reenters ensures true = extern "pia_task_pause"
+
+(* A task's memory: its node, and then its frame. `spawn` takes its lease apart
+   and `join` makes it again, so a handle is the cell's address and its block's
+   number, and a frame that holds one stays small. *)
+let cell = let (t : type) => type { node : [u64; 4]; it : t } @linear @sealed
+
+(* What `go` is for a task whose frame is a `t`. *)
+let step (t : type) (r : type where Task t r) (at : u64) : bool @reenters
+= let it : mutable t = get at in
+  assume ok it && ended it = false;
+  resume it;
+  let d = is_done it in
+  put at it;
+  d
+
+let task = let (t : type) (r : type) => type { at : u64; block : u32; spec runs : t } @linear @sealed @concurrent
+
+let spawn (t : type) (r : type where Task t r) (first : moved t) : result (task t r) t
+= match Pia.Mem.Cache.take<cell t> with
+  | Err _ -> Err first
+  | Ok { slot; i; _ } ->
+    let bytes : [u8] = cast slot in
+    let at = address bytes in
+    let h : task t r = { at = at; block = i; runs = first } in
+    assume held at;
+    put at first;
+    install at { go = step<t, r>; next = 0; waiter = 0; state = 0 };
+    Ok h
+
+let join (t : type) (r : type where Task t r) (h : moved task t r) : r @suspends
+= assume held h.at;
+  if over h.at = false then (park h.at; wait pause);
+  (* It has ended, so its frame is there and its cell can go. *)
+  let it : t = get h.at in
+  assume ok it && ended it && same_task it h.runs;
+  let { at; block; _ } = h in
+  let slot : mutable [cell t] = unsafe view at 1 in
+  Pia.Mem.Cache.give<cell t> { slot = slot; i = block; owner = Pia.Mem.Cache.home };
+  outcome it
+
+let run (t : type) (r : type where Task t r) (first : moved t) : r
+= let it : mutable t = first in
+  while is_done it = false
+    invariant ok it && same_task it first
+    decreases left it
+  do
+    resume it;
+    if is_done it = false then settle done;
+  outcome it
+
+let run_deterministic (t : type) (r : type where Task t r) (seed : u64) (first : moved t) : r
+= let was = shuffle seed in
+  defer restore was;
+  run first

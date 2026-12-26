@@ -1,0 +1,19 @@
+(* Only an instance of a generic function is a function (ADR 0071).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let id (t : type) (x : u64) : u64 = x
+let plain (x : u64) : u64 = x
+let step = type { go : (x : u64) -> u64 }
+
+(* CHECK-DAG: fn_reference_generic_errors.pia:[[@LINE+2]]:33: error: 'id' is generic, and only an instance of it is a function: name its type arguments, as in 'id<u32>', or pass a lambda that calls it
+*)
+let no_types () : step = { go = id }
+
+(* CHECK-DAG: fn_reference_generic_errors.pia:[[@LINE+2]]:36: error: 'plain' is not generic, so it takes no type arguments
+*)
+let not_generic () : step = { go = plain<u8> }
+
+(* CHECK-DAG: fn_reference_generic_errors.pia:[[@LINE+2]]:40: error: 'id' takes 1 type argument, given more
+*)
+let too_many () : step = { go = id<u8, u16> }

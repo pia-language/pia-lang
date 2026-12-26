@@ -20,8 +20,7 @@ R Gen::genReferenceLet(const Node &n, Type expected) {
     return std::nullopt;
   Arrow arrow = arrowOf(*annot.kids[1]);
   std::optional<std::string> symbol;
-  if (value.kind == NodeKind::Name && !lookup(value.text) &&
-      !overloadSet(value.text).empty()) {
+  if (namesFunction(value)) {
     symbol = functionArgument(value, arrow, cat("'", n.text, "'"),
                               /*reference=*/true);
   } else if (value.kind == NodeKind::Name && lookup(value.text)) {
@@ -137,8 +136,7 @@ std::optional<std::string> Gen::referenceProxy(const std::string &name,
 // the address of `value`, a top-level function checked against `arrow`.
 R Gen::referenceValue(const Node &value, const Arrow &arrow,
                       mlir::FunctionType ft, const std::string &what) {
-  if (value.kind != NodeKind::Name || !value.flags.empty() ||
-      overloadSet(value.text).empty() || lookup(value.text)) {
+  if (!namesFunction(value)) {
     if (value.kind == NodeKind::Name && lookup(value.text))
       return fail(value, cat("'", value.text,
                              "' is a local; a mutable "
@@ -204,8 +202,7 @@ R Gen::referenceFieldValue(RecordType rt, unsigned i, const Node &value) {
       return v;
     return fail(value, takes);
   }
-  if (value.kind != NodeKind::Name || !value.flags.empty() ||
-      lookup(value.text) || overloadSet(value.text).empty())
+  if (!namesFunction(value))
     return fail(value, (value.kind == NodeKind::Name && lookup(value.text)
                             ? cat("'", value.text, "' is a local; ")
                             : std::string()) +
@@ -656,8 +653,7 @@ R Gen::genBorrowedArgument(const Node &a, const sema::FuncSig &sig, size_t i) {
       closureValue = c->value;
       refs = c->refs;
     }
-  } else if (fn->kind == NodeKind::Name && fn->flags.empty() &&
-             !overloadSet(fn->text).empty()) {
+  } else if (namesFunction(*fn)) {
     target = functionArgument(*fn, arrow, what);
   } else {
     return fail(a, cat(what, " is a borrowed function reference: pass a "

@@ -173,14 +173,16 @@ public:
   }
 
 private:
-  // The function a call names. A body imported from another module names its
-  // own module's functions as they are written there.
+  // The function a call names, or "". A body imported from another module
+  // names its own module's functions as they are written there, and never one
+  // of this program's.
   std::string named(const Node &call) const {
     std::string f = calleeOf(call);
-    if (!module_.empty() && !f.empty())
-      if (std::string own = cat(module_, ".", f); suspending_.count(own))
-        return own;
-    return f;
+    if (module_.empty() || f.empty())
+      return f;
+    if (std::string own = cat(module_, ".", f); suspending_.count(own))
+      return own;
+    return f.find('.') == std::string::npos ? "" : f;
   }
 
   // Adds each function that waits on one that suspends, until none is left.

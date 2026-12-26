@@ -2163,6 +2163,8 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
       }
     }
   }
+  if (out && !checkTaskLoans(n, sig, args))
+    return std::nullopt;
   // Recorded even when empty: a call's result borrows only what its
   // result type says.
   if (out)
