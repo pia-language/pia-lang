@@ -1,0 +1,361 @@
+// Gen's methods for drops and regions.
+#include "irgen/Gen.h"
+
+namespace pia::irgen {
+
+// A `drop` runs where nothing could take an error, so one that returns a
+// `result` is an error here rather than a function no exit calls (ADR
+// 0028): a value whose release can fail is @linear, and `defer?`
+// releases it.
+void Gen::checkDrops() {
+  for (const sema::FuncSig *f : overloadSet("drop")) {
+    if (!f->item || !fromModule(*f->item).empty())
+      continue;
+    std::vector<const Node *> ps = valueParamsOf(*f);
+    if (ps.size() != 1 || ps[0]->kids.empty() ||
+        ps[0]->kids[0]->kind != NodeKind::Annot ||
+        !sema::hasModifier(ps[0]->kids[0]->kids[0]->text, "moved"))
+      continue;
+    const Node *ret = retAnnotOf(*f);
+    bool fails =
+        f->result ? isResultType(f->result)
+                  : ret && firstNode(*ret, [](const Node &n) {
+                      return n.kind == NodeKind::TypeName && n.text == "result";
+                    });
+    if (fails)
+      diags_.error(f->item->loc,
+                   "a 'drop' cannot fail, since it runs at exits where "
+                   "nothing could take its error; return unit, or mark the "
+                   "type @linear and release it with 'defer?'");
+  }
+}
+
+// The name to call to drop a `t`, or nothing. A type of another module,
+// `Pia.Mem.Box.box<u8>`, is dropped by that module's drop, as an
+// importer would not otherwise see it.
+std::string Gen::dropFor(Type t) {
+  if (!t || copied(t))
+    return "";
+  // One that uses state and is entered from outside the module: its old
+  // name is the entry, which binds the state's globals itself, so what it
+  // changes would not be seen here (#1846).
+  std::string stateful = cat(sema::kStatefulPrefix, "drop");
+  if (meetsDrop(overloadSet(stateful), t))
+    return stateful;
+  if (meetsDrop(overloadSet("drop"), t))
+    return "drop";
+  std::string from = moduleOf(t);
+  if (!from.empty() && meetsDrop(overloadSet(cat(from, ".drop")), t))
+    return cat(from, ".drop");
+  return "";
+}
+
+// The module that defines the record `t`, from its name: "Pia.Mem.Box"
+// for `Pia.Mem.Box.box<u8>`, or nothing for one of this program.
+std::string Gen::moduleOf(Type t) {
+  auto rec = mlir::dyn_cast<RecordType>(t);
+  if (!rec)
+    return "";
+  llvm::StringRef name = rec.getName();
+  name = name.take_until([](char c) { return c == '<'; });
+  size_t dot = name.rfind('.');
+  return dot == llvm::StringRef::npos ? "" : name.take_front(dot).str();
+}
+
+bool Gen::meetsDrop(const std::vector<sema::FuncSig *> &set, Type t) {
+  for (const sema::FuncSig *f : set)
+    if (!f->isGeneric() && writtenParams(*f) == 1 && f->params[0].type == t &&
+        sema::hasModifier(f->params[0].modifiers, "moved") && f->result &&
+        isUnit(f->result))
+      return true;
+  for (sema::FuncSig *f : set) {
+    if (!f->isGeneric())
+      continue;
+    std::vector<const Node *> ps = valueParamsOf(*f);
+    if (ps.size() != 1 || ps[0]->kids.empty() ||
+        ps[0]->kids[0]->kind != NodeKind::Annot ||
+        !sema::hasModifier(ps[0]->kids[0]->kids[0]->text, "moved"))
+      continue;
+    std::map<std::string, Type> bound;
+    if (!types_.unify(*ps[0]->kids[0], t, f->typeParams, bound))
+      continue;
+    if (genericMeeting(*f, {t}, {ps[0]->kids[0]->kids[0]->text},
+                       types_.unitType()))
+      return true;
+  }
+  return false;
+}
+
+bool Gen::needsDrop(const BindingPtr &b) {
+  // A ref's `drop` only ends its loan where the reader can see it, so it
+  // is called only when written: an implicit one at the end of its scope
+  // would keep the loan alive to there.
+  return !contract_ && !ghost_ && !internalName(b->name) &&
+         b->type != dropping_ && !isRefType(b->type) && b->refMode.empty() &&
+         !b->borrowedPart && (hasDrop(b->type) || dropsFields(b->type));
+}
+
+// Whether a `t` with no drop of its own holds a field that has one, in
+// it or in a record field of it: such a value is dropped by dropping
+// those fields (ADR 0072, section 3), so it owns them as a value with a
+// drop does (#1241). A variant holds the payload of its constructor
+// (#1703). A @linear value is consumed instead.
+bool Gen::dropsFields(Type t) {
+  auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+  if (!rt || copied(t) || hasDrop(t) || isLinear(t) || isRefType(t))
+    return false;
+  for (auto [j, ft] : llvm::enumerate(rt.getFieldTypes()))
+    if (!rt.isSpecField(j) && !rt.isLentField(j) &&
+        (hasDrop(ft) || dropsFields(ft)))
+      return true;
+  return false;
+}
+
+// The paths of the fields `dropsFields` finds in `t`, in declaration
+// order, depth first, as the drop walk visits them (ADR 0072). A field
+// that is a variant is one place, whose tag its drop reads.
+void Gen::droppedFields(Type t, std::vector<std::string> &path,
+                        std::vector<std::vector<std::string>> &out) {
+  auto rt = mlir::cast<RecordType>(t);
+  for (auto [j, name] : llvm::enumerate(rt.getFieldNames())) {
+    Type ft = rt.getFieldTypes()[j];
+    if (rt.isSpecField(j) || rt.isLentField(j))
+      continue;
+    path.push_back(name.getValue().str());
+    if (hasDrop(ft) || (dropsFields(ft) && types_.isVariant(ft)))
+      out.push_back(path);
+    else if (dropsFields(ft))
+      droppedFields(ft, path, out);
+    path.pop_back();
+  }
+}
+
+const Node *Gen::keep(syntax::NodePtr n) {
+  const Node *p = n.get();
+  matchTrees_.push_back(std::move(n)); // diagnostics may point into it
+  return p;
+}
+
+R Gen::genRegion(const Node &n, Type expected) {
+  auto sl = mlir::dyn_cast_or_null<SliceType>(expected);
+  if (!sl)
+    return fail(n, "internal error: a region needs a slice type");
+  auto lit = sema::parseIntLiteral(n.kids[1]->text);
+  if (!lit || !lit->suffix.empty() || lit->value.getActiveBits() > 63)
+    return fail(*n.kids[1], "an arena's size must be an integer literal "
+                            "without a suffix, as in 'with_arena 256 ...'");
+  uint64_t size = lit->value.getZExtValue();
+  if (size > kMaxRegion)
+    return fail(*n.kids[1], cat("an arena lives on the stack, so it can hold "
+                                "at most ",
+                                kMaxRegion, " bytes for now"));
+  lentTypes_.insert(sl.getAsOpaquePointer());
+  auto t = ArrayType::get(&ctx_, size, sl.getElementType());
+  return TV{create<RegionOp>(loc(n), t), t};
+}
+
+// The same for any place of type `t`, such as a field.
+const Node &Gen::dropNode(syntax::NodePtr place, Type t) {
+  syntax::SourceLoc at = place->loc;
+  // `drop place`, or for a variant with no drop of its own, `#walk
+  // place`, which drops the payload it holds (dropPlace).
+  auto dropCall = [&](syntax::NodePtr of, Type ot) {
+    std::string fn = dropFor(ot);
+    auto call = syntax::makeNode(NodeKind::Apply, at);
+    call->flags = "drop";
+    call->add(syntax::makeNode(NodeKind::Name, at, fn.empty() ? "#walk" : fn));
+    call->add(std::move(of));
+    return call;
+  };
+  if (hasDrop(t) || types_.isVariant(t))
+    return *keep(dropCall(std::move(place), t));
+  std::vector<std::string> path;
+  std::vector<std::vector<std::string>> fields;
+  droppedFields(t, path, fields);
+  auto seq = syntax::makeNode(NodeKind::Sequence, at);
+  for (const std::vector<std::string> &f : fields) {
+    syntax::NodePtr part = syntax::clone(*place);
+    Type ft = t;
+    for (const std::string &x : f) {
+      auto rt = mlir::cast<RecordType>(ft);
+      ft = rt.getFieldTypes()[*rt.fieldIndex(x)];
+      auto fld = syntax::makeNode(NodeKind::Field, at, x);
+      fld->add(std::move(part));
+      part = std::move(fld);
+    }
+    seq->add(dropCall(std::move(part), ft));
+  }
+  if (seq->kids.size() == 1)
+    return *keep(std::move(seq->kids[0]));
+  return *keep(std::move(seq));
+}
+
+// Drops the value `v` of a temporary, whose last use has passed (#1708).
+bool Gen::dropTemporary(const TV &v, syntax::SourceLoc at) {
+  pushScope();
+  BindingPtr b = bind(ownedName(), v.value, v.type, false);
+  bool ok = !needsDrop(b) || genExpr(dropNode(b, at), unitType());
+  popScope();
+  return ok;
+}
+
+// Whether `n` is the empty box that the `take` and `consume` of a box
+// over a concept leave behind (Boxes.cpp): they have just moved the
+// object out, so the assignment writes over nothing.
+bool Gen::emptiesBox(const Node &n) {
+  if (n.kind != NodeKind::Apply || n.kids[0]->kind != NodeKind::Name)
+    return false;
+  for (const sema::FuncSig *f : overloadSet(n.kids[0]->text))
+    if (f->item && boxOp(*f->item).kind == BoxOp::Empty)
+      return true;
+  return false;
+}
+
+// Drops what the mutable local or parameter `b` holds, or its field
+// `field`, before an assignment writes over it (#1709). An `out`
+// parameter holds nothing yet, a borrowed one that is `mutable` is a
+// copy whose value its caller still owns, and what was moved out is not
+// there.
+bool Gen::dropOverwritten(const BindingPtr &b, const Node &place, Type t) {
+  if (writingBack_ || contract_ || ghost_ || !needsDrop(b) || !droppable(t) ||
+      (b->isParam && !sema::hasModifier(b->modifiers, "moved") &&
+       !sema::hasModifier(b->modifiers, "inout")))
+    return true;
+  if (auto m = moved_.find(b); m != moved_.end()) {
+    if (!m->second.maybe)
+      return true;
+    fail(place, cat("'", b->name,
+                    "' is consumed on only some paths to here, so whether "
+                    "to drop the value this assignment writes over is "
+                    "unknown; consume it on every path, or on none"));
+    return false;
+  }
+  // An `inout` parameter is not the function's to move, but the value it
+  // holds is, once another takes its place.
+  auto p = parts_.lower_bound({b.get(), ""});
+  if (p == parts_.end() || p->first.first != b.get()) {
+    Value old = b->value;
+    if (place.kind == NodeKind::Field)
+      old = create<FieldOp>(loc(place), t, old, b_.getStringAttr(place.text));
+    return dropTemporary({old, t}, place.loc);
+  }
+  return genExpr(dropNode(syntax::clone(place), t), unitType()).has_value();
+}
+
+// The call an exit's drop makes, `drop place`, or for `#walk place` the
+// `match` that takes the variant apart: each arm owns the payload it
+// binds, so the end of the arm drops it by its own type (ADR 0072,
+// section 2).
+R Gen::dropPlace(const Node &call) {
+  if (call.kids[0]->text != "#walk")
+    return genApply(call, Type());
+  const Node &place = *call.kids[1];
+  std::vector<std::string> path;
+  BindingPtr b = placeOf(place, path);
+  if (!b)
+    return fail(call, "internal error: a drop of no place");
+  Type t = b->type;
+  for (const std::string &f : path) {
+    auto rt = mlir::cast<RecordType>(t);
+    t = rt.getFieldTypes()[*rt.fieldIndex(f)];
+  }
+  syntax::SourceLoc at = call.loc;
+  auto m = syntax::makeNode(NodeKind::Match, at);
+  m->add(syntax::clone(place));
+  auto arm = [&](syntax::NodePtr pat) {
+    auto a = syntax::makeNode(NodeKind::Arm, at);
+    a->add(std::move(pat));
+    a->add(syntax::makeNode(NodeKind::Unit, at));
+    m->add(std::move(a));
+  };
+  bool rest = false;
+  for (const sema::Ctor *c : types_.ctorsOf(t)) {
+    if (!droppable(c->payload)) {
+      rest = true;
+      continue;
+    }
+    auto pat = syntax::makeNode(NodeKind::PCtor, at, c->name);
+    pat->add(syntax::makeNode(NodeKind::PVar, at, ownedName()));
+    arm(std::move(pat));
+  }
+  if (rest)
+    arm(syntax::makeNode(NodeKind::PVar, at, "_"));
+  return genExpr(*keep(std::move(m)), unitType());
+}
+
+// An exit's drop: nothing where the value was consumed on the way, the
+// call where it was not.
+R Gen::genDrop(const Node &n) {
+  const Node &arg = *n.kids[1];
+  if (arg.kind == NodeKind::Field)
+    return genFieldDrop(n);
+  BindingPtr b = lookup(arg.text);
+  if (!b)
+    return unit();
+  auto m = moved_.find(b);
+  // A box over a concept that `take` or `consume` may have emptied is
+  // dropped through its descriptor, which does nothing when it is empty.
+  if (m != moved_.end() && !(m->second.maybe && m->second.emptied)) {
+    if (!m->second.maybe)
+      return unit();
+    return fail(n, cat("'", arg.text,
+                       "' is consumed on only some paths to "
+                       "here, so whether to drop it at the end of its scope "
+                       "is unknown; consume it on every path, or on none"));
+  }
+  auto call = syntax::clone(n);
+  call->flags.clear();
+  const Node &c = *keep(std::move(call));
+  if (m == moved_.end())
+    return dropPlace(c);
+  Move was = m->second;
+  moved_.erase(m);
+  R r = dropPlace(c);
+  moved_[b] = was;
+  return r;
+}
+
+// An exit's drop of a field, `drop x.b`, for a record with no drop of
+// its own (#1241): nothing where `x`, `x.b`, or what holds it, was moved
+// on the way, the call where none was.
+R Gen::genFieldDrop(const Node &n) {
+  const Node &arg = *n.kids[1];
+  std::vector<std::string> path;
+  BindingPtr b = placeOf(arg, path);
+  if (!b)
+    return unit();
+  std::optional<std::pair<BindingPtr, Move>> part;
+  if (auto m = moved_.find(b); m != moved_.end())
+    part = std::make_pair(b, m->second);
+  else
+    part = movedPart(b, path, true);
+  std::string field = spellPath(b->name, path);
+  if (part) {
+    // Moved whole, or with what holds it: there is nothing to drop.
+    if (!part->second.maybe &&
+        (part->first == b || part->first->name.size() <= field.size()))
+      return unit();
+    return fail(n, cat("'", field, "' has a 'drop', but ",
+                       (part->second.maybe
+                            ? cat("'", part->first->name,
+                                  "' is moved on only some paths to here, "
+                                  "so whether to drop it at the end of '",
+                                  b->name,
+                                  "''s scope is unknown; move it "
+                                  "on every path, or on none")
+                            : cat("'", part->first->name,
+                                  "' was moved out of it, so it cannot be "
+                                  "dropped whole; move '",
+                                  field, "' out too, or put the part back"))));
+  }
+  auto call = syntax::clone(n);
+  call->flags.clear();
+  const Node &c = *keep(std::move(call));
+  // The drop runs at an exit, which the code after it does not follow.
+  std::map<BindingPtr, Move> saved = moved_;
+  R r = dropPlace(c);
+  moved_ = std::move(saved);
+  return r;
+}
+
+} // namespace pia::irgen
