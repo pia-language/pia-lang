@@ -363,9 +363,44 @@ with noted
 = let base : usize = kb in
   meaning class l.axiom r <> 17 || row w.whose (base + row l.term r) <> 0
 
+(* The steps of `clean`: past the fact at y, which may stay; past the one at z,
+   where that is another; and past both, where they are one. *)
+let lemma past_y (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (lo : u32) (g : u32) (i : u32) (y : u32) (z : u32) : unit
+  requires y <> 0 && get l.before (xb + y - 1) < y
+  requires get l.from (xb + y - 1) = i ==>
+    (flag w.plain (xb + y - 1) <> 0 || idle c.class l tb (get l.term (xb + y - 1)) || earned c l w tb lo g (get l.term (xb + y - 1)))
+  requires get l.from (xb + y - 1) <> i ==>
+    (flag w.clear (tb + get l.term (xb + y - 1)) <> 0 && get l.from (xb + y - 1) = 0 && get w.high (tb + get l.term (xb + y - 1)) < i)
+  ensures clean c l w tb xb lo g i (get l.before (xb + y - 1)) z ==> clean c l w tb xb lo g i y z
+with clean
+= ()
+
+let lemma past_z (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (lo : u32) (g : u32) (i : u32) (y : u32) (z : u32) : unit
+  requires y <> 0 && get l.before (xb + y - 1) < y && z <> 0 && get l.before (xb + z - 1) < z
+  requires get l.from (xb + y - 1) <> i && flag w.clear (tb + get l.term (xb + y - 1)) <> 0
+  requires get l.from (xb + y - 1) <> 0 || get w.high (tb + get l.term (xb + y - 1)) >= i
+  requires get l.term (xb + y - 1) <> get l.term (xb + z - 1) || get l.from (xb + y - 1) <> get l.from (xb + z - 1)
+  ensures clean c l w tb xb lo g i y (get l.before (xb + z - 1)) ==> clean c l w tb xb lo g i y z
+with clean
+= ()
+
+let lemma past_both (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (lo : u32) (g : u32) (i : u32) (y : u32) (z : u32) : unit
+  requires y <> 0 && get l.before (xb + y - 1) < y && z <> 0 && get l.before (xb + z - 1) < z
+  requires get l.from (xb + y - 1) <> i && flag w.clear (tb + get l.term (xb + y - 1)) <> 0
+  requires get l.from (xb + y - 1) <> 0 || get w.high (tb + get l.term (xb + y - 1)) >= i
+  requires get l.term (xb + y - 1) = get l.term (xb + z - 1) && get l.from (xb + y - 1) = get l.from (xb + z - 1)
+  ensures clean c l w tb xb lo g i (get l.before (xb + y - 1)) (get l.before (xb + z - 1)) ==> clean c l w tb xb lo g i y z
+with clean
+= ()
+
+let lemma at_start (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (lo : u32) (g : u32) (i : u32) (y : u32) (z : u32) : unit
+  requires y = 0
+  ensures clean c l w tb xb lo g i y z
+with clean
+= ()
+
 let is_clean (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (lo : u32) (g : u32) (i : u32) (last : u32) (last' : u32) : bool
   ensures result ==> clean c l w tb xb lo g i last last'
-with clean
 = let y : mutable u32 = last in
   let z : mutable u32 = last' in
   let ok : mutable bool = true in
@@ -383,16 +418,22 @@ with clean
       (if from = i then mark w.plain at <> 0 || is_idle c.class l tb t || is_earned c l w tb lo g t
        else from = 0 && row w.high (base' + t) < i && mark w.clear (base' + t) <> 0) in
     if b >= y then ok <- false
-    else if fine then y <- b
+    else if fine then (
+      past_y c l w tb xb lo g i y z;
+      y <- b)
     else if from = i || z = 0 || mark w.clear (base' + t) = 0 then ok <- false
     else (
       let at' = base + z - 1 in
       let b' = row l.before at' in
       if b' >= z then ok <- false
       else (
-        (if t = row l.term at' && from = row l.from at' then y <- b else ());
+        (if t = row l.term at' && from = row l.from at' then (
+           past_both c l w tb xb lo g i y z;
+           y <- b)
+         else past_z c l w tb xb lo g i y z);
         z <- b'))
   done;
+  (if ok then at_start c l w tb xb lo g i y z else ());
   ok
 
 let is_fair (c : core) (l : logic) (w : work) (f : usize) (o : usize) (i : u32) (z : u32) : bool

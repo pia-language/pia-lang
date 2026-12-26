@@ -1,0 +1,104 @@
+(* Pia.Check.Literals: which of two numbers that piac wrote is the greater
+   (ADR 0122, amendment 1). A core file spells each literal as MLIR prints
+   it, `smt.bv.constant value=#smt.bv<-12> : !smt.bv<68>`: the signed number,
+   in decimal. Of two with as many digits the greater is the one whose first
+   digit that differs is, and one with more digits is the greater when its
+   first is not 0, however wide the numbers are. tests/lean/Literals.lean
+   proves that rule. *)
+module Pia.Check.Literals : Literals
+
+import Pia.Check.CoreFile.Reader { logic }
+import Pia.Check.Terms.Terms { start, mark, flag, from_row }
+
+interface Literals = sig
+  (** A byte of the names' text, or just after. *)
+  let place = int{0..0x1_ffff_ffff}
+  (** How many digits there are at p, from the ith and no more than 64. *)
+  let spec run : (b : [u8]) -> (p : place) -> (i : u32) -> u32
+  (** The digits at p, to the end of the number. *)
+  let spec whole : (b : [u8]) -> (p : place) -> bool
+  (** From the ith on, the n digits at p come to no more than those at q. *)
+  let spec no_more : (b : [u8]) -> (p : place) -> (q : place) -> (n : u32) -> (i : u32) -> bool
+  (** The number at p is no greater than the one at q, neither with a sign. *)
+  let spec no_greater : (b : [u8]) -> (p : place) -> (q : place) -> bool
+  (** Where the number of the literal named s starts. *)
+  let spec number : (l : logic) -> (s : usize) -> place
+  (** s and t name literals, and that of s is no greater than that of t. *)
+  let spec under : (l : logic) -> (s : usize) -> (t : usize) -> bool
+  let is_under : (l : logic) -> (s : usize) -> (t : usize) -> bool
+    ensures result = under l s t
+end
+
+let rec spec run (b : [u8]) (p : place) (i : u32) : u32 @opaque
+  decreases 64 - i
+= if i >= 64 || flag b (p + i) < 48 || flag b (p + i) > 57 then i else run b p (i + 1)
+
+let spec whole (b : [u8]) (p : place) : bool @opaque
+= run b p 0 <> 0 && flag b (p + run b p 0) = 62
+
+let rec spec no_more (b : [u8]) (p : place) (q : place) (n : u32) (i : u32) : bool @opaque
+  decreases n - i
+= i >= n || flag b (p + i) < flag b (q + i) ||
+  (flag b (p + i) = flag b (q + i) && no_more b p q n (i + 1))
+
+let spec no_greater (b : [u8]) (p : place) (q : place) : bool @opaque
+= whole b p && whole b q &&
+  (run b p 0 < run b q 0 && flag b q <> 48 ||
+   run b p 0 = run b q 0 && no_more b p q (run b p 0) 0)
+
+\ The text before the number is 30 bytes.
+let spec number (l : logic) (s : usize) : place = start l.nend s + 30
+
+let spec under (l : logic) (s : usize) (t : usize) : bool @opaque
+= let p = number l s in
+  let q = number l t in
+  if flag l.names p = 45 then
+    (if flag l.names q = 45 then no_greater l.names (q + 1) (p + 1)
+     else whole l.names (p + 1) && whole l.names q)
+  else flag l.names q <> 45 && no_greater l.names p q
+
+let rec run_of (b : [u8]) (p : place) (i : u32) : u32
+  ensures result = run b p i
+  decreases 64 - i
+with run
+= if i >= 64 then i
+  else (
+    let k = mark b (p + i) in
+    if k < 48 || k > 57 then i else run_of b p (i + 1))
+
+let is_whole (b : [u8]) (p : place) : bool
+  ensures result = whole b p
+with whole
+= let n = run_of b p 0 in
+  n <> 0 && mark b (p + n) = 62
+
+let rec is_no_more (b : [u8]) (p : place) (q : place) (n : u32) (i : u32) : bool
+  ensures result = no_more b p q n i
+  decreases n - i
+with no_more
+= if i >= n then true
+  else (
+    let x = mark b (p + i) in
+    let y = mark b (q + i) in
+    if x < y then true else if x > y then false else is_no_more b p q n (i + 1))
+
+let is_no_greater (b : [u8]) (p : place) (q : place) : bool
+  ensures result = no_greater b p q
+with no_greater
+= if is_whole b p = false || is_whole b q = false then false
+  else (
+    let n = run_of b p 0 in
+    let m = run_of b q 0 in
+    if n < m then mark b q <> 48 else n = m && is_no_more b p q n 0)
+
+let is_under (l : logic) (s : usize) (t : usize) : bool
+with under
+= let p : place = from_row l.nend s + 30 in
+  let q : place = from_row l.nend t + 30 in
+  let signed = mark l.names p = 45 in
+  let signed' = mark l.names q = 45 in
+  if signed then
+    (if signed' then is_no_greater l.names (q + 1) (p + 1)
+     else is_whole l.names (p + 1) && is_whole l.names q)
+  else if signed' then false
+  else is_no_greater l.names p q
