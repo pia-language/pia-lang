@@ -141,14 +141,14 @@ int main(void) {
   // On memory taken up front.
   for (uint64_t most = 0; most < 40; ++most)
     check("kept", most, kept(30, most), mixed(0, 30, most));
-  // Pages that cannot be backed are an answer, not a fault.
+  // Pages that cannot be backed are an answer, not a fault. They are given
+  // back first: Darwin's mlock takes pages that no access is allowed to.
   enum { kBytes = 1 << 20 };
   char *at = mmap(NULL, kBytes, PROT_READ | PROT_WRITE,
                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   check("backed", 0, backs((uintptr_t)at + 100, kBytes - 200), 1);
-  check("closed", 0, mprotect(at, kBytes, PROT_NONE) == 0, 1);
+  check("given back", 0, munmap(at, kBytes) == 0, 1);
   check("not backed", 0, backs((uintptr_t)at + 100, kBytes - 200), 0);
-  munmap(at, kBytes);
 
   // Stacks and slots are given back: more coroutines than memory could hold.
   uint64_t sum = 0;
