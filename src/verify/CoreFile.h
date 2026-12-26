@@ -25,6 +25,8 @@ enum class Settled : std::uint32_t {
   Dropped = 5,   // it is a shared proof that did not hold, and proves nothing
   Copy = 6,      // a copy at a proof's stand-ins, by the proof `why`
   Contract = 7,  // it is no function, but what the contract of `why` says
+  Meaning = 8,   // it is no function, but what calls of `why` in a
+                 // specification state of its value
 };
 
 // A term of a query: an operator with its attributes, a declared constant
@@ -102,6 +104,7 @@ struct Function {
   // For a contract, 1 more than its last clause: facts over constants for
   // the parameters, the results and the buffers after a call, whose `axiom`
   // is `requires` or `ensures`, or empty for one that defines a constant.
+  // For a meaning also `always`, for a clause that needs no `requires`.
   std::uint32_t contract = 0;
 };
 
