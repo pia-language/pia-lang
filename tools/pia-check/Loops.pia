@@ -1,0 +1,620 @@
+(* Pia.Check.Loops: the facts that are a loop's invariant (ADR 0122,
+   amendment 1).
+
+   The goals of a loop's body, and those after the loop, are about an
+   iteration no one names, so they read constants for what the loop changes,
+   and may assume of them only what holds at each iteration. The invariant
+   does: one goal proved it of what the loop starts with, and another of what
+   an iteration leaves, from what holds of the one before. So a fact stands
+   when it says of such constants what those two goals say of these values: it
+   is the same term but for the constants.
+
+   Three words a term find that out. `phase`, not less than that of any
+   constant in it, numbers the places where a loop has new constants, a later
+   one with a greater number: one for its iteration and one for after it.
+   `first` and `next` say what a term of a phase is with the loop's first
+   values for the constants of that phase, and with those an iteration leaves.
+   A constant has one of each, whichever fact reads it, so the facts hold of
+   one iteration together.
+
+   tests/lean/CallFacts.lean proves the rule (`loop_sound`, `leave_sound`).
+   Two things about the goals are piac's word: that the one on entry reads
+   nothing that the loop makes, and that the values in the other are the ones
+   the iteration leaves, on each path that goes round. *)
+module Pia.Check.Loops : Loops
+
+import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, logical }
+import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg, put }
+import Pia.Check.Calls.Calls { work, arg_kept, term_kept, kept, fn_ok }
+import Pia.Check.Steps.Steps { covered, is_covered }
+
+interface Loops = sig
+  let phases = type { phase : [u32]; first : [u32]; next : [u32] }
+  (** With what `to` says for the constants of phase p, the term t is u: t
+      itself when it is of another phase. *)
+  let spec becomes : (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (p : u32) -> (t : u32) -> (u : u32) -> bool
+  (** So it is of the arguments in rows a to hi and those from b. *)
+  let spec all_become : (arg : [u32]) -> (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (p : u32) -> (a : u32) -> (hi : u32) -> (b : u32) -> bool
+  (** Rows t and q are the same operator, and what t is applied to becomes
+      what q is. *)
+  let spec remade : (l : logic) -> (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (p : u32) -> (t : usize) -> (q : usize) -> bool
+  (** What `to` says of term t is a term of the function: for a constant, one
+      in no quantifier's body, that reads no constant of one goal's query, and
+      if `early` is of an earlier phase; for any other the same operator,
+      applied to what its arguments become. *)
+  let spec shifted : (class : [u8]) -> (l : logic) -> (w : work) -> (phase : [u32]) -> (to : [u32]) -> (early : bool) -> (tb : u32) -> (te : u32) -> (t : u32) -> bool
+  (** The phase of term t is not less than that of what it is applied to. *)
+  let spec phased : (l : logic) -> (phase : [u32]) -> (tb : u32) -> (t : u32) -> bool
+  (** The table is right of each term of function f. *)
+  let spec sound : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (f : usize) -> bool
+  (** Operation j is the loop i or is directly in it, and i is not 0. *)
+  let spec inside : (c : core) -> (lo : u32) -> (i : u32) -> (j : u32) -> bool
+  (** The facts that end at y are of phases before p, but for those from the
+      loop i, if i is not 0, and from what is directly in it. *)
+  let spec apart : (c : core) -> (l : logic) -> (phase : [u32]) -> (lo : u32) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (i : u32) -> (y : u32) -> bool
+  (** The condition v is q, or is q and more, up to d times. *)
+  let spec on_path : (class : [u8]) -> (l : logic) -> (tb : u32) -> (v : u32) -> (q : u32) -> (d : u32) -> bool
+  (** Goal g was proved, and asks for what t, of phase p, becomes. *)
+  let spec shown : (c : core) -> (l : logic) -> (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (p : u32) -> (t : u32) -> (g : usize) -> bool
+  (** What the term v says holds, and on what path: if h, v is an
+      implication. *)
+  let spec claim : (l : logic) -> (h : bool) -> (tb : u32) -> (v : u32) -> u32
+  (** Goal g was asked on a path that the one v is on goes on from. *)
+  let spec leads : (class : [u8]) -> (l : logic) -> (h : bool) -> (tb : u32) -> (v : u32) -> (g : usize) -> bool
+  (** Fact x of function f is an invariant, operation o, of the loop that o is
+      in: o's first goal proved it of the loop's first values, from what is
+      before x and says nothing of the loop's constants, and a later one of
+      what an iteration leaves. *)
+  let spec holds_round : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (f : usize) -> (x : usize) -> (o : usize) -> (h : bool) -> bool
+  (** The rule, in the function that x is a fact of. *)
+  let spec loop_ok : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (x : usize) -> bool
+  (** Works out the tables, with a word for each term in `new`, a byte for
+      each operation in `has` and a word for each fact in `turn` to work in.
+      What it finds is for `check` to judge. *)
+  let find : (c : core) -> (l : logic) -> (phase : inout mutable [u32]) -> (one : inout mutable [u32]) -> (next : inout mutable [u32]) -> (new : inout mutable [u32]) -> (has : inout mutable [u8]) -> (turn : inout mutable [u32]) -> unit
+    ensures len phase = old (len phase) && len one = old (len one) && len next = old (len next)
+    ensures len new = old (len new) && len has = old (len has) && len turn = old (len turn)
+  (** Marks in `good` the facts that are a loop's invariant. *)
+  let check : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (good : inout mutable [u8]) -> unit
+    requires len good = len l.before
+    ensures len good = len l.before
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> loop_ok c l w s x
+end
+
+let spec becomes (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (t : u32) (u : u32) : bool @opaque
+= if get phase (tb + t) = p then get to (tb + t) = int u + 1 else t = u
+
+let rec spec all_become (arg : [u32]) (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (a : u32) (hi : u32) (b : u32) : bool @opaque
+  decreases hi
+= hi <= a ||
+  (becomes phase to tb p (get arg (hi - 1)) (get arg (b + (hi - 1 - a))) && all_become arg phase to tb p a (hi - 1) b)
+
+let spec remade (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (t : usize) (q : usize) : bool @opaque
+= get l.top t = get l.top q &&
+  int (get l.aend t) + start l.aend q = int (get l.aend q) + start l.aend t &&
+  all_become l.arg phase to tb p (start l.aend t) (get l.aend t) (start l.aend q)
+
+let spec shifted (class : [u8]) (l : logic) (w : work) (phase : [u32]) (to : [u32]) (early : bool) (tb : u32) (te : u32) (t : u32) : bool @opaque
+= let u : usize = get to (tb + t) in
+  let p = get phase (tb + t) in
+  p = 0 || u = 0 ||
+  (tb + u - 1 < te && get l.sort (tb + t) = get l.sort (tb + u - 1) &&
+   (if means class l.top (tb + t) = 22 then
+      flag w.shut (tb + u - 1) <> 0 && flag w.clear (tb + u - 1) <> 0 && (early = false || get phase (tb + u - 1) < p)
+    else
+      remade l phase to tb p (tb + t) (tb + u - 1)))
+
+let spec phased (l : logic) (phase : [u32]) (tb : u32) (t : u32) : bool @opaque
+= forall (a in start l.aend (tb + t) .. get l.aend (tb + t)). get phase (tb + get l.arg a) <= get phase (tb + t)
+
+let spec sound (c : core) (l : logic) (w : work) (s : phases) (f : usize) : bool @opaque
+= forall (t in 0 .. 0xffff_ffff). start l.tend f + t < get l.tend f ==>
+    phased l s.phase (start l.tend f) t &&
+    shifted c.class l w s.phase s.first true (start l.tend f) (get l.tend f) t &&
+    shifted c.class l w s.phase s.next false (start l.tend f) (get l.tend f) t
+
+let spec inside (c : core) (lo : u32) (i : u32) (j : u32) : bool @opaque
+= i <> 0 && j <> 0 && (j = i || get c.parent (lo + j - 1) = i)
+
+let rec spec apart (c : core) (l : logic) (phase : [u32]) (lo : u32) (tb : u32) (xb : u32) (p : u32) (i : u32) (y : u32) : bool @opaque
+  decreases y
+= y = 0 ||
+  ((get phase (tb + get l.term (xb + y - 1)) < p || inside c lo i (get l.from (xb + y - 1))) &&
+   get l.before (xb + y - 1) < y && apart c l phase lo tb xb p i (get l.before (xb + y - 1)))
+
+let rec spec on_path (class : [u8]) (l : logic) (tb : u32) (v : u32) (q : u32) (d : u32) : bool @opaque
+  decreases d
+= v = q ||
+  d <> 0 && means class l.top (tb + v) = 18 && takes l (tb + v) 2 &&
+  on_path class l tb (arg_of l (tb + v) 0) q (d - 1)
+
+let spec shown (c : core) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (t : u32) (g : usize) : bool @opaque
+= let a = get l.asks g in
+  a <> 0 && get c.status g = 0 &&
+  means c.class l.top (tb + a - 1) = 18 && takes l (tb + a - 1) 2 &&
+  means c.class l.top (tb + arg_of l (tb + a - 1) 1) = 19 && takes l (tb + arg_of l (tb + a - 1) 1) 1 &&
+  becomes phase to tb p t (arg_of l (tb + arg_of l (tb + a - 1) 1) 0)
+
+let spec claim (l : logic) (h : bool) (tb : u32) (v : u32) : u32 @opaque
+= if h then arg_of l (tb + v) 1 else v
+
+let spec leads (class : [u8]) (l : logic) (h : bool) (tb : u32) (v : u32) (g : usize) : bool @opaque
+= let a = get l.asks g in
+  (h = false || means class l.top (tb + v) = 20 && takes l (tb + v) 2) && a <> 0 &&
+  (means class l.top (tb + arg_of l (tb + a - 1) 0) = 21 ||
+   h && on_path class l tb (arg_of l (tb + v) 0) (arg_of l (tb + a - 1) 0) 32)
+
+let spec holds_round (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x : usize) (o : usize) (h : bool) : bool @opaque
+= let lo = start c.fend f in
+  let tb = start l.tend f in
+  let xb = start l.xend f in
+  let i = get c.parent o in
+  let t = claim l h tb (get l.term x) in
+  let p = get s.phase (tb + t) in
+  let g : usize = start c.oend o in
+  lo <= o && o < get c.fend f && means c.class c.oname o = 3 && inside c lo i (get l.from x) &&
+  p <> 0 && flag w.clear (tb + get l.term x) <> 0 &&
+  apart c l s.phase lo tb xb p i (get l.before x) &&
+  g < get c.oend o && shown c l s.phase s.first tb p t g && leads c.class l h tb (get l.term x) g &&
+  apart c l s.phase lo tb xb p 0 (get l.facts g) && covered l w tb xb (get l.facts g) (get l.before x) &&
+  (exists (g' in g + 1 .. get c.oend o). shown c l s.phase s.next tb p t g')
+
+let spec loop_ok (c : core) (l : logic) (w : work) (s : phases) (x : usize) : bool @opaque
+= exists (f in 0 .. len c.fname) (o in 0 .. len c.oname).
+    start l.xend f <= x && x < get l.xend f && kept c l w f && sound c l w s f &&
+    (holds_round c l w s f x o true || holds_round c l w s f x o false)
+
+let does_become (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (t : u32) (u : u32) : bool
+  ensures result = becomes phase to tb p t u
+with becomes
+= let base : usize = tb in
+  let n : u64 = u in
+  if row phase (base + t) = p then row to (base + t) = n + 1 else t = u
+
+let do_become (arg : [u32]) (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (lo : u32) (hi : u32) (lo' : u32) : bool
+  ensures result ==> all_become arg phase to tb p lo hi lo'
+with all_become
+= let ok : mutable bool = true in
+  let other : usize = lo' in
+  for a in lo .. hi
+    invariant ok ==> all_become arg phase to tb p lo a lo'
+  do ok <- ok && does_become phase to tb p (row arg a) (row arg (other + (a - lo))) done;
+  ok
+
+let is_remade (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (t : usize) (q : usize) : bool
+  ensures result ==> remade l phase to tb p t q
+with remade
+= let lo = from_row l.aend t in
+  let lo' = from_row l.aend q in
+  let hi = row l.aend t in
+  let n : u64 = hi in
+  let m : u64 = row l.aend q in
+  row l.top t = row l.top q && n + lo' = m + lo && do_become l.arg phase to tb p lo hi lo'
+
+let is_shifted (class : [u8]) (l : logic) (w : work) (phase : [u32]) (to : [u32]) (early : bool) (tb : u32) (te : u32) (t : u32) : bool
+  ensures result ==> shifted class l w phase to early tb te t
+with shifted
+= let base : usize = tb in
+  let at = base + t in
+  let u = row to at in
+  let p = row phase at in
+  if p = 0 || u = 0 then true
+  else (
+    let q = base + u - 1 in
+    if q >= te || row l.sort at <> row l.sort q then false
+    else if meaning class l.top at = 22 then
+      mark w.shut q <> 0 && mark w.clear q <> 0 && (early = false || row phase q < p)
+    else is_remade l phase to tb p at q)
+
+let is_phased (l : logic) (phase : [u32]) (tb : u32) (t : u32) : bool
+  ensures result ==> phased l phase tb t
+with phased
+= let base : usize = tb in
+  let p = row phase (base + t) in
+  let ok : mutable bool = true in
+  for a in from_row l.aend (base + t) .. row l.aend (base + t)
+    invariant ok ==> (forall (b in start l.aend (tb + t) .. a). get phase (tb + get l.arg b) <= p)
+  do ok <- ok && row phase (base + row l.arg a) <= p done;
+  ok
+
+let is_sound (c : core) (l : logic) (w : work) (s : phases) (f : usize) : bool
+  ensures result ==> sound c l w s f
+with sound
+= let tb = from_row l.tend f in
+  let te = row l.tend f in
+  if te < tb then true
+  else (
+    let ok : mutable bool = true in
+    for t in 0 .. te - tb
+      invariant ok ==> (forall (u in 0 .. t).
+        phased l s.phase tb u && shifted c.class l w s.phase s.first true tb te u && shifted c.class l w s.phase s.next false tb te u)
+    do
+      ok <- ok && is_phased l s.phase tb t && is_shifted c.class l w s.phase s.first true tb te t &&
+            is_shifted c.class l w s.phase s.next false tb te t
+    done;
+    ok)
+
+let is_inside (c : core) (lo : u32) (i : u32) (j : u32) : bool
+  ensures result = inside c lo i j
+with inside
+= if i = 0 || j = 0 then false
+  else (let base : usize = lo in j = i || row c.parent (base + j - 1) = i)
+
+let is_apart (c : core) (l : logic) (phase : [u32]) (lo : u32) (tb : u32) (xb : u32) (p : u32) (i : u32) (last : u32) : bool
+  ensures result ==> apart c l phase lo tb xb p i last
+with apart
+= let y : mutable u32 = last in
+  let ok : mutable bool = true in
+  let base : usize = xb in
+  let base' : usize = tb in
+  while ok && y <> 0
+    invariant ok ==> (apart c l phase lo tb xb p i y ==> apart c l phase lo tb xb p i last)
+    decreases y + (if ok then 1 else 0)
+  do
+    let at = base + y - 1 in
+    let b = row l.before at in
+    if b < y && (row phase (base' + row l.term at) < p || is_inside c lo i (row l.from at)) then y <- b else ok <- false
+  done;
+  ok
+
+let rec is_on_path (class : [u8]) (l : logic) (tb : u32) (v : u32) (q : u32) (d : u32) : bool
+  ensures result = on_path class l tb v q d
+  decreases d
+with on_path
+= if v = q then true
+  else if d = 0 then false
+  else (
+    let base : usize = tb in
+    let a = base + v in
+    if meaning class l.top a = 18 && is_takes l a 2 then is_on_path class l tb (nth_arg l a 0) q (d - 1) else false)
+
+let is_shown (c : core) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (t : u32) (g : usize) : bool
+  ensures result = shown c l phase to tb p t g
+with shown
+= let a = row l.asks g in
+  if a = 0 || row c.status g <> 0 then false
+  else (
+    let base : usize = tb in
+    let v = base + a - 1 in
+    let n = base + nth_arg l v 1 in
+    meaning c.class l.top v = 18 && is_takes l v 2 && meaning c.class l.top n = 19 && is_takes l n 1 &&
+    does_become phase to tb p t (nth_arg l n 0))
+
+let the_claim (l : logic) (h : bool) (tb : u32) (v : u32) : u32
+  ensures result = claim l h tb v
+with claim
+= let base : usize = tb in
+  if h then nth_arg l (base + v) 1 else v
+
+let does_lead (class : [u8]) (l : logic) (h : bool) (tb : u32) (v : u32) (g : usize) : bool
+  ensures result = leads class l h tb v g
+with leads
+= let a = row l.asks g in
+  if a = 0 then false
+  else (
+    let base : usize = tb in
+    let at = base + v in
+    let q = nth_arg l (base + a - 1) 0 in
+    if h && (meaning class l.top at <> 20 || is_takes l at 2 = false) then false
+    else meaning class l.top (base + q) = 21 || (h && is_on_path class l tb (nth_arg l at 0) q 32))
+
+(* Whether a goal from g to hi was proved of what an iteration leaves. *)
+let is_left (c : core) (l : logic) (s : phases) (tb : u32) (p : u32) (t : u32) (g : usize) (hi : usize) : bool
+  ensures result ==> (exists (g' in g .. hi). shown c l s.phase s.next tb p t g')
+= let ok : mutable bool = false in
+  for g' in g .. hi
+    invariant ok ==> (exists (k in g .. hi). shown c l s.phase s.next tb p t k)
+  do if ok then () else ok <- is_shown c l s.phase s.next tb p t g' done;
+  ok
+
+let does_hold (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x : usize) (o : usize) (h : bool) : bool
+  ensures result ==> holds_round c l w s f x o h
+with holds_round
+= let lo = from_row c.fend f in
+  let tb = from_row l.tend f in
+  let xb = from_row l.xend f in
+  let base : usize = tb in
+  let i = row c.parent o in
+  let v = row l.term x in
+  let t = the_claim l h tb v in
+  let p = row s.phase (base + t) in
+  let g : usize = from_row c.oend o in
+  let y = row l.before x in
+  if lo <= o && o < row c.fend f && meaning c.class c.oname o = 3 && is_inside c lo i (row l.from x) &&
+     p <> 0 && mark w.clear (base + v) <> 0 && g < row c.oend o
+  then (
+    if is_shown c l s.phase s.first tb p t g && does_lead c.class l h tb v g then
+      is_left c l s tb p t (g + 1) (row c.oend o) &&
+      is_apart c l s.phase lo tb xb p i y && is_apart c l s.phase lo tb xb p 0 (row l.facts g) &&
+      is_covered l w tb xb (row l.facts g) y
+    else false)
+  else false
+
+let lemma goes_round (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x : usize) (o : usize) (h : bool) : unit
+  requires f < len c.fname && o < len c.oname && start l.xend f <= x && x < get l.xend f
+  requires kept c l w f && sound c l w s f && holds_round c l w s f x o h
+  ensures loop_ok c l w s x
+with loop_ok
+= ()
+
+(* The operation whose loop fact x of function f may be an invariant of, among
+   the invariants directly in it. *)
+let is_invariant (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x : usize) : bool
+  requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l w f && sound c l w s f
+  ensures result ==> loop_ok c l w s x
+= let ok : mutable bool = false in
+  let i = row l.from x in
+  let lo : usize = from_row c.fend f in
+  if i = 0 then false
+  else (
+    for o in lo + i - 1 .. row c.fend f
+      invariant ok ==> loop_ok c l w s x
+    do
+      if ok || o >= len c.oname || meaning c.class c.oname o <> 3 then ()
+      else if does_hold c l w s f x o true then (goes_round c l w s f x o true; ok <- true)
+      else if does_hold c l w s f x o false then (goes_round c l w s f x o false; ok <- true)
+      else ()
+    done;
+    ok)
+
+let check (c : core) (l : logic) (w : work) (s : phases) (good : inout mutable [u8]) : unit
+= for x in 0 .. len good
+    invariant len good = len l.before && (forall (y in 0 .. x). good.[y] = 0)
+  do good.[x] <- 0 done;
+  for f in 0 .. len c.fname
+    invariant len good = len l.before
+    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> loop_ok c l w s x
+  do
+    if row c.how f < 7 && fn_ok c l w f && is_sound c l w s f then
+      for x in from_row l.xend f .. row l.xend f
+        invariant len good = len l.before
+        invariant forall (y in 0 .. len good). good.[y] <> 0 ==> loop_ok c l w s y
+      do
+        if x < len good && is_invariant c l w s f x then good.[x] <- 1 else ()
+      done
+    else ()
+  done
+
+(* 1 more than the term whose negation goal g asks for, or 0. *)
+let asked (l : logic) (tb : u32) (g : usize) : u32
+= let a = row l.asks g in
+  let base : usize = tb in
+  if a = 0 then 0 else nth_arg l (base + nth_arg l (base + a - 1) 1) 0 +| 1
+
+(* The loop, as 1 more than its place in the function whose operations start
+   at lo, that a fact from j says something of where it starts anew: j when an
+   invariant is directly in it, for which `has` is 1; the one that j is in,
+   when it comes no later than the last of its invariants, for which `has` is
+   2; or 0. *)
+let loop_of (c : core) (has : [u8]) (lo : u32) (j : u32) : u32
+= let base : usize = lo in
+  if j = 0 then 0
+  else (
+    let o = base + j - 1 in
+    let what = mark has o in
+    if what = 2 then row c.parent o else if what = 1 then j else 0)
+
+(* What the term u is taken for: t, but for the constants of phase p, whose
+   words in `to` say what each is. When `write`, it notes what it finds. *)
+let take (c : core) (l : logic) (phase : [u32]) (to : inout mutable [u32]) (new : inout mutable [u32]) (write : bool) (tb : u32) (p : u32) (t : u32) (u : u32) : bool
+  ensures len to = old (len to) && len new = old (len new)
+= let base : usize = tb in
+  if u = 0xffff_ffff || t = 0xffff_ffff then false
+  else (
+    for k in 0 .. t
+      invariant len new = old (len new)
+    do put new k 0 done;
+    put new t (u + 1);
+    let ok : mutable bool = true in
+    let left : mutable u32 = t + 1 in
+    while ok && left > 0
+      invariant len new = old (len new) && len to = old (len to)
+      decreases left
+    do
+      let k = left - 1 in
+      let z = row new k in
+      let at = base + k in
+      (if z = 0 then ()
+       else if row phase at <> p then ok <- z = left
+       else (
+         let was = row to at in
+         let q = base + z - 1 in
+         if was <> 0 then ok <- was = z
+         else if row l.sort at <> row l.sort q then ok <- false
+         else if meaning c.class l.top at = 22 then ()
+         else (
+           let lo : usize = from_row l.aend at in
+           let hi : usize = row l.aend at in
+           let lo' : usize = from_row l.aend q in
+           let hi' : usize = row l.aend q in
+           if row l.top at <> row l.top q || hi < lo || hi' < lo' || hi - lo <> hi' - lo' then ok <- false
+           else
+             for a in lo .. hi
+               invariant len new = old (len new) && len to = old (len to)
+             do
+               let e = row l.arg a in
+               let v = row l.arg (lo' +| (a - lo)) in
+               let had = row new e in
+               if v = 0xffff_ffff || (had <> 0 && had <> v + 1) then ok <- false
+               else put new e (v + 1)
+             done);
+         if write && ok then put to at z else ()));
+      left <- k
+    done;
+    ok)
+
+(* Takes the constants that goal g of loop i reads out of the loop's phases. *)
+let before_loop (c : core) (l : logic) (phase : inout mutable [u32]) (turn : [u32]) (new : inout mutable [u32]) (has : [u8]) (f : usize) (i : u32) (g : usize) : unit
+  ensures len phase = old (len phase) && len new = old (len new)
+= let tb : usize = from_row l.tend f in
+  let xb : usize = from_row l.xend f in
+  let top = row l.asks g in
+  for k in 0 .. top
+    invariant len new = old (len new)
+  do put new k 0 done;
+  (if top <> 0 then put new (top - 1) 1 else ());
+  let left : mutable u32 = top in
+  while left > 0
+    invariant len phase = old (len phase) && len new = old (len new)
+    decreases left
+  do
+    let k = left - 1 in
+    let at = tb + k in
+    let p = row phase at in
+    (if row new k = 0 then ()
+     else (
+       (if p <> 0 && loop_of c has (from_row c.fend f) (row l.from (xb + p - 1)) = i then put phase at 0 else ());
+       for a in from_row l.aend at .. row l.aend at
+         invariant len new = old (len new)
+       do put new (row l.arg a) 1 done));
+    left <- k
+  done
+
+(* The phases of the terms of function f, by the fact that first reads each
+   constant: those that a run of facts about one loop reads first have the
+   phase of the run, noted in `turn`. *)
+let number (c : core) (l : logic) (phase : inout mutable [u32]) (turn : inout mutable [u32]) (new : inout mutable [u32]) (has : [u8]) (f : usize) : unit
+  ensures len phase = old (len phase) && len turn = old (len turn) && len new = old (len new)
+= let lo : usize = from_row c.fend f in
+  let tb : usize = from_row l.tend f in
+  let te : usize = row l.tend f in
+  let xb : usize = from_row l.xend f in
+  \ The first fact that reads each term, 1 more than its place.
+  for t in tb .. te
+    invariant len new = old (len new)
+  do put new t 0 done;
+  for x in xb .. row l.xend f
+    invariant len new = old (len new)
+  do
+    let t = tb + row l.term x in
+    let n = x - xb in
+    if row new t = 0 && n < 0xffff_ffff then put new t (n + 1) else ()
+  done;
+  let left : mutable usize = te in
+  while left > tb
+    invariant len new = old (len new)
+    decreases left
+  do
+    let t = left - 1 in
+    let n = row new t in
+    (if n = 0 then ()
+     else
+       for a in from_row l.aend t .. row l.aend t
+         invariant len new = old (len new)
+       do
+         let e = tb + row l.arg a in
+         let m = row new e in
+         if m = 0 || n < m then put new e n else ()
+       done);
+    left <- t
+  done;
+  let run : mutable u32 = 0 in
+  let held : mutable u32 = 0 in
+  for x in xb .. row l.xend f
+    invariant len turn = old (len turn)
+  do
+    let i = loop_of c has (from_row c.fend f) (row l.from x) in
+    let n = x - xb in
+    (if i = 0 || n >= 0xffff_ffff then run <- 0
+     else if run = 0 || i <> held then run <- n + 1
+     else ());
+    held <- i;
+    put turn x run
+  done;
+  for t in tb .. te
+    invariant len phase = old (len phase)
+  do
+    let n = row new t in
+    if meaning c.class l.top t = 22 && n <> 0 then put phase t (row turn (xb + n - 1)) else ()
+  done;
+  \ What the goal of an invariant on entry reads was there before the loop.
+  for o in lo .. row c.fend f
+    invariant len phase = old (len phase) && len new = old (len new)
+  do
+    let i = row c.parent o in
+    if i <> 0 && meaning c.class c.oname o = 3 then before_loop c l phase turn new has f i (from_row c.oend o) else ()
+  done;
+  for t in tb .. te
+    invariant len phase = old (len phase)
+  do
+    let p : mutable u32 = row phase t in
+    for a in from_row l.aend t .. row l.aend t do
+      let m = row phase (tb + row l.arg a) in
+      if m > p then p <- m else ()
+    done;
+    put phase t p
+  done
+
+(* Reads the fact x, as an implication if h, as the invariant o. *)
+let pair_up (c : core) (l : logic) (phase : [u32]) (one : inout mutable [u32]) (next : inout mutable [u32]) (new : inout mutable [u32]) (f : usize) (x : usize) (o : usize) (h : bool) : bool
+  ensures len one = old (len one) && len next = old (len next) && len new = old (len new)
+= let tb = from_row l.tend f in
+  let base : usize = tb in
+  let t = the_claim l h tb (row l.term x) in
+  let p = row phase (base + t) in
+  let g : usize = from_row c.oend o in
+  let u = asked l tb g in
+  if p = 0 || u = 0 || g >= row c.oend o || (h && meaning c.class l.top (base + row l.term x) <> 20) then false
+  else if take c l phase one new false tb p t (u - 1) = false then false
+  else (
+    let ok : mutable bool = false in
+    for g' in g + 1 .. row c.oend o
+      invariant len one = old (len one) && len next = old (len next) && len new = old (len new)
+    do
+      let u' = asked l tb g' in
+      if ok || u' = 0 then ()
+      else if take c l phase next new false tb p t (u' - 1) then (
+        ok <- take c l phase one new true tb p t (u - 1) && take c l phase next new true tb p t (u' - 1))
+      else ()
+    done;
+    ok)
+
+let find (c : core) (l : logic) (phase : inout mutable [u32]) (one : inout mutable [u32]) (next : inout mutable [u32]) (new : inout mutable [u32]) (has : inout mutable [u8]) (turn : inout mutable [u32]) : unit
+= for t in 0 .. len phase
+    invariant len phase = old (len phase)
+  do phase.[t] <- 0 done;
+  for t in 0 .. len one
+    invariant len one = old (len one)
+  do one.[t] <- 0 done;
+  for t in 0 .. len next
+    invariant len next = old (len next)
+  do next.[t] <- 0 done;
+  for o in 0 .. len has
+    invariant len has = old (len has)
+  do has.[o] <- 0 done;
+  for f in 0 .. len c.fname
+    invariant len phase = old (len phase) && len one = old (len one) && len next = old (len next)
+    invariant len new = old (len new) && len has = old (len has) && len turn = old (len turn)
+  do
+    if row c.how f >= 7 then ()
+    else (
+      let lo : usize = from_row c.fend f in
+      let left : mutable usize = row c.fend f in
+      while left > lo
+        invariant len has = old (len has)
+        decreases left
+      do
+        let o = left - 1 in
+        let i = row c.parent o in
+        (if i = 0 then ()
+         else (
+           (if meaning c.class c.oname o = 3 then put has (lo + i - 1) 1 else ());
+           if mark has o = 0 && mark has (lo + i - 1) = 1 then put has o 2 else ()));
+        left <- o
+      done;
+      number c l phase turn new has f;
+      for x in from_row l.xend f .. row l.xend f
+        invariant len one = old (len one) && len next = old (len next) && len new = old (len new)
+      do
+        let i = loop_of c has (from_row c.fend f) (row l.from x) in
+        if i = 0 then ()
+        else (
+          let ok : mutable bool = false in
+          for o in lo + i .. row c.fend f
+            invariant len one = old (len one) && len next = old (len next) && len new = old (len new)
+          do
+            if ok || meaning c.class c.oname o <> 3 || row c.parent o <> i then ()
+            else ok <- pair_up c l phase one next new f x o true || pair_up c l phase one next new f x o false
+          done)
+      done)
+  done

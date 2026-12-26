@@ -112,6 +112,18 @@ pia_library(
     ],
 )
 
+pia_library(
+    name = "loops",
+    src = "Loops.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":calls",
+        ":core_file",
+        ":steps",
+        ":terms",
+    ],
+)
+
 pia_binary(
     name = "pia-check",
     src = "pia-check.pia",
@@ -126,6 +138,7 @@ pia_binary(
         ":facts",
         ":laws",
         ":literals",
+        ":loops",
         ":meaning",
         ":steps",
         ":terms",

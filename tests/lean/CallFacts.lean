@@ -33,17 +33,25 @@ the call's own terms put for the contract's constants. This file proves:
    how 5 meets what a clause asks of a loaded argument.
 8. `law_sound` (tools/pia-check/Laws.pia): an axiom, which names no constant,
    holds in every goal if it holds at all.
-9. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
+9. `loop_sound` (tools/pia-check/Loops.pia): what a loop's goals prove of the
+   values it starts with, and of those an iteration leaves, holds at each
+   iteration, and `leave_sound`: of the values after the loop.
+10. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
    that what the call makes is new, that two things it makes have two names,
    that the preconditions were proved without the promise, or that the terms
    put for constants are closed, and a false fact gets in. `asks_needed` says
    the same of what a clause of 5 asks for, `once_needed` of a name given two
    values, `clear_needed` of a repeated claim that reads a name,
-   `entry_needed` of a body that assumes more than its contract asks for, and
-   `bare_needed` of an axiom that names a constant.
+   `entry_needed` of a body that assumes more than its contract asks for,
+   `bare_needed` of an axiom that names a constant, and `left_needed`,
+   `kept_needed` and `lead_needed` of an invariant that no goal proved after an
+   iteration, that reads a constant whose changes the rule does not see, or
+   that was proved on entry on another path.
 
 What it takes as given: that a contract's terms say what its source does, that
-the callee's goals prove them (`Meets`), that what piac says of a function in
+the callee's goals prove them (`Meets`), that a loop starts with the values
+in its goals on entry, which read nothing that it changes, and goes on from the
+ones in its goals after an iteration (`Reached`), that what piac says of a function in
 a specification is true of it (`Means`), that some value of the sorts and
 functions of a theory meets its axioms, which is what its model proves, and that each constant is one row of
 the file, so a term here is the tree that a row stands for.
@@ -496,6 +504,161 @@ theorem law_sound (S : Sem U) {t : Term} (ht : Free (fun _ => True) t) {a : Asg 
   unfold Holds at *
   rwa [← eval_free S (a := a) (b := b) (fun _ hc => absurd trivial hc) t ht]
 
+/-! ### What a loop's goals prove -/
+
+/-- A loop: the constants that stand for what it changes, and the terms for the
+values these start with and the ones an iteration leaves. In Loops.pia they are
+the constants of one phase, `first` and `next`. -/
+structure Loop where
+  changes : Nat → Prop
+  first : Nat → Term
+  next : Nat → Term
+
+/-- The terms are closed, and any other constant stays as it is. -/
+structure Loop.Fits (L : Loop) : Prop where
+  first : ∀ c, Closed (L.first c)
+  next : ∀ c, Closed (L.next c)
+  first_old : ∀ c, ¬ L.changes c → L.first c = .con c
+  next_old : ∀ c, ¬ L.changes c → L.next c = .con c
+
+/-- An iteration that starts from b: it gives the constants `body` holds of new
+values, and meets `runs`, what its other facts and its path say. -/
+def Goes (body : Nat → Prop) (runs : Asg U → Prop) (b m : Asg U) : Prop :=
+  (∀ c, ¬ body c → m c = b c) ∧ runs m
+
+/-- The values at the start of each iteration, from the values a before. -/
+inductive Reached (S : Sem U) (L : Loop) (body : Nat → Prop) (runs : Asg U → Prop) (a : Asg U) :
+    Asg U → Prop where
+  | start : Reached S L body runs a (at_ S a L.first)
+  | round {b m} : Reached S L body runs a b → Goes body runs b m →
+      Reached S L body runs a (at_ S m L.next)
+
+/-- An invariant: the fact is that `says` holds on the path `path`, and the goal
+on entry asked for it on `enters`. -/
+structure Inv where
+  path : Term
+  says : Term
+  enters : Term
+
+def Inv.fact (x : Inv) : Term := on [x.path] x.says
+
+/-- `holds_round`, but for the goal after an iteration: the path of the fact
+goes on from the one of the goal on entry, and that goal reads no constant that
+the loop or its body gives a value. -/
+structure Enters (S : Sem U) (L : Loop) (body : Nat → Prop) (before : List Term) (x : Inv) : Prop where
+  leads : ∀ a, Holds S a x.path → Holds S a x.enters
+  path : Free (fun c => L.changes c ∨ body c) x.enters
+  says : Free body (put L.first x.says)
+  goal : ∀ a, (∀ t ∈ before, Holds S a t) → Holds S a (on [x.enters] (put L.first x.says))
+
+mutual
+theorem free_put {L : Loop} {body : Nat → Prop} (h : ∀ c, ¬ L.changes c → L.first c = .con c) :
+    ∀ t, Free body (put L.first t) → Free (fun c => body c ∧ ¬ L.changes c) t
+  | .con c, ht => by
+      simp only [Free]
+      rintro ⟨hb, hc⟩
+      simp only [put, h c hc, Free] at ht
+      exact ht hb
+  | .var _, _ => by simp [Free]
+  | .app _ ts, ht => by
+      simp only [Free, put] at ht ⊢
+      exact frees_put h ts ht
+theorem frees_put {L : Loop} {body : Nat → Prop} (h : ∀ c, ¬ L.changes c → L.first c = .con c) :
+    ∀ ts, Frees body (puts L.first ts) → Frees (fun c => body c ∧ ¬ L.changes c) ts
+  | [], _ => by simp [Frees]
+  | t :: ts, ht => by
+      simp only [Frees, puts] at ht ⊢
+      exact ⟨free_put h t ht.1, frees_put h ts ht.2⟩
+end
+
+theorem holds_image (S : Sem U) (a : Asg U) {s : Nat → Term} (h : ∀ c, Closed (s c)) (t : Term) :
+    Holds S a (put s t) ↔ Holds S (at_ S a s) t := by
+  unfold Holds; rw [eval_image S a h]
+
+theorem holds_free (S : Sem U) {N : Nat → Prop} {a b : Asg U} (h : ∀ c, ¬ N c → a c = b c)
+    {t : Term} (ht : Free N t) : Holds S a t ↔ Holds S b t := by
+  unfold Holds; rw [eval_free S h t ht]
+
+/-- What the loop and its body give no value is as it was before the loop. -/
+theorem reached_old (S : Sem U) {L : Loop} (hL : L.Fits) {body : Nat → Prop}
+    {runs : Asg U → Prop} {a b : Asg U} (h : Reached S L body runs a b) :
+    ∀ c, ¬ (L.changes c ∨ body c) → b c = a c := by
+  induction h with
+  | start => intro c hc; simp [at_, hL.first_old c (fun h => hc (.inl h)), eval]
+  | round _ hm ih =>
+      intro c hc
+      simp only [at_, hL.next_old c (fun h => hc (.inl h)), eval]
+      exact (hm.1 c (fun h => hc (.inr h))).trans (ih c hc)
+
+/-- A goal on entry gives what it claims of the first values, on its path. -/
+theorem enters_sound (S : Sem U) {L : Loop} (hL : L.Fits) {body : Nat → Prop} {before : List Term}
+    {x : Inv} (hx : Enters S L body before x) {a : Asg U} (ha : ∀ t ∈ before, Holds S a t)
+    (he : Holds S a x.enters) : Holds S (at_ S a L.first) x.says :=
+  (holds_image S a hL.first _).1 ((holds_on S a _ _).1 (hx.goal a ha) (by simpa using he))
+
+/-- `loop_ok`: in each iteration m the facts before the loop hold, and so does
+each invariant. The goals after an iteration may assume all of them. -/
+theorem loop_sound (S : Sem U) {L : Loop} (hL : L.Fits) {body : Nat → Prop}
+    (apart : ∀ c, body c → ¬ L.changes c) {runs : Asg U → Prop} {before : List Term} {xs : List Inv}
+    (hb : ∀ t ∈ before, Free (fun c => L.changes c ∨ body c) t)
+    (hx : ∀ x ∈ xs, Enters S L body before x)
+    (hn : ∀ x ∈ xs, ∀ m, (∀ t ∈ before, Holds S m t) → (∀ y ∈ xs, Holds S m y.fact) → runs m →
+      Holds S m (put L.next x.says))
+    (a : Asg U) (ha : ∀ t ∈ before, Holds S a t) {b m : Asg U} (h : Reached S L body runs a b)
+    (hm : Goes body runs b m) :
+    (∀ t ∈ before, Holds S m t) ∧ ∀ x ∈ xs, Holds S m x.fact := by
+  have step : ∀ {b m}, Reached S L body runs a b → Goes body runs b m →
+      (∀ x ∈ xs, Holds S a x.enters → Holds S b x.says) →
+      (∀ t ∈ before, Holds S m t) ∧ ∀ x ∈ xs, Holds S m x.fact := by
+    intro b m h hm ih
+    have old : ∀ c, ¬ (L.changes c ∨ body c) → m c = a c := fun c hc =>
+      (hm.1 c (fun h => hc (.inr h))).trans (reached_old S hL h c hc)
+    refine ⟨fun t ht => (holds_free S old (hb t ht)).2 (ha t ht), fun x h => ?_⟩
+    rw [Inv.fact, holds_on]
+    intro hp
+    have he := (holds_free S old (hx x h).path).1 ((hx x h).leads _ (hp _ (by simp)))
+    refine (holds_free S (fun c hc => hm.1 c fun h => hc ⟨h, apart c h⟩)
+      (free_put hL.first_old _ (hx x h).says)).2 (ih x h he)
+  refine step h hm ?_
+  clear hm
+  induction h with
+  | start => intro x h he; exact enters_sound S hL (hx x h) ha he
+  | round hr hm ih =>
+      intro x h _
+      obtain ⟨hf, hxs⟩ := step hr hm ih
+      exact (holds_image S _ hL.next _).1 (hn x h _ hf hxs hm.2)
+
+/-- The values after the loop, for which K has names of its own: the first
+ones, or those that an iteration left. -/
+inductive Left (S : Sem U) (L K : Loop) (body : Nat → Prop) (runs : Asg U → Prop) (a : Asg U) :
+    Asg U → Prop where
+  | none : Left S L K body runs a (at_ S a K.first)
+  | after {b m} : Reached S L body runs a b → Goes body runs b m →
+      Left S L K body runs a (at_ S m K.next)
+
+/-- The invariant after the loop, by the same goals. -/
+theorem leave_sound (S : Sem U) {L K : Loop} (hL : L.Fits) (hK : K.Fits) {body body' : Nat → Prop}
+    (apart : ∀ c, body c → ¬ L.changes c) {runs : Asg U → Prop} {before : List Term} {xs : List Inv}
+    (hb : ∀ t ∈ before, Free (fun c => L.changes c ∨ body c) t)
+    (hx : ∀ x ∈ xs, Enters S L body before x)
+    (hn : ∀ x ∈ xs, ∀ m, (∀ t ∈ before, Holds S m t) → (∀ y ∈ xs, Holds S m y.fact) → runs m →
+      Holds S m (put L.next x.says))
+    {z : Inv} (hz : Enters S K body' before z)
+    (hl : ∀ m, (∀ t ∈ before, Holds S m t) → (∀ y ∈ xs, Holds S m y.fact) → runs m →
+      Holds S m (put K.next z.says))
+    (a : Asg U) (ha : ∀ t ∈ before, Holds S a t) {b : Asg U} (h : Left S L K body runs a b) :
+    Holds S b z.fact := by
+  rw [Inv.fact, holds_on]
+  intro hp
+  have he := hz.leads _ (hp _ (by simp))
+  cases h with
+  | none =>
+      refine enters_sound S hK hz ha ((holds_free S (fun c hc => ?_) hz.path).1 he)
+      simp [at_, hK.first_old c (fun h => hc (.inl h)), eval]
+  | after hr hm =>
+      obtain ⟨hf, hxs⟩ := loop_sound S hL apart hb hx hn a ha hr hm
+      exact (holds_image S _ hK.next _).1 (hl _ hf hxs hm.2)
+
 /-! ### Each condition is needed
 
 Values are natural numbers, 0 for false. `other 0` says that its argument is
@@ -647,5 +810,55 @@ theorem entry_needed : ∃ (asks facts : List Term) (q : Term) (s : Nat → Term
 theorem bare_needed : ∃ t : Term, ∃ a b : Asg Nat, Holds num a t ∧ ¬ Holds num b t :=
   ⟨zero (.con 0), fun _ => 0, fun _ => 1, (holds_zero _ 0).2 rfl,
     fun h => absurd ((holds_zero _ 0).1 h) (by simp)⟩
+
+/-- The loop of the examples: constant 0 starts as 1. -/
+def from_one (next : Term) : Loop :=
+  ⟨(· = 0), fun c => if c = 0 then .app .tru [] else .con c, fun c => if c = 0 then next else .con c⟩
+
+/-- With no goal of what an iteration leaves: 0 is not 0 on entry, and is after
+one iteration. -/
+theorem left_needed : ∃ (L : Loop) (x : Inv), L.Fits ∧
+    Enters num L (fun _ => False) [] x ∧
+    ∃ a b, Reached num L (fun _ => False) (fun _ => True) a b ∧ ¬ Holds num b x.fact := by
+  refine ⟨from_one (zero (.app .tru [])), ⟨.app .tru [], some_ (.con 0), .app .tru []⟩, ?_, ?_,
+    fun _ => 0, _, .round .start ⟨fun _ _ => rfl, trivial⟩, ?_⟩
+  · constructor <;> intro c <;> by_cases h : c = 0 <;>
+      simp [from_one, h, zero, Closed, Closeds]
+  · refine ⟨fun _ => id, by simp [Free, Frees], ?_, ?_⟩
+    · simp [from_one, some_, put, puts, Free, Frees]
+    · intro a _
+      simp [Holds, on, from_one, some_, put, puts, eval, evals, num]
+  · simp [Holds, Inv.fact, on, from_one, some_, zero, at_, eval, evals, num]
+
+/-- A constant that the body gives a value, in a fact taken to be from before
+the loop: the goals prove the invariant from it, and it fails. -/
+theorem kept_needed : ∃ (L : Loop) (before : Term) (x : Inv), L.Fits ∧
+    (∀ a, Holds num a before → Holds num a (on [x.enters] (put L.first x.says))) ∧
+    (∀ m, Holds num m before → Holds num m (put L.next x.says)) ∧
+    ∃ a b, Holds num a before ∧ Reached num L (· = 1) (fun _ => True) a b ∧
+      ¬ Holds num b x.fact := by
+  refine ⟨from_one (.con 0), zero (.con 1), ⟨.app .tru [], zero (.con 1), .app .tru []⟩, ?_, ?_, ?_,
+    fun c => if c = 1 then 0 else 1, _, (holds_zero _ 1).2 rfl,
+    .round .start (m := fun _ => 1) ⟨fun c hc => ?_, trivial⟩, ?_⟩
+  · constructor <;> intro c <;> by_cases h : c = 0 <;> simp [from_one, h, Closed, Closeds]
+  · intro a h
+    simpa [Holds, on, from_one, zero, put, puts, eval, evals, num] using h
+  · intro m h
+    simpa [Holds, from_one, zero, put, puts, eval, evals, num] using h
+  · by_cases h : c = 0 <;> simp_all [at_, from_one, eval, num]
+  · simp [Holds, Inv.fact, on, from_one, zero, at_, eval, evals, num]
+
+/-- A goal on entry on a path that is not taken proves nothing of the loop. -/
+theorem lead_needed : ∃ (L : Loop) (x : Inv), L.Fits ∧
+    (∀ a, Holds num a (on [x.enters] (put L.first x.says))) ∧
+    (∀ m, Holds num m x.fact → Holds num m (put L.next x.says)) ∧
+    ∃ a b, Reached num L (fun _ => False) (fun _ => True) a b ∧ ¬ Holds num b x.fact := by
+  refine ⟨from_one (.con 0), ⟨.app .tru [], zero (.con 0), zero (.app .tru [])⟩, ?_, ?_, ?_,
+    fun _ => 0, _, .start, ?_⟩
+  · constructor <;> intro c <;> by_cases h : c = 0 <;> simp [from_one, h, Closed, Closeds]
+  · intro a; simp [Holds, on, zero, eval, evals, num]
+  · intro m h
+    simpa [Holds, Inv.fact, on, from_one, zero, put, puts, eval, evals, num] using h
+  · simp [Holds, Inv.fact, on, from_one, zero, at_, eval, evals, num]
 
 end Pia.CallFacts

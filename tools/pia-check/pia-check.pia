@@ -14,6 +14,7 @@ import Pia.Check.Meaning.Meaning as M
 import Pia.Check.Steps.Steps as S
 import Pia.Check.Entry.Entry as E
 import Pia.Check.Laws.Laws as A
+import Pia.Check.Loops.Loops as L
 
 let put (o : F.file) (b : [u8]) : unit =
   match F.write_all o b with | Ok -> () | Err _ -> ()
@@ -40,9 +41,10 @@ says "say_later" ": a goal assumes a fact from a later operation"
 says "say_placed" "order checked: no goal assumes a fact from a later operation, but for a loop's own"
 says "say_calls" " facts that goals assume are what the contract of a function called promises"
 says "say_plain" " more say nothing, name a value, or say what a function in a specification means"
-says "say_repeat" " more say what a goal of the same operation proved"
+says "say_repeat" " more say what a goal of the same operation, or of one in it, proved"
 says "say_entry" " more say what the function's own contract asks of its callers"
 says "say_laws" " more are axioms, stated once"
+says "say_rounds" " more are a loop's invariant, of what each iteration starts or ends with"
 says "say_trusted" " more are taken on the compiler's word"
 says "say_own" " functions by their own goals"
 says "say_instance" " by the proof of the generic they come from"
@@ -135,32 +137,34 @@ let say_fault (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (v
 
 (* How many of the facts that goals assume are marked in `good`, in `plain`
    and not in `good`, only in `again`, only in `entry`, only in
-   `laws`, and in none. *)
-let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8]) (entry : [u8]) (laws : [u8]) : (n : usize, m : usize, p : usize, q : usize, r : usize, rest : usize)
+   `laws`, only in `loops`, and in none. *)
+let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8]) (entry : [u8]) (laws : [u8]) (loops : [u8]) : (n : usize, m : usize, p : usize, q : usize, r : usize, i : usize, rest : usize)
 = let n : mutable usize = 0 in
   let m : mutable usize = 0 in
   let p : mutable usize = 0 in
   let q : mutable usize = 0 in
   let r : mutable usize = 0 in
+  let i : mutable usize = 0 in
   let rest : mutable usize = 0 in
   for f in 0 .. len c.fname do
     if f >= len c.how || f >= len l.xend || c.how.[f] >= 7 then ()
     else
       for x in (if f = 0 then 0 else l.xend.[f - 1]) .. l.xend.[f] do
         if x < len good && good.[x] <> 0 then n <- n +| 1
+        else if x < len laws && laws.[x] <> 0 then r <- r +| 1
         else if x < len plain && plain.[x] <> 0 then m <- m +| 1
         else if x < len again && again.[x] <> 0 then p <- p +| 1
         else if x < len entry && entry.[x] <> 0 then q <- q +| 1
-        else if x < len laws && laws.[x] <> 0 then r <- r +| 1
+        else if x < len loops && loops.[x] <> 0 then i <- i +| 1
         else rest <- rest +| 1
       done
   done;
-  (n, m, p, q, r, rest)
+  (n, m, p, q, r, i, rest)
 
 (* Says how many facts are what a call promises, how many need no word but
    what the functions in specifications mean, how many a goal proved, how
-   many the function's own contract asks for, how many are axioms, and how many
-   no rule here answers for. *)
+   many the function's own contract asks for, how many are axioms, how many are
+   a loop's invariant, and how many no rule here answers for. *)
 let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (l : R.logic) (at : inout mutable [u32]) : bool
   ensures len at = old (len at)
 = let ops = len c.oname in
@@ -196,6 +200,12 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           match G.map s (facts + 1) with
           | Err _ -> false
           | Ok m9 ->
+          match G.map s (4 * (3 * terms + facts) + 1) with
+          | Err _ -> false
+          | Ok m10 ->
+          match G.map s (facts + ops + 1) with
+          | Err _ -> false
+          | Ok m11 ->
           let t = 8 * ops in
           let e = 4 * terms in
           let g = 4 * facts in
@@ -210,6 +220,10 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let rule : mutable [u32] = cast m3.[0 .. g] in
           let clause : mutable [u32] = cast m3.[g .. 2 * g] in
           let off' : mutable [u32] = cast m3.[2 * g .. 3 * g] in
+          let phase : mutable [u32] = cast m10.[0 .. e] in
+          let one : mutable [u32] = cast m10.[e .. 2 * e] in
+          let next : mutable [u32] = cast m10.[2 * e .. 3 * e] in
+          let turn : mutable [u32] = cast m10.[3 * e .. 3 * e + g] in
           if len u <> room || len u' <> room then false
           else (
             K.find c l by off u born high m4.[0 .. terms] m4.[terms .. 2 * terms] whose at new;
@@ -218,14 +232,19 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             let m : M.table = { rule = rule; clause = clause; off = off'; subst = u' } in
             M.check c l w m m5.[0 .. facts];
             S.names c l w m5.[0 .. facts];
+            A.find c l phase new;
+            A.check c l phase m9.[0 .. facts];
+            \ An axiom needs no word of a call either.
+            for x in 0 .. facts do if m9.[x] <> 0 then m5.[x] <- 1 else () done;
             let k : K.work = { by = by; off = off; subst = u; born = born; high = high; shut = m4.[0 .. terms]; clear = m4.[terms .. 2 * terms]; whose = whose; plain = m5.[0 .. facts] } in
             let _ = K.check c l k m6.[0 .. facts] in
             S.repeats c l k m7.[0 .. facts];
             E.find c l born at new;
             E.check c l w born m8.[0 .. facts];
-            A.find c l born new;
-            A.check c l born m9.[0 .. facts];
-            let n, plain, again, entry, laws, rest = tally c l m6.[0 .. facts] m5.[0 .. facts] m7.[0 .. facts] m8.[0 .. facts] m9.[0 .. facts] in
+            L.find c l phase one next new m11.[facts .. facts + ops] turn;
+            let phases : L.phases = { phase = phase; first = one; next = next } in
+            L.check c l k phases m11.[0 .. facts];
+            let n, plain, again, entry, laws, loops, rest = tally c l m6.[0 .. facts] m5.[0 .. facts] m7.[0 .. facts] m8.[0 .. facts] m9.[0 .. facts] m11.[0 .. facts] in
             put_number o n;
             say_calls o;
             put_number o plain;
@@ -236,6 +255,8 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             say_entry o;
             put_number o laws;
             say_laws o;
+            put_number o loops;
+            say_rounds o;
             put_number o rest;
             say_trusted o;
             true))
