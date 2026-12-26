@@ -1,0 +1,12 @@
+(* For task_spawn_run.pia: the address of the task that runs now, which it
+   wakes while the task is there (#1974). *)
+module TaskSelf @trusted : Selves
+
+import Pia.Task.Queue.Queues { held, self }
+
+interface Selves = sig
+  let here : () -> u64
+    ensures result = 0 || held result
+end
+
+let here () : u64 = let at = self in assume at = 0 || held at; at

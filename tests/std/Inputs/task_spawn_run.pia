@@ -1,7 +1,8 @@
 (* Tasks that spawn and join others on Pia.Task's queue (#78), and what they
    return. tests/std/task_spawn_run_test runs it. *)
 import Pia.Task.Tasks { pause, run, run_deterministic, spawn, join, task }
-import Pia.Task.Queue.Queues { self, sleep, wake, held }
+import Pia.Task.Queue.Queues { sleep, wake, held }
+import TaskSelf.Selves { here }
 
 let two_more (n : int{0..999}) : u32 @suspends
   ensures result = n + 2
@@ -87,7 +88,7 @@ let rouse (at : u64) : unit @suspends
 = wait pause; wait pause; note 1; wake at; note 2
 
 let nap () : unit @suspends
-= let at = self in
+= let at = here in
   match spawn (rouse at) with
   | Err f -> run f
   | Ok h ->

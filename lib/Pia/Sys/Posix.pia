@@ -66,6 +66,8 @@ interface Posix = sig
     requires len from >= 1 && from.[len from - 1] = 0
     requires len new >= 1 && new.[len new - 1] = 0
     ensures result >= -1 && result <= 0
+  (** What only a call below can say of its result: nothing proves it, since it is defined nowhere. *)
+  let theory Given
   (** Whether opendir gave the handle dir, and closedir has not taken it. *)
   let spec folder_open : (dir : usize) -> bool
   (** opendir(3): a handle to read a folder's entries by, or 0. *)

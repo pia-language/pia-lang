@@ -1,0 +1,48 @@
+(* A value lent to a spawned task is not moved, and so not ended, until the
+   handle is consumed (#1972), though it holds no slice that says so.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// CHECK: task_lent_value.pia:[[#]]:12: error: 'l' is lent to 'h', so it cannot be moved to 'finish' here; 'h' is used later
+// CHECK: task_lent_value.pia:[[#]]:10: error: 'l' is lent to 'f', so it cannot be moved to 'finish' here; 'f' is used later
+// CHECK-NOT: error:
+*)
+import Pia.Task.Tasks { pause, run, spawn, join }
+
+let own = type { at : u64 } @linear
+let finish (o : moved own) : unit = let { at } = o in ()
+
+let use (l : borrowed own) : unit @suspends
+= wait pause
+
+let after (x : u64) : unit @suspends
+= let l : own = { at = x } in
+  match spawn (use l) with
+  | Err f -> (run f; finish l)
+  | Ok h ->
+    wait (join h);
+    finish l
+
+let before (x : u64) : unit @suspends
+= let l : own = { at = x } in
+  match spawn (use l) with
+  | Err f -> (run f; finish l)
+  | Ok h ->
+    finish l;
+    wait (join h)
+
+let not_looked_at (x : u64) : unit @suspends
+= let l : own = { at = x } in
+  let r = spawn (use l) in
+  finish l;
+  match r with
+  | Err f -> run f
+  | Ok h -> wait (join h)

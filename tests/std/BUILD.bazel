@@ -474,6 +474,14 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# The one trusted step of task_spawn_run: the address of its running task.
+pia_library(
+    name = "task_self",
+    src = "Inputs/task_self.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Task:queue"],
+)
+
 # Inputs/task_spawn_run.pia: tasks that spawn and join others, on the queue
 # of one thread (#78).
 pia_binary(
@@ -481,6 +489,7 @@ pia_binary(
     src = "Inputs/task_spawn_run.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":task_self",
         "//lib/Pia:task",
         "//lib/Pia/Task:queue",
     ],

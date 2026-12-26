@@ -65,6 +65,8 @@ interface Posix = sig
     requires len from >= 1 && from.[len from - 1] = 0
     requires len new >= 1 && new.[len new - 1] = 0
     ensures result >= -1 && result <= 0
+  (** What only a call below can say of its result: nothing proves it, since it is defined nowhere. *)
+  let theory Given
   (** Whether opendir gave the handle dir, and closedir has not taken it. *)
   let spec folder_open : (dir : usize) -> bool
   (** opendir(3): a handle to read a folder's entries by, or 0. *)
@@ -261,9 +263,19 @@ end
 
 (* What only C can make true: a row that makes the object ensures it, and
    importers see no body, so no other value is known to be one. *)
-let spec folder_open (dir : usize) : bool @opaque = true
-let spec actions_made (actions : [u64]) : bool @opaque = true
-let spec attr_made (attr : [u64]) : bool @opaque = true
+let theory Given = sig
+  let spec is_folder_open : (dir : usize) -> bool
+  let spec is_actions_made : (actions : [u64]) -> bool
+  let spec is_attr_made : (attr : [u64]) -> bool
+end
+let model anything : Given = struct
+  let spec is_folder_open (dir : usize) : bool = true
+  let spec is_actions_made (actions : [u64]) : bool = true
+  let spec is_attr_made (attr : [u64]) : bool = true
+end
+let spec folder_open (dir : usize) : bool = Given.is_folder_open dir
+let spec actions_made (actions : [u64]) : bool = Given.is_actions_made actions
+let spec attr_made (attr : [u64]) : bool = Given.is_attr_made attr
 
 (* Constants: each macro or enumerator's value, with the type C gives it. *)
 let o_rdonly : i32 = 0

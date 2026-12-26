@@ -466,7 +466,7 @@ def read_overlay():
     rows, current = [], None
     for line in interface.splitlines()[1:-1]:
         t = line.strip()
-        if t.startswith("let spec "):
+        if t.startswith(("let spec ", "let theory ")):
             current = None
         elif t.startswith("let "):
             current = [t, []]
@@ -605,8 +605,15 @@ def emit(target, consts, layouts, fns, skipped, overlay):
     specs = re.findall(r"^  let spec (\w+) : (\(.*\)) -> bool$", interface, re.M)
     if specs:
         out.append(SECTION_SPECS)
-        for name, params in specs:
-            out.append(f"let spec {name} {params.replace(' -> ', ' ')} : bool @opaque = true\n")
+        rows = [(n, ps.replace(" -> ", " ")) for n, ps in specs]
+        out.append("let theory Given = sig\n")
+        out.extend(f"  let spec is_{n} : {ps} -> bool\n" for n, ps in specs)
+        out.append("end\nlet model anything : Given = struct\n")
+        out.extend(f"  let spec is_{n} {ps} : bool = true\n" for n, ps in rows)
+        out.append("end\n")
+        for n, ps in rows:
+            args = " ".join(re.findall(r"\((\w+) :", ps))
+            out.append(f"let spec {n} {ps} : bool = Given.is_{n} {args}\n")
     out.append(SECTION_CONSTANTS)
     out.extend(f"let {n} : {t} = {v}\n" for n, t, v in consts)
     out.extend(aliased)
