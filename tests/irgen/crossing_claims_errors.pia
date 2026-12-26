@@ -1,0 +1,11 @@
+(* Only a type of a @trusted module says that it may cross to another task
+   (#75); any type may say, with @local, that it may not.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let kept = type { at : u64 } @local
+(* CHECK: crossing_claims_errors.pia:[[@LINE+2]]:30: error: @sendable is for a type of a @trusted module, whose integers may hide addresses; here the type's fields decide, so remove it
+*)
+let mine = type { at : u64 } @sendable
+(* CHECK: crossing_claims_errors.pia:[[@LINE+2]]:30: error: @local says that a value stays with the task that made it, and @shareable that it need not; keep one
+*)
+let torn = type { at : u64 } @local @shareable

@@ -17,6 +17,6 @@ let code (f : (n : u32) -> u32) : u32 = send f
 let twice (t : type where Sendable t && Shareable t) (x : borrowed t) : u32 = send x +| share x
 
 (* CHECK-NOT: error
-   CHECK: crossing.pia:[[@LINE+2]]:63: error: t does not meet Shareable: it is not promised by 'Sendable t'
+   CHECK: crossing_errors.pia:[[@LINE+2]]:63: error: t does not meet Shareable: it is not promised by 'Sendable t'
 *)
 let half (t : type where Sendable t) (x : borrowed t) : u32 = share x
