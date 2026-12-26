@@ -208,7 +208,7 @@ The call is checked against the interface's contract, never against the body of 
 | `piac --verify --iface-path=dir --iface-dep-path=deep f.pia` | the same, where `deep` holds the interfaces the imported modules import: an imported generic's definition is checked with its own module's imports, which the program itself cannot name (`pia_library` passes them so) |
 | `piac --emit=mlir f.pia` | print the program in Pia's MLIR dialects |
 | `piac --verify --emit=mlir f.pia` | both, with each proved op marked `pia.proved` |
-| `piac --verify --core-file=f.core f.pia` | also write the module's core file, which `pia-check f.core` reads to check that no goal the contract rules ask for is missing and none assumes what comes later, and to count the facts that calls promise, that definitions give, that other goals proved, that the function's contract asks for and that are axioms ([verifier](verifier.md#the-contract-checker)) |
+| `piac --verify --core-file=f.core f.pia` | also write the module's core file, which `pia-check f.core` reads to check that no goal the contract rules ask for is missing and none assumes what comes later, and to count the facts that calls promise, that definitions give, that other goals proved, that the function's contract asks for, that are axioms and that a loop keeps ([verifier](verifier.md#the-contract-checker)) |
 | `piac --dump-smt f.pia` | print each SMT query sent to Z3 |
 | `piac --dump-tokens f.pia` | print the token stream |
 | `piac --dump-ast f.pia` | print the syntax tree |

@@ -5,8 +5,10 @@
 # assumes what comes later; what a call promises is counted, and is not where
 # the contract, the path or the proof before it does not bear it out, as is
 # what a function in a specification means, where that and what it asks for
-# say so, a name that is given one value, what a goal proved, and what the
-# function's own contract asks for, and which of two numbers is the greater; and a file that is cut short or is not one is refused.
+# say so, a name that is given one value, what a goal proved, what a loop's
+# goals prove of each iteration, what the function's own contract asks for, and
+# which of two numbers is the greater; and a file that is cut short or is not
+# one is refused.
 set -eu
 piac=$1
 check=$2
@@ -46,7 +48,8 @@ expect 0 "$core" "coverage checked"
 expect 0 "$core" "order checked"
 expect 0 "$core" "5 facts that goals assume are what the contract of a function called promises"
 expect 0 "$core" "5 more say nothing, name a value, or say what a function in a specification means"
-expect 0 "$core" "1 more say what a goal of the same operation proved"
+expect 0 "$core" "3 more say what a goal of the same operation, or of one in it, proved"
+expect 0 "$core" "2 more are a loop's invariant, of what each iteration starts or ends with"
 expect 0 "$core" "9 more say what the function's own contract asks of its callers"
 expect 0 "$core" "4 functions by their own goals"
 expect 0 "$core" "1 by the proof of the generic they come from"
@@ -276,7 +279,8 @@ put "$tmp/bad.core" $((axiom + e)) "$none"
 own 7
 
 # What the goal that a sum does not overflow proved is a fact after it, and
-# is on the compiler's word when that goal was not proved.
+# is on the compiler's word when that goal was not proved. The other two are
+# what the loop's invariant says of the values it starts with.
 tried=0
 g=0
 while [ "$g" -lt "$goals" ]; do
@@ -284,11 +288,30 @@ while [ "$g" -lt "$goals" ]; do
     cp "$core" "$tmp/bad.core"
     put "$tmp/bad.core" $((proved + g)) 1
     expect 0 "$tmp/bad.core" "coverage checked"
-    case $out in *"0 more say what a goal of the same"*) tried=$((tried + 1)) ;; esac
+    case $out in *"2 more say what a goal of the same"*) tried=$((tried + 1)) ;; esac
   fi
   g=$((g + 1))
 done
 [ "$tried" = 1 ] || fail "$tried goals of another kind proved a fact, not 1"
+
+# The invariant is a fact in the loop and after it, since its goal on entry
+# asks for it of the first values and its other goal of the ones an iteration
+# leaves. It is not when either asks for nothing, or the first for the second's.
+rounds() {
+  expect 0 "$tmp/bad.core" "0 more are a loop's invariant"
+}
+asks=$((kind + 4 * goals))
+g=0
+while [ "$(word $((kind + g)))" != 2 ]; do g=$((g + 1)); done
+[ "$(word $((kind + g + 1)))" = 2 ] || fail "the invariant has one goal"
+for e in "$g" $((g + 1)); do
+  cp "$core" "$tmp/bad.core"
+  put "$tmp/bad.core" $((asks + e)) 0
+  rounds
+done
+cp "$core" "$tmp/bad.core"
+put "$tmp/bad.core" $((asks + g)) "$(word $((asks + g + 1)))"
+rounds
 
 # A fact that follows itself, and a term of no sort.
 cp "$core" "$tmp/bad.core"

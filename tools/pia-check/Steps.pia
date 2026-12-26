@@ -6,7 +6,8 @@
    term it is said to be reads no constant of that kind, and when each fact
    before it reads none either or gives another one its value.
 
-   A repeat: a goal was proved, and a fact after it says what the goal asked
+   A repeat: a goal was proved, and a fact from its operation, or from the one
+   that is in, as a loop's invariant is in the loop, says what the goal asked
    for. It holds when what that goal assumes, but for names and facts that
    need no word of piac, is among the facts before it.
 
@@ -31,6 +32,8 @@ interface Steps = sig
   (** The facts that end at y are marked in `plain`, or read no constant of
       one goal's query and are among those that end at z. *)
   let spec covered : (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (y : u32) -> (z : u32) -> bool
+  let is_covered : (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (last : u32) -> (last' : u32) -> bool
+    ensures result ==> covered l w tb xb last last'
   (** Fact x of function f says what a goal of operation o asked for, which was
       proved from the facts before x. *)
   let spec asked : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (x : usize) -> (o : usize) -> bool
@@ -140,7 +143,6 @@ with named
   does_give c.class l w tb t k && is_unread c.class l w tb (from_row l.xend f) k (row l.before x)
 
 let is_covered (l : logic) (w : work) (tb : u32) (xb : u32) (last : u32) (last' : u32) : bool
-  ensures result ==> covered l w tb xb last last'
 with covered
 = let y : mutable u32 = last in
   let z : mutable u32 = last' in
