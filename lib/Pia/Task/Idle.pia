@@ -1,0 +1,145 @@
+(* Pia.Task.Idle (#986, ADR 0119, section 7a): which workers have nothing to
+   do, so that a new task wakes one of them and not all. At most one worker at
+   a time hunts for tasks in the others' queues, and nobody is woken while one
+   does.
+
+   A worker that goes to sleep and a thread that queues a task could miss each
+   other: the one sees no task and the other no sleeper. So each side says
+   first what it did and then looks at what the other said, both in the one
+   order that all threads agree on (`seq_cst`): whoever queues a task reads
+   this list afterwards, and whoever makes this list say that nobody hunts
+   reads the queues afterwards. One of the two sees the other
+   (tests/memory/idle.pia), and `none_missed` proves that this is enough,
+   whatever the number of workers.
+
+   The first word is the whole state: whether a worker hunts, the worker that
+   slept last, and a count that changes at each sleep, so that a worker which
+   woke and slept again meanwhile is not taken for the one read before. The
+   workers under it are linked through a word each. Nothing here is trusted. *)
+module Pia.Task.Idle : Idlers
+
+interface Idlers = sig
+  (** The words of a list for `n` workers, numbered from 1. A list of zeros has nobody asleep and nobody hunting. *)
+  let words : (n : int{1..1024}) -> int{17..1040}
+    ensures result = 16 + n
+  (** A worker whose own queue is empty asks to hunt: false if another does. *)
+  let hunt : (q : borrowed [atomic u64]) -> bool
+    requires len q >= 1
+  (** The worker that hunts stops, since it has a task. It looks at the queues next, and calls `rouse` if one has more. *)
+  let found : (q : borrowed [atomic u64]) -> unit
+    requires len q >= 1
+  (** Worker `me` is about to sleep, and hunts no more if it did, as `hunting` says. If the result is true then nobody hunts, and before it sleeps the worker looks at the queues once more, and calls `rouse` if one has a task. Whoever is roused, itself too, hunts when it wakes. *)
+  let rest : (q : borrowed [atomic u64]) -> (me : int{1..1024}) -> (hunting : bool) -> bool
+    requires len q > 15 + me
+  (** Called after a task was queued: the number of a sleeping worker to wake, which hunts from now on, or zero if one hunts already or none sleeps. *)
+  let rouse : (q : borrowed [atomic u64]) -> int{0..1024}
+    requires len q >= 17
+    ensures 15 + result < len q
+end
+
+let words (n : int{1..1024}) : int{17..1040} = 16 + n
+
+(* The state: whether a worker hunts, the last that slept or zero, and how
+   often a worker slept, which starts again after 2^52. *)
+let count = int{0..4503599627370495}
+let hunts (s : u64) : bool = s % 2 = 1
+let last (s : u64) : int{0..2047} = s / 2 % 2048
+let sleeps (s : u64) : count = s / 4096
+let state (h : bool) (top : int{0..2047}) (n : count) : u64
+= n * 4096 + top * 2 + (if h then 1 else 0)
+
+(* Each loop below tries again only when another thread changed the state in
+   between, so some thread always gets on; 2^64 tries take centuries. *)
+let hunt (q : borrowed [atomic u64]) : bool
+= let s : mutable u64 = atomic_load seq_cst q.[0] in
+  let left : mutable u64 = max u64 in
+  let mine : mutable bool = false in
+  while mine = false && hunts s = false && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    let was = atomic_cas seq_cst seq_cst q.[0] s (state true (last s) (sleeps s)) in
+    if was = s then mine <- true else s <- was
+  done;
+  mine
+
+let found (q : borrowed [atomic u64]) : unit
+= let s : mutable u64 = atomic_load seq_cst q.[0] in
+  let left : mutable u64 = max u64 in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    let was = atomic_cas seq_cst seq_cst q.[0] s (state false (last s) (sleeps s)) in
+    if was = s then left <- 0 else s <- was
+  done
+
+let rest (q : borrowed [atomic u64]) (me : int{1..1024}) (hunting : bool) : bool
+= let s : mutable u64 = atomic_load seq_cst q.[0] in
+  let left : mutable u64 = max u64 in
+  let others : mutable bool = false in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    others <- hunts s && hunting = false;
+    atomic_store relaxed q.[15 + me] (last s);
+    let n = sleeps s in
+    let was = atomic_cas seq_cst seq_cst q.[0] s (state others me (if n = 4503599627370495 then 0 else n + 1)) in
+    if was = s then left <- 0 else s <- was
+  done;
+  others = false
+
+let rouse (q : borrowed [atomic u64]) : int{0..1024}
+= let s : mutable u64 = atomic_load seq_cst q.[0] in
+  let left : mutable u64 = max u64 in
+  let who : mutable int{0..1024} = 0 in
+  while left > 0
+    invariant 15 + who < len q
+    decreases left
+  do
+    left <- left - 1;
+    let top = last s in
+    if hunts s || top = 0 || top > 1024 || 15 + top >= len q then left <- 0
+    else
+      (let below = atomic_load relaxed q.[15 + top] in
+       let was = atomic_cas seq_cst seq_cst q.[0] s (state true (below % 2048) (sleeps s)) in
+       if was = s then (who <- top; left <- 0) else s <- was)
+  done;
+  who
+
+(* Why no task is missed. What all threads together have done, in the order
+   that they agree on: the tasks in the queues, the workers asleep, whether
+   one hunts, and how many threads did what they must look after, and have not
+   looked yet. *)
+let world = type { tasks : int; asleep : int; hunt : bool; due : int }
+
+let spec minded (s : world) : bool
+= s.tasks >= 0 && s.asleep >= 0 && s.due >= 0
+  && (s.tasks > 0 && s.asleep > 0 ==> s.hunt || s.due > 0)
+
+(* Each thing a thread may do. *)
+let spec step (s : world) (t : world) : bool
+= (* queues a task *)
+  t = { tasks = s.tasks + 1; asleep = s.asleep; hunt = s.hunt; due = s.due + 1 }
+  (* takes one from its own queue *)
+  || (s.tasks > 0 && t = { tasks = s.tasks - 1; asleep = s.asleep; hunt = s.hunt; due = s.due })
+  || (s.hunt = false && t = { tasks = s.tasks; asleep = s.asleep; hunt = true; due = s.due })
+  || (s.hunt && t = { tasks = s.tasks; asleep = s.asleep; hunt = false; due = s.due + 1 })
+  || (s.hunt && t = { tasks = s.tasks; asleep = s.asleep + 1; hunt = true; due = s.due })
+  || t = { tasks = s.tasks; asleep = s.asleep + 1; hunt = false; due = s.due + 1 }
+  (* looks, and has to rouse a worker unless there is no task, no sleeper or one that hunts *)
+  || (s.due > 0 && (s.hunt || s.asleep = 0 || s.tasks = 0) && t = { tasks = s.tasks; asleep = s.asleep; hunt = s.hunt; due = s.due - 1 })
+  || (s.due > 0 && s.hunt = false && s.asleep > 0 && t = { tasks = s.tasks; asleep = s.asleep - 1; hunt = true; due = s.due - 1 })
+
+let lemma none_missed (s : world) (t : world) : unit
+  requires minded s && step s t
+  ensures minded t
+= ()
+
+(* So once every thread has looked and nobody hunts, a task waits only while
+   every worker is awake. *)
+let lemma at_rest (s : world) : unit
+  requires minded s && s.due = 0 && s.hunt = false
+  ensures s.tasks = 0 || s.asleep = 0
+= ()

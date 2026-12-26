@@ -43,6 +43,23 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Pia.Task.Idle and Pia.Task.Shared (#986, ADR 0119): which workers sleep and
+# whom a new task wakes, and the queue that all workers share.
+# tests/std/task.pia checks their goals, task_idle_run.pia tries them on
+# threads and tests/memory/idle.pia their orders.
+pia_library(
+    name = "idle",
+    src = "Idle.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_library(
+    name = "shared",
+    src = "Shared.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":queue"],
+)
+
 # Pia.Task.Fibre (#986, ADR 0119): green threads, coroutines of Pia.Coro that
 # the queue resumes. tests/std/task.pia checks its goals, and
 # task_fibre_run.pia runs them.

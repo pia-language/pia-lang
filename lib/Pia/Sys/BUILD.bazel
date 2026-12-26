@@ -73,3 +73,15 @@ pia_library(
         "//lib/Pia/Mem:pool",
     ],
 )
+
+# Pia.Sys.Bell (#986): a thread sleeps until another wakes it, over a pipe.
+# tests/std/task.pia checks its goals, and task_idle_run.pia rings some.
+pia_library(
+    name = "bell",
+    src = "Bell.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":fs",
+        ":posix",
+    ],
+)

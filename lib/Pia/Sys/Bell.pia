@@ -1,0 +1,78 @@
+(* Pia.Sys.Bell (#986, ADR 0119): a thread sleeps until another wakes it. A
+   bell is a pipe: `ring` puts a byte in and `hear` waits for one and takes it
+   out, so a ring that comes before the wait is not lost, and what the ringer
+   did before is there for whoever heard it. A thread that sleeps until a
+   descriptor is ready can wait for the bell's beside them. *)
+module Pia.Sys.Bell : Bells
+
+import Pia.Sys.Posix.Posix
+import Pia.Sys.Fs.Fs { errno, decode }
+
+interface Bells = sig
+  let bell = type { ears : i32; rope : i32 } @linear @sealed
+  let open_bell : () -> result bell errno
+  let close_bell : (b : moved bell) -> unit
+  (** Wakes the thread that hears the bell, now or when it next does. *)
+  let ring : (b : borrowed bell) -> unit
+  (** Sleeps until the bell was rung as often as it was heard. *)
+  let hear : (b : borrowed bell) -> unit
+end
+
+let bell = type { ears : i32; rope : i32 } @linear @sealed
+
+(* Both ends close when the process runs another program: O_CLOEXEC, which
+   macOS has to be asked for as FD_CLOEXEC. *)
+let pipe2 (ends : out mutable [i32]) (flags : i32) : i32 @threadsafe @target(x86_64_linux)
+  requires len ends = 2
+  ensures len ends = 2
+= extern "pipe2"
+let pipe (ends : out mutable [i32]) : i32 @threadsafe @target(arm64_macos)
+  requires len ends = 2
+  ensures len ends = 2
+= extern "pipe"
+let fcntl (fd : i32) (command : i32) (value : i32) : i32 @variadic(2) @threadsafe @target(arm64_macos)
+  ensures true
+= extern "fcntl"
+
+let make_linux (ends : out mutable [i32]) : bool @target(x86_64_linux)
+  requires len ends = 2
+  ensures len ends = 2
+= pipe2 ends 0x80000 = 0
+let make_macos (ends : out mutable [i32]) : bool @target(arm64_macos)
+  requires len ends = 2
+  ensures len ends = 2
+= if pipe ends <> 0 then false
+  else
+    (let _ = fcntl ends.[0] 2 1 in
+     let _ = fcntl ends.[1] 2 1 in
+     true)
+
+let open_bell () : result bell errno
+= let ends : mutable [i32; 2] = [0; 0] in
+  if (if Target.is x86_64_linux then make_linux ends else if Target.is arm64_macos then make_macos ends else false) then Ok { ears = ends.[0]; rope = ends.[1] }
+  else Err (decode Pia.Sys.Posix.errno)
+
+let close_bell (b : moved bell) : unit
+= let { ears; rope } = b in
+  let _ = Pia.Sys.Posix.close ears in
+  let _ = Pia.Sys.Posix.close rope in
+  ()
+
+(* A signal may end either call before it did anything. *)
+let ring (b : borrowed bell) : unit
+= let one : [u8; 1] = [1] in
+  let left : mutable u64 = max u64 in
+  while left > 0
+    decreases left
+  do
+    left <- if Pia.Sys.Posix.write b.rope one 1 < 0 && Pia.Sys.Posix.errno = Pia.Sys.Posix.eintr then left - 1 else 0
+  done
+
+let hear (b : borrowed bell) : unit
+= let one : mutable [u8; 1] = [0] in
+  let left : mutable u64 = max u64 in
+  while left > 0
+    decreases left
+  do
+    left <- if Pia.Sys.Posix.read b.ears one 1 < 0 && Pia.Sys.Posix.errno = Pia.Sys.Posix.eintr then left - 1 else 0
+  done
