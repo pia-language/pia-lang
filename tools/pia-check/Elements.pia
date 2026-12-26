@@ -14,7 +14,7 @@
 module Pia.Check.Elements : Elements
 
 import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, logical }
-import Pia.Check.Terms.Terms { get, means, start, takes, arg_of, row, meaning, from_row, is_takes, nth_arg }
+import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
 import Pia.Check.Calls.Calls { work, bound_to, is_bound_to, kept, fn_ok }
 import Pia.Check.Entry.Entry { index }
 import Pia.Check.Ranges.Ranges { way, into, chosen, beyond, past, is_beyond, is_past }
@@ -58,13 +58,14 @@ interface Elements = sig
   let spec element : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (k : usize) -> (x : usize) -> bool
   (** The rule, in the function that x is a fact of. *)
   let spec element_ok : (c : core) -> (l : logic) -> (p : work) -> (x : usize) -> bool
-  (** The term t says so, or is two such terms or more, up to n deep. *)
-  let spec all_loaded : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (k : usize) -> (tb : u32) -> (xb : u32) -> (t : u32) -> (y : u32) -> (n : u32) -> bool
+  (** The term t says so, or is two such terms or more, up to n deep; with
+      `deep`, of buffers that read nothing a quantifier binds. *)
+  let spec all_loaded : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (k : usize) -> (tb : u32) -> (xb : u32) -> (deep : bool) -> (t : u32) -> (y : u32) -> (n : u32) -> bool
   (** What a goal asks for, when it asks the term before a (terms start at
       tb). *)
   let spec claim_of : (l : logic) -> (tb : u32) -> (a : u32) -> u32
   (** Goal g, of operation o of function f, asks for something under a
-      condition that says so. *)
+      condition that says so, or for each value of a bound variable. *)
   let spec needless : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (k : usize) -> (o : usize) -> (g : usize) -> bool
   (** So it does of the function that it is a goal of. *)
   let spec free_ok : (c : core) -> (l : logic) -> (p : work) -> (g : usize) -> bool
@@ -162,11 +163,13 @@ let spec element_ok (c : core) (l : logic) (p : work) (x : usize) : bool @opaque
     kept c l p f && start l.xend f <= x && x < get l.xend f && get l.before x <= x - start l.xend f &&
     get c.how k = 7 && get c.why k = get c.fname f && element c l p f k x
 
-let rec spec all_loaded (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (t : u32) (y : u32) (n : u32) : bool @opaque
+let rec spec all_loaded (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (deep : bool) (t : u32) (y : u32) (n : u32) : bool @opaque
   decreases n
-= loaded c l p f k tb xb { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } t y ||
+= means c.class l.top (tb + t) = 21 ||
+  loaded c l p f k tb xb { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } t y &&
+  (deep ==> flag p.shut (tb + arg_of l (tb + arg_of l (tb + arg_of l (tb + t) 0) 1) 0) <> 0) ||
   n <> 0 && means c.class l.top (tb + t) = 18 && takes l (tb + t) 2 &&
-  all_loaded c l p f k tb xb (arg_of l (tb + t) 0) y (n - 1) && all_loaded c l p f k tb xb (arg_of l (tb + t) 1) y (n - 1)
+  all_loaded c l p f k tb xb deep (arg_of l (tb + t) 0) y (n - 1) && all_loaded c l p f k tb xb deep (arg_of l (tb + t) 1) y (n - 1)
 
 let spec claim_of (l : logic) (tb : u32) (a : u32) : u32 @opaque
 = arg_of l (tb + arg_of l (tb + (a -| 1)) 1) 0
@@ -176,8 +179,10 @@ let spec needless (c : core) (l : logic) (p : work) (f : usize) (k : usize) (o :
   let a = get l.asks g in
   let z = claim_of l tb a in
   start c.fend f <= o && o < get c.fend f && start c.oend o <= g && g < get c.oend o && a <> 0 &&
-  means c.class l.top (tb + z) = 20 && takes l (tb + z) 2 &&
-  all_loaded c l p f k tb (start l.xend f) (arg_of l (tb + z) 0) (get l.facts g) 4
+  (means c.class l.top (tb + z) = 20 && takes l (tb + z) 2 &&
+   all_loaded c l p f k tb (start l.xend f) false (arg_of l (tb + z) 0) (get l.facts g) 6 ||
+   means c.class l.top (tb + z) = 45 &&
+   all_loaded c l p f k tb (start l.xend f) true (arg_of l (tb + arg_of l (tb + arg_of l (tb + z) 1) 1) 0) (get l.facts g) 6)
 
 let spec free_ok (c : core) (l : logic) (p : work) (g : usize) : bool @opaque
 = exists (f in 0 .. len c.fname) (k in 0 .. len c.fname) (o in 0 .. len c.oname).
@@ -329,13 +334,16 @@ let lemma marks (c : core) (l : logic) (p : work) (f : usize) (k : usize) (x : u
 with element_ok
 = ()
 
-let rec are_loaded (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (t : u32) (y : u32) (n : u32) : bool
-  ensures result ==> all_loaded c l p f k tb xb t y n
+let rec are_loaded (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (deep : bool) (t : u32) (y : u32) (n : u32) : bool
+  ensures result ==> all_loaded c l p f k tb xb deep t y n
   decreases n
 with all_loaded
-= if is_loaded c l p f k tb xb { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } t y then true
+= let base : usize = tb in
+  if meaning c.class l.top (base + t) = 21 then true
+  else if is_loaded c l p f k tb xb { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } t y then
+    deep = false || mark p.shut (base + the_arg l tb (the_arg l tb (the_arg l tb t 0) 1) 0) <> 0
   else if n = 0 || is_of c l tb t 18 2 = false then false
-  else are_loaded c l p f k tb xb (the_arg l tb t 0) y (n - 1) && are_loaded c l p f k tb xb (the_arg l tb t 1) y (n - 1)
+  else are_loaded c l p f k tb xb deep (the_arg l tb t 0) y (n - 1) && are_loaded c l p f k tb xb deep (the_arg l tb t 1) y (n - 1)
 
 let the_claim (l : logic) (tb : u32) (a : u32{1..}) : u32
   ensures result = claim_of l tb a
@@ -353,7 +361,10 @@ with needless
   if o < lo || o >= row c.fend f || g < from || g >= row c.oend o || a = 0 then false
   else (
     let z = the_claim l tb a in
-    is_of c l tb z 20 2 && are_loaded c l p f k tb (from_row l.xend f) (the_arg l tb z 0) (row l.facts g) 4)
+    let base : usize = tb in
+    let what = meaning c.class l.top (base + z) in
+    if what = 20 then is_takes l (base + z) 2 && are_loaded c l p f k tb (from_row l.xend f) false (the_arg l tb z 0) (row l.facts g) 6
+    else what = 45 && are_loaded c l p f k tb (from_row l.xend f) true (the_arg l tb (the_arg l tb (the_arg l tb z 1) 1) 0) (row l.facts g) 6)
 
 let lemma goes_free (c : core) (l : logic) (p : work) (f : usize) (k : usize) (o : usize) (g : usize) : unit
   requires f < len c.fname && k < len c.fname && o < len c.oname && get c.how k = 7 && get c.why k = get c.fname f

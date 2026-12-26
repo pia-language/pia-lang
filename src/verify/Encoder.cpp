@@ -703,11 +703,26 @@ void Encoder::runContract() {
       state(inRange(*v, indexRange()), "always");
     return *v;
   };
+  // The length of the k-th result, a slice's: that of an earlier one where a
+  // slice of records has one for all its fields (#2001).
+  auto shares =
+      fn_->getAttrOfType<mlir::DenseI64ArrayAttr>("pia.result_lengths");
   fn_.walk([&](mlir::func::ReturnOp ret) {
-    llvm::SmallVector<Value> given;
-    for (Value v : ret.getOperands()) {
+    llvm::SmallVector<Value> given, lengths(ret.getNumOperands());
+    auto lengthOf = [&](size_t k) {
+      if (shares && size_t(shares.size()) == lengths.size() && shares[k] >= 0)
+        return lengths[k] = lengths[shares[k]];
+      made_.push_back(lengths[k] = declare(bvType(), "", false));
+      state(inRange(lengths[k], indexRange()), "always");
+      return lengths[k];
+    };
+    for (auto [i, v] : llvm::enumerate(ret.getOperands())) {
       if (post.arrays.count(v)) {
         given.push_back(Value());
+        // Known for a parameter's or an earlier result's only after the call
+        // gives it a length of its own.
+        if (mlir::isa<SliceType>(v.getType()))
+          (void)lengthOf(i);
       } else if (post.values.count(v)) {
         // A parameter's value, or another result's, is a new one at a call,
         // which says that they are equal.
@@ -724,8 +739,7 @@ void Encoder::runContract() {
           post.lengths[v] = bv(APInt(64, t.getLength()));
           given.back() = post.arrays[v];
         } else {
-          made_.push_back(post.lengths[v] = declare(bvType(), "", false));
-          state(inRange(post.lengths[v], indexRange()), "always");
+          post.lengths[v] = lengthOf(i);
         }
         post.values[v] = bv(0);
       } else {

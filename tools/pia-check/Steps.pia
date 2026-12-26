@@ -16,7 +16,7 @@ module Pia.Check.Steps : Steps
 
 import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, logical }
 import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
-import Pia.Check.Calls.Calls { work, arg_kept, term_kept, kept, fn_ok, refutes, is_refuted }
+import Pia.Check.Calls.Calls { work, arg_kept, term_kept, kept, fn_ok, refutes, is_refuted, frees, does_free }
 
 interface Steps = sig
   (** The term t says what the constant k, of one goal's query, is, by a term
@@ -34,9 +34,6 @@ interface Steps = sig
   let spec covered : (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (y : u32) -> (z : u32) -> bool
   let is_covered : (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (last : u32) -> (last' : u32) -> bool
     ensures result ==> covered l w tb xb last last'
-  (** So does the term t say it, of a goal that asks for more: a, under a
-      condition that holds. *)
-  let spec frees : (class : [u8]) -> (l : logic) -> (tb : u32) -> (a : u32) -> (t : u32) -> bool
   (** Fact x of function f says what a goal of operation o asked for, which was
       proved from the facts before x. *)
   let spec asked : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (x : usize) -> (o : usize) -> bool
@@ -85,15 +82,6 @@ let rec spec covered (l : logic) (w : work) (tb : u32) (xb : u32) (y : u32) (z :
      (if get l.term (xb + y - 1) = get l.term (xb + z - 1)
       then covered l w tb xb (get l.before (xb + y - 1)) (get l.before (xb + z - 1))
       else covered l w tb xb y (get l.before (xb + z - 1))))
-
-let spec frees (class : [u8]) (l : logic) (tb : u32) (a : u32) (t : u32) : bool @opaque
-= let q = arg_of l (tb + a) 0 in
-  let z = arg_of l (tb + arg_of l (tb + a) 1) 0 in
-  means class l.top (tb + a) = 18 && takes l (tb + a) 2 &&
-  means class l.top (tb + arg_of l (tb + a) 1) = 19 && takes l (tb + arg_of l (tb + a) 1) 1 &&
-  means class l.top (tb + z) = 20 && takes l (tb + z) 2 &&
-  (arg_of l (tb + z) 1 = t && means class l.top (tb + q) = 21 ||
-   means class l.top (tb + t) = 20 && takes l (tb + t) 2 && arg_of l (tb + t) 0 = q && arg_of l (tb + t) 1 = arg_of l (tb + z) 1)
 
 let spec asked (c : core) (l : logic) (w : work) (f : usize) (x : usize) (o : usize) : bool @opaque
 = exists (g in start c.oend o .. get c.oend o).
@@ -186,21 +174,6 @@ with covered
     assert y <= y0 && z <= z0 && (ok = false && y = y0 && z = z0 || ok && int y + z < int y0 + z0)
   done;
   ok
-
-let does_free (class : [u8]) (l : logic) (tb : u32) (a : u32) (t : u32) : bool
-  ensures result = frees class l tb a t
-with frees
-= let base : usize = tb in
-  let v = base + a in
-  let n = base + nth_arg l v 1 in
-  if meaning class l.top v <> 18 || is_takes l v 2 = false || meaning class l.top n <> 19 || is_takes l n 1 = false then false
-  else (
-    let q = nth_arg l v 0 in
-    let z = base + nth_arg l n 0 in
-    let s = base + t in
-    if meaning class l.top z <> 20 || is_takes l z 2 = false then false
-    else if nth_arg l z 1 = t && meaning class l.top (base + q) = 21 then true
-    else meaning class l.top s = 20 && is_takes l s 2 && nth_arg l s 0 = q && nth_arg l s 1 = nth_arg l z 1)
 
 let is_asked (c : core) (l : logic) (w : work) (f : usize) (x : usize) (o : usize) : bool
   ensures result ==> asked c l w f x o

@@ -15,7 +15,7 @@
 module Pia.Check.Calls : Calls
 
 import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, logical }
-import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, alike_made, alike, idle, row, mark, meaning, from_row, is_takes, nth_arg, is_alike_made, is_alike, is_idle, put, unify }
+import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, alike_made, alike, idle, row, mark, meaning, from_row, is_takes, nth_arg, is_alike_made, is_alike, is_idle, put, suits, unify }
 
 interface Calls = sig
   (** What `check` works out. For an operation that calls: `by`, 1 more than
@@ -57,7 +57,16 @@ interface Calls = sig
   let spec refutes : (class : [u8]) -> (l : logic) -> (tb : u32) -> (a : u32) -> (t : u32) -> bool
   let is_refuted : (class : [u8]) -> (l : logic) -> (tb : u32) -> (a : u32) -> (t : u32) -> bool
     ensures result = refutes class l tb a t
-  (** One of the goals lo to hi was proved and asks for t, which is clear. *)
+  (** The term z says q, or that something implies it: z itself, or in a
+      quantifier's body, past the range of what it binds. *)
+  let spec eased : (class : [u8]) -> (l : logic) -> (tb : u32) -> (z : u32) -> (q : u32) -> bool
+  (** The term a asks for the opposite of what t says on its path, but for such
+      a condition. *)
+  let spec frees : (class : [u8]) -> (l : logic) -> (tb : u32) -> (a : u32) -> (t : u32) -> bool
+  let does_free : (class : [u8]) -> (l : logic) -> (tb : u32) -> (a : u32) -> (t : u32) -> bool
+    ensures result = frees class l tb a t
+  (** One of the goals lo to hi was proved and asks for t, which is clear,
+      perhaps under a condition it holds without. *)
   let spec earned : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (lo : u32) -> (hi : usize) -> (t : u32) -> bool
   (** One of the facts that end at y is from operation o, the i-th of its
       function, which earned it, and says u' under the conditions that t
@@ -148,9 +157,29 @@ let spec refutes (class : [u8]) (l : logic) (tb : u32) (a : u32) (t : u32) : boo
    arg_of l (tb + t) 0 = arg_of l (tb + a) 0 &&
    arg_of l (tb + t) 1 = arg_of l (tb + arg_of l (tb + a) 1) 0)
 
+let spec eased (class : [u8]) (l : logic) (tb : u32) (z : u32) (q : u32) : bool @opaque
+= means class l.top (tb + z) = 20 && takes l (tb + z) 2 && arg_of l (tb + z) 1 = q ||
+  means class l.top (tb + z) = 45 && takes l (tb + z) 2 && get l.top (tb + z) = get l.top (tb + q) && takes l (tb + q) 2 &&
+  arg_of l (tb + z) 0 = arg_of l (tb + q) 0 &&
+  (let b = arg_of l (tb + z) 1 in
+   let b' = arg_of l (tb + q) 1 in
+   let i = arg_of l (tb + b) 1 in
+   means class l.top (tb + b) = 20 && takes l (tb + b) 2 && means class l.top (tb + b') = 20 && takes l (tb + b') 2 &&
+   arg_of l (tb + b) 0 = arg_of l (tb + b') 0 &&
+   means class l.top (tb + i) = 20 && takes l (tb + i) 2 && arg_of l (tb + i) 1 = arg_of l (tb + b') 1)
+
+let spec frees (class : [u8]) (l : logic) (tb : u32) (a : u32) (t : u32) : bool @opaque
+= let q = arg_of l (tb + a) 0 in
+  let z = arg_of l (tb + arg_of l (tb + a) 1) 0 in
+  means class l.top (tb + a) = 18 && takes l (tb + a) 2 &&
+  means class l.top (tb + arg_of l (tb + a) 1) = 19 && takes l (tb + arg_of l (tb + a) 1) 1 &&
+  (means class l.top (tb + q) = 21 && eased class l tb z t ||
+   means class l.top (tb + t) = 20 && takes l (tb + t) 2 && arg_of l (tb + t) 0 = q && eased class l tb z (arg_of l (tb + t) 1))
+
 let spec earned (c : core) (l : logic) (w : work) (tb : u32) (lo : u32) (hi : usize) (t : u32) : bool @opaque
 = flag w.clear (tb + t) <> 0 && exists (g in lo .. hi).
-    get c.status g = 0 && get l.asks g <> 0 && refutes c.class l tb (get l.asks g - 1) t
+    get c.status g = 0 && get l.asks g <> 0 &&
+    (refutes c.class l tb (get l.asks g - 1) t || flag w.free g <> 0 && frees c.class l tb (get l.asks g - 1) t)
 
 let rec spec held (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (o : usize) (i : u32) (t : u32) (u : u32) (u' : u32) (d : u32) (y : u32) : bool @opaque
   decreases y
@@ -299,6 +328,34 @@ with refutes
     else false)
   else false
 
+let is_eased (class : [u8]) (l : logic) (tb : u32) (z : u32) (q : u32) : bool
+  ensures result = eased class l tb z q
+with eased
+= let base : usize = tb in
+  let v = base + z in
+  if meaning class l.top v = 20 then is_takes l v 2 && nth_arg l v 1 = q
+  else if meaning class l.top v = 45 && is_takes l v 2 && row l.top v = row l.top (base + q) && is_takes l (base + q) 2 && nth_arg l v 0 = nth_arg l (base + q) 0 then (
+    let b = base + nth_arg l v 1 in
+    let b' = base + nth_arg l (base + q) 1 in
+    if meaning class l.top b = 20 && is_takes l b 2 && meaning class l.top b' = 20 && is_takes l b' 2 && nth_arg l b 0 = nth_arg l b' 0 then (
+      let i = base + nth_arg l b 1 in
+      meaning class l.top i = 20 && is_takes l i 2 && nth_arg l i 1 = nth_arg l b' 1)
+    else false)
+  else false
+
+let does_free (class : [u8]) (l : logic) (tb : u32) (a : u32) (t : u32) : bool
+with frees
+= let base : usize = tb in
+  let v = base + a in
+  let n = base + nth_arg l v 1 in
+  if meaning class l.top v <> 18 || is_takes l v 2 = false || meaning class l.top n <> 19 || is_takes l n 1 = false then false
+  else (
+    let q = nth_arg l v 0 in
+    let z = nth_arg l n 0 in
+    let s = base + t in
+    if meaning class l.top (base + q) = 21 && is_eased class l tb z t then true
+    else meaning class l.top s = 20 && is_takes l s 2 && nth_arg l s 0 = q && is_eased class l tb z (nth_arg l s 1))
+
 let is_earned (c : core) (l : logic) (w : work) (tb : u32) (lo : u32) (hi : u32) (t : u32) : bool
   ensures result ==> earned c l w tb lo hi t
 with earned
@@ -306,12 +363,14 @@ with earned
   let ok : mutable bool = false in
   for g in lo .. hi
     invariant ok ==> (exists (h in lo .. hi).
-      get c.status h = 0 && get l.asks h <> 0 && refutes c.class l tb (get l.asks h - 1) t)
+      get c.status h = 0 && get l.asks h <> 0 &&
+      (refutes c.class l tb (get l.asks h - 1) t || flag w.free h <> 0 && frees c.class l tb (get l.asks h - 1) t))
   do
     if ok then ()
     else (
       let a = row l.asks g in
-      if row c.status g = 0 && a <> 0 && is_refuted c.class l tb (a - 1) t then ok <- true else ())
+      if row c.status g = 0 && a <> 0 &&
+         (is_refuted c.class l tb (a - 1) t || (mark w.free g <> 0 && does_free c.class l tb (a - 1) t)) then ok <- true else ())
   done;
   ok && mark w.clear (base + t) <> 0
 
@@ -632,25 +691,60 @@ let read_high (c : core) (l : logic) (born : [u32]) (high : inout mutable [u32])
   done
 
 (* Reads fact x as a clause of contract k: as itself, or as what it says
-   under one, two or three conditions. *)
-let read_as (c : core) (l : logic) (made : [u32]) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (k : usize) (tb : u32) (x : usize) : bool
+   under one, two or three conditions. Of the clauses it fits, the one that puts
+   a term for the fewest constants; with `sure`, only where no other does, or
+   where it puts none. *)
+let read_as (c : core) (l : logic) (made : [u32]) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (k : usize) (tb : u32) (x : usize) (sure : bool) : bool
   ensures len subst = old (len subst) && len new = old (len new)
 = let u : mutable u32 = row l.term x in
-  let found : mutable bool = false in
+  let best : mutable u32 = 0 in
   let more : mutable bool = true in
+  let two : mutable bool = false in
+  let e' : mutable u32 = 0 in
+  let u' : mutable u32 = 0 in
   let base : usize = tb in
   let kb = from_row l.tend k in
   for d in 0 .. 4
     invariant len subst = old (len subst) && len new = old (len new)
   do
-    if found || more = false then ()
+    if best <> 0 || more = false then ()
     else (
       for e in from_row l.xend k .. row l.xend k
         invariant len subst = old (len subst) && len new = old (len new)
       do
         let what = meaning c.class l.axiom e in
+        if what <> 15 && what <> 16 && what <> 24 then ()
+        else (
+          let n = suits c l false made subst new off kb tb (row l.term e) u in
+          if n = 0 then ()
+          else (
+            two <- best <> 0;
+            if best = 0 || n < best then (best <- n; e' <- row l.term e; u' <- u) else ()))
+      done;
+      let g = base + u in
+      if meaning c.class l.top g = 20 && is_takes l g 2 then u <- nth_arg l g 1 else more <- false)
+  done;
+  if best = 0 || (sure && two && best <> 1) then false
+  else unify c l false made subst new off kb tb e' u'
+
+(* Whether fact x fits a clause of contract k. *)
+let is_like (c : core) (l : logic) (made : [u32]) (subst : [u32]) (new : inout mutable [u32]) (off : u32) (k : usize) (tb : u32) (x : usize) : bool
+  ensures len new = old (len new)
+= let u : mutable u32 = row l.term x in
+  let found : mutable bool = false in
+  let more : mutable bool = true in
+  let base : usize = tb in
+  for d in 0 .. 4
+    invariant len new = old (len new)
+  do
+    if found || more = false then ()
+    else (
+      for e in from_row l.xend k .. row l.xend k
+        invariant len new = old (len new)
+      do
+        let what = meaning c.class l.axiom e in
         if found || (what <> 15 && what <> 16 && what <> 24) then ()
-        else found <- unify c l false made subst new off kb tb (row l.term e) u
+        else found <- suits c l false made subst new off (from_row l.tend k) tb (row l.term e) u <> 0
       done;
       let g = base + u in
       if meaning c.class l.top g = 20 && is_takes l g 2 then u <- nth_arg l g 1 else more <- false)
@@ -719,39 +813,46 @@ let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable 
       read_terms c l born shut clear f;
       let lo : usize = from_row c.fend f in
       let tb = from_row l.tend f in
-      for x in from_row l.xend f .. row l.xend f
+      \ What fits in one way only first: it says what the rest may fit.
+      for pass in 0 .. 3
         invariant used <= len subst
         invariant len by = old (len by) && len off = old (len off) && len subst = old (len subst) && len new = old (len new)
       do
-        let i = row l.from x in
-        let o = lo + i in
-        if i = 0 || meaning c.class c.oname (o - 1) <> 8 then ()
-        else (
-          let b = row by (o - 1) in
-          if b <> 0 then (
-            let at' = row off (o - 1) in
-            let k : usize = b - 1 in
-            let _ = read_as c l whose subst new at' k tb x in ())
+        for x in from_row l.xend f .. row l.xend f
+          invariant used <= len subst
+          invariant len by = old (len by) && len off = old (len off) && len subst = old (len subst) && len new = old (len new)
+        do
+          let i = row l.from x in
+          let o = lo + i in
+          if i = 0 || meaning c.class c.oname (o - 1) <> 8 then ()
           else (
-            let s = row c.callee (o - 1) in
-            let k : mutable usize = row at s in
-            let more : mutable bool = k <> 0 && k < 0xffff_ffff in
-            while more && k <= len c.fname && k < 0xffff_ffff
-              invariant k > 0 || more = false
-              invariant used <= len subst
-              invariant len by = old (len by) && len off = old (len off) && len subst = old (len subst) && len new = old (len new)
-              decreases 0xffff_ffff - k + (if more then 1 else 0)
-            do
-              let kb : usize = from_row l.tend (k - 1) in
-              let ke : usize = row l.tend (k - 1) in
-              if row c.how (k - 1) < 7 || row c.why (k - 1) <> s || ke < kb || ke - kb > len subst - used then more <- false
-              else if row c.how (k - 1) = 7 && read_as c l whose subst new used (k - 1) tb x then (
-                put by (o - 1) k;
-                put off (o - 1) used;
-                used <- used + (ke - kb);
-                more <- false)
-              else k <- k + 1
-            done))
+            let b = row by (o - 1) in
+            if b <> 0 then (
+              let at' = row off (o - 1) in
+              let k : usize = b - 1 in
+              let _ = read_as c l whose subst new at' k tb x (pass < 2) in ())
+            else (
+              let s = row c.callee (o - 1) in
+              let k : mutable usize = row at s in
+              let more : mutable bool = k <> 0 && k < 0xffff_ffff in
+              while more && k <= len c.fname && k < 0xffff_ffff
+                invariant k > 0 || more = false
+                invariant used <= len subst
+                invariant len by = old (len by) && len off = old (len off) && len subst = old (len subst) && len new = old (len new)
+                decreases 0xffff_ffff - k + (if more then 1 else 0)
+              do
+                let kb : usize = from_row l.tend (k - 1) in
+                let ke : usize = row l.tend (k - 1) in
+                if row c.how (k - 1) < 7 || row c.why (k - 1) <> s || ke < kb || ke - kb > len subst - used then more <- false
+                else if row c.how (k - 1) = 7 && is_like c l whose subst new used (k - 1) tb x then (
+                  put by (o - 1) k;
+                  put off (o - 1) used;
+                  used <- used + (ke - kb);
+                  let _ = read_as c l whose subst new (row off (o - 1)) (k - 1) tb x true in
+                  more <- false)
+                else k <- k + 1
+              done))
+        done
       done;
       read_new c l by off subst born whose f;
       read_high c l born high f)

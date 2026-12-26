@@ -1,0 +1,26 @@
+(* Calls that give and take buffers, for check_test.sh. The precondition of
+   `reach` is of every element of its order, and the goal for it asks so of
+   elements in their type's range, which the facts after the call do not say. A
+   call of `window` makes a length for the slice it hands back, before it is
+   known for the parameter's, and one for its other slice. *)
+let window = type { order : [u8]; from : usize; to : usize }
+
+let whole (order : [u8]) : window
+  ensures len result.order = len order && result.from = 0 && result.to = len order
+= { order = order; from = 0; to = len order }
+
+let reach (order : [u8]) (dst : inout mutable [u8]) : unit
+  requires forall (i in 0 .. len order). order.[i] < len dst
+  ensures len dst = old (len dst)
+  ensures forall (i in 0 .. len order). dst.[order.[i]] = 1
+= for i in 0 .. len order
+    invariant len dst = old (len dst)
+    invariant forall (k in 0 .. i). dst.[order.[k]] = 1
+  do dst.[order.[i]] <- 1 done
+
+let both (order : [u8]) (dst : inout mutable [u8]) : usize
+  requires forall (i in 0 .. len order). order.[i] < len dst
+  ensures result = len order
+= let w = whole order in
+  reach order dst;
+  w.to
