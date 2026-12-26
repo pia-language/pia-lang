@@ -5,6 +5,8 @@
 
 #include "sema/Sema.h"
 #include "support/Cat.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringExtras.h"
 #include <algorithm>
 #include <cstdint>
 #include <map>
@@ -48,6 +50,18 @@ Node *runAttribute(const Node &item) {
          a->kids[0]->text == "property" || a->kids[0]->text == "prop_row" ||
          a->kids[0]->text == "prop_plan"))
       return a.get();
+  return nullptr;
+}
+
+// What the walk an item is calls, from `@case(walk_calls, f, "...")`. Unlike
+// a run case, the walk itself is a function that the program keeps.
+const Node *walkCalls(const Node &item) {
+  if (const Node *attrs = attrsOf(item))
+    for (const NodePtr &a : attrs->kids)
+      if (a->text == "case" && a->kids.size() == 3 &&
+          a->kids[0]->kind == NodeKind::Name &&
+          a->kids[0]->text == "walk_calls")
+        return a->kids[2].get();
   return nullptr;
 }
 
@@ -467,7 +481,18 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
   std::map<std::string, ForeignModel> models = foreignModels(program);
   std::vector<RunCase> cases;
   std::set<std::string> walks; // the functions whose runs are walks
+  std::map<std::string, std::vector<Property::Called>> calls; // by the walk
   for (const NodePtr &item : program.kids) {
+    if (const Node *w = walkCalls(*item)) {
+      // `Stack.empty=c_new,Stack.push=c_push`, the maker first.
+      for (llvm::StringRef call : llvm::split(w->text, ',')) {
+        auto [operation, function] = call.split('=');
+        std::vector<Property::Called> &all = calls[item->text];
+        all.push_back({operation.str(), function.str(),
+                       static_cast<int>(all.size()) - 1});
+      }
+      continue;
+    }
     Node *a = runAttribute(*item);
     if (!a)
       continue;
@@ -612,6 +637,7 @@ std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,
     auto steps = items.find(cat(c.function, "_step"));
     if (!c.property.walk || steps == items.end())
       continue;
+    c.property.calls = calls[c.function];
     const Node &type = *steps->second->kids.back();
     if (!type.kids.empty() && type.kids[0]->kind == NodeKind::Variants)
       for (const NodePtr &k : type.kids[0]->kids)
@@ -917,9 +943,18 @@ void settleClauses(std::vector<RunCase> &cases, const std::string &caller,
 size_t dropRunCases(Node &program) {
   size_t before = program.kids.size();
   std::vector<NodePtr> kept;
-  for (NodePtr &item : program.kids)
-    if (!runAttribute(*item))
-      kept.push_back(std::move(item));
+  for (NodePtr &item : program.kids) {
+    if (runAttribute(*item))
+      continue;
+    // A walk is proved with the rest; its mark has been read.
+    if (const Node *w = walkCalls(*item)) {
+      auto *attrs = const_cast<Node *>(attrsOf(*item));
+      llvm::erase_if(attrs->kids, [&](const NodePtr &a) {
+        return !a->kids.empty() && a->kids.back().get() == w;
+      });
+    }
+    kept.push_back(std::move(item));
+  }
   program.kids = std::move(kept);
   return before - program.kids.size();
 }

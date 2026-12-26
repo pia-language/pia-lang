@@ -107,6 +107,18 @@
 //
 //   refines tally Stack.stack Stack.push put goal
 //   refines tally Stack.stack Stack.peak - spec-only
+//
+// Format 10 says how what is trusted there was tested (ADR 0102, sections 6
+// and 8), from the evidence `piac --test --evidence=FILE` wrote: a function
+// that walks beside the theory's reference model called, with how many held
+// and their seed; an axiom checked at instances over a foreign model; then
+// the piac and target that ran them and each C file or object they ran, by
+// its SHA-256. A test is never a proof, so the `trusted` lines stand:
+//
+//   tested walk Stack.push c_push 100 120098574296745962
+//   tested law Stack.push_size 12
+//   tested by 0.3.0 x86_64-unknown-linux-gnu
+//   tested with <hash> stack.c
 
 #ifndef PIA_CERT_CERTIFICATE_H
 #define PIA_CERT_CERTIFICATE_H
@@ -120,7 +132,7 @@
 namespace pia::cert {
 
 // The newest format this code reads and writes.
-inline constexpr unsigned kFormat = 9;
+inline constexpr unsigned kFormat = 10;
 
 // The Pia ABI version (docs/abi.md, ADR 0073): the calling convention, the
 // canonical interface serialisation and what a certificate means. Bump it
@@ -171,6 +183,18 @@ struct Refines {
   std::string by;        // `goal`, `trusted` or `spec-only`
 };
 
+// What tested the module's foreign code (ADR 0102, section 8), or nothing.
+struct Tested {
+  struct Walk {
+    std::string operation, function; // `Stack.push`, `c_push`
+    unsigned long long runs = 0, seed = 0;
+  };
+  std::vector<Walk> walks;
+  std::vector<std::pair<std::string, unsigned long long>> laws;
+  std::string prover, target;
+  std::vector<Interface> linked; // each file run, by name and hash
+};
+
 // A fact the optimiser used that rests on a trusted item (ADR 0098,
 // section 5), kept only under `--optimise-from=trusted`.
 struct TrustedFact {
@@ -209,6 +233,7 @@ struct Certificate {
   std::vector<Trusted> trusted;
   std::vector<LeanFact> lean;
   std::vector<Refines> refines;
+  std::optional<Tested> tested;
   // The `--optimise-from` policy, `proved` or `trusted`, or empty when the
   // certificate does not say (formats 1 to 3).
   std::string optimiseFrom;

@@ -8,8 +8,10 @@ cc_library(
     name = "verify",
     srcs = [
         "Accesses.cpp",
+        "Checks.cpp",
         "CoreFile.cpp",
         "GoalKey.cpp",
+        "Jobs.cpp",
         "Reindex.cpp",
         "Repeats.cpp",
         "RowSeeds.cpp",
@@ -17,8 +19,11 @@ cc_library(
     ],
     hdrs = [
         "Accesses.h",
+        "Checks.h",
         "CoreFile.h",
         "GoalKey.h",
+        "Jobs.h",
+        "Queries.h",
         "Reindex.h",
         "Repeats.h",
         "RowSeeds.h",

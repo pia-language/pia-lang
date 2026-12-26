@@ -102,6 +102,15 @@ struct Property {
   // i-th.
   std::vector<std::string> operations;
   unsigned long long called = 0;
+  // The theory's function that each of a walk's operations stands for, and
+  // the function called: `Stack.push` and `c_push`. `bit` is its place among
+  // the operations, or -1 for the one that makes the state, which every
+  // walk calls.
+  struct Called {
+    std::string operation, function;
+    int bit = 0;
+  };
+  std::vector<Called> calls;
   // Counted by the harness: the runs whose clauses held, those that decided
   // nothing, the rows its requires refused, and the runs where a derived
   // generator fell back to a witness.
@@ -219,8 +228,8 @@ void leaveOut(std::vector<RunCase> &cases, const std::string &caller,
 void settleClauses(std::vector<RunCase> &cases, const std::string &caller,
                    size_t clauses);
 
-// Removes the run cases, which are checked by running and never proved.
-// Returns how many it removed.
+// Removes the run cases, which are checked by running and never proved,
+// and the marks that say what a walk calls. Returns how many items it removed.
 size_t dropRunCases(syntax::Node &program);
 
 // The C program that calls each runnable case's caller, which checks its

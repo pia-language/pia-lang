@@ -34,14 +34,14 @@ interface Boxes = sig
   (** The box holds a value. *)
   let spec full : (t : type) -> (b : box t) -> bool
   (** A full box of `v`, in a slot of t's object cache. `v` is dropped if the cache has no room. *)
-  let make : (t : type) -> (v : moved t) -> result (box t) Pia.Mem.Alloc.oom
+  let make : (t : type) -> (v : moved t) -> borrowed(v) result (box t) Pia.Mem.Alloc.oom
     ensures (match result with | Ok b -> ok b && full b && b.l.slot.[0] = v | Err _ -> true)
   (** The value a full box holds. *)
   let get : (t : type) -> (b : borrowed box t) -> t
     requires ok b && full b
     ensures result = b.l.slot.[0]
   (** Replaces the value of a full box. *)
-  let set : (t : type) -> (b : inout mutable box t) -> (v : moved t) -> unit
+  let set : (t : type) -> (b : borrowed(v) inout mutable box t) -> (v : moved t) -> unit
     requires ok b && full b
     ensures ok b && full b && b.l.slot.[0] = v
   (** Takes the value out of a full box, which is then empty. *)
@@ -49,7 +49,7 @@ interface Boxes = sig
     requires ok b && full b
     ensures ok b && full b = false && result = old (b.l.slot.[0])
   (** Puts `v` in an empty box. *)
-  let fill : (t : type) -> (b : inout mutable box t) -> (v : moved t) -> unit
+  let fill : (t : type) -> (b : borrowed(v) inout mutable box t) -> (v : moved t) -> unit
     requires ok b && full b = false
     ensures ok b && full b && b.l.slot.[0] = v
   (** Drops the value of a full box in place, which is then empty. *)
@@ -74,7 +74,7 @@ let spec ok (t : type) (b : box t) : bool =
   len b.l.slot = 1 && b.l.owner = Pia.Mem.Cache.home && (b.state = 0 || b.state = 1)
 let spec full (t : type) (b : box t) : bool = b.state = 1
 
-let make (t : type) (v : moved t) : result (box t) Pia.Mem.Alloc.oom
+let make (t : type) (v : moved t) : borrowed(v) result (box t) Pia.Mem.Alloc.oom
 = let l = Pia.Mem.Cache.take<t>? in
   let c : mutable = l in
   (let s : mutable = c.slot in s.[0] <- v);
@@ -83,13 +83,13 @@ let make (t : type) (v : moved t) : result (box t) Pia.Mem.Alloc.oom
 let get (t : type) (b : borrowed box t) : t
 = b.l.slot.[0]
 
-let set (t : type) (b : inout mutable box t) (v : moved t) : unit
+let set (t : type) (b : borrowed(v) inout mutable box t) (v : moved t) : unit
 = (let s : mutable = b.l.slot in s.[0] <- v)
 
 let release (t : type) (b : inout mutable box t) : t
 = (let v = b.l.slot.[0] in b.state <- 0; v)
 
-let fill (t : type) (b : inout mutable box t) (v : moved t) : unit
+let fill (t : type) (b : borrowed(v) inout mutable box t) (v : moved t) : unit
 = (let s : mutable = b.l.slot in s.[0] <- v; b.state <- 1)
 
 (* Reading the slot's value moves it out (ADR 0048, section 6), and it is

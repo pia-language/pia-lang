@@ -1,0 +1,62 @@
+(* What Pia.Coro refuses (ADR 0119): a coroutine that outlives what its body
+   borrows, a write to that while it is suspended, a lent slice read after the
+   next resume, and a coroutine that is not ended. coro_body_errors.pia has what
+   a body may not do.
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro/Switch.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro/Step.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Coro.pia
+// RUN: not piac --verify --no-lint --iface-path=%t --iface-dep-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Step.Steps { step }
+import Pia.Coro.Coroutines { yielder, coro, cancelled, lent, make, yield, resume, lend, next, cancel }
+
+let used (c : moved coro u64 u64 u64) : u64
+= let g : mutable = c in
+  let y = (if g.live then (match resume g 0 with | Yielded y -> y | Done d -> d) else 0) in
+  cancel g;
+  y
+
+(* CHECK: coro_errors.pia:[[@LINE+4]]:3: error: this value is borrowed from 'xs', so it cannot outlive 'xs', whose scope ends here
+*)
+let leaves (n : u64) : result (coro u64 u64 u64) Pia.Mem.Alloc.oom
+= let xs : [u64; 4] = [n; n; n; n] in
+  let body = let [borrowed xs] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 => xs.[0] in
+  make body
+
+(* CHECK: coro_errors.pia:[[@LINE+8]]:5: error: 'xs' is lent to 'c', which keeps the loan, so it cannot be written here
+*)
+let written (n : u64) : u64
+= let xs : mutable [u64; 4] = [n; n; n; n] in
+  let body = let [borrowed xs] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 => xs.[0] in
+  match make body with
+  | Err _ -> 0
+  | Ok c -> (
+    xs.[0] <- 7;
+    used c)
+
+(* CHECK: coro_errors.pia:[[@LINE+9]]:{{[0-9]+}}: error: 'g' is lent to 's', so it cannot be passed to 'Pia.Coro.next
+*)
+let stale (c : moved coro (lent u64) u64 u64) : u64
+= let g : mutable = c in
+  if g.live then
+    (match next g 0 with
+     | Done d -> (cancel g; d)
+     | Yielded s ->
+       (if g.live then
+          (match next g 0 with | Yielded _ -> () | Done _ -> ()));
+       let y = if len s.at > 0 then s.at.[0] else 0 in
+       cancel g;
+       y)
+  else (cancel g; 0)
+
+(* CHECK: coro_errors.pia:[[@LINE+2]]:11: error: 'c' has the @linear type
+*)
+let lost (c : moved coro u64 u64 u64) : bool = c.live

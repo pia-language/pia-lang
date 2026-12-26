@@ -6,6 +6,8 @@ load("//tools:link.bzl", "TOOL_LINKOPTS")
 PIAC_SRCS = [
     "CaseFile.cpp",
     "CaseFile.h",
+    "Evidence.cpp",
+    "Evidence.h",
     "Refine.cpp",
     "Refine.h",
     "Stats.cpp",

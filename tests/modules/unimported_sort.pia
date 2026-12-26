@@ -1,0 +1,22 @@
+(* A record field and an array's element of an imported generic type whose
+   body names a theory's sort, from a module this file does not import
+   (#1865): the sort is defined before the record that holds the instance.
+// RUN: piac --emit=interface -o %t %S/Inputs/sort_low.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/sort_mid.pia
+// RUN: piac --verify --iface-path=%t --iface-dep-path=%t %s | FileCheck %s
+*)
+import Pia.Sorts.Mid.Mid
+
+let holds = type { g : Pia.Sorts.Mid.global u64; most : u64 }
+let two = type { g : [Pia.Sorts.Mid.global u8; 2] }
+
+let least (h : borrowed holds) : u64
+  ensures result <= h.most
+= if h.g.n < h.most then h.g.n else h.most
+
+let first (t : borrowed two) : u8 = t.g.[0].n
+
+(*
+// CHECK: unimported_sort.pia:14:3: proved: the postcondition holds
+// CHECK: 0 failed, 0 skipped
+*)

@@ -1,0 +1,11 @@
+(* Pia.Coro.Step: what one step of a suspendable computation gives. A coroutine
+   (Pia.Coro) and a generator share it, so code can drive either; it is a
+   module of its own so that a generator imports no stacks and no heap. *)
+module Pia.Coro.Step : Steps
+
+interface Steps = sig
+  (** What a resumed computation did: yielded a value, or ended with one. *)
+  let step = let (y : type) (d : type) => type | Yielded of y | Done of d
+end
+
+let step = let (y : type) (d : type) => type | Yielded of y | Done of d

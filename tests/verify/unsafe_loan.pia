@@ -1,0 +1,25 @@
+(* `unsafe loan b` is a view of `b` that is as long as it and lent from
+   nothing. What it holds is unknown, even right after a write of `b`, since
+   the module that takes one says that someone else may write it.
+// RUN: not piac --verify --no-lint --trust-report %s | FileCheck %s
+*)
+module UnsafeLoan @trusted
+
+(* CHECK: trusted: the unsafe loan of a buffer in 'same_length'
+   CHECK: trusted: the unsafe loan of a buffer in 'later'
+*)
+
+(* CHECK: unsafe_loan.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
+let same_length (xs : borrowed [u8]) : usize
+  ensures result = len xs
+= let seen : [u8] = unsafe loan xs in len seen
+
+(* CHECK: unsafe_loan.pia:[[@LINE+4]]:3: failed: the postcondition holds
+*)
+let later (xs : inout mutable [u8]) : u8
+  requires len xs = 1
+  ensures result = 7
+= xs.[0] <- 7;
+  let seen : [u8] = unsafe loan xs in
+  seen.[0]

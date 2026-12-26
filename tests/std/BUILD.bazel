@@ -148,6 +148,7 @@ filegroup(
         "//lib/Pia:range",
         "//lib/Pia:scalar",
         "//lib/Pia:wrap",
+        "//lib/Pia:coro",
         "//lib/Pia/Coro:stack",
         "//lib/Pia/Coro:switch",
         "//lib/Pia/Math:cost",
@@ -242,7 +243,9 @@ lit_tests(
         "//lib/Pia:Wrap.pia",
         "//lib/Pia:Math.pia",
         "//lib/Pia:Simd.pia",
+        "//lib/Pia:Coro.pia",
         "//lib/Pia/Coro:Stack.pia",
+        "//lib/Pia/Coro:Step.pia",
         "//lib/Pia/Coro:Switch.pia",
         "//lib/Pia/Math:Cost.pia",
         "//lib/Pia/Math:Log.pia",
@@ -2806,6 +2809,97 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# A stack written in C, whose wrappers implement a theory and rest on what
+# the C does (ADR 0102, sections 6 and 8): walks test it, and the module is
+# built with what they found, which foreign_stack_test reads in the trust
+# report and the certificate.
+pia_test_harness(
+    name = "foreign_stack_harness",
+    src = "Inputs/foreign_stack.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = CHECK_DEPS,
+)
+
+cc_binary(
+    name = "foreign_stack_run",
+    srcs = [
+        "Inputs/foreign_stack.c",
+        ":foreign_stack_harness",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# The same with a stack that loses its fourth value.
+cc_binary(
+    name = "foreign_stack_broken_run",
+    srcs = [
+        "Inputs/foreign_stack.c",
+        ":foreign_stack_harness",
+    ],
+    local_defines = ["LOSES_ONE"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+genrule(
+    name = "foreign_stack_evidence",
+    srcs = [
+        "Inputs/foreign_stack.c",
+        "Inputs/foreign_stack.pia",
+    ] + [":check_interfaces_" + dep.split(":")[1] for dep in CHECK_DEPS],
+    outs = ["foreign_stack.evidence"],
+    cmd = " ".join([
+        "$(location foreign_stack_evidence.sh)",
+        "$(execpath :foreign_stack_run)",
+        "$(execpath //tools/piac)",
+        "$(execpath Inputs/foreign_stack.pia)",
+        "$(execpath Inputs/foreign_stack.c)",
+        "$@",
+    ] + ["$(execpath :check_interfaces_%s)" % dep.split(":")[1] for dep in CHECK_DEPS]) + " > /dev/null",
+    target_compatible_with = PIA_TARGETS,
+    tools = [
+        "foreign_stack_evidence.sh",
+        ":foreign_stack_run",
+        "//tools/piac",
+    ],
+)
+
+pia_library(
+    name = "foreign_stack",
+    src = "Inputs/foreign_stack.pia",
+    evidence = ":foreign_stack.evidence",
+    target_compatible_with = PIA_TARGETS,
+    deps = CHECK_DEPS,
+)
+
+sh_test(
+    name = "foreign_stack_test",
+    srcs = ["foreign_stack_test.sh"],
+    args = [
+        "$(rootpath foreign_stack_evidence.sh)",
+        "$(rootpath :foreign_stack_run)",
+        "$(rootpath :foreign_stack_broken_run)",
+        "$(rootpath //tools/piac)",
+        "$(rootpath //tools/pia-cert)",
+        "$(rootpath Inputs/foreign_stack.pia)",
+        "$(rootpath Inputs/foreign_stack.c)",
+        "$(rootpath :foreign_stack.evidence)",
+        "$(rootpaths :foreign_stack)",
+        "--",
+    ] + ["$(rootpath :check_interfaces_%s)" % dep.split(":")[1] for dep in CHECK_DEPS],
+    data = [
+        "Inputs/foreign_stack.c",
+        "Inputs/foreign_stack.pia",
+        "foreign_stack_evidence.sh",
+        ":foreign_stack",
+        ":foreign_stack.evidence",
+        ":foreign_stack_broken_run",
+        ":foreign_stack_run",
+        "//tools/pia-cert",
+        "//tools/piac",
+    ] + [":check_interfaces_" + dep.split(":")[1] for dep in CHECK_DEPS],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Properties of functions that take containers, which the harness builds
 # from drawn entries (ADR 0101, section 2), some broken on purpose, so a
 # binary that check_containers_test reads.
@@ -2942,6 +3036,29 @@ cc_test(
     srcs = [
         "coro_switch_run_test.c",
         ":coro_switch_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# ADR 0119: coroutines made through Pia.Coro's interface, checked by
+# coro_run_test.c against the same values made by a loop.
+pia_library(
+    name = "coro_run",
+    src = "Inputs/coro_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:coro",
+        "//lib/Pia/Coro:stack",
+        "//lib/Pia/Coro:step",
+        "//lib/Pia/Mem:alloc",
+    ],
+)
+
+cc_test(
+    name = "coro_run_test",
+    srcs = [
+        "coro_run_test.c",
+        ":coro_run",
     ],
     target_compatible_with = PIA_TARGETS,
 )

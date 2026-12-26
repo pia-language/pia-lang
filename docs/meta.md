@@ -794,7 +794,7 @@ stack.pia:44:7: failed: the walk 'Stack_walk' does not hold at steps = [Stack_pu
 
 **Machines.** When `T` is a [`machine`](theories.md), the walk also plans rows from the axioms: first the fewest walks that make every transition the operations can, then the ones that make every pair of transitions in a row. A failing one is reported as `planned row 1 of the walk`. What they cannot reach is a note: `the planned rows of the walk over 'Conn' make 5 of the machine's 6 transitions, and 7 of the 7 pairs of those`. A walk whose maker takes arguments has no planned rows.
 
-`G.walk_with T ops abs opts` takes the options of `G.check_with`, and `G.closing finish`, which ends the state after each walk: a `@linear` state needs one. An operation that no walk ever called is reported with the warning `walk_misses`. `tests/std/Inputs/walk.pia` has a walk of each kind, and case files keep a walk's row like any other.
+`G.walk_with T ops abs opts` takes the options of `G.check_with`, and `G.closing finish`, which ends the state after each walk: a `@linear` state needs one. Two operations may share a name, such as a push that fails when the stack is full beside one that requires room. An operation that no walk ever called is reported with the warning `walk_misses`. When the type says that it `@refines` the theory, `--trust-report` and `--evidence=FILE` say which of its functions the walks tested ([verifier.md](verifier.md#spec-functions-and-lemmas)). `tests/std/Inputs/walk.pia` has a walk of each kind, and case files keep a walk's row like any other.
 
 ### Theories and concepts
 

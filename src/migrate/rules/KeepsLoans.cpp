@@ -9,6 +9,8 @@
 // does, so the rule adds `@keeps` there. That keeps the
 // old meaning where the callee only writes in place, and piac then rejects
 // the callee that does not, which is where the old program was unsound.
+// A function whose every call must end the loans of the one before, as a
+// coroutine's `next` must, says so with `@allow(keeps_loans)`.
 
 #include <set>
 #include <string>
@@ -48,6 +50,19 @@ void lenders(const Node &n, std::set<std::string> &out) {
     lenders(*k, out);
 }
 
+// Whether the definition `item` says `@allow(keeps_loans)`.
+bool endsLoans(const Node &item) {
+  if (item.kind != NodeKind::LetItem || item.kids.size() < 2 ||
+      item.kids[1]->kind != NodeKind::RetAnnot || item.kids[1]->kids.size() < 2)
+    return false;
+  for (const NodePtr &a : item.kids[1]->kids[1]->kids)
+    if (a->text == "allow")
+      for (const NodePtr &k : a->kids)
+        if (k->text == "keeps_loans")
+          return true;
+  return false;
+}
+
 // The offset of the parameter's name in `source`, searching forward from
 // its node, which starts at the `(` or the name.
 size_t nameAt(std::string_view source, size_t from, const std::string &name) {
@@ -74,13 +89,19 @@ void report(const Rule &rule, const std::string &fn, const std::string &param,
 
 void find(const Rule &rule, const Node &program, std::string_view source,
           std::vector<syntax::Lint> &out) {
+  // The interface's declaration takes no attribute, so the definition's
+  // speaks for both.
+  std::set<std::string> ends;
+  for (const NodePtr &item : program.kids)
+    if (endsLoans(*item))
+      ends.insert(item->text);
   for (const NodePtr &item : program.kids) {
     // `let alloc : (m : inout mutable bump) -> borrowed(m) [u8]` in an
     // interface.
     if (item->kind == NodeKind::Interface) {
       for (const NodePtr &k : item->kids) {
         if (k->kind != NodeKind::SigVal || k->kids.empty() ||
-            k->kids[0]->kids.size() < 2)
+            k->kids[0]->kids.size() < 2 || ends.count(k->text))
           continue;
         const Node *cur = k->kids[0]->kids[1].get();
         std::vector<const Node *> doms;
@@ -101,7 +122,7 @@ void find(const Rule &rule, const Node &program, std::string_view source,
     }
     if (item->kind != NodeKind::LetItem || item->kids.size() < 2 ||
         item->kids[0]->kind != NodeKind::Params ||
-        item->kids[1]->kind != NodeKind::RetAnnot)
+        item->kids[1]->kind != NodeKind::RetAnnot || endsLoans(*item))
       continue;
     // The result, or another parameter, as `(v : borrowed(m) inout mutable
     // vec)`, may borrow from it.

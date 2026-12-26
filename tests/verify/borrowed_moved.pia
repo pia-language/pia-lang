@@ -1,0 +1,54 @@
+(* `: borrowed(v)` of a parameter taken by move (#1799): v ends in the call,
+   and the result borrows what v borrowed. The function may keep the loan
+   where its type does not show it, as a coroutine does on its own stack.
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+let held = let (r : region) => type { at : borrowed(r) [u64]; tag : u8 } where len at = 4
+
+let token = type { n : u8 }
+
+let keep (t : type) (v : moved t) : borrowed(v) result token u8 = Ok { n = 1 }
+
+let use (w : borrowed token) : u8 = w.n
+
+(* What it borrows can be written once the result is used no more. *)
+let after (n : u64) : u8
+= let xs : mutable [u64; 4] = [n; n; n; n] in
+  match keep { at = xs; tag = 0 } with
+  | Ok w ->
+    let y = use w in
+    xs.[0] <- 7;
+    y
+  | Err _ -> 0
+
+(* A loop that does not name the result is no use of it, wherever the result
+   was bound. *)
+let looped (n : u64) : u8
+= let xs : mutable [u64; 4] = [n; n; n; n] in
+  match keep { at = xs; tag = 0 } with
+  | Ok w ->
+    let y = use w in
+    for i in 0 .. 4 do xs.[i] <- 7 done;
+    y
+  | Err _ -> 0
+
+(* Reading it is always fine. *)
+let read (n : u64) : u64
+= let xs : [u64; 4] = [n; n; n; n] in
+  match keep { at = xs; tag = 0 } with
+  | Ok w -> let y = xs.[1] in if use w = 1 then y else 0
+  | Err _ -> 0
+
+(* A value that borrows nothing lends nothing: the result may leave. *)
+let free (n : u64) : result token u8 = keep n
+
+let lambda (n : u64) : result token u8
+= let f = let [n] (x : u64) : u64 => x ^ n in
+  keep f
+
+let main () : i32 = 0
+
+(*
+// CHECK: 0 failed, 0 skipped
+*)

@@ -8,6 +8,7 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "Coro.pia",
     "Exec.pia",
     "Fn.pia",
     "Gpu.pia",
@@ -21,6 +22,23 @@ exports_files([
     "Time.pia",
     "Wrap.pia",
 ])
+
+# Pia.Coro (ADR 0119): coroutines on proved stacks of their own.
+# tests/std/coro.pia checks its goals, coro_errors.pia what it refuses, and
+# coro_run_test.c runs coroutines made through its interface.
+pia_library(
+    name = "coro",
+    src = "Coro.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Coro:step",
+        "//lib/Pia/Coro:switch",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+    ],
+)
 
 pia_library(
     name = "fn",

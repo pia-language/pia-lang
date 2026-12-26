@@ -98,6 +98,39 @@ bool readRefines(std::istringstream &words, const std::string &type,
   return true;
 }
 
+// The rest of a `tested <what> <name> ...` line, whose first three words are
+// already read.
+bool readTested(std::istringstream &words, const std::string &what,
+                const std::string &name, Certificate &c) {
+  if (!c.tested)
+    c.tested.emplace();
+  Tested &t = *c.tested;
+  std::string extra;
+  if (what == "walk") {
+    Tested::Walk w;
+    w.operation = name;
+    words >> w.function >> w.runs >> w.seed;
+    t.walks.push_back(w);
+    return words && w.runs > 0 && !(words >> extra);
+  }
+  if (what == "law") {
+    unsigned long long n = 0;
+    words >> n;
+    t.laws.emplace_back(name, n);
+    return words && n > 0 && !(words >> extra);
+  }
+  if (what == "by") {
+    t.prover = name;
+    words >> t.target;
+    return !t.target.empty() && !(words >> extra);
+  }
+  // A file's name may hold spaces, so it is the rest of the line.
+  std::string file;
+  std::getline(words >> std::ws, file);
+  t.linked.push_back({file, name});
+  return what == "with" && name.size() == 64 && !file.empty();
+}
+
 // The parts of `list`, separated by `; `, or none for `-`.
 std::vector<std::string> splitList(llvm::StringRef list) {
   std::vector<std::string> out;
@@ -231,6 +264,16 @@ std::string encode(const Certificate &c) {
   for (const Refines &r : c.refines)
     body += cat("refines ", r.type, " ", r.sort, " ", r.operation, " ",
                 r.function.empty() ? "-" : r.function, " ", r.by, "\n");
+  if (c.tested) {
+    for (const Tested::Walk &w : c.tested->walks)
+      body += cat("tested walk ", w.operation, " ", w.function, " ", w.runs,
+                  " ", w.seed, "\n");
+    for (const auto &[axiom, n] : c.tested->laws)
+      body += cat("tested law ", axiom, " ", n, "\n");
+    body += cat("tested by ", c.tested->prover, " ", c.tested->target, "\n");
+    for (const Interface &f : c.tested->linked)
+      body += cat("tested with ", f.hash, " ", f.name, "\n");
+  }
   if (!c.optimiseFrom.empty())
     body += cat("optimise-from ", c.optimiseFrom, "\n");
   for (const TrustedFact &f : c.trustedFacts)
@@ -356,6 +399,9 @@ std::optional<Certificate> decode(std::string_view bytes, std::string &error) {
       continue;
     } else if (kind == "refines" && format >= 9 &&
                readRefines(words, name, hash, c)) {
+      continue;
+    } else if (kind == "tested" && format >= 10 &&
+               readTested(words, name, hash, c)) {
       continue;
     } else if (kind == "pinned" && format >= 8 && !hash.empty() &&
                !c.lean.empty() && c.lean.back().name == name) {
