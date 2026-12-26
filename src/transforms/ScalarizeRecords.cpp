@@ -1376,15 +1376,16 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
     return mlir::failure();
   pruneFieldCopies(module);
 
-  for (auto &[f, loops] : loopLengths) {
+  for (LoopLengths &loops : loopLengths) {
     size_t k = 0;
-    eachLoop(f, [&](mlir::Operation *op, mlir::TypeRange, mlir::TypeRange) {
-      auto [in, out] = loops[k++];
-      if (in)
-        op->setAttr("pia.carried_lengths", in);
-      if (out)
-        op->setAttr("pia.result_lengths", out);
-    });
+    eachLoop(loops.first,
+             [&](mlir::Operation *op, mlir::TypeRange, mlir::TypeRange) {
+               const auto &lengths = loops.second[k++];
+               if (lengths.first)
+                 op->setAttr("pia.carried_lengths", lengths.first);
+               if (lengths.second)
+                 op->setAttr("pia.result_lengths", lengths.second);
+             });
   }
 
   for (auto &p : params)
