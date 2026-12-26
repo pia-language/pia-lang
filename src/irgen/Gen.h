@@ -2577,6 +2577,13 @@ private:
 
   bool dropOverwritten(const BindingPtr &b, const Node &place, Type t);
 
+  Value holdsNoLinear(Location l, Value v, Type t);
+
+  bool noLinearLeft(const BindingPtr &b, const Node &place, Value v, Type t,
+                    std::vector<std::string> &path, Value &claim);
+
+  bool linearOverwritten(const BindingPtr &b, const Node &place, Type t);
+
   R dropPlace(const Node &call);
 
   R genDrop(const Node &n);
