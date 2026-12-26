@@ -1,0 +1,80 @@
+(* A spawned task runs beside its spawner, so nobody writes what it borrows
+   until the handle is consumed (#75, #78): not by name, in a call, through
+   another view, or in a spread.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Task.Tasks { pause, run, spawn, join, task }
+let first_of (xs : borrowed [u8]) : u8 @suspends
+  requires len xs > 0
+  ensures result = xs.[0]
+= let x = xs.[0] in wait pause; x
+let fill (xs : out mutable [u8]) : unit = for i in 0 .. len xs do xs.[i] <- 0 done
+
+let direct () : u8 @suspends
+= let xs : mutable [u8; 4] = [1; 2; 3; 4] in
+  match spawn (first_of xs) with
+  | Err f -> run f
+  | Ok h -> xs.[0] <- 9; wait (join h)
+let by_call () : u8 @suspends
+= let xs : mutable [u8; 4] = [1; 2; 3; 4] in
+  match spawn (first_of xs) with
+  | Err f -> run f
+  | Ok h -> fill xs; wait (join h)
+let by_view () : u8 @suspends
+= let xs : mutable [u8; 4] = [1; 2; 3; 4] in
+  let ys : mutable [u8] = xs.[0 .. 2] in
+  match spawn (first_of xs) with
+  | Err f -> run f
+  | Ok h -> ys.[0] <- 9; wait (join h)
+let of_view () : u8 @suspends
+= let xs : mutable [u8; 4] = [1; 2; 3; 4] in
+  let ys : mutable [u8] = xs.[0 .. 2] in
+  match spawn (first_of ys) with
+  | Err f -> run f
+  | Ok h -> xs.[0] <- 9; wait (join h)
+let whole () : u8 @suspends
+= let xs : mutable [u8; 4] = [1; 2; 3; 4] in
+  match spawn (first_of xs) with
+  | Err f -> run f
+  | Ok h -> xs <- [4; 3; 2; 1]; wait (join h)
+let spread_it () : u8 @suspends
+= let xs : mutable [u8; 4] = [1; 2; 3; 4] in
+  match spawn (first_of xs) with
+  | Err f -> run f
+  | Ok h -> spread i in 0 .. 4 do xs.[i] <- 9 done; wait (join h)
+let unmatched () : u8 @suspends
+= let xs : mutable [u8; 4] = [1; 2; 3; 4] in
+  let r = spawn (first_of xs) in
+  xs.[0] <- 9;
+  match r with
+  | Err f -> run f
+  | Ok h -> wait (join h)
+let after () : u8 @suspends
+= let xs : mutable [u8; 4] = [1; 2; 3; 4] in
+  xs.[1] <- 3;
+  match spawn (first_of xs) with
+  | Err f -> xs.[1] <- 5; run f
+  | Ok h -> let a = wait (join h) in xs.[0] <- 9; a
+
+
+(*
+// CHECK: task_loans.pia:27:13: error: 'xs' is lent to 'h', so nobody writes it until 'h' is consumed: a task that reads it runs beside this one
+// CHECK: task_loans.pia:32:18: error: 'xs' is lent to 'h', so it cannot be passed to 'xs', which makes it anew, here; 'h' is used later, at 32:33, and a borrow lasts until its last use
+// CHECK: task_loans.pia:36:25: error: 'xs' is lent to 'ys', which may write it, so it cannot also lend the result of 'first_of'task' here, since the two may overlap; 'ys' is used later, at 38:13, and a borrow lasts until its last use
+// CHECK: task_loans.pia:44:13: error: 'xs' is lent to 'h', so nobody writes it until 'h' is consumed: a task that reads it runs beside this one
+// CHECK: task_loans.pia:49:13: error: 'xs' is lent to 'h', so nobody writes it until 'h' is consumed: a task that reads it runs beside this one
+// CHECK: task_loans.pia:54:35: error: 'xs' is lent to 'h', so nobody writes it until 'h' is consumed: a task that reads it runs beside this one
+// CHECK: task_loans.pia:58:3: error: 'xs' is lent to 'r', so nobody writes it until 'r' is consumed: a task that reads it runs beside this one
+// CHECK: task_loans.pia:66:14: error: 'xs' is lent to 'f', so nobody writes it until 'f' is consumed: a task that reads it runs beside this one
+// CHECK-NOT: error:
+*)

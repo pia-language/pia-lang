@@ -147,6 +147,8 @@ filegroup(
         "//lib/Pia:par",
         "//lib/Pia:range",
         "//lib/Pia:scalar",
+        "//lib/Pia:task",
+        "//lib/Pia/Task:queue",
         "//lib/Pia:wrap",
         "//lib/Pia:coro",
         "//lib/Pia/Coro:memory",
@@ -210,6 +212,8 @@ lit_tests(
         "//lib/Pia:Time.pia",
         "//lib/Pia:Par.pia",
         "//lib/Pia:Exec.pia",
+        "//lib/Pia:Task.pia",
+        "//lib/Pia/Task:Queue.pia",
         "//lib/Pia/Test:Arb.pia",
         "//lib/Pia/Test:Gen.pia",
         "//lib/Pia/Theory:Assoc.pia",
@@ -450,6 +454,43 @@ sh_test(
     srcs = ["order_run_test.sh"],
     args = ["$(rootpath :order_run)"],
     data = [":order_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_run.pia: functions that wait on each other, run as tasks with
+# Pia.Task's `run` (#78), and what they return.
+pia_binary(
+    name = "task_run",
+    src = "Inputs/task_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:task"],
+)
+
+sh_test(
+    name = "task_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_run)"],
+    data = [":task_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_spawn_run.pia: tasks that spawn and join others, on the queue
+# of one thread (#78).
+pia_binary(
+    name = "task_spawn_run",
+    src = "Inputs/task_spawn_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+sh_test(
+    name = "task_spawn_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_spawn_run)"],
+    data = [":task_spawn_run"],
     target_compatible_with = PIA_TARGETS,
 )
 
@@ -1023,6 +1064,7 @@ cc_test(
             test + "_test.c",
             ":simd_" + name + suffix + "_obj",
             "//lib/Pia:simd",
+        "//lib/Pia:task",
         ],
         copts = ["-ffp-contract=off"] + (["-DPIA_BODY"] if suffix else []),
         linkopts = ["-lm"],
@@ -3024,6 +3066,41 @@ sh_test(
     srcs = ["test_gen_laws_foreign_cases_test.sh"],
     args = ["$(rootpath :test_gen_laws_foreign_cases)"],
     data = [":test_gen_laws_foreign_cases"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_heap.pia: a task that holds heap memory while it waits, and
+# another module's task that does (#78).
+pia_library(
+    name = "task_kept",
+    src = "Inputs/task_kept.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+    ],
+)
+
+pia_binary(
+    name = "task_heap",
+    src = "Inputs/task_heap.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":task_kept",
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+    ],
+)
+
+sh_test(
+    name = "task_heap_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_heap)"],
+    data = [":task_heap"],
     target_compatible_with = PIA_TARGETS,
 )
 

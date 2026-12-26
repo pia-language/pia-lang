@@ -1,0 +1,11 @@
+(* A theory whose member takes an `h` (../theory_names.pia). *)
+module Demo.Heaps : Sizes
+
+interface Sizes = sig
+  let theory Heaps
+end
+
+let theory Heaps = sig
+  let sort heap
+  let spec size : (h : heap) -> u64
+end

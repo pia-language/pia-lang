@@ -21,6 +21,6 @@ let renumber (r : region) (b : moved Pia.Mem.Pool.lease u8 r) : Pia.Mem.Pool.lea
   c
 
 (*
-// CHECK: lease_forged.pia:16:{{[0-9]+}}: error: Pia.Mem.Pool.lease is sealed: only Pia.Mem.Pool, Pia.Mem.Slab, Pia.Mem.Heap and Pia.Mem.SparseHash can make one or replace its fields, so it cannot be built here; use the functions Pia.Mem.Pool exports
-// CHECK: lease_forged.pia:20:3: error: Pia.Mem.Pool.lease is sealed: only Pia.Mem.Pool, Pia.Mem.Slab, Pia.Mem.Heap and Pia.Mem.SparseHash can make one or replace its fields, so it cannot be changed here; use the functions Pia.Mem.Pool exports
+// CHECK: lease_forged.pia:16:{{[0-9]+}}: error: Pia.Mem.Pool.lease is sealed: only Pia.Mem.Pool, Pia.Mem.Slab, Pia.Mem.Heap, Pia.Mem.SparseHash and Pia.Task can make one or replace its fields, so it cannot be built here; use the functions Pia.Mem.Pool exports
+// CHECK: lease_forged.pia:20:3: error: Pia.Mem.Pool.lease is sealed: only Pia.Mem.Pool, Pia.Mem.Slab, Pia.Mem.Heap, Pia.Mem.SparseHash and Pia.Task can make one or replace its fields, so it cannot be changed here; use the functions Pia.Mem.Pool exports
 *)

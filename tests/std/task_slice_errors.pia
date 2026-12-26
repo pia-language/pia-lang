@@ -1,0 +1,42 @@
+(* A task's frame may move while it is stopped, so it cannot keep a slice of
+   an array that it holds itself (#77). One lent to it, or taken again after
+   the stop, is fine.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Task.Tasks { pause, run }
+
+let inside (a : u8) : u8 @suspends
+= let xs : mutable [u8; 2] = [a; 1] in
+  (* CHECK: task_slice_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: a task's frame cannot keep a slice of an array that it holds itself across a 'wait': the frame may move while the task is stopped; take the slice again after the 'wait'
+  *)
+  let y = xs.[0 .. 1] in
+  wait pause;
+  y.[0]
+
+let again (a : u8) : u8 @suspends
+= let xs : mutable [u8; 2] = [a; 1] in
+  let y = xs.[0 .. 1] in
+  let b = y.[0] in
+  wait pause;
+  let z = xs.[0 .. 1] in
+  if z.[0] > b then b else 1
+
+let lent (xs : borrowed [u8]) : u8 @suspends
+  requires len xs > 1
+= let y = xs.[0 .. 1] in
+  wait pause;
+  y.[0]
+
+let f () : u8 = run (inside 3)
+let g () : u8 = run (again 3)
+let h (xs : borrowed [u8]) : u8 requires len xs > 1 = run (lent xs)

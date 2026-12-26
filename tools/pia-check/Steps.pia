@@ -1,0 +1,243 @@
+(* Pia.Check.Steps: the facts that a function's own steps give the goals
+   after them (ADR 0122, amendment 1), by two rules that read no contract.
+
+   A name: piac gives a value that one goal's query reads a constant of its
+   own, and says what it is. Such a fact can be met whatever is true when the
+   term it is said to be reads no constant of that kind, and when each fact
+   before it reads none either or gives another one its value.
+
+   A repeat: a goal was proved, and a fact after it says what the goal asked
+   for. It holds when what that goal assumes, but for names and facts that
+   need no word of piac, is among the facts before it.
+
+   tests/lean/CallFacts.lean proves both rules. *)
+module Pia.Check.Steps : Steps
+
+import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, logical }
+import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
+import Pia.Check.Calls.Calls { work, arg_kept, term_kept, kept, fn_ok, refutes, is_refuted }
+
+interface Steps = sig
+  (** The term t says what the constant k, of one goal's query, is, by a term
+      that reads no such constant. *)
+  let spec gives : (class : [u8]) -> (l : logic) -> (w : work) -> (tb : u32) -> (t : u32) -> (k : u32) -> bool
+  (** The term t reads no constant of one goal's query, or gives one that is
+      not k its value; and so does each fact that ends at y. *)
+  let spec settled : (class : [u8]) -> (l : logic) -> (w : work) -> (tb : u32) -> (t : u32) -> (k : u32) -> bool
+  let spec unread : (class : [u8]) -> (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (k : u32) -> (y : u32) -> bool
+  (** Fact x of function f gives a constant its value, and no fact before it
+      reads that one. *)
+  let spec named : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (x : usize) -> bool
+  (** The facts that end at y are marked in `plain`, or read no constant of
+      one goal's query and are among those that end at z. *)
+  let spec covered : (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (y : u32) -> (z : u32) -> bool
+  (** Fact x of function f says what a goal of the operation it is from asked
+      for, which was proved from the facts before x. *)
+  let spec repeated : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (x : usize) -> bool
+  (** The rules, in the function that x is a fact of. *)
+  let spec name_ok : (c : core) -> (l : logic) -> (w : work) -> (x : usize) -> bool
+  let spec repeat_ok : (c : core) -> (l : logic) -> (w : work) -> (x : usize) -> bool
+  (** Marks in `good`, beside those marked there, the facts that give a name. *)
+  let names : (c : core) -> (l : logic) -> (w : work) -> (good : inout mutable [u8]) -> unit
+    requires len good = len l.before
+    ensures len good = len l.before
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || name_ok c l w x
+  (** Marks in `good` the facts that repeat what was proved. *)
+  let repeats : (c : core) -> (l : logic) -> (w : work) -> (good : inout mutable [u8]) -> unit
+    requires len good = len l.before
+    ensures len good = len l.before
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> repeat_ok c l w x
+end
+
+let spec gives (class : [u8]) (l : logic) (w : work) (tb : u32) (t : u32) (k : u32) : bool @opaque
+= means class l.top (tb + t) = 27 && takes l (tb + t) 2 && arg_of l (tb + t) 0 = k &&
+  means class l.top (tb + k) = 26 && flag w.clear (tb + arg_of l (tb + t) 1) <> 0
+
+let spec settled (class : [u8]) (l : logic) (w : work) (tb : u32) (t : u32) (k : u32) : bool @opaque
+= flag w.clear (tb + t) <> 0 || gives class l w tb t (arg_of l (tb + t) 0) && arg_of l (tb + t) 0 <> k
+
+let rec spec unread (class : [u8]) (l : logic) (w : work) (tb : u32) (xb : u32) (k : u32) (y : u32) : bool @opaque
+  decreases y
+= y = 0 ||
+  (settled class l w tb (get l.term (xb + y - 1)) k &&
+   get l.before (xb + y - 1) < y && unread class l w tb xb k (get l.before (xb + y - 1)))
+
+let spec named (c : core) (l : logic) (w : work) (f : usize) (x : usize) : bool @opaque
+= let k = arg_of l (start l.tend f + get l.term x) 0 in
+  gives c.class l w (start l.tend f) (get l.term x) k &&
+  unread c.class l w (start l.tend f) (start l.xend f) k (get l.before x)
+
+let rec spec covered (l : logic) (w : work) (tb : u32) (xb : u32) (y : u32) (z : u32) : bool @opaque
+  decreases int y + z
+= y = 0 ||
+  get l.before (xb + y - 1) < y &&
+  (if flag w.plain (xb + y - 1) <> 0 then covered l w tb xb (get l.before (xb + y - 1)) z
+   else
+     z <> 0 && flag w.clear (tb + get l.term (xb + y - 1)) <> 0 && get l.before (xb + z - 1) < z &&
+     (if get l.term (xb + y - 1) = get l.term (xb + z - 1)
+      then covered l w tb xb (get l.before (xb + y - 1)) (get l.before (xb + z - 1))
+      else covered l w tb xb y (get l.before (xb + z - 1))))
+
+let spec repeated (c : core) (l : logic) (w : work) (f : usize) (x : usize) : bool @opaque
+= let i = get l.from x in
+  if i = 0 then false
+  else (let o : usize = start c.fend f + i - 1 in
+   o < get c.fend f && flag w.clear (start l.tend f + get l.term x) <> 0 &&
+   (exists (g in start c.oend o .. get c.oend o).
+      get c.status g = 0 && get l.asks g <> 0 &&
+      refutes c.class l (start l.tend f) (get l.asks g - 1) (get l.term x) &&
+      covered l w (start l.tend f) (start l.xend f) (get l.facts g) (get l.before x)))
+
+let spec name_ok (c : core) (l : logic) (w : work) (x : usize) : bool @opaque
+= exists (f in 0 .. len c.fname). start l.xend f <= x && x < get l.xend f && kept c l w f && named c l w f x
+
+let spec repeat_ok (c : core) (l : logic) (w : work) (x : usize) : bool @opaque
+= exists (f in 0 .. len c.fname). start l.xend f <= x && x < get l.xend f && kept c l w f && repeated c l w f x
+
+let does_give (class : [u8]) (l : logic) (w : work) (tb : u32) (t : u32) (k : u32) : bool
+  ensures result = gives class l w tb t k
+with gives
+= let base : usize = tb in
+  let a = base + t in
+  if meaning class l.top a = 27 && is_takes l a 2 && nth_arg l a 0 = k && meaning class l.top (base + k) = 26
+  then mark w.clear (base + nth_arg l a 1) <> 0
+  else false
+
+let is_settled (class : [u8]) (l : logic) (w : work) (tb : u32) (t : u32) (k : u32) : bool
+  ensures result = settled class l w tb t k
+with settled
+= let base : usize = tb in
+  if mark w.clear (base + t) <> 0 then true
+  else (
+    let k' = nth_arg l (base + t) 0 in
+    k' <> k && does_give class l w tb t k')
+
+let is_unread (class : [u8]) (l : logic) (w : work) (tb : u32) (xb : u32) (k : u32) (last : u32) : bool
+  ensures result ==> unread class l w tb xb k last
+with unread
+= let y : mutable u32 = last in
+  let ok : mutable bool = true in
+  let base : usize = xb in
+  while ok && y <> 0
+    invariant ok ==> (unread class l w tb xb k y ==> unread class l w tb xb k last)
+    decreases y + (if ok then 1 else 0)
+  do
+    let at = base + y - 1 in
+    let b = row l.before at in
+    if b < y && is_settled class l w tb (row l.term at) k then y <- b else ok <- false
+  done;
+  ok
+
+let is_named (c : core) (l : logic) (w : work) (f : usize) (x : usize) : bool
+  ensures result ==> named c l w f x
+with named
+= let tb = from_row l.tend f in
+  let base : usize = tb in
+  let t = row l.term x in
+  let k = nth_arg l (base + t) 0 in
+  does_give c.class l w tb t k && is_unread c.class l w tb (from_row l.xend f) k (row l.before x)
+
+let is_covered (l : logic) (w : work) (tb : u32) (xb : u32) (last : u32) (last' : u32) : bool
+  ensures result ==> covered l w tb xb last last'
+with covered
+= let y : mutable u32 = last in
+  let z : mutable u32 = last' in
+  let ok : mutable bool = true in
+  let base : usize = xb in
+  let base' : usize = tb in
+  while ok && y <> 0
+    invariant ok ==> (covered l w tb xb y z ==> covered l w tb xb last last')
+    decreases int y + z + (if ok then 1 else 0)
+  do
+    let at = base + y - 1 in
+    let b = row l.before at in
+    let t = row l.term at in
+    let fine = mark w.plain at <> 0 in
+    let stuck = z = 0 || mark w.clear (base' + t) = 0 in
+    if b >= y then ok <- false
+    else if fine then y <- b
+    else if stuck then ok <- false
+    else (
+      let at' = base + z - 1 in
+      let b' = row l.before at' in
+      if b' >= z then ok <- false
+      else (
+        (if t = row l.term at' then y <- b else ());
+        z <- b'))
+  done;
+  ok
+
+let is_repeated (c : core) (l : logic) (w : work) (f : usize) (x : usize) : bool
+  ensures result ==> repeated c l w f x
+with repeated
+= let i = row l.from x in
+  if i = 0 then false
+  else (
+    let lo : usize = from_row c.fend f in
+    let o = lo + i - 1 in
+    let tb = from_row l.tend f in
+    let base : usize = tb in
+    let xb = from_row l.xend f in
+    let t = row l.term x in
+    if o >= row c.fend f || mark w.clear (base + t) = 0 then false
+    else (
+      let ok : mutable bool = false in
+      for g in from_row c.oend o .. row c.oend o
+        invariant ok ==> (exists (h in start c.oend o .. get c.oend o).
+          get c.status h = 0 && get l.asks h <> 0 &&
+          refutes c.class l (start l.tend f) (get l.asks h - 1) (get l.term x) &&
+          covered l w (start l.tend f) (start l.xend f) (get l.facts h) (get l.before x))
+      do
+        if ok then ()
+        else (
+          let a = row l.asks g in
+          if row c.status g = 0 && a <> 0 && is_refuted c.class l tb (a - 1) t &&
+             is_covered l w tb xb (row l.facts g) (row l.before x)
+          then ok <- true else ())
+      done;
+      ok))
+
+let lemma names_it (c : core) (l : logic) (w : work) (f : usize) (x : usize) : unit
+  requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l w f && named c l w f x
+  ensures name_ok c l w x
+with name_ok
+= ()
+
+let lemma repeats_it (c : core) (l : logic) (w : work) (f : usize) (x : usize) : unit
+  requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l w f && repeated c l w f x
+  ensures repeat_ok c l w x
+with repeat_ok
+= ()
+
+let names (c : core) (l : logic) (w : work) (good : inout mutable [u8]) : unit
+= for f in 0 .. len c.fname
+    invariant len good = len l.before
+    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || name_ok c l w x
+  do
+    if fn_ok c l w f then
+      for x in from_row l.xend f .. row l.xend f
+        invariant len good = len l.before
+        invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || name_ok c l w y
+      do
+        if x < len good && is_named c l w f x then (names_it c l w f x; good.[x] <- 1) else ()
+      done
+    else ()
+  done
+
+let repeats (c : core) (l : logic) (w : work) (good : inout mutable [u8]) : unit
+= for x in 0 .. len good
+    invariant len good = len l.before && (forall (y in 0 .. x). good.[y] = 0)
+  do good.[x] <- 0 done;
+  for f in 0 .. len c.fname
+    invariant len good = len l.before
+    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> repeat_ok c l w x
+  do
+    if fn_ok c l w f then
+      for x in from_row l.xend f .. row l.xend f
+        invariant len good = len l.before
+        invariant forall (y in 0 .. len good). good.[y] <> 0 ==> repeat_ok c l w y
+      do
+        if x < len good && is_repeated c l w f x then (repeats_it c l w f x; good.[x] <- 1) else ()
+      done
+    else ()
+  done

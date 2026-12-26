@@ -1,0 +1,33 @@
+(* An array that a function holds itself is in its frame, which may move while
+   it is stopped. So it lends the array to a task it runs to the end, or
+   waits on itself, and not to one it spawns, even through another call (#78).
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Task.Tasks { pause, run, spawn, join, task }
+let first_of (xs : borrowed [u8]) : u8 @suspends
+= wait pause; if len xs > 0 then xs.[0] else 0
+let run_own (n : u8) : u8 @suspends
+= let xs : mutable [u8; 4] = [n; 2; 3; 4] in
+  let a = run (first_of xs) in wait pause; a
+let part (ys : borrowed [u8]) : u8 @suspends
+= match spawn (first_of ys) with
+  | Err f -> run f
+  | Ok h -> wait (join h)
+let own (n : u8) : u8 @suspends
+= let xs : mutable [u8; 4] = [n; 2; 3; 4] in
+  wait (part xs)
+let main () : i32 = let a = run (own 1) in let b = run (run_own 2) in a + b
+
+(* CHECK: task_own_array.pia:26:1: error: a spawned task cannot borrow an array that the function that spawns it holds itself: the array is in a frame that may move while that function waits; borrow one from the caller, or one on the heap
+// CHECK-NOT: error:
+*)

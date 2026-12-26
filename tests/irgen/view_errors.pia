@@ -2,7 +2,7 @@
 // RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
 *)
 
-(* CHECK: view_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'unsafe view' needs its slice type from the context, a slice of integers, as in 'let mem : [u8] = unsafe view addr n'
+(* CHECK: view_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'unsafe view' needs its slice type from the context, a slice of elements with a layout in bytes, as in 'let mem : [u8] = unsafe view addr n'
 *)
 let untyped (addr : usize) : u8 = let mem = unsafe view addr 4 in mem.[0]
 

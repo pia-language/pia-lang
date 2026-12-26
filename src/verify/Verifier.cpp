@@ -757,7 +757,9 @@ public:
 
   // Asserts the function's contract as stepCall reads it at a call, over
   // constants for the parameters, the results and what the call leaves in
-  // the buffers it writes, each clause marked `requires` or `ensures`
+  // the buffers it writes, each clause marked `requires` or `ensures`, or
+  // `always` where a call's facts say it on any path: the range of a result,
+  // and that a function in a specification gives the value it means there
   // (--core-file). A precondition with no term is stated as `false`, which
   // no call meets; a postcondition with none is one no call assumes.
   void runContract() {
@@ -801,24 +803,47 @@ public:
                                               : heldOf(a));
       }
     }
+    // What a call makes for a result, with its range.
+    auto scalar = [&](Type t) {
+      std::optional<Value> v = havoc(t);
+      if (!v)
+        return Value();
+      made_.push_back(*v);
+      if (auto it = mlir::dyn_cast<IntType>(t))
+        state(inRange(*v, it), "always");
+      else if (mlir::isa<mlir::IndexType>(t))
+        state(inRange(*v, indexRange()), "always");
+      return *v;
+    };
     fn_.walk([&](mlir::func::ReturnOp ret) {
+      llvm::SmallVector<Value> given;
       for (Value v : ret.getOperands()) {
-        if (post.values.count(v) || post.arrays.count(v))
-          continue;
-        if (mlir::isa<ArrayType, SliceType>(v.getType())) {
+        if (post.arrays.count(v)) {
+          given.push_back(Value());
+        } else if (post.values.count(v)) {
+          // A parameter's value, or another result's, is a new one at a call.
+          given.push_back(scalar(v.getType()));
+        } else if (mlir::isa<ArrayType, SliceType>(v.getType())) {
+          given.push_back(Value());
           Type sort = sortOf(v.getType());
           if (!sort)
             continue;
           made_.push_back(post.arrays[v] = declare(sort, "", false));
-          if (auto t = mlir::dyn_cast<ArrayType>(v.getType()))
+          if (auto t = mlir::dyn_cast<ArrayType>(v.getType())) {
             post.lengths[v] = bv(APInt(64, t.getLength()));
-          else
+            given.back() = post.arrays[v];
+          } else {
             made_.push_back(post.lengths[v] = declare(bvType(), "", false));
+            state(inRange(post.lengths[v], indexRange()), "always");
+          }
           post.values[v] = bv(0);
-        } else if (auto h = havoc(v.getType())) {
-          made_.push_back(post.values[v] = *h);
+        } else {
+          given.push_back(scalar(v.getType()));
+          if (given.back())
+            post.values[v] = given.back();
         }
       }
+      stateValue(given, pre);
     });
     fn_.walk([&](contract::EnsuresOp e) {
       if (Value p = demand(e.getPredicate(), post))
@@ -9156,6 +9181,27 @@ public:
            });
   }
 
+  // For runContract: that each of `results`, new constants, is what the
+  // function gives for the arguments, as stepCall says of a call in code of
+  // one that a specification may call too.
+  void stateValue(llvm::ArrayRef<Value> results, const Demand &pre) {
+    const bool specified =
+        isSpecFunction(fn_) || definesValue(fn_) || contractOnly(fn_);
+    if (!specified && (!isPureFunction(fn_) || !ensurePureSpecFun(fn_)))
+      return;
+    llvm::SmallVector<Value> flat;
+    if (!specified && !flatSpecArgs(fn_, pre, flat))
+      return;
+    for (auto [k, r] : llvm::enumerate(results)) {
+      Demand args = pre;
+      Value app =
+          specified ? specCall(fn_, k, args) : applySpecFun(fn_, k, flat);
+      if (app && r && app.getType() == r.getType())
+        assertTerm(eq(r, app))
+            ->setAttr("pia.axiom", b_.getStringAttr("always"));
+    }
+  }
+
   // For runMeaning: `fact`, where `pre` holds.
   void stateMeaning(Value pre, Value fact) {
     auto mark = [&](Value p, llvm::StringRef what) {
@@ -11486,8 +11532,9 @@ core::Asked contractTerms(mlir::ModuleOp module, const ModuleScan &scan,
   else
     enc.runContract();
   enc.constantsFirst();
-  // The facts of the calls in a body are theirs to state.
-  return coreTerms(terms, *block, enc, {}, /*markedOnly=*/meaning);
+  // The facts of the calls in a body, and the ranges of the parameters, are
+  // theirs to state.
+  return coreTerms(terms, *block, enc, {}, /*markedOnly=*/true);
 }
 
 } // namespace
@@ -12442,18 +12489,6 @@ static bool provedElsewhere(mlir::func::FuncOp fn) {
 
 // The module as its core file holds it, with its goals' outcomes. `dropped`
 // says which shared proofs did not hold, so that their goals were dropped.
-// Whether a call of `fn` has a precondition to meet or a postcondition to
-// assume.
-static bool statesContract(mlir::func::FuncOp fn) {
-  return fn
-      .walk([](Operation *op) {
-        return mlir::isa<contract::RequiresOp, contract::EnsuresOp>(op)
-                   ? mlir::WalkResult::interrupt()
-                   : mlir::WalkResult::advance();
-      })
-      .wasInterrupted();
-}
-
 static std::vector<core::Function>
 coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
        llvm::ArrayRef<Operation *> opOf,
@@ -12559,12 +12594,13 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       f.contract = contractTerms(module, scan, fn, width, f.terms,
                                  settled == core::Settled::Meaning)
                        .facts;
-      if (f.contract == 0 && settled == core::Settled::Meaning)
+      // Nothing to say of a call.
+      if (f.contract == 0)
         return;
       core::arrange(f);
       out.push_back(std::move(f));
     };
-    if (called.count(key) != 0 && statesContract(fn))
+    if (called.count(key) != 0)
       add(core::Settled::Contract, "contract ");
     add(core::Settled::Meaning, "meaning ");
   }

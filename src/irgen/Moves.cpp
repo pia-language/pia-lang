@@ -360,9 +360,12 @@ void Gen::collectLinear(const Node &program) {
     if (sema::isGenericTypeItem(*item)) {
       const Node &tv = *item->kids[3]->kids.back();
       if (tv.kids.size() >= 2)
-        for (const syntax::NodePtr &a : tv.kids[1]->kids)
+        for (const syntax::NodePtr &a : tv.kids[1]->kids) {
           if (a->text == "linear")
             linearGenerics_.insert(item->text);
+          if (a->text == "concurrent")
+            concurrentGenerics_.insert(item->text);
+        }
       continue;
     }
     if (!sema::isTypeItem(*item))
@@ -374,7 +377,34 @@ void Gen::collectLinear(const Node &program) {
       if (a->text == "linear")
         if (Type t = types_.named(item->text))
           linear_.insert(t.getAsOpaquePointer());
+    for (const syntax::NodePtr &a : tv.kids[1]->kids)
+      if (a->text == "concurrent")
+        if (Type t = types_.named(item->text))
+          concurrent_.insert(t.getAsOpaquePointer());
   }
+}
+
+// Whether a `t` is, or holds, a value of a type marked `@concurrent`: code
+// that reads what it borrows runs beside whoever holds it, so nobody writes
+// that until the value is consumed (#75).
+bool Gen::isConcurrent(Type t, unsigned depth) {
+  if (!t || depth > 8 || (concurrent_.empty() && concurrentGenerics_.empty()))
+    return false;
+  if (concurrent_.count(t.getAsOpaquePointer()))
+    return true;
+  if (Type e = elementType(t))
+    return isConcurrent(e, depth + 1);
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt)
+    return false;
+  llvm::StringRef name = rt.getName();
+  if (size_t lt = name.find('<'); lt != llvm::StringRef::npos)
+    if (concurrentGenerics_.count(name.substr(0, lt).str()))
+      return true;
+  for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+    if (!rt.isSpecField(i) && isConcurrent(f, depth + 1))
+      return true;
+  return false;
 }
 
 void Gen::collectSealed(const Node &program) {

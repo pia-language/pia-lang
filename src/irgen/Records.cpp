@@ -70,6 +70,11 @@ R Gen::emitOneCall(const Node &n, const sema::FuncSig &sig,
   // clause on the function itself does (#1202).
   if (contract_)
     call->setAttr("pia.in_contract", b_.getUnitAttr());
+  // What it is lent stays lent to a task that runs beside this function.
+  else if (llvm::any_of(results, [&](Type t) {
+             return isConcurrent(t) && !isTaskFrame(t);
+           }))
+    call->setAttr("pia.lends_on", b_.getUnitAttr());
   if (llvm::StringRef(n.flags).contains(kWaitedCall)) {
     call->setAttr("pia.waited", b_.getUnitAttr());
     mlir::OpBuilder::InsertionGuard guard(b_);

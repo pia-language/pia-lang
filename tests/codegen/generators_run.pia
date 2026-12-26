@@ -28,6 +28,8 @@ interface Runs @abi(c) = sig
     requires len xs = 64
   let zip_sum : (xs : [u32]) -> (ys : [u32]) -> u32
     requires len xs = len ys && len xs <= 1'000
+  let spec_field : (n : u32) -> u32
+    requires n > 0
   let from_arrays : (n : u32) -> u32
   let arrays_twice : (n : u32) -> u32
 end
@@ -191,6 +193,21 @@ let suffixes (img : [u8]) : u64
     assert len r.bytes > 0;
     t <- t +| r.bytes.[0] * (r.at % 1'000)
   done;
+  t
+
+(* A spec field of a parameter is not in the frame (#1929). *)
+let pot = type { n : u32; spec was : u32 }
+
+let twice_of (p : pot) : gen u32
+  requires p.was < p.n
+  ensures len result = 2
+= yield p.n; yield p.n - 1
+
+let spec_field (n : u32) : u32
+  requires n > 0
+= let p : pot = { n = n; was = 0 } in
+  let t : mutable u32 = 0 in
+  for x in twice_of p do t <- (t % 1'000) * 3 + x % 1'000 done;
   t
 
 let zipped (xs : borrowed [u32]) (ys : borrowed [u32]) : gen u32

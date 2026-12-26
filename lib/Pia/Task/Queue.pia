@@ -1,0 +1,239 @@
+(* The run queue of Pia.Task (#78): the tasks that can go on, first in, first
+   out or in an order drawn from a seed, and the one thread that runs them.
+
+   A task's memory is a cell: a node, which is all that the queue knows of it,
+   and then its frame, whose type only `Pia.Task` knows. The queue links the
+   nodes themselves, so waking a task takes no memory and cannot fail.
+
+   Trusted for this: a cell stays at its address from `install` until its task
+   is joined, and only one side reads it at a time. Everything that follows an
+   address needs `held` of it, which nothing proves: whoever puts a cell there
+   says so. *)
+module Pia.Task.Queue @trusted : Queues
+
+interface Queues = sig
+  (** What the queue knows of a task, whatever its frame is: `go` runs it to
+      its next stop and says whether it has ended, `next` is the one behind it
+      in the queue, `waiter` the one that joins it, and `state` what it is
+      doing, which only the queue writes. Zero is no task, and the state a new
+      one starts in. *)
+  let node = type { go : (at : u64) -> bool requires held at; next : u64; waiter : u64; state : u64 }
+  (** Whether a task's cell is at `at`. *)
+  let spec held : (at : u64) -> bool
+  (** Where a buffer is. *)
+  let address : (b : borrowed [u8]) -> u64
+  (** The frame in the cell at `at`, taken out of it, and put back. *)
+  let get : (t : type) -> (at : u64) -> t
+    requires held at
+  let put : (t : type) -> (at : u64) -> (x : moved t) -> unit
+    requires held at
+  (** Puts a new task in the queue, with the function that runs it. *)
+  let install : (at : u64) -> (first : node) -> unit
+    requires held at
+    costs stack <= 1024
+  (** Whether the task at `at` has ended. *)
+  let over : (at : u64) -> bool
+    requires held at
+    costs stack <= 1024
+  (** Says that the task that stops next waits for the one at `at`. *)
+  let park : (at : u64) -> unit
+    requires held at
+    costs stack <= 1024
+  (** The task that runs now, or zero for the one that `run` was given. *)
+  let self : () -> u64
+    ensures result = 0 || held result
+    costs stack <= 1024
+  (** Says that the task that stops next leaves the queue until it is woken. A
+      wake that came before counts, and is then used up, so what it slept for
+      may not be there yet: it looks again. *)
+  let sleep : () -> unit
+    costs stack <= 1024
+  (** Lets the task at `at`, as `self` gave it, go on. *)
+  let wake : (at : u64) -> unit
+    requires at = 0 || held at
+    costs stack <= 1024
+  (** Lets the others run: until the task that the last `park` named has
+      ended, until a wake after a `sleep`, or else for one turn. *)
+  let settle : () -> unit @reenters
+  (** Lets tasks run in an order that `seed` chooses, the same each time, and
+      gives what `restore` takes to end that. *)
+  let shuffle : (seed : u64) -> u64
+    costs stack <= 1024
+  let restore : (was : u64) -> unit
+    costs stack <= 1024
+end
+
+(* Whether a task's cell is at `at`. *)
+let spec held (at : u64) : bool @opaque = true
+
+let node = type { go : (at : u64) -> bool requires held at; next : u64; waiter : u64; state : u64 }
+
+(* What `state` says. A task that is not asleep and has not ended is in the
+   queue, runs, or waits for the one it joins, and may have been woken. *)
+let ready : u64 = 0
+let asleep : u64 = 1
+let woken : u64 = 2
+let done_with : u64 = 3
+
+(* Where a buffer is. *)
+let meta address_of (b : syntax) : string =
+  let n = name b in
+  concat (concat "%s, %o, %n, %d = memref.extract_strided_metadata $" (concat n (concat " : $" (concat n ".type -> memref<i8>, index, index, index\n"))))
+    "%p = memref.extract_aligned_pointer_as_index %s : memref<i8> -> index\n%r = arith.addi %p, %o : index\n%a = arith.index_cast %r : index to i64\nreturn %a : i64\n"
+let address (b : borrowed [u8]) : u64 @lower(address_of b) = 0
+
+(* A frame, taken out of its cell and put back. *)
+let get (t : type) (at : u64) : t
+= let w : mutable [t] = unsafe view (at +| 32) 1 in
+  assume moved w.[0] = false;
+  w.[0]
+
+let put (t : type) (at : u64) (x : moved t) : unit
+= let w : mutable [t] = unsafe view (at +| 32) 1 in
+  assume moved w.[0];
+  w.[0] <- x
+
+let next_of (at : u64) : u64 = let w : [node] = unsafe view at 1 in w.[0].next
+let set_next (at : u64) (n : u64) : unit = let w : mutable [node] = unsafe view at 1 in w.[0].next <- n
+let waiter_of (at : u64) : u64 = let w : [node] = unsafe view at 1 in w.[0].waiter
+let set_waiter (at : u64) (n : u64) : unit = let w : mutable [node] = unsafe view at 1 in w.[0].waiter <- n
+let state_of (at : u64) : u64 = let w : [node] = unsafe view at 1 in w.[0].state
+let set_state (at : u64) (s : u64) : unit = let w : mutable [node] = unsafe view at 1 in w.[0].state <- s
+
+(* The queue, the task that runs now, and what the one that stops next waits
+   for: a task, or a wake. *)
+let head : mutable u64 = 0
+let tail : mutable u64 = 0
+let running : mutable u64 = 0
+let parking : mutable u64 = 0
+let resting : mutable bool = false
+(* A wake of the task that `run` was given, which has no cell. *)
+let roused : mutable bool = false
+
+(* How many tasks are in the queue. *)
+let waiting : mutable u64 = 0
+(* What the order is drawn from, one xorshift64 step a draw, or zero for first
+   in, first out. *)
+let dice : mutable u64 = 0
+
+let shuffle (seed : u64) : u64
+= let was = dice in
+  dice <- if seed = 0 then 0x9E3779B97F4A7C15 else seed;
+  was
+let restore (was : u64) : unit = dice <- was
+
+let mix (s : u64) : u64 @overflow(wrap)
+= let a : u64 = s ^ (s << 13) in
+  let b : u64 = a ^ (a >> 7) in
+  b ^ (b << 17)
+
+(* A number below `n`, or zero when the order is first in, first out. *)
+let draw (n : u64{1..}) : u64
+  ensures result < n
+= if dice = 0 then 0
+  else (let d = mix dice in dice <- d; d % n)
+
+let enqueue (n : u64) : unit
+= waiting <- waiting +| 1;
+  set_next n 0;
+  (if tail = 0 then head <- n else set_next tail n);
+  tail <- n
+
+let dequeue () : u64
+= let n = head in
+  (if n <> 0 then
+    (head <- next_of n;
+     waiting <- waiting -| 1;
+     if head = 0 then tail <- 0));
+  n
+
+(* The task to run next, taken out of the queue: its head, or one drawn from
+   it, which those before it are moved behind. *)
+let pick () : u64
+= (if waiting > 1 then
+    for i in 0 .. draw waiting do
+      (let n = dequeue in if n <> 0 then enqueue n)
+    done);
+  dequeue
+
+(* What the task that just stopped waits for: the one it joins, or zero, and
+   whether it is to sleep. *)
+let parked () : u64
+  ensures result = 0 || held result
+= let on = parking in parking <- 0; assume on = 0 || held on; on
+let rested () : bool = let r = resting in resting <- false; r
+
+let over (at : u64) : bool = state_of at = done_with
+let park (at : u64) : unit = parking <- at
+let self () : u64 = let n = running in assume held n; n
+let sleep () : unit = resting <- true
+
+let wake (at : u64) : unit
+= if at = 0 then roused <- true
+  else
+    (let s = state_of at in
+     if s = asleep then (set_state at ready; enqueue at)
+     else if s = ready then set_state at woken)
+
+(* Puts a new task's node in its cell, and the task in the queue. *)
+let install (at : u64) (first : node) : unit
+= let w : mutable [node] = unsafe view at 1 in
+  w.[0] <- first;
+  enqueue at
+
+(* Runs the next task to its next stop, if there is one. One that ended wakes
+   the one that joins it. One that joins another leaves the queue until then,
+   and one that sleeps until it is woken. *)
+let turn () : bool @reenters
+= let n = pick in
+  if n = 0 then false
+  else
+    (let w : [node] = unsafe view n 1 in
+     let before = running in
+     running <- n;
+     assume held n;
+     let d = w.[0].go n in
+     running <- before;
+     let on = parked in
+     let rest = rested in
+     (if d then
+       (set_state n done_with;
+        let j = waiter_of n in
+        if j <> 0 then enqueue j)
+      else if on <> 0 && over on = false then set_waiter on n
+      else if rest && state_of n <> woken then set_state n asleep
+      else
+        ((if rest then set_state n ready);
+         enqueue n));
+     true)
+
+(* Whether the task that runs now was woken. *)
+let was_woken () : bool = if running = 0 then roused else state_of running = woken
+let forget_wake () : unit = if running = 0 then roused <- false else set_state running ready
+
+(* No task can go on, and one is waited for: they wait for each other. *)
+let stuck () : unit ensures false = extern "abort"
+
+(* Lets the others run: until what `run`'s own task waits for is there, or for
+   one turn if it only paused. A task stops a bounded number of times, which is
+   all that `left` stands for. *)
+let settle () : unit @reenters
+= let on = parked in
+  let rest = rested in
+  if on = 0 && rest = false then
+    (if dice = 0 then (let _ = turn () in ())
+     else
+       (* `run`'s own task is one of those to draw from. *)
+       for i in 0 .. draw (waiting +| 1) do
+         (let _ = turn () in ())
+       done)
+  else
+    (let left : mutable u64 = 18'446'744'073'709'551'615 in
+     while (if on <> 0 then over on else was_woken) = false
+       decreases left
+     do
+       (if turn () = false then stuck ());
+       assume left > 0;
+       left <- left - 1
+     done;
+     if on = 0 then forget_wake)

@@ -1,0 +1,15 @@
+load("//tools/piac:pia.bzl", "pia_library")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Queue.pia"])
+
+# Pia.Task.Queue (#78): the run queue under Pia.Task, which links the tasks'
+# own cells, and the one thread that runs them. tests/std/task.pia checks its
+# goals.
+pia_library(
+    name = "queue",
+    src = "Queue.pia",
+    target_compatible_with = PIA_TARGETS,
+)

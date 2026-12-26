@@ -685,7 +685,13 @@ bool suspendsSig(const Node &val) {
   return false;
 }
 
-// The functions of `iface` that may suspend.
+} // namespace
+
+bool isReenters(const Node &n) {
+  return n.kind == N::Attribute &&
+         (n.text == "reenters" || n.text == "suspends");
+}
+
 std::set<std::string> suspendingIn(const Node &iface) {
   std::set<std::string> names;
   for (const NodePtr &k : iface.kids)
@@ -693,6 +699,8 @@ std::set<std::string> suspendingIn(const Node &iface) {
       names.insert(k->text);
   return names;
 }
+
+namespace {
 
 // Whether a sig entry is exported with its definition: a concept, a spec
 // function, a generic or higher-order function (ADR 0039), a generator, one
@@ -1823,7 +1831,7 @@ EffectGraph effectGraph(const Node &resolved) {
         for (const NodePtr &arg : n.kids)
           (n.text == "reads" ? d.does.reads : d.does.changes)
               .insert(arg->text.substr(1, arg->text.size() - 2));
-      if (n.kind == N::Attribute && n.text == "reenters")
+      if (isReenters(n))
         d.does.reenters = true;
       // Code behind a function reference, `borrowed (a -> b)` or a type's
       // field or argument, or behind a box over a concept, `box C` or
@@ -2361,7 +2369,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
           StaticEffects does = e->second;
           if (k->kids.size() > 1 && k->kids[1]->kind == N::Attrs)
             for (const NodePtr &a : k->kids[1]->kids) {
-              if (a->text == "reenters")
+              if (isReenters(*a))
                 does.reenters = false;
               if (a->text == "changes" || a->text == "reads")
                 for (const NodePtr &arg : a->kids) {
@@ -3207,6 +3215,12 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
           if (!own.count(x))
             outer.insert(x);
         qualify(*copy, module, outer, {}, {});
+        // What a member binds is seen beside its module's names, not the
+        // importer's (IRGen's scopeModule).
+        for (const NodePtr &m : copy->kids)
+          if (m->kind == N::LetItem)
+            m->flags +=
+                m->flags.empty() ? cat("in:", module) : cat(" in:", module);
         relocate(*copy, at);
         out.push_back(std::move(copy));
         continue;
@@ -3237,6 +3251,13 @@ void resolveImports(Node &program, const std::vector<std::string> &paths,
       copy->text = cat(module, ".", def.text);
       copy->flags +=
           copy->flags.empty() ? cat("from:", module) : cat(" from:", module);
+      // A definition may leave `@suspends` to its interface (#77).
+      if (suspending.count(def.text) && copy->kids[1]->kids.size() > 1) {
+        Node &attrs = *copy->kids[1]->kids[1];
+        if (std::none_of(attrs.kids.begin(), attrs.kids.end(),
+                         [](const NodePtr &a) { return isReenters(*a); }))
+          attrs.add(makeNode(N::Attribute, def.loc, "suspends"));
+      }
       if (!imported.insert(cat(copy->text, " = ", shape(*copy))).second)
         continue;
       // Parameters keep their names; no binding shadows a member, since

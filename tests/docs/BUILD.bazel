@@ -125,9 +125,12 @@ py_test(
     data = [
         "//docs:library.md",
         "//lib/Pia:Exec.pia",
+        "//lib/Pia:Task.pia",
         "//lib/Pia/Core:Option.pia",
         "//lib/Pia/Core:Order.pia",
         "//lib/Pia/Core:Hash.pia",
+        "//lib/Pia/Mem:Cache.pia",
+        "//lib/Pia/Task:Queue.pia",
         "//lib/Pia:Coro.pia",
         "//lib/Pia/Coro:Memory.pia",
         "//lib/Pia/Coro:Stack.pia",
@@ -154,7 +157,6 @@ py_test(
         "//lib/Pia/Mem:BtreeNodeWalk.pia",
         "//lib/Pia/Mem:BtreeNodeRange.pia",
         "//lib/Pia/Mem:BtreePools.pia",
-        "//lib/Pia/Mem:Cache.pia",
         "//lib/Pia/Mem:Cells.pia",
         "//lib/Pia/Mem:Never.pia",
         "//lib/Pia/Mem:OptRows.pia",
@@ -241,6 +243,7 @@ py_test(
 # instance at its types is proved by tests/std/btree_map_edges.pia.
 py_test(
     name = "ranges_docs_test",
+    size = "large",
     srcs = ["doc_examples_test.py"],
     args = ["$(rootpath //tools/piac)", "$(rootpath //docs:ranges.pia.md)"],
     data = [

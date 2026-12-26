@@ -846,10 +846,12 @@ Gen::closureOf(const Node &lam, const Arrow *arrow,
 // The symbol a top-level function passed as `arrow` is called by: its
 // own, or, when the arrow has a contract, a wrapper's that has it, so
 // the function's contract is checked against the arrow's.
-std::optional<std::string> Gen::functionArgument(const Node &name,
+std::optional<std::string> Gen::functionArgument(const Node &value,
                                                  const Arrow &arrow,
                                                  const std::string &what,
                                                  bool reference) {
+  const bool given = value.kind == NodeKind::Instantiate;
+  const Node &name = given ? *value.kids[0] : value;
   std::vector<sema::FuncSig *> set = overloadSet(name.text);
   if (set.size() != 1) {
     fail(name, cat("'", name.text,
@@ -857,16 +859,25 @@ std::optional<std::string> Gen::functionArgument(const Node &name,
                    "set as a function comes later (ADR 0044, step 2)"));
     return std::nullopt;
   }
-  const sema::FuncSig &f = *set[0];
-  if (refuseStateValue(name, f))
+  if (refuseStateValue(name, *set[0]))
     return std::nullopt;
-  if (f.isGeneric()) {
+  if (set[0]->isGeneric() && !given) {
     fail(name, cat("'", name.text,
-                   "' is generic, and passing a generic "
-                   "function comes later (ADR 0044, step 4); pass a lambda "
-                   "that calls it"));
+                   "' is generic, and only an instance of it is a function: "
+                   "name its type arguments, as in '",
+                   name.text, "<u32>', or pass a lambda that calls it"));
     return std::nullopt;
   }
+  if (!set[0]->isGeneric() && given) {
+    fail(value, cat("'", name.text,
+                    "' is not generic, so it takes no type arguments"));
+    return std::nullopt;
+  }
+  const sema::FuncSig *instance =
+      given ? namedInstance(value, *set[0]) : nullptr;
+  if (given && !instance)
+    return std::nullopt;
+  const sema::FuncSig &f = given ? *instance : *set[0];
   // A reference is called as its arrow says, with no buffers after the
   // arguments, so it may not reach a static either.
   ensureStaticParams(f);
@@ -881,9 +892,13 @@ std::optional<std::string> Gen::functionArgument(const Node &name,
                    " takes ", plural(arrow.domains.size(), "argument")));
     return std::nullopt;
   }
+  // An instance is called by its symbol, as any function is by its name.
+  if (given && !overloads_.count(f.name))
+    addOverload(f.name, f.name);
   if (!reference && (!arrow.contracts || arrow.contracts->kids.empty()))
     return f.name;
-  std::string symbol = cat(f.name, "@", placeOf(name));
+  std::string symbol =
+      cat(given ? "reference to " : "", f.name, "@", placeOf(name));
   if (sigs_.count(symbol))
     return symbol;
   if (reference)
@@ -900,15 +915,27 @@ std::optional<std::string> Gen::functionArgument(const Node &name,
   auto item = syntax::makeNode(NodeKind::LetItem, at, symbol);
   Node *params = item->add(syntax::makeNode(NodeKind::Params, at));
   auto call = syntax::makeNode(NodeKind::Apply, at);
-  call->add(syntax::makeNode(NodeKind::Name, at, f.source()));
+  call->add(syntax::makeNode(NodeKind::Name, at, given ? f.name : f.source()));
+  // An instance's types are written with its generic's type parameters,
+  // which the wrapper binds under names no contract of the arrow has.
+  auto typeOf = [&](const Node &annot) {
+    NodePtr copy = syntax::clone(annot);
+    syntax::preorder(*copy, [&](Node &n) {
+      if ((n.kind == NodeKind::TypeName || n.kind == NodeKind::Name) &&
+          f.typeArgs.count(n.text))
+        n.text = cat("pia$", n.text);
+      return true;
+    });
+    return copy;
+  };
   for (size_t i = 0; i < arrow.domains.size(); ++i) {
     std::string pname = arrow.domains[i]->text.empty() ? f.params[i].name
                                                        : arrow.domains[i]->text;
     Node *p = params->add(syntax::makeNode(NodeKind::Param, at, pname));
-    p->add(syntax::clone(*fParams[i]->kids[0]));
+    p->add(typeOf(*fParams[i]->kids[0]));
     call->add(syntax::makeNode(NodeKind::Name, at, pname));
   }
-  item->add(retAnnotNode(syntax::clone(*fRet), at));
+  item->add(retAnnotNode(typeOf(*fRet), at));
   Node *cs = item->add(syntax::makeNode(NodeKind::Contracts, at));
   arrowContracts(arrow, NodeKind::Requires, {}, *cs);
   arrowContracts(arrow, NodeKind::Ensures, {}, *cs, at);
@@ -916,6 +943,8 @@ std::optional<std::string> Gen::functionArgument(const Node &name,
   sema::FuncSig sig;
   sig.name = symbol;
   sig.item = item.get();
+  for (const auto &[t, type] : f.typeArgs)
+    sig.typeArgs[cat("pia$", t)] = type;
   synthesized_.push_back(std::move(item));
   if (!sema::resolveSignature(sig, types_, diags_))
     return std::nullopt;
@@ -924,6 +953,39 @@ std::optional<std::string> Gen::functionArgument(const Node &name,
   pendingInstances_.push_back(symbol);
   wrappers_.insert(symbol);
   return symbol;
+}
+
+// Whether `n` names a top-level function, or an instance of a generic
+// one, `f<u32>`, as a value.
+bool Gen::namesFunction(const Node &n) {
+  const Node &f = n.kind == NodeKind::Instantiate ? *n.kids[0] : n;
+  return f.kind == NodeKind::Name && f.flags.empty() && !lookup(f.text) &&
+         !overloadSet(f.text).empty();
+}
+
+// The instance `f<u32>` that `n` names as a value. Null after an error.
+const sema::FuncSig *Gen::namedInstance(const Node &n,
+                                        const sema::FuncSig &generic) {
+  std::map<std::string, Type> bound;
+  std::map<std::string, std::string> named;
+  if (!bindTypeArgs(generic, &n, bound, &named))
+    return nullptr;
+  deduceFromConstraints(generic, bound);
+  for (const std::string &t : generic.typeParams)
+    if (!bound.count(t)) {
+      fail(n, cat("cannot tell what '", t, "' is in this instance of '",
+                  generic.name,
+                  "'; a function given as a value names all "
+                  "its type arguments"));
+      return nullptr;
+    }
+  Choice choice;
+  if (std::optional<std::string> why =
+          constraintsUnmet(generic, bound, named, &choice)) {
+    fail(n, *why);
+    return nullptr;
+  }
+  return genericInstance(generic, bound, choice);
 }
 
 // The `apply` that makes a value of type `t` a function object of
@@ -1711,8 +1773,7 @@ R Gen::genHigherOrderCall(const Node &n, const sema::FuncSig &hof,
       }
       symbol = liftLambda(a, &arrow, hof.typeParams, what, nullptr, &bound);
       lambdaGiven.insert(p.text);
-    } else if (a.kind == NodeKind::Name && a.flags.empty() &&
-               !overloadSet(a.text).empty()) {
+    } else if (namesFunction(a)) {
       symbol = functionArgument(a, arrow, what);
       // A lambda passed on by the specialisation it was given to: only
       // the parameter reaches it, as when it was given.
@@ -1734,8 +1795,9 @@ R Gen::genHigherOrderCall(const Node &n, const sema::FuncSig &hof,
     symbols.push_back(*symbol);
     rename[p.text] = *symbol;
     counted[p.text] = *symbol;
-    if (a.kind == NodeKind::Name)
-      if (std::vector<sema::FuncSig *> set = overloadSet(a.text);
+    if (namesFunction(a))
+      if (std::vector<sema::FuncSig *> set = overloadSet(
+              a.kind == NodeKind::Instantiate ? a.kids[0]->text : a.text);
           set.size() == 1)
         counted[p.text] = set[0]->source();
   }

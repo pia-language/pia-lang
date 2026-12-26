@@ -1,0 +1,32 @@
+(* A reference to an instance of a generic function is checked against its
+   arrow like any other (ADR 0071): each instance's own contract has to give
+   what the arrow says.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let big (t : type) (x : u64) : u64 requires x < 100 ensures result = x + size_of t = x + size_of t
+
+let step = type { go : (x : u64) -> u64 requires x < 50 ensures result > x + 2 }
+let wide = type { go : (x : u64) -> u64 requires x < 200 }
+
+let fits () : step = { go = big<u32> }
+(* Two bytes are too few. *)
+let small () : step = { go = big<u16> }
+(* `big` asks for less than 100. *)
+let over () : wide = { go = big<u32> }
+
+(* Expected report, in order.
+// CHECK: fn_reference_generic.pia:7:88: proved: '+' does not overflow usize [presburger]
+// CHECK: fn_reference_generic.pia:7:53: proved: the postcondition holds [presburger]
+// CHECK: fn_reference_generic.pia:12:29: proved: the precondition of 'big<u32>' holds [presburger]
+// CHECK: fn_reference_generic.pia:12:29: proved: the postcondition holds [presburger]
+// CHECK: fn_reference_generic.pia:7:88: proved: '+' does not overflow usize [presburger]
+// CHECK: fn_reference_generic.pia:7:53: proved: the postcondition holds [presburger]
+// CHECK: fn_reference_generic.pia:14:30: proved: the precondition of 'big<u16>' holds [presburger]
+// CHECK: fn_reference_generic.pia:14:30: failed: the postcondition holds
+// CHECK-NEXT: counterexample: x = {{-?[0-9]+}}
+// CHECK: fn_reference_generic.pia:16:29: failed: the precondition of 'big<u32>' holds
+// CHECK-NEXT: counterexample: x = {{-?[0-9]+}}
+// CHECK: fn_reference_generic.pia:7:88: not proved generically: 'big' is proved at each instance, since its proof over any size of a type parameter did not hold here: '+' does not overflow usize is false or unknown [generic]
+// CHECK: 7 proved, 2 failed, 0 skipped
+*)
