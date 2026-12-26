@@ -12033,6 +12033,17 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   if (slotMoves(inst, true) > slotMoves(proof, true) ||
       slotMoves(inst, false) > slotMoves(proof, false))
     return false;
+  // Nor did a stand-in's assignment ask whether the value it writes over
+  // holds a @linear one, as an instance's does (#1940).
+  auto overwrites = [](mlir::func::FuncOp f) {
+    unsigned n = 0;
+    f.walk([&](contract::ObligationOp o) {
+      n += o.getKind() == ObligationKind::emptyslot;
+    });
+    return n;
+  };
+  if (overwrites(inst) > overwrites(proof))
+    return false;
   // The invariants of another module's statics, which IRGen adds to an
   // instance that reaches them, are kept by that module's functions, which
   // alone write them; the generic's proof has none of their calls.

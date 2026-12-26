@@ -1,0 +1,62 @@
+(* An assignment over a `mutable` local, an `inout` or `moved` parameter,
+   or a field of one, that still holds a `@linear` value would lose it, so
+   it is an error (#1940). Whether a variant holds one is proved instead
+   (tests/verify/linear_overwrite.pia).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+let res = type { k : u8 } @linear
+let pair = type { a : res; b : res; n : u8 }
+let give (r : moved res) : unit = match r with | { _ } -> ()
+
+(* CHECK: linear_overwrite_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'x' still holds a value of the @linear type res, which this assignment would lose; consume it first, by passing it as 'moved' or matching it
+*)
+let lost () : unit =
+  let x : mutable res = { k = 1 } in
+  x <- { k = 2 };
+  give x
+
+(* Fine: given away first. *)
+let given () : unit =
+  let x : mutable res = { k = 1 } in
+  give x;
+  x <- { k = 2 };
+  give x
+
+(* CHECK: linear_overwrite_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: 'x' is consumed on only some paths to here, so the @linear value this assignment writes over may be lost; consume it on every path
+*)
+let sometimes (b : bool) : unit =
+  let x : mutable res = { k = 1 } in
+  (if b then give x); x <- { k = 2 };
+  give x
+
+(* CHECK: linear_overwrite_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: 'x' still holds a value of the @linear type res,
+*)
+let in_loop (n : int{0..10}) : unit =
+  let x : mutable res = { k = 1 } in
+  for i in 0 .. n do
+    x <- { k = 2 }
+  done;
+  give x
+
+(* CHECK: linear_overwrite_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'r' still holds a value of the @linear type res,
+*)
+let through (r : inout mutable res) : unit = r <- { k = 2 }
+
+(* CHECK: linear_overwrite_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'p.a' still holds a value of the @linear type res,
+*)
+let field (p : inout mutable pair) : unit = p.a <- { k = 2 }
+
+(* Fine: a field with nothing @linear in it, and one moved out first. *)
+let fields (p : inout mutable pair) : unit =
+  p.n <- 3;
+  give p.a;
+  p.a <- { k = 2 }
+
+(* CHECK: linear_overwrite_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: 'p.b' still holds a value of the @linear type res,
+*)
+let half () : unit =
+  let p : mutable pair = { a = { k = 1 }; b = { k = 2 }; n = 0 } in
+  give p.a;
+  p <- { a = { k = 1 }; b = { k = 2 }; n = 0 };
+  give p.a;
+  give p.b

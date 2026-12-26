@@ -1424,7 +1424,8 @@ R Gen::genAssign(const Node &n) {
       contract_ = false;
     if (!c)
       return std::nullopt;
-    if (!specValue && !rt.isLentField(*i) && !dropOverwritten(b, place, ft))
+    if (!specValue && !rt.isLentField(*i) &&
+        (!linearOverwritten(b, place, ft) || !dropOverwritten(b, place, ft)))
       return std::nullopt;
     // The field holds a value again, as a moved local does once it is
     // assigned (#1225).
@@ -1529,7 +1530,8 @@ R Gen::genAssign(const Node &n) {
     R c = coerce(*v, b->type, valueNode);
     if (!c)
       return c;
-    if (!emptiesBox(valueNode) && !dropOverwritten(b, place, b->type))
+    if (!emptiesBox(valueNode) && (!linearOverwritten(b, place, b->type) ||
+                                   !dropOverwritten(b, place, b->type)))
       return std::nullopt;
     // The arrays a record holds are copied into storage of this
     // assignment's own: an array a call made in a loop lives in storage
