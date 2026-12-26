@@ -1561,10 +1561,15 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
   // A sliced goal is tried too: the slice keeps the extensionality axiom,
   // so a fact the goal does not need, such as a cost counter's value,
   // made the slice drop a declaration and the frame time out (#1416).
+  // The solver is Z3's `smt` core alone. Z3's default solver rewrites the
+  // query first, and its search then spent 500 times as much on an easy
+  // goal, or not, by how many lengths the query declared (#2001).
   if (last != &witness && nestsArrays(full.assertions()))
     try {
       z3::context ectx;
-      z3::solver weak = solverFor(ectx, job.strategy);
+      z3::solver weak = job.strategy.empty()
+                            ? z3::tactic(ectx, "smt").mk_solver()
+                            : solverFor(ectx, job.strategy);
       z3::params ep(ectx);
       ep.set("timeout", options.timeoutMs);
       ep.set("rlimit",
