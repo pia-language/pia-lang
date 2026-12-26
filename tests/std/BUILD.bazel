@@ -3081,6 +3081,23 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Inputs/task_waits_size.pia: eight calls that wait in loops, in one function
+# (#1984).
+pia_library(
+    name = "task_waits_size",
+    src = "Inputs/task_waits_size.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:task"],
+)
+
+sh_test(
+    name = "task_waits_size_test",
+    srcs = ["task_waits_size_test.sh"],
+    args = ["$(rootpaths :task_waits_size)"],
+    data = [":task_waits_size"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Inputs/task_fibre_run.pia: green threads on the same queue (#986).
 pia_binary(
     name = "task_fibre_run",

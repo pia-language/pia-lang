@@ -132,7 +132,7 @@ A generator ([tour](tour.md#generators)) is proved as one function over its whol
 
 1. The body's loops and `if`s become branches between blocks, and each `yield` ends a block.
 2. What is live across a `yield`, besides the parameters, is a slot of the frame. The frame is a record, `{ state; item; parameters; slots }`, so its size is known when it is declared (for a generic generator, at each type it is used at), and it is passed, copied and inlined as any record is.
-3. One function enters the blocks at the frame's state and returns the frame at the next `yield`, or with state 0 at the end. The blocks become structured loops again, so the passes after this one see an ordinary function.
+3. One function enters the blocks at the frame's state and returns the frame at the next `yield`, or with state 0 at the end. Where the function starts, where it resumes, and each block it reaches from two of these is a state, and all of them are entered from one place that takes a state's number and the slots. So the code grows with the number of states, whatever loops they stand in, and since a value has the same slot in each state it lives in, going from one to the next moves only what changed ([#1984](https://github.com/pia-language/pia-lang/issues/1984)). The blocks become structured loops again, so the passes after this one see an ordinary function.
 
 At `-O2` LLVM inlines the step into the loop that walks it. A local with a `drop` or a buffer of its own cannot be live across a `yield` yet, which is an error that names it. tests/codegen/generators_run.pia runs generators of each kind against the same sequences written in C.
 

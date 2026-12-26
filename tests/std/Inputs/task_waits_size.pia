@@ -1,0 +1,39 @@
+(* A function that waits for eight calls, each of which waits at four places in
+   its loops: its code grows in step with them (#1984).
+   tests/std/task_waits_size_test measures the object. *)
+import Pia.Task.Tasks { pause, run }
+let ask (x : u64) (y : u64) : u64 @suspends
+= let n : mutable u64 = x in
+  let bar : mutable u64 = 0 in
+  let left : mutable u64 = 100 in
+  let go : mutable bool = true in
+  while go && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    let seen : mutable u64 = left in
+    (while seen > 90 && bar < y
+      decreases seen
+    do
+      seen <- seen - 1;
+      wait pause;
+      bar <- bar +| seen
+    done);
+    if bar % 3 = 0 then (wait pause; go <- false)
+    else if bar % 5 = 1 then (n <- n +| bar; wait pause)
+    else n <- n +| 1
+  done;
+  (if n > y then wait pause);
+  n +| bar
+let f (x : u64) : u64 @suspends
+= let a0 = x in
+  let a1 = wait (ask a0 3) in
+  let a2 = wait (ask a1 4) in
+  let a3 = wait (ask a2 5) in
+  let a4 = wait (ask a3 6) in
+  let a5 = wait (ask a4 7) in
+  let a6 = wait (ask a5 8) in
+  let a7 = wait (ask a6 9) in
+  let a8 = wait (ask a7 10) in
+  a8
+let main () : i32 = if run (f 3) = 0 then 1 else 0

@@ -471,8 +471,11 @@ llvm::DenseSet<Value> slicesOfLocals(mlir::func::FuncOp f) {
 }
 
 // A generator's body as blocks, each yield followed by a branch to the
-// block it resumes at. What a block reads and does not make, besides the
-// parameters, it takes as arguments.
+// block it resumes at. The body starts at a block, resumes at some, and goes
+// on at others that it reaches from two of these: each is a state, and
+// every other block belongs to the one state it is reached from. What a state
+// reads and does not make, besides the parameters, its first block takes as
+// arguments (#1984).
 struct Blocks {
   mlir::func::FuncOp f;
   // Whether it is a function run as a task, which stops with no value and
@@ -485,6 +488,14 @@ struct Blocks {
     llvm::SmallVector<std::pair<unsigned, Named>> locals;
   };
   llvm::SmallVector<Yield> yields;
+  // The states that are neither the start nor after a yield.
+  llvm::SmallVector<Block *> joins;
+  // The type of each slot that keeps a value between states: first those of
+  // the frame, which a yield needs, then more that only joins do.
+  llvm::SmallVector<Type> slots;
+  size_t frameSlots = 0;
+  // The slot of each argument of a state's first block.
+  llvm::DenseMap<Block *, llvm::SmallVector<unsigned>> slotsOf;
   // With -g, the local each argument of a loop's block is.
   llvm::SmallVector<std::pair<mlir::BlockArgument, Location>> carried;
 
@@ -529,6 +540,7 @@ struct Blocks {
       for (mlir::BlockArgument a : b.getArguments())
         if (&b != entry && a.getLoc()->findInstanceOf<mlir::NameLoc>())
           carried.push_back({a, a.getLoc()});
+    findStates(entry);
     passLive(entry);
     for (GeneratorYieldOp op : region.getOps<GeneratorYieldOp>()) {
       Yield y{op, op->getBlock()->getSuccessor(0), {}};
@@ -546,6 +558,19 @@ struct Blocks {
       yields.push_back(std::move(y));
     }
     return mlir::success();
+  }
+
+  // Chooses the slot of each value a state starts with. The frame has those
+  // of `given`, which the proof over type parameters found for a generic one,
+  // so an instance may leave some unused; more are added as they are needed.
+  void place(llvm::ArrayRef<Type> given) {
+    slots.assign(given.begin(), given.end());
+    llvm::SmallVector<Block *> resumed;
+    for (const Yield &y : yields)
+      resumed.push_back(y.after);
+    placeValues(resumed);
+    frameSlots = slots.size();
+    placeValues(joins);
   }
 
 private:
@@ -634,6 +659,44 @@ private:
     }
   }
 
+  // The state each block belongs to, by its first block.
+  llvm::DenseMap<Block *, Block *> state_;
+
+  void findStates(Block *entry) {
+    mlir::Region &region = f.getBody();
+    llvm::DenseSet<Block *> states = {entry};
+    for (GeneratorYieldOp op : region.getOps<GeneratorYieldOp>())
+      states.insert(op->getBlock()->getSuccessor(0));
+    for (bool found = true; found;) {
+      found = false;
+      state_.clear();
+      for (Block *b : states)
+        state_[b] = b;
+      for (bool changed = true; changed;) {
+        changed = false;
+        for (Block &b : region) {
+          if (states.contains(&b))
+            continue;
+          for (Block *p : b.getPredecessors()) {
+            Block *from = state_.lookup(p);
+            if (!from)
+              continue;
+            Block *&to = state_[&b];
+            changed |= !to;
+            if (!to)
+              to = from;
+            else if (to != from) {
+              found = changed = states.insert(&b).second;
+              to = &b;
+              joins.push_back(&b);
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
   // The values of other blocks, no parameters, that `b` or a block after it
   // reads, in the order they are made.
   using Live = llvm::DenseMap<Block *, llvm::SmallVector<Value>>;
@@ -671,6 +734,8 @@ private:
     llvm::DenseMap<Block *, llvm::DenseMap<Value, Value>> args;
     kept_ = llvm::DenseMap<Block *, llvm::SmallVector<Value>>();
     for (Block &b : region) {
+      if (state_.lookup(&b) != &b)
+        continue;
       llvm::SmallVector<Value> vs(live[&b].begin(), live[&b].end());
       llvm::sort(vs, [&](Value x, Value y) { return order[x] < order[y]; });
       for (Value v : vs)
@@ -679,7 +744,7 @@ private:
       sorted[&b] = std::move(vs);
     }
     for (Block &b : region) {
-      llvm::DenseMap<Value, Value> &here = args[&b];
+      llvm::DenseMap<Value, Value> &here = args[state_.lookup(&b)];
       auto now = [&](Value v) {
         auto it = here.find(v);
         return it == here.end() ? v : it->second;
@@ -690,7 +755,8 @@ private:
       });
       for (auto d : llvm::make_early_inc_range(b.getOps<DebugLocalOp>())) {
         Value v = here_.lookup(d);
-        if (v && v.getParentBlock() != &b && !isParameter(v, entry))
+        if (v && state_.lookup(v.getParentBlock()) != state_.lookup(&b) &&
+            !isParameter(v, entry))
           v = here.lookup(v);
         if (v)
           d->setOperands({v});
@@ -709,27 +775,78 @@ private:
     }
   }
 
+  // The slot each value took first.
+  llvm::DenseMap<Value, unsigned> home_;
+  // The values each slot is the home of.
+  llvm::SmallVector<llvm::SmallVector<Value>> homeOf_;
+
+  // Gives each value that the states of `blocks` start with a slot, with no
+  // more slots than the state that needs most of a type. A value has the same
+  // slot in every state where that can be, so that going from one to the next
+  // moves only what changed.
+  void placeValues(llvm::ArrayRef<Block *> blocks) {
+    // What each state starts with, by the values the body made: its first
+    // block's own arguments, then what `passLive` gave it.
+    llvm::SmallVector<llvm::SmallVector<Value>> starts;
+    llvm::DenseMap<Value, llvm::SmallVector<unsigned>> in;
+    for (Block *b : blocks) {
+      llvm::ArrayRef<Value> given = kept_[b];
+      llvm::SmallVector<Value> vs;
+      for (Value a : b->getArguments().drop_back(given.size()))
+        vs.push_back(a);
+      llvm::append_range(vs, given);
+      llvm::SmallVector<bool> taken(slots.size(), false);
+      for (Value v : vs) {
+        in[v].push_back(starts.size());
+        unsigned k = 0;
+        while (k < taken.size() && (taken[k] || slots[k] != kept(v.getType())))
+          ++k;
+        if (k == taken.size()) {
+          slots.push_back(kept(v.getType()));
+          taken.push_back(true);
+        }
+        taken[k] = true;
+      }
+      starts.push_back(std::move(vs));
+    }
+    homeOf_.resize(slots.size());
+    for (auto [b, vs] : llvm::zip_equal(blocks, starts)) {
+      llvm::SmallVector<bool> taken(slots.size(), false);
+      llvm::SmallVector<unsigned> at(vs.size(), slots.size());
+      for (auto [i, v] : llvm::enumerate(vs))
+        if (auto it = home_.find(v); it != home_.end() && !taken[it->second]) {
+          at[i] = it->second;
+          taken[at[i]] = true;
+        }
+      for (auto [i, v] : llvm::enumerate(vs)) {
+        if (at[i] != slots.size())
+          continue;
+        // What is in a state with it, wherever that is.
+        llvm::DenseSet<Value> beside;
+        for (unsigned s : in[v])
+          beside.insert(starts[s].begin(), starts[s].end());
+        for (unsigned k = 0; k < slots.size(); ++k) {
+          if (taken[k] || slots[k] != kept(v.getType()))
+            continue;
+          bool alone = llvm::none_of(
+              homeOf_[k], [&](Value o) { return beside.contains(o); });
+          if (alone || at[i] == slots.size())
+            at[i] = k;
+          if (alone)
+            break;
+        }
+        taken[at[i]] = true;
+        if (home_.try_emplace(v, at[i]).second)
+          homeOf_[at[i]].push_back(v);
+      }
+      slotsOf[b] = std::move(at);
+    }
+  }
+
   static bool isParameter(Value v, Block *entry) {
     return mlir::isa<mlir::BlockArgument>(v) && v.getParentBlock() == entry;
   }
 };
-
-// Which slot of `slots` each value resumed with takes: the next free one of
-// its type. False when there are too few.
-bool assignSlots(mlir::TypeRange values, llvm::ArrayRef<Type> slots,
-                 llvm::SmallVectorImpl<unsigned> &at) {
-  llvm::SmallVector<bool> taken(slots.size(), false);
-  for (Type t : values) {
-    unsigned k = 0;
-    while (k < slots.size() && (taken[k] || slots[k] != kept(t)))
-      ++k;
-    if (k == slots.size())
-      return false;
-    taken[k] = true;
-    at.push_back(k);
-  }
-  return true;
-}
 
 // Lifts blocks back to structured loops. A value no path has given yet is
 // `pia.erased`, which every type of Pia's lowers.
@@ -755,7 +872,6 @@ generatorSlots(mlir::func::FuncOp body, std::optional<GeneratorError> &error) {
              body.getLoc()};
     return std::nullopt;
   }
-  llvm::SmallVector<Type> slots;
   llvm::DenseSet<Value> inside;
   if (blocks.task) {
     inside = slicesOfLocals(blocks.f);
@@ -774,7 +890,6 @@ generatorSlots(mlir::func::FuncOp body, std::optional<GeneratorError> &error) {
       return std::nullopt;
   }
   for (const Blocks::Yield &y : blocks.yields) {
-    llvm::SmallVector<bool> taken(slots.size(), false);
     for (mlir::BlockArgument a : y.after->getArguments()) {
       if (blocks.task && mlir::isa<SliceType>(a.getType())) {
         if (inside.contains(a)) {
@@ -792,18 +907,11 @@ generatorSlots(mlir::func::FuncOp body, std::optional<GeneratorError> &error) {
                  a.getLoc()};
         return std::nullopt;
       }
-      Type t = kept(a.getType());
-      unsigned k = 0;
-      while (k < taken.size() && (taken[k] || slots[k] != t))
-        ++k;
-      if (k == taken.size()) {
-        slots.push_back(t);
-        taken.push_back(true);
-      }
-      taken[k] = true;
     }
   }
-  return slots;
+  blocks.place({});
+  blocks.slots.truncate(blocks.frameSlots);
+  return blocks.slots;
 }
 
 namespace {
@@ -841,13 +949,11 @@ void nameLocals(Blocks &blocks) {
 // What the frame of `op`'s generator holds at each of its yields, for the
 // debugger (src/codegen/DebugInfo.cpp): the place of each, in the order of
 // their states, with the slots in use and the local each one is.
-mlir::Attribute debugFrame(GeneratorOp op, const Blocks &blocks,
-                           llvm::ArrayRef<Type> slots) {
+mlir::Attribute debugFrame(GeneratorOp op, const Blocks &blocks) {
   mlir::Builder b(op.getContext());
   llvm::SmallVector<mlir::Attribute> yields;
   for (const Blocks::Yield &y : blocks.yields) {
-    llvm::SmallVector<unsigned> at;
-    (void)assignSlots(y.after->getArgumentTypes(), slots, at);
+    llvm::ArrayRef<unsigned> at = blocks.slotsOf.find(y.after)->second;
     llvm::SmallVector<int64_t> used;
     llvm::SmallVector<mlir::Attribute> locals;
     for (auto &[i, named] : y.locals) {
@@ -913,11 +1019,15 @@ mlir::func::FuncOp codeOf(mlir::ModuleOp module, mlir::func::FuncOp body,
     body.emitError("a generator's frame does not hold its parameters");
     return nullptr;
   }
-  llvm::ArrayRef<Type> slots = frame.drop_front(firstSlot);
+  blocks.place(frame.drop_front(firstSlot));
+  if (frame.size() != firstSlot + blocks.frameSlots) {
+    body.emitError("a generator's frame has too few slots");
+    return nullptr;
+  }
 
   Location loc = body.getLoc();
   if (op->hasAttr("pia.frame")) {
-    debug.push_back(debugFrame(op, blocks, slots));
+    debug.push_back(debugFrame(op, blocks));
     nameLocals(blocks);
   }
   auto *dispatch = new Block();
@@ -945,6 +1055,25 @@ mlir::func::FuncOp codeOf(mlir::ModuleOp module, mlir::func::FuncOp body,
         b, loc, state,
         b.getIntegerAttr(b.getIntegerType(kBoundWidth), int64_t(k)));
   };
+  // Every state is entered from one block, `next`, which takes its number and
+  // the values it keeps, in slots that all of them share. So the code grows
+  // with the states, whatever loops they stand in (#1984).
+  llvm::ArrayRef<Type> shared = blocks.slots;
+  auto *next = new Block();
+  region.getBlocks().insertAfter(dispatch->getIterator(), next);
+  Value number = next->addArgument(state, loc);
+  llvm::SmallVector<Value> keeps;
+  for (Type t : shared)
+    keeps.push_back(next->addArgument(t, loc));
+  OpBuilder first = OpBuilder::atBlockEnd(dispatch);
+  llvm::SmallVector<Value> nothing;
+  for (Type t : shared)
+    nothing.push_back(make<ErasedOp>(first, loc, t));
+  llvm::SmallVector<Value> resumed = {in[0]};
+  for (unsigned k = 0; k < shared.size(); ++k)
+    resumed.push_back(k < blocks.frameSlots ? in[firstSlot + k] : nothing[k]);
+  make<mlir::cf::BranchOp>(first, loc, next, resumed);
+
   llvm::SmallVector<mlir::func::ReturnOp> ends(
       region.getOps<mlir::func::ReturnOp>());
   // Each yield returns the frame.
@@ -952,15 +1081,13 @@ mlir::func::FuncOp codeOf(mlir::ModuleOp module, mlir::func::FuncOp body,
     auto branch = mlir::cast<mlir::cf::BranchOp>(y.op->getNextNode());
     OpBuilder b(branch);
     llvm::SmallVector<Value> out(in);
+    llvm::copy(llvm::ArrayRef(keeps).take_front(blocks.frameSlots),
+               out.begin() + firstSlot);
     out[0] = stateIs(b, k + 1);
     for (auto [i, v] : llvm::enumerate(y.op.getValues()))
       out[1 + i] = v;
-    llvm::SmallVector<unsigned> at;
-    if (!assignSlots(branch.getDestOperands().getTypes(), slots, at)) {
-      body.emitError("a generator's frame has too few slots");
-      return nullptr;
-    }
-    for (auto [s, v] : llvm::zip_equal(at, branch.getDestOperands()))
+    for (auto [s, v] :
+         llvm::zip_equal(blocks.slotsOf[y.after], branch.getDestOperands()))
       out[firstSlot + s] =
           mlir::isa<mlir::IndexType>(v.getType())
               ? Value(make<FromIndexOp>(b, loc, kept(v.getType()), v))
@@ -972,51 +1099,103 @@ mlir::func::FuncOp codeOf(mlir::ModuleOp module, mlir::func::FuncOp body,
   for (mlir::func::ReturnOp r : ends) {
     OpBuilder b(r);
     llvm::SmallVector<Value> out(in);
+    llvm::copy(llvm::ArrayRef(keeps).take_front(blocks.frameSlots),
+               out.begin() + firstSlot);
     out[0] = stateIs(b, kDone);
     for (auto [i, v] : llvm::enumerate(r->getOperands()))
       out[1 + i] = v;
     r->setOperands(out);
   }
 
-  // The way in: to the start, or to the yield the state names.
-  Block *at = dispatch;
-  auto enter =
-      [&](uint32_t k, bool last, Block *to,
-          llvm::function_ref<void(OpBuilder &, llvm::SmallVectorImpl<Value> &)>
-              args) {
-        Block *from = at;
-        if (!last) {
-          from = new Block();
-          region.getBlocks().insertAfter(at->getIterator(), from);
-          auto *next = new Block();
-          region.getBlocks().insertAfter(from->getIterator(), next);
-          OpBuilder b = OpBuilder::atBlockEnd(at);
-          Value is = make<CmpOp>(b, loc, b.getI1Type(), CmpPredicate::eq, in[0],
-                                 stateIs(b, k));
-          make<mlir::cf::CondBranchOp>(b, loc, is, from, next);
-          at = next;
+  struct State {
+    uint32_t number;
+    Block *first;
+    llvm::ArrayRef<unsigned> at;
+  };
+  llvm::SmallVector<State> states;
+  auto addState = [&](uint32_t number, Block *first) {
+    states.push_back({number, first, blocks.slotsOf[first]});
+  };
+  for (auto [k, y] : llvm::enumerate(blocks.yields))
+    addState(k + 1, y.after);
+  for (Block *b : blocks.joins)
+    addState(states.size() + 1, b);
+
+  // What goes on at a join goes there through `next`.
+  llvm::DenseMap<Block *, const State *> joins;
+  for (const State &to : states)
+    if (llvm::is_contained(blocks.joins, to.first))
+      joins[to.first] = &to;
+  for (Block &b : region) {
+    if (&b == next)
+      continue;
+    auto branch = mlir::dyn_cast<mlir::BranchOpInterface>(b.getTerminator());
+    for (unsigned i = 0; branch && i < branch->getNumSuccessors(); ++i) {
+      const State *to = joins.lookup(branch->getSuccessor(i));
+      if (!to)
+        continue;
+      OpBuilder c(branch);
+      llvm::SmallVector<Value> gives = {stateIs(c, to->number)};
+      // What it does not need stays as it is, which moves nothing.
+      gives.append(keeps);
+      mlir::MutableOperandRange passed =
+          branch.getSuccessorOperands(i).getMutableForwardedOperands();
+      for (auto [k, o] : llvm::zip_equal(to->at, passed)) {
+        Value v = o.get();
+        gives[1 + k] = mlir::isa<mlir::IndexType>(v.getType())
+                           ? Value(make<FromIndexOp>(c, loc, shared[k], v))
+                           : v;
+      }
+      passed.assign(gives);
+      branch->setSuccessor(next, i);
+    }
+  }
+
+  // Few states are told apart one by one, which LLVM makes a switch of and
+  // threads, so that a task run where it is made is straight code. Many are
+  // found by halves, since the chain would nest as deep as they are many.
+  constexpr size_t kOneByOne = 8;
+  std::function<void(Block *, llvm::ArrayRef<State>)> find =
+      [&](Block *at, llvm::ArrayRef<State> among) {
+        OpBuilder b = OpBuilder::atBlockEnd(at);
+        if (among.size() == 1) {
+          const State &to = among.front();
+          llvm::SmallVector<Value> values;
+          for (auto [k, t] :
+               llvm::zip_equal(to.at, to.first->getArgumentTypes()))
+            values.push_back(mlir::isa<mlir::IndexType>(t)
+                                 ? Value(make<ToIndexOp>(b, loc, t, keeps[k]))
+                                 : keeps[k]);
+          make<mlir::cf::BranchOp>(b, loc, to.first, values);
+          return;
         }
-        OpBuilder b = OpBuilder::atBlockEnd(from);
-        llvm::SmallVector<Value> values;
-        args(b, values);
-        make<mlir::cf::BranchOp>(b, loc, to, values);
+        bool one = states.size() <= kOneByOne;
+        size_t half = one ? 1 : among.size() / 2;
+        auto *low = new Block(), *high = new Block();
+        region.getBlocks().insertAfter(at->getIterator(), low);
+        region.getBlocks().insertAfter(low->getIterator(), high);
+        Value is = make<CmpOp>(
+            b, loc, b.getI1Type(), one ? CmpPredicate::eq : CmpPredicate::lt,
+            number, stateIs(b, among[one ? 0 : half].number));
+        make<mlir::cf::CondBranchOp>(b, loc, is, low, high);
+        find(low, among.take_front(half));
+        find(high, among.drop_front(half));
       };
-  enter(kStart, blocks.yields.empty(), start,
-        [](OpBuilder &, llvm::SmallVectorImpl<Value> &) {});
-  for (auto [k, y] : llvm::enumerate(blocks.yields)) {
-    llvm::SmallVector<unsigned> from;
-    (void)assignSlots(y.after->getArgumentTypes(), slots, from);
-    enter(k + 1, k + 1 == blocks.yields.size(), y.after,
-          [&, after = y.after](OpBuilder &b,
-                               llvm::SmallVectorImpl<Value> &values) {
-            for (auto [s, t] :
-                 llvm::zip_equal(from, after->getArgumentTypes())) {
-              Value v = in[firstSlot + s];
-              if (mlir::isa<mlir::IndexType>(t))
-                v = make<ToIndexOp>(b, loc, t, v);
-              values.push_back(v);
-            }
-          });
+  // The start comes first: LLVM knows that a fresh frame is at it.
+  if (states.empty()) {
+    OpBuilder b = OpBuilder::atBlockEnd(next);
+    make<mlir::cf::BranchOp>(b, loc, start);
+  } else {
+    auto *begin = new Block(), *others = new Block();
+    region.getBlocks().insertAfter(next->getIterator(), begin);
+    region.getBlocks().insertAfter(begin->getIterator(), others);
+    OpBuilder b = OpBuilder::atBlockEnd(next);
+    Value is = make<CmpOp>(b, loc, b.getI1Type(), CmpPredicate::eq, number,
+                           stateIs(b, kStart));
+    make<mlir::cf::CondBranchOp>(b, loc, is, begin, others);
+    OpBuilder into = OpBuilder::atBlockEnd(begin);
+    make<mlir::cf::BranchOp>(into, loc, start);
+    find(others, states);
   }
 
   f.setFunctionType(mlir::FunctionType::get(ctx, takes, frame));
