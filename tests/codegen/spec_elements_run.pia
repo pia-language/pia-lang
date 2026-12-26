@@ -1,0 +1,44 @@
+(* A slice whose elements are only spec state keeps its length (#2000). *)
+let spot = type { spec at : usize }
+let deep = type { spec a : u32; inner : spot }
+let held = type { n : u32; cells : [spot] }
+
+let count (cells : [spot]) : usize
+  ensures result = len cells
+= len cells
+
+let rec after (cells : borrowed inout mutable [spot]) (k : usize) (d : u32) : usize
+  requires k <= len cells
+  ensures result = len cells - k && len cells = len (old cells)
+  decreases d
+= if d > 0 then after cells k (d - 1) else count cells.[k ..]
+
+let held_len (h : held) : usize
+  ensures result = len h.cells
+= len h.cells
+
+let deep_len (xs : [deep]) (lo : usize) : usize
+  requires lo <= len xs
+  ensures result = len xs - lo
+= len xs.[lo ..]
+
+let fill (cells : borrowed inout mutable [spot]) : unit
+  ensures forall (i in 0 .. len cells). cells.[i].at = i
+= for i in 0 .. len cells
+    invariant forall (j in 0 .. i). cells.[j].at = j
+  do cells.[i] <- { at = i } done
+
+let swap (cells : borrowed inout mutable [spot]) (i : usize) (j : usize) : unit
+  requires i < len cells && j < len cells
+  ensures cells.[i].at = (old cells).[j].at
+= let a = cells.[i] in
+  let b = cells.[j] in
+  cells.[j] <- a; cells.[i] <- b
+
+let main () : i32
+  ensures result = 0
+= let cells : mutable [spot; 40] = zeros in
+  let ds : [deep; 9] = zeros in
+  fill cells; swap cells 3 5;
+  let held_ok = (let h : held = { n = 7; cells = cells.[4 .. 10] } in held_len h = 6) in
+  if held_ok && count cells = 40 && deep_len ds 2 = 7 && after cells 8 5 = 32 then 0 else 1
