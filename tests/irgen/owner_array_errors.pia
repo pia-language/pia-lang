@@ -1,0 +1,35 @@
+(* An array whose elements have one owner is only a local's own storage: it is
+   never copied, moved whole, or put in another value (#1986).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let al = type { n : u32 } @linear
+let r = type { xs : [al; 2] }
+
+(* CHECK: owner_array_errors.pia:[[@LINE+4]]:30: error: the elements of [al; 2] have one owner each, so the array is only ever a local's own storage: bind it with a literal or 'zeros', as in 'let xs : mutable [al; 2] = [a; b] in', and move its elements in and out one at a time
+*)
+let copied (a : moved al) (b : moved al) : unit
+= let hs : mutable [al; 2] = [a; b] in
+  let ks : mutable [al; 2] = hs in ()
+
+(* CHECK: owner_array_errors.pia:[[@LINE+2]]:52: error: the elements of [al; 2] have one owner each
+*)
+let made (a : moved al) (b : moved al) : [al; 2] = [a; b]
+
+(* CHECK: owner_array_errors.pia:[[@LINE+4]]:3: error: the elements of [al; 2] have one owner each
+*)
+let returned (a : moved al) (b : moved al) : [al; 2]
+= let hs : mutable [al; 2] = [a; b] in
+  hs
+
+(* CHECK: owner_array_errors.pia:[[@LINE+3]]:22: error: the elements of [al; 2] have one owner each
+*)
+let field (a : moved al) (b : moved al) : unit
+= let v : r = { xs = [a; b] } in ()
+
+(* CHECK: owner_array_errors.pia:[[@LINE+2]]:12: error: the elements of [al; 2] have one owner each
+*)
+let taken (xs : moved [al; 2]) : unit = ()
+
+(* CHECK: owner_array_errors.pia:[[@LINE+2]]:68: error: the elements of {{.*}} have one owner each
+*)
+let nested (a : moved al) : unit = let hs : mutable [[al; 1]; 1] = [[a]] in ()

@@ -496,6 +496,95 @@ R Gen::dropPlace(const Node &call) {
   return genExpr(*keep(std::move(m)), unitType());
 }
 
+std::string Gen::ownerArrayMessage(Type t) {
+  return cat("the elements of ", typeName(t),
+             " have one owner each, so the array is only ever a local's own "
+             "storage: bind it with a literal or 'zeros', as in 'let xs : "
+             "mutable ",
+             typeName(t),
+             " = [a; b] in', and move its elements in and out one at a time");
+}
+
+// Notes that `at` moves an element out of the local array that `place` is, or
+// views, or that it turned out only to borrow it.
+void Gen::slotTaken(const Node &place, const Node &at, bool taken) {
+  if (contract_ || ghost_ || dropsSlots_)
+    return;
+  for (const BindingPtr &b : storageOf(place))
+    if (ownerArray(b->type)) {
+      if (taken)
+        b->slotsTaken.insert(&at);
+      else
+        b->slotsTaken.erase(&at);
+    }
+}
+
+// The end of a scope that owns the array `xs`, `#slots xs`: its slots are
+// dropped when nothing moved an element out, and otherwise, or when the
+// elements are linear, each must have been moved out of (#1986). Whichever
+// it is, the prover knows which slots are full, so a value is neither lost
+// nor dropped twice.
+R Gen::genSlotsEnd(const Node &n) {
+  const Node &name = *n.kids[1];
+  BindingPtr b = lookup(name.text);
+  if (!b)
+    return unit();
+  auto arr = mlir::cast<ArrayType>(b->type);
+  syntax::SourceLoc at = n.loc;
+  auto slot = [&](syntax::NodePtr i) {
+    auto e = syntax::makeNode(NodeKind::Index, at);
+    e->add(syntax::makeNode(NodeKind::Name, at, name.text));
+    e->add(std::move(i));
+    return e;
+  };
+  Type elem = arr.getElementType();
+  if (b->slotsTaken.empty() && !isLinear(elem)) {
+    dropsSlots_ = true;
+    bool ok = true;
+    for (uint64_t i = 0; ok && i < arr.getLength(); ++i) {
+      const Node &e = *keep(
+          slot(syntax::makeNode(NodeKind::IntLit, at, std::to_string(i))));
+      R v = genExpr(e, elem);
+      ok = v && dropTemporary(*v, at);
+    }
+    dropsSlots_ = false;
+    return ok ? R(unit()) : std::nullopt;
+  }
+  Location l = loc(n);
+  Value all;
+  if (arr.getLength() <= 16) {
+    for (uint64_t i = 0; i < arr.getLength(); ++i) {
+      Value k =
+          create<mlir::arith::ConstantIndexOp>(l, static_cast<int64_t>(i));
+      Value moved = create<MovedOp>(l, b_.getI1Type(), b->value, k);
+      all =
+          all ? create<mlir::arith::AndIOp>(l, all, moved).getResult() : moved;
+    }
+  } else {
+    auto q = create<contract::ForallOp>(l, b_.getI1Type());
+    OpBuilder::InsertionGuard guard(b_);
+    Block *block = b_.createBlock(&q->getRegion(0), {}, {types_.usize()}, {l});
+    Value i = block->getArgument(0);
+    Value size = create<ConstantOp>(
+        l, types_.usize(),
+        b_.getIntegerAttr(b_.getIntegerType(kWidth),
+                          llvm::APInt(kWidth, arr.getLength())));
+    Value moved = create<MovedOp>(l, b_.getI1Type(), b->value, toIndex(l, i));
+    create<contract::YieldOp>(
+        l, implies(l, cmp(l, CmpPredicate::lt, i, size), moved));
+    all = q->getResult(0);
+  }
+  if (all) {
+    auto o = create<contract::ObligationOp>(
+        l, contract::ObligationKind::emptyslot, all);
+    o->setAttr("pia.claim",
+               b_.getStringAttr(cat("every element of '", b->name,
+                                    "' was moved out by the end of its "
+                                    "scope")));
+  }
+  return unit();
+}
+
 // An exit's drop: nothing where the value was consumed on the way, the
 // call where it was not.
 R Gen::genDrop(const Node &n) {

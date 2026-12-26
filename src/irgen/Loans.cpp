@@ -2238,6 +2238,10 @@ void Gen::consumeValue(const BindingPtr &b, const Node &n) {
                      false, &n};
     return;
   }
+  if (ownerArray(b->type)) {
+    moved_[b] = Move{n.loc, "used as a value", false, &n, false, loopDepth_};
+    return;
+  }
   // A ref is a handle on its container's value, read through where it
   // is used: only `drop r` moves it (ADR 0103).
   if (!hasOneOwner(b->type) || isRefType(b->type))
@@ -2376,6 +2380,15 @@ bool Gen::consumed(const BindingPtr &b, syntax::SourceLoc at) {
   // Contracts and ghost code describe values; they consume nothing.
   if (contract_ || ghost_ || internalName(b->name))
     return true;
+  if (ownerArray(b->type)) {
+    auto m = moved_.find(b);
+    if (m == moved_.end() &&
+        !(b->isParam && sema::hasModifier(b->modifiers, "moved")))
+      return true;
+    diags_.error(m == moved_.end() ? at : m->second.at,
+                 ownerArrayMessage(b->type));
+    return false;
+  }
   // A ref binder refers to its lender's element, which the lender still
   // owns.
   if (!b->refMode.empty()) {

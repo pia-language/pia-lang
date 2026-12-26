@@ -144,6 +144,9 @@ struct Binding {
   // A match's binder of a part of a value this function only borrows: it
   // borrows that part too, so its scope's end does not drop it (#1241).
   bool borrowedPart = false;
+  // For a local array whose elements have one owner: where one was moved
+  // out, or may have been, so that its end does not drop them all (#1986).
+  std::set<const syntax::Node *> slotsTaken;
   // A parameter's value on entry, which `old` reads: a mutable scalar or
   // record parameter is threaded as SSA values, so its current value is
   // the one after the body's assignments.
@@ -671,6 +674,28 @@ private:
   bool hasSlotState(Type elem) {
     return elem && hasOneOwner(elem) && !ownsSlices(elem);
   }
+
+  // Whether `t` is a fixed array whose elements have one owner each. It is
+  // only ever a local's own storage: its slots are filled and emptied one at
+  // a time, and it is never copied or moved whole (#1986).
+  bool ownerArray(Type t) {
+    auto a = mlir::dyn_cast_or_null<ArrayType>(t);
+    return a &&
+           (hasOneOwner(a.getElementType()) || ownerArray(a.getElementType()));
+  }
+
+  R genSlotsEnd(const Node &n);
+
+  void slotTaken(const Node &place, const Node &at, bool taken);
+
+  std::string ownerArrayMessage(Type t);
+
+  // Whether an array literal being generated is a `let`'s own storage.
+  bool letStorage_ = false;
+
+  // Whether what is read from a slot is what a scope's end drops, so the
+  // array need not be `mutable`.
+  bool dropsSlots_ = false;
 
   std::vector<size_t> heldStates(const sema::FuncSig &sig);
 

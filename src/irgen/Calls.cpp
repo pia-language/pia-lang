@@ -161,6 +161,8 @@ R Gen::genQualifiedCall(const Node &n, const std::string &q, Type expected) {
 R Gen::genApply(const Node &n, Type expected) {
   if (n.flags == "drop")
     return genDrop(n);
+  if (n.flags == "slots")
+    return genSlotsEnd(n);
   // `drop x` in an instance at a type with no drop, which its concept's
   // `drop` allows.
   if (const Node &f = *n.kids[0];
@@ -1290,6 +1292,10 @@ bool Gen::checkDisjointArguments(const Node &n, const sema::FuncSig &sig,
   if (args.size() != sig.params.size() || operands.size() != args.size())
     return true;
   std::vector<Passed> passed = passedBy(sig, args, operands, lambdas);
+  // A callee may move out of the slots of an array it may write (#1986).
+  for (const Passed &p : passed)
+    if (p.written)
+      slotTaken(*p.node, *p.node, true);
   if (!contract_ && !ghost_ && !checkViewsApart(sig, args, passed))
     return false;
   std::vector<std::optional<std::vector<BindingPtr>>> storage(passed.size());

@@ -45,6 +45,10 @@ interface Sharing = sig
   let share : (t : type) -> (r : region) -> (a : type where Pia.Mem.Pool.Lease a t r) -> (s : borrowed mutable [a]) -> borrowed(s) (maker a t r, giver a t r)
     requires len s = 1 && ready s.[0]
     ensures len result.0.s = 1 && len result.1.s = 1 && result.0.own = owner s.[0] && result.1.own = owner s.[0]
+  (** Ends the cell s once its maker has ended: unshare took the allocator out of it, or leak left it there for good. Nothing checks which, so a cell that was never shared would be lost. *)
+  let end_cell : (a : type) -> (s : inout mutable [a]) -> unit
+    requires len s = 1
+    ensures moved s.[0]
   (** A lease of n elements from the shared allocator, or OutOfMemory once its budget is spent. *)
   let take_in : (t : type) -> (r : region) -> (a : type where Pia.Mem.Pool.Lease a t r) -> (c : inout mutable maker a t r) -> (n : usize) -> result (Pia.Mem.Pool.lease t r) Pia.Mem.Alloc.oom
     requires len c.s = 1
@@ -108,6 +112,13 @@ let share (t : type) (r : region) (a : type where Pia.Mem.Pool.Lease a t r) (s :
   requires len s = 1 && ready s.[0]
   ensures len result.0.s = 1 && len result.1.s = 1 && result.0.own = owner s.[0] && result.1.own = owner s.[0]
 = ({ s = s; own = owner s.[0] }, { s = s; own = owner s.[0] })
+
+(* The maker's writes to the cell are not its owner's to see, so what it
+   left there is assumed. *)
+let end_cell (a : type) (s : inout mutable [a]) : unit
+  requires len s = 1
+  ensures moved s.[0]
+= assume (moved s.[0])
 
 (* Each function below reads the cell, assumes what every function here
    leaves true of it (in its cell, ready, with the handle's owner: the

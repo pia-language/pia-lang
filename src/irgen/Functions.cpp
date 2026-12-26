@@ -2587,7 +2587,9 @@ R Gen::genLetIn(const Node &n, Type expected) {
       v->value.getDefiningOp()->setAttr(PiaDialect::getSpecStateAttrName(),
                                         b_.getUnitAttr());
   } else if (ownStorage) {
+    letStorage_ = true;
     v = genLocalArray(valueNode, localArray);
+    letStorage_ = false;
   } else if (isSpecLet) {
     contract_ = true;
     v = genExpr(valueNode, declared);
@@ -2633,6 +2635,9 @@ R Gen::genLetIn(const Node &n, Type expected) {
     // each `r` in `e` is `()`.
     return genExpr(*keep(withUnit(*n.kids[4], n.text)), expected);
   }
+  bool ownsSlots = !contract_ && !ghost_ && !isSpecLet && ownerArray(v->type);
+  if (ownsSlots && valueNode.kind != NodeKind::ListLit && !isZeros(valueNode))
+    return fail(valueNode, ownerArrayMessage(v->type));
   if (mlir::isa<AtomicType>(v->type) && sema::hasModifier(modifiers, "mutable"))
     return fail(n, cat("'", n.text,
                        "' is an atomic cell, which its "
@@ -2829,8 +2834,18 @@ R Gen::genLetIn(const Node &n, Type expected) {
       addTails(*bodyNode);
   }
   const Node *drop = nullptr;
-  if (needsDrop(b))
+  if (ownsSlots) {
+    // `#slots b`: what each slot still holds ends here (genSlotsEnd).
+    if (isZeros(valueNode))
+      b->slotsTaken.insert(&valueNode);
+    auto ends = syntax::makeNode(NodeKind::Apply, n.loc);
+    ends->flags = "slots";
+    ends->add(syntax::makeNode(NodeKind::Name, n.loc, "#slots"));
+    ends->add(syntax::makeNode(NodeKind::Name, n.loc, n.text));
+    drop = keep(std::move(ends));
+  } else if (needsDrop(b)) {
     drop = &dropNode(b, n.loc);
+  }
   if (drop) {
     bodyNode = keep(withCleanup(*bodyNode, *drop));
     if (!frames_.empty()) {

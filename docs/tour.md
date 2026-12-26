@@ -852,6 +852,18 @@ let put (s : inout mutable [ticket]) (t : moved ticket) : unit
 = s.[0] <- t
 ```
 
+A local array can hold such values too. Its literal fills the slots, `zeros` leaves them empty, and every slot must be moved out of by the end of the array's scope, on each way out, or a goal fails. When the elements have a `drop` and nothing moved one out, they are dropped there instead. The array itself is never copied, returned or put in a record (`tests/verify/owner_arrays.pia`):
+
+```ocaml
+let door = type { n : u32 } @linear
+let close (x : moved door) : unit = match x with | { n } -> ()
+
+let both (a : moved door) (b : moved door) : unit
+= let ds : mutable [door; 2] = [a; b] in
+  close ds.[1];
+  close ds.[0]
+```
+
 A generic function over `t` that says `moved xs.[i]` is proved once, as if `t` were `@linear`, and that proof serves every instance, as `refill` does in `tests/verify/generic_linear_slots.pia`. A generic that never says `moved` is proved as if its elements were copied, so a `@linear` instance of it is proved on its own, and so is an instance at an element that owns slices, which must also own nothing where it is stored. `moved` may be said at any instance, a copied type's included, where the slot states are ghost state the prover keeps. A `cast` of bytes holds nothing live, so every element of the view comes out moved, and an allocator's `take` promises the same of a fresh lease, `forall (j in 0 .. len b.slot). moved b.slot.[j]` (`Pia.Mem.Pool.Freeing`), so a container can move elements into new slots (`tests/verify/fresh_slots_moved.pia`). A slot moved out of owns nothing, so a generic's proof also serves an instance at an element that owns slices, such as a string kept in a map (`tests/verify/slice_slots_generic.pia`); that is why such an element's slice fields are never written in place, only by storing the whole element where one was moved out.
 
 A parameter can be a pattern too, written `(pattern : type)`, and so can a function literal's. Its contracts name the pieces, as if each were a parameter of its own:

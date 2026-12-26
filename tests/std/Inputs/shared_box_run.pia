@@ -71,28 +71,27 @@ let shapes (r : region) (c : inout mutable S.maker (H.typed u64 r) u64 r) (g : S
         else if closes 3 <> before + 1 then 5
         else 0
 
-(* The cell: the request's heap, at one address. *)
-let cell_of (r : region) (m : moved H.typed u64 r) : [H.typed u64 r; 1]
-  requires H.ready m
-  ensures H.ready result.[0]
-= [m]
-
 (* Each size of block takes a span of its own in the heap's first tier
    (Pia.Mem.Slab), so the request's budget is four spans there. *)
 (* Shares the heap for one request and hands it back: 0, or the step. *)
 let request (r : region) (h : moved H.heap r) : i32
   requires H.ok h
 = let m = H.of_heap<u64> h in
-  let cell : mutable [H.typed u64 r; 1] = cell_of m in
+  (* The cell: the request's heap, at one address. *)
+  let cell : mutable [H.typed u64 r; 1] = [m] in
   let p = S.share<u64> cell in
-  match p with
-  | (c0, g) ->
-    let c : mutable S.maker (H.typed u64 r) u64 r = c0 in
-    let v = shapes c g in
-    match S.unshare c with
-    (* Cannot happen: every box was dropped. *)
-    | Err k -> (S.leak k; 10)
-    | Ok back -> (H.close back; v)
+  let code =
+    (match p with
+    | (c0, g) ->
+      let c : mutable S.maker (H.typed u64 r) u64 r = c0 in
+      let v = shapes c g in
+      match S.unshare c with
+      (* Cannot happen: every box was dropped. *)
+      | Err k -> (S.leak k; 10)
+      | Ok back -> (H.close back; v)) in
+  (* Its maker ended on every path above. *)
+  S.end_cell cell;
+  code
 
 let main () : i32 =
   let s : mutable G.space = { maps = 0 } in
