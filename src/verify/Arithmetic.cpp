@@ -1037,6 +1037,8 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
       out.push_back(bv(0)); // a placeholder: buffers are not terms
       return true;
     }
+    if (trackSteps_)
+      noteElements(arr, ld.getType());
     Value x = create<mlir::smt::ArraySelectOp>(sort, arr, at);
     // An axiom's buffer is any SMT array, but its model proved it only
     // of buffers a program can hold, whose elements are in range: the

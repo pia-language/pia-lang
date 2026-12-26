@@ -228,8 +228,6 @@ public:
 
   void run();
 
-  void runContract();
-
   // How the arguments of a function's calls were made (coreArgs), of the ones
   // whose definitions the goals assume.
   using CalledAs = std::set<std::string>;
@@ -242,6 +240,12 @@ public:
   llvm::ArrayRef<Value> made() const { return made_; }
   // The specification functions called, when the steps are kept.
   const std::map<Operation *, CalledAs> &calledAs() const { return calledAs_; }
+  // The buffers whose elements the walk read, when the steps are kept: their
+  // constants' names, with the elements' type as text and as it is.
+  using Buffers = std::map<std::pair<std::string, std::string>, Type>;
+  const Buffers &buffers() const { return buffers_; }
+  void runContract(const Buffers &read);
+
   // Its constant that any index may be put for.
   Value anyIndex() const { return anyIndex_; }
 
@@ -1105,6 +1109,8 @@ private:
   mlir::Block *bodyLoadBlock_ = nullptr;
   Value elementRange(LoadOp ld, Value x, IntType it);
   Value anyElement(Type t, Value buffer);
+  Value anyOf(Type element, Value buffer);
+  void noteElements(Value buffer, Type element);
   Value anyLength(Value lengths);
   static bool feedsCall(LoadOp ld);
   static bool feedsIndex(LoadOp ld);
@@ -1593,6 +1599,9 @@ private:
   // The function whose own call runMeaning is about to state.
   Operation *meaningOf_ = nullptr;
   std::map<Operation *, CalledAs> calledAs_;
+  Buffers buffers_;
+  // What a name that `declare` gives starts with.
+  llvm::StringRef prefix_ = "pia_";
   // Whether this query states those definitions, and whether it met a
   // call that would have one: the goal's attempt with them (#618).
   bool paramDefs_ = false, wantsParamDefs_ = false;

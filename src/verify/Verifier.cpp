@@ -588,6 +588,34 @@ llvm::DenseMap<Operation *, uint32_t> coreIndex(mlir::func::FuncOp fn) {
   return out;
 }
 
+// Leaves out of `terms.buffers` those that a fact from a call is the first to
+// name: the contract of what it calls says what their elements are.
+void dropMadeByCalls(const core::Function &f, CoreTerms &terms) {
+  const std::vector<core::Term> &all = f.terms.terms();
+  std::vector<bool> seen(all.size());
+  std::set<std::string> made;
+  for (const core::Fact &fact : f.terms.facts()) {
+    const bool call =
+        fact.from != 0 && f.ops[fact.from - 1].name == "func.call";
+    std::vector<uint32_t> work{fact.term};
+    while (!work.empty()) {
+      const uint32_t t = work.back();
+      work.pop_back();
+      if (seen[t])
+        continue;
+      seen[t] = true;
+      llvm::StringRef name = all[t].op;
+      if (call && name.consume_front("const "))
+        made.insert(name.str());
+      work.insert(work.end(), all[t].args.begin(), all[t].args.end());
+    }
+  }
+  for (auto &[key, buffers] : terms.buffers)
+    if (key.first == f.name)
+      for (auto it = buffers.begin(); it != buffers.end();)
+        it = made.contains(it->first.first) ? buffers.erase(it) : std::next(it);
+}
+
 // Runs `use` with an encoder of `fn` at `width` that has no goal to prove, and
 // the block that it asserts in.
 void withEncoder(mlir::ModuleOp module, const ModuleScan &scan,
@@ -706,6 +734,10 @@ Query buildQuery(mlir::ModuleOp module, const ModuleScan &scan,
           ->calledAs[{mlir::cast<mlir::func::FuncOp>(callee).getSymName().str(),
                       width}]
           .insert(how.begin(), how.end());
+    for (const auto &[buffer, element] : enc.buffers())
+      if (!enc.ownName(buffer.first))
+        coreFile->buffers[{fn.getSymName().str(), width}].try_emplace(buffer,
+                                                                      element);
   }
   // What it asserts more than once is exported once (#1320).
   Repeats repeats;
@@ -1704,6 +1736,7 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     if (auto t = terms.functions.find(fn); t != terms.functions.end())
       f.terms = std::move(t->second);
     core::arrange(f);
+    dropMadeByCalls(f, terms);
     out.push_back(std::move(f));
   }
   // The contracts the calls read, at each width a caller was encoded at.
@@ -1754,7 +1787,7 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
             else if (settled == core::Settled::Meaning)
               enc.runMeaning(terms.calledAs[key]);
             else
-              enc.runContract();
+              enc.runContract(terms.buffers[key]);
           }).facts;
       // Nothing to say of a call.
       if (f.contract == 0)

@@ -305,6 +305,10 @@ struct CoreTerms {
   std::set<std::pair<std::string, unsigned>> widths; // of functions encoded
   // How the arguments of each specification function's calls were made.
   std::map<std::pair<std::string, unsigned>, std::set<std::string>> calledAs;
+  // The buffers that each function's goals read elements of.
+  std::map<std::pair<std::string, unsigned>,
+           std::map<std::pair<std::string, std::string>, mlir::Type>>
+      buffers;
 };
 
 // A function's loop invariants, in one fixed order, by which a tracked

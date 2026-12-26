@@ -34,6 +34,7 @@ slices=${17}
 inner=${18}
 aborts=${19}
 made=${20}
+reread=${21}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -348,7 +349,7 @@ for n in 0 2; do
 done
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((term + x - 3)) "$(word $((term + x)))"
-rounds 4
+expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"
 
 # A fact that follows itself, and a term of no sort.
 cp "$core" "$tmp/bad.core"
@@ -641,7 +642,7 @@ core=$tmp/sizes.core
 expect 0 "$core" "23 more say nothing, name a value"
 expect 0 "$core" "3 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
-for change in "63 -1 2" "128 999 2" "11 -1 4" "10 00 4" "87 00 2" "55 56 2" "21 -1 2" "200 201 2" "33 -1 1" "44 -1 1"; do
+for change in "63 -1 2" "128 999 2" "11 -1 3" "10 00 3" "87 00 2" "55 56 2" "21 -1 2" "200 201 2" "33 -1 1" "44 -1 1"; do
   left=${change##* } change=${change% *}
   LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "
@@ -838,7 +839,7 @@ expect 0 "$core" "4 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/cells/Cells/' "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "4 facts that goals assume are what the contract of a function called promises"
-expect 0 "$tmp/bad.core" "2 more say what a goal of the same operation"
+expect 0 "$tmp/bad.core" "3 more say what a goal of the same operation"
 expect 0 "$tmp/bad.core" "2 more are a loop's invariant"
 
 # A value that an `abort` stands for, and the name a goal has for it, are each
@@ -855,9 +856,9 @@ LC_ALL=C sed 's/<0>/<99>/g;s/<255>/<98>/g' "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
 term=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-put "$tmp/bad.core" $((term + 3)) "$(word $((term + 4)))"
-expect 0 "$tmp/bad.core" "1 more are a loop's invariant"
-expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+put "$tmp/bad.core" $((term + 3)) $(($(word $((term + 4))) - 1))
+expect 0 "$tmp/bad.core" "0 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"
 
 # What a function in a specification means is stated for each way that the
 # goals have made its arguments, whatever they are where that needs no range,
@@ -872,6 +873,22 @@ for clause in always ensures typed; do
   ! echo "$out" | grep -q "^0 more are taken" ||
     fail "nothing on made rests on its '$clause' clauses"
 done
+
+# The elements of a buffer that a call gave are in their type's range too, and
+# piac says twice that an index is within bounds, which the second time is
+# borne out by the first: not when the first says something else.
+core=$tmp/again.core
+"$piac" --verify --no-lint --core-file="$core" "$reread" >/dev/null ||
+  fail "piac, on again"
+expect 0 "$core" "0 more are taken on the compiler's word"
+LC_ALL=C sed 's/cells/xells/' "$core" >"$tmp/bad.core"
+expect 0 "$tmp/bad.core" "7 more are taken on the compiler's word"
+fns=$(word 1)
+first=$(word $((7 + 5 * fns + 1)))
+term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6) + first))
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+put "$tmp/bad.core" $((term + 6)) "$(word $((term + 5)))"
+expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

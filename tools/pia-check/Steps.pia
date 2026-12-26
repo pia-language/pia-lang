@@ -10,7 +10,9 @@
    A repeat: a goal was proved, and a fact from its operation, or from the one
    that is in, as a loop's invariant is in the loop, says what the goal asked
    for. It holds when what that goal assumes, but for names and facts that
-   need no word of piac, is among the facts before it.
+   need no word of piac, is among the facts before it. A fact also holds when
+   it is itself among those: piac states what it knows of a buffer's index
+   again at each field that is read there.
 
    tests/lean/CallFacts.lean proves both rules. *)
 module Pia.Check.Steps : Steps
@@ -44,6 +46,8 @@ interface Steps = sig
   (** So it does of an operation of f. *)
   let spec repeated : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (x : usize) -> bool
   (** The rules, in the function that x is a fact of. *)
+  (** The term t is one of the facts that end at y. *)
+  let spec among : (l : logic) -> (xb : u32) -> (t : u32) -> (y : u32) -> bool
   let spec name_ok : (c : core) -> (l : logic) -> (w : work) -> (x : usize) -> bool
   let spec repeat_ok : (c : core) -> (l : logic) -> (w : work) -> (x : usize) -> bool
   (** Marks in `good`, beside those marked there, the facts that give a name. *)
@@ -103,11 +107,17 @@ let spec repeated (c : core) (l : logic) (w : work) (f : usize) (x : usize) : bo
 = flag w.clear (start l.tend f + get l.term x) <> 0 &&
   (exists (o in start c.fend f .. get c.fend f). asked c l w f x o)
 
+let rec spec among (l : logic) (xb : u32) (t : u32) (y : u32) : bool @opaque
+  decreases y
+= y <> 0 &&
+  (get l.term (xb + y - 1) = t || get l.before (xb + y - 1) < y && among l xb t (get l.before (xb + y - 1)))
+
 let spec name_ok (c : core) (l : logic) (w : work) (x : usize) : bool @opaque
 = exists (f in 0 .. len c.fname). start l.xend f <= x && x < get l.xend f && kept c l w f && named c l w f x
 
 let spec repeat_ok (c : core) (l : logic) (w : work) (x : usize) : bool @opaque
-= exists (f in 0 .. len c.fname). start l.xend f <= x && x < get l.xend f && kept c l w f && repeated c l w f x
+= exists (f in 0 .. len c.fname). start l.xend f <= x && x < get l.xend f && kept c l w f &&
+    (repeated c l w f x || among l (start l.xend f) (get l.term x) (get l.before x))
 
 let the_given (class : [u8]) (l : logic) (tb : u32) (t : u32) : u32
   ensures result = given class l tb t
@@ -234,6 +244,23 @@ with repeated
     done;
     ok)
 
+let is_among (l : logic) (xb : u32) (t : u32) (last : u32) : bool
+  ensures result ==> among l xb t last
+with among
+= let y : mutable u32 = last in
+  let found : mutable bool = false in
+  let base : usize = xb in
+  while found = false && y <> 0
+    invariant if found then among l xb t last else (among l xb t y ==> among l xb t last)
+    decreases y + (if found then 0 else 1)
+  do
+    let at = base + y - 1 in
+    let b = row l.before at in
+    if row l.term at = t then found <- true
+    else y <- (if b < y then b else 0)
+  done;
+  found
+
 let lemma names_it (c : core) (l : logic) (w : work) (f : usize) (x : usize) : unit
   requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l w f && named c l w f x
   ensures name_ok c l w x
@@ -241,7 +268,8 @@ with name_ok
 = ()
 
 let lemma repeats_it (c : core) (l : logic) (w : work) (f : usize) (x : usize) : unit
-  requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l w f && repeated c l w f x
+  requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l w f
+  requires repeated c l w f x || among l (start l.xend f) (get l.term x) (get l.before x)
   ensures repeat_ok c l w x
 with repeat_ok
 = ()
@@ -274,7 +302,7 @@ let repeats (c : core) (l : logic) (w : work) (good : inout mutable [u8]) : unit
         invariant len good = len l.before
         invariant forall (y in 0 .. len good). good.[y] <> 0 ==> repeat_ok c l w y
       do
-        if x < len good && is_repeated c l w f x then (repeats_it c l w f x; good.[x] <- 1) else ()
+        if x < len good && (is_among l (from_row l.xend f) (row l.term x) (row l.before x) || is_repeated c l w f x) then (repeats_it c l w f x; good.[x] <- 1) else ()
       done
     else ()
   done

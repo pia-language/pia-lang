@@ -641,7 +641,7 @@ void Encoder::run() {
 // postcondition with none is one no call assumes. What a parameter's type says
 // is marked `typed`, and what it says of each element of a buffer `cells`; of
 // one that a call makes, that is `always` so.
-void Encoder::runContract() {
+void Encoder::runContract(const Buffers &read) {
   declareSpecFunctions();
   mlir::Block &entry = fn_.getBody().front();
   Demand pre;
@@ -692,6 +692,8 @@ void Encoder::runContract() {
     Value p = demand(r.getPredicate(), pre);
     state(p ? p : boolConst(false), "requires");
   }
+  // What a call makes has names that nothing in the body's goals has.
+  prefix_ = "pia_made_";
   Demand post = pre;
   post.memo.clear();
   post.oldArrays = pre.arrays;
@@ -780,6 +782,21 @@ void Encoder::runContract() {
       if (Value p = anyLength(pre.inner.lookup(a)))
         state(p, "cells");
   }
+  // And each of one that the body's goals read and that no contract speaks of,
+  // such as a view of other bytes or a buffer as a loop leaves it, by its name
+  // there.
+  llvm::StringMap<Value> given;
+  for (const auto &[a, buffer] : pre.arrays)
+    if (auto d = buffer.getDefiningOp<mlir::smt::DeclareFunOp>())
+      given[d.getNamePrefix().value_or("")] = buffer;
+  for (const auto &[key, element] : read)
+    if (!given.count(key.first))
+      if (Type sort = sortOf(element))
+        state(
+            anyOf(element, create<mlir::smt::DeclareFunOp>(
+                               mlir::smt::ArrayType::get(ctx_, bvType(), sort),
+                               b_.getStringAttr(key.first))),
+            "cells");
   for (mlir::BlockArgument a : entry.getArguments())
     if (Value after = post.arrays.lookup(a);
         after && after != pre.arrays.lookup(a))
@@ -807,16 +824,37 @@ Value Encoder::anyElement(Type t, Value buffer) {
     element = a.getElementType();
   else if (auto s = mlir::dyn_cast<SliceType>(t))
     element = s.getElementType();
-  auto range = mlir::dyn_cast_or_null<IntType>(element);
-  if (!range && element && mlir::isa<mlir::IndexType>(element))
+  return element && buffer ? anyOf(element, buffer) : Value();
+}
+
+// The same of a buffer whose elements are of type `element`.
+Value Encoder::anyOf(Type element, Value buffer) {
+  auto range = mlir::dyn_cast<IntType>(element);
+  if (!range && mlir::isa<mlir::IndexType>(element))
     range = indexRange();
-  if (!range || !buffer)
+  if (!range)
     return Value();
   if (!anyIndex_)
     anyIndex_ = declare(bvType(), "", false);
   return inRange(
       create<mlir::smt::ArraySelectOp>(sortOf(element), buffer, anyIndex_),
       range);
+}
+
+// Keeps that `buffer`, or what it was before elements of it were stored, holds
+// elements of type `element`.
+void Encoder::noteElements(Value buffer, Type element) {
+  if (!mlir::isa<IntType, mlir::IndexType>(element))
+    return;
+  while (auto s = buffer.getDefiningOp<mlir::smt::ArrayStoreOp>())
+    buffer = s.getArray();
+  auto d = buffer.getDefiningOp<mlir::smt::DeclareFunOp>();
+  if (!d)
+    return;
+  std::string type;
+  llvm::raw_string_ostream(type) << element;
+  buffers_.try_emplace({d.getNamePrefix().value_or("").str(), std::move(type)},
+                       element);
 }
 
 // The same of the length of a slice that a buffer of slices holds.
@@ -1554,7 +1592,7 @@ std::string Encoder::specSymbol(mlir::func::FuncOp f, size_t result) {
 }
 
 Value Encoder::declare(Type sort, const std::string &display, bool record) {
-  std::string name = cat("pia_", nextName_++);
+  std::string name = cat(prefix_, nextName_++);
   Value v = create<mlir::smt::DeclareFunOp>(sort, b_.getStringAttr(name));
   if (record && !display.empty())
     decls_.push_back({name, display, sortKind(sort)});
