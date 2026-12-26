@@ -318,7 +318,8 @@ EOF
 # fibres.pia: at the third call of `look`, the first coroutine waits in
 # `squares` after its second yield, and the second has not started. Its
 # caller's frames and locals are read from its own stack. Before that, at its
-# first yield, it runs, and is listed so.
+# first yield, it runs, and is listed so. In lldb it is chosen again and
+# again, which crashed when each time added the commands anew (#2025).
 mkdir coro
 i=0
 for o; do
@@ -343,8 +344,9 @@ if [ "$(uname)" = Darwin ]; then
     -o "breakpoint set -f fibres.pia -l $yield" -o run -o 'pia fibres' \
     -o 'breakpoint delete 1' -o "breakpoint set -f fibres.pia -l $look" \
     -o continue -o continue -o continue -o 'pia fibres' -o 'pia fibre 1' -o 'frame variable' \
-    -o 'thread backtrace' -o 'pia fibre off' -o 'thread backtrace' \
-    -o kill ./fibres > fibres.txt 2>&1 || true
+    -o 'thread backtrace' -o 'pia fibre off' -o 'pia fibre 1' \
+    -o 'pia fibre off' -o 'pia fibre 1' -o 'pia fibre off' \
+    -o 'thread backtrace' -o kill ./fibres > fibres.txt 2>&1 || true
   expect="\\) lo = 3$
 \\) hi = 9$
 \\) i = 4$

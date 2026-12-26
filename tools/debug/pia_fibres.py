@@ -382,12 +382,14 @@ if gdb:
 if lldb:
     # lldb shows a stack that is no thread's through an operating system
     # plug-in, which adds threads to the ones it finds. lldb loads this file
-    # a second time for that, so what the commands chose is kept on `lldb`.
+    # a second time for that, so what the commands chose is kept on `lldb`,
+    # with the debuggers that have the commands.
     SETTING = "target.process.python-os-plugin-path"
     DWARF = {"x86_64": (7, 6, 3, 16), "arm64": (31, 29, 19, 32)}
     GENERIC = ("sp", "fp", None, "pc")
     if not hasattr(lldb, "pia_shown"):
         lldb.pia_shown = (None, [])
+        lldb.pia_commands = set()
 
     def architecture(target):
         name = target.GetTriple().split("-")[0]
@@ -542,6 +544,11 @@ if lldb:
         "Show a coroutine's stack: pia fibre <number>, or off."
 
     def __lldb_init_module(debugger, _):
+        # lldb runs this too when a command makes it load the plug-in. Adding
+        # the commands again would free the one that is running (#2025).
+        if debugger.GetID() in lldb.pia_commands:
+            return
+        lldb.pia_commands.add(debugger.GetID())
         for line in (
                 'command container add --overwrite --help '
                 '"Commands for Pia programs." pia',
