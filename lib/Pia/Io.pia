@@ -485,8 +485,11 @@ let limited (at : u64) (until : u64) : result unit trouble
        g.[0].timers <- g.[0].timers +| 1;
        Ok ())
 
+(* It asks for the loop, which exists while the gate does, so that piac sees
+   that this is for one thread only. *)
 let unlimited (at : u64) : unit
-= let g : mutable [gate] = unsafe view at 1 in g.[0].limit <- 0
+= if watching <> 0 then
+    (let g : mutable [gate] = unsafe view at 1 in g.[0].limit <- 0)
 
 let halt (at : u64) : unit
 = let g : mutable [gate] = unsafe view at 1 in
