@@ -303,12 +303,12 @@ void toOld(NodePtr &n, const std::string &name) {
 // A static's name, `node.count`, spelled as one name in text to be parsed,
 // where a dot would read a field; `joinDots` puts the dots back.
 constexpr const char *kDot = "__pia_dot_";
-static std::string oneName(std::string name) {
+std::string oneName(std::string name) {
   for (size_t i = 0; (i = name.find('.', i)) != std::string::npos;)
     name.replace(i, 1, kDot);
   return name;
 }
-static void joinDots(Node &n) {
+void joinDots(Node &n) {
   for (size_t i = 0; (i = n.text.find(kDot, i)) != std::string::npos;)
     n.text.replace(i, std::string(kDot).size(), ".");
   for (NodePtr &k : n.kids)
