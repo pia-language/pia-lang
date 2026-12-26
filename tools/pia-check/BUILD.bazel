@@ -46,12 +46,23 @@ pia_library(
 )
 
 pia_library(
+    name = "literals",
+    src = "Literals.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "meaning",
     src = "Meaning.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":calls",
         ":core_file",
+        ":literals",
         ":terms",
     ],
 )
@@ -88,6 +99,7 @@ pia_binary(
         ":coverage",
         ":entry",
         ":facts",
+        ":literals",
         ":meaning",
         ":steps",
         ":terms",

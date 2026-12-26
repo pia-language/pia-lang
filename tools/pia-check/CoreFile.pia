@@ -27,13 +27,15 @@ interface Reader = sig
       `facts` is 1 more than its last fact, and its `asks` 1 more than the
       term of what it asks, counted in the function, or 0 for none. A fact
       follows those that end at `before`, says that its `term` holds, and is
-      from the step of an operation, `from`, or of none for 0. *)
+      from the step of an operation, `from`, or of none for 0. The text of a
+      name is the bytes of `names` that end at its place in `nend`. *)
   let logic = type {
     tend : [u32]; xend : [u32];
     claim : [u32]; facts : [u32]; asks : [u32];
     top : [u32]; sort : [u32]; aend : [u32];
     arg : [u32];
-    before : [u32]; term : [u32]; from : [u32]; axiom : [u32]
+    before : [u32]; term : [u32]; from : [u32]; axiom : [u32];
+    nend : [u32]; names : [u8]
   }
   (** Where row i's rows of the next table start. *)
   let spec first : (ends : [u32]) -> (i : usize) -> usize
@@ -61,6 +63,10 @@ interface Reader = sig
     ensures result = rows n
   (** Whether c is the n words of w from `from`. *)
   let spec column : (c : [u32]) -> (w : [u32]) -> (from : usize) -> (n : usize) -> bool
+  (** The bytes where the names' text starts. *)
+  let spec text : (n : counts) -> usize
+  (** Whether c is the bytes of b from `from`. *)
+  let spec the_rest : (c : [u8]) -> (b : [u8]) -> (from : usize) -> bool
   (** The counts of the file b, or Err when it is no core file of this
       format or is cut short. *)
   let start : (b : [u8]) -> result counts unit
@@ -82,8 +88,8 @@ interface Reader = sig
     ensures column result.kind w (6 * n.fns + 4 * n.ops) n.goals
     ensures column result.status w (6 * n.fns + 4 * n.ops + n.goals) n.goals
     ensures len result.class = n.names && (forall (s in 0 .. n.names). result.class.[s] = class.[s])
-  let logic_of : (n : counts) -> (w : [u32]) -> logic
-    requires len w = size n
+  let logic_of : (n : counts) -> (w : [u32]) -> (b : [u8]) -> logic
+    requires len w = size n && text n <= len b
     ensures len result.tend = n.fns && len result.xend = n.fns
     ensures len result.claim = n.goals && len result.facts = n.goals && len result.asks = n.goals
     ensures len result.top = n.terms && len result.sort = n.terms && len result.aend = n.terms
@@ -102,8 +108,8 @@ interface Reader = sig
     ensures column result.term w (6 * n.fns + 4 * n.ops + 5 * n.goals + 3 * n.terms + n.args + n.facts) n.facts
     ensures column result.from w (6 * n.fns + 4 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 2 * n.facts) n.facts
     ensures column result.axiom w (6 * n.fns + 4 * n.ops + 5 * n.goals + 3 * n.terms + n.args + 3 * n.facts) n.facts
-  (** The bytes where the names' text starts. *)
-  let spec text : (n : counts) -> usize
+    ensures column result.nend w (rows n) n.names
+    ensures the_rest result.names b (text n)
   (** Reads the words and the names' meanings of the file b. False when an
       index is out of range. *)
   let read : (b : [u8]) -> (n : counts) -> (w : inout mutable [u32]) -> (class : inout mutable [u8]) -> bool
@@ -141,7 +147,7 @@ with same
 (* Writes `class_of`, the number of the row whose text a name is or 0 for
    none, and `classify`, which computes it. A constant that piac numbered is
    22, a bound variable 23, a specification function 25, and a constant of
-   one goal's query 26, whatever the number or name. The parameter is spliced in, as
+   one goal's query 26, and a number 29, whatever the number or name. The parameter is spliced in, as
    a name in a quote is renamed and the interface states this one. *)
 let meta classes (rows : list) : list =
   let x = "name" in
@@ -150,7 +156,7 @@ let meta classes (rows : list) : list =
     let n = length bs in
     `( if len $x >= $n && (let $!t : [u8; $n] = [ $bs ] in $test $x.[0 .. $n] $!t) then $k else $rest ) in
   let numbered = let (test) =>
-    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const spec." 25 (prefixed test "own " 26 `( 0 )))) in
+    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const spec." 25 (prefixed test "own " 26 (prefixed test "smt.bv.constant value=#smt.bv<" 29 `( 0 ))))) in
   let chain = let (test) => fold (let (rest) (row) =>
     let bs = bytes (nth row 1) in
     let n = length bs in
@@ -192,7 +198,8 @@ classes [
   [ 21; "smt.constant value=true" ];
   [ 24; "always" ];
   [ 27; "smt.eq" ];
-  [ 28; "typed" ] ]
+  [ 28; "typed" ];
+  [ 30; "smt.bv.cmp pred=1 : i64" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in
@@ -274,6 +281,15 @@ let lemma is_column (w : [u32]) (from : usize) (n : usize) : unit
 with column
 = ()
 
+let spec the_rest (c : [u8]) (b : [u8]) (from : usize) : bool @opaque =
+  from <= len b && len c = len b - from && (forall (i in 0 .. len c). c.[i] = b.[from + i])
+
+let lemma is_the_rest (b : [u8]) (from : usize) : unit
+  requires from <= len b
+  ensures the_rest b.[from .. len b] b from
+with the_rest
+= ()
+
 let tables (n : counts) (w : [u32]) (class : [u8]) : core
 = let o = 6 * n.fns in
   let g = o + 4 * n.ops in
@@ -299,7 +315,7 @@ let tables (n : counts) (w : [u32]) (class : [u8]) : core
     status = w.[g + n.goals .. g + n.goals + n.goals];
     class = class }
 
-let logic_of (n : counts) (w : [u32]) : logic
+let logic_of (n : counts) (w : [u32]) (b : [u8]) : logic
 = let g = 6 * n.fns + 4 * n.ops in
   let t = g + 5 * n.goals in
   let a = t + 3 * n.terms in
@@ -317,6 +333,9 @@ let logic_of (n : counts) (w : [u32]) : logic
   is_column w (x + n.facts) n.facts;
   is_column w (x + 2 * n.facts) n.facts;
   is_column w (x + 3 * n.facts) n.facts;
+  is_column w (x + 4 * n.facts) n.names;
+  let y = 36 + 4 * (x + 4 * n.facts + n.names) in
+  is_the_rest b y;
   { tend = w.[4 * n.fns .. 4 * n.fns + n.fns];
     xend = w.[5 * n.fns .. 5 * n.fns + n.fns];
     claim = w.[g + 2 * n.goals .. g + 2 * n.goals + n.goals];
@@ -329,7 +348,9 @@ let logic_of (n : counts) (w : [u32]) : logic
     before = w.[x .. x + n.facts];
     term = w.[x + n.facts .. x + n.facts + n.facts];
     from = w.[x + 2 * n.facts .. x + 2 * n.facts + n.facts];
-    axiom = w.[x + 3 * n.facts .. x + 3 * n.facts + n.facts] }
+    axiom = w.[x + 3 * n.facts .. x + 3 * n.facts + n.facts];
+    nend = w.[x + 4 * n.facts .. x + 4 * n.facts + n.names];
+    names = b.[y .. len b] }
 
 let all_below (xs : [u32]) (n : usize) : bool
   ensures result = below xs n

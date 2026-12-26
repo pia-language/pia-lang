@@ -15,3 +15,10 @@ let total (xs : [u8]) : u64
     invariant s = sum xs i
   do s <- s + xs.[i] done;
   s
+
+\ That 1 is in a `usize`'s range is right in itself: no fact says it.
+let head (xs : [u8]) : u64
+  requires len xs >= 1
+  ensures result = sum xs 1
+= assert sum xs 0 = 0;
+  xs.[0]
