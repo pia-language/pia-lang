@@ -25,6 +25,8 @@ interface Named = sig
   (** Term p of the contract at kb, which `pair` has 1 more than the same term
       of the function for, is q but for such names, no more than n deep. *)
   let spec renamed : (class : [u8]) -> (l : logic) -> (pair : [u32]) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (q : u32) -> (y : u32) -> (n : u32) -> bool
+  let has_same_top : (class : [u8]) -> (l : logic) -> (kb : u32) -> (tb : u32) -> (p : u32) -> (q : u32) -> bool
+    ensures result = same_top class l kb tb p q
   let is_renamed : (class : [u8]) -> (l : logic) -> (pair : [u32]) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (q : u32) -> (y : u32) -> (n : u32) -> bool
     ensures result ==> renamed class l pair kb tb xb p q y n
     decreases n

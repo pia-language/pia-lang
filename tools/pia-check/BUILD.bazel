@@ -193,6 +193,7 @@ pia_library(
     deps = [
         ":calls",
         ":core_file",
+        ":named",
         ":ranges",
         ":sizes",
         ":steps",
@@ -247,6 +248,7 @@ sh_test(
         "$(rootpath testdata/names.pia)",
         "$(rootpath testdata/nested.pia)",
         "$(rootpath testdata/sizes.pia)",
+        "$(rootpath testdata/told.pia)",
     ],
     data = [
         "testdata/calls.pia",
@@ -260,6 +262,7 @@ sh_test(
         "testdata/ranges.pia",
         "testdata/sizes.pia",
         "testdata/theory.pia",
+        "testdata/told.pia",
         ":pia-check",
         "//tools/piac",
     ],

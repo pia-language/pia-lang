@@ -29,8 +29,9 @@ interface Calls = sig
       more than the contract's constant that it stands for, and for that one
       1 more than the clause that says so. For a fact: `plain`, not 0 when it
       needs no word of a call, as Pia.Check.Meaning and Pia.Check.Steps
-      find. *)
-  let work = type { by : [u32]; off : [u32]; subst : [u32]; born : [u32]; high : [u32]; shut : [u8]; clear : [u8]; whose : [u32]; plain : [u8] }
+      find. For a goal: `free`, not 0 when it holds without the condition it
+      has, as Pia.Check.Elements finds. *)
+  let work = type { by : [u32]; off : [u32]; subst : [u32]; born : [u32]; high : [u32]; shut : [u8]; clear : [u8]; whose : [u32]; plain : [u8]; free : [u8] }
   (** What a term is applied to, `arg`, is shut if the term is, `s` not 0,
       clear if it is, `r` not 0, and made of nothing later than h. *)
   let spec arg_kept : (w : work) -> (s : u8) -> (r : u8) -> (h : u32) -> (arg : usize) -> bool
