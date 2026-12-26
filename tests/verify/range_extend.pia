@@ -30,10 +30,21 @@ let lemma extend_without_point (a : [i32]) (b : [i32]) (lo : usize) (e : usize) 
   ensures forall (u in lo .. e + 1). b.[u] = a.[u + 1]
 = ()
 
+(* Extending one down by its point below, `e - 1`, as a loop that walks
+   down does (#2011). It gave up after 20 s; it is now first tried with
+   `i = e - 1 or e <= i` beside `e - 1 <= i`. *)
+let lemma extend_down (t : type) (was : [t]) (now : [t]) (e : usize) (hi : usize) : unit
+  requires 0 < e && e <= hi && hi < len now && len was = len now
+  requires now.[e] = was.[e - 1]
+  requires forall (i in e .. hi). now.[i + 1] = was.[i]
+  ensures forall (i in e - 1 .. hi). now.[i + 1] = was.[i]
+= ()
+
 (*
 // CHECK: range_extend.pia:15:3: proved: the postcondition holds [generic]
+// CHECK: range_extend.pia:40:3: proved: the postcondition holds [generic]
 // CHECK: range_extend.pia:23:3: proved: the postcondition holds [smt]
 // CHECK: range_extend.pia:30:3: failed: the postcondition holds
 // CHECK-NEXT: counterexample: {{.*}}len a = {{[0-9]+}}, len b = {{[0-9]+}}, lo = {{[0-9]+}}, e = {{[0-9]+}}
-// CHECK: 2 proved, 1 failed, 0 skipped
+// CHECK: 3 proved, 1 failed, 0 skipped
 *)
