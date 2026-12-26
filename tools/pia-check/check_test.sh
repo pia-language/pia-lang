@@ -7,8 +7,9 @@
 # what a function in a specification means, where that and what it asks for
 # say so, a name that is given one value, what a goal proved, what a loop's
 # goals prove of each iteration, the ranges it keeps values in, what the
-# values stored in a buffer give, what the function's own contract asks for,
-# and which of two numbers is the greater; and a file that is cut short or is not one is refused.
+# values stored in a buffer give, what the function's own contract asks for, by
+# the names its goals have for parts of it, and which of two numbers is the
+# greater; and a file that is cut short or is not one is refused.
 set -eu
 piac=$1
 check=$2
@@ -20,6 +21,7 @@ calls=$7
 ranges=$8
 elements=$9
 division=${10}
+names=${11}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -479,6 +481,10 @@ stored 23 -1 3
 stored 77 99 4
 stored 77 -1 3
 stored 41 -1 3
+# Nor does the definition of a function in a specification hold of it then.
+expect 0 "$core" "27 more say nothing, name a value"
+LC_ALL=C sed "s/<55>/<-1>/g" "$core" >"$tmp/bad.core"
+expect 0 "$tmp/bad.core" "26 more say nothing, name a value"
 # Nor is one of a buffer that a call gave back when the contract of the
 # function called, the first in the file, does not say it of that one: its
 # last clause but one, after the one on the buffer it is given.
@@ -494,6 +500,29 @@ for w in $term $axiom; do
   put "$tmp/bad.core" $((w + x)) "$(word $((w + x - 1)))"
   expect 0 "$tmp/bad.core" "3 more say of an element of a buffer"
 done
+
+# What a function assumes of its own contract has names for what the calls in
+# it return: not when the contract asks for something else, and not when the
+# fact that says what the name is says something else.
+core=$tmp/names.core
+"$piac" --verify --no-lint --core-file="$core" "$names" >/dev/null ||
+  fail "piac, on names"
+expect 0 "$core" "12 more say what the function's own contract asks of its callers"
+expect 0 "$core" "0 more are taken on the compiler's word"
+fns=$(word 1)
+term=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+# renamed <how> <n>: gives the nth row from the last of the last function of
+# that kind, which is of `both`, the term of the row before it.
+renamed() {
+  f=$fns
+  while f=$((f - 1)) && [ "$(word $((7 + fns + f)))" != "$1" ]; do :; done
+  x=$(($(word $((7 + 5 * fns + f))) - $2))
+  cp "$core" "$tmp/bad.core"
+  put "$tmp/bad.core" $((term + x)) "$(word $((term + x - 1)))"
+  expect 0 "$tmp/bad.core" "11 more say what the function's own contract asks of its callers"
+}
+renamed 7 6
+renamed 0 14
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

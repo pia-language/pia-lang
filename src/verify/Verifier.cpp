@@ -1695,10 +1695,9 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       f.name = cat(name, width);
       f.settled = core::Settled::Meaning;
       f.why = "division";
-      f.contract =
-          statedTerms(module, scan, fn, width, f.terms, [&](Encoder &enc) {
-            enc.runDivision(of);
-          }).facts;
+      f.contract = statedTerms(module, scan, fn, width, f.terms,
+                               [of = of](Encoder &enc) { enc.runDivision(of); })
+                       .facts;
       core::arrange(f);
       out.push_back(std::move(f));
     }

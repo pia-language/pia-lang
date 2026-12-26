@@ -178,10 +178,10 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
   let room : usize = 0x400_0000 in
   if ops > 0xffff_ffff || terms > 0xffff_ffff || facts > 0xffff_ffff || size_of u32 <> 4 then false
   else
-    (match G.map s (4 * (2 * ops + 4 * terms) + 1) with
+    (match G.map s (4 * (2 * ops + 3 * terms) + 1) with
     | Err _ -> false
     | Ok m1 ->
-      match G.map s (8 * room) with
+      match G.map s (4 * room) with
       | Err _ -> false
       | Ok m2 ->
         match G.map s (12 * facts + 1) with
@@ -205,12 +205,15 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           match G.map s (3 * facts + 1) with
           | Err _ -> false
           | Ok m9 ->
-          match G.map s (4 * (3 * terms + facts) + 1) with
+          match G.map s (4 * (4 * terms + facts) + 1) with
           | Err _ -> false
           | Ok m10 ->
           match G.map s (facts + ops + 1) with
           | Err _ -> false
           | Ok m11 ->
+          match G.map s (4 * room) with
+          | Err _ -> false
+          | Ok m12 ->
           let t = 8 * ops in
           let e = 4 * terms in
           let g = 4 * facts in
@@ -218,10 +221,10 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let off : mutable [u32] = cast m1.[4 * ops .. t] in
           let born : mutable [u32] = cast m1.[t .. t + e] in
           let whose : mutable [u32] = cast m1.[t + e .. t + 2 * e] in
-          let new : mutable [u32] = cast m1.[t + 2 * e .. t + 3 * e] in
-          let high : mutable [u32] = cast m1.[t + 3 * e .. t + 4 * e] in
+          let high : mutable [u32] = cast m1.[t + 2 * e .. t + 3 * e] in
+          let new : mutable [u32] = cast m10.[3 * e + g .. 4 * e + g] in
           let u : mutable [u32] = cast m2.[0 .. 4 * room] in
-          let u' : mutable [u32] = cast m2.[4 * room .. 8 * room] in
+          let u' : mutable [u32] = cast m12.[0 .. 4 * room] in
           let rule : mutable [u32] = cast m3.[0 .. g] in
           let clause : mutable [u32] = cast m3.[g .. 2 * g] in
           let off' : mutable [u32] = cast m3.[2 * g .. 3 * g] in
@@ -232,8 +235,8 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           if len u <> room || len u' <> room then false
           else (
             K.find c l by off u born high m4.[0 .. terms] m4.[terms .. 2 * terms] whose at new;
-            M.find c l m4.[0 .. terms] rule clause off' u' at new;
             let w : K.work = { by = by; off = off; subst = u; born = born; high = high; shut = m4.[0 .. terms]; clear = m4.[terms .. 2 * terms]; whose = whose; plain = m6.[0 .. 0] } in
+            M.find c l w rule clause off' u' at new;
             let m : M.table = { rule = rule; clause = clause; off = off'; subst = u' } in
             M.check c l w m m5.[0 .. facts];
             S.names c l w m5.[0 .. facts];

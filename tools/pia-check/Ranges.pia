@@ -54,6 +54,12 @@ interface Ranges = sig
   let spec ends : (class : [u8]) -> (l : logic) -> (tb : u32) -> (w : way) -> (t : u32) -> (u : u32) -> (lit : u32) -> (low : bool) -> (n : u32) -> bool
   (** So does one of the facts that end at y. *)
   let spec ended : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (lit : u32) -> (low : bool) -> (y : u32) -> bool
+  (** So do the facts that end at y, or u is such a literal, or it is one of
+      two values that are, by a condition. *)
+  let spec past : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (lit : u32) -> (low : bool) -> (y : u32) -> (n : u32) -> bool
+  let is_past : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (lit : u32) -> (low : bool) -> (y : u32) -> (n : u32) -> bool
+    ensures result ==> past class l tb xb w u lit low y n
+    decreases n
   let is_beyond : (class : [u8]) -> (l : logic) -> (tb : u32) -> (u : u32) -> (lit : u32) -> (low : bool) -> bool
     ensures result = beyond class l tb u lit low
   let is_ended : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (lit : u32) -> (low : bool) -> (y : u32) -> bool
@@ -142,6 +148,13 @@ let rec spec ended (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u
 = y <> 0 &&
   (ends class l tb w (get l.term (xb + y - 1)) u lit low 8 ||
    get l.before (xb + y - 1) < y && ended class l tb xb w u lit low (get l.before (xb + y - 1)))
+
+let rec spec past (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (lit : u32) (low : bool) (y : u32) (n : u32) : bool @opaque
+  decreases n
+= beyond class l tb u lit low || ended class l tb xb w u lit low y ||
+  n <> 0 && chosen class l tb u &&
+  past class l tb xb (into w (arg_of l (tb + u) 0) true) (arg_of l (tb + u) 1) lit low y (n - 1) &&
+  past class l tb xb (into w (arg_of l (tb + u) 0) false) (arg_of l (tb + u) 2) lit low y (n - 1)
 
 let rec is_part (class : [u8]) (l : logic) (tb : u32) (t : u32) (z : u32) (n : u32) : bool
   ensures result = part class l tb t z n
@@ -285,6 +298,18 @@ with into
 = let t : u32 = if q < max u32 then q + 1 else 0 in
   if holds then { path = w.path; so = t; so' = w.so; no = w.no; no' = w.no' }
   else { path = w.path; so = w.so; so' = w.so'; no = t; no' = w.no }
+
+let rec is_past (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (lit : u32) (low : bool) (y : u32) (n : u32) : bool
+  decreases n
+with past
+= if is_beyond class l tb u lit low then true
+  else if is_ended class l tb xb w u lit low y then true
+  else if n = 0 || is_chosen class l tb u = false then false
+  else (
+    let base : usize = tb in
+    let q = nth_arg l (base + u) 0 in
+    is_past class l tb xb (go w q true) (nth_arg l (base + u) 1) lit low y (n - 1) &&
+    is_past class l tb xb (go w q false) (nth_arg l (base + u) 2) lit low y (n - 1))
 
 let rec is_at_most (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (v : u32) (y : u32) (n : u32) : bool
   decreases n

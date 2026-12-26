@@ -27,7 +27,8 @@ the call's own terms put for the contract's constants. This file proves:
    not there or have other values.
 7. `entry_sound` (tools/pia-check/Entry.pia): what the goals of a function
    prove, from what its own contract asks for and nothing else, holds at each
-   call that meets that. `cell_sound`: what its contract says of any element
+   call that meets that. `renamed_sound` (tools/pia-check/Named.pia): and
+   where those goals have a name for a part of what it asks for. `cell_sound`: what its contract says of any element
    of a buffer holds of the one at an index that is a closed term.
    `wider_sound` (tools/pia-check/Cells.pia): so does a wider range, which is
    how 5 meets what a clause asks of a loaded argument.
@@ -498,6 +499,49 @@ theorem entry_sound (S : Sem U) {asks facts : List Term} {q : Term} {s : Nat →
     intro t; unfold Holds; rw [eval_image S b hs]
   exact (image q).2 (hg _ fun t ht => (image t).1 (hb t (hf t ht)))
 
+/-- `renamed`: a term of the contract, and the same but for names: where the
+contract has a term, the function may have what a fact that is known says is
+that term. Nothing under an operator that is not `plain`, such as a
+quantifier, may differ. -/
+inductive Renamed (eq : Op) (plain : Op → Prop) (known : List Term) : Term → Term → Prop where
+  | same (t) : Renamed eq plain known t t
+  | name {t q} : .app eq [q, t] ∈ known → Renamed eq plain known t q
+  | one {f t q} : plain f → Renamed eq plain known t q →
+      Renamed eq plain known (.app f [t]) (.app f [q])
+  | two {f t q t' q'} : plain f → Renamed eq plain known t q → Renamed eq plain known t' q' →
+      Renamed eq plain known (.app f [t, t']) (.app f [q, q'])
+  | three {f t q t' q' t'' q''} : plain f → Renamed eq plain known t q →
+      Renamed eq plain known t' q' → Renamed eq plain known t'' q'' →
+      Renamed eq plain known (.app f [t, t', t'']) (.app f [q, q', q''])
+
+/-- `says` in Entry.pia: what a contract asks for holds with the names that a
+function's facts give to parts of it. A plain operator reads its arguments
+where it is read itself, and the equality is equality. -/
+theorem renamed_sound (S : Sem U) {eq : Op} {plain : Op → Prop}
+    (same : ∀ g h e, S.yes (S.op eq [g, h] e) → g e = h e)
+    (here : ∀ f, plain f → ∀ gs hs e, gs.map (· e) = hs.map (· e) → S.op f gs e = S.op f hs e)
+    (a : Asg U) {known : List Term} (hk : ∀ t ∈ known, Holds S a t) {t q : Term}
+    (h : Renamed eq plain known t q) (ht : Holds S a t) : Holds S a q := by
+  suffices e : eval S a t (fun _ => default) = eval S a q (fun _ => default) by
+    unfold Holds at *; rwa [← e]
+  clear ht
+  induction h with
+  | same => rfl
+  | name hm =>
+    have := hk _ hm
+    unfold Holds at this
+    simp only [eval, evals] at this
+    exact (same _ _ _ this).symm
+  | one hf _ ih =>
+    simp only [eval, evals]
+    exact here _ hf _ _ _ (by simp [ih])
+  | two hf _ _ ih ih' =>
+    simp only [eval, evals]
+    exact here _ hf _ _ _ (by simp [ih, ih'])
+  | three hf _ _ _ ih ih' ih'' =>
+    simp only [eval, evals]
+    exact here _ hf _ _ _ (by simp [ih, ih', ih''])
+
 /-- `cell`: a clause that holds whatever the constant k is, as what a buffer's
 type says of its elements does of any index, holds with a closed term for k,
 and each other constant as it is. -/
@@ -786,51 +830,39 @@ theorem at_most_sound (S : Sem U) {le ite : Op} {Up : Term → Term → Prop}
 
 /-! ### What the elements of a buffer are -/
 
-/-- `filled`: by the facts, each element of the buffer is at least u and at most
-v, where the conditions `so` hold and `no` do not. `Said` is `said`: the
-contract says it of a buffer. -/
-inductive Filled (le ite store broad : Op) (Up : Term → Term → Prop) (Said : Term → Prop)
-    (facts : List Term) (u v : Term) : List Term → List Term → Term → Prop where
-  | said {so no a} : Said a → Filled le ite store broad Up Said facts u v so no a
-  | broad {so no z} : AtMost le ite Up facts so no u z → AtMost le ite Up facts so no z v →
-      Filled le ite store broad Up Said facts u v so no (.app broad [z])
-  | store {so no a i z} : AtMost le ite Up facts so no u z → AtMost le ite Up facts so no z v →
-      Filled le ite store broad Up Said facts u v so no a →
-      Filled le ite store broad Up Said facts u v so no (.app store [a, i, z])
-  | ite {so no c a b} : Filled le ite store broad Up Said facts u v (c :: so) no a →
-      Filled le ite store broad Up Said facts u v so (c :: no) b →
-      Filled le ite store broad Up Said facts u v so no (.app ite [c, a, b])
+/-- `filled`: by the facts, each element of the buffer is on one side of a
+literal, where the conditions `so` hold and `no` do not. `Past` is `within`:
+that a value is, which is `AtMost` with the literal for the one or for the
+other. `Said` is `said`: the contract says it of a buffer. -/
+inductive Filled (ite store broad : Op) (Past : List Term → List Term → Term → Prop)
+    (Said : Term → Prop) : List Term → List Term → Term → Prop where
+  | said {so no a} : Said a → Filled ite store broad Past Said so no a
+  | broad {so no z} : Past so no z → Filled ite store broad Past Said so no (.app broad [z])
+  | store {so no a i z} : Past so no z → Filled ite store broad Past Said so no a →
+      Filled ite store broad Past Said so no (.app store [a, i, z])
+  | ite {so no c a b} : Filled ite store broad Past Said (c :: so) no a →
+      Filled ite store broad Past Said so (c :: no) b →
+      Filled ite store broad Past Said so no (.app ite [c, a, b])
 
-/-- Elements.pia: an element of a buffer is in the range that each value stored
-there is in, and that the buffer it was made of keeps to. `sel` reads an
-element: of one stored to, the value stored or the one there before. -/
-theorem filled_sound (S : Sem U) {le ite store broad : Op} {Up : Term → Term → Prop}
-    {Said : Term → Prop} (sel : U → U → U)
-    (trans : ∀ g h k e, S.yes (S.op le [g, h] e) → S.yes (S.op le [h, k] e) → S.yes (S.op le [g, k] e))
+/-- Elements.pia: an element of a buffer is as each value stored there is, and
+as the buffer it was made of keeps to. `sel` reads an element: of one stored
+to, the value stored or the one there before. `Q` is what is asked of a value,
+such as that it is no less than some literal, and `past` is `at_most_sound`
+then. An element read by a term is one of these, which is how a definition that
+asks for a range has it of what a function reads (`keeps_to`). -/
+theorem filled_sound (S : Sem U) {ite store broad : Op} {Past : List Term → List Term → Term → Prop}
+    {Said : Term → Prop} (sel : U → U → U) (Q : U → Prop)
     (yes : ∀ c x y e, S.yes (c e) → S.op ite [c, x, y] e = x e)
     (not : ∀ c x y e, ¬ S.yes (c e) → S.op ite [c, x, y] e = y e)
-    (cong : ∀ g g' h h' e, g e = g' e → h e = h' e → S.op le [g, h] e = S.op le [g', h'] e)
     (stored : ∀ b i z e j, sel (S.op store [b, i, z] e) j = z e ∨ sel (S.op store [b, i, z] e) j = sel (b e) j)
     (same : ∀ z e j, sel (S.op broad [z] e) j = z e)
-    (a : Asg U) (hu : ∀ u v, Up u v → Holds S a (.app le [u, v])) {facts : List Term}
-    (hf : ∀ t ∈ facts, Holds S a t) {u v : Term}
-    (hs : ∀ b, Said b → ∀ j,
-      S.yes (S.op le [eval S a u, fun _ => sel (eval S a b fun _ => default) j] fun _ => default) ∧
-      S.yes (S.op le [fun _ => sel (eval S a b fun _ => default) j, eval S a v] fun _ => default))
-    {so no : List Term} {b : Term} (h : Filled le ite store broad Up Said facts u v so no b) :
+    (a : Asg U)
+    (past : ∀ {so no z}, Past so no z → (∀ q ∈ so, Holds S a q) → (∀ q ∈ no, ¬ Holds S a q) →
+      Q (eval S a z fun _ => default))
+    (hs : ∀ b, Said b → ∀ j, Q (sel (eval S a b fun _ => default) j))
+    {so no : List Term} {b : Term} (h : Filled ite store broad Past Said so no b) :
     (∀ q ∈ so, Holds S a q) → (∀ q ∈ no, ¬ Holds S a q) → ∀ j,
-      S.yes (S.op le [eval S a u, fun _ => sel (eval S a b fun _ => default) j] fun _ => default) ∧
-      S.yes (S.op le [fun _ => sel (eval S a b fun _ => default) j, eval S a v] fun _ => default) := by
-  have value : ∀ {so no z}, AtMost le ite Up facts so no u z → AtMost le ite Up facts so no z v →
-      (∀ q ∈ so, Holds S a q) → (∀ q ∈ no, ¬ Holds S a q) → ∀ x, x = eval S a z (fun _ => default) →
-      S.yes (S.op le [eval S a u, fun _ => x] fun _ => default) ∧
-      S.yes (S.op le [fun _ => x, eval S a v] fun _ => default) := by
-    intro so no z hl hh hs hn x hx
-    have h1 := at_most_sound S trans yes not cong a hu hf hl hs hn
-    have h2 := at_most_sound S trans yes not cong a hu hf hh hs hn
-    unfold Holds at h1 h2; simp only [eval, evals] at h1 h2
-    exact ⟨by rwa [cong _ (eval S a u) (fun _ => x) (eval S a z) _ rfl hx],
-      by rwa [cong (fun _ => x) (eval S a z) _ (eval S a v) _ hx rfl]⟩
+      Q (sel (eval S a b fun _ => default) j) := by
   have more : ∀ {P : Term → Prop} {c : Term} {qs : List Term}, P c → (∀ q ∈ qs, P q) → ∀ q ∈ c :: qs, P q := by
     intro P c qs hc hq q hm
     rcases List.mem_cons.1 hm with rfl | hm
@@ -838,12 +870,12 @@ theorem filled_sound (S : Sem U) {le ite store broad : Op} {Up : Term → Term �
     · exact hq q hm
   induction h with
   | said hb => intro _ _; exact hs _ hb
-  | broad hl hh => intro hs hn j; exact value hl hh hs hn _ (by simp only [eval, evals, same])
-  | store hl hh _ ih =>
+  | broad hz => intro hs hn j; simp only [eval, evals, same]; exact past hz hs hn
+  | store hz _ ih =>
       intro hs hn j
       simp only [eval, evals]
       rcases stored (eval S a _) (eval S a _) (eval S a _) (fun _ => default) j with h | h
-      · rw [h]; exact value hl hh hs hn _ rfl
+      · rw [h]; exact past hz hs hn
       · rw [h]; exact ih hs hn j
   | @ite so no c x y _ _ ix iy =>
       intro hs hn j

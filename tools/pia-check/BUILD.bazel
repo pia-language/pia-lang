@@ -74,6 +74,7 @@ pia_library(
         ":calls",
         ":cells",
         ":core_file",
+        ":elements",
         ":literals",
         ":ranges",
         ":terms",
@@ -92,6 +93,16 @@ pia_library(
 )
 
 pia_library(
+    name = "named",
+    src = "Named.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "entry",
     src = "Entry.pia",
     target_compatible_with = PIA_TARGETS,
@@ -99,6 +110,7 @@ pia_library(
         ":calls",
         ":cells",
         ":core_file",
+        ":named",
         ":terms",
     ],
 )
@@ -191,12 +203,14 @@ sh_test(
         "$(rootpath testdata/ranges.pia)",
         "$(rootpath testdata/elements.pia)",
         "$(rootpath testdata/division.pia)",
+        "$(rootpath testdata/names.pia)",
     ],
     data = [
         "testdata/calls.pia",
         "testdata/cells.pia",
         "testdata/covered.pia",
         "testdata/division.pia",
+        "testdata/names.pia",
         "testdata/elements.pia",
         "testdata/meaning.pia",
         "testdata/ranges.pia",

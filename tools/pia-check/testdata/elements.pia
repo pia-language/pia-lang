@@ -22,3 +22,19 @@ let given () : u8
   blank xs;
   xs.[1] <- 41;
   xs.[2]
+
+(* What a function in a specification means of such an element: its definition
+   holds of a `u8`, and what is stored is one. No load says that here: the
+   element is read in the definition of `third`. *)
+let spec low (v : u8) : bool
+= v < 99
+
+let spec third (xs : [u8]) : bool
+  requires len xs = 4
+= low xs.[2]
+
+let judged (i : int{0..3}) : u8
+= let ys : mutable [u8; 4] = zeros in
+  ys.[i] <- 55;
+  assert third ys;
+  7
