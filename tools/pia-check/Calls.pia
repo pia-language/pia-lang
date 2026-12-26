@@ -69,8 +69,8 @@ interface Calls = sig
       perhaps under a condition it holds without. *)
   let spec earned : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (lo : u32) -> (hi : usize) -> (t : u32) -> bool
   (** One of the facts that end at y is from operation o, the i-th of its
-      function, which earned it, and says u' under the conditions that t
-      says u under. *)
+      function, which earned it, and says u', or says it under the
+      conditions that t says u under. *)
   let spec held : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (o : usize) -> (i : u32) -> (t : u32) -> (u : u32) -> (u' : u32) -> (d : u32) -> (y : u32) -> bool
   (** Operation o's place in the function whose first is lo, from 1. *)
   let spec place : (o : usize) -> (lo : u32) -> u32
@@ -184,7 +184,7 @@ let spec earned (c : core) (l : logic) (w : work) (tb : u32) (lo : u32) (hi : us
 let rec spec held (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (o : usize) (i : u32) (t : u32) (u : u32) (u' : u32) (d : u32) (y : u32) : bool @opaque
   decreases y
 = y <> 0 &&
-  (get l.from (xb + y - 1) = i && alike c.class l tb t u (get l.term (xb + y - 1)) u' d &&
+  (get l.from (xb + y - 1) = i && (get l.term (xb + y - 1) = u' || alike c.class l tb t u (get l.term (xb + y - 1)) u' d) &&
      earned c l w tb (start c.oend o) (get c.oend o) (get l.term (xb + y - 1)) ||
    get l.before (xb + y - 1) < y && held c l w tb xb o i t u u' d (get l.before (xb + y - 1)))
 
@@ -393,7 +393,7 @@ with held
       let at = base + z - 1 in
       let s = row l.term at in
       let b = row l.before at in
-      if row l.from at = i && is_alike c.class l tb t u s u' d && is_earned c l w tb (from_row c.oend o) (row c.oend o) s
+      if row l.from at = i && (s = u' || is_alike c.class l tb t u s u' d) && is_earned c l w tb (from_row c.oend o) (row c.oend o) s
       then (found <- true; going <- false)
       else if b < z then z <- b
       else going <- false)

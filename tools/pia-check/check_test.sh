@@ -36,6 +36,7 @@ aborts=${19}
 made=${20}
 reread=${21}
 held=${22}
+asked=${23}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -915,6 +916,14 @@ while [ "$x" != "$facts" ]; do
   x=$((x + 1))
 done
 [ "$unread" = " 14 9" ] || fail "clauses of recursive types not read:$unread"
+
+# A function called in a contract with a number that might be out of its type
+# promises what it does where that is in it, and what it asks for is known
+# anywhere; and a definition may name others before the function it is of.
+core=$tmp/asked.core
+"$piac" --verify --no-lint --core-file="$core" "$asked" >/dev/null ||
+  fail "piac, on asked"
+expect 0 "$core" "0 more are taken on the compiler's word"
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

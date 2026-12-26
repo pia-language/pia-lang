@@ -453,30 +453,36 @@ let rec visit (c : core) (l : logic) (rule : inout mutable [u32]) (clause : inou
 = let base : usize = tb in
   let a = base + t in
   (if row rule a <> 0 || meaning c.class l.top a = 21 then ()
-   else (
-     let s : usize = called c l tb t 6 in
-     let k : mutable usize = (if s = 0 then 0 else row at (s - 1)) in
-     let why = row c.why (k -| 1) in
-     let going : mutable bool = k <> 0 in
-     while going && k <= len c.fname && k < 0xffff_ffff
-       invariant going ==> k > 0
+   else
+     for past in 0 .. 3
        invariant len rule = old (len rule) && len clause = old (len clause) && len off = old (len off) && len subst = old (len subst)
        invariant len new = old (len new) && used <= len subst
-       decreases 0xffff_ffff - k + (if going then 1 else 0)
      do
-       let lo : usize = from_row l.tend (k - 1) in
-       let hi : usize = row l.tend (k - 1) in
-       if row c.why (k - 1) <> why || hi < lo || hi - lo > len subst - used then going <- false
-       else (
-         let e = (if row c.how (k - 1) = 8 then read_as c l subst new used (k - 1) tb xb u last t else 0xffff_ffff) in
-         if e >= 0xffff_ffff then k <- k + 1
+       let skip : mutable u32 = past in
+       let s : usize = (if row rule a <> 0 then 0 else called c l tb t 6 skip) in
+       let k : mutable usize = (if s = 0 then 0 else row at (s - 1)) in
+       let why = row c.why (k -| 1) in
+       let going : mutable bool = k <> 0 in
+       while going && k <= len c.fname && k < 0xffff_ffff
+         invariant going ==> k > 0
+         invariant len rule = old (len rule) && len clause = old (len clause) && len off = old (len off) && len subst = old (len subst)
+         invariant len new = old (len new) && used <= len subst
+         decreases 0xffff_ffff - k + (if going then 1 else 0)
+       do
+         let lo : usize = from_row l.tend (k - 1) in
+         let hi : usize = row l.tend (k - 1) in
+         if row c.why (k - 1) <> why || hi < lo || hi - lo > len subst - used then going <- false
          else (
-           put rule a k;
-           put clause a e;
-           put off a used;
-           used <- used + (hi - lo);
-           going <- false))
-     done));
+           let e = (if row c.how (k - 1) = 8 then read_as c l subst new used (k - 1) tb xb u last t else 0xffff_ffff) in
+           if e >= 0xffff_ffff then k <- k + 1
+           else (
+             put rule a k;
+             put clause a e;
+             put off a used;
+             used <- used + (hi - lo);
+             going <- false))
+       done
+     done);
   if row rule a <> 0 || n = 0 || is_takes l a 2 = false then ()
   else (
     let k' = meaning c.class l.top a in
