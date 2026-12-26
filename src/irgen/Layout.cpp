@@ -1,0 +1,603 @@
+// Gen's methods for layout and casts.
+#include "irgen/Gen.h"
+
+namespace pia::irgen {
+
+// The bytes an element of a plain type takes, of which every bit
+// pattern is a value: a whole integer type, `u32` or `i32` but not
+// `int{0..9}`, or a float. 0 for any other type. A power of two, as
+// codegen lays elements out.
+uint64_t Gen::plainBytes(Type t) {
+  unsigned bits = 0;
+  if (auto it = mlir::dyn_cast_or_null<IntType>(t)) {
+    unsigned w = it.getStorageWidth();
+    llvm::APInt lo = it.getLo().sextOrTrunc(kWidth),
+                hi = it.getHi().sextOrTrunc(kWidth);
+    bool whole =
+        (lo.isZero() && hi == llvm::APInt::getMaxValue(w).zext(kWidth)) ||
+        (lo == llvm::APInt::getSignedMinValue(w).sext(kWidth) &&
+         hi == llvm::APInt::getSignedMaxValue(w).sext(kWidth));
+    if (whole)
+      bits = w;
+  } else if (auto ft = mlir::dyn_cast_or_null<mlir::FloatType>(t)) {
+    bits = ft.getWidth();
+  }
+  if (bits == 0)
+    return 0;
+  return llvm::PowerOf2Ceil(std::max(1u, (bits + 7) / 8));
+}
+
+// The bytes an element of `t` takes in a buffer, for `cast` and
+// `size_of t` in code: a plain type's, or a bool's or a ranged
+// integer's, whose storage holds bit patterns that are not values, so a
+// cast to them fills the view first. 0 for any other type, such as a
+// type parameter's stand-in or a record.
+uint64_t Gen::elementBytes(Type t) {
+  if (uint64_t n = plainBytes(t))
+    return n;
+  if (uint64_t n = recordBytes(t))
+    return n;
+  if (auto rec = mlir::dyn_cast_or_null<RecType>(t))
+    if (std::optional<RecLayout> l = recLayout(rec))
+      return l->bytes;
+  if (t && t == types_.boolType())
+    return 1;
+  if (auto it = mlir::dyn_cast_or_null<IntType>(t))
+    return llvm::PowerOf2Ceil(std::max(1u, (it.getStorageWidth() + 7) / 8));
+  return 0;
+}
+
+// The bytes an element of a record of slices and integers takes in a
+// buffer, such as a lease (ADR 0116, step 1): codegen lays a buffer of
+// records out as one buffer per field, and a buffer of slices as their
+// addresses, then their lengths, so an element takes the sum of its
+// fields' sizes, a slice 16 bytes. 0 for any other record. A cast lays
+// the fields' buffers out largest first, so each stays aligned
+// (ScalarizeRecords' view lowering), and fills every element: an empty
+// slice and the integers' defaults, so a buffer of leases from the heap
+// starts owning nothing.
+//
+// `raw` is for an `unsafe view`, which fills nothing: a record there may
+// hold function references too, an address each, which a cast could only
+// make from nothing.
+uint64_t Gen::recordBytes(Type t, bool raw) {
+  auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+  if (!rt || rt.getFieldTypes().empty())
+    return 0;
+  uint64_t total = 0;
+  for (auto [i, f] : llvm::enumerate(rt.getFieldTypes())) {
+    // A spec field (ADR 0058), or a spec-only one such as a lease's
+    // owner, takes no bytes.
+    if (rt.isSpecField(i) || mlir::isa<UnboundedIntType, RealType, SortType>(f))
+      continue;
+    if (auto s = mlir::dyn_cast<SliceType>(f)) {
+      uint64_t b = sliceBytes(s.getElementType());
+      if (b == 0)
+        return 0;
+      total += b;
+      continue;
+    }
+    // A record in a record, such as a variant's payload (a variant that
+    // is not recursive is a record of its tag and payloads): codegen
+    // lays out its leaves as the outer record's (ScalarizeRecords).
+    if (mlir::isa<RecordType>(f)) {
+      uint64_t b = recordBytes(f, raw);
+      if (b == 0)
+        return 0;
+      total += b;
+      continue;
+    }
+    // A fixed array of scalars, such as a short string's bytes (#1325):
+    // codegen keeps a buffer of them as one row per element, its length
+    // times its element's bytes.
+    if (auto a = mlir::dyn_cast<ArrayType>(f)) {
+      uint64_t b = scalarBytes(a.getElementType());
+      if (b == 0 || a.getLength() == 0)
+        return 0;
+      total += b * a.getLength();
+      continue;
+    }
+    uint64_t b = raw && mlir::isa<mlir::FunctionType>(f) ? 8 : scalarBytes(f);
+    if (b == 0)
+      return 0;
+    total += b;
+  }
+  return total;
+}
+
+// The bytes an element of `t` takes in an `unsafe view`.
+uint64_t Gen::rawBytes(Type t) {
+  if (uint64_t n = recordBytes(t, /*raw=*/true))
+    return n;
+  return elementBytes(t);
+}
+
+// The bytes a slice field takes in a buffer of records: its address and
+// length, 16 bytes, for each field of its elements that code keeps, since
+// a slice of records is a slice per field. A slice of plain elements, or
+// of a type parameter's stand-in (a record with no fields), which each
+// instance makes plain, is one. 0 for a slice of slices.
+uint64_t Gen::sliceBytes(Type e) {
+  auto er = mlir::dyn_cast<RecordType>(e);
+  if (mlir::isa<SliceType>(e))
+    return 0;
+  if (!er || er.getFieldTypes().empty())
+    return 16;
+  uint64_t total = 0;
+  for (auto [i, f] : llvm::enumerate(er.getFieldTypes())) {
+    if (er.isSpecField(i) || mlir::isa<UnboundedIntType, RealType, SortType>(f))
+      continue;
+    if (mlir::isa<RecordType>(f)) {
+      uint64_t b = sliceBytes(f);
+      if (b == 0)
+        return 0;
+      total += b;
+      continue;
+    }
+    // A slice field of plain elements, such as a lease's in a string,
+    // is a buffer of slices in the slice of records: the address of its
+    // addresses, of its lengths, and its length, 24 bytes (#1325).
+    if (auto s = mlir::dyn_cast<SliceType>(f)) {
+      Type e = s.getElementType();
+      if (mlir::isa<SliceType>(e) ||
+          (mlir::isa<RecordType>(e) &&
+           !mlir::cast<RecordType>(e).getFieldTypes().empty()))
+        return 0;
+      total += 24;
+      continue;
+    }
+    if (scalarBytes(f) == 0 && !mlir::isa<ArrayType>(f))
+      return 0;
+    total += 16;
+  }
+  return total;
+}
+
+// The bytes a scalar field takes in a buffer: an integer's storage, a
+// float's width, a bool's byte. 0 for anything else.
+uint64_t Gen::scalarBytes(Type f) {
+  if (f == types_.boolType())
+    return 1;
+  if (auto ft = mlir::dyn_cast<mlir::FloatType>(f))
+    return ft.getWidth() / 8;
+  if (auto it = mlir::dyn_cast<IntType>(f))
+    return llvm::PowerOf2Ceil(std::max(1u, (it.getStorageWidth() + 7) / 8));
+  return 0;
+}
+
+// The alignment a cast's bytes need for a buffer of records: its
+// largest field's, a slice's address being a word.
+uint64_t Gen::recordAlign(Type t) {
+  uint64_t a = 1;
+  auto rt = mlir::cast<RecordType>(t);
+  for (auto [i, f] : llvm::enumerate(rt.getFieldTypes())) {
+    if (rt.isSpecField(i) || mlir::isa<UnboundedIntType, RealType, SortType>(f))
+      continue;
+    // A fixed array is aligned as its element is.
+    uint64_t bytes =
+        mlir::isa<SliceType>(f)    ? 8
+        : mlir::isa<RecordType>(f) ? recordAlign(f)
+        : mlir::isa<ArrayType>(f)
+            ? scalarBytes(mlir::cast<ArrayType>(f).getElementType())
+            : scalarBytes(f);
+    a = std::max<uint64_t>(a, std::min<uint64_t>(8, bytes));
+  }
+  return a;
+}
+
+std::optional<Gen::RecLayout> Gen::recLayout(RecType rec) {
+  std::vector<const sema::Ctor *> ctors = types_.ctorsOf(rec);
+  if (ctors.empty())
+    return std::nullopt;
+  llvm::SmallVector<Type> fields{IntType::get(
+      &ctx_, llvm::APInt(kWidth, 0), llvm::APInt(kWidth, ctors.size() - 1))};
+  for (const sema::Ctor *c : ctors) {
+    if (!c->payload)
+      continue;
+    if (mlir::isa<RecordType>(c->payload))
+      transforms::recordLeaves(c->payload, fields);
+    else
+      fields.push_back(c->payload);
+  }
+  RecLayout out;
+  uint64_t at = 0;
+  for (Type f : fields) {
+    uint64_t size = 0;
+    uint64_t align = 0;
+    int64_t fill = 0;
+    if (mlir::isa<UnboundedIntType, RealType, SortType>(f) ||
+        f == types_.boolType()) {
+      size = align = 1;
+    } else if (auto it = mlir::dyn_cast<IntType>(f)) {
+      size = align = scalarBytes(f);
+      if (!it.contains(llvm::APInt(kWidth, 0)))
+        fill = it.getLo().sextOrTrunc(kWidth).getSExtValue();
+    } else if (auto ft = mlir::dyn_cast<mlir::FloatType>(f)) {
+      size = align = ft.getWidth() / 8;
+    } else if (auto sl = mlir::dyn_cast<SliceType>(f)) {
+      // One descriptor, so its elements must be one buffer: plain, or
+      // a recursive value, not records that split into several.
+      Type e = sl.getElementType();
+      if (!mlir::isa<IntType, mlir::FloatType, RecType>(e) &&
+          e != types_.boolType())
+        return std::nullopt;
+      size = 40;
+      align = 8;
+    } else {
+      return std::nullopt;
+    }
+    at = llvm::alignTo(at, align) + size;
+    out.align = std::max(out.align, align);
+    out.fills.push_back(fill);
+  }
+  out.bytes = llvm::alignTo(at, out.align);
+  return out;
+}
+
+// `size_of t` in code: the bytes an element of `t` takes in a buffer, a
+// constant. Of a type parameter it is known only at each instance, so a
+// generic that asks is proved at each instance.
+// A dotted name, `Pia.Mem.Pool.lease`, as one name's text, or "".
+// An expression as a counterexample shows it: a call by its function's
+// last name, `holds (old s) z`, and its arguments parenthesised where
+// they are applications themselves.
+std::string Gen::termText(const Node &n, bool nested) {
+  switch (n.kind) {
+  case NodeKind::Name: {
+    // `Pia.Mem.BtreeMap.holds` is `holds`.
+    size_t dot = n.text.rfind('.');
+    if (dot != std::string::npos && !n.text.empty() &&
+        std::isupper(static_cast<unsigned char>(n.text[0])))
+      return n.text.substr(dot + 1);
+    return n.text;
+  }
+  case NodeKind::IntLit:
+  case NodeKind::BoolLit:
+    return n.text;
+  case NodeKind::Field:
+    if (n.kids.size() != 1)
+      return "...";
+    // A qualified function, `Pia.Mem.BtreeMap.holds`, is its own name;
+    // a field of a value, `s.len`, is the field of the object.
+    if (!dottedName(n).empty() && !n.text.empty() &&
+        std::isupper(static_cast<unsigned char>(dottedName(n)[0])))
+      return n.text;
+    return cat(termText(*n.kids[0], true), ".", n.text);
+  case NodeKind::Binary: {
+    std::string out = cat(termText(*n.kids[0], true), " ", n.text, " ",
+                          termText(*n.kids[1], true));
+    return nested ? cat("(", out, ")") : out;
+  }
+  case NodeKind::Index:
+    return cat(termText(*n.kids[0], true), ".[", termText(*n.kids[1]), "]");
+  case NodeKind::Apply: {
+    std::string out;
+    for (size_t i = 0; i < n.kids.size(); ++i)
+      out += (i ? " " : "") + termText(*n.kids[i], i > 0);
+    return nested ? cat("(", out, ")") : out;
+  }
+  default:
+    return "...";
+  }
+}
+
+std::string Gen::dottedName(const Node &n) {
+  if (n.kind == NodeKind::Name)
+    return n.text;
+  if (n.kind == NodeKind::Field && n.kids.size() == 1) {
+    std::string base = dottedName(*n.kids[0]);
+    return base.empty() ? base : cat(base, ".", n.text);
+  }
+  return "";
+}
+
+// `size_of (Pia.Mem.Pool.lease (node u64) r)`: an applied type, parsed
+// as an application of names, as the type node it spells. Its region
+// arguments, which the region pass strips from types but not from
+// expressions, name no type and are left out: a size has no region.
+syntax::NodePtr Gen::typeNodeOf(const Node &a) {
+  if (a.kind == NodeKind::Apply) {
+    auto app = syntax::makeNode(NodeKind::TypeApp, a.loc, "");
+    for (const auto &k : a.kids) {
+      auto arg = typeNodeOf(*k);
+      if (!arg)
+        return nullptr;
+      if (!app->kids.empty() && arg->kind == NodeKind::TypeName) {
+        size_t errors = diags_.count();
+        bool type = static_cast<bool>(types_.resolve(*arg));
+        diags_.truncate(errors);
+        if (!type)
+          continue;
+      }
+      app->add(std::move(arg));
+    }
+    return app;
+  }
+  std::string name = dottedName(a);
+  if (name.empty())
+    return nullptr;
+  return syntax::makeNode(NodeKind::TypeName, a.loc, name);
+}
+
+Type Gen::appliedOperandType(const Node &a) {
+  if (a.kind != NodeKind::Apply)
+    return {};
+  auto app = typeNodeOf(a);
+  if (!app)
+    return {};
+  size_t errors = diags_.count();
+  Type t = types_.resolve(*app);
+  diags_.truncate(errors);
+  return t;
+}
+
+R Gen::genSizeOf(const Node &n, Type expected) {
+  const Node &a = *n.kids[1];
+  Type t = boundOperandType(a);
+  if (!t)
+    t = appliedOperandType(a);
+  if (!t)
+    return fail(a, "'size_of' takes a type, as in 'size_of u32'");
+  uint64_t bytes = elementBytes(t);
+  // Checked over a stand-in, or a record that holds one, such as
+  // `Pia.Mem.Pool.lease t r`, the size is a constant of the type that is
+  // known only at each instance: the proof over sorts takes it as an
+  // unknown, so it holds at every size (#1513).
+  if (checking_ && (standIns_.contains(t) || mentionsStandIn(t)))
+    return TV{standInSize(loc(n), t), Type(types_.usize())};
+  if (bytes == 0)
+    return fail(a, cat("'size_of ", a.text,
+                       "' is known only for integer, "
+                       "float and bool types, and at each instance of a type "
+                       "parameter"));
+  auto lit = syntax::makeNode(NodeKind::IntLit, n.loc, std::to_string(bytes));
+  return genExpr(*keep(std::move(lit)),
+                 expected ? expected : Type(types_.usize()));
+}
+
+// When `have`, a slice's length, is that of `x.[0 .. k * s]`, with `s`
+// the same type's unknown size as `size` and the product exact (checked,
+// not wrapping), the product and k; else nulls.
+std::pair<Value, Value> Gen::countedBytes(Value have, Value size) {
+  auto fromIdx = have.getDefiningOp<FromIndexOp>();
+  auto len = fromIdx ? fromIdx->getOperand(0).getDefiningOp<LenOp>() : LenOp();
+  auto sl = len ? len->getOperand(0).getDefiningOp<SliceOp>() : SliceOp();
+  if (!sl)
+    return {};
+  auto lo = sl.getLo().getDefiningOp<ToIndexOp>();
+  auto hi = sl.getHi().getDefiningOp<ToIndexOp>();
+  if (!lo || !hi)
+    return {};
+  auto zero = lo->getOperand(0).getDefiningOp<ConstantOp>();
+  if (!zero || !zero.getValue().isZero())
+    return {};
+  Value product = hi->getOperand(0);
+  auto mul = product.getDefiningOp<MulOp>();
+  if (!mul || mul.getOverflow() != OverflowMode::proof)
+    return {};
+  auto sizeCall = size.getDefiningOp<mlir::func::CallOp>();
+  auto sameSize = [&](Value v) {
+    auto c = v.getDefiningOp<mlir::func::CallOp>();
+    return c && sizeCall && c.getCallee() == sizeCall.getCallee();
+  };
+  if (sameSize(mul.getRhs()))
+    return {product, mul.getLhs()};
+  if (sameSize(mul.getLhs()))
+    return {product, mul.getRhs()};
+  return {};
+}
+
+// `cast b`: the elements of `b` seen as elements of another plain type,
+// the slice type the context gives, `let w : [u32] = cast b` (ADR 0100,
+// amendment, section 8). Plain types are whole integer types and
+// floats, of which every bit pattern is a value, so nothing read
+// through the view is outside its type. `b` must hold a whole number of
+// the new elements, a goal. Alignment is checked when the cast runs, a
+// mask and a compare, since the verifier does not follow addresses:
+// memory not aligned for the new elements gives an empty view, so a
+// caller tests the view's length, as for a foreign `@length`. The view
+// is a loan of `b`, so `b` keeps still while it is live, and what is
+// written through it reaches `b`.
+R Gen::genCast(const Node &n, Type expected) {
+  auto sl = mlir::dyn_cast_or_null<SliceType>(expected);
+  uint64_t size = sl ? elementBytes(sl.getElementType()) : 0;
+  // In a proof over sorts, a cast between bytes and elements of a type
+  // that is or holds a stand-in counts its elements by the stand-in's
+  // unknown size (standInSize, #1513). Any other cast of one is made at
+  // each instance.
+  auto abstract = [&](Type t) {
+    return checking_ && (standIns_.contains(t) || mentionsStandIn(t));
+  };
+  bool abstractTo = sl && abstract(sl.getElementType());
+  if (abstractTo)
+    size = 1;
+  if (size == 0)
+    return fail(n, "'cast' needs its slice type from the context, a slice "
+                   "of integers, floats, bools, records or variants of "
+                   "them, as in 'let w : [u32] = cast b'");
+  // A bool or a ranged integer has bit patterns that are not values, and
+  // the bytes may hold anything, such as another type's elements from a
+  // block given back to the heap: the view is filled with the type's
+  // default when the cast runs, so every element is a value.
+  std::optional<int64_t> fill;
+  if (plainBytes(sl.getElementType()) == 0) {
+    if (auto it = mlir::dyn_cast<IntType>(sl.getElementType()))
+      fill = it.contains(llvm::APInt(kWidth, 0))
+                 ? 0
+                 : it.getLo().sextOrTrunc(kWidth).getSExtValue();
+    else
+      fill = 0;
+  }
+  const Node &arg = *n.kids[1];
+  R b = genExpr(arg, Type());
+  if (!b)
+    return b;
+  auto bs = mlir::dyn_cast<SliceType>(b->type);
+  uint64_t from = bs ? elementBytes(bs.getElementType()) : 0;
+  bool abstractFrom = bs && abstract(bs.getElementType());
+  if (abstractFrom)
+    from = 1;
+  if ((abstractTo && (abstractFrom || from != 1)) ||
+      (abstractFrom && size != 1)) {
+    perInstance_ = cat("a 'cast' of ", typeName(b->type), " to ", typeName(sl),
+                       " is made at each instance");
+    abstractTo = abstractFrom = false;
+  }
+  if (from == 0)
+    return fail(arg, cat("'cast' views a slice of integers, floats or bools, "
+                         "such as '[u8]', found ",
+                         typeName(b->type)));
+  // A buffer of records of slices and integers is made from bytes and
+  // given back as bytes (ADR 0116, step 1): its size is not a power of
+  // two, so it is cast to and from '[u8]' only.
+  // A recursive variant's element is a struct whose size need not be a
+  // power of two either.
+  auto toRec = mlir::dyn_cast<RecType>(sl.getElementType());
+  std::optional<RecLayout> recLay = toRec ? recLayout(toRec) : std::nullopt;
+  bool toRecord = recordBytes(sl.getElementType()) != 0 || recLay;
+  bool fromRecord = recordBytes(bs.getElementType()) != 0 ||
+                    mlir::isa<RecType>(bs.getElementType());
+  if (!abstractTo && !abstractFrom &&
+      ((toRecord && from != 1) || (fromRecord && size != 1)))
+    return fail(n, "a buffer of records is cast from bytes and back to "
+                   "bytes, '[u8]', as in 'let w : [lease u64] = cast b'");
+  if (fill && !contract_ && !ghost_ && !writable(arg))
+    return fail(arg, cat("a cast to ", typeName(sl),
+                         " fills the view with "
+                         "the type's default, since not every bit pattern is "
+                         "a value, so the slice must be writable, as an 'out' "
+                         "or 'inout' parameter or an allocator's bytes are"));
+  Location l = loc(n);
+  Type usize = types_.usize();
+  auto mode = OverflowModeAttr::get(&ctx_, overflow_);
+  Value have = create<FromIndexOp>(
+      l, usize, create<LenOp>(l, b_.getIndexType(), b->value));
+  std::string what = typeName(sl.getElementType());
+  // Sizes are powers of two, so one divides the other: k old elements
+  // make a new one, or one old element makes k new ones.
+  Value count;
+  if (abstractTo || abstractFrom) {
+    Value s =
+        standInSize(l, abstractTo ? sl.getElementType() : bs.getElementType());
+    // Bytes counted out as k elements, `b.[0 .. k * size_of t]` with an
+    // exact product, are k elements: the whole-number goal is that the
+    // bytes are the product, and the count is k, so the proof never
+    // divides by the unknown size (#1573).
+    auto [product, k] =
+        abstractTo ? countedBytes(have, s) : std::pair<Value, Value>{};
+    if (k) {
+      if (!contract_ && !ghost_) {
+        auto whole = create<contract::AssertOp>(
+            l, cmp(l, CmpPredicate::eq, have, product));
+        whole->setAttr(
+            "pia.claim",
+            b_.getStringAttr(cat("the slice is a whole number of '", what,
+                                 "' (size_of ", what, " bytes each)")));
+      }
+      count = k;
+    } else if (abstractTo) {
+      if (!contract_ && !ghost_) {
+        auto whole = create<contract::AssertOp>(
+            l, cmp(l, CmpPredicate::eq, create<RemOp>(l, usize, have, s, mode),
+                   counterConst(l, 0)));
+        whole->setAttr(
+            "pia.claim",
+            b_.getStringAttr(cat("the slice is a whole number of '", what,
+                                 "' (size_of ", what, " bytes each)")));
+      }
+      count = create<DivOp>(l, usize, have, s, mode);
+    } else {
+      // As below: a slice's bytes fit in the address space.
+      auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
+      if (!contract_ && !ghost_) {
+        llvm::APInt top =
+            mlir::cast<IntType>(usize).getHi().zextOrTrunc(kWidth);
+        Value most = exactWrap(create<DivOp>(
+            l, usize, counterConst(l, top.getZExtValue()), s, wrap));
+        derivedAssume(l, cmp(l, CmpPredicate::le, have, most));
+      }
+      count = exactWrap(create<MulOp>(l, usize, have, s, wrap));
+    }
+  } else if (from <= size) {
+    Value k = counterConst(l, size / from);
+    if (!contract_ && !ghost_) {
+      auto whole = create<contract::AssertOp>(
+          l, cmp(l, CmpPredicate::eq, create<RemOp>(l, usize, have, k, mode),
+                 counterConst(l, 0)));
+      whole->setAttr("pia.claim",
+                     b_.getStringAttr(cat("the slice is a whole number of '",
+                                          what, "' (", size, " bytes each)")));
+    }
+    count = create<DivOp>(l, usize, have, k, mode);
+  } else {
+    // A slice's bytes fit in the address space, so its length times its
+    // element's size is a usize: a fact of memory, not of the program.
+    if (!contract_ && !ghost_) {
+      llvm::APInt top =
+          mlir::cast<IntType>(usize).getHi().zextOrTrunc(kWidth).udiv(
+              llvm::APInt(kWidth, from));
+      derivedAssume(l, cmp(l, CmpPredicate::le, have,
+                           counterConst(l, top.getZExtValue())));
+    }
+    count = create<MulOp>(l, usize, have, counterConst(l, from / size), mode);
+  }
+  Value at = create<FromIndexOp>(
+      l, usize, create<AddressOp>(l, b_.getIndexType(), b->value));
+  auto op = create<ViewOp>(l, sl, at, toIndex(l, count));
+  // The view covers its source's bytes and no others, so the overlap
+  // checks may count it as a span of the source (castSource).
+  op->setAttr("pia.within", b_.getUnitAttr());
+  // A record's fields are laid out largest first, each aligned to its
+  // own size, at most a word.
+  op->setAttr("pia.align",
+              b_.getI64IntegerAttr(abstractTo ? 1
+                                   : recLay   ? recLay->align
+                                   : toRecord ? recordAlign(sl.getElementType())
+                                              : size));
+  if (fill)
+    op->setAttr("pia.fill", b_.getI64IntegerAttr(*fill));
+  // Each field of a recursive variant's first element, and the size
+  // codegen must find its struct to have.
+  if (recLay) {
+    op->setAttr("pia.fill_fields", b_.getDenseI64ArrayAttr(recLay->fills));
+    op->setAttr("pia.elem_bytes", b_.getI64IntegerAttr(recLay->bytes));
+  }
+  if (!contract_ && !ghost_) {
+    // A local that only holds a loan from a region, such as bytes from
+    // an allocator, is moved into the view, which is then lent from the
+    // region: the local cannot be used again, so the two never alias,
+    // and the view may outlive the local (ADR 0100, amendment, section
+    // 8: `cast` takes the bytes and lends the view).
+    BindingPtr own = arg.kind == NodeKind::Name && arg.flags.empty()
+                         ? lookup(arg.text)
+                         : nullptr;
+    // A `mutable` one too, which a fill needs (#1166): once moved, it is
+    // not read again, so the view is the only way to its bytes.
+    if (own && !own->isParam && !own->lenders.empty() &&
+        llvm::all_of(own->lenders,
+                     [](const BindingPtr &x) { return x && x->region; })) {
+      if (own->loopDepth < loopDepth_)
+        return fail(arg, cat("'", arg.text,
+                             "' is moved into the view inside "
+                             "a loop, so the next iteration would use it after "
+                             "the move; bind it inside the loop"));
+      moved_[own] =
+          Move{arg.loc, "moved into a 'cast'", false, &arg, false, loopDepth_};
+      lent_[&n] = own->lenders;
+      if (writable(arg))
+        writable_.insert(&n);
+      return TV{op.getResult(), sl};
+    }
+    Lenders lenders = storageOf(arg);
+    if (lenders.empty())
+      return fail(arg, "'cast' lends its view from the slice, so it must "
+                       "be a named value, whose scope the loan can end in; "
+                       "bind it with 'let' first");
+    lent_[&n] = std::move(lenders);
+    if (writable(arg))
+      writable_.insert(&n);
+  }
+  return TV{op.getResult(), sl};
+}
+
+} // namespace pia::irgen

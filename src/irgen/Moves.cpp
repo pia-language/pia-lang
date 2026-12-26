@@ -1,0 +1,591 @@
+// Gen's methods for moves and linear values.
+#include "irgen/Gen.h"
+
+namespace pia::irgen {
+
+// A store of a whole element that owns its slices must find the element
+// empty, so that no box is lost by writing over it (ADR 0048, section
+// 6), and so must one that is linear or has a drop, whose slot must
+// have been moved out of (#1227). The verifier proves it from the mark.
+void Gen::fillElement(StoreOp store, Type elem) {
+  if (contract_ || ghost_ || (launchItem_ && !ownsSlices(elem)) ||
+      !(ownsSlices(elem) || hasOneOwner(elem) || standIns_.contains(elem)))
+    return;
+  store->setAttr("pia.fills", b_.getUnitAttr());
+}
+
+R Gen::failAt(syntax::SourceLoc at, const std::string &message) {
+  diags_.error(at, message);
+  return std::nullopt;
+}
+
+// `p.0.at`, the path `{_0, at}` from `p` as a reader writes it.
+bool Gen::isElement(const std::string &f) {
+  return f.size() > 1 && f[0] == '_' &&
+         std::all_of(f.begin() + 1, f.end(),
+                     [](char c) { return c >= '0' && c <= '9'; });
+}
+
+std::string Gen::spellPath(const std::string &root,
+                           const std::vector<std::string> &path) {
+  std::string out = root;
+  for (const std::string &f : path)
+    out += cat(".", (isElement(f) ? f.substr(1) : f));
+  return out;
+}
+
+bool Gen::isPrefix(const std::vector<std::string> &a,
+                   const std::vector<std::string> &b) {
+  return a.size() <= b.size() && std::equal(a.begin(), a.end(), b.begin());
+}
+
+// The binding that stands for the part of `b` at `path` in `moved_`.
+BindingPtr Gen::part(const BindingPtr &b,
+                     const std::vector<std::string> &path) {
+  std::string key = llvm::join(path, ".");
+  auto it = parts_.find({b.get(), key});
+  if (it != parts_.end())
+    return it->second;
+  auto x = std::make_shared<Binding>();
+  x->name = spellPath(b->name, path);
+  x->loopDepth = b->loopDepth;
+  parts_[{b.get(), key}] = x;
+  // `parts_` is keyed by address, so `b` must outlive it: a binding
+  // freed at the end of its scope could give its address to a later
+  // one, which would inherit its moved parts (#1481).
+  partOwners_.insert(b);
+  return x;
+}
+
+// The part of `b` moved out where `path` is read: the part itself or
+// one that holds it, or, when `inside`, one inside it too.
+std::optional<std::pair<BindingPtr, Gen::Move>>
+Gen::movedPart(const BindingPtr &b, const std::vector<std::string> &path,
+               bool inside) {
+  for (auto it = parts_.lower_bound({b.get(), ""});
+       it != parts_.end() && it->first.first == b.get(); ++it) {
+    auto m = moved_.find(it->second);
+    if (m == moved_.end())
+      continue;
+    std::vector<std::string> moved;
+    if (!it->first.second.empty()) {
+      llvm::SmallVector<llvm::StringRef> fs;
+      llvm::StringRef(it->first.second).split(fs, '.');
+      for (llvm::StringRef f : fs)
+        moved.push_back(f.str());
+    }
+    if (isPrefix(moved, path) || (inside && isPrefix(path, moved)))
+      return std::make_pair(it->second, m->second);
+  }
+  return std::nullopt;
+}
+
+// Whether `path` of `b` may be read whole at `n`: no part of it, and
+// nothing that holds it, was moved out by a pattern.
+bool Gen::wholeUsable(const BindingPtr &b, const std::vector<std::string> &path,
+                      const Node &n) {
+  auto m = movedPart(b, path, !matchSource_);
+  if (!m)
+    return true;
+  std::string whole = spellPath(b->name, path);
+  bool inside = m->first->name.size() > whole.size();
+  fail(n, cat("'", m->first->name, "' ",
+              (m->second.maybe ? "may have been" : "was"), " ", m->second.what,
+              " at ", m->second.at.line, ":", m->second.at.column, ", so ",
+              (inside ? cat("'", whole,
+                            "' can no longer be used whole; its "
+                            "other parts can still be read")
+                      : "it can no longer be used here"),
+              (m->second.maybe ? " (it is moved on some paths to here)" : "")));
+  return false;
+}
+
+// Whether every @linear part of `b` at `path`, of type `t`, has been
+// moved out by patterns.
+bool Gen::partsConsumed(const BindingPtr &b, Type t,
+                        const std::vector<std::string> &path) {
+  if (!isLinear(t))
+    return true;
+  if (!path.empty()) {
+    auto it = parts_.find({b.get(), llvm::join(path, ".")});
+    if (it != parts_.end())
+      if (auto m = moved_.find(it->second); m != moved_.end())
+        return !m->second.maybe;
+  }
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt || types_.isVariant(rt) || markedLinear(t))
+    return false;
+  for (auto [j, f] : llvm::enumerate(rt.getFieldNames())) {
+    if (rt.isLentField(j))
+      continue;
+    std::vector<std::string> sub = path;
+    sub.push_back(f.getValue().str());
+    if (!partsConsumed(b, rt.getFieldTypes()[j], sub))
+      return false;
+  }
+  return true;
+}
+
+// Whether a `t` owns something that copying it would duplicate: it is
+// @linear, has a `drop`, or holds a field that does.
+bool Gen::owning(Type t) {
+  if (!t || copied(t))
+    return false;
+  if (isLinear(t) || hasDrop(t))
+    return true;
+  // A variant's fields are its tag and its constructors' payloads.
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt)
+    return false;
+  for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+    if (!rt.isLentField(i) && owning(f))
+      return true;
+  return false;
+}
+
+// Whether `t` is itself marked `@linear`, rather than holding a field
+// that is: matching it releases it whole.
+bool Gen::markedLinear(Type t) {
+  if (linear_.count(t.getAsOpaquePointer()))
+    return true;
+  if (auto rt = mlir::dyn_cast<RecordType>(t)) {
+    llvm::StringRef name = rt.getName();
+    if (size_t lt = name.find('<'); lt != llvm::StringRef::npos)
+      if (linearGenerics_.count(name.substr(0, lt).str()))
+        return true;
+  }
+  return false;
+}
+
+// The local or parameter `n` names, with the field path read from it,
+// as `p` and `{_0, at}` for `p.0.at`; null for any other expression.
+BindingPtr Gen::placeOf(const Node &n, std::vector<std::string> &path) {
+  if (n.kind == NodeKind::Name) {
+    if (!n.flags.empty() || internalName(n.text))
+      return nullptr;
+    return lookup(n.text);
+  }
+  if (n.kind != NodeKind::Field || n.kids.empty())
+    return nullptr;
+  BindingPtr r = placeOf(*n.kids[0], path);
+  if (r)
+    path.push_back(n.text);
+  return r;
+}
+
+// Values of scalar types are copied, so passing one as `moved` leaves
+// the caller's copy alive.
+bool Gen::copied(Type t) {
+  return mlir::isa<IntType>(t) || isBool(t) || mlir::isa<mlir::FloatType>(t) ||
+         isUnit(t);
+}
+
+// Whether `b` may be used at `n`: not after it was moved. Contracts and
+// ghost code may still name it, since they describe values, not use them.
+bool Gen::usable(const BindingPtr &b, const Node &n) {
+  if (contract_ || ghost_)
+    return true;
+  auto m = moved_.find(b);
+  if (m == moved_.end())
+    return true;
+  fail(n, cat("'", n.text, "' ", (m->second.maybe ? "may have been" : "was"),
+              " ", m->second.what, " at ", m->second.at.line, ":",
+              m->second.at.column, ", so it can no longer be used here",
+              (m->second.maybe ? " (it is moved on some paths to here)" : "")));
+  return false;
+}
+
+// The argument `arg` passed as the `moved` parameter `p` of `sig`: a
+// local is dead after the call.
+bool Gen::moveArgument(const Node &arg, Type t, const sema::FuncSig &sig,
+                       const sema::Param &p) {
+  if (contract_ || ghost_ || copied(t))
+    return true;
+  // A loan a record field holds is not the record's to give (ADR 0105).
+  if (lentReads_.count(&arg) && owning(t)) {
+    lentMoves_.erase(&arg);
+    fail(arg, cat("'", spelled(arg),
+                  "' holds a loan of a value its record does not own, so "
+                  "it cannot be moved to '",
+                  p.name, "' of '", sig.name,
+                  "' (ADR 0105); pass it to a 'borrowed' parameter, or "
+                  "move the lender itself once the record's last use is "
+                  "past"));
+    return false;
+  }
+  if (arg.kind != NodeKind::Name || !arg.flags.empty())
+    return true;
+  BindingPtr b = lookup(arg.text);
+  if (!b)
+    return true;
+  if (!b->refMode.empty()) {
+    fail(arg,
+         cat("'", arg.text, "' is bound '", b->refMode,
+             "', a ref to "
+             "an element its lender still owns, so it cannot be moved to '",
+             p.name, "' of '", sig.name,
+             "'; bind the element by value "
+             "or 'moved' to own it"));
+    return false;
+  }
+  if (b->isParam && !sema::hasModifier(b->modifiers, "moved")) {
+    fail(arg, cat("'", arg.text,
+                  "' is borrowed by this function, so it "
+                  "cannot be moved to '",
+                  p.name, "' of '", sig.name, "'; take it as 'moved', as in '(",
+                  arg.text, " : moved ", typeName(t), ")'"));
+    return false;
+  }
+  // A local bound outside a loop and moved inside it is checked when the
+  // body ends (checkLoopMoves), not here: `t <- bump t` assigns it again
+  // on every path before the next iteration, and the assignment clears
+  // the move. One still moved, or maybe moved, at the end is rejected.
+  moved_[b] =
+      Move{arg.loc,   cat("moved to '", sig.name, "'"), false, &arg, false,
+           loopDepth_};
+  return true;
+}
+
+// `full v` for a box over a concept (ADR 0046, a box's state), assumed
+// or asserted with the claim `claim`; nothing for any other value, or in
+// a contract.
+bool Gen::boxFull(const Node &at, Value v, Type t, bool assume,
+                  const std::string &claim) {
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (contract_ || ghost_ || !rt || !isConceptBox(rt.getName().str()))
+    return true;
+  const std::string hidden = "pia$box";
+  NodePtr call = syntax::makeNode(NodeKind::Apply, at.loc);
+  call->add(syntax::makeNode(NodeKind::Name, at.loc, "full"));
+  call->add(syntax::makeNode(NodeKind::Name, at.loc, hidden));
+  scopes_.emplace_back();
+  auto binding = std::make_shared<Binding>();
+  binding->name = hidden;
+  binding->value = v;
+  binding->type = t;
+  scopes_.back()[hidden] = std::move(binding);
+  R p = genPredicate(*call);
+  scopes_.pop_back();
+  if (!p)
+    return false;
+  Location l = loc(at);
+  if (assume) {
+    derivedAssume(l, p->value);
+    return true;
+  }
+  auto a = create<contract::AssertOp>(l, p->value);
+  a->setAttr("pia.claim", b_.getStringAttr(claim));
+  return true;
+}
+
+// A box read from a field or a payload is full until the amendment's
+// step 3 states them: only a local or a `moved` parameter can be left
+// empty, and the move checker keeps a box so left from being stored
+// anywhere, so no empty box is there. A slice's boxes are each their own
+// (Dean, 2026-11-28): their states are stated in contracts, element by
+// element, and never assumed.
+R Gen::stored(const Node &at, R r) {
+  if (r && !boxFull(at, r->value, r->type, /*assume=*/true, ""))
+    return std::nullopt;
+  return r;
+}
+
+// A box passed to a generic function as a value of its type parameter
+// must be full: the box meets its concept only then, and generic code
+// states no box's state.
+bool Gen::fullForGeneric(const Node &arg, const TV &v, const sema::FuncSig &sig,
+                         size_t i) {
+  if (sig.typeArgs.empty() || !sig.item)
+    return true;
+  std::vector<const Node *> ps = valueParamsOf(sig);
+  if (i >= ps.size() || ps[i]->kids.empty() ||
+      ps[i]->kids[0]->kind != NodeKind::Annot)
+    return true;
+  const Node &type = *ps[i]->kids[0]->kids[1];
+  if (type.kind != NodeKind::TypeName || !sig.typeArgs.count(type.text))
+    return true;
+  return boxFull(arg, v.value, v.type, /*assume=*/false,
+                 cat("the box passed as '", type.text, "' to '", sig.source(),
+                     "' is full"));
+}
+
+bool Gen::emptyBox(const Node &arg, Type t, const sema::FuncSig &sig,
+                   const sema::Param &p) {
+  if (contract_ || ghost_ || !sig.item)
+    return true;
+  // The overloads and instances have names of their own; the source
+  // name is the one written.
+  const std::string &name = sig.source();
+  if (name != "take" && name != "consume")
+    return true;
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt || !rt.getName().starts_with("box_") ||
+      !sema::hasModifier(p.modifiers, "inout"))
+    return true;
+  if (arg.kind != NodeKind::Name || !arg.flags.empty()) {
+    fail(arg, cat("'", name,
+                  "' leaves the box it takes from empty, so "
+                  "pass a local box by name"));
+    return false;
+  }
+  BindingPtr b = lookup(arg.text);
+  if (!b)
+    return true;
+  if (b->isParam && !sema::hasModifier(b->modifiers, "moved")) {
+    fail(arg, cat("'", name, "' leaves '", arg.text,
+                  "' empty, and this "
+                  "function's caller would still see it full; take it as "
+                  "'moved', or copy it into a local first"));
+    return false;
+  }
+  if (b->loopDepth < loopDepth_) {
+    fail(arg, cat("'", name, "' empties '", arg.text,
+                  "' inside a loop, "
+                  "so the next iteration would use it empty; refill it in the "
+                  "loop, or bind it inside the loop"));
+    return false;
+  }
+  moved_[b] = Move{arg.loc,   cat("emptied by '", name, "'"), false, &arg, true,
+                   loopDepth_};
+  lastEmptied_ = {b, &arg};
+  return true;
+}
+
+// The types marked `@linear`: a value of one must be consumed, passed as
+// `moved` or used as a value, on every path out of its scope.
+void Gen::collectLinear(const Node &program) {
+  for (const syntax::NodePtr &item : program.kids) {
+    // A generic type marked `@linear` makes each instance linear, as
+    // `box t r` is: `box<u16>`.
+    if (sema::isGenericTypeItem(*item)) {
+      const Node &tv = *item->kids[3]->kids.back();
+      if (tv.kids.size() >= 2)
+        for (const syntax::NodePtr &a : tv.kids[1]->kids) {
+          if (a->text == "linear")
+            linearGenerics_.insert(item->text);
+          if (a->text == "concurrent")
+            concurrentGenerics_.insert(item->text);
+        }
+      continue;
+    }
+    if (!sema::isTypeItem(*item))
+      continue;
+    const Node &tv = *item->kids[3];
+    if (tv.kids.size() < 2)
+      continue;
+    for (const syntax::NodePtr &a : tv.kids[1]->kids)
+      if (a->text == "linear")
+        if (Type t = types_.named(item->text))
+          linear_.insert(t.getAsOpaquePointer());
+    for (const syntax::NodePtr &a : tv.kids[1]->kids)
+      if (a->text == "concurrent")
+        if (Type t = types_.named(item->text))
+          concurrent_.insert(t.getAsOpaquePointer());
+  }
+}
+
+// Whether a `t` is, or holds, a value of a type marked `@concurrent`: code
+// that reads what it borrows runs beside whoever holds it, so nobody writes
+// that until the value is consumed (#75).
+bool Gen::isConcurrent(Type t, unsigned depth) {
+  if (!t || depth > 8 || (concurrent_.empty() && concurrentGenerics_.empty()))
+    return false;
+  if (concurrent_.count(t.getAsOpaquePointer()))
+    return true;
+  if (Type e = elementType(t))
+    return isConcurrent(e, depth + 1);
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt)
+    return false;
+  llvm::StringRef name = rt.getName();
+  if (size_t lt = name.find('<'); lt != llvm::StringRef::npos)
+    if (concurrentGenerics_.count(name.substr(0, lt).str()))
+      return true;
+  for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+    if (!rt.isSpecField(i) && isConcurrent(f, depth + 1))
+      return true;
+  return false;
+}
+
+void Gen::collectSealed(const Node &program) {
+  for (const syntax::NodePtr &item : program.kids) {
+    const Node *tv = nullptr;
+    if (sema::isGenericTypeItem(*item))
+      tv = item->kids[3]->kids.back().get();
+    else if (sema::isTypeItem(*item))
+      tv = item->kids[3].get();
+    if (!tv || tv->kids.size() < 2)
+      continue;
+    for (const syntax::NodePtr &a : tv->kids[1]->kids) {
+      if (a->text != "sealed")
+        continue;
+      // An imported type is named through its module, `Tokens.token`.
+      Sealed s;
+      auto [module, rest] = llvm::StringRef(item->text).rsplit('.');
+      s.module = rest.empty() ? moduleName_ : module.str();
+      for (const syntax::NodePtr &k : a->kids)
+        if (k->kind == NodeKind::StringLit) {
+          llvm::StringRef b = k->text;
+          if (b.size() >= 2 && b.front() == '"' && b.back() == '"')
+            b = b.drop_front().drop_back();
+          s.builders.push_back(b.str());
+        } else
+          diags_.error(k->loc, "@sealed takes the names of the modules "
+                               "that may build the type, as strings: "
+                               "@sealed(\"Pia.Mem.Slab\")");
+      if (rest.empty() && !moduleName_.empty())
+        sealed_[cat(moduleName_, ".", item->text)] = s;
+      sealed_[item->text] = std::move(s);
+    }
+  }
+}
+
+// How `rt` is sealed, if this module may not build or change one.
+const Gen::Sealed *Gen::sealedElsewhere(RecordType rt) {
+  if (sealed_.empty())
+    return nullptr;
+  auto it = sealed_.find(llvm::StringRef(rt.getName()).split('<').first.str());
+  if (it == sealed_.end())
+    return nullptr;
+  const Sealed &s = it->second;
+  // An imported generic's body is its own module's code (ADR 0043).
+  const std::string &here = adlModule_.empty() ? moduleName_ : adlModule_;
+  return s.module == here || llvm::is_contained(s.builders, here) ? nullptr
+                                                                  : &s;
+}
+
+// Whether this module may build or change a value of `rt`; if not, an
+// error at `at` says so. `what` is "built" or "changed".
+bool Gen::mayBuild(RecordType rt, const Node &at, llvm::StringRef what) {
+  const Sealed *sealed = sealedElsewhere(rt);
+  if (!sealed)
+    return true;
+  const Sealed &s = *sealed;
+  std::string name = llvm::StringRef(rt.getName()).split('<').first.str();
+  std::string who = s.module;
+  for (size_t i = 0; i < s.builders.size(); ++i)
+    who += (i + 1 == s.builders.size() ? " and " : ", ") + s.builders[i];
+  fail(at, cat(name, " is sealed: only ", who,
+               " can make one or replace "
+               "its fields, so it cannot be ",
+               what.str(),
+               " here; use the "
+               "functions ",
+               s.module, " exports"));
+  return false;
+}
+
+// A `@linear` type, or a record, variant or instance holding one.
+// Whether a value of type `t` owns the slices it holds: it is
+// `@linear` or has a `drop`, so it is never copied (ADR 0048).
+// It owns only the slices it holds itself, or in a part that owns
+// them, as a vec's lease does: a slice reached through a plain record,
+// such as the slabs of a `@linear` heap, is its region's, since nothing
+// gives that record's memory back.
+bool Gen::ownsSlices(Type t, unsigned depth) {
+  auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+  if (!rt || depth > 8 || !hasOneOwner(t))
+    return false;
+  for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+    if (!rt.isLentField(i) &&
+        (mlir::isa<SliceType>(f) || ownsSlices(f, depth + 1)))
+      return true;
+  return false;
+}
+
+// Whether `t` holds a slice that no part of it owns.
+bool Gen::viewsSlices(Type t, unsigned depth) {
+  if (mlir::isa<SliceType>(t))
+    return true;
+  if (auto a = mlir::dyn_cast<ArrayType>(t))
+    return depth <= 8 && viewsSlices(a.getElementType(), depth + 1);
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt || depth > 8)
+    return false;
+  bool owner = isLinear(t) || hasDrop(t);
+  return llvm::any_of(rt.getFieldTypes(), [&](Type f) {
+    return !(owner && mlir::isa<SliceType>(f)) && viewsSlices(f, depth + 1);
+  });
+}
+
+// Whether a record owns slices, as ownsSlices says, or is linear or has
+// a drop and holds slices in a record of its own, such as a slab built
+// from leases: being linear, it holds them alone (apartOwned).
+bool Gen::ownsSlicesWithin(Type t) {
+  if (ownsSlices(t))
+    return true;
+  auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+  if (!rt || !hasOneOwner(t))
+    return false;
+  for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+    if (!rt.isLentField(i) && holdsSlices(f))
+      return true;
+  return false;
+}
+
+// Track loans of every slice type a `t` holds, in itself or in a field,
+// as `mayBorrow` asks: a read-only parameter's slices are lent (#1456).
+void Gen::markSlicesLent(Type t, unsigned depth) {
+  if (mlir::isa_and_nonnull<SliceType>(t))
+    lentTypes_.insert(t.getAsOpaquePointer());
+  if (Type e = t && depth <= 8 ? elementType(t) : Type()) {
+    if (!ownsSlicesWithin(e))
+      markSlicesLent(e, depth + 1);
+    return;
+  }
+  auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+  if (!rt || depth > 8)
+    return;
+  for (Type f : rt.getFieldTypes())
+    markSlicesLent(f, depth + 1);
+}
+
+// Track loans of every function reference a `t` holds: the code of one in
+// a value that a call lent ends with the lender, wherever a `match`, a
+// field or a call takes it (ADR 0139).
+void Gen::markReferencesLent(Type t) {
+  anyReference(t, [&](Type f) {
+    lentTypes_.insert(f.getAsOpaquePointer());
+    return false;
+  });
+}
+
+// Whether a `t` can hold a function reference that a call lent.
+bool Gen::holdsLentReferences(Type t) {
+  return anyReference(
+      t, [&](Type f) { return lentTypes_.count(f.getAsOpaquePointer()) > 0; });
+}
+
+// Whether a value of type t holds a slice, in itself or in a field.
+bool Gen::holdsSlices(Type t, unsigned depth) {
+  if (mlir::isa<SliceType>(t))
+    return true;
+  if (auto a = mlir::dyn_cast<ArrayType>(t))
+    return depth <= 8 && holdsSlices(a.getElementType(), depth + 1);
+  auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+  if (!rt || depth > 8)
+    return false;
+  return llvm::any_of(rt.getFieldTypes(),
+                      [&](Type f) { return holdsSlices(f, depth + 1); });
+}
+
+bool Gen::isLinear(Type t) {
+  if (!t || (linear_.empty() && linearGenerics_.empty()))
+    return false;
+  if (linear_.count(t.getAsOpaquePointer()))
+    return true;
+  if (auto rt = mlir::dyn_cast<RecordType>(t)) {
+    llvm::StringRef name = rt.getName();
+    if (size_t lt = name.find('<'); lt != llvm::StringRef::npos)
+      if (linearGenerics_.count(name.substr(0, lt).str()))
+        return true;
+  }
+  // A field that holds a loan (ADR 0105) is its lender's to consume.
+  if (auto rt = mlir::dyn_cast<RecordType>(t))
+    for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+      if (!rt.isLentField(i) && isLinear(f))
+        return true;
+  return false;
+}
+
+} // namespace pia::irgen
