@@ -38,6 +38,7 @@ reread=${21}
 held=${22}
 asked=${23}
 views=${24}
+counted=${25}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -954,6 +955,24 @@ expect 0 "$tmp/bad.core" "1 more say of an element of a buffer"
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((term + 13)) 47
 expect 0 "$tmp/bad.core" "1 more say of an element of a buffer"
+
+# After a loop from 0 its variable is its end: not when no fact before says
+# what it is where the loop does not run, that it met its end, or that this is
+# no less than 0. That last, on entry, is the function's first fact.
+core=$tmp/counted.core
+"$piac" --verify --no-lint --core-file="$core" "$counted" >/dev/null ||
+  fail "piac, on counted"
+expect 0 "$core" "0 more are taken on the compiler's word"
+have=$("$check" "$core" | sed -n "s/ more are a loop's invariant.*//p")
+term=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+for x in 0 6 7; do
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((term + x)) "$(word $((term + 1)))"
+  got=$("$check" "$tmp/bad.core" | sed -n "s/ more are a loop's invariant.*//p")
+  # The last two are themselves counted here.
+  [ "$x" = 0 ] || got=$((got + 1))
+  [ "$got" -lt "$have" ] || fail "a loop's end without fact $x: $got, not under $have"
+done
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then
