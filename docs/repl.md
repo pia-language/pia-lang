@@ -85,6 +85,8 @@ A name that a metaprogram call generated belongs to that call: redefine the call
 
 To find that moment, code that a task may run counts its calls in progress, one counter per definition. That costs a few nanoseconds per call, so the REPL counts only in code compiled while a task runs or for `:spawn`. Compiled programs never count.
 
+Quitting ends the tasks that are still running. A `spread` in a cell or a task runs in parallel, as in a compiled program.
+
 <!-- repl: live.pia -->
 ```ocaml
 let step (a : u64) : u64

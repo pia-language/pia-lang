@@ -174,6 +174,7 @@ Line counts are as of 2026-11-23. For a file over 1,500 lines, run `outline.py` 
 
 - `src/comptime/Comptime.{h,cpp}` is the host for compile-time calls (ADR 0097): the first call of a function expands, generates and proves what it reaches, refuses externs, imported functions without a body, variants, `assume` and functions with loops or recursion and no `costs` bound, and compiles the rest into a JIT engine; each call converts the arguments to the C entry point's (integers, `bool`, slices, arrays, records, and a fresh `arena` mapping for a mutable slice), checks the `requires`, charges the bound to the step budget and runs the code. An imported function whose interface carries its definition (`@comptime`, `syntax::comptimeDefinitions`) runs that definition, which it compiles without proving again. piac sets it in `meta::Options::comptime`, and so does the REPL for each cell.
 - `src/comptime/Jit.{h,cpp}` makes the ORC engine (through MLIR's ExecutionEngine) that the REPL's cells run in, and `cachedHostCode`, the engine compile-time calls run in: object code compiled for the host with MLIR's packed entry points, stored in and loaded from the compiled-code cache under `--proof-cache`.
+- `src/comptime/SpreadRuntime.{h,cpp}` is the async runtime a `spread` calls, as symbols for the JIT's code: it waits until every worker has left that code, which may be freed next.
 
 ### src/repl, src/lsp: tools on top of the pipeline
 

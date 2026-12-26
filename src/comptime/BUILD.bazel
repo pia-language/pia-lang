@@ -6,8 +6,14 @@ load("//tools:copts.bzl", "PIA_MLIR_COPTS")
 # the REPL's cells run in too.
 cc_library(
     name = "jit",
-    srcs = ["Jit.cpp"],
-    hdrs = ["Jit.h"],
+    srcs = [
+        "Jit.cpp",
+        "SpreadRuntime.cpp",
+    ],
+    hdrs = [
+        "Jit.h",
+        "SpreadRuntime.h",
+    ],
     copts = PIA_MLIR_COPTS,
     strip_include_prefix = "/src",
     visibility = ["//visibility:public"],
@@ -23,6 +29,8 @@ cc_library(
         "@llvm-project//llvm:config",
         "@llvm-project//mlir:ExecutionEngine",
         "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:mlir_async_runtime",
+        "@llvm-project//mlir:mlir_async_runtime_api",
     ],
 )
 
