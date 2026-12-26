@@ -5,7 +5,8 @@
 # assumes what comes later; what a call promises is counted, and is not where
 # the contract, the path or the proof before it does not bear it out, as is
 # what a function in a specification means, where that and what it asks for
-# say so, a name that is given one value, and what a goal proved; and a file that is cut short or is not one is refused.
+# say so, a name that is given one value, what a goal proved, and what the
+# function's own contract asks for; and a file that is cut short or is not one is refused.
 set -eu
 piac=$1
 check=$2
@@ -45,6 +46,7 @@ expect 0 "$core" "order checked"
 expect 0 "$core" "5 facts that goals assume are what the contract of a function called promises"
 expect 0 "$core" "4 more say nothing, name a value, or say what a function in a specification means"
 expect 0 "$core" "2 more say what a goal of the same operation proved"
+expect 0 "$core" "7 more say what the function's own contract asks of its callers"
 expect 0 "$core" "4 functions by their own goals"
 expect 0 "$core" "1 by the proof of the generic they come from"
 
@@ -147,8 +149,9 @@ while [ "$f" -lt "$fns" ]; do
 done
 [ "$later" -gt 0 ] || fail "no fact moved to a later operation was noticed"
 
-# What a call promises. `clip` has the first contract in the file: what it
-# asks for, its result's range and value, what it ensures, and that its
+# What a call promises. `clip` has the first contracts in the file, at the
+# width of its own integers and at that total reads it at: what its three
+# parameters' types say, what it asks for, its result's range and value, what it ensures, and that its
 # result is new. One that asks for what the caller did not prove bears out
 # one fact fewer of its call, and so does one that does not say another.
 promises() {
@@ -159,6 +162,7 @@ axiom=$((before + 3 * facts))
 none=$(word "$axiom")
 f=0
 while [ "$(word $((how + f)))" != 7 ]; do f=$((f + 1)); done
+f=$((f + 1))
 base=$(word $((7 + 5 * fns + f - 1)))
 xend=$(word $((7 + 5 * fns + f)))
 clauses=
@@ -169,7 +173,8 @@ while [ "$x" -lt "$xend" ]; do
 done
 # shellcheck disable=SC2086
 set -- $clauses
-[ $# = 5 ] || fail "$# clauses in the contract of clip, not 5"
+[ $# = 8 ] || fail "$# clauses in the contract of clip, not 8"
+shift 3
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((term + $1)) "$(word $((term + $5)))"
 promises 4
@@ -213,6 +218,22 @@ while [ "$(word $((before + x)))" = $((x - xs)) ]; do x=$((x + 1)); done
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((term + x + 1)) "$(word $((term + x)))"
 names 3
+
+# What total may assume where it starts is what its contract, the last row,
+# says of its length: that it is one, and that it is at most 1000. A clause
+# that is not there, or says it of the result, bears out one fact fewer.
+own() {
+  expect 0 "$tmp/bad.core" "$1 more say what the function's own contract asks"
+}
+x=$(word $((7 + 6 * fns - 2)))
+for e in "$x" $((x + 1)); do
+  cp "$core" "$tmp/bad.core"
+  put "$tmp/bad.core" $((axiom + e)) "$none"
+  own 6
+  cp "$core" "$tmp/bad.core"
+  put "$tmp/bad.core" $((term + e)) "$(word $((term + x + 2)))"
+  own 6
+done
 
 # What the goal that a sum does not overflow proved is a fact after it, and
 # is on the compiler's word when that goal was not proved.

@@ -1,0 +1,39 @@
+(* An assignment over a variant that may hold a `@linear` payload loses it,
+   so its goal fails (#1940).
+// RUN: not piac --verify %s | FileCheck %s
+*)
+let res = type { k : u8 } @linear
+let give (r : moved res) : unit = match r with | { _ } -> ()
+let get (k : u8) : result res unit = if k > 100 then Ok { k = k } else Err ()
+let finish (r : moved result res unit) : unit
+= match r with | Ok x -> give x | Err () -> ()
+
+(* CHECK-DAG: [[@LINE+4]]:{{.*}}'x', written over here, holds no @linear value
+*)
+let lost () : unit
+= let x : mutable result res unit = Ok { k = 1 } in
+  x <- Ok { k = 2 };
+  finish x
+
+(* CHECK-DAG: [[@LINE+8]]:{{.*}}'got', written over here, holds no @linear value
+*)
+let retry (n : u8) : unit
+= let got : mutable result res unit = get n in
+  let i : mutable u8 = n in
+  while i > 0
+    decreases i
+  do
+    i <- i - 1; got <- get i
+  done;
+  finish got
+
+(* CHECK-DAG: [[@LINE+4]]:{{.*}}'o', written over here, holds no @linear value
+*)
+let put (t : type) (o : inout mutable result t unit) (x : moved t) : unit
+=
+  o <- Ok x
+
+let use_put () : unit
+= let o : mutable result res unit = Err () in
+  put o { k = 3 };
+  finish o

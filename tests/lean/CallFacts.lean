@@ -23,12 +23,16 @@ the call's own terms put for the contract's constants. This file proves:
    says what a new name is can be met, whatever is true; and what a goal
    proved, from names and from facts that hold, holds though those names are
    not there or have other values.
-7. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
+7. `entry_sound` (tools/pia-check/Entry.pia): what the goals of a function
+   prove, from what its own contract asks for and nothing else, holds at each
+   call that meets that.
+8. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
    that what the call makes is new, that two things it makes have two names,
    that the preconditions were proved without the promise, or that the terms
    put for constants are closed, and a false fact gets in. `asks_needed` says
    the same of what a clause of 5 asks for, `once_needed` of a name given two
-   values, and `clear_needed` of a repeated claim that reads a name.
+   values, `clear_needed` of a repeated claim that reads a name, and
+   `entry_needed` of a body that assumes more than its contract asks for.
 
 What it takes as given: that a contract's terms say what its source does, that
 the callee's goals prove them (`Meets`), that what piac says of a function in
@@ -408,6 +412,20 @@ theorem repeat_sound (S : Sem U) {N : Nat → Prop} {facts sure : List Term}
     unfold Holds; rw [eval_free S hb t ht]
   exact (same q hq).1 (hg b (fun t ht => (same t (hf t ht)).2 (ha t ht)) (fun t ht => hs t ht b) hd)
 
+/-! ### What a function's goals start from -/
+
+/-- `entry_ok`: a goal of a function was proved from facts that its contract
+asks for (`asks`: the preconditions, and what the parameters' types say), over
+the contract's own constants. At a call whose terms `s` meet each of those, on
+whatever path, the claim holds with the call's terms in it. -/
+theorem entry_sound (S : Sem U) {asks facts : List Term} {q : Term} {s : Nat → Term}
+    (hs : ∀ c, Closed (s c)) (hf : ∀ t ∈ facts, t ∈ asks)
+    (hg : ∀ a, (∀ t ∈ facts, Holds S a t) → Holds S a q)
+    (b : Asg U) (hb : ∀ t ∈ asks, Holds S b (put s t)) : Holds S b (put s q) := by
+  have image : ∀ t, Holds S b (put s t) ↔ Holds S (at_ S b s) t := by
+    intro t; unfold Holds; rw [eval_image S b hs]
+  exact (image q).2 (hg _ fun t ht => (image t).1 (hb t (hf t ht)))
+
 /-! ### Each condition is needed
 
 Values are natural numbers, 0 for false. `other 0` says that its argument is
@@ -544,5 +562,15 @@ theorem clear_needed : ∃ (ds : List (Nat × Term)) (q : Term), Names (· = 5) 
     have := h (5, zero (.app .tru [])) (by simp)
     exact (holds_zero a 5).2 (by simpa [zero, eval, evals, num] using this)
   · exact fun h => absurd ((holds_zero _ 5).1 h) (by simp)
+
+/-- A body that assumes its argument is 0, under a contract that does not ask
+for it: its claim fails at a call that gives 1. -/
+theorem entry_needed : ∃ (asks facts : List Term) (q : Term) (s : Nat → Term),
+    (∀ a : Asg Nat, (∀ t ∈ facts, Holds num a t) → Holds num a q) ∧
+    ∃ b, (∀ t ∈ asks, Holds num b (put s t)) ∧ ¬ Holds num b (put s q) := by
+  refine ⟨[], [zero (.con 0)], zero (.con 0), .con, fun _ h => h _ (by simp), fun _ => 1,
+    by simp, ?_⟩
+  simp only [put, puts, zero]
+  exact fun h => absurd ((holds_zero _ 0).1 h) (by simp)
 
 end Pia.CallFacts

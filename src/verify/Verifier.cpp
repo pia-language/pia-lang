@@ -1066,6 +1066,17 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
   if (slotMoves(inst, true) > slotMoves(proof, true) ||
       slotMoves(inst, false) > slotMoves(proof, false))
     return false;
+  // Nor did a stand-in's assignment ask whether the value it writes over
+  // holds a @linear one, as an instance's does (#1940).
+  auto overwrites = [](mlir::func::FuncOp f) {
+    unsigned n = 0;
+    f.walk([&](contract::ObligationOp o) {
+      n += o.getKind() == ObligationKind::emptyslot;
+    });
+    return n;
+  };
+  if (overwrites(inst) > overwrites(proof))
+    return false;
   // The invariants of another module's statics, which IRGen adds to an
   // instance that reaches them, are kept by that module's functions, which
   // alone write them; the generic's proof has none of their calls.
@@ -1622,7 +1633,12 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
           work.emplace_back(c.getCallee().str(), w);
       });
   }
-  for (const auto &key : meant) {
+  // A function's own goals assume its contract.
+  for (const auto &[name, width] : terms.widths)
+    called.emplace(name, width);
+  std::set<std::pair<std::string, unsigned>> stated = meant;
+  stated.insert(called.begin(), called.end());
+  for (const auto &key : stated) {
     const std::string &name = key.first;
     const unsigned width = key.second;
     auto fn = symbols.lookup<mlir::func::FuncOp>(name);
@@ -1644,7 +1660,8 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     };
     if (called.count(key) != 0)
       add(core::Settled::Contract, "contract ");
-    add(core::Settled::Meaning, "meaning ");
+    if (meant.count(key) != 0)
+      add(core::Settled::Meaning, "meaning ");
   }
   return out;
 }

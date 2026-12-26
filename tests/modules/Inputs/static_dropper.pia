@@ -1,0 +1,51 @@
+module Demo.Dropper : Dropper
+import Demo.Counter.Counter
+
+interface Dropper = sig
+  let ticket = type { n : u64 }
+  let outcome = let (t : type) (e : type) => type | Good of t | Bad of e
+  let task = let (e : type) => type | Idle | Failed of e
+  let maybe = type | Nothing | Just of u64
+  let cell = let (t : type) => type { v : t }
+  let id = cell u64
+  let drop : (x : moved outcome ticket unit) -> unit
+  let drop : (x : moved task unit) -> unit
+  let drop : (x : moved maybe) -> unit
+  let drop : (x : moved id) -> unit
+  let quiet : (n : u64) -> unit
+  let tick : (n : u64) -> u64
+  let named : (n : u64) -> u64
+  let given : (n : u64) -> outcome ticket unit
+  let runs : (n : u64) -> u64
+  let made : (n : u64) -> u64
+  let by_alias : (n : u64) -> u64
+  let direct : (n : u64) -> u64
+end
+
+let ticket = type { n : u64 }
+let outcome = let (t : type) (e : type) => type | Good of t | Bad of e
+let task = let (e : type) => type | Idle | Failed of e
+let maybe = type | Nothing | Just of u64
+let cell = let (t : type) => type { v : t }
+let id = cell u64
+
+let run (f : borrowed (u64 -> u64)) : u64 = f 3
+
+let drop (x : moved outcome ticket unit) : unit = let _ = Demo.Counter.bump 1u64 in ()
+let drop (x : moved task unit) : unit
+= let _ = run (let (y : u64) : u64 => y) in ()
+let drop (x : moved maybe) : unit = let _ = Demo.Counter.bump 1u64 in ()
+let drop (x : moved id) : unit = let _ = Demo.Counter.bump 1u64 in ()
+
+(* These name only the arguments of types that have a drop. *)
+let quiet (n : u64) : unit = ()
+let tick (n : u64) : u64 = let t : ticket = { n = n } in t.n
+
+(* These drop a value: one of a type they name, one that a function gives, one
+   whose constructor they name, and one whose type has another name. *)
+let named (n : u64) : u64 = let o : outcome ticket unit = Bad () in 2
+let given (n : u64) : outcome ticket unit = Bad ()
+let runs (n : u64) : u64 = let t : task unit = Idle in 2
+let made (n : u64) : u64 = let m = Just n in 2
+let by_alias (n : u64) : u64 = let c : id = { v = n } in 2
+let direct (n : u64) : u64 = let c : cell u64 = { v = n } in 2
