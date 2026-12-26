@@ -1123,7 +1123,11 @@ void Gen::queueContractLemma(const Node &req, const std::string &key,
             ++results;
           return true;
         });
-  if (writesParam(*req.kids[0]->kids[1]) || costs || results > 1 ||
+  // An exported function that waits has no wrapper to bind the statics it
+  // reaches, so its proof is a call that takes them. The run that finds who
+  // reaches what must see that call too (#1969).
+  const bool finds = options_.collect && hasFlag(*found.item, kSuspends);
+  if (writesParam(*req.kids[0]->kids[1]) || costs || results > 1 || finds ||
       reachesStatics(found)) {
     queueContractCall(req, key, names, found, scope, via);
     return;
@@ -1242,6 +1246,10 @@ void Gen::queueContractCall(const Node &req, const std::string &key,
   auto item = syntax::makeNode(NodeKind::LetItem, at, symbol);
   if (!adlModule_.empty())
     item->flags = cat("from:", adlModule_);
+  // It goes with what it calls once the proof is done: a function that waits
+  // has no code but in those that wait on it.
+  if (hasFlag(*found.item, kSuspends))
+    item->flags += item->flags.empty() ? kSuspends : cat(" ", kSuspends);
   item->add(std::move(params));
   Node *ret = item->add(syntax::makeNode(NodeKind::RetAnnot, at));
   if (const Node *l = sema::findLender(*cur); l && l->flags == "region")

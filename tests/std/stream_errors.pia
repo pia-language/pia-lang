@@ -1,0 +1,79 @@
+(* What a stream refuses (#79): a path that does not close it, two closes, its
+   end while a task may still read from it, and the loop's end before its own.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Fs.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Poll.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Net.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io/Timers.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// CHECK: :[[#]]:22: error: 'y' has the @linear type Pia.Io.stream, so it must be consumed on every path out of its scope
+// CHECK: :[[#]]:11: error: 'x' was moved to 'Pia.Io.close(Pia.Io.stream)'
+// CHECK: :[[#]]:13: error: 'x' is lent to 'h', so it cannot be moved to 'Pia.Io.close(Pia.Io.stream)' here
+// CHECK: :[[#]]:16: error: 'l' is lent to 'y', so it cannot be moved to 'Pia.Io.close_io' here
+// CHECK-NOT: error:
+*)
+import Pia.Io.Ios { io, stream, open_io, close_io, pair, read, close }
+import Pia.Task.Tasks { spawn, join, run }
+
+let hear (s : borrowed stream) (buf : out mutable [u8]) : unit @suspends
+  requires len buf > 0
+= match wait (read s buf) with | Ok _ -> () | Err _ -> ()
+
+let watches (s : borrowed stream) : unit @suspends
+= match Pia.Io.finish s with | Ok -> () | Err _ -> ()
+
+(* One end is never closed. *)
+let forgets (l : borrowed io) : unit
+= match pair l with
+  | Err _ -> ()
+  | Ok made ->
+    let { a = x; b = y } = made in
+    close x
+
+(* The same end twice. *)
+let twice (l : borrowed io) : unit
+= match pair l with
+  | Err _ -> ()
+  | Ok made ->
+    let { a = x; b = y } = made in
+    close x;
+    close x;
+    close y
+
+(* A task still uses it. *)
+let too_soon (l : borrowed io) : unit @suspends
+= match pair l with
+  | Err _ -> ()
+  | Ok made ->
+    let { a = x; b = y } = made in
+    close y;
+    match spawn (watches x) with
+    | Err f -> (run f; close x)
+    | Ok h ->
+      close x;
+      wait (join h)
+
+(* The loop goes first. *)
+let loop_first () : unit
+= match open_io with
+  | Err _ -> ()
+  | Ok l ->
+    match pair l with
+    | Err _ -> close_io l
+    | Ok made ->
+      let { a = x; b = y } = made in
+      close x;
+      close_io l;
+      close y

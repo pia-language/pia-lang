@@ -8,6 +8,7 @@ exports_files([
     "Deque.pia",
     "Fibre.pia",
     "Queue.pia",
+    "Scope.pia",
 ])
 
 # Pia.Task.Queue (#78): the run queue under Pia.Task, which links the tasks'
@@ -24,6 +25,21 @@ pia_library(
 pia_library(
     name = "cancel",
     src = "Cancel.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+        ":queue",
+    ],
+)
+
+# Pia.Task.Scope (#78): as many tasks as a program starts, behind one handle.
+# tests/std:task_scope_run_test runs it.
+pia_library(
+    name = "scope",
+    src = "Scope.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
         "//lib/Pia:task",

@@ -1,0 +1,123 @@
+(* A scope (#78, ADR 0027): tasks that are started into it and all end before
+   it does. Where `spawn` gives a handle for each task, a scope is one handle
+   for as many as a program starts, so a loop can start them and a server can
+   run one for each request.
+
+   A task in a scope returns nothing: what it has to say goes through a
+   channel, a promise or a lock. Its memory goes back when it ends, not when
+   the scope does.
+
+   Trusted for this: the scope's memory is its own from `make` until `close`
+   has seen every task end, and a task's frame changes only as `turn` runs
+   it. *)
+module Pia.Task.Scope @trusted : Scopes
+import Pia.Task.Queue.Queues { node, held, line, no_line, stand, dismiss, address, get, put, install, vanish }
+import Pia.Task.Tasks { Task, pause }
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+import Pia.Mem.Alloc.Allocators
+
+interface Scopes = sig
+  (** What a scope's memory holds: how many of its tasks have not ended, and the task that waits for them. *)
+  let room = type { live : u64; waiters : line } @sealed
+  (** Tasks that all end before it does. Whoever holds it closes it, and until then what they borrow stays lent. *)
+  let scope = type { at : u64; block : u32 } @linear @sealed @concurrent @sendable
+  (** What a task in a scope is: the frame, and where its scope and its own memory are. *)
+  let member = let (t : type) => type { home : u64; block : u32; it : t } @linear @sealed
+  let cell = let (t : type) => type { node : [u64; 4]; it : member t } @linear @sealed
+  (** What `make` and the others are made of. *)
+  let enter : (at : u64) -> unit
+    requires held at
+  let leave : (at : u64) -> unit
+    requires held at
+  let must_wait : (at : u64) -> bool
+    requires held at
+  let turn : (t : type where Task t unit) -> (at : u64) -> bool @reenters
+    requires held at
+  (** A scope with no tasks yet. *)
+  let make : () -> result scope Pia.Mem.Alloc.oom
+  (** Starts `first` as a task in `s`. With no memory for it, gives it back. *)
+  let start : (t : type where Sendable t && Task t unit) -> (s : borrowed(first) inout mutable scope) -> (first : moved t) -> result unit t
+    requires ok first
+    ensures (match result with | Ok -> true | Err f -> ok f && same_task f first)
+  (** Waits until every task in `s` has ended. *)
+  let close : (s : moved scope) -> unit @suspends
+    ensures true
+end
+
+let room = type { live : u64; waiters : line } @sealed
+let scope = type { at : u64; block : u32 } @linear @sealed @concurrent @sendable
+let member = let (t : type) => type { home : u64; block : u32; it : t } @linear @sealed
+let cell = let (t : type) => type { node : [u64; 4]; it : member t } @linear @sealed
+
+let make () : result scope Pia.Mem.Alloc.oom
+= match Pia.Mem.Cache.take<room> with
+  | Err e -> Err e
+  | Ok { slot; i; _ } ->
+    slot.[0] <- { live = 0; waiters = no_line };
+    let bytes : [u8] = cast slot in
+    Ok { at = address bytes; block = i }
+
+(* Counts one task more, and one less: the last to end wakes the task that
+   closes the scope. *)
+let enter (at : u64) : unit
+  requires held at
+= let w : mutable [room] = unsafe view at 1 in w.[0].live <- w.[0].live +| 1
+
+let leave (at : u64) : unit
+  requires held at
+= let w : mutable [room] = unsafe view at 1 in
+  let r : mutable room = w.[0] in
+  r.live <- r.live -| 1;
+  (if r.live = 0 then dismiss r.waiters);
+  w.[0] <- r
+
+let must_wait (at : u64) : bool
+  requires held at
+= let w : mutable [room] = unsafe view at 1 in
+  let r : mutable room = w.[0] in
+  let some = r.live > 0 in
+  (if some then stand r.waiters);
+  w.[0] <- r;
+  some
+
+(* One turn of a task in a scope. When it ends, its memory goes back, and the
+   queue is told not to look at it again. *)
+let turn (t : type where Task t unit) (at : u64) : bool @reenters
+  requires held at
+= let m : mutable member t = get at in
+  assume ok m.it && ended m.it = false;
+  resume m.it;
+  if is_done m.it = false then (put at m; false)
+  else
+    (let { home; block; it } = m in
+     outcome it;
+     let slot : mutable [cell t] = unsafe view at 1 in
+     Pia.Mem.Cache.give<cell t> { slot = slot; i = block; owner = Pia.Mem.Cache.home };
+     vanish;
+     assume held home;
+     leave home;
+     true)
+
+let start (t : type where Sendable t && Task t unit) (s : borrowed(first) inout mutable scope) (first : moved t) : result unit t
+  requires ok first
+  ensures (match result with | Ok -> true | Err f -> ok f && same_task f first)
+= match Pia.Mem.Cache.take<cell t> with
+  | Err _ -> Err first
+  | Ok { slot; i; _ } ->
+    let bytes : [u8] = cast slot in
+    let at = address bytes in
+    let m : member t = { home = s.at; block = i; it = first } in
+    assume held at && held s.at;
+    put at m;
+    install at { go = turn<t>; next = 0; waiter = 0; state = 0 };
+    enter s.at;
+    Ok ()
+
+let close (s : moved scope) : unit @suspends
+  ensures true
+= let { at; block } = s in
+  assume held at;
+  (if must_wait at then wait pause);
+  let slot : mutable [room] = unsafe view at 1 in
+  Pia.Mem.Cache.give<room> { slot = slot; i = block; owner = Pia.Mem.Cache.home }

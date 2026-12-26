@@ -1,6 +1,7 @@
 (* What a lock refuses (#80): another lock under it, forgetting it, a function
-   that breaks the promise of the data's type, and taking one lock twice. That the function cannot wait is the rule for
-   every lambda (tests/irgen/wait_errors.pia).
+   that breaks the promise of the data's type, and taking one lock twice. That
+   the function cannot wait is the rule for every lambda
+   (tests/irgen/wait_errors.pia).
 // RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
