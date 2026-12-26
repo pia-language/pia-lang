@@ -976,8 +976,13 @@ R Gen::genView(const Node &n, Type expected) {
                    "'unsafe view addr n'");
   auto sl = mlir::dyn_cast_or_null<SliceType>(expected);
   // In a proof over sorts, a stand-in's size is not known, and each
-  // instance checks its own (genCast).
-  bool sized = sl && (rawBytes(sl.getElementType()) != 0 ||
+  // instance checks its own (genCast). Elements that are all spec state
+  // take no bytes, so nothing is read or written there (#2000).
+  auto rec =
+      mlir::dyn_cast_or_null<RecordType>(sl ? sl.getElementType() : Type());
+  bool erased =
+      rec && !rec.getFieldTypes().empty() && transforms::holdsNoCode(rec);
+  bool sized = sl && (erased || rawBytes(sl.getElementType()) != 0 ||
                       (checking_ && (standIns_.contains(sl.getElementType()) ||
                                      mentionsStandIn(sl.getElementType()))));
   if (!sized)

@@ -67,6 +67,31 @@ ArrayType lineRow(RecordType r) {
   return ArrayType::get(r.getContext(), r.getFieldTypes().size(), lineWord(r));
 }
 
+// Whether no leaf of the record `r` is code's: every field is spec state,
+// or `r` has none.
+bool onlySpec(RecordType r) {
+  return llvm::all_of(llvm::enumerate(r.getFieldTypes()), [&](auto f) {
+    if (r.isSpecField(f.index()) ||
+        mlir::isa<mlir::NoneType, UnboundedIntType, RealType, SortType>(
+            f.value()))
+      return true;
+    auto inner = asRecord(f.value());
+    return inner && onlySpec(inner);
+  });
+}
+
+// A buffer of records with nothing in code would lose its length with its
+// fields' buffers. It has one more leaf, before theirs, that only says how
+// long it is (#2000): bytes that nothing loads, stores or copies.
+bool lengthOnly(Type t) {
+  RecordType r = elementRecord(t);
+  return r && onlySpec(r);
+}
+
+Type byteType(mlir::MLIRContext *ctx) {
+  return IntType::get(ctx, llvm::APInt(128, 0), llvm::APInt(128, 255));
+}
+
 // The scalar fields of `t`, depth first: a record's fields, recursively,
 // or `t` itself. A buffer of records becomes one buffer per field, struct
 // of arrays: `[pixel; 8]` is `[u8; 8]` four times.
@@ -87,6 +112,8 @@ void leaves(Type t, llvm::SmallVectorImpl<Type> &out) {
   }
   if (RecordType r = elementRecord(t)) {
     llvm::SmallVector<Type> fields;
+    if (lengthOnly(t))
+      fields.push_back(byteType(t.getContext()));
     leaves(r, fields);
     for (Type f : fields) {
       if (auto a = mlir::dyn_cast<ArrayType>(t))
@@ -125,11 +152,37 @@ void leafLengthOf(Type t, unsigned base, llvm::SmallVectorImpl<int> &out) {
     int first = base + out.size();
     llvm::SmallVector<Type> fields;
     leaves(r, fields);
-    for (size_t i = 0; i < fields.size(); ++i)
+    for (size_t i = 0, n = fields.size() + lengthOnly(t); i < n; ++i)
       out.push_back(i == 0 ? -1 : first);
     return;
   }
   out.append(leafCount(t), -1);
+}
+
+// Which leaves of values of `types` share the length of an earlier one,
+// for the verifier (#2001), or null when none does.
+mlir::Attribute sharedLengths(mlir::TypeRange types) {
+  llvm::SmallVector<int> shares;
+  for (Type t : types)
+    leafLengthOf(t, 0, shares);
+  if (llvm::none_of(shares, [](int i) { return i >= 0; }))
+    return {};
+  llvm::SmallVector<int64_t> wide(shares.begin(), shares.end());
+  return mlir::DenseI64ArrayAttr::get(types[0].getContext(), wide);
+}
+
+// The loops of `f`, in order, each with what it carries and, for a while,
+// what it gives.
+void eachLoop(mlir::func::FuncOp f,
+              llvm::function_ref<void(mlir::Operation *, mlir::TypeRange,
+                                      mlir::TypeRange)>
+                  visit) {
+  f.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+    if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
+      visit(op, loop.getResultTypes(), {});
+    if (auto loop = mlir::dyn_cast<mlir::scf::WhileOp>(op))
+      visit(op, loop.getInits().getTypes(), loop.getResultTypes());
+  });
 }
 
 // Which of `t`'s leaves, in leaves' order, are spec state: the leaves of
@@ -149,6 +202,8 @@ void leafSpec(Type t, bool spec, llvm::SmallVectorImpl<bool> &out) {
     out.push_back(spec);
     return;
   }
+  if (lengthOnly(t))
+    out.push_back(spec);
   for (auto [i, ft] : llvm::enumerate(r.getFieldTypes()))
     leafSpec(ft, spec || r.isSpecField(i), out);
 }
@@ -168,6 +223,8 @@ void leafNames(Type t, const std::string &prefix,
     out.push_back(prefix);
     return;
   }
+  if (lengthOnly(t))
+    out.push_back(prefix);
   for (auto [name, ft] : llvm::zip(r.getFieldNames(), r.getFieldTypes()))
     leafNames(ft, (llvm::Twine(prefix) + "." + name.getValue()).str(), out);
 }
@@ -223,6 +280,12 @@ unsigned lengthCarrier(mlir::ValueRange buffers) {
   for (auto [i, b] : llvm::enumerate(buffers))
     if (!specOnlyLeaf(b.getType())) return i;
   return 0;
+}
+
+// The buffers of the fields of a buffer of records `t`, of its leaves
+// `buffers`: all but the one that is only its length.
+mlir::ValueRange fieldBuffers(Type t, mlir::ValueRange buffers) {
+  return lengthOnly(t) ? buffers.drop_front() : buffers;
 }
 
 llvm::SmallVector<Value> flatten(llvm::ArrayRef<mlir::ValueRange> ranges) {
@@ -430,7 +493,8 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
       rw.replaceOpWithMultiple(op, std::move(results));
       return mlir::success();
     }
-    for (Value b : adaptor.getBuffer()) {
+    for (Value b :
+         fieldBuffers(op.getBuffer().getType(), adaptor.getBuffer())) {
       auto load = make<LoadOp>(rw, op.getLoc(), elementOf(b.getType()), b, index);
       if (!fields.empty()) shareBounds(rw, load);
       // Its slices are the element's, or only shared by it (#1715).
@@ -477,7 +541,9 @@ struct StoreLowering : mlir::OpConversionPattern<StoreOp> {
     llvm::SmallVector<int> shares;
     leafLengthOf(r, 0, shares);
     unsigned k = 0;
-    for (auto [v, b] : llvm::zip_equal(adaptor.getValue(), adaptor.getBuffer())) {
+    for (auto [v, b] : llvm::zip_equal(
+             adaptor.getValue(),
+             fieldBuffers(op.getBuffer().getType(), adaptor.getBuffer()))) {
       bool sharer = k < shares.size() && shares[k] >= 0;
       ++k;
       // A field read back from the same place, as `xs.[i].r <- v` leaves
@@ -567,7 +633,9 @@ struct CopyLowering : mlir::OpConversionPattern<CopyOp> {
                   mlir::ConversionPatternRewriter &rw) const override {
     if (!elementRecord(op.getSrc().getType()))
       return mlir::failure();
-    for (auto [src, dst] : llvm::zip_equal(adaptor.getSrc(), adaptor.getDst()))
+    for (auto [src, dst] :
+         llvm::zip_equal(fieldBuffers(op.getSrc().getType(), adaptor.getSrc()),
+                         fieldBuffers(op.getDst().getType(), adaptor.getDst())))
       make<CopyOp>(rw, op.getLoc(), src, dst)
           ->setAttrs(op->getAttrDictionary());
     rw.eraseOp(op);
@@ -864,11 +932,12 @@ struct MovedLowering : mlir::OpConversionPattern<MovedOp> {
   mlir::LogicalResult
   matchAndRewrite(MovedOp op, OneToNOpAdaptor adaptor,
                   mlir::ConversionPatternRewriter &rw) const override {
-    if (!elementRecord(op.getBuffer().getType()) || adaptor.getBuffer().empty())
+    mlir::ValueRange buffers =
+        fieldBuffers(op.getBuffer().getType(), adaptor.getBuffer());
+    if (!elementRecord(op.getBuffer().getType()) || buffers.empty())
       return mlir::failure();
-    Value moved =
-        make<MovedOp>(rw, op.getLoc(), rw.getI1Type(),
-                      adaptor.getBuffer().front(), adaptor.getIndex().front());
+    Value moved = make<MovedOp>(rw, op.getLoc(), rw.getI1Type(),
+                                buffers.front(), adaptor.getIndex().front());
     rw.replaceOp(op, moved);
     return mlir::success();
   }
@@ -1155,6 +1224,11 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
     mlir::Location loc;
   };
   std::vector<std::pair<mlir::func::FuncOp, std::vector<Named>>> params;
+  // For each function's loops, in order, what shares a length (#2001).
+  using LoopLengths =
+      std::pair<mlir::func::FuncOp,
+                std::vector<std::pair<mlir::Attribute, mlir::Attribute>>>;
+  std::vector<LoopLengths> loopLengths;
   // The results' leaves that are spec fields (ADR 0058), for every
   // function, declarations included.
   std::vector<std::pair<mlir::func::FuncOp, llvm::SmallVector<bool>>>
@@ -1175,6 +1249,8 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
       leafSpec(t, false, rs);
     if (llvm::is_contained(rs, true))
       specResults.emplace_back(f, rs);
+    if (mlir::Attribute a = sharedLengths(f.getResultTypes()))
+      f->setAttr("pia.result_lengths", a);
     llvm::SmallVector<std::pair<unsigned, mlir::Attribute>> marks;
     unsigned first = 0;
     for (unsigned i = 0; i < f.getNumResults(); ++i) {
@@ -1188,6 +1264,14 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
     }
     if (!marks.empty())
       oneAddressResults.emplace_back(f, std::move(marks));
+    // The conversion makes each loop anew, in place and without its
+    // attributes, so these go on after it.
+    LoopLengths &loops =
+        loopLengths.emplace_back(f, LoopLengths::second_type{});
+    eachLoop(f,
+             [&](mlir::Operation *, mlir::TypeRange in, mlir::TypeRange out) {
+               loops.second.emplace_back(sharedLengths(in), sharedLengths(out));
+             });
     if (f.isExternal())
       declArgs.emplace_back(f, llvm::SmallVector<Type>(f.getArgumentTypes()));
   }
@@ -1291,6 +1375,17 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
           mlir::applyPartialConversion(module, target, std::move(patterns))))
     return mlir::failure();
   pruneFieldCopies(module);
+
+  for (auto &[f, loops] : loopLengths) {
+    size_t k = 0;
+    eachLoop(f, [&](mlir::Operation *op, mlir::TypeRange, mlir::TypeRange) {
+      auto [in, out] = loops[k++];
+      if (in)
+        op->setAttr("pia.carried_lengths", in);
+      if (out)
+        op->setAttr("pia.result_lengths", out);
+    });
+  }
 
   for (auto &p : params)
     p.first.walk([&](mlir::Block *b) {
@@ -1416,5 +1511,7 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
 }
 
 void recordLeaves(Type t, llvm::SmallVectorImpl<Type> &out) { leaves(t, out); }
+
+bool holdsNoCode(RecordType r) { return onlySpec(r); }
 
 }  // namespace pia::transforms

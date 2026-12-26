@@ -1,0 +1,74 @@
+(* The field buffers of a slice of records have one length, whether the
+   slice is a parameter, what a call returned or what a loop carries
+   (#2001). Slices apart have lengths of their own.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let item = type { a : u32; b : u8 }
+let noted = type { spec a : u32; b : u8 }
+let walk = type { xs : [item] }
+
+let all (xs : [item]) : borrowed(xs) [item]
+  ensures len result = len xs
+= xs.[0 .. len xs]
+
+let second_field (xs : [item]) : u8
+  requires len xs >= 8
+= let ys : [item] = all xs in ys.[5].b
+
+let each (xs : borrowed inout mutable [noted]) : borrowed(xs) mutable [noted]
+  ensures len result = len xs
+= xs.[0 .. len xs]
+
+(* `len` reads b's buffer, since a's is erased. *)
+let spec_first (xs : borrowed inout mutable [noted]) : unit
+  requires len xs >= 8
+= let ys : mutable [noted] = each xs in
+  let zs : mutable [noted] = ys.[4 .. 8] in
+  zs.[0] <- { a = 0; b = 1 }
+
+let last (xs : [item]) : u8
+  requires len xs >= 1
+= let w : mutable walk = { xs = xs } in
+  while len w.xs > 1
+    invariant len w.xs >= 1
+    decreases len w.xs
+  do w <- { xs = w.xs.[1 ..] } done;
+  w.xs.[0].b
+
+(* Nothing says how long this is. *)
+let some (xs : [item]) : borrowed(xs) [item]
+= if len xs > 3 then xs.[1 ..] else xs
+
+let unsaid (xs : [item]) : u8
+  requires len xs >= 8
+= let ys : [item] = some xs in ys.[5].b
+
+(* The invariant is about one of the two. *)
+let other (xs : [item]) (zs : [item]) : u8
+  requires len xs >= 1 && len zs >= 1
+= let w : mutable walk = { xs = xs } in
+  let v : mutable walk = { xs = zs } in
+  while len w.xs > 1
+    invariant len w.xs >= 1
+    decreases len w.xs
+  do
+    w <- { xs = w.xs.[1 ..] };
+    if len v.xs > 0 then v <- { xs = v.xs.[1 ..] } else ()
+  done;
+  v.xs.[0].b
+
+(* Expected report, in order.
+// CHECK: slice_lengths.pia:12:3: proved: the slice is within bounds [presburger]
+// CHECK: slice_lengths.pia:16:31: proved: the index is within bounds [presburger]
+// CHECK: slice_lengths.pia:20:3: proved: the slice is within bounds [presburger]
+// CHECK: slice_lengths.pia:26:30: proved: the slice is within bounds [presburger]
+// CHECK: slice_lengths.pia:27:3: proved: the index is within bounds [presburger]
+// CHECK: slice_lengths.pia:35:18: proved: the slice is within bounds [presburger]
+// CHECK: slice_lengths.pia:36:3: proved: the index is within bounds [presburger]
+// CHECK: slice_lengths.pia:40:22: proved: the slice is within bounds [presburger]
+// CHECK: slice_lengths.pia:44:32: failed: the index is within bounds
+// CHECK: slice_lengths.pia:55:17: proved: the slice is within bounds [presburger]
+// CHECK: slice_lengths.pia:56:38: proved: the slice is within bounds [presburger]
+// CHECK: slice_lengths.pia:58:3: failed: the index is within bounds
+// CHECK: 18 proved, 2 failed, 0 skipped
+*)

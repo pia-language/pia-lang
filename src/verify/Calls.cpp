@@ -362,6 +362,12 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
                           "", false);
       if (auto a = mlir::dyn_cast<ArrayType>(r.getType())) {
         lengths_[r] = bv(APInt(64, a.getLength()));
+      } else if (Value of =
+                     sharedLength(r, call.getResults(),
+                                  callee ? callee->getAttr("pia.result_lengths")
+                                         : nullptr)) {
+        // The field buffers of a slice of records have one length (#2001).
+        lengths_[r] = of;
       } else {
         Value len = declare(bvType(), "", false);
         assertTerm(inRange(len, indexRange()));
