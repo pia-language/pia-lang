@@ -19,17 +19,18 @@ What each side does:
 
 ## Results
 
-Measured on a shared 4-core Intel Xeon at 2.10 GHz cloud container with programs built by `bazel build -c opt` (flags in [bench/codegen/flags.bzl](../../codegen/flags.bzl)). Time per operation in nanoseconds, the median of 5 repetitions of at least 0.3 s each; instructions per operation are cachegrind's.
+Measured on a shared 4-core Intel Xeon at 2.60 GHz cloud container with programs built by `bazel build -c opt` (flags in [bench/codegen/flags.bzl](../../codegen/flags.bzl)). Time per operation in nanoseconds: each round takes the median of 5 repetitions of at least 0.3 s, and the table has the lowest of 5 rounds, since other work shares the machine. Instructions per operation are cachegrind's.
 
 | Case | Pia | Boost.Context | C++20 | Rust | Pia instructions | Boost | C++20 | Rust |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| resume | 8.8 | 42.7 | 2.0 | 2.5 | 70 | 245 | 25 | 46 |
-| spawn | 138 | 51.6 | 12.9 | 12.8 | 1,422 | 623 | 181 | 197 |
-| walk | 18.2 | 48.1 | 22.9 | 72.6 | 198 | 261 | 287 | 532 |
+| resume | 9.3 | 43.4 | 2.4 | 3.2 | 90 | 245 | 25 | 46 |
+| spawn | 81.9 | 57.3 | 13.1 | 13.8 | 521 | 623 | 181 | 197 |
+| walk | 21.3 | 49.2 | 27.7 | 75.2 | 229 | 261 | 287 | 532 |
 
 - **A resume is there and back in 9 ns**, against Boost's 43. Boost's switch saves every register a call must keep and goes through a `fiber` object each way; Pia's names what it overwrites, so the compiler saves only what is in use.
-- **A stackless resume is still more than 3 times quicker**, because it is a call. A program that suspends in one place wants that kind; one that suspends at any depth wants this one, as the walk shows: Pia's recursion keeps its place on its stack, where C++20 makes a frame for each node and Rust polls down from the root for each key.
-- **Making a coroutine costs 2.7 times Boost's.** Each makes one block, which for Pia holds the stack and the three slots that values cross in. Most of Pia's cost is its default heap's, which copies its own record in and out on each call, where Boost calls `malloc`: [#1862](https://github.com/pia-language/pia-lang/issues/1862).
+- **A stackless resume is still about 3 times quicker**, because it is a call. A program that suspends in one place wants that kind; one that suspends at any depth wants this one, as the walk shows: Pia's recursion keeps its place on its stack, where C++20 makes a frame for each node and Rust polls down from the root for each key.
+- **A resume also notes where the thread's own stack is**, 17 of its 90 instructions, so that a C function the coroutine calls runs there (ADR 0119, section 6).
+- **Making a coroutine takes fewer instructions than Boost's and 1.4 times as long.** Each makes one block, which for Pia holds the stack and the three slots that values cross in. Most of Pia's work is its default heap's, where Boost calls `malloc`: [#1862](https://github.com/pia-language/pia-lang/issues/1862).
 
 ## Build times
 

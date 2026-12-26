@@ -67,5 +67,5 @@ let relax (a : borrowed inout mutable [u32]) (b : borrowed inout mutable [u32]) 
 // CHECK-NOT: error
 // CHECK-NOT: failed
 // CHECK: 0 failed, 0 skipped
-// MLIR: func.func private @Pia.Par.sum({{.*}}attributes {pia.collective, pia.import = "Pia.Par"}
+// MLIR: func.func private @Pia.Par.sum({{.*}}attributes {pia.collective, pia.import = "Pia.Par"
 *)

@@ -571,8 +571,8 @@ struct FunctionConstantLowering
       thunk.setPrivate();
       // The type's stack bound is on what the reference reaches: this.
       if (auto to = module.lookupSymbol<mlir::func::FuncOp>(op.getValue()))
-        for (llvm::StringRef a :
-             {"pia.stack_limit", "pia.stack_where", "pia.stack_source"})
+        for (llvm::StringRef a : {"pia.stack_limit", "pia.stack_where",
+                                  "pia.stack_source", "pia.stack_apart"})
           if (mlir::Attribute bound = to->getAttr(a))
             thunk->setAttr(a, bound);
       mlir::Block *body = thunk.addEntryBlock();

@@ -1,6 +1,6 @@
 (* A stack bound over a call whose depth nothing bounds is an error, never a
-   guess (ADR 0119, section 2): a foreign function with no `@stack`, or a
-   recursion with no `costs stack`.
+   guess (ADR 0119, section 2): a recursion with no `costs stack`. A foreign
+   function with no `@stack` runs on the thread's own stack (section 6).
 // RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
 *)
 
@@ -22,7 +22,7 @@ let unbounded_too (x : u8) : u32
   costs stack <= frame unbounded_too + cost of down x
 = down x
 
-(* CHECK-DAG: stack_unbounded_errors.pia:14:3: error: the stack bound of 'foreign' cannot be proved: 'foreign' calls 'getpid', which is a C function; state the stack it needs with @stack(n), a trusted item
+(* CHECK-NOT: 'foreign'
    CHECK-DAG: stack_unbounded_errors.pia:18:3: error: the stack bound of 'unbounded' cannot be proved: 'unbounded' calls 'down', which calls itself, so its bound is over its measure, as in 'costs stack <= Pia.Coro.Stack.frames (height t) (frame f)'
    CHECK-DAG: stack_unbounded_errors.pia:22:48: error: the stack bound of 'unbounded_too' cannot be proved: 'down' calls itself
 *)

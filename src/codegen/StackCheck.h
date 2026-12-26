@@ -18,6 +18,8 @@
 //                            `@frame(n)` and its callees' bounds
 //   pia-stack-frame="256"    `f` promises `@frame(256)`, its own frame
 //   pia-stack-extern="256"   a C function with @stack(256), trusted
+//   pia-stack-apart          another module's function with no bound, which
+//                            runs on the thread's own stack
 
 #ifndef PIA_CODEGEN_STACKCHECK_H
 #define PIA_CODEGEN_STACKCHECK_H
@@ -77,6 +79,18 @@ bool readsStackDepths(const llvm::Module &m);
 
 // Whether `m` has a function with a stack bound, or reads how deep one goes.
 bool hasStackBounds(const llvm::Module &m);
+
+// The most stack a call of a C function with no @stack(n) takes: it runs on
+// the thread's own stack (switchForeignCalls), and this is what the way there
+// needs. Held to in the object.
+inline constexpr uint64_t kForeignStack = 256;
+
+// Has every call of a C function with no @stack(n), in code a stack bound
+// covers, run on the thread's own stack when the code is on a coroutine's
+// (ADR 0119, section 6). Defines Pia.Coro.Switch's `enter` and `leave`, which
+// keep where that stack is, in a module that calls them. Run once nothing is
+// optimised any more.
+void switchForeignCalls(llvm::Module &m);
 
 // Has the program's loader, not the first call, bind the routines the code
 // generator calls.

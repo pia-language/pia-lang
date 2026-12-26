@@ -4651,6 +4651,11 @@ class Gen {
       if (llvm::StringRef f = symbol; f.consume_back(".frame"))
         if (auto it = sigs_.find(f.str()); it != sigs_.end())
           most = framePromise(it->second).value_or(most);
+      if (llvm::StringRef f = symbol; f.consume_back(".cost.stack"))
+        if (auto it = sigs_.find(f.str()); it != sigs_.end())
+          most = runsApart(it->second)
+                     ? 256
+                     : foreignStack(it->second).value_or(most);
       Type range = IntType::get(&ctx_, llvm::APInt(kWidth, 16),
                                 llvm::APInt(kWidth, most));
       spec = create<mlir::func::FuncOp>(l, symbol,
@@ -4662,6 +4667,58 @@ class Gen {
     auto call = create<mlir::func::CallOp>(l, spec, mlir::ValueRange{});
     call->setAttr("pia.in_contract", b_.getUnitAttr());
     return create<ConvertOp>(l, counterType(), call.getResult(0));
+  }
+
+  // Whether no call through a value of `t` can suspend the stack it is made
+  // on: `t` holds no function, no box and no coroutine.
+  bool cannotSuspend(Type t, unsigned depth = 0) {
+    if (!t || isUnit(t) ||
+        mlir::isa<IntType, mlir::IntegerType, mlir::FloatType, mlir::IndexType,
+                  AtomicType, UnboundedIntType, RealType, SortType>(t))
+      return true;
+    if (depth > 16)
+      return false;
+    if (Type e = elementType(t))
+      return cannotSuspend(e, depth + 1);
+    auto rt = mlir::dyn_cast<RecordType>(t);
+    if (!rt)
+      return false;
+    llvm::StringRef name = rt.getName();
+    return !isConceptBox(name.str()) && !name.starts_with("Pia.Coro.") &&
+           llvm::all_of(rt.getFieldTypes(),
+                        [&](Type f) { return cannotSuspend(f, depth + 1); });
+  }
+
+  // A function of another module whose interface states no bound on the
+  // stack runs on the thread's own stack, as C does (ADR 0119, section 6).
+  // No stack may be left there half way, so it must not be able to suspend
+  // the one it is called from.
+  bool runsApart(const sema::FuncSig &sig) {
+    return sig.item && !fromModule(*sig.item).empty() &&
+           hasFlag(*sig.item, "import") && !costClause(sig, "stack") &&
+           cannotSuspend(sig.result) &&
+           llvm::all_of(sig.params, [&](const sema::Param &p) {
+             return p.spec || (p.type && cannotSuspend(p.type));
+           });
+  }
+
+  // The most stack a call of a C function takes where it is made: its
+  // `@stack(n)`, or what the way to the thread's own stack does
+  // (kForeignStack in StackCheck.h, 256).
+  static std::optional<uint64_t> foreignStack(const sema::FuncSig &sig) {
+    std::string symbol;
+    if (!sig.item || sig.item->kids.size() < 4 || !sig.item->kids[3] ||
+        !externSymbol(*sig.item->kids[3], symbol))
+      return std::nullopt;
+    for (const syntax::NodePtr &attrs : sig.item->kids[1]->kids)
+      if (attrs->kind == NodeKind::Attrs)
+        for (const syntax::NodePtr &a : attrs->kids)
+          if (a->kind == NodeKind::Attribute && a->text == "stack" &&
+              a->kids.size() == 1 && a->kids[0]->kind == NodeKind::IntLit)
+            if (auto lit = sema::parseIntLiteral(a->kids[0]->text);
+                lit && lit->value.getActiveBits() <= 31)
+              return std::max<uint64_t>(16, lit->value.getZExtValue());
+    return 256;
   }
 
   // The `n` of `@frame(n)` on a function: its frame is at most n bytes,
@@ -4819,18 +4876,21 @@ class Gen {
       return false;
     }
     if (f->hasAttr("pia.extern")) {
-      if (f->hasAttr("pia.stack_extern"))
-        return true;
-      why = "is a C function; state the stack it needs with @stack(n), a "
-            "trusted item";
-      return false;
+      // One with no @stack(n) runs on the thread's own stack (StackCheck.h's
+      // switchForeignCalls).
+      return true;
     }
     if (f->hasAttr("pia.theory") || f->hasAttr("pia.requirement")) {
       why = "is a concept's requirement; state its bound in the concept";
       return false;
     }
     if (f->hasAttr(PiaDialect::getImportAttrName()) || f.isExternal()) {
-      why = "is defined in another module, whose interface states no bound";
+      if (auto it = sigs_.find(symbol);
+          it != sigs_.end() && runsApart(it->second))
+        return true;
+      why = "is defined in another module, whose interface states no bound, "
+            "and takes a function, a box or a coroutine, which may suspend "
+            "this stack";
       return false;
     }
     if (closed_.count(symbol))
@@ -4962,6 +5022,11 @@ class Gen {
       f->removeAttr("pia.stack_bound");
       f->removeAttr("pia.stack_where");
     }
+    for (auto f : module_.getOps<mlir::func::FuncOp>())
+      if (f->hasAttr(PiaDialect::getImportAttrName()))
+        if (auto it = sigs_.find(f.getSymName().str());
+            it != sigs_.end() && runsApart(it->second))
+          f->setAttr("pia.stack_apart", b_.getUnitAttr());
     for (const auto &[symbol, clause] : stackLimits_) {
       std::set<std::string> visiting;
       std::string why;
