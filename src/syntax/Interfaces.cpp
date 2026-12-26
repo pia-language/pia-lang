@@ -716,6 +716,21 @@ bool metaprogramItem(const Node &item) {
   return item.kind == N::LetItem && hasWord(item.flags, "meta");
 }
 
+// The type a `drop` is for: `box` in `drop (t : type) (b : moved mutable box
+// t)`. Its arguments say nothing of where the drop runs. Null if its last
+// parameter has none.
+const Node *droppedType(const Node &drop) {
+  if (drop.kids.empty() || drop.kids[0]->kids.empty())
+    return nullptr;
+  const Node &param = *drop.kids[0]->kids.back();
+  if (param.kids.empty() || param.kids[0]->kids.size() < 2)
+    return nullptr;
+  const Node *type = param.kids[0]->kids[1].get();
+  while (type->kind == N::TypeApp && !type->kids.empty())
+    type = type->kids[0].get();
+  return type;
+}
+
 // Whether an item is an ordinary function, which a metaprogram may call
 // at compile time (ADR 0097): a `let` with parameters that is not a
 // metaprogram, spec function or lemma.
@@ -1455,15 +1470,10 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
     namesIn(*item->kids[1], names);
     for (const std::string &n : names)
       signature[baseOf(item->text)].insert(baseOf(n));
-    if (baseOf(item->text) != "drop" || item->kids[0]->kids.empty())
+    const Node *type =
+        baseOf(item->text) == "drop" ? droppedType(*item) : nullptr;
+    if (!type)
       continue;
-    // `drop (t : type) (b : moved mutable box t)` is the drop of `box`.
-    const Node &param = *item->kids[0]->kids.back();
-    if (param.kids.empty() || param.kids[0]->kids.size() < 2)
-      continue;
-    const Node *type = param.kids[0]->kids[1].get();
-    while (type->kind == N::TypeApp && !type->kids.empty())
-      type = type->kids[0].get();
     dropsOf[baseOf(type->text)].insert(item->text);
   }
   if (!dropsOf.empty())
@@ -1753,6 +1763,32 @@ EffectGraph effectGraph(const Node &resolved) {
     return n.kind == N::TypeApp && n.kids.size() > 1 &&
            n.kids[1]->kind == N::TypeName && concepts.count(n.kids[1]->text);
   });
+  // What each type item stands for: the type an alias names, `let ids = cell
+  // u64`, and the constructors of a variant.
+  std::map<std::string, std::string> aliasOf;
+  std::map<std::string, std::vector<std::string>> constructors;
+  for (const NodePtr &item : resolved.kids) {
+    if (item->kind != N::LetItem || item->kids.size() < 4 ||
+        !item->kids[0]->kids.empty())
+      continue;
+    const Node *value = item->kids[3].get();
+    if (value->kind == N::Lambda && !value->kids.empty())
+      value = value->kids.back().get();
+    if (value->kind == N::TypeValue && value->flags == "alias")
+      value = value->kids[0].get();
+    else if (value->kind == N::TypeValue)
+      for (const NodePtr &k : value->kids)
+        if (k->kind == N::Variants)
+          for (const NodePtr &c : k->kids)
+            constructors[item->text].push_back(c->text);
+    while ((value->kind == N::Apply || value->kind == N::TypeApp) &&
+           !value->kids.empty())
+      value = value->kids[0].get();
+    if (value->kind == N::TypeName)
+      aliasOf[item->text] = value->text;
+    else if (auto name = dotted(*value))
+      aliasOf[item->text] = *name;
+  }
   bool derives = false;
   // `M.f`, before anything resolves it, or a static.
   auto noteName = [&](const Node &n, std::set<std::string> &names,
@@ -1903,10 +1939,26 @@ EffectGraph effectGraph(const Node &resolved) {
       metas.push_back(id);
     byName[item->text].push_back(id);
     byBase[baseOf(item->text)].push_back(id);
-    // A type's drop runs wherever a value of it goes out of scope.
-    if (baseOf(item->text) == "drop" && !item->kids[0]->kids.empty()) {
+    // A type's drop runs wherever a value of it goes out of scope: where the
+    // type, or one it is an alias of, is named, or one of its constructors.
+    // The arguments of the type are other types (#1942).
+    if (const Node *type =
+            baseOf(item->text) == "drop" ? droppedType(*item) : nullptr) {
       std::set<std::string> types;
-      namesIn(*item->kids[0], types);
+      if (type->kind == N::TypeName)
+        types.insert(type->text);
+      else
+        namesIn(*type, types);
+      std::vector<std::string> todo(types.begin(), types.end());
+      while (!todo.empty()) {
+        const std::string t = std::move(todo.back());
+        todo.pop_back();
+        if (auto a = aliasOf.find(t);
+            a != aliasOf.end() && types.insert(a->second).second)
+          todo.push_back(a->second);
+        if (auto c = constructors.find(t); c != constructors.end())
+          types.insert(c->second.begin(), c->second.end());
+      }
       for (const std::string &t : types)
         byName[t].push_back(id);
     }
