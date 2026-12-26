@@ -1,0 +1,22 @@
+(* `Sendable` and `Shareable` (#75): whether a value may be moved to another
+   task, and whether several may borrow it at once. A type's fields decide.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let point = type { x : u32; ys : [u8; 4] }
+let shape = type | Dot of point | Line of (point, point) | None_
+let send (t : type where Sendable t) (x : borrowed t) : u32 = 1
+let share (t : type where Shareable t) (x : borrowed t) : u32 = 2
+
+let numbers (n : u32) (f : f64) (b : bool) : u32 = send n +| send f +| share b
+let records (p : borrowed point) (s : borrowed shape) : u32 = send p +| share s
+let buffers (xs : borrowed [u8]) (ps : borrowed [point]) : u32 = send xs +| share ps
+let cell (c : borrowed atomic u32) : u32 = send c +| share c
+let code (f : (n : u32) -> u32) : u32 = send f
+
+(* A generic passes on what its own `where` promises, and no more. *)
+let twice (t : type where Sendable t && Shareable t) (x : borrowed t) : u32 = send x +| share x
+
+(* CHECK-NOT: error
+   CHECK: crossing.pia:[[@LINE+2]]:63: error: t does not meet Shareable: it is not promised by 'Sendable t'
+*)
+let half (t : type where Sendable t) (x : borrowed t) : u32 = share x

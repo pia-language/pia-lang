@@ -34,11 +34,11 @@ import Pia.Mem.Pool.Pools
 
 interface Sharing = sig
   (** The handle that takes blocks from a shared allocator: the cell, and the allocator's owner. One per sharing. *)
-  let maker = let (a : type) (t : type) (r : region) => type { s : borrowed(r) mutable [a]; spec own : int } @linear @sealed
+  let maker = let (a : type) (t : type) (r : region) => type { s : borrowed(r) mutable [a]; spec own : int } @linear @sealed @shareable
   (** The handle a box keeps on a shared allocator, to give its block back through. *)
-  let giver = let (a : type) (t : type) (r : region) => type { s : borrowed(r) mutable [a]; spec own : int } @sealed
+  let giver = let (a : type) (t : type) (r : region) => type { s : borrowed(r) mutable [a]; spec own : int } @sealed @shareable
   (** One t in a block of a shared allocator a, and the giver it goes back through. *)
-  let box_in = let (t : type) (a : type) (r : region) => type { l : Pia.Mem.Pool.lease t r; g : giver a t r } @linear @sealed
+  let box_in = let (t : type) (a : type) (r : region) => type { l : Pia.Mem.Pool.lease t r; g : giver a t r } @linear @sealed @shareable
   (** A box's block holds one t and is a lease of its giver's allocator. *)
   let spec ok_in : (t : type) -> (a : type) -> (r : region) -> (b : box_in t a r) -> bool
   (** Shares the allocator in s: a maker and a giver on it, both with its owner. *)
@@ -95,11 +95,11 @@ interface Sharing = sig
   let free_block : (r : region) -> (a : type where Pia.Mem.Pool.Lease a u64 r) -> (b : moved box_in u64 a r) -> unit
 end
 
-let maker = let (a : type) (t : type) (r : region) => type { s : borrowed(r) mutable [a]; spec own : int } @linear @sealed
+let maker = let (a : type) (t : type) (r : region) => type { s : borrowed(r) mutable [a]; spec own : int } @linear @sealed @shareable
 
-let giver = let (a : type) (t : type) (r : region) => type { s : borrowed(r) mutable [a]; spec own : int } @sealed
+let giver = let (a : type) (t : type) (r : region) => type { s : borrowed(r) mutable [a]; spec own : int } @sealed @shareable
 
-let box_in = let (t : type) (a : type) (r : region) => type { l : Pia.Mem.Pool.lease t r; g : giver a t r } @linear @sealed
+let box_in = let (t : type) (a : type) (r : region) => type { l : Pia.Mem.Pool.lease t r; g : giver a t r } @linear @sealed @shareable
 
 let spec ok_in (t : type) (a : type) (r : region) (b : box_in t a r) : bool =
   len b.l.slot = 1 && len b.g.s = 1 && b.l.owner = b.g.own

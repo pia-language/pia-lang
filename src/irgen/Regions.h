@@ -33,6 +33,7 @@ bool hasRegions(const syntax::Node &program);
 // every function without a parameter for it.
 struct RegionInfo {
   std::set<std::string> lentFields;  // "type.field"
+  std::set<std::string> readFields;  // those of them that are not `mutable`
   // Fields whose type passes on a region of the type they are in, as `alloc`
   // does, and those whose type names `program` and no other: whatever holds
   // one of these, what is in it outlives every call (#1941).
