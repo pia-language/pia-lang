@@ -272,7 +272,8 @@ public:
 
   void assertTheory(const std::string &theory);
   void runLaws(llvm::ArrayRef<mlir::func::FuncOp> axioms);
-  void runDivision();
+  enum class Division { Unsigned, Quotient, Remainder };
+  void runDivision(Division of);
   const std::vector<std::string> &sentAxioms() const { return sentAxioms_; }
   // Whether an axiom of the query, or one of its triggers' copies, could
   // not be encoded, so that a model of the query need not meet it.
@@ -803,6 +804,8 @@ private:
 
   Value rebuilds(Value a, Value c, Value q, Value m);
   Value divided(Value a, Value c, Value r, bool remainder);
+  Value signedQuotient(Value facts, Value a, Value c, Value q);
+  Value signedRemainder(Value facts, Value a, Value c, Value m);
   void divisionLemma(Operation *op, Value a, Value c, Value r);
 
   static bool wholeWidth(IntType t);

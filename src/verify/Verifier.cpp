@@ -1681,21 +1681,27 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       dividing.insert(f.name);
   std::map<unsigned, mlir::func::FuncOp> divided;
   for (const auto &[name, width] : terms.widths)
-    if (dividing.count(name) != 0)
+    if (dividing.contains(name))
       if (auto fn = symbols.lookup<mlir::func::FuncOp>(name))
         divided.emplace(width, fn);
-  for (const auto &[width, fn] : divided) {
-    core::Function f;
-    f.name = cat("division ", width);
-    f.settled = core::Settled::Meaning;
-    f.why = "division";
-    f.contract =
-        statedTerms(module, scan, fn, width, f.terms, [&](Encoder &enc) {
-          enc.runDivision();
-        }).facts;
-    core::arrange(f);
-    out.push_back(std::move(f));
-  }
+  using Division = Encoder::Division;
+  const std::pair<Division, llvm::StringRef> divisions[] = {
+      {Division::Unsigned, "division "},
+      {Division::Quotient, "signed quotient "},
+      {Division::Remainder, "signed remainder "}};
+  for (const auto &[width, fn] : divided)
+    for (const auto &[of, name] : divisions) {
+      core::Function f;
+      f.name = cat(name, width);
+      f.settled = core::Settled::Meaning;
+      f.why = "division";
+      f.contract =
+          statedTerms(module, scan, fn, width, f.terms, [&](Encoder &enc) {
+            enc.runDivision(of);
+          }).facts;
+      core::arrange(f);
+      out.push_back(std::move(f));
+    }
   // The axioms that the goals assume, at each width one was encoded at.
   std::map<unsigned, std::set<std::string>> assumed;
   std::map<std::string, std::set<std::string>> assumedBy;

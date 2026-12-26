@@ -19,6 +19,7 @@ cells=$6
 calls=$7
 ranges=$8
 elements=$9
+division=${10}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -253,13 +254,13 @@ put "$tmp/bad.core" $((term + x + 1)) "$(word $((term + x)))"
 names 8
 
 # What total may assume where it starts is what its contract, the last row
-# but the two on what a division gives,
+# but the six on what a division gives, three at each of two widths,
 # says of its length: that it is one, and that it is at most 1000. A clause
 # that is not there, or says it of the result, bears out one fact fewer.
 own() {
   expect 0 "$tmp/bad.core" "$1 more say what the function's own contract asks"
 }
-x=$(word $((7 + 6 * fns - 4)))
+x=$(word $((7 + 6 * fns - 8)))
 for e in "$x" $((x + 1)); do
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((axiom + e)) "$none"
@@ -272,7 +273,7 @@ done
 # Its two loads read elements that are in the range the contract says any
 # element of the buffer is in: not when it says so of the length, or of
 # what the call makes, the last clause.
-e=$(($(word $((7 + 6 * fns - 3))) - 2))
+e=$(($(word $((7 + 6 * fns - 7))) - 2))
 for t in $((x + 1)) $((e + 1)); do
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((term + e)) "$(word $((term + t)))"
@@ -413,7 +414,8 @@ stand 77 -0 21
 stand 23 24 28
 stand 23 -1 28
 stand 24 23 28
-# The last row that says what a function means says what a division gives:
+# The last three rows that say what a function means say what a division
+# gives, and the first of them what one of numbers that are not negative does:
 # that the operands are not negative, what a quotient is and what a remainder
 # is. A quotient has to be what the third clause says, where the first two hold.
 fns=$(word 1)
@@ -421,6 +423,7 @@ how=$((7 + fns))
 term=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 f=$((fns - 1))
 while [ "$(word $((how + f)))" != 8 ]; do f=$((f - 1)); done
+f=$((f - 2))
 last=$(($(word $((7 + 5 * fns + f))) - 1))
 [ $((last - $(word $((7 + 5 * fns + f - 1))))) = 3 ] ||
   fail "what a division gives has not 4 clauses"
@@ -431,6 +434,20 @@ for x in $((last - 3)) $((last - 2)) $((last - 1)); do
   ! echo "$out" | grep -q "^0 more are taken" ||
     fail "clause $((x - last + 4)) of a division is not read"
 done
+
+# What a division of any other numbers gives is asked of ones that are more
+# than the least of the width, which their type's range says, being narrower:
+# not when it says no more than what is asked for.
+core=$tmp/division.core
+"$piac" --verify --no-lint --core-file="$core" "$division" >/dev/null ||
+  fail "piac, on division"
+least() {
+  LC_ALL=C sed "s/<-147573952589676412927>/<$1>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "$2 more say nothing, name a value"
+}
+least -147573952589676412927 6
+least -147573952589676412926 6
+least 1475739525896764129270 1
 
 # No goal asks that a loop keeps a number in its type's range. The facts of its
 # goals say it of what the loop starts with and of what an iteration leaves:

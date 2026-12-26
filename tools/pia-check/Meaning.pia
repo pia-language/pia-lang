@@ -8,7 +8,8 @@
    is a part of a condition the fact is under or of a fact before it, or says
    that one number is no greater than another and is right, or joins two that
    are so, or is what the function's own contract says of any element of a
-   buffer it is given (Cells.pia). A fact that is right in that way needs nothing at all.
+   buffer it is given (Cells.pia), or says less of a value's range than the
+   facts before it (Ranges.pia). A fact that is right in that way needs nothing at all.
    tests/lean/CallFacts.lean proves that rule. What a division gives is stated
    in the same way, over its two operands, and tests/lean/Division.lean proves
    that.
@@ -22,6 +23,7 @@ import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, lo
 import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, paired, all_paired, alike_made, alike, idle, row, mark, meaning, from_row, is_takes, nth_arg, is_alike_made, is_alike, is_idle, put, unify }
 import Pia.Check.Literals.Literals { under, less, is_under, is_less }
 import Pia.Check.Cells.Cells { literal, the_literal, in_cell, is_in_cell, home_of }
+import Pia.Check.Ranges.Ranges { way, ended, is_ended }
 import Pia.Check.Calls.Calls { work, arg_kept, term_kept, kept, fn_ok }
 
 interface Meaning = sig
@@ -55,8 +57,15 @@ interface Meaning = sig
   (** The term t is right in itself, with nothing put for its terms, under no
       more than n conditions. *)
   let spec evident : (class : [u8]) -> (l : logic) -> (none : [u32]) -> (tb : u32) -> (t : u32) -> (n : u32) -> bool
+  (** Where the term t is asked about: under its first d conditions, two of
+      them. *)
+  let spec way_of : (l : logic) -> (tb : u32) -> (t : u32) -> (d : u32) -> way
+  (** Term r of a row says that a literal is no greater, or no less, than a
+      constant, and the facts that end at y say it of what stands for that. *)
+  let spec inside : (class : [u8]) -> (l : logic) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (t : u32) -> (d : u32) -> (y : u32) -> (r : u32) -> bool
   (** The same for a term of a row, or what the contract of the function f, row
-      h - 1, says of any element of a buffer gives it. *)
+      h - 1, says of any element of a buffer gives it, or a range that is no
+      wider does. *)
   let spec had_in : (c : core) -> (l : logic) -> (shut : [u8]) -> (f : usize) -> (h : usize) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (t : u32) -> (d : u32) -> (y : u32) -> (r : u32) -> bool
   (** If clause r of the row whose terms start at kb is a `requires`, it is
       had, or it joins two that are. *)
@@ -133,8 +142,23 @@ let rec spec evident (class : [u8]) (l : logic) (none : [u32]) (tb : u32) (t : u
   (n <> 0 && means class l.top (tb + t) = 20 && takes l (tb + t) 2 &&
    evident class l none tb (arg_of l (tb + t) 1) (n - 1))
 
+let spec way_of (l : logic) (tb : u32) (t : u32) (d : u32) : way @opaque
+= { path = (if d <> 0 && arg_of l (tb + t) 0 < max u32 then arg_of l (tb + t) 0 + 1 else 0);
+    so = (if d > 1 && arg_of l (tb + arg_of l (tb + t) 1) 0 < max u32 then arg_of l (tb + arg_of l (tb + t) 1) 0 + 1 else 0);
+    so' = 0; no = 0; no' = 0 }
+
+let spec inside (class : [u8]) (l : logic) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : u32) : bool @opaque
+= let a = arg_of l (kb + r) 0 in
+  let b = arg_of l (kb + r) 1 in
+  means class l.top (kb + r) = 30 && takes l (kb + r) 2 &&
+  (means class l.top (kb + a) = 29 && get subst (off + b) <> 0 &&
+   ended class l tb xb (way_of l tb t d) (get subst (off + b) - 1) (get l.top (kb + a)) true y ||
+   means class l.top (kb + b) = 29 && get subst (off + a) <> 0 &&
+   ended class l tb xb (way_of l tb t d) (get subst (off + a) - 1) (get l.top (kb + b)) false y)
+
 let spec had_in (c : core) (l : logic) (shut : [u8]) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : u32) : bool @opaque
-= had c.class l subst off kb tb xb t d y r 8 || in_cell c l shut subst off kb f h r
+= had c.class l subst off kb tb xb t d y r 8 || in_cell c l shut subst off kb f h r ||
+  inside c.class l subst off kb tb xb t d y r
 
 let spec met (c : core) (l : logic) (shut : [u8]) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : usize) : bool @opaque
 = let u = get l.term r in
@@ -276,10 +300,38 @@ with evident
   else if n = 0 || meaning class l.top (a + t) <> 20 || is_takes l (a + t) 2 = false then false
   else is_evident class l none tb (nth_arg l (a + t) 1) (n - 1)
 
+let the_way (l : logic) (tb : u32) (t : u32) (d : u32) : way
+  ensures result = way_of l tb t d
+with way_of
+= let base : usize = tb in
+  let p = nth_arg l (base + t) 0 in
+  let p' = nth_arg l (base + nth_arg l (base + t) 1) 0 in
+  { path = (if d <> 0 && p < max u32 then p + 1 else 0);
+    so = (if d > 1 && p' < max u32 then p' + 1 else 0);
+    so' = 0; no = 0; no' = 0 }
+
+let is_inside (class : [u8]) (l : logic) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : u32) : bool
+  ensures result ==> inside class l subst off kb tb xb t d y r
+with inside
+= let p : usize = kb in
+  let at : usize = off in
+  if meaning class l.top (p + r) <> 30 || is_takes l (p + r) 2 = false then false
+  else (
+    let a = nth_arg l (p + r) 0 in
+    let b = nth_arg l (p + r) 1 in
+    let w = the_way l tb t d in
+    let za = row subst (at + a) in
+    let zb = row subst (at + b) in
+    if meaning class l.top (p + a) = 29 && zb <> 0 then is_ended class l tb xb w (zb - 1) (row l.top (p + a)) true y
+    else if meaning class l.top (p + b) = 29 && za <> 0 then is_ended class l tb xb w (za - 1) (row l.top (p + b)) false y
+    else false)
+
 let is_had_in (c : core) (l : logic) (shut : [u8]) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : u32) : bool
   ensures result ==> had_in c l shut f h subst off kb tb xb t d y r
 with had_in
-= if is_had c.class l subst off kb tb xb t d y r 8 then true else is_in_cell c l shut subst off kb f h r
+= if is_had c.class l subst off kb tb xb t d y r 8 then true
+  else if is_in_cell c l shut subst off kb f h r then true
+  else is_inside c.class l subst off kb tb xb t d y r
 
 let is_met (c : core) (l : logic) (shut : [u8]) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : usize) : bool
   ensures result ==> met c l shut f h subst off kb tb xb t d y r
@@ -468,7 +520,7 @@ let rec find_met (c : core) (l : logic) (shut : [u8]) (f : usize) (h : usize) (s
 = let p : usize = kb in
   if is_right c.class l subst off kb tb e then true
   else if find_part c l subst new off kb tb xb e t d last then true
-  else if is_in_cell c l shut subst off kb f h e then true
+  else if is_in_cell c l shut subst off kb f h e || is_inside c.class l subst off kb tb xb t d last e then true
   else if n = 0 || meaning c.class l.top (p + e) <> 18 || is_takes l (p + e) 2 = false then false
   else if find_met c l shut f h subst new off kb tb xb (nth_arg l (p + e) 0) t d last (n - 1) then
     find_met c l shut f h subst new off kb tb xb (nth_arg l (p + e) 1) t d last (n - 1)

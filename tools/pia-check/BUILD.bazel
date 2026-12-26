@@ -75,6 +75,7 @@ pia_library(
         ":cells",
         ":core_file",
         ":literals",
+        ":ranges",
         ":terms",
     ],
 )
@@ -189,11 +190,13 @@ sh_test(
         "$(rootpath testdata/calls.pia)",
         "$(rootpath testdata/ranges.pia)",
         "$(rootpath testdata/elements.pia)",
+        "$(rootpath testdata/division.pia)",
     ],
     data = [
         "testdata/calls.pia",
         "testdata/cells.pia",
         "testdata/covered.pia",
+        "testdata/division.pia",
         "testdata/elements.pia",
         "testdata/meaning.pia",
         "testdata/ranges.pia",
