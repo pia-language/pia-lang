@@ -3,7 +3,10 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["Queue.pia"])
+exports_files([
+    "Fibre.pia",
+    "Queue.pia",
+])
 
 # Pia.Task.Queue (#78): the run queue under Pia.Task, which links the tasks'
 # own cells, and the one thread that runs them. tests/std/task.pia checks its
@@ -12,4 +15,19 @@ pia_library(
     name = "queue",
     src = "Queue.pia",
     target_compatible_with = PIA_TARGETS,
+)
+
+# Pia.Task.Fibre (#986, ADR 0119): green threads, coroutines of Pia.Coro that
+# the queue resumes. tests/std/task.pia checks its goals, and
+# task_fibre_run.pia runs them.
+pia_library(
+    name = "fibre",
+    src = "Fibre.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":queue",
+        "//lib/Pia:coro",
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:alloc",
+    ],
 )

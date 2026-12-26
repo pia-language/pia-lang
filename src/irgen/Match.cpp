@@ -411,6 +411,15 @@ R Gen::genMatch(const Node &n, Type expected) {
       bool unitSub = subs == 1 && !c->payload &&
                      pat.kids[0]->kind == NodeKind::PLit &&
                      pat.kids[0]->text == "()";
+      // In a generic's instance at unit, a name in `Ok v` stands for `()`.
+      if (subs == 1 && !c->payload && types_.standsForUnit() &&
+          pat.kids[0]->kind == NodeKind::PVar &&
+          !types_.isCtorName(pat.kids[0]->text)) {
+        unitSub = true;
+        a.body = keep(withUnit(*a.body, pat.kids[0]->text));
+        if (a.contracts)
+          a.contracts = keep(withUnit(*a.contracts, pat.kids[0]->text));
+      }
       if (subs > (c->payload || unitSub ? 1u : 0u))
         return fail(pat, cat("'", c->name, "' has ",
                              (c->payload ? "one payload" : "no payload")));

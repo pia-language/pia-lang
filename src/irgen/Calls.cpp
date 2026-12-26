@@ -396,6 +396,14 @@ R Gen::genApply(const Node &n, Type expected) {
     if (!c->payload) {
       if (arg.kind == NodeKind::Unit)
         return genCtor(n, *c, std::nullopt);
+      // `Ok (f x)` in a generic's instance where what `f x` gives is unit.
+      if (types_.standsForUnit()) {
+        R v = early ? early : genExpr(arg, Type());
+        if (!v)
+          return v;
+        if (isUnit(v->type))
+          return genCtor(n, *c, std::nullopt);
+      }
       return fail(n, cat("'", fn.text, "' takes no payload"));
     }
     R v = early ? early : genExpr(arg, c->payload);

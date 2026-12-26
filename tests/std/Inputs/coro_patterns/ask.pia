@@ -1,0 +1,67 @@
+(* A parser that stops for more input wherever it is: it asks for each byte
+   with `yield`, from any depth of its recursion. *)
+module Patterns.Ask : Asks
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { yielder, cancelled, make_deep, resume, yield, cancel }
+import Pia.Coro.Stack.Frames { frames, frames_mono, frames_one, frames_call, frames_within }
+import Pia.Coro.Step.Steps { step }
+
+interface Asks @abi(c) = sig
+  let nested_sum : (first : borrowed [u8]) -> (second : borrowed [u8]) -> u64
+end
+
+(* ASCII: 40 is '(', 41 is ')' and 48 to 57 are the digits.
+   The digits up to a ')' summed, with each '(' a sum of its own. `yield`
+   asks for the next byte, from however deep in the nesting it is. *)
+let rec sum (k : borrowed inout mutable yielder u32 u8) (d : int{0..64}) : result u64 cancelled @frame(512)
+  costs stack <= frames (d + 1) (frame sum) +| 1024
+  decreases d
+= frames_mono 1 (d + 1) (frame sum);
+  frames_one (frame sum);
+  let t : mutable u64 = 0 in
+  let i : mutable u32 = 0 in
+  let more : mutable bool = true in
+  let over : mutable bool = false in
+  while more && i < 4096 decreases 4096 - i do
+    (match yield k i with
+     | Err _ -> (over <- true; more <- false)
+     | Ok b ->
+       if b >= 48 && b <= 57 then t <- t +| (b - 48)
+       else if b = 41 then more <- false
+       else if b = 40 && d > 0 then
+         (frames_call d (d + 1) (frame sum);
+          match sum k (d - 1) with
+          | Ok inner -> t <- t +| inner
+          | Err _ -> (over <- true; more <- false)));
+    i <- i + 1
+  done;
+  if over then Err Cancelled else Ok t
+
+let nest = type { deep : usize } where deep <= 64
+
+let room (g : borrowed nest) : usize
+  ensures result = 1536 + (g.deep + 1) * 512
+= 1536 + (g.deep + 1) * 512
+
+let apply (g : moved nest) (k : borrowed inout mutable yielder u32 u8) (x : moved u8) : u64 @frame(512)
+  costs stack <= room g
+= frames_within (g.deep + 1) (frame sum) 512;
+  match sum k g.deep with | Ok t -> t | Err _ -> 0
+
+(* Feeds it what has arrived, one piece at a time. *)
+let nested_sum (first : borrowed [u8]) (second : borrowed [u8]) : u64
+= match make_deep { deep = 16 } with
+  | Err _ -> 0
+  | Ok c ->
+    let g : mutable = c in
+    let total : mutable u64 = 0 in
+    (if g.live then (match resume g 0 with | Yielded _ -> () | Done t -> total <- t));
+    for i in 0 .. len first do
+      if g.live then (match resume g first.[i] with | Yielded _ -> () | Done t -> total <- t)
+    done;
+    for i in 0 .. len second do
+      if g.live then (match resume g second.[i] with | Yielded _ -> () | Done t -> total <- t)
+    done;
+    cancel g;
+    total

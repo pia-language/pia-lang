@@ -188,6 +188,8 @@ A body can yield from any depth, by passing its `yielder` on. One that recurses 
 
 `lend k b` yields a slice of the body's own buffer, copying nothing, and `next g x` reads it. The slice is lent from the coroutine, so using it after the next `next` or `cancel` is an error (`tests/std/coro_errors.pia`).
 
+[Coroutine patterns](coroutine-patterns.md) has the shapes to start from: a walk of a tree, a parser that asks for input, a pipeline, and a generator that lends its rows.
+
 A coroutine runs on the thread that resumes it, and one at a time. A call of a C function in a body runs on the thread's own stack, so C gets the room it would have in a C program, and may call back into Pia and run coroutines there. So does a call into another module whose interface states no stack bound, such as the heap's, which is how a body makes a vector, a box or a coroutine of its own. `@stack(n)` on an `extern` keeps the call on the coroutine's stack, which saves two switches.
 
 **A call that nothing bounds** runs on a stack of its own. `on_big_stack n f x` maps n bytes with a page below them that no code may touch, runs `f x` there and gives the stack back. Running past the end stops the program, as on a thread's stack, and never writes to other memory. The caller's own bound counts only the way there and back, so a coroutine can call a recursive parser it has no bound for. `--trust-report` lists each use.
@@ -676,6 +678,7 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Par`](../lib/Pia/Par.pia) | The collectives a `spread` body calls, each a proved `@collective` function over every iteration's argument: `sum`, `least`, `most`, `any`, `every` and the barrier `exchange`; `sum`'s contract is the exact sum, over the spec fold `sum_upto` ([ADR 0086](adr/0086-spread-collectives.md), [Collectives](tour.md#collectives)) |
 | [`Pia.Exec`](../lib/Pia/Exec.pia) | Senders, receivers and fork/join ([ADR 0106](adr/0106-senders-and-receivers.md), steps 1 and 3), C++'s `std::execution` with proofs. `Protocol`: the `Receiver`, `Sender` and `Scheduler` concepts, `completion t e` (`Value`, `Error`, `Stopped`), `connect`, `start_op` and `run`, the senders `just` and `now`, and the `inline` scheduler; a receiver is a `@linear` record its completions take `moved`, so each operation completes it exactly once. `Fork`: the `Monoid` and `Commutative_monoid` concepts, whose laws each instance proves, `fork` (cut points for `k` parts), `bulk` (a `spread` that folds each part), `join` and `reduce`, whose result is proved equal to the sequential `fold_map`, once for every monoid ([Fork and join](#fork-and-join)) |
 | [`Pia.Task`](../lib/Pia/Task.pia) | [Functions that wait](tour.md#functions-that-wait), run as tasks ([#78](https://github.com/pia-language/pia-lang/issues/78)): `pause`, where a task stops, the concept `Task t r` that the frame of each such function meets, `run`, which runs a task to its end on the calling thread ([Running a task](#running-a-task)), `run_deterministic`, which has the tasks take turns in an order drawn from a seed, and `spawn` and `join`, which start others beside it and wait for them ([Tasks beside each other](#tasks-beside-each-other)). One thread runs them all: a scheduler over several is [designed](concurrency.md#the-scheduler-is-pia), not built |
+| [`Pia.Task.Fibre`](../lib/Pia/Task/Fibre.pia) | Green threads: tasks that each have a stack of their own, so an ordinary function can stop at any depth of calls ([Green threads](#green-threads), [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)). `run`, `spawn` and `join` as for `Pia.Task`, `rest`, which lets the others run, `await`, which runs a function that waits, and `spawn_deep`, for a body whose stack depends on its arguments |
 | [`Pia.Task.Queue`](../lib/Pia/Task/Queue.pia) | The queue under `Pia.Task`: the tasks that can go on, first in, first out, linked through their own cells, so waking one takes no memory. Programs use `Pia.Task` |
 | [`Pia.Gpu`](../lib/Pia/Gpu.pia) | Devices, buffers and kernels on the GPU through a Metal host shim, which `--trust-report` lists as trusted ([ADR 0068](adr/0068-gpu-compute-through-spirv-and-metal.md)) |
 
@@ -763,6 +766,64 @@ let largest_of_two (xs : borrowed [u32]) (ys : borrowed [u32]) : u32 @suspends
 - **Spawning can fail.** The task's memory is the default heap's, and when there is none `spawn` gives the task back, `Err first`, to run in place. `run` and `wait` never allocate.
 
 One thread runs every task, the one that `run` was given and those spawned from it. A task runs until it stops, then the one that has waited longest runs, so the order is the same each time. `run_deterministic seed f` runs `f` with the tasks taking turns in an order drawn from `seed` instead. The same seed gives the same order, so a test can try many orders, and one that fails for a seed fails for it each time. Tasks that wait for each other, where none can go on, end the program with an abort.
+
+### Green threads
+
+A function that waits is compiled to one frame, so it and everything between it and the `pause` carry `@suspends`. A **green thread** is a task with a stack of its own instead. Its body is an ordinary function that takes a `fibre`, and any function it passes the fibre to, any number of calls deep, can stop the task ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)).
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Fibre.pia
+```
+
+<!-- example: green.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Tasks { pause }
+import Pia.Task.Fibre.Fibres { fibre, run, spawn, join, rest, await }
+
+(* Primes below n, letting the others run after each candidate. *)
+let is_prime (n : u32) : bool
+= let d : mutable u32 = 2 in
+  let prime : mutable bool = n >= 2 in
+  while prime && d < n invariant d >= 2 decreases n - d do
+    (if n % d = 0 then prime <- false);
+    d <- d + 1
+  done;
+  prime
+
+let primes (k : borrowed inout mutable fibre) (n : u32) : u32
+= let count : mutable u32 = 0 in
+  for i in 0 .. n do
+    (if is_prime i then count <- count +| 1);
+    rest k
+  done;
+  count
+
+let doubled (n : int{0..1000}) : u32 @suspends
+  ensures result = 2 * n
+= wait pause; 2 * n
+
+let both (k : borrowed inout mutable fibre) : u32
+= match spawn (let (k : borrowed inout mutable fibre) : u32 => primes k 100) with
+  | Err _ -> 0
+  | Ok other ->
+    let mine = primes k 10 in
+    let theirs = join k other in
+    mine +| theirs +| await k (doubled 10)
+
+let main () : i32
+= match run (let (k : borrowed inout mutable fibre) : u32 => both k) with
+  | Err _ -> 1
+  | Ok n -> if n = 4 + 25 + 20 then 0 else 2
+```
+
+- **The stack is large enough.** `spawn` reads the depth of the body's code from the object, as `Pia.Coro.make` does, so a body with no such number does not compile. For a recursion, `spawn_deep` takes a record with `room g`, the bytes that `apply g k` needs, and proves the bound.
+- **One block of memory.** The stack, the result and the task's place in the queue are in one block of the default heap, so `spawn` can fail, `Err OutOfMemory`, and nothing after it does.
+- **Both kinds of task take turns in one queue.** `await k (g a)` runs a function that waits on this green thread's stack and gives what `g` promised. `join k h` also takes the handle of a task that `Pia.Task.spawn` started, with its `ensures`. A function that waits joins a green thread with `wait (joined h)`.
+- **Every green thread is joined, once.** Its handle is `@linear`, and what its body borrows stays lent for as long as the handle lives. `join` gives the body's result but not a contract about it: a body that has something to prove to its caller is a function that waits, or returns a type that says it.
+
+Choose a function that waits when the stops are in the function itself or a few calls down, since its frame holds only what it still needs and no stack is made. Choose a green thread when the code that stops is deep in a recursion, or behind functions that should not have to say that they wait. One OS thread runs them all.
 
 ### Fork and join
 

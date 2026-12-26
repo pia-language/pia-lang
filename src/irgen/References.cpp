@@ -895,4 +895,21 @@ R Gen::genReferenceCall(const Node &n, const BindingPtr &h, Type expected) {
   return r;
 }
 
+// A copy of `body` where each use of the local `name` is `()`.
+NodePtr Gen::withUnit(const Node &body, const std::string &name) {
+  if (body.kind == NodeKind::Name && body.text == name)
+    return syntax::makeNode(NodeKind::Unit, body.loc);
+  NodePtr copy = syntax::clone(body);
+  syntax::preorder(*copy, [&](Node &n) {
+    llvm::erase_if(n.kids, [&](const NodePtr &k) {
+      return k->kind == NodeKind::Capture && k->text == name;
+    });
+    for (NodePtr &k : n.kids)
+      if (k->kind == NodeKind::Name && k->text == name)
+        k = syntax::makeNode(NodeKind::Unit, k->loc);
+    return true;
+  });
+  return copy;
+}
+
 } // namespace pia::irgen

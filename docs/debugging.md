@@ -855,7 +855,7 @@ The third time `look` is called, `main` holds both coroutines, and `squares` has
 ```text
 (gdb) source tools/debug/pia_fibres.py
 (gdb) break look
-Breakpoint 1 at 0x140b8: file fibres.pia, line 19.
+Breakpoint 1 at 0x1e148: file fibres.pia, line 19.
 (gdb) run
 
 Breakpoint 1, look (x=9) at fibres.pia:19
@@ -869,20 +869,20 @@ Breakpoint 1, look (x=12) at fibres.pia:19
   2  0x7ff8f74d1000  suspended  not started, or built without -g
 (gdb) pia fibre 1
 Frame 0 is the thread's; from frame 1 on is the coroutine at 0x7ff8f74d0000.
-#3  0x0000555555567e91 in squares (k=..., lo=3, hi=9) at fibres.pia:14
+#3  0x0000555555571f26 in squares (k=..., lo=3, hi=9) at fibres.pia:14
 14	    (match yield k sq with | Ok _ -> () | Err _ -> over <- true);
 (gdb) backtrace
 #0  look (x=12) at fibres.pia:19
-#1  0x000055555558706d in __pia$Pia$Coro$Switch$switch ()
-#2  0x000055555556de94 in Pia.Coro.yield<usize, usize> (k=..., x=16) at lib/Pia/Coro.pia:215
-#3  0x0000555555567e91 in squares (k=..., lo=3, hi=9) at fibres.pia:14
-#4  0x000055555556e3c6 in apply[lambda@fibres.pia:26:14] (k=..., x=0) at fibres.pia:27
-#5  0x000055555557e8f1 in Pia.Coro.body<usize, usize, usize, lambda@fibres.pia:26:14> (q=..., k=..., fin=..., g=...) at lib/Pia/Coro.pia:249
-#6  0x000055555557e339 in Pia.Coro.run<usize, usize, usize, lambda@fibres.pia:26:14> (q=..., k=..., fin=..., g=...) at lib/Pia/Coro.pia:254
-#7  0x000055555557de4d in Pia.Coro.entry<usize, usize, usize, lambda@fibres.pia:26:14> (q=..., g=..., at=140707277635584) at lib/Pia/Coro.pia:272
-#8  0x000055555557d8c6 in apply[lambda@fibres.pia:2:1] (at=140707277635584) at lib/Pia/Coro.pia:387
-#9  0x000055555557d94d in apply[lambda@fibres.pia:2:1]$borrowed#usize -> unit () at lib/Pia/Coro.pia:389
-#10 0x00005555555871cf in __pia$Pia$Coro$Switch$start ()
+#1  0x0000555555556f9d in __pia$Pia$Coro$Switch$switch ()
+#2  0x0000555555577554 in Pia.Coro.yield<usize, usize> (k=..., x=16) at lib/Pia/Coro.pia:238
+#3  0x0000555555571f26 in squares (k=..., lo=3, hi=9) at fibres.pia:14
+#4  0x0000555555577ae6 in apply[lambda@fibres.pia:26:14] (k=..., x=0) at fibres.pia:27
+#5  0x000055555558788f in Pia.Coro.body<usize, usize, usize, lambda@fibres.pia:26:14> (q=..., k=..., g=...) at lib/Pia/Coro.pia:272
+#6  0x000055555558726e in Pia.Coro.run<usize, usize, usize, lambda@fibres.pia:26:14> (q=..., k=..., g=...) at lib/Pia/Coro.pia:277
+#7  0x0000555555586cf9 in Pia.Coro.entry<usize, usize, usize, lambda@fibres.pia:26:14> (q=..., g=..., at=140707277635584) at lib/Pia/Coro.pia:295
+#8  0x0000555555586406 in apply[lambda@fibres.pia:2:1] (at=140707277635584) at lib/Pia/Coro.pia:410
+#9  0x000055555558648d in apply[lambda@fibres.pia:2:1]$borrowed#usize -> unit () at lib/Pia/Coro.pia:412
+#10 0x00005555555570ff in __pia$Pia$Coro$Switch$start ()
 (gdb) info locals
 sq = 16
 over = false
@@ -891,9 +891,9 @@ i = 4
 (gdb) pia fibre off
 (gdb) backtrace
 #0  look (x=12) at fibres.pia:19
-#1  0x000055555556b4ce in __pia_stateful_main () at fibres.pia:41
-#2  0x000055555556dc5f in __pia_main () at fibres.pia:25
-#3  0x000055555556dc7e in main () at fibres.pia:24
+#1  0x0000555555574765 in __pia_stateful_main () at fibres.pia:41
+#2  0x000055555557731f in __pia_main () at fibres.pia:25
+#3  0x000055555557733e in main () at fibres.pia:24
 ```
 
 A coroutine is "not started" until its first resume. While it is chosen, frame 0 is still the thread's, and frame 1 is where the coroutine left its stack, inside `Pia.Coro`. `pia fibre` selects the first frame of your own code, here `squares`. Its `i` is 4 and its `sum` is 9 + 16.
@@ -910,10 +910,10 @@ Load the commands with `command script import tools/debug/pia_fibres.py`, set th
 The coroutine at 0x7ff8f74d0000 is a thread until the program goes on.
 (lldb) thread backtrace --count 4
 * thread #2, name = 'coroutine'
-    frame #0: 0x000055555558706d fibres`__pia$Pia$Coro$Switch$switch + 61
-    frame #1: 0x000055555556de94 fibres`Pia.Coro.yield<usize, usize>(k=Pia.Coro.yielder<usize, usize> @ 0x00007ff8f74d04a0, x=16) at Coro.pia:215:6
-  * frame #2: 0x0000555555567e91 fibres`squares(k=Pia.Coro.yielder<usize, usize> @ 0x00007ff8f74d0798, lo=3, hi=9) at fibres.pia:14:12
-    frame #3: 0x000055555556e3c6 fibres`apply[lambda@fibres.pia:26:14](k=Pia.Coro.yielder<usize, usize> @ 0x00007ff8f74d08b8, x=0) at fibres.pia:27:12
+    frame #0: 0x0000555555556f9d fibres`__pia$Pia$Coro$Switch$switch + 61
+    frame #1: 0x0000555555577554 fibres`Pia.Coro.yield<usize, usize>(k=Pia.Coro.yielder<usize, usize> @ 0x00007ff8f74d04b0, x=16) at Coro.pia:238:6
+  * frame #2: 0x0000555555571f26 fibres`squares(k=Pia.Coro.yielder<usize, usize> @ 0x00007ff8f74d07a8, lo=3, hi=9) at fibres.pia:14:12
+    frame #3: 0x0000555555577ae6 fibres`apply[lambda@fibres.pia:26:14](k=Pia.Coro.yielder<usize, usize> @ 0x00007ff8f74d08c8, x=0) at fibres.pia:27:12
 (lldb) frame variable lo hi sq i sum
 (unsigned int) lo = 3
 (unsigned int) hi = 9

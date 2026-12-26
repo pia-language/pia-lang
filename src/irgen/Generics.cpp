@@ -944,12 +944,39 @@ void Gen::keepGenericProof(const sema::FuncSig &generic, const std::string &key,
   settle.proved = true;
 }
 
+// Whether `sig`, made for the body of a generic, says nothing of the
+// generic's type parameters, so that each of its instances calls this same
+// function: what a function reference calls, a lambda, or a higher-order
+// function or a wrapper given only such functions (#1937).
+bool Gen::isPlainCode(const sema::FuncSig &sig) {
+  // A lambda's copy for a proof over stand-ins, or what is made of one.
+  auto over = [&](Type t) {
+    auto r = mlir::dyn_cast_or_null<RecordType>(t);
+    return mentionsStandIn(t) || (r && r.getName().contains("#over"));
+  };
+  if (sig.isGeneric() || llvm::StringRef(sig.name).contains("#over") ||
+      over(sig.result) ||
+      llvm::any_of(sig.params,
+                   [&](const sema::Param &p) { return over(p.type); }) ||
+      llvm::any_of(promisedSigs_,
+                   [&](const sema::FuncSig &r) { return r.name == sig.name; }))
+    return false;
+  if (!sig.typeArgs.empty())
+    return isConcreteInstance(sig);
+  auto given = givenFunctions_.find(sig.name);
+  return given == givenFunctions_.end() ||
+         llvm::all_of(given->second, [&](const std::string &name) {
+           auto it = sigs_.find(name);
+           return it != sigs_.end() && isPlainCode(it->second);
+         });
+}
+
 // Whether no type argument or parameter type of the instance `sig` is,
 // or is built from, a stand-in. A type whose parts are not looked into counts
 // as not concrete, which keeps the instance in the proof.
 bool Gen::isConcreteInstance(const sema::FuncSig &sig) {
   if (sig.typeArgs.empty())
-    return false;
+    return isPlainCode(sig);
   std::function<bool(Type)> concrete = [&](Type t) -> bool {
     if (!t)
       return false;
