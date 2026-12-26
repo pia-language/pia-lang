@@ -1,0 +1,25 @@
+(* A pattern that takes a record apart leaves its spec fields alone, since
+   code cannot read them (#1901).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let fd = type { n : u32 } @linear
+let kept = type { at : u32; spec was : fd } @linear
+
+let keep (f : moved fd) : kept ensures result.was = f && result.at = f.n
+= let k : kept = { at = f.n; was = f } in
+  let { n } = f in
+  let _ = n in
+  k
+
+let leave (k : moved kept) : u32 ensures result = k.at
+= match k with | { at; _ } -> at
+
+let leave_too (k : moved kept) : u32 ensures result = k.at
+= let { at; _ } = k in at
+
+(* Expected report, in order.
+// CHECK: spec_field_patterns.pia:8:32: proved: the postcondition holds [presburger]
+// CHECK: spec_field_patterns.pia:14:34: proved: the postcondition holds [presburger]
+// CHECK: spec_field_patterns.pia:17:38: proved: the postcondition holds [presburger]
+// CHECK: 3 proved, 0 failed, 0 skipped
+*)

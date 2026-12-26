@@ -1,0 +1,10 @@
+(* The names that an imported theory gives its members' parameters are its own:
+   a function here may have the same one (#1916).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/heaps_theory.pia
+// RUN: piac --verify --iface-path=%t %s | FileCheck %s
+// CHECK: 0 failed
+*)
+import Demo.Heaps.Sizes { Heaps }
+
+let h () : u8 ensures result = 1 = 1

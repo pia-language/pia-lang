@@ -1,0 +1,147 @@
+(* Tasks that spawn and join others on Pia.Task's queue (#78), and what they
+   return. tests/std/task_spawn_run_test runs it. *)
+import Pia.Task.Tasks { pause, run, run_deterministic, spawn, join, task }
+import Pia.Task.Queue.Queues { self, sleep, wake, held }
+
+let two_more (n : int{0..999}) : u32 @suspends
+  ensures result = n + 2
+= wait pause; wait pause; n + 2
+
+(* What it returns follows from the contracts of the tasks it spawned. *)
+let both (n : int{0..900}) : u32 @suspends
+  ensures result = 2 * n + 5
+= match spawn (two_more n) with
+  | Err f -> let x = run f in x + wait (two_more (n + 1))
+  | Ok a ->
+    match spawn (two_more (n + 1)) with
+    | Err f -> let x = wait (join a) in x + run f
+    | Ok b ->
+      let x = wait (join a) in
+      let y = wait (join b) in
+      x + y
+
+(* A task's own tasks, a frame of theirs in a cell too. *)
+let four (n : int{0..400}) : u32 @suspends
+  ensures result = 4 * n + 14
+= match spawn (both n) with
+  | Err f -> let x = run f in let y = wait (both (n + 1)) in x + y + 2
+  | Ok a ->
+    let y = wait (both (n + 1)) in
+    let x = wait (join a) in
+    x + y + 2
+
+(* The order tasks run in: first in, first out. *)
+let trace : mutable u64 = 0
+let note (d : int{0..9}) : unit = trace <- if trace < 1'000'000'000 then trace * 10 + d else 0
+
+let marks (d : int{0..9}) : unit @suspends
+= note d; wait pause; note d; wait pause; note d
+
+let in_turn () : unit @suspends
+= match spawn (marks 1) with
+  | Err f -> run f
+  | Ok a ->
+    match spawn (marks 2) with
+    | Err f -> run f; wait (join a)
+    | Ok b -> note 3; wait (join b); note 4; wait (join a); note 5
+
+(* Two tasks borrow parts of one buffer. *)
+let sum (xs : borrowed [u8]) : u64 @suspends
+  requires len xs <= 1000
+= let s : mutable u64 = 0 in
+  for i in 0 .. len xs invariant s <= 255 * i do
+    s <- s + xs.[i];
+    wait pause
+  done;
+  s
+
+let halves (xs : borrowed [u8]) : u64 @suspends
+  requires len xs = 6
+= match spawn (sum xs.[0 .. 3]) with
+  | Err f -> run f
+  | Ok a ->
+    match spawn (sum xs.[3 .. 6]) with
+    | Err f -> let x = wait (join a) in x +| run f
+    | Ok b ->
+      let x = wait (join a) in
+      let y = wait (join b) in
+      x +| y
+
+(* A task's contract speaks of what it borrows, and so does what joins it. *)
+let first_of (xs : borrowed [u8]) : u8 @suspends
+  requires len xs > 0
+  ensures result = xs.[0]
+= let x = xs.[0] in wait pause; x
+
+let first_joined (xs : borrowed [u8]) : u8 @suspends
+  requires len xs > 0
+  ensures result = xs.[0]
+= match spawn (first_of xs) with
+  | Err f -> run f
+  | Ok h -> wait pause; wait (join h)
+
+(* A task that sleeps leaves the queue until another wakes it, whether it was
+   spawned or given to `run`, and a wake that comes first isn't lost. *)
+let rouse (at : u64) : unit @suspends
+  requires at = 0 || held at
+= wait pause; wait pause; note 1; wake at; note 2
+
+let nap () : unit @suspends
+= let at = self in
+  match spawn (rouse at) with
+  | Err f -> run f
+  | Ok h ->
+    sleep;
+    wait pause;
+    note 3;
+    wake at;
+    sleep;
+    wait pause;
+    note 4;
+    wait (join h)
+
+let naps () : unit @suspends
+= wait nap;
+  match spawn nap with
+  | Err f -> run f
+  | Ok h -> wait (join h); note 5
+
+(* An order drawn from a seed is the same each time, whatever ran before, and
+   what the tasks return does not depend on it. *)
+let order (seed : u64) : u64 = trace <- 0; run_deterministic seed in_turn; trace
+
+let shuffled () : int{0..4}
+= let same : mutable bool = true in
+  let other : mutable u32 = 0 in
+  let sums : mutable bool = true in
+  let last : mutable u64 = 0 in
+  for seed in 0 .. 32 do
+    (let a = order seed in
+     let b = order seed in
+     same <- same && a = b;
+     if a <> last && other < 32 then other <- other + 1;
+     last <- a;
+     sums <- sums && run_deterministic seed (four 1) = 18)
+  done;
+  trace <- 0;
+  run in_turn;
+  if same = false then 1 else if other < 8 then 2 else if sums = false then 3
+  else if trace <> 312121245 then 4 else 0
+
+let main () : i32
+= let x = run (both 7) in
+  let y = run (four 1) in
+  run in_turn;
+  let xs : mutable [u8; 6] = [1; 2; 3; 40; 50; 60] in
+  let s = run (halves xs) in
+  xs.[0] <- 2;
+  let f = run (first_joined xs) in
+  let t = trace in
+  trace <- 0;
+  run naps;
+  if x <> 19 then 1 else if y <> 18 then 2
+  else if t <> 312121245 then 3
+  else if s <> 156 then 4
+  else if f <> 2 then 5
+  else if trace <> 123412345 then 6
+  else (let o = shuffled in if o = 0 then 0 else 10 + o)

@@ -95,6 +95,15 @@ struct Options {
       std::string family;
       std::vector<mlir::Type> args;
     };
+    // What each applied type in an instance's arguments was made from. A
+    // type's fields can differ between two runs, as the frame of a function
+    // that waits has its slots only once a run has found them, so a run
+    // makes the instance's types again from its own (IRGen's typeNow).
+    struct Applied {
+      std::string generic;
+      std::vector<mlir::Type> args;
+    };
+    std::map<const void *, Applied> applied; // by the type's opaque pointer
     std::map<std::string, std::map<std::string, Instance>> direct;
     std::map<std::string, std::set<std::string>> calls;
     // The functions that may run code nobody can name, themselves and
@@ -111,6 +120,9 @@ struct Options {
     // The states a lambda captures, `[inout count]`: its closure holds
     // their buffers, so its calls do not reach them for its caller.
     std::map<std::string, std::set<std::string>> captured;
+    // The functions that step a task, which bind the statics its code takes,
+    // so a call of one says nothing of them but that it `reenters`.
+    std::set<std::string> binds;
     void close();
     // Of the functions `names`, by the wrapped ones' prefixed names, those
     // with no overload, but for instances of a generic, that reaches one.

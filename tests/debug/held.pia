@@ -53,5 +53,15 @@ let count_down () : u32
     step r done;
   r.k
 
+let pair = type { at : [u8]; k : u32 }
+let ends (xs : borrowed [u8]) : u8 @suspends
+  requires len xs > 4
+= let mid = xs.[1 .. 3] in
+  let p : pair = { at = xs.[3 ..]; k = 7 } in
+  wait pause;
+  if p.k = 7 && len p.at > 0 then p.at.[0] else mid.[0]
+
 let main () : i32 =
-  if run (total 4) = 12 && count_down () = 0 then 0 else 1
+  let xs : mutable [u8; 6] = [9; 1; 7; 3; 8; 2] in
+  if run (total 4) = 12 && count_down () = 0 && run (ends xs) = 3 then 0
+  else 1

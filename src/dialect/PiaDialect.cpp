@@ -202,6 +202,14 @@ LogicalResult PiaDialect::verifyRegionArgAttribute(Operation *op, unsigned,
     return op->emitError() << "'pia.threaded' on argument " << argIndex
                            << " must be a unit attribute";
   }
+  // The buffer of a static, which a function takes after its parameters
+  // (ADR 0120). The code split from a task leaves it out of the frame (#78).
+  if (attr.getName() == "pia.static") {
+    if (isa<UnitAttr>(attr.getValue()))
+      return success();
+    return op->emitError() << "'pia.static' on argument " << argIndex
+                           << " must be a unit attribute";
+  }
   // The buffer of what a generator yields, which only its proof has (#77).
   if (attr.getName() == "pia.sequence") {
     if (isa<UnitAttr>(attr.getValue()))

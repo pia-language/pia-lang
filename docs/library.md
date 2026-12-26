@@ -666,9 +666,93 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Sys.Gen.x86_64_linux`](../lib/Pia/Sys/Gen/x86_64_linux.pia) | The same for x86_64 Linux |
 | [`Pia.Par`](../lib/Pia/Par.pia) | The collectives a `spread` body calls, each a proved `@collective` function over every iteration's argument: `sum`, `least`, `most`, `any`, `every` and the barrier `exchange`; `sum`'s contract is the exact sum, over the spec fold `sum_upto` ([ADR 0086](adr/0086-spread-collectives.md), [Collectives](tour.md#collectives)) |
 | [`Pia.Exec`](../lib/Pia/Exec.pia) | Senders, receivers and fork/join ([ADR 0106](adr/0106-senders-and-receivers.md), steps 1 and 3), C++'s `std::execution` with proofs. `Protocol`: the `Receiver`, `Sender` and `Scheduler` concepts, `completion t e` (`Value`, `Error`, `Stopped`), `connect`, `start_op` and `run`, the senders `just` and `now`, and the `inline` scheduler; a receiver is a `@linear` record its completions take `moved`, so each operation completes it exactly once. `Fork`: the `Monoid` and `Commutative_monoid` concepts, whose laws each instance proves, `fork` (cut points for `k` parts), `bulk` (a `spread` that folds each part), `join` and `reduce`, whose result is proved equal to the sequential `fold_map`, once for every monoid ([Fork and join](#fork-and-join)) |
+| [`Pia.Task`](../lib/Pia/Task.pia) | [Functions that wait](tour.md#functions-that-wait), run as tasks ([#78](https://github.com/pia-language/pia-lang/issues/78)): `pause`, where a task stops, the concept `Task t r` that the frame of each such function meets, `run`, which runs a task to its end on the calling thread ([Running a task](#running-a-task)), `run_deterministic`, which has the tasks take turns in an order drawn from a seed, and `spawn` and `join`, which start others beside it and wait for them ([Tasks beside each other](#tasks-beside-each-other)). One thread runs them all: a scheduler over several is [designed](concurrency.md#the-scheduler-is-pia), not built |
+| [`Pia.Task.Queue`](../lib/Pia/Task/Queue.pia) | The queue under `Pia.Task`: the tasks that can go on, first in, first out, linked through their own cells, so waking one takes no memory. Programs use `Pia.Task` |
 | [`Pia.Gpu`](../lib/Pia/Gpu.pia) | Devices, buffers and kernels on the GPU through a Metal host shim, which `--trust-report` lists as trusted ([ADR 0068](adr/0068-gpu-compute-through-spirv-and-metal.md)) |
 
 A spread marked `@place(gpu)` runs on the GPU without calling `Pia.Gpu` itself: [the GPU demo](placed.pia.md) shows one.
+
+### Running a task
+
+A function that waits, given to `Pia.Task.run`, is a task. `run` takes the frame, resumes it until it has ended, and returns what it returned. Its contract is the function's own: whatever `ensures` promises of the result holds of `run`'s.
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Cache.pia
+```
+
+```console
+$ piac --emit=interface -o . lib/Pia/Task/Queue.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task.pia
+```
+
+<!-- example: running.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Task.Tasks { pause, run }
+
+let two_more (n : int{0..999}) : u32 @suspends
+  ensures result = n + 2
+= wait pause;
+  let m : u32 = n + 1 in
+  wait pause;
+  m + 1
+
+let four_more (n : int{0..99}) : u32
+  ensures result = n + 4
+= wait (two_more (wait (two_more n)))
+
+let main () : i32
+  ensures result = 0
+= if run (four_more 3) = 7 then 0 else 1
+```
+
+`run` is written over the concept `Task`, whose members are what a program that runs tasks itself calls: `resume` runs a task to its next stop, `is_done` says whether it has ended, and `outcome` takes the task and gives what it returned. `left`, how many more times it stops, falls at each step, so a loop that runs a task to its end is proved to end. With optimisation on, `run (four_more n)` compiles to `n + 4`.
+
+### Tasks beside each other
+
+`spawn` starts a task that runs beside the one that spawned it, and `join` waits for it to end and is what it returned:
+
+<!-- example: spawning.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Task.Tasks { pause, run, spawn, join }
+
+let largest (xs : borrowed [u32]) : u32 @suspends
+  ensures forall (k in 0 .. len xs). xs.[k] <= result
+= let m : mutable u32 = 0 in
+  for i in 0 .. len xs
+    invariant forall (k in 0 .. i). xs.[k] <= m
+  do
+    (if m < xs.[i] then m <- xs.[i]);
+    if i % 64 = 0 then wait pause
+  done;
+  m
+
+let largest_of_two (xs : borrowed [u32]) (ys : borrowed [u32]) : u32 @suspends
+  ensures forall (k in 0 .. len xs). xs.[k] <= result
+  ensures forall (k in 0 .. len ys). ys.[k] <= result
+= match spawn (largest xs) with
+  | Ok other ->
+    let y = wait (largest ys) in
+    let x = wait (join other) in
+    if x < y then y else x
+  | Err first ->
+    let x = run first in
+    let y = wait (largest ys) in
+    if x < y then y else x
+```
+
+- **What a task returns is what its function promised.** `join`'s contract is the spawned function's own `ensures`, about the arguments it was given, so the caller proves with it as if it had called the function.
+- **A task may borrow.** `spawn (largest xs)` lends `xs` to the task for as long as its handle, `other`, lives. Writing to `xs` before the `join` is an error, by name, in a call, through another view of it or in a `spread`, and so is returning the handle past the end of `xs`. A task may only read what it borrows: one that takes an `inout` parameter is refused.
+- **What it borrows stays put and stays the same.** Two things cannot be lent. An array that the spawning function holds itself is in that function's frame, which may move while the function waits: borrow one from the caller, or keep it on the heap. And [module state](tour.md#module-state) may be changed by any task while this one is stopped, so no function that waits may borrow it, spawned or not: give it a copy, or have it read the state itself after each `wait`.
+- **Your own handles can say so too.** A task's type is marked `@concurrent`, as `Pia.Task.task` is: code that holds what a value of the type borrows runs beside its owner, so writing any of it while the value lives is an error. A type that holds such a value has the same rule without the mark.
+- **Every task is joined, once.** The handle is `@linear`, so piac refuses a path that drops it or joins it twice. When `run` returns, no task is left over.
+- **Spawning can fail.** The task's memory is the default heap's, and when there is none `spawn` gives the task back, `Err first`, to run in place. `run` and `wait` never allocate.
+
+One thread runs every task, the one that `run` was given and those spawned from it. A task runs until it stops, then the one that has waited longest runs, so the order is the same each time. `run_deterministic seed f` runs `f` with the tasks taking turns in an order drawn from `seed` instead. The same seed gives the same order, so a test can try many orders, and one that fails for a seed fails for it each time. Tasks that wait for each other, where none can go on, end the program with an abort.
 
 ### Fork and join
 

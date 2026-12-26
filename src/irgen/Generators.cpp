@@ -334,6 +334,16 @@ bool frameable(const Node &gen, std::vector<std::string> &lenders,
   return true;
 }
 
+// Says that what `maker` returns is lent from its parameters `lenders`.
+void lendFrom(Node &maker, const std::vector<std::string> &lenders) {
+  if (lenders.empty())
+    return;
+  Node &mods = *maker.kids[1]->kids[0]->kids[0];
+  mods.text = "borrowed";
+  for (const std::string &l : lenders)
+    mods.add(makeNode(N::Name, maker.loc, l));
+}
+
 // The frame of a generator $f and the functions over it. A frame is a place,
 // `at`, along one run of the body, `run_of`: a step moves the place and
 // leaves the run, so no goal about a step needs a quantifier. The run is the
@@ -408,7 +418,7 @@ let $f $tp(gen'n : u8) : $of
 // may end with another value. `left` is how many more times it stops, which
 // is finite because $f's body is proved to end.
 constexpr const char *kTaskSource = R"(@trusted
-let $frame = type { task'state : u32$value$fields } @linear
+let $frame = type { task'state : u32$value$fields } @linear @concurrent
 
 let theory $seq = sig
   let sort task'course
@@ -539,12 +549,7 @@ bool addFrame(const Node &gen, const std::vector<std::string> &slots,
     if (k->kind == N::LetItem && k->text == f) {
       k->flags = "generator_start";
       k->kids[0] = syntax::clone(params);
-      if (!lenders.empty()) {
-        Node &mods = *k->kids[1]->kids[0]->kids[0];
-        mods.text = "borrowed";
-        for (const std::string &l : lenders)
-          mods.add(makeNode(N::Name, gen.loc, l));
-      }
+      lendFrom(*k, lenders);
       // What piac says of a new frame is no part of the contract as written.
       for (NodePtr &c : k->kids[2]->kids)
         c->flags = kFrameFunction;
@@ -646,14 +651,12 @@ bool addTask(const Node &f, const std::vector<std::string> &slots,
   const Node &ret = *f.kids[1]->kids[0];
   const Node &value = *ret.kids[1];
   const bool unit = isUnitType(value);
-  if (std::vector<std::string> states = sema::statesTaken(f); !states.empty())
-    return refuse(at, cat("it uses the module state '", states[0],
-                          "', which other tasks may change between its "
-                          "steps"));
   if (value.kind == N::SliceType || !ret.kids[0]->text.empty())
     return refuse(at, "its result is borrowed, and the frame it would be "
                       "read from is gone when the task ends");
   std::string fields;
+  // The parameters the frame borrows, which stay lent until it has ended.
+  std::vector<std::string> lenders;
   for (size_t i = 0; i < params.kids.size(); ++i) {
     const Node &p = *params.kids[i];
     if (p.kind == N::ParamUnit)
@@ -664,15 +667,17 @@ bool addTask(const Node &f, const std::vector<std::string> &slots,
     if (p.kind != N::Param || p.kids.empty() || p.kids[0]->kind != N::Annot)
       return refuse(p.loc, "each parameter needs a name and a type");
     const std::string &mods = p.kids[0]->kids[0]->text;
-    if (!mods.empty() && mods != "in")
+    if (!mods.empty() && mods != "in" && mods != "borrowed")
       return refuse(p.loc, cat("it takes '", p.text, "' as '", mods,
-                               "', and a task outlives the call that makes "
-                               "it"));
-    if (p.kids[0]->kids[1]->kind == N::SliceType)
-      return refuse(p.loc, cat("it borrows the slice '", p.text,
-                               "', and a task outlives the call that makes "
-                               "it"));
-    fields += cat("; task'", p.text, " : ", paramType(i));
+                               "', and what makes a task runs between its "
+                               "steps, so the task may only read what it is "
+                               "lent"));
+    const bool lent =
+        p.kids[0]->kids[1]->kind == N::SliceType || mods == "borrowed";
+    if (lent)
+      lenders.push_back(p.text);
+    fields +=
+        cat("; task'", p.text, " : ", lent ? "borrowed " : "", paramType(i));
   }
   for (size_t i = 0; i < slots.size(); ++i)
     fields += cat("; task'slot", i, " : ", slots[i]);
@@ -704,6 +709,7 @@ bool addTask(const Node &f, const std::vector<std::string> &slots,
     else if (k->text == make) {
       k->flags = cat("task_start of:", f.text);
       k->kids[0] = syntax::clone(params);
+      lendFrom(*k, lenders);
       for (NodePtr &c : k->kids[2]->kids)
         c->flags = kFrameFunction;
       for (const NodePtr &c : f.kids[2]->kids) {

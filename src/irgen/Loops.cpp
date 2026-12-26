@@ -415,6 +415,12 @@ bool Gen::isFrame(Type t) {
   return f.consume_back("'gen") && !overloadSet(cat(f.str(), "'next")).empty();
 }
 
+// The frame of a function run as a task, which runs only when resumed.
+bool Gen::isTaskFrame(Type t) {
+  auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+  return rt && rt.getName().ends_with("'frame");
+}
+
 // Whether `s` returns a frame. A generic generator has no result type
 // until it is instantiated.
 bool Gen::makesFrame(const sema::FuncSig &s) {

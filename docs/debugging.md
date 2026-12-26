@@ -733,7 +733,7 @@ Read the state from left to right, as a stack from its entry: line 26 of `total`
 
 - `state` is `not_started` until the first step, since making a task runs nothing, then the chain of waits, and `ended` once it returned.
 - `value` is what it returned, once `state` is `ended`.
-- `locals`, under the name of each state, has a struct for each function in the chain, the task's own first. A parameter of a function that is waited on is one of its locals here. An array the frame keeps is a pointer to its elements, as an array field of a record is: `print *it.locals.line_26_double_18.double.seen` prints them.
+- `locals`, under the name of each state, has a struct for each function in the chain, the task's own first. A parameter of a function that is waited on is one of its locals here. An array the frame keeps is a pointer to its elements, as an array field of a record is: `print *it.locals.line_26_double_18.double.seen` prints them. A slice is a pointer and a length.
 
 A breakpoint in a function that is waited on works as in any other, and the backtrace is the chain of waits, with each function's own locals, down to what resumed the task:
 

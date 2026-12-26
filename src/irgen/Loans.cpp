@@ -1436,6 +1436,15 @@ void Gen::forgetLoans(Location l, const BindingPtr &lender, Type elem,
           continue;
         seen.insert(x.get());
         work.push_back({x, from.any || !lent, from.held || !lent});
+        // A task borrows nothing of a state (checkTaskLoans): only the slot
+        // it lies in may be from one.
+        if (!internalName(name) && !moved_.count(x) && itemNow_ &&
+            !lender->state && !lender->ofState && isConcurrent(x->type))
+          failAt(*itemNow_, l,
+                 cat("'", lender->name, "' is lent to '", x->name,
+                     "', so nobody writes it until '", x->name,
+                     "' is consumed: a task that reads it runs beside "
+                     "this one"));
         if (!lent || (rebound && rebound->count(x.get())) ||
             (castsOnly && !castSource(bufferOf(x->value))))
           continue;

@@ -59,6 +59,7 @@ void Gen::genFunction(const std::string &name) {
   } trustScope{trusted_, trusted_};
   if (hasFlag(item, "box_trusted"))
     trusted_ = true;
+  llvm::SaveAndRestore<const Node *> itemNow(itemNow_, &item);
   Location l = loc(item);
   // An instance's body sees its type parameters as their arguments.
   struct TypeScope {
@@ -198,9 +199,11 @@ void Gen::genFunction(const std::string &name) {
     fn->setAttr("pia.reference", b_.getUnitAttr());
   if (auto e = exports_.find(sig.name); e != exports_.end()) {
     // Its callers pass only what its interface shows, so the state it
-    // reaches is bound by a wrapper (sema/State.cpp), or not at all.
-    if (llvm::any_of(sig.params,
-                     [](const sema::Param &p) { return p.isStatic; }))
+    // reaches is bound by a wrapper (sema/State.cpp), or not at all. One
+    // that suspends is exported with its code, which its callers inline.
+    if (!suspends && llvm::any_of(sig.params, [](const sema::Param &p) {
+          return p.isStatic;
+        }))
       fail(item, cat("'", sig.source(),
                      "' reaches a static that no wrapper "
                      "binds for its callers; this is a bug in piac"));
@@ -229,6 +232,8 @@ void Gen::genFunction(const std::string &name) {
       fn.setArgAttr(i, PiaDialect::getSpecStateAttrName(), b_.getUnitAttr());
     if (auto marks = oneAddresses(sig.params[i].type))
       fn.setArgAttr(i, PiaDialect::getOneAddressAttrName(), marks);
+    if (sig.params[i].isStatic)
+      fn.setArgAttr(i, "pia.static", b_.getUnitAttr());
   }
   markApart(fn, sig);
   if (sig.result && !isUnit(sig.result))
@@ -336,6 +341,8 @@ void Gen::genFunction(const std::string &name) {
       b->selfLoan->selfLent = true;
       b->selfLoan->selfOwned =
           writes(p) || sema::hasModifier(p.modifiers, "moved");
+      if (const sema::ModuleState *ms = options_.moduleState)
+        b->selfLoan->ofState = ms->states.count(p.name) != 0;
       markSlicesLent(p.type);
     } else if (mlir::isa_and_nonnull<SliceType>(p.type) && !p.spec) {
       // One the function may write: an `if` that chooses between two such

@@ -1,0 +1,33 @@
+(* A module that exports a waiting function which holds heap memory (#78). Its
+   importers wait on it in their own frames, and the step of their task binds
+   the heap that its code uses. *)
+module Tests.TaskKept : Kept
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+import Pia.Task.Tasks { pause }
+
+interface Kept = sig
+  let put : (xs : inout mutable [u32]) -> (v : u32) -> unit
+    requires len xs = 1
+    ensures len xs = 1 && xs.[0] = v
+  (* Keeps `x` in a slot of its own across the wait. *)
+  let kept : (x : u32) -> result u32 Pia.Mem.Alloc.oom @suspends
+    ensures (match result with | Ok v -> v = x | Err _ -> true)
+end
+
+let put (xs : inout mutable [u32]) (v : u32) : unit
+  requires len xs = 1
+  ensures len xs = 1 && xs.[0] = v
+= xs.[0] <- v
+
+let kept (x : u32) : result u32 Pia.Mem.Alloc.oom @suspends
+= match Pia.Mem.Cache.take<u32> with
+  | Err e -> Err e
+  | Ok l ->
+    let b : mutable = l in
+    put b.slot x;
+    wait pause;
+    let v = b.slot.[0] in
+    Pia.Mem.Cache.give b;
+    Ok v

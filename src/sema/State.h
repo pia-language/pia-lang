@@ -61,6 +61,10 @@ struct StateUse {
   std::map<std::string, std::vector<std::string>> uses;
   // Definitions written with `()` that now take only states.
   std::set<std::string> unitFns;
+  // This program's functions that an imported generic names, as it names
+  // those that meet a requirement of a concept. Which of them it calls, only
+  // the types say, so what they use is threaded (addThreadedStates).
+  std::set<std::string> required;
 };
 
 // The states rewriteState found `item` to take, in the order of their

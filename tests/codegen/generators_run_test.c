@@ -17,6 +17,7 @@ uint64_t row_bytes(const uint8_t *xs, size_t nx);
 uint32_t from_arrays(uint32_t n);
 uint32_t arrays_twice(uint32_t n);
 uint64_t thirds(uint32_t n);
+uint32_t spec_field(uint32_t n);
 uint32_t zip_sum(const uint32_t *xs, size_t nx, const uint32_t *ys, size_t ny);
 uint64_t suffixes(const uint8_t *img, uint64_t len);
 
@@ -173,6 +174,8 @@ int main(void) {
     uint32_t x = n % 1000, y = (n / 2 + 2) % 1000, t = x * 3 + y;
     check("from_arrays", from_arrays(n), t);
     t = (t % 1000) * 3 + x;
+    if (n > 0)
+      check("spec_field", spec_field(n), x * 3 + (n - 1) % 1000);
     check("arrays_twice", arrays_twice(n), (t % 1000) * 3 + y);
   }
   return bad != 0;

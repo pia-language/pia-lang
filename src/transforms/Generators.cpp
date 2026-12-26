@@ -17,6 +17,7 @@
 #include "mlir/Transforms/RegionUtils.h"
 #include "support/Cat.h"
 #include "transforms/ScalarizeRecords.h"
+#include "transforms/SpecState.h"
 #include "transforms/WaitLoc.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -204,6 +205,7 @@ Location unnamed(Location loc) {
 
 constexpr llvm::StringLiteral kWaited = "pia.waited";
 constexpr llvm::StringLiteral kMaySuspend = "pia.suspends";
+constexpr llvm::StringLiteral kStatic = "pia.static";
 
 // The foreign function that stands for stopping until something resumes the
 // task, `pause` of Pia.Task. No such function exists: the splitter puts a
@@ -372,6 +374,12 @@ Operation *topOp(mlir::Region &region, Operation *op) {
   return op;
 }
 
+// Whether only proofs read a value of type `t`, such as an `int`, which is
+// nothing in code.
+bool proofOnly(Type t) {
+  return mlir::isa<UnboundedIntType, RealType, SortType>(t);
+}
+
 // Whether `v` is cheaper to compute again than to keep: a constant, or a
 // parameter's length, or a conversion of one.
 bool recomputed(Value v, Block *entry) {
@@ -395,6 +403,71 @@ Value recompute(Value v, OpBuilder &b, Block *entry) {
     map.map(o, recompute(o, b, entry));
   Operation *copy = b.clone(*op, map);
   return copy->getResult(mlir::cast<mlir::OpResult>(v).getResultNumber());
+}
+
+// Whether `v` is the buffer of a static, which is the program's and which the
+// function takes after its own parameters.
+bool isStatic(Value v) {
+  auto arg = mlir::dyn_cast<mlir::BlockArgument>(v);
+  if (!arg || !arg.getOwner()->isEntryBlock())
+    return false;
+  auto f = mlir::dyn_cast<mlir::func::FuncOp>(arg.getOwner()->getParentOp());
+  return f && f.getArgAttr(arg.getArgNumber(), kStatic);
+}
+
+unsigned staticsOf(mlir::func::FuncOp f) {
+  return llvm::count_if(f.getArguments(), isStatic);
+}
+
+// The slices in `f` that may view an array `f` holds, whose storage is in its
+// frame. A slice an op makes may view whatever the op was given.
+llvm::DenseSet<Value> slicesOfLocals(mlir::func::FuncOp f) {
+  llvm::DenseSet<Value> inside;
+  bool changed = true;
+  auto add = [&](Value v) {
+    if (mlir::isa<SliceType>(v.getType()))
+      changed |= inside.insert(v).second;
+  };
+  auto local = [&](Value v) {
+    // What stands for a `spec` argument has no storage to view.
+    return (mlir::isa<ArrayType>(v.getType()) && !isStatic(v) &&
+            !v.getDefiningOp<ErasedOp>()) ||
+           inside.contains(v);
+  };
+  while (changed) {
+    changed = false;
+    f.walk([&](Operation *op) {
+      if (auto branch = mlir::dyn_cast<mlir::BranchOpInterface>(op)) {
+        for (unsigned i = 0; i < op->getNumSuccessors(); ++i)
+          for (auto [from, to] : llvm::zip_equal(
+                   branch.getSuccessorOperands(i).getForwardedOperands(),
+                   op->getSuccessor(i)->getArguments()))
+            if (local(from))
+              add(to);
+        return;
+      }
+      if (llvm::none_of(op->getOperands(), local))
+        return;
+      llvm::for_each(op->getResults(), add);
+      for (mlir::Region &r : op->getRegions())
+        for (Block &b : r)
+          llvm::for_each(b.getArguments(), add);
+      // What a store writes, a load from the same buffer may read.
+      if (mlir::isa<StoreOp>(op))
+        llvm::for_each(op->getOperands(), add);
+      // What a loop or an `if` ends with is its result, and may be what its
+      // next turn starts with.
+      if (op->hasTrait<mlir::OpTrait::IsTerminator>() &&
+          op->getParentOp() != f) {
+        llvm::for_each(op->getParentOp()->getResults(), add);
+        for (mlir::Region &r : op->getParentOp()->getRegions())
+          for (Block &b : r)
+            llvm::for_each(b.getArguments(), add);
+      }
+    });
+  }
+
+  return inside;
 }
 
 // A generator's body as blocks, each yield followed by a branch to the
@@ -422,14 +495,14 @@ struct Blocks {
 
   mlir::LogicalResult build(mlir::func::FuncOp body) {
     f = mlir::cast<mlir::func::FuncOp>(body->clone());
+    auto module = body->getParentOfType<mlir::ModuleOp>();
     eraseProof(f);
     task = body->hasAttr(kMaySuspend);
     // Running a step of it is an ordinary call.
     f->removeAttr(kMaySuspend);
     if (!task)
       gatherYields(f);
-    else if (mlir::failed(
-                 inlineWaits(f, body->getParentOfType<mlir::ModuleOp>())))
+    else if (mlir::failed(inlineWaits(f, module)))
       return mlir::failure();
     if (mlir::failed(openLoops(f)))
       return mlir::failure();
@@ -548,10 +621,15 @@ private:
       Value v = o->get();
       Operation *user = topOp(region, o->getOwner());
       if (v.getParentRegion() != &region ||
-          v.getParentBlock() == user->getBlock() ||
-          mlir::isa<mlir::BlockArgument>(v) || !recomputed(v, entry))
+          v.getParentBlock() == user->getBlock())
         continue;
       OpBuilder b(user);
+      if (proofOnly(v.getType())) {
+        o->set(make<ErasedOp>(b, v.getLoc(), v.getType()));
+        continue;
+      }
+      if (mlir::isa<mlir::BlockArgument>(v) || !recomputed(v, entry))
+        continue;
       o->set(recompute(v, b, entry));
     }
   }
@@ -663,6 +741,12 @@ struct Lift : mlir::ControlFlowToSCFTransformation {
 
 } // namespace
 
+void eraseProofs(mlir::ModuleOp module) {
+  for (auto f : module.getOps<mlir::func::FuncOp>())
+    eraseProof(f);
+  eraseSpecState(module);
+}
+
 std::optional<llvm::SmallVector<Type>>
 generatorSlots(mlir::func::FuncOp body, std::optional<GeneratorError> &error) {
   Blocks blocks;
@@ -672,10 +756,36 @@ generatorSlots(mlir::func::FuncOp body, std::optional<GeneratorError> &error) {
     return std::nullopt;
   }
   llvm::SmallVector<Type> slots;
+  llvm::DenseSet<Value> inside;
+  if (blocks.task) {
+    inside = slicesOfLocals(blocks.f);
+    // A task it spawned, whose handle does not show what it borrows.
+    blocks.f.walk([&](mlir::func::CallOp call) {
+      if (!error && call->hasAttr("pia.lends_on") &&
+          llvm::any_of(call.getOperands(),
+                       [&](Value v) { return inside.contains(v); }))
+        error = {"a spawned task cannot borrow an array that the function "
+                 "that spawns it holds itself: the array is in a frame that "
+                 "may move while that function waits; borrow one from the "
+                 "caller, or one on the heap",
+                 call.getLoc()};
+    });
+    if (error)
+      return std::nullopt;
+  }
   for (const Blocks::Yield &y : blocks.yields) {
     llvm::SmallVector<bool> taken(slots.size(), false);
     for (mlir::BlockArgument a : y.after->getArguments()) {
-      if (!plain(a.getType())) {
+      if (blocks.task && mlir::isa<SliceType>(a.getType())) {
+        if (inside.contains(a)) {
+          error = {"a task's frame cannot keep a slice of an array that it "
+                   "holds itself across a 'wait': the frame may move while "
+                   "the task is stopped; take the slice again after the "
+                   "'wait'",
+                   a.getLoc()};
+          return std::nullopt;
+        }
+      } else if (!plain(a.getType())) {
         error = {"a generator's frame keeps numbers, bools and arrays across a "
                  "'yield' for now, not a slice taken before it; take the "
                  "slice again after the 'yield'",
@@ -796,7 +906,8 @@ mlir::func::FuncOp codeOf(mlir::ModuleOp module, mlir::func::FuncOp body,
   // The body's parameters are the generator's, then the proof's buffers,
   // one for each field of a value it yields.
   unsigned items = itemsOf(body);
-  unsigned params = f.getNumArguments() - (blocks.task ? 0 : items);
+  unsigned statics = blocks.task ? staticsOf(f) : 0;
+  unsigned params = f.getNumArguments() - (blocks.task ? statics : items);
   unsigned firstSlot = 1 + items + params;
   if (frame.size() < firstSlot) {
     body.emitError("a generator's frame does not hold its parameters");
@@ -819,6 +930,13 @@ mlir::func::FuncOp codeOf(mlir::ModuleOp module, mlir::func::FuncOp body,
                : loc));
   for (unsigned i = 0; i < params; ++i)
     start->getArgument(i).replaceAllUsesWith(in[1 + items + i]);
+  // The statics' buffers come after the frame, which does not hold them.
+  llvm::SmallVector<Type> takes(frame);
+  for (unsigned i = params; i < params + statics; ++i) {
+    mlir::BlockArgument a = start->getArgument(i);
+    takes.push_back(a.getType());
+    a.replaceAllUsesWith(dispatch->addArgument(a.getType(), a.getLoc()));
+  }
   start->eraseArguments(0, start->getNumArguments());
 
   IntType state = stateType(ctx);
@@ -901,9 +1019,9 @@ mlir::func::FuncOp codeOf(mlir::ModuleOp module, mlir::func::FuncOp body,
           });
   }
 
-  f.setFunctionType(mlir::FunctionType::get(ctx, frame, frame));
+  f.setFunctionType(mlir::FunctionType::get(ctx, takes, frame));
   f.setAllArgAttrs(llvm::SmallVector<mlir::DictionaryAttr>(
-      frame.size(), mlir::DictionaryAttr::get(ctx)));
+      takes.size(), mlir::DictionaryAttr::get(ctx)));
   f.setAllResultAttrs(llvm::SmallVector<mlir::DictionaryAttr>(
       frame.size(), mlir::DictionaryAttr::get(ctx)));
   f.setSymName(name);
@@ -948,17 +1066,22 @@ mlir::LogicalResult splitGenerators(mlir::ModuleOp module) {
   llvm::DenseMap<mlir::StringAttr, mlir::func::FuncOp> codes;
   llvm::SetVector<Operation *> bodies;
   llvm::SmallVector<mlir::Attribute> debug;
-  for (GeneratorOp op : ops) {
+  // A body may start others, as a task that spawns tasks does, so the code
+  // made from it is walked too.
+  for (size_t next = 0; next < ops.size(); ++next) {
+    GeneratorOp op = ops[next];
     auto body = symbols.lookup<mlir::func::FuncOp>(op.getBody());
     if (!body)
       return op.emitError("no body for this generator");
     bodies.insert(body);
     llvm::SmallVector<Type> frame(op->getResultTypes());
     mlir::func::FuncOp &code = codes[op.getBodyAttr()];
-    if (!code)
+    if (!code) {
       code = codeOf(module, body, frame, codeName(op.getBody()), op, debug);
-    if (!code)
-      return mlir::failure();
+      if (!code)
+        return mlir::failure();
+      code.walk([&](GeneratorOp inner) { ops.push_back(inner); });
+    }
     OpBuilder b(op);
     llvm::SmallVector<Value> args(op.getArgs());
     if (op.getStart()) {
@@ -966,7 +1089,10 @@ mlir::LogicalResult splitGenerators(mlir::ModuleOp module) {
       // else yet.
       args.clear();
       Location loc = op.getLoc();
-      size_t params = op.getArgs().size();
+      // The statics' buffers are not the frame's: each step is given them.
+      size_t params = body->hasAttr(kMaySuspend)
+                          ? body.getNumArguments() - staticsOf(body)
+                          : op.getArgs().size();
       size_t items = itemsOf(body);
       args.push_back(make<ConstantOp>(
           b, loc, frame[0],
