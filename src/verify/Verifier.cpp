@@ -767,6 +767,14 @@ public:
     mlir::Block &entry = fn_.getBody().front();
     Demand pre;
     pre.call = true;
+    // What the parameters' types say, which the goals of the body assume too.
+    const size_t before = facts_.size();
+    auto typed = [&] {
+      for (mlir::smt::AssertOp a : solverBlock_->getOps<mlir::smt::AssertOp>())
+        if (llvm::is_contained(llvm::ArrayRef(facts_).drop_front(before),
+                               a.getInput()))
+          a->setAttr("pia.axiom", b_.getStringAttr("typed"));
+    };
     for (unsigned i = 0; i < entry.getNumArguments(); ++i) {
       mlir::BlockArgument a = entry.getArgument(i);
       declareParam(a, i);
@@ -781,6 +789,7 @@ public:
         pre.values[a] = term(a);
       }
     }
+    typed();
     auto state = [&](Value p, llvm::StringRef what) {
       assertTerm(p)->setAttr("pia.axiom", b_.getStringAttr(what));
     };
@@ -12580,7 +12589,12 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
           work.emplace_back(c.getCallee().str(), w);
       });
   }
-  for (const auto &key : meant) {
+  // A function's own goals assume its contract.
+  for (const auto &[name, width] : terms.widths)
+    called.emplace(name, width);
+  std::set<std::pair<std::string, unsigned>> stated = meant;
+  stated.insert(called.begin(), called.end());
+  for (const auto &key : stated) {
     const std::string &name = key.first;
     const unsigned width = key.second;
     auto fn = symbols.lookup<mlir::func::FuncOp>(name);
@@ -12602,7 +12616,8 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     };
     if (called.count(key) != 0)
       add(core::Settled::Contract, "contract ");
-    add(core::Settled::Meaning, "meaning ");
+    if (meant.count(key) != 0)
+      add(core::Settled::Meaning, "meaning ");
   }
   return out;
 }

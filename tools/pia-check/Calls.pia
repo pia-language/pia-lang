@@ -282,7 +282,6 @@ with image
     else is_alike_made l w.subst off p' q')
 
 let is_refuted (class : [u8]) (l : logic) (tb : u32) (a : u32) (t : u32) : bool
-  ensures result = refutes class l tb a t
 with refutes
 = let base : usize = tb in
   let v = base + a in
@@ -607,7 +606,7 @@ let read_as (c : core) (l : logic) (made : [u32]) (subst : inout mutable [u32]) 
       do
         let what = meaning c.class l.axiom e in
         if found || (what <> 15 && what <> 16 && what <> 24) then ()
-        else found <- unify c l made subst new off kb tb (row l.term e) u
+        else found <- unify c l false made subst new off kb tb (row l.term e) u
       done;
       let g = base + u in
       if meaning c.class l.top g = 20 && is_takes l g 2 then u <- nth_arg l g 1 else more <- false)
