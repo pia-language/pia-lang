@@ -149,6 +149,18 @@ pia_library(
 )
 
 pia_library(
+    name = "sizes",
+    src = "Sizes.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":literals",
+        ":ranges",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "elements",
     src = "Elements.pia",
     target_compatible_with = PIA_TARGETS,
@@ -157,6 +169,7 @@ pia_library(
         ":core_file",
         ":entry",
         ":ranges",
+        ":sizes",
         ":terms",
     ],
 )
@@ -181,6 +194,7 @@ pia_library(
         ":calls",
         ":core_file",
         ":ranges",
+        ":sizes",
         ":steps",
         ":terms",
     ],
@@ -206,6 +220,7 @@ pia_binary(
         ":meaning",
         ":nested",
         ":ranges",
+        ":sizes",
         ":steps",
         ":terms",
         "//lib/Pia/Mem:alloc",
@@ -231,6 +246,7 @@ sh_test(
         "$(rootpath testdata/division.pia)",
         "$(rootpath testdata/names.pia)",
         "$(rootpath testdata/nested.pia)",
+        "$(rootpath testdata/sizes.pia)",
     ],
     data = [
         "testdata/calls.pia",
@@ -242,6 +258,7 @@ sh_test(
         "testdata/elements.pia",
         "testdata/meaning.pia",
         "testdata/ranges.pia",
+        "testdata/sizes.pia",
         "testdata/theory.pia",
         ":pia-check",
         "//tools/piac",

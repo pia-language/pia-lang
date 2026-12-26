@@ -44,7 +44,9 @@ the call's own terms put for the contract's constants. This file proves:
    variable there can be met, whatever is true.
    `at_most_sound` (tools/pia-check/Ranges.pia): what the facts of a goal say
    of a value's range, on its path, holds, which is how a loop keeps a value
-   in one when no goal asks for that. `filled_sound`
+   in one when no goal asks for that. `sized_sound`
+   (tools/pia-check/Sizes.pia): so does a range that a sum, a shift or a mask
+   keeps to, as Sizes.lean says. `filled_sound`
    (tools/pia-check/Elements.pia): so does what they say of the elements of a
    buffer, by what was stored there.
 10. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
@@ -1034,6 +1036,124 @@ theorem at_most_sound (S : Sem U) {le ite : Op} {Up : Term → Term → Prop}
       · have := iy hs (more hc hn)
         unfold Holds at *; simp only [eval, evals] at *
         rwa [cong _ (eval S a u) _ (eval S a y) _ rfl (not _ _ _ _ hc)]
+
+/-- `top_in` and `low_in`: what a fact says, or a part of it, on a path that
+this one goes on from. -/
+inductive Says (so no : List Term) (z : Term) : Term → Prop where
+  | self : Says so no z z
+  | left {x y} : Says so no z x → Says so no z (.app .both [x, y])
+  | right {x y} : Says so no z y → Says so no z (.app .both [x, y])
+  | on {p x} : OnWay so no p → Says so no z x → Says so no z (.app .imp [p, x])
+
+/-- `tops`: a fact or a condition that holds says that u is no greater than k,
+or one that does not hold says it, such as `u > k`. -/
+inductive Tops (Cap Uncap : Term → Term → Nat → Prop) (facts so no : List Term) (u : Term) (k : Nat) : Prop where
+  | so {t z} : t ∈ so ++ facts → Says so no z t → Cap z u k → Tops Cap Uncap facts so no u k
+  | no {q} : q ∈ no → Uncap q u k → Tops Cap Uncap facts so no u k
+
+/-- `sized`: by the facts and the path, a value is no less than 0 and no
+greater than h. `Lit` reads a literal, `Low z u` is that z says that u is no
+less than 0, and `Gives f g h k` that f makes of two that are so of g and of h,
+where it needs them, one that is so of k (Sizes.lean); `By f g n k` says it of
+a second term that is a literal. -/
+inductive Sized (ite : Op) (Lit : Term → Nat → Prop) (Low : Term → Term → Prop)
+    (Cap Uncap : Term → Term → Nat → Prop) (Gives : Op → Option Nat → Option Nat → Nat → Prop)
+    (By : Op → Nat → Nat → Nat → Prop) (facts : List Term) : List Term → List Term → Term → Nat → Prop where
+  | lit {so no u h} : Lit u h → Sized ite Lit Low Cap Uncap Gives By facts so no u h
+  | told {so no u t z k} : t ∈ so ++ facts → Says so no z t → Low z u → Tops Cap Uncap facts so no u k →
+      Sized ite Lit Low Cap Uncap Gives By facts so no u k
+  | less {so no u h k} : Sized ite Lit Low Cap Uncap Gives By facts so no u h → Tops Cap Uncap facts so no u k →
+      Sized ite Lit Low Cap Uncap Gives By facts so no u (min h k)
+  | ite {so no c x y h k} : Sized ite Lit Low Cap Uncap Gives By facts (c :: so) no x h →
+      Sized ite Lit Low Cap Uncap Gives By facts so (c :: no) y k →
+      Sized ite Lit Low Cap Uncap Gives By facts so no (.app ite [c, x, y]) (max h k)
+  | two {so no f x y h k m} : Sized ite Lit Low Cap Uncap Gives By facts so no x h →
+      Sized ite Lit Low Cap Uncap Gives By facts so no y k → Gives f (some h) (some k) m →
+      Sized ite Lit Low Cap Uncap Gives By facts so no (.app f [x, y]) m
+  | first {so no f x y h m} : Sized ite Lit Low Cap Uncap Gives By facts so no x h → Gives f (some h) none m →
+      Sized ite Lit Low Cap Uncap Gives By facts so no (.app f [x, y]) m
+  | second {so no f x y k m} : Sized ite Lit Low Cap Uncap Gives By facts so no y k → Gives f none (some k) m →
+      Sized ite Lit Low Cap Uncap Gives By facts so no (.app f [x, y]) m
+  | by_lit {so no f x y h n m} : Sized ite Lit Low Cap Uncap Gives By facts so no x h → Lit y n → By f h n m →
+      Sized ite Lit Low Cap Uncap Gives By facts so no (.app f [x, y]) m
+
+/-- Sizes.pia: `Over` is that a value is no less than 0, `Under h` that it is
+no greater than h, and `Is n` that it is n. -/
+theorem sized_sound (S : Sem U) {ite : Op} {Lit : Term → Nat → Prop} {Low : Term → Term → Prop}
+    {Cap Uncap : Term → Term → Nat → Prop} {Gives : Op → Option Nat → Option Nat → Nat → Prop}
+    {By : Op → Nat → Nat → Nat → Prop} (Over : U → Prop) (Under Is : Nat → U → Prop)
+    (yes : ∀ c x y e, S.yes (c e) → S.op ite [c, x, y] e = x e)
+    (not : ∀ c x y e, ¬ S.yes (c e) → S.op ite [c, x, y] e = y e)
+    (a : Asg U)
+    (lit : ∀ u h, Lit u h → (Over (eval S a u fun _ => default) ∧ Under h (eval S a u fun _ => default)) ∧
+      Is h (eval S a u fun _ => default))
+    (low : ∀ z u, Low z u → Holds S a z → Over (eval S a u fun _ => default))
+    (cap : ∀ z u k, Cap z u k → Holds S a z → Under k (eval S a u fun _ => default))
+    (uncap : ∀ q u k, Uncap q u k → ¬ Holds S a q → Under k (eval S a u fun _ => default))
+    (wider : ∀ h k x, Under h x → h ≤ k → Under k x)
+    (gives : ∀ f g h i j k e, Gives f i j k → (∀ n ∈ i, Over (g e) ∧ Under n (g e)) →
+      (∀ n ∈ j, Over (h e) ∧ Under n (h e)) → Over (S.op f [g, h] e) ∧ Under k (S.op f [g, h] e))
+    (byLit : ∀ f g h i n k e, By f i n k → Over (g e) ∧ Under i (g e) → Is n (h e) →
+      Over (S.op f [g, h] e) ∧ Under k (S.op f [g, h] e))
+    {facts : List Term} (hf : ∀ t ∈ facts, Holds S a t) {so no : List Term} {u : Term} {h : Nat}
+    (hz : Sized ite Lit Low Cap Uncap Gives By facts so no u h) :
+    (∀ q ∈ so, Holds S a q) → (∀ q ∈ no, ¬ Holds S a q) →
+    Over (eval S a u fun _ => default) ∧ Under h (eval S a u fun _ => default) := by
+  have more : ∀ {P : Term → Prop} {c : Term} {qs : List Term}, P c → (∀ q ∈ qs, P q) → ∀ q ∈ c :: qs, P q := by
+    intro P c qs hc hq q hm
+    rcases List.mem_cons.1 hm with rfl | hm
+    · exact hc
+    · exact hq q hm
+  have said : ∀ {so no z t}, Says so no z t → (∀ q ∈ so, Holds S a q) → (∀ q ∈ no, ¬ Holds S a q) →
+      Holds S a t → Holds S a z := by
+    intro so no z t h hs hn
+    induction h with
+    | self => exact id
+    | left _ ih => intro ht; unfold Holds at ht; simp only [eval, evals, S.both] at ht; exact ih ht.1
+    | right _ ih => intro ht; unfold Holds at ht; simp only [eval, evals, S.both] at ht; exact ih ht.2
+    | on hp _ ih =>
+        intro ht; unfold Holds at ht; simp only [eval, evals, S.imp] at ht
+        exact ih (ht (on_way_sound S a hs hn hp))
+  have all : ∀ {so : List Term}, (∀ q ∈ so, Holds S a q) → ∀ t ∈ so ++ facts, Holds S a t :=
+    fun hs t ht => (List.mem_append.1 ht).elim (hs t) (hf t)
+  have top : ∀ {so no u k}, Tops Cap Uncap facts so no u k → (∀ q ∈ so, Holds S a q) →
+      (∀ q ∈ no, ¬ Holds S a q) → Under k (eval S a u fun _ => default) := by
+    intro so no u k h hs hn
+    cases h with
+    | so ht hy hc => exact cap _ _ _ hc (said hy hs hn (all hs _ ht))
+    | no hq hc => exact uncap _ _ _ hc (hn _ hq)
+  induction hz with
+  | lit ht => intro _ _; exact (lit _ _ ht).1
+  | told ht hy hl hk => intro hs hn; exact ⟨low _ _ hl (said hy hs hn (all hs _ ht)), top hk hs hn⟩
+  | @less so no u h k _ hk ih =>
+      intro hs hn
+      refine ⟨(ih hs hn).1, ?_⟩
+      rcases Nat.le_total h k with hle | hle
+      · rw [Nat.min_eq_left hle]; exact (ih hs hn).2
+      · rw [Nat.min_eq_right hle]; exact top hk hs hn
+  | @ite so no c x y h k _ _ ix iy =>
+      intro hs hn
+      simp only [eval, evals]
+      by_cases hc : Holds S a c
+      · rw [yes _ _ _ _ hc]
+        have := ix (more hc hs) hn
+        exact ⟨this.1, wider _ _ _ this.2 (Nat.le_max_left _ _)⟩
+      · rw [not _ _ _ _ hc]
+        have := iy hs (more hc hn)
+        exact ⟨this.1, wider _ _ _ this.2 (Nat.le_max_right _ _)⟩
+  | two _ _ hg ix iy =>
+      intro hs hn
+      simp only [eval, evals]
+      exact gives _ _ _ _ _ _ _ hg (by simpa using ix hs hn) (by simpa using iy hs hn)
+  | first _ hg ix =>
+      intro hs hn; simp only [eval, evals]
+      exact gives _ _ _ _ _ _ _ hg (by simpa using ix hs hn) (by simp)
+  | second _ hg iy =>
+      intro hs hn; simp only [eval, evals]
+      exact gives _ _ _ _ _ _ _ hg (by simp) (by simpa using iy hs hn)
+  | by_lit _ ht hb ix =>
+      intro hs hn; simp only [eval, evals]
+      exact byLit _ _ _ _ _ _ _ hb (ix hs hn) (lit _ _ ht).2
 
 /-! ### What the elements of a buffer are -/
 

@@ -141,6 +141,7 @@ pia_library_folder(
         "//lib/Pia/Sys:posix",
         "//lib/Pia/Sys:process",
         "//lib/Pia/Task:cancel",
+        "//lib/Pia/Task:deque",
         "//lib/Pia/Sys:thread",
         "//lib/Pia/Task:fibre",
         "//lib/Pia/Task:queue",

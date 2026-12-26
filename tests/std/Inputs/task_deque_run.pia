@@ -1,0 +1,84 @@
+(* Pia.Task.Deque on threads: every task that the owner puts in is taken once,
+   whether by the owner or by one of three thieves. Trusted for one thing: the
+   words are only ever reached as atomic cells while threads run. *)
+module Run @trusted
+import Pia.Task.Deque.Deques { push, take, steal }
+import Pia.Sys.Thread.Threads { spawn, join }
+
+(* Marks task `x` as run. *)
+let run (seen : borrowed [atomic u8]) (x : u64) : bool
+  requires len seen = 2'000'001
+= if x > 2'000'000 then false
+  else atomic_swap relaxed seen.[x] 1 = 0
+
+(* Steals half of what the owner has, runs that, and again until all ran. *)
+let thief (q : borrowed [atomic u64]) (mine : borrowed [atomic u64]) (seen : borrowed [atomic u8]) (ran : borrowed [atomic u64]) : u64
+  requires len q = 288 && len mine = 288 && len seen = 2'000'001 && len ran = 1
+= let twice : mutable u64 = 0 in
+  let left : mutable u64 = 1'000'000'000'000 in
+  while left > 0 && atomic_load acquire ran.[0] < 2'000'000
+    decreases left
+  do
+    left <- left - 1;
+    (let _ = steal q mine in ());
+    let x : mutable u64 = take mine in
+    (if x = 0 then x <- take q);
+    if x <> 0 then
+      ((if run seen x = false then twice <- twice +| 1);
+       let _ = @wrap (atomic_add acq_rel ran.[0] 1) in ())
+  done;
+  twice
+
+let owner (q : borrowed [atomic u64]) (seen : borrowed [atomic u8]) (ran : borrowed [atomic u64]) : u64
+  requires len q = 288 && len seen = 2'000'001 && len ran = 1
+= let twice : mutable u64 = 0 in
+  for i in 0 .. 2'000'000 do
+    if push q (i + 1) = false then
+      ((if run seen (i + 1) = false then twice <- twice +| 1);
+       let _ = @wrap (atomic_add acq_rel ran.[0] 1) in ())
+    else if i % 3 = 0 then
+      (let x = take q in
+       if x <> 0 then
+         ((if run seen x = false then twice <- twice +| 1);
+          let _ = @wrap (atomic_add acq_rel ran.[0] 1) in ()))
+  done;
+  twice
+
+(* Starts two thieves, is the third after it was the owner, and is zero if
+   each task ran once. *)
+let race (q : borrowed [atomic u64]) (a : borrowed [atomic u64]) (b : borrowed [atomic u64]) (c : borrowed [atomic u64]) (seen : borrowed [atomic u8]) (ran : borrowed [atomic u64]) : u64
+  requires len q = 288 && len a = 288 && len b = 288 && len c = 288 && len seen = 2'000'001 && len ran = 1
+= match spawn (let [borrowed q, borrowed a, borrowed seen, borrowed ran] (n : u32) : u64 =>
+      if len q = 288 && len a = 288 && len seen = 2'000'001 && len ran = 1 then thief q a seen ran else 1) 0 with
+  | Err _ -> 1
+  | Ok x ->
+    match spawn (let [borrowed q, borrowed b, borrowed seen, borrowed ran] (n : u32) : u64 =>
+      if len q = 288 && len b = 288 && len seen = 2'000'001 && len ran = 1 then thief q b seen ran else 1) 0 with
+    | Err _ -> (let _ = owner q seen ran in join x)
+    | Ok y ->
+      let mine = owner q seen ran in
+      let left = thief q c seen ran in
+      let m = join y in
+      let l = join x in
+      mine +| left +| m +| l
+
+let main () : i32
+= let w0 : mutable [u64; 288] = zeros in
+  let w1 : mutable [u64; 288] = zeros in
+  let w2 : mutable [u64; 288] = zeros in
+  let w3 : mutable [u64; 288] = zeros in
+  let count : mutable [u64; 1] = zeros in
+  let marks : mutable [u8; 2000001] = zeros in
+  let q : [atomic u64] = cast w0.[..] in
+  let a : [atomic u64] = cast w1.[..] in
+  let b : [atomic u64] = cast w2.[..] in
+  let c : [atomic u64] = cast w3.[..] in
+  let ran : [atomic u64] = cast count.[..] in
+  let seen : [atomic u8] = cast marks.[..] in
+  if race q a b c seen ran <> 0 then 1
+  else
+    (let missed : mutable u64 = 0 in
+     for i in 1 .. 2000001 do
+       if atomic_load relaxed seen.[i] <> 1 then missed <- missed +| 1
+     done;
+     if missed = 0 then 0 else 2)

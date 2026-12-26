@@ -57,6 +57,13 @@ interface Ranges = sig
   (** So do the facts that end at y, or u is such a literal, or it is one of
       two values that are, by a condition. *)
   let spec past : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (lit : u32) -> (low : bool) -> (y : u32) -> (n : u32) -> bool
+  let is_on_way : (class : [u8]) -> (l : logic) -> (tb : u32) -> (w : way) -> (z : u32) -> (n : u32) -> bool
+    ensures result = on_way class l tb w z n
+    decreases n
+  let go : (w : way) -> (q : u32) -> (holds : bool) -> way
+    ensures result = into w q holds
+  let is_chosen : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> bool
+    ensures result = chosen class l tb t
   let is_past : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (u : u32) -> (lit : u32) -> (low : bool) -> (y : u32) -> (n : u32) -> bool
     ensures result ==> past class l tb xb w u lit low y n
     decreases n

@@ -19,7 +19,9 @@
 
    That a constant is in its type's range is an invariant that no goal asks
    for. It stands when the facts of those two goals say it of the values: a goal
-   may assume them, so they hold there (Ranges.pia).
+   may assume them, so they hold there (Ranges.pia), or they are worked out from
+   what those facts say, such as a count that is kept at a greatest number
+   (Sizes.pia).
 
    tests/lean/CallFacts.lean proves the rule (`loop_sound`, `leave_sound`).
    Two things about the goals are piac's word: that the one on entry reads
@@ -32,6 +34,7 @@ import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark
 import Pia.Check.Calls.Calls { work, arg_kept, term_kept, kept, fn_ok }
 import Pia.Check.Steps.Steps { covered, is_covered }
 import Pia.Check.Ranges.Ranges { way, at_most, is_at_most }
+import Pia.Check.Sizes.Sizes { tamed, is_tamed }
 
 interface Loops = sig
   let phases = type { phase : [u32]; first : [u32]; next : [u32] }
@@ -190,7 +193,8 @@ let rec spec in_range (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (t
 = takes l (tb + t) 2 &&
   (means class l.top (tb + t) = 30 &&
    turns phase to tb p (arg_of l (tb + t) 0) && turns phase to tb p (arg_of l (tb + t) 1) &&
-   at_most class l tb xb a (turned phase to tb p (arg_of l (tb + t) 0)) (turned phase to tb p (arg_of l (tb + t) 1)) y 6 ||
+   (at_most class l tb xb a (turned phase to tb p (arg_of l (tb + t) 0)) (turned phase to tb p (arg_of l (tb + t) 1)) y 6 ||
+    tamed class l tb xb a (turned phase to tb p (arg_of l (tb + t) 0)) (turned phase to tb p (arg_of l (tb + t) 1)) y) ||
    n <> 0 && means class l.top (tb + t) = 18 &&
    in_range class l phase to tb xb p a (arg_of l (tb + t) 0) y (n - 1) &&
    in_range class l phase to tb xb p a (arg_of l (tb + t) 1) y (n - 1))
@@ -412,8 +416,11 @@ with in_range
     let u = nth_arg l at 0 in
     let v = nth_arg l at 1 in
     if k = 30 then
-      does_turn phase to tb p u && does_turn phase to tb p v &&
-      is_at_most class l tb xb a (the_turned phase to tb p u) (the_turned phase to tb p v) y 6
+      if does_turn phase to tb p u = false || does_turn phase to tb p v = false then false
+      else (
+        let g = the_turned phase to tb p u in
+        let h = the_turned phase to tb p v in
+        is_at_most class l tb xb a g h y 6 || is_tamed class l tb xb a g h y)
     else if n = 0 then false
     else is_in_range class l phase to tb xb p a u y (n - 1) && is_in_range class l phase to tb xb p a v y (n - 1))
 
