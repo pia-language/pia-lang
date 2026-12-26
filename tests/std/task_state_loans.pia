@@ -1,0 +1,51 @@
+(* A function that waits borrows no module state: whoever runs while it is
+   stopped may change it, however the caller came by the slice (#75, #78).
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Task.Tasks { pause, run, spawn, join, task }
+let hold = type { slot : [u8] }
+let held : mutable hold = { slot = [] }
+let first_of (xs : borrowed [u8]) : u8 @suspends
+= wait pause; if len xs > 0 then xs.[0] else 0
+let waits () : u8 @suspends = wait (first_of held.slot)
+let runs () : u8 = run (first_of held.slot)
+let spawns () : u8 @suspends
+= match spawn (first_of held.slot) with
+  | Err f -> run f
+  | Ok h -> wait (join h)
+let by_local () : u8 @suspends
+= let s = held.slot in
+  match spawn (first_of s) with
+  | Err f -> run f
+  | Ok h -> wait (join h)
+let whole (h : borrowed hold) : u8 @suspends = wait pause; if len h.slot > 0 then h.slot.[0] else 0
+let by_record () : u8 @suspends = wait (whole held)
+let by_match () : u8 @suspends
+= match held with
+  | { slot } -> wait (first_of slot)
+let by_part () : u8 @suspends
+= if len held.slot > 2 then wait (first_of held.slot.[0 .. 1]) else 0
+let by_copy () : u8 @suspends
+= let c = held in wait (first_of c.slot)
+
+(*
+// CHECK: task_state_loans.pia:20:46: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK: task_state_loans.pia:21:34: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK: task_state_loans.pia:23:25: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK: task_state_loans.pia:28:25: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK: task_state_loans.pia:32:47: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK: task_state_loans.pia:35:32: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK: task_state_loans.pia:37:44: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK: task_state_loans.pia:39:34: error: a function that waits cannot borrow module state: others may change it while the function is stopped; pass it a copy, or let it read the state itself after each 'wait'
+// CHECK-NOT: error:
+*)

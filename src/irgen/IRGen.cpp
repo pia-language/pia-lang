@@ -1474,8 +1474,7 @@ class Gen {
     for (const auto &scope : scopes_)
       for (const auto &[name, x] : scope) {
         if (!x || x->isParam || x->spec || !x->value || !x->type ||
-            moved_.count(x) ||
-            (holdsBuffer(x->type) && !mlir::isa<ArrayType>(x->type)))
+            moved_.count(x))
           continue;
         std::string shown = debugShown(name);
         if (shown.empty())
@@ -2219,13 +2218,63 @@ class Gen {
   // the instances its function reaches (#1841).
   static bool isStateEntry(const Node &item) {
     return item.flags.find("state_entry:") != std::string::npos ||
-           hasFlag(item, "reference_entry");
+           hasFlag(item, "reference_entry") || stepsTask(item);
   }
+  // The function that steps a task's frame. The task runs where its caller
+  // cannot say what it does to a static, and is stopped while others change
+  // it, so the step binds the statics the task's code takes (#78).
+  static bool stepsTask(const Node &item) { return hasFlag(item, "task_next"); }
   // What a REPL session enters itself: an expression, or a state's initial
   // value. It binds the statics it reaches, as an entry wrapper does, and
   // takes the states, which are the session's.
   static bool isSessionEntry(const Node &item) {
     return item.flags.find("session_entry") != std::string::npos;
+  }
+
+  // Records what the applied types in `t` were made from, for typeNow.
+  void noteApplied(Type t) {
+    if (!options_.collect || !t)
+      return;
+    while (true) {
+      if (auto s = mlir::dyn_cast<SliceType>(t))
+        t = s.getElementType();
+      else if (auto a = mlir::dyn_cast<ArrayType>(t))
+        t = a.getElementType();
+      else
+        break;
+    }
+    const sema::Instance *inst = types_.instanceOf(t);
+    if (!inst || !options_.collect->applied
+                      .try_emplace(t.getAsOpaquePointer(),
+                                   Options::StaticFootprints::Applied{
+                                       inst->generic, inst->args})
+                      .second)
+      return;
+    for (Type a : inst->args)
+      noteApplied(a);
+  }
+
+  // `t`, a type of the run that found the footprints, as this run has it. A
+  // type parameter's stand-in, a record with no fields, is the same in both.
+  Type typeNow(Type t) {
+    if (!t || !options_.footprints)
+      return t;
+    if (auto s = mlir::dyn_cast<SliceType>(t))
+      return SliceType::get(&ctx_, typeNow(s.getElementType()));
+    if (auto a = mlir::dyn_cast<ArrayType>(t))
+      return ArrayType::get(&ctx_, a.getLength(), typeNow(a.getElementType()));
+    const auto &applied = options_.footprints->applied;
+    if (auto it = applied.find(t.getAsOpaquePointer()); it != applied.end()) {
+      llvm::SmallVector<Type> args;
+      for (Type a : it->second.args)
+        args.push_back(typeNow(a));
+      Type now = types_.instantiate(it->second.generic, args, {});
+      return now ? now : t;
+    }
+    if (auto r = mlir::dyn_cast<RecordType>(t); r && !r.getFieldTypes().empty())
+      if (Type now = types_.named(r.getName().str()))
+        return now;
+    return t;
   }
 
   // Each static ref in `n` becomes the name of its instance's buffer, its
@@ -2245,6 +2294,7 @@ class Gen {
                        "not one"));
           return false;
         }
+        noteApplied(t);
         inst.args.push_back(t);
       }
       std::string key = staticKey(inst);
@@ -2418,7 +2468,7 @@ class Gen {
   Type instanceType(const sema::StaticFamily &f, const StaticInstance &inst) {
     std::map<std::string, Type> scope;
     for (size_t i = 0; i < f.params.size() && i < inst.args.size(); ++i)
-      scope[f.params[i]] = inst.args[i];
+      scope[f.params[i]] = typeNow(inst.args[i]);
     auto saved = types_.replaceTypeScopes({});
     types_.pushTypeScope(scope);
     syntax::NodePtr annot = syntax::makeNode(NodeKind::Annot, f.loc);
@@ -2668,7 +2718,8 @@ class Gen {
   }
 
   static bool saysReenters(const Node *item) {
-    return resultAttr(item, "reenters") != nullptr;
+    return resultAttr(item, "reenters") != nullptr ||
+           (item && (stepsTask(*item) || hasFlag(*item, kSuspends)));
   }
 
   // The function being made runs code nobody can name.
@@ -2858,6 +2909,7 @@ class Gen {
       ~TrustScope() { t = saved; }
     } trustScope{trusted_, trusted_};
     if (hasFlag(item, "box_trusted")) trusted_ = true;
+    llvm::SaveAndRestore<const Node *> itemNow(itemNow_, &item);
     Location l = loc(item);
     // An instance's body sees its type parameters as their arguments.
     struct TypeScope {
@@ -2991,9 +3043,11 @@ class Gen {
       fn->setAttr("pia.reference", b_.getUnitAttr());
     if (auto e = exports_.find(sig.name); e != exports_.end()) {
       // Its callers pass only what its interface shows, so the state it
-      // reaches is bound by a wrapper (sema/State.cpp), or not at all.
-      if (llvm::any_of(sig.params,
-                       [](const sema::Param &p) { return p.isStatic; }))
+      // reaches is bound by a wrapper (sema/State.cpp), or not at all. One
+      // that suspends is exported with its code, which its callers inline.
+      if (!suspends && llvm::any_of(sig.params, [](const sema::Param &p) {
+            return p.isStatic;
+          }))
         fail(item, cat("'", sig.source(),
                        "' reaches a static that no wrapper "
                        "binds for its callers; this is a bug in piac"));
@@ -3023,6 +3077,8 @@ class Gen {
         fn.setArgAttr(i, PiaDialect::getSpecStateAttrName(), b_.getUnitAttr());
       if (auto marks = oneAddresses(sig.params[i].type))
         fn.setArgAttr(i, PiaDialect::getOneAddressAttrName(), marks);
+      if (sig.params[i].isStatic)
+        fn.setArgAttr(i, "pia.static", b_.getUnitAttr());
     }
     markApart(fn, sig);
     if (sig.result && !isUnit(sig.result))
@@ -3129,6 +3185,8 @@ class Gen {
         b->selfLoan->selfLent = true;
         b->selfLoan->selfOwned =
             writes(p) || sema::hasModifier(p.modifiers, "moved");
+        if (const sema::ModuleState *ms = options_.moduleState)
+          b->selfLoan->ofState = ms->states.count(p.name) != 0;
         markSlicesLent(p.type);
       } else if (mlir::isa_and_nonnull<SliceType>(p.type) && !p.spec) {
         // One the function may write: an `if` that chooses between two such
@@ -9172,7 +9230,7 @@ class Gen {
           binds.push_back({core.text, sub, subType, core.loc, core.flags, ft});
           continue;
         }
-        if (!rt.isLentField(*i) && isLinear(ft)) {
+        if (!rt.isLentField(*i) && !rt.isSpecField(*i) && isLinear(ft)) {
           fail(*f, cat("'_' drops ", which(f->text),
                        ", which is @linear; bind it and consume it"));
           return false;
@@ -9204,7 +9262,8 @@ class Gen {
       std::string name = field.getValue().str();
       if (seen.count(name))
         continue;
-      if (!rt.isLentField(j) && isLinear(rt.getFieldTypes()[j])) {
+      if (!rt.isLentField(j) && !rt.isSpecField(j) &&
+          isLinear(rt.getFieldTypes()[j])) {
         fail(*pat, cat("this pattern drops ", which(name),
                        ", which is @linear; bind it and consume it"));
         return false;
@@ -12582,6 +12641,8 @@ class Gen {
         }
       }
     }
+    if (out && !checkTaskLoans(n, sig, args))
+      return std::nullopt;
     // Recorded even when empty: a call's result borrows only what its
     // result type says.
     if (out) lent_[&n] = std::move(lenders);
@@ -13617,10 +13678,12 @@ class Gen {
   // The symbol a top-level function passed as `arrow` is called by: its
   // own, or, when the arrow has a contract, a wrapper's that has it, so
   // the function's contract is checked against the arrow's.
-  std::optional<std::string> functionArgument(const Node &name,
+  std::optional<std::string> functionArgument(const Node &value,
                                               const Arrow &arrow,
                                               const std::string &what,
                                               bool reference = false) {
+    const bool given = value.kind == NodeKind::Instantiate;
+    const Node &name = given ? *value.kids[0] : value;
     std::vector<sema::FuncSig *> set = overloadSet(name.text);
     if (set.size() != 1) {
       fail(name, cat("'", name.text,
@@ -13628,16 +13691,25 @@ class Gen {
                      "set as a function comes later (ADR 0044, step 2)"));
       return std::nullopt;
     }
-    const sema::FuncSig &f = *set[0];
-    if (refuseStateValue(name, f))
+    if (refuseStateValue(name, *set[0]))
       return std::nullopt;
-    if (f.isGeneric()) {
+    if (set[0]->isGeneric() && !given) {
       fail(name, cat("'", name.text,
-                     "' is generic, and passing a generic "
-                     "function comes later (ADR 0044, step 4); pass a lambda "
-                     "that calls it"));
+                     "' is generic, and only an instance of it is a function: "
+                     "name its type arguments, as in '",
+                     name.text, "<u32>', or pass a lambda that calls it"));
       return std::nullopt;
     }
+    if (!set[0]->isGeneric() && given) {
+      fail(value, cat("'", name.text,
+                      "' is not generic, so it takes no type arguments"));
+      return std::nullopt;
+    }
+    const sema::FuncSig *instance =
+        given ? namedInstance(value, *set[0]) : nullptr;
+    if (given && !instance)
+      return std::nullopt;
+    const sema::FuncSig &f = given ? *instance : *set[0];
     // A reference is called as its arrow says, with no buffers after the
     // arguments, so it may not reach a static either.
     ensureStaticParams(f);
@@ -13652,9 +13724,13 @@ class Gen {
                      " takes ", plural(arrow.domains.size(), "argument")));
       return std::nullopt;
     }
+    // An instance is called by its symbol, as any function is by its name.
+    if (given && !overloads_.count(f.name))
+      addOverload(f.name, f.name);
     if (!reference && (!arrow.contracts || arrow.contracts->kids.empty()))
       return f.name;
-    std::string symbol = cat(f.name, "@", placeOf(name));
+    std::string symbol =
+        cat(given ? "reference to " : "", f.name, "@", placeOf(name));
     if (sigs_.count(symbol)) return symbol;
     if (reference)
       references_.insert(symbol);
@@ -13670,16 +13746,29 @@ class Gen {
     auto item = syntax::makeNode(NodeKind::LetItem, at, symbol);
     Node *params = item->add(syntax::makeNode(NodeKind::Params, at));
     auto call = syntax::makeNode(NodeKind::Apply, at);
-    call->add(syntax::makeNode(NodeKind::Name, at, f.source()));
+    call->add(
+        syntax::makeNode(NodeKind::Name, at, given ? f.name : f.source()));
+    // An instance's types are written with its generic's type parameters,
+    // which the wrapper binds under names no contract of the arrow has.
+    auto typeOf = [&](const Node &annot) {
+      NodePtr copy = syntax::clone(annot);
+      syntax::preorder(*copy, [&](Node &n) {
+        if ((n.kind == NodeKind::TypeName || n.kind == NodeKind::Name) &&
+            f.typeArgs.count(n.text))
+          n.text = cat("pia$", n.text);
+        return true;
+      });
+      return copy;
+    };
     for (size_t i = 0; i < arrow.domains.size(); ++i) {
       std::string pname = arrow.domains[i]->text.empty()
                               ? f.params[i].name
                               : arrow.domains[i]->text;
       Node *p = params->add(syntax::makeNode(NodeKind::Param, at, pname));
-      p->add(syntax::clone(*fParams[i]->kids[0]));
+      p->add(typeOf(*fParams[i]->kids[0]));
       call->add(syntax::makeNode(NodeKind::Name, at, pname));
     }
-    item->add(retAnnotNode(syntax::clone(*fRet), at));
+    item->add(retAnnotNode(typeOf(*fRet), at));
     Node *cs = item->add(syntax::makeNode(NodeKind::Contracts, at));
     arrowContracts(arrow, NodeKind::Requires, {}, *cs);
     arrowContracts(arrow, NodeKind::Ensures, {}, *cs, at);
@@ -13687,6 +13776,8 @@ class Gen {
     sema::FuncSig sig;
     sig.name = symbol;
     sig.item = item.get();
+    for (const auto &[t, type] : f.typeArgs)
+      sig.typeArgs[cat("pia$", t)] = type;
     synthesized_.push_back(std::move(item));
     if (!sema::resolveSignature(sig, types_, diags_)) return std::nullopt;
     sigs_.emplace(symbol, std::move(sig));
@@ -13694,6 +13785,39 @@ class Gen {
     pendingInstances_.push_back(symbol);
     wrappers_.insert(symbol);
     return symbol;
+  }
+
+  // Whether `n` names a top-level function, or an instance of a generic
+  // one, `f<u32>`, as a value.
+  bool namesFunction(const Node &n) {
+    const Node &f = n.kind == NodeKind::Instantiate ? *n.kids[0] : n;
+    return f.kind == NodeKind::Name && f.flags.empty() && !lookup(f.text) &&
+           !overloadSet(f.text).empty();
+  }
+
+  // The instance `f<u32>` that `n` names as a value. Null after an error.
+  const sema::FuncSig *namedInstance(const Node &n,
+                                     const sema::FuncSig &generic) {
+    std::map<std::string, Type> bound;
+    std::map<std::string, std::string> named;
+    if (!bindTypeArgs(generic, &n, bound, &named))
+      return nullptr;
+    deduceFromConstraints(generic, bound);
+    for (const std::string &t : generic.typeParams)
+      if (!bound.count(t)) {
+        fail(n, cat("cannot tell what '", t, "' is in this instance of '",
+                    generic.name,
+                    "'; a function given as a value names all "
+                    "its type arguments"));
+        return nullptr;
+      }
+    Choice choice;
+    if (std::optional<std::string> why =
+            constraintsUnmet(generic, bound, named, &choice)) {
+      fail(n, *why);
+      return nullptr;
+    }
+    return genericInstance(generic, bound, choice);
   }
 
   // The `apply` that makes a value of type `t` a function object of
@@ -14447,8 +14571,7 @@ class Gen {
         }
         symbol = liftLambda(a, &arrow, hof.typeParams, what, nullptr, &bound);
         lambdaGiven.insert(p.text);
-      } else if (a.kind == NodeKind::Name && a.flags.empty() &&
-                 !overloadSet(a.text).empty()) {
+      } else if (namesFunction(a)) {
         symbol = functionArgument(a, arrow, what);
         // A lambda passed on by the specialisation it was given to: only
         // the parameter reaches it, as when it was given.
@@ -14470,8 +14593,9 @@ class Gen {
       symbols.push_back(*symbol);
       rename[p.text] = *symbol;
       counted[p.text] = *symbol;
-      if (a.kind == NodeKind::Name)
-        if (std::vector<sema::FuncSig *> set = overloadSet(a.text);
+      if (namesFunction(a))
+        if (std::vector<sema::FuncSig *> set = overloadSet(
+                a.kind == NodeKind::Instantiate ? a.kids[0]->text : a.text);
             set.size() == 1)
           counted[p.text] = set[0]->source();
     }
@@ -19725,6 +19849,11 @@ class Gen {
     // clause on the function itself does (#1202).
     if (contract_)
       call->setAttr("pia.in_contract", b_.getUnitAttr());
+    // What it is lent stays lent to a task that runs beside this function.
+    else if (llvm::any_of(results, [&](Type t) {
+               return isConcurrent(t) && !isTaskFrame(t);
+             }))
+      call->setAttr("pia.lends_on", b_.getUnitAttr());
     if (llvm::StringRef(n.flags).contains(kWaitedCall)) {
       call->setAttr("pia.waited", b_.getUnitAttr());
       mlir::OpBuilder::InsertionGuard guard(b_);
@@ -21730,8 +21859,12 @@ class Gen {
       if (sema::isGenericTypeItem(*item)) {
         const Node &tv = *item->kids[3]->kids.back();
         if (tv.kids.size() >= 2)
-          for (const syntax::NodePtr &a : tv.kids[1]->kids)
-            if (a->text == "linear") linearGenerics_.insert(item->text);
+          for (const syntax::NodePtr &a : tv.kids[1]->kids) {
+            if (a->text == "linear")
+              linearGenerics_.insert(item->text);
+            if (a->text == "concurrent")
+              concurrentGenerics_.insert(item->text);
+          }
         continue;
       }
       if (!sema::isTypeItem(*item)) continue;
@@ -21741,7 +21874,34 @@ class Gen {
         if (a->text == "linear")
           if (Type t = types_.named(item->text))
             linear_.insert(t.getAsOpaquePointer());
+      for (const syntax::NodePtr &a : tv.kids[1]->kids)
+        if (a->text == "concurrent")
+          if (Type t = types_.named(item->text))
+            concurrent_.insert(t.getAsOpaquePointer());
     }
+  }
+
+  // Whether a `t` is, or holds, a value of a type marked `@concurrent`: code
+  // that reads what it borrows runs beside whoever holds it, so nobody writes
+  // that until the value is consumed (#75).
+  bool isConcurrent(Type t, unsigned depth = 0) {
+    if (!t || depth > 8 || (concurrent_.empty() && concurrentGenerics_.empty()))
+      return false;
+    if (concurrent_.count(t.getAsOpaquePointer()))
+      return true;
+    if (Type e = elementType(t))
+      return isConcurrent(e, depth + 1);
+    auto rt = mlir::dyn_cast<RecordType>(t);
+    if (!rt)
+      return false;
+    llvm::StringRef name = rt.getName();
+    if (size_t lt = name.find('<'); lt != llvm::StringRef::npos)
+      if (concurrentGenerics_.count(name.substr(0, lt).str()))
+        return true;
+    for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+      if (!rt.isSpecField(i) && isConcurrent(f, depth + 1))
+        return true;
+    return false;
   }
 
   // --- `@sealed` (#638) --------------------------------------------------
@@ -22635,13 +22795,7 @@ class Gen {
     return std::nullopt;
   }
 
-  static std::string usesState(llvm::StringRef name, llvm::StringRef state,
-                               bool task) {
-    if (task)
-      return cat("'", name.split('(').first.str(),
-                 "' cannot be run as a task: it uses the module state '",
-                 state.str(),
-                 "', which other tasks may change between its steps");
+  static std::string usesState(llvm::StringRef name, llvm::StringRef state) {
     return cat("the generator '", name.str(), "' reads module state, '",
                state.str(),
                "', which may change between its steps; read what it needs "
@@ -22673,14 +22827,29 @@ class Gen {
         return std::nullopt;
       runs = inst->name;
     }
+    if (stepsTask(item)) {
+      noteReenters();
+      if (options_.collect && !costSymbol_.empty()) {
+        options_.collect->calls[costSymbol_].insert(runs);
+        options_.collect->binds.insert(costSymbol_);
+      }
+      // The task's code takes its statics after its parameters, which the
+      // frame has.
+      if (auto s = sigs_.find(runs); s != sigs_.end()) {
+        ensureStaticParams(s->second);
+        for (const sema::Param &p : s->second.params)
+          if (p.isStatic)
+            if (BindingPtr b = lookup(p.name))
+              args.push_back(b->value);
+      }
+    }
     // A static of a generic type is known to be used only once its instances
     // are (ADR 0120); frameable refuses a state that a name shows.
-    if (options_.footprints)
+    if (options_.footprints && !task)
       if (auto f = options_.footprints->footprint.find(runs);
           f != options_.footprints->footprint.end() && !f->second.empty()) {
         if (start)
-          fail(item, usesState(task ? runs : item.text,
-                               f->second.begin()->first, task));
+          fail(item, usesState(item.text, f->second.begin()->first));
         return std::nullopt;
       }
     auto op = create<GeneratorOp>(
@@ -22885,8 +23054,10 @@ class Gen {
   R genUnsafe(const Node &n, Type expected) {
     if (n.kids.size() < 2 || n.kids[1]->kind != NodeKind::Name)
       return fail(n, "'unsafe' marks one call, as in 'unsafe f x'");
+    // Code from another module does not see this one's own `view`.
+    const bool elsewhere = !adlModule_.empty() && adlModule_ != moduleName_;
     if (n.kids[1]->text == "view" && n.kids[1]->flags.empty() &&
-        !lookup("view") && overloadSet("view").empty())
+        !lookup("view") && (elsewhere || overloadSet("view").empty()))
       return genView(n, expected);
     if (n.kids[1]->text == "loan" && n.kids[1]->flags.empty() &&
         !lookup("loan") && overloadSet("loan").empty())
@@ -22910,16 +23081,28 @@ class Gen {
   // `unsafe view addr n`: the n elements at the address addr, such as the
   // pages a foreign `mmap` returned. The caller vouches that the memory is
   // there and overlaps no other buffer; the view may be written, and it
-  // borrows nothing, since the foreign code that made it owns it.
+  // borrows nothing, since the foreign code that made it owns it. Elements
+  // of a type with a layout in bytes, such as a record, are read as they
+  // are, where a `cast` fills them: the caller vouches that they were
+  // written as that type.
   R genView(const Node &n, Type expected) {
     if (n.kids.size() != 4)
       return fail(n, "'unsafe view' takes an address and a length, as in "
                      "'unsafe view addr n'");
     auto sl = mlir::dyn_cast_or_null<SliceType>(expected);
-    if (!sl || !mlir::isa<IntType>(sl.getElementType()))
-      return fail(n, "'unsafe view' needs its slice type from the context, "
-                     "a slice of integers, as in 'let mem : [u8] = unsafe "
-                     "view addr n'");
+    // In a proof over sorts, a stand-in's size is not known, and each
+    // instance checks its own (genCast).
+    bool sized =
+        sl && (rawBytes(sl.getElementType()) != 0 ||
+               (checking_ && (standIns_.contains(sl.getElementType()) ||
+                              mentionsStandIn(sl.getElementType()))));
+    if (!sized)
+      return fail(
+          n, cat("'unsafe view' needs its slice type from the "
+                 "context, a slice of elements with a layout in "
+                 "bytes, as in 'let mem : [u8] = unsafe view addr n'",
+                 (sl ? cat("; ", typeName(sl.getElementType()), " has none")
+                     : std::string())));
     R addr = genExpr(*n.kids[2], types_.usize());
     if (!addr) return addr;
     addr = coerce(*addr, types_.usize(), *n.kids[2]);
@@ -22928,6 +23111,8 @@ class Gen {
     if (!len) return std::nullopt;
     auto op = create<ViewOp>(loc(n), sl, addr->value, *len);
     op->setAttr("pia.unsafe", b_.getUnitAttr());
+    if (!mlir::isa<IntType>(sl.getElementType()))
+      op->setAttr("pia.raw", b_.getUnitAttr());
     writable_.insert(&n);
     return TV{op.getResult(), sl};
   }
@@ -23010,7 +23195,11 @@ class Gen {
   // (ScalarizeRecords' view lowering), and fills every element: an empty
   // slice and the integers' defaults, so a buffer of leases from the heap
   // starts owning nothing.
-  uint64_t recordBytes(Type t) {
+  //
+  // `raw` is for an `unsafe view`, which fills nothing: a record there may
+  // hold function references too, an address each, which a cast could only
+  // make from nothing.
+  uint64_t recordBytes(Type t, bool raw = false) {
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
     if (!rt || rt.getFieldTypes().empty())
       return 0;
@@ -23032,7 +23221,7 @@ class Gen {
       // is not recursive is a record of its tag and payloads): codegen
       // lays out its leaves as the outer record's (ScalarizeRecords).
       if (mlir::isa<RecordType>(f)) {
-        uint64_t b = recordBytes(f);
+        uint64_t b = recordBytes(f, raw);
         if (b == 0)
           return 0;
         total += b;
@@ -23048,12 +23237,19 @@ class Gen {
         total += b * a.getLength();
         continue;
       }
-      uint64_t b = scalarBytes(f);
+      uint64_t b = raw && mlir::isa<mlir::FunctionType>(f) ? 8 : scalarBytes(f);
       if (b == 0)
         return 0;
       total += b;
     }
     return total;
+  }
+
+  // The bytes an element of `t` takes in an `unsafe view`.
+  uint64_t rawBytes(Type t) {
+    if (uint64_t n = recordBytes(t, /*raw=*/true))
+      return n;
+    return elementBytes(t);
   }
 
   // The bytes a slice field takes in a buffer of records: its address and
@@ -24005,6 +24201,34 @@ class Gen {
       b->regionOf = of;
     }
     return b;
+  }
+
+  // A function that waits is proved as if nobody writes what it borrows until
+  // it ends. Whoever runs while it is stopped may write module state, so it
+  // borrows none (#75).
+  template <typename Args>
+  bool checkTaskLoans(const Node &n, const sema::FuncSig &sig,
+                      const Args &args) {
+    if (contract_ || ghost_ ||
+        !(llvm::StringRef(n.flags).contains(kWaitedCall) ||
+          (sig.item && hasFlag(*sig.item, "task_start"))))
+      return true;
+    for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
+      const sema::Param &p = sig.params[i];
+      if (p.spec || p.isStatic || isConcurrent(p.type) || !holdsSlices(p.type))
+        continue;
+      BindingPtr root = rootOf(*args[i]);
+      if ((root && root->state) ||
+          llvm::any_of(lendersBehind(lendersOf(*args[i])),
+                       [](const BindingPtr &x) { return x->ofState; })) {
+        fail(*args[i],
+             "a function that waits cannot borrow module state: others may "
+             "change it while the function is stopped; pass it a copy, or let "
+             "it read the state itself after each 'wait'");
+        return false;
+      }
+    }
+    return true;
   }
 
   // Whether a value of type `t` holds a field that borrows from a region,
@@ -25490,6 +25714,15 @@ class Gen {
             continue;
           seen.insert(x.get());
           work.push_back({x, from.any || !lent, from.held || !lent});
+          // A task borrows nothing of a state (checkTaskLoans): only the slot
+          // it lies in may be from one.
+          if (!internalName(name) && !moved_.count(x) && itemNow_ &&
+              !lender->state && !lender->ofState && isConcurrent(x->type))
+            failAt(*itemNow_, l,
+                   cat("'", lender->name, "' is lent to '", x->name,
+                       "', so nobody writes it until '", x->name,
+                       "' is consumed: a task that reads it runs beside "
+                       "this one"));
           if (!lent || (rebound && rebound->count(x.get())) ||
               (castsOnly && !castSource(bufferOf(x->value))))
             continue;
@@ -26582,6 +26815,11 @@ class Gen {
     llvm::StringRef f = rt.getName().split('<').first;
     return f.consume_back("'gen") &&
            !overloadSet(cat(f.str(), "'next")).empty();
+  }
+  // The frame of a function run as a task, which runs only when resumed.
+  static bool isTaskFrame(Type t) {
+    auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+    return rt && rt.getName().ends_with("'frame");
   }
   // Whether `s` returns a frame. A generic generator has no result type
   // until it is instantiated.
@@ -32266,8 +32504,7 @@ class Gen {
       return std::nullopt;
     Arrow arrow = arrowOf(*annot.kids[1]);
     std::optional<std::string> symbol;
-    if (value.kind == NodeKind::Name && !lookup(value.text) &&
-        !overloadSet(value.text).empty()) {
+    if (namesFunction(value)) {
       symbol = functionArgument(value, arrow, cat("'", n.text, "'"),
                                 /*reference=*/true);
     } else if (value.kind == NodeKind::Name && lookup(value.text)) {
@@ -32384,8 +32621,7 @@ class Gen {
   // the address of `value`, a top-level function checked against `arrow`.
   R referenceValue(const Node &value, const Arrow &arrow, mlir::FunctionType ft,
                    const std::string &what) {
-    if (value.kind != NodeKind::Name || !value.flags.empty() ||
-        overloadSet(value.text).empty() || lookup(value.text)) {
+    if (!namesFunction(value)) {
       if (value.kind == NodeKind::Name && lookup(value.text))
         return fail(value, cat("'", value.text,
                                "' is a local; a mutable "
@@ -32451,8 +32687,7 @@ class Gen {
         return v;
       return fail(value, takes);
     }
-    if (value.kind != NodeKind::Name || !value.flags.empty() ||
-        lookup(value.text) || overloadSet(value.text).empty())
+    if (!namesFunction(value))
       return fail(value, (value.kind == NodeKind::Name && lookup(value.text)
                               ? cat("'", value.text, "' is a local; ")
                               : std::string()) +
@@ -32913,8 +33148,7 @@ class Gen {
         closureValue = c->value;
         refs = c->refs;
       }
-    } else if (fn->kind == NodeKind::Name && fn->flags.empty() &&
-               !overloadSet(fn->text).empty()) {
+    } else if (namesFunction(*fn)) {
       target = functionArgument(*fn, arrow, what);
     } else {
       return fail(a, cat(what, " is a borrowed function reference: pass a "
@@ -33770,8 +34004,12 @@ class Gen {
         return true;
     return false;
   }
+  const Node *itemNow_ = nullptr;  // the function being made
   std::set<const void *> linear_;  // the `@linear` types
   std::set<std::string> linearGenerics_;  // generic types marked `@linear`
+  // The same for `@concurrent`.
+  std::set<const void *> concurrent_;
+  std::set<std::string> concurrentGenerics_;
   std::map<std::string, Sealed> sealed_;  // types marked `@sealed`, by name
   Type dropping_;                  // the type a `drop` being generated takes
   const Node *unsafeAt_ = nullptr; // the call an `unsafe` marks
@@ -34046,6 +34284,10 @@ void Options::StaticFootprints::close() {
       for (const std::string &c : callees) {
         if (c == f)
           continue;
+        if (reenters.count(c))
+          changed |= reenters.insert(f).second;
+        if (binds.count(c))
+          continue;
         if (auto it = footprint.find(c); it != footprint.end()) {
           std::map<std::string, Instance> add = it->second;
           for (auto &[k, i] : add)
@@ -34058,8 +34300,6 @@ void Options::StaticFootprints::close() {
             if (!holds(k))
               changed |= writes[f].insert(k).second;
         }
-        if (reenters.count(c))
-          changed |= reenters.insert(f).second;
         if (auto it = changes.find(c); it != changes.end()) {
           std::set<std::string> add = it->second;
           for (const std::string &k : add)
@@ -34313,7 +34553,7 @@ std::string instanceSource(llvm::StringRef name) {
   return cat(out, ")");
 }
 
-// What the frame of each generator of `programIn` keeps, as source:
+// What the frame of each generator and task of `programIn` keeps, as source:
 // what its body in `module` reads after it stops and made before it.
 std::optional<GeneratorFrames> frameSlots(const syntax::Node &programIn,
                                           mlir::ModuleOp module,
@@ -34348,6 +34588,7 @@ std::optional<GeneratorFrames> frameSlots(const syntax::Node &programIn,
     diags.error(programIn.loc, "a generator's records could not be split");
     return std::nullopt;
   }
+  transforms::eraseProofs(*flat);
   GeneratorFrames frames;
   for (const syntax::NodePtr &item : programIn.kids) {
     if (!isGenerator(*item) && !isTask(*item))
@@ -34382,6 +34623,12 @@ std::optional<GeneratorFrames> frameSlots(const syntax::Node &programIn,
       if (auto n = mlir::dyn_cast<mlir::NameLoc>(where))
         where = n.getChildLoc();
       if (auto l = mlir::dyn_cast<mlir::FileLineColLoc>(where)) {
+        // Its node knows where the line starts in the text, to quote it.
+        syntax::preorder(*item, [&](const Node &n) {
+          if (n.loc.line == l.getLine() && n.loc.column == l.getColumn())
+            at = n.loc;
+          return true;
+        });
         at.line = l.getLine();
         at.column = l.getColumn();
       }
@@ -34392,6 +34639,8 @@ std::optional<GeneratorFrames> frameSlots(const syntax::Node &programIn,
       if (auto a = mlir::dyn_cast<ArrayType>(t))
         return cat("[", self(self, a.getElementType()), "; ", a.getLength(),
                    "]");
+      if (auto a = mlir::dyn_cast<SliceType>(t))
+        return cat("[", self(self, a.getElementType()), "]");
       auto mark = llvm::find_if(marks, [&](auto &m) { return m.second == t; });
       return mark != marks.end() ? mark->first : sema::typeName(t);
     };

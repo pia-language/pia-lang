@@ -7,10 +7,12 @@ cc_library(
     srcs = [
         "Generators.cpp",
         "ScalarizeRecords.cpp",
+        "SpecState.cpp",
     ],
     hdrs = [
         "Generators.h",
         "ScalarizeRecords.h",
+        "SpecState.h",
         "WaitLoc.h",
     ],
     copts = PIA_MLIR_COPTS,

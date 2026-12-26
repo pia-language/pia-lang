@@ -63,6 +63,15 @@ std::vector<std::string> statesTaken(const Node &item) {
 
 namespace {
 
+// The module an item was imported from, from its `from:M` flag, or "".
+std::string importedFrom(const Node &item) {
+  size_t at = item.flags.find("from:");
+  if (at == std::string::npos)
+    return "";
+  std::string m = item.flags.substr(at + 5);
+  return m.substr(0, m.find(' '));
+}
+
 using Errors = std::vector<std::pair<syntax::SourceLoc, std::string>>;
 
 // A name as written, or as a quote wrote it: a metaprogram's code reads and
@@ -78,6 +87,16 @@ constexpr const char *kOldName = "__pia_old";
 struct Rewriter {
   std::map<std::string, const StateDecl *> states;
   std::vector<std::string> order; // state names
+  // The states among them that came with an import. An imported item means
+  // no other: a name of its own, such as a local, may be spelled as one of
+  // this program's states is.
+  std::set<std::string> imported;
+  // Whether the item being read or rewritten was imported.
+  bool abroad = false;
+
+  bool names(const std::string &s) const {
+    return states.count(s) && (!abroad || imported.count(s));
+  }
 
   bool plain(const Node &n) const { return isPlainName(n); }
 
@@ -94,7 +113,7 @@ struct Rewriter {
   void refs(NodePtr &n) {
     if (n->kind == NodeKind::Quote)
       return; // metaprogram code
-    if (plain(*n) && states.count(n->text)) {
+    if (plain(*n) && names(n->text)) {
       n = value(n->text, n->loc);
       return;
     }
@@ -105,14 +124,14 @@ struct Rewriter {
   // The states `n` names, the states it assigns, and the other names.
   void scan(const Node &n, std::set<std::string> &used,
             std::set<std::string> &written,
-            std::set<std::string> &names) const {
+            std::set<std::string> &others) const {
     if (n.kind == NodeKind::Quote)
       return;
     if (plain(n)) {
-      if (states.count(n.text))
+      if (names(n.text))
         used.insert(n.text);
       else
-        names.insert(n.text);
+        others.insert(n.text);
     }
     // `s <- e`, and a write to part of it, `s.f <- e` or `s.[i] <- e`.
     if (n.kind == NodeKind::Assign && !n.kids.empty()) {
@@ -121,15 +140,16 @@ struct Rewriter {
               target->kind == NodeKind::Index) &&
              !target->kids.empty())
         target = target->kids[0].get();
-      if (plain(*target) && states.count(target->text))
+      if (plain(*target) && names(target->text))
         written.insert(target->text);
     }
     for (const NodePtr &k : n.kids)
-      scan(*k, used, written, names);
+      scan(*k, used, written, others);
   }
 
   void rewrite(Node &item, const std::vector<std::string> &states,
                bool writes) {
+    abroad = !importedFrom(item).empty();
     std::string &taken = item.kids[0]->flags;
     for (const std::string &s : states)
       taken += cat((taken.empty() ? "" : ","), s);
@@ -356,6 +376,8 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     d.name = k->text;
     d.loc = k->loc;
     d.type = syntax::clone(*k->kids[1]->kids[0]->kids[1]);
+    if (!importedFrom(*k).empty())
+      rw.imported.insert(d.name);
     for (NodePtr &c : k->kids[2]->kids) {
       if (c->kind == NodeKind::Invariant && !d.invariant)
         d.invariant = syntax::clone(*c->kids[0]);
@@ -406,6 +428,7 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
   std::map<std::string, Facts> facts; // by name, of all its overloads
   auto factsOf = [&](const Node &n) {
     Facts f;
+    rw.abroad = !importedFrom(n).empty();
     rw.scan(*n.kids[2], f.used, f.written, f.names);
     rw.scan(*n.kids[3], f.used, f.written, f.names);
     return f;
@@ -421,11 +444,25 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     own.push_back(factsOf(*n));
     merge(facts[n->text], own.back());
   }
+  // An imported generic names its own module's functions in full. A name of
+  // this program in it, `give`, is a requirement of a concept, met by
+  // whichever function the types choose, so IRGen's calls say what it uses
+  // (addThreadedStates).
+  std::set<std::string> here;
+  for (Node *n : items)
+    if (importedFrom(*n).empty())
+      here.insert(n->text);
+  auto unsure = [&](size_t i, const std::string &m) {
+    if (!here.count(m) || importedFrom(*items[i]).empty())
+      return false;
+    out.required.insert(m);
+    return true;
+  };
   for (bool changed = true; changed;) {
     changed = false;
     for (size_t i = 0; i < items.size(); ++i) {
       for (const std::string &m : own[i].names)
-        if (auto g = facts.find(m); g != facts.end())
+        if (auto g = facts.find(m); g != facts.end() && !unsure(i, m))
           changed |= merge(own[i], g->second);
       changed |= merge(facts[items[i]->text], own[i]);
     }
@@ -440,6 +477,7 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
                                      "' cannot use state; it is computed once, "
                                      "before anything runs"));
     if (d.invariant) {
+      rw.abroad = false;
       std::set<std::string> used, written, names;
       rw.scan(*d.invariant, used, written, names);
       for (const std::string &s : used)
@@ -582,15 +620,6 @@ bool constantInit(const Node &n) {
   }
 }
 
-// The module an item was imported from, from its `from:M` flag, or "".
-std::string importedFrom(const Node &item) {
-  size_t at = item.flags.find("from:");
-  if (at == std::string::npos)
-    return "";
-  std::string m = item.flags.substr(at + 5);
-  return m.substr(0, m.find(' '));
-}
-
 // Whether an item's result is `mutable`: state, or a static.
 bool isMutableItem(const Node &item) {
   const Node &ret = *item.kids[1];
@@ -729,7 +758,8 @@ void addThreadedStates(const Node &program,
   for (const NodePtr &k : program.kids) {
     if (k->kind != NodeKind::LetItem ||
         (k->text != "drop" && defined[k->text] < 2 &&
-         !syntax::isOperatorFunction(*k) && !reentering.count(k->text)))
+         !syntax::isOperatorFunction(*k) && !reentering.count(k->text) &&
+         !ms.use.required.count(k->text)))
       continue;
     for (const std::string &name : statesTaken(*k)) {
       if (ms.families.count(name))
@@ -997,7 +1027,13 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   // With statics of generic types, any entered function may reach one
   // through a call, or a drop that no name in it shows (#1792), which only
   // IRGen can tell. So each gets a wrapper, and dropWrappers takes away
-  // those that IRGen's first run finds no use for.
+  // those that IRGen's first run finds no use for. One that suspends needs
+  // none: a caller of its own waits on it, and the step of a task binds what
+  // the task's code uses (#78).
+  std::set<std::string> suspending;
+  for (const NodePtr &k : program.kids)
+    if (k->kind == NodeKind::Interface)
+      suspending.merge(syntax::suspendingIn(*k));
   std::map<std::string, std::string> renamed;
   // A spec function or lemma is never entered at run time, so it needs none.
   auto entered = [](const Node &item) {
@@ -1005,9 +1041,10 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
            item.flags.find("lemma") == std::string::npos;
   };
   for (auto &[name, items] : before)
-    if (out.use.uses.count(name) || (name == "main" && launch)) {
+    if ((out.use.uses.count(name) && !suspending.count(name)) ||
+        (name == "main" && launch)) {
       renamed[name] = kStatefulPrefix + name;
-    } else if (!out.families.empty() &&
+    } else if (!out.families.empty() && !suspending.count(name) &&
                std::any_of(items.begin(), items.end(),
                            [&](const NodePtr &item) {
                              return !isGenericItem(*item) && entered(*item);

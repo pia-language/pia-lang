@@ -1600,7 +1600,7 @@ let five (x : u8) : u8
 let small (x : u8) : bool = let is_small = below 9 in is_small x
 ```
 
-A top-level function is a value too, and a `let` of a function type holds a **reference** to it ([ADR 0071](adr/0071-function-references.md)). There is no address operator: the name is the value, and a reference can be copied but never makes a copy of the function. When the arrow has a contract, the function is proved against it once, where the reference is made, and every call through the reference sees only the arrow's contract, so `grow` below knows `result > x` but not that `h y` is `y + 1`:
+A top-level function is a value too, and a `let` of a function type holds a **reference** to it ([ADR 0071](adr/0071-function-references.md)). There is no address operator: the name is the value, and a reference can be copied but never makes a copy of the function. Only an instance of a generic function is a function, so its types are named, `sort<u32>`. When the arrow has a contract, the function is proved against it once, where the reference is made, and every call through the reference sees only the arrow's contract, so `grow` below knows `result > x` but not that `h y` is `y + 1`:
 
 ```ocaml
 let succ (x : u8) : u8 requires x < 255 ensures result = x + 1 = (x + 1)
@@ -1847,11 +1847,11 @@ let total (count : int{0..1'000}) : u32 @suspends =
   sum
 ```
 
-To the proof, `wait (double i)` is a call of `double`: its precondition is a goal, and its `ensures` is all that `total` learns. Nobody else can change what either of them owns or borrows while it is stopped, so what was true before the `wait` still is. `pause` is where a task really stops: everything else stops because it waits on something that does.
+To the proof, `wait (double i)` is a call of `double`: its precondition is a goal, and its `ensures` is all that `total` learns. Nobody else can change what either of them owns or borrows while it is stopped, so what was true before the `wait` still is. [Module state](#module-state) is the exception: whoever runs meanwhile may change it, so after a `wait` only its invariant is known, and a function that waits may not borrow a slice of it. `pause` is where a task really stops, and `Pia.Task` has it: everything else stops because it waits on something that does.
 
-Naming `double 3` without `wait` runs nothing. Given to a function that runs tasks, it is a task: a plain value, the frame of `double` and of all it waits on in one, with a size known when the program is compiled. It holds the parameters, the numbers, bools and arrays that are needed after a stop, and nothing else, and it never allocates. A task is `@linear`, so it is run to its end, once. [Debugging](debugging.md#a-chain-of-waits) has a whole program that runs one, and shows a stopped task in gdb and lldb.
+Naming `double 3` without `wait` runs nothing. Given to a function that runs tasks, such as [`Pia.Task.run`](library.md#running-a-task), it is a task: a plain value, the frame of `double` and of all it waits on in one, with a size known when the program is compiled. It holds the parameters, the numbers, bools, arrays and slices that are needed after a stop, and nothing else, and it never allocates. A slice it is given stays lent until the task has ended: writing to it before then is an error. A slice of an array that the task holds itself cannot be kept across a stop, because the frame may move; take it again after the `wait`. A task is `@linear`, so it is run to its end, once. [Debugging](debugging.md#a-chain-of-waits) has a whole program that runs one, and shows a stopped task in gdb and lldb.
 
-A module exports a function that waits with `@suspends` after its type, `let double : (n : int{0..1000}) -> u32 @suspends`, and importers trust its proof as they do any other function's. A function that waits cannot be called from C, be generic, or take a slice or an `inout` parameter yet, and `wait` cannot be in a lambda or a `spread`. The scheduler that runs many tasks at once is [designed](concurrency.md) but not built.
+A module exports a function that waits with `@suspends` after its type, `let double : (n : int{0..1000}) -> u32 @suspends`, and importers trust its proof as they do any other function's. A function that waits cannot be called from C, and `wait` cannot be in a lambda or a `spread`. One that is generic or takes an `inout` parameter can be waited on, but not run as a task yet. `Pia.Task`'s `spawn` and `join` run several tasks beside each other on one thread ([library](library.md#tasks-beside-each-other)); a scheduler over several threads is [designed](concurrency.md) but not built.
 
 ## Parallel loops
 

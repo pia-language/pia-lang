@@ -190,6 +190,13 @@ std::vector<InheritedContract> inheritedContracts(const Node &program,
 // written there. A `decreases` measure alone is not a contract.
 void inheritInterfaceContracts(Node &program, Diagnostics &diags);
 
+// Whether `n` says that a function may run code nobody can name: `@reenters`,
+// or `@suspends`, since other tasks run while it waits (#78).
+bool isReenters(const Node &n);
+
+// The functions that `iface` lists as `@suspends` (#77).
+std::set<std::string> suspendingIn(const Node &iface);
+
 // Brings every transparent ("shown") type definition (`let T = type ...`) from
 // the module's claimed interfaces into `program` when the module body does not
 // already define `T` (#602). Abstract types (`let T : type`) still require a
