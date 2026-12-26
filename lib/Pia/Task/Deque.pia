@@ -28,6 +28,9 @@ interface Deques = sig
   let take : (q : borrowed [atomic u64]) -> u64
     requires len q = 288
     costs iterations <= 257
+  (** Whether a worker would find a task here now. After a `push`, who reads the list of sleeping workers (Pia.Task.Idle) and who looks here after going on that list do not miss each other. *)
+  let some : (q : borrowed [atomic u64]) -> bool
+    requires len q = 288
   (** Moves the front half of what `q` holds to the back of `to`, which the
       caller owns, and is how many tasks moved: zero too if another worker took
       some of them meanwhile, or if `to` is over half full. *)
@@ -45,7 +48,7 @@ let push (q : borrowed [atomic u64]) (x : u64{1..}) : bool
   if t -| h >= 256 then false
   else
     (atomic_store relaxed q.[32 + t % 256] x;
-     atomic_store release q.[16] (t +| 1);
+     atomic_store seq_cst q.[16] (t +| 1);
      true)
 
 let take (q : borrowed [atomic u64]) : u64
@@ -67,6 +70,10 @@ let take (q : borrowed [atomic u64]) : u64
        else h <- t
      done;
      got)
+
+let some (q : borrowed [atomic u64]) : bool
+= let t = atomic_load seq_cst q.[16] in
+  t > atomic_load acquire q.[0]
 
 let steal (q : borrowed [atomic u64]) (to : borrowed [atomic u64]) : u64
 = let t = atomic_load acquire q.[16] in

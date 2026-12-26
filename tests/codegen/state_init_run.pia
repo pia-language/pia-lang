@@ -11,10 +11,17 @@ let square (x : int{0..1000}) : u32
 let limit : mutable u32 invariant limit <= 1'000'000 = square 1000
 let bumps : mutable u32 invariant bumps <= 10 = 0
 
+\ A type's static, whose name has a dot, starts with its value as well (#2008).
+let node = type { x : u8 }
+let kept = type { a : u64; b : u32 }
+let node.pair : mutable kept = { a = 7; b = 2 }
+
 let bump () : unit =
   if limit < 1'000'000 then limit <- limit + 1
   else if bumps < 10 then bumps <- bumps + 1
   else ()
 
 let main () : i32 =
-  (bump (); bump (); if limit = 1'000'000 && bumps = 2 then 0 else 1)
+  (bump (); bump ();
+   if limit = 1'000'000 && bumps = 2 && node.pair.a = 7 && node.pair.b = 2
+   then 0 else 1)

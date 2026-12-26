@@ -150,6 +150,9 @@ filegroup(
         "//lib/Pia:scalar",
         "//lib/Pia:task",
         "//lib/Pia/Task:deque",
+        "//lib/Pia/Sys:bell",
+        "//lib/Pia/Task:idle",
+        "//lib/Pia/Task:shared",
         "//lib/Pia/Task:fibre",
         "//lib/Pia/Task:queue",
         "//lib/Pia:wrap",
@@ -3356,5 +3359,30 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :task_deque_run)"],
     data = [":task_deque_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_idle_run.pia: workers that sleep when no queue has a task, and
+# are woken when one does (#986).
+pia_binary(
+    name = "task_idle_run",
+    src = "Inputs/task_idle_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Sys:bell",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:thread",
+        "//lib/Pia/Task:deque",
+        "//lib/Pia/Task:idle",
+        "//lib/Pia/Task:queue",
+        "//lib/Pia/Task:shared",
+    ],
+)
+
+sh_test(
+    name = "task_idle_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_idle_run)"],
+    data = [":task_idle_run"],
     target_compatible_with = PIA_TARGETS,
 )

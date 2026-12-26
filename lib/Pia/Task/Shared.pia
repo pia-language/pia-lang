@@ -1,0 +1,82 @@
+(* Pia.Task.Shared (#986, ADR 0119, section 7a): the queue that all workers
+   share, first in, first out: tasks woken from outside the workers, and those
+   that a worker's own queue has no room for. It has no bound and takes no
+   memory, since the tasks themselves are linked: what it holds of each is the
+   address of a word that is the queue's as long as the task is in it.
+
+   Putting a task in is one compare-and-swap onto the back, whose links go from
+   the newest to the oldest. One worker at a time takes: when the front is
+   empty it takes the whole back and turns it round. A worker that finds another there
+   does not wait: it is told that there is nothing, and the one that is there
+   looks when it leaves whether there is more, and wakes a worker for it
+   (Pia.Task.Idle, tests/memory/idle.pia).
+
+   Trusted for this: a word that was put in stays where it is, and nobody else
+   uses it, until it is taken out. *)
+module Pia.Task.Shared @trusted : Shareds
+
+import Pia.Task.Queue.Queues
+
+interface Shareds = sig
+  (** The words of a queue: its back, its front, and whether a worker takes, each on cache lines of its own. A queue of zeros is empty. *)
+  let words : usize = 48
+  (** Puts in the task whose word is at `at`. Any thread may, and then looks for a worker to wake. *)
+  let put : (q : borrowed [atomic u64]) -> (at : u64{1..}) -> unit
+    requires len q = 48 && Pia.Task.Queue.held at
+  (** Takes out the task that has waited longest, or is zero if there is none or another worker is taking one. Either way it looks next whether there are more, as after `put`. *)
+  let take : (q : borrowed [atomic u64]) -> u64
+    requires len q = 48
+    ensures result = 0 || Pia.Task.Queue.held result
+  (** Whether a worker would find a task here now. *)
+  let some : (q : borrowed [atomic u64]) -> bool
+    requires len q = 48
+end
+
+let words : usize = 48
+
+let next_of (at : u64) : u64 = let w : [u64] = unsafe view at 1 in w.[0]
+let set_next (at : u64) (n : u64) : unit = let w : mutable [u64] = unsafe view at 1 in w.[0] <- n
+
+(* It tries again only when another task was put in or all were taken in
+   between. *)
+let put (q : borrowed [atomic u64]) (at : u64{1..}) : unit
+= let b : mutable u64 = atomic_load relaxed q.[0] in
+  let left : mutable u64 = max u64 in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    set_next at b;
+    let was = atomic_cas seq_cst relaxed q.[0] b at in
+    if was = b then left <- 0 else b <- was
+  done
+
+(* The tasks linked from `b`, the other way round. *)
+let turned (b : u64) : u64
+= let from : mutable u64 = b in
+  let to : mutable u64 = 0 in
+  let left : mutable u64 = max u64 in
+  while from <> 0 && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    let n = next_of from in
+    set_next from to;
+    to <- from;
+    from <- n
+  done;
+  to
+
+let take (q : borrowed [atomic u64]) : u64
+= if some q = false || atomic_swap acquire q.[32] 1 <> 0 then 0
+  else
+    (let f = atomic_load relaxed q.[16] in
+     let x = if f <> 0 then f else turned (atomic_swap acquire q.[0] 0) in
+     (if x <> 0 then atomic_store relaxed q.[16] (next_of x));
+     atomic_store seq_cst q.[32] 0;
+     assume x = 0 || Pia.Task.Queue.held x;
+     x)
+
+let some (q : borrowed [atomic u64]) : bool
+= atomic_load seq_cst q.[32] = 0
+  && (atomic_load seq_cst q.[16] <> 0 || atomic_load seq_cst q.[0] <> 0)

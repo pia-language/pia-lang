@@ -1,0 +1,64 @@
+(* The orders of Pia.Task.Idle, Pia.Task.Shared and Pia.Task.Deque (#986): a
+   worker that goes to sleep and a thread that queues a task do not miss each
+   other. `idle` is the list of sleepers, whose every change is a
+   compare-and-swap, which where it succeeds is the fetch_add here. Small
+   cases, each with few threads; that they are enough for any number of
+   workers is `none_missed` in lib/Pia/Task/Idle.pia.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+
+(* One side queues a task and then reads the list, the other goes on the list
+   and then reads the queue: one of them sees what the other did. *)
+litmus "idle_one_sees"
+  [ thread [ store "seq_cst" "task" 1; load "seq_cst" "idle" "r1" ]
+  ; thread [ fetch_add "seq_cst" "idle" 1 "r2"; load "seq_cst" "task" "r3" ] ]
+  "forbidden" [ is "r1" 0; is "r3" 0 ]
+
+(* With releases and acquires both may see nothing, and the task waits while
+   its worker sleeps. *)
+litmus "idle_missed"
+  [ thread [ store "release" "task" 1; load "acquire" "idle" "r1" ]
+  ; thread [ fetch_add "acq_rel" "idle" 1 "r2"; load "acquire" "task" "r3" ] ]
+  "allowed" [ is "r1" 0; is "r3" 0 ]
+
+(* A task goes into the shared queue with a compare-and-swap. *)
+litmus "idle_shared_put"
+  [ thread [ fetch_add "seq_cst" "back" 1 "r0"; load "seq_cst" "idle" "r1" ]
+  ; thread [ fetch_add "seq_cst" "idle" 1 "r2"; load "seq_cst" "back" "r3" ] ]
+  "forbidden" [ is "r1" 0; is "r3" 0 ]
+
+(* The worker that hunts moved tasks to its own queue and then said that it
+   hunts no more: who goes on the list after that sees them there. *)
+litmus "idle_stolen_seen"
+  [ thread [ store "release" "tail" 1; fetch_add "seq_cst" "idle" 1 "r0" ]
+  ; thread [ fetch_add "seq_cst" "idle" 1 "r1"; load "seq_cst" "tail" "r2" ] ]
+  "forbidden" [ is "r1" 1; is "r2" 0 ]
+
+(* What was queued before a worker left the shared queue is seen by whoever
+   finds that nobody takes from it. *)
+litmus "idle_shared_left"
+  [ thread [ store "relaxed" "front" 1; store "seq_cst" "free" 1 ]
+  ; thread [ load "seq_cst" "free" "r1"; load "seq_cst" "front" "r2" ] ]
+  "forbidden" [ is "r1" 1; is "r2" 0 ]
+
+(* Expected report, in order.
+// CHECK: idle.pia:12:1: proved: no RC11 execution of 'idle_one_sees' ends with the outcome [smt]
+// CHECK: idle.pia:12:1: proved: no x86-TSO execution of 'idle_one_sees' ends with the outcome [smt]
+// CHECK: idle.pia:12:1: proved: no Armv8 execution of 'idle_one_sees' ends with the outcome [smt]
+// CHECK: idle.pia:19:1: failed: no RC11 execution of 'idle_missed' ends with the outcome
+// CHECK-NEXT: counterexample:
+// CHECK: idle.pia:19:1: failed: no x86-TSO execution of 'idle_missed' ends with the outcome
+// CHECK-NEXT: counterexample:
+// CHECK: idle.pia:19:1: failed: no Armv8 execution of 'idle_missed' ends with the outcome
+// CHECK-NEXT: counterexample:
+// CHECK: idle.pia:25:1: proved: no RC11 execution of 'idle_shared_put' ends with the outcome [smt]
+// CHECK: idle.pia:25:1: proved: no x86-TSO execution of 'idle_shared_put' ends with the outcome [smt]
+// CHECK: idle.pia:25:1: proved: no Armv8 execution of 'idle_shared_put' ends with the outcome [smt]
+// CHECK: idle.pia:32:1: proved: no RC11 execution of 'idle_stolen_seen' ends with the outcome [smt]
+// CHECK: idle.pia:32:1: proved: no x86-TSO execution of 'idle_stolen_seen' ends with the outcome [smt]
+// CHECK: idle.pia:32:1: proved: no Armv8 execution of 'idle_stolen_seen' ends with the outcome [smt]
+// CHECK: idle.pia:39:1: proved: no RC11 execution of 'idle_shared_left' ends with the outcome [smt]
+// CHECK: idle.pia:39:1: proved: no x86-TSO execution of 'idle_shared_left' ends with the outcome [smt]
+// CHECK: idle.pia:39:1: proved: no Armv8 execution of 'idle_shared_left' ends with the outcome [smt]
+// CHECK: 12 proved, 3 failed, 0 skipped
+*)
