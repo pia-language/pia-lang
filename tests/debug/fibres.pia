@@ -1,0 +1,45 @@
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { yielder, coro, cancelled, make, yield, resume, cancel }
+import Pia.Coro.Step.Steps { step }
+
+(* Yields the squares of lo to hi, one at each resume. *)
+let squares (k : borrowed inout mutable yielder u64 u64) (lo : u32) (hi : u32) : result unit cancelled
+  requires lo <= hi
+= let i : mutable u32 = lo in
+  let sum : mutable u64 = 0 in
+  let over : mutable bool = false in
+  while i < hi && over = false invariant lo <= i && i <= hi decreases hi - i do
+    let sq : u64 = i * i in
+    sum <- sum +| sq;
+    (match yield k sq with | Ok _ -> () | Err _ -> over <- true);
+    i <- i + 1
+  done;
+  if over then Err Cancelled else Ok ()
+
+let look (x : u64) : u64 = x / 2
+
+let next (c : inout mutable coro u64 u64 u64) : u64
+= if c.live then (match resume c 0 with | Yielded y -> look y | Done d -> d) else 0
+
+let main () : i32 =
+  let lo : int{0..9} = 3 in
+  let body = let [lo] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+    (match squares k lo 9 with | Ok () -> 1 | Err _ -> 0) in
+  let later = let [lo] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+    (match squares k (lo + 17) 30 with | Ok () -> 1 | Err _ -> 0) in
+  match make body with
+  | Err _ -> 1
+  | Ok a0 ->
+    let a : mutable = a0 in
+    let first = next a in
+    let second = next a in
+    let code : i32 =
+      (match make later with
+       | Err _ -> 1
+       | Ok b0 ->
+         let b : mutable = b0 in
+         let t = look (first +| second) in
+         cancel b;
+         if t = 6 then 0 else 2) in
+    cancel a;
+    code

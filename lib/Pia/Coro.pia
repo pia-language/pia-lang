@@ -104,7 +104,7 @@ interface Coroutines = sig
     requires Pia.Mem.Heap.ready heap && stack.owner = Pia.Mem.Heap.owner heap
     requires Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks heap) stack.i
   let backed : (q : key) -> (b : borrowed [u64]) -> (now : bool) -> bool
-    costs stack <= 512
+    costs stack <= 1024
   let made : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (g : moved f) -> (now : bool) -> borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
     ensures (match result with | Ok c -> c.live | Err _ -> true)
   let made_deep : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d && Deep f y v d) -> (q : key) -> (g : moved f) -> (now : bool) -> borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
@@ -125,7 +125,9 @@ interface Coroutines = sig
     ensures len w = 24
     costs stack <= 1024
   let address : (q : key) -> (b : borrowed [u64]) -> u64
-    costs stack <= 64
+    costs stack <= 256
+  let sign : (w : borrowed out mutable [u64]) -> (at : u64) -> (size : u64) -> unit
+    requires len w = 3
   let body : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (k : borrowed inout mutable yielder y v) -> (fin : borrowed inout mutable slot d program) -> (g : moved f) -> unit
   let run : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (k : borrowed inout mutable yielder y v) -> (fin : borrowed inout mutable slot d program) -> (g : moved f) -> unit
   let entry : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (g : moved f) -> (at : u64) -> unit
@@ -145,7 +147,7 @@ let slot = let (t : type) (r : region) => type { at : borrowed(r) mutable [t] } 
 
 (* The words of a coroutine: the context of whoever resumed it, its own, and
    at 16 its state: 0 while its body has more to do, 1 once it has ended and
-   2 when it is being cancelled. *)
+   2 when it is being cancelled. From 17 on is what a debugger finds it by. *)
 let words = let (r : region) => type { at : borrowed(r) mutable [u64] } where len at = 24 @sealed
 
 let yielder = let (y : type) (v : type) => type { sent : slot y program; got : slot v program; w : words program } @linear @sealed
@@ -282,7 +284,9 @@ let free (y : type) (v : type) (d : type) (q : key) (g : moved coro y v d) : uni
 = match g with
   | { stack; heap; _ } ->
     let m : mutable = heap in
-    Pia.Mem.Heap.give m stack;
+    let s : mutable = stack in
+    s.slot.[17] <- 0;
+    Pia.Mem.Heap.give m s;
     Pia.Mem.Heap.close m
 
 let cancel (y : type) (v : type) (d : type) (g : moved coro y v d) : unit
@@ -298,7 +302,7 @@ let meta address_of (b : syntax) : string =
     "%p = memref.extract_aligned_pointer_as_index %s : memref<i64> -> index\n%e = arith.constant 8 : index\n%q = arith.muli %o, %e : index\n%r = arith.addi %p, %q : index\n%a = arith.index_cast %r : index to i64\nreturn %a : i64\n"
 
 let address (q : key) (b : borrowed [u64]) : u64 @lower(address_of b)
-  costs stack <= 64
+  costs stack <= 256
 = 0
 
 (* A body whose stack is over its arguments, such as a walk of a tree as
@@ -364,8 +368,18 @@ let give_ground (t : type) (q : key) (heap : moved Pia.Mem.Heap.global t) (stack
 
 (* Has the system back the stack `b` with memory `now`, if asked. *)
 let backed (q : key) (b : borrowed [u64]) (now : bool) : bool
-  costs stack <= 512
+  costs stack <= 1024
 = now = false || (len b <= 1099511627776 && Pia.Coro.Memory.commit (address q b) (len b * 8))
+
+(* What `pia fibres` in gdb and lldb looks for in memory
+   (tools/debug/pia_fibres.py): "PiaCoro1" as bytes, then the address of the
+   coroutine's words, which no copy of them has, and how many words its block has.
+   Nothing here reads them. *)
+let sign (w : borrowed out mutable [u64]) (at : u64) (size : u64) : unit
+  requires len w = 3
+= w.[0] <- 0x316f726f43616950;
+  w.[1] <- at;
+  w.[2] <- size
 
 (* The block has the slots and 88 words beyond the depth of what runs on its
    stack: the 24 words of the coroutine, and 64 for what no frame counts. *)
@@ -389,6 +403,7 @@ let made (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key
        match place<d> q (fin_at<y, v> q at) with
        | Err e -> (give_ground q heap s; Err e)
        | Ok c ->
+         sign s.slot.[17 .. 20] at top;
          Pia.Coro.Switch.start s.slot.[0 .. 8] s.slot.[8 .. 16] s.slot.[24 + apart .. top] code at;
          Ok { sent = a; got = b; fin = c; stack = s; heap = heap; live = true })
 
@@ -413,6 +428,7 @@ let made_deep (y : type) (v : type) (d : type) (f : type where Body f y v d && D
        match place<d> q (fin_at<y, v> q at) with
        | Err e -> (give_ground q heap s; Err e)
        | Ok c ->
+         sign s.slot.[17 .. 20] at top;
          Pia.Coro.Switch.start s.slot.[0 .. 8] s.slot.[8 .. 16] s.slot.[24 + apart .. top] code at;
          Ok { sent = a; got = b; fin = c; stack = s; heap = heap; live = true })
 

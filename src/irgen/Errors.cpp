@@ -19,6 +19,10 @@ R Gen::genWhile(const Node &n) {
         OpBuilder::InsertionGuard guard(b_);
         b_.setInsertionPoint(ob.getInsertionBlock(), ob.getInsertionPoint());
         pushScope();
+        // MLIR gives each argument its first value's location, and with it
+        // the name of the parameter a variable starts as.
+        for (Value a : args)
+          a.setLoc(l);
         setValues(vars, args);
         R c;
         if (keepSealed(vars) && genLoopAnnots(annots))

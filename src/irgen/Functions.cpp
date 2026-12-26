@@ -295,6 +295,9 @@ void Gen::genFunction(const std::string &name) {
     ~LentTypeScope() { types = std::move(saved); }
   } lentTypeScope{lentTypes_, std::move(lentTypes_)};
   lentTypes_.clear();
+  // What the function before was says nothing of these parameters, whose
+  // names a debugger shows (#1959).
+  ghost_ = false;
   pushScope();
   for (size_t i = 0; i < sig.params.size(); ++i) {
     const sema::Param &p = sig.params[i];

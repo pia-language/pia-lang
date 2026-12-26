@@ -25,10 +25,13 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Target/LLVMIR/Export.h"
 #include "support/Cat.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/Dominators.h"
 #include "llvm/IR/GlobalVariable.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InlineAsm.h"
@@ -692,12 +695,37 @@ static void runPipeline(llvm::Module &m, llvm::TargetMachine *tm,
 // the larger code is paid once.
 static constexpr int kUnitInlineThreshold = 1000;
 
+// At -O0 nothing turns a buffer made in a branch into registers, and LLVM
+// gives a buffer made outside the entry block its stack when it gets there,
+// so the frame's size is known only then and a stack bound cannot count it
+// (ADR 0119, section 8). One that a call makes at most once, or that has no
+// bytes, is the same buffer when the entry block makes it.
+static void settleFrames(llvm::Module &m) {
+  for (llvm::Function &f : m) {
+    if (f.isDeclaration())
+      continue;
+    llvm::DominatorTree dom(f);
+    llvm::LoopInfo loops(dom);
+    llvm::SmallVector<llvm::AllocaInst *> made;
+    for (llvm::BasicBlock &block : llvm::drop_begin(f))
+      for (llvm::Instruction &i : block)
+        if (auto *a = llvm::dyn_cast<llvm::AllocaInst>(&i))
+          if (auto *n = llvm::dyn_cast<llvm::ConstantInt>(a->getArraySize());
+              n && (n->isZero() || !loops.getLoopFor(&block)))
+            made.push_back(a);
+    for (llvm::AllocaInst *a : made)
+      a->moveBefore(f.getEntryBlock().getFirstNonPHIOrAlloca());
+  }
+}
+
 // Unwind rules in an assembly block, as Pia.Coro.Switch writes to end a
 // backtrace where a stack starts (ADR 0119, section 5), are legal only in a
 // function that has an unwind table, so a module with such a block has one
-// for every function: the block may be inlined into any.
+// for every function: the block may be inlined into any. A module with stack
+// bounds has them too, since its functions run on coroutines' stacks and a
+// debugger walks a suspended one's frames from the memory alone.
 static void keepUnwindRules(llvm::Module &m) {
-  bool any = false;
+  bool any = hasStackBounds(m);
   for (const llvm::Function &f : m)
     for (const llvm::Instruction &i : llvm::instructions(f))
       if (auto *call = llvm::dyn_cast<llvm::CallBase>(&i))
@@ -753,6 +781,8 @@ std::unique_ptr<llvm::Module> translate(mlir::ModuleOp module,
   finishDebugInfo(*m, tm->getTargetTriple(), facts);
   fenceLicensedCalls(*m);
   if (optimise) {
+    if (options.optLevel == 0)
+      settleFrames(*m);
     runPipeline(*m, tm.get(), options.optLevel, /*inlineThreshold=*/0);
     // -O0 keeps the call, for the debugger.
     if (options.optLevel > 0)

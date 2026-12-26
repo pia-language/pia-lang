@@ -1,0 +1,17 @@
+(* The parameters of a function that comes after a spec function, a lemma or
+   an axiom are in the debug info (#1959).
+// RUN: piac --emit=llvm --no-lint -g -O0 %s | FileCheck %s
+// CHECK-DAG: !DILocalVariable(name: "after_spec", arg: 1
+// CHECK-DAG: !DILocalVariable(name: "after_lemma", arg: 1
+*)
+let spec positive (x : u64) : bool = x > 0
+
+let first (after_spec : u32) : u32 = after_spec
+
+let lemma least (x : u64) : unit
+  ensures positive x ==> x >= 1
+= ()
+
+let second (after_lemma : u32) : u32 = after_lemma
+
+let main () : i32 = if first 1 = second 1 then 0 else 1

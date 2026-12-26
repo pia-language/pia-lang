@@ -1,0 +1,28 @@
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { yielder, make, yield, resume, cancel }
+import Pia.Coro.Step.Steps { step }
+
+let look (x : u64) : u64 = x / 2
+
+(* Makes a coroutine of its own and resumes it once. *)
+let middle (x : int{0..100}) : u64 =
+  let inner = let [x] (j : borrowed inout mutable yielder u64 u64) (y : moved u64) : u64 =>
+    (let z = look (y +| x) in match yield j z with | Ok _ -> 1 | Err _ -> 0) in
+  match make inner with
+  | Err _ -> 1
+  | Ok b0 ->
+    let b : mutable = b0 in
+    let r = (match resume b 10 with | Yielded y -> y | Done d -> d) in
+    cancel b;
+    r
+
+let main () : i32 =
+  let seven : int{0..100} = 7 in
+  let outer = let [seven] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 => middle seven in
+  match make outer with
+  | Err _ -> 1
+  | Ok a0 ->
+    let a : mutable = a0 in
+    let r = (match resume a 7 with | Yielded y -> y | Done d -> d) in
+    cancel a;
+    if r = 8 then 0 else 2

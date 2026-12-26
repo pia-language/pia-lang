@@ -195,7 +195,9 @@ Dean (2026-12-07): "How do we manage thundering herds and starvation of tasks in
 
 Trusted, and listed in the trust report: the switch's lowering per target (section 5), until it is proved against an ISA model; the frame sizes LLVM's code generator reports (cross-checked in tests against the stack adjustment in each function's prologue); `@stack(n)` on externs; the kernel's `mmap`, `sigaltstack` and `sigaction`, as for any Pia program.
 
-The debugger support that #77 asks for follows: a `pia fibres` command for gdb and lldb lists suspended coroutines and tasks from the runtime's table, and `bt` on one walks its stack from the saved context through the CFI of section 5. It is taught in [debugging.md](../debugging.md#coroutines).
+The debugger support that #77 asks for follows: a `pia fibres` command for gdb and lldb lists the coroutines, and `bt` on one walks its stack from the saved context through the CFI of section 5. It is taught in [debugging.md](../debugging.md#coroutines).
+
+As built (2026-12-25, #987): the list costs a program three words in each coroutine's block, not a table every coroutine would be linked into. `Pia.Coro` writes a mark, the block's own address and its size when it makes a coroutine, and clears the mark when it frees one. The command, `tools/debug/pia_fibres.py`, reads the static of u64's default heap, looks for marks in the spans it has used, and takes one whose address agrees. It writes nothing to the program and runs none of its code, so it reads a core file as well. In gdb an unwinder makes the chosen coroutine's saved registers the caller of frame 0; in lldb an operating system plug-in shows it as a thread. A kind of coroutine is one reader function, so tasks and stackless frames add theirs beside this one.
 
 ### 9. Strongest by default, every relaxation opt-in
 
