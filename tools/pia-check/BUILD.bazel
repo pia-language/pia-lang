@@ -217,6 +217,18 @@ pia_library(
 )
 
 pia_library(
+    name = "views",
+    src = "Views.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":calls",
+        ":carried",
+        ":core_file",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "loops",
     src = "Loops.pia",
     target_compatible_with = PIA_TARGETS,
@@ -256,6 +268,7 @@ pia_binary(
         ":sizes",
         ":steps",
         ":terms",
+        ":views",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Sys:fs",
         "//lib/Pia/Sys:pages",
@@ -290,6 +303,7 @@ sh_test(
         "$(rootpath testdata/again.pia)",
         "$(rootpath testdata/held.pia)",
         "$(rootpath testdata/asked.pia)",
+        "$(rootpath testdata/views.pia)",
     ],
     data = [
         "testdata/aborts.pia",
@@ -312,6 +326,7 @@ sh_test(
         "testdata/slices.pia",
         "testdata/theory.pia",
         "testdata/told.pia",
+        "testdata/views.pia",
         "testdata/whiles.pia",
         ":pia-check",
         "//tools/piac",

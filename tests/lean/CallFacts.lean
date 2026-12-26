@@ -30,7 +30,9 @@ the call's own terms put for the contract's constants. This file proves:
    proved, from names and from facts that hold, holds though those names are
    not there or have other values. `ranged_sound` and `some_sound`: so can
    one that says which two numbers it is between, and what type the value of an
-   `abort` has (tools/pia-check/Exits.pia).
+   `abort` has (tools/pia-check/Exits.pia). `lent_sound`
+   (tools/pia-check/Views.pia): so can one that says what each element of a
+   new buffer is, as of a view of another.
 7. `entry_sound` (tools/pia-check/Entry.pia): what the goals of a function
    prove, from what its own contract asks for and nothing else, holds at each
    call that meets that. `renamed_sound` (tools/pia-check/Named.pia): and
@@ -397,6 +399,21 @@ theorem one_needed : ∃ hi : BitVec 8, (0#8).slt hi = true ∧
     ∀ k : BitVec 8, ¬ (hi.sle k = true ∧ (k + -hi).slt 2#8 = true ∧ k.srem 2#8 = 0#8) :=
   ⟨127#8, by decide, by decide⟩
 
+/-- The variables' values, but x for variable v. -/
+def Env.at (e : Env U) (v : Nat) (x : U) : Env U := fun w => if w = v then x else e w
+
+/-- `sel` reads an element of a buffer, `eq` says that two values are one, and
+`all` that its body holds at each index, which `I` holds of. A buffer can have
+any elements: for each way to give the indices values, one has those. -/
+structure Buffers (S : Sem U) (sel eq all : Op) (I : U → Prop) : Prop where
+  any : ∀ f : U → U, ∃ u, ∀ g h e, g e = u → I (h e) → S.op sel [g, h] e = f (h e)
+  same : ∀ g h e, g e = h e → S.yes (S.op eq [g, h] e)
+  each : ∀ v g e, (∀ x, I x → S.yes (g (e.at v x))) → S.yes (S.op all [fun e => e v, g] e)
+
+/-- `lent`: at each index that p holds of, the element of k is what t is. -/
+def Lent (sel eq all : Op) (k v : Nat) (p t : Term) : Term :=
+  .app all [.var v, .app .imp [p, .app eq [.app sel [.con k, .var v], t]]]
+
 /-- The facts of a function as its operations add them: `follow` adds what
 every set of values that meets the facts so far meets, as a proved goal does,
 and `call` everything one call promises. -/
@@ -417,6 +434,33 @@ inductive Chain (S : Sem U) : (Asg U → Prop) → (Asg U → Prop) → Prop whe
       Chain S F G → Counts S lt ge eq add minus rem one zero → Free (· = k) lo → Free (· = k) hi →
       (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
       Chain S F (fun a => G a ∧ ∀ t, Leaves lt ge eq add minus rem one zero k lo hi t → Holds S a t)
+  | lent {F G : Asg U → Prop} {k v : Nat} {p t : Term} {sel eq all : Op} {I : U → Prop} :
+      Chain S F G → Buffers S sel eq all I → Free (· = k) t →
+      (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
+      Chain S F (fun a => G a ∧ Holds S a (Lent sel eq all k v p t))
+
+/-- `lent` (tools/pia-check/Views.pia): a buffer that no fact before reads can
+have the elements that a term says, at each index, when that does not read the
+buffer either: a view has those of the buffer it is a part of. -/
+theorem lent_sound (S : Sem U) {sel eq all : Op} {I : U → Prop} (hS : Buffers S sel eq all I)
+    {G : Asg U → Prop} {k v : Nat} {p t : Term} (ht : Free (· = k) t)
+    (hb : ∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) (a : Asg U) (ha : G a) :
+    ∃ b : Asg U, (∀ c, c ≠ k → b c = a c) ∧ G b ∧ Holds S b (Lent sel eq all k v p t) := by
+  classical
+  let e0 : Env U := fun _ => default
+  obtain ⟨u, hu⟩ := hS.any fun x => eval S a t (e0.at v x)
+  let b : Asg U := fun c => if c = k then u else a c
+  have hba : ∀ c, c ≠ k → b c = a c := fun c hc => by simp [b, hc]
+  refine ⟨b, hba, hb a b (fun c hc => (hba c hc).symm) ha, ?_⟩
+  simp only [Holds, Lent, eval, evals]
+  refine hS.each v _ _ fun x hx => ?_
+  rw [S.imp]
+  intro _
+  refine hS.same _ _ _ ?_
+  have hv : (e0.at v x) v = x := by simp [Env.at]
+  rw [hu _ _ (e0.at v x) (by simp [b]) (by simpa [hv] using hx),
+    eval_free S (N := (· = k)) (a := b) (b := a) hba t ht]
+  simp only [hv]; rfl
 
 /-- `named`: a name that no fact before it reads can have the value of a term
 that does not read it either. -/
@@ -476,6 +520,14 @@ theorem chain_sound (S : Sem U) {F G : Asg U → Prop} (h : Chain S F G) :
       intro hF; obtain ⟨a, ha⟩ := ih hF
       obtain ⟨b, _, hG, hk⟩ := exit_sound S hS hlo hhi hb a ha
       exact ⟨b, hG, hk⟩
+  | lent _ hS ht hb ih =>
+      intro hF; obtain ⟨a, ha⟩ := ih hF
+      obtain ⟨b, _, hG, hk⟩ := lent_sound S hS ht hb a ha
+      exact ⟨b, hG, hk⟩
+
+/-- `lent`, where the term reads the buffer it is said of: no buffer of one
+element has the opposite of its own. -/
+theorem lent_needed : ∃ f : Bool → Bool, ¬ ∃ u : Bool, u = f u := ⟨not, by decide⟩
 
 /-! ### What a function in a specification means -/
 
@@ -547,9 +599,6 @@ theorem idle_sound (S : Sem U) (a : Asg U) (ps : List Term) :
 arguments are there: f binds none. -/
 def Point (S : Sem U) (f : Op) : Prop :=
   ∀ gs hs e e', gs.map (· e) = hs.map (· e') → S.op f gs e = S.op f hs e'
-
-/-- The variables' values, but x for variable v. -/
-def Env.at (e : Env U) (v : Nat) (x : U) : Env U := fun w => if w = v then x else e w
 
 /-- What f says depends on a variable only where one of its arguments does: a
 quantifier has the variable it binds among them. -/

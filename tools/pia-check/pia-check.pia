@@ -22,6 +22,7 @@ import Pia.Check.Laws.Laws as A
 import Pia.Check.Loops.Loops as L
 import Pia.Check.Ends.Ends as W
 import Pia.Check.Carried.Carried as V
+import Pia.Check.Views.Views as B
 
 let put (o : F.file) (b : [u8]) : unit =
   match F.write_all o b with | Ok -> () | Err _ -> ()
@@ -51,7 +52,7 @@ says "say_calls" " facts that goals assume are what the contract of a function c
 says "say_plain" " more say nothing, name a value, or say what a function in a specification means"
 says "say_repeat" " more say what a goal of the same operation, or of one in it, proved"
 says "say_entry" " more say what the function's own contract asks of its callers"
-says "say_elements" " more say of an element of a buffer what each value stored there is"
+says "say_elements" " more say of an element of a buffer what each value stored there is, or of a view which elements it has"
 says "say_laws" " more are axioms, stated once"
 says "say_rounds" " more are a loop's invariant, what its variable is after it, or what an abort gives"
 says "say_trusted" " more are taken on the compiler's word"
@@ -339,6 +340,10 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             let w' : K.work = { by = by; off = off; subst = u; born = born'; high = high'; shut = shut; clear = clear; whose = whose; plain = none; free = none } in
             X.exits c l w' rounds;
             W.check c l w' phases { at = rule'; says = clause' } rounds;
+            \ Only now: what a view is needs its constant, so no goal may drop it.
+            B.find c l born'' high'';
+            let v' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none } in
+            B.views c l w v' parts';
             V.find c l placed born'' high'';
             let w'' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none } in
             V.check c l w'' phases { place = placed } rounds;
@@ -359,6 +364,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             say_rounds o;
             put_number o rest;
             say_trusted o;
+            gather plain' own laws' parts' wordless;
             (if named then say_leftovers o b n words c l said wordless proved rounds else ());
             Ok rest))
 

@@ -9,7 +9,7 @@
 # goals prove of each iteration, by the names it has for what a call in it
 # gives, the ranges it keeps values in, with an invariant or none, what its
 # variable is after it, or that its condition is false there, what an `abort` gives, what the
-# values stored in a buffer give, what the function's own contract asks for, by
+# values stored in a buffer give, or the buffer it is a part of, what the function's own contract asks for, by
 # the names its goals have for parts of it, and which of two numbers is the
 # greater, and how great a number that is worked out may be; and a file that is
 # cut short or is not one is refused.
@@ -37,6 +37,7 @@ made=${20}
 reread=${21}
 held=${22}
 asked=${23}
+views=${24}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -937,6 +938,22 @@ core=$tmp/asked.core
 "$piac" --verify --no-lint --core-file="$core" "$asked" >/dev/null ||
   fail "piac, on asked"
 expect 0 "$core" "0 more are taken on the compiler's word"
+
+# A slice of a buffer has the elements it is a part of: not when what they are
+# reads the slice, or when an earlier fact does.
+core=$tmp/views.core
+"$piac" --verify --no-lint --core-file="$core" "$views" >/dev/null ||
+  fail "piac, on views"
+expect 0 "$core" "2 more say of an element of a buffer"
+expect 0 "$core" "0 more are taken on the compiler's word"
+args=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+term=$((args + $(word 5) + $(word 6)))
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+put "$tmp/bad.core" $((args + 74)) 29
+expect 0 "$tmp/bad.core" "1 more say of an element of a buffer"
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+put "$tmp/bad.core" $((term + 13)) 47
+expect 0 "$tmp/bad.core" "1 more say of an element of a buffer"
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

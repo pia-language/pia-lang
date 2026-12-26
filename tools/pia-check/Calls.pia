@@ -82,7 +82,7 @@ interface Calls = sig
   let spec noted : (class : [u8]) -> (l : logic) -> (w : work) -> (kb : u32) -> (r : usize) -> bool
   (** Of the facts that end at y, those from operation i say nothing, need no
       word of a call or repeat a goal proved from row lo and
-      before row g, and the
+      before row g, or read nothing that the call makes, and those and the
       rest read no constant of one goal's query, and are among those that end
       at z or hold throughout the function. *)
   let spec clean : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (lo : u32) -> (g : usize) -> (i : u32) -> (y : u32) -> (z : u32) -> bool
@@ -204,17 +204,18 @@ let rec spec clean (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (lo :
   decreases int y + z
 = y = 0 ||
   get l.before (xb + y - 1) < y &&
-  (if get l.from (xb + y - 1) = i then
-     (flag w.plain (xb + y - 1) <> 0 || idle c.class l tb (get l.term (xb + y - 1)) || earned c l w tb lo g (get l.term (xb + y - 1))) &&
-     clean c l w tb xb lo g i (get l.before (xb + y - 1)) z
-   else if flag w.clear (tb + get l.term (xb + y - 1)) = 0 then false
-   else if get l.from (xb + y - 1) = 0 && get w.high (tb + get l.term (xb + y - 1)) < i then
-     clean c l w tb xb lo g i (get l.before (xb + y - 1)) z
-   else
-     z <> 0 && get l.before (xb + z - 1) < z &&
-     (if get l.term (xb + y - 1) = get l.term (xb + z - 1) && get l.from (xb + y - 1) = get l.from (xb + z - 1)
-      then clean c l w tb xb lo g i (get l.before (xb + y - 1)) (get l.before (xb + z - 1))
-      else clean c l w tb xb lo g i y (get l.before (xb + z - 1))))
+  (get l.from (xb + y - 1) = i &&
+   (flag w.plain (xb + y - 1) <> 0 || idle c.class l tb (get l.term (xb + y - 1)) || earned c l w tb lo g (get l.term (xb + y - 1))) &&
+   clean c l w tb xb lo g i (get l.before (xb + y - 1)) z ||
+   flag w.clear (tb + get l.term (xb + y - 1)) <> 0 &&
+   (get l.from (xb + y - 1) = i ==> get w.high (tb + get l.term (xb + y - 1)) < i) &&
+   (if get l.from (xb + y - 1) = 0 && get w.high (tb + get l.term (xb + y - 1)) < i then
+      clean c l w tb xb lo g i (get l.before (xb + y - 1)) z
+    else
+      z <> 0 && get l.before (xb + z - 1) < z &&
+      (if get l.term (xb + y - 1) = get l.term (xb + z - 1) && get l.from (xb + y - 1) = get l.from (xb + z - 1)
+       then clean c l w tb xb lo g i (get l.before (xb + y - 1)) (get l.before (xb + z - 1))
+       else clean c l w tb xb lo g i y (get l.before (xb + z - 1)))))
 
 let spec fair (c : core) (l : logic) (w : work) (f : usize) (o : usize) (i : u32) (z : u32) : bool @opaque
 = forall (g in start c.oend o .. get c.oend o).
@@ -439,7 +440,9 @@ with clean
 
 let lemma past_z (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (lo : u32) (g : u32) (i : u32) (y : u32) (z : u32) : unit
   requires y <> 0 && get l.before (xb + y - 1) < y && z <> 0 && get l.before (xb + z - 1) < z
-  requires get l.from (xb + y - 1) <> i && flag w.clear (tb + get l.term (xb + y - 1)) <> 0
+  requires flag w.clear (tb + get l.term (xb + y - 1)) <> 0
+  requires get l.from (xb + y - 1) = i ==>
+    get w.high (tb + get l.term (xb + y - 1)) < i
   requires get l.from (xb + y - 1) <> 0 || get w.high (tb + get l.term (xb + y - 1)) >= i
   requires get l.term (xb + y - 1) <> get l.term (xb + z - 1) || get l.from (xb + y - 1) <> get l.from (xb + z - 1)
   ensures clean c l w tb xb lo g i y (get l.before (xb + z - 1)) ==> clean c l w tb xb lo g i y z
@@ -448,7 +451,9 @@ with clean
 
 let lemma past_both (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (lo : u32) (g : u32) (i : u32) (y : u32) (z : u32) : unit
   requires y <> 0 && get l.before (xb + y - 1) < y && z <> 0 && get l.before (xb + z - 1) < z
-  requires get l.from (xb + y - 1) <> i && flag w.clear (tb + get l.term (xb + y - 1)) <> 0
+  requires flag w.clear (tb + get l.term (xb + y - 1)) <> 0
+  requires get l.from (xb + y - 1) = i ==>
+    get w.high (tb + get l.term (xb + y - 1)) < i
   requires get l.from (xb + y - 1) <> 0 || get w.high (tb + get l.term (xb + y - 1)) >= i
   requires get l.term (xb + y - 1) = get l.term (xb + z - 1) && get l.from (xb + y - 1) = get l.from (xb + z - 1)
   ensures clean c l w tb xb lo g i (get l.before (xb + y - 1)) (get l.before (xb + z - 1)) ==> clean c l w tb xb lo g i y z
@@ -483,7 +488,7 @@ let is_clean (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (lo : u32) 
     else if fine then (
       past_y c l w tb xb lo g i y z;
       y <- b)
-    else if from = i || z = 0 || mark w.clear (base' + t) = 0 then ok <- false
+    else if z = 0 || mark w.clear (base' + t) = 0 || (from = i && row w.high (base' + t) >= i) then ok <- false
     else (
       let at' = base + z - 1 in
       let b' = row l.before at' in
