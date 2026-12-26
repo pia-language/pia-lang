@@ -1,11 +1,7 @@
 #include "verify/Verifier.h"
 
 #include <algorithm>
-#include <array>
-#include <atomic>
 #include <chrono>
-#include <climits>
-#include <cstdlib>
 #include <functional>
 #include <map>
 #include <memory>
@@ -13,10 +9,8 @@
 #include <optional>
 #include <set>
 #include <string>
-#include <thread>
 #include <type_traits>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
 #include "dialect/PiaDialect.h"
@@ -34,17 +28,18 @@
 #include "sema/Sema.h"
 #include "support/Cat.h"
 #include "transforms/ScalarizeRecords.h"
-#include "verify/Accesses.h"
+#include "verify/Checks.h"
 #include "verify/CoreFile.h"
 #include "verify/GoalFile.h"
 #include "verify/GoalKey.h"
+#include "verify/Jobs.h"
 #include "verify/Presburger.h"
+#include "verify/Queries.h"
 #include "verify/Reindex.h"
 #include "verify/Repeats.h"
 #include "verify/Solve.h"
 #include "verify/Strategy.h"
 #include "verify/Triggers.h"
-#include "verify/Workers.h"
 #include "z3++.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -59,7 +54,6 @@
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MemoryBuffer.h"
 #include "llvm/Support/Path.h"
-#include "llvm/Support/SHA256.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -104,15 +98,10 @@ constexpr unsigned kBoundWidth = 128;
 constexpr llvm::StringLiteral kRealSort = "Real";
 
 // The solving library (ADR 0115).
-using solve::cacheLookup;
-using solve::cacheStore;
-using solve::canIntBlast;
 using solve::coreAxioms;
 using solve::goalHash;
 using solve::keyed;
 using solve::kTheoryCheckRlimit;
-using solve::kTrackedTimeoutMs;
-using solve::rlimitCount;
 using solve::scriptOf;
 using solve::SolverCost;
 using solve::solverCost;
@@ -135,13 +124,15 @@ constexpr llvm::StringLiteral kFromLaw = "law", kFromSpec = "spec",
 // Marks the declaration of a module's spec function in a query.
 constexpr llvm::StringLiteral kSpecFunAttr = "pia.spec_fun";
 
-// A function's loop invariants, in one fixed order, by which a tracked
-// query names the invariant it assumes (#758).
+} // namespace
+
 llvm::SmallVector<Operation *> invariantOps(mlir::func::FuncOp fn) {
   llvm::SmallVector<Operation *> out;
   fn.walk([&](contract::InvariantOp inv) { out.push_back(inv); });
   return out;
 }
+
+namespace {
 
 // A spec function is declared when a query asks for it, but one the query
 // never applies is dropped before export. Z3's search depends on
@@ -260,25 +251,6 @@ std::string interpretedSMTLIB(const std::string &smtlib) {
 }
 
 APInt bound(const APInt &v, unsigned width) { return v.sextOrTrunc(width); }
-
-// A proof goal, found by walking a function in order. The same walk runs
-// once to list the goals and once per goal to build its query, so goals
-// are identified by their position.
-struct Goal {
-  ObligationKind kind;
-  Operation *op;
-  std::string claim;
-  bool skipped = false;
-  std::string reason = {};     // why it was skipped
-  bool byIntervals = false;    // the operand types already prove it
-  // A reachability probe (#685): which arm of the `scf.if` at `op` (0 for
-  // then, 1 for else) the goal `false` stands at. Proving it shows the arm
-  // cannot run. It is never assumed, reported or counted.
-  int probeArm = -1;
-  // In a spec function's body, under the guard of a `&&`, `||` or `==>`
-  // (#973): if it fails, the function is asked again with the guards.
-  bool guarded = false;
-};
 
 std::string opSpelling(Operation *op) {
   if (mlir::isa<AddOp>(op)) return "'+'";
@@ -413,45 +385,6 @@ bool contractOnly(mlir::func::FuncOp f) {
       return false;
   return true;
 }
-
-// The module's functions by name, made once. ModuleOp::lookupSymbol scans
-// every operation, and the encoder asks for callees at every call of every
-// function it reads in every query, which made the lookups over a third of
-// encoding a large module (#1529). A name not in the index, such as one
-// added after it was made, falls back to the module's own lookup.
-class FunctionIndex {
-public:
-  explicit FunctionIndex(mlir::ModuleOp module) {
-    for (auto f : module.getOps<mlir::func::FuncOp>()) {
-      order_.try_emplace(f.getOperation(), order_.size());
-      functions_.try_emplace(f.getSymNameAttr(), f);
-    }
-  }
-  // Where `f` stands among the module's functions; one added since is last.
-  size_t order(mlir::func::FuncOp f) const {
-    auto it = order_.find(f.getOperation());
-    return it == order_.end() ? order_.size() : it->second;
-  }
-  // Only a name in the index, never a scan.
-  mlir::func::FuncOp find(mlir::StringAttr name) const {
-    return functions_.lookup(name);
-  }
-  // The function `call` calls, through `index` when there is one.
-  static mlir::func::FuncOp callee(const FunctionIndex *index,
-                                   mlir::func::CallOp call) {
-    mlir::StringAttr name = call.getCalleeAttr().getAttr();
-    if (index)
-      if (auto f = index->find(name))
-        return f;
-    auto module = call->getParentOfType<mlir::ModuleOp>();
-    return module ? module.lookupSymbol<mlir::func::FuncOp>(name)
-                  : mlir::func::FuncOp();
-  }
-
-private:
-  llvm::DenseMap<mlir::StringAttr, mlir::func::FuncOp> functions_;
-  llvm::DenseMap<Operation *, size_t> order_;
-};
 
 // An ordinary function whose body is a definition: one scalar result,
 // scalar parameters, and a body of arithmetic, comparisons, pure `if`s and
@@ -621,150 +554,6 @@ llvm::DenseSet<Operation *> specOps(mlir::func::FuncOp fn,
   return spec;
 }
 
-// What an encoding reads of the whole module rather than of one function.
-// Each goal builds its own Encoder, so finding these in its constructor
-// walked the whole module twice per goal, which on a large module cost more
-// than solving (#1146). They are found once, before the goals are listed,
-// and again only after the module's calls or functions change.
-struct ModuleScan {
-  explicit ModuleScan(mlir::ModuleOp module) : functions(module) {
-    // A float's real value (ADR 0038) costs real arithmetic in every query
-    // that sees a float operation, so the facts that give floats their
-    // real meaning are added only where some contract in the module asks
-    // for one with `to_real`. Other float code keeps the bit encoding
-    // alone.
-    module.walk([&](ExactConvertOp c) {
-      if (!mlir::isa<mlir::FloatType>(c.getInput().getType()))
-        return mlir::WalkResult::advance();
-      floatReals = true;
-      return mlir::WalkResult::interrupt();
-    });
-    // The functions called, directly or through other functions, from a
-    // loop placed on the GPU (ADR 0068, section 7). Such a function runs
-    // on the device as well as on the CPU, so its float operations are
-    // proved from what both guarantee (Encoder::deviceOp).
-    llvm::SmallVector<mlir::func::FuncOp> work;
-    auto callees = [&](Operation *root) {
-      root->walk([&](mlir::func::CallOp call) {
-        auto callee = function(call.getCalleeAttr().getAttr());
-        if (callee && deviceFns.insert(callee.getOperation()).second)
-          work.push_back(callee);
-      });
-    };
-    module.walk([&](mlir::scf::ForOp f) {
-      if (f->hasAttr("pia.place"))
-        callees(f.getOperation());
-    });
-    while (!work.empty())
-      callees(work.pop_back_val().getOperation());
-  }
-
-  bool runsOnDevice(mlir::func::FuncOp fn) const {
-    return deviceFns.contains(fn.getOperation());
-  }
-
-  // The module's function named `name`, or null.
-  mlir::func::FuncOp function(mlir::StringAttr name) const {
-    return functions.find(name);
-  }
-
-  // An axiom's triggers depend only on the module, so they are found once
-  // here rather than for every axiom in every query that uses a theory.
-  const AxiomTriggers &triggersOf(mlir::ModuleOp module,
-                                  mlir::func::FuncOp axiom) const {
-    std::lock_guard<std::mutex> lock(triggersMutex);
-    auto [it, fresh] = triggers.try_emplace(axiom.getOperation());
-    if (fresh)
-      it->second = axiomTriggers(module, axiom);
-    return it->second;
-  }
-
-  FunctionIndex functions;
-  bool floatReals = false;
-  llvm::DenseSet<Operation *> deviceFns;
-  // std::map: queries on other threads hold references into it.
-  mutable std::map<Operation *, AxiomTriggers> triggers;
-  mutable std::mutex triggersMutex;
-
-public:
-  // Where each op of a function is in its code: ops are numbered in
-  // program order, each before the ops in its regions, so that asking what
-  // encloses what, and what comes first, takes no walk of a deep nest.
-  struct CodeOrder {
-    explicit CodeOrder(mlir::func::FuncOp fn) { number(fn.getOperation()); }
-
-    bool before(Operation *a, Operation *b) const {
-      return spans_.lookup(a).first < spans_.lookup(b).first;
-    }
-    // Whether `op` is `outer` or inside it.
-    bool encloses(Operation *outer, Operation *op) const {
-      auto [first, last] = spans_.lookup(outer);
-      unsigned at = spans_.lookup(op).first;
-      return first <= at && at <= last;
-    }
-    // Whether `op` is in the block of `sibling`, or nested in it.
-    bool inBlockOf(Operation *sibling, Operation *op) const {
-      mlir::Block *block = sibling->getBlock();
-      unsigned at = spans_.lookup(op).first;
-      return spans_.lookup(&block->front()).first <= at &&
-             at <= spans_.lookup(&block->back()).second;
-    }
-
-  private:
-    void number(Operation *op) {
-      unsigned first = ++count_;
-      for (mlir::Region &region : op->getRegions())
-        for (mlir::Block &block : region)
-          for (Operation &inner : block)
-            number(&inner);
-      spans_[op] = {first, count_};
-    }
-    unsigned count_ = 0;
-    // Its number, and the last one inside it.
-    llvm::DenseMap<Operation *, std::pair<unsigned, unsigned>> spans_;
-  };
-  // A use of a buffer, and the buffers (or addresses) that the user makes
-  // of it, which are the same storage.
-  struct BufferUse {
-    Value buffer;
-    Operation *user;
-    llvm::SmallVector<Value, 2> makes;
-  };
-  // What Encoder::usedAfter asks of a function's code, found once for all
-  // its queries.
-  struct BufferUses {
-    explicit BufferUses(mlir::func::FuncOp fn) : order(fn) {}
-    CodeOrder order;
-    llvm::DenseSet<Value> buffers;
-    std::vector<BufferUse> uses; // in program order
-    // The buffers in use after an op, for those from outside a loop.
-    std::map<std::pair<Operation *, Operation *>, llvm::DenseSet<Value>> live;
-    std::mutex mutex; // of `live`
-  };
-  mutable std::mutex usesMutex;
-  mutable std::map<Operation *, std::unique_ptr<BufferUses>> uses;
-
-  // Answers that depend only on the code, which every query of a function
-  // asks again: whether a function stores to a parameter
-  // (Encoder::callStores).
-  template <typename K> struct Answers {
-    std::optional<bool> find(const K &key) const {
-      std::lock_guard<std::mutex> lock(mutex_);
-      auto it = known_.find(key);
-      return it == known_.end() ? std::nullopt : std::optional(it->second);
-    }
-    void add(const K &key, bool answer) const {
-      std::lock_guard<std::mutex> lock(mutex_);
-      known_[key] = answer;
-    }
-
-  private:
-    mutable std::mutex mutex_;
-    mutable llvm::DenseMap<K, bool> known_;
-  };
-  Answers<std::pair<Operation *, unsigned>> stores;
-};
-
 // The function at the heart of the verifier: a symbolic walk of one
 // function that encodes its ops in the smt dialect.
 // Whether `t` is, or holds, a value of a recursive type (ADR 0047).
@@ -922,19 +711,6 @@ public:
   // The sort of a declared constant, so its model value can be read.
   using Sort = solve::Sort;
 
-  struct Decl {
-    std::string exported;  // the SMT-LIB name
-    std::string display;   // the name shown in a counterexample
-    Sort sort;
-    // A quantifier's witness, or a call's value at it, which the
-    // counterexample shows first (#1264).
-    bool lead = false;
-    // A field the query only passes to uninterpreted functions or compares
-    // with constants, such as a container's allocator fields: its value
-    // explains nothing, so the counterexample only counts it (#1264).
-    bool folded = false;
-  };
-
   void run() {
     // Recursive values are datatypes (ADR 0047, step 2). Where their
     // encoding does not hold, every goal of the function is unproved,
@@ -1065,19 +841,6 @@ public:
   mlir::smt::AssertOp goalAssertion() const { return goalAssert_; }
   // The negated goal with its witnesses named, if it has any (#1264).
   Value leadTerm() const { return leadTerm_; }
-  // What the lead query of a spread's ownership goal shows (#76): the two
-  // iterations and the cell are its first witnesses, and the last says
-  // which access of the other iteration reaches it.
-  struct Race {
-    std::string buffer; // empty for any other goal
-    std::string var;    // the spread's variable
-    struct Kind {
-      bool writes = false; // or reads
-      bool passes = false; // the cells to a call, which may do so
-    };
-    Kind here;                // the goal's access
-    std::vector<Kind> others; // each access of the other's
-  };
   const Race &race() const { return race_; }
   const std::vector<Decl> &leads() const { return leads_; }
   // Erases the lead query's own ops, once it is exported, so the goal's
@@ -3255,7 +3018,7 @@ public:
   // the goal everywhere before it, and nothing after.
   void goal(ObligationKind kind, Operation *op, std::string claim, Value term,
             bool byIntervals,
-            std::vector<std::pair<std::string, Value>> witnesses = {},
+            const std::vector<std::pair<std::string, Value>> &witnesses = {},
             int probeArm = -1) {
     // A replayed walk asks nothing: its goals were asked where it was
     // first walked (stepWhile).
@@ -3479,45 +3242,48 @@ public:
   std::vector<std::pair<ObligationKind, std::string>> describe(Operation *op) {
     std::vector<std::pair<ObligationKind, std::string>> out;
     if (mlir::isa<contract::InvariantOp>(op)) {
-      out.push_back({ObligationKind::invariant,
-                     "the loop invariant holds on entry"});
-      out.push_back({ObligationKind::invariant,
-                     "the loop invariant holds after each iteration"});
+      out.emplace_back(ObligationKind::invariant,
+                       "the loop invariant holds on entry");
+      out.emplace_back(ObligationKind::invariant,
+                       "the loop invariant holds after each iteration");
     }
     if (mlir::isa<contract::DecreasesOp>(op) &&
         !mlir::isa<mlir::func::FuncOp>(op->getParentOp()))
-      out.push_back({ObligationKind::decreases, "the measure decreases"});
+      out.emplace_back(ObligationKind::decreases, "the measure decreases");
     if (spec_.contains(op) || insideQuantifier(op)) return out;
     if (auto m = arithMode(op)) {
       if (mlir::isa<DivOp, RemOp>(op))
-        out.push_back({ObligationKind::nonzero, "the divisor is not zero"});
+        out.emplace_back(ObligationKind::nonzero, "the divisor is not zero");
       if (mlir::isa<ShlOp, ShrOp>(op))
-        out.push_back({ObligationKind::shift, shiftClaim(op)});
+        out.emplace_back(ObligationKind::shift, shiftClaim(op));
       if (*m == OverflowMode::proof && !mlir::isa<RemOp>(op))
         out.emplace_back(ObligationKind::nooverflow, overflowClaim(op));
     }
     if (mlir::isa<RotlOp, RotrOp>(op))
-      out.push_back({ObligationKind::shift, shiftClaim(op)});
+      out.emplace_back(ObligationKind::shift, shiftClaim(op));
     if (auto c = mlir::dyn_cast<ConvertOp>(op))
       if (c.getOverflow() == OverflowMode::proof && !c.isWidening())
-        out.push_back({ObligationKind::nooverflow,
-                       cat("the value fits in ", sema::typeName(c.getType()))});
+        out.emplace_back(
+            ObligationKind::nooverflow,
+            cat("the value fits in ", sema::typeName(c.getType())));
     if (auto c = mlir::dyn_cast<FloatToIntOp>(op))
-      out.push_back({ObligationKind::nooverflow, floatFitsClaim(c)});
+      out.emplace_back(ObligationKind::nooverflow, floatFitsClaim(c));
     if (auto t = mlir::dyn_cast<ToIndexOp>(op))
       if (t.getInput().getType().isSigned() && !t.getLoopBound())
-        out.push_back({ObligationKind::nooverflow, "the index is not negative"});
+        out.emplace_back(ObligationKind::nooverflow,
+                         "the index is not negative");
     if (auto f = mlir::dyn_cast<FromIndexOp>(op))
       if (!f.getType().contains(APInt::getMaxValue(64).zext(kBoundWidth)))
-        out.push_back({ObligationKind::nooverflow,
-                       cat("the index fits in ", sema::typeName(f.getType()))});
+        out.emplace_back(
+            ObligationKind::nooverflow,
+            cat("the index fits in ", sema::typeName(f.getType())));
     if (mlir::isa<LoadOp, StoreOp>(op) && !boundsShared(op) && !yields(op))
-      out.push_back({ObligationKind::inbounds, "the index is within bounds"});
+      out.emplace_back(ObligationKind::inbounds, "the index is within bounds");
     if (auto store = mlir::dyn_cast<StoreOp>(op);
         store && store->hasAttr("pia.fills") &&
         mlir::isa<SliceType>(store.getValue().getType()))
-      out.push_back(
-          {ObligationKind::emptyslot, "the element written over owns nothing"});
+      out.emplace_back(ObligationKind::emptyslot,
+                       "the element written over owns nothing");
     if (auto store = mlir::dyn_cast<StoreOp>(op);
         store && movesOwner(store) && !boundsShared(op))
       out.emplace_back(ObligationKind::emptyslot,
@@ -3525,11 +3291,11 @@ public:
                            ? "the slot it fills was moved out of"
                            : "the element is in its slot");
     if (mlir::isa<SliceOp>(op) && !boundsShared(op))
-      out.push_back({ObligationKind::inbounds, "the slice is within bounds"});
+      out.emplace_back(ObligationKind::inbounds, "the slice is within bounds");
     if (mlir::isa<AbortOp>(op))
-      out.push_back({ObligationKind::assert_, "'abort' is never reached"});
+      out.emplace_back(ObligationKind::assert_, "'abort' is never reached");
     if (mlir::isa<contract::AssertOp>(op))
-      out.push_back({ObligationKind::assert_, "the assertion holds"});
+      out.emplace_back(ObligationKind::assert_, "the assertion holds");
     if (mlir::isa<contract::EnsuresOp>(op)) {
       auto claim = op->getAttrOfType<mlir::StringAttr>("pia.claim");
       out.emplace_back(ObligationKind::ensures,
@@ -3538,17 +3304,17 @@ public:
     }
     if (auto o = mlir::dyn_cast<contract::ObligationOp>(op)) {
       auto claim = o->getAttrOfType<mlir::StringAttr>("pia.claim");
-      out.push_back({o.getKind(),
-                     claim ? claim.getValue().str() : "the obligation holds"});
+      out.emplace_back(o.getKind(),
+                       claim ? claim.getValue().str() : "the obligation holds");
     }
     if (auto call = mlir::dyn_cast<mlir::func::CallOp>(op))
       if (auto callee = calleeOf(call))
         if (!callee.isExternal())
           for (auto r : callee.getBody().front().getOps<contract::RequiresOp>()) {
             (void)r;
-            out.push_back({ObligationKind::requires_,
-                           cat("the precondition of '",
-                               shownCallee(call.getCallee()), "' holds")});
+            out.emplace_back(ObligationKind::requires_,
+                             cat("the precondition of '",
+                                 shownCallee(call.getCallee()), "' holds"));
           }
     return out;
   }
@@ -6268,6 +6034,17 @@ public:
       out.push_back(bv(0));  // a placeholder: buffers are not terms
       return true;
     }
+    // `unsafe loan b`: as long as `b`, and what it holds is anyone's.
+    if (auto v = mlir::dyn_cast<LoanOp>(op)) {
+      Type sort = sortOf(v.getType());
+      Value len = lengths.lookup(v.getBuffer());
+      if (!sort || !len)
+        return false;
+      arrays[v.getResult()] = declare(sort, "", false);
+      lengths[v.getResult()] = len;
+      out.push_back(bv(0)); // a placeholder: buffers are not terms
+      return true;
+    }
     // A `with_arena`'s memory: a new array, every element zero.
     if (auto r = mlir::dyn_cast<RegionOp>(op)) {
       auto sort = mlir::dyn_cast_or_null<mlir::smt::ArrayType>(
@@ -8656,8 +8433,9 @@ public:
       cur.walk([&](Operation *op) {
         if (!ok)
           return;
-        if (isAtomicOp(op) || mlir::isa<ForeignOp, ViewOp, ShareOp, ArbitraryOp,
-                                        AddressOp, AtAddressOp>(op)) {
+        if (isAtomicOp(op) ||
+            mlir::isa<ForeignOp, ViewOp, LoanOp, ShareOp, ArbitraryOp,
+                      AddressOp, AtAddressOp>(op)) {
           ok = false;
           return;
         }
@@ -11157,10 +10935,10 @@ IntType sourceType(Value v) {
   return mlir::dyn_cast<IntType>(v.getType());
 }
 
-// `symbols`, when given, indexes the module's functions; verifyModule
-// makes it once for all of them.
+} // namespace
+
 unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
-                       mlir::SymbolTable *symbols = nullptr) {
+                       mlir::SymbolTable *symbols) {
   unsigned need = 0;
   // The walk below meets every call of every function `fn` reaches, and a
   // module's lookupSymbol scans all its operations: in a file of a few
@@ -11213,9 +10991,8 @@ unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
   return need + 2 <= kBaseWidth ? kBaseWidth : kWideWidth;
 }
 
-// A goal's query as the encoder made it: what solving reads (the base,
-// Solve.h), and what only the report and the encoder's callers read.
-// Whether a term is a constant, which makes a product or a quotient linear.
+namespace {
+
 bool isConstantTerm(Value v) {
   Operation *def = v.getDefiningOp();
   return def &&
@@ -11271,29 +11048,6 @@ QueryShape shapeOf(mlir::Block &block) {
     op.walk(count);
   return s;
 }
-
-struct Query : solve::Query {
-  std::string smtlib;
-  std::vector<Encoder::Decl> decls, witnesses;
-  std::vector<ParamSymbols> params;
-  // The lead query, which names a failed goal's witnesses (#1264): its
-  // script, its witnesses and the calls at them, and the symbols its
-  // counterexample reads, the goal's and then those.
-  std::string leadSmtlib;
-  // The lead query with spec definitions over their parameters (#618).
-  std::string definedLead;
-  std::vector<Encoder::Decl> leads;
-  Encoder::Race race; // of a spread's ownership goal
-  std::vector<solve::Symbol> leadSymbols;
-  bool reached = false;
-  bool theories = false;              // it applies a theory function
-  bool lostAxiom = false;             // an axiom it could not encode
-  bool leftUnshown = false;           // Encoder::showByBody would add to it
-  std::set<std::string> opaque;       // opaque functions left unrevealed
-  std::vector<std::string> contracts; // callees whose ensures it assumes
-  std::vector<std::string> untrackedContracts; // of those, never tracked
-  QueryShape shape;                            // what it holds (#1142)
-};
 
 // The export declares a sort only where an op produces a value of it, so
 // a sort that appears only in a function's signature, such as `tag` in
@@ -11423,9 +11177,9 @@ std::string nameAxioms(const std::string &smtlib,
 // of zeros and fresh ids (#1264). The goal's own assertion shows every
 // field it names, and a parameter that is not a field is always shown.
 void foldOpaqueFields(mlir::Block &block, mlir::smt::AssertOp goal,
-                      std::vector<Encoder::Decl> &decls) {
+                      std::vector<Decl> &decls) {
   constexpr size_t kShownFields = 16;
-  size_t fields = llvm::count_if(decls, [](const Encoder::Decl &d) {
+  size_t fields = llvm::count_if(decls, [](const Decl &d) {
     return d.display.find('.') != std::string::npos;
   });
   if (fields <= kShownFields)
@@ -11470,7 +11224,7 @@ void foldOpaqueFields(mlir::Block &block, mlir::smt::AssertOp goal,
       for (llvm::StringRef n : named)
         shown.insert(n);
   }
-  for (Encoder::Decl &d : decls)
+  for (Decl &d : decls)
     d.folded =
         d.display.find('.') != std::string::npos && !shown.contains(d.exported);
 }
@@ -11543,16 +11297,6 @@ void plainStandIns(
     smtlib = std::move(out);
   }
 }
-
-// What the core file says of the goals' queries (--core-file), gathered as
-// they are built, on many threads.
-struct CoreTerms {
-  std::mutex mutex;
-  llvm::DenseMap<Operation *, core::Terms> functions;
-  // By outcome, and whether it is the fallback's query, which has more facts.
-  std::map<std::pair<size_t, bool>, core::Asked> goals;
-  std::set<std::pair<std::string, unsigned>> widths; // of functions encoded
-};
 
 // Adds the query in `block` to its function's terms. It reads each assertion as
 // the encoder made it, before any is folded or exported.
@@ -11663,13 +11407,15 @@ core::Asked contractTerms(mlir::ModuleOp module, const ModuleScan &scan,
   return coreTerms(terms, *block, enc, {});
 }
 
-Query buildQuery(
-    mlir::ModuleOp module, const ModuleScan &scan, mlir::func::FuncOp fn,
-    unsigned width, int target, std::vector<Goal> &goals,
-    bool allAxioms = false, bool vacuity = false, bool presburgerStage = false,
-    const std::function<bool(const std::string &)> &known = nullptr,
-    bool trackPremises = false, bool guards = false, bool paramDefs = false,
-    bool showBodies = true, CoreTerms *coreFile = nullptr, size_t outcome = 0) {
+} // namespace
+
+Query buildQuery(mlir::ModuleOp module, const ModuleScan &scan,
+                 mlir::func::FuncOp fn, unsigned width, int target,
+                 std::vector<Goal> &goals, bool allAxioms, bool vacuity,
+                 bool presburgerStage,
+                 const std::function<bool(const std::string &)> &known,
+                 bool trackPremises, bool guards, bool paramDefs,
+                 bool showBodies, CoreTerms *coreFile, size_t outcome) {
   mlir::MLIRContext *ctx = module.getContext();
   OpBuilder b(ctx);
   mlir::OwningOpRef<mlir::ModuleOp> scratch =
@@ -11753,7 +11499,7 @@ Query buildQuery(
   if (target >= 0)
     foldOpaqueFields(*block, enc.goalAssertion(), q.decls);
   for (const auto *list : {&q.decls, &q.witnesses})
-    for (const Encoder::Decl &d : *list)
+    for (const Decl &d : *list)
       q.symbols.push_back({d.exported, d.sort});
   if (target < 0) return q;
   std::map<unsigned, std::string> axiomNames;
@@ -11812,7 +11558,7 @@ Query buildQuery(
   if (q.leadSmtlib.empty())
     q.leads.clear();
   for (const auto *list : {&q.decls, &q.witnesses, &q.leads})
-    for (const Encoder::Decl &d : *list)
+    for (const Decl &d : *list)
       q.leadSymbols.push_back({d.exported, d.sort});
   // Intervals, then Presburger, then SMT (ADR 0020): FPL reads the query
   // while its block lives, and a goal it proves never reaches Z3. A goal
@@ -11840,8 +11586,6 @@ Query buildQuery(
   return q;
 }
 
-// The consistency check's query for a trusted theory: its axioms and those
-// they bring, encoded as a goal's axioms are.
 Query buildTheoryQuery(mlir::ModuleOp module, const ModuleScan &scan,
                        mlir::func::FuncOp axiom, const std::string &theory) {
   mlir::MLIRContext *ctx = module.getContext();
@@ -11895,562 +11639,6 @@ Query buildTheoryQuery(mlir::ModuleOp module, const ModuleScan &scan,
   }
   return q;
 }
-
-// --- solver strategies (ADR 0036) ------------------------------------------
-
-// The strategy a function's goals are solved with: `@solver(...)` on it,
-// or on its theory (ADR 0036).
-std::string strategyOf(mlir::func::FuncOp fn) {
-  if (auto s = fn->getAttrOfType<mlir::StringAttr>("pia.solver"))
-    return s.getValue().str();
-  return "";
-}
-
-// The query as --dump-smt prints it: with `(check-sat-using ...)` when
-// the goal has a strategy.
-std::string withStrategy(const std::string &smtlib, const std::string &strategy) {
-  if (strategy.empty()) return smtlib;
-  std::string out = smtlib;
-  size_t at = out.find("(check-sat)");
-  if (at != std::string::npos)
-    out.replace(at, 11, cat("(check-sat-using ", strategy, ")"));
-  else
-    out += cat("(check-sat-using ", strategy, ")\n");
-  return out;
-}
-
-// --- solving ---------------------------------------------------------------
-
-// One SMT goal, encoded and waiting for a solver thread.
-struct Job {
-  size_t outcome;  // its index in the outcomes
-  Query query;
-  unsigned width;
-  std::string script;  // the query's declarations and assertions
-  // Whether the goal was encoded: set with the script, since the query's
-  // text is released once the script is made from it (#907).
-  bool encoded = false;
-  bool autoSlice = false;  // in a function with a buffer of records
-  // With theories: the query with every axiom of the theories it uses,
-  // solved when the relevance closure's query is not proved (ADR 0036).
-  std::optional<Query> fallback = std::nullopt;
-  std::string fallbackScript = {};
-  // The goal in the model's witness copy of its function: a counterexample
-  // there is a real one, since the model meets the axioms.
-  std::optional<Query> witness = std::nullopt;
-  std::string witnessScript = {};
-  std::string witnessModel = {};
-  unsigned witnessWidth = 0;
-  // `@solver(...)`: the Z3 strategy every query of the goal is solved
-  // with, or empty for Z3's default (ADR 0036).
-  std::string strategy = {};
-  // With a proof cache: the goal's key (GoalKey.h), under which its proof is
-  // kept, and with --check-goal-keys the hash of the queries the proof found
-  // there was of, which this job's must match. Without an initializer the
-  // jobs made before their key is known would leave a field out, an error.
-  std::string key = {};         // NOLINT(readability-redundant-member-init)
-  std::string provedQuery = {}; // NOLINT(readability-redundant-member-init)
-};
-
-// What --check-goal-keys compares: the goal's queries, as solving reads them.
-std::string queryHash(const Job &job) {
-  return solve::sha256(cat(job.script, "\nfallback\n", job.fallbackScript,
-                           "\nwitness\n", job.witnessScript));
-}
-
-// Keeps a proved goal's proof under its key, with what a run that finds it
-// reports: a goal the proof cache answers costs every query it took (#867).
-void storeByKey(const Job &job, const Options &options, const Outcome &out,
-                const solve::Stats &js) {
-  GoalProof p;
-  p.method = out.method;
-  p.totalCost = js.cost + js.cachedCost;
-  p.totalClauses = js.clauses + js.cachedClauses;
-  p.cost = std::max(out.cost, p.totalCost);
-  p.clauses = std::max(out.clauses, p.totalClauses);
-  p.fallback = out.fallback;
-  p.axioms = out.axioms;
-  p.premises = out.premises;
-  p.axiomsUsed = out.axiomsUsed;
-  if (options.checkGoalKeys)
-    p.query = queryHash(job);
-  writeGoalProof(options.cacheDir, job.key, p);
-}
-
-// What solving reads of the verifier's options.
-solve::Options solveOptions(const Options &options) {
-  solve::Options so;
-  so.timeoutMs = options.timeoutMs;
-  so.rlimit = options.rlimit;
-  so.reportCost = options.reportCost;
-  so.slice = options.slice == Options::Slice::On ? solve::Options::Slice::On
-             : options.slice == Options::Slice::Off
-                 ? solve::Options::Slice::Off
-                 : solve::Options::Slice::Auto;
-  so.cache = {options.cacheDir, options.proofMemory};
-  so.trackAxioms = options.trackAxioms;
-  so.intBlast = options.intBlast;
-  so.presburgerCheck = options.presburgerCheck;
-  so.signature = std::string(pia::solver::signature());
-  so.budget = options.budget;
-  return so;
-}
-
-// The job as the solving library sees it; it points into the job.
-solve::Goal goalOf(const Job &job) {
-  solve::Goal g;
-  g.encoded = job.encoded;
-  g.query = &job.query;
-  g.script = &job.script;
-  g.width = job.width;
-  g.autoSlice = job.autoSlice;
-  if (job.fallback) {
-    g.fallback = &*job.fallback;
-    g.fallbackScript = &job.fallbackScript;
-  }
-  if (job.witness) {
-    g.witness = &*job.witness;
-    g.witnessScript = &job.witnessScript;
-    g.witnessWidth = job.witnessWidth;
-  }
-  g.strategy = job.strategy;
-  return g;
-}
-
-// A counterexample's value as the report prints it: a float from its bits.
-std::string displayValue(const Encoder::Decl &d, const std::string &value) {
-  if (d.sort != solve::Sort::F32 && d.sort != solve::Sort::F64)
-    return value;
-  uint64_t bits = 0;
-  if (llvm::StringRef(value).getAsInteger(10, bits))
-    return value;
-  bool f32 = d.sort == solve::Sort::F32;
-  llvm::APFloat x(f32 ? llvm::APFloat::IEEEsingle()
-                      : llvm::APFloat::IEEEdouble(),
-                  APInt(f32 ? 32 : 64, bits));
-  return sema::floatText(x);
-}
-
-// Decides a job with the solving library and writes its outcome: the
-// verdict, and what the report adds from the query that answered, such
-// as the counterexample's source names and a hint.
-void solveJob(const Job &job, const solve::Options &options, Outcome &out,
-              solve::Stats &stats, bool staged,
-              const solve::Verdict *given = nullptr) {
-  solve::Verdict v;
-  solve::Goal goal = goalOf(job);
-  if (given)
-    v = *given;
-  else if (staged)
-    solve::solveStaged(goal, options, v, stats);
-  else
-    solve::solve(goal, options, v, stats);
-  out.status = v.proved ? Status::Proved : Status::Failed;
-  out.method = v.method;
-  if (v.proved) {
-    out.cost = v.cost;
-    out.clauses = v.clauses;
-  }
-  out.axiomsUsed = std::move(v.axiomsUsed);
-  if (v.fallback) {
-    out.fallback = true;
-    out.axioms = job.fallback->axioms;
-  }
-  const Query &answer = v.answer == solve::Answer::Witness    ? *job.witness
-                        : v.answer == solve::Answer::Fallback ? *job.fallback
-                                                              : job.query;
-  if (v.answer == solve::Answer::Witness)
-    out.model = job.witnessModel;
-  if (v.undecided) {
-    // A query that stopped unfolding a recursive spec function at its
-    // fuel may fail only for want of fuel (#188).
-    if (!answer.opaque.empty()) {
-      // The source name: a symbol may carry its module or overload.
-      std::string f = *answer.opaque.begin();
-      // `with` names the generic, not the instance a goal called.
-      f = f.substr(0, f.find('<'));
-      // A named cost is seen by name where a bound names it (ADR 0128).
-      llvm::StringRef named(f);
-      if (size_t at = named.rfind(".cost."); at != llvm::StringRef::npos)
-        out.hint = cat(
-            "this function's bound names 'cost of ", named.take_front(at).str(),
-            "', so its goals see that cost by name only; add up the "
-            "calls of it the body makes, as in 'cost of g x + cost of "
-            "g y', or bound the cost without the name");
-      else
-        out.hint = cat("'", f, "' is opaque here; 'with ", f,
-                       "' may prove it (ADR 0063)");
-    } else if (answer.truncated)
-      out.hint = "a recursive spec function was unfolded only as far as its "
-                 "@fuel allows, so this goal may hold; raise @fuel on the "
-                 "function or the lemma, or prove the fact by induction in a "
-                 "lemma";
-  }
-  if (v.withoutAxioms) {
-    std::string bare = "the counterexample leaves out the theory axioms this "
-                       "goal uses: with them, the solver found no proof and "
-                       "built no model (#1539)";
-    out.hint = out.hint.empty() ? bare : out.hint + "; " + bare;
-  }
-  if (v.ownAxioms) {
-    std::string own = "the counterexample meets the axioms this goal uses; "
-                      "with every axiom of its theories, the solver found "
-                      "no proof and no counterexample (ADR 0036)";
-    out.hint = out.hint.empty() ? own : cat(out.hint, "; ", own);
-  }
-  // A goal that failed with a quantifier where it is not negated is asked
-  // again with the quantifier's witness named: the lead query, whose model
-  // gives every value the counterexample shows. Without its model, the
-  // goal's own counterexample stands. A fallback that has no more axioms
-  // than the goal is the goal with its specs' bodies shown.
-  bool led = false;
-  bool own = v.answer == solve::Answer::Goal ||
-             (v.answer == solve::Answer::Fallback &&
-              job.fallback->axioms.size() == job.query.axioms.size());
-  if (!v.proved && v.method == "counterexample" && own &&
-      !answer.leadSmtlib.empty()) {
-    std::vector<std::string> values;
-    const Query &q = answer;
-    // With the spec definitions first, which find the model at once
-    // where the lead query alone can search to its budget (#618).
-    for (const std::string *script : {&q.definedLead, &q.leadSmtlib})
-      if (!script->empty() &&
-          solve::leadCounterexample(
-              *script, q.leadSymbols, job.width, q.quantifiesBuffers,
-              job.strategy.empty() && q.axioms.empty() && q.assumes.empty(),
-              options, values, stats)) {
-        v.values = std::move(values);
-        led = true;
-        break;
-      }
-  }
-  // A quantifier's witness and the calls at it come first: they say why
-  // the claim fails (#1264). The fields only opaque functions read are
-  // counted, not listed.
-  size_t k = 0;
-  std::vector<ModelValue> lead;
-  std::string which;
-  static const std::vector<Encoder::Decl> none;
-  for (const auto *list :
-       {&answer.decls, &answer.witnesses, led ? &answer.leads : &none})
-    for (const Encoder::Decl &d : *list) {
-      if (k >= v.values.size())
-        break;
-      std::string value = displayValue(d, v.values[k++]);
-      if (d.lead && d.display.empty())
-        which = value;
-      else if (d.folded)
-        ++out.folded;
-      else
-        (d.lead ? lead : out.counterexample).push_back({d.display, value});
-    }
-  // Which iterations race, and on what (#76).
-  size_t other = 0;
-  const Encoder::Race &race = job.query.race;
-  if (led && lead.size() >= 3 && !race.buffer.empty() &&
-      !llvm::StringRef(which).getAsInteger(10, other) &&
-      other < race.others.size()) {
-    std::string one = cat(lead[0].name, " = ", lead[0].value);
-    std::string two = cat(lead[1].name, " = ", lead[1].value);
-    std::string cell = cat(race.buffer, ".[", lead[2].value, "]");
-    Encoder::Race::Kind a = race.here, b = race.others[other];
-    std::string says;
-    if (a.writes && b.writes) {
-      says =
-          cat("iterations ", one, " and ", two,
-              a.passes || b.passes ? " may both write " : " both write ", cell);
-    } else {
-      if (!a.writes) {
-        std::swap(a, b);
-        std::swap(one, two);
-      }
-      says = cat("iteration ", one, a.passes ? " may write " : " writes ", cell,
-                 ", which iteration ", two, b.passes ? " may read" : " reads");
-    }
-    out.hint = out.hint.empty() ? says : cat(out.hint, "; ", says);
-  }
-  out.counterexample.insert(out.counterexample.begin(), lead.begin(),
-                            lead.end());
-}
-
-// `--emit=goals` (ADR 0115): writes the job's goal file to `dir`, named by
-// its SHA-256, in place of solving it. Written to a unique file and renamed
-// into place, as the proof cache is, since two goals can have one file.
-void writeGoalFile(const Job &job, const solve::Options &options,
-                   const std::string &dir, Outcome &out) {
-  std::string text = solve::packGoal(solve::writeGoal(goalOf(job), options));
-  out.goalFile = solve::sha256(text);
-  out.status = Status::Skipped;
-  out.method = cat("encoded to ", out.goalFile, ".goal");
-  llvm::SmallString<256> path(dir);
-  llvm::sys::path::append(path, cat(out.goalFile, ".goal"));
-  if (llvm::sys::fs::exists(path))
-    return;
-  llvm::SmallString<256> tmp;
-  int fd;
-  if (llvm::sys::fs::createUniqueFile(path + ".%%%%%%%%.tmp", fd, tmp)) {
-    out.method = "the goal file could not be written";
-    return;
-  }
-  {
-    llvm::raw_fd_ostream os(fd, /*shouldClose=*/true);
-    os << text;
-  }
-  if (llvm::sys::fs::rename(tmp, path))
-    llvm::sys::fs::remove(tmp);
-}
-
-// An SMT goal listed by verifyModule whose queries are not encoded yet.
-struct PendingJob {
-  size_t job; // its index in the jobs
-  mlir::func::FuncOp fn;
-  size_t goal;
-  unsigned width;
-  // The same goal in the function's witness copy in a model, if any.
-  mlir::func::FuncOp witnessFn = nullptr;
-  int witnessGoal = -1;
-  unsigned witnessWidth = 0;
-  // Label its premises for narrowing the trusted class (#758).
-  bool trackPremises = false;
-  // A goal under a guard in a spec function: asked first without its
-  // guards, and again with them if that fails (askGuarded, #973). The
-  // first query gets no fallback with every axiom: its failure is never
-  // reported, and a fallback that finds no model of the axioms waits out
-  // the whole solver timeout before the guards are asked for (#1198).
-  bool guardedSpec = false;
-  // With --emit=goals, nothing is solved before the goal files are
-  // written, so askGuarded has no failure to retry: the goals of a spec
-  // function with a guarded goal are encoded with their guards at once,
-  // the query askGuarded would end on (#973).
-  bool guards = false;
-};
-
-// Encodes each pending goal's queries into its job: the goal's own, the
-// one in the model's witness copy and the fallback with every axiom, which
-// also shows the goal's specs by their bodies (Encoder::showByBody).
-// Each query is a pure function of the module, the function and the goal,
-// built in a scratch module of its own, so goals are encoded on --jobs
-// threads and the queries are the same as on one. The module is only
-// read; the one thing reading it may write, a block's cached order of its
-// ops (Operation::isBeforeInBlock), is computed for every block first.
-void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
-                const std::vector<PendingJob> &pending, std::vector<Job> &jobs,
-                const Options &options, CoreTerms *coreFile) {
-  unsigned threads = options.jobs
-                         ? options.jobs
-                         : std::max(1u, std::thread::hardware_concurrency());
-  // The MLIR context's uniquers lock only when it is multi-threaded.
-  if (!module.getContext()->isMultithreadingEnabled())
-    threads = 1;
-  threads = std::min<size_t>(threads, pending.size());
-  if (threads > 1)
-    module->walk([](mlir::Block *block) { block->recomputeOpOrder(); });
-  auto encode = [&](const PendingJob &p) {
-    Job &job = jobs[p.job];
-    std::vector<Goal> unused;
-    // A goal the proof cache answers needs no Presburger translation.
-    auto known = [&](const std::string &smtlib) {
-      solve::ProofCache cache{options.cacheDir, options.proofMemory};
-      if (!cache || options.presburgerCheck)
-        return false;
-      std::string key = goalHash(keyed(scriptOf(smtlib), job.strategy,
-                                       /*presburgerStage=*/true),
-                                 solve::keyedRlimit(cache, options.rlimit),
-                                 std::string(pia::solver::signature()));
-      return solve::cacheHolds(cache, key);
-    };
-    job.query = buildQuery(
-        module, scan, p.fn, p.width, static_cast<int>(p.goal), unused,
-        /*allAxioms=*/false, /*vacuity=*/false,
-        // askGuarded's query, which this is, has no Presburger stage.
-        options.presburger && !p.guards, known, p.trackPremises, p.guards,
-        /*paramDefs=*/false,
-        // The fallback shows them, or askGuarded's query does.
-        /*showBodies=*/false, coreFile, job.outcome);
-    job.script = scriptOf(job.query.smtlib);
-    job.encoded = !job.query.smtlib.empty() && job.query.reached;
-    if (!job.query.theories && !job.query.leftUnshown)
-      return;
-    if (p.witnessFn && job.query.theories) {
-      std::vector<Goal> unused3;
-      // With the goal's own guards, or the copy assumes what they keep from
-      // the goal, and its counterexample is not one to the goal (#973).
-      Query wq = buildQuery(module, scan, p.witnessFn, p.witnessWidth,
-                            p.witnessGoal, unused3, /*allAxioms=*/false,
-                            /*vacuity=*/false, /*presburgerStage=*/false,
-                            nullptr, /*trackPremises=*/false, p.guards);
-      if (!wq.smtlib.empty() && wq.reached) {
-        job.witnessScript = scriptOf(wq.smtlib);
-        job.witnessWidth = p.witnessWidth;
-        job.witnessModel =
-            p.witnessFn->getAttrOfType<mlir::StringAttr>("pia.model")
-                .getValue()
-                .str();
-        // A model of a query that gave a spec function's call any value is
-        // no more a counterexample than one that ran out of fuel.
-        wq.truncated |= wq.lostSpecCall;
-        job.witness = std::move(wq);
-      }
-    }
-    if (p.guardedSpec && !p.guards)
-      return;
-    std::vector<Goal> unused2;
-    Query all =
-        buildQuery(module, scan, p.fn, p.width, static_cast<int>(p.goal),
-                   unused2, /*allAxioms=*/true, /*vacuity=*/false,
-                   /*presburgerStage=*/false, nullptr,
-                   /*trackPremises=*/false, p.guards, /*paramDefs=*/false,
-                   /*showBodies=*/true, coreFile, job.outcome);
-    if (all.axioms.size() > job.query.axioms.size() || job.query.leftUnshown) {
-      job.fallbackScript = scriptOf(all.smtlib);
-      job.fallback = std::move(all);
-    }
-  };
-  std::atomic<size_t> next{0};
-  auto worker = [&] {
-    for (size_t k; (k = next.fetch_add(1)) < pending.size();)
-      if (!options.budget || !options.budget->stopped())
-        encode(pending[k]);
-  };
-  runWorkers(threads, options.onCallingThread, worker);
-}
-
-// Frees the text of a job's queries, which solving does not read: it
-// reads the scripts made from them. A query's text and its script are
-// each as large as the query, and a batch holds hundreds (#907).
-void releaseText(Job &job) {
-  std::string().swap(job.query.smtlib);
-  if (job.fallback)
-    std::string().swap(job.fallback->smtlib);
-  if (job.witness)
-    std::string().swap(job.witness->smtlib);
-}
-
-// Solves every job on a pool of threads. Each job writes only its own
-// outcome, so the outcomes keep the walk order whatever the schedule.
-// How many goals are encoded before they are solved and their queries
-// freed (verifyModule), and how many are encoded at once, so that a run
-// of large queries, such as a map's functions over its allocators, is
-// solved once its scripts pass kBatchBytes rather than held until 256
-// goals are encoded (#907).
-constexpr size_t kGoalBatch = 256;
-constexpr size_t kEncodeChunk = 32;
-constexpr size_t kBatchBytes = size_t(256) << 20;
-
-// The bytes of the scripts a batch holds.
-size_t scriptBytes(const std::vector<Job> &jobs) {
-  size_t n = 0;
-  for (const Job &j : jobs)
-    n += j.script.size() + j.fallbackScript.size() + j.witnessScript.size() +
-         j.query.plain.size() + (j.fallback ? j.fallback->plain.size() : 0);
-  return n;
-}
-
-double msSince(std::chrono::steady_clock::time_point t) {
-  return std::chrono::duration<double, std::milli>(
-             std::chrono::steady_clock::now() - t)
-      .count();
-}
-
-unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
-                  const Options &options, Stats &st) {
-  if (jobs.empty()) return 0;
-  auto began = std::chrono::steady_clock::now();
-  unsigned threads = options.jobs ? options.jobs
-                                  : std::max(1u, std::thread::hardware_concurrency());
-  threads = std::min<size_t>(threads, jobs.size());
-  // The largest queries first, so a big one does not start last.
-  std::vector<size_t> order(jobs.size());
-  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
-  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-    return jobs[a].script.size() > jobs[b].script.size();
-  });
-  // Test only (Options::memoryBallastMb): Z3 terms that make the process
-  // large before any goal is solved, kept until the process ends.
-  if (options.memoryBallastMb) {
-    static z3::context ballastCtx;
-    static z3::expr_vector ballast(ballastCtx);
-    for (unsigned k = 0; Z3_get_estimated_alloc_size() <
-                         static_cast<uint64_t>(options.memoryBallastMb) << 20;
-         ++k)
-      ballast.push_back(ballastCtx.bv_const((cat("ballast", k)).c_str(), 64) +
-                        ballastCtx.bv_val(k, 64));
-  }
-  solve::Options solving = solveOptions(options);
-  std::vector<solve::Stats> js(jobs.size());
-  std::atomic<size_t> next{0};
-  std::atomic<unsigned> signedVerdicts{0};
-  auto worker = [&] {
-    for (size_t k; (k = next.fetch_add(1)) < order.size();) {
-      if (options.budget && options.budget->stopped())
-        return;
-      size_t i = order[k];
-      auto begin = std::chrono::steady_clock::now();
-      Outcome &out = outcomes[jobs[i].outcome];
-      if (!options.goalsDir.empty()) {
-        writeGoalFile(jobs[i], solving, options.goalsDir, out);
-        continue;
-      }
-      // A signed verdict for exactly this goal file proves it (ADR 0115).
-      // Only a proof is taken: a failed goal is solved here, so its
-      // counterexample and hints come from this piac.
-      if (!options.proofsDir.empty()) {
-        std::string file =
-            solve::packGoal(solve::writeGoal(goalOf(jobs[i]), solving));
-        std::optional<solve::Verdict> v =
-            solve::trustedVerdict(options.proofsDir, solve::sha256(file),
-                                  solving.signature, options.trustedKeys);
-        if (v && v->proved) {
-          solveJob(jobs[i], solving, out, js[i], /*staged=*/true, &*v);
-          ++signedVerdicts;
-          continue;
-        }
-      }
-      solveJob(jobs[i], solving, out, js[i], /*staged=*/true);
-      // A failed goal's cost is every query it took to find that it fails,
-      // which the proved paths do not record for it.
-      if (options.reportCost && out.status == Status::Failed && !out.cost) {
-        out.cost = js[i].cost;
-        out.clauses = js[i].clauses;
-      }
-      if (!jobs[i].key.empty() && out.status == Status::Proved) {
-        if (jobs[i].provedQuery.empty()) {
-          storeByKey(jobs[i], options, out, js[i]);
-        } else if (jobs[i].provedQuery != queryHash(jobs[i])) {
-          out.status = Status::Failed;
-          out.method = "its key found the proof of another query";
-        }
-      }
-      out.cached = js[i].cached;
-      out.ms = std::chrono::duration<double, std::milli>(
-                   std::chrono::steady_clock::now() - begin)
-                   .count();
-    }
-  };
-  runWorkers(threads, options.onCallingThread, worker);
-  st.signedVerdicts += signedVerdicts;
-  for (const solve::Stats &j : js) {
-    st.solved += j.solved;
-    st.cached += j.cached;
-    st.sliced += j.sliced;
-    st.unsliced += j.unsliced;
-    st.intBlasted += j.intBlasted;
-    st.opaque += j.opaque;
-    st.presburger += j.presburger;
-    st.cost += j.cost;
-    st.clauses += j.clauses;
-    st.tracked += j.tracked;
-    st.trackStopped += j.trackStopped;
-    st.trackCost += j.trackCost;
-    st.trackClauses += j.trackClauses;
-    st.cachedCost += j.cachedCost;
-    st.cachedClauses += j.cachedClauses;
-  }
-  st.solveMs += msSince(began);
-  return threads;
-}
-
-}  // namespace
 
 bool selects(const std::string &spec, const std::string &where,
              const std::string &function) {
@@ -12507,1174 +11695,6 @@ bool isContractGoal(contract::ObligationKind kind) {
     default:
       return false;
   }
-}
-
-// What a box's direct overload may cost to prove: a call it cannot be is
-// most often refuted at once, and one that needs more than this is left
-// to the descriptor, which is correct either way.
-constexpr unsigned kBoxDirectBudget = 2'000'000;
-
-mlir::LogicalResult resolveOverloads(mlir::ModuleOp module,
-                                     const Options &options,
-                                     std::vector<Dispatch> *dispatch) {
-  struct Site {
-    std::string fn;
-    unsigned index;  // among the function's calls, in walk order
-    mlir::func::CallOp call;
-    std::vector<std::string> candidates;
-  };
-  std::vector<Site> sites;
-  for (auto fn : module.getOps<mlir::func::FuncOp>()) {
-    unsigned i = 0;
-    fn.walk([&](mlir::func::CallOp c) {
-      if (auto a = c->getAttrOfType<mlir::ArrayAttr>("pia.overload_candidates")) {
-        Site s{fn.getSymName().str(), i, c, {}};
-        for (auto ref : a.getAsRange<mlir::FlatSymbolRefAttr>())
-          s.candidates.push_back(ref.getValue().str());
-        sites.push_back(std::move(s));
-      }
-      ++i;
-    });
-  }
-  if (sites.empty()) return mlir::success();
-  module.getContext()->loadDialect<mlir::smt::SMTDialect>();
-  // Encoding needs a module without records; the choices are copied back.
-  mlir::OwningOpRef<mlir::ModuleOp> copy = module.clone();
-  if (mlir::failed(transforms::scalarizeRecords(*copy))) return mlir::failure();
-  Options o = options;
-  o.only.clear();
-  for (Site &s : sites) {
-    auto fn = copy->lookupSymbol<mlir::func::FuncOp>(s.fn);
-    if (!fn) return mlir::failure();
-    mlir::func::CallOp target;
-    unsigned i = 0;
-    fn.walk([&](mlir::func::CallOp c) {
-      if (i++ == s.index) target = c;
-    });
-    if (!target) return mlir::failure();
-    unsigned width = encodingWidth(*copy, fn);
-    std::string chosen;
-    bool boxDirect = false;
-    for (size_t k = 0; k + 1 < s.candidates.size() && chosen.empty(); ++k) {
-      target.setCallee(s.candidates[k]);
-      // The choice changes the call graph, so which functions run on the
-      // device.
-      ModuleScan scan(*copy);
-      auto callee = copy->lookupSymbol<mlir::func::FuncOp>(s.candidates[k]);
-      bool direct = callee && callee->hasAttr("pia.box_direct");
-      boxDirect |= direct;
-      Options budget = o;
-      if (direct)
-        budget.rlimit =
-            o.rlimit ? std::min(o.rlimit, kBoxDirectBudget) : kBoxDirectBudget;
-      std::vector<Goal> goals;
-      buildQuery(*copy, scan, fn, width, -1, goals);
-      bool all = true;
-      for (size_t g = 0; g < goals.size() && all; ++g) {
-        if (goals[g].op != target.getOperation() ||
-            goals[g].kind != ObligationKind::requires_)
-          continue;
-        if (goals[g].byIntervals) continue;
-        if (goals[g].skipped) {
-          all = false;
-          continue;
-        }
-        std::vector<Goal> unused;
-        Job job{0,
-                buildQuery(*copy, scan, fn, width, static_cast<int>(g), unused),
-                width, ""};
-        job.script = scriptOf(job.query.smtlib);
-        job.encoded = !job.query.smtlib.empty() && job.query.reached;
-        job.strategy = strategyOf(fn);
-        Outcome out;
-        solve::Stats js;
-        // The cache is read, not written: this query can be the goal's
-        // own, which the Presburger stage may decide at no cost (#1144).
-        solve::Options so = solveOptions(budget);
-        so.cacheWrites = false;
-        solveJob(job, so, out, js, /*staged=*/false);
-        all = out.status == Status::Proved;
-      }
-      if (all) chosen = s.candidates[k];
-    }
-    if (chosen.empty()) {
-      chosen = s.candidates.back();
-      auto caller = module.lookupSymbol<mlir::func::FuncOp>(s.fn);
-      auto allow = caller ? caller->getAttrOfType<mlir::ArrayAttr>("pia.allow")
-                          : nullptr;
-      bool allowed = false;
-      if (allow)
-        for (auto a : allow.getAsRange<mlir::StringAttr>())
-          allowed |= a.getValue() == "box_dispatch";
-      if (boxDirect && dispatch && !allowed)
-        dispatch->push_back({formatLoc(s.call.getLoc()), s.fn,
-                             llvm::StringRef(chosen).split('(').first.str()});
-    }
-    target.setCallee(chosen);
-    target->removeAttr("pia.overload_candidates");
-    s.call.setCallee(chosen);
-    s.call->removeAttr("pia.overload_candidates");
-  }
-  return mlir::success();
-}
-
-// A reachability probe (#685): the arm `arm` of the `scf.if` `op`, whose
-// goal `false` is number `goal` of `fn`.
-struct Probe {
-  mlir::func::FuncOp fn;
-  size_t goal;
-  unsigned width;
-  Operation *op;
-  int arm;
-};
-
-// What a probe may spend. An arm that cannot run is usually shown so
-// quickly; one that can may take a long search for a model, which is not
-// worth having, so `unknown` within the budget leaves the arm as it is.
-constexpr unsigned kProbeBudget = 20'000;
-
-// Solves each probe and marks each arm it shows cannot run on its `if`,
-// as `pia.dead_arms`, for codegen to drop (#685). A probe asks only for
-// the arm's path condition, under what its function's code, contracts and
-// earlier goals give, so it rests on those goals as codegen's `ends` fact
-// does; one whose query was given an `assume`, a theory axiom or a
-// contract with no proof behind it marks nothing.
-//
-// Each probe's query is as costly to build as a goal's, so the probes are
-// encoded and solved on --jobs threads, as the goals are (encodeJobs):
-// one at a time they took most of a large module's build. Each writes only
-// its own slot, so the arms marked are the same whatever the schedule.
-void probeArms(mlir::ModuleOp module, const std::vector<Probe> &probes,
-               const Options &options, Stats &st) {
-  if (probes.empty())
-    return;
-  const ModuleScan scan(module);
-  // Whether each probe was asked, showed its arm cannot run, and its cost.
-  struct Result {
-    bool asked = false;
-    bool dead = false;
-    unsigned long long cost = 0;
-  };
-  std::vector<Result> results(probes.size());
-  auto probe = [&](const Probe &pr, Result &res) {
-    std::vector<Goal> unused;
-    Query q = buildQuery(module, scan, pr.fn, pr.width,
-                         static_cast<int>(pr.goal), unused);
-    if (q.smtlib.empty() || !q.reached || !q.assumes.empty() ||
-        !q.axioms.empty())
-      return;
-    for (const std::string &c : q.contracts) {
-      auto f = module.lookupSymbol<mlir::func::FuncOp>(c);
-      if (!f || f->hasAttr("pia.extern") ||
-          (f->hasAttr("pia.lower") && !f->hasAttr("pia.lower_proved")))
-        return;
-    }
-    res.asked = true;
-    z3::context ctx;
-    z3::params p(ctx);
-    p.set("timeout", options.timeoutMs);
-    unsigned budget = kProbeBudget;
-    if (options.rlimit)
-      budget = std::min(budget, options.rlimit);
-    p.set("rlimit", budget);
-    z3::solver s(ctx);
-    s.set(p);
-    try {
-      s.from_string(scriptOf(q.smtlib).c_str());
-      unsigned long long before = rlimitCount(s);
-      z3::check_result r = s.check();
-      res.cost = rlimitCount(s) - before;
-      res.dead = r == z3::unsat;
-    } catch (const z3::exception &) {
-    }
-  };
-  unsigned threads = options.jobs
-                         ? options.jobs
-                         : std::max(1u, std::thread::hardware_concurrency());
-  // The MLIR context's uniquers lock only when it is multi-threaded.
-  if (!module.getContext()->isMultithreadingEnabled())
-    threads = 1;
-  threads = std::min<size_t>(threads, probes.size());
-  if (threads > 1)
-    module->walk([](mlir::Block *block) { block->recomputeOpOrder(); });
-  std::atomic<size_t> next{0};
-  auto worker = [&] {
-    Budget::Guard guard(options.budget);
-    for (size_t k; (k = next.fetch_add(1)) < probes.size();)
-      if (!options.budget || !options.budget->stopped())
-        probe(probes[k], results[k]);
-  };
-  runWorkers(threads, options.onCallingThread, worker);
-  llvm::DenseMap<Operation *, llvm::SmallVector<int64_t, 2>> dead;
-  for (size_t k = 0; k < probes.size(); ++k) {
-    const Result &res = results[k];
-    st.probes += res.asked;
-    st.probeCost += res.cost;
-    if (!res.dead)
-      continue;
-    ++st.deadArms;
-    dead[probes[k].op].push_back(probes[k].arm);
-  }
-  for (auto &[op, arms] : dead)
-    op->setAttr("pia.dead_arms",
-                mlir::DenseI64ArrayAttr::get(module.getContext(), arms));
-}
-
-// Whether a probe's query rests only on what the module proves: no
-// `assume`, no theory axiom, and no contract of an extern or of a lowering
-// not proved (#685, #807).
-bool restsOnProofs(mlir::ModuleOp module, const Query &q) {
-  if (q.smtlib.empty() || !q.reached || !q.assumes.empty() || !q.axioms.empty())
-    return false;
-  for (const std::string &c : q.contracts) {
-    auto f = module.lookupSymbol<mlir::func::FuncOp>(c);
-    if (!f || f->hasAttr("pia.extern") ||
-        (f->hasAttr("pia.lower") && !f->hasAttr("pia.lower_proved")))
-      return false;
-  }
-  return true;
-}
-
-// Runs `work(k)` for k below `n` on --jobs threads, as probeArms does.
-void onThreads(mlir::ModuleOp module, const Options &options, size_t n,
-               llvm::function_ref<void(size_t)> work) {
-  unsigned threads = options.jobs
-                         ? options.jobs
-                         : std::max(1u, std::thread::hardware_concurrency());
-  // The MLIR context's uniquers lock only when it is multi-threaded.
-  if (!module.getContext()->isMultithreadingEnabled())
-    threads = 1;
-  threads = std::min<size_t>(threads, n);
-  if (threads > 1)
-    module->walk([](mlir::Block *block) { block->recomputeOpOrder(); });
-  std::atomic<size_t> next{0};
-  auto worker = [&] {
-    Budget::Guard guard(options.budget);
-    for (size_t k; (k = next.fetch_add(1)) < n;)
-      if (!options.budget || !options.budget->stopped())
-        work(k);
-  };
-  runWorkers(threads, options.onCallingThread, worker);
-}
-
-// Solves the access probes (#807, verify/Accesses.h): for each pair of
-// accesses of one buffer, whether any iteration of one can touch the
-// element any iteration of the other touches. A probe holds when every
-// goal of its function is proved, by the Presburger stage and then Z3 on
-// a probe's budget, from the function's `requires` and the loops' bounds
-// alone, with nothing trusted. Each pair that holds is listed on its
-// function as `pia.disjoint`, with the probe's goal ids, for codegen's
-// `disjoint` fact; the probe functions are then erased. Like the arm
-// probes, these are asked only by a build that optimises, and are not
-// outcomes: one that fails costs a fact, never an error.
-// What each goal of an access probe may spend in Z3. Disjoint rows of a
-// matrix, `i * n + j` against `k * n + j` with `k < i`, cost about 70,000
-// by int-blasting; an overlap that is real can spend it all, at most once
-// per goal and 16 probes per function (raiseAccessProbes).
-constexpr unsigned kAccessProbeBudget = 200'000;
-
-void probeAccesses(mlir::ModuleOp module, const Options &options, Stats &st) {
-  std::vector<AccessProbe> probes = raiseAccessProbes(module);
-  if (probes.empty())
-    return;
-  // After the probes are made: they are functions of the module.
-  const ModuleScan scan(module);
-  mlir::SymbolTable symbols(module);
-  std::vector<unsigned> widths;
-  for (const AccessProbe &p : probes)
-    widths.push_back(encodingWidth(module, p.probe, &symbols));
-  struct Result {
-    bool proved = false;
-    size_t goals = 0;
-    bool smt = false;
-    unsigned long long cost = 0;
-  };
-  std::vector<Result> results(probes.size());
-  onThreads(module, options, probes.size(), [&](size_t k) {
-    const AccessProbe &p = probes[k];
-    Result &res = results[k];
-    std::vector<Goal> goals;
-    buildQuery(module, scan, p.probe, widths[k], -1, goals);
-    if (goals.empty())
-      return;
-    for (const Goal &g : goals)
-      if (g.skipped || g.probeArm >= 0)
-        return;
-    for (size_t i = 0; i < goals.size(); ++i) {
-      if (goals[i].byIntervals)
-        continue;
-      std::vector<Goal> unused;
-      Query q =
-          buildQuery(module, scan, p.probe, widths[k], static_cast<int>(i),
-                     unused, false, false, options.presburger);
-      if (!restsOnProofs(module, q))
-        return;
-      bool proved = q.fpl.kind == presburger::Result::Kind::Proved ||
-                    (q.fplProblem && presburger::solve(*q.fplProblem).kind ==
-                                         presburger::Result::Kind::Proved);
-      // An index is often a product of a loop variable and a parameter,
-      // `i * n + j`, so a quantifier-free probe goes to Z3's int-blasting
-      // solver (ADR 0066), as a goal does, before the bit-blaster.
-      std::string script = scriptOf(q.smtlib);
-      bool blast = options.intBlast && canIntBlast(script);
-      unsigned long long spent = 0;
-      for (int attempt = blast ? 0 : 1; !proved && attempt < 2; ++attempt) {
-        z3::context ctx;
-        z3::params prm(ctx);
-        prm.set("timeout", options.timeoutMs);
-        // The two attempts share one budget, so a probe that neither
-        // decides costs no more than one that one of them does.
-        unsigned long long left =
-            kAccessProbeBudget -
-            std::min<unsigned long long>(spent, kAccessProbeBudget);
-        if (left < 1000)
-          break;
-        unsigned budget = static_cast<unsigned>(left);
-        if (options.rlimit)
-          budget = std::min(budget, options.rlimit);
-        prm.set("rlimit", budget);
-        z3::solver s =
-            attempt == 0
-                ? (z3::tactic(ctx, "ackermannize_bv") & z3::tactic(ctx, "smt"))
-                      .mk_solver()
-                : z3::solver(ctx);
-        if (attempt == 0)
-          prm.set("smt.bv.solver", 2u);
-        s.set(prm);
-        try {
-          s.from_string(
-              (attempt == 0 ? solve::shiftsAsProducts(script) : script)
-                  .c_str());
-          unsigned long long before = rlimitCount(s);
-          z3::check_result r = s.check();
-          res.cost += rlimitCount(s) - before;
-          res.smt = true;
-          proved = r == z3::unsat;
-          spent += rlimitCount(s) - before;
-          // A model from int-blasting is a real overlap, since the
-          // translation is exact: the bit-blaster would find it again.
-          if (r == z3::sat)
-            break;
-        } catch (const z3::exception &) {
-        }
-      }
-      if (!proved)
-        return;
-    }
-    res.goals = goals.size();
-    res.proved = true;
-  });
-  mlir::Builder b(module.getContext());
-  auto append = [&](mlir::func::FuncOp fn, llvm::StringRef name,
-                    mlir::Attribute entry) {
-    llvm::SmallVector<mlir::Attribute> list;
-    if (auto old = fn->getAttrOfType<mlir::ArrayAttr>(name))
-      list.append(old.begin(), old.end());
-    list.push_back(entry);
-    fn->setAttr(name, b.getArrayAttr(list));
-  };
-  auto idsOf = [&](AccessProbe &p, const Result &res,
-                   llvm::SmallVectorImpl<mlir::Attribute> &ids) {
-    for (size_t i = 0; i < res.goals; ++i)
-      ids.push_back(
-          b.getStringAttr(p.probe.getSymName() + "/" + llvm::Twine(i)));
-  };
-  // A loop's probes are listed together, and it is independent when all
-  // of them hold (#806).
-  struct Loop {
-    mlir::func::FuncOp fn;
-    bool holds = true;
-    llvm::SmallVector<mlir::Attribute> ids;
-  };
-  llvm::MapVector<int64_t, Loop> loops;
-  for (size_t k = 0; k < probes.size(); ++k) {
-    AccessProbe &p = probes[k];
-    const Result &res = results[k];
-    ++st.accessProbes;
-    st.accessCost += res.cost;
-    if (p.loop >= 0) {
-      Loop &l = loops[p.loop];
-      l.fn = p.fn;
-      l.holds = l.holds && res.proved;
-      idsOf(p, res, l.ids);
-    } else if (res.proved) {
-      ++st.disjointPairs;
-      llvm::SmallVector<mlir::Attribute> ids;
-      idsOf(p, res, ids);
-      append(
-          p.fn, kDisjoint,
-          b.getDictionaryAttr(
-              {b.getNamedAttr("a", b.getI64IntegerAttr(p.a)),
-               b.getNamedAttr("b", b.getI64IntegerAttr(p.b)),
-               b.getNamedAttr("goals", b.getArrayAttr(ids)),
-               b.getNamedAttr("engine", b.getStringAttr(
-                                            res.smt ? "smt" : "presburger"))}));
-    }
-    p.probe.erase();
-  }
-  for (auto &[tag, l] : loops) {
-    ++st.loopProbes;
-    if (!l.holds)
-      continue;
-    ++st.independentLoops;
-    append(
-        l.fn, kIndependent,
-        b.getDictionaryAttr({b.getNamedAttr("loop", b.getI64IntegerAttr(tag)),
-                             b.getNamedAttr("goals", b.getArrayAttr(l.ids))}));
-  }
-}
-
-// `--check-vacuity` (ADR 0036, step 7): a goal proved with a trusted
-// axiom or an `assume` is solved again with its hypotheses only, without
-// the negated goal. If they are unsatisfiable on their own, the goal was
-// proved from a contradiction, and that is an error that names the
-// trusted items in the unsat core. A goal whose proof used nothing
-// trusted is not checked: its hypotheses are its own contracts and code.
-constexpr unsigned long long kVacuityMinBudget = 1'000'000;
-constexpr unsigned long long kVacuityFactor = 10;
-
-std::vector<std::set<std::string>>
-trustItems(mlir::ModuleOp module, const std::vector<Outcome> &outcomes,
-           const std::set<std::string> &trustedFunctions);
-
-// Narrowing the trusted class (ADR 0098, #758). A goal's premises are
-// everything its query was given, which is sound but coarse: a goal that
-// never needed an `assume` before it, or a trusted callee's contract,
-// still loses its facts. A trusted goal is solved again with every premise
-// tracked: the `assume`s, theory axioms and callees' `ensures`, and also
-// the function's earlier goals and loop invariants, which a proof can use
-// in place of any of them. Its premises are then what the unsat core
-// names, with each goal or invariant as `goal <id>`, and classifyTrust
-// closes over those. A goal whose tracked solve does not finish in its
-// budget keeps every premise, as before. A callee's contract used as the
-// definition of a pure call is never tracked, so it stays a premise.
-//
-// Solving again costs about what the proof did, so only the goals a fact
-// rests on by itself are narrowed: a result that fits its type (`nowrap`),
-// a callee's precondition at a call (`apart`, `range`, `dereferenceable`
-// and the assumes of a `requires`) and a loop invariant (its assume). Then
-// each trusted goal their cores name, in rounds, since a fact is only as
-// good as those. The facts that rest on every goal of a function, and a
-// function's trust as a callee, stay as they were unless every goal of the
-// function was narrowed.
-constexpr unsigned long long kNarrowMinBudget = 1'000'000;
-constexpr unsigned long long kNarrowFactor = 4;
-
-// The goals a fact rests on by itself (narrowTrust).
-bool narrowsFact(contract::ObligationKind k) {
-  using contract::ObligationKind;
-  return k == ObligationKind::nooverflow || k == ObligationKind::requires_ ||
-         k == ObligationKind::invariant;
-}
-
-template <typename Proof>
-void narrowTrust(mlir::ModuleOp module, const std::vector<Proof> &proofs,
-                 const std::map<Operation *, std::vector<Operation *>> &goalOps,
-                 std::vector<Outcome> &outcomes, const Options &options,
-                 Stats &st) {
-  const ModuleScan scan(module);
-  std::vector<std::set<std::string>> items = trustItems(module, outcomes, {});
-  // The proof of each trusted goal, by function and goal id.
-  std::map<std::pair<std::string, int64_t>, std::vector<const Proof *>> trusted;
-  for (const Proof &pr : proofs) {
-    if (pr.outcome >= outcomes.size() || items[pr.outcome].empty())
-      continue;
-    const Outcome &o = outcomes[pr.outcome];
-    if (o.status == Status::Proved && !o.generic &&
-        o.function == mlir::func::FuncOp(pr.fn).getSymName().str())
-      trusted[{o.function, o.goal}].push_back(&pr);
-  }
-  if (trusted.empty())
-    return;
-  std::vector<const Proof *> work;
-  std::set<std::pair<std::string, int64_t>> asked;
-  for (auto &[key, prs] : trusted) {
-    bool fact = llvm::any_of(prs, [&](const Proof *pr) {
-      return narrowsFact(outcomes[pr->outcome].kind);
-    });
-    if (!fact)
-      continue;
-    asked.insert(key);
-    work.insert(work.end(), prs.begin(), prs.end());
-  }
-  // Each function's invariant ops, so that a core's `invariant n` becomes
-  // `goal <id>`, as `goal k` does by goalOps.
-  std::map<Operation *, llvm::SmallVector<Operation *>> invariants;
-  auto idOf = [](Operation *op) -> std::optional<int64_t> {
-    if (mlir::isa<mlir::func::FuncOp>(op))
-      return -1;
-    if (auto g = op->getAttrOfType<mlir::IntegerAttr>("pia.goal"))
-      return g.getInt();
-    return std::nullopt;
-  };
-  struct Result {
-    bool asked = false;
-    bool found = false;
-    bool stopped = false; // by the wall clock: a result of the machine
-    std::vector<std::string> premises;
-    unsigned long long cost = 0;
-  };
-  auto narrow = [&](const Proof &pr, Result &res) {
-    mlir::func::FuncOp fn = pr.fn;
-    const Outcome &o = outcomes[pr.outcome];
-    auto ops = goalOps.find(fn.getOperation());
-    if (ops == goalOps.end())
-      return;
-    const std::vector<Operation *> &goalsOf = ops->second;
-    const llvm::SmallVector<Operation *> &invariantsOf =
-        invariants.at(fn.getOperation());
-    // The proof's own query, labelled when it was encoded, unless the goal
-    // was proved by the fallback with every axiom, or found trusted only
-    // through a core of another goal.
-    Query q;
-    if (pr.tracked && !o.fallback) {
-      q = *pr.tracked;
-    } else {
-      std::vector<Goal> unused;
-      q = buildQuery(module, scan, fn, pr.width, static_cast<int>(pr.goal),
-                     unused,
-                     /*allAxioms=*/o.fallback, /*vacuity=*/false,
-                     /*presburgerStage=*/false, nullptr,
-                     /*trackPremises=*/true);
-    }
-    if (q.smtlib.empty() || !q.reached || q.genericProof)
-      return;
-    res.asked = true;
-    std::vector<std::string> core;
-    // The proof cache keeps each core under its own key, so a warm build
-    // does not solve again (ADR 0032).
-    std::string key;
-    SolverCost cachedCost;
-    bool labelled = !q.axiomAsserts.empty() || !q.premiseAsserts.empty();
-    solve::ProofCache cache{options.cacheDir, options.proofMemory};
-    if (cache && labelled) {
-      // The labels are not in `smtlib`, so they are part of the key.
-      std::string text = cat("narrowed premises\n", q.smtlib);
-      for (auto &[i, label] : q.premiseAsserts)
-        text += cat(i, " ", label, "\n");
-      key = goalHash(text, solve::keyedRlimit(cache, options.rlimit),
-                     std::string(pia::solver::signature()));
-    }
-    if (!key.empty() && cacheLookup(cache, key, cachedCost, &core)) {
-      // Found: `core` is what the solve below gave.
-    } else if (labelled) {
-      unsigned long long budget = std::max<unsigned long long>(
-          kNarrowMinBudget, kNarrowFactor * o.cost);
-      if (options.rlimit)
-        budget = std::min<unsigned long long>(budget, options.rlimit);
-      z3::context ctx;
-      z3::params p(ctx);
-      p.set("timeout", std::min(options.timeoutMs, kTrackedTimeoutMs));
-      p.set("rlimit", static_cast<unsigned>(
-                          std::min<unsigned long long>(budget, UINT_MAX)));
-      SolverCost spent;
-      try {
-        z3::solver plain(ctx);
-        std::unique_ptr<z3::solver> t =
-            tracked(ctx, plain, q, p, /*premises=*/true);
-        if (!t)
-          return;
-        SolverCost before = solverCost(*t);
-        z3::check_result r = t->check();
-        spent = solverCost(*t) - before;
-        res.cost = spent.rlimit;
-        if (r != z3::unsat) {
-          // Out of budget or out of time: only the reason says which.
-          std::string why = r == z3::unknown ? t->reason_unknown() : "";
-          res.stopped = why.find("timeout") != std::string::npos ||
-                        why.find("canceled") != std::string::npos;
-          return;
-        }
-        core = coreAxioms(*t);
-      } catch (const z3::exception &) {
-        return;
-      }
-      if (!key.empty())
-        cacheStore(cache, key, spent, &core);
-    }
-    std::set<std::string> premises;
-    auto goalPremise = [&](Operation *op) {
-      if (!op)
-        return false;
-      std::optional<int64_t> id = idOf(op);
-      if (!id)
-        return false;
-      premises.insert(cat("goal ", *id));
-      return true;
-    };
-    for (const std::string &c : core) {
-      llvm::StringRef r(c);
-      unsigned k = 0;
-      if (r.starts_with("assume ") || r.starts_with("contract ")) {
-        premises.insert(c);
-      } else if (r.consume_front("goal ")) {
-        if (r.getAsInteger(10, k) || k >= goalsOf.size() ||
-            !goalPremise(goalsOf[k]))
-          return;
-      } else if (r.consume_front("invariant ")) {
-        if (r.getAsInteger(10, k) || k >= invariantsOf.size() ||
-            !goalPremise(invariantsOf[k]))
-          return;
-      } else {
-        premises.insert(cat("axiom ", c));
-      }
-    }
-    for (const std::string &c : q.untrackedContracts)
-      premises.insert(cat("contract ", c));
-    res.found = true;
-    res.premises.assign(premises.begin(), premises.end());
-  };
-  unsigned threads = options.jobs
-                         ? options.jobs
-                         : std::max(1u, std::thread::hardware_concurrency());
-  if (!module.getContext()->isMultithreadingEnabled())
-    threads = 1;
-  if (threads > 1)
-    module->walk([](mlir::Block *block) { block->recomputeOpOrder(); });
-  while (!work.empty()) {
-    // Listed before the workers start, which only read them.
-    for (const Proof *pr : work) {
-      mlir::func::FuncOp fn = pr->fn;
-      auto [it, fresh] = invariants.try_emplace(fn.getOperation());
-      if (fresh)
-        it->second = invariantOps(fn);
-    }
-    std::vector<Result> results(work.size());
-    std::atomic<size_t> next{0};
-    auto worker = [&] {
-      for (size_t k; (k = next.fetch_add(1)) < work.size();)
-        narrow(*work[k], results[k]);
-    };
-    runWorkers(static_cast<unsigned>(std::min<size_t>(threads, work.size())),
-               options.onCallingThread, worker);
-    std::vector<const Proof *> more;
-    for (size_t k = 0; k < work.size(); ++k) {
-      Result &res = results[k];
-      st.trustCores += res.asked;
-      st.trustCoreCost += res.cost;
-      st.trackStopped += res.stopped;
-      if (!res.found)
-        continue;
-      ++st.trustNarrowed;
-      Outcome &o = outcomes[work[k]->outcome];
-      for (const std::string &p : res.premises) {
-        llvm::StringRef r(p);
-        int64_t id = 0;
-        if (!r.consume_front("goal ") || r.getAsInteger(10, id))
-          continue;
-        auto it = trusted.find({o.function, id});
-        if (it != trusted.end() && asked.insert(it->first).second)
-          more.insert(more.end(), it->second.begin(), it->second.end());
-      }
-      o.premises = std::move(res.premises);
-      o.narrowed = true;
-    }
-    work = std::move(more);
-  }
-}
-
-template <typename Proof>
-void checkVacuity(mlir::ModuleOp module, const std::vector<Proof> &proofs,
-                  std::vector<Outcome> &outcomes, std::vector<Operation *> &opOf,
-                  const Options &options, Stats &st) {
-  const ModuleScan scan(module);
-  std::set<std::string> trusted;
-  for (auto fn : module.getOps<mlir::func::FuncOp>())
-    if (isTrustedAxiom(fn))
-      trusted.insert(fn.getSymName().str());
-  auto isTrusted = [&](const std::string &item) {
-    return trusted.count(item) || llvm::StringRef(item).starts_with("assume ");
-  };
-  std::map<size_t, Outcome> failures;  // after the outcome they check
-  for (const Proof &pr : proofs) {
-    const Outcome &o = outcomes[pr.outcome];
-    if (o.status != Status::Proved) continue;
-    if (std::none_of(o.axiomsUsed.begin(), o.axiomsUsed.end(), isTrusted)) continue;
-    std::vector<Goal> unused;
-    Query q =
-        buildQuery(module, scan, pr.fn, pr.width, static_cast<int>(pr.goal),
-                   unused, /*allAxioms=*/false, /*vacuity=*/true);
-    if (q.smtlib.empty() || !q.reached) continue;
-    ++st.vacuityChecks;
-    // A contradiction is usually found fast, while showing the hypotheses
-    // satisfiable can mean a long search for a model of quantified axioms.
-    // So the check gets a budget of its own, from the goal's cost:
-    // `unknown` within it leaves the goal proved, counted as unchecked.
-    unsigned long long budget = std::max<unsigned long long>(
-        kVacuityMinBudget, kVacuityFactor * o.cost);
-    if (options.rlimit) budget = std::min<unsigned long long>(budget, options.rlimit);
-    z3::context ctx;
-    z3::params p(ctx);
-    p.set("timeout", options.timeoutMs);
-    p.set("rlimit", static_cast<unsigned>(std::min<unsigned long long>(budget, UINT_MAX)));
-    z3::solver plain(ctx);
-    plain.set(p);
-    std::vector<std::string> core;
-    try {
-      plain.from_string(scriptOf(q.smtlib).c_str());
-      std::unique_ptr<z3::solver> t = tracked(ctx, plain, q, p);
-      z3::solver &s = t ? *t : plain;
-      unsigned long long before = rlimitCount(s);
-      z3::check_result r = s.check();
-      st.vacuityCost += rlimitCount(s) - before;
-      if (r == z3::unknown) ++st.vacuityUnknown;
-      if (r != z3::unsat) continue;
-      if (t) core = coreAxioms(*t);
-    } catch (const z3::exception &) {
-      ++st.vacuityUnknown;
-      continue;
-    }
-    ++st.vacuous;
-    Outcome f;
-    f.status = Status::Failed;
-    f.kind = o.kind;
-    f.where = o.where;
-    f.function = o.function;
-    f.claim = "the proof is not vacuous";
-    std::string named;
-    for (const std::string &c : core)
-      if (isTrusted(c))
-        named += (named.empty() ? "" : ", ") +
-                 (llvm::StringRef(c).starts_with("assume ")
-                      ? cat("the 'assume' at ", c.substr(7))
-                      : c);
-    f.method =
-        cat("its hypotheses contradict each other, so '", o.claim,
-            "' was proved from a contradiction",
-            (named.empty() ? std::string(", with no trusted item in the core")
-                           : cat(": ", named)));
-    failures.emplace(pr.outcome, std::move(f));
-  }
-  if (failures.empty()) return;
-  std::vector<Outcome> out;
-  std::vector<Operation *> ops;
-  for (size_t i = 0; i < outcomes.size(); ++i) {
-    out.push_back(std::move(outcomes[i]));
-    ops.push_back(opOf[i]);
-    if (auto it = failures.find(i); it != failures.end()) {
-      out.push_back(std::move(it->second));
-      ops.push_back(opOf[i]);
-    }
-  }
-  outcomes = std::move(out);
-  opOf = std::move(ops);
-}
-
-// Whether a goal's hypotheses can hold: the goal's query without its negated
-// claim, as --check-vacuity asks it. `sat` gives the parameters' values.
-struct Hypotheses {
-  bool encoded = false;
-  // Whether a spec function in it was left uninterpreted, opaque or past
-  // its fuel, so that `sat` is an answer only as far as it unfolds.
-  bool partial = false;
-  z3::check_result result = z3::unknown;
-  std::string reason; // for `unknown`
-  std::vector<ModelValue> values;
-};
-
-Hypotheses askHypotheses(mlir::ModuleOp module, const ModuleScan &scan,
-                         mlir::func::FuncOp fn, unsigned width, size_t goal,
-                         bool allAxioms, const Options &options, Stats &st,
-                         Outcome &out) {
-  Hypotheses h;
-  std::vector<Goal> unused;
-  Query q = buildQuery(module, scan, fn, width, static_cast<int>(goal), unused,
-                       allAxioms, /*vacuity=*/true);
-  if (q.smtlib.empty() || !q.reached)
-    return h;
-  h.encoded = true;
-  h.partial = q.truncated || !q.opaque.empty();
-  // A session asks once (#334), and keeps the values of a `sat` and the
-  // reason of an `unknown` that ran out of the budget for axioms. The key
-  // says the answer is to whether the facts can be met, so it is never read
-  // as a goal's proof.
-  std::string key;
-  if (options.proofMemory) {
-    key = goalHash(cat("a value exists\n", q.smtlib), 0,
-                   std::string(pia::solver::signature()));
-    if (auto e = options.proofMemory->find(key)) {
-      if (e->core.size() == 1) {
-        h.reason = e->core[0];
-      } else {
-        h.result = z3::sat;
-        for (size_t i = 0; i + 1 < e->core.size(); i += 2)
-          h.values.push_back({e->core[i], e->core[i + 1]});
-      }
-      out.cost = e->cost;
-      out.cached = true;
-      ++st.cached;
-      return h;
-    }
-  }
-  z3::context ctx;
-  z3::params p(ctx);
-  p.set("timeout", options.timeoutMs);
-  // Over a theory's own axioms only `unsat` is an answer, so Z3 does not
-  // search for a model of them, which took nearly all of the cost.
-  if (allAxioms) {
-    p.set("auto_config", false);
-    p.set("smt.mbqi", false);
-  }
-  // Z3's model search over quantified axioms may not stop at the timeout,
-  // so a query with axioms has the consistency check's budget (#1027).
-  unsigned rlimit = options.rlimit;
-  if (!q.axioms.empty())
-    rlimit = rlimit ? std::min(rlimit, kTheoryCheckRlimit) : kTheoryCheckRlimit;
-  if (rlimit)
-    p.set("rlimit", rlimit);
-  z3::solver solver(ctx);
-  solver.set(p);
-  try {
-    solver.from_string(scriptOf(q.smtlib).c_str());
-    unsigned long long before = rlimitCount(solver);
-    auto started = std::chrono::steady_clock::now();
-    h.result = solver.check();
-    out.ms = msSince(started);
-    out.cost = rlimitCount(solver) - before;
-    if (h.result == z3::unknown)
-      h.reason = solver.reason_unknown();
-    if (h.result == z3::sat) {
-      z3::model m = solver.get_model();
-      std::vector<std::string> values =
-          solve::modelValues(ctx, m, q.symbols, width);
-      for (size_t i = 0; i < q.decls.size() && i < values.size(); ++i)
-        h.values.push_back(
-            {q.decls[i].display, displayValue(q.decls[i], values[i])});
-    }
-  } catch (const z3::exception &e) {
-    h.result = z3::unknown;
-    h.reason = e.msg();
-  }
-  ++st.solved;
-  st.cost += out.cost;
-  if (options.proofMemory &&
-      (h.result == z3::sat ||
-       (h.result == z3::unknown &&
-        h.reason.find("resource") != std::string::npos))) {
-    ProofMemory::Entry e;
-    e.cost = e.totalCost = out.cost;
-    if (h.result == z3::sat)
-      for (const ModelValue &v : h.values) {
-        e.core.push_back(v.name);
-        e.core.push_back(v.value);
-      }
-    else
-      e.core.push_back(h.reason);
-    options.proofMemory->store(key, std::move(e));
-  }
-  return h;
-}
-
-// A model's carrier (ADR 0102, section 1): the lemma `m.carrier.s (x : t)`
-// with `pia.carrier` holds when some x meets t's refinements and
-// invariant, which is its goal's hypotheses being satisfiable. SMT sorts
-// are never empty, so without this a model over a type with no values
-// meets any axioms (#741). `unsat` and `unknown` both fail the model.
-void checkCarrier(mlir::ModuleOp module, const ModuleScan &scan,
-                  mlir::func::FuncOp fn, unsigned width, size_t goal,
-                  const Options &options, Stats &st, Outcome &out) {
-  Hypotheses h = askHypotheses(module, scan, fn, width, goal,
-                               /*allAxioms=*/false, options, st, out);
-  out.status = Status::Failed;
-  if (!h.encoded) {
-    out.method = "piac could not encode the type's facts";
-    out.hint = "name a value of the type with '@witness(e)' after it";
-    return;
-  }
-  if (h.result == z3::sat) {
-    out.status = Status::Proved;
-    out.method = "smt";
-    return;
-  }
-  if (h.result == z3::unsat) {
-    out.method = "no value meets the type's refinements and invariant";
-    out.hint = "a model whose sort has no values meets any axioms, "
-               "contradictory ones too, so everything that uses the theory "
-               "would be proved: give the sort a type that has values";
-    return;
-  }
-  out.method =
-      cat("the solver found no value of the type",
-          (h.reason.empty() ? std::string() : cat(" (", h.reason, ")")));
-  out.hint = "name a value of the type with '@witness(e)' after it, as in "
-             "'let sort s = t @witness(e)'";
-}
-
-// An axiom that can apply (ADR 0102, section 2): the lemma `m.applies.a`,
-// the axiom's parameters and `requires`, holds when some values of the
-// model's types meet them. An axiom whose `requires` never holds is met by
-// every model and says nothing (#751). In a theory with no model in Pia the
-// same is asked over the theory's other axioms, where only `unsat` is an
-// answer: the solver often cannot build a model of quantified axioms, and
-// the trust report lists them as trusted either way. Returns whether the
-// outcome is one to report.
-bool checkApplies(mlir::ModuleOp module, const ModuleScan &scan,
-                  mlir::func::FuncOp fn, unsigned width, size_t goal,
-                  const Options &options, Stats &st, Outcome &out) {
-  bool modelled = fn->hasAttr("pia.model");
-  Hypotheses h = askHypotheses(module, scan, fn, width, goal,
-                               /*allAxioms=*/!modelled, options, st, out);
-  std::string axiom =
-      fn->getAttrOfType<mlir::StringAttr>("pia.applies").getValue().str();
-  std::string requirement =
-      fn->getAttrOfType<mlir::StringAttr>("pia.applies_requires")
-          .getValue()
-          .str();
-  if (h.result == z3::sat) {
-    AxiomInstance found;
-    found.axiom = axiom;
-    if (modelled)
-      found.model =
-          fn->getAttrOfType<mlir::StringAttr>("pia.model").getValue().str();
-    found.values = std::move(h.values);
-    st.axiomInstances.push_back(std::move(found));
-    if (h.partial)
-      out.claim += ", as far as its spec functions unfold";
-    out.status = Status::Proved;
-    out.method = "smt";
-    return modelled;
-  }
-  out.status = Status::Failed;
-  if (h.result == z3::unsat) {
-    out.method = cat("its requires never holds: ", requirement);
-    out.hint = "an axiom that never applies says nothing, and every model "
-               "meets it: fix its 'requires', or delete the axiom";
-    return true;
-  }
-  out.method =
-      h.encoded
-          ? cat("the solver found no values that meet its requires",
-                (h.reason.empty() ? std::string() : cat(" (", h.reason, ")")))
-          : std::string("piac could not encode its requires");
-  return modelled;
-}
-
-// A value of a model as a report shows it: a number, `true` or `false`, or
-// "" for a value with no such form.
-std::string scalarText(const z3::expr &v, unsigned width) {
-  if (v.is_true() || v.is_false())
-    return v.is_true() ? "true" : "false";
-  if (v.is_bv() && v.is_numeral() && v.get_sort().bv_size() == width)
-    return solve::signedDecimal(v.get_decimal_string(0), width);
-  if (v.is_numeral())
-    return Z3_get_numeral_string(v.ctx(), v);
-  return "";
-}
-
-// A `@refutable` lemma (ADR 0102, section 3): what the axioms must not
-// imply. It holds when a model meets them, and its `requires`, and its
-// claim is false there. The theory's own model is tried first, where
-// everything is concrete, and then any model of every axiom.
-void checkRefutable(mlir::ModuleOp module, const ModuleScan &scan,
-                    mlir::func::FuncOp fn, mlir::func::FuncOp witness,
-                    int witnessGoal, unsigned width, unsigned witnessWidth,
-                    size_t goal, const Options &options, Stats &st,
-                    Outcome &out) {
-  // The theories' constants the lemma names, which the model gives values.
-  std::vector<std::string> constants;
-  fn.walk([&](mlir::func::CallOp c) {
-    std::string callee = c.getCallee().str();
-    if (c.getNumOperands() == 0 && !llvm::is_contained(constants, callee))
-      constants.push_back(callee);
-  });
-  std::string reason;
-  // Whether the query has a model, `sat`, or none, `unsat`.
-  auto ask = [&](const Query &q, unsigned w, const std::string &model) {
-    if (q.smtlib.empty() || !q.reached) {
-      reason = "piac could not encode the claim";
-      return z3::unknown;
-    }
-    z3::context ctx;
-    z3::params p(ctx);
-    p.set("timeout", options.timeoutMs);
-    unsigned rlimit = options.rlimit;
-    if (!q.axioms.empty())
-      rlimit =
-          rlimit ? std::min(rlimit, kTheoryCheckRlimit) : kTheoryCheckRlimit;
-    if (rlimit)
-      p.set("rlimit", rlimit);
-    z3::solver solver(ctx);
-    solver.set(p);
-    z3::check_result r = z3::unknown;
-    try {
-      solver.from_string(scriptOf(q.smtlib).c_str());
-      unsigned long long before = rlimitCount(solver);
-      auto started = std::chrono::steady_clock::now();
-      r = solver.check();
-      out.ms += msSince(started);
-      out.cost += rlimitCount(solver) - before;
-      if (r == z3::unknown)
-        reason = solver.reason_unknown();
-      if (r == z3::sat && (q.truncated || !q.opaque.empty() || q.lostAxiom)) {
-        // Its model may give what was left out a value it does not have.
-        reason = "a model leaves out part of a definition or an axiom";
-        r = z3::unknown;
-      }
-      if (r == z3::sat) {
-        z3::model m = solver.get_model();
-        out.model = model;
-        std::vector<std::string> values =
-            solve::modelValues(ctx, m, q.symbols, w);
-        std::string shown;
-        auto show = [&](const std::string &name, const std::string &value) {
-          // A value of an abstract sort has no name but the solver's.
-          if (!value.empty() && value.find("!val!") == std::string::npos)
-            shown += cat(shown.empty() ? "" : ", ", name, " = ", value);
-        };
-        for (size_t i = 0; i < q.decls.size() && i < values.size(); ++i)
-          show(q.decls[i].display, displayValue(q.decls[i], values[i]));
-        for (unsigned i = 0; i < m.num_consts(); ++i) {
-          z3::func_decl d = m.get_const_decl(i);
-          if (llvm::is_contained(constants, d.name().str()))
-            show(d.name().str(), scalarText(m.get_const_interp(d), w));
-        }
-        out.claim += cat(": refuted, as intended",
-                         model.empty() ? std::string()
-                                       : cat(" in the model '", model, "'"),
-                         shown.empty() ? "" : ", at ", shown);
-      }
-    } catch (const z3::exception &e) {
-      reason = e.msg();
-      r = z3::unknown;
-    }
-    ++st.solved;
-    return r;
-  };
-  std::vector<Goal> unused;
-  z3::check_result r = z3::unknown;
-  if (witness && witnessGoal >= 0)
-    r = ask(
-        buildQuery(module, scan, witness, witnessWidth, witnessGoal, unused),
-        witnessWidth,
-        witness->getAttrOfType<mlir::StringAttr>("pia.model").getValue().str());
-  // That the claim holds in one model says nothing of the others.
-  if (r != z3::sat) {
-    unused.clear();
-    r = ask(buildQuery(module, scan, fn, width, static_cast<int>(goal), unused,
-                       /*allAxioms=*/true),
-            width, "");
-  }
-  out.model.clear();
-  st.cost += out.cost;
-  if (r == z3::sat) {
-    out.status = Status::Proved;
-    out.method = "smt";
-    return;
-  }
-  out.status = Status::Failed;
-  if (r == z3::unsat) {
-    out.method = "it follows from them";
-    out.hint = "the theory says more than it should: weaken the axioms, or, "
-               "if the claim is meant to hold, make this an ordinary lemma";
-    return;
-  }
-  out.method =
-      cat("the solver found no model of the axioms where the claim is false",
-          reason.empty() ? std::string() : cat(" (", reason, ")"));
-  out.hint = "give the theory a model where the claim is false, which is "
-             "tried first";
-}
-
-// A theory's one-point model (ADR 0102, section 3): a model where each of
-// its sorts has one value. When the axioms hold there, every value of a
-// sort is equal as far as the theory can tell. The query is the consistency
-// check's with each sort declared as a type of one constructor.
-struct OnePoint {
-  z3::check_result result = z3::unknown;
-  std::string shown, reason;
-};
-
-OnePoint findOnePoint(mlir::ModuleOp module, const ModuleScan &scan,
-                      mlir::func::FuncOp axiom, const std::string &theory,
-                      const Options &options, Stats &st) {
-  OnePoint found;
-  Query q = buildTheoryQuery(module, scan, axiom, theory);
-  if (q.smtlib.empty() || q.lostAxiom) {
-    found.reason = "piac could not encode every axiom";
-    return found;
-  }
-  std::string script = scriptOf(q.smtlib);
-  // `(declare-sort T.s 0)` -> `(declare-datatypes ((T.s 0)) (((only!0))))`.
-  std::set<std::string> points;
-  static constexpr llvm::StringLiteral kDecl = "(declare-sort ";
-  std::string own = cat(theory.substr(0, theory.find('<')), ".");
-  size_t at = 0;
-  while ((at = script.find(kDecl.data(), at)) != std::string::npos) {
-    size_t from = at + kDecl.size();
-    size_t end = script[from] == '|' ? script.find('|', from + 1) + 1
-                                     : script.find(' ', from);
-    std::string sort = script.substr(from, end - from);
-    llvm::StringRef bare = llvm::StringRef(sort).trim('|');
-    size_t close = script.find(')', end) + 1;
-    if (!bare.starts_with(own)) {
-      at = close;
-      continue;
-    }
-    std::string text = cat("(declare-datatypes ((", sort, " 0)) (((only!",
-                           points.size(), "))))");
-    points.insert(bare.str());
-    script.replace(at, close - at, text);
-    at += text.size();
-  }
-  if (points.empty()) {
-    // No sort of its own: there is nothing for it to tell apart.
-    found.result = z3::unsat;
-    return found;
-  }
-  z3::context ctx;
-  z3::params p(ctx);
-  p.set("timeout", options.timeoutMs);
-  // A one-point model is found, or ruled out, in a few thousand steps or not
-  // at all, so the search does not take the consistency check's budget.
-  constexpr unsigned kOnePointRlimit = 200000;
-  p.set("rlimit", options.rlimit ? std::min(options.rlimit, kOnePointRlimit)
-                                 : kOnePointRlimit);
-  // Each round of Z3's search for a model adds the values that refute the
-  // last one it tried. A function that differs at each value of a u8 takes a
-  // round for each, and more budget each time, so the search stops where the
-  // theories that have a one-point model were all found.
-  constexpr unsigned kOnePointRounds = 4;
-  p.set("mbqi.max_iterations", kOnePointRounds);
-  z3::solver solver(ctx);
-  solver.set(p);
-  try {
-    solver.from_string(script.c_str());
-    unsigned long long before = rlimitCount(solver);
-    found.result = solver.check();
-    st.cost += rlimitCount(solver) - before;
-    if (found.result == z3::unknown)
-      found.reason = solver.reason_unknown();
-    if (found.result != z3::sat)
-      return found;
-    // What the model gives each function of the sorts alone.
-    z3::model m = solver.get_model();
-    unsigned shown = 0;
-    for (unsigned i = 0; i < m.size() && shown < 4; ++i) {
-      z3::func_decl d = m[i];
-      std::string name = d.name().str();
-      if (!llvm::StringRef(name).starts_with(own))
-        continue;
-      z3::expr_vector args(ctx);
-      std::string text = name;
-      for (unsigned k = 0; k < d.arity(); ++k)
-        if (points.count(d.domain(k).name().str())) {
-          args.push_back(z3::func_decl(
-              ctx, Z3_get_datatype_sort_constructor(ctx, d.domain(k), 0))());
-          text += " _";
-        }
-      if (args.size() != d.arity())
-        continue;
-      std::string value = scalarText(m.eval(d(args), /*model_completion=*/true),
-                                     encodingWidth(module, axiom));
-      if (value.empty())
-        continue;
-      found.shown += cat(shown++ ? ", " : "", text, " = ", value);
-    }
-  } catch (const z3::exception &e) {
-    found.result = z3::unknown;
-    found.reason = e.msg();
-  }
-  return found;
 }
 
 // Whether `f` always returns: no `while` without a measure, and no call
@@ -14513,16 +12533,7 @@ std::vector<Outcome> verifyModule(mlir::ModuleOp module,
   // never built (#1423).
   llvm::DenseSet<Operation *> unbuilt;
   std::vector<Job> jobs;
-  // The SMT goals, for the vacuity check: outcome, function, goal, width.
-  struct Proof {
-    size_t outcome;
-    mlir::func::FuncOp fn;
-    size_t goal;
-    unsigned width;
-    // The goal's query with its premises labelled, kept for narrowing the
-    // trusted class (#758), so that it is not encoded again.
-    std::shared_ptr<const Query> tracked = nullptr;
-  };
+  // The SMT goals, for the vacuity check.
   std::vector<Proof> proofs;
   std::vector<Probe> probes;
   // Each function's goal ops, by their index in its walk (#758).

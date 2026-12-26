@@ -112,6 +112,9 @@ public:
     bool registers = false;
     for (const llvm::MachineBasicBlock &bb : mf)
       for (const llvm::MachineInstr &mi : bb.instrs()) {
+        // An assembly block's text is a symbol operand, but names nothing.
+        if (mi.isInlineAsm())
+          continue;
         std::optional<std::string> named;
         for (const llvm::MachineOperand &o : mi.operands()) {
           if (o.isSymbol())
@@ -230,7 +233,8 @@ public:
     if (!open_.insert(name).second) {
       why = cat("'", source(name),
                 "' is recursive in the object, so its "
-                "depth has no number");
+                "depth has no number; bound it over its measure with "
+                "'costs stack', and size the stack from that bound");
       return std::nullopt;
     }
     std::optional<uint64_t> d = walk(name, it->second, why);
@@ -485,9 +489,12 @@ bool markStackSources(mlir::ModuleOp module) {
     return false;
   mlir::Builder b(module.getContext());
   for (auto f : module.getOps<mlir::func::FuncOp>()) {
-    // The wrapper a reference to `f` calls it by, `f@m.pia:6:20`, is `f`.
+    // The wrapper a reference to `f` calls it by, `f@m.pia:6:20`, is `f`. A
+    // closure's body, `apply[lambda@m.pia:6:20]$...`, is the lambda.
     llvm::StringRef name = f.getSymName();
-    if (!name.starts_with("lambda@"))
+    if (size_t at = name.find("[lambda@"); at != llvm::StringRef::npos)
+      name = name.substr(at + 1).split(']').first;
+    else if (!name.starts_with("lambda@"))
       name = name.split('@').first;
     f->setAttr("pia.stack_source", b.getStringAttr(name));
   }

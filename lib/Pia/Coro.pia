@@ -1,0 +1,383 @@
+(* Pia.Coro: coroutines on stacks of their own (ADR 0119). `make g` runs the
+   function object `g` on a new stack as far as its start, and `resume c x`
+   runs it on until it hands a value back with `yield` or ends. A suspension
+   can be any number of calls deep, wherever the body passed its yielder, so
+   a recursive walk is written as one.
+
+   The stack is as large as the code needs and no larger. `make` reads the
+   depth of what it runs from the object (`stack f`), and a body whose depth
+   has no number is an error where it is made. A body that is recursive over
+   its arguments states a bound, and `make_deep` sizes the stack by it.
+
+   Values cross between the two stacks in slots, one element each, which
+   lie beside the stack in the coroutine's one block, and never on either
+   stack. The coroutine's handle and its body's yielder are two views of the same slots.
+   Only one side runs at a time, and each leaves the slots before it switches,
+   which is what the `assume` after each switch says and why this module is
+   `@trusted`: the other side put a value there, or the coroutine is over. *)
+module Pia.Coro @trusted : Coroutines
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Heap.Heaps
+import Pia.Coro.Switch.Contexts
+import Pia.Coro.Step.Steps { step }
+
+interface Coroutines = sig
+  (** What `yield` returns when the coroutine is being cancelled: the body returns as soon as it can. *)
+  let cancelled = type | Cancelled
+  let slot = let (t : type) (r : region) => type { at : borrowed(r) mutable [t] } where len at = 1 @sealed
+  let words = let (r : region) => type { at : borrowed(r) mutable [u64] } where len at = 24 @sealed
+  (** The body's side of a coroutine that yields `y` and is resumed with `v`: what lets it suspend, wherever it is passed. *)
+  let yielder = let (y : type) (v : type) => type { sent : slot y program; got : slot v program; w : words program } @linear @sealed
+  (** A coroutine that yields `y`, is resumed with `v` and ends with a `d`, `live` until it has ended. Linear: `cancel` ends it. *)
+  let coro = let (y : type) (v : type) (d : type) => type {
+    sent : slot y program;
+    got : slot v program;
+    fin : slot d program;
+    stack : Pia.Mem.Pool.lease u64 program;
+    heap : Pia.Mem.Heap.global u64;
+    live : bool }
+    where len stack.slot >= 32
+      && Pia.Mem.Heap.ready heap && stack.owner = Pia.Mem.Heap.owner heap
+      && Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks heap) stack.i
+    @linear @sealed
+  (** A coroutine's body: a function object whose `apply` takes the yielder and the first value it is resumed with. *)
+  let meta Body : concept
+  (** A body whose stack bound is over its arguments, such as a walk of a tree: `room g` is the bytes that `apply g` needs. *)
+  let meta Deep : concept
+  (** A coroutine that runs `apply g`, suspended before its first instruction, on a stack as deep as that code goes. *)
+  let make : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (g : moved f) -> borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok c -> c.live | Err _ -> true)
+  (** `make` for a body whose bound is over its arguments: the stack holds `room g` bytes beside what runs it. *)
+  let make_deep : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d && Deep f y v d) -> (g : moved f) -> borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok c -> c.live | Err _ -> true)
+  (** Hands `x` to whoever resumed the coroutine, and is resumed with the result. *)
+  let yield : (y : type) -> (v : type) -> (k : borrowed(x) inout mutable yielder y v) -> (x : moved y) -> result v cancelled
+    costs stack <= 1024
+  (** Runs the coroutine, which `x` resumes, to its next yield or its end. *)
+  let resume : (y : type) -> (v : type) -> (d : type) -> (g : borrowed(x) inout mutable coro y v d) -> (x : moved v) -> step y d
+    requires g.live
+    ensures (match result with | Yielded _ -> g.live | Done _ -> g.live = false)
+  (** What a coroutine yields to lend a slice: a view of its own buffers, which it fills again for the next one. *)
+  let lent = let (t : type) => type { at : [t] }
+  (** `yield` of a slice of the body's own buffers, which the body does not write until it is resumed: the one that resumed it reads the slice with `next`. *)
+  let lend : (t : type) -> (v : type) -> (k : borrowed inout mutable yielder (lent t) v) -> (b : borrowed [t]) -> result v cancelled
+    costs stack <= 2048
+  (** `resume` for a coroutine that lends: what it yields is lent from the coroutine, so it is read before the next `next` or `cancel`. *)
+  let next : (t : type) -> (v : type) -> (d : type) -> (g : borrowed(x) inout mutable coro (lent t) v d) -> (x : moved v) -> borrowed(g) step (lent t) d
+    requires g.live
+    ensures (match result with | Yielded _ -> g.live | Done _ -> g.live = false)
+  (** Ends the coroutine and gives its stack back. One that is suspended runs once more, its `yield` returning `Err Cancelled`, so what its frames hold is dropped, and what it ends with is dropped too. *)
+  let cancel : (y : type) -> (v : type) -> (d : type) -> (g : moved coro y v d) -> unit
+  (** What only this module can make: the functions below are its own, listed because a generic function is exported with its definition, and each takes a key, so no other module calls one. *)
+  let key = type { k : u8 } @sealed
+  (** The words that a slot for a t takes in the coroutine's block, and the slot itself, at an address in it. *)
+  let wide : (t : type) -> (q : key) -> usize
+    ensures result <= 8192
+  let place : (t : type) -> (q : key) -> (a : u64) -> result (slot t program) Pia.Mem.Alloc.oom
+  let sent_at : (q : key) -> (at : u64) -> u64
+    costs stack <= 256
+  let got_at : (y : type) -> (q : key) -> (at : u64) -> u64
+  let fin_at : (y : type) -> (v : type) -> (q : key) -> (at : u64) -> u64
+  let span : (y : type) -> (v : type) -> (d : type) -> (q : key) -> usize
+    ensures result <= 24576
+  (** A block of t's default heap, and the handle it was taken by: with t = u64, a coroutine's words and stack. *)
+  let ground = let (t : type) => type { heap : Pia.Mem.Heap.global t; stack : Pia.Mem.Pool.lease t program } @linear
+  let spec held : (t : type) -> (p : ground t) -> (n : usize) -> bool
+  let take_ground : (t : type) -> (q : key) -> (n : usize) -> result (ground t) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok p -> held p n | Err _ -> true)
+  let give_ground : (t : type) -> (q : key) -> (heap : moved Pia.Mem.Heap.global t) -> (stack : moved Pia.Mem.Pool.lease t program) -> unit
+    requires Pia.Mem.Heap.ready heap && stack.owner = Pia.Mem.Heap.owner heap
+    requires Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks heap) stack.i
+  let put : (t : type) -> (q : key) -> (b : borrowed mutable [t]) -> (x : moved t) -> unit
+    requires len b = 1
+  let get : (t : type) -> (q : key) -> (b : borrowed mutable [t]) -> t
+    requires len b = 1
+  let read : (q : key) -> (b : borrowed [u64]) -> u64
+    requires len b = 1
+    costs stack <= 256
+  let cross : (q : key) -> (w : inout mutable [u64]) -> (s : u64) -> bool
+    requires len w = 24
+    ensures len w = 24
+    costs stack <= 1024
+  let address : (q : key) -> (b : borrowed [u64]) -> u64
+  let body : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (k : borrowed inout mutable yielder y v) -> (fin : borrowed inout mutable slot d program) -> (g : moved f) -> unit
+  let run : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (k : borrowed inout mutable yielder y v) -> (fin : borrowed inout mutable slot d program) -> (g : moved f) -> unit
+  let entry : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (g : moved f) -> (at : u64) -> unit
+  let stop : (y : type) -> (v : type) -> (d : type) -> (q : key) -> (g : borrowed inout mutable coro y v d) -> unit
+    ensures g.live = false
+  let free : (y : type) -> (v : type) -> (d : type) -> (q : key) -> (g : moved coro y v d) -> unit
+    requires g.live = false
+end
+
+let cancelled = type | Cancelled
+
+(* What the module's own functions ask for. *)
+let key = type { k : u8 } @sealed
+
+(* One value on its way between the stacks. *)
+let slot = let (t : type) (r : region) => type { at : borrowed(r) mutable [t] } where len at = 1 @sealed
+
+(* The words of a coroutine: the context of whoever resumed it, its own, and
+   at 16 its state: 0 while its body has more to do, 1 once it has ended and
+   2 when it is being cancelled. *)
+let words = let (r : region) => type { at : borrowed(r) mutable [u64] } where len at = 24 @sealed
+
+let yielder = let (y : type) (v : type) => type { sent : slot y program; got : slot v program; w : words program } @linear @sealed
+
+let coro = let (y : type) (v : type) (d : type) => type {
+  sent : slot y program;
+  got : slot v program;
+  fin : slot d program;
+  stack : Pia.Mem.Pool.lease u64 program;
+  heap : Pia.Mem.Heap.global u64;
+  live : bool }
+  where len stack.slot >= 32
+    && Pia.Mem.Heap.ready heap && stack.owner = Pia.Mem.Heap.owner heap
+    && Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks heap) stack.i
+  @linear @sealed
+
+let meta Body (f : type) (y : type) (v : type) (d : type) : concept = sig
+  let apply : (g : moved f) -> (k : borrowed inout mutable yielder y v) -> (x : moved v) -> d
+end
+
+(* Both sides hold a coroutine's slots and its state, and each may find them
+   changed after a switch. So neither reads or writes them but through an
+   `unsafe loan`, a view whose contents the prover and the optimiser take
+   to be anyone's. That only one side runs at a time is what this module
+   vouches for. *)
+
+(* A value into an empty slot. *)
+let put (t : type) (q : key) (b : borrowed mutable [t]) (x : moved t) : unit
+  requires len b = 1
+= let s : mutable [t] = unsafe loan b in
+  assume (moved s.[0]);
+  s.[0] <- x
+
+(* The value in a full slot, which is then empty. *)
+let get (t : type) (q : key) (b : borrowed mutable [t]) : t
+  requires len b = 1
+= let s : mutable [t] = unsafe loan b in
+  assume (moved s.[0] = false);
+  s.[0]
+
+(* The state as it is now. *)
+let read (q : key) (b : borrowed [u64]) : u64
+  requires len b = 1
+  costs stack <= 256
+= let s : [u64] = unsafe loan b in s.[0]
+
+(* Runs the coroutine whose words are `w` until it switches back, with its
+   state set to `s`, and says whether it has ended. *)
+let cross (q : key) (w : inout mutable [u64]) (s : u64) : bool
+  requires len w = 24
+  ensures len w = 24
+  costs stack <= 1024
+= put q w.[16 .. 17] s;
+  Pia.Coro.Switch.switch w.[0 .. 8] w.[8 .. 16];
+  read q w.[16 .. 17] = 1
+
+let yield (y : type) (v : type) (k : borrowed(x) inout mutable yielder y v) (x : moved y) : result v cancelled
+  costs stack <= 1024
+= let q : key = { k = 0 } in
+  if read q k.w.at.[16 .. 17] = 2 then Err Cancelled
+  else
+    (put q k.sent.at x;
+     Pia.Coro.Switch.switch k.w.at.[8 .. 16] k.w.at.[0 .. 8];
+     if read q k.w.at.[16 .. 17] = 2 then Err Cancelled
+     else Ok (get q k.got.at))
+
+let resume (y : type) (v : type) (d : type) (g : borrowed(x) inout mutable coro y v d) (x : moved v) : step y d
+  requires g.live
+  ensures (match result with | Yielded _ -> g.live | Done _ -> g.live = false)
+= let q : key = { k = 0 } in
+  put q g.got.at x;
+  if cross q g.stack.slot.[0 .. 24] 0 then (g.live <- false; Done (get q g.fin.at))
+  else Yielded (get q g.sent.at)
+
+let lent = let (t : type) => type { at : [t] }
+
+(* The loan of `b` ends where the body goes on, and it does so only when the
+   coroutine is resumed or cancelled, which takes the handle that `next` lent
+   the slice from: so nobody reads it after that. *)
+let lend (t : type) (v : type) (k : borrowed inout mutable yielder (lent t) v) (b : borrowed [t]) : result v cancelled
+  costs stack <= 2048
+= let w : lent t = { at = unsafe loan b } in
+  yield k w
+
+(* Each call ends the loan of the one before, whose buffer the body fills
+   again, so `g` is not `@keeps`. *)
+let next (t : type) (v : type) (d : type) (g : borrowed(x) inout mutable coro (lent t) v d) (x : moved v) : borrowed(g) step (lent t) d @allow(keeps_loans)
+  requires g.live
+  ensures (match result with | Yielded _ -> g.live | Done _ -> g.live = false)
+= let q : key = { k = 0 } in
+  put q g.got.at x;
+  if cross q g.stack.slot.[0 .. 24] 0 then (g.live <- false; Done (get q g.fin.at))
+  else Yielded (get q g.sent.at)
+
+let body (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key) (k : borrowed inout mutable yielder y v) (fin : borrowed inout mutable slot d program) (g : moved f) : unit
+= if read q k.w.at.[16 .. 17] <> 2 then
+    (put q fin.at (apply g k (get q k.got.at));
+     put q k.w.at.[16 .. 17] 1)
+
+let run (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key) (k : borrowed inout mutable yielder y v) (fin : borrowed inout mutable slot d program) (g : moved f) : unit
+= Pia.Coro.Switch.switch k.w.at.[8 .. 16] k.w.at.[0 .. 8];
+  body q k fin g;
+  Pia.Coro.Switch.switch k.w.at.[8 .. 16] k.w.at.[0 .. 8]
+
+(* What a new stack runs: the coroutine whose words are at the address `at`.
+   Its slots are there: `make` found them before it started the stack. *)
+let entry (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key) (g : moved f) (at : u64) : unit
+= let ws : mutable [u64] = unsafe view at 24 in
+  match place<y> q (sent_at q at) with
+  | Err _ -> assume false
+  | Ok a ->
+  match place<v> q (got_at<y> q at) with
+  | Err _ -> assume false
+  | Ok b ->
+  match place<d> q (fin_at<y, v> q at) with
+  | Err _ -> assume false
+  | Ok c ->
+    let k : mutable yielder y v = { sent = a; got = b; w = { at = ws } } in
+    let fin : mutable slot d program = c in
+    run q k fin g;
+    match k with | { _ } -> ()
+
+let stop (y : type) (v : type) (d : type) (q : key) (g : borrowed inout mutable coro y v d) : unit
+  ensures g.live = false
+= if g.live then
+    (let ended = cross q g.stack.slot.[0 .. 24] 2 in
+     g.live <- false;
+     if ended then (let r = get q g.fin.at in ()))
+
+let free (y : type) (v : type) (d : type) (q : key) (g : moved coro y v d) : unit
+  requires g.live = false
+= match g with
+  | { stack; heap; _ } ->
+    let m : mutable = heap in
+    Pia.Mem.Heap.give m stack;
+    Pia.Mem.Heap.close m
+
+let cancel (y : type) (v : type) (d : type) (g : moved coro y v d) : unit
+= let c : mutable coro y v d = g in
+  let q : key = { k = 0 } in
+  stop q c;
+  free q c
+
+(* The address of a buffer's first word. *)
+let meta address_of (b : syntax) : string =
+  let n = name b in
+  concat (concat "%s, %o, %n, %d = memref.extract_strided_metadata $" (concat n (concat " : $" (concat n ".type -> memref<i64>, index, index, index\n"))))
+    "%p = memref.extract_aligned_pointer_as_index %s : memref<i64> -> index\n%e = arith.constant 8 : index\n%q = arith.muli %o, %e : index\n%r = arith.addi %p, %q : index\n%a = arith.index_cast %r : index to i64\nreturn %a : i64\n"
+
+let address (q : key) (b : borrowed [u64]) : u64 @lower(address_of b) = 0
+
+(* A body whose stack is over its arguments, such as a walk of a tree as
+   deep as the tree is high: `room g` is the bytes that `apply g` needs, a
+   number the caller of make_deep finds before there is a stack. *)
+let meta Deep (f : type) (y : type) (v : type) (d : type) : concept = sig
+  let room : (g : borrowed f) -> usize
+  let apply : (g : moved f) -> (k : borrowed inout mutable yielder y v) -> (x : moved v) -> d
+    costs stack <= room g
+end
+
+(* The words a slot for a t takes in the coroutine's block. An element over
+   64 KiB is more than a heap block is for: it gets none, and `place` fails. *)
+let wide (t : type) (q : key) : usize
+  ensures result <= 8192
+= if size_of t > 65536 then 0 else (size_of t + 7) / 8
+
+(* The slot for a t at the address `a`, which has wide<t> words for it. A
+   cast gives no elements where the bytes are not aligned for t. *)
+let place (t : type) (q : key) (a : u64) : result (slot t program) Pia.Mem.Alloc.oom
+= if size_of t > 65536 then Err Pia.Mem.Alloc.OutOfMemory
+  else
+    (let b : mutable [u8] = unsafe view a (size_of t) in
+     let w : mutable [t] = cast b in
+     if len w = 1 then (let s : mutable [t] = unsafe loan w in Ok { at = s })
+     else Err Pia.Mem.Alloc.OutOfMemory)
+
+(* Where the slots are in the block at `at`: they follow its 24 words, first
+   the one for what the coroutine yields, then those for what it is sent and
+   what it ends with. *)
+let sent_at (q : key) (at : u64) : u64 = at +| 192
+let got_at (y : type) (q : key) (at : u64) : u64 = sent_at q at +| wide<y> q * 8
+let fin_at (y : type) (v : type) (q : key) (at : u64) : u64 = got_at<y> q at +| wide<v> q * 8
+
+(* The words the slots take together. *)
+let span (y : type) (v : type) (d : type) (q : key) : usize
+  ensures result <= 24576
+= wide<y> q + wide<v> q + wide<d> q
+
+(* A block of n of t's default heap, and the handle it was taken by. *)
+let ground = let (t : type) => type { heap : Pia.Mem.Heap.global t; stack : Pia.Mem.Pool.lease t program } @linear
+
+let spec held (t : type) (p : ground t) (n : usize) : bool =
+  len p.stack.slot = n && Pia.Mem.Heap.ready p.heap && p.stack.owner = Pia.Mem.Heap.owner p.heap
+  && Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks p.heap) p.stack.i
+
+let take_ground (t : type) (q : key) (n : usize) : result (ground t) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok p -> held p n | Err _ -> true)
+= let m0 = Pia.Mem.Heap.share<t>? in
+  let m : mutable = m0 in
+  match Pia.Mem.Heap.take m n with
+  | Err e -> (Pia.Mem.Heap.close m; Err e)
+  | Ok s ->
+    assert Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks m) s.i;
+    Ok { heap = m; stack = s }
+
+let give_ground (t : type) (q : key) (heap : moved Pia.Mem.Heap.global t) (stack : moved Pia.Mem.Pool.lease t program) : unit
+  requires Pia.Mem.Heap.ready heap && stack.owner = Pia.Mem.Heap.owner heap
+  requires Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks heap) stack.i
+= let m : mutable = heap in
+  Pia.Mem.Heap.give m stack;
+  Pia.Mem.Heap.close m
+
+(* The block has the slots and 88 words beyond the depth of what runs on its
+   stack: the 24 words of the coroutine, and 64 for what no frame counts. *)
+let make (y : type) (v : type) (d : type) (f : type where Body f y v d) (g : moved f) : borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
+= let q : key = { k = 0 } in
+  let code = let [q, moved g] (at : u64) : unit => entry<y, v, d> q g at in
+  let apart = span<y, v, d> q in
+  match take_ground<u64> q (stack code / 8 + 88 + apart) with
+  | Err e -> Err e
+  | Ok { heap; stack } ->
+    let s : mutable = stack in
+    let top = len s.slot in
+    let at = address q s.slot in
+    match place<y> q (sent_at q at) with
+    | Err e -> (give_ground q heap s; Err e)
+    | Ok a ->
+    match place<v> q (got_at<y> q at) with
+    | Err e -> (give_ground q heap s; Err e)
+    | Ok b ->
+    match place<d> q (fin_at<y, v> q at) with
+    | Err e -> (give_ground q heap s; Err e)
+    | Ok c ->
+      Pia.Coro.Switch.start s.slot.[0 .. 8] s.slot.[8 .. 16] s.slot.[24 + apart .. top] code at;
+      Ok { sent = a; got = b; fin = c; stack = s; heap = heap; live = true }
+
+let make_deep (y : type) (v : type) (d : type) (f : type where Body f y v d && Deep f y v d) (g : moved f) : borrowed(g) result (coro y v d) Pia.Mem.Alloc.oom
+= let q : key = { k = 0 } in
+  let n = room g in
+  let code = let [q, moved g] (at : u64) : unit => entry<y, v, d> q g at in
+  let apart = span<y, v, d> q in
+  match take_ground<u64> q (stack code n / 8 + 88 + apart) with
+  | Err e -> Err e
+  | Ok { heap; stack } ->
+    let s : mutable = stack in
+    let top = len s.slot in
+    let at = address q s.slot in
+    match place<y> q (sent_at q at) with
+    | Err e -> (give_ground q heap s; Err e)
+    | Ok a ->
+    match place<v> q (got_at<y> q at) with
+    | Err e -> (give_ground q heap s; Err e)
+    | Ok b ->
+    match place<d> q (fin_at<y, v> q at) with
+    | Err e -> (give_ground q heap s; Err e)
+    | Ok c ->
+      Pia.Coro.Switch.start s.slot.[0 .. 8] s.slot.[8 .. 16] s.slot.[24 + apart .. top] code at;
+      Ok { sent = a; got = b; fin = c; stack = s; heap = heap; live = true }

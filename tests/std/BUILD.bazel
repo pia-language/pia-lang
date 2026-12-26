@@ -148,6 +148,7 @@ filegroup(
         "//lib/Pia:range",
         "//lib/Pia:scalar",
         "//lib/Pia:wrap",
+        "//lib/Pia:coro",
         "//lib/Pia/Coro:stack",
         "//lib/Pia/Coro:switch",
         "//lib/Pia/Math:cost",
@@ -242,7 +243,9 @@ lit_tests(
         "//lib/Pia:Wrap.pia",
         "//lib/Pia:Math.pia",
         "//lib/Pia:Simd.pia",
+        "//lib/Pia:Coro.pia",
         "//lib/Pia/Coro:Stack.pia",
+        "//lib/Pia/Coro:Step.pia",
         "//lib/Pia/Coro:Switch.pia",
         "//lib/Pia/Math:Cost.pia",
         "//lib/Pia/Math:Log.pia",
@@ -2942,6 +2945,29 @@ cc_test(
     srcs = [
         "coro_switch_run_test.c",
         ":coro_switch_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# ADR 0119: coroutines made through Pia.Coro's interface, checked by
+# coro_run_test.c against the same values made by a loop.
+pia_library(
+    name = "coro_run",
+    src = "Inputs/coro_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:coro",
+        "//lib/Pia/Coro:stack",
+        "//lib/Pia/Coro:step",
+        "//lib/Pia/Mem:alloc",
+    ],
+)
+
+cc_test(
+    name = "coro_run_test",
+    srcs = [
+        "coro_run_test.c",
+        ":coro_run",
     ],
     target_compatible_with = PIA_TARGETS,
 )

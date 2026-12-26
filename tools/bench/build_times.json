@@ -164,6 +164,27 @@
       "cpp": "bench/micro/heap/heap.cpp",
       "rust": "bench/micro/heap/heap.rs"
     },
+    "coro": {
+      "pia": "bench/micro/coro/coro.pia",
+      "cpp": "bench/micro/coro/coro.cpp",
+      "cpp_variants": {
+        "boost": {
+          "src": "bench/micro/coro/coro_boost.cpp",
+          "includes": [
+            "@boost.context+/include",
+            "@boost.assert+/include",
+            "@boost.config+/include",
+            "@boost.core+/include",
+            "@boost.mp11+/include",
+            "@boost.pool+/include",
+            "@boost.predef+/include",
+            "@boost.smart_ptr+/include",
+            "@boost.throw_exception+/include"
+          ]
+        }
+      },
+      "rust": "bench/micro/coro/coro.rs"
+    },
     "hash_map": {
       "pia": "bench/micro/hash_map/hash_map.pia",
       "cpp": "bench/micro/hash_map/hash_map.cpp",

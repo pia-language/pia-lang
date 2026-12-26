@@ -513,6 +513,11 @@ struct FuncSig {
   // instance has them, with `typeArgs` binding the type parameters.
   std::vector<std::string> typeParams;
   std::map<std::string, mlir::Type> typeArgs;
+  // For a function made from a lambda, the type parameters of the function
+  // around it that the lambda names, `g<t> x` in a lambda of a generic
+  // over t. They are in scope as `typeArgs` are, but do not make it an
+  // instance of a generic.
+  std::map<std::string, mlir::Type> outerTypes;
   // The type parameters that are values (ADR 0074): a name in a value
   // parameter's place, `n` in `(v : vec u8 n)`, which no parameter
   // declares. Deduced like a type, its argument is int{v..v}, and in the
@@ -553,6 +558,9 @@ struct FuncSig {
   // `: borrowed(m) [u8]`: the result is borrowed from the parameter named
   // here, so it cannot outlive it (#70). Empty when it borrows nothing.
   std::string resultLender;
+  // Whether that parameter is `moved`. It ends in the call, so the result
+  // holds the loans its value held, and none of the value itself.
+  bool lenderMoved = false;
   // A generator's frame may keep more than one parameter that borrows: the
   // others it is lent from (irgen/Generators.h). No source says this.
   std::vector<std::string> moreLenders;

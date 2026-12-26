@@ -4,7 +4,8 @@
    function that lends from its own `inout` parameter, as `take` does, is
    passed its lender while a loan is live, so `piac migrate` marks that
    parameter `@keeps`. piac checks that `take` replaces no buffer the pool
-   holds, and the result proves.
+   holds, and the result proves. `redraw` says that a call is to end the
+   loans of the one before, so it is left alone.
 // RUN: cp %s %t/old.pia
 // RUN: not piac migrate --check %t/old.pia | FileCheck %s
 // RUN: not piac --emit=mlir --no-lint %t/old.pia 2>&1 | FileCheck %s --check-prefix=REJECTED
@@ -25,6 +26,11 @@ let take (p : inout mutable pool) : borrowed(p) ticket
   p.next <- n + 1;
   { n = n }
 
+(* Its caller reads the ticket before the next call, which ends it. *)
+let redraw (p : inout mutable pool) : borrowed(p) ticket @allow(keeps_loans) =
+  p.next <- 0;
+  { n = 0 }
+
 let two (m : [u8]) : u8 =
   let p : mutable pool = { next = 0; mem = m } in
   let a = take p in
@@ -32,7 +38,7 @@ let two (m : [u8]) : u8 =
   if a.n < b.n then a.n else b.n
 
 (* Expected: one rewrite, for take's p.
-// CHECK: old.pia:20:11: [keeps-loans] 'take' lends from its 'inout' parameter 'p', so callers pass it while a loan from it is live; since ADR 0103, that needs '@keeps p', which piac checks the body keeps (piac migrate rewrites it)
+// CHECK: old.pia:21:11: [keeps-loans] 'take' lends from its 'inout' parameter 'p', so callers pass it while a loan from it is live; since ADR 0103, that needs '@keeps p', which piac checks the body keeps (piac migrate rewrites it)
 // CHECK-NOT: keeps-loans
 // REJECTED: error: 'p' is lent to 'a', so it cannot be passed to 'take', whose 'p' is not '@keeps' and so may move what it lent
 // NONE-NOT: {{.}}

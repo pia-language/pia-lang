@@ -1713,6 +1713,26 @@ void typeNames(const Node &n, std::set<std::string> &out) {
   for (const syntax::NodePtr &k : n.kids) typeNames(*k, out);
 }
 
+// `uses` and what the generic types among them mention: an instance of a
+// generic type is built where it is first used, so what its body names has to
+// be defined by then (#1865).
+void throughGenerics(std::set<std::string> &uses, TypeResolver &types) {
+  std::vector<std::string> work(uses.begin(), uses.end());
+  while (!work.empty()) {
+    const Generic *g = types.generic(work.back());
+    work.pop_back();
+    if (!g)
+      continue;
+    std::set<std::string> body;
+    typeNames(*g->value, body);
+    for (const std::string &p : g->params)
+      body.erase(p);
+    for (const std::string &u : body)
+      if (uses.insert(u).second)
+        work.push_back(u);
+  }
+}
+
 // Defines each type after the types it mentions, so a type may use one
 // defined later in the file, as metaprograms often produce. Types left in a
 // cycle are defined in source order, which reports the unknown name.
@@ -1989,6 +2009,7 @@ void defineTypes(const Node &program, TypeResolver &types,
     for (const Node *item : pending) {
       std::set<std::string> uses;
       typeNames(*item->kids[3], uses);
+      throughGenerics(uses, types);
       bool ready = true;
       for (const std::string &u : uses)
         if (u != item->text && declared.count(u) && !done.count(u))
@@ -2239,10 +2260,6 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
                   cat("'borrowed(", q.lender, ")' on '", q.name, "': '",
                       item.text, "' has no other parameter '", q.lender, "'"));
       ok = false;
-    } else if (hasModifier(p->modifiers, "moved")) {
-      diags.error(q.loc, cat("'", q.lender, "' is moved into '", item.text,
-                             "', so '", q.name, "' cannot borrow from it"));
-      ok = false;
     }
   }
   const Node &ret = *item.kids[1];
@@ -2296,6 +2313,7 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
       ok = false;
     }
     sig.resultLender.clear();
+    sig.lenderMoved = false;
     sig.moreLenders.clear();
     sig.lentModifiers.clear();
     sig.resultRegions = regionsOf(ret.flags);
@@ -2315,13 +2333,9 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
                         "borrowed from a parameter, and '",
                         item.text, "' has no parameter '", l->text, "'"));
         ok = false;
-      } else if (hasModifier(p->modifiers, "moved")) {
-        diags.error(l->loc, cat("'", l->text, "' is moved into '", item.text,
-                                "', so it ends there and the result cannot "
-                                "borrow from it; take it 'borrowed'"));
-        ok = false;
       } else {
         sig.resultLender = l->text;
+        sig.lenderMoved = hasModifier(p->modifiers, "moved");
         const Node &lent = *findLentAnnot(*ret.kids[0]);
         sig.lentType = view ? mlir::Type() : types.resolveAnnot(lent);
         sig.lentModifiers = lent.kids[0]->text;
