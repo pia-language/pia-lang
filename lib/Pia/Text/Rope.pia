@@ -641,7 +641,8 @@ let reach (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.s
   else
     (let i : mutable usize = s in
      while i <= final && at t i <> p.[0]
-       invariant s <= i && i <= final + 1
+       invariant s <= i
+       invariant i <= final + 1
        invariant forall (k in s .. i). found t k p = false
        decreases final + 1 - i
      do
@@ -656,7 +657,8 @@ let reach (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.s
 let scan (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (p : [u8]) (from : usize) (final : usize) : usize
 = let i : mutable usize = reach t p from final in
   while i <= final && found_at t i p = false
-    invariant from <= i && i <= final + 1
+    invariant from <= i
+    invariant i <= final + 1
     invariant forall (k in from .. i). found t k p = false
     decreases final + 1 - i
   do i <- reach t p (i + 1) final done;
@@ -672,7 +674,9 @@ let find (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.st
 let copy (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (lo : usize) (hi : usize) (dst : inout mutable [u8]) : unit
 = let i : mutable usize = lo in
   while i < hi
-    invariant lo <= i && i <= hi && len dst = old (len dst)
+    invariant lo <= i
+    invariant i <= hi
+    invariant len dst = old (len dst)
     invariant forall (x in lo .. i). dst.[x - lo] = byte t x
     decreases hi - i
   do
@@ -820,7 +824,8 @@ let put (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.str
 (* Pops leaves down to c0, giving each one's bytes back. *)
 let drop_leaves (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (v : inout mutable Pia.Mem.OwnedVec.vec (Pia.Text.String.string r) a ga r) (c0 : usize) : unit
 = while v.len > c0
-    invariant Pia.Mem.OwnedVec.valid v && c0 <= v.len
+    invariant Pia.Mem.OwnedVec.valid v
+    invariant c0 <= v.len
     invariant forall (i in 0 .. v.len). v.buf.slot.[i] = old (v.buf.slot.[i])
     decreases v.len
   do
@@ -901,7 +906,10 @@ let fill_from (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.Stri
 = let i : mutable usize = 0 in
   let failed : mutable bool = false in
   while i < len w
-    invariant fine t && t.shift = old t.shift && i <= len w && old t.n <= t.n
+    invariant fine t
+    invariant t.shift = old t.shift
+    invariant i <= len w
+    invariant old t.n <= t.n
     invariant failed ==> i = len w
     invariant failed = false ==> t.n = old t.n + i
     invariant forall (x in 0 .. old t.n). byte t x = old (byte t x)

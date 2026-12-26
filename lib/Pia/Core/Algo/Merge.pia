@@ -55,7 +55,9 @@ let merge (t : type where Pia.Core.Order.Eq t) (dst : out mutable [t]) (xs : [t]
 = let i : mutable usize = 0 in
   let j : mutable usize = 0 in
   for k in 0 .. len dst
-    invariant i <= len xs && j <= len ys && i + j = k
+    invariant i <= len xs
+    invariant j <= len ys
+    invariant i + j = k
     invariant Pia.Fn.sorted_prefix less dst k
     invariant forall (a in 0 .. len xs) (d in 0 .. len dst). i <= a && d < k ==> less xs.[a] dst.[d] = false
     invariant forall (b in 0 .. len ys) (d in 0 .. len dst). j <= b && d < k ==> less ys.[b] dst.[d] = false
