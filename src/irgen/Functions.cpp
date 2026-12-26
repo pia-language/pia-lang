@@ -2614,8 +2614,13 @@ R Gen::genLetIn(const Node &n, Type expected) {
     if (!v)
       return v;
   }
-  if (isUnit(v->type))
-    return fail(valueNode, cat("'", n.text, "' would have type unit"));
+  if (isUnit(v->type)) {
+    if (!types_.standsForUnit())
+      return fail(valueNode, cat("'", n.text, "' would have type unit"));
+    // In a generic's instance at unit, `let r = f x in e` runs `f x`, and
+    // each `r` in `e` is `()`.
+    return genExpr(*keep(withUnit(*n.kids[4], n.text)), expected);
+  }
   if (mlir::isa<AtomicType>(v->type) && sema::hasModifier(modifiers, "mutable"))
     return fail(n, cat("'", n.text,
                        "' is an atomic cell, which its "

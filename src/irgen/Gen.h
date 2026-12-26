@@ -2060,6 +2060,8 @@ private:
                         size_t pending, std::set<std::string> &kept,
                         std::vector<std::string> &concrete);
 
+  bool isPlainCode(const sema::FuncSig &sig);
+
   bool isConcreteInstance(const sema::FuncSig &sig);
 
   void dropProof(const sema::FuncSig &generic,
@@ -3643,6 +3645,8 @@ private:
 
   R genReferenceCall(const Node &n, const BindingPtr &h, Type expected);
 
+  static NodePtr withUnit(const Node &body, const std::string &name);
+
   R genLetIn(const Node &n, Type expected);
 
   R genQuantifier(const Node &n, size_t index);
@@ -3890,6 +3894,9 @@ private:
   // Functions IRGen makes to check a function against a contract and call
   // it: the one call each makes is the caller's own event, not another.
   std::set<std::string> wrappers_;
+  // The functions that a wrapper or a copy of a higher-order function calls
+  // for its own, by the symbols they are given.
+  std::map<std::string, std::vector<std::string>> givenFunctions_;
   // The functions whose body reads a closure at an address, for borrowed
   // references (ADR 0071, section 4).
   std::set<std::string> closureUnpacks_, closureStores_;

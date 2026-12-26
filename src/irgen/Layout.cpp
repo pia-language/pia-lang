@@ -345,7 +345,8 @@ R Gen::genSizeOf(const Node &n, Type expected) {
   // unknown, so it holds at every size (#1513).
   if (checking_ && (standIns_.contains(t) || mentionsStandIn(t)))
     return TV{standInSize(loc(n), t), Type(types_.usize())};
-  if (bytes == 0)
+  // Unit holds nothing.
+  if (bytes == 0 && !isUnit(t))
     return fail(a, cat("'size_of ", a.text,
                        "' is known only for integer, "
                        "float and bool types, and at each instance of a type "

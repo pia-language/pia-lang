@@ -326,6 +326,14 @@ class TypeResolver {
     typeScopes_.push_back(std::move(s));
   }
   void popTypeScope() { typeScopes_.pop_back(); }
+  // Whether a type parameter in scope stands for unit.
+  bool standsForUnit() const {
+    for (const auto &s : typeScopes_)
+      for (const auto &[name, type] : s)
+        if (type && isUnit(type))
+          return true;
+    return false;
+  }
   // What the type parameter `name` is bound to here, or null when no scope
   // binds it.
   mlir::Type scoped(const std::string &name) const {

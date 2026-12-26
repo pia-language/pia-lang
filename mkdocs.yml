@@ -94,6 +94,7 @@ nav:
   - "Count-words: owned strings in a proved hash map": countwords.pia.md
   - Feature index: features.md
   - The standard library today: library.md
+  - Coroutine patterns: coroutine-patterns.md
   - Idiomatic Pia: idioms.md
   - JSON: json.md
   - How verification works: verification.md

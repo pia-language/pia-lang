@@ -54,6 +54,9 @@ interface Tasks = sig
   (** Waits for a task to end, and is what it returned. *)
   let join : (t : type) -> (r : type where Task t r) -> (h : moved task t r) -> r @suspends
     ensures promised h.runs result
+  (** `join` for a task that has ended, whose memory goes back to the heap. *)
+  let reap : (t : type) -> (r : type where Task t r) -> (h : moved task t r) -> r
+    ensures promised h.runs result
 end
 
 let meta Task (t : type) (r : type) : concept = sig
@@ -114,16 +117,20 @@ let spawn (t : type where Sendable t) (r : type where Task t r && Sendable r) (f
     install at { go = step<t, r>; next = 0; waiter = 0; state = 0 };
     Ok h
 
-let join (t : type) (r : type where Task t r) (h : moved task t r) : r @suspends
+(* It has ended, so its frame is there and its cell can go. *)
+let reap (t : type) (r : type where Task t r) (h : moved task t r) : r
 = assume held h.at;
-  if over h.at = false then (park h.at; wait pause);
-  (* It has ended, so its frame is there and its cell can go. *)
   let it : t = get h.at in
   assume ok it && ended it && same_task it h.runs;
   let { at; block; _ } = h in
   let slot : mutable [cell t] = unsafe view at 1 in
   Pia.Mem.Cache.give<cell t> { slot = slot; i = block; owner = Pia.Mem.Cache.home };
   outcome it
+
+let join (t : type) (r : type where Task t r) (h : moved task t r) : r @suspends
+= assume held h.at;
+  if over h.at = false then (park h.at; wait pause);
+  reap h
 
 let run (t : type) (r : type where Task t r) (first : moved t) : r
 = let it : mutable t = first in

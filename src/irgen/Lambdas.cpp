@@ -952,6 +952,7 @@ std::optional<std::string> Gen::functionArgument(const Node &value,
   addOverload(symbol, symbol);
   pendingInstances_.push_back(symbol);
   wrappers_.insert(symbol);
+  givenFunctions_[symbol] = {f.name};
   return symbol;
 }
 
@@ -1054,6 +1055,7 @@ std::optional<std::string> Gen::objectApply(const Node &site,
   addOverload(symbol, symbol);
   pendingInstances_.push_back(symbol);
   wrappers_.insert(symbol);
+  givenFunctions_[symbol] = {ap.name};
   return symbol;
 }
 
@@ -1636,7 +1638,7 @@ R Gen::genHigherOrderCall(const Node &n, const sema::FuncSig &hof,
                     args.size(), "; partial application is not supported yet"));
   std::map<std::string, Type> bound =
       deduceFromArguments(hof, valueParams, args);
-  std::vector<std::string> symbols;
+  std::vector<std::string> symbols, given;
   std::map<std::string, std::string> rename;
   // A cost clause on a function parameter counts the calls of what it
   // is given: the lambda, or the named function, through the wrapper
@@ -1713,6 +1715,7 @@ R Gen::genHigherOrderCall(const Node &n, const sema::FuncSig &hof,
       if (!via)
         return std::nullopt;
       objects[p.text] = {g->type, *via};
+      given.push_back(ap->name);
       counted[p.text] = "apply";
       // A stand-in's `apply` is the parameter of the function proved
       // over any argument: the body here cannot name it, and what it
@@ -1742,6 +1745,7 @@ R Gen::genHigherOrderCall(const Node &n, const sema::FuncSig &hof,
         counted[p.text] = "apply";
         lambdaGiven.insert(p.text);
         symbols.push_back(typeName(c->type));
+        given.push_back(c->apply);
         if (effectful(*caps)) {
           if (!effectfulArrow(arrow))
             return fail(a, cat("this lambda writes a captured variable, and ",
@@ -1793,6 +1797,7 @@ R Gen::genHigherOrderCall(const Node &n, const sema::FuncSig &hof,
     if (!symbol)
       return std::nullopt;
     symbols.push_back(*symbol);
+    given.push_back(*symbol);
     rename[p.text] = *symbol;
     counted[p.text] = *symbol;
     if (namesFunction(a))
@@ -1845,6 +1850,7 @@ R Gen::genHigherOrderCall(const Node &n, const sema::FuncSig &hof,
       pendingInstances_.push_back(key);
     }
     it = sigs_.emplace(key, std::move(sig)).first;
+    givenFunctions_[key] = given;
     addOverload(key, key);
     // Discharged by the higher-order function's proof, unless a closure
     // writes through it, which the proof does not cover, or a cost

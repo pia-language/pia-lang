@@ -1,0 +1,41 @@
+(* Generic functions at unit, run: a local that holds what a call gave is
+   nothing to keep there, and each use of it is `()`. *)
+let meta Act (f : type) (r : type) : concept = sig
+  let act : (g : borrowed f) -> (n : inout mutable u32) -> r
+end
+let twice (r : type) (f : type where Act f r) (g : borrowed f) (n : inout mutable u32) : r
+= let first = act g n in
+  let second = act g n in
+  second
+let boxed (r : type) (f : type where Act f r) (g : borrowed f) (n : inout mutable u32) : result r u8
+= let x = act g n in
+  if n > 100 then Err 7 else Ok x
+let opened (r : type) (x : moved result r u8) (other : moved r) : r
+= match x with
+  | Ok v -> v
+  | Err _ -> other
+let kept (r : type) (f : type where Act f r) (g : borrowed f) (n : inout mutable u32) : r
+= let x : r = act g n in
+  let y = x in
+  y
+
+let add = type { by : u32 }
+let act (g : borrowed add) (n : inout mutable u32) : unit = n <- n +| g.by
+let next = type { by : u32 }
+let act (g : borrowed next) (n : inout mutable u32) : u32 = (n <- n +| g.by; n)
+
+let check (n : inout mutable u32) : u32
+= let a : add = { by = 3 } in
+  let b : next = { by = 1 } in
+  twice a n;
+  let two = twice b n in
+  (match boxed a n with | Ok () -> () | Err _ -> n <- 0);
+  (match boxed b n with | Ok m -> n <- n +| m | Err _ -> n <- 0);
+  opened<unit> (Ok ()) ();
+  let seven = opened<u32> (Err 1) 7 in
+  kept a n;
+  kept b n +| two +| seven
+
+let main () : i32
+= let n : mutable u32 = 0 in
+  if check n = 43 && n = 28 then 0 else 1
