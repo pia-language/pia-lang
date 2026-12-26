@@ -29,16 +29,16 @@ end
 
 (* A bump allocator meets it; its heap never changes, since it never gives
    memory back. *)
-let bump = let (r : region) => type { mem : borrowed(r) mutable [u16]; used : usize; h : Alloc.heap }
+let bump = let (r : region) => type { mem : borrowed(r) mutable [u16]; h : Alloc.heap }
 let held (m : bump) : Alloc.heap ensures result = m.h = m.h
 let alloc (r : region) (m : inout mutable bump r) (n : usize) : result (borrowed(r) out mutable [u16]) oom
   ensures (match result with
            | Ok b -> len b = n
            | Err _ -> held m = old (held m))
-= if m.used <= len m.mem && n <= len m.mem - m.used then
-    (let start = m.used in
-     m.used <- start + n;
-     Ok m.mem.[start .. start + n])
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
   else Err OutOfMemory
 
 (* The vector holds its allocator, of any type that meets the concept, and
@@ -74,7 +74,7 @@ let push (t : type) (r : region) (a : type where Allocator a t r) (v : inout mut
      Ok ())
 
 let demo (storage : borrowed mutable [u16]) : result u16 oom =
-  let m : bump = { mem = storage; used = 0; h = Alloc.none } in
+  let m : bump = { mem = storage; h = Alloc.none } in
   let v : mutable vec u16 bump = { alloc = m; buf = storage.[0 .. 0]; len = 0 } in
   push v 700?;
   push v 900?;
@@ -98,10 +98,9 @@ let demo (storage : borrowed mutable [u16]) : result u16 oom =
 // CHECK: vec_allocator.pia:53:3: proved: the postcondition holds [generic]
 // CHECK: vec_allocator.pia:56:3: proved: the postcondition holds [generic]
 // CHECK: vec_allocator.pia:33:34: proved: the postcondition holds [smt]
-// CHECK: vec_allocator.pia:38:44: proved: '-' does not overflow usize [presburger]
-// CHECK: vec_allocator.pia:40:22: proved: '+' does not overflow usize [presburger]
-// CHECK: vec_allocator.pia:41:31: proved: '+' does not overflow usize [presburger]
-// CHECK: vec_allocator.pia:41:9: proved: the slice is within bounds [presburger]
+// CHECK: vec_allocator.pia:39:24: proved: the slice is within bounds [presburger]
+// CHECK: vec_allocator.pia:40:15: proved: the slice is within bounds [presburger]
+// CHECK: vec_allocator.pia:41:6: proved: what 'alloc' lends is apart from what 'm' still holds [presburger]
 // CHECK: vec_allocator.pia:35:3: proved: the postcondition holds [smt]
 // CHECK: vec_allocator.pia:78:53: proved: the slice is within bounds [presburger]
 // CHECK: vec_allocator.pia:79:3: proved: the precondition of 'push<u16, bump>' holds [presburger]
@@ -111,5 +110,5 @@ let demo (storage : borrowed mutable [u16]) : result u16 oom =
 // CHECK: vec_allocator.pia:82:13: proved: '+' does not overflow u16 [smt]
 // CHECK: vec_allocator.pia:25:5: proved: the postcondition holds [smt]
 // CHECK: vec_allocator.pia:50:1: proved: 'push<u16, bump>' is an instance of the generic proof of 'push' [generic]
-// CHECK: 29 proved, 0 failed, 0 skipped
+// CHECK: 28 proved, 0 failed, 0 skipped
 *)

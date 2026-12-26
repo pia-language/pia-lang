@@ -77,6 +77,8 @@ Rule trivialModel();
 // ADR 0102, section 4 (#753): a Lean model that pins no term is an error
 // unless it says `@allow(unpinned_model)`.
 Rule unpinnedModel();
+// #1967: Pia.Mem.Alloc's bump gives up what it lends, and has no `used`.
+Rule bumpGivesUp();
 
 // #1741: a type's attributes come after it; one before the '=' was ignored.
 Rule typeAttributesAfter();

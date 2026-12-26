@@ -17,25 +17,21 @@ interface Trees @abi(c) = sig
 end
 
 let oom = type | OutOfMemory
-let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
 
 let alloc (t : type) (r : region) (m : inout mutable bump t r) (n : usize) : result (borrowed(r) out mutable [t]) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b = n
            | Err _ -> true)
-= if n <= len m.mem - m.used then
-    (let start = m.used in
-     m.used <- start + n;
-     Ok m.mem.[start .. start + n])
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
   else Err OutOfMemory
 
 let box = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
 
 let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (box t r) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b.slot = 1 && b.state = 1
            | Err _ -> true)
@@ -58,15 +54,13 @@ let rec sum (r : region) (t : tree r) : u64 =
 
 (* A node over two fresh leaves. *)
 let twig (m : inout mutable bump tree) (k : u32) : result tree oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
 = let l = make m Leaf? in
   let r = make m Leaf? in
   Ok (Node { left = l; key = k; right = r })
 
 (* 5 over the twigs 7 and 30: 42, or 0 when the cells run out. *)
 let build (cells : borrowed mutable [tree]) : u64 =
-  let m : mutable bump tree = { mem = cells; used = 0 } in
+  let m : mutable bump tree = { mem = cells } in
   match twig m 7 with
   | Err _ -> 0
   | Ok a ->

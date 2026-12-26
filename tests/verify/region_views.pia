@@ -105,40 +105,42 @@ let own_stale (r : region) (h : inout mutable hold r) : u32
   eat o;
   x
 
-let bump = let (r : region) => type { mem : borrowed(r) mutable [u32]; used : usize }
+let bump = let (r : region) => type { mem : borrowed(r) mutable [u32] }
 let alloc (r : region) (m : inout mutable bump r) (n : usize) : borrowed(r) out mutable [u32]
-  requires m.used <= len m.mem && n <= len m.mem - m.used
-  ensures len result = n && len m.mem = old (len m.mem) && m.used = old m.used + n
-= let start = m.used in
-  m.used <- start + n;
-  m.mem.[start .. start + n]
+  requires n <= len m.mem
+  ensures len result = n && len m.mem = old (len m.mem) - n
+= let b : mutable = m.mem.[0 .. n] in
+  m.mem <- m.mem.[n .. len m.mem];
+  b
 
-(* The allocator's own memory holds what it lent.
+(* The allocator's memory from before a call holds what it lent since.
 CHECK: region_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
 *)
 let memory_stale (r : region) (m : inout mutable bump r) : u32
-  requires len m.mem = 4 && m.used = 0
+  requires len m.mem = 4
   ensures result = 5
-= m.mem.[0] <- 5;
+= let all : mutable = m.mem in
+  all.[0] <- 5;
   let a : mutable = alloc m 1 in
   a.[0] <- 7;
-  m.mem.[0]
+  all.[0]
 
 (* CHECK: region_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
 *)
 let lent_stale (r : region) (m : inout mutable bump r) : u32
-  requires len m.mem = 4 && m.used = 0
+  requires len m.mem = 4
   ensures result = 5
-= let a : mutable = alloc m 1 in
+= let all : mutable = m.mem in
+  let a : mutable = alloc m 1 in
   a.[0] <- 5;
-  m.mem.[0] <- 7;
+  all.[0] <- 7;
   a.[0]
 
 (* So does a view of that memory from before the call.
 CHECK: region_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
 *)
 let earlier_stale (r : region) (m : inout mutable bump r) : u32
-  requires len m.mem = 4 && m.used = 0
+  requires len m.mem = 4
   ensures result = 5
 = let all : mutable = m.mem in
   let a : mutable = alloc m 1 in
@@ -150,7 +152,7 @@ let earlier_stale (r : region) (m : inout mutable bump r) : u32
 CHECK: region_views.pia:[[@LINE+4]]:3: proved: the postcondition holds
 *)
 let apart (r : region) (m : inout mutable bump r) : u32
-  requires len m.mem = 4 && m.used = 0
+  requires len m.mem = 4
   ensures result = 5
 = let a : mutable = alloc m 1 in
   a.[0] <- 5;

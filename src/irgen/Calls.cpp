@@ -1376,6 +1376,246 @@ bool Gen::checkDisjointArguments(const Node &n, const sema::FuncSig &sig,
   return true;
 }
 
+// storageKeys, with one for each way through a loop too, whose results hold
+// what came in or what an iteration left. `chosen` says that there was an
+// `if` or a loop, so that no one key says where the buffer starts.
+void Gen::sourceKeys(Value v, std::vector<llvm::StringRef> path,
+                     std::vector<StorageKey> &out, bool &chosen,
+                     std::set<std::pair<void *, size_t>> &seen) {
+  std::vector<StorageKey> keys;
+  chosen |= storageKeys(v, std::move(path), keys);
+  for (StorageKey &k : keys) {
+    llvm::SmallVector<Value> from;
+    auto arg = mlir::dyn_cast<mlir::BlockArgument>(k.first);
+    auto res = mlir::dyn_cast<mlir::OpResult>(k.first);
+    unsigned i = arg ? arg.getArgNumber() : res.getResultNumber();
+    mlir::Operation *op = arg ? arg.getOwner()->getParentOp() : res.getOwner();
+    if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+      // The first argument of the body is the loop's variable.
+      if (!arg || i > 0) {
+        i -= arg ? 1 : 0;
+        from = {loop.getInitArgs()[i], loop.getYieldedValues()[i]};
+      }
+    } else if (auto loop = mlir::dyn_cast<mlir::scf::WhileOp>(op)) {
+      if (arg && arg.getOwner() == loop.getBeforeBody())
+        from = {loop.getInits()[i], loop.getYieldOp().getOperand(i)};
+      else
+        from = {loop.getConditionOp().getArgs()[i]};
+    }
+    if (from.empty()) {
+      out.push_back(std::move(k));
+      continue;
+    }
+    chosen = true;
+    if (!seen.insert({k.first.getAsOpaquePointer(), k.second.size()}).second)
+      continue;
+    for (Value x : from)
+      sourceKeys(x, k.second, out, chosen, seen);
+  }
+}
+
+// Whether callers take what `sig` returns from its regions to be memory that
+// nothing else holds: an `out` result, and a value with one owner made by a
+// call that may write the allocator, as a box is (shareStorage).
+bool Gen::lendsFresh(const sema::FuncSig &sig) {
+  if (sig.resultRegions.empty())
+    return false;
+  return sema::hasModifier(sig.lentModifiers, "out") ||
+         (sig.result && !sharesSlices(sig.result, /*sealedOnly=*/false) &&
+          llvm::any_of(sig.params, [&](const sema::Param &p) {
+            return writes(p) && llvm::any_of(p.regions, [&](const auto &r) {
+                     return llvm::is_contained(sig.resultRegions, r);
+                   });
+          }));
+}
+
+// What a function returns as `borrowed(r) out` is memory that nothing else
+// holds: callers take two such results to be apart, and apart from what the
+// allocator lends next (#1967). So at each place the body returns, a slice it
+// returns is one that another call lent it `out`, or was a parameter's, and
+// shares no element with what the parameters hold by then. A parameter then
+// holds only what it has not lent. The slice of a sealed value with one owner,
+// such as a lease, is its module's to answer for: a pool keeps the memory of
+// its leases, and its proofs say which blocks are lent.
+bool Gen::checkFreshResult(const Node &n, const TV &result) {
+  ++freshChecked_;
+  const sema::FuncSig &sig = *freshResult_;
+  Location l = loc(n);
+  llvm::SmallVector<mlir::Operation *> made;
+  auto entry = [](Value v) {
+    auto arg = mlir::dyn_cast<mlir::BlockArgument>(v);
+    return arg && mlir::isa<mlir::func::FuncOp>(arg.getOwner()->getParentOp());
+  };
+  // Whether `v`, which has one owner, was moved here whole, and so with all
+  // that it holds: out of a slot, a parameter, or a call that made it.
+  auto movedWhole = [&](Value v) {
+    std::vector<StorageKey> keys;
+    storageKeys(v, {}, keys);
+    return llvm::all_of(keys, [&](const StorageKey &k) {
+      return entry(k.first) || lentOut_.contains(k.first) ||
+             k.first.getDefiningOp<LoadOp>();
+    });
+  };
+  std::function<void(Value, Type, llvm::SmallVectorImpl<Value> &, bool)>
+      leaves =
+          [&](Value v, Type t, llvm::SmallVectorImpl<Value> &out, bool all) {
+            if (mlir::isa<SliceType>(t)) {
+              out.push_back(fieldSource(v));
+              return;
+            }
+            auto rt = mlir::dyn_cast<RecordType>(t);
+            if (!rt || !holdsSlice(rt) ||
+                (!all && (!sharesSlices(t, /*sealedOnly=*/true) ||
+                          (hasOneOwner(t) && movedWhole(v)))))
+              return;
+            for (auto [i, name] : llvm::enumerate(rt.getFieldNames())) {
+              Type ft = rt.getFieldTypes()[i];
+              if (rt.isSpecField(i) || !holdsSlice(ft))
+                continue;
+              auto f = create<FieldOp>(l, ft, v, name);
+              made.push_back(f);
+              leaves(f.getResult(), ft, out, all);
+            }
+          };
+  std::string name = itemNameOf(sig);
+  auto refuse = [&](const std::string &why) {
+    eraseDeadFields(made);
+    fail(n, cat("'", name, "' returns ",
+                sema::hasModifier(sig.lentModifiers, "out")
+                    ? cat("'borrowed(", sig.resultRegions[0], ") out', memory")
+                    : cat("a value with one owner, whose slices are memory"),
+                " that nothing else holds, and what this returns may ", why));
+    return false;
+  };
+  // Where the buffers at `keys` came from: what a call left in an `inout`
+  // argument may be any buffer that the argument held, wherever it held it,
+  // and what it returned any that it was given.
+  auto beforeCalls = [&](const std::vector<StorageKey> &keys) {
+    std::vector<StorageKey> out, todo = keys;
+    std::set<void *> calls;
+    while (!todo.empty()) {
+      StorageKey k = std::move(todo.back());
+      todo.pop_back();
+      auto it = givenBack_.find(k.first);
+      if (it == givenBack_.end() || it->second.empty()) {
+        out.push_back(std::move(k));
+        continue;
+      }
+      if (!calls.insert(k.first.getAsOpaquePointer()).second)
+        continue;
+      for (Value was : it->second) {
+        std::function<void(Type, std::vector<llvm::StringRef>)> each =
+            [&](Type t, std::vector<llvm::StringRef> path) {
+              if (mlir::isa<SliceType>(t)) {
+                bool chosen = false;
+                std::set<std::pair<void *, size_t>> seen;
+                sourceKeys(was, path, todo, chosen, seen);
+              } else if (auto rt = mlir::dyn_cast<RecordType>(t);
+                         rt && holdsSlice(rt)) {
+                for (auto [i, f] : llvm::enumerate(rt.getFieldNames()))
+                  if (!rt.isSpecField(i)) {
+                    path.push_back(f);
+                    each(rt.getFieldTypes()[i], path);
+                    path.pop_back();
+                  }
+              }
+            };
+        each(was.getType(), {});
+      }
+    }
+    llvm::erase_if(out, [](const StorageKey &k) {
+      return k.first.getDefiningOp<EmptyOp>() != nullptr;
+    });
+    return out;
+  };
+  auto keysOf = [&](Value v, bool &chosen) {
+    std::vector<StorageKey> keys;
+    std::set<std::pair<void *, size_t>> seen;
+    sourceKeys(v, {}, keys, chosen, seen);
+    // An `Err` holds nothing where its `Ok` would hold a slice.
+    llvm::erase_if(keys, [](const StorageKey &k) {
+      return k.first.getDefiningOp<EmptyOp>() != nullptr;
+    });
+    return keys;
+  };
+  // `m.mem.[0 .. 0]` holds no element, so it shares none.
+  auto noElements = [](Value v) {
+    while (Value from = castSource(v))
+      v = from;
+    auto s = v.getDefiningOp<SliceOp>();
+    if (!s)
+      return false;
+    auto constant = [](Value i) {
+      if (auto x = i.getDefiningOp<ToIndexOp>())
+        i = x->getOperand(0);
+      return i.getDefiningOp<ConstantOp>();
+    };
+    ConstantOp lo = constant(s.getLo()), hi = constant(s.getHi());
+    return lo && hi && lo.getValue() == hi.getValue() &&
+           !lo->hasAttr("pia.cost_of") && !hi->hasAttr("pia.cost_of");
+  };
+  llvm::SmallVector<Value> lent;
+  leaves(result.value, result.type, lent, /*all=*/false);
+  llvm::erase_if(lent, noElements);
+  for (Value v : lent) {
+    bool chosen = false;
+    std::vector<StorageKey> keys = keysOf(v, chosen);
+    std::vector<StorageKey> origins = beforeCalls(keys);
+    if (!llvm::all_of(origins, [&](const StorageKey &k) {
+          return lentOut_.contains(k.first) || entry(k.first) ||
+                 givenBack_.count(k.first);
+        }))
+      return refuse("be held elsewhere; return a slice that a parameter gives "
+                    "up, or one that another call lent 'out'");
+    std::vector<BindingPtr> from = storageOf(n);
+    for (const sema::Param &p : sig.params) {
+      BindingPtr b = lookup(p.name);
+      if (p.spec || !b || !b->value || !b->type ||
+          sema::hasModifier(p.modifiers, "moved") ||
+          !mayView(v.getType(), b->type))
+        continue;
+      std::string held =
+          cat("share storage with what '", p.name, "' still holds");
+      llvm::SmallVector<Value> holds;
+      leaves(b->value, b->type, holds, /*all=*/true);
+      bool same = false;
+      for (Value h : holds) {
+        bool either = chosen;
+        std::vector<StorageKey> others = keysOf(h, either);
+        // One place in storage, however the records it was read through were
+        // rebuilt since, as `m.used <- n` rebuilds `m`.
+        if (!either && !keys.empty() && keys == others) {
+          same = true;
+          apartGoal(l, v, h,
+                    cat("what '", name, "' lends is apart from what '", p.name,
+                        "' still holds"),
+                    "");
+          continue;
+        }
+        // What was read from a parameter before a call that was given it may
+        // be in it still.
+        for (const StorageKey &y : beforeCalls(others))
+          for (const StorageKey &x : origins) {
+            size_t m = std::min(x.second.size(), y.second.size());
+            if (x.first == y.first &&
+                std::equal(x.second.begin(), x.second.begin() + m,
+                           y.second.begin()))
+              return refuse(held);
+          }
+      }
+      // Another way to the same storage: a view that a call returned, or one
+      // that a call stored in the parameter.
+      if (!same && llvm::any_of(b->lenders, [&](const BindingPtr &x) {
+            return x != b && (!x->region || (x->shared && !x->fresh)) &&
+                   !x->selfLent && llvm::is_contained(from, x);
+          }))
+        return refuse(held);
+    }
+  }
+  eraseDeadFields(made);
+  return true;
+}
+
 // The callee's proof also takes what it may write to be apart from what
 // the slices in the arguments' elements view (#1715).
 bool Gen::checkViewsApart(const sema::FuncSig &sig,
@@ -1514,6 +1754,8 @@ R Gen::genCall(const Node &n, const sema::FuncSig &sig,
                const std::vector<std::optional<TV>> *early) {
   size_t before = borrowedTemps_.size();
   R out = genCallTo(n, sig, written, early);
+  if (out && freshResult_ && lendsFresh(sig))
+    lentOut_.insert(out->value);
   while (borrowedTemps_.size() > before) {
     BorrowedTemp t = borrowedTemps_.back();
     borrowedTemps_.pop_back();
@@ -1977,6 +2219,10 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
   if (!writeOverArguments(sig, args))
     return std::nullopt;
   R out = emitCall(n, sig, operands);
+  // What a call returns views what it was given, unless it is fresh.
+  if (out && freshResult_ && !lendsFresh(sig) &&
+      !llvm::is_contained(sig.resultRegions, "program"))
+    givenBack_[out->value] = {operands.begin(), operands.end()};
   if (out)
     for (size_t k = 0; k < rebind.size(); ++k) {
       BindingPtr b = rebind[k].b;
@@ -1984,6 +2230,12 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
         continue;
       b->value =
           withField(loc(n), b->value, rebind[k].path, 0, threadedResults_[k]);
+      if (freshResult_) {
+        size_t i = threaded(sig)[k];
+        std::vector<Value> &was = givenBack_[threadedResults_[k]];
+        if (!sema::hasModifier(sig.params[i].modifiers, "out"))
+          was = {operands[i]};
+      }
       // A closure's referenced captures see what the call wrote.
       if (rebind[k].path.empty() && !b->refs.empty() &&
           !capturesWritten(n, b->refs, b->value))

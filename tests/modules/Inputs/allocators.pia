@@ -5,7 +5,7 @@ module Pia.Mem.Alloc : Allocators
 interface Allocators = sig
   let oom = type | OutOfMemory
   let meta Allocator : concept
-  let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+  let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
   let alloc : (t : type) -> (r : region) -> (m : inout mutable bump t r) -> (n : usize) -> result (borrowed(r) out mutable [t]) oom
     ensures (match result with | Ok b -> len b = n | Err _ -> true)
   let vec = let (t : type) (a : type) (r : region) => type { alloc : a; buf : borrowed(r) mutable [t]; len : usize }
@@ -19,13 +19,13 @@ let meta Allocator (a : type) (t : type) (r : region) : concept = sig
   let alloc : (m : inout mutable a) -> (n : usize) -> result (borrowed(r) out mutable [t]) oom
     ensures (match result with | Ok b -> len b = n | Err _ -> true)
 end
-let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
 let alloc (t : type) (r : region) (m : inout mutable bump t r) (n : usize) : result (borrowed(r) out mutable [t]) oom
   ensures (match result with | Ok b -> len b = n | Err _ -> true)
-= if m.used <= len m.mem && n <= len m.mem - m.used then
-    (let start = m.used in
-     m.used <- start + n;
-     Ok m.mem.[start .. start + n])
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
   else Err OutOfMemory
 let vec = let (t : type) (a : type) (r : region) => type { alloc : a; buf : borrowed(r) mutable [t]; len : usize }
 let push (t : type) (r : region) (a : type where Allocator a t r) (v : inout mutable vec t a r) (x : t) : result unit oom

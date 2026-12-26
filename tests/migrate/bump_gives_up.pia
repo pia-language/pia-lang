@@ -1,0 +1,26 @@
+(* Migration rule bump-gives-up (#1967, piac 0.2.0+1475): Pia.Mem.Alloc's
+   bump gives up what it lends, so it has no `used` field. A bump made with
+   none of its memory lent drops the field; one made with some lent is
+   reported, with no rewrite. The rule reads the syntax only, so this needs
+   no interfaces.
+// RUN: cp %s %t.pia
+// RUN: not piac migrate --check --from=0.2.0+1470 %t.pia | FileCheck %s
+// RUN: not piac migrate --from=0.2.0+1470 %t.pia
+// RUN: FileCheck %s --check-prefix=MIGRATED < %t.pia
+*)
+import Pia.Mem.Alloc.Allocators
+
+let uses (xs : borrowed mutable [u8]) : usize =
+  let a : mutable Pia.Mem.Alloc.bump u8 = { mem = xs; used = 0 } in
+  let b : mutable Pia.Mem.Alloc.bump u8 = { mem = xs; used = 4 } in
+  let c : other = { mem = xs; used = 0; more = 1 } in
+  0
+
+(* Expected: the first is rewritten, the second reported, the third not.
+// CHECK: {{.*}}:14:55: [bump-gives-up]
+// CHECK: {{.*}}:15:55: [bump-gives-up]
+// CHECK-NOT: bump-gives-up
+// MIGRATED: let a : mutable Pia.Mem.Alloc.bump u8 = { mem = xs } in
+// MIGRATED: let b : mutable Pia.Mem.Alloc.bump u8 = { mem = xs; used = 4 } in
+// MIGRATED: let c : other = { mem = xs; used = 0; more = 1 } in
+*)

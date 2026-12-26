@@ -12,25 +12,21 @@
 // RUN: not piac --verify --no-lint %s | FileCheck %s
 *)
 let oom = type | OutOfMemory
-let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
 
 let alloc (t : type) (r : region) (m : inout mutable bump t r) (n : usize) : result (borrowed(r) out mutable [t]) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b = n
            | Err _ -> true)
-= if n <= len m.mem - m.used then
-    (let start = m.used in
-     m.used <- start + n;
-     Ok m.mem.[start .. start + n])
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
   else Err OutOfMemory
 
 let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
 
 let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (box t r) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b.slot = 1 && b.state = 1
            | Err _ -> true)
@@ -67,8 +63,8 @@ let two (sq : borrowed mutable [square]) (rc : borrowed mutable [rect]) (xs : bo
   ensures (match result with
            | Ok _ -> forall (i in 0 .. len xs). full xs.[i]
            | Err _ -> forall (i in 0 .. len xs). unknown xs.[i])
-= let ms : mutable bump square = { mem = sq; used = 0 } in
-  let mr : mutable bump rect = { mem = rc; used = 0 } in
+= let ms : mutable bump square = { mem = sq } in
+  let mr : mutable bump rect = { mem = rc } in
   let a = make ms { side = 3 }? in
   let b = make mr { w = 2; h = 5 }? in
   xs.[0] <- widen a;
@@ -142,22 +138,22 @@ let refill (b : inout mutable box Shape) (x : box Shape) : unit
    is a box of its own, so `total` requires each full and `two`, which
    fills them, ensures it on Ok. Each call through `x` is proved from its
    stated state or a query, except in `blind`, whose box may be empty.
-// CHECK: box_concept.pia:62:3: proved: the precondition of 'area(box_Shape)' holds [smt]
-// CHECK: box_concept.pia:60:3: proved: the postcondition holds [smt]
-// CHECK: box_concept.pia:74:13: proved: the precondition of 'widen(box<square>)' holds [presburger]
-// CHECK: box_concept.pia:75:13: proved: the precondition of 'widen(box<rect>)' holds [presburger]
-// CHECK: box_concept.pia:76:7: proved: the precondition of 'total' holds [presburger]
-// CHECK: box_concept.pia:67:3: proved: the postcondition holds [smt]
-// CHECK: box_concept.pia:88:9: proved: the box passed as 't' to 'twice' is full [smt]
-// CHECK: box_concept.pia:86:3: proved: the postcondition holds [presburger]
-// CHECK: box_concept.pia:93:3: failed: the precondition of 'fits(box_Shape, u32)' holds
-// CHECK: box_concept.pia:103:9: proved: the precondition of 'take(box_Shape, box<square>)' holds [presburger]
-// CHECK: box_concept.pia:105:14: proved: the precondition of 'area(box_Shape)' holds [presburger]
-// CHECK: box_concept.pia:119:21: proved: the precondition of 'area(box_Shape)' holds [presburger]
-// CHECK: box_concept.pia:123:24: proved: the precondition of 'area(box_Shape)#2' holds [smt]
-// CHECK: box_concept.pia:127:3: failed: the precondition of 'area(box_Shape)' holds
+// CHECK: box_concept.pia:58:3: proved: the precondition of 'area(box_Shape)' holds [smt]
+// CHECK: box_concept.pia:56:3: proved: the postcondition holds [smt]
+// CHECK: box_concept.pia:70:13: proved: the precondition of 'widen(box<square>)' holds [presburger]
+// CHECK: box_concept.pia:71:13: proved: the precondition of 'widen(box<rect>)' holds [presburger]
+// CHECK: box_concept.pia:72:7: proved: the precondition of 'total' holds [presburger]
+// CHECK: box_concept.pia:63:3: proved: the postcondition holds [smt]
+// CHECK: box_concept.pia:84:9: proved: the box passed as 't' to 'twice' is full [smt]
+// CHECK: box_concept.pia:82:3: proved: the postcondition holds [presburger]
+// CHECK: box_concept.pia:89:3: failed: the precondition of 'fits(box_Shape, u32)' holds
+// CHECK: box_concept.pia:99:9: proved: the precondition of 'take(box_Shape, box<square>)' holds [presburger]
+// CHECK: box_concept.pia:108:14: proved: the precondition of 'area(box_Shape)' holds [presburger]
+// CHECK: box_concept.pia:115:21: proved: the precondition of 'area(box_Shape)' holds [presburger]
+// CHECK: box_concept.pia:119:24: proved: the precondition of 'area(box_Shape)#2' holds [smt]
+// CHECK: box_concept.pia:123:3: failed: the precondition of 'area(box_Shape)' holds
 // CHECK: 'twice<box_Shape>' is an instance of the generic proof of 'twice' [generic]
-// CHECK: 96 proved, 2 failed, 0 skipped
+// CHECK: 90 proved, 2 failed, 0 skipped
 
    Every goal is at a line of this file, the generated box's at the first
    `box Shape` (#1377).

@@ -18,7 +18,7 @@ import Pia.Test.Arb.Arb as A
 
 (* Every goal of the library is proved.
 // GOALS-NOT: failed
-// GOALS: 335 proved, 0 failed, 0 skipped
+// GOALS: 332 proved, 0 failed, 0 skipped
 *)
 
 let pixel = type { r : u8; g : u8; level : int{-3..9}; on : bool } @derive(arbitrary)

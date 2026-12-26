@@ -1,0 +1,41 @@
+(* What a function returns as `borrowed(r) out` must be a slice that a
+   parameter gave up or that another call lent `out`, and one the compiler
+   can follow to where it came from (#1967).
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+
+let hold = let (r : region) => type { s : borrowed(r) mutable [u32]; k : u32 }
+let bump = let (r : region) => type { mem : borrowed(r) mutable [u32] }
+
+let first (r : region) (m : inout mutable bump r) : borrowed(r) out mutable [u32]
+= let b : mutable = m.mem.[0 .. 0] in
+  m.mem <- m.mem.[0 .. len m.mem];
+  b
+
+let peek (r : region) (h : inout mutable hold r) : borrowed(r) mutable [u32] = h.s
+
+let stash (r : region) (h : inout mutable hold r) (b : borrowed(r) mutable [u32]) : unit = h.s <- b
+
+(* CHECK: fresh_result_errors.pia:[[@LINE+2]]:87: error: 'through' returns 'borrowed(r) out', memory that nothing else holds, and what this returns may share storage with what 'h' still holds
+*)
+let through (r : region) (h : inout mutable hold r) : borrowed(r) out mutable [u32] = peek h
+
+(* CHECK: fresh_result_errors.pia:[[@LINE+5]]:3: error: 'stored' returns 'borrowed(r) out', memory that nothing else holds, and what this returns may share storage with what 'h' still holds
+*)
+let stored (r : region) (m : inout mutable bump r) (h : inout mutable hold r) : borrowed(r) out mutable [u32]
+= let b : mutable = first m in
+  stash h b;
+  b
+
+(* CHECK: fresh_result_errors.pia:[[@LINE+4]]:3: error: 'chosen' returns 'borrowed(r) out', memory that nothing else holds, and what this returns may share storage with what 'h' still holds
+*)
+let chosen (r : region) (h : inout mutable hold r) (c : bool) : borrowed(r) out mutable [u32]
+= let b : mutable = (if c then h.s else h.s.[0 .. 0]) in
+  b
+
+(* CHECK: fresh_result_errors.pia:[[@LINE+5]]:3: error: 'looped' returns 'borrowed(r) out', memory that nothing else holds, and what this returns may share storage with what 'h' still holds
+*)
+let looped (r : region) (h : inout mutable hold r) : borrowed(r) out mutable [u32]
+= let b : mutable = h.s in
+  for i in 0 .. 3 do h.k <- 1 done;
+  b

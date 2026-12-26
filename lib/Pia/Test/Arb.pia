@@ -21,18 +21,17 @@ interface Arb = sig
       and written to `log` when `live`, and are 0 when not, or once `log` is
       full. `used` counts the choices made, and `fallbacks` the values that
       a derived generator replaced by their type's witness. The buffers a
-      drawn value holds, such as a slice, are lent from `mem`, whose first
-      `taken` bytes are lent already. *)
+      drawn value holds, such as a slice, are lent from the front of `mem`,
+      which then holds only the rest. *)
   let source = let (r : region) => type {
     log : borrowed(r) mutable [u64];
     mem : borrowed(r) mutable [u8];
     used : usize;
-    taken : usize;
     given : usize;
     live : bool;
     state : u64;
     fallbacks : u32
-  } where used <= len log && given <= len log && taken <= len mem
+  } where used <= len log && given <= len log
   (** Which type a call of `draw` is for: it carries no value. *)
   let want = let (t : type) => type | Want
   (** A type with a generator, `draw src size (w : want t) : t`. `size`
@@ -49,7 +48,7 @@ interface Arb = sig
     requires n <= len log
     ensures len result.log = len log && len result.mem = len mem && result.used = 0 && result.given = n && result.live = false
   (** Turns a source back to its start, to repeat its first n choices and
-      then give only 0. No value drawn before is used after it. *)
+      then give only 0. The memory it lent stays lent. *)
   let rewind : (src : inout mutable source) -> (n : usize) -> unit
     requires n <= len src.log
     ensures len src.log = old (len src.log) && src.used = 0 && src.given = n && src.live = false
@@ -95,13 +94,13 @@ interface Arb = sig
   (** n elements of the source's memory, or none when it has no room. *)
   let room : (r : region) -> (t : type) -> (src : inout mutable source r) -> (n : usize) -> borrowed(r) out mutable [t]
     ensures len result = n || len result = 0
-    ensures len src.log = old (len src.log) && len src.mem = old (len src.mem) && src.used = old src.used && src.given = old src.given
+    ensures len src.log = old (len src.log) && len src.mem <= old (len src.mem) && src.used = old src.used && src.given = old src.given
   (* What `room` is made of. *)
   let lemma whole_elements : (k : int{0..1099511627776}) -> (e : int{1..65536}) -> unit
     ensures (k * e) % e = 0
   let take_bytes : (r : region) -> (src : inout mutable source r) -> (n : usize) -> borrowed(r) out mutable [u8]
     ensures len result = n || len result = 0
-    ensures len src.log = old (len src.log) && len src.mem = old (len src.mem) && src.used = old src.used && src.given = old src.given
+    ensures len src.log = old (len src.log) && len src.mem <= old (len src.mem) && src.used = old src.used && src.given = old src.given
   (** A value of any type that has a generator: `any<u8> src size`. *)
   let any : (r : region) -> (t : type where Arbitrary t r) -> (src : inout mutable source r) -> (size : u32) -> borrowed(r) t
   (** One of the values listed. *)
@@ -161,16 +160,15 @@ let meta Arbitrary (t : type) (r : region) : concept = sig
 end
 
 let start (log : mutable [u64]) (mem : mutable [u8]) (seed : u64) : source
-= { log = log; mem = mem; taken = 0; used = 0; given = 0; live = true; state = seed; fallbacks = 0 }
+= { log = log; mem = mem; used = 0; given = 0; live = true; state = seed; fallbacks = 0 }
 
 let replay (log : mutable [u64]) (mem : mutable [u8]) (n : usize) : source
-= { log = log; mem = mem; taken = 0; used = 0; given = n; live = false; state = 0; fallbacks = 0 }
+= { log = log; mem = mem; used = 0; given = n; live = false; state = 0; fallbacks = 0 }
 
 let rewind (src : inout mutable source) (n : usize) : unit
 = src.used <- 0;
   src.given <- n;
   src.live <- false;
-  src.taken <- 0;
   src.fallbacks <- 0
 
 (* PCG32's step (O'Neill 2014), as Pia.Test.Gen's samples use it, and its
@@ -306,13 +304,16 @@ let draw (src : inout mutable source) (size : u32) (w : want f64) : f64
 let lemma whole_elements (k : int{0..1099511627776}) (e : int{1..65536}) : unit
 = ()
 
-(* n bytes of the source's memory from the next multiple of 8. *)
+(* n bytes from the front of the source's memory, which gives up a multiple
+   of 8 bytes, so that what it lends next is aligned as this is. *)
 let take_bytes (r : region) (src : inout mutable source r) (n : usize) : borrowed(r) out mutable [u8]
-= if src.taken > 1099511627776 then src.mem.[0 .. 0]
-  else
-    (let at : usize = ((src.taken + 7) >> 3) << 3 in
-     if at > len src.mem || n > len src.mem - at then src.mem.[0 .. 0]
-     else (src.taken <- at + n; src.mem.[at .. at + n]))
+= let have = len src.mem in
+  let give : usize = if n > have then 0 else n in
+  let pad : usize = (8 - give % 8) % 8 in
+  let rest : usize = if pad > have - give then have else give + pad in
+  let got : mutable = src.mem.[0 .. give] in
+  src.mem <- src.mem.[rest .. have];
+  got
 
 (* Proved once over any size of t, as Pia.Mem.Heap.take is. *)
 let room (r : region) (t : type) (src : inout mutable source r) (n : usize) : borrowed(r) out mutable [t]
@@ -362,7 +363,7 @@ let frequency (src : inout mutable source) (weights : [u32]) : usize
 
 let fill (r : region) (t : type where Arbitrary t r) (src : inout mutable source r) (size : u32) (xs : inout mutable [t]) : unit
 = for i in 0 .. len xs
-    invariant src.used <= len src.log && src.given <= len src.log && src.taken <= len src.mem
+    invariant src.used <= len src.log && src.given <= len src.log
   do xs.[i] <- any<t> src size done
 
 let list_of (r : region) (t : type where Arbitrary t r) (src : inout mutable source r) (size : u32) (xs : inout mutable [t]) : usize
@@ -408,7 +409,7 @@ let text (r : region) (src : inout mutable source r) (size : u32) : borrowed(r) 
   let at : mutable usize = 0 in
   for i in 0 .. len xs / 4
     invariant at <= 4 * i && 4 * i <= len xs
-    invariant src.used <= len src.log && src.given <= len src.log && src.taken <= len src.mem
+    invariant src.used <= len src.log && src.given <= len src.log
   do at <- at + put_char src xs.[at ..] done;
   xs.[0 .. at]
 
@@ -421,7 +422,7 @@ let filter (r : region) (t : type where Arbitrary t r) (src : inout mutable sour
   let found : mutable bool = false in
   while i < tries && found = false
     invariant i <= tries
-    invariant src.used <= len src.log && src.given <= len src.log && src.taken <= len src.mem
+    invariant src.used <= len src.log && src.given <= len src.log
     invariant (match got with | Some x -> p x | None -> true)
     decreases tries - i
   do
@@ -566,7 +567,7 @@ let meta arb_bind (v : string) (ty : syntax) (rest : syntax) (src : string) (siz
            `( let $n = $below_ $src (if $size < 4 then $size else 4) in
               let $xs : mutable = Pia.Test.Arb.room<$e> $src $n in
               (for $i in 0 .. len $xs
-                 invariant $src.used <= len $src.log && $src.given <= len $src.log && $src.taken <= len $src.mem
+                 invariant $src.used <= len $src.log && $src.given <= len $src.log
                do $store done);
               let $v = $xs in $rest )))
      else if kind ty = "TypeApp" then

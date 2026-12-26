@@ -9,7 +9,7 @@
 import Pia.Mem.Alloc.Allocators
 
 let demo (storage : borrowed mutable [u16]) : result usize Pia.Mem.Alloc.oom =
-  let m : Pia.Mem.Alloc.bump u16 = { mem = storage; used = 0 } in
+  let m : Pia.Mem.Alloc.bump u16 = { mem = storage } in
   let v : mutable Pia.Mem.Alloc.vec u16 (Pia.Mem.Alloc.bump u16) = { alloc = m; buf = storage.[0 .. 0]; len = 0 } in
   Pia.Mem.Alloc.push v 700?;
   Pia.Mem.Alloc.push v 900?;

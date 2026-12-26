@@ -8,8 +8,9 @@
      a concept leases a block from for an object too large for its line
      (`make Heap v`, ADR 0046). Codegen makes its lease table; Pia code
      never calls malloc itself.
-   - `bump t r`, a bump allocator over a buffer from `r`. It never gives
-     memory back: what it lent lasts as long as its region, such as a
+   - `bump t r`, a bump allocator over a buffer from `r`. It gives up what
+     it lends, so `mem` is the memory it still has, and it never gets any
+     back: what it lent lasts as long as its region, such as a
      `with_arena` or a caller's buffer. Its `alloc` is generic over `t`,
      and meets Allocator for `bump t` at every `t` (ADR 0034).
 
@@ -26,14 +27,15 @@ interface Allocators = sig
   (** The process's heap, over C's malloc and free: the lease `make` boxes
       an object too large for a box's line through (ADR 0046). *)
   let heap = type | Heap
-  (** A bump allocator over `mem`, of which the first `used` are lent. *)
+  (** A bump allocator over `mem`, the memory it has not lent. *)
   let heap = type | Heap
 
-let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
   (** A buffer of `n` fresh elements from `m`'s region, or OutOfMemory. *)
   let alloc : (t : type) -> (r : region) -> (m : inout mutable bump t r) -> (n : usize) -> result (borrowed(r) out mutable [t]) oom
-    ensures len m.mem = old (len m.mem)
-    ensures (match result with | Ok b -> len b = n | Err _ -> true)
+    ensures (match result with
+             | Ok b -> len b = n && len m.mem + n = old (len m.mem)
+             | Err _ -> len m.mem = old (len m.mem) && len m.mem < n)
 end
 
 let oom = type | OutOfMemory
@@ -43,19 +45,19 @@ let meta Allocator (a : type) (t : type) (r : region) : concept = sig
     ensures (match result with | Ok b -> len b = n | Err _ -> true)
 end
 
-let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
 
 let alloc (t : type) (r : region) (m : inout mutable bump t r) (n : usize) : result (borrowed(r) out mutable [t]) oom
-= if m.used <= len m.mem && n <= len m.mem - m.used then
-    (let start = m.used in
-     m.used <- start + n;
-     Ok m.mem.[start .. start + n])
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
   else Err OutOfMemory
 
 (* The instances this module proves: a generic over a record is proved at
    each instance (ADR 0043), and importers prove their own. *)
 let checks (mem : borrowed mutable [u8]) : result usize oom =
-  let m : mutable bump u8 = { mem = mem; used = 0 } in
+  let m : mutable bump u8 = { mem = mem } in
   let a = alloc m 2? in
   let b = alloc m 3? in
   Ok (len a + len b)

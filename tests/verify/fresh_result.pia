@@ -1,0 +1,82 @@
+(* What a function returns as `borrowed(r) out` is memory that nothing else
+   holds: it is apart from what each parameter holds by then, so an
+   allocator gives up what it lends (#1967). Its buffer may be narrowed to a
+   slice of itself (#1973).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+
+let oom = type | OutOfMemory
+let bump = let (r : region) => type { mem : borrowed(r) mutable [u32]; lent : usize }
+let hold = let (r : region) => type { s : borrowed(r) mutable [u32]; k : u32 }
+
+(* CHECK: fresh_result.pia:[[@LINE+6]]:6: proved: what 'alloc' lends is apart from what 'm' still holds
+*)
+let alloc (r : region) (m : inout mutable bump r) (n : usize) : result (borrowed(r) out mutable [u32]) oom
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
+  else Err OutOfMemory
+
+(* It also may count what it has lent, but not keep it.
+CHECK: fresh_result.pia:[[@LINE+6]]:6: failed: what 'counted' lends is apart from what 'm' still holds
+*)
+let counted (r : region) (m : inout mutable bump r) (n : usize) : result (borrowed(r) out mutable [u32]) oom
+= if m.lent <= len m.mem && n <= len m.mem - m.lent then
+    (let start = m.lent in
+     m.lent <- start + n;
+     Ok m.mem.[start .. start + n])
+  else Err OutOfMemory
+
+(* CHECK: fresh_result.pia:[[@LINE+2]]:85: failed: what 'whole' lends is apart from what 'h' still holds
+*)
+let whole (r : region) (h : inout mutable hold r) : borrowed(r) out mutable [u32] = h.s
+
+(* CHECK: fresh_result.pia:[[@LINE+3]]:3: failed: what 'given' lends is apart from what 'xs' still holds
+*)
+let given (r : region) (m : bump r) (xs : borrowed(r) mutable [u32]) : borrowed(r) out mutable [u32]
+= xs
+
+(* What another call lent `out` is new, until it is stored.
+CHECK: fresh_result.pia:[[@LINE+5]]:3: failed: what 'kept' lends is apart from what 'h' still holds
+*)
+let kept (r : region) (m : inout mutable bump r) (h : inout mutable hold r) : result (borrowed(r) out mutable [u32]) oom
+= let b : mutable = alloc m 1? in
+  h.s <- b;
+  Ok b
+
+let passed (r : region) (m : inout mutable bump r) (h : inout mutable hold r) : result (borrowed(r) out mutable [u32]) oom
+= let b : mutable = alloc m 1? in
+  for i in 0 .. 3 do h.k <- 1 done;
+  Ok b
+
+(* CHECK: fresh_result.pia:[[@LINE+5]]:3: proved: what 'taken' lends is apart from what 'h' still holds
+*)
+let taken (r : region) (h : inout mutable hold r) : borrowed(r) out mutable [u32]
+= let b : mutable = h.s in
+  h.s <- h.s.[0 .. 0];
+  b
+
+(* So two results of an allocator are apart.
+CHECK: fresh_result.pia:[[@LINE+3]]:3: proved: the postcondition holds
+*)
+let two (r : region) (m : inout mutable bump r) : result u32 oom
+  ensures (match result with | Ok v -> v = 5 | Err _ -> true)
+= let a : mutable = alloc m 1? in
+  let b : mutable = alloc m 1? in
+  if len a = 1 && len b = 1 then (a.[0] <- 5; b.[0] <- 7; Ok a.[0]) else Ok 5
+
+(* Nor may two values with one owner hold one buffer.
+CHECK: fresh_result.pia:[[@LINE+3]]:60: failed: what 'make' lends is apart from what 'h' still holds
+*)
+let box = let (r : region) => type { slot : borrowed(r) mutable [u32] } @linear
+let make (r : region) (h : inout mutable hold r) : box r = { slot = h.s }
+
+(* A slice of no elements lends nothing, whatever a call left in 'p'. *)
+let pair = let (r : region) => type { a : borrowed(r) mutable [u32]; b : borrowed(r) mutable [u32] }
+let trim (r : region) (p : inout mutable pair r) : unit = p.a <- p.a.[0 .. 0]
+let none (r : region) (p : inout mutable pair r) : borrowed(r) out mutable [u32]
+= trim p; p.a.[0 .. 0]
+
+(* CHECK: 5 failed, 0 skipped
+*)

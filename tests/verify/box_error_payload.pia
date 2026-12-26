@@ -10,25 +10,21 @@
 // RUN: piac --verify --no-lint %s | FileCheck %s
 *)
 let oom = type | OutOfMemory
-let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
 
 let alloc (t : type) (r : region) (m : inout mutable bump t r) (n : usize) : result (borrowed(r) out mutable [t]) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b = n
            | Err _ -> true)
-= if n <= len m.mem - m.used then
-    (let start = m.used in
-     m.used <- start + n;
-     Ok m.mem.[start .. start + n])
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
   else Err OutOfMemory
 
 let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
 
 let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (box t r) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b.slot = 1 && b.state = 1
            | Err _ -> true)
@@ -57,8 +53,8 @@ let io_error = type | Closed | Cxx of box Exception
 let fail (nf : borrowed mutable [not_found]) (ov : borrowed mutable [overflow]) (x : u8) : result u8 (io_error | oom)
   requires len nf = 1 && len ov = 1
   ensures (match result with | Ok v -> v = x | Err _ -> true)
-= let mn : mutable bump not_found = { mem = nf; used = 0 } in
-  let mo : mutable bump overflow = { mem = ov; used = 0 } in
+= let mn : mutable bump not_found = { mem = nf } in
+  let mo : mutable bump overflow = { mem = ov } in
   if x = 0 then Err Closed
   else if x = 1 then (let b = make mn { id = 4 }? in Err (Cxx (widen b)))
   else if x = 2 then (let b = make mo { limit = 77 }? in Err (Cxx (widen b)))
@@ -94,11 +90,11 @@ let severity (nf : borrowed mutable [not_found]) (ov : borrowed mutable [overflo
 (* Each widen runs the use check for its type, the error passes through
    `?` in twice, and the handlers' results are bounded through the box:
    `code e > 0` and `clamp e 9 <= 9` come from Exception alone.
-// CHECK: box_error_payload.pia:63:64: proved: the precondition of 'widen(box<not_found>)' holds [presburger]
-// CHECK: box_error_payload.pia:64:68: proved: the precondition of 'widen(box<overflow>)' holds [presburger]
-// CHECK: box_error_payload.pia:70:3: proved: the postcondition holds [presburger]
-// CHECK: box_error_payload.pia:78:3: proved: the postcondition holds [smt]
-// CHECK: box_error_payload.pia:92:15: proved: the precondition of 'clamp(box_Exception, u8)' holds [presburger]
-// CHECK: box_error_payload.pia:87:3: proved: the postcondition holds [smt]
-// CHECK: 75 proved, 0 failed, 0 skipped
+// CHECK: box_error_payload.pia:59:64: proved: the precondition of 'widen(box<not_found>)' holds [presburger]
+// CHECK: box_error_payload.pia:60:68: proved: the precondition of 'widen(box<overflow>)' holds [presburger]
+// CHECK: box_error_payload.pia:55:3: proved: the postcondition holds [presburger]
+// CHECK: box_error_payload.pia:74:3: proved: the postcondition holds [smt]
+// CHECK: box_error_payload.pia:88:15: proved: the precondition of 'clamp(box_Exception, u8)' holds [presburger]
+// CHECK: box_error_payload.pia:83:3: proved: the postcondition holds [smt]
+// CHECK: 69 proved, 0 failed, 0 skipped
 *)

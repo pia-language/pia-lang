@@ -80,7 +80,7 @@ let leased (v : numbers) : bool
 let steps (r : region) (src : inout mutable A.source r) (size : u32) : borrowed(r) [u32]
 = let xs : mutable = A.room<u32> src (if size < 8 then size else 8) in
   for i in 0 .. len xs
-    invariant src.used <= len src.log && src.given <= len src.log && src.taken <= len src.mem
+    invariant src.used <= len src.log && src.given <= len src.log
   do xs.[i] <- 500 * i done;
   xs
 

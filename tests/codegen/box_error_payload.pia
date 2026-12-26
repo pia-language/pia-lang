@@ -18,25 +18,21 @@ interface Run @abi(c) = sig
 end
 
 let oom = type | OutOfMemory
-let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
 
 let alloc (t : type) (r : region) (m : inout mutable bump t r) (n : usize) : result (borrowed(r) out mutable [t]) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b = n
            | Err _ -> true)
-= if n <= len m.mem - m.used then
-    (let start = m.used in
-     m.used <- start + n;
-     Ok m.mem.[start .. start + n])
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
   else Err OutOfMemory
 
 let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
 
 let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (box t r) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b.slot = 1 && b.state = 1
            | Err _ -> true)
@@ -61,8 +57,8 @@ let io_error = type | Closed | Cxx of box Exception
 let fail (nf : borrowed mutable [not_found]) (ov : borrowed mutable [overflow]) (x : u8) : result u8 (io_error | oom)
   requires len nf = 1 && len ov = 1
   ensures (match result with | Ok v -> v = x | Err _ -> true)
-= let mn : mutable bump not_found = { mem = nf; used = 0 } in
-  let mo : mutable bump overflow = { mem = ov; used = 0 } in
+= let mn : mutable bump not_found = { mem = nf } in
+  let mo : mutable bump overflow = { mem = ov } in
   if x = 0 then Err Closed
   else if x = 1 then (let b = make mn { id = 4 }? in Err (Cxx (widen b)))
   else if x = 2 then (let b = make mo { limit = 77 }? in Err (Cxx (widen b)))

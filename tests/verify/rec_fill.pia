@@ -10,18 +10,16 @@
 *)
 
 let oom = type | OutOfMemory
-let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
 
 let alloc (t : type) (r : region) (m : inout mutable bump t r) (n : usize) : result (borrowed(r) out mutable [t]) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b = n
            | Err _ -> true)
-= if n <= len m.mem - m.used then
-    (let start = m.used in
-     m.used <- start + n;
-     Ok m.mem.[start .. start + n])
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
   else Err OutOfMemory
 
 let span = type { start : usize; stop : usize }
@@ -39,12 +37,11 @@ let rec spec valid (r : region) (n : usize) (v : json r) : bool
   | Arr a -> forall (i in 0 .. len a.items). valid n a.items.[i]
 
 (*
-// CHECK: rec_fill.pia:[[@LINE+14]]:8: proved: the loop invariant holds after each iteration [smt]
-// CHECK: rec_fill.pia:[[@LINE+5]]:3: proved: the postcondition holds [smt]
+// CHECK: rec_fill.pia:[[@LINE+12]]:8: proved: the loop invariant holds after each iteration [smt]
+// CHECK: rec_fill.pia:[[@LINE+4]]:3: proved: the postcondition holds [smt]
 *)
 let rec tree (r : region) (m : inout mutable bump (json r) r) (d : u8) (k : usize) : result (json r) oom
-  requires m.used <= len m.mem && k <= 4
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
+  requires k <= 4
   ensures (match result with | Ok v -> valid 10 v | Err _ -> true)
   decreases d
 = if d = 0 then Ok (Num { start = 1; stop = 2 })
@@ -52,7 +49,6 @@ let rec tree (r : region) (m : inout mutable bump (json r) r) (d : u8) (k : usiz
     (let cells : mutable = alloc m k? in
      let failed : mutable bool = false in
      for i in 0 .. k
-       invariant m.used <= len m.mem && len m.mem = old (len m.mem)
        invariant failed || (forall (j in 0 .. i). valid 10 cells.[j])
      do
        if failed = false then

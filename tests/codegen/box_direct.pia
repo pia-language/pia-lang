@@ -20,25 +20,21 @@ interface Calls @abi(c) = sig
 end
 
 let oom = type | OutOfMemory
-let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
 
 let alloc (t : type) (r : region) (m : inout mutable bump t r) (n : usize) : result (borrowed(r) out mutable [t]) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b = n
            | Err _ -> true)
-= if n <= len m.mem - m.used then
-    (let start = m.used in
-     m.used <- start + n;
-     Ok m.mem.[start .. start + n])
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
   else Err OutOfMemory
 
 let box = let (@unsized t : type) (r : region) => type { slot : borrowed(r) mutable [t]; state : int }
 
 let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (box t r) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b.slot = 1 && b.state = 1
            | Err _ -> true)
@@ -71,7 +67,7 @@ let fits (s : rect) (w : u32) : bool requires w > 0 = s.w <= w
 // CHECK: ret i32 49
 *)
 let known (sq : borrowed mutable [square]) : u32
-= let m : mutable bump square = { mem = sq; used = 0 } in
+= let m : mutable bump square = { mem = sq } in
   match make m { side = 7 } with
   | Ok b -> area (widen b)
   | Err _ -> 0
@@ -96,8 +92,8 @@ let two (sq : borrowed mutable [square]) (rc : borrowed mutable [rect]) (xs : bo
   ensures (match result with
            | Ok _ -> forall (i in 0 .. len xs). full xs.[i]
            | Err _ -> forall (i in 0 .. len xs). unknown xs.[i])
-= let ms : mutable bump square = { mem = sq; used = 0 } in
-  let mr : mutable bump rect = { mem = rc; used = 0 } in
+= let ms : mutable bump square = { mem = sq } in
+  let mr : mutable bump rect = { mem = rc } in
   let a = make ms { side = 3 }? in
   let b = make mr { w = 2; h = 5 }? in
   xs.[0] <- widen a;

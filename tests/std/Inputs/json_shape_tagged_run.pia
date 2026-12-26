@@ -45,8 +45,8 @@ let event_code (e : event) : i64 =
 (* The event s denotes as a document, as its code; -1 if s is no
    document and -2 if it is one that is not an event. *)
 let read_event_dom (s : [u8]) (cells : borrowed mutable [Pia.Text.Json.Dom.json]) (mems : borrowed mutable [Pia.Text.Json.Dom.member]) : i64 =
-  let vs : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.json = { mem = cells; used = 0 } in
-  let ms : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.member = { mem = mems; used = 0 } in
+  let vs : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.json = { mem = cells } in
+  let ms : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.member = { mem = mems } in
   match Pia.Text.Json.Dom.parse s 4 vs ms with
   | Err _ -> -1
   | Ok v -> if check_json_event s v then event_code (from_dom_json_event s v) else -2
@@ -55,8 +55,8 @@ let read_event_dom (s : [u8]) (cells : borrowed mutable [Pia.Text.Json.Dom.json]
    as a document over text, read back, as its code; -1 if to_dom made
    none. *)
 let round_trip_event_dom (k : int{0..3}) (text : borrowed inout mutable [u8]) (cells : borrowed mutable [Pia.Text.Json.Dom.json]) (mems : borrowed mutable [Pia.Text.Json.Dom.member]) : i64 =
-  let vs : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.json = { mem = cells; used = 0 } in
-  let ms : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.member = { mem = mems; used = 0 } in
+  let vs : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.json = { mem = cells } in
+  let ms : mutable Pia.Mem.Alloc.bump Pia.Text.Json.Dom.member = { mem = mems } in
   let e : event =
     if k = 0 then Quit else if k = 1 then Click { x = 3; y = 4 }
     else if k = 2 then Key { code = 9; repeat = None } else Key { code = 9; repeat = Some true } in

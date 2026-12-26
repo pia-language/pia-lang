@@ -10,18 +10,16 @@
 *)
 
 let oom = type | OutOfMemory
-let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; used : usize }
+let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
 
 let alloc (t : type) (r : region) (m : inout mutable bump t r) (n : usize) : result (borrowed(r) out mutable [t]) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> len b = n
            | Err _ -> true)
-= if n <= len m.mem - m.used then
-    (let start = m.used in
-     m.used <- start + n;
-     Ok m.mem.[start .. start + n])
+= if n <= len m.mem then
+    (let b : mutable = m.mem.[0 .. n] in
+     m.mem <- m.mem.[n .. len m.mem];
+     Ok b)
   else Err OutOfMemory
 
 (* A box: one slot from the region, and whether it holds a value, which
@@ -32,8 +30,6 @@ let spec ok (t : type) (b : box t) : bool = len b.slot = 1 && (b.state = 0 || b.
 let spec full (t : type) (b : box t) : bool = b.state = 1
 
 let make (t : type) (r : region) (m : inout mutable bump t r) (v : t) : result (box t r) oom
-  requires m.used <= len m.mem
-  ensures m.used <= len m.mem && len m.mem = old (len m.mem)
   ensures (match result with
            | Ok b -> ok b && full b && b.slot.[0] = v
            | Err _ -> true)
@@ -62,7 +58,7 @@ let fill (t : type) (r : region) (b : inout mutable box t r) (v : t) : unit
 = (let s : mutable = b.slot in s.[0] <- v; b.state <- 1)
 
 let demo (storage : borrowed mutable [u16]) : result u16 oom =
-  let m : mutable bump u16 = { mem = storage; used = 0 } in
+  let m : mutable bump u16 = { mem = storage } in
   let b : mutable box u16 = make m 7? in
   set b 9;
   let x = release b in
@@ -70,38 +66,33 @@ let demo (storage : borrowed mutable [u16]) : result u16 oom =
   Ok (get b)
 
 (* Expected report, in order.
-// CHECK: box.pia:21:21: proved: '-' does not overflow usize [generic]
-// CHECK: box.pia:23:22: proved: '+' does not overflow usize [generic]
-// CHECK: box.pia:24:31: proved: '+' does not overflow usize [generic]
-// CHECK: box.pia:24:9: proved: the slice is within bounds [generic]
-// CHECK: box.pia:17:3: proved: the postcondition holds [generic]
-// CHECK: box.pia:18:3: proved: the postcondition holds [generic]
-// CHECK: box.pia:40:21: proved: the precondition of 'alloc<t>' holds [generic]
-// CHECK: box.pia:41:3: proved: the index is within bounds [generic]
-// CHECK: box.pia:36:3: proved: the postcondition holds [generic]
-// CHECK: box.pia:38:40: proved: the index is within bounds [generic]
-// CHECK: box.pia:37:3: proved: the postcondition holds [generic]
-// CHECK: box.pia:47:3: proved: the index is within bounds [generic]
-// CHECK: box.pia:46:3: proved: the postcondition holds [generic]
-// CHECK: box.pia:52:32: proved: the index is within bounds [generic]
-// CHECK: box.pia:51:3: proved: the postcondition holds [generic]
-// CHECK: box.pia:57:12: proved: the index is within bounds [generic]
-// CHECK: box.pia:56:3: proved: the postcondition holds [generic]
-// CHECK: box.pia:62:32: proved: the index is within bounds [generic]
-// CHECK: box.pia:61:3: proved: the postcondition holds [generic]
-// CHECK: box.pia:66:29: proved: the precondition of 'make<u16>' holds [presburger]
-// CHECK: box.pia:67:3: proved: the precondition of 'set<u16>' holds [presburger]
-// CHECK: box.pia:68:11: proved: the precondition of 'release<u16>' holds [presburger]
-// CHECK: box.pia:69:13: proved: '+' does not overflow u16 [presburger]
-// CHECK: box.pia:69:3: proved: the precondition of 'fill<u16>' holds [presburger]
-// CHECK: box.pia:70:7: proved: the precondition of 'get<u16>' holds [presburger]
-// CHECK: box.pia:34:1: proved: 'make<u16>' is an instance of the generic proof of 'make' [generic]
-// CHECK: box.pia:49:1: proved: 'set<u16>' is an instance of the generic proof of 'set' [generic]
-// CHECK: box.pia:54:1: proved: 'release<u16>' is an instance of the generic proof of 'release' [generic]
-// CHECK: box.pia:59:1: proved: 'fill<u16>' is an instance of the generic proof of 'fill' [generic]
-// CHECK: box.pia:44:1: proved: 'get<u16>' is an instance of the generic proof of 'get' [generic]
+// CHECK: box.pia:20:24: proved: the slice is within bounds [generic]
+// CHECK: box.pia:21:15: proved: the slice is within bounds [generic]
+// CHECK: box.pia:22:6: proved: what 'alloc' lends is apart from what 'm' still holds [generic]
+// CHECK: box.pia:16:3: proved: the postcondition holds [generic]
+// CHECK: box.pia:37:3: proved: the index is within bounds [generic]
+// CHECK: box.pia:34:40: proved: the index is within bounds [generic]
+// CHECK: box.pia:33:3: proved: the postcondition holds [generic]
+// CHECK: box.pia:43:3: proved: the index is within bounds [generic]
+// CHECK: box.pia:42:3: proved: the postcondition holds [generic]
+// CHECK: box.pia:48:32: proved: the index is within bounds [generic]
+// CHECK: box.pia:47:3: proved: the postcondition holds [generic]
+// CHECK: box.pia:53:12: proved: the index is within bounds [generic]
+// CHECK: box.pia:52:3: proved: the postcondition holds [generic]
+// CHECK: box.pia:58:32: proved: the index is within bounds [generic]
+// CHECK: box.pia:57:3: proved: the postcondition holds [generic]
+// CHECK: box.pia:63:3: proved: the precondition of 'set<u16>' holds [presburger]
+// CHECK: box.pia:64:11: proved: the precondition of 'release<u16>' holds [presburger]
+// CHECK: box.pia:65:13: proved: '+' does not overflow u16 [presburger]
+// CHECK: box.pia:65:3: proved: the precondition of 'fill<u16>' holds [presburger]
+// CHECK: box.pia:66:7: proved: the precondition of 'get<u16>' holds [presburger]
+// CHECK: box.pia:32:1: proved: 'make<u16>' is an instance of the generic proof of 'make' [generic]
+// CHECK: box.pia:45:1: proved: 'set<u16>' is an instance of the generic proof of 'set' [generic]
+// CHECK: box.pia:50:1: proved: 'release<u16>' is an instance of the generic proof of 'release' [generic]
+// CHECK: box.pia:55:1: proved: 'fill<u16>' is an instance of the generic proof of 'fill' [generic]
+// CHECK: box.pia:40:1: proved: 'get<u16>' is an instance of the generic proof of 'get' [generic]
 // CHECK: box.pia:15:1: proved: 'alloc<u16>' is an instance of the generic proof of 'alloc' [generic]
-// CHECK: box.pia:31:1: proved: 'ok<u16>' is an instance of the generic proof of 'ok' [generic]
-// CHECK: box.pia:32:1: proved: 'full<u16>' is an instance of the generic proof of 'full' [generic]
-// CHECK: 33 proved, 0 failed, 0 skipped
+// CHECK: box.pia:29:1: proved: 'ok<u16>' is an instance of the generic proof of 'ok' [generic]
+// CHECK: box.pia:30:1: proved: 'full<u16>' is an instance of the generic proof of 'full' [generic]
+// CHECK: 28 proved, 0 failed, 0 skipped
 *)
