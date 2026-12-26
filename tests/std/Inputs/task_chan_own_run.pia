@@ -1,0 +1,45 @@
+(* A channel that carries boxes (#80): what is received is freed by the
+   receiver, what is left in the channel by its end, and what could not be
+   sent by the sender, so none is left over. *)
+import Pia.Task.Tasks { run, spawn, join, pause }
+import Pia.Chan.Chans { make, send, recv, close, sender, receiver, closed }
+import Pia.Mem.Box.Boxes
+
+(* What is sent has to say what holds of it: a box that holds a value. *)
+let parcel = type { b : Pia.Mem.Box.box u32 } where Pia.Mem.Box.ok b && Pia.Mem.Box.full b
+
+let live : mutable u32 = 0
+let drop (p : moved parcel) : unit
+= let { b } = p in
+  let _ = Pia.Mem.Box.unbox b in
+  live <- live -| 1
+
+let give (tx : moved sender parcel) (n : u32) : u32 @suspends
+= let went : mutable u32 = 0 in
+  for i in 0 .. n do
+    match Pia.Mem.Box.make<u32> i with
+    | Err _ -> ()
+    | Ok b ->
+      live <- live +| 1;
+      let p : parcel = { b = b } in
+      match wait (send tx p) with
+      | Ok -> went <- went +| 1
+      | Err q -> ()
+  done;
+  close tx;
+  went
+
+let own () : u32 @suspends
+= match make<parcel> 4 with
+  | Err _ -> 0
+  | Ok { tx; rx } ->
+    match spawn (give tx 10) with
+    | Err f -> (close rx; run f)
+    | Ok a ->
+      let x = (match wait (recv rx) with
+        | Ok p -> Pia.Mem.Box.get p.b
+        | Err _ -> 9) in
+      close rx;
+      x +| wait (join a)
+
+let main () : i32 = if run own = 0 then 1 else if live <> 0 then 2 else 0

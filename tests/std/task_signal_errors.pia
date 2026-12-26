@@ -1,0 +1,47 @@
+(* What events, permits and promises refuse (#80): a permit that a path forgets,
+   a semaphore closed while a permit is out, a promise that a path does not
+   keep, one kept twice, and a value taken twice.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Signal.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Promise.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// CHECK: :[[#]]:3: error: 'p' has the @linear type Pia.Sync.Signal.permit, so it must be consumed on every path out of its scope
+// CHECK: :[[#]]:9: error: 's' is lent to 'p', so it cannot be moved to 'Pia.Sync.Signal.close(Pia.Sync.Signal.semaphore)' here
+// CHECK: :[[#]]:13: error: 'p' has the @linear type Pia.Sync.Promise.promise<u32>, so it must be consumed on every path out of its scope
+// CHECK: :[[#]]:8: error: 'p' was moved to 'Pia.Sync.Promise.keep<u32>'
+// CHECK: :[[#]]:19: error: 'f' was moved to 'Pia.Sync.Promise.take<u32>'
+// CHECK-NOT: error:
+*)
+import Pia.Sync.Signal.Signals { semaphore, make_semaphore, acquire, release, close }
+import Pia.Sync.Promise.Promises { promise, future, make_promise, keep, take }
+
+let forgets (s : borrowed semaphore) (stop : bool) : unit @suspends
+= let p = wait (acquire s) in
+  if stop = false then release p
+
+let closes (s : moved semaphore) : unit @suspends
+= let p = wait (acquire s) in
+  close s;
+  release p
+
+let breaks (p : moved promise u32) (n : u32) : unit
+= if n > 0 then keep p n
+
+let twice (p : moved promise u32) : unit
+= keep p 1;
+  keep p 2
+
+let both (f : moved future u32) : u32 @suspends
+= let x = wait (take f) in
+  x +| wait (take f)

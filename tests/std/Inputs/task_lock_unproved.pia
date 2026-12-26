@@ -1,0 +1,10 @@
+(* The goals that fail when a function under a lock breaks the promise of the
+   data's type, and when one lock is taken twice (tests/std/task_lock_errors.pia). *)
+import Pia.Sync.Locks { mutex, lock, lock2 }
+let pool = type { free : u32; used : u32 } where free <= 8 && used <= 8 && free + used = 8
+let breaks (m : borrowed mutex pool) : unit @suspends
+= wait (lock m (let (p : inout mutable pool) : unit => if p.free > 0 then p <- { free = p.free - 1; used = p.used }))
+let itself (a : borrowed mutex u32) (b : borrowed mutex u32) : u32 @suspends
+= wait (lock2 a b (let (x : inout mutable u32) (y : inout mutable u32) : u32 => x))
+let two (a : borrowed mutex u32) (b : borrowed mutex u32) : u32 @suspends
+= if a.at = b.at then 0 else wait (lock2 a b (let (x : inout mutable u32) (y : inout mutable u32) : u32 => x))

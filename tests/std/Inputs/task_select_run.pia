@@ -1,0 +1,88 @@
+(* `select` between two channels (#80): every value comes, each channel in its
+   order, neither is passed over for long, and it ends when both have. *)
+import Pia.Task.Tasks { run, run_deterministic, spawn, join, pause }
+import Pia.Chan.Chans { sender, receiver, ends, either, make, send, recv, select, close }
+
+let numbers (tx : moved sender u32) (n : int{0..100}) (slow : bool) : unit @suspends
+= for i in 0 .. n do
+    let k : u32 = i in
+    let _ = wait (send tx k) in
+    if slow then (wait pause; wait pause; wait pause)
+  done;
+  close tx
+
+let gather (a : borrowed receiver u32) (b : borrowed receiver u32) : u32 @suspends
+= let left : mutable u32 = 1000 in
+  let x : mutable u32 = 0 in
+  let y : mutable u32 = 0 in
+  let bad : mutable u32 = 0 in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    match wait (select a b) with
+    | First v -> ((if v <> x then bad <- 1000); x <- x +| 1)
+    | Second v -> ((if v <> y then bad <- 1000); y <- y +| 1)
+    | Neither -> left <- 0
+  done;
+  (if x = 20 && y = 7 then 720 else 0) +| bad
+
+(* Two senders, one quick and one slow, and one task that takes from both. *)
+let both () : u32 @suspends
+= match make<u32> 4 with
+  | Err _ -> 0
+  | Ok one ->
+    let { tx = t; rx = r } = one in
+    match make<u32> 1 with
+    | Err _ -> (close t; close r; 0)
+    | Ok two ->
+      let { tx = u; rx = s } = two in
+      let n = (match spawn (numbers t 20 false) with
+        | Err f -> (close u; run f; 0)
+        | Ok h ->
+          (match spawn (numbers u 7 true) with
+           | Err f -> (run f; let k = wait (gather r s) in wait (join h); k)
+           | Ok i -> let k = wait (gather r s) in wait (join h); wait (join i); k)) in
+      close r;
+      close s;
+      n
+
+(* With values in both, it takes from each in turn. *)
+let turns () : u32 @suspends
+= match make<u32> 4 with
+  | Err _ -> 0
+  | Ok one ->
+    let { tx = t; rx = r } = one in
+    match make<u32> 4 with
+    | Err _ -> (close t; close r; 0)
+    | Ok two ->
+      let { tx = u; rx = s } = two in
+      for i in 0 .. 3 do
+        (let _ = wait (send t 0) in ());
+        (let _ = wait (send u 1) in ())
+      done;
+      close t;
+      close u;
+      let last : mutable u32 = 2 in
+      let seen : mutable u32 = 0 in
+      for i in 0 .. 6 do
+        (match wait (select r s) with
+         | First _ -> ((if last <> 0 then seen <- seen +| 1); last <- 0)
+         | Second _ -> ((if last <> 1 then seen <- seen +| 1); last <- 1)
+         | Neither -> seen <- 0)
+      done;
+      (match wait (select r s) with | Neither -> () | First _ -> seen <- 0 | Second _ -> seen <- 0);
+      close r;
+      close s;
+      seen
+
+let main () : i32
+= if run turns <> 6 then 1
+  else if run both <> 720 then 2
+  else
+    (let bad : mutable i32 = 0 in
+     for seed in 1 .. 64 do
+       (if run_deterministic seed both <> 720 then bad <- 3);
+       (if run_deterministic seed turns <> 6 then bad <- 4)
+     done;
+     bad)

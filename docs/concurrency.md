@@ -406,6 +406,8 @@ Every primitive lives in the library, in `Pia.Sync` and `Pia.Chan`. Each has a c
 
 There are no bare condition variables. A condition variable's meaning (which predicate a waiter is waiting for) lives in comments, and its spurious wake-ups make every waiter a loop. `event` plus a lock invariant, or a channel, says the same thing in a form the prover reads.
 
+**As built**, `event`, `semaphore` and `barrier` are in [`Pia.Sync.Signal`](library.md#events-permits-and-barriers), and `promise` and `once` in [`Pia.Sync.Promise`](library.md#promises), for tasks on one thread. A barrier's count is given to `make_barrier`, not in its type, and nothing proves yet that all of them arrive: if they cannot, the program stops when no task can go on.
+
 ### A lock owns its data
 
 A `mutex<T>` holds a `T`. The only way to reach the `T` is `lock`, which passes a scoped `mutable` borrow to a closure. The borrow cannot escape the closure, so the data cannot be touched without the lock. Rust's `Mutex<T>` works the same way.
@@ -431,11 +433,15 @@ Every lock has a static level, written `@level(n)`. A task may only acquire a lo
 
 Acquiring in a fixed order is the classic lock-ordering argument, and it makes lock-order cycles impossible. Linux's lockdep checks it at run time; Pia checks it at compile time. Levels are numbers, not a declared lattice, which keeps the check simple. Locks of equal level may not be nested. Two locks of the same level that must be held together, such as two accounts in a transfer, are taken with `lock2`, which orders them by address and is proved once in the library.
 
+**As built** ([`Pia.Sync`](library.md#locks-that-own-their-data)), `mutex` and `rwlock` need no levels. Taking one waits, and the function under a lock can neither wait nor capture another lock, so no task asks for a lock while it has one. `lock2` is the one way to hold two. Levels are for `spin_mutex`, whose `lock` does not wait and so could be nested. It is not built yet.
+
 Deadlocks through channels, joins and barriers cannot be ruled out by levels. They have their own checks (section 5).
 
 ### Channels move ownership
 
 `send` takes its value `moved`, so the sender cannot touch it afterwards, and the receiver owns it. Nothing sent through a channel can be raced on, whatever it contains. A channel's two ends are separate values, and both are `@linear`. `receiver<T>` has one consumer. `sender<T>` can be `clone`d for more producers, every copy must be consumed, and the channel closes when the last one is. A borrowed `sender<T>` is `shareable`. `select` waits on several channels and returns the first ready one.
+
+The channel itself is built, as [`Pia.Chan`](library.md#channels-between-tasks), with its capacity given to `make` rather than in its type, and with `select` over two receivers. A `for` over a receiver, a `select` over more, and the checks for deadlock of section 5 are not yet.
 
 ```ocaml
 let pipeline (src : moved receiver<tile>) (dst : moved sender<tile>) : unit @suspends =
