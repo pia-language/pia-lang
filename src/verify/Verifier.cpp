@@ -826,6 +826,39 @@ public:
     });
   }
 
+  // Asserts what calls of the function in a specification state of its
+  // value, over constants for the parameters (--core-file): `always` for its
+  // range, which holds of every argument, and `ensures` for its
+  // postconditions and its body, which hold where each clause marked
+  // `requires` does: the ranges of the parameters and its preconditions.
+  void runMeaning() {
+    declareSpecFunctions();
+    mlir::Block &entry = fn_.getBody().front();
+    Demand args;
+    args.call = true;
+    for (unsigned i = 0; i < entry.getNumArguments(); ++i) {
+      mlir::BlockArgument a = entry.getArgument(i);
+      declareParam(a, i);
+      args.computed.insert(a);
+      if (mlir::isa<ArrayType, SliceType>(a.getType())) {
+        args.arrays[a] = arrays_.lookup(a);
+        args.lengths[a] = lengths_.lookup(a);
+        if (holdsSlices(a.getType()))
+          args.inner[a] = innerLengths_.lookup(a);
+        else if (testsMoved(fn_, i))
+          args.inner[a] = heldOf(a);
+      } else {
+        args.values[a] = term(a);
+      }
+    }
+    for (unsigned k = 0; k < fn_.getNumResults(); ++k) {
+      Demand call = args;
+      meaningOf_ = fn_.getOperation();
+      (void)specCallAnew(fn_, k, call);
+      meaningOf_ = nullptr;
+    }
+  }
+
   // Whether only the target goal's query has the constant `name`: a later
   // goal's may have another by that name.
   bool ownName(llvm::StringRef name) const {
@@ -9123,7 +9156,31 @@ public:
            });
   }
 
+  // For runMeaning: `fact`, where `pre` holds.
+  void stateMeaning(Value pre, Value fact) {
+    auto mark = [&](Value p, llvm::StringRef what) {
+      if (auto c = p.getDefiningOp<mlir::smt::BoolConstantOp>();
+          c && c.getValue())
+        return;
+      assertTerm(p)->setAttr("pia.axiom", b_.getStringAttr(what));
+    };
+    llvm::SmallVector<Value> work;
+    if (pre)
+      work.push_back(pre);
+    while (!work.empty()) {
+      Value p = work.pop_back_val();
+      if (auto both = p.getDefiningOp<mlir::smt::AndOp>())
+        work.append(both.getInputs().begin(), both.getInputs().end());
+      else
+        mark(p, "requires");
+    }
+    mark(fact, pre ? "ensures" : "always");
+  }
+
   Value specCallAnew(mlir::func::FuncOp callee, unsigned k, Demand &args) {
+    // The call that runMeaning states, not one its body makes.
+    const bool meaning =
+        std::exchange(meaningOf_, nullptr) == callee.getOperation();
     llvm::SmallVector<Value> *funs = specFunsOf(callee);
     if (!funs)
       return Value();
@@ -9164,13 +9221,23 @@ public:
       }
       if (def && unknowns_ == before) {
         if (!guarded) return def;
-        if (auto it2 = mlir::dyn_cast<IntType>(rt)) define(inRange(app, it2));
+        if (auto it2 = mlir::dyn_cast<IntType>(rt)) {
+          if (meaning)
+            stateMeaning(Value(), inRange(app, it2));
+          else
+            define(inRange(app, it2));
+        }
         return ite(pre, def, app);
       }
     }
     // The body was proved to return a value of the result type, and to
     // meet the postconditions where the precondition holds.
-    if (auto it2 = mlir::dyn_cast<IntType>(rt)) define(inRange(app, it2));
+    if (auto it2 = mlir::dyn_cast<IntType>(rt)) {
+      if (meaning)
+        stateMeaning(Value(), inRange(app, it2));
+      else
+        define(inRange(app, it2));
+    }
     if (!llvm::is_contained(ensuresStack_, callee.getOperation())) {
       ensuresStack_.push_back(callee.getOperation());
       unsigned before = unknowns_;
@@ -9217,7 +9284,9 @@ public:
         else facts = andOf(facts, p);
       });
       ensuresStack_.pop_back();
-      if (ok && unknowns_ == before) {
+      if (ok && unknowns_ == before && meaning) {
+        stateMeaning(pre, facts);
+      } else if (ok && unknowns_ == before) {
         define(implies(pre, facts));
         // The query rests on the callee's contract (ADR 0098). The fact is
         // a definition, which may be asserted under a quantifier, so it is
@@ -9235,7 +9304,7 @@ public:
       return app;
     // An @opaque function's definition is a fact only where a `reveal`
     // asks for it (ADR 0063). A call met before the reveal gets it then.
-    if (((callee->hasAttr("pia.opaque") &&
+    if (((callee->hasAttr("pia.opaque") && !meaning &&
           !llvm::any_of(revealed_,
                         [&](llvm::StringRef r) {
                           return reveals(r, callee.getSymName());
@@ -9345,7 +9414,9 @@ public:
     specStack_.pop_back();
     // A definition with a value the encoding could not model would claim
     // too much inside a quantifier; leave the call uninterpreted.
-    if (atLeast && unknowns_ == before)
+    if (meaning && (atLeast || def) && unknowns_ == before)
+      stateMeaning(pre, atLeast ? atLeast : eq(app, def));
+    else if (atLeast && unknowns_ == before)
       define(implies(pre, atLeast));
     else if (def && unknowns_ == before) {
       define(implies(pre, eq(app, def)));
@@ -10835,6 +10906,8 @@ public:
   // one whose definition is being built (#618).
   std::set<std::pair<Operation *, unsigned>> definedOverParams_;
   Operation *forceUnfold_ = nullptr;
+  // The function whose own call runMeaning is about to state.
+  Operation *meaningOf_ = nullptr;
   // Whether this query states those definitions, and whether it met a
   // call that would have one: the goal's attempt with them (#618).
   bool paramDefs_ = false, wantsParamDefs_ = false;
@@ -11299,10 +11372,12 @@ void plainStandIns(
 }
 
 // Adds the query in `block` to its function's terms. It reads each assertion as
-// the encoder made it, before any is folded or exported.
+// the encoder made it, before any is folded or exported; `markedOnly` leaves
+// out those with no mark, and those it has read.
 core::Asked coreTerms(core::Terms &terms, mlir::Block &block,
                       const Encoder &enc,
-                      const llvm::DenseMap<Operation *, uint32_t> &indexOf) {
+                      const llvm::DenseMap<Operation *, uint32_t> &indexOf,
+                      bool markedOnly = false) {
   auto text = [](auto what) {
     std::string out;
     llvm::raw_string_ostream(out) << what;
@@ -11350,9 +11425,10 @@ core::Asked coreTerms(core::Terms &terms, mlir::Block &block,
     return made[v] = terms.term(std::move(t));
   };
   core::Asked out;
+  std::set<std::pair<uint32_t, std::string>> read;
   for (Operation &op : block) {
     auto a = mlir::dyn_cast<mlir::smt::AssertOp>(op);
-    if (!a)
+    if (!a || (markedOnly && !a->hasAttr("pia.axiom")))
       continue;
     uint32_t t = term(a.getInput());
     if (a == enc.goalAssertion()) {
@@ -11365,6 +11441,8 @@ core::Asked coreTerms(core::Terms &terms, mlir::Block &block,
         f.from = it->second + 1;
     if (auto n = a->getAttrOfType<mlir::StringAttr>("pia.axiom"))
       f.axiom = n.getValue().str();
+    if (markedOnly && !read.insert({t, f.axiom}).second)
+      continue;
     out.facts = terms.fact(std::move(f)) + 1;
   }
   for (Value v : enc.made())
@@ -11383,10 +11461,11 @@ llvm::DenseMap<Operation *, uint32_t> coreIndex(mlir::func::FuncOp fn) {
   return out;
 }
 
-// A function's contract at a width, as calls at that width read it.
+// A function's contract at a width, as calls at that width read it, or, for
+// `meaning`, what calls in specifications state of its value.
 core::Asked contractTerms(mlir::ModuleOp module, const ModuleScan &scan,
                           mlir::func::FuncOp fn, unsigned width,
-                          core::Terms &terms) {
+                          core::Terms &terms, bool meaning) {
   OpBuilder b(module.getContext());
   mlir::OwningOpRef<mlir::ModuleOp> scratch =
       mlir::ModuleOp::create(b.getUnknownLoc());
@@ -11402,9 +11481,13 @@ core::Asked contractTerms(mlir::ModuleOp module, const ModuleScan &scan,
   b.setInsertionPointToEnd(block);
   std::vector<Goal> goals;
   Encoder enc(module, scan, fn, width, -1, b, goals);
-  enc.runContract();
+  if (meaning)
+    enc.runMeaning();
+  else
+    enc.runContract();
   enc.constantsFirst();
-  return coreTerms(terms, *block, enc, {});
+  // The facts of the calls in a body are theirs to state.
+  return coreTerms(terms, *block, enc, {}, /*markedOnly=*/meaning);
 }
 
 } // namespace
@@ -12449,17 +12532,41 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       fn.walk([&, w = width](mlir::func::CallOp c) {
         called.insert({c.getCallee().str(), w});
       });
-  for (const auto &[name, width] : called) {
+  // A specification's calls unfold to the calls of their bodies.
+  auto meant = called;
+  std::vector<std::pair<std::string, unsigned>> work(called.begin(),
+                                                     called.end());
+  while (!work.empty()) {
+    auto [name, width] = std::move(work.back());
+    work.pop_back();
+    if (auto fn = symbols.lookup<mlir::func::FuncOp>(name))
+      fn.walk([&, w = width](mlir::func::CallOp c) {
+        if (meant.insert({c.getCallee().str(), w}).second)
+          work.emplace_back(c.getCallee().str(), w);
+      });
+  }
+  for (const auto &key : meant) {
+    const std::string &name = key.first;
+    const unsigned width = key.second;
     auto fn = symbols.lookup<mlir::func::FuncOp>(name);
-    if (!fn || fn.isExternal() || !statesContract(fn))
+    if (!fn || fn.isExternal())
       continue;
-    core::Function f;
-    f.name = cat("contract ", name, " ", width);
-    f.settled = core::Settled::Contract;
-    f.why = name;
-    f.contract = contractTerms(module, scan, fn, width, f.terms).facts;
-    core::arrange(f);
-    out.push_back(std::move(f));
+    auto add = [&](core::Settled settled, llvm::StringRef what) {
+      core::Function f;
+      f.name = cat(what, name, " ", width);
+      f.settled = settled;
+      f.why = name;
+      f.contract = contractTerms(module, scan, fn, width, f.terms,
+                                 settled == core::Settled::Meaning)
+                       .facts;
+      if (f.contract == 0 && settled == core::Settled::Meaning)
+        return;
+      core::arrange(f);
+      out.push_back(std::move(f));
+    };
+    if (called.count(key) != 0 && statesContract(fn))
+      add(core::Settled::Contract, "contract ");
+    add(core::Settled::Meaning, "meaning ");
   }
   return out;
 }

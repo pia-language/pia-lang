@@ -32,7 +32,7 @@ TEST(CoreFile, Layout) {
   std::string bytes = write({f, g});
 
   frame::Reader r{bytes};
-  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\4", 8)));
+  EXPECT_TRUE(r.magic(std::string_view("PIACOR\0\5", 8)));
   // Strings in order: "", "S", "a", "ax", "f", "func.call", "g", "less",
   // "no", "pia.import", "pre", "scf.if". Then how many functions,
   // operations, goals, terms, arguments and facts.
@@ -81,7 +81,7 @@ TEST(CoreFile, Contract) {
 }
 
 TEST(CoreFile, EmptyModule) {
-  EXPECT_EQ(write({}), std::string("PIACOR\0\4", 8) + std::string(28, '\0'));
+  EXPECT_EQ(write({}), std::string("PIACOR\0\5", 8) + std::string(28, '\0'));
 }
 
 } // namespace

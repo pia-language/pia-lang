@@ -14,13 +14,19 @@ the call's own terms put for the contract's constants. This file proves:
 4. `chain_sound`: so a run of facts, each step a call's or one that follows
    from those before it, has values that meet it all, and a goal that it
    contradicts is a point that no values reach.
-5. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
+5. `meaning_sound`: a clause that holds of every argument where what it asks
+   for does (tools/pia-check/Meaning.pia), with closed terms for its
+   constants, follows from facts and conditions that say what it asks for.
+   So it is a `follow` of 4, and a precondition may be proved from it.
+6. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
    that what the call makes is new, that two things it makes have two names,
    that the preconditions were proved without the promise, or that the terms
-   put for constants are closed, and a false fact gets in.
+   put for constants are closed, and a false fact gets in. `asks_needed` says
+   the same of what a clause of 5 asks for.
 
 What it takes as given: that a contract's terms say what its source does, that
-the callee's goals prove them (`Meets`), and that each constant is one row of
+the callee's goals prove them (`Meets`), that what piac says of a function in
+a specification is true of it (`Means`), and that each constant is one row of
 the file, so a term here is the tree that a row stands for.
 -/
 namespace Pia.CallFacts
@@ -281,6 +287,51 @@ theorem chain_sound (S : Sem U) {F G : Asg U → Prop} (h : Chain S F G) :
       obtain ⟨b, _, hG, hq⟩ := promise_sound S hm hf hb a ha
       exact ⟨b, hG, hq⟩
 
+/-! ### What a function in a specification means -/
+
+/-- z is t or one of what t joins: `within` in Meaning.pia. -/
+inductive Within : Term → Term → Prop where
+  | here {t} : Within t t
+  | left {g h z} : Within g z → Within (.app .both [g, h]) z
+  | right {g h z} : Within h z → Within (.app .both [g, h]) z
+
+theorem within_sound (S : Sem U) (a : Asg U) {t z : Term} (h : Within t z) :
+    Holds S a t → Holds S a z := by
+  induction h with
+  | here => exact id
+  | left _ ih => intro ht; apply ih; unfold Holds at *; simp only [eval, evals, S.both] at ht; exact ht.1
+  | right _ ih => intro ht; apply ih; unfold Holds at *; simp only [eval, evals, S.both] at ht; exact ht.2
+
+/-- What piac says of every call of a function: `says` where `asks` holds.
+A clause marked `always` is one with nothing in `asks`. -/
+structure Meaning where
+  asks : List Term
+  says : Term
+
+def Means (S : Sem U) (M : Meaning) : Prop :=
+  ∀ a : Asg U, (∀ r ∈ M.asks, Holds S a r) → Holds S a M.says
+
+/-- `stated`: each thing asked for is a part of a condition the fact is under
+or of a fact before it. -/
+theorem meaning_sound (S : Sem U) {M : Meaning} {s : Nat → Term} (hm : Means S M)
+    (hs : ∀ c, Closed (s c)) (facts ps : List Term)
+    (hr : ∀ r ∈ M.asks, ∃ t, (t ∈ ps ∨ t ∈ facts) ∧ Within t (put s r))
+    (a : Asg U) (ha : ∀ t ∈ facts, Holds S a t) : Holds S a (on ps (put s M.says)) := by
+  rw [holds_on]
+  intro hps
+  have := hm (at_ S a s) fun r h => by
+    obtain ⟨t, ht, hw⟩ := hr r h
+    have := within_sound S a hw (ht.elim (hps t) (ha t))
+    unfold Holds at this ⊢
+    rwa [eval_image S a hs] at this
+  unfold Holds at this ⊢
+  rwa [eval_image S a hs]
+
+/-- `idle`: a fact that says nothing. -/
+theorem idle_sound (S : Sem U) (a : Asg U) (ps : List Term) :
+    Holds S a (on ps (.app .tru [])) := by
+  rw [holds_on]; intro _; simp [Holds, eval, evals, S.tru]
+
 /-! ### Each condition is needed
 
 Values are natural numbers, 0 for false. `other 0` says that its argument is
@@ -386,5 +437,13 @@ theorem closed_needed : ∃ K s, Meets num K ∧ (∀ c, ¬ K.made c) ∧
     have := h (every (.con 0)) (by simp)
     simp [Holds, every, put, puts, eval, evals, num] at this
     exact absurd (this 1) (by simp)
+
+/-- What a clause asks for left out: from what holds where x is 0, that x is
+0. A recursive definition is one, as it holds only where its call's arguments
+are in range and meet its precondition. -/
+theorem asks_needed : ∃ M : Meaning, Means num M ∧ ∃ a, ¬ Holds num a (put .con M.says) := by
+  refine ⟨⟨[zero (.con 0)], zero (.con 0)⟩, fun _ h => h _ (by simp), fun _ => 1, ?_⟩
+  simp only [put, puts, zero]
+  exact fun h => absurd ((holds_zero _ 0).1 h) (by simp)
 
 end Pia.CallFacts
