@@ -35,6 +35,6 @@ report 1 "disagree: (g 1): Z3 says 3, and the compiled function another value" \
 sed 's/true/false/' said >said_wrong
 report 1 "disagree: (f 1): Z3 says 2, and Lean another value" ran said_wrong 2
 
-sed -i 's/"wrong": \[\]/"wrong": [["(h 1)", "Z3 proves that it has no value"]]/' \
+sed -i.old 's/"wrong": \[\]/"wrong": [["(h 1)", "Z3 proves that it has no value"]]/' \
   made.json
 report 1 "disagree: (h 1): Z3 proves that it has no value" ran said 2
