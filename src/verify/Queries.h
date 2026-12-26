@@ -299,6 +299,9 @@ struct CoreTerms {
   llvm::DenseMap<Operation *, core::Terms> functions;
   // By outcome, and whether it is the fallback's query, which has more facts.
   std::map<std::pair<size_t, bool>, core::Asked> goals;
+  // What each `while` loop does, 1 more than a term, as the query of the first
+  // outcome that comes after it has it.
+  llvm::DenseMap<Operation *, std::pair<size_t, uint32_t>> loops;
   std::set<std::pair<std::string, unsigned>> widths; // of functions encoded
 };
 

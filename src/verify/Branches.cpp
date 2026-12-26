@@ -1157,9 +1157,30 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
   // One arbitrary iteration: the condition from any state where the
   // invariant holds, then the body when the condition is true.
   auto beforeArrays = arrays_;
+  // For the core file: what an iteration starts with, tests and leaves.
+  LoopTerms says{w, {}, {}, {}, {}, {}};
   llvm::DenseSet<Value> heldOnly;
   auto written = writtenBuffers(w, &heldOnly);
-  pc_.push_back(declare(boolType(), "", false));
+  // The terms of what the loop carries, for its arguments the ones in `terms`,
+  // and of the contents and lengths of the buffers it carries or writes.
+  auto carriedAs = [&](llvm::ArrayRef<Value> terms, mlir::ValueRange from) {
+    llvm::SmallVector<Value> out;
+    for (auto [arg, v, src] : llvm::zip(before.getArguments(), terms, from))
+      if (isBuffer(arg))
+        out.append({arrays_.lookup(src), lengths_.lookup(src)});
+      else
+        out.append({v, Value()});
+    for (Value v : written)
+      out.push_back(arrays_.lookup(v));
+    return out;
+  };
+  llvm::SmallVector<Value> firsts, starts, nexts;
+  if (trackSteps_) {
+    says.path = pathCondition();
+    firsts = carriedAs(inits, w.getInits());
+  }
+  Value iteration = declare(boolType(), "", false);
+  pc_.push_back(iteration);
   ++statementGuards_;
   for (Value arg : before.getArguments())
     if (auto v = havoc(arg.getType()))
@@ -1171,10 +1192,18 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
   noteCarried(after.getArguments(), w.getInits(), w);
   havocBuffers(written, heldOnly);
   llvm::SmallVector<Value> passed;
+  if (trackSteps_) {
+    says.round = pathCondition();
+    llvm::SmallVector<Value> now;
+    for (Value arg : before.getArguments())
+      now.push_back(env_.lookup(arg));
+    starts = carriedAs(now, before.getArguments());
+  }
   bool ok = walkBlock(before, &passed);
   if (ok) {
     Value c = passed.empty() || !passed[0] ? declare(boolType(), "", false)
                                            : passed[0];
+    says.test = c;
     llvm::SmallVector<Value> nows;
     for (auto m : measures)
       nows.push_back(term(m.getMeasure()));
@@ -1195,6 +1224,8 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
     ok = walkBlock(after, &yields);
     mlir::ValueRange yielded = after.getTerminator()->getOperands();
     if (ok) {
+      if (trackSteps_)
+        nexts = carriedAs(yields, yielded);
       for (auto inv : invariants) {
         Demand d = at(yields, yielded);
         afterIteration_ = true;
@@ -1235,6 +1266,30 @@ bool Encoder::stepWhile(mlir::scf::WhileOp w) {
       freshBuffer(arg);
     auto v = havoc(arg.getType());
     finals.push_back(v ? *v : Value());
+  }
+  if (trackSteps_) {
+    auto constant = [](Value v) {
+      return v && v.getDefiningOp<mlir::smt::DeclareFunOp>();
+    };
+    llvm::SmallVector<Value> ends = carriedAs(finals, before.getArguments());
+    for (auto [at, first, next, left] :
+         llvm::zip_equal(starts, firsts, nexts, ends))
+      if (constant(at) && constant(left) && first && next)
+        says.carried.push_back({at, first, next, left});
+    // The constants in the condition that came after the iteration's own.
+    auto *round = iteration.getDefiningOp();
+    llvm::SetVector<Value> read;
+    read.insert(says.test);
+    for (size_t i = 0; i < read.size(); ++i)
+      if (auto *op = read[i].getDefiningOp()) {
+        read.insert(op->operand_begin(), op->operand_end());
+        if (constant(read[i]) && op->getBlock() == round->getBlock() &&
+            round->isBeforeInBlock(op) &&
+            llvm::none_of(says.carried,
+                          [&](const Carried &v) { return v.at == read[i]; }))
+          says.made.push_back(read[i]);
+      }
+    loops_.push_back(std::move(says));
   }
   Demand d = at(finals, before.getArguments());
   // A condition that calls a function with effects, which `demand`

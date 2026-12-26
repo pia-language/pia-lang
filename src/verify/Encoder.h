@@ -263,6 +263,23 @@ public:
   // core names every one the proof used.
   void setTrackPremises(bool v) { trackPremises_ = v; }
   void setParamDefs(bool v) { paramDefs_ = v; }
+  // What a `while` loop does with one value: the constant for it where an
+  // iteration starts, its first value, the one an iteration leaves, and the
+  // constant for it after the loop.
+  struct Carried {
+    Value at, first, next, left;
+  };
+  // A `while` loop as the core file states it: the path to it and to an
+  // iteration, what it goes on by, over the constants of the iteration, what
+  // it carries, and the other constants there that the iteration made.
+  struct LoopTerms {
+    Operation *loop;
+    Value path, round, test;
+    llvm::SmallVector<Carried> carried;
+    llvm::SmallVector<Value> made;
+  };
+  // Those that ended before the target, kept when the steps are.
+  llvm::ArrayRef<LoopTerms> loops() const { return loops_; }
   // Whether to keep the operation that each assertion was made at.
   void setTrackSteps(bool v) { trackSteps_ = v; }
   Operation *stepOf(Operation *assertion) const {
@@ -1576,6 +1593,7 @@ private:
   // For the core file: the operation being stepped through, and the one
   // each assertion was made at.
   bool trackSteps_ = false;
+  llvm::SmallVector<LoopTerms, 0> loops_;
   Operation *step_ = nullptr;
   llvm::DenseMap<Operation *, Operation *> steps_;
   std::vector<std::string> sentAxioms_;

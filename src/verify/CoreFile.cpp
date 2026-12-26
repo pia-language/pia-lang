@@ -8,7 +8,7 @@ namespace pia::verify::core {
 
 namespace {
 // What starts a core file: a name, a zero and the format.
-constexpr std::string_view kMagic{"PIACOR\0\x09", 8};
+constexpr std::string_view kMagic{"PIACOR\0\x0a", 8};
 } // namespace
 
 std::uint32_t Terms::term(Term t) {
@@ -72,12 +72,15 @@ void arrange(Function &function) {
     return last ? factTo[last - 1] + 1 : 0;
   };
   function.contract = facts(function.contract);
-  for (Op &op : function.ops)
+  for (Op &op : function.ops) {
     for (Goal &g : op.goals) {
       g.asked.facts = facts(g.asked.facts);
       if (g.asked.asks)
         g.asked.asks = term(g.asked.asks - 1) + 1;
     }
+    if (op.loop)
+      op.loop = term(op.loop - 1) + 1;
+  }
   function.terms = std::move(to);
 }
 
@@ -155,6 +158,7 @@ std::string write(const std::vector<Function> &functions) {
   column(os, [](const Op &op) { return op.parent; });
   column(os, [&](const Op &op) { return strings.at(op.callee); });
   column(os, [&](const Op &op) { return goalEnd += op.goals.size(); });
+  column(os, [](const Op &op) { return op.loop; });
   column(gs, [](const Goal &g) { return g.kind; });
   column(gs, [](const Goal &g) { return g.status; });
   column(gs, [&](const Goal &g) { return strings.at(g.claim); });

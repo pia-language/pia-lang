@@ -461,11 +461,13 @@ void plainStandIns(
 
 // Adds the query in `block` to its function's terms. It reads each assertion as
 // the encoder made it, before any is folded or exported; `markedOnly` leaves
-// out those with no mark, and those it has read.
-core::Asked coreTerms(core::Terms &terms, mlir::Block &block,
-                      const Encoder &enc,
-                      const llvm::DenseMap<Operation *, uint32_t> &indexOf,
-                      bool markedOnly = false) {
+// out those with no mark, and those it has read. `loops` gets what each loop
+// before the goal does, 1 more than a term.
+core::Asked
+coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
+          const llvm::DenseMap<Operation *, uint32_t> &indexOf,
+          llvm::SmallVectorImpl<std::pair<Operation *, uint32_t>> *loops,
+          bool markedOnly = false) {
   auto text = [](auto what) {
     std::string out;
     llvm::raw_string_ostream(out) << what;
@@ -539,6 +541,20 @@ core::Asked coreTerms(core::Terms &terms, mlir::Block &block,
   for (Value v : enc.made())
     if (v && v.getDefiningOp<mlir::smt::DeclareFunOp>())
       out.facts = terms.fact({out.facts, term(v), 0, "new"}) + 1;
+  if (loops)
+    for (const Encoder::LoopTerms &l : enc.loops()) {
+      core::Term made{"made", "", {}};
+      for (Value v : l.made)
+        made.args.push_back(term(v));
+      core::Term t{"loop",
+                   "",
+                   {term(l.path), term(l.round), term(l.test),
+                    terms.term(std::move(made))}};
+      for (const Encoder::Carried &v : l.carried)
+        for (Value part : {v.at, v.first, v.next, v.left})
+          t.args.push_back(term(part));
+      loops->emplace_back(l.loop, terms.term(std::move(t)) + 1);
+    }
   return out;
 }
 
@@ -577,7 +593,8 @@ core::Asked statedTerms(mlir::ModuleOp module, const ModuleScan &scan,
   enc.constantsFirst();
   // The facts of the calls in a body, and the ranges of the parameters, are
   // theirs to state.
-  return coreTerms(terms, *block, enc, {}, /*markedOnly=*/true);
+  return coreTerms(terms, *block, enc, {}, /*loops=*/nullptr,
+                   /*markedOnly=*/true);
 }
 
 } // namespace
@@ -626,9 +643,15 @@ Query buildQuery(mlir::ModuleOp module, const ModuleScan &scan,
   Query q;
   if (coreFile && enc.goalAssertion()) {
     auto indexOf = coreIndex(fn);
+    llvm::SmallVector<std::pair<Operation *, uint32_t>> loops;
     std::lock_guard<std::mutex> lock(coreFile->mutex);
     coreFile->goals[{outcome, allAxioms}] =
-        coreTerms(coreFile->functions[fn], *block, enc, indexOf);
+        coreTerms(coreFile->functions[fn], *block, enc, indexOf, &loops);
+    for (const auto &[loop, said] : loops) {
+      auto [at, fresh] = coreFile->loops.try_emplace(loop, outcome, said);
+      if (!fresh && outcome < at->second.first)
+        at->second = {outcome, said};
+    }
     coreFile->widths.insert({fn.getSymName().str(), width});
   }
   // What it asserts more than once is exported once (#1320).
@@ -1610,6 +1633,8 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
                            outcomes[i].claim,
                            // Of the query that gave the outcome.
                            terms.goals[{i, outcomes[i].fallback}]});
+      if (auto it = terms.loops.find(op); it != terms.loops.end())
+        o.loop = it->second.second;
       f.ops.push_back(std::move(o));
     });
     if (auto t = terms.functions.find(fn); t != terms.functions.end())

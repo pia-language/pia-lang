@@ -175,6 +175,19 @@ pia_library(
 )
 
 pia_library(
+    name = "ends",
+    src = "Ends.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":calls",
+        ":core_file",
+        ":loops",
+        ":named",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "exits",
     src = "Exits.pia",
     target_compatible_with = PIA_TARGETS,
@@ -213,6 +226,7 @@ pia_binary(
         ":coverage",
         ":elements",
         ":entry",
+        ":ends",
         ":exits",
         ":facts",
         ":laws",
@@ -249,6 +263,7 @@ sh_test(
         "$(rootpath testdata/nested.pia)",
         "$(rootpath testdata/sizes.pia)",
         "$(rootpath testdata/told.pia)",
+        "$(rootpath testdata/whiles.pia)",
     ],
     data = [
         "testdata/calls.pia",
@@ -263,6 +278,7 @@ sh_test(
         "testdata/sizes.pia",
         "testdata/theory.pia",
         "testdata/told.pia",
+        "testdata/whiles.pia",
         ":pia-check",
         "//tools/piac",
     ],
