@@ -1,0 +1,74 @@
+(* An `out` parameter whose type has one owner, `@linear` or with a `drop`,
+   holds nothing until the function assigns it, and a call writes over
+   what its argument holds, as an assignment does (#1953).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+let res = type { k : u8 } @linear
+let pair = type { a : res; n : u8 }
+let give (r : moved res) : unit = match r with | { _ } -> ()
+
+(* Fine: assigned once, or by a call. *)
+let mk (r : out mutable res) : unit = r <- { k = 1 }
+let mk2 (r : out mutable res) : unit = mk r
+
+(* CHECK: out_owned_errors.pia:[[@LINE+2]]:58: error: 'r' still holds a value of the @linear type res,
+*)
+let twice (r : out mutable res) : unit = r <- { k = 1 }; r <- { k = 2 }
+
+(* CHECK: out_owned_errors.pia:[[@LINE+2]]:12: error: 'r' is 'out', so it must be assigned before every exit{{$}}
+*)
+let never (r : out mutable res) : unit = ()
+
+(* CHECK: out_owned_errors.pia:[[@LINE+2]]:22: error: 'r' is 'out', so it must be assigned before every exit; it is assigned on only some paths
+*)
+let some (b : bool) (r : out mutable res) : unit = if b then r <- { k = 1 }
+
+(* CHECK: out_owned_errors.pia:[[@LINE+2]]:48: error: 'r' is 'out', so it holds no value until it is assigned
+*)
+let early (r : out mutable res) : u8 = let k = r.k in r <- { k = 1 }; k
+
+(* CHECK: out_owned_errors.pia:[[@LINE+4]]:6: error: 'x' still holds a value of the @linear type res,
+*)
+let full () : unit =
+  let x : mutable res = { k = 1 } in
+  mk x;
+  give x
+
+(* Fine: given away first, whole or in a field, also in a loop. *)
+let given (n : int{0..9}) : unit =
+  let x : mutable res = { k = 1 } in
+  for i in 0 .. n do
+    give x;
+    mk x
+  done;
+  give x
+let field () : unit =
+  let p : mutable pair = { a = { k = 1 }; n = 0 } in
+  give p.a;
+  mk p.a;
+  give p.a
+
+(* CHECK: out_owned_errors.pia:[[@LINE+4]]:6: error: 'p.a' still holds a value of the @linear type res,
+*)
+let field_full () : unit =
+  let p : mutable pair = { a = { k = 1 }; n = 0 } in
+  mk p.a;
+  give p.a
+
+(* A generic call, whose argument says what `t` is. *)
+let set (t : type) (r : out mutable t) (v : moved t) : unit = r <- v
+let generic () : unit =
+  let x : mutable res = { k = 1 } in
+  give x;
+  set x { k = 2 };
+  give x
+
+let boxy = type { id : u8 }
+let drop (b : moved boxy) : unit = ()
+let copy_to (r : out mutable boxy) (from : boxy) : unit = r <- { id = from.id }
+
+(* CHECK: out_owned_errors.pia:[[@LINE+4]]:13: error: 'b' is passed to 'r' of 'copy_to', which is 'out' and makes it anew, so it cannot be lent to 'from' for the same call
+*)
+let alias () : unit =
+  let b : mutable boxy = { id = 1 } in
+  copy_to b b

@@ -188,6 +188,13 @@ bool Gen::usable(const BindingPtr &b, const Node &n) {
   auto m = moved_.find(b);
   if (m == moved_.end())
     return true;
+  if (m->second.unset) {
+    fail(n, cat("'", n.text,
+                "' is 'out', so it holds no value until it is assigned",
+                (m->second.maybe ? "; it is assigned on only some paths to here"
+                                 : "")));
+    return false;
+  }
   fail(n, cat("'", n.text, "' ", (m->second.maybe ? "may have been" : "was"),
               " ", m->second.what, " at ", m->second.at.line, ":",
               m->second.at.column, ", so it can no longer be used here",
