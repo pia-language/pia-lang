@@ -18,6 +18,7 @@ import Pia.Check.Entry.Entry as E
 import Pia.Check.Elements.Elements as N
 import Pia.Check.Laws.Laws as A
 import Pia.Check.Loops.Loops as L
+import Pia.Check.Ends.Ends as W
 
 let put (o : F.file) (b : [u8]) : unit =
   match F.write_all o b with | Ok -> () | Err _ -> ()
@@ -281,8 +282,10 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             let phases : L.phases = { phase = phase; first = one; next = next } in
             L.check c l k phases m11.[0 .. facts];
             X.find c l born' high';
+            W.find c l rule' clause' born' high';
             let w' : K.work = { by = by; off = off; subst = u; born = born'; high = high'; shut = m4.[0 .. terms]; clear = m4.[terms .. 2 * terms]; whose = whose; plain = m6.[0 .. 0]; free = m6.[0 .. 0] } in
             X.exits c l w' m11.[0 .. facts];
+            W.check c l w' phases { at = rule'; says = clause' } m11.[0 .. facts];
             let n, plain, again, entry, parts, laws, loops, rest = tally c l m6.[0 .. facts] m5.[0 .. facts] m7.[0 .. facts] m8.[0 .. facts] m9.[facts .. 2 * facts] m9.[0 .. facts] m11.[0 .. facts] in
             put_number o n;
             say_calls o;

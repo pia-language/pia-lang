@@ -44,7 +44,9 @@ the call's own terms put for the contract's constants. This file proves:
    `needless_sound`: a goal that asks for something under a condition that
    the facts give proves it without the condition.
    `exit_sound` (tools/pia-check/Exits.pia): what piac says of the loop's
-   variable there can be met, whatever is true.
+   variable there can be met, whatever is true. `end_sound`
+   (tools/pia-check/Ends.pia): the condition that a `while` loop ended by is
+   not so there, of the values it left.
    `at_most_sound` (tools/pia-check/Ranges.pia): what the facts of a goal say
    of a value's range, on its path, holds, which is how a loop keeps a value
    in one when no goal asks for that. `sized_sound`
@@ -64,13 +66,15 @@ the call's own terms put for the contract's constants. This file proves:
    is given a term with a variable, and `left_needed`,
    `kept_needed` and `lead_needed` of an invariant that no goal proved after an
    iteration, that reads a constant whose changes the rule does not see, or
-   that was proved on entry on another path, and `unsaid_needed` of a constant
-   that a call gives a value and the loop is taken to.
+   that was proved on entry on another path, `unsaid_needed` of a constant
+   that a call gives a value and the loop is taken to, and `still_needed` of
+   one that an iteration made and the loop is taken to leave as it is.
 
 What it takes as given: that a contract's terms say what its source does, that
 the callee's goals prove them (`Meets`), that a loop starts with the values
 in its goals on entry, which read nothing that it changes, and goes on from the
-ones in its goals after an iteration (`Reached`), that what piac says of a function in
+ones in its goals after an iteration (`Reached`), that a `while` loop goes on by the
+condition the file has for it, over the constants it lists, that what piac says of a function in
 a specification is true of it (`Means`), that some value of the sorts and
 functions of a theory meets its axioms, which is what its model proves, and that each constant is one row of
 the file, so a term here is the tree that a row stands for.
@@ -1079,6 +1083,75 @@ inductive Says (so no : List Term) (z : Term) : Term → Prop where
   | right {x y} : Says so no z y → Says so no z (.app .both [x, y])
   | on {p x} : OnWay so no p → Says so no z x → Says so no z (.app .imp [p, x])
 
+/-- `ends` (tools/pia-check/Ends.pia): u is what the term t of an iteration is
+after the loop, where the conditions `so` hold. `to c d` is that the loop
+leaves in d what c is for, `still` that it leaves c as it is, and `known` has
+what the facts of the iteration say its other constants are, each on a path. -/
+inductive Ends (eq ite : Op) (plain : Op → Prop) (to : Nat → Nat → Prop) (still : Nat → Prop)
+    (known : List Term) : List Term → Term → Term → Prop where
+  | leaves {so c d} : to c d → Ends eq ite plain to still known so (.con c) (.con d)
+  | still {so c} : still c → Ends eq ite plain to still known so (.con c) (.con c)
+  | said {so p c t u} : on [p] (.app eq [.con c, t]) ∈ known → OnWay so [] p →
+      Ends eq ite plain to still known so t u → Ends eq ite plain to still known so (.con c) u
+  | same {so f ts us} : plain f → ts.length = us.length →
+      (∀ i (h : i < ts.length) (h' : i < us.length), Ends eq ite plain to still known so ts[i] us[i]) →
+      Ends eq ite plain to still known so (.app f ts) (.app f us)
+  | ite {so c x y c' x' y'} : Ends eq ite plain to still known so c c' →
+      Ends eq ite plain to still known (c :: so) x x' → Ends eq ite plain to still known so y y' →
+      Ends eq ite plain to still known so (.app ite [c, x, y]) (.app ite [c', x', y'])
+
+omit [Inhabited U] in
+theorem evals_map (S : Sem U) (a : Asg U) : ∀ ts, evals S a ts = ts.map (eval S a)
+  | [] => rfl
+  | t :: ts => by simp [evals, evals_map S a ts]
+
+/-- `end_ok`: the loop ends when its test c is not so of the values m that an
+iteration starts with, on its path p. Those are the values after the loop, b,
+so there u is not so. -/
+theorem end_sound (S : Sem U) {eq ite : Op} {plain : Op → Prop}
+    (same : ∀ g h e, S.yes (S.op eq [g, h] e) → g e = h e)
+    (here : ∀ f, plain f → ∀ gs hs e, gs.map (· e) = hs.map (· e) → S.op f gs e = S.op f hs e)
+    (yes : ∀ c x y e, S.yes (c e) → S.op ite [c, x, y] e = x e)
+    (not : ∀ c x y e, ¬ S.yes (c e) → S.op ite [c, x, y] e = y e)
+    {to : Nat → Nat → Prop} {still : Nat → Prop} {known : List Term} {m b : Asg U}
+    (hto : ∀ c d, to c d → m c = b d) (hs : ∀ c, still c → m c = b c)
+    (hk : ∀ t ∈ known, Holds S m t) {path round c u : Term}
+    (h : Ends eq ite plain to still known [round] c u)
+    (hm : Holds S b path → Holds S m round ∧ ¬ Holds S m c) :
+    Holds S b (on [path] (.app .neg [u])) := by
+  have key : ∀ {so t u}, Ends eq ite plain to still known so t u → (∀ q ∈ so, Holds S m q) →
+      eval S m t (fun _ => default) = eval S b u (fun _ => default) := by
+    intro so t u h
+    induction h with
+    | leaves h => intro _; simpa [eval] using hto _ _ h
+    | still h => intro _; simpa [eval] using hs _ h
+    | said hd hp _ ih =>
+        intro hq
+        rw [← ih hq]
+        have := (holds_on S m _ _).1 (hk _ hd) (by simpa using on_way_sound S m hq (by simp) hp)
+        exact same _ _ _ (by simpa [Holds, eval, evals] using this)
+    | same hf hn _ ih =>
+        intro hq
+        simp only [eval, evals_map]
+        refine here _ hf _ _ _ (List.ext_getElem (by simp [hn]) fun i h h' => ?_)
+        simpa using ih i (by simpa using h) (by simpa using h') hq
+    | @ite so c x y c' x' y' _ _ _ ih ih' ih'' =>
+        intro hq
+        have hc := ih hq
+        simp only [eval, evals]
+        by_cases h : S.yes (eval S m c fun _ => default)
+        · rw [yes _ _ _ _ h, yes _ _ _ _ (hc ▸ h)]
+          exact ih' (by simpa using ⟨h, hq⟩)
+        · rw [not _ _ _ _ h, not _ _ _ _ (hc ▸ h)]
+          exact ih'' hq
+  rw [holds_on]
+  intro hp
+  obtain ⟨hr, hc⟩ := hm (hp _ (by simp))
+  have e := key h (by simpa using hr)
+  unfold Holds at hc ⊢
+  simp only [eval, evals, S.neg]
+  rwa [← e]
+
 /-- `tops`: a fact or a condition that holds says that u is no greater than k,
 or one that does not hold says it, such as `u > k`. -/
 inductive Tops (Cap Uncap : Term → Term → Nat → Prop) (facts so no : List Term) (u : Term) (k : Nat) : Prop where
@@ -1468,5 +1541,12 @@ theorem unsaid_needed : ∃ (L : Loop) (x : Inv) (k : Nat) (e : Term), L.Fits �
   · intro a; simp [Holds, from_one, some_, put, puts, eval, evals, num]
   · simp [zero, eval, evals, num]
   · simp [Holds, Inv.fact, on, some_, eval, evals, num]
+
+/-- A constant that the iteration made, taken for one that the loop leaves as
+it is: the test was not so of what it was there, and is of what it is. -/
+theorem still_needed : ∃ (m b : Asg Nat) (c : Term), ¬ Holds num m c ∧
+    ¬ Holds num b (.app .neg [c]) :=
+  ⟨fun _ => 0, fun _ => 1, some_ (.con 0), by simp [holds_some],
+    by simp [Holds, some_, eval, evals, num]⟩
 
 end Pia.CallFacts

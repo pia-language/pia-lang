@@ -66,6 +66,8 @@ interface Loops = sig
   let spec sound : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (f : usize) -> bool
   (** Operation j is the loop i or is directly in it, and i is not 0. *)
   let spec inside : (c : core) -> (lo : u32) -> (i : u32) -> (j : u32) -> bool
+  let is_inside : (c : core) -> (lo : u32) -> (i : u32) -> (j : u32) -> bool
+    ensures result = inside c lo i j
   (** The facts that end at y are of phases before p, but for those from the
       loop i, if i is not 0, and from what is directly in it. *)
   let spec apart : (c : core) -> (l : logic) -> (phase : [u32]) -> (lo : u32) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (i : u32) -> (y : u32) -> bool

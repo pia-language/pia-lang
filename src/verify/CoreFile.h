@@ -95,6 +95,13 @@ struct Op {
   // the function.
   std::uint32_t parent = 0;
   std::string callee; // the function a call names, or empty
+  // For a `while` loop that a goal comes after, 1 more than the term that says
+  // what it does: `loop`, of the path to it and to an iteration, what it goes
+  // on by, over the constants of the iteration, `made`, of the others there
+  // that the iteration made, and for each value it carries four terms, the
+  // constant for it where an iteration starts, its first value, the one that
+  // an iteration leaves, and the constant for it after the loop. 0 for none.
+  std::uint32_t loop = 0;
   std::vector<Goal> goals;
 };
 

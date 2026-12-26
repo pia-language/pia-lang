@@ -8,7 +8,7 @@
 # say so, under a quantifier too, a name that is given one value, what a goal proved, what a loop's
 # goals prove of each iteration, by the names it has for what a call in it
 # gives, the ranges it keeps values in, what its
-# variable is after it, what the
+# variable is after it, or that its condition is false there, what the
 # values stored in a buffer give, what the function's own contract asks for, by
 # the names its goals have for parts of it, and which of two numbers is the
 # greater, and how great a number that is worked out may be; and a file that is cut short or is not one is refused.
@@ -27,6 +27,7 @@ names=${11}
 nested=${12}
 sizes=${13}
 told=${14}
+whiles=${15}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -81,7 +82,7 @@ core=$tmp/theory.core
 laws "$core" 2
 fns=$(word 1)
 facts=$(word 6)
-terms=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3)))
+terms=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3)))
 term=$((terms + 3 * $(word 4) + $(word 5) + facts))
 axiom=$((term + 2 * facts))
 f=0
@@ -104,7 +105,7 @@ goals=$(word 3)
 terms=$(word 4)
 args=$(word 5)
 facts=$(word 6)
-kind=$((7 + 6 * fns + 4 * ops))
+kind=$((7 + 6 * fns + 5 * ops))
 proved=$((kind + goals))
 
 # Each contract goal in turn: not proved, and raised for a rule there is
@@ -368,7 +369,7 @@ core=$tmp/meaning.core
 expect 0 "$core" "48 more say nothing, name a value, or say what a function in a specification means"
 fns=$(word 1)
 how=$((7 + fns))
-term=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+term=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 f=0
 while [ "$(word $((how + f)))" != 8 ]; do f=$((f + 1)); done
 base=$(word $((7 + 5 * fns + f - 1)))
@@ -414,7 +415,7 @@ for q in "exists weight=0 : i32 binds=1" "forall weight=0 : i32 binds=2"; do
 done
 fns=$(word 1)
 how=$((7 + fns))
-term=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+term=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 f=0
 tried=0
 while [ "$tried" -lt 7 ]; do
@@ -479,7 +480,7 @@ stand 24 23 28
 # is. A quotient has to be what the third clause says, where the first two hold.
 fns=$(word 1)
 how=$((7 + fns))
-term=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+term=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 f=$((fns - 1))
 while [ "$(word $((how + f)))" != 8 ]; do f=$((f - 1)); done
 f=$((f - 2))
@@ -514,15 +515,15 @@ least 1475739525896764129270 1
 core=$tmp/ranges.core
 "$piac" --verify --core-file="$core" "$ranges" >"$tmp/report" ||
   fail "piac, on ranges"
-expect 0 "$core" "4 more are a loop's invariant"
-expect 0 "$core" "3 more are taken on the compiler's word"
+expect 0 "$core" "5 more are a loop's invariant"
+expect 0 "$core" "2 more are taken on the compiler's word"
 kept() {
   LC_ALL=C sed "s/<$1>/<$2>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "$3 more are taken on the compiler's word"
 }
-kept 17 18 3
-kept 4294967290 4294967299 5
-kept 17 -7 5
+kept 17 18 2
+kept 4294967290 4294967299 4
+kept 17 -7 4
 
 # What a function reads of a buffer that it wrote is in the type's range, by
 # each value stored: not when one is not, on whichever path it was stored.
@@ -547,7 +548,7 @@ expect 0 "$tmp/bad.core" "26 more say nothing, name a value"
 # last clause but one, after the one on the buffer it is given.
 fns=$(word 1)
 facts=$(word 6)
-term=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
+term=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
 axiom=$((term + 2 * facts))
 f=0
 while [ "$(word $((7 + fns + f)))" != 7 ]; do f=$((f + 1)); done
@@ -589,7 +590,7 @@ core=$tmp/names.core
 expect 0 "$core" "12 more say what the function's own contract asks of its callers"
 expect 0 "$core" "0 more are taken on the compiler's word"
 fns=$(word 1)
-term=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+term=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 # renamed <how> <n>: gives the nth row from the last of the last function of
 # that kind, which is of `both`, the term of the row before it.
 renamed() {
@@ -615,7 +616,7 @@ core=$tmp/told.core
 expect 0 "$core" "6 more are a loop's invariant"
 fns=$(word 1)
 facts=$(word 6)
-term=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
+term=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
 from=$((term + facts))
 axiom=$((from + facts))
 f=0
@@ -624,7 +625,7 @@ base=$(word $((7 + 5 * fns + f - 1)))
 x=$((base + 16))
 [ "$(word $((from + x)))" = 12 ] || fail "the 17th fact of mixed is not the invariant"
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-ends=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3) + 2 * $(word 4)))
+ends=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3) + 2 * $(word 4)))
 rows=$(word $((7 + 4 * fns + f - 1)))
 # second <term>: where the file has the second argument of a term of mixed.
 second() {
@@ -641,6 +642,54 @@ while f=$((f - 1)) && [ "$(word $((7 + fns + f)))" != 7 ]; do :; done
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((axiom + $(word $((7 + 5 * fns + f))) - 2)) "$(word $((axiom + base)))"
 expect 0 "$tmp/bad.core" "2 more are a loop's invariant"
+
+# After a `while` loop its condition is false, by what the file says the loop
+# does: not when that is on another path, when a constant it reads in an
+# iteration or has after the loop is none that the file lists, when an
+# iteration leaves another value for one, when what a call in it gives is said
+# outside the loop, or when the fact is of an iteration's own constants.
+core=$tmp/whiles.core
+"$piac" --verify --no-lint --core-file="$core" "$whiles" >/dev/null ||
+  fail "piac, on whiles"
+expect 0 "$core" "5 more are a loop's invariant"
+expect 0 "$core" "0 more are taken on the compiler's word"
+fns=$(word 1)
+ops=$(word 2)
+ends=$((7 + 6 * fns + 5 * ops + 5 * $(word 3) + 2 * $(word 4)))
+args=$((ends + $(word 4)))
+term=$((args + $(word 5) + $(word 6)))
+from=$((term + $(word 6)))
+rows=$(word $((7 + 4 * fns)))
+o=0
+while [ "$(word $((7 + 6 * fns + 4 * ops + o)))" = 0 ]; do o=$((o + 1)); done
+said=$(word $((7 + 6 * fns + 4 * ops + o)))
+# at <term>: where the file has the first argument of a term of find.
+at() {
+  echo $((args + $(word $((ends + rows + $1 - 1)))))
+}
+row=$(at $((said - 1)))
+# instead <n> <value>: with that value for word n, the fact does not stand.
+instead() {
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" "$1" "$2"
+  expect 0 "$tmp/bad.core" "4 more are a loop's invariant"
+}
+instead "$row" "$(word $((row + 1)))"
+instead $((row + 4)) "$(word $((row + 5)))"
+instead $((row + 7)) "$(word $((row + 4)))"
+instead $((row + 6)) "$(word $((row + 4)))"
+x=$(word $((7 + 5 * fns)))
+for y in 9 12; do
+  is=$(word $((term + x + y)))
+  is=$(word $(($(at "$is") + 1)))
+  [ "$(word "$(at "$is")")" = "$(word "$(at "$(word $((row + 3)))")")" ] ||
+    fail "fact $y of find does not say what the call gives"
+done
+cp "$core" "$tmp/bad.core"
+put "$tmp/bad.core" $((from + x + 9)) 1
+put "$tmp/bad.core" $((from + x + 12)) 1
+expect 0 "$tmp/bad.core" "4 more are a loop's invariant"
+instead "$(at "$(word $((term + x + 24)))")" "$(word $((row + 2)))"
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

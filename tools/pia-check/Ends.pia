@@ -1,0 +1,511 @@
+(* Pia.Check.Ends: what a `while` loop's condition is after the loop (ADR
+   0122, amendment 1). The loop ended because the condition was false, so of
+   the goals after it piac may assume that, of the constants it has there for
+   what the loop changes. The core file states the condition of an iteration,
+   over the constants of that iteration, in a term `loop` that also has, for
+   each value the loop carries, the constant for it in an iteration and the one
+   after the loop. A fact stands when it is the opposite of that condition with
+   the second for the first (`ends`).
+
+   A constant that the iteration made, such as for what a call gives, has none
+   after the loop. A fact of the iteration may say what it is, on the path to
+   the condition, and then it stands for that. Any other that the iteration
+   made, or that the loop leaves, may not be in the condition (`still`).
+
+   The constants after the loop have to be new: no fact from before the loop
+   reads one (`fresh`), and Loops.pia, which says that they are the loop's
+   first values or those that an iteration left, has the same ones for them
+   (`agrees`).
+
+   tests/lean/CallFacts.lean proves the rule (`end_sound`), and that it needs
+   `still` (`still_needed`). What the loop goes on by, and which constants
+   stand for what it carries, is piac's word, once for each loop. *)
+module Pia.Check.Ends : Ends
+
+import Pia.Check.CoreFile.Reader { core, logic }
+import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg, put }
+import Pia.Check.Calls.Calls { work, term_kept, kept, fn_ok }
+import Pia.Check.Named.Named { same_top, has_same_top }
+import Pia.Check.Loops.Loops { inside, phases, is_inside }
+
+interface Ends = sig
+  (** For each term, 1 more than the row of a `loop` term that has it as the
+      constant of an iteration, and than the fact that says what it is. *)
+  let table = type { at : [u32]; says : [u32] }
+  (** The path of an iteration, and up to three conditions that hold where a
+      term is looked at, each 1 more than the term, or 0. *)
+  let way = type { round : u32; so : u32; so' : u32; so'' : u32 }
+  (** Row r of the terms is a value that the loop term q lists, k to its
+      four. *)
+  let spec lists : (l : logic) -> (q : usize) -> (r : usize) -> (k : u32) -> bool
+  (** The constant t of an iteration is u after the loop q. *)
+  let spec leaves : (l : logic) -> (e : table) -> (tb : u32) -> (q : usize) -> (t : u32) -> (u : u32) -> bool
+  (** The loop q does not change t, and t is applied to nothing. *)
+  let spec still : (l : logic) -> (tb : u32) -> (q : usize) -> (t : u32) -> bool
+  (** Operation j is the loop i, or is in it, no more than n deep. *)
+  let spec under : (c : core) -> (lo : u32) -> (i : u32) -> (j : u32) -> (n : u32) -> bool
+  (** The way a has the condition p, but for the path. *)
+  let spec has : (a : way) -> (p : u32) -> bool
+  (** The path p leads to where the way a holds. *)
+  let spec leads_to : (class : [u8]) -> (l : logic) -> (tb : u32) -> (a : way) -> (p : u32) -> (n : u32) -> bool
+  (** The term v says what t is. *)
+  let spec equates : (class : [u8]) -> (l : logic) -> (tb : u32) -> (v : u32) -> (t : u32) -> bool
+  (** What the fact y says, on whatever path. *)
+  let spec body_of : (class : [u8]) -> (l : logic) -> (tb : u32) -> (y : usize) -> u32
+  (** The fact y of the loop i says what t is, by its term d, where the way a
+      holds. *)
+  let spec states : (c : core) -> (l : logic) -> (lo : u32) -> (tb : u32) -> (i : u32) -> (a : way) -> (y : usize) -> (t : u32) -> (d : u32) -> bool
+  (** The way a, where p holds too. *)
+  let spec onward : (a : way) -> (p : u32) -> way
+  (** For k of 0, the term t of an iteration of the loop i, whose term is q, is
+      u after the loop; and for any other so is what t is applied to from its
+      argument k - 1 on. It takes no more than n steps. *)
+  let spec ends : (c : core) -> (l : logic) -> (e : table) -> (lo : u32) -> (tb : u32) -> (i : u32) -> (q : usize) -> (a : way) -> (t : u32) -> (u : u32) -> (k : u32) -> (n : u32) -> bool
+  (** The table `to` says at k that the constant is t, or nothing. *)
+  let spec no_other : (to : [u32]) -> (k : usize) -> (t : u32) -> bool
+  (** The constant in row r of the loop term q, if the loop leaves it, is one
+      that no fact before m reads, and the table of Loops.pia has nothing else
+      for it than q does; and so is each. *)
+  let spec agrees_on : (class : [u8]) -> (l : logic) -> (w : work) -> (s : phases) -> (tb : u32) -> (q : usize) -> (m : u32) -> (r : usize) -> bool
+  let spec agrees : (class : [u8]) -> (l : logic) -> (w : work) -> (s : phases) -> (tb : u32) -> (q : usize) -> (m : u32) -> bool
+  (** The facts that end at y are from the loop i or directly in it, or read no
+      constant that `born` has at m or later. *)
+  let spec fresh : (c : core) -> (l : logic) -> (w : work) -> (lo : u32) -> (tb : u32) -> (xb : u32) -> (i : u32) -> (m : u32) -> (y : u32) -> bool
+  (** The fact v, on the path p, says that u is not so. *)
+  let spec denies : (class : [u8]) -> (l : logic) -> (tb : u32) -> (v : u32) -> (p : u32) -> (u : u32) -> bool
+  (** Fact x of function f says that u, which the condition of the loop it is
+      from is after the loop, is not so. *)
+  let spec ended : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (e : table) -> (f : usize) -> (x : usize) -> (u : u32) -> (m : u32) -> bool
+  let spec end_ok : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (e : table) -> (x : usize) -> bool
+  (** Works out the table, gives the constants that a loop leaves their place
+      in `born`, 1 more than the first fact from that loop, beside those there,
+      and each term in `high` the greatest place of what it reads. *)
+  let find : (c : core) -> (l : logic) -> (at : inout mutable [u32]) -> (says : inout mutable [u32]) -> (born : inout mutable [u32]) -> (high : inout mutable [u32]) -> unit
+    ensures len at = old (len at) && len says = old (len says) && len born = old (len born) && len high = old (len high)
+  (** Marks in `good`, beside those marked there, such facts. *)
+  let check : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (e : table) -> (good : inout mutable [u8]) -> unit
+    requires len good = len l.before
+    ensures len good = len l.before
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || end_ok c l w s e x
+end
+
+let spec lists (l : logic) (q : usize) (r : usize) (k : u32) : bool @opaque
+= int (start l.aend q) + 4 + k <= r && r < get l.aend q && (r - start l.aend q) % 4 = k
+
+let spec leaves (l : logic) (e : table) (tb : u32) (q : usize) (t : u32) (u : u32) : bool @opaque
+= let r = get e.at (tb + t) in
+  r <> 0 && lists l q (r - 1) 0 && get l.arg (r - 1) = t && lists l q (r + 2) 3 && get l.arg (r + 2) = u
+
+let spec still (l : logic) (tb : u32) (q : usize) (t : u32) : bool @opaque
+= takes l (tb + t) 0 &&
+  (forall (r in start l.aend q .. get l.aend q). lists l q r 0 || lists l q r 3 ==> get l.arg r <> t) &&
+  (forall (r in start l.aend (tb + arg_of l q 3) .. get l.aend (tb + arg_of l q 3)). get l.arg r <> t)
+
+let rec spec under (c : core) (lo : u32) (i : u32) (j : u32) (n : u32) : bool @opaque
+  decreases n
+= j <> 0 && (j = i || n <> 0 && under c lo i (get c.parent (lo + j - 1)) (n - 1))
+
+let spec has (a : way) (p : u32) : bool @opaque
+= a.so = int p + 1 || a.so' = int p + 1 || a.so'' = int p + 1
+
+let rec spec leads_to (class : [u8]) (l : logic) (tb : u32) (a : way) (p : u32) (n : u32) : bool @opaque
+  decreases n
+= means class l.top (tb + p) = 21 || p = a.round ||
+  means class l.top (tb + a.round) = 18 && takes l (tb + a.round) 2 && arg_of l (tb + a.round) 1 = p ||
+  n <> 0 && means class l.top (tb + p) = 18 && takes l (tb + p) 2 &&
+  has a (arg_of l (tb + p) 1) &&
+  leads_to class l tb a (arg_of l (tb + p) 0) (n - 1)
+
+let spec equates (class : [u8]) (l : logic) (tb : u32) (v : u32) (t : u32) : bool @opaque
+= means class l.top (tb + v) = 27 && takes l (tb + v) 2 && arg_of l (tb + v) 0 = t
+
+let spec body_of (class : [u8]) (l : logic) (tb : u32) (y : usize) : u32 @opaque
+= if means class l.top (tb + get l.term y) = 20 then arg_of l (tb + get l.term y) 1 else get l.term y
+
+let spec states (c : core) (l : logic) (lo : u32) (tb : u32) (i : u32) (a : way) (y : usize) (t : u32) (d : u32) : bool @opaque
+= let v = get l.term y in
+  under c lo i (get l.from y) 64 && equates c.class l tb d t &&
+  (d = v ||
+   means c.class l.top (tb + v) = 20 && takes l (tb + v) 2 && arg_of l (tb + v) 1 = d &&
+   leads_to c.class l tb a (arg_of l (tb + v) 0) 8)
+
+let spec onward (a : way) (p : u32) : way @opaque
+= { round = a.round; so = p +| 1; so' = a.so; so'' = a.so' }
+
+let rec spec ends (c : core) (l : logic) (e : table) (lo : u32) (tb : u32) (i : u32) (q : usize) (a : way) (t : u32) (u : u32) (k : u32) (n : u32) : bool @opaque
+  decreases n
+= if k <> 0 then
+    int (start l.aend (tb + t)) + k > get l.aend (tb + t) ||
+    n <> 0 && k < 64 &&
+    ends c l e lo tb i q (if k = 2 && means c.class l.top (tb + t) = 36 then onward a (arg_of l (tb + t) 0) else a) (arg_of l (tb + t) (k - 1)) (arg_of l (tb + u) (k - 1)) 0 (n - 1) &&
+    ends c l e lo tb i q a t u (k + 1) (n - 1)
+  else
+    leaves l e tb q t u || t = u && still l tb q t ||
+    n <> 0 &&
+    (same_top c.class l tb tb t u &&
+     int (get l.aend (tb + t)) + start l.aend (tb + u) = int (get l.aend (tb + u)) + start l.aend (tb + t) &&
+     ends c l e lo tb i q a t u 1 (n - 1) ||
+     get e.says (tb + t) <> 0 &&
+     states c l lo tb i a (get e.says (tb + t) -| 1) t (body_of c.class l tb (get e.says (tb + t) -| 1)) &&
+     ends c l e lo tb i q a (arg_of l (tb + body_of c.class l tb (get e.says (tb + t) -| 1)) 1) u 0 (n - 1))
+
+let spec no_other (to : [u32]) (k : usize) (t : u32) : bool @opaque
+= get to k = 0 || get to k = int t + 1
+
+let spec agrees_on (class : [u8]) (l : logic) (w : work) (s : phases) (tb : u32) (q : usize) (m : u32) (r : usize) : bool @opaque
+= lists l q r 3 ==>
+    means class l.top (tb + get l.arg r) = 22 && m <= get w.born (tb + get l.arg r) &&
+    no_other s.first (tb + get l.arg r) (get l.arg (r -| 2)) && no_other s.next (tb + get l.arg r) (get l.arg (r -| 1))
+
+let spec agrees (class : [u8]) (l : logic) (w : work) (s : phases) (tb : u32) (q : usize) (m : u32) : bool @opaque
+= forall (r in start l.aend q .. get l.aend q). agrees_on class l w s tb q m r
+
+let rec spec fresh (c : core) (l : logic) (w : work) (lo : u32) (tb : u32) (xb : u32) (i : u32) (m : u32) (y : u32) : bool @opaque
+  decreases y
+= y = 0 ||
+  ((get w.high (tb + get l.term (xb + y - 1)) < m || inside c lo i (get l.from (xb + y - 1))) &&
+   get l.before (xb + y - 1) < y && fresh c l w lo tb xb i m (get l.before (xb + y - 1)))
+
+let spec denies (class : [u8]) (l : logic) (tb : u32) (v : u32) (p : u32) (u : u32) : bool @opaque
+= let n = if means class l.top (tb + v) = 20 then arg_of l (tb + v) 1 else v in
+  (if means class l.top (tb + v) = 20 then takes l (tb + v) 2 && arg_of l (tb + v) 0 = p else means class l.top (tb + p) = 21) &&
+  means class l.top (tb + n) = 19 && takes l (tb + n) 1 && arg_of l (tb + n) 0 = u
+
+let spec ended (c : core) (l : logic) (w : work) (s : phases) (e : table) (f : usize) (x : usize) (u : u32) (m : u32) : bool @opaque
+= let lo = start c.fend f in
+  let tb = start l.tend f in
+  let i = get l.from x in
+  let o = get l.loop (lo + i -| 1) in
+  let q : usize = tb + (o -| 1) in
+  i <> 0 && o <> 0 && q < get l.tend f && means c.class l.top q = 50 && means c.class l.top (tb + arg_of l q 3) = 51 &&
+  flag w.clear (tb + get l.term x) <> 0 && denies c.class l tb (get l.term x) (arg_of l q 0) u &&
+  agrees c.class l w s tb q m && fresh c l w lo tb (start l.xend f) i m (get l.before x) &&
+  ends c l e lo tb i q { round = arg_of l q 1; so = 0; so' = 0; so'' = 0 } (arg_of l q 2) u 0 64
+
+let spec end_ok (c : core) (l : logic) (w : work) (s : phases) (e : table) (x : usize) : bool @opaque
+= exists (f in 0 .. len c.fname). start l.xend f <= x && x < get l.xend f && kept c l w f &&
+    (exists (u in 0 .. 0xffff_ffff) (m in 0 .. 0xffff_ffff). ended c l w s e f x u m)
+
+let is_listed (l : logic) (q : usize) (r : usize) (k : u32) : bool
+  ensures result = lists l q r k
+with lists
+= let lo : usize = from_row l.aend q in
+  if r < lo || r - lo < 4 then false
+  else r - lo >= 4 +| k && r < row l.aend q && (r - lo) % 4 = k
+
+let does_leave (l : logic) (e : table) (tb : u32) (q : usize) (t : u32) (u : u32) : bool
+  ensures result = leaves l e tb q t u
+with leaves
+= let base : usize = tb in
+  let r : usize = row e.at (base + t) in
+  if r = 0 then false
+  else is_listed l q (r - 1) 0 && row l.arg (r - 1) = t && is_listed l q (r + 2) 3 && row l.arg (r + 2) = u
+
+(* Whether none of the terms that term a is applied to is t. *)
+let has_none (l : logic) (a : usize) (t : u32) : bool
+  ensures result ==> (forall (r in start l.aend a .. get l.aend a). get l.arg r <> t)
+= let ok : mutable bool = true in
+  for r in from_row l.aend a .. row l.aend a
+    invariant ok ==> (forall (s in start l.aend a .. r). get l.arg s <> t)
+  do ok <- ok && row l.arg r <> t done;
+  ok
+
+let is_still (l : logic) (tb : u32) (q : usize) (t : u32) : bool
+  ensures result ==> still l tb q t
+with still
+= let base : usize = tb in
+  if is_takes l (base + t) 0 = false || has_none l (base + nth_arg l q 3) t = false then false
+  else (
+    let ok : mutable bool = true in
+    for r in from_row l.aend q .. row l.aend q
+      invariant ok ==> (forall (s in start l.aend q .. r). lists l q s 0 || lists l q s 3 ==> get l.arg s <> t)
+    do ok <- ok && (row l.arg r <> t || (is_listed l q r 0 = false && is_listed l q r 3 = false)) done;
+    ok)
+
+let rec is_under (c : core) (lo : u32) (i : u32) (j : u32) (n : u32) : bool
+  ensures result = under c lo i j n
+  decreases n
+with under
+= let base : usize = lo in
+  if j = 0 then false
+  else if j = i then true
+  else if n = 0 then false
+  else is_under c lo i (row c.parent (base + j - 1)) (n - 1)
+
+let does_have (a : way) (p : u32) : bool
+  ensures result = has a p
+with has
+= let g : u64 = p in
+  a.so = g + 1 || a.so' = g + 1 || a.so'' = g + 1
+
+let rec does_lead_to (class : [u8]) (l : logic) (tb : u32) (a : way) (p : u32) (n : u32) : bool
+  ensures result ==> leads_to class l tb a p n
+  decreases n
+with leads_to
+= let base : usize = tb in
+  let at = base + p in
+  let r = base + a.round in
+  if meaning class l.top at = 21 || p = a.round then true
+  else if meaning class l.top r = 18 && is_takes l r 2 && nth_arg l r 1 = p then true
+  else if n = 0 || meaning class l.top at <> 18 || is_takes l at 2 = false then false
+  else if does_have a (nth_arg l at 1) then does_lead_to class l tb a (nth_arg l at 0) (n - 1)
+  else false
+
+let does_equate (class : [u8]) (l : logic) (tb : u32) (v : u32) (t : u32) : bool
+  ensures result = equates class l tb v t
+with equates
+= let base : usize = tb in
+  let at = base + v in
+  meaning class l.top at = 27 && is_takes l at 2 && nth_arg l at 0 = t
+
+let the_body (class : [u8]) (l : logic) (tb : u32) (y : usize) : u32
+  ensures result = body_of class l tb y
+with body_of
+= let base : usize = tb in
+  let v = row l.term y in
+  if meaning class l.top (base + v) = 20 then nth_arg l (base + v) 1 else v
+
+let does_state (c : core) (l : logic) (lo : u32) (tb : u32) (i : u32) (a : way) (y : usize) (t : u32) (d : u32) : bool
+  ensures result ==> states c l lo tb i a y t d
+with states
+= let base : usize = tb in
+  let v = row l.term y in
+  let at = base + v in
+  if is_under c lo i (row l.from y) 64 = false || does_equate c.class l tb d t = false then false
+  else if d = v then true
+  else meaning c.class l.top at = 20 && is_takes l at 2 && nth_arg l at 1 = d && does_lead_to c.class l tb a (nth_arg l at 0) 8
+
+let go_on (a : way) (p : u32) : way
+  ensures result = onward a p
+with onward
+= { round = a.round; so = p +| 1; so' = a.so; so'' = a.so' }
+
+(* The four ways to go on from one step of `ends`. *)
+let lemma ends_here (c : core) (l : logic) (e : table) (lo : u32) (tb : u32) (i : u32) (q : usize) (a : way) (t : u32) (u : u32) (n : u32) : unit
+  requires leaves l e tb q t u || t = u && still l tb q t
+  ensures ends c l e lo tb i q a t u 0 n
+with ends
+= ()
+
+let lemma ends_made (c : core) (l : logic) (e : table) (lo : u32) (tb : u32) (i : u32) (q : usize) (a : way) (t : u32) (u : u32) (n : u32) : unit
+  requires n <> 0 && same_top c.class l tb tb t u
+  requires int (get l.aend (tb + t)) + start l.aend (tb + u) = int (get l.aend (tb + u)) + start l.aend (tb + t)
+  requires ends c l e lo tb i q a t u 1 (n - 1)
+  ensures ends c l e lo tb i q a t u 0 n
+with ends
+= ()
+
+let lemma ends_said (c : core) (l : logic) (e : table) (lo : u32) (tb : u32) (i : u32) (q : usize) (a : way) (t : u32) (u : u32) (n : u32) (y : usize) (d : u32) : unit
+  requires n <> 0 && get e.says (tb + t) <> 0 && y = get e.says (tb + t) -| 1
+  requires d = body_of c.class l tb y
+  requires states c l lo tb i a y t d && ends c l e lo tb i q a (arg_of l (tb + d) 1) u 0 (n - 1)
+  ensures ends c l e lo tb i q a t u 0 n
+with ends
+= ()
+
+let lemma ends_none (c : core) (l : logic) (e : table) (lo : u32) (tb : u32) (i : u32) (q : usize) (a : way) (t : u32) (u : u32) (k : u32) (n : u32) : unit
+  requires k <> 0 && int (start l.aend (tb + t)) + k > get l.aend (tb + t)
+  ensures ends c l e lo tb i q a t u k n
+with ends
+= ()
+
+let lemma ends_next (c : core) (l : logic) (e : table) (lo : u32) (tb : u32) (i : u32) (q : usize) (a : way) (t : u32) (u : u32) (b : way) (k : u32) (n : u32) : unit
+  requires k <> 0 && n <> 0 && k < 64
+  requires b = (if k = 2 && means c.class l.top (tb + t) = 36 then onward a (arg_of l (tb + t) 0) else a)
+  requires ends c l e lo tb i q b (arg_of l (tb + t) (k - 1)) (arg_of l (tb + u) (k - 1)) 0 (n - 1)
+  requires ends c l e lo tb i q a t u (k + 1) (n - 1)
+  ensures ends c l e lo tb i q a t u k n
+with ends
+= ()
+
+let rec does_end (c : core) (l : logic) (e : table) (lo : u32) (tb : u32) (i : u32) (q : usize) (a : way) (t : u32) (u : u32) (k : u32) (n : u32) : bool
+  ensures result ==> ends c l e lo tb i q a t u k n
+  decreases n
+= let base : usize = tb in
+  let at = base + t in
+  let to' = base + u in
+  if k <> 0 then (
+    let from : usize = from_row l.aend at in
+    if from + k > row l.aend at then (ends_none c l e lo tb i q a t u k n; true)
+    else if n = 0 || k >= 64 then false
+    else (
+      let b = if k = 2 && meaning c.class l.top at = 36 then go_on a (nth_arg l at 0) else a in
+      if does_end c l e lo tb i q b (nth_arg l at (k - 1)) (nth_arg l to' (k - 1)) 0 (n - 1) &&
+         does_end c l e lo tb i q a t u (k + 1) (n - 1)
+      then (ends_next c l e lo tb i q a t u b k n; true) else false))
+  else if does_leave l e tb q t u then (ends_here c l e lo tb i q a t u n; true)
+  else if t = u && is_still l tb q t then (ends_here c l e lo tb i q a t u n; true)
+  else if n = 0 then false
+  else (
+    let hi : usize = row l.aend at in
+    let hi' : usize = row l.aend to' in
+    let y : usize = row e.says at in
+    if meaning c.class l.top at <> 22 then (
+      if has_same_top c.class l tb tb t u && hi + from_row l.aend to' = hi' + from_row l.aend at &&
+         does_end c l e lo tb i q a t u 1 (n - 1)
+      then (ends_made c l e lo tb i q a t u n; true) else false)
+    else if y = 0 then false
+    else (
+      let d = the_body c.class l tb (y - 1) in
+      if does_state c l lo tb i a (y - 1) t d && does_end c l e lo tb i q a (nth_arg l (base + d) 1) u 0 (n - 1)
+      then (ends_said c l e lo tb i q a t u n (y - 1) d; true) else false))
+
+let has_no_other (to : [u32]) (k : usize) (t : u32) : bool
+  ensures result = no_other to k t
+with no_other
+= let had : u64 = row to k in
+  let as' : u64 = t in
+  had = 0 || had = as' + 1
+
+let is_agreed (class : [u8]) (l : logic) (w : work) (s : phases) (tb : u32) (q : usize) (m : u32) (r : usize) : bool
+  ensures result ==> agrees_on class l w s tb q m r
+with agrees_on
+= if is_listed l q r 3 = false then true
+  else (
+    let base : usize = tb in
+    let k = base + row l.arg r in
+    meaning class l.top k = 22 && m <= row w.born k &&
+    has_no_other s.first k (row l.arg (r -| 2)) && has_no_other s.next k (row l.arg (r -| 1)))
+
+let does_agree (class : [u8]) (l : logic) (w : work) (s : phases) (tb : u32) (q : usize) (m : u32) : bool
+  ensures result ==> agrees class l w s tb q m
+with agrees
+= let ok : mutable bool = true in
+  for r in from_row l.aend q .. row l.aend q
+    invariant ok ==> (forall (z in start l.aend q .. r). agrees_on class l w s tb q m z)
+  do ok <- ok && is_agreed class l w s tb q m r done;
+  ok
+
+let is_fresh (c : core) (l : logic) (w : work) (lo : u32) (tb : u32) (xb : u32) (i : u32) (m : u32) (last : u32) : bool
+  ensures result ==> fresh c l w lo tb xb i m last
+with fresh
+= let y : mutable u32 = last in
+  let ok : mutable bool = true in
+  let base : usize = xb in
+  let base' : usize = tb in
+  while ok && y <> 0
+    invariant ok ==> (fresh c l w lo tb xb i m y ==> fresh c l w lo tb xb i m last)
+    decreases y + (if ok then 1 else 0)
+  do
+    let at = base + y - 1 in
+    let b = row l.before at in
+    if b < y && (row w.high (base' + row l.term at) < m || is_inside c lo i (row l.from at)) then y <- b else ok <- false
+  done;
+  ok
+
+(* 1 more than what the fact v says is not so, on the path p, or 0. *)
+let denied (class : [u8]) (l : logic) (tb : u32) (v : u32) (p : u32) : u32
+  ensures result <> 0 ==> denies class l tb v p (result - 1)
+with denies
+= let base : usize = tb in
+  let at = base + v in
+  let on = meaning class l.top at = 20 in
+  let n = base + (if on then nth_arg l at 1 else v) in
+  let u = nth_arg l n 0 in
+  if u = max u32 || meaning class l.top n <> 19 || is_takes l n 1 = false then 0
+  else if (if on then is_takes l at 2 && nth_arg l at 0 = p else meaning class l.top (base + p) = 21) then u + 1
+  else 0
+
+(* The least place in `born` of the constants that loop term q leaves. *)
+let least (l : logic) (w : work) (tb : u32) (q : usize) : u32
+= let m : mutable u32 = 0xffff_fffe in
+  let base : usize = tb in
+  for r in from_row l.aend q .. row l.aend q
+  do
+    if is_listed l q r 3 then (let b = row w.born (base + row l.arg r) in if b < m then m <- b else ()) else ()
+  done;
+  m
+
+let is_ended (c : core) (l : logic) (w : work) (s : phases) (e : table) (f : usize) (x : usize) : (yes : bool, u : u32, m : u32)
+  ensures yes ==> u < 0xffff_ffff && m < 0xffff_ffff && ended c l w s e f x u m
+with ended
+= let lo = from_row c.fend f in
+  let tb = from_row l.tend f in
+  let base : usize = tb in
+  let base' : usize = lo in
+  let i = row l.from x in
+  let o = (if i = 0 then 0 else row l.loop (base' + i - 1)) in
+  if o = 0 then (false, 0, 0)
+  else (
+    let q = base + (o - 1) in
+    let v = row l.term x in
+    let g = denied c.class l tb v (nth_arg l q 0) in
+    if g = 0 || q >= row l.tend f || meaning c.class l.top q <> 50 || meaning c.class l.top (base + nth_arg l q 3) <> 51 || mark w.clear (base + v) = 0
+    then (false, 0, 0)
+    else (
+      let m = least l w tb q in
+      if m < max u32 && does_agree c.class l w s tb q m && is_fresh c l w lo tb (from_row l.xend f) i m (row l.before x) &&
+         does_end c l e lo tb i q { round = nth_arg l q 1; so = 0; so' = 0; so'' = 0 } (nth_arg l q 2) (g - 1) 0 64
+      then (true, g - 1, m) else (false, 0, 0)))
+
+let lemma ends_it (c : core) (l : logic) (w : work) (s : phases) (e : table) (f : usize) (x : usize) (u : u32) (m : u32) : unit
+  requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l w f
+  requires u < 0xffff_ffff && m < 0xffff_ffff && ended c l w s e f x u m
+  ensures end_ok c l w s e x
+with end_ok
+= ()
+
+let check (c : core) (l : logic) (w : work) (s : phases) (e : table) (good : inout mutable [u8]) : unit
+= for f in 0 .. len c.fname
+    invariant len good = len l.before
+    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || end_ok c l w s e x
+  do
+    if fn_ok c l w f then
+      for x in from_row l.xend f .. row l.xend f
+        invariant len good = len l.before
+        invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || end_ok c l w s e y
+      do
+        let yes, u, m = is_ended c l w s e f x in
+        if x < len good && yes then (ends_it c l w s e f x u m; good.[x] <- 1) else ()
+      done
+    else ()
+  done
+
+let find (c : core) (l : logic) (at : inout mutable [u32]) (says : inout mutable [u32]) (born : inout mutable [u32]) (high : inout mutable [u32]) : unit
+= for t in 0 .. len at
+    invariant len at = old (len at)
+  do at.[t] <- 0 done;
+  for t in 0 .. len says
+    invariant len says = old (len says)
+  do says.[t] <- 0 done;
+  for f in 0 .. len c.fname
+    invariant len at = old (len at) && len says = old (len says) && len born = old (len born) && len high = old (len high)
+  do
+    let lo : usize = from_row c.fend f in
+    let tb : usize = from_row l.tend f in
+    for x in from_row l.xend f .. row l.xend f
+      invariant len at = old (len at) && len says = old (len says) && len born = old (len born)
+    do
+      let i = row l.from x in
+      let v = tb + row l.term x in
+      let d = if meaning c.class l.top v = 20 then tb + nth_arg l v 1 else v in
+      let k = tb + nth_arg l d 0 in
+      \ A call's result may be said to be the call, and to be what it gives. The
+      \ fact after the loop has the call.
+      let known = row says k in
+      let call = meaning c.class l.top (tb + nth_arg l d 1) = 41 in
+      (if x < max u32 && meaning c.class l.top d = 27 && meaning c.class l.top k = 22 &&
+          (known = 0 || (call && meaning c.class l.top (tb + nth_arg l (tb + the_body c.class l (from_row l.tend f) (known - 1)) 1) <> 41))
+       then put says k (x + 1) else ());
+      let o = (if i = 0 then 0 else row l.loop (lo + i - 1)) in
+      if o = 0 || x >= max u32 then ()
+      else (
+        let q = tb + (o - 1) in
+        for r in from_row l.aend q .. row l.aend q
+          invariant len at = old (len at) && len born = old (len born)
+        do
+          let z = tb + row l.arg r in
+          if is_listed l q r 0 then put at z (r + 1)
+          else if is_listed l q r 3 && row born z = 0 then put born z (x + 1)
+          else ()
+        done)
+    done;
+    for t in tb .. row l.tend f
+      invariant len high = old (len high)
+    do
+      let h : mutable u32 = row born t in
+      for a in from_row l.aend t .. row l.aend t
+      do (let g = row high (tb + row l.arg a) in if h < g then h <- g else ()) done;
+      put high t h
+    done
+  done
