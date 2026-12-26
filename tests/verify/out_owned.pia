@@ -1,0 +1,53 @@
+(* A call gives an `out` argument whose type has one owner a new value:
+   what it held is dropped first, once, and a variant is proved to hold no
+   `@linear` value there (#1953).
+// RUN: piac --verify %s | FileCheck %s
+// RUN: piac --emit=mlir %s | FileCheck %s --check-prefix=DROP
+*)
+let res = type { k : u8 } @linear
+let give (r : moved res) : unit = match r with | { _ } -> ()
+let get (k : u8) (r : out mutable result res unit) : bool
+  ensures result = (match r with | Ok _ -> true | Err () -> false)
+= if k > 100 then (r <- Ok { k = k }; true) else (r <- Err (); false)
+let finish (r : moved result res unit) : unit
+= match r with | Ok x -> give x | Err () -> ()
+
+(* Each try writes over the last, which failed. *)
+let retry (n : u8) : unit
+= let got : mutable result res unit = Err () in
+  let i : mutable u8 = n in
+  let done_ : mutable bool = false in
+  while i > 0 && done_ = false
+    invariant done_ = (match got with | Ok _ -> true | Err () -> false)
+    decreases i
+  do
+    i <- i - 1;
+    done_ <- get i got
+  done;
+  finish got
+
+let boxy = type { id : u8 }
+let drop (b : moved boxy) : unit = ()
+let fill (r : out mutable boxy) (n : u8) : unit
+  ensures r.id = n
+= r <- { id = n }
+
+(* DROP-LABEL: func.func @refill
+// DROP: call @drop
+// DROP: call @fill
+// DROP: call @drop
+// DROP-NOT: call @drop
+// DROP-LABEL: func.func @after
+*)
+let refill () : u8
+  ensures result = 2
+= let b : mutable boxy = { id = 1 } in
+  fill b 2;
+  b.id
+
+let after () : unit = ()
+
+(*
+// CHECK: holds no @linear value
+// CHECK: 0 failed, 0 skipped
+*)

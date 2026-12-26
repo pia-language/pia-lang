@@ -211,15 +211,28 @@ bool Gen::emptiesBox(const Node &n) {
   return false;
 }
 
+// What the field `path` of `b` holds, or `b` itself for no path.
+Value Gen::valueAt(Location l, const BindingPtr &b,
+                   const std::vector<std::string> &path) {
+  Value v = b->value;
+  for (const std::string &f : path) {
+    auto rt = mlir::cast<RecordType>(v.getType());
+    v = create<FieldOp>(l, rt.getFieldTypes()[*rt.fieldIndex(f)], v,
+                        b_.getStringAttr(f));
+  }
+  return v;
+}
+
 // Drops what the mutable local or parameter `b` holds, or its field
-// `field`, before an assignment writes over it (#1709). An `out`
-// parameter holds nothing yet, a borrowed one that is `mutable` is a
-// copy whose value its caller still owns, and what was moved out is not
+// `field`, before an assignment writes over it (#1709). A borrowed
+// parameter that is `mutable` is a copy whose value its caller still owns,
+// and what was moved out, or an `out` parameter not assigned yet, is not
 // there.
 bool Gen::dropOverwritten(const BindingPtr &b, const Node &place, Type t) {
   if (writingBack_ || contract_ || ghost_ || !needsDrop(b) || !droppable(t) ||
       (b->isParam && !sema::hasModifier(b->modifiers, "moved") &&
-       !sema::hasModifier(b->modifiers, "inout")))
+       !sema::hasModifier(b->modifiers, "inout") &&
+       !sema::hasModifier(b->modifiers, "out")))
     return true;
   if (auto m = moved_.find(b); m != moved_.end()) {
     if (!m->second.maybe)
@@ -234,10 +247,9 @@ bool Gen::dropOverwritten(const BindingPtr &b, const Node &place, Type t) {
   // holds is, once another takes its place.
   auto p = parts_.lower_bound({b.get(), ""});
   if (p == parts_.end() || p->first.first != b.get()) {
-    Value old = b->value;
-    if (place.kind == NodeKind::Field)
-      old = create<FieldOp>(loc(place), t, old, b_.getStringAttr(place.text));
-    return dropTemporary({old, t}, place.loc);
+    std::vector<std::string> path;
+    placeOf(place, path);
+    return dropTemporary({valueAt(loc(place), b, path), t}, place.loc);
   }
   return genExpr(dropNode(syntax::clone(place), t), unitType()).has_value();
 }
@@ -336,13 +348,14 @@ bool Gen::noLinearLeft(const BindingPtr &b, const Node &place, Value v, Type t,
 // An assignment over the mutable local or parameter `b`, or its field
 // `place`, loses what it holds, so that must be nothing @linear (#1940),
 // as a slot of a buffer must have been moved out of before it is filled
-// (#1333). Whether a variant holds one is the verifier's to prove. An
-// `out` or a borrowed parameter is as for a drop (dropOverwritten).
+// (#1333). Whether a variant holds one is the verifier's to prove.
+// Parameters are as for a drop (dropOverwritten).
 bool Gen::linearOverwritten(const BindingPtr &b, const Node &place, Type t) {
   if (writingBack_ || contract_ || ghost_ || !isLinear(t) ||
       internalName(b->name) || !b->refMode.empty() || b->borrowedPart ||
       (b->isParam && !sema::hasModifier(b->modifiers, "moved") &&
-       !sema::hasModifier(b->modifiers, "inout")))
+       !sema::hasModifier(b->modifiers, "inout") &&
+       !sema::hasModifier(b->modifiers, "out")))
     return true;
   if (auto m = moved_.find(b); m != moved_.end()) {
     if (!m->second.maybe)
@@ -354,11 +367,8 @@ bool Gen::linearOverwritten(const BindingPtr &b, const Node &place, Type t) {
     return false;
   }
   std::vector<std::string> path;
-  Value old = b->value;
-  if (place.kind == NodeKind::Field) {
-    path.push_back(place.text);
-    old = create<FieldOp>(loc(place), t, old, b_.getStringAttr(place.text));
-  }
+  placeOf(place, path);
+  Value old = valueAt(loc(place), b, path);
   Value claim;
   if (!noLinearLeft(b, place, old, t, path, claim))
     return false;
@@ -369,6 +379,78 @@ bool Gen::linearOverwritten(const BindingPtr &b, const Node &place, Type t) {
                b_.getStringAttr(cat("'", spellPath(b->name, path),
                                     "', written over here, holds no "
                                     "@linear value")));
+  }
+  return true;
+}
+
+// Whether a call gives the place passed as `p` a whole new value of a
+// type with one owner: an `out` parameter, which the callee starts with
+// nothing in (#1953).
+bool Gen::ownsPlace(const sema::Param &p) {
+  return sema::hasModifier(p.modifiers, "out") && !p.spec && owning(p.type) &&
+         !mlir::isa<ArrayType, SliceType>(p.type);
+}
+
+// The argument `a`, passed as `p`. One for an `out` parameter is not
+// read, so its place may have been moved out of.
+R Gen::genArgument(const Node &a, const sema::Param &p, Type expected) {
+  std::vector<std::string> path;
+  BindingPtr b;
+  if (sema::hasModifier(p.modifiers, "out") && !p.spec && !contract_ && !ghost_)
+    b = placeOf(a, path);
+  if (!b)
+    return genExpr(a, expected);
+  if (!path.empty()) {
+    auto it = parts_.find({b.get(), llvm::join(path, ".")});
+    b = it == parts_.end() ? nullptr : it->second;
+  }
+  auto m = b ? moved_.find(b) : moved_.end();
+  if (m == moved_.end())
+    return genExpr(a, expected);
+  Move was = m->second;
+  moved_.erase(m);
+  R r = genExpr(a, expected);
+  moved_[b] = was;
+  return r;
+}
+
+// A call of `sig` writes over what each `out` argument holds, as an
+// assignment does, and each then holds a value again (#1953).
+bool Gen::writeOverArguments(const sema::FuncSig &sig,
+                             const std::vector<const Node *> &args) {
+  if (contract_ || ghost_)
+    return true;
+  for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
+    const sema::Param &p = sig.params[i];
+    std::vector<std::string> path;
+    BindingPtr b = ownsPlace(p) ? placeOf(*args[i], path) : nullptr;
+    if (!b)
+      continue;
+    // The old value ends before the call, so nothing else may lend it.
+    for (size_t j = 0; j < sig.params.size() && j < args.size(); ++j)
+      if (j != i && rootOf(*args[j]) == b && !copied(sig.params[j].type) &&
+          !sema::hasModifier(sig.params[j].modifiers, "moved") &&
+          !ownsPlace(sig.params[j]))
+        return fail(*args[j],
+                    cat("'", spellPath(b->name, path), "' is passed to '",
+                        p.name, "' of '", sig.name,
+                        "', which is 'out' and makes it anew, so it cannot "
+                        "be lent to '",
+                        sig.params[j].name, "' for the same call"))
+            .has_value();
+    if (!linearOverwritten(b, *args[i], p.type) ||
+        !dropOverwritten(b, *args[i], p.type))
+      return false;
+    if (path.empty())
+      moved_.erase(b);
+    std::string key = llvm::join(path, ".");
+    for (auto it = parts_.lower_bound({b.get(), key});
+         it != parts_.end() && it->first.first == b.get() &&
+         llvm::StringRef(it->first.second).starts_with(key);
+         ++it)
+      if (key.empty() || it->first.second.size() == key.size() ||
+          it->first.second[key.size()] == '.')
+        moved_.erase(it->second);
   }
   return true;
 }
