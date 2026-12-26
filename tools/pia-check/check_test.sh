@@ -33,6 +33,7 @@ carried=${16}
 slices=${17}
 inner=${18}
 aborts=${19}
+made=${20}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -610,9 +611,9 @@ stored 77 99 4
 stored 77 -1 3
 stored 41 -1 3
 # Nor does the definition of a function in a specification hold of it then.
-expect 0 "$core" "27 more say nothing, name a value"
+expect 0 "$core" "28 more say nothing, name a value"
 LC_ALL=C sed "s/<55>/<-1>/g" "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "26 more say nothing, name a value"
+expect 0 "$tmp/bad.core" "27 more say nothing, name a value"
 # Nor is one of a buffer that a call gave back when the contract of the
 # function called, the first in the file, does not say it of that one: its
 # last clause but one, after the one on the buffer it is given.
@@ -637,19 +638,21 @@ done
 core=$tmp/sizes.core
 "$piac" --verify --no-lint --core-file="$core" "$sizes" >"$tmp/report" ||
   fail "piac, on sizes"
-expect 0 "$core" "19 more say nothing, name a value"
+expect 0 "$core" "23 more say nothing, name a value"
 expect 0 "$core" "3 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
-for change in "63 -1" "128 999" "8 7" "10 00" "87 00" "55 56" "21 -1" "2550 2560" "200 201" "33 -1" "44 -1"; do
+for change in "63 -1 2" "128 999 2" "11 -1 4" "10 00 4" "87 00 2" "55 56 2" "21 -1 2" "200 201 2" "33 -1 1" "44 -1 1"; do
+  left=${change##* } change=${change% *}
   LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
-  expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+  expect 0 "$tmp/bad.core" "
+$left more are taken on the compiler's word"
 done
 # One that is no better known still fits, where the other of the two does.
 LC_ALL=C sed "s/<15>/<-1>/g" "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
 # And the two sums may wrap in a sort that has no bits to spare.
 LC_ALL=C sed 's/!smt.bv<68>/!smt.bv<64>/g' "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"
+expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
 
 # What a function assumes of its own contract has names for what the calls in
 # it return: not when the contract asks for something else, and not when the
@@ -855,6 +858,20 @@ cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((term + 3)) "$(word $((term + 4)))"
 expect 0 "$tmp/bad.core" "1 more are a loop's invariant"
 expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+
+# What a function in a specification means is stated for each way that the
+# goals have made its arguments, whatever they are where that needs no range,
+# and so are the constants of the one target that a function is for.
+core=$tmp/made.core
+"$piac" --verify --no-lint --core-file="$core" "$made" >/dev/null ||
+  fail "piac, on made"
+expect 0 "$core" "0 more are taken on the compiler's word"
+for clause in always ensures typed; do
+  LC_ALL=C sed "s/$clause/x${clause#?}/" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "facts that goals assume"
+  ! echo "$out" | grep -q "^0 more are taken" ||
+    fail "nothing on made rests on its '$clause' clauses"
+done
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

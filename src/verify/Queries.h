@@ -303,6 +303,8 @@ struct CoreTerms {
   // has it.
   llvm::DenseMap<Operation *, std::pair<size_t, core::Loop>> loops;
   std::set<std::pair<std::string, unsigned>> widths; // of functions encoded
+  // How the arguments of each specification function's calls were made.
+  std::map<std::pair<std::string, unsigned>, std::set<std::string>> calledAs;
 };
 
 // A function's loop invariants, in one fixed order, by which a tracked

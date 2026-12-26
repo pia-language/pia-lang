@@ -369,11 +369,31 @@ void Encoder::stateValue(llvm::ArrayRef<Value> results, const Demand &pre) {
   }
 }
 
+static bool isTrue(Value p) {
+  auto c = p.getDefiningOp<mlir::smt::BoolConstantOp>();
+  return c && c.getValue();
+}
+
+// How each argument of a call was made, which is what the guards in its
+// definition depend on beside the arguments themselves: 'c' for one the
+// calling specification computed, 'l' for one of those that the call's own
+// facts hold of whether it is in its type or not, 'p' for one computed where
+// its path runs, and '-' for one in its type.
+std::string Encoder::coreArgs(mlir::Block &entry, const Demand &args) {
+  std::string out;
+  out.reserve(entry.getNumArguments());
+  for (mlir::BlockArgument a : entry.getArguments())
+    out += args.onPath.contains(a)     ? 'p'
+           : args.loose.contains(a)    ? 'l'
+           : args.computed.contains(a) ? 'c'
+                                       : '-';
+  return out;
+}
+
 // For runMeaning: `fact`, where `pre` holds.
 void Encoder::stateMeaning(Value pre, Value fact) {
   auto mark = [&](Value p, llvm::StringRef what) {
-    if (auto c = p.getDefiningOp<mlir::smt::BoolConstantOp>();
-        c && c.getValue())
+    if (isTrue(p))
       return;
     assertTerm(p)->setAttr("pia.axiom", b_.getStringAttr(what));
   };
@@ -401,6 +421,8 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
   size_t numFuns = funs->size();
   noteTheoryUse(callee);
   mlir::Block &entry = callee.getBody().front();
+  if (trackSteps_ && !meaning)
+    calledAs_[callee].insert(coreArgs(entry, args));
   llvm::SmallVector<Value> flat;
   if (!flatSpecArgs(callee, args, flat))
     return Value();
@@ -637,7 +659,10 @@ Value Encoder::specCallAnew(mlir::func::FuncOp callee, unsigned k,
   specStack_.pop_back();
   // A definition with a value the encoding could not model would claim
   // too much inside a quantifier; leave the call uninterpreted.
-  if (meaning && (atLeast || def) && unknowns_ == before)
+  if (meaning && !args.loose.empty() && !atLeast && def && unknowns_ == before)
+    stateMeaning(Value(),
+                 isTrue(pre) ? eq(app, def) : implies(pre, eq(app, def)));
+  else if (meaning && (atLeast || def) && unknowns_ == before)
     stateMeaning(pre, atLeast ? atLeast : eq(app, def));
   else if (atLeast && unknowns_ == before)
     define(implies(pre, atLeast));

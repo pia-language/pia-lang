@@ -676,6 +676,18 @@ void Encoder::runContract() {
   auto state = [&](Value p, llvm::StringRef what) {
     assertTerm(p)->setAttr("pia.axiom", b_.getStringAttr(what));
   };
+  // One that is compiled for a target only has the constants of that target's
+  // model for its theory's (abstractCall).
+  if (fn_->hasAttr("pia.target"))
+    for (auto f : module_.getOps<mlir::func::FuncOp>())
+      if (f.getNumArguments() == 0)
+        if (auto def = targetConstant(f))
+          for (unsigned k = 0; k < f.getNumResults(); ++k) {
+            Demand none;
+            Value v = specCall(def, k, none);
+            if (auto *funs = specFunsOf(f); v && funs && k < funs->size())
+              state(eq((*funs)[k], v), "typed");
+          }
   for (auto r : entry.getOps<contract::RequiresOp>()) {
     Value p = demand(r.getPredicate(), pre);
     state(p ? p : boolConst(false), "requires");
@@ -822,7 +834,7 @@ Value Encoder::anyLength(Value lengths) {
 // range, which holds of every argument, and `ensures` for its
 // postconditions and its body, which hold where each clause marked
 // `requires` does: the ranges of the parameters and its preconditions.
-void Encoder::runMeaning() {
+void Encoder::runMeaning(const CalledAs &calls) {
   declareSpecFunctions();
   mlir::Block &entry = fn_.getBody().front();
   Demand args;
@@ -842,11 +854,30 @@ void Encoder::runMeaning() {
       args.values[a] = term(a);
     }
   }
-  for (unsigned k = 0; k < fn_.getNumResults(); ++k) {
-    Demand call = args;
-    meaningOf_ = fn_.getOperation();
-    (void)specCallAnew(fn_, k, call);
-    meaningOf_ = nullptr;
+  auto state = [&](const Demand &with) {
+    for (unsigned k = 0; k < fn_.getNumResults(); ++k) {
+      Demand call = with;
+      meaningOf_ = fn_.getOperation();
+      (void)specCallAnew(fn_, k, call);
+      meaningOf_ = nullptr;
+    }
+  };
+  state(args);
+  // The calls inside are under guards that say which arguments are in their
+  // types, by how those were made: stated once for each way that the goals
+  // have, all where each argument is in its type.
+  for (const std::string &how : calls) {
+    Demand with = args;
+    with.path = boolConst(true);
+    for (unsigned i = 0; i < entry.getNumArguments(); ++i) {
+      if (how[i] == '-')
+        with.computed.erase(entry.getArgument(i));
+      else if (how[i] == 'p')
+        with.onPath.insert(entry.getArgument(i));
+      else if (how[i] == 'l')
+        with.loose.insert(entry.getArgument(i));
+    }
+    state(with);
   }
 }
 

@@ -701,6 +701,11 @@ Query buildQuery(mlir::ModuleOp module, const ModuleScan &scan,
         at->second = {outcome, said};
     }
     coreFile->widths.insert({fn.getSymName().str(), width});
+    for (const auto &[callee, how] : enc.calledAs())
+      coreFile
+          ->calledAs[{mlir::cast<mlir::func::FuncOp>(callee).getSymName().str(),
+                      width}]
+          .insert(how.begin(), how.end());
   }
   // What it asserts more than once is exported once (#1320).
   Repeats repeats;
@@ -1711,8 +1716,10 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       });
   // A specification's calls unfold to the calls of their bodies.
   auto meant = called;
-  std::vector<std::pair<std::string, unsigned>> work(called.begin(),
-                                                     called.end());
+  for (const auto &[key, how] : terms.calledAs)
+    meant.insert(key);
+  std::vector<std::pair<std::string, unsigned>> work(meant.begin(),
+                                                     meant.end());
   while (!work.empty()) {
     auto [name, width] = std::move(work.back());
     work.pop_back();
@@ -1745,7 +1752,7 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
             if (fn.isExternal())
               enc.runAbstract(settled == core::Settled::Meaning);
             else if (settled == core::Settled::Meaning)
-              enc.runMeaning();
+              enc.runMeaning(terms.calledAs[key]);
             else
               enc.runContract();
           }).facts;

@@ -230,13 +230,18 @@ public:
 
   void runContract();
 
-  void runMeaning();
+  // How the arguments of a function's calls were made (coreArgs), of the ones
+  // whose definitions the goals assume.
+  using CalledAs = std::set<std::string>;
+  void runMeaning(const CalledAs &calls);
 
   void runAbstract(bool meaning);
 
   bool ownName(llvm::StringRef name) const;
   // The constants of runContract that stand for what a call makes.
   llvm::ArrayRef<Value> made() const { return made_; }
+  // The specification functions called, when the steps are kept.
+  const std::map<Operation *, CalledAs> &calledAs() const { return calledAs_; }
   // Its constant that any index may be put for.
   Value anyIndex() const { return anyIndex_; }
 
@@ -1340,6 +1345,7 @@ private:
                     unsigned k = 0);
 
   std::string targetModelOf(mlir::func::FuncOp callee);
+  mlir::func::FuncOp targetConstant(mlir::func::FuncOp constant);
 
   void noteTheoryUse(mlir::func::FuncOp f) {
     if (!theoryOf(f).empty())
@@ -1386,6 +1392,7 @@ private:
   void stateValue(llvm::ArrayRef<Value> results, const Demand &pre);
 
   void stateMeaning(Value pre, Value fact);
+  static std::string coreArgs(mlir::Block &entry, const Demand &args);
 
   Value specCallAnew(mlir::func::FuncOp callee, unsigned k, Demand &args);
 
@@ -1585,6 +1592,7 @@ private:
   Operation *forceUnfold_ = nullptr;
   // The function whose own call runMeaning is about to state.
   Operation *meaningOf_ = nullptr;
+  std::map<Operation *, CalledAs> calledAs_;
   // Whether this query states those definitions, and whether it met a
   // call that would have one: the goal's attempt with them (#618).
   bool paramDefs_ = false, wantsParamDefs_ = false;
