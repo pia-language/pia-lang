@@ -221,6 +221,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   if (diags_.hasErrors())
     return nullptr;
   checkOneTask(program);
+  checkBlocking(program);
   checkShared(program);
   checkGenerators(program);
   resolveCosts();

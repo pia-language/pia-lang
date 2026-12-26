@@ -73,7 +73,8 @@ std::vector<InterfaceArtifact> interfaceArtifacts(
     const std::map<std::string, std::string> *oneTask = nullptr,
     const std::map<std::string, std::string> *impure = nullptr,
     const std::vector<NodePtr> *generated = nullptr,
-    const std::map<std::string, StaticEffects> *effects = nullptr);
+    const std::map<std::string, StaticEffects> *effects = nullptr,
+    const std::map<std::string, std::string> *blocking = nullptr);
 
 // Whether an interface of `program`, as parsed, lists a function exported
 // with its definition, such as a spec function, that the source does not
@@ -126,6 +127,15 @@ std::map<std::string, std::string> oneTaskFunctions(const Node &resolved);
 // 0069). interfaceArtifacts marks each exported one `@impure`, unless it is
 // `@one_task`, which says as much, so an importer's generator may not call it.
 std::map<std::string, std::string> impureFunctions(const Node &resolved);
+
+// The functions of `resolved` that may call a foreign function declared
+// `@blocking`, but for those that wait, which piac refuses unless they say
+// `@allow(blocking)`. interfaceArtifacts marks each exported one `@blocking`,
+// so an importer's function that waits may not call it.
+std::map<std::string, std::string> blockingFunctions(const Node &resolved);
+
+// Whether `item`, a definition, says `@allow(blocking)`.
+bool allowsBlocking(const Node &item);
 
 // What `piac --emit=imports` prints, one item a line, for a build tool to
 // order modules by (ADR 0138): `module M` if the program names itself, then

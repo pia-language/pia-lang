@@ -1,0 +1,34 @@
+(* A job may not use module state, which belongs to one thread (#79).
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Fs.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Poll.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Net.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io/Timers.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Signal.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Thread.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io/Offload.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// CHECK: error: {{.*}} is a function reference, and the lambda it takes uses the module state 'seen'
+// CHECK-NOT: error:
+*)
+import Pia.Io.Offload.Offloads { pool, offload }
+
+let seen : mutable u32 = 0
+let count () : u32 = seen <- seen +| 1; seen
+
+let counts (p : borrowed pool) : u32 @suspends
+= match wait (offload p (let (n : u32) : u32 => count)) with
+  | Ok r -> r
+  | Err _ -> 0

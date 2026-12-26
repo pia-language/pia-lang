@@ -80,6 +80,7 @@ pia_library_folder(
         "//lib/Pia/Llm:tokenizer",
         "//lib/Pia/Math:cost",
         "//lib/Pia/Math:log",
+        "//lib/Pia/Io:offload",
         "//lib/Pia/Io:timers",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:blocks",

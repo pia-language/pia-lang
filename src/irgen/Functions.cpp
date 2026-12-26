@@ -191,6 +191,8 @@ void Gen::genFunction(const std::string &name) {
   const bool suspends = hasFlag(item, kSuspends);
   if (suspends)
     fn->setAttr("pia.suspends", b_.getUnitAttr());
+  if (syntax::allowsBlocking(item))
+    fn->setAttr("pia.may_block", b_.getUnitAttr());
   // An imported generator, or a function that suspends, was proved by its
   // own module.
   if ((suspends || hasFlag(item, "generator_body") ||
@@ -454,6 +456,7 @@ void Gen::genFunction(const std::string &name) {
   case_ = nullptr;
   deref_ = nullptr;
   threadsafe_ = nullptr;
+  blocking_ = nullptr;
   length_ = nullptr;
   solver_.clear();
   ghost_ = false;
@@ -1012,6 +1015,14 @@ void Gen::genFunction(const std::string &name) {
                        "function and a lemma do not");
     return;
   }
+  if (blocking_ && !isExtern) {
+    fail(*blocking_, "@blocking is only for a foreign declaration, "
+                     "'= extern \"symbol\"': piac finds which Pia functions "
+                     "reach one");
+    return;
+  }
+  if (blocking_)
+    fn->setAttr("pia.blocking", b_.getUnitAttr());
   if (threadsafe_)
     fn->setAttr("pia.threadsafe", b_.getUnitAttr());
   if (isExtern && !threadsafe_ && !isSpec && !isLemma)
@@ -1516,6 +1527,8 @@ void Gen::genImport(const Node &item, const sema::FuncSig &sig,
     trusted |= w == "trusted";
     if (w == "one_task")
       fn->setAttr("pia.one_task", b_.getUnitAttr());
+    if (w == "blocking")
+      fn->setAttr("pia.blocking", b_.getUnitAttr());
     if (w == "impure")
       fn->setAttr("pia.impure", b_.getUnitAttr());
   }
@@ -2333,6 +2346,13 @@ bool Gen::genAttributes(const Node &attrs) {
     // tasks may overlap (docs/concurrency.md, section 3).
     if (a->text == "threadsafe" && a->kids.empty()) {
       threadsafe_ = a.get();
+      continue;
+    }
+    // `@blocking` on a foreign declaration: a call may keep its thread, and
+    // every task on it, until something outside the program happens
+    // (docs/concurrency.md, "Blocking calls").
+    if (a->text == "blocking" && a->kids.empty()) {
+      blocking_ = a.get();
       continue;
     }
     // `@length(n)` on a foreign declaration: the C function returns a

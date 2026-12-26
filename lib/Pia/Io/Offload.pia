@@ -1,0 +1,307 @@
+(* Pia.Io.Offload: threads for what blocks (#79). A call that waits for a disk
+   or another process stops its thread, and every task on it, so piac refuses
+   it in a function that waits. `offload` runs it on a thread of a pool, and the
+   task that asked waits while the others go on.
+
+   Each helper is a thread at one end of a pair of sockets, and the loop
+   listens at the other. A job is a block of the heap with the function, what it
+   returns, and what runs it. Its address goes to the helper and comes back once
+   it is done.
+
+   Trusted for this: what one side wrote before its send is there for the other
+   after its receive, so only one thread at a time uses a job. The task's thread
+   takes and gives back every block, since the heaps are its own. *)
+module Pia.Io.Offload @trusted : Offloads
+
+import Pia.Io.Ios { io, trouble, stream, stream_of }
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Cache.Caches
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Pool.Pools
+import Pia.Sync.Signal.Signals { semaphore, make_semaphore, acquire, release }
+import Pia.Sys.Net.Net { socket }
+import Pia.Sys.Thread.Threads { Body }
+import Pia.Task.Queue.Queues { address }
+
+interface Offloads = sig
+  (** Threads that run what would block, started as they are needed. *)
+  let pool = type { home : borrowed io; turns : semaphore; at : u64; block : u32 } @linear @sealed @sendable @shareable
+  (** A pool of at most `most` threads, whose answers come through the loop `l`. It starts none yet. *)
+  let open_pool : (l : borrowed io) -> (most : int{1..512}) -> result (borrowed(l) pool) trouble
+  (** Runs `g` on a thread of the pool, waiting for one if all are busy, and is what it returned. It is not run if there is no memory for it or no thread could be started. *)
+  let offload : (r : type where Sendable r) -> (f : type where Sendable f && Body f r) -> (p : borrowed pool) -> (g : moved f) -> result r trouble @suspends
+    ensures true
+  (** Ends the pool's threads. Nothing runs on them any more, since whoever offloads borrows the pool. *)
+  let close_pool : (p : moved pool) -> unit
+  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
+  let theory Jobs
+  (** What `offload` is made of. `held at` says that what a function here keeps at `at` is there, which nothing outside this module proves. *)
+  let spec held : (at : u64) -> bool
+  (** What a job holds in a place of its own, either of which may be of no size. *)
+  let kept = let (t : type) => type | Kept of t
+  let job = type { at : u64; block : Pia.Mem.Pool.lease u64 program } @linear @sealed
+  let launch = type { first : (at : u64) -> unit } @sealed
+  let helper = type { next : u64; job : u64; byte : u64; block : u32; ours : stream; theirs : i32; id : usize } @linear @sealed
+  let out_of : (t : type) -> (at : u64) -> t
+    requires held at
+  let into : (t : type) -> (at : u64) -> (x : moved t) -> unit
+    requires held at
+  let words : (t : type) -> usize
+    ensures result <= 8192
+  let run_job : (r : type) -> (f : type where Body f r) -> (at : u64) -> unit
+  let pack : (r : type) -> (f : type where Body f r) -> (g : moved f) -> result job trouble
+  let unpack : (r : type) -> (j : moved job) -> r
+    requires held j.at
+  let enlist : (p : borrowed pool) -> result u64 trouble
+    requires held p.at
+  let work : (h : u64) -> (at : u64) -> unit @suspends
+    requires held h
+  let rest : (p : borrowed pool) -> (h : u64) -> unit
+    requires held p.at && held h
+end
+
+let pool = type { home : borrowed io; turns : semaphore; at : u64; block : u32 } @linear @sealed @sendable @shareable
+
+let theory Jobs = sig
+  let spec here : (at : u64) -> bool
+end
+let model anywhere : Jobs = struct
+  let spec here (at : u64) : bool = true
+end
+
+let spec held (at : u64) : bool = Jobs.here at
+
+let kept = let (t : type) => type | Kept of t
+let job = type { at : u64; block : Pia.Mem.Pool.lease u64 program } @linear @sealed
+
+(* A thread of the pool: the next idle one, the job it has, the byte that goes
+   to it and comes back, its cell, both ends, and the thread's own number. *)
+let helper = type { next : u64; job : u64; byte : u64; block : u32; ours : stream; theirs : i32; id : usize } @linear @sealed
+
+(* What the pool keeps: the first idle helper. *)
+let idle = type { first : u64 }
+
+(* What runs a job, in the job's first word. *)
+let launch = type { first : (at : u64) -> unit } @sealed
+
+(* What is at `at`, taken out of there and put back. *)
+let out_of (t : type) (at : u64) : t
+  requires held at
+= let w : mutable [t] = unsafe view at 1 in
+  assume moved w.[0] = false;
+  w.[0]
+
+let into (t : type) (at : u64) (x : moved t) : unit
+  requires held at
+= let w : mutable [t] = unsafe view at 1 in
+  assume moved w.[0];
+  w.[0] <- x
+
+(* The words that a t takes, or 0 for one over 64 KiB, which gets none. *)
+let words (t : type) : usize
+= if size_of t > 65536 then 0 else (size_of t + 7) / 8
+
+(* What a helper does with a job: the function is after what it returns. *)
+let run_job (r : type) (f : type where Body f r) (at : u64) : unit @threadsafe
+= let back = at +| 8 in
+  let code = back +| 8 * words<kept r> in
+  assume held back && held code;
+  match out_of<kept f> code with
+  | Kept g -> into back (Kept (apply g 0))
+
+let pack (r : type) (f : type where Body f r) (g : moved f) : result job trouble
+= let a = words<kept r> in
+  let b = words<kept f> in
+  if a = 0 || b = 0 then Err No_memory
+  else
+    (match Pia.Mem.Heap.share<u64> with
+     | Err _ -> Err No_memory
+     | Ok m0 ->
+       let m : mutable = m0 in
+       let got = Pia.Mem.Heap.take m (1 + a + b) in
+       Pia.Mem.Heap.close m;
+       match got with
+       | Err _ -> Err No_memory
+       | Ok l ->
+         let bytes : [u8] = cast l.slot in
+         let at = address bytes in
+         let code = at +| 8 +| 8 * a in
+         assume held at && held code;
+         let runs : launch = { first = let (a : u64) : unit => run_job<r, f> a } in
+         into at runs;
+         into code (Kept g);
+         Ok { at = at; block = l })
+
+let unpack (r : type) (j : moved job) : r
+= let { at; block } = j in
+  assume held (at +| 8);
+  let x = out_of<kept r> (at +| 8) in
+  (match Pia.Mem.Heap.share<u64> with
+   | Ok h ->
+     let m : mutable = h in
+     assume Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks m) block.i && block.owner = Pia.Mem.Heap.owner m;
+     Pia.Mem.Heap.give m block;
+     Pia.Mem.Heap.close m
+   | Err _ -> (assume false; let { slot; _ } = block in ()));
+  match x with | Kept y -> y
+
+(* What a helper's thread runs, until the pool closes the other end: a byte
+   means that there is a job, and one goes back once it is done. It cannot see
+   that a job's function may run here, but `offload` asks that of each. *)
+let serve (at : usize) : usize
+= let h : [helper] = unsafe view at 1 in
+  let s : socket = { raw = h.[0].theirs } in
+  let byte : mutable [u8; 1] = [0] in
+  let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    Pia.Sys.Net.until_ready s;
+    match Pia.Sys.Net.receive s byte with
+    | Err _ -> ()
+    | Ok n ->
+      if n = 0 then left <- 0
+      else
+        (let now : [helper] = unsafe view at 1 in
+         let l : [launch] = unsafe view now.[0].job 1 in
+         l.[0].first now.[0].job;
+         let _ = Pia.Sys.Net.send_some s byte in
+         ())
+  done;
+  Pia.Sys.Net.close s;
+  0
+
+(* A thread's first function, as C has it. *)
+let routine = type (at : usize) -> usize
+
+(* pthread_create returns after it wrote the thread's number. What came before
+   it is there for the thread, and what the thread did for whoever joins it. *)
+let pthread_create (id : out mutable [usize]) (attributes : usize) (start : routine) (at : usize) : i32 @threadsafe
+  requires len id = 1
+  ensures len id = 1
+= extern "pthread_create"
+
+let pthread_join (id : usize) (value : usize) : i32 @threadsafe @blocking
+  ensures true
+= extern "pthread_join"
+
+(* A helper's end and its cell go, and it says who was next. *)
+let fire (at : u64) : u64
+  requires held at
+= let { next; block; ours; _ } = out_of<helper> at in
+  Pia.Io.close ours;
+  let slot : mutable [helper] = unsafe view at 1 in
+  Pia.Mem.Cache.give<helper> { slot = slot; i = block; owner = Pia.Mem.Cache.home };
+  next
+
+(* One helper more. It names `serve`, which blocks, but only its thread runs
+   that. *)
+let hire (p : borrowed pool) : result u64 trouble @allow(blocking)
+= match Pia.Sys.Net.pair with
+  | Err e -> Err (System e)
+  | Ok two ->
+    let { a; b; _ } = two in
+    match stream_of p.home a with
+    | Err e -> (Pia.Sys.Net.close b; Err e)
+    | Ok ours ->
+      match Pia.Mem.Cache.take<helper> with
+      | Err _ -> (Pia.Io.close ours; Pia.Sys.Net.close b; Err No_memory)
+      | Ok { slot; i; _ } ->
+        let bytes : [u8] = cast slot in
+        let at = address bytes in
+        let { raw; _ } = b in
+        assume held at;
+        into<helper> at { next = 0; job = 0; byte = 0; block = i; ours = ours; theirs = raw; id = 0 };
+        let id : mutable [usize; 1] = [0] in
+        if pthread_create id 0 (routine serve) at = 0 then
+          (let h : mutable [helper] = unsafe view at 1 in
+           h.[0].id <- id.[0];
+           Ok at)
+        else
+          (let _ = fire at in
+           Pia.Sys.Net.close { raw = raw };
+           Err No_memory)
+
+(* An idle helper, or a new one. A permit of the pool's says that there may be
+   one. *)
+let enlist (p : borrowed pool) : result u64 trouble
+= let i : mutable [idle] = unsafe view p.at 1 in
+  let at = i.[0].first in
+  if at = 0 then hire p
+  else
+    (let h : [helper] = unsafe view at 1 in
+     i.[0].first <- h.[0].next;
+     Ok at)
+
+let rest (p : borrowed pool) (at : u64) : unit
+= let i : mutable [idle] = unsafe view p.at 1 in
+  let h : mutable [helper] = unsafe view at 1 in
+  h.[0].next <- i.[0].first;
+  i.[0].first <- at
+
+(* Has the helper do the job at `at`, and waits until it has. *)
+let work (h : u64) (at : u64) : unit @suspends
+= let w : mutable [helper] = unsafe view h 1 in
+  w.[0].job <- at;
+  let byte : mutable [u8] = unsafe view (h +| 16) 1 in
+  let _ = wait (Pia.Io.write_all w.[0].ours byte) in
+  let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    match wait (Pia.Io.read w.[0].ours byte) with
+    | Ok _ -> left <- 0
+    | Err _ -> ()
+  done
+
+let offload (r : type where Sendable r) (f : type where Sendable f && Body f r) (p : borrowed pool) (g : moved f) : result r trouble @suspends
+= let turn = wait (acquire p.turns) in
+  assume held p.at;
+  match enlist p with
+  | Err e -> (release turn; Err e)
+  | Ok h ->
+    assume held h;
+    match pack<r, f> g with
+    | Err e -> (rest p h; release turn; Err e)
+    | Ok j ->
+      wait (work h j.at);
+      assume held j.at;
+      let x = unpack<r> j in
+      rest p h;
+      release turn;
+      Ok x
+
+let open_pool (l : borrowed io) (most : int{1..512}) : result (borrowed(l) pool) trouble
+= match make_semaphore most with
+  | Err _ -> Err No_memory
+  | Ok turns ->
+    match Pia.Mem.Cache.take<idle> with
+    | Err _ -> (Pia.Sync.Signal.close turns; Err No_memory)
+    | Ok { slot; i; _ } ->
+      let s : mutable [idle] = slot in
+      s.[0] <- { first = 0 };
+      let bytes : [u8] = cast s in
+      Ok { home = l; turns = turns; at = address bytes; block = i }
+
+let close_pool (p : moved pool) : unit
+= let { turns; at; block; _ } = p in
+  Pia.Sync.Signal.close turns;
+  let slot : mutable [idle] = unsafe view at 1 in
+  let h : mutable u64 = slot.[0].first in
+  let left : mutable u32 = 512 in
+  while h <> 0 && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    assume held h;
+    (let w : [helper] = unsafe view h 1 in
+     let id = w.[0].id in
+     (* The thread learns that its other end has ended, and then it ends. *)
+     (match Pia.Io.finish w.[0].ours with | Ok -> () | Err _ -> ());
+     let _ = pthread_join id 0 in
+     h <- fire h)
+  done;
+  Pia.Mem.Cache.give<idle> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
