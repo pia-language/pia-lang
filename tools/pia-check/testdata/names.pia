@@ -1,0 +1,22 @@
+(* Functions whose own contracts call functions, for check_test.sh. The goals
+   of a body give each such call's value a name, so what they assume of a
+   precondition is not the contract's term but the same with those names. *)
+let spec half (x : u32) : u32 @opaque
+  requires x <= 1000
+= x / 2
+
+let spec fine (x : u32) : bool @opaque
+= x <> 77
+
+let room (x : u32) (n : u32) : u32
+  requires x <= 1000
+  requires n < half x
+  requires fine x
+  ensures result <= half x
+= n + 1
+
+let both (x : u32) (y : u32) (n : u32) : u32
+  requires x <= 1000 && y <= 1000
+  requires half x <= n && n < half y && fine y
+  ensures result < half y
+= n

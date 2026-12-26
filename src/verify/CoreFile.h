@@ -26,7 +26,8 @@ enum class Settled : std::uint32_t {
   Copy = 6,      // a copy at a proof's stand-ins, by the proof `why`
   Contract = 7,  // it is no function, but what the contract of `why` says
   Meaning = 8,   // it is no function, but what calls of `why` in a
-                 // specification state of its value
+                 // specification state of its value, or, for `division`,
+                 // what a quotient and a remainder are
   Laws = 9,      // it is no function, but the axioms that queries assume
 };
 
@@ -72,9 +73,10 @@ private:
   std::map<Fact, std::uint32_t> factAt_;
 };
 
-// What a goal's query says, by Terms: 0 for a goal with no query, or 1 more
-// than the index of its last fact and of what it asks, which is the negated
-// claim with the conditions of the path to it.
+// What a goal asks, by Terms, also of one that intervals decided: 0 for a goal
+// that was skipped or proved from a signed manifest, or 1 more than the index
+// of its last fact and of what it asks, which is the negated claim with the
+// conditions of the path to it.
 struct Asked {
   std::uint32_t facts = 0;
   std::uint32_t asks = 0;

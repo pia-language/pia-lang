@@ -17,6 +17,10 @@
    A constant has one of each, whichever fact reads it, so the facts hold of
    one iteration together.
 
+   That a constant is in its type's range is an invariant that no goal asks
+   for. It stands when the facts of those two goals say it of the values: a goal
+   may assume them, so they hold there (Ranges.pia).
+
    tests/lean/CallFacts.lean proves the rule (`loop_sound`, `leave_sound`).
    Two things about the goals are piac's word: that the one on entry reads
    nothing that the loop makes, and that the values in the other are the ones
@@ -27,6 +31,7 @@ import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, lo
 import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg, put }
 import Pia.Check.Calls.Calls { work, arg_kept, term_kept, kept, fn_ok }
 import Pia.Check.Steps.Steps { covered, is_covered }
+import Pia.Check.Ranges.Ranges { way, at_most, is_at_most }
 
 interface Loops = sig
   let phases = type { phase : [u32]; first : [u32]; next : [u32] }
@@ -66,6 +71,21 @@ interface Loops = sig
       before x and says nothing of the loop's constants, and a later one of
       what an iteration leaves. *)
   let spec holds_round : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (f : usize) -> (x : usize) -> (o : usize) -> (h : bool) -> bool
+  (** What `to` says for the term t, when it is of phase p, and t itself when
+      it is not; and that it does say something. *)
+  let spec turned : (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (p : u32) -> (t : u32) -> u32
+  let spec turns : (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (p : u32) -> (t : u32) -> bool
+  (** The term t says of one or more pairs of numbers that the first is at most
+      the second, and of what they become that is so on the way a, by the facts
+      that end at y. *)
+  let spec in_range : (class : [u8]) -> (l : logic) -> (phase : [u32]) -> (to : [u32]) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (a : way) -> (t : u32) -> (y : u32) -> (n : u32) -> bool
+  (** The path that goal g was asked on, and nothing else. *)
+  let spec path_of : (class : [u8]) -> (l : logic) -> (tb : u32) -> (g : usize) -> way
+  (** Fact x of function f is such a range, of what the loop that the invariant
+      o is in changes: what o's first goal may assume says it of the loop's
+      first values, on any path, and what a later one may, of what an iteration
+      leaves. *)
+  let spec stays_in : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (f : usize) -> (x : usize) -> (o : usize) -> bool
   (** The rule, in the function that x is a fact of. *)
   let spec loop_ok : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (x : usize) -> bool
   (** Works out the tables, with a word for each term in `new`, a byte for
@@ -159,10 +179,48 @@ let spec holds_round (c : core) (l : logic) (w : work) (s : phases) (f : usize) 
   apart c l s.phase lo tb xb p 0 (get l.facts g) && covered l w tb xb (get l.facts g) (get l.before x) &&
   (exists (g' in g + 1 .. get c.oend o). shown c l s.phase s.next tb p t g')
 
+let spec turned (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (t : u32) : u32 @opaque
+= if get phase (tb + t) = p then get to (tb + t) -| 1 else t
+
+let spec turns (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (t : u32) : bool @opaque
+= get phase (tb + t) <> p || get to (tb + t) <> 0
+
+let rec spec in_range (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (a : way) (t : u32) (y : u32) (n : u32) : bool @opaque
+  decreases n
+= takes l (tb + t) 2 &&
+  (means class l.top (tb + t) = 30 &&
+   turns phase to tb p (arg_of l (tb + t) 0) && turns phase to tb p (arg_of l (tb + t) 1) &&
+   at_most class l tb xb a (turned phase to tb p (arg_of l (tb + t) 0)) (turned phase to tb p (arg_of l (tb + t) 1)) y 6 ||
+   n <> 0 && means class l.top (tb + t) = 18 &&
+   in_range class l phase to tb xb p a (arg_of l (tb + t) 0) y (n - 1) &&
+   in_range class l phase to tb xb p a (arg_of l (tb + t) 1) y (n - 1))
+
+let spec path_of (class : [u8]) (l : logic) (tb : u32) (g : usize) : way @opaque
+= let a = get l.asks g in
+  let q : u32 = if a <> 0 && means class l.top (tb + a - 1) = 18 && takes l (tb + a - 1) 2 then arg_of l (tb + a - 1) 0 else max u32 in
+  { path = if q < max u32 then q + 1 else 0; so = 0; so' = 0; no = 0; no' = 0 }
+
+let spec stays_in (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x : usize) (o : usize) : bool @opaque
+= let lo = start c.fend f in
+  let tb = start l.tend f in
+  let xb = start l.xend f in
+  let i = get c.parent o in
+  let t = get l.term x in
+  let p = get s.phase (tb + t) in
+  let g : usize = start c.oend o in
+  lo <= o && o < get c.fend f && means c.class c.oname o = 3 && inside c lo i (get l.from x) &&
+  p <> 0 && flag w.clear (tb + t) <> 0 &&
+  apart c l s.phase lo tb xb p i (get l.before x) &&
+  g < get c.oend o &&
+  in_range c.class l s.phase s.first tb xb p { path = 0; so = 0; so' = 0; no = 0; no' = 0 } t (get l.facts g) 2 &&
+  apart c l s.phase lo tb xb p 0 (get l.facts g) && covered l w tb xb (get l.facts g) (get l.before x) &&
+  (exists (g' in g + 1 .. get c.oend o).
+     in_range c.class l s.phase s.next tb xb p (path_of c.class l tb g') t (get l.facts g') 2)
+
 let spec loop_ok (c : core) (l : logic) (w : work) (s : phases) (x : usize) : bool @opaque
 = exists (f in 0 .. len c.fname) (o in 0 .. len c.oname).
     start l.xend f <= x && x < get l.xend f && kept c l w f && sound c l w s f &&
-    (holds_round c l w s f x o true || holds_round c l w s f x o false)
+    (holds_round c l w s f x o true || holds_round c l w s f x o false || stays_in c l w s f x o)
 
 let does_become (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (t : u32) (u : u32) : bool
   ensures result = becomes phase to tb p t u
@@ -330,6 +388,90 @@ with holds_round
     else false)
   else false
 
+let the_turned (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (t : u32) : u32
+  ensures result = turned phase to tb p t
+with turned
+= let base : usize = tb in
+  if row phase (base + t) = p then row to (base + t) -| 1 else t
+
+let does_turn (phase : [u32]) (to : [u32]) (tb : u32) (p : u32) (t : u32) : bool
+  ensures result = turns phase to tb p t
+with turns
+= let base : usize = tb in
+  row phase (base + t) <> p || row to (base + t) <> 0
+
+let rec is_in_range (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (tb : u32) (xb : u32) (p : u32) (a : way) (t : u32) (y : u32) (n : u32) : bool
+  ensures result ==> in_range class l phase to tb xb p a t y n
+  decreases n
+with in_range
+= let base : usize = tb in
+  let at = base + t in
+  let k = meaning class l.top at in
+  if (k <> 30 && k <> 18) || is_takes l at 2 = false then false
+  else (
+    let u = nth_arg l at 0 in
+    let v = nth_arg l at 1 in
+    if k = 30 then
+      does_turn phase to tb p u && does_turn phase to tb p v &&
+      is_at_most class l tb xb a (the_turned phase to tb p u) (the_turned phase to tb p v) y 6
+    else if n = 0 then false
+    else is_in_range class l phase to tb xb p a u y (n - 1) && is_in_range class l phase to tb xb p a v y (n - 1))
+
+let the_path (class : [u8]) (l : logic) (tb : u32) (g : usize) : way
+  ensures result = path_of class l tb g
+with path_of
+= let a = row l.asks g in
+  let base : usize = tb in
+  let q : u32 = (if a = 0 then max u32
+                 else (
+                   let v = base + a - 1 in
+                   if meaning class l.top v = 18 && is_takes l v 2 then nth_arg l v 0 else max u32)) in
+  { path = if q < max u32 then q + 1 else 0; so = 0; so' = 0; no = 0; no' = 0 }
+
+(* Whether what a goal from g to hi may assume says it of what an iteration
+   leaves. *)
+let is_left_in (c : core) (l : logic) (s : phases) (tb : u32) (xb : u32) (p : u32) (t : u32) (g : usize) (hi : usize) : bool
+  ensures result ==> (exists (g' in g .. hi).
+    in_range c.class l s.phase s.next tb xb p (path_of c.class l tb g') t (get l.facts g') 2)
+= let ok : mutable bool = false in
+  for g' in g .. hi
+    invariant ok ==> (exists (k in g .. hi).
+      in_range c.class l s.phase s.next tb xb p (path_of c.class l tb k) t (get l.facts k) 2)
+  do
+    if ok then ()
+    else ok <- is_in_range c.class l s.phase s.next tb xb p (the_path c.class l tb g') t (row l.facts g') 2
+  done;
+  ok
+
+let does_stay_in (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x : usize) (o : usize) : bool
+  ensures result ==> stays_in c l w s f x o
+with stays_in
+= let lo = from_row c.fend f in
+  let tb = from_row l.tend f in
+  let xb = from_row l.xend f in
+  let base : usize = tb in
+  let i = row c.parent o in
+  let t = row l.term x in
+  let p = row s.phase (base + t) in
+  let g : usize = from_row c.oend o in
+  let y = row l.before x in
+  if lo <= o && o < row c.fend f && meaning c.class c.oname o = 3 && is_inside c lo i (row l.from x) &&
+     p <> 0 && mark w.clear (base + t) <> 0 && g < row c.oend o
+  then (
+    if is_in_range c.class l s.phase s.first tb xb p { path = 0; so = 0; so' = 0; no = 0; no' = 0 } t (row l.facts g) 2 then
+      is_left_in c l s tb xb p t (g + 1) (row c.oend o) &&
+      is_apart c l s.phase lo tb xb p i y && is_apart c l s.phase lo tb xb p 0 (row l.facts g) &&
+      is_covered l w tb xb (row l.facts g) y
+    else false)
+  else false
+
+let lemma goes_on (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x : usize) (o : usize) : unit
+  requires f < len c.fname && o < len c.oname && start l.xend f <= x && x < get l.xend f
+  requires kept c l w f && sound c l w s f && stays_in c l w s f x o
+  ensures loop_ok c l w s x
+with loop_ok
+= ()
+
 let lemma goes_round (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x : usize) (o : usize) (h : bool) : unit
   requires f < len c.fname && o < len c.oname && start l.xend f <= x && x < get l.xend f
   requires kept c l w f && sound c l w s f && holds_round c l w s f x o h
@@ -353,6 +495,7 @@ let is_invariant (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x :
       if ok || o >= len c.oname || meaning c.class c.oname o <> 3 then ()
       else if does_hold c l w s f x o true then (goes_round c l w s f x o true; ok <- true)
       else if does_hold c l w s f x o false then (goes_round c l w s f x o false; ok <- true)
+      else if does_stay_in c l w s f x o then (goes_on c l w s f x o; ok <- true)
       else ()
     done;
     ok)
@@ -606,7 +749,8 @@ let find (c : core) (l : logic) (phase : inout mutable [u32]) (one : inout mutab
       for x in from_row l.xend f .. row l.xend f
         invariant len one = old (len one) && len next = old (len next) && len new = old (len new)
       do
-        let i = loop_of c has (from_row c.fend f) (row l.from x) in
+        let j = row l.from x in
+        let i = (if j = 0 || mark has (from_row c.fend f +| (j - 1)) = 1 then j else row c.parent (from_row c.fend f +| (j - 1))) in
         if i = 0 then ()
         else (
           let ok : mutable bool = false in

@@ -272,6 +272,8 @@ public:
 
   void assertTheory(const std::string &theory);
   void runLaws(llvm::ArrayRef<mlir::func::FuncOp> axioms);
+  enum class Division { Unsigned, Quotient, Remainder };
+  void runDivision(Division of);
   const std::vector<std::string> &sentAxioms() const { return sentAxioms_; }
   // Whether an axiom of the query, or one of its triggers' copies, could
   // not be encoded, so that a model of the query need not meet it.
@@ -800,6 +802,10 @@ private:
 
   Value heldTo(Value t, Value v, IntType type);
 
+  Value rebuilds(Value a, Value c, Value q, Value m);
+  Value divided(Value a, Value c, Value r, bool remainder);
+  Value signedQuotient(Value facts, Value a, Value c, Value q);
+  Value signedRemainder(Value facts, Value a, Value c, Value m);
   void divisionLemma(Operation *op, Value a, Value c, Value r);
 
   static bool wholeWidth(IntType t);
@@ -1067,6 +1073,7 @@ private:
   // collects its own.
   mlir::Block *bodyLoadBlock_ = nullptr;
   Value elementRange(LoadOp ld, Value x, IntType it);
+  Value anyElement(Type t, Value buffer);
   static bool feedsCall(LoadOp ld);
   static bool feedsIndex(LoadOp ld);
   // The loads under a quantifier that are indices, counted as they are

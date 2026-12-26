@@ -1,0 +1,11 @@
+(* What a division of numbers that may be negative gives, for check_test.sh:
+   nothing here is left to the compiler's word. *)
+let over (a : i8) (b : i8) : i16
+  requires b <> 0
+  ensures result <= 128
+= a / b
+
+let left (a : i8) (b : i8) : i8
+  requires b <> 0
+  ensures b > 0 ==> result < b
+= a % b

@@ -302,6 +302,98 @@ Value Encoder::heldTo(Value t, Value v, IntType type) {
   return ite(path ? path : inRange(t, type), t, bv(type.getLo()));
 }
 
+// That the quotient `q` and the remainder `m` rebuild the dividend.
+Value Encoder::rebuilds(Value a, Value c, Value q, Value m) {
+  return eq(bvBin("add", bvBin("mul", q, c), m), a);
+}
+
+// Where `r`, the quotient or the remainder of operands that are not negative,
+// lies.
+Value Encoder::divided(Value a, Value c, Value r, bool remainder) {
+  using P = mlir::smt::BVCmpPredicate;
+  Value range = andOf(cmp(P::sge, r, bv(0)), cmp(P::sle, r, a));
+  return remainder ? andOf(range, cmp(P::slt, r, c)) : range;
+}
+
+// What else holds of `q`, the quotient of any operands. It rounds towards
+// zero, so it lies between zero and the dividend, or its negation: equal to it
+// when the divisor is 1 or -1, and strictly inside when it is larger. That
+// decides whether a quotient fits its type without bit-blasting the divider.
+Value Encoder::signedQuotient(Value facts, Value a, Value c, Value q) {
+  using P = mlir::smt::BVCmpPredicate;
+  Value zero = bv(0);
+  Value negA = bvBin("sub", zero, a);
+  Value one = bv(1), minusOne = bv(-1);
+  auto between = [&](Value lo, Value hi) {
+    return andOf(cmp(P::sle, lo, q), cmp(P::sle, q, hi));
+  };
+  auto inside = [&](Value lo, Value hi) {
+    return andOf(cmp(P::slt, lo, q), cmp(P::slt, q, hi));
+  };
+  Value posA = cmp(P::sge, a, zero), negAq = cmp(P::sle, a, zero);
+  Value posC = cmp(P::sgt, c, zero), negC = cmp(P::slt, c, zero);
+  facts = andOf(facts, implies(andOf(posA, posC), between(zero, a)));
+  facts = andOf(facts, implies(andOf(negAq, posC), between(a, zero)));
+  facts = andOf(facts, implies(andOf(posA, negC), between(negA, zero)));
+  facts = andOf(facts, implies(andOf(negAq, negC), between(zero, negA)));
+  facts = andOf(facts, implies(eq(c, one), eq(q, a)));
+  facts = andOf(facts, implies(eq(c, minusOne), eq(q, negA)));
+  Value wide = andOf(notOf(eq(c, one)), notOf(eq(c, minusOne)));
+  facts =
+      andOf(facts, implies(andOf(wide, cmp(P::sgt, a, zero)), inside(negA, a)));
+  return andOf(facts,
+               implies(andOf(wide, cmp(P::slt, a, zero)), inside(a, negA)));
+}
+
+// What else holds of `m`, the remainder: |m| < |c|, as two linear cases rather
+// than with ite, which is the shape contracts state it in, and its sign.
+Value Encoder::signedRemainder(Value facts, Value a, Value c, Value m) {
+  using P = mlir::smt::BVCmpPredicate;
+  Value zero = bv(0);
+  Value negC = bvBin("sub", zero, c);
+  facts = andOf(facts, implies(cmp(P::sgt, c, zero),
+                               andOf(cmp(P::slt, negC, m), cmp(P::slt, m, c))));
+  facts = andOf(facts, implies(cmp(P::slt, c, zero),
+                               andOf(cmp(P::slt, c, m), cmp(P::slt, m, negC))));
+  facts = andOf(facts, implies(cmp(P::sge, a, zero), cmp(P::sge, m, zero)));
+  return andOf(facts, implies(cmp(P::sle, a, zero), cmp(P::sle, m, zero)));
+}
+
+// What divisionLemma says, over constants for the operands (--core-file): of
+// ones whose types have no negative value, and of the quotient and the
+// remainder of others. tests/lean/Division.lean proves it.
+void Encoder::runDivision(Division of) {
+  using P = mlir::smt::BVCmpPredicate;
+  Value a = declare(bvType(), "", false), c = declare(bvType(), "", false);
+  Value zero = bv(0);
+  Value q = bvBin("sdiv", a, c), m = bvBin("srem", a, c);
+  auto state = [&](Value p, llvm::StringRef what) {
+    assertTerm(p)->setAttr("pia.axiom", b_.getStringAttr(what));
+  };
+  auto given = [&](Value facts) {
+    state(implies(notOf(eq(c, zero)), facts), "ensures");
+  };
+  Value whole = rebuilds(a, c, q, m);
+  // The least value has no negation.
+  Value least = bv(APInt::getSignedMinValue(width_).sextOrTrunc(192) + 1);
+  switch (of) {
+  case Division::Unsigned:
+    state(cmp(P::sle, zero, a), "requires");
+    state(cmp(P::sle, zero, c), "requires");
+    given(andOf(whole, divided(a, c, q, /*remainder=*/false)));
+    given(andOf(whole, divided(a, c, m, /*remainder=*/true)));
+    break;
+  case Division::Quotient:
+    state(cmp(P::sle, least, a), "requires");
+    given(signedQuotient(whole, a, c, q));
+    break;
+  case Division::Remainder:
+    state(cmp(P::sle, least, c), "requires");
+    given(signedRemainder(whole, a, c, m));
+    break;
+  }
+}
+
 // Bit-blasting a division is slow: Z3 cannot show `a mod b < b` for
 // 68-bit values within its timeout, nor `(a / b) * b + a mod b = a` for
 // 32-bit ones. So the facts of truncating division are stated beside the
@@ -332,13 +424,11 @@ void Encoder::divisionLemma(Operation *op, Value a, Value c, Value r) {
   Value zero = bv(0);
   Value q = mlir::isa<DivOp>(op) ? r : bvBin("sdiv", a, c);
   Value m = mlir::isa<RemOp>(op) ? r : bvBin("srem", a, c);
-  Value facts = eq(bvBin("add", bvBin("mul", q, c), m), a);
+  Value facts = rebuilds(a, c, q, m);
   std::optional<Interval> rangeA = everywhere(op->getOperand(0));
   std::optional<Interval> rangeC = everywhere(op->getOperand(1));
   if (nonNegative) {
-    Value range = andOf(cmp(P::sge, r, zero), cmp(P::sle, r, a));
-    if (mlir::isa<RemOp>(op))
-      range = andOf(range, cmp(P::slt, r, c));
+    Value range = divided(a, c, r, mlir::isa<RemOp>(op));
     Value inside, path;
     if (!rangeA || rangeA->first.isNegative()) {
       path = typedOn(op->getOperand(0));
@@ -357,43 +447,9 @@ void Encoder::divisionLemma(Operation *op, Value a, Value c, Value r) {
       inside = inside ? andOf(path, inside) : path;
     facts = andOf(facts, inside ? implies(inside, range) : range);
   } else if (mlir::isa<DivOp>(op)) {
-    // The quotient rounds towards zero, so it lies between zero and the
-    // dividend, or its negation: equal to it when the divisor is 1 or
-    // -1, and strictly inside when it is larger. That decides whether
-    // a quotient fits its type without bit-blasting the divider.
-    Value negA = bvBin("sub", zero, a);
-    Value one = bv(1), minusOne = bv(-1);
-    auto between = [&](Value lo, Value hi) {
-      return andOf(cmp(P::sle, lo, q), cmp(P::sle, q, hi));
-    };
-    auto inside = [&](Value lo, Value hi) {
-      return andOf(cmp(P::slt, lo, q), cmp(P::slt, q, hi));
-    };
-    Value posA = cmp(P::sge, a, zero), negAq = cmp(P::sle, a, zero);
-    Value posC = cmp(P::sgt, c, zero), negC = cmp(P::slt, c, zero);
-    facts = andOf(facts, implies(andOf(posA, posC), between(zero, a)));
-    facts = andOf(facts, implies(andOf(negAq, posC), between(a, zero)));
-    facts = andOf(facts, implies(andOf(posA, negC), between(negA, zero)));
-    facts = andOf(facts, implies(andOf(negAq, negC), between(zero, negA)));
-    facts = andOf(facts, implies(eq(c, one), eq(q, a)));
-    facts = andOf(facts, implies(eq(c, minusOne), eq(q, negA)));
-    Value wide = andOf(notOf(eq(c, one)), notOf(eq(c, minusOne)));
-    facts = andOf(facts,
-                  implies(andOf(wide, cmp(P::sgt, a, zero)), inside(negA, a)));
-    facts = andOf(facts,
-                  implies(andOf(wide, cmp(P::slt, a, zero)), inside(a, negA)));
+    facts = signedQuotient(facts, a, c, q);
   } else if (mlir::isa<RemOp>(op)) {
-    // |m| < |c|, as two linear cases rather than with ite, which is
-    // the shape contracts state it in.
-    Value negC = bvBin("sub", zero, c);
-    facts =
-        andOf(facts, implies(cmp(P::sgt, c, zero),
-                             andOf(cmp(P::slt, negC, m), cmp(P::slt, m, c))));
-    facts =
-        andOf(facts, implies(cmp(P::slt, c, zero),
-                             andOf(cmp(P::slt, c, m), cmp(P::slt, m, negC))));
-    facts = andOf(facts, implies(cmp(P::sge, a, zero), cmp(P::sge, m, zero)));
-    facts = andOf(facts, implies(cmp(P::sle, a, zero), cmp(P::sle, m, zero)));
+    facts = signedRemainder(facts, a, c, m);
   }
   Value given = notOf(eq(c, zero));
   // The least value has no negation, which the signed facts use. No type

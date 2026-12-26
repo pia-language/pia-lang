@@ -117,7 +117,7 @@ lean_check_test(
 )
 
 # What a call, and a function in a specification, may give the goals after it:
-# the rules of pia-check's Calls.pia, Meaning.pia, Steps.pia and Entry.pia, with
+# the rules of pia-check's Calls.pia, Meaning.pia, Steps.pia, Entry.pia and Named.pia, with
 # a false fact that gets in without each of their conditions.
 lean_check_test(
     name = "call_facts_test",
@@ -129,6 +129,13 @@ lean_check_test(
 lean_check_test(
     name = "literals_test",
     src = "Literals.lean",
+)
+
+# What a quotient and a remainder are, at any width: what piac tells the goals
+# after a division, and pia-check's Meaning.pia holds them to.
+lean_check_test(
+    name = "division_test",
+    src = "Division.lean",
 )
 
 # Relaxing a callee to what one caller's contract needs (ADR 0107): sound

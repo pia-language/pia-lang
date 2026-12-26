@@ -1,0 +1,315 @@
+(* Pia.Check.Elements: which facts say what the elements of a buffer are, of a
+   buffer that a function writes (ADR 0122, amendment 1).
+
+   What a load gives is in the range of the buffer's type. Of a buffer that is
+   a parameter the contract says that (Pia.Check.Entry), and of one that a call
+   makes the contract of the function called does. Any other one is made of
+   such: one value everywhere, another buffer with one element stored, or one
+   buffer or the other by a condition. Then each element is in the range
+   when each value stored is, by the facts before this one, and what it was
+   made of holds nothing else. Meaning.pia asks the same of an element that a
+   function in a specification is given.
+
+   tests/lean/CallFacts.lean proves the rule (`filled_sound`). *)
+module Pia.Check.Elements : Elements
+
+import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, logical }
+import Pia.Check.Terms.Terms { get, means, start, takes, arg_of, row, meaning, from_row, is_takes, nth_arg }
+import Pia.Check.Calls.Calls { work, bound_to, is_bound_to, kept, fn_ok }
+import Pia.Check.Entry.Entry { index }
+import Pia.Check.Ranges.Ranges { way, into, chosen, beyond, past, is_beyond, is_past }
+
+interface Elements = sig
+  (** The term t of a contract, whose terms start at kb, is the constant or
+      literal z of the function whose terms start at tb. *)
+  let spec same : (l : logic) -> (kb : u32) -> (t : u32) -> (tb : u32) -> (z : u32) -> bool
+  (** Clause e, of the contract whose terms start at kb, says that each
+      element of a buffer is at least the literal named by lit, or, where low
+      is false, at most that. *)
+  let spec each : (c : core) -> (l : logic) -> (kb : u32) -> (lit : u32) -> (low : bool) -> (e : usize) -> bool
+  (** The term that it says so of. *)
+  let spec buffer_of : (l : logic) -> (kb : u32) -> (e : usize) -> u32
+  (** It says so of the parameter a. *)
+  let spec says : (c : core) -> (l : logic) -> (kb : u32) -> (tb : u32) -> (a : u32) -> (lit : u32) -> (low : bool) -> (e : usize) -> bool
+  (** So does a clause of row k. *)
+  let spec said : (c : core) -> (l : logic) -> (k : usize) -> (tb : u32) -> (a : u32) -> (lit : u32) -> (low : bool) -> bool
+  (** The contract that an operation is held to says so, by clause e, of
+      any call: of what a stands for, as `off` has it. *)
+  let spec gives : (c : core) -> (l : logic) -> (p : work) -> (off : u32) -> (kb : u32) -> (a : u32) -> (lit : u32) -> (low : bool) -> (e : usize) -> bool
+  (** The constant a is what a call in function f makes, and its contract says
+      so. *)
+  let spec given : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (a : u32) -> (lit : u32) -> (low : bool) -> bool
+  (** The value z is so on the way w, by the facts that end at y. *)
+  let spec within : (c : core) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (w : way) -> (z : u32) -> (lit : u32) -> (low : bool) -> (y : u32) -> bool
+  (** Each element of the buffer a is. *)
+  let spec filled : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (k : usize) -> (tb : u32) -> (xb : u32) -> (w : way) -> (a : u32) -> (lit : u32) -> (low : bool) -> (y : u32) -> (n : u32) -> bool
+  (** The term t says of an element of a buffer that it is in a range that
+      each of them is in, on the way w. *)
+  let spec loaded : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (k : usize) -> (tb : u32) -> (xb : u32) -> (w : way) -> (t : u32) -> (y : u32) -> bool
+  (** The term z of the function f, whose contract is row h - 1, is at least
+      the literal named by lit, or at most that, on the way w, by the facts
+      that end at y: they say it, or it is an element of such a buffer. *)
+  let spec keeps_to : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (h : usize) -> (tb : u32) -> (xb : u32) -> (w : way) -> (z : u32) -> (lit : u32) -> (low : bool) -> (y : u32) -> bool
+  let does_keep : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (h : usize) -> (tb : u32) -> (xb : u32) -> (w : way) -> (z : u32) -> (lit : u32) -> (low : bool) -> (y : u32) -> bool
+    ensures result ==> keeps_to c l p f h tb xb w z lit low y
+  (** Fact x of function f, whose contract is row k, says so, perhaps on a
+      path. *)
+  let spec element : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (k : usize) -> (x : usize) -> bool
+  (** The rule, in the function that x is a fact of. *)
+  let spec element_ok : (c : core) -> (l : logic) -> (p : work) -> (x : usize) -> bool
+  (** Marks in `good` the facts that the rule answers for. `at` has a word for
+      each name, to work in. *)
+  let check : (c : core) -> (l : logic) -> (p : work) -> (at : inout mutable [u32]) -> (good : inout mutable [u8]) -> unit
+    requires len good = len l.before
+    ensures len at = old (len at) && len good = len l.before
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> element_ok c l p x
+end
+
+let spec same (l : logic) (kb : u32) (t : u32) (tb : u32) (z : u32) : bool @opaque
+= get l.top (kb + t) = get l.top (tb + z) && get l.sort (kb + t) = get l.sort (tb + z) &&
+  takes l (kb + t) 0 && takes l (tb + z) 0
+
+let spec each (c : core) (l : logic) (kb : u32) (lit : u32) (low : bool) (e : usize) : bool @opaque
+= let t = get l.term e in
+  let g = arg_of l (kb + t) 0 in
+  let h = arg_of l (kb + t) 1 in
+  let s = arg_of l (kb + g) 1 in
+  means c.class l.top (kb + t) = 18 && takes l (kb + t) 2 &&
+  means c.class l.top (kb + g) = 30 && takes l (kb + g) 2 && means c.class l.top (kb + h) = 30 && takes l (kb + h) 2 &&
+  s = arg_of l (kb + h) 0 && means c.class l.top (kb + s) = 37 && takes l (kb + s) 2 &&
+  means c.class l.top (kb + arg_of l (kb + s) 1) = 31 &&
+  beyond c.class l kb (if low then arg_of l (kb + g) 0 else arg_of l (kb + h) 1) lit low
+
+let spec buffer_of (l : logic) (kb : u32) (e : usize) : u32 @opaque
+= arg_of l (kb + arg_of l (kb + arg_of l (kb + get l.term e) 0) 1) 0
+
+let spec says (c : core) (l : logic) (kb : u32) (tb : u32) (a : u32) (lit : u32) (low : bool) (e : usize) : bool @opaque
+= means c.class l.axiom e = 32 && each c l kb lit low e && same l kb (buffer_of l kb e) tb a
+
+let spec gives (c : core) (l : logic) (p : work) (off : u32) (kb : u32) (a : u32) (lit : u32) (low : bool) (e : usize) : bool @opaque
+= means c.class l.axiom e = 24 && each c l kb lit low e && get p.subst (off + buffer_of l kb e) = int a + 1
+
+let spec given (c : core) (l : logic) (p : work) (f : usize) (a : u32) (lit : u32) (low : bool) : bool @opaque
+= let i = get p.born (start l.tend f + a) in
+  if i = 0 then false
+  else (let o : usize = start c.fend f + i - 1 in
+   let b = get p.by o in
+   o < get c.fend f && means c.class c.oname o = 8 && b <> 0 && bound_to c l p f o (b - 1) &&
+   (exists (e in start l.xend (b - 1) .. get l.xend (b - 1)).
+      gives c l p (get p.off o) (start l.tend (b - 1)) a lit low e))
+
+let spec said (c : core) (l : logic) (k : usize) (tb : u32) (a : u32) (lit : u32) (low : bool) : bool @opaque
+= exists (e in start l.xend k .. get l.xend k). says c l (start l.tend k) tb a lit low e
+
+let spec within (c : core) (l : logic) (tb : u32) (xb : u32) (w : way) (z : u32) (lit : u32) (low : bool) (y : u32) : bool @opaque
+= past c.class l tb xb w z lit low y 2
+
+let rec spec filled (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (w : way) (a : u32) (lit : u32) (low : bool) (y : u32) (n : u32) : bool @opaque
+  decreases n
+= said c l k tb a lit low || given c l p f a lit low ||
+  n <> 0 &&
+  (means c.class l.top (tb + a) = 39 && takes l (tb + a) 1 && within c l tb xb w (arg_of l (tb + a) 0) lit low y ||
+   means c.class l.top (tb + a) = 38 && takes l (tb + a) 3 && within c l tb xb w (arg_of l (tb + a) 2) lit low y &&
+   filled c l p f k tb xb w (arg_of l (tb + a) 0) lit low y (n - 1) ||
+   chosen c.class l tb a &&
+   filled c l p f k tb xb (into w (arg_of l (tb + a) 0) true) (arg_of l (tb + a) 1) lit low y (n - 1) &&
+   filled c l p f k tb xb (into w (arg_of l (tb + a) 0) false) (arg_of l (tb + a) 2) lit low y (n - 1))
+
+let spec loaded (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (w : way) (t : u32) (y : u32) : bool @opaque
+= let g = arg_of l (tb + t) 0 in
+  let h = arg_of l (tb + t) 1 in
+  let s = arg_of l (tb + g) 1 in
+  means c.class l.top (tb + t) = 18 && takes l (tb + t) 2 &&
+  means c.class l.top (tb + g) = 30 && takes l (tb + g) 2 && means c.class l.top (tb + h) = 30 && takes l (tb + h) 2 &&
+  s = arg_of l (tb + h) 0 && means c.class l.top (tb + s) = 37 && takes l (tb + s) 2 &&
+  means c.class l.top (tb + arg_of l (tb + g) 0) = 29 && means c.class l.top (tb + arg_of l (tb + h) 1) = 29 &&
+  filled c l p f k tb xb w (arg_of l (tb + s) 0) (get l.top (tb + arg_of l (tb + g) 0)) true y 10 &&
+  filled c l p f k tb xb w (arg_of l (tb + s) 0) (get l.top (tb + arg_of l (tb + h) 1)) false y 10
+
+let spec keeps_to (c : core) (l : logic) (p : work) (f : usize) (h : usize) (tb : u32) (xb : u32) (w : way) (z : u32) (lit : u32) (low : bool) (y : u32) : bool @opaque
+= past c.class l tb xb w z lit low y 4 ||
+  h <> 0 && h <= len c.fname && get c.how (h - 1) = 7 && get c.why (h - 1) = get c.fname f &&
+  means c.class l.top (tb + z) = 37 && takes l (tb + z) 2 &&
+  filled c l p f (h - 1) tb xb w (arg_of l (tb + z) 0) lit low y 10
+
+let spec element (c : core) (l : logic) (p : work) (f : usize) (k : usize) (x : usize) : bool @opaque
+= let tb = start l.tend f in
+  let xb = start l.xend f in
+  let t = get l.term x in
+  let y = get l.before x in
+  loaded c l p f k tb xb { path = 0; so = 0; so' = 0; no = 0; no' = 0 } t y ||
+  (means c.class l.top (tb + t) = 20 && takes l (tb + t) 2 && arg_of l (tb + t) 0 < max u32 &&
+   loaded c l p f k tb xb { path = arg_of l (tb + t) 0 + 1; so = 0; so' = 0; no = 0; no' = 0 } (arg_of l (tb + t) 1) y)
+
+let spec element_ok (c : core) (l : logic) (p : work) (x : usize) : bool @opaque
+= exists (f in 0 .. len c.fname) (k in 0 .. len c.fname).
+    kept c l p f && start l.xend f <= x && x < get l.xend f && get l.before x <= x - start l.xend f &&
+    get c.how k = 7 && get c.why k = get c.fname f && element c l p f k x
+
+let is_same (l : logic) (kb : u32) (t : u32) (tb : u32) (z : u32) : bool
+  ensures result = same l kb t tb z
+with same
+= let base : usize = kb in
+  let base' : usize = tb in
+  row l.top (base + t) = row l.top (base' + z) && row l.sort (base + t) = row l.sort (base' + z) &&
+  is_takes l (base + t) 0 && is_takes l (base' + z) 0
+
+(* Term t, among those that start at kb, is of the kind what, with n
+   arguments. *)
+let is_of (c : core) (l : logic) (kb : u32) (t : u32) (what : u8) (n : u32) : bool
+  ensures result = (means c.class l.top (kb + t) = what && takes l (kb + t) n)
+= let base : usize = kb in
+  meaning c.class l.top (base + t) = what && is_takes l (base + t) n
+
+let the_arg (l : logic) (kb : u32) (t : u32) (n : u32) : u32
+  ensures result = arg_of l (kb + t) n
+= let base : usize = kb in nth_arg l (base + t) n
+
+let is_each (c : core) (l : logic) (kb : u32) (lit : u32) (low : bool) (e : usize) : bool
+  ensures result = each c l kb lit low e
+with each
+= let t = row l.term e in
+  let g = the_arg l kb t 0 in
+  let h = the_arg l kb t 1 in
+  let s = the_arg l kb g 1 in
+  let base : usize = kb in
+  is_of c l kb t 18 2 && is_of c l kb g 30 2 && is_of c l kb h 30 2 &&
+  s = the_arg l kb h 0 && is_of c l kb s 37 2 && meaning c.class l.top (base + the_arg l kb s 1) = 31 &&
+  is_beyond c.class l kb (if low then the_arg l kb g 0 else the_arg l kb h 1) lit low
+
+let the_buffer (l : logic) (kb : u32) (e : usize) : u32
+  ensures result = buffer_of l kb e
+with buffer_of
+= the_arg l kb (the_arg l kb (the_arg l kb (row l.term e) 0) 1) 0
+
+let is_says (c : core) (l : logic) (kb : u32) (tb : u32) (a : u32) (lit : u32) (low : bool) (e : usize) : bool
+  ensures result = says c l kb tb a lit low e
+with says
+= meaning c.class l.axiom e = 32 && is_each c l kb lit low e && is_same l kb (the_buffer l kb e) tb a
+
+let is_gives (c : core) (l : logic) (p : work) (off : u32) (kb : u32) (a : u32) (lit : u32) (low : bool) (e : usize) : bool
+  ensures result = gives c l p off kb a lit low e
+with gives
+= let base : usize = off in
+  let a' : u64 = a in
+  meaning c.class l.axiom e = 24 && is_each c l kb lit low e && row p.subst (base + the_buffer l kb e) = a' + 1
+
+let is_given (c : core) (l : logic) (p : work) (f : usize) (a : u32) (lit : u32) (low : bool) : bool
+  ensures result ==> given c l p f a lit low
+with given
+= let tb = from_row l.tend f in
+  let base : usize = tb in
+  let i = row p.born (base + a) in
+  if i = 0 then false
+  else (
+    let o : usize = from_row c.fend f + (i - 1) in
+    let b = row p.by o in
+    if o >= row c.fend f || meaning c.class c.oname o <> 8 || b = 0 then false
+    else (
+      let k : usize = b - 1 in
+      let kb = from_row l.tend k in
+      let found : mutable bool = false in
+      for e in from_row l.xend k .. row l.xend k
+        invariant found ==> (exists (z in start l.xend k .. get l.xend k). gives c l p (get p.off o) kb a lit low z)
+      do if is_gives c l p (row p.off o) kb a lit low e then found <- true else () done;
+      found && is_bound_to c l p f o k))
+
+let is_said (c : core) (l : logic) (k : usize) (tb : u32) (a : u32) (lit : u32) (low : bool) : bool
+  ensures result ==> said c l k tb a lit low
+with said
+= let kb = from_row l.tend k in
+  let ok : mutable bool = false in
+  for e in from_row l.xend k .. row l.xend k
+    invariant ok ==> said c l k tb a lit low
+  do if is_says c l kb tb a lit low e then ok <- true else () done;
+  ok
+
+let is_within (c : core) (l : logic) (tb : u32) (xb : u32) (w : way) (z : u32) (lit : u32) (low : bool) (y : u32) : bool
+  ensures result ==> within c l tb xb w z lit low y
+with within
+= is_past c.class l tb xb w z lit low y 2
+
+let go (w : way) (q : u32) (holds : bool) : way
+  ensures result = into w q holds
+with into
+= let t : u32 = if q < max u32 then q + 1 else 0 in
+  if holds then { path = w.path; so = t; so' = w.so; no = w.no; no' = w.no' }
+  else { path = w.path; so = w.so; so' = w.so'; no = t; no' = w.no }
+
+let rec is_filled (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (w : way) (a : u32) (lit : u32) (low : bool) (y : u32) (n : u32) : bool
+  ensures result ==> filled c l p f k tb xb w a lit low y n
+  decreases n
+with filled, chosen
+= if is_said c l k tb a lit low || is_given c l p f a lit low then true
+  else if n = 0 then false
+  else if is_of c l tb a 39 1 then is_within c l tb xb w (the_arg l tb a 0) lit low y
+  else if is_of c l tb a 38 3 then
+    is_within c l tb xb w (the_arg l tb a 2) lit low y && is_filled c l p f k tb xb w (the_arg l tb a 0) lit low y (n - 1)
+  else if is_of c l tb a 36 3 then (
+    let q = the_arg l tb a 0 in
+    is_filled c l p f k tb xb (go w q true) (the_arg l tb a 1) lit low y (n - 1) &&
+    is_filled c l p f k tb xb (go w q false) (the_arg l tb a 2) lit low y (n - 1))
+  else false
+
+let is_loaded (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (w : way) (t : u32) (y : u32) : bool
+  ensures result ==> loaded c l p f k tb xb w t y
+with loaded
+= let g = the_arg l tb t 0 in
+  let h = the_arg l tb t 1 in
+  let s = the_arg l tb g 1 in
+  is_of c l tb t 18 2 && is_of c l tb g 30 2 && is_of c l tb h 30 2 && s = the_arg l tb h 0 && is_of c l tb s 37 2 &&
+  (let base : usize = tb in
+   let lo = base + the_arg l tb g 0 in
+   let hi = base + the_arg l tb h 1 in
+   meaning c.class l.top lo = 29 && meaning c.class l.top hi = 29 &&
+   is_filled c l p f k tb xb w (the_arg l tb s 0) (row l.top lo) true y 10 &&
+   is_filled c l p f k tb xb w (the_arg l tb s 0) (row l.top hi) false y 10)
+
+let does_keep (c : core) (l : logic) (p : work) (f : usize) (h : usize) (tb : u32) (xb : u32) (w : way) (z : u32) (lit : u32) (low : bool) (y : u32) : bool
+with keeps_to
+= if is_past c.class l tb xb w z lit low y 4 then true
+  else if h = 0 || h > len c.fname || f >= len c.fname then false
+  else
+    row c.how (h - 1) = 7 && row c.why (h - 1) = row c.fname f && is_of c l tb z 37 2 &&
+    is_filled c l p f (h - 1) tb xb w (the_arg l tb z 0) lit low y 10
+
+let is_element (c : core) (l : logic) (p : work) (f : usize) (k : usize) (x : usize) : bool
+  ensures result ==> element c l p f k x
+with element
+= let tb = from_row l.tend f in
+  let xb = from_row l.xend f in
+  let t = row l.term x in
+  let y = row l.before x in
+  if is_of c l tb t 20 2 then (
+    let q = the_arg l tb t 0 in
+    q < max u32 && is_loaded c l p f k tb xb { path = q + 1; so = 0; so' = 0; no = 0; no' = 0 } (the_arg l tb t 1) y)
+  else is_loaded c l p f k tb xb { path = 0; so = 0; so' = 0; no = 0; no' = 0 } t y
+
+let lemma marks (c : core) (l : logic) (p : work) (f : usize) (k : usize) (x : usize) : unit
+  requires f < len c.fname && k < len c.fname && get c.how k = 7 && get c.why k = get c.fname f
+  requires kept c l p f && start l.xend f <= x && x < get l.xend f && get l.before x <= x - start l.xend f && element c l p f k x
+  ensures element_ok c l p x
+with element_ok
+= ()
+
+let check (c : core) (l : logic) (p : work) (at : inout mutable [u32]) (good : inout mutable [u8]) : unit
+= for x in 0 .. len good
+    invariant len good = len l.before && (forall (y in 0 .. x). good.[y] = 0)
+  do good.[x] <- 0 done;
+  index c at;
+  for f in 0 .. len c.fname
+    invariant len at = old (len at) && len good = len l.before
+    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> element_ok c l p x
+  do
+    let k : usize = row at (row c.fname f) in
+    if k = 0 || k > len c.fname || row c.how f >= 7 || row c.how (k - 1) <> 7 || row c.why (k - 1) <> row c.fname f || fn_ok c l p f = false then ()
+    else (
+      let xb = from_row l.xend f in
+      for x in xb .. row l.xend f
+        invariant len good = len l.before
+        invariant forall (z in 0 .. len good). good.[z] <> 0 ==> element_ok c l p z
+      do
+        if x < len good && row l.before x <= x - xb && is_element c l p f (k - 1) x then (marks c l p f (k - 1) x; good.[x] <- 1)
+        else ()
+      done)
+  done

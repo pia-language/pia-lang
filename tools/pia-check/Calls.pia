@@ -86,6 +86,8 @@ interface Calls = sig
   (** Row k is the contract of the function that operation o of f calls, and
       each of its terms has its image. *)
   let spec bound_to : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (o : usize) -> (k : usize) -> bool
+  let is_bound_to : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (o : usize) -> (k : usize) -> bool
+    ensures result ==> bound_to c l w f o k
   (** Fact x is clause e of contract k, under d conditions: one marked
       `always`, or a postcondition whose preconditions are held. *)
   let spec under : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (o : usize) -> (k : usize) -> (x : usize) -> (e : usize) -> (d : u32) -> bool

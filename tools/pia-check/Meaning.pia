@@ -8,8 +8,12 @@
    is a part of a condition the fact is under or of a fact before it, or says
    that one number is no greater than another and is right, or joins two that
    are so, or is what the function's own contract says of any element of a
-   buffer it is given (Cells.pia). A fact that is right in that way needs nothing at all.
-   tests/lean/CallFacts.lean proves that rule.
+   buffer it is given (Cells.pia), or says less of a value's range than the
+   facts before it (Ranges.pia), or than each value stored in the buffer that
+   it is read from (Elements.pia). A fact that is right in that way needs nothing at all.
+   tests/lean/CallFacts.lean proves that rule. What a division gives is stated
+   in the same way, over its two operands, and tests/lean/Division.lean proves
+   that.
 
    `find` looks for the terms and `check` judges what it found. That the
    clauses are true of the function is piac's word, given once for a function
@@ -20,6 +24,8 @@ import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, lo
 import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, paired, all_paired, alike_made, alike, idle, row, mark, meaning, from_row, is_takes, nth_arg, is_alike_made, is_alike, is_idle, put, unify }
 import Pia.Check.Literals.Literals { under, less, is_under, is_less }
 import Pia.Check.Cells.Cells { literal, the_literal, in_cell, is_in_cell, home_of }
+import Pia.Check.Ranges.Ranges { way }
+import Pia.Check.Elements.Elements { keeps_to, does_keep }
 import Pia.Check.Calls.Calls { work, arg_kept, term_kept, kept, fn_ok }
 
 interface Meaning = sig
@@ -53,12 +59,19 @@ interface Meaning = sig
   (** The term t is right in itself, with nothing put for its terms, under no
       more than n conditions. *)
   let spec evident : (class : [u8]) -> (l : logic) -> (none : [u32]) -> (tb : u32) -> (t : u32) -> (n : u32) -> bool
+  (** Where the term t is asked about: under its first d conditions, two of
+      them. *)
+  let spec way_of : (l : logic) -> (tb : u32) -> (t : u32) -> (d : u32) -> way
+  (** Term r of a row says that a literal is no greater, or no less, than a
+      constant, and the facts that end at y say it of what stands for that. *)
+  let spec inside : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (h : usize) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (t : u32) -> (d : u32) -> (y : u32) -> (r : u32) -> bool
   (** The same for a term of a row, or what the contract of the function f, row
-      h - 1, says of any element of a buffer gives it. *)
-  let spec had_in : (c : core) -> (l : logic) -> (shut : [u8]) -> (f : usize) -> (h : usize) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (t : u32) -> (d : u32) -> (y : u32) -> (r : u32) -> bool
+      h - 1, says of any element of a buffer gives it, or a range that is no
+      wider does. *)
+  let spec had_in : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (h : usize) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (t : u32) -> (d : u32) -> (y : u32) -> (r : u32) -> bool
   (** If clause r of the row whose terms start at kb is a `requires`, it is
       had, or it joins two that are. *)
-  let spec met : (c : core) -> (l : logic) -> (shut : [u8]) -> (f : usize) -> (h : usize) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (t : u32) -> (d : u32) -> (y : u32) -> (r : usize) -> bool
+  let spec met : (c : core) -> (l : logic) -> (p : work) -> (f : usize) -> (h : usize) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (t : u32) -> (d : u32) -> (y : u32) -> (r : usize) -> bool
   (** Fact x of function f is clause e of row k, under d conditions. *)
   let spec follows : (c : core) -> (l : logic) -> (w : work) -> (h : usize) -> (m : table) -> (f : usize) -> (x : usize) -> (k : usize) -> (e : usize) -> (d : u32) -> bool
   (** Fact x of function f is what a row says. *)
@@ -68,7 +81,7 @@ interface Meaning = sig
   let spec plain : (c : core) -> (l : logic) -> (w : work) -> (m : table) -> (x : usize) -> bool
   (** Works out the table, with a word for each name in `at` and for each term
       in `new` to work in. What it finds is for `check` to judge. *)
-  let find : (c : core) -> (l : logic) -> (shut : [u8]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (at : inout mutable [u32]) -> (new : inout mutable [u32]) -> unit
+  let find : (c : core) -> (l : logic) -> (p : work) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (at : inout mutable [u32]) -> (new : inout mutable [u32]) -> unit
     requires len subst <= 0xffff_ffff
     ensures len rule = old (len rule) && len clause = old (len clause) && len off = old (len off) && len subst = old (len subst)
     ensures len at = old (len at) && len new = old (len new)
@@ -131,15 +144,30 @@ let rec spec evident (class : [u8]) (l : logic) (none : [u32]) (tb : u32) (t : u
   (n <> 0 && means class l.top (tb + t) = 20 && takes l (tb + t) 2 &&
    evident class l none tb (arg_of l (tb + t) 1) (n - 1))
 
-let spec had_in (c : core) (l : logic) (shut : [u8]) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : u32) : bool @opaque
-= had c.class l subst off kb tb xb t d y r 8 || in_cell c l shut subst off kb f h r
+let spec way_of (l : logic) (tb : u32) (t : u32) (d : u32) : way @opaque
+= { path = (if d <> 0 && arg_of l (tb + t) 0 < max u32 then arg_of l (tb + t) 0 + 1 else 0);
+    so = (if d > 1 && arg_of l (tb + arg_of l (tb + t) 1) 0 < max u32 then arg_of l (tb + arg_of l (tb + t) 1) 0 + 1 else 0);
+    so' = 0; no = 0; no' = 0 }
 
-let spec met (c : core) (l : logic) (shut : [u8]) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : usize) : bool @opaque
+let spec inside (c : core) (l : logic) (p : work) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : u32) : bool @opaque
+= let a = arg_of l (kb + r) 0 in
+  let b = arg_of l (kb + r) 1 in
+  means c.class l.top (kb + r) = 30 && takes l (kb + r) 2 &&
+  (means c.class l.top (kb + a) = 29 && get subst (off + b) <> 0 &&
+   keeps_to c l p f h tb xb (way_of l tb t d) (get subst (off + b) - 1) (get l.top (kb + a)) true y ||
+   means c.class l.top (kb + b) = 29 && get subst (off + a) <> 0 &&
+   keeps_to c l p f h tb xb (way_of l tb t d) (get subst (off + a) - 1) (get l.top (kb + b)) false y)
+
+let spec had_in (c : core) (l : logic) (p : work) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : u32) : bool @opaque
+= had c.class l subst off kb tb xb t d y r 8 || in_cell c l p.shut subst off kb f h r ||
+  inside c l p f h subst off kb tb xb t d y r
+
+let spec met (c : core) (l : logic) (p : work) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : usize) : bool @opaque
 = let u = get l.term r in
-  means c.class l.axiom r <> 15 || had_in c l shut f h subst off kb tb xb t d y u ||
+  means c.class l.axiom r <> 15 || had_in c l p f h subst off kb tb xb t d y u ||
   (means c.class l.top (kb + u) = 18 && takes l (kb + u) 2 &&
-   had_in c l shut f h subst off kb tb xb t d y (arg_of l (kb + u) 0) &&
-   had_in c l shut f h subst off kb tb xb t d y (arg_of l (kb + u) 1))
+   had_in c l p f h subst off kb tb xb t d y (arg_of l (kb + u) 0) &&
+   had_in c l p f h subst off kb tb xb t d y (arg_of l (kb + u) 1))
 
 let spec follows (c : core) (l : logic) (w : work) (h : usize) (m : table) (f : usize) (x : usize) (k : usize) (e : usize) (d : u32) : bool @opaque
 = let z = get m.subst (get m.off x + get l.term e) in
@@ -147,7 +175,7 @@ let spec follows (c : core) (l : logic) (w : work) (h : usize) (m : table) (f : 
   (means c.class l.axiom e = 24 ||
    means c.class l.axiom e = 16 &&
    (forall (r in start l.xend k .. get l.xend k).
-      met c l w.shut f h m.subst (get m.off x) (start l.tend k) (start l.tend f) (start l.xend f) (get l.term x) d (get l.before x) r))
+      met c l w f h m.subst (get m.off x) (start l.tend k) (start l.tend f) (start l.xend f) (get l.term x) d (get l.before x) r))
 
 let spec stated (c : core) (l : logic) (w : work) (h : usize) (m : table) (f : usize) (x : usize) : bool @opaque
 = let k : usize = get m.rule x in
@@ -274,22 +302,50 @@ with evident
   else if n = 0 || meaning class l.top (a + t) <> 20 || is_takes l (a + t) 2 = false then false
   else is_evident class l none tb (nth_arg l (a + t) 1) (n - 1)
 
-let is_had_in (c : core) (l : logic) (shut : [u8]) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : u32) : bool
-  ensures result ==> had_in c l shut f h subst off kb tb xb t d y r
-with had_in
-= if is_had c.class l subst off kb tb xb t d y r 8 then true else is_in_cell c l shut subst off kb f h r
+let the_way (l : logic) (tb : u32) (t : u32) (d : u32) : way
+  ensures result = way_of l tb t d
+with way_of
+= let base : usize = tb in
+  let p = nth_arg l (base + t) 0 in
+  let p' = nth_arg l (base + nth_arg l (base + t) 1) 0 in
+  { path = (if d <> 0 && p < max u32 then p + 1 else 0);
+    so = (if d > 1 && p' < max u32 then p' + 1 else 0);
+    so' = 0; no = 0; no' = 0 }
 
-let is_met (c : core) (l : logic) (shut : [u8]) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : usize) : bool
-  ensures result ==> met c l shut f h subst off kb tb xb t d y r
+let is_inside (c : core) (l : logic) (p : work) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : u32) : bool
+  ensures result ==> inside c l p f h subst off kb tb xb t d y r
+with inside
+= let base : usize = kb in
+  let at : usize = off in
+  if meaning c.class l.top (base + r) <> 30 || is_takes l (base + r) 2 = false then false
+  else (
+    let a = nth_arg l (base + r) 0 in
+    let b = nth_arg l (base + r) 1 in
+    let w = the_way l tb t d in
+    let za = row subst (at + a) in
+    let zb = row subst (at + b) in
+    if meaning c.class l.top (base + a) = 29 && zb <> 0 then does_keep c l p f h tb xb w (zb - 1) (row l.top (base + a)) true y
+    else if meaning c.class l.top (base + b) = 29 && za <> 0 then does_keep c l p f h tb xb w (za - 1) (row l.top (base + b)) false y
+    else false)
+
+let is_had_in (c : core) (l : logic) (p : work) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : u32) : bool
+  ensures result ==> had_in c l p f h subst off kb tb xb t d y r
+with had_in
+= if is_had c.class l subst off kb tb xb t d y r 8 then true
+  else if is_in_cell c l p.shut subst off kb f h r then true
+  else is_inside c l p f h subst off kb tb xb t d y r
+
+let is_met (c : core) (l : logic) (p : work) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : usize) : bool
+  ensures result ==> met c l p f h subst off kb tb xb t d y r
 with met
 = let base : usize = kb in
   let u = row l.term r in
   if meaning c.class l.axiom r <> 15 then true
-  else if is_had_in c l shut f h subst off kb tb xb t d y u then true
+  else if is_had_in c l p f h subst off kb tb xb t d y u then true
   else if meaning c.class l.top (base + u) <> 18 || is_takes l (base + u) 2 = false then false
   else
-    is_had_in c l shut f h subst off kb tb xb t d y (nth_arg l (base + u) 0) &&
-    is_had_in c l shut f h subst off kb tb xb t d y (nth_arg l (base + u) 1)
+    is_had_in c l p f h subst off kb tb xb t d y (nth_arg l (base + u) 0) &&
+    is_had_in c l p f h subst off kb tb xb t d y (nth_arg l (base + u) 1)
 
 let does_follow (c : core) (l : logic) (w : work) (h : usize) (m : table) (f : usize) (x : usize) (k : usize) (e : usize) (d : u32) : bool
   ensures result ==> follows c l w h m f x k e d
@@ -310,8 +366,8 @@ with follows
       let kb = from_row l.tend k in
       let ok : mutable bool = true in
       for r in from_row l.xend k .. row l.xend k
-        invariant ok ==> (forall (s in start l.xend k .. r). met c l w.shut f h m.subst off kb tb xb t d y s)
-      do ok <- ok && is_met c l w.shut f h m.subst off kb tb xb t d y r done;
+        invariant ok ==> (forall (s in start l.xend k .. r). met c l w f h m.subst off kb tb xb t d y s)
+      do ok <- ok && is_met c l w f h m.subst off kb tb xb t d y r done;
       ok))
 
 let are_filled (c : core) (l : logic) (w : work) (m : table) (f : usize) (x : usize) (k : usize) : bool
@@ -382,12 +438,13 @@ let check (c : core) (l : logic) (w : work) (m : table) (good : inout mutable [u
 
 (* The first function of a specification that the term u calls, reading no
    more than n deep: 1 more than its name, or 0. For `f x = body` and for
-   `lo <= f x && f x <= hi` it is f. *)
+   `lo <= f x && f x <= hi` it is f. A division stands for the row that says
+   what a quotient and a remainder are. *)
 let rec called (c : core) (l : logic) (tb : u32) (u : u32) (n : u32) : u32
   decreases n
 = let base : usize = tb in
   let a = base + u in
-  if meaning c.class l.top a = 25 then (
+  if meaning c.class l.top a = 25 || meaning c.class l.top a = 40 then (
     let s = row l.top a in
     if s < 0xffff_ffff then s + 1 else 0)
   else if n = 0 then 0
@@ -459,21 +516,21 @@ let find_part (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout 
 
 (* The same for the `requires` e, or for each that it joins, but for one that
    is right in itself. *)
-let rec find_met (c : core) (l : logic) (shut : [u8]) (f : usize) (h : usize) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (e : u32) (t : u32) (d : u32) (last : u32) (n : u32) : bool
+let rec find_met (c : core) (l : logic) (p : work) (f : usize) (h : usize) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (e : u32) (t : u32) (d : u32) (last : u32) (n : u32) : bool
   ensures len subst = old (len subst) && len new = old (len new)
   decreases n
-= let p : usize = kb in
+= let base : usize = kb in
   if is_right c.class l subst off kb tb e then true
   else if find_part c l subst new off kb tb xb e t d last then true
-  else if is_in_cell c l shut subst off kb f h e then true
-  else if n = 0 || meaning c.class l.top (p + e) <> 18 || is_takes l (p + e) 2 = false then false
-  else if find_met c l shut f h subst new off kb tb xb (nth_arg l (p + e) 0) t d last (n - 1) then
-    find_met c l shut f h subst new off kb tb xb (nth_arg l (p + e) 1) t d last (n - 1)
+  else if is_in_cell c l p.shut subst off kb f h e || is_inside c l p f h subst off kb tb xb t d last e then true
+  else if n = 0 || meaning c.class l.top (base + e) <> 18 || is_takes l (base + e) 2 = false then false
+  else if find_met c l p f h subst new off kb tb xb (nth_arg l (base + e) 0) t d last (n - 1) then
+    find_met c l p f h subst new off kb tb xb (nth_arg l (base + e) 1) t d last (n - 1)
   else false
 
 (* Reads the term u, which fact x says under d conditions, as a clause of
    row k: which one, or 0 with nothing left in `subst`. *)
-let read_as (c : core) (l : logic) (shut : [u8]) (h : usize) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (k : usize) (f : usize) (x : usize) (u : u32) (d : u32) : usize
+let read_as (c : core) (l : logic) (p : work) (h : usize) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (k : usize) (f : usize) (x : usize) (u : u32) (d : u32) : usize
   ensures len subst = old (len subst) && len new = old (len new)
 = let kb = from_row l.tend k in
   let tb = from_row l.tend f in
@@ -495,7 +552,7 @@ let read_as (c : core) (l : logic) (shut : [u8]) (h : usize) (subst : inout muta
            invariant len subst = old (len subst) && len new = old (len new)
          do
            if ok && meaning c.class l.axiom r = 15 then
-             ok <- find_met c l shut f h subst new off kb tb xb (row l.term r) (row l.term x) d (row l.before x) 8
+             ok <- find_met c l p f h subst new off kb tb xb (row l.term r) (row l.term x) d (row l.before x) 8
            else ()
          done);
       if ok then (got <- e; found <- true)
@@ -509,7 +566,7 @@ let read_as (c : core) (l : logic) (shut : [u8]) (h : usize) (subst : inout muta
   done;
   if found then got else 0xffff_ffff
 
-let find (c : core) (l : logic) (shut : [u8]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (at : inout mutable [u32]) (new : inout mutable [u32]) : unit
+let find (c : core) (l : logic) (p : work) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (at : inout mutable [u32]) (new : inout mutable [u32]) : unit
 = for s in 0 .. len at
     invariant len at = old (len at)
   do at.[s] <- 0 done;
@@ -526,7 +583,7 @@ let find (c : core) (l : logic) (shut : [u8]) (rule : inout mutable [u32]) (clau
         let what = meaning c.class l.axiom e in
         let s : usize =
           (if what = 24 || (what = 16 && e + 1 = row l.xend k)
-           then called c l (from_row l.tend k) (row l.term e) 4 else 0) in
+           then called c l (from_row l.tend k) (row l.term e) 6 else 0) in
         if s <> 0 && row at (s - 1) = 0 then put at (s - 1) (k + 1) else ()
       done
   done;
@@ -570,7 +627,7 @@ let find (c : core) (l : logic) (shut : [u8]) (rule : inout mutable [u32]) (clau
               let hi : usize = row l.tend (k - 1) in
               if row c.why (k - 1) <> why || hi < lo || hi - lo > len subst - used then going <- false
               else (
-                let e = (if row c.how (k - 1) = 8 then read_as c l shut h subst new used (k - 1) f x u d else 0xffff_ffff) in
+                let e = (if row c.how (k - 1) = 8 then read_as c l p h subst new used (k - 1) f x u d else 0xffff_ffff) in
                 if e >= 0xffff_ffff then k <- k + 1
                 else (
                   put rule x k;
