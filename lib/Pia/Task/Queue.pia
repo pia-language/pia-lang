@@ -18,6 +18,8 @@ interface Queues = sig
       doing, which only the queue writes. Zero is no task, and the state a new
       one starts in. *)
   let node = type { go : (at : u64) -> bool requires held at; next : u64; waiter : u64; state : u64 }
+  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
+  let theory Cells
   (** Whether a task's cell is at `at`. *)
   let spec held : (at : u64) -> bool
   (** Where a buffer is. *)
@@ -39,9 +41,9 @@ interface Queues = sig
   let park : (at : u64) -> unit
     requires held at
     costs stack <= 1024
-  (** The task that runs now, or zero for the one that `run` was given. *)
+  (** The task that runs now, or zero for the one that `run` was given. That it
+      is still there when someone uses this is for trusted code to say. *)
   let self : () -> u64
-    ensures result = 0 || held result
     costs stack <= 1024
   (** Says that the task that stops next leaves the queue until it is woken. A
       wake that came before counts, and is then used up, so what it slept for
@@ -64,7 +66,14 @@ interface Queues = sig
 end
 
 (* Whether a task's cell is at `at`. *)
-let spec held (at : u64) : bool @opaque = true
+let theory Cells = sig
+  let spec here : (at : u64) -> bool
+end
+let model anywhere : Cells = struct
+  let spec here (at : u64) : bool = true
+end
+
+let spec held (at : u64) : bool = Cells.here at
 
 let node = type { go : (at : u64) -> bool requires held at; next : u64; waiter : u64; state : u64 }
 
@@ -165,7 +174,7 @@ let rested () : bool = let r = resting in resting <- false; r
 
 let over (at : u64) : bool = state_of at = done_with
 let park (at : u64) : unit = parking <- at
-let self () : u64 = let n = running in assume held n; n
+let self () : u64 = running
 let sleep () : unit = resting <- true
 
 let wake (at : u64) : unit

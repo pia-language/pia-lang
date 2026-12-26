@@ -1,0 +1,32 @@
+(* What only trusted code can say of an address, no other code proves (#1974):
+   not that a task's cell is there, even of the task that runs now, nor that a
+   number is an open folder.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// CHECK: task_guards.pia:[[#@LINE+9]]:3: failed: the postcondition holds
+// CHECK: task_guards.pia:[[#@LINE+13]]:{{[0-9]+}}: failed: the precondition of 'Pia.Task.Queue.get<usize>' holds
+// CHECK: task_guards.pia:[[#@LINE+15]]:{{[0-9]+}}: failed: the precondition of 'Pia.Sys.Posix.closedir' holds
+// CHECK: 3 failed
+*)
+import Pia.Task.Queue.Queues { held, get, self }
+import Pia.Sys.Posix.Posix
+
+let lemma anywhere (at : u64) : unit
+  ensures held at
+= ()
+
+let mine () : u64
+= let at = self in
+  get<u64> at
+
+let shut (dir : usize) : i32
+= Pia.Sys.Posix.closedir dir

@@ -1,0 +1,14 @@
+(* A `main` that returns unit, in a module whose state starts as something
+   computed: the launch runs that first, and then `main` (#1977).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// CHECK-NOT: failed
+// CHECK: 3 proved, 0 failed, 0 skipped
+*)
+let two () : u32
+  ensures result = 2
+= 2
+
+let cell : mutable u32 = two
+
+let main () : unit
+= cell <- 3

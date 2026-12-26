@@ -2415,6 +2415,7 @@ private:
 
   bool holdsLentReferences(Type t);
 
+  bool holdsLoans(Type t, unsigned depth = 0);
   static bool holdsSlices(Type t, unsigned depth = 0);
 
   bool isLinear(Type t);

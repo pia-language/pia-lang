@@ -707,6 +707,22 @@ bool Gen::holdsLentReferences(Type t) {
       t, [&](Type f) { return lentTypes_.count(f.getAsOpaquePointer()) > 0; });
 }
 
+// Whether a `t` can hold what a call lent, though it holds no slice: such a
+// function reference, or a field that is a loan (ADR 0105), as in the frame
+// of a task that borrows a lock.
+bool Gen::holdsLoans(Type t, unsigned depth) {
+  if (!t || depth > 8)
+    return false;
+  if (depth == 0 && holdsLentReferences(t))
+    return true;
+  if (Type e = elementType(t))
+    return holdsLoans(e, depth + 1);
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  return rt && (!rt.getLentFields().empty() ||
+                llvm::any_of(rt.getFieldTypes(),
+                             [&](Type f) { return holdsLoans(f, depth + 1); }));
+}
+
 // Whether a value of type t holds a slice, in itself or in a field.
 bool Gen::holdsSlices(Type t, unsigned depth) {
   if (mlir::isa<SliceType>(t))

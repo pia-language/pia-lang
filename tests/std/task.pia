@@ -9,5 +9,5 @@
 // CHECK-NOT: not proved generically
 // CHECK: 49 proved, 0 failed, 0 skipped
 // QUEUE-NOT: failed
-// QUEUE: 77 proved, 0 failed, 0 skipped
+// QUEUE: 75 proved, 0 failed, 0 skipped
 *)

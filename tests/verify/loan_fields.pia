@@ -56,6 +56,18 @@ let named (b : bag) : usize
   let s = v.src in
   size s
 
+(* A lender with an array of its own: what a function makes of a view may go
+   back into the record the view came from, since the array is the lender's
+   and not that record's (#1972). *)
+let tray = type { cells : [u8; 16]; n : usize }
+let sieve = type { inner : view tray; k : usize }
+
+let seek (x : sieve) : view tray = x.inner
+
+let advance (x : inout mutable sieve) : unit
+= x.k <- 1;
+  x.inner <- seek x
+
 (* A generic function over the view, proved once. *)
 let width (c : type) (v : view c) : usize
   requires v.lo <= v.hi

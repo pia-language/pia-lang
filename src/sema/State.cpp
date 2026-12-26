@@ -1313,11 +1313,13 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
       const Node *ret =
           w->kids[1]->kids.empty() ? nullptr : w->kids[1]->kids[0].get();
       bool unitMain = ret && ret->kids.size() > 1 &&
-                      ret->kids[1]->kind == NodeKind::UnitType;
+                      (ret->kids[1]->kind == NodeKind::UnitType ||
+                       (ret->kids[1]->kind == NodeKind::TypeName &&
+                        ret->kids[1]->text == "unit"));
       if (unitMain && !program.kids.empty())
         for (NodePtr &k :
-             parseItems("let __pia_init_exit (status : i32) : unit = extern "
-                        "\"exit\"\n",
+             parseItems("let __pia_init_exit (status : i32) : unit "
+                        "ensures true = extern \"exit\"\n",
                         at))
           program.kids.push_back(std::move(k));
       std::string failed = unitMain ? "__pia_init_exit 70" : "70";
@@ -1330,9 +1332,12 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
             s += cat(order[i], ".", syntax::kModuleDropName, "; ");
         return s;
       };
-      std::string text =
-          cat("(let __pia_status = __pia_launch_main in (", ownDrops(),
-              dropsBefore(order.size()), "__pia_status))");
+      // A `let` binds no unit, so a `main` that returns one is a statement.
+      std::string drops = ownDrops() + dropsBefore(order.size());
+      std::string text = unitMain
+                             ? cat("(__pia_launch_main; ", drops, "())")
+                             : cat("(let __pia_status = __pia_launch_main in (",
+                                   drops, "__pia_status))");
       if (ownInit) {
         std::string onFail = "(";
         onFail.append(dropsBefore(order.size())).append(failed).append(")");

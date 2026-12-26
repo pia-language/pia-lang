@@ -1747,16 +1747,20 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
   // slices are all owned, such as a box taken out of the value, views none
   // of the value's: a function that lends some says so.
   // A result with function references borrows too, once some are lent, as
-  // those a session exports are (ADR 0139).
+  // those a session exports are (ADR 0139), and so does one with a field
+  // that holds a loan, as the handle of a task that borrows does (#1972).
+  // That one views no array of an argument, which its callee would say: an
+  // array behind such a field is its lender's.
   bool views = sig.result && viewsSlices(sig.result);
+  bool viewsArrays = sig.result && (holdsSlices(sig.result) ||
+                                    holdsLentReferences(sig.result));
   if (sig.resultLender.empty() && sig.resultRegions.empty() && !contract_ &&
-      !ghost_ && sig.result &&
-      (holdsSlices(sig.result) || holdsLentReferences(sig.result)))
+      !ghost_ && (viewsArrays || (sig.result && holdsLoans(sig.result))))
     for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
       const sema::Param &p = sig.params[i];
-      bool arrays = p.type && holdsArrays(p.type);
+      bool arrays = viewsArrays && p.type && holdsArrays(p.type);
       if (p.spec || p.isStatic || !p.regions.empty() ||
-          (!arrays && !holdsSlices(p.type) && !holdsLentReferences(p.type)))
+          (!arrays && !holdsSlices(p.type) && !holdsLoans(p.type)))
         continue;
       if (arrays)
         if (BindingPtr b = arrayLender(*args[i], operands[i]))
