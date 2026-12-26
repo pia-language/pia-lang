@@ -369,7 +369,9 @@ Type Gen::specInElement(Type e) {
       if (mlir::isa<ArrayType, SliceType>(f))
         if (Type x = specInBuffer(f))
           return x;
-      if (mlir::isa<RecordType>(f))
+      // A record of only spec state is spec-only fields of the element's own
+      // (#1985).
+      if (mlir::isa<RecordType>(f) && hasCodeLeaf(f))
         if (Type x = specInElement(f))
           return x;
     }

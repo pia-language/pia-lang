@@ -7,7 +7,7 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS", "PIAC_TARGET_FLAGS")
 # Codegen v0 (M6). The lit tests check the lowering and run on any host.
 lit_tests(
     name = "codegen_tests",
-    srcs = glob(["*.pia"], exclude = ["floats.pia", "saturate.pia", "bits.pia", "bit_counts.pia", "ffi_run.pia", "ffi_inout_run.pia", "slices.pia", "consts.pia", "variants.pia", "record_buffers.pia", "arena.pia", "module_state.pia", "state_init_run.pia", "main_args_run.pia", "main_unit_run.pia", "loop_arrays_run.pia", "record_arrays_run.pia", "borrow_payload_run.pia", "nullary_run.pia", "inout_payload_run.pia", "loan_fields_run.pia", "pages.pia", "foreign_slices.pia", "spec_state.pia", "box_concept.pia", "box_error_payload.pia", "rec_run.pia", "slice_buffers_run.pia", "local_arrays.pia", "spread.pia", "collectives.pia", "generators_run.pia", "waits_run.pia", "thinlto.pia", "fn_reference_generic_run.pia", "generic_fn_values_run.pia", "generic_unit_run.pia", "typed_view_run.pia", "chosen_arrays_run.pia"]),
+    srcs = glob(["*.pia"], exclude = ["floats.pia", "saturate.pia", "bits.pia", "bit_counts.pia", "ffi_run.pia", "ffi_inout_run.pia", "slices.pia", "consts.pia", "variants.pia", "record_buffers.pia", "arena.pia", "module_state.pia", "state_init_run.pia", "main_args_run.pia", "main_unit_run.pia", "loop_arrays_run.pia", "record_arrays_run.pia", "borrow_payload_run.pia", "nullary_run.pia", "inout_payload_run.pia", "loan_fields_run.pia", "pages.pia", "foreign_slices.pia", "spec_state.pia", "box_concept.pia", "box_error_payload.pia", "rec_run.pia", "slice_buffers_run.pia", "local_arrays.pia", "spread.pia", "collectives.pia", "generators_run.pia", "waits_run.pia", "thinlto.pia", "fn_reference_generic_run.pia", "generic_fn_values_run.pia", "generic_unit_run.pia", "nested_spec_run.pia", "typed_view_run.pia", "chosen_arrays_run.pia"]),
     # tiled_matmul_simd.pia makes Pia.Simd's interface from its source.
     data = ["//lib/Pia:Simd.pia"],
     # Its 676 goals take most of a minute, and it compiles twice more.
@@ -1541,6 +1541,22 @@ sh_test(
     srcs = ["run_main_test.sh"],
     args = ["$(rootpath :generic_unit_run)"],
     data = [":generic_unit_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# nested_spec_run.pia, a buffer of records that hold a record of only spec
+# state, run (#1985).
+pia_binary(
+    name = "nested_spec_run",
+    src = "nested_spec_run.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+sh_test(
+    name = "nested_spec_run_test",
+    srcs = ["run_main_test.sh"],
+    args = ["$(rootpath :nested_spec_run)"],
+    data = [":nested_spec_run"],
     target_compatible_with = PIA_TARGETS,
 )
 
