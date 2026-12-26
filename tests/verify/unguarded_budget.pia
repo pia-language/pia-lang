@@ -1,0 +1,71 @@
+(* A goal under a guard in a spec function is asked first without its
+   guards, and again with them if that fails (#973). Without the `if` around
+   it, a slice of `name` here is not within bounds, and Z3 looked for a model
+   of the arrays of every row until --solver-timeout stopped it: 20 s of work
+   that no answer came from, whatever the timeout (#2006). The first query has
+   a budget of its own, so what the goal costs has at most seven digits.
+// RUN: piac --verify --no-lint --solver-cost --solver-timeout=120000 %s 2>&1 | FileCheck %s
+// CHECK-NOT: (cost {{[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]}}
+// CHECK: 53 proved, 0 failed, 0 skipped
+*)
+let spec same (a : [u8]) (b : [u8]) : bool @opaque =
+  len a = len b && (forall (i in 0 .. len a). a.[i] = b.[i])
+
+(* A chain of `if`s that asks whether a name is one of the rows, or starts as
+   one does. *)
+let meta classes (rows : list) : list =
+  let x = "name" in
+  let prefixed = let (test) (s) (k) (rest) =>
+    let bs = bytes s in
+    let n = length bs in
+    `( if len $x >= $n && (let $!t : [u8; $n] = [ $bs ] in $test $x.[0 .. $n] $!t) then $k else $rest ) in
+  let numbered = let (test) =>
+    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "any " 31 (prefixed test "smt.bv.constant value=#smt.bv<" 29 `( 0 )))))) in
+  let chain = let (test) => fold (let (rest) (row) =>
+    let bs = bytes (nth row 1) in
+    let n = length bs in
+    let k = nth row 0 in
+    `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest )) (numbered test) (reverse rows) in
+  [ `( let spec class_of ($x : [u8]) : u8 @opaque = $(chain "same") ) ]
+
+classes [
+  [ 1; "pia_contract.requires" ];
+  [ 2; "pia_contract.ensures" ];
+  [ 3; "pia_contract.invariant" ];
+  [ 4; "pia_contract.decreases" ];
+  [ 5; "pia_contract.assert" ];
+  [ 6; "pia_contract.obligation" ];
+  [ 7; "pia.abort" ];
+  [ 8; "func.call" ];
+  [ 9; "pia_contract.forall" ];
+  [ 10; "pia_contract.exists" ];
+  [ 11; "main" ];
+  [ 12; "pia.generic_imported" ];
+  [ 13; "declaration" ];
+  [ 13; "pia.import" ];
+  [ 13; "pia.extern" ];
+  [ 13; "pia.proxy" ];
+  [ 13; "pia.spec_from" ];
+  [ 13; "pia.certified" ];
+  [ 13; "pia.cost_name" ];
+  [ 14; "pia.witness_of" ];
+  [ 14; "pia.applies" ];
+  [ 14; "pia.carrier" ];
+  [ 14; "pia.searched" ];
+  [ 15; "requires" ];
+  [ 16; "ensures" ];
+  [ 17; "new" ];
+  [ 18; "smt.and" ];
+  [ 19; "smt.not" ];
+  [ 20; "smt.implies" ];
+  [ 21; "smt.constant value=true" ];
+  [ 24; "always" ];
+  [ 27; "smt.eq" ];
+  [ 28; "typed" ];
+  [ 32; "cells" ];
+  [ 30; "smt.bv.cmp pred=1 : i64" ];
+  [ 33; "smt.bv.cmp pred=0 : i64" ];
+  [ 34; "smt.bv.cmp pred=2 : i64" ];
+  [ 35; "smt.bv.cmp pred=3 : i64" ];
+  [ 36; "smt.ite" ]; [ 37; "smt.array.select" ]; [ 38; "smt.array.store" ];
+]

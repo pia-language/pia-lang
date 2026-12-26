@@ -144,6 +144,16 @@ with same
     do ok <- ok && a.[i] = b.[i] done;
     ok)
 
+(* The name a starts with b: said here, not in `class_of`, whose goals would
+   each carry every row's text. *)
+let spec starts (a : [u8]) (b : [u8]) : bool @opaque =
+  len a >= len b && same a.[0 .. len b] b
+
+let does_start (a : [u8]) (b : [u8]) : bool
+  ensures result = starts a b
+with starts
+= len a >= len b && equal a.[0 .. len b] b
+
 (* Writes `class_of`, the number of the row whose text a name is or 0 for
    none, and `classify`, which computes it. A constant that piac numbered is
    22, a bound variable 23, a specification function or one with no body 25, a
@@ -155,16 +165,16 @@ let meta classes (rows : list) : list =
   let prefixed = let (test) (s) (k) (rest) =>
     let bs = bytes s in
     let n = length bs in
-    `( if len $x >= $n && (let $!t : [u8; $n] = [ $bs ] in $test $x.[0 .. $n] $!t) then $k else $rest ) in
+    `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest ) in
   let numbered = let (test) =>
     prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "any " 31 (prefixed test "smt.bv.constant value=#smt.bv<" 29 `( 0 )))))) in
-  let chain = let (test) => fold (let (rest) (row) =>
+  let chain = let (test) (begins) => fold (let (rest) (row) =>
     let bs = bytes (nth row 1) in
     let n = length bs in
     let k = nth row 0 in
-    `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest )) (numbered test) (reverse rows) in
-  [ `( let spec class_of ($x : [u8]) : u8 @opaque = $(chain "same") );
-    `( let classify ($x : [u8]) : u8 ensures $!result = class_of $x with class_of = $(chain "equal") ) ]
+    `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest )) (numbered begins) (reverse rows) in
+  [ `( let spec class_of ($x : [u8]) : u8 @opaque = $(chain "same" "starts") );
+    `( let classify ($x : [u8]) : u8 ensures $!result = class_of $x with class_of = $(chain "equal" "does_start") ) ]
 
 classes [
   [ 1; "pia_contract.requires" ];
