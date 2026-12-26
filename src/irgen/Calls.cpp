@@ -1651,7 +1651,7 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
     R a = early && i < early->size() && (*early)[i] ? (*early)[i]
           : types_.borrowedArrow(sig.params[i].type)
               ? genBorrowedArgument(*args[i], sig, i)
-              : genExpr(*args[i], sig.params[i].type);
+              : genArgument(*args[i], sig.params[i], sig.params[i].type);
     if (specArg)
       contract_ = false;
     if (!a)
@@ -1956,6 +1956,8 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
       });
     popScope();
   }
+  if (!writeOverArguments(sig, args))
+    return std::nullopt;
   R out = emitCall(n, sig, operands);
   if (out)
     for (size_t k = 0; k < rebind.size(); ++k) {
@@ -2257,7 +2259,10 @@ R Gen::genGenericCall(const Node &n, const sema::FuncSig &generic,
     bool savedContract = contract_;
     if (p.flags == "spec")
       contract_ = true;
-    early[i] = genExpr(*args[i], Type());
+    sema::Param param;
+    param.modifiers = annot.kids[0]->text;
+    param.spec = p.flags == "spec";
+    early[i] = genArgument(*args[i], param, Type());
     notePlaceRead(*args[i]);
     contract_ = savedContract;
     if (!early[i])

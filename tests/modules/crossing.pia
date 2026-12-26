@@ -1,0 +1,54 @@
+(* `Sendable` and `Shareable` across modules (#75): an integer in a type of a
+   @trusted module may be an address, so a value of one stays with its task
+   unless the module says otherwise, and its interface says so with @local.
+// RUN: piac --emit=interface -o %t %S/Inputs/pins.pia
+// RUN: FileCheck --check-prefix=PIAI %s < %t/Pins.Pinned.piai
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// PIAI: let pin = type { at : u64 } @local
+// PIAI: let link = type { at : u64; next : (n : u32) -> u32 requires n > 0 } @local
+// PIAI: let slot = let (t : type) => type { at : u64; it : t } @sealed @local
+// PIAI: let card = type { at : u64 } @sendable{{$}}
+// PIAI: let both = let (t : type) => type { at : u64; it : t } @sendable @shareable{{$}}
+*)
+import Pins.Pinned { pin, slot, card, both, level }
+
+let send (t : type where Sendable t) (x : borrowed t) : u32 = 1
+let share (t : type where Shareable t) (x : borrowed t) : u32 = 2
+
+(* What a type says holds for it, and its fields still count. *)
+let card_goes (c : borrowed card) : u32 = send c
+let both_go (b : borrowed both u32) : u32 = send b +| share b
+let held = type { n : u32; c : both [u8; 4] }
+let held_goes (h : borrowed held) : u32 = send h +| share h
+
+(* CHECK-NOT: error
+   CHECK: crossing.pia:[[@LINE+2]]:42: error: Pins.pin does not meet Sendable: a value of 'Pins.pin' stays with the task that made it, since its module does not mark the type @sendable
+*)
+let pin_stays (p : borrowed pin) : u32 = send p
+(* CHECK: crossing.pia:[[@LINE+2]]:44: error: Pins.card does not meet Shareable: a value of 'Pins.card' is for one task at a time, since its module does not mark the type @shareable
+*)
+let card_alone (c : borrowed card) : u32 = share c
+(* CHECK: error: Pins.both<Pins.pin> does not meet Sendable: a value of 'Pins.pin' stays
+*)
+let inside (b : borrowed both pin) : u32 = send b
+(* CHECK: error: Pins.slot<u8> does not meet Sendable: a value of 'Pins.slot<u8>' stays
+*)
+let slot_stays (s : borrowed slot u8) : u32 = send s
+(* CHECK: error: [Pins.pin] does not meet Shareable: a value of 'Pins.pin' is for one task at a time
+*)
+let cells (ps : borrowed [pin]) : u32 = share ps
+
+(* What a record borrows to read is not only its own, so it must be Shareable
+   for the record to go. What it borrows `mutable` is.
+   CHECK-NOT: error
+   CHECK: crossing.pia:[[@LINE+7]]:44: error: reads does not meet Sendable: a value of 'Pins.card' is for one task at a time, since its module does not mark the type @shareable
+   CHECK: error: view<Pins.card> does not meet Sendable: a value of 'Pins.card' is for one task
+   CHECK-NOT: error
+*)
+let reads = type { c : borrowed card }
+let view = let (t : type) (r : region) => type { s : borrowed(r) [t] }
+let hold = let (t : type) (r : region) => type { s : borrowed(r) mutable [t] }
+let one_reads (x : borrowed reads) : u32 = send x
+let views (r : region) (x : borrowed view card r) : u32 = send x
+let views_ok (r : region) (x : borrowed view u32 r) : u32 = send x +| share x
+let holds (r : region) (x : borrowed hold card r) : u32 = send x

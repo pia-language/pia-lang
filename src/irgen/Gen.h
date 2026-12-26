@@ -2278,6 +2278,9 @@ private:
     // The loops open where it was moved, when that is known: a loop's
     // check skips what was moved before the loop began.
     unsigned depth = ~0u;
+    // Not moved, but an `out` parameter that was not assigned yet, so it
+    // holds nothing either (#1953).
+    bool unset = false;
   };
 
   R failAt(syntax::SourceLoc at, const std::string &message);
@@ -2362,6 +2365,22 @@ private:
   };
 
   void collectSealed(const Node &program);
+
+  // --- `Sendable` and `Shareable` (#75) ----------------------------------
+
+  // What a type says of itself: whether its values may be moved to another
+  // task, and whether several tasks may borrow one at once.
+  struct Crossing {
+    bool sendable = false;
+    bool shareable = false;
+  };
+
+  void collectCrossing(const Node &program);
+
+  std::optional<std::string> whyStays(Type t, bool Crossing::*may,
+                                      std::set<const void *> inside = {});
+
+  void checkShared(const Node &program);
 
   const Sealed *sealedElsewhere(RecordType rt);
 
@@ -2593,6 +2612,9 @@ private:
 
   bool emptiesBox(const Node &n);
 
+  Value valueAt(Location l, const BindingPtr &b,
+                const std::vector<std::string> &path);
+
   bool dropOverwritten(const BindingPtr &b, const Node &place, Type t);
 
   Value holdsNoLinear(Location l, Value v, Type t);
@@ -2601,6 +2623,13 @@ private:
                     std::vector<std::string> &path, Value &claim);
 
   bool linearOverwritten(const BindingPtr &b, const Node &place, Type t);
+
+  bool ownsPlace(const sema::Param &p);
+
+  R genArgument(const Node &a, const sema::Param &p, Type expected);
+
+  bool writeOverArguments(const sema::FuncSig &sig,
+                          const std::vector<const Node *> &args);
 
   R dropPlace(const Node &call);
 
@@ -3757,6 +3786,9 @@ private:
   std::set<const void *> concurrent_;
   std::set<std::string> concurrentGenerics_;
   std::map<std::string, Sealed> sealed_; // types marked `@sealed`, by name
+  // Types that say whether they may cross to another task, by name (#75).
+  std::map<std::string, Crossing> crossing_;
+  std::set<std::string> readFields_; // "type.field", borrowed to be read
   Type dropping_;                  // the type a `drop` being generated takes
   const Node *unsafeAt_ = nullptr; // the call an `unsafe` marks
   unsigned tryCounter_ = 0;
@@ -3767,7 +3799,9 @@ private:
   // function that turns the run's status into `result unit gpu_error`.
   bool usesGpu_ = false;
   syntax::NodePtr gpuPrelude_;
-  syntax::NodePtr functionConcept_;
+  syntax::NodePtr knownConcepts_;
+  // The known concepts that a type's fields decide, `Sendable`.
+  std::set<std::string> fieldConcepts_;
   // The generic functions an interface lists with a contract, checked
   // against their definitions once the generics are (#725).
   std::vector<std::tuple<const Node *, std::string, std::string>>

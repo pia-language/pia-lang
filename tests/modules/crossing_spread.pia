@@ -1,0 +1,17 @@
+(* The iterations of a spread run at the same time, so what they read together
+   must be `Shareable` (#75).
+// RUN: piac --emit=interface -o %t %S/Inputs/pins.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pins.Pinned { pin, both, level }
+
+let shared (xs : out mutable [u32]) (b : borrowed both u32) : unit
+= spread i in 0 .. len xs do xs.[i] <- b.it done
+
+(* CHECK-NOT: error
+   CHECK: crossing_spread.pia:[[@LINE+3]]:40: error: the iterations of a spread run at the same time and cannot share this: a value of 'Pins.pin' is for one task at a time, since its module does not mark the type @shareable
+*)
+let alone (xs : out mutable [u32]) (p : borrowed pin) : unit
+= spread i in 0 .. len xs do xs.[i] <- level p done
+(* CHECK-NOT: error
+*)

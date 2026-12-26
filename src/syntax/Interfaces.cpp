@@ -2227,6 +2227,14 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
   const Node *header = nullptr;
   for (const NodePtr &item : program.kids)
     if (item->kind == N::ModuleHeader) header = item.get();
+  // `module M @trusted`, or `@trusted` on a line of its own.
+  bool trustedFile = false;
+  for (const NodePtr &item : program.kids) {
+    trustedFile |= item->kind == N::FileAttr && item->text == "trusted";
+    if (item->kind == N::ModuleHeader && !item->kids.empty())
+      for (const NodePtr &a : item->kids[0]->kids)
+        trustedFile |= a->text == "trusted";
+  }
   LexOptions lex;
   lex.literate = literate;
   std::vector<Token> tokens = tokenize(source, diags, lex);
@@ -2384,6 +2392,58 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
                                 "'view u8', to export it as a box, or export "
                                 "a function that walks or consumes the view"));
     }
+    // Writes `marks` after the last token of an entry's type and its
+    // attributes: the one before the first contract, or before the next entry.
+    auto markEntry = [&](const Node &k, const std::string &marks) {
+      size_t i = 0;
+      while (i < tokens.size() && tokens[i].loc.offset <= k.loc.offset)
+        ++i;
+      int parens = 0;
+      size_t last = i;
+      for (; i < tokens.size() && tokens[i].kind != K::Eof; ++i) {
+        const Token &t = tokens[i];
+        if (t.kind == K::Sep)
+          continue;
+        if (parens == 0 &&
+            (t.kind == K::Requires || t.kind == K::Ensures ||
+             t.kind == K::Reads || t.kind == K::End ||
+             (t.kind == K::Ident && t.text == "costs" &&
+              i + 2 < tokens.size() && tokens[i + 1].kind == K::Ident &&
+              tokens[i + 2].text == "<=") ||
+             (t.kind == K::Let &&
+              !(i + 1 < tokens.size() && tokens[i + 1].kind == K::LParen))))
+          break;
+        if (t.kind == K::LParen || t.kind == K::LBracket ||
+            t.kind == K::LBrace || t.kind == K::LBraceAdj)
+          ++parens;
+        if ((t.kind == K::RParen || t.kind == K::RBracket ||
+             t.kind == K::RBrace) &&
+            parens > 0)
+          --parens;
+        last = i;
+      }
+      embedReplacements[tokens[last].loc.offset] =
+          written(tokens[last]) + marks;
+    };
+    // A type of a `@trusted` module that does not say whether its values may
+    // cross to another task is marked `@local`: they may not (#75).
+    if (trustedFile)
+      for (const NodePtr &k : item->kids) {
+        if (k->kind != N::SigType || k->kids.empty())
+          continue;
+        const Node *tv = k->kids.back().get();
+        if (tv->kind == N::Lambda && !tv->kids.empty())
+          tv = tv->kids.back().get();
+        if (tv->kind != N::TypeValue || tv->kids.size() < 2 ||
+            tv->flags == "alias")
+          continue;
+        bool says = false;
+        for (const NodePtr &a : tv->kids[1]->kids)
+          says |= a->text == "sendable" || a->text == "shareable" ||
+                  a->text == "local";
+        if (!says)
+          markEntry(*k, " @local");
+      }
     // An exported function whose contract may rest on a trusted item is
     // marked `@trusted`, after its type, so an importer optimises from its
     // `ensures` only when asked to (ADR 0098, section 5). The mark is part
@@ -2447,34 +2507,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         }
       if (marks.empty())
         continue;
-      // The mark goes after the last token of the type and its attributes:
-      // the one before the first contract, or before the next entry.
-      size_t i = 0;
-      while (i < tokens.size() && tokens[i].loc.offset <= k->loc.offset)
-        ++i;
-      int parens = 0;
-      size_t last = i;
-      for (; i < tokens.size() && tokens[i].kind != K::Eof; ++i) {
-        const Token &t = tokens[i];
-        if (t.kind == K::Sep)
-          continue;
-        if (parens == 0 &&
-            (t.kind == K::Requires || t.kind == K::Ensures ||
-             t.kind == K::Reads || t.kind == K::End ||
-             (t.kind == K::Ident && t.text == "costs" &&
-              i + 2 < tokens.size() && tokens[i + 1].kind == K::Ident &&
-              tokens[i + 2].text == "<=") ||
-             (t.kind == K::Let &&
-              !(i + 1 < tokens.size() && tokens[i + 1].kind == K::LParen))))
-          break;
-        if (t.kind == K::LParen || t.kind == K::LBracket)
-          ++parens;
-        if ((t.kind == K::RParen || t.kind == K::RBracket) && parens > 0)
-          --parens;
-        last = i;
-      }
-      embedReplacements[tokens[last].loc.offset] =
-          written(tokens[last]) + marks;
+      markEntry(*k, marks);
     }
     // An exported theory goes into the artifact with its declaration, and
     // its entry gets the status importers trust it by (ADR 0088).

@@ -1,0 +1,38 @@
+(* What a spawned task takes and gives back is `Sendable` (#75), since it may
+   run on another thread. What it is lent is read by both, so that has to be
+   `Shareable`: a permit to make a default heap is, and a type marked `@local` is not.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Task.Tasks { pause, spawn, join, run, task }
+import Pia.Mem.Heap.Heaps { permit }
+
+let pin = type { at : u64 } @local
+
+let look (p : borrowed permit) : u32 @suspends = wait pause; 1
+let hold (p : borrowed pin) : u32 @suspends = wait pause; 1
+
+let lend (p : borrowed permit) : u32 @suspends
+= match spawn (look p) with
+  | Ok h -> wait (join h)
+  | Err f -> run f
+
+(* It may still run where it was made. *)
+let here (p : borrowed pin) : u32 = run (hold p)
+
+(* CHECK-NOT: error
+   CHECK: task_sendable.pia:[[@LINE+3]]:9: error: hold'frame does not meet Sendable: a value of 'pin' is for one task at a time
+*)
+let there (p : borrowed pin) : u32 @suspends
+= match spawn (hold p) with
+  | Ok h -> wait (join h)
+  | Err f -> run f

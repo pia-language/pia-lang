@@ -485,6 +485,8 @@ class Eraser {
           continue;
         }
         info_.lentFields.insert(cat(name, ".", f->text));
+        if (!llvm::is_contained(words, "mutable"))
+          info_.readFields.insert(cat(name, ".", f->text));
         mods.text.clear();
         mods.kids.clear();
       }
