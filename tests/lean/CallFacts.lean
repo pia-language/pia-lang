@@ -9,8 +9,9 @@ the call's own terms put for the contract's constants. This file proves:
 2. `refutes_sound`: a proved precondition goal gives the fact that repeats it.
 3. `promise_sound`: whatever the caller's constants are, when the facts before
    the call hold, there are values for what the call makes under which those
-   facts still hold and so does everything the call promises, each promise on
-   the path its preconditions were proved on.
+   facts still hold and so does everything the call promises: each promise on
+   the path its preconditions were proved on, and what the contract says
+   `always`, such as a result's range, on any.
 4. `chain_sound`: so a run of facts, each step a call's or one that follows
    from those before it, has values that meet it all, and a goal that it
    contradicts is a point that no values reach.
@@ -18,11 +19,16 @@ the call's own terms put for the contract's constants. This file proves:
    for does (tools/pia-check/Meaning.pia), with closed terms for its
    constants, follows from facts and conditions that say what it asks for.
    So it is a `follow` of 4, and a precondition may be proved from it.
-6. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
+6. `name_sound` and `repeat_sound` (tools/pia-check/Steps.pia): a fact that
+   says what a new name is can be met, whatever is true; and what a goal
+   proved, from names and from facts that hold, holds though those names are
+   not there or have other values.
+7. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
    that what the call makes is new, that two things it makes have two names,
    that the preconditions were proved without the promise, or that the terms
    put for constants are closed, and a false fact gets in. `asks_needed` says
-   the same of what a clause of 5 asks for.
+   the same of what a clause of 5 asks for, `once_needed` of a name given two
+   values, and `clear_needed` of a repeated claim that reads a name.
 
 What it takes as given: that a contract's terms say what its source does, that
 the callee's goals prove them (`Meets`), that what piac says of a function in
@@ -195,13 +201,16 @@ theorem refutes_plain (S : Sem U) (a : Asg U) (q : Term)
 structure Contract where
   pre : List Term
   post : List Term
+  always : List Term
   made : Nat → Prop   -- the constants for results and for buffers after
 
-/-- What the callee's goals prove: from values that meet the preconditions it
-gives some that meet the postconditions, and changes only what it makes. -/
+/-- What the callee's goals and its types prove: whatever the arguments are
+there are values for what it makes that meet what it `always` says, as a result
+has its type's range, and that meet the postconditions where the arguments meet
+the preconditions. -/
 def Meets (S : Sem U) (K : Contract) : Prop :=
-  ∀ a : Asg U, (∀ r ∈ K.pre, Holds S a r) →
-    ∃ b : Asg U, (∀ c, ¬ K.made c → b c = a c) ∧ ∀ q ∈ K.post, Holds S b q
+  ∀ a : Asg U, ∃ b : Asg U, (∀ c, ¬ K.made c → b c = a c) ∧ (∀ q ∈ K.always, Holds S b q) ∧
+    ((∀ r ∈ K.pre, Holds S b r) → ∀ q ∈ K.post, Holds S b q)
 
 /-- How a call puts the caller's terms for the contract's constants
 (`stands_for` and `noted`). `N` are the caller's constants that nothing before
@@ -225,46 +234,41 @@ theorem promise_sound (S : Sem U) {K : Contract} {s : Nat → Term} {N : Nat →
     (hb : ∀ a b, (∀ c, ¬ N c → a c = b c) → before a → before b)
     (a : Asg U) (ha : before a) :
     ∃ b : Asg U, (∀ c, ¬ N c → b c = a c) ∧ before b ∧
+      (∀ ps, ∀ q ∈ K.always, Holds S b (on ps (put s q))) ∧
       ∀ ps q, Promise S K s before ps q → Holds S b (on ps (put s q)) := by
   classical
-  by_cases hp : ∀ r ∈ K.pre, Holds S (at_ S a s) r
-  · obtain ⟨m, hold, hpost⟩ := hm _ hp
-    let b : Asg U := fun v => if h : ∃ c, K.made c ∧ s c = .con v then m h.choose else a v
-    have hba : ∀ c, ¬ N c → b c = a c := by
-      intro v hv
-      have : ¬ ∃ c, K.made c ∧ s c = .con v := by
-        rintro ⟨c, hc, hs⟩
-        obtain ⟨w, hw, hN⟩ := hf.new c hc
-        rw [hs] at hw; cases hw; exact hv hN
-      simp [b, this]
-    have hat : at_ S b s = m := by
-      funext c
-      by_cases hc : K.made c
-      · obtain ⟨v, hv, _⟩ := hf.new c hc
-        have hex : ∃ d, K.made d ∧ s d = .con v := ⟨c, hc, hv⟩
-        have : hex.choose = c :=
-          hf.apart _ _ v hex.choose_spec.1 hc hex.choose_spec.2 hv
-        simp only [at_, hv, eval, b, dite_eq_left hex, this]
-      · rw [hold c hc]
-        exact congrFun (eval_free S hba (s c) (hf.old c hc)) _
-    refine ⟨b, hba, hb a b (fun c hc => (hba c hc).symm) ha, ?_⟩
-    intro ps q h
+  obtain ⟨m, hold, halways, hpost⟩ := hm (at_ S a s)
+  let b : Asg U := fun v => if h : ∃ c, K.made c ∧ s c = .con v then m h.choose else a v
+  have hba : ∀ c, ¬ N c → b c = a c := by
+    intro v hv
+    have : ¬ ∃ c, K.made c ∧ s c = .con v := by
+      rintro ⟨c, hc, hs⟩
+      obtain ⟨w, hw, hN⟩ := hf.new c hc
+      rw [hs] at hw; cases hw; exact hv hN
+    simp [b, this]
+  have hat : at_ S b s = m := by
+    funext c
+    by_cases hc : K.made c
+    · obtain ⟨v, hv, _⟩ := hf.new c hc
+      have hex : ∃ d, K.made d ∧ s d = .con v := ⟨c, hc, hv⟩
+      have : hex.choose = c :=
+        hf.apart _ _ v hex.choose_spec.1 hc hex.choose_spec.2 hv
+      simp only [at_, hv, eval, b, dite_eq_left hex, this]
+    · rw [hold c hc]
+      exact congrFun (eval_free S hba (s c) (hf.old c hc)) _
+  have himage : ∀ t, Holds S b (put s t) ↔ Holds S m t := by
+    intro t; unfold Holds; rw [eval_image S b hf.closed, hat]
+  have hbb : before b := hb a b (fun c hc => (hba c hc).symm) ha
+  refine ⟨b, hba, hbb, ?_, ?_⟩
+  · intro ps q hq
     rw [holds_on]
     intro _
-    have := hpost q h.post
-    unfold Holds at this ⊢
-    rw [eval_image S b hf.closed, hat]
-    exact this
-  · -- A precondition fails at the call's values, so no promise is on its path.
-    refine ⟨a, fun _ _ => rfl, ha, ?_⟩
-    intro ps q h
+    exact (himage q).2 (halways q hq)
+  · intro ps q h
     rw [holds_on]
     intro hps
-    refine absurd ?_ hp
-    intro r hr
-    have := (holds_on S a _ ps).1 (h.pre r hr a ha) hps
-    unfold Holds at this ⊢
-    rwa [eval_image S a hf.closed] at this
+    exact (himage q).2 (hpost (fun r hr =>
+      (himage r).1 ((holds_on S b _ ps).1 (h.pre r hr b hbb) hps)) q h.post)
 
 /-- The facts of a function as its operations add them: `follow` adds what
 every set of values that meets the facts so far meets, as a proved goal does,
@@ -274,7 +278,23 @@ inductive Chain (S : Sem U) : (Asg U → Prop) → (Asg U → Prop) → Prop whe
   | follow {F G Q : Asg U → Prop} : Chain S F G → (∀ a, G a → Q a) → Chain S F (fun a => G a ∧ Q a)
   | call {F G : Asg U → Prop} {K s} {N : Nat → Prop} : Chain S F G → Meets S K → Fits K s N →
       (∀ a b, (∀ c, ¬ N c → a c = b c) → G a → G b) →
-      Chain S F (fun a => G a ∧ ∀ ps q, Promise S K s G ps q → Holds S a (on ps (put s q)))
+      Chain S F (fun a => G a ∧ (∀ ps, ∀ q ∈ K.always, Holds S a (on ps (put s q))) ∧
+        ∀ ps q, Promise S K s G ps q → Holds S a (on ps (put s q)))
+  | name {F G : Asg U → Prop} {k : Nat} {e : Term} : Chain S F G → Free (· = k) e →
+      (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
+      Chain S F (fun a => G a ∧ a k = eval S a e (fun _ => default))
+
+/-- `named`: a name that no fact before it reads can have the value of a term
+that does not read it either. -/
+theorem name_sound (S : Sem U) {G : Asg U → Prop} {k : Nat} {e : Term} (he : Free (· = k) e)
+    (hb : ∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) (a : Asg U) (ha : G a) :
+    ∃ b : Asg U, (∀ c, c ≠ k → b c = a c) ∧ G b ∧ b k = eval S b e (fun _ => default) := by
+  classical
+  let b : Asg U := fun c => if c = k then eval S a e (fun _ => default) else a c
+  have hba : ∀ c, c ≠ k → b c = a c := fun c hc => by simp [b, hc]
+  refine ⟨b, hba, hb a b (fun c hc => (hba c hc).symm) ha, ?_⟩
+  rw [eval_free S (N := (· = k)) (a := b) (b := a) hba e he]
+  simp [b]
 
 /-- Values that meet the facts at the start give values that meet them all. -/
 theorem chain_sound (S : Sem U) {F G : Asg U → Prop} (h : Chain S F G) :
@@ -286,6 +306,10 @@ theorem chain_sound (S : Sem U) {F G : Asg U → Prop} (h : Chain S F G) :
       intro hF; obtain ⟨a, ha⟩ := ih hF
       obtain ⟨b, _, hG, hq⟩ := promise_sound S hm hf hb a ha
       exact ⟨b, hG, hq⟩
+  | name _ he hb ih =>
+      intro hF; obtain ⟨a, ha⟩ := ih hF
+      obtain ⟨b, _, hG, hk⟩ := name_sound S he hb a ha
+      exact ⟨b, hG, hk⟩
 
 /-! ### What a function in a specification means -/
 
@@ -331,6 +355,58 @@ theorem meaning_sound (S : Sem U) {M : Meaning} {s : Nat → Term} (hm : Means S
 theorem idle_sound (S : Sem U) (a : Asg U) (ps : List Term) :
     Holds S a (on ps (.app .tru [])) := by
   rw [holds_on]; intro _; simp [Holds, eval, evals, S.tru]
+
+/-! ### What a goal proved -/
+
+/-- Names given values, the last first: each by a term that reads no name (`N`),
+and none twice. `unread` in Steps.pia asks this of each before it. -/
+inductive Names (N : Nat → Prop) : List (Nat × Term) → Prop where
+  | nil : Names N []
+  | cons {k e ds} : Names N ds → N k → Free N e → (∀ d ∈ ds, d.1 ≠ k) → Names N ((k, e) :: ds)
+
+theorem names_free {N : Nat → Prop} {ds : List (Nat × Term)} (h : Names N ds) :
+    ∀ d ∈ ds, Free N d.2 := by
+  induction h with
+  | nil => simp
+  | cons _ _ he _ ih =>
+      intro d hd
+      rcases List.mem_cons.1 hd with rfl | hd
+      · exact he
+      · exact ih d hd
+
+theorem names_met (S : Sem U) {N : Nat → Prop} (a : Asg U) {ds : List (Nat × Term)}
+    (h : Names N ds) : ∃ b : Asg U, (∀ c, ¬ N c → b c = a c) ∧
+      ∀ d ∈ ds, b d.1 = eval S b d.2 (fun _ => default) := by
+  classical
+  induction h with
+  | nil => exact ⟨a, fun _ _ => rfl, by simp⟩
+  | @cons k e ds hds hk he hne ih =>
+      obtain ⟨b, hb, hd⟩ := ih
+      let b' : Asg U := fun c => if c = k then eval S b e (fun _ => default) else b c
+      have hbb : ∀ c, ¬ N c → b' c = b c := fun c hc => by
+        have : c ≠ k := fun h => hc (h ▸ hk)
+        simp [b', this]
+      have hfree := names_free (.cons hds hk he hne)
+      refine ⟨b', fun c hc => (hbb c hc).trans (hb c hc), ?_⟩
+      intro d hd'
+      rw [eval_free S hbb d.2 (hfree d hd')]
+      rcases List.mem_cons.1 hd' with rfl | hd'
+      · simp [b']
+      · simp only [b', hne d hd', ite_false]; exact hd d hd'
+
+/-- `repeated`: a goal was proved from facts that hold and read no name, from
+facts that hold of any values (`sure`), and from names. What it claims reads no
+name, so it holds whatever values the names have. -/
+theorem repeat_sound (S : Sem U) {N : Nat → Prop} {facts sure : List Term}
+    {ds : List (Nat × Term)} {q : Term} (hds : Names N ds)
+    (hf : ∀ t ∈ facts, Free N t) (hs : ∀ t ∈ sure, ∀ a, Holds S a t) (hq : Free N q)
+    (hg : ∀ a, (∀ t ∈ facts, Holds S a t) → (∀ t ∈ sure, Holds S a t) →
+      (∀ d ∈ ds, a d.1 = eval S a d.2 (fun _ => default)) → Holds S a q)
+    (a : Asg U) (ha : ∀ t ∈ facts, Holds S a t) : Holds S a q := by
+  obtain ⟨b, hb, hd⟩ := names_met S a hds
+  have same : ∀ t, Free N t → (Holds S b t ↔ Holds S a t) := fun t ht => by
+    unfold Holds; rw [eval_free S hb t ht]
+  exact (same q hq).1 (hg b (fun t ht => (same t (hf t ht)).2 (ha t ht)) (fun t ht => hs t ht b) hd)
 
 /-! ### Each condition is needed
 
@@ -384,9 +460,9 @@ def Broken (K : Contract) (s : Nat → Term) (N : Nat → Prop) : Prop :=
 theorem new_needed : ∃ K s, Meets num K ∧ K.pre = [] ∧ (∀ c, Closed (s c)) ∧
     (∀ c d v, K.made c → K.made d → s c = .con v → s d = .con v → c = d) ∧
     Broken K s (fun _ => False) := by
-  refine ⟨⟨[], [zero (.con 0)], (· = 0)⟩, .con, ?_, rfl, by simp [Closed], ?_, fun _ => 1, ?_⟩
-  · intro a _
-    refine ⟨fun c => if c = 0 then 0 else a c, by simp_all, ?_⟩
+  refine ⟨⟨[], [zero (.con 0)], [], (· = 0)⟩, .con, ?_, rfl, by simp [Closed], ?_, fun _ => 1, ?_⟩
+  · intro a
+    refine ⟨fun c => if c = 0 then 0 else a c, by simp_all, by simp, ?_⟩
     simp [holds_zero]
   · intro c d v hc hd _ _; exact hc.trans hd.symm
   · rintro ⟨b, hb, h⟩
@@ -396,10 +472,10 @@ theorem new_needed : ∃ K s, Meets num K ∧ K.pre = [] ∧ (∀ c, Closed (s c
 /-- Two results, 0 and not 0, that stand for one new value. -/
 theorem apart_needed : ∃ K s, Meets num K ∧ K.pre = [] ∧ (∀ c, Closed (s c)) ∧
     (∀ c, K.made c → ∃ v, s c = .con v ∧ v = 5) ∧ Broken K s (· = 5) := by
-  refine ⟨⟨[], [zero (.con 0), some_ (.con 1)], fun c => c = 0 ∨ c = 1⟩, fun _ => .con 5,
+  refine ⟨⟨[], [zero (.con 0), some_ (.con 1)], [], fun c => c = 0 ∨ c = 1⟩, fun _ => .con 5,
     ?_, rfl, by simp [Closed], by simp, fun _ => 0, ?_⟩
-  · intro a _
-    refine ⟨fun c => if c = 0 then 0 else if c = 1 then 1 else a c, ?_, ?_⟩
+  · intro a
+    refine ⟨fun c => if c = 0 then 0 else if c = 1 then 1 else a c, ?_, by simp, ?_⟩
     · intro c hc; simp_all
     · simp [holds_zero, holds_some]
   · rintro ⟨b, _, h⟩
@@ -412,9 +488,9 @@ from the other, and neither holds. `fair` in Calls.pia rules it out. -/
 theorem pre_needed : ∃ K s, Meets num K ∧ Fits K s (fun _ => False) ∧
     (∀ a, (∀ q ∈ K.post, Holds num a (put s q)) → ∀ r ∈ K.pre, Holds num a (put s r)) ∧
     Broken K s (fun _ => False) := by
-  refine ⟨⟨[zero (.con 0)], [zero (.con 0)], fun _ => False⟩, .con, ?_, ?_, fun _ h => h,
+  refine ⟨⟨[zero (.con 0)], [zero (.con 0)], [], fun _ => False⟩, .con, ?_, ?_, fun _ h => h,
     fun _ => 1, ?_⟩
-  · intro a h; exact ⟨a, fun _ _ => rfl, h⟩
+  · intro a; exact ⟨a, fun _ _ => rfl, by simp, fun h => h⟩
   · exact ⟨by simp [Closed], by simp [Free], by simp, by simp⟩
   · rintro ⟨b, hb, h⟩
     have := (holds_zero b 0).1 (by simpa [put, puts, zero] using h (zero (.con 0)) (by simp))
@@ -423,10 +499,11 @@ theorem pre_needed : ∃ K s, Meets num K ∧ Fits K s (fun _ => False) ∧
 /-- An argument that is a quantifier's variable: from x = 0, that every x is. -/
 theorem closed_needed : ∃ K s, Meets num K ∧ (∀ c, ¬ K.made c) ∧
     (∀ a, ∀ r ∈ K.pre, Holds num a (put s r)) ∧ Broken K s (fun _ => False) := by
-  refine ⟨⟨[zero (.con 0)], [every (.con 0)], fun _ => False⟩, fun _ => .var 0, ?_, by simp, ?_,
+  refine ⟨⟨[zero (.con 0)], [every (.con 0)], [], fun _ => False⟩, fun _ => .var 0, ?_, by simp, ?_,
     fun _ => 0, ?_⟩
-  · intro a h
-    refine ⟨a, fun _ _ => rfl, ?_⟩
+  · intro a
+    refine ⟨a, fun _ _ => rfl, by simp, ?_⟩
+    intro h
     have := (holds_zero a 0).1 (h _ (by simp))
     simp [Holds, every, eval, evals, num, this]
   · intro a r hr
@@ -445,5 +522,27 @@ theorem asks_needed : ∃ M : Meaning, Means num M ∧ ∃ a, ¬ Holds num a (pu
   refine ⟨⟨[zero (.con 0)], zero (.con 0)⟩, fun _ h => h _ (by simp), fun _ => 1, ?_⟩
   simp only [put, puts, zero]
   exact fun h => absurd ((holds_zero _ 0).1 h) (by simp)
+
+/-- One name given two values: no values meet both. -/
+theorem once_needed : ∃ ds : List (Nat × Term), (∀ d ∈ ds, d.1 = 5 ∧ Free (· = 5) d.2) ∧
+    ¬ ∃ a : Asg Nat, ∀ d ∈ ds, a d.1 = eval num a d.2 (fun _ => default) := by
+  refine ⟨[(5, .app .tru []), (5, zero (.app .tru []))], by simp [Free, Frees, zero], ?_⟩
+  rintro ⟨a, h⟩
+  have h1 := h (5, .app .tru []) (by simp)
+  have h2 := h (5, zero (.app .tru [])) (by simp)
+  simp [zero, eval, evals, num] at h1 h2
+  omega
+
+/-- A claim that reads a name: proved where the name is 0, it fails where it is
+not. -/
+theorem clear_needed : ∃ (ds : List (Nat × Term)) (q : Term), Names (· = 5) ds ∧
+    (∀ a : Asg Nat, (∀ d ∈ ds, a d.1 = eval num a d.2 (fun _ => default)) → Holds num a q) ∧
+    ∃ a, ¬ Holds num a q := by
+  refine ⟨[(5, zero (.app .tru []))], zero (.con 5),
+    .cons .nil rfl (by simp [Free, Frees, zero]) (by simp), ?_, fun _ => 1, ?_⟩
+  · intro a h
+    have := h (5, zero (.app .tru [])) (by simp)
+    exact (holds_zero a 5).2 (by simpa [zero, eval, evals, num] using this)
+  · exact fun h => absurd ((holds_zero _ 5).1 h) (by simp)
 
 end Pia.CallFacts
