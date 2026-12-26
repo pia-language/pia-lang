@@ -1172,9 +1172,9 @@ void Gen::proveOnce(const sema::FuncSig &hof) {
     std::string cname = cat(hof.name, "#", q->text);
     // `let meta find#p (f : type) (t : type) : concept = sig
     //    let apply : (g : f) -> (x : t) -> bool ensures ... end`
-    auto concept = syntax::makeNode(NodeKind::LetItem, at, cname);
-    concept->flags = "meta";
-    Node *cps = concept->add(syntax::makeNode(NodeKind::Params, at));
+    auto conceptItem = syntax::makeNode(NodeKind::LetItem, at, cname);
+    conceptItem->flags = "meta";
+    Node *cps = conceptItem->add(syntax::makeNode(NodeKind::Params, at));
     auto typeParam = [&](Node &into, const std::string &name) {
       Node *p = into.add(syntax::makeNode(NodeKind::Param, at, name));
       Node *a = p->add(syntax::makeNode(NodeKind::Annot, at));
@@ -1188,10 +1188,10 @@ void Gen::proveOnce(const sema::FuncSig &hof) {
     typeParam(*cps, tp);
     for (const std::string &t : hof.typeParams)
       typeParam(*cps, t);
-    concept->add(retAnnotNode(
+    conceptItem->add(retAnnotNode(
         annotOf(*syntax::makeNode(NodeKind::TypeName, at, "concept"), at), at));
-    concept->add(syntax::makeNode(NodeKind::Contracts, at));
-    Node *sig = concept->add(syntax::makeNode(NodeKind::Sig, at));
+    conceptItem->add(syntax::makeNode(NodeKind::Contracts, at));
+    Node *sig = conceptItem->add(syntax::makeNode(NodeKind::Sig, at));
     Node *req = sig->add(syntax::makeNode(NodeKind::SigVal, at, "apply"));
     NodePtr type = syntax::clone(*q->kids[0]->kids[1]);
     Node *inner = type.get();
@@ -1234,7 +1234,7 @@ void Gen::proveOnce(const sema::FuncSig &hof) {
     q->kids[0] =
         annotOf(*syntax::makeNode(NodeKind::TypeName, q->loc, tp), q->loc);
     params.push_back(std::move(q));
-    concepts.push_back(std::move(concept));
+    concepts.push_back(std::move(conceptItem));
   }
   proof->kids[0]->kids = std::move(params);
   for (NodePtr &c : concepts) {

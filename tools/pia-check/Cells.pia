@@ -1,0 +1,225 @@
+(* Pia.Check.Cells: what a function's own contract says of the elements of
+   the buffers it is given (ADR 0122, amendment 1). The contract states the
+   range of each element once, of the one at an index `any`, which any term
+   that is in no quantifier's body may be put for. The names in it are those
+   that the function's goals have for the same things.
+
+   tests/lean/CallFacts.lean proves that such a clause holds with a term for
+   `any` (`cell_sound`), and that a number between a clause's ends is between
+   any that are no closer (`wider_sound`). *)
+module Pia.Check.Cells : Cells
+
+import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, logical }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, nth_arg, is_takes, takes, row, mark, meaning, from_row }
+import Pia.Check.Literals.Literals { under, is_under }
+
+interface Cells = sig
+  (** Term p of the contract is term q of the function, no more than n deep,
+      but for a constant that any index may be put for: that is i. *)
+  let spec at_index : (class : [u8]) -> (l : logic) -> (kb : u32) -> (tb : u32) -> (i : u32) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
+  (** The name of the literal that stands for term t of a row, 1 more than its
+      place in the names, or 0 when none does: t itself, or what a constant is
+      taken for. *)
+  let spec literal : (class : [u8]) -> (l : logic) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (t : u32) -> usize
+  (** What stands for term r of a row is term p of the contract at hb, with i
+      for its index. *)
+  let spec same_end : (class : [u8]) -> (l : logic) -> (subst : [u32]) -> (off : u32) -> (hb : u32) -> (tb : u32) -> (i : u32) -> (r : u32) -> (p : u32) -> bool
+  (** What stands for term r of a row says that one number is no greater than
+      another, as term p of the contract at hb does with i for its index: of
+      the same two numbers, or of literals that are no closer. *)
+  let spec wider : (class : [u8]) -> (l : logic) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (hb : u32) -> (tb : u32) -> (i : u32) -> (r : u32) -> (p : u32) -> bool
+  (** Clause e of the contract at hb says so, or one of the two that it joins
+      does. *)
+  let spec cell_says : (c : core) -> (l : logic) -> (shut : [u8]) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (hb : u32) -> (tb : u32) -> (r : u32) -> (e : usize) -> (i : u32) -> bool
+  (** Clause e says so with some term for its index. *)
+  let spec clause_says : (c : core) -> (l : logic) -> (shut : [u8]) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (hb : u32) -> (tb : u32) -> (r : u32) -> (e : usize) -> bool
+  (** Row h - 1 is a contract of function f, and one of its clauses says
+      so. *)
+  let spec in_cell : (c : core) -> (l : logic) -> (shut : [u8]) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (f : usize) -> (h : usize) -> (r : u32) -> bool
+  let is_at_index : (class : [u8]) -> (l : logic) -> (kb : u32) -> (tb : u32) -> (i : u32) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
+    ensures result ==> at_index class l kb tb i p q n
+    decreases n
+  (** What is in q where the constant that any index may be put for is in p: 1
+      more than the term, or 0. What it finds is for `is_at_index` to judge. *)
+  let index_in : (class : [u8]) -> (l : logic) -> (kb : u32) -> (tb : u32) -> (p : u32) -> (q : u32) -> (n : u32) -> u32
+    decreases n
+  let the_literal : (class : [u8]) -> (l : logic) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (t : u32) -> usize
+    ensures result = literal class l subst off kb tb t
+  let is_in_cell : (c : core) -> (l : logic) -> (shut : [u8]) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (f : usize) -> (h : usize) -> (r : u32) -> bool
+    ensures result ==> in_cell c l shut subst off kb f h r
+  (** 1 more than the first row that is a contract of f, or 0. *)
+  let home_of : (c : core) -> (f : usize) -> usize
+    ensures result <= len c.fname
+end
+
+let rec spec at_index (class : [u8]) (l : logic) (kb : u32) (tb : u32) (i : u32) (p : u32) (q : u32) (n : u32) : bool @opaque
+  decreases n
+= get l.sort (kb + p) = get l.sort (tb + q) &&
+  (if means class l.top (kb + p) = 31 then q = i
+   else
+     get l.top (kb + p) = get l.top (tb + q) &&
+     (takes l (kb + p) 0 && takes l (tb + q) 0 ||
+      n <> 0 && takes l (kb + p) 2 && takes l (tb + q) 2 &&
+      at_index class l kb tb i (arg_of l (kb + p) 0) (arg_of l (tb + q) 0) (n - 1) &&
+      at_index class l kb tb i (arg_of l (kb + p) 1) (arg_of l (tb + q) 1) (n - 1)))
+
+let spec literal (class : [u8]) (l : logic) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (t : u32) : usize @opaque
+= if means class l.top (kb + t) = 29 then get l.top (kb + t) + 1
+  else (
+    let z = get subst (off + t) in
+    if z <> 0 && means class l.top (tb + z - 1) = 29 then get l.top (tb + z - 1) + 1 else 0)
+
+let spec same_end (class : [u8]) (l : logic) (subst : [u32]) (off : u32) (hb : u32) (tb : u32) (i : u32) (r : u32) (p : u32) : bool @opaque
+= get subst (off + r) <> 0 && at_index class l hb tb i p (get subst (off + r) - 1) 4
+
+let spec wider (class : [u8]) (l : logic) (subst : [u32]) (off : u32) (kb : u32) (hb : u32) (tb : u32) (i : u32) (r : u32) (p : u32) : bool @opaque
+= let a = arg_of l (kb + r) 0 in
+  let b = arg_of l (kb + r) 1 in
+  let a' = arg_of l (hb + p) 0 in
+  let b' = arg_of l (hb + p) 1 in
+  means class l.top (hb + p) = 30 && takes l (hb + p) 2 &&
+  get l.top (kb + r) = get l.top (hb + p) && takes l (kb + r) 2 &&
+  get l.sort (kb + a) = get l.sort (hb + a') &&
+  (same_end class l subst off hb tb i a a' ||
+   means class l.top (hb + a') = 29 && literal class l subst off kb tb a <> 0 &&
+   under l (literal class l subst off kb tb a - 1) (get l.top (hb + a'))) &&
+  (same_end class l subst off hb tb i b b' ||
+   means class l.top (hb + b') = 29 && literal class l subst off kb tb b <> 0 &&
+   under l (get l.top (hb + b')) (literal class l subst off kb tb b - 1))
+
+let spec cell_says (c : core) (l : logic) (shut : [u8]) (subst : [u32]) (off : u32) (kb : u32) (hb : u32) (tb : u32) (r : u32) (e : usize) (i : u32) : bool @opaque
+= let g : usize = hb + get l.term e in
+  means c.class l.axiom e = 32 && flag shut (tb + i) <> 0 &&
+  means c.class l.top g = 18 && takes l g 2 &&
+  (wider c.class l subst off kb hb tb i r (arg_of l g 0) || wider c.class l subst off kb hb tb i r (arg_of l g 1))
+
+let spec clause_says (c : core) (l : logic) (shut : [u8]) (subst : [u32]) (off : u32) (kb : u32) (hb : u32) (tb : u32) (r : u32) (e : usize) : bool @opaque
+= exists (i in 0 .. 0xffff_ffff). cell_says c l shut subst off kb hb tb r e i
+
+let spec in_cell (c : core) (l : logic) (shut : [u8]) (subst : [u32]) (off : u32) (kb : u32) (f : usize) (h : usize) (r : u32) : bool @opaque
+= h <> 0 && h <= len c.fname && f < len c.fname && get c.how (h - 1) = 7 && get c.why (h - 1) = get c.fname f &&
+  (exists (e in start l.xend (h - 1) .. get l.xend (h - 1)).
+     clause_says c l shut subst off kb (start l.tend (h - 1)) (start l.tend f) r e)
+
+let rec is_at_index (class : [u8]) (l : logic) (kb : u32) (tb : u32) (i : u32) (p : u32) (q : u32) (n : u32) : bool
+  decreases n
+with at_index
+= let base : usize = kb in
+  let base' : usize = tb in
+  let g = base + p in
+  let h = base' + q in
+  if row l.sort g <> row l.sort h then false
+  else if meaning class l.top g = 31 then q = i
+  else if row l.top g <> row l.top h then false
+  else if is_takes l g 0 && is_takes l h 0 then true
+  else if n = 0 || is_takes l g 2 = false || is_takes l h 2 = false then false
+  else
+    is_at_index class l kb tb i (nth_arg l g 0) (nth_arg l h 0) (n - 1) &&
+    is_at_index class l kb tb i (nth_arg l g 1) (nth_arg l h 1) (n - 1)
+
+let rec index_in (class : [u8]) (l : logic) (kb : u32) (tb : u32) (p : u32) (q : u32) (n : u32) : u32
+  decreases n
+= let base : usize = kb in
+  let base' : usize = tb in
+  let g = base + p in
+  if meaning class l.top g = 31 then (if q < 0xffff_ffff then q + 1 else 0)
+  else if n = 0 || is_takes l g 2 = false then 0
+  else (
+    let i = index_in class l kb tb (nth_arg l g 0) (nth_arg l (base' + q) 0) (n - 1) in
+    if i <> 0 then i else index_in class l kb tb (nth_arg l g 1) (nth_arg l (base' + q) 1) (n - 1))
+
+let the_literal (class : [u8]) (l : logic) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (t : u32) : usize
+with literal
+= let at : usize = off in
+  let base : usize = tb in
+  let p : usize = kb in
+  if meaning class l.top (p + t) = 29 then (let s : usize = row l.top (p + t) in s + 1)
+  else (
+    let z = row subst (at + t) in
+    if z <> 0 && meaning class l.top (base + z - 1) = 29 then (let s : usize = row l.top (base + z - 1) in s + 1) else 0)
+
+let is_same_end (class : [u8]) (l : logic) (subst : [u32]) (off : u32) (hb : u32) (tb : u32) (i : u32) (r : u32) (p : u32) : bool
+  ensures result ==> same_end class l subst off hb tb i r p
+with same_end
+= let at : usize = off in
+  let z = row subst (at + r) in
+  if z = 0 then false else is_at_index class l hb tb i p (z - 1) 4
+
+let is_wider (class : [u8]) (l : logic) (subst : [u32]) (off : u32) (kb : u32) (hb : u32) (tb : u32) (i : u32) (r : u32) (p : u32) : bool
+  ensures result ==> wider class l subst off kb hb tb i r p
+with wider
+= let base : usize = kb in
+  let base' : usize = hb in
+  let g = base + r in
+  let h = base' + p in
+  if meaning class l.top h <> 30 || is_takes l h 2 = false || row l.top g <> row l.top h || is_takes l g 2 = false then false
+  else (
+    let a = nth_arg l g 0 in
+    let b = nth_arg l g 1 in
+    let a' = nth_arg l h 0 in
+    let b' = nth_arg l h 1 in
+    if row l.sort (base + a) <> row l.sort (base' + a') then false
+    else (
+      let low =
+        (if is_same_end class l subst off hb tb i a a' then true
+         else (
+           let s = the_literal class l subst off kb tb a in
+           if s = 0 || meaning class l.top (base' + a') <> 29 then false else is_under l (s - 1) (row l.top (base' + a')))) in
+      if low = false then false
+      else if is_same_end class l subst off hb tb i b b' then true
+      else (
+        let s = the_literal class l subst off kb tb b in
+        if s = 0 || meaning class l.top (base' + b') <> 29 then false else is_under l (row l.top (base' + b')) (s - 1))))
+
+let does_cell_say (c : core) (l : logic) (shut : [u8]) (subst : [u32]) (off : u32) (kb : u32) (hb : u32) (tb : u32) (r : u32) (e : usize) (i : u32) : bool
+  ensures result ==> cell_says c l shut subst off kb hb tb r e i
+with cell_says
+= let base : usize = tb in
+  let base' : usize = hb in
+  let g = base' + row l.term e in
+  if meaning c.class l.axiom e <> 32 || mark shut (base + i) = 0 || meaning c.class l.top g <> 18 || is_takes l g 2 = false then false
+  else is_wider c.class l subst off kb hb tb i r (nth_arg l g 0) || is_wider c.class l subst off kb hb tb i r (nth_arg l g 1)
+
+(* The index at which clause e reads what stands for an end of r: 1 more than
+   the term, or 0. *)
+let index_of (c : core) (l : logic) (subst : [u32]) (off : u32) (kb : u32) (hb : u32) (tb : u32) (r : u32) (e : usize) : u32
+= let at : usize = off in
+  let base : usize = kb in
+  let base' : usize = hb in
+  let g = base' + row l.term e in
+  \ `lo <= x && x <= hi`: x is the first's second.
+  let p = nth_arg l (base' + nth_arg l g 0) 1 in
+  let a = row subst (at + nth_arg l (base + r) 0) in
+  let b = row subst (at + nth_arg l (base + r) 1) in
+  let i = (if a <> 0 && is_takes l (tb +| (a - 1)) 2 then index_in c.class l hb tb p (a - 1) 4 else 0) in
+  if i <> 0 then i else if b <> 0 then index_in c.class l hb tb p (b - 1) 4 else 0
+
+let does_clause_say (c : core) (l : logic) (shut : [u8]) (subst : [u32]) (off : u32) (kb : u32) (hb : u32) (tb : u32) (r : u32) (e : usize) : bool
+  ensures result ==> clause_says c l shut subst off kb hb tb r e
+with clause_says
+= let i = index_of c l subst off kb hb tb r e in
+  if i = 0 then false else does_cell_say c l shut subst off kb hb tb r e (i - 1)
+
+let is_in_cell (c : core) (l : logic) (shut : [u8]) (subst : [u32]) (off : u32) (kb : u32) (f : usize) (h : usize) (r : u32) : bool
+with in_cell
+= let base : usize = kb in
+  if h = 0 || h > len c.fname || f >= len c.fname || meaning c.class l.top (base + r) <> 30 || is_takes l (base + r) 2 = false then false
+  else if row c.how (h - 1) <> 7 || row c.why (h - 1) <> row c.fname f then false
+  else (
+    let hb = from_row l.tend (h - 1) in
+    let tb = from_row l.tend f in
+    let ok : mutable bool = false in
+    for e in from_row l.xend (h - 1) .. row l.xend (h - 1)
+      invariant ok ==> (exists (e' in start l.xend (h - 1) .. get l.xend (h - 1)). clause_says c l shut subst off kb hb tb r e')
+    do
+      if ok || meaning c.class l.axiom e <> 32 then ()
+      else ok <- does_clause_say c l shut subst off kb hb tb r e
+    done;
+    ok)
+
+let home_of (c : core) (f : usize) : usize
+= let got : mutable usize = 0 in
+  for k in 0 .. len c.fname
+    invariant got <= len c.fname
+  do if got = 0 && row c.how k = 7 && row c.why k = row c.fname f then got <- k + 1 else () done;
+  got

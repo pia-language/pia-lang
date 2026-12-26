@@ -78,6 +78,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
     return nullptr;
   collectLinear(program);
   collectSealed(program);
+  collectCrossing(program);
   collectConstants(program);
   collectEmbeds(program);
   if (diags_.hasErrors())
@@ -129,13 +130,21 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   }
   // `Function`, the concept of function values (ADR 0044, section 4),
   // comes with the language, unless the program brings its own.
-  if (mentions(program, "Function") && !definesItem(program, "Function")) {
+  // So do `Sendable` and `Shareable`, which a type's fields decide (#75).
+  std::string known;
+  if (mentions(program, "Function") && !definesItem(program, "Function"))
+    known += "let meta Function (f : type) (a : type) (r : type) : concept = "
+             "sig\n"
+             "  let apply : (g : f) -> (x : a) -> r\n"
+             "end\n";
+  for (const char *c : {"Sendable", "Shareable"})
+    if (mentions(program, c) && !definesItem(program, c)) {
+      known += cat("let meta ", c, " (t : type) : concept = sig end\n");
+      fieldConcepts_.insert(c);
+    }
+  if (!known.empty()) {
     syntax::Diagnostics ignored;
-    functionConcept_ = syntax::parseProgram(
-        "let meta Function (f : type) (a : type) (r : type) : concept = sig\n"
-        "  let apply : (g : f) -> (x : a) -> r\n"
-        "end\n",
-        ignored);
+    knownConcepts_ = syntax::parseProgram(known, ignored);
   }
   collectConcepts(program);
   if (diags_.hasErrors())
@@ -212,6 +221,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   if (diags_.hasErrors())
     return nullptr;
   checkOneTask(program);
+  checkShared(program);
   checkGenerators(program);
   resolveCosts();
   resolveStacks();

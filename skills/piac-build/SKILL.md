@@ -144,7 +144,7 @@ PIA_BUILDER_KEY=$(cat b.secret) pia-solve --signer=<key id> -o verdicts/ goals/ 
 piac --verify --proofs=verdicts/ f.pia     # take builder-signed proofs instead of solving (same proof flags as --emit=goals)
 PIA_BUILDER_KEY=$(cat b.secret) piac --emit=goals --signer=<key id> -o goals/ f.pia   # also a signed manifest
 piac --verify --goals=goals/ --proofs=verdicts/ f.pia   # goals with signed proofs are not even encoded
-piac --verify --core-file=f.core f.pia     # also list the module's operations, their goals and what each assumes; `pia-check f.core` then checks that no goal the contract rules ask for is missing and none assumes what comes later, and counts the facts that calls promise, that definitions give, that other goals proved and that the function's contract asks for
+piac --verify --core-file=f.core f.pia     # also list the module's operations, their goals and what each assumes; `pia-check f.core` then checks that no goal the contract rules ask for is missing and none assumes what comes later, and counts the facts that calls promise, that definitions give, that other goals proved, that the function's contract asks for and that are axioms
 piac --emit=goals --as-obj -o goals/ f.pia   # list goals as --emit=obj would, for: piac --emit=obj --goals=goals/ --proofs=verdicts/ ...
 piac --emit=goals --as-obj --goals=m/ --obj=f.o -o goals/ f.pia   # also compile the object now, pending its proofs (pia-cert check refuses it)
 piac --check-proofs f.o --goals=m/ --proofs=verdicts/ --report-from=pending.goals --report=f.goals -o checked.o   # seconds: every goal has a signed proof, so mark it checked; the report gets each goal's engine

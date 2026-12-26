@@ -681,24 +681,24 @@ private:
         // is proved for every relation that meets them. Another concept of
         // the same name may state fewer, and the model must not assume
         // what its instances need not meet (#1445).
-        std::string concept =
+        std::string conceptName =
             c.kind == N::Apply && c.kids.size() == 2 ? c.kids[0]->text : "";
-        if ((concept != "Pia.Core.Order.Eq" &&
-             concept != "Pia.Core.Order.Ord") ||
+        if ((conceptName != "Pia.Core.Order.Eq" &&
+             conceptName != "Pia.Core.Order.Ord") ||
             fields_.count("same")) {
           fail(c.loc, "a theory over types modelled in Lean takes at most "
                       "one 'Pia.Core.Order.Eq' or 'Pia.Core.Order.Ord' "
                       "parameter and no other concept yet (#1405)");
           continue;
         }
-        concept = concept.substr(std::string("Pia.Core.Order.").size());
+        conceptName = conceptName.substr(std::string("Pia.Core.Order.").size());
         std::vector<const char *> rels = {"same"};
         std::vector<const char *> lawText = {
             "(∀ a : T, same a a = true)",
             "(∀ a b : T, same a b = true → same b a = true)",
             "(∀ a b c : T, same a b = true → same b c = true → same a c = "
             "true)"};
-        if (concept == "Ord") {
+        if (conceptName == "Ord") {
           rels.push_back("less");
           lawText.insert(
               lawText.end(),

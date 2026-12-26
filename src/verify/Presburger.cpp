@@ -23,6 +23,7 @@
 #include "mlir/Dialect/SMT/IR/SMTTypes.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DynamicAPInt.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace pia::verify::presburger {
@@ -1126,7 +1127,11 @@ private:
   std::map<std::vector<const void *>, unsigned> lifted_;
   // The 0/1 variables of boolean applications that arguments chose.
   llvm::DenseMap<Value, unsigned> choices_;
-  std::map<std::vector<const void *>, std::vector<Instance>> instances_;
+  // In the order the query names them: the key is addresses, whose order
+  // changes from run to run, and the problem is part of a .goal file's name.
+  llvm::MapVector<std::vector<const void *>, std::vector<Instance>,
+                  std::map<std::vector<const void *>, unsigned>>
+      instances_;
 };
 
 // The polyhedron's row for `e` over the cone's variables, renumbered.

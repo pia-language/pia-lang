@@ -21,6 +21,10 @@ load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 
 _SOURCE_EXTENSIONS = ["c", "cc", "cpp"]
 
+# What .bazelrc's per_file_copt gives Pia's own C++, which an aspect cannot
+# read; the last -std wins, as in a compile.
+_CXX_STANDARD = "-std=c++23"
+
 def _compile_flags(ctx, cc_toolchain, compilation_context):
     feature_configuration = cc_common.configure_features(
         ctx = ctx,
@@ -94,6 +98,8 @@ def _clang_tidy_impl(target, ctx):
         args.add(src)
         args.add("--")
         args.add_all(flags)
+        if src.extension == "cpp":
+            args.add(_CXX_STANDARD)
 
         # A file that does not parse is reported as clang-diagnostic-error
         # lines, which run.py treats like any other diagnostic.

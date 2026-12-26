@@ -98,7 +98,7 @@ interface Vectors = sig
     ensures result <==> to_bits a >= 0x8000'0000'0000'0000
   let simd = let (t : type where Lane t) (k : usize) => type {
     lanes : [t; k]
-  } where supports t k @lower("vector<$k x $t>", lanes)
+  } where supports t k @lower("vector<$k x $t>", lanes) @sendable @shareable
   let splat : (t : type where Lane t) -> (x : t) -> simd t k
     ensures forall (j in 0 .. k). identical result.lanes.[j] x
   let lane : (t : type where Lane t) -> (v : simd t k) -> (i : usize) -> t
@@ -235,7 +235,7 @@ let sign_bit (a : f64) : bool @allow(generic_candidate) = to_bits a >= 0x8000'00
 (** `k` lanes of `t`, a `vector<k x t>` in machine code. *)
 let simd = let (t : type where Lane t) (k : usize) => type {
   lanes : [t; k]
-} where supports t k @lower("vector<$k x $t>", lanes)
+} where supports t k @lower("vector<$k x $t>", lanes) @sendable @shareable
 
 (** Every lane is `x`. *)
 let splat (t : type where Lane t) (x : t) : simd t k

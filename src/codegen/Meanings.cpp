@@ -519,19 +519,18 @@ Meaning meaningOf(mlir::func::FuncOp f, mlir::func::FuncOp original,
         decls += cat(" ${", p, "}");
         names += cat(" ", p);
       }
-      std::string dims, dimArgs,
-        requires;
+      std::string dims, dimArgs, requiresText;
       for (unsigned d : parallel) {
         dims += cat(" (", dimName(d), " : usize)");
         dimArgs += cat(" ", dimName(d));
-        requires += cat(dimName(d), " < ", ranges[d], " && ");
+        requiresText += cat(dimName(d), " < ", ranges[d], " && ");
       }
       std::string fold =
           cat("let spec ", foldName, " ${generics}", decls,
               " (init : ", out->element.name(), ")", dims, " (", r,
               " : usize) : ", out->element.name(), "\n  @fuel(1)\n  requires ",
-              requires, r, " <= ", ranges[*red], "\n  decreases ", r, "\n= if ",
-              r, " = 0 then init\n  else ", bodyName, *args,
+              requiresText, r, " <= ", ranges[*red], "\n  decreases ", r,
+              "\n= if ", r, " = 0 then init\n  else ", bodyName, *args,
               (readsOut ? cat(" (", foldName, names, " init", dimArgs, " (", r,
                               " - 1))")
                         : ""),
@@ -548,14 +547,13 @@ Meaning meaningOf(mlir::func::FuncOp f, mlir::func::FuncOp original,
       for (const std::string &p : reads)
         om.foldParams.emplace_back(p, cat("${", p, "}"));
       om.foldParams.emplace_back("init", out->element.name());
-      std::string
-        requires;
+      std::string requiresText;
       for (unsigned d : parallel) {
         om.foldParams.emplace_back(dimName(d), "usize");
-        requires += cat(dimName(d), " < ", ranges[d], " && ");
+        requiresText += cat(dimName(d), " < ", ranges[d], " && ");
       }
       om.foldParams.emplace_back(dimName(*red), "usize");
-      om.foldRequires = cat(requires, dimName(*red), " <= ", ranges[*red]);
+      om.foldRequires = cat(requiresText, dimName(*red), " <= ", ranges[*red]);
       om.foldMeasure = dimName(*red);
     }
     m.ops.push_back(std::move(om));

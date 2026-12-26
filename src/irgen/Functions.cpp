@@ -805,6 +805,16 @@ void Gen::genFunction(const std::string &name) {
     }
   } movedScope{moved_, std::move(moved_), loopDepth_, loopDepth_};
   moved_.clear();
+  // An `out` parameter holds nothing until it is assigned (#1953).
+  for (const sema::Param &p : sig.params)
+    if (BindingPtr b = lookup(p.name); b && ownsPlace(p)) {
+      Move none;
+      none.at = p.loc;
+      none.what = "not assigned";
+      none.depth = 0;
+      none.unset = true;
+      moved_[b] = none;
+    }
   // Moves out of buffer elements are this function's own.
   struct ElementScope {
     std::map<const Node *, mlir::Operation *> &moved;
@@ -1290,7 +1300,17 @@ void Gen::genFunction(const std::string &name) {
         continue;
       if (sema::hasModifier(p.modifiers, "moved")) {
         owned &= consumed(b, p.loc);
-      } else if (auto m = moved_.find(b); m != moved_.end()) {
+      } else if (auto m = moved_.find(b);
+                 m != moved_.end() && m->second.unset) {
+        diags_.error(m->second.at,
+                     cat("'", p.name,
+                         "' is 'out', so it must be assigned before every "
+                         "exit",
+                         (m->second.maybe ? "; it is assigned on only some "
+                                            "paths"
+                                          : "")));
+        owned = false;
+      } else if (m != moved_.end()) {
         diags_.error(m->second.at,
                      cat("'", p.name,
                          "' is borrowed by this function, so it "

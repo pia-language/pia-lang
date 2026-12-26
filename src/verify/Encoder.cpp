@@ -637,7 +637,9 @@ void Encoder::run() {
 // `always` where a call's facts say it on any path: the range of a result,
 // and that a function in a specification gives the value it means there
 // (--core-file). A precondition with no term is stated as `false`, which
-// no call meets; a postcondition with none is one no call assumes.
+// no call meets; a postcondition with none is one no call assumes. What a
+// parameter's type says is marked `typed`, and what it says of each element
+// of a buffer `cells`.
 void Encoder::runContract() {
   declareSpecFunctions();
   mlir::Block &entry = fn_.getBody().front();
@@ -734,6 +736,28 @@ void Encoder::runContract() {
     if (Value p = demand(e.getPredicate(), post))
       state(p, "ensures");
   });
+  // Each element of a buffer it is given is in its type's range: stated
+  // of one that any index may be put for, after the constants that the
+  // goals of the body have too.
+  for (mlir::BlockArgument a : entry.getArguments()) {
+    Type element;
+    if (auto t = mlir::dyn_cast<ArrayType>(a.getType()))
+      element = t.getElementType();
+    else if (auto t = mlir::dyn_cast<SliceType>(a.getType()))
+      element = t.getElementType();
+    auto range = mlir::dyn_cast_or_null<IntType>(element);
+    if (!range && element && mlir::isa<mlir::IndexType>(element))
+      range = indexRange();
+    Value buffer = pre.arrays.lookup(a);
+    if (!range || !buffer)
+      continue;
+    if (!anyIndex_)
+      anyIndex_ = declare(bvType(), "", false);
+    state(inRange(create<mlir::smt::ArraySelectOp>(sortOf(element), buffer,
+                                                   anyIndex_),
+                  range),
+          "cells");
+  }
 }
 
 // Asserts what calls of the function in a specification state of its
@@ -785,6 +809,25 @@ void Encoder::dropLeads() {
       o->erase();
   leadOps_.clear();
   leadTerm_ = Value();
+}
+
+// Asserts `axioms` as the queries that use them do, each marked with its name
+// alone, whichever trigger's copy it is (--core-file).
+void Encoder::runLaws(llvm::ArrayRef<mlir::func::FuncOp> axioms) {
+  declareSpecFunctions();
+  goalAssert_ = create<mlir::smt::AssertOp>(boolConst(true));
+  for (auto f : axioms) {
+    f.walk([&](mlir::func::CallOp c) {
+      if (auto callee = calleeOf(c))
+        noteTheoryUse(callee);
+    });
+    assertAxiom(f, scan_.triggersOf(module_, f));
+    mlir::StringAttr name = b_.getStringAttr(f.getSymName());
+    for (auto a : solverBlock_->getOps<mlir::smt::AssertOp>())
+      if (auto label = a->getAttrOfType<mlir::StringAttr>("pia.axiom");
+          label && solve::axiomOf(label.getValue()) == name.getValue())
+        a->setAttr("pia.axiom", name);
+  }
 }
 
 // The consistency check of a trusted theory (ADR 0036): every axiom of

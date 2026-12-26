@@ -235,6 +235,8 @@ public:
   bool ownName(llvm::StringRef name) const;
   // The constants of runContract that stand for what a call makes.
   llvm::ArrayRef<Value> made() const { return made_; }
+  // Its constant that any index may be put for.
+  Value anyIndex() const { return anyIndex_; }
 
   bool reachedTarget() const { return done_; }
   // The assertion of the target goal's negation, once it is reached.
@@ -267,6 +269,7 @@ public:
   bool wantsParamDefs() const { return wantsParamDefs_; }
 
   void assertTheory(const std::string &theory);
+  void runLaws(llvm::ArrayRef<mlir::func::FuncOp> axioms);
   const std::vector<std::string> &sentAxioms() const { return sentAxioms_; }
   // Whether an axiom of the query, or one of its triggers' copies, could
   // not be encoded, so that a model of the query need not meet it.
@@ -986,6 +989,7 @@ private:
     llvm::DenseSet<Value> loaded;
   };
   llvm::SmallVector<Value> made_;
+  Value anyIndex_;        // see runContract
   Demand *cur_ = nullptr; // the demand being encoded, for faceKey and rootOf
 
   // --- loops -------------------------------------------------------------

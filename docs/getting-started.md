@@ -5,7 +5,7 @@ This page builds `piac`, proves a first program, compiles it, and sets up VS Cod
 ## Requirements
 
 - **Bazelisk.** Pia builds with Bazel, at the version in `.bazelversion`. [Bazelisk](https://github.com/bazelbuild/bazelisk) reads that file and fetches the right Bazel. On macOS, `brew install bazelisk`.
-- **A C++17 compiler.** On macOS, Xcode or its command line tools. On Linux, Clang or GCC.
+- **A C++23 compiler with `std::format`.** On macOS, Xcode 15 or its command line tools. On Linux, GCC 13, or Clang with the C++ library of GCC 13. LLVM, MLIR and Z3 build as C++17.
 - **Network access** to the Bazel Central Registry and GitHub for the first build, which fetches LLVM, MLIR and Z3.
 
 Pia is developed on Apple silicon Macs, and builds, proves, compiles and runs on Linux x86_64 too ([ADR 0049](adr/0049-targets-are-theories.md)).
@@ -208,7 +208,7 @@ The call is checked against the interface's contract, never against the body of 
 | `piac --verify --iface-path=dir --iface-dep-path=deep f.pia` | the same, where `deep` holds the interfaces the imported modules import: an imported generic's definition is checked with its own module's imports, which the program itself cannot name (`pia_library` passes them so) |
 | `piac --emit=mlir f.pia` | print the program in Pia's MLIR dialects |
 | `piac --verify --emit=mlir f.pia` | both, with each proved op marked `pia.proved` |
-| `piac --verify --core-file=f.core f.pia` | also write the module's core file, which `pia-check f.core` reads to check that no goal the contract rules ask for is missing and none assumes what comes later, and to count the facts that calls promise, that definitions give, that other goals proved and that the function's contract asks for ([verifier](verifier.md#the-contract-checker)) |
+| `piac --verify --core-file=f.core f.pia` | also write the module's core file, which `pia-check f.core` reads to check that no goal the contract rules ask for is missing and none assumes what comes later, and to count the facts that calls promise, that definitions give, that other goals proved, that the function's contract asks for and that are axioms ([verifier](verifier.md#the-contract-checker)) |
 | `piac --dump-smt f.pia` | print each SMT query sent to Z3 |
 | `piac --dump-tokens f.pia` | print the token stream |
 | `piac --dump-ast f.pia` | print the syntax tree |

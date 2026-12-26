@@ -304,7 +304,7 @@ std::string sharedSource(
     const std::vector<const Requirement *> &callable,
     std::map<std::string, BoxOp> &ops, int words, const SharedNames &sh,
     const std::function<std::string(const Requirement &, const std::string &)>
-        &requires) {
+        &requiresClauses) {
   const std::string held = cat("box_in_", boxType.substr(4));
   std::string lease = conceptRef(cat(sh.pool, ".Lease"));
   lease += " a u64 r";
@@ -381,7 +381,7 @@ std::string sharedSource(
       }
     }
     append(src, "let ", q->name, " (la_ : type) (lr_ : region)", ps, " : ",
-           q->result, requires(*q, recv), "\n  requires ", theory,
+           q->result, requiresClauses(*q, recv), "\n  requires ", theory,
            ".full_box (", recv, ".b)\n  ensures result = ", theory, ".",
            q->name, "_of", outer, "\n= ", q->name, inner, "\n\n");
   }
@@ -389,7 +389,7 @@ std::string sharedSource(
 }
 
 // The source of the items that make `box C` (ADR 0046, steps 2 to 4).
-std::string erasedSource(const std::string &cname, const Node &concept,
+std::string erasedSource(const std::string &cname, const Node &conceptItem,
                          const std::string &box, Text &text,
                          std::map<std::string, std::string> &whyNot,
                          const std::vector<std::string> *closed, int words,
@@ -411,14 +411,14 @@ std::string erasedSource(const std::string &cname, const Node &concept,
       owning |= drops.count(t) != 0;
   std::string lent = owning ? cat("borrowed ", boxType) : boxType;
   std::string tparam;
-  for (const NodePtr &p : concept.kids[0]->kids)
+  for (const NodePtr &p : conceptItem.kids[0]->kids)
     if (p->kind == NodeKind::Param) {
       tparam = p->text;
       break;
     }
   std::vector<Requirement> reqs;
   std::vector<Law> laws;
-  for (const NodePtr &r : concept.kids[3]->kids) {
+  for (const NodePtr &r : conceptItem.kids[3]->kids) {
     if (r->kind == NodeKind::SigVal) {
       Requirement q;
       q.name = r->text;
@@ -638,13 +638,15 @@ std::string erasedSource(const std::string &cname, const Node &concept,
       continue;
     }
     std::vector<uint32_t> ends = contractEnds(q.contracts, text);
-    auto requires = [&](std::map<std::string, std::string> rename) {
-      std::string out;
-      for (size_t i = 0; i < q.contracts.size(); ++i)
-        if (q.contracts[i]->kind == NodeKind::Requires)
-          out += cat("\n  ", text.contract(*q.contracts[i], ends[i], rename));
-      return out;
-    };
+    auto requiresClauses =
+        [&](const std::map<std::string, std::string> &rename) {
+          std::string out;
+          for (size_t i = 0; i < q.contracts.size(); ++i)
+            if (q.contracts[i]->kind == NodeKind::Requires)
+              out +=
+                  cat("\n  ", text.contract(*q.contracts[i], ends[i], rename));
+          return out;
+        };
     std::map<std::string, std::string> onSelf = outside;
     onSelf[recv] = self;
     // The call through the box: through the descriptor in code; to the
@@ -652,11 +654,11 @@ std::string erasedSource(const std::string &cname, const Node &concept,
     // caller is told the contract and no more. The use check at widen
     // justifies it. Before the widened types are known, a stand-in.
     const std::string call = cat(theory, "_call_", q.name);
-    src +=
-        cat("let ", call, params(q, lent), " : ", q.result, requires(onSelf),
-            "\n  requires ", theory, ".full_box ", self,
-            "\n  ensures result = ", theory, ".", q.name, "_of", args(q, self),
-            boxCosts(q.contracts, text, onSelf), "\n= abort ()\n\n");
+    src += cat("let ", call, params(q, lent), " : ", q.result,
+               requiresClauses(onSelf), "\n  requires ", theory, ".full_box ",
+               self, "\n  ensures result = ", theory, ".", q.name, "_of",
+               args(q, self), boxCosts(q.contracts, text, onSelf),
+               "\n= abort ()\n\n");
     if (closed) {
       BoxOp op;
       op.kind = BoxOp::Call;
@@ -674,7 +676,7 @@ std::string erasedSource(const std::string &cname, const Node &concept,
           ps += cat(" (", (p.receiver ? self : p.name), " : ",
                     (p.receiver ? t : p.type), ")");
         src += cat("let ", theory, "_thunk_", q.name, "_", mangle(t), ps, " : ",
-                   q.result, requires(onValue),
+                   q.result, requiresClauses(onValue),
                    boxCosts(q.contracts, text, onValue), "\n= ", q.name,
                    args(q, self), "\n\n");
       }
@@ -685,7 +687,7 @@ std::string erasedSource(const std::string &cname, const Node &concept,
       ps += cat(" (", p.name, " : ", (p.receiver ? lent : p.type), ")");
     // Only a full box has an object to call: a goal at each call, proved
     // from the state the caller's contract or its own code gives the box.
-    src += cat("let ", q.name, ps, " : ", q.result, requires(onBox),
+    src += cat("let ", q.name, ps, " : ", q.result, requiresClauses(onBox),
                "\n  requires ", theory, ".full_box ", recv,
                "\n  ensures result = ", theory, ".", q.name, "_of",
                args(q, recv), boxCosts(q.contracts, text, onBox),
@@ -707,12 +709,12 @@ std::string erasedSource(const std::string &cname, const Node &concept,
         ops[direct] = d;
         const std::string holds = cat(theory, ".holds_", id);
         src += cat("let ", direct, params(q, lent), " : ", q.result,
-                   requires(onSelf), "\n  requires ", holds, " ", self,
+                   requiresClauses(onSelf), "\n  requires ", holds, " ", self,
                    "\n  ensures result = ", theory, ".", q.name, "_of",
                    args(q, self), boxCosts(q.contracts, text, onSelf),
                    "\n= abort ()\n\n");
         src +=
-            cat("let ", q.name, ps, " : ", q.result, requires(onBox),
+            cat("let ", q.name, ps, " : ", q.result, requiresClauses(onBox),
                 "\n  requires ", theory, ".full_box ", recv, "\n  requires ",
                 holds, " ", recv, "\n  ensures result = ", theory, ".", q.name,
                 "_of", args(q, recv), boxCosts(q.contracts, text, onBox),
@@ -1259,7 +1261,7 @@ bool hasWord(const std::string &mods, const std::string &word) {
 // as a `: borrowed(m)` result is, and the box cannot outlive the lender
 // nor see it written.
 std::string
-viewSource(const std::string &entry, const Node &concept, Text &text,
+viewSource(const std::string &entry, const Node &conceptItem, Text &text,
            const std::vector<std::pair<std::string, std::string>> *closed,
            const std::set<std::string> &spills,
            const std::set<std::string> &lent, const std::string &oom, int words,
@@ -1284,7 +1286,7 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
   // box that owns a block, so the box still meets View.
   const std::string reads;
   std::string tparam, eparam;
-  for (const NodePtr &p : concept.kids[0]->kids) {
+  for (const NodePtr &p : conceptItem.kids[0]->kids) {
     if (p->kind != NodeKind::Param)
       continue;
     if (tparam.empty())
@@ -1304,7 +1306,7 @@ viewSource(const std::string &entry, const Node &concept, Text &text,
   };
   std::vector<ViewReq> reqs;
   std::vector<Law> laws;
-  for (const NodePtr &r : concept.kids[3]->kids) {
+  for (const NodePtr &r : conceptItem.kids[3]->kids) {
     if (r->kind == NodeKind::SigLemma) {
       const Node &ps = *r->kids[0];
       if (ps.kids.size() != 1 || ps.kids[0]->kids.empty() ||
@@ -1934,7 +1936,7 @@ void relocate(Node &n, syntax::SourceLoc at) {
 // Adds the items of `view entry`, spelled `box_view_<id>`, to `program`.
 // False after an error.
 bool expandView(Node &program, const std::string &id, const std::string &entry,
-                syntax::SourceLoc use, const Node *concept, Text &text,
+                syntax::SourceLoc use, const Node *conceptItem, Text &text,
                 const std::map<std::string, std::vector<std::string>> *widened,
                 const ViewFacts *facts, const std::string &oom, int words,
                 syntax::Diagnostics &diags) {
@@ -1973,7 +1975,7 @@ bool expandView(Node &program, const std::string &id, const std::string &entry,
         syntax::isConceptItem(*reread->kids[0])) {
       syntax::LexOptions lexImported;
       imported.tokens = syntax::tokenize(definition, quiet, lexImported);
-      concept = reread->kids[0].get();
+      conceptItem = reread->kids[0].get();
       from = &imported;
     }
   }
@@ -1983,8 +1985,8 @@ bool expandView(Node &program, const std::string &id, const std::string &entry,
   std::map<std::string, BoxOp> ops;
   std::set<std::string> directs, inoutThunks;
   std::string src =
-      viewSource(entry, *concept, *from, closed, spills, lent, oom, words, ops,
-                 directs, inoutThunks, diags, at);
+      viewSource(entry, *conceptItem, *from, closed, spills, lent, oom, words,
+                 ops, directs, inoutThunks, diags, at);
   if (diags.hasErrors())
     return false;
   syntax::Diagnostics local;
@@ -2173,7 +2175,7 @@ void expandErasedBoxes(
       return;
     // An imported concept's nodes sit at the import, so its requirements'
     // contracts are read from its interface artifact's text instead.
-    const Node *concept = cs.at(c);
+    const Node *conceptItem = cs.at(c);
     Text *from = &text;
     std::string definition = syntax::importedDefinitionText(c);
     NodePtr reread;
@@ -2185,14 +2187,14 @@ void expandErasedBoxes(
           syntax::isConceptItem(*reread->kids[0])) {
         syntax::LexOptions lexImported;
         imported.tokens = syntax::tokenize(definition, quiet, lexImported);
-        concept = reread->kids[0].get();
+        conceptItem = reread->kids[0].get();
         from = &imported;
       }
     }
     conceptBoxes().insert(cat("box_", mangle(c)));
     std::string src =
-        erasedSource(c, *concept, box, *from, whyNot, closed, words, drops, ops,
-                     directs, lease, shared, diags);
+        erasedSource(c, *conceptItem, box, *from, whyNot, closed, words, drops,
+                     ops, directs, lease, shared, diags);
     if (diags.hasErrors()) return;
     syntax::Diagnostics local;
     NodePtr extra = syntax::parseProgram(src, local);
