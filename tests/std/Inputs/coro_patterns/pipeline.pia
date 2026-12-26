@@ -1,0 +1,51 @@
+(* A pipeline of two coroutines: the driver hands each value of the first to
+   the second. running_sum adds up the numbers below n, at most `most` of them. *)
+module Patterns.Pipeline : Pipelines
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { yielder, make, resume, yield, cancel }
+import Pia.Coro.Step.Steps { step }
+
+interface Pipelines @abi(c) = sig
+  let running_sum : (n : u64) -> (most : u64) -> u64
+end
+
+let running_sum (n : u64) (most : u64) : u64
+= let source = let [n] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+    (let over : mutable bool = false in
+     let i : mutable u64 = 0 in
+     while i < n && over = false decreases n - i do
+       (match yield k i with | Ok _ -> () | Err _ -> over <- true);
+       i <- i + 1
+     done;
+     i) in
+  let stage = let [most] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+    (let v : mutable u64 = x in
+     let sum : mutable u64 = 0 in
+     let over : mutable bool = false in
+     let i : mutable u64 = 0 in
+     while i < most && over = false decreases most - i do
+       sum <- sum +| v;
+       (match yield k sum with | Ok w -> v <- w | Err _ -> over <- true);
+       i <- i + 1
+     done;
+     sum) in
+  match make source with
+  | Err _ -> 0
+  | Ok a ->
+    match make stage with
+    | Err _ -> (cancel a; 0)
+    | Ok b ->
+      let from : mutable = a in
+      let to : mutable = b in
+      let last : mutable u64 = 0 in
+      let left : mutable u64 = most in
+      while from.live && to.live && left > 0 decreases left do
+        (match resume from 0 with
+         | Yielded v -> (match resume to v with | Yielded w -> last <- w | Done _ -> ())
+         | Done _ -> ());
+        left <- left - 1
+      done;
+      cancel from;
+      cancel to;
+      last

@@ -1,0 +1,119 @@
+(* Green threads on Pia.Task's queue (#986, ADR 0119), beside tasks of
+   functions that wait, and what they return.
+   tests/std/task_fibre_run_test runs it. *)
+import Pia.Coro.Stack.Frames
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Fibre.Fibres { fibre, thread, spawn, spawn_deep, rest, await, join, joined, run }
+import Pia.Task.Queue.Queues { sleep, wake, held }
+import Pia.Task.Tasks as T
+import TaskSelf.Selves { here }
+
+(* What ran, in order. *)
+let trace : mutable u64 = 0
+let note (d : int{0..9}) : unit = trace <- if trace < 1'000'000'000 then trace * 10 + d else 0
+
+(* Stops two calls deep. *)
+let mark (k : borrowed inout mutable fibre) (d : int{0..9}) : unit = note d; rest k
+let marks (k : borrowed inout mutable fibre) (d : int{0..9}) : u32 = mark k d; mark k d; note d; 10 * d
+
+let in_turn (k : borrowed inout mutable fibre) : u32
+= match spawn (let (k : borrowed inout mutable fibre) : u32 => marks k 1) with
+  | Err _ -> 0
+  | Ok a ->
+    match spawn (let (k : borrowed inout mutable fibre) : u32 => marks k 2) with
+    | Err _ -> join k a
+    | Ok b ->
+      note 3;
+      let y = join k b in
+      note 4;
+      let x = join k a in
+      note 5;
+      x +| y
+
+(* A walk of a tree that lets the others run at each node, on a stack as deep
+   as the tree is high. *)
+let rec walk (k : borrowed inout mutable fibre) (d : int{0..16}) : u64 @frame(512)
+  costs stack <= Pia.Coro.Stack.frames (d + 1) (frame walk) +| 2048
+  decreases d
+= Pia.Coro.Stack.frames_mono 1 (d + 1) (frame walk);
+  Pia.Coro.Stack.frames_one (frame walk);
+  if d = 0 then (rest k; 1)
+  else
+    (Pia.Coro.Stack.frames_call d (d + 1) (frame walk);
+     let a = walk k (d - 1) in
+     a +| walk k (d - 1))
+
+let tree = type { high : int{0..16} }
+let room (g : borrowed tree) : usize
+  ensures result = 2560 + (g.high + 1) * 512
+= 2560 + (g.high + 1) * 512
+let apply (g : moved tree) (k : borrowed inout mutable fibre) : u64 @frame(512)
+  costs stack <= room g
+= let h : int{0..16} = g.high in
+  Pia.Coro.Stack.frames_within (h + 1) (frame walk) 512;
+  walk k h
+
+let leaves (k : borrowed inout mutable fibre) (h : int{0..16}) : u64
+= let g : tree = { high = h } in
+  match spawn_deep<u64, tree> g with
+  | Err _ -> 0
+  | Ok a -> join k a
+
+(* The two kinds of task wait for each other. *)
+let two_more (n : int{0..999}) : u32 @suspends
+  ensures result = n + 2
+= wait T.pause; wait T.pause; n + 2
+
+let asks (k : borrowed inout mutable fibre) (n : int{0..900}) : int{0..2000}
+= let x = await k (two_more n) in
+  match T.spawn (two_more (n + 1)) with
+  | Err f -> x + await k f
+  | Ok h -> x + join k h
+
+let asked () : u32 @suspends
+= match spawn (let (k : borrowed inout mutable fibre) : int{0..2000} => asks k 10) with
+  | Err _ -> 0
+  | Ok h -> wait (joined h)
+
+(* One that sleeps leaves the queue until it is woken, and a wake that comes
+   first is not lost. *)
+let rouse (k : borrowed inout mutable fibre) (at : u64) : unit
+  requires at = 0 || held at
+= rest k; rest k; note 1; wake at; note 2
+
+let sleeper = type { at : u64 } where at = 0 || held at
+
+let nap (k : borrowed inout mutable fibre) : u32
+= let g : sleeper = { at = here } in
+  let at = g.at in
+  match spawn (let [g] (k : borrowed inout mutable fibre) : unit => rouse k g.at) with
+  | Err _ -> 0
+  | Ok h -> sleep; rest k; note 3; wake at; sleep; rest k; note 4; join k h; 1
+
+let took (r : result u32 Pia.Mem.Alloc.oom) : u32 = match r with | Ok n -> n | Err _ -> 0
+let took (r : result u64 Pia.Mem.Alloc.oom) : u64 = match r with | Ok n -> n | Err _ -> 0
+
+(* Many at once, each on a stack of its own. *)
+let crowd (k : borrowed inout mutable fibre) : u32
+= let n : mutable u32 = 0 in
+  for i in 0 .. 200 do
+    match spawn (let (k : borrowed inout mutable fibre) : u32 => (rest k; 1)) with
+    | Err _ -> ()
+    | Ok a ->
+      match spawn (let (k : borrowed inout mutable fibre) : u32 => (rest k; rest k; 2)) with
+      | Err _ -> n <- n +| join k a
+      | Ok b -> n <- n +| join k b +| join k a
+  done;
+  n
+
+let check () : i32
+= if took (run (let (k : borrowed inout mutable fibre) : u32 => in_turn k)) <> 30 then 1
+  else if trace <> 312121245 then 2
+  else if took (run (let (k : borrowed inout mutable fibre) : u64 => leaves k 10)) <> 1024 then 3
+  else if T.run asked <> 25 then 4
+  else if (trace <- 0; took (run (let (k : borrowed inout mutable fibre) : u32 => nap k)) <> 1) then 5
+  else if trace <> 1234 && trace <> 1324 then 6
+  else if took (run (let (k : borrowed inout mutable fibre) : u32 => crowd k)) <> 600 then 7
+  else 0
+
+let main () : i32 = check

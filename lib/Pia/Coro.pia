@@ -30,6 +30,8 @@ interface Coroutines = sig
   (** What `yield` returns when the coroutine is being cancelled: the body returns as soon as it can. *)
   let cancelled = type | Cancelled
   let slot = let (t : type) (r : region) => type { at : borrowed(r) mutable [t] } where len at = 1 @sealed
+  (** What a body ends with, which may be unit, in its slot. *)
+  let outcome = let (d : type) => type | End of d
   let words = let (r : region) => type { at : borrowed(r) mutable [u64] } where len at = 24 @sealed
   (** The body's side of a coroutine that yields `y` and is resumed with `v`: what lets it suspend, wherever it is passed. *)
   let yielder = let (y : type) (v : type) => type { sent : slot y program; got : slot v program; w : words program } @linear @sealed
@@ -37,7 +39,7 @@ interface Coroutines = sig
   let coro = let (y : type) (v : type) (d : type) => type {
     sent : slot y program;
     got : slot v program;
-    fin : slot d program;
+    fin : slot (outcome d) program;
     stack : Pia.Mem.Pool.lease u64 program;
     heap : Pia.Mem.Heap.global u64;
     live : bool }
@@ -83,6 +85,23 @@ interface Coroutines = sig
     ensures (match result with | Yielded _ -> g.live | Done _ -> g.live = false)
   (** Ends the coroutine and gives its stack back. One that is suspended runs once more, its `yield` returning `Err Cancelled`, so what its frames hold is dropped, and what it ends with is dropped too. *)
   let cancel : (y : type) -> (v : type) -> (d : type) -> (g : moved coro y v d) -> unit
+  (** For a scheduler that resumes coroutines from a queue of its own, as `Pia.Task.Fibre` does, and knows one by its seat: the address of four words of its block that are the scheduler's. Whether a seat is at `at`, until `ended` takes the coroutine. *)
+  let spec seated : (at : u64) -> bool
+  (** The seat of a coroutine, as its owner and as its body find it. *)
+  let seat_of : (y : type) -> (v : type) -> (d : type) -> (c : borrowed coro y v d) -> u64
+    ensures seated result
+  let own_seat : (y : type) -> (v : type) -> (k : borrowed yielder y v) -> u64
+    ensures seated result
+    costs stack <= 512
+  (** Runs the coroutine at `at` until it gives way or ends, and says whether it ended. *)
+  let turn : (at : u64) -> bool @reenters
+    requires seated at
+  (** Called on the coroutine's own stack, any number of calls deep: goes back to whoever called `turn`, until the next one. *)
+  let give_way : (at : u64) -> unit @reenters
+    requires seated at
+    costs stack <= 1024
+  (** What a coroutine that a `turn` ended has ended with. Its block goes back to the heap. *)
+  let ended : (y : type) -> (v : type) -> (d : type) -> (c : moved coro y v d) -> d
   (** What only this module can make: the functions below are its own, listed because a generic function is exported with its definition, and each takes a key, so no other module calls one. *)
   let key = type { k : u8 } @sealed
   (** The words that a slot for a t takes in the coroutine's block, and the slot itself, at an address in it. *)
@@ -128,8 +147,8 @@ interface Coroutines = sig
     costs stack <= 256
   let sign : (w : borrowed out mutable [u64]) -> (at : u64) -> (size : u64) -> unit
     requires len w = 3
-  let body : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (k : borrowed inout mutable yielder y v) -> (fin : borrowed inout mutable slot d program) -> (g : moved f) -> unit
-  let run : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (k : borrowed inout mutable yielder y v) -> (fin : borrowed inout mutable slot d program) -> (g : moved f) -> unit
+  let body : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (k : borrowed inout mutable yielder y v) -> (fin : borrowed inout mutable slot (outcome d) program) -> (g : moved f) -> unit
+  let run : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (k : borrowed inout mutable yielder y v) -> (fin : borrowed inout mutable slot (outcome d) program) -> (g : moved f) -> unit
   let entry : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (g : moved f) -> (at : u64) -> unit
   let stop : (y : type) -> (v : type) -> (d : type) -> (q : key) -> (g : borrowed inout mutable coro y v d) -> unit
     ensures g.live = false
@@ -145,6 +164,10 @@ let key = type { k : u8 } @sealed
 (* One value on its way between the stacks. *)
 let slot = let (t : type) (r : region) => type { at : borrowed(r) mutable [t] } where len at = 1 @sealed
 
+(* What a body ends with. A slot holds an element, and unit is none, so a
+   body that returns nothing leaves the constructor there. *)
+let outcome = let (d : type) => type | End of d
+
 (* The words of a coroutine: the context of whoever resumed it, its own, and
    at 16 its state: 0 while its body has more to do, 1 once it has ended and
    2 when it is being cancelled. From 17 on is what a debugger finds it by. *)
@@ -155,7 +178,7 @@ let yielder = let (y : type) (v : type) => type { sent : slot y program; got : s
 let coro = let (y : type) (v : type) (d : type) => type {
   sent : slot y program;
   got : slot v program;
-  fin : slot d program;
+  fin : slot (outcome d) program;
   stack : Pia.Mem.Pool.lease u64 program;
   heap : Pia.Mem.Heap.global u64;
   live : bool }
@@ -221,7 +244,7 @@ let resume (y : type) (v : type) (d : type) (g : borrowed(x) inout mutable coro 
   ensures (match result with | Yielded _ -> g.live | Done _ -> g.live = false)
 = let q : key = { k = 0 } in
   put q g.got.at x;
-  if cross q g.stack.slot.[0 .. 24] 0 then (g.live <- false; Done (get q g.fin.at))
+  if cross q g.stack.slot.[0 .. 24] 0 then (g.live <- false; match get q g.fin.at with | End r -> Done r)
   else Yielded (get q g.sent.at)
 
 let lent = let (t : type) => type { at : [t] }
@@ -241,15 +264,15 @@ let next (t : type) (v : type) (d : type) (g : borrowed(x) inout mutable coro (l
   ensures (match result with | Yielded _ -> g.live | Done _ -> g.live = false)
 = let q : key = { k = 0 } in
   put q g.got.at x;
-  if cross q g.stack.slot.[0 .. 24] 0 then (g.live <- false; Done (get q g.fin.at))
+  if cross q g.stack.slot.[0 .. 24] 0 then (g.live <- false; match get q g.fin.at with | End r -> Done r)
   else Yielded (get q g.sent.at)
 
-let body (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key) (k : borrowed inout mutable yielder y v) (fin : borrowed inout mutable slot d program) (g : moved f) : unit
+let body (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key) (k : borrowed inout mutable yielder y v) (fin : borrowed inout mutable slot (outcome d) program) (g : moved f) : unit
 = if read q k.w.at.[16 .. 17] <> 2 then
-    (put q fin.at (apply g k (get q k.got.at));
+    (put q fin.at (End (apply g k (get q k.got.at)));
      put q k.w.at.[16 .. 17] 1)
 
-let run (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key) (k : borrowed inout mutable yielder y v) (fin : borrowed inout mutable slot d program) (g : moved f) : unit
+let run (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key) (k : borrowed inout mutable yielder y v) (fin : borrowed inout mutable slot (outcome d) program) (g : moved f) : unit
 = Pia.Coro.Switch.switch k.w.at.[8 .. 16] k.w.at.[0 .. 8];
   body q k fin g;
   Pia.Coro.Switch.switch k.w.at.[8 .. 16] k.w.at.[0 .. 8]
@@ -264,20 +287,20 @@ let entry (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : ke
   match place<v> q (got_at<y> q at) with
   | Err _ -> assume false
   | Ok b ->
-  match place<d> q (fin_at<y, v> q at) with
+  match place<outcome d> q (fin_at<y, v> q at) with
   | Err _ -> assume false
   | Ok c ->
     let k : mutable yielder y v = { sent = a; got = b; w = { at = ws } } in
-    let fin : mutable slot d program = c in
+    let fin : mutable slot (outcome d) program = c in
     run q k fin g;
     match k with | { _ } -> ()
 
 let stop (y : type) (v : type) (d : type) (q : key) (g : borrowed inout mutable coro y v d) : unit
   ensures g.live = false
 = if g.live then
-    (let ended = cross q g.stack.slot.[0 .. 24] 2 in
+    (let over = cross q g.stack.slot.[0 .. 24] 2 in
      g.live <- false;
-     if ended then (let r = get q g.fin.at in ()))
+     if over then (let r = get q g.fin.at in ()))
 
 let free (y : type) (v : type) (d : type) (q : key) (g : moved coro y v d) : unit
   requires g.live = false
@@ -340,7 +363,7 @@ let fin_at (y : type) (v : type) (q : key) (at : u64) : u64 = got_at<y> q at +| 
 (* The words the slots take together. *)
 let span (y : type) (v : type) (d : type) (q : key) : usize
   ensures result <= 24576
-= wide<y> q + wide<v> q + wide<d> q
+= wide<y> q + wide<v> q + wide<outcome d> q
 
 (* A block of n of t's default heap, and the handle it was taken by. *)
 let ground = let (t : type) => type { heap : Pia.Mem.Heap.global t; stack : Pia.Mem.Pool.lease t program } @linear
@@ -400,7 +423,7 @@ let made (y : type) (v : type) (d : type) (f : type where Body f y v d) (q : key
        match place<v> q (got_at<y> q at) with
        | Err e -> (give_ground q heap s; Err e)
        | Ok b ->
-       match place<d> q (fin_at<y, v> q at) with
+       match place<outcome d> q (fin_at<y, v> q at) with
        | Err e -> (give_ground q heap s; Err e)
        | Ok c ->
          sign s.slot.[17 .. 20] at top;
@@ -425,7 +448,7 @@ let made_deep (y : type) (v : type) (d : type) (f : type where Body f y v d && D
        match place<v> q (got_at<y> q at) with
        | Err e -> (give_ground q heap s; Err e)
        | Ok b ->
-       match place<d> q (fin_at<y, v> q at) with
+       match place<outcome d> q (fin_at<y, v> q at) with
        | Err e -> (give_ground q heap s; Err e)
        | Ok c ->
          sign s.slot.[17 .. 20] at top;
@@ -481,3 +504,34 @@ let on_big_stack (a : type) (b : type) (f : type where Call f a b) (n : int{1638
        Pia.Mem.Cache.give c;
        Pia.Coro.Memory.unmap at n;
        Ok r)
+
+(* A seat is words 20 to 23 of the coroutine's block. *)
+let spec seated (at : u64) : bool @opaque = true
+
+let seat_of (y : type) (v : type) (d : type) (c : borrowed coro y v d) : u64
+= let q : key = { k = 0 } in
+  let at = address q c.stack.slot +| 160 in
+  assume seated at;
+  at
+
+let own_seat (y : type) (v : type) (k : borrowed yielder y v) : u64
+= let q : key = { k = 0 } in
+  let at = address q k.w.at +| 160 in
+  assume seated at;
+  at
+
+let turn (at : u64) : bool
+= let w : mutable [u64] = unsafe view (at -| 160) 24 in
+  let q : key = { k = 0 } in
+  cross q w 0
+
+let give_way (at : u64) : unit
+= let w : mutable [u64] = unsafe view (at -| 160) 24 in
+  Pia.Coro.Switch.switch w.[8 .. 16] w.[0 .. 8]
+
+let ended (y : type) (v : type) (d : type) (c : moved coro y v d) : d
+= let q : key = { k = 0 } in
+  let g : mutable coro y v d = c in
+  g.live <- false;
+  match get q g.fin.at with
+  | End r -> (free q g; r)

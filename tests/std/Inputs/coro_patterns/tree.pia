@@ -1,0 +1,59 @@
+(* A generator over a recursion: the keys of a tree in order, with no state
+   kept but the coroutine's own stack. *)
+module Patterns.Tree : Trees
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { yielder, cancelled, make_deep, resume, yield, cancel }
+import Pia.Coro.Stack.Frames { frames, frames_mono, frames_one, frames_call, frames_within }
+import Pia.Coro.Step.Steps { step }
+
+(* A tree as a buffer of nodes: a child of 0 is no child. *)
+let node = type { key : u64; left : u32; right : u32 }
+
+interface Trees @abi(c) = sig
+  let node = type { key : u64; left : u32; right : u32 }
+  let first_over : (ns : borrowed [node]) -> (root : u32) -> (low : u64) -> u64
+end
+
+let rec walk (ns : borrowed [node]) (k : borrowed inout mutable yielder u64 u8) (i : u32) (d : int{0..64}) : result unit cancelled @frame(512)
+  costs stack <= frames (d + 1) (frame walk) +| 1024
+  decreases d
+= frames_mono 1 (d + 1) (frame walk);
+  frames_one (frame walk);
+  if d > 0 && i > 0 && i < len ns then
+    (frames_call d (d + 1) (frame walk);
+     let n = ns.[i] in
+     walk ns k n.left (d - 1)?;
+     yield k n.key?;
+     walk ns k n.right (d - 1)?;
+     Ok ())
+  else Ok ()
+
+(* The walk of a tree at most `high` high, and the stack that it needs. *)
+let keys = let (r : region) => type { nodes : borrowed(r) [node]; root : u32; high : usize } where high <= 64
+
+let room (r : region) (g : borrowed keys r) : usize
+  ensures result = 1536 + (g.high + 1) * 512
+= 1536 + (g.high + 1) * 512
+
+let apply (r : region) (g : moved keys r) (k : borrowed inout mutable yielder u64 u8) (x : moved u8) : bool @frame(512)
+  costs stack <= room g
+= frames_within (g.high + 1) (frame walk) 512;
+  match walk g.nodes k g.root g.high with | Ok () -> true | Err _ -> false
+
+(* The first key over `low`, or 0. The walk stops there: `cancel` ends it. *)
+let first_over (ns : borrowed [node]) (root : u32) (low : u64) : u64
+= match make_deep { nodes = ns; root = root; high = 32 } with
+  | Err _ -> 0
+  | Ok c ->
+    let g : mutable = c in
+    let found : mutable u64 = 0 in
+    let left : mutable usize = len ns in
+    while g.live && found = 0 && left > 0 decreases left do
+      (match resume g 0 with
+       | Yielded key -> (if key > low then found <- key)
+       | Done _ -> ());
+      left <- left - 1
+    done;
+    cancel g;
+    found

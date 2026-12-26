@@ -2263,6 +2263,10 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
       if (mlir::Type b =
               types.borrowedReference(param.type, annot.kids[1].get()))
         param.type = b;
+    // `(x : moved t)` in a generic's instance at unit is a plain unit.
+    if (types.isUnit(param.type) && types.standsForUnit() &&
+        (param.modifiers == "moved" || param.modifiers == "borrowed"))
+      param.modifiers.clear();
     if (types.isUnit(param.type) && !param.modifiers.empty()) {
       diags.error(p->loc, cat("a parameter of type unit holds nothing, so it "
                               "cannot be '",

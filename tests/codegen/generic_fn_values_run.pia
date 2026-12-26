@@ -1,0 +1,33 @@
+(* Functions as values inside generic functions, run (#1937): what a function
+   reference calls, a lambda, and a copy of a higher-order function say
+   nothing of the generic's type parameters, so each of its instances calls
+   the same one. *)
+let ops = type { go : (at : u64) -> bool requires at < 100 }
+let odd (at : u64) : bool ensures result = (at % 2 = 1) = at % 2 = 1
+let even (at : u64) : bool = at % 2 = 0
+
+let hof (f : u64 -> bool) (at : int{0..50}) : bool = f at
+let low (f : (a : u64) -> bool requires a < 100) (at : int{0..50}) : bool = f at
+let passed_on (f : u64 -> bool) (at : int{0..50}) : bool = hof f at
+
+let field (t : type) (x : t) (at : int{0..50}) : bool = let o : ops = { go = odd } in o.go at
+let rebound (t : type) (x : t) (at : int{0..50}) : bool
+= let h : mutable ((a : u64) -> bool) requires a < 100 = odd in
+  h <- even;
+  h at
+let bound (t : type) (x : t) (at : int{0..50}) : bool
+= let h : (a : u64) -> bool requires a < 100 = odd in h at
+let named (t : type) (x : t) (at : int{0..50}) : bool = low odd at && hof odd at && passed_on odd at
+let lambda (t : type) (x : t) (at : int{0..50}) : bool
+= hof (let (a : u64) : bool => a % 2 = 1) at && low (let (a : u64) : bool => a % 2 = 1) at
+let closure (t : type) (x : t) (n : u64) (at : int{0..50}) : bool
+= hof (let [n] (a : u64) : bool => a = n) at && low (let [n] (a : u64) : bool => a = n) at
+
+let all_of (t : type) (x : t) : bool
+= field x 3 && rebound x 4 && bound x 5 && named x 7 && lambda x 9 && closure x 11 11
+  && (field x 4 || rebound x 3 || bound x 6 || named x 8 || lambda x 10 || closure x 11 12) = false
+
+let main () : i32
+= let a : u8 = 0 in
+  let b : u64 = 0 in
+  if all_of a && all_of b then 0 else 1

@@ -1,0 +1,38 @@
+(* A generator that lends one buffer again and again, where one that yielded
+   the rows themselves would copy each. *)
+module Patterns.Rows : Brightest
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { yielder, lent, make, next, lend, cancel }
+import Pia.Coro.Step.Steps { step }
+
+interface Brightest @abi(c) = sig
+  let brightest : (rows : u32) -> u8
+end
+
+(* Fills one row at a time in its own buffer, and lends it. *)
+let brightest (rows : u32) : u8
+= let paint = let [rows] (k : borrowed inout mutable yielder (lent u8) u8) (x : moved u8) : u32 =>
+    (let row : mutable [u8; 64] = zeros in
+     let y : mutable u32 = 0 in
+     let over : mutable bool = false in
+     while y < rows && over = false decreases rows - y do
+       for i in 0 .. 64 do row.[i] <- (y + i) % 251 done;
+       (match lend k row with | Ok _ -> () | Err _ -> over <- true);
+       y <- y + 1
+     done;
+     y) in
+  match make paint with
+  | Err _ -> 0
+  | Ok c ->
+    let g : mutable = c in
+    let most : mutable u8 = 0 in
+    let left : mutable u32 = rows in
+    while g.live && left > 0 decreases left do
+      (match next g 0 with
+       | Yielded row -> for i in 0 .. len row.at do (if row.at.[i] > most then most <- row.at.[i]) done
+       | Done _ -> ());
+      left <- left - 1
+    done;
+    cancel g;
+    most
