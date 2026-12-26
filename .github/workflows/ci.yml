@@ -753,6 +753,8 @@ jobs:
           # and reads only the Ubuntu archive (tools/ci/install_gdb.sh).
           tools/ci/install_gdb.sh ~/.cache/pia-gdb-debs
           echo "running tests/debug/debugger_test.sh"
+          # As the Build step does: the runner's Android SDK is gone.
+          unset ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME
           bazel build --config=ci //tests/debug:fibres //tests/debug:nested
           tests/debug/debugger_test.sh bazel-bin/tools/piac/piac \
             bazel-bin/src/runtime/async/libmlir_async_runtime.so \
