@@ -34,8 +34,8 @@ let bump = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t] }
   (** A buffer of `n` fresh elements from `m`'s region, or OutOfMemory. *)
   let alloc : (t : type) -> (r : region) -> (m : inout mutable bump t r) -> (n : usize) -> result (borrowed(r) out mutable [t]) oom
     ensures (match result with
-             | Ok b -> len b = n && len m.mem = old (len m.mem) - n
-             | Err _ -> old (len m.mem) < n && len m.mem = old (len m.mem))
+             | Ok b -> len b = n && len m.mem + n = old (len m.mem)
+             | Err _ -> len m.mem = old (len m.mem) && len m.mem < n)
 end
 
 let oom = type | OutOfMemory
