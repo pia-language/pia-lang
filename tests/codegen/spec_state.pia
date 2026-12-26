@@ -30,6 +30,7 @@ interface Tracked @abi(c) = sig
   let mark_owned : (xs : inout [owned]) -> unit
   let counted = type { n : u8; spec seen : [u8; 16] }
   let count_from : (z : int{0..15}) -> counted
+  let tally_up : (xs : [u8]) -> usize
 end
 
 let blk = int{0..63}
@@ -169,3 +170,30 @@ let noted (a : u16) (spec h : bool) : u16
   log.[1] <- a;
   let b = note (if h then log.[0] else 0) h a in
   note (pick log 1) h b
+
+(* A spec local that is a machine integer, carried through a loop and
+   assigned in it, and one that holds what a counter has spent (#1981):
+   both are erased, so C sees only the count.
+*)
+let step (x : u8) : u8
+  costs calls <= 0
+= x
+
+let tally_up (xs : [u8]) : usize
+  ensures result = len xs
+  costs calls <= 2 * len xs
+= let spec n : mutable usize = 0 in
+  let i : mutable usize = 0 in
+  while i < len xs
+    invariant i <= len xs && n = i
+    invariant spent calls <= 2 * i
+    decreases len xs - i
+  do
+    let spec s0 : usize = spent calls in
+    let _ = step xs.[i] in
+    assert (spent calls <= s0 + 1);
+    n <- n + 1;
+    i <- i + 1
+  done;
+  assert (n = len xs);
+  i

@@ -69,7 +69,7 @@ let lower_bound (xs : [t]) (v : t) : usize
 
 (Step 1, 2026-11-24: the count is encoded as a `usize` that saturates at 2^64 - 1, not an `int`, because Z3 relates an `int` to machine integers through `bv2int` and timed out on the simplest loop invariants; see [verifier.md](../verifier.md#cost-bounds).)
 
-`spent c` can appear in loop invariants, `assert`s and lemma calls. It cannot appear in code, in `requires` or in `ensures`, and codegen erases it like any spec value. Encoded, it is a spec `int` local per counter, which IRGen threads through loops, branches and error handlers like a mutable local ([ADR 0028](0028-error-propagation-and-cleanup.md)'s `?` returns are returns, so each has the goal).
+`spent c` can appear in loop invariants, `assert`s and lemma calls, and in a spec local's value ([amendment 2026-12-26](#amendment-2026-12-26-a-spec-local-may-hold-spent-c)). It cannot appear in code, in `requires` or in `ensures`, and codegen erases it like any spec value. Encoded, it is a spec `int` local per counter, which IRGen threads through loops, branches and error handlers like a mutable local ([ADR 0028](0028-error-propagation-and-cleanup.md)'s `?` returns are returns, so each has the goal).
 
 ### 4. Recursion
 
@@ -188,3 +188,29 @@ end
 - **Migration.** Rule `eq-weight` adds `let weight (a : T) : usize = 0` for each concrete type with no weight. Where that is too small, the instance's proof says so, so a wrong weight never proves.
 
 **The maps' bounds** count entries, not slots, and reason through two opaque spec functions with step lemmas, so no goal multiplies two variables. `scan n w` is n·(1 + w). `heft` is the sum of 1 + `weight` over the stored keys. A prototype of a generic search over such a concept proves in 1.9 s with `scan`, where writing the product straight into the invariant did not finish in five minutes. A rehash compares no keys (PR #1194), so it costs `heft`, not n². The maps' bounds land in later PRs. The B+ tree's come once its surface is done, through `Ord`'s `less`, which will take the same weight.
+
+## Amendment 2026-12-26: a spec local may hold `spent c`
+
+Dean chose this on 2026-12-26 for [#1981](https://github.com/pia-language/pia-lang/issues/1981), to finish BtreeNodes' bounds ([#1576](https://github.com/pia-language/pia-lang/issues/1576)) in the release being cut.
+
+**Context.** Section 3 lets `spent c` appear in loop invariants, `assert`s and lemma calls. A loop step that makes a call can then state its charge only before the call or after it, never from where the step began. A step lemma called before the call bounds a charge it cannot see yet, so it must be stated over the callee's whole bound; a lemma called after it knows the new count but not the old one. In BtreeNodes' `seek`, the lemma before the call left Z3 to relate the two counts through the loop's invariant, and that one goal cost 3.4M of the file's 17.1M. Holding the old count in a spec local needs that local to be a `usize`, the counter's type (step 1's note above), and ADR 0058 allowed only fixed arrays, `int`, `real` and sorts there. An `int` local holding `int (spent calls)` works for an `assert`, but its lemma mixes `int` and `usize` terms, and `seek`'s step goal gave up.
+
+**Decision.**
+
+- **A spec local may be a machine integer**, as in `let spec s0 : usize = spent calls`, as well as a fixed array, `int`, `real` or a sort. It may be `mutable` and assigned, `n <- n + 1`, and the value it is given or assigned is specification, as a spec array's elements are. Its arithmetic still raises its overflow goals, since the value is a machine integer.
+- **That value may read `spent c`.** A spec local's initial and assigned values join the places of section 3 where `spent c` may appear, for a counter the function bounds.
+- **Code still may not read it** (ADR 0058): only contracts, loop invariants, asserts, lemma calls and spec parameters do, so codegen erases it with the rest of the spec state.
+
+A step is then written with the old count kept and one lemma after the call, whose arguments are the count before and after:
+
+```
+do
+  let spec s0 : usize = spent calls in
+  let c = child p at x in
+  seek_call 2 s0 (spent calls) (h0 - h) w;
+  ...
+```
+
+**Checklist.** The default is unchanged: nothing is relaxed, and every goal a spec local raises is proved. Nothing is deferred. No public API changes: spec locals are local. No benchmark is involved.
+
+**Consequences.** BtreeNodes goes from 17.1M to 14.1M (459 goals to 462), `seek`'s step goal from 3.4M to under 0.1M. `tests/verify/spec_local_spent.pia` proves a step lemma over a kept count and a spec `usize` assigned in a loop, and shows an assert that claims less than the step spent fail; `tests/codegen/spec_state.pia` runs both from C. A spec local of a record, tuple or other type is still an error.

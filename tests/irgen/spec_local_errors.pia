@@ -36,11 +36,17 @@ let code_buffer (v : u8) : unit
 = let buf : mutable [u8; 4] = zeros in
   note buf v
 
-(* CHECK: spec_local_errors.pia:[[@LINE+3]]:16: error: a spec local is a fixed array, as in 'let spec n : mutable [u8; 4096] = zeros', for now; a spec number is an 'int' (ADR 0058)
+(* CHECK: spec_local_errors.pia:[[@LINE+3]]:16: error: a spec local is a number or a fixed array, as in 'let spec n : mutable [u8; 4096] = zeros', for now (ADR 0058)
+*)
+let pair (x : u8) : u8
+= let spec n : mutable (u8, u8) = (0, 0) in
+  x
+
+(* CHECK: spec_local_errors.pia:[[@LINE+4]]:3: error: 'n' is spec state, which code may write but not read: only contracts, loop invariants, asserts, lemma calls and spec parameters may read it, so that codegen can erase it (ADR 0058)
 *)
 let scalar (x : u8) : u8
-= let spec n : mutable u8 = 0 in
-  x
+= let spec n : mutable u8 = x in
+  n
 
 (* CHECK: spec_local_errors.pia:[[@LINE+3]]:3: error: 'let spec' makes spec state in code; in a contract, spec function or lemma everything is already spec, so drop 'spec'
 *)
