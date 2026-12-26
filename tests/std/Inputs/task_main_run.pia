@@ -1,0 +1,19 @@
+(* A `main` that waits is run as a task (#78): it is the first one, takes the
+   program's arguments, and module state is set up before it starts. *)
+import Pia.Task.Tasks { pause, run, spawn, join }
+
+let hits : mutable u32 = 0
+
+let two (n : u8) : u8 @suspends
+  ensures result = n
+= hits <- hits +| 1; wait pause; n
+
+let main (args : [[u8]]) : i32 @suspends
+= let a = match spawn (two 3) with
+          | Err f -> run f
+          | Ok h -> wait (join h) in
+  let b = wait (two 4) in
+  if a <> 3 || b <> 4 then 1
+  else if hits <> 2 then 2
+  else if len args <> 1 then 3
+  else 0

@@ -1,0 +1,65 @@
+(* Cancelling tasks (#78, ADR 0027): a token that says "stop".
+
+   Cancelling is a request, not a kill: a task that was given the token looks
+   at it when it can stop, and returns `Err Cancelled`, so `?` runs its
+   `defer`s and drops and what it owns is given back. Any number of tasks may
+   borrow one token, on any thread, since what it holds is an atomic cell, and
+   it cannot be dropped while one of them still does.
+
+   Trusted for this: the token's memory is its own from `make` to `drop`. *)
+module Pia.Task.Cancel @trusted : Cancels
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+import Pia.Task.Tasks { pause }
+
+interface Cancels = sig
+  (** What a task that was told to stop fails with. *)
+  let cancelled = type | Cancelled @sendable @shareable
+  (** A token, which starts uncancelled and stays cancelled once it is. *)
+  let token = type { l : Pia.Mem.Pool.lease u32 program } where len l.slot = 1 && l.owner = Pia.Mem.Cache.home @sealed @sendable @shareable
+  (** A new token, in memory of its own. *)
+  let make : () -> result token Pia.Mem.Alloc.oom
+  (** Tells every task that looks at `t` to stop. What the caller wrote before
+      is there for a task that sees it. *)
+  let cancel : (t : borrowed token) -> unit
+  (** Whether `t` was cancelled. *)
+  let is_cancelled : (t : borrowed token) -> bool
+  (** Fails if `t` was cancelled, for `?`. *)
+  let check : (t : borrowed token) -> result unit cancelled
+  (** `pause`, and then `check`: a long task's place to stop. *)
+  let pause_or : (t : borrowed token) -> result unit cancelled @suspends
+    ensures true
+  (** Gives the token's memory back: what happens to one at the end of its
+      scope. *)
+  let drop : (t : moved token) -> unit
+end
+
+let cancelled = type | Cancelled @sendable @shareable
+
+let token = type { l : Pia.Mem.Pool.lease u32 program } where len l.slot = 1 && l.owner = Pia.Mem.Cache.home @sealed @sendable @shareable
+
+(* The slot is only ever reached as an atomic cell, so no plain read or write
+   of it can race with a task that looks at the token. *)
+let make () : result token Pia.Mem.Alloc.oom
+= match Pia.Mem.Cache.take<u32> with
+  | Err e -> Err e
+  | Ok l ->
+    (let on : [atomic u32] = cast l.slot in atomic_store relaxed on.[0] 0);
+    Ok { l = l }
+
+let cancel (t : borrowed token) : unit
+= let on : [atomic u32] = cast t.l.slot in atomic_store release on.[0] 1
+
+let is_cancelled (t : borrowed token) : bool
+= let on : [atomic u32] = cast t.l.slot in atomic_load acquire on.[0] <> 0
+
+let check (t : borrowed token) : result unit cancelled
+= if is_cancelled t then Err Cancelled else Ok ()
+
+let pause_or (t : borrowed token) : result unit cancelled @suspends
+  ensures true
+= wait pause;
+  check t
+
+let drop (t : moved token) : unit
+= match t with | { l } -> Pia.Mem.Cache.give l

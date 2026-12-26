@@ -477,6 +477,27 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Inputs/task_cancel_run.pia: a token that stops the tasks that look at it
+# (#78).
+pia_binary(
+    name = "task_cancel_run",
+    src = "Inputs/task_cancel_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Task:cancel",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+sh_test(
+    name = "task_cancel_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_cancel_run)"],
+    data = [":task_cancel_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # The one trusted step of task_spawn_run: the address of its running task.
 pia_library(
     name = "task_self",
@@ -503,6 +524,41 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :task_spawn_run)"],
     data = [":task_spawn_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_main_run.pia: a `main` that waits (#78).
+pia_binary(
+    name = "task_main_run",
+    src = "Inputs/task_main_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:task"],
+)
+
+sh_test(
+    name = "task_main_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_main_run)"],
+    data = [":task_main_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_owned_run.pia: tasks that own what they are given (#78).
+pia_binary(
+    name = "task_owned_run",
+    src = "Inputs/task_owned_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:box",
+    ],
+)
+
+sh_test(
+    name = "task_owned_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_owned_run)"],
+    data = [":task_owned_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

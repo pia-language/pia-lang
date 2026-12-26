@@ -1,0 +1,105 @@
+(* Tasks that own what they are given (#78): it is dropped or consumed once,
+   by the task, on every way to its end. tests/std/task_owned_run_test runs
+   it. *)
+import Pia.Task.Tasks { pause, run, spawn, join, task }
+import Pia.Mem.Box.Boxes { box, make, get, ok, full }
+
+let made : mutable u32 = 0
+let gone : mutable u32 = 0
+
+let ticket = type { id : u32 } @linear
+let tear (t : moved ticket) : u32
+  ensures result = t.id
+= let { id } = t in gone <- gone +| 1; id
+let give (n : u32) : ticket
+  ensures result.id = n
+= made <- made +| 1; { id = n }
+
+(* A linear value, consumed after a stop. *)
+let hold (t : moved ticket) (k : u32) : u32 @suspends
+  requires t.id < 100 && k < 100
+  ensures result = t.id + k
+= wait pause; let n = tear t in wait pause; n + k
+
+(* One path consumes it before the first stop, the other after it. *)
+let either (t : moved ticket) (early : bool) : u32 @suspends
+  requires t.id < 100
+  ensures result = t.id
+= if early then (let n = tear t in wait pause; n)
+  else (wait pause; tear t)
+
+(* A box is dropped at the end of the task that owns it. *)
+let boxed (b : moved box u32) : u32 @suspends
+  requires ok b && full b
+  ensures result = get b
+= wait pause; let v = get b in wait pause; v
+
+(* It is never touched, and goes all the same. *)
+let unread (b : moved box u32) (n : u32) : u32 @suspends
+  requires ok b && full b
+  ensures result = n
+= wait pause; n
+
+(* A handle is another task's to join. *)
+let ended (h : moved task hold'frame u32) : u32 @suspends
+= wait pause; wait (join h)
+
+let handed () : u32 @suspends
+= match spawn (hold (give 40) 2) with
+  | Err f -> run f
+  | Ok h ->
+    (match spawn (ended h) with
+     | Err f -> run f
+     | Ok g -> wait (join g))
+
+(* What a task returns is owned by who takes its outcome. *)
+let pass (t : moved ticket) : ticket @suspends
+  ensures result.id = t.id
+= wait pause; t
+
+let passed (n : u32) : u32 @suspends
+  requires n < 100
+  ensures result = 3 * n
+= let a = tear (wait (pass { id = n })) in
+  match spawn (pass { id = n }) with
+  | Err f -> a + tear (run f) + n
+  | Ok h -> let b = tear (wait (join h)) in a + b + n
+
+(* So is one with a drop, which then runs once. *)
+let coin = type { worth : u32 }
+let spent : mutable u32 = 0
+let drop (c : moved mutable coin) : unit = spent <- spent +| c.worth
+let hand (c : moved coin) : coin @suspends
+  ensures result.worth = c.worth
+= wait pause; c
+
+let coins (n : u32) : u32
+  ensures result = n
+= let c = run (hand { worth = n }) in c.worth
+
+let boxes (n : u32) : u32
+  requires n < 1000
+= match make<u32> n with
+  | Err _ -> 0
+  | Ok b ->
+    let x = run (boxed b) in
+    (match make<u32> 5 with
+     | Err _ -> 0
+     | Ok c -> x + run (unread c 1))
+
+let main () : i32
+= let a = run (hold (give 7) 2) in
+  let b = run (either (give 3) true) in
+  let c = run (either (give 4) false) in
+  let d = run handed in
+  let e = boxes 8 in
+  (* Each box's slot is given back, or this would run out of memory. *)
+  let sum : mutable u32 = 0 in
+  for i in 0 .. 100'000 do sum <- sum +| boxes 1 done;
+  let f = run (passed 5) in
+  let g = coins 6 in
+  if a <> 9 then 1 else if b <> 3 then 2 else if c <> 4 then 3
+  else if d <> 42 then 4 else if e <> 9 then 5
+  else if made <> 4 || gone <> 6 then 6
+  else if sum <> 200'000 then 7 else if f <> 15 then 8
+  else if g <> 6 || spent <> 6 then 9 else 0

@@ -4,6 +4,7 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "Cancel.pia",
     "Fibre.pia",
     "Queue.pia",
 ])
@@ -15,6 +16,21 @@ pia_library(
     name = "queue",
     src = "Queue.pia",
     target_compatible_with = PIA_TARGETS,
+)
+
+# Pia.Task.Cancel (#78): the token that asks tasks to stop.
+# tests/std:task_cancel_run_test runs it.
+pia_library(
+    name = "cancel",
+    src = "Cancel.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+        ":queue",
+    ],
 )
 
 # Pia.Task.Fibre (#986, ADR 0119): green threads, coroutines of Pia.Coro that

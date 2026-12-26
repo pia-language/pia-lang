@@ -673,6 +673,15 @@ std::optional<std::string> Gen::generatorOf(const Node &item) {
   return std::nullopt;
 }
 
+// The function an argument is moved to, as written: what makes a task goes
+// by the name of the function the task runs.
+std::string Gen::movedTo(const sema::FuncSig &sig) {
+  if (sig.item && hasFlag(*sig.item, "task_start"))
+    if (std::optional<std::string> f = generatorOf(*sig.item))
+      return *f;
+  return sig.name;
+}
+
 std::string Gen::usesState(llvm::StringRef name, llvm::StringRef state) {
   return cat("the generator '", name.str(), "' reads module state, '",
              state.str(),
@@ -704,6 +713,14 @@ R Gen::genGeneratorOp(const Node &body, const Node &item,
       return std::nullopt;
     runs = inst->name;
   }
+  // Its name may have overloads that do not suspend, as a program's own
+  // `ended` has the concept `Task`'s.
+  if (task && sig.typeArgs.empty())
+    for (const sema::FuncSig *s : overloadSet(runs))
+      if (hasFlag(*s->item, kSuspends)) {
+        runs = s->name;
+        break;
+      }
   if (stepsTask(item)) {
     noteReenters();
     if (options_.collect && !costSymbol_.empty()) {

@@ -949,6 +949,14 @@ private:
 
   bool refined(Type t);
 
+  // The refined records an instance's type arguments are or hold in their
+  // fields. What they say holds of any value of the type parameter, which a
+  // generic's body only passes on, so its proof covers it.
+  std::set<const void *> argRecords_;
+  void noteArgRecords(Type t);
+
+  void markArgCalls(mlir::Operation *before);
+
   std::pair<Value, Type> shapeConstant(Location l,
                                        llvm::ArrayRef<llvm::APInt> extents);
 
@@ -1215,6 +1223,10 @@ private:
                                      const char *which = "");
 
   static bool refinedCell(AtomicType cell);
+
+  bool isMeasure(const TV &m, const Node &n);
+
+  R genPlace(const Node &n);
 
   std::optional<std::pair<Value, AtomicType>> genCell(const Node &n,
                                                       const std::string &op);
@@ -2523,6 +2535,8 @@ private:
                     const sema::FuncSig &sig, Block *entry);
 
   static std::optional<std::string> generatorOf(const Node &item);
+
+  static std::string movedTo(const sema::FuncSig &sig);
 
   static std::string usesState(llvm::StringRef name, llvm::StringRef state);
 

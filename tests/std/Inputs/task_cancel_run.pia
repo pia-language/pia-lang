@@ -1,0 +1,46 @@
+(* A token that cancels tasks (#78): each looks at it when it can stop, and
+   what it owns is given back on the way out. *)
+import Pia.Task.Tasks { run, spawn, join, pause, task }
+import Pia.Task.Cancel.Cancels { token, cancelled, make, cancel, is_cancelled, check, pause_or }
+
+(* Counts to `n`, one step a turn, unless it is told to stop first. *)
+let count (stop : borrowed token) (n : u32) : result u32 cancelled @suspends
+  ensures (match result with | Ok k -> k = n | Err _ -> true)
+= let i : mutable u32 = 0 in
+  let on : mutable bool = true in
+  while on && i < n
+    invariant i <= n
+    decreases (if on then n - i + 1 else 0)
+  do
+    match wait (pause_or stop) with
+    | Ok -> i <- i + 1
+    | Err _ -> on <- false
+  done;
+  if on then Ok i else Err Cancelled
+
+(* Two tasks look at one token. The short one ends before it is cancelled and
+   the long one does not. *)
+let race (stop : borrowed token) : u32 @suspends
+= match spawn (count stop 2) with
+  | Err f -> (let _ = run f in 90)
+  | Ok short ->
+    match spawn (count stop 1000000) with
+    | Err f -> (match wait (join short) with | _ -> (let _ = run f in 91))
+    | Ok long ->
+      let a = wait (join short) in
+      cancel stop;
+      let b = wait (join long) in
+      match a with
+      | Err _ -> 92
+      | Ok k -> match b with | Ok _ -> 93 | Err _ -> k
+
+let main () : i32
+= match make () with
+  | Err _ -> 1
+  | Ok stop ->
+    if is_cancelled stop then 2
+    else if run (race stop) <> 2 then 3
+    else if is_cancelled stop = false then 4
+    else (match check stop with
+      | Ok -> 5
+      | Err _ -> (match run (count stop 3) with | Ok _ -> 6 | Err _ -> 0))

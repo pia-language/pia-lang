@@ -14,6 +14,9 @@ namespace pia::irgen {
 // over a frame. A walk calls each as `#more`, past any local of the name.
 inline constexpr const char *kFrameFunction = "generator_frame";
 
+// Set on the modifiers of a frame's field that holds what the task owns.
+inline constexpr const char *kOwnedField = "owned";
+
 // The local of f'body that counts what it has yielded.
 inline constexpr const char *kYieldedLength = "yielded'len";
 

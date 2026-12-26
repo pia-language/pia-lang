@@ -1,0 +1,22 @@
+(* A @trusted module may cast memory to atomic cells, but only to cells whose
+   every bit pattern is a value.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+module Casts @trusted
+
+let whole (d : inout [u32]) : u32
+  requires len d = 1
+= let c : [atomic u32] = cast d in atomic_load acquire c.[0]
+
+let flag (d : inout [u8]) : bool
+  requires len d = 1
+= let c : [atomic bool] = cast d in atomic_load acquire c.[0]
+
+let ranged (d : inout [u8]) : int{0..9}
+  requires len d = 1
+= let c : [atomic int{0..9}] = cast d in atomic_load acquire c.[0]
+
+(*
+// CHECK: atomic_cast_errors.pia:13:27: error: a cast cannot make [atomic bool], since not every bit pattern is a value of bool; use cells of a plain integer type
+// CHECK: atomic_cast_errors.pia:17:32: error: a cast cannot make [atomic int{0..9}], since not every bit pattern is a value of int{0..9}; use cells of a plain integer type
+*)

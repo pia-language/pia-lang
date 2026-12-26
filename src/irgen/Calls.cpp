@@ -1912,6 +1912,9 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
     R a = early && i < early->size() && (*early)[i] ? (*early)[i]
           : types_.borrowedArrow(sig.params[i].type)
               ? genBorrowedArgument(*args[i], sig, i)
+          : mlir::isa<AtomicType>(sig.params[i].type) &&
+                  !sema::hasModifier(sig.params[i].modifiers, "moved")
+              ? genPlace(*args[i])
               : genArgument(*args[i], sig.params[i], sig.params[i].type);
     if (specArg)
       contract_ = false;

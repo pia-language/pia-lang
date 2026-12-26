@@ -36,3 +36,12 @@ let there (p : borrowed pin) : u32 @suspends
 = match spawn (hold p) with
   | Ok h -> wait (join h)
   | Err f -> run f
+
+(* What it is given to keep has to be `Sendable`, which a permit is not. *)
+let keep (p : moved permit) : permit @suspends = wait pause; p
+(* CHECK: error: keep'frame does not meet Sendable: a value of 'Pia.Mem.Heap.permit' stays with the task that made it, since its module does not mark the type @sendable
+*)
+let give (p : moved permit) : u32 @suspends
+= match spawn (keep p) with
+  | Ok h -> (match wait (join h) with | _ -> 1)
+  | Err f -> 2

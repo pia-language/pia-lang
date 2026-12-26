@@ -31,6 +31,13 @@ inline constexpr const char *kSuspends = "suspends";
 // whose interface does not say `@suspends`.
 void expandWaits(syntax::Node &program, syntax::Diagnostics &diags);
 
+// A `main` that waits is run as a task: its code becomes `main'waits`, and
+// `main` is `Pia.Task.run (main'waits)`, with the same contract. It must come
+// before module state is given its buffers, since `main` is what the launch
+// enters. Without `Pia.Task` in the program nothing changes, and expandWaits
+// reports the `main`.
+void runMain(syntax::Node &program);
+
 // Whether any function of `program` says `@suspends`. Without one, nothing in
 // it suspends.
 bool mentionsSuspends(const syntax::Node &program);

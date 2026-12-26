@@ -1,0 +1,33 @@
+(* What a buffer of atomic cells refuses (ADR 0052): each of these would read
+   or write a cell plainly, beside another task that changes it.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let copy (c : borrowed [atomic u32]) : u32
+  requires len c = 1
+= let x = c.[0] in 1
+
+let said (c : borrowed [atomic u32]) : u32
+  requires len c = 1
+  ensures result = c.[0]
+= atomic_load acquire c.[0]
+
+let plain (d : borrowed [u32]) : u32
+  requires len d = 1
+= atomic_load acquire d.[0]
+
+(* A view of the same memory that reads it plainly. *)
+let peek (c : borrowed [atomic u32]) : u32
+  requires len c = 1
+= let d : [u32] = cast c in d.[0]
+
+let share (d : inout [u32]) : u32
+  requires len d = 1
+= let c : [atomic u32] = cast d in atomic_load acquire c.[0]
+
+(*
+// CHECK: atomic_buffer_errors.pia:7:11: error: an atomic cell of a buffer is read and written by the atomic operations, as in 'atomic_load acquire c.[i]' (ADR 0052)
+// CHECK: atomic_buffer_errors.pia:11:20: error: an atomic cell of a buffer is read and written by the atomic operations, as in 'atomic_load acquire c.[i]' (ADR 0052)
+// CHECK: atomic_buffer_errors.pia:16:23: error: only a buffer of atomic cells, such as '[atomic u64]', has a cell to name here, found [u32]
+// CHECK: atomic_buffer_errors.pia:21:19: error: a cast from [atomic u32] to [u32] can make a data race, since atomic cells may be shared and written while the other view is read, so it is for a @trusted module
+// CHECK: atomic_buffer_errors.pia:25:26: error: a cast from [u32] to [atomic u32] can make a data race, since atomic cells may be shared and written while the other view is read, so it is for a @trusted module
+*)

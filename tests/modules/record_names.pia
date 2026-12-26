@@ -1,0 +1,19 @@
+(* A record of the program with the field names of a library's is not what the
+   library's own literals mean (#1933).
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/Inputs/keeper.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Keeper.Keeps { wrap }
+
+let mine = type { it : [u16]; at : u32 }
+
+let one (x : u8) : u32
+  ensures result = 1
+= let k = wrap x in k.at
+
+let own (xs : [u16]) : u32 =
+  let m = { it = xs; at = 3 } in m.at
+
+(* CHECK-NOT: error
+   CHECK: 0 failed
+*)

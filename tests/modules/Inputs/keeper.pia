@@ -1,0 +1,33 @@
+(* A generic that keeps a value through a loop, and a constant and a record
+   that programs may name or happen to spell (#1933, #1934). *)
+module Keeper : Keeps
+
+interface Keeps = sig
+  let spec home : u32
+  let kept = let (t : type) => type { it : t; at : u32 }
+  let keep : (t : type) -> (x : t) -> (n : u32) -> t
+    ensures result = x
+  let next : (t : type) -> (k : kept t) -> kept t
+    ensures result.at = 1
+  let next : (k : u32) -> u32
+  let wrap : (t : type) -> (x : t) -> kept t
+    ensures result.at = 1
+end
+
+let spec home : u32 = 7
+let kept = let (t : type) => type { it : t; at : u32 }
+
+let keep (t : type) (x : t) (n : u32) : t
+  ensures result = x
+= let y : mutable t = x in
+  for i in 0 .. n invariant y = x do y <- x done;
+  y
+
+let next (t : type) (k : kept t) : kept t
+  ensures result.at = 1
+= { it = k.it; at = 1 }
+let next (k : u32) : u32 = k
+
+let wrap (t : type) (x : t) : kept t
+  ensures result.at = 1
+= next { it = x; at = 0 }

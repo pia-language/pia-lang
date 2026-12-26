@@ -1107,7 +1107,9 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
     lengths[v.getResult()] = in[1];
     // A foreign `@length(n)` result: `n` elements, or none when C failed.
     // So is `cast b` (pia.align): bytes not aligned for its elements.
-    if (v->hasAttr("pia.may_fail") || v->hasAttr("pia.align")) {
+    // A cast from elements at least as large is always aligned.
+    if (v->hasAttr("pia.may_fail") ||
+        (v->hasAttr("pia.align") && !v->hasAttr("pia.aligned"))) {
       Value got = declare(bvType(), "", false);
       assertTerm(orOf(eq(got, in[1]), eq(got, bv(0))));
       lengths[v.getResult()] = got;

@@ -1,0 +1,14 @@
+(* A generic that copies elements refuses atomic cells where it does.
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let swap (t : type) (c : inout [t]) : unit
+  requires len c = 2
+= let x = c.[0] in c.[0] <- c.[1]; c.[1] <- x
+
+let through (c : inout [atomic u32]) : unit
+  requires len c = 2
+= swap c
+
+(*
+// CHECK: atomic_buffer_generic.pia:6:11: error: an atomic cell of a buffer is read and written by the atomic operations, as in 'atomic_load acquire c.[i]' (ADR 0052)
+*)

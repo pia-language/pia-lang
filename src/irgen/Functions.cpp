@@ -9,6 +9,10 @@ void Gen::genFunction(const std::string &name) {
   if (it == sigs_.end() || it->second.isGeneric())
     return;
   sema::FuncSig &sig = it->second;
+  struct ArgScope {
+    std::set<const void *> &records, saved;
+    ~ArgScope() { records = std::move(saved); }
+  } argScope{argRecords_, std::exchange(argRecords_, {})};
   // A lambda lifted from a cost clause reads `cost of` on its counter.
   std::string savedCounter = costCounter_;
   if (auto c = lambdaCounter_.find(name); c != lambdaCounter_.end())
@@ -114,6 +118,8 @@ void Gen::genFunction(const std::string &name) {
   // generic function that calls a generic lemma is still an instance of
   // its own proof at each instance.
   if (!sig.typeArgs.empty() && !checking_) {
+    for (auto &[n, t] : sig.typeArgs)
+      noteArgRecords(t);
     bool concrete = true;
     for (auto &[n, t] : sig.typeArgs)
       concrete &= !standIns_.contains(t);
@@ -703,7 +709,7 @@ void Gen::genFunction(const std::string &name) {
       create<contract::RequiresOp>(loc(*c), p->value);
     } else if (c->kind == NodeKind::Decreases) {
       R m = genContractExpr(*c->kids[0], Type());
-      if (!m)
+      if (!m || !isMeasure(*m, *c->kids[0]))
         return;
       create<contract::DecreasesOp>(loc(*c), m->value);
     } else if (c->kind == NodeKind::Reveal) {
@@ -1016,8 +1022,10 @@ void Gen::genFunction(const std::string &name) {
     return;
   }
   // A generator's frame keeps what it yielded last, and each walk reads
-  // it from there, so it is no one's to move or to drop.
-  if (!isSpec && hasFlag(item, irgen::kFrameFunction) && sig.result &&
+  // it from there, so it is no one's to move or to drop. A task ends once,
+  // and gives what it returned to who takes the outcome.
+  if (!isSpec && hasFlag(item, irgen::kFrameFunction) &&
+      !hasFlag(item, "task_outcome") && sig.result &&
       (isLinear(sig.result) || hasDrop(sig.result))) {
     fail(item, cat("a generator cannot yield '", typeName(sig.result),
                    "', which has one owner: its frame keeps each value until "
@@ -1308,7 +1316,8 @@ void Gen::genFunction(const std::string &name) {
       if (!b)
         continue;
       if (sema::hasModifier(p.modifiers, "moved")) {
-        owned &= consumed(b, p.loc);
+        // What makes a task moves what it is given into the frame.
+        owned &= hasFlag(item, "task_start") || consumed(b, p.loc);
       } else if (auto m = moved_.find(b);
                  m != moved_.end() && m->second.unset) {
         diags_.error(m->second.at,
@@ -1601,6 +1610,26 @@ bool Gen::refined(Type t) {
   return false;
 }
 
+void Gen::noteArgRecords(Type t) {
+  auto rec = mlir::dyn_cast_or_null<RecordType>(t);
+  if (!rec || !refined(rec) ||
+      !argRecords_.insert(rec.getAsOpaquePointer()).second)
+    return;
+  for (Type ft : rec.getFieldTypes())
+    noteArgRecords(ft);
+}
+
+// Marks the calls made since `before` as those of what a type argument
+// says, which the generic's proof has none of (dischargedByGeneric).
+void Gen::markArgCalls(mlir::Operation *before) {
+  mlir::Block::iterator from = before ? std::next(before->getIterator())
+                                      : b_.getInsertionBlock()->begin();
+  for (mlir::Operation &op : llvm::make_range(from, b_.getInsertionPoint()))
+    op.walk([&](mlir::func::CallOp c) {
+      c->setAttr("pia.arg_invariant", b_.getUnitAttr());
+    });
+}
+
 // A shape's extents as a constant `[usize; r]` (ADR 0074), so `len s`
 // is its rank and `s.[i]` an extent.
 std::pair<Value, Type> Gen::shapeConstant(Location l,
@@ -1689,10 +1718,16 @@ bool Gen::refine(Value v, Type t, bool ensures, Value absent, bool loop) {
       }
       bindField(field, rec.getFieldTypes()[*index]);
     }
+    mlir::Block *block = b_.getInsertionBlock();
+    mlir::Block::iterator here = b_.getInsertionPoint();
+    mlir::Operation *before =
+        here == block->begin() ? nullptr : &*std::prev(here);
     R p = genPredicate(*pred);
     scopes_.pop_back();
     if (!p)
       return false;
+    if (argRecords_.contains(rec.getAsOpaquePointer()))
+      markArgCalls(before);
     if (absent)
       p->value = create<mlir::arith::OrIOp>(l, absent, p->value);
     if (loop) {
