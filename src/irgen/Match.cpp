@@ -1012,7 +1012,7 @@ bool Gen::recordPattern(
         binds.push_back({core.text, sub, subType, core.loc, core.flags, ft});
         continue;
       }
-      if (!rt.isLentField(*i) && isLinear(ft)) {
+      if (!rt.isLentField(*i) && !rt.isSpecField(*i) && isLinear(ft)) {
         fail(*f, cat("'_' drops ", which(f->text),
                      ", which is @linear; bind it and consume it"));
         return false;
@@ -1044,7 +1044,8 @@ bool Gen::recordPattern(
     std::string name = field.getValue().str();
     if (seen.count(name))
       continue;
-    if (!rt.isLentField(j) && isLinear(rt.getFieldTypes()[j])) {
+    if (!rt.isLentField(j) && !rt.isSpecField(j) &&
+        isLinear(rt.getFieldTypes()[j])) {
       fail(*pat, cat("this pattern drops ", which(name),
                      ", which is @linear; bind it and consume it"));
       return false;

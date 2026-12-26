@@ -16,7 +16,7 @@
 # odds.pia and frame.pia stop where a generator is walked, and read what is
 # in its frame and on no stack: the line it is stopped at and its locals.
 # waits.pia does the same for a task and its chain of waits, and held.pia
-# for arrays that a frame or a loop keeps.
+# for arrays and slices that a frame or a loop keeps.
 #
 #   tests/debug/debugger_test.sh <piac> <libmlir_async_runtime.{so,dylib}>
 set -eu
@@ -422,7 +422,8 @@ $expect
 EOF
 
 # held.pia: an array a task keeps while it is stopped, one of a function that
-# is running again, and one in a record that a loop replaces at each step.
+# is running again, one in a record that a loop replaces at each step, and
+# slices of what a task borrows, one of them in a record.
 "$piac" --emit=obj -g -O0 --no-lint -o held.o held.pia
 cc -o held held.o
 if [ "$(uname)" = Darwin ]; then
@@ -433,19 +434,27 @@ if [ "$(uname)" = Darwin ]; then
     -o 'breakpoint set -f held.pia -l 22' -o continue -o 'frame variable seen' \
     -o 'breakpoint disable' -o 'breakpoint set -f held.pia -l 53' \
     -o continue -o continue -o continue -o 'frame variable *r.data' \
+    -o 'breakpoint disable' -o 'breakpoint set -f held.pia -l 39' \
+    -o continue -o continue -o 'frame variable it.locals' \
     -o kill ./held > held.txt 2>&1 || true
   expect='double\.seen = \(\[0\] = 1, \[1\] = 42, \[2\] = 3\)$
 \) seen = \(\[0\] = 6, \[1\] = 42, \[2\] = 3\)$
-\) \*r\.data = \(\[0\] = 1, \[1\] = 4, \[2\] = 3, \[3\] = 4\)$'
+\) \*r\.data = \(\[0\] = 1, \[1\] = 4, \[2\] = 3, \[3\] = 4\)$
+^    mid = \(ptr = .*, len = 2\)$
+^      at = \(ptr = .*, len = 3\)$'
 else
   gdb -nx -batch -ex 'break held.pia:39' -ex run -ex 'continue 3' \
     -ex 'print *it.locals.line_29_double_20.double.seen' \
     -ex 'break held.pia:22' -ex continue -ex 'print seen' -ex 'delete' \
     -ex 'break held.pia:53' -ex continue -ex 'continue 2' \
-    -ex 'print *r.data' -ex kill ./held > held.txt 2>&1 || true
+    -ex 'print *r.data' -ex 'delete' -ex 'break held.pia:39' -ex continue \
+    -ex continue -ex 'print it.locals.line_61.mid.ptr[0]@2' \
+    -ex 'print it.locals.line_61.p.at.len' -ex kill ./held > held.txt 2>&1 || true
   expect='^\$1 = \{1, 42, 3\}$
 ^\$2 = \{6, 42, 3\}$
-^\$3 = \{1, 4, 3, 4\}$'
+^\$3 = \{1, 4, 3, 4\}$
+^\$4 = "\\001\\a"$
+^\$5 = 3$'
 fi
 cat held.txt
 while IFS= read -r line; do

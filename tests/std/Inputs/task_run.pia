@@ -1,0 +1,67 @@
+(* Runs tasks of functions that wait on each other, in one call each, and
+   checks what they return (tests/std/task_run_test). *)
+import Pia.Task.Tasks { pause, run }
+
+let two_more (n : int{0..999}) : u32 @suspends
+  ensures result = n + 2
+= wait pause;
+  let m : u32 = n + 1 in
+  wait pause;
+  m + 1
+
+(* Its contract follows from those of what it waits on. *)
+let six_more (n : int{0..899}) : u32 @suspends
+  ensures result = n + 6
+= let k : mutable u32 = n in
+  for i in 0 .. 3
+    invariant k = n + 2 * i
+  do k <- wait (two_more k) done;
+  k
+
+(* An array lives across its stops. *)
+let sorted_pair (a : u32) (b : u32) : bool @suspends
+  ensures result
+= let xs : mutable [u32; 2] = [a; b] in
+  wait pause;
+  if xs.[0] > xs.[1] then (
+    let t = xs.[0] in
+    xs.[0] <- xs.[1];
+    xs.[1] <- t
+  );
+  wait pause;
+  xs.[0] <= xs.[1]
+
+(* A task borrows a slice until it has ended. *)
+let spec most_of (xs : [u8]) (m : u8) : bool = forall (k in 0 .. len xs). xs.[k] <= m
+
+let largest (xs : borrowed [u8]) : u8 @suspends
+  ensures most_of xs result
+= let m : mutable u8 = 0 in
+  for i in 0 .. len xs
+    invariant forall (k in 0 .. i). xs.[k] <= m
+  do (if xs.[i] > m then m <- xs.[i]); wait pause done;
+  m
+
+(* A view taken before a stop is there after it. *)
+let of_middle (xs : borrowed [u8]) : u8 @suspends
+  requires len xs > 4
+  ensures result >= xs.[1] && result >= xs.[2]
+= let y = xs.[1 .. 3] in
+  wait pause;
+  let m = wait (largest y) in
+  assert y.[0] <= m && y.[1] <= m;
+  m
+
+(* Returns nothing. *)
+let nothing () : unit @suspends = wait pause
+
+let main () : i32
+  ensures result = 0
+= run nothing;
+  let x = run (six_more 4) in
+  let y = run (sorted_pair 9 3) in
+  let xs : mutable [u8; 6] = [9; 1; 7; 3; 8; 2] in
+  let m = run (largest xs) in
+  let n = run (of_middle xs.[1 ..]) in
+  xs.[0] <- 1;
+  if x = 10 && y && m >= 9 && n >= 7 then 0 else 1

@@ -1,0 +1,28 @@
+(* A program's module state is not what an imported generic means by the same
+   name, a local's or a word such as `spent` (#1932), nor what a function of
+   the program changes that only shares its name with a requirement.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/Inputs/counts.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Counts.Counting { count, twice, Marks }
+
+let k : mutable usize = 0
+let spent : mutable u32 = 0
+let marks : mutable u32 = 0
+
+(* CHECK-NOT: error
+   CHECK-NOT: failed:
+   CHECK: 0 failed
+*)
+let counted (n : u8) : usize
+  ensures result = 4
+  ensures k = 1 && spent = old spent
+= k <- 1; count n 4
+
+(* The library calls `mark`, and means the one for the type it is given. *)
+let mark (x : u32) : u32 = marks <- marks +| 1; x
+let mark (x : u16) : u16 = x
+
+let quiet (x : u16) : u16
+  ensures marks = old marks
+= twice x

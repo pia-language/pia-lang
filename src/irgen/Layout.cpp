@@ -56,7 +56,11 @@ uint64_t Gen::elementBytes(Type t) {
 // (ScalarizeRecords' view lowering), and fills every element: an empty
 // slice and the integers' defaults, so a buffer of leases from the heap
 // starts owning nothing.
-uint64_t Gen::recordBytes(Type t) {
+//
+// `raw` is for an `unsafe view`, which fills nothing: a record there may
+// hold function references too, an address each, which a cast could only
+// make from nothing.
+uint64_t Gen::recordBytes(Type t, bool raw) {
   auto rt = mlir::dyn_cast_or_null<RecordType>(t);
   if (!rt || rt.getFieldTypes().empty())
     return 0;
@@ -77,7 +81,7 @@ uint64_t Gen::recordBytes(Type t) {
     // is not recursive is a record of its tag and payloads): codegen
     // lays out its leaves as the outer record's (ScalarizeRecords).
     if (mlir::isa<RecordType>(f)) {
-      uint64_t b = recordBytes(f);
+      uint64_t b = recordBytes(f, raw);
       if (b == 0)
         return 0;
       total += b;
@@ -93,12 +97,19 @@ uint64_t Gen::recordBytes(Type t) {
       total += b * a.getLength();
       continue;
     }
-    uint64_t b = scalarBytes(f);
+    uint64_t b = raw && mlir::isa<mlir::FunctionType>(f) ? 8 : scalarBytes(f);
     if (b == 0)
       return 0;
     total += b;
   }
   return total;
+}
+
+// The bytes an element of `t` takes in an `unsafe view`.
+uint64_t Gen::rawBytes(Type t) {
+  if (uint64_t n = recordBytes(t, /*raw=*/true))
+    return n;
+  return elementBytes(t);
 }
 
 // The bytes a slice field takes in a buffer of records: its address and

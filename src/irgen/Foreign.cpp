@@ -673,13 +673,7 @@ std::optional<std::string> Gen::generatorOf(const Node &item) {
   return std::nullopt;
 }
 
-std::string Gen::usesState(llvm::StringRef name, llvm::StringRef state,
-                           bool task) {
-  if (task)
-    return cat("'", name.split('(').first.str(),
-               "' cannot be run as a task: it uses the module state '",
-               state.str(),
-               "', which other tasks may change between its steps");
+std::string Gen::usesState(llvm::StringRef name, llvm::StringRef state) {
   return cat("the generator '", name.str(), "' reads module state, '",
              state.str(),
              "', which may change between its steps; read what it needs "
@@ -710,14 +704,29 @@ R Gen::genGeneratorOp(const Node &body, const Node &item,
       return std::nullopt;
     runs = inst->name;
   }
+  if (stepsTask(item)) {
+    noteReenters();
+    if (options_.collect && !costSymbol_.empty()) {
+      options_.collect->calls[costSymbol_].insert(runs);
+      options_.collect->binds.insert(costSymbol_);
+    }
+    // The task's code takes its statics after its parameters, which the
+    // frame has.
+    if (auto s = sigs_.find(runs); s != sigs_.end()) {
+      ensureStaticParams(s->second);
+      for (const sema::Param &p : s->second.params)
+        if (p.isStatic)
+          if (BindingPtr b = lookup(p.name))
+            args.push_back(b->value);
+    }
+  }
   // A static of a generic type is known to be used only once its instances
   // are (ADR 0120); frameable refuses a state that a name shows.
-  if (options_.footprints)
+  if (options_.footprints && !task)
     if (auto f = options_.footprints->footprint.find(runs);
         f != options_.footprints->footprint.end() && !f->second.empty()) {
       if (start)
-        fail(item, usesState(task ? runs : item.text, f->second.begin()->first,
-                             task));
+        fail(item, usesState(item.text, f->second.begin()->first));
       return std::nullopt;
     }
   auto op = create<GeneratorOp>(
@@ -913,8 +922,10 @@ void Gen::markLentLeaves(mlir::Operation *op, Type t) {
 R Gen::genUnsafe(const Node &n, Type expected) {
   if (n.kids.size() < 2 || n.kids[1]->kind != NodeKind::Name)
     return fail(n, "'unsafe' marks one call, as in 'unsafe f x'");
+  // Code from another module does not see this one's own `view`.
+  const bool elsewhere = !adlModule_.empty() && adlModule_ != moduleName_;
   if (n.kids[1]->text == "view" && n.kids[1]->flags.empty() &&
-      !lookup("view") && overloadSet("view").empty())
+      !lookup("view") && (elsewhere || overloadSet("view").empty()))
     return genView(n, expected);
   if (n.kids[1]->text == "loan" && n.kids[1]->flags.empty() &&
       !lookup("loan") && overloadSet("loan").empty())
@@ -938,16 +949,27 @@ R Gen::genUnsafe(const Node &n, Type expected) {
 // `unsafe view addr n`: the n elements at the address addr, such as the
 // pages a foreign `mmap` returned. The caller vouches that the memory is
 // there and overlaps no other buffer; the view may be written, and it
-// borrows nothing, since the foreign code that made it owns it.
+// borrows nothing, since the foreign code that made it owns it. Elements
+// of a type with a layout in bytes, such as a record, are read as they
+// are, where a `cast` fills them: the caller vouches that they were
+// written as that type.
 R Gen::genView(const Node &n, Type expected) {
   if (n.kids.size() != 4)
     return fail(n, "'unsafe view' takes an address and a length, as in "
                    "'unsafe view addr n'");
   auto sl = mlir::dyn_cast_or_null<SliceType>(expected);
-  if (!sl || !mlir::isa<IntType>(sl.getElementType()))
-    return fail(n, "'unsafe view' needs its slice type from the context, "
-                   "a slice of integers, as in 'let mem : [u8] = unsafe "
-                   "view addr n'");
+  // In a proof over sorts, a stand-in's size is not known, and each
+  // instance checks its own (genCast).
+  bool sized = sl && (rawBytes(sl.getElementType()) != 0 ||
+                      (checking_ && (standIns_.contains(sl.getElementType()) ||
+                                     mentionsStandIn(sl.getElementType()))));
+  if (!sized)
+    return fail(n,
+                cat("'unsafe view' needs its slice type from the "
+                    "context, a slice of elements with a layout in "
+                    "bytes, as in 'let mem : [u8] = unsafe view addr n'",
+                    (sl ? cat("; ", typeName(sl.getElementType()), " has none")
+                        : std::string())));
   R addr = genExpr(*n.kids[2], types_.usize());
   if (!addr)
     return addr;
@@ -959,6 +981,8 @@ R Gen::genView(const Node &n, Type expected) {
     return std::nullopt;
   auto op = create<ViewOp>(loc(n), sl, addr->value, *len);
   op->setAttr("pia.unsafe", b_.getUnitAttr());
+  if (!mlir::isa<IntType>(sl.getElementType()))
+    op->setAttr("pia.raw", b_.getUnitAttr());
   writable_.insert(&n);
   return TV{op.getResult(), sl};
 }

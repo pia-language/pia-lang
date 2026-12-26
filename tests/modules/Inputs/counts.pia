@@ -1,0 +1,28 @@
+(* Imported by tests/modules/state_names.pia: a generic with a local `k` and a
+   cost to count, and one that calls a requirement by name. *)
+module Counts : Counting
+
+interface Counting = sig
+  let meta Marks : concept
+  let count : (t : type) -> (x : t) -> (n : usize) -> usize
+    requires n < 100
+    ensures result = n
+    costs iterations <= n
+  let twice : (t : type where Marks t) -> (x : t) -> t
+end
+
+let meta Marks (t : type) : concept = sig
+  let mark : (x : t) -> t
+end
+
+let count (t : type) (x : t) (n : usize) : usize
+  requires n < 100
+  ensures result = n
+  costs iterations <= n
+= let k : mutable usize = 0 in
+  for i in 0 .. n
+    invariant k = i && spent iterations <= i
+  do k <- k + 1 done;
+  k
+
+let twice (t : type where Marks t) (x : t) : t = mark (mark x)

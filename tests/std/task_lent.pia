@@ -1,0 +1,38 @@
+(* A task borrows the slices it is given, and its body is proved as if nobody
+   writes them before it ends. So nobody writes one until the task has been
+   run or joined (#77, #78).
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Task.Tasks { pause, run }
+
+let id (t : type) (x : moved t) : t ensures result = x = x
+
+let first (xs : borrowed [u8]) : u8 @suspends requires len xs > 0 = wait pause; xs.[0]
+
+let writes (a : u8) : u8
+= let xs : mutable [u8; 2] = [a; 1] in
+  let t = id (first xs) in
+  (* CHECK: task_lent.pia:[[@LINE+2]]:3: error: 'xs' is lent to 't', so nobody writes it until 't' is consumed: a task that reads it runs beside this one
+  *)
+  xs.[0] <- 3;
+  run t
+
+let writes_after (a : u8) : u8
+= let xs : mutable [u8; 2] = [a; 1] in
+  let t = id (first xs) in
+  let y = run t in
+  xs.[0] <- 3;
+  y
+
+(* CHECK-NOT: error:
+*)

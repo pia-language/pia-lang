@@ -1,0 +1,13 @@
+(* Pia.Task and Pia.Task.Queue (#78): `run`, `spawn` and `join` are proved
+   once, for every task.
+// RUN: FileCheck %s < %S/../../lib/Pia/task.goals
+// RUN: FileCheck --check-prefix=QUEUE %s < %S/../../lib/Pia/Task/queue.goals
+*)
+
+(*
+// CHECK-NOT: failed
+// CHECK-NOT: not proved generically
+// CHECK: 49 proved, 0 failed, 0 skipped
+// QUEUE-NOT: failed
+// QUEUE: 77 proved, 0 failed, 0 skipped
+*)

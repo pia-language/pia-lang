@@ -682,12 +682,20 @@ private:
   static bool hasStaticRef(const Node &n);
 
   static bool isStateEntry(const Node &item);
+  // The function that steps a task's frame. The task runs where its caller
+  // cannot say what it does to a static, and is stopped while others change
+  // it, so the step binds the statics the task's code takes (#78).
+  static bool stepsTask(const Node &item) { return hasFlag(item, "task_next"); }
   // What a REPL session enters itself: an expression, or a state's initial
   // value. It binds the statics it reaches, as an entry wrapper does, and
   // takes the states, which are the session's.
   static bool isSessionEntry(const Node &item) {
     return item.flags.find("session_entry") != std::string::npos;
   }
+
+  void noteApplied(Type t);
+
+  Type typeNow(Type t);
 
   bool nameInstances(syntax::NodePtr &n,
                      std::map<std::string, StaticInstance> &found);
@@ -717,9 +725,7 @@ private:
 
   static const Node *resultAttr(const Node *item, llvm::StringRef name);
 
-  static bool saysReenters(const Node *item) {
-    return resultAttr(item, "reenters") != nullptr;
-  }
+  static bool saysReenters(const Node *item);
 
   void noteReenters();
 
@@ -1676,10 +1682,15 @@ private:
             const Captures &caps,
             const std::map<std::string, Type> *bound = nullptr);
 
-  std::optional<std::string> functionArgument(const Node &name,
+  std::optional<std::string> functionArgument(const Node &value,
                                               const Arrow &arrow,
                                               const std::string &what,
                                               bool reference = false);
+
+  bool namesFunction(const Node &n);
+
+  const sema::FuncSig *namedInstance(const Node &n,
+                                     const sema::FuncSig &generic);
 
   const sema::FuncSig *applyFor(Type t, size_t arity);
 
@@ -2332,6 +2343,8 @@ private:
 
   void collectLinear(const Node &program);
 
+  bool isConcurrent(Type t, unsigned depth = 0);
+
   // --- `@sealed` (#638) --------------------------------------------------
 
   // The record types marked `@sealed`, by name, with the module that
@@ -2433,8 +2446,7 @@ private:
 
   static std::optional<std::string> generatorOf(const Node &item);
 
-  static std::string usesState(llvm::StringRef name, llvm::StringRef state,
-                               bool task);
+  static std::string usesState(llvm::StringRef name, llvm::StringRef state);
 
   R genGeneratorOp(const Node &body, const Node &item, const sema::FuncSig &sig,
                    Block *entry);
@@ -2466,7 +2478,9 @@ private:
 
   uint64_t elementBytes(Type t);
 
-  uint64_t recordBytes(Type t);
+  uint64_t recordBytes(Type t, bool raw = false);
+
+  uint64_t rawBytes(Type t);
 
   uint64_t sliceBytes(Type e);
 
@@ -2594,6 +2608,34 @@ private:
   static std::vector<std::string> regionsOfFlags(llvm::StringRef flags);
 
   BindingPtr regionBinding(const std::string &r, const std::string &of = "");
+
+  // A function that waits is proved as if nobody writes what it borrows until
+  // it ends. Whoever runs while it is stopped may write module state, so it
+  // borrows none (#75).
+  template <typename Args>
+  bool checkTaskLoans(const Node &n, const sema::FuncSig &sig,
+                      const Args &args) {
+    if (contract_ || ghost_ ||
+        !(llvm::StringRef(n.flags).contains(kWaitedCall) ||
+          (sig.item && hasFlag(*sig.item, "task_start"))))
+      return true;
+    for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
+      const sema::Param &p = sig.params[i];
+      if (p.spec || p.isStatic || isConcurrent(p.type) || !holdsSlices(p.type))
+        continue;
+      BindingPtr root = rootOf(*args[i]);
+      if ((root && root->state) ||
+          llvm::any_of(lendersBehind(lendersOf(*args[i])),
+                       [](const BindingPtr &x) { return x->ofState; })) {
+        fail(*args[i],
+             "a function that waits cannot borrow module state: others may "
+             "change it while the function is stopped; pass it a copy, or let "
+             "it read the state itself after each 'wait'");
+        return false;
+      }
+    }
+    return true;
+  }
 
   void recordViewWiden(const sema::FuncSig &generic, Type t,
                        syntax::SourceLoc at);
@@ -2975,6 +3017,7 @@ private:
   int viewKind(Type t);
 
   bool isFrame(Type t);
+  static bool isTaskFrame(Type t);
   bool makesFrame(const sema::FuncSig &s);
   bool overFrame(const Node &v);
 
@@ -3678,8 +3721,12 @@ private:
   // parts are read.
   mlir::Operation *boundCall_ = nullptr;
   static bool within(const Node &root, const Node *n);
+  const Node *itemNow_ = nullptr;        // the function being made
   std::set<const void *> linear_;        // the `@linear` types
   std::set<std::string> linearGenerics_; // generic types marked `@linear`
+  // The same for `@concurrent`.
+  std::set<const void *> concurrent_;
+  std::set<std::string> concurrentGenerics_;
   std::map<std::string, Sealed> sealed_; // types marked `@sealed`, by name
   Type dropping_;                  // the type a `drop` being generated takes
   const Node *unsafeAt_ = nullptr; // the call an `unsafe` marks

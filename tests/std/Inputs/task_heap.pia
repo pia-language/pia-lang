@@ -1,0 +1,44 @@
+(* Tasks that hold heap memory while they wait (#78). The heap is a static of
+   each type (ADR 0120): it is the program's, so no frame holds it, and other
+   tasks take from it and give back to it in between. *)
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+import Pia.Task.Tasks { pause, run }
+import Tests.TaskKept.Kept { put, kept }
+
+(* Waits on another module's task twice, one after the other, holding a slot itself. *)
+let sum (x : int{0..1'000}) (y : int{0..1'000}) : result u32 Pia.Mem.Alloc.oom @suspends
+  ensures (match result with | Ok v -> v = 2 * x + y | Err _ -> true)
+= match Pia.Mem.Cache.take<u32> with
+  | Err e -> Err e
+  | Ok l ->
+    let b : mutable = l in
+    put b.slot x;
+    let p = wait (kept x) in
+    let q = wait (kept y) in
+    let own = b.slot.[0] in
+    Pia.Mem.Cache.give b;
+    (match p with
+     | Err e -> Err e
+     | Ok v ->
+       match q with
+       | Err e -> Err e
+       | Ok w -> if own = x then Ok (own + v + w) else Err Pia.Mem.Alloc.OutOfMemory)
+
+(* The module's own state is every task's, too. *)
+let total : mutable u32 invariant total <= 1'000 = 0
+let plus (n : int{0..10}) : unit = if total <= 900 then total <- total + n
+let bump () : unit @suspends = plus 3; wait pause; plus 4
+let both () : unit @suspends = wait bump; wait bump
+
+let main () : i32
+= let bad : mutable u32 = 0 in
+  for i in 0 .. 100 do
+    match run (sum i 7) with
+    | Ok v -> if v <> 2 * i + 7 then bad <- 1
+    | Err _ -> bad <- 2
+  done;
+  run (both ());
+  if total <> 14 then bad <- 3;
+  if bad = 0 then 0 else 1

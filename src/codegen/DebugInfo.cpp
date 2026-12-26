@@ -552,8 +552,9 @@ private:
     if (!r) {
       auto it = at.find(path);
       Layout l = it == at.end() ? Layout() : get(t);
-      // An array is a pointer to its elements, as a record's array field is.
-      if (!l.scalar() && !(l.array && l.pieces.size() == 1))
+      // An array is a pointer to its elements, as a record's array field is,
+      // and a slice that and its length.
+      if (!l.scalar() && l.pieces.size() != 1)
         return std::nullopt;
       return Part{name.str(), l.type, l.size, it->second, {}};
     }

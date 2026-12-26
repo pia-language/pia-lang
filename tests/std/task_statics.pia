@@ -1,0 +1,64 @@
+(* A task that uses a static (#78, ADR 0120). Others run while it waits, and
+   they may change the static, so what the task knew of it is gone, but for
+   its invariant. What resumes a task holds the same: the task may have
+   changed it.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Task.Tasks as T { pause, run }
+
+let tally (t : type) = type { x : t }
+let tally.hits (t : type) : mutable u32 invariant tally.hits t <= 100 = 0
+
+let hit (t : type) : unit
+= if tally.hits t < 100 then tally.hits t <- tally.hits t + 1
+
+(* The invariant is all it knows after the wait. *)
+let stale () : u32 @suspends
+  ensures result <= 100
+= tally.hits u8 <- 7;
+  wait pause;
+  assert tally.hits u8 <= 100;
+  assert tally.hits u8 = 7;
+  tally.hits u8
+
+(* A task must leave the invariant true where it stops. *)
+let broken () : unit @suspends
+= tally.hits u8 <- 101;
+  wait pause;
+  tally.hits u8 <- 0
+
+let bump () : unit @suspends = wait pause; hit<u8>
+
+(* A function that waits on another loses what the other may change. *)
+let outer () : unit @suspends
+= tally.hits u8 <- 3;
+  wait bump;
+  assert tally.hits u8 = 3
+
+(* So does what runs a task to its end. *)
+let caller () : unit
+= tally.hits u8 <- 5;
+  run (bump ());
+  assert tally.hits u8 = 5
+
+(* The module's own state is no different. *)
+let level : mutable u32 = 0
+let lowered () : unit @suspends = level <- 1; wait pause; assert level = 1
+
+(* CHECK: :31:3: failed: the assertion holds
+// CHECK: :37:8: failed: 'tally.hits<u8>' meets its invariant where 'Pia.Task.pause' may run code that uses it
+// CHECK: :46:3: failed: the assertion holds
+// CHECK: :52:3: failed: the assertion holds
+// CHECK: :56:59: failed: the assertion holds
+// CHECK: 54 proved, 5 failed, 0 skipped
+*)

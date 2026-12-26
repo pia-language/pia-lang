@@ -32,6 +32,10 @@ struct GeneratorError {
   mlir::Location loc;
 };
 
+// Leaves in `module` what its code computes, without contracts or spec state:
+// what `generatorSlots` looks at, since a frame keeps neither.
+void eraseProofs(mlir::ModuleOp module);
+
 // The types of the values that f'body, `body`, keeps across its yields
 // besides its parameters: the slots of its frame. `body` is not changed.
 std::optional<llvm::SmallVector<mlir::Type>>

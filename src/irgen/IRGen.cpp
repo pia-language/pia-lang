@@ -50,6 +50,10 @@ void Options::StaticFootprints::close() {
       for (const std::string &c : callees) {
         if (c == f)
           continue;
+        if (reenters.count(c))
+          changed |= reenters.insert(f).second;
+        if (binds.count(c))
+          continue;
         if (auto it = footprint.find(c); it != footprint.end()) {
           std::map<std::string, Instance> add = it->second;
           for (auto &[k, i] : add)
@@ -62,8 +66,6 @@ void Options::StaticFootprints::close() {
             if (!holds(k))
               changed |= writes[f].insert(k).second;
         }
-        if (reenters.count(c))
-          changed |= reenters.insert(f).second;
         if (auto it = changes.find(c); it != changes.end()) {
           std::set<std::string> add = it->second;
           for (const std::string &k : add)
@@ -317,7 +319,7 @@ std::string instanceSource(llvm::StringRef name) {
   return cat(out, ")");
 }
 
-// What the frame of each generator of `programIn` keeps, as source:
+// What the frame of each generator and task of `programIn` keeps, as source:
 // what its body in `module` reads after it stops and made before it.
 std::optional<GeneratorFrames> frameSlots(const syntax::Node &programIn,
                                           mlir::ModuleOp module,
@@ -352,6 +354,7 @@ std::optional<GeneratorFrames> frameSlots(const syntax::Node &programIn,
     diags.error(programIn.loc, "a generator's records could not be split");
     return std::nullopt;
   }
+  transforms::eraseProofs(*flat);
   GeneratorFrames frames;
   for (const syntax::NodePtr &item : programIn.kids) {
     if (!isGenerator(*item) && !isTask(*item))
@@ -386,6 +389,12 @@ std::optional<GeneratorFrames> frameSlots(const syntax::Node &programIn,
       if (auto n = mlir::dyn_cast<mlir::NameLoc>(where))
         where = n.getChildLoc();
       if (auto l = mlir::dyn_cast<mlir::FileLineColLoc>(where)) {
+        // Its node knows where the line starts in the text, to quote it.
+        syntax::preorder(*item, [&](const Node &n) {
+          if (n.loc.line == l.getLine() && n.loc.column == l.getColumn())
+            at = n.loc;
+          return true;
+        });
         at.line = l.getLine();
         at.column = l.getColumn();
       }
@@ -396,6 +405,8 @@ std::optional<GeneratorFrames> frameSlots(const syntax::Node &programIn,
       if (auto a = mlir::dyn_cast<ArrayType>(t))
         return cat("[", self(self, a.getElementType()), "; ", a.getLength(),
                    "]");
+      if (auto a = mlir::dyn_cast<SliceType>(t))
+        return cat("[", self(self, a.getElementType()), "]");
       auto mark = llvm::find_if(marks, [&](auto &m) { return m.second == t; });
       return mark != marks.end() ? mark->first : sema::typeName(t);
     };

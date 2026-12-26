@@ -19,6 +19,7 @@ exports_files([
     "Repl.pia",
     "Scalar.pia",
     "Simd.pia",
+    "Task.pia",
     "Time.pia",
     "Wrap.pia",
 ])
@@ -94,6 +95,22 @@ pia_library(
     name = "exec",
     src = "Exec.pia",
     target_compatible_with = PIA_TARGETS,
+)
+
+# Pia.Task (#78): what the frame of a function that waits is to the code
+# that runs it, `pause`, `run`, which runs one task on this thread, and
+# `spawn` and `join`, which run others beside it. tests/std/task.pia checks
+# its goals, and task_run.pia and task_spawn_run.pia run tasks.
+pia_library(
+    name = "task",
+    src = "Task.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Task:queue",
+    ],
 )
 
 # Pia.Par (ADR 0086): the collectives of a spread, as @collective
