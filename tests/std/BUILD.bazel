@@ -3174,3 +3174,43 @@ cc_test(
     ],
     target_compatible_with = PIA_TARGETS,
 )
+
+# The patterns of docs/coroutine-patterns.md, each a module of its own.
+[
+    pia_library(
+        name = "coro_pattern_" + name,
+        src = "Inputs/coro_patterns/" + name + ".pia",
+        target_compatible_with = PIA_TARGETS,
+        deps = [
+            "//lib/Pia:coro",
+            "//lib/Pia/Coro:stack",
+            "//lib/Pia/Coro:step",
+            "//lib/Pia/Mem:alloc",
+        ],
+    )
+    for name in [
+        "ask",
+        "pipeline",
+        "rows",
+        "tree",
+    ]
+]
+
+cc_test(
+    name = "coro_patterns_test",
+    srcs = [
+        "coro_patterns_test.c",
+        ":coro_pattern_ask",
+        ":coro_pattern_pipeline",
+        ":coro_pattern_rows",
+        ":coro_pattern_tree",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# For tests/docs, which checks that the page shows them as they are.
+filegroup(
+    name = "coro_pattern_sources",
+    srcs = glob(["Inputs/coro_patterns/*.pia"]),
+    visibility = ["//tests/docs:__pkg__"],
+)

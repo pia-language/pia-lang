@@ -24,6 +24,7 @@ exports_files([
     "index.md",
     "repl.md",
     "repl-debugging.md",
+    "coroutine-patterns.md",
     "debugging.md",
     "status.md",
     "theories.md",
