@@ -48,13 +48,13 @@ struct Options {
   std::vector<syntax::EmbeddedBlob> *resolvedEmbeds = nullptr;
   // `piac -g` (#658): name the op or block argument that holds each
   // local's value, with its Pia type, for codegen's debug info. See
-  // `debugName` in IRGen.cpp for the location's shape.
+  // `debugName` in Gen.cpp for the location's shape.
   bool debugNames = false;
   // With debugNames, also say where a local takes a value computed before,
-  // as `m <- b` does, by an op (`debugPlace` in IRGen.cpp).
+  // as `m <- b` does, by an op (`debugPlace` in Gen.cpp).
   bool debugPlaces = false;
   // The same for optimised code, told in the function's location, which
-  // changes no code (`debugSet` in IRGen.cpp).
+  // changes no code (`debugSet` in Gen.cpp).
   bool debugSets = false;
   // Functions that get a C entry point under their own name, as `main`
   // does: the callers of `piac --test`'s run cases (ADR 0093).
