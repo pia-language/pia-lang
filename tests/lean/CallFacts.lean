@@ -42,7 +42,8 @@ the call's own terms put for the contract's constants. This file proves:
    iteration, and `leave_sound`: of the values after the loop. `told_sound`:
    so it does where the invariant has a name for what a call in it returned.
    `needless_sound`: a goal that asks for something under a condition that
-   the facts give proves it without the condition.
+   the facts give proves it without the condition, and `eased_sound`
+   (tools/pia-check/Calls.pia): so it does under a quantifier.
    `exit_sound` (tools/pia-check/Exits.pia): what piac says of the loop's
    variable there can be met, whatever is true. `end_sound`
    (tools/pia-check/Ends.pia): the condition that a `while` loop ended by is
@@ -969,6 +970,23 @@ theorem needless_sound (S : Sem U) {facts : List Term} {p c q : Term}
   rw [holds_on]
   intro hp
   exact (holds_on S a q [p, c]).1 (hq a ha) (by simpa using ⟨by simpa using hp, hc a ha⟩)
+
+/-- `eased` (tools/pia-check/Calls.pia): so it does in a quantifier's body,
+when `c` holds for every value of the variables. `filled_sound` gives that of
+the elements of a buffer that reads no variable, whatever index they are read
+at. `every` is the quantifier, whose claim follows from a stronger one. -/
+theorem eased_sound (S : Sem U) {every : Op}
+    (weaker : ∀ v g h e, (∀ e', S.yes (g e') → S.yes (h e')) → S.yes (S.op every [v, g] e) → S.yes (S.op every [v, h] e))
+    {facts : List Term} {p v r c q : Term}
+    (hq : ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a (on [p] (.app every [v, .app .imp [r, .app .imp [c, q]]])))
+    (hc : ∀ a, (∀ f ∈ facts, Holds S a f) → ∀ e, S.yes (eval S a c e)) :
+    ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a (on [p] (.app every [v, .app .imp [r, q]])) := by
+  intro a ha
+  rw [holds_on]
+  intro hp
+  refine weaker _ _ _ _ (fun e' h => ?_) ((holds_on S a _ [p]).1 (hq a ha) hp)
+  simp only [eval, evals, S.imp] at h ⊢
+  exact fun hr => h hr (hc a ha e')
 
 /-- `told`: the loop's goals say it of a term `says` with what a call's facts
 say a constant is in the place of the constant (`known`, each on a path that
