@@ -928,9 +928,20 @@ std::string shiftsAsProducts(const std::string &script) {
 // other goals as much (Pia.Par's `most` invariant, Pia.Mem.BtreeWalk's
 // `uniq_all` timed out), so they are an attempt of their own.
 //
+// A lower bound that is a predecessor, `b - 1 <= s`, is the same step taken
+// down, as a loop that walks down grows its range: it is stated beside
+// `s = b - 1 or b <= s`, which it implies even where `b - 1` wraps. Without
+// them, extending `forall (i in e .. hi). now.[i + 1] = was.[i]` down to
+// `e - 1`, with the fact at `e - 1` assumed, gave up after 20 s; with them
+// it takes milliseconds (#2011). The case `s = b - 1` helps only where the
+// hypotheses read an array at `b - 1`, which may be another `let` name for
+// the same term.
+//
 // The exporter binds every term with `let`, so `b + 1` is
 // `(let ((tmp_N (bvadd b #x..1))) ...` and the bound `(bvslt s tmp_N)`, or
 // `(bvsgt tmp_N s)`, inside that `let`'s body, where `b` is still in scope.
+// `b - 1` is `(bvadd b tmp_M)`, with `tmp_M` bound to `(bvneg #x..1)`, and
+// its bound `(bvsle tmp_N s)` or `(bvsge s tmp_N)`.
 std::string successorCases(const std::string &script) {
   if (script.find("(forall") == std::string::npos &&
       script.find("(exists") == std::string::npos)
@@ -941,8 +952,20 @@ std::string successorCases(const std::string &script) {
     t = t.ltrim('0');
     return t == "1";
   };
-  // Each `let` name bound to an increment, with what it increments.
-  llvm::StringMap<std::string> succ;
+  // `-1`, as a literal of all ones or as the `let` name of `(bvneg 1)`.
+  llvm::StringSet<> negOnes;
+  auto isNegOne = [&](llvm::StringRef t) {
+    if (negOnes.contains(t))
+      return true;
+    if (t.consume_front("#x"))
+      return !t.empty() && t.find_first_not_of("fF") == llvm::StringRef::npos;
+    if (t.consume_front("#b"))
+      return !t.empty() && t.find_first_not_of('1') == llvm::StringRef::npos;
+    return false;
+  };
+  // Each `let` name bound to an increment, with what it increments, and
+  // each bound to a decrement, with what it decrements.
+  llvm::StringMap<std::string> succ, pred;
   static const std::string let = "(let ((";
   for (size_t at = script.find(let); at != std::string::npos;
        at = script.find(let, at + 1)) {
@@ -951,6 +974,16 @@ std::string successorCases(const std::string &script) {
     size_t termAt = nameEnd;
     while (termAt < script.size() && isSexprSpace(script[termAt]))
       ++termAt;
+    static const std::string neg = "(bvneg ";
+    if (script.compare(termAt, neg.size(), neg) == 0) {
+      size_t oneAt = termAt + neg.size();
+      size_t oneEnd = sexprEnd(script, oneAt);
+      if (oneEnd < script.size() && script[oneEnd] == ')' &&
+          isOne(llvm::StringRef(script.data() + oneAt, oneEnd - oneAt)))
+        negOnes.insert(
+            llvm::StringRef(script.data() + nameAt, nameEnd - nameAt));
+      continue;
+    }
     static const std::string add = "(bvadd ";
     if (script.compare(termAt, add.size(), add) != 0)
       continue;
@@ -965,13 +998,19 @@ std::string successorCases(const std::string &script) {
     llvm::StringRef lhs(script.data() + lhsAt, lhsEnd - lhsAt);
     llvm::StringRef rhs(script.data() + rhsAt, rhsEnd - rhsAt);
     lhs = lhs.trim();
-    llvm::StringRef base = isOne(rhs) ? lhs : isOne(lhs) ? rhs : "";
-    if (base.empty() || base.contains('('))
-      continue;
-    succ[llvm::StringRef(script.data() + nameAt, nameEnd - nameAt)] =
-        base.str();
+    llvm::StringRef name(script.data() + nameAt, nameEnd - nameAt);
+    if (llvm::StringRef base = isOne(rhs)   ? lhs
+                               : isOne(lhs) ? rhs
+                                            : "";
+        !base.empty() && !base.contains('('))
+      succ[name] = base.str();
+    else if (llvm::StringRef down = isNegOne(rhs)   ? lhs
+                                    : isNegOne(lhs) ? rhs
+                                                    : "";
+             !down.empty() && !down.contains('('))
+      pred[name] = down.str();
   }
-  if (succ.empty())
+  if (succ.empty() && pred.empty())
     return std::string();
   // The extents of the goal's quantifiers, where a bound is rewritten. The
   // goal is the last assertion. A hypothesis's bounds are left alone: the
@@ -995,6 +1034,12 @@ std::string successorCases(const std::string &script) {
     if (idxEnd < script.size() && script[idxEnd] == ')')
       readAt.insert(llvm::StringRef(script.data() + idxAt, idxEnd - idxAt));
   }
+  // What the hypotheses read an array one below: the case `s = b - 1`
+  // helps only when they state something at `b - 1`, under any name.
+  llvm::StringSet<> readBelow;
+  for (const auto &r : readAt)
+    if (auto it = pred.find(r.getKey()); it != pred.end())
+      readBelow.insert(it->second);
   std::vector<std::pair<size_t, size_t>> bodies;
   for (const char *q : {"(forall", "(exists"})
     for (size_t at = script.find(q, goalAt); at != std::string::npos;
@@ -1012,7 +1057,10 @@ std::string successorCases(const std::string &script) {
   for (size_t at = script.find(cmp); at != std::string::npos;
        at = script.find(cmp, at + 1)) {
     bool lt = script.compare(at, 7, "(bvslt ") == 0;
-    if (!lt && script.compare(at, 7, "(bvsgt ") != 0)
+    bool gt = !lt && script.compare(at, 7, "(bvsgt ") == 0;
+    bool le = script.compare(at, 7, "(bvsle ") == 0;
+    bool ge = !le && script.compare(at, 7, "(bvsge ") == 0;
+    if (!lt && !gt && !le && !ge)
       continue;
     size_t aAt = at + 7;
     size_t aEnd = sexprEnd(script, aAt);
@@ -1024,6 +1072,30 @@ std::string successorCases(const std::string &script) {
       continue;
     llvm::StringRef a = llvm::StringRef(script.data() + aAt, aEnd - aAt).trim();
     llvm::StringRef b(script.data() + bAt, bEnd - bAt);
+    if (le || ge) {
+      // `b - 1 <= s`, or `s >= b - 1`: its cases are `s = b - 1` and
+      // `b <= s`, which it implies even where `b - 1` wraps.
+      llvm::StringRef bound = le ? a : b, s = le ? b : a;
+      auto it = pred.find(bound);
+      if (it == pred.end() || s.contains('(') || !inside(at) ||
+          !readBelow.contains(it->second))
+        continue;
+      out.append(script, copied, at - copied);
+      out += "(and ";
+      out.append(script, at, bEnd + 1 - at);
+      out += " (or (= ";
+      out += s;
+      out += " ";
+      out += bound;
+      out += ") (bvsle ";
+      out += it->second;
+      out += " ";
+      out += s;
+      out += ")))";
+      copied = bEnd + 1;
+      at = bEnd;
+      continue;
+    }
     // `s < b + 1`, or `b + 1 > s`.
     llvm::StringRef bound = lt ? b : a, s = lt ? a : b;
     auto it = succ.find(bound);
