@@ -400,6 +400,13 @@ double msSince(std::chrono::steady_clock::time_point t) {
       .count();
 }
 
+// The budget of a guarded goal of a spec function asked without its guards.
+// One that needs them does not hold then, and Z3 can search for a model of
+// its arrays until the wall clock stops it (#2006), only for the goal to be
+// asked again with them. Of 850 such goals of the library and the tests that
+// prove without their guards, the dearest takes 4.6M.
+constexpr unsigned kUnguardedRlimit = 5000000;
+
 unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
                   const Options &options, Stats &st) {
   if (jobs.empty())
@@ -457,7 +464,11 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
           continue;
         }
       }
-      solveJob(jobs[i], solving, out, js[i], /*staged=*/true);
+      solve::Options own = solving;
+      if (jobs[i].unguarded)
+        own.rlimit = own.rlimit ? std::min(own.rlimit, kUnguardedRlimit)
+                                : kUnguardedRlimit;
+      solveJob(jobs[i], own, out, js[i], /*staged=*/true);
       // A failed goal's cost is every query it took to find that it fails,
       // which the proved paths do not record for it.
       if (options.reportCost && out.status == Status::Failed && !out.cost) {
