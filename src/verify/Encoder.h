@@ -1501,7 +1501,7 @@ private:
   // declaration of each it declared, by its place in the module.
   Operation *specMark_ = nullptr;
   llvm::DenseSet<Operation *> specAsked_;
-  std::map<std::string, Operation *> specEnds_;
+  std::map<size_t, Operation *> specEnds_;
   // The definitions of a counter's sums, and where define() collects
   // instead of asserting (costSum).
   std::vector<Value> costDefs_;

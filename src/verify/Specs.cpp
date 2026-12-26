@@ -22,18 +22,16 @@ void Encoder::declareSpecFunctions() {
 // The uninterpreted functions that stand for `f`'s results, or null when
 // this query has none for it. Each is declared at its first use: declaring
 // every spec function of the module in every query made encoding a module
-// quadratic in its functions (#978, #334). They stand in the order of their
-// names whatever order they are asked for in, since Z3's search depends on
-// the order of a query's declarations: not the module's, where an instance
-// stands wherever it was first made, which a `--verify-only` run, making
-// fewer, changes (#1947).
+// quadratic in its functions (#978, #334). They stand in the module's
+// order whatever order they are asked for in, since Z3's search depends on
+// the order of a query's declarations.
 llvm::SmallVector<Value> *Encoder::specFunsOf(mlir::func::FuncOp f) {
   Operation *key = f.getOperation();
   if (auto it = specFuns_.find(key); it != specFuns_.end())
     return &it->second;
   if (!f || !specMark_ || !specAsked_.insert(key).second || !specVisible(f))
     return nullptr;
-  std::string order = f.getSymName().str();
+  size_t order = scan_.functions.order(f);
   auto next = specEnds_.lower_bound(order);
   OpBuilder::InsertionGuard guard(b_);
   Operation *before =
