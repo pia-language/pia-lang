@@ -1,0 +1,979 @@
+// Gen's methods for lowerings, externs and boxes' operations.
+#include "irgen/Gen.h"
+
+namespace pia::irgen {
+
+// The `@lower` of `t`'s record type (ADR 0074, section 3), or null.
+const sema::TypeResolver::TypeLowering *Gen::typeLowering(Type t) const {
+  auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+  return rt ? types_.lowering(rt.getName().str()) : nullptr;
+}
+
+// Whether codegen can hand `t` to MLIR text as one value: an integer, a
+// bool, a float, a function's address, or a buffer of numbers, which is one
+// memref, or a record whose type has `@lower`, which is a view of its buffer.
+// Any other record becomes its fields and a buffer of records one buffer per
+// field, so neither has a single value to splice.
+bool Gen::spliceable(Type t) {
+  // A distinct arrow type is a record of the reference alone.
+  if (auto r = mlir::dyn_cast<RecordType>(t);
+      r && r.getFieldTypes().size() == 1 &&
+      mlir::isa<mlir::FunctionType>(r.getFieldTypes().front()))
+    return true;
+  if (typeLowering(t) || mlir::isa<mlir::FunctionType>(t) ||
+      types_.borrowedArrow(t))
+    return true;
+  if (auto a = mlir::dyn_cast<ArrayType>(t))
+    t = a.getElementType();
+  else if (auto s = mlir::dyn_cast<SliceType>(t))
+    t = s.getElementType();
+  return mlir::isa<IntType>(t) || isBool(t) || mlir::isa<mlir::FloatType>(t);
+}
+
+// Checks `@lower` on `fn` and marks it for codegen: the MLIR text, with
+// escapes decoded, as `pia.lower`, the attribute's location as
+// `pia.lower_at` (file:line:col), and each parameter's name as the argument
+// attribute `pia.lower_name`, which the signature rewrites before codegen
+// keep with the argument. Outside a @trusted file, `pia.lower_proved`
+// says the lowering must be proved to refine the contract, since only a
+// @trusted file may have a trusted item (ADR 0065, section 3). The body
+// stays: the verifier proves it, and it is what `--lower=off` and the
+// REPL run.
+bool Gen::markLowering(const Node &attr, const sema::FuncSig &sig,
+                       mlir::func::FuncOp fn, bool isExtern) {
+  const std::string &name = sig.source();
+  if (ghost_) {
+    fail(attr, "@lower applies only to a function that runs, not to a "
+               "spec function, a lemma or an axiom");
+    return false;
+  }
+  if (isExtern) {
+    fail(attr, "a lowered function keeps its Pia body, which is its "
+               "specification and its fallback; a foreign function with "
+               "no body stays '= extern \"symbol\"' (ADR 0065)");
+    return false;
+  }
+  // A generic function's definition comes into an importer with its
+  // @lower, which its own module, marked @trusted, already declared; its
+  // instances here are trusted items of this program's report too, and
+  // need no proof here.
+  bool importedDefinition = false;
+  if (sig.item)
+    for (llvm::StringRef w : llvm::split(llvm::StringRef(sig.item->flags), ' '))
+      if (w.starts_with("from:"))
+        importedDefinition = true;
+  const sema::TypeResolver::TypeLowering *resultLowering =
+      sig.result ? typeLowering(sig.result) : nullptr;
+  if (resultLowering && !resultLowering->vector)
+    resultLowering = nullptr;
+  if (sig.result && !isUnit(sig.result) && !mlir::isa<IntType>(sig.result) &&
+      !isBool(sig.result) && !mlir::isa<mlir::FloatType>(sig.result) &&
+      !typeLowering(sig.result)) {
+    fail(attr, cat("a lowered function returns unit, an integer, a float, a "
+                   "bool or a value of a type with @lower; '",
+                   name, "' returns ", typeName(sig.result)));
+    return false;
+  }
+  bool definesResult = false;
+  std::string text = unescapeString(attr.kids[0]->text);
+  auto isNameChar = [](char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '\'';
+  };
+  for (size_t i = 0; i < text.size(); ++i) {
+    if (text[i] != '$')
+      continue;
+    size_t end = i + 1;
+    while (end < text.size() && isNameChar(text[end]))
+      ++end;
+    std::string splice = text.substr(i + 1, end - i - 1);
+    if (splice.empty() || std::isdigit(static_cast<unsigned char>(splice[0]))) {
+      fail(attr, "a '$' in @lower starts a splice: '$name' is the value of "
+                 "the parameter 'name', and '$name.type' its MLIR type");
+      return false;
+    }
+    // `$result` is the lowering's value (ADR 0078, section 2), which
+    // codegen returns.
+    if (splice == "result") {
+      if (!sig.result || isUnit(sig.result)) {
+        fail(attr, cat("@lower splices '$result', the value of a function "
+                       "that returns one; '",
+                       name, "' returns unit"));
+        return false;
+      }
+      definesResult = true;
+      i = end - 1;
+      continue;
+    }
+    auto p = llvm::find_if(
+        sig.params, [&](const sema::Param &q) { return q.name == splice; });
+    if (p == sig.params.end()) {
+      std::string names;
+      for (const sema::Param &q : sig.params)
+        names += cat((names.empty() ? "'" : ", '"), q.name, "'");
+      fail(attr, cat("@lower splices '$", splice, "', but '", name,
+                     "' has no parameter '", splice, "'",
+                     (names.empty() ? std::string(" (it has none)")
+                                    : cat("; its parameters are ", names))));
+      return false;
+    }
+    if (p->spec) {
+      fail(attr, cat("@lower splices '$", splice,
+                     "', a spec parameter, which "
+                     "code does not have (ADR 0058)"));
+      return false;
+    }
+    if (!spliceable(p->type)) {
+      fail(attr,
+           cat("@lower splices '$", splice, "', of type ", typeName(p->type),
+               "; a splice is an integer, a bool, a float, a "
+               "buffer of them, a function reference, or a value of a "
+               "type with @lower"));
+      return false;
+    }
+    i = end - 1;
+  }
+  // An `out` or `inout` record is returned with its new value, which
+  // MLIR text has no way to give. A lowered type whose elements are a
+  // slice is the exception: the lowering writes through the loan, and
+  // the record itself, the slice, comes back as it went in.
+  std::vector<size_t> through = threaded(sig);
+  for (size_t i : through) {
+    const sema::Param &p = sig.params[i];
+    const sema::TypeResolver::TypeLowering *tl = typeLowering(p.type);
+    if (!tl) {
+      fail(attr, cat("'", p.name, "' is '",
+                     (sema::hasModifier(p.modifiers, "out") ? "out" : "inout"),
+                     "', so '", name,
+                     "' returns its new value, which a lowering cannot "
+                     "give; an 'out' or 'inout' parameter of a lowered "
+                     "function is a buffer, or a value of a type with "
+                     "@lower whose elements are a slice"));
+      return false;
+    }
+    auto rt = mlir::cast<RecordType>(p.type);
+    if (tl->vector) {
+      fail(attr, cat("'", p.name, "' is '",
+                     (sema::hasModifier(p.modifiers, "out") ? "out" : "inout"),
+                     "', but ", typeName(p.type),
+                     " lowers to a vector, which is a value: return it, "
+                     "as in '$result = ...' (ADR 0087)"));
+      return false;
+    }
+    if (!mlir::isa<SliceType>(rt.getFieldTypes()[tl->fieldIndex])) {
+      fail(attr, cat("'", p.name, "' is '",
+                     (sema::hasModifier(p.modifiers, "out") ? "out" : "inout"),
+                     "', but the elements of ", typeName(p.type),
+                     " are an array, which is part of the value and is "
+                     "copied back; give it a slice field, as in "
+                     "'data : borrowed(r) mutable [t]', for the lowering "
+                     "to write through"));
+      return false;
+    }
+  }
+  if (!through.empty() && sig.result && !isUnit(sig.result)) {
+    fail(attr, cat("a lowered function with an 'out' or 'inout' value of a "
+                   "lowered type returns unit, for now; '",
+                   name, "' returns ", typeName(sig.result)));
+    return false;
+  }
+  // A value of a lowered type is returned in its destination, a `moved
+  // mutable` parameter of the same type, which the caller gave up and
+  // the lowering writes in place (ADR 0074, section 4). A vector is the
+  // exception: it is a value, returned whole (ADR 0087).
+  std::optional<size_t> dest;
+  if (const sema::TypeResolver::TypeLowering *rl =
+          sig.result ? typeLowering(sig.result) : nullptr;
+      rl && !rl->vector) {
+    for (size_t i = 0; i < sig.params.size(); ++i) {
+      const sema::Param &p = sig.params[i];
+      if (p.type != sig.result || !sema::hasModifier(p.modifiers, "moved") ||
+          !sema::hasModifier(p.modifiers, "mutable"))
+        continue;
+      if (dest) {
+        fail(attr, cat("'", name, "' has two 'moved mutable' parameters of ",
+                       typeName(sig.result),
+                       ", so its lowering has no one destination for its "
+                       "result"));
+        return false;
+      }
+      dest = i;
+    }
+    if (!dest) {
+      fail(attr, cat("'", name, "' returns ", typeName(sig.result),
+                     ", which a lowering writes into its destination, a "
+                     "'moved mutable' parameter of that type; '",
+                     name, "' has none (ADR 0074, section 4)"));
+      return false;
+    }
+    auto rt = mlir::cast<RecordType>(sig.result);
+    if (!mlir::isa<SliceType>(rt.getFieldTypes()[rl->fieldIndex])) {
+      fail(attr, cat("the elements of ", typeName(sig.result),
+                     " are an array, which is part of the value and is "
+                     "copied; give it a slice field, as in 'data : "
+                     "borrowed(r) mutable [t]', for the lowering to write "
+                     "its destination in place"));
+      return false;
+    }
+    if (rl->tensor && !definesResult) {
+      fail(attr, cat("'", name, "' returns a tensor, ", typeName(sig.result),
+                     ", so its lowering gives it as '$result', which "
+                     "codegen writes into '",
+                     sig.params[*dest].name, "' (ADR 0074, section 4)"));
+      return false;
+    }
+    if (!rl->tensor && definesResult) {
+      fail(attr,
+           cat("'", name, "' returns a memref, ", typeName(sig.result),
+               ", which its lowering writes "
+               "through '$",
+               sig.params[*dest].name, "' rather than giving it as '$result'"));
+      return false;
+    }
+  }
+  fn->setAttr("pia.lower", b_.getStringAttr(text));
+  // As text: the printed IR leaves locations out, so a location attribute
+  // would print as an alias nothing defines.
+  fn->setAttr("pia.lower_at",
+              b_.getStringAttr(
+                  cat(file_.str(), ":", attr.loc.line, ":", attr.loc.column)));
+  if (!trusted_ && !importedDefinition)
+    fn->setAttr("pia.lower_proved", b_.getUnitAttr());
+  // The function's `@fp` licence covers the float ops of its lowering as
+  // it covers those of its body (ADR 0012): codegen puts it on them, and
+  // the vectoriser reads it to decide whether a contraction may fuse.
+  if (fpFlags_ != mlir::arith::FastMathFlags::none)
+    fn->setAttr("pia.lower_fp",
+                mlir::arith::FastMathFlagsAttr::get(b_.getContext(), fpFlags_));
+  for (size_t i = 0; i < sig.params.size(); ++i) {
+    fn.setArgAttr(i, "pia.lower_name", b_.getStringAttr(sig.params[i].name));
+    if (mlir::DictionaryAttr access = loweringAccess(sig.params[i]))
+      fn.setArgAttr(i, "pia.lower_access", access);
+    if (llvm::is_contained(through, i))
+      fn.setArgAttr(i, "pia.lower_threaded", b_.getUnitAttr());
+    if (dest == i)
+      fn.setArgAttr(i, "pia.lower_dest", b_.getUnitAttr());
+    if (const sema::TypeResolver::TypeLowering *tl =
+            typeLowering(sig.params[i].type))
+      if (!markTypeLowering(sig.params[i], *tl, fn, i))
+        return false;
+  }
+  // A vector result (ADR 0087) is stored into the buffer codegen gives
+  // a record result.
+  if (resultLowering)
+    fn->setAttr("pia.lower_result_view",
+                loweringView(sig.result, *resultLowering));
+  return true;
+}
+
+// How the meaning of a lowering's ops names parameter `p`'s elements in
+// Pia (ADR 0065, section 3): `path`, the expression that indexes them,
+// `a` for a buffer or `a.data` for a value of a lowered type, and
+// `element`, their type. A scalar has `scalar`. Null for a parameter
+// whose elements are not integers, which no meaning reads.
+mlir::DictionaryAttr Gen::loweringAccess(const sema::Param &p) {
+  std::string path = p.name;
+  Type elems = p.type;
+  bool scalar = mlir::isa<IntType>(p.type);
+  if (const sema::TypeResolver::TypeLowering *tl = typeLowering(p.type)) {
+    path += cat(".", tl->field);
+    elems = mlir::cast<RecordType>(p.type).getFieldTypes()[tl->fieldIndex];
+  }
+  if (auto a = mlir::dyn_cast<ArrayType>(elems))
+    elems = a.getElementType();
+  else if (auto sl = mlir::dyn_cast<SliceType>(elems))
+    elems = sl.getElementType();
+  else if (!scalar)
+    return {};
+  if (!mlir::isa<IntType>(elems))
+    return {};
+  llvm::SmallVector<mlir::NamedAttribute> d{
+      b_.getNamedAttr("path", b_.getStringAttr(path)),
+      b_.getNamedAttr("element", b_.getStringAttr(typeName(elems)))};
+  if (scalar)
+    d.push_back(b_.getNamedAttr("scalar", b_.getUnitAttr()));
+  return b_.getDictionaryAttr(d);
+}
+
+// What codegen needs to make a value of a lowered type from its buffer:
+// the field, its shape, whether it is a vector, and how to name it.
+mlir::DictionaryAttr
+Gen::loweringView(Type t, const sema::TypeResolver::TypeLowering &tl) {
+  auto rt = mlir::cast<RecordType>(t);
+  llvm::SmallVector<mlir::NamedAttribute> view{
+      b_.getNamedAttr("field", b_.getI64IntegerAttr(tl.fieldIndex)),
+      b_.getNamedAttr("shape", b_.getDenseI64ArrayAttr(tl.extents)),
+      b_.getNamedAttr("type", b_.getStringAttr(rt.getName())),
+      b_.getNamedAttr("text", b_.getStringAttr(tl.text)),
+      b_.getNamedAttr("at", b_.getStringAttr(cat(file_.str(), ":", tl.at.line,
+                                                 ":", tl.at.column)))};
+  if (!tl.element.empty())
+    view.push_back(b_.getNamedAttr("element", b_.getStringAttr(tl.element)));
+  if (tl.vector)
+    view.push_back(b_.getNamedAttr("vector", b_.getUnitAttr()));
+  if (tl.tensor)
+    view.push_back(b_.getNamedAttr("tensor", b_.getUnitAttr()));
+  return b_.getDictionaryAttr(view);
+}
+
+// Marks argument `i`, a value of a lowered type, with the view codegen
+// makes of its buffer, `pia.lower_view`, which ScalarizeRecords moves to
+// the buffer's own argument. A slice's length is not in its type, so
+// the body proves it matches the view, from the type's invariant.
+bool Gen::markTypeLowering(const sema::Param &p,
+                           const sema::TypeResolver::TypeLowering &tl,
+                           mlir::func::FuncOp fn, unsigned i) {
+  auto rt = mlir::cast<RecordType>(p.type);
+  fn.setArgAttr(i, "pia.lower_view", loweringView(p.type, tl));
+  if (!mlir::isa<SliceType>(rt.getFieldTypes()[tl.fieldIndex]))
+    return true;
+  BindingPtr b = lookup(p.name);
+  if (!b)
+    return true;
+  uint64_t count = 1;
+  for (int64_t e : tl.extents)
+    count *= static_cast<uint64_t>(e);
+  Location l = loc(p.loc);
+  Type ft = rt.getFieldTypes()[tl.fieldIndex];
+  Value buf = create<FieldOp>(l, ft, b->value, b_.getStringAttr(tl.field));
+  Value n = create<FromIndexOp>(l, types_.usize(),
+                                create<LenOp>(l, b_.getIndexType(), buf));
+  auto a = create<contract::AssertOp>(
+      l, cmp(l, CmpPredicate::eq, n, counterConst(l, count)));
+  a->setAttr("pia.claim",
+             b_.getStringAttr(cat("'", p.name, ".", tl.field, "' holds ", count,
+                                  " elements, as the @lower of ",
+                                  typeName(p.type), " views it")));
+  return true;
+}
+
+// A string literal's text as written, quotes included, to its value.
+std::string Gen::unescapeString(const std::string &spelling) {
+  std::string out;
+  for (size_t i = 1; i + 1 < spelling.size(); ++i) {
+    char c = spelling[i];
+    if (c != '\\' || i + 2 >= spelling.size()) {
+      out += c;
+      continue;
+    }
+    char e = spelling[++i];
+    out += e == 'n' ? '\n' : e == 't' ? '\t' : e;
+  }
+  return out;
+}
+
+// Whether `body` is `extern "symbol"`, and the symbol.
+bool Gen::externSymbol(const Node &body, std::string &symbol) {
+  if (body.kind != NodeKind::Apply || body.kids.size() != 2)
+    return false;
+  const Node &f = *body.kids[0], &s = *body.kids[1];
+  if (f.kind != NodeKind::Name || f.text != "extern" || !f.flags.empty() ||
+      s.kind != NodeKind::StringLit)
+    return false;
+  symbol = s.text;
+  if (symbol.size() >= 2 && symbol.front() == '"' && symbol.back() == '"')
+    symbol = symbol.substr(1, symbol.size() - 2);
+  return true;
+}
+
+bool Gen::foreignType(Type t) {
+  if (mlir::isa<IntType>(t) || isBool(t) || isFloat(t))
+    return true;
+  // A function reference of a distinct arrow type is a C function
+  // pointer (ADR 0071, step 3): C calls back through it, or gives one.
+  if (arrowField(t))
+    return true;
+  // An `option` of one is C's nullable function pointer.
+  if (oneAddressTag(t))
+    return true;
+  if (mlir::isa<ArrayType, SliceType>(t))
+    return mlir::isa<IntType>(elementType(t)) || isFloat(elementType(t));
+  return false;
+}
+
+// Whether a foreign function's parameter is a list of C strings: a slice
+// of byte slices the function only reads, which C gets as an array of
+// their addresses with `NULL` after the last, as `execve` takes argv.
+bool Gen::isStringList(const sema::Param &p) {
+  auto list = mlir::dyn_cast<SliceType>(p.type);
+  auto text =
+      list ? mlir::dyn_cast<SliceType>(list.getElementType()) : SliceType();
+  auto byte = text ? mlir::dyn_cast<IntType>(text.getElementType()) : IntType();
+  return byte && byte.getLo() == 0 && byte.getHi() == 255 &&
+         p.modifiers.find("mutable") == std::string::npos &&
+         p.modifiers.find("out") == std::string::npos &&
+         p.modifiers.find("moved") == std::string::npos;
+}
+
+// The payload of the constructor that holds the reference in an
+// `option` of one, from the variant down to the reference: each record
+// type and the name of its one field.
+std::vector<std::pair<Type, std::string>> Gen::oneAddressPath(Type t) {
+  std::vector<std::pair<Type, std::string>> path;
+  unsigned some = *oneAddressTag(t);
+  for (const sema::Ctor *c : types_.ctorsOf(t))
+    if (c->tag == some)
+      path.emplace_back(t, c->name);
+  Type leaf = mlir::cast<RecordType>(t).getFieldTypes()[1];
+  while (auto r = mlir::dyn_cast<RecordType>(leaf)) {
+    path.emplace_back(r, r.getFieldNames()[0].str());
+    leaf = r.getFieldTypes()[0];
+  }
+  return path;
+}
+
+// A C variadic function's arguments after its named ones are promoted
+// by C: integers narrower than an int and bools become an int, which
+// the callee reads with va_arg. Pia does not promote silently, so those
+// types are errors, and the declaration says the type C reads
+// (ADR 0051, section 6).
+bool Gen::checkVariadic(const sema::FuncSig &sig) {
+  if (*variadic_ > sig.params.size()) {
+    fail(*variadicNode_, cat("@variadic(", *variadic_,
+                             ") names more parameters than the "
+                             "declaration has"));
+    return false;
+  }
+  std::vector<size_t> addresses = threaded(sig);
+  for (size_t i = *variadic_; i < sig.params.size(); ++i) {
+    const sema::Param &p = sig.params[i];
+    // A buffer or an `inout` scalar is an address, which C does not
+    // promote.
+    if (mlir::isa<ArrayType, SliceType>(p.type) ||
+        llvm::is_contained(addresses, i))
+      continue;
+    // C promotes a float to a double, which f64 is.
+    if (p.type.isF64())
+      continue;
+    if (p.type.isF32()) {
+      diags_.error(p.loc, cat("'", p.name,
+                              "' is a variadic argument of a C "
+                              "function, which C promotes to double, so it "
+                              "must be an f64, not an f32"));
+      return false;
+    }
+    auto it = mlir::dyn_cast<IntType>(p.type);
+    if (it && it.getStorageWidth() >= 32)
+      continue;
+    diags_.error(p.loc, cat("'", p.name,
+                            "' is a variadic argument of a C "
+                            "function, which C promotes to int, so it must be "
+                            "an integer of 32 bits or more, or a buffer: give "
+                            "it the type the function reads, such as i32 or "
+                            "u32, instead of ",
+                            typeName(p.type)));
+    return false;
+  }
+  return true;
+}
+
+// An extern's body: the C call, with the parameters as its arguments.
+R Gen::genForeign(const Node &body, const std::string &symbol,
+                  const sema::FuncSig &sig, Block *entry) {
+  if (symbol.empty() || !llvm::all_of(symbol, [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+      }))
+    return fail(*body.kids[1], "a C symbol is letters, digits and '_'");
+  if (length_)
+    return genForeignSlice(body, symbol, sig, entry);
+  for (const sema::Param &p : sig.params)
+    if (!foreignType(p.type) && !isStringList(p)) {
+      diags_.error(p.loc, cat("a foreign function takes integers, floats, "
+                              "bools, buffers of integers or floats and "
+                              "read-only lists of strings, '[[u8]]', for "
+                              "now, but '",
+                              p.name, "' has type ", typeName(p.type)));
+      return std::nullopt;
+    }
+  if (!sig.result || !(isUnit(sig.result) || mlir::isa<IntType>(sig.result) ||
+                       isBool(sig.result) || isFloat(sig.result) ||
+                       arrowField(sig.result) || oneAddressTag(sig.result)))
+    return fail(body, "a foreign function returns unit, an integer, a "
+                      "float, a bool, a function reference of a distinct "
+                      "arrow type or an 'option' of one for now");
+  if (variadic_ && !checkVariadic(sig))
+    return std::nullopt;
+  if (deref_ && !mlir::isa<IntType>(sig.result))
+    return fail(*deref_, "@deref reads an integer through the pointer C "
+                         "returns, so the result must be an integer");
+  Location l = loc(body);
+  llvm::SmallVector<Type> results;
+  if (!isUnit(sig.result))
+    results.push_back(foreignRaw(sig.result));
+  llvm::SmallVector<Value> args;
+  llvm::SmallVector<int64_t> stringLists;
+  for (auto [i, p] : llvm::enumerate(sig.params))
+    if (isStringList(p))
+      stringLists.push_back(int64_t(i));
+  for (Value a : entry->getArguments()) {
+    // C may call what it is given.
+    if (arrowField(a.getType()) || oneAddressTag(a.getType()))
+      noteReenters();
+    args.push_back(toForeign(l, a));
+  }
+  std::vector<size_t> inout = threaded(sig);
+  for (size_t i : inout)
+    results.push_back(args[i].getType());
+  auto op = create<ForeignOp>(l, results, b_.getStringAttr(symbol), args);
+  if (!stringLists.empty())
+    op->setAttr("pia.string_lists", b_.getDenseI64ArrayAttr(stringLists));
+  if (stackNode_)
+    op->setAttr("pia.stack_extern", b_.getI64IntegerAttr(stack_));
+  if (variadic_)
+    op->setAttr("pia.variadic", b_.getI64IntegerAttr(*variadic_));
+  if (deref_)
+    op->setAttr("pia.deref", b_.getUnitAttr());
+  bindForeignInout(l, op, inout, inout, sig);
+  if (isUnit(sig.result))
+    return unit();
+  return TV{fromForeign(l, op.getResult(0), sig.result), sig.result};
+}
+
+// The type C sees a value of type `t` as. A distinct arrow type's
+// reference, its one field, is the function pointer it is, and an
+// `option` of one is a pointer that may be `NULL`.
+Type Gen::foreignRaw(Type t) {
+  if (arrowField(t))
+    return mlir::cast<RecordType>(t).getFieldTypes()[0];
+  if (oneAddressTag(t)) {
+    auto [last, field] = oneAddressPath(t).back();
+    auto lr = mlir::cast<RecordType>(last);
+    return lr.getFieldTypes()[*lr.fieldIndex(field)];
+  }
+  return t;
+}
+
+// `a` as C sees it.
+Value Gen::toForeign(Location l, Value a) {
+  Type t = a.getType();
+  if (std::optional<std::string> f = arrowField(t))
+    return create<FieldOp>(l, foreignRaw(t), a, b_.getStringAttr(*f));
+  if (std::optional<unsigned> some = oneAddressTag(t)) {
+    auto rt = mlir::cast<RecordType>(t);
+    Value tag =
+        create<FieldOp>(l, rt.getFieldTypes()[0], a, b_.getStringAttr("tag"));
+    Value ref = a;
+    for (auto &[rec, field] : oneAddressPath(t)) {
+      auto r = mlir::cast<RecordType>(rec);
+      ref = create<FieldOp>(l, r.getFieldTypes()[*r.fieldIndex(field)], ref,
+                            b_.getStringAttr(field));
+    }
+    return create<ToOneAddressOp>(l, foreignRaw(t), tag, ref,
+                                  b_.getI64IntegerAttr(*some));
+  }
+  return a;
+}
+
+// `v`, which C gave, as a value of type `t`.
+Value Gen::fromForeign(Location l, Value v, Type t) {
+  if (arrowField(t))
+    return create<RecordOp>(l, t, mlir::ValueRange{v}).getResult();
+  // C's nullable function pointer: the tag says whether it is `NULL`,
+  // and the reference is the address, which nothing reads when it is.
+  if (std::optional<unsigned> some = oneAddressTag(t)) {
+    auto rt = mlir::cast<RecordType>(t);
+    Value tag = create<FromOneAddressOp>(l, rt.getFieldTypes()[0], v,
+                                         b_.getI64IntegerAttr(*some),
+                                         b_.getI64IntegerAttr(1 - *some));
+    std::vector<std::pair<Type, std::string>> path = oneAddressPath(t);
+    for (size_t k = path.size(); k-- > 1;)
+      v = create<RecordOp>(l, path[k].first, mlir::ValueRange{v}).getResult();
+    return create<RecordOp>(l, t, mlir::ValueRange{tag, v}).getResult();
+  }
+  return v;
+}
+
+// C takes an `inout` or `out` scalar by address (#1723): `pia.inout`
+// names those among `op`'s arguments, `at`, and its last results are
+// what C left in them, which are the parameters' final values. `params`
+// are the same ones' places in `sig`.
+void Gen::bindForeignInout(Location l, ForeignOp op, llvm::ArrayRef<size_t> at,
+                           llvm::ArrayRef<size_t> params,
+                           const sema::FuncSig &sig) {
+  if (at.empty())
+    return;
+  op->setAttr("pia.inout",
+              b_.getDenseI64ArrayAttr(llvm::to_vector(llvm::map_range(
+                  at, [](size_t i) { return static_cast<int64_t>(i); }))));
+  unsigned first = op.getNumResults() - at.size();
+  for (auto [k, i] : llvm::enumerate(params))
+    if (BindingPtr b = lookup(sig.params[i].name))
+      b->value = fromForeign(l, op.getResult(first + k), sig.params[i].type);
+}
+
+// A foreign function with `@length(n)`: C returns a pointer to `n`
+// elements, or a null or all-ones pointer when it fails, as `malloc` and
+// `mmap` do. The call gives a slice of the `n` elements, or an empty
+// slice when it failed, so the caller checks `len r = n`. The verifier
+// sees a new buffer, of length `n` or 0, overlapping no other: the
+// foreign function's contract, trusted as every extern's is.
+R Gen::genForeignSlice(const Node &body, const std::string &symbol,
+                       const sema::FuncSig &sig, Block *entry) {
+  auto sl = mlir::dyn_cast_or_null<SliceType>(sig.result);
+  if (!sl || !mlir::isa<IntType>(sl.getElementType()))
+    return fail(*length_, "@length gives a slice of the elements C points "
+                          "to, so the result must be a slice of integers, "
+                          "as in '[u8]'");
+  std::string name = length_->kids[0]->text;
+  std::optional<size_t> at;
+  for (size_t i = 0; i < sig.params.size(); ++i)
+    if (sig.params[i].name == name)
+      at = i;
+  if (!at || !mlir::isa<IntType>(sig.params[*at].type))
+    return fail(*length_, cat("@length names the integer parameter that "
+                              "counts the elements, but '",
+                              name, "' is not one"));
+  // A record parameter is what the result is borrowed from, such as the
+  // address space pages are mapped into: it is Pia's, and C does not
+  // see it.
+  Location l = loc(body);
+  llvm::SmallVector<Value> args;
+  std::vector<size_t> addresses = threaded(sig), inout, params;
+  for (auto [i, p] : llvm::enumerate(sig.params)) {
+    if (mlir::isa<RecordType>(p.type))
+      continue;
+    if (!foreignType(p.type)) {
+      diags_.error(p.loc, cat("a foreign function takes integers, floats, "
+                              "bools and buffers of integers or floats for "
+                              "now, but '",
+                              p.name, "' has type ", typeName(p.type)));
+      return std::nullopt;
+    }
+    if (llvm::is_contained(addresses, i)) {
+      inout.push_back(args.size());
+      params.push_back(i);
+    }
+    args.push_back(entry->getArgument(i));
+  }
+  llvm::SmallVector<Type> results{types_.usize()};
+  for (size_t i : params)
+    results.push_back(sig.params[i].type);
+  auto op = create<ForeignOp>(l, results, b_.getStringAttr(symbol), args);
+  bindForeignInout(l, op, inout, params, sig);
+  if (stackNode_)
+    op->setAttr("pia.stack_extern", b_.getI64IntegerAttr(stack_));
+  Value n = toIndex(l, entry->getArgument(*at));
+  auto view = create<ViewOp>(l, sl, op.getResult(0), n);
+  view->setAttr("pia.may_fail", b_.getUnitAttr());
+  return TV{view.getResult(), sl};
+}
+
+// The generator whose frame `item` makes or steps (Generators.h), if it
+// does: the name of the function that proves it.
+std::optional<std::string> Gen::generatorOf(const Node &item) {
+  llvm::StringRef flags = item.flags;
+  if (flags.contains("generator_start"))
+    return generatorBody(item.text);
+  if (flags.contains("generator_next"))
+    return generatorBody(llvm::StringRef(item.text)
+                             .drop_back(llvm::StringRef("'next").size())
+                             .str());
+  return std::nullopt;
+}
+
+std::string Gen::usesState(llvm::StringRef name, llvm::StringRef state) {
+  return cat("the generator '", name.str(), "' reads module state, '",
+             state.str(),
+             "', which may change between its steps; read what it needs "
+             "first and pass that");
+}
+
+// The body of the function that makes a generator's frame, or of the one
+// that steps it: one `pia.generator`, whose code is split from the
+// generator's body once that is proved.
+R Gen::genGeneratorOp(const Node &body, const Node &item,
+                      const sema::FuncSig &sig, Block *entry) {
+  bool start = llvm::StringRef(item.flags).contains("generator_start");
+  Type frame = start ? sig.result : sig.params.front().type;
+  llvm::SmallVector<Value> args(entry->getArguments().begin(),
+                                entry->getArguments().end());
+  // A generic generator's instance runs its body's at the same types.
+  std::string runs = *generatorOf(item);
+  if (!sig.typeArgs.empty()) {
+    const sema::FuncSig *generic = nullptr;
+    for (const sema::FuncSig *s : overloadSet(runs))
+      generic = s;
+    Choice choice;
+    if (!generic || constraintsUnmet(*generic, sig.typeArgs, {}, &choice))
+      return fail(body, cat("'", runs, "' has no instance at these types"));
+    const sema::FuncSig *inst = genericInstance(*generic, sig.typeArgs, choice);
+    if (!inst)
+      return std::nullopt;
+    runs = inst->name;
+  }
+  // A static of a generic type is known to be used only once its instances
+  // are (ADR 0120); frameable refuses a state that a name shows.
+  if (options_.footprints)
+    if (auto f = options_.footprints->footprint.find(runs);
+        f != options_.footprints->footprint.end() && !f->second.empty()) {
+      if (start)
+        fail(item, usesState(item.text, f->second.begin()->first));
+      return std::nullopt;
+    }
+  auto op = create<GeneratorOp>(
+      loc(body), mlir::TypeRange{frame}, b_.getStringAttr(runs),
+      start ? b_.getUnitAttr() : mlir::UnitAttr(), args);
+  if (options_.debugNames)
+    op->setAttr("pia.frame", mlir::TypeAttr::get(frame));
+  if (start)
+    return TV{op->getResult(0), sig.result};
+  if (BindingPtr g = lookup(sig.params.front().name))
+    g->value = op->getResult(0);
+  return unit();
+}
+
+// Whether every local in scope at the `yield` `n` may stay in the frame
+// while the generator is suspended: one with a drop may not, since a
+// frame is copied and left without running to its end.
+bool Gen::keepsAcross(const Node &n) {
+  if (spread_)
+    return fail(n, kYieldInSpread), false;
+  for (const auto &scope : scopes_)
+    for (const auto &[name, x] : scope) {
+      if (!x || x->isParam || moved_.count(x))
+        continue;
+      if (x->arena || x->region)
+        return fail(n, "a 'yield' cannot be inside a 'with_arena', whose "
+                       "memory is gone when the frame is left"),
+               false;
+      if (needsDrop(x) || isLinear(x->type))
+        return fail(n, cat("'", x->name,
+                           "' has a drop, so a generator's "
+                           "frame cannot keep it across a 'yield': a frame "
+                           "is a plain value, which may be copied or left "
+                           "before its end; let it go before the 'yield'")),
+               false;
+    }
+  return true;
+}
+
+// Whether the descriptor may hold `entry`, a function of the box's own
+// that calls what the boxed type gives it. A call through the descriptor
+// passes no state (#1226), so one that reaches module state, even by a
+// value it drops, is an error.
+bool Gen::passesNoState(const Node &body, const BoxOp &box,
+                        const std::string &entry, const sema::FuncSig &sig,
+                        std::string_view what) {
+  if (!options_.footprints)
+    return true;
+  auto f = options_.footprints->footprint.find(entry);
+  if (f == options_.footprints->footprint.end() || f->second.empty())
+    return true;
+  std::string of = sig.params.empty() || !sig.params.back().type
+                       ? box.descriptor
+                       : typeName(sig.params.back().type);
+  if (stateInBox_.insert(of).second)
+    diags_.error(body.loc,
+                 cat("a box holds a '", of, "', and ", what,
+                     " it calls through its descriptor uses the module state '",
+                     f->second.begin()->first,
+                     "', but no state is passed there (#1226); keep it off "
+                     "module state, or do not box a '",
+                     of, "'"));
+  return false;
+}
+
+// The body of a box's own op (ADR 0046): one `pia.box_pack`,
+// `pia.box_call`, `pia.box_holds`, `pia.box_unpack`, `pia.box_empty` or
+// `pia.box_drop` of the parameters, which codegen lowers through the
+// boxed type's descriptor.
+R Gen::genBoxOp(const Node &body, const BoxOp &box, const sema::FuncSig &sig,
+                Block *entry) {
+  llvm::SmallVector<Type> results;
+  if (!isUnit(sig.result))
+    results.push_back(sig.result);
+  // A call whose receiver is `inout`, a view's `step` (ADR 0105, views
+  // as boxes), also gives the box back, walked in place.
+  std::vector<size_t> inout;
+  if (box.kind == BoxOp::Call)
+    for (size_t i : threaded(sig)) {
+      inout.push_back(i);
+      results.push_back(sig.params[i].type);
+    }
+  llvm::SmallVector<Value> args(entry->getArguments().begin(),
+                                entry->getArguments().end());
+  mlir::Operation *op;
+  if (box.kind == BoxOp::Pack) {
+    llvm::SmallVector<mlir::Attribute> thunks;
+    for (const std::string &t : box.thunks) {
+      if (!passesNoState(body, box, t, sig, "a function"))
+        return std::nullopt;
+      thunks.push_back(b_.getStringAttr(t));
+    }
+    mlir::StringAttr drop;
+    if (!box.drop.empty()) {
+      if (!passesNoState(body, box, box.drop, sig, "the drop"))
+        return std::nullopt;
+      drop = b_.getStringAttr(box.drop);
+    }
+    mlir::StringAttr lease;
+    if (!box.lease.empty())
+      lease = b_.getStringAttr(box.lease);
+    op = create<BoxPackOp>(loc(body), results, b_.getStringAttr(box.descriptor),
+                           b_.getArrayAttr(thunks), drop, lease, args)
+             .getOperation();
+    if (!sig.params.empty())
+      markLentLeaves(op, sig.params.back().type);
+    // The object is the last parameter, after a lease's block.
+    if (options_.debugNames && !results.empty() && !sig.params.empty() &&
+        sig.params.back().type) {
+      auto &held = debugBoxes_[sema::typeName(results.front())];
+      mlir::Attribute entry = b_.getDictionaryAttr(
+          {b_.getNamedAttr("descriptor", b_.getStringAttr(box.descriptor)),
+           b_.getNamedAttr("type",
+                           mlir::TypeAttr::get(sig.params.back().type))});
+      if (!llvm::is_contained(held, entry))
+        held.push_back(entry);
+    }
+  } else if (box.kind == BoxOp::Give) {
+    if (results.size() != 1)
+      return fail(body, "a box's give returns one block");
+    op = create<BoxGiveOp>(loc(body), results.front(),
+                           b_.getStringAttr(box.lease), args)
+             .getOperation();
+    if (!sig.params.empty())
+      markLentLeaves(op, sig.params.back().type);
+    op->setAttr("pia.words", b_.getI64IntegerAttr(box.words));
+  } else if (box.kind == BoxOp::Holds) {
+    mlir::IntegerAttr entries;
+    if (box.emptyBlock)
+      entries = b_.getI64IntegerAttr(box.entry);
+    op = create<BoxHoldsOp>(loc(body), b_.getStringAttr(box.descriptor),
+                            entries, args)
+             .getOperation();
+  } else if (box.kind == BoxOp::Unpack) {
+    op = create<BoxUnpackOp>(loc(body), results, args).getOperation();
+  } else if (box.kind == BoxOp::Drop) {
+    noteReenters();
+    op = create<BoxDropOp>(loc(body), args).getOperation();
+  } else if (box.kind == BoxOp::Empty) {
+    op =
+        create<BoxEmptyOp>(loc(body), results, b_.getStringAttr(box.descriptor),
+                           b_.getI64IntegerAttr(box.entry), args)
+            .getOperation();
+  } else {
+    noteReenters();
+    op = create<BoxCallOp>(loc(body), results, b_.getI64IntegerAttr(box.entry),
+                           b_.getI64IntegerAttr(box.words), args)
+             .getOperation();
+    if (!box.direct.empty())
+      op->setAttr("pia.direct", b_.getStringAttr(box.direct));
+    if (!inout.empty()) {
+      op->setAttr("pia.inout", b_.getUnitAttr());
+      unsigned first = isUnit(sig.result) ? 0 : 1;
+      for (size_t k = 0; k < inout.size(); ++k)
+        if (BindingPtr b = lookup(sig.params[inout[k]].name))
+          b->value = op->getResult(first + k);
+    }
+  }
+  if (results.empty() || isUnit(sig.result))
+    return unit();
+  return TV{op->getResult(0), sig.result};
+}
+
+// Which leaves of a boxed object of type `t`, in the order records are
+// flattened, are in a field that holds a container by loan (ADR 0105,
+// views as boxes): `pia.lent_leaves` on `op`, so codegen stores a buffer
+// among them as its address, which the box's entries read it back
+// from. A buffer anywhere else is not held in a box.
+void Gen::markLentLeaves(mlir::Operation *op, Type t) {
+  llvm::SmallVector<int64_t> lent;
+  int64_t next = 0;
+  std::function<void(Type, bool)> walk = [&](Type u, bool inLent) {
+    if (auto rt = mlir::dyn_cast<RecordType>(u);
+        rt && !rt.getFieldTypes().empty()) {
+      for (auto [i, ft] : llvm::enumerate(rt.getFieldTypes()))
+        walk(ft, inLent || rt.isLentField(i));
+      return;
+    }
+    llvm::SmallVector<Type> parts;
+    transforms::recordLeaves(u, parts);
+    for (size_t k = 0; k < parts.size(); ++k, ++next)
+      if (inLent)
+        lent.push_back(next);
+  };
+  walk(t, false);
+  if (!lent.empty())
+    op->setAttr("pia.lent_leaves", b_.getDenseI64ArrayAttr(lent));
+}
+
+// `unsafe f x`: a call of a foreign function that has no contract. The
+// caller vouches for it; the verifier assumes nothing it does.
+R Gen::genUnsafe(const Node &n, Type expected) {
+  if (n.kids.size() < 2 || n.kids[1]->kind != NodeKind::Name)
+    return fail(n, "'unsafe' marks one call, as in 'unsafe f x'");
+  if (n.kids[1]->text == "view" && n.kids[1]->flags.empty() &&
+      !lookup("view") && overloadSet("view").empty())
+    return genView(n, expected);
+  if (n.kids[1]->text == "loan" && n.kids[1]->flags.empty() &&
+      !lookup("loan") && overloadSet("loan").empty())
+    return genLoan(n, expected);
+  syntax::NodePtr call;
+  if (n.kids.size() == 2) {
+    call = syntax::clone(*n.kids[1]);
+  } else {
+    call = syntax::makeNode(NodeKind::Apply, n.kids[1]->loc);
+    for (size_t i = 1; i < n.kids.size(); ++i)
+      call->add(syntax::clone(*n.kids[i]));
+  }
+  const Node *c = keep(std::move(call));
+  const Node *saved = unsafeAt_;
+  unsafeAt_ = c;
+  R r = genExpr(*c, Type());
+  unsafeAt_ = saved;
+  return r;
+}
+
+// `unsafe view addr n`: the n elements at the address addr, such as the
+// pages a foreign `mmap` returned. The caller vouches that the memory is
+// there and overlaps no other buffer; the view may be written, and it
+// borrows nothing, since the foreign code that made it owns it.
+R Gen::genView(const Node &n, Type expected) {
+  if (n.kids.size() != 4)
+    return fail(n, "'unsafe view' takes an address and a length, as in "
+                   "'unsafe view addr n'");
+  auto sl = mlir::dyn_cast_or_null<SliceType>(expected);
+  if (!sl || !mlir::isa<IntType>(sl.getElementType()))
+    return fail(n, "'unsafe view' needs its slice type from the context, "
+                   "a slice of integers, as in 'let mem : [u8] = unsafe "
+                   "view addr n'");
+  R addr = genExpr(*n.kids[2], types_.usize());
+  if (!addr)
+    return addr;
+  addr = coerce(*addr, types_.usize(), *n.kids[2]);
+  if (!addr)
+    return addr;
+  auto len = genIndexValue(*n.kids[3]);
+  if (!len)
+    return std::nullopt;
+  auto op = create<ViewOp>(loc(n), sl, addr->value, *len);
+  op->setAttr("pia.unsafe", b_.getUnitAttr());
+  writable_.insert(&n);
+  return TV{op.getResult(), sl};
+}
+
+// `unsafe loan b`: a view of all of `b` that is lent from nothing, for a
+// trusted module that ends the loan by other means, as Pia.Coro ends one
+// of a suspended stack at the next resume. What it holds is anyone's: the
+// view is a buffer of its own to the prover, with unknown contents. The
+// caller vouches that `b` lives, and that nobody else writes it, while
+// the view is used, and that `b` itself is not read after they have.
+R Gen::genLoan(const Node &n, Type expected) {
+  if (n.kids.size() != 3)
+    return fail(n, "'unsafe loan' takes one buffer, as in 'unsafe loan b'");
+  R buf = genExpr(*n.kids[2], expected);
+  if (!buf)
+    return buf;
+  Type elem = elementType(buf->type);
+  if (!elem || contract_ || ghost_)
+    return fail(n, cat("'unsafe loan' takes a buffer, in code, found ",
+                       typeName(buf->type)));
+  Location l = loc(n);
+  Type t = SliceType::get(&ctx_, elem);
+  auto op = create<LoanOp>(l, t, buf->value);
+  if (writableArgument(*n.kids[2]))
+    writable_.insert(&n);
+  lent_[&n] = {};
+  return TV{op.getResult(), t};
+}
+
+} // namespace pia::irgen

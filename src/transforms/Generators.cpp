@@ -126,7 +126,7 @@ constexpr llvm::StringLiteral kAtYield = "pia.at_yield";
 
 // A local in scope at a yield, or one field of it, for the debugger: a
 // location named `q` or `q.x`, whose metadata has the whole local's type
-// (`debugName` in src/irgen/IRGen.cpp).
+// (`debugName` in src/irgen/Gen.cpp).
 struct Named {
   Location loc;
   Type type; // of the field, or of the local

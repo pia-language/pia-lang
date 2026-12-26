@@ -985,7 +985,7 @@ std::string argName(mlir::BlockArgument arg) {
 }
 
 // With -g, a loop carries a record in a block argument named for the local
-// (`debugName` in src/irgen/IRGen.cpp). Its fields are arguments of their
+// (`debugName` in src/irgen/Gen.cpp). Its fields are arguments of their
 // own now, all with that name: each gets its field's, as `p.x`.
 void nameCarriedFields(mlir::Block &block) {
   llvm::MutableArrayRef<mlir::BlockArgument> args = block.getArguments();
