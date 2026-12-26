@@ -110,6 +110,15 @@ struct Binding {
   bool selfLent = false;
   // Whether this is a state's loan: every read of the state holds it.
   bool ofState = false;
+  // Whether this stands for storage of a region that a call was given in one
+  // value and may have returned in another (#1957). A write through either
+  // is seen by the other. Where the call says that it returns fresh memory,
+  // `borrowed(r) out`, that is apart from all but what the allocator holds:
+  // the field `allocatorAt` of `allocator`.
+  bool shared = false;
+  bool fresh = false;
+  std::weak_ptr<Binding> allocator;
+  std::vector<std::string> allocatorAt;
   // The sequence a generator's body yields (Generators.h). It is only for the
   // proof, so a write into it writes nothing that it is lent from.
   bool isSequence = false;
@@ -2687,6 +2696,10 @@ private:
 
   bool holdsRegionField(Type t, unsigned depth = 0);
 
+  void shareStorage(const sema::FuncSig &sig,
+                    const std::vector<const Node *> &args, Lenders &lenders);
+  bool sharesSlices(Type t, bool sealedOnly, unsigned depth = 0);
+  Lenders sharedWith(const sema::Param &p, const Node &a, Type t, bool fresh);
   Lenders regionLenders(const sema::FuncSig &sig,
                         const std::vector<std::string> &regions,
                         const std::vector<const Node *> &args);
@@ -2946,6 +2959,8 @@ private:
   bool holdsPlainSlice(Type t, unsigned depth = 0);
 
   bool mayView(Type to, Type from);
+  void wroteFresh(Location l, const Binding &loan, const BindingPtr &writer,
+                  Type elem, llvm::ArrayRef<Value> self, Value by);
 
   bool mayWriteLent(const Node &a, Value v, Type t);
 

@@ -1,0 +1,87 @@
+(* A local that a loop's body makes a view of a buffer views it from the next
+   iteration on, so a write ahead of that in the body is seen through it too
+   (#1965). Each `_stale` function claims that the write changed nothing.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let view = type { at : [u32]; n : u32 }
+let mk (xs : [u32]) : borrowed(xs) view
+  ensures result.at = xs
+= { at = xs; n = 0 }
+
+let other (x : u32) : u32 ensures result <> x = if x = 3 then 4 else 3
+
+(* CHECK: loop_views.pia:[[@LINE+8]]:5: failed: the assertion holds
+*)
+let slice_stale (h : inout mutable [u32]) (c : borrowed [u32]) : unit
+  requires len h = 1 && len c = 1
+= let v : mutable view = mk c in
+  for i in 0 .. 2 invariant len v.at = 1 do
+    let x = v.at.[0] in
+    h.[0] <- other h.[0];
+    assert v.at.[0] = x;
+    v <- mk h
+  done
+
+(* CHECK: loop_views.pia:[[@LINE+10]]:5: failed: the assertion holds
+*)
+let while_stale (c : borrowed [u32]) : unit
+  requires len c = 1
+= let h : mutable [u32; 1] = [0] in
+  let v : mutable view = mk c in
+  let i : mutable u32 = 0 in
+  while i < 2 invariant len v.at = 1 decreases 2 - i do
+    let x = v.at.[0] in
+    h.[0] <- other h.[0];
+    assert v.at.[0] = x;
+    let w = mk h in
+    v <- w;
+    i <- i + 1
+  done
+
+(* An array in a record, which a call writes. *)
+let box = type { a : [u32; 1]; k : u32 }
+let set (h : inout mutable box) : unit = h.a.[0] <- other h.a.[0]
+
+(* CHECK: loop_views.pia:[[@LINE+9]]:5: failed: the assertion holds
+*)
+let record_stale (c : borrowed [u32]) : unit
+  requires len c = 1
+= let h : mutable box = { a = [0]; k = 1 } in
+  let v : mutable view = mk c in
+  for i in 0 .. 2 invariant len v.at = 1 do
+    let x = v.at.[0] in
+    set h;
+    assert v.at.[0] = x;
+    v <- mk h.a
+  done
+
+(* The view is of a region. *)
+let hold = let (r : region) => type { s : borrowed(r) mutable [u32] }
+let part (r : region) (h : borrowed hold r) : borrowed(r) mutable [u32] = h.s
+
+(* CHECK: loop_views.pia:[[@LINE+7]]:5: failed: the assertion holds
+*)
+let region_stale (r : region) (h : inout mutable hold r) (c : borrowed(r) inout mutable hold r) : unit
+  requires len h.s = 1 && len c.s = 1
+= for i in 0 .. 2 invariant len c.s = 1 && len h.s = 1 do
+    let x = c.s.[0] in
+    h.s.[0] <- other h.s.[0];
+    assert c.s.[0] = x;
+    (let p : mutable = part h in if len p = 1 then c <- { s = p })
+  done
+
+(* What the local never views leaves it as it was.
+CHECK: loop_views.pia:[[@LINE+8]]:5: proved: the assertion holds
+*)
+let apart (h : inout mutable [u32]) (c : borrowed [u32]) : unit
+  requires len h = 1 && len c = 2
+= let v : mutable view = mk c in
+  for i in 0 .. 2 invariant len v.at = 2 && len h = 1 do
+    let x = v.at.[0] in
+    h.[0] <- other h.[0];
+    assert v.at.[0] = x;
+    v <- mk c.[0 .. 2]
+  done
+
+(* CHECK: 4 failed, 0 skipped
+*)

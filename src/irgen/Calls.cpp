@@ -1341,10 +1341,12 @@ bool Gen::checkDisjointArguments(const Node &n, const sema::FuncSig &sig,
       if (!one) {
         const std::vector<BindingPtr> &a = storageAt(i), &b = storageAt(j);
         // A region in common is an allocator in common, not storage:
-        // two buffers from one arena are apart.
+        // two buffers from one arena are apart. What a call returned from
+        // what it was given may be the same storage (#1957).
         // A read-only parameter's loan (#1456) is not storage of its own.
         if (llvm::none_of(a, [&](const BindingPtr &s) {
-              return !s->region && !s->selfLent && llvm::is_contained(b, s);
+              return (!s->region || (s->shared && !s->fresh)) && !s->selfLent &&
+                     llvm::is_contained(b, s);
             }))
           continue;
         // One lives in the storage of the other, as a vector does in its
@@ -1738,6 +1740,7 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
       markReferencesLent(sig.lentType);
     }
     addLenders(lenders, regionLenders(sig, sig.resultRegions, args));
+    shareStorage(sig, args, lenders);
   }
   // A result that says no loan of its own holds what its arguments with
   // slices lend, as the callee may return them or views of them (#1465,
@@ -1987,6 +1990,14 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
   if (out && !contract_ && !ghost_)
     for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
       const sema::Param &p = sig.params[i];
+      // A record's arrays are in one place in every iteration of a loop, so
+      // what the last one took a view of is written (#1965).
+      if (!p.spec && p.type && writes(p) && mlir::isa<RecordType>(p.type) &&
+          holdsArrays(p.type))
+        if (BindingPtr rb = rootOf(*args[i]))
+          for (const BindingPtr &x : Lenders(rb->lenders))
+            if (x->shared && !x->fresh)
+              forgetBorrowers(loc(n), x, Type(), {}, rb.get());
       if (p.spec || !p.type || isFrame(p.type) || !holdsOwnSlice(p.type))
         continue;
       // What owns its slices may write those of a region once it is moved in,
@@ -2106,8 +2117,15 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
             return std::nullopt;
         lendInto(rebind[k].b, from);
         for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i)
-          if (i != through[k] && shareRegion(p, sig.params[i]))
+          if (i != through[k] && shareRegion(p, sig.params[i])) {
             viewsOf(rebind[k].b, *args[i]);
+            // It may hold a view of what a read-only argument holds, and
+            // memory that one it may write, such as an allocator, lent.
+            if (rootOf(*args[i]) != rebind[k].b)
+              addLenders(rebind[k].b->lenders,
+                         sharedWith(sig.params[i], *args[i], p.type,
+                                    /*fresh=*/writes(sig.params[i])));
+          }
       }
       if (p.lender.empty() || !rebind[k].b)
         continue;

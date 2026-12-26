@@ -1134,7 +1134,7 @@ void Gen::genFunction(const std::string &name) {
         // A field written back into its own record, such as an
         // allocator's heap after an inout call on `m.bytes`, is lent
         // from that record, which it cannot outlive.
-        if (l == b || l->kept || l == b->selfLoan)
+        if (l == b || l->kept || l->shared || l == b->selfLoan)
           continue;
         // What `program` lends may stay anywhere.
         if (l->region && l->regionOf.empty() && l->name == "program")
@@ -1220,7 +1220,8 @@ void Gen::genFunction(const std::string &name) {
       }
       // Module state outlives every call (ADR 0120, section 3): what a
       // static lends, such as a lease from a heap it holds, may leave.
-      if (l->region && l->regionOf.empty() && l->name == "program")
+      if (l->shared ||
+          (l->region && l->regionOf.empty() && l->name == "program"))
         continue;
       // A result read from a parameter needs no `borrowed`: each caller
       // lends it what that argument borrows (#1465). One that names a
