@@ -675,6 +675,8 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Sys.Thread`](../lib/Pia/Sys/Thread.pia) | Threads of the operating system, for writing schedulers on: `spawn g n` starts one that runs `g n` and gives a `@linear` handle, `join` waits for it and is what it returned, and `cores` is how many can run at once. What the body captures and what it returns are `Sendable`, and what it borrows stays lent until the `join`. The body may use no module state, so it takes no memory from the default heaps yet. Programs use `spread` or `Pia.Task` |
 | [`Pia.Sys.Bell`](../lib/Pia/Sys/Bell.pia) | A thread sleeps until another wakes it, over a pipe: `ring` counts, so one that comes before the `hear` is not lost. Schedulers wake their workers with it |
 | [`Pia.Sys.Pages`](../lib/Pia/Sys/Pages.pia) | Memory from the system with no `unsafe`: `map s n`, n bytes of zeroed pages (or none) borrowed from the address space `s` and committed as they are touched, `release b`, which lets the system drop whole pages and stop charging them to the process (`MADV_DONTNEED` on Linux, `MADV_FREE_REUSABLE` on macOS, where `MADV_DONTNEED` frees nothing), and `reuse b`, which charges them again before they are used; mmap and madvise are contracted externs ([ADR 0100](adr/0100-freeing-allocators.md), amended) |
+| [`Pia.Sys.Net`](../lib/Pia/Sys/Net.pia) | Sockets that never block ([#79](https://github.com/pia-language/pia-lang/issues/79)), on Linux and macOS: `address` over `V4` and `V6` hosts, `listen_at`, `accept_one`, `start_connect`, `pair`, `receive`, `send_some`, `finish` and `close`. Programs use `Pia.Io`, which waits for them |
+| [`Pia.Sys.Poll`](../lib/Pia/Sys/Poll.pia) | Which descriptors are ready ([#79](https://github.com/pia-language/pia-lang/issues/79)), over epoll on Linux and kqueue on macOS: `open_poller`, `attach` and `detach`, `changes`, which waits for some, and `now`, a clock that only goes forward. Programs use `Pia.Io` |
 | [`Pia.Sys.Gen.arm64_macos`](../lib/Pia/Sys/Gen/arm64_macos.pia) | The bindings for arm64 macOS, generated from the system headers by `tools/bindings/gen.py`, which CI checks are current |
 | [`Pia.Sys.Gen.x86_64_linux`](../lib/Pia/Sys/Gen/x86_64_linux.pia) | The same for x86_64 Linux |
 | [`Pia.Par`](../lib/Pia/Par.pia) | The collectives a `spread` body calls, each a proved `@collective` function over every iteration's argument: `sum`, `least`, `most`, `any`, `every` and the barrier `exchange`; `sum`'s contract is the exact sum, over the spec fold `sum_upto` ([ADR 0086](adr/0086-spread-collectives.md), [Collectives](tour.md#collectives)) |
@@ -682,6 +684,7 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Task`](../lib/Pia/Task.pia) | [Functions that wait](tour.md#functions-that-wait), run as tasks ([#78](https://github.com/pia-language/pia-lang/issues/78)): `pause`, where a task stops, the concept `Task t r` that the frame of each such function meets, `run`, which runs a task to its end on the calling thread ([Running a task](#running-a-task)), `run_deterministic`, which has the tasks take turns in an order drawn from a seed, and `spawn` and `join`, which start others beside it and wait for them ([Tasks beside each other](#tasks-beside-each-other)). One thread runs them all: a scheduler over several is [designed](concurrency.md#the-scheduler-is-pia), not built |
 | [`Pia.Task.Fibre`](../lib/Pia/Task/Fibre.pia) | Green threads: tasks that each have a stack of their own, so an ordinary function can stop at any depth of calls ([Green threads](#green-threads), [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)). `run`, `spawn` and `join` as for `Pia.Task`, `rest`, which lets the others run, `await`, which runs a function that waits, and `spawn_deep`, for a body whose stack depends on its arguments |
 | [`Pia.Task.Queue`](../lib/Pia/Task/Queue.pia) | The queue under `Pia.Task`: the tasks that can go on, first in, first out, linked through their own cells, so waking one takes no memory. Programs use `Pia.Task` |
+| [`Pia.Task.Scope`](../lib/Pia/Task/Scope.pia) | As many tasks as a program starts, behind one handle: `make`, `start`, which starts a task in a scope, and `close`, which waits until all have ended ([Any number of tasks](#any-number-of-tasks)) |
 | [`Pia.Task.Deque`](../lib/Pia/Task/Deque.pia) | A worker's queue of tasks, for schedulers over several threads, on a buffer of 288 atomic words: `push`, which only its owner calls, `take`, which any thread may, and `steal`, which moves the front half to another deque. Every index is proved, and so is that each call ends, whatever other threads do. That each task is taken once is proved for small cases under RC11 and both targets' memory models ([deque](../tests/memory/deque.pia)) and tested on threads; the proof for any number of threads waits for the [model checker](concurrency.md). `Pia.Task` does not use it yet |
 | [`Pia.Task.Idle`](../lib/Pia/Task/Idle.pia) | Which workers of a scheduler sleep, on a buffer of atomic words, so that a new task wakes one of them and not all. `rest` puts a worker on the list, `rouse` gives the one to wake, or none while a worker hunts for tasks, and `hunt` and `found` start and end that. That no task waits while every worker sleeps is proved for any number of workers, given that threads agree on the order of their steps, which is proved for small cases under RC11 and both targets' memory models ([idle](../tests/memory/idle.pia)) |
 | [`Pia.Task.Shared`](../lib/Pia/Task/Shared.pia) | The queue that all workers share, first in, first out and of any length: `put`, which any thread may call and which never waits, `take` and `some`. The tasks are linked, so it takes no memory. Trusted, since it follows their addresses |
@@ -690,6 +693,8 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Sync`](../lib/Pia/Sync.pia) | Locks between tasks ([#80](https://github.com/pia-language/pia-lang/issues/80)) that own their data: `mutex_of`, `lock` and `lock2`, `rwlock_of`, `read` and `write`, and `into_inner`, which ends one ([Locks that own their data](#locks-that-own-their-data)) |
 | [`Pia.Sync.Signal`](../lib/Pia/Sync/Signal.pia) | What else tasks wait for: an `event` that `set` says has happened and `until` waits for, a `semaphore` whose permits `acquire` and `release` hand round, and a `barrier` that `arrive` waits at until all have come ([Events, permits and barriers](#events-permits-and-barriers)) |
 | [`Pia.Sync.Promise`](../lib/Pia/Sync/Promise.pia) | A value to come: a `promise`, which one task has to `keep`, and its `future`, which others `read` or one may `take`; and `once`, a value that is set at most once ([Promises](#promises)) |
+| [`Pia.Io`](../lib/Pia/Io.pia) | Tasks that wait for the world outside ([#79](https://github.com/pia-language/pia-lang/issues/79)): `open_io` gives a thread its loop, `sleep` stops a task for a while, `listen`, `accept`, `connect`, `read` and `write_all` talk to other programs, `limit_to` and `stop` end a wait, and `close_io` ends the loop ([Tasks that sleep](#tasks-that-sleep), [Streams](#streams)) |
+| [`Pia.Io.Timers`](../lib/Pia/Io/Timers.pia) | What is due when, the earliest first: a binary heap over a slice, whose order is proved. `Pia.Io` keeps its sleepers in one |
 | [`Pia.Gpu`](../lib/Pia/Gpu.pia) | Devices, buffers and kernels on the GPU through a Metal host shim, which `--trust-report` lists as trusted ([ADR 0068](adr/0068-gpu-compute-through-spirv-and-metal.md)) |
 
 A spread marked `@place(gpu)` runs on the GPU without calling `Pia.Gpu` itself: [the GPU demo](placed.pia.md) shows one.
@@ -779,6 +784,186 @@ let largest_of_two (xs : borrowed [u32]) (ys : borrowed [u32]) : u32 @suspends
 - **Spawning can fail.** The task's memory is the default heap's, and when there is none `spawn` gives the task back, `Err first`, to run in place. `run` and `wait` never allocate.
 
 One thread runs every task, the one that `run` was given and those spawned from it. A task runs until it stops, then the one that has waited longest runs, so the order is the same each time. `run_deterministic seed f` runs `f` with the tasks taking turns in an order drawn from `seed` instead. The same seed gives the same order, so a test can try many orders, and one that fails for a seed fails for it each time. Tasks that wait for each other, where none can go on, end the program with an abort.
+
+### Any number of tasks
+
+`spawn` gives a handle for each task. A `Pia.Task.Scope.scope` is one handle for as many as a program starts, so a loop can start them:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Scope.pia
+```
+
+<!-- example: scopes.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Task.Tasks { run, pause }
+import Pia.Task.Scope.Scopes { scope, make, start, close }
+
+let look_at (xs : [u32]) (i : u32) : unit @suspends
+= wait pause
+
+let look_at_all (xs : [u32]) (n : u32) : unit @suspends
+= match make with
+  | Err _ -> ()
+  | Ok fresh ->
+    let s : mutable scope = fresh in
+    for i in 0 .. n do
+      match start s (look_at xs i) with
+      | Ok -> ()
+      | Err f -> run f
+    done;
+    wait (close s)
+```
+
+- **No task outlives its scope.** A scope is `@linear`, so a path that forgets to close it is an error, and `close` waits until every task in it has ended.
+- **What the tasks borrow stays lent until then.** `xs` cannot be written between the first `start` and the `close`. As with `spawn`, a task cannot lend an array of its own, which lies in a frame that may move.
+- **A task in a scope returns nothing.** What it has to say goes through a [channel](#channels-between-tasks), a [promise](#promises) or a [lock](#locks-that-own-their-data). Use `spawn` and `join` for a task whose result, and what its contract says of it, you need.
+- **Memory follows the tasks that are alive.** Each gives its memory back when it ends, not when the scope closes, so a server can run one task for each request in a single scope. With no memory for one more, `start` gives it back, and `run` runs it at once.
+
+### Tasks that sleep
+
+A task that waits for something outside the program needs someone to ask the system for it. That is a loop, which a program opens and closes, so one that never waits pays nothing for it:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Fs.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Poll.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Net.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Io/Timers.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Io.pia
+```
+
+<!-- example: sleeping.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Io.Ios { io, trouble, open_io, close_io, sleep }
+import Pia.Task.Tasks { run, spawn, join }
+
+(* The answer, a tenth of a second from now. *)
+let slowly (l : borrowed io) (n : int{0..999}) : result u32 trouble @suspends
+  ensures (match result with | Ok r -> r = 2 * n | Err _ -> true)
+= match wait (sleep l 100'000'000) with
+  | Err e -> Err e
+  | Ok -> Ok (2 * n)
+
+(* Both, in a tenth of a second and not two. *)
+let both (l : borrowed io) : result u32 trouble @suspends
+= match spawn (slowly l 1) with
+  | Err f -> run f
+  | Ok h ->
+    let b = wait (slowly l 20) in
+    let a = wait (join h) in
+    match a with
+    | Err e -> Err e
+    | Ok x -> (match b with | Err e -> Err e | Ok y -> Ok (x + y))
+
+let main () : i32
+= match open_io with
+  | Err _ -> 1
+  | Ok l ->
+    let r = run (both l) in
+    close_io l;
+    match r with | Ok n -> (if n = 42 then 0 else 2) | Err _ -> 3
+```
+
+- **The thread waits once for all of them.** While any task can go on, the loop asks for news now and then without waiting. When none can, the thread sleeps in `epoll_wait` or `kevent` until the first timer is due.
+- **A sleep is never short.** `sleep l ns` returns after at least `ns` nanoseconds, by a clock that only goes forward. It may be longer, since other tasks have to stop first, and by up to a millisecond, which is as finely as the system waits here.
+- **The loop outlives its sleepers.** `io` is `@linear`, so no path forgets to close it, and what `spawn` starts borrows it until `join`, so it cannot be closed too soon.
+- **A thread has one loop.** A second `open_io` fails with `Busy`. A task may share its `io` with others, and each uses the loop of the thread it runs on.
+- **Tasks that wait for each other are still found.** When no task can go on and none sleeps, the program stops with the same message as without a loop.
+
+### Streams
+
+A connection to another program is a `stream`. Reading from one and writing to one read like calls that block, and stop only the task that makes them:
+
+<!-- example: talking.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Io.Ios { io, trouble, stream, listener, open_io, close_io, listen, address_of, accept, connect, read, write_all }
+import Pia.Mem.Heap.Heaps { global, share, take, give }
+import Pia.Sys.Net.Net { host, address }
+import Pia.Task.Tasks { run, spawn, join }
+
+(* Sends back the first bytes that come. *)
+let answer (c : borrowed stream) : result unit trouble @suspends
+= match share<u8> with
+  | Err _ -> Err No_memory
+  | Ok h ->
+    let g : mutable global u8 = h in
+    let r : result unit trouble = (match take g 64 with
+      | Err _ -> Err No_memory
+      | Ok b ->
+        let room : mutable = b in
+        let r : result unit trouble = (match wait (read c room.slot) with
+          | Err e -> Err e
+          | Ok n -> wait (write_all c room.slot.[0 .. n])) in
+        give g room;
+        r) in
+    Pia.Mem.Heap.close g;
+    r
+
+(* Calls, and says something. *)
+let greet (l : borrowed io) (at : address) (words : [u8]) : result unit trouble @suspends
+= match wait (connect l at) with
+  | Err e -> Err e
+  | Ok c ->
+    let r : result unit trouble = wait (write_all c words) in
+    Pia.Io.close c;
+    r
+
+(* Takes one call, which a task beside it makes. *)
+let serve (l : borrowed io) (k : borrowed listener) (at : address) (words : [u8]) : bool @suspends
+= match spawn (greet l at words) with
+  | Err f -> (match run f with | Ok -> false | Err _ -> false)
+  | Ok caller ->
+    let heard : bool = (match wait (accept l k) with
+      | Err _ -> false
+      | Ok c ->
+        let r : result unit trouble = wait (answer c) in
+        Pia.Io.close c;
+        match r with | Ok -> true | Err _ -> false) in
+    match wait (join caller) with
+    | Ok -> heard
+    | Err _ -> false
+
+let main () : i32
+= match open_io with
+  | Err _ -> 1
+  | Ok l ->
+    let hello : [u8; 5] = [104; 101; 108; 108; 111] in
+    let ok : bool = (match listen l { host = V4 0x7F00'0001; port = 0 } 128 with
+      | Err _ -> false
+      | Ok k ->
+        let ok : bool = (match address_of k with
+          | Err _ -> false
+          | Ok at -> run (serve l k at hello)) in
+        Pia.Io.close k;
+        ok) in
+    close_io l;
+    if ok then 0 else 2
+```
+
+- **Listening.** `listen l { host = V4 0x7F00'0001; port = 0 } 128` takes calls on this machine only. With port 0 the system picks a port, and `address_of` says which.
+- **A buffer comes from the heap, or from the caller.** A task's frame may move while it is stopped, so a slice of its own array cannot cross a `wait`.
+- **`read` says when the other side is done.** It gives how many bytes came, at least one, or 0 once the other side has called `finish` or closed. It needs a buffer with room, which the caller proves, so 0 means only that.
+- **`write_all` writes everything.** When the system has no room for more, the task stops until it has. A write to a stream whose other end has gone fails with `System`, and never ends the program with a signal.
+- **A stream is closed once.** It is `@linear`, so no path forgets to close it or closes it twice, it cannot be closed while a task still uses it, and the loop cannot be closed before its streams.
+- **Waiting can have a limit.** After `limit_to s ns`, a read or write that would still wait `ns` from then fails with `Timed_out`, and what has come by then is still read. Calling it again moves the limit, which is how a server gives each request its time, and `no_limit s` takes it away. A `listener` has the same three, and `connect_within l at ns` is `connect` with a limit.
+- **Another task can end the wait.** `stop s` makes every read and write of `s` that waits, or would wait later, fail with `Stopped`.
+- **Several tasks may share one.** One can read it while another writes. Two that read at once each get some of the bytes, and which is up to chance.
+
+[The test](../tests/std/Inputs/io_stream_run.pia) runs a server with ten clients at once, each of which sends a megabyte and checks what comes back.
 
 ### Cancelling a task
 

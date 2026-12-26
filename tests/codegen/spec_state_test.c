@@ -21,6 +21,7 @@ uint16_t first_of_two(uint16_t a, uint16_t b);
 // owned's owner and counted's seen are spec fields: C sees neither.
 void mark_owned(uint8_t *v, int64_t n);
 uint8_t count_from(uint8_t z);
+size_t tally_up(const uint8_t *xs, size_t n);
 
 static int failures = 0;
 
@@ -59,6 +60,7 @@ int main(void) {
   for (unsigned z = 0; z < 16; ++z)
     EXPECT(count_from((uint8_t)z) == z + 1, "count_from(%u) = %u", z,
            count_from((uint8_t)z));
+  EXPECT(tally_up(src, 8) == 8, "tally_up = %zu", tally_up(src, 8));
   if (failures) return 1;
   puts("spec_state: ok");
   return 0;

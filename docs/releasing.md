@@ -36,8 +36,10 @@ failed Linux jobs from being re-run, so macOS moved after the merge (Dean,
   commit. A release's run gets the same re-runs until it is published, and
   `main` leaves the machines to it while it is going
   (`tools/ci/macos_main.py`).
-- **Every night** CI tests `main` on macOS again, and proves the benchmark
-  corpus on arm64, unless nothing landed that day.
+- **Every night** CI proves the benchmark corpus on arm64 with a piac built
+  for it. It does not repeat the macOS proofs and tests: the runs above cover
+  `main`, and a second set would take machines from them. A night after a day
+  with no commits proves nothing.
 - **A red macOS run on `main`** files a `bug` + `P0` issue titled "macOS tests
   fail on main", or adds the run to the open one. It is a compiler bug until
   shown otherwise ([CLAUDE.md](https://github.com/pia-language/pia-lang/blob/main/CLAUDE.md)):

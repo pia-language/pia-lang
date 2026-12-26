@@ -283,3 +283,4 @@ nav:
       - adr/0137-sql-dsl-as-a-compiler-in-metaprograms.md
       - adr/0138-coal-builds-proved-packages.md
       - adr/0139-embedded-repl-sessions.md
+      - adr/0140-whose-keys-coal-trusts.md

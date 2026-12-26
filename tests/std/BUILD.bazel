@@ -155,6 +155,8 @@ filegroup(
         "//lib/Pia/Task:shared",
         "//lib/Pia/Task:fibre",
         "//lib/Pia/Task:queue",
+        "//lib/Pia:io",
+        "//lib/Pia/Io:timers",
         "//lib/Pia:wrap",
         "//lib/Pia:coro",
         "//lib/Pia/Coro:memory",
@@ -220,12 +222,15 @@ lit_tests(
         "//lib/Pia:Par.pia",
         "//lib/Pia:Exec.pia",
         "//lib/Pia:Chan.pia",
+        "//lib/Pia:Io.pia",
+        "//lib/Pia/Io:Timers.pia",
         "//lib/Pia:Sync.pia",
         "//lib/Pia:Task.pia",
         "//lib/Pia/Sync:Promise.pia",
         "//lib/Pia/Sync:Signal.pia",
         "//lib/Pia/Sys:Thread.pia",
         "//lib/Pia/Task:Queue.pia",
+        "//lib/Pia/Task:Scope.pia",
         "//lib/Pia/Test:Arb.pia",
         "//lib/Pia/Test:Gen.pia",
         "//lib/Pia/Theory:Assoc.pia",
@@ -354,6 +359,8 @@ lit_tests(
         "//lib/Pia/Sys:Fs.pia",
         "//lib/Pia/Sys:Process.pia",
         "//lib/Pia/Sys:Pages.pia",
+        "//lib/Pia/Sys:Net.pia",
+        "//lib/Pia/Sys:Poll.pia",
         "//lib/Pia/Sys/Gen:arm64_macos.pia",
         "//lib/Pia/Text/Json:Derive.pia",
         "//lib/Pia/Text/Json:Dom.pia",
@@ -636,6 +643,101 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :task_select_run)"],
     data = [":task_select_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/io_sleep_run.pia: tasks that sleep, a hundred at once, and beside one
+# that keeps the thread busy (#79).
+pia_binary(
+    name = "io_sleep_run",
+    src = "Inputs/io_sleep_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:io",
+        "//lib/Pia:sync",
+        "//lib/Pia:task",
+        "//lib/Pia/Sys:poll",
+        "//lib/Pia/Task:queue",
+        "//lib/Pia/Task:scope",
+    ],
+)
+
+sh_test(
+    name = "io_sleep_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :io_sleep_run)"],
+    data = [":io_sleep_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/io_stream_run.pia: a server that sends back what ten clients send it,
+# over TCP, and what a stream says of an end that has gone (#79).
+pia_binary(
+    name = "io_stream_run",
+    src = "Inputs/io_stream_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:io",
+        "//lib/Pia:sync",
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Sys:net",
+        "//lib/Pia/Task:queue",
+        "//lib/Pia/Task:scope",
+    ],
+)
+
+sh_test(
+    name = "io_stream_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :io_stream_run)"],
+    data = [":io_stream_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/io_limit_run.pia: reads and accepts whose time is up, and a stream that
+# is stopped (#79).
+pia_binary(
+    name = "io_limit_run",
+    src = "Inputs/io_limit_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:io",
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Sys:net",
+        "//lib/Pia/Sys:poll",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+sh_test(
+    name = "io_limit_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :io_limit_run)"],
+    data = [":io_limit_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_scope_run.pia: tasks started in a loop, that all end before
+# their scope does (#78).
+pia_binary(
+    name = "task_scope_run",
+    src = "Inputs/task_scope_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:sync",
+        "//lib/Pia:task",
+        "//lib/Pia/Task:queue",
+        "//lib/Pia/Task:scope",
+    ],
+)
+
+sh_test(
+    name = "task_scope_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_scope_run)"],
+    data = [":task_scope_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

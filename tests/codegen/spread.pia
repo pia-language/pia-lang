@@ -1,6 +1,7 @@
 (* spread (ADR 0060), compiled and run by spread_test.c: a map that writes
    each iteration's own cell, and a loop over basins that writes the cells
-   an owner array gives each one. *)
+   an owner array gives each one, and a spread whose iterations spread
+   (#2021). *)
 module Spread : Loops
 
 interface Loops @abi(c) = sig
@@ -8,6 +9,7 @@ interface Loops @abi(c) = sig
     requires len ys = len xs
   let zero_basins : (label : [usize]) -> (v : borrowed inout mutable [u32]) -> (nb : usize) -> unit
     requires len label = len v
+  let nested : (ys : out mutable [u32]) -> unit
 end
 
 let square (xs : [u32]) (ys : out mutable [u64]) : unit
@@ -22,3 +24,12 @@ let zero_basins (label : [usize]) (v : borrowed inout mutable [u32]) (nb : usize
       if label.[c] = b then v.[c] <- v.[c] + (if v.[c] < 4294967295 then 1 else 0) else ()
     done
   done
+
+let fill (dst : out mutable [u32]) (v : u32) : unit
+= spread i in 0 .. len dst do dst.[i] <- v done
+
+let last_of (v : u32) : u32
+= let xs : mutable [u32; 256] = zeros in (fill xs v; xs.[255])
+
+let nested (ys : out mutable [u32]) : unit
+= spread i in 0 .. len ys do ys.[i] <- last_of (i % 1000) done

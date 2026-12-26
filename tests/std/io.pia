@@ -1,0 +1,12 @@
+(* Pia.Io and Pia.Io.Timers (#79): the loop's memory and the heap of who sleeps
+   until when, for every number of sleepers.
+// RUN: FileCheck %s < %S/../../lib/Pia/io.goals
+// RUN: FileCheck --check-prefix=TIMERS %s < %S/../../lib/Pia/Io/timers.goals
+*)
+
+(*
+// CHECK-NOT: failed
+// CHECK: 643 proved, 0 failed, 0 skipped
+// TIMERS-NOT: failed
+// TIMERS: 184 proved, 0 failed, 0 skipped
+*)

@@ -7,8 +7,8 @@
 # main only changes through the merge queue. Each queue group runs the Linux
 # job on the merged result, and the `merge queue gate` job is the check the
 # queue requires. macOS is tested after the commit lands (Dean, 2026-12-14):
-# the macOS job runs on main one commit at a time, at night and in manual
-# runs, but not on pull requests or in the queue, as four proof shards
+# the macOS job runs on main one commit at a time and in manual runs, but
+# not at night, on pull requests or in the queue, as four proof shards
 # (`prove-macos`) and then three test shards (`test`), beside the package
 # job (`package-macos`). macOS runners wait a long time for a
 # machine, and a macOS job still waiting in a pull request's run kept the
@@ -34,6 +34,8 @@
 # release, takes the one pass). At night `bench-macos` also
 # proves the corpus in three macOS shards, to check that arm64 costs the
 # same; pull requests do not, since macOS runners are slower and scarcer.
+# The night runs no other macOS proofs or tests: main's own macOS runs cover
+# its commits, and a second set would take machines from them.
 # Pull requests, the merge queue and pushes restore the Linux shards' proof
 # cache, so they solve only the goals whose queries changed (#867); pushes
 # to main and the nightly run save it, and the nightly and manual runs
@@ -162,9 +164,8 @@ jobs:
   prove-macos:
     name: prove (macOS arm64, shard ${{ matrix.shard }}/4)
     if: >-
-      github.event_name != 'merge_group' && github.event_name != 'pull_request' &&
-      !(github.event_name == 'push' && github.ref == 'refs/heads/main') &&
-      needs.changes.outputs.idle != 'true'
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      !(github.event_name == 'push' && github.ref == 'refs/heads/main')
     needs: changes
     runs-on: macos-15
     timeout-minutes: 240
@@ -200,15 +201,13 @@ jobs:
   # with the targets built only for it. They run even when a proof shard
   # failed, so a failed proof shows up in the shard that needs it, beside
   # the tests that still pass. `test.result` is `success` only when every
-  # shard passed, which is what the release jobs and the nightly macOS
-  # benchmark wait for.
+  # shard passed, which is what the release jobs wait for.
   test:
     name: bazel test (macOS arm64, shard ${{ matrix.shard }}/3)
     if: >-
       !cancelled() && needs.changes.result == 'success' &&
-      github.event_name != 'merge_group' && github.event_name != 'pull_request' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       !(github.event_name == 'push' && github.ref == 'refs/heads/main') &&
-      needs.changes.outputs.idle != 'true' &&
       (needs.prove-macos.result == 'success' || needs.prove-macos.result == 'failure')
     needs: [changes, prove-macos]
     runs-on: macos-15
@@ -287,35 +286,6 @@ jobs:
           cp -L bazel-bin/src/runtime/async/libmlir_async_runtime.dylib bazel-bin/src/runtime/metal/libpia_metal_shim.a "$stage/lib/"
           tools/release/add_embed.sh "$stage" bazel-bin/src/embed/libpia.dylib bazel-bin/tools/pia/pia_shared
           tests/release/link_test.sh "$stage"
-
-      # Build time is a benchmark (ADR 0032). Linux gates every change (the
-      # bench job below); once a night the bench-macos job proves the corpus
-      # on arm64 too, in three shards, with shard 1's piac, to check that
-      # arm64 costs what x86_64 does.
-      - name: Keep piac for the benchmark
-        if: >-
-          steps.tools.outcome == 'success' && needs.changes.outputs.bench == 'true' &&
-          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        run: |
-          mkdir -p "${{ runner.temp }}/bench-piac"
-          cp -L bazel-bin/tools/piac/piac "${{ runner.temp }}/bench-piac/piac"
-          # Bazel's outputs are read-only, and strip rewrites the file; Apple
-          # silicon rejects an unsigned Mach-O, so it is signed again.
-          chmod 755 "${{ runner.temp }}/bench-piac/piac"
-          strip -x "${{ runner.temp }}/bench-piac/piac"
-          codesign --force --sign - "${{ runner.temp }}/bench-piac/piac"
-          COPYFILE_DISABLE=1 tar -czf "${{ runner.temp }}/bench-piac.tar.gz" -C "${{ runner.temp }}/bench-piac" piac
-
-      - name: Upload piac for the benchmark
-        if: >-
-          steps.tools.outcome == 'success' && needs.changes.outputs.bench == 'true' &&
-          (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        uses: actions/upload-artifact@v4
-        with:
-          name: bench-piac-macos
-          path: ${{ runner.temp }}/bench-piac.tar.gz
-          retention-days: 1
-          compression-level: 0
 
       # One shard saves the cache: the shards share its key, and the first
       # save of a key is the one kept.
@@ -1495,6 +1465,52 @@ jobs:
             gh workflow run ci.yml --ref bench/ratchet
           fi
 
+  # The piac that `bench-macos` measures. The night has no macOS test job to
+  # take it from, so it is built here. A manual run waits for its tests
+  # first, so the benchmark does not take machines from them.
+  bench-piac-macos:
+    name: build piac for the benchmark (macOS arm64)
+    if: >-
+      !cancelled() && needs.changes.outputs.bench == 'true' &&
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && needs.test.result == 'success'))
+    needs: [changes, test]
+    runs-on: macos-15
+    # Minutes from the caches; hours when LLVM changed and they are empty.
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        # The whole history: piac's version counts the commits (ADR 0073).
+        with:
+          fetch-depth: 0
+
+      - name: Set up Bazel
+        uses: ./.github/actions/macos-bazel
+        with:
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
+
+      - name: Build piac
+        run: bazel build --config=ci //tools/piac
+
+      - name: Keep piac for the benchmark
+        run: |
+          mkdir -p "${{ runner.temp }}/bench-piac"
+          cp -L bazel-bin/tools/piac/piac "${{ runner.temp }}/bench-piac/piac"
+          # Bazel's outputs are read-only, and strip rewrites the file; Apple
+          # silicon rejects an unsigned Mach-O, so it is signed again.
+          chmod 755 "${{ runner.temp }}/bench-piac/piac"
+          strip -x "${{ runner.temp }}/bench-piac/piac"
+          codesign --force --sign - "${{ runner.temp }}/bench-piac/piac"
+          COPYFILE_DISABLE=1 tar -czf "${{ runner.temp }}/bench-piac.tar.gz" -C "${{ runner.temp }}/bench-piac" piac
+
+      - name: Upload piac for the benchmark
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-piac-macos
+          path: ${{ runner.temp }}/bench-piac.tar.gz
+          retention-days: 1
+          compression-level: 0
+
   # The nightly arm64 cost check: the corpus in three shards on macos-15,
   # balanced as the Linux bench job's are, in one parallel pass, against
   # tools/bench/baseline-macos.json. The arm64 target proves goals x86_64 does
@@ -1504,9 +1520,8 @@ jobs:
   bench-macos:
     name: proof benchmark (macOS, shard ${{ matrix.shard }}/3)
     if: >-
-      needs.changes.outputs.bench == 'true' && needs.test.result == 'success' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-    needs: [changes, test]
+      !cancelled() && needs.bench-piac-macos.result == 'success'
+    needs: bench-piac-macos
     runs-on: macos-15
     timeout-minutes: 75
     strategy:
@@ -1592,8 +1607,7 @@ jobs:
   macos-regression:
     name: file macOS regression
     if: >-
-      always() && github.ref == 'refs/heads/main' &&
-      (inputs.macos || github.event_name == 'schedule') &&
+      always() && github.ref == 'refs/heads/main' && inputs.macos &&
       (needs.prove-macos.result == 'failure' || needs.test.result == 'failure' ||
       needs.package-macos.result == 'failure' || needs.library-macos.result == 'failure' ||
       needs.prove-macos.result == 'cancelled' || needs.test.result == 'cancelled' ||

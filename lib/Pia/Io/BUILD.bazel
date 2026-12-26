@@ -1,0 +1,15 @@
+load("//tools/piac:pia.bzl", "pia_library")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["Timers.pia"])
+
+# Pia.Io.Timers (#79): the heap of who sleeps until when, over a slice.
+# tests/std/io.pia checks its goals.
+pia_library(
+    name = "timers",
+    src = "Timers.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Task:queue"],
+)

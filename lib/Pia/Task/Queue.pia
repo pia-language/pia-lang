@@ -74,6 +74,27 @@ interface Queues = sig
       goes on. *)
   let quit : (l : inout mutable line) -> unit
     costs stack <= 1024
+  (** Says that the memory of the task that runs now has gone back: once it
+      stops, the queue does not look at it again. *)
+  let vanish : () -> unit
+    costs stack <= 1024
+  (** A line of just the task that runs now, which does not say that it waits:
+      for a line kept by whoever may have no room for it. *)
+  let alone : () -> line
+    costs stack <= 1024
+  (** What brings news from outside the program, such as input (#79). `look`
+      wakes the tasks that it has news for, and waits for some only when `idle`.
+      It says whether any task waits for its news. *)
+  let watcher = type { at : u64; look : (at : u64) -> (idle : bool) -> bool requires held at }
+  (** Asks the watcher that lies at `at` for news from now on, or says that another is asked already. It stays there until `unwatch`. *)
+  let watch : (at : u64) -> bool
+    requires at > 0 && held at
+    costs stack <= 1024
+  (** The `at` of the one that is asked, or 0. *)
+  let watching : () -> u64
+    costs stack <= 1024
+  let unwatch : () -> unit
+    costs stack <= 1024
   (** Lets the others run: until the task that the last `park` named has
       ended, until a wake after a `sleep`, or else for one turn. *)
   let settle : () -> unit @reenters
@@ -96,6 +117,7 @@ end
 let spec held (at : u64) : bool = Cells.here at
 
 let node = type { go : (at : u64) -> bool requires held at; next : u64; waiter : u64; state : u64 }
+let watcher = type { at : u64; look : (at : u64) -> (idle : bool) -> bool requires held at }
 
 (* What `state` says. A task that is not asleep and has not ended is in the
    queue, runs, or waits for the one it joins, and may have been woken. *)
@@ -139,6 +161,8 @@ let tail : mutable u64 = 0
 let running : mutable u64 = 0
 let parking : mutable u64 = 0
 let resting : mutable bool = false
+(* Whether the task that runs now has given its memory back. *)
+let gone : mutable bool = false
 (* The task that `run` was given has no cell, so it stands in a line as zero
    is not a task: by a number that is no address, with its links here. *)
 let root : u64 = 1
@@ -212,6 +236,9 @@ let stand (l : inout mutable line) : unit
   (if n = root then roused <- false else set_state n lining);
   resting <- true
 
+let alone () : line
+= let n = if running = 0 then root else running in { first = n; last = n }
+
 let call (l : inout mutable line) : bool
 = let n = l.first in
   if n = 0 then false
@@ -242,6 +269,8 @@ let over (at : u64) : bool = state_of at = done_with
 let park (at : u64) : unit = parking <- at
 let self () : u64 = running
 let sleep () : unit = resting <- true
+let vanish () : unit = gone <- true
+let vanished () : bool = let g = gone in gone <- false; g
 
 let wake (at : u64) : unit
 = if at = 0 then roused <- true
@@ -271,7 +300,8 @@ let turn () : bool @reenters
      running <- before;
      let on = parked in
      let rest = rested in
-     (if d then
+     (if vanished then ()
+      else if d then
        (set_state n done_with;
         let j = waiter_of n in
         if j <> 0 then enqueue j)
@@ -287,7 +317,36 @@ let turn () : bool @reenters
 let was_woken () : bool = if running = 0 then roused else state_of running = woken
 let forget_wake () : unit = if running = 0 then roused <- false else set_state running ready
 
-(* No task can go on, and one is waited for: they wait for each other. *)
+(* Where the one that has news lies, or 0, and how many turns ago it was
+   asked. An address and not the watcher itself, since a state that starts as a
+   function makes every program that imports the queue run an init first. *)
+let watched : mutable u64 = 0
+let turns : mutable u64 = 0
+
+let watch (at : u64) : bool = if watched <> 0 then false else (watched <- at; true)
+let watching () : u64
+= let from = watched in
+  if from = 0 then 0 else (let w : [watcher] = unsafe view from 1 in w.[0].at)
+let unwatch () : unit = watched <- 0
+
+(* Whether any task waits for news, having asked for it. *)
+let news (idle : bool) : bool @reenters
+= turns <- 0;
+  let from = watched in
+  if from = 0 then false
+  else
+    (let w : [watcher] = unsafe view from 1 in
+     let at = w.[0].at in
+     assume held at;
+     w.[0].look at idle)
+
+(* Tasks that keep the thread busy do not keep the others from their news. *)
+let glance () : unit @reenters
+= turns <- turns +| 1;
+  if turns >= 64 then (let _ = news false in ())
+
+(* No task can go on, one is waited for, and none waits for news: they wait for
+   each other. *)
 let stuck () : unit ensures false = extern "abort"
 
 (* Lets the others run: until what `run`'s own task waits for is there, or for
@@ -296,6 +355,7 @@ let stuck () : unit ensures false = extern "abort"
 let settle () : unit @reenters
 = let on = parked in
   let rest = rested in
+  glance;
   if on = 0 && rest = false then
     (if dice = 0 then (let _ = turn () in ())
      else
@@ -308,7 +368,7 @@ let settle () : unit @reenters
      while (if on <> 0 then over on else was_woken) = false
        decreases left
      do
-       (if turn () = false then stuck ());
+       (if turn () = false then (if news true = false then stuck ()) else glance);
        assume left > 0;
        left <- left - 1
      done;

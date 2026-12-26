@@ -708,6 +708,18 @@ class SpreadTest(unittest.TestCase):
             self.fill("ij"[k % 2], ":redef ")
             self.once()
 
+    # A worker runs an inner spread itself (#2021).
+    def test_nested(self):
+        for code in ("let both (ys : out mutable [u32]) : unit "
+                     "= spread i in 0 .. len ys do ys.[i] <- once () done",
+                     "let sevens () : bool = "
+                     "let ys : mutable [u32; 64] = zeros in "
+                     "(both ys; ys.[0] = 7 && ys.[63] = 7)",
+                     "sevens ()"):
+            r = self.repl.run(code)
+            self.assertTrue(r["ok"], r)
+        self.assertEqual(r["events"][-1]["value"], "true")
+
     # Quitting ends a task that is still spreading.
     def test_quit_while_a_task_spreads(self):
         r = self.repl.run(":spawn spin 4000000000")
