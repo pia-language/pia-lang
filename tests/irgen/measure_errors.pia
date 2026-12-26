@@ -1,0 +1,17 @@
+(* A measure is one integer: a tuple is not a lexicographic one (#486).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let loops (n : u32) : unit
+= let i : mutable u32 = 0 in
+  while i < n
+    decreases (n - i, 0)
+  do i <- i + 1 done
+
+let rec down (n : u32) (m : u32) : u32
+  decreases (n, m)
+= if n = 0 then m else down (n - 1) m
+
+(*
+// CHECK: measure_errors.pia:7:15: error: 'decreases' takes one integer, found (u32, i32); two measures, one inside the other, are one number, as in 'decreases outer * n + inner'
+// CHECK: measure_errors.pia:11:13: error: 'decreases' takes one integer, found (u32, u32); two measures, one inside the other, are one number, as in 'decreases outer * n + inner'
+*)

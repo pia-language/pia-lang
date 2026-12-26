@@ -475,11 +475,11 @@ mlir::Type TypeResolver::shapeArg(const Node &n) {
 }
 
 bool TypeResolver::plainElement(mlir::Type elem, syntax::SourceLoc at) {
-  // A buffer whose elements hold slices is a buffer of slices (ADR 0048),
-  // one per slice field; a slice in a variant's payload is not yet.
+  // An array is a value, which a copy reads whole, and a cell is a place.
   if (mlir::isa<AtomicType>(elem)) {
-    diags_.error(at, "a buffer of atomic cells is not supported yet "
-                     "(ADR 0052)");
+    diags_.error(at, "an array cannot hold atomic cells, since copying it "
+                     "would read them; take a slice of them, such as "
+                     "'[atomic u64]', which views cells in memory (ADR 0052)");
     return false;
   }
   return true;
@@ -677,8 +677,8 @@ mlir::Type TypeResolver::resolve(const Node &type) {
     }
     case NodeKind::SliceType: {
       mlir::Type elem = resolve(*type.kids[0]);
-      if (!elem) return {};
-      if (!plainElement(elem, type.kids[0]->loc)) return {};
+      if (!elem)
+        return {};
       return SliceType::get(&ctx_, elem);
     }
     case NodeKind::ArrowType: {

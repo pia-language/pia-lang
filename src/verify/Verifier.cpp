@@ -1193,6 +1193,10 @@ static bool dischargedByGeneric(mlir::ModuleOp module, mlir::func::FuncOp inst,
         return;
       if (!spans.empty() && inSpan(c.getLoc()))
         return;
+      // What the type given for a parameter says of its values, which the
+      // proof has of none and which holds of each that the body passes on.
+      if (c->hasAttr("pia.arg_invariant"))
+        return;
       // Where the proof has `=` on a stand-in, the instance at a record
       // calls the record's derived equality, which is the same relation.
       // `size_of t` over sorts is a call of `pia.size_of<t>`, at the

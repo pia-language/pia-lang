@@ -352,7 +352,7 @@ Structure buys two things for proofs:
 
 Detached ("fire and forget") tasks are not in the first version. A long-lived service is a scope at the top of `main`. If they are added later, a detached task must own everything it touches (`moved`, no borrows) and is a `Sendable` value (section 3).
 
-**Cancellation** is cooperative and explicit in the first version: a scope can be given a `cancel` token, and operations that take one return `Err Cancelled`. Implicit cancellation at every `wait` interacts with `@linear` resources (a cancelled task must still consume its file descriptors), so it waits for experience with the explicit form.
+**Cancellation** is cooperative and explicit in the first version: tasks borrow a token, `Pia.Task.Cancel.token`, and operations that take one return `Err Cancelled` once it is cancelled ([built](library.md#cancelling-a-task)). Implicit cancellation at every `wait` interacts with `@linear` resources (a cancelled task must still consume its file descriptors), so it waits for experience with the explicit form.
 
 ### Errors and cleanup in tasks
 
@@ -365,7 +365,7 @@ Error propagation and scope cleanup are designed separately (ADR 0028, in review
 
 ### Calling suspending code from ordinary code
 
-`Pia.Task.run (f : () -> T @suspends) : T` starts a scheduler, runs `f` to completion, and returns. `main` may itself be `@suspends`, in which case the runtime calls `run` for it. A non-suspending function cannot `wait`.
+`Pia.Task.run (f : () -> T @suspends) : T` starts a scheduler, runs `f` to completion, and returns. `main` may itself be `@suspends`, in which case piac calls `run` for it, where the program imports `Pia.Task`. A non-suspending function cannot `wait`.
 
 Generic code that takes a function, such as `map`, should work for both colours. That needs effect polymorphism over `@suspends` in generics ([ADR 0009](adr/0009-generics-concepts-adapters.md)), which is designed with M9. Until then, the library has `map` and `map_wait`.
 

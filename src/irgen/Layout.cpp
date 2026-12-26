@@ -42,6 +42,10 @@ uint64_t Gen::elementBytes(Type t) {
       return l->bytes;
   if (t && t == types_.boolType())
     return 1;
+  // A cell is as big as what it holds. One that not every bit pattern is a
+  // value of would have to be filled first, which is not an atomic write.
+  if (auto cell = mlir::dyn_cast_or_null<AtomicType>(t))
+    return plainBytes(cell.getElementType());
   if (auto it = mlir::dyn_cast_or_null<IntType>(t))
     return llvm::PowerOf2Ceil(std::max(1u, (it.getStorageWidth() + 7) / 8));
   return 0;
@@ -404,6 +408,13 @@ std::pair<Value, Value> Gen::countedBytes(Value have, Value size) {
 // written through it reaches `b`.
 R Gen::genCast(const Node &n, Type expected) {
   auto sl = mlir::dyn_cast_or_null<SliceType>(expected);
+  auto cell =
+      mlir::dyn_cast_or_null<AtomicType>(sl ? sl.getElementType() : Type());
+  if (cell && plainBytes(cell.getElementType()) == 0)
+    return fail(n, cat("a cast cannot make ", typeName(sl),
+                       ", since not every bit pattern is a value of ",
+                       typeName(cell.getElementType()),
+                       "; use cells of a plain integer type"));
   uint64_t size = sl ? elementBytes(sl.getElementType()) : 0;
   // In a proof over sorts, a cast between bytes and elements of a type
   // that is or holds a stand-in counts its elements by the stand-in's
@@ -424,7 +435,7 @@ R Gen::genCast(const Node &n, Type expected) {
   // block given back to the heap: the view is filled with the type's
   // default when the cast runs, so every element is a value.
   std::optional<int64_t> fill;
-  if (plainBytes(sl.getElementType()) == 0) {
+  if (!cell && plainBytes(sl.getElementType()) == 0) {
     if (auto it = mlir::dyn_cast<IntType>(sl.getElementType()))
       fill = it.contains(llvm::APInt(kWidth, 0))
                  ? 0
@@ -438,6 +449,14 @@ R Gen::genCast(const Node &n, Type expected) {
     return b;
   auto bs = mlir::dyn_cast<SliceType>(b->type);
   uint64_t from = bs ? elementBytes(bs.getElementType()) : 0;
+  // One view would read the memory plainly while another task writes the
+  // cells of the other, which is a race that no loan shows.
+  if (bs && !trusted_ &&
+      (cell != nullptr) != mlir::isa<AtomicType>(bs.getElementType()))
+    return fail(n, cat("a cast from ", typeName(bs), " to ", typeName(sl),
+                       " can make a data race, since atomic cells may be "
+                       "shared and written while the other view is read, so "
+                       "it is for a @trusted module"));
   bool abstractFrom = bs && abstract(bs.getElementType());
   if (abstractFrom)
     from = 1;
@@ -558,6 +577,10 @@ R Gen::genCast(const Node &n, Type expected) {
                                    : recLay   ? recLay->align
                                    : toRecord ? recordAlign(sl.getElementType())
                                               : size));
+  // Elements at least as large as the new ones are aligned for them, so
+  // the view is never the empty one that misaligned bytes give.
+  if (!abstractTo && !abstractFrom && !toRecord && !fromRecord && from >= size)
+    op->setAttr("pia.aligned", b_.getUnitAttr());
   if (fill)
     op->setAttr("pia.fill", b_.getI64IntegerAttr(*fill));
   // Each field of a recursive variant's first element, and the size

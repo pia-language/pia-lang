@@ -681,6 +681,7 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Task`](../lib/Pia/Task.pia) | [Functions that wait](tour.md#functions-that-wait), run as tasks ([#78](https://github.com/pia-language/pia-lang/issues/78)): `pause`, where a task stops, the concept `Task t r` that the frame of each such function meets, `run`, which runs a task to its end on the calling thread ([Running a task](#running-a-task)), `run_deterministic`, which has the tasks take turns in an order drawn from a seed, and `spawn` and `join`, which start others beside it and wait for them ([Tasks beside each other](#tasks-beside-each-other)). One thread runs them all: a scheduler over several is [designed](concurrency.md#the-scheduler-is-pia), not built |
 | [`Pia.Task.Fibre`](../lib/Pia/Task/Fibre.pia) | Green threads: tasks that each have a stack of their own, so an ordinary function can stop at any depth of calls ([Green threads](#green-threads), [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)). `run`, `spawn` and `join` as for `Pia.Task`, `rest`, which lets the others run, `await`, which runs a function that waits, and `spawn_deep`, for a body whose stack depends on its arguments |
 | [`Pia.Task.Queue`](../lib/Pia/Task/Queue.pia) | The queue under `Pia.Task`: the tasks that can go on, first in, first out, linked through their own cells, so waking one takes no memory. Programs use `Pia.Task` |
+| [`Pia.Task.Cancel`](../lib/Pia/Task/Cancel.pia) | A token that asks tasks to stop: `make`, `cancel`, `is_cancelled`, `check`, which fails with `Cancelled`, and `pause_or`, which pauses first ([Cancelling a task](#cancelling-a-task)) |
 | [`Pia.Gpu`](../lib/Pia/Gpu.pia) | Devices, buffers and kernels on the GPU through a Metal host shim, which `--trust-report` lists as trusted ([ADR 0068](adr/0068-gpu-compute-through-spirv-and-metal.md)) |
 
 A spread marked `@place(gpu)` runs on the GPU without calling `Pia.Gpu` itself: [the GPU demo](placed.pia.md) shows one.
@@ -722,6 +723,8 @@ let main () : i32
 = if run (four_more 3) = 7 then 0 else 1
 ```
 
+A `main` that waits needs no `run`: with `Pia.Task` imported, `let main () : i32 @suspends` is run as the first task, and the program ends when it does.
+
 `run` is written over the concept `Task`, whose members are what a program that runs tasks itself calls: `resume` runs a task to its next stop, `is_done` says whether it has ended, and `outcome` takes the task and gives what it returned. `left`, how many more times it stops, falls at each step, so a loop that runs a task to its end is proved to end. With optimisation on, `run (four_more n)` compiles to `n + 4`.
 
 ### Tasks beside each other
@@ -760,6 +763,7 @@ let largest_of_two (xs : borrowed [u32]) (ys : borrowed [u32]) : u32 @suspends
 
 - **What a task returns is what its function promised.** `join`'s contract is the spawned function's own `ensures`, about the arguments it was given, so the caller proves with it as if it had called the function.
 - **A task may borrow.** `spawn (largest xs)` lends `xs` to the task for as long as its handle, `other`, lives. Writing to `xs` before the `join` is an error, by name, in a call, through another view of it or in a `spread`, and so is returning the handle past the end of `xs`. A task may only read what it borrows: one that takes an `inout` parameter is refused.
+- **A task may own.** A `moved` parameter goes into the task with the call that makes it, and the function's body answers for it as in any call: a `@linear` value is consumed on every path, and one with a `drop` is dropped where its owner ends. The task is `@linear`, so it cannot be left unfinished and lose what it holds. What a task returns may be owned too, and belongs to who joins it. So one task can hand another a handle to join: `ended (h : moved task (largest'frame) u32)`.
 - **What it borrows stays put and stays the same.** Two things cannot be lent. An array that the spawning function holds itself is in that function's frame, which may move while the function waits: borrow one from the caller, or keep it on the heap. And [module state](tour.md#module-state) may be changed by any task while this one is stopped, so no function that waits may borrow it, spawned or not: give it a copy, or have it read the state itself after each `wait`.
 - **It takes what may cross to another task.** The task's frame and its result are `Sendable`, which their fields decide ([concurrency](concurrency.md#types-sendable-and-shareable)). A handle of a `@trusted` module that is not marked `@sendable` stays where it was made; `run` still takes it.
 - **Your own handles can say so too.** A task's type is marked `@concurrent`, as `Pia.Task.task` is: code that holds what a value of the type borrows runs beside its owner, so writing any of it while the value lives is an error. A type that holds such a value has the same rule without the mark.
@@ -767,6 +771,50 @@ let largest_of_two (xs : borrowed [u32]) (ys : borrowed [u32]) : u32 @suspends
 - **Spawning can fail.** The task's memory is the default heap's, and when there is none `spawn` gives the task back, `Err first`, to run in place. `run` and `wait` never allocate.
 
 One thread runs every task, the one that `run` was given and those spawned from it. A task runs until it stops, then the one that has waited longest runs, so the order is the same each time. `run_deterministic seed f` runs `f` with the tasks taking turns in an order drawn from `seed` instead. The same seed gives the same order, so a test can try many orders, and one that fails for a seed fails for it each time. Tasks that wait for each other, where none can go on, end the program with an abort.
+
+### Cancelling a task
+
+A task is asked to stop, not killed. `Pia.Task.Cancel.make ()` is a token, any number of tasks may borrow it, and `cancel` tells them all:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Cancel.pia
+```
+
+<!-- example: stopping.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Task.Tasks { run, spawn, join }
+import Pia.Task.Cancel.Cancels { token, cancelled, cancel, pause_or }
+
+let count_to (n : u32) (stop : borrowed token) : result u32 cancelled @suspends
+  ensures (match result with | Ok k -> k = n | Err _ -> true)
+= let i : mutable u32 = 0 in
+  let on : mutable bool = true in
+  while on && i < n
+    invariant i <= n
+    decreases (if on then n - i + 1 else 0)
+  do
+    match wait (pause_or stop) with
+    | Ok -> i <- i + 1
+    | Err _ -> on <- false
+  done;
+  if on then Ok i else Err Cancelled
+
+let first_of (stop : borrowed token) : result u32 cancelled @suspends
+  ensures (match result with | Ok k -> k = 10 | Err _ -> true)
+= match spawn (count_to 1'000'000 stop) with
+  | Err long -> (cancel stop; match run long with | _ -> Err Cancelled)
+  | Ok long ->
+    let short = wait (count_to 10 stop) in
+    cancel stop;
+    match wait (join long) with
+    | _ -> short
+```
+
+- **A task stops where it looks.** `check stop` fails with `Cancelled` once the token is cancelled, `is_cancelled stop` says whether it is, and `pause_or stop` is `pause` and then `check`, so a long loop lets the others run and sees the token in one step. The function's own `ensures` says what holds when it was cancelled.
+- **Nothing it owns is lost.** The task leaves by its own code, so what it holds is dropped or handed back as on any other path, and `join` still returns what it returned.
+- **The token outlives those that look at it.** It is lent to each task until the task is joined, so dropping it before then is an error.
+- **It works between threads.** What the token holds is an [atomic cell](codegen.md#atomics), so it is `Sendable` and `Shareable`. What the caller wrote before `cancel` is there for a task that sees it.
 
 ### Green threads
 

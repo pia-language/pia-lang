@@ -1,0 +1,22 @@
+(* A cast from elements at least as large as the new ones is always aligned,
+   so its length is known. One from bytes may find them misaligned, and is
+   then empty.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let signed (c : inout [u32]) : i32
+  requires len c = 1
+= let a : [i32] = cast c in a.[0]
+(* CHECK: cast_aligned.pia:[[@LINE-1]]:29: proved: the index is within bounds
+*)
+
+let halves (c : inout [u32]) : u16
+  requires len c = 1
+= let a : [u16] = cast c in a.[1]
+(* CHECK: cast_aligned.pia:[[@LINE-1]]:29: proved: the index is within bounds
+*)
+
+let bytes (c : inout [u8]) : i32
+  requires len c = 4
+= let a : [i32] = cast c in a.[0]
+(* CHECK: cast_aligned.pia:[[@LINE-1]]:29: failed: the index is within bounds
+*)

@@ -1412,6 +1412,21 @@ def Pia_AtomicNewOp : Pia_AtomicOp<"new"> {
   let hasVerifier = 1;
 }
 
+def Pia_AtomicAtOp : Pia_Op<"atomic.at", [Pure]> {
+  let summary = "a cell of a buffer of cells";
+  let description = [{
+    `c.[i]` where an atomic op names it, with `c` a `[atomic t]`. It is a
+    place and reads nothing. IRGen asserts that the index is in bounds.
+  }];
+  let arguments = (ins Pia_Buffer:$buffer, Index:$index);
+  let results = (outs Pia_Atomic:$result);
+  let assemblyFormat = [{
+    $buffer `[` $index `]` attr-dict `:` type($buffer) `->`
+    qualified(type($result))
+  }];
+  let hasVerifier = 1;
+}
+
 def Pia_AtomicLoadOp : Pia_AtomicOp<"load"> {
   let summary = "read the cell";
   let description = [{

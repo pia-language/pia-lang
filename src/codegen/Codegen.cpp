@@ -426,6 +426,10 @@ class CoreTypes : public mlir::TypeConverter {
     // addresses are 64 bits (ADR 0049).
     if (c && mlir::isa<mlir::FunctionType>(c))
       return mlir::IntegerType::get(t.getContext(), 64);
+    // A buffer of atomic cells holds what each cell does (ADR 0052).
+    if (auto cell = mlir::dyn_cast_or_null<mlir::MemRefType>(c);
+        cell && mlir::isa<AtomicType>(t))
+      return cell.getElementType();
     // A buffer of fixed arrays holds each array in its C layout, an LLVM
     // struct of one LLVM array, so the buffer is one block of rows: its
     // length counts arrays, as C's does, and an element is one load.
@@ -3126,6 +3130,38 @@ struct AtomicNewLowering : mlir::OpConversionPattern<AtomicNewOp> {
   }
 };
 
+// `c.[i]`: the memory of the one element, seen as a cell of its own.
+struct AtomicAtLowering : mlir::OpConversionPattern<AtomicAtOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(AtomicAtOp op, OpAdaptor adaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    Location loc = op.getLoc();
+    auto type = mlir::dyn_cast_or_null<mlir::MemRefType>(
+        getTypeConverter()->convertType(op.getType()));
+    if (!type)
+      return mlir::failure();
+    Value base = make<mlir::memref::ExtractAlignedPointerAsIndexOp>(
+        rw, loc, adaptor.getBuffer());
+    auto parts = make<mlir::memref::ExtractStridedMetadataOp>(
+        rw, loc, adaptor.getBuffer());
+    Value bytes = make<mlir::arith::ConstantIndexOp>(
+        rw, loc, elementBytes(type.getElementType()));
+    Value from = make<mlir::arith::AddIOp>(rw, loc, parts.getOffset(),
+                                           adaptor.getIndex());
+    Value skip = make<mlir::arith::MulIOp>(rw, loc, from, bytes);
+    Value addr = make<mlir::arith::IndexCastOp>(
+        rw, loc, rw.getI64Type(),
+        make<mlir::arith::AddIOp>(rw, loc, base, skip));
+    Value one = make<mlir::arith::ConstantIndexOp>(rw, loc, 1);
+    Value cell = sliceAt(
+        rw, loc, mlir::cast<mlir::MemRefType>(adaptor.getBuffer().getType()),
+        addr, one);
+    rw.replaceOpWithNewOp<mlir::memref::CastOp>(op, type, cell);
+    return mlir::success();
+  }
+};
+
 struct AtomicLoadLowering : mlir::OpConversionPattern<AtomicLoadOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult
@@ -4457,8 +4493,9 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
   // A buffer shared for a call (ADR 0120).
   patterns.add<ShareLowering>(types, ctx);
   // Atomics (ADR 0052).
-  patterns.add<AtomicNewLowering, AtomicLoadLowering, AtomicStoreLowering,
-               AtomicCasLowering, AtomicRmwLowering, FenceLowering>(types, ctx);
+  patterns.add<AtomicNewLowering, AtomicAtLowering, AtomicLoadLowering,
+               AtomicStoreLowering, AtomicCasLowering, AtomicRmwLowering,
+               FenceLowering>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   mlir::populateCallOpTypeConversionPattern(patterns, types);

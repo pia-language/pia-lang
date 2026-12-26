@@ -675,6 +675,10 @@ R Gen::genIndex(const Node &n) {
     Value v = create<SliceOp>(loc(n), t, buf->value, *lo, *hi);
     return TV{v, t};
   }
+  if (mlir::isa<AtomicType>(elem))
+    return fail(n, "an atomic cell of a buffer is read and written by the "
+                   "atomic operations, as in 'atomic_load acquire c.[i]' "
+                   "(ADR 0052)");
   std::optional<Value> idx;
   // `xs.[k]` of an array over a range reads its cell `k - r.lo`, which
   // the bounds goal keeps within it (ADR 0086).
@@ -935,7 +939,11 @@ bool Gen::untypedRecord(const Node &n) {
     if (f->kind != NodeKind::FieldInit ||
         llvm::StringRef(f->text).starts_with("raw#"))
       return false;
-  return recordsWithFields(n).size() != 1;
+  std::vector<RecordType> matches = recordsWithFields(n);
+  // An imported body cannot mean a record of this program, whose fields
+  // only happen to have the names of the library's own.
+  return matches.size() != 1 || (syntax::sourceOrigin(n.loc.origin) &&
+                                 !matches[0].getName().contains('.'));
 }
 
 // Whether `t` is a record whose fields are exactly those `n` writes.

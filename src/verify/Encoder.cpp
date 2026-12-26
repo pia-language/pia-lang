@@ -1116,7 +1116,10 @@ Type Encoder::sortOf(Type t) {
     return e ? mlir::smt::ArrayType::get(ctx_, bvType(), e) : Type();
   }
   if (auto s = mlir::dyn_cast<SliceType>(t)) {
-    Type e = sortOf(s.getElementType());
+    // Nothing reads an atomic cell but the atomic ops, whose results are
+    // fresh, so what the array holds for one is never asked.
+    auto cell = mlir::dyn_cast<AtomicType>(s.getElementType());
+    Type e = sortOf(cell ? cell.getElementType() : s.getElementType());
     return e ? mlir::smt::ArrayType::get(ctx_, bvType(), e) : Type();
   }
   return {};

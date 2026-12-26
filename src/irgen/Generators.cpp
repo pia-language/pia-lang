@@ -635,6 +635,21 @@ NodePtr promise(const Node &ensures, const Node &value,
   return c;
 }
 
+// Says which fields of the frame `type` hold what the task owns. They are
+// written `borrowed` so that nothing drops them with the frame, yet nobody else
+// reads them (collectCrossing).
+void markOwned(Node &type, const Node &params) {
+  syntax::preorder(type, [&](Node &k) {
+    if (k.kind != N::FieldDecl)
+      return true;
+    for (const NodePtr &p : params.kids)
+      if (p->kind == N::Param && k.text == cat("task'", p->text) &&
+          p->kids[0]->kids[0]->text == "moved")
+        k.kids[0]->kids[0]->flags = kOwnedField;
+    return false;
+  });
+}
+
 // The declarations of the frame of `f`, which may suspend and is run as a
 // task, and the functions over it.
 bool addTask(const Node &f, const std::vector<std::string> &slots,
@@ -667,7 +682,7 @@ bool addTask(const Node &f, const std::vector<std::string> &slots,
     if (p.kind != N::Param || p.kids.empty() || p.kids[0]->kind != N::Annot)
       return refuse(p.loc, "each parameter needs a name and a type");
     const std::string &mods = p.kids[0]->kids[0]->text;
-    if (!mods.empty() && mods != "in" && mods != "borrowed")
+    if (!mods.empty() && mods != "in" && mods != "borrowed" && mods != "moved")
       return refuse(p.loc, cat("it takes '", p.text, "' as '", mods,
                                "', and what makes a task runs between its "
                                "steps, so the task may only read what it is "
@@ -676,8 +691,11 @@ bool addTask(const Node &f, const std::vector<std::string> &slots,
         p.kids[0]->kids[1]->kind == N::SliceType || mods == "borrowed";
     if (lent)
       lenders.push_back(p.text);
+    // What the task owns, its body consumes or drops, on the way to its end.
+    // So the frame only holds it: nothing drops it with the frame.
+    const bool held = lent || mods == "moved";
     fields +=
-        cat("; task'", p.text, " : ", lent ? "borrowed " : "", paramType(i));
+        cat("; task'", p.text, " : ", held ? "borrowed " : "", paramType(i));
   }
   for (size_t i = 0; i < slots.size(); ++i)
     fields += cat("; task'slot", i, " : ", slots[i]);
@@ -718,8 +736,13 @@ bool addTask(const Node &f, const std::vector<std::string> &slots,
         if (c->kind == N::Ensures)
           k->kids[2]->add(promise(*c, value, cat(base, "'seq")));
       }
-    } else if (k->text != cat(base, "'frame"))
+    } else if (k->text == cat(base, "'frame")) {
+      markOwned(*k, params);
+    } else {
       k->flags += k->flags.empty() ? kFrameFunction : cat(" ", kFrameFunction);
+      if (k->text == "outcome")
+        k->flags += " task_outcome";
+    }
     items.push_back(std::move(k));
   }
   return true;

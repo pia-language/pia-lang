@@ -226,6 +226,7 @@
 #include "gpu/Spirv.h"
 #include "irgen/IRGen.h"
 #include "irgen/Refinements.h"
+#include "irgen/Suspends.h"
 #include "irgen/Target.h"
 #include "irgen/Theories.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -3570,6 +3571,9 @@ int main(int argc, char **argv) {
     }
     if (!diags.hasErrors() && mode != "--dump-expanded" && mode != "--dump-ast")
       pia::testmode::dropRunCases(*tree);
+    // A `main` that waits is run as a task (#78).
+    if (!diags.hasErrors() && mode != "--dump-ast")
+      pia::irgen::runMain(*tree);
     // Module state (ADR 0120): every function that uses a state takes it
     // as a buffer, and the functions entered from outside get wrappers that
     // bind the states' globals.

@@ -1,0 +1,43 @@
+(* A cell of a buffer is the address of its element (ADR 0052), and two
+   buffers of cells may be the same one: a load after a store to the other
+   is not folded.
+// RUN: piac --emit=llvm %s | FileCheck %s
+*)
+module Buffers : Cells
+
+interface Cells @abi(c) = sig
+  let bump : (c : borrowed [atomic u64]) -> (i : usize) -> u64
+    requires i < len c
+  let flag : (c : borrowed [atomic bool]) -> bool
+    requires len c > 2
+  let two : (a : borrowed [atomic u32]) -> (b : borrowed [atomic u32]) -> u32
+    requires len a = 1 && len b = 1
+end
+
+let bump (c : borrowed [atomic u64]) (i : usize) : u64
+  requires i < len c
+= @wrap (atomic_add relaxed c.[i] 1)
+
+let flag (c : borrowed [atomic bool]) : bool
+  requires len c > 2
+= atomic_store release c.[1] true; atomic_load acquire c.[2]
+
+let two (a : borrowed [atomic u32]) (b : borrowed [atomic u32]) : u32
+  requires len a = 1 && len b = 1
+= atomic_store relaxed a.[0] 1;
+  atomic_store relaxed b.[0] 2;
+  atomic_load relaxed a.[0]
+
+(*
+// CHECK-LABEL: define i64 @bump(
+// CHECK: shl i64 %2, 3
+// CHECK: atomicrmw add ptr %{{[0-9]+}}, i64 1 monotonic, align 8
+// CHECK-LABEL: @flag(
+// CHECK: store atomic i8 1, ptr %{{[0-9]+}} release, align 1
+// CHECK: load atomic i8, ptr %{{[0-9]+}} acquire, align 1
+// CHECK-LABEL: define i32 @two(
+// CHECK-NOT: noalias
+// CHECK: store atomic i32 1, ptr %0 monotonic, align 4
+// CHECK: store atomic i32 2, ptr %2 monotonic, align 4
+// CHECK: load atomic i32, ptr %0 monotonic, align 4
+*)

@@ -1,0 +1,46 @@
+(* A buffer of atomic cells (ADR 0052): `c.[i]` is a cell where an atomic
+   operation or a `borrowed atomic` parameter wants one, and its index is
+   proved. What the cell holds is as unknown as any other's.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let bump (c : borrowed [atomic u64]) (i : usize) : u64
+  requires i < len c
+= @wrap (atomic_add relaxed c.[i] 1)
+(* CHECK: atomic_buffers.pia:[[@LINE-1]]:29: proved: the cell's index is within its buffer
+*)
+
+let past (c : borrowed [atomic u64]) (i : usize) : u64
+  requires i <= len c
+= atomic_load acquire c.[i]
+(* CHECK: atomic_buffers.pia:[[@LINE-1]]:23: failed: the cell's index is within its buffer
+*)
+
+(* A slice of the cells views the same ones. *)
+let last (c : borrowed [atomic bool]) : bool
+  requires len c > 0
+= let d = c.[len c - 1 ..] in
+  atomic_store release d.[0] true;
+  atomic_load acquire d.[0]
+
+let look (c : borrowed atomic u32) : u32 = atomic_load acquire c
+
+let sum (c : borrowed [atomic u32]) : u32
+  requires len c = 2
+= look c.[0] +| look c.[1]
+
+(* A store does not say what a later load finds. *)
+let again (c : borrowed [atomic u32]) : u32
+  requires len c = 1
+  ensures result = 7
+= atomic_store seq_cst c.[0] 7; atomic_load seq_cst c.[0]
+(* CHECK: atomic_buffers.pia:[[@LINE-2]]:3: failed: the postcondition holds
+*)
+
+(* The iterations of a spread may share cells. *)
+let tally (c : borrowed [atomic u32]) (n : usize) : unit
+  requires len c = 4
+= spread i in 0 .. n do
+    let _ = @wrap (atomic_add relaxed c.[i % 4] 1) in ()
+  done
+(* CHECK: 2 failed
+*)

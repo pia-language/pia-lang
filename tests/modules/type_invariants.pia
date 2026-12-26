@@ -1,0 +1,19 @@
+(* What a type says of its values holds of any that a generic passes on, so
+   the generic's own proof covers an instance at one, also where the type
+   names a function (#1934).
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/Inputs/keeper.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Keeper.Keeps { keep }
+
+let point = type { a : u32; b : u32 } where a = Keeper.home
+
+let held (x : point) : point
+  ensures result.b = x.b
+= keep x 3
+
+(* CHECK-NOT: the loop invariant
+   CHECK: 'Keeper.keep<point>' is an instance of the generic proof of 'Keeper.keep' [generic]
+   CHECK-NOT: the loop invariant
+   CHECK: 0 failed
+*)

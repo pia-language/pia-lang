@@ -82,10 +82,49 @@ bool Gen::refinedCell(AtomicType cell) {
            hi == llvm::APInt::getSignedMaxValue(w).sext(kWidth));
 }
 
+// Whether `m` can be the measure of a loop or a recursion: one integer.
+bool Gen::isMeasure(const TV &m, const Node &n) {
+  if (mlir::isa<IntType, UnboundedIntType>(m.type))
+    return true;
+  fail(n, cat("'decreases' takes one integer, found ", typeName(m.type),
+              "; two measures, one inside the other, are one number, as in "
+              "'decreases outer * n + inner'"));
+  return false;
+}
+
+// `n` where a cell is named and not read: `c.[i]` is a cell of the buffer
+// `c`. Another task may name it too, so no loan or tile is asked of it.
+R Gen::genPlace(const Node &n) {
+  if (n.kind != NodeKind::Index || n.kids[1]->kind == NodeKind::Range)
+    return genExpr(n, Type());
+  R buf = genExpr(*n.kids[0], Type());
+  if (!buf)
+    return buf;
+  unconsume(*n.kids[0]);
+  auto cell = mlir::dyn_cast_or_null<AtomicType>(elementType(buf->type));
+  if (!cell) {
+    fail(n, cat("only a buffer of atomic cells, such as '[atomic u64]', has "
+                "a cell to name here, found ",
+                typeName(buf->type)));
+    return std::nullopt;
+  }
+  std::optional<Value> at = genIndexValue(*n.kids[1]);
+  if (!at)
+    return std::nullopt;
+  Location l = loc(n);
+  Value len = create<LenOp>(l, b_.getIndexType(), buf->value);
+  auto within = create<contract::AssertOp>(
+      l, cmp(l, CmpPredicate::lt, create<FromIndexOp>(l, types_.usize(), *at),
+             create<FromIndexOp>(l, types_.usize(), len)));
+  within->setAttr("pia.claim",
+                  b_.getStringAttr("the cell's index is within its buffer"));
+  return TV{create<AtomicAtOp>(l, cell, buf->value, *at), cell};
+}
+
 // The cell an atomic op names. Naming it only borrows it.
 std::optional<std::pair<Value, AtomicType>>
 Gen::genCell(const Node &n, const std::string &op) {
-  R c = genExpr(n, Type());
+  R c = genPlace(n);
   if (!c)
     return std::nullopt;
   unconsume(n);

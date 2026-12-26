@@ -815,6 +815,13 @@ static LogicalResult checkCell(Operation *op, AtomicType cell,
 LogicalResult AtomicNewOp::verify() {
   return checkCell(*this, getType(), {getValue().getType()});
 }
+LogicalResult AtomicAtOp::verify() {
+  auto cells = dyn_cast<SliceType>(getBuffer().getType());
+  if (!cells || cells.getElementType() != getType())
+    return emitOpError("takes a cell of type ")
+           << getType() << " from " << getBuffer().getType();
+  return checkCell(*this, getType(), {});
+}
 LogicalResult AtomicLoadOp::verify() {
   return checkCell(*this, getCell().getType(), {getType()});
 }

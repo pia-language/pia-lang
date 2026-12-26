@@ -33,6 +33,9 @@ const Node *attrsOf(const Node &item) {
   return nullptr;
 }
 
+// The code of a `main` that waits (runMain).
+constexpr const char *kWaitingMain = "main'waits";
+
 // Takes `@suspends` off `item`, and says whether it was there.
 bool takeSuspends(Node &item) {
   if (!attrsOf(item))
@@ -237,7 +240,8 @@ private:
                        cat(cell ? "this cell" : "'main'",
                            " waits, and nothing would resume it once it "
                            "stops; give the task to a function that runs "
-                           "it, as in 'run (g a)'"));
+                           "it, as in 'run (g a)'",
+                           cell ? "" : ", or import Pia.Task, which runs it"));
         std::string c = foreign(*item);
         if (!c.empty() && c != "\"pia_task_pause\"")
           diags_.error(item->loc,
@@ -356,6 +360,54 @@ private:
 };
 
 } // namespace
+
+void runMain(Node &program) {
+  Node *main = nullptr;
+  size_t at = 0;
+  bool runs = false;
+  for (size_t i = 0; i < program.kids.size(); ++i) {
+    Node &k = *program.kids[i];
+    if (k.kind != N::LetItem)
+      continue;
+    runs = runs || k.text == "Pia.Task.run";
+    // The program's own `wait` is an ordinary function.
+    if (k.text == "wait")
+      return;
+    if (k.text != "main")
+      continue;
+    if (main)
+      return; // overloads, which are reported elsewhere
+    main = &k;
+    at = i;
+  }
+  if (!runs || !main || main->kids.size() < 4)
+    return;
+  const Node *attrs = attrsOf(*main);
+  const bool says =
+      attrs && std::any_of(attrs->kids.begin(), attrs->kids.end(), isSuspends);
+  if (!says && !syntax::containsNode(*main->kids[3], isWait))
+    return;
+  NodePtr entry = syntax::clone(*main);
+  takeSuspends(*entry);
+  const syntax::SourceLoc loc = main->loc;
+  NodePtr task = syntax::makeNode(N::Name, loc, kWaitingMain);
+  const Node &params = *main->kids[0];
+  if (std::any_of(params.kids.begin(), params.kids.end(),
+                  [](const NodePtr &p) { return p->kind == N::Param; })) {
+    NodePtr call = syntax::makeNode(N::Apply, loc);
+    call->add(std::move(task));
+    for (const NodePtr &p : params.kids)
+      if (p->kind == N::Param)
+        call->add(syntax::makeNode(N::Name, p->loc, p->text));
+    task = std::move(call);
+  }
+  NodePtr run = syntax::makeNode(N::Apply, loc);
+  run->add(syntax::makeNode(N::Name, loc, "Pia.Task.run"));
+  run->add(std::move(task));
+  entry->kids[3] = std::move(run);
+  main->text = kWaitingMain;
+  program.kids.insert(program.kids.begin() + at + 1, std::move(entry));
+}
 
 bool mentionsSuspends(const Node &program) {
   return std::any_of(

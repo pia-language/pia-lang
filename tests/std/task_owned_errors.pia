@@ -1,0 +1,43 @@
+(* A task owns what it is given as `moved` (#78): its body answers for it, and
+   nobody else can use it.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Task.Tasks { pause, run }
+
+let ticket = type { id : u32 } @linear
+
+let tear (t : moved ticket) : u32 = let { id } = t in id
+
+let pass (t : moved ticket) : ticket @suspends = wait pause; t
+
+(* CHECK-NOT: error
+   CHECK: task_owned_errors.pia:[[@LINE+2]]:28: error: 't' has the @linear type ticket, so it must be consumed on every path
+*)
+let lost (n : u32) : u32 = let t = run (pass { id = n }) in n
+
+(* CHECK: task_owned_errors.pia:[[@LINE+2]]:11: error: 't' has the @linear type ticket, so it must be consumed on every path
+*)
+let kept (t : moved ticket) : u32 @suspends = wait pause; t.id
+
+(* CHECK: task_owned_errors.pia:[[@LINE+4]]:25: error: 't' was moved to 'tear' at [[@LINE+3]]:16
+*)
+let again (t : moved ticket) : u32 @suspends
+= let n = tear t in
+  wait pause; n +| tear t
+
+(* CHECK: task_owned_errors.pia:[[@LINE+5]]:18: error: 't' was moved to 'pass' at [[@LINE+4]]:21
+*)
+let both (n : u32) : u32
+= let t : ticket = { id = n } in
+  let a = run (pass t) in
+  tear a +| tear t

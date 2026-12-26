@@ -1,5 +1,6 @@
 // Gen's methods for moves and linear values.
 #include "irgen/Gen.h"
+#include "irgen/Generators.h"
 
 namespace pia::irgen {
 
@@ -248,7 +249,7 @@ bool Gen::moveArgument(const Node &arg, Type t, const sema::FuncSig &sig,
   // on every path before the next iteration, and the assignment clears
   // the move. One still moved, or maybe moved, at the end is rejected.
   moved_[b] =
-      Move{arg.loc,   cat("moved to '", sig.name, "'"), false, &arg, false,
+      Move{arg.loc,   cat("moved to '", movedTo(sig), "'"), false, &arg, false,
            loopDepth_};
   return true;
 }
@@ -464,9 +465,10 @@ void Gen::collectCrossing(const Node &program) {
     // `mutable`, nobody else reaches.
     if (tv->kids[0]->kind == NodeKind::RecordType)
       for (const syntax::NodePtr &f : tv->kids[0]->kids) {
-        const std::string &mods = f->kids[0]->kids[0]->text;
+        const Node &node = *f->kids[0]->kids[0];
+        const std::string &mods = node.text;
         if (!sema::hasModifier(mods, "borrowed") ||
-            sema::hasModifier(mods, "mutable"))
+            sema::hasModifier(mods, "mutable") || node.flags == kOwnedField)
           continue;
         readFields_.insert(cat(item->text, ".", f->text));
         if (!imported && !moduleName_.empty())

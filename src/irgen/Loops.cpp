@@ -199,7 +199,7 @@ bool Gen::genLoopAnnots(const Node &annots) {
       create<contract::InvariantOp>(loc(*a), p->value);
     } else if (a->kind == NodeKind::Decreases) {
       R m = genContractExpr(*a->kids[0], Type());
-      if (!m)
+      if (!m || !isMeasure(*m, *a->kids[0]))
         return false;
       create<contract::DecreasesOp>(loc(*a), m->value);
     }
