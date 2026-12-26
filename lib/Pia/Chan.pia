@@ -1,0 +1,329 @@
+(* Channels between tasks (#80, ADR 0027): a queue of values with room for a
+   fixed number. `send` moves a value in and waits while there is no room,
+   `recv` moves the oldest one out and waits while there is none. What is sent
+   belongs to the task that receives it, so nothing it holds can be raced on.
+
+   A channel has two ends. One task receives. Any number may send, each by a
+   `clone` of the sender or by borrowing one. The channel ends for the receiver
+   when the last sender is closed and all it sent has been received, and for
+   the senders when the receiver is closed.
+
+   The values lie in one block, made with the channel, so sending takes no
+   memory. The tasks that wait stand in a line through their own cells.
+
+   Trusted for this: the channel's memory stays until both ends are closed,
+   which `senders` and `open` say, and `count` of its slots from `head` on hold values. *)
+module Pia.Chan @trusted : Chans
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Blocks.Protocol
+import Pia.Task.Queue.Queues { line, no_line, stand, call, dismiss, quit, address }
+import Pia.Task.Tasks { pause }
+
+interface Chans = sig
+  (** What the two ends share. *)
+  let channel = let (t : type) => type { slots : Pia.Mem.Pool.lease t program; head : usize; count : usize; owed : usize; senders : usize; open : bool; due : bool; readers : line; writers : line } @linear @sealed
+  (** The end that sends. *)
+  let sender = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+  (** The end that receives. *)
+  let receiver = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable
+  (** The two ends of a channel. *)
+  let ends = let (t : type) => type { tx : sender t; rx : receiver t } @linear
+  (** The other end is closed. *)
+  let closed = type | Closed @sendable @shareable
+  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
+  let theory Cells
+  (** What `make`, `send`, `recv` and `close` are made of: an empty channel, a value put in or taken out where there is room or one, and the memory given back. `held at` says that a channel is at `at`, which nothing outside this module proves. *)
+  let spec held : (at : u64) -> bool
+  let room : (t : type) -> (n : usize) -> result (channel t) Pia.Mem.Alloc.oom
+    requires 0 < n && n <= 1'048'576
+  let push : (t : type) -> (c : inout mutable channel t) -> (x : borrowed(program) moved t) -> unit
+    requires c.head < len c.slots.slot && c.count < len c.slots.slot
+    ensures c.head < len c.slots.slot && c.count = old c.count + 1 && len c.slots.slot = old (len c.slots.slot)
+  let pull : (t : type) -> (c : inout mutable channel t) -> borrowed(program) t
+    requires c.head < len c.slots.slot && 0 < c.count
+    ensures c.head < len c.slots.slot && c.count = old c.count - 1 && len c.slots.slot = old (len c.slots.slot)
+  let fetch : (t : type) -> (at : u64) -> channel t
+    requires held at
+    ensures result.head < len result.slots.slot && result.count <= len result.slots.slot
+  let store : (t : type) -> (at : u64) -> (c : moved channel t) -> unit
+    requires held at && c.head < len c.slots.slot && c.count <= len c.slots.slot
+  let must_wait : (t : type) -> (at : u64) -> bool
+    requires held at
+  let must_wait_for_one : (t : type) -> (at : u64) -> bool
+    requires held at
+  let put : (t : type) -> (at : u64) -> (x : borrowed(program) moved t) -> (waited : bool) -> borrowed(program) result unit t
+    requires held at
+    ensures (match result with | Err y -> y = x | _ -> true)
+  let get : (t : type) -> (at : u64) -> borrowed(program) result t closed
+    requires held at
+  let must_wait_for_either : (t : type) -> (u : type) -> (at : u64) -> (to : u64) -> bool
+    requires held at && held to
+  let stop_waiting : (t : type) -> (at : u64) -> unit
+    requires held at
+  let choose : (t : type) -> (u : type) -> (at : u64) -> (to : u64) -> bool
+    requires held at && held to
+  let finish : (t : type) -> (c : moved channel t) -> (at : u64) -> (block : u32) -> unit
+    requires held at
+  (** A channel with room for `n` values. *)
+  let make : (t : type where Sendable t) -> (n : usize) -> result (ends t) Pia.Mem.Alloc.oom
+    requires 0 < n && n <= 1'048'576
+  (** Sends `x`, once there is room for it. With the receiver closed, gives it back. *)
+  let send : (t : type where Sendable t) -> (s : borrowed sender t) -> (x : borrowed(program) moved t) -> borrowed(program) result unit t @suspends
+    ensures (match result with | Err y -> y = x | _ -> true)
+  (** The next value, once there is one, or `Closed` when every sender is closed and nothing is left. *)
+  let recv : (t : type where Sendable t) -> (r : borrowed receiver t) -> borrowed(program) result t closed @suspends
+    ensures true
+  (** What `select` took: a value of the first channel, or of the second, or `Neither` when nothing more can come from both. *)
+  let either = let (t : type) (u : type) => type | First of t | Second of u | Neither
+  (** The next value from either of two channels, once one has any. With values in both, it takes from each in turn. *)
+  let select : (t : type where Sendable t) -> (u : type where Sendable u) -> (a : borrowed receiver t) -> (b : borrowed receiver u) -> borrowed(program) either t u @suspends
+    ensures true
+  (** Another sender on the same channel. *)
+  let clone : (t : type) -> (s : borrowed sender t) -> sender t
+  (** Closes a sender. *)
+  let close : (t : type) -> (s : moved sender t) -> unit
+  (** Closes the receiver, and drops what was sent and not received. *)
+  let close : (t : type) -> (r : moved receiver t) -> unit
+end
+
+let channel = let (t : type) => type { slots : Pia.Mem.Pool.lease t program; head : usize; count : usize; owed : usize; senders : usize; open : bool; due : bool; readers : line; writers : line } @linear @sealed
+let sender = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+let receiver = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable
+let ends = let (t : type) => type { tx : sender t; rx : receiver t } @linear
+let closed = type | Closed @sendable @shareable
+let either = let (t : type) (u : type) => type | First of t | Second of u | Neither
+
+let theory Cells = sig
+  let spec here : (at : u64) -> bool
+end
+let model anywhere : Cells = struct
+  let spec here (at : u64) : bool = true
+end
+
+let spec held (at : u64) : bool = Cells.here at
+
+(* An empty channel, or no memory. *)
+let room (t : type) (n : usize) : result (channel t) Pia.Mem.Alloc.oom
+  requires 0 < n && n <= 1'048'576
+= let g : mutable Pia.Mem.Heap.global t = Pia.Mem.Heap.share<t>? in
+  match Pia.Mem.Heap.take g n with
+  | Err e -> (Pia.Mem.Heap.close g; Err e)
+  | Ok slots -> (Pia.Mem.Heap.close g; Ok { slots = slots; head = 0; count = 0; owed = 0; senders = 1; open = true; due = false; readers = no_line; writers = no_line })
+
+let make (t : type where Sendable t) (n : usize) : result (ends t) Pia.Mem.Alloc.oom
+  requires 0 < n && n <= 1'048'576
+= match Pia.Mem.Cache.take<channel t> with
+  | Err e -> Err e
+  | Ok l ->
+    match room<t> n with
+    | Err e -> (Pia.Mem.Cache.give l; Err e)
+    | Ok c ->
+      let { slot; i; _ } = l in
+      let w : mutable [channel t] = slot in
+      assume moved w.[0];
+      w.[0] <- c;
+      let bytes : [u8] = cast w in
+      let at = address bytes in
+      Ok { tx = { at = at; block = i }; rx = { at = at; block = i } }
+
+(* Puts `x` behind the others, in the room there is. *)
+let push (t : type) (c : inout mutable channel t) (x : borrowed(program) moved t) : unit
+  requires c.head < len c.slots.slot && c.count < len c.slots.slot
+  ensures c.head < len c.slots.slot && c.count = old c.count + 1 && len c.slots.slot = old (len c.slots.slot)
+= let n = len c.slots.slot in
+  let k = c.head +| c.count in
+  let j = if k < n then k else k - n in
+  assume moved c.slots.slot.[j];
+  c.slots.slot.[j] <- x;
+  c.count <- c.count + 1
+
+(* Takes the oldest one out. *)
+let pull (t : type) (c : inout mutable channel t) : borrowed(program) t
+  requires c.head < len c.slots.slot && 0 < c.count
+  ensures c.head < len c.slots.slot && c.count = old c.count - 1 && len c.slots.slot = old (len c.slots.slot)
+= let j = c.head in
+  assume moved c.slots.slot.[j] = false;
+  let x = c.slots.slot.[j] in
+  c.head <- (if j + 1 < len c.slots.slot then j + 1 else 0);
+  c.count <- c.count - 1;
+  x
+
+(* The channel at `at`, taken out of its memory and put back: nothing else
+   reads it in between, since the code there does not stop. *)
+let fetch (t : type) (at : u64) : channel t
+  requires held at
+  ensures result.head < len result.slots.slot && result.count <= len result.slots.slot
+= let w : mutable [channel t] = unsafe view at 1 in
+  assume moved w.[0] = false;
+  let c = w.[0] in
+  assume c.head < len c.slots.slot && c.count <= len c.slots.slot;
+  c
+
+let store (t : type) (at : u64) (c : moved channel t) : unit
+  requires held at && c.head < len c.slots.slot && c.count <= len c.slots.slot
+= let w : mutable [channel t] = unsafe view at 1 in
+  assume moved w.[0];
+  w.[0] <- c
+
+(* Whether a sender has to wait for room, and if so, stands in line for it. *)
+let must_wait (t : type) (at : u64) : bool
+  requires held at
+= let c : mutable channel t = fetch at in
+  let full = c.open && c.count +| c.owed >= len c.slots.slot in
+  (if full then stand c.writers);
+  store at c;
+  full
+
+(* Puts `x` in, unless the receiver is closed. `waited` gives back the room
+   that was kept for it. *)
+let put (t : type) (at : u64) (x : borrowed(program) moved t) (waited : bool) : borrowed(program) result unit t
+  requires held at
+  ensures (match result with | Err y -> y = x | _ -> true)
+= let c : mutable channel t = fetch at in
+  if c.open = false then (store at c; Err x)
+  else
+    (c.owed <- (if waited then c.owed -| 1 else c.owed);
+     assume c.count < len c.slots.slot;
+     push c x;
+     let _ = call c.readers in
+     store at c;
+     Ok ())
+
+(* Whether the receiver has to wait for a value, and if so, stands in line. *)
+let must_wait_for_one (t : type) (at : u64) : bool
+  requires held at
+= let c : mutable channel t = fetch at in
+  let none = c.count = 0 && c.senders > 0 in
+  (if none then stand c.readers);
+  store at c;
+  none
+
+(* Takes the next value out. The room goes to the first task that waits for
+   some, so that one that comes later cannot take it. *)
+let get (t : type) (at : u64) : borrowed(program) result t closed
+  requires held at
+= let c : mutable channel t = fetch at in
+  if c.count = 0 then (store at c; Err Closed)
+  else
+    (let x = pull c in
+     (if call c.writers then c.owed <- c.owed +| 1);
+     store at c;
+     Ok x)
+
+let send (t : type where Sendable t) (s : borrowed sender t) (x : borrowed(program) moved t) : borrowed(program) result unit t @suspends
+  ensures (match result with | Err y -> y = x | _ -> true)
+= assume held s.at;
+  let waits = must_wait<t> s.at in
+  (if waits then wait pause);
+  put s.at x waits
+
+let recv (t : type where Sendable t) (r : borrowed receiver t) : borrowed(program) result t closed @suspends
+  ensures true
+= assume held r.at;
+  (if must_wait_for_one<t> r.at then wait pause);
+  get<t> r.at
+
+(* Whether nothing is there yet in two channels and something may still come,
+   and if so, stands in line at each that has a sender. A receiver has one
+   task, so it is alone in both lines. *)
+let must_wait_for_either (t : type) (u : type) (at : u64) (to : u64) : bool
+  requires held at && held to
+= let c : mutable channel t = fetch at in
+  let some = c.count > 0 in
+  let live = c.senders > 0 in
+  store at c;
+  let d : mutable channel u = fetch to in
+  let more = d.senders > 0 in
+  let none = some = false && d.count = 0 && (live || more) in
+  (if none && more then stand d.readers);
+  store to d;
+  (if none && live && (to <> at) then
+    (let e : mutable channel t = fetch at in stand e.readers; store at e));
+  none
+
+let stop_waiting (t : type) (at : u64) : unit
+  requires held at
+= let c : mutable channel t = fetch at in quit c.readers; store at c
+
+(* Whether to take from the first of two channels. One with a value that was
+   passed over is due the next time. *)
+let choose (t : type) (u : type) (at : u64) (to : u64) : bool
+  requires held at && held to
+= let c : mutable channel t = fetch at in
+  let mine = c.count > 0 in
+  c.due <- false;
+  store at c;
+  let d : mutable channel u = fetch to in
+  let other = d.count > 0 in
+  let first = mine && (other = false || d.due = false) in
+  d.due <- first && other;
+  store to d;
+  first
+
+let select (t : type where Sendable t) (u : type where Sendable u) (a : borrowed receiver t) (b : borrowed receiver u) : borrowed(program) either t u @suspends
+  ensures true
+= let p = a.at in
+  let q = b.at in
+  assume held p && held q;
+  (* A sender that closes wakes it too, so it looks again. The count only
+     shows the prover an end. *)
+  let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
+  while left > 0 && must_wait_for_either<t, u> p q
+    decreases left
+  do
+    left <- left - 1;
+    wait pause;
+    stop_waiting<t> p;
+    stop_waiting<u> q
+  done;
+  if choose<t, u> p q then
+    (match get<t> p with Ok x -> First x | Err _ -> Neither)
+  else
+    (match get<u> q with Ok y -> Second y | Err _ -> Neither)
+
+let clone (t : type) (s : borrowed sender t) : sender t
+= assume held s.at;
+  let c : mutable channel t = fetch s.at in
+  c.senders <- c.senders +| 1;
+  store s.at c;
+  { at = s.at; block = s.block }
+
+(* Gives back the memory of a channel whose two ends are closed. *)
+let finish (t : type) (c : moved channel t) (at : u64) (block : u32) : unit
+  requires held at
+= let { slots; _ } = c in
+  (match Pia.Mem.Heap.share<t> with
+   | Ok h ->
+     let g : mutable Pia.Mem.Heap.global t = h in
+     assume Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks g) slots.i && slots.owner = Pia.Mem.Heap.owner g;
+     Pia.Mem.Heap.give g slots;
+     Pia.Mem.Heap.close g
+   | Err _ -> (assume false; let { slot; _ } = slots in ()));
+  let slot : mutable [channel t] = unsafe view at 1 in
+  Pia.Mem.Cache.give<channel t> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
+
+let close (t : type) (s : moved sender t) : unit
+= let { at; block } = s in
+  assume held at;
+  let c : mutable channel t = fetch at in
+  c.senders <- c.senders -| 1;
+  if c.senders > 0 then store at c
+  else if c.open then (let _ = call c.readers in store at c)
+  else finish<t> c at block
+
+let close (t : type) (r : moved receiver t) : unit
+= let { at; block } = r in
+  assume held at;
+  let c : mutable channel t = fetch at in
+  c.open <- false;
+  while c.count > 0
+    invariant c.head < len c.slots.slot && c.count <= len c.slots.slot
+    decreases c.count
+  do
+    (let _ = pull c in ())
+  done;
+  (* Every task that waits to send gets its value back. *)
+  dismiss c.writers;
+  if c.senders > 0 then store at c else finish<t> c at block

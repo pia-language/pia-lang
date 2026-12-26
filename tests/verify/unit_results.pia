@@ -1,0 +1,22 @@
+(* A generic names the result of a function it was given, whatever its type,
+   and `()` is one (#1958). Outside a generic a name for `()` says nothing, so
+   it is an error (tests/irgen/unit_name_errors.pia).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// CHECK-NOT: error
+// CHECK: 0 failed
+*)
+let after (r : type) (n : inout mutable u32) (f : (n : u32) -> r) : r
+  ensures n = 7
+= let made = f n in
+  n <- 7;
+  made
+let nothing (n : inout mutable u32) : unit ensures n = 7 = after n (let (k : u32) : unit => ())
+let number (n : inout mutable u32) : u32 ensures n = 7 = after n (let (k : u32) : u32 => k)
+
+(* Named again. *)
+let kept (r : type) (f : (n : u32) -> r) : r
+= let made = f 3 in
+  let again = made in
+  again
+let three () : unit = kept (let (n : u32) : unit => ())
+let four () : u32 = kept (let (n : u32) : u32 => n)

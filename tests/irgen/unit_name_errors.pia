@@ -1,0 +1,7 @@
+(* A name for `()` says nothing, unless a generic gives it to what a function
+   of any type returned (#1958, tests/verify/unit_results.pia).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+(* CHECK: :[[@LINE+2]]:37: error: 'x' would have type unit
+*)
+let named (n : u32) : u32 = let x = () in n

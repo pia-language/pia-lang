@@ -1,0 +1,91 @@
+(* Promises, and values set once (#80): a value goes from the task that
+   promised it to those that wait, a box too, and a value is made only once. *)
+import Pia.Task.Tasks { run, run_deterministic, spawn, join, pause }
+import Pia.Sync.Promise.Promises { promise, future, once, make_promise, keep, take, read, make_once, offer, read_or, into_inner }
+import Pia.Mem.Box.Boxes
+
+let pair = type { a : u32; b : u32 }
+
+let answer (p : moved promise pair) : unit @suspends
+= wait pause;
+  wait pause;
+  keep p { a = 40; b = 2 }
+
+let see (f : borrowed future pair) : u32 @suspends
+= wait (read f (let (x : borrowed pair) : u32 => x.a +| x.b))
+
+let ask () : u32 @suspends
+= match make_promise<pair> with
+  | Err _ -> 0
+  | Ok both ->
+    let { promise = p; future = f } = both in
+    let n = (match spawn (see f) with
+      | Err t -> (keep p { a = 40; b = 2 }; run t)
+      | Ok h ->
+        (match spawn (answer p) with
+         | Err t -> run t
+         | Ok k -> wait (join k));
+        wait (see f) +| wait (join h)) in
+    let x : pair = wait (take f) in
+    n +| x.a
+
+let parcel = type { b : Pia.Mem.Box.box u32 } where Pia.Mem.Box.ok b && Pia.Mem.Box.full b
+
+let post (p : moved promise parcel) (x : moved parcel) : unit @suspends
+= wait pause; keep p x
+
+(* What owns memory goes through a promise. *)
+let boxed () : u32 @suspends
+= match Pia.Mem.Box.make<u32> 41 with
+  | Err _ -> 0
+  | Ok b ->
+    let x : parcel = { b = b } in
+    match make_promise<parcel> with
+    | Err _ -> (let { b = c } = x in Pia.Mem.Box.unbox c)
+    | Ok both ->
+      let { promise = p; future = f } = both in
+      (match spawn (post p x) with
+       | Err t -> run t
+       | Ok h -> wait (join h));
+      let { b = d } = wait (take f) in
+      Pia.Mem.Box.unbox d
+
+let use_it (o : borrowed once pair) (n : u32) : u32 @suspends
+= wait pause;
+  read_or o (let [n] () : pair => { a = n; b = n }) (let (x : borrowed pair) : u32 => x.a)
+
+let waits_for (o : borrowed once pair) : u32 @suspends
+= wait (read o (let (x : borrowed pair) : u32 => x.b))
+
+(* All see the value of whichever came first. *)
+let one_value () : u32 @suspends
+= match make_once<pair> with
+  | Err _ -> 0
+  | Ok o ->
+    let n = (match spawn (waits_for o) with
+      | Err t -> (let _ = offer o { a = 5; b = 5 } in run t)
+      | Ok h ->
+        (match spawn (use_it o 7) with
+         | Err t -> run t +| wait (join h)
+         | Ok k ->
+           let mine = wait (use_it o 9) in
+           let other = wait (join k) in
+           let late = wait (join h) in
+           if mine = other && other = late then mine else 0)) in
+    let again = (match offer o { a = 1; b = 1 } with Ok -> 100 | Err y -> y.a) in
+    match into_inner o with
+    | None -> 0
+    | Some x -> if (n = 7 || n = 9) && x.a = n && again = 1 then 1 else 0
+
+let main () : i32
+= if run ask <> 124 then 1
+  else if run boxed <> 41 then 2
+  else if run one_value <> 1 then 3
+  else
+    (let bad : mutable i32 = 0 in
+     for seed in 1 .. 64 do
+       (if run_deterministic seed ask <> 124 then bad <- 4);
+       (if run_deterministic seed boxed <> 41 then bad <- 5);
+       (if run_deterministic seed one_value <> 1 then bad <- 6)
+     done;
+     bad)

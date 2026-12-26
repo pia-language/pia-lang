@@ -1,0 +1,48 @@
+(* What may go through a channel, and who may use its ends (#80). A value
+   sent borrows only from the program, since the task that sends it may end
+   first (#1941); it is `Sendable`; one task receives; and each end is closed.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Chan.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// CHECK: task_chan_errors.pia:[[#]]:23: error: 'x' of 'Pia.Chan.send<[u32]>' borrows only from 'program', which outlives every call, and this is borrowed from 'xs', which may end before the program does
+// CHECK: task_chan_errors.pia:[[#]]:23: error: 'xs' is borrowed by this function, so it cannot be moved to 'x' of 'Pia.Chan.send<[u32]>'
+// CHECK: task_chan_errors.pia:[[#]]:15: error: Pia.Mem.Heap.permit does not meet Sendable: a value of 'Pia.Mem.Heap.permit' stays with the task that made it
+// CHECK: task_chan_errors.pia:[[#]]:11: error: 'rx' has the @linear type Pia.Chan.receiver<u32>, so it must be consumed on every path out of its scope
+// CHECK: task_chan_errors.pia:[[#]]:9: error: one'frame does not meet Sendable: a value of 'Pia.Chan.receiver<u32>' is for one task at a time
+// CHECK: task_chan_errors.pia:[[#]]:60: error: 'tx' was moved to 'Pia.Chan.close<u32>'
+*)
+import Pia.Task.Tasks { run, spawn, join }
+import Pia.Mem.Heap.Heaps { permit }
+import Pia.Chan.Chans { make, send, recv, close, sender, receiver }
+
+let view (tx : borrowed sender [u32]) (n : u32) : unit @suspends
+= let xs : [u32; 2] = [n; n] in
+  match wait (send tx xs) with | _ -> ()
+
+let lent (tx : borrowed sender [u32]) (xs : [u32]) : unit @suspends
+= match wait (send tx xs) with | _ -> ()
+
+let kept (tx : borrowed sender permit) (p : moved permit) : unit @suspends
+= match wait (send tx p) with | Ok -> () | Err q -> (let { _ } = q in ())
+
+let left (rx : moved receiver u32) : u32 @suspends
+= match wait (recv rx) with | Ok x -> x | Err _ -> 0
+
+let one (rx : borrowed receiver u32) : u32 @suspends
+= match wait (recv rx) with | Ok x -> x | Err _ -> 0
+
+let two (rx : borrowed receiver u32) : u32 @suspends
+= match spawn (one rx) with
+  | Err f -> run f
+  | Ok a -> wait (join a)
+
+let twice (tx : moved sender u32) : unit = close tx; close tx

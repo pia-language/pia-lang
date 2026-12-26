@@ -205,6 +205,7 @@ lit_tests(
         "Inputs/simd_ops.pia",
         ":library_goals",
         "Inputs/test_gen_spec.pia",
+        "Inputs/task_lock_unproved.pia",
         "Inputs/test_gen_laws_trusted.pia",
         "//lib/Pia/Core:Ascii.pia",
         "//lib/Pia/Core:Bit.pia",
@@ -218,7 +219,11 @@ lit_tests(
         "//lib/Pia:Time.pia",
         "//lib/Pia:Par.pia",
         "//lib/Pia:Exec.pia",
+        "//lib/Pia:Chan.pia",
+        "//lib/Pia:Sync.pia",
         "//lib/Pia:Task.pia",
+        "//lib/Pia/Sync:Promise.pia",
+        "//lib/Pia/Sync:Signal.pia",
         "//lib/Pia/Sys:Thread.pia",
         "//lib/Pia/Task:Queue.pia",
         "//lib/Pia/Test:Arb.pia",
@@ -508,6 +513,130 @@ pia_library(
     src = "Inputs/task_self.pia",
     target_compatible_with = PIA_TARGETS,
     deps = ["//lib/Pia/Task:queue"],
+)
+
+# Inputs/task_chan_run.pia: channels between tasks (#80).
+pia_binary(
+    name = "task_chan_run",
+    src = "Inputs/task_chan_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:chan",
+        "//lib/Pia:task",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+sh_test(
+    name = "task_chan_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_chan_run)"],
+    data = [":task_chan_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_chan_own_run.pia: a channel that carries boxes (#80).
+pia_binary(
+    name = "task_chan_own_run",
+    src = "Inputs/task_chan_own_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:chan",
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:box",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+sh_test(
+    name = "task_chan_own_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_chan_own_run)"],
+    data = [":task_chan_own_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_lock_run.pia: locks between tasks that own their data (#80).
+pia_binary(
+    name = "task_lock_run",
+    src = "Inputs/task_lock_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:sync",
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:box",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+sh_test(
+    name = "task_lock_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_lock_run)"],
+    data = [":task_lock_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_signal_run.pia: events, permits and barriers (#80).
+pia_binary(
+    name = "task_signal_run",
+    src = "Inputs/task_signal_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:sync",
+        "//lib/Pia:task",
+        "//lib/Pia/Sync:signal",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+sh_test(
+    name = "task_signal_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_signal_run)"],
+    data = [":task_signal_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_promise_run.pia: promises, and values set once (#80).
+pia_binary(
+    name = "task_promise_run",
+    src = "Inputs/task_promise_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:box",
+        "//lib/Pia/Sync:promise",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+sh_test(
+    name = "task_promise_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_promise_run)"],
+    data = [":task_promise_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_select_run.pia: `select` between two channels (#80).
+pia_binary(
+    name = "task_select_run",
+    src = "Inputs/task_select_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:chan",
+        "//lib/Pia:task",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+sh_test(
+    name = "task_select_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_select_run)"],
+    data = [":task_select_run"],
+    target_compatible_with = PIA_TARGETS,
 )
 
 # Inputs/task_spawn_run.pia: tasks that spawn and join others, on the queue

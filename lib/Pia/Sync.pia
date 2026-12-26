@@ -1,0 +1,238 @@
+(* Locks between tasks (#80, ADR 0027). A lock owns its data: the only way to
+   reach it is to run a function under the lock, which is given the data and
+   cannot keep it. What the data's type says of itself, its `where`, holds
+   whenever nobody has the lock, so the function may assume it and has to
+   leave it so.
+
+   Waiting stops the task, not its thread. The function under the lock cannot
+   wait, so whoever has a lock gives it back soon. No task can wait for one
+   lock while it has another, so no two tasks wait for each other; `lock2`
+   takes two, always in the same order.
+
+   Tasks are served in the order they came: each draws a number, and the lock
+   says whose turn it is.
+
+   Trusted for this: the lock's memory is its own from `make` to `into_inner`,
+   and only the task whose turn it is reads or writes the data. *)
+module Pia.Sync @trusted : Locks
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+import Pia.Task.Queue.Queues { address }
+import Pia.Task.Tasks { pause }
+
+interface Locks = sig
+  (** The size of a lock's memory: the numbers its gate needs, and the data. *)
+  let cell = let (t : type) => type { gate : [u64; 4]; it : t } @linear @sealed
+  (** A lock on a `t`, which one task reaches at a time. *)
+  let mutex = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+  (** A lock on a `t`, which many tasks may read at once and one may write. *)
+  let rwlock = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
+  let theory Cells
+  (** What `lock` and the others are made of. `held at` says that a lock's cell is at `at`, which nothing outside this module proves. *)
+  let spec held : (at : u64) -> bool
+  let draw : (at : u64) -> u32
+    requires held at
+  let turn : (at : u64) -> (which : usize) -> u32
+    requires held at && (which = 1 || which = 2)
+  let pass : (at : u64) -> (which : usize) -> unit
+    requires held at && (which = 1 || which = 2)
+  let reach : (at : u64) -> (which : usize) -> (mine : u32) -> unit @suspends
+    requires held at && (which = 1 || which = 2)
+    ensures true
+  let enter : (t : type) -> (at : u64) -> borrowed(program) t
+    requires held at
+  let leave : (t : type) -> (at : u64) -> (x : borrowed(program) moved t) -> unit
+    requires held at
+  let look : (t : type) -> (at : u64) -> borrowed(program) [t]
+    requires held at
+    ensures len result = 1
+  let place : (t : type) -> (x : borrowed(program) moved t) -> borrowed(program) result (u64, u32) t
+  let empty : (t : type) -> (at : u64) -> (block : u32) -> borrowed(program) t
+    requires held at
+  (** A lock on `x`, or `x` again when there is no memory. *)
+  let mutex_of : (t : type where Sendable t) -> (x : borrowed(program) moved t) -> borrowed(program) result (mutex t) t
+  (** Runs `f` on the data, once no other task has the lock. *)
+  let lock : (t : type where Sendable t) -> (r : type) -> (m : borrowed mutex t) -> (f : (it : inout mutable t) -> r) -> r @suspends
+    ensures true
+  (** Runs `f` on the data of two different locks. *)
+  let lock2 : (t : type where Sendable t) -> (u : type where Sendable u) -> (r : type) -> (a : borrowed mutex t) -> (b : borrowed mutex u) -> (f : (x : inout mutable t) -> (y : inout mutable u) -> r) -> r @suspends
+    requires a.at <> b.at
+    ensures true
+  (** The data, once no task can reach the lock any more. *)
+  let into_inner : (t : type) -> (m : moved mutex t) -> borrowed(program) t
+  (** A lock on `x` for many readers, or `x` again when there is no memory. *)
+  let rwlock_of : (t : type where Sendable t && Shareable t) -> (x : borrowed(program) moved t) -> borrowed(program) result (rwlock t) t
+  (** Runs `f` on the data, beside others that read it. *)
+  let read : (t : type where Sendable t && Shareable t) -> (r : type) -> (l : borrowed rwlock t) -> (f : (it : borrowed t) -> r) -> r @suspends
+    ensures true
+  (** Runs `f` on the data, once no other task reads or writes it. *)
+  let write : (t : type where Sendable t && Shareable t) -> (r : type) -> (l : borrowed rwlock t) -> (f : (it : inout mutable t) -> r) -> r @suspends
+    ensures true
+  let into_inner : (t : type) -> (l : moved rwlock t) -> borrowed(program) t
+end
+
+let cell = let (t : type) => type { gate : [u64; 4]; it : t } @linear @sealed
+let mutex = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+let rwlock = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+
+let theory Cells = sig
+  let spec here : (at : u64) -> bool
+end
+let model anywhere : Cells = struct
+  let spec here (at : u64) : bool = true
+end
+
+let spec held (at : u64) : bool = Cells.here at
+
+(* The gate's numbers: the next to draw, whose turn it is to write, and whose
+   turn it is to read. A mutex has only the first two. They wrap, which is
+   right as long as fewer than 2^32 tasks wait. *)
+let draw (at : u64) : u32
+  requires held at
+= let g : [atomic u32] = unsafe view at 3 in @wrap (atomic_add relaxed g.[0] 1)
+
+let turn (at : u64) (which : usize) : u32
+  requires held at && (which = 1 || which = 2)
+= let g : [atomic u32] = unsafe view at 3 in atomic_load acquire g.[which]
+
+let pass (at : u64) (which : usize) : unit
+  requires held at && (which = 1 || which = 2)
+= let g : [atomic u32] = unsafe view at 3 in
+  let _ = @wrap (atomic_add release g.[which] 1) in ()
+
+(* Waits until it is the turn of `mine`. The count only shows the prover an
+   end: it is more turns than a machine can take. *)
+let reach (at : u64) (which : usize) (mine : u32) : unit @suspends
+  requires held at && (which = 1 || which = 2)
+  ensures true
+= let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
+  while left > 0 && turn at which <> mine
+    decreases left
+  do
+    left <- left - 1;
+    wait pause
+  done
+
+(* The data, taken out of the cell and put back. *)
+let enter (t : type) (at : u64) : borrowed(program) t
+  requires held at
+= let w : mutable [t] = unsafe view (at +| 32) 1 in
+  assume moved w.[0] = false;
+  w.[0]
+
+let leave (t : type) (at : u64) (x : borrowed(program) moved t) : unit
+  requires held at
+= let w : mutable [t] = unsafe view (at +| 32) 1 in
+  assume moved w.[0];
+  w.[0] <- x
+
+let look (t : type) (at : u64) : borrowed(program) [t]
+  requires held at
+  ensures len result = 1
+= unsafe view (at +| 32) 1
+
+(* A new cell with `x` in it: its address and its block. The type of the cell
+   gives its size. Where its parts are is settled here, as `enter` and the
+   gate's functions read them, since a record may lay its fields out in
+   another order. *)
+let place (t : type) (x : borrowed(program) moved t) : borrowed(program) result (u64, u32) t
+= match Pia.Mem.Cache.take<cell t> with
+  | Err _ -> Err x
+  | Ok l ->
+    let { slot; i; _ } = l in
+    let bytes : [u8] = cast slot in
+    let at = address bytes in
+    let g : mutable [u64] = unsafe view at 4 in
+    for k in 0 .. 4 do g.[k] <- 0 done;
+    assume held at;
+    leave<t> at x;
+    Ok (at, i)
+
+(* What is in the cell at `at`, whose memory goes back. *)
+let empty (t : type) (at : u64) (block : u32) : borrowed(program) t
+  requires held at
+= let x = enter<t> at in
+  let slot : mutable [cell t] = unsafe view at 1 in
+  Pia.Mem.Cache.give<cell t> { slot = slot; i = block; owner = Pia.Mem.Cache.home };
+  x
+
+let mutex_of (t : type where Sendable t) (x : borrowed(program) moved t) : borrowed(program) result (mutex t) t
+= match place x with
+  | Ok (at, block) -> Ok { at = at; block = block }
+  | Err y -> Err y
+
+let lock (t : type where Sendable t) (r : type) (m : borrowed mutex t) (f : (it : inout mutable t) -> r) : r @suspends
+  ensures true
+= let at = m.at in
+  assume held at;
+  let mine = draw at in
+  wait (reach at 1 mine);
+  let it : mutable t = enter<t> at in
+  let made = f it in
+  leave<t> at it;
+  pass at 1;
+  made
+
+let lock2 (t : type where Sendable t) (u : type where Sendable u) (r : type) (a : borrowed mutex t) (b : borrowed mutex u) (f : (x : inout mutable t) -> (y : inout mutable u) -> r) : r @suspends
+  requires a.at <> b.at
+  ensures true
+= let p = a.at in
+  let q = b.at in
+  let first = if p < q then p else q in
+  let last = if p < q then q else p in
+  assume held p && held q;
+  let one = draw first in
+  wait (reach first 1 one);
+  let two = draw last in
+  wait (reach last 1 two);
+  let x : mutable t = enter<t> p in
+  let y : mutable u = enter<u> q in
+  let made = f x y in
+  leave<t> p x;
+  leave<u> q y;
+  pass last 1;
+  pass first 1;
+  made
+
+let into_inner (t : type) (m : moved mutex t) : borrowed(program) t
+= let { at; block } = m in
+  assume held at;
+  empty<t> at block
+
+let rwlock_of (t : type where Sendable t && Shareable t) (x : borrowed(program) moved t) : borrowed(program) result (rwlock t) t
+= match place x with
+  | Ok (at, block) -> Ok { at = at; block = block }
+  | Err y -> Err y
+
+(* A reader lets the next one in at once, if that one reads too, and a writer
+   only when it is done. *)
+let read (t : type where Sendable t && Shareable t) (r : type) (l : borrowed rwlock t) (f : (it : borrowed t) -> r) : r @suspends
+  ensures true
+= let at = l.at in
+  assume held at;
+  let mine = draw at in
+  wait (reach at 2 mine);
+  pass at 2;
+  let it = look<t> at in
+  let made = f it.[0] in
+  pass at 1;
+  made
+
+let write (t : type where Sendable t && Shareable t) (r : type) (l : borrowed rwlock t) (f : (it : inout mutable t) -> r) : r @suspends
+  ensures true
+= let at = l.at in
+  assume held at;
+  let mine = draw at in
+  wait (reach at 1 mine);
+  let it : mutable t = enter<t> at in
+  let made = f it in
+  leave<t> at it;
+  pass at 2;
+  pass at 1;
+  made
+
+let into_inner (t : type) (l : moved rwlock t) : borrowed(program) t
+= let { at; block } = l in
+  assume held at;
+  empty<t> at block
