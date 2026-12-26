@@ -45,6 +45,7 @@
 #include "mlir/Transforms/Passes.h"
 #include "support/Cat.h"
 #include "transforms/Generators.h"
+#include "transforms/PerThread.h"
 #include "transforms/ScalarizeRecords.h"
 #include "transforms/SpecState.h"
 #include "transforms/WaitLoc.h"
@@ -3862,6 +3863,7 @@ void eraseContracts(mlir::ModuleOp module) {
   // becomes the steps that run it (#77); a failure is reported, and leaves
   // an op that nothing lowers.
   (void)transforms::splitGenerators(module);
+  transforms::settlePerThread(module);
   markStackSources(module);
   fenceEscapingProducts(module);
 }

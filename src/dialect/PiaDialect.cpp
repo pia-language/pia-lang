@@ -210,6 +210,13 @@ LogicalResult PiaDialect::verifyRegionArgAttribute(Operation *op, unsigned,
     return op->emitError() << "'pia.static' on argument " << argIndex
                            << " must be a unit attribute";
   }
+  // Which state that each thread has its own of the buffer is.
+  if (attr.getName() == "pia.per_thread") {
+    if (isa<StringAttr>(attr.getValue()))
+      return success();
+    return op->emitError() << "'pia.per_thread' on argument " << argIndex
+                           << " must be a string attribute";
+  }
   // The buffer of what a generator yields, which only its proof has (#77).
   if (attr.getName() == "pia.sequence") {
     if (isa<UnitAttr>(attr.getValue()))

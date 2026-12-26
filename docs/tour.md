@@ -154,6 +154,18 @@ let main () : i32 =
   0
 ```
 
+- **A state for each thread.** Mark a state or a static `@per_thread`, before its invariant, and each thread has its own, as with C++'s `thread_local`. No other thread can read or write it, so a function that uses one may be `@threadsafe`, and a thread proves of its own state what it would prove of any other ([tests/verify/per_thread.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/per_thread.pia)):
+
+```ocaml
+let tick = type { n : u64 }
+let tick.seen : mutable u64 @per_thread invariant tick.seen <= 1000 = 0
+
+let next () : bool @threadsafe
+= if tick.seen < 1000 then (tick.seen <- tick.seen + 1; true) else false
+```
+
+  The initial value is a constant, since no init runs as a thread starts. A thread that starts after another has ended may take over the state that one left, which keeps a cache or a heap in use, so rely on the invariant and not on the initial value. A type with a `drop` is refused, because nothing would drop what an ended thread left. A `spread` body may not use such a state, nor may a function that uses one itself wait in the middle, because it might go on in another thread. [codegen.md](codegen.md#a-state-for-each-thread) says how the threads are numbered.
+
 - **Initial values computed when the program starts.** A state's initial value may be any expression, such as a call. Its global then starts as zero, and the module's init stores the value before anything reads the state, so the invariant is proved from the initial value's contract instead of assumed ([ADR 0033](adr/0033-module-initialisation-and-registries.md), [tests/codegen/state_init_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/state_init_run.pia)):
 
 ```ocaml

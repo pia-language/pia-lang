@@ -7,10 +7,12 @@ cc_library(
     srcs = [
         "Generators.cpp",
         "ScalarizeRecords.cpp",
+        "PerThread.cpp",
         "SpecState.cpp",
     ],
     hdrs = [
         "Generators.h",
+        "PerThread.h",
         "ScalarizeRecords.h",
         "SpecState.h",
         "WaitLoc.h",

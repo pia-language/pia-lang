@@ -157,7 +157,9 @@ std::optional<std::string> Gen::liftedReference(const Node &fn,
   if (auto it = sigs_.find(*name); it != sigs_.end()) {
     ensureStaticParams(it->second);
     const auto &params = it->second.params;
-    auto state = llvm::find_if(params, [](auto &p) { return p.isStatic; });
+    // Each call finds its own thread's state.
+    auto state = llvm::find_if(
+        params, [&](auto &p) { return p.isStatic && !perThread(p.name); });
     if (state != params.end()) {
       fail(fn, cat(what,
                    " is a function reference, and the lambda it takes "

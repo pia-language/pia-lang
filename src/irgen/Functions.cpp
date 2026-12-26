@@ -104,6 +104,14 @@ void Gen::genFunction(const std::string &name) {
       statics.push_back(b_.getStringAttr(p.name));
   if (!statics.empty())
     fn->setAttr("pia.statics", b_.getArrayAttr(statics));
+  // Those that only one task may use, by which a function that takes them is
+  // one task's too.
+  llvm::SmallVector<mlir::Attribute> tasks;
+  for (const sema::Param &p : sig.params)
+    if (p.isStatic && !perThread(p.name))
+      tasks.push_back(b_.getStringAttr(p.name));
+  if (!tasks.empty())
+    fn->setAttr("pia.task_statics", b_.getArrayAttr(tasks));
   // And those it may change without taking them (shareStatics).
   if (const Options::StaticFootprints *fp = options_.footprints) {
     if (fp->reenters.count(sig.name))
@@ -240,6 +248,8 @@ void Gen::genFunction(const std::string &name) {
       fn.setArgAttr(i, PiaDialect::getOneAddressAttrName(), marks);
     if (sig.params[i].isStatic)
       fn.setArgAttr(i, "pia.static", b_.getUnitAttr());
+    if (sig.params[i].isStatic && perThread(sig.params[i].name))
+      fn.setArgAttr(i, "pia.per_thread", b_.getStringAttr(sig.params[i].name));
   }
   markApart(fn, sig);
   if (sig.result && !isUnit(sig.result))

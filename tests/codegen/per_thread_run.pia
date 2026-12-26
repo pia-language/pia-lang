@@ -1,0 +1,19 @@
+(* A state that each thread has its own of (ADR 0132, section 7), used by
+   threads that C started: per_thread_run_test.c. *)
+module Parts : Parted
+
+interface Parted @abi(c) = sig
+  let pt_add : (n : u32) -> u64
+  let pt_sum : (x : u8) -> u64
+end
+
+let part = type { sum : u64; id : u32 }
+let count : mutable u64 @per_thread = 7
+let part.kept : mutable part @per_thread = { sum = 0; id = 0 }
+
+let pt_add (n : u32) : u64
+= count <- count +| n;
+  part.kept.sum <- part.kept.sum +| 1;
+  count
+
+let pt_sum (x : u8) : u64 = part.kept.sum

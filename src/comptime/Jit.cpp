@@ -1,10 +1,14 @@
 #include "comptime/Jit.h"
 
 #include <array>
+#include <deque>
 #include <mutex>
+#include <string>
+#include <vector>
 
 #include "codegen/Codegen.h"
 #include "codegen/StackCheck.h"
+#include "codegen/ThreadSlots.h"
 #include "comptime/SpreadRuntime.h"
 #include "support/Cat.h"
 #include "version/Version.h"
@@ -28,6 +32,7 @@
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Host.h"
+#include "llvm/Transforms/Utils/ModuleUtils.h"
 
 namespace pia::comptime {
 
@@ -62,6 +67,8 @@ hostEngine(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds,
                        "with piac";
       m.reset();
     }
+    if (m)
+      codegen::callThreadSlots(*m);
     return m;
   };
   // translate has optimised the module already.
@@ -119,6 +126,47 @@ std::string codeKey(mlir::ModuleOp module,
 
 } // namespace
 
+namespace {
+
+// The memory of what the engine links, with the words that each thread has
+// its own of (ThreadSlots.cpp, StackCheck.cpp). Every object that uses such
+// a word has a section for it, named after it, and all of them get the one
+// this process has.
+class Memory : public llvm::SectionMemoryManager {
+public:
+  using SectionMemoryManager::SectionMemoryManager;
+
+#if defined(__linux__) && defined(__x86_64__)
+  TLSSection allocateTLSSection(uintptr_t size, unsigned alignment, unsigned,
+                                llvm::StringRef name) override {
+    static constexpr unsigned kWords = 16;
+    static thread_local uint64_t words[kWords]
+        __attribute__((tls_model("initial-exec")));
+    static std::mutex lock;
+    static std::vector<std::string> named;
+    std::lock_guard<std::mutex> hold(lock);
+    auto it = llvm::find(named, name);
+    if (it == named.end() && named.size() < kWords)
+      it = named.insert(it, name.str());
+    if (it == named.end() || size > sizeof(uint64_t) ||
+        alignment > alignof(uint64_t))
+      llvm::report_fatal_error(llvm::Twine("JIT: no room for ") + name);
+    TLSSection out;
+    // Where the initial value goes, which is 0 as `words` is.
+    images_.push_back(0);
+    out.InitializationImage = reinterpret_cast<uint8_t *>(&images_.back());
+    out.Offset = reinterpret_cast<intptr_t>(&words[it - named.begin()]) -
+                 reinterpret_cast<intptr_t>(__builtin_thread_pointer());
+    return out;
+  }
+
+private:
+  std::deque<uint64_t> images_;
+#endif
+};
+
+} // namespace
+
 llvm::Expected<std::unique_ptr<llvm::orc::LLJIT>> objectLinker() {
   initHostTarget();
   llvm::Triple host(llvm::sys::getProcessTriple());
@@ -138,8 +186,7 @@ llvm::Expected<std::unique_ptr<llvm::orc::LLJIT>> objectLinker() {
                 // AArch64 needs GOT and text close together.
                 return std::make_unique<llvm::orc::RTDyldObjectLinkingLayer>(
                     session, [aarch64](const llvm::MemoryBuffer &) {
-                      return std::make_unique<llvm::SectionMemoryManager>(
-                          nullptr, aarch64);
+                      return std::make_unique<Memory>(nullptr, aarch64);
                     });
               })
           .create();
@@ -236,6 +283,7 @@ compileObject(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds) {
   m->setDataLayout((*tm)->createDataLayout());
   m->setTargetTriple((*tm)->getTargetTriple());
   packFunctionArguments(*m);
+  codegen::defineThreadSlots(*m);
   if (stacks) {
     codegen::bindSupportEagerly(*m);
     llvm::SmallVector<char, 0> object;
@@ -251,6 +299,30 @@ compileObject(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds) {
 }
 
 } // namespace
+
+llvm::Expected<std::unique_ptr<llvm::MemoryBuffer>> threadSlotObject() {
+  initHostTarget();
+  auto builder = llvm::orc::JITTargetMachineBuilder::detectHost();
+  if (!builder)
+    return builder.takeError();
+  auto tm = builder->createTargetMachine();
+  if (!tm)
+    return tm.takeError();
+  llvm::LLVMContext ctx;
+  llvm::Module m("thread slots", ctx);
+  m.setDataLayout((*tm)->createDataLayout());
+  m.setTargetTriple((*tm)->getTargetTriple());
+  // What a module uses is what it is given.
+  llvm::SmallVector<llvm::GlobalValue *> used;
+  for (llvm::StringRef name : codegen::kThreadSlotRoutines)
+    used.push_back(llvm::Function::Create(
+        llvm::FunctionType::get(llvm::Type::getInt64Ty(ctx), false),
+        llvm::GlobalValue::ExternalLinkage, name, m));
+  llvm::appendToCompilerUsed(m, used);
+  codegen::defineThreadSlots(m);
+  llvm::orc::SimpleCompiler compile(**tm);
+  return compile(m);
+}
 
 HostCode::~HostCode() = default;
 
