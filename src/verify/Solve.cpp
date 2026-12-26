@@ -438,10 +438,10 @@ constexpr unsigned long long kWithoutAxiomsRlimit = 10000000;
 // prove there; each of those spends this before the full query.
 constexpr unsigned long long kNonExtensionalRlimit = 4000000;
 
-// The budget of that attempt's second turn, with Z3's `smt` core alone. The
-// goals it is for, rows of B+ tree nodes whose slices' lengths are tied to
-// their fields (#2001), take 0.1M to 1.5M there.
-constexpr unsigned long long kCoreRlimit = 2000000;
+// The budget of the turn after it, with Z3's `smt` core alone. The goals it
+// is for, frames of B+ tree nodes and of Pia.Mem.Nodes whose slices' lengths
+// are tied to their fields (#2001), take 0.1M to 2.1M there.
+constexpr unsigned long long kCoreRlimit = 4000000;
 
 // The budget of the attempt in `solve` with a successor bound's cases
 // (#1239). Extending a range fact by one point takes 0.17M there and
@@ -1566,10 +1566,11 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
   // A sliced goal is tried too: the slice keeps the extensionality axiom,
   // so a fact the goal does not need, such as a cost counter's value,
   // made the slice drop a declaration and the frame time out (#1416).
-  // Where Z3's default solver gives up, its `smt` core alone gets a small
-  // turn: on these goals either one may take 500 times as long as the other,
-  // and which one does changes with as little as how many lengths the query
-  // declares (#2001).
+  // Where that gives up, Z3's `smt` core alone gets a small turn, with the
+  // axiom. The default solver rewrites the query first, and on such a goal it
+  // may then take 500 times as long, or not, by its seed or by how many
+  // lengths the query declares (#2001): one frame of Pia.Mem.Nodes proves
+  // with 3 seeds of 12 there, and with all of them in the core.
   if (last != &witness && nestsArrays(full.assertions())) {
     auto within = [&](unsigned long long budget) {
       return static_cast<unsigned>(
@@ -1591,7 +1592,8 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
         z3::params ep(ectx);
         ep.set("timeout", options.timeoutMs);
         ep.set("rlimit", turn.rlimit);
-        ep.set("smt.array.extensional", false);
+        if (!turn.core)
+          ep.set("smt.array.extensional", false);
         if (q.quantifiesBuffers ||
             (job.fallback && job.fallback->quantifiesBuffers)) {
           ep.set("auto_config", false);
