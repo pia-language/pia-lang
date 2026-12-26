@@ -28,6 +28,10 @@ struct Job {
   // text is released once the script is made from it (#907).
   bool encoded = false;
   bool autoSlice = false; // in a function with a buffer of records
+  // A goal under a guard of a spec function asked without the guards
+  // (PendingJob::guardedSpec): its failure is not the goal's, so it stops at a
+  // budget of its own (kUnguardedRlimit).
+  bool unguarded = false;
   // With theories: the query with every axiom of the theories it uses,
   // solved when the relevance closure's query is not proved (ADR 0036).
   std::optional<Query> fallback = std::nullopt;
