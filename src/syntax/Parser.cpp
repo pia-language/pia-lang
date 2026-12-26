@@ -2652,6 +2652,8 @@ class Parser {
               return t;
             }))
           return aliasValue(std::move(r));
+      if (text() == "_")
+        fail("'_' names nothing, so it cannot be read");
       auto n = makeNode(N::Name, start, text());
       take();
       return n;

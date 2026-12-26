@@ -1,0 +1,5 @@
+(* `@threadsafe` is for a function that runs.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+// CHECK: threadsafe_spec_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: @threadsafe is for a function that runs, which a spec function and a lemma do not
+*)
+let spec twice (x : u8) : u8 @threadsafe = x

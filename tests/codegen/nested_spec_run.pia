@@ -1,0 +1,26 @@
+(* A buffer's record may have a field whose own record is only spec state:
+   those are spec fields of the element, which the verifier sees and the code
+   does not have (#1985). A handle that carries its heap is one. *)
+let ghosted = type { spec n : int }
+let grip = type { id : u32; heap : ghosted; tail : u32 }
+
+let first (xs : borrowed [grip]) : u32
+  requires len xs > 0 && xs.[0].heap.n = int xs.[0].id
+  ensures int result = xs.[0].heap.n
+= xs.[0].id
+
+let swap (xs : inout mutable [grip]) (i : usize) (j : usize) : unit
+  requires i < len xs && j < len xs && i <> j
+  ensures len xs = old (len xs)
+  ensures xs.[i].heap.n = old xs.[j].heap.n && xs.[i].id = old xs.[j].id
+  ensures xs.[j].heap.n = old xs.[i].heap.n && xs.[j].id = old xs.[i].id
+= let t = xs.[i] in
+  xs.[i] <- xs.[j];
+  xs.[j] <- t
+
+let main () : i32
+= let g : ghosted = { n = 7 } in
+  let h : ghosted = { n = 9 } in
+  let xs : mutable [grip; 2] = [{ id = 7; heap = g; tail = 1 }; { id = 9; heap = h; tail = 2 }] in
+  swap xs 0 1;
+  if first xs = 9 && xs.[1].id = 7 && xs.[1].tail = 1 && xs.[0].tail = 2 then 0 else 1

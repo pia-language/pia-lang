@@ -13,6 +13,7 @@ exports_files([
     "Pages.pia",
     "Posix.pia",
     "Process.pia",
+    "Thread.pia",
 ])
 
 pia_library(
@@ -56,5 +57,19 @@ pia_library(
     deps = [
         ":posix",
         "//lib/Pia/Mem:alloc",
+    ],
+)
+
+# Pia.Sys.Thread (#986): threads of the operating system, over pthreads.
+# tests/std/thread.pia checks its goals, and :thread_run starts some.
+pia_library(
+    name = "thread",
+    src = "Thread.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
     ],
 )

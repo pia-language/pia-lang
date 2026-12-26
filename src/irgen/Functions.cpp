@@ -1001,10 +1001,9 @@ void Gen::genFunction(const std::string &name) {
                   "'= extern \"symbol\"'");
     return;
   }
-  if (threadsafe_ && !isExtern) {
-    fail(*threadsafe_, "@threadsafe is only for a foreign declaration, "
-                       "'= extern \"symbol\"': piac checks a Pia function "
-                       "itself");
+  if (threadsafe_ && (isSpec || isLemma)) {
+    fail(*threadsafe_, "@threadsafe is for a function that runs, which a spec "
+                       "function and a lemma do not");
     return;
   }
   if (threadsafe_)
@@ -2470,6 +2469,13 @@ R Gen::genSpecBody(const Node &body, Type result) {
 }
 
 R Gen::genLetIn(const Node &n, Type expected) {
+  // `_` names nothing, so any number of them nest (#1994). Each has a name
+  // of its own inside, which the end of its scope drops its value by.
+  if (n.text == "_" && lookup("_")) {
+    NodePtr named = syntax::clone(n);
+    named->text = primed("_");
+    return genLetIn(*keep(std::move(named)), expected);
+  }
   const Node &params = *n.kids[0];
   const Node &ret = *n.kids[1];
   const Node &contracts = *n.kids[2];

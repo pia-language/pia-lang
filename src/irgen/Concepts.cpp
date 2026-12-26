@@ -705,10 +705,18 @@ Gen::requirementsUnmet(const Node &item, const std::string &key,
 // one for a type that is copied: nothing @linear, no drop, no slice. So a
 // container whose insert moves its keys, for keys that own bytes, still
 // meets a concept that copies them at u32, and the other way round. A
-// plain copy of a value that owns nothing also meets `borrowed`.
+// plain copy of a value that owns nothing also meets `borrowed`. A value
+// that holds slices is only read by a function that takes it plain, so that
+// function meets `moved`, and not the other way round.
 bool Gen::modesMeet(const std::string &have, const std::string &want, Type t) {
   if (have == want)
     return true;
+  // A function that only reads a value that holds slices also takes one it
+  // was given to keep, as a lambda that borrows a slice does its closure:
+  // nothing in it is anyone's to drop, and what it borrows stays borrowed.
+  if (have.empty() && want == "moved" && holdsSlices(t))
+    return !isLinear(t) && !hasDrop(t) &&
+           !writingClosures_.contains(t.getAsOpaquePointer());
   bool movedOrCopied =
       (have.empty() && want == "moved") || (have == "moved" && want.empty());
   if (movedOrCopied)

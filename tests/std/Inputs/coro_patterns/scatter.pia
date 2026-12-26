@@ -1,0 +1,34 @@
+(* Scatter and gather: a green thread for each half of the rows, each letting
+   the others run as it goes, and the answers put together at the end. *)
+module Patterns.Scatter : Scatters
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Fibre.Fibres { fibre, run, spawn, join, rest }
+
+interface Scatters @abi(c) = sig
+  let largest_of : (xs : [u32]) -> u32
+end
+
+let largest (k : borrowed inout mutable fibre) (xs : borrowed [u32]) : u32
+= let most : mutable u32 = 0 in
+  for i in 0 .. len xs do
+    (if most < xs.[i] then most <- xs.[i]);
+    if i % 64 = 63 then rest k
+  done;
+  most
+
+let both (k : borrowed inout mutable fibre) (xs : borrowed [u32]) : u32
+= let half = len xs / 2 in
+  let low = xs.[0 .. half] in
+  let high = xs.[half .. len xs] in
+  match spawn (let [borrowed low] (k : borrowed inout mutable fibre) : u32 => largest k low) with
+  | Err _ -> largest k xs
+  | Ok other ->
+    let b = largest k high in
+    let a = join k other in
+    if a < b then b else a
+
+let largest_of (xs : [u32]) : u32
+= match run (let [borrowed xs] (k : borrowed inout mutable fibre) : u32 => both k xs) with
+  | Err _ -> 0
+  | Ok most -> most

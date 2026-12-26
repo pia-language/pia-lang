@@ -1,6 +1,6 @@
 # Coroutine patterns
 
-Shapes that come up again and again with [`Pia.Coro`](library.md#pia-coro), each with an example that is proved and run by the repository's tests, what the proof gives you, and when to use something else. A coroutine here has a stack of its own, so it can stop at any depth of calls ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)).
+Shapes that come up again and again with [`Pia.Coro`](library.md#pia-coro) and the [green threads](library.md#green-threads) of `Pia.Task.Fibre`, each with an example that is proved and run by the repository's tests, what the proof gives you, and when to use something else. A coroutine here has a stack of its own, so it can stop at any depth of calls ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)).
 
 | You want to | Use |
 | --- | --- |
@@ -8,7 +8,9 @@ Shapes that come up again and again with [`Pia.Coro`](library.md#pia-coro), each
 | parse or decode input that arrives in pieces | [a parser that asks for input](#ask) |
 | join steps that each keep a state of their own | [a pipeline](#pipeline) |
 | hand out big items without copying each | [a lending generator](#lending) |
-| run many things at once, and wait for them | tasks, which are [designed and not built yet](concurrency.md) |
+| cut input up in one function and act on it from deep in another | [both kinds together](#mixed) |
+| split a job, and put the answers together | [scatter and gather](#scatter) |
+| change a shared state only once everyone has read it | [epochs](#epochs) |
 
 ## A generator over a recursion { #generator }
 
@@ -290,3 +292,187 @@ What the proof guarantees:
 - **Reading it stays in bounds**, with `len row.at` as the only length that the consumer needs.
 
 Use `yield` when the item is small, or when the consumer keeps it.
+
+## Both kinds together { #mixed }
+
+A generator that only stops in its own body needs no stack: its state is a frame of a few words, inside the coroutine's own ([generators](tour.md#generators)). So let the flat part of the work be a stackless generator, here the one that cuts text into numbers, and keep the stack for the part that has to stop inside a call.
+
+<!-- source: tests/std/Inputs/coro_patterns/mixed.pia -->
+<!-- untested: a module with an interface, which //tests/std:coro_patterns_test proves and runs -->
+```ocaml
+(* Both kinds of coroutine: a stackless generator cuts the text into
+   numbers, and a coroutine with a stack of its own adds them up and yields
+   the sum of each line that ends from inside a function it calls. *)
+module Patterns.Mixed : Mixes
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { yielder, make, resume, yield, cancel }
+import Pia.Coro.Step.Steps { step }
+
+interface Mixes @abi(c) = sig
+  let line_sums : (text : borrowed [u8]) -> (sums : inout [u64]) -> usize
+end
+
+(* A number, or the last of its line, which is zero where a line ends with no
+   number before it. *)
+let token = type | Number of u32 | Last of u32
+
+(* ASCII: 10 ends a line, 48 to 57 are the digits, and anything else ends a
+   number. *)
+let tokens (text : borrowed [u8]) : gen token
+= let n : mutable u32 = 0 in
+  for i in 0 .. len text invariant len yielded <= i do
+    let b = text.[i] in
+    if b >= 48 && b <= 57 then n <- (n % 100'000'000) * 10 + (b - 48)
+    else
+      (let found = n in
+       n <- 0;
+       if b = 10 then yield Last found
+       else if found > 0 then yield Number found)
+  done
+
+(* Whether whoever reads the sums still does. *)
+let ended (k : borrowed inout mutable yielder u64 u8) (sum : u64) : bool
+= match yield k sum with | Ok _ -> false | Err _ -> true
+
+let line_sums (text : borrowed [u8]) (sums : inout [u64]) : usize
+= let body = let [borrowed text] (k : borrowed inout mutable yielder u64 u8) (x : moved u8) : u64 =>
+    (let sum : mutable u64 = 0 in
+     let over : mutable bool = false in
+     for t in tokens text do
+       if over = false then
+         (match t with
+          | Number n -> sum <- sum +| n
+          | Last n -> (over <- ended k (sum +| n); sum <- 0))
+     done;
+     sum) in
+  match make body with
+  | Err _ -> 0
+  | Ok c ->
+    let g : mutable = c in
+    let n : mutable usize = 0 in
+    for i in 0 .. len sums invariant n <= i do
+      if g.live then
+        (match resume g 0 with
+         | Yielded v -> (sums.[i] <- v; n <- i + 1)
+         | Done _ -> ())
+    done;
+    cancel g;
+    n
+```
+
+What the proof guarantees:
+
+- **The text is only read.** Both the generator and the coroutine borrow it, and it stays lent until `cancel`.
+- **The generator cannot outlive the loop that walks it**, so nothing of it is left when the coroutine is cancelled half way through a line.
+
+Use the generator alone when the consumer can do its work in the body of the `for` loop.
+
+## Scatter and gather { #scatter }
+
+Each part of the job goes to a green thread, `spawn` lends it its share of the input, and `join` gives its answer. The parts take turns on one OS thread, so this is for parts that wait, or that must let others run, and does not make a computation faster.
+
+<!-- source: tests/std/Inputs/coro_patterns/scatter.pia -->
+<!-- untested: a module with an interface, which //tests/std:coro_patterns_test proves and runs -->
+```ocaml
+(* Scatter and gather: a green thread for each half of the rows, each letting
+   the others run as it goes, and the answers put together at the end. *)
+module Patterns.Scatter : Scatters
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Fibre.Fibres { fibre, run, spawn, join, rest }
+
+interface Scatters @abi(c) = sig
+  let largest_of : (xs : [u32]) -> u32
+end
+
+let largest (k : borrowed inout mutable fibre) (xs : borrowed [u32]) : u32
+= let most : mutable u32 = 0 in
+  for i in 0 .. len xs do
+    (if most < xs.[i] then most <- xs.[i]);
+    if i % 64 = 63 then rest k
+  done;
+  most
+
+let both (k : borrowed inout mutable fibre) (xs : borrowed [u32]) : u32
+= let half = len xs / 2 in
+  let low = xs.[0 .. half] in
+  let high = xs.[half .. len xs] in
+  match spawn (let [borrowed low] (k : borrowed inout mutable fibre) : u32 => largest k low) with
+  | Err _ -> largest k xs
+  | Ok other ->
+    let b = largest k high in
+    let a = join k other in
+    if a < b then b else a
+
+let largest_of (xs : [u32]) : u32
+= match run (let [borrowed xs] (k : borrowed inout mutable fibre) : u32 => both k xs) with
+  | Err _ -> 0
+  | Ok most -> most
+```
+
+What the proof guarantees:
+
+- **Nobody writes the rows while a green thread reads them.** What its body borrows stays lent until `join`.
+- **No green thread is left behind.** Its handle is `@linear`, so a path that does not join it is an error.
+- **Running out of memory is a case to handle.** `spawn` allocates one block, and here its `Err` does the whole job in place.
+
+Use [`Pia.Exec`](library.md#fork-and-join) for a computation that should use every core.
+
+## Epochs { #epochs }
+
+A game's players, or the cells of a simulation, act on one shared state in rounds. In each round everyone reads the same state, and it changes only after the last of them has finished. What each one wants to do is its result, and one piece of code applies them all, in an order of its own.
+
+<!-- source: tests/std/Inputs/coro_patterns/epochs.pia -->
+<!-- untested: a module with an interface, which //tests/std:coro_patterns_test proves and runs -->
+```ocaml
+(* Epochs over a shared state: in each round both players choose what to do
+   from the same state, which nobody writes meanwhile, and the state changes
+   once both have chosen. *)
+module Patterns.Epochs : Rounds
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Fibre.Fibres { fibre, run, spawn, join, rest }
+
+interface Rounds @abi(c) = sig
+  let fight : (first : u32) -> (second : u32) -> (rounds : u8) -> u32
+end
+
+(* How hard player `who` hits: a quarter of their health, chosen after a few
+   steps that let the others run. *)
+let act (k : borrowed inout mutable fibre) (health : borrowed [u32]) (who : usize) : u32
+= for i in 0 .. 3 do rest k done;
+  if who < len health then health.[who] / 4 + 1 else 0
+
+(* One round, or false when there is no memory for the other player. *)
+let round (k : borrowed inout mutable fibre) (health : borrowed inout mutable [u32]) : bool
+  requires len health = 2
+= let now = health.[0 .. 2] in
+  match spawn (let [borrowed now] (k : borrowed inout mutable fibre) : u32 => act k now 1) with
+  | Err _ -> false
+  | Ok other ->
+    let given = act k now 0 in
+    let taken = join k other in
+    health.[0] <- health.[0] -| taken;
+    health.[1] <- health.[1] -| given;
+    true
+
+(* What the first player has left after the rounds. *)
+let left (k : borrowed inout mutable fibre) (first : u32) (second : u32) (rounds : u8) : u32
+= let health : mutable [u32; 2] = [first; second] in
+  let ok : mutable bool = true in
+  for r in 0 .. rounds do (if ok then ok <- round k health) done;
+  health.[0]
+
+let fight (first : u32) (second : u32) (rounds : u8) : u32
+= match run (let [first, second, rounds] (k : borrowed inout mutable fibre) : u32 => left k first second rounds) with
+  | Err _ -> 0
+  | Ok health -> health
+```
+
+What the proof guarantees:
+
+- **Everyone in a round sees the same state.** Moving a write to `health` above the `join` is an error: "'health' is lent to 'other', so nobody writes it until 'other' is consumed".
+- **The order they ran in does not matter.** Nobody writes anything that another reads, so the round's result depends only on the state it began with.
+
+A player whose action takes several rounds keeps what is left of it in the state, not on a stack, since what a green thread borrows ends with the round.

@@ -3,7 +3,8 @@
    @linear, no drop, no slice. A container can then move owned keys
    through its insert and still meet a concept that copies plain ones
    (#1141). For a @linear type the modifiers must agree, since a copy
-   would leave it in two places.
+   would leave it in two places. A value that holds slices is only read by
+   a function that takes it plain, so that function meets `moved` too.
 // RUN: piac --verify --no-lint %s | FileCheck %s
 *)
 
@@ -30,8 +31,18 @@ let by_copy (c : type) (k : type where Copy c k) (m : inout mutable c) (x : k) :
 let use (m : inout mutable cell) (y : u32) : unit
 = by_put m y; by_copy m y
 
+let view = type { xs : borrowed [u32] }
+
+let put (m : inout mutable cell) (x : view) : unit
+= m.v <- if len x.xs > 0 then x.xs.[0] else 0
+
+let use_view (m : inout mutable cell) (xs : borrowed [u32]) : unit
+= let x : view = { xs = xs } in
+  by_put m x
+
 (*
 // CHECK: 'by_put<cell, u32>' is an instance of the generic proof of 'by_put'
+// CHECK: 'by_put<cell, view>' is an instance of the generic proof of 'by_put'
 // CHECK-NOT: failed
 // CHECK: 0 failed
 *)

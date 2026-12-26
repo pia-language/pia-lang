@@ -129,6 +129,7 @@ filegroup(
         "//lib/Pia/Mem:owned_vec",
         "//lib/Pia/Sys:fs",
         "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:thread",
         "//lib/Pia/Sys:process",
         "//lib/Pia/Text/Json:dom",
         "//lib/Pia/Text/Json:lex",
@@ -214,6 +215,7 @@ lit_tests(
         "//lib/Pia:Par.pia",
         "//lib/Pia:Exec.pia",
         "//lib/Pia:Task.pia",
+        "//lib/Pia/Sys:Thread.pia",
         "//lib/Pia/Task:Queue.pia",
         "//lib/Pia/Test:Arb.pia",
         "//lib/Pia/Test:Gen.pia",
@@ -3102,6 +3104,22 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Inputs/thread_run.pia: threads of Pia.Sys.Thread (#986).
+pia_binary(
+    name = "thread_run",
+    src = "Inputs/thread_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sys:thread"],
+)
+
+sh_test(
+    name = "thread_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :thread_run)"],
+    data = [":thread_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Inputs/task_heap.pia: a task that holds heap memory while it waits, and
 # another module's task that does (#78).
 pia_library(
@@ -3210,12 +3228,17 @@ cc_test(
             "//lib/Pia/Coro:stack",
             "//lib/Pia/Coro:step",
             "//lib/Pia/Mem:alloc",
+            "//lib/Pia/Task:fibre",
+            "//lib/Pia/Task:queue",
         ],
     )
     for name in [
         "ask",
+        "epochs",
+        "mixed",
         "pipeline",
         "rows",
+        "scatter",
         "tree",
     ]
 ]
@@ -3225,8 +3248,11 @@ cc_test(
     srcs = [
         "coro_patterns_test.c",
         ":coro_pattern_ask",
+        ":coro_pattern_epochs",
+        ":coro_pattern_mixed",
         ":coro_pattern_pipeline",
         ":coro_pattern_rows",
+        ":coro_pattern_scatter",
         ":coro_pattern_tree",
     ],
     target_compatible_with = PIA_TARGETS,

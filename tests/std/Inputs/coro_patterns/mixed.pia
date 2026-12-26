@@ -1,0 +1,59 @@
+(* Both kinds of coroutine: a stackless generator cuts the text into
+   numbers, and a coroutine with a stack of its own adds them up and yields
+   the sum of each line that ends from inside a function it calls. *)
+module Patterns.Mixed : Mixes
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { yielder, make, resume, yield, cancel }
+import Pia.Coro.Step.Steps { step }
+
+interface Mixes @abi(c) = sig
+  let line_sums : (text : borrowed [u8]) -> (sums : inout [u64]) -> usize
+end
+
+(* A number, or the last of its line, which is zero where a line ends with no
+   number before it. *)
+let token = type | Number of u32 | Last of u32
+
+(* ASCII: 10 ends a line, 48 to 57 are the digits, and anything else ends a
+   number. *)
+let tokens (text : borrowed [u8]) : gen token
+= let n : mutable u32 = 0 in
+  for i in 0 .. len text invariant len yielded <= i do
+    let b = text.[i] in
+    if b >= 48 && b <= 57 then n <- (n % 100'000'000) * 10 + (b - 48)
+    else
+      (let found = n in
+       n <- 0;
+       if b = 10 then yield Last found
+       else if found > 0 then yield Number found)
+  done
+
+(* Whether whoever reads the sums still does. *)
+let ended (k : borrowed inout mutable yielder u64 u8) (sum : u64) : bool
+= match yield k sum with | Ok _ -> false | Err _ -> true
+
+let line_sums (text : borrowed [u8]) (sums : inout [u64]) : usize
+= let body = let [borrowed text] (k : borrowed inout mutable yielder u64 u8) (x : moved u8) : u64 =>
+    (let sum : mutable u64 = 0 in
+     let over : mutable bool = false in
+     for t in tokens text do
+       if over = false then
+         (match t with
+          | Number n -> sum <- sum +| n
+          | Last n -> (over <- ended k (sum +| n); sum <- 0))
+     done;
+     sum) in
+  match make body with
+  | Err _ -> 0
+  | Ok c ->
+    let g : mutable = c in
+    let n : mutable usize = 0 in
+    for i in 0 .. len sums invariant n <= i do
+      if g.live then
+        (match resume g 0 with
+         | Yielded v -> (sums.[i] <- v; n <- i + 1)
+         | Done _ -> ())
+    done;
+    cancel g;
+    n

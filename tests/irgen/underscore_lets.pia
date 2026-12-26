@@ -1,0 +1,37 @@
+(* `_` names nothing (#1994), so any number of `let _` nest, and each value
+   is dropped at the end of its scope.
+// RUN: piac --verify --no-lint %s 2>&1 | FileCheck %s
+// RUN: piac --emit=mlir --no-lint %s | FileCheck %s --check-prefix=CODE
+*)
+let twice (x : u32) : u32 = x +| x
+
+let three (x : u32) : u32
+  ensures result = x
+= let _ = twice x in let _ = twice x in let _ = x = 2 in x
+
+let arms (x : result u32 bool) : u32
+  ensures (match x with | Ok v -> result = v | Err _ -> result = 1)
+= match x with
+  | Ok v -> v
+  | Err _ -> (let _ = twice 1 in let _ = twice 2 in 1)
+
+(* CHECK: 2 proved, 0 failed
+*)
+let note (n : i32) : unit
+  ensures true
+= extern "note"
+
+let gate = type { n : i32 }
+let drop (g : moved gate) : unit = match g with | { n } -> note n
+let enter (n : i32) : gate = { n = n }
+
+(* The inner one goes first.
+// CODE-LABEL: func.func @gates(
+// CODE: %[[ONE:.*]] = pia.constant 1 :
+// CODE: %[[OUTER:.*]] = call @enter(%[[ONE]])
+// CODE: %[[INNER:.*]] = call @enter(
+// CODE: call @drop(%[[INNER]])
+// CODE: call @drop(%[[OUTER]])
+// CODE: return
+*)
+let gates () : i32 = let _ = enter 1 in let _ = enter 2 in 0

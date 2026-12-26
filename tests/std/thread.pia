@@ -1,0 +1,9 @@
+(* Pia.Sys.Thread (#986): threads over pthreads, whose goals are proved once
+   for every body. Inputs/thread_run.pia runs some.
+// RUN: FileCheck %s < %S/../../lib/Pia/Sys/thread.goals
+*)
+
+(*
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)

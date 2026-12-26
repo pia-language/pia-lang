@@ -1612,7 +1612,7 @@ let five (x : u8) : u8
 let small (x : u8) : bool = let is_small = below 9 in is_small x
 ```
 
-A top-level function is a value too, and a `let` of a function type holds a **reference** to it ([ADR 0071](adr/0071-function-references.md)). There is no address operator: the name is the value, and a reference can be copied but never makes a copy of the function. Only an instance of a generic function is a function, so its types are named, `sort<u32>`. When the arrow has a contract, the function is proved against it once, where the reference is made, and every call through the reference sees only the arrow's contract, so `grow` below knows `result > x` but not that `h y` is `y + 1`:
+A top-level function is a value too, and a `let` of a function type holds a **reference** to it ([ADR 0071](adr/0071-function-references.md)). There is no address operator: the name is the value, and a reference can be copied but never makes a copy of the function. Only an instance of a generic function is a function, so its types are named, `sort<u32>`. A lambda that captures nothing is one as well. When the arrow has a contract, the function is proved against it once, where the reference is made, and every call through the reference sees only the arrow's contract, so `grow` below knows `result > x` but not that `h y` is `y + 1`:
 
 ```ocaml
 let succ (x : u8) : u8 requires x < 255 ensures result = x + 1 = (x + 1)
@@ -1833,7 +1833,7 @@ let filled (w : f64) (b : bool) : unit
   for x in repeated b 5 do assert x = b done
 ```
 
-A generator may borrow from several slices, and its frame is lent from all of them, so writing any of them ends what its contract says (`tests/verify/generator_two_slices.pia`). It cannot yield a value with a `drop` or a `@linear` one. A generator that must yield from inside a function it calls needs a stack of its own, which is [designed](concurrency.md#1-coroutines-on-stacks-of-their-own) but not built.
+A generator may borrow from several slices, and its frame is lent from all of them, so writing any of them ends what its contract says (`tests/verify/generator_two_slices.pia`). It cannot yield a value with a `drop` or a `@linear` one. A generator that must yield from inside a function it calls needs a stack of its own, which [`Pia.Coro`](library.md#pia-coro) gives it.
 
 ## Functions that wait
 

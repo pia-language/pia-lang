@@ -1042,9 +1042,13 @@ void Gen::checkOneTask(const Node &program) {
     bool imported = false; // `foreign` is another module's function
   };
   // Each function once for a call, so recursion ends and hides nothing.
-  std::set<mlir::Operation *> seen;
+  std::set<mlir::Operation *> seen, visited;
   std::function<Reach(mlir::Operation *)> reach =
       [&](mlir::Operation *op) -> Reach {
+    // Module state reached without a parameter, as an exported function's
+    // wrapper does.
+    if (auto state = mlir::dyn_cast<StateOp>(op))
+      return {state.getSymbol().str()};
     // A box over a concept dispatches to its object's function.
     if (mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op))
       return {"", true};
@@ -1117,6 +1121,81 @@ void Gen::checkOneTask(const Node &program) {
                    "does not say that calls of it may overlap; mark it "
                    "@threadsafe if the C library promises that"));
     });
+  });
+  // `@threadsafe` on a Pia function: it may run beside anything, so neither
+  // may it reach what only one task may call. An instance of a generic is
+  // checked with the functions it was given, and the call to blame is the
+  // last one on the way there that the program itself wrote.
+  std::function<bool(mlir::func::FuncOp, std::string &, Location &)> find =
+      [&](mlir::func::FuncOp f, std::string &what, Location &at) -> bool {
+    bool found = false;
+    f.walk([&](mlir::Operation *op) {
+      seen.clear();
+      Reach r = reach(op);
+      if (r.foreign.empty() && !r.reference)
+        return mlir::WalkResult::advance();
+      found = true;
+      what = r.reference ? "calls through a function reference or a box, whose "
+                           "function may be one that only one task may call"
+                         : cat("reaches '", r.foreign,
+                               "', which only one task may call");
+      auto it = sigs_.find(f.getSymName().str());
+      if (it == sigs_.end() || !it->second.item ||
+          fromModule(*it->second.item).empty())
+        at = op->getLoc();
+      auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+      auto next =
+          call ? module_.lookupSymbol<mlir::func::FuncOp>(call.getCallee())
+               : mlir::func::FuncOp();
+      if (next && !next.isExternal() && !next->hasAttr("pia.one_task") &&
+          visited.insert(next).second)
+        find(next, what, at);
+      return mlir::WalkResult::interrupt();
+    });
+    return found;
+  };
+  // The program's own call that hands `f` module state, which a function
+  // takes as a parameter the source does not show.
+  std::function<void(mlir::func::FuncOp, Location &)> stateful =
+      [&](mlir::func::FuncOp f, Location &at) {
+        f.walk([&](mlir::func::CallOp call) {
+          auto next =
+              module_.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+          auto taken = next
+                           ? next->getAttrOfType<mlir::ArrayAttr>("pia.statics")
+                           : mlir::ArrayAttr();
+          if (!taken || taken.empty() || !visited.insert(next).second)
+            return mlir::WalkResult::advance();
+          auto it = sigs_.find(f.getSymName().str());
+          if (it == sigs_.end() || !it->second.item ||
+              fromModule(*it->second.item).empty())
+            at = call.getLoc();
+          stateful(next, at);
+          return mlir::WalkResult::interrupt();
+        });
+      };
+  module_.walk([&](mlir::func::FuncOp f) {
+    if (!f->hasAttr("pia.threadsafe") || f->hasAttr("pia.one_task") ||
+        f.isExternal())
+      return;
+    std::string what;
+    Location at = f.getLoc();
+    visited.clear();
+    auto taken = f->getAttrOfType<mlir::ArrayAttr>("pia.statics");
+    if (taken && !taken.empty()) {
+      what = cat("uses the module state '",
+                 mlir::cast<mlir::StringAttr>(taken[0]).str(), "'");
+      stateful(f, at);
+    } else if (!find(f, what, at)) {
+      return;
+    }
+    auto it = sigs_.find(f.getSymName().str());
+    failAt(program, at,
+           cat("'",
+               it == sigs_.end() ? f.getSymName().str() : it->second.source(),
+               "' is @threadsafe, so it may run on several threads at once, "
+               "but it ",
+               what));
   });
 }
 
