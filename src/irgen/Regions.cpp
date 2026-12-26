@@ -18,6 +18,10 @@ using syntax::NodePtr;
 
 namespace {
 
+// The region of module state, which outlives every other (ADR 0120,
+// section 3). It needs no parameter.
+constexpr const char kProgram[] = "program";
+
 // `(r : region)`: a parameter whose annotation is the word `region`.
 bool isRegionAnnot(const Node &annot) {
   return annot.kind == NodeKind::Annot && annot.kids.size() > 1 &&
@@ -38,6 +42,15 @@ bool isRegionParam(const Node &p) {
 
 std::string paramName(const Node &p) {
   return p.kind == NodeKind::LParam ? p.kids[0]->text : p.text;
+}
+
+// Whether `n` says `borrowed(program)` anywhere.
+bool lentFromProgram(const Node &n) {
+  if (n.kind == NodeKind::Modifiers && !n.kids.empty() &&
+      n.kids[0]->text == kProgram)
+    return true;
+  return std::any_of(n.kids.begin(), n.kids.end(),
+                     [](const NodePtr &k) { return lentFromProgram(*k); });
 }
 
 // A generic type's parameters: which of them are regions.
@@ -111,6 +124,15 @@ class Eraser {
     }
     for (Node *item : items) {
       if (item->kind == NodeKind::Interface) {
+        for (NodePtr &r : item->kids)
+          if (r->kind == NodeKind::SigType)
+            noteFields(r->text, *r);
+      } else if (item->kind != NodeKind::LetItem || !isFunction(*item)) {
+        noteFields(item->text, *item);
+      }
+    }
+    for (Node *item : items) {
+      if (item->kind == NodeKind::Interface) {
         eraseInInterface(*item);
       } else if (isGenericType(*item)) {
         eraseInType(item->text, item->kids[3], *item);
@@ -176,14 +198,19 @@ class Eraser {
        }
        slot = &(*slot)->kids[1];
      }
-     if (regions.empty()) {
+     Node *cur = sigVal.kids[0]->kids[1].get();
+     bool program = true;
+     for (const Node *d = cur; d->kind == NodeKind::ArrowType;
+          d = d->kids[1].get())
+       program &= d->kids[0]->text != kProgram;
+     if (regions.empty() && !(program && namesProgram(sigVal))) {
        strip(sigVal, {});
        return;
      }
      auto isRegion = [&](const std::string &n) {
-       return std::find(regions.begin(), regions.end(), n) != regions.end();
+       return (program && n == kProgram) ||
+              std::find(regions.begin(), regions.end(), n) != regions.end();
      };
-     Node *cur = sigVal.kids[0]->kids[1].get();
      for (; cur->kind == NodeKind::ArrowType; cur = cur->kids[1].get()) {
        Node &dom = *cur->kids[0];
        // A spec parameter is erased, as in a definition: it keeps its
@@ -193,12 +220,17 @@ class Eraser {
        std::vector<std::string> m;
        if (dom.kids.size() > 1)
          mentionsOf(*dom.kids[1], m);
-       forEachLender(dom, [&](Node &lender) {
+       auto lent = [&](Node &lender) {
          if (!isRegion(lender.text))
            return;
          lender.flags = "region";
          addUnique(m, lender.text);
-       });
+       };
+       forEachLender(dom, lent);
+       // The parameter's own, before `moved`.
+       if (dom.kids[0]->text.compare(0, 14, "borrowed moved") == 0)
+         lent(*dom.kids[0]->kids[0]);
+       movedFrom(dom);
        // Kept after `keeps;`, as a definition's parameter is, so the
        // interface still says the parameter is `@keeps` (ADR 0103).
        if (!m.empty())
@@ -468,12 +500,18 @@ class Eraser {
     Node &params = *item.kids[0];
     std::vector<std::string> regions =
         takeRegions(params, 0, params.kids.size());
-    if (regions.empty()) {
+    // `program` is a region of every function, unless a parameter has its
+    // name: what a parameter or the result says of it is checked too (#1941).
+    const bool program =
+        std::none_of(params.kids.begin(), params.kids.end(),
+                     [](const NodePtr &p) { return p->text == kProgram; });
+    if (regions.empty() && !(program && namesProgram(item))) {
       strip(item, {});
       return;
     }
     auto isRegion = [&](const std::string &n) {
-      return std::find(regions.begin(), regions.end(), n) != regions.end();
+      return (program && n == kProgram) ||
+             std::find(regions.begin(), regions.end(), n) != regions.end();
     };
     // A type parameter constrained by a concept with regions, as `a` in
     // `(a : type where Allocator a t r)`, is in those regions, as the
@@ -523,7 +561,7 @@ class Eraser {
         if (!isRegion(lender.text)) return;
         lender.flags = "region";
         addUnique(m, lender.text);
-        if (from(lender.text).empty())
+        if (lender.text != kProgram && from(lender.text).empty())
           diags_.error(lender.loc, cat("'borrowed(", lender.text,
                                        ")': no parameter of '", item.text,
                                        "' has a type that mentions the "
@@ -541,6 +579,7 @@ class Eraser {
         continue;
       std::vector<std::string> m = mentions[p->text];
       markLenders(*p->kids[0], m);
+      movedFrom(*p->kids[0]);
       // `@keeps` stays in front of the regions (ADR 0103).
       if (!m.empty())
         p->flags =
@@ -596,6 +635,49 @@ class Eraser {
       typeNamesIn(*k, f);
   }
 
+  // Which regions the fields of the record type `name`, defined in `n`, are
+  // in.
+  void noteFields(const std::string &name, const Node &n) {
+    if (n.kind != NodeKind::RecordType) {
+      for (const NodePtr &k : n.kids)
+        noteFields(name, *k);
+      return;
+    }
+    for (const NodePtr &f : n.kids) {
+      std::vector<std::string> m;
+      mentionsOf(*f, m);
+      if (m.empty())
+        continue;
+      const bool program = m.size() == 1 && m[0] == kProgram;
+      (program ? info_.programFields : info_.regionFields)
+          .insert(cat(name, ".", f->text));
+    }
+  }
+
+  // Whether a type or a lender in the function or signature `n` names the
+  // region `program`. Its body says nothing of its own.
+  bool namesProgram(Node &n) {
+    std::vector<std::string> m;
+    const size_t kids = n.kind == NodeKind::LetItem ? 2 : n.kids.size();
+    for (size_t i = 0; i < kids; ++i) {
+      if (lentFromProgram(*n.kids[i]))
+        return true;
+      mentionsOf(*n.kids[i], m);
+    }
+    return llvm::is_contained(m, kProgram);
+  }
+
+  // `(x : borrowed(r) moved t)` is a `moved` parameter in the region `r`,
+  // which its flags say by now.
+  static void movedFrom(Node &annot) {
+    Node &mods = *annot.kids[0];
+    if (mods.kids.empty() || mods.kids[0]->flags != "region" ||
+        !llvm::StringRef(mods.text).consume_front("borrowed moved"))
+      return;
+    mods.text = mods.text.substr(std::string("borrowed ").size());
+    mods.kids.clear();
+  }
+
   // The regions that the type applications in `n` pass.
   void mentionsOf(const Node &n, std::vector<std::string> &out) {
     if (n.kind == NodeKind::TypeApp && !n.kids.empty() &&
@@ -613,7 +695,7 @@ class Eraser {
   // (ADR 0120, section 3).
   static bool inScope(const std::string &name,
                       const std::vector<std::string> &scope) {
-    return name == "program" ||
+    return name == kProgram ||
            std::find(scope.begin(), scope.end(), name) != scope.end();
   }
 
@@ -705,7 +787,9 @@ bool anyRegion(const Node &n) {
 
 }  // namespace
 
-bool hasRegions(const Node &program) { return anyRegion(program); }
+bool hasRegions(const Node &program) {
+  return anyRegion(program) || lentFromProgram(program);
+}
 
 void eraseRegions(Node &program, syntax::Diagnostics &diags,
                   RegionInfo &info) {

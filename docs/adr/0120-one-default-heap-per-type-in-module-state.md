@@ -57,6 +57,8 @@ Distinct types ([ADR 0064](0064-distinct-types.md)) are different types, so `typ
 
 `program` is a region that outlives every other: the region of state. A value borrowed from `program` may be held anywhere, and state may hold only `program` loans. It ends after the last state's drop at exit (section 5).
 
+**As built ([#1941](https://github.com/pia-language/pia-lang/issues/1941)).** The rule holds wherever the loan comes from, not only for a local's storage in the function that writes the state. A type that names `program`, as in `(v : view program)` or a field `l : lease t program`, is a promise that is checked where the value is given: at the call, in the record literal, and at an assignment of the field. So a value whose type's fields are all in `program` lasts, whoever holds it. For a type that names no region, a parameter says it with `borrowed(program)`, also before `moved`: `(x : borrowed(program) moved t)`. In the body of a generic function this is checked once, over its unknown types.
+
 ### 4. A heap that maps nothing until it is used
 
 The initial value of a generic state must be a constant, so that no instance needs code at launch. `Pia.Mem.Cache.vacant t` and `Pia.Mem.Heap.vacant t` are an object cache and a heap that have mapped nothing: `ready`, with no live blocks and no spans, whose first `take` in each tier maps that tier's books and first span, as a grown tier does today. Its `owner` is the spec value `type_id t` (paired with which static it is), which differs for every two types, so a lease from `box.cache node` cannot be given to `box.cache u8`. `close` on a vacant heap unmaps nothing ([#945](https://github.com/pia-language/pia-lang/issues/945)'s rule already unmaps only what is mapped).

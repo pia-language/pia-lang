@@ -1693,6 +1693,18 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
     // and `inout` may replace the buffers its loans view, unless the
     // parameter is `@keeps`, which the callee proves it does not.
     const sema::Param &param = sig.params[i];
+    // The callee takes the word of a parameter in the region `program`,
+    // and may keep what it is given in module state (#1941).
+    if (llvm::is_contained(param.regions, "program") && !param.spec &&
+        !contract_ && !ghost_ && !instanceOnly())
+      if (BindingPtr x = endsEarly(lendersOf(*args[i])))
+        return fail(*args[i],
+                    cat("'", param.name, "' of '", sig.name,
+                        "' borrows only from 'program', which outlives "
+                        "every call, and this is borrowed from ",
+                        spellLender(x),
+                        ", which may end before the program does",
+                        sayProgram(x)));
     bool isOut = sema::hasModifier(param.modifiers, "out");
     bool isInout = !isOut && sema::hasModifier(param.modifiers, "inout");
     if ((isOut || (isInout && !param.keeps)) && !param.spec &&
@@ -2068,6 +2080,11 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
         Lenders from = regionLenders(sig, p.regions, args);
         llvm::erase_if(from,
                        [&](const BindingPtr &x) { return x == rebind[k].b; });
+        const Node &to = *args[through[k]];
+        if (BindingPtr root; to.kind == NodeKind::Field)
+          if (bool element = false; !keepsProgram(
+                  to, placeType(*to.kids[0], root, element), to.text, from))
+            return std::nullopt;
         lendInto(rebind[k].b, from);
         for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i)
           if (i != through[k] && shareRegion(p, sig.params[i]))

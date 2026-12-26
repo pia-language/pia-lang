@@ -1,0 +1,68 @@
+(* A `drop` runs where a value of its type goes out of scope, so a function
+   that names the type may do what the drop does to the statics of generic
+   types. One that names only an argument of it, `unit` in `moved task unit`,
+   does not run it, and its interface has no mark (#1942): a needless
+   `@reenters` makes every caller lend its statics at the call. A value may
+   also come from a constructor, or have a type with two names (#1948).
+// RUN: piac --emit=interface -o %t %S/Inputs/static_counter.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/Inputs/static_dropper.pia
+// RUN: FileCheck --check-prefix=IFACE --input-file=%t/Demo.Dropper.Dropper.piai %s
+// RUN: piac --verify --no-lint --iface-path=%t %S/Inputs/static_dropper.pia | FileCheck --check-prefix=DROPPER %s
+// RUN: piac --emit=interface --iface-path=%t -o %t %s
+// RUN: FileCheck --check-prefix=USER --input-file=%t/Demo.DropUser.DropUser.piai %s
+// RUN: not piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// IFACE: let quiet : (n : u64) -> unit{{$}}
+// IFACE: let tick : (n : u64) -> u64{{$}}
+// IFACE: let named : (n : u64) -> u64 @changes("Demo.Counter.holder.count"){{$}}
+// IFACE: let given : (n : u64) -> outcome ticket unit @changes("Demo.Counter.holder.count"){{$}}
+// IFACE: let runs : (n : u64) -> u64 @reenters
+// IFACE: let made : (n : u64) -> u64 @changes("Demo.Counter.holder.count"){{$}}
+// IFACE: let by_alias : (n : u64) -> u64 @changes("Demo.Counter.holder.count"){{$}}
+// IFACE: let direct : (n : u64) -> u64 @changes("Demo.Counter.holder.count"){{$}}
+// DROPPER: 0 failed
+// USER: let still : (n : u64) -> unit{{$}}
+// USER: let just : (n : u64) -> u64 @changes("Demo.Counter.holder.count") @reenters
+// USER: let id : (n : u64) -> u64 @changes("Demo.Counter.holder.count") @reenters
+// USER: let idle : (n : u64) -> u64 @changes("Demo.Counter.holder.count") @reenters
+*)
+module Demo.DropUser : DropUser
+import Demo.Counter.Counter
+import Demo.Dropper.Dropper
+
+interface DropUser = sig
+  let still : (n : u64) -> unit
+  let just : (n : u64) -> u64
+  let id : (n : u64) -> u64
+  let idle : (n : u64) -> u64
+end
+
+(* The same through imported types. *)
+let still (n : u64) : unit = Demo.Dropper.quiet n
+let just (n : u64) : u64 = let m = Demo.Dropper.Just n in 2
+let id (n : u64) : u64 = let c : Demo.Dropper.cell u64 = { v = n } in 2
+let idle (n : u64) : u64 = let t : Demo.Dropper.task unit = Idle in 2
+
+let across_quiet (n : u64) : unit
+= let a = Demo.Counter.count n in
+  Demo.Dropper.quiet n;
+  (* CHECK: static_drop_types.pia:[[@LINE+2]]:3: proved: the assertion holds
+  *)
+  assert (a = Demo.Counter.count n)
+
+let across_runs (n : u64) : unit
+= let a = Demo.Counter.count n in
+  let _ = Demo.Dropper.runs n in
+  (* CHECK: static_drop_types.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (a = Demo.Counter.count n)
+
+let across_made (n : u64) : unit
+= let a = Demo.Counter.count n in
+  let _ = Demo.Dropper.made n in
+  (* CHECK: static_drop_types.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert (a = Demo.Counter.count n)
+
+(* CHECK: proved, 2 failed, 0 skipped
+
+*)

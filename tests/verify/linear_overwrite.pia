@@ -1,0 +1,58 @@
+(* An assignment over a variant is proved to lose no `@linear` payload: the
+   old value is an error, or was moved out (#1940). One that is always
+   `@linear` is an error without a proof
+   (tests/irgen/linear_overwrite_errors.pia).
+// RUN: piac --verify %s | FileCheck %s
+*)
+let res = type { k : u8 } @linear
+let give (r : moved res) : unit = match r with | { _ } -> ()
+let failed (r : result res unit) : bool
+  ensures result = (match r with | Ok _ -> false | Err () -> true)
+= match r with | Ok _ -> false | Err () -> true
+let get (k : u8) : result res unit = if k > 100 then Ok { k = k } else Err ()
+let finish (r : moved result res unit) : unit
+= match r with | Ok x -> give x | Err () -> ()
+
+(* The loop tries again only while the last try failed. *)
+let retry (n : u8) : unit
+= let got : mutable result res unit = get n in
+  let i : mutable u8 = n in
+  while i > 0 && failed got
+    decreases i
+  do
+    i <- i - 1;
+    got <- get i
+  done;
+  finish got
+
+let known () : unit
+= let x : mutable result res unit = Err () in
+  x <- Ok { k = 1 };
+  finish x
+
+let taken (n : u8) : unit
+= let x : mutable result res unit = get n in
+  finish x;
+  x <- get 7;
+  finish x
+
+(* A payload that is itself a variant holds one only in its own case. *)
+let nested () : unit
+= let x : mutable result (result res unit) unit = Ok (Err ()) in
+  x <- Ok (Ok { k = 1 });
+  match x with | Ok o -> finish o | Err () -> ()
+
+(* An instance at a linear type is asked, though the generic proof, over a
+   type it knows nothing of, was not. *)
+let swap_in (t : type) (o : inout mutable result t unit) (x : moved t) : unit
+  requires (match o with | Err () -> true | Ok _ -> false)
+= o <- Ok x
+
+let use_swap () : unit
+= let o : mutable result res unit = Err () in
+  swap_in o { k = 3 };
+  finish o
+
+(*
+// CHECK: 0 failed, 0 skipped
+*)
