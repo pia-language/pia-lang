@@ -25,6 +25,16 @@
 // RUN: rm -rf "$TEST_TMPDIR/cache"
 // RUN: piac --verify --no-presburger --proof-cache="$TEST_TMPDIR/cache" %s | FileCheck %s --check-prefix=OFF
 // RUN: piac --verify --proof-cache="$TEST_TMPDIR/cache" %s | FileCheck %s
+
+   A guarded goal of a spec function, asked first without its guards, has a
+   budget of its own (#2006), which its key holds. The same query of another
+   function, cached under the whole budget, is not its answer, so the stage
+   still has to be offered it:
+// RUN: printf 'let f (a : usize) (b : usize) : bool requires b <= a = a - b = 0\n' > "$TEST_TMPDIR/whole.pia"
+// RUN: printf 'let spec g (a : usize) (b : usize) : bool requires b <= a = b = 0 || a - b = 0\n' > "$TEST_TMPDIR/own.pia"
+// RUN: rm -rf "$TEST_TMPDIR/cache"
+// RUN: piac --verify --proof-cache="$TEST_TMPDIR/cache" "$TEST_TMPDIR/whole.pia" | FileCheck %s --check-prefix=WHOLE
+// RUN: piac --verify --proof-cache="$TEST_TMPDIR/cache" "$TEST_TMPDIR/own.pia" | FileCheck %s --check-prefix=OWN
 *)
 
 let spec m (a : usize) (b : usize) : usize = if b = 0 then a else a % b
@@ -34,4 +44,6 @@ let spec m (a : usize) (b : usize) : usize = if b = 0 then a else a % b
 // CHECK: proof_cache_stages.pia:{{[0-9]+}}:69: proved: the divisor is not zero [presburger]
 // OFF: proof_cache_stages.pia:{{[0-9]+}}:69: proved: the divisor is not zero [smt]
 // OTHER: other.pia:1:56: proved: the divisor is not zero [smt]
+// WHOLE: whole.pia:1:{{[0-9]+}}: proved: '-' does not overflow usize [presburger]
+// OWN: own.pia:1:{{[0-9]+}}: proved: '-' does not overflow usize [presburger]
 *)

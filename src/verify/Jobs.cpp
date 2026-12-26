@@ -296,6 +296,23 @@ static void writeGoalFile(const Job &job, const solve::Options &options,
     llvm::sys::fs::remove(tmp);
 }
 
+// The budget of a guarded goal of a spec function asked without its guards.
+// One that needs them does not hold then, and Z3 can search for a model of
+// its arrays until the wall clock stops it (#2006), only for the goal to be
+// asked again with them. Of 850 such goals of the library and the tests that
+// prove without their guards, the dearest takes 4.6M.
+constexpr unsigned kUnguardedRlimit = 5000000;
+
+// The budget a job is solved in. The proof cache's keys hold it, so what asks
+// the cache for a job before it is encoded has to ask with this one: a hit
+// under another budget would leave out the Presburger stage's translation of
+// a goal that is then solved.
+static unsigned rlimitOf(const Job &job, unsigned rlimit) {
+  if (!job.unguarded)
+    return rlimit;
+  return rlimit ? std::min(rlimit, kUnguardedRlimit) : kUnguardedRlimit;
+}
+
 void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
                 const std::vector<PendingJob> &pending, std::vector<Job> &jobs,
                 const Options &options, CoreTerms *coreFile) {
@@ -316,10 +333,11 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
       solve::ProofCache cache{options.cacheDir, options.proofMemory};
       if (!cache || options.presburgerCheck)
         return false;
-      std::string key = goalHash(keyed(scriptOf(smtlib), job.strategy,
-                                       /*presburgerStage=*/true),
-                                 solve::keyedRlimit(cache, options.rlimit),
-                                 std::string(pia::solver::signature()));
+      std::string key =
+          goalHash(keyed(scriptOf(smtlib), job.strategy,
+                         /*presburgerStage=*/true),
+                   solve::keyedRlimit(cache, rlimitOf(job, options.rlimit)),
+                   std::string(pia::solver::signature()));
       return solve::cacheHolds(cache, key);
     };
     job.query = buildQuery(
@@ -400,13 +418,6 @@ double msSince(std::chrono::steady_clock::time_point t) {
       .count();
 }
 
-// The budget of a guarded goal of a spec function asked without its guards.
-// One that needs them does not hold then, and Z3 can search for a model of
-// its arrays until the wall clock stops it (#2006), only for the goal to be
-// asked again with them. Of 850 such goals of the library and the tests that
-// prove without their guards, the dearest takes 4.6M.
-constexpr unsigned kUnguardedRlimit = 5000000;
-
 unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
                   const Options &options, Stats &st) {
   if (jobs.empty())
@@ -465,9 +476,7 @@ unsigned solveAll(std::vector<Job> &jobs, std::vector<Outcome> &outcomes,
         }
       }
       solve::Options own = solving;
-      if (jobs[i].unguarded)
-        own.rlimit = own.rlimit ? std::min(own.rlimit, kUnguardedRlimit)
-                                : kUnguardedRlimit;
+      own.rlimit = rlimitOf(jobs[i], solving.rlimit);
       solveJob(jobs[i], own, out, js[i], /*staged=*/true);
       // A failed goal's cost is every query it took to find that it fails,
       // which the proved paths do not record for it.
