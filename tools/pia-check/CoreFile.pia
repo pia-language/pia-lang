@@ -258,7 +258,7 @@ let spec rows (n : counts) : usize =
 let spec size (n : counts) : usize = rows n + n.names
 
 let start (b : [u8]) : result counts unit
-= let magic : [u8; 8] = [0x50; 0x49; 0x41; 0x43; 0x4F; 0x52; 0; 8] in
+= let magic : [u8; 8] = [0x50; 0x49; 0x41; 0x43; 0x4F; 0x52; 0; 9] in
   if len b < 36 then Err
   else if equal b.[0 .. 8] magic = false then Err
   else (

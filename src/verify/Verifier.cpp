@@ -552,11 +552,12 @@ llvm::DenseMap<Operation *, uint32_t> coreIndex(mlir::func::FuncOp fn) {
   return out;
 }
 
-// A function's contract at a width, as calls at that width read it, or, for
-// `meaning`, what calls in specifications state of its value.
-core::Asked contractTerms(mlir::ModuleOp module, const ModuleScan &scan,
-                          mlir::func::FuncOp fn, unsigned width,
-                          core::Terms &terms, bool meaning) {
+// What `state` has an encoder of `width` assert with a mark, such as a
+// function's contract as calls at that width read it.
+core::Asked statedTerms(mlir::ModuleOp module, const ModuleScan &scan,
+                        mlir::func::FuncOp fn, unsigned width,
+                        core::Terms &terms,
+                        llvm::function_ref<void(Encoder &)> state) {
   OpBuilder b(module.getContext());
   mlir::OwningOpRef<mlir::ModuleOp> scratch =
       mlir::ModuleOp::create(b.getUnknownLoc());
@@ -572,10 +573,7 @@ core::Asked contractTerms(mlir::ModuleOp module, const ModuleScan &scan,
   b.setInsertionPointToEnd(block);
   std::vector<Goal> goals;
   Encoder enc(module, scan, fn, width, -1, b, goals);
-  if (meaning)
-    enc.runMeaning();
-  else
-    enc.runContract();
+  state(enc);
   enc.constantsFirst();
   // The facts of the calls in a body, and the ranges of the parameters, are
   // theirs to state.
@@ -1652,9 +1650,13 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       f.name = cat(what, name, " ", width);
       f.settled = settled;
       f.why = name;
-      f.contract = contractTerms(module, scan, fn, width, f.terms,
-                                 settled == core::Settled::Meaning)
-                       .facts;
+      f.contract =
+          statedTerms(module, scan, fn, width, f.terms, [&](Encoder &enc) {
+            if (settled == core::Settled::Meaning)
+              enc.runMeaning();
+            else
+              enc.runContract();
+          }).facts;
       // Nothing to say of a call.
       if (f.contract == 0)
         return;
@@ -1665,6 +1667,33 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       add(core::Settled::Contract, "contract ");
     if (meant.count(key) != 0)
       add(core::Settled::Meaning, "meaning ");
+  }
+  // The axioms that the goals assume, at each width one was encoded at.
+  std::map<unsigned, std::set<std::string>> assumed;
+  std::map<std::string, std::set<std::string>> assumedBy;
+  for (const core::Function &f : out)
+    for (const core::Fact &x : f.terms.facts())
+      if (!x.axiom.empty() && f.contract == 0)
+        assumedBy[f.name].insert(solve::axiomOf(x.axiom));
+  for (const auto &[name, width] : terms.widths)
+    if (auto it = assumedBy.find(name); it != assumedBy.end())
+      assumed[width].insert(it->second.begin(), it->second.end());
+  for (const auto &[width, names] : assumed) {
+    llvm::SmallVector<mlir::func::FuncOp> axioms;
+    for (const std::string &name : names)
+      if (auto fn = symbols.lookup<mlir::func::FuncOp>(name);
+          fn && fn->hasAttr(PiaDialect::getAxiomAttrName()))
+        axioms.push_back(fn);
+    if (axioms.empty())
+      continue;
+    core::Function f;
+    f.name = cat("laws ", width);
+    f.settled = core::Settled::Laws;
+    f.contract = statedTerms(module, scan, axioms.front(), width, f.terms,
+                             [&](Encoder &enc) { enc.runLaws(axioms); })
+                     .facts;
+    core::arrange(f);
+    out.push_back(std::move(f));
   }
   return out;
 }

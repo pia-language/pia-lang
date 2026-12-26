@@ -269,6 +269,7 @@ public:
   bool wantsParamDefs() const { return wantsParamDefs_; }
 
   void assertTheory(const std::string &theory);
+  void runLaws(llvm::ArrayRef<mlir::func::FuncOp> axioms);
   const std::vector<std::string> &sentAxioms() const { return sentAxioms_; }
   // Whether an axiom of the query, or one of its triggers' copies, could
   // not be encoded, so that a model of the query need not meet it.

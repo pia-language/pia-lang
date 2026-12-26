@@ -57,6 +57,32 @@ expect 0 "$core" "1 by the proof of the generic they come from"
   fail "piac, on the theory"
 expect 0 "$tmp/theory.core" "coverage checked"
 
+# The lemma assumes the theory's two axioms, and the file states each once.
+# One that is stated by the name of no axiom bears no fact out, nor does one
+# that says something else.
+laws() {
+  expect 0 "$1" "$2 more are axioms"
+}
+core=$tmp/theory.core
+laws "$core" 2
+fns=$(word 1)
+facts=$(word 6)
+terms=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3)))
+term=$((terms + 3 * $(word 4) + $(word 5) + facts))
+axiom=$((term + 2 * facts))
+f=0
+while [ "$(word $((7 + fns + f)))" != 9 ]; do f=$((f + 1)); done
+e=$(word $((7 + 5 * fns + f - 1)))
+for x in "$e" $((e + 1)); do
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((axiom + x)) "$(word 7)"
+  laws "$tmp/bad.core" 1
+  cp "$core" "$tmp/bad.core"
+  put "$tmp/bad.core" $((term + x)) "$(word $((term + 2 * e + 1 - x)))"
+  laws "$tmp/bad.core" 1
+done
+core=$tmp/good.core
+
 fns=$(word 1)
 ops=$(word 2)
 goals=$(word 3)
@@ -104,7 +130,7 @@ while [ "$f" -lt "$fns" ]; do
     instances=$((instances + 1))
   fi
   cp "$core" "$tmp/bad.core"
-  put "$tmp/bad.core" $((how + f)) 9
+  put "$tmp/bad.core" $((how + f)) 10
   expect 1 "$tmp/bad.core" ": "
   if [ "$f" = 0 ]; then
     expect 1 "$tmp/bad.core" "settled in a way the rules do not know"

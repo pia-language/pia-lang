@@ -811,6 +811,25 @@ void Encoder::dropLeads() {
   leadTerm_ = Value();
 }
 
+// Asserts `axioms` as the queries that use them do, each marked with its name
+// alone, whichever trigger's copy it is (--core-file).
+void Encoder::runLaws(llvm::ArrayRef<mlir::func::FuncOp> axioms) {
+  declareSpecFunctions();
+  goalAssert_ = create<mlir::smt::AssertOp>(boolConst(true));
+  for (auto f : axioms) {
+    f.walk([&](mlir::func::CallOp c) {
+      if (auto callee = calleeOf(c))
+        noteTheoryUse(callee);
+    });
+    assertAxiom(f, scan_.triggersOf(module_, f));
+    mlir::StringAttr name = b_.getStringAttr(f.getSymName());
+    for (auto a : solverBlock_->getOps<mlir::smt::AssertOp>())
+      if (auto label = a->getAttrOfType<mlir::StringAttr>("pia.axiom");
+          label && solve::axiomOf(label.getValue()) == name.getValue())
+        a->setAttr("pia.axiom", name);
+  }
+}
+
 // The consistency check of a trusted theory (ADR 0036): every axiom of
 // `theory`, and, by the relevance closure, the axioms of the theories
 // they use, with nothing to prove. Satisfiable means consistent.

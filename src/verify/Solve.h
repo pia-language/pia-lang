@@ -196,6 +196,10 @@ bool leadCounterexample(const std::string &script,
                         std::vector<std::string> &values, Stats &stats);
 // A bit-vector's unsigned value, in decimal, read as signed.
 std::string signedDecimal(const std::string &unsignedDecimal, unsigned width);
+
+// The theory axiom that an assertion's label names, whichever trigger's copy
+// the assertion is.
+std::string axiomOf(llvm::StringRef label);
 // The values a model gives the symbols a counterexample reports, with
 // bit-vectors of `width` bits read as signed.
 std::vector<std::string> modelValues(z3::context &ctx, z3::model &m,

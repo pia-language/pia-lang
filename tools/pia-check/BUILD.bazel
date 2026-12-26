@@ -102,6 +102,16 @@ pia_library(
     ],
 )
 
+pia_library(
+    name = "laws",
+    src = "Laws.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+    ],
+)
+
 pia_binary(
     name = "pia-check",
     src = "pia-check.pia",
@@ -114,6 +124,7 @@ pia_binary(
         ":coverage",
         ":entry",
         ":facts",
+        ":laws",
         ":literals",
         ":meaning",
         ":steps",

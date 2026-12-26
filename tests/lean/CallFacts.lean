@@ -31,17 +31,21 @@ the call's own terms put for the contract's constants. This file proves:
    of a buffer holds of the one at an index that is a closed term.
    `wider_sound` (tools/pia-check/Cells.pia): so does a wider range, which is
    how 5 meets what a clause asks of a loaded argument.
-8. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
+8. `law_sound` (tools/pia-check/Laws.pia): an axiom, which names no constant,
+   holds in every goal if it holds at all.
+9. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
    that what the call makes is new, that two things it makes have two names,
    that the preconditions were proved without the promise, or that the terms
    put for constants are closed, and a false fact gets in. `asks_needed` says
    the same of what a clause of 5 asks for, `once_needed` of a name given two
-   values, `clear_needed` of a repeated claim that reads a name, and
-   `entry_needed` of a body that assumes more than its contract asks for.
+   values, `clear_needed` of a repeated claim that reads a name,
+   `entry_needed` of a body that assumes more than its contract asks for, and
+   `bare_needed` of an axiom that names a constant.
 
 What it takes as given: that a contract's terms say what its source does, that
 the callee's goals prove them (`Meets`), that what piac says of a function in
-a specification is true of it (`Means`), and that each constant is one row of
+a specification is true of it (`Means`), that some value of the sorts and
+functions of a theory meets its axioms, which is what its model proves, and that each constant is one row of
 the file, so a term here is the tree that a row stands for.
 -/
 namespace Pia.CallFacts
@@ -484,6 +488,14 @@ theorem wider_sound (S : Sem U) {le : Op}
   · exact hl
   · exact trans _ _ _ _ hl hy
 
+/-! ### What a theory says -/
+
+/-- `lawful`: a term with no constant holds of any if it holds of some. -/
+theorem law_sound (S : Sem U) {t : Term} (ht : Free (fun _ => True) t) {a : Asg U}
+    (h : Holds S a t) (b : Asg U) : Holds S b t := by
+  unfold Holds at *
+  rwa [← eval_free S (a := a) (b := b) (fun _ hc => absurd trivial hc) t ht]
+
 /-! ### Each condition is needed
 
 Values are natural numbers, 0 for false. `other 0` says that its argument is
@@ -630,5 +642,10 @@ theorem entry_needed : ∃ (asks facts : List Term) (q : Term) (s : Nat → Term
     by simp, ?_⟩
   simp only [put, puts, zero]
   exact fun h => absurd ((holds_zero _ 0).1 h) (by simp)
+
+/-- An axiom that names a constant: true of one value, and not of another. -/
+theorem bare_needed : ∃ t : Term, ∃ a b : Asg Nat, Holds num a t ∧ ¬ Holds num b t :=
+  ⟨zero (.con 0), fun _ => 0, fun _ => 1, (holds_zero _ 0).2 rfl,
+    fun h => absurd ((holds_zero _ 0).1 h) (by simp)⟩
 
 end Pia.CallFacts

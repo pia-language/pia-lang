@@ -1,0 +1,188 @@
+(* Pia.Check.Laws: the facts that are axioms (ADR 0122, amendment 1).
+
+   A goal may assume the axioms of the theories and concepts it names. The
+   core file states each once, in a row of its own, as a clause that names the
+   axiom. A fact is one of them when it is the same term, down to the names of
+   what it is about, whatever piac calls it, and the axiom is one that the
+   file lists as such, which the report counts. None may read a constant of
+   the row's own: that would be a name the function gives a value, and not
+   something that holds of all.
+
+   tests/lean/CallFacts.lean proves that such a fact holds of any constants
+   (`law_sound`). That a theory's axioms have a model is not for this module:
+   piac's trust report says which theories have one. *)
+module Pia.Check.Laws : Laws
+
+import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, logical }
+import Pia.Check.Terms.Terms { get, flag, means, start, paired, all_paired, alike_made, row, mark, meaning, from_row, is_alike_made, put, unify }
+
+interface Laws = sig
+  (** Term t of a function, whose terms start at tb, is, where `pair` has a
+      word for it, the same as the one of the axioms, from kb to ke, that the
+      word is 1 more than the place of: the same operator or name, of one
+      sort, applied to the same terms; and that is no constant of the row. *)
+  let spec same_law : (class : [u8]) -> (l : logic) -> (pair : [u32]) -> (tb : u32) -> (kb : u32) -> (ke : u32) -> (t : u32) -> bool
+  (** Row k states axioms, and each term of function f is so paired. *)
+  let spec read_in : (c : core) -> (l : logic) -> (pair : [u32]) -> (f : usize) -> (k : usize) -> bool
+  (** The file lists s as an axiom. *)
+  let spec listed : (c : core) -> (s : u32) -> bool
+  (** The rule, in the function that x is a fact of. *)
+  let spec lawful : (c : core) -> (l : logic) -> (pair : [u32]) -> (x : usize) -> bool
+  (** Works out `pair`, with a word for each term in `new` to work in. What it
+      finds is for `check` to judge. *)
+  let find : (c : core) -> (l : logic) -> (pair : inout mutable [u32]) -> (new : inout mutable [u32]) -> unit
+    ensures len pair = old (len pair) && len new = old (len new)
+  (** Marks in `good` the facts that are axioms. *)
+  let check : (c : core) -> (l : logic) -> (pair : [u32]) -> (good : inout mutable [u8]) -> unit
+    requires len good = len l.before
+    ensures len good = len l.before
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> lawful c l pair x
+end
+
+let spec same_law (class : [u8]) (l : logic) (pair : [u32]) (tb : u32) (kb : u32) (ke : u32) (t : u32) : bool @opaque
+= let u : usize = get pair (tb + t) in
+  u = 0 ||
+  (kb + u - 1 < ke && get l.sort (tb + t) = get l.sort (kb + u - 1) &&
+   means class l.top (tb + t) <> 22 && means class l.top (tb + t) <> 26 &&
+   alike_made l pair tb (tb + t) (kb + u - 1))
+
+let spec read_in (c : core) (l : logic) (pair : [u32]) (f : usize) (k : usize) : bool @opaque
+= k < len c.fname && get c.how k = 9 &&
+  (forall (t in 0 .. 0xffff_ffff). start l.tend f + t < get l.tend f ==>
+     same_law c.class l pair (start l.tend f) (start l.tend k) (get l.tend k) t)
+
+let spec listed (c : core) (s : u32) : bool @opaque
+= exists (d in 0 .. len c.fname). get c.fname d = s && get c.how d = 3
+
+let spec lawful (c : core) (l : logic) (pair : [u32]) (x : usize) : bool @opaque
+= exists (f in 0 .. len c.fname) (k in 0 .. len c.fname).
+    start l.xend f <= x && x < get l.xend f && read_in c l pair f k &&
+    (exists (e in start l.xend k .. get l.xend k).
+       get pair (start l.tend f + get l.term x) = int (get l.term e) + 1 && listed c (get l.axiom e))
+
+let is_same_law (class : [u8]) (l : logic) (pair : [u32]) (tb : u32) (kb : u32) (ke : u32) (t : u32) : bool
+  ensures result ==> same_law class l pair tb kb ke t
+with same_law
+= let base : usize = tb in
+  let base' : usize = kb in
+  let u = row pair (base + t) in
+  if u = 0 then true
+  else (
+    let q = base' + u - 1 in
+    let what = meaning class l.top (base + t) in
+    q < ke && row l.sort (base + t) = row l.sort q && what <> 22 && what <> 26 && is_alike_made l pair tb (base + t) q)
+
+let is_read_in (c : core) (l : logic) (pair : [u32]) (f : usize) (k : usize) : bool
+  ensures result ==> read_in c l pair f k
+with read_in
+= if k >= len c.fname || row c.how k <> 9 then false
+  else (
+    let tb = from_row l.tend f in
+    let te = row l.tend f in
+    let kb = from_row l.tend k in
+    let ke = row l.tend k in
+    if te < tb then true
+    else (
+      let ok : mutable bool = true in
+      for t in 0 .. te - tb
+        invariant ok ==> (forall (s in 0 .. t). same_law c.class l pair tb kb ke s)
+      do ok <- ok && is_same_law c.class l pair tb kb ke t done;
+      ok))
+
+let is_listed (c : core) (s : u32) : bool
+  ensures result ==> listed c s
+with listed
+= let ok : mutable bool = false in
+  for d in 0 .. len c.fname
+    invariant ok ==> (exists (e in 0 .. len c.fname). get c.fname e = s && get c.how e = 3)
+  do if row c.fname d = s && row c.how d = 3 then ok <- true else () done;
+  ok
+
+let is_law (l : logic) (pair : [u32]) (tb : u32) (x : usize) (e : usize) : bool
+  ensures result = (get pair (tb + get l.term x) = int (get l.term e) + 1)
+= let base : usize = tb in
+  let t : u64 = row l.term e in
+  row pair (base + row l.term x) = t + 1
+
+let lemma holds (c : core) (l : logic) (pair : [u32]) (f : usize) (k : usize) (x : usize) (e : usize) : unit
+  requires f < len c.fname && k < len c.fname
+  requires start l.xend f <= x && x < get l.xend f && read_in c l pair f k
+  requires start l.xend k <= e && e < get l.xend k
+  requires get pair (start l.tend f + get l.term x) = int (get l.term e) + 1 && listed c (get l.axiom e)
+  ensures lawful c l pair x
+with lawful
+= ()
+
+(* Marks the facts of function f that are clause e of row k. *)
+let mark_law (c : core) (l : logic) (pair : [u32]) (good : inout mutable [u8]) (f : usize) (k : usize) (e : usize) : unit
+  requires len good = len l.before && f < len c.fname && k < len c.fname && read_in c l pair f k
+  requires start l.xend k <= e && e < get l.xend k && listed c (get l.axiom e)
+  requires forall (x in 0 .. len good). good.[x] <> 0 ==> lawful c l pair x
+  ensures len good = len l.before
+  ensures forall (x in 0 .. len good). good.[x] <> 0 ==> lawful c l pair x
+= let tb = from_row l.tend f in
+  for x in from_row l.xend f .. row l.xend f
+    invariant len good = len l.before
+    invariant forall (y in 0 .. len good). good.[y] <> 0 ==> lawful c l pair y
+  do
+    if x < len good && is_law l pair tb x e then (holds c l pair f k x e; good.[x] <- 1) else ()
+  done
+
+let find (c : core) (l : logic) (pair : inout mutable [u32]) (new : inout mutable [u32]) : unit
+= for t in 0 .. len pair
+    invariant len pair = old (len pair)
+  do pair.[t] <- 0 done;
+  for f in 0 .. len c.fname
+    invariant len pair = old (len pair) && len new = old (len new)
+  do
+    if row c.how f >= 7 then ()
+    else (
+      let tb = from_row l.tend f in
+      \ The row for the width the function was read at is the first that
+      \ says what one of its facts does.
+      let home : mutable usize = len c.fname in
+      for k in 0 .. len c.fname
+        invariant len pair = old (len pair) && len new = old (len new)
+      do
+        if row c.how k <> 9 || (home <> len c.fname && home <> k) then ()
+        else (
+          let kb = from_row l.tend k in
+          for x in from_row l.xend f .. row l.xend f
+            invariant len pair = old (len pair) && len new = old (len new)
+          do
+            if row l.axiom x = 0 then ()
+            else (
+              let found : mutable bool = false in
+              for e in from_row l.xend k .. row l.xend k
+                invariant len pair = old (len pair) && len new = old (len new)
+              do
+                if found then ()
+                else found <- unify c l true [] pair new tb tb kb (row l.term x) (row l.term e)
+              done;
+              if found then home <- k else ())
+          done)
+      done)
+  done
+
+let check (c : core) (l : logic) (pair : [u32]) (good : inout mutable [u8]) : unit
+= for x in 0 .. len good
+    invariant len good = len l.before && (forall (y in 0 .. x). good.[y] = 0)
+  do good.[x] <- 0 done;
+  for f in 0 .. len c.fname
+    invariant len good = len l.before
+    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> lawful c l pair x
+  do
+    if row c.how f >= 7 then ()
+    else
+      for k in 0 .. len c.fname
+        invariant len good = len l.before
+        invariant forall (x in 0 .. len good). good.[x] <> 0 ==> lawful c l pair x
+      do
+        if row c.how k = 9 && is_read_in c l pair f k then
+          for e in from_row l.xend k .. row l.xend k
+            invariant len good = len l.before
+            invariant forall (x in 0 .. len good). good.[x] <> 0 ==> lawful c l pair x
+          do if is_listed c (row l.axiom e) then mark_law c l pair good f k e else () done
+        else ()
+      done
+  done
