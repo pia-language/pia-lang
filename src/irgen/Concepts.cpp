@@ -716,7 +716,7 @@ bool Gen::modesMeet(const std::string &have, const std::string &want, Type t) {
   // nothing in it is anyone's to drop, and what it borrows stays borrowed.
   if (have.empty() && want == "moved" && holdsSlices(t))
     return !isLinear(t) && !hasDrop(t) &&
-           !writingClosures_.count(t.getAsOpaquePointer());
+           !writingClosures_.contains(t.getAsOpaquePointer());
   bool movedOrCopied =
       (have.empty() && want == "moved") || (have == "moved" && want.empty());
   if (movedOrCopied)

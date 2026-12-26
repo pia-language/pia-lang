@@ -168,7 +168,7 @@ std::optional<std::string> Gen::liftedReference(const Node &fn,
       return std::nullopt;
     }
   }
-  if (!overloads_.count(*name))
+  if (!overloads_.contains(*name))
     addOverload(*name, *name);
   return name;
 }
