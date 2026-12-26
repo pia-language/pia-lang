@@ -103,8 +103,8 @@ struct Function {
   Terms terms;
   // For a contract, 1 more than its last clause: facts over constants for
   // the parameters, the results and the buffers after a call, whose `axiom`
-  // is `requires` or `ensures`, or empty for one that defines a constant.
-  // For a meaning also `always`, for a clause that needs no `requires`.
+  // is `requires`, `ensures`, `always` for one that needs no `requires`, or
+  // `new` for a constant that the call makes. A meaning has no `new`.
   std::uint32_t contract = 0;
 };
 
