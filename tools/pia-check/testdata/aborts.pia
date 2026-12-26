@@ -1,0 +1,7 @@
+(* What the goals after an `abort` assume: the value that the branch with it
+   would have, which no run gives, is a new name, in its type's range. *)
+module Aborts
+
+let tens (x : u8) : u8
+  requires x <= 25
+= if x > 25 then abort () else x * 10

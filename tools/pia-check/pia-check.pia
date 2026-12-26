@@ -50,7 +50,7 @@ says "say_repeat" " more say what a goal of the same operation, or of one in it,
 says "say_entry" " more say what the function's own contract asks of its callers"
 says "say_elements" " more say of an element of a buffer what each value stored there is"
 says "say_laws" " more are axioms, stated once"
-says "say_rounds" " more are a loop's invariant, or what its variable is after it"
+says "say_rounds" " more are a loop's invariant, what its variable is after it, or what an abort gives"
 says "say_trusted" " more are taken on the compiler's word"
 says "say_own" " functions by their own goals"
 says "say_instance" " by the proof of the generic they come from"

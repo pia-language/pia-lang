@@ -47,6 +47,8 @@ interface Carried = sig
   (** No fact of those that end at y reads a constant that `born` has at m or
       later. *)
   let spec unread : (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (m : u32) -> (y : u32) -> bool
+  let is_unread : (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (m : u32) -> (last : u32) -> bool
+    ensures result ==> unread l w tb xb m last
   (** The facts that end at y have among them what each of those that end at z
       says, in that order. *)
   let spec follows : (l : logic) -> (xb : u32) -> (z : u32) -> (y : u32) -> bool

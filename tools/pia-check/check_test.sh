@@ -5,10 +5,10 @@
 # assumes what comes later; what a call promises is counted, and is not where
 # the contract, the path or the proof before it does not bear it out, as is
 # what a function in a specification means, where that and what it asks for
-# say so, under a quantifier too, a name that is given one value, what a goal proved, what a loop's
+# say so, under a quantifier too, a name that is given one value or a range, what a goal proved, what a loop's
 # goals prove of each iteration, by the names it has for what a call in it
 # gives, the ranges it keeps values in, with an invariant or none, what its
-# variable is after it, or that its condition is false there, what the
+# variable is after it, or that its condition is false there, what an `abort` gives, what the
 # values stored in a buffer give, what the function's own contract asks for, by
 # the names its goals have for parts of it, and which of two numbers is the
 # greater, and how great a number that is worked out may be; and a file that is
@@ -32,6 +32,7 @@ whiles=${15}
 carried=${16}
 slices=${17}
 inner=${18}
+aborts=${19}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -65,7 +66,7 @@ expect 0 "$core" "order checked"
 expect 0 "$core" "5 facts that goals assume are what the contract of a function called promises"
 expect 0 "$core" "10 more say nothing, name a value, or say what a function in a specification means"
 expect 0 "$core" "4 more say what a goal of the same operation, or of one in it, proved"
-expect 0 "$core" "6 more are a loop's invariant, or what its variable is after it"
+expect 0 "$core" "6 more are a loop's invariant, what its variable is after it, or what an abort gives"
 expect 0 "$core" "11 more say what the function's own contract asks of its callers"
 expect 0 "$core" "4 functions by their own goals"
 expect 0 "$core" "1 by the proof of the generic they come from"
@@ -836,6 +837,24 @@ LC_ALL=C sed 's/cells/Cells/' "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "4 facts that goals assume are what the contract of a function called promises"
 expect 0 "$tmp/bad.core" "2 more say what a goal of the same operation"
 expect 0 "$tmp/bad.core" "2 more are a loop's invariant"
+
+# A value that an `abort` stands for, and the name a goal has for it, are each
+# new, so their range can be met, and what the goal before proved counts: not
+# where the range has no number in it, or an earlier fact reads the value.
+core=$tmp/aborts.core
+"$piac" --verify --no-lint --core-file="$core" "$aborts" >/dev/null ||
+  fail "piac, on aborts"
+expect 0 "$core" "2 more say nothing, name a value"
+expect 0 "$core" "1 more say what a goal of the same operation"
+expect 0 "$core" "1 more are a loop's invariant, what its variable is after it, or what an abort gives"
+expect 0 "$core" "0 more are taken on the compiler's word"
+LC_ALL=C sed 's/<0>/<99>/g;s/<255>/<98>/g' "$core" >"$tmp/bad.core"
+expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
+term=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+put "$tmp/bad.core" $((term + 3)) "$(word $((term + 4)))"
+expect 0 "$tmp/bad.core" "1 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

@@ -6,6 +6,9 @@
    whatever is true: by hi when lo is less, and by lo when not. For that the
    constant has to be new: nothing before reads it but the other of the two.
 
+   What an `abort` gives is a new constant too, which no run has a value for:
+   that it is in its type's range can be met, by the least number there.
+
    Any literal but 1 for the step is left to piac's word: hi and a step may
    come to more than the width holds.
 
@@ -14,8 +17,9 @@ module Pia.Check.Exits : Exits
 
 import Pia.Check.CoreFile.Reader { core, logic }
 import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg, put }
-import Pia.Check.Literals.Literals { place, number }
+import Pia.Check.Literals.Literals { place, number, ranged, is_ranged }
 import Pia.Check.Calls.Calls { work, term_kept, kept, fn_ok }
+import Pia.Check.Carried.Carried { unread, is_unread }
 
 interface Exits = sig
   (** The literal t is the digit n. *)
@@ -39,9 +43,12 @@ interface Exits = sig
   (** Fact x of function f says one of the two of the constant k, which lo and
       hi do not read, and nor does a fact before it that says neither. *)
   let spec left : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (x : usize) -> (k : u32) -> (lo : u32) -> (hi : u32) -> bool
+  (** Fact x of function f is from an `abort`, and is the range of the constant
+      k, which no fact before it reads. *)
+  let spec void : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (x : usize) -> (k : u32) -> bool
   let spec exit_ok : (c : core) -> (l : logic) -> (w : work) -> (x : usize) -> bool
   (** Gives each such constant its place in `born`, 1 more than the first fact
-      that says one of the two of it, and each term in `high` the greatest
+      that says one of the two of it, or its range, and each term in `high` the greatest
       place of what it reads. *)
   let find : (c : core) -> (l : logic) -> (born : inout mutable [u32]) -> (high : inout mutable [u32]) -> unit
     ensures len born = old (len born) && len high = old (len high)
@@ -103,9 +110,16 @@ let spec left (c : core) (l : logic) (w : work) (f : usize) (x : usize) (k : u32
   leaves c.class l tb (get l.term x) k lo hi 3 &&
   outside c.class l w tb (start l.xend f) i k lo hi (get l.before x)
 
+let spec void (c : core) (l : logic) (w : work) (f : usize) (x : usize) (k : u32) : bool @opaque
+= let tb = start l.tend f in
+  let i = get l.from x in
+  i <> 0 && means c.class c.oname (start c.fend f + i - 1) = 7 && means c.class l.top (tb + k) = 22 &&
+  ranged c.class l tb (get l.term x) k && unread l w tb (start l.xend f) (get w.born (tb + k)) (get l.before x)
+
 let spec exit_ok (c : core) (l : logic) (w : work) (x : usize) : bool @opaque
 = exists (f in 0 .. len c.fname). start l.xend f <= x && x < get l.xend f && kept c l w f &&
-    (exists (k in 0 .. 0xffff_ffff) (lo in 0 .. 0xffff_ffff) (hi in 0 .. 0xffff_ffff). left c l w f x k lo hi)
+    ((exists (k in 0 .. 0xffff_ffff) (lo in 0 .. 0xffff_ffff) (hi in 0 .. 0xffff_ffff). left c l w f x k lo hi) ||
+     (exists (k in 0 .. 0xffff_ffff). void c l w f x k))
 
 let is_digit (class : [u8]) (l : logic) (t : usize) (n : u8) : bool
   ensures result = digit class l t n
@@ -221,6 +235,17 @@ let read_exit (class : [u8]) (l : logic) (tb : u32) (t : u32) : (k : u32, lo : u
   done;
   (k, lo, hi)
 
+(* The constant whose range t may be, if from an `abort`, or 0xffff_ffff. *)
+let read_void (c : core) (l : logic) (f : usize) (x : usize) : u32
+= let i = row l.from x in
+  let lo : usize = from_row c.fend f in
+  let tb : usize = from_row l.tend f in
+  let a = tb + row l.term x in
+  if i = 0 || meaning c.class c.oname (lo + i - 1) <> 7 || meaning c.class l.top a <> 18 then max u32
+  else (
+    let k = nth_arg l (tb + nth_arg l a 0) 1 in
+    if meaning c.class l.top (tb + k) = 22 then k else max u32)
+
 let find (c : core) (l : logic) (born : inout mutable [u32]) (high : inout mutable [u32]) : unit
 = for t in 0 .. len born
     invariant len born = old (len born)
@@ -232,7 +257,9 @@ let find (c : core) (l : logic) (born : inout mutable [u32]) (high : inout mutab
     for x in from_row l.xend f .. row l.xend f
       invariant len born = old (len born)
     do
-      let k, _, _ = read_exit c.class l (from_row l.tend f) (row l.term x) in
+      let v = read_void c l f x in
+      let u, _, _ = read_exit c.class l (from_row l.tend f) (row l.term x) in
+      let k = if v < max u32 then v else u in
       if meaning c.class l.top (tb + k) = 22 && row born (tb + k) = 0 && x < max u32 then put born (tb + k) (x + 1) else ()
     done;
     for t in tb .. row l.tend f
@@ -256,6 +283,23 @@ with left
   has_left c.class l tb (row l.term x) k lo hi 3 &&
   is_outside c.class l w tb (from_row l.xend f) i k lo hi (row l.before x)
 
+let is_void (c : core) (l : logic) (w : work) (f : usize) (x : usize) (k : u32) : bool
+  ensures result ==> void c l w f x k
+with void
+= let tb = from_row l.tend f in
+  let base : usize = tb in
+  let lo : usize = from_row c.fend f in
+  let i = row l.from x in
+  if i = 0 || meaning c.class c.oname (lo + i - 1) <> 7 || meaning c.class l.top (base + k) <> 22 then false
+  else is_ranged c.class l tb (row l.term x) k && is_unread l w tb (from_row l.xend f) (row w.born (base + k)) (row l.before x)
+
+let lemma voids_it (c : core) (l : logic) (w : work) (f : usize) (x : usize) (k : u32) : unit
+  requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l w f
+  requires k < 0xffff_ffff && void c l w f x k
+  ensures exit_ok c l w x
+with exit_ok
+= ()
+
 let lemma leaves_it (c : core) (l : logic) (w : work) (f : usize) (x : usize) (k : u32) (lo : u32) (hi : u32) : unit
   requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l w f
   requires k < 0xffff_ffff && lo < 0xffff_ffff && hi < 0xffff_ffff && left c l w f x k lo hi
@@ -275,7 +319,10 @@ let exits (c : core) (l : logic) (w : work) (good : inout mutable [u8]) : unit
       do
         let k, lo, hi = read_exit c.class l (from_row l.tend f) (row l.term x) in
         if x < len good && k < max u32 && lo < max u32 && hi < max u32 && is_left c l w f x k lo hi
-        then (leaves_it c l w f x k lo hi; good.[x] <- 1) else ()
+        then (leaves_it c l w f x k lo hi; good.[x] <- 1)
+        else (
+          let v = read_void c l f x in
+          if x < len good && v < max u32 && is_void c l w f x v then (voids_it c l w f x v; good.[x] <- 1) else ())
       done
     else ()
   done

@@ -100,6 +100,7 @@ pia_library(
     deps = [
         ":calls",
         ":core_file",
+        ":literals",
         ":terms",
     ],
 )
@@ -208,6 +209,7 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":calls",
+        ":carried",
         ":core_file",
         ":literals",
         ":terms",
@@ -283,8 +285,10 @@ sh_test(
         "$(rootpath testdata/carried.pia)",
         "$(rootpath testdata/slices.pia)",
         "$(rootpath testdata/inner.pia)",
+        "$(rootpath testdata/aborts.pia)",
     ],
     data = [
+        "testdata/aborts.pia",
         "testdata/calls.pia",
         "testdata/carried.pia",
         "testdata/cells.pia",

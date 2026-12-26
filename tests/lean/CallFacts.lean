@@ -28,7 +28,9 @@ the call's own terms put for the contract's constants. This file proves:
 6. `name_sound` and `repeat_sound` (tools/pia-check/Steps.pia): a fact that
    says what a new name is can be met, whatever is true; and what a goal
    proved, from names and from facts that hold, holds though those names are
-   not there or have other values.
+   not there or have other values. `ranged_sound` and `some_sound`: so can
+   one that says which two numbers it is between, and what type the value of an
+   `abort` has (tools/pia-check/Exits.pia).
 7. `entry_sound` (tools/pia-check/Entry.pia): what the goals of a function
    prove, from what its own contract asks for and nothing else, holds at each
    call that meets that. `renamed_sound` (tools/pia-check/Named.pia): and
@@ -408,6 +410,9 @@ inductive Chain (S : Sem U) : (Asg U → Prop) → (Asg U → Prop) → Prop whe
   | name {F G : Asg U → Prop} {k : Nat} {e : Term} : Chain S F G → Free (· = k) e →
       (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
       Chain S F (fun a => G a ∧ a k = eval S a e (fun _ => default))
+  | some {F G Q : Asg U → Prop} {k : Nat} {e : Term} : Chain S F G → Free (· = k) e →
+      (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
+      (∀ a, a k = eval S a e (fun _ => default) → Q a) → Chain S F (fun a => G a ∧ Q a)
   | exit {F G : Asg U → Prop} {k : Nat} {lo hi : Term} {lt ge eq add minus rem one zero : Op} :
       Chain S F G → Counts S lt ge eq add minus rem one zero → Free (· = k) lo → Free (· = k) hi →
       (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
@@ -425,6 +430,30 @@ theorem name_sound (S : Sem U) {G : Asg U → Prop} {k : Nat} {e : Term} (he : F
   rw [eval_free S (N := (· = k)) (a := b) (b := a) hba e he]
   simp [b]
 
+/-- `ranged` (tools/pia-check/Literals.pia): k is no less than lo and no greater
+than hi, two numbers of which the first is no greater. So it is when it has the
+value of the first. -/
+theorem ranged_sound (S : Sem U) {le : Op}
+    (cong : ∀ g g' h h' e, g e = g' e → h e = h' e → S.op le [g, h] e = S.op le [g', h'] e)
+    (a : Asg U) {k : Nat} {lo hi : Term} (least : Holds S a (.app le [lo, lo]))
+    (h : Holds S a (.app le [lo, hi])) (hk : a k = eval S a lo (fun _ => default)) :
+    Holds S a (.app .both [.app le [lo, .con k], .app le [.con k, hi]]) := by
+  unfold Holds at *
+  simp only [eval, evals, S.both] at *
+  constructor
+  · rwa [cong _ _ _ (fun e => eval S a lo e) _ rfl hk]
+  · rwa [cong _ (fun e => eval S a lo e) _ _ _ hk rfl]
+
+/-- `named`, of such a range, and `void` (tools/pia-check/Exits.pia): what a
+value of k makes so, as ranged_sound says the first number does, can be met
+where nothing before reads k. -/
+theorem some_sound (S : Sem U) {G Q : Asg U → Prop} {k : Nat} {e : Term} (he : Free (· = k) e)
+    (hb : ∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b)
+    (hq : ∀ a, a k = eval S a e (fun _ => default) → Q a) (a : Asg U) (ha : G a) :
+    ∃ b : Asg U, (∀ c, c ≠ k → b c = a c) ∧ G b ∧ Q b := by
+  obtain ⟨b, h, hG, hk⟩ := name_sound S he hb a ha
+  exact ⟨b, h, hG, hq b hk⟩
+
 /-- Values that meet the facts at the start give values that meet them all. -/
 theorem chain_sound (S : Sem U) {F G : Asg U → Prop} (h : Chain S F G) :
     (∃ a, F a) → ∃ a, G a := by
@@ -438,6 +467,10 @@ theorem chain_sound (S : Sem U) {F G : Asg U → Prop} (h : Chain S F G) :
   | name _ he hb ih =>
       intro hF; obtain ⟨a, ha⟩ := ih hF
       obtain ⟨b, _, hG, hk⟩ := name_sound S he hb a ha
+      exact ⟨b, hG, hk⟩
+  | some _ he hb hq ih =>
+      intro hF; obtain ⟨a, ha⟩ := ih hF
+      obtain ⟨b, _, hG, hk⟩ := some_sound S he hb hq a ha
       exact ⟨b, hG, hk⟩
   | exit _ hS hlo hhi hb ih =>
       intro hF; obtain ⟨a, ha⟩ := ih hF
