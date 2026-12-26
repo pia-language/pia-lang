@@ -135,12 +135,10 @@ std::vector<sema::FuncSig *> Gen::overloadSet(const std::string &name) {
       llvm::StringRef module = llvm::StringRef(cname).rsplit('.').first;
       if (module == cname)
         continue;
-      bool
-        requires
-      = false;
+      bool needed = false;
       for (const syntax::NodePtr &r : item->kids[3]->kids)
-      requires |= r->kind == NodeKind::SigVal && r->text == name;
-      if (!requires)
+        needed |= r->kind == NodeKind::SigVal && r->text == name;
+      if (!needed)
         continue;
       if (auto m = overloads_.find(cat(module.str(), ".", name));
           m != overloads_.end())

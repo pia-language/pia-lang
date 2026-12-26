@@ -1,6 +1,8 @@
 // Gen's methods for calls and what their arguments may share.
 #include "irgen/Gen.h"
 
+#include <format>
+
 namespace pia::irgen {
 
 // The record type of a call's first argument, `x` or `old x`, read from
@@ -1558,10 +1560,11 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
       !checkFootprintCall(n, sig, args))
     return std::nullopt;
   if (args.size() != sig.params.size())
-    return fail(n,
-                cat("'", sig.name, "' takes ",
-                    plural(sig.params.size(), "argument"), ", given ",
-                    args.size(), "; partial application is not supported yet"));
+    return fail(
+        n, std::format("'{}' takes {}, given {}; partial application is not "
+                       "supported yet",
+                       sig.name, plural(sig.params.size(), "argument"),
+                       args.size()));
   // `: u8 -> u8`: the closure the body makes, inferred first; and so
   // `: borrowed(m) view`, the view the body builds.
   if (!sig.result && sig.item && (sig.arrowResult || sig.viewResult))

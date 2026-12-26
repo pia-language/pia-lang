@@ -14,12 +14,20 @@ namespace pia::cert {
 
 namespace {
 
+struct Entry;
+
 // A TOML value of the kinds advisories use.
 struct Value {
   enum Kind { String, Array, Table } kind = String;
   std::string string;
   std::vector<std::string> array;
-  std::vector<std::pair<std::string, Value>> table;
+  std::vector<Entry> table;
+};
+
+// A key of an inline table, and its value.
+struct Entry {
+  std::string key;
+  Value value;
 };
 
 class Parser {

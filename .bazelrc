@@ -9,8 +9,11 @@ build --dynamic_mode=off
 build --strip=never
 build --incompatible_no_implicit_file_export
 
-# C++17 is what LLVM builds with; Pia's own code uses the same.
+# C++17 is what LLVM builds with. Pia's own code is C++23 (#1518): a file's
+# own options come after --cxxopt, and the last -std wins.
 build --cxxopt=-std=c++17 --host_cxxopt=-std=c++17
+build --per_file_copt=^(src|tools|tests|examples)/.*\.cpp$@-std=c++23
+build --host_per_file_copt=^(src|tools|tests|examples)/.*\.cpp$@-std=c++23
 
 build:linux --force_pic
 # Z3 5.4.1 uses C++20 std::format, which Apple libc++ gates on macOS 13.3.
