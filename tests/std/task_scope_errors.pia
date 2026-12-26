@@ -1,0 +1,68 @@
+(* What a scope refuses (#78): a path that does not close it, and a write to
+   what its tasks borrow, or an end to it, before it is closed.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Scope.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// CHECK: :[[#]]:14: error: 's' has the @linear type Pia.Task.Scope.scope, so it must be consumed on every path out of its scope
+// CHECK: :[[#]]:22: error: 'sum' is lent to 't', so it cannot be moved to 'Pia.Sync.into_inner<u32>' here
+// CHECK: :[[#]]:22: error: 'sum' is lent to 't', so it cannot be moved to 'Pia.Sync.into_inner<u32>' here
+// CHECK: :[[#]]:3: error: 'a' is lent to 't', which keeps the loan, so it cannot be written here
+// CHECK-NOT: error:
+*)
+import Pia.Task.Tasks { run, pause }
+import Pia.Task.Scope.Scopes { scope, start, close }
+import Pia.Sync.Locks { mutex, into_inner }
+
+let bump (sum : borrowed mutex u32) (n : u32) : unit @suspends
+= wait pause
+
+let read (a : [u32]) : unit @suspends
+= wait pause
+
+(* Never closed. *)
+let forgets (s : moved scope) (stop : bool) : unit @suspends
+= if stop = false then wait (close s)
+
+(* What the tasks borrow is taken before they have ended. *)
+let early (s : moved scope) (sum : moved mutex u32) : u32 @suspends
+= let t : mutable scope = s in
+  (match start t (bump sum 1) with
+   | Ok -> ()
+   | Err f -> run f);
+  let x = into_inner sum in
+  wait (close t);
+  x
+
+(* The same, for a task started in a loop. *)
+let looped (s : moved scope) (sum : moved mutex u32) : u32 @suspends
+= let t : mutable scope = s in
+  for i in 0 .. 10 do
+    match start t (bump sum i) with
+    | Ok -> ()
+    | Err f -> run f
+  done;
+  let x = into_inner sum in
+  wait (close t);
+  x
+
+(* Written while a task may read it. *)
+let writes (s : moved scope) (a : inout mutable [u32]) : unit @suspends
+  requires len a > 0
+= let t : mutable scope = s in
+  (match start t (read a) with
+   | Ok -> ()
+   | Err f -> run f);
+  a.[0] <- 1;
+  wait (close t)

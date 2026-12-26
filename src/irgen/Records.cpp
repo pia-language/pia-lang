@@ -1492,7 +1492,7 @@ R Gen::genAssign(const Node &n) {
     BindingPtr b = lookup(place.text);
     if (!b)
       return fail(place, cat("unknown name '", place.text, "'"));
-    if (b->spec && !isSpecScalar(b->type))
+    if (b->spec && mlir::isa<ArrayType>(b->type))
       return fail(place, "assigning a whole spec array is not supported "
                          "yet; write its elements");
     if (!b->isMutable)
@@ -1539,7 +1539,17 @@ R Gen::genAssign(const Node &n) {
       return std::nullopt;
     if (!keepsStorage(place, b->type, "it cannot be assigned"))
       return std::nullopt;
+    // A spec local's new value is specification, and may read what a
+    // counter has spent (#1981).
+    bool specValue = b->spec && !contract_ && !ghost_;
+    bool savedOk = spentOk_;
+    if (specValue)
+      contract_ = spentOk_ = true;
     R v = genExpr(valueNode, b->type);
+    if (specValue) {
+      contract_ = false;
+      spentOk_ = savedOk;
+    }
     if (!v)
       return v;
     R c = coerce(*v, b->type, valueNode);

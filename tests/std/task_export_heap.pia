@@ -1,0 +1,35 @@
+(* An exported function that waits and allocates (#1969): its interface's
+   contract is proved by a call of it, which takes the default heap that the
+   function reaches, and which goes with it once the proof is done.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+// RUN: piac --emit=obj --no-lint --iface-path=%t -o %t.o %s
+// CHECK-NOT: failed
+// CHECK: 42 proved, 0 failed, 0 skipped
+*)
+module Bx @trusted : B
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+import Pia.Task.Tasks { pause }
+interface B = sig
+  let shut : (n : u32) -> unit @suspends
+    ensures true
+end
+let room = type { live : u64 }
+let shut (n : u32) : unit @suspends
+  ensures true
+= wait pause;
+  match Pia.Mem.Cache.take<room> with
+  | Err _ -> ()
+  | Ok l -> Pia.Mem.Cache.give l

@@ -13,6 +13,7 @@ exports_files([
     "Exec.pia",
     "Fn.pia",
     "Gpu.pia",
+    "Io.pia",
     "Linalg.pia",
     "Math.pia",
     "Par.pia",
@@ -129,6 +130,28 @@ pia_library(
         "//lib/Pia/Mem:cache",
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:pool",
+        "//lib/Pia/Task:queue",
+        ":task",
+    ],
+)
+
+# Pia.Io (#79): the loop that brings a thread's tasks their news, `sleep` and
+# streams. tests/std/io.pia checks its goals, and :io_sleep_run_test and
+# :io_stream_run_test run it.
+pia_library(
+    name = "io",
+    src = "Io.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Io:timers",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:net",
+        "//lib/Pia/Sys:poll",
         "//lib/Pia/Task:queue",
         ":task",
     ],

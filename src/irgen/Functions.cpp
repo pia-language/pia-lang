@@ -2589,11 +2589,13 @@ R Gen::genLetIn(const Node &n, Type expected) {
     if (!declared)
       return fail(n, cat("a spec local needs its type, as in 'let spec ",
                          n.text, " : mutable [u8; 4096] = zeros'"));
-    if (!mlir::isa<ArrayType>(declared) && !isSpecScalar(declared))
+    if (!mlir::isa<ArrayType>(declared) && !isSpecScalar(declared) &&
+        !mlir::isa<IntType>(declared))
       return fail(*ret.kids[0],
-                  cat("a spec local is a fixed array, as in 'let spec ", n.text,
-                      " : mutable [u8; 4096] = zeros', for now; "
-                      "a spec number is an 'int' (ADR 0058)"));
+                  cat("a spec local is a number or a fixed array, as in "
+                      "'let spec ",
+                      n.text,
+                      " : mutable [u8; 4096] = zeros', for now (ADR 0058)"));
   }
   // A local array that is `mutable`, or whose literal computes its
   // elements, has storage of its own: a fresh array, filled from the
@@ -2626,8 +2628,14 @@ R Gen::genLetIn(const Node &n, Type expected) {
     v = genLocalArray(valueNode, localArray);
     letStorage_ = false;
   } else if (isSpecLet) {
+    // A spec local may hold what a counter has spent so far, so that a
+    // later assert or lemma call can state a step's charge from where the
+    // step started (#1981).
+    bool savedOk = spentOk_;
     contract_ = true;
+    spentOk_ = true;
     v = genExpr(valueNode, declared);
+    spentOk_ = savedOk;
     contract_ = false;
   } else {
     // `let r = m.[k]` binds the ref itself (ADR 0103).

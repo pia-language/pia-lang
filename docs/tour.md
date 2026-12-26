@@ -1897,6 +1897,8 @@ let clear_basins (label : [usize]) (v : borrowed inout mutable [u32]) (nb : usiz
   done
 ```
 
+A `spread` may run inside another, as when a body calls a function that spreads. An iteration already running on a worker thread then runs the inner loop's iterations on that thread, one after another, since the outer loop keeps the cores busy.
+
 A body that reads a cell another iteration writes is a race, and a failed goal:
 
 <!-- example: blur.pia -->

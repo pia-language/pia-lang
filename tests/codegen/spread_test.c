@@ -8,6 +8,7 @@
 void square(const uint32_t *xs, uint64_t nxs, uint64_t *ys, uint64_t nys);
 void zero_basins(const uint64_t *label, uint64_t nlabel, uint32_t *v,
                  uint64_t nv, uint64_t nb);
+void nested(uint32_t *ys, uint64_t nys);
 
 int main(void) {
   int failures = 0;
@@ -36,6 +37,14 @@ int main(void) {
       fprintf(stderr, "zero_basins: v[%llu] = %u, label %llu\n",
               (unsigned long long)c, v[c], (unsigned long long)label[c]);
   free(label), free(v);
+  // Far more outer iterations than workers, so each worker waits inside one.
+  enum { M = 20000 };
+  uint32_t *ys = malloc(M * sizeof *ys);
+  nested(ys, M);
+  for (uint64_t i = 0; i < M; ++i)
+    if (ys[i] != i % 1000 && failures++ < 10)
+      fprintf(stderr, "nested: ys[%llu] = %u\n", (unsigned long long)i, ys[i]);
+  free(ys);
   if (failures)
     fprintf(stderr, "%d failures\n", failures);
   return failures != 0;

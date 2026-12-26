@@ -208,6 +208,10 @@ mathlib_repository(
 # MODULE.bazel (llvm-project has none there), plus the empty root BUILD and
 # WORKSPACE files that configure.bzl uses to find the source root.
 #
+# nested_spread.patch: a worker of MLIR's async runtime runs the tasks it
+# starts itself. A spread inside a spread hung, with every worker waiting for
+# tasks that only a worker could run (#2021).
+#
 # The deps below mirror utils/bazel/MODULE.bazel at LLVM_COMMIT, with the same
 # repo names, because LLVM's BUILD files refer to them by those names. Update
 # them together when bumping LLVM_COMMIT.
@@ -240,6 +244,8 @@ git_override(
         "'bazel_dep(name = \"rules_python\", version = \"1.9.3\")' " +
         "> MODULE.bazel",
     ],
+    patch_strip = 1,
+    patches = ["//third_party/llvm:nested_spread.patch"],
     remote = "https://github.com/llvm/llvm-project.git",
 )
 

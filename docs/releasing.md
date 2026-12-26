@@ -36,8 +36,10 @@ failed Linux jobs from being re-run, so macOS moved after the merge (Dean,
   commit. A release's run gets the same re-runs until it is published, and
   `main` leaves the machines to it while it is going
   (`tools/ci/macos_main.py`).
-- **Every night** CI tests `main` on macOS again, and proves the benchmark
-  corpus on arm64, unless nothing landed that day.
+- **Every night** CI proves the benchmark corpus on arm64 with a piac built
+  for it. It does not repeat the macOS proofs and tests: the runs above cover
+  `main`, and a second set would take machines from them. A night after a day
+  with no commits proves nothing.
 - **Dean's iMac tests `main` too**, once a night, and a release's commit at any
   hour, while nobody is using it (Dean, 2026-12-26). It runs every macOS proof
   and test, and the lldb and link checks, on the commit that main's newest

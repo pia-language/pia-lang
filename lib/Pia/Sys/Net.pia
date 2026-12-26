@@ -1,0 +1,267 @@
+(* Pia.Sys.Net: sockets that never block (#79), over the BSD calls that Linux
+   and macOS share. A call with nothing to do yet fails with `Again`, and
+   `Pia.Io` is what waits. Writing to a socket whose other side has gone is the
+   error `Broken`, never a signal.
+
+   The rows below are trusted, each for no more than its manual page says. The
+   constants are the kernels' own numbers, which their ABIs fix. *)
+module Pia.Sys.Net : Net
+
+import Pia.Sys.Posix.Posix
+import Pia.Sys.Fs.Fs { errno, decode }
+
+interface Net = sig
+  (** A version 6 address. *)
+  let halves = type { high : u64; low : u64 }
+  (** A machine: a version 4 address, such as 0x7F00'0001 for 127.0.0.1, or a version 6 one. *)
+  let host = type | V4 of u32 | V6 of halves
+  let address = type { host : host; port : u16 }
+  (** An open socket, which must be closed exactly once. *)
+  let socket = type { raw : i32 } @linear
+  (** Two sockets connected to each other. *)
+  let ends = type { a : socket; b : socket } @linear
+  let pair : () -> result ends errno
+  (** A socket that others can connect to, with room for `queued` of them until they are accepted. With port 0 the system picks one, which `name` tells. *)
+  let listen_at : (at : address) -> (queued : int{1..65535}) -> result socket errno
+  (** The next connection, or `Again`. *)
+  let accept_one : (s : borrowed socket) -> result socket errno
+  (** Starts to connect. Once the socket can be written, `failure` says how it went. *)
+  let start_connect : (to' : address) -> result socket errno
+  (** What went wrong with the socket since it was last asked. *)
+  let failure : (s : borrowed socket) -> result unit errno
+  (** The address of this side. *)
+  let name : (s : borrowed socket) -> result address errno
+  (** Reads what there is, at most len buf bytes, and 0 once the other side has ended its writes. *)
+  let receive : (s : borrowed socket) -> (buf : out mutable [u8]) -> result usize errno
+    ensures (match result with | Ok n -> n <= len buf | Err _ -> true)
+  (** Writes what there is room for. *)
+  let send_some : (s : borrowed socket) -> (buf : [u8]) -> result usize errno
+    ensures (match result with | Ok n -> n <= len buf | Err _ -> true)
+  (** Ends this side's writes: the other side reads what is on its way, and then 0. *)
+  let finish : (s : borrowed socket) -> result unit errno
+  let close : (s : moved socket) -> unit
+end
+
+let halves = type { high : u64; low : u64 }
+let host = type | V4 of u32 | V6 of halves
+let address = type { host : host; port : u16 }
+let socket = type { raw : i32 } @linear
+let ends = type { a : socket; b : socket } @linear
+
+let socket_of (domain : i32) (kind : i32) (protocol : i32) : i32 @threadsafe
+  ensures result >= -1
+= extern "socket"
+let socketpair (domain : i32) (kind : i32) (protocol : i32) (two : out mutable [i32]) : i32 @threadsafe
+  requires len two >= 2
+  ensures len two = old (len two)
+  ensures result >= -1 && result <= 0
+= extern "socketpair"
+let bind (fd : i32) (at : [u8]) (n : u32) : i32 @threadsafe
+  requires n <= len at
+  ensures result >= -1 && result <= 0
+= extern "bind"
+let listen_on (fd : i32) (queued : i32) : i32 @threadsafe
+  ensures result >= -1 && result <= 0
+= extern "listen"
+let connect_to (fd : i32) (at : [u8]) (n : u32) : i32 @threadsafe
+  requires n <= len at
+  ensures result >= -1 && result <= 0
+= extern "connect"
+let getsockname (fd : i32) (at : inout mutable [u8]) (n : inout mutable [u32]) : i32 @threadsafe
+  requires len n >= 1 && n.[0] <= len at
+  ensures len at = old (len at) && len n = old (len n)
+  ensures result >= -1 && result <= 0
+= extern "getsockname"
+let setsockopt (fd : i32) (level : i32) (option : i32) (value : [i32]) (n : u32) : i32 @threadsafe
+  requires n <= 4 * len value
+  ensures result >= -1 && result <= 0
+= extern "setsockopt"
+let getsockopt (fd : i32) (level : i32) (option : i32) (value : inout mutable [i32]) (n : inout mutable [u32]) : i32 @threadsafe
+  requires len n >= 1 && n.[0] <= 4 * len value
+  ensures len value = old (len value) && len n = old (len n)
+  ensures result >= -1 && result <= 0
+= extern "getsockopt"
+let recv (fd : i32) (buf : out mutable [u8]) (n : usize) (flags : i32) : isize @threadsafe
+  requires n <= len buf
+  ensures len buf = old (len buf)
+  ensures result >= -1 && result <= n
+= extern "recv"
+let send_to (fd : i32) (buf : [u8]) (n : usize) (flags : i32) : isize @threadsafe
+  requires n <= len buf
+  ensures result >= -1 && result <= n
+= extern "send"
+let shutdown (fd : i32) (how : i32) : i32 @threadsafe
+  ensures result >= -1 && result <= 0
+= extern "shutdown"
+
+(* Linux makes a socket that does not block, and that a new program does not
+   inherit, in one call. *)
+let accept4 (fd : i32) (at : usize) (n : usize) (flags : i32) : i32 @threadsafe @target(x86_64_linux)
+  requires at = 0 && n = 0
+  ensures result >= -1
+= extern "accept4"
+(* macOS takes two more. *)
+let accept_on (fd : i32) (at : usize) (n : usize) : i32 @threadsafe @target(arm64_macos)
+  requires at = 0 && n = 0
+  ensures result >= -1
+= extern "accept"
+let fcntl (fd : i32) (command : i32) (value : i32) : i32 @variadic(2) @threadsafe @target(arm64_macos)
+  requires (command = 2 && value = 1) || (command = 4 && value = 4)
+  ensures result >= -1
+= extern "fcntl"
+
+let last () : errno = decode Pia.Sys.Posix.errno
+
+let done_or_last (r : i32) : result unit errno = if r < 0 then Err last else Ok ()
+
+(* A number that Linux and macOS chose differently. *)
+let on (linux : i32) (macos : i32) : i32 = if Target.is x86_64_linux then linux else macos
+
+(* SOCK_STREAM, and on Linux SOCK_NONBLOCK and SOCK_CLOEXEC. *)
+let stream_kind () : i32 = on 0x80801 1
+
+(* SOL_SOCKET. *)
+let of_socket () : i32 = on 1 0xFFFF
+
+let set (fd : i32) (option : i32) : i32
+= let yes : mutable [i32; 1] = [1] in
+  setsockopt fd of_socket option yes 4
+
+(* What macOS has to be asked for one by one: FD_CLOEXEC, O_NONBLOCK, and
+   SO_NOSIGPIPE, which on Linux each `send` asks for. *)
+let settle_macos (fd : i32) : bool @target(arm64_macos)
+= fcntl fd 2 1 >= 0 && fcntl fd 4 4 >= 0 && set fd 0x1022 >= 0
+
+let settle (fd : i32) : bool
+= if Target.is arm64_macos then settle_macos fd else true
+
+let shut (fd : i32) : unit = let _ = Pia.Sys.Posix.close fd in ()
+
+(* `fd` as a socket, or why there is none. *)
+let made (fd : i32) : result socket errno
+= if fd < 0 then Err last
+  else if settle fd then Ok { raw = fd }
+  else (let e = last in shut fd; Err e)
+
+let pair () : result ends errno
+= let two : mutable [i32; 2] = [-1; -1] in
+  (* AF_UNIX *)
+  if socketpair 1 stream_kind 0 two < 0 then Err last
+  else if settle two.[0] && settle two.[1] then Ok { a = { raw = two.[0] }; b = { raw = two.[1] } }
+  else (let e = last in shut two.[0]; shut two.[1]; Err e)
+
+(* Eight bytes of `at` from `i` on, the highest first. *)
+let put_u64 (at : inout mutable [u8]) (i : usize) (x : u64) : unit
+  requires i <= len at && 8 <= len at - i
+  ensures len at = old (len at)
+= for k in 0 .. 8 invariant len at = old (len at) do
+    (let s : int{0..56} = 8 * (7 - k) in
+     at.[i + k] <- (x >> s) & 0xFF)
+  done
+
+let get_u64 (at : [u8]) (i : usize) : u64
+  requires i <= len at && 8 <= len at - i
+= let x : mutable u64 = 0 in
+  for k in 0 .. 8 do
+    (let s : int{0..56} = 8 * (7 - k) in
+     let b : u64 = at.[i + k] in
+     x <- x | (b << s))
+  done;
+  x
+
+(* AF_INET6; AF_INET is 2 on both. *)
+let inet6 () : i32 = on 10 30
+
+let family_of (a : address) : i32 = match a.host with | V4 _ -> 2 | V6 _ -> inet6
+
+(* A sockaddr_in or a sockaddr_in6 in `at`, and its length. On macOS the
+   length is its first byte, and the family its second. *)
+let encode (a : address) (at : inout mutable [u8]) : int{16..28}
+  requires len at = 28
+  ensures len at = 28
+= let family : u8 = family_of a & 0xFF in
+  let n : int{16..28} = (match a.host with | V4 _ -> 16 | V6 _ -> 28) in
+  (if Target.is x86_64_linux then (at.[0] <- family; at.[1] <- 0)
+   else (at.[0] <- n; at.[1] <- family));
+  at.[2] <- a.port >> 8;
+  at.[3] <- a.port & 0xFF;
+  (match a.host with
+   | V4 h ->
+     at.[4] <- h >> 24;
+     at.[5] <- (h >> 16) & 0xFF;
+     at.[6] <- (h >> 8) & 0xFF;
+     at.[7] <- h & 0xFF
+   | V6 { high; low } ->
+     put_u64 at 8 high;
+     put_u64 at 16 low);
+  n
+
+let listen_at (at : address) (queued : int{1..65535}) : result socket errno
+= match made (socket_of (family_of at) stream_kind 0) with
+  | Err e -> Err e
+  | Ok s ->
+    let where' : mutable [u8; 28] = zeros in
+    let n = encode at where' in
+    (* SO_REUSEADDR, so that a server can start again at once. *)
+    let again = on 2 4 in
+    if set s.raw again >= 0 && bind s.raw where' n >= 0 && listen_on s.raw queued >= 0 then Ok s
+    else (let e = last in close s; Err e)
+
+let accept_one (s : borrowed socket) : result socket errno
+= if Target.is x86_64_linux then made (accept4 s.raw 0 0 0x80800)
+  else if Target.is arm64_macos then made (accept_on s.raw 0 0)
+  else Err Invalid
+
+let start_connect (to' : address) : result socket errno
+= match made (socket_of (family_of to') stream_kind 0) with
+  | Err e -> Err e
+  | Ok s ->
+    let where' : mutable [u8; 28] = zeros in
+    let n = encode to' where' in
+    if connect_to s.raw where' n >= 0 then Ok s
+    else
+      (let code = Pia.Sys.Posix.errno in
+       (* EINPROGRESS: it goes on without us. *)
+       let goes_on = on 115 36 in
+       if code = goes_on then Ok s
+       else (close s; Err (decode code)))
+
+let failure (s : borrowed socket) : result unit errno
+= let code : mutable [i32; 1] = [0] in
+  let n : mutable [u32; 1] = [4] in
+  (* SO_ERROR *)
+  let option = on 4 0x1007 in
+  if getsockopt s.raw of_socket option code n < 0 then Err last
+  else if code.[0] <> 0 then Err (decode code.[0])
+  else Ok ()
+
+let name (s : borrowed socket) : result address errno
+= let at : mutable [u8; 28] = zeros in
+  let n : mutable [u32; 1] = [28] in
+  if getsockname s.raw at n < 0 then Err last
+  else
+    (let p1 : u16 = at.[2] in
+     let p0 : u16 = at.[3] in
+     let port : u16 = (p1 << 8) | p0 in
+     let family : i32 = if Target.is x86_64_linux then at.[0] else at.[1] in
+     if family = inet6 then Ok { host = V6 { high = get_u64 at 8; low = get_u64 at 16 }; port = port }
+     else
+       (let h = get_u64 at 4 >> 32 in
+        Ok { host = V4 h; port = port }))
+
+let receive (s : borrowed socket) (buf : out mutable [u8]) : result usize errno
+= let r = recv s.raw buf (len buf) 0 in
+  if r < 0 then Err last
+  else (let n : usize = r in Ok n)
+
+let send_some (s : borrowed socket) (buf : [u8]) : result usize errno
+= (* MSG_NOSIGNAL *)
+  let quiet = on 0x4000 0 in
+  let r = send_to s.raw buf (len buf) quiet in
+  if r < 0 then Err last
+  else (let n : usize = r in Ok n)
+
+(* SHUT_WR *)
+let finish (s : borrowed socket) : result unit errno = done_or_last (shutdown s.raw 1)
+
+let close (s : moved socket) : unit = let { raw } = s in shut raw

@@ -1,0 +1,23 @@
+--- a/mlir/lib/ExecutionEngine/AsyncRuntime.cpp
++++ b/mlir/lib/ExecutionEngine/AsyncRuntime.cpp
+@@ -392,9 +392,19 @@
+   return value->storage.data();
+ }
+ 
++// Whether this thread is one of the runtime's workers.
++static thread_local bool isWorker = false;
++
++// A worker runs a task it starts itself, at once. It may block on the task's
++// group next, and if every worker did, nothing would run what they wait for.
+ extern "C" void mlirAsyncRuntimeExecute(CoroHandle handle, CoroResume resume) {
++  if (isWorker)
++    return (*resume)(handle);
+   auto *runtime = getDefaultAsyncRuntime();
+-  runtime->getThreadPool().async([handle, resume]() { (*resume)(handle); });
++  runtime->getThreadPool().async([handle, resume]() {
++    isWorker = true;
++    (*resume)(handle);
++  });
+ }
+ 
+ extern "C" void mlirAsyncRuntimeAwaitTokenAndExecute(AsyncToken *token,

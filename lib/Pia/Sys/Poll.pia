@@ -1,0 +1,169 @@
+(* Pia.Sys.Poll: which descriptors are ready (#79), over epoll(7) on Linux and
+   kqueue(2) on macOS. A descriptor is attached once, for both directions, and
+   the system tells of each change (EPOLLET, EV_CLEAR). So whoever attaches one
+   tries its call first, and waits only when the call says EAGAIN.
+
+   The rows below are trusted, each for no more than its manual page says. The
+   constants are the kernels' own numbers, which their ABIs fix. *)
+module Pia.Sys.Poll : Poll
+
+import Pia.Sys.Posix.Posix
+import Pia.Sys.Fs.Fs { errno, decode }
+
+interface Poll = sig
+  (** What the system keeps its list of descriptors in. *)
+  let poller = type { raw : i32 } @linear
+  (** A descriptor that changed: what it was attached with, and whether a read
+      or a write of it may go on. *)
+  let event = type { tag : u64; reads : bool; writes : bool }
+  let open_poller : () -> result poller errno
+  let close_poller : (p : moved poller) -> unit
+  (** Tells of each change of `fd` from now on, with `tag`. *)
+  let attach : (p : borrowed poller) -> (fd : i32) -> (tag : u64) -> result unit errno
+  (** Tells of `fd` no more. It comes before `fd` is closed. *)
+  let detach : (p : borrowed poller) -> (fd : i32) -> unit
+  (** Waits at most `ms` milliseconds for a change, and gives how many there
+      were. A signal ends the wait early. *)
+  let changes : (p : borrowed poller) -> (found : inout mutable [event]) -> (ms : int{0..2147483647}) -> int{0..64}
+    requires len found = 64
+    ensures len found = 64
+  (** Nanoseconds on a clock that only goes forward. *)
+  let now : () -> u64
+end
+
+let poller = type { raw : i32 } @linear
+let event = type { tag : u64; reads : bool; writes : bool }
+
+(* clock_gettime(2): the seconds and the nanoseconds. *)
+let clock_gettime (clock : i32) (t : inout mutable [i64]) : i32 @threadsafe
+  requires len t >= 2
+  ensures len t = old (len t)
+  ensures result = 0 ==> t.[0] >= 0 && t.[1] >= 0 && t.[1] < 1'000'000'000
+= extern "clock_gettime"
+
+let monotonic () : i32 = if Target.is x86_64_linux then 1 else 6
+
+let now () : u64 @overflow(wrap)
+= let t : mutable [i64; 2] = [0; 0] in
+  if clock_gettime monotonic t <> 0 then 0
+  else
+    (let s : u64 = t.[0] in
+     let n : u64 = t.[1] in
+     s * 1'000'000'000 + n)
+
+(* Linux. An epoll_event is packed: its events, and then its data in two
+   halves. *)
+let epoll_create1 (flags : i32) : i32 @threadsafe @target(x86_64_linux)
+  ensures result >= -1
+= extern "epoll_create1"
+let epoll_ctl (ep : i32) (op : i32) (fd : i32) (ev : [u32]) : i32 @threadsafe @target(x86_64_linux)
+  requires len ev >= 3
+= extern "epoll_ctl"
+let epoll_wait (ep : i32) (evs : inout mutable [u32]) (most : i32) (ms : i32) : i32 @threadsafe @target(x86_64_linux)
+  requires most >= 1 && 3 * most <= len evs
+  ensures len evs = old (len evs)
+  ensures result >= -1 && result <= most
+= extern "epoll_wait"
+
+let attach_epoll (ep : i32) (fd : i32) (tag : u64) : i32 @target(x86_64_linux)
+= let lo : u32 = tag & 0xFFFF'FFFF in
+  let hi : u32 = tag >> 32 in
+  (* EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET *)
+  let ev : mutable [u32; 3] = [0x8000'2005; lo; hi] in
+  epoll_ctl ep 1 fd ev
+
+let changes_epoll (ep : i32) (found : inout mutable [event]) (ms : int{0..2147483647}) : int{0..64} @target(x86_64_linux)
+  requires len found = 64
+  ensures len found = 64
+= let evs : mutable [u32; 192] = zeros in
+  let r = epoll_wait ep evs 64 ms in
+  if r <= 0 then 0
+  else
+    (let n : int{0..64} = r in
+     for i in 0 .. n invariant len found = 64 do
+       (let e : u32 = evs.[3 * i] in
+        let lo : u64 = evs.[3 * i + 1] in
+        let hi : u64 = evs.[3 * i + 2] in
+        (* An error or a hang-up lets both go on, to learn of it. *)
+        found.[i] <- { tag = lo | (hi << 32); reads = (e & 0x2019) <> 0; writes = (e & 0x1C) <> 0 })
+     done;
+     n)
+
+(* macOS. A kevent is four words: the descriptor; the filter, the flags and
+   the filter's own flags; its data; and ours. *)
+let kqueue () : i32 @threadsafe @target(arm64_macos)
+  ensures result >= -1
+= extern "kqueue"
+let kevent (kq : i32) (asks : [u64]) (n : i32) (evs : inout mutable [u64]) (most : i32) (limit : [i64]) : i32 @threadsafe @target(arm64_macos)
+  requires n >= 0 && 4 * n <= len asks
+  requires most >= 0 && 4 * most <= len evs
+  requires len limit >= 2
+  ensures len evs = old (len evs)
+  ensures result >= -1 && result <= most
+= extern "kevent"
+
+(* The flags lie above the filter. *)
+let flags_at (flags : int{0..65535}) : u64 = let f : u64 = flags in f << 16
+
+let filter_kqueue (kq : i32) (fd : i32) (tag : u64) (flags : int{0..65535}) : i32 @target(arm64_macos)
+= let limit : mutable [i64; 2] = [0; 0] in
+  let none : mutable [u64; 4] = zeros in
+  let id : u64 = if fd >= 0 then fd else 0 in
+  (* EVFILT_READ is -1 and EVFILT_WRITE -2, in 16 bits. *)
+  let asks : mutable [u64; 8] =
+    [id; 0xFFFF | (flags_at flags); 0; tag; id; 0xFFFE | (flags_at flags); 0; tag] in
+  kevent kq asks 2 none 0 limit
+
+let changes_kqueue (kq : i32) (found : inout mutable [event]) (ms : int{0..2147483647}) : int{0..64} @target(arm64_macos)
+  requires len found = 64
+  ensures len found = 64
+= let ms' : i64 = ms in
+  let limit : mutable [i64; 2] = [ms' / 1000; (ms' % 1000) * 1'000'000] in
+  let none : mutable [u64; 4] = zeros in
+  let evs : mutable [u64; 256] = zeros in
+  let r = kevent kq none 0 evs 64 limit in
+  if r <= 0 then 0
+  else
+    (let n : int{0..64} = r in
+     for i in 0 .. n invariant len found = 64 do
+       (let filter = evs.[4 * i + 1] & 0xFFFF in
+        found.[i] <- { tag = evs.[4 * i + 3]; reads = filter = 0xFFFF; writes = filter = 0xFFFE })
+     done;
+     n)
+
+(* On a target with neither, no poller opens. *)
+let open_poller () : result poller errno
+= let r : i32 =
+    (* EPOLL_CLOEXEC. A kqueue is never inherited. *)
+    if Target.is x86_64_linux then epoll_create1 0x80000
+    else if Target.is arm64_macos then kqueue
+    else -1 in
+  if r < 0 then Err (decode Pia.Sys.Posix.errno) else Ok { raw = r }
+
+let close_poller (p : moved poller) : unit
+= let { raw } = p in
+  let _ = Pia.Sys.Posix.close raw in
+  ()
+
+let attach (p : borrowed poller) (fd : i32) (tag : u64) : result unit errno
+= let r : i32 =
+    if Target.is x86_64_linux then attach_epoll p.raw fd tag
+    (* EV_ADD | EV_CLEAR *)
+    else if Target.is arm64_macos then filter_kqueue p.raw fd tag 0x21
+    else -1 in
+  if r < 0 then Err (decode Pia.Sys.Posix.errno) else Ok ()
+
+let detach (p : borrowed poller) (fd : i32) : unit
+= let _ : i32 =
+    if Target.is x86_64_linux then
+      (let none : mutable [u32; 3] = [0; 0; 0] in
+       epoll_ctl p.raw 2 fd none)
+    (* EV_DELETE *)
+    else if Target.is arm64_macos then filter_kqueue p.raw fd 0 0x2
+    else 0 in
+  ()
+
+let changes (p : borrowed poller) (found : inout mutable [event]) (ms : int{0..2147483647}) : int{0..64}
+= if Target.is x86_64_linux then changes_epoll p.raw found ms
+  else if Target.is arm64_macos then changes_kqueue p.raw found ms
+  else 0

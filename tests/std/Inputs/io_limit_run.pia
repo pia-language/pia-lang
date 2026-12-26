@@ -1,0 +1,142 @@
+(* Time limits and stopping (#79). Exits 0 when a read, an accept and a write
+   that nobody answers fail in time and not before, a limit that moves on is
+   the one that counts, what has come is read though the time is up, and a task
+   that waits for a stream, or will, goes on once the stream is stopped. *)
+module Limits
+
+import Pia.Io.Ios { io, trouble, stream, listener, open_io, close_io, pair, listen, address_of, accept, connect_within, read, write_all, limit_to, no_limit, stop, sleep }
+import Pia.Mem.Heap.Heaps { global, share, take, give }
+import Pia.Sys.Net.Net { host, address }
+import Pia.Sys.Poll.Poll { now }
+import Pia.Task.Tasks { run, spawn, join, pause }
+
+let ms : u64 = 1'000'000
+
+(* How a read ended: how much came, 100 for no time left, 101 for stopped. *)
+let try_read (s : borrowed stream) : u32 @suspends
+= match share<u8> with
+  | Err _ -> 200
+  | Ok h ->
+    let g : mutable global u8 = h in
+    let r : u32 = (match take g 8 with
+      | Err _ -> 201
+      | Ok b ->
+        let room : mutable = b in
+        let r : u32 = (match wait (read s room.slot) with
+          | Ok n -> (if n <= 8 then n else 202)
+          | Err e -> (match e with | Timed_out -> 100 | Stopped -> 101 | _ -> 203)) in
+        give g room;
+        r) in
+    Pia.Mem.Heap.close g;
+    r
+
+let limit (s : borrowed stream) (ns : u64) : bool
+= match limit_to s ns with | Ok -> true | Err _ -> false
+
+(* Too late, and no sooner than said. *)
+let late (y : borrowed stream) : bool @suspends
+= let t = now in
+  let set = limit y (20 * ms) in
+  let r = wait (try_read y) in
+  let again = wait (try_read y) in
+  set && r = 100 && again = 100 && now -| t >= 20 * ms
+
+(* What came is read all the same, and with a limit further on there is time
+   again, though the first limit's timer goes off on the way. *)
+let moved_on (l : borrowed io) (x : borrowed stream) (y : borrowed stream) (word : [u8]) : bool @suspends
+= let a = limit y (10 * ms) in
+  let sent : bool = (match wait (write_all x word) with | Ok -> true | Err _ -> false) in
+  let slept : bool = (match wait (sleep l (15 * ms)) with | Ok -> true | Err _ -> false) in
+  let r1 = wait (try_read y) in
+  let b = limit y (10 * ms) in
+  let c = limit y (60 * ms) in
+  let t = now in
+  let r2 = wait (try_read y) in
+  let took = now -| t in
+  let d = limit y (500 * ms) in
+  let e = limit y (5 * ms) in
+  let t2 = now in
+  let r3 = wait (try_read y) in
+  let took3 = now -| t2 in
+  no_limit y;
+  a && sent && slept && r1 = 2 && b && c && r2 = 100 && took >= 59 * ms && d && e && r3 = 100 && took3 < 400 * ms
+
+(* A task that waits is told to stop, and so is each after it. *)
+let stopped (y : borrowed stream) : bool @suspends
+= match spawn (try_read y) with
+  | Err f -> run f = 0
+  | Ok h ->
+    wait pause;
+    wait pause;
+    stop y;
+    let r = wait (join h) in
+    let again = wait (try_read y) in
+    r = 101 && again = 101
+
+let pairs (l : borrowed io) (word : [u8]) : i32 @suspends
+= match pair l with
+  | Err _ -> 1
+  | Ok two ->
+    let { a = x; b = y } = two in
+    let r : i32 =
+      if wait (late y) = false then 2
+      else if wait (moved_on l x y word) = false then 3
+      else if wait (stopped y) = false then 4
+      else 0 in
+    Pia.Io.close x;
+    Pia.Io.close y;
+    r
+
+(* Nobody calls, and then someone does. *)
+let calls (l : borrowed io) : i32 @suspends
+= match listen l { host = V4 0x7F00'0001; port = 0 } 16 with
+  | Err _ -> 11
+  | Ok k ->
+    let set : bool = (match limit_to k (10 * ms) with | Ok -> true | Err _ -> false) in
+    let none : bool = (match wait (accept l k) with
+      | Ok c -> Pia.Io.close c; false
+      | Err e -> (match e with | Timed_out -> true | _ -> false)) in
+    no_limit k;
+    let some : bool = (match address_of k with
+      | Err _ -> false
+      | Ok at ->
+        match wait (connect_within l at (2'000 * ms)) with
+        | Err _ -> false
+        | Ok c ->
+          let got : bool = (match wait (accept l k) with
+            | Err _ -> false
+            | Ok d -> Pia.Io.close d; true) in
+          Pia.Io.close c;
+          got) in
+    Pia.Io.close k;
+    if set && none && some then 0 else 12
+
+(* Streams that close with a timer to go: their gates serve again, and the loop
+   gives back the last. *)
+let churn (l : borrowed io) : i32 @suspends
+= let bad : mutable i32 = 0 in
+  for i in 0 .. 300 do
+    (match pair l with
+     | Err _ -> bad <- 21
+     | Ok two ->
+       let { a = x; b = y } = two in
+       let a = limit x (3 * ms) in
+       let b = limit y (if i < 290 then 1 * ms else 60'000 * ms) in
+       (if (a && b) = false then bad <- 22);
+       Pia.Io.close x;
+       Pia.Io.close y);
+    (if i % 50 = 0 then
+      (match wait (sleep l (2 * ms)) with | Ok -> () | Err _ -> bad <- 23))
+  done;
+  bad
+
+let main () : i32
+= match open_io with
+  | Err _ -> 9
+  | Ok l ->
+    let word : [u8; 2] = [40; 2] in
+    let a : i32 = run (pairs l word) in
+    let b : i32 = if a <> 0 then a else run (calls l) in
+    let c : i32 = if b <> 0 then b else run (churn l) in
+    close_io l;
+    c

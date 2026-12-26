@@ -1,0 +1,46 @@
+(* What a loop refuses (#79): a path that does not close it, and its end while a
+   task may still sleep in it.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Fs.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Poll.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Net.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io/Timers.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+// CHECK: :[[#]]:5: error: 'l' has the @linear type Pia.Io.io, so it must be consumed on every path out of its scope
+// CHECK: :[[#]]:16: error: 'l' is lent to 'h', so it cannot be moved to 'Pia.Io.close_io' here
+// CHECK-NOT: error:
+*)
+import Pia.Io.Ios { io, open_io, close_io, sleep }
+import Pia.Task.Tasks { spawn, join, run }
+
+let nap (l : borrowed io) (ns : u64) : unit @suspends
+= match wait (sleep l ns) with | Ok -> () | Err _ -> ()
+
+(* The loop is never closed. *)
+let forgets () : unit
+= match open_io with
+  | Err _ -> ()
+  | Ok l -> run (nap l 5)
+
+(* A task still sleeps in the loop. *)
+let too_soon () : unit @suspends
+= match open_io with
+  | Err _ -> ()
+  | Ok l ->
+    match spawn (nap l 5) with
+    | Err f -> (run f; close_io l)
+    | Ok h ->
+      close_io l;
+      wait (join h)

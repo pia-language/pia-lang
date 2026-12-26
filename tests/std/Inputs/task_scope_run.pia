@@ -1,0 +1,74 @@
+(* Scopes (#78): tasks started in a loop, that borrow from the task that opened
+   the scope, start others, and have all ended when it is closed. *)
+import Pia.Task.Tasks { run, run_deterministic, pause }
+import Pia.Task.Scope.Scopes { scope, make, start, close }
+import Pia.Sync.Locks { mutex, mutex_of, lock, into_inner }
+
+let bump (sum : borrowed mutex u32) (n : u32) : unit @suspends
+= wait pause;
+  wait (lock sum (let [n] (s : inout mutable u32) : unit => s <- s +| n));
+  if n > 90 then wait pause
+
+(* 0 to 99, each from a task of its own. *)
+let many () : u32 @suspends
+= match mutex_of 0u32 with
+  | Err _ -> 0
+  | Ok sum ->
+    (match make with
+     | Err _ -> ()
+     | Ok fresh ->
+       let s : mutable scope = fresh in
+       for i in 0 .. 100 do
+         match start s (bump sum i) with
+         | Ok -> ()
+         | Err f -> run f
+       done;
+       wait (close s));
+    into_inner sum
+
+(* A task that opens a scope of its own. *)
+let tree (sum : borrowed mutex u32) : unit @suspends
+= match make with
+  | Err _ -> ()
+  | Ok fresh ->
+    let s : mutable scope = fresh in
+    for i in 0 .. 10 do
+      match start s (bump sum 1) with
+      | Ok -> ()
+      | Err f -> run f
+    done;
+    wait (close s)
+
+let nested () : u32 @suspends
+= match mutex_of 0u32 with
+  | Err _ -> 0
+  | Ok sum ->
+    (match make with
+     | Err _ -> ()
+     | Ok fresh ->
+       let s : mutable scope = fresh in
+       for i in 0 .. 10 do
+         match start s (tree sum) with
+         | Ok -> ()
+         | Err f -> run f
+       done;
+       wait (close s));
+    into_inner sum
+
+(* One that nothing was started in. *)
+let empty () : u32 @suspends
+= match make with
+  | Err _ -> 0
+  | Ok s -> (wait (close s); 1)
+
+let main () : i32
+= if run many <> 4950 then 1
+  else if run nested <> 100 then 2
+  else if run empty <> 1 then 3
+  else
+    (let bad : mutable i32 = 0 in
+     for seed in 1 .. 64 do
+       (if run_deterministic seed many <> 4950 then bad <- 4);
+       (if run_deterministic seed nested <> 100 then bad <- 5)
+     done;
+     bad)
