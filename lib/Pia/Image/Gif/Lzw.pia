@@ -432,7 +432,9 @@ let decode_ref (s : [u8]) (m : int{2..8}) (t : borrowed inout mutable [u8]) (dst
   start_when h s m x k tp tw tc to te;
   while st = 0
     invariant clear = B.pow2 m && nb = B.nbits s
-    invariant pos <= nb && o <= len dst && 3 * j <= pos
+    invariant pos <= nb
+    invariant o <= len dst
+    invariant 3 * j <= pos
     invariant clear + 2u16 <= nx && S.table_ok t clear nx
     invariant prev = 4096 || S.valid clear nx prev
     invariant forall (i in 0 .. o). dst.[i] < clear
@@ -482,7 +484,11 @@ let decode_ref (s : [u8]) (m : int{2..8}) (t : borrowed inout mutable [u8]) (dst
         else (
           put_entry_x t clear nx code dst o n h x;
           let f = dst.[o] in
-          (if nx < 4096 then (add_entry_x t clear nx prev f h x tc to te q; link_new h t s m clear x tp tw tc to te q nx prev f; nx <- nx + 1) else ());
+          (if nx < 4096 then (
+            assert S.valid clear nx prev;
+            assert h ==> te.[q] + (nx - clear - 2) + 1 < len to;
+            assert h ==> te.[q] + (nx - clear - 2) + 1 < len tc;
+            add_entry_x t clear nx prev f h x tc to te q; link_new h t s m clear x tp tw tc to te q nx prev f; nx <- nx + 1) else ());
           o <- o + n;
           prev <- code))
       else if code = nx && nx < 4096 then (
@@ -492,6 +498,9 @@ let decode_ref (s : [u8]) (m : int{2..8}) (t : borrowed inout mutable [u8]) (dst
         else (
           append_kwk_x t clear nx prev dst o n h x;
           let f = dst.[o] in
+          assert S.valid clear nx prev;
+          assert h ==> te.[q] + (nx - clear - 2) + 1 < len to;
+          assert h ==> te.[q] + (nx - clear - 2) + 1 < len tc;
           add_entry_x t clear nx prev f h x tc to te q;
           link_new h t s m clear x tp tw tc to te q nx prev f;
           nx <- nx + 1;

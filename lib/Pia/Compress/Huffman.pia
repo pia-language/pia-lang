@@ -886,9 +886,14 @@ let decode (s : [u8]) (pos : usize) (t : [u8]) (n : int{0..320}) (spec l : [u8])
   let sym : mutable u16 = 0 in
   miss_none h s pos l n;
   while st = 0
-    invariant 1 <= len' && len' <= 16 && pos <= p && p - pos <= len' && p <= nb
+    invariant 1 <= len' && len' <= 16
+    invariant pos <= p
+    invariant p - pos <= len'
+    invariant p <= nb
     invariant st = 0 ==> p - pos + 1 = len'
-    invariant code < 65536 && first < 65536 && index <= 65535
+    invariant code < 65536
+    invariant first < 65536
+    invariant index <= 65535
     invariant st = 1 ==> (pos < p && p - pos <= 15 && sym < n)
     invariant st >= 2 ==> p <= nb
     invariant h && st = 0 && len' <= 15 ==> tab_from t l n len' && room l n len'
