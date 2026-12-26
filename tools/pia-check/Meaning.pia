@@ -307,7 +307,7 @@ let rec part_as (c : core) (l : logic) (subst : inout mutable [u32]) (new : inou
 = let p : usize = kb in
   let q : usize = tb in
   let a = q + t in
-  if might l subst off (p + e) a && unify c l [] subst new off kb tb e t then true
+  if might l subst off (p + e) a && unify c l false [] subst new off kb tb e t then true
   else if n = 0 || meaning c.class l.top a <> 18 || is_takes l a 2 = false then false
   else if part_as c l subst new off kb tb e (nth_arg l a 1) (n - 1) then true
   else part_as c l subst new off kb tb e (nth_arg l a 0) (n - 1)
@@ -359,7 +359,7 @@ let read_as (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout mu
   do
     let what = meaning c.class l.axiom e in
     if found || (what <> 16 && what <> 24) then ()
-    else if unify c l [] subst new off kb tb (row l.term e) u then (
+    else if unify c l false [] subst new off kb tb (row l.term e) u then (
       let ok : mutable bool = true in
       (if what = 24 then ()
        else
