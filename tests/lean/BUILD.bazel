@@ -124,6 +124,13 @@ lean_check_test(
     src = "CallFacts.lean",
 )
 
+# Which of two literals in a core file is the greater, by their decimal text:
+# the rule of pia-check's Literals.pia.
+lean_check_test(
+    name = "literals_test",
+    src = "Literals.lean",
+)
+
 # Relaxing a callee to what one caller's contract needs (ADR 0107): sound
 # through a proved clone, invisible where the caller's contract is
 # functional, unsound in place, with no weakest choice across calls, and
