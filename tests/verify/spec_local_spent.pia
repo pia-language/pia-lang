@@ -1,0 +1,66 @@
+(* A spec local may be a machine integer, and may hold what a counter has
+   spent so far (ADR 0062, amendment 2026-12-26; #1981).
+
+   `walk` keeps `s0 = spent calls` from the start of each step, so the
+   lemma after the step's call states the charge from where the step
+   began, at the counter's own type, `usize`. Before, a function could
+   name `spent calls` only in an invariant, an assert or a lemma call, so
+   a step lemma had to be called before the step, on a bound it could not
+   see yet. `tally` assigns a spec `usize` in a loop. `tight` asserts more
+   than the step allows, which fails. Spec locals are erased:
+   tests/codegen/spec_state.pia runs one from C.
+
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+// CHECK-DAG: spec_local_spent.pia:42:5: proved: the precondition of 'step_call' holds
+// CHECK-DAG: spec_local_spent.pia:57:3: proved: the assertion holds
+// CHECK-DAG: spec_local_spent.pia:65:3: failed: the assertion holds
+// CHECK: proved, 1 failed, 0 skipped
+*)
+
+let step (x : u8) : u8
+  costs calls <= 3
+= x
+
+(* One step's calls, s0 before it and s after it, fit one more step. *)
+let lemma step_call (s0 : usize) (s : usize) (i : usize) : unit
+  requires i < 1000 && s0 <= 4 * i
+  requires s <= s0 + 4
+  ensures s <= 4 * (i + 1)
+= ()
+
+let walk (xs : [u8]) : unit
+  requires len xs < 1000
+  costs calls <= 4 * len xs
+= let i : mutable usize = 0 in
+  while i < len xs
+    invariant i <= len xs
+    invariant spent calls <= 4 * i
+    decreases len xs - i
+  do
+    let spec s0 : usize = spent calls in
+    let _ = step xs.[i] in
+    step_call s0 (spent calls) i;
+    i <- i + 1
+  done
+
+let tally (xs : [u8]) : usize
+  ensures result = len xs
+= let spec n : mutable usize = 0 in
+  let i : mutable usize = 0 in
+  while i < len xs
+    invariant i <= len xs && n = i
+    decreases len xs - i
+  do
+    n <- n + 1;
+    i <- i + 1
+  done;
+  assert (n = len xs);
+  i
+
+let tight (x : u8) : u8
+  costs calls <= 8
+= let spec s0 : usize = spent calls in
+  let y = step x in
+  let z = step y in
+  assert (spent calls <= s0 + 4);
+  z
