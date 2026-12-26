@@ -2,7 +2,7 @@
 
 Date: 2026-12-25
 
-Status: Proposed. Dean chose sections 2 and 4 and how solver memory is counted (decision cards, 2026-12-25)
+Status: Accepted (Dean, 2026-12-27). Dean chose sections 2 and 4 and how solver memory is counted (decision cards, 2026-12-25)
 
 Answers two of [ADR 0081](0081-release-0-2-0-gates.md)'s open questions: the C ABI of an embedded session, and the per-cell proof budget. Extends [ADR 0031](0031-verified-repl-and-live-environment.md).
 
