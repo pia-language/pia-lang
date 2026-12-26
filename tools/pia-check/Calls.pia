@@ -5,7 +5,8 @@
    for the constants, is what the function called promises, when on the same
    path the goals of its preconditions, with the same terms, were proved from
    the facts before the call, and when no such fact reads what the call
-   makes. tests/lean/CallFacts.lean proves that rule.
+   makes. What a contract says `always`, such as the range of a
+   result, needs no precondition. tests/lean/CallFacts.lean proves that rule.
 
    `check` finds the terms, so the file does not say which postcondition a
    fact is from or how it was made, and marks the facts the rule allows. A
@@ -23,17 +24,20 @@ interface Calls = sig
       caller, or 0 for a term no fact of the call reads. For a term: `born`,
       for a constant, the operation that makes it; `high`, one no earlier
       than any that makes a constant in it; `shut`, not 0 when it is in no
-      quantifier's body; and `whose`, for a constant a call makes, 1
+      quantifier's body; `clear`, not 0 when it reads no constant of one
+      goal's query; and `whose`, for a constant a call makes, 1
       more than the contract's constant that it stands for, and for that one
       1 more than the clause that says so. For a fact: `plain`, not 0 when it
-      needs no word of a call, as Pia.Check.Meaning finds. *)
-  let work = type { by : [u32]; off : [u32]; subst : [u32]; born : [u32]; high : [u32]; shut : [u8]; whose : [u32]; plain : [u8] }
+      needs no word of a call, as Pia.Check.Meaning and Pia.Check.Steps
+      find. *)
+  let work = type { by : [u32]; off : [u32]; subst : [u32]; born : [u32]; high : [u32]; shut : [u8]; clear : [u8]; whose : [u32]; plain : [u8] }
   (** What a term is applied to, `arg`, is shut if the term is, `s` not 0,
-      and made of nothing later than h. *)
-  let spec arg_kept : (w : work) -> (s : u8) -> (h : u32) -> (arg : usize) -> bool
+      clear if it is, `r` not 0, and made of nothing later than h. *)
+  let spec arg_kept : (w : work) -> (s : u8) -> (r : u8) -> (h : u32) -> (arg : usize) -> bool
   (** A term is shut only when it is no bound variable and is applied to shut
-      terms, and what it is applied to is made of nothing later. The terms
-      are those of the function whose first is `tb`. *)
+      terms, clear only when it is no constant of one goal's query and is
+      applied to clear terms, and what it is applied to is made of nothing
+      later. The terms are those of the function whose first is `tb`. *)
   let spec term_kept : (class : [u8]) -> (l : logic) -> (w : work) -> (tb : u32) -> (t : usize) -> bool
   (** Clause e says that a call makes what the constant t stands for. *)
   let spec says_new : (class : [u8]) -> (l : logic) -> (t : u32) -> (e : usize) -> bool
@@ -50,12 +54,14 @@ interface Calls = sig
   let spec image : (class : [u8]) -> (l : logic) -> (w : work) -> (i : u32) -> (k : u32) -> (k' : u32) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (te : u32) -> (t : u32) -> bool
   (** The term a asks for the opposite of what t says on its path. *)
   let spec refutes : (class : [u8]) -> (l : logic) -> (tb : u32) -> (a : u32) -> (t : u32) -> bool
-  (** One of the goals lo to hi is a proved precondition that asks for t. *)
-  let spec earned : (c : core) -> (l : logic) -> (tb : u32) -> (lo : u32) -> (hi : usize) -> (t : u32) -> bool
+  let is_refuted : (class : [u8]) -> (l : logic) -> (tb : u32) -> (a : u32) -> (t : u32) -> bool
+    ensures result = refutes class l tb a t
+  (** One of the goals lo to hi was proved and asks for t, which is clear. *)
+  let spec earned : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (lo : u32) -> (hi : usize) -> (t : u32) -> bool
   (** One of the facts that end at y is from operation o, the i-th of its
       function, which earned it, and says u' under the conditions that t
       says u under. *)
-  let spec held : (c : core) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (o : usize) -> (i : u32) -> (t : u32) -> (u : u32) -> (u' : u32) -> (d : u32) -> (y : u32) -> bool
+  let spec held : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (o : usize) -> (i : u32) -> (t : u32) -> (u : u32) -> (u' : u32) -> (d : u32) -> (y : u32) -> bool
   (** Operation o's place in the function whose first is lo, from 1. *)
   let spec place : (o : usize) -> (lo : u32) -> u32
   (** If clause r of the contract that operation o is held to is a
@@ -65,13 +71,14 @@ interface Calls = sig
       makes a constant, `whose` has a clause for it. *)
   let spec noted : (class : [u8]) -> (l : logic) -> (w : work) -> (kb : u32) -> (r : usize) -> bool
   (** Of the facts that end at y, those from operation i say nothing, need no
-      word of a call or repeat a proved precondition goal from row lo and
+      word of a call or repeat a goal proved from row lo and
       before row g, and the
-      rest are among those that end at z, or hold throughout the function. *)
+      rest read no constant of one goal's query, and are among those that end
+      at z or hold throughout the function. *)
   let spec clean : (c : core) -> (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (lo : u32) -> (g : usize) -> (i : u32) -> (y : u32) -> (z : u32) -> bool
-  (** Each proved precondition goal of operation o, the i-th of f, assumes
-      only what those that end at z say before the call, and preconditions
-      proved before it: not what the call promises. *)
+  (** Each proved goal of operation o, the i-th of f, assumes only what those
+      that end at z say before the call, and what goals proved before it ask
+      for: not what the call promises. *)
   let spec fair : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (o : usize) -> (i : u32) -> (z : u32) -> bool
   (** The facts that end at y and are not from operation i read nothing that
       it or a later one makes. *)
@@ -79,7 +86,8 @@ interface Calls = sig
   (** Row k is the contract of the function that operation o of f calls, and
       each of its terms has its image. *)
   let spec bound_to : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (o : usize) -> (k : usize) -> bool
-  (** Fact x is postcondition e of contract k, under d conditions. *)
+  (** Fact x is clause e of contract k, under d conditions: one marked
+      `always`, or a postcondition whose preconditions are held. *)
   let spec under : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (o : usize) -> (k : usize) -> (x : usize) -> (e : usize) -> (d : u32) -> bool
   let spec states : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (o : usize) -> (k : usize) -> (x : usize) -> (e : usize) -> bool
   (** Fact x of function f is what a call promises. *)
@@ -92,10 +100,10 @@ interface Calls = sig
   let spec allowed : (c : core) -> (l : logic) -> (w : work) -> (x : usize) -> bool
   (** Works out `work`, with a word for each name in `at` and for each term
       in `new` to work in. What it finds is for `check` to judge. *)
-  let find : (c : core) -> (l : logic) -> (by : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (born : inout mutable [u32]) -> (high : inout mutable [u32]) -> (shut : inout mutable [u8]) -> (whose : inout mutable [u32]) -> (at : inout mutable [u32]) -> (new : inout mutable [u32]) -> unit
+  let find : (c : core) -> (l : logic) -> (by : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (born : inout mutable [u32]) -> (high : inout mutable [u32]) -> (shut : inout mutable [u8]) -> (clear : inout mutable [u8]) -> (whose : inout mutable [u32]) -> (at : inout mutable [u32]) -> (new : inout mutable [u32]) -> unit
     requires len subst <= 0xffff_ffff
     ensures len by = old (len by) && len off = old (len off) && len subst = old (len subst)
-    ensures len born = old (len born) && len high = old (len high) && len shut = old (len shut) && len whose = old (len whose)
+    ensures len born = old (len born) && len high = old (len high) && len shut = old (len shut) && len clear = old (len clear) && len whose = old (len whose)
   (** Marks in `good` the facts that the call rule allows, and gives how many
       there are. *)
   let check : (c : core) -> (l : logic) -> (w : work) -> (good : inout mutable [u8]) -> usize
@@ -104,14 +112,15 @@ interface Calls = sig
     ensures forall (x in 0 .. len good). good.[x] <> 0 ==> allowed c l w x
 end
 
-let spec arg_kept (w : work) (s : u8) (h : u32) (arg : usize) : bool @opaque
-= (s = 0 || flag w.shut arg <> 0) && get w.high arg <= h
+let spec arg_kept (w : work) (s : u8) (r : u8) (h : u32) (arg : usize) : bool @opaque
+= (s = 0 || flag w.shut arg <> 0) && (r = 0 || flag w.clear arg <> 0) && get w.high arg <= h
 
 let spec term_kept (class : [u8]) (l : logic) (w : work) (tb : u32) (t : usize) : bool @opaque
 = (flag w.shut t = 0 || means class l.top t <> 23) &&
+  (flag w.clear t = 0 || means class l.top t <> 26) &&
   (means class l.top t = 22 ==> get w.born t <= get w.high t) &&
   (forall (a in start l.aend t .. get l.aend t).
-     arg_kept w (flag w.shut t) (get w.high t) (tb + get l.arg a))
+     arg_kept w (flag w.shut t) (flag w.clear t) (get w.high t) (tb + get l.arg a))
 
 let spec says_new (class : [u8]) (l : logic) (t : u32) (e : usize) : bool @opaque
 = means class l.axiom e = 17 && get l.term e = t
@@ -136,16 +145,16 @@ let spec refutes (class : [u8]) (l : logic) (tb : u32) (a : u32) (t : u32) : boo
    arg_of l (tb + t) 0 = arg_of l (tb + a) 0 &&
    arg_of l (tb + t) 1 = arg_of l (tb + arg_of l (tb + a) 1) 0)
 
-let spec earned (c : core) (l : logic) (tb : u32) (lo : u32) (hi : usize) (t : u32) : bool @opaque
-= exists (g in lo .. hi).
-    get c.kind g = 0 && get c.status g = 0 && get l.asks g <> 0 && refutes c.class l tb (get l.asks g - 1) t
+let spec earned (c : core) (l : logic) (w : work) (tb : u32) (lo : u32) (hi : usize) (t : u32) : bool @opaque
+= flag w.clear (tb + t) <> 0 && exists (g in lo .. hi).
+    get c.status g = 0 && get l.asks g <> 0 && refutes c.class l tb (get l.asks g - 1) t
 
-let rec spec held (c : core) (l : logic) (tb : u32) (xb : u32) (o : usize) (i : u32) (t : u32) (u : u32) (u' : u32) (d : u32) (y : u32) : bool @opaque
+let rec spec held (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (o : usize) (i : u32) (t : u32) (u : u32) (u' : u32) (d : u32) (y : u32) : bool @opaque
   decreases y
 = y <> 0 &&
   (get l.from (xb + y - 1) = i && alike c.class l tb t u (get l.term (xb + y - 1)) u' d &&
-     earned c l tb (start c.oend o) (get c.oend o) (get l.term (xb + y - 1)) ||
-   get l.before (xb + y - 1) < y && held c l tb xb o i t u u' d (get l.before (xb + y - 1)))
+     earned c l w tb (start c.oend o) (get c.oend o) (get l.term (xb + y - 1)) ||
+   get l.before (xb + y - 1) < y && held c l w tb xb o i t u u' d (get l.before (xb + y - 1)))
 
 let spec place (o : usize) (lo : u32) : u32 @opaque
 = if lo <= o && o - lo < 0xffff_ffff then o - lo + 1 else 0
@@ -154,7 +163,7 @@ let spec clause_kept (c : core) (l : logic) (w : work) (f : usize) (o : usize) (
 = let k = means c.class l.axiom r in
   let z = get w.subst (get w.off o + get l.term r) in
   let i = place o (start c.fend f) in
-  k <> 15 || z <> 0 && i <> 0 && held c l (start l.tend f) (start l.xend f) o i t u (z - 1) d y
+  k <> 15 || z <> 0 && i <> 0 && held c l w (start l.tend f) (start l.xend f) o i t u (z - 1) d y
 
 let spec noted (class : [u8]) (l : logic) (w : work) (kb : u32) (r : usize) : bool @opaque
 = means class l.axiom r <> 17 || get w.whose (kb + get l.term r) <> 0
@@ -164,8 +173,9 @@ let rec spec clean (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (lo :
 = y = 0 ||
   get l.before (xb + y - 1) < y &&
   (if get l.from (xb + y - 1) = i then
-     (flag w.plain (xb + y - 1) <> 0 || idle c.class l tb (get l.term (xb + y - 1)) || earned c l tb lo g (get l.term (xb + y - 1))) &&
+     (flag w.plain (xb + y - 1) <> 0 || idle c.class l tb (get l.term (xb + y - 1)) || earned c l w tb lo g (get l.term (xb + y - 1))) &&
      clean c l w tb xb lo g i (get l.before (xb + y - 1)) z
+   else if flag w.clear (tb + get l.term (xb + y - 1)) = 0 then false
    else if get l.from (xb + y - 1) = 0 && get w.high (tb + get l.term (xb + y - 1)) < i then
      clean c l w tb xb lo g i (get l.before (xb + y - 1)) z
    else
@@ -176,7 +186,7 @@ let rec spec clean (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (lo :
 
 let spec fair (c : core) (l : logic) (w : work) (f : usize) (o : usize) (i : u32) (z : u32) : bool @opaque
 = forall (g in start c.oend o .. get c.oend o).
-    get c.kind g = 0 && get c.status g = 0 ==>
+    get c.status g = 0 ==>
       clean c l w (start l.tend f) (start l.xend f) (start c.oend o) g i (get l.facts g) z
 
 let rec spec older (l : logic) (w : work) (tb : u32) (xb : u32) (i : u32) (y : u32) : bool @opaque
@@ -194,10 +204,11 @@ let spec bound_to (c : core) (l : logic) (w : work) (f : usize) (o : usize) (k :
 let spec under (c : core) (l : logic) (w : work) (f : usize) (o : usize) (k : usize) (x : usize) (e : usize) (d : u32) : bool @opaque
 = let z = get w.subst (get w.off o + get l.term e) in
   z <> 0 && alike c.class l (start l.tend f) (get l.term x) (z - 1) (get l.term x) (z - 1) d &&
-  (forall (r in start l.xend k .. get l.xend k). clause_kept c l w f o (get l.term x) (z - 1) d (get l.before x) r)
+  (means c.class l.axiom e = 24 ||
+   (forall (r in start l.xend k .. get l.xend k). clause_kept c l w f o (get l.term x) (z - 1) d (get l.before x) r))
 
 let spec states (c : core) (l : logic) (w : work) (f : usize) (o : usize) (k : usize) (x : usize) (e : usize) : bool @opaque
-= means c.class l.axiom e = 16 && (exists (d in 0 .. 4). under c l w f o k x e d)
+= (means c.class l.axiom e = 16 || means c.class l.axiom e = 24) && (exists (d in 0 .. 4). under c l w f o k x e d)
 
 let spec promised (c : core) (l : logic) (w : work) (f : usize) (x : usize) : bool @opaque
 = let i = get l.from x in
@@ -214,23 +225,24 @@ let spec kept (c : core) (l : logic) (w : work) (f : usize) : bool @opaque
 let spec allowed (c : core) (l : logic) (w : work) (x : usize) : bool @opaque
 = exists (f in 0 .. len c.fname). start l.xend f <= x && x < get l.xend f && kept c l w f && promised c l w f x
 
-let is_arg_kept (w : work) (s : u8) (h : u32) (arg : usize) : bool
-  ensures result = arg_kept w s h arg
+let is_arg_kept (w : work) (s : u8) (r : u8) (h : u32) (arg : usize) : bool
+  ensures result = arg_kept w s r h arg
 with arg_kept
-= (s = 0 || mark w.shut arg <> 0) && row w.high arg <= h
+= (s = 0 || mark w.shut arg <> 0) && (r = 0 || mark w.clear arg <> 0) && row w.high arg <= h
 
 let term_ok (class : [u8]) (l : logic) (w : work) (tb : u32) (t : usize) : bool
   ensures result ==> term_kept class l w tb t
 with term_kept
 = let s = mark w.shut t in
+  let r = mark w.clear t in
   let h = row w.high t in
   let base : usize = tb in
   let ok : mutable bool = true in
   for a in from_row l.aend t .. row l.aend t
-    invariant ok ==> (forall (b in start l.aend t .. a). arg_kept w s h (tb + get l.arg b))
-  do ok <- ok && is_arg_kept w s h (base + row l.arg a) done;
+    invariant ok ==> (forall (b in start l.aend t .. a). arg_kept w s r h (tb + get l.arg b))
+  do ok <- ok && is_arg_kept w s r h (base + row l.arg a) done;
   let k = meaning class l.top t in
-  ok && (s = 0 || k <> 23) && (k <> 22 || row w.born t <= h)
+  ok && (s = 0 || k <> 23) && (r = 0 || k <> 26) && (k <> 22 || row w.born t <= h)
 
 let fn_ok (c : core) (l : logic) (w : work) (f : usize) : bool
 with kept
@@ -285,24 +297,25 @@ with refutes
     else false)
   else false
 
-let is_earned (c : core) (l : logic) (tb : u32) (lo : u32) (hi : u32) (t : u32) : bool
-  ensures result ==> earned c l tb lo hi t
+let is_earned (c : core) (l : logic) (w : work) (tb : u32) (lo : u32) (hi : u32) (t : u32) : bool
+  ensures result ==> earned c l w tb lo hi t
 with earned
-= let ok : mutable bool = false in
+= let base : usize = tb in
+  let ok : mutable bool = false in
   for g in lo .. hi
     invariant ok ==> (exists (h in lo .. hi).
-      get c.kind h = 0 && get c.status h = 0 && get l.asks h <> 0 && refutes c.class l tb (get l.asks h - 1) t)
+      get c.status h = 0 && get l.asks h <> 0 && refutes c.class l tb (get l.asks h - 1) t)
   do
     if ok then ()
     else (
       let a = row l.asks g in
-      if row c.kind g = 0 && row c.status g = 0 && a <> 0 && is_refuted c.class l tb (a - 1) t then ok <- true else ())
+      if row c.status g = 0 && a <> 0 && is_refuted c.class l tb (a - 1) t then ok <- true else ())
   done;
-  ok
+  ok && mark w.clear (base + t) <> 0
 
 (* Whether one of the facts that end at y is what `held` asks for. *)
-let is_held (c : core) (l : logic) (tb : u32) (xb : u32) (o : usize) (i : u32) (t : u32) (u : u32) (u' : u32) (d : u32) (y : u32) : bool
-  ensures result ==> held c l tb xb o i t u u' d y
+let is_held (c : core) (l : logic) (w : work) (tb : u32) (xb : u32) (o : usize) (i : u32) (t : u32) (u : u32) (u' : u32) (d : u32) (y : u32) : bool
+  ensures result ==> held c l w tb xb o i t u u' d y
 with held
 = let z : mutable u32 = y in
   let going : mutable bool = true in
@@ -310,8 +323,8 @@ with held
   let base : usize = xb in
   while going
     invariant z <= y
-    invariant going ==> (held c l tb xb o i t u u' d z ==> held c l tb xb o i t u u' d y)
-    invariant found ==> held c l tb xb o i t u u' d y
+    invariant going ==> (held c l w tb xb o i t u u' d z ==> held c l w tb xb o i t u u' d y)
+    invariant found ==> held c l w tb xb o i t u u' d y
     decreases z + (if going then 1 else 0)
   do
     if z = 0 then going <- false
@@ -319,7 +332,7 @@ with held
       let at = base + z - 1 in
       let s = row l.term at in
       let b = row l.before at in
-      if row l.from at = i && is_alike c.class l tb t u s u' d && is_earned c l tb (from_row c.oend o) (row c.oend o) s
+      if row l.from at = i && is_alike c.class l tb t u s u' d && is_earned c l w tb (from_row c.oend o) (row c.oend o) s
       then (found <- true; going <- false)
       else if b < z then z <- b
       else going <- false)
@@ -343,7 +356,7 @@ with clause_kept
     if z = 0 then false
     else (
       let i = place_of o (from_row c.fend f) in
-      i <> 0 && is_held c l (from_row l.tend f) (from_row l.xend f) o i t u (z - 1) d y))
+      i <> 0 && is_held c l w (from_row l.tend f) (from_row l.xend f) o i t u (z - 1) d y))
 
 let is_noted (class : [u8]) (l : logic) (w : work) (kb : u32) (r : usize) : bool
   ensures result = noted class l w kb r
@@ -368,11 +381,11 @@ with clean
     let t = row l.term at in
     let from = row l.from at in
     let fine =
-      (if from = i then mark w.plain at <> 0 || is_idle c.class l tb t || is_earned c l tb lo g t
-       else from = 0 && row w.high (base' + t) < i) in
+      (if from = i then mark w.plain at <> 0 || is_idle c.class l tb t || is_earned c l w tb lo g t
+       else from = 0 && row w.high (base' + t) < i && mark w.clear (base' + t) <> 0) in
     if b >= y then ok <- false
     else if fine then y <- b
-    else if from = i || z = 0 then ok <- false
+    else if from = i || z = 0 || mark w.clear (base' + t) = 0 then ok <- false
     else (
       let at' = base + z - 1 in
       let b' = row l.before at' in
@@ -390,10 +403,10 @@ with fair
   let lo = from_row c.oend o in
   for g in lo .. row c.oend o
     invariant ok ==> (forall (h in lo .. g).
-      get c.kind h = 0 && get c.status h = 0 ==>
+      get c.status h = 0 ==>
         clean c l w (start l.tend f) (start l.xend f) lo h i (get l.facts h) z)
   do
-    if ok && row c.kind g = 0 && row c.status g = 0
+    if ok && row c.status g = 0
     then ok <- is_clean c l w (from_row l.tend f) (from_row l.xend f) lo g i (row l.facts g) z
     else ()
   done;
@@ -454,17 +467,20 @@ with under
   let t = row l.term x in
   if z = 0 || is_alike c.class l (from_row l.tend f) t (z - 1) t (z - 1) d = false then false
   else (
+    if meaning c.class l.axiom e = 24 then true
+    else (
     let y = row l.before x in
     let ok : mutable bool = true in
     for r in from_row l.xend k .. row l.xend k
       invariant ok ==> (forall (s in start l.xend k .. r). clause_kept c l w f o (get l.term x) (z - 1) d (get l.before x) s)
     do ok <- ok && clause_ok c l w f o t (z - 1) d y r done;
-    ok)
+    ok))
 
 let does_state (c : core) (l : logic) (w : work) (f : usize) (o : usize) (k : usize) (x : usize) (e : usize) : bool
   ensures result ==> states c l w f o k x e
 with states
-= if meaning c.class l.axiom e <> 16 then false
+= let what = meaning c.class l.axiom e in
+  if what <> 16 && what <> 24 then false
   else (
     let ok : mutable bool = false in
     for d in 0 .. 4
@@ -542,46 +558,31 @@ let check (c : core) (l : logic) (w : work) (good : inout mutable [u8]) : usize
   done;
   n
 
-let least (a : u32) (b : u32) : u32 = if a < b then a else b
-
-(* Fills `shut`, `born` and `high` for function f's terms. A constant is
-   taken to be made by the operation of the first fact that reads it. *)
-let read_terms (c : core) (l : logic) (born : inout mutable [u32]) (high : inout mutable [u32]) (shut : inout mutable [u8]) (f : usize) : unit
-  ensures len born = old (len born) && len high = old (len high) && len shut = old (len shut)
+(* Fills `shut` and `clear` for function f's terms, and `born` as if no call
+   made any. *)
+let read_terms (c : core) (l : logic) (born : inout mutable [u32]) (shut : inout mutable [u8]) (clear : inout mutable [u8]) (f : usize) : unit
+  ensures len born = old (len born) && len shut = old (len shut) && len clear = old (len clear)
 = let tb : usize = from_row l.tend f in
-  let te : usize = row l.tend f in
-  for t in tb .. te
-    invariant len born = old (len born) && len high = old (len high) && len shut = old (len shut)
+  for t in tb .. row l.tend f
+    invariant len born = old (len born) && len shut = old (len shut) && len clear = old (len clear)
   do
     let ok : mutable bool = meaning c.class l.top t <> 23 in
+    let ok' : mutable bool = meaning c.class l.top t <> 26 in
     for a in from_row l.aend t .. row l.aend t
-    do ok <- ok && mark shut (tb + row l.arg a) <> 0 done;
+    do (ok <- ok && mark shut (tb + row l.arg a) <> 0; ok' <- ok' && mark clear (tb + row l.arg a) <> 0) done;
     put shut t (if ok then 1 else 0);
-    put born t 0xffff_ffff
-  done;
-  for x in from_row l.xend f .. row l.xend f
-    invariant len born = old (len born)
+    put clear t (if ok' then 1 else 0);
+    put born t 0
+  done
+
+(* Fills `high` for function f's terms, once `born` says what its calls made. *)
+let read_high (c : core) (l : logic) (born : [u32]) (high : inout mutable [u32]) (f : usize) : unit
+  ensures len high = old (len high)
+= let tb : usize = from_row l.tend f in
+  for t in tb .. row l.tend f
+    invariant len high = old (len high)
   do
-    let t = tb + row l.term x in
-    put born t (least (row born t) (if x < 0xffff_ffff then x else 0xffff_fffe))
-  done;
-  for k in 0 .. (if te > tb then te - tb else 0)
-    invariant len born = old (len born)
-  do
-    let t = te - 1 - k in
-    for a in from_row l.aend t .. row l.aend t
-      invariant len born = old (len born)
-    do
-      let g = tb + row l.arg a in
-      put born g (least (row born g) (row born t))
-    done
-  done;
-  for t in tb .. te
-    invariant len born = old (len born) && len high = old (len high)
-  do
-    let i = row l.from (row born t) in
-    put born t i;
-    let h : mutable u32 = if meaning c.class l.top t = 22 then i else 0 in
+    let h : mutable u32 = if meaning c.class l.top t = 22 then row born t else 0 in
     for a in from_row l.aend t .. row l.aend t
     do (let g = row high (tb + row l.arg a) in if h < g then h <- g else ()) done;
     put high t h
@@ -589,7 +590,7 @@ let read_terms (c : core) (l : logic) (born : inout mutable [u32]) (high : inout
 
 (* Reads fact x as a clause of contract k: as itself, or as what it says
    under one, two or three conditions. *)
-let read_as (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (k : usize) (tb : u32) (x : usize) : bool
+let read_as (c : core) (l : logic) (made : [u32]) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (k : usize) (tb : u32) (x : usize) : bool
   ensures len subst = old (len subst) && len new = old (len new)
 = let u : mutable u32 = row l.term x in
   let found : mutable bool = false in
@@ -605,39 +606,38 @@ let read_as (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout mu
         invariant len subst = old (len subst) && len new = old (len new)
       do
         let what = meaning c.class l.axiom e in
-        if found || (what <> 15 && what <> 16) then ()
-        else found <- unify c l subst new off kb tb (row l.term e) u
+        if found || (what <> 15 && what <> 16 && what <> 24) then ()
+        else found <- unify c l made subst new off kb tb (row l.term e) u
       done;
       let g = base + u in
       if meaning c.class l.top g = 20 && is_takes l g 2 then u <- nth_arg l g 1 else more <- false)
   done;
   found
 
-(* Notes which constants of function f the calls made. *)
-let read_new (c : core) (l : logic) (by : [u32]) (off : [u32]) (subst : [u32]) (whose : inout mutable [u32]) (f : usize) : unit
-  ensures len whose = old (len whose)
+(* Notes which constants of function f the calls made, and which call. *)
+let read_new (c : core) (l : logic) (by : [u32]) (off : [u32]) (subst : [u32]) (born : inout mutable [u32]) (whose : inout mutable [u32]) (f : usize) : unit
+  ensures len born = old (len born) && len whose = old (len whose)
 = let tb : usize = from_row l.tend f in
   for o in from_row c.fend f .. row c.fend f
-    invariant len whose = old (len whose)
+    invariant len born = old (len born) && len whose = old (len whose)
   do
     let b : usize = row by o in
     if b = 0 then ()
     else
       for e in from_row l.xend (b - 1) .. row l.xend (b - 1)
-        invariant len whose = old (len whose)
+        invariant len born = old (len born) && len whose = old (len whose)
       do
         if meaning c.class l.axiom e <> 17 then ()
         else (
           let at : usize = row off o in
           let t = row l.term e in
           let z = row subst (at + t) in
-          let kb : usize = from_row l.tend (b - 1) in
-          (if e < 0xffff_ffff then put whose (kb + t) (e + 1) else ());
-          if z = 0 || t = 0xffff_ffff then () else put whose (tb + z - 1) (t + 1))
+          if z = 0 || t = 0xffff_ffff then ()
+          else (put whose (tb + z - 1) (t + 1); put born (tb + z - 1) (place_of o (from_row c.fend f))))
       done
   done
 
-let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (born : inout mutable [u32]) (high : inout mutable [u32]) (shut : inout mutable [u8]) (whose : inout mutable [u32]) (at : inout mutable [u32]) (new : inout mutable [u32]) : unit
+let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (born : inout mutable [u32]) (high : inout mutable [u32]) (shut : inout mutable [u8]) (clear : inout mutable [u8]) (whose : inout mutable [u32]) (at : inout mutable [u32]) (new : inout mutable [u32]) : unit
 = for s in 0 .. len at
     invariant len at = old (len at)
   do at.[s] <- 0 done;
@@ -652,15 +652,28 @@ let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable 
     let s = row c.why f in
     if row c.how f = 7 && row at s = 0 && f < 0xffff_ffff then put at s (f + 1) else ()
   done;
+  \ What each contract says that a call makes.
+  for f in 0 .. len c.fname
+    invariant len whose = old (len whose)
+  do
+    if row c.how f <> 7 then ()
+    else (
+      let kb : usize = from_row l.tend f in
+      for e in from_row l.xend f .. row l.xend f
+        invariant len whose = old (len whose)
+      do
+        if meaning c.class l.axiom e = 17 && e < 0xffff_ffff then put whose (kb + row l.term e) (e + 1) else ()
+      done)
+  done;
   let used : mutable usize = 0 in
   for f in 0 .. len c.fname
     invariant used <= len subst
     invariant len by = old (len by) && len off = old (len off) && len subst = old (len subst) && len new = old (len new)
-    invariant len born = old (len born) && len high = old (len high) && len shut = old (len shut) && len whose = old (len whose)
+    invariant len born = old (len born) && len high = old (len high) && len shut = old (len shut) && len clear = old (len clear) && len whose = old (len whose)
   do
     if row c.how f >= 7 then ()
     else (
-      read_terms c l born high shut f;
+      read_terms c l born shut clear f;
       let lo : usize = from_row c.fend f in
       let tb = from_row l.tend f in
       for x in from_row l.xend f .. row l.xend f
@@ -675,7 +688,7 @@ let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable 
           if b <> 0 then (
             let at' = row off (o - 1) in
             let k : usize = b - 1 in
-            let _ = read_as c l subst new at' k tb x in ())
+            let _ = read_as c l whose subst new at' k tb x in ())
           else (
             let s = row c.callee (o - 1) in
             let k : mutable usize = row at s in
@@ -689,7 +702,7 @@ let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable 
               let kb : usize = from_row l.tend (k - 1) in
               let ke : usize = row l.tend (k - 1) in
               if row c.how (k - 1) <> 7 || row c.why (k - 1) <> s || ke < kb || ke - kb > len subst - used then more <- false
-              else if read_as c l subst new used (k - 1) tb x then (
+              else if read_as c l whose subst new used (k - 1) tb x then (
                 put by (o - 1) k;
                 put off (o - 1) used;
                 used <- used + (ke - kb);
@@ -697,5 +710,6 @@ let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable 
               else k <- k + 1
             done))
       done;
-      read_new c l by off subst whose f)
+      read_new c l by off subst born whose f;
+      read_high c l born high f)
   done
