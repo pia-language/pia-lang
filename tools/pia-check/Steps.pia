@@ -34,6 +34,9 @@ interface Steps = sig
   let spec covered : (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (y : u32) -> (z : u32) -> bool
   let is_covered : (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (last : u32) -> (last' : u32) -> bool
     ensures result ==> covered l w tb xb last last'
+  (** So does the term t say it, of a goal that asks for more: a, under a
+      condition that holds. *)
+  let spec frees : (class : [u8]) -> (l : logic) -> (tb : u32) -> (a : u32) -> (t : u32) -> bool
   (** Fact x of function f says what a goal of operation o asked for, which was
       proved from the facts before x. *)
   let spec asked : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (x : usize) -> (o : usize) -> bool
@@ -83,10 +86,20 @@ let rec spec covered (l : logic) (w : work) (tb : u32) (xb : u32) (y : u32) (z :
       then covered l w tb xb (get l.before (xb + y - 1)) (get l.before (xb + z - 1))
       else covered l w tb xb y (get l.before (xb + z - 1))))
 
+let spec frees (class : [u8]) (l : logic) (tb : u32) (a : u32) (t : u32) : bool @opaque
+= let q = arg_of l (tb + a) 0 in
+  let z = arg_of l (tb + arg_of l (tb + a) 1) 0 in
+  means class l.top (tb + a) = 18 && takes l (tb + a) 2 &&
+  means class l.top (tb + arg_of l (tb + a) 1) = 19 && takes l (tb + arg_of l (tb + a) 1) 1 &&
+  means class l.top (tb + z) = 20 && takes l (tb + z) 2 &&
+  (arg_of l (tb + z) 1 = t && means class l.top (tb + q) = 21 ||
+   means class l.top (tb + t) = 20 && takes l (tb + t) 2 && arg_of l (tb + t) 0 = q && arg_of l (tb + t) 1 = arg_of l (tb + z) 1)
+
 let spec asked (c : core) (l : logic) (w : work) (f : usize) (x : usize) (o : usize) : bool @opaque
 = exists (g in start c.oend o .. get c.oend o).
     get c.status g = 0 && get l.asks g <> 0 &&
-    refutes c.class l (start l.tend f) (get l.asks g - 1) (get l.term x) &&
+    (refutes c.class l (start l.tend f) (get l.asks g - 1) (get l.term x) ||
+     flag w.free g <> 0 && frees c.class l (start l.tend f) (get l.asks g - 1) (get l.term x)) &&
     covered l w (start l.tend f) (start l.xend f) (get l.facts g) (get l.before x)
 
 let spec repeated (c : core) (l : logic) (w : work) (f : usize) (x : usize) : bool @opaque
@@ -153,6 +166,8 @@ with covered
     invariant ok ==> (covered l w tb xb y z ==> covered l w tb xb last last')
     decreases int y + z + (if ok then 1 else 0)
   do
+    let y0 = y in
+    let z0 = z in
     let at = base + y - 1 in
     let b = row l.before at in
     let t = row l.term at in
@@ -166,10 +181,26 @@ with covered
       let b' = row l.before at' in
       if b' >= z then ok <- false
       else (
-        (if t = row l.term at' then y <- b else ());
-        z <- b'))
+        y <- (if t = row l.term at' then b else y);
+        z <- b'));
+    assert y <= y0 && z <= z0 && (ok = false && y = y0 && z = z0 || ok && int y + z < int y0 + z0)
   done;
   ok
+
+let does_free (class : [u8]) (l : logic) (tb : u32) (a : u32) (t : u32) : bool
+  ensures result = frees class l tb a t
+with frees
+= let base : usize = tb in
+  let v = base + a in
+  let n = base + nth_arg l v 1 in
+  if meaning class l.top v <> 18 || is_takes l v 2 = false || meaning class l.top n <> 19 || is_takes l n 1 = false then false
+  else (
+    let q = nth_arg l v 0 in
+    let z = base + nth_arg l n 0 in
+    let s = base + t in
+    if meaning class l.top z <> 20 || is_takes l z 2 = false then false
+    else if nth_arg l z 1 = t && meaning class l.top (base + q) = 21 then true
+    else meaning class l.top s = 20 && is_takes l s 2 && nth_arg l s 0 = q && nth_arg l s 1 = nth_arg l z 1)
 
 let is_asked (c : core) (l : logic) (w : work) (f : usize) (x : usize) (o : usize) : bool
   ensures result ==> asked c l w f x o
@@ -181,13 +212,14 @@ with asked
   for g in from_row c.oend o .. row c.oend o
     invariant ok ==> (exists (h in start c.oend o .. get c.oend o).
       get c.status h = 0 && get l.asks h <> 0 &&
-      refutes c.class l (start l.tend f) (get l.asks h - 1) (get l.term x) &&
+      (refutes c.class l (start l.tend f) (get l.asks h - 1) (get l.term x) ||
+       flag w.free h <> 0 && frees c.class l (start l.tend f) (get l.asks h - 1) (get l.term x)) &&
       covered l w (start l.tend f) (start l.xend f) (get l.facts h) (get l.before x))
   do
     if ok then ()
     else (
       let a = row l.asks g in
-      if row c.status g = 0 && a <> 0 && is_refuted c.class l tb (a - 1) t &&
+      if row c.status g = 0 && a <> 0 && (is_refuted c.class l tb (a - 1) t || (mark w.free g <> 0 && does_free c.class l tb (a - 1) t)) &&
          is_covered l w tb xb (row l.facts g) (row l.before x)
       then ok <- true else ())
   done;

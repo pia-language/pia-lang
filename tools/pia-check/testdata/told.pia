@@ -1,0 +1,15 @@
+(* A loop whose invariant calls a function of a specification, for
+   check_test.sh. The fact that the invariant is names what the call gives,
+   and the goals that prove it have the call itself. *)
+let rec spec mix (xs : [u8]) (n : usize) : u8
+  requires n <= len xs
+  decreases n
+= if n = 0 then 7 else mix xs (n - 1) ^ xs.[n - 1]
+
+let mixed (xs : [u8]) : u8
+  ensures result = mix xs (len xs)
+= let h : mutable u8 = 7 in
+  for i in 0 .. len xs
+    invariant h = mix xs i
+  do h <- h ^ xs.[i] done;
+  h

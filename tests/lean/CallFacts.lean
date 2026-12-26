@@ -39,7 +39,10 @@ the call's own terms put for the contract's constants. This file proves:
    holds in every goal if it holds at all.
 9. `loop_sound` (tools/pia-check/Loops.pia): what a loop's goals prove of the
    values it starts with, and of those an iteration leaves, holds at each
-   iteration, and `leave_sound`: of the values after the loop.
+   iteration, and `leave_sound`: of the values after the loop. `told_sound`:
+   so it does where the invariant has a name for what a call in it returned.
+   `needless_sound`: a goal that asks for something under a condition that
+   the facts give proves it without the condition.
    `exit_sound` (tools/pia-check/Exits.pia): what piac says of the loop's
    variable there can be met, whatever is true.
    `at_most_sound` (tools/pia-check/Ranges.pia): what the facts of a goal say
@@ -61,7 +64,8 @@ the call's own terms put for the contract's constants. This file proves:
    is given a term with a variable, and `left_needed`,
    `kept_needed` and `lead_needed` of an invariant that no goal proved after an
    iteration, that reads a constant whose changes the rule does not see, or
-   that was proved on entry on another path.
+   that was proved on entry on another path, and `unsaid_needed` of a constant
+   that a call gives a value and the loop is taken to.
 
 What it takes as given: that a contract's terms say what its source does, that
 the callee's goals prove them (`Meets`), that a loop starts with the values
@@ -948,6 +952,36 @@ theorem leave_sound (S : Sem U) {L K : Loop} (hL : L.Fits) (hK : K.Fits) {body b
       obtain ⟨hf, hxs⟩ := loop_sound S hL apart hb hx hn a ha hr hm
       exact (holds_image S _ hK.next _).1 (hl _ hf hxs hm.2)
 
+/-- `needless` (tools/pia-check/Elements.pia): a proved goal asks for `q` where
+`c` is so, and what the goal assumes gives `c`, such as that an element is in
+its type's range. So it holds without `c`. -/
+theorem needless_sound (S : Sem U) {facts : List Term} {p c q : Term}
+    (hq : ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a (on [p, c] q))
+    (hc : ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a c) :
+    ∀ a, (∀ f ∈ facts, Holds S a f) → Holds S a (on [p] q) := by
+  intro a ha
+  rw [holds_on]
+  intro hp
+  exact (holds_on S a q [p, c]).1 (hq a ha) (by simpa using ⟨by simpa using hp, hc a ha⟩)
+
+/-- `told`: the loop's goals say it of a term `says` with what a call's facts
+say a constant is in the place of the constant (`known`, each on a path that
+the invariant's goes on from), so `loop_sound` gives the invariant with that
+term in it. Then it holds with the constant, which the loop does not change. -/
+theorem told_sound (S : Sem U) {eq : Op} {plain : Op → Prop}
+    (same : ∀ g h e, S.yes (S.op eq [g, h] e) → g e = h e)
+    (here : ∀ f, plain f → ∀ gs hs e, gs.map (· e) = hs.map (· e) → S.op f gs e = S.op f hs e)
+    {x : Inv} {known : List Term} {q : Term} (h : Renamed eq plain known x.says q)
+    {m : Asg U} (hx : Holds S m x.fact)
+    (hk : ∀ t ∈ known, ∃ p, (Holds S m x.path → Holds S m p) ∧ Holds S m (on [p] t)) :
+    Holds S m (on [x.path] q) := by
+  rw [holds_on]
+  intro hp
+  have hp := hp x.path (by simp)
+  refine renamed_sound S same here m (fun t ht => ?_) h ((holds_on S m _ _).1 hx (by simpa using hp))
+  obtain ⟨p, hpp, hf⟩ := hk t ht
+  exact (holds_on S m _ _).1 hf (by simpa using hpp hp)
+
 /-! ### What is at most what -/
 
 /-- `on_way`: what the conditions `so`, which hold, and `no`, which do not,
@@ -1421,5 +1455,18 @@ theorem lead_needed : ∃ (L : Loop) (x : Inv), L.Fits ∧
   · intro m h
     simpa [Holds, Inv.fact, on, from_one, zero, put, puts, eval, evals, num] using h
   · simp [Holds, Inv.fact, on, from_one, zero, at_, eval, evals, num]
+
+/-- A constant that a call gives a value, taken for one that the loop changes:
+goals of other values say it is not 0, and the call makes it 0. -/
+theorem unsaid_needed : ∃ (L : Loop) (x : Inv) (k : Nat) (e : Term), L.Fits ∧ L.changes k ∧
+    (∀ a, Holds num a (put L.first x.says)) ∧ (∀ a, Holds num a (put L.next x.says)) ∧
+    ∃ m, m k = eval num m e (fun _ => default) ∧ ¬ Holds num m x.fact := by
+  refine ⟨from_one (.app .tru []), ⟨.app .tru [], some_ (.con 0), .app .tru []⟩, 0,
+    zero (.app .tru []), ?_, rfl, ?_, ?_, fun _ => 0, ?_, ?_⟩
+  · constructor <;> intro c <;> by_cases h : c = 0 <;> simp [from_one, h, Closed, Closeds]
+  · intro a; simp [Holds, from_one, some_, put, puts, eval, evals, num]
+  · intro a; simp [Holds, from_one, some_, put, puts, eval, evals, num]
+  · simp [zero, eval, evals, num]
+  · simp [Holds, Inv.fact, on, some_, eval, evals, num]
 
 end Pia.CallFacts

@@ -6,7 +6,8 @@
 # the contract, the path or the proof before it does not bear it out, as is
 # what a function in a specification means, where that and what it asks for
 # say so, under a quantifier too, a name that is given one value, what a goal proved, what a loop's
-# goals prove of each iteration, the ranges it keeps values in, what its
+# goals prove of each iteration, by the names it has for what a call in it
+# gives, the ranges it keeps values in, what its
 # variable is after it, what the
 # values stored in a buffer give, what the function's own contract asks for, by
 # the names its goals have for parts of it, and which of two numbers is the
@@ -25,6 +26,7 @@ division=${10}
 names=${11}
 nested=${12}
 sizes=${13}
+told=${14}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -600,6 +602,45 @@ renamed() {
 }
 renamed 7 6
 renamed 0 14
+
+# A loop's invariant that calls a function has a name for what the call gives,
+# and its goals have the call: not when the fact that says what the name is
+# says something else, as that it is itself. The goal on entry asks for the invariant where an
+# element is in its type's range: not when the contract does not say that any
+# is. And neither the invariant in the loop nor the range of what it is of
+# stands when a call says what that is.
+core=$tmp/told.core
+"$piac" --verify --no-lint --core-file="$core" "$told" >/dev/null ||
+  fail "piac, on told"
+expect 0 "$core" "6 more are a loop's invariant"
+fns=$(word 1)
+facts=$(word 6)
+term=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
+from=$((term + facts))
+axiom=$((from + facts))
+f=0
+while [ "$(word $((7 + fns + f + 1)))" = 0 ]; do f=$((f + 1)); done
+base=$(word $((7 + 5 * fns + f - 1)))
+x=$((base + 16))
+[ "$(word $((from + x)))" = 12 ] || fail "the 17th fact of mixed is not the invariant"
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+ends=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3) + 2 * $(word 4)))
+rows=$(word $((7 + 4 * fns + f - 1)))
+# second <term>: where the file has the second argument of a term of mixed.
+second() {
+  echo $((ends + $(word 4) + $(word $((ends + rows + $1 - 1))) + 1))
+}
+is=$(second "$(word "$(second "$(word $((term + x - 1)))")")")
+put "$tmp/bad.core" "$is" "$(word $((is - 1)))"
+expect 0 "$tmp/bad.core" "5 more are a loop's invariant"
+cp "$core" "$tmp/bad.core"
+put "$tmp/bad.core" $((from + x)) 10
+expect 0 "$tmp/bad.core" "4 more are a loop's invariant"
+f=$fns
+while f=$((f - 1)) && [ "$(word $((7 + fns + f)))" != 7 ]; do :; done
+cp "$core" "$tmp/bad.core"
+put "$tmp/bad.core" $((axiom + $(word $((7 + 5 * fns + f))) - 2)) "$(word $((axiom + base)))"
+expect 0 "$tmp/bad.core" "2 more are a loop's invariant"
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then
