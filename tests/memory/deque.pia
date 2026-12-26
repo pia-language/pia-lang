@@ -1,0 +1,75 @@
+(* The orders of Pia.Task.Deque (#986), a worker's ring of tasks: `head` counts
+   the tasks taken and `tail` those put. The owner writes a slot and then
+   `tail`, and whoever takes a task reads its slot and then moves `head` with
+   a compare-and-swap, which where it succeeds is the fetch_add here that
+   read the count it expected. Small cases of its protocol, each with few
+   threads: the claim for any number of them is the model checker's (#81).
+// RUN: not piac --verify %s | FileCheck %s
+*)
+
+(* Who sees a task counted sees it in its slot. *)
+litmus "deque_put_seen"
+  [ thread [ store "relaxed" "slot" 1; store "release" "tail" 1 ]
+  ; thread [ load "acquire" "tail" "r1"; load "acquire" "slot" "r2" ] ]
+  "forbidden" [ is "r1" 1; is "r2" 0 ]
+
+(* Without the release and the acquire it might not. *)
+litmus "deque_put_relaxed"
+  [ thread [ store "relaxed" "slot" 1; store "relaxed" "tail" 1 ]
+  ; thread [ load "relaxed" "tail" "r1"; load "relaxed" "slot" "r2" ] ]
+  "allowed" [ is "r1" 1; is "r2" 0 ]
+
+(* One task is not taken twice. *)
+litmus "deque_taken_once"
+  [ thread [ fetch_add "acq_rel" "head" 1 "r1" ]
+  ; thread [ fetch_add "acq_rel" "head" 1 "r2" ] ]
+  "forbidden" [ is "r1" 0; is "r2" 0 ]
+
+(* The owner uses a slot again once it saw its task taken. A taker that read
+   the new task there was too late to take the old one. *)
+litmus "deque_slot_reused"
+  [ thread [ load "acquire" "head" "r1"; store "relaxed" "slot" 2 ]
+  ; thread [ load "acquire" "slot" "r2"; fetch_add "acq_rel" "head" 1 "r3" ] ]
+  "forbidden" [ is "r1" 1; is "r2" 2; is "r3" 0 ]
+
+(* A taker that reads `tail` and then `head` finds no more between them than
+   the ring holds: it sees the taking that the owner saw before it put more. *)
+litmus "deque_counts_near"
+  [ thread [ fetch_add "acq_rel" "head" 1 "r0" ]
+  ; thread [ load "acquire" "head" "r1"; store "release" "tail" 2 ]
+  ; thread [ load "acquire" "tail" "r2"; load "acquire" "head" "r3" ] ]
+  "forbidden" [ is "r1" 1; is "r2" 2; is "r3" 0 ]
+
+(* The other way round, it may read an old `head` and then a new `tail`. *)
+litmus "deque_counts_far"
+  [ thread [ fetch_add "acq_rel" "head" 1 "r0" ]
+  ; thread [ load "acquire" "head" "r1"; store "release" "tail" 2 ]
+  ; thread [ load "acquire" "head" "r3"; load "acquire" "tail" "r2" ] ]
+  "allowed" [ is "r1" 1; is "r2" 2; is "r3" 0 ]
+
+(* Expected report, in order.
+// CHECK: deque.pia:11:1: proved: no RC11 execution of 'deque_put_seen' ends with the outcome [smt]
+// CHECK: deque.pia:11:1: proved: no x86-TSO execution of 'deque_put_seen' ends with the outcome [smt]
+// CHECK: deque.pia:11:1: proved: no Armv8 execution of 'deque_put_seen' ends with the outcome [smt]
+// CHECK: deque.pia:17:1: failed: no RC11 execution of 'deque_put_relaxed' ends with the outcome
+// CHECK-NEXT: counterexample:
+// CHECK: deque.pia:17:1: proved: no x86-TSO execution of 'deque_put_relaxed' ends with the outcome [smt]
+// CHECK: deque.pia:17:1: failed: no Armv8 execution of 'deque_put_relaxed' ends with the outcome
+// CHECK-NEXT: counterexample:
+// CHECK: deque.pia:23:1: proved: no RC11 execution of 'deque_taken_once' ends with the outcome [smt]
+// CHECK: deque.pia:23:1: proved: no x86-TSO execution of 'deque_taken_once' ends with the outcome [smt]
+// CHECK: deque.pia:23:1: proved: no Armv8 execution of 'deque_taken_once' ends with the outcome [smt]
+// CHECK: deque.pia:30:1: proved: no RC11 execution of 'deque_slot_reused' ends with the outcome [smt]
+// CHECK: deque.pia:30:1: proved: no x86-TSO execution of 'deque_slot_reused' ends with the outcome [smt]
+// CHECK: deque.pia:30:1: proved: no Armv8 execution of 'deque_slot_reused' ends with the outcome [smt]
+// CHECK: deque.pia:37:1: proved: no RC11 execution of 'deque_counts_near' ends with the outcome [smt]
+// CHECK: deque.pia:37:1: proved: no x86-TSO execution of 'deque_counts_near' ends with the outcome [smt]
+// CHECK: deque.pia:37:1: proved: no Armv8 execution of 'deque_counts_near' ends with the outcome [smt]
+// CHECK: deque.pia:44:1: failed: no RC11 execution of 'deque_counts_far' ends with the outcome
+// CHECK-NEXT: counterexample:
+// CHECK: deque.pia:44:1: failed: no x86-TSO execution of 'deque_counts_far' ends with the outcome
+// CHECK-NEXT: counterexample:
+// CHECK: deque.pia:44:1: failed: no Armv8 execution of 'deque_counts_far' ends with the outcome
+// CHECK-NEXT: counterexample:
+// CHECK: 13 proved, 5 failed, 0 skipped
+*)

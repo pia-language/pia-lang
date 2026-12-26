@@ -5,6 +5,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "Cancel.pia",
+    "Deque.pia",
     "Fibre.pia",
     "Queue.pia",
 ])
@@ -31,6 +32,15 @@ pia_library(
         "//lib/Pia/Mem:pool",
         ":queue",
     ],
+)
+
+# Pia.Task.Deque (#986, ADR 0119): a worker's queue of tasks that can go on,
+# which other workers steal from. tests/std/task.pia checks its goals,
+# task_deque_run.pia tries it on threads and tests/memory/deque.pia its orders.
+pia_library(
+    name = "deque",
+    src = "Deque.pia",
+    target_compatible_with = PIA_TARGETS,
 )
 
 # Pia.Task.Fibre (#986, ADR 0119): green threads, coroutines of Pia.Coro that

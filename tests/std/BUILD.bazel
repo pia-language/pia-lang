@@ -149,6 +149,7 @@ filegroup(
         "//lib/Pia:range",
         "//lib/Pia:scalar",
         "//lib/Pia:task",
+        "//lib/Pia/Task:deque",
         "//lib/Pia/Task:fibre",
         "//lib/Pia/Task:queue",
         "//lib/Pia:wrap",
@@ -3336,4 +3337,24 @@ filegroup(
     name = "coro_pattern_sources",
     srcs = glob(["Inputs/coro_patterns/*.pia"]),
     visibility = ["//tests/docs:__pkg__"],
+)
+
+# Inputs/task_deque_run.pia: a worker's deque, with threads that steal from it
+# (#986).
+pia_binary(
+    name = "task_deque_run",
+    src = "Inputs/task_deque_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Sys:thread",
+        "//lib/Pia/Task:deque",
+    ],
+)
+
+sh_test(
+    name = "task_deque_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_deque_run)"],
+    data = [":task_deque_run"],
+    target_compatible_with = PIA_TARGETS,
 )

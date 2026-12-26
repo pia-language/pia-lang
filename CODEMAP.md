@@ -91,7 +91,7 @@ Each area has its own map with its own "to change X" table, so read only the one
 | `tests/modules` | interfaces and imports across files | inputs in `tests/modules/Inputs` |
 | `tests/cert` | the certificate format and link check, and advisories (`advisory_test`: the file format, version order, matching, with a fake engine), on certificates made in memory (gtest) | old formats, other ABI versions and engine lists, which piac cannot be made to write |
 | `tests/embed` | raw binary embedding via `@embed` (ADR 0070): verification, diagnostics, LLVM IR and native execution | inputs in `tests/embed/Inputs` |
-| `tests/memory` | the litmus battery for `Pia.Memory`, one file per family (MP, SB, LB, coherence, rmw, races, multi) | `theory.pia` proves the theory's model; `hardware/` runs the battery as code: `battery.py` makes Pia threads and a C table from the tests, `litmus_test.c` runs them on the machine |
+| `tests/memory` | the litmus battery for `Pia.Memory`, one file per family (MP, SB, LB, coherence, rmw, races, multi), and `deque.pia`, the orders of `Pia.Task.Deque` | `theory.pia` proves the theory's model; `hardware/` runs the battery as code: `battery.py` makes Pia threads and a C table from the tests, `litmus_test.c` runs them on the machine |
 | `tests/target` | `src/irgen/Target.pia`'s model against what the machine reports: `target.pia` exports the values, `target_test.c` asks the machine | runs every time, never cached |
 | `tests/std` | the `lib/` modules | build the `.piai` files first in local runs |
 | `tests/lint` | lint text and fixes | |
