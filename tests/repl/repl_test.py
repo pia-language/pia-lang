@@ -673,6 +673,50 @@ class LiveTest(unittest.TestCase):
         self.assertTrue(r["ok"], r)
 
 
+# `spread` in cells (#2019).
+class SpreadTest(unittest.TestCase):
+    def setUp(self):
+        self.repl = Repl()
+        self.fill("i")
+        for code in ("let once () : u32 = let xs : mutable [u32; 64] = zeros "
+                     "in (fill xs; xs.[9])",
+                     "let rec spin (n : u32) : u32 decreases n = if n = 0 "
+                     "then once () else (let _ = once () in spin (n - 1))"):
+            r = self.repl.run(code)
+            self.assertTrue(r["ok"], r)
+
+    def tearDown(self):
+        if not self.repl.proc.stdin.closed:
+            self.repl.close()
+
+    def fill(self, i, redef=""):
+        r = self.repl.run(f"{redef}let fill (dst : out mutable [u32]) : unit "
+                          f"= spread {i} in 0 .. len dst do dst.[{i}] <- 7 done")
+        self.assertTrue(r["ok"], r)
+
+    def once(self):
+        r = self.repl.run("once ()")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["events"][-1]["value"], "7")
+
+    def test_runs(self):
+        self.once()
+
+    # The code a spread's workers ran is freed right after.
+    def test_redefined(self):
+        for k in range(10):
+            self.fill("ij"[k % 2], ":redef ")
+            self.once()
+
+    # Quitting ends a task that is still spreading.
+    def test_quit_while_a_task_spreads(self):
+        r = self.repl.run(":spawn spin 4000000000")
+        self.assertTrue(r["ok"], r)
+        self.once()
+        self.repl.close()
+        self.assertEqual(self.repl.proc.returncode, 0)
+
+
 COUNT = ("let count : mutable u8\n"
          "  invariant count <= 100\n"
          "= 0")

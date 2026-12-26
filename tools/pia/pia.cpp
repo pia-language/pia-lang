@@ -177,11 +177,7 @@ void readTerminal(Repl &repl) {
   }
 }
 
-} // namespace
-
-// What tools/pia/main.c calls. libpia exports names that start with pia_.
-// NOLINTNEXTLINE(readability-identifier-naming)
-extern "C" int pia_tool_main(int argc, char **argv) {
+int tool(int argc, char **argv) {
   if (argc < 2)
     return usage();
   std::string command = argv[1];
@@ -256,4 +252,18 @@ extern "C" int pia_tool_main(int argc, char **argv) {
   } else
     readPipe(repl);
   return repl.failed ? 1 : 0;
+}
+
+} // namespace
+
+// What tools/pia/main.c calls. libpia exports names that start with pia_.
+// NOLINTNEXTLINE(readability-identifier-naming)
+extern "C" int pia_tool_main(int argc, char **argv) {
+  int code = tool(argc, argv);
+  if (Session::leftTasks()) {
+    std::cout.flush();
+    std::fflush(nullptr);
+    std::_Exit(code);
+  }
+  return code;
 }

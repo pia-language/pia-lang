@@ -98,7 +98,7 @@ A fork of a session with fifty small definitions takes 1 ms and, with a first de
 
 ## Threads
 
-A cell is proved on the thread that submits it, and the library starts no thread of its own. It brings a stack for that work, so the host's thread may have a small one. Sessions share nothing, so a program may use many at once, each on one thread at a time. `pia_options_set_threads` gives a session's cells more solver threads, which the library then starts.
+A cell is proved on the thread that submits it, and the library starts no thread of its own. It brings a stack for that work, so the host's thread may have a small one. Sessions share nothing, so a program may use many at once, each on one thread at a time. `pia_options_set_threads` gives a session's cells more solver threads, which the library then starts. A session's code that runs a `spread` is the other exception: it uses one pool of worker threads, one per core, which the first `spread` starts and all sessions share, as in a compiled program.
 
 ## Limits
 

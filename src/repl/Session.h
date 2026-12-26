@@ -165,6 +165,10 @@ class Session {
 public:
   explicit Session(Options options = {});
   ~Session();
+  // Whether a session ended while a task of it ran. The task runs on until
+  // the process ends, which must then be without static destructors: a
+  // `spread` in it uses the async runtime's threads.
+  static bool leftTasks();
   Session(const Session &) = delete;
   Session &operator=(const Session &) = delete;
 

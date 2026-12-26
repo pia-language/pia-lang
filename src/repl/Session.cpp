@@ -991,6 +991,9 @@ void keepCostliest(ProofStats &s) {
 
 } // namespace
 
+// Whether a session ended while a task of it ran.
+static std::atomic<bool> tasksLeft{false};
+
 struct Session::Impl {
   Options options;
   mlir::MLIRContext ctx;
@@ -1115,19 +1118,11 @@ struct Session::Impl {
     (void)targets;
   }
 
+  // No task is running (~Session).
   ~Impl() {
-    // A task still running keeps its engine: the process is ending, and
-    // its code must not be freed under it.
-    for (auto &t : tasks) {
-      if (t->done.load(std::memory_order_acquire)) {
-        if (t->thread.joinable())
-          t->thread.join();
-      } else {
-        t->thread.detach();
-        (void)modules.release(); // nor the modules' state
-        new std::shared_ptr<mlir::ExecutionEngine>(t->engine);
-      }
-    }
+    for (auto &t : tasks)
+      if (t->thread.joinable())
+        t->thread.join();
   }
 
   // ---- one attempt at the environment plus a cell ----------------------
@@ -3616,7 +3611,17 @@ struct Session::Impl {
 Session::Session(Options options)
     : impl_(std::make_unique<Impl>(std::move(options))) {}
 
-Session::~Session() = default;
+Session::~Session() {
+  // A task that still runs uses the code, states and counters of every
+  // definition it can reach, and the modules' state: the process is ending,
+  // and they must last as long as it does.
+  if (impl_->anyTaskRunning()) {
+    tasksLeft = true;
+    (void)impl_.release();
+  }
+}
+
+bool Session::leftTasks() { return tasksLeft; }
 
 CellResult Session::execute(std::string_view cell) {
   return run([&](unsigned n) {

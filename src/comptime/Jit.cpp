@@ -5,6 +5,7 @@
 
 #include "codegen/Codegen.h"
 #include "codegen/StackCheck.h"
+#include "comptime/SpreadRuntime.h"
 #include "support/Cat.h"
 #include "version/Version.h"
 #include "llvm/Config/llvm-config.h"
@@ -77,6 +78,7 @@ hostEngine(mlir::ModuleOp module, std::vector<syntax::EmbeddedBlob> embeds,
     error = cat("JIT: ", (translateError.empty() ? why : translateError));
     return nullptr;
   }
+  (*created)->registerSymbols(spreadRuntime);
   return std::move(*created);
 }
 
@@ -147,7 +149,11 @@ llvm::Expected<std::unique_ptr<llvm::orc::LLJIT>> objectLinker() {
       (*jit)->getDataLayout().getGlobalPrefix());
   if (!process)
     return process.takeError();
-  (*jit)->getMainJITDylib().addGenerator(std::move(*process));
+  llvm::orc::JITDylib &main = (*jit)->getMainJITDylib();
+  main.addGenerator(std::move(*process));
+  if (llvm::Error e = main.define(llvm::orc::absoluteSymbols(spreadRuntime(
+          {(*jit)->getExecutionSession(), (*jit)->getDataLayout()}))))
+    return std::move(e);
   return std::move(*jit);
 }
 

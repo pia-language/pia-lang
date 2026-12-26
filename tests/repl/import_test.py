@@ -151,6 +151,27 @@ let first (t : type) (xs : [t]) : usize ensures result <= len xs
         self.assertEqual(goals[2], goals[0])
         self.assertEqual(goals[4], goals[0])
 
+    # A module that spreads: its object calls the async runtime (#2019).
+    def test_spread(self):
+        source = os.path.join(self.dir, "fill.pia")
+        with open(source, "w") as f:
+            f.write("""module Demo.Fill : Fills
+
+interface Fills = sig
+  let last_of : (v : u32) -> u32
+end
+
+let fill (dst : out mutable [u32]) (v : u32) : unit
+= spread i in 0 .. len dst do dst.[i] <- v done
+
+let last_of (v : u32) : u32
+= let xs : mutable [u32; 64] = zeros in (fill xs v; xs.[63])
+""")
+        obj = compile_module(self.dir, source)
+        r, _ = session(["import Demo.Fill.Fills", "Demo.Fill.last_of 9"],
+                       *self.flags(), "--module=" + obj)
+        self.assertEqual(value(r[1]), "9")
+
     # What a session cannot link, it does not import.
     def test_refused(self):
         cell = ["import Image.Pixels.Ops"]

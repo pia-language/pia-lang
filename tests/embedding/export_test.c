@@ -315,6 +315,47 @@ static void test_long_call(void) {
   pia_session_free(s);
 }
 
+/* Exports that `spread`, called from two threads while the session changes
+   and frees the code they ran before. */
+static void *spread_calls(void *fill) {
+  uint8_t bytes[64];
+  for (int i = 0; i < 2000; ++i) {
+    memset(bytes, 0, sizeof bytes);
+    ((fill_fn)fill)(bytes, sizeof bytes, 5);
+    for (size_t k = 0; k < sizeof bytes; ++k)
+      CHECK(bytes[k] == 5);
+  }
+  return NULL;
+}
+
+static void test_spread(void) {
+  pia_session *s = pia_session_new(NULL);
+  cell(s,
+       "let fill (dst : out mutable [u8]) (v : u8) : unit\n"
+       "= spread i in 0 .. len dst do dst.[i] <- v done",
+       PIA_INSTALLED, NULL);
+  void *fill =
+      (void *)exported(s, "let fill (dst : out mutable [u8]) (v : u8) : unit",
+                       PIA_INSTALLED, "exported fill");
+  if (!fill) {
+    pia_session_free(s);
+    return;
+  }
+  pthread_t threads[2];
+  for (int i = 0; i < 2; ++i)
+    CHECK(pthread_create(&threads[i], NULL, spread_calls, fill) == 0);
+  for (int i = 0; i < 6; ++i)
+    cell(s,
+         i % 2 ? "redef let fill (dst : out mutable [u8]) (v : u8) : unit\n"
+                 "= spread i in 0 .. len dst do dst.[i] <- v done"
+               : "redef let fill (dst : out mutable [u8]) (v : u8) : unit\n"
+                 "= spread k in 0 .. len dst do dst.[k] <- v + 0 done",
+         PIA_INSTALLED, NULL);
+  for (int i = 0; i < 2; ++i)
+    pthread_join(threads[i], NULL);
+  pia_session_free(s);
+}
+
 int main(void) {
   test_contract();
   test_meaning();
@@ -322,6 +363,7 @@ int main(void) {
   test_calls_while_it_changes();
   test_state();
   test_long_call();
+  test_spread();
   CHECK(pia_export(NULL, "", 0, NULL, NULL) == PIA_INVALID);
   if (failures == 0)
     puts("ok");
