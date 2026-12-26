@@ -1,0 +1,252 @@
+(* Pia.Io.Timers: what is due when (#79), the earliest first. A binary heap in
+   the first entries of a slice that the caller keeps: no entry is due before
+   its parent, the entry at (k - 1) / 2.
+
+   An entry is a line of waiting tasks, which only `Pia.Task.Queue` reads. *)
+module Pia.Io.Timers : Timing
+
+import Pia.Task.Queue.Queues { line }
+
+interface Timing = sig
+  (** Who is to be woken, and when: `who`, and where `gate` is not 0 those who wait at the socket whose gate is there. *)
+  let timer = type { due : u64; who : line; gate : u64 }
+  (** The parent of entry `k`. *)
+  let spec up : (k : usize) -> usize
+  (** Whether the first `n` make a heap: none is due before its parent. *)
+  let spec heaped : (xs : [timer]) -> (n : usize) -> bool
+  (** An empty one is a heap. *)
+  let lemma none : (xs : [timer]) -> unit
+    ensures heaped xs 0
+  (** So is a copy. *)
+  let lemma kept : (xs : [timer]) -> (ys : [timer]) -> (n : usize) -> unit
+    requires n <= len xs && n <= len ys && heaped xs n
+    requires forall (k in 0 .. n). ys.[k] = xs.[k]
+    ensures heaped ys n
+  (** Adds `x` to the first `n`. *)
+  let set_timer : (xs : inout mutable [timer]) -> (n : usize) -> (x : timer) -> unit
+    requires n < len xs && heaped xs n
+    ensures heaped xs (n + 1)
+  (** The one due first, which no other is due before. *)
+  let soonest : (xs : [timer]) -> (n : usize) -> timer
+    requires 0 < n && n <= len xs && heaped xs n
+    ensures forall (k in 0 .. n). result.due <= xs.[k].due
+  (** Takes that one out, which leaves one fewer. *)
+  let drop_soonest : (xs : inout mutable [timer]) -> (n : usize) -> unit
+    requires 0 < n && n <= len xs && heaped xs n
+    ensures heaped xs (n - 1)
+end
+
+let timer = type { due : u64; who : line; gate : u64 }
+
+(* The parent of `k`. What its arithmetic is good for is said one entry at a
+   time, in `up_child`, so that no goal has it under a `forall`. *)
+let spec up (k : usize) : usize @opaque
+  requires k > 0
+= (k - 1) / 2
+let lemma up_is (k : usize) : unit
+  requires k > 0
+  ensures up k = (k - 1) / 2 && up k < k
+with up
+= ()
+let lemma up_child (k : usize) (i : usize) : unit
+  requires k > 0 && up k = i
+  ensures k - 1 = 2 * i || k - 2 = 2 * i
+with up
+= ()
+
+(* No entry among the first `n` is due before its parent. *)
+let spec heaped (xs : [timer]) (n : usize) : bool @opaque
+  requires n <= len xs
+= forall (k in 1 .. n). up k < k && xs.[up k].due <= xs.[k].due
+
+(* The same but for the entry at `h`, which may be due before its parent. *)
+let spec rising (xs : [timer]) (n : usize) (h : usize) : bool @opaque
+  requires n <= len xs
+= forall (k in 1 .. n). up k < k && (k = h || xs.[up k].due <= xs.[k].due)
+    && (up k = h && h > 0 ==> xs.[up h].due <= xs.[k].due)
+
+(* The same but for the children of `h`, which may be due before it. *)
+let spec sinking (xs : [timer]) (n : usize) (h : usize) : bool @opaque
+  requires n <= len xs
+= forall (k in 1 .. n). up k < k && (up k = h || xs.[up k].due <= xs.[k].due)
+    && (up k = h && h > 0 ==> xs.[up h].due <= xs.[k].due)
+
+(* `ys` is `xs` with the entries at `i` and `j` changed over. *)
+let spec swapped (xs : [timer]) (ys : [timer]) (n : usize) (i : usize) (j : usize) : bool
+  requires n <= len xs && n <= len ys && i < n && j < n
+= ys.[i] = xs.[j] && ys.[j] = xs.[i] && (forall (k in 0 .. n). k = i || k = j || ys.[k] = xs.[k])
+
+(* An entry added at the end, and one put in the place of the first. *)
+let lemma added (xs : [timer]) (ys : [timer]) (n : usize) : unit
+  requires n <= len xs && n < len ys && heaped xs n
+  requires forall (k in 0 .. n). ys.[k] = xs.[k]
+  ensures rising ys (n + 1) n
+with heaped, rising
+= if n > 0 then up_is n
+let lemma kept (xs : [timer]) (ys : [timer]) (n : usize) : unit
+  requires n <= len xs && n <= len ys && heaped xs n
+  requires forall (k in 0 .. n). ys.[k] = xs.[k]
+  ensures heaped ys n
+with heaped
+= ()
+let lemma none (xs : [timer]) : unit
+  ensures heaped xs 0
+with heaped
+= ()
+let lemma replaced (xs : [timer]) (ys : [timer]) (n : usize) : unit
+  requires n < len xs && n <= len ys && heaped xs (n + 1)
+  requires forall (k in 1 .. n). ys.[k] = xs.[k]
+  ensures sinking ys n 0
+with heaped, sinking
+= ()
+
+let lemma rise (xs : [timer]) (ys : [timer]) (n : usize) (i : usize) : unit
+  requires n <= len xs && n <= len ys && 0 < i && i < n && up i < i
+  requires rising xs n i && swapped xs ys n i (up i) && xs.[i].due < xs.[up i].due
+  ensures rising ys n (up i)
+with rising
+= ()
+let lemma risen (xs : [timer]) (n : usize) (i : usize) : unit
+  requires n <= len xs && i < n && rising xs n i
+  requires i = 0 || up i < i && xs.[up i].due <= xs.[i].due
+  ensures heaped xs n
+with rising, heaped
+= ()
+
+(* `c` is the child of `i` that is due first. *)
+let spec sooner (xs : [timer]) (n : usize) (i : usize) (c : usize) : bool
+  requires n <= len xs && c < n && i < n
+= c > 0 && up c = i && (forall (k in 1 .. n). up k = i ==> xs.[c].due <= xs.[k].due)
+let lemma pair (xs : [timer]) (n : usize) (i : usize) (c : usize) (l : usize) (m : usize) : unit
+  requires n <= len xs && c < n && 0 < m && m <= n && l < n && l = 2 * i + 1
+  requires xs.[c].due <= xs.[l].due
+  requires l + 1 < n ==> xs.[c].due <= xs.[l + 1].due
+  ensures forall (k in 1 .. m). up k = i ==> xs.[c].due <= xs.[k].due
+  decreases m
+= if m > 1 then
+    (let k = m - 1 in
+     (if up k = i then
+       (up_child k i;
+        if k = l then assert xs.[k].due = xs.[l].due
+        else assert k = l + 1));
+     assert up k = i ==> xs.[c].due <= xs.[k].due;
+     pair xs n i c l k)
+let lemma barren (n : usize) (i : usize) (m : usize) : unit
+  requires 0 < m && m <= n && i < n && 2 * i + 1 >= n
+  ensures forall (k in 1 .. m). up k <> i
+  decreases m
+= if m > 1 then
+    (barren n i (m - 1);
+     if up (m - 1) = i then up_child (m - 1) i)
+let lemma sink (xs : [timer]) (ys : [timer]) (n : usize) (i : usize) (c : usize) : unit
+  requires n <= len xs && n <= len ys && i < c && c < n
+  requires sinking xs n i && sooner xs n i c && swapped xs ys n i c && xs.[c].due < xs.[i].due
+  ensures sinking ys n c
+with sinking
+= ()
+let lemma sunk (xs : [timer]) (n : usize) (i : usize) (c : usize) : unit
+  requires n <= len xs && i < c && c < n
+  requires sinking xs n i && sooner xs n i c && xs.[i].due <= xs.[c].due
+  ensures heaped xs n
+with sinking, heaped
+= ()
+let lemma leaf (xs : [timer]) (n : usize) (i : usize) : unit
+  requires n <= len xs && (i < n ==> 2 * i + 1 >= n) && (n > 0 ==> i < n) && sinking xs n i
+  ensures heaped xs n
+with sinking, heaped
+= if n > 0 then barren n i n
+
+(* None is due before the first of a heap: its parent is not, so by induction
+   neither is the last one. *)
+let lemma from_first (xs : [timer]) (n : usize) : unit
+  requires n <= len xs && heaped xs n
+  ensures forall (k in 0 .. n). xs.[0].due <= xs.[k].due
+  decreases n
+with heaped
+= if n > 1 then from_first xs (n - 1)
+
+(* Changes two entries over. *)
+let change (xs : inout mutable [timer]) (n : usize) (i : usize) (j : usize) : unit
+  requires n <= len xs && i < n && j < n && i <> j
+  ensures swapped (old xs) xs n i j
+= let a = xs.[i] in
+  xs.[i] <- xs.[j];
+  xs.[j] <- a
+
+let lift (xs : inout mutable [timer]) (n : usize) (i : usize) (p : usize) : unit
+  requires n <= len xs && 0 < i && i < n && p < i && p = up i
+  requires rising xs n i && xs.[i].due < xs.[p].due
+  ensures rising xs n p
+= change xs n i p;
+  rise (old xs) xs n i
+
+let lower (xs : inout mutable [timer]) (n : usize) (i : usize) (c : usize) : unit
+  requires n <= len xs && i < c && c < n
+  requires sinking xs n i && sooner xs n i c && xs.[c].due < xs.[i].due
+  ensures sinking xs n c
+= change xs n i c;
+  sink (old xs) xs n i c
+
+let append (xs : inout mutable [timer]) (n : usize) (x : timer) : unit
+  requires n < len xs && heaped xs n
+  ensures rising xs (n + 1) n
+= xs.[n] <- x;
+  added (old xs) xs n
+
+let set_timer (xs : inout mutable [timer]) (n : usize) (x : timer) : unit
+= append xs n x;
+  let i : mutable usize = n in
+  let on : mutable bool = true in
+  while on && i > 0
+    invariant i <= n && (on ==> rising xs (n + 1) i)
+    invariant on = false ==> heaped xs (n + 1)
+    decreases (if on then i + 1 else 0)
+  do
+    up_is i;
+    let p = (i - 1) / 2 in
+    if xs.[p].due <= xs.[i].due then (risen xs (n + 1) i; on <- false)
+    else
+      (lift xs (n + 1) i p;
+       i <- p)
+  done;
+  if on then risen xs (n + 1) i
+
+let soonest (xs : [timer]) (n : usize) : timer
+= from_first xs n;
+  xs.[0]
+
+(* The last entry takes the place of the first. *)
+let refill (xs : inout mutable [timer]) (n : usize) : unit
+  requires 0 < n && n <= len xs && heaped xs n
+  ensures sinking xs (n - 1) 0
+= xs.[0] <- xs.[n - 1];
+  replaced (old xs) xs (n - 1)
+
+(* The child of `i` that is due first. *)
+let next (xs : [timer]) (n : usize) (i : usize) : usize
+  requires n <= len xs && i < n / 2
+  ensures i < result && result < n && sooner xs n i result
+= let l = 2 * i + 1 in
+  let r = l + 1 in
+  let c = if r < n && xs.[r].due < xs.[l].due then r else l in
+  pair xs n i c l n;
+  up_is c;
+  c
+
+let drop_soonest (xs : inout mutable [timer]) (n : usize) : unit
+= refill xs n;
+  let m = n - 1 in
+  let i : mutable usize = 0 in
+  let on : mutable bool = true in
+  while on && i < m / 2
+    invariant i <= m && (m > 0 ==> i < m) && (on ==> sinking xs m i)
+    invariant on = false ==> heaped xs m
+    decreases (if on then m - i else 0)
+  do
+    let c = next xs m i in
+    if xs.[i].due <= xs.[c].due then (sunk xs m i c; on <- false)
+    else
+      (lower xs m i c;
+       i <- c)
+  done;
+  if on then leaf xs m i

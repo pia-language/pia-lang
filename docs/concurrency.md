@@ -350,6 +350,8 @@ Structure buys two things for proofs:
 - **Tasks may borrow from their parent.** Both tasks above borrow `xs`, because the scope cannot end while they run. Without structure, everything a task touches would have to be `moved` or reference-counted.
 - **Arenas and regions nest.** An arena region ([stdlib.md](stdlib.md#7-linear-resources-and-memory)) that encloses a scope encloses all its tasks, so a coroutine may hold arena borrows across suspension points.
 
+**As built**, there are two ways. `spawn` gives a `@linear` handle for one task, whose `join` gives its result with its contract ([library](library.md#tasks-beside-each-other)), and [`Pia.Task.Scope`](library.md#any-number-of-tasks) is one `@linear` handle for any number of tasks that return nothing: `start s (g a)` and `wait (close s)`. Neither takes a closure as the sketch above does, since the loan of what a task borrows lasts as long as the handle.
+
 Detached ("fire and forget") tasks are not in the first version. A long-lived service is a scope at the top of `main`. If they are added later, a detached task must own everything it touches (`moved`, no borrows) and is a `Sendable` value (section 3).
 
 **Cancellation** is cooperative and explicit in the first version: tasks borrow a token, `Pia.Task.Cancel.token`, and operations that take one return `Err Cancelled` once it is cancelled ([built](library.md#cancelling-a-task)). Implicit cancellation at every `wait` interacts with `@linear` resources (a cancelled task must still consume its file descriptors), so it waits for experience with the explicit form.
@@ -380,7 +382,7 @@ The scheduler lives in `Pia.Task`, written in Pia over the core ([ADR 0023](adr/
 - **Workers**: one OS thread per performance core (`sysctlbyname`), from `Pia.Sys.Thread`.
 - **Queues**: a work-stealing deque per worker, a ring that its owner puts tasks in at the back and any worker takes from at the front, written in Pia over `atomic<T>` ([`Pia.Task.Deque`](library.md#the-system-and-the-gpu), built) and to be proved for any number of workers by the model checker (section 4). Tasks from outside the workers, and those that a deque has no room for, go to one queue that all share ([`Pia.Task.Shared`](library.md#the-system-and-the-gpu), built).
 - **Idle workers** sleep, and a new task wakes one of them, unless a worker hunts for tasks already ([`Pia.Task.Idle`](library.md#the-system-and-the-gpu), built). A worker that finds a task while others sleep wakes the next one if there are more.
-- **I/O**: `Pia.Io` wraps `kqueue`/`kevent` on macOS (epoll or io_uring on a later Linux port). A task that waits on a descriptor parks until `kevent` reports it ready.
+- **I/O**: `Pia.Io` wraps `kqueue`/`kevent` on macOS (epoll or io_uring on a later Linux port). A task that waits on a descriptor parks until `kevent` reports it ready. **As built** so far (#79): the loop over both epoll and kqueue, its timers and [`sleep`](library.md#tasks-that-sleep), and [streams](library.md#streams) over TCP.
 - **Timers**: a timer wheel driven by the same `kevent` call.
 - **Stacks**: a task's stack is sized by its proved `stack` bound and lent by the stack allocator, from the default heap unless the scope is given another. Allocators are explicit `@linear` values ([stdlib.md](stdlib.md#7-linear-resources-and-memory)).
 - **Migration**: a task moves between workers only at a suspension, and only if everything live across it is `Sendable`; `spawn_local` keeps one on its worker. The deques' release and acquire order everything on a moved stack.

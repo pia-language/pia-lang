@@ -10,7 +10,9 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "Fs.pia",
+    "Net.pia",
     "Pages.pia",
+    "Poll.pia",
     "Posix.pia",
     "Process.pia",
     "Thread.pia",
@@ -57,6 +59,30 @@ pia_library(
     deps = [
         ":posix",
         "//lib/Pia/Mem:alloc",
+    ],
+)
+
+# Pia.Sys.Net (#79): sockets that never block, which Pia.Io's streams are made
+# of. tests/std/net.pia proves it for each target.
+pia_library(
+    name = "net",
+    src = "Net.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":fs",
+        ":posix",
+    ],
+)
+
+# Which descriptors are ready, over epoll and kqueue (#79):
+# tests/std/poll.pia proves it for both targets.
+pia_library(
+    name = "poll",
+    src = "Poll.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":fs",
+        ":posix",
     ],
 )
 

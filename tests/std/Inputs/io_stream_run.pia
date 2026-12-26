@@ -1,0 +1,236 @@
+(* Streams (#79). Exits 0 when a server that sends back what it is sent, over
+   TCP on this machine, gives each of ten clients, all at once, its own
+   megabyte back; a pair of streams carries bytes and then says that no more
+   come; a write to a stream whose other end has closed fails; and so does a
+   connection to a port where nothing listens. *)
+module Streams
+
+import Pia.Io.Ios { io, stream, listener, open_io, close_io, pair, listen, address_of, accept, connect, read, write_all, finish }
+import Pia.Mem.Heap.Heaps { global, share, take, give }
+import Pia.Sync.Locks { mutex, mutex_of, lock, into_inner }
+import Pia.Sys.Net.Net { host, address }
+import Pia.Task.Tasks { run, spawn, join, pause }
+import Pia.Task.Scope.Scopes { scope, make, start }
+
+(* What comes in goes back out, until the other side ends its writes. *)
+let echo (c : borrowed stream) (buf : out mutable [u8]) : unit @suspends
+  requires len buf > 0
+= let on : mutable bool = true in
+  let left : mutable u32 = 4'000'000'000 in
+  while on && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    match wait (read c buf) with
+    | Err _ -> on <- false
+    | Ok n ->
+      if n = 0 then on <- false
+      else
+        (match wait (write_all c buf.[0 .. n]) with
+         | Ok -> ()
+         | Err _ -> on <- false)
+  done
+
+let serve_one (c : moved stream) : unit @suspends
+= (match share<u8> with
+   | Err _ -> ()
+   | Ok h ->
+     let g : mutable global u8 = h in
+     (match take g 4096 with
+      | Err _ -> ()
+      | Ok b ->
+        let room : mutable = b in
+        wait (echo c room.slot);
+        give g room);
+     Pia.Mem.Heap.close g);
+  Pia.Io.close c
+
+(* The byte at `k` of what client `id` sends. *)
+let mark (id : u32) (k : u32) : u8 @overflow(wrap)
+= (id * 31 + k + (k >> 8)) & 0xFF
+
+let chunks : u32 = 256
+
+let fill (buf : out mutable [u8]) (id : u32) (from : u32) : unit
+  ensures len buf = old (len buf)
+= for i in 0 .. len buf invariant len buf = old (len buf) do
+    (let k : u32 = i & 0xFFFF in buf.[i] <- mark id (from +| k))
+  done
+
+(* Whether these are the bytes of client `id` from `from` on. *)
+let same (buf : [u8]) (id : u32) (from : u32) : bool
+= let ok : mutable bool = true in
+  for i in 0 .. len buf do
+    (let k : u32 = i & 0xFFFF in if buf.[i] <> mark id (from +| k) then ok <- false)
+  done;
+  ok
+
+(* A client's bytes, a megabyte, and then the end of its writes. *)
+let say (c : borrowed stream) (id : u32) : unit @suspends
+= match share<u8> with
+  | Err _ -> ()
+  | Ok h ->
+    let g : mutable global u8 = h in
+    (match take g 4096 with
+     | Err _ -> ()
+     | Ok b ->
+       let room : mutable = b in
+       for k in 0 .. chunks do
+         fill room.slot id (k * 4096);
+         match wait (write_all c room.slot) with
+         | Ok -> ()
+         | Err _ -> ()
+       done;
+       give g room);
+    Pia.Mem.Heap.close g;
+    match finish c with | Ok -> () | Err _ -> ()
+
+(* How many of client `id`'s bytes came back as they were sent. *)
+let hear (c : borrowed stream) (id : u32) (buf : out mutable [u8]) : u32 @suspends
+  requires len buf > 0
+= let at : mutable u32 = 0 in
+  let on : mutable bool = true in
+  let left : mutable u32 = 4'000'000'000 in
+  while on && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    match wait (read c buf) with
+    | Err _ -> on <- false
+    | Ok n ->
+      if n = 0 || same buf.[0 .. n] id at = false then on <- false
+      else (let m : u32 = n & 0xFFFF in at <- at +| m)
+  done;
+  at
+
+let tally = type { good : u32 }
+
+let client (l : borrowed io) (at : address) (id : u32) (m : borrowed mutex tally) : unit @suspends
+= match wait (connect l at) with
+  | Err _ -> ()
+  | Ok c ->
+    let heard : mutable u32 = 0 in
+    (match share<u8> with
+     | Err _ -> ()
+     | Ok h ->
+       let g : mutable global u8 = h in
+       (match take g 4096 with
+        | Err _ -> ()
+        | Ok b ->
+          let room : mutable = b in
+          (match spawn (say c id) with
+           | Err f -> run f
+           | Ok t ->
+             heard <- wait (hear c id room.slot);
+             wait (join t));
+          give g room);
+       Pia.Mem.Heap.close g);
+    Pia.Io.close c;
+    let whole = heard = 4096 * chunks in
+    wait (lock m (let [whole] (t : inout mutable tally) : unit =>
+      if whole then t.good <- t.good +| 1))
+
+let serve (l : borrowed io) (k : borrowed listener) (n : u32) : unit @suspends
+= match make with
+  | Err _ -> ()
+  | Ok fresh ->
+    let s : mutable scope = fresh in
+    for i in 0 .. n do
+      match wait (accept l k) with
+      | Err _ -> ()
+      | Ok c ->
+        match start s (serve_one c) with
+        | Ok -> ()
+        | Err f -> run f
+    done;
+    wait (Pia.Task.Scope.close s)
+
+let all (l : borrowed io) (k : borrowed listener) (at : address) : i32 @suspends
+= match mutex_of { good = 0 } with
+  | Err _ -> 2
+  | Ok m ->
+    (match spawn (serve l k 10) with
+     | Err f -> run f
+     | Ok t ->
+       (match make with
+        | Err _ -> ()
+        | Ok fresh ->
+          let s : mutable scope = fresh in
+          for i in 0 .. 10 do
+            match start s (client l at i m) with
+            | Ok -> ()
+            | Err f -> run f
+          done;
+          wait (Pia.Task.Scope.close s));
+       wait (join t));
+    let t : tally = into_inner m in
+    if t.good = 10 then 0 else 10 + (if t.good < 10 then t.good else 9)
+
+(* Says two bytes and that no more come. *)
+let two (c : borrowed stream) (buf : [u8]) : unit @suspends
+  requires len buf = 2
+= (match wait (write_all c buf) with | Ok -> () | Err _ -> ());
+  match finish c with | Ok -> () | Err _ -> ()
+
+(* Waits for them, and then for the end. *)
+let both (l : borrowed io) (buf : [u8]) : i32 @suspends
+  requires len buf = 2
+= match pair l with
+  | Err _ -> 20
+  | Ok made ->
+    let { a = x; b = y } = made in
+    let r : i32 = (match share<u8> with
+      | Err _ -> 21
+      | Ok h ->
+        let g : mutable global u8 = h in
+        let r : i32 = (match take g 8 with
+          | Err _ -> 22
+          | Ok b ->
+            let room : mutable = b in
+            wait (two x buf);
+            let got : usize = (match wait (read y room.slot) with | Ok n -> n | Err _ -> 9) in
+            let sum : u8 = room.slot.[0] +| room.slot.[1] in
+            let more : usize = (match wait (read y room.slot) with | Ok n -> n | Err _ -> 9) in
+            give g room;
+            if got = 2 && sum = 42 && more = 0 then 0 else 23) in
+        Pia.Mem.Heap.close g;
+        r) in
+    Pia.Io.close x;
+    Pia.Io.close y;
+    r
+
+(* The other end has gone. *)
+let gone (l : borrowed io) (buf : [u8]) : i32 @suspends
+= match pair l with
+  | Err _ -> 30
+  | Ok made ->
+    let { a = x; b = y } = made in
+    Pia.Io.close y;
+    let r : i32 = (match wait (write_all x buf) with | Ok -> 31 | Err _ -> 0) in
+    Pia.Io.close x;
+    r
+
+let refused (l : borrowed io) (at : address) : i32 @suspends
+= match wait (connect l at) with
+  | Err _ -> 0
+  | Ok c -> Pia.Io.close c; 40
+
+let main () : i32
+= match open_io with
+  | Err _ -> 9
+  | Ok l ->
+    let here = V4 0x7F00'0001 in
+    let r : i32 = (match listen l { host = here; port = 0 } 128 with
+      | Err _ -> 3
+      | Ok k ->
+        (match address_of k with
+         | Err _ -> Pia.Io.close k; 4
+         | Ok at ->
+           let r = run (all l k at) in
+           Pia.Io.close k;
+           if r <> 0 then r else run (refused l at))) in
+    let buf : [u8; 2] = [40; 2] in
+    let r1 : i32 = if r <> 0 then r else run (both l buf) in
+    let r2 : i32 = if r1 <> 0 then r1 else run (gone l buf) in
+    close_io l;
+    r2

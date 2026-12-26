@@ -1,0 +1,667 @@
+(* Pia.Io: input and output that waits (#79, ADR 0050). A task that has nothing
+   to read yet, or that sleeps, stops, and the thread runs others. When none can
+   go on, the thread waits in the system, once for all of them.
+
+   Trusted for this: the loop's memory is its own from `open_io` until
+   `close_io`, which no task still waits in, since whoever waits borrows it. *)
+module Pia.Io @trusted : Ios
+
+import Pia.Io.Timers.Timing { timer, heaped, none, kept, set_timer, soonest, drop_soonest }
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Cache.Caches
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Pool.Pools
+import Pia.Sys.Fs.Fs { errno }
+import Pia.Sys.Net.Net { socket }
+import Pia.Sys.Poll.Poll { poller, event, open_poller, close_poller, attach, detach, changes, now }
+import Pia.Task.Queue.Queues { line, no_line, stand, alone, dismiss, held, address, watch, watching, unwatch, watcher }
+import Pia.Task.Tasks { pause }
+
+interface Ios = sig
+  (** Why something could not be done: the system said so, there was no memory, this thread has a loop already, the task runs on a thread that has none, `limit_to`'s time was up, or `stop` was called. *)
+  let trouble = type | System of errno | No_memory | Busy | No_loop | Timed_out | Stopped @sendable @shareable
+  (** The loop, one for a thread: it asks the system for news, and keeps who sleeps until when. Tasks may share it: each uses the loop of the thread that it runs on. *)
+  let io = type { at : u64; block : u32; ear : u64; ear_block : u32 } @linear @sealed @shareable
+  let open_io : () -> result io trouble
+  let close_io : (l : moved io) -> unit
+  (** A connection. Its bytes come out in the order they went in at the other side. *)
+  let stream = type { home : borrowed io; at : u64; block : u32; sock : socket } @linear @sealed @sendable @shareable
+  (** Where others connect to. *)
+  let listener = type { home : borrowed io; at : u64; block : u32; sock : socket } @linear @sealed @sendable @shareable
+  (** Two streams connected to each other. *)
+  let ends = type { a : stream; b : stream } @linear
+  let pair : (l : borrowed io) -> result (borrowed(l) ends) trouble
+  (** Lets others connect, with room for `queued` of them until they are accepted. With port 0 the system picks one, which `address_of` tells. *)
+  let listen : (l : borrowed io) -> (at : Pia.Sys.Net.address) -> (queued : int{1..65535}) -> result (borrowed(l) listener) trouble
+  let address_of : (k : borrowed listener) -> result Pia.Sys.Net.address trouble
+  (** Waits for the next connection. *)
+  let accept : (l : borrowed io) -> (k : borrowed listener) -> result (borrowed(l) stream) trouble @suspends
+    ensures true
+  (** Connects, and waits until the other side has answered. *)
+  let connect : (l : borrowed io) -> (to' : Pia.Sys.Net.address) -> result (borrowed(l) stream) trouble @suspends
+    ensures true
+  (** The same, but fails with `Timed_out` if that takes more than `ns`. The stream has no limit then. *)
+  let connect_within : (l : borrowed io) -> (to' : Pia.Sys.Net.address) -> (ns : u64) -> result (borrowed(l) stream) trouble @suspends
+    ensures true
+  (** Waits until there is something to read, and takes at most len buf bytes of it: 0 once the other side has ended its writes. *)
+  let read : (s : borrowed stream) -> (buf : out mutable [u8]) -> result usize trouble @suspends
+    requires len buf > 0
+    ensures (match result with | Ok n -> n <= len buf | Err _ -> true)
+  (** Writes all of buf, waiting whenever there is no room for more. *)
+  let write_all : (s : borrowed stream) -> (buf : [u8]) -> result unit trouble @suspends
+    ensures true
+  (** Ends this side's writes: the other side reads what is on its way, and then 0. *)
+  let finish : (s : borrowed stream) -> result unit trouble
+  (** Gives reads and writes of `s` until `ns` from now: one that still waits then fails with `Timed_out`, and so does each later one that would wait, until this is called again. What has come by then is still read. *)
+  let limit_to : (s : borrowed stream) -> (ns : u64) -> result unit trouble
+  let limit_to : (k : borrowed listener) -> (ns : u64) -> result unit trouble
+  (** Lets them wait for as long as it takes again. *)
+  let no_limit : (s : borrowed stream) -> unit
+  let no_limit : (k : borrowed listener) -> unit
+  (** Tells every task that waits for `s` to stop, and each that would wait later: they fail with `Stopped`. *)
+  let stop : (s : borrowed stream) -> unit
+  let stop : (k : borrowed listener) -> unit
+  let close : (s : moved stream) -> unit
+  let close : (k : moved listener) -> unit
+  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
+  let theory Gates
+  (** What the functions that wait are made of. `inside at` says that a socket's gate is at `at`, or of 0 that the caller stops next, or has just gone on, which nothing outside this module proves. *)
+  let spec inside : (at : u64) -> bool
+  let plan : (when' : u64) -> result unit trouble
+    requires inside 0
+  let stand_at : (at : u64) -> (reads : bool) -> unit
+    requires inside at
+  (** Whether a task may wait at that gate: 0 if so, 1 once its time is up, and 2 once it was stopped. *)
+  let barred : (at : u64) -> u8
+    requires inside at
+  let count_out : () -> unit
+    requires inside 0
+  let next_try : (e : errno) -> u8
+  let asked = type { raw : i32; go : u8; why : errno }
+  let ask : (k : borrowed listener) -> asked
+  let next_of : (k : borrowed listener) -> result socket trouble @suspends
+    ensures true
+  let stream_of : (l : borrowed io) -> (s : moved socket) -> result (borrowed(l) stream) trouble
+  let connect_by : (l : borrowed io) -> (to' : Pia.Sys.Net.address) -> (ns : u64) -> result (borrowed(l) stream) trouble @suspends
+    ensures true
+  (** Stops for at least `ns` nanoseconds. It fails at once when there is no memory to note the time in. *)
+  let sleep : (l : borrowed io) -> (ns : u64) -> result unit trouble @suspends
+    ensures true
+end
+
+let trouble = type | System of errno | No_memory | Busy | No_loop | Timed_out | Stopped @sendable @shareable
+let io = type { at : u64; block : u32; ear : u64; ear_block : u32 } @linear @sealed @shareable
+
+let theory Gates = sig
+  let spec here : (at : u64) -> bool
+end
+let model anywhere : Gates = struct
+  let spec here (at : u64) : bool = true
+end
+
+let spec inside (at : u64) : bool = Gates.here at
+
+(* What the loop keeps. The first `count` of `due` say who waits until when.
+   `spare` is the first of the gates that no socket has now, each of which has
+   the next in `limit`. *)
+let room = type { sys : poller; waits : u64; spare : u64; due : Pia.Mem.Pool.lease timer program; count : usize } @linear @sealed
+
+(* The longest the thread waits at a time, a minute, in milliseconds. *)
+let longest : u64 = 60'000
+
+(* How long to wait for news: until the first timer, rounded up, or not at all. *)
+let patience (xs : [timer]) (n : usize) (idle : bool) : int{0..60000}
+  requires n <= len xs && heaped xs n
+= if idle = false then 0
+  else if n = 0 then longest
+  else
+    (let due = (soonest xs n).due in
+     let t = now in
+     if due <= t then 0
+     else (let ms = (due - t) / 1'000'000 in if ms >= longest then longest else ms + 1))
+
+(* Room for `n` timers. *)
+let timers (n : usize) : result (Pia.Mem.Pool.lease timer program) Pia.Mem.Alloc.oom
+  requires 0 < n && n <= 1'073'741'824
+  ensures (match result with | Ok b -> len b.slot = n | Err _ -> true)
+= let g : mutable Pia.Mem.Heap.global timer = Pia.Mem.Heap.share<timer>? in
+  let b = Pia.Mem.Heap.take g n in
+  Pia.Mem.Heap.close g;
+  b
+
+let free (b : moved Pia.Mem.Pool.lease timer program) : unit
+= match Pia.Mem.Heap.share<timer> with
+  | Ok h ->
+    let g : mutable Pia.Mem.Heap.global timer = h in
+    assume Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks g) b.i && b.owner = Pia.Mem.Heap.owner g;
+    Pia.Mem.Heap.give g b;
+    Pia.Mem.Heap.close g
+  | Err _ -> (assume false; let { slot; _ } = b in ())
+
+(* What a cell at `at` keeps, taken out of it and put back. *)
+let out_of (t : type) (at : u64) : t
+  requires held at
+= let w : mutable [t] = unsafe view at 1 in
+  assume moved w.[0] = false;
+  w.[0]
+
+let into (t : type) (at : u64) (x : moved t) : unit
+  requires held at
+= let w : mutable [t] = unsafe view at 1 in
+  assume moved w.[0];
+  w.[0] <- x
+
+(* The loop at `at`, which goes back with `store`. *)
+let fetch (at : u64) : room
+  requires held at
+  ensures result.count <= len result.due.slot && heaped result.due.slot result.count && 0 < len result.due.slot
+= let r : room = out_of at in
+  assume r.count <= len r.due.slot && heaped r.due.slot r.count && 0 < len r.due.slot;
+  r
+
+let store (at : u64) (r : moved room) : unit
+  requires held at && r.count <= len r.due.slot && heaped r.due.slot r.count && 0 < len r.due.slot
+= into at r
+
+(* Who waits at a socket, for something to read and for room to write. The
+   system gives back its address with each change of the socket.
+
+   Nobody waits past `limit`, unless that is 0. The loop looks at the gate when
+   the timer due at `armed` is, which may be sooner, since a limit that moves on
+   leaves its timer where it is: `timers` counts the gate's. The gate of a
+   socket that is closed goes with the last of them. *)
+let gate = type { readers : line; writers : line; limit : u64; armed : u64; timers : u32; block : u32; stopped : bool; closed : bool }
+
+(* Lets everyone at the gate look again. *)
+let rouse (at : u64) : unit
+= let g : mutable [gate] = unsafe view at 1 in
+  let r : mutable line = g.[0].readers in
+  let w : mutable line = g.[0].writers in
+  g.[0].readers <- no_line;
+  g.[0].writers <- no_line;
+  dismiss r;
+  dismiss w
+
+(* A timer of the gate at `at` was due at `due`, and it is `t` now. When it is
+   to look again, or 0 for never. A timer that is not the one at `armed` was
+   left behind by a limit that came sooner. *)
+let struck (at : u64) (due : u64) (t : u64) (spare : inout mutable u64) : u64
+= let g : mutable [gate] = unsafe view at 1 in
+  g.[0].timers <- g.[0].timers -| 1;
+  if g.[0].closed then
+    ((if g.[0].timers = 0 then
+       (g.[0].limit <- spare;
+        spare <- at));
+     0)
+  else if g.[0].armed <> due then 0
+  else
+    (let until = g.[0].limit in
+     if until > t then
+       (g.[0].armed <- until;
+        g.[0].timers <- g.[0].timers +| 1;
+        until)
+     else
+       (g.[0].armed <- 0;
+        (if until > 0 then rouse at);
+        0))
+
+(* Wakes who has waited long enough, and says how many timers are left. One set
+   again is due after `t`, so `n` turns see each that was due. *)
+let ring (xs : inout mutable [timer]) (n : usize) (t : u64) (spare : inout mutable u64) : usize
+  requires n <= len xs && heaped xs n
+  ensures result <= n && heaped xs result && len xs = old (len xs)
+= let m : mutable usize = n in
+  let left : mutable usize = n in
+  while left > 0 && m > 0
+    invariant m <= n && heaped xs m && len xs = old (len xs)
+    decreases left
+  do
+    let x = soonest xs m in
+    if x.due > t then left <- 0
+    else
+      (left <- left - 1;
+       drop_soonest xs m;
+       m <- m - 1;
+       if x.gate = 0 then
+         (let l : mutable line = x.who in dismiss l)
+       else
+         (let again = struck x.gate x.due t spare in
+          if again > 0 then
+            (set_timer xs m { due = again; who = no_line; gate = x.gate };
+             m <- m + 1)))
+  done;
+  m
+
+(* Lets those go on whom a change is news for. No change of a socket comes
+   after its `detach`, which is before its gate goes. *)
+let tell (e : event) : unit
+= let g : mutable [gate] = unsafe view e.tag 1 in
+  let r : mutable line = if e.reads then g.[0].readers else no_line in
+  let w : mutable line = if e.writes then g.[0].writers else no_line in
+  (if e.reads then g.[0].readers <- no_line);
+  (if e.writes then g.[0].writers <- no_line);
+  dismiss r;
+  dismiss w
+
+let look (at : u64) (idle : bool) : bool
+  requires held at
+= let r : mutable room = fetch at in
+  let some = r.waits > 0 || r.count > 0 in
+  (if some then
+    (let found : mutable [event; 64] = zeros in
+     let n = changes r.sys found (patience r.due.slot r.count idle) in
+     for i in 0 .. n
+       invariant len found = 64
+     do tell found.[i] done;
+     r.count <- ring r.due.slot r.count now r.spare));
+  store at r;
+  some
+
+let drop_gate (at : u64) (block : u32) : unit
+= let slot : mutable [gate] = unsafe view at 1 in
+  Pia.Mem.Cache.give<gate> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
+
+(* Gives back the gates that no socket has: the spare ones, and those that had
+   a timer still. *)
+let drop_gates (first : u64) (xs : [timer]) (n : usize) : unit
+  requires n <= len xs
+= let at : mutable u64 = first in
+  let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
+  while at <> 0 && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    (let g : [gate] = unsafe view at 1 in
+     let next = g.[0].limit in
+     drop_gate at g.[0].block;
+     at <- next)
+  done;
+  for k in 0 .. n do
+    if xs.[k].gate <> 0 then
+      (let g : mutable [gate] = unsafe view xs.[k].gate 1 in
+       g.[0].timers <- g.[0].timers -| 1;
+       if g.[0].timers = 0 then drop_gate xs.[k].gate g.[0].block)
+  done
+
+(* Room for what the queue asks, a `watcher`, in words since its function has no
+   bytes to take the address of. *)
+let post = type { a : u64; b : u64; c : u64; d : u64 }
+
+(* Gives back what the loop holds. *)
+let shut (l : moved io) : unit
+= let { at; block; ear; ear_block } = l in
+  let from : mutable [post] = unsafe view ear 1 in
+  Pia.Mem.Cache.give<post> { slot = from; i = ear_block; owner = Pia.Mem.Cache.home };
+  assume held at;
+  let { sys; spare; due; count; _ } = fetch at in
+  close_poller sys;
+  drop_gates spare due.slot count;
+  free due;
+  let slot : mutable [room] = unsafe view at 1 in
+  Pia.Mem.Cache.give<room> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
+
+let open_io () : result io trouble
+= match open_poller with
+  | Err e -> Err (System e)
+  | Ok p ->
+    match timers 16 with
+    | Err _ -> (close_poller p; Err No_memory)
+    | Ok t ->
+      match Pia.Mem.Cache.take<post> with
+      | Err _ -> (close_poller p; free t; Err No_memory)
+      | Ok from ->
+        match Pia.Mem.Cache.take<room> with
+        | Err _ -> (close_poller p; free t; Pia.Mem.Cache.give<post> from; Err No_memory)
+        | Ok { slot; i; _ } ->
+          let bytes : [u8] = cast slot in
+          let at = address bytes in
+          assume held at && at > 0;
+          none t.slot;
+          store at { sys = p; waits = 0; spare = 0; due = t; count = 0 };
+          let { slot = w; i = block; _ } = from in
+          let words : [u8] = cast w in
+          let ear = address words in
+          assume held ear && ear > 0;
+          let asks : mutable [watcher] = unsafe view ear 1 in
+          asks.[0] <- { at = at; look = look };
+          let l : io = { at = at; block = i; ear = ear; ear_block = block } in
+          if watch ear then Ok l else (shut l; Err Busy)
+
+let close_io (l : moved io) : unit
+= unwatch; shut l
+
+let copy (xs : [timer]) (ys : inout mutable [timer]) (n : usize) : unit
+  requires n <= len xs && n <= len ys
+  ensures forall (k in 0 .. n). ys.[k] = xs.[k]
+= for k in 0 .. n
+    invariant forall (j in 0 .. k). ys.[j] = xs.[j]
+  do ys.[k] <- xs.[k] done
+
+(* The same timers with twice the room, or as they were with no memory for it. *)
+let grown (due : moved Pia.Mem.Pool.lease timer program) (count : usize) : Pia.Mem.Pool.lease timer program
+  requires count <= len due.slot && heaped due.slot count && 0 < len due.slot
+  ensures count <= len result.slot && heaped result.slot count && 0 < len result.slot
+= let n = len due.slot in
+  if n > 536'870'912 then due
+  else
+    (match timers (2 * n) with
+     | Err _ -> due
+     | Ok b ->
+       let more : mutable Pia.Mem.Pool.lease timer program = b in
+       copy due.slot more.slot n;
+       kept due.slot more.slot count;
+       free due;
+       more)
+
+(* The loop again, with one timer more. *)
+let noted (r : moved room) (x : timer) : room
+  requires r.count < len r.due.slot && heaped r.due.slot r.count
+  ensures result.count <= len result.due.slot && heaped result.due.slot result.count && 0 < len result.due.slot
+= let { sys; waits; spare; due; count } = r in
+  let all : mutable Pia.Mem.Pool.lease timer program = due in
+  set_timer all.slot count x;
+  { sys = sys; waits = waits; spare = spare; due = all; count = count + 1 }
+
+(* The loop of this thread takes a timer, or there is no loop or no memory. *)
+let take_timer (x : timer) : result unit trouble
+= let at = watching in
+  if at = 0 then Err No_loop
+  else
+    (assume held at;
+     let { sys; waits; spare; due; count } = fetch at in
+     let r : room = { sys = sys; waits = waits; spare = spare; due = if count = len due.slot then grown due count else due; count = count } in
+     if count < len r.due.slot then (store at (noted r x); Ok ())
+     else (store at r; Err No_memory))
+
+let plan (when' : u64) : result unit trouble
+= match take_timer { due = when'; who = alone; gate = 0 } with
+  | Err e -> Err e
+  | Ok ->
+    let l : mutable line = no_line in
+    stand l;
+    Ok ()
+
+let sleep (l : borrowed io) (ns : u64) : result unit trouble @suspends
+  ensures true
+= assume inside 0;
+  match plan (now +| ns) with
+  | Err e -> Err e
+  | Ok -> (wait pause; Ok ())
+
+let stream = type { home : borrowed io; at : u64; block : u32; sock : socket } @linear @sealed @sendable @shareable
+let listener = type { home : borrowed io; at : u64; block : u32; sock : socket } @linear @sealed @sendable @shareable
+let ends = type { a : stream; b : stream } @linear
+
+(* One more, or one fewer, that waits at a gate of this thread's loop. *)
+let count_in () : unit
+= let at = watching in
+  if at <> 0 then
+    (assume held at;
+     let r : mutable room = fetch at in
+     r.waits <- r.waits +| 1;
+     store at r)
+let count_out () : unit
+= let at = watching in
+  if at <> 0 then
+    (assume held at;
+     let r : mutable room = fetch at in
+     r.waits <- r.waits -| 1;
+     store at r)
+
+(* A gate of this thread's loop that no socket has, or a new one. *)
+let spare_gate (home : u64) : result (u64, u32) trouble
+  requires held home
+= let r : mutable room = fetch home in
+  let at = r.spare in
+  if at <> 0 then
+    (let g : [gate] = unsafe view at 1 in
+     r.spare <- g.[0].limit;
+     store home r;
+     Ok (at, g.[0].block))
+  else
+    (store home r;
+     match Pia.Mem.Cache.take<gate> with
+     | Err _ -> Err No_memory
+     | Ok { slot; i; _ } ->
+       let bytes : [u8] = cast slot in
+       Ok (address bytes, i))
+
+(* A gate for `s`, which the system tells of from now on. *)
+let gated (s : borrowed socket) : result (u64, u32) trouble
+= let home = watching in
+  if home = 0 then Err No_loop
+  else
+    (assume held home;
+     match spare_gate home with
+     | Err e -> Err e
+     | Ok (at, block) ->
+       let g : mutable [gate] = unsafe view at 1 in
+       g.[0] <- { readers = no_line; writers = no_line; limit = 0; armed = 0; timers = 0; block = block; stopped = false; closed = false };
+       let r = fetch home in
+       let told = attach r.sys s.raw at in
+       store home r;
+       match told with
+       | Ok -> Ok (at, block)
+       | Err e -> (drop_gate at block; Err (System e)))
+
+(* The gate goes, and then the socket. *)
+let ungate (at : u64) (block : u32) (sock : moved socket) : unit
+= let home = watching in
+  (if home <> 0 then
+    (assume held home;
+     let r = fetch home in
+     detach r.sys sock.raw;
+     store home r));
+  let g : mutable [gate] = unsafe view at 1 in
+  (if g.[0].timers = 0 then drop_gate at block else g.[0].closed <- true);
+  Pia.Sys.Net.close sock
+
+(* Has the running task woken when there is something to read, or to write. *)
+let stand_at (at : u64) (reads : bool) : unit
+= let g : mutable [gate] = unsafe view at 1 in
+  let l : mutable line = if reads then g.[0].readers else g.[0].writers in
+  stand l;
+  (if reads then g.[0].readers <- l else g.[0].writers <- l);
+  count_in
+
+let barred (at : u64) : u8
+= let g : [gate] = unsafe view at 1 in
+  if g.[0].stopped then 2
+  else if g.[0].limit = 0 || now < g.[0].limit then 0
+  else 1
+
+(* Nobody waits at the gate after `until`. It takes a timer only when it has
+   none that is due by then. *)
+let limited (at : u64) (until : u64) : result unit trouble
+= let g : mutable [gate] = unsafe view at 1 in
+  if g.[0].armed > 0 && g.[0].armed <= until then (g.[0].limit <- until; Ok ())
+  else
+    (match take_timer { due = until; who = no_line; gate = at } with
+     | Err e -> Err e
+     | Ok ->
+       g.[0].limit <- until;
+       g.[0].armed <- until;
+       g.[0].timers <- g.[0].timers +| 1;
+       Ok ())
+
+let unlimited (at : u64) : unit
+= let g : mutable [gate] = unsafe view at 1 in g.[0].limit <- 0
+
+let halt (at : u64) : unit
+= let g : mutable [gate] = unsafe view at 1 in
+  g.[0].stopped <- true;
+  rouse at
+
+let limit_to (s : borrowed stream) (ns : u64) : result unit trouble = limited s.at (now +| ns +| 1)
+let limit_to (k : borrowed listener) (ns : u64) : result unit trouble = limited k.at (now +| ns +| 1)
+let no_limit (s : borrowed stream) : unit = unlimited s.at
+let no_limit (k : borrowed listener) : unit = unlimited k.at
+let stop (s : borrowed stream) : unit = halt s.at
+let stop (k : borrowed listener) : unit = halt k.at
+
+(* What to do after a call that could not go on: 0 to give up, 1 to try again
+   at once, and 2 to wait first. *)
+let next_try (e : errno) : u8
+= match e with
+  | Again -> 2
+  | Interrupted -> 1
+  | _ -> 0
+
+let stream_of (l : borrowed io) (s : moved socket) : result (borrowed(l) stream) trouble
+= match gated s with
+  | Err e -> (Pia.Sys.Net.close s; Err e)
+  | Ok (at, block) -> Ok { home = l; at = at; block = block; sock = s }
+
+let pair (l : borrowed io) : result (borrowed(l) ends) trouble
+= match Pia.Sys.Net.pair with
+  | Err e -> Err (System e)
+  | Ok two ->
+    let { a; b } = two in
+    match stream_of l a with
+    | Err e -> (Pia.Sys.Net.close b; Err e)
+    | Ok one ->
+      match stream_of l b with
+      | Err e -> (close one; Err e)
+      | Ok other -> Ok { a = one; b = other }
+
+let listen (l : borrowed io) (at : Pia.Sys.Net.address) (queued : int{1..65535}) : result (borrowed(l) listener) trouble
+= match Pia.Sys.Net.listen_at at queued with
+  | Err e -> Err (System e)
+  | Ok s ->
+    match gated s with
+    | Err e -> (Pia.Sys.Net.close s; Err e)
+    | Ok (tag, block) -> Ok { home = l; at = tag; block = block; sock = s }
+
+let address_of (k : borrowed listener) : result Pia.Sys.Net.address trouble
+= match Pia.Sys.Net.name k.sock with
+  | Err e -> Err (System e)
+  | Ok a -> Ok a
+
+let close (s : moved stream) : unit
+= let { at; block; sock; _ } = s in ungate at block sock
+
+let close (k : moved listener) : unit
+= let { at; block; sock; _ } = k in ungate at block sock
+
+(* What an accept gave: a descriptor, once `go` is 0 and `raw` is not -1. *)
+let asked = type { raw : i32; go : u8; why : errno }
+
+let ask (k : borrowed listener) : asked
+= match Pia.Sys.Net.accept_one k.sock with
+  | Ok s -> (let { raw } = s in { raw = raw; go = 0; why = Again })
+  | Err e -> { raw = -1; go = next_try e; why = e }
+
+(* The next connection, which waits only when there is none. The counts here
+   and below only show the prover an end: they are more tries than a machine
+   can make. *)
+let next_of (k : borrowed listener) : result socket trouble @suspends
+  ensures true
+= let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
+  let got : mutable asked = ask k in
+  let bar : mutable u8 = 0 in
+  while got.go > 0 && bar = 0 && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    assume inside k.at && inside 0;
+    (if got.go = 2 then
+      (bar <- barred k.at;
+       if bar = 0 then (stand_at k.at true; wait pause; count_out)));
+    if bar = 0 then got <- ask k
+  done;
+  if bar = 1 then Err Timed_out else if bar = 2 then Err Stopped
+  else if got.raw >= 0 then Ok { raw = got.raw } else Err (System got.why)
+
+let accept (l : borrowed io) (k : borrowed listener) : result (borrowed(l) stream) trouble @suspends
+  ensures true
+= match wait (next_of k) with
+  | Err e -> Err e
+  | Ok s -> stream_of l s
+
+let connect_by (l : borrowed io) (to' : Pia.Sys.Net.address) (ns : u64) : result (borrowed(l) stream) trouble @suspends
+  ensures true
+= match Pia.Sys.Net.start_connect to' with
+  | Err e -> Err (System e)
+  | Ok s ->
+    match stream_of l s with
+    | Err e -> Err e
+    | Ok c ->
+      let timed : result unit trouble = if ns = 0 then Ok () else limit_to c ns in
+      match timed with
+      | Err e -> (close c; Err e)
+      | Ok ->
+        assume inside c.at && inside 0;
+        stand_at c.at false;
+        wait pause;
+        count_out;
+        let late = barred c.at <> 0 in
+        no_limit c;
+        match Pia.Sys.Net.failure c.sock with
+        | Err e -> (close c; Err (System e))
+        | Ok -> if late then (close c; Err Timed_out) else Ok c
+
+let connect (l : borrowed io) (to' : Pia.Sys.Net.address) : result (borrowed(l) stream) trouble @suspends
+  ensures true
+= wait (connect_by l to' 0)
+
+let connect_within (l : borrowed io) (to' : Pia.Sys.Net.address) (ns : u64) : result (borrowed(l) stream) trouble @suspends
+  ensures true
+= wait (connect_by l to' (if ns = 0 then 1 else ns))
+
+let read (s : borrowed stream) (buf : out mutable [u8]) : result usize trouble @suspends
+= let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
+  let got : mutable result usize errno = Pia.Sys.Net.receive s.sock buf in
+  let go : mutable u8 = (match got with | Ok _ -> 0 | Err e -> next_try e) in
+  let bar : mutable u8 = 0 in
+  while go > 0 && bar = 0 && left > 0
+    invariant (match got with | Ok n -> n <= len buf | Err _ -> true)
+    decreases left
+  do
+    left <- left - 1;
+    assume inside s.at && inside 0;
+    (if go = 2 then
+      (bar <- barred s.at;
+       if bar = 0 then (stand_at s.at true; wait pause; count_out)));
+    if bar = 0 then
+      (got <- Pia.Sys.Net.receive s.sock buf;
+       go <- (match got with | Ok _ -> 0 | Err e -> next_try e))
+  done;
+  if bar = 1 then Err Timed_out else if bar = 2 then Err Stopped
+  else
+    (match got with
+     | Ok n -> Ok n
+     | Err e -> Err (System e))
+
+let write_all (s : borrowed stream) (buf : [u8]) : result unit trouble @suspends
+  ensures true
+= let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
+  let d : mutable usize = 0 in
+  let went : mutable result unit errno = Ok () in
+  let go : mutable bool = true in
+  let bar : mutable u8 = 0 in
+  while go && d < len buf && left > 0
+    invariant d <= len buf
+    decreases left
+  do
+    left <- left - 1;
+    match Pia.Sys.Net.send_some s.sock buf.[d .. len buf] with
+    | Ok n -> d <- d + n
+    | Err e ->
+      let next = next_try e in
+      assume inside s.at && inside 0;
+      if next = 2 then
+        (bar <- barred s.at;
+         if bar = 0 then (stand_at s.at false; wait pause; count_out) else go <- false)
+      else if next = 0 then (went <- Err e; go <- false)
+  done;
+  if bar = 1 then Err Timed_out else if bar = 2 then Err Stopped
+  else
+    (match went with
+     | Ok -> (if d = len buf then Ok () else Err (System Again))
+     | Err e -> Err (System e))
+
+let finish (s : borrowed stream) : result unit trouble
+= match Pia.Sys.Net.finish s.sock with
+  | Ok -> Ok ()
+  | Err e -> Err (System e)

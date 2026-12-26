@@ -1,0 +1,87 @@
+(* Tasks that sleep (#79). Exits 0 when none wakes early, more sleep at once
+   than the loop first has room for, a task that keeps the thread busy does not
+   keep others asleep, and a thread has one loop at a time. *)
+module Sleeps
+
+import Pia.Io.Ios { io, trouble, open_io, close_io, sleep }
+import Pia.Sync.Locks { mutex, mutex_of, lock, into_inner }
+import Pia.Sys.Poll.Poll { now }
+import Pia.Task.Tasks { run, spawn, join, pause }
+import Pia.Task.Scope.Scopes { scope, make, start, close }
+
+let tally = type { woken : u32; early : u32 }
+
+(* Sleeps, and notes whether it woke too early. *)
+let nap (l : borrowed io) (m : borrowed mutex tally) (ns : int{0..100'000'000}) : unit @suspends
+= let from = now in
+  match wait (sleep l ns) with
+  | Err _ -> ()
+  | Ok ->
+    let early = now -| from < ns in
+    wait (lock m (let [early] (t : inout mutable tally) : unit =>
+      t.woken <- t.woken +| 1;
+      if early then t.early <- t.early +| 1))
+
+(* A hundred at once, the first started for the longest. *)
+let hundred (l : borrowed io) : u32 @suspends
+= match mutex_of { woken = 0; early = 0 } with
+  | Err _ -> 1
+  | Ok m ->
+    (match make with
+     | Err _ -> ()
+     | Ok fresh ->
+       let s : mutable scope = fresh in
+       for i in 0 .. 100 do
+         match start s (nap l m ((100 - i) * 200'000)) with
+         | Ok -> ()
+         | Err f -> run f
+       done;
+       wait (close s));
+    let t : tally = into_inner m in
+    if t.woken = 100 && t.early = 0 then 0 else 2
+
+(* Goes round until it is told to stop, or gives up. *)
+let spin (m : borrowed mutex tally) : bool @suspends
+= let on : mutable bool = true in
+  let left : mutable u32 = 400'000'000 in
+  while on && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    on <- wait (lock m (let (t : inout mutable tally) : bool => t.woken = 0));
+    wait pause
+  done;
+  on = false
+
+let beside (l : borrowed io) : u32 @suspends
+= match mutex_of { woken = 0; early = 0 } with
+  | Err _ -> 3
+  | Ok m ->
+    let told = (match spawn (nap l m 5'000'000) with
+      | Err f -> (run f; false)
+      | Ok h -> let r = wait (spin m) in wait (join h); r) in
+    let t : tally = into_inner m in
+    if told && t.early = 0 then 0 else 4
+
+let all (l : borrowed io) : u32 @suspends
+= let a = wait (hundred l) in
+  if a <> 0 then a else wait (beside l)
+
+(* Whether another loop is refused while this one is open. *)
+let refused () : bool
+= match open_io with
+  | Ok l -> (close_io l; false)
+  | Err e -> (match e with | Busy -> true | _ -> false)
+
+let once () : u32
+= match open_io with
+  | Err _ -> 5
+  | Ok l ->
+    let a = if refused then run (all l) else 6 in
+    close_io l;
+    a
+
+let main () : i32
+= let a = once in
+  let b = if a = 0 then once else a in
+  if b < 100 then b else 100

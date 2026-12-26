@@ -859,7 +859,14 @@ std::optional<std::string> Gen::functionArgument(const Node &value,
                    "set as a function comes later (ADR 0044, step 2)"));
     return std::nullopt;
   }
-  if (refuseStateValue(name, *set[0]))
+  // One that a trusted module marks `@reenters` binds the statics it uses
+  // when it is called, as a task's step does. Who calls it through the
+  // reference is not told that they change: the module answers for that. An
+  // imported generic was held to this when its own module was compiled.
+  const bool imported = !adlModule_.empty() && adlModule_ != moduleName_;
+  const bool binds =
+      reference && (trusted_ || imported) && saysReenters(set[0]->item);
+  if (!binds && refuseStateValue(name, *set[0]))
     return std::nullopt;
   if (set[0]->isGeneric() && !given) {
     fail(name, cat("'", name.text,
@@ -881,7 +888,7 @@ std::optional<std::string> Gen::functionArgument(const Node &value,
   // A reference is called as its arrow says, with no buffers after the
   // arguments, so it may not reach a static either.
   ensureStaticParams(f);
-  if (writtenParams(f) == arrow.domains.size() && reference &&
+  if (!binds && writtenParams(f) == arrow.domains.size() && reference &&
       f.params.size() != arrow.domains.size()) {
     failStateValue(name, f);
     return std::nullopt;
@@ -940,6 +947,11 @@ std::optional<std::string> Gen::functionArgument(const Node &value,
   arrowContracts(arrow, NodeKind::Requires, {}, *cs);
   arrowContracts(arrow, NodeKind::Ensures, {}, *cs, at);
   item->add(std::move(call));
+  if (binds) {
+    item->flags = "reference_entry";
+    if (options_.collect)
+      options_.collect->binds.insert(symbol);
+  }
   sema::FuncSig sig;
   sig.name = symbol;
   sig.item = item.get();

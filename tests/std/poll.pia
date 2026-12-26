@@ -1,0 +1,14 @@
+(* Pia.Sys.Poll (#79): epoll on Linux and kqueue on macOS behind one interface,
+   each proved for its own target.
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Fs.pia
+// RUN: piac --verify --iface-path=%t --target=x86_64-unknown-linux-gnu %S/../../lib/Pia/Sys/Poll.pia | FileCheck --check-prefix=LINUX %s
+// RUN: piac --verify --iface-path=%t --target=arm64-apple-macosx14.0.0 %S/../../lib/Pia/Sys/Poll.pia | FileCheck --check-prefix=MACOS %s
+*)
+
+(*
+// LINUX-NOT: failed
+// LINUX: 48 proved, 0 failed, 0 skipped
+// MACOS-NOT: failed
+// MACOS: 56 proved, 0 failed, 0 skipped
+*)
