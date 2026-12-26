@@ -300,6 +300,22 @@ void toOld(NodePtr &n, const std::string &name) {
     toOld(kid, name);
 }
 
+// A static's name, `node.count`, spelled as one name in text to be parsed,
+// where a dot would read a field; `joinDots` puts the dots back.
+constexpr const char *kDot = "__pia_dot_";
+static std::string oneName(std::string name) {
+  for (size_t i = 0; (i = name.find('.', i)) != std::string::npos;)
+    name.replace(i, 1, kDot);
+  return name;
+}
+static void joinDots(Node &n) {
+  for (size_t i = 0; (i = n.text.find(kDot, i)) != std::string::npos;)
+    n.text.replace(i, std::string(kDot).size(), ".");
+  for (NodePtr &k : n.kids)
+    if (k)
+      joinDots(*k);
+}
+
 // The `__pia_init_<name>` function that replaces state item `k`: its body is
 // the initial value, and it ensures the invariant, so the value is proved
 // to meet it once, before anything uses it. When the value names `old
@@ -1114,7 +1130,10 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   auto parseExpr = [&](const std::string &text, syntax::SourceLoc at) {
     std::vector<NodePtr> items =
         parseItems(cat("let __pia_expr () : unit = ", text), at);
-    return items.empty() ? NodePtr() : std::move(items[0]->kids[3]);
+    if (items.empty())
+      return NodePtr();
+    joinDots(*items[0]->kids[3]);
+    return std::move(items[0]->kids[3]);
   };
   auto statesOf = [&](const std::string &fn) {
     static const std::vector<std::string> none;
@@ -1131,7 +1150,7 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
   auto stores = [&]() {
     std::string s;
     for (const std::string &d : dynamic)
-      s.append(d).append(".[0] <- ").append(kInitPrefix).append(d).append("; ");
+      s += cat(oneName(d), ".[0] <- ", kInitPrefix, oneName(d), "; ");
     return s;
   };
   // A failed @init says which module and what error, on standard error.
@@ -1203,7 +1222,7 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     if (!init)
       return s;
     for (auto d = init->drops.rbegin(); d != init->drops.rend(); ++d)
-      s += cat(init->dropFns.at(*d), " ", *d, ".[0]; ");
+      s += cat(init->dropFns.at(*d), " ", oneName(*d), ".[0]; ");
     return s;
   };
   if (exportInit && !init->drops.empty()) {
