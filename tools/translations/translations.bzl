@@ -123,6 +123,12 @@ def translations_test(name, at_least, module = None, src = None, deps = [], **kw
         srcs = [":" + name + "_made"],
         testonly = True,
         target_compatible_with = compatible,
+        # On macOS a module that reaches a `@place(gpu)` kernel warms it when
+        # the program loads, which is a call of the Metal shim.
+        deps = select({
+            "@platforms//os:macos": ["//src/runtime/metal"],
+            "//conditions:default": [],
+        }),
     )
     sh_test(
         name = name,
