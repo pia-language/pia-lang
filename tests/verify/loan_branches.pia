@@ -1,0 +1,25 @@
+(* A borrow ends on each path of its own: what one branch still uses says
+   nothing of another, of which only one runs (#1982).
+// RUN: piac --verify %s 2>&1 | FileCheck %s
+// CHECK: 0 failed, 0 skipped
+*)
+let owner = type { n : u32 } @linear
+let lent = type { from : borrowed owner } @linear
+let lend (o : borrowed owner) : borrowed(o) lent = { from = o }
+let end_lent (l : moved lent) : unit = let { _ } = l in ()
+let end_owner (o : moved owner) : unit = let { n } = o in ()
+
+let either (c : bool) : unit
+= let o : owner = { n = 1 } in
+  let l = lend o in
+  if c then (end_lent l; end_owner o)
+  else (end_lent l; end_owner o)
+
+let one_of (r : result u32 u8) : u32
+= let o : owner = { n = 1 } in
+  let l = lend o in
+  match r with
+  | Ok n -> (end_lent l; end_owner o; n)
+  | Err _ ->
+    if l.from.n = 1 then (end_lent l; end_owner o; 1)
+    else (end_lent l; end_owner o; 2)

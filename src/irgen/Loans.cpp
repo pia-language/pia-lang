@@ -941,6 +941,30 @@ const Node *Gen::usedAfter(const BindingPtr &x, const Node &at, bool inLoops) {
     });
   };
   bool atInCleanup = cleanupHoldsAt(*x->scope);
+  // `at` and the nodes around it. A match is generated from a copy of its
+  // arms, so `at` may stand for the one node here of its kind and place.
+  std::set<const Node *> around;
+  size_t copies = 0;
+  std::function<bool(const Node &, bool)> enter = [&](const Node &k,
+                                                      bool copy) {
+    bool here = &k == &at ||
+                (copy && k.kind == at.kind && k.loc.offset == at.loc.offset);
+    copies += here;
+    for (const syntax::NodePtr &i : k.kids)
+      here |= enter(*i, copy);
+    if (here)
+      around.insert(&k);
+    return here;
+  };
+  if (!enter(*x->scope, false) && (enter(*x->scope, true), copies != 1))
+    around.clear();
+  // Of an `if` or a `match` one branch runs, so when `at` is in one, no use
+  // in another comes later (#1982).
+  auto runsInstead = [&](const Node &k, const Node &kid) {
+    return (k.kind == NodeKind::If || k.kind == NodeKind::Match) &&
+           around.contains(&k) && !around.contains(&kid) &&
+           !around.contains(k.kids[0].get()) && &kid != k.kids[0].get();
+  };
   const Node *use = nullptr;
   std::function<void(const Node &, bool)> find = [&](const Node &k,
                                                      bool later) {
@@ -981,6 +1005,8 @@ const Node *Gen::usedAfter(const BindingPtr &x, const Node &at, bool inLoops) {
         if (holdsCopyOfAt(*k.kids[i]))
           first = i;
     for (size_t i = first; i < k.kids.size(); ++i) {
+      if (runsInstead(k, *k.kids[i]))
+        continue;
       bool cleanup =
           k.kind == NodeKind::Cleanup && i > 0 && !holdsAt(*k.kids[i]);
       find(*k.kids[i], later || cleanup);

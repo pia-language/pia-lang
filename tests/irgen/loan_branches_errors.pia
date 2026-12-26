@@ -1,0 +1,35 @@
+(* A use after the branches is later than both, and so is one in the branch
+   itself (#1982).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+// CHECK: :[[#]]:15: error: 'o' is lent to 'l', so it cannot be moved to 'end_owner' here; 'l' is used later
+// CHECK: :[[#]]:24: error: 'o' is lent to 'l', so it cannot be moved to 'end_owner' here; 'l' is used later
+// CHECK: :[[#]]:19: error: 'o' is lent to 'l', so it cannot be assigned here; 'l' was bound outside this loop, so its borrow lasts through the loop
+// CHECK-NOT: error:
+*)
+let owner = type { n : u32 }
+let lent = type { from : borrowed owner }
+let lend (o : borrowed owner) : borrowed(o) lent = { from = o }
+let end_owner (o : moved owner) : unit = ()
+
+let after (c : bool) : u32
+= let o : owner = { n = 1 } in
+  let l = lend o in
+  (if c then
+    end_owner o
+  else ());
+  l.from.n
+
+let same (c : bool) : u32
+= let o : owner = { n = 1 } in
+  let l = lend o in
+  if c then (end_owner o; l.from.n) else l.from.n
+
+(* The other branch runs in the loop's next turn. *)
+let turns (c : u32) : u32
+= let o : mutable owner = { n = 1 } in
+  let l = lend o in
+  let t : mutable u32 = 0 in
+  for i in 0 .. 3 do
+    if c = i then o <- { n = 7 } else t <- t +| l.from.n
+  done;
+  t
