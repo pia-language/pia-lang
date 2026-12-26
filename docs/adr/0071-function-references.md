@@ -2,7 +2,7 @@
 
 Date: 2026-11-27
 
-Status: Accepted (2026-11-27). Amended 2026-11-28 (nullable references with a contract), Proposed.
+Status: Accepted (2026-11-27). Amended 2026-11-28 (nullable references with a contract), Accepted (Dean, 2026-11-28).
 
 ## Context
 
