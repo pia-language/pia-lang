@@ -1001,10 +1001,9 @@ void Gen::genFunction(const std::string &name) {
                   "'= extern \"symbol\"'");
     return;
   }
-  if (threadsafe_ && !isExtern) {
-    fail(*threadsafe_, "@threadsafe is only for a foreign declaration, "
-                       "'= extern \"symbol\"': piac checks a Pia function "
-                       "itself");
+  if (threadsafe_ && (isSpec || isLemma)) {
+    fail(*threadsafe_, "@threadsafe is for a function that runs, which a spec "
+                       "function and a lemma do not");
     return;
   }
   if (threadsafe_)

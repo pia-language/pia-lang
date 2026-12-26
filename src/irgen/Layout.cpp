@@ -79,8 +79,11 @@ uint64_t Gen::recordBytes(Type t, bool raw) {
     }
     // A record in a record, such as a variant's payload (a variant that
     // is not recursive is a record of its tag and payloads): codegen
-    // lays out its leaves as the outer record's (ScalarizeRecords).
-    if (mlir::isa<RecordType>(f)) {
+    // lays out its leaves as the outer record's (ScalarizeRecords). One of
+    // no fields, such as a lambda that captures nothing, has none.
+    if (auto inner = mlir::dyn_cast<RecordType>(f)) {
+      if (inner.getFieldTypes().empty())
+        continue;
       uint64_t b = recordBytes(f, raw);
       if (b == 0)
         return 0;

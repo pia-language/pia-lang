@@ -1,5 +1,28 @@
-(* `@threadsafe` is a claim about C; piac checks a Pia function itself.
+(* `@threadsafe` on a C function is a claim, and on a Pia function a promise
+   that piac checks: nothing it reaches is for one task only (#986).
 // RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
-// CHECK: threadsafe_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: @threadsafe is only for a foreign declaration
 *)
-let id (x : i32) : i32 @threadsafe = x
+let tick () : i32 ensures true = extern "rand"
+let count : mutable u32 = 0
+let next () : u32 @reenters = count <- (count + 1) % 1000; count
+
+(* CHECK-DAG: threadsafe_errors.pia:[[@LINE+2]]:42: error: 'direct' is @threadsafe, so it may run on several threads at once, but it reaches 'tick', which only one task may call
+*)
+let direct (x : i32) : i32 @threadsafe = tick
+
+(* CHECK-DAG: threadsafe_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: 'state' is @threadsafe, so it may run on several threads at once, but it uses the module state 'count'
+*)
+let state (x : u32) : u32 @threadsafe = if x = 0 then 0 else
+  next
+
+(* An instance of a generic is checked with what it was given.
+   CHECK-DAG: threadsafe_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: '{{.*}}begin{{.*}}' is @threadsafe, so it may run on several threads at once, but it reaches 'tick', which only one task may call
+*)
+let meta Body (f : type) : concept = sig let apply : (g : moved f) -> (n : u32) -> i32 end
+let begin (f : type where Body f) (g : moved f) : i32 @threadsafe = apply g 1
+let fine () : i32 = begin (let (n : u32) : i32 => 1)
+let not_fine () : i32 = begin (let (n : u32) : i32 => tick)
+
+(* CHECK-DAG: threadsafe_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'begin' is @threadsafe, so it may run on several threads at once, but it uses the module state 'count'
+*)
+let counts () : i32 = begin (let (n : u32) : i32 => if next = n then 1 else 0)

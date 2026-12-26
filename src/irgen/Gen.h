@@ -3588,6 +3588,9 @@ private:
                                             mlir::FunctionType ft,
                                             const Node &use);
 
+  std::optional<std::string> liftedReference(const Node &fn, const Arrow &arrow,
+                                             const std::string &what);
+
   R referenceValue(const Node &value, const Arrow &arrow, mlir::FunctionType ft,
                    const std::string &what);
 

@@ -1,0 +1,35 @@
+(* What a thread borrows stays lent until it is joined (#986).
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Thread.pia
+// RUN: not piac --verify --no-lint --iface-path=%t --iface-dep-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Sys.Thread.Threads { thread, spawn, join }
+
+let writes (xs : borrowed inout mutable [u32]) : u32
+  requires len xs = 4
+= let ys : [u32] = xs in
+  match spawn (let [borrowed ys] (n : u32) : u32 => if len ys > 0 then ys.[0] else 0) 0 with
+  | Err _ -> 0
+  | Ok h ->
+    (* CHECK: thread_loans.pia:[[@LINE+2]]:5: error: 'xs' is lent to 'h', so nobody writes it until 'h' is consumed: a task that reads it runs beside this one
+    *)
+    xs.[0] <- 1;
+    join h
+
+let forgets () : u32
+= match spawn (let (n : u32) : u32 => n) 0 with
+  | Err _ -> 0
+  (* CHECK: thread_loans.pia:[[@LINE+2]]:5: error: 'h' has the @linear type Pia.Sys.Thread.thread<u32>, so it must be consumed on every path
+  *)
+  | Ok h -> 1
+
+let escapes (n : u32) : result (thread u32) Pia.Sys.Thread.failure
+= let ys : mutable [u32; 4] = [n; 2; 3; 4] in
+  (* CHECK: thread_loans.pia:[[@LINE+2]]:3: error: this value is borrowed from 'ys', so it cannot outlive 'ys', whose scope ends here
+  *)
+  spawn (let [borrowed ys] (n : u32) : u32 => ys.[0]) 0

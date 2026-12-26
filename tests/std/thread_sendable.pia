@@ -1,0 +1,28 @@
+(* What a thread's body captures, and what it returns, is `Sendable` (#75,
+   #986). thread_loans.pia has what a thread borrows.
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t --iface-dep-path=%t -o %t %S/../../lib/Pia/Sys/Thread.pia
+// RUN: not piac --verify --no-lint --iface-path=%t --iface-dep-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Sys.Thread.Threads { thread, spawn, join }
+
+let pin = type { at : u32 } @local
+
+(* CHECK: thread_sendable.pia:[[@LINE+3]]:9: error: lambda@{{.*}} does not meet Sendable: a value of 'pin' stays with the task that made it
+*)
+let keeps (p : borrowed pin) : u32
+= match spawn (let [borrowed p] (n : u32) : u32 => p.at) 0 with
+  | Err _ -> 0
+  | Ok h -> join h
+
+(* CHECK: thread_sendable.pia:[[@LINE+3]]:9: error: pin does not meet Sendable: a value of 'pin' stays with the task that made it
+*)
+let returns () : u32
+= match spawn (let (n : u32) : pin => { at = n }) 0 with
+  | Err _ -> 0
+  | Ok h -> (join h).at

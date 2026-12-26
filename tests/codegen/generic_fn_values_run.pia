@@ -20,11 +20,18 @@ let bound (t : type) (x : t) (at : int{0..50}) : bool
 let named (t : type) (x : t) (at : int{0..50}) : bool = low odd at && hof odd at && passed_on odd at
 let lambda (t : type) (x : t) (at : int{0..50}) : bool
 = hof (let (a : u64) : bool => a % 2 = 1) at && low (let (a : u64) : bool => a % 2 = 1) at
+let kept (t : type) (x : t) (at : int{0..50}) : bool
+= let o : ops = { go = let (a : u64) : bool => a % 2 = size_of t % 2 } in
+  let h : u64 -> bool = let (a : u64) : bool => a % 2 = 1 in
+  let m : mutable (u64 -> bool) = odd in
+  let was = m at in
+  m <- (let (a : u64) : bool => a % 2 = 0);
+  o.go (at + 1) && h at && was && m at = false
 let closure (t : type) (x : t) (n : u64) (at : int{0..50}) : bool
 = hof (let [n] (a : u64) : bool => a = n) at && low (let [n] (a : u64) : bool => a = n) at
 
 let all_of (t : type) (x : t) : bool
-= field x 3 && rebound x 4 && bound x 5 && named x 7 && lambda x 9 && closure x 11 11
+= field x 3 && rebound x 4 && bound x 5 && named x 7 && lambda x 9 && (size_of t % 2 = 1 || kept x 9) && closure x 11 11
   && (field x 4 || rebound x 3 || bound x 6 || named x 8 || lambda x 10 || closure x 11 12) = false
 
 let main () : i32

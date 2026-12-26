@@ -23,6 +23,12 @@ R Gen::genReferenceLet(const Node &n, Type expected) {
   if (namesFunction(value)) {
     symbol = functionArgument(value, arrow, cat("'", n.text, "'"),
                               /*reference=*/true);
+  } else if (value.kind == NodeKind::Lambda) {
+    symbol = liftedReference(value, arrow, cat("'", n.text, "'"));
+    if (symbol)
+      symbol = functionArgument(
+          *keep(syntax::makeNode(NodeKind::Name, value.loc, *symbol)), arrow,
+          cat("'", n.text, "'"), /*reference=*/true);
   } else if (value.kind == NodeKind::Name && lookup(value.text)) {
     return fail(value, cat("'", value.text,
                            "' is a local; a function "
@@ -132,10 +138,53 @@ std::optional<std::string> Gen::referenceProxy(const std::string &name,
   return symbol;
 }
 
+// The top-level function that a lambda stored as a reference is: one that
+// captures nothing, since a reference is an address with no place for more.
+std::optional<std::string> Gen::liftedReference(const Node &fn,
+                                                const Arrow &arrow,
+                                                const std::string &what) {
+  std::optional<Captures> caps = capturesOf(fn);
+  if (!caps)
+    return std::nullopt;
+  if (!caps->empty()) {
+    fail(fn, cat(what, " is a function reference, which is one address, so a "
+                       "lambda it takes captures nothing (ADR 0071)"));
+    return std::nullopt;
+  }
+  std::optional<std::string> name = liftLambda(fn, &arrow, {}, what);
+  if (!name)
+    return std::nullopt;
+  if (auto it = sigs_.find(*name); it != sigs_.end()) {
+    ensureStaticParams(it->second);
+    const auto &params = it->second.params;
+    auto state = llvm::find_if(params, [](auto &p) { return p.isStatic; });
+    if (state != params.end()) {
+      fail(fn, cat(what,
+                   " is a function reference, and the lambda it takes "
+                   "uses the module state '",
+                   state->name,
+                   "', in what it calls or was given; whoever calls the "
+                   "reference does not hold it"));
+      return std::nullopt;
+    }
+  }
+  if (!overloads_.count(*name))
+    addOverload(*name, *name);
+  return name;
+}
+
 // The reference a mutable function reference is bound or rebound to:
 // the address of `value`, a top-level function checked against `arrow`.
 R Gen::referenceValue(const Node &value, const Arrow &arrow,
                       mlir::FunctionType ft, const std::string &what) {
+  if (value.kind == NodeKind::Lambda) {
+    std::optional<std::string> name = liftedReference(value, arrow, what);
+    if (!name)
+      return std::nullopt;
+    return referenceValue(
+        *keep(syntax::makeNode(NodeKind::Name, value.loc, *name)), arrow, ft,
+        what);
+  }
   if (!namesFunction(value)) {
     if (value.kind == NodeKind::Name && lookup(value.text))
       return fail(value, cat("'", value.text,
@@ -180,8 +229,9 @@ R Gen::genMutableReferenceLet(const Node &n, Type expected) {
 }
 
 // The value stored in the function reference field `i` of `rt` (ADR
-// 0071): a top-level function, checked against the field's arrow, or
-// the same field of another record, which holds one already checked.
+// 0071): a top-level function or a lambda that captures nothing, checked
+// against the field's arrow, or the same field of another record, which holds
+// one already checked.
 R Gen::referenceFieldValue(RecordType rt, unsigned i, const Node &value) {
   auto ft = mlir::cast<mlir::FunctionType>(rt.getFieldTypes()[i]);
   std::string field = rt.getFieldNames()[i].str();
@@ -190,8 +240,9 @@ R Gen::referenceFieldValue(RecordType rt, unsigned i, const Node &value) {
     return fail(value, cat("the field '", field, "' of ", typeName(rt),
                            " holds a function reference of no known arrow"));
   std::string takes = cat("the field '", field, "' of ", typeName(rt),
-                          " takes a top-level function by its name, or the "
-                          "same field of another ",
+                          " takes a top-level function by its name, a "
+                          "lambda that captures nothing, or the same field "
+                          "of another ",
                           typeName(rt), " (ADR 0071)");
   if (value.kind == NodeKind::Field) {
     R v = genField(value);
@@ -202,7 +253,7 @@ R Gen::referenceFieldValue(RecordType rt, unsigned i, const Node &value) {
       return v;
     return fail(value, takes);
   }
-  if (!namesFunction(value))
+  if (!namesFunction(value) && value.kind != NodeKind::Lambda)
     return fail(value, (value.kind == NodeKind::Name && lookup(value.text)
                             ? cat("'", value.text, "' is a local; ")
                             : std::string()) +

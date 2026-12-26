@@ -8,11 +8,11 @@ let succ (x : u8) : u8 = x
 let op = type { f : (x : u8) -> u8; n : u8 }
 let other = type { g : (x : u8) -> u8; m : u8 }
 
-(* CHECK-DAG: fn_reference_field_errors.pia:[[@LINE+2]]:38: error: 'y' is a local; the field 'f' of op takes a top-level function by its name, or the same field of another op (ADR 0071)
+(* CHECK-DAG: fn_reference_field_errors.pia:[[@LINE+2]]:38: error: 'y' is a local; the field 'f' of op takes a top-level function by its name, a lambda that captures nothing, or the same field of another op (ADR 0071)
 *)
 let from_local (y : u8) : op = { f = y; n = 0 }
 
-(* CHECK-DAG: fn_reference_field_errors.pia:[[@LINE+2]]:41: error: the field 'f' of op takes a top-level function by its name, or the same field of another op (ADR 0071)
+(* CHECK-DAG: fn_reference_field_errors.pia:[[@LINE+2]]:41: error: the field 'f' of op takes a top-level function by its name, a lambda that captures nothing, or the same field of another op (ADR 0071)
 *)
 let from_other (o : other) : op = { f = o.g; n = 0 }
 
@@ -29,3 +29,7 @@ let not_a_fn (o : op) (y : u8) : u8 = o.n y
 let copied (o : op) (y : u8) : u8 =
   let g = o.f in
   g y
+
+(* CHECK-DAG: fn_reference_field_errors.pia:[[@LINE+2]]:40: error: the field 'f' of op is a function reference, which is one address, so a lambda it takes captures nothing (ADR 0071)
+*)
+let from_capture (y : u8) : op = { f = let [y] (x : u8) : u8 => x ^ y; n = 0 }
