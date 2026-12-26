@@ -685,7 +685,7 @@ let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable 
     invariant len by = old (len by)
   do by.[o] <- 0 done;
   \ The contracts of one function, at the widths its callers read it, follow
-  \ each other.
+  \ each other, with what it means in a specification between them.
   for f in 0 .. len c.fname
     invariant len at = old (len at)
   do
@@ -741,8 +741,8 @@ let find (c : core) (l : logic) (by : inout mutable [u32]) (off : inout mutable 
             do
               let kb : usize = from_row l.tend (k - 1) in
               let ke : usize = row l.tend (k - 1) in
-              if row c.how (k - 1) <> 7 || row c.why (k - 1) <> s || ke < kb || ke - kb > len subst - used then more <- false
-              else if read_as c l whose subst new used (k - 1) tb x then (
+              if row c.how (k - 1) < 7 || row c.why (k - 1) <> s || ke < kb || ke - kb > len subst - used then more <- false
+              else if row c.how (k - 1) = 7 && read_as c l whose subst new used (k - 1) tb x then (
                 put by (o - 1) k;
                 put off (o - 1) used;
                 used <- used + (ke - kb);

@@ -1,0 +1,75 @@
+(* Calls whose facts the callee's proof does not give, for check_test.sh:
+   of a concept's requirement and a theory's function, which have no body, of
+   a function that returns its parameter, and of one called twice, whose
+   first call is told to be its value only at the second. `wide` is read at
+   two widths, so its contract has two rows. *)
+let meta Ranked (t : type) : concept = sig
+  let rank : (x : t) -> u8
+end
+
+let above (t : type where Ranked t) (a : t) (b : t) : bool
+  ensures result ==> rank a >= 1
+= rank a > rank b
+
+let theory Gauge = sig
+  let sort gauge
+  let spec level : (g : gauge) -> u8
+end
+
+let model plain : Gauge = struct
+  let sort gauge = u8
+  let spec level (g : gauge) : u8 = g
+end
+
+let lemma low (g : Gauge.gauge) : unit
+  ensures Gauge.level g <= 255
+= ()
+
+let take (n : inout mutable u32) : u32
+  requires n < 1000
+  ensures n = old n + 1
+= let k = n in
+  n <- n + 1;
+  k
+
+let twice (n : u32) : u32
+  requires n < 100
+  ensures result = n + 1
+= let m : mutable u32 = n in
+  let _ = take m in
+  m
+
+let count (n : u16) : u16
+= let i : mutable u16 = 0 in
+  while i < n
+    invariant i <= n
+    decreases n - i
+  do i <- i + 1 done;
+  i
+
+let pair (n : u16) (m : u16) : u32
+  ensures result <= 131070
+= let a = count n in
+  let b = count m in
+  a + b
+
+let wide (a : u64) : u64
+  requires a < 100
+  ensures result <= 100
+= a + 1
+
+let narrow (a : u64) : u64
+  requires a < 100
+  ensures result <= 200
+= wide a + wide a
+
+let broad (a : u64) (b : u64) : u64 @overflow(saturate)
+  requires a < 100
+  ensures result >= b
+= wide a * 0 + b
+
+(* A divisor that is not 0 and an index in a fixed array: comparisons of two
+   literals. *)
+let seventh (a : [u8; 24]) : u8
+  ensures result <= 255
+= a.[23] / 77 + a.[0] / 77

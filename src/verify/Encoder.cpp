@@ -635,11 +635,11 @@ void Encoder::run() {
 // constants for the parameters, the results and what the call leaves in
 // the buffers it writes, each clause marked `requires` or `ensures`, or
 // `always` where a call's facts say it on any path: the range of a result,
-// and that a function in a specification gives the value it means there
-// (--core-file). A precondition with no term is stated as `false`, which
-// no call meets; a postcondition with none is one no call assumes. What a
-// parameter's type says is marked `typed`, and what it says of each element
-// of a buffer `cells`.
+// that it is the parameter returned, or another result, and that a function
+// in a specification gives the value it means there (--core-file). A
+// precondition with no term is stated as `false`, which no call meets; a
+// postcondition with none is one no call assumes. What a parameter's type says
+// is marked `typed`, and what it says of each element of a buffer `cells`.
 void Encoder::runContract() {
   declareSpecFunctions();
   mlir::Block &entry = fn_.getBody().front();
@@ -708,8 +708,11 @@ void Encoder::runContract() {
       if (post.arrays.count(v)) {
         given.push_back(Value());
       } else if (post.values.count(v)) {
-        // A parameter's value, or another result's, is a new one at a call.
+        // A parameter's value, or another result's, is a new one at a call,
+        // which says that they are equal.
         given.push_back(scalar(v.getType()));
+        if (Value first = post.values.lookup(v); first && given.back())
+          state(eq(given.back(), first), "always");
       } else if (mlir::isa<ArrayType, SliceType>(v.getType())) {
         given.push_back(Value());
         Type sort = sortOf(v.getType());
@@ -790,6 +793,66 @@ void Encoder::runMeaning() {
     meaningOf_ = fn_.getOperation();
     (void)specCallAnew(fn_, k, call);
     meaningOf_ = nullptr;
+  }
+}
+
+// What runContract and, if `meaning`, runMeaning state, for a function with
+// no body: a requirement of a concept or a function of a theory. Of it a call
+// says only that a result is in its type's range and is what the function
+// gives for the arguments.
+void Encoder::runAbstract(bool meaning) {
+  declareSpecFunctions();
+  auto state = [&](Value p) {
+    assertTerm(p)->setAttr("pia.axiom", b_.getStringAttr("always"));
+  };
+  auto ranged = [&](Value v, Type t) {
+    if (auto it = mlir::dyn_cast<IntType>(t))
+      state(inRange(v, it));
+    else if (mlir::isa<mlir::IndexType, SliceType>(t))
+      state(inRange(v, indexRange()));
+  };
+  llvm::SmallVector<Value> args;
+  for (Type t : fn_.getFunctionType().getInputs()) {
+    if (!mlir::isa<ArrayType, SliceType>(t)) {
+      args.push_back(havoc(t).value_or(Value()));
+      continue;
+    }
+    Type sort = sortOf(t);
+    args.push_back(sort ? declare(sort, "", false) : Value());
+    if (auto a = mlir::dyn_cast<ArrayType>(t))
+      args.push_back(bv(APInt(64, a.getLength())));
+    else
+      args.push_back(declare(bvType(), "", false));
+    if (holdsSlices(t))
+      args.push_back(declare(
+          mlir::smt::ArrayType::get(ctx_, bvType(), bvType()), "", false));
+  }
+  for (unsigned k = 0; k < fn_.getNumResults(); ++k) {
+    Type t = fn_.getFunctionType().getResult(k);
+    if (meaning) {
+      if (Value app = abstractCall(fn_, args, k);
+          app && !mlir::isa<SliceType>(t))
+        ranged(app, t);
+      if (Value len = abstractLen(fn_, args, k))
+        ranged(len, t);
+      continue;
+    }
+    Result made;
+    auto make = [&](Type sort) {
+      made_.push_back(declare(sort, "", false));
+      return made_.back();
+    };
+    Type sort = sortOf(t);
+    if (!sort)
+      continue;
+    if (!mlir::isa<ArrayType, SliceType>(t)) {
+      ranged(made.value = make(sort), t);
+    } else {
+      made.array = make(sort);
+      if (mlir::isa<SliceType>(t))
+        ranged(made.length = make(bvType()), t);
+    }
+    abstractResult(fn_, args, k, made, state);
   }
 }
 

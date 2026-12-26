@@ -16,6 +16,7 @@ src=$3
 theory=$4
 meaning=$5
 cells=$6
+calls=$7
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -382,6 +383,28 @@ range 65535 5
 range 10000 5
 range 00255 4
 range -9999 4
+
+# Every fact that the calls of calls.pia give is one that the contract or the
+# meaning of the function called states: what is left is its loop's, the range
+# of what it changes and the condition it ends on, and what two divisions give.
+"$piac" --verify --no-lint --core-file="$core" "$calls" >/dev/null ||
+  fail "piac, on the calls"
+expect 0 "$core" "25 facts that goals assume are what the contract of a function called promises"
+expect 0 "$core" "16 more say nothing, name a value, or say what a function in a specification means"
+expect 0 "$core" "6 more are taken on the compiler's word"
+# That 77 is not 0, and 23 no less than 0 and less than 24, are right as they
+# stand, and are not with another number in the place of one of them.
+stand() {
+  LC_ALL=C sed "s/<$1>/<$2>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "$3 more are taken on the compiler's word"
+}
+stand 77 99 6
+stand 77 -1 6
+stand 77 00 8
+stand 77 -0 8
+stand 23 24 7
+stand 23 -1 7
+stand 24 23 7
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

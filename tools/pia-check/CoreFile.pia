@@ -146,8 +146,9 @@ with same
 
 (* Writes `class_of`, the number of the row whose text a name is or 0 for
    none, and `classify`, which computes it. A constant that piac numbered is
-   22, a bound variable 23, a specification function 25, and a constant of
-   one goal's query 26, one that any index may be put for 31, and a number 29, whatever the number or name. The parameter is spliced in, as
+   22, a bound variable 23, a specification function or one with no body 25, a
+   constant of one goal's query 26, one that any index may be put for 31, and a
+   number 29, whatever the number or name. The parameter is spliced in, as
    a name in a quote is renamed and the interface states this one. *)
 let meta classes (rows : list) : list =
   let x = "name" in
@@ -156,7 +157,7 @@ let meta classes (rows : list) : list =
     let n = length bs in
     `( if len $x >= $n && (let $!t : [u8; $n] = [ $bs ] in $test $x.[0 .. $n] $!t) then $k else $rest ) in
   let numbered = let (test) =>
-    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const spec." 25 (prefixed test "own " 26 (prefixed test "any " 31 (prefixed test "smt.bv.constant value=#smt.bv<" 29 `( 0 )))))) in
+    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "any " 31 (prefixed test "smt.bv.constant value=#smt.bv<" 29 `( 0 )))))) in
   let chain = let (test) => fold (let (rest) (row) =>
     let bs = bytes (nth row 1) in
     let n = length bs in
@@ -200,7 +201,10 @@ classes [
   [ 27; "smt.eq" ];
   [ 28; "typed" ];
   [ 32; "cells" ];
-  [ 30; "smt.bv.cmp pred=1 : i64" ] ]
+  [ 30; "smt.bv.cmp pred=1 : i64" ];
+  [ 33; "smt.bv.cmp pred=0 : i64" ];
+  [ 34; "smt.bv.cmp pred=2 : i64" ];
+  [ 35; "smt.bv.cmp pred=3 : i64" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in

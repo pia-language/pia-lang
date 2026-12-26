@@ -232,6 +232,8 @@ public:
 
   void runMeaning();
 
+  void runAbstract(bool meaning);
+
   bool ownName(llvm::StringRef name) const;
   // The constants of runContract that stand for what a call makes.
   llvm::ArrayRef<Value> made() const { return made_; }
@@ -1291,6 +1293,14 @@ private:
   Value abstractCall(mlir::func::FuncOp callee, llvm::ArrayRef<Value> args,
                      unsigned k = 0);
 
+  // The terms of a call's result, each null when it has none.
+  struct Result {
+    Value value, array, length;
+  };
+  void abstractResult(mlir::func::FuncOp callee, llvm::ArrayRef<Value> args,
+                      unsigned k, const Result &made,
+                      llvm::function_ref<void(Value)> say);
+
   Value abstractLen(mlir::func::FuncOp callee, llvm::ArrayRef<Value> args,
                     unsigned k = 0);
 
@@ -1528,6 +1538,7 @@ private:
     llvm::SmallVector<Value> results;
     llvm::SmallVector<Value> pc;
     Operation *after = nullptr;
+    Operation *step = nullptr; // the call
   };
   llvm::DenseMap<Operation *, FirstPureCall> firstPureCall_;
   llvm::DenseMap<Operation *, bool> pureFunction_;

@@ -6,10 +6,12 @@ wide they are. This file proves that what it finds is so of the numbers:
 1. `no_more_sound`: of two with as many digits, by the first that differs.
 2. `longer_sound`: of two where one has more, and does not start with 0.
 3. `under_sound`: of two with their signs.
-4. `zero_needed`: a longer number that starts with 0 may be the smaller.
+4. `less_sound`: of two that are not the same, with their signs; and
+   `minus_needed`: `-0` is no less than `0`.
+5. `zero_needed`: a longer number that starts with 0 may be the smaller.
 
 What it takes as given: that MLIR prints a bit-vector as the signed number it
-is, which `smt.bv.cmp pred=1` compares.
+is, which `smt.bv.cmp` compares as signed for its first four kinds.
 -/
 namespace Pia.Literals
 
@@ -104,6 +106,58 @@ theorem under_sound {s t : Written} (h : Under s t) : s.num ≤ t.num := by
   cases hs : s.minus <;> cases ht : t.minus <;> simp [hs, ht] at h ⊢
   · exact no_greater_sound s.ok h
   · exact no_greater_sound t.ok h
+
+theorem no_more_back : ∀ {ds es : List Nat}, Digits ds → ds.length = es.length →
+    NoMore ds es → val es ≤ val ds → NoMore es ds
+  | [], [], _, _, _, _ => trivial
+  | d :: ds, e :: es, hd, hl, h, hv => by
+      have hl' : ds.length = es.length := by simpa using hl
+      have hd' : Digits ds := fun x hx => hd x (by simp [hx])
+      rw [val_cons, val_cons, hl'] at hv
+      rcases h with h | ⟨rfl, h⟩
+      · have h1 := val_lt hd'
+        rw [hl'] at h1
+        have h2 : (d + 1) * 10 ^ es.length ≤ e * 10 ^ es.length := Nat.mul_le_mul_right _ h
+        rw [Nat.add_mul] at h2
+        omega
+      · exact .inr ⟨rfl, no_more_back hd' hl' h (by omega)⟩
+
+theorem no_greater_strict {ds es : List Nat} (hd : Digits ds) (h : NoGreater ds es)
+    (hn : ¬ NoGreater es ds) : val ds < val es := by
+  rcases h with ⟨hl, h0⟩ | ⟨hl, h⟩
+  · cases es with
+    | nil => simp at hl
+    | cons e es =>
+        have h1 := val_lt hd
+        have h2 : 10 ^ ds.length ≤ 10 ^ es.length :=
+          Nat.pow_le_pow_right (by omega) (by simpa using Nat.lt_succ_iff.1 hl)
+        have h3 : 1 * 10 ^ es.length ≤ e * 10 ^ es.length :=
+          Nat.mul_le_mul_right _ (Nat.one_le_iff_ne_zero.2 (by simpa using h0))
+        rw [val_cons]
+        omega
+  · exact Nat.lt_of_not_le fun hv => hn (.inr ⟨hl.symm, no_more_back hd hl h hv⟩)
+
+/-- `less`. -/
+def Less (s t : Written) : Prop :=
+  Under s t ∧ ¬ Under t s ∧ (s.minus = false ∨ t.minus = true ∨ ∃ d ds, s.digits = d :: ds ∧ d ≠ 0)
+
+theorem less_sound {s t : Written} (h : Less s t) : s.num < t.num := by
+  obtain ⟨h, hn, h0⟩ := h
+  unfold Under at h hn
+  unfold Written.num
+  cases hs : s.minus <;> cases ht : t.minus <;> simp [hs, ht] at h hn h0 ⊢
+  · exact no_greater_strict s.ok h hn
+  · obtain ⟨d, ⟨ds, e⟩, hd⟩ := h0
+    have h3 : 1 * 10 ^ ds.length ≤ d * 10 ^ ds.length := Nat.mul_le_mul_right _ (by omega)
+    have h4 : 0 < 10 ^ ds.length := Nat.pow_pos (by omega)
+    rw [e, val_cons]
+    omega
+  · exact no_greater_strict t.ok h hn
+
+/-- Without the last part of `less`, `-0` would be less than `0`. -/
+theorem minus_needed : ∃ s t : Written, Under s t ∧ ¬ Under t s ∧ s.num = t.num :=
+  ⟨⟨true, [0], by simp [Digits]⟩, ⟨false, [0], by simp [Digits]⟩, by simp [Under],
+    by simp [Under], by simp [Written.num, val]⟩
 
 /-- 5 has fewer digits than 03, and is not the smaller. -/
 theorem zero_needed : ∃ ds es, Digits ds ∧ Digits es ∧ ds.length < es.length ∧ val es < val ds :=
