@@ -20,7 +20,7 @@ let poke (@keeps p : inout mutable pool) : unit
 
 (* CHECK: borrow_keeps_forget.pia:[[@LINE+4]]:3: failed: the postcondition holds
 *)
-let stale (m : [u8]) : u8
+let stale (m : borrowed mutable [u8]) : u8
   requires len m > 0 && m.[0] = 1
   ensures result = 1
 =
@@ -32,7 +32,7 @@ let stale (m : [u8]) : u8
 (* CHECK-NOT: borrow_keeps_forget.pia:{{[0-9]+}}:{{[0-9]+}}: failed
    CHECK: 1 failed
 *)
-let still_long (m : [u8]) : usize
+let still_long (m : borrowed mutable [u8]) : usize
   requires len m > 0
   ensures result = len m
 =

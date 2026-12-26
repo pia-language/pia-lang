@@ -31,7 +31,7 @@ let redraw (p : inout mutable pool) : borrowed(p) ticket @allow(keeps_loans) =
   p.next <- 0;
   { n = 0 }
 
-let two (m : [u8]) : u8 =
+let two (m : borrowed mutable [u8]) : u8 =
   let p : mutable pool = { next = 0; mem = m } in
   let a = take p in
   let b = take p in

@@ -2938,6 +2938,16 @@ private:
 
   void keepsType(Type t);
 
+  BindingPtr readOnlyLender(const Node &a, Type t);
+
+  bool ownsWritable(Value v, Type t, unsigned depth = 0);
+
+  bool holdsPlainSlice(Type t, unsigned depth = 0);
+
+  bool mayView(Type to, Type from);
+
+  bool mayWriteLent(const Node &a, Value v, Type t);
+
   bool notKept(const BindingPtr &b, const Node &at,
                const std::set<Binding *> &through = {});
 
@@ -2951,7 +2961,7 @@ private:
 
   bool wroteThrough(const Node &at, const BindingPtr &b,
                     llvm::ArrayRef<Value> self, Type elem, Value by = Value(),
-                    bool named = false);
+                    bool named = false, bool mayWrite = false);
 
   bool
   capturesWritten(const Node &n,

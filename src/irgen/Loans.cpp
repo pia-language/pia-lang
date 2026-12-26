@@ -1596,6 +1596,112 @@ void Gen::keepsType(Type t) {
         keptTypes_.insert(f.getAsOpaquePointer());
 }
 
+// Whether a `t` holds a slice that no region lends: a field `[u8]`, and not
+// `borrowed(r) mutable [u8]` or one that holds a loan.
+bool Gen::holdsPlainSlice(Type t, unsigned depth) {
+  auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+  if (!rt || depth > 8)
+    return mlir::isa_and_nonnull<SliceType>(t);
+  if (isTaskFrame(rt))
+    return false;
+  std::string base = rt.getName().split('<').first.str();
+  for (auto [i, name] : llvm::enumerate(rt.getFieldNames()))
+    if (!rt.isSpecField(i) && !rt.isLentField(i) &&
+        !regionInfo_.lentFields.count(cat(base, ".", name.str())) &&
+        holdsPlainSlice(rt.getFieldTypes()[i], depth + 1))
+      return true;
+  return false;
+}
+
+// Whether a buffer that a `to` holds may be storage that a `from` views: a
+// `cast` shows numbers as other numbers, and never makes a buffer of views.
+// What a task's frame holds only the task writes, as its parameters allow.
+bool Gen::mayView(Type to, Type from) {
+  llvm::SmallVector<Type> own, lent;
+  std::function<void(Type, unsigned)> held = [&](Type t, unsigned depth) {
+    if (elementType(t)) {
+      writtenElements(t, own);
+    } else if (auto rt = mlir::dyn_cast<RecordType>(t);
+               rt && depth <= 8 && !isTaskFrame(rt)) {
+      for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
+        if (!rt.isSpecField(i) && !rt.isLentField(i))
+          held(f, depth + 1);
+    }
+  };
+  held(to, 0);
+  std::function<void(Type, unsigned)> all = [&](Type t, unsigned depth) {
+    if (!t || depth > 8)
+      return;
+    if (Type e = elementType(t)) {
+      lent.push_back(e);
+      all(e, depth + 1);
+      return;
+    }
+    if (auto rt = mlir::dyn_cast<RecordType>(t))
+      for (Type f : rt.getFieldTypes())
+        all(f, depth + 1);
+  };
+  all(from, 0);
+  return llvm::any_of(own, [&](Type a) {
+    return llvm::any_of(lent, [&](Type b) {
+      return a == b || (!viewsStorage(a) && !viewsStorage(b));
+    });
+  });
+}
+
+// A parameter this function may only read whose slices `a`, a `t`, may
+// hold, however they got there; null for none.
+BindingPtr Gen::readOnlyLender(const Node &a, Type t) {
+  for (const BindingPtr &x : lendersBehind(lendersOf(a)))
+    if (!x->region && !x->arena && (x->selfLent || x->isParam) &&
+        !writableValue(*x) && !sema::hasModifier(x->modifiers, "mutable") &&
+        mayView(t, x->type))
+      return x;
+  return nullptr;
+}
+
+// Whether each slice the `t` `v` holds, but in a field that holds a loan, is
+// seen to be of an array of this function or of a parameter it may write.
+bool Gen::ownsWritable(Value v, Type t, unsigned depth) {
+  if (auto rt = mlir::dyn_cast<RecordType>(t)) {
+    auto rec = v.getDefiningOp<RecordOp>();
+    if (!rec || depth > 8)
+      return !holdsOwnSlice(t);
+    for (auto [i, ft] : llvm::enumerate(rt.getFieldTypes()))
+      if (!rt.isSpecField(i) && !rt.isLentField(i) &&
+          !ownsWritable(rec->getOperand(i), ft, depth + 1))
+        return false;
+    return true;
+  }
+  if (!mlir::isa<SliceType>(t))
+    return true;
+  Value from = storageKey(v).first;
+  if (from.getDefiningOp<RegionOp>())
+    return true;
+  for (const auto &scope : scopes_)
+    for (const auto &[name, b] : scope)
+      if (b->isParam && b->entry == from)
+        return writableValue(*b) || sema::hasModifier(b->modifiers, "mutable");
+  return false;
+}
+
+// The value `a`, `v`, is given to a callee that may write the slices a `t`
+// holds: an error when one is of a parameter this function may only read
+// (#1956). What is in `program` is no parameter's.
+bool Gen::mayWriteLent(const Node &a, Value v, Type t) {
+  if (contract_ || ghost_ || viewsOnlyProgram(t) || ownsWritable(v, t))
+    return true;
+  BindingPtr x = readOnlyLender(a, t);
+  if (!x)
+    return true;
+  fail(a, cat("this holds a slice of '", x->name,
+              "', which this function borrows read-only, and the call may "
+              "write it; take '",
+              x->name, "' 'borrowed mutable', or keep the slice in a field ",
+              "declared 'borrowed'"));
+  return false;
+}
+
 // `at` writes storage of `b`: an error while a value that keeps a loan of
 // it out of sight (Binding::kept) is used later. `through` is what the
 // write went through: a value's own write is not behind its back.
@@ -1678,10 +1784,11 @@ bool Gen::wroteThrough(const Node &at, const BindingPtr &b, Value buffer,
 // The same, for a write of every buffer in `written` (their storage, as
 // fieldSource(bufferOf(.)) gives it); a null `elem` is any element type.
 // Where the buffer written is `b` itself (`named`), and its elements own no
-// slices, only what lent its storage sees the write (#1842).
+// slices, only what lent its storage sees the write (#1842). `mayWrite` says
+// that mayWriteLent found no slice of a read-only parameter among them.
 bool Gen::wroteThrough(const Node &at, const BindingPtr &b,
                        llvm::ArrayRef<Value> self, Type elem, Value by,
-                       bool named) {
+                       bool named, bool mayWrite) {
   if (!b || contract_ || ghost_ || b->lenders.empty() || b->isSequence)
     return true;
   bool cells = named && elem && !ownsSlicesWithin(elem);
@@ -1708,6 +1815,8 @@ bool Gen::wroteThrough(const Node &at, const BindingPtr &b,
     if (x->region || x->arena || x->selfLent || x->kept)
       continue;
     if (x->isParam && !writableValue(*x)) {
+      if (mayWrite)
+        continue;
       fail(at, cat("'", b->name, "' is lent from '", x->name, "', which ",
                    "this function borrows read-only, so it cannot be ",
                    "written through; take '", x->name, "' 'inout'"));

@@ -24,7 +24,7 @@ let need (k : type) (t : tab k) : unit
   requires valid t
 = ()
 
-let user (k : type) (t0 : tab k) (n : usize) : unit
+let user (k : type) (t0 : mutable tab k) (n : usize) : unit
   requires valid t0
 = let t : mutable tab k = t0 in
   for i in 0 .. n

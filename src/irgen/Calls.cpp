@@ -1983,9 +1983,19 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
   if (out && !contract_ && !ghost_)
     for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
       const sema::Param &p = sig.params[i];
-      if (p.spec || !p.type || isFrame(p.type) || !holdsOwnSlice(p.type) ||
-          !(sema::hasModifier(p.modifiers, "out") ||
-            sema::hasModifier(p.modifiers, "inout")))
+      if (p.spec || !p.type || isFrame(p.type) || !holdsOwnSlice(p.type))
+        continue;
+      // What owns its slices may write those of a region once it is moved in,
+      // whatever the parameter says, as a vector's buffer is; it writes the
+      // others only as `mutable` (genFunction's loan of the parameter).
+      bool moved = sema::hasModifier(p.modifiers, "moved");
+      if ((writes(p) || (moved && (sema::hasModifier(p.modifiers, "mutable") ||
+                                   (ownsSlicesWithin(p.type) &&
+                                    !holdsPlainSlice(p.type))))) &&
+          !mlir::isa<SliceType>(p.type) &&
+          !mayWriteLent(*args[i], operands[i], p.type))
+        return std::nullopt;
+      if (!writes(p))
         continue;
       const Node *root = args[i];
       while (root->kind == NodeKind::Field && !root->kids.empty())
@@ -2005,9 +2015,9 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
         if (Type e = elementType(v.getType()); !llvm::is_contained(elems, e))
           elems.push_back(e);
       bool ok = llvm::all_of(elems, [&](Type elem) {
-        return wroteThrough(*args[i], rb, self, elem,
-                            self.size() == 1 ? self[0] : Value(),
-                            bufferNamed(*args[i]) == rb);
+        return wroteThrough(
+            *args[i], rb, self, elem, self.size() == 1 ? self[0] : Value(),
+            bufferNamed(*args[i]) == rb, !mlir::isa<SliceType>(p.type));
       });
       // The field reads sliceLeaves made only to name the argument's
       // buffers are not code: left in, they would keep the record alive

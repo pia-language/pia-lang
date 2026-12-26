@@ -85,7 +85,7 @@ let stash (p : borrowed [u8]) (v : borrowed(p) inout mutable vec) : unit = v.buf
 
 (* CHECK: borrow_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: this value is borrowed from 'b', so it cannot outlive 'b', whose scope ends here
 *)
-let outlive (a : borrowed [u8]) : vec = let v : mutable vec = { buf = a; len = 0 } in (let b = a in stash b v; v)
+let outlive (a : borrowed mutable [u8]) : vec = let v : mutable vec = { buf = a; len = 0 } in (let b = a in stash b v; v)
 
 (* CHECK: borrow_errors.pia:[[@LINE+5]]:{{[0-9]+}}: error: 'p' is lent to 't', so it cannot be assigned here; 't' was bound outside this loop, so its borrow lasts through the loop, and a borrow lasts until its last use
 *)

@@ -179,7 +179,7 @@ let stale_lent_part (p : inout mutable part) : u8
 (* A parameter lent for writing, stored where a loan of it is kept.
    CHECK: call_result_views.pia:[[@LINE+4]]:3: failed: the postcondition holds
 *)
-let stale_kept (xs : mutable [u8]) (ys : [u8]) : u8
+let stale_kept (xs : mutable [u8]) (ys : mutable [u8]) : u8
   requires 0 < len xs && xs.[0] = 5
   ensures result = 5
 = let p : mutable = { data = ys; n = 1 } in
