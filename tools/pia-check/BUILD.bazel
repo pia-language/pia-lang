@@ -159,8 +159,10 @@ sh_test(
         "$(rootpath testdata/theory.pia)",
         "$(rootpath testdata/meaning.pia)",
         "$(rootpath testdata/cells.pia)",
+        "$(rootpath testdata/calls.pia)",
     ],
     data = [
+        "testdata/calls.pia",
         "testdata/cells.pia",
         "testdata/covered.pia",
         "testdata/meaning.pia",

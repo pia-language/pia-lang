@@ -25,8 +25,13 @@ interface Literals = sig
   let spec number : (l : logic) -> (s : usize) -> place
   (** s and t name literals, and that of s is no greater than that of t. *)
   let spec under : (l : logic) -> (s : usize) -> (t : usize) -> bool
+  (** And that of s is the less: that of t is not also no greater, which
+      `-0` and `0` do not say of each other. *)
+  let spec less : (l : logic) -> (s : usize) -> (t : usize) -> bool
   let is_under : (l : logic) -> (s : usize) -> (t : usize) -> bool
     ensures result = under l s t
+  let is_less : (l : logic) -> (s : usize) -> (t : usize) -> bool
+    ensures result = less l s t
 end
 
 let rec spec run (b : [u8]) (p : place) (i : u32) : u32 @opaque
@@ -56,6 +61,10 @@ let spec under (l : logic) (s : usize) (t : usize) : bool @opaque
     (if flag l.names q = 45 then no_greater l.names (q + 1) (p + 1)
      else whole l.names (p + 1) && whole l.names q)
   else flag l.names q <> 45 && no_greater l.names p q
+
+let spec less (l : logic) (s : usize) (t : usize) : bool @opaque
+= under l s t && under l t s = false &&
+  (flag l.names (number l s) <> 45 || flag l.names (number l t) = 45 || flag l.names (number l s + 1) <> 48)
 
 let rec run_of (b : [u8]) (p : place) (i : u32) : u32
   ensures result = run b p i
@@ -102,3 +111,11 @@ with under
      else is_whole l.names (p + 1) && is_whole l.names q)
   else if signed' then false
   else is_no_greater l.names p q
+
+let is_less (l : logic) (s : usize) (t : usize) : bool
+with less
+= if is_under l s t = false || is_under l t s then false
+  else (
+    let p : place = from_row l.nend s + 30 in
+    let q : place = from_row l.nend t + 30 in
+    mark l.names p <> 45 || mark l.names q = 45 || mark l.names (p + 1) <> 48)

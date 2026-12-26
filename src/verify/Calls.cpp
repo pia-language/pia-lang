@@ -389,21 +389,10 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
     }
     for (unsigned k = 0; k < call.getNumResults(); ++k) {
       Value res = call.getResult(k);
-      // A fixed array in a record stays the fresh buffer it is.
-      if (call.getNumResults() > 1 && mlir::isa<ArrayType>(res.getType()))
-        continue;
-      Value app = abstractCall(callee, args, k);
-      Value r = env_.lookup(res);
-      if (app && r && app.getType() == r.getType())
-        assume(eq(r, app));
-      // A slice is its fresh contents and length, each the function's.
-      if (Value len = abstractLen(callee, args, k)) {
-        Value arr = arrays_.lookup(res), held = lengths_.lookup(res);
-        if (app && arr && app.getType() == arr.getType())
-          assume(eq(arr, app));
-        if (held)
-          assume(eq(held, len));
-      }
+      abstractResult(
+          callee, args, k,
+          {env_.lookup(res), arrays_.lookup(res), lengths_.lookup(res)},
+          [&](Value fact) { assume(fact); });
     }
   }
   // A spec function's result is its definition applied to the arguments,
@@ -904,6 +893,7 @@ bool Encoder::ensurePureSpecFun(mlir::func::FuncOp callee) {
       b_.setInsertionPointAfter(first.after);
     else
       b_.setInsertionPointToEnd(solverBlock_);
+    llvm::SaveAndRestore<Operation *> at(step_, first.step);
     emitPureCallEqs(callee, first.args, first.results, first.pc);
   }
   return true;
@@ -947,6 +937,7 @@ void Encoder::bindPureCall(mlir::func::FuncOp callee, const Demand &args,
     first.results.assign(results.begin(), results.end());
     first.pc = std::move(pc);
     first.after = solverBlock_->empty() ? nullptr : &solverBlock_->back();
+    first.step = step_;
     firstPureCall_[callee.getOperation()] = std::move(first);
     return;
   }
@@ -1040,6 +1031,28 @@ Value Encoder::abstractCall(mlir::func::FuncOp callee,
     }
   }
   return app;
+}
+
+// Says what a call of an abstract function gives for result k, a new value:
+// what the function is at the arguments.
+void Encoder::abstractResult(mlir::func::FuncOp callee,
+                             llvm::ArrayRef<Value> args, unsigned k,
+                             const Result &made,
+                             llvm::function_ref<void(Value)> say) {
+  // A fixed array in a record stays the fresh buffer it is.
+  if (callee.getNumResults() > 1 &&
+      mlir::isa<ArrayType>(callee.getFunctionType().getResult(k)))
+    return;
+  Value app = abstractCall(callee, args, k);
+  if (app && made.value && app.getType() == made.value.getType())
+    say(eq(made.value, app));
+  // A slice is its fresh contents and length, each the function's.
+  if (Value len = abstractLen(callee, args, k)) {
+    if (app && made.array && app.getType() == made.array.getType())
+      say(eq(made.array, app));
+    if (made.length)
+      say(eq(made.length, len));
+  }
 }
 
 // The length of the slice that is `f a`'s result k, for an abstract `f`,

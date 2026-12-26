@@ -1643,7 +1643,9 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     const std::string &name = key.first;
     const unsigned width = key.second;
     auto fn = symbols.lookup<mlir::func::FuncOp>(name);
-    if (!fn || fn.isExternal())
+    // Of a function with no body, only an abstract one is stated.
+    if (!fn ||
+        (fn.isExternal() && !fn->hasAttr(PiaDialect::getAbstractAttrName())))
       continue;
     auto add = [&](core::Settled settled, llvm::StringRef what) {
       core::Function f;
@@ -1652,7 +1654,9 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       f.why = name;
       f.contract =
           statedTerms(module, scan, fn, width, f.terms, [&](Encoder &enc) {
-            if (settled == core::Settled::Meaning)
+            if (fn.isExternal())
+              enc.runAbstract(settled == core::Settled::Meaning);
+            else if (settled == core::Settled::Meaning)
               enc.runMeaning();
             else
               enc.runContract();
