@@ -11,7 +11,9 @@ import Pia.Check.Coverage.Coverage as C
 import Pia.Check.Facts.Facts as P
 import Pia.Check.Calls.Calls as K
 import Pia.Check.Meaning.Meaning as M
+import Pia.Check.Nested.Nested as D
 import Pia.Check.Steps.Steps as S
+import Pia.Check.Exits.Exits as X
 import Pia.Check.Entry.Entry as E
 import Pia.Check.Elements.Elements as N
 import Pia.Check.Laws.Laws as A
@@ -46,7 +48,7 @@ says "say_repeat" " more say what a goal of the same operation, or of one in it,
 says "say_entry" " more say what the function's own contract asks of its callers"
 says "say_elements" " more say of an element of a buffer what each value stored there is"
 says "say_laws" " more are axioms, stated once"
-says "say_rounds" " more are a loop's invariant, of what each iteration starts or ends with"
+says "say_rounds" " more are a loop's invariant, or what its variable is after it"
 says "say_trusted" " more are taken on the compiler's word"
 says "say_own" " functions by their own goals"
 says "say_instance" " by the proof of the generic they come from"
@@ -214,6 +216,15 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           match G.map s (4 * room) with
           | Err _ -> false
           | Ok m12 ->
+          match G.map s (8 * terms + 1) with
+          | Err _ -> false
+          | Ok m13 ->
+          match G.map s (4 * room) with
+          | Err _ -> false
+          | Ok m14 ->
+          match G.map s (12 * terms + 1) with
+          | Err _ -> false
+          | Ok m15 ->
           let t = 8 * ops in
           let e = 4 * terms in
           let g = 4 * facts in
@@ -223,8 +234,14 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let whose : mutable [u32] = cast m1.[t + e .. t + 2 * e] in
           let high : mutable [u32] = cast m1.[t + 2 * e .. t + 3 * e] in
           let new : mutable [u32] = cast m10.[3 * e + g .. 4 * e + g] in
+          let born' : mutable [u32] = cast m13.[0 .. e] in
+          let high' : mutable [u32] = cast m13.[e .. 2 * e] in
           let u : mutable [u32] = cast m2.[0 .. 4 * room] in
           let u' : mutable [u32] = cast m12.[0 .. 4 * room] in
+          let v : mutable [u32] = cast m14.[0 .. 4 * room] in
+          let rule' : mutable [u32] = cast m15.[0 .. e] in
+          let clause' : mutable [u32] = cast m15.[e .. 2 * e] in
+          let off'' : mutable [u32] = cast m15.[2 * e .. 3 * e] in
           let rule : mutable [u32] = cast m3.[0 .. g] in
           let clause : mutable [u32] = cast m3.[g .. 2 * g] in
           let off' : mutable [u32] = cast m3.[2 * g .. 3 * g] in
@@ -232,13 +249,16 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let one : mutable [u32] = cast m10.[e .. 2 * e] in
           let next : mutable [u32] = cast m10.[2 * e .. 3 * e] in
           let turn : mutable [u32] = cast m10.[3 * e .. 3 * e + g] in
-          if len u <> room || len u' <> room then false
+          if len u <> room || len u' <> room || len v <> room then false
           else (
             K.find c l by off u born high m4.[0 .. terms] m4.[terms .. 2 * terms] whose at new;
             let w : K.work = { by = by; off = off; subst = u; born = born; high = high; shut = m4.[0 .. terms]; clear = m4.[terms .. 2 * terms]; whose = whose; plain = m6.[0 .. 0] } in
             M.find c l w rule clause off' u' at new;
             let m : M.table = { rule = rule; clause = clause; off = off'; subst = u' } in
             M.check c l w m m5.[0 .. facts];
+            D.find c l m5.[0 .. facts] rule' clause' off'' v at new;
+            let m' : M.table = { rule = rule'; clause = clause'; off = off''; subst = v } in
+            D.check c l w m' m5.[0 .. facts];
             S.names c l w m5.[0 .. facts];
             A.find c l phase new;
             A.check c l phase m9.[0 .. facts];
@@ -255,6 +275,9 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             L.find c l phase one next new m11.[facts .. facts + ops] turn;
             let phases : L.phases = { phase = phase; first = one; next = next } in
             L.check c l k phases m11.[0 .. facts];
+            X.find c l born' high';
+            let w' : K.work = { by = by; off = off; subst = u; born = born'; high = high'; shut = m4.[0 .. terms]; clear = m4.[terms .. 2 * terms]; whose = whose; plain = m6.[0 .. 0] } in
+            X.exits c l w' m11.[0 .. facts];
             let n, plain, again, entry, parts, laws, loops, rest = tally c l m6.[0 .. facts] m5.[0 .. facts] m7.[0 .. facts] m8.[0 .. facts] m9.[facts .. 2 * facts] m9.[0 .. facts] m11.[0 .. facts] in
             put_number o n;
             say_calls o;

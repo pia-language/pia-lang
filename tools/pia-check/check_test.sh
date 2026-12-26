@@ -5,8 +5,9 @@
 # assumes what comes later; what a call promises is counted, and is not where
 # the contract, the path or the proof before it does not bear it out, as is
 # what a function in a specification means, where that and what it asks for
-# say so, a name that is given one value, what a goal proved, what a loop's
-# goals prove of each iteration, the ranges it keeps values in, what the
+# say so, under a quantifier too, a name that is given one value, what a goal proved, what a loop's
+# goals prove of each iteration, the ranges it keeps values in, what its
+# variable is after it, what the
 # values stored in a buffer give, what the function's own contract asks for, by
 # the names its goals have for parts of it, and which of two numbers is the
 # greater; and a file that is cut short or is not one is refused.
@@ -22,6 +23,7 @@ ranges=$8
 elements=$9
 division=${10}
 names=${11}
+nested=${12}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -53,9 +55,9 @@ put() {
 expect 0 "$core" "coverage checked"
 expect 0 "$core" "order checked"
 expect 0 "$core" "5 facts that goals assume are what the contract of a function called promises"
-expect 0 "$core" "9 more say nothing, name a value, or say what a function in a specification means"
+expect 0 "$core" "10 more say nothing, name a value, or say what a function in a specification means"
 expect 0 "$core" "4 more say what a goal of the same operation, or of one in it, proved"
-expect 0 "$core" "4 more are a loop's invariant, of what each iteration starts or ends with"
+expect 0 "$core" "6 more are a loop's invariant, or what its variable is after it"
 expect 0 "$core" "11 more say what the function's own contract asks of its callers"
 expect 0 "$core" "4 functions by their own goals"
 expect 0 "$core" "1 by the proof of the generic they come from"
@@ -253,7 +255,7 @@ x=$xs
 while [ "$(word $((before + x)))" = $((x - xs)) ]; do x=$((x + 1)); done
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((term + x + 1)) "$(word $((term + x)))"
-names 8
+names 9
 
 # What total may assume where it starts is what its contract, the last row
 # but the six on what a division gives, three at each of two widths,
@@ -304,9 +306,10 @@ done
 
 # The invariant is a fact in the loop and after it, since its goal on entry
 # asks for it of the first values and its other goal of the ones an iteration
-# leaves. It is not when either asks for nothing, or the first for the second's.
+# leaves. It is not when either asks for nothing, or the first for the second's:
+# what is left is what the loop's variable is after it.
 rounds() {
-  expect 0 "$tmp/bad.core" "0 more are a loop's invariant"
+  expect 0 "$tmp/bad.core" "${1:-2} more are a loop's invariant"
 }
 asks=$((kind + 4 * goals))
 g=0
@@ -320,6 +323,20 @@ done
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((asks + g)) "$(word $((asks + g + 1)))"
 rounds
+
+# After the loop its variable is where it ends, or where it starts if that is
+# no less. Those are the third and second facts from the last of the loop's:
+# not the one with steps of another length, or of none, nor either when the
+# fact before them reads the variable, as the one after them does.
+x=$(($(word $((7 + 5 * fns + total))) - 1))
+while [ "$(word $((from + x)))" != "$(word $((from + x - 1)))" ]; do x=$((x - 1)); done
+for n in 0 2; do
+  LC_ALL=C sed "s/<1>/<$n>/g" "$core" >"$tmp/bad.core"
+  rounds 5
+done
+cp "$core" "$tmp/bad.core"
+put "$tmp/bad.core" $((term + x - 3)) "$(word $((term + x)))"
+rounds 4
 
 # A fact that follows itself, and a term of no sort.
 cp "$core" "$tmp/bad.core"
@@ -378,6 +395,41 @@ ends() {
 ends 98446744073709551615 48
 ends 08446744073709551615 44
 ends -8446744073709551615 44
+
+# A formula that calls two functions for every value of a variable says there
+# what both mean: one fact, with each of their clauses in it. It is not borne
+# out where one of the two does not mean that, where it is under another
+# quantifier, or where one asks for what the formula does not have.
+"$piac" --verify --no-lint --core-file="$core" "$nested" >/dev/null ||
+  fail "piac, on the nested"
+expect 0 "$core" "0 more are taken on the compiler's word"
+for q in "exists weight=0 : i32 binds=1" "forall weight=0 : i32 binds=2"; do
+  LC_ALL=C sed "s/forall weight=0 : i32 binds=1/$q/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "
+1 more are taken on the compiler's word"
+done
+fns=$(word 1)
+how=$((7 + fns))
+term=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+f=0
+tried=0
+while [ "$tried" -lt 7 ]; do
+  if [ "$(word $((how + f)))" = 8 ]; then
+    x=$(word $((7 + 5 * fns + f - 1)))
+    last=$(($(word $((7 + 5 * fns + f))) - 1))
+    while [ "$x" -lt "$last" ]; do
+      cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+      put "$tmp/bad.core" $((term + x)) "$(word $((term + last)))"
+      expect 0 "$tmp/bad.core" "facts that goals assume"
+      ! echo "$out" | grep -q "^0 more are taken" ||
+        fail "clause $x is not read under a quantifier"
+      tried=$((tried + 1))
+      x=$((x + 1))
+    done
+  fi
+  f=$((f + 1))
+done
+[ "$tried" = 7 ] || fail "$tried clauses under a quantifier, not 7"
 
 # The definition of a function given a loaded element holds where the element
 # is in the parameter's range, which is as wide as the elements' or wider.

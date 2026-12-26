@@ -1,0 +1,281 @@
+(* Pia.Check.Exits: what a loop's variable is after the loop (ADR 0122,
+   amendment 1). Of a loop that takes steps of one from lo to hi, piac gives
+   the goals after it a new constant for the variable and says that it is lo
+   when lo is not less than hi, and that otherwise it is no less than hi, less
+   than one past it, and a whole number of steps from lo. Both can be met,
+   whatever is true: by hi when lo is less, and by lo when not. For that the
+   constant has to be new: nothing before reads it but the other of the two.
+
+   Any literal but 1 for the step is left to piac's word: hi and a step may
+   come to more than the width holds.
+
+   tests/lean/CallFacts.lean proves the rule (`exit_sound`). *)
+module Pia.Check.Exits : Exits
+
+import Pia.Check.CoreFile.Reader { core, logic }
+import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg, put }
+import Pia.Check.Literals.Literals { place, number }
+import Pia.Check.Calls.Calls { work, term_kept, kept, fn_ok }
+
+interface Exits = sig
+  (** The literal t is the digit n. *)
+  let spec digit : (class : [u8]) -> (l : logic) -> (t : usize) -> (n : u8) -> bool
+  (** The term t is `what` of a and b. *)
+  let spec made : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (what : u8) -> (a : u32) -> (b : u32) -> bool
+  (** t says that k is lo when lo is not less than hi. *)
+  let spec stays : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (k : u32) -> (lo : u32) -> (hi : u32) -> bool
+  (** s says that k less hi is less than 1, and q that something leaves
+      nothing when 1 divides it. *)
+  let spec near : (class : [u8]) -> (l : logic) -> (tb : u32) -> (s : u32) -> (k : u32) -> (hi : u32) -> bool
+  let spec whole_steps : (class : [u8]) -> (l : logic) -> (tb : u32) -> (q : u32) -> bool
+  (** t says that when lo is less than hi, k is no less than hi, and both of
+      those. *)
+  let spec ends : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (k : u32) -> (lo : u32) -> (hi : u32) -> bool
+  (** t says one of the two, under up to d conditions. *)
+  let spec leaves : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (k : u32) -> (lo : u32) -> (hi : u32) -> (d : u32) -> bool
+  (** So does each fact that ends at y, or it reads no constant that `born`
+      has at i or later. *)
+  let spec outside : (class : [u8]) -> (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (i : u32) -> (k : u32) -> (lo : u32) -> (hi : u32) -> (y : u32) -> bool
+  (** Fact x of function f says one of the two of the constant k, which lo and
+      hi do not read, and nor does a fact before it that says neither. *)
+  let spec left : (c : core) -> (l : logic) -> (w : work) -> (f : usize) -> (x : usize) -> (k : u32) -> (lo : u32) -> (hi : u32) -> bool
+  let spec exit_ok : (c : core) -> (l : logic) -> (w : work) -> (x : usize) -> bool
+  (** Gives each such constant its place in `born`, 1 more than the first fact
+      that says one of the two of it, and each term in `high` the greatest
+      place of what it reads. *)
+  let find : (c : core) -> (l : logic) -> (born : inout mutable [u32]) -> (high : inout mutable [u32]) -> unit
+    ensures len born = old (len born) && len high = old (len high)
+  (** Marks in `good`, beside those marked there, such facts. *)
+  let exits : (c : core) -> (l : logic) -> (w : work) -> (good : inout mutable [u8]) -> unit
+    requires len good = len l.before
+    ensures len good = len l.before
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || exit_ok c l w x
+end
+
+let spec digit (class : [u8]) (l : logic) (t : usize) (n : u8) : bool @opaque
+= means class l.top t = 29 && flag l.names (number l (get l.top t)) = int n + 48 &&
+  flag l.names (number l (get l.top t) + 1) = 62
+
+let spec made (class : [u8]) (l : logic) (tb : u32) (t : u32) (what : u8) (a : u32) (b : u32) : bool @opaque
+= means class l.top (tb + t) = what && takes l (tb + t) 2 && arg_of l (tb + t) 0 = a && arg_of l (tb + t) 1 = b
+
+let spec stays (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u32) (lo : u32) (hi : u32) : bool @opaque
+= let p = arg_of l (tb + t) 0 in
+  made class l tb t 20 p (arg_of l (tb + t) 1) && made class l tb (arg_of l (tb + t) 1) 27 k lo &&
+  means class l.top (tb + p) = 19 && takes l (tb + p) 1 && made class l tb (arg_of l (tb + p) 0) 33 lo hi
+
+let spec near (class : [u8]) (l : logic) (tb : u32) (s : u32) (k : u32) (hi : u32) : bool @opaque
+= let g = arg_of l (tb + s) 0 in
+  let n = arg_of l (tb + g) 1 in
+  made class l tb s 33 g (arg_of l (tb + s) 1) && digit class l (tb + arg_of l (tb + s) 1) 1 &&
+  made class l tb g 42 k n && means class l.top (tb + n) = 43 && takes l (tb + n) 1 && arg_of l (tb + n) 0 = hi
+
+let spec whole_steps (class : [u8]) (l : logic) (tb : u32) (q : u32) : bool @opaque
+= let m = arg_of l (tb + q) 0 in
+  made class l tb q 27 m (arg_of l (tb + q) 1) && digit class l (tb + arg_of l (tb + q) 1) 0 &&
+  means class l.top (tb + m) = 44 && takes l (tb + m) 2 && digit class l (tb + arg_of l (tb + m) 1) 1
+
+let spec ends (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u32) (lo : u32) (hi : u32) : bool @opaque
+= let e = arg_of l (tb + t) 1 in
+  let p = arg_of l (tb + e) 0 in
+  made class l tb t 20 (arg_of l (tb + t) 0) e && made class l tb (arg_of l (tb + t) 0) 33 lo hi &&
+  made class l tb e 18 p (arg_of l (tb + e) 1) && whole_steps class l tb (arg_of l (tb + e) 1) &&
+  made class l tb p 18 (arg_of l (tb + p) 0) (arg_of l (tb + p) 1) &&
+  made class l tb (arg_of l (tb + p) 0) 35 k hi && near class l tb (arg_of l (tb + p) 1) k hi
+
+let rec spec leaves (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u32) (lo : u32) (hi : u32) (d : u32) : bool @opaque
+  decreases d
+= stays class l tb t k lo hi || ends class l tb t k lo hi ||
+  d <> 0 && means class l.top (tb + t) = 20 && takes l (tb + t) 2 &&
+  leaves class l tb (arg_of l (tb + t) 1) k lo hi (d - 1)
+
+let rec spec outside (class : [u8]) (l : logic) (w : work) (tb : u32) (xb : u32) (i : u32) (k : u32) (lo : u32) (hi : u32) (y : u32) : bool @opaque
+  decreases y
+= y = 0 ||
+  ((get w.high (tb + get l.term (xb + y - 1)) < i || leaves class l tb (get l.term (xb + y - 1)) k lo hi 3) &&
+   get l.before (xb + y - 1) < y && outside class l w tb xb i k lo hi (get l.before (xb + y - 1)))
+
+let spec left (c : core) (l : logic) (w : work) (f : usize) (x : usize) (k : u32) (lo : u32) (hi : u32) : bool @opaque
+= let tb = start l.tend f in
+  let i = get w.born (tb + k) in
+  means c.class l.top (tb + k) = 22 &&
+  get w.high (tb + lo) < i && get w.high (tb + hi) < i &&
+  leaves c.class l tb (get l.term x) k lo hi 3 &&
+  outside c.class l w tb (start l.xend f) i k lo hi (get l.before x)
+
+let spec exit_ok (c : core) (l : logic) (w : work) (x : usize) : bool @opaque
+= exists (f in 0 .. len c.fname). start l.xend f <= x && x < get l.xend f && kept c l w f &&
+    (exists (k in 0 .. 0xffff_ffff) (lo in 0 .. 0xffff_ffff) (hi in 0 .. 0xffff_ffff). left c l w f x k lo hi)
+
+let is_digit (class : [u8]) (l : logic) (t : usize) (n : u8) : bool
+  ensures result = digit class l t n
+with digit
+= if meaning class l.top t <> 29 then false
+  else (
+    let p : place = from_row l.nend (row l.top t) + 30 in
+    let have : u32 = mark l.names p in
+    let want : u32 = n in
+    have = want + 48 && mark l.names (p + 1) = 62)
+
+let is_made (class : [u8]) (l : logic) (tb : u32) (t : u32) (what : u8) (a : u32) (b : u32) : bool
+  ensures result = made class l tb t what a b
+with made
+= let base : usize = tb in
+  let x = base + t in
+  meaning class l.top x = what && is_takes l x 2 && nth_arg l x 0 = a && nth_arg l x 1 = b
+
+let has_stays (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u32) (lo : u32) (hi : u32) : bool
+  ensures result = stays class l tb t k lo hi
+with stays
+= let base : usize = tb in
+  let p = nth_arg l (base + t) 0 in
+  let q = nth_arg l (base + t) 1 in
+  is_made class l tb t 20 p q && is_made class l tb q 27 k lo &&
+  meaning class l.top (base + p) = 19 && is_takes l (base + p) 1 && is_made class l tb (nth_arg l (base + p) 0) 33 lo hi
+
+let is_near (class : [u8]) (l : logic) (tb : u32) (s : u32) (k : u32) (hi : u32) : bool
+  ensures result = near class l tb s k hi
+with near
+= let base : usize = tb in
+  let g = nth_arg l (base + s) 0 in
+  let o = nth_arg l (base + s) 1 in
+  let n = nth_arg l (base + g) 1 in
+  is_made class l tb s 33 g o && is_digit class l (base + o) 1 && is_made class l tb g 42 k n &&
+  meaning class l.top (base + n) = 43 && is_takes l (base + n) 1 && nth_arg l (base + n) 0 = hi
+
+let has_whole_steps (class : [u8]) (l : logic) (tb : u32) (q : u32) : bool
+  ensures result = whole_steps class l tb q
+with whole_steps
+= let base : usize = tb in
+  let m = nth_arg l (base + q) 0 in
+  let z = nth_arg l (base + q) 1 in
+  is_made class l tb q 27 m z && is_digit class l (base + z) 0 &&
+  meaning class l.top (base + m) = 44 && is_takes l (base + m) 2 && is_digit class l (base + nth_arg l (base + m) 1) 1
+
+let has_ends (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u32) (lo : u32) (hi : u32) : bool
+  ensures result = ends class l tb t k lo hi
+with ends
+= let base : usize = tb in
+  let c = nth_arg l (base + t) 0 in
+  let e = nth_arg l (base + t) 1 in
+  let p = nth_arg l (base + e) 0 in
+  let q = nth_arg l (base + e) 1 in
+  let g = nth_arg l (base + p) 0 in
+  let s = nth_arg l (base + p) 1 in
+  is_made class l tb t 20 c e && is_made class l tb c 33 lo hi && is_made class l tb e 18 p q &&
+  has_whole_steps class l tb q && is_made class l tb p 18 g s && is_made class l tb g 35 k hi && is_near class l tb s k hi
+
+let rec has_left (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u32) (lo : u32) (hi : u32) (d : u32) : bool
+  ensures result = leaves class l tb t k lo hi d
+  decreases d
+with leaves
+= let base : usize = tb in
+  let a = base + t in
+  if has_stays class l tb t k lo hi || has_ends class l tb t k lo hi then true
+  else if d = 0 || meaning class l.top a <> 20 || is_takes l a 2 = false then false
+  else has_left class l tb (nth_arg l a 1) k lo hi (d - 1)
+
+let is_outside (class : [u8]) (l : logic) (w : work) (tb : u32) (xb : u32) (i : u32) (k : u32) (lo : u32) (hi : u32) (last : u32) : bool
+  ensures result ==> outside class l w tb xb i k lo hi last
+with outside
+= let y : mutable u32 = last in
+  let ok : mutable bool = true in
+  let base : usize = xb in
+  let base' : usize = tb in
+  while ok && y <> 0
+    invariant ok ==> (outside class l w tb xb i k lo hi y ==> outside class l w tb xb i k lo hi last)
+    decreases y + (if ok then 1 else 0)
+  do
+    let at = base + y - 1 in
+    let b = row l.before at in
+    let t = row l.term at in
+    if b < y && (row w.high (base' + t) < i || has_left class l tb t k lo hi 3) then y <- b else ok <- false
+  done;
+  ok
+
+(* What the condition of t, or of what it says under one, compares, and the
+   constant that it says one of the two of: k, lo and hi, by the untrusted way
+   down. *)
+let read_exit (class : [u8]) (l : logic) (tb : u32) (t : u32) : (k : u32, lo : u32, hi : u32)
+= let base : usize = tb in
+  let u : mutable u32 = t in
+  let k : mutable u32 = 0 in
+  let lo : mutable u32 = 0 in
+  let hi : mutable u32 = 0 in
+  let found : mutable bool = false in
+  for d in 0 .. 4 do
+    let a = base + u in
+    if found || meaning class l.top a <> 20 then ()
+    else (
+      let p = nth_arg l a 0 in
+      let q = nth_arg l a 1 in
+      let not' = meaning class l.top (base + p) = 19 in
+      let r = if not' then nth_arg l (base + p) 0 else p in
+      let g = if not' then q else nth_arg l (base + nth_arg l (base + q) 0) 0 in
+      if meaning class l.top (base + r) = 33 && meaning class l.top (base + nth_arg l (base + g) 0) = 22 then (
+        k <- nth_arg l (base + g) 0;
+        lo <- nth_arg l (base + r) 0;
+        hi <- nth_arg l (base + r) 1;
+        found <- true)
+      else u <- q)
+  done;
+  (k, lo, hi)
+
+let find (c : core) (l : logic) (born : inout mutable [u32]) (high : inout mutable [u32]) : unit
+= for t in 0 .. len born
+    invariant len born = old (len born)
+  do born.[t] <- 0 done;
+  for f in 0 .. len c.fname
+    invariant len born = old (len born) && len high = old (len high)
+  do
+    let tb : usize = from_row l.tend f in
+    for x in from_row l.xend f .. row l.xend f
+      invariant len born = old (len born)
+    do
+      let k, _, _ = read_exit c.class l (from_row l.tend f) (row l.term x) in
+      if meaning c.class l.top (tb + k) = 22 && row born (tb + k) = 0 && x < max u32 then put born (tb + k) (x + 1) else ()
+    done;
+    for t in tb .. row l.tend f
+      invariant len high = old (len high)
+    do
+      let h : mutable u32 = row born t in
+      for a in from_row l.aend t .. row l.aend t
+      do (let g = row high (tb + row l.arg a) in if h < g then h <- g else ()) done;
+      put high t h
+    done
+  done
+
+let is_left (c : core) (l : logic) (w : work) (f : usize) (x : usize) (k : u32) (lo : u32) (hi : u32) : bool
+  ensures result ==> left c l w f x k lo hi
+with left
+= let tb = from_row l.tend f in
+  let base : usize = tb in
+  let i = row w.born (base + k) in
+  meaning c.class l.top (base + k) = 22 &&
+  row w.high (base + lo) < i && row w.high (base + hi) < i &&
+  has_left c.class l tb (row l.term x) k lo hi 3 &&
+  is_outside c.class l w tb (from_row l.xend f) i k lo hi (row l.before x)
+
+let lemma leaves_it (c : core) (l : logic) (w : work) (f : usize) (x : usize) (k : u32) (lo : u32) (hi : u32) : unit
+  requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l w f
+  requires k < 0xffff_ffff && lo < 0xffff_ffff && hi < 0xffff_ffff && left c l w f x k lo hi
+  ensures exit_ok c l w x
+with exit_ok
+= ()
+
+let exits (c : core) (l : logic) (w : work) (good : inout mutable [u8]) : unit
+= for f in 0 .. len c.fname
+    invariant len good = len l.before
+    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || exit_ok c l w x
+  do
+    if fn_ok c l w f then
+      for x in from_row l.xend f .. row l.xend f
+        invariant len good = len l.before
+        invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || exit_ok c l w y
+      do
+        let k, lo, hi = read_exit c.class l (from_row l.tend f) (row l.term x) in
+        if x < len good && k < max u32 && lo < max u32 && hi < max u32 && is_left c l w f x k lo hi
+        then (leaves_it c l w f x k lo hi; good.[x] <- 1) else ()
+      done
+    else ()
+  done
