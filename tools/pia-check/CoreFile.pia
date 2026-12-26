@@ -210,7 +210,9 @@ classes [
   [ 41; "smt.apply_func" ]; [ 41; "smt.or" ]; [ 41; "smt.bv.mul" ];
   [ 42; "smt.bv.add" ]; [ 43; "smt.bv.neg" ]; [ 44; "smt.bv.srem" ];
   [ 41; "smt.bv.cmp pred=5 : i64" ];
-  [ 45; "smt.forall weight=0 : i32 binds=1 gives=1" ] ]
+  [ 45; "smt.forall weight=0 : i32 binds=1 gives=1" ];
+  [ 46; "smt.bv.and" ]; [ 47; "smt.bv.or" ]; [ 48; "smt.bv.ashr" ];
+  [ 49; "!smt.bv<68>" ]; [ 49; "!smt.bv<132>" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in

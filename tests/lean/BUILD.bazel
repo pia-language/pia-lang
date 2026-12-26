@@ -139,6 +139,13 @@ lean_check_test(
     src = "Division.lean",
 )
 
+# How great a number a sum, a mask, a shift, a quotient or a remainder may be:
+# what pia-check's Sizes.pia takes each operator to give.
+lean_check_test(
+    name = "sizes_test",
+    src = "Sizes.lean",
+)
+
 # Relaxing a callee to what one caller's contract needs (ADR 0107): sound
 # through a proved clone, invisible where the caller's contract is
 # functional, unsound in place, with no weakest choice across calls, and

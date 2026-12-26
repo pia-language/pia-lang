@@ -44,7 +44,9 @@ the call's own terms put for the contract's constants. This file proves:
    variable there can be met, whatever is true.
    `at_most_sound` (tools/pia-check/Ranges.pia): what the facts of a goal say
    of a value's range, on its path, holds, which is how a loop keeps a value
-   in one when no goal asks for that. `filled_sound`
+   in one when no goal asks for that. `sized_sound`
+   (tools/pia-check/Sizes.pia): so does a range that a sum, a shift or a mask
+   keeps to, as Sizes.lean says. `filled_sound`
    (tools/pia-check/Elements.pia): so does what they say of the elements of a
    buffer, by what was stored there.
 10. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
@@ -1034,6 +1036,82 @@ theorem at_most_sound (S : Sem U) {le ite : Op} {Up : Term → Term → Prop}
       · have := iy hs (more hc hn)
         unfold Holds at *; simp only [eval, evals] at *
         rwa [cong _ (eval S a u) _ (eval S a y) _ rfl (not _ _ _ _ hc)]
+
+/-- `sized`: by the facts and the path, a value is no less than 0 and no
+greater than h. `Low` and `Top` read a literal, and `Gives f g h k` says that
+f makes of two that are so of g and of h, where it needs them, one that is so
+of k (Sizes.lean); `By f g n k` says it of a second term that is a literal. -/
+inductive Sized (le ite : Op) (Up : Term → Term → Prop) (Low : Term → Prop) (Top : Term → Nat → Prop)
+    (Gives : Op → Option Nat → Option Nat → Nat → Prop) (By : Op → Nat → Nat → Nat → Prop) (facts : List Term) :
+    List Term → List Term → Term → Nat → Prop where
+  | lit {so no u h} : Top u h → Sized le ite Up Low Top Gives By facts so no u h
+  | told {so no p u q h} : Low p → AtMost le ite Up (so ++ facts) so no p u →
+      Top q h → AtMost le ite Up (so ++ facts) so no u q → Sized le ite Up Low Top Gives By facts so no u h
+  | ite {so no c x y h k} : Sized le ite Up Low Top Gives By facts (c :: so) no x h →
+      Sized le ite Up Low Top Gives By facts so (c :: no) y k →
+      Sized le ite Up Low Top Gives By facts so no (.app ite [c, x, y]) (max h k)
+  | two {so no f x y h k m} : Sized le ite Up Low Top Gives By facts so no x h →
+      Sized le ite Up Low Top Gives By facts so no y k → Gives f (some h) (some k) m →
+      Sized le ite Up Low Top Gives By facts so no (.app f [x, y]) m
+  | first {so no f x y h m} : Sized le ite Up Low Top Gives By facts so no x h → Gives f (some h) none m →
+      Sized le ite Up Low Top Gives By facts so no (.app f [x, y]) m
+  | second {so no f x y k m} : Sized le ite Up Low Top Gives By facts so no y k → Gives f none (some k) m →
+      Sized le ite Up Low Top Gives By facts so no (.app f [x, y]) m
+  | by_lit {so no f x y h n m} : Sized le ite Up Low Top Gives By facts so no x h → Top y n → By f h n m →
+      Sized le ite Up Low Top Gives By facts so no (.app f [x, y]) m
+
+/-- Sizes.pia: `Fits h` is that a value is no less than 0 and no greater than
+h, and `Is n` that it is n. -/
+theorem sized_sound (S : Sem U) {le ite : Op} {Up : Term → Term → Prop} {Low : Term → Prop}
+    {Top : Term → Nat → Prop} {Gives : Op → Option Nat → Option Nat → Nat → Prop}
+    {By : Op → Nat → Nat → Nat → Prop} (Fits Is : Nat → U → Prop)
+    (trans : ∀ g h k e, S.yes (S.op le [g, h] e) → S.yes (S.op le [h, k] e) → S.yes (S.op le [g, k] e))
+    (yes : ∀ c x y e, S.yes (c e) → S.op ite [c, x, y] e = x e)
+    (not : ∀ c x y e, ¬ S.yes (c e) → S.op ite [c, x, y] e = y e)
+    (cong : ∀ g g' h h' e, g e = g' e → h e = h' e → S.op le [g, h] e = S.op le [g', h'] e)
+    (a : Asg U) (hu : ∀ u v, Up u v → Holds S a (.app le [u, v]))
+    (lit : ∀ u h, Top u h → Fits h (eval S a u fun _ => default) ∧ Is h (eval S a u fun _ => default))
+    (between : ∀ p u q h, Low p → Top q h → Holds S a (.app le [p, u]) → Holds S a (.app le [u, q]) →
+      Fits h (eval S a u fun _ => default))
+    (wider : ∀ h k x, Fits h x → h ≤ k → Fits k x)
+    (gives : ∀ f g h i j k e, Gives f i j k → (∀ n ∈ i, Fits n (g e)) → (∀ n ∈ j, Fits n (h e)) →
+      Fits k (S.op f [g, h] e))
+    (byLit : ∀ f g h i n k e, By f i n k → Fits i (g e) → Is n (h e) → Fits k (S.op f [g, h] e))
+    {facts : List Term} (hf : ∀ t ∈ facts, Holds S a t) {so no : List Term} {u : Term} {h : Nat}
+    (hz : Sized le ite Up Low Top Gives By facts so no u h) :
+    (∀ q ∈ so, Holds S a q) → (∀ q ∈ no, ¬ Holds S a q) → Fits h (eval S a u fun _ => default) := by
+  have more : ∀ {P : Term → Prop} {c : Term} {qs : List Term}, P c → (∀ q ∈ qs, P q) → ∀ q ∈ c :: qs, P q := by
+    intro P c qs hc hq q hm
+    rcases List.mem_cons.1 hm with rfl | hm
+    · exact hc
+    · exact hq q hm
+  induction hz with
+  | lit ht => intro _ _; exact (lit _ _ ht).1
+  | told hl hp ht hq =>
+      intro hs hn
+      have all : ∀ {so : List Term}, (∀ q ∈ so, Holds S a q) → ∀ t ∈ so ++ facts, Holds S a t :=
+        fun hs t ht => (List.mem_append.1 ht).elim (hs t) (hf t)
+      exact between _ _ _ _ hl ht (at_most_sound S trans yes not cong a hu (all hs) hp hs hn)
+        (at_most_sound S trans yes not cong a hu (all hs) hq hs hn)
+  | @ite so no c x y h k _ _ ix iy =>
+      intro hs hn
+      simp only [eval, evals]
+      by_cases hc : Holds S a c
+      · rw [yes _ _ _ _ hc]; exact wider _ _ _ (ix (more hc hs) hn) (Nat.le_max_left _ _)
+      · rw [not _ _ _ _ hc]; exact wider _ _ _ (iy hs (more hc hn)) (Nat.le_max_right _ _)
+  | two _ _ hg ix iy =>
+      intro hs hn
+      simp only [eval, evals]
+      exact gives _ _ _ _ _ _ _ hg (by simpa using ix hs hn) (by simpa using iy hs hn)
+  | first _ hg ix =>
+      intro hs hn; simp only [eval, evals]
+      exact gives _ _ _ _ _ _ _ hg (by simpa using ix hs hn) (by simp)
+  | second _ hg iy =>
+      intro hs hn; simp only [eval, evals]
+      exact gives _ _ _ _ _ _ _ hg (by simp) (by simpa using iy hs hn)
+  | by_lit _ ht hb ix =>
+      intro hs hn; simp only [eval, evals]
+      exact byLit _ _ _ _ _ _ _ hb (ix hs hn) (lit _ _ ht).2
 
 /-! ### What the elements of a buffer are -/
 

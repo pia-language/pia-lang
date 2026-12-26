@@ -18,6 +18,7 @@ import Pia.Check.Terms.Terms { get, means, start, takes, arg_of, row, meaning, f
 import Pia.Check.Calls.Calls { work, bound_to, is_bound_to, kept, fn_ok }
 import Pia.Check.Entry.Entry { index }
 import Pia.Check.Ranges.Ranges { way, into, chosen, beyond, past, is_beyond, is_past }
+import Pia.Check.Sizes.Sizes { tame, is_tame }
 
 interface Elements = sig
   (** The term t of a contract, whose terms start at kb, is the constant or
@@ -102,7 +103,7 @@ let spec said (c : core) (l : logic) (k : usize) (tb : u32) (a : u32) (lit : u32
 = exists (e in start l.xend k .. get l.xend k). says c l (start l.tend k) tb a lit low e
 
 let spec within (c : core) (l : logic) (tb : u32) (xb : u32) (w : way) (z : u32) (lit : u32) (low : bool) (y : u32) : bool @opaque
-= past c.class l tb xb w z lit low y 2
+= past c.class l tb xb w z lit low y 2 || tame c.class l tb xb w z lit low y
 
 let rec spec filled (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : u32) (xb : u32) (w : way) (a : u32) (lit : u32) (low : bool) (y : u32) (n : u32) : bool @opaque
   decreases n
@@ -127,7 +128,7 @@ let spec loaded (c : core) (l : logic) (p : work) (f : usize) (k : usize) (tb : 
   filled c l p f k tb xb w (arg_of l (tb + s) 0) (get l.top (tb + arg_of l (tb + h) 1)) false y 10
 
 let spec keeps_to (c : core) (l : logic) (p : work) (f : usize) (h : usize) (tb : u32) (xb : u32) (w : way) (z : u32) (lit : u32) (low : bool) (y : u32) : bool @opaque
-= past c.class l tb xb w z lit low y 4 ||
+= past c.class l tb xb w z lit low y 4 || tame c.class l tb xb w z lit low y ||
   h <> 0 && h <= len c.fname && get c.how (h - 1) = 7 && get c.why (h - 1) = get c.fname f &&
   means c.class l.top (tb + z) = 37 && takes l (tb + z) 2 &&
   filled c l p f (h - 1) tb xb w (arg_of l (tb + z) 0) lit low y 10
@@ -227,7 +228,7 @@ with said
 let is_within (c : core) (l : logic) (tb : u32) (xb : u32) (w : way) (z : u32) (lit : u32) (low : bool) (y : u32) : bool
   ensures result ==> within c l tb xb w z lit low y
 with within
-= is_past c.class l tb xb w z lit low y 2
+= is_past c.class l tb xb w z lit low y 2 || is_tame c.class l tb xb w z lit low y
 
 let go (w : way) (q : u32) (holds : bool) : way
   ensures result = into w q holds
@@ -267,7 +268,7 @@ with loaded
 
 let does_keep (c : core) (l : logic) (p : work) (f : usize) (h : usize) (tb : u32) (xb : u32) (w : way) (z : u32) (lit : u32) (low : bool) (y : u32) : bool
 with keeps_to
-= if is_past c.class l tb xb w z lit low y 4 then true
+= if is_past c.class l tb xb w z lit low y 4 || is_tame c.class l tb xb w z lit low y then true
   else if h = 0 || h > len c.fname || f >= len c.fname then false
   else
     row c.how (h - 1) = 7 && row c.why (h - 1) = row c.fname f && is_of c l tb z 37 2 &&
