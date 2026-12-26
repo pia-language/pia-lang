@@ -2,7 +2,7 @@
 The contract stage's rules (ADR 0122, amendment 1): which goals a piece of
 code raises, what is known after it, and what proving the goals buys.
 
-`src/verify/Verifier.cpp` walks a function's ops and raises goals. The
+`src/verify/Encoder.h` walks a function's ops and raises goals. The
 contract checker holds it to the rules stated here, and is proved against
 them. This file proves, over a small language of code:
 

@@ -1,7 +1,7 @@
 /-
 The verifier's call rule, and what it does and does not lose.
 
-`src/verify/Verifier.cpp` (`stepCall`, docs/verifier.md "Calls") takes a
+`src/verify/Calls.cpp` (`stepCall`, docs/verifier.md "Calls") takes a
 call on its callee's contract, never its body: the precondition is a goal at
 the arguments, the result is fresh, and the postcondition is assumed about
 it. This file models that rule over a small language of function bodies and

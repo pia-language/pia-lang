@@ -1,5 +1,5 @@
 // What encoding a goal takes and gives, for the parts of the verifier that
-// ask for queries (Jobs.h, Checks.h). Verifier.cpp holds the encoder.
+// ask for queries (Jobs.h, Checks.h). Encoder.h holds the encoder.
 
 #ifndef PIA_VERIFY_QUERIES_H
 #define PIA_VERIFY_QUERIES_H

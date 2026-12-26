@@ -9,7 +9,7 @@
 // every cell that involves no subnormal: there the device must round as
 // IEEE 754 does and must not fuse a product into a sum it was told to
 // keep apart. The second is against the facts the verifier assumes of
-// placed float code (Verifier.cpp, deviceOp), on every cell: they hold
+// placed float code (src/verify/FloatTerms.cpp, deviceOp), on every cell: they hold
 // whether the device keeps subnormals or reads and returns them as zero,
 // which an Apple GPU does. A cell that breaks either fails the test, and
 // the cells where the device and the CPU differ are counted by cause.
