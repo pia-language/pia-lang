@@ -10,7 +10,7 @@
 # variable is after it, what the
 # values stored in a buffer give, what the function's own contract asks for, by
 # the names its goals have for parts of it, and which of two numbers is the
-# greater; and a file that is cut short or is not one is refused.
+# greater, and how great a number that is worked out may be; and a file that is cut short or is not one is refused.
 set -eu
 piac=$1
 check=$2
@@ -24,6 +24,7 @@ elements=$9
 division=${10}
 names=${11}
 nested=${12}
+sizes=${13}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -386,14 +387,15 @@ done
 
 # What it asks of a literal, that it is in the range of its type, no fact
 # says: it is right in itself. With another number for the range's end it is
-# only where that is no less, which one that starts with 0, or is below 0, is
-# not known to be.
+# only where that is no less, which one that is below 0 is not known to be.
+# One that starts with 0 is read as a number, not compared digit by digit.
 ends() {
   LC_ALL=C sed "s/<18446744073709551615>/<$1>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "$2 more say nothing, name a value"
 }
 ends 98446744073709551615 48
-ends 08446744073709551615 44
+ends 08446744073709551615 48
+ends 00000000000000000000 46
 ends -8446744073709551615 44
 
 # A formula that calls two functions for every value of a variable says there
@@ -440,7 +442,8 @@ range() {
 }
 range 65535 7
 range 10000 7
-range 00255 6
+range 00255 7
+range 00254 6
 range -9999 6
 
 # Every fact that the calls of calls.pia give is one that the contract or the
@@ -463,7 +466,7 @@ stand() {
 }
 stand 77 99 29
 stand 77 -1 23
-stand 77 00 21
+stand 77 00 27
 stand 77 -0 21
 stand 23 24 28
 stand 23 -1 28
@@ -552,6 +555,28 @@ for w in $term $axiom; do
   put "$tmp/bad.core" $((w + x)) "$(word $((w + x - 1)))"
   expect 0 "$tmp/bad.core" "3 more say of an element of a buffer"
 done
+
+# How great a number may be that a mask, a shift, a quotient, a remainder, a
+# sum or a condition makes, by what it is made of: not where one of those is
+# below 0, or gives a number that is too great, nor of a quotient by 0. So is
+# a count that a loop keeps at a greatest one: not when it starts below 0, or
+# what is added is.
+core=$tmp/sizes.core
+"$piac" --verify --no-lint --core-file="$core" "$sizes" >"$tmp/report" ||
+  fail "piac, on sizes"
+expect 0 "$core" "19 more say nothing, name a value"
+expect 0 "$core" "3 more are a loop's invariant"
+expect 0 "$core" "0 more are taken on the compiler's word"
+for change in "63 -1" "128 999" "8 7" "10 00" "87 00" "55 56" "21 -1" "2550 2560" "200 201" "33 -1" "44 -1"; do
+  LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+done
+# One that is no better known still fits, where the other of the two does.
+LC_ALL=C sed "s/<15>/<-1>/g" "$core" >"$tmp/bad.core"
+expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
+# And the two sums may wrap in a sort that has no bits to spare.
+LC_ALL=C sed 's/!smt.bv<68>/!smt.bv<64>/g' "$core" >"$tmp/bad.core"
+expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"
 
 # What a function assumes of its own contract has names for what the calls in
 # it return: not when the contract asks for something else, and not when the

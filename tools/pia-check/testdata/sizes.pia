@@ -1,0 +1,56 @@
+(* What a function in a specification means of a number that is worked out,
+   for check_test.sh: its definition holds of a `u8`, and that a mask, a shift,
+   a quotient, a remainder or a sum is one follows from what it is worked out
+   from, not from any fact that says so. *)
+let spec low (v : u8) : bool
+= v < 99
+
+let masked (x : u32) : u8
+  requires low (x & 63)
+  ensures (x & 63) < 99
+= 1
+
+let joined (x : u8) (y : u16) : u8
+  requires low (x & 31 | y & 128)
+  ensures (x & 31 | y & 128) < 160
+= 2
+
+let shifted (x : u16) : u8
+  requires low (x >> 8)
+  ensures (x >> 8) < 99
+= 3
+
+let parted (x : int{0..2550}) : u8
+  requires low (x / 10)
+  ensures (x / 10) < 99
+= 4
+
+let left (x : int{0..2550}) : u8
+  requires low (x % 87)
+  ensures (x % 87) < 99
+= 5
+
+let added (x : int{0..200}) : u8
+  requires low (x + 55)
+  ensures (x + 55) < 99
+= 6
+
+let chosen (x : u8) (b : bool) : u8
+  requires low (if b then x & 15 else 21)
+  ensures (if b then x & 15 else 21) < 99
+= 7
+
+(* A loop that adds to a number and keeps it at a greatest one: an iteration
+   leaves the lesser of a sum and that, so no goal asks if it is a `u8`, nor
+   does a fact say so of it. *)
+let capped (n : int{0..9}) : u8
+= let x : mutable u8 = 33 in
+  let k : mutable int{0..9} = n in
+  while k > 0
+    invariant x >= 24 && k <= n
+    decreases k
+  do
+    x <- x +| 44;
+    k <- k - 1
+  done;
+  x

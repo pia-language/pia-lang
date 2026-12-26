@@ -28,6 +28,10 @@ interface Literals = sig
   (** And that of s is the less: that of t is not also no greater, which
       `-0` and `0` do not say of each other. *)
   let spec less : (l : logic) -> (s : usize) -> (t : usize) -> bool
+  let the_run : (b : [u8]) -> (p : place) -> u32
+    ensures result = run b p 0
+  let is_whole : (b : [u8]) -> (p : place) -> bool
+    ensures result = whole b p
   let is_under : (l : logic) -> (s : usize) -> (t : usize) -> bool
     ensures result = under l s t
   let is_less : (l : logic) -> (s : usize) -> (t : usize) -> bool
@@ -74,6 +78,8 @@ with run
   else (
     let k = mark b (p + i) in
     if k < 48 || k > 57 then i else run_of b p (i + 1))
+
+let the_run (b : [u8]) (p : place) : u32 = run_of b p 0
 
 let is_whole (b : [u8]) (p : place) : bool
   ensures result = whole b p
