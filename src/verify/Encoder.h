@@ -263,20 +263,22 @@ public:
   // core names every one the proof used.
   void setTrackPremises(bool v) { trackPremises_ = v; }
   void setParamDefs(bool v) { paramDefs_ = v; }
-  // What a `while` loop does with one value: the constant for it where an
+  // What a loop does with one value: the constant for it where an
   // iteration starts, its first value, the one an iteration leaves, and the
   // constant for it after the loop.
   struct Carried {
     Value at, first, next, left;
   };
-  // A `while` loop as the core file states it: the path to it and to an
-  // iteration, what it goes on by, over the constants of the iteration, what
-  // it carries, and the other constants there that the iteration made.
+  // A loop as the core file states it: the path to it and to an iteration,
+  // what a `while` loop goes on by, over the constants of the iteration, what
+  // it carries, and the other constants there that the iteration made. And the
+  // last assertion before the loop, and the last at the end of an iteration.
   struct LoopTerms {
     Operation *loop;
     Value path, round, test;
     llvm::SmallVector<Carried> carried;
     llvm::SmallVector<Value> made;
+    Operation *enter = nullptr, *again = nullptr;
   };
   // Those that ended before the target, kept when the steps are.
   llvm::ArrayRef<LoopTerms> loops() const { return loops_; }
@@ -1054,6 +1056,13 @@ private:
   void addSources(Operation *loop, llvm::SetVector<Value> &out,
                   const llvm::DenseSet<Value> &stored);
 
+  llvm::SmallVector<Value> carriedTerms(llvm::ArrayRef<Value> terms,
+                                        mlir::ValueRange from,
+                                        llvm::ArrayRef<Value> written);
+  static void noteCarriedTerms(LoopTerms &says, llvm::ArrayRef<Value> starts,
+                               llvm::ArrayRef<Value> firsts,
+                               llvm::ArrayRef<Value> nexts,
+                               llvm::ArrayRef<Value> ends);
   void noteCarried(mlir::ValueRange now, mlir::ValueRange inits,
                    Operation *loop);
 
@@ -1596,6 +1605,7 @@ private:
   bool trackSteps_ = false;
   llvm::SmallVector<LoopTerms, 0> loops_;
   Operation *step_ = nullptr;
+  Operation *lastAssert_ = nullptr;
   llvm::DenseMap<Operation *, Operation *> steps_;
   std::vector<std::string> sentAxioms_;
   bool quantifiesBuffers_ = false; // an axiom sent binds a buffer

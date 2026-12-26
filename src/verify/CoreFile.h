@@ -89,19 +89,27 @@ struct Goal {
   Asked asked = {};
 };
 
+// What a loop does. `term` is 1 more than a term, `loop` for a `while` loop
+// and `rounds` for a `for` loop: of the path to it and to an iteration, what
+// it goes on by, over the constants of the iteration, or for a `for` loop the
+// path again, `made`, of the others there that the iteration made, and for
+// each value it carries four terms, the constant for it where an iteration
+// starts, its first value, the one that an iteration leaves, and the constant
+// for it after the loop. `enter` and `again` are 1 more than the last fact
+// before the loop and at the end of an iteration, or 0 for no facts.
+struct Loop {
+  std::uint32_t term = 0; // 0 for an operation that no such term is known of
+  std::uint32_t enter = 0;
+  std::uint32_t again = 0;
+};
+
 struct Op {
   std::string name; // "pia_contract.ensures"
   // The operation it is nested in: 0 for none, or 1 more than its index in
   // the function.
   std::uint32_t parent = 0;
   std::string callee; // the function a call names, or empty
-  // For a `while` loop that a goal comes after, 1 more than the term that says
-  // what it does: `loop`, of the path to it and to an iteration, what it goes
-  // on by, over the constants of the iteration, `made`, of the others there
-  // that the iteration made, and for each value it carries four terms, the
-  // constant for it where an iteration starts, its first value, the one that
-  // an iteration leaves, and the constant for it after the loop. 0 for none.
-  std::uint32_t loop = 0;
+  Loop loop = {};     // for a loop that a goal comes after
   std::vector<Goal> goals;
 };
 

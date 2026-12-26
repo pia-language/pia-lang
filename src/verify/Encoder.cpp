@@ -1465,6 +1465,7 @@ Operation *Encoder::assertTerm(Value t) {
   auto a = create<mlir::smt::AssertOp>(t);
   if (trackSteps_ && step_)
     steps_[a] = step_;
+  lastAssert_ = a;
   return a;
 }
 

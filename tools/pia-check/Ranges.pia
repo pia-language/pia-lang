@@ -24,9 +24,9 @@ import Pia.Check.Literals.Literals { under, is_under }
 
 interface Ranges = sig
   (** Where a value is asked about, each 1 more than a term or 0 for none: a
-      path, the last two conditions that hold there, and the last two that do
+      path, the last three conditions that hold there, and the last two that do
       not. *)
-  let way = type { path : u32; so : u32; so' : u32; no : u32; no' : u32 }
+  let way = type { path : u32; so : u32; so' : u32; so'' : u32; no : u32; no' : u32 }
   (** z is t, or a part of it. *)
   let spec part : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (z : u32) -> (n : u32) -> bool
   (** z is the condition q, 1 more than its term, or a part of it. *)
@@ -89,7 +89,8 @@ let spec denied (class : [u8]) (l : logic) (tb : u32) (q : u32) (z : u32) : bool
 
 let rec spec on_way (class : [u8]) (l : logic) (tb : u32) (w : way) (z : u32) (n : u32) : bool @opaque
   decreases n
-= means class l.top (tb + z) = 21 || given class l tb w.path z || given class l tb w.so z || given class l tb w.so' z ||
+= means class l.top (tb + z) = 21 || given class l tb w.path z || given class l tb w.so z ||
+  given class l tb w.so' z || given class l tb w.so'' z ||
   denied class l tb w.no z || denied class l tb w.no' z ||
   (n <> 0 && means class l.top (tb + z) = 18 && takes l (tb + z) 2 &&
    on_way class l tb w (arg_of l (tb + z) 0) (n - 1) && on_way class l tb w (arg_of l (tb + z) 1) (n - 1))
@@ -117,8 +118,8 @@ let rec spec bounded (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) 
 
 let spec into (w : way) (q : u32) (holds : bool) : way @opaque
 = let t : u32 = if q < max u32 then q + 1 else 0 in
-  if holds then { path = w.path; so = t; so' = w.so; no = w.no; no' = w.no' }
-  else { path = w.path; so = w.so; so' = w.so'; no = t; no' = w.no }
+  if holds then { path = w.path; so = t; so' = w.so; so'' = w.so'; no = w.no; no' = w.no' }
+  else { path = w.path; so = w.so; so' = w.so'; so'' = w.so''; no = t; no' = w.no }
 
 let spec chosen (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool @opaque
 = means class l.top (tb + t) = 36 && takes l (tb + t) 3
@@ -197,7 +198,8 @@ with on_way
 = let base : usize = tb in
   let a = base + z in
   if meaning class l.top a = 21 then true
-  else if is_given class l tb w.path z || is_given class l tb w.so z || is_given class l tb w.so' z then true
+  else if is_given class l tb w.path z || is_given class l tb w.so z ||
+          is_given class l tb w.so' z || is_given class l tb w.so'' z then true
   else if is_denied class l tb w.no z || is_denied class l tb w.no' z then true
   else if n = 0 || meaning class l.top a <> 18 || is_takes l a 2 = false then false
   else is_on_way class l tb w (nth_arg l a 1) (n - 1) && is_on_way class l tb w (nth_arg l a 0) (n - 1)
@@ -303,8 +305,8 @@ let go (w : way) (q : u32) (holds : bool) : way
   ensures result = into w q holds
 with into
 = let t : u32 = if q < max u32 then q + 1 else 0 in
-  if holds then { path = w.path; so = t; so' = w.so; no = w.no; no' = w.no' }
-  else { path = w.path; so = w.so; so' = w.so'; no = t; no' = w.no }
+  if holds then { path = w.path; so = t; so' = w.so; so'' = w.so'; no = w.no; no' = w.no' }
+  else { path = w.path; so = w.so; so' = w.so'; so'' = w.so''; no = t; no' = w.no }
 
 let rec is_past (class : [u8]) (l : logic) (tb : u32) (xb : u32) (w : way) (u : u32) (lit : u32) (low : bool) (y : u32) (n : u32) : bool
   decreases n

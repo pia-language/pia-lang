@@ -7,7 +7,7 @@
 # what a function in a specification means, where that and what it asks for
 # say so, under a quantifier too, a name that is given one value, what a goal proved, what a loop's
 # goals prove of each iteration, by the names it has for what a call in it
-# gives, the ranges it keeps values in, what its
+# gives, the ranges it keeps values in, with an invariant or none, what its
 # variable is after it, or that its condition is false there, what the
 # values stored in a buffer give, what the function's own contract asks for, by
 # the names its goals have for parts of it, and which of two numbers is the
@@ -28,6 +28,7 @@ nested=${12}
 sizes=${13}
 told=${14}
 whiles=${15}
+carried=${16}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -82,7 +83,7 @@ core=$tmp/theory.core
 laws "$core" 2
 fns=$(word 1)
 facts=$(word 6)
-terms=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3)))
+terms=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3)))
 term=$((terms + 3 * $(word 4) + $(word 5) + facts))
 axiom=$((term + 2 * facts))
 f=0
@@ -105,7 +106,7 @@ goals=$(word 3)
 terms=$(word 4)
 args=$(word 5)
 facts=$(word 6)
-kind=$((7 + 6 * fns + 5 * ops))
+kind=$((7 + 6 * fns + 7 * ops))
 proved=$((kind + goals))
 
 # Each contract goal in turn: not proved, and raised for a rule there is
@@ -311,9 +312,11 @@ done
 # The invariant is a fact in the loop and after it, since its goal on entry
 # asks for it of the first values and its other goal of the ones an iteration
 # leaves. It is not when either asks for nothing, or the first for the second's:
-# what is left is what the loop's variable is after it.
+# what is left is what the loop's variable is after it, and the ranges of the
+# value in it, which the file says what the loop does to. The last case gives
+# that value another start, so one of the two ranges does not stand.
 rounds() {
-  expect 0 "$tmp/bad.core" "${1:-2} more are a loop's invariant"
+  expect 0 "$tmp/bad.core" "${1:-4} more are a loop's invariant"
 }
 asks=$((kind + 4 * goals))
 g=0
@@ -326,7 +329,7 @@ for e in "$g" $((g + 1)); do
 done
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((asks + g)) "$(word $((asks + g + 1)))"
-rounds
+rounds 3
 
 # After the loop its variable is where it ends, or where it starts if that is
 # no less. Those are the third and second facts from the last of the loop's:
@@ -369,7 +372,7 @@ core=$tmp/meaning.core
 expect 0 "$core" "48 more say nothing, name a value, or say what a function in a specification means"
 fns=$(word 1)
 how=$((7 + fns))
-term=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 f=0
 while [ "$(word $((how + f)))" != 8 ]; do f=$((f + 1)); done
 base=$(word $((7 + 5 * fns + f - 1)))
@@ -415,7 +418,7 @@ for q in "exists weight=0 : i32 binds=1" "forall weight=0 : i32 binds=2"; do
 done
 fns=$(word 1)
 how=$((7 + fns))
-term=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 f=0
 tried=0
 while [ "$tried" -lt 7 ]; do
@@ -480,7 +483,7 @@ stand 24 23 28
 # is. A quotient has to be what the third clause says, where the first two hold.
 fns=$(word 1)
 how=$((7 + fns))
-term=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 f=$((fns - 1))
 while [ "$(word $((how + f)))" != 8 ]; do f=$((f - 1)); done
 f=$((f - 2))
@@ -515,15 +518,15 @@ least 1475739525896764129270 1
 core=$tmp/ranges.core
 "$piac" --verify --core-file="$core" "$ranges" >"$tmp/report" ||
   fail "piac, on ranges"
-expect 0 "$core" "5 more are a loop's invariant"
-expect 0 "$core" "2 more are taken on the compiler's word"
+expect 0 "$core" "7 more are a loop's invariant"
+expect 0 "$core" "0 more are taken on the compiler's word"
 kept() {
   LC_ALL=C sed "s/<$1>/<$2>/g" "$core" >"$tmp/bad.core"
   expect 0 "$tmp/bad.core" "$3 more are taken on the compiler's word"
 }
-kept 17 18 2
-kept 4294967290 4294967299 4
-kept 17 -7 4
+kept 17 18 0
+kept 4294967290 4294967299 2
+kept 17 -7 2
 
 # What a function reads of a buffer that it wrote is in the type's range, by
 # each value stored: not when one is not, on whichever path it was stored.
@@ -548,7 +551,7 @@ expect 0 "$tmp/bad.core" "26 more say nothing, name a value"
 # last clause but one, after the one on the buffer it is given.
 fns=$(word 1)
 facts=$(word 6)
-term=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
+term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
 axiom=$((term + 2 * facts))
 f=0
 while [ "$(word $((7 + fns + f)))" != 7 ]; do f=$((f + 1)); done
@@ -590,7 +593,7 @@ core=$tmp/names.core
 expect 0 "$core" "12 more say what the function's own contract asks of its callers"
 expect 0 "$core" "0 more are taken on the compiler's word"
 fns=$(word 1)
-term=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
 # renamed <how> <n>: gives the nth row from the last of the last function of
 # that kind, which is of `both`, the term of the row before it.
 renamed() {
@@ -608,15 +611,14 @@ renamed 0 14
 # and its goals have the call: not when the fact that says what the name is
 # says something else, as that it is itself. The goal on entry asks for the invariant where an
 # element is in its type's range: not when the contract does not say that any
-# is. And neither the invariant in the loop nor the range of what it is of
-# stands when a call says what that is.
+# is. Nor does the invariant in the loop stand when a call says what it is of.
 core=$tmp/told.core
 "$piac" --verify --no-lint --core-file="$core" "$told" >/dev/null ||
   fail "piac, on told"
 expect 0 "$core" "6 more are a loop's invariant"
 fns=$(word 1)
 facts=$(word 6)
-term=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
+term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
 from=$((term + facts))
 axiom=$((from + facts))
 f=0
@@ -625,7 +627,7 @@ base=$(word $((7 + 5 * fns + f - 1)))
 x=$((base + 16))
 [ "$(word $((from + x)))" = 12 ] || fail "the 17th fact of mixed is not the invariant"
 cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-ends=$((7 + 6 * fns + 5 * $(word 2) + 5 * $(word 3) + 2 * $(word 4)))
+ends=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 2 * $(word 4)))
 rows=$(word $((7 + 4 * fns + f - 1)))
 # second <term>: where the file has the second argument of a term of mixed.
 second() {
@@ -636,12 +638,12 @@ put "$tmp/bad.core" "$is" "$(word $((is - 1)))"
 expect 0 "$tmp/bad.core" "5 more are a loop's invariant"
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((from + x)) 10
-expect 0 "$tmp/bad.core" "4 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "5 more are a loop's invariant"
 f=$fns
 while f=$((f - 1)) && [ "$(word $((7 + fns + f)))" != 7 ]; do :; done
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((axiom + $(word $((7 + 5 * fns + f))) - 2)) "$(word $((axiom + base)))"
-expect 0 "$tmp/bad.core" "2 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "4 more are a loop's invariant"
 
 # After a `while` loop its condition is false, by what the file says the loop
 # does: not when that is on another path, when a constant it reads in an
@@ -655,7 +657,7 @@ expect 0 "$core" "5 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
 fns=$(word 1)
 ops=$(word 2)
-ends=$((7 + 6 * fns + 5 * ops + 5 * $(word 3) + 2 * $(word 4)))
+ends=$((7 + 6 * fns + 7 * ops + 5 * $(word 3) + 2 * $(word 4)))
 args=$((ends + $(word 4)))
 term=$((args + $(word 5) + $(word 6)))
 from=$((term + $(word 6)))
@@ -690,6 +692,67 @@ put "$tmp/bad.core" $((from + x + 9)) 1
 put "$tmp/bad.core" $((from + x + 12)) 1
 expect 0 "$tmp/bad.core" "4 more are a loop's invariant"
 instead "$(at "$(word $((term + x + 24)))")" "$(word $((row + 2)))"
+
+# The range of a value that a loop carries and no invariant names is what the
+# file says of the loop gives: not when what the value starts as is out of it,
+# or what an iteration leaves.
+core=$tmp/carried.core
+"$piac" --verify --no-lint --core-file="$core" "$carried" >/dev/null ||
+  fail "piac, on carried"
+expect 0 "$core" "3 more are a loop's invariant"
+expect 0 "$core" "0 more are taken on the compiler's word"
+for change in "23 -1" "41 -1" "77 -1" "100 256"; do
+  LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "2 more are a loop's invariant"
+done
+# states <op> <column> <value> <n>: with that value in the loop's last three
+# columns, which are the term that says what it does, the last fact before it
+# and the last one of an iteration, n of the three facts stand.
+fns=$(word 1)
+ops=$(word 2)
+facts=$(word 6)
+column=$((7 + 6 * fns + 4 * ops))
+ends=$((7 + 6 * fns + 7 * ops + 5 * $(word 3) + 2 * $(word 4)))
+args=$((ends + $(word 4)))
+term=$((args + $(word 5) + facts))
+states() {
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((column + $2 * ops + $1)) "$3"
+  expect 0 "$tmp/bad.core" "$4 more are a loop's invariant"
+}
+o=0
+while [ "$(word $((column + o)))" = 0 ]; do o=$((o + 1)); done
+again=$(word $((column + 2 * ops + o)))
+# What each value starts as is a parameter in the `for` loop and in one of the
+# `while` loop's two, whose range the facts before the loop have. An iteration
+# leaves an element in the first, which a fact of it is of, and a difference in
+# the second. Facts that a goal does not assume before the range give nothing.
+states "$o" 0 0 2
+states "$o" 1 0 2
+states "$o" 1 "$again" 2
+states "$o" 2 0 2
+w=$((o + 1))
+while [ "$(word $((column + w)))" = 0 ]; do w=$((w + 1)); done
+states "$w" 0 0 1
+states "$w" 1 0 2
+states "$w" 1 "$(word $((column + 2 * ops + w)))" 1
+states "$w" 2 0 2
+# The difference is in range where the loop goes on, by its path and its
+# condition: not on another path, or without the condition.
+rows=$(word $((7 + 4 * fns)))
+said=$(word $((column + w)))
+row=$((args + $(word $((ends + rows + said - 2)))))
+for a in 1 2; do
+  cp "$core" "$tmp/bad.core"
+  put "$tmp/bad.core" $((row + a)) "$(word $((row + 3)))"
+  expect 0 "$tmp/bad.core" "2 more are a loop's invariant"
+done
+# The other's range is of a constant that is new there: not when a fact before
+# the loop reads it, the only one there is.
+x=$(word $((7 + 5 * fns)))
+cp "$core" "$tmp/bad.core"
+put "$tmp/bad.core" $((term + x)) "$(word $((term + x + 2)))"
+expect 0 "$tmp/bad.core" "1 more are a loop's invariant"
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

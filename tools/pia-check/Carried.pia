@@ -1,0 +1,329 @@
+(* Pia.Check.Carried: the ranges of the values that a loop carries, where no
+   invariant names them (ADR 0122, amendment 1). Such a value has a constant in
+   an iteration and another one after the loop, and piac assumes that each is
+   in the range of its type. Loops.pia reads what a constant starts as and what
+   an iteration leaves in it off the goals of an invariant, so it has nothing
+   for these. The core file states both, once for each loop, with the last fact
+   before the loop and the last at the end of an iteration.
+
+   A fact stands when it is such a range of one of these constants, what is
+   assumed before the loop says it of the first value, and what is assumed at
+   the end of an iteration says it of the value that this leaves, on the path
+   of an iteration where the loop goes on (`carried`). The second may assume
+   that the constant was in the range when the iteration started: that is
+   induction. The constant has to be new, so no fact before this one reads it
+   (`unread`), and what the facts before the loop say is among what those say
+   (`follows`). Loops.pia and this say the same of a constant that both have
+   something for (`agreed`).
+
+   tests/lean/CallFacts.lean proves the rule (`carried_sound`). Which constants
+   stand for what the loop carries, its values and the two last facts are
+   piac's word, once for each loop. *)
+module Pia.Check.Carried : Carried
+
+import Pia.Check.CoreFile.Reader { core, logic }
+import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg, put }
+import Pia.Check.Calls.Calls { work, term_kept, kept, fn_ok }
+import Pia.Check.Loops.Loops { phases }
+import Pia.Check.Ranges.Ranges { way, at_most, is_at_most }
+import Pia.Check.Sizes.Sizes { tamed, is_tamed }
+import Pia.Check.Ends.Ends { lists, no_other, is_listed, has_no_other }
+
+interface Carried = sig
+  (** For each term, 1 more than the row of a loop's term that has it as a
+      constant for a value the loop carries, in an iteration or after it. *)
+  let table = type { place : [u32] }
+  (** The term t, with v for the constant k. *)
+  let spec turned : (k : u32) -> (v : u32) -> (t : u32) -> u32
+  (** t is the constant k, or a literal. *)
+  let spec either : (class : [u8]) -> (l : logic) -> (tb : u32) -> (k : u32) -> (t : u32) -> bool
+  (** The term t says of one or more pairs of numbers, each a literal or the
+      constant k, that the first is at most the second, and that is so with v
+      for k on the way a, by the facts that end at y. *)
+  let spec in_range : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (a : way) -> (k : u32) -> (v : u32) -> (t : u32) -> (y : u32) -> (n : u32) -> bool
+  (** For d of 1, what the value starts as whose constant is in row r of the
+      loop term q, and for 2, what an iteration leaves in it. *)
+  let spec value_of : (l : logic) -> (q : usize) -> (r : usize) -> (d : u32) -> u32
+  (** No fact of those that end at y reads a constant that `born` has at m or
+      later. *)
+  let spec unread : (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (m : u32) -> (y : u32) -> bool
+  (** The facts that end at y have among them what each of those that end at z
+      says, in that order. *)
+  let spec follows : (l : logic) -> (xb : u32) -> (z : u32) -> (y : u32) -> bool
+  (** The tables of Loops.pia have no other values for the constant k. *)
+  let spec agreed : (l : logic) -> (s : phases) -> (tb : u32) -> (q : usize) -> (r : usize) -> (k : u32) -> bool
+  (** Fact x of function f is the range of the constant k, which stands for a
+      value that the loop it is from carries. *)
+  let spec carried : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (e : table) -> (f : usize) -> (x : usize) -> (k : u32) -> bool
+  let spec carried_ok : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (e : table) -> (x : usize) -> bool
+  (** Works out the table, and for the constants in it `born`, 1 more than the
+      first fact that reads each, and for each term in `high` the greatest
+      place of what it reads. *)
+  let find : (c : core) -> (l : logic) -> (place : inout mutable [u32]) -> (born : inout mutable [u32]) -> (high : inout mutable [u32]) -> unit
+    ensures len place = old (len place) && len born = old (len born) && len high = old (len high)
+  (** Marks in `good`, beside those marked there, such facts. *)
+  let check : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (e : table) -> (good : inout mutable [u8]) -> unit
+    requires len good = len l.before
+    ensures len good = len l.before
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || carried_ok c l w s e x
+end
+
+let spec turned (k : u32) (v : u32) (t : u32) : u32 @opaque = if t = k then v else t
+
+let spec either (class : [u8]) (l : logic) (tb : u32) (k : u32) (t : u32) : bool @opaque
+= t = k || means class l.top (tb + t) = 29
+
+let rec spec in_range (class : [u8]) (l : logic) (tb : u32) (xb : u32) (a : way) (k : u32) (v : u32) (t : u32) (y : u32) (n : u32) : bool @opaque
+  decreases n
+= takes l (tb + t) 2 &&
+  (means class l.top (tb + t) = 30 &&
+   either class l tb k (arg_of l (tb + t) 0) && either class l tb k (arg_of l (tb + t) 1) &&
+   (at_most class l tb xb a (turned k v (arg_of l (tb + t) 0)) (turned k v (arg_of l (tb + t) 1)) y 6 ||
+    tamed class l tb xb a (turned k v (arg_of l (tb + t) 0)) (turned k v (arg_of l (tb + t) 1)) y) ||
+   n <> 0 && means class l.top (tb + t) = 18 &&
+   in_range class l tb xb a k v (arg_of l (tb + t) 0) y (n - 1) &&
+   in_range class l tb xb a k v (arg_of l (tb + t) 1) y (n - 1))
+
+let spec value_of (l : logic) (q : usize) (r : usize) (d : u32) : u32 @opaque
+= if lists l q r 0 then get l.arg (r +| d) else get l.arg (r -| (3 -| d))
+
+let rec spec unread (l : logic) (w : work) (tb : u32) (xb : u32) (m : u32) (y : u32) : bool @opaque
+  decreases y
+= y = 0 ||
+  get w.high (tb + get l.term (xb + y - 1)) < m && get l.before (xb + y - 1) < y &&
+  unread l w tb xb m (get l.before (xb + y - 1))
+
+let rec spec follows (l : logic) (xb : u32) (z : u32) (y : u32) : bool @opaque
+  decreases y
+= y = z || z = 0 ||
+  y <> 0 && get l.before (xb + y - 1) < y &&
+  (follows l xb z (get l.before (xb + y - 1)) ||
+   get l.term (xb + z - 1) = get l.term (xb + y - 1) &&
+   follows l xb (get l.before (xb + z - 1)) (get l.before (xb + y - 1)))
+
+let spec agreed (l : logic) (s : phases) (tb : u32) (q : usize) (r : usize) (k : u32) : bool @opaque
+= no_other s.first (tb + k) (value_of l q r 1) && no_other s.next (tb + k) (value_of l q r 2)
+
+let spec carried (c : core) (l : logic) (w : work) (s : phases) (e : table) (f : usize) (x : usize) (k : u32) : bool @opaque
+= let tb = start l.tend f in
+  let xb = start l.xend f in
+  let i = get l.from x in
+  let j : usize = start c.fend f + (i -| 1) in
+  let o = get l.loop j in
+  let q : usize = tb + (o -| 1) in
+  let p = get e.place (tb + k) in
+  let r : usize = p -| 1 in
+  i <> 0 && o <> 0 && q < get l.tend f && (means c.class l.top q = 50 || means c.class l.top q = 52) &&
+  p <> 0 && (lists l q r 0 || lists l q r 3) && get l.arg r = k && means c.class l.top (tb + k) = 22 &&
+  flag w.clear (tb + get l.term x) <> 0 && agreed l s tb q r k &&
+  unread l w tb xb (get w.born (tb + k)) (get l.before x) && follows l xb (get l.enter j) (get l.before x) &&
+  in_range c.class l tb xb { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } k (value_of l q r 1) (get l.term x) (get l.enter j) 2 &&
+  in_range c.class l tb xb { path = arg_of l q 1 +| 1; so = arg_of l q 2 +| 1; so' = 0; so'' = 0; no = 0; no' = 0 } k (value_of l q r 2) (get l.term x) (get l.again j) 2
+
+let spec carried_ok (c : core) (l : logic) (w : work) (s : phases) (e : table) (x : usize) : bool @opaque
+= exists (f in 0 .. len c.fname) (k in 0 .. 0xffff_ffff).
+    start l.xend f <= x && x < get l.xend f && kept c l w f && carried c l w s e f x k
+
+let the_turned (k : u32) (v : u32) (t : u32) : u32
+  ensures result = turned k v t
+with turned
+= if t = k then v else t
+
+let is_either (class : [u8]) (l : logic) (tb : u32) (k : u32) (t : u32) : bool
+  ensures result = either class l tb k t
+with either
+= let base : usize = tb in
+  t = k || meaning class l.top (base + t) = 29
+
+let rec is_in_range (class : [u8]) (l : logic) (tb : u32) (xb : u32) (a : way) (k : u32) (v : u32) (t : u32) (y : u32) (n : u32) : bool
+  ensures result ==> in_range class l tb xb a k v t y n
+  decreases n
+with in_range
+= let base : usize = tb in
+  let at = base + t in
+  let what = meaning class l.top at in
+  if (what <> 30 && what <> 18) || is_takes l at 2 = false then false
+  else (
+    let g = nth_arg l at 0 in
+    let h = nth_arg l at 1 in
+    if what = 30 then
+      if is_either class l tb k g = false || is_either class l tb k h = false then false
+      else (
+        let g' = the_turned k v g in
+        let h' = the_turned k v h in
+        is_at_most class l tb xb a g' h' y 6 || is_tamed class l tb xb a g' h' y)
+    else if n = 0 then false
+    else is_in_range class l tb xb a k v g y (n - 1) && is_in_range class l tb xb a k v h y (n - 1))
+
+let the_value (l : logic) (q : usize) (r : usize) (d : u32) : u32
+  ensures result = value_of l q r d
+with value_of
+= if is_listed l q r 0 then row l.arg (r +| d) else row l.arg (r -| (3 -| d))
+
+let is_unread (l : logic) (w : work) (tb : u32) (xb : u32) (m : u32) (last : u32) : bool
+  ensures result ==> unread l w tb xb m last
+with unread
+= let y : mutable u32 = last in
+  let ok : mutable bool = true in
+  let base : usize = xb in
+  let base' : usize = tb in
+  while ok && y <> 0
+    invariant ok ==> (unread l w tb xb m y ==> unread l w tb xb m last)
+    decreases y + (if ok then 1 else 0)
+  do
+    let at = base + y - 1 in
+    let b = row l.before at in
+    if b < y && row w.high (base' + row l.term at) < m then y <- b else ok <- false
+  done;
+  ok
+
+let does_follow (l : logic) (xb : u32) (first : u32) (last : u32) : bool
+  ensures result ==> follows l xb first last
+with follows
+= let y : mutable u32 = last in
+  let z : mutable u32 = first in
+  let ok : mutable bool = true in
+  let base : usize = xb in
+  while ok && y <> z && z <> 0
+    invariant ok ==> (follows l xb z y ==> follows l xb first last)
+    decreases y + (if ok then 1 else 0)
+  do
+    if y = 0 then ok <- false
+    else (
+      let b = row l.before (base + y - 1) in
+      if b >= y then ok <- false
+      else (
+        (if row l.term (base + z - 1) = row l.term (base + y - 1) then z <- row l.before (base + z - 1) else ());
+        y <- b))
+  done;
+  ok
+
+let is_agreed (l : logic) (s : phases) (tb : u32) (q : usize) (r : usize) (k : u32) : bool
+  ensures result = agreed l s tb q r k
+with agreed
+= let base : usize = tb in
+  has_no_other s.first (base + k) (the_value l q r 1) && has_no_other s.next (base + k) (the_value l q r 2)
+
+(* The constant that fact v is the range of: what its first comparison has on
+   the right, for a lower bound. *)
+let subject (class : [u8]) (l : logic) (tb : u32) (v : u32) : u32
+= let base : usize = tb in
+  let a = base + v in
+  let g = base + (if meaning class l.top a = 18 then nth_arg l a 0 else v) in
+  let h = nth_arg l g 1 in
+  if meaning class l.top (base + h) = 22 then h else nth_arg l g 0
+
+let is_carried (c : core) (l : logic) (w : work) (s : phases) (e : table) (f : usize) (x : usize) (k : u32) : bool
+  ensures result ==> carried c l w s e f x k
+with carried
+= let tb = from_row l.tend f in
+  let xb = from_row l.xend f in
+  let base : usize = tb in
+  let lo : usize = from_row c.fend f in
+  let i = row l.from x in
+  let j = lo + (i -| 1) in
+  let o = row l.loop j in
+  let q = base + (o -| 1) in
+  let p = row e.place (base + k) in
+  let r : usize = p -| 1 in
+  let v = row l.term x in
+  let y = row l.before x in
+  if i = 0 || o = 0 || p = 0 || q >= row l.tend f || row l.arg r <> k then false
+  else if meaning c.class l.top q <> 50 && meaning c.class l.top q <> 52 then false
+  else if is_listed l q r 0 = false && is_listed l q r 3 = false then false
+  else if meaning c.class l.top (base + k) <> 22 || mark w.clear (base + v) = 0 then false
+  else if is_in_range c.class l tb xb { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } k (the_value l q r 1) v (row l.enter j) 2 = false then false
+  else
+    is_agreed l s tb q r k && is_unread l w tb xb (row w.born (base + k)) y && does_follow l xb (row l.enter j) y &&
+    is_in_range c.class l tb xb { path = nth_arg l q 1 +| 1; so = nth_arg l q 2 +| 1; so' = 0; so'' = 0; no = 0; no' = 0 } k (the_value l q r 2) v (row l.again j) 2
+
+let lemma stands (c : core) (l : logic) (w : work) (s : phases) (e : table) (f : usize) (x : usize) (k : u32) : unit
+  requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l w f
+  requires k < 0xffff_ffff && carried c l w s e f x k
+  ensures carried_ok c l w s e x
+with carried_ok
+= ()
+
+let check (c : core) (l : logic) (w : work) (s : phases) (e : table) (good : inout mutable [u8]) : unit
+= for f in 0 .. len c.fname
+    invariant len good = len l.before
+    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || carried_ok c l w s e x
+  do
+    if fn_ok c l w f then
+      for x in from_row l.xend f .. row l.xend f
+        invariant len good = len l.before
+        invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || carried_ok c l w s e y
+      do
+        let k = subject c.class l (from_row l.tend f) (row l.term x) in
+        if x < len good && k < max u32 && is_carried c l w s e f x k then (stands c l w s e f x k; good.[x] <- 1) else ()
+      done
+    else ()
+  done
+
+let find (c : core) (l : logic) (place : inout mutable [u32]) (born : inout mutable [u32]) (high : inout mutable [u32]) : unit
+= for t in 0 .. len place
+    invariant len place = old (len place)
+  do place.[t] <- 0 done;
+  for t in 0 .. len born
+    invariant len born = old (len born)
+  do born.[t] <- 0 done;
+  for t in 0 .. len high
+    invariant len high = old (len high)
+  do high.[t] <- 0 done;
+  for f in 0 .. len c.fname
+    invariant len place = old (len place) && len born = old (len born) && len high = old (len high)
+  do
+    let tb : usize = from_row l.tend f in
+    let te : usize = row l.tend f in
+    \ First `high` has the first fact that reads each term, 1 more than its
+    \ place.
+    for x in from_row l.xend f .. row l.xend f
+      invariant len high = old (len high)
+    do
+      let t = tb + row l.term x in
+      if x < max u32 && row high t = 0 then put high t (x + 1) else ()
+    done;
+    let left : mutable usize = te in
+    while left > tb
+      invariant len high = old (len high)
+      decreases left
+    do
+      let t = left - 1 in
+      let n = row high t in
+      (if n = 0 then ()
+       else
+         for a in from_row l.aend t .. row l.aend t
+           invariant len high = old (len high)
+         do
+           let g = tb + row l.arg a in
+           let m = row high g in
+           if m = 0 || n < m then put high g n else ()
+         done);
+      left <- t
+    done;
+    for i in from_row c.fend f .. row c.fend f
+      invariant len place = old (len place) && len born = old (len born)
+    do
+      let o = row l.loop i in
+      if o = 0 then ()
+      else (
+        let q = tb + (o - 1) in
+        for r in from_row l.aend q .. row l.aend q
+          invariant len place = old (len place) && len born = old (len born)
+        do
+          if is_listed l q r 0 || is_listed l q r 3 then (
+            let k = tb + row l.arg r in
+            put place k (r + 1);
+            put born k (row high k))
+          else ()
+        done)
+    done;
+    for t in tb .. te
+      invariant len high = old (len high)
+    do
+      let h : mutable u32 = row born t in
+      for a in from_row l.aend t .. row l.aend t
+      do (let g = row high (tb + row l.arg a) in if h < g then h <- g else ()) done;
+      put high t h
+    done
+  done

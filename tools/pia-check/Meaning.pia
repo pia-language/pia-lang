@@ -169,7 +169,7 @@ let rec spec evident (class : [u8]) (l : logic) (none : [u32]) (tb : u32) (t : u
 let spec way_of (l : logic) (tb : u32) (t : u32) (d : u32) : way @opaque
 = { path = (if d <> 0 && arg_of l (tb + t) 0 < max u32 then arg_of l (tb + t) 0 + 1 else 0);
     so = (if d > 1 && arg_of l (tb + arg_of l (tb + t) 1) 0 < max u32 then arg_of l (tb + arg_of l (tb + t) 1) 0 + 1 else 0);
-    so' = 0; no = 0; no' = 0 }
+    so' = 0; so'' = 0; no = 0; no' = 0 }
 
 let spec inside (c : core) (l : logic) (p : work) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : u32) : bool @opaque
 = let a = arg_of l (kb + r) 0 in
@@ -332,7 +332,7 @@ with way_of
   let p' = nth_arg l (base + nth_arg l (base + t) 1) 0 in
   { path = (if d <> 0 && p < max u32 then p + 1 else 0);
     so = (if d > 1 && p' < max u32 then p' + 1 else 0);
-    so' = 0; no = 0; no' = 0 }
+    so' = 0; so'' = 0; no = 0; no' = 0 }
 
 let is_inside (c : core) (l : logic) (p : work) (f : usize) (h : usize) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (t : u32) (d : u32) (y : u32) (r : u32) : bool
   ensures result ==> inside c l p f h subst off kb tb xb t d y r

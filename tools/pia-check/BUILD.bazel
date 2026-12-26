@@ -188,6 +188,21 @@ pia_library(
 )
 
 pia_library(
+    name = "carried",
+    src = "Carried.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":calls",
+        ":core_file",
+        ":ends",
+        ":loops",
+        ":ranges",
+        ":sizes",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "exits",
     src = "Exits.pia",
     target_compatible_with = PIA_TARGETS,
@@ -221,6 +236,7 @@ pia_binary(
     visibility = ["//visibility:public"],
     deps = [
         ":calls",
+        ":carried",
         ":cells",
         ":core_file",
         ":coverage",
@@ -264,9 +280,11 @@ sh_test(
         "$(rootpath testdata/sizes.pia)",
         "$(rootpath testdata/told.pia)",
         "$(rootpath testdata/whiles.pia)",
+        "$(rootpath testdata/carried.pia)",
     ],
     data = [
         "testdata/calls.pia",
+        "testdata/carried.pia",
         "testdata/cells.pia",
         "testdata/covered.pia",
         "testdata/division.pia",

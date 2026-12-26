@@ -77,6 +77,10 @@ interface Ends = sig
       from is after the loop, is not so. *)
   let spec ended : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (e : table) -> (f : usize) -> (x : usize) -> (u : u32) -> (m : u32) -> bool
   let spec end_ok : (c : core) -> (l : logic) -> (w : work) -> (s : phases) -> (e : table) -> (x : usize) -> bool
+  let is_listed : (l : logic) -> (q : usize) -> (r : usize) -> (k : u32) -> bool
+    ensures result = lists l q r k
+  let has_no_other : (to : [u32]) -> (k : usize) -> (t : u32) -> bool
+    ensures result = no_other to k t
   (** Works out the table, gives the constants that a loop leaves their place
       in `born`, 1 more than the first fact from that loop, beside those there,
       and each term in `high` the greatest place of what it reads. *)
@@ -187,7 +191,6 @@ let spec end_ok (c : core) (l : logic) (w : work) (s : phases) (e : table) (x : 
     (exists (u in 0 .. 0xffff_ffff) (m in 0 .. 0xffff_ffff). ended c l w s e f x u m)
 
 let is_listed (l : logic) (q : usize) (r : usize) (k : u32) : bool
-  ensures result = lists l q r k
 with lists
 = let lo : usize = from_row l.aend q in
   if r < lo || r - lo < 4 then false
@@ -280,6 +283,17 @@ let go_on (a : way) (p : u32) : way
 with onward
 = { round = a.round; so = p +| 1; so' = a.so; so'' = a.so' }
 
+(* Two terms take as many arguments. *)
+let spec as_many (l : logic) (x : usize) (y : usize) : bool @opaque
+= int (get l.aend x) + start l.aend y = int (get l.aend y) + start l.aend x
+
+let has_as_many (l : logic) (x : usize) (y : usize) : bool
+  ensures result = as_many l x y
+with as_many
+= let hi : usize = row l.aend x in
+  let hi' : usize = row l.aend y in
+  hi + from_row l.aend y = hi' + from_row l.aend x
+
 (* The four ways to go on from one step of `ends`. *)
 let lemma ends_here (c : core) (l : logic) (e : table) (lo : u32) (tb : u32) (i : u32) (q : usize) (a : way) (t : u32) (u : u32) (n : u32) : unit
   requires leaves l e tb q t u || t = u && still l tb q t
@@ -289,10 +303,9 @@ with ends
 
 let lemma ends_made (c : core) (l : logic) (e : table) (lo : u32) (tb : u32) (i : u32) (q : usize) (a : way) (t : u32) (u : u32) (n : u32) : unit
   requires n <> 0 && same_top c.class l tb tb t u
-  requires int (get l.aend (tb + t)) + start l.aend (tb + u) = int (get l.aend (tb + u)) + start l.aend (tb + t)
-  requires ends c l e lo tb i q a t u 1 (n - 1)
+  requires as_many l (tb + t) (tb + u) && ends c l e lo tb i q a t u 1 (n - 1)
   ensures ends c l e lo tb i q a t u 0 n
-with ends
+with ends, as_many
 = ()
 
 let lemma ends_said (c : core) (l : logic) (e : table) (lo : u32) (tb : u32) (i : u32) (q : usize) (a : way) (t : u32) (u : u32) (n : u32) (y : usize) (d : u32) : unit
@@ -337,11 +350,9 @@ let rec does_end (c : core) (l : logic) (e : table) (lo : u32) (tb : u32) (i : u
   else if t = u && is_still l tb q t then (ends_here c l e lo tb i q a t u n; true)
   else if n = 0 then false
   else (
-    let hi : usize = row l.aend at in
-    let hi' : usize = row l.aend to' in
     let y : usize = row e.says at in
     if meaning c.class l.top at <> 22 then (
-      if has_same_top c.class l tb tb t u && hi + from_row l.aend to' = hi' + from_row l.aend at &&
+      if has_same_top c.class l tb tb t u && has_as_many l at to' &&
          does_end c l e lo tb i q a t u 1 (n - 1)
       then (ends_made c l e lo tb i q a t u n; true) else false)
     else if y = 0 then false
@@ -351,7 +362,6 @@ let rec does_end (c : core) (l : logic) (e : table) (lo : u32) (tb : u32) (i : u
       then (ends_said c l e lo tb i q a t u n (y - 1) d; true) else false))
 
 let has_no_other (to : [u32]) (k : usize) (t : u32) : bool
-  ensures result = no_other to k t
 with no_other
 = let had : u64 = row to k in
   let as' : u64 = t in

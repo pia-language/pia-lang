@@ -279,7 +279,7 @@ let rec spec in_range (class : [u8]) (l : logic) (phase : [u32]) (to : [u32]) (t
 let spec path_of (class : [u8]) (l : logic) (tb : u32) (g : usize) : way @opaque
 = let a = get l.asks g in
   let q : u32 = if a <> 0 && means class l.top (tb + a - 1) = 18 && takes l (tb + a - 1) 2 then arg_of l (tb + a - 1) 0 else max u32 in
-  { path = if q < max u32 then q + 1 else 0; so = 0; so' = 0; no = 0; no' = 0 }
+  { path = if q < max u32 then q + 1 else 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 }
 
 let spec stays_in (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x : usize) (o : usize) : bool @opaque
 = let lo = start c.fend f in
@@ -293,7 +293,7 @@ let spec stays_in (c : core) (l : logic) (w : work) (s : phases) (f : usize) (x 
   p <> 0 && p % 2 = 0 && flag w.clear (tb + t) <> 0 &&
   apart c l s.phase lo tb xb p i (get l.before x) &&
   g < get c.oend o &&
-  in_range c.class l s.phase s.first tb xb p { path = 0; so = 0; so' = 0; no = 0; no' = 0 } t (get l.facts g) 2 &&
+  in_range c.class l s.phase s.first tb xb p { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } t (get l.facts g) 2 &&
   apart c l s.phase lo tb xb p 0 (get l.facts g) && covered l w tb xb (get l.facts g) (get l.before x) &&
   (exists (g' in g + 1 .. get c.oend o).
      in_range c.class l s.phase s.next tb xb p (path_of c.class l tb g') t (get l.facts g') 2)
@@ -637,7 +637,7 @@ with path_of
                  else (
                    let v = base + a - 1 in
                    if meaning class l.top v = 18 && is_takes l v 2 then nth_arg l v 0 else max u32)) in
-  { path = if q < max u32 then q + 1 else 0; so = 0; so' = 0; no = 0; no' = 0 }
+  { path = if q < max u32 then q + 1 else 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 }
 
 (* Whether what a goal from g to hi may assume says it of what an iteration
    leaves. *)
@@ -669,7 +669,7 @@ with stays_in
   if lo <= o && o < row c.fend f && meaning c.class c.oname o = 3 && is_inside c lo i (row l.from x) &&
      p <> 0 && p % 2 = 0 && mark w.clear (base + t) <> 0 && g < row c.oend o
   then (
-    if is_in_range c.class l s.phase s.first tb xb p { path = 0; so = 0; so' = 0; no = 0; no' = 0 } t (row l.facts g) 2 then
+    if is_in_range c.class l s.phase s.first tb xb p { path = 0; so = 0; so' = 0; so'' = 0; no = 0; no' = 0 } t (row l.facts g) 2 then
       is_left_in c l s tb xb p t (g + 1) (row c.oend o) &&
       is_apart c l s.phase lo tb xb p i y && is_apart c l s.phase lo tb xb p 0 (row l.facts g) &&
       is_covered l w tb xb (row l.facts g) y
