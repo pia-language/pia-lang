@@ -13,6 +13,7 @@ check=$2
 src=$3
 theory=$4
 meaning=$5
+cells=$6
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -46,7 +47,7 @@ expect 0 "$core" "order checked"
 expect 0 "$core" "5 facts that goals assume are what the contract of a function called promises"
 expect 0 "$core" "5 more say nothing, name a value, or say what a function in a specification means"
 expect 0 "$core" "1 more say what a goal of the same operation proved"
-expect 0 "$core" "7 more say what the function's own contract asks of its callers"
+expect 0 "$core" "9 more say what the function's own contract asks of its callers"
 expect 0 "$core" "4 functions by their own goals"
 expect 0 "$core" "1 by the proof of the generic they come from"
 
@@ -55,6 +56,32 @@ expect 0 "$core" "1 by the proof of the generic they come from"
 "$piac" --verify --core-file="$tmp/theory.core" "$theory" >"$tmp/report" ||
   fail "piac, on the theory"
 expect 0 "$tmp/theory.core" "coverage checked"
+
+# The lemma assumes the theory's two axioms, and the file states each once.
+# One that is stated by the name of no axiom bears no fact out, nor does one
+# that says something else.
+laws() {
+  expect 0 "$1" "$2 more are axioms"
+}
+core=$tmp/theory.core
+laws "$core" 2
+fns=$(word 1)
+facts=$(word 6)
+terms=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3)))
+term=$((terms + 3 * $(word 4) + $(word 5) + facts))
+axiom=$((term + 2 * facts))
+f=0
+while [ "$(word $((7 + fns + f)))" != 9 ]; do f=$((f + 1)); done
+e=$(word $((7 + 5 * fns + f - 1)))
+for x in "$e" $((e + 1)); do
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((axiom + x)) "$(word 7)"
+  laws "$tmp/bad.core" 1
+  cp "$core" "$tmp/bad.core"
+  put "$tmp/bad.core" $((term + x)) "$(word $((term + 2 * e + 1 - x)))"
+  laws "$tmp/bad.core" 1
+done
+core=$tmp/good.core
 
 fns=$(word 1)
 ops=$(word 2)
@@ -103,7 +130,7 @@ while [ "$f" -lt "$fns" ]; do
     instances=$((instances + 1))
   fi
   cp "$core" "$tmp/bad.core"
-  put "$tmp/bad.core" $((how + f)) 9
+  put "$tmp/bad.core" $((how + f)) 10
   expect 1 "$tmp/bad.core" ": "
   if [ "$f" = 0 ]; then
     expect 1 "$tmp/bad.core" "settled in a way the rules do not know"
@@ -229,11 +256,24 @@ x=$(word $((7 + 6 * fns - 2)))
 for e in "$x" $((x + 1)); do
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((axiom + e)) "$none"
-  own 6
+  own 8
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((term + e)) "$(word $((term + x + 2)))"
-  own 6
+  own 8
 done
+
+# Its two loads read elements that are in the range the contract says any
+# element of the buffer is in: not when it says so of the length, or of
+# what the call makes, the last clause.
+e=$(($(word $((7 + 6 * fns - 1))) - 2))
+for t in $((x + 1)) $((e + 1)); do
+  cp "$core" "$tmp/bad.core"
+  put "$tmp/bad.core" $((term + e)) "$(word $((term + t)))"
+  own 7
+done
+cp "$core" "$tmp/bad.core"
+put "$tmp/bad.core" $((axiom + e)) "$none"
+own 7
 
 # What the goal that a sum does not overflow proved is a fact after it, and
 # is on the compiler's word when that goal was not proved.
@@ -307,6 +347,18 @@ ends() {
 ends 98446744073709551615 48
 ends 08446744073709551615 44
 ends -8446744073709551615 44
+
+# The definition of a function given a loaded element holds where the element
+# is in the parameter's range, which is as wide as the elements' or wider.
+"$piac" --verify --no-lint --core-file="$core" "$cells" >/dev/null
+range() {
+  LC_ALL=C sed "s/<65535>/<$1>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "$2 more say nothing, name a value"
+}
+range 65535 5
+range 10000 5
+range 00255 4
+range -9999 4
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

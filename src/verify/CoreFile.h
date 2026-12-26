@@ -27,6 +27,7 @@ enum class Settled : std::uint32_t {
   Contract = 7,  // it is no function, but what the contract of `why` says
   Meaning = 8,   // it is no function, but what calls of `why` in a
                  // specification state of its value
+  Laws = 9,      // it is no function, but the axioms that queries assume
 };
 
 // A term of a query: an operator with its attributes, a declared constant
@@ -104,8 +105,11 @@ struct Function {
   // For a contract, 1 more than its last clause: facts over constants for
   // the parameters, the results and the buffers after a call, whose `axiom`
   // is `requires`, `ensures`, `always` for one that needs no `requires`,
-  // `typed` for what a parameter's type says, or `new` for a constant that
-  // the call makes. A meaning has neither of the last two.
+  // `typed` for what a parameter's type says, `cells` for what it says of
+  // each element of a buffer, over a constant `any ` that any index may be
+  // put for, or `new` for a constant that the call makes. A meaning has none
+  // of the last three. For axioms, `axiom` is the one that a clause states,
+  // and no term reads a constant but a function of a specification.
   std::uint32_t contract = 0;
 };
 
