@@ -52,4 +52,20 @@ Measuring the goals showed two causes.
 1. Path lemmas in BtreeNodeInsert (PR 1675) and NodeSparse, with this ADR and the docs.
 2. Path lemmas in the other containers whose cost goals are largest: SparseHash, HashMap, NodeHash, BtreePools. Each is its own PR, measured against the proof baseline.
 3. Named bounds for the exported bounds that the path lemmas leave large, starting with `descend`.
-4. Measure, then decide on `sadd`'s opaque laws.
+4. Measure, then decide on `sadd`'s opaque laws. Measured and dropped (see the amendment below).
+
+## Amendment 2026-12-26: `sadd` stays transparent
+
+Dean chose on 2026-12-26 to drop step 4 and route cost goals through the Presburger stage instead.
+
+**What was measured** (2026-12-25, piac at 60974db). Cost goals were 46% of NodeHash (58M of 125M), 30% of NodeSparse (65M of 216M) and 28% of BtreeNodeInsert (133M of 474M). Each costly goal's query was dumped and rewritten three ways, then solved by Z3 with seeds 0 and 1:
+
+- **`sadd` opaque, its laws as axioms.** NodeHash:340 went from 7.0M to 8.7M. NodeSparse:542 and BtreeNodeInsert:666 gave up (unknown) at 600M.
+- **An associativity axiom, either direction.** Z3 gave up at once.
+- **The laws added beside the definition.** Within seed noise on 8 goals.
+
+These goals are real searches, at 19k to 43k conflicts each, and hiding the definition took away what the solver used.
+
+**What was done instead.** The cost goals had been falling through the Presburger stage, because it made one variable per syntactic call and so had no congruence. PR 1899 added case lifting for calls on `if`-chosen arguments, Ackermann congruence and a 1,000-variable cone, all only for goals over a clamped sum. PR 1914 read a sort constant defined as a buffer read as that read, and PR 1924 bounded wide congruence groups. Results: NodeHash 125M to 68M, NodeSparse 216M to 150M, and BtreeNodeInsert 474M to 371M after PR 1899. BtreeNodeInsert's leaf and inner step iteration goals went from 24M and 17M to 0.14M after PR 1914, and BtreeNodes' `seek` from 3.4M to 0.08M after PR 1924. Cost goals are now about 2.7M of NodeSparse and 11M of BtreeNodeInsert. docs/verifier.md describes the stage's handling of them.
+
+**Checklist.** Nothing is relaxed or deferred: `sadd` keeps its definition, and every bound is proved as before. What remains above the files' costs before the bounds is goals that are not cost goals, tracked in [#2031](https://github.com/pia-language/pia-lang/issues/2031).
