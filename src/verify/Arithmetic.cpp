@@ -360,7 +360,7 @@ Value Encoder::signedRemainder(Value facts, Value a, Value c, Value m) {
 }
 
 // What divisionLemma says, over constants for the operands (--core-file): of
-// ones whose types have no negative value, and of the quotient and the
+// any, of ones whose types have no negative value, and of the quotient and the
 // remainder of others. tests/lean/Division.lean proves it.
 void Encoder::runDivision(Division of) {
   using P = mlir::smt::BVCmpPredicate;
@@ -377,6 +377,17 @@ void Encoder::runDivision(Division of) {
   // The least value has no negation.
   Value least = bv(APInt::getSignedMinValue(width_).sextOrTrunc(192) + 1);
   switch (of) {
+  // Two parts of what is said of two operands that are not negative, for a
+  // fact that says them apart, under a condition that gives the signs.
+  case Division::Any:
+    state(whole, "always");
+    break;
+  case Division::Positive:
+    state(cmp(P::sle, zero, a), "requires");
+    state(cmp(P::sgt, c, zero), "requires");
+    state(divided(a, c, q, /*remainder=*/false), "ensures");
+    state(divided(a, c, m, /*remainder=*/true), "ensures");
+    break;
   case Division::Unsigned:
     state(cmp(P::sle, zero, a), "requires");
     state(cmp(P::sle, zero, c), "requires");

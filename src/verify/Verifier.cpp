@@ -1774,6 +1774,8 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
         divided.emplace(width, fn);
   using Division = Encoder::Division;
   const std::pair<Division, llvm::StringRef> divisions[] = {
+      {Division::Any, "any division "},
+      {Division::Positive, "positive division "},
       {Division::Unsigned, "division "},
       {Division::Quotient, "signed quotient "},
       {Division::Remainder, "signed remainder "}};

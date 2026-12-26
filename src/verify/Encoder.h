@@ -291,7 +291,7 @@ public:
 
   void assertTheory(const std::string &theory);
   void runLaws(llvm::ArrayRef<mlir::func::FuncOp> axioms);
-  enum class Division { Unsigned, Quotient, Remainder };
+  enum class Division { Any, Positive, Unsigned, Quotient, Remainder };
   void runDivision(Division of);
   const std::vector<std::string> &sentAxioms() const { return sentAxioms_; }
   // Whether an axiom of the query, or one of its triggers' copies, could
@@ -1100,6 +1100,7 @@ private:
   mlir::Block *bodyLoadBlock_ = nullptr;
   Value elementRange(LoadOp ld, Value x, IntType it);
   Value anyElement(Type t, Value buffer);
+  Value anyLength(Value lengths);
   static bool feedsCall(LoadOp ld);
   static bool feedsIndex(LoadOp ld);
   // The loads under a quantifier that are indices, counted as they are

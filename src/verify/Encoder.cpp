@@ -662,12 +662,16 @@ void Encoder::runContract() {
       pre.lengths[a] = lengths_.lookup(a);
       if (holdsSlices(a.getType()))
         pre.inner[a] = innerLengths_.lookup(a);
-      else if (testsMoved(fn_, i))
-        pre.inner[a] = heldOf(a);
     } else {
       pre.values[a] = term(a);
     }
   }
+  // Which slots are full comes after the parameters, as in the body's goals:
+  // a constant there has the name of the one here that it is.
+  for (unsigned i = 0; i < entry.getNumArguments(); ++i)
+    if (mlir::BlockArgument a = entry.getArgument(i);
+        pre.arrays.count(a) && !holdsSlices(a.getType()) && testsMoved(fn_, i))
+      pre.inner[a] = heldOf(a);
   typed();
   auto state = [&](Value p, llvm::StringRef what) {
     assertTerm(p)->setAttr("pia.axiom", b_.getStringAttr(what));
@@ -757,13 +761,22 @@ void Encoder::runContract() {
   // Each element of a buffer it is given is in its type's range, and each of
   // one that a call makes: stated after the constants that the goals of the
   // body have too.
-  for (mlir::BlockArgument a : entry.getArguments())
+  for (mlir::BlockArgument a : entry.getArguments()) {
     if (Value p = anyElement(a.getType(), pre.arrays.lookup(a)))
       state(p, "cells");
+    if (holdsSlices(a.getType()))
+      if (Value p = anyLength(pre.inner.lookup(a)))
+        state(p, "cells");
+  }
   for (mlir::BlockArgument a : entry.getArguments())
     if (Value after = post.arrays.lookup(a);
         after && after != pre.arrays.lookup(a))
       if (Value p = anyElement(a.getType(), after))
+        state(p, "always");
+  for (mlir::BlockArgument a : entry.getArguments())
+    if (Value after = post.inner.lookup(a);
+        holdsSlices(a.getType()) && after != pre.inner.lookup(a))
+      if (Value p = anyLength(after))
         state(p, "always");
   llvm::SmallDenseSet<Value> results;
   fn_.walk([&](mlir::func::ReturnOp ret) {
@@ -792,6 +805,16 @@ Value Encoder::anyElement(Type t, Value buffer) {
   return inRange(
       create<mlir::smt::ArraySelectOp>(sortOf(element), buffer, anyIndex_),
       range);
+}
+
+// The same of the length of a slice that a buffer of slices holds.
+Value Encoder::anyLength(Value lengths) {
+  if (!lengths)
+    return Value();
+  if (!anyIndex_)
+    anyIndex_ = declare(bvType(), "", false);
+  return inRange(create<mlir::smt::ArraySelectOp>(bvType(), lengths, anyIndex_),
+                 indexRange());
 }
 
 // Asserts what calls of the function in a specification state of its

@@ -266,13 +266,13 @@ put "$tmp/bad.core" $((term + x + 1)) "$(word $((term + x)))"
 names 9
 
 # What total may assume where it starts is what its contract, the last row
-# but the six on what a division gives, three at each of two widths,
+# but the ten on what a division gives, five at each of two widths,
 # says of its length: that it is one, and that it is at most 1000. A clause
 # that is not there, or says it of the result, bears out one fact fewer.
 own() {
   expect 0 "$tmp/bad.core" "$1 more say what the function's own contract asks"
 }
-x=$(word $((7 + 6 * fns - 8)))
+x=$(word $((7 + 6 * fns - 12)))
 for e in "$x" $((x + 1)); do
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((axiom + e)) "$none"
@@ -285,7 +285,7 @@ done
 # Its two loads read elements that are in the range the contract says any
 # element of the buffer is in: not when it says so of the length, or of
 # what the call makes, the last clause.
-e=$(($(word $((7 + 6 * fns - 7))) - 2))
+e=$(($(word $((7 + 6 * fns - 11))) - 2))
 for t in $((x + 1)) $((e + 1)); do
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((term + e)) "$(word $((term + t)))"
@@ -516,25 +516,52 @@ stand 77 -0 21
 stand 23 24 28
 stand 23 -1 28
 stand 24 23 28
-# The last three rows that say what a function means say what a division
-# gives, and the first of them what one of numbers that are not negative does:
-# that the operands are not negative, what a quotient is and what a remainder
-# is. A quotient has to be what the third clause says, where the first two hold.
+# The last five rows that say what a function means say what a division gives:
+# of any numbers, that the quotient and the remainder make up the one divided;
+# of ones that are not negative, with a divisor over 0, what each comes to; and
+# both, where only a condition says that the divisor is not 0. The third says
+# all that the first two do, for the divisions here: with those two gone, or
+# with that one gone, nothing is left, until a clause of one that stays goes or
+# says what another does.
 fns=$(word 1)
 how=$((7 + fns))
-term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+facts=$(word 6)
+term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
+axiom=$((term + 2 * facts))
+none=$(word "$axiom")
 f=$((fns - 1))
 while [ "$(word $((how + f)))" != 8 ]; do f=$((f - 1)); done
-f=$((f - 2))
-last=$(($(word $((7 + 5 * fns + f))) - 1))
-[ $((last - $(word $((7 + 5 * fns + f - 1))))) = 3 ] ||
-  fail "what a division gives has not 4 clauses"
-for x in $((last - 3)) $((last - 2)) $((last - 1)); do
-  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-  put "$tmp/bad.core" $((term + x)) "$(word $((term + last)))"
+f=$((7 + 5 * fns + f - 5))
+any=$(word "$f")
+positive=$(word $((f + 1)))
+either=$(word $((f + 2)))
+end=$(word $((f + 3)))
+[ "$((positive - any)) $((either - positive)) $((end - either))" = "1 4 4" ] ||
+  fail "what a division gives has not 1, 4 and 4 clauses"
+cp "$core" "$tmp/parts.core" && chmod u+w "$tmp/parts.core"
+cp "$tmp/parts.core" "$tmp/whole.core"
+x=$any
+while [ "$x" != "$end" ]; do
+  if [ "$x" -lt "$either" ]; then without=whole; else without=parts; fi
+  put "$tmp/$without.core" $((axiom + x)) "$none"
+  x=$((x + 1))
+done
+# read_clause <file> <n> <word> <other>: every fact is taken, until that word of the
+# nth clause is another.
+read_clause() {
+  expect 0 "$tmp/$1.core" "0 more are taken on the compiler's word"
+  cp "$tmp/$1.core" "$tmp/bad.core"
+  put "$tmp/bad.core" $(($3 + $2)) "$4"
   expect 0 "$tmp/bad.core" "facts that goals assume"
   ! echo "$out" | grep -q "^0 more are taken" ||
-    fail "clause $((x - last + 4)) of a division is not read"
+    fail "clause $(($2 - any + 1)) of a division is not read"
+}
+read_clause parts "$any" "$axiom" "$none"
+for x in "$positive" $((positive + 1)) $((positive + 2)); do
+  read_clause parts "$x" "$term" "$(word $((term + either - 1)))"
+done
+for x in "$either" $((either + 1)) $((either + 2)); do
+  read_clause whole "$x" "$term" "$(word $((term + end - 1)))"
 done
 
 # What a division of any other numbers gives is asked of ones that are more
