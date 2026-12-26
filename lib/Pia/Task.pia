@@ -26,7 +26,7 @@ interface Tasks = sig
   let cell = let (t : type) => type { node : [u64; 4]; it : t } @linear @sealed
   (** A task that was spawned: `runs` is the frame it started from. Whoever
       holds it joins it, and until then what the frame borrows stays lent. *)
-  let task = let (t : type) (r : type) => type { at : u64; block : u32; spec runs : t } @linear @sealed @concurrent
+  let task = let (t : type) (r : type) => type { at : u64; block : u32; spec runs : t } @linear @sealed @concurrent @sendable @shareable
   (** Stops the task that waits on it, and lets the others run. Every other
       function that waits stops because it waits, in the end, on this one. *)
   let pause : () -> unit @suspends @reenters
@@ -44,7 +44,7 @@ interface Tasks = sig
     ensures promised first result
   (** Starts `first` as a task of its own, which takes its turn after those
       that wait for theirs. With no memory for it, gives it back. *)
-  let spawn : (t : type) -> (r : type where Task t r) -> (first : moved t) -> result (task t r) t
+  let spawn : (t : type where Sendable t) -> (r : type where Task t r && Sendable r) -> (first : moved t) -> result (task t r) t
     requires ok first
     ensures (match result with | Ok h -> same_task h.runs first | Err f -> ok f && same_task f first)
   (** What the queue runs a task by: one turn of the task in the cell at `at`,
@@ -100,9 +100,9 @@ let step (t : type) (r : type where Task t r) (at : u64) : bool @reenters
   put at it;
   d
 
-let task = let (t : type) (r : type) => type { at : u64; block : u32; spec runs : t } @linear @sealed @concurrent
+let task = let (t : type) (r : type) => type { at : u64; block : u32; spec runs : t } @linear @sealed @concurrent @sendable @shareable
 
-let spawn (t : type) (r : type where Task t r) (first : moved t) : result (task t r) t
+let spawn (t : type where Sendable t) (r : type where Task t r && Sendable r) (first : moved t) : result (task t r) t
 = match Pia.Mem.Cache.take<cell t> with
   | Err _ -> Err first
   | Ok { slot; i; _ } ->

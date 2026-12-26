@@ -64,11 +64,11 @@ import Pia.Sys.Pages.Pages
 
 interface Heaps = sig
   (** The freed blocks of whole pages a heap keeps charged to the process, for tiers 1 to 3: one u64 a span, a bit for each unit kept. The heap's `cached` counts their bytes, at most 4 MiB. *)
-  let cache = let (r : region) => type { k1 : borrowed(r) mutable [u64]; k2 : borrowed(r) mutable [u64]; k3 : borrowed(r) mutable [u64] }
+  let cache = let (r : region) => type { k1 : borrowed(r) mutable [u64]; k2 : borrowed(r) mutable [u64]; k3 : borrowed(r) mutable [u64] } @shareable
   (** The idle pages a tier of small blocks keeps charged to the process (#1258): a queue of the last pages all of whose blocks were given back, `ring`, whose next place is the heap's `hand0` or `hand1`, and what each page of the tier is, `at`: 0 not in the queue, 1 in it, 2 in it and idle again since it joined, 3 released to the system. A page is 32 spans of tier 0, or one span of tier 1. *)
-  let warm = let (r : region) => type { at : borrowed(r) mutable [u8]; ring : borrowed(r) mutable [u32] }
+  let warm = let (r : region) => type { at : borrowed(r) mutable [u8]; ring : borrowed(r) mutable [u32] } @shareable
   (** Four tiers of slabs over mapped bytes, the space blocks over 128 MiB are mapped from and which of their 64 numbers are live, and the blocks of all of them that are live. *)
-  let heap = let (r : region) => type { s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int; kept : cache r; cached : usize; w0 : warm r; w1 : warm r; hand0 : usize; hand1 : usize; spec peak : usize }  @linear @sealed
+  let heap = let (r : region) => type { s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int; kept : cache r; cached : usize; w0 : warm r; w1 : warm r; hand0 : usize; hand1 : usize; spec peak : usize }  @linear @sealed @shareable
   (** The live blocks of tier t's slab. *)
   let spec tier : (r : region) -> (h : heap r) -> (t : u32) -> Pia.Mem.Blocks.Blocks.heap
   (** Block x is live in its tier's slab, or is a live block over 128 MiB. *)
@@ -126,15 +126,15 @@ interface Heaps = sig
   (** The owner of every default heap, below every owner `make` mints. *)
   let spec home : int
   (** The right to make one default heap, which each type's static starts with. *)
-  let permit = type { k : u8 } @linear @sealed("Pia.Mem.Heap", "Pia.Mem.Cache")
+  let permit = type { k : u8 } @linear @sealed("Pia.Mem.Heap", "Pia.Mem.Cache") @shareable
   (** A default heap, or the permit to make it. *)
-  let made = let (t : type) (r : region) => type | Unmade of permit | Made of typed t r
+  let made = let (t : type) (r : region) => type | Unmade of permit | Made of typed t r @shareable
   (** A default heap of owner home, for a permit; the permit back when the pages could not be mapped. *)
   let start : (p : moved permit) -> result (heap program) permit
     requires p.k <= 1
     ensures (match result with | Ok h -> ok h && h.id = home - p.k && h.heap = Pia.Mem.Blocks.Blocks.none | Err q -> q.k = p.k)
   (** A container's handle on t's default heap: the `Pia.Mem.Pool.Freeing` instance of a container made without naming an allocator. Nothing at run time; `heap` is the blocks it holds, which only the verifier keeps. *)
-  let global = let (t : type) => type { heap : Pia.Mem.Blocks.Blocks.heap } @linear @sealed
+  let global = let (t : type) => type { heap : Pia.Mem.Blocks.Blocks.heap } @linear @sealed @sendable @shareable
   let spec ready : (t : type) -> (g : global t) -> bool
   let spec blocks : (t : type) -> (g : global t) -> Pia.Mem.Blocks.Blocks.heap
   let spec owner : (t : type) -> (g : global t) -> int
@@ -192,7 +192,7 @@ interface Heaps = sig
   let lemma whole : (k : int{0..1099511627776}) -> (e : int{1..65536}) -> unit
     ensures (k * e) % e = 0
   (** Elements of t from a byte heap, the `Pia.Mem.Pool.Freeing` instance containers use: `take m n` asks the heap for n * size_of t bytes and casts them to n elements, filled with t's default when not every bit pattern is a t; `give` casts them back to bytes and gives them to the heap. *)
-  let typed = let (t : type) (r : region) => type { bytes : heap r }
+  let typed = let (t : type) (r : region) => type { bytes : heap r } @shareable
   (** The byte heap is well formed. *)
   let spec ready : (t : type) -> (r : region) -> (m : typed t r) -> bool
   (** The byte heap's live blocks. *)
@@ -269,11 +269,11 @@ interface Heaps = sig
     costs iterations <= closing m
 end
 
-let cache = let (r : region) => type { k1 : borrowed(r) mutable [u64]; k2 : borrowed(r) mutable [u64]; k3 : borrowed(r) mutable [u64] }
+let cache = let (r : region) => type { k1 : borrowed(r) mutable [u64]; k2 : borrowed(r) mutable [u64]; k3 : borrowed(r) mutable [u64] } @shareable
 
-let warm = let (r : region) => type { at : borrowed(r) mutable [u8]; ring : borrowed(r) mutable [u32] }
+let warm = let (r : region) => type { at : borrowed(r) mutable [u8]; ring : borrowed(r) mutable [u32] } @shareable
 
-let heap = let (r : region) => type { s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int; kept : cache r; cached : usize; w0 : warm r; w1 : warm r; hand0 : usize; hand1 : usize; spec peak : usize }  @linear @sealed
+let heap = let (r : region) => type { s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int; kept : cache r; cached : usize; w0 : warm r; w1 : warm r; hand0 : usize; hand1 : usize; spec peak : usize }  @linear @sealed @shareable
 
 let spec tier (r : region) (h : heap r) (t : u32) : Pia.Mem.Blocks.Blocks.heap =
   if t = 0 then h.s0.heap else if t = 1 then h.s1.heap else if t = 2 then h.s2.heap else h.s3.heap
@@ -1302,7 +1302,7 @@ let build (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (id : 
      counted_none h;
      Ok h))
 
-let typed = let (t : type) (r : region) => type { bytes : heap r }
+let typed = let (t : type) (r : region) => type { bytes : heap r } @shareable
 
 (* Opaque, so code that holds a typed heap reasons through take and give
    only, never through the heap's tiers and slabs. *)
@@ -1428,10 +1428,10 @@ let spec home : int = 0 - 36893488147419103232
 (* The right to make one default heap: each type's static starts with
    one. Sealed, so only this module makes one, and linear, so it is used
    once: no two default heaps of one type exist. *)
-let permit = type { k : u8 } @linear @sealed("Pia.Mem.Heap", "Pia.Mem.Cache")
+let permit = type { k : u8 } @linear @sealed("Pia.Mem.Heap", "Pia.Mem.Cache") @shareable
 
 (* A default heap, or the permit to make it. *)
-let made = let (t : type) (r : region) => type | Unmade of permit | Made of typed t r
+let made = let (t : type) (r : region) => type | Unmade of permit | Made of typed t r @shareable
 
 let typed.default (t : type) : mutable made t program
   invariant (match typed.default t with | Made m -> ready m && owner m = home | Unmade p -> p.k = 0)
@@ -1472,7 +1472,7 @@ let rec start_at (p : moved permit) (h : usize) : result (heap program) permit
    and linear, so no copy of its books lends twice. It holds nothing at
    run time: `heap` is the blocks this handle took and has not given
    back, which the verifier alone keeps. *)
-let global = let (t : type) => type { heap : Pia.Mem.Blocks.Blocks.heap } @linear @sealed
+let global = let (t : type) => type { heap : Pia.Mem.Blocks.Blocks.heap } @linear @sealed @sendable @shareable
 
 let spec ready (t : type) (g : global t) : bool = true
 let spec blocks (t : type) (g : global t) : Pia.Mem.Blocks.Blocks.heap = g.heap

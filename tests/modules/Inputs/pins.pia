@@ -1,0 +1,19 @@
+(* A @trusted module with types that may, and may not, cross to another task
+   (tests/modules/crossing.pia). *)
+module Pins @trusted : Pinned
+
+interface Pinned = sig
+  let pin = type { at : u64 }
+  let link = type { at : u64; next : (n : u32) -> u32 requires n > 0 }
+  let slot = let (t : type) => type { at : u64; it : t } @sealed
+  let card = type { at : u64 } @sendable
+  let both = let (t : type) => type { at : u64; it : t } @sendable @shareable
+  let level : (p : borrowed pin) -> u32
+end
+
+let pin = type { at : u64 }
+let link = type { at : u64; next : (n : u32) -> u32 requires n > 0 }
+let slot = let (t : type) => type { at : u64; it : t } @sealed
+let card = type { at : u64 } @sendable
+let both = let (t : type) => type { at : u64; it : t } @sendable @shareable
+let level (p : borrowed pin) : u32 = 3

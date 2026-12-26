@@ -447,6 +447,150 @@ void Gen::collectSealed(const Node &program) {
   }
 }
 
+// Records the types that say so, by name. An integer in a type of a
+// `@trusted` module may be the address of what another task writes, so such
+// a type is neither unless it says it is; its interface marks it `@local`.
+void Gen::collectCrossing(const Node &program) {
+  for (const syntax::NodePtr &item : program.kids) {
+    const Node *tv = nullptr;
+    if (sema::isGenericTypeItem(*item))
+      tv = item->kids[3]->kids.back().get();
+    else if (sema::isTypeItem(*item))
+      tv = item->kids[3].get();
+    if (!tv || tv->kids.size() < 2 || tv->flags == "alias")
+      continue;
+    const bool imported = item->text.find('.') != std::string::npos;
+    // What a field borrows to read, others may read too. What it borrows
+    // `mutable`, nobody else reaches.
+    if (tv->kids[0]->kind == NodeKind::RecordType)
+      for (const syntax::NodePtr &f : tv->kids[0]->kids) {
+        const std::string &mods = f->kids[0]->kids[0]->text;
+        if (!sema::hasModifier(mods, "borrowed") ||
+            sema::hasModifier(mods, "mutable"))
+          continue;
+        readFields_.insert(cat(item->text, ".", f->text));
+        if (!imported && !moduleName_.empty())
+          readFields_.insert(cat(moduleName_, ".", item->text, ".", f->text));
+      }
+    Crossing c;
+    const Node *claim = nullptr;
+    const Node *local = nullptr;
+    for (const syntax::NodePtr &a : tv->kids[1]->kids) {
+      c.sendable |= a->text == "sendable";
+      c.shareable |= a->text == "shareable";
+      if (a->text == "sendable" || a->text == "shareable")
+        claim = a.get();
+      if (a->text == "local")
+        local = a.get();
+    }
+    if (claim && local)
+      diags_.error(local->loc,
+                   cat("@local says that a value stays with the task that "
+                       "made it, and @",
+                       claim->text, " that it need not; keep one"));
+    if (claim && !imported && !trusted_)
+      diags_.error(claim->loc,
+                   cat("@", claim->text,
+                       " is for a type of a @trusted module, whose integers "
+                       "may hide addresses; here the type's fields decide, "
+                       "so remove it"));
+    if (!claim && !local && (imported || !trusted_))
+      continue;
+    crossing_[item->text] = c;
+    if (!imported && !moduleName_.empty())
+      crossing_[cat(moduleName_, ".", item->text)] = c;
+  }
+}
+
+// Why values of type `t` stay with one task, or nothing when they may be
+// moved to another (`Sendable`) or borrowed by several (`Shareable`). The
+// type's fields decide, since a value reached by a `borrowed` parameter is
+// only read. A field that borrows to read is one of several borrows, so what
+// it borrows must be `Shareable` for either. `inside` holds the types being
+// decided, so recursion ends.
+std::optional<std::string> Gen::whyStays(Type t, bool Crossing::*may,
+                                         std::set<const void *> inside) {
+  const bool send = may == &Crossing::sendable;
+  if (archetypes_.count(t)) {
+    if (promised_.count(
+            cat(send ? "Sendable<" : "Shareable<", spellTypes({t}), ">")))
+      return std::nullopt;
+    return cat("the type parameter '", archetypes_.at(t).name,
+               "' is not promised to be, as 'where ",
+               send ? "Sendable " : "Shareable ", archetypes_.at(t).name,
+               "' would");
+  }
+  if (Type e = elementType(t))
+    return whyStays(e, may, inside);
+  if (!inside.insert(t.getAsOpaquePointer()).second)
+    return std::nullopt;
+  auto named = [&](llvm::StringRef name) -> std::optional<std::string> {
+    auto it = crossing_.find(name.split('<').first.str());
+    if (it == crossing_.end() || it->second.*may)
+      return std::nullopt;
+    return cat("a value of '", sema::typeName(t), "' ",
+               send ? "stays with the task that made it"
+                    : "is for one task at a time",
+               ", since its module does not mark the type @",
+               send ? "sendable" : "shareable");
+  };
+  if (auto rec = mlir::dyn_cast<RecType>(t)) {
+    if (auto why = named(rec.getName()))
+      return why;
+    for (const sema::Ctor *c : types_.ctorsOf(rec))
+      if (c->payload)
+        if (auto why = whyStays(c->payload, may, inside))
+          return why;
+    return std::nullopt;
+  }
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt)
+    return std::nullopt;
+  if (isConceptBox(rt.getName().str()))
+    return cat("'", sema::typeName(t),
+               "' may hold an object of any type that meets its concept");
+  if (auto why = named(rt.getName()))
+    return why;
+  const std::string base = rt.getName().split('<').first.str();
+  for (auto [i, f] : llvm::enumerate(rt.getFieldTypes())) {
+    if (rt.isSpecField(i))
+      continue;
+    const std::string field = cat(base, ".", rt.getFieldNames()[i].str());
+    const bool read =
+        readFields_.count(field) || regionInfo_.readFields.count(field);
+    if (auto why = read ? whyStays(f, &Crossing::shareable, {})
+                        : whyStays(f, may, inside))
+      return why;
+  }
+  return std::nullopt;
+}
+
+// The iterations of a spread run at once, and each may read what the code
+// around it owns, so that must be `Shareable`.
+void Gen::checkShared(const Node &program) {
+  module_.walk([&](mlir::scf::ForOp loop) {
+    if (!loop->hasAttr("pia.spread"))
+      return;
+    std::set<const void *> said;
+    loop.getBody()->walk([&](mlir::Operation *op) {
+      if (op->hasAttr("pia.in_contract"))
+        return;
+      for (Value v : op->getOperands()) {
+        if (loop.getRegion().isAncestor(v.getParentRegion()) ||
+            archetypes_.count(v.getType()))
+          continue;
+        std::optional<std::string> why =
+            whyStays(v.getType(), &Crossing::shareable);
+        if (why && said.insert(v.getAsOpaquePointer()).second)
+          failAt(program, op->getLoc(),
+                 cat("the iterations of a spread run at the same time and "
+                     "cannot share this: ",
+                     *why));
+      }
+    });
+  });
+}
+
 // How `rt` is sealed, if this module may not build or change one.
 const Gen::Sealed *Gen::sealedElsewhere(RecordType rt) {
   if (sealed_.empty())

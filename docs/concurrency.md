@@ -350,7 +350,7 @@ Structure buys two things for proofs:
 - **Tasks may borrow from their parent.** Both tasks above borrow `xs`, because the scope cannot end while they run. Without structure, everything a task touches would have to be `moved` or reference-counted.
 - **Arenas and regions nest.** An arena region ([stdlib.md](stdlib.md#7-linear-resources-and-memory)) that encloses a scope encloses all its tasks, so a coroutine may hold arena borrows across suspension points.
 
-Detached ("fire and forget") tasks are not in the first version. A long-lived service is a scope at the top of `main`. If they are added later, a detached task must own everything it touches (`moved`, no borrows) and is a `sendable` value (section 3).
+Detached ("fire and forget") tasks are not in the first version. A long-lived service is a scope at the top of `main`. If they are added later, a detached task must own everything it touches (`moved`, no borrows) and is a `Sendable` value (section 3).
 
 **Cancellation** is cooperative and explicit in the first version: a scope can be given a `cancel` token, and operations that take one return `Err Cancelled`. Implicit cancellation at every `wait` interacts with `@linear` resources (a cancelled task must still consume its file descriptors), so it waits for experience with the explicit form.
 
@@ -382,7 +382,7 @@ The scheduler lives in `Pia.Task`, written in Pia over the core ([ADR 0023](adr/
 - **I/O**: `Pia.Io` wraps `kqueue`/`kevent` on macOS (epoll or io_uring on a later Linux port). A task that waits on a descriptor parks until `kevent` reports it ready.
 - **Timers**: a timer wheel driven by the same `kevent` call.
 - **Stacks**: a task's stack is sized by its proved `stack` bound and lent by the stack allocator, from the default heap unless the scope is given another. Allocators are explicit `@linear` values ([stdlib.md](stdlib.md#7-linear-resources-and-memory)).
-- **Migration**: a task moves between workers only at a suspension, and only if everything live across it is `sendable`; `spawn_local` keeps one on its worker. The deques' release and acquire order everything on a moved stack.
+- **Migration**: a task moves between workers only at a suspension, and only if everything live across it is `Sendable`; `spawn_local` keeps one on its worker. The deques' release and acquire order everything on a moved stack.
 - **Progress**: every segment between suspensions terminates, because every loop and recursion is proved to, and the run queues are first in, first out, so a runnable task is never starved. Bounds on a segment's length are opt-in `costs` clauses.
 - **Deterministic mode**: `Pia.Task.run_deterministic seed f` runs every task on one thread in an order chosen by `seed`. It is for tests, for replaying a counterexample trace from the model checker, and for the doc examples.
 
@@ -465,21 +465,34 @@ Each rule is discharged by the cheapest stage that can, in the verifier's fixed 
 
 | Stage | Proves | How |
 | --- | --- | --- |
-| Types | rules 1, 2, 4, 6 for joins and channels | ownership and borrow checking, extended with the `sendable` and `shareable` concepts and with task boundaries |
+| Types | rules 1, 2, 4, 6 for joins and channels | ownership and borrow checking, extended with the `Sendable` and `Shareable` concepts and with task boundaries |
 | Presburger (FPL) | rule 3 when the indices are affine | the access relations of two tasks, intersected; an empty intersection is a proof |
 | Z3 | rule 3 when they are not | data-dependent indices, as for any non-affine goal; a model is a counterexample |
 | Model checker | rules 5 and 6 for atomics, the primitives' own implementations, protocols, and deadlock | explores the interleavings of tasks as state machines |
 
 Most programs never reach the model checker. They use ownership, `spread` over disjoint tiles, locks that own their data and channels that move values. The type checker settles those quickly and predictably. The model checker is for the library's primitives, which are proved once, and for programs that build their own synchronisation from atomics.
 
-### Types: `sendable` and `shareable`
+### Types: `Sendable` and `Shareable`
 
 Two concepts ([ADR 0009](adr/0009-generics-concepts-adapters.md)) say which values may cross a task boundary. They are Rust's `Send` and `Sync`, named as Pia names things.
 
-- **`sendable T`**: a `T` may be `moved` to another task. True unless `T` holds a borrow that the receiving task could outlive. Inside a `scope`, borrows of the parent's data are fine.
-- **`shareable T`**: a `T` may be borrowed by several tasks at once. True for any `fixed` data, since `fixed` has no interior mutability. Of the types with interior mutability, only the primitives are shareable: `atomic<T>`, `mutex<T>`, `rwlock<T>`, `sender<T>`, `once<T>` and so on.
+- **`Sendable t`**: a `t` may be moved to another task.
+- **`Shareable t`**: several tasks may borrow a `t` at once.
 
-Both are derived by a metaprogram over a type's fields, as `@derive(eq)` is, so user types get them without writing anything. A `@linear` allocator is `sendable` but not `shareable`. `spawn` requires its closure's captures to be `sendable` if moved and `shareable` if borrowed. That one rule is what turns the existing borrow checker into a race checker.
+Both come with the language and are built (#75). Nobody writes an instance: **a type's fields decide**, through arrays, slices, records and variants. A number, a `bool`, a function reference and an `atomic` cell are both. A `borrowed` value is only read, so a plain record of plain fields is `Shareable`, a buffer included. What a value borrows only to read, others may be reading too, so it has to be `Shareable` for the value to be `Sendable`: a task cannot lend what is not to one it spawns. A box over a concept is neither, since its object may be of any type. In a generic, `where Sendable t` promises it of `t`, and without that `t` is neither.
+
+**A type of a `@trusted` module says so itself.** Such a module may keep an address in a `u64` and follow it with `unsafe`, which no field shows. So each of its types is neither until its author writes `@sendable` or `@shareable` after it, and then its fields still have to be. `Pia.Task.task` is both, and `Pia.Mem.Shared.giver`, which gives blocks back to an allocator that only one task may use, is only `@shareable`. The interface marks a type that says nothing `@local`, so an importer sees it. Any type may be marked `@local` to keep its values with the task that made them. Outside a trusted module, `@sendable` and `@shareable` are errors, because they would claim what the fields already settle.
+
+Two places ask for them:
+
+- `Pia.Task.spawn` takes a task whose frame, with all it was given, is `Sendable`, and so is what it returns. `run` asks nothing, since it stays on the thread it was called on.
+- What a `spread`'s body reads from around it is `Shareable`, since the iterations run at the same time.
+
+```console
+hold.pia:12:9: error: hold'frame does not meet Sendable: a value of 'pin' is for one task at a time, since its module does not mark the type @shareable
+```
+
+Who writes what is a separate question, for the borrow checker: what a live task borrows is written by nobody until it is joined, and an iteration of a `spread` writes only cells it is proved to own.
 
 Module-level mutable state is shared by every task in the program, so it must be `shareable`. A module-level `let mutable` of a plain type is a compile error when the module is used from more than one task. The fix is to wrap it in a `mutex` or make it `atomic`, or to keep it inside a task. For `spread` this is built. A body may not call a function that uses its module's state, even to read it. An importer does not see another module's state, so the interface marks each function that uses it `@one_task`, and the rule is the same there.
 
@@ -637,7 +650,7 @@ Modules are verified separately ([ADR 0010](adr/0010-modules-interfaces-and-proo
 | Blocking | `@blocking` | the caller must `offload` it |
 | Lock levels | `@acquires(3)` | the caller's held levels must be below 3 |
 | Concurrency of calls | `@threadsafe`, `@serial` | whether two tasks may call it at once |
-| Concepts of exported types | `sendable`, `shareable` | whether a value may cross a task boundary |
+| Concepts of exported types | `Sendable`, `Shareable` | whether a value may cross a task boundary |
 | Module-state footprint | which shared primitives a function touches | rules 4 and 6 across modules |
 | Channel protocols | `@protocol((recv; send)* ; close)` on a channel-end parameter | deadlock goals across modules |
 
@@ -676,7 +689,7 @@ Two alternatives were considered and set aside. **Lockset analysis** (RacerD, Er
 
 The order follows what the flagship demo needs, then general programs:
 
-1. **Race checks in the type checker**: `sendable` and `shareable`, task boundaries, module-level state. `spread` over `moved` tiles needs only this.
+1. **Race checks in the type checker**: `Sendable` and `Shareable`, task boundaries, module-level state. `spread` over `moved` tiles needs only this.
 2. **Disjointness goals** for concurrent slices and footprints, through FPL then Z3, with counterexamples.
 3. **Coroutines on proved stacks** ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)): the `stack` counter, frame sizes checked in the object, the switch per target, the stack allocator and the runtime's slots, `wait`, `yield` and `@suspends` inference.
 4. **`Pia.Task`**: `scope`, `spawn`, `join`, the work-stealing scheduler, the deterministic mode, and moving `spread` onto it.

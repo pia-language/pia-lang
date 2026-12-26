@@ -132,8 +132,8 @@ void Gen::collectConcepts(const Node &program) {
     errors.emplace_back(at, std::move(message));
   };
   std::vector<const syntax::NodePtr *> items;
-  if (functionConcept_)
-    for (const syntax::NodePtr &item : functionConcept_->kids)
+  if (knownConcepts_)
+    for (const syntax::NodePtr &item : knownConcepts_->kids)
       items.push_back(&item);
   for (const syntax::NodePtr &item : program.kids)
     items.push_back(&item);
@@ -517,6 +517,10 @@ std::optional<std::string> Gen::unmet(const std::string &cname,
               cat("it is not promised by ", constraintsText(t)));
     return why;
   };
+  if (fieldConcepts_.count(cname) && args.size() == 1)
+    return notMet(whyStays(args[0], cname == "Sendable"
+                                        ? &Crossing::sendable
+                                        : &Crossing::shareable));
   // A generic that meets a requirement only if its own arguments already
   // meet the concept would be circular (genericMeeting).
   if (deciding_.count(key) && meetingGeneric_)

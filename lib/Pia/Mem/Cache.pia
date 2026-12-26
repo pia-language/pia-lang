@@ -30,7 +30,7 @@ interface Caches = sig
   (** The owner of every type's object cache: below the default heaps' owner and every owner `Pia.Mem.Heap.make` mints. *)
   let spec home : int
   (** A type's object cache, or the permit to make it. *)
-  let objects = let (t : type) (r : region) => type | Vacant of Pia.Mem.Heap.permit | Ready of Pia.Mem.Heap.typed t r
+  let objects = let (t : type) (r : region) => type | Vacant of Pia.Mem.Heap.permit | Ready of Pia.Mem.Heap.typed t r @shareable
   (** A slot of one t from t's object cache, which its first take makes. *)
   let take : (t : type) -> result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom
     ensures (match result with | Ok b -> b.owner = home && len b.slot = 1 | Err _ -> true)
@@ -43,7 +43,7 @@ end
 
 let spec home : int = Pia.Mem.Heap.home - 1
 
-let objects = let (t : type) (r : region) => type | Vacant of Pia.Mem.Heap.permit | Ready of Pia.Mem.Heap.typed t r
+let objects = let (t : type) (r : region) => type | Vacant of Pia.Mem.Heap.permit | Ready of Pia.Mem.Heap.typed t r @shareable
 
 let objects.cache (t : type) : mutable objects t program
   invariant (match objects.cache t with | Ready m -> Pia.Mem.Heap.ready m && Pia.Mem.Heap.owner m = home | Vacant p -> p.k = 1)
