@@ -1595,12 +1595,19 @@ jobs:
       always() && github.ref == 'refs/heads/main' &&
       (inputs.macos || github.event_name == 'schedule') &&
       (needs.prove-macos.result == 'failure' || needs.test.result == 'failure' ||
-      needs.package-macos.result == 'failure' || needs.library-macos.result == 'failure')
+      needs.package-macos.result == 'failure' || needs.library-macos.result == 'failure' ||
+      needs.prove-macos.result == 'cancelled' || needs.test.result == 'cancelled' ||
+      needs.package-macos.result == 'cancelled' || needs.library-macos.result == 'cancelled')
+    # A matrix with one failed shard and one that found no machine reports
+    # `cancelled`, so this job also runs then, and its step asks the API
+    # whether a macOS job of this attempt failed (#2012). A run that only lost
+    # machines files nothing: tools/ci/macos_main.py re-runs it.
     needs: [prove-macos, test, package-macos, library-macos]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       issues: write
+      actions: read
     steps:
       - name: File or update the P0 bug
         env:
@@ -1608,8 +1615,17 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           EVENT: ${{ github.event_name }}
+          ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
+          failed=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
+            --paginate --jq '.jobs[] | select(.conclusion == "failure")
+              | select(.name | test("^(prove|bazel test|package|add the library) \\(macOS")) | .name')
+          if [ -z "$failed" ]; then
+            echo "No macOS job failed in this attempt; a job only found no machine, so nothing is filed." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          printf 'Failed:\n%s\n' "$failed" | tee -a "$GITHUB_STEP_SUMMARY"
           title="macOS tests fail on main"
           body="A macOS job (\`prove\`, \`bazel test\`, \`package\` or \`add the library\`) failed on main at $GITHUB_SHA ($EVENT): $RUN_URL
 
