@@ -21,6 +21,9 @@ the call's own terms put for the contract's constants. This file proves:
    but for what is right in itself, such as that 2 is no greater than 5
    (Literals.lean).
    So it is a `follow` of 4, and a precondition may be proved from it.
+   `nested_sound` (tools/pia-check/Nested.pia): and so does a fact that is made
+   of such clauses, one under a quantifier too, where the terms put for a
+   clause's constants may read its variable if the clause has no quantifier.
 6. `name_sound` and `repeat_sound` (tools/pia-check/Steps.pia): a fact that
    says what a new name is can be met, whatever is true; and what a goal
    proved, from names and from facts that hold, holds though those names are
@@ -37,6 +40,8 @@ the call's own terms put for the contract's constants. This file proves:
 9. `loop_sound` (tools/pia-check/Loops.pia): what a loop's goals prove of the
    values it starts with, and of those an iteration leaves, holds at each
    iteration, and `leave_sound`: of the values after the loop.
+   `exit_sound` (tools/pia-check/Exits.pia): what piac says of the loop's
+   variable there can be met, whatever is true.
    `at_most_sound` (tools/pia-check/Ranges.pia): what the facts of a goal say
    of a value's range, on its path, holds, which is how a loop keeps a value
    in one when no goal asks for that. `filled_sound`
@@ -49,7 +54,9 @@ the call's own terms put for the contract's constants. This file proves:
    the same of what a clause of 5 asks for, `once_needed` of a name given two
    values, `clear_needed` of a repeated claim that reads a name,
    `entry_needed` of a body that assumes more than its contract asks for,
-   `bare_needed` of an axiom that names a constant, and `left_needed`,
+   `bare_needed` of an axiom that names a constant, `one_needed` of a loop
+   that takes steps of two, `flat_needed` of a clause with a quantifier that
+   is given a term with a variable, and `left_needed`,
    `kept_needed` and `lead_needed` of an invariant that no goal proved after an
    iteration, that reads a constant whose changes the rule does not see, or
    that was proved on entry on another path.
@@ -297,6 +304,82 @@ theorem promise_sound (S : Sem U) {K : Contract} {s : Nat → Term} {N : Nat →
     exact (himage q).2 (hpost (fun r hr =>
       (himage r).1 ((holds_on S b _ ps).1 (h.pre r hr b hbb) hps)) q h.post)
 
+/-- What the comparisons and sums in piac's facts on a loop's variable mean.
+`lt` may be any relation: the rule reads it only as one condition and its
+opposite. `exit_bits` shows the rest of a bit-vector's operators. -/
+structure Counts (S : Sem U) (lt ge eq add minus rem one zero : Op) : Prop where
+  same : ∀ g h e, S.yes (S.op eq [g, h] e) ↔ g e = h e
+  least : ∀ g h e, g e = h e → S.yes (S.op ge [g, h] e)
+  near : ∀ g h e, g e = h e →
+    S.yes (S.op lt [S.op add [g, S.op minus [h]], S.op one []] e)
+  whole : ∀ g e, S.op rem [g, S.op one []] e = S.op zero [] e
+
+/-- What piac says of k, the variable of a loop from lo to hi by ones, after
+it: `leaves` in Exits.pia. -/
+inductive Leaves (lt ge eq add minus rem one zero : Op) (k : Nat) (lo hi : Term) : Term → Prop where
+  | stays : Leaves lt ge eq add minus rem one zero k lo hi
+      (.app .imp [.app .neg [.app lt [lo, hi]], .app eq [.con k, lo]])
+  | ends {x} : Leaves lt ge eq add minus rem one zero k lo hi
+      (.app .imp [.app lt [lo, hi], .app .both [.app .both [.app ge [.con k, hi],
+        .app lt [.app add [.con k, .app minus [hi]], .app one []]],
+        .app eq [.app rem [x, .app one []], .app zero []]]])
+  | under {p t} : Leaves lt ge eq add minus rem one zero k lo hi t →
+      Leaves lt ge eq add minus rem one zero k lo hi (.app .imp [p, t])
+
+/-- `left`: when lo, hi and the facts before do not read k, it has a value
+that meets all of this at once, whatever is true: hi where lo is less, and
+lo where not. -/
+theorem exit_sound (S : Sem U) {G : Asg U → Prop} {k : Nat} {lo hi : Term}
+    {lt ge eq add minus rem one zero : Op} (hS : Counts S lt ge eq add minus rem one zero)
+    (hlo : Free (· = k) lo) (hhi : Free (· = k) hi)
+    (hb : ∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) (a : Asg U) (ha : G a) :
+    ∃ b : Asg U, (∀ c, c ≠ k → b c = a c) ∧ G b ∧
+      ∀ t, Leaves lt ge eq add minus rem one zero k lo hi t → Holds S b t := by
+  classical
+  let v : U := if Holds S a (.app lt [lo, hi]) then eval S a hi (fun _ => default)
+    else eval S a lo (fun _ => default)
+  let b : Asg U := fun c => if c = k then v else a c
+  have hba : ∀ c, c ≠ k → b c = a c := fun c hc => by simp [b, hc]
+  have elo : eval S b lo = eval S a lo := eval_free S (N := (· = k)) hba lo hlo
+  have ehi : eval S b hi = eval S a hi := eval_free S (N := (· = k)) hba hi hhi
+  have hlt : Holds S b (.app lt [lo, hi]) ↔ Holds S a (.app lt [lo, hi]) := by
+    simp only [Holds, eval, evals, elo, ehi]
+  have hk : b k = v := by simp [b]
+  refine ⟨b, hba, hb a b (fun c hc => (hba c hc).symm) ha, fun t ht => ?_⟩
+  induction ht with
+  | stays =>
+      unfold Holds; simp only [eval, evals]
+      rw [S.imp, S.neg, hS.same]
+      intro h
+      have h' : ¬ Holds S a (.app lt [lo, hi]) := fun g => h (by simpa [Holds, eval, evals] using hlt.2 g)
+      rw [hk, elo]; simp [v, h']
+  | ends =>
+      unfold Holds; simp only [eval, evals]
+      rw [S.imp, S.both, S.both, hS.same]
+      intro h
+      have h' : Holds S a (.app lt [lo, hi]) := hlt.1 (by simpa [Holds, eval, evals] using h)
+      have e : b k = eval S b hi (fun _ => default) := by rw [hk, ehi]; simp [v, h']
+      exact ⟨⟨hS.least _ _ _ e, hS.near _ _ _ e⟩, hS.whole _ _⟩
+  | under _ ih =>
+      unfold Holds at ih ⊢; simp only [eval, evals]
+      rw [S.imp]
+      exact fun _ => ih
+
+/-- What `Counts` asks, of a bit-vector's operators at any width over 1. -/
+theorem exit_bits {w : Nat} (hw : 1 < w) (h x : BitVec w) :
+    h.sle h = true ∧ (h + -h).slt 1#w = true ∧ x.srem 1#w = 0#w := by
+  refine ⟨by simp [BitVec.sle], ?_, ?_⟩
+  · have h0 : h + -h = 0#w := by rw [BitVec.add_comm]; exact BitVec.add_left_neg h
+    rw [h0, BitVec.slt_iff_toInt_lt, BitVec.toInt_zero, BitVec.toInt_one hw]; decide
+  · apply BitVec.eq_of_toInt_eq
+    rw [BitVec.toInt_srem, BitVec.toInt_one hw]; simp
+
+/-- With a step of two there may be no such value: the end is the greatest
+number there is, and the steps go past it. -/
+theorem one_needed : ∃ hi : BitVec 8, (0#8).slt hi = true ∧
+    ∀ k : BitVec 8, ¬ (hi.sle k = true ∧ (k + -hi).slt 2#8 = true ∧ k.srem 2#8 = 0#8) :=
+  ⟨127#8, by decide, by decide⟩
+
 /-- The facts of a function as its operations add them: `follow` adds what
 every set of values that meets the facts so far meets, as a proved goal does,
 and `call` everything one call promises. -/
@@ -310,6 +393,10 @@ inductive Chain (S : Sem U) : (Asg U → Prop) → (Asg U → Prop) → Prop whe
   | name {F G : Asg U → Prop} {k : Nat} {e : Term} : Chain S F G → Free (· = k) e →
       (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
       Chain S F (fun a => G a ∧ a k = eval S a e (fun _ => default))
+  | exit {F G : Asg U → Prop} {k : Nat} {lo hi : Term} {lt ge eq add minus rem one zero : Op} :
+      Chain S F G → Counts S lt ge eq add minus rem one zero → Free (· = k) lo → Free (· = k) hi →
+      (∀ a b, (∀ c, c ≠ k → a c = b c) → G a → G b) →
+      Chain S F (fun a => G a ∧ ∀ t, Leaves lt ge eq add minus rem one zero k lo hi t → Holds S a t)
 
 /-- `named`: a name that no fact before it reads can have the value of a term
 that does not read it either. -/
@@ -336,6 +423,10 @@ theorem chain_sound (S : Sem U) {F G : Asg U → Prop} (h : Chain S F G) :
   | name _ he hb ih =>
       intro hF; obtain ⟨a, ha⟩ := ih hF
       obtain ⟨b, _, hG, hk⟩ := name_sound S he hb a ha
+      exact ⟨b, hG, hk⟩
+  | exit _ hS hlo hhi hb ih =>
+      intro hF; obtain ⟨a, ha⟩ := ih hF
+      obtain ⟨b, _, hG, hk⟩ := exit_sound S hS hlo hhi hb a ha
       exact ⟨b, hG, hk⟩
 
 /-! ### What a function in a specification means -/
@@ -401,6 +492,122 @@ theorem evident_sound (S : Sem U) (a : Asg U) (ps : List Term) {z : Term} (h : H
 theorem idle_sound (S : Sem U) (a : Asg U) (ps : List Term) :
     Holds S a (on ps (.app .tru [])) := by
   rw [holds_on]; intro _; simp [Holds, eval, evals, S.tru]
+
+/-! ### What a function means inside a formula -/
+
+/-- What f says at some values of a quantifier's variables is what its
+arguments are there: f binds none. -/
+def Point (S : Sem U) (f : Op) : Prop :=
+  ∀ gs hs e e', gs.map (· e) = hs.map (· e') → S.op f gs e = S.op f hs e'
+
+mutual
+/-- No quantifier and none of its variables is in the term: `replaced` in
+Nested.pia, as a quantifier has the variables it binds among its terms. -/
+def Flat (S : Sem U) : Term → Prop
+  | .con _ => True
+  | .var _ => False
+  | .app f ts => Point S f ∧ Flats S ts
+def Flats (S : Sem U) : List Term → Prop
+  | [] => True
+  | t :: ts => Flat S t ∧ Flats S ts
+end
+
+section
+omit [Inhabited U]
+mutual
+/-- Any terms may be put for the constants of such a term, one that reads a
+quantifier's variable too: it says of their values at e what it says. -/
+theorem eval_open (S : Sem U) (a : Asg U) (s : Nat → Term) (e e' : Env U) :
+    ∀ t, Flat S t → eval S a (put s t) e = eval S (fun c => eval S a (s c) e) t e'
+  | .con _, _ => by simp [put, eval]
+  | .var _, h => by simp [Flat] at h
+  | .app f ts, h => by
+      simp only [Flat] at h
+      simp only [put, eval]
+      exact h.1 _ _ _ _ (evals_open S a s e e' ts h.2)
+theorem evals_open (S : Sem U) (a : Asg U) (s : Nat → Term) (e e' : Env U) :
+    ∀ ts, Flats S ts → (evals S a (puts s ts)).map (· e) =
+      (evals S (fun c => eval S a (s c) e) ts).map (· e')
+  | [], _ => by simp [puts, evals]
+  | t :: ts, h => by
+      simp only [Flats] at h
+      simp only [puts, evals, List.map_cons]
+      rw [eval_open S a s e e' t h.1, evals_open S a s e e' ts h.2]
+end
+
+theorem within_at (S : Sem U) (a : Asg U) (e : Env U) {t z : Term} (h : Within t z) :
+    S.yes (eval S a t e) → S.yes (eval S a z e) := by
+  induction h with
+  | here => exact id
+  | left _ ih => intro ht; apply ih; simp only [eval, evals, S.both] at ht; exact ht.1
+  | right _ ih => intro ht; apply ih; simp only [eval, evals, S.both] at ht; exact ht.2
+
+end
+
+/-- `owed`: z is a part of a condition, or of a fact before where it reads no
+variable, or right whatever its constants and variables are, or joins two. -/
+inductive Owed (S : Sem U) (facts ps : List Term) : Term → Prop where
+  | path {p z} : p ∈ ps → Within p z → Owed S facts ps z
+  | fact {t z} : t ∈ facts → Within t z → Closed z → Owed S facts ps z
+  | right {z} : (∀ a e, S.yes (eval S a z e)) → Owed S facts ps z
+  | both {g h} : Owed S facts ps g → Owed S facts ps h → Owed S facts ps (.app .both [g, h])
+
+theorem owed_sound (S : Sem U) (a : Asg U) (e : Env U) {facts ps : List Term} {z : Term}
+    (h : Owed S facts ps z) (hf : ∀ t ∈ facts, Holds S a t)
+    (hp : ∀ p ∈ ps, S.yes (eval S a p e)) : S.yes (eval S a z e) := by
+  induction h with
+  | path hm hw => exact within_at S a e hw (hp _ hm)
+  | fact hm hw hc => rw [eval_closed S a _ hc e (fun _ => default)]; exact within_sound S a hw (hf _ hm)
+  | right hr => exact hr a e
+  | both _ _ hg hh => simp only [eval, evals, S.both]; exact ⟨hg, hh⟩
+
+/-- `sure`: what is made of such clauses. `Rows` are the meanings the file
+states, `every` the quantifier and `same` equality. Under a quantifier the
+conditions outside, which may read a variable of its name, are left. -/
+inductive Built (S : Sem U) (Rows : Meaning → Prop) (every same : Op) (facts : List Term) :
+    List Term → Term → Prop where
+  | tru {ps} : Built S Rows every same facts ps (.app .tru [])
+  | same {ps g} : Built S Rows every same facts ps (.app same [g, g])
+  | path {ps p z} : p ∈ ps → Within p z → Built S Rows every same facts ps z
+  | told {ps M s} : Rows M → Flat S M.says → (∀ r ∈ M.asks, Flat S r ∧ Owed S facts ps (put s r)) →
+      Built S Rows every same facts ps (put s M.says)
+  | both {ps g h} : Built S Rows every same facts ps g → Built S Rows every same facts ps h →
+      Built S Rows every same facts ps (.app .both [g, h])
+  | under {ps p t} : Built S Rows every same facts (p :: ps) t →
+      Built S Rows every same facts ps (.app .imp [p, t])
+  | all {ps v t} : Built S Rows every same facts [] t → Built S Rows every same facts ps (.app every [v, t])
+
+theorem built_sound (S : Sem U) {Rows : Meaning → Prop} {every same : Op}
+    (hm : ∀ M, Rows M → Means S M)
+    (hall : ∀ v g e, (∀ e', S.yes (g e')) → S.yes (S.op every [v, g] e))
+    (hsame : ∀ g e, S.yes (S.op same [g, g] e))
+    (a : Asg U) {facts : List Term} (hf : ∀ t ∈ facts, Holds S a t) {ps : List Term} {t : Term}
+    (h : Built S Rows every same facts ps t) :
+    ∀ e, (∀ p ∈ ps, S.yes (eval S a p e)) → S.yes (eval S a t e) := by
+  induction h with
+  | tru => intro e _; simp only [eval, evals]; exact S.tru e
+  | same => intro e _; simp only [eval, evals]; exact hsame _ e
+  | path hp hw => intro e h; exact within_at S a e hw (h _ hp)
+  | told hM hs hr =>
+      intro e h
+      rw [eval_open S a _ e (fun _ => default) _ hs]
+      refine hm _ hM _ fun r hr' => ?_
+      have := owed_sound S a e (hr r hr').2 hf h
+      rwa [eval_open S a _ e (fun _ => default) _ (hr r hr').1] at this
+  | both _ _ hg hh => intro e h; simp only [eval, evals, S.both]; exact ⟨hg e h, hh e h⟩
+  | under _ ih =>
+      intro e h; simp only [eval, evals, S.imp]
+      exact fun hp => ih e (by simpa using ⟨hp, h⟩)
+  | all _ ih => intro e _; simp only [eval, evals]; exact hall _ _ _ fun e' => ih e' (by simp)
+
+/-- `nested`: a fact that is so, under no condition, holds. -/
+theorem nested_sound (S : Sem U) {Rows : Meaning → Prop} {every same : Op}
+    (hm : ∀ M, Rows M → Means S M)
+    (hall : ∀ v g e, (∀ e', S.yes (g e')) → S.yes (S.op every [v, g] e))
+    (hsame : ∀ g e, S.yes (S.op same [g, g] e))
+    (a : Asg U) {facts : List Term} (hf : ∀ t ∈ facts, Holds S a t) {t : Term}
+    (h : Built S Rows every same facts [] t) : Holds S a t :=
+  built_sound S hm hall hsame a hf h _ (by simp)
 
 /-! ### What a goal proved -/
 
@@ -1034,6 +1241,16 @@ theorem entry_needed : ∃ (asks facts : List Term) (q : Term) (s : Nat → Term
 theorem bare_needed : ∃ t : Term, ∃ a b : Asg Nat, Holds num a t ∧ ¬ Holds num b t :=
   ⟨zero (.con 0), fun _ => 0, fun _ => 1, (holds_zero _ 0).2 rfl,
     fun h => absurd ((holds_zero _ 0).1 h) (by simp)⟩
+
+/-- A clause that has a quantifier, and a term put for its constant that reads
+the quantifier's variable: what is so of every value is not so of the term. -/
+theorem flat_needed : ∃ (M : Meaning) (s : Nat → Term), Means num M ∧
+    M.asks = [] ∧ ¬ Holds num (fun _ => 0) (put s M.says) := by
+  refine ⟨⟨[], .app .imp [zero (.con 0), every (.con 0)]⟩, fun _ => .var 0, ?_, rfl, ?_⟩
+  · intro a _
+    by_cases h : a 0 = 0 <;> simp [Holds, zero, every, eval, evals, num, h]
+  · simp [Holds, zero, every, put, puts, eval, evals, num]
+    exact ⟨1, by decide⟩
 
 /-- The loop of the examples: constant 0 starts as 1. -/
 def from_one (next : Term) : Loop :=

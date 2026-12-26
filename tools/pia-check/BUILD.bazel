@@ -82,6 +82,18 @@ pia_library(
 )
 
 pia_library(
+    name = "nested",
+    src = "Nested.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":calls",
+        ":core_file",
+        ":meaning",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "steps",
     src = "Steps.pia",
     target_compatible_with = PIA_TARGETS,
@@ -150,6 +162,18 @@ pia_library(
 )
 
 pia_library(
+    name = "exits",
+    src = "Exits.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":calls",
+        ":core_file",
+        ":literals",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "loops",
     src = "Loops.pia",
     target_compatible_with = PIA_TARGETS,
@@ -174,11 +198,13 @@ pia_binary(
         ":coverage",
         ":elements",
         ":entry",
+        ":exits",
         ":facts",
         ":laws",
         ":literals",
         ":loops",
         ":meaning",
+        ":nested",
         ":ranges",
         ":steps",
         ":terms",
@@ -204,6 +230,7 @@ sh_test(
         "$(rootpath testdata/elements.pia)",
         "$(rootpath testdata/division.pia)",
         "$(rootpath testdata/names.pia)",
+        "$(rootpath testdata/nested.pia)",
     ],
     data = [
         "testdata/calls.pia",
@@ -211,6 +238,7 @@ sh_test(
         "testdata/covered.pia",
         "testdata/division.pia",
         "testdata/names.pia",
+        "testdata/nested.pia",
         "testdata/elements.pia",
         "testdata/meaning.pia",
         "testdata/ranges.pia",

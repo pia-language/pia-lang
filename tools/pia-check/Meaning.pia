@@ -79,6 +79,28 @@ interface Meaning = sig
   (** Fact x says nothing, or is right in itself, or says what a row does, in the function that it is a
       fact of. *)
   let spec plain : (c : core) -> (l : logic) -> (w : work) -> (m : table) -> (x : usize) -> bool
+  let is_within : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (z : u32) -> (n : u32) -> bool
+    ensures result = within class l tb t z n
+    decreases n
+  let is_known : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (z : u32) -> (last : u32) -> bool
+    ensures result ==> known class l tb xb z last
+  let is_right : (class : [u8]) -> (l : logic) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (t : u32) -> bool
+    ensures result = right class l subst off kb tb t
+  (** The first function of a specification that the term u calls, reading no
+      more than n deep: 1 more than its name, or 0. *)
+  let called : (c : core) -> (l : logic) -> (tb : u32) -> (u : u32) -> (n : u32) -> u32
+    decreases n
+  (** For each name that a row says the meaning of, 1 more than the first that
+      does, in `at`. *)
+  let rows_of : (c : core) -> (l : logic) -> (at : inout mutable [u32]) -> unit
+    ensures len at = old (len at)
+  (** Looks for what stands for term e of the row at kb among the parts of t,
+      or of the facts that end at `last`. *)
+  let part_as : (c : core) -> (l : logic) -> (subst : inout mutable [u32]) -> (new : inout mutable [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (e : u32) -> (t : u32) -> (n : u32) -> bool
+    ensures len subst = old (len subst) && len new = old (len new)
+    decreases n
+  let part_of_fact : (c : core) -> (l : logic) -> (subst : inout mutable [u32]) -> (new : inout mutable [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (e : u32) -> (last : u32) -> bool
+    ensures len subst = old (len subst) && len new = old (len new)
   (** Works out the table, with a word for each name in `at` and for each term
       in `new` to work in. What it finds is for `check` to judge. *)
   let find : (c : core) -> (l : logic) -> (p : work) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (at : inout mutable [u32]) -> (new : inout mutable [u32]) -> unit
@@ -436,15 +458,14 @@ let check (c : core) (l : logic) (w : work) (m : table) (good : inout mutable [u
     if row c.how f < 7 && fn_ok c l w f then mark_fn c l w m good f else ()
   done
 
-(* The first function of a specification that the term u calls, reading no
-   more than n deep: 1 more than its name, or 0. For `f x = body` and for
+(* For `f x = body` and for
    `lo <= f x && f x <= hi` it is f. A division stands for the row that says
    what a quotient and a remainder are. *)
 let rec called (c : core) (l : logic) (tb : u32) (u : u32) (n : u32) : u32
   decreases n
 = let base : usize = tb in
   let a = base + u in
-  if meaning c.class l.top a = 25 || meaning c.class l.top a = 40 then (
+  if meaning c.class l.top a = 25 || meaning c.class l.top a = 40 || meaning c.class l.top a = 44 then (
     let s = row l.top a in
     if s < 0xffff_ffff then s + 1 else 0)
   else if n = 0 then 0
@@ -471,7 +492,6 @@ let might (l : logic) (subst : [u32]) (off : u32) (p : usize) (q : usize) : bool
     done;
     ok)
 
-(* Looks for what stands for term e of the row at kb among the parts of t. *)
 let rec part_as (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (kb : u32) (tb : u32) (e : u32) (t : u32) (n : u32) : bool
   ensures len subst = old (len subst) && len new = old (len new)
   decreases n
@@ -483,13 +503,27 @@ let rec part_as (c : core) (l : logic) (subst : inout mutable [u32]) (new : inou
   else if part_as c l subst new off kb tb e (nth_arg l a 1) (n - 1) then true
   else part_as c l subst new off kb tb e (nth_arg l a 0) (n - 1)
 
+let part_of_fact (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (e : u32) (last : u32) : bool
+= let base : usize = xb in
+  let found : mutable bool = false in
+  let y : mutable u32 = last in
+  while found = false && y <> 0
+    invariant len subst = old (len subst) && len new = old (len new)
+    decreases y
+  do
+    let x = base + y - 1 in
+    let b = row l.before x in
+    found <- part_as c l subst new off kb tb e (row l.term x) 64;
+    y <- (if b < y then b else 0)
+  done;
+  found
+
 (* Looks for what stands for term e of a row among the conditions of the term
    t and then among the facts that end at `last`. *)
 let find_part (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (e : u32) (t : u32) (d : u32) (last : u32) : bool
   ensures len subst = old (len subst) && len new = old (len new)
 = let at : usize = off in
   let base : usize = tb in
-  let base' : usize = xb in
   if row subst (at + e) <> 0 then true
   else (
     let found : mutable bool = false in
@@ -502,17 +536,7 @@ let find_part (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout 
         found <- part_as c l subst new off kb tb e (nth_arg l (base + u) 0) 64;
         u <- nth_arg l (base + u) 1)
     done;
-    let y : mutable u32 = last in
-    while found = false && y <> 0
-      invariant len subst = old (len subst) && len new = old (len new)
-      decreases y
-    do
-      let x = base' + y - 1 in
-      let b = row l.before x in
-      found <- part_as c l subst new off kb tb e (row l.term x) 64;
-      y <- (if b < y then b else 0)
-    done;
-    found)
+    if found then true else part_of_fact c l subst new off kb tb xb e last)
 
 (* The same for the `requires` e, or for each that it joins, but for one that
    is right in itself. *)
@@ -566,7 +590,7 @@ let read_as (c : core) (l : logic) (p : work) (h : usize) (subst : inout mutable
   done;
   if found then got else 0xffff_ffff
 
-let find (c : core) (l : logic) (p : work) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (at : inout mutable [u32]) (new : inout mutable [u32]) : unit
+let rows_of (c : core) (l : logic) (at : inout mutable [u32]) : unit
 = for s in 0 .. len at
     invariant len at = old (len at)
   do at.[s] <- 0 done;
@@ -586,7 +610,10 @@ let find (c : core) (l : logic) (p : work) (rule : inout mutable [u32]) (clause 
            then called c l (from_row l.tend k) (row l.term e) 6 else 0) in
         if s <> 0 && row at (s - 1) = 0 then put at (s - 1) (k + 1) else ()
       done
-  done;
+  done
+
+let find (c : core) (l : logic) (p : work) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (at : inout mutable [u32]) (new : inout mutable [u32]) : unit
+= rows_of c l at;
   let used : mutable usize = 0 in
   for f in 0 .. len c.fname
     invariant used <= len subst

@@ -1,0 +1,16 @@
+(* What check_test.sh checks the facts of: functions in a specification that
+   a formula calls for every value of a quantifier's variable. *)
+let spec low (x : usize) : bool
+  requires x <= 77
+= x < 23
+
+let spec half (x : usize) : usize
+  requires x <= 999
+= x / 2
+
+\ What `low` and `half` mean holds of each i that the conditions before the
+\ call let be one that they ask for.
+let all_low (n : usize) : bool
+  requires forall (i in 0 .. n). i <= 77 && low i && half i <= 11
+  ensures n > 0 ==> low 0
+= true

@@ -1,0 +1,368 @@
+(* Pia.Check.Nested: what functions in a specification mean where they are
+   called inside a formula (ADR 0122, amendment 1). A formula in a contract
+   that calls one, `forall (i in 0 .. n). f i <= 9`, has goals after it assume
+   what the call means at each i: one fact that says it of every i. Meaning.pia
+   counts a fact that is one clause of what a function means. This rule counts
+   one that is made of such clauses: both of two that `and` joins, one under a
+   condition, or one for every value of a quantifier's variable.
+
+   Each clause is read with the call's own terms for its constants, which may
+   read that variable. What it asks for is then a part of one of the last two
+   conditions it is under in that quantifier, or of a fact before, where that
+   part reads no variable, or right in itself. The clause has no quantifier of
+   its own, which could catch the variable of a term put in it.
+
+   tests/lean/CallFacts.lean proves the rule (`nested_sound`). *)
+module Pia.Check.Nested : Nested
+
+import Pia.Check.CoreFile.Reader { core, logic }
+import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, alike_made, row, mark, meaning, from_row, is_takes, nth_arg, is_alike_made, put, unify }
+import Pia.Check.Calls.Calls { work, term_kept, kept, fn_ok }
+import Pia.Check.Meaning.Meaning { table, within, known, right, is_within, is_known, is_right, called, rows_of, part_as, part_of_fact }
+
+interface Nested = sig
+  (** What stands for term t of a row whose terms start at kb is one of the
+      function's, from tb to te, of its sort: any for a constant, and
+      otherwise the same operator applied to what stands for its arguments,
+      and no quantifier's variable. *)
+  let spec replaced : (class : [u8]) -> (l : logic) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (te : u32) -> (t : u32) -> bool
+  (** So it is for each term of row k. *)
+  let spec all_replaced : (class : [u8]) -> (l : logic) -> (subst : [u32]) -> (off : u32) -> (k : usize) -> (tb : u32) -> (te : u32) -> bool
+  (** z is a part of one of the conditions p and q, each 1 more than a term or
+      0 for none, or reads no variable and is a part of a fact that ends at y. *)
+  let spec here : (class : [u8]) -> (l : logic) -> (w : work) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (q : u32) -> (y : u32) -> (z : u32) -> bool
+  (** What stands for term r of a row is, or is right, or joins with `and`, no
+      more than n deep, two that are so. *)
+  let spec owed : (class : [u8]) -> (l : logic) -> (w : work) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (q : u32) -> (y : u32) -> (r : u32) -> (n : u32) -> bool
+  (** Each thing that row k asks for is so. *)
+  let spec all_owed : (c : core) -> (l : logic) -> (w : work) -> (subst : [u32]) -> (off : u32) -> (k : usize) -> (tb : u32) -> (xb : u32) -> (p : u32) -> (q : u32) -> (y : u32) -> bool
+  (** The term t, of the terms from tb to te, is a clause of a row, by the
+      table's rows for that term, and what the row asks for is so. *)
+  let spec told : (c : core) -> (l : logic) -> (w : work) -> (m : table) -> (tb : u32) -> (te : u32) -> (xb : u32) -> (p : u32) -> (q : u32) -> (y : u32) -> (t : u32) -> bool
+  (** The term t is true, or that something is itself, or a part of one of the
+      conditions p and q. *)
+  let spec given : (class : [u8]) -> (l : logic) -> (tb : u32) -> (p : u32) -> (q : u32) -> (t : u32) -> bool
+  (** The term t is given, or told, or made of what is, no more than n deep. *)
+  let spec sure : (c : core) -> (l : logic) -> (w : work) -> (m : table) -> (tb : u32) -> (te : u32) -> (xb : u32) -> (p : u32) -> (q : u32) -> (y : u32) -> (t : u32) -> (n : u32) -> bool
+  (** Fact x is, in the function that it is a fact of. *)
+  let spec nested : (c : core) -> (l : logic) -> (w : work) -> (m : table) -> (x : usize) -> bool
+  (** Works out the table, for the terms of the facts that `good` does not
+      mark, with a word for each name in `at` and for each term in `new` to
+      work in. What it finds is for `check` to judge. *)
+  let find : (c : core) -> (l : logic) -> (good : [u8]) -> (rule : inout mutable [u32]) -> (clause : inout mutable [u32]) -> (off : inout mutable [u32]) -> (subst : inout mutable [u32]) -> (at : inout mutable [u32]) -> (new : inout mutable [u32]) -> unit
+    requires len subst <= 0xffff_ffff
+    ensures len rule = old (len rule) && len clause = old (len clause) && len off = old (len off) && len subst = old (len subst)
+    ensures len at = old (len at) && len new = old (len new)
+  (** Marks in `good`, beside those marked there, the facts that the rule
+      allows. *)
+  let check : (c : core) -> (l : logic) -> (w : work) -> (m : table) -> (good : inout mutable [u8]) -> unit
+    requires len good = len l.before
+    ensures len good = len l.before
+    ensures forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || nested c l w m x
+end
+
+let spec replaced (class : [u8]) (l : logic) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (te : u32) (t : u32) : bool @opaque
+= let u : usize = get subst (off + t) in
+  u = 0 ||
+  (tb + u - 1 < te && get l.sort (kb + t) = get l.sort (tb + u - 1) && means class l.top (kb + t) <> 23 &&
+   (means class l.top (kb + t) = 22 || alike_made l subst off (kb + t) (tb + u - 1)))
+
+let spec all_replaced (class : [u8]) (l : logic) (subst : [u32]) (off : u32) (k : usize) (tb : u32) (te : u32) : bool @opaque
+= forall (s in 0 .. 0xffff_ffff). start l.tend k + s < get l.tend k ==> replaced class l subst off (start l.tend k) tb te s
+
+let spec here (class : [u8]) (l : logic) (w : work) (tb : u32) (xb : u32) (p : u32) (q : u32) (y : u32) (z : u32) : bool @opaque
+= p <> 0 && within class l tb (p - 1) z 64 || q <> 0 && within class l tb (q - 1) z 64 ||
+  flag w.shut (tb + z) <> 0 && known class l tb xb z y
+
+let rec spec owed (class : [u8]) (l : logic) (w : work) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (p : u32) (q : u32) (y : u32) (r : u32) (n : u32) : bool @opaque
+  decreases n
+= right class l subst off kb tb r ||
+  get subst (off + r) <> 0 && here class l w tb xb p q y (get subst (off + r) - 1) ||
+  n <> 0 && means class l.top (kb + r) = 18 && takes l (kb + r) 2 &&
+  owed class l w subst off kb tb xb p q y (arg_of l (kb + r) 0) (n - 1) &&
+  owed class l w subst off kb tb xb p q y (arg_of l (kb + r) 1) (n - 1)
+
+let spec all_owed (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (k : usize) (tb : u32) (xb : u32) (p : u32) (q : u32) (y : u32) : bool @opaque
+= forall (r in start l.xend k .. get l.xend k).
+    means c.class l.axiom r <> 15 || owed c.class l w subst off (start l.tend k) tb xb p q y (get l.term r) 8
+
+let spec told (c : core) (l : logic) (w : work) (m : table) (tb : u32) (te : u32) (xb : u32) (p : u32) (q : u32) (y : u32) (t : u32) : bool @opaque
+= let k : usize = get m.rule (tb + t) in
+  let e : usize = get m.clause (tb + t) in
+  let off = get m.off (tb + t) in
+  if k = 0 then false
+  else
+    k <= len c.fname && get c.how (k - 1) = 8 && start l.xend (k - 1) <= e && e < get l.xend (k - 1) &&
+    get m.subst (off + get l.term e) = int t + 1 &&
+    all_replaced c.class l m.subst off (k - 1) tb te &&
+    (means c.class l.axiom e = 24 || means c.class l.axiom e = 16 && all_owed c l w m.subst off (k - 1) tb xb p q y)
+
+let spec given (class : [u8]) (l : logic) (tb : u32) (p : u32) (q : u32) (t : u32) : bool @opaque
+= means class l.top (tb + t) = 21 ||
+  means class l.top (tb + t) = 27 && takes l (tb + t) 2 && arg_of l (tb + t) 0 = arg_of l (tb + t) 1 ||
+  p <> 0 && within class l tb (p - 1) t 64 || q <> 0 && within class l tb (q - 1) t 64
+
+let rec spec sure (c : core) (l : logic) (w : work) (m : table) (tb : u32) (te : u32) (xb : u32) (p : u32) (q : u32) (y : u32) (t : u32) (n : u32) : bool @opaque
+  decreases n
+= given c.class l tb p q t || told c l w m tb te xb p q y t ||
+  n <> 0 && takes l (tb + t) 2 &&
+  (means c.class l.top (tb + t) = 18 &&
+   sure c l w m tb te xb p q y (arg_of l (tb + t) 0) (n - 1) && sure c l w m tb te xb p q y (arg_of l (tb + t) 1) (n - 1) ||
+   means c.class l.top (tb + t) = 20 && arg_of l (tb + t) 0 < 0xffff_ffff &&
+   sure c l w m tb te xb (arg_of l (tb + t) 0 + 1) p y (arg_of l (tb + t) 1) (n - 1) ||
+   means c.class l.top (tb + t) = 45 && sure c l w m tb te xb 0 0 y (arg_of l (tb + t) 1) (n - 1))
+
+let spec nested (c : core) (l : logic) (w : work) (m : table) (x : usize) : bool @opaque
+= exists (f in 0 .. len c.fname). start l.xend f <= x && x < get l.xend f && kept c l w f &&
+    sure c l w m (start l.tend f) (get l.tend f) (start l.xend f) 0 0 (get l.before x) (get l.term x) 64
+
+let is_replaced (class : [u8]) (l : logic) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (te : u32) (t : u32) : bool
+  ensures result ==> replaced class l subst off kb tb te t
+with replaced
+= let at : usize = off in
+  let u = row subst (at + t) in
+  if u = 0 then true
+  else (
+    let base : usize = kb in
+    let base' : usize = tb in
+    let a = base + t in
+    let b = base' + u - 1 in
+    let k = meaning class l.top a in
+    if b >= te || row l.sort a <> row l.sort b || k = 23 then false
+    else if k = 22 then true
+    else is_alike_made l subst off a b)
+
+let is_here (class : [u8]) (l : logic) (w : work) (tb : u32) (xb : u32) (p : u32) (q : u32) (y : u32) (z : u32) : bool
+  ensures result ==> here class l w tb xb p q y z
+with here
+= let base : usize = tb in
+  if p <> 0 && is_within class l tb (p - 1) z 64 then true
+  else if q <> 0 && is_within class l tb (q - 1) z 64 then true
+  else mark w.shut (base + z) <> 0 && is_known class l tb xb z y
+
+let rec is_owed (class : [u8]) (l : logic) (w : work) (subst : [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (p : u32) (q : u32) (y : u32) (r : u32) (n : u32) : bool
+  ensures result ==> owed class l w subst off kb tb xb p q y r n
+  decreases n
+with owed
+= let at : usize = off in
+  let base : usize = kb in
+  let z = row subst (at + r) in
+  if is_right class l subst off kb tb r then true
+  else if z <> 0 && is_here class l w tb xb p q y (z - 1) then true
+  else if n = 0 || meaning class l.top (base + r) <> 18 || is_takes l (base + r) 2 = false then false
+  else
+    is_owed class l w subst off kb tb xb p q y (nth_arg l (base + r) 0) (n - 1) &&
+    is_owed class l w subst off kb tb xb p q y (nth_arg l (base + r) 1) (n - 1)
+
+let are_owed (c : core) (l : logic) (w : work) (subst : [u32]) (off : u32) (k : usize) (tb : u32) (xb : u32) (p : u32) (q : u32) (y : u32) : bool
+  ensures result ==> all_owed c l w subst off k tb xb p q y
+with all_owed
+= let kb = from_row l.tend k in
+  let ok : mutable bool = true in
+  for r in from_row l.xend k .. row l.xend k
+    invariant ok ==> (forall (s in start l.xend k .. r).
+      means c.class l.axiom s <> 15 || owed c.class l w subst off kb tb xb p q y (get l.term s) 8)
+  do ok <- ok && (meaning c.class l.axiom r <> 15 || is_owed c.class l w subst off kb tb xb p q y (row l.term r) 8) done;
+  ok
+
+let are_replaced (class : [u8]) (l : logic) (subst : [u32]) (off : u32) (k : usize) (tb : u32) (te : u32) : bool
+  ensures result ==> all_replaced class l subst off k tb te
+with all_replaced
+= let kb = from_row l.tend k in
+  let hi = row l.tend k in
+  if hi <= kb then true
+  else (
+    let ok : mutable bool = true in
+    for t in 0 .. hi - kb
+      invariant ok ==> (forall (s in 0 .. t). replaced class l subst off kb tb te s)
+    do ok <- ok && is_replaced class l subst off kb tb te t done;
+    ok)
+
+let is_told (c : core) (l : logic) (w : work) (m : table) (tb : u32) (te : u32) (xb : u32) (p : u32) (q : u32) (y : u32) (t : u32) : bool
+  ensures result ==> told c l w m tb te xb p q y t
+with told
+= let base : usize = tb in
+  let k : usize = row m.rule (base + t) in
+  let e : usize = row m.clause (base + t) in
+  let off = row m.off (base + t) in
+  let at : usize = off in
+  let t' : u64 = t in
+  if k = 0 || k > len c.fname then false
+  else if row c.how (k - 1) <> 8 || from_row l.xend (k - 1) > e || e >= row l.xend (k - 1) then false
+  else if row m.subst (at + row l.term e) <> t' + 1 || are_replaced c.class l m.subst off (k - 1) tb te = false then false
+  else (
+    let what = meaning c.class l.axiom e in
+    if what = 24 then true else what = 16 && are_owed c l w m.subst off (k - 1) tb xb p q y)
+
+let is_given (class : [u8]) (l : logic) (tb : u32) (p : u32) (q : u32) (t : u32) : bool
+  ensures result ==> given class l tb p q t
+with given
+= let base : usize = tb in
+  let a = base + t in
+  let k = meaning class l.top a in
+  if k = 21 then true
+  else if k = 27 && is_takes l a 2 && nth_arg l a 0 = nth_arg l a 1 then true
+  else if p <> 0 && is_within class l tb (p - 1) t 64 then true
+  else q <> 0 && is_within class l tb (q - 1) t 64
+
+let rec is_sure (c : core) (l : logic) (w : work) (m : table) (tb : u32) (te : u32) (xb : u32) (p : u32) (q : u32) (y : u32) (t : u32) (n : u32) : bool
+  ensures result ==> sure c l w m tb te xb p q y t n
+  decreases n
+with sure
+= let base : usize = tb in
+  let a = base + t in
+  let k = meaning c.class l.top a in
+  if is_given c.class l tb p q t then true
+  else if is_told c l w m tb te xb p q y t then true
+  else if n = 0 || is_takes l a 2 = false then false
+  else (
+    let g = nth_arg l a 0 in
+    let h = nth_arg l a 1 in
+    if k = 18 then is_sure c l w m tb te xb p q y g (n - 1) && is_sure c l w m tb te xb p q y h (n - 1)
+    else if k = 20 && g < max u32 then is_sure c l w m tb te xb (g + 1) p y h (n - 1)
+    else if k = 45 then is_sure c l w m tb te xb 0 0 y h (n - 1)
+    else false)
+
+let lemma nests (c : core) (l : logic) (w : work) (m : table) (f : usize) (x : usize) : unit
+  requires f < len c.fname && start l.xend f <= x && x < get l.xend f && kept c l w f
+  requires sure c l w m (start l.tend f) (get l.tend f) (start l.xend f) 0 0 (get l.before x) (get l.term x) 64
+  ensures nested c l w m x
+with nested
+= ()
+
+let check (c : core) (l : logic) (w : work) (m : table) (good : inout mutable [u8]) : unit
+= for f in 0 .. len c.fname
+    invariant len good = len l.before
+    invariant forall (x in 0 .. len good). good.[x] <> 0 ==> old good.[x] <> 0 || nested c l w m x
+  do
+    if row c.how f < 7 && fn_ok c l w f then (
+      let tb = from_row l.tend f in
+      let te = row l.tend f in
+      let xb = from_row l.xend f in
+      for x in from_row l.xend f .. row l.xend f
+        invariant len good = len l.before
+        invariant forall (y in 0 .. len good). good.[y] <> 0 ==> old good.[y] <> 0 || nested c l w m y
+      do
+        if x < len good && good.[x] = 0 && is_sure c l w m tb te xb 0 0 (row l.before x) (row l.term x) 64
+        then (nests c l w m f x; good.[x] <- 1) else ()
+      done)
+    else ()
+  done
+
+(* Looks for what stands for the `requires` e, or for each that it joins, but
+   for one that is right in itself. *)
+let rec find_owed (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (kb : u32) (tb : u32) (xb : u32) (p : u32) (q : u32) (last : u32) (e : u32) (n : u32) : bool
+  ensures len subst = old (len subst) && len new = old (len new)
+  decreases n
+= let base : usize = kb in
+  let at : usize = off in
+  if is_right c.class l subst off kb tb e then true
+  else if row subst (at + e) <> 0 then true
+  else if p <> 0 && part_as c l subst new off kb tb e (p - 1) 64 then true
+  else if q <> 0 && part_as c l subst new off kb tb e (q - 1) 64 then true
+  else if part_of_fact c l subst new off kb tb xb e last then true
+  else if n = 0 || meaning c.class l.top (base + e) <> 18 || is_takes l (base + e) 2 = false then false
+  else if find_owed c l subst new off kb tb xb p q last (nth_arg l (base + e) 0) (n - 1) then
+    find_owed c l subst new off kb tb xb p q last (nth_arg l (base + e) 1) (n - 1)
+  else false
+
+(* Reads the term u as a clause of row k: which one, or none with nothing left
+   in `subst`. *)
+let read_as (c : core) (l : logic) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (k : usize) (tb : u32) (xb : u32) (p : u32) (q : u32) (last : u32) (u : u32) : usize
+  ensures len subst = old (len subst) && len new = old (len new)
+= let kb = from_row l.tend k in
+  let lo : usize = from_row l.xend k in
+  let hi : usize = row l.xend k in
+  let got : mutable usize = 0xffff_ffff in
+  for e in lo .. hi
+    invariant len subst = old (len subst) && len new = old (len new)
+  do
+    let what = meaning c.class l.axiom e in
+    if got <> 0xffff_ffff || (what <> 16 && what <> 24) then ()
+    else if unify c l false [] subst new off kb tb (row l.term e) u then (
+      let ok : mutable bool = true in
+      (if what = 24 then ()
+       else
+         for r in lo .. hi
+           invariant len subst = old (len subst) && len new = old (len new)
+         do
+           if ok && meaning c.class l.axiom r = 15 then
+             ok <- find_owed c l subst new off kb tb xb p q last (row l.term r) 8
+           else ()
+         done);
+      if ok then got <- e
+      else (
+        let at : usize = off in
+        let n = row l.tend k in
+        for t in 0 .. (if n > kb then n - kb else 0)
+          invariant len subst = old (len subst)
+        do put subst (at + t) 0 done))
+    else ()
+  done;
+  got
+
+(* Looks for a row for the term t, and where there is none for each of the
+   terms that `sure` reads it by. *)
+let rec visit (c : core) (l : logic) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (at : [u32]) (new : inout mutable [u32]) (used : inout mutable usize) (tb : u32) (xb : u32) (p : u32) (q : u32) (last : u32) (t : u32) (n : u32) : unit
+  requires len subst <= 0xffff_ffff && used <= len subst
+  ensures len rule = old (len rule) && len clause = old (len clause) && len off = old (len off) && len subst = old (len subst)
+  ensures len new = old (len new) && used <= len subst
+  decreases n
+= let base : usize = tb in
+  let a = base + t in
+  (if row rule a <> 0 || meaning c.class l.top a = 21 then ()
+   else (
+     let s : usize = called c l tb t 6 in
+     let k : mutable usize = (if s = 0 then 0 else row at (s - 1)) in
+     let why = row c.why (k -| 1) in
+     let going : mutable bool = k <> 0 in
+     while going && k <= len c.fname && k < 0xffff_ffff
+       invariant going ==> k > 0
+       invariant len rule = old (len rule) && len clause = old (len clause) && len off = old (len off) && len subst = old (len subst)
+       invariant len new = old (len new) && used <= len subst
+       decreases 0xffff_ffff - k + (if going then 1 else 0)
+     do
+       let lo : usize = from_row l.tend (k - 1) in
+       let hi : usize = row l.tend (k - 1) in
+       if row c.why (k - 1) <> why || hi < lo || hi - lo > len subst - used then going <- false
+       else (
+         let e = (if row c.how (k - 1) = 8 then read_as c l subst new used (k - 1) tb xb p q last t else 0xffff_ffff) in
+         if e >= 0xffff_ffff then k <- k + 1
+         else (
+           put rule a k;
+           put clause a e;
+           put off a used;
+           used <- used + (hi - lo);
+           going <- false))
+     done));
+  if row rule a <> 0 || n = 0 || is_takes l a 2 = false then ()
+  else (
+    let k' = meaning c.class l.top a in
+    let g = nth_arg l a 0 in
+    let h = nth_arg l a 1 in
+    if k' = 18 then (
+      visit c l rule clause off subst at new used tb xb p q last g (n - 1);
+      visit c l rule clause off subst at new used tb xb p q last h (n - 1))
+    else if k' = 20 && g < max u32 then visit c l rule clause off subst at new used tb xb (g + 1) p last h (n - 1)
+    else if k' = 45 then visit c l rule clause off subst at new used tb xb 0 0 last h (n - 1)
+    else ())
+
+let find (c : core) (l : logic) (good : [u8]) (rule : inout mutable [u32]) (clause : inout mutable [u32]) (off : inout mutable [u32]) (subst : inout mutable [u32]) (at : inout mutable [u32]) (new : inout mutable [u32]) : unit
+= rows_of c l at;
+  let used : mutable usize = 0 in
+  for f in 0 .. len c.fname
+    invariant len rule = old (len rule) && len clause = old (len clause) && len off = old (len off) && len subst = old (len subst)
+    invariant len at = old (len at) && len new = old (len new) && used <= len subst
+  do
+    if row c.how f >= 7 then ()
+    else (
+      let tb = from_row l.tend f in
+      let xb = from_row l.xend f in
+      for x in from_row l.xend f .. row l.xend f
+        invariant len rule = old (len rule) && len clause = old (len clause) && len off = old (len off) && len subst = old (len subst)
+        invariant len new = old (len new) && used <= len subst
+      do
+        if mark good x <> 0 then ()
+        else visit c l rule clause off subst at new used tb xb 0 0 (row l.before x) (row l.term x) 64
+      done)
+  done
