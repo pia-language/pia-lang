@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Prints the outline of a source file: its definitions with line numbers.
 
-    python3 tools/codemap/outline.py src/irgen/IRGen.cpp
-    python3 tools/codemap/outline.py --min-lines 1 --grep coerce src/irgen/IRGen.cpp
+    python3 tools/codemap/outline.py src/irgen/Gen.cpp
+    python3 tools/codemap/outline.py --min-lines 1 --grep coerce src/irgen/Gen.cpp
 
 An agent (or a person) reads the outline instead of the file, then opens only
-the lines it needs, e.g. `sed -n 753,1175p src/irgen/IRGen.cpp`. CODEMAP.md
+the lines it needs, e.g. `sed -n 753,1175p src/irgen/Gen.cpp`. CODEMAP.md
 says which files are big enough to want it.
 
 C++ (.cpp, .h): functions and methods with their line ranges, and the first

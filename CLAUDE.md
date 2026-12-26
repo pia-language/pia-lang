@@ -2,10 +2,10 @@
 
 Pia is a language whose programs are proved before they compile: a C++ compiler on MLIR and Z3, built with Bazel.
 
-**Navigate by the map, not by reading code.** [CODEMAP.md](CODEMAP.md) has the pipeline, the build and test commands, the tests and the docs, and points at one map per area: [src/CODEMAP.md](src/CODEMAP.md) for the compiler, [lib/CODEMAP.md](lib/CODEMAP.md) for the standard library, [tools/CODEMAP.md](tools/CODEMAP.md) for the tools. Read only your area's map. `src/CLAUDE.md` and `lib/CLAUDE.md` hold the rules for working in those trees; Claude Code loads each one when you first read a file under it. Before opening any file over about 1,500 lines (`IRGen.cpp`, `Verifier.cpp`, `BtreePools.pia`, `HashMap.pia`), outline it and read only the lines you need:
+**Navigate by the map, not by reading code.** [CODEMAP.md](CODEMAP.md) has the pipeline, the build and test commands, the tests and the docs, and points at one map per area: [src/CODEMAP.md](src/CODEMAP.md) for the compiler, [lib/CODEMAP.md](lib/CODEMAP.md) for the standard library, [tools/CODEMAP.md](tools/CODEMAP.md) for the tools. Read only your area's map. `src/CLAUDE.md` and `lib/CLAUDE.md` hold the rules for working in those trees; Claude Code loads each one when you first read a file under it. Before opening any file over about 1,500 lines (`Verifier.cpp`, `Session.cpp`, `BtreePools.pia`, `HashMap.pia`), outline it and read only the lines you need:
 
 ```sh
-python3 tools/codemap/outline.py --grep <word> src/irgen/IRGen.cpp
+python3 tools/codemap/outline.py --grep <word> src/irgen/Calls.cpp
 ```
 
 **The fast loop.** Most work needs neither a Bazel build nor the iMac:

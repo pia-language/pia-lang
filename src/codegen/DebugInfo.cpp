@@ -78,7 +78,7 @@ mlir::LLVM::DIFileAttr diFile(mlir::MLIRContext *ctx, llvm::StringRef path) {
   return mlir::LLVM::DIFileAttr::get(ctx, path, cwd);
 }
 
-// A local IRGen named (`debugName` in IRGen.cpp) that a value holds, or
+// A local IRGen named (`debugName` in Gen.cpp) that a value holds, or
 // holds part of: `q` is the local, and `q.x` its field `x`, which
 // ScalarizeRecords keeps once it drops the record. Beside the name is the
 // whole local's Pia type, the type's text and, for a type holding variants,
@@ -790,7 +790,7 @@ mlir::Value lowered(mlir::Value v) {
 }
 
 // What an assignment gives a local in optimised code, from the function's
-// location (`debugSet` in IRGen.cpp).
+// location (`debugSet` in Gen.cpp).
 struct Set {
   Local local;
   mlir::FileLineColLoc from, to; // `to` is null for the function's end
@@ -1055,7 +1055,7 @@ void addVariables(
     llvm::MapVector<std::tuple<size_t, size_t, const void *>, mlir::Operation *>
         last;
     for (mlir::Operation &op : block) {
-      // What a local holds from here on (`debugPlace` in IRGen.cpp): a
+      // What a local holds from here on (`debugPlace` in Gen.cpp): a
       // scalar or a buffer, or a record's, in the order of the pieces.
       if (auto here = mlir::dyn_cast<pia::DebugLocalOp>(op)) {
         for (const Local &local : localsOf(op.getLoc())) {

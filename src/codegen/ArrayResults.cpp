@@ -126,7 +126,7 @@ void findSources(const CarryingLoop &loop, Value v, llvm::DenseSet<Value> &seen,
 }
 
 // Whether a value at `l` is a local, which `-g` says with its name and type
-// (`debugName` in src/irgen/IRGen.cpp).
+// (`debugName` in src/irgen/Gen.cpp).
 bool isLocal(mlir::Location l) {
   bool found = false;
   l->walk([&](mlir::Location at) {
