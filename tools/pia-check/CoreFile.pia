@@ -140,7 +140,8 @@ with same
 
 (* Writes `class_of`, the number of the row whose text a name is or 0 for
    none, and `classify`, which computes it. A constant that piac numbered is
-   22 and a bound variable 23, whatever the number. The parameter is spliced in, as
+   22, a bound variable 23, and a specification function 25, whatever the
+   number or name. The parameter is spliced in, as
    a name in a quote is renamed and the interface states this one. *)
 let meta classes (rows : list) : list =
   let x = "name" in
@@ -149,7 +150,7 @@ let meta classes (rows : list) : list =
     let n = length bs in
     `( if len $x >= $n && (let $!t : [u8; $n] = [ $bs ] in $test $x.[0 .. $n] $!t) then $k else $rest ) in
   let numbered = let (test) =>
-    prefixed test "const pia_" 22 (prefixed test "bound " 23 `( 0 )) in
+    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const spec." 25 `( 0 ))) in
   let chain = let (test) => fold (let (rest) (row) =>
     let bs = bytes (nth row 1) in
     let n = length bs in
@@ -188,7 +189,8 @@ classes [
   [ 18; "smt.and" ];
   [ 19; "smt.not" ];
   [ 20; "smt.implies" ];
-  [ 21; "smt.constant value=true" ] ]
+  [ 21; "smt.constant value=true" ];
+  [ 24; "always" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in
@@ -246,7 +248,7 @@ let spec rows (n : counts) : usize =
 let spec size (n : counts) : usize = rows n + n.names
 
 let start (b : [u8]) : result counts unit
-= let magic : [u8; 8] = [0x50; 0x49; 0x41; 0x43; 0x4F; 0x52; 0; 4] in
+= let magic : [u8; 8] = [0x50; 0x49; 0x41; 0x43; 0x4F; 0x52; 0; 5] in
   if len b < 36 then Err
   else if equal b.[0 .. 8] magic = false then Err
   else (

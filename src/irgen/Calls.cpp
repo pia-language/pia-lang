@@ -1711,7 +1711,7 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
                       cat("it cannot be passed to '", sig.name, "', whose '",
                           param.name, "' is not '@keeps'")))
       return std::nullopt;
-    operands.push_back(c->value);
+    operands.push_back(argument(*c, *args[i]));
   }
   Lenders lenders;
   // A result that mentions a region borrows what the arguments for that
@@ -2031,8 +2031,10 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
       if (p.spec || !p.type || !mlir::isa<ArrayType, SliceType>(p.type) ||
           !mayWriteThrough(p))
         continue;
+      // What a state's own slices view is written too, not only the state.
       if (BindingPtr rb = rootOf(*args[i]))
-        forgetCallLoans(loc(n), rb, elementType(p.type), operands[i], rebound);
+        forgetCallLoans(loc(n), rb, rb->state ? Type() : elementType(p.type),
+                        operands[i], rebound);
     }
     for (size_t k = 0; k < through.size() && k < rebind.size(); ++k)
       if (rebind[k].b && rebind[k].path.empty() && sig.params[through[k]].keeps)

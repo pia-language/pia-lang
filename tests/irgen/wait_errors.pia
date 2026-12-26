@@ -1,0 +1,57 @@
+(* Where `wait` cannot be, and what must be waited on (#77).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+module Waits : I, ForC
+
+interface I = sig
+  (* CHECK-DAG: :[[@LINE+2]]:3: error: 'quiet' may suspend, which each caller must know; say '@suspends' after its type
+  *)
+  let quiet : (n : u32) -> u32
+  (* CHECK-DAG: :[[@LINE+2]]:3: error: 'never' is listed '@suspends', and its definition never waits
+  *)
+  let never : (n : u32) -> u32 @suspends
+end
+
+let g (n : u32) : u32 @suspends = n
+let quiet (n : u32) : u32 = wait (g n)
+let never (n : u32) : u32 = n
+
+(* CHECK-DAG: :[[@LINE+2]]:31: error: 'g' may suspend, so naming it runs nothing; write 'wait (g ...)' to run it and go on once it ends
+*)
+let dropped (n : u32) : u32 = g n
+
+let twice (f : u32 -> u32) : u32 = f 1
+(* CHECK-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: 'g' may suspend
+*)
+let passed () : u32 = twice g
+
+(* CHECK-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: 'wait' in a lambda, which cannot suspend; wait in the body of the function itself
+*)
+let inner () : u32 = twice (let (x : u32) => wait (g x))
+
+let tiles (xs : out mutable [u32; 4]) : unit =
+  spread i in 0 .. 4 do
+    (* CHECK-DAG: :[[@LINE+2]]:{{[0-9]+}}: error: 'wait' in a 'spread', which cannot suspend
+    *)
+    xs.[i] <- wait (g 1)
+  done
+
+(* CHECK-DAG: :[[@LINE+3]]:{{[0-9]+}}: error: 'down' waits on itself, so its frame would have no fixed size; spawn the inner call as a task
+*)
+let down (n : u32) : u32 @suspends decreases n
+= if n = 0 then 0 else wait (down (n - 1))
+
+(* CHECK-DAG: :[[@LINE+2]]:1: error: 'read' is C code, which cannot stop in the middle; the one foreign function that suspends is 'extern "pia_task_pause"'
+*)
+let read () : i32 @suspends ensures true = extern "getchar"
+
+(* CHECK-DAG: :[[@LINE+3]]:3: error: 'from_c' may suspend, so C cannot call it; export a function that runs it
+*)
+interface ForC @abi(c) = sig
+  let from_c : (n : u32) -> u32 @suspends
+end
+let from_c (n : u32) : u32 = wait (g n)
+
+(* CHECK-DAG: :[[@LINE+2]]:1: error: 'main' waits, and nothing would resume it once it stops; give the task to a function that runs it, as in 'run (g a)'
+*)
+let main () : i32 = let n = wait (g 1) in 0

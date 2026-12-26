@@ -296,6 +296,14 @@ R Gen::fail(const Node &n, std::string message) {
   return std::nullopt;
 }
 
+// `v` as an argument: `()`, which has no value, is one that
+// ScalarizeRecords drops from the call (#1831).
+Value Gen::argument(const TV &v, const Node &n) {
+  if (v.value || !isUnit(v.type))
+    return v.value;
+  return create<ErasedOp>(loc(n), unitType());
+}
+
 void Gen::setStaticSpans(mlir::func::FuncOp fn, const std::string &name) {
   auto spans = staticSpans_.find(name);
   if (spans == staticSpans_.end())
@@ -992,15 +1000,17 @@ mlir::DictionaryAttr Gen::debugMeta(Type t) {
   return b_.getDictionaryAttr(meta);
 }
 
-// At a `yield` (#77): the value each local in scope holds. A value's own
-// name does not say, since `let old = n in n <- n + 1` leaves it both.
+// At a `yield` or a `wait` (#77): the value each local in scope holds. A
+// value's own name does not say, since `let old = n in n <- n + 1` leaves it
+// both.
 void Gen::debugYield(const Node &n) {
   if (!options_.debugNames || contract_ || ghost_)
     return;
   for (const auto &scope : scopes_)
     for (const auto &[name, x] : scope) {
       if (!x || x->isParam || x->spec || !x->value || !x->type ||
-          moved_.count(x) || holdsBuffer(x->type))
+          moved_.count(x) ||
+          (holdsBuffer(x->type) && !mlir::isa<ArrayType>(x->type)))
         continue;
       std::string shown = debugShown(name);
       if (shown.empty())
@@ -1595,6 +1605,7 @@ bool Gen::bindState(const Node &item, const sema::StateDecl &decl, bool fresh) {
   b->entry = op.getResult();
   b->state = true;
   b->lenders.push_back(regionBinding("program"));
+  lendState(b);
   if (!assumeStateHeld(item, op.getResult(), t, !fresh))
     return false;
   if (decl.entryInvariant && !fresh) {
@@ -2197,6 +2208,7 @@ bool Gen::shareStatics(const Node &n, const sema::FuncSig &sig, bool after) {
       continue;
     auto arr = mlir::dyn_cast<ArrayType>(b->type);
     if (after) {
+      forgetBorrowers(l, b, Type());
       auto h = create<contract::HavocOthersOp>(l, b->value, b->value, Value(),
                                                Value(), Value(), Value());
       h->setAttr("pia.lent", b_.getUnitAttr());
@@ -2268,6 +2280,7 @@ bool Gen::bindInstances(const Node &item,
     b->entry = op.getResult();
     b->state = true;
     b->lenders.push_back(regionBinding("program"));
+    lendState(b);
     if (!assumeStateHeld(item, op.getResult(), t, true))
       return false;
     if (f->invariant) {

@@ -28,6 +28,7 @@ struct RunOptions {
   std::string harnessPath;        // --harness=FILE
   std::string objectPath;         // --test-object=FILE
   std::vector<std::string> links; // --test-link=FILE...
+  std::string evidencePath;       // --evidence=FILE, written by a run
   std::string badFlag;            // what is wrong with a flag's value
 };
 

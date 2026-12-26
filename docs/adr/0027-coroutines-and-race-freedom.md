@@ -41,4 +41,12 @@ Dean was asked where a stackless generator's frame lives (#77), and chose "a pla
 - **Walks reason about a place along a run.** A theory made for each generator has a sort of runs, with a length and a value at each position. A frame is a place along one run, and a step moves the place by one, so no goal about a step needs a quantifier. The splitting is trusted, as the outlining of a `spread`'s body is.
 - **Modules.** A generator is exported with its body, since an importer must know the frame's size. Its interface carries `@impure` on functions that may reach C ([ADR 0069](0069-pure-and-impure-functions.md)), so that a generator which calls one is refused in the importer too.
 
-`wait` and `@suspends` functions, whose frames outlive the call that made them, are still to be built.
+**`wait` and `@suspends` functions, as built** (#77, Dean, 2026-12-25). They are split the same way:
+
+- **To the proof, `wait (g a)` is a call of `g`.** The caller goes on only once `g` has ended, and nobody else can reach what either owns or borrows meanwhile, so each function is proved on its own, against its contract, as if nothing suspended.
+- **One flat frame.** After the proof, each waited function is inlined into the one that waits on it, and the whole is split at its stops, so a chain of waits is one state machine, and resuming it is one jump, however deep it stopped. A function that waits on itself has no frame of fixed size, and is an error; so is a `wait` in a lambda, a `spread` or a contract.
+- **A task is a plain value.** `g a` given to a function that runs tasks is the frame, which has run nothing yet. It is `@linear`: it runs to its end, once. Nothing allocates; `spawn` will put a frame in a block when `Pia.Task` lands.
+- **`wait` and `yield` are not reserved.** `wait` means this only on a call of a function that suspends, so a program may have a function of that name, as `Pia.Sys.Process` does.
+- **`@suspends` is inferred in a module and written in its interface.** The body goes in the interface, as a generator's does, since an importer lays out the frame; the proof stays with its module.
+- **One leaf.** A task stops only where it waits on the foreign function `pia_task_pause`, which is never called: the split makes it the stop. Other C code cannot suspend.
+- **Not built yet:** generic functions that wait, and slices and `inout` parameters kept across a stop.

@@ -10,6 +10,7 @@
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "support/Cat.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/RuntimeLibcallInfo.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
@@ -23,6 +24,7 @@
 #include "llvm/CodeGen/TargetRegisterInfo.h"
 #include "llvm/CodeGen/TargetSubtargetInfo.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InlineAsm.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/InstrTypes.h"
 #include "llvm/IR/LegacyPassManager.h"
@@ -41,6 +43,7 @@ constexpr llvm::StringLiteral kFrameWhere = "pia-stack-frame-where";
 constexpr llvm::StringLiteral kProved = "pia-stack-proved";
 constexpr llvm::StringLiteral kArgs = "pia-stack-args";
 constexpr llvm::StringLiteral kExtern = "pia-stack-extern";
+constexpr llvm::StringLiteral kApart = "pia-stack-apart";
 // On a proxy, and then on the indirect call it makes: what the reference's
 // type, or the box's concept, says that call uses, or -1 for a bound that
 // only the verifier evaluates.
@@ -532,12 +535,15 @@ std::vector<StackMark> takeStackMarks(mlir::ModuleOp module) {
       m.attrs.emplace_back(kThrough.str(), std::to_string(n.getInt()));
     if (f->hasAttr("pia.stack_bound"))
       m.attrs.emplace_back(kArgs.str(), "");
+    if (f->hasAttr("pia.stack_apart"))
+      m.attrs.emplace_back(kApart.str(), "");
     if (auto w = f->getAttrOfType<mlir::LocationAttr>("pia.stack_where"))
       m.attrs.emplace_back(kWhere.str(), place(w));
     for (llvm::StringRef a :
          {"pia.stack_source", "pia.stack_limit", "pia.stack_extern",
           "pia.stack_through", "pia.stack_bound", "pia.stack_where",
-          "pia.stack_proved", "pia.stack_frame", "pia.stack_frame_where"})
+          "pia.stack_proved", "pia.stack_frame", "pia.stack_frame_where",
+          "pia.stack_apart"})
       f->removeAttr(a);
     if (!m.attrs.empty())
       marks.push_back(std::move(m));
@@ -693,6 +699,259 @@ bool emitWithDebugInfo(llvm::Module &m, llvm::TargetMachine &tm,
                        llvm::raw_pwrite_stream &os, bool assembly,
                        std::string &error) {
   return emit(m, tm, os, assembly, nullptr, error);
+}
+
+// --- foreign calls on the thread's own stack ------------------------------
+
+// 0 while the thread runs on its own stack. On a coroutine's, the address of
+// the context (Pia.Coro.Switch) that code on the thread's stack was left in,
+// whose first word is its stack pointer.
+static constexpr llvm::StringLiteral kThreadStack = "__pia_thread_stack";
+static constexpr llvm::StringLiteral kEnter = "__pia_enter_stack";
+static constexpr llvm::StringLiteral kLeave = "__pia_leave_stack";
+static constexpr llvm::StringLiteral kOnThread = "__pia_call_on_thread";
+static constexpr llvm::StringLiteral kCrossOver = "__pia_cross_over";
+
+// One word for the whole program, whichever objects read it. ELF code reads
+// it with no call, and Apple's through a routine that allocates the word on a
+// thread's first use of it. `enter` is that first use, on the thread's stack.
+static llvm::GlobalVariable *threadStack(llvm::Module &m) {
+  if (llvm::GlobalVariable *g = m.getNamedGlobal(kThreadStack))
+    return g;
+  llvm::Type *word = llvm::Type::getInt64Ty(m.getContext());
+  auto *g = new llvm::GlobalVariable(
+      m, word, /*isConstant=*/false, llvm::GlobalValue::LinkOnceODRLinkage,
+      llvm::ConstantInt::get(word, 0), kThreadStack, nullptr,
+      llvm::GlobalValue::InitialExecTLSModel);
+  if (m.getTargetTriple().supportsCOMDAT())
+    g->setComdat(m.getOrInsertComdat(kThreadStack));
+  return g;
+}
+
+// Gives `f` its body's first block. Each routine that reads the word is a
+// call, since code may go on to another thread at a switch, and the address
+// of a thread's word must not be kept across one.
+static llvm::BasicBlock *routine(llvm::Function &f) {
+  llvm::Module &m = *f.getParent();
+  f.setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
+  if (m.getTargetTriple().supportsCOMDAT())
+    f.setComdat(m.getOrInsertComdat(f.getName()));
+  f.removeFnAttr(kExtern);
+  f.addFnAttr(llvm::Attribute::NoInline);
+  f.addFnAttr(llvm::Attribute::NoUnwind);
+  f.setUWTableKind(llvm::UWTableKind::Async);
+  // What Apple's routine uses once the thread has the word is not in the
+  // object.
+  if (m.getTargetTriple().isOSDarwin())
+    f.addFnAttr(kProved, std::to_string(kForeignStack));
+  return llvm::BasicBlock::Create(m.getContext(), "entry", &f);
+}
+
+// `cross_over(code, args, sp)` calls `code(args)` on the stack `sp` is the
+// pointer of, below what a leaf may keep under it, or on this one for 0. The
+// frame pointer finds the way back, for the code and for a debugger.
+static llvm::Function *crossOver(llvm::Module &m) {
+  if (llvm::Function *f = m.getFunction(kCrossOver))
+    return f;
+  llvm::LLVMContext &ctx = m.getContext();
+  llvm::Type *ptr = llvm::PointerType::get(ctx, 0);
+  auto *type =
+      llvm::FunctionType::get(llvm::Type::getVoidTy(ctx),
+                              {ptr, ptr, llvm::Type::getInt64Ty(ctx)}, false);
+  auto *f = llvm::Function::Create(type, llvm::GlobalValue::InternalLinkage,
+                                   kCrossOver, m);
+  f->addFnAttr(llvm::Attribute::Naked);
+  f->addFnAttr(llvm::Attribute::NoInline);
+  f->addFnAttr(llvm::Attribute::NoUnwind);
+  f->setUWTableKind(llvm::UWTableKind::Async);
+  // The return address and the frame pointer.
+  f->addFnAttr(kProved, "16");
+  llvm::StringRef code =
+      m.getTargetTriple().isX86()
+          ? "pushq %rbp\n.cfi_def_cfa_offset 16\n.cfi_offset %rbp, -16\n"
+            "movq %rsp, %rbp\n.cfi_def_cfa_register %rbp\n"
+            "movq %rdi, %rax\nmovq %rsi, %rdi\ntestq %rdx, %rdx\nje 1f\n"
+            "leaq -128(%rdx), %rsp\nandq $$-16, %rsp\n1:\ncallq *%rax\n"
+            "movq %rbp, %rsp\npopq %rbp\n.cfi_def_cfa %rsp, 8\nretq"
+          : "stp x29, x30, [sp, #-16]!\n.cfi_def_cfa_offset 16\n"
+            ".cfi_offset w30, -8\n.cfi_offset w29, -16\n"
+            "mov x29, sp\n.cfi_def_cfa w29, 16\n"
+            "mov x9, x0\nmov x0, x1\ncbz x2, 1f\n"
+            "sub x2, x2, #128\nand x2, x2, #0xfffffffffffffff0\nmov sp, x2\n"
+            "1:\nblr x9\n"
+            "mov sp, x29\n.cfi_def_cfa wsp, 16\n"
+            "ldp x29, x30, [sp], #16\n.cfi_def_cfa_offset 0\n"
+            ".cfi_restore w30\n.cfi_restore w29\nret";
+  llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", f));
+  b.CreateCall(llvm::InlineAsm::get(
+      llvm::FunctionType::get(b.getVoidTy(), false), code, "",
+      /*hasSideEffects=*/true));
+  b.CreateUnreachable();
+  return f;
+}
+
+// `call_on_thread(code, args)` calls `code(args)` on the thread's own stack.
+// The word is 0 while it runs, so Pia code that C calls back is on the
+// thread's stack like any other.
+static llvm::Function *callOnThread(llvm::Module &m) {
+  if (llvm::Function *f = m.getFunction(kOnThread))
+    return f;
+  llvm::LLVMContext &ctx = m.getContext();
+  llvm::Type *ptr = llvm::PointerType::get(ctx, 0);
+  llvm::Function *cross = crossOver(m);
+  auto *f = llvm::Function::Create(
+      llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), {ptr, ptr}, false),
+      llvm::GlobalValue::ExternalLinkage, kOnThread, m);
+  llvm::GlobalVariable *g = threadStack(m);
+  llvm::BasicBlock *entry = routine(*f);
+  // Its code is the same in every object, but calls one that is not shared.
+  f->setComdat(nullptr);
+  f->setLinkage(llvm::GlobalValue::InternalLinkage);
+  if (!f->hasFnAttribute(kProved)) {
+    f->addFnAttr(kLimit, std::to_string(kForeignStack));
+    f->addFnAttr(kWhere, "piac");
+  }
+  auto *away = llvm::BasicBlock::Create(ctx, "away", f);
+  auto *go = llvm::BasicBlock::Create(ctx, "go", f);
+  auto *back = llvm::BasicBlock::Create(ctx, "back", f);
+  auto *done = llvm::BasicBlock::Create(ctx, "done", f);
+  llvm::IRBuilder<> b(entry);
+  llvm::Type *word = b.getInt64Ty();
+  llvm::Value *at = b.CreateLoad(word, b.CreateThreadLocalAddress(g));
+  llvm::Value *home = b.CreateICmpEQ(at, b.getInt64(0));
+  b.CreateCondBr(home, go, away);
+  b.SetInsertPoint(away);
+  llvm::Value *sp = b.CreateLoad(word, b.CreateIntToPtr(at, ptr));
+  b.CreateStore(b.getInt64(0), b.CreateThreadLocalAddress(g));
+  b.CreateBr(go);
+  b.SetInsertPoint(go);
+  llvm::PHINode *to = b.CreatePHI(word, 2);
+  to->addIncoming(b.getInt64(0), entry);
+  to->addIncoming(sp, away);
+  b.CreateCall(cross, {f->getArg(0), f->getArg(1), to});
+  b.CreateCondBr(home, done, back);
+  b.SetInsertPoint(back);
+  b.CreateStore(at, b.CreateThreadLocalAddress(g));
+  b.CreateBr(done);
+  b.SetInsertPoint(done);
+  b.CreateRetVoid();
+  return f;
+}
+
+// A C function whose stack nothing states, or a function of another module
+// that IRGen found cannot suspend the stack it is called from. Any other
+// Pia function is marked as the source's, and has a bound or is an error.
+static bool isForeign(const llvm::Function *f) {
+  return f && f->isDeclaration() && !f->isIntrinsic() &&
+         (f->hasFnAttribute(kApart) || !f->hasFnAttribute(kSource)) &&
+         !f->hasFnAttribute(kExtern) && !f->hasFnAttribute(kLimit) &&
+         !isSupport(f->getName());
+}
+
+// Has `call` go through `call_on_thread`: its arguments travel in a record in
+// the caller's frame, and a routine of its own makes the call as it was
+// written, whatever its convention, and puts the result there.
+static void crossTo(llvm::CallInst *call) {
+  llvm::Module &m = *call->getModule();
+  llvm::LLVMContext &ctx = m.getContext();
+  llvm::Type *ptr = llvm::PointerType::get(ctx, 0);
+  llvm::SmallVector<llvm::Type *> fields;
+  for (llvm::Value *a : call->args())
+    fields.push_back(a->getType());
+  bool returns = !call->getType()->isVoidTy();
+  if (returns)
+    fields.push_back(call->getType());
+  auto *record = llvm::StructType::get(ctx, fields);
+  auto *over = llvm::Function::Create(
+      llvm::FunctionType::get(llvm::Type::getVoidTy(ctx), {ptr}, false),
+      llvm::GlobalValue::InternalLinkage,
+      cat(call->getCalledFunction()->getName().str(), ".on_thread"), m);
+  over->addFnAttr(llvm::Attribute::NoInline);
+  over->setUWTableKind(llvm::UWTableKind::Async);
+  {
+    llvm::IRBuilder<> b(llvm::BasicBlock::Create(ctx, "entry", over));
+    llvm::SmallVector<llvm::Value *> args;
+    for (unsigned i = 0; i < call->arg_size(); ++i)
+      args.push_back(b.CreateLoad(
+          fields[i], b.CreateStructGEP(record, over->getArg(0), i)));
+    auto *inner = llvm::cast<llvm::CallInst>(call->clone());
+    for (auto [i, a] : llvm::enumerate(args))
+      inner->setArgOperand(i, a);
+    inner->setTailCallKind(llvm::CallInst::TCK_None);
+    inner->setDebugLoc({});
+    inner->dropUnknownNonDebugMetadata();
+    b.Insert(inner);
+    if (returns)
+      b.CreateStore(
+          inner, b.CreateStructGEP(record, over->getArg(0), call->arg_size()));
+    b.CreateRetVoid();
+  }
+  llvm::BasicBlock &first = call->getFunction()->getEntryBlock();
+  auto *held =
+      new llvm::AllocaInst(record, m.getDataLayout().getAllocaAddrSpace(),
+                           "foreign", first.getFirstInsertionPt());
+  llvm::IRBuilder<> b(call);
+  for (unsigned i = 0; i < call->arg_size(); ++i)
+    b.CreateStore(call->getArgOperand(i), b.CreateStructGEP(record, held, i));
+  b.CreateCall(callOnThread(m), {over, held});
+  if (returns) {
+    llvm::Value *r = b.CreateLoad(
+        call->getType(), b.CreateStructGEP(record, held, call->arg_size()));
+    r->takeName(call);
+    call->replaceAllUsesWith(r);
+  }
+  call->eraseFromParent();
+}
+
+void switchForeignCalls(llvm::Module &m) {
+  // The code a bound covers: what the functions with one, and those a word
+  // reads the depth of, call.
+  llvm::SmallVector<llvm::Function *> next;
+  llvm::SmallPtrSet<llvm::Function *, 16> covered;
+  auto cover = [&](llvm::Function *f) {
+    if (f && !f->isDeclaration() && covered.insert(f).second)
+      next.push_back(f);
+  };
+  for (llvm::Function &f : m)
+    if (f.hasFnAttribute(kLimit) || f.hasFnAttribute(kArgs) ||
+        f.hasFnAttribute(kProved))
+      cover(&f);
+  for (const llvm::GlobalVariable &g : m.globals())
+    if (const llvm::Function *f = depthOf(g))
+      cover(m.getFunction(f->getName()));
+  llvm::SmallVector<llvm::CallInst *> foreign;
+  while (!next.empty())
+    for (llvm::Instruction &i : llvm::instructions(next.pop_back_val()))
+      if (auto *call = llvm::dyn_cast<llvm::CallInst>(&i)) {
+        llvm::Function *callee = call->getCalledFunction();
+        if (isForeign(callee))
+          foreign.push_back(call);
+        else
+          cover(callee);
+      }
+  for (llvm::CallInst *call : foreign)
+    crossTo(call);
+
+  llvm::Type *word = llvm::Type::getInt64Ty(m.getContext());
+  // `enter c`: the thread leaves its own stack, at the context `c`, unless it
+  // has already. Gives what the word was.
+  if (llvm::Function *f = m.getFunction(kEnter); f && f->isDeclaration()) {
+    llvm::GlobalVariable *g = threadStack(m);
+    llvm::IRBuilder<> b(routine(*f));
+    llvm::Value *at = b.CreateThreadLocalAddress(g);
+    llvm::Value *was = b.CreateLoad(word, at);
+    b.CreateStore(
+        b.CreateSelect(b.CreateICmpEQ(was, b.getInt64(0)), f->getArg(0), was),
+        at);
+    b.CreateRet(was);
+  }
+  // `leave ()`: the thread is on its own stack again.
+  if (llvm::Function *f = m.getFunction(kLeave); f && f->isDeclaration()) {
+    llvm::GlobalVariable *g = threadStack(m);
+    llvm::IRBuilder<> b(routine(*f));
+    b.CreateStore(b.getInt64(0), b.CreateThreadLocalAddress(g));
+    b.CreateRetVoid();
+  }
 }
 
 bool emitCheckingStacks(llvm::Module &m, llvm::TargetMachine &tm,

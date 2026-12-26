@@ -219,17 +219,19 @@ A function settled some other way has no goals of its own to check, so `pia-chec
 - those proofs assume only what the goal in hand assumes from before the call, and not what the call promises;
 - what the call makes, its results and the buffers after it, are constants that nothing before the call reads, a different one for each.
 
-It prints how many facts are promises of this kind and how many more are taken on the compiler's word. A fact it does not count is not an error yet: definitions of spec functions, the ranges of types and what a loop or a load gives are still to come.
+**What a function in a specification means.** For each function that a contract, an invariant or another specification calls, the core file states once what piac says of every call: the range of its result, which holds of any arguments, and its postconditions and definition, which hold where the arguments are in range and meet its precondition. `pia-check` counts a fact that is one of these with a call's own terms, when each thing it asks for is a condition the fact is under or a part of a fact before it. It also counts a fact that says nothing, such as a postcondition of `true`. The proof of a precondition may rest on facts of this kind.
 
-What is proved is that a file it accepts meets the first two sets of rules, and that each fact it counts meets the third (`covered` in [Coverage.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Coverage.pia), `placed` in [Facts.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Facts.pia) and `allowed` in [Calls.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Calls.pia)). What it does not check yet:
+It prints how many facts are promises, how many more are of this second kind, and how many are left, which are taken on the compiler's word. A fact that is left is not an error yet: the ranges of types, what a value or a load is equal to, and what a loop gives are still to come.
 
-- That any other fact holds where the operation it names gave it, or that a goal asks what its rule says. The file has the terms of both, but `pia-check` does not read what they mean. That a contract's terms say what its source does, and that the goals of the function called prove them, is piac's word too. Which operation a fact is from is piac's word, and so are the facts from none: a parameter's type, a definition, an axiom.
+What is proved is that a file it accepts meets the first two sets of rules, and that each fact it counts meets the third or the fourth (`covered` in [Coverage.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Coverage.pia), `placed` in [Facts.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Facts.pia), `allowed` in [Calls.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Calls.pia) and `plain` in [Meaning.pia](https://github.com/pia-language/pia-lang/blob/main/tools/pia-check/Meaning.pia)). What it does not check yet:
+
+- That any other fact holds where the operation it names gave it, or that a goal asks what its rule says. The file has the terms of both, but `pia-check` does not read what they mean. That a contract's terms say what its source does, and that the goals of the function called prove them, is piac's word too, as is that what it states of a function in a specification is true of it. Which operation a fact is from is piac's word, and so are the facts from none: a parameter's type, a new name, an axiom.
 - That a generic's proof gives what its instance claims. That also needs each function the instance calls to promise at least what the generic's proof took from it (`instance_ok` and `callee_needed` in [Contract.lean](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Contract.lean)), which are terms.
 - What other modules, Lean receipts and `extern` contracts say: it counts them.
 - Goals about a type (overflow, bounds, a zero divisor) and termination goals at calls.
 - That the core file says what the module says. piac writes both.
 
-**The rules in Lean.** [CallFacts.lean](https://github.com/pia-language/pia-lang/blob/main/tests/lean/CallFacts.lean) proves the rule for what a call promises: whatever values the caller has, there are values for what the call makes that meet every promise at once (`promise_sound`), so a goal that such facts contradict is a point no run reaches (`chain_sound`). It also gives a false fact that would get in without each condition. [Contract.lean](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Contract.lean) and [ContractBuffers.lean](https://github.com/pia-language/pia-lang/blob/main/tests/lean/ContractBuffers.lean) state the contract rules over small languages of code and prove that they suffice. For each condition below they also give a program that goes wrong without it. `pia-check` does not test these conditions yet.
+**The rules in Lean.** [CallFacts.lean](https://github.com/pia-language/pia-lang/blob/main/tests/lean/CallFacts.lean) proves the rule for what a call promises: whatever values the caller has, there are values for what the call makes that meet every promise at once (`promise_sound`), so a goal that such facts contradict is a point no run reaches (`chain_sound`). A clause of what a function means, with closed terms for its parameters, follows from facts that give what it asks for (`meaning_sound`). It also gives a false fact that would get in without each condition. [Contract.lean](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Contract.lean) and [ContractBuffers.lean](https://github.com/pia-language/pia-lang/blob/main/tests/lean/ContractBuffers.lean) state the contract rules over small languages of code and prove that they suffice. For each condition below they also give a program that goes wrong without it. `pia-check` does not test these conditions yet.
 
 | Rule | It holds when |
 | --- | --- |
@@ -239,16 +241,16 @@ What is proved is that a file it accepts meets the first two sets of rules, and 
 
 piac does not yet meet the second when a module calls a function reference or a box that it was given ([#1892](https://github.com/pia-language/pia-lang/issues/1892)).
 
-**The core file.** Numbers are 32-bit and big-endian. It starts with the bytes `PIACOR`, 0 and the format, 4, then the number of strings, functions, operations, goals, terms, arguments and facts, then these tables, each column by column, and then the strings' text. A string is named by its place among the strings, which are distinct and in ascending order of their bytes. Where a table names an end, a row's part starts where the part of the row before it ended.
+**The core file.** Numbers are 32-bit and big-endian. It starts with the bytes `PIACOR`, 0 and the format, 5, then the number of strings, functions, operations, goals, terms, arguments and facts, then these tables, each column by column, and then the strings' text. A string is named by its place among the strings, which are distinct and in ascending order of their bytes. Where a table names an end, a row's part starts where the part of the row before it ended.
 
 | Table | Columns |
 | --- | --- |
-| functions | name; how it is settled (0 its own goals, 1 its generic's proof, 2 Lean, 3 an axiom, 4 elsewhere, 5 a shared proof that did not hold, 6 a copy in a generic's proof, by the proof of what it copies, 7 no function but the contract of one, named `contract`, the function and the width of its integers); what settles it, which for 1 and 6 is the name of the function that proves it, for 4 the mark that says why, and for 7 the function; where its operations, its terms and its facts end |
+| functions | name; how it is settled (0 its own goals, 1 its generic's proof, 2 Lean, 3 an axiom, 4 elsewhere, 5 a shared proof that did not hold, 6 a copy in a generic's proof, by the proof of what it copies, 7 no function but the contract of one, named `contract`, the function and the width of its integers, 8 no function but what calls of one in a specification state, named `meaning` in the same way); what settles it, which for 1 and 6 is the name of the function that proves it, for 4 the mark that says why, and for 7 and 8 the function; where its operations, its terms and its facts end |
 | operations, in the order the verifier walks them | name; the operation it is nested in, as 0 for none or 1 more than its index in the function; the function it calls, or the empty string; where its goals end |
 | goals | kind, as in `pia_contract`'s `ObligationKind`; status (0 proved, 1 failed, 2 skipped); claim; the last fact it assumes; the term it asks, which is its negated claim and the conditions of the path to it. Both are 1 more than an index in the function, or 0 where the goal needed no query, or its proof was taken from a signed manifest |
 | terms, each function's own, each once | operator, with its attributes, or a constant or bound variable; sort; where its arguments end |
 | arguments | a term, by its index in the function, which is before the term it is an argument of |
-| facts, each function's own | the fact before it, as 0 for none or 1 more than its index in the function; the term that holds; the operation whose step gave it, as 0 for none or 1 more than its index in the function; the axiom or `assume` it is, or the empty string. In a contract, `requires`, `ensures`, `new` for a term that a call makes, or the empty string for a range or a definition |
+| facts, each function's own | the fact before it, as 0 for none or 1 more than its index in the function; the term that holds; the operation whose step gave it, as 0 for none or 1 more than its index in the function; the axiom or `assume` it is, or the empty string. In a contract, `requires`, `ensures`, `new` for a term that a call makes, or the empty string for a range or a definition. In what a function means, `always`, `requires` or `ensures`, which holds where each `requires` does |
 | strings | where its text ends |
 
 A goal assumes its last fact and all those before it, so goals that start with the same facts share them. The terms are those of the query that gave the goal's outcome, the first or the one with every axiom, before facts that repeat are dropped from it. A constant that stands for the same thing in each goal of a function is named `const`, and one that only a goal's own query has `own`.
@@ -353,7 +355,7 @@ A function with a clause that calls itself needs a `decreases` measure, since it
 
 **Stack bounds.** `costs stack <= e` is the one counter that is a peak and not a sum ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md), section 2): the bytes from the function's entry to the deepest point below it. `frame f` is an abstract constant of the module, `f.frame`, that the verifier knows only to be from 16 bytes to 2 GiB. Each call `g x` in a function with a bound is a goal, "the stack bound holds the call of 'g'": the function's own frame plus `g`'s bound at `x` is at most `e`, read at the parameters' entry values. One more goal says the frame alone fits. Nothing accumulates, so loops need no invariant, there is no `spent stack`, and `old` is an error. A recursive call uses the function's own bound at the smaller measure, as for any counter.
 
-A callee with no clause is the abstract constant `g.cost.stack`, which `cost of g x` names too. That is allowed only if its calls come to an end: no recursion, no call through a function reference or a box whose type or concept states no bound, no foreign function without `@stack(n)`, and no imported function whose interface states no bound. Otherwise the clause is an error that names the call, since no number the object could give would be right.
+A callee with no clause is the abstract constant `g.cost.stack`, which `cost of g x` names too. That is allowed only if its calls come to an end: no recursion, no call through a function reference or a box whose type or concept states no bound, and no imported function whose interface states no bound and that takes a function, a box or a coroutine. A foreign function without `@stack(n)`, and any other imported function without a bound, runs on the thread's own stack, and its call costs 256 bytes. Otherwise the clause is an error that names the call, since no number the object could give would be right.
 
 A bound that is a literal, `costs stack <= 512`, makes no goal at all, because no proof over unknown frames could establish it. It is checked when the module is compiled ([codegen.md](codegen.md#stack-bounds)), and `--verify` ends with a note of how many bounds it left to that. The REPL runs code without making an object, so it does not check literal bounds, and it refuses code that reads `stack f`. `@frame(n)` on a function narrows `f.frame` to at most n, and then its literal bound is a goal like any other, proved from its callees' bounds, which may be over their arguments (tests/verify/stack_frame.pia); an interface's number for it must be no smaller. `stack f` in code is `pia.stack_depth`, a number the verifier knows nothing of. A module function, parameter or requirement that is itself named `stack` is still counted as a function counter. See tests/verify/stack_bounds.pia, tests/verify/stack_generics.pia, tests/modules/stack_import.pia, tests/irgen/stack_errors.pia and stack_unbounded_errors.pia.
 
@@ -509,6 +511,81 @@ A wrong implementation fails at once with a counterexample in the theory's model
 A spec function has three translations: into SMT-LIB for Z3, into code for a test's run-time checks (`piac --test`), and into Lean for `by lean`. Every proof trusts the first, every test the second and every Lean proof the third, and nothing in a program says that they mean the same. So CI compares them ([ADR 0102](adr/0102-theories-and-models-are-checked-not-trusted.md), section 7). For each spec function of the library that can be called with drawn values, `tools/translations/compare.py` asks Z3 for its value at up to six calls, proves that Z3 allows no other, and checks that the compiled function returns that value, and that Lean evaluates its own translation to it. The arguments are drawn from a seed made of the function's name, so a failure repeats.
 
 A value that differs is a bug in piac, and so is a call for which Z3 proves that there is no value: then what the verifier says of the function contradicts itself, and any goal about it can be proved. The first run found one of those ([#1843](https://github.com/pia-language/pia-lang/issues/1843)). A function is left out, and the test's log says why, when it takes a value that cannot be drawn yet (a value of a theory's sort, a record with an invariant), when its result is not an integer or a `bool`, or when Z3 finds no value in its budget. Lean compares fewer, since it cannot decide a definition over reals or one that uses what `--emit=lean` does not translate.
+
+**C that implements a theory** (ADR 0102, sections 6 and 8). A type over a C handle can refine a theory too, with functions that call the C and set the theory's value beside it:
+
+<!-- example: counter.pia -->
+```ocaml
+@trusted
+let theory Counter = sig
+  let sort count
+  let spec zero : count
+  let spec value : (c : count) -> int
+  let spec up : (c : count) -> count
+  let axiom zero_value ensures value zero = 0
+  let axiom up_value (c : count) ensures value (up c) = value c + 1
+end
+
+let model ints : Counter @reference = struct
+  let sort count = int
+  let spec zero : int = 0
+  let spec value (c : int) : int = c
+  let spec up (c : int) : int = c + 1
+end
+
+let counter = type { h : u32; spec view : Counter.count } @refines(Counter.count, seen)
+let spec seen (c : counter) : Counter.count = c.view
+
+let new_ () : u32 = extern "counter_new"
+let up_ (h : u32) : unit = extern "counter_up"
+let value_ (h : u32) : u32 = extern "counter_value"
+
+let make () : counter @implements(Counter.zero)
+= { h = unsafe new_; view = Counter.zero }
+
+let bump (c : inout mutable counter) : unit @implements(Counter.up)
+= unsafe up_ c.h; c.view <- Counter.up c.view
+
+let read (c : counter) : u32 @implements(Counter.value)
+= let r = unsafe value_ c.h in (assume r = Counter.value c.view; r)
+```
+
+The goals of `make`, `bump` and `read` are proved, but they say what the C is taken to do and not what it does. So a function that calls a foreign one, itself or through others, or whose proof uses an `assume`, is counted as trusted, in the report and in the certificate:
+
+```console
+$ piac --verify --no-lint --trust-report counter.pia
+counter.pia:11:1: the theory 'Counter' means what its reference model 'ints' says
+counter.pia:18:59: the theory 'Counter.count' is refined by 'counter': 0 operations proved, 3 trusted
+  'make' implements 'Counter.zero', resting on the foreign 'new_'
+  'read' implements 'Counter.value', resting on the 'assume counter.pia:32:33', the foreign 'value_'
+  'bump' implements 'Counter.up', resting on the foreign 'up_'
+counter.pia:21:1: trusted: the contract of the foreign function 'new_' (C symbol 'counter_new')
+counter.pia:22:1: trusted: the contract of the foreign function 'up_' (C symbol 'counter_up')
+counter.pia:23:1: trusted: the contract of the foreign function 'value_' (C symbol 'counter_value')
+counter.pia:26:16: trusted: the unsafe call of 'new_'
+counter.pia:29:10: trusted: the unsafe call of 'up_'
+counter.pia:32:18: trusted: the unsafe call of 'value_'
+counter.pia:32:33: trusted: the 'assume' in 'read'
+7 trusted items
+counter.pia:31:1: trusted fact: 'ends' in 'read' rests on the 'assume counter.pia:32:33'; not used without --optimise-from=trusted
+1 fact rests on a trusted item
+counter.pia:25:23: proved: 'make' implements 'Counter.zero' [smt]
+counter.pia:28:45: proved: 'bump' implements 'Counter.up' [smt]
+counter.pia:31:30: proved: 'read' implements 'Counter.value' [smt]
+counter.pia:7:24: proved: the model 'ints' meets the axiom 'Counter.zero_value' [presburger]
+counter.pia:8:34: proved: the model 'ints' meets the axiom 'Counter.up_value' [presburger]
+5 proved, 0 failed, 0 skipped
+```
+
+What it rests on can be tested. [`G.walk`](meta.md#walks-over-an-api) runs the functions in random orders beside the reference model, and [`G.laws`](theories.md) checks the axioms over a foreign model. `piac --test --trust-report` then says what the run found of each function above. To keep it, `piac --test --evidence=FILE` writes it when nothing fails, and a later `piac --evidence=FILE`, or the `evidence` of a `pia_library`, reads it back:
+
+```text
+  'c_push' implements 'Stack.push', resting on the foreign 'push_'; it held in 40 walks, seed 120098574296745962
+  'c_clear' implements 'Stack.clear', resting on the foreign 'clear_'; no walk tested it
+tested by piac 0.3.0 on x86_64-unknown-linux-gnu, with stack.c (sha256 6b3b5ea8...); a test is evidence, not a proof
+```
+
+A function stays trusted however often it was tested. The certificate records the same lines, so whoever loads the module can see what tested it ([abi.md](abi.md)). A file whose source has changed since the run is refused, and the hash of each C file says which code was run. The evidence does not cover the modules the file imports. See `tests/std/Inputs/foreign_stack.pia`.
 
 ## Spec-only `int` and `real`
 

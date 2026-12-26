@@ -1,0 +1,63 @@
+@trusted
+module Tests.ForeignStack
+
+import Pia.Core.Order.Ops
+import Pia.Core.Option.Optional
+import Pia.Test.Arb.Arb
+import Pia.Test.Gen.Gen as G
+
+(* A stack written in C, Inputs/foreign_stack.c, behind a type that says it
+   refines a theory (ADR 0102, section 6). The wrappers' goals are proved,
+   but they set the value the theory sees by hand, so what they implement
+   rests on the C and piac reports it as trusted. The walk runs them beside
+   the theory's reference model; foreign_stack_test reads what it found. *)
+
+let theory Stack = sig
+  let sort stack
+  let spec empty : stack
+  let spec size : (s : stack) -> int
+  let spec push : (s : stack) -> (v : u32) -> stack
+  let spec clear : (s : stack) -> stack
+  let axiom empty_size ensures size empty = 0
+  let axiom push_size (s : stack) (v : u32) ensures size (push s v) = size s + 1
+  let axiom clear_size (s : stack) ensures size (clear s) = 0
+end
+
+let model counts : Stack @reference = struct
+  let sort stack = int
+  let spec empty : int = 0
+  let spec size (s : int) : int = s
+  let spec push (s : int) (v : u32) : int = s + 1
+  let spec clear (s : int) : int = 0
+end
+
+let cstack = type { h : u32; spec view : Stack.stack } @refines(Stack.stack, seen)
+let spec seen (c : cstack) : Stack.stack = c.view
+
+let new_ () : u32 = extern "cs_new"
+let push_ (h : u32) (v : u32) : unit = extern "cs_push"
+let size_ (h : u32) : usize = extern "cs_size"
+let clear_ (h : u32) : unit = extern "cs_clear"
+
+let c_new () : cstack @implements(Stack.empty)
+= { h = unsafe new_; view = Stack.empty }
+
+let c_push (s : inout mutable cstack) (v : u32) : unit @implements(Stack.push)
+  requires Stack.size s.view < 5
+= unsafe push_ s.h v; s.view <- Stack.push s.view v
+
+(* A second way to push, which says when there is no room. *)
+let c_try (s : inout mutable cstack) (v : u32) : result unit u8 @implements(Stack.push)
+= let n = unsafe size_ s.h in
+  if n >= 5 then Err 1 else (unsafe push_ s.h v; s.view <- Stack.push s.view v; Ok)
+
+let c_size (s : cstack) : usize @implements(Stack.size)
+= let r = unsafe size_ s.h in (assume r = Stack.size s.view; r)
+
+(* The walk below leaves it out, so the report says that nothing tested it. *)
+let c_clear (s : inout mutable cstack) : unit @implements(Stack.clear)
+= unsafe clear_ s.h; s.view <- Stack.clear s.view
+
+@test G.walk_with Stack
+  [ G.operation "empty" c_new; G.operation "push" c_push; G.operation "push" c_try;
+    G.operation "size" c_size ] () [ G.runs 40 ]

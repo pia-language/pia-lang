@@ -71,6 +71,9 @@ ArrayType lineRow(RecordType r) {
 // or `t` itself. A buffer of records becomes one buffer per field, struct
 // of arrays: `[pixel; 8]` is `[u8; 8]` four times.
 void leaves(Type t, llvm::SmallVectorImpl<Type> &out) {
+  // `()` holds nothing, as a record with no fields would (#1831).
+  if (mlir::isa<mlir::NoneType>(t))
+    return;
   if (auto r = asRecord(t)) {
     for (Type f : r.getFieldTypes()) leaves(f, out);
     return;
@@ -97,7 +100,8 @@ void leaves(Type t, llvm::SmallVectorImpl<Type> &out) {
 }
 
 bool hasRecordLeaves(Type t) {
-  return static_cast<bool>(asRecord(t)) || static_cast<bool>(elementRecord(t));
+  return mlir::isa<mlir::NoneType>(t) || static_cast<bool>(asRecord(t)) ||
+         static_cast<bool>(elementRecord(t));
 }
 
 unsigned leafCount(Type t) {
@@ -131,6 +135,8 @@ void leafLengthOf(Type t, unsigned base, llvm::SmallVectorImpl<int> &out) {
 // Which of `t`'s leaves, in leaves' order, are spec state: the leaves of
 // a spec field, at any depth (ADR 0058).
 void leafSpec(Type t, bool spec, llvm::SmallVectorImpl<bool> &out) {
+  if (mlir::isa<mlir::NoneType>(t))
+    return;
   auto r = asRecord(t);
   if (!r) {
     r = elementRecord(t);
@@ -150,6 +156,8 @@ void leafSpec(Type t, bool spec, llvm::SmallVectorImpl<bool> &out) {
 // The names of `t`'s leaves under `prefix`: `p.r`, `p.g`, ...
 void leafNames(Type t, const std::string &prefix,
                std::vector<std::string> &out) {
+  if (mlir::isa<mlir::NoneType>(t))
+    return;
   auto r = asRecord(t);
   if (!r) {
     r = elementRecord(t);
@@ -173,6 +181,9 @@ class RecordTypes : public mlir::TypeConverter {
       leaves(r, out);
       return mlir::success();
     });
+    addConversion(
+        [](mlir::NoneType, llvm::SmallVectorImpl<Type> &)
+            -> std::optional<mlir::LogicalResult> { return mlir::success(); });
     auto buffer = [](Type t, llvm::SmallVectorImpl<Type> &out)
         -> std::optional<mlir::LogicalResult> {
       if (!elementRecord(t)) return std::nullopt;
@@ -934,6 +945,20 @@ bool isProof(mlir::func::FuncOp f) {
   return f && f->hasAttr("pia.generic_proof");
 }
 
+// `()` as an argument, which passes nothing.
+struct UnitLowering : mlir::OpConversionPattern<ErasedOp> {
+  using OpConversionPattern::OpConversionPattern;
+  mlir::LogicalResult
+  matchAndRewrite(ErasedOp op, OneToNOpAdaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    if (!mlir::isa<mlir::NoneType>(op.getType()))
+      return mlir::failure();
+    llvm::SmallVector<mlir::ValueRange> none(1);
+    rw.replaceOpWithMultiple(op, none);
+    return mlir::success();
+  }
+};
+
 // Whether a function of this pass, a proof's when `proofs`, or an op
 // outside every function, has records. Each function is skipped or walked
 // whole, so no op looks up its function.
@@ -1226,20 +1251,21 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
   });
 
   mlir::RewritePatternSet patterns(ctx);
-  patterns.add<RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
-               HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
-               SliceLowering, LoanLowering, ShareLowering, LenLowering,
-               MovedLowering, ViewLowering, AddressLowering, RecMakeLowering,
-               RecPayloadLowering, RegionLowering, StateLowering, CopyLowering,
-               TriggerLowering, ShowLowering, FlattenLowering<BoxPackOp>,
-               FlattenLowering<BoxCallOp>, FlattenLowering<BoxHoldsOp>,
-               FlattenLowering<BoxUnpackOp>, FlattenLowering<BoxEmptyOp>,
-               FlattenLowering<BoxDropOp>, FlattenLowering<BoxGiveOp>,
-               FlattenLowering<GeneratorOp>, FlattenLowering<DebugLocalOp>,
-               FlattenLowering<ClosureEnvOp>, FlattenLowering<ClosureUnpackOp>,
-               FlattenLowering<ClosureStoreOp>, FlattenLowering<AbortOp>,
-               QuantifierLowering<contract::ForallOp>,
-               QuantifierLowering<contract::ExistsOp>>(types, ctx);
+  patterns.add<ShareLowering>(types, ctx);
+  patterns.add<
+      RecordLowering, FieldLowering, ArbitraryLowering, EmptyLowering,
+      HavocOthersLowering, OldLowering, LoadLowering, StoreLowering,
+      SliceLowering, LoanLowering, LenLowering, MovedLowering, ViewLowering,
+      AddressLowering, RecMakeLowering, RecPayloadLowering, RegionLowering,
+      StateLowering, CopyLowering, TriggerLowering, ShowLowering, UnitLowering,
+      FlattenLowering<BoxPackOp>, FlattenLowering<BoxCallOp>,
+      FlattenLowering<BoxHoldsOp>, FlattenLowering<BoxUnpackOp>,
+      FlattenLowering<BoxEmptyOp>, FlattenLowering<BoxDropOp>,
+      FlattenLowering<BoxGiveOp>, FlattenLowering<GeneratorOp>,
+      FlattenLowering<DebugLocalOp>, FlattenLowering<ClosureEnvOp>,
+      FlattenLowering<ClosureUnpackOp>, FlattenLowering<ClosureStoreOp>,
+      FlattenLowering<AbortOp>, QuantifierLowering<contract::ForallOp>,
+      QuantifierLowering<contract::ExistsOp>>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   // A call keeps its attributes, as a box op does: MLIR's own call

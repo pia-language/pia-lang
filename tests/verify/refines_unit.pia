@@ -2,8 +2,9 @@
    updates its value, or says why it did not (ADR 0102, section 5). What it
    assumes is trusted once, and not again for its copy in the model.
 // RUN: piac --verify --trust-report %s | FileCheck %s
-   CHECK: refines_unit.pia:33:3: the theory 'Count.count' is refined by 'counter': 4 operations proved
-   CHECK: refines_unit.pia:44:3: trusted: the 'assume' in 'bounded'
+   CHECK: refines_unit.pia:34:3: the theory 'Count.count' is refined by 'counter': 3 operations proved, 1 trusted
+   CHECK: 'bounded' implements 'Count.up', resting on the 'assume
+   CHECK: refines_unit.pia:45:3: trusted: the 'assume' in 'bounded'
    CHECK-NEXT: 1 trusted item
    CHECK: proved: 'try_up' implements 'Count.up'
    CHECK: proved: 'bounded' implements 'Count.up'

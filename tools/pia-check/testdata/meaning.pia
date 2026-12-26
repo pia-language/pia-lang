@@ -1,0 +1,17 @@
+(* What check_test.sh checks the facts of: calls of a function in a
+   specification, whose range holds of every argument and whose
+   postcondition and definition hold where its precondition does. *)
+let rec spec sum (xs : [u8]) (n : usize) : u64
+  requires n <= len xs && n <= 1000
+  ensures result <= 255 * n
+  decreases n
+= if n = 0 then 0 else sum xs (n - 1) + xs.[n - 1]
+
+let total (xs : [u8]) : u64
+  requires len xs <= 1000
+  ensures result = sum xs (len xs)
+= let s : mutable u64 = 0 in
+  for i in 0 .. len xs
+    invariant s = sum xs i
+  do s <- s + xs.[i] done;
+  s

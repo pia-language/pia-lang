@@ -181,10 +181,14 @@ void Gen::genFunction(const std::string &name) {
   // its body justifies.
   if (boxOp(item).kind != BoxOp::None || generatorOf(item))
     fn->setAttr("pia.proxy", b_.getUnitAttr());
-  // An imported generator was proved by its own module.
-  else if ((hasFlag(item, "generator_body") ||
-            hasFlag(item, irgen::kFrameFunction)) &&
-           !hasFlag(item, "spec") && !fromModule(item).empty())
+  const bool suspends = hasFlag(item, kSuspends);
+  if (suspends)
+    fn->setAttr("pia.suspends", b_.getUnitAttr());
+  // An imported generator, or a function that suspends, was proved by its
+  // own module.
+  if ((suspends || hasFlag(item, "generator_body") ||
+       hasFlag(item, irgen::kFrameFunction)) &&
+      !hasFlag(item, "spec") && !fromModule(item).empty())
     fn->setAttr("pia.generic_imported", b_.getUnitAttr());
   // The sequence a generator yields, which only its proof has.
   if (llvm::StringRef(item.flags).contains("generator_body") &&
@@ -312,6 +316,7 @@ void Gen::genFunction(const std::string &name) {
     if (p.isStatic) {
       b->state = true;
       b->lenders.push_back(regionBinding("program"));
+      lendState(b);
     }
     // A parameter of a type with regions, which names none, has one of
     // its own.
@@ -1365,6 +1370,8 @@ void Gen::genFunction(const std::string &name) {
   pushScope();
   if (hasResult)
     bind("result", rets[0], result, false);
+  else if (isUnit(result))
+    bind("result", Value(), result, false);
   // So does a result: the function proves its fields' refinements.
   if (hasResult && !refine(rets[0], result, true))
     return;
@@ -1482,6 +1489,8 @@ void Gen::genImport(const Node &item, const sema::FuncSig &sig,
     Value r = create<ArbitraryOp>(loc(item), sig.result).getResult();
     rets.push_back(r);
     bind("result", r, sig.result, false);
+  } else if (sig.result) {
+    bind("result", Value(), sig.result, false);
   }
   // A threaded parameter's final value is unknown but for the `ensures`.
   for (size_t i : threaded(sig)) {

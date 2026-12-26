@@ -123,6 +123,7 @@ interface Gen = sig
   let meta is_unit : bool
   let meta view_of : list
   let meta walk_row : list
+  let meta walk_check : list
   let meta names_state : list
   let meta transitions : list
   let meta starts_at : string
@@ -1661,8 +1662,14 @@ let meta walk_with (t : syntax) (ops : list) (abs : syntax) (opts : list) : list
       else nth found 0) in
   let args_of = (let (i) => let ts = param_types (nth (nth ops i) 3) in
                             filter (let (j) => j <> at i) (range (length ts))) in
-  let ctor = (let (i) => concat (concat tname "_") (nth (nth ops i) 1)) in
-  let row = (let (i) => concat (concat sym "_") (nth (nth ops i) 1)) in
+  \ Two of one name, such as a push that can fail beside one that cannot,
+  \ are `push` and `push_2`.
+  let own = (let (i) =>
+      let n = nth (nth ops i) 1 in
+      let before_ = length (filter (let (j) => j < i && nth (nth ops j) 1 = n) steps_of) in
+      if before_ = 0 then n else concat (concat n "_") (before_ + 1)) in
+  let ctor = (let (i) => concat (concat tname "_") (own i)) in
+  let row = (let (i) => concat (concat sym "_") (own i)) in
   \ The step's arguments, read back from its payload.
   let arg = (let (i) (j) => if length (args_of i) = 1 then `( $a )
                             else (let p = nth (params (nth (nth ops i) 3)) j in `( $a.$p ))) in
@@ -1721,7 +1728,7 @@ let meta walk_with (t : syntax) (ops : list) (abs : syntax) (opts : list) : list
       if kind abs = "Unit" then `( () )
       else agree (make_call (name abs) [s]) (model_at n)) in
   \ Whether the walk made the call of operation i.
-  let called = (let (i) => concat "pia_called_" (nth (nth ops i) 1)) in
+  let called = (let (i) => concat "pia_called_" (own i)) in
   \ One step: when the call's requires holds, make it and compare.
   let one_step = (let (i) =>
       let o = nth ops i in
@@ -1782,11 +1789,17 @@ let meta walk_with (t : syntax) (ops : list) (abs : syntax) (opts : list) : list
              else `( let $v = $make_ in $whole ) in
   let result = "result" in
   let mk_pre = conj (hypotheses mk_f) in
-  let fn = `( let $sym $all_ps : $end_
+  \ What the harness's evidence names: each operation and what it called.
+  let calls = fold (let (acc) (i) => concat acc (concat (if acc = "" then "" else ",")
+                      (concat (concat (concat tname ".") (nth (nth ops i) 1)) (concat "=" (nth (nth ops i) 2)))))
+                   "" (concat makers steps_of) in
+  let fn = `( let $sym $all_ps : $end_ @case(walk_calls, $sym, $calls)
                 requires $mk_pre && len $steps <= $most
                 ensures (match $!result with | $broke _ -> false | _ -> true)
               = $body ) in
-  let check_ = "Pia.Test.Gen.check" in
+  let check_ = "Pia.Test.Gen.walk_check" in
+  let n_runs = opt_int opts "runs" 0 in
+  let sd = if opt_has opts "seed" then [opt_int opts "seed" 0] else [] in
   let checked3 = (if length steps_of > 30 then fail "walk: at most 30 operations" else true) in
   let made = concat rows
     [`( let $step = type | $ctors @derive(arbitrary) );
@@ -1800,7 +1813,7 @@ let meta walk_with (t : syntax) (ops : list) (abs : syntax) (opts : list) : list
           | $unsure $made_calls -> 3 + 4 * $made_calls
           | $never -> 0 );
      the_model; fn;
-     `( $check_ $sym )] in
+     `( $check_ $sym $n_runs $most [ $sd ] )] in
   \ The transitions of a machine, each by the operation that makes it.
   let made_by = (let (n) => filter (let (i) => nth (nth ops i) 1 = n && length (args_of i) = 0) steps_of) in
   let table = map (let (e) => [nth e 0; ctor (nth (made_by (nth e 1)) 0); nth e 2])
@@ -1826,6 +1839,11 @@ let meta walk_with (t : syntax) (ops : list) (abs : syntax) (opts : list) : list
       let number = n + 1 in
       `( $row_ $sym $number [ $path ] ))
     (range (length tours)))
+(* The walk f on random steps, with the options G.walk_with was given. *)
+let meta walk_check (f : syntax) (n_runs : int) (most : int) (sd : list) : list =
+  check_with f (concat [["max_size"; most]]
+                       (concat (if n_runs > 0 then [["runs"; n_runs]] else [])
+                               (map (let (n) => ["seed"; n]) sd)))
 (* The walk f along the steps given, as the k-th row planned for it. *)
 let meta walk_row (f : syntax) (k : int) (steps : list) : list = property_of f [["planned"]] [`( [ $steps ] )] k
 (* The transitions a theory's axioms give, each `[from; event; to]`, when

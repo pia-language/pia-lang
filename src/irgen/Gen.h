@@ -10,6 +10,7 @@
 #include "irgen/Memory.h"
 #include "irgen/Refinements.h"
 #include "irgen/Regions.h"
+#include "irgen/Suspends.h"
 #include "irgen/Target.h"
 #include "irgen/Theories.h"
 #include "verify/Strategy.h"
@@ -107,6 +108,8 @@ struct Binding {
   // checked against it, and what a result that names another lender holds:
   // the other checks skip it.
   bool selfLent = false;
+  // Whether this is a state's loan: every read of the state holds it.
+  bool ofState = false;
   // The sequence a generator's body yields (Generators.h). It is only for the
   // proof, so a write into it writes nothing that it is lent from.
   bool isSequence = false;
@@ -402,6 +405,8 @@ private:
   bool isUnit(Type t) { return types_.isUnit(t); }
   bool isBool(Type t) { return t && t.isInteger(1); }
   TV unit() { return {Value(), unitType()}; }
+
+  Value argument(const TV &v, const Node &n);
 
   std::string typeName(Type t) { return sema::typeName(t); }
   // The functions whose instance buffers are added (ensureStaticParams).
@@ -805,6 +810,12 @@ private:
   bool genStackLimit(const Node &clause);
 
   Value stackConstant(Location l, const std::string &symbol);
+
+  bool cannotSuspend(Type t, unsigned depth = 0);
+
+  bool runsApart(const sema::FuncSig &sig);
+
+  static std::optional<uint64_t> foreignStack(const sema::FuncSig &sig);
 
   static std::optional<uint64_t> framePromise(const sema::FuncSig &sig);
   static std::optional<uint64_t> frameBytes(const Node &a);
@@ -2422,7 +2433,8 @@ private:
 
   static std::optional<std::string> generatorOf(const Node &item);
 
-  static std::string usesState(llvm::StringRef name, llvm::StringRef state);
+  static std::string usesState(llvm::StringRef name, llvm::StringRef state,
+                               bool task);
 
   R genGeneratorOp(const Node &body, const Node &item, const sema::FuncSig &sig,
                    Block *entry);
@@ -2598,7 +2610,11 @@ private:
 
   BindingPtr fieldRoot(const Node &n);
 
+  static void lendState(const BindingPtr &b);
+
   Lenders lendersOf(const Node &n);
+
+  Lenders loansOf(const Node &n);
 
   // Whether `from` names no lender but parameters' own loans, of parameters
   // this function may write or was given to keep (#1810).

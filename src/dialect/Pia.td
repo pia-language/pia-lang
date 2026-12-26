@@ -925,12 +925,16 @@ def Pia_GeneratorOp : Pia_Op<"generator"> {
     what the body keeps across its yields, in that order. The verifier never
     looks inside: both functions are proxies, whose contracts the proof of
     f'body justifies. `splitGenerators` gives the op its code.
+
+    With `task`, f is a function that may suspend, run as a task, and `body`
+    is f itself. It stops where a call it waits on does, and the frame's
+    values are what it returned.
   }];
-  let arguments = (ins StrAttr:$body, UnitAttr:$start,
+  let arguments = (ins StrAttr:$body, UnitAttr:$start, UnitAttr:$task,
                        Variadic<AnyType>:$args);
   let results = (outs Variadic<AnyType>:$frame);
   let assemblyFormat = [{
-    (`start` $start^)? $body `(` $args `)` attr-dict `:`
+    (`start` $start^)? (`task` $task^)? $body `(` $args `)` attr-dict `:`
     functional-type($args, $frame)
   }];
 }

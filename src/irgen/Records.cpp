@@ -70,6 +70,12 @@ R Gen::emitOneCall(const Node &n, const sema::FuncSig &sig,
   // clause on the function itself does (#1202).
   if (contract_)
     call->setAttr("pia.in_contract", b_.getUnitAttr());
+  if (llvm::StringRef(n.flags).contains(kWaitedCall)) {
+    call->setAttr("pia.waited", b_.getUnitAttr());
+    mlir::OpBuilder::InsertionGuard guard(b_);
+    b_.setInsertionPoint(call);
+    debugYield(n);
+  }
   if (!costs_.empty() && !contract_ && !ghost_ &&
       !countCall(n, sig, operands, call))
     return std::nullopt;
@@ -1489,6 +1495,10 @@ R Gen::genAssign(const Node &n) {
           lendElements(b, lendersOf(valueNode));
         rebound(b, valueNode);
         forgetViews(loc(n), {b}, at.getElementType(), b->value);
+        // The verifier sees the copy in a slice taken here, `xs.[..]`, but
+        // not in one that a call lent (#1921).
+        forgetBorrowers(loc(n), b, at.getElementType(), {b->value}, nullptr,
+                        false, b->value);
       }
       return unit();
     }

@@ -1,0 +1,17 @@
+(* What waiting on another module's function owes and learns (#77).
+// RUN: piac --emit=interface -o %t %S/Inputs/naps.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Demo.Wait.Naps { nap }
+
+(* CHECK: wait_export_contract.pia:[[@LINE+3]]:9: failed: the precondition of 'Demo.Wait.nap' holds
+*)
+let too_high (n : u32) : u32
+= wait (nap n)
+
+let too_much (n : u32) : u32
+  requires n < 100
+(* CHECK: wait_export_contract.pia:[[@LINE+2]]:3: failed: the postcondition holds
+*)
+  ensures result = n + 2
+= wait (nap n)

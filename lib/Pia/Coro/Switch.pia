@@ -19,6 +19,12 @@
    does both, and what the closure wrote by the first switch back is seen
    after it.
 
+   A C function with no `@stack(n)` that is called on such a stack runs on the
+   thread's own. `enter c` says that the thread is about to leave its own
+   stack at the context `c`, and `leave (enter c)`, after the switch back,
+   that it has returned. Between stacks that are both apart from the thread's
+   they change nothing.
+
    Nothing here says that a context is fresh or that a stack is live: that
    is what Pia.Coro proves of the handles it gives out. *)
 module Pia.Coro.Switch @trusted : Contexts
@@ -28,14 +34,19 @@ interface Contexts = sig
     requires len c = 8 && len stack >= 8
     ensures len c = 8
     costs stack <= 256
-  let start : (from : inout mutable [u64]) -> (to : inout mutable [u64]) -> (stack : borrowed mutable [u64]) -> (entry : borrowed (u64 -> unit)) -> (arg : u64) -> unit
+  let start : (from : inout mutable [u64]) -> (to : inout mutable [u64]) -> (stack : borrowed mutable [u64]) -> (entry : borrowed (u64 -> unit)) -> (arg : u64) -> unit @reenters
     requires len from = 8 && len to = 8 && len stack >= 8
     ensures len from = 8 && len to = 8
     costs stack <= 1024
-  let switch : (from : inout mutable [u64]) -> (to : borrowed [u64]) -> unit
+  let switch : (from : inout mutable [u64]) -> (to : borrowed [u64]) -> unit @reenters
     requires len from = 8 && len to = 8
     ensures len from = 8
     costs stack <= 256
+  let enter : (c : borrowed [u64]) -> u64
+    requires len c = 8
+    costs stack <= 320
+  let leave : (was : u64) -> unit
+    costs stack <= 320
 end
 
 (* The lines of an assembly block. *)
@@ -178,3 +189,20 @@ let prepare (c : inout mutable [u64]) (stack : borrowed mutable [u64]) (entry : 
 let start (from : inout mutable [u64]) (to : inout mutable [u64]) (stack : borrowed mutable [u64]) (entry : borrowed (u64 -> unit)) (arg : u64) : unit
 = prepare to stack entry arg;
   switch from to
+
+(* The address of a buffer's first word. *)
+let meta address_of (b : syntax) : string =
+  let n = name b in
+  concat (concat "%s, %o, %n, %d = memref.extract_strided_metadata $" (concat n (concat " : $" (concat n ".type -> memref<i64>, index, index, index\n"))))
+    "%p = memref.extract_aligned_pointer_as_index %s : memref<i64> -> index\n%e = arith.constant 8 : index\n%q = arith.muli %o, %e : index\n%r = arith.addi %p, %q : index\n%a = arith.index_cast %r : index to i64\nreturn %a : i64\n"
+
+let address (b : borrowed [u64]) : u64 @lower(address_of b) = 0
+
+(* The compiler defines both, over a word that each thread has one of
+   (src/codegen/StackCheck.cpp's switchForeignCalls). *)
+let enter_at (c : u64) : u64 @stack(256) ensures true = extern "__pia_enter_stack"
+let left () : unit @stack(256) ensures true = extern "__pia_leave_stack"
+
+let enter (c : borrowed [u64]) : u64 = enter_at (address c)
+
+let leave (was : u64) : unit = if was = 0 then left

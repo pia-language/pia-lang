@@ -1,0 +1,6 @@
+(* A parameter of type unit holds nothing to write or to lend (#1831).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+(* CHECK: :[[@LINE+2]]:10: error: a parameter of type unit holds nothing, so it cannot be 'inout mutable'
+*)
+let bad (x : inout mutable unit) : u8 = 1

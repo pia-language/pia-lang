@@ -663,6 +663,9 @@ std::optional<std::string> Gen::generatorOf(const Node &item) {
   llvm::StringRef flags = item.flags;
   if (flags.contains("generator_start"))
     return generatorBody(item.text);
+  // A task's functions say what they run: `task_next of:M.f`.
+  if (flags.contains("task_start") || flags.contains("task_next"))
+    return flags.split("of:").second.split(' ').first.str();
   if (flags.contains("generator_next"))
     return generatorBody(llvm::StringRef(item.text)
                              .drop_back(llvm::StringRef("'next").size())
@@ -670,7 +673,13 @@ std::optional<std::string> Gen::generatorOf(const Node &item) {
   return std::nullopt;
 }
 
-std::string Gen::usesState(llvm::StringRef name, llvm::StringRef state) {
+std::string Gen::usesState(llvm::StringRef name, llvm::StringRef state,
+                           bool task) {
+  if (task)
+    return cat("'", name.split('(').first.str(),
+               "' cannot be run as a task: it uses the module state '",
+               state.str(),
+               "', which other tasks may change between its steps");
   return cat("the generator '", name.str(), "' reads module state, '",
              state.str(),
              "', which may change between its steps; read what it needs "
@@ -682,7 +691,8 @@ std::string Gen::usesState(llvm::StringRef name, llvm::StringRef state) {
 // generator's body once that is proved.
 R Gen::genGeneratorOp(const Node &body, const Node &item,
                       const sema::FuncSig &sig, Block *entry) {
-  bool start = llvm::StringRef(item.flags).contains("generator_start");
+  bool task = llvm::StringRef(item.flags).contains("task_");
+  bool start = llvm::StringRef(item.flags).contains("_start");
   Type frame = start ? sig.result : sig.params.front().type;
   llvm::SmallVector<Value> args(entry->getArguments().begin(),
                                 entry->getArguments().end());
@@ -706,12 +716,14 @@ R Gen::genGeneratorOp(const Node &body, const Node &item,
     if (auto f = options_.footprints->footprint.find(runs);
         f != options_.footprints->footprint.end() && !f->second.empty()) {
       if (start)
-        fail(item, usesState(item.text, f->second.begin()->first));
+        fail(item, usesState(task ? runs : item.text, f->second.begin()->first,
+                             task));
       return std::nullopt;
     }
   auto op = create<GeneratorOp>(
       loc(body), mlir::TypeRange{frame}, b_.getStringAttr(runs),
-      start ? b_.getUnitAttr() : mlir::UnitAttr(), args);
+      start ? b_.getUnitAttr() : mlir::UnitAttr(),
+      task ? b_.getUnitAttr() : mlir::UnitAttr(), args);
   if (options_.debugNames)
     op->setAttr("pia.frame", mlir::TypeAttr::get(frame));
   if (start)

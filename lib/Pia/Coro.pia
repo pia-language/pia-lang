@@ -98,11 +98,12 @@ interface Coroutines = sig
   let read : (q : key) -> (b : borrowed [u64]) -> u64
     requires len b = 1
     costs stack <= 256
-  let cross : (q : key) -> (w : inout mutable [u64]) -> (s : u64) -> bool
+  let cross : (q : key) -> (w : inout mutable [u64]) -> (s : u64) -> bool @reenters
     requires len w = 24
     ensures len w = 24
     costs stack <= 1024
   let address : (q : key) -> (b : borrowed [u64]) -> u64
+    costs stack <= 64
   let body : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (k : borrowed inout mutable yielder y v) -> (fin : borrowed inout mutable slot d program) -> (g : moved f) -> unit
   let run : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (k : borrowed inout mutable yielder y v) -> (fin : borrowed inout mutable slot d program) -> (g : moved f) -> unit
   let entry : (y : type) -> (v : type) -> (d : type) -> (f : type where Body f y v d) -> (q : key) -> (g : moved f) -> (at : u64) -> unit
@@ -176,7 +177,9 @@ let cross (q : key) (w : inout mutable [u64]) (s : u64) : bool
   ensures len w = 24
   costs stack <= 1024
 = put q w.[16 .. 17] s;
+  let was = Pia.Coro.Switch.enter w.[0 .. 8] in
   Pia.Coro.Switch.switch w.[0 .. 8] w.[8 .. 16];
+  Pia.Coro.Switch.leave was;
   read q w.[16 .. 17] = 1
 
 let yield (y : type) (v : type) (k : borrowed(x) inout mutable yielder y v) (x : moved y) : result v cancelled
@@ -272,7 +275,9 @@ let meta address_of (b : syntax) : string =
   concat (concat "%s, %o, %n, %d = memref.extract_strided_metadata $" (concat n (concat " : $" (concat n ".type -> memref<i64>, index, index, index\n"))))
     "%p = memref.extract_aligned_pointer_as_index %s : memref<i64> -> index\n%e = arith.constant 8 : index\n%q = arith.muli %o, %e : index\n%r = arith.addi %p, %q : index\n%a = arith.index_cast %r : index to i64\nreturn %a : i64\n"
 
-let address (q : key) (b : borrowed [u64]) : u64 @lower(address_of b) = 0
+let address (q : key) (b : borrowed [u64]) : u64 @lower(address_of b)
+  costs stack <= 64
+= 0
 
 (* A body whose stack is over its arguments, such as a walk of a tree as
    deep as the tree is high: `room g` is the bytes that `apply g` needs, a

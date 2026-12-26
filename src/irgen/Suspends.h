@@ -1,0 +1,40 @@
+#ifndef PIA_IRGEN_SUSPENDS_H
+#define PIA_IRGEN_SUSPENDS_H
+
+#include "syntax/Diagnostics.h"
+#include "syntax/Syntax.h"
+
+namespace pia::irgen {
+
+// The flag of a call that `wait` was written on: `g a` of `wait (g a)`.
+inline constexpr const char *kWaitedCall = "waited";
+
+// The flag of a function that may suspend.
+inline constexpr const char *kSuspends = "suspends";
+
+// Finds the functions of `program` that may suspend (#77): those marked
+// `@suspends`, and those whose own body waits on one. A `wait` is `wait (g
+// a)` for such a `g`; `wait` is a plain name anywhere else, so a program may
+// have a function of that name.
+//
+// To the proof, waiting is calling: the frame of `g` runs to its end before
+// the caller goes on, and nobody else can reach what either of them owns or
+// borrows meanwhile. So each `wait (g a)` becomes the call `g a`, flagged
+// `kWaitedCall`, and each function that suspends is flagged `kSuspends`.
+//
+// `g a` given to a function, as in `run (g a)`, is a task: the frame of `g`
+// (Generators.h), for that function to step.
+//
+// Reports a call of such a function that is not waited on, a `wait` where
+// the function cannot stop (a lambda, a `spread`, a contract), a function
+// that waits on itself, whose frame would have no size, and an exported one
+// whose interface does not say `@suspends`.
+void expandWaits(syntax::Node &program, syntax::Diagnostics &diags);
+
+// Whether any function of `program` says `@suspends`. Without one, nothing in
+// it suspends.
+bool mentionsSuspends(const syntax::Node &program);
+
+} // namespace pia::irgen
+
+#endif // PIA_IRGEN_SUSPENDS_H

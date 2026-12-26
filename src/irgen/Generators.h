@@ -21,6 +21,13 @@ inline constexpr const char *kYieldedLength = "yielded'len";
 // `gen t`, whose own body may suspend with `yield e`.
 bool isGenerator(const syntax::Node &item);
 
+// Whether `item` is a function that may suspend and that the program runs as
+// a task (Suspends.h): its flag `task`, which comes last.
+bool isTask(const syntax::Node &item);
+
+// The function that makes the frame of the task `name`.
+std::string taskMaker(const std::string &name);
+
 // The function that proves the generator `name`.
 std::string generatorBody(const std::string &name);
 
@@ -67,6 +74,11 @@ void checkListedGenerators(const syntax::Node &program,
 // A generic generator's frame, theory and functions take its type
 // parameters. f'body is proved once, over stand-ins for them, and each
 // instance of f and f'next is split from f'body's instance at its types.
+//
+// A function f that may suspend is proved as it is written, and one that is
+// run as a task has a frame too, f'frame: the state, the value it ended with,
+// the parameters and the slots. f'task makes one and `resume` runs it until
+// it stops again or ends, split from f itself.
 //
 // Without `frames`, on the first of two runs, no frame has a slot.
 void expandGenerators(syntax::Node &program, const GeneratorFrames *frames,

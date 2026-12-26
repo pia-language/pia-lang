@@ -3,13 +3,15 @@
 # goal that failed, was not raised or was raised for another rule is
 # noticed, as is a function that rests on what proves nothing and a goal that
 # assumes what comes later; what a call promises is counted, and is not where
-# the contract, the path or the proof before it does not bear it out; and a file that is cut short or is not one is
-# refused.
+# the contract, the path or the proof before it does not bear it out, as is
+# what a function in a specification means, where that and what it asks for
+# say so; and a file that is cut short or is not one is refused.
 set -eu
 piac=$1
 check=$2
 src=$3
 theory=$4
+meaning=$5
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -41,6 +43,7 @@ put() {
 expect 0 "$core" "coverage checked"
 expect 0 "$core" "order checked"
 expect 0 "$core" "2 facts that goals assume are what the contract of a function called promises"
+expect 0 "$core" "1 more say nothing, or what a function in a specification means"
 expect 0 "$core" "4 functions by their own goals"
 expect 0 "$core" "1 by the proof of the generic they come from"
 
@@ -97,7 +100,7 @@ while [ "$f" -lt "$fns" ]; do
     instances=$((instances + 1))
   fi
   cp "$core" "$tmp/bad.core"
-  put "$tmp/bad.core" $((how + f)) 8
+  put "$tmp/bad.core" $((how + f)) 9
   expect 1 "$tmp/bad.core" ": "
   if [ "$f" = 0 ]; then
     expect 1 "$tmp/bad.core" "settled in a way the rules do not know"
@@ -123,8 +126,9 @@ later=0
 while [ "$f" -lt "$fns" ]; do
   end=$(word $((7 + 3 * fns + f)))
   xend=$(word $((7 + 5 * fns + f)))
-  # No goal assumes the facts of a contract: calls are held to them.
-  [ "$(word $((how + f)))" != 7 ] || x=$xend
+  # No goal assumes the facts of a contract, or of what a function means:
+  # calls are held to them.
+  [ "$(word $((how + f)))" -lt 7 ] || x=$xend
   while [ "$x" -lt "$xend" ]; do
     cp "$core" "$tmp/bad.core"
     put "$tmp/bad.core" $((from + x)) 200
@@ -211,6 +215,35 @@ head -c 100 "$core" >"$tmp/short.core"
 expect 2 "$tmp/short.core" "not a core file"
 expect 2 "$src" "not a core file"
 expect 2 "$tmp/none.core" "cannot be read"
+
+# What a function in a specification means: `sum` has a range, six clauses
+# with what it asks for, a postcondition and a definition. A fact is counted
+# when one says it, so another clause in the place of the definition bears
+# out fewer, and so does each thing asked for that no call meets.
+core=$tmp/meaning.core
+"$piac" --verify --core-file="$core" "$meaning" >"$tmp/report" ||
+  fail "piac, on the meaning"
+expect 0 "$core" "28 more say nothing, or what a function in a specification means"
+fns=$(word 1)
+how=$((7 + fns))
+term=$((7 + 6 * fns + 4 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+f=0
+while [ "$(word $((how + f)))" != 8 ]; do f=$((f + 1)); done
+base=$(word $((7 + 5 * fns + f - 1)))
+last=$(($(word $((7 + 5 * fns + f))) - 1))
+[ $((last - base)) = 8 ] || fail "$((last - base + 1)) clauses in what sum means, not 9"
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+put "$tmp/bad.core" $((term + last)) "$(word $((term + base)))"
+expect 0 "$tmp/bad.core" "facts that goals assume"
+case $out in *"28 more say nothing"*) fail "the definition of sum is not read" ;; esac
+x=$((base + 1))
+while [ "$x" -lt $((last - 1)) ]; do
+  cp "$core" "$tmp/bad.core"
+  put "$tmp/bad.core" $((term + x)) "$(word $((term + last)))"
+  expect 0 "$tmp/bad.core" "facts that goals assume"
+  case $out in *"28 more say nothing"*) fail "clause $((x - base)) of sum is not asked for" ;; esac
+  x=$((x + 1))
+done
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

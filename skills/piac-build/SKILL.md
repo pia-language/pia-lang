@@ -96,7 +96,7 @@ Importers are checked against the interfaces' contracts, never the bodies, so a 
 | Rule | Builds | Notes |
 | --- | --- | --- |
 | `pia_object(name, src)` | `<name>.o` from one file with no imports | put it in a `cc_library`'s `srcs` to call it from C; `opt_level = 2` passes `-O2` (piac's default is `-O3`) |
-| `pia_library(name, src, deps)` | a module: its objects and `<name>.piai/` | `deps` are other `pia_library` targets; each `import` must be provided by a direct dep. Also checks the certificates link, and writes the goal report of its proof as `<name>.goals` (output group `report`). `lean_receipts` takes `pia_lean_proof` targets for its `by lean` lemmas and models (skill `pia-lean`) |
+| `pia_library(name, src, deps)` | a module: its objects and `<name>.piai/` | `deps` are other `pia_library` targets; each `import` must be provided by a direct dep. Also checks the certificates link, and writes the goal report of its proof as `<name>.goals` (output group `report`). `lean_receipts` takes `pia_lean_proof` targets for its `by lean` lemmas and models (skill `pia-lean`), and `evidence` the file `piac --test --evidence=FILE` wrote, for the certificate |
 | `pia_link(name, deps)` | one object for the closure of `deps` (pia_library targets), optimised as one unit | put it in a `cc_library`'s or `cc_binary`'s `srcs` in place of the `pia_library` targets, never beside them; calls inline across modules |
 | `pia_binary(name, src, deps, cc_deps)` | a program whose `main` is in `src`, `main ()` or `main (args : [[u8]])` for the command line, returning the exit status; `cc_deps` are C libraries it links, such as `@llvm-project//mlir:mlir_async_runtime` for a `spread` | a `pia_library`, a `pia_link` of it and a `cc_binary` |
 | `pia_test(name, src, deps, srcs, run_proved)` | a test that runs the generated run cases of `src` (ADR 0093): `piac --test --harness --test-object`, linked with the objects of `deps` and the C `srcs` that define its externs, as a `cc_test` | `run_proved = True` runs the cases of proved functions too; `pia_test_harness` alone gives the harness and objects, for cases meant to fail. See `tests/std:bit_cases` |
@@ -125,6 +125,8 @@ piac --verify --trust-report --why f.pia
 piac --verify --check-vacuity f.pia
 ```
 
+A function marked `@implements` that calls C, itself or through others, or whose proof uses an `assume`, is counted as trusted there, with what it rests on: `'c_push' implements 'Stack.push', resting on the foreign 'push_'`. Test it with `G.walk` (skill `piac-verify`), keep what the run found with `piac --test --evidence=f.evidence f.pia`, and give `--evidence=f.evidence` to `--verify` or `--emit=obj`: the report and the certificate then say how many walks each held in, with the seed, the target and the hash of the C, or `no walk tested it`. It stays trusted, and evidence of another version of the source is refused.
+
 Read the trust report before shipping: everything in it is something a person has to believe.
 
 ## Proof certificates
@@ -142,7 +144,7 @@ PIA_BUILDER_KEY=$(cat b.secret) pia-solve --signer=<key id> -o verdicts/ goals/ 
 piac --verify --proofs=verdicts/ f.pia     # take builder-signed proofs instead of solving (same proof flags as --emit=goals)
 PIA_BUILDER_KEY=$(cat b.secret) piac --emit=goals --signer=<key id> -o goals/ f.pia   # also a signed manifest
 piac --verify --goals=goals/ --proofs=verdicts/ f.pia   # goals with signed proofs are not even encoded
-piac --verify --core-file=f.core f.pia     # also list the module's operations, their goals and what each assumes; `pia-check f.core` then checks that no goal the contract rules ask for is missing and none assumes what comes later, and counts the facts that calls promise
+piac --verify --core-file=f.core f.pia     # also list the module's operations, their goals and what each assumes; `pia-check f.core` then checks that no goal the contract rules ask for is missing and none assumes what comes later, and counts the facts that calls promise and that definitions give
 piac --emit=goals --as-obj -o goals/ f.pia   # list goals as --emit=obj would, for: piac --emit=obj --goals=goals/ --proofs=verdicts/ ...
 piac --emit=goals --as-obj --goals=m/ --obj=f.o -o goals/ f.pia   # also compile the object now, pending its proofs (pia-cert check refuses it)
 piac --check-proofs f.o --goals=m/ --proofs=verdicts/ --report-from=pending.goals --report=f.goals -o checked.o   # seconds: every goal has a signed proof, so mark it checked; the report gets each goal's engine

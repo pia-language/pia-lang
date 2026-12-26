@@ -191,7 +191,43 @@ BindingPtr Gen::fieldRoot(const Node &n) {
   return lookup(root->text);
 }
 
+// What a state lends besides `program`: a loan of its own, so that a write
+// of memory it holds is seen by each value read from it (#1920).
+void Gen::lendState(const BindingPtr &b) {
+  b->selfLoan = std::make_shared<Binding>();
+  b->selfLoan->name = "program";
+  b->selfLoan->region = b->selfLoan->ofState = true;
+  b->lenders.push_back(b->selfLoan);
+}
+
+// A part of a state, or of a copy of one, holds the state's slices however
+// it is read, so it carries the state's loan.
 Gen::Lenders Gen::lendersOf(const Node &n) {
+  Lenders out = loansOf(n);
+  if (contract_ || ghost_)
+    return out;
+  const Node *root = &n;
+  while (true) {
+    const Node *whole = wholeOf(root);
+    if (whole->kind == NodeKind::Index && !whole->kids.empty())
+      whole = whole->kids[0].get();
+    if (whole == root)
+      break;
+    root = whole;
+  }
+  if (root->kind == NodeKind::Name)
+    if (BindingPtr b = lookup(root->text); b && !b->region) {
+      Lenders own = b->lenders;
+      if (b->selfLoan)
+        own.push_back(b->selfLoan);
+      for (const BindingPtr &x : own)
+        if (x->ofState)
+          addLenders(out, {x});
+    }
+  return out;
+}
+
+Gen::Lenders Gen::loansOf(const Node &n) {
   auto it = lent_.find(&n);
   if (it != lent_.end())
     return it->second;
@@ -888,14 +924,15 @@ void Gen::eraseDeadFields(llvm::ArrayRef<mlir::Operation *> made) {
 
 // Whether `b` borrows, directly or through another borrower, from a
 // value whose storage a write through `b` could reach: not a region or
-// an arena, whose loans are fresh memory.
+// an arena, whose loans are fresh memory, unless the region is a state's.
 bool Gen::lendsStorage(const BindingPtr &b) {
   std::vector<BindingPtr> work(b->lenders.begin(), b->lenders.end());
   std::set<Binding *> seen = {b.get()};
   while (!work.empty()) {
     BindingPtr x = work.back();
     work.pop_back();
-    if (!x || !seen.insert(x.get()).second || x->region || x->arena || x->kept)
+    if (!x || !seen.insert(x.get()).second || x->kept ||
+        (!x->ofState && (x->region || x->arena)))
       continue;
     return true;
   }
@@ -1372,7 +1409,7 @@ void Gen::forgetLoans(Location l, const BindingPtr &lender, Type elem,
                       const std::set<Binding *> *rebound) {
   if (contract_ || ghost_ || !lender)
     return;
-  bool bytes = mlir::isa<SliceType>(lender->type);
+  bool bytes = mlir::isa_and_nonnull<SliceType>(lender->type);
   std::vector<LoanWork> work = {{lender, bytes, false}};
   std::set<Binding *> seen = {lender.get()};
   if (skip)
@@ -1561,8 +1598,13 @@ bool Gen::wroteThrough(const Node &at, const BindingPtr &b,
     // A read-only parameter lends its own slices only for what an
     // `inout` parameter may keep (#1456); writes through them are
     // checked as before.
-    if (!x || !seen.insert(x.get()).second || x->region || x->arena ||
-        x->selfLent || x->kept)
+    if (!x || !seen.insert(x.get()).second)
+      continue;
+    // What a state holds is one value wherever it is read, so a write
+    // through one read of it is seen by the others.
+    if (x->ofState && x->region)
+      forgetBorrowers(loc(at), x, elem, self, b.get(), false, by);
+    if (x->region || x->arena || x->selfLent || x->kept)
       continue;
     if (x->isParam && !writableValue(*x)) {
       fail(at, cat("'", b->name, "' is lent from '", x->name, "', which ",

@@ -1,0 +1,54 @@
+(* A parameter of type unit (#1831): it holds nothing, so it takes no
+   register, and `()` is its only argument. A generic type parameter may be
+   unit too, where a concept passes a value of that type.
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let skip (x : unit) (n : u32) : u32
+  ensures result = n
+= n
+
+let only (x : unit) : bool = true
+
+let same (t : type) (x : t) : t = x
+
+let pass (x : unit) : unit = x
+
+let calls (n : u32) : u32
+  ensures result = n
+= pass ();
+  same ();
+  assert only ();
+  skip () n
+
+(* `result` of a function that returns unit is `()`. *)
+let meta Ends (t : type) (r : type) : concept = sig
+  let spec promised : (it : t) -> (v : r) -> bool
+  let outcome : (it : t) -> r
+    ensures promised it result
+end
+
+let fetch (t : type) (r : type where Ends t r) (it : t) : r
+  ensures promised it result
+= outcome it
+
+let job = type { n : u8 }
+let spec promised (it : job) (v : unit) : bool = it.n <= 255
+let outcome (it : job) : unit
+  ensures promised it result
+= ()
+
+let make (n : u8) : job = { n = n }
+
+let run (n : u8) : unit = fetch (make n)
+
+(* Expected report, in order.
+// CHECK: unit_params.pia:31:3: proved: the postcondition holds [generic]
+// CHECK: unit_params.pia:7:3: proved: the postcondition holds [presburger]
+// CHECK: unit_params.pia:20:3: proved: the assertion holds [presburger]
+// CHECK: unit_params.pia:17:3: proved: the postcondition holds [presburger]
+// CHECK: unit_params.pia:37:3: proved: the postcondition holds [presburger]
+// CHECK: unit_params.pia:12:1: proved: 'same<unit>' is an instance of the generic proof of 'same' [generic]
+// CHECK: unit_params.pia:27:5: proved: the postcondition holds [presburger]
+// CHECK: unit_params.pia:30:1: proved: 'fetch<job, unit>' is an instance of the generic proof of 'fetch' [generic]
+// CHECK: 8 proved, 0 failed, 0 skipped
+*)

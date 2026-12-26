@@ -116,8 +116,9 @@ lean_check_test(
     src = "ContractBuffers.lean",
 )
 
-# What a call may give the goals after it: the rule of pia-check's Calls.pia,
-# with a false fact that gets in without each of its conditions.
+# What a call, and a function in a specification, may give the goals after it:
+# the rules of pia-check's Calls.pia and Meaning.pia, with a false fact that
+# gets in without each of their conditions.
 lean_check_test(
     name = "call_facts_test",
     src = "CallFacts.lean",

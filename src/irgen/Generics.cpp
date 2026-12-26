@@ -1687,7 +1687,7 @@ void Gen::promise(const std::string &cname, const std::vector<Type> &args) {
       param.loc = d.loc;
       param.type = types_.resolve(*d.kids[1]);
       param.regions = regionsOfFlags(d.flags);
-      ok = ok && param.type && !types_.isUnit(param.type);
+      ok = ok && param.type;
       sig.params.push_back(std::move(param));
     }
     sig.result = types_.resolve(*cur);

@@ -1,0 +1,22 @@
+(* What exporting or calling a function that may suspend cannot do (#77).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+// RUN: piac --emit=interface -o %t %S/Inputs/naps.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %S/Inputs/naps_called.pia 2>&1 | FileCheck %s --check-prefix=CALL
+// CALL: 'Demo.Wait.nap' may suspend, so naming it runs nothing
+*)
+module Unsaid : Quiet
+
+interface Quiet = sig
+  let pause : () -> unit @suspends
+    ensures true
+  (* CHECK: error: 'nap' may suspend, which each caller must know; say '@suspends' after its type
+  *)
+  let nap : (n : u32) -> u32
+  (* CHECK: error: 'still' is listed '@suspends', and its definition never waits
+  *)
+  let still : (n : u32) -> u32 @suspends
+end
+
+let pause () : unit @suspends ensures true = extern "pia_task_pause"
+let nap (n : u32) : u32 = wait pause; n
+let still (n : u32) : u32 = n

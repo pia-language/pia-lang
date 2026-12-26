@@ -1,6 +1,7 @@
 (* Coroutines through Pia.Coro's interface, run by ../coro_run_test.c: a
    lambda that counts, a recursive walk of a tree, a generator that lends its
-   own buffer, one that is sent values, and one cancelled at every point. *)
+   own buffer, one that is sent values, one that calls C from inside another,
+   and one cancelled at every point. *)
 module CoroRun : Run
 
 import Pia.Mem.Alloc.Allocators
@@ -17,6 +18,7 @@ interface Run @abi(c) = sig
   let lending : (n : u64) -> u64
   let summing : (n : u64) -> u64
   let looped : (a : u64) -> u64
+  let calling : (n : u64) -> (most : u64) -> u64
 end
 
 let mix (t : u64) (a : u64) (b : u64) : u64 @overflow(wrap) = t * a + b
@@ -164,3 +166,36 @@ let looped (a : u64) : u64
      cancel g);
   xs.[0] <- 1;
   mix t 1 xs.[0]
+
+(* A C function that wants a megabyte of stack and calls `counted` back. It
+   runs on the thread's own stack, whichever coroutine calls it. *)
+let hungry (a : u64) (x : f64) (b : u64) (c : u64) (d : u64) (e : u64) (f : u64) (g : u64) : u64 ensures true = extern "hungry"
+
+(* A coroutine that calls it, run by another that calls it too. *)
+let calling (n : u64) (most : u64) : u64
+= let inner = let [n] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+    (let i : mutable u64 = 0 in
+     let over : mutable bool = false in
+     while i < n && over = false decreases n - i do
+       (match yield k (hungry i 0.5 1 2 3 4 5 6) with | Ok _ -> () | Err _ -> over <- true);
+       i <- i + 1
+     done;
+     hungry 100 0.5 1 2 3 4 5 6) in
+  let outer = let [moved inner] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+    (match make inner with
+     | Err _ -> 0
+     | Ok c ->
+       let g : mutable = c in
+       let i : mutable u64 = 0 in
+       let over : mutable bool = false in
+       while g.live && over = false && i < 100 decreases 100 - i do
+         (match resume g i with
+          | Done _ -> ()
+          | Yielded y -> (match yield k (hungry y 0.5 1 2 3 4 5 6) with | Ok _ -> () | Err _ -> over <- true));
+         i <- i + 1
+       done;
+       cancel g;
+       hungry 200 0.5 1 2 3 4 5 6) in
+  match make outer with
+  | Ok c -> drain c most
+  | Err _ -> 0

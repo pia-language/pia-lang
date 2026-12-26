@@ -1,0 +1,81 @@
+(* A function that may suspend is exported with its definition, as a generator
+   is: an importer that waits on it keeps its locals in its own frame. Its
+   module proved it, so only what waits on it is proved here (#77).
+// RUN: piac --verify --no-lint %S/Inputs/naps.pia | FileCheck %s --check-prefix=OWN
+// RUN: piac --emit=interface -o %t %S/Inputs/naps.pia
+// RUN: FileCheck %s --check-prefix=IFACE < %t/Demo.Wait.Naps.piai
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s --implicit-check-not=overflow
+// RUN: piac --emit=llvm -O2 --no-lint --iface-path=%t %s | FileCheck %s --check-prefix=CODE
+// OWN: 0 failed
+// CHECK: 0 failed
+// IFACE: let nap : (n : u32) -> u32 @suspends requires n < 100
+// IFACE: let nap (n : u32) : u32 requires n < 100
+*)
+module Use : Runs
+import Demo.Wait.Naps as W { nap }
+
+interface Runs @abi(c) = sig
+  let four : (n : u32) -> u32
+    requires n < 50
+    ensures result = n + 4
+  let one : (n : u32) -> u32
+    requires n < 50
+    ensures result = n + 1
+end
+
+let meta Task (t : type) (r : type) : concept = sig
+  let spec ok : (it : t) -> bool
+  let spec ended : (it : t) -> bool
+  let spec left : (it : t) -> usize
+  let spec promised : (it : t) -> (v : r) -> bool
+  let spec same_task : (it : t) -> (was : t) -> bool
+  let is_done : (it : t) -> bool
+    ensures result = ended it
+  let resume : (it : inout mutable t) -> unit
+    requires ok it && ended it = false
+    ensures ok it && same_task it (old it)
+    ensures left it < old (left it)
+  let outcome : (it : moved t) -> r
+    requires ok it && ended it
+    ensures promised it result
+  let lemma same (a : t) ensures same_task a a
+  let lemma chain (a : t) (b : t) (c : t)
+    requires same_task a b && same_task b c
+    ensures same_task a c
+  let lemma keeps (a : t) (b : t) (v : r)
+    requires same_task a b
+    ensures promised a v = promised b v
+end
+
+let run (t : type) (r : type where Task t r) (first : moved t) : r
+  requires ok first
+  ensures promised first result
+= let it : mutable t = first in
+  while is_done it = false
+    invariant ok it && same_task it first
+    decreases left it
+  do resume it done;
+  outcome it
+
+
+let twice (n : u32) : u32 @suspends
+  requires n < 60
+  ensures result = n + 2
+= let a = wait (nap n) in wait (W.nap a)
+
+let both (n : u32) : u32
+  requires n < 50
+  ensures result = n + 4
+= wait (twice (wait (twice n)))
+
+(* No frame of the other module is left: the stops are this module's code.
+// CODE: define {{.*}}i32 @four(i32 {{.*}}%[[N:.*]])
+// CODE: add {{.*}}i32 %[[N]], 4
+// CODE-NOT: call {{.*}}nap
+*)
+let four (n : u32) : u32
+= run (both n)
+
+(* A task of the imported function itself. *)
+let one (n : u32) : u32
+= run (nap n)

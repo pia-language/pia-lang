@@ -1,0 +1,46 @@
+(* A task may not use a static of a generic type yet (#78): other tasks run while it
+   waits, and may change it.
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+let meta Task (t : type) (r : type) : concept = sig
+  let spec ok : (it : t) -> bool
+  let spec ended : (it : t) -> bool
+  let spec left : (it : t) -> usize
+  let spec promised : (it : t) -> (v : r) -> bool
+  let spec same_task : (it : t) -> (was : t) -> bool
+  let is_done : (it : t) -> bool
+    ensures result = ended it
+  let resume : (it : inout mutable t) -> unit
+    requires ok it && ended it = false
+    ensures ok it && same_task it (old it)
+    ensures left it < old (left it)
+  let outcome : (it : moved t) -> r
+    requires ok it && ended it
+    ensures promised it result
+  let lemma same (a : t) ensures same_task a a
+  let lemma chain (a : t) (b : t) (c : t)
+    requires same_task a b && same_task b c
+    ensures same_task a c
+  let lemma keeps (a : t) (b : t) (v : r)
+    requires same_task a b
+    ensures promised a v = promised b v
+end
+
+let pause () : unit @suspends ensures true = extern "pia_task_pause"
+
+let run (t : type) (r : type where Task t r) (first : moved t) : r
+  requires ok first
+  ensures promised first result
+= let it : mutable t = first in
+  while is_done it = false
+    invariant ok it && same_task it first
+    decreases left it
+  do resume it done;
+  outcome it
+
+let tally (t : type) = type { x : t }
+let tally.hits (t : type) : mutable u32 = 0
+(* CHECK: task_statics_errors.pia:[[@LINE+2]]:1: error: 'lowered' cannot be run as a task: it uses the module state 'tally.hits<u8>', which other tasks may change between its steps
+*)
+let lowered () : unit @suspends = tally.hits u8 <- 1; wait pause; assert tally.hits u8 = 1
+let main () : i32 = run (lowered ()); 0

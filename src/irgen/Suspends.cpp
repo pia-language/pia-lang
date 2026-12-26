@@ -1,0 +1,372 @@
+#include "irgen/Suspends.h"
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "irgen/Generators.h"
+#include "support/Cat.h"
+
+namespace pia::irgen {
+
+using syntax::Node;
+using syntax::NodePtr;
+using N = syntax::NodeKind;
+
+namespace {
+
+bool isSuspends(const NodePtr &a) {
+  return a->kind == N::Attribute && a->text == "suspends" && a->kids.empty();
+}
+
+// The attributes of a definition or of an interface's entry, or null.
+const Node *attrsOf(const Node &item) {
+  if (item.kind == N::LetItem && item.kids.size() > 1 &&
+      item.kids[1]->kind == N::RetAnnot && item.kids[1]->kids.size() > 1)
+    return item.kids[1]->kids[1].get();
+  if (item.kind == N::SigVal && item.kids.size() > 1 &&
+      item.kids[1]->kind == N::Attrs)
+    return item.kids[1].get();
+  return nullptr;
+}
+
+// Takes `@suspends` off `item`, and says whether it was there.
+bool takeSuspends(Node &item) {
+  if (!attrsOf(item))
+    return false;
+  Node *attrs = item.kind == N::LetItem ? item.kids[1]->kids[1].get()
+                                        : item.kids[1].get();
+  auto gone =
+      std::remove_if(attrs->kids.begin(), attrs->kids.end(), isSuspends);
+  bool found = gone != attrs->kids.end();
+  attrs->kids.erase(gone, attrs->kids.end());
+  return found;
+}
+
+// `g` or `M.g`, the function a call names, or "".
+std::string calleeOf(const Node &call) {
+  const Node *f = &call;
+  if (f->kind == N::Apply && !f->kids.empty())
+    f = f->kids[0].get();
+  if (f->kind == N::Name)
+    return f->text;
+  if (f->kind == N::Field && f->kids.size() == 1 && f->kids[0]->kind == N::Name)
+    return cat(f->kids[0]->text, ".", f->text);
+  return "";
+}
+
+// The module an imported item came from, as its `from:M` flag, or "".
+std::string moduleOf(const Node &item) {
+  size_t at = item.flags.find("from:");
+  if (at == std::string::npos)
+    return "";
+  at += 5;
+  return item.flags.substr(at, item.flags.find(' ', at) - at);
+}
+
+// The symbol, quoted, of a function that is `extern "sym"`, or "".
+std::string foreign(const Node &item) {
+  if (item.kids.size() < 4)
+    return "";
+  const Node &body = *item.kids[3];
+  if (body.kind != N::Apply || body.kids.size() != 2 ||
+      body.kids[0]->kind != N::Name || body.kids[0]->text != "extern")
+    return "";
+  return body.kids[1]->text;
+}
+
+// Whether C calls what `iface` lists: `interface I @abi(c)`.
+bool forC(const Node &iface) {
+  for (const NodePtr &k : iface.kids)
+    if (k->kind == N::Attrs)
+      for (const NodePtr &a : k->kids)
+        if (a->text == "abi")
+          return true;
+  return false;
+}
+
+// Whether `n` binds its text as a name.
+bool binds(const Node &n) {
+  switch (n.kind) {
+  case N::Param:
+  case N::LParam:
+  case N::LetIn:
+  case N::PVar:
+  case N::PAs:
+  case N::Binder:
+  case N::RangeBinder:
+  case N::For:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// Whether any function or entry says `@suspends`.
+bool saysSuspends(const Node &item) {
+  const Node *attrs = attrsOf(item);
+  return attrs &&
+         std::any_of(attrs->kids.begin(), attrs->kids.end(), isSuspends);
+}
+bool isWait(const Node &n) {
+  return n.kind == N::Apply && n.kids.size() == 2 &&
+         n.kids[0]->kind == N::Name && n.kids[0]->text == "wait" &&
+         n.kids[0]->flags.empty();
+}
+
+// The names `item` binds: its parameters, and its body's locals.
+std::set<std::string> boundIn(const Node &item) {
+  std::set<std::string> names;
+  syntax::preorder(item, [&](const Node &n) {
+    if (&n != &item && binds(n))
+      names.insert(n.text);
+    return true;
+  });
+  return names;
+}
+
+class Waits {
+public:
+  Waits(Node &program, syntax::Diagnostics &diags)
+      : program_(program), diags_(diags) {}
+
+  void run() {
+    for (const NodePtr &item : program_.kids)
+      if (item->kind == N::LetItem && takeSuspends(*item))
+        suspending_.insert(item->text);
+    for (const NodePtr &item : program_.kids)
+      if (item->kind == N::LetItem && !item->kids.empty() &&
+          std::none_of(item->kids[0]->kids.begin(), item->kids[0]->kids.end(),
+                       [](const NodePtr &p) { return p->kind == N::Param; }))
+        takesNothing_.insert(item->text);
+    infer();
+    listed();
+    nobodyRuns();
+    if (suspending_.empty())
+      return;
+    for (NodePtr &item : program_.kids) {
+      if (item->kind != N::LetItem || item->kids.size() < 4)
+        continue;
+      function_ = item->text;
+      module_ = moduleOf(*item);
+      locals_ = boundIn(*item);
+      refuseIn(*item->kids[2], "a contract");
+      rewrite(item->kids[3]);
+      if (suspending_.count(function_))
+        item->flags += item->flags.empty() ? kSuspends : cat(" ", kSuspends);
+    }
+    for (NodePtr &item : program_.kids)
+      if (item->kind == N::LetItem && tasks_.count(item->text))
+        item->flags += " task";
+    for (const auto &[f, at] : at_) {
+      std::set<std::string> seen;
+      if (reaches(f, f, seen)) {
+        diags_.error(at, cat("'", f,
+                             "' waits on itself, so its frame would have no "
+                             "fixed size; spawn the inner call as a task"));
+        break;
+      }
+    }
+  }
+
+private:
+  // The function a call names. A body imported from another module names its
+  // own module's functions as they are written there.
+  std::string named(const Node &call) const {
+    std::string f = calleeOf(call);
+    if (!module_.empty() && !f.empty())
+      if (std::string own = cat(module_, ".", f); suspending_.count(own))
+        return own;
+    return f;
+  }
+
+  // Adds each function that waits on one that suspends, until none is left.
+  void infer() {
+    for (bool more = true; more;) {
+      more = false;
+      for (const NodePtr &item : program_.kids) {
+        if (item->kind != N::LetItem || item->kids.size() < 4 ||
+            suspending_.count(item->text))
+          continue;
+        module_ = moduleOf(*item);
+        if (syntax::containsNode(*item->kids[3], [&](const Node &n) {
+              return isWait(n) && suspending_.count(named(*n.kids[1]));
+            })) {
+          suspending_.insert(item->text);
+          more = true;
+        }
+      }
+    }
+  }
+
+  // An importer reads only the interface, so that says who suspends.
+  void listed() {
+    for (const NodePtr &iface : program_.kids) {
+      if (iface->kind != N::Interface)
+        continue;
+      for (const NodePtr &k : iface->kids) {
+        if (k->kind != N::SigVal)
+          continue;
+        bool says = takeSuspends(*k);
+        bool does = suspending_.count(k->text) != 0;
+        if (says && !does)
+          diags_.error(k->loc, cat("'", k->text,
+                                   "' is listed '@suspends', and its "
+                                   "definition never waits"));
+        if (!says && does)
+          diags_.error(k->loc, cat("'", k->text,
+                                   "' may suspend, which each caller must "
+                                   "know; say '@suspends' after its type"));
+      }
+    }
+  }
+
+  // What only C or the REPL calls has nobody to resume it, and C code has no
+  // frame to stop in.
+  void nobodyRuns() {
+    for (const NodePtr &item : program_.kids) {
+      if (item->kind == N::LetItem && suspending_.count(item->text)) {
+        const bool cell = item->text.rfind("__pia_eval_", 0) == 0;
+        if (cell || item->text == "main")
+          diags_.error(item->loc,
+                       cat(cell ? "this cell" : "'main'",
+                           " waits, and nothing would resume it once it "
+                           "stops; give the task to a function that runs "
+                           "it, as in 'run (g a)'"));
+        std::string c = foreign(*item);
+        if (!c.empty() && c != "\"pia_task_pause\"")
+          diags_.error(item->loc,
+                       cat("'", item->text,
+                           "' is C code, which cannot stop in the middle; "
+                           "the one foreign function that suspends is "
+                           "'extern \"pia_task_pause\"', which stops the "
+                           "task that waits on it"));
+      }
+      if (item->kind != N::Interface || !forC(*item))
+        continue;
+      for (const NodePtr &k : item->kids)
+        if (k->kind == N::SigVal && suspending_.count(k->text))
+          diags_.error(k->loc, cat("'", k->text,
+                                   "' may suspend, so C cannot call it; "
+                                   "export a function that runs it"));
+    }
+  }
+
+  void refuseIn(const Node &root, const char *where) {
+    syntax::preorder(root, [&](const Node &n) {
+      if (isWait(n) && suspends(named(*n.kids[1])))
+        diags_.error(n.loc, cat("'wait' in ", where,
+                                ", which cannot suspend; wait in the body "
+                                "of the function itself"));
+      return true;
+    });
+  }
+
+  // `g a` given to a function, such as the one that runs tasks: the frame
+  // of `g`, which nothing has stepped yet.
+  bool makesTask(NodePtr &n) {
+    std::string f = named(*n);
+    if (!suspends(f))
+      return false;
+    if (n->kind != N::Apply && !takesNothing_.count(f))
+      return false;
+    NodePtr &callee = n->kind == N::Apply ? n->kids[0] : n;
+    callee = syntax::makeNode(N::Name, callee->loc, taskMaker(f));
+    tasks_.insert(f);
+    return true;
+  }
+
+  void rewrite(NodePtr &n) {
+    if (n->kind == N::Lambda) {
+      refuseIn(*n, "a lambda");
+      return;
+    }
+    if (n->kind == N::Spread) {
+      refuseIn(*n, "a 'spread'");
+      return;
+    }
+    if (isWait(*n)) {
+      std::string callee = named(*n->kids[1]);
+      if (suspends(callee)) {
+        NodePtr call = std::move(n->kids[1]);
+        // One that takes nothing is called by its bare name.
+        if (call->kind != N::Apply) {
+          auto apply = syntax::makeNode(N::Apply, call->loc);
+          apply->add(std::move(call));
+          apply->add(syntax::makeNode(N::Unit, apply->loc));
+          call = std::move(apply);
+        }
+        n = std::move(call);
+        n->flags += n->flags.empty() ? kWaitedCall : cat(" ", kWaitedCall);
+        waitsOn_[function_].insert(callee);
+        at_.emplace(function_, n->loc);
+        // Its arguments, which are made before it is waited on.
+        for (size_t i = 1; i < n->kids.size(); ++i)
+          rewrite(n->kids[i]);
+        return;
+      }
+    }
+    if (std::string f = named(*n); suspends(f)) {
+      diags_.error(n->loc, cat("'", f,
+                               "' may suspend, so naming it runs nothing; "
+                               "write 'wait (",
+                               f, " ...)' to run it and go on once it ends"));
+      return;
+    }
+    for (size_t i = 0; i < n->kids.size(); ++i) {
+      NodePtr &k = n->kids[i];
+      if (!k)
+        continue;
+      if (n->kind == N::Apply && i > 0 && makesTask(k) && k->kind != N::Apply)
+        continue;
+      rewrite(k);
+    }
+  }
+
+  // Whether `f` is, here, a function that may suspend.
+  bool suspends(const std::string &f) const {
+    return suspending_.count(f) != 0 && locals_.count(f) == 0;
+  }
+
+  bool reaches(const std::string &from, const std::string &to,
+               std::set<std::string> &seen) {
+    if (!seen.insert(from).second)
+      return false;
+    for (const std::string &g : waitsOn_[from])
+      if (g == to || reaches(g, to, seen))
+        return true;
+    return false;
+  }
+
+  Node &program_;
+  syntax::Diagnostics &diags_;
+  std::set<std::string> suspending_;
+  std::set<std::string> takesNothing_;
+  std::set<std::string> tasks_;  // those run as tasks
+  std::string module_;           // the module it was imported from, or ""
+  std::string function_;         // whose body `rewrite` is in
+  std::set<std::string> locals_; // the names it binds
+  std::map<std::string, std::set<std::string>> waitsOn_;
+  std::map<std::string, syntax::SourceLoc> at_; // its first wait
+};
+
+} // namespace
+
+bool mentionsSuspends(const Node &program) {
+  return std::any_of(
+      program.kids.begin(), program.kids.end(), [](const NodePtr &item) {
+        if (item->kind != N::Interface)
+          return saysSuspends(*item);
+        return std::any_of(item->kids.begin(), item->kids.end(),
+                           [](const NodePtr &k) { return saysSuspends(*k); });
+      });
+}
+
+void expandWaits(Node &program, syntax::Diagnostics &diags) {
+  Waits(program, diags).run();
+}
+
+} // namespace pia::irgen

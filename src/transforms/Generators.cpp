@@ -17,6 +17,7 @@
 #include "mlir/Transforms/RegionUtils.h"
 #include "support/Cat.h"
 #include "transforms/ScalarizeRecords.h"
+#include "transforms/WaitLoc.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
@@ -67,8 +68,11 @@ Type kept(Type t) {
   return mlir::isa<mlir::IndexType>(t) ? Type(usizeType(t.getContext())) : t;
 }
 
-// Whether the frame can keep a value of type `t`: a plain number or bool.
+// Whether the frame can keep a value of type `t`: a plain number or bool, or
+// an array, whose elements the frame holds.
 bool plain(Type t) {
+  if (auto a = mlir::dyn_cast<ArrayType>(t))
+    return plain(a.getElementType());
   return mlir::isa<IntType, mlir::FloatType, mlir::IndexType>(t) ||
          t.isInteger(1);
 }
@@ -120,6 +124,9 @@ void gatherYields(mlir::func::FuncOp f) {
   f.walk([](mlir::func::ReturnOp r) { r->setOperands({}); });
 }
 
+// On a `pia.debug_local` that names one value, a local or a field of one,
+// from where it stands on.
+constexpr llvm::StringLiteral kHere = "pia.here";
 // On a `pia.debug_local` that says what a local in scope at a yield holds
 // there, beside those an assignment leaves.
 constexpr llvm::StringLiteral kAtYield = "pia.at_yield";
@@ -144,9 +151,22 @@ void fieldsOf(Type t, const std::string &name,
     fieldsOf(type, cat(name, ".", field.getValue().str()), out);
 }
 
+// `loc`, a place in a waited function whose code stands where it is waited
+// on, and that wait: src/transforms/WaitLoc.h.
+Location ownPlace(Location loc) {
+  WaitedAt w = waitedAt(loc);
+  return w ? w.own : loc;
+}
+
+// `to`, at the same depth of waits as `loc`.
+Location asDeepAs(Location loc, Location to) {
+  WaitedAt w = waitedAt(loc);
+  return w ? inWait(to, w.function, w.wait) : to;
+}
+
 // The name and type of each operand of `op`.
 llvm::SmallVector<Named> namesOf(DebugLocalOp op) {
-  auto n = mlir::dyn_cast<mlir::NameLoc>(op.getLoc());
+  auto n = mlir::dyn_cast<mlir::NameLoc>(ownPlace(op.getLoc()));
   auto f =
       n ? mlir::dyn_cast<mlir::FusedLoc>(n.getChildLoc()) : mlir::FusedLoc();
   auto meta = f ? mlir::dyn_cast_or_null<mlir::DictionaryAttr>(f.getMetadata())
@@ -156,23 +176,172 @@ llvm::SmallVector<Named> namesOf(DebugLocalOp op) {
     return {};
   llvm::SmallVector<std::pair<std::string, Type>> fields;
   fieldsOf(type.getValue(), n.getName().str(), fields);
+  // A waited function's parameter is named for each field by itself.
+  if (op.getValues().size() == 1 && (op->hasAttr(kHere) || fields.size() != 1))
+    return {{op.getLoc(), op.getValues()[0].getType()}};
   if (fields.size() != op.getValues().size())
     return {};
   llvm::SmallVector<Named> out;
   for (auto &[name, t] : fields)
     out.push_back(
-        {mlir::NameLoc::get(mlir::StringAttr::get(op.getContext(), name), f),
+        {asDeepAs(op.getLoc(),
+                  mlir::NameLoc::get(
+                      mlir::StringAttr::get(op.getContext(), name), f)),
          t});
   return out;
 }
 
 // `loc` without the names it carries.
 Location unnamed(Location loc) {
+  if (WaitedAt w = waitedAt(loc))
+    return inWait(unnamed(w.own), w.function, w.wait);
   if (!loc->findInstanceOf<mlir::NameLoc>())
     return loc;
   if (auto at = loc->findInstanceOf<mlir::FileLineColLoc>())
     return at;
   return mlir::UnknownLoc::get(loc.getContext());
+}
+
+constexpr llvm::StringLiteral kWaited = "pia.waited";
+constexpr llvm::StringLiteral kMaySuspend = "pia.suspends";
+
+// The foreign function that stands for stopping until something resumes the
+// task, `pause` of Pia.Task. No such function exists: the splitter puts a
+// suspension point in place of each call.
+constexpr llvm::StringLiteral kPause = "pia_task_pause";
+
+// With -g, the ops before `call` that name the locals in scope there.
+llvm::SmallVector<DebugLocalOp> namesBefore(mlir::func::CallOp call) {
+  llvm::SmallVector<DebugLocalOp> out;
+  for (Operation *op = call->getPrevNode(); op; op = op->getPrevNode()) {
+    auto d = mlir::dyn_cast<DebugLocalOp>(op);
+    if (!d || !d->hasAttr(kAtYield))
+      break;
+    out.push_back(d);
+  }
+  std::reverse(out.begin(), out.end());
+  return out;
+}
+
+// With -g, names each parameter of a waited function, `args`, which `b` is
+// at the start of, and gives each place in `body` the wait `at` it stands
+// at.
+void placeInWait(Block &body, mlir::func::FuncOp callee, Location at,
+                 llvm::ArrayRef<DebugLocalOp> around) {
+  mlir::MLIRContext *ctx = callee.getContext();
+  mlir::Attribute function =
+      waitedFunction(callee.getSymName(), callee.getLoc());
+  at = unnamed(at);
+  body.walk([&](Operation *op) {
+    op->setLoc(inWait(op->getLoc(), function, at));
+    for (mlir::Region &r : op->getRegions())
+      for (Block &b : r)
+        for (mlir::BlockArgument a : b.getArguments())
+          a.setLoc(inWait(a.getLoc(), function, at));
+  });
+  llvm::SmallVector<std::pair<Value, Location>> params;
+  std::map<std::string, int64_t> numbers;
+  for (mlir::BlockArgument a : body.getArguments()) {
+    auto n = mlir::dyn_cast<mlir::NameLoc>(a.getLoc());
+    auto f =
+        n ? mlir::dyn_cast<mlir::FusedLoc>(n.getChildLoc()) : mlir::FusedLoc();
+    auto meta =
+        f ? mlir::dyn_cast_or_null<mlir::DictionaryAttr>(f.getMetadata())
+          : mlir::DictionaryAttr();
+    if (!meta || !meta.get("type") || a.use_empty())
+      continue;
+    std::string root = n.getName().getValue().split('.').first.str();
+    int64_t number =
+        numbers.try_emplace(root, int64_t(numbers.size()) + 1).first->second;
+    mlir::Builder b(ctx);
+    llvm::SmallVector<mlir::NamedAttribute> more(meta.getValue());
+    more.push_back(b.getNamedAttr("arg", b.getI64IntegerAttr(number)));
+    params.push_back(
+        {a,
+         inWait(mlir::NameLoc::get(n.getName(), mlir::FusedLoc::get(
+                                                    ctx, f.getLocations(),
+                                                    b.getDictionaryAttr(more))),
+                function, at)});
+  }
+  auto name = [&](OpBuilder &b) {
+    for (auto &[v, loc] : params)
+      make<DebugLocalOp>(b, loc, mlir::ValueRange{v})
+          ->setAttr(kHere, b.getUnitAttr());
+  };
+  // Where it stops, the locals of what waits on it are in scope too.
+  body.walk([&](mlir::func::CallOp c) {
+    if (!c->hasAttr(kWaited))
+      return;
+    OpBuilder b(c);
+    for (auto &[v, loc] : params)
+      make<DebugLocalOp>(b, loc, mlir::ValueRange{v})
+          ->setAttr(kAtYield, b.getUnitAttr());
+    for (DebugLocalOp d : around)
+      b.clone(*d.getOperation());
+  });
+  OpBuilder b = OpBuilder::atBlockBegin(&body);
+  name(b);
+}
+
+// Puts what each waited call runs in its place, and what that waits on, so
+// that one frame holds them all and resuming goes straight to where the
+// innermost one stopped. No function waits on itself (Suspends.h), so this
+// ends.
+mlir::LogicalResult inlineWaits(mlir::func::FuncOp f, mlir::ModuleOp module) {
+  for (;;) {
+    mlir::func::CallOp call;
+    f.walk([&](mlir::func::CallOp c) {
+      if (!c->hasAttr(kWaited))
+        return mlir::WalkResult::advance();
+      call = c;
+      return mlir::WalkResult::interrupt();
+    });
+    if (!call)
+      return mlir::success();
+    OpBuilder b(call);
+    auto callee = module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+    if (!callee)
+      return mlir::failure();
+    if (auto c = callee->getAttrOfType<mlir::StringAttr>("pia.extern")) {
+      if (c.getValue() != kPause || call->getNumResults() != 0)
+        return mlir::failure();
+      make<GeneratorYieldOp>(b, call.getLoc(), mlir::ValueRange{});
+      call.erase();
+      continue;
+    }
+    if (callee.isExternal() || !callee.getBody().hasOneBlock())
+      return mlir::failure();
+    mlir::func::FuncOp copy = callee.clone();
+    eraseProof(copy);
+    Block &body = copy.getBody().front();
+    bool named = call.getLoc()->findInstanceOf<mlir::NameLoc>() ||
+                 mlir::isa_and_nonnull<DebugLocalOp>(call->getPrevNode()) ||
+                 llvm::any_of(body.getArguments(), [](mlir::BlockArgument a) {
+                   return mlir::isa<mlir::NameLoc>(a.getLoc());
+                 });
+    if (named)
+      placeInWait(body, callee, call.getLoc(), namesBefore(call));
+    auto ret = mlir::cast<mlir::func::ReturnOp>(body.getTerminator());
+    if (ret->getNumOperands() != call->getNumResults()) {
+      copy.erase();
+      return mlir::failure();
+    }
+    for (auto [arg, v] :
+         llvm::zip_equal(body.getArguments(), call->getOperands()))
+      arg.replaceAllUsesWith(v);
+    llvm::SmallVector<Value> results(ret->getOperands());
+    call->replaceAllUsesWith(results);
+    ret.erase();
+    call->getBlock()->getOperations().splice(call->getIterator(),
+                                             body.getOperations());
+    if (auto n = mlir::dyn_cast<mlir::NameLoc>(ownPlace(call.getLoc()));
+        n && results.size() == 1 && !results[0].use_empty() &&
+        mlir::isa<mlir::FusedLoc>(n.getChildLoc()))
+      make<DebugLocalOp>(b, call.getLoc(), mlir::ValueRange(results))
+          ->setAttr(kHere, b.getUnitAttr());
+    call.erase();
+    copy.erase();
+  }
 }
 
 bool suspends(Operation *op) {
@@ -233,6 +402,9 @@ Value recompute(Value v, OpBuilder &b, Block *entry) {
 // parameters, it takes as arguments.
 struct Blocks {
   mlir::func::FuncOp f;
+  // Whether it is a function run as a task, which stops with no value and
+  // returns one.
+  bool task = false;
   struct Yield {
     GeneratorYieldOp op;
     Block *after;
@@ -251,7 +423,14 @@ struct Blocks {
   mlir::LogicalResult build(mlir::func::FuncOp body) {
     f = mlir::cast<mlir::func::FuncOp>(body->clone());
     eraseProof(f);
-    gatherYields(f);
+    task = body->hasAttr(kMaySuspend);
+    // Running a step of it is an ordinary call.
+    f->removeAttr(kMaySuspend);
+    if (!task)
+      gatherYields(f);
+    else if (mlir::failed(
+                 inlineWaits(f, body->getParentOfType<mlir::ModuleOp>())))
+      return mlir::failure();
     if (mlir::failed(openLoops(f)))
       return mlir::failure();
     mlir::Region &region = f.getBody();
@@ -284,7 +463,11 @@ struct Blocks {
       for (auto &[value, named] : names_[op])
         for (auto [i, v] : llvm::enumerate(kept_[y.after]))
           if (v == value &&
-              seen.insert(mlir::cast<mlir::NameLoc>(named.loc).getName())
+              seen
+                  .insert(mlir::LocationAttr(asDeepAs(
+                      named.loc, mlir::NameLoc::get(mlir::cast<mlir::NameLoc>(
+                                                        ownPlace(named.loc))
+                                                        .getName()))))
                   .second)
             y.locals.push_back({unsigned(i), named});
       yields.push_back(std::move(y));
@@ -301,6 +484,11 @@ private:
   // What each block that resumes the body was given by `passLive`.
   llvm::DenseMap<Block *, llvm::SmallVector<Value>> kept_;
 
+  // The value each op that names one where it is made is about. The op only
+  // marks the place until the frame is settled, so that naming a value
+  // never keeps it.
+  llvm::DenseMap<Operation *, Value> here_;
+
   void readNames(llvm::ArrayRef<GeneratorYieldOp> ops) {
     for (GeneratorYieldOp op : ops)
       for (Operation *at = op->getPrevNode();
@@ -313,12 +501,28 @@ private:
             if (auto i = v.getDefiningOp<FromIndexOp>())
               names_[op].push_back({i->getOperand(0), named});
           }
-    f.walk([](DebugLocalOp d) { d.erase(); });
+    f.walk([&](DebugLocalOp d) {
+      // What an assignment gives a local, each field of a record by itself.
+      if (!d->hasAttr(kAtYield) && !d->hasAttr(kHere)) {
+        OpBuilder b(d);
+        for (auto [v, named] : llvm::zip(d.getValues(), namesOf(d))) {
+          auto one = make<DebugLocalOp>(b, named.loc, mlir::ValueRange{});
+          one->setAttr(kHere, b.getUnitAttr());
+          here_[one] = v;
+        }
+      }
+      if (!d->hasAttr(kHere)) {
+        d.erase();
+        return;
+      }
+      here_[d] = d.getValues()[0];
+      d->setOperands({});
+    });
   }
 
   // Drops each value a pass has erased, before another takes its address.
   void forgetErased() {
-    if (names_.empty())
+    if (names_.empty() && here_.empty())
       return;
     llvm::DenseSet<Value> here;
     f.walk([&](Block *b) {
@@ -328,6 +532,9 @@ private:
     });
     for (auto &[op, list] : names_)
       llvm::erase_if(list, [&](auto &n) { return !here.contains(n.first); });
+    for (auto &[op, v] : here_)
+      if (!here.contains(v))
+        v = Value();
   }
 
   void recomputeReads(Block *entry) {
@@ -403,6 +610,15 @@ private:
         for (mlir::OpOperand &o : op->getOpOperands())
           o.set(now(o.get()));
       });
+      for (auto d : llvm::make_early_inc_range(b.getOps<DebugLocalOp>())) {
+        Value v = here_.lookup(d);
+        if (v && v.getParentBlock() != &b && !isParameter(v, entry))
+          v = here.lookup(v);
+        if (v)
+          d->setOperands({v});
+        else
+          d.erase();
+      }
       auto branch = mlir::dyn_cast<mlir::BranchOpInterface>(b.getTerminator());
       if (!branch)
         continue;
@@ -460,9 +676,9 @@ generatorSlots(mlir::func::FuncOp body, std::optional<GeneratorError> &error) {
     llvm::SmallVector<bool> taken(slots.size(), false);
     for (mlir::BlockArgument a : y.after->getArguments()) {
       if (!plain(a.getType())) {
-        error = {"a generator's frame keeps numbers and bools across a "
-                 "'yield' for now, not a buffer or a slice taken before it; "
-                 "take the slice again after the 'yield'",
+        error = {"a generator's frame keeps numbers, bools and arrays across a "
+                 "'yield' for now, not a slice taken before it; take the "
+                 "slice again after the 'yield'",
                  a.getLoc()};
         return std::nullopt;
       }
@@ -500,12 +716,11 @@ void nameLocals(Blocks &blocks) {
   for (Blocks::Yield &y : blocks.yields)
     for (auto &[i, named] : y.locals) {
       Value v = y.after->getArgument(i);
-      if (mlir::isa<mlir::IndexType>(v.getType()) &&
-          mlir::isa<IntType>(named.type)) {
-        OpBuilder b = OpBuilder::atBlockBegin(y.after);
-        v = make<FromIndexOp>(b, unnamed(named.loc), named.type, v);
-      }
-      if (v.getType() == named.type)
+      // A loop's counter may be the index it is: a conversion would be one
+      // more instruction for the optimiser to weigh.
+      if (v.getType() == named.type ||
+          (mlir::isa<mlir::IndexType>(v.getType()) &&
+           mlir::isa<IntType>(named.type)))
         here(v, named.loc);
     }
   for (Block &b : llvm::drop_begin(blocks.f.getBody()))
@@ -534,9 +749,14 @@ mlir::Attribute debugFrame(GeneratorOp op, const Blocks &blocks,
          b.getNamedAttr("slots", b.getDenseI64ArrayAttr(used)),
          b.getNamedAttr("locals", b.getArrayAttr(locals))}));
   }
-  return b.getDictionaryAttr(
-      {b.getNamedAttr("type", op->getAttr("pia.frame")),
-       b.getNamedAttr("yields", b.getArrayAttr(yields))});
+  llvm::SmallVector<mlir::NamedAttribute> out{
+      b.getNamedAttr("type", op->getAttr("pia.frame")),
+      b.getNamedAttr("yields", b.getArrayAttr(yields))};
+  if (blocks.task)
+    out.push_back(b.getNamedAttr(
+        "task",
+        b.getI64IntegerAttr(mlir::func::FuncOp(blocks.f).getNumResults())));
+  return b.getDictionaryAttr(out);
 }
 
 // The function that is made of f'body: `f.body`, as a debugger shows it, and
@@ -544,6 +764,18 @@ mlir::Attribute debugFrame(GeneratorOp op, const Blocks &blocks,
 std::string codeName(llvm::StringRef body) {
   auto [name, instance] = body.split("'body");
   return cat(name.str(), ".body", instance.str());
+}
+
+// How many values the frame of `body` has for what it yields, or for what a
+// task returns. A generator's last parameters are the proof's buffers.
+unsigned itemsOf(mlir::func::FuncOp body) {
+  if (body->hasAttr(kMaySuspend))
+    return body.getNumResults();
+  unsigned items = 0;
+  for (unsigned i = body.getNumArguments();
+       i > 0 && body.getArgAttr(i - 1, "pia.sequence"); --i)
+    ++items;
+  return items;
 }
 
 // f.body, from the frame to the frame, for the body `body` with `params`
@@ -563,11 +795,8 @@ mlir::func::FuncOp codeOf(mlir::ModuleOp module, mlir::func::FuncOp body,
   Block *start = &region.front();
   // The body's parameters are the generator's, then the proof's buffers,
   // one for each field of a value it yields.
-  unsigned items = 0;
-  for (unsigned i = f.getNumArguments(); i > 0; --i, ++items)
-    if (!f.getArgAttr(i - 1, "pia.sequence"))
-      break;
-  unsigned params = f.getNumArguments() - items;
+  unsigned items = itemsOf(body);
+  unsigned params = f.getNumArguments() - (blocks.task ? 0 : items);
   unsigned firstSlot = 1 + items + params;
   if (frame.size() < firstSlot) {
     body.emitError("a generator's frame does not hold its parameters");
@@ -598,6 +827,8 @@ mlir::func::FuncOp codeOf(mlir::ModuleOp module, mlir::func::FuncOp body,
         b, loc, state,
         b.getIntegerAttr(b.getIntegerType(kBoundWidth), int64_t(k)));
   };
+  llvm::SmallVector<mlir::func::ReturnOp> ends(
+      region.getOps<mlir::func::ReturnOp>());
   // Each yield returns the frame.
   for (auto [k, y] : llvm::enumerate(blocks.yields)) {
     auto branch = mlir::cast<mlir::cf::BranchOp>(y.op->getNextNode());
@@ -620,14 +851,14 @@ mlir::func::FuncOp codeOf(mlir::ModuleOp module, mlir::func::FuncOp body,
     branch.erase();
     y.op.erase();
   }
-  region.walk([&](mlir::func::ReturnOp r) {
-    if (r->getNumOperands() > 0)
-      return;
+  for (mlir::func::ReturnOp r : ends) {
     OpBuilder b(r);
     llvm::SmallVector<Value> out(in);
     out[0] = stateIs(b, kDone);
+    for (auto [i, v] : llvm::enumerate(r->getOperands()))
+      out[1 + i] = v;
     r->setOperands(out);
-  });
+  }
 
   // The way in: to the start, or to the yield the state names.
   Block *at = dispatch;
@@ -699,7 +930,10 @@ mlir::func::FuncOp codeOf(mlir::ModuleOp module, mlir::func::FuncOp body,
 mlir::LogicalResult splitGenerators(mlir::ModuleOp module) {
   llvm::SmallVector<GeneratorOp> ops;
   module.walk([&](GeneratorOp op) { ops.push_back(op); });
-  if (ops.empty())
+  if (ops.empty() && llvm::none_of(module.getOps<mlir::func::FuncOp>(),
+                                   [](mlir::func::FuncOp f) {
+                                     return f->hasAttr(kMaySuspend);
+                                   }))
     return mlir::success();
   // A module that was not verified may still have whole records.
   if (llvm::any_of(ops, [](GeneratorOp op) {
@@ -733,10 +967,7 @@ mlir::LogicalResult splitGenerators(mlir::ModuleOp module) {
       args.clear();
       Location loc = op.getLoc();
       size_t params = op.getArgs().size();
-      size_t items = 0;
-      for (unsigned i = body.getNumArguments();
-           i > 0 && body.getArgAttr(i - 1, "pia.sequence"); --i)
-        ++items;
+      size_t items = itemsOf(body);
       args.push_back(make<ConstantOp>(
           b, loc, frame[0],
           b.getIntegerAttr(b.getIntegerType(kBoundWidth), int64_t(kStart))));
@@ -744,11 +975,23 @@ mlir::LogicalResult splitGenerators(mlir::ModuleOp module) {
         args.push_back(i > items && i <= items + params
                            ? op.getArgs()[i - 1 - items]
                            : Value(make<ErasedOp>(b, loc, frame[i])));
+      // Making a generator runs it to its first value. Making a task runs
+      // nothing, so what schedules it chooses when it starts.
+      if (body->hasAttr(kMaySuspend)) {
+        op.replaceAllUsesWith(args);
+        op.erase();
+        continue;
+      }
     }
     auto call = make<mlir::func::CallOp>(b, op.getLoc(), code, args);
     op.replaceAllUsesWith(call.getResults());
     op.erase();
   }
+  // Nothing calls a function that may suspend but the ones that wait on it,
+  // whose code is split by now.
+  for (auto f : module.getOps<mlir::func::FuncOp>())
+    if (f->hasAttr(kMaySuspend))
+      bodies.insert(f);
   for (Operation *body : bodies)
     body->erase();
   if (!debug.empty())
