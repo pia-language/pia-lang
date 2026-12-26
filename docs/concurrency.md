@@ -378,7 +378,7 @@ A foreign call that blocks, such as `read` on a pipe or a long `fsync`, would st
 The scheduler lives in `Pia.Task`, written in Pia over the core ([ADR 0023](adr/0023-minimal-core-self-hosted-stdlib.md)):
 
 - **Workers**: one OS thread per performance core (`sysctlbyname`), from `Pia.Sys.Thread`.
-- **Queues**: a work-stealing deque per worker (Chase-Lev), written in Pia over `atomic<T>` and proved by the model checker (section 4).
+- **Queues**: a work-stealing deque per worker, a ring that its owner puts tasks in at the back and any worker takes from at the front, written in Pia over `atomic<T>` ([`Pia.Task.Deque`](library.md#the-system-and-the-gpu), built) and to be proved for any number of workers by the model checker (section 4).
 - **I/O**: `Pia.Io` wraps `kqueue`/`kevent` on macOS (epoll or io_uring on a later Linux port). A task that waits on a descriptor parks until `kevent` reports it ready.
 - **Timers**: a timer wheel driven by the same `kevent` call.
 - **Stacks**: a task's stack is sized by its proved `stack` bound and lent by the stack allocator, from the default heap unless the scope is given another. Allocators are explicit `@linear` values ([stdlib.md](stdlib.md#7-linear-resources-and-memory)).

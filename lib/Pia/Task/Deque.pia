@@ -1,0 +1,86 @@
+(* Pia.Task.Deque (#986, ADR 0119, section 7): a worker's queue of tasks that
+   can go on. The worker that owns it puts tasks in at the back, and any worker
+   takes them from the front, so a stolen task is one that waited longest.
+
+   A ring of 256 words, and two counts that only grow: how many were taken, and
+   how many were put. A word is free again once the count that took its task is
+   written, and a taker that read a word which was reused since finds that
+   count moved and starts again. A taker reads the count put first: the owner
+   had seen all but 256 of those taken when it wrote that, so the taker does
+   too, and never finds more than 256 between the two. Nothing here is trusted: each function proves
+   its indices and that it ends, whatever other threads write. That each task
+   is taken once is a claim about every thread's steps together: small cases of
+   it are proved under RC11 and each target's own model in
+   tests/memory/deque.pia, task_deque_run_test tries it on threads, and any
+   number of threads is for the model checker (#81). *)
+module Pia.Task.Deque : Deques
+
+interface Deques = sig
+  (** The words of a deque: the count of tasks taken, the count put, each on
+      cache lines of its own, and the ring. A deque of zeros is empty. *)
+  let words : usize = 288
+  (** Puts `x` at the back, unless the ring is full. Only the owner calls it. A
+      task is not zero. *)
+  let push : (q : borrowed [atomic u64]) -> (x : u64{1..}) -> bool
+    requires len q = 288
+    costs iterations <= 0
+  (** Takes the task at the front, or zero if there is none. *)
+  let take : (q : borrowed [atomic u64]) -> u64
+    requires len q = 288
+    costs iterations <= 257
+  (** Moves the front half of what `q` holds to the back of `to`, which the
+      caller owns, and is how many tasks moved: zero too if another worker took
+      some of them meanwhile, or if `to` is over half full. *)
+  let steal : (q : borrowed [atomic u64]) -> (to : borrowed [atomic u64]) -> u64
+    requires len q = 288 && len to = 288
+    ensures result <= 128
+    costs iterations <= 128
+end
+
+let words : usize = 288
+
+let push (q : borrowed [atomic u64]) (x : u64{1..}) : bool
+= let t = atomic_load acquire q.[16] in
+  let h = atomic_load acquire q.[0] in
+  if t -| h >= 256 then false
+  else
+    (atomic_store relaxed q.[32 + t % 256] x;
+     atomic_store release q.[16] (t +| 1);
+     true)
+
+let take (q : borrowed [atomic u64]) : u64
+= let t = atomic_load acquire q.[16] in
+  let first = atomic_load acquire q.[0] in
+  if first >= t || t - first > 256 then 0
+  else
+    (let h : mutable u64 = first in
+     let got : mutable u64 = 0 in
+     while h < t
+       invariant first <= h && h <= t && t - first <= 256
+       invariant spent iterations <= h - first
+       decreases t - h
+     do
+       let x = atomic_load acquire q.[32 + h % 256] in
+       let was = atomic_cas acq_rel acquire q.[0] h (h + 1) in
+       if was = h then (got <- x; h <- t)
+       else if was > h && was < t then h <- was
+       else h <- t
+     done;
+     got)
+
+let steal (q : borrowed [atomic u64]) (to : borrowed [atomic u64]) : u64
+= let t = atomic_load acquire q.[16] in
+  let h = atomic_load acquire q.[0] in
+  let back = atomic_load acquire to.[16] in
+  let front = atomic_load acquire to.[0] in
+  if h >= t || t - h > 256 || back -| front > 128 then 0
+  else
+    (let n = (t - h + 1) / 2 in
+     for i in 0 .. n
+       invariant spent iterations <= i
+     do
+       atomic_store relaxed to.[32 + (back +| i) % 256] (atomic_load acquire q.[32 + (h +| i) % 256])
+     done;
+     if atomic_cas acq_rel acquire q.[0] h (h + n) = h then
+       (atomic_store release to.[16] (back +| n); n)
+     else 0)
