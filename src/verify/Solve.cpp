@@ -438,6 +438,11 @@ constexpr unsigned long long kWithoutAxiomsRlimit = 10000000;
 // prove there; each of those spends this before the full query.
 constexpr unsigned long long kNonExtensionalRlimit = 4000000;
 
+// The budget of that attempt's second turn, with Z3's `smt` core alone. The
+// goals it is for, rows of B+ tree nodes whose slices' lengths are tied to
+// their fields (#2001), take 0.1M to 1.5M there.
+constexpr unsigned long long kCoreRlimit = 2000000;
+
 // The budget of the attempt in `solve` with a successor bound's cases
 // (#1239). Extending a range fact by one point takes 0.17M there and
 // timed out without them; a goal they do not help spends this before the
@@ -1561,49 +1566,61 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
   // A sliced goal is tried too: the slice keeps the extensionality axiom,
   // so a fact the goal does not need, such as a cost counter's value,
   // made the slice drop a declaration and the frame time out (#1416).
-  // The solver is Z3's `smt` core alone. Z3's default solver rewrites the
-  // query first, and its search then spent 500 times as much on an easy
-  // goal, or not, by how many lengths the query declared (#2001).
-  if (last != &witness && nestsArrays(full.assertions()))
-    try {
-      z3::context ectx;
-      z3::solver weak = job.strategy.empty()
-                            ? z3::tactic(ectx, "smt").mk_solver()
-                            : solverFor(ectx, job.strategy);
-      z3::params ep(ectx);
-      ep.set("timeout", options.timeoutMs);
-      ep.set("rlimit",
-             static_cast<unsigned>(
-                 options.rlimit ? std::min<unsigned long long>(
-                                      options.rlimit, kNonExtensionalRlimit)
-                                : kNonExtensionalRlimit));
-      ep.set("smt.array.extensional", false);
-      if (q.quantifiesBuffers ||
-          (job.fallback && job.fallback->quantifiesBuffers)) {
-        ep.set("auto_config", false);
-        ep.set("smt.mbqi", false);
-      }
-      weak.set(ep);
-      weak.from_string(sharedSizes(*job.script).c_str());
-      SolverCost before = solverCost(weak);
-      z3::check_result r = weak.check();
-      SolverCost spent = charge(solverCost(weak) - before);
-      if (r == z3::unsat) {
-        out.proved = true;
-        out.method = "smt";
-        report(spent);
-        if ((!q.axioms.empty() && !q.genericProof) || !q.assumes.empty())
-          out.axiomsUsed = used(full, q);
-        if (!key.empty() && options.cacheWrites &&
-            (options.trackAxioms || out.axiomsUsed.empty())) {
-          SolverCost total = spentSoFar();
-          cacheStore(options.cache, key, spent, &out.axiomsUsed,
-                     /*presburger=*/false, &total);
+  // Where Z3's default solver gives up, its `smt` core alone gets a small
+  // turn: on these goals either one may take 500 times as long as the other,
+  // and which one does changes with as little as how many lengths the query
+  // declares (#2001).
+  if (last != &witness && nestsArrays(full.assertions())) {
+    auto within = [&](unsigned long long budget) {
+      return static_cast<unsigned>(
+          options.rlimit ? std::min<unsigned long long>(options.rlimit, budget)
+                         : budget);
+    };
+    struct Turn {
+      bool core;
+      unsigned rlimit;
+    };
+    std::vector<Turn> turns{{false, within(kNonExtensionalRlimit)}};
+    if (job.strategy.empty())
+      turns.push_back({true, within(kCoreRlimit)});
+    for (Turn turn : turns)
+      try {
+        z3::context ectx;
+        z3::solver weak = turn.core ? z3::solver(ectx, z3::solver::simple())
+                                    : solverFor(ectx, job.strategy);
+        z3::params ep(ectx);
+        ep.set("timeout", options.timeoutMs);
+        ep.set("rlimit", turn.rlimit);
+        ep.set("smt.array.extensional", false);
+        if (q.quantifiesBuffers ||
+            (job.fallback && job.fallback->quantifiesBuffers)) {
+          ep.set("auto_config", false);
+          ep.set("smt.mbqi", false);
         }
-        return;
+        weak.set(ep);
+        weak.from_string(sharedSizes(*job.script).c_str());
+        SolverCost before = solverCost(weak);
+        z3::check_result r = weak.check();
+        SolverCost spent = charge(solverCost(weak) - before);
+        if (r == z3::unsat) {
+          out.proved = true;
+          out.method = "smt";
+          report(spent);
+          if ((!q.axioms.empty() && !q.genericProof) || !q.assumes.empty())
+            out.axiomsUsed = used(full, q);
+          if (!key.empty() && options.cacheWrites &&
+              (options.trackAxioms || out.axiomsUsed.empty())) {
+            SolverCost total = spentSoFar();
+            cacheStore(options.cache, key, spent, &out.axiomsUsed,
+                       /*presburger=*/false, &total);
+          }
+          return;
+        }
+        if (r == z3::sat)
+          break;
+      } catch (const z3::exception &) {
       }
-    } catch (const z3::exception &) {
-    }
+  }
   // A quantified goal whose range bounds are successors, `u < e + 1`, is
   // next tried with each such bound's two cases beside it
   // (successorCases). Exact, so unsat is a proof; anything else is decided

@@ -433,6 +433,17 @@ let inner_borrow_right (k : type where Pia.Core.Order.Ord k) (v : type) (ka : ty
   Pia.Mem.BtreeNodePair.kv_eq (old p) p;
   cap_ibr (old (p.nd.seps.v)) (old (p.nd.deg.v)) p.nd.seps.v p.nd.deg.v p.nd.ilive.v g j a b (p.nd.deg.v.[g]) da db (let [x] (e : k) : usize => cost of less x e) w
 
+(* What has moved up one from e on, and at e - 1, has moved up one from e - 1
+   on. By cases, and apart from su_row: as one goal it is a matter of luck
+   whether the solver finds this step or times out. *)
+let lemma su_down (t : type) (was : [t]) (now : [t]) (e : usize) (hi : usize) : unit
+  requires 0 < e && e <= hi && hi < len now && len was = len now
+  requires now.[e] = was.[e - 1]
+  requires forall (i in e .. hi). now.[i + 1] = was.[i]
+  ensures forall (i in e - 1 .. hi). now.[i + 1] = was.[i]
+= assert (forall (i in e - 1 .. hi). i = e - 1 || now.[i + 1] = was.[i]);
+  assert (forall (i in e - 1 .. hi). i <> e - 1 || now.[i + 1] = was.[i])
+
 (* Node q's slots 0 .. n - 1 move up one, to 1 .. n; only row q changes. *)
 let su_row (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (q : usize) (n : usize) : unit
 = let e : mutable usize = q * 8 + n in
@@ -449,6 +460,7 @@ let su_row (t : type) (r : region) (g : inout mutable Pia.Mem.Rows.rows t r) (q 
     let x = Pia.Mem.BtreeNodes.rk g q (i - 1) in
     Pia.Mem.BtreeNodes.wk g q i x;
     assert (g.v.[e] = old (g.v.[e - 1]));
+    su_down (old g.v) g.v e (q * 8 + n);
     e <- e - 1;
     c <- c + 1
   done
