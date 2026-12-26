@@ -49,6 +49,12 @@ interface Terms = sig
   (** xs.[i] <- v, where there is a row i. *)
   let put : (t : type) -> (xs : inout mutable [t]) -> (i : usize) -> (v : t) -> unit
     ensures len xs = old (len xs)
+  (** How well term u of the function whose terms start at tb fits term e of
+      the row whose terms start at kb, as `unify` says: 0 when it does not,
+      and otherwise 1 more than how many constants that puts a term for. Row t
+      of `new` is then what stands for t, 1 more than a term, or 0. *)
+  let suits : (c : core) -> (l : logic) -> (exact : bool) -> (made : [u32]) -> (subst : [u32]) -> (new : inout mutable [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (e : u32) -> (u : u32) -> u32
+    ensures len new = old (len new)
   (** Takes the term u of the function whose terms start at tb for the term e
       of the row whose terms start at kb, and what each is applied to for each
       other, down to the constants: true, with the terms in `subst`, when that
@@ -179,18 +185,19 @@ let put (t : type) (xs : inout mutable [t]) (i : usize) (v : t) : unit
    `subst`, when that is one term for each and agrees with what is there. Only
    a constant is taken for one that `made` has a word for, and, when `exact`,
    only the one of its own name for any. *)
-let unify (c : core) (l : logic) (exact : bool) (made : [u32]) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (kb : u32) (tb : u32) (e : u32) (u : u32) : bool
+let suits (c : core) (l : logic) (exact : bool) (made : [u32]) (subst : [u32]) (new : inout mutable [u32]) (off : u32) (kb : u32) (tb : u32) (e : u32) (u : u32) : u32
 = let p : usize = kb in
   let q : usize = tb in
   let at : usize = off in
   if row l.sort (p + e) <> row l.sort (q + u) ||
-     ((exact || meaning c.class l.top (p + e) <> 22) && row l.top (p + e) <> row l.top (q + u)) || u = 0xffff_ffff then false
+     ((exact || meaning c.class l.top (p + e) <> 22) && row l.top (p + e) <> row l.top (q + u)) || u = 0xffff_ffff then 0
   else (
     for t in 0 .. e
       invariant len new = old (len new)
     do put new t 0 done;
     put new e (u + 1);
     let ok : mutable bool = true in
+    let free : mutable u32 = 1 in
     let last : usize = e in
     let left : mutable usize = last + 1 in
     while ok && left > 0
@@ -206,7 +213,9 @@ let unify (c : core) (l : logic) (exact : bool) (made : [u32]) (subst : inout mu
          let g = p + t in
          let h = q + z - 1 in
          if row l.sort g <> row l.sort h then ok <- false
-         else if meaning c.class l.top g = 22 then ok <- (if exact then row l.top g = row l.top h else row made g = 0 || meaning c.class l.top h = 22)
+         else if meaning c.class l.top g = 22 then (
+           free <- free +| 1;
+           ok <- (if exact then row l.top g = row l.top h else row made g = 0 || meaning c.class l.top h = 22))
          else (
            let lo : usize = from_row l.aend g in
            let hi : usize = row l.aend g in
@@ -225,12 +234,19 @@ let unify (c : core) (l : logic) (exact : bool) (made : [u32]) (subst : inout mu
              done)));
       left <- t
     done;
-    (if ok then
-       for t in 0 .. last + 1
-         invariant len subst = old (len subst)
-       do
-         let z = row new t in
-         if z <> 0 then put subst (at + t) z else ()
-       done
-     else ());
-    ok)
+    if ok then free else 0)
+
+(* Unifies the term e of a row whose terms start at kb with the term u of the
+   function whose terms start at tb. *)
+let unify (c : core) (l : logic) (exact : bool) (made : [u32]) (subst : inout mutable [u32]) (new : inout mutable [u32]) (off : u32) (kb : u32) (tb : u32) (e : u32) (u : u32) : bool
+= if suits c l exact made subst new off kb tb e u = 0 then false
+  else (
+    let at : usize = off in
+    let last : usize = e in
+    for t in 0 .. last + 1
+      invariant len subst = old (len subst)
+    do
+      let z = row new t in
+      if z <> 0 then put subst (at + t) z else ()
+    done;
+    true)
