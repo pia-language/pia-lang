@@ -1,0 +1,21 @@
+(* Two loops with values that no invariant names, for check_test.sh, so no
+   goal says what they start as or what an iteration leaves: that each is in
+   its type's range is what the file's own account of the loop gives. The
+   first loop has no goal after it. *)
+let latest (xs : [u8]) (n : u8) : u8
+= let x : mutable u8 = n in
+  for i in 0 .. len xs do
+    x <- (if xs.[i] > 7 then xs.[i] else 41)
+  done;
+  x
+
+let counted (n : u32) : u8
+= let k : mutable u32 = n in
+  let steps : mutable u8 = 23 in
+  while k > 0
+    decreases k
+  do
+    k <- k - 1;
+    steps <- (if steps > 99 then 100 else 77)
+  done;
+  steps

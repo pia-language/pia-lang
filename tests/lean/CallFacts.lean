@@ -49,7 +49,9 @@ the call's own terms put for the contract's constants. This file proves:
    not so there, of the values it left.
    `at_most_sound` (tools/pia-check/Ranges.pia): what the facts of a goal say
    of a value's range, on its path, holds, which is how a loop keeps a value
-   in one when no goal asks for that. `sized_sound`
+   in one when no goal asks for that. `carried_sound`
+   (tools/pia-check/Carried.pia): so does the range of a value that no
+   invariant names, by the facts before the loop and at an iteration's end. `sized_sound`
    (tools/pia-check/Sizes.pia): so does a range that a sum, a shift or a mask
    keeps to, as Sizes.lean says. `filled_sound`
    (tools/pia-check/Elements.pia): so does what they say of the elements of a
@@ -1074,6 +1076,46 @@ theorem at_most_sound (S : Sem U) {le ite : Op} {Up : Term → Term → Prop}
       · have := iy hs (more hc hn)
         unfold Holds at *; simp only [eval, evals] at *
         rwa [cong _ (eval S a u) _ (eval S a y) _ rfl (not _ _ _ _ hc)]
+
+/-- `in_range` (tools/pia-check/Carried.pia): each comparison in the term, with
+the values `s` for constants, is one that `At` holds of. -/
+inductive InRange (le : Op) (At : Term → Term → Prop) (s : Nat → Term) : Term → Prop where
+  | le {u v} : At (put s u) (put s v) → InRange le At s (.app le [u, v])
+  | both {x y} : InRange le At s x → InRange le At s y → InRange le At s (.app .both [x, y])
+
+theorem in_range_sound (S : Sem U) {le : Op} {At : Term → Term → Prop} (a : Asg U)
+    (ha : ∀ u v, At u v → Holds S a (.app le [u, v])) {s : Nat → Term} {t : Term}
+    (h : InRange le At s t) : Holds S a (put s t) := by
+  induction h with
+  | le h => simpa only [put, puts] using ha _ _ h
+  | both _ _ ix iy =>
+      unfold Holds at *
+      simp only [put, puts, eval, evals, S.both] at *
+      exact ⟨ix, iy⟩
+
+/-- The range of a constant, which piac assumes on no path. -/
+def range (t : Term) : Inv := ⟨.app .tru [], t, .app .tru []⟩
+
+/-- `carried_ok` (tools/pia-check/Carried.pia): the facts before the loop put
+what it starts with in a range, and those at the end of an iteration, on its
+path, which `way` has, put what that leaves in it (`At` and `At'`, by
+`at_most_sound` or `sized_sound`). So the range is what `loop_sound` and
+`leave_sound` ask of an invariant, one of those that the facts at the end of an
+iteration may have among them. L has the loop's constants for `loop_sound`, and
+those after it for `leave_sound`. -/
+theorem carried_sound (S : Sem U) {L : Loop} {body : Nat → Prop} {le : Op}
+    {before after way : List Term} {At At' : Term → Term → Prop} {t : Term}
+    (new : Free body (put L.first t))
+    (ha : ∀ a, (∀ q ∈ before, Holds S a q) → ∀ u v, At u v → Holds S a (.app le [u, v]))
+    (ha' : ∀ m, (∀ q ∈ after, Holds S m q) → (∀ q ∈ way, Holds S m q) →
+      ∀ u v, At' u v → Holds S m (.app le [u, v]))
+    (first : InRange le At L.first t) (next : InRange le At' L.next t) :
+    Enters S L body before (range t) ∧
+      ∀ m, (∀ q ∈ after, Holds S m q) → (∀ q ∈ way, Holds S m q) →
+        Holds S m (put L.next (range t).says) :=
+  ⟨⟨fun _ => id, by simp [range, Free, Frees], new,
+      fun a h => (holds_on S a _ _).2 fun _ => in_range_sound S a (ha a h) first⟩,
+    fun m h hw => in_range_sound S m (ha' m h hw) next⟩
 
 /-- `top_in` and `low_in`: what a fact says, or a part of it, on a path that
 this one goes on from. -/

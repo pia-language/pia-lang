@@ -19,6 +19,7 @@ import Pia.Check.Elements.Elements as N
 import Pia.Check.Laws.Laws as A
 import Pia.Check.Loops.Loops as L
 import Pia.Check.Ends.Ends as W
+import Pia.Check.Carried.Carried as V
 
 let put (o : F.file) (b : [u8]) : unit =
   match F.write_all o b with | Ok -> () | Err _ -> ()
@@ -230,6 +231,9 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           match G.map s (goals + 1) with
           | Err _ -> false
           | Ok m16 ->
+          match G.map s (12 * terms + 1) with
+          | Err _ -> false
+          | Ok m17 ->
           let t = 8 * ops in
           let e = 4 * terms in
           let g = 4 * facts in
@@ -244,6 +248,9 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let u : mutable [u32] = cast m2.[0 .. 4 * room] in
           let u' : mutable [u32] = cast m12.[0 .. 4 * room] in
           let v : mutable [u32] = cast m14.[0 .. 4 * room] in
+          let placed : mutable [u32] = cast m17.[0 .. e] in
+          let born'' : mutable [u32] = cast m17.[e .. 2 * e] in
+          let high'' : mutable [u32] = cast m17.[2 * e .. 3 * e] in
           let rule' : mutable [u32] = cast m15.[0 .. e] in
           let clause' : mutable [u32] = cast m15.[e .. 2 * e] in
           let off'' : mutable [u32] = cast m15.[2 * e .. 3 * e] in
@@ -286,6 +293,9 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             let w' : K.work = { by = by; off = off; subst = u; born = born'; high = high'; shut = m4.[0 .. terms]; clear = m4.[terms .. 2 * terms]; whose = whose; plain = m6.[0 .. 0]; free = m6.[0 .. 0] } in
             X.exits c l w' m11.[0 .. facts];
             W.check c l w' phases { at = rule'; says = clause' } m11.[0 .. facts];
+            V.find c l placed born'' high'';
+            let w'' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = m4.[0 .. terms]; clear = m4.[terms .. 2 * terms]; whose = whose; plain = m6.[0 .. 0]; free = m6.[0 .. 0] } in
+            V.check c l w'' phases { place = placed } m11.[0 .. facts];
             let n, plain, again, entry, parts, laws, loops, rest = tally c l m6.[0 .. facts] m5.[0 .. facts] m7.[0 .. facts] m8.[0 .. facts] m9.[facts .. 2 * facts] m9.[0 .. facts] m11.[0 .. facts] in
             put_number o n;
             say_calls o;

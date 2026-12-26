@@ -541,8 +541,16 @@ void Encoder::dropUnusedDefinitions() {
   // The last first: an array's definition reads the ends of its tile.
   for (auto &[value, made] : llvm::reverse(definitions_))
     if (made && value.getDefiningOp<mlir::smt::DeclareFunOp>() &&
-        !readElsewhere(value, made))
+        !readElsewhere(value, made)) {
+      // A loop whose facts end with this one has them end before it.
+      for (LoopTerms &l : loops_)
+        for (Operation **end : {&l.enter, &l.again})
+          if (*end == made)
+            do
+              *end = (*end)->getPrevNode();
+            while (*end && !mlir::isa<mlir::smt::AssertOp>(*end));
       made->erase();
+    }
   definitions_.clear();
 }
 
