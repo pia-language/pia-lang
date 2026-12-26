@@ -261,12 +261,17 @@ jobs:
           //src/runtime/async:libmlir_async_runtime.dylib
           //src/runtime/metal:pia_metal_shim
           //src/embed:libpia.dylib //tools/pia:pia_shared
+          //tests/debug:fibres
+          //tests/debug:nested
 
       # `piac -g` (#658): lldb stops at a line of a Pia file and steps.
       - name: Step through Pia in lldb
         if: steps.tools.outcome == 'success'
         timeout-minutes: 5
-        run: tests/debug/debugger_test.sh bazel-bin/tools/piac/piac bazel-bin/src/runtime/async/libmlir_async_runtime.dylib
+        run: >-
+          tests/debug/debugger_test.sh bazel-bin/tools/piac/piac
+          bazel-bin/src/runtime/async/libmlir_async_runtime.dylib
+          $(bazel cquery --config=ci --output=files 'set(//tests/debug:fibres //tests/debug:nested)')
 
       # What a release ships links without Bazel (#895): a spread with the
       # spread runtime, and a spread on the GPU with the Metal shim, laid
@@ -446,7 +451,8 @@ jobs:
           # lib/ holds what a program piac compiled links with (#895).
           mkdir -p "$stage/lib"
           cp -L bazel-bin/src/runtime/async/libmlir_async_runtime.dylib bazel-bin/src/runtime/metal/libpia_metal_shim.a "$stage/lib/"
-          chmod 644 "$stage/lib/libmlir_async_runtime.dylib" "$stage/lib/libpia_metal_shim.a"
+          cp tools/debug/pia_fibres.py "$stage/lib/"
+          chmod 644 "$stage/lib/libmlir_async_runtime.dylib" "$stage/lib/libpia_metal_shim.a" "$stage/lib/pia_fibres.py"
           tools/release/add_embed.sh "$stage" bazel-bin/src/embed/libpia.dylib bazel-bin/tools/pia/pia_shared
           strip -x "$stage/lib/libmlir_async_runtime.dylib" "$stage/lib/libpia.dylib"
           codesign --force --sign - "$stage/lib/libmlir_async_runtime.dylib" "$stage/lib/libpia.dylib"
@@ -747,7 +753,10 @@ jobs:
           # and reads only the Ubuntu archive (tools/ci/install_gdb.sh).
           tools/ci/install_gdb.sh ~/.cache/pia-gdb-debs
           echo "running tests/debug/debugger_test.sh"
-          tests/debug/debugger_test.sh bazel-bin/tools/piac/piac bazel-bin/src/runtime/async/libmlir_async_runtime.so
+          bazel build --config=ci //tests/debug:fibres //tests/debug:nested
+          tests/debug/debugger_test.sh bazel-bin/tools/piac/piac \
+            bazel-bin/src/runtime/async/libmlir_async_runtime.so \
+            $(bazel cquery --config=ci --output=files 'set(//tests/debug:fibres //tests/debug:nested)')
 
       # What a release ships links without Bazel (#895): a spread with the
       # spread runtime, laid out as the tarball is (Package binaries runs
@@ -826,7 +835,8 @@ jobs:
           # lib/ holds what a program piac compiled links with (#895).
           mkdir -p "$stage/lib"
           cp -L bazel-bin/src/runtime/async/libmlir_async_runtime.so "$stage/lib/"
-          chmod 644 "$stage/lib/libmlir_async_runtime.so"
+          cp tools/debug/pia_fibres.py "$stage/lib/"
+          chmod 644 "$stage/lib/libmlir_async_runtime.so" "$stage/lib/pia_fibres.py"
           for tool in piac pia-lsp pia-cert; do
             cp -L "bazel-bin/tools/$tool/$tool" "$stage/"
             chmod 755 "$stage/$tool"

@@ -18,12 +18,20 @@
 # waits.pia does the same for a task and its chain of waits, and held.pia
 # for arrays and slices that a frame or a loop keeps.
 #
+# fibres.pia suspends two coroutines, which tools/debug/pia_fibres.py lists
+# and whose locals it shows (#987); in nested.pia one coroutine resumes
+# another. They need the library's objects, so Bazel compiles them: the rest
+# of the arguments are the objects of //tests/debug:fibres and :nested.
+#
 #   tests/debug/debugger_test.sh <piac> <libmlir_async_runtime.{so,dylib}>
+#     <objects>...
 set -eu
 # Absolute, since the script works in a directory of its own.
 piac=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 here=$(cd "$(dirname "$0")" && pwd)
 runtime=$(cd "$(dirname "$2")" && pwd)
+shift 2
+repo=$(pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -306,6 +314,83 @@ while IFS= read -r line; do
 done <<EOF
 $expect
 EOF
+
+# fibres.pia: at the third call of `look`, the first coroutine waits in
+# `squares` after its second yield, and the second has not started. Its
+# caller's frames and locals are read from its own stack. Before that, at its
+# first yield, it runs, and is listed so.
+mkdir coro
+i=0
+for o; do
+  i=$((i + 1))
+  case $o in /*) ;; *) o=$repo/$o ;; esac
+  case $o in
+    */tests/debug/*) cp "$o" . ;;
+    *) cp "$o" "coro/$i.o" ;;
+  esac
+done
+for p in fibres nested; do
+  [ -f $p.o ] || { echo "FAIL: no object of //tests/debug:$p"; exit 1; }
+  cc -o $p $p.o coro/*.o -lm -lpthread
+  cp "$here/$p.pia" .
+done
+commands=$here/../../tools/debug/pia_fibres.py
+look=$(grep -n '^let look' fibres.pia | cut -d: -f1)
+yield=$(grep -n 'match yield k sq' fibres.pia | cut -d: -f1)
+if [ "$(uname)" = Darwin ]; then
+  dsymutil fibres
+  lldb --batch -o "command script import $commands" \
+    -o "breakpoint set -f fibres.pia -l $yield" -o run -o 'pia fibres' \
+    -o 'breakpoint delete 1' -o "breakpoint set -f fibres.pia -l $look" \
+    -o continue -o continue -o continue -o 'pia fibres' -o 'pia fibre 1' -o 'frame variable' \
+    -o 'thread backtrace' -o 'pia fibre off' -o 'thread backtrace' \
+    -o kill ./fibres > fibres.txt 2>&1 || true
+  expect="\\) lo = 3$
+\\) hi = 9$
+\\) i = 4$
+\\) sum = 25$
+^  \\* frame #[0-9]+: .*fibres\`squares\\(.*lo=3, hi=9\\) at fibres\\.pia:$yield:
+^  \\* frame #0: .*fibres\`look\\(x=12\\) at fibres\\.pia:$look:"
+else
+  gdb -nx -batch -x "$commands" -ex "break fibres.pia:$yield" -ex run \
+    -ex 'pia fibres' -ex 'delete 1' -ex "break fibres.pia:$look" \
+    -ex continue -ex continue -ex continue -ex 'pia fibres' -ex 'pia fibre 1' \
+    -ex 'info locals' -ex backtrace -ex 'pia fibre off' -ex backtrace \
+    -ex kill ./fibres > fibres.txt 2>&1 || true
+  expect="^i = 4$
+^sum = 25$
+^#[0-9]+ +0x[0-9a-f]+ in squares \\(k=\\.\\.\\., lo=3, hi=9\\) at .*fibres\\.pia:$yield$
+^#0  look \\(x=12\\) at .*fibres\\.pia:$look$"
+fi
+expect="^  1  0x[0-9a-f]+  running    on a thread's stack now$
+^  1  0x[0-9a-f]+  suspended  in squares at fibres\\.pia:$yield$
+^  2  0x[0-9a-f]+  suspended  not started, or built without -g$
+$expect"
+cat fibres.txt
+while IFS= read -r line; do
+  grep -Eq -- "$line" fibres.txt || { echo "FAIL: fibres.pia: no line matching '$line'"; exit 1; }
+done <<EOF
+$expect
+EOF
+
+# nested.pia: `look` runs on the inner coroutine's stack, and the outer one
+# waits in `middle`, which resumed it.
+look=$(grep -n '^let look' nested.pia | cut -d: -f1)
+resume=$(grep -n 'match resume b' nested.pia | cut -d: -f1)
+if [ "$(uname)" = Darwin ]; then
+  dsymutil nested
+  lldb --batch -o "command script import $commands" \
+    -o "breakpoint set -f nested.pia -l $look" -o run -o 'pia fibres' \
+    -o kill ./nested > nested.txt 2>&1 || true
+else
+  gdb -nx -batch -x "$commands" -ex "break nested.pia:$look" -ex run \
+    -ex 'pia fibres' -ex kill ./nested > nested.txt 2>&1 || true
+fi
+cat nested.txt
+for line in "0x[0-9a-f]+  running    on a thread's stack now$" \
+  "0x[0-9a-f]+  resuming another  in middle at nested\\.pia:$resume$"; do
+  grep -Eq -- "$line" nested.txt || { echo "FAIL: nested.pia: no line matching '$line'"; exit 1; }
+done
 
 echo "PASS"
 

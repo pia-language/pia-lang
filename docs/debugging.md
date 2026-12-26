@@ -566,6 +566,10 @@ Metal records a trace only when `MTL_CAPTURE_ENABLED=1` is set before it starts,
 
 ## Coroutines
 
+What a debugger shows of a suspended coroutine depends on where it keeps its locals: a generator or a function that waits in a frame, a coroutine of `Pia.Coro` on a stack.
+
+### Generators
+
 A generator ([tour](tour.md#generators)) that is stopped at a `yield` is on no stack. All of it is in its frame, a plain value in whatever holds it, and `-g` describes that value as what it means. `tests/debug/odds.pia` walks a generator of a slice's odd numbers:
 
 <!-- example: odds.pia -->
@@ -778,7 +782,148 @@ lldb shows the same:
 (unsigned int) $0 = 2
 ```
 
-Stackful coroutines and green threads run on stacks of their own ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)), so a suspended one has a real stack: a `pia fibres` command for gdb and lldb will list the suspended coroutines and tasks, and `bt` on one walks its frames from its saved registers to its entry, with its locals and the place it waits.
+### Coroutines on stacks of their own
+
+A coroutine of [`Pia.Coro`](library.md) runs on a stack of its own ([ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)). While it is suspended no thread is on that stack, so `info threads` and `bt` do not show it, but all its frames are there. `tools/debug/pia_fibres.py` adds two commands to gdb and lldb that do; a release has it in `lib/`:
+
+| Command | What it does |
+|---|---|
+| `pia fibres` | lists the coroutines: a number, the address of each one's block, its state, the function it runs and the line it waits at |
+| `pia fibre 1` | shows the first one's stack to `bt`, `frame` and the commands that print locals |
+| `pia fibre off` | goes back to the thread's own stack |
+
+The commands only read memory, so they work on a core file too, and stepping or continuing goes back to the thread by itself.
+
+`fibres.pia` has two coroutines over one generator, `squares`, which yields from a loop. The second is made and never resumed:
+
+<!-- source: tests/debug/fibres.pia -->
+<!-- untested: it imports Pia.Coro, so //tests/debug:fibres proves it -->
+```ocaml
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { yielder, coro, cancelled, make, yield, resume, cancel }
+import Pia.Coro.Step.Steps { step }
+
+(* Yields the squares of lo to hi, one at each resume. *)
+let squares (k : borrowed inout mutable yielder u64 u64) (lo : u32) (hi : u32) : result unit cancelled
+  requires lo <= hi
+= let i : mutable u32 = lo in
+  let sum : mutable u64 = 0 in
+  let over : mutable bool = false in
+  while i < hi && over = false invariant lo <= i && i <= hi decreases hi - i do
+    let sq : u64 = i * i in
+    sum <- sum +| sq;
+    (match yield k sq with | Ok _ -> () | Err _ -> over <- true);
+    i <- i + 1
+  done;
+  if over then Err Cancelled else Ok ()
+
+let look (x : u64) : u64 = x / 2
+
+let next (c : inout mutable coro u64 u64 u64) : u64
+= if c.live then (match resume c 0 with | Yielded y -> look y | Done d -> d) else 0
+
+let main () : i32 =
+  let lo : int{0..9} = 3 in
+  let body = let [lo] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+    (match squares k lo 9 with | Ok () -> 1 | Err _ -> 0) in
+  let later = let [lo] (k : borrowed inout mutable yielder u64 u64) (x : moved u64) : u64 =>
+    (match squares k (lo + 17) 30 with | Ok () -> 1 | Err _ -> 0) in
+  match make body with
+  | Err _ -> 1
+  | Ok a0 ->
+    let a : mutable = a0 in
+    let first = next a in
+    let second = next a in
+    let code : i32 =
+      (match make later with
+       | Err _ -> 1
+       | Ok b0 ->
+         let b : mutable = b0 in
+         let t = look (first +| second) in
+         cancel b;
+         if t = 6 then 0 else 2) in
+    cancel a;
+    code
+```
+
+It uses the library, so Bazel builds it: `debug = True` on a `pia_library` compiles that module with `-g -O0` in every mode, and `bazel build -c dbg` does so for all of them.
+
+### Coroutines in gdb
+
+The third time `look` is called, `main` holds both coroutines, and `squares` has yielded twice in the first:
+
+```text
+(gdb) source tools/debug/pia_fibres.py
+(gdb) break look
+Breakpoint 1 at 0x140b8: file fibres.pia, line 19.
+(gdb) run
+
+Breakpoint 1, look (x=9) at fibres.pia:19
+19	let look (x : u64) : u64 = x / 2
+(gdb) continue 2
+
+Breakpoint 1, look (x=12) at fibres.pia:19
+19	let look (x : u64) : u64 = x / 2
+(gdb) pia fibres
+  1  0x7ff8f74d0000  suspended  in squares at fibres.pia:14
+  2  0x7ff8f74d1000  suspended  not started, or built without -g
+(gdb) pia fibre 1
+Frame 0 is the thread's; from frame 1 on is the coroutine at 0x7ff8f74d0000.
+#3  0x0000555555567e91 in squares (k=..., lo=3, hi=9) at fibres.pia:14
+14	    (match yield k sq with | Ok _ -> () | Err _ -> over <- true);
+(gdb) backtrace
+#0  look (x=12) at fibres.pia:19
+#1  0x000055555558706d in __pia$Pia$Coro$Switch$switch ()
+#2  0x000055555556de94 in Pia.Coro.yield<usize, usize> (k=..., x=16) at lib/Pia/Coro.pia:215
+#3  0x0000555555567e91 in squares (k=..., lo=3, hi=9) at fibres.pia:14
+#4  0x000055555556e3c6 in apply[lambda@fibres.pia:26:14] (k=..., x=0) at fibres.pia:27
+#5  0x000055555557e8f1 in Pia.Coro.body<usize, usize, usize, lambda@fibres.pia:26:14> (q=..., k=..., fin=..., g=...) at lib/Pia/Coro.pia:249
+#6  0x000055555557e339 in Pia.Coro.run<usize, usize, usize, lambda@fibres.pia:26:14> (q=..., k=..., fin=..., g=...) at lib/Pia/Coro.pia:254
+#7  0x000055555557de4d in Pia.Coro.entry<usize, usize, usize, lambda@fibres.pia:26:14> (q=..., g=..., at=140707277635584) at lib/Pia/Coro.pia:272
+#8  0x000055555557d8c6 in apply[lambda@fibres.pia:2:1] (at=140707277635584) at lib/Pia/Coro.pia:387
+#9  0x000055555557d94d in apply[lambda@fibres.pia:2:1]$borrowed#usize -> unit () at lib/Pia/Coro.pia:389
+#10 0x00005555555871cf in __pia$Pia$Coro$Switch$start ()
+(gdb) info locals
+sq = 16
+over = false
+sum = 25
+i = 4
+(gdb) pia fibre off
+(gdb) backtrace
+#0  look (x=12) at fibres.pia:19
+#1  0x000055555556b4ce in __pia_stateful_main () at fibres.pia:41
+#2  0x000055555556dc5f in __pia_main () at fibres.pia:25
+#3  0x000055555556dc7e in main () at fibres.pia:24
+```
+
+A coroutine is "not started" until its first resume. While it is chosen, frame 0 is still the thread's, and frame 1 is where the coroutine left its stack, inside `Pia.Coro`. `pia fibre` selects the first frame of your own code, here `squares`. Its `i` is 4 and its `sum` is 9 + 16.
+
+### Coroutines in lldb
+
+Load the commands with `command script import tools/debug/pia_fibres.py`, set the breakpoint with `breakpoint set --name look`, and `continue` twice after `run`. lldb shows the chosen coroutine as a thread, named `coroutine`, until the program goes on:
+
+```text
+(lldb) pia fibres
+  1  0x7ff8f74d0000  suspended  in squares at fibres.pia:14
+  2  0x7ff8f74d1000  suspended  not started, or built without -g
+(lldb) pia fibre 1
+The coroutine at 0x7ff8f74d0000 is a thread until the program goes on.
+(lldb) thread backtrace --count 4
+* thread #2, name = 'coroutine'
+    frame #0: 0x000055555558706d fibres`__pia$Pia$Coro$Switch$switch + 61
+    frame #1: 0x000055555556de94 fibres`Pia.Coro.yield<usize, usize>(k=Pia.Coro.yielder<usize, usize> @ 0x00007ff8f74d04a0, x=16) at Coro.pia:215:6
+  * frame #2: 0x0000555555567e91 fibres`squares(k=Pia.Coro.yielder<usize, usize> @ 0x00007ff8f74d0798, lo=3, hi=9) at fibres.pia:14:12
+    frame #3: 0x000055555556e3c6 fibres`apply[lambda@fibres.pia:26:14](k=Pia.Coro.yielder<usize, usize> @ 0x00007ff8f74d08b8, x=0) at fibres.pia:27:12
+(lldb) frame variable lo hi sq i sum
+(unsigned int) lo = 3
+(unsigned int) hi = 9
+(unsigned long) sq = 16
+(unsigned int) i = 4
+(unsigned long) sum = 25
+(lldb) pia fibre off
+```
+
+The other states are `running`, for one a thread is on now, whose frames are that thread's; `resuming another`, for one that resumed a second and waits for it; `ended`; and `cancelled`, for one that is being told to stop.
 
 ## The proved facts in the binary
 

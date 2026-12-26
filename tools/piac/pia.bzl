@@ -100,8 +100,9 @@ def _debug_args(ctx):
     """`-g -O0` under `bazel build -c dbg`, as Bazel gives C and C++ (#658):
     the objects carry DWARF for gdb and lldb, and the code is as written, so
     a debugger steps line by line. Only the target configuration's mode
-    counts, so piac itself, a tool, stays optimised."""
-    if ctx.var.get("COMPILATION_MODE") == "dbg":
+    counts, so piac itself, a tool, stays optimised. A module whose rule says
+    `debug` gets them in every mode."""
+    if ctx.var.get("COMPILATION_MODE") == "dbg" or getattr(ctx.attr, "debug", False):
         return ["-g", "-O0"]
     return []
 
@@ -372,6 +373,7 @@ the certificate then says how what rests on foreign code was tested (ADR
         "deps": attr.label_list(providers = [PiaInfo]),
         "embeds": attr.label_list(allow_files = True),
         "allow_unproved": attr.string_list(),
+        "debug": attr.bool(doc = "Compile with `-g -O0` in every mode, not only `-c dbg`."),
         "lean_receipts": attr.label_list(allow_files = True),
         "evidence": attr.label(allow_single_file = True),
         "solver_rlimit": attr.int(default = 1200000000),

@@ -1,5 +1,7 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tests/lit:lit.bzl", "lit_tests")
+load("//tools/piac:pia.bzl", "pia_library")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
 # `piac -g` (#658). The lit tests check the debug info in the LLVM IR on any
 # host. debugger_test.sh, which needs gdb or lldb, is run by CI after the
@@ -7,6 +9,7 @@ load("//tests/lit:lit.bzl", "lit_tests")
 lit_tests(
     name = "debug_tests",
     srcs = [
+        "after_spec.pia",
         "assigned.pia",
         "box.pia",
         "facts.pia",
@@ -43,6 +46,26 @@ sh_test(
     ],
 )
 
+# The programs debugger_test.sh lists the coroutines of (#987). Their objects
+# are built here, with the library's, and linked by the script.
+[
+    pia_library(
+        name = name,
+        src = name + ".pia",
+        debug = True,
+        target_compatible_with = PIA_TARGETS,
+        deps = [
+            "//lib/Pia:coro",
+            "//lib/Pia/Coro:step",
+            "//lib/Pia/Mem:alloc",
+        ],
+    )
+    for name in [
+        "fibres",
+        "nested",
+    ]
+]
+
 exports_files([
     "assigned.c",
     "assigned.pia",
@@ -51,6 +74,7 @@ exports_files([
     "simd.pia",
     "simd_main.c",
     "debugger_test.sh",
+    "fibres.pia",
     "frame.pia",
     "held.pia",
     "lines_main.c",

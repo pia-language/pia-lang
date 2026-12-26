@@ -10,7 +10,9 @@ proved. Comments just before a block change that:
                                  example<N>.pia), used by commands below
     <!-- expect: fail -->        `piac --verify` must exit 1 (a goal fails)
     <!-- untested: reason -->    not checked, such as syntax that is
-                                 designed but not implemented yet
+                                 designed but not implemented yet, or
+                                 proved by another target; a `source`
+                                 is still compared
     <!-- source: path/f.pia -->  the block must be the whole of that file
                                  in the repository, so a page that shows a
                                  program cannot drift from it
@@ -196,6 +198,12 @@ def main():
                 if info == "pia":
                     program += body
                 elif info == "ocaml":
+                    if "source" in directives:
+                        with open(directives["source"], encoding="utf-8") as f:
+                            source = f.read().splitlines()
+                        if source != body:
+                            failures.append(
+                                f"{where}: the block differs from {directives['source']}")
                     if "untested" in directives:
                         continue
                     if "repl" in directives:
@@ -204,12 +212,6 @@ def main():
                             f.write("\n".join(body) + "\n")
                         continue
                     count += 1
-                    if "source" in directives:
-                        with open(directives["source"], encoding="utf-8") as f:
-                            source = f.read().splitlines()
-                        if source != body:
-                            failures.append(
-                                f"{where}: the block differs from {directives['source']}")
                     name = directives.get("example", f"example{count}.pia")
                     text = program + body if "continues" in directives else body
                     with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
