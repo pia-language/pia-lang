@@ -13,6 +13,7 @@ check=$2
 src=$3
 theory=$4
 meaning=$5
+cells=$6
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -320,6 +321,18 @@ ends() {
 ends 98446744073709551615 48
 ends 08446744073709551615 44
 ends -8446744073709551615 44
+
+# The definition of a function given a loaded element holds where the element
+# is in the parameter's range, which is as wide as the elements' or wider.
+"$piac" --verify --no-lint --core-file="$core" "$cells" >/dev/null
+range() {
+  LC_ALL=C sed "s/<65535>/<$1>/g" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "$2 more say nothing, name a value"
+}
+range 65535 5
+range 10000 5
+range 00255 4
+range -9999 4
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

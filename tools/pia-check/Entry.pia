@@ -15,7 +15,8 @@ module Pia.Check.Entry : Entry
 
 import Pia.Check.CoreFile.Reader { core, logic, first, rising, below, shaped, logical }
 import Pia.Check.Calls.Calls { work, arg_kept, term_kept, kept, fn_ok }
-import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, nth_arg, is_takes, takes, paired, all_paired, alike_made, row, mark, meaning, from_row, is_alike_made, put, unify }
+import Pia.Check.Cells.Cells { at_index, is_at_index, index_in }
+import Pia.Check.Terms.Terms { get, flag, means, start, paired, all_paired, alike_made, row, mark, meaning, from_row, is_alike_made, put, unify }
 
 interface Entry = sig
   (** Term t of the contract whose terms start at kb is, where `pair` has a
@@ -28,9 +29,6 @@ interface Entry = sig
   (** Clause e, of the contract whose terms start at kb, is a precondition or
       what a parameter's type says, and fact x says it. *)
   let spec asked : (c : core) -> (l : logic) -> (pair : [u32]) -> (kb : u32) -> (x : usize) -> (e : usize) -> bool
-  (** Term p of the contract is term q of the function, no more than n deep,
-      but for a constant that any index may be put for: that is i. *)
-  let spec at_index : (class : [u8]) -> (l : logic) -> (kb : u32) -> (tb : u32) -> (i : u32) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
   (** Clause e says what the elements of a buffer are, and fact x says it of
       the one at i, which is in no quantifier's body. *)
   let spec cell : (c : core) -> (l : logic) -> (shut : [u8]) -> (kb : u32) -> (tb : u32) -> (x : usize) -> (e : usize) -> (i : u32) -> bool
@@ -61,17 +59,6 @@ let spec own (c : core) (l : logic) (pair : [u32]) (f : usize) (k : usize) : boo
 let spec asked (c : core) (l : logic) (pair : [u32]) (kb : u32) (x : usize) (e : usize) : bool @opaque
 = (means c.class l.axiom e = 15 || means c.class l.axiom e = 28) &&
   get pair (kb + get l.term e) = int (get l.term x) + 1
-
-let rec spec at_index (class : [u8]) (l : logic) (kb : u32) (tb : u32) (i : u32) (p : u32) (q : u32) (n : u32) : bool @opaque
-  decreases n
-= get l.sort (kb + p) = get l.sort (tb + q) &&
-  (if means class l.top (kb + p) = 31 then q = i
-   else
-     get l.top (kb + p) = get l.top (tb + q) &&
-     (takes l (kb + p) 0 && takes l (tb + q) 0 ||
-      n <> 0 && takes l (kb + p) 2 && takes l (tb + q) 2 &&
-      at_index class l kb tb i (arg_of l (kb + p) 0) (arg_of l (tb + q) 0) (n - 1) &&
-      at_index class l kb tb i (arg_of l (kb + p) 1) (arg_of l (tb + q) 1) (n - 1)))
 
 let spec cell (c : core) (l : logic) (shut : [u8]) (kb : u32) (tb : u32) (x : usize) (e : usize) (i : u32) : bool @opaque
 = means c.class l.axiom e = 32 && flag shut (tb + i) <> 0 &&
@@ -120,36 +107,6 @@ with asked
   let base : usize = kb in
   let t : u64 = row l.term x in
   (what = 15 || what = 28) && row pair (base + row l.term e) = t + 1
-
-let rec is_at_index (class : [u8]) (l : logic) (kb : u32) (tb : u32) (i : u32) (p : u32) (q : u32) (n : u32) : bool
-  ensures result ==> at_index class l kb tb i p q n
-  decreases n
-with at_index
-= let base : usize = kb in
-  let base' : usize = tb in
-  let g = base + p in
-  let h = base' + q in
-  if row l.sort g <> row l.sort h then false
-  else if meaning class l.top g = 31 then q = i
-  else if row l.top g <> row l.top h then false
-  else if is_takes l g 0 && is_takes l h 0 then true
-  else if n = 0 || is_takes l g 2 = false || is_takes l h 2 = false then false
-  else
-    is_at_index class l kb tb i (nth_arg l g 0) (nth_arg l h 0) (n - 1) &&
-    is_at_index class l kb tb i (nth_arg l g 1) (nth_arg l h 1) (n - 1)
-
-(* What is in q where the constant that any index may be put for is in p: 1
-   more than the term, or 0. For `is_cell` to judge. *)
-let rec index_in (class : [u8]) (l : logic) (kb : u32) (tb : u32) (p : u32) (q : u32) (n : u32) : u32
-  decreases n
-= let base : usize = kb in
-  let base' : usize = tb in
-  let g = base + p in
-  if meaning class l.top g = 31 then (if q < 0xffff_ffff then q + 1 else 0)
-  else if n = 0 || is_takes l g 2 = false then 0
-  else (
-    let i = index_in class l kb tb (nth_arg l g 0) (nth_arg l (base' + q) 0) (n - 1) in
-    if i <> 0 then i else index_in class l kb tb (nth_arg l g 1) (nth_arg l (base' + q) 1) (n - 1))
 
 let is_cell (c : core) (l : logic) (shut : [u8]) (kb : u32) (tb : u32) (x : usize) (e : usize) (i : u32) : bool
   ensures result ==> cell c l shut kb tb x e i

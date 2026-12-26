@@ -205,7 +205,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           if len u <> room || len u' <> room then false
           else (
             K.find c l by off u born high m4.[0 .. terms] m4.[terms .. 2 * terms] whose at new;
-            M.find c l rule clause off' u' at new;
+            M.find c l m4.[0 .. terms] rule clause off' u' at new;
             let w : K.work = { by = by; off = off; subst = u; born = born; high = high; shut = m4.[0 .. terms]; clear = m4.[terms .. 2 * terms]; whose = whose; plain = m6.[0 .. 0] } in
             let m : M.table = { rule = rule; clause = clause; off = off'; subst = u' } in
             M.check c l w m m5.[0 .. facts];

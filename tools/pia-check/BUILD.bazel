@@ -56,11 +56,23 @@ pia_library(
 )
 
 pia_library(
+    name = "cells",
+    src = "Cells.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":literals",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "meaning",
     src = "Meaning.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":calls",
+        ":cells",
         ":core_file",
         ":literals",
         ":terms",
@@ -84,6 +96,7 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":calls",
+        ":cells",
         ":core_file",
         ":terms",
     ],
@@ -96,6 +109,7 @@ pia_binary(
     visibility = ["//visibility:public"],
     deps = [
         ":calls",
+        ":cells",
         ":core_file",
         ":coverage",
         ":entry",
@@ -120,8 +134,10 @@ sh_test(
         "$(rootpath testdata/covered.pia)",
         "$(rootpath testdata/theory.pia)",
         "$(rootpath testdata/meaning.pia)",
+        "$(rootpath testdata/cells.pia)",
     ],
     data = [
+        "testdata/cells.pia",
         "testdata/covered.pia",
         "testdata/meaning.pia",
         "testdata/theory.pia",

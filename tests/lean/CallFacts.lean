@@ -29,6 +29,8 @@ the call's own terms put for the contract's constants. This file proves:
    prove, from what its own contract asks for and nothing else, holds at each
    call that meets that. `cell_sound`: what its contract says of any element
    of a buffer holds of the one at an index that is a closed term.
+   `wider_sound` (tools/pia-check/Cells.pia): so does a wider range, which is
+   how 5 meets what a clause asks of a loaded argument.
 8. `new_needed`, `apart_needed`, `pre_needed` and `closed_needed`: leave out
    that what the call makes is new, that two things it makes have two names,
    that the preconditions were proved without the promise, or that the terms
@@ -463,6 +465,24 @@ theorem cell_sound (S : Sem U) {q i : Term} {k : Nat} (hi : Closed i) (a : Asg U
       fun c => if c = k then eval S a i (fun _ => default) else a c := by
     funext c; by_cases hc : c = k <;> simp [at_, hc, eval]
   rwa [e]
+
+/-- `wider`: a number between two is between any two that are no closer: the
+first is the clause's own or is known to be no greater, and the second its own
+or known to be no less. -/
+theorem wider_sound (S : Sem U) {le : Op}
+    (trans : ∀ g h k e, S.yes (S.op le [g, h] e) → S.yes (S.op le [h, k] e) → S.yes (S.op le [g, k] e))
+    (a : Asg U) {x x' y y' : Term} (h : Holds S a (.app le [x', y']))
+    (hx : x = x' ∨ Holds S a (.app le [x, x'])) (hy : y' = y ∨ Holds S a (.app le [y', y])) :
+    Holds S a (.app le [x, y]) := by
+  unfold Holds at *
+  simp only [eval, evals] at *
+  have hl : S.yes (S.op le [eval S a x, eval S a y'] fun _ => default) := by
+    rcases hx with rfl | hx
+    · exact h
+    · exact trans _ _ _ _ hx h
+  rcases hy with rfl | hy
+  · exact hl
+  · exact trans _ _ _ _ hl hy
 
 /-! ### Each condition is needed
 
