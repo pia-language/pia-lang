@@ -552,7 +552,7 @@ let asked = type { raw : i32; go : u8; why : errno }
 
 let ask (k : borrowed listener) : asked
 = match Pia.Sys.Net.accept_one k.sock with
-  | Ok s -> (let { raw } = s in { raw = raw; go = 0; why = Again })
+  | Ok s -> (let { raw; _ } = s in { raw = raw; go = 0; why = Again })
   | Err e -> { raw = -1; go = next_try e; why = e }
 
 (* The next connection, which waits only when there is none. The counts here
