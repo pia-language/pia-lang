@@ -43,18 +43,22 @@ interface Signals = sig
   let is_set : (e : borrowed event) -> bool
   (** Waits until `e` has happened, which it may have already. *)
   let until : (k : borrowed inout mutable hand) -> (e : borrowed event) -> unit @reenters
+    costs stack <= 3072
   let close : (e : moved event) -> unit
   (** A semaphore with `n` permits. *)
   let make_semaphore : (n : u64{1..}) -> result semaphore Pia.Mem.Alloc.oom
   (** A permit, once one is free. Tasks get them in the order they came. *)
   let acquire : (k : borrowed inout mutable hand) -> (s : borrowed semaphore) -> borrowed(s) permit @reenters
+    costs stack <= 3072
   (** Gives a permit back, to the first task that waits for one. *)
   let release : (k : borrowed inout mutable hand) -> (p : moved permit) -> unit @reenters
+    costs stack <= 3072
   let close : (s : moved semaphore) -> unit
   (** A barrier for `n` tasks. *)
   let make_barrier : (n : u64{1..}) -> result barrier Pia.Mem.Alloc.oom
   (** Waits until `n` tasks have come this far. True for the last one to come. The barrier can then be used again. *)
   let arrive : (k : borrowed inout mutable hand) -> (b : borrowed barrier) -> bool @reenters
+    costs stack <= 3072
   let close : (b : moved barrier) -> unit
 end
 

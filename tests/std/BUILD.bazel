@@ -3665,6 +3665,30 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Inputs/crew_objects_run.pia: tasks of a program that is not compiled as one
+# unit wait on their own stacks too (#986).
+pia_library(
+    name = "crew_objects_run",
+    src = "Inputs/crew_objects_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task/Crew:io",
+        "//lib/Pia/Task/Crew:scope",
+        "//lib/Pia/Task/Crew:signal",
+    ],
+)
+
+cc_test(
+    name = "crew_objects_run_test",
+    srcs = [
+        "crew_objects_run_test.c",
+        ":crew_objects_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Inputs/task_crew_signals_run.pia: the groups, signals and promises of such
 # tasks (#986).
 pia_binary(

@@ -31,6 +31,7 @@ interface Scopes = sig
   let start : (f : type where Body f unit && Sendable f) -> (k : borrowed inout mutable hand) -> (s : borrowed(g) inout mutable scope) -> (g : moved f) -> result unit f @reenters
   (** Waits until every task of `s` has ended. *)
   let close : (k : borrowed inout mutable hand) -> (s : moved scope) -> unit @reenters
+    costs stack <= 14336
   (** What the functions above are made of. `held at` says that a scope's cell, or a ticket, is at `at`, which nothing outside this module proves. *)
   let theory Cells
   let spec held : (at : u64) -> bool
@@ -40,7 +41,9 @@ interface Scopes = sig
   let apply : (f : type where Body f unit) -> (b : moved member f) -> (k : borrowed inout mutable hand) -> unit
   let leave : (k : borrowed inout mutable hand) -> (home : u64) -> (at : u64) -> unit
     requires held home && held at
+    costs stack <= 3072
   let room_for_one : (k : borrowed inout mutable hand) -> (s : borrowed inout mutable scope) -> unit @reenters
+    costs stack <= 14336
   let new_ticket : () -> u64
     ensures result > 0 ==> held result
   let drop_ticket : (at : u64) -> unit

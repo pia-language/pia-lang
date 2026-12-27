@@ -895,6 +895,8 @@ private:
   bool runsApart(const sema::FuncSig &sig);
 
   bool takesNoCode(const sema::FuncSig &sig);
+  // Whether it is lent a value that a task waits with (`@waits`), to write.
+  bool mayWait(const sema::FuncSig &sig);
 
   static std::optional<uint64_t> foreignStack(const sema::FuncSig &sig);
 

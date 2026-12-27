@@ -44,6 +44,7 @@ interface Promises = sig
     requires held at
   let wait_until_there : (k : borrowed inout mutable hand) -> (at : u64) -> unit @reenters
     requires held at
+    costs stack <= 3072
   let is_there : (at : u64) -> bool
     requires held at
   let say_so : (k : borrowed hand) -> (at : u64) -> unit

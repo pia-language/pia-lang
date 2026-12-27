@@ -36,13 +36,17 @@ interface Ios = sig
   let address_of : (l : borrowed listener) -> result Pia.Sys.Net.address trouble
   (** The next connection. Any number of tasks may wait for one, and each connection goes to one of them. *)
   let accept : (k : borrowed inout mutable hand) -> (l : borrowed listener) -> result stream trouble @reenters
+    costs stack <= 14336
   (** Connects to `to'`, in at most `ns` nanoseconds, or, with 0, in as long as the system takes. *)
   let connect : (k : borrowed inout mutable hand) -> (to' : Pia.Sys.Net.address) -> (ns : u64) -> result stream trouble @reenters
+    costs stack <= 14336
   (** Waits until there is something to read, reads what there is, at most len buf bytes, and gives how many. Zero says that the other side has ended its writes. *)
   let read : (k : borrowed inout mutable hand) -> (s : borrowed stream) -> (buf : out mutable [u8]) -> result usize trouble @reenters
     ensures (match result with | Ok n -> n <= len buf | Err _ -> true)
+    costs stack <= 14336
   (** Writes every byte, and waits while there is no room. *)
   let write_all : (k : borrowed inout mutable hand) -> (s : borrowed stream) -> (buf : [u8]) -> result unit trouble @reenters
+    costs stack <= 3072
   (** Ends this side's writes: the other side reads what is on its way, and then 0. *)
   let finish : (s : borrowed stream) -> result unit trouble
   (** No call on the stream waits past `ns` nanoseconds from now, until the next limit. *)
@@ -57,6 +61,7 @@ interface Ios = sig
   let close : (k : borrowed hand) -> (l : moved listener) -> unit
   (** Waits for `ns` nanoseconds at least. *)
   let sleep : (k : borrowed inout mutable hand) -> (ns : u64) -> result unit trouble @reenters
+    costs stack <= 3072
 end
 
 let trouble = type | System of errno | No_memory | Timed_out | Stopped @sendable @shareable

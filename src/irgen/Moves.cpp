@@ -615,7 +615,7 @@ bool Gen::holdsOne(const std::set<const void *> &marked, Type t,
     return false;
   if (Type e = elementType(t))
     return holdsOne(marked, e, depth + 1);
-  if (marked.count(t.getAsOpaquePointer()))
+  if (marked.contains(t.getAsOpaquePointer()))
     return true;
   if (auto rt = mlir::dyn_cast<RecordType>(t))
     return llvm::any_of(rt.getFieldTypes(),

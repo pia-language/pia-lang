@@ -443,11 +443,18 @@ bool Gen::cannotSuspend(Type t, unsigned depth) {
 // A function of another module whose interface states no bound on the
 // stack runs on the thread's own stack, as C does (ADR 0119, section 6).
 // No stack may be left there half way, so it must not be able to suspend
-// the one it is called from.
+// the one it is called from. A function or a coroutine it takes could, and so
+// could a value it is lent to wait with, whose type is marked `@waits`.
 bool Gen::runsApart(const sema::FuncSig &sig) {
   return sig.item && !fromModule(*sig.item).empty() &&
          hasFlag(*sig.item, "import") && !costClause(sig, "stack") &&
-         cannotSuspend(sig.result) && takesNoCode(sig);
+         cannotSuspend(sig.result) && takesNoCode(sig) && !mayWait(sig);
+}
+
+bool Gen::mayWait(const sema::FuncSig &sig) {
+  return llvm::any_of(threaded(sig), [&](size_t i) {
+    return holdsOne(waits_, sig.params[i].type);
+  });
 }
 
 bool Gen::takesNoCode(const sema::FuncSig &sig) {
@@ -657,8 +664,8 @@ bool Gen::stackCloses(const std::string &symbol,
         it != sigs_.end() && runsApart(it->second))
       return true;
     why = "is defined in another module, whose interface states no bound, "
-          "and takes a function, a box or a coroutine, which may suspend "
-          "this stack";
+          "and takes a function, a box, a coroutine or what a task waits "
+          "with, which may suspend this stack";
     return false;
   }
   if (closed_.count(symbol))

@@ -101,9 +101,10 @@ def _debug_args(ctx):
     the objects carry DWARF for gdb and lldb, and the code is as written, so
     a debugger steps line by line. Only the target configuration's mode
     counts, so piac itself, a tool, stays optimised. A module whose rule says
-    `debug` gets them in every mode."""
+    `debug` gets them in every mode, and one that says `debug_opt_level` that
+    `-O` with them."""
     if ctx.var.get("COMPILATION_MODE") == "dbg" or getattr(ctx.attr, "debug", False):
-        return ["-g", "-O0"]
+        return ["-g", "-O%d" % getattr(ctx.attr, "debug_opt_level", 0)]
     return []
 
 PiaInfo = provider(
@@ -374,6 +375,7 @@ the certificate then says how what rests on foreign code was tested (ADR
         "embeds": attr.label_list(allow_files = True),
         "allow_unproved": attr.string_list(),
         "debug": attr.bool(doc = "Compile with `-g -O0` in every mode, not only `-c dbg`."),
+        "debug_opt_level": attr.int(doc = "The `-O` that goes with `-g` in a debug build. A function that a task waits in runs on the task's stack, so its `costs stack` bound has to hold there too, and code that is not optimised can need ten times as much."),
         "lean_receipts": attr.label_list(allow_files = True),
         "evidence": attr.label(allow_single_file = True),
         "solver_rlimit": attr.int(default = 1200000000),

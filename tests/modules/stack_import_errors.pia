@@ -5,15 +5,25 @@
 // RUN: piac --emit=interface -o %t %S/Inputs/stack_leaf.pia
 // RUN: not piac --verify --iface-path=%t %s 2>&1 | FileCheck %s
 *)
-import Stack.Leaf.Leaf { free, through }
+import Stack.Leaf.Leaf { free, through, pass, look, stop }
 
 let apart (x : u16) : u32
   costs stack <= 512
 = free x
 
-(* CHECK-NOT: 'apart'
-   CHECK: stack_import_errors.pia:[[@LINE+3]]:3: error: the stack bound of 'g' cannot be proved: 'g' calls 'Stack.Leaf.through', which is defined in another module, whose interface states no bound, and takes a function, a box or a coroutine, which may suspend this stack
+let apart_too (k : borrowed inout mutable pass) : u64
+  costs stack <= 512
+= look k
+
+(* CHECK-NOT: 'apart
+   CHECK: stack_import_errors.pia:[[@LINE+3]]:3: error: the stack bound of 'g' cannot be proved: 'g' calls 'Stack.Leaf.through', which is defined in another module, whose interface states no bound, and takes a function, a box, a coroutine or what a task waits with, which may suspend this stack
 *)
 let g (x : u16) : u32
   costs stack <= 512
 = through apart x
+
+(* CHECK: stack_import_errors.pia:[[@LINE+3]]:3: error: the stack bound of 'h' cannot be proved: 'h' calls 'Stack.Leaf.stop', which is defined in another module, whose interface states no bound, and takes a function, a box, a coroutine or what a task waits with, which may suspend this stack
+*)
+let h (k : borrowed inout mutable pass) : u64
+  costs stack <= 512
+= stop k

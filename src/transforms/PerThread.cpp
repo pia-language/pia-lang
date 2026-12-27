@@ -24,8 +24,8 @@ void settlePerThread(mlir::ModuleOp module) {
     // Leaf `i` of a record has its own global, `symbol$i`, or lies in one for
     // the whole record. A module's own state has a `$` before its name.
     auto [record, leaf] = s.getSymbol().rsplit('$');
-    const bool part =
-        !leaf.empty() && leaf.find_first_not_of("0123456789") == leaf.npos;
+    const bool part = !leaf.empty() && leaf.find_first_not_of("0123456789") ==
+                                           llvm::StringRef::npos;
     for (llvm::StringRef name : {s.getSymbol(), part ? record : s.getSymbol()})
       if (named.insert(name).second)
         symbols.push_back(mlir::StringAttr::get(module.getContext(), name));

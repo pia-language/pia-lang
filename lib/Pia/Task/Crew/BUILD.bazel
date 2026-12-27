@@ -83,6 +83,7 @@ pia_library(
 pia_library(
     name = "io",
     src = "Io.pia",
+    debug_opt_level = 1,
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":line",
@@ -99,6 +100,7 @@ pia_library(
 pia_library(
     name = "scope",
     src = "Scope.pia",
+    debug_opt_level = 1,
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":line",

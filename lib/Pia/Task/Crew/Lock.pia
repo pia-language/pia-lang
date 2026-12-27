@@ -32,8 +32,10 @@ interface Locks = sig
   let spec held : (at : u64) -> bool
   let seize : (k : borrowed inout mutable hand) -> (at : u64) -> unit @reenters
     requires held at
+    costs stack <= 3072
   let hand_on : (k : borrowed inout mutable hand) -> (at : u64) -> unit @reenters
     requires held at
+    costs stack <= 3072
   let enter : (t : type) -> (at : u64) -> borrowed(program) t
     requires held at
   let leave : (t : type) -> (at : u64) -> (x : borrowed(program) moved t) -> unit

@@ -42,6 +42,7 @@ interface Offloads = sig
   let work : (k : borrowed inout mutable hand) -> (h : u64) -> (j : borrowed Pia.Sys.Helper.job) -> unit @reenters
     requires there h
     ensures Pia.Sys.Helper.held j.at
+    costs stack <= 15360
   let rest : (p : borrowed pool) -> (h : u64) -> unit
     requires there h
 end
