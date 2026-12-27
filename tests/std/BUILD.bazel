@@ -448,6 +448,18 @@ pia_test(
     deps = ["//lib/Pia/Test:gen"],
 )
 
+# A reference model beside a library's state for each type (#2090).
+pia_test(
+    name = "model_cases",
+    src = "Inputs/model_cases.pia",
+    run_proved = True,
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Test:gen",
+    ],
+)
+
 # Functions that write their parameters, called with values (#1711).
 pia_test(
     name = "inout_cases",
@@ -702,16 +714,21 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+pia_library(
+    name = "counters",
+    src = "Inputs/counters.pia",
+)
+
 # Inputs/io_offload_run.pia: jobs that block, on threads beside the tasks (#79).
 pia_binary(
     name = "io_offload_run",
     src = "Inputs/io_offload_run.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":counters",
         "//lib/Pia:io",
         "//lib/Pia:task",
         "//lib/Pia/Io:offload",
-        "//lib/Pia/Sys:poll",
     ],
 )
 

@@ -1,0 +1,13 @@
+(* Counters that threads share, for tests that count what runs at once. Trusted
+   for this: as long as `counters` borrows the words, nothing else reads or
+   writes them. *)
+module Counters @trusted : Shared
+
+interface Shared = sig
+  (** The words of `w`, each as an atomic cell. *)
+  let counters : (w : borrowed mutable [u32]) -> borrowed(w) [atomic u32]
+    ensures len result = len w
+end
+
+let counters (w : borrowed mutable [u32]) : borrowed(w) [atomic u32]
+= cast w

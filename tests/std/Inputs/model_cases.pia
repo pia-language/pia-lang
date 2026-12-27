@@ -1,0 +1,24 @@
+(* Run cases of a file with a reference model, whose code calls a library
+   module that keeps a state for each type (#2090). piac makes the program
+   a second time with its model, and what it knows of those states holds
+   for that program too. The pia_test model_cases builds and runs it. *)
+import Pia.Test.Gen.Gen as G
+import Pia.Mem.Cache.Caches { take, give }
+
+let theory Count @allow(trivial_model) = sig
+  let sort t
+  let spec zero : t
+end
+
+let model count : Count @reference = struct
+  let sort t = int
+  let spec zero : int = 0
+end
+
+let through (n : u32) : u32
+  ensures result = n
+= match take<u32> with
+  | Err _ -> n
+  | Ok room -> give room; n
+
+@test G.examples through [[7; 7]]

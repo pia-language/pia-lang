@@ -1,8 +1,8 @@
 (* Pia.Io.Offload (#79): what blocks runs on threads, while the tasks of this
    thread go on. tests/std:io_offload_run_test runs it. *)
+import Counters.Shared { counters }
 import Pia.Io.Ios { io, trouble, open_io, close_io, sleep }
 import Pia.Io.Offload.Offloads { pool, open_pool, offload, close_pool }
-import Pia.Sys.Poll.Poll { now }
 import Pia.Task.Tasks { run, spawn, join }
 
 (* usleep(3), which keeps its thread waiting. *)
@@ -11,6 +11,32 @@ let usleep (us : u32) : i32 @threadsafe @blocking
 = extern "usleep"
 
 let after (ms : int{0..1000}) (x : u64) : u64 = let _ = usleep (1000 * ms) in x
+
+(* What the jobs of `four` count: those that have started, and those that run
+   now. No clock tells whether they run at once, since a machine with other work
+   may keep a thread waiting for as long as it likes (#2089).
+
+   This one waits until four jobs have started, which they can only on threads of
+   their own, or gives up after some 20 s. *)
+let meet (seen : borrowed [atomic u32]) (x : u64) : u64
+= if len seen < 2 then 0 else
+  (let _ = @wrap (atomic_add acq_rel seen.[0] 1) in
+  let left : mutable u32 = 20'000 in
+  while left > 0 && atomic_load acquire seen.[0] < 4
+    decreases left
+  do
+    left <- left - 1;
+    let _ = usleep 1000 in ()
+  done;
+  if left > 0 then x else 0)
+
+(* Runs for a while with no other job beside it, or returns 0. *)
+let alone (seen : borrowed [atomic u32]) (x : u64) : u64
+= if len seen < 2 then 0 else
+  (let others = @wrap (atomic_add acq_rel seen.[1] 1) in
+  let _ = usleep 5000 in
+  let _ = @wrap (atomic_sub acq_rel seen.[1] 1) in
+  if others = 0 then x else 0)
 
 (* One job: 50 ms on another thread. *)
 let job (p : borrowed pool) (x : u64) : u64 @suspends
@@ -28,18 +54,24 @@ let ticks (l : borrowed io) (n : u32) : u32 @suspends
   done;
   seen
 
-(* Four jobs at once, on as many threads as the pool has. *)
-let four (p : borrowed pool) : u64 @suspends
-= match spawn (job p 1) with
+(* One of four jobs, which run at once or one after another. *)
+let part (p : borrowed pool) (seen : borrowed [atomic u32]) (together : bool) (x : u64) : u64 @suspends
+= match wait (offload p (let [borrowed seen, together, x] (n : u32) : u64 => if together then meet seen x else alone seen x)) with
+  | Ok r -> r
+  | Err _ -> 0
+
+(* Four jobs, on as many threads as the pool has. *)
+let four (p : borrowed pool) (seen : borrowed [atomic u32]) (together : bool) : u64 @suspends
+= match spawn (part p seen together 1) with
   | Err f -> run f
   | Ok a ->
-    match spawn (job p 20) with
+    match spawn (part p seen together 20) with
     | Err f -> (run f; wait (join a))
     | Ok b ->
-      match spawn (job p 300) with
+      match spawn (part p seen together 300) with
       | Err f -> (run f; let y = wait (join b) in wait (join a) +| y)
       | Ok c ->
-        let w = wait (job p 4000) in
+        let w = wait (part p seen together 4000) in
         let z = wait (join c) in
         let y = wait (join b) in
         let x = wait (join a) in
@@ -74,25 +106,20 @@ let beside (l : borrowed io) (p : borrowed pool) : u32 @suspends
     let n = wait (join h) in
     if r = 7 then n else 0
 
-let check (l : borrowed io) (p : borrowed pool) (one : borrowed pool) (xs : borrowed [u32]) : u8 @suspends
-= let t0 = now in
-  let a = wait (four p) in
-  let t1 = now in
-  let b = wait (four one) in
-  let t2 = now in
-  if a <> 4321 then 1
-  else if t1 -| t0 >= 150'000'000 then 2
-  else if b <> 4321 then 3
+let check (l : borrowed io) (p : borrowed pool) (one : borrowed pool) (xs : borrowed [u32]) (seen : borrowed [atomic u32]) : u8 @suspends
+= if wait (four p seen true) <> 4321 then 1
   (* A pool of one thread does them one after another. *)
-  else if t2 -| t1 < 200'000'000 then 4
-  else if wait (lends p xs) <> 4950 then 5
-  else if wait (beside l p) <> 20 then 6
-  else if wait (many p) <> 499500 then 7
+  else if wait (four one seen false) <> 4321 then 2
+  else if wait (lends p xs) <> 4950 then 3
+  else if wait (beside l p) <> 20 then 4
+  else if wait (many p) <> 499500 then 5
   else 0
 
 let main () : u8
 = let xs : mutable [u32; 100] = zeros in
   for i in 0 .. 100 do xs.[i] <- i done;
+  let counts : mutable [u32; 2] = zeros in
+  let seen : [atomic u32] = counters counts in
   match open_io with
   | Err _ -> 20
   | Ok l ->
@@ -102,7 +129,7 @@ let main () : u8
       match open_pool l 1 with
       | Err _ -> (close_pool p; close_io l; 22)
       | Ok one ->
-        let r = run (check l p one xs) in
+        let r = run (check l p one xs seen) in
         close_pool one;
         close_pool p;
         close_io l;
