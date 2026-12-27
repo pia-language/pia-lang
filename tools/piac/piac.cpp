@@ -3761,6 +3761,8 @@ int main(int argc, char **argv) {
       // Statics of generic types (ADR 0120, section 2): a first run finds
       // which instances each function reaches, through the type arguments
       // of its calls; the second threads their buffers.
+      // They hold types of `ctx`, so every module made of `irgenOptions`
+      // is made in that context.
       pia::irgen::Options::StaticFootprints footprints;
       if (!moduleState.families.empty()) {
         pia::piac::stats::Phase phase("irgen_footprints");
@@ -3954,14 +3956,13 @@ int main(int argc, char **argv) {
           pia::meta::expand(*t2, d2, meta);
         if (!d2.hasErrors())
           pia::syntax::inheritInterfaceContracts(*t2, d2);
-        mlir::MLIRContext ctx2;
         mlir::OwningOpRef<mlir::ModuleOp> m2;
         if (!d2.hasErrors()) {
           pia::irgen::Options o2 = irgenOptions;
           o2.source = combined;
           o2.explainLine = 0;
           o2.explanations = nullptr;
-          m2 = pia::irgen::generate(*t2, file, ctx2, d2, o2);
+          m2 = pia::irgen::generate(*t2, file, ctx, d2, o2);
         }
         if (d2.hasErrors() || !m2) {
           std::cerr << "piac: internal error: the refinement goal of a "
@@ -4144,7 +4145,6 @@ int main(int argc, char **argv) {
           // What runs uses a theory's reference model for its functions,
           // which only the model gives values (ADR 0101, section 5). So it
           // is a module of its own, made of the program that was proved.
-          mlir::MLIRContext runCtx;
           mlir::OwningOpRef<mlir::ModuleOp> modelled;
           if (pia::irgen::hasReferenceModel(*tree)) {
             pia::irgen::Options runs = irgenOptions;
@@ -4152,7 +4152,7 @@ int main(int argc, char **argv) {
             runs.resolvedEmbeds = nullptr;
             runs.explainLine = 0;
             runs.explanations = nullptr;
-            modelled = pia::irgen::generate(*tree, file, runCtx, diags, runs);
+            modelled = pia::irgen::generate(*tree, file, ctx, diags, runs);
             if (!modelled) {
               diags.print(std::cerr, file, source);
               std::cerr << "piac: internal error: the program does not compile "
@@ -4172,9 +4172,8 @@ int main(int argc, char **argv) {
             runs.explanations = nullptr;
             runs.debugNames = runs.debugPlaces = true;
             runs.debugSets = false;
-            mlir::MLIRContext anyCtx;
             mlir::OwningOpRef<mlir::ModuleOp> program =
-                pia::irgen::generate(*tree, file, anyCtx, diags, runs);
+                pia::irgen::generate(*tree, file, ctx, diags, runs);
             if (!program) {
               diags.print(std::cerr, file, source);
               return 1;
