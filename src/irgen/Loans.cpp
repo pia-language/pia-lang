@@ -1672,7 +1672,8 @@ void Gen::forgetLoans(Location l, const BindingPtr &lender, Type elem,
         // A task borrows nothing of a state (checkTaskLoans): only the slot
         // it lies in may be from one.
         if (!internalName(name) && !moved_.count(x) && itemNow_ &&
-            !lender->state && !lender->ofState && isConcurrent(x->type))
+            !lender->state && !lender->ofState && isConcurrent(x->type) &&
+            !lentInParts_.contains(lender.get()))
           failAt(*itemNow_, l,
                  cat("'", lender->name, "' is lent to '", x->name,
                      "', so nobody writes it until '", x->name,
@@ -1907,7 +1908,9 @@ bool Gen::notKept(const BindingPtr &b, const Node &at,
   for (const auto &scope : scopes_)
     for (const auto &[name, x] : scope) {
       if (!x || x == b || through.count(x.get()) ||
-          name.find('#') != std::string::npos || !keeps(x))
+          name.find('#') != std::string::npos ||
+          (isConcurrent(x->type) && lentInParts_.contains(b.get())) ||
+          !keeps(x))
         continue;
       const Node *use = usedAfter(x, at, /*inLoops=*/true);
       if (!use)

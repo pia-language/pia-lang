@@ -855,6 +855,27 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Inputs/task_slices_run.pia: tasks that each write a slice of one buffer
+# (#76).
+pia_binary(
+    name = "task_slices_run",
+    src = "Inputs/task_slices_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Task:queue",
+        "//lib/Pia/Task:scope",
+    ],
+)
+
+sh_test(
+    name = "task_slices_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_slices_run)"],
+    data = [":task_slices_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Inputs/task_spawn_run.pia: tasks that spawn and join others, on the queue
 # of one thread (#78).
 pia_binary(

@@ -219,6 +219,9 @@ struct SolverCost {
 SolverCost solverCost(z3::solver &solver);
 unsigned long long rlimitCount(z3::solver &solver);
 
+// `script` with only what it says of numbers (Solve.cpp).
+std::string numbersOnly(const std::string &script);
+
 // The declarations and assertions of a query, without `(check-sat)`.
 std::string scriptOf(const std::string &smtlib);
 // What is hashed for the proof cache: the script, its strategy, and whether

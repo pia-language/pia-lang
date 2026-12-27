@@ -1117,6 +1117,7 @@ void Gen::genFunction(const std::string &name) {
       freshResult_,
       !isSpec && !ghost_ && !isExtern && lendsFresh(sig) ? &sig : nullptr);
   lentOut_.clear();
+  lentInParts_.clear();
   givenBack_.clear();
   // Slices its caller may write (#2074, #2077).
   llvm::SaveAndRestore<const sema::FuncSig *> handsOut(
@@ -1144,7 +1145,7 @@ void Gen::genFunction(const std::string &name) {
       !checkSpreadAccesses(bodyNode, *entry->getParent(), nullptr))
     return;
   spread_.reset();
-  if (!body)
+  if (!body || !checkTaskCells(bodyNode, *entry->getParent()))
     return;
   if (!runWhenGenerated() ||
       !checkKeptUses(bodyNode,

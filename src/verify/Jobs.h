@@ -32,6 +32,10 @@ struct Job {
   // (PendingJob::guardedSpec): its failure is not the goal's, so it stops at a
   // budget of its own (kUnguardedRlimit).
   bool unguarded = false;
+  // Whether the cells of a task are apart from others (checkTaskCells): a
+  // claim about numbers, asked with the facts about numbers alone. A false
+  // one beside the heap's quantified facts ran for minutes (#1398).
+  bool cells = false;
   // With theories: the query with every axiom of the theories it uses,
   // solved when the relevance closure's query is not proved (ADR 0036).
   std::optional<Query> fallback = std::nullopt;

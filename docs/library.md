@@ -823,7 +823,7 @@ let largest_of_two (xs : borrowed [u32]) (ys : borrowed [u32]) : u32 @suspends
 ```
 
 - **What a task returns is what its function promised.** `join`'s contract is the spawned function's own `ensures`, about the arguments it was given, so the caller proves with it as if it had called the function.
-- **A task may borrow.** `spawn (largest xs)` lends `xs` to the task for as long as its handle, `other`, lives. Writing to `xs` before the `join` is an error, by name, in a call, through another view of it or in a `spread`, and so is returning the handle past the end of `xs`. A task may only read what it borrows: one that takes an `inout` parameter is refused.
+- **A task may borrow.** `spawn (largest xs)` lends `xs` to the task for as long as its handle, `other`, lives. Writing to `xs` before the `join` is an error, by name, in a call, through another view of it or in a `spread`, and so is returning the handle past the end of `xs`. A task may also write a slice it is lent as `inout mutable`: see [below](#tasks-that-write-one-buffer). Any other `inout` parameter is refused.
 - **A task may own.** A `moved` parameter goes into the task with the call that makes it, and the function's body answers for it as in any call: a `@linear` value is consumed on every path, and one with a `drop` is dropped where its owner ends. The task is `@linear`, so it cannot be left unfinished and lose what it holds. What a task returns may be owned too, and belongs to who joins it. So one task can hand another a handle to join: `ended (h : moved task (largest'frame) u32)`.
 - **What it borrows stays put and stays the same.** Two things cannot be lent. An array that the spawning function holds itself is in that function's frame, which may move while the function waits: borrow one from the caller, or keep it on the heap. And [module state](tour.md#module-state) may be changed by any task while this one is stopped, so no function that waits may borrow it, spawned or not: give it a copy, or have it read the state itself after each `wait`.
 - **It takes what may cross to another task.** The task's frame and its result are `Sendable`, which their fields decide ([concurrency](concurrency.md#types-sendable-and-shareable)). A handle of a `@trusted` module that is not marked `@sendable` stays where it was made; `run` still takes it.
@@ -867,6 +867,42 @@ let look_at_all (xs : [u32]) (n : u32) : unit @suspends
 - **What the tasks borrow stays lent until then.** `xs` cannot be written between the first `start` and the `close`. As with `spawn`, a task cannot lend an array of its own, which lies in a frame that may move.
 - **A task in a scope returns nothing.** What it has to say goes through a [channel](#channels-between-tasks), a [promise](#promises) or a [lock](#locks-that-own-their-data). Use `spawn` and `join` for a task whose result, and what its contract says of it, you need.
 - **Memory follows the tasks that are alive.** Each gives its memory back when it ends, not when the scope closes, so a server can run one task for each request in a single scope. With no memory for one more, `start` gives it back, and `run` runs it at once.
+
+### Tasks that write one buffer
+
+A task may write a slice of a buffer that its caller lent, while other tasks write other slices of it. `piac` proves that no two of them can reach the same cell:
+
+<!-- example: tiles.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Task.Tasks { run, pause }
+import Pia.Task.Scope.Scopes { scope, make, start, close }
+
+let fill (xs : inout mutable [u8]) (k : u8) : unit @suspends
+= for i in 0 .. len xs do
+    xs.[i] <- k;
+    if i % 64 = 0 then wait pause
+  done
+
+let fill_tiles (xs : borrowed inout mutable [u8]) (n : int{0..1000}) : unit @suspends
+  requires len xs = 256 * n + 1
+= match make with
+  | Err _ -> ()
+  | Ok fresh ->
+    let s : mutable scope = fresh in
+    for i in 0 .. n do
+      match start s (fill xs.[256 * i .. 256 * i + 256] 1) with
+      | Ok -> ()
+      | Err f -> run f
+    done;
+    xs.[256 * n] <- 2;
+    wait (close s)
+```
+
+- **Each tile is its task's until the scope closes.** The last cell is in no tile, so writing it beside the tasks is proved. With tiles of 257 cells the proof fails, and gives an `n` and a length for which two tasks meet.
+- **What a task may only read, others may read too.** Only a pair of which one writes is asked about. So tasks can share an input, and each write a part of the output.
+- **`join` says what was written.** The `ensures` of `fill` about its slice is known once the task has been joined. Before that, reading the slice is an error, because the task may not have written it yet. After a `close` nothing is known of the cells, since a scope does not keep what its tasks promised.
+- **The proof looks at the ends of the slices.** It has to see them in the loop's variable and in values from before the loop, as `256 * i` is. An end that is carried from one turn to the next in a mutable variable is refused, and so is a view that an `if` chose.
 
 ### Tasks that sleep
 

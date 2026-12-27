@@ -60,6 +60,7 @@ cc_library(
         "Spread.cpp",
         "Suspends.cpp",
         "Target.cpp",
+        "TaskCells.cpp",
         "Theories.cpp",
     ],
     hdrs = [
