@@ -100,6 +100,20 @@ interface BtreeNodeInserts = sig
     requires len ila <= 4294967295 && len sa = 8 * len ila && len kida = len sa && len sb = len sa && len kidb = len sa && n < len ila && ila.[n]
     requires forall (e in 0 .. len sa). ila.[e / 8] ==> sb.[e] = sa.[e] && kidb.[e] = kida.[e]
     ensures forall (e in n * 8 .. n * 8 + 8). sb.[e] = sa.[e] && kidb.[e] = kida.[e]
+  (** What an inner step keeps of the leaf pool keeps the leaf keys' cost caps both ways round. *)
+  let lemma lf_caps : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (l0 : Pia.Mem.BtreePools.leaves k v r) -> (l1 : Pia.Mem.BtreePools.leaves k v r) -> (x : k) -> (w : usize) -> unit
+    requires Pia.Mem.BtreePools.lsame l0 l1
+    requires len l0.keys.v = 4294967296 && len l1.keys.v = 4294967296 && len l0.cnt.v = 536870912 && len l1.cnt.v = 536870912 && len l0.llive.v = 536870912 && len l1.llive.v = 536870912
+    requires Pia.Math.Cost.rcap l0.keys.v l0.llive.v l0.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w
+    requires Pia.Math.Cost.rcap l0.keys.v l0.llive.v l0.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
+    ensures Pia.Math.Cost.rcap l1.keys.v l1.llive.v l1.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w
+    ensures Pia.Math.Cost.rcap l1.keys.v l1.llive.v l1.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
+  (** What taking an inner node keeps of the inner pool keeps the separators' cost cap over the nodes live before. *)
+  let lemma nd_caps : (k : type where Pia.Core.Order.Ord k) -> (r : region) -> (y0 : Pia.Mem.BtreePools.inners k r) -> (y : Pia.Mem.BtreePools.inners k r) -> (x : k) -> (w : usize) -> unit
+    requires Pia.Mem.BtreePools.nkept y0 y
+    requires len y0.seps.v = 4294967296 && len y.seps.v = 4294967296 && len y0.deg.v = 536870912 && len y.deg.v = 536870912 && len y0.ilive.v = 536870912
+    requires Pia.Math.Cost.rcap y0.seps.v y0.ilive.v y0.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w
+    ensures Pia.Math.Cost.rcap y.seps.v y0.ilive.v y.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w
   (** Child e of node n differs from each of its first f children but itself. Opaque, so dist_b keeps one fact per child. *)
   let spec apart : (kidb : [u32]) -> (n : usize) -> (f : usize) -> (e : usize) -> bool @opaque
   (** apart, from what it says. *)
@@ -998,26 +1012,28 @@ let spec apart (kidb : [u32]) (n : usize) (f : usize) (e : usize) : bool @opaque
   else false
 
 let lemma apart_is (kidb : [u32]) (n : usize) (f : usize) (e : usize) : unit
-  requires n < 4294967296 && e < f && f <= 8 && n * 8 + 8 <= len kidb
-  requires forall (z in 0 .. f). e = z || kidb.[n * 8 + e] <> kidb.[n * 8 + z]
-  ensures apart kidb n f e
   with apart
 = ()
 
 let lemma apart_all (kidb : [u32]) (n : usize) (f : usize) : unit
-  requires n < 4294967296 && f <= 8 && n * 8 + 8 <= len kidb
-  requires forall (e in 0 .. f). apart kidb n f e
-  ensures forall (i in 0 .. f). forall (j in 0 .. f). i = j || kidb.[n * 8 + i] <> kidb.[n * 8 + j]
 = for i in 0 .. f
     invariant forall (a in 0 .. i). forall (j in 0 .. f). a = j || kidb.[n * 8 + a] <> kidb.[n * 8 + j]
   do apart_at kidb n f i done
 
 let lemma apart_at (kidb : [u32]) (n : usize) (f : usize) (e : usize) : unit
-  requires apart kidb n f e
-  ensures e < f && f <= 8 && n * 8 + 8 <= len kidb
-  ensures forall (y in 0 .. f). e = y || kidb.[n * 8 + e] <> kidb.[n * 8 + y]
   with apart
 = ()
+
+(* What an inner step keeps of the leaf pool keeps the leaf keys' cost caps both ways round. *)
+let lemma lf_caps (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (l0 : Pia.Mem.BtreePools.leaves k v r) (l1 : Pia.Mem.BtreePools.leaves k v r) (x : k) (w : usize) : unit
+= Pia.Mem.BtreePools.lsame_open l0 l1;
+  Pia.Math.Cost.rcap_kept l0.keys.v l0.llive.v l0.cnt.v l1.keys.v l1.llive.v l1.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w;
+  Pia.Math.Cost.rcap_kept l0.keys.v l0.llive.v l0.cnt.v l1.keys.v l1.llive.v l1.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
+
+(* What taking an inner node keeps of the inner pool keeps the separators' cost cap over the nodes live before. *)
+let lemma nd_caps (k : type where Pia.Core.Order.Ord k) (r : region) (y0 : Pia.Mem.BtreePools.inners k r) (y : Pia.Mem.BtreePools.inners k r) (x : k) (w : usize) : unit
+= Pia.Mem.BtreePools.nkept_open y0 y;
+  Pia.Math.Cost.rcap_kept y0.seps.v y0.ilive.v y0.deg.v y.seps.v y0.ilive.v y.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w
 
 (* Node n's children are different nodes in b. *)
 let lemma dist_b (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]) (da : [usize]) (hta : [usize]) (ipa : [u32]) (loa : [k]) (lopa : [bool]) (hia : [k]) (hopa : [bool]) (ila : [bool]) (sb : [k]) (kidb : [u32]) (db : [usize]) (htb : [usize]) (ipb : [u32]) (lob : [k]) (lopb : [bool]) (hib : [k]) (hopb : [bool]) (ilb : [bool]) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (n : usize) : unit
@@ -1127,13 +1143,16 @@ let lemma lsplit_keys_at (k : type where Pia.Core.Order.Ord k) (f : type where F
   if n < 536870912 && lb.[n] && i < cb.[n] then (
     if n = l then (
       Pia.Mem.BtreeSplit.low_at ka kb l i;
-      Pia.Math.Cost.rcap_at ka la ca 0 cf w l i)
+      Pia.Math.Cost.rcap_at ka la ca 0 cf w l i;
+      assert (cf kb.[q] <= w))
     else if n = m then (
       Pia.Mem.BtreeSplit.high_at ka kb l m i;
-      Pia.Math.Cost.rcap_at ka la ca 0 cf w l (4 + i))
+      Pia.Math.Cost.rcap_at ka la ca 0 cf w l (4 + i);
+      assert (cf kb.[q] <= w))
     else (
       Pia.Mem.BtreeSplit.kframe_at ka ca kb cb l m q;
-      Pia.Math.Cost.rcap_at ka la ca 0 cf w n i))
+      Pia.Math.Cost.rcap_at ka la ca 0 cf w n i;
+      assert (cf kb.[q] <= w)))
   else ()
 
 (* Slot h of rows xs (eight to a row, rows live in live with deg slots,
@@ -1171,11 +1190,13 @@ let lemma ls_p (k : type where Pia.Core.Order.Ord k) (f : type where Function f 
   assert (q = pn * 8 + i);
   if i <= j then (
     Pia.Mem.BtreeSplit.prefix_at sa kda sb kdb pn j i;
-    Pia.Math.Cost.rcap_at sa il da 1 cf w pn i)
-  else if i = j + 1 then Pia.Math.Cost.rcap_at ka la ca 0 cf w l 4
+    Pia.Math.Cost.rcap_at sa il da 1 cf w pn i;
+    assert (cf sb.[q] <= w))
+  else if i = j + 1 then (Pia.Math.Cost.rcap_at ka la ca 0 cf w l 4; assert (cf sb.[q] <= w))
   else (
     Pia.Mem.BtreeSplit.shift_at sa kda sb kdb pn j (da.[pn]) (i - 1);
-    Pia.Math.Cost.rcap_at sa il da 1 cf w pn (i - 1))
+    Pia.Math.Cost.rcap_at sa il da 1 cf w pn (i - 1);
+    assert (cf sb.[q] <= w))
 
 (* One case of lsplit_seps_at. *)
 let lemma ls_o (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (sa : [k]) (kda : [u32]) (da : [usize]) (il : [bool]) (sb : [k]) (kdb : [u32]) (db : [usize]) (pn : usize) (n : usize) (cf : f) (w : usize) (q : usize) : unit
@@ -1546,11 +1567,13 @@ let lemma ic_p (k : type where Pia.Core.Order.Ord k) (f : type where Function f 
   assert (q = pn * 8 + i);
   if i <= j then (
     Pia.Mem.BtreeSplit.prefix_at s0 kd0 s2 kd2 pn j i;
-    Pia.Math.Cost.rcap_at s0 l0 d0 1 cf w pn i)
-  else if i = j + 1 then Pia.Math.Cost.rcap_at s0 l0 d0 1 cf w c 4
+    Pia.Math.Cost.rcap_at s0 l0 d0 1 cf w pn i;
+    assert (cf s2.[q] <= w))
+  else if i = j + 1 then (Pia.Math.Cost.rcap_at s0 l0 d0 1 cf w c 4; assert (cf s2.[q] <= w))
   else (
     Pia.Mem.BtreeSplit.shift_at s0 kd0 s2 kd2 pn j (d0.[pn]) (i - 1);
-    Pia.Math.Cost.rcap_at s0 l0 d0 1 cf w pn (i - 1))
+    Pia.Math.Cost.rcap_at s0 l0 d0 1 cf w pn (i - 1);
+    assert (cf s2.[q] <= w))
 
 (* One case of isplit_at. *)
 let lemma ic_c (k : type where Pia.Core.Order.Ord k) (f : type where Function f k usize) (s0 : [k]) (kd0 : [u32]) (d0 : [usize]) (l0 : [bool]) (s2 : [k]) (kd2 : [u32]) (pn : usize) (c : usize) (d : usize) (cf : f) (w : usize) (q : usize) : unit
@@ -1612,8 +1635,7 @@ let grow_in (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pi
   Pia.Mem.BtreePools.lsame_open (old p.lf) p.lf;
   Pia.Mem.BtreePools.foot_kept (old p) p;
   Pia.Math.Cost.rcap_kept1 (old p.nd.seps.v) il0 (old p.nd.deg.v) p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w rt;
-  Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w;
-  Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
+  lf_caps (old p.lf) p.lf x w
 
 (* leaf_add, with the tree at rt kept. *)
 let tree_add (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : inout mutable Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (spec p00 : Pia.Mem.BtreePools.pools k v r) (spec rt : usize) (spec lf : bool) (l : usize) (x : k) (y : v) (over : bool) (spec w : usize) : (bool, usize)
@@ -1659,7 +1681,7 @@ let inner_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where
     Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
     tall_eq (old p.nd.ht.v) (old p.nd.ilive.v) p.nd.ht.v (old p.nd.ilive.v) rt;
     Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
-    Pia.Math.Cost.rcap_kept (old p.nd.seps.v) (old p.nd.ilive.v) (old p.nd.deg.v) p.nd.seps.v (old p.nd.ilive.v) p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w;
+    nd_caps (old p.nd) p.nd x w;
     Pia.Mem.BtreePools.lsame_open (old p.lf) p.lf;
     Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w;
     Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w;
@@ -1739,8 +1761,7 @@ let root_step (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where 
     Pia.Mem.BtreeNodePair.kv_lsame (old p) p;
     Pia.Mem.BtreeNodePair.kv_trans p00 (old p) p;
     Pia.Mem.BtreePools.lsame_open (old p.lf) p.lf;
-    Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w;
-    Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w;
+    lf_caps (old p.lf) p.lf x w;
     leaf_root<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 (old p.nd.ilive.v) rt rn x w;
     Ok rn
 
@@ -1778,10 +1799,9 @@ let top (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Me
       tall_eq (old p.nd.ht.v) (old p.nd.ilive.v) p.nd.ht.v (old p.nd.ilive.v) c;
       Pia.Mem.BtreeGrow.pot_eq (old p.nd.deg.v) (old p.nd.ilive.v) p.nd.deg.v (old p.nd.ilive.v) 536870912;
       Pia.Mem.BtreePools.ok_coupled p km vm um zm bm;
-      Pia.Math.Cost.rcap_kept (old p.nd.seps.v) (old p.nd.ilive.v) (old p.nd.deg.v) p.nd.seps.v (old p.nd.ilive.v) p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w;
+      nd_caps (old p.nd) p.nd x w;
       Pia.Mem.BtreePools.lsame_open (old p.lf) p.lf;
-      Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w;
-      Pia.Math.Cost.rcap_kept (old p.lf.keys.v) (old p.lf.llive.v) (old p.lf.cnt.v) p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w;
+      lf_caps (old p.lf) p.lf x w;
       grow_in<ka = ka, va = va, ua = ua, za = za, ba = ba> p km vm um zm bm p00 (old p.nd.ilive.v) c rn x w;
       phi_root (old p) p;
       rt <- rn;
