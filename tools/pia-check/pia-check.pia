@@ -124,9 +124,9 @@ let tell (o : F.file) (how : [u32]) (k : u32) : bool
 
 (* Name s of the file b. *)
 let name (b : [u8]) (n : R.counts) (w : [u32]) (s : usize) : [u8]
-  requires 36 + 4 * R.size n <= len b && len w = R.size n
+  requires 44 + 4 * R.size n <= len b && len w = R.size n
 = let e = R.rows_of n in
-  let base = 36 + 4 * (e + n.names) in
+  let base = 44 + 4 * (e + n.names) in
   if s >= n.names then b.[0 .. 0]
   else (
     let lo : usize = if s = 0 then 0 else w.[e + s - 1] in
@@ -135,7 +135,7 @@ let name (b : [u8]) (n : R.counts) (w : [u32]) (s : usize) : [u8]
 
 (* Names function f and its operation op: "f: <operation> <callee>". *)
 let say_place (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (f : usize) (op : usize) : unit
-  requires 36 + 4 * R.size n <= len b && len w = R.size n && R.shaped c && f < len c.fname
+  requires 44 + 4 * R.size n <= len b && len w = R.size n && R.shaped c && f < len c.fname
 = let colon : [u8; 2] = [58; 32] in
   let space : [u8; 1] = [32] in
   put o (name b n w c.fname.[f]);
@@ -148,7 +148,7 @@ let say_place (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (f
 
 (* Says what is wrong with a function: "f: <operation> <callee>: what". *)
 let say_fault (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (v : C.verdict) : unit
-  requires 36 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
+  requires 44 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
 = if v.f >= len c.fname then say_format o
   else (
     let in_body = (match v.fault with | Goal -> true | Callee -> true | _ -> false) in
@@ -220,7 +220,7 @@ let gather (a : [u8]) (b : [u8]) (c : [u8]) (d : [u8]) (to : inout mutable [u8])
 (* Names each function with a goal that assumes a fact marked in none of the
    five, and that no `assume` in the program says, by the operation that its first such fact is from. *)
 let say_leftovers (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (l : R.logic) (m1 : [u8]) (m2 : [u8]) (m3 : [u8]) (m4 : [u8]) (m5 : [u8]) : unit
-  requires 36 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
+  requires 44 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
 = for f in 0 .. len c.fname do
     if f >= len c.how || f >= len l.xend || c.how.[f] >= 7 then ()
     else (
@@ -390,7 +390,7 @@ let use_solver (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
    many the program says with `assume`, and how many no rule here answers for, which it gives back. With `named`, it names
    the functions that have those. *)
 let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (words : [u32]) (c : R.core) (l : R.logic) (at : inout mutable [u32]) (named : bool) : result usize unit
-  requires 36 + 4 * R.size n <= len b && len words = R.size n && R.shaped c
+  requires 44 + 4 * R.size n <= len b && len words = R.size n && R.shaped c
   ensures len at = old (len at)
 = let ops = len c.oname in
   let terms = len l.top in
@@ -559,10 +559,10 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
 (* Checks what the goals of c may assume, and when `mode` is Strict, that a
    rule here answers for all of it. When it is Solve, tries the goals too. *)
 let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (at : inout mutable [u32]) (mode : asked) : u8
-  requires 36 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
-  requires len c.fname = n.fns && len c.kind = n.goals && len c.class = n.names
+  requires 44 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
+  requires len c.fname = n.fns && len c.oname = n.ops && len c.kind = n.goals && len c.class = n.names
 = let l = R.logic_of n w b in
-  if R.in_logic l n.fns n.goals n.names = false then (say_format o; 2)
+  if R.in_logic l n.fns n.goals n.names = false || R.in_code (R.code_of n w) c.fend n.ops n.names = false then (say_format o; 2)
   else (
     let v = P.check c l in
     if v.ok then (
@@ -590,7 +590,7 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
    in. *)
 let judge (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : inout mutable [u32]) (at : inout mutable [u32])
           (class : inout mutable [u8]) (q : inout mutable [u8]) (mode : asked) : u8
-  requires 36 + 4 * R.size n <= len b && len w = R.size n
+  requires 44 + 4 * R.size n <= len b && len w = R.size n
   requires len at = n.names && len class = n.names && len q = n.ops
 = if R.read b n w class = false then (say_format o; 2)
   else (

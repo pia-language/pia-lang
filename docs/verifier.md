@@ -296,7 +296,7 @@ What is proved is that a file it accepts meets the first two sets of rules, and 
 
 piac does not yet meet the second when a module calls a function reference or a box that it was given ([#1892](https://github.com/pia-language/pia-lang/issues/1892)).
 
-**The core file.** Numbers are 32-bit and big-endian. It starts with the bytes `PIACOR`, 0 and the format, 11, then the number of strings, functions, operations, goals, terms, arguments and facts, then these tables, each column by column, and then the strings' text. A string is named by its place among the strings, which are distinct and in ascending order of their bytes. Where a table names an end, a row's part starts where the part of the row before it ended.
+**The core file.** Numbers are 32-bit and big-endian. It starts with the bytes `PIACOR`, 0 and the format, 12, then the number of strings, functions, operations, goals, terms, arguments, facts, operands and values, then these tables, each column by column, and then the strings' text. A string is named by its place among the strings, which are distinct and in ascending order of their bytes. Where a table names an end, a row's part starts where the part of the row before it ended.
 
 | Table | Columns |
 | --- | --- |
@@ -306,6 +306,10 @@ piac does not yet meet the second when a module calls a function reference or a 
 | terms, each function's own, each once | operator, with its attributes but for the names of its variables, or a constant or bound variable; sort; where its arguments end |
 | arguments | a term, by its index in the function, which is before the term it is an argument of |
 | facts, each function's own | the fact before it, as 0 for none or 1 more than its index in the function; the term that holds; the operation whose step gave it, as 0 for none or 1 more than its index in the function; the axiom or `assume` it is, or the empty string. In a contract, or in what a function means, `requires`, `ensures`, which holds where each `requires` does, or `always`, which holds of any call; and in a contract, `typed` for what a parameter's type or the function's target says, `cells` for what a buffer's type says of an element of it, or of the length of a slice that is one, over a constant `any` that any index may be put for, of each parameter and of each other buffer that the function's goals read and that no call is the first to speak of, by its name there, and `new` for a constant that a call makes. In a row of axioms, the axiom's name |
+| functions again | how many parameters its code takes; where its values end |
+| operations again | its attributes, as `name=value` with a space between two, but for the name of what it calls and the notes piac makes for itself; which of the regions of the operation it is nested in it is in, from 0; how many results it gives; how many values the function has by then; where its operands end |
+| operands | a value, by its number in the function, which one made before the operation has |
+| values, each function's own | type, as piac's core dialects write it: `!pia.int<0, 255>`, `i1`. The parameters come first, then for each operation its results and the arguments of its regions. Then the term that goals have for it, as 1 more than its index in the function, or 0 where none reads it or it is not one number or `bool` |
 | strings | where its text ends |
 
 A goal assumes its last fact and all those before it, so goals that start with the same facts share them. The terms are those of the query that gave the goal's outcome, the first or the one with every axiom, before facts that repeat are dropped from it. A constant that stands for the same thing in each goal of a function is named `const`, and one that only a goal's own query has `own`.
