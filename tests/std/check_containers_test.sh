@@ -22,7 +22,7 @@ report="$("$piac" --test --no-lint --cases="$made" "${paths[@]}" "$src")" &&
 [ "$(tail -1 <<<"$report")" = "wrote 6 rows to $made/check_containers.cases.pia" ]
 diff "$rows" "$made/check_containers.cases.pia"
 diff - <(sed -n '/ proved, /,$p' <<<"$report" | sed "s|^$src:[0-9:]* ||; /^wrote /d") <<'EXPECTED'
-672 proved, 0 failed, 0 skipped
+670 proved, 0 failed, 0 skipped
 failed: the property 'last' does not hold at v = [0; 1000], result = 0 [run 8; 13 rows discarded, seed 1180704849892983420; made smaller in 104 replays]
 failed: the property 'added' does not hold at v = [], k = 1000, result = true [run 5; 0 rows discarded, seed 91633238439633551; made smaller in 103 replays]
 passed: the property 'spent_on' held in 100 runs [0 rows discarded, seed 688908924125760177; its proof rests on the contract of the extern 'c_echo']

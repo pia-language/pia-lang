@@ -124,6 +124,8 @@ filegroup(
         "//lib/Pia/Mem:segments",
         "//lib/Pia/Mem:release",
         "//lib/Pia/Mem:slab",
+        "//lib/Pia/Mem:spans",
+        "//lib/Pia/Mem:tiers",
         "//lib/Pia/Mem:sparse_hash",
         "//lib/Pia/Mem:vec",
         "//lib/Pia/Mem:owned_vec",
@@ -360,6 +362,8 @@ lit_tests(
         "//lib/Pia/Mem:Segments.pia",
         "//lib/Pia/Mem:Release.pia",
         "//lib/Pia/Mem:Slab.pia",
+        "//lib/Pia/Mem:Spans.pia",
+        "//lib/Pia/Mem:Tiers.pia",
         "//lib/Pia/Mem:SparseHash.pia",
         "//lib/Pia/Mem:Vec.pia",
         "//lib/Pia/Mem:OwnedVec.pia",
@@ -2691,6 +2695,33 @@ cc_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Types share one pool of pages (ADR 0132, #2026): a million records of one
+# type use the memory a million of another gave back, and 32 types reserve no
+# address space for blocks of their own.
+pia_library(
+    name = "spans_run",
+    src = "Inputs/spans_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:box",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+    ],
+)
+
+cc_test(
+    name = "spans_run_test",
+    srcs = [
+        "spans_run_test.c",
+        ":spans_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # A heap gives idle memory back while it runs (#1258): a million boxes and
 # 8,192 blocks of 4 KiB given back leave no more than the warm budget, and
 # trimming leaves nothing.
@@ -3112,6 +3143,8 @@ SHAPES_DEPS = CHECK_DEPS + [
     "//lib/Pia/Mem:heap",
     "//lib/Pia/Mem:pool",
     "//lib/Pia/Mem:slab",
+    "//lib/Pia/Mem:spans",
+    "//lib/Pia/Mem:tiers",
     "//lib/Pia/Sys:pages",
 ]
 

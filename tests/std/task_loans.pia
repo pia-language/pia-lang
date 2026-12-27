@@ -7,6 +7,8 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
@@ -68,13 +70,13 @@ let after () : u8 @suspends
 
 
 (*
-// CHECK: task_loans.pia:27:13: error: 'xs' is lent to 'h', so nobody writes it until 'h' is consumed: a task that reads it runs beside this one
-// CHECK: task_loans.pia:32:18: error: 'xs' is lent to 'h', so it cannot be passed to 'xs', which makes it anew, here; 'h' is used later, at 32:33, and a borrow lasts until its last use
-// CHECK: task_loans.pia:36:25: error: 'xs' is lent to 'ys', which may write it, so it cannot also lend the result of 'first_of'task' here, since the two may overlap; 'ys' is used later, at 38:13, and a borrow lasts until its last use
-// CHECK: task_loans.pia:44:13: error: 'xs' is lent to 'h', so nobody writes it until 'h' is consumed: a task that reads it runs beside this one
-// CHECK: task_loans.pia:49:13: error: 'xs' is lent to 'h', so nobody writes it until 'h' is consumed: a task that reads it runs beside this one
-// CHECK: task_loans.pia:54:35: error: 'xs' is lent to 'h', so nobody writes it until 'h' is consumed: a task that reads it runs beside this one
-// CHECK: task_loans.pia:58:3: error: 'xs' is lent to 'r', so nobody writes it until 'r' is consumed: a task that reads it runs beside this one
-// CHECK: task_loans.pia:66:14: error: 'xs' is lent to 'f', so nobody writes it until 'f' is consumed: a task that reads it runs beside this one
+// CHECK: task_loans.pia:29:13: error: 'xs' is lent to 'h', so nobody writes it until 'h' is consumed: a task that reads it runs beside this one
+// CHECK: task_loans.pia:34:18: error: 'xs' is lent to 'h', so it cannot be passed to 'xs', which makes it anew, here; 'h' is used later, at 34:33, and a borrow lasts until its last use
+// CHECK: task_loans.pia:38:25: error: 'xs' is lent to 'ys', which may write it, so it cannot also lend the result of 'first_of'task' here, since the two may overlap; 'ys' is used later, at 40:13, and a borrow lasts until its last use
+// CHECK: task_loans.pia:46:13: error: 'xs' is lent to 'h', so nobody writes it until 'h' is consumed: a task that reads it runs beside this one
+// CHECK: task_loans.pia:51:13: error: 'xs' is lent to 'h', so nobody writes it until 'h' is consumed: a task that reads it runs beside this one
+// CHECK: task_loans.pia:56:35: error: 'xs' is lent to 'h', so nobody writes it until 'h' is consumed: a task that reads it runs beside this one
+// CHECK: task_loans.pia:60:3: error: 'xs' is lent to 'r', so nobody writes it until 'r' is consumed: a task that reads it runs beside this one
+// CHECK: task_loans.pia:68:14: error: 'xs' is lent to 'f', so nobody writes it until 'f' is consumed: a task that reads it runs beside this one
 // CHECK-NOT: error:
 *)
