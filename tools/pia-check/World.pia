@@ -48,6 +48,10 @@ interface World = sig
       of its arguments: the logic of it, and the arithmetic. *)
   let spec fair : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> bool
   let spec exact : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> bool
+  (** Row t says that a / b * b + a % b is a, of numbers of one sort: this is
+      so whatever b is, 0 too, as SMT has them. *)
+  let spec divides : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> bool
+  let spec splits : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> bool
   (** Arguments up to n of rows p and q stand for the same. *)
   let spec twins : (l : logic) -> (tb : u32) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
   (** How many variables an operator of class k binds, at most 3. *)
@@ -64,8 +68,8 @@ interface World = sig
   let spec steady : (class : [u8]) -> (l : logic) -> (tb : u32) -> (p : u32) -> (q : u32) -> bool
   let spec rows_mean : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> bool
   let spec rows_agree : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> bool
-  (** A world: each of the nt rows is fair and exact, and each two are
-      steady. *)
+  (** A world: each of the nt rows is fair, exact and true if it `divides`, and
+      each two are steady. *)
   let spec world : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> bool
   (** The fact x - 1 of those that start at xb, and each before it, hold. *)
   let spec assumed : (l : logic) -> (xb : u32) -> (x : u32) -> bool
@@ -77,11 +81,14 @@ interface World = sig
     requires (h ==> granted via) && t < len via && via.[t] = given
     ensures h ==> holds t
   (** No world has the facts up to x, the rows that `via` grants and the term
-      `ask` all true. *)
-  let spec refuted : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (nt : usize) -> (x : u32) -> (ask : u32) -> (via : [u32]) -> bool
+      `ask` all true, or with `no`, those true and `ask` false. *)
+  let spec refuted : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (nt : usize) -> (x : u32) -> (ask : u32) -> (no : bool) -> (via : [u32]) -> bool
   let lemma fair_at : (h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (t : u32) -> unit
     requires (h ==> world class l tb nt) && t < nt
     ensures h ==> fair class l tb t && exact class l tb t
+  let lemma splits_at : (h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (t : u32) -> unit
+    requires (h ==> world class l tb nt) && t < nt
+    ensures h && divides class l tb t ==> holds t
   let lemma steady_at : (h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (p : u32) -> (q : u32) -> unit
     requires (h ==> world class l tb nt) && p < nt && q < nt
     ensures h ==> steady class l tb p q
@@ -200,6 +207,24 @@ let spec exact (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool @opaque
     (k = 58 && takes l r 2 && roomy (means class l.sort r) (product (size a) (size b)) ==> size t = product (size a) (size b)) &&
     (takes l r 2 && fits (size a) && fits (size b) ==> tells k (size a) (size b) (size t)))
 
+let spec divides (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool @opaque
+= let base : usize = tb in
+  let s = arg_of l (base + t) 0 in
+  let a = arg_of l (base + t) 1 in
+  let m = arg_of l (base + s) 0 in
+  let r = arg_of l (base + s) 1 in
+  let q = arg_of l (base + m) 0 in
+  let b = arg_of l (base + m) 1 in
+  let z = get l.sort (base + a) in
+  means class l.top (base + t) = 27 && takes l (base + t) 2 && s < t && a < t &&
+  means class l.top (base + s) = 42 && takes l (base + s) 2 && m < s && r < s &&
+  means class l.top (base + m) = 58 && takes l (base + m) 2 && q < m &&
+  means class l.top (base + q) = 40 && takes l (base + q) 2 && arg_of l (base + q) 0 = a && arg_of l (base + q) 1 = b &&
+  means class l.top (base + r) = 44 && takes l (base + r) 2 && arg_of l (base + r) 0 = a && arg_of l (base + r) 1 = b &&
+  wide (means class l.sort (base + a)) && get l.sort (base + s) = z && get l.sort (base + m) = z && get l.sort (base + q) = z && get l.sort (base + r) = z
+
+let spec splits (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool = divides class l tb t ==> holds t
+
 let rec spec twins (l : logic) (tb : u32) (p : u32) (q : u32) (n : u32) : bool @opaque
   decreases n
 = n = 0 || (is (arg_of l (tb + p) (n - 1)) (arg_of l (tb + q) (n - 1)) && twins l tb p q (n - 1))
@@ -222,7 +247,7 @@ let spec steady (class : [u8]) (l : logic) (tb : u32) (p : u32) (q : u32) : bool
   (wide (means class l.sort (tb + p)) && get l.sort (tb + p) = get l.sort (tb + q) && size p = size q ==> is p q)
 
 let spec rows_mean (class : [u8]) (l : logic) (tb : u32) (nt : usize) : bool @opaque
-= forall (t in 0 .. nt). t <= 0xffff_ffff ==> fair class l tb t && exact class l tb t
+= forall (t in 0 .. nt). t <= 0xffff_ffff ==> fair class l tb t && exact class l tb t && splits class l tb t
 
 let spec rows_agree (class : [u8]) (l : logic) (tb : u32) (nt : usize) : bool @opaque
 = forall (p in 0 .. nt) (q in 0 .. nt). p <= 0xffff_ffff && q <= 0xffff_ffff ==> steady class l tb p q
@@ -246,12 +271,18 @@ let lemma granted_at (h : bool) (via : [u32]) (t : u32) : unit
 with granted
 = ()
 
-let spec refuted (class : [u8]) (l : logic) (tb : u32) (xb : u32) (nt : usize) (x : u32) (ask : u32) (via : [u32]) : bool
-= (world class l tb nt && assumed l xb x && granted via && holds ask) = false
+let spec refuted (class : [u8]) (l : logic) (tb : u32) (xb : u32) (nt : usize) (x : u32) (ask : u32) (no : bool) (via : [u32]) : bool
+= (world class l tb nt && assumed l xb x && granted via && holds ask <> no) = false
 
 let lemma fair_at (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (t : u32) : unit
   requires (h ==> world class l tb nt) && t < nt
   ensures h ==> fair class l tb t && exact class l tb t
+with world, rows_mean
+= ()
+
+let lemma splits_at (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (t : u32) : unit
+  requires (h ==> world class l tb nt) && t < nt
+  ensures h && divides class l tb t ==> holds t
 with world, rows_mean
 = ()
 

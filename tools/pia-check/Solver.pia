@@ -15,12 +15,12 @@ interface Solver = sig
   (** Whether the goal is refuted, tried with as many cases within cases as
       `deep`, `tries` cases in all, and room for the state of each in `reps`
       and `says`. *)
-  let refute : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (nt : usize) -> (x : u32) -> (ask : u32) -> (via : [u32]) -> (deep : u32) ->
+  let refute : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (nt : usize) -> (x : u32) -> (ask : u32) -> (no : bool) -> (via : [u32]) -> (deep : u32) ->
       (tries : u32) -> (reps : inout mutable [u32]) -> (says : inout mutable [u8]) -> (lit : inout mutable [u32]) -> (need : inout mutable [u8]) ->
       (lo : inout mutable [pair]) -> (hi : inout mutable [pair]) -> bool
     ensures len reps = old (len reps) && len says = old (len says) && len lit = old (len lit) && len need = old (len need)
     ensures len lo = old (len lo) && len hi = old (len hi)
-    ensures result ==> refuted class l tb xb nt x ask via
+    ensures result ==> refuted class l tb xb nt x ask no via
 end
 
 (* Argument j of p and that of q have one row to stand for them. *)
@@ -594,24 +594,25 @@ let unmark (need : inout mutable [u8]) : unit
     invariant len need = old (len need)
   do need.[i] <- 0 done
 
-let work (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (xb : u32) (x : u32) (ask : u32) (via : [u32]) (deep : u32) (tries : u32)
+let work (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (xb : u32) (x : u32) (ask : u32) (no : bool) (via : [u32]) (deep : u32) (tries : u32)
       (rep : inout mutable [u32]) (say : inout mutable [u8]) (reps : inout mutable [u32]) (says : inout mutable [u8])
       (lit : inout mutable [u32]) (need : inout mutable [u8]) (lo : inout mutable [pair]) (hi : inout mutable [pair]) : bool
-  requires (h ==> world class l tb (len rep)) && (h ==> assumed l xb x) && (h ==> granted via) && (h ==> holds ask)
+  requires (h ==> world class l tb (len rep)) && (h ==> assumed l xb x) && (h ==> granted via) && (h ==> holds ask <> no)
   requires len rep <= 0xffff_ffff && len say = len rep && len need = len rep && len lit = 2 * len rep
   ensures len rep = old (len rep) && len say = old (len say) && len reps = old (len reps) && len says = old (len says)
   ensures len lit = old (len lit) && len need = old (len need) && len lo = old (len lo) && len hi = old (len hi) && (h ==> result = false)
 = blank h rep say;
   unmark need;
-  if state h rep say need ask || recall h l xb x rep say need || grant h via rep say need then true
+  (if ask < len need then need.[ask] <- 1 else ());
+  if learn h rep say ask (if no then 2 else 1) || recall h l xb x rep say need || grant h via rep say need then true
   else (
     reach class l tb need;
     let left : mutable u32 = tries in
     split h class l tb rep say reps says lit need lo hi deep left)
 
-let refute (class : [u8]) (l : logic) (tb : u32) (xb : u32) (nt : usize) (x : u32) (ask : u32) (via : [u32]) (deep : u32) (tries : u32)
+let refute (class : [u8]) (l : logic) (tb : u32) (xb : u32) (nt : usize) (x : u32) (ask : u32) (no : bool) (via : [u32]) (deep : u32) (tries : u32)
       (reps : inout mutable [u32]) (says : inout mutable [u8]) (lit : inout mutable [u32]) (need : inout mutable [u8]) (lo : inout mutable [pair]) (hi : inout mutable [pair]) : bool
 = if nt > 0xffff_ffff || len reps < nt || len says < nt || len lit < 2 * nt || len need < nt || len lo < nt || len hi < nt then false
   else
-    work (world class l tb nt && assumed l xb x && granted via && holds ask) class l tb xb x ask via deep tries
+    work (world class l tb nt && assumed l xb x && granted via && holds ask <> no) class l tb xb x ask no via deep tries
       reps.[0 .. nt] says.[0 .. nt] reps.[nt ..] says.[nt ..] lit.[0 .. 2 * nt] need.[0 .. nt] lo.[0 .. nt] hi.[0 .. nt]

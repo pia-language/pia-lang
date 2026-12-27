@@ -3,16 +3,19 @@ What pia-check's own solver takes the terms of a goal to mean (ADR 0122).
 tools/pia-check/Solver.pia proves that no world makes a refuted goal's facts and
 what it asks, which is the claim denied, all true. A world there is any values
 for the rows of the table of terms that are `Fair` and `Exact`, each row by its
-operator, and `Steady`, each two rows together. This file proves:
+operator, and `Steady`, each two rows together, and where a row that says that
+a number is what its division gives back is true. This file proves:
 
 1. `sem_world`: what SMT means by the terms is a world, whatever it takes the
    constants, the functions and the operators that the solver does not know for.
-2. `refuted_sound`: so a refuted goal's claim follows from its facts.
+2. `refuted_sound`: so a refuted goal's claim follows from its facts, and
+   `follows_sound`: a fact that is refuted false follows from those before it.
 3. `sort_needed`: two rows with one operator, the same arguments and different
    sorts may differ, as an array with one value everywhere does.
 4. `fits_needed`: a sum that does not fit is not the sum of its arguments' sizes.
 5. `work_tells`: what the solver takes the operators on bits and the divisions to
    say of the number they make holds of the bits that SMT makes.
+   `bits_split`: a / b * b + a % b is a in any number of bits, for b = 0 too.
 6. `grown_meant`: when Pia.Check.Instances adds rows, for instances of the
    function's quantifiers, for new constants and for what arrays are, and
    Pia.Check.Grown finds them `Grown`, there are values for the new rows that SMT
@@ -155,11 +158,19 @@ structure Steady (width : Nat → Nat) (at' : Nat → V) (p q : Nat) (r s : Row)
   turned : r.op = .add ∨ r.op = .mul → r.op = s.op → r.sort = s.sort → ∀ a b c d, r.args = [a, b] → s.args = [c, d] →
     at' a = at' d → at' b = at' c → at' p = at' q
 
+/-- Row t says that a / b * b + a % b is a, all of one sort of numbers. -/
+structure Divides (width : Nat → Nat) (rows : Nat → Option Row) (t a b : Nat) (z : Nat) : Prop where
+  wide : Wide width z
+  number : ∃ r, rows a = some r ∧ r.sort = z
+  parts : ∃ s m q r, (∃ y, rows t = some ⟨.eq, y, [s, a]⟩) ∧ rows s = some ⟨.add, z, [m, r]⟩ ∧ rows m = some ⟨.mul, z, [q, b]⟩ ∧
+    rows q = some ⟨.work .sdiv, z, [a, b]⟩ ∧ rows r = some ⟨.work .srem, z, [a, b]⟩
+
 structure World (width : Nat → Nat) (rows : Nat → Option Row) (at' : Nat → V) : Prop where
   fair : ∀ t r, rows t = some r → Fair at' t r
   exact : ∀ t r, rows t = some r → Exact width at' t r
   narrow : ∀ t r, rows t = some r → width r.sort = 68 → Fits (size (at' t))
   steady : ∀ p q r s, rows p = some r → rows q = some s → Steady width at' p q r s
+  splits : ∀ t a b z, Divides width rows t a b z → yes (at' t) = true
 
 /-- What SMT gives an operator of values, where `f` says what it takes each
 constant, function and other operator for, at each sort. Arithmetic is on the bits
@@ -388,12 +399,56 @@ theorem sem_narrow {width f rows at'} (h : Meant width f rows at') {t r} (hr : r
   rw [hn]
   exact ⟨h1, h2⟩
 
-theorem sem_world {width f rows at'} (h : Meant width f rows at') : World width rows at' :=
-  ⟨fun _ _ hr => sem_fair h hr, fun _ _ hr => sem_exact h hr, fun _ _ hr => sem_narrow h hr, fun _ _ _ _ hr hs => sem_steady h hr hs⟩
+/-- A number is what it is divided by times the quotient, and the remainder, in
+any number of bits: of a division by 0 too, which has the number itself for its
+remainder. -/
+theorem bits_split {w : Nat} (x y : BitVec w) : x.smtSDiv y * y + x.srem y = x := by
+  by_cases h : y = 0#w
+  · subst h
+    simp
+  · have ng : y.neg ≠ 0#w := by
+      intro h'; exact h (by simpa using congrArg BitVec.neg h')
+    have e : x.smtSDiv y = x.sdiv y := by
+      simp only [BitVec.smtSDiv, BitVec.sdiv, BitVec.smtUDiv_eq, h, ng, ite_false]
+      rfl
+    rw [e]
+    apply BitVec.eq_of_toInt_eq
+    rw [BitVec.toInt_add, BitVec.toInt_mul, BitVec.toInt_sdiv, BitVec.toInt_srem]
+    rw [Int.bmod_mul_bmod, Int.bmod_add_bmod, Int.tdiv_mul_add_tmod]
+    exact BitVec.toInt_bmod_cancel x
 
-/-- No world has the facts and the row that a goal asks all true. -/
-def Refuted (width : Nat → Nat) (rows : Nat → Option Row) (facts : List Nat) (ask : Nat) : Prop :=
-  ∀ at', World width rows at' → ¬((∀ x ∈ facts, yes (at' x) = true) ∧ yes (at' ask) = true)
+theorem sem_splits {width f rows at'} (h : Meant width f rows at') {t a b z} (d : Divides width rows t a b z) :
+    yes (at' t) = true := by
+  obtain ⟨hw, ⟨ra, hra, hz⟩, s, m, q, r, ⟨y, ht⟩, hs, hm, hq, hr⟩ := d
+  obtain ⟨n, hn, h1, h2⟩ := h.bits a ra hra (hz ▸ hw)
+  rw [hz] at h1 h2
+  have et := h.made t _ ht trivial
+  have es := h.made s _ hs trivial
+  have em := h.made m _ hm trivial
+  have eq := h.made q _ hq trivial
+  have er := h.made r _ hr trivial
+  simp only [sem, List.map] at et es em eq er
+  have hp : 0 < width z := by unfold Wide at hw; omega
+  have ha : (BitVec.ofInt (width z) n).toInt = n := by
+    rw [BitVec.toInt_ofInt]
+    obtain ⟨k, hk⟩ : ∃ k, width z = k + 1 := ⟨width z - 1, by omega⟩
+    rw [hk] at h1 h2 ⊢
+    simp only [Nat.add_sub_cancel] at h1 h2
+    have : (2 : Int) ^ (k + 1) = 2 * 2 ^ k := by rw [Int.pow_succ]; omega
+    apply Int.bmod_eq_of_le <;> push_cast <;> omega
+  have key := congrArg BitVec.toInt (bits_split (BitVec.ofInt (width z) n) (BitVec.ofInt (width z) (size (at' b))))
+  rw [et, es, em, eq, er, hn]
+  generalize size (at' b) = c at key ⊢
+  rw [BitVec.toInt_add, BitVec.toInt_mul, ha, BitVec.toInt_ofInt (i := c), Int.mul_bmod_bmod] at key
+  exact @decide_eq_true _ (Classical.propDecidable _) (congrArg V.num key)
+
+theorem sem_world {width f rows at'} (h : Meant width f rows at') : World width rows at' :=
+  ⟨fun _ _ hr => sem_fair h hr, fun _ _ hr => sem_exact h hr, fun _ _ hr => sem_narrow h hr, fun _ _ _ _ hr hs => sem_steady h hr hs, fun _ _ _ _ d => sem_splits h d⟩
+
+/-- No world has the facts true and the row `ask` as wanted: true for what a goal
+asks, and false for a fact that is to follow from those before it. -/
+def Refuted (width : Nat → Nat) (rows : Nat → Option Row) (facts : List Nat) (ask : Nat) (want : Bool := true) : Prop :=
+  ∀ at', World width rows at' → ¬((∀ x ∈ facts, yes (at' x) = true) ∧ yes (at' ask) = want)
 
 /-- What a goal asks is its claim denied, so a refuted goal's claim is true
 wherever its facts are. -/
@@ -401,6 +456,14 @@ theorem refuted_sound {width f rows at' facts ask} {claim : Prop} (h : Refuted w
     (m : Meant width f rows at') (denied : ¬claim → yes (at' ask) = true)
     (hf : ∀ x ∈ facts, yes (at' x) = true) : claim :=
   Classical.byContradiction fun hc => h at' (sem_world m) ⟨hf, denied hc⟩
+
+/-- A fact that no world has false where those before it are true is true
+wherever they are: the ones a goal assumes before it, it assumes too. -/
+theorem follows_sound {width f rows at' facts x} (h : Refuted width rows facts x false)
+    (m : Meant width f rows at') (hf : ∀ y ∈ facts, yes (at' y) = true) : yes (at' x) = true := by
+  rcases e : yes (at' x) with _ | _
+  · exact absurd ⟨hf, e⟩ (h at' (sem_world m))
+  · rfl
 
 /-- Without its condition on sorts, `same` would be false of what SMT means. -/
 theorem sort_needed (width : Nat → Nat) : ∃ (f : Nat → Nat → List V → V) (op : Op) (vs : List V),
@@ -1268,10 +1331,10 @@ end
 has a claim that follows from its facts, all by the function's own terms. -/
 theorem grown_sound {g : Growth} {width f In ev E₀} {sel sto con : Nat → Prop} (G : g.Grown sel sto con)
     (R : Reads width f In g.table g.sort ev) (A : g.Arrays width f In sel sto con) (hE : Fine g In E₀)
-    {facts : List Nat} {ask : Nat} {claim : Prop}
+    {facts : List Nat} {ask : Nat} {want : Bool} {claim : Prop}
     (h : ∀ at', World width g.all at' → ¬((∀ x ∈ facts, yes (at' x) = true) ∧
-      (∀ t, g.own ≤ t → t < g.rows → g.via t = .given → yes (at' t) = true) ∧ yes (at' ask) = true))
-    (own : ∀ x ∈ facts, x < g.own) (asks : ask < g.own) (denied : ¬claim → yes (ev E₀ ask) = true)
+      (∀ t, g.own ≤ t → t < g.rows → g.via t = .given → yes (at' t) = true) ∧ yes (at' ask) = want))
+    (own : ∀ x ∈ facts, x < g.own) (asks : ask < g.own) (denied : ¬claim → yes (ev E₀ ask) = want)
     (hf : ∀ x ∈ facts, yes (ev E₀ x) = true) : claim :=
   Classical.byContradiction fun hc => h _ (sem_world (grown_meant G R A hE))
     ⟨fun x hx => by rw [val_own G R (own x hx)]; exact hf x hx,

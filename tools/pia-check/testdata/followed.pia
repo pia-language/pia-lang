@@ -1,0 +1,19 @@
+(** What the solver proves of the facts that no rule bears out: a remainder by a
+    number that is not known, and the division it comes from. *)
+let spec gcd (a : u32) (b : u32) : u32
+  decreases b
+= if b = 0 then a else gcd b (a % b)
+
+let common (x : u32) (y : u32) : u32
+  ensures result = gcd x y
+= let a : mutable u32 = x in
+  let b : mutable u32 = y in
+  while b > 0
+    invariant gcd a b = gcd x y
+    decreases b
+  do
+    let r = a % b in
+    a <- b;
+    b <- r
+  done;
+  a

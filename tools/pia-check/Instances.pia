@@ -15,15 +15,15 @@ interface Instances = sig
   let begin_with : (r : region) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : u32) -> (w : inout mutable growth r) -> unit
   (** Adds the instances for the goal that assumes the facts up to x and asks
       `ask`, as Pia.Check.Solver has these: whether there are any. *)
-  let add_all : (r : region) -> (class : [u8]) -> (l : logic) -> (xb : u32) -> (x : u32) -> (ask : u32) -> (w : inout mutable growth r) -> bool
+  let add_all : (r : region) -> (class : [u8]) -> (l : logic) -> (xb : u32) -> (x : u32) -> (ask : u32) -> (no : bool) -> (w : inout mutable growth r) -> bool
   (** Whether the goal is refuted over the rows of g, and these are what
       Pia.Check.Grown says. *)
-  let refute : (r : region) -> (class : [u8]) -> (l : logic) -> (g : growth r) -> (tb : u32) -> (xb : u32) -> (nt : u32) -> (x : u32) -> (ask : u32) -> (deep : u32) ->
+  let refute : (r : region) -> (class : [u8]) -> (l : logic) -> (g : growth r) -> (tb : u32) -> (xb : u32) -> (nt : u32) -> (x : u32) -> (ask : u32) -> (no : bool) -> (deep : u32) ->
       (tries : u32) -> (reps : inout mutable [u32]) -> (says : inout mutable [u8]) -> (lit : inout mutable [u32]) -> (need : inout mutable [u8]) ->
       (lo : inout mutable [pair]) -> (hi : inout mutable [pair]) -> bool
     ensures len reps = old (len reps) && len says = old (len says) && len lit = old (len lit) && len need = old (len need)
     ensures len lo = old (len lo) && len hi = old (len hi)
-    ensures result ==> g.rows <= len g.via && ask < nt && among l xb x nt && grown class l tb nt (over l g) g && refuted class (over l g) 0 xb g.rows x ask g.via.[0 .. g.rows]
+    ensures result ==> g.rows <= len g.via && ask < nt && among l xb x nt && grown class l tb nt (over l g) g && refuted class (over l g) 0 xb g.rows x ask no g.via.[0 .. g.rows]
 end
 
 (* Adds an argument to the row that is being made. *)
@@ -108,9 +108,9 @@ let is_open (r : region) (w : growth r) (t : u32) : bool = (mark w.way t & 3) <>
    by being true, 2 by being false, 3 for either. What a quantifier has in it is
    marked 4 and, when `inside`, what is read or applied there of no variable is
    as good as in the goal itself. *)
-let find_ways (r : region) (class : [u8]) (l : logic) (xb : u32) (x : u32) (ask : u32) (inside : bool) (w : inout mutable growth r) : unit
+let find_ways (r : region) (class : [u8]) (l : logic) (xb : u32) (x : u32) (ask : u32) (no : bool) (inside : bool) (w : inout mutable growth r) : unit
 = for t in 0 .. w.rows do put w.way t 0 done;
-  note w.way ask 1;
+  note w.way ask (if no then 2 else 1);
   let base : usize = xb in
   let at : mutable u32 = x in
   while at > 0
@@ -435,7 +435,7 @@ let op_of (class : [u8]) (k : u8) : u32
   done;
   at
 
-let add_all (r : region) (class : [u8]) (l : logic) (xb : u32) (x : u32) (ask : u32) (w : inout mutable growth r) : bool
+let add_all (r : region) (class : [u8]) (l : logic) (xb : u32) (x : u32) (ask : u32) (no : bool) (w : inout mutable growth r) : bool
 = w.rows <- w.own;
   w.args <- w.mine;
   w.made <- 0;
@@ -444,7 +444,7 @@ let add_all (r : region) (class : [u8]) (l : logic) (xb : u32) (x : u32) (ask : 
   let k : ops = { gives = op_of class 20; same = op_of class 27; either = op_of class 55; truth = op_of class 57 } in
   let inside : mutable bool = false in
   for _ in 0 .. 5 do
-    find_ways class l xb x ask inside w;
+    find_ways class l xb x ask no inside w;
     let upto = w.rows in
     for q in 0 .. upto do
       let p = mark w.way q in
@@ -463,7 +463,7 @@ let add_all (r : region) (class : [u8]) (l : logic) (xb : u32) (x : u32) (ask : 
   let n : usize = w.rows in
   w.rows > w.own && w.full = false && n <= len w.top
 
-let refute (r : region) (class : [u8]) (l : logic) (g : growth r) (tb : u32) (xb : u32) (nt : u32) (x : u32) (ask : u32) (deep : u32) (tries : u32)
+let refute (r : region) (class : [u8]) (l : logic) (g : growth r) (tb : u32) (xb : u32) (nt : u32) (x : u32) (ask : u32) (no : bool) (deep : u32) (tries : u32)
       (reps : inout mutable [u32]) (says : inout mutable [u8]) (lit : inout mutable [u32]) (need : inout mutable [u8]) (lo : inout mutable [pair]) (hi : inout mutable [pair]) : bool
 = let m : mutable logic = l in
   m.top <- g.top;
@@ -471,4 +471,4 @@ let refute (r : region) (class : [u8]) (l : logic) (g : growth r) (tb : u32) (xb
   m.aend <- g.aend;
   m.arg <- g.arg;
   let n : usize = g.rows in
-  n <= len g.via && ask < nt && is_among l xb x nt && is_grown class l tb nt m g && Z.refute class m 0 xb n x ask g.via.[0 .. n] deep tries reps says lit need lo hi
+  n <= len g.via && ask < nt && is_among l xb x nt && is_grown class l tb nt m g && Z.refute class m 0 xb n x ask no g.via.[0 .. n] deep tries reps says lit need lo hi

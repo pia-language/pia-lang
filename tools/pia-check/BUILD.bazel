@@ -438,6 +438,7 @@ sh_test(
         "$(rootpath testdata/quantified.pia)",
         "$(rootpath testdata/worked.pia)",
         "$(rootpath testdata/indexed.pia)",
+        "$(rootpath testdata/followed.pia)",
     ],
     data = [
         "testdata/aborts.pia",
@@ -471,6 +472,7 @@ sh_test(
         "//tools/piac",
         "testdata/worked.pia",
         "testdata/indexed.pia",
+        "testdata/followed.pia",
     ],
     target_compatible_with = PIA_TARGETS,
 )
