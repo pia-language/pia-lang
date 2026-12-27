@@ -1,0 +1,22 @@
+(* `old` of an array that lies in a buffer has the elements it had on entry
+   (#2037). They were unknown, so a function that only read a state holding an
+   array could not prove that it kept the state.
+// RUN: not piac --verify %s 2>&1 | FileCheck %s
+*)
+
+let taken : mutable [u64; 4] = [1; 0; 0; 0]
+
+let first () : u64 = taken.[0]
+
+let kept (s : inout mutable [[u64; 4]; 2]) : u64
+  ensures s.[0].[1] = (old s.[0]).[1]
+  ensures s.[1] = old s.[1]
+= let r : [u64; 4] = s.[0] in r.[1]
+
+(* CHECK: old_array.pia:[[@LINE+3]]:{{[0-9]+}}: failed: the postcondition holds
+*)
+let lost (s : inout mutable [[u64; 4]; 2]) : u64
+  ensures s.[0].[1] = (old s.[0]).[1]
+= s.[0] <- [0; 3; 0; 0]; 0
+(* CHECK: 1 failed
+*)

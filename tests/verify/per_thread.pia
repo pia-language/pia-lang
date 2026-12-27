@@ -1,0 +1,36 @@
+(* A state that each thread has its own of, `@per_thread` (ADR 0132, section
+   7). A thread proves of its own what it would prove of any state, and no
+   other thread can read or write it, so the functions that use it may run on
+   any thread, `@threadsafe`.
+// RUN: piac --verify %s | FileCheck %s
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)
+let tally = type { sum : u64; most : u32 }
+
+let steps : mutable u64 @per_thread invariant steps <= 1000 = 0
+let tally.now : mutable tally @per_thread = { sum = 0; most = 0 }
+
+let step () : bool @threadsafe
+  ensures steps >= old steps
+= if steps < 1000 then (steps <- steps + 1; true) else false
+
+let note (x : u32) : unit @threadsafe
+  ensures tally.now.most >= x
+= tally.now.sum <- tally.now.sum +| x;
+  if x > tally.now.most then tally.now.most <- x else ()
+
+(* One for each thread and each type. *)
+let list = let (t : type) => type { head : t }
+let list.made (t : type) : mutable u32 @per_thread = 0
+
+let make (t : type) (x : t) : list t @threadsafe
+= list.made t <- list.made t +| 1; { head = x }
+
+let main () : i32 =
+  let before = list.made u16 in
+  let l = make 3u8 in
+  assert list.made u16 = before;
+  note 9;
+  assert tally.now.most >= 9;
+  if step () && l.head = 3 then 0 else 1

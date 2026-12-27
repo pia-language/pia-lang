@@ -1611,13 +1611,20 @@ bool Gen::bindState(const Node &item, const sema::StateDecl &decl, bool fresh) {
   Type t = stateType(decl);
   if (!t)
     return false;
+  llvm::SmallVector<int64_t> scalars(decl.init.begin(), decl.init.end());
+  if (decl.initExpr &&
+      !constantLeaves(*decl.initExpr, mlir::cast<ArrayType>(t).getElementType(),
+                      scalars))
+    return false;
   llvm::SmallVector<mlir::Attribute> init;
-  for (int64_t v : decl.init)
+  for (int64_t v : scalars)
     init.push_back(b_.getI64IntegerAttr(v));
   std::string symbol =
       cat("__pia_state_", (prefix.empty() ? "" : cat(prefix, "$")), decl.name);
   auto op = create<StateOp>(loc(item), t, b_.getStringAttr(symbol),
                             b_.getArrayAttr(init));
+  if (decl.perThread)
+    op->setAttr("pia.per_thread", b_.getStringAttr(decl.name));
   BindingPtr b = bind(decl.name, op.getResult(), t, true);
   b->modifiers = "borrowed inout mutable";
   b->writable = true;
@@ -1729,6 +1736,16 @@ const sema::StaticFamily *Gen::staticFamily(const std::string &n) const {
     return nullptr;
   auto f = ms->families.find(n);
   return f == ms->families.end() ? nullptr : &f->second;
+}
+
+bool Gen::perThread(const std::string &key) const {
+  const sema::ModuleState *ms = options_.moduleState;
+  if (!ms)
+    return false;
+  if (auto d = ms->states.find(key); d != ms->states.end())
+    return d->second->perThread;
+  const sema::StaticFamily *family = staticFamily(key.substr(0, key.find('<')));
+  return family && family->perThread;
 }
 
 bool Gen::hasStaticRef(const Node &n) {
@@ -2345,6 +2362,8 @@ bool Gen::bindInstances(const Node &item,
                     : '_';
     auto op = create<StateOp>(loc(item), t, b_.getStringAttr(symbol),
                               b_.getArrayAttr(init));
+    if (f->perThread)
+      op->setAttr("pia.per_thread", b_.getStringAttr(key));
     BindingPtr b = bind(key, op.getResult(), t, true);
     b->modifiers = "borrowed inout mutable";
     b->writable = true;

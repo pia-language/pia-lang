@@ -52,7 +52,14 @@ struct StateDecl {
   // global starts as zero, and `main`'s entry wrapper stores the value of
   // its `__pia_init_` function before anything reads it.
   bool dynamic = false;
+  // Each thread has its own (`@per_thread`, ADR 0132, section 7), whose
+  // initial value is a constant: `init`, or `initExpr`'s fields.
+  bool perThread = false;
+  syntax::NodePtr initExpr;
 };
+
+// Whether the state or static `item` carries `@<mark>` after its type.
+bool stateMark(const syntax::Node &item, std::string_view mark);
 
 struct StateUse {
   std::vector<StateDecl> states; // in the order they are defined
@@ -122,6 +129,7 @@ struct StaticFamily {
   // A module state (addThreadedStates): a family of one instance, with no
   // type arguments, whose key is its name.
   bool isState = false;
+  bool perThread = false; // as StateDecl's
 };
 
 inline constexpr const char *kStaticRefFlag = "static_ref";

@@ -1,0 +1,18 @@
+(* What a state that each thread has its own of, `@per_thread`, may not do
+   (ADR 0132, section 7).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let start () : u64 = 3
+
+(* CHECK-DAG: per_thread_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'late' is @per_thread, so each thread's own starts as the initial value, which must be a constant
+*)
+let late : mutable u64 @per_thread = start ()
+let read_late () : u64 = late
+
+let ticket = type { n : u32 }
+let drop (x : moved ticket) : unit = ()
+(* CHECK-DAG: per_thread_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: 'held' is @per_thread, and its type has a drop, which would run for one thread's only: a thread that starts takes over what an ended one left
+*)
+let held : mutable ticket @per_thread = { n = 0 }
+let holds () : u32 = held.n

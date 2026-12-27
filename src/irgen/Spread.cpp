@@ -1047,7 +1047,8 @@ void Gen::checkOneTask(const Node &program) {
       [&](mlir::Operation *op) -> Reach {
     // Module state reached without a parameter, as an exported function's
     // wrapper does.
-    if (auto state = mlir::dyn_cast<StateOp>(op))
+    if (auto state = mlir::dyn_cast<StateOp>(op);
+        state && !op->hasAttr("pia.per_thread"))
       return {state.getSymbol().str()};
     // A box over a concept dispatches to its object's function.
     if (mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op))
@@ -1083,7 +1084,27 @@ void Gen::checkOneTask(const Node &program) {
   module_.walk([&](mlir::scf::ForOp loop) {
     if (!loop->hasAttr("pia.spread"))
       return;
+    std::set<const void *> told;
     loop.getBody()->walk([&](mlir::Operation *op) {
+      // The thread an iteration runs on has a state of its own, of which the
+      // proof of the function around the spread knows nothing.
+      if (!mlir::isa<ShareOp, contract::HavocOthersOp>(op))
+        for (Value v : op->getOperands()) {
+          auto arg = mlir::dyn_cast<mlir::BlockArgument>(v);
+          auto fn = arg ? mlir::dyn_cast<mlir::func::FuncOp>(
+                              arg.getOwner()->getParentOp())
+                        : mlir::func::FuncOp();
+          auto own = fn ? fn.getArgAttrOfType<mlir::StringAttr>(
+                              arg.getArgNumber(), "pia.per_thread")
+                        : mlir::StringAttr();
+          if (!own || !told.insert(op->getLoc().getAsOpaquePointer()).second)
+            continue;
+          failAt(program, op->getLoc(),
+                 cat("a spread cannot use '", own.str(),
+                     "', which is @per_thread: its iterations run on several "
+                     "threads, and each has one of its own"));
+          return;
+        }
       seen.clear();
       Reach r = reach(op);
       if (r.foreign.empty() && !r.reference)
@@ -1161,9 +1182,9 @@ void Gen::checkOneTask(const Node &program) {
         f.walk([&](mlir::func::CallOp call) {
           auto next =
               module_.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
-          auto taken = next
-                           ? next->getAttrOfType<mlir::ArrayAttr>("pia.statics")
-                           : mlir::ArrayAttr();
+          auto taken =
+              next ? next->getAttrOfType<mlir::ArrayAttr>("pia.task_statics")
+                   : mlir::ArrayAttr();
           if (!taken || taken.empty() || !visited.insert(next).second)
             return mlir::WalkResult::advance();
           auto it = sigs_.find(f.getSymName().str());
@@ -1181,7 +1202,7 @@ void Gen::checkOneTask(const Node &program) {
     std::string what;
     Location at = f.getLoc();
     visited.clear();
-    auto taken = f->getAttrOfType<mlir::ArrayAttr>("pia.statics");
+    auto taken = f->getAttrOfType<mlir::ArrayAttr>("pia.task_statics");
     if (taken && !taken.empty()) {
       what = cat("uses the module state '",
                  mlir::cast<mlir::StringAttr>(taken[0]).str(), "'");

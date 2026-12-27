@@ -35,6 +35,10 @@ public:
   // The address of a symbol the loaded objects define, or null.
   void *find(const std::string &symbol);
 
+  // The address of a routine that a session has with no object loaded: one
+  // of the threads' slots (codegen/ThreadSlots.h).
+  void *routine(const std::string &symbol);
+
   // Data that the session's own code defined first and that objects linked
   // later must share: the static of a type's instance (ADR 0120, section 2),
   // of which a program has one, however many objects use it.

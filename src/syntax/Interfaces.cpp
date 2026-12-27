@@ -862,6 +862,13 @@ bool waits(const Node &n) {
 // Module state (ADR 0120), `let s : mutable t = e`, or a static of a generic
 // type, `let box.cache (t : type) : mutable T = e`: every task shares it.
 bool sharedStateItem(const Node &item) {
+  // A state that each thread has its own of is no reason for a function to be
+  // one task's (ADR 0132, section 7).
+  if (item.kids.size() > 1 && item.kids[1]->kind == N::RetAnnot &&
+      item.kids[1]->kids.size() > 1)
+    for (const NodePtr &a : item.kids[1]->kids[1]->kids)
+      if (a->kind == N::Attribute && a->text == "per_thread")
+        return false;
   if (metaprogramItem(item) || item.kids.size() < 4 ||
       item.kids[1]->kind != N::RetAnnot || item.kids[1]->kids.empty() ||
       item.kids[1]->kids[0]->kind != N::Annot ||

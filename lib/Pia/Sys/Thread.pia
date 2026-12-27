@@ -6,7 +6,14 @@
    The body and its result are in a block of the heap that the thread which
    spawned it takes and gives back, so the new thread never touches the heap.
    Trusted for this: pthread_create happens before the body, which happens
-   before pthread_join returns, so only one thread at a time uses the block. *)
+   before pthread_join returns, so only one thread at a time uses the block.
+
+   A thread runs under a number that no other running thread has, its slot,
+   which is the entry it has in the table of each `@per_thread` state (ADR
+   0132). The thread that spawns another claims a slot for it, and the new
+   thread gives the slot up as its last act. So the next thread to claim it
+   goes on with the states as the last one left them, and sees all it wrote:
+   the claim acquires what giving it up released. *)
 module Pia.Sys.Thread @trusted : Threads
 
 import Pia.Mem.Alloc.Allocators
@@ -29,7 +36,7 @@ interface Threads = sig
     where Pia.Mem.Heap.ready heap && block.owner = Pia.Mem.Heap.owner heap
       && Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks heap) block.i
     @linear @sealed @concurrent @sendable @shareable
-  (** Why a thread did not start. *)
+  (** Why a thread did not start: there is no memory, or no more threads may run. A program runs at most 1022 beside its first. *)
   let failure = type | NoMemory | TooManyThreads
   (** Starts a thread that runs `apply g n`, on a stack of the size the system gives a thread. The body, with all it captures, and what it returns are `Sendable`. *)
   let spawn : (r : type where Sendable r) -> (f : type where Body f r && Sendable f) -> (g : moved f) -> (n : u32) -> borrowed(g) result (thread r) failure
@@ -47,6 +54,8 @@ interface Threads = sig
   let get : (t : type) -> (q : key) -> (s : inout mutable slot t program) -> t
   let begin : (r : type) -> (f : type where Body f r) -> (at : u64) -> unit
   let launch = type { first : (at : u64) -> unit } @sealed
+  let claim : (q : key) -> int{0..1023}
+  let give_up : (q : key) -> (slot : int{0..1023}) -> unit
   let create : (q : key) -> (l : launch) -> (at : u64) -> result usize failure
   let await_end : (q : key) -> (id : usize) -> unit
   let address : (q : key) -> (b : borrowed [u64]) -> u64
@@ -130,12 +139,36 @@ let pthread_join (id : usize) (value : usize) : i32 @threadsafe
   ensures true
 = extern "pthread_join"
 
+(* Routines that piac adds. *)
+let claim_slot () : u64 @threadsafe @stack(256)
+  ensures result <= 1023
+= extern "__pia_claim_thread_slot"
+
+let set_slot (slot : u64) : unit @threadsafe @stack(256)
+  ensures true
+= extern "__pia_set_thread_slot"
+
+let give_slot () : unit @threadsafe @stack(256)
+  ensures true
+= extern "__pia_give_thread_slot"
+
+let free_slot (slot : u64) : unit @threadsafe @stack(256)
+  ensures true
+= extern "__pia_free_thread_slot"
+
+let claim (q : key) : int{0..1023} @threadsafe = claim_slot
+let give_up (q : key) (slot : int{0..1023}) : unit @threadsafe = free_slot slot
+
 (* The function a thread runs, which the block has in its first word. *)
 let launch = type { first : (at : u64) -> unit } @sealed
 
+(* The second word has the body's number, and the thread's slot above it. *)
 let enter (at : usize) : usize
 = let l : [launch] = unsafe view at 1 in
+  let n : [u64] = unsafe view (at +| 8) 1 in
+  set_slot (n.[0] / 4294967296);
   l.[0].first at;
+  give_slot ();
   0
 
 let create (q : key) (l : launch) (at : u64) : result usize failure
@@ -148,7 +181,7 @@ let create (q : key) (l : launch) (at : u64) : result usize failure
 let await_end (q : key) (id : usize) : unit = let _ = pthread_join id 0 in ()
 
 (* What the new thread runs, with the address of its block: a word for
-   `launch`, one for the body's number, the result's slot and the body's.
+   `launch`, one for the body's number and the thread's slot, the result's slot and the body's.
    `spawn` found the slots before. *)
 let begin (r : type) (f : type where Body f r) (at : u64) : unit @threadsafe
 = let q : key = { k = 0 } in
@@ -184,12 +217,17 @@ let spawn (r : type where Sendable r) (f : type where Body f r && Sendable f) (g
       | Ok s ->
         let code : mutable slot (held f) program = s in
         let w : mutable [u64] = unsafe view (at +| 8) 1 in
-        w.[0] <- n;
+        let slot = claim q in
+        w.[0] <- slot * 4294967296 + n;
         put q code (Held g);
-        match create q { first = let (at : u64) : unit => begin<r, f> at } at with
+        let started : result usize failure =
+          if slot = 0 then Err TooManyThreads
+          else create q { first = let (at : u64) : unit => begin<r, f> at } at in
+        match started with
         | Ok id -> Ok { id = id; ends = ends; block = b; heap = m }
         | Err e ->
           let back = get q code in
+          (if slot <> 0 then give_up q slot);
           give_back q m b;
           Err e
 

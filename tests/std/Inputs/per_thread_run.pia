@@ -1,0 +1,20 @@
+(* A state that each thread has its own of, `@per_thread` (ADR 0132, section
+   7): a thread starts with the initial value, and what it writes no other
+   thread sees. tests/std/per_thread_run_test runs it. *)
+import Pia.Sys.Thread.Threads { thread, spawn, join, cores }
+let node = type { x : u8 }
+let kept = type { a : u64; b : u32 }
+let node.count : mutable u64 @per_thread = 0
+let node.all (t : type) : mutable kept @per_thread = { a = 5; b = 1 }
+let bump (t : type) (x : t) : u64 @threadsafe
+= node.count <- node.count +| 1;
+  (node.all t).a <- (node.all t).a +| 1;
+  node.count +| (node.all t).a
+let many (n : u32) : u64 = 
+  let s : mutable u64 = 0 in
+  for i in 0 .. n do s <- bump 1u8 done; s
+let main () : i32
+= let _ = many 10 in
+  match spawn (let (n : u32) : u64 => many n) 100 with
+  | Err _ -> 1
+  | Ok a -> let y = join a in if y <> 205 then 2 else if bump 1u8 <> 27 then 3 else 0

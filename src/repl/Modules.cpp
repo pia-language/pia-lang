@@ -127,6 +127,12 @@ std::string Modules::start() {
   if (!jit)
     return cat("JIT: ", llvm::toString(jit.takeError()));
   jit_ = std::move(*jit);
+  // The objects and the session's own code number the threads alike.
+  auto slots = comptime::threadSlotObject();
+  if (!slots)
+    return cat("JIT: ", llvm::toString(slots.takeError()));
+  if (llvm::Error e = jit_->addObjectFile(std::move(*slots)))
+    return cat("JIT: ", llvm::toString(std::move(e)));
   return "";
 }
 
@@ -193,6 +199,10 @@ std::string Modules::initialise() {
     inOrder_.push_back(module);
   }
   return "";
+}
+
+void *Modules::routine(const std::string &symbol) {
+  return start().empty() ? find(symbol) : nullptr;
 }
 
 void *Modules::find(const std::string &symbol) {

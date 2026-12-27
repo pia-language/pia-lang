@@ -1,0 +1,23 @@
+(* The iterations of a spread run on several threads, so what the code around
+   it knows of its own thread's state is not so of theirs.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let count : mutable u64 @per_thread = 0
+let bump () : u64 = count <- count +| 1; count
+
+let reads (xs : inout mutable [u64]) : unit
+= count <- 5;
+  spread i in 0 .. len xs do
+    (* CHECK-DAG: per_thread_spread_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: a spread cannot use 'count', which is @per_thread: its iterations run on several threads, and each has one of its own
+    *)
+    xs.[i] <- count;
+    assert xs.[i] = 5
+  done
+
+let calls (xs : inout mutable [u64]) : unit
+= spread i in 0 .. len xs do
+    (* CHECK-DAG: per_thread_spread_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: a spread cannot use 'count', which is @per_thread
+    *)
+    xs.[i] <- bump ()
+  done

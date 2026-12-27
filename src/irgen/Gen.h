@@ -712,6 +712,9 @@ private:
   std::string staticKey(const StaticInstance &i);
 
   const sema::StaticFamily *staticFamily(const std::string &n) const;
+  // Whether each thread has its own of the state, or the instance of a
+  // generic type's static, whose buffer is the parameter `key`.
+  bool perThread(const std::string &key) const;
 
   static bool hasStaticRef(const Node &n);
 

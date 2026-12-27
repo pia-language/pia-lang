@@ -75,6 +75,8 @@ Dean (2026-12-12, on a decision card): a heap per task per type, with blocks fre
 - **The span pool takes a lock** (section 1) around lending and taking back runs, once a run, proved under RC11 with the rest of the pool.
 - `make_in` and request-scoped allocators are unchanged; a heap a program makes with `Heap.make` stays its maker's, not sendable, with its runs from the pool.
 
+Amendment (2026-12-27): **what a static of each thread is, as built.** Dean agreed to a heap per worker thread, not per task (comments on the design page, 2026-12-26). `@per_thread` on a state or static gives each OS thread its own ([codegen.md](../codegen.md#a-state-for-each-thread)). It is a table indexed by a number that each running thread has, not C's thread-local storage, for three reasons: another thread can find an owner's inbox by arithmetic on the number in a lease, a thread that ends leaves its heaps in the table for the next thread with that number instead of handing them over, and code that `pia repl` links can use it. A program runs at most 1023 threads that use such a state.
+
 ### 8. Checklist
 
 - **Strongest guarantee by default.** Every default heap and every heap a program makes uses the pool; nothing opts in. The only trusted fact stays `mmap`'s in `Pia.Sys.Pages`. Every block is proved to go back to the heap that lent it and every run to the pool.
