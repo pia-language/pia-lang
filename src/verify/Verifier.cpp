@@ -106,8 +106,10 @@ public:
   // taken for one.
   explicit ExactRanges(const llvm::DenseSet<Operation *> *spec) : spec_(spec) {}
 
-  // The signed bits that the numbers computed so far need.
-  unsigned bits() const { return bits_; }
+  // The signed bits that the numbers computed so far need, and one more, so
+  // that a number nothing is said of (Encoder::shiftedInWidth) may be larger
+  // than all of them.
+  unsigned bits() const { return bits_ + 1; }
 
   Encoder::Interval of(Value v) {
     auto type = mlir::dyn_cast<IntType>(v.getType());
@@ -172,7 +174,7 @@ private:
     Encoder::Interval a = of(op->getOperand(0)), c = of(op->getOperand(1));
     if (wraps(*mode) || !exact(op))
       return type;
-    if (auto r = Encoder::exactRange(op, a, c))
+    if (auto r = Encoder::exactRange(op, a, c, contractShift(op)))
       return *r;
     // A quotient or a remainder is no further from 0 than what is divided.
     APInt far =
@@ -207,6 +209,19 @@ unsigned exactBits(mlir::func::FuncOp f, unsigned enough) {
 }
 
 } // namespace
+
+// `a << n` is counted up to the width of `a` itself, as in
+// `x < 1 << bit_width x`, or to the end of n's type where that is further and
+// at most 64: the literal 1 may have a type much smaller than x's.
+unsigned contractShift(Operation *op) {
+  unsigned width = shiftWidth(op);
+  if (!mlir::isa<ShlOp>(op))
+    return width;
+  IntType n = sourceType(op->getOperand(1));
+  if (n && !n.getHi().isNegative() && n.getHi().ule(64))
+    return std::max<unsigned>(width, n.getHi().getZExtValue());
+  return width;
+}
 
 unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
                        mlir::SymbolTable *symbols) {

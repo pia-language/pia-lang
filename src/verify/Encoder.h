@@ -144,6 +144,10 @@ Value rootBuffer(Value buffer);
 
 Value anchoredBuffer(Value buffer, const llvm::DenseMap<Value, Value> &arrays);
 
+// The largest amount of a contract's shift or rotation whose result the
+// encoding holds (encodingWidth, Encoder::shiftedInWidth).
+unsigned contractShift(Operation *op);
+
 inline std::string shiftClaim(Operation *op) {
   return cat("the shift amount is less than ", shiftWidth(op));
 }
@@ -786,7 +790,8 @@ public:
 
   static std::optional<Interval> exactRange(Operation *op);
   static std::optional<Interval> exactRange(Operation *op, const Interval &a,
-                                            const Interval &c);
+                                            const Interval &c,
+                                            std::optional<unsigned> most = {});
 
 private:
   bool arithByIntervals(Operation *op);
@@ -825,6 +830,8 @@ private:
   bool step(Operation *op);
 
   Value exactArith(Operation *op, Value a, Value c);
+
+  Value shiftedInWidth(Operation *op, llvm::ArrayRef<Value> in, Value r);
 
   Value bitSemantics(Operation *op, llvm::ArrayRef<Value> in);
 

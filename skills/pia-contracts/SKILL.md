@@ -18,7 +18,7 @@ The verifier proves each function on its own, from its own contracts and the *co
 | `invariant p` | on a loop: holds on entry and after every iteration |
 | `decreases m` | on a `while` loop or a recursive function: never negative, and goes down |
 
-Arithmetic *inside* a contract is exact mathematics, so `ensures result = a + b` cannot overflow. Arithmetic in code is checked.
+Arithmetic *inside* a contract is exact mathematics, so `ensures result = a + b` cannot overflow. Arithmetic in code is checked. A shift or rotation in a contract has a known value only where its amount is in range (`0 <= n`, and at most the operand's width unless `n` is a literal or the shift is `>>`), so bound `n` in a `requires` before you claim anything of `a << n`.
 
 ## Start bare, let the goals tell you
 
