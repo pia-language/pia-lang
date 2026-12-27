@@ -7,7 +7,7 @@ import Pia.Check.CoreFile.Reader { logic }
 import Pia.Check.Terms.Terms { wide, is_wide, get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
 import Pia.Check.Literals.Literals { place, run, whole, number, is_whole, the_run }
 import Pia.Check.Numbers.Numbers { pair, val, small, is_small, less, sum, minus, next, times, spelt, read }
-import Pia.Check.World.World { holds, is, size, fits, roomy, product, product_is, spells, literal, exact, fair, steady, twins, rows_mean, rows_agree, world, fair_at, steady_at, tells, power }
+import Pia.Check.World.World { holds, is, size, fits, roomy, product, product_is, spells, literal, exact, fair, steady, twins, rows_mean, rows_agree, world, fair_at, splits_at, divides, steady_at, tells, power }
 import Pia.Check.Bits.Bits { within, power_of, ends, corners, made, ties, is_natural, is_fit, is_room }
 import Pia.Check.State.State { apt, told, root, truth }
 
@@ -628,6 +628,28 @@ let side (spec h : bool) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair]) 
       let v = high h rep say lo hi b in
       if is_small u && is_small v && less u v = false then 2 else 0))
 
+(* Whether the equation t says that a / b * b + a % b is a. *)
+let is_division (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool
+  ensures result ==> divides class l tb t
+with divides
+= let base : usize = tb in
+  let s = nth_arg l (base + t) 0 in
+  let a = nth_arg l (base + t) 1 in
+  if meaning class l.top (base + t) <> 27 || is_takes l (base + t) 2 = false || s >= t || a >= t ||
+     meaning class l.top (base + s) <> 42 || is_takes l (base + s) 2 = false then false
+  else (
+    let m = nth_arg l (base + s) 0 in
+    let r = nth_arg l (base + s) 1 in
+    if m >= s || r >= s || meaning class l.top (base + m) <> 58 || is_takes l (base + m) 2 = false ||
+       meaning class l.top (base + r) <> 44 || is_takes l (base + r) 2 = false then false
+    else (
+      let q = nth_arg l (base + m) 0 in
+      let b = nth_arg l (base + m) 1 in
+      let z = row l.sort (base + a) in
+      q < m && meaning class l.top (base + q) = 40 && is_takes l (base + q) 2 &&
+      nth_arg l (base + q) 0 = a && nth_arg l (base + q) 1 = b && nth_arg l (base + r) 0 = a && nth_arg l (base + r) 1 = b &&
+      is_wide (meaning class l.sort (base + a)) && row l.sort (base + s) = z && row l.sort (base + m) = z && row l.sort (base + q) = z && row l.sort (base + r) = z))
+
 let decide (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair]) (t : u32) : u8
 with fair
 = let base : usize = tb in
@@ -643,7 +665,9 @@ with fair
       let b = nth_arg l r 1 in
       let c = side h rep say lo hi a b in
       let d = side h rep say lo hi b a in
-      if k = 27 then (if c = 1 || d = 1 then 2 else 0)
+      if k = 27 then (
+        splits_at h class l tb nt t;
+        if is_division class l tb t then 1 else if c = 1 || d = 1 then 2 else 0)
       else if k = 33 then c
       else if k = 34 then d
       else if k = 30 then (if d = 1 then 2 else if d = 2 then 1 else 0)

@@ -46,6 +46,7 @@ summed=${28}
 quantified=${29}
 worked=${30}
 indexed=${31}
+followed=${32}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -53,10 +54,20 @@ fail() {
   echo "FAIL: $1" >&2
   exit 1
 }
+# judge <file>: what the rules say of it. A fact that no rule bears out counts
+# as taken on the compiler's word here, though the solver may prove it from the
+# facts before it, which has a test of its own at the end.
+judge() {
+  status=0
+  out=$("$check" "$1") || status=$?
+  out=$(printf '%s\n' "$out" | awk '
+    / more follow from the facts before them/ { n = $1; next }
+    / more are taken on the compiler/ { $1 += n }
+    { print }')
+}
 # expect <status> <file> <words of the output>
 expect() {
-  status=0
-  out=$("$check" "$2") || status=$?
+  judge "$2"
   [ "$status" = "$1" ] || fail "$2: status $status, not $1: $out"
   case $out in *"$3"*) ;; *) fail "$2: no '$3' in: $out" ;; esac
 }
@@ -933,7 +944,8 @@ unread=
 while [ "$x" != "$facts" ]; do
   cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
   put "$tmp/bad.core" $((axiom + x)) "$none"
-  out=$("$check" "$tmp/bad.core") || fail "a clause of a recursive type gone"
+  judge "$tmp/bad.core"
+  [ "$status" = 0 ] || fail "a clause of a recursive type gone"
   ! echo "$out" | grep -q "^0 more are taken" || unread="$unread $((facts - x))"
   x=$((x + 1))
 done
@@ -1081,6 +1093,34 @@ for op in "smt.bv.sdiv 12" "smt.bv.mul 6" "smt.array.select 13" "smt.bv.add 10";
   [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
     fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
 done
+
+# What Euclid's algorithm leaves is in its type's range, as a remainder: no rule
+# says it, but the solver proves it from the facts before it and from what a
+# division is made of. Each of the operators of that is needed, and so are facts
+# before it.
+core=$tmp/followed.core
+"$piac" --verify --no-lint --core-file="$core" "$followed" >/dev/null ||
+  fail "piac, on followed"
+follows() {
+  "$check" "$1" | sed -n 's/ more follow from the facts before them.*//p'
+}
+expect 0 "$core" "1 more are taken on the compiler's word"
+[ "$(follows "$core")" = 1 ] || fail "$(follows "$core") facts follow, not 1"
+"$check" --require-facts "$core" >/dev/null || fail "--require-facts refuses what follows"
+for op in sdiv srem mul add; do
+  LC_ALL=C sed "s/smt.bv.$op/xxx.bv.$op/g" "$core" >"$tmp/bad.core"
+  [ "$(follows "$tmp/bad.core")" = 0 ] || fail "a fact follows without smt.bv.$op"
+done
+term=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+needed=0
+x=0
+while [ "$x" -lt "$(word 6)" ]; do
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((term + x)) 0
+  [ "$(follows "$tmp/bad.core")" = 1 ] || needed=$((needed + 1))
+  x=$((x + 1))
+done
+[ "$needed" = 6 ] || fail "$needed facts are needed for what follows, not 6"
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then
