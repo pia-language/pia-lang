@@ -259,10 +259,24 @@ pia_library(
 )
 
 pia_library(
+    name = "bits",
+    src = "Bits.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":literals",
+        ":numbers",
+        ":terms",
+        ":world",
+    ],
+)
+
+pia_library(
     name = "bounds",
     src = "Bounds.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":bits",
         ":core_file",
         ":literals",
         ":numbers",
@@ -422,6 +436,8 @@ sh_test(
         "$(rootpath testdata/solved.pia)",
         "$(rootpath testdata/summed.pia)",
         "$(rootpath testdata/quantified.pia)",
+        "$(rootpath testdata/worked.pia)",
+        "$(rootpath testdata/indexed.pia)",
     ],
     data = [
         "testdata/aborts.pia",
@@ -453,6 +469,8 @@ sh_test(
         "testdata/whiles.pia",
         ":pia-check",
         "//tools/piac",
+        "testdata/worked.pia",
+        "testdata/indexed.pia",
     ],
     target_compatible_with = PIA_TARGETS,
 )

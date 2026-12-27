@@ -240,7 +240,8 @@ classes [
   [ 61; "smt.forall weight=0 : i32 binds=3 gives=1 binds=3 gives=4" ];
   [ 62; "smt.exists weight=0 : i32 binds=1 gives=1" ];
   [ 46; "smt.bv.and" ]; [ 47; "smt.bv.or" ]; [ 48; "smt.bv.ashr" ];
-  [ 49; "!smt.bv<68>" ]; [ 49; "!smt.bv<132>" ]; [ 50; "loop" ];
+  [ 63; "smt.bv.xor" ]; [ 64; "smt.bv.shl" ]; [ 65; "smt.bv.smod" ];
+  [ 49; "!smt.bv<68>" ]; [ 66; "!smt.bv<132>" ]; [ 50; "loop" ];
   [ 51; "made" ]; [ 52; "rounds" ]; [ 54; "pia_contract.assume" ];
   [ 56; "smt.constant value=false" ]; [ 57; "!smt.bool" ] ]
 

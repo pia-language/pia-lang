@@ -32,6 +32,11 @@ interface Terms = sig
     ensures result = get xs i
   let mark : (xs : [u8]) -> (i : usize) -> u8
     ensures result = flag xs i
+  (** The sort of a number that piac counts with: class 49 is that of 68 bits,
+      and 66 that of 132. *)
+  let spec wide : (k : u8) -> bool
+  let is_wide : (k : u8) -> bool
+    ensures result = wide k
   let meaning : (class : [u8]) -> (xs : [u32]) -> (i : usize) -> u8
     ensures result = means class xs i
   let from_row : (ends : [u32]) -> (i : usize) -> u32
@@ -111,6 +116,10 @@ let row (xs : [u32]) (i : usize) : u32 @allow(duplicate_function, generic_candid
 
 let mark (xs : [u8]) (i : usize) : u8 @allow(duplicate_function, generic_candidate)
 = if i < len xs then xs.[i] else 0
+
+let spec wide (k : u8) : bool = k = 49 || k = 66
+
+let is_wide (k : u8) : bool = k = 49 || k = 66
 
 let meaning (class : [u8]) (xs : [u32]) (i : usize) : u8
 = if i < len xs then (let s : usize = xs.[i] in if s < len class then class.[s] else 0) else 0

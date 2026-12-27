@@ -1,0 +1,40 @@
+(* Goals that the solver of pia-check proves by what operators on bits,
+   divisions and products of two unknowns make of numbers that are bounded. *)
+module Worked
+
+let low_bits (x : u32) : u8
+  ensures result <= 7
+= x & 7
+
+let both (x : u8) (y : u8) : u8
+  requires x <= 15 && y <= 15
+  ensures result >= x && result <= 15
+= (x | y)
+
+let apart (x : u8) (y : u8) : u8
+  requires x <= 15 && y <= 15
+  ensures result <= 15
+= x ^ y
+
+let area (w : u16) (h : u16) : u32
+  ensures result <= 0xfffe_0001
+= w * h
+
+let middle (lo : u32) (hi : u32) : u32
+  requires lo < hi
+  ensures lo <= result && result < hi
+= lo + ((hi - lo) >> 1)
+
+let scaled (x : u8) : u16
+  ensures result = 16 * x
+= let y : u16 = x in y << 4
+
+let share (x : u32) (n : u32) : u32
+  requires n > 0
+  ensures result < n && result <= x
+= x % n
+
+let whole (k : u16) (r : u16) : u32
+  requires r < 8
+  ensures result = k
+= let a : u32 = k in (a * 8 + r) / 8
