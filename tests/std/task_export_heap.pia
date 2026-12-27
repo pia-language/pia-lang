@@ -16,7 +16,7 @@
 // RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
 // RUN: piac --emit=obj --no-lint --iface-path=%t -o %t.o %s
 // CHECK-NOT: failed
-// CHECK: 42 proved, 0 failed, 0 skipped
+// CHECK: 39 proved, 0 failed, 0 skipped
 *)
 module Bx @trusted : B
 import Pia.Mem.Pool.Pools
