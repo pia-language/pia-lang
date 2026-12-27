@@ -791,8 +791,10 @@ void qualifyCalls(Node &n, const std::string &module,
 
 // Whether an item is a static, `let node.count : mutable u32 = 0` or a
 // generic type's `let box.cache (t : type) : mutable ... = ...` (ADR 0120,
-// section 2): a dotted name whose result is `mutable`.
+// section 2): a dotted name whose result is `mutable`, or atomic cells.
 bool staticItem(const Node &item) {
+  if (item.text.find('.') != std::string::npos && cellsItem(item))
+    return true;
   return item.text.find('.') != std::string::npos && item.kids.size() >= 4 &&
          item.kids[1]->kind == N::RetAnnot && !item.kids[1]->kids.empty() &&
          item.kids[1]->kids[0]->kind == N::Annot &&
@@ -863,12 +865,13 @@ bool waits(const Node &n) {
 // Module state (ADR 0120), `let s : mutable t = e`, or a static of a generic
 // type, `let box.cache (t : type) : mutable T = e`: every task shares it.
 bool sharedStateItem(const Node &item) {
-  // A state that each thread has its own of is no reason for a function to be
-  // one task's (ADR 0132, section 7).
+  // A state that each thread has its own of, or that one uses at a time, is no
+  // reason for a function to be one task's (ADR 0132, sections 7 and 9).
   if (item.kids.size() > 1 && item.kids[1]->kind == N::RetAnnot &&
       item.kids[1]->kids.size() > 1)
     for (const NodePtr &a : item.kids[1]->kids[1]->kids)
-      if (a->kind == N::Attribute && a->text == "per_thread")
+      if (a->kind == N::Attribute &&
+          (a->text == "per_thread" || a->text == "locked"))
         return false;
   if (metaprogramItem(item) || item.kids.size() < 4 ||
       item.kids[1]->kind != N::RetAnnot || item.kids[1]->kids.empty() ||

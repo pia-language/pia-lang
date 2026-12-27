@@ -1,0 +1,35 @@
+(* Module state that every thread uses, one at a time, `@locked` (ADR 0132,
+   section 9). A function that names one runs with its lock held, so it may
+   rely on the state's invariant and must keep it, and its callers know nothing
+   of the state.
+// RUN: piac --verify %s | FileCheck %s
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)
+let till = type { coins : u32; sales : u32 }
+
+let till.main : mutable till @locked invariant till.main.sales <= till.main.coins
+= { coins = 0; sales = 0 }
+let last : mutable int{0..64} @locked = 0
+
+let sell (price : int{1..100}) : bool @threadsafe
+= if till.main.coins > 1'000'000 then false
+  else (till.main <- { coins = till.main.coins + price;
+                       sales = till.main.sales + 1 };
+        true)
+
+(* What the state's invariant says of the two is still true after both calls,
+   and nothing else is known of what they return. *)
+let average () : u32 @threadsafe
+  ensures true
+= if till.main.sales = 0 then 0 else till.main.coins / till.main.sales
+
+(* It names both, and takes the locks in the order the states are written. *)
+let take () : int{0..64} @threadsafe
+= if last = 64 || till.main.sales = 0 then 0
+  else (last <- last + 1; last)
+
+let main () : i32 =
+  let sold = sell 5 in
+  let ticket = take () in
+  if sold && ticket >= 1 && average () >= 1 then 0 else 1

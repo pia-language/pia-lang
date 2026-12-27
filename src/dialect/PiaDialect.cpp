@@ -635,6 +635,16 @@ LogicalResult StateOp::verify() {
   return success();
 }
 
+LogicalResult CellsOp::verify() {
+  if (getSymbol().empty())
+    return emitOpError("symbol name must not be empty");
+  if (getCount() < 1)
+    return emitOpError("needs at least one cell");
+  if (!mlir::isa<AtomicType>(getResult().getType().getElementType()))
+    return emitOpError("result must be a slice of atomic cells");
+  return success();
+}
+
 LogicalResult SliceOp::verify() {
   if (getResult().getType().getElementType() !=
       elementTypeOf(getBuffer().getType()))

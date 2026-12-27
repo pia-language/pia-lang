@@ -81,8 +81,7 @@ std::string Gen::containerCallee(const Node &n) {
     return "";
   // A function entered from outside is renamed behind its wrapper, with
   // the calls of its name; the other module's keeps its own.
-  llvm::StringRef written = f.text;
-  written.consume_front(sema::kStatefulPrefix);
+  llvm::StringRef written = sema::behindWrapper(f.text);
   std::string q = cat(from, ".", written.str());
   bool object = n.flags == kAppliesObject;
   if (overloadSet(q).empty() && (object || findHof(q) == hofs_.end()))

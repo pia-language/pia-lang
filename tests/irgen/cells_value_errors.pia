@@ -1,0 +1,8 @@
+(* A state made of atomic cells starts with a value of its type (ADR 0132,
+   section 9).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+
+(* CHECK: cells_value_errors.pia:[[@LINE+2]]:39: error: 0 does not fit in int{1..3}
+*)
+let c : atomic int{1..3} = atomic_new 0

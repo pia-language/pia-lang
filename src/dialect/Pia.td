@@ -670,6 +670,23 @@ def Pia_StateOp : Pia_Op<"state"> {
   let hasVerifier = 1;
 }
 
+def Pia_CellsOp : Pia_Op<"cells", [Pure]> {
+  let summary = "module state made of atomic cells: `count` of them in a global";
+  let description = [{
+    `let hits : atomic u64 = atomic_new 0` or `let inbox : [atomic u64; 64] =
+    zeros` in a module (ADR 0132, section 9): the global `symbol`, which holds
+    `count` cells, the first of which starts as `first` and the others as 0.
+    Every thread may use the cells at once, so this op may stand anywhere, and
+    the verifier knows how many there are and nothing of what they hold.
+  }];
+  let arguments = (ins StrAttr:$symbol, I64Attr:$count, I64Attr:$first);
+  let results = (outs Pia_SliceType:$result);
+  let assemblyFormat = [{
+    $symbol `[` $count `]` `=` $first attr-dict `:` type($result)
+  }];
+  let hasVerifier = 1;
+}
+
 def Pia_SliceOp : Pia_Op<"slice", [Pure]> {
   let summary = "a view of elements [lo, hi) of a buffer";
   let description = [{
@@ -1498,6 +1515,20 @@ def Pia_FenceOp : Pia_Op<"fence", [MemoryEffects<[MemRead, MemWrite]>]> {
   let summary = "order the atomics around it: `fence o`";
   let arguments = (ins Pia_MemoryOrder:$order);
   let assemblyFormat = "$order attr-dict";
+}
+
+def Pia_StateLockOp
+    : Pia_Op<"state_lock", [MemoryEffects<[MemRead, MemWrite]>]> {
+  let summary = "take or give back the lock of a `@locked` module state";
+  let description = [{
+    A module state marked `@locked` (ADR 0132, section 9) is behind a lock of
+    its own, a word beside the global `symbol`. The wrapper of a function that
+    names the state takes it before it binds the global, and gives it back
+    (`give`) before it returns. The verifier need not know of it: what the
+    wrapper assumes of the state is what the last holder proved.
+  }];
+  let arguments = (ins StrAttr:$symbol, UnitAttr:$give);
+  let assemblyFormat = "$symbol (`give` $give^)? attr-dict";
 }
 
 #endif // PIA_DIALECT_PIA_TD

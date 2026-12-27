@@ -201,6 +201,7 @@ The rules of the contract checker that say what a goal asks go on beside these.
 - **Order and equality have to be kernels.** Written as laws, transitivity of `less` and `same` gave 2,732 instances in the fourth round alone. That equal keys give equal answers never settled as a law.
 - **Any order ends the same.** `tools/pia-check/Rounds.pia` proves it of rules over facts: the rounds end, with every rule kept, and with only what is so in every world that keeps them. It also proves that the facts marked for an answer are enough for it, and that rules may be added between rounds. All 362 goals are proved, in 15 seconds of processor time.
 - **A kernel fits, and its *no* means no.** `tools/pia-check/Equality.pia` is the first one, and runs in turn with the rounds until neither adds a fact. It proves that every fact added follows, and that the facts it ends with are themselves a world that keeps every rule, so what it leaves out does not follow. All 821 goals are proved, in 50 seconds of processor time.
+- **Kernels fit together.** `tools/pia-check/Kernels.pia` states a kernel as a concept with one law, and its loop is proved from that law alone. `tools/pia-check/Order.pia` is the second kernel, and `tools/pia-check/Both.pia` proves that two kernels are one. So the loop runs equality and order in turn with no proof of its own for the pair, and `tools/pia-check/testdata/both_run.pia` has a fact that takes both.
 
 ### What stays trusted
 

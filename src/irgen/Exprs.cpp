@@ -331,6 +331,8 @@ R Gen::genName(const Node &n, Type expected) {
         lent_[&n] = {};
       return v;
     }
+  if (n.flags == sema::kCellsRefFlag)
+    return genCells(n);
   if (types_.isCtorName(n.text)) {
     const sema::Ctor *c = ctorFor(n, n.text, expected, std::nullopt);
     if (!c)

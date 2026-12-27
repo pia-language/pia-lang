@@ -1483,6 +1483,60 @@ struct EmbedLowering : mlir::OpConversionPattern<EmbedOp> {
   }
 };
 
+// State made of atomic cells (ADR 0132, section 9): a global of their bytes,
+// in cache lines of its own, so that threads that write the cells do not slow
+// down those that use what lies beside them.
+struct CellsLowering : mlir::OpConversionPattern<CellsOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(CellsOp op, OpAdaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    constexpr uint64_t kApart = 128;
+    Location loc = op.getLoc();
+    auto type = mlir::dyn_cast_or_null<mlir::MemRefType>(
+        getTypeConverter()->convertType(op.getType()));
+    if (!type)
+      return mlir::failure();
+    auto module = op->getParentOfType<mlir::ModuleOp>();
+    llvm::StringRef name = op.getSymbol();
+    if (!module.lookupSymbol<mlir::LLVM::GlobalOp>(name)) {
+      mlir::OpBuilder::InsertionGuard guard(rw);
+      rw.setInsertionPointToStart(module.getBody());
+      uint64_t width = type.getElementTypeBitWidth();
+      uint64_t bytes = std::max<uint64_t>(1, (width + 7) / 8);
+      uint64_t size = llvm::alignTo(bytes * op.getCount(), kApart);
+      auto room = mlir::LLVM::LLVMArrayType::get(rw.getI8Type(), size);
+      // Both targets are little-endian.
+      std::string start;
+      if (op.getFirst() != 0) {
+        start.assign(size, '\0');
+        for (uint64_t i = 0; i < bytes; ++i)
+          start[i] = static_cast<char>(op.getFirst() >> (8 * i));
+      }
+      auto global = make<mlir::LLVM::GlobalOp>(
+          rw, loc, room, /*isConstant=*/false,
+          name.starts_with(kStaticPrefix) ? mlir::LLVM::Linkage::External
+                                          : mlir::LLVM::Linkage::Internal,
+          name,
+          start.empty() ? mlir::Attribute()
+                        : mlir::Attribute(rw.getStringAttr(start)),
+          kApart);
+      if (start.empty()) {
+        rw.createBlock(&global.getInitializerRegion());
+        Value zero = make<mlir::LLVM::ZeroOp>(rw, loc, room);
+        make<mlir::LLVM::ReturnOp>(rw, loc, zero);
+      }
+    }
+    auto ptr = mlir::LLVM::LLVMPointerType::get(rw.getContext());
+    Value p = make<mlir::LLVM::AddressOfOp>(rw, loc, ptr, name);
+    Value n = make<mlir::LLVM::ConstantOp>(
+        rw, loc, rw.getI64Type(),
+        rw.getI64IntegerAttr(static_cast<int64_t>(op.getCount())));
+    rw.replaceOp(op, sliceFromPtr(rw, loc, type, p, n));
+    return mlir::success();
+  }
+};
+
 // A box over a concept (ADR 0046, the cache-line amendment) is one cache
 // line of 64-bit words: the first holds its descriptor's address, and the
 // object follows in its C layout, each field at its natural alignment.
@@ -3445,6 +3499,39 @@ struct FenceLowering : mlir::OpConversionPattern<FenceOp> {
   }
 };
 
+// The lock of a `@locked` state (ADR 0132, section 9) is a word that is 1
+// while a thread has it, in 128 bytes of its own, so that threads that wait
+// for it do not slow down those that use what is beside it. Emit.cpp's
+// defineStateLock gives the two routines their bodies.
+struct StateLockLowering : mlir::OpConversionPattern<StateLockOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(StateLockOp op, OpAdaptor,
+                  mlir::ConversionPatternRewriter &rw) const override {
+    constexpr int64_t kApart = 128;
+    auto module = op->getParentOfType<mlir::ModuleOp>();
+    std::string name = cat(op.getSymbol().str(), "$lock");
+    Type byte = rw.getI8Type();
+    Type ptr = mlir::LLVM::LLVMPointerType::get(rw.getContext());
+    llvm::StringRef routine = op.getGive() ? kStateGive : kStateTake;
+    if (!module.lookupSymbol<mlir::LLVM::GlobalOp>(name)) {
+      mlir::OpBuilder::InsertionGuard guard(rw);
+      rw.setInsertionPointToStart(module.getBody());
+      auto room = mlir::LLVM::LLVMArrayType::get(byte, kApart);
+      auto global = make<mlir::LLVM::GlobalOp>(
+          rw, op.getLoc(), room, /*isConstant=*/false,
+          mlir::LLVM::Linkage::Internal, name, mlir::Attribute(), kApart);
+      rw.createBlock(&global.getInitializerRegion());
+      Value zero = make<mlir::LLVM::ZeroOp>(rw, op.getLoc(), room);
+      make<mlir::LLVM::ReturnOp>(rw, op.getLoc(), zero);
+    }
+    Value at = make<mlir::LLVM::AddressOfOp>(rw, op.getLoc(), ptr, name);
+    rw.replaceOpWithNewOp<mlir::LLVM::CallOp>(op, mlir::TypeRange{}, routine,
+                                              mlir::ValueRange{at});
+    return mlir::success();
+  }
+};
+
 bool isContractStatement(mlir::Operation *op) {
   return mlir::isa<
       contract::RequiresOp, contract::EnsuresOp, contract::CheckOp,
@@ -4402,6 +4489,17 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
             mlir::LLVM::LLVMFunctionType::get(
                 mlir::LLVM::LLVMVoidType::get(ctx), {}));
       }
+    if (module.walk([](StateLockOp) { return mlir::WalkResult::interrupt(); })
+            .wasInterrupted())
+      for (llvm::StringRef routine : {kStateTake, kStateGive}) {
+        OpBuilder b(ctx);
+        b.setInsertionPointToEnd(module.getBody());
+        make<mlir::LLVM::LLVMFuncOp>(
+            b, module.getLoc(), routine,
+            mlir::LLVM::LLVMFunctionType::get(
+                mlir::LLVM::LLVMVoidType::get(ctx),
+                {mlir::LLVM::LLVMPointerType::get(ctx)}));
+      }
     std::set<std::string> declared;
     // A symbol's named parameters if it is variadic (ADR 0051), and
     // whether it is @deref, so that every call of it agrees.
@@ -4579,7 +4677,7 @@ LogicalResult lowerToCore(mlir::ModuleOp module) {
   // Atomics (ADR 0052).
   patterns.add<AtomicNewLowering, AtomicAtLowering, AtomicLoadLowering,
                AtomicStoreLowering, AtomicCasLowering, AtomicRmwLowering,
-               FenceLowering>(types, ctx);
+               FenceLowering, StateLockLowering, CellsLowering>(types, ctx);
   mlir::populateFunctionOpInterfaceTypeConversionPattern<mlir::func::FuncOp>(
       patterns, types);
   mlir::populateCallOpTypeConversionPattern(patterns, types);

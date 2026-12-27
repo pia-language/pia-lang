@@ -464,13 +464,24 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
-# The graph solver's first kernel, equality, with the rounds.
+# What a kernel is, and the loop that runs one with the rounds.
+pia_library(
+    name = "kernels",
+    src = "Kernels.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":rounds"],
+)
+
+# The graph solver's first kernel, equality.
 # equality_run.pia exits with 0 when the two find what follows, and no more.
 pia_library(
     name = "equality",
     src = "Equality.pia",
     target_compatible_with = PIA_TARGETS,
-    deps = [":rounds"],
+    deps = [
+        ":kernels",
+        ":rounds",
+    ],
 )
 
 pia_binary(
@@ -479,6 +490,7 @@ pia_binary(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":equality",
+        ":kernels",
         ":rounds",
     ],
 )
@@ -489,6 +501,72 @@ sh_test(
     srcs = ["//tests/codegen:run_main_test.sh"],
     args = ["$(rootpath :equality_run)"],
     data = [":equality_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Its second, order.
+# order_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "order",
+    src = "Order.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+pia_binary(
+    name = "order_run",
+    src = "testdata/order_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":order",
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+sh_test(
+    name = "order_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :order_run)"],
+    data = [":order_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Two kernels as one, run with equality and order.
+# both_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "both",
+    src = "Both.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+pia_binary(
+    name = "both_run",
+    src = "testdata/both_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":both",
+        ":equality",
+        ":kernels",
+        ":order",
+        ":rounds",
+    ],
+)
+
+sh_test(
+    name = "both_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :both_run)"],
+    data = [":both_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

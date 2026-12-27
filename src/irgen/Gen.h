@@ -744,6 +744,7 @@ private:
   // Whether each thread has its own of the state, or the instance of a
   // generic type's static, whose buffer is the parameter `key`.
   bool perThread(const std::string &key) const;
+  bool lockedState(const std::string &key) const;
 
   static bool hasStaticRef(const Node &n);
 
@@ -1264,6 +1265,13 @@ private:
                                                       const std::string &op);
 
   std::optional<Value> genCellValue(const Node &n, AtomicType cell);
+
+  std::optional<std::pair<AtomicType, int64_t>>
+  cellsStart(const sema::CellState &c);
+  // A state made of atomic cells, where it is named (ADR 0132, section 9).
+  R genCells(const Node &n);
+  // What names the global of the instance `key` of a static.
+  std::string staticSymbol(const std::string &module, const std::string &key);
 
   R genAtomic(const Node &n, const std::string &name, Type expected,
               std::optional<OverflowMode> mode);
@@ -3579,6 +3587,7 @@ private:
 
   void checkOneTask(const Node &program);
   void checkBlocking(const Node &program);
+  void checkLocked(const Node &program);
   void checkAcquires(const Node &program);
   std::optional<std::optional<unsigned>> acquiredLevel(const Node &a);
 

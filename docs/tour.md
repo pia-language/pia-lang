@@ -166,6 +166,40 @@ let next () : bool @threadsafe
 
   The initial value is a constant, since no init runs as a thread starts. A thread that starts after another has ended may take over the state that one left, which keeps a cache or a heap in use, so rely on the invariant and not on the initial value. A type with a `drop` is refused, because nothing would drop what an ended thread left. A `spread` body may not use such a state, nor may a function that uses one itself wait in the middle, because it might go on in another thread. [codegen.md](codegen.md#a-state-for-each-thread) says how the threads are numbered.
 
+- **A state that every thread uses, one at a time.** Mark a state `@locked` and it has a lock of its own. A function that names the state takes the lock when it is called and gives it back when it returns, so its body relies on the invariant and must keep it, as for any state, and it may be `@threadsafe` ([tests/verify/locked_state.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/locked_state.pia)):
+
+```ocaml
+let till = type { coins : u32; sales : u32 }
+let till.main : mutable till @locked invariant till.main.sales <= till.main.coins
+= { coins = 0; sales = 0 }
+
+let sell (price : int{1..100}) : bool @threadsafe
+= if till.main.coins > 1'000'000 then false
+  else (till.main <- { coins = till.main.coins + price;
+                       sales = till.main.sales + 1 };
+        true)
+```
+
+  A caller knows nothing of the state, since another thread may change it as soon as the call returns, so a contract cannot name it. While the lock is held a function must not wait for a thread that may want it. piac refuses a call that would take the same lock again, two locks taken in both orders by two functions, a `spread`, a `@blocking` function and a call through a function reference or a box. The lock is for short work, because a thread that waits for it spins. For a lock around a value that you make and pass on, use [`Pia.Sync`](library.md). The initial value is a constant, and the type has no `drop` and is `Sendable`. A static of a generic type cannot be `@locked` yet.
+
+- **A state made of atomic cells.** Every thread may use an `atomic t` at once, so a state of one, or a table of them, needs neither a lock nor `mutable`. A cell starts as `atomic_new` of a literal and a table as `zeros` ([tests/verify/cells_state.pia](https://github.com/pia-language/pia-lang/blob/main/tests/verify/cells_state.pia)):
+
+```ocaml
+let hits : atomic u64 = atomic_new 0
+let flags : [atomic u32; 64] = zeros
+
+let hit () : u64 @threadsafe = @wrap (atomic_add relaxed hits 1)
+let raise (i : int{0..63}) : unit @threadsafe = atomic_store release flags.[i] 1
+
+let list = let (t : type) => type { head : t }
+let list.made (t : type) : [atomic u32; 8] = zeros
+
+let make (t : type) (x : t) : list t @threadsafe
+= let _ = @wrap (atomic_add relaxed (list.made t).[0] 1) in { head = x }
+```
+
+  Only the atomic operations read or write a cell, and a load may give any value of the cell's type, so a bound goes in that type, as in `atomic int{1..9}`, not in an invariant. A generic type has one table per instance.
+
 - **Initial values computed when the program starts.** A state's initial value may be any expression, such as a call. A constant (a literal, a constructor such as `Empty` or `Full 3`, a record of constants) is laid out in the state's global, and nothing runs. For anything else the global starts as zero, and the module's init stores the value before anything reads the state, so the invariant is proved from the initial value's contract instead of assumed ([ADR 0033](adr/0033-module-initialisation-and-registries.md), [tests/codegen/state_init_run.pia](https://github.com/pia-language/pia-lang/blob/main/tests/codegen/state_init_run.pia)):
 
 ```ocaml

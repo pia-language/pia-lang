@@ -1,0 +1,34 @@
+(* What may not run with the lock of a `@locked` state held (ADR 0132, section
+   9): what waits for another thread, or may want the lock again.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let a : mutable u64 @locked = 0
+let b : mutable u64 @locked = 0
+let read_a () : u64 = a
+let read_b () : u64 = b
+let usleep (us : u32) : i32 @threadsafe @blocking ensures true = extern "usleep"
+
+(* CHECK-DAG: locked_held_errors.pia:[[@LINE+2]]:35: error: this runs with the lock of 'a' held, since 'twice' names that @locked state, and it calls 'read_a', which takes that lock again and would wait for ever; give the function the state's value as an 'inout' parameter
+*)
+let twice () : u64 = a <- a +| 1; read_a ()
+(* CHECK-DAG: locked_held_errors.pia:[[@LINE+2]]:55: error: this runs with the lock of 'a' held, since 'clear' names that @locked state, and it starts a spread, whose threads may want the lock too
+*)
+let clear (xs : inout mutable [u64]) : unit = a <- 1; spread i in 0 .. len xs do xs.[i] <- 0 done
+(* CHECK-DAG: locked_held_errors.pia:[[@LINE+2]]:37: error: this runs with the lock of 'a' held, since 'nap' names that @locked state, and it calls 'usleep', which is @blocking, so whoever wants the lock may wait for long
+*)
+let nap () : unit = a <- 1; let _ = usleep 10 in ()
+(* CHECK-DAG: locked_held_errors.pia:[[@LINE+2]]:65: error: this runs with the lock of 'a' held, since 'through' names that @locked state, and it calls through a function reference or a box, whose function may want the lock too
+*)
+let through (f : borrowed (u64 -> u64)) : u64 = let was = a in  f was
+
+let with_a (f : u64 -> u64) : u64 = f a
+(* CHECK-DAG: locked_held_errors.pia:[[@LINE+2]]:50: error: this runs with the lock of 'a' held, since 'with_a{{.*}}' names that @locked state, and it calls 'read_a', which takes that lock again
+*)
+let go () : u64 = with_a (let (x : u64) : u64 => read_a ())
+
+(* CHECK-DAG: locked_held_errors.pia:[[@LINE+3]]:11: error: 'ab' takes the lock of 'b' while it holds that of 'a', and 'ba' takes them the other way round, so two threads could wait for each other for ever; a function that names both takes them in the order the module defines them
+*)
+let ab () : u64 =
+  let y = read_b () in y +| a
+let ba () : u64 = let y = read_a () in y +| b
