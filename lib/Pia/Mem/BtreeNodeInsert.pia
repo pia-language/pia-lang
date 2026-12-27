@@ -100,6 +100,23 @@ interface BtreeNodeInserts = sig
     requires len ila <= 4294967295 && len sa = 8 * len ila && len kida = len sa && len sb = len sa && len kidb = len sa && n < len ila && ila.[n]
     requires forall (e in 0 .. len sa). ila.[e / 8] ==> sb.[e] = sa.[e] && kidb.[e] = kida.[e]
     ensures forall (e in n * 8 .. n * 8 + 8). sb.[e] = sa.[e] && kidb.[e] = kida.[e]
+  (** Child e of node n differs from each of its first f children but itself. Opaque, so dist_b keeps one fact per child. *)
+  let spec apart : (kidb : [u32]) -> (n : usize) -> (f : usize) -> (e : usize) -> bool @opaque
+  (** apart, from what it says. *)
+  let lemma apart_is : (kidb : [u32]) -> (n : usize) -> (f : usize) -> (e : usize) -> unit
+    requires n < 4294967296 && e < f && f <= 8 && n * 8 + 8 <= len kidb
+    requires forall (z in 0 .. f). e = z || kidb.[n * 8 + e] <> kidb.[n * 8 + z]
+    ensures apart kidb n f e
+  (** What apart says. *)
+  let lemma apart_at : (kidb : [u32]) -> (n : usize) -> (f : usize) -> (e : usize) -> unit
+    requires apart kidb n f e
+    ensures e < f && f <= 8 && n * 8 + 8 <= len kidb
+    ensures forall (y in 0 .. f). e = y || kidb.[n * 8 + e] <> kidb.[n * 8 + y]
+  (** Every child apart: no two of the first f children are the same. *)
+  let lemma apart_all : (kidb : [u32]) -> (n : usize) -> (f : usize) -> unit
+    requires n < 4294967296 && f <= 8 && n * 8 + 8 <= len kidb
+    requires forall (e in 0 .. f). apart kidb n f e
+    ensures forall (i in 0 .. f). forall (j in 0 .. f). i = j || kidb.[n * 8 + i] <> kidb.[n * 8 + j]
   (** Node n's children are different nodes in b when they are in a and its row and degree are a's. *)
   let lemma dist_b : (k : type where Pia.Core.Order.Ord k) -> (sa : [k]) -> (kida : [u32]) -> (da : [usize]) -> (hta : [usize]) -> (ipa : [u32]) -> (loa : [k]) -> (lopa : [bool]) -> (hia : [k]) -> (hopa : [bool]) -> (ila : [bool]) -> (sb : [k]) -> (kidb : [u32]) -> (db : [usize]) -> (htb : [usize]) -> (ipb : [u32]) -> (lob : [k]) -> (lopb : [bool]) -> (hib : [k]) -> (hopb : [bool]) -> (ilb : [bool]) -> (keys : [k]) -> (cnt : [usize]) -> (lpar : [u32]) -> (llo : [k]) -> (llop : [bool]) -> (lhi : [k]) -> (lhop : [bool]) -> (llive : [bool]) -> (n : usize) -> unit
     requires len da <= 4294967295 && len sa = 8 * len da && len kida = 8 * len da && len sb = len sa && len kidb = len kida && len db = len da
@@ -972,19 +989,51 @@ let lemma route_nkept (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [
   done;
   Pia.Mem.Btree.routes_by sb kidb db htb ipb lob lopb hib hopb ilb keys cnt lpar llo llop lhi lhop llive n
 
+(* Child e of node n differs from each of its first f children but
+   itself. Opaque, so dist_b's loop keeps one fact per child and not a
+   quantifier inside a quantifier. *)
+let spec apart (kidb : [u32]) (n : usize) (f : usize) (e : usize) : bool @opaque =
+  if n < 4294967296 && e < f && f <= 8 && n * 8 + 8 <= len kidb then
+    (forall (y in 0 .. f). e = y || kidb.[n * 8 + e] <> kidb.[n * 8 + y])
+  else false
+
+let lemma apart_is (kidb : [u32]) (n : usize) (f : usize) (e : usize) : unit
+  requires n < 4294967296 && e < f && f <= 8 && n * 8 + 8 <= len kidb
+  requires forall (z in 0 .. f). e = z || kidb.[n * 8 + e] <> kidb.[n * 8 + z]
+  ensures apart kidb n f e
+  with apart
+= ()
+
+let lemma apart_all (kidb : [u32]) (n : usize) (f : usize) : unit
+  requires n < 4294967296 && f <= 8 && n * 8 + 8 <= len kidb
+  requires forall (e in 0 .. f). apart kidb n f e
+  ensures forall (i in 0 .. f). forall (j in 0 .. f). i = j || kidb.[n * 8 + i] <> kidb.[n * 8 + j]
+= for i in 0 .. f
+    invariant forall (a in 0 .. i). forall (j in 0 .. f). a = j || kidb.[n * 8 + a] <> kidb.[n * 8 + j]
+  do apart_at kidb n f i done
+
+let lemma apart_at (kidb : [u32]) (n : usize) (f : usize) (e : usize) : unit
+  requires apart kidb n f e
+  ensures e < f && f <= 8 && n * 8 + 8 <= len kidb
+  ensures forall (y in 0 .. f). e = y || kidb.[n * 8 + e] <> kidb.[n * 8 + y]
+  with apart
+= ()
+
 (* Node n's children are different nodes in b. *)
 let lemma dist_b (k : type where Pia.Core.Order.Ord k) (sa : [k]) (kida : [u32]) (da : [usize]) (hta : [usize]) (ipa : [u32]) (loa : [k]) (lopa : [bool]) (hia : [k]) (hopa : [bool]) (ila : [bool]) (sb : [k]) (kidb : [u32]) (db : [usize]) (htb : [usize]) (ipb : [u32]) (lob : [k]) (lopb : [bool]) (hib : [k]) (hopb : [bool]) (ilb : [bool]) (keys : [k]) (cnt : [usize]) (lpar : [u32]) (llo : [k]) (llop : [bool]) (lhi : [k]) (lhop : [bool]) (llive : [bool]) (n : usize) : unit
 = Pia.Mem.Btree.route_deg sa kida da hta ipa loa lopa hia hopa ila keys cnt lpar llo llop lhi lhop llive n;
-  let f = da.[n] in
+  let f = db.[n] in
   for i in 0 .. f
-    invariant forall (e in 0 .. i). forall (y in 0 .. f). e = y || kidb.[n * 8 + e] <> kidb.[n * 8 + y]
+    invariant forall (e in 0 .. i). apart kidb n f e
   do
     for y in 0 .. f
       invariant forall (z in 0 .. y). i = z || kidb.[n * 8 + i] <> kidb.[n * 8 + z]
     do
       if i <> y then Pia.Mem.Btree.route_distinct sa kida da hta ipa loa lopa hia hopa ila keys cnt lpar llo llop lhi lhop llive n i y else ()
-    done
-  done
+    done;
+    apart_is kidb n f i
+  done;
+  apart_all kidb n f
 
 (* The internal nodes route when the internal side changed only at nodes
    not live. *)
