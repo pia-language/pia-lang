@@ -165,7 +165,7 @@ let note (port : u64) (due : u64) (what : u64) : bool
   requires held port
 = let { sys; crew; spare; used; due = all; count; block } = fetch port in
   let r : room = { sys = sys; crew = crew; spare = spare; used = used; due = if count = len all.slot then grown all count else all; count = count; block = block } in
-  if count < len r.due.slot then (store port (noted r { due = due; who = Pia.Task.Queue.no_line; gate = what }); true)
+  if count < len r.due.slot then (store port (noted r { due = due; who = 0; gate = what }); true)
   else (store port r; false)
 
 let ring_at (port : u64) (door : u64) (ns : u64) : bool = note port (now +| ns +| 1) (door +| 1)
@@ -268,7 +268,7 @@ let ring (xs : inout mutable [timer]) (n : usize) (t : u64) (ready : inout mutab
        else
          (let again = struck x.gate x.due t ready in
           if again > 0 then
-            (set_timer xs m { due = again; who = Pia.Task.Queue.no_line; gate = x.gate };
+            (set_timer xs m { due = again; who = 0; gate = x.gate };
              m <- m + 1)))
   done;
   m
