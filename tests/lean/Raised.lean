@@ -12,7 +12,8 @@ buffer's length is a value here too, which a slice makes by a difference.
 `marked_sound` says that there is a way to read the constants under which every
 marked value's term is right, and `met_sound` that the claim of a goal that is
 met holds when its question has no answer. `image_sound` is the rule of
-`Asked.pia` for what a call asks for. `room_needed` is #2078, a product
+`Asked.pia` for what a call asks for, `kept_sound` and `lowered_ends` those for
+what a loop keeps. `room_needed` is #2078, a product
 that its term has no room for, and `own_needed` two values of one name.
 -/
 namespace Pia.Raised
@@ -227,6 +228,43 @@ theorem place_needed : ∃ (actual : Nat → Term) (env r : Nat → Val),
     simp only [Term.read]
     congr 1
     omega, by simp [Term.read]⟩
+
+/-! ### What a loop keeps -/
+
+/-- `keeps` in Asked.pia: `env k` is what the values of the condition's code
+are in iteration k. A goal on entry says the invariant with what the loop is
+given for its parameters, and one after an iteration with what the body yields,
+the variable of a `for` with a step more. Proved, they give it in every
+iteration. -/
+theorem kept_sound {code : Nat → Step} {param : Nat → Prop} {env : Nat → Nat → Val} (ran : ∀ k, Ran code (env k)) {v : Nat}
+    (entry : ∃ actual w r, (∀ p, param p → Term.read r (actual p) = env 0 p) ∧ Says code param actual v w ∧
+      w.read r = .truth true)
+    (after : ∀ k, env k v = .truth true → ∃ actual w r, (∀ p, param p → Term.read r (actual p) = env (k + 1) p) ∧
+      Says code param actual v w ∧ w.read r = .truth true) :
+    ∀ k, env k v = .truth true := by
+  intro k
+  induction k with
+  | zero =>
+    obtain ⟨_, _, _, args, says, holds⟩ := entry
+    rw [← image_sound (ran 0) args says, holds]
+  | succ k ih =>
+    obtain ⟨_, _, _, args, says, holds⟩ := after k ih
+    rw [← image_sound (ran (k + 1)) args says, holds]
+
+/-- `lowers` in Asked.pia: a measure that is never below 0 and less after each
+iteration leaves no loop that goes on for ever. -/
+theorem lowered_ends {m : Nat → Int} (low : ∀ k, 0 ≤ m k) (less : ∀ k, m (k + 1) < m k) : False := by
+  have all : ∀ k : Nat, m k + k ≤ m 0 := by
+    intro k
+    induction k with
+    | zero => simp
+    | succ k ih =>
+      have := less k
+      omega
+  have h := all ((m 0).toNat + 1)
+  have := low ((m 0).toNat + 1)
+  have := low 0
+  omega
 
 /-! ### The goal -/
 

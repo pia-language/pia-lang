@@ -168,6 +168,12 @@ interface Values = sig
     ensures result = worked c l b q d w x y
   let is_joined : (c : core) -> (l : logic) -> (b : base) -> (q : u8) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
     ensures result = joined c l b q w x y
+  let is_less_by : (c : core) -> (l : logic) -> (b : base) -> (w : u32) -> (x : u32) -> (y : u32) -> bool
+    ensures result = less_by c l b w x y
+  let is_roomy : (n : u8) -> (w : u8) -> bool
+    ensures result = roomy n w
+  let does_end_it : (c : core) -> (k : code) -> (b : base) -> (i : u32) -> (y : u32) -> (r : u32) -> bool
+    ensures result = ends_it c k b i y r
   let does_hold_it : (q : u8) -> (s : u8) -> (i : u8) -> (j : u8) -> (m : u8) -> bool
     ensures result = holds_it q s i j m
   let is_zero : (c : core) -> (l : logic) -> (b : base) -> (t : u32) -> bool
