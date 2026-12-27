@@ -23,6 +23,7 @@
 
 #include <csetjmp>
 #include <exception>
+#include <sys/mman.h>
 #include <utility>
 
 namespace pia::orders {
@@ -237,6 +238,21 @@ uint64_t piaOrdersMap(uint64_t, uint64_t bytes, int32_t, int32_t, int32_t,
 
 int32_t piaOrdersNothing() { return 0; }
 
+// Advice that leaves what the pages hold as it is. Any other may clear them.
+int32_t piaOrdersAdvise(uint64_t, uint64_t, int32_t advice) {
+  bool keeps = false;
+#ifdef MADV_HUGEPAGE
+  keeps |= advice == MADV_HUGEPAGE || advice == MADV_NOHUGEPAGE;
+#endif
+#ifdef MADV_FREE_REUSE
+  keeps |= advice == MADV_FREE_REUSE;
+#endif
+  if (!keeps)
+    giveUp("it gives pages back with 'madvise', which the search does not "
+           "follow");
+  return 0;
+}
+
 // Which of a test's `@anyorder` functions its `main` is to run.
 uint32_t piaOrdersCase() { return program->running; }
 
@@ -267,6 +283,7 @@ const Known kKnown[] = {
     {"pthread_join", reinterpret_cast<void *>(&piaOrdersThreadJoin)},
     {"mmap", reinterpret_cast<void *>(&piaOrdersMap)},
     {"munmap", reinterpret_cast<void *>(&piaOrdersNothing)},
+    {"madvise", reinterpret_cast<void *>(&piaOrdersAdvise)},
     {"sched_yield", reinterpret_cast<void *>(&piaOrdersNothing)},
     {"sysconf", reinterpret_cast<void *>(&piaOrdersSysconf)},
     {"pia_orders_case", reinterpret_cast<void *>(&piaOrdersCase)},
@@ -708,7 +725,9 @@ private:
         foreign(&c, cat("the assembly '", text->getAsmString().str(), "'"));
       return nullptr;
     }
-    llvm::Function *f = c.getCalledFunction();
+    // Not getCalledFunction, which gives nothing where the call and the unit's
+    // one declaration of a C function differ in type.
+    auto *f = llvm::dyn_cast<llvm::Function>(c.getCalledOperand());
     if (f && f->isDeclaration() && !f->getName().starts_with("pia.orders.") &&
         llvm::none_of(kKnown,
                       [&](const Known &k) { return f->getName() == k.name; }))

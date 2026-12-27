@@ -1,0 +1,19 @@
+(* Two modules give one C function types of their own (#2120). The linked
+   unit declares it once, and each call still leaves the coroutine's stack
+   for the thread's, whichever module comes first.
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/link_needs.pia
+// RUN: piac --emit=obj --bitcode=%t/needs.bc -o %t/needs.o --target=x86_64-unknown-linux-gnu %S/Inputs/link_needs.pia
+// RUN: piac --emit=obj --iface-path=%t --bitcode=%t/main.bc -o %t/main.o --target=x86_64-unknown-linux-gnu %s
+// RUN: piac --link --emit=asm -o %t/ab.s --target=x86_64-unknown-linux-gnu %t/main.bc %t/needs.bc
+// RUN: FileCheck %s < %t/ab.s
+// RUN: piac --link --emit=asm -o %t/ba.s --target=x86_64-unknown-linux-gnu %t/needs.bc %t/main.bc
+// RUN: FileCheck %s < %t/ba.s
+*)
+(* CHECK: getpgid.on_thread
+*)
+import Link.Needs.Needs
+
+let as_int (fd : i32) : i32 ensures true = extern "getpgid"
+
+let main () : i32 = if Link.Needs.need 1 > 100 then 0 else as_int 1
