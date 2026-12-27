@@ -1076,7 +1076,7 @@ let ask_equal (r : region) (@keeps w : inout mutable laying r) : unit
   done
 
 (* A product or a shift beside those of numbers that are known and may be above
-   what it is made of, and a shift beside that by 0. *)
+   what it is made of, and a shift beside those by 0 and by 1. *)
 let ask_products (r : region) (@keeps w : inout mutable laying r) : unit
 = for k in 0 .. w.n do
     let i : usize = k in
@@ -1111,7 +1111,13 @@ let ask_products (r : region) (@keeps w : inout mutable laying r) : unit
         rule0 w up Scaled u u 0;
         rule0 w down Scaled u u 0;
         let _ = at_most w u k in
-        let _ = at_most w 0 x.b in ()
+        let _ = at_most w 0 x.b in
+        let two = new_number w w.nt Shl x.a 1 in
+        folded w two;
+        times_if (is_known w x.a = false) w two x.a 2;
+        let _ = at_most w two k in
+        let _ = at_most w 1 x.b in
+        let _ = at_most w 0 x.a in ()
       ) else ()
     ) else ()
   done
