@@ -91,7 +91,7 @@ Importers are checked against the interfaces' contracts, never the bodies, so a 
 
 ## Bazel rules
 
-`load("//tools/piac:pia.bzl", "pia_object", "pia_library", "pia_link", "pia_binary", "pia_test")`:
+`load("//tools/piac:pia.bzl", "pia_object", "pia_library", "pia_link", "pia_binary", "pia_test", "pia_anyorder_test")`:
 
 | Rule | Builds | Notes |
 | --- | --- | --- |
@@ -100,6 +100,7 @@ Importers are checked against the interfaces' contracts, never the bodies, so a 
 | `pia_link(name, deps)` | one object for the closure of `deps` (pia_library targets), optimised as one unit | put it in a `cc_library`'s or `cc_binary`'s `srcs` in place of the `pia_library` targets, never beside them; calls inline across modules |
 | `pia_binary(name, src, deps, cc_deps)` | a program whose `main` is in `src`, `main ()` or `main (args : [[u8]])` for the command line, returning the exit status; `cc_deps` are C libraries it links, such as `@llvm-project//mlir:mlir_async_runtime` for a `spread` | a `pia_library`, a `pia_link` of it and a `cc_binary` |
 | `pia_test(name, src, deps, srcs, run_proved)` | a test that runs the generated run cases of `src` (ADR 0093): `piac --test --harness --test-object`, linked with the objects of `deps` and the C `srcs` that define its externs, as a `cc_test` | `run_proved = True` runs the cases of proved functions too; `pia_test_harness` alone gives the harness and objects, for cases meant to fail. See `tests/std:bit_cases` |
+| `pia_anyorder_test(name, src, deps, fails, max_orders)` | a test that runs each function of `src` marked `@anyorder`, `let f () : bool @anyorder`, in every order that the memory model allows for its threads, which come from `Pia.Sys.Thread`, and passes if it is true in all | for locks, queues and other code over atomics, with two or three threads and a few steps each; the report of a failure is the order, step by step. `fails = "words"` for a file that must go wrong. A pass is about this function and its number of threads only. Without Bazel: `piac --test --test-link=thread.bc f.pia`. Other builds leave these functions out. Examples in `tests/orders` |
 
 `load("//tools/lean:lean.bzl", "pia_lean_proof")`: `pia_lean_proof(name, src, proofs)` checks the Lean proofs in `proofs` of the lemmas of `src` proved in Lean and writes `<name>.receipt`, for `piac --lean-receipt=` (ADR 0061, the `pia-lean` skill).
 

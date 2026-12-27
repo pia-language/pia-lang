@@ -1,0 +1,32 @@
+(* Pia.Task.Deque (#986): the owner puts two tasks in and takes two, while two
+   other threads take one each. Each task is taken once, by whoever it is. *)
+@trusted
+
+import Pia.Sys.Thread.Threads { spawn, join }
+import Pia.Task.Deque.Deques { push, take }
+
+(* A digit in base 4 for each task, so that one taken twice shows. *)
+let count (x : u64) : u64 = if x = 1 then 1 else if x = 2 then 4 else if x = 0 then 0 else 64
+
+let taker (q : borrowed [atomic u64]) : u64
+= if len q = 288 then count (take q) else 0
+
+let program (q : borrowed [atomic u64]) : bool
+  requires len q = 288
+= match spawn (let [borrowed q] (n : u32) : u64 => taker q) 0 with
+  | Err _ -> true
+  | Ok a ->
+    match spawn (let [borrowed q] (n : u32) : u64 => taker q) 0 with
+    | Err _ -> (let _ = join a in (); true)
+    | Ok b ->
+      let _ = push q 1 in
+      let _ = push q 2 in
+      let mine = count (take q) in
+      let more = count (take q) in
+      let first = join a in
+      let second = join b in
+      mine +| more +| first +| second = 5
+
+let each_taken_once () : bool @anyorder
+= let words : mutable [u64; 288] = zeros in
+  program (cast words.[..])

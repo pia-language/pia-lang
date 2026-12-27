@@ -236,6 +236,7 @@
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Parser/Parser.h"
+#include "orders/Program.h"
 #include "pia-solve/Signature.h"
 #include "security/builders/Builders.h"
 #include "sema/State.h"
@@ -288,7 +289,9 @@ int usage() {
          "       piac --test [--run-proved] [--dump-cases] [--seed=N] "
          "[--harness=<out.c> --test-object=<out.o>]\n"
          "             [--runs=N] [--shrink-budget=N] [--cases=<dir>] "
-         "[--test-link=<file.c|file.o>]... <file.pia>, with "
+         "[--test-link=<file.c|file.o|file.bc>]...\n"
+         "             [--max-orders=<n>] [--anyorder=<out.bc>] <file.pia>, "
+         "with "
          "--verify's options\n"
          "       piac --version [--advisories=<dir>]...\n"
          "       piac --solver-signature\n"
@@ -316,6 +319,7 @@ int usage() {
          "       piac --link [--emit=asm] [--keep-symbols] -o <out.o> "
          "[--target=<triple>] "
          "[--cpu=<name>] [-O<n>] [-g] <module.bc>...\n"
+         "       piac --every-order [--max-orders=<n>] <module.bc>...\n"
          "       piac --emit=(obj|bc|asm|llvm|core|msl) [-o <out>] "
          "[--target=<triple>] [--cpu=<name>] [-O<n>] [-g] [--lower=on|off]\n"
          "             [--optimise-from=proved|trusted] "
@@ -2718,6 +2722,95 @@ int linkMain(int argc, char **argv) {
   }
   return 0;
 }
+
+// `piac --every-order <a.bc> <b.bc> ...`: runs the program that the modules
+// make in every order its threads could take (#81): each `@anyorder` function
+// that `piac --test --anyorder=` compiled, or else its `main`. The exit status
+// is 0 if each is true, or `main` gives 0, in every order, 1 if an order goes
+// wrong, which it prints, and 2 if it cannot say.
+int everyOrderMain(int argc, char **argv) {
+  pia::codegen::Options options;
+  options.optimiseUnit = false;
+  uint64_t most = 1'000'000;
+  std::vector<std::string> inputs;
+  for (int i = 1; i < argc; ++i) {
+    llvm::StringRef arg = argv[i];
+    if (arg == "--every-order")
+      continue;
+    if (arg.consume_front("--max-orders=")) {
+      if (arg.getAsInteger(10, most) || most == 0)
+        return usage();
+    } else if (arg.starts_with("-")) {
+      return usage();
+    } else {
+      inputs.push_back(arg.str());
+    }
+  }
+  if (inputs.empty())
+    return usage();
+  auto context = std::make_unique<llvm::LLVMContext>();
+  std::string error;
+  std::unique_ptr<llvm::Module> unit =
+      pia::codegen::linkBitcode(inputs, *context, options, error);
+  if (unit) {
+    std::vector<pia::orders::Verdict> all = pia::orders::checkProgram(
+        std::move(context), std::move(unit), most, error);
+    if (error.empty()) {
+      int status = 0;
+      for (const pia::orders::Verdict &v : all) {
+        std::cout << pia::orders::report(v);
+        if (!v.holds && status != 1)
+          status = v.failed ? 1 : 2;
+      }
+      return status;
+    }
+  }
+  std::cerr << "piac: " << error << "\n";
+  return 2;
+}
+
+// Runs a test's `@anyorder` functions in every order (#81), linked with the
+// bitcode among its `--test-link` files, or with `--anyorder` only writes the
+// file's own bitcode, for a build system to run with `--every-order`.
+int runAnyOrder(const std::vector<pia::testmode::AnyOrder> &functions,
+                const pia::testmode::RunOptions &test, const std::string &file,
+                const std::function<int(const std::string &)> &compile) {
+  if (!test.anyOrderPath.empty())
+    return compile(test.anyOrderPath);
+  llvm::SmallString<128> path;
+  if (llvm::sys::fs::createTemporaryFile("piac-anyorder", "bc", path)) {
+    std::cerr << "piac: cannot make a file for the program's bitcode\n";
+    return 2;
+  }
+  llvm::FileRemover remove(path);
+  if (compile(path.str().str()))
+    return 2;
+  std::vector<std::string> inputs{path.str().str()};
+  for (const std::string &link : test.links)
+    if (llvm::StringRef(link).ends_with(".bc"))
+      inputs.push_back(link);
+  pia::codegen::Options options;
+  options.optimiseUnit = false;
+  auto context = std::make_unique<llvm::LLVMContext>();
+  std::string error;
+  std::vector<pia::orders::Verdict> all;
+  if (std::unique_ptr<llvm::Module> unit =
+          pia::codegen::linkBitcode(inputs, *context, options, error))
+    all = pia::orders::checkProgram(std::move(context), std::move(unit),
+                                    test.maxOrders, error);
+  if (!error.empty()) {
+    std::cerr << "piac: " << error << "\n";
+    return 2;
+  }
+  int status = 0;
+  for (const auto &[f, v] : llvm::zip(functions, all)) {
+    std::cout << file << ":" << f.loc.line << ":" << f.loc.column << ": "
+              << pia::orders::report(v);
+    if (!v.holds)
+      status = 1;
+  }
+  return status;
+}
 #endif
 
 // Reads a flag's decimal value, which must lie in [min, max], into `out`.
@@ -2816,6 +2909,8 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; ++i)
     if (std::string_view(argv[i]) == "--link")
       return linkMain(argc, argv);
+    else if (std::string_view(argv[i]) == "--every-order")
+      return everyOrderMain(argc, argv);
 #endif
   std::string mode, file, output;
   std::string reportPath; // --report: where to write the goal report too
@@ -2853,6 +2948,7 @@ int main(int argc, char **argv) {
   std::string casesPath, casesText;
   std::vector<pia::testmode::Replay> replays;
   std::vector<pia::testmode::RunCase> runCases;
+  std::vector<pia::testmode::AnyOrder> anyOrder;
   std::vector<std::string> leanReceipts;
   std::string proofCache;
   std::string proofsDir;
@@ -3420,6 +3516,7 @@ int main(int argc, char **argv) {
                                   ifaceDepPaths);
       if (!to.hasErrors()) {
         pia::testmode::applyTestItems(*copy, test.enabled);
+        pia::testmode::applyAnyOrder(*copy, test.enabled);
         pia::meta::Options options = meta;
         options.generated = &generated;
         pia::meta::expand(*copy, to, options);
@@ -3530,6 +3627,7 @@ int main(int argc, char **argv) {
     if (!diags.hasErrors() && !contracts && mode != "--dump-ast" &&
         mode != "--check" && !emitInterface) {
       pia::testmode::applyTestItems(*tree, test.enabled);
+      anyOrder = pia::testmode::applyAnyOrder(*tree, test.enabled);
       // The rows kept of properties that once failed are properties too.
       if (test.enabled && !test.casesDir.empty()) {
         casesPath = pia::testmode::caseFilePath(test.casesDir, file);
@@ -4063,6 +4161,43 @@ int main(int argc, char **argv) {
             }
             (void)pia::transforms::scalarizeRecords(*modelled);
           }
+          int orders = 0;
+          if (!anyOrder.empty() && test.harnessPath.empty()) {
+            // The search runs a program with a `main`, compiled as written.
+            pia::irgen::Options runs = irgenOptions;
+            runs.entryPoints.clear();
+            runs.exportMain = true;
+            runs.resolvedEmbeds = nullptr;
+            runs.explainLine = 0;
+            runs.explanations = nullptr;
+            runs.debugNames = runs.debugPlaces = true;
+            runs.debugSets = false;
+            mlir::MLIRContext anyCtx;
+            mlir::OwningOpRef<mlir::ModuleOp> program =
+                pia::irgen::generate(*tree, file, anyCtx, diags, runs);
+            if (!program) {
+              diags.print(std::cerr, file, source);
+              return 1;
+            }
+            (void)pia::transforms::scalarizeRecords(*program);
+            pia::codegen::Options code = cg;
+            code.debugInfo = true;
+            code.optLevel = 0;
+            orders =
+                runAnyOrder(anyOrder, test, file, [&](const std::string &path) {
+                  return generateCode(*program, "--emit=bc", path, code,
+                                      options, lower, outcomes, stats,
+                                      testUnproved);
+                });
+            if (orders == 2 || !test.anyOrderPath.empty())
+              return orders;
+            // What the harness links are objects.
+            llvm::erase_if(test.links, [](llvm::StringRef path) {
+              return path.ends_with(".bc");
+            });
+            if (runCases.empty())
+              return orders;
+          }
           std::vector<Refined::Function> onForeign;
           for (const Refined &r : refinedTheories(*module, outcomes))
             for (const Refined::Function &f : r.functions)
@@ -4108,7 +4243,7 @@ int main(int argc, char **argv) {
                 !writeTested(test.evidencePath, e))
               return 2;
           }
-          return rc ? rc : unproved > 0;
+          return rc ? rc : orders ? orders : unproved > 0;
         }
       } else if (module) {
         if (mlir::failed(pia::codegen::checkLowerings(*module)))

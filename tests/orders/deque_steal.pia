@@ -1,0 +1,34 @@
+(* Pia.Task.Deque's `steal` (#986): another worker moves half of the owner's
+   tasks to a deque of its own, while the owner takes one. No task is lost, and
+   none is taken twice. *)
+@trusted
+
+import Pia.Sys.Thread.Threads { spawn, join }
+import Pia.Task.Deque.Deques { push, take, steal }
+
+(* A digit in base 8 for each task, so that one taken twice shows. *)
+let count (x : u64) : u64
+= if x = 1 then 1 else if x = 2 then 8 else if x = 3 then 64 else if x = 0 then 0 else 512
+
+let thief (q : borrowed [atomic u64]) (own : borrowed [atomic u64]) : u64
+= if len q = 288 && len own = 288 then (let _ = steal q own in count (take own)) else 0
+
+let program (q : borrowed [atomic u64]) (own : borrowed [atomic u64]) : bool
+  requires len q = 288 && len own = 288
+= let _ = push q 1 in
+  match spawn (let [borrowed q, borrowed own] (n : u32) : u64 => thief q own) 0 with
+  | Err _ -> true
+  | Ok other ->
+    let _ = push q 2 in
+    let _ = push q 3 in
+    let mine = count (take q) in
+    let theirs = join other in
+    let a = count (take q) in
+    let b = count (take q) in
+    let c = count (take own) in
+    mine +| theirs +| a +| b +| c = 73
+
+let each_taken_once () : bool @anyorder
+= let words : mutable [u64; 288] = zeros in
+  let others : mutable [u64; 288] = zeros in
+  program (cast words.[..]) (cast others.[..])

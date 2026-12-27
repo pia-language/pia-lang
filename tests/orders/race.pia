@@ -1,0 +1,25 @@
+(* A thread writes a word of plain memory while another reads it, and nothing
+   says which is first. Only a trusted module can write this program: here it
+   makes two views of one word. *)
+@trusted
+
+import Pia.Sys.Thread.Threads { spawn, join }
+import Pia.Task.Queue.Queues { address }
+
+let put (at : u64) (x : u64) : unit
+= let word : mutable [u64] = unsafe view at 1 in word.[0] <- x
+
+let get (at : u64) : u64
+= let word : [u64] = unsafe view at 1 in word.[0]
+
+let program (at : u64) : bool
+= match spawn (let [at] (n : u32) : unit => put at 7) 0 with
+  | Err _ -> true
+  | Ok writer ->
+    let seen = get at in
+    join writer;
+    seen = 0 || seen = 7
+
+let reads_old_or_new () : bool @anyorder
+= let words : mutable [u64; 1] = zeros in
+  program (address (cast words.[..]))

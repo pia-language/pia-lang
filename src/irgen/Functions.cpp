@@ -466,6 +466,7 @@ void Gen::genFunction(const std::string &name) {
   case_ = nullptr;
   deref_ = nullptr;
   threadsafe_ = nullptr;
+  anyOrder_ = nullptr;
   blocking_ = nullptr;
   serial_ = nullptr;
   length_ = nullptr;
@@ -1055,6 +1056,18 @@ void Gen::genFunction(const std::string &name) {
     fn->setAttr("pia.serial", b_.getUnitAttr());
   if (threadsafe_)
     fn->setAttr("pia.threadsafe", b_.getUnitAttr());
+  // A module's state is a parameter too, which its caller does not write.
+  const sema::ModuleState *states = options_.moduleState;
+  auto isGiven = [&](const sema::Param &p) {
+    return !p.isStatic && !(states && states->states.contains(p.name));
+  };
+  if (anyOrder_ && (isSpec || isLemma || isExtern || !isBool(sig.result) ||
+                    llvm::any_of(sig.params, isGiven))) {
+    fail(*anyOrder_, "@anyorder is for a function that takes () and returns "
+                     "bool: 'piac --test' runs it in every order its threads "
+                     "could take, and it must be true in each");
+    return;
+  }
   if (isExtern && !threadsafe_ && !serial_ && !isSpec && !isLemma)
     fn->setAttr("pia.one_task", b_.getUnitAttr());
   if (length_ && !isExtern) {
@@ -2376,6 +2389,13 @@ bool Gen::genAttributes(const Node &attrs) {
     // tasks may overlap (docs/concurrency.md, section 3).
     if (a->text == "threadsafe" && a->kids.empty()) {
       threadsafe_ = a.get();
+      continue;
+    }
+    // `@anyorder`: `piac --test` runs the function in every order its
+    // threads could take (#81), so it is given nothing and says whether all
+    // went well.
+    if (a->text == "anyorder" && a->kids.empty()) {
+      anyOrder_ = a.get();
       continue;
     }
     // `@blocking` on a foreign declaration: a call may keep its thread, and

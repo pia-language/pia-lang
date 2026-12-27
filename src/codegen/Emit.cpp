@@ -1117,6 +1117,8 @@ std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
     for (llvm::GlobalValue &g : unit->global_values())
       if (!g.isDeclaration() && g.getName().starts_with("__pia$"))
         g.setLinkage(llvm::GlobalValue::InternalLinkage);
+  if (!options.optimiseUnit)
+    return unit;
   markEffects(*unit);
   keepBoundingAssumes(*unit);
   // Each module's TSO accesses are checked again after the unit's

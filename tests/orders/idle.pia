@@ -1,0 +1,38 @@
+(* Pia.Task.Idle and Pia.Task.Shared (#986): a worker that finds no task goes to
+   sleep while another thread queues one and looks for a worker to wake. The
+   worker takes the task, or is woken for it by one of the two. It never sleeps
+   on beside a task that nobody wakes it for. *)
+@trusted
+
+import Pia.Sys.Thread.Threads { spawn, join }
+import Pia.Task.Queue.Queues { address, held }
+import Pia.Task.Shared.Shareds { put, take, some }
+import Pia.Task.Idle.Idlers { rest, rouse }
+
+(* 2 if the worker took the task, and otherwise the worker it roused, which can
+   only be itself, or 0. *)
+let worker (q : borrowed [atomic u64]) (idle : borrowed [atomic u64]) : u64
+= if len q = 48 && len idle = 17 then
+    (if take q <> 0 then 2
+     else if rest idle 1 false && some q then rouse idle
+     else 0)
+  else 3
+
+let program (q : borrowed [atomic u64]) (idle : borrowed [atomic u64]) (at : u64{1..}) : bool
+  requires len q = 48 && len idle = 17
+= match spawn (let [borrowed q, borrowed idle] (n : u32) : u64 => worker q idle) 0 with
+  | Err _ -> true
+  | Ok other ->
+    assume held at;
+    put q at;
+    let mine = rouse idle in
+    let theirs = join other in
+    let there = take q <> 0 in
+    if theirs = 2 then there = false else there && mine +| theirs = 1
+
+let nobody_sleeps_through () : bool @anyorder
+= let words : mutable [u64; 48] = zeros in
+  let list : mutable [u64; 17] = zeros in
+  let link : mutable [u64; 1] = zeros in
+  let at = address (cast link.[..]) in
+  if at = 0 then true else program (cast words.[..]) (cast list.[..]) at

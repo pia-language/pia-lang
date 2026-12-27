@@ -1,0 +1,22 @@
+(* `piac --test` runs each `@anyorder` function in every order its threads
+   could take (#81), linked with the bitcode it is given. Any other build
+   leaves them out, and so proves nothing about them.
+// RUN: not piac --test --no-lint --target=%host %s 2>&1 | FileCheck %s
+// RUN: piac --verify %s 2>&1 | FileCheck %s --check-prefix=BUILD
+// RUN: not piac --test %S/Inputs/anyorder_errors.pia 2>&1 | FileCheck %S/Inputs/anyorder_errors.pia
+*)
+
+let half (x : u32) : u32 = x / 2
+
+(* CHECK: anyorder.pia:[[@LINE+4]]:1: 'halves' is true in every order (1)
+   BUILD-NOT: every order
+   BUILD: 2 proved, 0 failed
+*)
+let halves () : bool @anyorder = half 9 = 4
+
+(* CHECK: anyorder.pia:[[@LINE+2]]:1: 'rounds_up' failed: it is false
+*)
+let rounds_up () : bool @anyorder = half 9 = 5
+
+(* The program's own `main` is not what is run. *)
+let main () : i32 = 0

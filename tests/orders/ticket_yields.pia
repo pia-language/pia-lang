@@ -1,0 +1,50 @@
+(* The ticket lock of ticket.pia, whose loop also lets another thread run once
+   in so many turns. That is no step of the search, so it finds the same six
+   orders. *)
+@trusted
+
+import Pia.Sys.Thread.Threads { spawn, join }
+
+(* Lets the system run another thread, which is no step of the search. *)
+let give_way () : i32 @threadsafe
+  ensures true
+= extern "sched_yield"
+
+let enter (lock : borrowed [atomic u32]) : u32
+  requires len lock = 3
+= let mine = @wrap (atomic_add relaxed lock.[0] 1) in
+  let left : mutable u64 = max u64 in
+  while atomic_load acquire lock.[1] <> mine && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    if left % 64 = 0 then (let _ = give_way in ())
+  done;
+  mine
+
+let leave (lock : borrowed [atomic u32]) (mine : u32) : unit
+  requires len lock = 3
+= atomic_store release lock.[1] (mine +| 1)
+
+let count_one (lock : borrowed [atomic u32]) : unit
+= if len lock = 3 then
+    (let mine = enter lock in
+     atomic_store relaxed lock.[2] (atomic_load relaxed lock.[2] +| 1);
+     leave lock mine)
+
+let program (lock : borrowed [atomic u32]) : bool
+  requires len lock = 3
+= match spawn (let [borrowed lock] (n : u32) : unit => count_one lock) 0 with
+  | Err _ -> true
+  | Ok a ->
+    match spawn (let [borrowed lock] (n : u32) : unit => count_one lock) 0 with
+    | Err _ -> (join a; true)
+    | Ok b ->
+      count_one lock;
+      join a;
+      join b;
+      atomic_load relaxed lock.[2] = 3
+
+let no_count_lost () : bool @anyorder
+= let words : mutable [u32; 3] = zeros in
+  program (cast words.[..])

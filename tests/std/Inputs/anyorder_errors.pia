@@ -1,0 +1,9 @@
+(* What `@anyorder` may not mark. Run by ../anyorder.pia. *)
+
+(* CHECK: anyorder_errors.pia:[[@LINE+2]]:32: error: @anyorder is for a function that takes () and returns bool
+*)
+let given (x : u8) : bool      @anyorder = x > 0
+
+(* CHECK: anyorder_errors.pia:[[@LINE+2]]:23: error: @anyorder is for a function that takes () and returns bool
+*)
+let number () : u32   @anyorder = 4

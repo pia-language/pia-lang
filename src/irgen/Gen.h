@@ -3937,6 +3937,7 @@ private:
   // `@deref` on the item being generated, or null.
   const Node *deref_ = nullptr;
   const Node *threadsafe_ = nullptr; // `@threadsafe` on it, or null
+  const Node *anyOrder_ = nullptr;   // `@anyorder` on it, or null
   const Node *blocking_ = nullptr;   // `@blocking` on it, or null
   const Node *serial_ = nullptr;     // `@serial` on it, or null
   // `@length(n)` on a foreign declaration: the C function returns a

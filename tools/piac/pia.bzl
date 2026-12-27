@@ -607,3 +607,76 @@ def pia_test(name, src, deps = [], srcs = [], run_proved = False, cases = None, 
         srcs = [":" + name + "_harness"] + srcs,
         **kwargs
     )
+
+def _pia_anyorder_test_impl(ctx):
+    src = ctx.file.src
+    own = ctx.actions.declare_file(ctx.label.name + ".bc")
+    imported = [dep[PiaInfo].interfaces for dep in ctx.attr.deps]
+    deeper = _dep_interfaces(ctx, imported)
+    args = ["--test", "--anyorder=" + own.path] + _target_args(ctx)
+    args += ["--iface-path=" + d.path for d in imported]
+    args += ["--iface-dep-path=" + d.path for d in deeper]
+    args += ["--jobs=%d" % PIAC_JOBS, src.path]
+    ctx.actions.run(
+        executable = ctx.executable._piac,
+        arguments = args,
+        inputs = [src] + imported + deeper,
+        outputs = [own],
+        mnemonic = "PiaAnyOrder",
+        resource_set = _piac_resources,
+        progress_message = "Proving %s and compiling its @anyorder functions" % src.short_path,
+    )
+    bitcode = depset([own], transitive = [dep[PiaInfo].bitcode for dep in ctx.attr.deps])
+    script = ctx.actions.declare_file(ctx.label.name + ".sh")
+    lines = [
+        "#!/bin/sh",
+        "out=$('%s' --every-order --max-orders=%d%s 2>&1)" % (
+            ctx.executable._piac.short_path,
+            ctx.attr.max_orders,
+            "".join([" '%s'" % f.short_path for f in bitcode.to_list()]),
+        ),
+        "status=$?",
+        "echo \"$out\"",
+    ]
+    if ctx.attr.fails:
+        lines += [
+            "[ $status -ne 0 ] || { echo 'expected an order that fails'; exit 1; }",
+            "echo \"$out\" | grep -qF -- '%s'" % ctx.attr.fails.replace("'", "'\\''"),
+        ]
+    else:
+        lines.append("exit $status")
+    ctx.actions.write(script, "\n".join(lines) + "\n", is_executable = True)
+    return [DefaultInfo(
+        executable = script,
+        runfiles = ctx.runfiles(
+            files = [ctx.executable._piac],
+            transitive_files = bitcode,
+        ).merge(ctx.attr._piac[DefaultInfo].default_runfiles),
+    )]
+
+pia_anyorder_test = rule(
+    implementation = _pia_anyorder_test_impl,
+    test = True,
+    doc = """Runs the `@anyorder` functions of the Pia file `src` in every order (#81).
+
+piac proves `src` and the modules `deps`, then `piac --every-order` runs each
+marked function once for each way its threads' atomic reads and writes can
+meet under the memory model. The test passes if each is true in all of them
+and no two threads race. A file that is meant to go wrong names in `fails`
+words that the report must hold. `max_orders` bounds the search of each
+function, and the test fails when it is reached.
+""",
+    attrs = {
+        "src": attr.label(allow_single_file = [".pia", ".pia.md"], mandatory = True),
+        "deps": attr.label_list(providers = [PiaInfo]),
+        "fails": attr.string(),
+        "max_orders": attr.int(default = 1000000),
+        "_linux": attr.label(default = "@platforms//os:linux"),
+        "_x86_64": attr.label(default = "@platforms//cpu:x86_64"),
+        "_piac": attr.label(
+            default = "//tools/piac",
+            executable = True,
+            cfg = "exec",
+        ),
+    },
+)

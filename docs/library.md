@@ -673,7 +673,7 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Sys.Fs`](../lib/Pia/Sys/Fs.pia) | Files and folders over `Pia.Sys.Posix`, written once for both targets: a `@linear` `file` that must be closed exactly once, `open_read`, `create`, `read_some`, `write_all` and `close`; a folder's entries by name, `open_folder`, `next_entry` and `close_folder`; and `make_folder`, `remove_folder`, `remove` and `rename`. Each fails with a decoded `errno` |
 | [`Pia.Sys.Parts`](../lib/Pia/Sys/Parts.pia) | One file that several threads or tasks write at once, each its own bytes: `whole` makes a `file` into a `@linear` `part`, which `split` and `join` cut and mend, `places` lends a part's bytes for a `spread` to slice, and `write_at` and `read_at` say where they go. Two writes are proved to be of different bytes ([below](#one-file-several-writers)) |
 | [`Pia.Sys.Process`](../lib/Pia/Sys/Process.pia) | Other programs: `start program args env` gives a `@linear` `process`, which must be waited for exactly once, `start_to` sends its output and errors to files, and `wait` says whether it `Exited` with a status or was `Killed` by a signal. There is no shell, and the environment is the one given, such as `main`'s own |
-| [`Pia.Sys.Thread`](../lib/Pia/Sys/Thread.pia) | Threads of the operating system, for writing schedulers on: `spawn g n` starts one that runs `g n` and gives a `@linear` handle, `join` waits for it and is what it returned, and `cores` is how many can run at once. What the body captures and what it returns are `Sendable`, and what it borrows stays lent until the `join`. The body may use no module state but what is [`@per_thread`](tour.md#module-state), so it takes no memory from the default heaps yet. At most 1,022 threads run beside the first. Programs use `spread` or `Pia.Task` |
+| [`Pia.Sys.Thread`](../lib/Pia/Sys/Thread.pia) | Threads of the operating system, for writing schedulers on: `spawn g n` starts one that runs `g n` and gives a `@linear` handle, `join` waits for it and is what it returned, and `cores` is how many can run at once. What the body captures and what it returns are `Sendable`, and what it borrows stays lent until the `join`. The body may use no module state but what is [`@per_thread`](tour.md#module-state), so it takes no memory from the default heaps yet. At most 1,022 threads run beside the first. Programs use `spread` or `Pia.Task`. [Every order](#every-order) of a small program's threads can be checked |
 | [`Pia.Sys.Bell`](../lib/Pia/Sys/Bell.pia) | A thread sleeps until another wakes it, over a pipe: `ring` counts, so one that comes before the `hear` is not lost. Schedulers wake their workers with it |
 | [`Pia.Sys.Pages`](../lib/Pia/Sys/Pages.pia) | Memory from the system with no `unsafe`: `map s n`, n bytes of zeroed pages (or none) borrowed from the address space `s` and committed as they are touched, `release b`, which lets the system drop whole pages and stop charging them to the process (`MADV_DONTNEED` on Linux, `MADV_FREE_REUSABLE` on macOS, where `MADV_DONTNEED` frees nothing), and `reuse b`, which charges them again before they are used; mmap and madvise are contracted externs ([ADR 0100](adr/0100-freeing-allocators.md), amended) |
 | [`Pia.Sys.Net`](../lib/Pia/Sys/Net.pia) | Sockets that never block ([#79](https://github.com/pia-language/pia-lang/issues/79)), on Linux and macOS: `address` over `V4` and `V6` hosts, `listen_at`, `accept_one`, `start_connect`, `pair`, `receive`, `send_some`, `finish` and `close`. Programs use `Pia.Io`, which waits for them |
@@ -1464,3 +1464,92 @@ let smallest (xs : [u32]) (cuts : out mutable [usize]) (parts : out mutable [lea
 ```
 
 `fork` writes the cut points, one more than the parts, and `reduce` fills `parts` before it joins them. A `combine` that breaks a law is refused where it is defined, naming the law: keeping the right-hand side, `combine a b = b`, is associative but has no right identity, so `the law 'right_id' of Pia.Exec.Monoid<last> holds` fails, and such a reduction stays a sequential loop. Senders and receivers are the same protocol as C++'s `std::execution`: `connect` a sender to a receiver, then `start_op` the operation, which calls exactly one of the receiver's `set_value`, `set_error` and `set_stopped`, or `run` a sender for its `result`.
+
+### Every order of the threads { #every-order }
+
+The solver proves what each function does whatever the other threads write. That a lock lets one thread in at a time is a claim about all of them together, and a test on real threads sees only the few orders that the machine happens to take. So write that claim as a function that takes `()` and returns a `bool`, and mark it `@anyorder`. `piac --test` runs it once for each way its threads' atomic reads and writes can meet under the memory model, [RC11](theories.md#the-memory-model-rc11). The claim holds if the function is true every time.
+
+This one checks a ticket lock. The file is `@trusted` only because the function makes atomic cells out of plain words:
+
+<!-- example: ticket.pia -->
+<!-- source: tests/orders/ticket.pia -->
+<!-- untested: //tests/orders:ticket_test proves and runs it -->
+```ocaml
+(* A ticket lock: each thread takes the next ticket and waits until it is its
+   turn. Three threads each add one to a count that the lock guards, and none
+   of the additions is lost. *)
+@trusted
+
+import Pia.Sys.Thread.Threads { spawn, join }
+
+let enter (lock : borrowed [atomic u32]) : u32
+  requires len lock = 3
+= let mine = @wrap (atomic_add relaxed lock.[0] 1) in
+  let left : mutable u64 = max u64 in
+  while atomic_load acquire lock.[1] <> mine && left > 0
+    decreases left
+  do
+    left <- left - 1
+  done;
+  mine
+
+let leave (lock : borrowed [atomic u32]) (mine : u32) : unit
+  requires len lock = 3
+= atomic_store release lock.[1] (mine +| 1)
+
+let count_one (lock : borrowed [atomic u32]) : unit
+= if len lock = 3 then
+    (let mine = enter lock in
+     atomic_store relaxed lock.[2] (atomic_load relaxed lock.[2] +| 1);
+     leave lock mine)
+
+let program (lock : borrowed [atomic u32]) : bool
+  requires len lock = 3
+= match spawn (let [borrowed lock] (n : u32) : unit => count_one lock) 0 with
+  | Err _ -> true
+  | Ok a ->
+    match spawn (let [borrowed lock] (n : u32) : unit => count_one lock) 0 with
+    | Err _ -> (join a; true)
+    | Ok b ->
+      count_one lock;
+      join a;
+      join b;
+      atomic_load relaxed lock.[2] = 3
+
+let no_count_lost () : bool @anyorder
+= let words : mutable [u32; 3] = zeros in
+  program (cast words.[..])
+```
+
+In Bazel such a file is a test. The rule proves the file and what it imports, and then runs each `@anyorder` function in every order:
+
+```python
+load("//tools/piac:pia.bzl", "pia_anyorder_test")
+
+pia_anyorder_test(
+    name = "ticket_test",
+    src = "ticket.pia",
+    deps = ["//lib/Pia/Sys:thread"],
+)
+```
+
+Without Bazel, compile what the file imports with `piac --emit=bc`, and give each of those to `piac --test` as `--test-link=thread.bc`. Every other build leaves an `@anyorder` function out, so it can stand beside the code it checks.
+
+The test prints `'no_count_lost' is true in every order (6)`: three threads can take the lock in six orders. If `leave` stores `relaxed`, nothing orders one thread's addition before the next one's load, and the report is an order in which an addition is lost. It ends like this, where `a`, `b` and `c` are the three cells:
+
+```text
+  thread 2  tests/orders/ticket_relaxed.pia:11  reads 2 from b (acquire)
+  thread 2  tests/orders/ticket_relaxed.pia:25  reads 1 from c (relaxed), not the 2 of thread 1
+  thread 2  tests/orders/ticket_relaxed.pia:25  writes 2 to c (relaxed)
+  thread 2  tests/orders/ticket_relaxed.pia:20  writes 3 to b (relaxed)
+  thread 0  joins thread 2
+  thread 0  tests/orders/ticket_relaxed.pia:39  reads 2 from c (relaxed)
+```
+
+- **What it finds.** An order in which the function is false, two threads that use one word of plain memory with nothing to say which is first, and threads that wait for each other for good.
+- **What it runs.** The code that `piac` makes, before LLVM optimises it, so the library's code is checked with the program's. Threads come from `Pia.Sys.Thread`. A program that calls another foreign function, or runs a `spread`, is reported as not known. So is one whose started threads use [`@per_thread`](tour.md#module-state) state: a thread may go on with what one that ended left there, and that is not searched. The first thread may use its own.
+- **What a pass says.** The function is true, with this many threads and these inputs. It says nothing about more threads. A pass is a check of one function, not a proved contract, and no certificate lists it.
+- **Loops that wait.** A loop that reads again until another thread writes takes no turn that would change nothing, so a lock's loop does not make the search endless. The count `left` above, which only shows that the loop ends, does not matter, nor does calling `sched_yield` once in so many of them; a loop that counts its turns for another reason is run for each number of them. The search gives up after a million orders, or `--max-orders=<n>`, and a function that it did not finish does not pass.
+- **Relaxed loads.** Pia's memory model lets a `relaxed` load take effect after what its thread writes later, unless it is written `@ordered (atomic_load relaxed c)`. The search cannot run such an order. Where one could matter it names the load and the function does not pass; make the load `acquire` or `@ordered`.
+
+Keep these functions as small as the claim allows: the number of orders grows very fast with the threads and with the atomic steps that each takes. `fails = "..."` on the rule makes a test of a file that must go wrong, with words that the report holds.

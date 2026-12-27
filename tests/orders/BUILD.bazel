@@ -1,0 +1,119 @@
+load("//tools/piac:pia.bzl", "pia_anyorder_test")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+# docs/library.md shows this one, and its test compares the two.
+exports_files(["ticket.pia"])
+
+# Programs whose `@anyorder` functions are run in every order their threads allow
+# (#81).
+pia_anyorder_test(
+    name = "message_test",
+    src = "message.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sys:thread"],
+)
+
+pia_anyorder_test(
+    name = "message_relaxed_test",
+    src = "message_relaxed.pia",
+    fails = "'flag_after_message' failed: it is false",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sys:thread"],
+)
+
+pia_anyorder_test(
+    name = "ticket_test",
+    src = "ticket.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sys:thread"],
+)
+
+pia_anyorder_test(
+    name = "ticket_yields_test",
+    src = "ticket_yields.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sys:thread"],
+)
+
+pia_anyorder_test(
+    name = "ticket_relaxed_test",
+    src = "ticket_relaxed.pia",
+    fails = "'no_count_lost' failed: it is false",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sys:thread"],
+)
+
+pia_anyorder_test(
+    name = "race_test",
+    src = "race.pia",
+    fails = "a race: a read and a write",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Sys:thread",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+pia_anyorder_test(
+    name = "early_test",
+    src = "early.pia",
+    fails = "thread 1's load can come after what its thread writes later",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sys:thread"],
+)
+
+pia_anyorder_test(
+    name = "early_ordered_test",
+    src = "early_ordered.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sys:thread"],
+)
+
+[
+    pia_anyorder_test(
+        name = name + "_test",
+        src = name + ".pia",
+        target_compatible_with = PIA_TARGETS,
+        deps = [
+            "//lib/Pia/Sys:thread",
+            "//lib/Pia/Task:deque",
+        ],
+    )
+    for name in [
+        "deque",
+        "deque_steal",
+    ]
+]
+
+[
+    pia_anyorder_test(
+        name = name + "_test",
+        src = name + ".pia",
+        target_compatible_with = PIA_TARGETS,
+        deps = [
+            "//lib/Pia/Sys:thread",
+            "//lib/Pia/Task:idle",
+            "//lib/Pia/Task:queue",
+            "//lib/Pia/Task:shared",
+        ],
+    )
+    for name in [
+        "idle",
+        "shared",
+    ]
+]
+
+pia_anyorder_test(
+    name = "per_thread_test",
+    src = "per_thread.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sys:thread"],
+)
+
+pia_anyorder_test(
+    name = "per_thread_inside_test",
+    src = "per_thread_inside.pia",
+    fails = "'starts_at_five' is not known: a thread that it starts uses @per_thread state",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sys:thread"],
+)

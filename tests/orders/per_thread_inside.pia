@@ -1,0 +1,16 @@
+(* `@per_thread` state (ADR 0132) in a thread that the first one starts. It
+   may be what a thread that ended left there, which is not searched, so
+   whether this is true is not known. *)
+import Pia.Sys.Thread.Threads { spawn, join }
+
+let node = type { x : u8 }
+let node.count : mutable u64 @per_thread = 5
+
+let bump (n : u64) : u64 @threadsafe
+= node.count <- node.count +| n;
+  node.count
+
+let starts_at_five () : bool @anyorder
+= match spawn (let (n : u32) : u64 => bump 1) 0 with
+  | Err _ -> true
+  | Ok other -> join other = 6
