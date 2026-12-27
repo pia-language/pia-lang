@@ -1224,13 +1224,13 @@ let rebuild (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
         let ok : bool = (match rr with | Ok -> true | Err _ -> false) in
         if ok then
           (let ko, io = Pia.Mem.SparseHash.drop_rest<k, u32> w u c ot in
+           parts_close w u c tn;
            Pia.Mem.Nodes.swap_table g tn.kl.i tn.kl.owner tn.vl.i tn.vl.owner ko io;
            m <- { g = g; walloc = w; ualloc = u; calloc = c; t = tn; buckets = nb; len = ln; abs = old m.abs };
            Pia.Mem.SparseHash.same_pairs_open m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot);
            assert (forall (z : k) (w2 : u32). Pia.Mem.SparseHash.pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot z w2 ==> (Pia.Mem.Nodes.used m.g w2 && same (Pia.Mem.Nodes.key m.g w2) z));
            linked_close m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g;
            shaped_close m.t m.g m.buckets m.len;
-           parts_close m.walloc m.ualloc m.calloc m.t;
            agree_parts (old m);
            Pia.Mem.SparseHash.has_same (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) m.t.kl.slot m.t.bl.slot m.t.il.slot m.abs;
            vals_same (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) (old m.g) m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g m.abs;
@@ -1238,12 +1238,12 @@ let rebuild (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r)
            Ok ())
         else
           (let kn, iN = Pia.Mem.SparseHash.drop_rest<k, u32> w u c tn in
+           parts_close w u c ot;
            Pia.Mem.Nodes.return_table g kn iN;
            m <- { g = g; walloc = w; ualloc = u; calloc = c; t = ot; buckets = ob; len = ln; abs = old m.abs };
            assert (forall (z : k) (w2 : u32). Pia.Mem.SparseHash.pairs m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot z w2 ==> (Pia.Mem.Nodes.used m.g w2 && same (Pia.Mem.Nodes.key m.g w2) z));
            linked_close m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g;
            shaped_close m.t m.g m.buckets m.len;
-           parts_close m.walloc m.ualloc m.calloc m.t;
            agree_parts (old m);
            Pia.Mem.SparseHash.has_same (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) m.t.kl.slot m.t.bl.slot m.t.il.slot m.abs;
            vals_same (old m.t.kl.slot) (old m.t.vl.slot) (old m.t.bl.slot) (old m.t.il.slot) (old m.g) m.t.kl.slot m.t.vl.slot m.t.bl.slot m.t.il.slot m.g m.abs;
@@ -1313,6 +1313,8 @@ let room (k : type where Pia.Core.Hash.Hash k && Pia.Mem.Release.Release k r) (v
      assert (m.len = old m.len);
      vac_fit (Pia.Mem.SparseHash.hc x) m.len (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x);
      rm_ok (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd 560 (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 37) 0 (64 * len (old m.t.bl.slot))))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Mem.SparseHash.hc x)) (Pia.Math.Cost.sadd 4 m.len)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Math.Cost.sadd 4 (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x))) (Pia.Math.Cost.sadd 3 (Pia.Mem.SparseHash.hc x)))) 1) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot))))) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 7 (Pia.Mem.SparseHash.groups_of (Pia.Mem.SparseHash.doubled (old m.buckets)))) (Pia.Math.Cost.sadd (64 * len (old m.t.bl.slot)) (Pia.Mem.SparseHash.heft (old m.t.kl.slot) (old m.t.bl.slot) (old m.t.il.slot) 0 (old m.len + 62) 0 (64 * len (old m.t.bl.slot)))))) (Pia.Math.Cost.sadd (Pia.Mem.SparseHash.hc x) m.len) (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old m.len + 1) (Pia.Mem.SparseHash.cw (old m.t.kl.slot) x)) (Pia.Mem.SparseHash.hc x));
+     assert (Pia.Mem.SparseHash.keyed m.t.kl.slot m.t.bl.slot m.t.il.slot x = false);
+     assert ((m.len + 1) * 4 <= m.buckets * 3);
      let q = vacancy m x in
      Ok q)
 
