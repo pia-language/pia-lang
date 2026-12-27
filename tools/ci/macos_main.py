@@ -26,6 +26,10 @@ regression` job does that too, but GitHub skips it when a job it waits for
 lost its machine, even under always() (#2158). A release's run
 (dispatched with `release` set) gets the same re-runs, and while one is going
 no work starts for main, so that the two do not compete for machines.
+
+The nightly run's arm64 benchmark gets re-runs too, whatever main's run is
+doing: one job at a time, with the jobs that wait for it, so that a Linux job
+that failed the same night is not run again.
 """
 
 import json
@@ -42,6 +46,8 @@ LOST = "not acquired by Runner"
 # The macOS jobs whose failure is a regression on main, as ci.yml names them.
 MACOS_JOB = re.compile(r"^(prove|bazel test|package|add the library) \(macOS")
 REGRESSION_TITLE = "macOS tests fail on main"
+# The nightly run's macOS jobs, as ci.yml names them.
+NIGHTLY_JOB = re.compile(r"^(build piac for the benchmark|proof benchmark) \(macOS")
 
 
 def gh(*args):
@@ -63,11 +69,26 @@ def verdict(jobs, annotations):
     for job in jobs:
         if job["conclusion"] in ("success", "skipped", "neutral"):
             continue
-        if job["conclusion"] == "cancelled" and any(LOST in m for m in annotations(job)):
+        if lost_machine(job, annotations):
             lost = True
         else:
             return "failed"
     return "lost" if lost else "passed"
+
+
+def lost_machine(job, annotations):
+    return job["conclusion"] == "cancelled" and any(LOST in m for m in annotations(job))
+
+
+def nightly_job(runs, jobs_of, annotations):
+    """The macOS job to re-run in the newest nightly run, which is the only one
+    the ratchet still wants, or None. `runs` are ci.yml's scheduled ones,
+    newest first."""
+    last = runs[0] if runs else None
+    if not last or last["status"] != "completed" or last["run_attempt"] >= MAX_ATTEMPTS:
+        return None
+    return next((job for job in jobs_of(last)
+                 if NIGHTLY_JOB.match(job["name"]) and lost_machine(job, annotations)), None)
 
 
 def failed_macos(jobs):
@@ -86,15 +107,23 @@ def to_file(runs, failed, named):
     return last
 
 
+def release_going(runs):
+    """The release run that has not finished, or None."""
+    return next((r for r in runs if is_release(r) and r["status"] != "completed"), None)
+
+
+def is_release(run):
+    return run["display_title"].startswith(RELEASE_TITLE) or run["head_branch"].startswith("release/")
+
+
 def decide(runs, head, judge):
     """(action, run id, why) from ci.yml's dispatched runs, newest first,
     and main's newest commit. `judge` gives a completed run's verdict."""
     def retriable(run):
         return judge(run) == "lost" and run["run_attempt"] < MAX_ATTEMPTS
 
-    releases = [r for r in runs if r["display_title"].startswith(RELEASE_TITLE)
-                or r["head_branch"].startswith("release/")]
-    going = next((r for r in releases if r["status"] != "completed"), None)
+    releases = [r for r in runs if is_release(r)]
+    going = release_going(runs)
     if going:
         return ("wait", None, f"release run {going['id']} is going")
     # Only the newest: an older try at a release has been given up on.
@@ -157,8 +186,15 @@ def main():
     if failed:
         print(f"file: run {failed['id']} failed {', '.join(failed_macos(jobs_of(failed)))}, "
               "and no issue names it")
+    nights = gh(f"{repo}/actions/workflows/ci.yml/runs?event=schedule&branch=main&per_page=1")["workflow_runs"]
+    night = None if release_going(runs) else nightly_job(nights, jobs_of, annotations)
+    if night:
+        print(f"rerun: '{night['name']}' of the nightly run {nights[0]['id']} found no machine "
+              f"(attempt {nights[0]['run_attempt']})")
     if dry:
         return
+    if night:
+        gh("-X", "POST", f"{repo}/actions/jobs/{night['id']}/rerun")
     if failed:
         url = f"https://github.com/{repo.removeprefix('repos/')}/actions/runs/{failed['id']}"
         subprocess.run(["sh", os.path.join(os.path.dirname(os.path.abspath(__file__)), "file_macos_regression.sh"),
