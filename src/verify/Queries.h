@@ -336,7 +336,8 @@ Query buildQuery(
     bool allAxioms = false, bool vacuity = false, bool presburgerStage = false,
     const std::function<bool(const std::string &)> &known = nullptr,
     bool trackPremises = false, bool guards = false, bool paramDefs = false,
-    bool showBodies = true, CoreTerms *coreFile = nullptr, size_t outcome = 0);
+    bool showBodies = true, CoreTerms *coreFile = nullptr, size_t outcome = 0,
+    bool dropUnrelated = false);
 
 // The consistency check's query for a trusted theory: its axioms and those
 // they bring, encoded as a goal's axioms are.

@@ -1,5 +1,7 @@
 // Encoder's methods for assumptions, goals and value ranges.
 #include "verify/Encoder.h"
+#include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/StringMap.h"
 
 namespace pia::verify {
 
@@ -456,8 +458,10 @@ void Encoder::goal(ObligationKind kind, Operation *op, std::string claim,
     return;
   }
   if (index != target_) {
-    if (!probe)
+    if (!probe) {
+      llvm::SaveAndRestore<Operation *> from(origin_, op);
       labelPremise(assume(assumeAs_ ? assumeAs_ : term), cat("goal ", index));
+    }
     return;
   }
   ownNames_ = nextName_;
@@ -516,7 +520,104 @@ void Encoder::goal(ObligationKind kind, Operation *op, std::string claim,
   }
   goalAssert_ = create<mlir::smt::AssertOp>(negated);
   done_ = true;
+  findUnrelated(op);
   dropUnusedDefinitions();
+}
+
+// The assertions that speak only of default heaps the goal does not reach
+// (#2112). A function that boxes values of n types takes n heaps as hidden
+// buffers, and each of its goals would carry every heap's state. Statics
+// the goal reads, and those read by what writes them or computes a value
+// it reads, are reached; an op whose operands reach only other statics,
+// that is not around the goal and computes nothing it reads, says nothing
+// the goal needs. Leaving its assertions out only weakens the hypotheses.
+void Encoder::findUnrelated(Operation *goalOp) {
+  if (vacuity_ || !goalOp)
+    return;
+  // A default heap is passed as one buffer per field, each named
+  // `<static>$<field>`: its fields are one static here.
+  mlir::Block &entry = fn_.getBody().front();
+  llvm::DenseMap<Value, unsigned> staticOf;
+  llvm::StringMap<unsigned> keys;
+  for (unsigned i = 0; i < entry.getNumArguments(); ++i)
+    if (fn_.getArgAttr(i, "pia.static")) {
+      auto key = fn_.getArgAttrOfType<mlir::StringAttr>(i, "pia.per_thread");
+      llvm::StringRef k = key ? key.getValue().split('$').first : "";
+      staticOf[entry.getArgument(i)] =
+          keys.try_emplace(k, keys.size()).first->second;
+    }
+  if (keys.size() < 2)
+    return;
+  // The values an op reads, through its operands' definitions and the ops
+  // nested in it, and the statics among them. An op around the goal is
+  // read only for its own operands: its body is what the goal is in.
+  struct Cone {
+    llvm::DenseSet<Value> values;
+    llvm::SmallSet<unsigned, 4> statics;
+  };
+  llvm::DenseMap<Operation *, Cone> cones;
+  auto coneOf = [&](Operation *root) -> const Cone & {
+    if (auto at = cones.find(root); at != cones.end())
+      return at->second;
+    bool around = root->isAncestor(goalOp) && root != goalOp;
+    Cone c;
+    llvm::SmallPtrSet<Operation *, 32> seen;
+    llvm::SmallVector<Value> work(root->getOperands());
+    auto nested = [&](Operation *o) {
+      o->walk([&](Operation *in) {
+        if (in != o)
+          work.append(in->getOperands().begin(), in->getOperands().end());
+      });
+    };
+    if (!around)
+      nested(root);
+    while (!work.empty()) {
+      Value v = work.pop_back_val();
+      if (!c.values.insert(v).second)
+        continue;
+      if (auto s = staticOf.find(v); s != staticOf.end())
+        c.statics.insert(s->second);
+      else if (Operation *d = v.getDefiningOp();
+               d && !root->isAncestor(d) && seen.insert(d).second) {
+        work.append(d->getOperands().begin(), d->getOperands().end());
+        nested(d);
+      }
+    }
+    return cones[root] = std::move(c);
+  };
+  llvm::SmallSet<unsigned, 8> reached;
+  llvm::DenseSet<Value> read;
+  auto take = [&](Operation *o) {
+    const Cone &c = coneOf(o);
+    reached.insert(c.statics.begin(), c.statics.end());
+    read.insert(c.values.begin(), c.values.end());
+  };
+  take(goalOp);
+  llvm::SetVector<Operation *> open;
+  for (auto &[a, o] : origins_)
+    open.insert(o);
+  llvm::DenseSet<Operation *> kept;
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (Operation *o : open) {
+      if (kept.contains(o))
+        continue;
+      const Cone &c = coneOf(o);
+      bool keep = c.statics.empty() || o->isAncestor(goalOp) ||
+                  llvm::any_of(c.statics,
+                               [&](unsigned s) { return reached.count(s); }) ||
+                  llvm::any_of(o->getResults(),
+                               [&](Value r) { return read.contains(r); });
+      if (!keep)
+        continue;
+      kept.insert(o);
+      take(o);
+      grew = true;
+    }
+  }
+  for (auto &[a, o] : origins_)
+    if (!kept.contains(o))
+      unrelated_.push_back(a);
 }
 
 // Whether an assertion other than `except` reads `v`.
