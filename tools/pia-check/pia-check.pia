@@ -569,7 +569,7 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
   let ops = len c.oname in
   if values > 0x4000_0000 || names > 0xffff_ffff || ops > 0xffff_ffff || size_of u32 <> 4 then Err
   else (
-    match G.map s (values + 1) with
+    match G.map s (2 * values + 1) with
     | Err _ -> Err
     | Ok m1 ->
       match G.map s (4 * (values + names + 2 * ops) + 1) with
@@ -578,11 +578,12 @@ let tell_goals (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
         let a = 4 * values in
         let e = a + 4 * names in
         let size : mutable [u8] = m1.[0 .. values] in
+        let long : mutable [u8] = m1.[values .. 2 * values] in
         let by : mutable [u32] = cast m2.[0 .. a] in
         let own : mutable [u32] = cast m2.[a .. e] in
         let one : mutable [u32] = cast m2.[e .. e + 4 * ops] in
         let two : mutable [u32] = cast m2.[e + 4 * ops .. e + 8 * ops] in
-        let some, left = J.count c k l size by own one two in
+        let some, left = J.count c k l size long by own one two in
         put_number o some;
         say_met o;
         put_number o left;

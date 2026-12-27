@@ -1,0 +1,19 @@
+(* --verify-only=<name> of an exported function that reaches module state
+   selects its body, not only the wrapper that binds the state (#2064).
+// RUN: not piac --verify --no-lint --verify-only=bump %s | FileCheck %s
+*)
+module VerifyOnlyState : T
+
+interface T = sig
+  let bump : (x : u32) -> u32
+    ensures result = 7
+end
+
+let count : mutable u32 = 0
+
+let bump (x : u32) : u32 = count <- 1; 8
+
+(*
+// CHECK: failed: the postcondition holds
+// CHECK: 1 failed, 0 skipped
+*)

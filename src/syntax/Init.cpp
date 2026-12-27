@@ -74,14 +74,6 @@ bool stateItem(const Node &item) {
   return ret.kids[0]->kids[0]->text.find("mutable") != std::string::npos;
 }
 
-// An initial value known when the program is compiled: an integer, a
-// negated one, or a bool (sema's `literal`).
-bool literalValue(const Node &n) {
-  if (n.kind == N::BoolLit || n.kind == N::IntLit)
-    return true;
-  return n.kind == N::Neg && n.kids.size() == 1 && literalValue(*n.kids[0]);
-}
-
 // The names code mentions: plain names, and `x.f` for a field of a plain
 // name, which is how a static (`node.count`) or an imported function
 // (`M.f`, before resolving) is written.
@@ -110,6 +102,33 @@ std::string typeText(const Node &t) {
 }
 
 } // namespace
+
+bool constantState(const Node &n) {
+  auto constructor = [](const Node &c) {
+    return c.kind == N::Name && c.flags.empty() && !c.text.empty() &&
+           c.text[0] >= 'A' && c.text[0] <= 'Z';
+  };
+  switch (n.kind) {
+  case N::BoolLit:
+  case N::IntLit:
+    return true;
+  case N::Neg:
+    return n.kids.size() == 1 && n.kids[0]->kind == N::IntLit;
+  case N::Name:
+    return constructor(n);
+  case N::RecordLit:
+    for (const NodePtr &k : n.kids)
+      if (k->kind != N::FieldInit || k->kids.empty() ||
+          !constantState(*k->kids[0]))
+        return false;
+    return true;
+  case N::Apply:
+    return n.kids.size() == 2 && constructor(*n.kids[0]) &&
+           constantState(*n.kids[1]);
+  default:
+    return false;
+  }
+}
 
 std::vector<InitEntry> initEntries(const Node &header) {
   std::vector<InitEntry> out;
@@ -291,7 +310,7 @@ ModuleInit moduleInit(const Node &resolved,
       states.insert(k->text);
       // Each thread's own `@per_thread` state starts as a constant, which
       // sema checks: no init computes it.
-      if (!literalValue(*k->kids[3]) &&
+      if (!constantState(*k->kids[3]) &&
           !findAttr(attrsOfItem(*k), "per_thread")) {
         dynamicValue[k->text] = k->kids[3].get();
         out.dynamic.push_back(k->text);

@@ -88,7 +88,7 @@ def _target_args(ctx):
 
 def _heap_args(ctx):
     """`--heap-bytes` when the build sets //tools/piac:heap_bytes (#1375):
-    the address space each default heap reserves, in place of the target
+    the address space the default heaps reserve, in place of the target
     model's `heap_bytes`. It applies to every module of the build, the
     library's heap included, so a whole program agrees on it."""
     n = ctx.attr._heap_bytes[BuildSettingInfo].value
@@ -357,7 +357,7 @@ object and bitcode carry DWARF for gdb and lldb (docs/codegen.md, "Debug
 info").
 
 `bazel build --//tools/piac:heap_bytes=<n>` sets how much address space
-each type's default heap reserves (`piac --heap-bytes`, #1375) for every
+the default heaps reserve (`piac --heap-bytes`, #1375) for every
 module of the build; 0, the default, keeps the target model's.
 
 `embeds` declares binary files available to `@embed(file = "...")` (ADR 0070).

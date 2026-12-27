@@ -80,6 +80,8 @@ $ piac --emit=interface -o . lib/Pia/Mem/Pool.pia
 $ piac --emit=interface -o . lib/Pia/Mem/Slab.pia
 $ piac --emit=interface -o . lib/Pia/Sys/Gen/arm64_macos.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Pages.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Spans.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Tiers.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Heap.pia
 $ piac --emit=interface -o . lib/Pia/Math/Cost.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Mem/Rows.pia

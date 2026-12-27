@@ -26,6 +26,7 @@
 #include "mlir/Target/SMTLIB/ExportSMTLIB.h"
 #include "pia-solve/Signature.h"
 #include "sema/Sema.h"
+#include "sema/State.h"
 #include "support/Cat.h"
 #include "transforms/ScalarizeRecords.h"
 #include "verify/Checks.h"
@@ -600,12 +601,13 @@ template <typename T> std::string textOf(T what) {
 // the encoder made it, before any is folded or exported; `markedOnly` leaves
 // out those with no mark, and those it has read. `loops` gets what each loop
 // before the goal does.
-core::Asked
-coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
-          const llvm::DenseMap<Operation *, uint32_t> &indexOf,
-          llvm::SmallVectorImpl<std::pair<Operation *, core::Loop>> *loops,
-          bool markedOnly = false,
-          llvm::SmallVectorImpl<std::pair<Value, uint32_t>> *values = nullptr) {
+core::Asked coreTerms(
+    core::Terms &terms, mlir::Block &block, const Encoder &enc,
+    const llvm::DenseMap<Operation *, uint32_t> &indexOf,
+    llvm::SmallVectorImpl<std::pair<Operation *, core::Loop>> *loops,
+    bool markedOnly = false,
+    llvm::SmallVectorImpl<std::pair<Value, uint32_t>> *values = nullptr,
+    llvm::SmallVectorImpl<std::pair<Value, uint32_t>> *lengths = nullptr) {
   llvm::DenseMap<Value, uint32_t> made;
   // A bound variable is named by how many are bound around it, so a
   // quantifier is one term wherever it stands.
@@ -687,10 +689,12 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
         break;
     }
   }
-  if (values)
-    for (const auto &[v, said] : enc.env())
-      if (auto it = made.find(said); it != made.end())
-        values->emplace_back(v, it->second);
+  for (const auto &[to, of] :
+       {std::pair(values, &enc.env()), std::pair(lengths, &enc.lengths())})
+    if (to)
+      for (const auto &[v, said] : *of)
+        if (auto it = made.find(said); it != made.end())
+          to->emplace_back(v, it->second);
   for (Value v : enc.made())
     if (v && v.getDefiningOp<mlir::smt::DeclareFunOp>())
       out.facts = terms.fact({out.facts, term(v), 0, "new"}) + 1;
@@ -860,16 +864,18 @@ Query buildQuery(mlir::ModuleOp module, const ModuleScan &scan,
   if (coreFile && enc.goalAssertion()) {
     auto indexOf = coreIndex(fn);
     llvm::SmallVector<std::pair<Operation *, core::Loop>> loops;
-    llvm::SmallVector<std::pair<Value, uint32_t>> values;
+    llvm::SmallVector<std::pair<Value, uint32_t>> values, lengths;
     std::lock_guard<std::mutex> lock(coreFile->mutex);
     coreFile->goals[{outcome, allAxioms}] =
         coreTerms(coreFile->functions[fn], *block, enc, indexOf, &loops,
-                  /*markedOnly=*/false, &values);
-    for (const auto &[v, said] : values) {
-      auto [at, fresh] = coreFile->values.try_emplace(v, outcome, said);
-      if (!fresh && outcome < at->second.first)
-        at->second = {outcome, said};
-    }
+                  /*markedOnly=*/false, &values, &lengths);
+    for (const auto &[from, to] : {std::pair(&values, &coreFile->values),
+                                   std::pair(&lengths, &coreFile->lengths)})
+      for (const auto &[v, said] : *from) {
+        auto [at, fresh] = to->try_emplace(v, outcome, said);
+        if (!fresh && outcome < at->second.first)
+          at->second = {outcome, said};
+      }
     for (const auto &[loop, said] : loops) {
       auto [at, fresh] = coreFile->loops.try_emplace(loop, outcome, said);
       if (!fresh && outcome < at->second.first)
@@ -1083,6 +1089,11 @@ bool selects(const std::string &spec, const std::string &where,
   // type parameters' sorts, so its name selects that proof (#1216).
   llvm::StringRef name(function);
   name.consume_front("definition of ");
+  // An exported function that reaches module state is two: its body, and
+  // the wrapper under its name that binds the state (sema/State.h). Its
+  // name selects both; the wrapper's goals alone would prove from the
+  // body's contract, unproved.
+  name.consume_front(sema::kStatefulPrefix);
   // An overload's symbol is its name and parameter types, as `sqrt(f32)`;
   // its plain name selects every overload, and the symbol only that one.
   return name == s || name.starts_with(cat(spec, "("));
@@ -1878,10 +1889,11 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     auto number = [&](mlir::ValueRange values) {
       for (Value v : values) {
         valueAt.try_emplace(v, f.values.size());
-        auto said = terms.values.find(v);
+        auto said = terms.values.find(v), length = terms.lengths.find(v);
         f.values.push_back(
             {textOf(v.getType()),
-             said == terms.values.end() ? 0 : said->second.second + 1});
+             said == terms.values.end() ? 0 : said->second.second + 1,
+             length == terms.lengths.end() ? 0 : length->second.second + 1});
       }
     };
     fn.walk<mlir::WalkOrder::PreOrder>([&](Operation *op) {

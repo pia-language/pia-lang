@@ -262,6 +262,8 @@ public:
   mlir::smt::AssertOp goalAssertion() const { return goalAssert_; }
   // The term of each value of the code that is one number or `bool`.
   const llvm::DenseMap<Value, Value> &env() const { return env_; }
+  // The term of the length of each buffer of the code.
+  const llvm::DenseMap<Value, Value> &lengths() const { return lengths_; }
   // The negated goal with its witnesses named, if it has any (#1264).
   Value leadTerm() const { return leadTerm_; }
   const Race &race() const { return race_; }

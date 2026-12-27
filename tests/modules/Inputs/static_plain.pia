@@ -1,0 +1,23 @@
+(* For ../static_plain.pia: a plain type with a static and its invariant. *)
+module Tally : Tally
+
+interface Tally = sig
+  let tally = type { most : u32 } @sealed
+  let bump : (by : u32) -> u32
+    ensures result <= 100
+end
+
+let tally = type { most : u32 } @sealed
+
+let tally.count : mutable u32
+  invariant tally.count <= 100
+= 0
+
+let bump (by : u32) : u32
+  ensures result <= 100
+= tally.count <- min (tally.count +| by) 100;
+  tally.count
+
+let min (a : u32) (b : u32) : u32
+  ensures result <= a && result <= b
+= if a < b then a else b

@@ -262,9 +262,14 @@ bool Gen::isWrapper(const std::string &symbol) const {
       llvm::StringRef(symbol).ends_with(".contract"))
     return true;
   auto sig = sigs_.find(symbol);
-  return sig != sigs_.end() && sig->second.item &&
-         (hasFlag(*sig->second.item, "box_forward") ||
-          hasFlag(*sig->second.item, "box_thunk"));
+  if (sig == sigs_.end() || !sig->second.item)
+    return false;
+  const Node &item = *sig->second.item;
+  // What binds an exported function's module state to its globals
+  // (sema/State.cpp), but not the launch, which calls the inits too (#2052).
+  return hasFlag(item, "box_forward") || hasFlag(item, "box_thunk") ||
+         (item.flags.find("state_entry:") != std::string::npos &&
+          !hasFlag(item, "module_init") && item.text != "main");
 }
 
 // A function whose one call is trusted to meet the bound it states: a

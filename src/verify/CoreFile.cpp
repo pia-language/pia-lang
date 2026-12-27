@@ -8,7 +8,7 @@ namespace pia::verify::core {
 
 namespace {
 // What starts a core file: a name, a zero and the format.
-constexpr std::string_view kMagic{"PIACOR\0\x0c", 8};
+constexpr std::string_view kMagic{"PIACOR\0\x0d", 8};
 } // namespace
 
 std::uint32_t Terms::term(Term t) {
@@ -85,8 +85,9 @@ void arrange(Function &function) {
   }
   // A value's term is said only where a goal reads it.
   for (Code &v : function.values)
-    if (v.term)
-      v.term = termTo[v.term - 1] == kNone ? 0 : termTo[v.term - 1] + 1;
+    for (std::uint32_t *t : {&v.term, &v.length})
+      if (*t)
+        *t = termTo[*t - 1] == kNone ? 0 : termTo[*t - 1] + 1;
   function.terms = std::move(to);
 }
 
@@ -208,6 +209,9 @@ std::string write(const std::vector<Function> &functions) {
   for (const Function *f : fs)
     for (const Code &v : f->values)
       frame::putU32(out, v.term);
+  for (const Function *f : fs)
+    for (const Code &v : f->values)
+      frame::putU32(out, v.length);
   std::size_t textEnd = 0;
   for (const auto &entry : strings)
     frame::putU32(out, textEnd += entry.first.size());
