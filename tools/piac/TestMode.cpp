@@ -5,10 +5,12 @@
 
 #include "sema/Sema.h"
 #include "support/Cat.h"
+#include "syntax/Parser.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <sstream>
@@ -472,6 +474,58 @@ void applyTestItems(Node &program, bool testMode) {
     kept.push_back(std::move(item));
   }
   program.kids = std::move(kept);
+}
+
+std::vector<AnyOrder> applyAnyOrder(Node &program, bool testMode) {
+  auto marked = [](const Node &item) {
+    const Node *attrs = attrsOf(item);
+    return attrs && llvm::any_of(attrs->kids, [](const NodePtr &a) {
+             return a->kind == NodeKind::Attribute && a->text == "anyorder";
+           });
+  };
+  std::vector<AnyOrder> found;
+  for (const NodePtr &item : program.kids)
+    if (marked(*item))
+      found.push_back({item->text, item->loc});
+  // IRGen says what is wrong with a function that takes something.
+  bool given = llvm::any_of(program.kids, [&](const NodePtr &item) {
+    return marked(*item) && (item->kind != NodeKind::LetItem ||
+                             llvm::any_of(item->kids[0]->kids, [](auto &p) {
+                               return p->kind != NodeKind::ParamUnit;
+                             }));
+  });
+  if (found.empty())
+    return found;
+  llvm::erase_if(program.kids, [&](const NodePtr &item) {
+    return testMode ? item->kind == NodeKind::LetItem && item->text == "main"
+                    : marked(*item);
+  });
+  if (!testMode || given)
+    return {};
+  // The search reads each function's name from the one that calls it.
+  std::string text = "let pia_orders_case () : u32 @threadsafe\n"
+                     "  ensures true\n"
+                     "= extern \"pia_orders_case\"\n";
+  std::string choose;
+  for (const auto &[k, f] : llvm::enumerate(found)) {
+    std::string name = cat("pia_anyorder_", k, "_", f.name);
+    text += cat("let ", name, " () : i32 = if ", f.name, " () then 0 else 1\n");
+    choose += cat("if k = ", k, " then ", name, " () else ");
+  }
+  text +=
+      cat("let main () : i32 = let k = pia_orders_case () in ", choose, "1\n");
+  syntax::Diagnostics none; // the text is ours
+  NodePtr added = syntax::parseProgram(text, none);
+  std::function<void(Node &)> place = [&](Node &n) {
+    n.loc = found.front().loc;
+    for (NodePtr &k : n.kids)
+      place(*k);
+  };
+  for (NodePtr &item : added->kids) {
+    place(*item);
+    program.kids.push_back(std::move(item));
+  }
+  return found;
 }
 
 std::vector<RunCase> runCases(const Node &program, syntax::Diagnostics &diags,

@@ -23,6 +23,7 @@ PIAC_DEPS = [
     "//src/cert",
     "//src/codegen",
     "//src/comptime",
+    "//src/orders:program",
     "//src/dialect",
     "//src/gpu",
     "//src/irgen",

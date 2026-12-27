@@ -59,6 +59,19 @@ namespace pia::testmode {
 // otherwise, so an ordinary build never sees it (ADR 0056, section 4).
 void applyTestItems(syntax::Node &program, bool testMode);
 
+// A function marked `@anyorder`, which is right if it is true in every order
+// its threads could take (#81).
+struct AnyOrder {
+  std::string name;
+  syntax::SourceLoc loc;
+};
+
+// The `@anyorder` functions of the program. Like a `@test` item, one is in no
+// ordinary build. In test mode the program gets a `main` for the search
+// (src/orders/Program.h) that runs the one it is asked for, in place of its
+// own, which an ordinary build proves.
+std::vector<AnyOrder> applyAnyOrder(syntax::Node &program, bool testMode);
+
 // A C scalar type that a run case can pass or print.
 struct CType {
   std::string name; // "uint8_t", "int64_t", "bool"

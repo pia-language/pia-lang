@@ -1,0 +1,44 @@
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+load("//tools:copts.bzl", "PIA_MLIR_COPTS")
+
+# Runs a small concurrent program in every order it could take (#81).
+cc_library(
+    name = "orders",
+    srcs = ["Orders.cpp"],
+    hdrs = ["Orders.h"],
+    strip_include_prefix = "/src",
+    visibility = ["//visibility:public"],
+)
+
+cc_test(
+    name = "orders_test",
+    srcs = ["OrdersTest.cpp"],
+    deps = [
+        ":orders",
+        "@googletest//:gtest_main",
+    ],
+)
+
+# Runs a compiled program in every order: `piac --every-order`.
+cc_library(
+    name = "program",
+    srcs = ["Program.cpp"],
+    hdrs = ["Program.h"],
+    copts = PIA_MLIR_COPTS,
+    strip_include_prefix = "/src",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":orders",
+        "//src/codegen",
+        "//src/comptime:jit",
+        "//src/support:cat",
+        "@llvm-project//llvm:Analysis",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:OrcJIT",
+        "@llvm-project//llvm:OrcShared",
+        "@llvm-project//llvm:Passes",
+        "@llvm-project//llvm:Scalar",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:TransformUtils",
+    ],
+)

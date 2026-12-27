@@ -4,6 +4,8 @@
 #   %s     the test file
 #   %S     the directory that holds it, for its inputs
 #   %t     a fresh, empty directory of its own
+#   %host  the triple of this machine, for a test that runs what piac
+#          compiled: `piac --target=%host`
 #   <tool> each tool passed on the command line, by its file name
 #          (pia-opt, piac, FileCheck)
 #   not    inverts the exit status of the command after it
@@ -41,6 +43,11 @@ done
 # input is shown instead, so a CI log names it.
 export FILECHECK_OPTS="${FILECHECK_OPTS:---dump-input-filter=all}"
 
+case "$(uname -s)" in
+Darwin) HOST=arm64-apple-macosx14.0.0 ;;
+*) HOST=x86_64-unknown-linux-gnu ;;
+esac
+
 DIR="$(dirname "$TEST")"
 TMP="$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/lit.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
@@ -51,6 +58,7 @@ while IFS= read -r line; do
   cmd="${cmd//%s/$TEST}"
   cmd="${cmd//%S/$DIR}"
   cmd="${cmd//%t/$TMP}"
+  cmd="${cmd//%host/$HOST}"
   echo "RUN: $cmd"
   if ! eval "set -o pipefail; $cmd"; then
     echo "FAILED: $cmd" >&2

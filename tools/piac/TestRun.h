@@ -29,6 +29,8 @@ struct RunOptions {
   std::string objectPath;         // --test-object=FILE
   std::vector<std::string> links; // --test-link=FILE...
   std::string evidencePath;       // --evidence=FILE, written by a run
+  std::string anyOrderPath;       // --anyorder=FILE, the bitcode for the search
+  unsigned long long maxOrders = 1'000'000; // --max-orders=N
   std::string badFlag;            // what is wrong with a flag's value
 };
 

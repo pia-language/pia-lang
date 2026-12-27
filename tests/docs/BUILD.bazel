@@ -194,6 +194,7 @@ py_test(
         "//lib/Pia/Sys:Parts.pia",
         "//lib/Pia/Sys/Gen:arm64_macos.pia",
         "//tools/piac",
+        "//tests/orders:ticket.pia",
     ],
     main = "doc_examples_test.py",
 )

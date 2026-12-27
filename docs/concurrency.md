@@ -528,7 +528,7 @@ The second fix leads to the next rule.
 
 Atomic accesses never race in the data-race sense, but code built from atomics can still be wrong. The usual mistake is to publish data with a flag that is written `relaxed`, so the reader sees the flag but not the data. Pia's rule is that a happens-before edge from atomics only counts if the orders create one, as C++ defines it: a `release` store read by an `acquire` load.
 
-The model checker supports sequential consistency and release/acquire from the start. `relaxed` is harder: reasoning about it needs a weak memory model such as RC11, with the out-of-thin-air problem that comes with it. So the plan is:
+The plan was that the model checker supports sequential consistency and release/acquire from the start. `relaxed` is harder: reasoning about it needs a weak memory model such as RC11, with the out-of-thin-air problem that comes with it. So the plan is:
 
 - `relaxed` operations whose results never create an ordering, such as a statistics counter or the histogram bins above, are accepted by the type checker. The rule is that the value read is not used to decide whether to touch other shared data.
 - Any other use of `relaxed` is an unproved obligation, so it is an error by default, until the model checker gains an RC11 mode. GenMC and CDSChecker show it can be done.
@@ -548,6 +548,8 @@ The model checker supports sequential consistency and release/acquire from the s
 A foreign function is opaque. Its declaration says whether it may be called concurrently: `@threadsafe` means calls from several tasks may overlap, `@serial` means the library wraps it in a lock, and a declaration with neither may only be called from one task, as if it were `@linear` module state. A wrong `@threadsafe` is a trust item, like any other foreign contract, and it is listed in the trust report. All three are built, for `spread` and for the threads of `Pia.Sys.Thread` ([codegen](codegen.md)). As built, the lock of `@serial` is one for the whole program, since piac cannot see which C functions share state, and piac puts it around each call, so no library code does. This is also where TSan earns its keep (the sanitizer design, ADR 0025, in review): it instruments both sides, so a race between Pia and C code shows up in a `--config=tsan` run.
 
 ## 4. The model checker
+
+**What is built** is the search, for whole programs: `piac --test` runs a function marked `@anyorder`, whose threads come from `Pia.Sys.Thread`, in every order that RC11 allows, and prints one that goes wrong ([library](library.md#every-order)). It works on the program's LLVM IR and not on `pia_par`, so what it checks is the code that runs, and it finds each run once and remembers none (TruSt, POPL 2022). It is a check of one function with its number of threads. The rest of this section is the design: goals that a certificate lists, any number of tasks, and tasks as well as threads.
 
 The model checker pass, already planned in [ADR 0014](adr/0014-concurrency-model.md), covers what the type system cannot. It runs on the `pia_par` dialect after coroutine lowering, so each task is a state machine and each transition is the code between two synchronisation points.
 
