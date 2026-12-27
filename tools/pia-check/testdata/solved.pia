@@ -1,0 +1,19 @@
+(* Goals that logic and equality decide, for check_test.sh: `pia-check --solve`
+   proves them again with no solver. The number 7 is in one alone. *)
+module Solved
+
+let pick (a : bool) (b : bool) (x : u8) (y : u8) : u8
+  ensures a && b ==> result = x
+  ensures a = false || b = false ==> result = y
+= if a && b then x else y
+
+let spec twice (x : u8) : u8 @opaque = if x > 100 then 200 else 2 * x
+
+let lemma same (x : u8) (y : u8) : unit
+  requires x = y
+  ensures twice x = twice y
+= ()
+
+let seven (x : u8) : bool
+  ensures result ==> x = 7
+= x = 7

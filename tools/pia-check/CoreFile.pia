@@ -165,8 +165,9 @@ with starts
 (* Writes `class_of`, the number of the row whose text a name is or 0 for
    none, and `classify`, which computes it. A constant that piac numbered is
    22, a bound variable 23, a specification function or one with no body 25, a
-   constant of one goal's query 26, one that any index may be put for 31, and a
-   number 29, whatever the number or name. The parameter is spliced in, as
+   constant of one goal's query 26, one that any index may be put for 31, a
+   number 29, and what names an `assume` of the program 53, whatever the number
+   or name. The parameter is spliced in, as
    a name in a quote is renamed and the interface states this one. *)
 let meta classes (rows : list) : list =
   let x = "name" in
@@ -175,7 +176,7 @@ let meta classes (rows : list) : list =
     let n = length bs in
     `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest ) in
   let numbered = let (test) =>
-    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "any " 31 (prefixed test "smt.bv.constant value=#smt.bv<" 29 `( 0 )))))) in
+    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "smt.bv.constant value=#smt.bv<" 29 `( 0 ))))))) in
   let chain = let (test) (begins) => fold (let (rest) (row) =>
     let bs = bytes (nth row 1) in
     let n = length bs in
@@ -225,13 +226,14 @@ classes [
   [ 35; "smt.bv.cmp pred=3 : i64" ];
   [ 36; "smt.ite" ]; [ 37; "smt.array.select" ]; [ 38; "smt.array.store" ];
   [ 39; "smt.array.broadcast" ]; [ 40; "smt.bv.sdiv" ];
-  [ 41; "smt.apply_func" ]; [ 41; "smt.or" ]; [ 41; "smt.bv.mul" ];
+  [ 41; "smt.apply_func" ]; [ 55; "smt.or" ]; [ 41; "smt.bv.mul" ];
   [ 42; "smt.bv.add" ]; [ 43; "smt.bv.neg" ]; [ 44; "smt.bv.srem" ];
   [ 41; "smt.bv.cmp pred=5 : i64" ];
   [ 45; "smt.forall weight=0 : i32 binds=1 gives=1" ];
   [ 46; "smt.bv.and" ]; [ 47; "smt.bv.or" ]; [ 48; "smt.bv.ashr" ];
   [ 49; "!smt.bv<68>" ]; [ 49; "!smt.bv<132>" ]; [ 50; "loop" ];
-  [ 51; "made" ]; [ 52; "rounds" ] ]
+  [ 51; "made" ]; [ 52; "rounds" ]; [ 54; "pia_contract.assume" ];
+  [ 56; "smt.constant value=false" ]; [ 57; "!smt.bool" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in

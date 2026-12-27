@@ -1,0 +1,9 @@
+(* A loop whose steps are counted, for check_test.sh. The goal after it reads
+   the loop's variable, and a fact says that this is the loop's end. *)
+module Counted
+
+let walk (n : usize) : unit
+  costs iterations <= n
+= for k in 0 .. n
+    invariant spent iterations <= k
+  do () done

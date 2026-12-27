@@ -229,6 +229,17 @@ pia_library(
 )
 
 pia_library(
+    name = "solver",
+    src = "Solver.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":literals",
+        ":terms",
+    ],
+)
+
+pia_library(
     name = "loops",
     src = "Loops.pia",
     target_compatible_with = PIA_TARGETS,
@@ -266,6 +277,7 @@ pia_binary(
         ":nested",
         ":ranges",
         ":sizes",
+        ":solver",
         ":steps",
         ":terms",
         ":views",
@@ -304,12 +316,17 @@ sh_test(
         "$(rootpath testdata/held.pia)",
         "$(rootpath testdata/asked.pia)",
         "$(rootpath testdata/views.pia)",
+        "$(rootpath testdata/counted.pia)",
+        "$(rootpath testdata/assumed.pia)",
+        "$(rootpath testdata/solved.pia)",
     ],
     data = [
         "testdata/aborts.pia",
         "testdata/calls.pia",
         "testdata/carried.pia",
         "testdata/cells.pia",
+        "testdata/assumed.pia",
+        "testdata/counted.pia",
         "testdata/covered.pia",
         "testdata/division.pia",
         "testdata/names.pia",
@@ -324,6 +341,7 @@ sh_test(
         "testdata/ranges.pia",
         "testdata/sizes.pia",
         "testdata/slices.pia",
+        "testdata/solved.pia",
         "testdata/theory.pia",
         "testdata/told.pia",
         "testdata/views.pia",
