@@ -47,10 +47,10 @@ interface Equality = sig
     ensures result && says x n more goals ats now wants j
   (** No equality follows that is not known. *)
   let spec spent : (x : equality) -> (s : [bool]) -> bool
-  let ask : (x : equality) -> (s : [bool]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> filled
-    requires len by = len pos && len pos = 2 * len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s)
+  let ask : (x : equality) -> (s : [bool]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (acc : borrowed inout mutable [i64]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> filled
+    requires len by = len pos && len pos = 2 * len notes && len acc = len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s)
     requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= len rules && q0 <= len via
-    ensures len pos = old (len pos) && len by = old (len by) && len notes = old (len notes)
+    ensures len pos = old (len pos) && len by = old (len by) && len notes = old (len notes) && len acc = old (len acc)
     ensures len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
     ensures j0 <= result.rules && result.rules <= len rules && q0 <= result.needs && result.needs <= len needs
     ensures forall (i in 0 .. j0). rules.[i] = old (rules.[i]) && goal.[i] = old (goal.[i]) && at.[i] = old (at.[i])
@@ -802,7 +802,7 @@ let spec kept (x : equality) (n : usize) (rules : [rule]) (more : [rule]) (goal 
   with said
 = leads_kept x.links via now rules.[j].lo rules.[j].hi x.links.[goal.[j]].a x.links.[goal.[j]].b at.[j] at.[j]
 
-let ask (x : equality) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
+let ask (x : equality) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (acc : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
 = let f = ask_all x.links s pos.[0 .. len notes] by.[0 .. len notes] notes rules goal at via needs j0 q0 in
   answers_each x.links (len notes) s rules goal at via needs j0 f.rules f.needs;
   if f.full = false && f.rules = j0 then parted_all x.links s notes else ();

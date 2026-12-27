@@ -31,11 +31,11 @@ interface Kernels = sig
       The first j0 rules are given, and each answer is a rule after them, with
       the kernel's notes on why. Every fact added is so in every fair world v, w
       that has the facts given and keeps the rules given. *)
-  let decide : (k : type where Kernel k) -> (x : k) -> (s : borrowed inout mutable [bool]) -> (place : borrowed inout mutable [u32]) -> (log : borrowed inout mutable [u32]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> (spec v : [int]) -> (spec w : [bool]) -> state
-    requires len by = len pos && len pos = 2 * len notes && len v = len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s) && fair x v w
+  let decide : (k : type where Kernel k) -> (x : k) -> (s : borrowed inout mutable [bool]) -> (place : borrowed inout mutable [u32]) -> (log : borrowed inout mutable [u32]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (acc : borrowed inout mutable [i64]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> (spec v : [int]) -> (spec w : [bool]) -> state
+    requires len by = len pos && len pos = 2 * len notes && len acc = len notes && len v = len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s) && fair x v w
     requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= len rules && q0 <= len via
     requires sound s place log rules.[0 .. j0] needs.[0 .. q0] 0 w
-    ensures len s = old (len s) && len place = old (len place) && len log = old (len log) && len pos = old (len pos) && len by = old (len by) && len notes = old (len notes)
+    ensures len s = old (len s) && len place = old (len place) && len log = old (len log) && len pos = old (len pos) && len by = old (len by) && len notes = old (len notes) && len acc = old (len acc)
     ensures len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
     ensures j0 <= result.rules && result.rules <= len rules && q0 <= result.needs && result.needs <= len needs
     ensures inside (old s) s && sound s place log rules.[0 .. result.rules] needs.[0 .. result.needs] result.steps w
@@ -100,13 +100,13 @@ interface Kernels = sig
     requires forall (i in 0 .. j). more.[i] = rules.[i] && goals.[i] = goal.[i] && ats.[i] = at.[i]
     requires forall (i in 0 .. q). now.[i] = via.[i] && wants.[i] = needs.[i]
     ensures forall (i in base .. j). says x n more goals ats now wants i
-  let turn : (k : type where Kernel k) -> (x : k) -> (s : borrowed inout mutable [bool]) -> (place : borrowed inout mutable [u32]) -> (log : borrowed inout mutable [u32]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (spec base : u32) -> (j : u32) -> (q : u32) -> (t : u32) -> (spec v : [int]) -> (spec w : [bool]) -> state
-    requires len by = len pos && len pos = 2 * len notes && len v = len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s) && fair x v w
+  let turn : (k : type where Kernel k) -> (x : k) -> (s : borrowed inout mutable [bool]) -> (place : borrowed inout mutable [u32]) -> (log : borrowed inout mutable [u32]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (acc : borrowed inout mutable [i64]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (spec base : u32) -> (j : u32) -> (q : u32) -> (t : u32) -> (spec v : [int]) -> (spec w : [bool]) -> state
+    requires len by = len pos && len pos = 2 * len notes && len acc = len notes && len v = len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s) && fair x v w
     requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j <= len rules && q <= len via
     requires sound s place log rules.[0 .. j] needs.[0 .. q] t w
     requires closed s rules.[0 .. j] needs.[0 .. q] j && base <= j
     requires forall (i in base .. j). says x (len notes) rules goal at via needs i
-    ensures len s = old (len s) && len place = old (len place) && len log = old (len log) && len pos = old (len pos) && len by = old (len by) && len notes = old (len notes)
+    ensures len s = old (len s) && len place = old (len place) && len log = old (len log) && len pos = old (len pos) && len by = old (len by) && len notes = old (len notes) && len acc = old (len acc)
     ensures len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
     ensures j <= result.rules && result.rules <= len rules && q <= result.needs && result.needs <= len needs
     ensures inside (old s) s && sound s place log rules.[0 .. result.rules] needs.[0 .. result.needs] result.steps w
@@ -151,11 +151,12 @@ let meta Kernel (k : type) : concept = sig
   (* x has nothing more to say of s. *)
   let spec spent : (x : k) -> (s : [bool]) -> bool
   (* Adds a rule from j0 on for each fact that follows and is not known. pos,
-     by and notes are room to work in: two places for each term, and one. *)
-  let ask : (x : k) -> (s : [bool]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> filled
-    requires len by = len pos && len pos = 2 * len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s)
+     by and notes are room to work in: two places for each term, and
+     one; and so is acc, with one. *)
+  let ask : (x : k) -> (s : [bool]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (acc : borrowed inout mutable [i64]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> filled
+    requires len by = len pos && len pos = 2 * len notes && len acc = len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s)
     requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= len rules && q0 <= len via
-    ensures len pos = old (len pos) && len by = old (len by) && len notes = old (len notes)
+    ensures len pos = old (len pos) && len by = old (len by) && len notes = old (len notes) && len acc = old (len acc)
     ensures len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
     ensures j0 <= result.rules && result.rules <= len rules && q0 <= result.needs && result.needs <= len needs
     ensures forall (i in 0 .. j0). rules.[i] = old (rules.[i]) && goal.[i] = old (goal.[i]) && at.[i] = old (at.[i])
@@ -264,8 +265,8 @@ let lemma all_kept (k : type where Kernel k) (x : k) (n : usize) (rules : [rule]
 
 (* One question to the kernel, and the rounds after it. The rules from base on
    are the kernel's. *)
-let turn (k : type where Kernel k) (x : k) (s : borrowed inout mutable [bool]) (place : borrowed inout mutable [u32]) (log : borrowed inout mutable [u32]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (spec base : u32) (j : u32) (q : u32) (t : u32) (spec v : [int]) (spec w : [bool]) : state
-= let f = ask x s pos by notes rules goal at via needs j q in
+let turn (k : type where Kernel k) (x : k) (s : borrowed inout mutable [bool]) (place : borrowed inout mutable [u32]) (log : borrowed inout mutable [u32]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (acc : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (spec base : u32) (j : u32) (q : u32) (t : u32) (spec v : [int]) (spec w : [bool]) : state
+= let f = ask x s pos by notes acc rules goal at via needs j q in
   all_kept x (len notes) (old rules) rules (old goal) goal (old at) at (old via) via (old needs) needs base j q;
   table_grown x s (old rules).[0 .. j] (old needs).[0 .. q] rules goal at via needs rules.[0 .. f.rules] needs.[0 .. f.needs] v w;
   traced_grown s place log t (old rules).[0 .. j] (old needs).[0 .. q] rules.[0 .. f.rules] needs.[0 .. f.needs];
@@ -282,14 +283,14 @@ let turn (k : type where Kernel k) (x : k) (s : borrowed inout mutable [bool]) (
     The first j0 rules are given, and each answer is a rule after them, with
     the kernel's notes on why. Every fact added is so in every fair world v, w
     that has the facts given and keeps the rules given. *)
-let decide (k : type where Kernel k) (x : k) (s : borrowed inout mutable [bool]) (place : borrowed inout mutable [u32]) (log : borrowed inout mutable [u32]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) (spec v : [int]) (spec w : [bool]) : state
+let decide (k : type where Kernel k) (x : k) (s : borrowed inout mutable [bool]) (place : borrowed inout mutable [u32]) (log : borrowed inout mutable [u32]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (acc : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) (spec v : [int]) (spec w : [bool]) : state
 = let t : mutable u32 = settle s place log 0 rules.[0 .. j0] needs.[0 .. q0] w in
   let j : mutable u32 = j0 in
   let q : mutable u32 = q0 in
   let full : mutable bool = false in
   let more : mutable bool = true in
   while more
-    invariant len s = old (len s) && len place = old (len place) && len log = old (len log) && len pos = old (len pos) && len by = old (len by) && len notes = old (len notes)
+    invariant len s = old (len s) && len place = old (len place) && len log = old (len log) && len pos = old (len pos) && len by = old (len by) && len notes = old (len notes) && len acc = old (len acc)
     invariant len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
     invariant j0 <= j && j <= len rules && q0 <= q && q <= len needs
     invariant inside (old s) s && sound s place log rules.[0 .. j] needs.[0 .. q] t w
@@ -298,7 +299,7 @@ let decide (k : type where Kernel k) (x : k) (s : borrowed inout mutable [bool])
     invariant more = false && full = false ==> spent x s
     decreases len s - count s (len s) + (if more then 1 else 0)
   do
-    let n = turn x s place log pos by notes rules goal at via needs j0 j q t v w in
+    let n = turn x s place log pos by notes acc rules goal at via needs j0 j q t v w in
     full <- n.full;
     more <- n.rules > j;
     j <- n.rules;
