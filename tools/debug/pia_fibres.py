@@ -52,12 +52,15 @@ SLAB, SPANS, USED = 12, 7, 8
 # In a slab, also where the free blocks of each span are, a bit for each, and
 # the span's class: its blocks are 1 << class units. Class 7 has none.
 FREE, CLASS = 1, 2
-# A type's own heap, in a static that is one block of words: 1 once it is made,
-# a word it does not use then, and its tiers, by the bytes of a unit of each.
+# Each thread's heap of a type, in a static that has ENTRY bytes for each of
+# THREADS threads (docs/codegen.md, "A state for each thread").
+# An entry is a block of words: 1 once the heap is made, a word it does not use
+# then, and its tiers, by the bytes of a unit of each.
 # A tier has the words of its slab, then where each of its runs starts in the
 # pool, in units of RUN bytes, plus one: an address and a length. 32 spans of
 # the first tier are a run, and one of the second.
 TIERS, TIER, RUN = ((8, 32), (512, 1)), 25, 16384
+ENTRY, THREADS = 640, 1024
 TIER_FREE, TIER_CLASS, TIER_USED, TIER_RUNS = 2, 4, 15, 19
 # The object caches of tasks' cells, one for each type of frame.
 CELLS = "__pia_static_Pia$Mem$Cache$objects.cache_Pia.Task."
@@ -168,11 +171,21 @@ def blocks(target, used, free, classes, unit):
 
 
 def lent(target, at):
-    """The address of each block that the heap whose static is at `at` lends
-    out of its own tiers."""
-    made, _, *tiers = words(target, at, 2 + len(TIERS) * TIER)
-    if made != 1:
-        return
+    """The address of each block that the heaps whose static is at `at` lend
+    out of their own tiers. A thread that ended leaves its heap to the next one
+    that has its number, so every entry counts."""
+    static = target.read(at, ENTRY * THREADS)
+    for entry in range(0, len(static), ENTRY):
+        made, _, *tiers = struct.unpack_from(
+            "<%dQ" % (2 + len(TIERS) * TIER), static, entry)
+        if made == 1:
+            yield from lent_by(target, tiers)
+        elif made:
+            raise PiaError(UNKNOWN)
+
+
+def lent_by(target, tiers):
+    """The address of each block that a heap with these tiers lends."""
     for t, (unit, spans) in enumerate(TIERS):
         tier = tiers[t * TIER:][:TIER]
         used, runs = tier[TIER_USED], tier[TIER_RUNS:TIER_RUNS + 2]

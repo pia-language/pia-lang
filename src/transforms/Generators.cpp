@@ -206,6 +206,7 @@ Location unnamed(Location loc) {
 constexpr llvm::StringLiteral kWaited = "pia.waited";
 constexpr llvm::StringLiteral kMaySuspend = "pia.suspends";
 constexpr llvm::StringLiteral kStatic = "pia.static";
+constexpr llvm::StringLiteral kPerThread = "pia.per_thread";
 
 // The foreign function that stands for stopping until something resumes the
 // task, `pause` of Pia.Task. No such function exists: the splitter puts a
@@ -1041,10 +1042,19 @@ mlir::func::FuncOp codeOf(mlir::ModuleOp module, mlir::func::FuncOp body,
   for (unsigned i = 0; i < params; ++i)
     start->getArgument(i).replaceAllUsesWith(in[1 + items + i]);
   // The statics' buffers come after the frame, which does not hold them.
+  // They stay marked as statics, so that a step finds its own thread's where
+  // each thread has one (PerThread.h).
   llvm::SmallVector<Type> takes(frame);
+  llvm::SmallVector<mlir::DictionaryAttr> marks(frame.size(),
+                                                mlir::DictionaryAttr::get(ctx));
   for (unsigned i = params; i < params + statics; ++i) {
     mlir::BlockArgument a = start->getArgument(i);
     takes.push_back(a.getType());
+    mlir::NamedAttrList mark;
+    for (llvm::StringRef name : {kStatic, kPerThread})
+      if (mlir::Attribute is = f.getArgAttr(i, name))
+        mark.append(name, is);
+    marks.push_back(mark.getDictionary(ctx));
     a.replaceAllUsesWith(dispatch->addArgument(a.getType(), a.getLoc()));
   }
   start->eraseArguments(0, start->getNumArguments());
@@ -1199,8 +1209,7 @@ mlir::func::FuncOp codeOf(mlir::ModuleOp module, mlir::func::FuncOp body,
   }
 
   f.setFunctionType(mlir::FunctionType::get(ctx, takes, frame));
-  f.setAllArgAttrs(llvm::SmallVector<mlir::DictionaryAttr>(
-      takes.size(), mlir::DictionaryAttr::get(ctx)));
+  f.setAllArgAttrs(marks);
   f.setAllResultAttrs(llvm::SmallVector<mlir::DictionaryAttr>(
       frame.size(), mlir::DictionaryAttr::get(ctx)));
   f.setSymName(name);

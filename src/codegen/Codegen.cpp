@@ -3989,7 +3989,8 @@ void eraseContracts(mlir::ModuleOp module) {
   // spec function, as `Pia.Math.Log.bits (len xs)` does. The counter is
   // carried through loops, so it is not contract-only and outlives the
   // erasure above. Nothing in code reads it, and code calls a spec
-  // function nowhere else, so what is left of such a call is 0, and LLVM
+  // function nowhere else, so what is left of such a call is 0, or nothing
+  // where it is no integer, such as what an `if` in a bound tests, and LLVM
   // removes the counter.
   llvm::SmallVector<mlir::func::CallOp> counted;
   module.walk([&](mlir::func::CallOp call) {
@@ -4000,17 +4001,23 @@ void eraseContracts(mlir::ModuleOp module) {
       return;
     auto f = table->lookup<mlir::func::FuncOp>(call.getCallee());
     if (f && f->hasAttr(PiaDialect::getSpecAttrName()) &&
-        call->getNumResults() > 0 &&
-        llvm::all_of(call->getResultTypes(),
-                     [](Type t) { return mlir::isa<IntType>(t); }))
+        call->getNumResults() > 0)
       counted.push_back(call);
   });
   for (mlir::func::CallOp call : counted) {
     OpBuilder b(call);
-    for (Value r : call->getResults())
-      r.replaceAllUsesWith(make<ConstantOp>(
-          b, call.getLoc(), r.getType(),
-          b.getIntegerAttr(b.getIntegerType(128), llvm::APInt(128, 0))));
+    for (Value r : call->getResults()) {
+      Value none;
+      if (mlir::isa<IntType>(r.getType()))
+        none = make<ConstantOp>(
+            b, call.getLoc(), r.getType(),
+            b.getIntegerAttr(b.getIntegerType(128), llvm::APInt(128, 0)));
+      else if (r.getType().isInteger(1))
+        none = make<mlir::arith::ConstantIntOp>(b, call.getLoc(), 0, 1);
+      else
+        none = make<ErasedOp>(b, call.getLoc(), r.getType());
+      r.replaceAllUsesWith(none);
+    }
     call.erase();
   }
   for (auto f : llvm::make_early_inc_range(module.getOps<mlir::func::FuncOp>()))

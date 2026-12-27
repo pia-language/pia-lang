@@ -102,7 +102,7 @@ interface Vectors = sig
   let with_capacity : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (m : moved a) -> (n : usize) -> result (vec t a r) Pia.Mem.Alloc.oom
     requires ready m
     ensures (match result with | Ok v -> valid v && v.len = 0 && len v.buf.slot = n && closing v.alloc <= closing m + 1 | Err _ -> true)
-    costs calls <= 26 + closing m
+    costs calls <= 131 + closing m
     costs iterations <= 1 + closing m
   (** An empty vector on t's default heap (ADR 0120, section 7), which this makes if nothing has taken from it yet; OutOfMemory when its pages cannot be mapped. *)
   let empty : (t : type where Pia.Mem.Release.Release t program) -> result (vec t (Pia.Mem.Heap.global t) program) Pia.Mem.Alloc.oom
@@ -121,7 +121,7 @@ interface Vectors = sig
     ensures (match result with | Ok () -> old v.len = old (len v.buf.slot) ==> len v.buf.slot = 2 * old v.len + 1 | Err _ -> len v.buf.slot = old (len v.buf.slot))
     ensures phi v.len (len v.buf.slot) <= phi (old v.len) (old (len v.buf.slot)) + 2
     ensures closing v.alloc <= old (closing v.alloc) + 1
-    costs calls <= 34
+    costs calls <= 147
     costs iterations <= 2 + phi (old v.len) (old (len v.buf.slot)) - phi v.len (len v.buf.slot)
   (** Element `i`. *)
   let get : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (v : borrowed vec t a r) -> (i : usize) -> t
@@ -152,12 +152,12 @@ interface Vectors = sig
     requires valid v
     ensures ready result && owner result = owner v.alloc && closing result = closing v.alloc
     ensures forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks result) c = (c <> v.buf.i && Pia.Mem.Blocks.Blocks.live (blocks v.alloc) c)
-    costs calls <= 9
+    costs calls <= 17
     costs iterations <= 0
   (** Gives the buffer back to the allocator and ends it. *)
   let free : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (v : moved vec t a r) -> unit
     requires valid v
-    costs calls <= 10 + closing v.alloc
+    costs calls <= 18 + closing v.alloc
     costs iterations <= closing v.alloc
 end
 

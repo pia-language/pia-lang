@@ -907,23 +907,26 @@ static void giveEachThread(mlir::ModuleOp module) {
   mlir::DataLayout layout(module);
   mlir::OpBuilder b(ctx);
   mlir::Type word = b.getI64Type(), byte = b.getI8Type();
+  // Pia.Mem.Heap declares it too, to know which thread's heaps it is given.
   auto mine = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(kMyThreadSlot);
   if (!mine) {
     b.setInsertionPointToStart(module.getBody());
     mine = mlir::LLVM::LLVMFuncOp::create(
         b, module.getLoc(), kMyThreadSlot,
         mlir::LLVM::LLVMFunctionType::get(word, {}));
-    mine.setNoUnwind(true);
-    mine.setWillReturn(true);
-    // Memory that no Pia code reads: two calls are not one, and a load of
-    // anything else may still move past them.
-    using mlir::LLVM::ModRefInfo;
-    constexpr ModRefInfo no = ModRefInfo::NoModRef;
-    mine.setMemoryEffectsAttr(mlir::LLVM::MemoryEffectsAttr::get(
-        ctx, /*other=*/no, /*argMem=*/no,
-        /*inaccessibleMem=*/ModRefInfo::ModRef, /*errnoMem=*/no,
-        /*targetMem0=*/no, /*targetMem1=*/no));
   }
+  mine.setNoUnwind(true);
+  mine.setWillReturn(true);
+  // It reads memory that no Pia code writes. So a call whose slot nobody uses
+  // goes, and two are one unless code between them may move to another
+  // thread: only a coroutine's switch does, which is assembly that may write
+  // anything.
+  using mlir::LLVM::ModRefInfo;
+  constexpr ModRefInfo no = ModRefInfo::NoModRef;
+  mine.setMemoryEffectsAttr(mlir::LLVM::MemoryEffectsAttr::get(
+      ctx, /*other=*/no, /*argMem=*/no,
+      /*inaccessibleMem=*/ModRefInfo::Ref, /*errnoMem=*/no,
+      /*targetMem0=*/no, /*targetMem1=*/no));
   // A record's fields may be a global each, named after it.
   llvm::StringMap<uint64_t> strides;
   for (auto g : module.getOps<mlir::LLVM::GlobalOp>())

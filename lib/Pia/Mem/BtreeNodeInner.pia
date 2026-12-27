@@ -264,7 +264,7 @@ interface BtreeNodeInners = sig
     ensures p.nd.ilive.v.[b] = false && (forall (n in 0 .. 536870912). n = b || p.nd.ilive.v.[n] = old (p.nd.ilive.v.[n]))
     ensures Pia.Mem.BtreeNodePair.kv p0 p
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
-    costs calls <= 270
+    costs calls <= 340
     costs iterations <= 0
   (** The internal nodes after a merge: p's route. *)
   let lemma im_nd : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p0 : Pia.Mem.BtreePools.pools k v r) -> (p : Pia.Mem.BtreePools.pools k v r) -> (g : usize) -> (j : usize) -> (a : usize) -> (b : usize) -> (da : usize) -> (db : usize) -> (dg : usize) -> unit
@@ -298,7 +298,7 @@ interface BtreeNodeInners = sig
     ensures Pia.Math.Cost.rcap p.nd.seps.v p.nd.ilive.v p.nd.deg.v 1 (let [x] (e : k) : usize => cost of less x e) w
     ensures Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less x e) w
     ensures Pia.Math.Cost.rcap p.lf.keys.v p.lf.llive.v p.lf.cnt.v 0 (let [x] (e : k) : usize => cost of less e x) w
-    costs calls <= 396
+    costs calls <= 466
     costs iterations <= 40
   (** Node a took node b's first child with g's separator j + 1, and b's slots moved down one (br_rows): the separators' compare ceiling stays. *)
   let lemma cap_ibr : (k : type where Pia.Core.Order.Ord k) -> (f : type where Function f k usize) -> (sa : [k]) -> (ga : [usize]) -> (sb : [k]) -> (gb : [usize]) -> (il : [bool]) -> (g : usize) -> (j : usize) -> (a : usize) -> (b : usize) -> (dg : usize) -> (da : usize) -> (db : usize) -> (cf : f) -> (w : usize) -> unit

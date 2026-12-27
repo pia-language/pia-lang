@@ -303,6 +303,7 @@ const Known kKnown[] = {
     {"abort", reinterpret_cast<void *>(&piaOrdersAbort)},
     {"sysconf", reinterpret_cast<void *>(&piaOrdersSysconf)},
     {"pia_orders_case", reinterpret_cast<void *>(&piaOrdersCase)},
+    {"__pia_my_thread_slot", reinterpret_cast<void *>(&piaOrdersFindSlot)},
     {"__pia_find_thread_slot", reinterpret_cast<void *>(&piaOrdersFindSlot)},
     {"__pia_claim_thread_slot", reinterpret_cast<void *>(&piaOrdersClaimSlot)},
     {"__pia_set_thread_slot", reinterpret_cast<void *>(&piaOrdersSetSlot)},

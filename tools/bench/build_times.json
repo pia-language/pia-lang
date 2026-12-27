@@ -253,6 +253,10 @@
         }
       },
       "rust": "bench/micro/rope/rope.rs"
+    },
+    "heaps": {
+      "pia": "bench/heaps/heaps.pia",
+      "cpp": "bench/heaps/heaps.cpp"
     }
   },
   "target_modules": {
