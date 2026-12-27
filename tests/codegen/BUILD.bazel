@@ -4,6 +4,9 @@ load("//tests/lit:lit.bzl", "lit_tests")
 load("//tools/piac:pia.bzl", "pia_binary")
 load("//tools/piac:targets.bzl", "PIA_TARGETS", "PIAC_TARGET_FLAGS")
 
+# Other packages run their pia_binary with it too.
+exports_files(["run_main_test.sh"])
+
 # Codegen v0 (M6). The lit tests check the lowering and run on any host.
 lit_tests(
     name = "codegen_tests",

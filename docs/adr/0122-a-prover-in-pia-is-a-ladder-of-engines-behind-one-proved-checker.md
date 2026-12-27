@@ -4,7 +4,7 @@ Date: 2026-12-09
 
 Status: Accepted (2026-12-09, with Dean's answers below). Amends [ADR 0084](0084-release-0-5-0-gates.md): the order of the milestone's libraries, and what is proved. The design was reviewed as a visual document first: [A prover for Pia, written in Pia](https://claude.ai/artifact/BZhkr7z9eJ7jZdc8o6KYUV), which holds the diagrams, the worked examples, the prior art and the measurements this ADR cites.
 
-Amended 2026-12-25 by [amendment 1](#amendment-1-2026-12-25-the-contract-and-law-stages-are-checked-contracts-first) below: what phase 2 checks, and in what order.
+Amended 2026-12-25 by [amendment 1](#amendment-1-2026-12-25-the-contract-and-law-stages-are-checked-contracts-first) below: what phase 2 checks, and in what order. Amended 2026-12-28 by [amendment 2](#amendment-2-2026-12-28-one-core-with-kernels-over-a-graph-of-goals): the ladder's engines become kernels that share one proved core.
 
 Priority (Dean, 2026-12-09): low. Nothing here joins the release being cut now or competes with it. Its issues are labelled `release: next` or `release: later`.
 
@@ -160,3 +160,53 @@ These replace phase 2's row in section 3:
 - **Strongest guarantee by default.** Nothing is relaxed: every goal is still proved as it is today, and a check is added. A goal without one is never called checked. Whether an unchecked goal is a line in the report or an error is still open.
 - **Deferred steps.** After 2a alone, a program is checked for missing goals, not for facts its goals should not have assumed, so the report must say *coverage checked* and never *checked*. After 2d, law use still rests on Z3 until 2e, and the report says so.
 - **No version numbers, no workarounds in public APIs, like-for-like benchmarks.** No version is named, no public API changes, and no comparison is made.
+
+## Amendment 2, 2026-12-28: one core, with kernels, over a graph of goals
+
+Status: the direction is Accepted (Dean, 2026-12-27, in comments on the design document): one core, all in on the graph solver, a first set of kernels, and a catalogue that more join. The order below is a proposal, and each step is a pull request of its own. The design is in the same document, [The contract and law stages, stated and checked](https://claude.ai/artifact/EnqLYkgtNtzNoySEEKjJia), from "A goal graph that computes by refinement" on.
+
+### Why
+
+Amendment 1 left the search to Z3 and checked the lists it gives. Since then `pia-check --solve` has shown that a search whose every step is proved as it is taken needs no certificate, and reaches 6,467 of the 6,878 goals of the core library and the feature tests. What it lacks is a way to grow: each new rule is written into one search. Z3 has the opposite trouble. Its tables of instances grow with every quantified fact, whether a goal needs it or not.
+
+### Decision
+
+1. **One graph per module.** Its nodes are definitions, contracts, laws and answers, and its links are typed: type of, contract of, definition of. A goal follows only the links it needs, and stops at what another module's interface promises. A quantified fact is a node with parameters, and its answer at given values is kept.
+2. **One proved core.** It opens a definition, works out numbers, puts a sum in normal form, solves a sum for one of its unknowns, and applies induction to a claim given as a parameter. Everything else only suggests claims and values to it, Z3 included.
+3. **Kernels plug into the core.** A kernel is a type of question, its answer, and one law, proved once: when it says yes, the claim is true. So a kernel adds nothing to trust. More join through a catalogue, first for theory resolution and then for resource mapping, which includes what memory may be read and written.
+4. **Kernels share facts in rounds, to a fixed point.** Facts are only added, and no kernel answers from what is *not* known. Limits count rounds and steps, never seconds. The end is the same whatever the order.
+5. **A kept answer lists the facts it used.** Refinement is to copy a thing and edit it, so any requirement may change, and only the answers that used the changed part are asked again.
+6. **A kept answer is promised, derived or private.** Promised ones are in the interface, by `ensures` or by `@export` on the line. Derived ones can be looked at, and depending on one is a lint. Four are derived automatically to start with: the range of a result, the parameters it equals, the buffers a function leaves unchanged, and what must hold on entry.
+7. **A goal with no answer is the author's to close**, with a contract or a theory that links what is missing. The solver does not guess further.
+
+This replaces section 1's ladder in one way: the engines are kernels that feed each other facts, and not steps tried in turn. It replaces section 2 in another: the core and the kernels are proved, and write no certificates. FPL stays, and Z3 stays the fallback.
+
+### Order
+
+| Step | What | Size |
+| --- | --- | --- |
+| 3a | The core: the rounds and what an answer used first, then its five steps | L |
+| 3b | The graph of a module, with typed links | M |
+| 3c | The first kernels: equality, order, sums, bits, ranges, state | L |
+| 3d | The catalogue: theory resolution, then resource mapping | L |
+| 3e | The author's links, `@export` and the lints | M |
+| 3f | The graph solver goes first, with Z3 for what is left | L |
+| 3g | The rules proved in Lean today, proved in Pia | M |
+
+The rules of the contract checker that say what a goal asks go on beside these.
+
+### What was measured
+
+- **Few goals need a law.** A trial of the rounds in Python, with Z3 and no quantifiers in the place of the kernels, settled 1,303 of 1,313 goals sampled from five modules: the rope, the red-black tree's insert, the B+ tree's rebalance and node insert, and the flat map. None took more than four rounds, and about 85% needed no law. Proving `HashMap.pia` ran out of memory on the shared machine, so it is not in the sample.
+- **Order and equality have to be kernels.** Written as laws, transitivity of `less` and `same` gave 2,732 instances in the fourth round alone. That equal keys give equal answers never settled as a law.
+- **Any order ends the same.** `tools/pia-check/Rounds.pia` proves it of rules over facts: the rounds end, with every rule kept, and with only what is so in every world that keeps them. It also proves that the facts marked for an answer are enough for it, and that rules may be added between rounds. All 362 goals are proved, in 15 seconds of processor time.
+
+### What stays trusted
+
+What amendment 1 lists, and Z3 for piac's proof of the core itself, until the core proves its own goals.
+
+### How this holds against the ADR checklist
+
+- **Strongest guarantee by default.** Nothing is relaxed. Every goal is proved as it is today until step 3f, and after it by a proved solver or by Z3, and the report says which.
+- **Deferred steps.** Until 3f nothing that ships uses the graph solver, so no name promises more than is there. The goals left to Z3 after it are named in the report.
+- **No version numbers, no workarounds in public APIs, like-for-like benchmarks.** No version is named. `@export` is new syntax, and gets its own design before it is built. No comparison of speed is made.
