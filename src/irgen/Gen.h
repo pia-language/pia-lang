@@ -1625,6 +1625,8 @@ private:
 
   BindingPtr stateAt(Value b);
 
+  std::optional<bool> mayWriteSource(Value v, std::set<void *> &followed);
+
   bool mayHandOut(const Node &n, Value v);
 
   void heldInSlot(Value slot, const std::vector<llvm::StringRef> &path,

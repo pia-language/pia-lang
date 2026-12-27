@@ -66,37 +66,68 @@ BindingPtr Gen::stateAt(Value b) {
   return nullptr;
 }
 
-// Whether the slice `v`, which `n` made, is one this function may write. What
-// a state or a constant holds as a plain `[t]` is not: nothing says that
-// whoever stored it could write it.
-bool Gen::mayHandOut(const Node &n, Value v) {
+// Whether this function may write the slice `v`, as far as where it came from
+// says; nothing where that does not. What a state or a constant holds as a
+// plain `[t]` it may not: nothing says that whoever stored it could write it.
+std::optional<bool> Gen::mayWriteSource(Value v, std::set<void *> &followed) {
   bool chosen = false;
   std::vector<StorageKey> keys;
   std::set<std::pair<void *, size_t>> seen;
   sourceKeys(v, {}, keys, chosen, seen);
-  auto fixed = [&](const StorageKey &k) {
-    if (k.first.getDefiningOp<ConstArrayOp>())
-      return true;
-    auto load = k.first.getDefiningOp<LoadOp>();
-    return load && stateAt(load.getBuffer()) &&
-           !lendsToWrite(load.getType(), k.second);
+  auto paramAt = [&](Value entry) -> BindingPtr {
+    for (const auto &scope : scopes_)
+      for (const auto &[name, b] : scope)
+        if (b->isParam && b->entry == entry)
+          return b;
+    return nullptr;
   };
-  if (llvm::any_of(keys, fixed))
-    return false;
-  if (writableArgument(n))
-    return true;
-  return llvm::all_of(keys, [&](const StorageKey &k) {
-    if (k.first.getDefiningOp<EmptyOp>() || k.first.getDefiningOp<RegionOp>() ||
+  auto one = [&](const StorageKey &k) -> std::optional<bool> {
+    mlir::Operation *op = k.first.getDefiningOp();
+    if (mlir::isa_and_nonnull<ConstArrayOp>(op))
+      return false;
+    if (mlir::isa_and_nonnull<EmptyOp, RegionOp>(op) ||
         lentToWrite_.contains(k.first) ||
         lendsToWrite(k.first.getType(), k.second))
       return true;
-    for (const auto &scope : scopes_)
-      for (const auto &[name, b] : scope)
-        if (b->isParam && b->entry == k.first)
-          return writableValue(*b) ||
-                 sema::hasModifier(b->modifiers, "mutable");
-    return false;
-  });
+    if (auto load = mlir::dyn_cast_or_null<LoadOp>(op);
+        load && stateAt(load.getBuffer()))
+      return false;
+    if (BindingPtr b = paramAt(k.first))
+      return writableValue(*b) || sema::hasModifier(b->modifiers, "mutable");
+    // A call that does not say its result may be written gave back what it
+    // was given.
+    auto call = borrowedFrom_.find(k.first);
+    if (call == borrowedFrom_.end() ||
+        !followed.insert(k.first.getAsOpaquePointer()).second)
+      return std::nullopt;
+    std::optional<bool> all;
+    for (Value x : std::vector<Value>(call->second)) {
+      llvm::SmallVector<mlir::Operation *> made;
+      llvm::SmallVector<Value> leaves;
+      sliceLeaves(x.getLoc(), x, x.getType(), leaves, made);
+      for (Value leaf : leaves)
+        if (std::optional<bool> may = mayWriteSource(leaf, followed))
+          all = all.value_or(true) && *may;
+      eraseDeadFields(made);
+    }
+    return all;
+  };
+  std::optional<bool> all;
+  bool unknown = false;
+  for (const StorageKey &k : keys) {
+    std::optional<bool> may = one(k);
+    if (may && !*may)
+      return false;
+    unknown |= !may;
+    all = true;
+  }
+  return unknown ? std::nullopt : all;
+}
+
+// Whether the slice `v`, which `n` made, is one this function may write.
+bool Gen::mayHandOut(const Node &n, Value v) {
+  std::set<void *> followed;
+  return mayWriteSource(v, followed).value_or(writableArgument(n));
 }
 
 // What a state's slot may hold at `path` when control reaches `at`, as the
@@ -187,7 +218,7 @@ void Gen::placesOf(Value v, const std::vector<llvm::StringRef> &path,
     for (Value x : std::vector<Value>(call->second)) {
       llvm::SmallVector<mlir::Operation *> made;
       llvm::SmallVector<Value> leaves;
-      writableLeaves(x.getLoc(), x, x.getType(), /*lent=*/true, leaves, made);
+      sliceLeaves(x.getLoc(), x, x.getType(), leaves, made);
       for (Value leaf : leaves)
         placesOf(leaf, {}, out);
       eraseDeadFields(made);
@@ -255,7 +286,7 @@ bool Gen::checkHandedOut(const Node &n, const TV &result) {
   writableLeaves(loc(n), result.value, result.type, lent, leaves, made);
   bool ok = true;
   for (Value v : leaves) {
-    if (lent && !v.getDefiningOp<FieldOp>() && !mayHandOut(n, v)) {
+    if (lent && !mayHandOut(n, v)) {
       fail(n, cat("'", itemNameOf(sig), "' returns 'borrowed(",
                   sig.resultRegions[0],
                   ") mutable', which its caller may write, and this is memory "

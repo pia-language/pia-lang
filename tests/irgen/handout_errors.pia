@@ -81,3 +81,27 @@ let through () : hold program =
 (* CHECK: handout_errors.pia:[[@LINE+2]]:50: error: 'loaned' returns 'borrowed(program) mutable', which its caller may write, and this is memory it may only read
 *)
 let loaned () : borrowed(program) mutable [u8] = unsafe loan plain
+
+(* However it got here: from a record's field, through a call, as another
+   element type, or in one arm of a result. *)
+let plainly = let (r : region) => type { d : borrowed(r) [u8] }
+let bare = let (r : region) => type { d : [u8] }
+let make (r : region) (x : plainly r) : bare r = { d = x.d }
+
+(* CHECK: handout_errors.pia:[[@LINE+2]]:70: error: 'plucked' returns 'borrowed(program) mutable', which its caller may write, and this is memory it may only read
+*)
+let plucked (v : plainly program) : borrowed(program) mutable [u8] = v.d
+
+(* CHECK: handout_errors.pia:[[@LINE+3]]:39: error: 'made' returns 'borrowed(program) mutable', which its caller may write, and this is memory it may only read
+*)
+let made (x : borrowed(program) [u8]) : borrowed(program) mutable [u8] =
+  let w : mutable = make { d = x } in w.d
+
+(* CHECK: handout_errors.pia:[[@LINE+2]]:77: error: 'recast' returns 'borrowed(program) mutable', which its caller may write, and this is memory it may only read
+*)
+let recast (x : borrowed(program) [u8]) : borrowed(program) mutable [u16] = cast x
+
+(* CHECK: handout_errors.pia:[[@LINE+3]]:13: error: 'either' returns 'borrowed(program) mutable', which its caller may write, and this is memory it may only read
+*)
+let either (x : borrowed(program) [u8]) (b : bool) : borrowed(program) mutable result ([u8]) u8 =
+  if b then Ok x else Err 1
