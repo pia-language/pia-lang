@@ -230,7 +230,7 @@ let lemma one_copy (v : u64) (r : u32) : unit
 $ piac --verify one_copy.pia
 ...
 one_copy.pia:18:3: failed: the postcondition holds
-  counterexample: v = 153192895663834120, r = 0
+  counterexample in the model 'bad_row': v = 1, r = 7
 ...
 ```
 

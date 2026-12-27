@@ -1,0 +1,166 @@
+(* Pia.Sys.Parts: one file that several threads or tasks write at once (#79,
+   docs/concurrency.md, "Resources other than memory"). A read or a write says
+   where in the file it goes, so nobody moves another's place in it, and two
+   writes are proved to be of different bytes.
+
+   A `part` is some of a file's bytes, for one owner. Splitting it gives two
+   parts to hand out, and joining them gives it back. `places` lends a part's
+   bytes as a slice, for a `spread` whose iterations each write a slice of it.
+
+   A `place` stands for one byte. It is only spec state, so it takes no memory,
+   and it is @linear, so no copy of it can be in two slices.
+
+   Trusted for this: the file descriptor is the one its `file` was opened with,
+   and no other `part` is made of it, since `file` is @linear. *)
+module Pia.Sys.Parts @trusted : FileParts
+
+import Pia.Sys.Fs.Fs { file, errno, decode }
+import Pia.Sys.Posix.Posix
+
+interface FileParts = sig
+  (** The byte at `at` of the open file `fd`. *)
+  let place = type { spec at : usize; spec fd : i32 } @linear @sealed @sendable @shareable
+  (** The `size` bytes from `at` of the open file `fd`, whether the file has
+      them yet or not. *)
+  let part = type { fd : i32; at : usize; size : usize } @linear @sealed @sendable where size <= 0x7FFF'FFFF'FFFF'FFFF && at <= 0x7FFF'FFFF'FFFF'FFFF - size
+  (** Whether ps are the bytes from `at` of the open file `fd`, in order. *)
+  let spec from : (ps : [place]) -> (fd : i32) -> (at : usize) -> bool
+  (** All of f, as long as a file can be. *)
+  let whole : (f : moved file) -> part
+    ensures result.fd = f.raw && result.at = 0 && result.size = 0x7FFF'FFFF'FFFF'FFFF
+  (** The file that p is all of, to close it. *)
+  let file_of : (p : moved part) -> file
+    requires p.at = 0 && p.size = 0x7FFF'FFFF'FFFF'FFFF
+    ensures result.raw = p.fd
+  (** The first k bytes of p, and the rest. *)
+  let split : (p : moved part) -> (k : usize) -> (part, part)
+    requires k <= p.size
+    ensures result.0.fd = p.fd && result.0.at = p.at && result.0.size = k
+    ensures result.1.fd = p.fd && result.1.at = p.at + k && result.1.size = p.size - k
+  (** a, with b after it. *)
+  let join : (a : moved part) -> (b : moved part) -> part
+    requires a.fd = b.fd && b.at = a.at + a.size
+    ensures result.fd = a.fd && result.at = a.at && result.size = a.size + b.size
+  (** The bytes of p, to lend slices of. *)
+  let places : (p : borrowed inout mutable part) -> borrowed(p) mutable [place]
+    ensures len result = p.size && from result p.fd p.at
+    ensures p.fd = (old p).fd && p.at = (old p).at && p.size = (old p).size
+  (** Writes all of buf at `at`, retrying a short write or an interrupted
+      one. Sixteen tries in a row that write nothing are an `Interrupted`. *)
+  let write_at : (fd : i32) -> (ps : borrowed inout mutable [place]) -> (at : usize) -> (buf : [u8]) -> result unit errno @threadsafe
+    requires len ps = len buf && from ps fd at
+    requires len buf <= 0x7FFF'FFFF'FFFF'FFFF && at <= 0x7FFF'FFFF'FFFF'FFFF - len buf
+  (** Reads from `at` until buf is full or the file ends, and gives how many
+      bytes there were. What is after them in buf is left as it was. *)
+  let read_at : (fd : i32) -> (ps : [place]) -> (at : usize) -> (buf : borrowed inout mutable [u8]) -> result usize errno @threadsafe
+    requires len ps = len buf && from ps fd at
+    requires len buf <= 0x7FFF'FFFF'FFFF'FFFF && at <= 0x7FFF'FFFF'FFFF'FFFF - len buf
+    ensures (match result with | Ok n -> n <= len buf | Err _ -> true)
+end
+
+let place = type { spec at : usize; spec fd : i32 } @linear @sealed @sendable @shareable
+
+let part = type { fd : i32; at : usize; size : usize } @linear @sealed @sendable where size <= 0x7FFF'FFFF'FFFF'FFFF && at <= 0x7FFF'FFFF'FFFF'FFFF - size
+
+let spec from (ps : [place]) (fd : i32) (at : usize) : bool
+= forall (i in 0 .. len ps). ps.[i].at >= at && ps.[i].at - at = i && ps.[i].fd = fd
+
+let whole (f : moved file) : part
+= let { raw; _ } = f in { fd = raw; at = 0; size = 0x7FFF'FFFF'FFFF'FFFF }
+
+let file_of (p : moved part) : file
+= let { fd; _ } = p in { raw = fd }
+
+let split (p : moved part) (k : usize) : (part, part)
+= let { fd; at; size } = p in
+  ({ fd = fd; at = at; size = k }, { fd = fd; at = at + k; size = size - k })
+
+let join (a : moved part) (b : moved part) : part
+= let { fd; at; size } = a in
+  let { size = more; _ } = b in
+  { fd = fd; at = at; size = size + more }
+
+(* The address is never used: a place takes no bytes. Two slices of the same
+   places at once would let two writes meet, so a call ends the loans of the
+   one before, and p is not `@keeps`. *)
+let places (p : borrowed inout mutable part) : borrowed(p) mutable [place] @allow(keeps_loans)
+= let ps : mutable [place] = unsafe view 1 p.size in
+  assume from ps p.fd p.at;
+  ps
+
+(* The loops, which know nothing of places, so that their goals do not carry
+   what a place says. *)
+let put_all (fd : i32) (at : usize) (buf : [u8]) : result unit errno @threadsafe
+  requires len buf <= 0x7FFF'FFFF'FFFF'FFFF && at <= 0x7FFF'FFFF'FFFF'FFFF - len buf
+= let d : mutable usize = 0 in
+  let failed : mutable bool = false in
+  let stuck : mutable bool = false in
+  let code : mutable i32 = 0 in
+  (* Each pass moves d on or ends the loop; the inner loop tries again. *)
+  while d < len buf && failed = false && stuck = false
+    invariant d <= len buf
+    decreases len buf - d + (if d < len buf && failed = false && stuck = false then 1 else 0)
+  do
+    let d0 = d in
+    let stalls : mutable u8 = 0 in
+    let went : mutable bool = false in
+    while went = false && failed = false && stalls < 16
+      invariant d <= len buf && stalls <= 16
+      invariant (if went then d > d0 else d = d0)
+      decreases 16 - stalls + (if went = false && failed = false && stalls < 16 then 1 else 0)
+    do
+      let rest = buf.[d .. len buf] in
+      let w = Pia.Sys.Posix.pwrite fd rest (len rest) (at + d) in
+      if w > 0 then (let k : usize = w in d <- d + k; went <- true)
+      else if w = 0 then stalls <- stalls + 1
+      else (
+        let e = Pia.Sys.Posix.errno in
+        if e = Pia.Sys.Posix.eintr then stalls <- stalls + 1
+        else (failed <- true; code <- e))
+    done;
+    if went = false && failed = false then stuck <- true
+  done;
+  if failed then Err (decode code)
+  else if d < len buf then Err Interrupted
+  else Ok ()
+
+let get_all (fd : i32) (at : usize) (buf : borrowed inout mutable [u8]) : result usize errno @threadsafe
+  requires len buf <= 0x7FFF'FFFF'FFFF'FFFF && at <= 0x7FFF'FFFF'FFFF'FFFF - len buf
+  ensures (match result with | Ok n -> n <= len buf | Err _ -> true)
+= let d : mutable usize = 0 in
+  let ended : mutable bool = false in
+  let failed : mutable bool = false in
+  let stuck : mutable bool = false in
+  let code : mutable i32 = 0 in
+  while d < len buf && ended = false && failed = false && stuck = false
+    invariant d <= len buf
+    decreases len buf - d + (if d < len buf && ended = false && failed = false && stuck = false then 1 else 0)
+  do
+    let d0 = d in
+    let stalls : mutable u8 = 0 in
+    let went : mutable bool = false in
+    while went = false && ended = false && failed = false && stalls < 16
+      invariant d <= len buf && stalls <= 16
+      invariant (if went then d > d0 else d = d0)
+      decreases 16 - stalls + (if went = false && ended = false && failed = false && stalls < 16 then 1 else 0)
+    do
+      let rest : mutable [u8] = buf.[d .. len buf] in
+      let r = Pia.Sys.Posix.pread fd rest (len rest) (at + d) in
+      if r > 0 then (let k : usize = r in d <- d + k; went <- true)
+      else if r = 0 then ended <- true
+      else (
+        let e = Pia.Sys.Posix.errno in
+        if e = Pia.Sys.Posix.eintr then stalls <- stalls + 1
+        else (failed <- true; code <- e))
+    done;
+    if went = false && ended = false && failed = false then stuck <- true
+  done;
+  if failed then Err (decode code)
+  else if stuck then Err Interrupted
+  else Ok d
+
+let write_at (fd : i32) (ps : borrowed inout mutable [place]) (at : usize) (buf : [u8]) : result unit errno @threadsafe
+= put_all fd at buf
+
+let read_at (fd : i32) (ps : [place]) (at : usize) (buf : borrowed inout mutable [u8]) : result usize errno @threadsafe
+= get_all fd at buf

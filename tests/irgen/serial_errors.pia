@@ -1,0 +1,15 @@
+(* `@serial` is for a C function, whose calls then take a lock (#80).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+(* CHECK-DAG: serial_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: @serial is only for a foreign declaration, '= extern "symbol"': Pia code takes a lock of Pia.Sync
+*)
+let same (x : u8) : u8 @serial = x
+
+(* CHECK-DAG: serial_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: @serial takes a lock around each call, and @threadsafe says that calls need none: write one of them
+*)
+let both () : i32 @serial @threadsafe ensures true = extern "rand"
+
+(* CHECK-DAG: serial_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: @serial cannot go with @length: the slice would be read after the lock is given back, while another call may change what C keeps there
+*)
+let table (n : usize) : [u8] @serial @length(n) ensures true = extern "c_table"

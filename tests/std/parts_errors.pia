@@ -1,0 +1,26 @@
+(* A part of a file has one owner, who gives it back (#79).
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Fs.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Parts.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Sys.Fs.Fs { file }
+import Pia.Sys.Parts.FileParts { part, place, whole, split, places, write_at }
+
+(* A part nobody gives back: the file would never be closed. *)
+let lost (f : moved file) : unit
+= let p = whole f in ()
+
+(* Nobody makes a part but the module. *)
+let forged (fd : i32) : part
+= { fd = fd; at = 0; size = 10 }
+
+(* One part has one owner. *)
+let twice (p : moved part) : (part, part)
+= (p, p)
+
+(* Expected errors.
+// CHECK: parts_errors.pia:12:3: error: 'p' has the @linear type Pia.Sys.Parts.part, so it must be consumed on every path out of its scope
+// CHECK: parts_errors.pia:16:3: error: Pia.Sys.Parts.part is sealed: only Pia.Sys.Parts can make one
+// CHECK: parts_errors.pia:20:7: error: 'p' was consumed by its use as a value
+*)

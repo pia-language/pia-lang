@@ -24,6 +24,7 @@ struct Theory {
   std::set<std::string> members;
   const char *kind = "theory";  // or "model", for messages
   std::set<std::string> sorts, abstracts;  // a theory's
+  std::set<std::string> constants; // the abstracts that take no parameters
   std::vector<NodePtr> axioms;  // qualified copies, for the model check
   // A theory over types (#1404): its parameters, `(k : type) (v : type)`,
   // which every member takes first, and their names.
@@ -649,6 +650,8 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
       } else if (hasFlag(*m, "abstract")) {
         t.abstracts.insert(cat(t.name, ".", m->text));
         if (!unfoldArrow(*m, diags)) continue;
+        if (m->kids[0]->kids.empty())
+          t.constants.insert(cat(t.name, ".", m->text));
       } else if (hasFlag(*m, "axiom") && hasFlag(*m, "rec")) {
         diags.error(m->loc, "an axiom is not recursive");
       } else if (!hasFlag(*m, "spec") && !hasFlag(*m, "lemma") &&
@@ -939,8 +942,9 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
   // of the theory's. A goal that fails over the axioms is tried there,
   // where everything is concrete: a counterexample in the model is one to
   // the axioms too, since the model meets them (ADR 0036). Copies of items
-  // that use other copies call those; an item that uses a theory member a
-  // model does not define, such as a theory lemma, gets no copy.
+  // that use other copies call those, so an item that uses the theory only
+  // through another gets one too (#2046); an item that uses a theory member
+  // a model does not define, such as a theory lemma, gets no copy.
   for (const auto &[theoryName, modelName] : info->modelled) {
     const Theory &t = theories.at(theoryName);
     // A theory over types gets no copies yet (#1404): its clients are
@@ -999,6 +1003,42 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
           changed = true;
         }
     }
+    // What says anything of the theory, itself or through what it names. A
+    // copy may call one of these only by its own copy: the original's
+    // contract and definition are over the theory's functions, which mean
+    // nothing in the model, so a counterexample there would be none (#2046).
+    // The theory's constants are the exception: an ordinary function's
+    // contract gives them the model's values (#974).
+    std::set<std::string> reaching;
+    std::function<bool(const Node &, bool)> reaches = [&](const Node &n,
+                                                          bool constants) {
+      if (n.kind == NodeKind::Name && n.flags.empty() &&
+          reaching.contains(n.text))
+        return true;
+      if ((n.kind == NodeKind::Name || n.kind == NodeKind::TypeName) &&
+          llvm::StringRef(n.text).starts_with(prefix) &&
+          (constants || !t.constants.contains(n.text)))
+        return true;
+      return llvm::any_of(
+          n.kids, [&](const NodePtr &k) { return reaches(*k, constants); });
+    };
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (const NodePtr &item : program.kids) {
+        if (item->kind != NodeKind::LetItem || item->text.empty() ||
+            item->kids.size() <= 3 || hasFlag(*item, "theory") ||
+            hasFlag(*item, "model") ||
+            item->kids[3]->kind == NodeKind::TypeValue ||
+            reaching.contains(item->text))
+          continue;
+        const bool ordinary =
+            !hasFlag(*item, "lemma") && !hasFlag(*item, "spec");
+        if (reaches(*item, /*constants=*/!ordinary) || holds(*item)) {
+          reaching.insert(item->text);
+          changed = true;
+        }
+      }
+    }
     const bool implemented =
         std::any_of(info->implementing.begin(), info->implementing.end(),
                     [&](const auto &f) { return f.second == t.name; });
@@ -1024,7 +1064,7 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
                            return p->kind == NodeKind::Param &&
                                   sema::isTypeParam(*p);
                          }) &&
-            (mentions(*item) || holds(*item)))
+            (mentions(*item) || reaching.contains(item->text)))
           functions[item->text] = item.get();
       std::function<void(const std::string &)> reach =
           [&](const std::string &name) {
@@ -1055,7 +1095,7 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
         continue;
       if (!info->copies && !hasFlag(*item, "refutable"))
         continue;
-      if (mentions(*item) || (implemented && holds(*item)))
+      if (mentions(*item) || reaching.contains(item->text))
         users[item->text] = item.get();
     }
     // Drop users of what no witness can stand for, to a fixed point.
@@ -1086,13 +1126,12 @@ void flattenTheories(Node &program, syntax::Diagnostics &diags,
             if (auto of = ctorOf.find(n.text);
                 of != ctorOf.end() && !okTypes.count(of->second))
               return false;
+          // a top-level function: fine unless it is a user of the theory
+          // with no witness
           if (n.kind == NodeKind::Name && n.flags.empty() &&
-              topLevel.count(n.text) && !ok.count(n.text)) {
-            // a top-level function: fine unless it is a user of the theory
-            // with no witness
-            for (const auto &[name, node] : users)
-              if (name == n.text) return false;
-          }
+              topLevel.contains(n.text) && !ok.contains(n.text) &&
+              (users.contains(n.text) || reaching.contains(n.text)))
+            return false;
           for (const NodePtr &k : n.kids)
             if (!usable(*k, ok)) return false;
           return true;

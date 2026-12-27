@@ -1,0 +1,27 @@
+(* A spread's tiles, read from the indices of a buffer that is a field of
+   a record, as `p.cells` and `q.at.cells` here. *)
+let plane = type { wide : u32; cells : [u32] }
+let boxed = type { n : u32; at : plane }
+
+let clear (row : borrowed inout mutable [u32]) : unit @threadsafe
+  ensures forall (i in 0 .. len row). row.[i] = 0
+= for i in 0 .. len row
+    invariant forall (j in 0 .. i). row.[j] = 0
+  do row.[i] <- 0 done
+
+(* Each iteration passes on a slice of 16 cells. *)
+let clear_rows (p : borrowed inout plane) (n : usize) : unit
+  requires n <= 1000 && len p.cells = n * 16
+= spread i in 0 .. n do clear p.cells.[i * 16 .. i * 16 + 16] done
+
+(* A field of a field, and slices that start one row in. *)
+let clear_inner (q : borrowed inout boxed) (n : usize) : unit
+  requires n <= 1000 && len q.at.cells = n * 16 + 16
+= spread i in 0 .. n do clear q.at.cells.[i * 16 + 16 .. i * 16 + 32] done
+
+(*
+// RUN: piac --verify --no-lint %s | FileCheck %s
+// CHECK: spread_fields.pia:15:25: proved: the iteration owns every cell it passes to 'clear' of 'p.cells' (c in 16 * i .. 16 * i + 16) [presburger]
+// CHECK: spread_fields.pia:20:25: proved: the iteration owns every cell it passes to 'clear' of 'q.at.cells' (c in 16 + 16 * i .. 16 + 16 * i + 16) [presburger]
+// CHECK: 15 proved, 0 failed, 0 skipped
+*)

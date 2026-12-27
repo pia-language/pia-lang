@@ -1,0 +1,83 @@
+(* Pia.Io.Files (#79): a task reads and writes a file while the other tasks of
+   its thread go on. A system has no way to wait for a disk as it has for a
+   socket, so each call runs on a thread of a `Pia.Io.Offload` pool.
+
+   Which bytes a call may touch is what it holds of the file: a `part`
+   (Pia.Sys.Parts) is moved in and given back when the call is done, so two
+   tasks never write one byte, and nobody reads what another task writes.
+
+   Trusted for this: the part is held here until the call is done, so the
+   bytes of the file that the thread reaches are its own. *)
+module Pia.Io.Files @trusted : FileTasks
+import Pia.Io.Ios { trouble }
+import Pia.Io.Offload.Offloads { pool, offload }
+import Pia.Sys.Fs.Fs { errno }
+import Pia.Sys.Parts.FileParts { part, place, from, read_at, write_at }
+import Pia.Task.Queue.Queues { address }
+
+interface FileTasks = sig
+  (** Writes all of buf to the first bytes of `m`, and gives `m` back. *)
+  let write_part : (p : borrowed pool) -> (m : moved part) -> (buf : [u8]) -> (part, result unit trouble) @suspends
+    requires len buf <= m.size
+    ensures result.0.fd = m.fd && result.0.at = m.at && result.0.size = m.size
+  (** Fills buf from the first bytes of `m`, or until the file ends, and gives `m` back with how many bytes there were. *)
+  let read_part : (p : borrowed pool) -> (m : moved part) -> (buf : out mutable [u8]) -> (part, result usize trouble) @suspends
+    requires len buf <= m.size
+    ensures result.0.fd = m.fd && result.0.at = m.at && result.0.size = m.size
+    ensures (match result.1 with | Ok n -> n <= len buf | Err _ -> true)
+  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
+  let theory Bytes
+  (** What the two above are made of. `held fd at n` says that the caller holds the n bytes from `at` of the file `fd`, which nothing outside this module proves. *)
+  let spec held : (fd : i32) -> (at : usize) -> (n : usize) -> bool
+  let put : (fd : i32) -> (at : usize) -> (buf : [u8]) -> result unit errno
+    requires held fd at (len buf)
+  let fill : (fd : i32) -> (at : usize) -> (to : u64) -> (n : usize) -> result usize errno
+    requires held fd at n
+    ensures (match result with | Ok k -> k <= n | Err _ -> true)
+end
+
+let theory Bytes = sig
+  let spec here : (fd : i32) -> (at : usize) -> (n : usize) -> bool
+end
+let model anywhere : Bytes = struct
+  let spec here (fd : i32) (at : usize) (n : usize) : bool = true
+end
+
+let spec held (fd : i32) (at : usize) (n : usize) : bool = Bytes.here fd at n
+
+(* The two on the thread of the pool, for a caller that holds a part with
+   these bytes. A file has no more than the part's type says. *)
+let put (fd : i32) (at : usize) (buf : [u8]) : result unit errno
+= assume len buf <= 0x7FFF'FFFF'FFFF'FFFF && at <= 0x7FFF'FFFF'FFFF'FFFF - len buf;
+  let ps : mutable [place] = unsafe view 1 (len buf) in
+  assume from ps fd at;
+  write_at fd ps at buf
+
+let fill (fd : i32) (at : usize) (to : u64) (n : usize) : result usize errno
+= assume n <= 0x7FFF'FFFF'FFFF'FFFF && at <= 0x7FFF'FFFF'FFFF'FFFF - n;
+  let ps : [place] = unsafe view 1 n in
+  assume from ps fd at;
+  let buf : mutable [u8] = unsafe view to n in
+  read_at fd ps at buf
+
+let write_part (p : borrowed pool) (m : moved part) (buf : [u8]) : (part, result unit trouble) @suspends
+= let fd = m.fd in
+  let at = m.at in
+  let sent = wait (offload p (let [fd, at, borrowed buf] (n : u32) : result unit errno => (assume held fd at (len buf); put fd at buf))) in
+  (m, match sent with
+    | Ok r -> (match r with | Ok -> Ok | Err e -> Err (System e))
+    | Err e -> Err e)
+
+let read_part (p : borrowed pool) (m : moved part) (buf : out mutable [u8]) : (part, result usize trouble) @suspends
+= let fd = m.fd in
+  let at = m.at in
+  let size = len buf in
+  let to = address buf in
+  let had = wait (offload p (let [fd, at, to, size] (n : u32) : result usize errno => (assume held fd at size; fill fd at to size))) in
+  (m, match had with
+    | Ok r ->
+      (match r with
+      (* `fill` promises it, but the job's result does not say so. *)
+      | Ok k -> (assume k <= size; Ok k)
+      | Err e -> Err (System e))
+    | Err e -> Err e)

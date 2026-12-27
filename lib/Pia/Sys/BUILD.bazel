@@ -12,6 +12,7 @@ exports_files([
     "Fs.pia",
     "Net.pia",
     "Pages.pia",
+    "Parts.pia",
     "Poll.pia",
     "Posix.pia",
     "Process.pia",
@@ -97,6 +98,19 @@ pia_library(
         "//lib/Pia/Mem:blocks",
         "//lib/Pia/Mem:heap",
         "//lib/Pia/Mem:pool",
+    ],
+)
+
+# Pia.Sys.Parts (#79): one file that several threads or tasks write at once.
+# tests/std/parts.pia checks its goals, and :parts_run writes a file from a
+# spread.
+pia_library(
+    name = "parts",
+    src = "Parts.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":fs",
+        ":posix",
     ],
 )
 

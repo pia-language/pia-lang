@@ -1,0 +1,32 @@
+(* A spread may call a foreign function declared `@serial`, itself or through
+   others, since each call holds a lock (#80), and the trust report lists
+   what the claim is. A `@threadsafe` Pia function may call one too.
+// RUN: piac --verify --no-lint --trust-report %s | FileCheck %s
+// RUN: piac --emit=llvm %s | FileCheck %s --check-prefix=CODE
+*)
+module Picks : Picks
+
+interface Picks = sig
+  let fill : (dst : out mutable [i32]) -> unit
+end
+
+let c_rand () : i32 @serial ensures true = extern "rand"
+
+let pick (n : u8) : i32 @threadsafe = if n = 0 then 0 else c_rand
+
+let fill (dst : out mutable [i32]) : unit
+=
+  spread i in 0 .. len dst do dst.[i] <- pick 1 done
+
+(* The one lock of the program, whichever module of it comes first, with
+   the thread that holds it and how many calls deep it is.
+// CODE: @__pia_serial = linkonce_odr global
+// CODE: call i32 @pthread_mutex_lock(ptr {{.*}}@__pia_serial)
+// CODE: call i32 @rand()
+// CODE: call i32 @pthread_mutex_unlock(ptr {{.*}}@__pia_serial)
+*)
+
+(* Expected report, in order.
+// CHECK: spread_serial.pia:13:1: trusted: the contract of the foreign function 'c_rand' (C symbol 'rand'), and that only @serial functions use the C state it uses (@serial)
+// CHECK: 2 proved, 0 failed, 0 skipped
+*)

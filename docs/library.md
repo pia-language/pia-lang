@@ -671,6 +671,7 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | --- | --- |
 | [`Pia.Sys.Posix`](../lib/Pia/Sys/Posix.pia) | The contracts of the POSIX functions Pia calls, as one interface that every target meets ([ADR 0057](adr/0057-posix-module-per-target-behind-one-interface.md)) |
 | [`Pia.Sys.Fs`](../lib/Pia/Sys/Fs.pia) | Files and folders over `Pia.Sys.Posix`, written once for both targets: a `@linear` `file` that must be closed exactly once, `open_read`, `create`, `read_some`, `write_all` and `close`; a folder's entries by name, `open_folder`, `next_entry` and `close_folder`; and `make_folder`, `remove_folder`, `remove` and `rename`. Each fails with a decoded `errno` |
+| [`Pia.Sys.Parts`](../lib/Pia/Sys/Parts.pia) | One file that several threads or tasks write at once, each its own bytes: `whole` makes a `file` into a `@linear` `part`, which `split` and `join` cut and mend, `places` lends a part's bytes for a `spread` to slice, and `write_at` and `read_at` say where they go. Two writes are proved to be of different bytes ([below](#one-file-several-writers)) |
 | [`Pia.Sys.Process`](../lib/Pia/Sys/Process.pia) | Other programs: `start program args env` gives a `@linear` `process`, which must be waited for exactly once, `start_to` sends its output and errors to files, and `wait` says whether it `Exited` with a status or was `Killed` by a signal. There is no shell, and the environment is the one given, such as `main`'s own |
 | [`Pia.Sys.Thread`](../lib/Pia/Sys/Thread.pia) | Threads of the operating system, for writing schedulers on: `spawn g n` starts one that runs `g n` and gives a `@linear` handle, `join` waits for it and is what it returned, and `cores` is how many can run at once. What the body captures and what it returns are `Sendable`, and what it borrows stays lent until the `join`. The body may use no module state but what is [`@per_thread`](tour.md#module-state), so it takes no memory from the default heaps yet. At most 1,022 threads run beside the first. Programs use `spread` or `Pia.Task` |
 | [`Pia.Sys.Bell`](../lib/Pia/Sys/Bell.pia) | A thread sleeps until another wakes it, over a pipe: `ring` counts, so one that comes before the `hear` is not lost. Schedulers wake their workers with it |
@@ -696,9 +697,48 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Io`](../lib/Pia/Io.pia) | Tasks that wait for the world outside ([#79](https://github.com/pia-language/pia-lang/issues/79)): `open_io` gives a thread its loop, `sleep` stops a task for a while, `listen`, `accept`, `connect`, `read` and `write_all` talk to other programs, `limit_to` and `stop` end a wait, and `close_io` ends the loop ([Tasks that sleep](#tasks-that-sleep), [Streams](#streams)) |
 | [`Pia.Io.Timers`](../lib/Pia/Io/Timers.pia) | What is due when, the earliest first: a binary heap over a slice, whose order is proved. `Pia.Io` keeps its sleepers in one |
 | [`Pia.Io.Offload`](../lib/Pia/Io/Offload.pia) | Threads for what blocks: `open_pool` makes a pool with a limit, `offload` runs a function on one of its threads while only the task that asked waits, and `close_pool` ends them ([Work that blocks](#work-that-blocks)) |
+| [`Pia.Io.Files`](../lib/Pia/Io/Files.pia) | Files for tasks: `write_part` and `read_part` take a `part` of a file, do the work on a pool's thread while the other tasks go on, and give the part back ([Files in tasks](#files-in-tasks)) |
 | [`Pia.Gpu`](../lib/Pia/Gpu.pia) | Devices, buffers and kernels on the GPU through a Metal host shim, which `--trust-report` lists as trusted ([ADR 0068](adr/0068-gpu-compute-through-spirv-and-metal.md)) |
 
 A spread marked `@place(gpu)` runs on the GPU without calling `Pia.Gpu` itself: [the GPU demo](placed.pia.md) shows one.
+
+### One file, several writers
+
+A `file` of `Pia.Sys.Fs` has one owner, who writes it from start to end. `whole` turns it into a `part`: a range of the file's bytes that its owner alone writes, at first all of them. `split` cuts a part in two and `join` puts two neighbours back together, so two tasks can each own a part, and `file_of` gives back the file to close.
+
+A `spread` needs no split. `places p` lends one `place` for each byte of a part. A place takes no memory: it only says, in proofs, which byte of which file it stands for. An iteration that writes a tile of the file takes the slice of places for that tile, and `write_at` requires the slice to match the offset it writes at. So the goals that prove two slices of a buffer apart prove two writes to a file apart.
+
+```console
+$ piac --emit=interface -o . lib/Pia/Sys/Gen/arm64_macos.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Fs.pia
+```
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Parts.pia
+```
+
+<!-- example: tiles.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Sys.Parts.FileParts { part, place, from, places, write_at }
+
+(* Writes n tiles of 256 bytes at once, and says which of them were written. *)
+let write_tiles (p : borrowed inout mutable part) (img : [u8]) (n : usize) (ok : borrowed inout mutable [bool]) : unit
+  requires n <= 1000 && len img = n * 256 && p.at = 0 && p.size = n * 256 && len ok = n
+  ensures p.fd = (old p).fd && p.at = (old p).at && p.size = (old p).size
+= let fd = p.fd in
+  let ps : mutable [place] = places p in
+  spread i in 0 .. n do
+    ok.[i] <- (match write_at fd ps.[i * 256 .. i * 256 + 256] (i * 256) img.[i * 256 .. i * 256 + 256] with
+      | Ok -> true
+      | Err _ -> false)
+  done
+```
+
+An iteration that takes one byte of the next tile fails its proof, as [parts_races](../tests/std/parts_races.pia) shows. The proofs are about writes made through `Pia.Sys.Parts`: another program, a second `open` of the same path, or a `file` built by hand from a descriptor number can still write the same bytes.
 
 ### Running a task
 
@@ -1008,6 +1048,46 @@ let flush (fd : i32) : bool
 - **The pool ends last.** It is `@linear` and each job borrows it, so `close_pool` comes after every job, and it ends the threads.
 
 [The test](../tests/std/Inputs/io_offload_run.pia) runs jobs of 50 ms side by side while another task goes on every millisecond.
+
+### Files in tasks
+
+A file is always ready as far as the system says, and then a read of it keeps the thread until the disk answers. `Pia.Io.Files` reads and writes on the threads of a pool, so only the task that asked waits:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Io/Files.pia
+```
+
+<!-- example: two_halves.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Io.Files.FileTasks { write_part }
+import Pia.Io.Offload.Offloads { pool }
+import Pia.Sys.Parts.FileParts { part, split, join }
+import Pia.Task.Tasks as T
+
+let save (p : borrowed pool) (m : moved part) (buf : [u8]) : (part, bool) @suspends
+  requires len buf <= m.size
+  ensures result.0.fd = m.fd && result.0.at = m.at && result.0.size = m.size
+= let (back, sent) = wait (write_part p m buf) in
+  (back, match sent with | Ok -> true | Err _ -> false)
+
+(* The first 1,000 bytes of m and the next 1,000, by two tasks at once. *)
+let save_both (p : borrowed pool) (m : moved part) (x : borrowed [u8]) (y : borrowed [u8]) : (part, bool) @suspends
+  requires m.size = 2000 && len x = 1000 && len y = 1000
+= let (a, b) = split m 1000 in
+  match T.spawn (save p a x) with
+  | Err f -> (let (a1, _) = T.run f in (join a1 b, false))
+  | Ok t ->
+    let (b1, right) = wait (save p b y) in
+    let (a1, left) = wait (T.join t) in
+    (join a1 b1, left && right)
+```
+
+- **A call takes a [part](#one-file-several-writers) and gives it back.** Whoever has a part is alone with those bytes, so two tasks never write one byte, and nobody reads what another task still writes. That `join` gets two neighbours back is proved from what `save` promises.
+- **`write_part` writes all of its buffer** to the first bytes of the part, and **`read_part` fills its buffer** or stops where the file ends, and says how many bytes there were. A buffer longer than the part is a failed goal.
+- **A failure gives the part back too**, beside `System e` for what the system said, or another `trouble` when the pool could not run the job.
+
+[The test](../tests/std/Inputs/io_files_run.pia) writes the halves of a file from two tasks and reads them back in two others.
 
 ### Cancelling a task
 

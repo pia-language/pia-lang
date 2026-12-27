@@ -20,8 +20,10 @@
 #
 # fibres.pia suspends two coroutines, which tools/debug/pia_fibres.py lists
 # and whose locals it shows (#987); in nested.pia one coroutine resumes
-# another. They need the library's objects, so Bazel compiles them: the rest
-# of the arguments are the objects of //tests/debug:fibres and :nested.
+# another. tasks.pia has three tasks that no stack holds, which it lists with
+# what each waits for, and whose locals it prints (#77). They need the library's
+# objects, so Bazel compiles them: the rest of the arguments are the objects of
+# //tests/debug:fibres, :nested and :tasks.
 #
 #   tests/debug/debugger_test.sh <piac> <libmlir_async_runtime.{so,dylib}>
 #     <objects>...
@@ -330,7 +332,7 @@ for o; do
     *) cp "$o" "coro/$i.o" ;;
   esac
 done
-for p in fibres nested; do
+for p in fibres nested tasks; do
   [ -f $p.o ] || { echo "FAIL: no object of //tests/debug:$p"; exit 1; }
   cc -o $p $p.o coro/*.o -lm -lpthread
   cp "$here/$p.pia" .
@@ -393,6 +395,41 @@ for line in "0x[0-9a-f]+  running    on a thread's stack now$" \
   "0x[0-9a-f]+  resuming another  in middle at nested\\.pia:$resume$"; do
   grep -Eq -- "$line" nested.txt || { echo "FAIL: nested.pia: no line matching '$line'"; exit 1; }
 done
+
+# tasks.pia: at the call of `look`, one task has stopped twice in `squares` and
+# another waits for it. The third, in a scope, is in `squares` itself. Which of
+# them comes first depends on where the system maps memory.
+look=$(grep -n '^let look' tasks.pia | cut -d: -f1)
+pause=$(grep -n 'wait pause;' tasks.pia | cut -d: -f1)
+join=$(grep -n 'wait (join h) in v' tasks.pia | cut -d: -f1)
+inner=$(grep -n 'let _ = wait (squares n)' tasks.pia | cut -d: -f1)
+if [ "$(uname)" = Darwin ]; then
+  dsymutil tasks
+  lldb --batch -o "command script import $commands" \
+    -o "breakpoint set -f tasks.pia -l $look" -o run -o 'pia fibres' \
+    -o 'pia fibre 1' -o 'pia fibre 2' -o 'pia fibre 3' \
+    -o kill ./tasks > tasks.txt 2>&1 || true
+  expect='^locals = \(sum = 1, i = 2\)$
+^locals = \(squares = \(i = 3\)\)$'
+else
+  gdb -nx -batch -x "$commands" -ex "break tasks.pia:$look" -ex run \
+    -ex 'pia fibres' -ex 'pia fibre 1' -ex 'pia fibre 2' -ex 'pia fibre 3' \
+    -ex kill ./tasks > tasks.txt 2>&1 || true
+  expect='^locals = \{sum = 1, i = 2 .*\}$
+^locals = \{squares = \{i = 3 .*\}\}$'
+fi
+expect="  ready +in squares at tasks\\.pia:$pause$
+  waiting +in doubled at tasks\\.pia:$join, waiting for [1-3]$
+  ready +in checked at tasks\\.pia:$inner, waiting on squares$
+^state = line_$pause$
+^state = line_${inner}_squares_$pause$
+$expect"
+cat tasks.txt
+while IFS= read -r line; do
+  grep -Eq -- "$line" tasks.txt || { echo "FAIL: tasks.pia: no line matching '$line'"; exit 1; }
+done <<EOF
+$expect
+EOF
 
 echo "PASS"
 

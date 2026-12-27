@@ -32,6 +32,12 @@ let lie (dst : inout mutable [u32]) (n : usize) : unit
   ensures dst.[2] = old dst.[2]
 = spread i in 0 .. n do dst.[2 * i] <- 9 done
 
+let bag = type { at : [u32] }
+
+let field (b : inout bag) (n : usize) : unit
+  requires n <= 1000 && len b.at = 4 * n + 1
+= spread i in 0 .. n do fill b.at.[4 * i .. 4 * i + 5] done
+
 (* Expected report, in order.
 // CHECK: spread_tile_races.pia:10:51: proved: '*' does not overflow usize [presburger]
 // CHECK: spread_tile_races.pia:10:55: proved: '+' does not overflow usize [presburger]
@@ -73,5 +79,8 @@ let lie (dst : inout mutable [u32]) (n : usize) : unit
 // CHECK: spread_tile_races.pia:33:25: proved: the index is within bounds [presburger]
 // CHECK: spread_tile_races.pia:32:3: failed: the postcondition holds
 // CHECK-NEXT: counterexample: len dst = {{-?[0-9]+}}, n = {{-?[0-9]+}}
-// CHECK: 23 proved, 6 failed, 0 skipped
+// CHECK: spread_tile_races.pia:39:25: failed: the iteration owns every cell it passes to 'fill' of 'b.at' (c in 4 * i .. 4 * i + 4)
+// CHECK-NEXT: counterexample: {{.*}}
+// CHECK-NEXT: hint: iterations i = {{[0-9]+}} and i' = {{[0-9]+}} may both write b.at.[{{[0-9]+}}]
+// CHECK: 27 proved, 7 failed, 0 skipped
 *)

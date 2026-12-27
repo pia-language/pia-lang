@@ -165,6 +165,9 @@ void solveJob(const Job &job, const solve::Options &options, Outcome &out,
       std::string f = *answer.opaque.begin();
       // `with` names the generic, not the instance a goal called.
       f = f.substr(0, f.find('<'));
+      // Nor the copy of it that stands in the model.
+      if (std::string copy = cat(out.model, ".witness."); f.starts_with(copy))
+        f = f.substr(copy.size());
       // A named cost is seen by name where a bound names it (ADR 0128).
       llvm::StringRef named(f);
       if (size_t at = named.rfind(".cost."); at != llvm::StringRef::npos)

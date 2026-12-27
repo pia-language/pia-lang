@@ -393,6 +393,51 @@ theorem exit_bits {w : Nat} (hw : 1 < w) (h x : BitVec w) :
   · apply BitVec.eq_of_toInt_eq
     rw [BitVec.toInt_srem, BitVec.toInt_one hw]; simp
 
+/-- `met`: after a loop from 0 to hi by ones, where hi is no less than 0, the
+variable is hi, by the two facts that say what it is and the one that says
+that. -/
+theorem met_sound (S : Sem U) {k : Nat} {hi : Term} {le lt ge eq add minus rem one zero : Op}
+    (hS : Counts S lt ge eq add minus rem one zero)
+    (top : ∀ z h e, ¬ S.yes (S.op lt [z, h] e) → S.yes (S.op le [z, h] e) → z e = h e)
+    (meet : ∀ g h e, S.yes (S.op ge [g, h] e) → S.yes (S.op lt [S.op add [g, S.op minus [h]], S.op one []] e) →
+      S.yes (S.op le [S.op zero [], h] e) → g e = h e)
+    {x r : Term} (a : Asg U)
+    (stays : Holds S a (.app .imp [.app .neg [.app lt [.app zero [], hi]], .app eq [.con k, .app zero []]]))
+    (ends : Holds S a (.app .imp [.app lt [.app zero [], hi], .app .both [.app .both [.app ge [.con k, hi],
+      .app lt [.app add [.con k, .app minus [hi]], .app one []]], .app eq [.app rem [x, .app one []], .app zero []]]]))
+    (floor : Holds S a (.app .both [.app le [.app zero [], hi], r])) :
+    Holds S a (.app eq [.con k, hi]) := by
+  unfold Holds at *
+  simp only [eval, evals, S.imp, S.neg, S.both, hS.same] at *
+  by_cases h : S.yes (S.op lt [S.op zero [], eval S a hi] fun _ => default)
+  · exact meet _ _ _ (ends h).1.1 (ends h).1.2 floor.1
+  · exact (stays h).trans (top _ _ _ h floor.1)
+
+/-- What `met_sound` asks, of a bit-vector's operators. -/
+theorem met_bits {w : Nat} (hw : 1 < w) (g h : BitVec w) (h0 : (0#w).sle h = true) :
+    ((0#w).slt h = false → 0#w = h) ∧
+    (h.sle g = true → (g + -h).slt 1#w = true → g = h) := by
+  have e1 := BitVec.toInt_one hw
+  have b1 := BitVec.toInt_lt (x := g)
+  have hp : (2 : Int) ^ w = 2 * 2 ^ (w - 1) := by
+    obtain ⟨n, rfl⟩ : ∃ n, w = n + 1 := ⟨w - 1, by omega⟩
+    simp [Int.pow_succ, Int.mul_comm]
+  have hq : ((2 ^ w : Nat) : Int) = (2 : Int) ^ w := by simp
+  rw [BitVec.sle_iff_toInt_le, BitVec.toInt_zero] at h0
+  refine ⟨fun n => ?_, fun hg hl => ?_⟩
+  · apply BitVec.eq_of_toInt_eq
+    have : ¬ (0#w).slt h = true := by simp [n]
+    rw [BitVec.slt_iff_toInt_lt, BitVec.toInt_zero] at this
+    rw [BitVec.toInt_zero]; omega
+  · rw [BitVec.sle_iff_toInt_le] at hg
+    rw [← BitVec.sub_eq_add_neg, BitVec.slt_iff_toInt_lt, e1, BitVec.toInt_sub, Int.bmod_eq_of_le (by omega) (by omega)] at hl
+    apply BitVec.eq_of_toInt_eq; omega
+
+/-- Without the third fact there may be another: of four bits, 0 less -8 is
+-8, which is less than 1, though 0 is not -8. -/
+theorem floor_needed : ∃ g h : BitVec 4, h.sle g = true ∧ (g + -h).slt 1#4 = true ∧ g ≠ h :=
+  ⟨0#4, 8#4, by decide, by decide, by decide⟩
+
 /-- With a step of two there may be no such value: the end is the greatest
 number there is, and the steps go past it. -/
 theorem one_needed : ∃ hi : BitVec 8, (0#8).slt hi = true ∧
