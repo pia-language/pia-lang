@@ -813,7 +813,7 @@ let page_idle (r : region) (p : borrowed Pia.Mem.Slab.slab u8 r) (g : usize) : b
   costs calls <= 0
   costs iterations <= 0
   with idle_page
-= (p |~ g)
+= let g2 : int{0..65536} = g in (p |~ g2)
 
 (* The same for the eight spans from a, so that idle_at looks for its span
    among four eights and then eight spans, not 32 at once. *)
@@ -901,7 +901,7 @@ let settle0 (r : region) (@keeps h : inout mutable heap r) (s : usize) : unit
            let v : usize = h.w0.ring.[k] in
            h.hand0 <- (if k + 1 < len h.w0.ring then k + 1 else 0);
            let o : usize = v -| 1 in
-           let still = v > 0 && v <= h.s0.n / 32 && (h.s0 |~ o) in
+           let still = v > 0 && v <= h.s0.n / 32 && v <= 65537 && (let o2 : int{0..65536} = v - 1 in (h.s0 |~ o2)) in
            (* The page to release: g when o goes round again, else o. *)
            let again = still && h.w0.at.[o] = 2 in
            let gone = if again then g else o in
