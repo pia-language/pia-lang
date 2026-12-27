@@ -75,6 +75,9 @@ ATTRIBUTE_EXEMPT = set()
 
 # Feature tests that test no feature of their own, and why.
 VERIFY_EXEMPT = {
+    # The bug fix of #2076: a where read with the arguments of its type, no
+    # feature.
+    "where_type_args.pia",
     # The bug fix of #1838: goals that pia-solve refused, no feature.
     "goals_model_copy.pia",
     # Inputs of container_calls.pia: the toy module it imports and the

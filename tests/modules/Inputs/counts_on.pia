@@ -1,0 +1,7 @@
+(* Reaches the counter only through the other module's generic. *)
+module CountsOn : CountsOns
+import Counted.Counts { counted }
+interface CountsOns = sig
+  let go : (x : u32) -> u32
+end
+let go (x : u32) : u32 = counted x

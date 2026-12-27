@@ -1,0 +1,9 @@
+(* A counter, which only one task may use, and a generic over it. *)
+module Counted : Counts
+interface Counts = sig
+  let bump : () -> unit
+  let counted : (t : type) -> (x : t) -> t
+end
+let n : mutable u32 = 0
+let bump () : unit = n <- n +| 1
+let counted (t : type) (x : t) : t = bump; x

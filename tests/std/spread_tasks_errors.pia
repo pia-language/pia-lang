@@ -1,0 +1,34 @@
+(* A channel and an event belong to the tasks of one thread, though tasks
+   share them: iterations of a spread, which run on several, may not reach
+   them, nor the functions that only read or write their memory (#2072).
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Chan.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Signal.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Chan.Chans { sender, clone, close }
+import Pia.Sync.Signal.Signals { event, clear, is_set }
+
+(* CHECK: spread_tasks_errors.pia:[[@LINE+3]]:{{.*}}: error: a spread cannot call 'Pia.Task.Queue.one_thread', through 'Pia.Chan.clone'
+*)
+let clones (tx : borrowed sender u32) : unit
+= spread i in 0 .. 2 do close (clone tx) done
+
+(* CHECK: spread_tasks_errors.pia:[[@LINE+3]]:{{.*}}: error: a spread cannot call 'Pia.Sync.Signal.clear'
+*)
+let clears (e : borrowed event) : unit
+= spread i in 0 .. 2 do clear e done
+
+(* CHECK: spread_tasks_errors.pia:[[@LINE+3]]:{{.*}}: error: a spread cannot call 'Pia.Sync.Signal.is_set'
+*)
+let asks (e : borrowed event) : unit
+= spread i in 0 .. 2 do (let _ = is_set e in ()) done

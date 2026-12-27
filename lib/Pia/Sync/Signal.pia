@@ -15,7 +15,7 @@ module Pia.Sync.Signal @trusted : Signals
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
 import Pia.Mem.Alloc.Allocators
-import Pia.Task.Queue.Queues { line, no_line, stand, call, dismiss, address }
+import Pia.Task.Queue.Queues { line, no_line, stand, call, dismiss, address, one_thread }
 import Pia.Task.Tasks { pause }
 
 interface Signals = sig
@@ -131,13 +131,14 @@ let set (e : borrowed event) : unit
   keep e.at s
 
 let clear (e : borrowed event) : unit
-= assume held e.at;
+= one_thread;
+  assume held e.at;
   let s : mutable signal = look e.at in
   s.set <- false;
   keep e.at s
 
 let is_set (e : borrowed event) : bool
-= assume held e.at; (look e.at).set
+= one_thread; assume held e.at; (look e.at).set
 
 (* Whether the event is still to happen, and if so, stands in line for it. *)
 let must_wait (at : u64) : bool

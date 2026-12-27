@@ -93,6 +93,9 @@ interface Queues = sig
   (** The `at` of the one that is asked, or 0. *)
   let watching : () -> u64
     costs stack <= 1024
+  (** Does nothing. Whoever calls it is for one thread only, as all that reaches the queue is: for what reads or writes memory that tasks share by its address, where piac cannot see that two threads could. *)
+  let one_thread : () -> unit
+    costs stack <= 1024
   let unwatch : () -> unit
     costs stack <= 1024
   (** Lets the others run: until the task that the last `park` named has
@@ -328,6 +331,7 @@ let watching () : u64
 = let from = watched in
   if from = 0 then 0 else (let w : [watcher] = unsafe view from 1 in w.[0].at)
 let unwatch () : unit = watched <- 0
+let one_thread () : unit = let _ = watched in ()
 
 (* Whether any task waits for news, having asked for it. *)
 let news (idle : bool) : bool @reenters

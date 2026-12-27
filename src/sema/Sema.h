@@ -200,6 +200,13 @@ class TypeResolver {
     auto it = valueArgs_.find(record);
     return it == valueArgs_.end() ? nullptr : &it->second;
   }
+  // An instance's type arguments: `vec<u8, 4>` has `t`, which is u8. A
+  // refinement may name them, as in `where good<t> xs`.
+  const std::map<std::string, mlir::Type> *
+  instanceTypes(const std::string &record) const {
+    auto it = instanceTypes_.find(record);
+    return it == instanceTypes_.end() ? nullptr : &it->second;
+  }
   // The value parameter `name` of the body being built, or null.
   const ValueArg *valueParam(const std::string &name) const {
     auto it = values_.find(name);
@@ -442,6 +449,7 @@ class TypeResolver {
   std::map<const void *, const syntax::Node *> bareArrows_;
   std::map<const void *, const syntax::Node *> borrowedArrows_;
   std::map<std::string, ValueArgs> valueArgs_; // by instance, `vec<u8, 4>`
+  std::map<std::string, std::map<std::string, mlir::Type>> instanceTypes_;
   std::map<std::string, TypeLowering> lowerings_; // by record name
   std::map<std::string, unsigned> licences_;      // by record name
   ValueArgs values_; // the value parameters of the body being built

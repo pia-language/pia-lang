@@ -1397,7 +1397,18 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
     if (seek == Seek::Blocking &&
         (allowsBlocking(*item) || containsNode(*item, waits)))
       continue;
-    namesIn(*item, uses[keyOf(*item)]);
+    std::set<std::string> &used = uses[keyOf(*item)];
+    namesIn(*item, used);
+    // An imported generic names its own module's items by their last names
+    // (#2082).
+    if (size_t at = item->flags.find("from:"); at != std::string::npos) {
+      std::string from = item->flags.substr(at + 5);
+      from = from.substr(0, from.find(' '));
+      std::set<std::string> own;
+      for (const std::string &n : used)
+        own.insert(cat(from, ".", n));
+      used.merge(own);
+    }
     preorder(*item, [&](const Node &n) {
       if (n.kind == N::Binary)
         if (const char *op = typeOperator(n.text))
