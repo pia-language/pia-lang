@@ -138,6 +138,7 @@ interface SparseHashes = sig
     ensures forall (s in 0 .. r). ks.[o2 + s] = old (ks.[o + s]) && vs.[o2 + s] = old (vs.[o + s])
     ensures forall (s in r + 1 .. c + 1). ks.[o2 + s] = old (ks.[o + s - 1]) && vs.[o2 + s] = old (vs.[o + s - 1])
     ensures forall (q in 0 .. len ks). (o2 <= q && q < o2 + c + 1) || (ks.[q] = old (ks.[q]) && vs.[q] = old (vs.[q]))
+    ensures gapped (old ks) (old vs) ks vs o o2 c r
     costs iterations <= 64
     costs calls <= 0
   (** Takes rank r out of a group's c packed entries at o. *)
@@ -1240,8 +1241,12 @@ interface SparseHashes = sig
     ensures forall (z : k) (w : t). seenp ks vs bs ids 0 z w = false
   let lemma seen_step : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (i : usize) -> unit
     requires len bs <= 1099511627776 && i < 64 * len bs && len vs = len ks
-    ensures forall (z : k). seen ks bs ids (i + 1) z = (seen ks bs ids i z || (on (len ks) bs ids i && same (kat ks bs ids i) z))
-    ensures forall (z : k) (w : t). seenp ks vs bs ids (i + 1) z w = (seenp ks vs bs ids i z w || (on (len ks) bs ids i && same (kat ks bs ids i) z && vat vs bs ids i = w))
+    ensures forall (z : k). seen ks bs ids (i + 1) z ==> seen ks bs ids i z || (on (len ks) bs ids i && same (kat ks bs ids i) z)
+    ensures forall (z : k). seen ks bs ids i z ==> seen ks bs ids (i + 1) z
+    ensures forall (z : k). (on (len ks) bs ids i && same (kat ks bs ids i) z) ==> seen ks bs ids (i + 1) z
+    ensures forall (z : k) (w : t). seenp ks vs bs ids (i + 1) z w ==> seenp ks vs bs ids i z w || (on (len ks) bs ids i && same (kat ks bs ids i) z && vat vs bs ids i = w)
+    ensures forall (z : k) (w : t). seenp ks vs bs ids i z w ==> seenp ks vs bs ids (i + 1) z w
+    ensures forall (z : k) (w : t). (on (len ks) bs ids i && same (kat ks bs ids i) z && vat vs bs ids i = w) ==> seenp ks vs bs ids (i + 1) z w
   let lemma seen_all : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> unit
     requires len bs <= 1099511627776 && len vs = len ks
     ensures forall (z : k). seen ks bs ids (64 * len bs) z = keyed ks bs ids z
@@ -2326,15 +2331,26 @@ let put (k : type) (t : type) (ks : borrowed inout mutable [k]) (vs : borrowed i
   pc (b & lo);
   let r : usize = popcount (b & lo) in
   rank_mono b jj 64; rank_all b;
+  assert ((b & lo) = (b & low jj));
+  assert (r = rank b jj);
   let o2 = Pia.Mem.Slab.offset nid (Pia.Mem.Slab.bsize nid) in
   let o = if b = 0 then o2 else (let d = ids.[g] in Pia.Mem.Slab.offset d (Pia.Mem.Slab.bsize d)) in
   (if b <> 0 then (with laid in assert (p64 b <= Pia.Mem.Slab.size ids.[g] && fits ids.[g] (len ks))) else ());
+  assert (len vs = len ks && r <= c);
+  assert (o + c <= len ks);
+  assert (o2 + c + 1 <= len ks);
+  assert (o = o2 || o + c <= o2 || o2 + c + 1 <= o);
   gap ks vs o o2 c r x y;
+  assert (gapped (old ks) (old vs) ks vs o o2 c r);
+  assert (o2 = Pia.Mem.Slab.base nid && c = p64 b && r = rank b jj);
   bs.[g] <- (b | (1u64 << jj));
   ids.[g] <- nid;
   put_laid (old bs) (old ids) bs ids (len ks) p nid;
   rank_ins b jj jj;
   assert (on (len ks) bs ids p);
+  assert (grown (len (old ks)) (old bs) (old ids) bs ids p nid);
+  assert ((old bs).[p >> 6] = 0 || o = Pia.Mem.Slab.base (old ids).[p >> 6]);
+  assert (gapped (old ks) (old vs) ks vs o (Pia.Mem.Slab.base nid) (p64 (old bs).[p >> 6]) (rank (old bs).[p >> 6] (p & 63)));
   put_all (old ks) (old vs) (old bs) (old ids) ks vs bs ids p nid o
 
 (* Slot i is on the run from slot b up to slot j, not j itself, going
