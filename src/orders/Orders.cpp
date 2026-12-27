@@ -180,6 +180,11 @@ bool touches(const Event &e) {
 // at one time, or it is a race.
 bool atomic(const Event &e) { return touches(e) && e.order != Order::Plain; }
 
+// Whether it is a number the program asked for.
+bool chosen(const Event &e) {
+  return e.kind == Kind::Choice || e.kind == Kind::Turns;
+}
+
 bool samePlace(const Event &x, const Event &y) {
   return atomic(x) && atomic(y) && x.place == y.place && x.life == y.life;
 }
@@ -440,14 +445,15 @@ private:
       e.where = where;
       step(e);
     }
-    uint64_t choose(uint64_t among) override {
+    uint64_t choose(uint64_t among, Kind kind) override {
       if (among < 2)
         return 0;
       Event e;
-      e.kind = Kind::Choice;
+      e.kind = kind;
       e.place = among;
       e = step(e);
-      choice_ = at_ - 1;
+      // After some turns of the others, they are what goes on.
+      choice_ = kind == Kind::Turns && e.value > 0 ? -1 : at_ - 1;
       return e.value;
     }
     void leads(int where) override {
@@ -486,7 +492,7 @@ private:
   private:
     Event step(const Event &e) {
       if (at_ == int(g_.threads[me_].size())) {
-        if (atomic(e) || e.kind == Kind::Choice) {
+        if (atomic(e) || chosen(e)) {
           out_.how = Reached::Wants;
           out_.event = e;
           throw Stop();
@@ -623,7 +629,7 @@ private:
   void visit(Graph g, std::optional<Id> added) {
     if (over())
       return;
-    if (added && g[*added].kind != Kind::Choice) {
+    if (added && !chosen(g[*added])) {
       if (!allowed(g, *added))
         return;
       if (std::optional<Id> other = race(g, *added)) {
@@ -737,7 +743,7 @@ private:
     e.stamp = g.next++;
     g.threads[t].push_back(e);
     g.place(me);
-    if (e.kind == Kind::Choice) {
+    if (chosen(e)) {
       for (uint64_t v = 0; v < e.place && !over(); ++v) {
         g[me].value = v;
         visit(g, me);
@@ -872,7 +878,7 @@ private:
   // thread chose, only the first counts, or each would come again.
   static bool addedNewest(const Graph &g, Id e, const Clock &needs, Id w) {
     const Event &x = g[e];
-    if (x.kind == Kind::Choice)
+    if (chosen(x))
       return x.value == 0;
     if (!atomic(x))
       return true;

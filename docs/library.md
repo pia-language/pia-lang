@@ -2091,7 +2091,7 @@ The test prints `'no_count_lost' is true in every order (6)`: three threads can 
 ```
 
 - **What it finds.** An order in which the function is false, two threads that use one word of plain memory with nothing to say which is first, and threads that wait for each other for good. A program that aborts goes wrong too.
-- **What it runs.** The code that `piac` makes, before LLVM optimises it, so the library's code is checked with the program's. Threads come from `Pia.Sys.Thread`. A program that calls another foreign function, or runs a `spread`, is reported as not known. So is one whose started threads use [`@per_thread`](tour.md#module-state) state: a thread may go on with what one that ended left there, and that is not searched. The first thread may use its own.
+- **What it runs.** The code that `piac` makes, before LLVM optimises it, so the library's code is checked with the program's. Threads come from `Pia.Sys.Thread`, and from a `spread`, each iteration of which takes a thread of its own. A program that calls another foreign function is reported as not known. So is one whose started threads use [`@per_thread`](tour.md#module-state) state: a thread may go on with what one that ended left there, and that is not searched. The first thread may use its own.
 - **What a pass says.** The function is true, with this many threads and these inputs. It says nothing about more threads. A pass is a check of one function, not a proved contract, and no certificate lists it.
 - **Loops that wait.** A loop that reads again until another thread writes takes no turn that would change nothing, so a lock's loop does not make the search endless. The count `left` above, which only shows that the loop ends, does not matter, nor does calling `sched_yield` once in so many of them; a loop that counts its turns for another reason is run for each number of them. The search gives up after a million orders, or `--max-orders=<n>`, and a function that it did not finish does not pass.
 - **Tasks too.** Each time [`Pia.Task`](#tasks-beside-each-other) picks the task that goes on, every task in the queue is tried, not only the one that has waited longest ([below](#every-turn)).
@@ -2140,9 +2140,11 @@ It is true each time the program runs, and `piac --test` says that it need not b
   thread 0  tests/orders/tasks_early.pia:9  lets task 1 of the 2 in the queue go on
   thread 0  tests/orders/tasks_early.pia:9  lets task 2 of the 2 in the queue go on
   thread 0  tests/orders/tasks_early.pia:9  lets task 2 of the 2 in the queue go on
+To take this order again, write `run_deterministic 16402` for `run`.
 ```
 
-Each line is a choice, with the line of the function that was picked. The fix is to say what `take` needs: a [promise](#promises), a [channel](#channels-between-tasks), or the `join` of `make` before it. A wake-up that comes before anyone waits for it shows the same way. All tasks then wait, the queue ends the program, and the report says that `it aborts`.
+Each line is a choice, with the line of the function that was picked. The last line gives a seed for [`run_deterministic`](#tasks-beside-each-other), which takes these turns in an ordinary program, so you can step through the order in a debugger. It is there when the function calls `run` once and starts no threads. The fix is to say what `take` needs: a [promise](#promises), a [channel](#channels-between-tasks), or the `join` of `make` before it. A wake-up that comes before anyone waits for it shows the same way. All tasks then wait, the queue ends the program, and the report says that `it aborts`.
 
+- **The task that `run` was given** is one of those that take turns. After a `pause` it goes on before the others, or after any number of their turns, though `run` itself always gives them one.
 - **`run_deterministic` tries the orders of some seeds.** Use it in a test of a large program, and `@anyorder` for a small one, where a pass covers them all.
 - **A task that asks again and again**, with `wait pause` in a loop until another has done something, can go first any number of times, so the search stops at its limit and the function does not pass. Wait for an event or a promise instead.

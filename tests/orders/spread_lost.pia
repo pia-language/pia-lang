@@ -1,0 +1,17 @@
+(* Two iterations of a `spread` that each read a count and write it back: one
+   of the additions may be lost (#81). *)
+@trusted
+
+let count (c : borrowed [atomic u32]) (n : u32) : unit
+  requires len c = 1
+= spread i in 0 .. n do
+    atomic_store relaxed c.[0] (atomic_load relaxed c.[0] +| 1)
+  done
+
+let program (c : borrowed [atomic u32]) : bool
+  requires len c = 1
+= count c 2; atomic_load relaxed c.[0] = 2
+
+let none_lost () : bool @anyorder
+= let words : mutable [u32; 1] = zeros in
+  program (cast words.[..])

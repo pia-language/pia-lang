@@ -700,6 +700,23 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Inputs/task_seeds_run.pia: the seeds that reports of `@anyorder` give take the
+# orders that those show (#81).
+pia_binary(
+    name = "task_seeds_run",
+    src = "Inputs/task_seeds_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:task"],
+)
+
+sh_test(
+    name = "task_seeds_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_seeds_run)"],
+    data = [":task_seeds_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Inputs/task_line_stop.pia: a task that would leave its address in a line stops
 # the program, and so do the other ways to break the rules of a line (#81).
 pia_binary(

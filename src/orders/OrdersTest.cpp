@@ -51,7 +51,8 @@ Seen inEveryOrder(const std::vector<Body> &threads) {
     std::string reads;
     for (size_t t = 1; t < run.size(); ++t)
       for (const Event &e : run[t])
-        if (e.kind == Kind::Read || e.kind == Kind::Choice)
+        if (e.kind == Kind::Read || e.kind == Kind::Choice ||
+            e.kind == Kind::Turns)
           reads += std::to_string(e.value);
     out.reads.insert(reads);
   };
@@ -118,6 +119,8 @@ TEST(Orders, Choices) {
   gives({then({choose(3), choose(2)})}, 6,
         {"00", "01", "10", "11", "20", "21"});
   gives({then({choose(1)})}, 1, {""});
+  gives({then({[](Thread &t) { t.choose(3, Kind::Turns); }, choose(2)})}, 6,
+        {"00", "01", "10", "11", "20", "21"});
   gives({then({load(kX, kRelaxed), choose(2)}), then({store(kX, 1, kRelaxed)})},
         4, {"00", "01", "10", "11"});
   gives({then({choose(2), load(kX, kRelaxed)}), then({store(kX, 1, kRelaxed)})},

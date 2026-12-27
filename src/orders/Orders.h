@@ -30,7 +30,18 @@ enum class Order : uint8_t {
   Ordered
 };
 
-enum class Kind : uint8_t { Read, Write, Fence, Spawn, Join, Choice, End };
+// A Choice is which task goes on, and Turns how many of the others take a turn
+// before the one that stopped goes on: both are numbers the program asks for.
+enum class Kind : uint8_t {
+  Read,
+  Write,
+  Fence,
+  Spawn,
+  Join,
+  Choice,
+  Turns,
+  End
+};
 
 // The `at`th event of `thread`, or the first value of a place, which was
 // there before anything ran.
@@ -45,7 +56,7 @@ struct Event {
   Kind kind = Kind::Read;
   Order order = Order::Plain;
   uint64_t place = 0; // the address, the thread for Spawn and Join, or how
-                      // many a Choice is among
+                      // many a Choice or Turns is among
   // Which life of the place an atomic event is in. A write that is not
   // atomic starts one, as it orders all that came before and after.
   int life = 0;
@@ -87,7 +98,7 @@ public:
   virtual int spawn(std::function<void(Thread &)> body, int where = 0) = 0;
   virtual void join(int thread, int where = 0) = 0;
   // A number below `among`, each in runs of its own.
-  virtual uint64_t choose(uint64_t among) = 0;
+  virtual uint64_t choose(uint64_t among, Kind kind = Kind::Choice) = 0;
   // Says where the thread's last choice led, if nothing has yet.
   virtual void leads(int where) = 0;
   // Goes on only in runs where `ok`: what a loop that waits for a value

@@ -179,7 +179,7 @@ Line counts are as of 2026-11-23. For a file over 1,500 lines, run `outline.py` 
 ### src/orders: every order of a program's threads
 
 - `src/orders/Orders.{h,cpp}` is the search (#81): `everyOrder` runs threads given as C++ functions once for each execution graph that RC11 allows (TruSt), and finds races, deadlocks and failed checks. It knows nothing of LLVM. `OrdersTest.cpp` checks it against litmus tests and, on random programs, against the model written out as relations.
-- `src/orders/Program.{h,cpp}` runs a compiled program under it: `Instrument` replaces accesses to memory that another thread could reach, and the foreign functions of `Pia.Sys.Thread`, by calls of the search in the linked and unoptimised LLVM module, `loops` finds loops that only wait, and `Report` writes the order that goes wrong.
+- `src/orders/Program.{h,cpp}` runs a compiled program under it: `Instrument` replaces accesses to memory that another thread could reach, and the foreign functions of `Pia.Sys.Thread`, by calls of the search in the linked and unoptimised LLVM module, `loops` finds loops that only wait, `askForTurns` and `askForSpreads` put the search in the place of `Pia.Task`'s queue and of the workers of a `spread`, and `Report` writes the order that goes wrong, with a seed for `run_deterministic` (`seedOf`).
 
 ### src/comptime: compile-time calls
 

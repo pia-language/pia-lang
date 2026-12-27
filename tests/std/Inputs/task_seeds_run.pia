@@ -1,0 +1,41 @@
+(* The seeds that `@anyorder`'s reports give take the orders that they show
+   (#81): each program here goes wrong with the seed of its report, and not
+   first in, first out. The programs are tasks_early.pia and tasks_root.pia
+   of tests/orders. *)
+import Pia.Task.Tasks { run, run_deterministic, pause, spawn, join }
+
+let made : mutable u64 = 0
+
+let make () : unit @suspends = wait pause; made <- 7
+let take () : u64 @suspends = wait pause; wait pause; made
+
+let both () : bool @suspends
+= made <- 0;
+  match spawn (make ()) with
+  | Err f -> run f; true
+  | Ok a ->
+    match spawn (take ()) with
+    | Err f -> let _ = run f in wait (join a); true
+    | Ok b ->
+      let got = wait (join b) in
+      wait (join a);
+      got = 7
+
+let make_first () : unit @suspends = made <- 7; wait pause
+
+let root () : bool @suspends
+= made <- 0;
+  match spawn (make_first ()) with
+  | Err f -> run f; true
+  | Ok a ->
+    wait pause;
+    let got = made in
+    wait (join a);
+    got = 7
+
+let main () : i32
+= if run (both ()) = false then 1
+  else if run_deterministic 16402 (both ()) then 2
+  else if run (root ()) = false then 3
+  else if run_deterministic 2 (root ()) then 4
+  else 0
