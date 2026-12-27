@@ -12,8 +12,8 @@ bool Gen::lendsToWrite(Type record, llvm::StringRef field) {
   if (!rt)
     return false;
   std::string key = cat(rt.getName().split('<').first, ".", field);
-  return regionInfo_.lentFields.count(key) &&
-         !regionInfo_.readFields.count(key) && !readFields_.count(key);
+  return regionInfo_.lentFields.contains(key) &&
+         !regionInfo_.readFields.contains(key) && !readFields_.contains(key);
 }
 
 // Whether the last field of `path`, read from a `t`, does.
