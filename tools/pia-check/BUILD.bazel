@@ -570,6 +570,38 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Its fourth, state: what a cell holds after writes.
+# memory_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "memory",
+    src = "Memory.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+pia_binary(
+    name = "memory_run",
+    src = "testdata/memory_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":kernels",
+        ":memory",
+        ":rounds",
+    ],
+)
+
+sh_test(
+    name = "memory_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :memory_run)"],
+    data = [":memory_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Two kernels as one, run with equality and order.
 # both_run.pia exits with 0 when the two find what follows, and no more.
 pia_library(
