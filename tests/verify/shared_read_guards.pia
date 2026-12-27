@@ -1,0 +1,30 @@
+(* What a specification works out on the right of `&&` is needed only where
+   the left holds, also when it is read more than once: by a call that takes
+   both fields of a record made from it, or through a `let` that two calls
+   read. The first three functions were refused at p = 0 (#2087). Read once
+   outside the guard, it is needed everywhere.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+// CHECK: shared_read_guards.pia:[[@LINE+13]]:59: proved: '-' does not overflow u32
+// CHECK: shared_read_guards.pia:[[@LINE+12]]:71: proved: '-' does not overflow u32
+// CHECK: shared_read_guards.pia:[[@LINE+15]]:15: proved: '-' does not overflow u32
+// CHECK: shared_read_guards.pia:[[@LINE+16]]:59: proved: '-' does not overflow u32
+// CHECK: shared_read_guards.pia:[[@LINE+18]]:13: failed: '-' does not overflow u32
+// CHECK: 4 proved, 1 failed, 0 skipped
+*)
+let place = type { a : u32; b : bool }
+let spec at (j : u32) : place @opaque = { a = j; b = true }
+let spec next (j : u32) : u32 @opaque = j
+let spec fine (j : u32) (s : place) : bool @opaque = s.a = j
+let spec near (j : u32) (k : u32) : bool @opaque = j = k
+
+let spec both_fields (p : u32) : bool = p <> 0 && fine (p - 1) (at (p - 1))
+
+let spec named (p : u32) : bool =
+  p <> 0 && (
+    let q = p - 1 in near q (next q))
+
+let spec either (p : u32) : bool = p = 0 || fine 1 (at (p - 1))
+
+let spec outside (p : u32) : bool =
+  let q = p - 1 in
+  near q 0 || (p <> 0 && near q (next q))
