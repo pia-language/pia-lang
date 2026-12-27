@@ -59,6 +59,8 @@ import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Slab.Slabs
+import Pia.Mem.Spans.Spans
+import Pia.Mem.Tiers.Tiers
 import Pia.Sys.Posix.Posix
 import Pia.Sys.Pages.Pages
 
@@ -68,7 +70,7 @@ interface Heaps = sig
   (** The idle pages a tier of small blocks keeps charged to the process (#1258): a queue of the last pages all of whose blocks were given back, `ring`, whose next place is the heap's `hand0` or `hand1`, and what each page of the tier is, `at`: 0 not in the queue, 1 in it, 2 in it and idle again since it joined, 3 released to the system. A page is 32 spans of tier 0, or one span of tier 1. *)
   let warm = let (r : region) => type { at : borrowed(r) mutable [u8]; ring : borrowed(r) mutable [u32] } @shareable
   (** Four tiers of slabs over mapped bytes, the space blocks over 128 MiB are mapped from and which of their 64 numbers are live, and the blocks of all of them that are live. *)
-  let heap = let (r : region) => type { s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int; kept : cache r; cached : usize; w0 : warm r; w1 : warm r; hand0 : usize; hand1 : usize; spec peak : usize }  @linear @sealed @shareable
+  let heap = let (r : region) => type { s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int; kept : cache r; cached : usize; w0 : warm r; w1 : warm r; hand0 : usize; hand1 : usize; advice : i32; spec peak : usize }  @linear @sealed @shareable
   (** The live blocks of tier t's slab. *)
   let spec tier : (r : region) -> (h : heap r) -> (t : u32) -> Pia.Mem.Blocks.Blocks.heap
   (** Block x is live in its tier's slab, or is a live block over 128 MiB. *)
@@ -102,7 +104,7 @@ interface Heaps = sig
     ensures ok h && h.id = old h.id
     ensures h.heap = Pia.Mem.Blocks.Blocks.give (old h.heap) b.i
     ensures spans h = old (spans h)
-    costs calls <= 7
+    costs calls <= 6
     costs iterations <= 0
   (** Gives every idle page of the heap back to the system at once (#1258), the warm ones a give leaves charged included: idle spans, freed blocks of whole pages, and the books of a tier of small blocks that lends none. The heap lends the same blocks after, and takes the pages again as it needs them. It looks at each span in use. *)
   let trim : (r : region) -> (@keeps h : inout mutable heap r) -> unit
@@ -127,12 +129,67 @@ interface Heaps = sig
   let spec home : int
   (** The right to make one default heap, which each type's static starts with. *)
   let permit = type { k : u8 } @linear @sealed("Pia.Mem.Heap", "Pia.Mem.Cache") @shareable
-  (** A default heap, or the permit to make it. *)
-  let made = let (t : type) (r : region) => type | Unmade of permit | Made of typed t r @shareable
-  (** A default heap of owner home, for a permit; the permit back when the pages could not be mapped. *)
-  let start : (p : moved permit) -> result (heap program) permit
+  (** One type's own heap (ADR 0132): blocks up to 512 bytes and up to 32 KiB on runs of the pool every type shares, `small` and `large`, with the books for `top0` and `top1` spans they move to when those they started with are full; the blocks it holds of the process's one heap of larger blocks, `far`; and the blocks of all three that are live, by a number whose bits from 32 on say which of them has it. *)
+  let local = let (r : region) => type { small : Pia.Mem.Tiers.tier r; large : Pia.Mem.Tiers.tier r; next0 : Pia.Mem.Tiers.growth r; next1 : Pia.Mem.Tiers.growth r; top0 : usize; top1 : usize; far : Pia.Mem.Blocks.Blocks.heap; heap : Pia.Mem.Blocks.Blocks.heap; id : int } @linear @sealed @shareable
+  let spec sorted : (r : region) -> (h : local r) -> bool
+  let spec ok : (r : region) -> (h : local r) -> bool
+  (** `ok`, which says a great deal of both tiers, under a name that says nothing until `with` opens it: what a type's static promises, so that a program that boxes a value proves its own goals without the insides of the heap. *)
+  let spec sound : (r : region) -> (h : local r) -> bool
+  (** What `sorted` says of block x, and that it still holds when the heap and the part that has block x gave it back. For the generic `give` of a default heap's handle, whose body importers instantiate. *)
+  let lemma sorted_at : (r : region) -> (h : local r) -> (x : u64) -> unit
+    requires sorted h
+    ensures Pia.Mem.Blocks.Blocks.live h.heap x =
+      (if (x >> 32) = 0 then Pia.Mem.Blocks.Blocks.live h.small.p.heap (x & 4294967295)
+       else if (x >> 32) = 1 then Pia.Mem.Blocks.Blocks.live h.large.p.heap (x & 4294967295)
+       else if (x >> 32) = 2 then Pia.Mem.Blocks.Blocks.live h.far (x & 4294967295)
+       else false)
+  let lemma sorted_gave : (r : region) -> (h : local r) -> (g : local r) -> (x : u64) -> unit
+    requires sorted g && (x >> 32) < 3 && h.heap = Pia.Mem.Blocks.Blocks.give g.heap x
+    requires h.small.p.heap = (if (x >> 32) = 0 then Pia.Mem.Blocks.Blocks.give g.small.p.heap (x & 4294967295) else g.small.p.heap)
+    requires h.large.p.heap = (if (x >> 32) = 1 then Pia.Mem.Blocks.Blocks.give g.large.p.heap (x & 4294967295) else g.large.p.heap)
+    requires h.far = (if (x >> 32) = 2 then Pia.Mem.Blocks.Blocks.give g.far (x & 4294967295) else g.far)
+    ensures sorted h
+  (** The process's one heap of blocks over 32 KiB, or the permit to make it. *)
+  let far_heap = type | Absent | Far of heap program @shareable
+  (** A type's heap of owner home - p.k, for a permit; the permit back when the pages could not be mapped. It takes no memory of its own but a page for its books. *)
+  let start : (p : moved permit) -> result (local program) permit
     requires p.k <= 1
     ensures (match result with | Ok h -> ok h && h.id = home - p.k && h.heap = Pia.Mem.Blocks.Blocks.none | Err q -> q.k = p.k)
+  (** A block of at least n bytes, or OutOfMemory with no block taken. *)
+  let take : (r : region) -> (h : inout mutable local r) -> (n : usize) -> result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
+    requires ok h
+    ensures ok h && h.id = old h.id
+    ensures (match result with | Ok b -> b.owner = h.id && len b.slot >= n | Err _ -> true)
+    ensures (match result with
+             | Ok b -> Pia.Mem.Blocks.Blocks.live (old h.heap) b.i = false && h.heap = Pia.Mem.Blocks.Blocks.take (old h.heap) b.i
+             | Err _ -> h.heap = old h.heap)
+    costs calls <= 22
+    costs iterations <= 0
+  (** Takes a block back. *)
+  let give : (r : region) -> (@keeps h : inout mutable local r) -> (b : moved Pia.Mem.Pool.lease u8 r) -> unit
+    requires ok h && Pia.Mem.Blocks.Blocks.live h.heap b.i
+    ensures ok h && h.id = old h.id && h.heap = Pia.Mem.Blocks.Blocks.give (old h.heap) b.i
+    costs calls <= 7
+    costs iterations <= 0
+  (** The slot of one t in a block that has room for it. For the generic `take_one`, whose body importers instantiate. *)
+  let one_of : (t : type) -> (b : moved Pia.Mem.Pool.lease u8 program) -> result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom
+    requires len b.slot >= size_of t
+    ensures (match result with | Ok l -> l.owner = b.owner && len l.slot = 1 | Err _ -> true)
+  (** One element of t from the heap, for `Pia.Mem.Cache`, which boxes take their slots from. *)
+  let take_one : (t : type) -> (h : inout mutable local program) -> result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom
+    requires ok h
+    ensures ok h && h.id = old h.id
+    ensures (match result with | Ok b -> b.owner = h.id && len b.slot = 1 | Err _ -> true)
+  (** Takes an element back. A lease of the heap's owner that exists is one of its live blocks (tests/lean/Tokens.lean). *)
+  let give_one : (t : type) -> (@keeps h : inout mutable local program) -> (b : moved Pia.Mem.Pool.lease t program) -> unit
+    requires ok h && b.owner = h.id
+    ensures ok h && h.id = old h.id
+  (** Gives the idle runs the heap keeps back to the pool, and every idle page of the pool and of the heap of larger blocks back to the system. *)
+  let trim : (r : region) -> (@keeps h : inout mutable local r) -> unit
+    requires ok h
+    ensures ok h && h.id = old h.id && h.heap = old h.heap
+  (** A default heap, or the permit to make it. *)
+  let made = type | Unmade of permit | Made of local program @shareable
   (** A container's handle on t's default heap: the `Pia.Mem.Pool.Freeing` instance of a container made without naming an allocator. Nothing at run time; `heap` is the blocks it holds, which only the verifier keeps. *)
   let global = let (t : type) => type { heap : Pia.Mem.Blocks.Blocks.heap } @linear @sealed @sendable @shareable
   let spec ready : (t : type) -> (g : global t) -> bool
@@ -273,7 +330,7 @@ let cache = let (r : region) => type { k1 : borrowed(r) mutable [u64]; k2 : borr
 
 let warm = let (r : region) => type { at : borrowed(r) mutable [u8]; ring : borrowed(r) mutable [u32] } @shareable
 
-let heap = let (r : region) => type { s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int; kept : cache r; cached : usize; w0 : warm r; w1 : warm r; hand0 : usize; hand1 : usize; spec peak : usize }  @linear @sealed @shareable
+let heap = let (r : region) => type { s0 : Pia.Mem.Slab.slab u8 r; s1 : Pia.Mem.Slab.slab u8 r; s2 : Pia.Mem.Slab.slab u8 r; s3 : Pia.Mem.Slab.slab u8 r; sp : Pia.Sys.Pages.space r; big : u64; heap : Pia.Mem.Blocks.Blocks.heap; id : int; kept : cache r; cached : usize; w0 : warm r; w1 : warm r; hand0 : usize; hand1 : usize; advice : i32; spec peak : usize }  @linear @sealed @shareable
 
 let spec tier (r : region) (h : heap r) (t : u32) : Pia.Mem.Blocks.Blocks.heap =
   if t = 0 then h.s0.heap else if t = 1 then h.s1.heap else if t = 2 then h.s2.heap else h.s3.heap
@@ -662,7 +719,7 @@ let give_in (r : region) (@keeps p : inout mutable Pia.Mem.Slab.slab u8 r) (w : 
   ensures fits p u && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.used = old p.used
   ensures p.heap = Pia.Mem.Blocks.Blocks.give (old p.heap) i
   ensures cached <= 4194304
-  costs calls <= 6
+  costs calls <= 5
   costs iterations <= 0
 = Pia.Mem.Slab.placed p i;
   Pia.Mem.Slab.within p i;
@@ -674,29 +731,18 @@ let give_in (r : region) (@keeps p : inout mutable Pia.Mem.Slab.slab u8 r) (w : 
   in_mem p u at (at + z);
   units_span at z u;
   Pia.Mem.Slab.give_masked p b 1073741823;
-  if (z * u) % 16384 = 0 then keep_pages w cached p.mem.[at * u .. (at + z) * u] x2 u
+  if (z * u) % 16384 = 0 then
+    (let um : u64 = (18446744073709551615u64 >> ((64 -| z) & 63)) << ((((x2 >> 3) & 63) * z) & 63) in
+     let d : u64 = popcount (w & um) in
+     let more : usize = (z - d) * u in
+     if cached + more <= 4194304 then
+       (cached <- cached + more;
+        w | um)
+     else
+       (cached <- cached -| d * u;
+        let _ = advise p.mem.[at * u .. (at + z) * u] (z * u) Pia.Sys.Posix.madv_release in
+        w & ~um))
   else w
-
-(* What give_in does with a block of whole pages, x its number in its
-   slab: they stay charged while the cache has room, and are released
-   otherwise. On its own so that give_in's goals do not carry the
-   masks. *)
-let keep_pages (w : u64) (cached : inout mutable usize) (m : [u8]) (x2 : u64) (u : int{512..2097152}) : u64
-  requires cached <= 4194304
-  ensures cached <= 4194304
-  costs calls <= 2
-  costs iterations <= 0
-= let z : u64 = 1u64 << (x2 & 7) in
-  let um : u64 = (18446744073709551615u64 >> ((64 -| z) & 63)) << ((((x2 >> 3) & 63) * z) & 63) in
-  let d : u64 = popcount (w & um) in
-  let more : usize = (z - d) * u in
-  if cached + more <= 4194304 then
-    (cached <- cached + more;
-     w | um)
-  else
-    (cached <- cached -| d * u;
-     let _ = advise m (len m) Pia.Sys.Posix.madv_release in
-     w & ~um)
 
 let give (r : region) (@keeps h : inout mutable heap r) (b : moved mutable Pia.Mem.Pool.lease u8 r) : unit
 = let x = b.i in
@@ -889,12 +935,12 @@ let settle0 (r : region) (@keeps h : inout mutable heap r) (s : usize) : unit
   ensures shaped h && h.id = old h.id && h.big = old h.big && h.heap = old h.heap && h.peak = old h.peak
   ensures h.s0.heap = old h.s0.heap && h.s1.heap = old h.s1.heap && h.s2.heap = old h.s2.heap && h.s3.heap = old h.s3.heap
   ensures h.s0.used <= old h.s0.used && h.s1.used <= old h.s1.used && h.s2.used <= old h.s2.used && h.s3.used <= old h.s3.used
-  costs calls <= 3
+  costs calls <= 2
   costs iterations <= 0
 = if h.s0.idle = h.s0.used && h.s0.used >= 8192 && h.s0.cnt.[0] = 0 && h.s0.cnt.[1] = 0 && h.s0.cnt.[2] = 0 && h.s0.cnt.[3] = 0 && h.s0.cnt.[4] = 0 && h.s0.cnt.[5] = 0 && h.s0.cnt.[6] = 0 then
     (Pia.Mem.Slab.renew h.s0;
      let n = h.s0.n in
-     let _ = advise_tier h.s0.mem (len h.s0.mem +| ((n * 8 + 16383) / 16384 * 16384 + (n + 16383) / 16384 * 16384 + (n * 4 + 16383) / 16384 * 16384 + (n * 32 + 16383) / 16384 * 16384)) Pia.Sys.Posix.madv_release in ())
+     let _ = advise_tier h.s0.mem (len h.s0.mem +| ((n * 8 + 16383) / 16384 * 16384 + (n + 16383) / 16384 * 16384 + (n * 4 + 16383) / 16384 * 16384 + (n * 32 + 16383) / 16384 * 16384)) h.advice in ())
   else
     (let g : usize = s / 32 in
      if h.w0.at.[g] <> 2 && page_idle h.s0 g then
@@ -914,7 +960,7 @@ let settle0 (r : region) (@keeps h : inout mutable heap r) (s : usize) : unit
            (if again then () else h.w0.ring.[k] <- g + 1);
            if still && gone < h.s0.n / 32 then
              (page_free h.s0 gone;
-              let _ = advise h.s0.mem.[gone * 16384 .. gone * 16384 + 16384] 16384 Pia.Sys.Posix.madv_release in ())
+              let _ = advise h.s0.mem.[gone * 16384 .. gone * 16384 + 16384] 16384 h.advice in ())
            else ()))
      else ())
 
@@ -1304,7 +1350,7 @@ let make (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (n0 : i
 (* A heap of owner id. Only make, with a minted owner, and the default
    heaps, with theirs, call it, so no two heaps share an owner. *)
 let build (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (id : int) (n0 : int{1..2097152}) (n1 : int{1..2097152}) (n2 : int{1..2097152}) (n3 : int{1..1048576}) : result (heap r) Pia.Mem.Alloc.oom
-  requires id < 0 && id >= 0 - 36893488147419103233
+  requires id < 0 && id >= 0 - 36893488147419103234
   ensures (match result with | Ok h -> ok h && h.id = id && h.heap = Pia.Mem.Blocks.Blocks.none | Err q -> true)
 = (
   let b0 = slab_bytes (pages (n0 * 64 * 8)) n0 in
@@ -1333,7 +1379,7 @@ let build (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (id : 
   let pages0 : usize = n0 / 32 in
   let w0 = warm_in all.[u0 .. t0] n0 (pages0 + 1) warm_pages? in
   let w1 = warm_in p1.[u1 .. t1] n1 n1 warm_spans? in
-  (let h : heap = { s0 = s0; s1 = s1; s2 = s2; s3 = s3; sp = { maps = 0 }; big = 0; heap = Pia.Mem.Blocks.Blocks.none; id = id; kept = { k1 = k1; k2 = k2; k3 = k3 }; cached = 0; w0 = w0; w1 = w1; hand0 = 0; hand1 = 0; peak = 0 } in
+  (let h : heap = { s0 = s0; s1 = s1; s2 = s2; s3 = s3; sp = { maps = 0 }; big = 0; heap = Pia.Mem.Blocks.Blocks.none; id = id; kept = { k1 = k1; k2 = k2; k3 = k3 }; cached = 0; w0 = w0; w1 = w1; hand0 = 0; hand1 = 0; advice = Pia.Sys.Posix.madv_release; peak = 0 } in
      fresh h;
      counted_none h;
      Ok h))
@@ -1454,8 +1500,11 @@ let close (t : type) (r : region) (m : moved typed t r) : unit
   | { bytes } -> close bytes
 
 (* The default heaps (ADR 0120, sections 4 and 7): one per element type,
-   for containers made without naming an allocator. Each maps nothing
-   until its first take makes it, and every one has the owner `home`,
+   for containers made without naming an allocator. Their blocks up to
+   32 KiB lie on runs of the one pool that all types share
+   (Pia.Mem.Tiers, Pia.Mem.Spans, ADR 0132), and larger ones in one heap
+   for the process, `local.far`. Each takes nothing until its first take
+   makes it, and every one has the owner `home`,
    below every owner `make` mints (-1 down to 1 - 2^64). Two types'
    default heaps share it, yet their leases never meet: a lease of t comes
    only from a heap of t, and is given back only to one. *)
@@ -1466,59 +1515,357 @@ let spec home : int = 0 - 36893488147419103232
    once: no two default heaps of one type exist. *)
 let permit = type { k : u8 } @linear @sealed("Pia.Mem.Heap", "Pia.Mem.Cache") @shareable
 
-(* A default heap, or the permit to make it. *)
-let made = let (t : type) (r : region) => type | Unmade of permit | Made of typed t r @shareable
+(* The books each tier grows into are laid out when the heap is made:
+   growing is then five copies and no system call, and cannot fail, inside
+   a take. *)
+let local = let (r : region) => type { small : Pia.Mem.Tiers.tier r; large : Pia.Mem.Tiers.tier r; next0 : Pia.Mem.Tiers.growth r; next1 : Pia.Mem.Tiers.growth r; top0 : usize; top1 : usize; far : Pia.Mem.Blocks.Blocks.heap; heap : Pia.Mem.Blocks.Blocks.heap; id : int } @linear @sealed @shareable
 
-let typed.default (t : type) : mutable made t program
-  invariant (match typed.default t with | Made m -> ready m && owner m = home | Unmade p -> p.k = 0)
+(* Block x of the heap is block x & (2^32 - 1) of the part x >> 32 names. *)
+let spec sorted (r : region) (h : local r) : bool @opaque =
+  forall (x : u64). Pia.Mem.Blocks.Blocks.live h.heap x =
+    (if (x >> 32) = 0 then Pia.Mem.Blocks.Blocks.live h.small.p.heap (x & 4294967295)
+     else if (x >> 32) = 1 then Pia.Mem.Blocks.Blocks.live h.large.p.heap (x & 4294967295)
+     else if (x >> 32) = 2 then Pia.Mem.Blocks.Blocks.live h.far (x & 4294967295)
+     else false)
+
+let spec ok (r : region) (h : local r) : bool = Pia.Mem.Tiers.ok h.small 0 && Pia.Mem.Tiers.fits h.small 0 h.next0 h.top0
+  && Pia.Mem.Tiers.ok h.large 1 && Pia.Mem.Tiers.fits h.large 1 h.next1 h.top1 && sorted h
+
+let spec sound (r : region) (h : local r) : bool @opaque = ok h
+
+let lemma sorted_none (r : region) (h : local r) : unit
+  requires h.heap = Pia.Mem.Blocks.Blocks.none && h.far = Pia.Mem.Blocks.Blocks.none
+  requires h.small.p.heap = Pia.Mem.Blocks.Blocks.none && h.large.p.heap = Pia.Mem.Blocks.Blocks.none
+  ensures sorted h
+  with sorted
+= ()
+
+(* What sorted says of one block. *)
+let lemma sorted_at (r : region) (h : local r) (x : u64) : unit
+  with sorted
+= ()
+
+(* No part's blocks changed. *)
+let lemma sorted_kept (r : region) (h : local r) (g : local r) : unit
+  requires sorted g && h.heap = g.heap && h.far = g.far && h.small.p.heap = g.small.p.heap && h.large.p.heap = g.large.p.heap
+  ensures sorted h
+  with sorted
+= ()
+
+(* Part w took block i, numbered x in the heap, or gave it back. *)
+let lemma sorted_took (r : region) (h : local r) (g : local r) (w : u64) (i : u64) (x : u64) : unit
+  requires sorted g && w < 3 && i < 4294967296 && x = ((w << 32) | i) && h.heap = Pia.Mem.Blocks.Blocks.take g.heap x
+  requires h.small.p.heap = (if w = 0 then Pia.Mem.Blocks.Blocks.take g.small.p.heap i else g.small.p.heap)
+  requires h.large.p.heap = (if w = 1 then Pia.Mem.Blocks.Blocks.take g.large.p.heap i else g.large.p.heap)
+  requires h.far = (if w = 2 then Pia.Mem.Blocks.Blocks.take g.far i else g.far)
+  ensures sorted h
+  with sorted
+= ()
+
+let lemma sorted_gave (r : region) (h : local r) (g : local r) (x : u64) : unit
+  with sorted
+= ()
+
+(* The numbers of a byte heap's blocks fit in 32 bits. *)
+let lemma low (r : region) (h : heap r) (i : u64) : unit
+  requires ok h && Pia.Mem.Blocks.Blocks.live h.heap i
+  ensures i < 4294967296
+= agreeing h i
+
+(* The far heap's `ok`, closed until `with` opens it, as `sound` is. *)
+let spec far_sound (h : heap program) : bool @opaque = ok h
+
+(* The heap of the blocks no type's own tiers have: those over 32 KiB, and
+   the one block of a take that found its tier's first books full. One for
+   the process, so a large block of one type can be one of another's when
+   it is given back. *)
+let far_heap = type | Absent | Far of heap program @shareable
+
+let local.far : mutable far_heap
+  invariant (match local.far with | Far far_is -> far_sound far_is && far_is.id = home - 2 | Absent -> true)
+= Absent
+
+(* A default heap, or the permit to make it. *)
+let made = type | Unmade of permit | Made of local program @shareable
+
+let typed.default (t : type) : mutable made
+  invariant (match typed.default t with | Made made_is -> sound made_is && made_is.id = home | Unmade made_p -> made_p.k = 0)
 = Unmade { k = 0 }
 
-(* A default heap of owner home, for a permit; the permit back when the
-   pages could not be mapped.
+(* A type's heap of owner home - p.k, for a permit; the permit back when
+   the pages could not be mapped.
 
-   A type's default heap reserves the target's `Target.heap_bytes` of
-   address space (#1375), which a build sets with `piac --heap-bytes`:
-   32 GiB on the 64-bit targets, 256 MiB at the least. The mapping is
-   MAP_NORESERVE and a slab takes its spans in order, so only the spans a
-   tier has used, and the books' pages for them, are ever committed: a
-   tier grows as it is used. `tiers` splits it; where the system refuses
-   that much address space (a strict overcommit policy, a ulimit -v), the
-   heap asks for half, down to 256 MiB. Reserving nothing per type is
-   ADR 0132's span pool (step 3). *)
-let start (p : moved permit) : result (heap program) permit
-= start_at p Target.heap_bytes
+   The default heaps of a process reserve the target's `Target.heap_bytes`
+   of address space between them (#2026), which a build sets with `piac
+   --heap-bytes`: half for the pool of runs, half for the heap of larger
+   blocks. Both are MAP_NORESERVE, so only what is used is ever committed,
+   and each asks for half as much again and again, down to 128 MiB, where
+   the system refuses that much (a strict overcommit policy, a ulimit -v).
+   A type reserves nothing but the books it may grow into. *)
+let start (p : moved permit) : result (local program) permit
+= let id : int = home - p.k in
+  match begin id with
+  | Ok h -> (match p with | { _ } -> Ok h)
+  | Err _ -> Err p
+
+(* As many spans of each tier as a pool of u units has room for: 32 to a
+   unit, or one to two. *)
+let most0 (u : usize) : int{64..8388608}
+  ensures Pia.Mem.Tiers.whole 0 result
+= if u >= 262144 then 8388608 else if u < 2 then 64 else (u * 32) & 16777152
+
+let most1 (u : usize) : int{22..8388608}
+  ensures Pia.Mem.Tiers.whole 1 result
+= if u >= 16777216 then 8388608 else if u < 44 then 22 else (u / 2) & 16777214
+
+(* What the books of n spans of tier k take. *)
+let book_bytes (k : int{0..1}) (n : usize) : int{0..536870912}
+  requires Pia.Mem.Tiers.whole k n
+  ensures result = Pia.Mem.Tiers.books k n
+= (if k = 0 then n >> 5 else n) * 4 + (n * 45 + 56)
+
+(* The books of both tiers start in the first page of one mapping, 64
+   spans' and 22 spans', and the books they grow into follow it. Nothing
+   past that page is committed until a tier grows. They are for tiers as
+   large as the pool, or half as large while the system refuses the
+   address space for that. *)
+let begin (id : int) : result (local program) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok h -> ok h && h.id = id && h.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
+= if far_made Target.heap_bytes = false then Err Pia.Mem.Alloc.OutOfMemory
+  else
+    (let u : mutable usize = pool_units 0? in
+     let got : mutable result (local program) Pia.Mem.Alloc.oom = begin_for id u in
+     while u >= 8192 && unmade got
+       invariant (match got with | Ok h -> ok h && h.id = id && h.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
+       decreases u
+     do
+       u <- u / 2;
+       got <- begin_for id u
+     done;
+     got)
+
+let unmade (b : borrowed result (local program) Pia.Mem.Alloc.oom) : bool
+  ensures result = (match b with | Ok _ -> false | Err _ -> true)
+= match b with | Ok _ -> false | Err _ -> true
+
+(* A heap whose tiers may grow to all of a pool of u units. *)
+let begin_for (id : int) (u : usize) : result (local program) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok h -> ok h && h.id = id && h.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
+= (let n0 = most0 u in
+     let n1 = most1 u in
+     let z0 = book_bytes 0 n0 in
+     let z1 = book_bytes 1 n1 in
+     let y0 = book_bytes 0 64 in
+     let y1 = book_bytes 1 22 in
+     assert (y0 + y1 <= 4096);
+     let sp : mutable Pia.Sys.Pages.space program = { maps = 0 } in
+     let b0 : usize = 16384 in
+     let b1 : usize = b0 + (z0 + 16383) / 16384 * 16384 in
+     let all : mutable = Pia.Sys.Pages.map sp (b1 + z1)? in
+     let a = half_of all.[0 .. y0] all.[b0 .. b0 + z0] 0 64 n0? in
+     match half_of all.[y0 .. y0 + y1] all.[b1 .. b1 + z1] 1 22 n1 with
+     | Err e -> (end_side a; Err e)
+     | Ok b ->
+       match a with
+       | { t = t0; next = e0; _ } ->
+       match b with
+       | { t = t1; next = e1; _ } ->
+       let h : local program = { small = t0; large = t1; next0 = e0; next1 = e1; top0 = n0; top1 = n1; far = Pia.Mem.Blocks.Blocks.none; heap = Pia.Mem.Blocks.Blocks.none; id = id } in
+       sorted_none h;
+       Ok h)
+
+(* The pool's size in units of 16 KiB; the pool is made if it was not. *)
+let pool_units (x : u32) : result usize Pia.Mem.Alloc.oom
+= let g = Pia.Mem.Spans.share (Target.heap_bytes / 2)? in
+  let m = Pia.Mem.Spans.memory g in
+  let n : usize = len m.bytes / 16384 in
+  match g with | { _ } ->
+  match m with | { _ } -> Ok n
+
+(* A tier and the books it may grow into, before a heap has both. *)
+let side = type { t : Pia.Mem.Tiers.tier program; next : Pia.Mem.Tiers.growth program } @linear
+
+(* Tier k with books of n spans in `now` and books of top in `later`. *)
+let half_of (now : borrowed(program) mutable [u8]) (later : borrowed(program) mutable [u8]) (k : int{0..1}) (n : usize) (top : usize) : result side Pia.Mem.Alloc.oom
+  requires Pia.Mem.Tiers.whole k n && Pia.Mem.Tiers.whole k top && n <= top
+  requires len now = Pia.Mem.Tiers.books k n && len later = Pia.Mem.Tiers.books k top
+  ensures (match result with | Ok h -> Pia.Mem.Tiers.ok h.t k && Pia.Mem.Tiers.fits h.t k h.next top && h.t.p.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
+= let g = Pia.Mem.Spans.share (Target.heap_bytes / 2)? in
+  let m = Pia.Mem.Spans.memory g in
+  let room : usize = len m.bytes in
+  match Pia.Mem.Tiers.make m { bytes = now } g k n with
+  | Err e -> Err e
+  | Ok t ->
+    (match Pia.Mem.Tiers.lay { bytes = later } k top with
+     | Err e -> (end_part t; Err e)
+     | Ok e ->
+       if top * 64 <= room then Ok { t = t; next = Later e }
+       else (end_part t; end_growth (Later e); Err Pia.Mem.Alloc.OutOfMemory))
+
+(* A tier no heap has: its handle on the pool holds no run. *)
+let end_part (t : moved Pia.Mem.Tiers.tier program) : unit
+= match t with | { runs; _ } -> match runs with | { _ } -> ()
+
+let end_growth (next : moved Pia.Mem.Tiers.growth program) : unit
+= match next with
+  | Later books ->
+    (match books with | { e; _ } -> match e with | { _ } -> ())
+  | Grown -> ()
+
+let end_side (h : borrowed(program) moved side) : unit
+= match h with
+  | { t; next; _ } -> end_part t; end_growth next
 
 (* Tier 0 takes a sixteenth of h, at most the 2^21 spans a block number
    can name (1 GiB of blocks up to 512 B), tier 1 an eighth, tier 2 a
-   quarter and tier 3 a half: at 32 GiB, 1 GiB, 4 GiB, 8 GiB and 16 GiB. *)
-let reserve (k : int{0..1}) (h : int{268435456..549755813888}) : result (heap program) Pia.Mem.Alloc.oom
-  ensures (match result with | Ok g -> ok g && g.id = home - k && g.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
+   quarter and tier 3 a half: at 256 GiB, 1, 32, 64 and 128 GiB. *)
+let reserve (h : int{134217728..549755813888}) : result (heap program) Pia.Mem.Alloc.oom
+  ensures (match result with | Ok g -> ok g && g.id = home - 2 && g.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
 = let sp : mutable Pia.Sys.Pages.space program = { maps = 0 } in
   let n0 : usize = if h / 8192 > 2097152 then 2097152 else h / 8192 in
-  build sp (home - k) n0 (h / 262144) (h / 8388608) (h / 268435456)
+  build sp (home - 2) n0 (h / 262144) (h / 8388608) (if h < 268435456 then 1 else h / 268435456)
 
 let failed (r : borrowed result (heap program) Pia.Mem.Alloc.oom) : bool
   ensures result = (match r with | Ok _ -> false | Err _ -> true)
 = match r with | Ok g -> false | Err _ -> true
 
-(* A loop, so the depth of its stack is a number, as code on a stack of its
-   own needs (ADR 0119): any allocation may be the one that starts a heap. *)
-let start_at (p : moved permit) (h : int{268435456..549755813888}) : result (heap program) permit
-  requires p.k <= 1
-  ensures (match result with | Ok g -> ok g && g.id = home - p.k && g.heap = Pia.Mem.Blocks.Blocks.none | Err q -> q.k = p.k)
-= let k : int{0..1} = p.k in
-  let half : mutable int{268435456..549755813888} = h in
-  let got : mutable result (heap program) Pia.Mem.Alloc.oom = reserve k h in
-  while half / 2 >= 268435456 && failed got
-    invariant (match got with | Ok g -> ok g && g.id = home - k && g.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
-    decreases half
-  do
-    half <- half / 2;
-    got <- reserve k half
-  done;
-  match got with
-  | Ok g -> (match p with | { _ } -> Ok g)
-  | Err _ -> Err p
+(* Makes the process's heap of larger blocks if it is not made, over h bytes
+   or as much of them as the system gives, and says whether it is. A loop,
+   so the depth of its stack is a number, as code on a stack of its own
+   needs (ADR 0119): any allocation may be the one that starts a heap. *)
+let far_made (h : int{268435456..549755813888}) : bool
+  with far_sound
+= let d = local.far in
+  match d with
+  | Far m -> (local.far <- Far m; true)
+  | Absent ->
+    let half : mutable int{134217728..549755813888} = h / 2 in
+    let got : mutable result (heap program) Pia.Mem.Alloc.oom = reserve half in
+    while half / 2 >= 134217728 && failed got
+      invariant (match got with | Ok g -> ok g && g.id = home - 2 && g.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
+      decreases half
+    do
+      half <- half / 2;
+      got <- reserve half
+    done;
+    match got with
+    | Ok g -> (local.far <- Far g; true)
+    | Err _ -> (local.far <- Absent; false)
+
+(* A block of at least n bytes. One over 32 KiB is the far heap's. So is
+   the block of a take that finds its tier's first books full: that take
+   moves the tier to its larger books, and the calls `Pia.Mem.Pool.Freeing`
+   allows it do not reach for a run of the pool as well. It happens once in
+   a tier's life. *)
+let take (r : region) (h : inout mutable local r) (n : usize) : result (Pia.Mem.Pool.lease u8 r) Pia.Mem.Alloc.oom
+  with far_sound
+= let due0 = n <= 512 && h.small.p.used = h.small.p.n && h.small.p.idle = 0 && h.small.p.n < h.top0 in
+  let due1 = n > 512 && n <= 32768 && h.large.p.used = h.large.p.n && h.large.p.idle = 0 && h.large.p.n < h.top1 in
+  if n > 32768 || due0 || due1 then
+    ((if due0 then Pia.Mem.Tiers.grow h.small 0 h.next0 h.top0
+      else if due1 then Pia.Mem.Tiers.grow h.large 1 h.next1 h.top1
+      else ());
+     sorted_kept h (old h);
+     let d = local.far in
+     match d with
+     | Far m ->
+       let q : mutable = m in
+       (match take q n with
+        | Err e -> (local.far <- Far q; Err e)
+        | Ok c ->
+          low q c.i;
+          local.far <- Far q;
+          (match c with
+           | { slot; i; _ } ->
+             let x : Pia.Mem.Pool.number = (i | 8589934592) in
+             assume Pia.Mem.Blocks.Blocks.live h.far i = false;
+             sorted_at h x;
+             h.far <- Pia.Mem.Blocks.Blocks.take h.far i;
+             h.heap <- Pia.Mem.Blocks.Blocks.take h.heap x;
+             sorted_took h (old h) 2 i x;
+             Ok { slot = slot; i = x; owner = h.id }))
+     | Absent -> (assume false; local.far <- Absent; Err Pia.Mem.Alloc.OutOfMemory))
+  else if n <= 512 then
+    (let k : int{1..64} = if n <= 8 then 1 else (n + 7) / 8 in
+     match Pia.Mem.Tiers.take h.small 0 k h.id with
+     | Err e -> (sorted_kept h (old h); Err e)
+     | Ok b ->
+       sorted_at (old h) b.i;
+       h.heap <- Pia.Mem.Blocks.Blocks.take h.heap b.i;
+       sorted_took h (old h) 0 b.i b.i;
+       Ok b)
+  else
+    (let k : int{1..64} = (n + 511) / 512 in
+     match Pia.Mem.Tiers.take h.large 1 k h.id with
+     | Err e -> (sorted_kept h (old h); Err e)
+     | Ok b ->
+       match b with
+       | { slot; i; _ } ->
+         let x : Pia.Mem.Pool.number = (i | 4294967296) in
+         sorted_at (old h) x;
+         h.heap <- Pia.Mem.Blocks.Blocks.take h.heap x;
+         sorted_took h (old h) 1 i x;
+         Ok { slot = slot; i = x; owner = h.id })
+
+let give (r : region) (@keeps h : inout mutable local r) (b : moved Pia.Mem.Pool.lease u8 r) : unit
+  with far_sound
+= let w : u64 = b.i >> 32 in
+  let x : u64 = b.i in
+  sorted_at h x;
+  h.heap <- Pia.Mem.Blocks.Blocks.give h.heap x;
+  if w = 0 then
+    (Pia.Mem.Tiers.give h.small 0 b;
+     sorted_gave h (old h) x)
+  else if w = 1 then
+    (Pia.Mem.Tiers.give h.large 1 b;
+     sorted_gave h (old h) x)
+  else
+    (h.far <- Pia.Mem.Blocks.Blocks.give h.far (x & 4294967295);
+     sorted_gave h (old h) x;
+     let d = local.far in
+     match d with
+     | Far m ->
+       let q : mutable = m in
+       (match b with
+        | { slot; i; _ } ->
+          assume Pia.Mem.Blocks.Blocks.live q.heap (i & 4294967295);
+          give q { slot = slot; i = i & 4294967295; owner = q.id });
+       local.far <- Far q
+     | Absent -> (assume false; local.far <- Absent; match b with | { slot; _ } -> ()))
+
+(* The slot of one t in a block. A block starts on a multiple of its size's
+   largest power of two, so its cast is never empty; were it, the block would
+   stay lent and the take fail. *)
+let one_of (t : type) (b : moved Pia.Mem.Pool.lease u8 program) : result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom
+= let o : int = b.owner in
+  match b with
+  | { slot; i; _ } ->
+    let s : mutable = slot.[0 .. size_of t] in
+    let w : [t] = cast s in
+    if len w = 1 then Ok { slot = w; i = i; owner = o } else Err Pia.Mem.Alloc.OutOfMemory
+
+let take_one (t : type) (h : inout mutable local program) : result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom
+= match take h (size_of t) with
+  | Err e -> Err e
+  | Ok c -> one_of c
+
+let give_one (t : type) (@keeps h : inout mutable local program) (b : moved Pia.Mem.Pool.lease t program) : unit
+= assume Pia.Mem.Blocks.Blocks.live h.heap b.i;
+  match b with
+  | { slot; i; _ } ->
+    let back : [u8] = cast slot in
+    give h { slot = back; i = i; owner = h.id }
+
+let trim (r : region) (@keeps h : inout mutable local r) : unit
+  with far_sound
+= Pia.Mem.Tiers.trim h.small 0;
+  Pia.Mem.Tiers.trim h.large 1;
+  sorted_kept h (old h);
+  Pia.Mem.Spans.trim 0;
+  let d = local.far in
+  match d with
+  | Far m -> let q : mutable = m in trim q; local.far <- Far q
+  | Absent -> local.far <- Absent
 
 (* A container's handle on t's default heap, the Pia.Mem.Pool.Freeing
    instance a container made without naming an allocator holds (ADR 0120,
@@ -1536,23 +1883,27 @@ let spec closing (t : type) (g : global t) : usize = 0
 
 (* A handle on t's default heap, which this makes if no take has. *)
 let share (t : type) : result (global t) Pia.Mem.Alloc.oom
+  with sound
 = let d = typed.default t in
   match d with
   | Made hm -> (typed.default t <- Made hm; Ok { heap = Pia.Mem.Blocks.Blocks.none })
   | Unmade p ->
     (match start p with
      | Err q -> (typed.default t <- Unmade q; Err Pia.Mem.Alloc.OutOfMemory)
-     | Ok x ->
-       let h : typed t program = of_heap x in
+     | Ok h ->
        typed.default t <- Made h;
        Ok { heap = Pia.Mem.Blocks.Blocks.none })
 
 (* A handle exists, so the heap is made: the Unmade branches assume
    false. A block t's default heap just lent is in no handle's books,
    since every block a handle holds is live there; and a block a handle
-   holds is live there. The facts tests/lean/Handles.lean proves. *)
+   holds is live there. The facts tests/lean/Handles.lean proves.
+
+   A block of the heap starts on a multiple of its size's largest power of
+   two, so its cast to t is never empty; were it, the block would stay
+   lent and the take fail. *)
 let take (t : type) (g : inout mutable global t) (n : usize) : result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom
-  with ready, closing
+  with sound
 = let d = typed.default t in
   match d with
   | Made hm ->
@@ -1561,36 +1912,34 @@ let take (t : type) (g : inout mutable global t) (n : usize) : result (Pia.Mem.P
     else
       (let k : int{0..1099511627776} = n in
        let z : usize = k * size_of t in
-       match take h.bytes z with
-       | Err e -> (typed.default t <- Made h; Err e)
+       let got = take h z in
+       typed.default t <- Made h;
+       match got with
+       | Err e -> Err e
        | Ok c ->
          (match c with
           | { slot; i; _ } ->
             let s : mutable = slot.[0 .. z] in
             let w : [t] = cast s in
             if len w = n then
-              (typed.default t <- Made h;
-               assume Pia.Mem.Blocks.Blocks.live g.heap i = false;
+              (assume Pia.Mem.Blocks.Blocks.live g.heap i = false;
                g.heap <- Pia.Mem.Blocks.Blocks.take g.heap i;
                Ok { slot = w; i = i; owner = home })
-            else
-              (give h.bytes { slot = slot; i = i; owner = h.bytes.id };
-               typed.default t <- Made h;
-               Err Pia.Mem.Alloc.OutOfMemory)))
+            else Err Pia.Mem.Alloc.OutOfMemory))
   | Unmade p -> (assume false; typed.default t <- Unmade p; Err Pia.Mem.Alloc.OutOfMemory)
 
 let give (t : type) (@keeps g : inout mutable global t) (b : moved Pia.Mem.Pool.lease t program) : unit
-  with ready, closing
+  with sound
 = let d = typed.default t in
   g.heap <- Pia.Mem.Blocks.Blocks.give g.heap b.i;
   match d with
   | Made hm ->
     let h : mutable = hm in
-    assume Pia.Mem.Blocks.Blocks.live (blocks h) b.i;
+    assume Pia.Mem.Blocks.Blocks.live h.heap b.i;
     (match b with
      | { slot; i; _ } ->
        let back : [u8] = cast slot in
-       give h.bytes { slot = back; i = i; owner = h.bytes.id });
+       give h { slot = back; i = i; owner = home });
     typed.default t <- Made h
   | Unmade p ->
     (assume false;
@@ -1598,28 +1947,43 @@ let give (t : type) (@keeps g : inout mutable global t) (b : moved Pia.Mem.Pool.
      match b with | { slot; _ } -> ())
 
 let take_leases (t : type) (g : inout mutable global t) (n : usize) : result (Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t program) program) Pia.Mem.Alloc.oom
-= let d = typed.default t in
-  match d with
-  | Made hm ->
-    let h : mutable = hm in
-    let got = take_leases h n in
-    typed.default t <- Made h;
-    (match got with
-     | Ok b ->
-       (assume Pia.Mem.Blocks.Blocks.live g.heap b.i = false;
-        g.heap <- Pia.Mem.Blocks.Blocks.take g.heap b.i;
-        Ok b)
-     | Err e -> Err e)
-  | Unmade p -> (assume false; typed.default t <- Unmade p; Err Pia.Mem.Alloc.OutOfMemory)
+  with sound
+= if n > 268435456 || size_of (Pia.Mem.Pool.lease t program) > 65536 then Err Pia.Mem.Alloc.OutOfMemory
+  else
+    (let d = typed.default t in
+     match d with
+     | Made hm ->
+       let h : mutable = hm in
+       let k : int{0..268435456} = n in
+       let z : usize = k * size_of (Pia.Mem.Pool.lease t program) in
+       let got = take h z in
+       typed.default t <- Made h;
+       (match got with
+        | Err e -> Err e
+        | Ok c ->
+          (match c with
+           | { slot; i; _ } ->
+             let s : mutable = slot.[0 .. z] in
+             let w : [Pia.Mem.Pool.lease t program] = cast s in
+             if len w = n then
+               (assume Pia.Mem.Blocks.Blocks.live g.heap i = false;
+                g.heap <- Pia.Mem.Blocks.Blocks.take g.heap i;
+                Ok { slot = w; i = i; owner = home })
+             else Err Pia.Mem.Alloc.OutOfMemory))
+     | Unmade p -> (assume false; typed.default t <- Unmade p; Err Pia.Mem.Alloc.OutOfMemory))
 
 let give_leases (t : type) (g : inout mutable global t) (b : moved Pia.Mem.Pool.lease (Pia.Mem.Pool.lease t program) program) : unit
+  with sound
 = let d = typed.default t in
   g.heap <- Pia.Mem.Blocks.Blocks.give g.heap b.i;
   match d with
   | Made hm ->
     let h : mutable = hm in
-    assume Pia.Mem.Blocks.Blocks.live (blocks h) b.i;
-    give_leases h b;
+    assume Pia.Mem.Blocks.Blocks.live h.heap b.i;
+    (match b with
+     | { slot; i; _ } ->
+       let back : [u8] = cast slot in
+       give h { slot = back; i = i; owner = home });
     typed.default t <- Made h
   | Unmade p ->
     (assume false;
@@ -1627,6 +1991,7 @@ let give_leases (t : type) (g : inout mutable global t) (b : moved Pia.Mem.Pool.
      match b with | { slot; _ } -> ())
 
 let trim (t : type) (@keeps g : inout mutable global t) : unit
+  with sound
 = let d = typed.default t in
   match d with
   | Made hm ->

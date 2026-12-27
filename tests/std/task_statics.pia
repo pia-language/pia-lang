@@ -8,6 +8,8 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
@@ -55,10 +57,10 @@ let caller () : unit
 let level : mutable u32 = 0
 let lowered () : unit @suspends = level <- 1; wait pause; assert level = 1
 
-(* CHECK: :31:3: failed: the assertion holds
-// CHECK: :37:8: failed: 'tally.hits<u8>' meets its invariant where 'Pia.Task.pause' may run code that uses it
-// CHECK: :46:3: failed: the assertion holds
-// CHECK: :52:3: failed: the assertion holds
-// CHECK: :56:59: failed: the assertion holds
+(* CHECK: :33:3: failed: the assertion holds
+// CHECK: :39:8: failed: 'tally.hits<u8>' meets its invariant where 'Pia.Task.pause' may run code that uses it
+// CHECK: :48:3: failed: the assertion holds
+// CHECK: :54:3: failed: the assertion holds
+// CHECK: :58:59: failed: the assertion holds
 // CHECK: 54 proved, 5 failed, 0 skipped
 *)

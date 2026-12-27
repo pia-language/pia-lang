@@ -37,6 +37,19 @@ Under four threads each freeing their own 64-byte objects, a pair costs 4.9 ns w
 - **The pool releases memory to the system.** An idle run past the pool's budget has its pages released (`Pia.Sys.Pages.release`), as [ADR 0120](0120-one-default-heap-per-type-in-module-state.md) section 4a planned for each heap; the budget, a run count or a share of live bytes, is chosen by measurement, as CLAUDE.md asks of every threshold. Doing it once in the pool replaces section 4a's per-heap reclaim (#1258), and `Heap.trim` becomes `Spans.trim`.
 - **Tiers grow** until the pool cannot map more, so a type's default heap holds as many blocks as memory allows. This fixes #1375.
 
+Amendment (2026-12-27): **the pool as built** ([#2026](https://github.com/pia-language/pia-lang/issues/2026)). Dean asked for the pool in this release, and for false sharing and TLB thrashing to be weighed in its design (comments on the [design page](https://claude.ai/artifact/2nUAWGEckCKHHKyQHLYfCm), 2026-12-26). What follows replaces what sections 1, 2, 5 and 6 say where they differ:
+
+- **The pool is itself a slab.** `Pia.Mem.Spans` is one `Pia.Mem.Slab` whose unit is 16 KiB and whose spans are 1 MiB, so its books, its proof and its numbers are the slab's, and it needs no theory of its own beyond `Pia.Mem.Blocks`. A run is 16 KiB, which holds 32 spans of blocks up to 512 B, or 32 KiB, one span of blocks up to 16 KiB.
+- **A heap has two tiers on the pool** (`Pia.Mem.Tiers`), and names a run by its place in the pool rather than holding a directory of leases. What it proves of them is that each is lent to it and no two are the same. A tier keeps its last idle run, so a loop that boxes and drops one value makes no trip to the pool.
+- **Blocks over 32 KiB come from one heap for the process**, `Pia.Mem.Heap.local.far`, so a large block of one type can be one of another's when it is given back.
+- **A type reserves no memory for blocks.** Both tiers' books start in one page. A tier that outgrows them moves the books, never a block, to books sized for the whole pool. Their address space (under 1 GiB a type) is reserved with the first page, so growing makes no system call inside a take.
+- **The limit is the program's, not a type's.** `Target.heap_bytes` is 512 GiB for the whole process, half for the pool and half for the heap of large blocks. It was 256 GiB for each type.
+- **Memory goes back 1 MiB at a time.** A span of the pool with no run lent is idle. While more than 8 idle spans are charged to the process, each `give` releases the longest idle one. Each release interrupts every core that runs the process, and releasing part of a large page splits it, so the pool never releases one run alone.
+- **Heaps made with `Heap.make` keep their own mapping**, and so `close` still unmaps it. They can end; the pool, which every type shares, does not.
+- **What a static promises is closed.** The statics state `Pia.Mem.Heap.sound`, which is opaque. Without that, every goal of a program that boxes a value also saw the insides of the heap, and one overflow check that takes milliseconds ran for minutes.
+
+What it costs: a type keeps the books of the most it ever had (45 bytes for each 512, about 9%) until `trim`, and the pool keeps up to 8 MiB for the next type. A span with one run still lent stays charged. When the first type's survivors are 2% in groups of 64 KiB, about a third of its spans stay, and the second type then fills them: a million records of a second type end at 1.1 times the live bytes, against the 1.3 that step 3 asks for (`spans_run_test`). When the survivors are scattered one by one, every run has one and none moves, as section 3 says of slots.
+
 ### 2. The `Spans` theory, proved once
 
 The pool is a lower layer, and a heap reasons about it only through a theory, as Dean's rule for proofs that run out of memory asks (CLAUDE.md, "Design gaps"):

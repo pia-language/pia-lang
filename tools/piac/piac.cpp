@@ -114,8 +114,8 @@
 //   piac --costly-clauses=N ...     likewise for a goal for which Z3 made
 //                                   N clauses or more (ADR 0113); 0 off
 //   piac --target=<triple> --cpu=<name> -O<n>   code generation options
-//   piac --heap-bytes=N ...         address space each default heap
-//                                   reserves, the model's heap_bytes
+//   piac --heap-bytes=N ...         address space the default heaps
+//                                   reserve, the model's heap_bytes
 //                                   (#1375; 256 MiB to 512 GiB)
 //   piac -g ...                     DWARF debug info: a line for each
 //                                   instruction (#658, docs/codegen.md)
@@ -2996,8 +2996,8 @@ int main(int argc, char **argv) {
   bool namedTarget = false, namedCpu = false;
 #endif
   // Values the build gives the target's model of `Target` in place of its
-  // own (#1375): `--heap-bytes` sets how much address space each default
-  // heap reserves. The model is then proved against the axioms here.
+  // own (#1375): `--heap-bytes` sets how much address space the
+  // default heaps reserve. The model is then proved against the axioms here.
   std::map<std::string, int64_t> targetValues;
   // Each flag's effect, on one line, keyed by the flag or, for a flag that
   // takes a value, by its prefix up to '=' (#728). A setter gets the value

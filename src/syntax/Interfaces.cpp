@@ -2855,14 +2855,15 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
         }
       }
     }
-    // A static of a listed type (ADR 0120, section 2) goes with it, as a
-    // generic definition does: importers instantiate this module's generic
+    // A static of a listed generic type (ADR 0120, section 2) goes with it, as
+    // a generic definition does: importers instantiate this module's generic
     // functions, which thread its instances, and lay out each instance's
     // constant initial value. Only this module's functions may name it
-    // (sema::moduleState); importers' own code may not.
+    // (sema::moduleState); importers' own code may not. A plain type's
+    // static is one state, bound by this module's own functions.
     for (size_t i = 0; i < program.kids.size(); ++i) {
       const Node &def = *program.kids[i];
-      if (def.kind != N::LetItem || !staticItem(def) ||
+      if (def.kind != N::LetItem || !staticItem(def) || !genericItem(def) ||
           !listed.count(def.text.substr(0, def.text.find('.'))))
         continue;
       uint32_t end = i + 1 < program.kids.size()

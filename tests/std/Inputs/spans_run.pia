@@ -1,0 +1,183 @@
+(* One pool of pages under every type (ADR 0132, #2026), called from
+   spans_run_test.c, whose `probe` reads what the process is charged for
+   and has mapped at each step: `shift` boxes n records of one type, gives
+   back all but one in fifty and boxes n of another type of the same size,
+   which can use the memory only when it moves between types; `many` boxes
+   a record of 32 types.
+
+   `@trusted` for one fact, as box_many_run.pia is: a box read back out of
+   a link is one `make` gave, full. *)
+@trusted
+module SpansRun : Run
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Cache.Caches as C
+import Pia.Mem.Box.Boxes as B
+
+interface Run @abi(c) = sig
+  (** How many records came back intact: n of the first type, of which those in one group of `group` out of fifty stay until the end, and n of the second. Probes at step when the first are all live, at step + 1 when only those that stay are, and at step + 2 when the second are live too. *)
+  let shift : (n : int{1..10000000}) -> (group : int{1..1000000}) -> (step : int{0..100}) -> u64
+  (** How many of 32 types kept what was boxed. Probes at step once the first is boxed and at step + 1 when all were. *)
+  let many : (x : u64) -> (step : int{0..100}) -> u32
+end
+
+let rec old_chain = type
+  | Old_end
+  | Old of old_link
+let rec old_link = type { next : B.box old_chain; a : u64; b : u64; c : u64; d : u64 }
+
+let rec new_chain = type
+  | New_end
+  | New of new_link
+let rec new_link = type { next : B.box new_chain; a : u64; b : u64; c : u64; d : u64 }
+
+(* C records what the process is charged for at step s. *)
+let probe (s : i32) : i32
+  ensures true
+= extern "probe"
+
+(* One more link on c, holding a, unless memory ran out. *)
+let old_more (c : moved old_chain) (a : u64) : old_chain
+= match B.make c with
+  | Err _ -> Old_end
+  | Ok b -> Old { next = b; a = a; b = 1; c = 2; d = a }
+
+let new_more (c : moved new_chain) (a : u64) : new_chain
+= match B.make c with
+  | Err _ -> New_end
+  | Ok b -> New { next = b; a = a; b = 1; c = 2; d = a }
+
+(* Unboxes the n links of c, and says how many were intact. *)
+let old_drop (c0 : moved old_chain) (n : usize) : u64
+= let c : mutable old_chain = c0 in
+  let good : mutable u64 = 0 in
+  for i in 0 .. n do
+    (match c with
+     | Old_end -> c <- Old_end
+     | Old l ->
+       (match l with
+        | { next; a; b = _; c = _; d } ->
+          assume (B.ok next && B.full next);
+          (if a = d then good <- good +| 1);
+          c <- B.unbox next))
+  done;
+  (match c with
+   | Old_end -> ()
+   | Old m -> (match m with | { next = x; _ } -> (assume (B.ok x && B.full x); B.drop x)));
+  good
+
+let new_drop (c0 : moved new_chain) (n : usize) : u64
+= let c : mutable new_chain = c0 in
+  let good : mutable u64 = 0 in
+  for i in 0 .. n do
+    (match c with
+     | New_end -> c <- New_end
+     | New l ->
+       (match l with
+        | { next; a; b = _; c = _; d } ->
+          assume (B.ok next && B.full next);
+          (if a = d then good <- good +| 1);
+          c <- B.unbox next))
+  done;
+  (match c with
+   | New_end -> ()
+   | New m -> (match m with | { next = x; _ } -> (assume (B.ok x && B.full x); B.drop x)));
+  good
+
+let shift (n : int{1..10000000}) (group : int{1..1000000}) (step : int{0..100}) : u64
+= let stay : mutable old_chain = Old_end in
+  let loose : mutable old_chain = Old_end in
+  for i in 0 .. n do
+    (if (i / group) % 50 = 0 then stay <- old_more stay i else loose <- old_more loose i)
+  done;
+  let _ = probe step in
+  let first = old_drop loose n in
+  let _ = probe (step + 1) in
+  let fresh : mutable new_chain = New_end in
+  for i in 0 .. n do fresh <- new_more fresh i done;
+  let _ = probe (step + 2) in
+  let second = new_drop fresh n in
+  let rest = old_drop stay n in
+  first +| second +| rest
+
+let tagged = let (k : usize) => type { v : u64; w : u64 }
+
+(* Whether a box of t gives back what it was made of. *)
+let kept (x : moved tagged k) (tag : u64) : int{0..1}
+= let w = x.w in
+  match B.make x with
+  | Err _ -> 0
+  | Ok b -> (let y = B.unbox b in if y.v = tag && y.w = w then 1 else 0)
+
+let many (x : u64) (step : int{0..100}) : u32
+= let t1 : tagged 1 = { v = 1; w = x } in
+  let good : mutable int{0..32} = kept t1 1 in
+  let _ = probe step in
+  let t2 : tagged 2 = { v = 2; w = x } in
+  good <- good + kept t2 2;
+  let t3 : tagged 3 = { v = 3; w = x } in
+  good <- good + kept t3 3;
+  let t4 : tagged 4 = { v = 4; w = x } in
+  good <- good + kept t4 4;
+  let t5 : tagged 5 = { v = 5; w = x } in
+  good <- good + kept t5 5;
+  let t6 : tagged 6 = { v = 6; w = x } in
+  good <- good + kept t6 6;
+  let t7 : tagged 7 = { v = 7; w = x } in
+  good <- good + kept t7 7;
+  let t8 : tagged 8 = { v = 8; w = x } in
+  good <- good + kept t8 8;
+  let t9 : tagged 9 = { v = 9; w = x } in
+  good <- good + kept t9 9;
+  let t10 : tagged 10 = { v = 10; w = x } in
+  good <- good + kept t10 10;
+  let t11 : tagged 11 = { v = 11; w = x } in
+  good <- good + kept t11 11;
+  let t12 : tagged 12 = { v = 12; w = x } in
+  good <- good + kept t12 12;
+  let t13 : tagged 13 = { v = 13; w = x } in
+  good <- good + kept t13 13;
+  let t14 : tagged 14 = { v = 14; w = x } in
+  good <- good + kept t14 14;
+  let t15 : tagged 15 = { v = 15; w = x } in
+  good <- good + kept t15 15;
+  let t16 : tagged 16 = { v = 16; w = x } in
+  good <- good + kept t16 16;
+  let t17 : tagged 17 = { v = 17; w = x } in
+  good <- good + kept t17 17;
+  let t18 : tagged 18 = { v = 18; w = x } in
+  good <- good + kept t18 18;
+  let t19 : tagged 19 = { v = 19; w = x } in
+  good <- good + kept t19 19;
+  let t20 : tagged 20 = { v = 20; w = x } in
+  good <- good + kept t20 20;
+  let t21 : tagged 21 = { v = 21; w = x } in
+  good <- good + kept t21 21;
+  let t22 : tagged 22 = { v = 22; w = x } in
+  good <- good + kept t22 22;
+  let t23 : tagged 23 = { v = 23; w = x } in
+  good <- good + kept t23 23;
+  let t24 : tagged 24 = { v = 24; w = x } in
+  good <- good + kept t24 24;
+  let t25 : tagged 25 = { v = 25; w = x } in
+  good <- good + kept t25 25;
+  let t26 : tagged 26 = { v = 26; w = x } in
+  good <- good + kept t26 26;
+  let t27 : tagged 27 = { v = 27; w = x } in
+  good <- good + kept t27 27;
+  let t28 : tagged 28 = { v = 28; w = x } in
+  good <- good + kept t28 28;
+  let t29 : tagged 29 = { v = 29; w = x } in
+  good <- good + kept t29 29;
+  let t30 : tagged 30 = { v = 30; w = x } in
+  good <- good + kept t30 30;
+  let t31 : tagged 31 = { v = 31; w = x } in
+  good <- good + kept t31 31;
+  let t32 : tagged 32 = { v = 32; w = x } in
+  good <- good + kept t32 32;
+  let _ = probe (step + 1) in
+  good

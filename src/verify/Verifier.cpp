@@ -26,6 +26,7 @@
 #include "mlir/Target/SMTLIB/ExportSMTLIB.h"
 #include "pia-solve/Signature.h"
 #include "sema/Sema.h"
+#include "sema/State.h"
 #include "support/Cat.h"
 #include "transforms/ScalarizeRecords.h"
 #include "verify/Checks.h"
@@ -1068,6 +1069,11 @@ bool selects(const std::string &spec, const std::string &where,
   // type parameters' sorts, so its name selects that proof (#1216).
   llvm::StringRef name(function);
   name.consume_front("definition of ");
+  // An exported function that reaches module state is two: its body, and
+  // the wrapper under its name that binds the state (sema/State.h). Its
+  // name selects both; the wrapper's goals alone would prove from the
+  // body's contract, unproved.
+  name.consume_front(sema::kStatefulPrefix);
   // An overload's symbol is its name and parameter types, as `sqrt(f32)`;
   // its plain name selects every overload, and the symbol only that one.
   return name == s || name.starts_with(cat(spec, "("));
