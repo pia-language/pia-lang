@@ -37,7 +37,7 @@ let main () : u8
   let spec v : [int; 5] = [3; 3; 5; 5; 1] in
   let spec w : [bool; 7] = [true; true; true; true; true; false; false] in
   traced_none s place log rules.[0 .. 1] needs.[0 .. 1];
-  let r = decide x s place log pos by notes acc rules goal at via needs 1 1 v w in
+  let r = decide x true s place log pos by notes acc rules goal at via needs 1 1 v w in
   if r.full then 1
   else if s.[2] = false || s.[3] = false || s.[4] = false then 2
   else if s.[5] || s.[6] then 3
