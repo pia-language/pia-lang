@@ -117,7 +117,7 @@ cc_binary(
     deps = [
         ":demo_io",
         ":streams_pia",
-        "@llvm-project//mlir:mlir_async_runtime",
+        "//lib/Pia/Task:spread_runtime",
     ],
 )
 
@@ -129,7 +129,7 @@ cc_binary(
     deps = [
         ":demo_io",
         ":streams_pia",
-        "@llvm-project//mlir:mlir_async_runtime",
+        "//lib/Pia/Task:spread_runtime",
     ],
 )
 
@@ -139,7 +139,7 @@ cc_test(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":streams_pia",
-        "@llvm-project//mlir:mlir_async_runtime",
+        "//lib/Pia/Task:spread_runtime",
     ],
 )
 
@@ -210,7 +210,7 @@ cc_binary(
     deps = [
         ":demo_io",
         "//src/runtime/metal",
-        "@llvm-project//mlir:mlir_async_runtime",
+        "//lib/Pia/Task:spread_runtime",
     ],
 )
 

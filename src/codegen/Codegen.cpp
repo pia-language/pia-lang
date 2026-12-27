@@ -24,7 +24,6 @@
 #include "dialect/ContractDialect.h"
 #include "dialect/PiaDialect.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Dialect/Async/IR/Async.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Func/Transforms/FuncConversions.h"
@@ -3581,7 +3580,7 @@ void loadDialects(mlir::MLIRContext &ctx) {
   ctx.loadDialect<mlir::arith::ArithDialect, mlir::cf::ControlFlowDialect,
                   mlir::func::FuncDialect, mlir::index::IndexDialect,
                   mlir::LLVM::LLVMDialect, mlir::memref::MemRefDialect,
-                  mlir::scf::SCFDialect, mlir::async::AsyncDialect>();
+                  mlir::scf::SCFDialect>();
   if (!mlir::isa<mlir::MemRefElementTypeInterface>(
           mlir::LLVM::LLVMStructType::getLiteral(&ctx, {})))
     mlir::LLVM::LLVMStructType::attachInterface<StructElement>(ctx);
@@ -4419,7 +4418,7 @@ static LogicalResult declareGathers(mlir::ModuleOp module) {
 // A `spread` (ADR 0060) reaches codegen as an `scf.for` marked
 // `pia.spread`, so that the verifier sees an ordinary loop. Its iterations
 // own disjoint cells, which the verifier proved, so here it becomes an
-// `scf.parallel`, which MLIR's async lowering runs on all cores.
+// `scf.parallel`, whose parts the workers run (Spreads.h).
 // A spread with collectives (ADR 0086) is split into phases first, each
 // an `scf.parallel` of its own.
 static LogicalResult lowerSpreads(mlir::ModuleOp module) {

@@ -1,4 +1,4 @@
-// Runs spread.pia, compiled by piac --emit=obj, on MLIR's async runtime
+// Runs spread.pia, compiled by piac --emit=obj, on Pia.Task's workers
 // (ADR 0060): every iteration ran exactly once, whatever the split.
 
 #include <stdint.h>

@@ -158,6 +158,8 @@ filegroup(
         "//lib/Pia/Task:idle",
         "//lib/Pia/Task:inbox",
         "//lib/Pia/Task:shared",
+        "//lib/Pia/Task:board",
+        "//lib/Pia/Task:spread",
         "//lib/Pia/Task:turns",
         "//lib/Pia/Task:fibre",
         "//lib/Pia/Task/Crew:chan",
@@ -255,6 +257,7 @@ lit_tests(
         "//lib/Pia/Sys:Thread.pia",
         "//lib/Pia/Sys:Bell.pia",
         "//lib/Pia/Sys:Helper.pia",
+        "//lib/Pia/Task:Board.pia",
         "//lib/Pia/Task:Crew.pia",
         "//lib/Pia/Task:Deque.pia",
         "//lib/Pia/Task:Fibre.pia",
@@ -262,6 +265,7 @@ lit_tests(
         "//lib/Pia/Task:Idle.pia",
         "//lib/Pia/Task:Inbox.pia",
         "//lib/Pia/Task:Shared.pia",
+        "//lib/Pia/Task:Spread.pia",
         "//lib/Pia/Task:Turns.pia",
         "//lib/Pia/Task/Crew:Line.pia",
         "//lib/Pia/Task/Crew:Net.pia",
@@ -640,7 +644,6 @@ sh_test(
 pia_binary(
     name = "spin_run",
     src = "Inputs/spin_run.pia",
-    cc_deps = ["@llvm-project//mlir:mlir_async_runtime"],
     target_compatible_with = PIA_TARGETS,
     deps = ["//lib/Pia/Sync:spin"],
 )
@@ -3623,6 +3626,27 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Inputs/spread_crew_run.pia: what a `spread` runs on, in a crew and outside
+# one (#988).
+pia_binary(
+    name = "spread_crew_run",
+    src = "Inputs/spread_crew_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Sys:thread",
+        "//lib/Pia/Task:crew",
+    ],
+)
+
+sh_test(
+    name = "spread_crew_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :spread_crew_run)"],
+    data = [":spread_crew_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Inputs/task_crew_locks_run.pia: the locks and channels of such tasks (#986).
 pia_binary(
     name = "task_crew_locks_run",
@@ -3806,7 +3830,6 @@ sh_test(
 pia_binary(
     name = "parts_run",
     src = "Inputs/parts_run.pia",
-    cc_deps = ["@llvm-project//mlir:mlir_async_runtime"],
     target_compatible_with = PIA_TARGETS,
     deps = [
         "//lib/Pia/Sys:fs",

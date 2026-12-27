@@ -256,7 +256,7 @@ let first (t : type) (xs : [t]) : usize ensures result <= len xs
         self.assertEqual(goals[2], goals[0])
         self.assertEqual(goals[4], goals[0])
 
-    # A module that spreads: its object calls the async runtime (#2019).
+    # A module that spreads: its object calls __pia_spread (#2019).
     def test_spread(self):
         source = os.path.join(self.dir, "fill.pia")
         with open(source, "w") as f:

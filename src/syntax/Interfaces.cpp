@@ -521,8 +521,8 @@ NodePtr importedFunction(const Node &val, const std::string &module,
       // the call (#1840).
       if (a->kind == N::Attribute &&
           (a->text == "collective" || a->text == "changes" ||
-           a->text == "reads" || a->text == "reenters" || a->text == "frame" ||
-           a->text == "acquires"))
+           a->text == "reads" || a->text == "reenters" ||
+           a->text == "spreads" || a->text == "frame" || a->text == "acquires"))
         attrs->add(clone(*a));
       // `@trusted`: its module's proof of its contract may rest on a
       // trusted item, so callers' facts from it are trusted (ADR 0098).
@@ -687,6 +687,13 @@ bool suspendsSig(const Node &val) {
     if (a->kind == N::Attribute && a->text == "suspends")
       return true;
   return false;
+}
+
+// A `spread` that this machine's threads run.
+bool spreadsHere(const Node &n) {
+  return n.kind == N::Spread &&
+         std::none_of(n.kids[2]->kids.begin(), n.kids[2]->kids.end(),
+                      [](const NodePtr &a) { return a->text == "place"; });
 }
 
 } // namespace
@@ -1743,6 +1750,7 @@ void merge(StaticEffects &into, const StaticEffects &from) {
   into.changes.insert(from.changes.begin(), from.changes.end());
   into.reads.insert(from.reads.begin(), from.reads.end());
   into.reenters |= from.reenters;
+  into.spreads |= from.spreads;
 }
 
 // What each definition may do to its caller's statics (#1840), named by the
@@ -1925,6 +1933,8 @@ EffectGraph effectGraph(const Node &resolved) {
               .insert(arg->text.substr(1, arg->text.size() - 2));
       if (isReenters(n))
         d.does.reenters = true;
+      if ((n.kind == N::Attribute && n.text == "spreads") || spreadsHere(n))
+        d.does.spreads = true;
       // Code behind a function reference, `borrowed (a -> b)` or a type's
       // field or argument, or behind a box over a concept, `box C` or
       // `view e`, which `widen` and `make` give without naming it.
@@ -2027,7 +2037,7 @@ EffectGraph effectGraph(const Node &resolved) {
     more = false;
     for (EffectDef &d : defs) {
       const size_t before = d.does.changes.size() + d.does.reads.size();
-      const bool reentered = d.does.reenters;
+      const bool reentered = d.does.reenters, spread = d.does.spreads;
       auto add = [&](const std::vector<size_t> &ids) {
         for (size_t i : ids)
           if (&defs[i] != &d)
@@ -2047,7 +2057,7 @@ EffectGraph effectGraph(const Node &resolved) {
       if (derives)
         add(metas);
       more |= d.does.changes.size() + d.does.reads.size() != before ||
-              d.does.reenters != reentered;
+              d.does.reenters != reentered || d.does.spreads != spread;
     }
   }
   return graph;
@@ -2081,7 +2091,8 @@ std::map<std::string, StaticEffects> staticEffects(const Node &resolved) {
       StaticEffects does;
       for (size_t i : ids)
         merge(does, defs[i].does);
-      if (does.reenters || !does.changes.empty() || !does.reads.empty())
+      if (does.reenters || does.spreads || !does.changes.empty() ||
+          !does.reads.empty())
         out[k->text] = std::move(does);
     }
   }
@@ -2542,7 +2553,7 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
           if (k->kids.size() > 1 && k->kids[1]->kind == N::Attrs)
             for (const NodePtr &a : k->kids[1]->kids) {
               if (isReenters(*a))
-                does.reenters = false;
+                does.reenters = does.spreads = false;
               if (a->text == "changes" || a->text == "reads")
                 for (const NodePtr &arg : a->kids) {
                   std::string s = arg->text.substr(1, arg->text.size() - 2);
@@ -2564,6 +2575,8 @@ interfaceArtifacts(const Node &program, std::string_view source, bool literate,
           mark("reads", does.reads);
           if (does.reenters)
             marks += " @reenters";
+          else if (does.spreads)
+            marks += " @spreads";
         }
       if (marks.empty())
         continue;

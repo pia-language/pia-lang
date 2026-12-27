@@ -38,6 +38,8 @@ IRGen lowers `spread i in lo .. hi` to `scf.parallel`, and codegen runs MLIR's `
 
 This is temporary in the way ADR 0027 already plans: when `Pia.Task` exists, `spread` lowers to it instead, and the trust item goes. The language-level rule of section 1 does not change.
 
+**Amended 2026-12-28 (#988).** `spread` runs on `Pia.Task.Crew`'s workers now, as [ADR 0119](0119-coroutines-on-stacks-proved-big-enough.md), section 7b, says. Codegen outlines the body itself, and MLIR's async dialect and runtime are gone from the compiler and from programs.
+
 ### 3. Spec functions say what they read (amendment, 2026-11-24)
 
 A `spread`'s `ensures` is proved after every cell that another iteration owns has been given an unknown value (section 1). A sum over the cells an iteration owns, which is what a conservation law per basin needs, is a spec function, and the solver cannot see that its value is unchanged when only cells it does not read changed: that is an induction. So such an `ensures` could not be proved.

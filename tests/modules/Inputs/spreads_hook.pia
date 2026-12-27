@@ -1,0 +1,18 @@
+(* Functions that start a spread, themselves or through another, for
+   spreads_import.pia. *)
+module Spreads.Hook : Filler
+
+interface Filler = sig
+  let fill : (xs : inout mutable [u32]) -> unit
+  let fill_both : (xs : inout mutable [u32]) -> (ys : inout mutable [u32]) -> unit
+  let first : (xs : [u32]) -> u32
+end
+
+let fill (xs : inout mutable [u32]) : unit
+= spread i in 0 .. len xs do xs.[i] <- 1 done
+
+let fill_both (xs : inout mutable [u32]) (ys : inout mutable [u32]) : unit
+= fill xs;
+  fill ys
+
+let first (xs : [u32]) : u32 = if len xs > 0 then xs.[0] else 0

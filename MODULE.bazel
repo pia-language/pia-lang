@@ -208,9 +208,9 @@ mathlib_repository(
 # MODULE.bazel (llvm-project has none there), plus the empty root BUILD and
 # WORKSPACE files that configure.bzl uses to find the source root.
 #
-# nested_spread.patch: a worker of MLIR's async runtime runs the tasks it
-# starts itself. A spread inside a spread hung, with every worker waiting for
-# tasks that only a worker could run (#2021).
+# nested_spread.patch changes MLIR's async runtime, which a spread ran on until
+# #988. Nothing uses it now; drop it with the next LLVM update, since a change
+# here builds all of LLVM again.
 #
 # The deps below mirror utils/bazel/MODULE.bazel at LLVM_COMMIT, with the same
 # repo names, because LLVM's BUILD files refer to them by those names. Update

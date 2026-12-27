@@ -1978,7 +1978,11 @@ let clear_basins (label : [usize]) (v : borrowed inout mutable [u32]) (nb : usiz
   done
 ```
 
-A `spread` may run inside another, as when a body calls a function that spreads. An iteration already running on a worker thread then runs the inner loop's iterations on that thread, one after another, since the outer loop keeps the cores busy.
+A `spread` may run inside another, as when a body calls a function that spreads. The thread that comes to the inner loop starts on its iterations, and any thread that has run out of work helps.
+
+What runs the iterations are the workers of [`Pia.Task.Crew`](library.md#green-threads-on-several-os-threads). In a task of a crew they are that crew's own, and while the task waits for the last iterations its worker runs other tasks. Elsewhere the program has a crew for this, a thread for each processor beside the one that spreads, which starts with the first spread.
+
+Since another task may run on the same thread before a spread ends, a function may not start one while it holds the lock of a `@locked` state, nor if it uses a `@per_thread` state itself. A function that starts one through any of its calls is marked `@spreads` in its module's interface, by piac, so importers are held to the same.
 
 A body that reads a cell another iteration writes is a race, and a failed goal:
 

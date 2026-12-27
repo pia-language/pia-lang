@@ -706,6 +706,8 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Task.Queue`](../lib/Pia/Task/Queue.pia) | The queue under `Pia.Task`: the tasks that can go on, first in, first out, linked through their own cells, so waking one takes no memory. Programs use `Pia.Task` |
 | [`Pia.Task.Scope`](../lib/Pia/Task/Scope.pia) | As many tasks as a program starts, behind one handle: `make`, `start`, which starts a task in a scope, and `close`, which waits until all have ended ([Any number of tasks](#any-number-of-tasks)) |
 | [`Pia.Task.Deque`](../lib/Pia/Task/Deque.pia) | A worker's queue of tasks, for schedulers over several threads, on a buffer of 288 atomic words: `push`, which only its owner calls, `take`, which any thread may, and `steal`, which moves the front half to another deque. Every index is proved, and so is that each call ends, whatever other threads do. That each task is taken once is proved for small cases under RC11 and both targets' memory models ([deque](../tests/memory/deque.pia)) and tested on threads; the proof for any number of threads waits for the [model checker](concurrency.md). `Pia.Task` does not use it yet |
+| [`Pia.Task.Board`](../lib/Pia/Task/Board.pia) | Where a `spread` says that it has parts left to run, on a buffer of 128 atomic words: `put_up`, `come_in`, which any worker with nothing else to do may call, `shut` and `leave`, which says who was the last |
+| [`Pia.Task.Spread`](../lib/Pia/Task/Spread.pia) | What a `spread` runs on ([What runs a spread](#pia-task-spread)). Programs do not call it: piac makes the call of each loop |
 | [`Pia.Task.Idle`](../lib/Pia/Task/Idle.pia) | Which workers of a scheduler sleep, on a buffer of atomic words, so that a new task wakes one of them and not all. `rest` puts a worker on the list, `rouse` gives the one to wake, or none while a worker hunts for tasks, and `hunt` and `found` start and end that. That no task waits while every worker sleeps is proved for any number of workers, given that threads agree on the order of their steps, which is proved for small cases under RC11 and both targets' memory models ([idle](../tests/memory/idle.pia)) |
 | [`Pia.Task.Finish`](../lib/Pia/Task/Finish.pia) | One task waits for the end of another on any thread, in one word of the task that ends: `await`, `finish`, which gives the task that waits, and `over`. Of the two that come, the second always sees the first |
 | [`Pia.Task.Shared`](../lib/Pia/Task/Shared.pia) | The queue that all workers share, first in, first out and of any length: `put`, which any thread may call and which never waits, `take` and `some`. The tasks are linked, so it takes no memory. Trusted, since it follows their addresses |
@@ -1630,6 +1632,7 @@ $ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Idle.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Inbox.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Turns.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Shared.pia
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Board.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Line.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew/Net.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Crew.pia
@@ -1955,6 +1958,18 @@ let flush (fd : i32) : bool
 ```
 
 What `Pia.Io.Offload` asks of a job and of the pool's end holds here too. [The test](../tests/std/Inputs/task_crew_offload_run.pia) has 1,000 tasks on four workers share four such threads.
+
+#### What runs a spread { #pia-task-spread }
+
+A [`spread`](tour.md#parallel-loops) may be anywhere, in a task or not. Its loop is a call of `Pia.Task.Spread`, which cuts the range into parts, eight for each worker, and starts on them itself. It puts the loop up on a board, `Pia.Task.Board`, where a worker that has no task to run finds it and takes parts too.
+
+- **In a task, the crew's workers help.** When no part is left, the task waits for those that others are still on, and its worker runs other tasks meanwhile. The task goes on on the same worker, so a `spread` asks nothing of what the function holds.
+- **On any other thread, a crew of the process's own helps.** The first such spread starts it, with one worker fewer than there are processors, and it sleeps when there is nothing to run.
+- **Tasks come first.** A worker looks at the board only when no task can go on, and leaves the loop between two parts if one can.
+- **A spread takes no memory.** What it needs is in the frame of the function that has it, and its stack is counted in that function's bound, 4,096 bytes with what `Pia.Task.Spread` calls. An iteration runs on its thread's own stack, as a C function does.
+- **Eight can be on the board at once.** One more runs its iterations itself, in order.
+
+Every program that `pia_binary` or coal builds has it linked. Elsewhere, link `libpia_spread.a` from the `lib/` beside `piac`: `cc -o prog prog.o -L$PIA/lib -lpia_spread -lpthread`.
 
 ### Fork and join
 

@@ -49,6 +49,10 @@ struct StaticEffects {
   std::set<std::string> changes;
   std::set<std::string> reads; // may be among `changes` too
   bool reenters = false;
+  // It runs a `spread`, where a task may stop and another run on the thread
+  // (Pia.Task.Crew). No code of the caller's module runs that way, so only
+  // what belongs to the thread or a lock is touched.
+  bool spreads = false;
 };
 
 // The artifacts of the interfaces `program` declares, from the tokens of

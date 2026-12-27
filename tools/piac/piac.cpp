@@ -316,7 +316,8 @@ int usage() {
          "       piac --emit=imports [-o <file>] <file.pia>\n"
          "       piac --emit=lean [-o <Statements.lean>] <file.pia>\n"
          "       piac --emit=spirv -o <out.spv> <file.mlir>\n"
-         "       piac --link [--emit=asm] [--keep-symbols] -o <out.o> "
+         "       piac --link [--emit=asm] [--keep-symbols] "
+         "[--spread-runtime=<module.bc>]... -o <out.o> "
          "[--target=<triple>] "
          "[--cpu=<name>] [-O<n>] [-g] <module.bc>...\n"
          "       piac --every-order [--max-orders=<n>] <module.bc>...\n"
@@ -389,13 +390,21 @@ std::string statementHash(const std::string &text) {
   return llvm::toHex(digest, /*LowerCase=*/true);
 }
 
+// The name of the file's module, or "" for a program. An attribute of the
+// file, such as `@trusted`, may stand before its `module` line.
+std::string moduleName(const pia::syntax::Node &tree) {
+  for (const pia::syntax::NodePtr &item : tree.kids)
+    if (item->kind == pia::syntax::NodeKind::ModuleHeader)
+      return item->text;
+  return {};
+}
+
 // The Lean namespace of a file's statements: its module, or else its file
 // name, as in `Pia.Drop` or `gauss`.
 std::string leanNamespace(const pia::syntax::Node &tree,
                           const std::string &file) {
-  if (!tree.kids.empty() &&
-      tree.kids[0]->kind == pia::syntax::NodeKind::ModuleHeader)
-    return tree.kids[0]->text;
+  if (std::string name = moduleName(tree); !name.empty())
+    return name;
   std::string base = file.substr(file.find_last_of('/') + 1);
   base = base.substr(0, base.find('.'));
   std::string ns;
@@ -2656,12 +2665,53 @@ int migrateMain(int argc, char **argv) {
   return failed ? 1 : 0;
 }
 
+// The folder of the proved library that ships with this piac.
+std::string libraryDir(const char *argv0) {
+  static int marker;
+  llvm::SmallString<256> dir(llvm::sys::fs::getMainExecutable(argv0, &marker));
+  llvm::sys::path::remove_filename(dir);
+  llvm::sys::path::append(dir, "lib", "pia");
+  return dir.str().str();
+}
+
 #ifndef PIA_NO_MLIR
+// The bitcode in `dir` of Pia.Task.Spread and of every module under it, by
+// their lists of imports. None where the library has no such module.
+std::vector<std::string> shippedSpreadRuntime(const std::string &dir) {
+  std::vector<std::string> found;
+  std::set<std::string> seen{"Pia.Task.Spread"};
+  std::vector<std::string> next{"Pia.Task.Spread"};
+  while (!next.empty()) {
+    std::string module = std::move(next.back());
+    next.pop_back();
+    std::string stem = dir;
+    stem += "/";
+    stem += module;
+    auto list = llvm::MemoryBuffer::getFile(stem + ".imports");
+    if (!list || !llvm::sys::fs::exists(stem + ".bc"))
+      return {};
+    found.push_back(stem + ".bc");
+    llvm::SmallVector<llvm::StringRef> lines;
+    (*list)->getBuffer().split(lines, '\n', /*MaxSplit=*/-1,
+                               /*KeepEmpty=*/false);
+    for (llvm::StringRef line : lines)
+      if (line.consume_front("import ")) {
+        std::string name = line.trim().rsplit('.').first.str();
+        if (seen.insert(name).second)
+          next.push_back(std::move(name));
+      }
+  }
+  return found;
+}
+
 // `piac --link -o <out.o> <a.bc> <b.bc> ...`: links the bitcode that
 // `--emit=obj --bitcode=` wrote for each of a program's Pia modules, and
 // optimises and compiles it as one unit (ADR 0076, step 6). It proves
 // nothing: each module was proved when it was compiled, and the
 // certificates and witness symbols it carries still check the link.
+//
+// If one of them has a `spread`, it takes the modules that run one from
+// `--spread-runtime=` or else from the library this piac ships with.
 int linkMain(int argc, char **argv) {
   pia::codegen::Options options;
   std::string output;
@@ -2679,6 +2729,8 @@ int linkMain(int argc, char **argv) {
       assembly = true;
     else if (arg == "--keep-symbols")
       options.keepLinkSymbols = true;
+    else if (arg.starts_with("--spread-runtime="))
+      options.spreadRuntime.push_back(arg.substr(17));
     else if (arg.rfind("--target=", 0) == 0) {
       options.triple = arg.substr(9);
       namedTarget = true;
@@ -2699,6 +2751,8 @@ int linkMain(int argc, char **argv) {
   // the host's (#882).
   if (namedTarget && !namedCpu)
     options.cpu = pia::codegen::defaultCpu(options.triple);
+  if (options.spreadRuntime.empty() && !namedTarget)
+    options.spreadRuntime = shippedSpreadRuntime(libraryDir(argv[0]));
   llvm::LLVMContext llvmCtx;
   std::string error;
   std::unique_ptr<llvm::Module> unit =
@@ -2879,12 +2933,7 @@ int main(int argc, char **argv) {
   // Beside piac's own file, as the toolchain's download has it.
   for (int i = 1; i < argc; ++i)
     if (std::string_view(argv[i]) == "--library-dir") {
-      static int marker;
-      llvm::SmallString<256> dir(
-          llvm::sys::fs::getMainExecutable(argv[0], &marker));
-      llvm::sys::path::remove_filename(dir);
-      llvm::sys::path::append(dir, "lib", "pia");
-      std::cout << dir.str().str() << "\n";
+      std::cout << libraryDir(argv[0]) << "\n";
       return 0;
     }
   // Goal files, decided by the solving code pia-solve is built from, with
@@ -3604,9 +3653,7 @@ int main(int argc, char **argv) {
     if (codegen) {
       pia::cert::Certificate cert;
       cert.tested = tested;
-      if (!tree->kids.empty() &&
-          tree->kids[0]->kind == pia::syntax::NodeKind::ModuleHeader)
-        cert.module = tree->kids[0]->text;
+      cert.module = moduleName(*tree);
       cert.abi = pia::cert::kAbiVersion;
       cert.target = cg.triple;
       cert.prover = std::string(pia::version::prover());

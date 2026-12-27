@@ -1296,7 +1296,7 @@ cc_test(
     target_compatible_with = PIA_TARGETS,
 )
 
-# spread.pia (ADR 0060), run on MLIR's async runtime, which it links.
+# spread.pia (ADR 0060), run on the workers of Pia.Task.Spread, which it links.
 genrule(
     name = "spread_obj",
     srcs = ["spread.pia"],
@@ -1313,11 +1313,11 @@ cc_test(
         ":spread_obj",
     ],
     target_compatible_with = PIA_TARGETS,
-    deps = ["@llvm-project//mlir:mlir_async_runtime"],
+    deps = ["//lib/Pia/Task:spread_runtime"],
 )
 
 # collectives.pia (ADR 0086): a spread split into phases at its
-# collectives, each run on MLIR's async runtime.
+# collectives, each run on the workers of Pia.Task.Spread.
 genrule(
     name = "collectives_obj",
     srcs = ["collectives.pia"],
@@ -1334,7 +1334,7 @@ cc_test(
         ":collectives_obj",
     ],
     target_compatible_with = PIA_TARGETS,
-    deps = ["@llvm-project//mlir:mlir_async_runtime"],
+    deps = ["//lib/Pia/Task:spread_runtime"],
 )
 
 # lower_linalg.pia, a matmul lowered to linalg (ADR 0065), run from C: once

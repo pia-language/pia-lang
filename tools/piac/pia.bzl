@@ -453,11 +453,13 @@ def _pia_link_impl(ctx):
     args.add("-o", obj)
     args.add_all(_target_args(ctx))
     args.add_all(_debug_args(ctx))
+    runtime = ctx.attr._spread_runtime[PiaInfo].bitcode
+    args.add_all(runtime, format_each = "--spread-runtime=%s")
     args.add_all(bitcode)
     ctx.actions.run(
         executable = ctx.executable._piac,
         arguments = [args],
-        inputs = bitcode,
+        inputs = depset(transitive = [bitcode, runtime]),
         outputs = [obj],
         mnemonic = "PiaLink",
         progress_message = "Optimising %s as one unit" % ctx.label,
@@ -476,10 +478,16 @@ within one module; under `bazel build -c dbg` it keeps their debug info
 and optimises nothing (`-g -O0`). Each module was proved when pia_library compiled it,
 and its certificate and witness symbols come along unchanged. Put it in a
 cc_library's or cc_binary's `srcs` in place of the pia_library targets,
-never beside them, since it defines the same symbols.
+never beside them, since it defines the same symbols. If one of them has a
+`spread`, the modules that run one, `Pia.Task.Spread` and those under it, are
+part of the unit too.
 """,
     attrs = {
         "deps": attr.label_list(providers = [PiaInfo], mandatory = True),
+        "_spread_runtime": attr.label(
+            default = "//lib/Pia/Task:spread",
+            providers = [PiaInfo],
+        ),
         "_linux": attr.label(default = "@platforms//os:linux"),
         "_x86_64": attr.label(default = "@platforms//cpu:x86_64"),
         "_piac": attr.label(
@@ -495,9 +503,9 @@ def pia_binary(name, src, deps = [], embeds = [], cc_deps = [], **kwargs):
 
     It is the module `<name>_main`, built by pia_library, with its whole
     closure optimised as one unit by pia_link, linked as a cc_binary with
-    `cc_deps`, such as the runtime a `spread` runs on,
-    `@llvm-project//mlir:mlir_async_runtime`. Other keyword arguments go to
-    the cc_binary.
+    `cc_deps`, and with the runtime of a `spread`
+    (//lib/Pia/Task:spread_runtime) for an object among them that has one.
+    Other keyword arguments go to the cc_binary.
     """
     pia_library(
         name = name + "_main",
@@ -518,7 +526,7 @@ def pia_binary(name, src, deps = [], embeds = [], cc_deps = [], **kwargs):
     cc_binary(
         name = name,
         srcs = [":" + name + "_linked"],
-        deps = cc_deps,
+        deps = cc_deps + [Label("//lib/Pia/Task:spread_runtime")],
         **kwargs
     )
 

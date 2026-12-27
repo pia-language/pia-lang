@@ -769,6 +769,7 @@ bool emitWithDebugInfo(llvm::Module &m, llvm::TargetMachine &tm,
 static constexpr llvm::StringLiteral kThreadStack = "__pia_thread_stack";
 static constexpr llvm::StringLiteral kEnter = "__pia_enter_stack";
 static constexpr llvm::StringLiteral kLeave = "__pia_leave_stack";
+static constexpr llvm::StringLiteral kRunPart = "__pia_run_part";
 static constexpr llvm::StringLiteral kOnThread = "__pia_call_on_thread";
 static constexpr llvm::StringLiteral kCrossOver = "__pia_cross_over";
 
@@ -1017,6 +1018,18 @@ void switchForeignCalls(llvm::Module &m) {
     llvm::GlobalVariable *g = threadStack(m);
     llvm::IRBuilder<> b(routine(*f));
     b.CreateStore(b.getInt64(0), b.CreateThreadLocalAddress(g));
+    b.CreateRetVoid();
+  }
+  // `run_part code env lo hi`: calls the part of a spread that `code` is the
+  // address of (Spreads.h). It is C to the code that calls it, so it runs on
+  // the thread's own stack.
+  if (llvm::Function *f = m.getFunction(kRunPart); f && f->isDeclaration()) {
+    llvm::IRBuilder<> b(routine(*f));
+    llvm::Type *ptr = llvm::PointerType::get(m.getContext(), 0);
+    b.CreateCall(
+        llvm::FunctionType::get(b.getVoidTy(), {ptr, word, word}, false),
+        b.CreateIntToPtr(f->getArg(0), ptr),
+        {b.CreateIntToPtr(f->getArg(1), ptr), f->getArg(2), f->getArg(3)});
     b.CreateRetVoid();
   }
 }

@@ -4,6 +4,8 @@
 #include "dialect/PiaDialect.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
 
@@ -11,6 +13,35 @@ namespace pia::transforms {
 
 using mlir::func::CallOp;
 using mlir::func::FuncOp;
+
+// The functions that start a spread on this machine's threads, themselves or
+// through what they call.
+static llvm::DenseSet<mlir::Operation *> spreading(mlir::ModuleOp module) {
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::Operation *>> by;
+  llvm::DenseSet<mlir::Operation *> found;
+  mlir::SymbolTable symbols(module);
+  llvm::SmallVector<mlir::Operation *> next;
+  auto add = [&](mlir::Operation *f) {
+    if (found.insert(f).second)
+      next.push_back(f);
+  };
+  for (FuncOp f : module.getOps<FuncOp>()) {
+    // An imported one, as its interface says (`@spreads`).
+    if (f->hasAttr("pia.may_spread"))
+      add(f);
+    f.walk([&](mlir::Operation *op) {
+      if (op->hasAttr("pia.spread") && !op->hasAttr("pia.place"))
+        add(f);
+      if (auto call = mlir::dyn_cast<CallOp>(op))
+        if (auto callee = symbols.lookup<FuncOp>(call.getCallee()))
+          by[callee].push_back(f);
+    });
+  }
+  while (!next.empty())
+    for (mlir::Operation *caller : by.lookup(next.pop_back_val()))
+      add(caller);
+  return found;
+}
 
 void settlePerThread(mlir::ModuleOp module) {
   llvm::StringMap<StateOp> states;
@@ -70,16 +101,21 @@ void settlePerThread(mlir::ModuleOp module) {
         use->set(here.getResult());
     }
   }
+  const llvm::DenseSet<mlir::Operation *> spreads = spreading(module);
   module.walk([&](StateOp s) {
-    if (!s->hasAttr("pia.per_thread") ||
-        !s->getParentOfType<FuncOp>()->hasAttr("pia.may_reenter") ||
-        llvm::all_of(s->getUses(), passes))
+    if (!s->hasAttr("pia.per_thread") || llvm::all_of(s->getUses(), passes))
+      return;
+    auto f = s->getParentOfType<FuncOp>();
+    const bool leaves = f->hasAttr("pia.may_reenter");
+    if (!leaves && !spreads.contains(f))
       return;
     // Under -g the location holds the function's debug records as well.
     auto line = s.getLoc()->findInstanceOf<mlir::FileLineColLoc>();
     mlir::emitError(line ? mlir::Location(line) : s.getLoc())
         << "a function that uses a state of its thread's own, @per_thread, "
-           "cannot wait or be left: it may go on in another thread";
+        << (leaves ? "cannot wait or be left: it may go on in another thread"
+                   : "cannot start a spread: a task may stop there while "
+                     "another uses the state");
     module->setAttr(kRefused, mlir::UnitAttr::get(module.getContext()));
   });
 }

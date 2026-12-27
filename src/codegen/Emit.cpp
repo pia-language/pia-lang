@@ -7,6 +7,7 @@
 #include "codegen/Codegen.h"
 #include "codegen/DebugInfo.h"
 #include "codegen/RowReads.h"
+#include "codegen/Spreads.h"
 #include "codegen/StackCheck.h"
 #include "codegen/Stages.h"
 #include "codegen/TailReturns.h"
@@ -28,6 +29,7 @@
 #include "support/Cat.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Bitcode/BitcodeReader.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
@@ -1157,18 +1159,20 @@ std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
   unit->setTargetTriple(tm->getTargetTriple());
   unit->setDataLayout(tm->createDataLayout());
   llvm::Linker linker(*unit);
-  for (const std::string &path : paths) {
+  // The modules in the unit, by the names in their certificates.
+  llvm::StringSet<> present;
+  auto add = [&](const std::string &path, bool runtime) {
     llvm::SMDiagnostic diag;
     std::unique_ptr<llvm::Module> m = llvm::parseIRFile(path, diag, llvmCtx);
     if (!m) {
       error = cat(path, ": ", diag.getMessage().str());
-      return nullptr;
+      return false;
     }
     // Each module was written for the same target by the same piac.
     if (m->getTargetTriple() != unit->getTargetTriple()) {
       error = cat(path, " was compiled for ", m->getTargetTriple().str(),
                   ", not ", unit->getTargetTriple().str());
-      return nullptr;
+      return false;
     }
     // Bitcode compiled before its goals were solved assumes them all, so
     // it is linked only once `--check-proofs` has marked it (#1690).
@@ -1177,7 +1181,7 @@ std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
           cert::decode(std::string_view(text.data(), text.size()), error);
       if (!c) {
         error = cat(path, ": ", error);
-        return nullptr;
+        return false;
       }
       if (!c->manifest.empty() && !c->manifestChecked) {
         error = cat(path, ": ",
@@ -1186,13 +1190,38 @@ std::unique_ptr<llvm::Module> linkBitcode(const std::vector<std::string> &paths,
                     " was compiled before its goals were proved, and no proof "
                     "of them was checked; run piac --check-proofs with "
                     "--bitcode-from= and --bitcode=, and link what it writes");
-        return nullptr;
+        return false;
       }
+      if (!c->module.empty() && !present.insert(c->module).second && runtime)
+        return true;
     }
     if (linker.linkInModule(std::move(m))) {
       error = cat("cannot link ", path);
-      return nullptr;
+      return false;
     }
+    return true;
+  };
+  for (const std::string &path : paths)
+    if (!add(path, /*runtime=*/false))
+      return nullptr;
+  const llvm::Function *spreads = unit->getFunction(kSpreadRuntime);
+  if (spreads && spreads->isDeclaration() && !options.spreadRuntime.empty()) {
+    llvm::StringSet<> had;
+    for (const llvm::GlobalValue &g : unit->global_values())
+      if (!g.isDeclaration())
+        had.insert(g.getName());
+    for (const std::string &path : options.spreadRuntime)
+      if (!add(path, /*runtime=*/true))
+        return nullptr;
+    // They are this unit's own. Another object of the program may have them
+    // too, so no name of theirs may be taken twice.
+    if (!options.keepLinkSymbols)
+      for (llvm::GlobalValue &g : unit->global_values())
+        if (g.hasExternalLinkage() && !g.isDeclaration() &&
+            !had.contains(g.getName()))
+          g.setLinkage(g.getName().starts_with("pia$w$")
+                           ? llvm::GlobalValue::WeakODRLinkage
+                           : llvm::GlobalValue::InternalLinkage);
   }
   // Every caller of a Pia link symbol is in the unit, so LLVM may inline
   // it, specialise it or drop it once inlined everywhere.

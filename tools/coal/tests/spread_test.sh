@@ -44,7 +44,7 @@ cd "$work"
 "$coal" new wide >"$work/log" 2>&1 || fail "coal new"
 cd wide
 run 0 run
-[ "$(grep -c async "$work/cc")" = 0 ] || fail "it links the runtime into a program with no spread"
+[ "$(grep -c pia_spread "$work/cc")" = 0 ] || fail "it links the runtime into a program with no spread"
 
 # In a module that main imports, so the call is not in main's own object.
 cat >src/Wide/Step.pia <<'EOF'
@@ -67,7 +67,7 @@ let main () : u8 =
   if ys.[0] = 1 && ys.[7] = 8 then 0 else 1
 EOF
 run 0 run
-grep -q -- "-lmlir_async_runtime" "$work/cc" || fail "it does not link the runtime"
+grep -q -- "-lpia_spread" "$work/cc" || fail "it does not link the runtime"
 run 0 build
 [ ! -s "$work/cc" ] || fail "it links again, though nothing changed"
 
@@ -88,7 +88,7 @@ run 0 test --library="$here/${5%/Pia/Test/Gen.pia}"
 says "coal: tested 1 module, 0 failed"
 
 # A toolchain without the runtime.
-rm "$tools"/lib/libmlir*
+rm "$tools/lib/libpia_spread.a"
 rm -r build
 run 1 build
 says "coal: the link failed"

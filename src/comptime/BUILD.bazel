@@ -29,8 +29,6 @@ cc_library(
         "@llvm-project//llvm:config",
         "@llvm-project//mlir:ExecutionEngine",
         "@llvm-project//mlir:IR",
-        "@llvm-project//mlir:mlir_async_runtime",
-        "@llvm-project//mlir:mlir_async_runtime_api",
     ],
 )
 

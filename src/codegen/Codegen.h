@@ -93,6 +93,12 @@ struct Options {
   // external, for a Pia object compiled apart to call, as the test object
   // of `piac --test --test-link=` does.
   bool keepLinkSymbols = false;
+  // `piac --link`: the bitcode of what a `spread` runs on, Pia.Task.Spread and
+  // every module under it. linkBitcode takes those that the program does not
+  // have already, if a module of it calls `__pia_spread` (Spreads.h). One
+  // program has one Pia.Task.Crew this way, so a task that starts a spread is
+  // known for one of its crew.
+  std::vector<std::string> spreadRuntime;
   // Whether linkBitcode optimises the unit it makes. The search of a
   // program's orders (#81) reads the code as it was written.
   bool optimiseUnit = true;

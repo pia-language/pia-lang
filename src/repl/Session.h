@@ -167,7 +167,7 @@ public:
   ~Session();
   // Whether a session ended while a task of it ran. The task runs on until
   // the process ends, which must then be without static destructors: a
-  // `spread` in it uses the async runtime's threads.
+  // `spread` in it runs on the JIT's own threads.
   static bool leftTasks();
   Session(const Session &) = delete;
   Session &operator=(const Session &) = delete;

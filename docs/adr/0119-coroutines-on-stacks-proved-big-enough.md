@@ -151,7 +151,7 @@ ADR 0027's tasks gain a second kind: a green thread is a task on a stack of its 
 - **Progress is proved by default.** Every segment of a task between two suspensions terminates, because every loop and recursion is proved to. The run queues are first in, first out, and the scheduler's `Fair` theory says a task made runnable behind `p` others runs after at most `p` segments on its worker, or sooner if stolen. So a runnable task is never starved, without preemption.
 - **Latency is an opt-in bound.** How long a segment runs is a cost, not a progress fact. A function may bound the work between its suspensions with `costs iterations <= e` per segment, and a lint, `long_segment`, names segments that loop over unbounded input without a suspension and without a bound.
 - **Deadlock.** ADR 0027's goals for locks and channels are unchanged. Resuming a running coroutine is ruled out by section 4.
-- **`spread`** (ADRs 0060, 0086) moves onto the same scheduler when `Pia.Task` lands, as ADR 0027 planned: a chunk is a task, and a chunk waiting at a collective parks instead of blocking a thread.
+- **`spread`** (ADRs 0060, 0086) moves onto the same scheduler when `Pia.Task` lands, as ADR 0027 planned: a chunk is a task, and a chunk waiting at a collective parks instead of blocking a thread. Section 7b says how it was built.
 
 ### 7a. Thundering herds and starvation
 
@@ -177,6 +177,36 @@ Dean (2026-12-07): "How do we manage thundering herds and starvation of tasks in
 **What the `Fair` theory proves.** A task made runnable on a worker with `p` tasks ahead of it runs within `p + 3 * (p + 1) + ceil(p / 61) + 1` of that worker's segments, or sooner if it is stolen: its queue position, the slot's cap for each task ahead of it, and the injection polls among them. A task in the injection queue at position `q` runs within `61 * (q + 1)` segments of every worker. Both are about segments; with the cooperative budget and an opt-in `costs` bound per segment they become bounds on time.
 
 **Overload is backpressure, not an unbounded queue.** Every task has a stack from the heap, so `spawn` is fallible: when memory runs out it returns `Err OutOfMemory` to the code that tried, which can shed load. A scope can also cap how many tasks it holds (`scope_bounded n`), and then `spawn` waits for a slot, which pushes back on whoever is producing work. Channels are always bounded (ADR 0027).
+
+### 7b. What runs a `spread` (amendment, 2026-12-28, #988)
+
+A `spread` is written anywhere, in a task or in a program that has none, and its body is a function of a range. So it needs no coroutine for each part, only workers that have nothing else to do.
+
+- **The loop is a call.** Codegen makes `f.spread(captures, lo, hi)` of the body in `f`, and of the loop a call of `__pia_spread`, a C function that `Pia.Task.Spread` defines, with a record of the captures in the caller's frame. Nothing is allocated.
+- **The caller starts at once** and takes part after part, eight for each worker, with an atomic counter. It puts the loop on a board that the process has one of. A worker that finds no task looks there and takes parts too, until none is left or a task can go on. So tasks come before loops, and a loop never waits for a worker to be free.
+- **The caller waits only for parts that others are still on.** A task waits at a door, as it does for the end of another task, and its worker runs other tasks meanwhile. It goes on on the same worker, whatever its body holds, since the source has nothing there that says it could move. A thread that runs no task looks for some 20 microseconds and then sleeps.
+- **A program with no crew has one for this**, a worker for each processor but the caller's, started by the first spread of a thread that is in no crew. It ends with the process.
+- **One place of the board is one atomic word**: the record's address, whether parts are left, and how many threads are in. A worker comes in by one step that sees all three, so none reads the record of a loop that is over. `Pia.Task.Board` has it, proved and with nothing trusted, and `tests/orders/spread_board.pia` tries every order of its steps.
+- **Collectives stay phases** (ADR 0086), and the task waits at the end of each. Section 7 said a chunk would wait at a collective. A chunk is many iterations one after another on one stack, so it cannot wait inside one of them for the next. Its caller does, which gives other tasks the worker in the same way.
+- **What a spread is to the code around it.** A task may stop there and another run on its thread. So a function may not start one with the lock of a `@locked` state held, nor if it uses a `@per_thread` state itself. piac marks each function that starts one through its calls `@spreads` in the interface. Nothing is asked about other states: they are one task's, or `Pia.Task.Crew` has asked that what crosses is `Sendable`.
+- **The stack.** A part runs on its thread's own stack, as a C function does, because the compiler cannot tell a worker's coroutine how deep every loop's body goes. The call itself counts 4,096 bytes.
+- **One crew for one program.** `piac --link` puts the modules under `Pia.Task.Spread` in the program's unit when a module of it has a `spread`, so a task that starts one is known for one of its crew. Objects that are linked one by one take them from `libpia_spread.a`.
+
+**Measured** on four virtual processors of an x86_64 cloud machine, the medians of 15 runs, in turn with the old runtime. A loop that writes one word in each iteration:
+
+| Iterations | MLIR's async runtime | `Pia.Task.Spread` |
+| ---: | ---: | ---: |
+| 1 | 11 ns | 20 ns |
+| 8 | 74 µs | 0.6 µs |
+| 1,000 | 42 µs | 1.2 µs |
+| 100,000 | 112 µs | 21 µs |
+| 4,194,304 | 894 µs | 557 µs |
+
+With 2,000 multiplications in each of 1,000 iterations it is 306 µs against 175. The old runtime allocated a task for each block of the loop and woke a thread for it, however short the loop was. Now the caller has often done the whole of a short loop before a worker looks at the board.
+
+The REPL and code that runs at compile time have a small pool of C++ threads under the same name, since the code of a cell may be freed when it has run.
+
+**Alternatives.** *A task for each part*: a stack each, and memory that may run out in a loop that cannot fail. *A pool of its own*, as before: twice as many threads as processors in a program with a crew, and a worker that sleeps while its task's loop runs elsewhere. *Leaving it to the caller which crew helps*, with a `hand` as an argument: a `spread` in a library would then need one in every signature on the way.
 
 ### 8. What is proved, and what is trusted
 

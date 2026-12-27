@@ -112,6 +112,8 @@ void Gen::genFunction(const std::string &name) {
       tasks.push_back(b_.getStringAttr(p.name));
   if (!tasks.empty())
     fn->setAttr("pia.task_statics", b_.getArrayAttr(tasks));
+  if (resultAttr(sig.item, "spreads"))
+    fn->setAttr("pia.may_spread", b_.getUnitAttr());
   // And those it may change without taking them (shareStatics).
   if (const Options::StaticFootprints *fp = options_.footprints) {
     if (fp->reenters.count(sig.name))
@@ -2481,6 +2483,10 @@ bool Gen::genAttributes(const Node &attrs) {
     // stack or called back by C, which may come back to this module and
     // change its statics (ADR 0120). Read by saysReenters.
     if (a->text == "reenters" && a->kids.empty())
+      continue;
+    // `@spreads`: a call runs a `spread` on this machine's threads. Written
+    // by piac into interfaces (staticEffects).
+    if (a->text == "spreads" && a->kids.empty())
       continue;
     // `@changes("M.t.s")`: the statics of generic types an imported
     // function may change (#1840), as its interface says; `@reads(...)`,
