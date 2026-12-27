@@ -239,8 +239,10 @@ public:
       // Read `a op x` as `x op' a`.
       x = symbol(c.getRhs());
       other = c.getLhs();
-      p = p == P::slt ? P::sgt : p == P::sle ? P::sge : p == P::sgt ? P::slt
-                                                                    : P::sle;
+      p = p == P::slt   ? P::sgt
+          : p == P::sle ? P::sge
+          : p == P::sgt ? P::slt
+                        : P::sle;
     }
     if (!x || symbol(other))
       return false;
@@ -312,8 +314,8 @@ public:
       return fit(add(rangeOfValue(a.getLhs(), depth + 1),
                      rangeOfValue(a.getRhs(), depth + 1)));
     if (auto n = mlir::dyn_cast<smt::BVNegOp>(op))
-      return fit(scale(rangeOfValue(n.getInput(), depth + 1),
-                       DynamicAPInt(-1)));
+      return fit(
+          scale(rangeOfValue(n.getInput(), depth + 1), DynamicAPInt(-1)));
     if (auto m = mlir::dyn_cast<smt::BVMulOp>(op)) {
       if (std::optional<DynamicAPInt> k = constant(m.getLhs()))
         return fit(scale(rangeOfValue(m.getRhs(), depth + 1), *k));
