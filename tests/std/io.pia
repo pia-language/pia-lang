@@ -7,7 +7,7 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 643 proved, 0 failed, 0 skipped
+// CHECK: 810 proved, 0 failed, 0 skipped
 // TIMERS-NOT: failed
 // TIMERS: 184 proved, 0 failed, 0 skipped
 // OFFLOAD-NOT: failed

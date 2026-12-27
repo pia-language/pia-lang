@@ -1,0 +1,138 @@
+(* Pia.Check.Numbers: numbers wider than a machine word, for the solver (ADR
+   0122). piac's integers are 68 bits wide and wider, and nothing in Pia is
+   wider than 64, so a number here is a pair, h times 2^60 and l: the last
+   number of u64 is 16 of these and -1. Each operation says whether it can be
+   given, as a pair has its limits too. *)
+module Pia.Check.Numbers : Numbers
+
+import Pia.Check.Terms.Terms { flag, mark }
+
+interface Numbers = sig
+  let pair = type { h : i64; l : i64 }
+  (** What the pair stands for. *)
+  let spec val : (a : pair) -> int
+  (** A pair of its own for each number, with room for sums: no two that are
+      `small` stand for the same. *)
+  let spec small : (a : pair) -> bool
+  let is_small : (a : pair) -> bool
+    ensures result = small a
+  (** a is less than b, and no greater. *)
+  let less : (a : pair) -> (b : pair) -> bool
+    requires small a && small b
+    ensures result = (val a < val b)
+  let sum : (a : pair) -> (b : pair) -> pair
+    requires small a && small b
+    ensures val result = val a + val b
+  let minus : (a : pair) -> pair
+    requires small a
+    ensures val result = 0 - val a
+  (** a plus k. *)
+  let next : (a : pair) -> (k : int{-1..1}) -> pair
+    requires small a
+    ensures val result = val a + k
+  (** c times a, or what is not small. *)
+  let times : (c : i64) -> (a : pair) -> pair
+    requires small a
+    ensures small result ==> val result = c * val a
+  (** The number that the n digits at p spell. *)
+  let spec spelt : (b : [u8]) -> (p : int{0..0x1_ffff_ffff}) -> (n : u32) -> int
+  let read : (b : [u8]) -> (p : int{0..0x1_ffff_ffff}) -> (n : u32) -> pair
+    ensures small result ==> val result = spelt b p n
+end
+
+let spec val (a : pair) : int @opaque = a.h * 0x1000_0000_0000_0000 + a.l
+
+let spec small (a : pair) : bool @opaque
+= -0x100_0000_0000 < a.h && a.h < 0x100_0000_0000 && -0x800_0000_0000_0000 <= a.l && a.l < 0x800_0000_0000_0000
+
+let is_small (a : pair) : bool
+with small
+= -0x100_0000_0000 < a.h && a.h < 0x100_0000_0000 && -0x800_0000_0000_0000 <= a.l && a.l < 0x800_0000_0000_0000
+
+let less (a : pair) (b : pair) : bool
+with small, val
+= a.h < b.h || a.h = b.h && a.l < b.l
+
+(* The same number, with an l in its place, or as it was when h is great. *)
+let carry (h : int{-0x1000_0000_0000_0000..0x1000_0000_0000_0000}) (l : i64) : pair
+  ensures val result = h * 0x1000_0000_0000_0000 + l
+with val
+= if l >= 0x800_0000_0000_0000 then (
+    if l >= 0x1800_0000_0000_0000 then
+      (let q = l / 0x1000_0000_0000_0000 in
+       let r = l % 0x1000_0000_0000_0000 in
+       if r >= 0x800_0000_0000_0000 then { h = h + q + 1; l = r - 0x1000_0000_0000_0000 } else { h = h + q; l = r })
+    else { h = h + 1; l = l - 0x1000_0000_0000_0000 })
+  else if l < -0x800_0000_0000_0000 && l >= -0x1800_0000_0000_0000 then { h = h - 1; l = l + 0x1000_0000_0000_0000 }
+  else { h = h; l = l }
+
+let sum (a : pair) (b : pair) : pair
+with small, val
+= carry (a.h + b.h) (a.l + b.l)
+
+let minus (a : pair) : pair
+with small, val
+= if a.l = -0x800_0000_0000_0000 then { h = 1 - a.h; l = a.l } else { h = 0 - a.h; l = 0 - a.l }
+
+let next (a : pair) (k : int{-1..1}) : pair
+with small, val
+= carry a.h (a.l + k)
+
+let zero () : pair
+  ensures small result && val result = 0
+with small, val
+= { h = 0; l = 0 }
+
+let lemma widen_by (c : int) (h : int) (l : int) : unit
+  ensures c * (h * 0x1000_0000_0000_0000 + l) = (c * h) * 0x1000_0000_0000_0000 + c * l
+= ()
+
+let spec whole (h : int) (l : int) : int @opaque = h * 0x1000_0000_0000_0000 + l
+
+let product (c : int{-0x1_0000..0x1_0000}) (h : int{-0x100_0000_0000..0x100_0000_0000}) (l : int{-0x1000_0000_0000..0x1000_0000_0000}) : pair
+  ensures val result = c * whole h l
+with whole
+= widen_by c h l;
+  carry (c * h) (c * l)
+
+let scale (c : int{-0x1_0000..0x1_0000}) (a : pair) : pair
+  requires small a && -0x1000_0000_0000 <= a.l && a.l <= 0x1000_0000_0000
+  ensures val result = c * val a
+with small, val, whole
+= product c a.h a.l
+
+let times (c : i64) (a : pair) : pair
+with small, val
+= if c = 1 then a
+  else if c = -1 then minus a
+  else if -0x1_0000 <= c && c <= 0x1_0000 && -0x1000_0000_0000 <= a.l && a.l <= 0x1000_0000_0000 then
+    scale c a
+  else { h = max i64; l = 0 }
+
+let rec spec spelt (b : [u8]) (p : int{0..0x1_ffff_ffff}) (n : u32) : int @opaque
+  decreases n
+= if n = 0 then 0 else 10 * spelt b p (n - 1) + flag b (p + n - 1) - 48
+
+let lemma lifted (h : int) (l : int) : unit
+  ensures (h - 4) * 0x1000_0000_0000_0000 + (l + 0x4000_0000_0000_0000) = h * 0x1000_0000_0000_0000 + l
+= ()
+
+(* The same for an l far below 0, as ten times one may be. *)
+let carry_low (h : int{-0xff_ffff_ffff_ffff..0xff_ffff_ffff_ffff}) (l : i64) : pair
+  ensures val result = h * 0x1000_0000_0000_0000 + l
+= if l < -0x1800_0000_0000_0000 then (lifted h l; carry (h - 4) (l + 0x4000_0000_0000_0000)) else carry h l
+
+let shift (a : pair) (d : u8) : pair
+  requires small a
+  ensures small result ==> val result = 10 * val a + d - 48
+with small, val
+= carry_low (10 * a.h) (10 * a.l + d - 48)
+
+let rec read (b : [u8]) (p : int{0..0x1_ffff_ffff}) (n : u32) : pair
+  ensures small result ==> val result = spelt b p n
+  decreases n
+with spelt
+= if n = 0 then zero ()
+  else (
+    let a = read b p (n - 1) in
+    if is_small a then shift a (mark b (p + n - 1)) else a)

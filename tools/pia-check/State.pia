@@ -1,0 +1,128 @@
+(* Pia.Check.State: what the solver knows of a goal's terms at one point of its
+   search (ADR 0122): which are the same, and which are true or false. *)
+module Pia.Check.State : State
+
+import Pia.Check.World.World { holds, is }
+
+interface State = sig
+  (** Row t stands for what row rep.[t] does, and is true where say.[t] is 1
+      and false where it is 2. *)
+  let spec apt : (rep : [u32]) -> (say : [u8]) -> bool
+  (** v is what is so of t: 1 for true, 2 for false, and any other says
+      nothing. *)
+  let spec told : (t : u32) -> (v : u8) -> bool
+  (** What stands for the row t, and whether t is true: 1, false: 2, or not
+      known: 0. *)
+  let root : (spec h : bool) -> (rep : [u32]) -> (say : [u8]) -> (t : u32) -> u32
+    requires h ==> apt rep say
+    ensures h ==> is t result
+  let truth : (spec h : bool) -> (rep : [u32]) -> (say : [u8]) -> (t : u32) -> u8
+    requires h ==> apt rep say
+    ensures h ==> told t result
+  (** Says that t is true or false, as v is 1 or 2: whether that cannot be. *)
+  let learn : (spec h : bool) -> (rep : [u32]) -> (say : inout mutable [u8]) -> (t : u32) -> (v : u8) -> bool
+    requires (h ==> apt rep say) && (h ==> told t v)
+    ensures len say = old (len say) && (h ==> apt rep say && result = false)
+  (** Makes what stands for a stand for all that b's does: whether that cannot
+      be, as one is true and the other false. *)
+  let join : (spec h : bool) -> (rep : inout mutable [u32]) -> (say : inout mutable [u8]) -> (a : u32) -> (b : u32) -> bool
+    requires (h ==> apt rep say) && (h ==> is a b)
+    ensures len rep = old (len rep) && len say = old (len say) && (h ==> apt rep say && result = false)
+  (** What is known, to take one case further. *)
+  let copy : (spec h : bool) -> (rep : [u32]) -> (say : [u8]) -> (rep' : inout mutable [u32]) -> (say' : inout mutable [u8]) -> unit
+    requires (h ==> apt rep say) && len rep' = len rep && len say' = len say
+    ensures len rep' = old (len rep') && len say' = old (len say') && (h ==> apt rep' say')
+  (** Nothing is known. *)
+  let blank : (spec h : bool) -> (rep : inout mutable [u32]) -> (say : inout mutable [u8]) -> unit
+    requires len rep <= 0xffff_ffff
+    ensures len rep = old (len rep) && len say = old (len say) && (h ==> apt rep say)
+end
+
+(* The state: row t stands for what row rep.[t] does, and is true where
+   say.[t] is 1 and false where it is 2. *)
+let spec apt (rep : [u32]) (say : [u8]) : bool @opaque
+= (forall (t in 0 .. len rep). t <= 0xffff_ffff ==> is t rep.[t]) &&
+  (forall (t in 0 .. len say). t <= 0xffff_ffff ==> (say.[t] = 1 ==> holds t) && (say.[t] = 2 ==> holds t = false))
+
+let spec told (t : u32) (v : u8) : bool = (v = 1 ==> holds t) && (v = 2 ==> holds t = false)
+
+let lemma rep_at (h : bool) (rep : [u32]) (say : [u8]) (t : u32) : unit
+  requires (h ==> apt rep say) && t < len rep
+  ensures h ==> is t rep.[t]
+with apt
+= ()
+
+let lemma say_at (h : bool) (rep : [u32]) (say : [u8]) (t : u32) : unit
+  requires (h ==> apt rep say) && t < len say
+  ensures h ==> told t say.[t]
+with apt
+= ()
+
+(* What stands for the row t, and whether t is true: 1, false: 2, or not
+   known: 0. *)
+let root (spec h : bool) (rep : [u32]) (say : [u8]) (t : u32) : u32
+  requires h ==> apt rep say
+  ensures h ==> is t result
+= let i : usize = t in
+  if i < len rep then (rep_at h rep say t; rep.[i]) else t
+
+let truth (spec h : bool) (rep : [u32]) (say : [u8]) (t : u32) : u8
+  requires h ==> apt rep say
+  ensures h ==> told t result
+= let r = root h rep say t in
+  let i : usize = r in
+  if i < len say then (say_at h rep say r; say.[i]) else 0
+
+(* Says that t is true or false, as v is 1 or 2: whether that cannot be. *)
+let learn (spec h : bool) (rep : [u32]) (say : inout mutable [u8]) (t : u32) (v : u8) : bool
+  requires (h ==> apt rep say) && (h ==> told t v)
+  ensures len say = old (len say) && (h ==> apt rep say && result = false)
+with apt
+= let r = root h rep say t in
+  let i : usize = r in
+  if i >= len say || (v <> 1 && v <> 2) then false
+  else (
+    let was = say.[i] in
+    if was = 0 then (say.[i] <- v; false) else ((was = 1 || was = 2) && was <> v))
+
+(* Makes what stands for a stand for all that b's does: whether that cannot
+   be, as one is true and the other false. *)
+let join (spec h : bool) (rep : inout mutable [u32]) (say : inout mutable [u8]) (a : u32) (b : u32) : bool
+  requires (h ==> apt rep say) && (h ==> is a b)
+  ensures len rep = old (len rep) && len say = old (len say) && (h ==> apt rep say && result = false)
+with apt
+= let p = root h rep say a in
+  let q = root h rep say b in
+  if p = q then false
+  else (
+    let v = truth h rep say a in
+    let w = truth h rep say b in
+    for i in 0 .. len rep
+      invariant len rep = old (len rep) && (h ==> apt rep say)
+    do if rep.[i] = q then rep.[i] <- p else () done;
+    let bad = v = 1 && w = 2 || v = 2 && w = 1 in
+    if bad then true
+    else if w = 0 then false
+    else learn h rep say p w)
+
+let copy (spec h : bool) (rep : [u32]) (say : [u8]) (rep' : inout mutable [u32]) (say' : inout mutable [u8]) : unit
+  requires (h ==> apt rep say) && len rep' = len rep && len say' = len say
+  ensures len rep' = old (len rep') && len say' = old (len say') && (h ==> apt rep' say')
+with apt
+= for i in 0 .. len rep
+    invariant len rep' = old (len rep') && (forall (j in 0 .. i). rep'.[j] = rep.[j])
+  do rep'.[i] <- rep.[i] done;
+  for i in 0 .. len say
+    invariant len say' = old (len say') && (forall (j in 0 .. i). say'.[j] = say.[j])
+  do say'.[i] <- say.[i] done
+
+let blank (spec h : bool) (rep : inout mutable [u32]) (say : inout mutable [u8]) : unit
+  requires len rep <= 0xffff_ffff
+  ensures len rep = old (len rep) && len say = old (len say) && (h ==> apt rep say)
+with apt
+= for i in 0 .. len rep
+    invariant len rep = old (len rep) && (forall (j in 0 .. i). rep.[j] = j)
+  do rep.[i] <- i done;
+  for i in 0 .. len say
+    invariant len say = old (len say) && (forall (j in 0 .. i). say.[j] = 0)
+  do say.[i] <- 0 done
