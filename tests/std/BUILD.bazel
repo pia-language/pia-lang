@@ -770,6 +770,29 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Inputs/io_group_run.pia: one `stop` for every wait in a group (#79).
+pia_binary(
+    name = "io_group_run",
+    src = "Inputs/io_group_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:io",
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Sys:net",
+        "//lib/Pia/Sys:poll",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+sh_test(
+    name = "io_group_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :io_group_run)"],
+    data = [":io_group_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Inputs/task_scope_run.pia: tasks started in a loop, that all end before
 # their scope does (#78).
 pia_binary(
