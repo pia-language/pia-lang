@@ -1,9 +1,10 @@
 (* Pia.Check.Memory: the graph solver's kernel for state (ADR 0122, amendment
    2): what a cell holds after writes. A memory is one of its own, or another
-   with one cell written. The kernel is asked whether a read has some value. It
-   goes back from the read past the writes that are known to be to other cells,
-   and ends at the write that is known to be to the same cell, or at a memory
-   that another read of that cell ends at. Its notes are the claims it used, so
+   with one cell written, or with a span of cells that may hold anything now,
+   as after a call. The kernel is asked whether a read has some value. It goes
+   back from the read past the writes that are known to be to other cells, and
+   ends at the write that is known to be to the same cell, or at a memory that
+   another read of that cell ends at. Its notes are the claims it used, so
    where it stops needs no trust, and it says nothing of a claim that it does
    not find. *)
 module Pia.Check.Memory : Memory
@@ -12,18 +13,26 @@ import Pia.Check.Rounds.Rounds { rule, met }
 import Pia.Check.Kernels.Kernels { filled, note, news, good }
 
 interface Memory = sig
-  (** A memory of its own, or the memory from with the value written at at,
-      both of them terms. *)
-  let store = type { base : bool; from : u32; at : u32; value : u32 }
+  (** A memory of its own; or the memory from after a write, of the value at the
+      cell at, or, for a span, of what is not known to the cells from at on
+      that are before to. All but from are terms. *)
+  let store = type { own : bool; span : bool; from : u32; at : u32; to : u32; value : u32 }
   (** Whether a term is a read, and then of which memory, and at which term. *)
   let read = type { yes : bool; mem : u32; at : u32 }
-  (** A fact that says that the terms a and b are the same, or that they are
-      not. *)
-  let claim = type { fact : u32; a : u32; b : u32; same : bool }
+  (** What a claim says of a and b: that they are the same, that they are not,
+      that a is less, or that it is at most b. *)
+  let how = type | Same | Apart | Less | Most
+  let claim = type { fact : u32; a : u32; b : u32; how : how }
   (** The kernel: the memories, what each term reads, and the claims. It is
-      asked those that say that a, a read, is the same as b. It meets
+      asked those that say that a, a read, is the same as b, and uses them
+      all. It meets
       Pia.Check.Kernels's Kernel. *)
   let memory = type { mems : borrowed [store]; reads : borrowed [read]; claims : borrowed [claim] }
+  (** Whether the memory k, where it is a write, wrote the cell i. *)
+  let spec wrote_to : (mems : [store]) -> (v : [int]) -> (k : u32) -> (i : int) -> bool
+    requires k < len mems && mems.[k].at < len v && mems.[k].to < len v
+  (** What a claim says of two values. *)
+  let spec holds : (h : how) -> (x : int) -> (y : int) -> bool
   (** They name terms below n, memories that there are and facts below m, and a
       write comes after what it writes to. *)
   let spec shaped : (mems : [store]) -> (reads : [read]) -> (claims : [claim]) -> (n : usize) -> (m : usize) -> bool
@@ -32,15 +41,15 @@ interface Memory = sig
   let spec last : (mems : [store]) -> (v : [int]) -> (m : u32) -> (i : int) -> u32
   (** A claim's fact is so in w just where it holds. *)
   let spec claims_so : (claims : [claim]) -> (v : [int]) -> (w : [bool]) -> bool
-  (** A read has the value of the write that it ends at. *)
+  (** A read has the value of the write to its cell that it ends at. *)
   let spec writes_so : (mems : [store]) -> (reads : [read]) -> (v : [int]) -> bool
   (** Two reads that end at the same memory, for the same cell, have one value. *)
   let spec reads_so : (mems : [store]) -> (reads : [read]) -> (v : [int]) -> bool
   let spec kept_by : (mems : [store]) -> (reads : [read]) -> (claims : [claim]) -> (v : [int]) -> (w : [bool]) -> bool
   (** The memory that is d writes before m. *)
   let spec gone : (mems : [store]) -> (m : u32) -> (d : u32) -> u32
-  (** The claim c says that x and y are the same, or that they are not. *)
-  let spec says_of : (claims : [claim]) -> (c : u32) -> (x : u32) -> (y : u32) -> (same : bool) -> bool
+  (** The claim c says h of x and y. *)
+  let spec says_of : (claims : [claim]) -> (c : u32) -> (x : u32) -> (y : u32) -> (h : how) -> bool
   (** The notes from lo to hi show that the read a has the value b. *)
   let spec shown : (mems : [store]) -> (reads : [read]) -> (claims : [claim]) -> (via : [note]) -> (lo : u32) -> (mid : u32) -> (hi : u32) -> (a : u32) -> (b : u32) -> bool
   let spec apt : (x : memory) -> (n : usize) -> (m : usize) -> bool
@@ -79,7 +88,7 @@ interface Memory = sig
     requires lo + d <= len via
   let spec past_is : (mems : [store]) -> (claims : [claim]) -> (k : u32) -> (c : u32) -> (x : u32) -> bool
     requires past mems claims k c x
-    ensures result && k < len mems && c < len claims && mems.[k].from < k && mems.[k].base = false
+    ensures result && k < len mems && c < len claims && mems.[k].from < k && mems.[k].own = false
   let spec gone_none : (mems : [store]) -> (m : u32) -> bool
     ensures result && gone mems m 0 = m
   let spec gone_more : (mems : [store]) -> (m : u32) -> (d : u32) -> (k : u32) -> bool
@@ -96,12 +105,14 @@ interface Memory = sig
     ensures result && passed mems claims now lo d m x = passed mems claims via lo d m x
   let spec claim_so : (claims : [claim]) -> (v : [int]) -> (w : [bool]) -> (c : u32) -> bool
     requires claims_so claims v w && c < len claims && claims.[c].fact < len w && w.[claims.[c].fact]
-    ensures result && claims.[c].a < len v && claims.[c].b < len v && claims.[c].same = (v.[claims.[c].a] = v.[claims.[c].b])
+    ensures result && claims.[c].a < len v && claims.[c].b < len v && holds claims.[c].how v.[claims.[c].a] v.[claims.[c].b]
   let spec last_past : (mems : [store]) -> (claims : [claim]) -> (v : [int]) -> (w : [bool]) -> (k : u32) -> (c : u32) -> (x : u32) -> bool
     requires claims_so claims v w && past mems claims k c x && claims.[c].fact < len w && w.[claims.[c].fact] && x < len v
+    requires mems.[k].at < len v && mems.[k].to < len v
     ensures result && last mems v k v.[x] = last mems v mems.[k].from v.[x]
   let spec last_gone : (mems : [store]) -> (claims : [claim]) -> (via : [note]) -> (needs : [u32]) -> (lo : u32) -> (d : u32) -> (m : u32) -> (x : u32) -> (v : [int]) -> (w : [bool]) -> bool
     requires lo + d <= len via && len via < 0xFFFF'FFFF && len needs = len via && claims_so claims v w && x < len v
+    requires forall (k in 0 .. len mems). mems.[k].own || (mems.[k].at < len v && mems.[k].to < len v)
     requires passed mems claims via lo d m x
     requires forall (i in lo .. lo + d). via.[i].it < len claims && needs.[i] = claims.[via.[i].it].fact && needs.[i] < len w && w.[needs.[i]]
     ensures result && last mems v m v.[x] = last mems v (gone mems m d) v.[x]
@@ -121,14 +132,15 @@ interface Memory = sig
     ensures result && v.[x] = v.[y]
   let spec walk_so : (mems : [store]) -> (claims : [claim]) -> (via : [note]) -> (needs : [u32]) -> (lo : u32) -> (p : u32) -> (d : u32) -> (hi : u32) -> (m : u32) -> (x : u32) -> (v : [int]) -> (w : [bool]) -> bool
     requires lo <= p && p + d <= hi && hi <= len via && len via < 0xFFFF'FFFF && len needs = len via && claims_so claims v w && known claims via needs lo hi w && x < len v
+    requires forall (k in 0 .. len mems). mems.[k].own || (mems.[k].at < len v && mems.[k].to < len v)
     requires passed mems claims via p d m x
     ensures result && last mems v m v.[x] = last mems v (gone mems m d) v.[x]
   let spec last_here : (mems : [store]) -> (v : [int]) -> (k : u32) -> (i : int) -> bool
-    requires k < len mems && mems.[k].at < len v && v.[mems.[k].at] = i
+    requires k < len mems && mems.[k].span = false && mems.[k].at < len v && mems.[k].to < len v && v.[mems.[k].at] = i
     ensures result && last mems v k i = k
   let spec write_so : (mems : [store]) -> (reads : [read]) -> (v : [int]) -> (t : u32) -> (i : int) -> (k : u32) -> bool
     requires writes_so mems reads v && t < len reads && reads.[t].yes && reads.[t].at < len v && v.[reads.[t].at] = i
-    requires last mems v reads.[t].mem i = k && k < len mems && mems.[k].base = false && mems.[k].value < len v
+    requires last mems v reads.[t].mem i = k && k < len mems && mems.[k].own = false && mems.[k].span = false && mems.[k].value < len v
     ensures result && t < len v && v.[t] = v.[mems.[k].value]
   let spec read_so : (mems : [store]) -> (reads : [read]) -> (v : [int]) -> (t : u32) -> (u : u32) -> (i : int) -> (k : u32) -> bool
     requires reads_so mems reads v && t < len reads && u < len reads && reads.[t].yes && reads.[u].yes && reads.[t].at < len v && reads.[u].at < len v
@@ -174,26 +186,34 @@ end
    there are and facts below m, and a write comes after what it writes to. *)
 let spec shaped (mems : [store]) (reads : [read]) (claims : [claim]) (n : usize) (m : usize) : bool
 = n < 0x7FFF'FFFF && m < 0xFFFF'FFFF && len mems < 0xFFFF'FFFF && len claims < 0xFFFF'FFFF && len reads = n
-  && (forall (k in 0 .. len mems). mems.[k].base || (mems.[k].from < k && mems.[k].at < n && mems.[k].value < n))
+  && (forall (k in 0 .. len mems). mems.[k].own || (mems.[k].from < k && mems.[k].at < n && mems.[k].to < n && mems.[k].value < n))
   && (forall (t in 0 .. len reads). reads.[t].yes ==> reads.[t].mem < len mems && reads.[t].at < n)
   && (forall (c in 0 .. len claims). claims.[c].a < n && claims.[c].b < n && claims.[c].fact < m)
+
+(** Whether the memory k, where it is a write, wrote the cell i. *)
+let spec wrote_to (mems : [store]) (v : [int]) (k : u32) (i : int) : bool
+= if mems.[k].span then v.[mems.[k].at] <= i && i < v.[mems.[k].to] else v.[mems.[k].at] = i
 
 (** The memory whose write, or whose own cell, the cell i of the memory m has:
     the walk back from m ends there, past the writes to other cells. *)
 let rec spec last (mems : [store]) (v : [int]) (m : u32) (i : int) : u32 @opaque
   decreases m
-= if m >= len mems || mems.[m].base || mems.[m].from >= m || mems.[m].at >= len v || v.[mems.[m].at] = i then m
+= if m >= len mems || mems.[m].own || mems.[m].from >= m || mems.[m].at >= len v || mems.[m].to >= len v || wrote_to mems v m i then m
   else last mems v mems.[m].from i
+
+(** What a claim says of two values. *)
+let spec holds (h : how) (x : int) (y : int) : bool
+= match h with | Same -> x = y | Apart -> x <> y | Less -> x < y | Most -> x <= y
 
 (** A claim's fact is so in w just where it holds. *)
 let spec claims_so (claims : [claim]) (v : [int]) (w : [bool]) : bool @opaque
 = forall (c in 0 .. len claims). claims.[c].fact < len w && claims.[c].a < len v && claims.[c].b < len v
-    && w.[claims.[c].fact] = (claims.[c].same = (v.[claims.[c].a] = v.[claims.[c].b]))
+    && w.[claims.[c].fact] = holds claims.[c].how v.[claims.[c].a] v.[claims.[c].b]
 
-(** A read has the value of the write that it ends at. *)
+(** A read has the value of the write to its cell that it ends at. *)
 let spec writes_so (mems : [store]) (reads : [read]) (v : [int]) : bool @opaque
 = len reads = len v && forall (t in 0 .. len reads). reads.[t].yes && reads.[t].at < len v ==>
-    (last mems v reads.[t].mem v.[reads.[t].at] < len mems && mems.[last mems v reads.[t].mem v.[reads.[t].at]].base = false
+    (last mems v reads.[t].mem v.[reads.[t].at] < len mems && mems.[last mems v reads.[t].mem v.[reads.[t].at]].own = false && mems.[last mems v reads.[t].mem v.[reads.[t].at]].span = false
       && mems.[last mems v reads.[t].mem v.[reads.[t].at]].value < len v
       ==> v.[t] = v.[mems.[last mems v reads.[t].mem v.[reads.[t].at]].value])
 
@@ -211,13 +231,19 @@ let rec spec gone (mems : [store]) (m : u32) (d : u32) : u32 @opaque
   decreases d
 = if d = 0 then m else if gone mems m (d - 1) < len mems then mems.[gone mems m (d - 1)].from else gone mems m (d - 1)
 
-(** The claim c says that x and y are the same, or that they are not. *)
-let spec says_of (claims : [claim]) (c : u32) (x : u32) (y : u32) (same : bool) : bool
-= c < len claims && claims.[c].same = same && ((claims.[c].a = x && claims.[c].b = y) || (claims.[c].a = y && claims.[c].b = x))
+(** The claim c says h of x and y. *)
+let spec says_of (claims : [claim]) (c : u32) (x : u32) (y : u32) (h : how) : bool
+= c < len claims && (match h with
+    | Same -> (match claims.[c].how with | Same -> true | _ -> false) && ((claims.[c].a = x && claims.[c].b = y) || (claims.[c].a = y && claims.[c].b = x))
+    | Apart -> (match claims.[c].how with | Apart -> true | _ -> false) && ((claims.[c].a = x && claims.[c].b = y) || (claims.[c].a = y && claims.[c].b = x))
+    | Less -> (match claims.[c].how with | Less -> true | _ -> false) && claims.[c].a = x && claims.[c].b = y
+    | Most -> (match claims.[c].how with | Less -> true | Most -> true | _ -> false) && claims.[c].a = x && claims.[c].b = y)
 
 (** The memory k is a write, and to another cell than x, as the claim c says. *)
 let spec past (mems : [store]) (claims : [claim]) (k : u32) (c : u32) (x : u32) : bool @opaque
-= k < len mems && mems.[k].base = false && mems.[k].from < k && says_of claims c x mems.[k].at false
+= k < len mems && mems.[k].own = false && mems.[k].from < k && (says_of claims c x mems.[k].at Less
+    || (if mems.[k].span then says_of claims c mems.[k].to x Most
+        else says_of claims c x mems.[k].at Apart || says_of claims c mems.[k].at x Less))
 
 (** The notes from lo on show that the d writes before m are to other cells than x. *)
 let rec spec passed (mems : [store]) (claims : [claim]) (via : [note]) (lo : u32) (d : u32) (m : u32) (x : u32) : bool @opaque
@@ -284,7 +310,7 @@ let spec over (x : u32) (y : u32) (mid : u32) : u32
 
 (** And it is a claim that they are the same. *)
 let spec level (claims : [claim]) (via : [note]) (x : u32) (y : u32) (mid : u32) : bool @opaque
-= x = y || (mid < len via && says_of claims via.[mid].it x y true)
+= x = y || (mid < len via && says_of claims via.[mid].it x y Same)
 
 (** The notes from lo to hi show that the read a has the value b: from a, the
     writes to other cells up to mid; then that the cell is the same; and then b
@@ -292,7 +318,7 @@ let spec level (claims : [claim]) (via : [note]) (x : u32) (y : u32) (mid : u32)
     writes to other cells after it. *)
 let spec wrote (mems : [store]) (reads : [read]) (claims : [claim]) (via : [note]) (lo : u32) (mid : u32) (hi : u32) (a : u32) (b : u32) (k : u32) : bool @opaque
 = reads.[a].yes && passed mems claims via lo (mid - lo) reads.[a].mem reads.[a].at && gone mems reads.[a].mem (mid - lo) = k
-  && k < len mems && mems.[k].base = false && mems.[k].value = b && level claims via reads.[a].at mems.[k].at mid && hi = over reads.[a].at mems.[k].at mid
+  && k < len mems && mems.[k].own = false && mems.[k].span = false && mems.[k].value = b && level claims via reads.[a].at mems.[k].at mid && hi = over reads.[a].at mems.[k].at mid
 
 let spec met_at (mems : [store]) (reads : [read]) (claims : [claim]) (via : [note]) (lo : u32) (mid : u32) (next : u32) (hi : u32) (a : u32) (b : u32) (k : u32) : bool @opaque
 = reads.[a].yes && reads.[b].yes
@@ -329,7 +355,7 @@ let spec read_so (mems : [store]) (reads : [read]) (v : [int]) (t : u32) (u : u3
 
 let spec wrote_so (mems : [store]) (reads : [read]) (claims : [claim]) (via : [note]) (needs : [u32]) (lo : u32) (mid : u32) (hi : u32) (a : u32) (b : u32) (k : u32) (m : usize) (v : [int]) (w : [bool]) : bool
   with wrote
-= mems.[k].at < len v && mems.[k].value < len v && reads.[a].at < len v
+= mems.[k].at < len v && mems.[k].to < len v && mems.[k].value < len v && reads.[a].at < len v
   && walk_so mems claims via needs lo lo (mid - lo) hi reads.[a].mem reads.[a].at v w
   && level_so claims via needs lo mid hi reads.[a].at mems.[k].at v w
   && last_here mems v k v.[reads.[a].at]
@@ -357,7 +383,7 @@ let spec shown_so (mems : [store]) (reads : [read]) (claims : [claim]) (via : [n
   else met_so mems reads claims via needs lo mid (over reads.[a].at reads.[b].at mid) hi a b k m v w
 
 let spec said (mems : [store]) (reads : [read]) (claims : [claim]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) : bool @opaque
-= goal.[j] < len claims && claims.[goal.[j]].same && rules.[j].fact = claims.[goal.[j]].fact && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && len via < 0xFFFF'FFFF
+= goal.[j] < len claims && says_of claims goal.[j] claims.[goal.[j]].a claims.[goal.[j]].b Same && rules.[j].fact = claims.[goal.[j]].fact && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && len via < 0xFFFF'FFFF
   && shown mems reads claims via rules.[j].lo at.[j] rules.[j].hi claims.[goal.[j]].a claims.[goal.[j]].b
   && (forall (k in rules.[j].lo .. rules.[j].hi). via.[k].it < len claims && needs.[k] = claims.[via.[k].it].fact)
 
@@ -384,34 +410,55 @@ let spec said_kept (mems : [store]) (reads : [read]) (claims : [claim]) (rules :
   with said
 = shown_kept mems reads claims via now rules.[j].lo at.[j] rules.[j].hi claims.[goal.[j]].a claims.[goal.[j]].b
 
-(* A claim known in s that x and y are the same, or that they are not. *)
-let find (claims : [claim]) (s : [bool]) (x : u32) (y : u32) (same : bool) : u32
+let is_said (claims : [claim]) (c : u32) (x : u32) (y : u32) (h : how) : bool
+  requires c < len claims
+  ensures result = says_of claims c x y h
+= let k = claims.[c] in
+  let to = k.a = x && k.b = y in
+  let back = k.a = y && k.b = x in
+  match h with
+  | Same -> (match k.how with | Same -> to || back | _ -> false)
+  | Apart -> (match k.how with | Apart -> to || back | _ -> false)
+  | Less -> (match k.how with | Less -> to | _ -> false)
+  | Most -> (match k.how with | Less -> to | Most -> to | _ -> false)
+
+(* A claim known in s that says h of x and y. *)
+let find (claims : [claim]) (s : [bool]) (x : u32) (y : u32) (h : how) : u32
   requires len claims < 0xFFFF'FFFF && forall (c in 0 .. len claims). claims.[c].fact < len s
   ensures result <= len claims
-  ensures result < len claims ==> says_of claims result x y same && s.[claims.[result].fact]
+  ensures result < len claims ==> says_of claims result x y h && s.[claims.[result].fact]
 = let c : mutable u32 = 0 in
-  while c < len claims && ((claims.[c].same = same && ((claims.[c].a = x && claims.[c].b = y) || (claims.[c].a = y && claims.[c].b = x)) && s.[claims.[c].fact]) = false)
+  while c < len claims && (is_said claims c x y h && s.[claims.[c].fact]) = false
     invariant c <= len claims
     decreases len claims - c
   do c <- c + 1 done;
   c
+
+(* A claim known in s that the write k is to another cell than x. *)
+let find_past (mems : [store]) (claims : [claim]) (s : [bool]) (k : u32) (x : u32) : u32
+  requires len claims < 0xFFFF'FFFF && forall (c in 0 .. len claims). claims.[c].fact < len s
+  requires k < len mems && mems.[k].own = false && mems.[k].from < k
+  ensures result <= len claims
+  ensures result < len claims ==> past mems claims k result x && s.[claims.[result].fact]
+  with past
+= let below = find claims s x mems.[k].at Less in
+  if below < len claims then below
+  else if mems.[k].span then find claims s mems.[k].to x Most
+  else (
+    let apart = find claims s x mems.[k].at Apart in
+    if apart < len claims then apart else find claims s mems.[k].at x Less
+  )
 
 (* The notes from lo to hi are of claims known in s, with their facts. *)
 let spec noted (claims : [claim]) (s : [bool]) (via : [note]) (needs : [u32]) (lo : u32) (hi : u32) : bool @opaque
   requires hi <= len via && len needs = len via
 = forall (i in lo .. hi). via.[i].it < len claims && needs.[i] = claims.[via.[i].it].fact && needs.[i] < len s && s.[needs.[i]]
 
-let spec past_by (mems : [store]) (claims : [claim]) (k : u32) (c : u32) (x : u32) : bool
-  requires k < len mems && mems.[k].base = false && mems.[k].from < k && says_of claims c x mems.[k].at false
-  ensures result && past mems claims k c x
-  with past
-= true
-
 (* Notes at q that the write c is to another cell than x. *)
 let note_past (mems : [store]) (claims : [claim]) (s : [bool]) (m : u32) (x : u32) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (lo : u32) (q : u32) (c : u32) (f : u32) : unit
-  requires len needs = len via && len via < 0xFFFF'FFFF && lo <= q && q < len via && c < len mems && mems.[c].base = false && mems.[c].from < c
+  requires len needs = len via && len via < 0xFFFF'FFFF && lo <= q && q < len via && c < len mems && mems.[c].own = false && mems.[c].from < c
   requires passed mems claims via lo (q - lo) m x && gone mems m (q - lo) = c
-  requires says_of claims f x mems.[c].at false && claims.[f].fact < len s && s.[claims.[f].fact]
+  requires f < len claims && past mems claims c f x && claims.[f].fact < len s && s.[claims.[f].fact]
   ensures len via = old (len via) && len needs = old (len needs)
   ensures forall (i in 0 .. q). via.[i] = old (via.[i]) && needs.[i] = old (needs.[i])
   ensures via.[q].it = f && needs.[q] = claims.[f].fact
@@ -419,7 +466,6 @@ let note_past (mems : [store]) (claims : [claim]) (s : [bool]) (m : u32) (x : u3
 = via.[q] <- { it = f; much = 1 };
   needs.[q] <- claims.[f].fact;
   assert (passed_kept mems claims (old via) via lo (q - lo) m x);
-  assert (past_by mems claims c f x);
   assert (passed_more mems claims via lo (q + 1 - lo) m x c f);
   assert (gone_more mems m (q + 1 - lo) c)
 
@@ -443,9 +489,9 @@ let walk (mems : [store]) (reads : [read]) (claims : [claim]) (s : [bool]) (m : 
     invariant forall (i in lo .. q). via.[i].it < len claims && needs.[i] = claims.[via.[i].it].fact && needs.[i] < len s && s.[needs.[i]]
     decreases c + (if on then 1 else 0)
   do
-    if mems.[c].base || q >= len via then on <- false
+    if mems.[c].own || q >= len via then on <- false
     else (
-      let f = find claims s x mems.[c].at false in
+      let f = find_past mems claims s c x in
       if f = len claims then on <- false
       else (
         note_past mems claims s m x via needs lo q c f;
@@ -481,7 +527,7 @@ let note_level (claims : [claim]) (s : [bool]) (x : u32) (y : u32) (via : borrow
 = if x = y then (true, q)
   else if q = len via then (false, q)
   else (
-    let f = find claims s x y true in
+    let f = find claims s x y Same in
     if f = len claims then (false, q)
     else (
       via.[q] <- { it = f; much = 1 };
@@ -494,7 +540,7 @@ let note_level (claims : [claim]) (s : [bool]) (x : u32) (y : u32) (via : borrow
    say more. What it says is not trusted. *)
 let ends (mems : [store]) (claims : [claim]) (s : [bool]) (m : u32) (x : u32) : u32
   requires len claims < 0xFFFF'FFFF && forall (c in 0 .. len claims). claims.[c].fact < len s
-  requires m < len mems && forall (k in 0 .. len mems). mems.[k].base || mems.[k].from < k
+  requires m < len mems && forall (k in 0 .. len mems). mems.[k].own || mems.[k].from < k
   ensures result < len mems
 = let c : mutable u32 = m in
   let on : mutable bool = true in
@@ -502,7 +548,7 @@ let ends (mems : [store]) (claims : [claim]) (s : [bool]) (m : u32) (x : u32) : 
     invariant c < len mems
     decreases c + (if on then 1 else 0)
   do
-    if mems.[c].base || mems.[c].at = x || find claims s x mems.[c].at false = len claims then on <- false
+    if mems.[c].own || (mems.[c].span = false && mems.[c].at = x) || find_past mems claims s c x = len claims then on <- false
     else c <- mems.[c].from
   done;
   c
@@ -510,12 +556,12 @@ let ends (mems : [store]) (claims : [claim]) (s : [bool]) (m : u32) (x : u32) : 
 (* The first memory that both m and k go back to, or one of them where there
    is none. Nor is this. *)
 let rec meets (mems : [store]) (m : u32) (k : u32) (left : u64) : u32
-  requires m < len mems && k < len mems && forall (i in 0 .. len mems). mems.[i].base || mems.[i].from < i
+  requires m < len mems && k < len mems && forall (i in 0 .. len mems). mems.[i].own || mems.[i].from < i
   ensures result < len mems
   decreases left
 = if left = 0 || m = k then m
-  else if m > k then (if mems.[m].base then m else meets mems mems.[m].from k (left - 1))
-  else (if mems.[k].base then m else meets mems m mems.[k].from (left - 1))
+  else if m > k then (if mems.[m].own then m else meets mems mems.[m].from k (left - 1))
+  else (if mems.[k].own then m else meets mems m mems.[k].from (left - 1))
 
 (* The same after a walk from m, which the notes from lo to q are of. *)
 let level_after (mems : [store]) (claims : [claim]) (s : [bool]) (m : u32) (x : u32) (y : u32) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (lo : u32) (q : u32) : (ok : bool, hi : u32)
@@ -532,7 +578,7 @@ let level_after (mems : [store]) (claims : [claim]) (s : [bool]) (m : u32) (x : 
   (ok, hi)
 
 let lemma shown_wrote (mems : [store]) (reads : [read]) (claims : [claim]) (via : [note]) (lo : u32) (mid : u32) (hi : u32) (a : u32) (k : u32) : unit
-  requires lo <= mid && mid <= hi && hi <= len via && len via < 0xFFFF'FFFF && a < len reads && reads.[a].yes && k < len mems && mems.[k].base = false
+  requires lo <= mid && mid <= hi && hi <= len via && len via < 0xFFFF'FFFF && a < len reads && reads.[a].yes && k < len mems && mems.[k].own = false && mems.[k].span = false
   requires passed mems claims via lo (mid - lo) reads.[a].mem reads.[a].at && gone mems reads.[a].mem (mid - lo) = k
   requires level claims via reads.[a].at mems.[k].at mid && hi = over reads.[a].at mems.[k].at mid
   ensures shown mems reads claims via lo mid hi a mems.[k].value
@@ -548,7 +594,7 @@ let try_write (mems : [store]) (reads : [read]) (claims : [claim]) (s : [bool]) 
   ensures ok ==> shown mems reads claims via lo mid hi a b && noted claims s via needs lo hi
 = let r = reads.[a] in
   let k = ends mems claims s r.mem r.at in
-  if mems.[k].base || mems.[k].value <> b then (false, lo, lo)
+  if mems.[k].own || mems.[k].span || mems.[k].value <> b then (false, lo, lo)
   else (
     let far, mid = walk mems reads claims s r.mem r.at k via needs lo in
     if far = false then (false, lo, lo)
@@ -651,9 +697,9 @@ let try_claim (mems : [store]) (reads : [read]) (claims : [claim]) (s : [bool]) 
   requires shaped mems reads claims (len reads) (len s) && len needs = len via && len via < 0xFFFF'FFFF && lo <= len via && g < len claims
   ensures len via = old (len via) && len needs = old (len needs) && lo <= hi && hi <= len via
   ensures forall (i in 0 .. lo). via.[i] = old (via.[i]) && needs.[i] = old (needs.[i])
-  ensures ok ==> claims.[g].same && shown mems reads claims via lo mid hi claims.[g].a claims.[g].b && noted claims s via needs lo hi
+  ensures ok ==> says_of claims g claims.[g].a claims.[g].b Same && shown mems reads claims via lo mid hi claims.[g].a claims.[g].b && noted claims s via needs lo hi
 = let c = claims.[g] in
-  if c.same = false || reads.[c.a].yes = false then (false, lo, lo)
+  if is_said claims g c.a c.b Same = false || reads.[c.a].yes = false then (false, lo, lo)
   else (
     let ok, mid, hi = try_write mems reads claims s c.a c.b via needs lo in
     if ok || reads.[c.b].yes = false then (ok, mid, hi) else try_read mems reads claims s c.a c.b via needs lo
@@ -661,7 +707,7 @@ let try_claim (mems : [store]) (reads : [read]) (claims : [claim]) (s : [bool]) 
 
 (* So does the rule from lo to hi for the claim g. *)
 let lemma answered (mems : [store]) (reads : [read]) (claims : [claim]) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) (g : u32) : unit
-  requires shaped mems reads claims (len reads) (len s) && g < len claims && claims.[g].same && s.[claims.[g].fact] = false
+  requires shaped mems reads claims (len reads) (len s) && g < len claims && says_of claims g claims.[g].a claims.[g].b Same && s.[claims.[g].fact] = false
   requires j < len rules && len goal = len rules && len at = len rules && len via = len needs && len via < 0xFFFF'FFFF
   requires goal.[j] = g && rules.[j].fact = claims.[g].fact && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len via
   requires shown mems reads claims via rules.[j].lo at.[j] rules.[j].hi claims.[g].a claims.[g].b && noted claims s via needs rules.[j].lo rules.[j].hi
