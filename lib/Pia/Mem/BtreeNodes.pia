@@ -125,6 +125,13 @@ interface BtreeNodeKernels = sig
     ensures forall (i in result .. f - b). less x g.v.[n * 8 + b + i]
     costs calls <= Pia.Math.Cost.sadd 2 (Pia.Math.Cost.scan 8 (Pia.Math.Cost.top g.v (len g.v) (let [x] (e : k) : usize => cost of less x e)))
     costs iterations <= Pia.Math.Cost.scan 8 (Pia.Math.Cost.top g.v (len g.v) (let [x] (e : k) : usize => cost of less x e))
+  (** What the search of a node's row says of the two separators beside child u of node n: the one before it is not above x, and the one after it is. *)
+  let lemma around : (k : type where Pia.Core.Order.Ord k) -> (seps : [k]) -> (n : usize) -> (f : usize) -> (u : usize) -> (x : k) -> unit
+    requires n <= 4294967295 && n * 8 + 8 <= len seps && 1 <= f && f <= 8 && u < f
+    requires forall (i in 0 .. u). less x seps.[n * 8 + 1 + i] = false
+    requires forall (i in u .. f - 1). less x seps.[n * 8 + 1 + i]
+    ensures u = 0 || less x seps.[n * 8 + u] = false
+    ensures u + 1 = f || less x seps.[n * 8 + (u + 1)]
   (** The child of internal node n whose range holds x, when n's does. *)
   let child : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : borrowed Pia.Mem.BtreePools.pools k v r) -> (spec km : ka) -> (spec vm : va) -> (spec um : ua) -> (spec zm : za) -> (spec bm : ba) -> (n : usize) -> (x : k) -> usize
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && shaped p
@@ -304,11 +311,6 @@ let upper_at (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed Pi
 
 (* What upper_at says of the two separators beside child u of node n: the one before it is not above x, and the one after it is. *)
 let lemma around (k : type where Pia.Core.Order.Ord k) (seps : [k]) (n : usize) (f : usize) (u : usize) (x : k) : unit
-  requires n <= 4294967295 && n * 8 + 8 <= len seps && 1 <= f && f <= 8 && u < f
-  requires forall (i in 0 .. u). less x seps.[n * 8 + 1 + i] = false
-  requires forall (i in u .. f - 1). less x seps.[n * 8 + 1 + i]
-  ensures u = 0 || less x seps.[n * 8 + u] = false
-  ensures u + 1 = f || less x seps.[n * 8 + (u + 1)]
 = if u = 0 then () else assert (less x seps.[n * 8 + 1 + (u - 1)] = false);
   if u + 1 = f then () else assert (less x seps.[n * 8 + 1 + u])
 
