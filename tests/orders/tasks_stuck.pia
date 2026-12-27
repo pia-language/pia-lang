@@ -1,0 +1,24 @@
+(* A task that waits for an event which happens and is taken back (#81). First
+   in, first out, the task waits before that. When the other one gets two turns
+   first, nothing wakes it, and the queue ends the program. *)
+import Pia.Task.Tasks { run, pause, spawn, join }
+import Pia.Sync.Signal.Signals { event, make_event, set, clear, until, close }
+
+let after (e : borrowed event) : unit @suspends = wait (until e)
+let flash (e : borrowed event) : unit @suspends = wait pause; set e; clear e
+
+let program () : bool @suspends
+= match make_event with
+  | Err _ -> true
+  | Ok e ->
+    (match spawn (after e) with
+     | Err f -> (set e; run f)
+     | Ok a ->
+       ((match spawn (flash e) with
+         | Err f -> run f
+         | Ok b -> wait (join b));
+        wait (join a)));
+    close e;
+    true
+
+let ends () : bool @anyorder = run (program ())

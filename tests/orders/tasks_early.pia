@@ -1,0 +1,23 @@
+(* Tasks that take turns in Pia.Task's queue (#81). `take` reads what `make`
+   leaves for it, but does not wait for it. The queue is first in, first out,
+   so a run of the program shows nothing: only the other order does. *)
+import Pia.Task.Tasks { run, pause, spawn, join }
+
+let made : mutable u64 = 0
+
+let make () : unit @suspends = wait pause; made <- 7
+let take () : u64 @suspends = wait pause; wait pause; made
+
+let both () : bool @suspends
+= made <- 0;
+  match spawn (make ()) with
+  | Err f -> run f; true
+  | Ok a ->
+    match spawn (take ()) with
+    | Err f -> let _ = run f in wait (join a); true
+    | Ok b ->
+      let got = wait (join b) in
+      wait (join a);
+      got = 7
+
+let made_before_taken () : bool @anyorder = run (both ())

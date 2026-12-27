@@ -40,7 +40,8 @@ Body then(const std::vector<Body> &parts) {
 
 struct Seen {
   Result result;
-  std::set<std::string> reads; // what the threads read, one string for a run
+  std::set<std::string>
+      reads; // what the threads read or chose, one string a run
 };
 
 Seen inEveryOrder(const std::vector<Body> &threads) {
@@ -50,7 +51,7 @@ Seen inEveryOrder(const std::vector<Body> &threads) {
     std::string reads;
     for (size_t t = 1; t < run.size(); ++t)
       for (const Event &e : run[t])
-        if (e.kind == Kind::Read)
+        if (e.kind == Kind::Read || e.kind == Kind::Choice)
           reads += std::to_string(e.value);
     out.reads.insert(reads);
   };
@@ -106,6 +107,24 @@ TEST(Orders, MessagePassing) {
       {then({store(kX, 1, kRelaxed), fence(kRelease), store(kY, 1, kRelaxed)}),
        then({load(kY, kRelaxed), fence(kAcquire), load(kX, kRelaxed)})},
       3, {"00", "01", "11"});
+}
+
+// Each number is tried once with each way the threads' steps can meet, also
+// when a read that came before it is done again.
+TEST(Orders, Choices) {
+  auto choose = [](uint64_t among) -> Body {
+    return [=](Thread &t) { t.choose(among); };
+  };
+  gives({then({choose(3), choose(2)})}, 6,
+        {"00", "01", "10", "11", "20", "21"});
+  gives({then({choose(1)})}, 1, {""});
+  gives({then({load(kX, kRelaxed), choose(2)}), then({store(kX, 1, kRelaxed)})},
+        4, {"00", "01", "10", "11"});
+  gives({then({choose(2), load(kX, kRelaxed)}), then({store(kX, 1, kRelaxed)})},
+        4, {"00", "01", "10", "11"});
+  gives({then({load(kX, kRelaxed), choose(2)}),
+         then({choose(2), store(kX, 1, kRelaxed)})},
+        8, {"000", "001", "010", "011", "100", "101", "110", "111"});
 }
 
 TEST(Orders, StoreBuffering) {
