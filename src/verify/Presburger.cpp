@@ -188,41 +188,143 @@ public:
   // them that cannot wrap gets no wrap-around variable. Only leaves: a
   // compound side would be read (and its wrap-around decided) before
   // every range is known.
-  //
-  // With `compound` set, after the leaves' ranges have propagated, a fact
-  // with a compound side is collected too, and only such a fact: its side
-  // is read with every leaf's range known, so it wraps only where those
-  // ranges say it may. A spread's `i < len xs - 1` bounds `i` so that
-  // `i + 1` needs no wrap-around variable (#2035).
-  void collectBound(Value v, bool compound = false) {
+  void collectBound(Value v) {
     auto leaf = [](Value x) {
       Operation *op = x.getDefiningOp();
       return op && mlir::isa<smt::DeclareFunOp, smt::BVConstantOp,
                              smt::ArraySelectOp, smt::ApplyFuncOp>(op);
     };
-    auto sides = [&](Value a, Value b) {
-      bool leaves = leaf(a) && leaf(b);
-      return compound ? !leaves && (leaf(a) || leaf(b)) : leaves;
-    };
     if (auto c = v.getDefiningOp<smt::BVCmpOp>()) {
-      if (!isSigned(c.getPred()) || !sides(c.getLhs(), c.getRhs()))
+      if (!isSigned(c.getPred()) || !leaf(c.getLhs()) || !leaf(c.getRhs()))
         return;
       Dnf d = compare(c.getPred(), term(c.getLhs()), term(c.getRhs()), true);
       if (d.size() == 1)
         bounds_.insert(bounds_.end(), d[0].begin(), d[0].end());
       return;
     }
-    // Not an equation with a compound side, `(= j (bvadd i 1))` as a `let`
-    // names a sum: read early, before a comparison bounds `i`, the sum would
-    // keep a wrap-around variable it does not need.
-    if (auto e = v.getDefiningOp<smt::EqOp>(); e && !compound) {
+    if (auto e = v.getDefiningOp<smt::EqOp>()) {
       if (e.getInputs().size() != 2 ||
           !mlir::isa<smt::BitVectorType>(e.getInputs()[0].getType()) ||
-          !sides(e.getInputs()[0], e.getInputs()[1]))
+          !leaf(e.getInputs()[0]) || !leaf(e.getInputs()[1]))
         return;
       bounds_.push_back(
           {minus(term(e.getInputs()[0]), term(e.getInputs()[1])), true});
     }
+  }
+
+  // Narrows a symbol's range by a top-level comparison with a compound
+  // other side, such as a spread's `i < len xs - 1`, from that side's range
+  // (#2035): `i + 1` then needs no wrap-around variable. The side is not
+  // read as a term: a term read now would keep the wrap-around variables
+  // and `ite` cases of ranges not yet narrowed, where the goal, read later,
+  // needs none. Returns whether a range changed.
+  bool narrowBy(Value v) {
+    auto c = v.getDefiningOp<smt::BVCmpOp>();
+    if (!c || !isSigned(c.getPred()))
+      return false;
+    auto symbol = [&](Value x) -> std::optional<unsigned> {
+      x = canon(x);
+      if (!x.getDefiningOp<smt::DeclareFunOp>())
+        return std::nullopt;
+      Lin l = term(x);
+      if (l.coef.size() != 1 || l.c != 0 || l.coef.begin()->second != 1)
+        return std::nullopt;
+      return l.coef.begin()->first;
+    };
+    using P = smt::BVCmpPredicate;
+    P p = c.getPred();
+    Value other = c.getRhs();
+    std::optional<unsigned> x = symbol(c.getLhs());
+    if (!x) {
+      // Read `a op x` as `x op' a`.
+      x = symbol(c.getRhs());
+      other = c.getLhs();
+      p = p == P::slt ? P::sgt : p == P::sle ? P::sge : p == P::sgt ? P::slt
+                                                                    : P::sle;
+    }
+    if (!x || symbol(other))
+      return false;
+    Range r = rangeOfValue(other);
+    Range &rg = vars[*x].range;
+    bool changed = false;
+    auto lower = [&](DynamicAPInt lo) {
+      if (!rg.lo || *rg.lo < lo)
+        rg.lo = lo, changed = true;
+    };
+    auto upper = [&](DynamicAPInt hi) {
+      if (!rg.hi || *rg.hi > hi)
+        rg.hi = hi, changed = true;
+    };
+    if (p == P::slt && r.hi)
+      upper(*r.hi - 1);
+    if (p == P::sle && r.hi)
+      upper(*r.hi);
+    if (p == P::sgt && r.lo)
+      lower(*r.lo + 1);
+    if (p == P::sge && r.lo)
+      lower(*r.lo);
+    return changed;
+  }
+
+  // The range of a bit-vector term from its leaves' ranges, without
+  // reading it: a sum that could wrap, or anything else not read already,
+  // has its sort's range.
+  Range rangeOfValue(Value v, unsigned depth = 0) {
+    v = canon(v);
+    if (auto it = terms_.find(v); it != terms_.end())
+      return rangeOf(it->second);
+    Operation *op = v.getDefiningOp();
+    Range all = rangeOfType(v.getType());
+    if (!op || depth > 16)
+      return all;
+    if (mlir::isa<smt::DeclareFunOp, smt::BVConstantOp>(op))
+      return rangeOf(term(v));
+    auto fit = [&](Range r) {
+      if (r.lo && r.hi && all.lo && all.hi && *r.lo >= *all.lo &&
+          *r.hi <= *all.hi)
+        return r;
+      return all;
+    };
+    auto add = [](const Range &a, const Range &b) {
+      Range r;
+      if (a.lo && b.lo)
+        r.lo = *a.lo + *b.lo;
+      if (a.hi && b.hi)
+        r.hi = *a.hi + *b.hi;
+      return r;
+    };
+    auto scale = [](const Range &a, const DynamicAPInt &k) {
+      Range r;
+      const std::optional<DynamicAPInt> &lo = k > 0 ? a.lo : a.hi;
+      const std::optional<DynamicAPInt> &hi = k > 0 ? a.hi : a.lo;
+      if (lo)
+        r.lo = *lo * k;
+      if (hi)
+        r.hi = *hi * k;
+      return r;
+    };
+    auto constant = [&](Value x) -> std::optional<DynamicAPInt> {
+      if (x.getDefiningOp<smt::BVConstantOp>())
+        return term(x).c;
+      return std::nullopt;
+    };
+    if (auto a = mlir::dyn_cast<smt::BVAddOp>(op))
+      return fit(add(rangeOfValue(a.getLhs(), depth + 1),
+                     rangeOfValue(a.getRhs(), depth + 1)));
+    if (auto n = mlir::dyn_cast<smt::BVNegOp>(op))
+      return fit(scale(rangeOfValue(n.getInput(), depth + 1),
+                       DynamicAPInt(-1)));
+    if (auto m = mlir::dyn_cast<smt::BVMulOp>(op)) {
+      if (std::optional<DynamicAPInt> k = constant(m.getLhs()))
+        return fit(scale(rangeOfValue(m.getRhs(), depth + 1), *k));
+      if (std::optional<DynamicAPInt> k = constant(m.getRhs()))
+        return fit(scale(rangeOfValue(m.getLhs(), depth + 1), *k));
+      return all;
+    }
+    if (auto ite = mlir::dyn_cast<smt::IteOp>(op))
+      return hull(rangeOfValue(ite.getThenValue(), depth + 1),
+                  rangeOfValue(ite.getElseValue(), depth + 1), v.getType());
+    return all;
   }
 
   // Interval propagation over the collected facts, a few rounds.
@@ -1223,9 +1325,22 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
     }
   }
   // Ranges first, from the top-level facts between symbols, so a sum that
-  // cannot wrap gets no wrap-around variable; then from those with one
-  // compound side, read once the symbols' ranges are known.
-  for (bool compound : {false, true}) {
+  // cannot wrap gets no wrap-around variable.
+  for (smt::AssertOp a : asserts) {
+    llvm::SmallVector<Value> work{a.getInput()};
+    while (!work.empty()) {
+      Value v = work.pop_back_val();
+      if (auto andOp = v.getDefiningOp<smt::AndOp>())
+        work.append(andOp.getOperands().begin(), andOp.getOperands().end());
+      else
+        tr.collectBound(v);
+    }
+  }
+  tr.propagateBounds();
+  // Then the comparisons with a compound side, from its range, in rounds
+  // while one narrows another's symbols.
+  for (unsigned round = 0; round < 4; ++round) {
+    bool changed = false;
     for (smt::AssertOp a : asserts) {
       llvm::SmallVector<Value> work{a.getInput()};
       while (!work.empty()) {
@@ -1233,9 +1348,11 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
         if (auto andOp = v.getDefiningOp<smt::AndOp>())
           work.append(andOp.getOperands().begin(), andOp.getOperands().end());
         else
-          tr.collectBound(v, compound);
+          changed |= tr.narrowBy(v);
       }
     }
+    if (!changed)
+      break;
     tr.propagateBounds();
   }
   std::vector<Dnf> facts;
