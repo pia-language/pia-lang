@@ -11,7 +11,8 @@
 # variable is after it, or that its condition is false there, what an `abort` gives, what the
 # values stored in a buffer give, or the buffer it is a part of, what the function's own contract asks for, by
 # the names its goals have for parts of it, and which of two numbers is the
-# greater, and how great a number that is worked out may be; and a file that is
+# greater, and how great a number that is worked out may be; goals are proved
+# again by its own solver where they follow by logic and equality; and a file that is
 # cut short or is not one is refused.
 set -eu
 piac=$1
@@ -40,6 +41,7 @@ asked=${23}
 views=${24}
 counted=${25}
 assumed=${26}
+solved=${27}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -995,6 +997,34 @@ cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((term + 2 * facts + at)) "$(word $((term + 2 * facts)))"
 expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
 "$check" --require-facts "$tmp/bad.core" >/dev/null && fail "--require-facts takes a fact with no name"
+
+# Four goals follow by logic and equality alone, and are proved here again: not
+# when their operators are others, nor the goal about `twice` without the fact
+# that its two arguments are the same or without what names each result.
+core=$tmp/solved.core
+"$piac" --verify --no-lint --core-file="$core" "$solved" >/dev/null ||
+  fail "piac, on solved"
+solves() {
+  "$check" --solve "$1" | sed -n 's/ goals proved here again.*//p'
+}
+[ "$(solves "$core")" = 4 ] || fail "--solve proves $(solves "$core") goals, not 4"
+expect 0 "$core" "coverage checked"
+case $out in *"proved here again"*) fail "goals tried with no --solve" ;; esac
+for op in smt.not smt.eq; do
+  LC_ALL=C sed "s/$op/xxx${op#smt}/g" "$core" >"$tmp/bad.core"
+  [ "$(solves "$tmp/bad.core")" = 0 ] || fail "a goal proved without $op"
+done
+term=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+needed=0
+x=0
+while [ "$x" -lt "$(word 6)" ]; do
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((term + x)) 0
+  got=$(solves "$tmp/bad.core")
+  [ "$got" = 4 ] || needed=$((needed + 1))
+  x=$((x + 1))
+done
+[ "$needed" = 3 ] || fail "$needed facts are needed, not 3"
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then
