@@ -521,7 +521,8 @@ NodePtr importedFunction(const Node &val, const std::string &module,
       // the call (#1840).
       if (a->kind == N::Attribute &&
           (a->text == "collective" || a->text == "changes" ||
-           a->text == "reads" || a->text == "reenters" || a->text == "frame"))
+           a->text == "reads" || a->text == "reenters" || a->text == "frame" ||
+           a->text == "acquires"))
         attrs->add(clone(*a));
       // `@trusted`: its module's proof of its contract may rest on a
       // trusted item, so callers' facts from it are trusted (ADR 0098).

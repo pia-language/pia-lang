@@ -1683,6 +1683,9 @@ private:
 
   bool usesKept(mlir::Operation *op, unsigned i, bool lent);
 
+  bool keptPartApart(const Kept &k, mlir::Operation *call, mlir::Operation *op,
+                     unsigned i);
+
   bool checkKeptUses(const Node &body, mlir::func::FuncOp fn,
                      const sema::FuncSig &sig, Value result);
 
@@ -1711,7 +1714,7 @@ private:
   Value spansApart(Location l, const Span &x, const Span &y);
 
   void apartGoal(Location l, Value a, Value b, const std::string &claim,
-                 const std::string &of);
+                 const std::string &of, Value index = {});
 
   std::set<std::string> lemmaCounters(const sema::FuncSig &sig,
                                       const std::vector<const Node *> &args);
@@ -3525,6 +3528,8 @@ private:
 
   void checkOneTask(const Node &program);
   void checkBlocking(const Node &program);
+  void checkAcquires(const Node &program);
+  std::optional<std::optional<unsigned>> acquiredLevel(const Node &a);
 
   // The `@owns` attributes of the function being generated.
   std::vector<const Node *> owns_;
@@ -3852,6 +3857,8 @@ private:
   // Exported function symbols (ADR 0039), each with its module's path, or
   // empty for a plain C name.
   std::map<std::string, std::string> exports_;
+  // The interface entry of each, by symbol.
+  std::map<std::string, const Node *> entries_;
   // The module whose functions the code being generated may call by their
   // own names: the module of an imported generic function or concept.
   std::string adlModule_;
@@ -4056,6 +4063,7 @@ private:
   const Node *threadsafe_ = nullptr; // `@threadsafe` on it, or null
   const Node *anyOrder_ = nullptr;   // `@anyorder` on it, or null
   const Node *blocking_ = nullptr;   // `@blocking` on it, or null
+  const Node *acquires_ = nullptr;   // `@acquires` on it, or null
   const Node *serial_ = nullptr;     // `@serial` on it, or null
   // `@length(n)` on a foreign declaration: the C function returns a
   // pointer to `n` elements, which the call turns into a slice.

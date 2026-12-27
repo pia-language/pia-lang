@@ -147,6 +147,7 @@ py_test(
         "//lib/Pia/Task:Cancel.pia",
         "//lib/Pia/Sync:Promise.pia",
         "//lib/Pia/Sync:Signal.pia",
+        "//lib/Pia/Sync:Spin.pia",
         "//lib/Pia/Task:Fibre.pia",
         "//lib/Pia/Task:Queue.pia",
         "//lib/Pia/Task:Scope.pia",

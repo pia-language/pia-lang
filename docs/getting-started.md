@@ -208,7 +208,7 @@ The call is checked against the interface's contract, never against the body of 
 | `piac --verify --iface-path=dir --iface-dep-path=deep f.pia` | the same, where `deep` holds the interfaces the imported modules import: an imported generic's definition is checked with its own module's imports, which the program itself cannot name (`pia_library` passes them so) |
 | `piac --emit=mlir f.pia` | print the program in Pia's MLIR dialects |
 | `piac --verify --emit=mlir f.pia` | both, with each proved op marked `pia.proved` |
-| `piac --verify --core-file=f.core f.pia` | also write the module's core file, which `pia-check f.core` reads to check that no goal the contract rules ask for is missing and none assumes what comes later, and to count the facts that calls promise, that definitions give, that other goals proved, that the function's contract asks for, that are axioms and that a loop keeps; `--require-facts` before the file refuses one with any other fact, but for what an `assume` says, and `--solve` says how many goals its own solver proves again ([verifier](verifier.md#the-contract-checker)) |
+| `piac --verify --core-file=f.core f.pia` | also write the module's core file, which `pia-check f.core` reads to check that no goal the contract rules ask for is missing and none assumes what comes later, and to count the facts that calls promise, that definitions give, that other goals proved, that the function's contract asks for, that are axioms and that a loop keeps, and the goals that ask what the code says; `--require-facts` before the file refuses one with any other fact, but for what an `assume` says, and `--solve` says how many goals its own solver proves again ([verifier](verifier.md#the-contract-checker)) |
 | `piac --dump-smt f.pia` | print each SMT query sent to Z3 |
 | `piac --dump-tokens f.pia` | print the token stream |
 | `piac --dump-ast f.pia` | print the syntax tree |
@@ -241,7 +241,9 @@ Then point the extension at the server in VS Code's settings:
 "pia.server.path": "/path/to/pia-lang/bazel-bin/tools/pia-lsp/pia-lsp"
 ```
 
-By default it verifies when you save. Set `"pia.verify.on": "change"` to verify as you type. The [extension's README](https://github.com/pia-language/pia-lang/blob/main/editors/vscode/README.md) lists the settings and how to use `pia-lsp` from Neovim, Helix, Emacs, Zed or Sublime Text.
+By default it verifies when you save. Set `"pia.verify.on": "change"` to verify as you type.
+
+An `import` is read from interface artifacts, as `piac` reads it. The server finds those of the library in `lib/pia` beside it, as a download has them. For others, give each directory in `"pia.server.args"`, such as `["--iface-path=build"]`. The [extension's README](https://github.com/pia-language/pia-lang/blob/main/editors/vscode/README.md) lists the settings and how to use `pia-lsp` from Neovim, Helix, Emacs, Zed or Sublime Text.
 
 ## Next
 

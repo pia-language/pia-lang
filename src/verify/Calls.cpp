@@ -82,57 +82,92 @@ Value Encoder::innerArg(Value actual, Demand &d, Value len) {
 // guard is the disjunction of its used results' guards, and it has none
 // if any of them has none (#1307).
 Value Encoder::contractGuard(Operation *op, bool build) {
-  if (op->getNumResults() == 1)
-    return resultGuard(op->getResult(0), build);
+  llvm::DenseMap<Operation *, Guards> known;
+  return allOf(contractGuards(op, build, known));
+}
+
+// The conjunction of `guards`, first to last, or null when there are none.
+Value Encoder::allOf(const Guards &guards) {
   Value acc;
-  for (Value r : op->getResults()) {
-    if (r.use_empty())
-      continue;
-    Value g = resultGuard(r, build);
-    if (!g)
-      return Value();
-    if (!acc)
-      acc = g;
-    else if (build)
-      acc = orOf(acc, g);
-  }
+  for (Value g : guards)
+    acc = acc ? andOf(acc, g) : g;
   return acc;
 }
 
-// The guard of one value on its way to a contract: see contractGuard.
-Value Encoder::resultGuard(Value v, bool build) {
+// The guards contractGuard joins, the nearest reader's first. `known` holds
+// those found so far, so that an op whose results all reach the same one, as
+// a record's fields do, is walked once.
+Encoder::Guards
+Encoder::contractGuards(Operation *op, bool build,
+                        llvm::DenseMap<Operation *, Guards> &known) {
+  if (auto it = known.find(op); it != known.end())
+    return it->second;
+  llvm::SmallVector<Guards> ways;
+  for (Value r : op->getResults())
+    if (!r.use_empty())
+      ways.push_back(resultGuards(r, build, known));
+  return known[op] = anyOf(ways, build);
+}
+
+// The guards of one value on its way to a contract: see contractGuard. A
+// value read more than once is needed wherever one of its readers needs it.
+Encoder::Guards
+Encoder::resultGuards(Value v, bool build,
+                      llvm::DenseMap<Operation *, Guards> &known) {
+  llvm::SmallVector<Guards> ways;
+  llvm::SmallPtrSet<Operation *, 4> met;
+  for (Operation *u : v.getUsers())
+    if (met.insert(u).second)
+      ways.push_back(readerGuards(v, u, build, known));
+  return anyOf(ways, build);
+}
+
+// Where one of `ways` holds: none when one of them has no guard.
+Encoder::Guards Encoder::anyOf(llvm::ArrayRef<Guards> ways, bool build) {
+  if (ways.empty())
+    return {};
+  for (const Guards &w : ways)
+    if (w.empty())
+      return {};
+  if (!build || llvm::all_equal(ways))
+    return ways.front();
   Value acc;
-  for (;;) {
-    if (!v.hasOneUse())
-      break;
-    Operation *u = *v.getUsers().begin();
-    bool isOr = mlir::isa<mlir::arith::OrIOp>(u);
-    if ((isOr || mlir::isa<mlir::arith::AndIOp>(u)) && u->getOperand(1) == v &&
-        u->getOperand(0) != v) {
-      // `a ==> b` negates a after the call is walked, so `not a` is
-      // read through to a.
-      Value l = u->getOperand(0);
-      bool negated = false;
-      if (auto x = l.getDefiningOp<mlir::arith::XOrIOp>())
-        if (auto c = x.getRhs().getDefiningOp<mlir::arith::ConstantOp>())
-          if (auto b = mlir::dyn_cast<mlir::BoolAttr>(c.getValue());
-              b && b.getValue()) {
-            l = x.getLhs();
-            negated = true;
-          }
-      Value left = env_.lookup(l);
-      if (!left)
-        break;
-      if (!build)
-        return left;
-      Value g = isOr != negated ? notOf(left) : left;
-      acc = acc ? andOf(acc, g) : g;
-    }
-    if (isContractSink(u) || u->getNumResults() != 1)
-      break;
-    v = u->getResult(0);
+  for (const Guards &w : ways) {
+    Value g = allOf(w);
+    acc = acc ? orOf(acc, g) : g;
   }
-  return acc;
+  return {acc};
+}
+
+// The guards under which `u` needs its operand `v`.
+Encoder::Guards
+Encoder::readerGuards(Value v, Operation *u, bool build,
+                      llvm::DenseMap<Operation *, Guards> &known) {
+  Guards guards;
+  bool isOr = mlir::isa<mlir::arith::OrIOp>(u);
+  if ((isOr || mlir::isa<mlir::arith::AndIOp>(u)) && u->getOperand(1) == v &&
+      u->getOperand(0) != v) {
+    // `a ==> b` negates a after the call is walked, so `not a` is
+    // read through to a.
+    Value l = u->getOperand(0);
+    bool negated = false;
+    if (auto x = l.getDefiningOp<mlir::arith::XOrIOp>())
+      if (auto c = x.getRhs().getDefiningOp<mlir::arith::ConstantOp>())
+        if (auto b = mlir::dyn_cast<mlir::BoolAttr>(c.getValue());
+            b && b.getValue()) {
+          l = x.getLhs();
+          negated = true;
+        }
+    Value left = env_.lookup(l);
+    if (!left)
+      return {};
+    if (!build)
+      return {left};
+    guards.push_back(isOr != negated ? notOf(left) : left);
+  }
+  if (!isContractSink(u))
+    llvm::append_range(guards, contractGuards(u, build, known));
+  return guards;
 }
 
 // A call is checked against the callee's contract, not its body: its

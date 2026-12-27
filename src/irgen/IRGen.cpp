@@ -726,4 +726,26 @@ generateOnce(const syntax::Node &program, std::string_view filename,
 }
 } // namespace
 
+void findFootprints(syntax::Node &program, std::string_view filename,
+                    mlir::MLIRContext &ctx, const Options &options,
+                    const sema::ModuleState &state,
+                    Options::StaticFootprints &footprints) {
+  Options first = options;
+  first.collect = &footprints;
+  first.explanations = nullptr;
+  first.explainLine = 0;
+  first.resolvedEmbeds = nullptr;
+  auto run = [&] {
+    footprints = {};
+    syntax::Diagnostics ignored; // the next run reports them
+    generate(program, filename, ctx, ignored, first);
+    footprints.close();
+  };
+  run();
+  bool rerun = false;
+  sema::dropWrappers(program, footprints.unreached(state.maybeWrapped, rerun));
+  if (rerun)
+    run();
+}
+
 }  // namespace pia::irgen

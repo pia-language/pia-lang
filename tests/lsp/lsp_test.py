@@ -2,7 +2,9 @@
 
 Starts the server, speaks LSP to it over pipes and checks the replies.
 
-    python3 tests/lsp/lsp_test.py path/to/pia-lsp
+    python3 tests/lsp/lsp_test.py path/to/pia-lsp [path/to/piac]
+
+piac makes the interface that `test_imports` imports.
 
 The proof tests run only when the server reports the verifier
 (`capabilities.experimental.piaVerifier`), so the same script tests a
@@ -10,14 +12,55 @@ front-end build made with -DPIA_NO_MLIR.
 """
 
 import json
+import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
 
 SERVER = None
+PIAC = None
+
+# A module with a state of its own, one for each type, and a function of it.
+SLOTS = """\
+module Slots : Slots
+interface Slots = sig
+  let slot = let (t : type) => type | Empty | Full of t
+  let held = let (t : type) => type { it : t }
+  (** Keeps `x`, and gives back what was kept before. *)
+  let swap : (t : type) -> (x : moved t) -> slot t
+  let small : (n : u32) -> u32
+    requires n < 10
+    ensures result = n + 1
+end
+let slot = let (t : type) => type | Empty | Full of t
+let held = let (t : type) => type { it : t }
+let held.kept (t : type) : mutable slot t = Empty
+let swap (t : type) (x : moved t) : slot t =
+  let before = held.kept t in
+  held.kept t <- Full x;
+  before
+let small (n : u32) : u32 = n + 1
+"""
+
+IMPORTER = """\
+import Slots.Slots { slot, swap, small }
+
+let calls : mutable u32 = 0
+
+let last (n : u32) : u32
+= calls <- calls +| 1;
+  match swap n with | Empty -> 0 | Full m -> m
+
+let two () : u32
+  ensures result = 2
+= small 1
+
+let wrong (n : u32) : u32 = small n
+"""
 
 GOOD = """\
 (* A function with a contract, and a caller. *)
@@ -92,9 +135,9 @@ let good (a : u8) (b : u8) : u16 = a + b
 
 
 class Client:
-    def __init__(self, path):
+    def __init__(self, path, *args):
         self.proc = subprocess.Popen(
-            [path, "--timeout-ms=5000"],
+            [path, "--timeout-ms=5000", *args],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -514,6 +557,41 @@ class LspTest(unittest.TestCase):
             uri, lambda ds: any(d.get("source") == "pia-verify" for d in ds),
             timeout=60)
 
+    def test_imports(self):
+        # What is wrong with an importer is found, and nothing else (#2093).
+        if not self.verifier or not PIAC:
+            self.skipTest("needs the verifier and piac")
+        with tempfile.TemporaryDirectory() as tmp:
+            module = os.path.join(tmp, "Slots.pia")
+            with open(module, "w") as f:
+                f.write(SLOTS)
+            subprocess.run([PIAC, "--emit=interface", "-o", tmp, module],
+                           check=True)
+            client = Client(SERVER, "--iface-path=" + tmp)
+            client.request("initialize", {
+                "processId": None, "rootUri": None, "capabilities": {},
+                "initializationOptions": {"verify": {"on": "save"}}})
+            client.notify("initialized")
+            uri = "file://" + tmp + "/importer.pia"
+            client.open(uri, IMPORTER)
+            diags = client.diagnostics(uri, lambda ds: len(ds) > 0, timeout=60)
+            self.assertEqual(client.close(), 0)
+        self.assertEqual(len(diags), 1, diags)
+        self.assertEqual(diags[0]["source"], "pia-verify")
+        self.assertIn("the precondition of 'Slots.small' holds",
+                      diags[0]["message"])
+        self.assertEqual(diags[0]["range"]["start"], pos(IMPORTER, "small n"))
+
+    def test_import_not_found(self):
+        if not self.verifier:
+            self.skipTest("pia-lsp was built without the verifier")
+        uri = "file:///tmp/importer.pia"
+        self.client.open(uri, IMPORTER)
+        diags = self.client.diagnostics(uri, lambda ds: len(ds) > 0, timeout=60)
+        self.assertEqual(len(diags), 1, diags)
+        self.assertIn("no interface artifact 'Slots.Slots.piai'",
+                      diags[0]["message"])
+
     def test_type_error(self):
         if not self.verifier:
             self.skipTest("pia-lsp was built without the verifier")
@@ -527,4 +605,6 @@ class LspTest(unittest.TestCase):
 
 if __name__ == "__main__":
     SERVER = sys.argv.pop(1)
+    if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):
+        PIAC = sys.argv.pop(1)
     unittest.main()

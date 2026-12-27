@@ -53,6 +53,16 @@ Dean was asked where a stackless generator's frame lives (#77), and chose "a pla
 
 ## Amendment (2026-12-26): a `mutex` needs no level
 
-The static lock levels above rule out two tasks that each hold what the other wants. As built in `Pia.Sync` (#80), a `mutex` or an `rwlock` cannot be part of such a pair. Taking one is `@suspends`, and the function that runs under a lock is a lambda, which can neither wait nor capture another lock. So no task asks for a lock while it has one, and nothing has to be declared. `lock2` holds two and always takes them in the same order.
+The static lock levels above rule out two tasks that each hold what the other wants. As built in `Pia.Sync` (#80), a `mutex` or an `rwlock` cannot be part of such a pair. Taking one is `@suspends`, and the function that runs under a lock is a lambda, which cannot wait. So no task asks for a lock while it has one, and nothing has to be declared. `lock2` holds two and always takes them in the same order.
 
-`@level(n)` and `@acquires(n)` stay the design for `spin_mutex`, whose `lock` does not wait, so that one could be taken inside another.
+`@level(n)` and `@acquires(n)` are for `spin_mutex`, whose `lock` does not wait, so that one can be taken inside another (next amendment).
+
+## Amendment (2026-12-26): levels, as built for `spin_mutex`
+
+Dean chose on 2026-12-26 that spin locks nest by level, over never nesting. As built in `Pia.Sync.Spin` (#80):
+
+- **The level is part of the type**, `spin_mutex pool @level(2)`. `@level(n)` is a type without values, so a lock cannot be made or passed without its level, and locks of two levels are of two types.
+- **`@acquires(n)` on a function** says that it may take locks of level `n` and up, and that the functions it is given run under one of level `n`. A generic one, such as `lock`, names its lock's level parameter, `@acquires(l)`, and each instance is checked.
+- **An interface has the lowest level**, not the highest: a caller that holds level 2 may call what takes 3 and up, and the highest level would not say so. It is inferred in a module, and an exported function whose interface leaves it out, or says a higher one, is an error that gives the number.
+- **Under a lock** nothing may block, start a `spread`, or be called through a function reference or a box.
+- **Not checked:** what a function of another module calls through a box that it keeps itself.

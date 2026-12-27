@@ -1285,8 +1285,16 @@ private:
   Value innerArg(Value actual, Demand &d, Value len);
 
   Value contractGuard(Operation *op, bool build = true);
-
-  Value resultGuard(Value v, bool build);
+  // Guards that all hold.
+  using Guards = llvm::SmallVector<Value, 2>;
+  Value allOf(const Guards &guards);
+  Guards anyOf(llvm::ArrayRef<Guards> ways, bool build);
+  Guards contractGuards(Operation *op, bool build,
+                        llvm::DenseMap<Operation *, Guards> &known);
+  Guards resultGuards(Value v, bool build,
+                      llvm::DenseMap<Operation *, Guards> &known);
+  Guards readerGuards(Value v, Operation *u, bool build,
+                      llvm::DenseMap<Operation *, Guards> &known);
 
   bool stepCall(mlir::func::CallOp call);
 

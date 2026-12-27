@@ -35,6 +35,11 @@ struct IntLiteral {
 };
 std::optional<IntLiteral> parseIntLiteral(std::string_view spelling);
 
+// The number in `@level(2)`, a type that gives a lock its level
+// (docs/concurrency.md, "Locks"). Null for any other type name, or for a
+// number over 65535.
+std::optional<unsigned> lockLevel(std::string_view name);
+
 // A type as Pia spells it: `u8`, `int{-3..5}`, `[u8; 4]`, `bool`, `unit`,
 // or a record's name.
 std::string typeName(mlir::Type type);

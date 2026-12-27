@@ -159,6 +159,16 @@ mlir::OwningOpRef<mlir::ModuleOp> generate(const syntax::Node &program,
                                            syntax::Diagnostics &diags,
                                            const Options &options = {});
 
+// Which instances of its module's generic states each function of `program`
+// reaches (ADR 0120, section 2), found by a first run of `generate` in `ctx`,
+// for the `footprints` of the run whose IR is used. They hold types of `ctx`,
+// so that run is in `ctx` too. An entered function that reaches no state loses
+// its wrapper.
+void findFootprints(syntax::Node &program, std::string_view filename,
+                    mlir::MLIRContext &ctx, const Options &options,
+                    const sema::ModuleState &state,
+                    Options::StaticFootprints &footprints);
+
 }  // namespace pia::irgen
 
 #endif  // PIA_IRGEN_IRGEN_H

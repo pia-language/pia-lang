@@ -143,6 +143,7 @@ pia_library_folder(
         "//lib/Pia/Mem:vec",
         "//lib/Pia/Sync:promise",
         "//lib/Pia/Sync:signal",
+        "//lib/Pia/Sync:spin",
         "//lib/Pia/Sys:bell",
         "//lib/Pia/Sys:fs",
         "//lib/Pia/Sys:net",

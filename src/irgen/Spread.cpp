@@ -1,6 +1,8 @@
 // Gen's methods for spread, collectives and the GPU.
 #include "irgen/Gen.h"
 
+#include "llvm/ADT/StringSet.h"
+
 namespace pia::irgen {
 
 void Gen::noteSpreadAccess(mlir::Operation *op) {
@@ -1321,6 +1323,204 @@ void Gen::checkBlocking(const Node &program) {
               "thread from going on; mark the function that waits "
               "@allow(blocking) to accept that"));
     });
+  }
+}
+
+// Locks that keep their thread are taken in rising order of level, so no two
+// threads wait for each other for ever (docs/concurrency.md, "Locks"). A
+// function marked `@acquires(n)` runs the functions it is given under a lock
+// of level n: what they reach may only take higher ones, and may not block,
+// start a spread or call code that is not known here. All else it reaches
+// takes locks of level n or higher. Each instance of a generic is checked with
+// the functions it was given. An exported function that may take a lock says
+// so in its interface, with a level no higher than any it takes.
+void Gen::checkAcquires(const Node &program) {
+  auto funcs = module_.getOps<mlir::func::FuncOp>();
+  if (llvm::none_of(
+          funcs,
+          [](mlir::func::FuncOp f) { return f->hasAttr("pia.acquires"); }) &&
+      llvm::none_of(entries_, [](const auto &e) {
+        return attributeOf(*e.second->kids[1], "acquires");
+      }))
+    return;
+  auto levelOf = [](mlir::func::FuncOp f) -> std::optional<int64_t> {
+    if (auto a = f->getAttrOfType<mlir::IntegerAttr>("pia.acquires"))
+      return a.getInt();
+    return std::nullopt;
+  };
+  // An instance's name ends with the lambdas it was made for.
+  auto nameOf = [&](mlir::func::FuncOp f) {
+    auto it = sigs_.find(f.getSymName().str());
+    std::string name =
+        it == sigs_.end() ? f.getSymName().str() : it->second.source();
+    return name.substr(0, name.find_first_of("[@"));
+  };
+  auto calleeOf = [&](mlir::Operation *op) -> mlir::func::FuncOp {
+    auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+    if (!call || op->hasAttr("pia.in_contract"))
+      return {};
+    auto f = module_.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+    return f && !f->hasAttr("pia.spec") && !f->hasAttr("pia.lemma")
+               ? f
+               : mlir::func::FuncOp();
+  };
+  // The functions that an instance was given, by symbol.
+  auto givenTo = [&](llvm::StringRef symbol) {
+    llvm::StringSet<> given;
+    for (const auto &[key, names] : givenFunctions_)
+      if (symbol == key || symbol.starts_with(cat(key, "<")))
+        given.insert(names.begin(), names.end());
+    return given;
+  };
+
+  struct Found {
+    std::string what;  // empty for nothing
+    std::string via;   // the function that is called at `at`
+    Location at;       // the first call on the way that the program wrote
+    bool under = true; // whether it runs under the lock
+    bool named = true; // whether `via` would name what the call names
+    bool known = true; // whether it is known what is called in the end
+  };
+  for (auto fn : funcs) {
+    std::optional<int64_t> held = levelOf(fn);
+    if (!held || fn.isExternal())
+      continue;
+    llvm::StringSet<> given = givenTo(fn.getSymName());
+    auto isGiven = [&](mlir::func::FuncOp f) {
+      llvm::StringRef name = f.getSymName();
+      return given.contains(name) ||
+             given.contains(name.take_front(name.find('<')));
+    };
+    // Each function is followed once under the lock and once outside it.
+    llvm::DenseSet<mlir::Operation *> seen[2];
+    std::function<Found(mlir::Operation *, bool)> reach =
+        [&](mlir::Operation *op, bool under) -> Found {
+      Location at = op->getLoc();
+      Found nothing{"", "", at};
+      Found unknown{"calls through a function reference or a box, whose "
+                    "function may take any lock",
+                    "",
+                    at,
+                    true,
+                    false,
+                    false};
+      if (under) {
+        if (mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op))
+          return unknown;
+        if (op->hasAttr("pia.spread"))
+          return {"starts a spread, whose threads may wait for the lock", "",
+                  at};
+      }
+      mlir::func::FuncOp f = calleeOf(op);
+      if (!f)
+        return nothing;
+      under |= isGiven(f);
+      if (std::optional<int64_t> level = levelOf(f)) {
+        if (under ? *level > *held : *level >= *held)
+          return nothing;
+        return {
+            cat("calls '", nameOf(f), "', which takes one of level ", *level),
+            "", at, under, false};
+      }
+      if (under && f->hasAttr("pia.blocking"))
+        return {cat("calls '", nameOf(f),
+                    "', which is @blocking, so whoever wants the lock may "
+                    "wait for long"),
+                "", at, true, false};
+      if (!seen[under].insert(f).second)
+        return nothing;
+      // What another module does with a function it is given is not seen.
+      if (under && f->hasAttr(PiaDialect::getImportAttrName()) &&
+          llvm::any_of(f.getArgumentTypes(),
+                       [&](Type t) { return holdsCode(t); }))
+        return unknown;
+      auto it = sigs_.find(f.getSymName().str());
+      bool own = it == sigs_.end() || !it->second.item ||
+                 fromModule(*it->second.item).empty();
+      Found found = nothing;
+      f.walk([&](mlir::Operation *inner) {
+        Found deeper = reach(inner, under);
+        if (deeper.what.empty())
+          return mlir::WalkResult::advance();
+        found = std::move(deeper);
+        if (own) {
+          found.at = inner->getLoc();
+          mlir::func::FuncOp next = calleeOf(inner);
+          found.via = next && found.named && found.known ? nameOf(next) : "";
+        }
+        found.named = true;
+        return mlir::WalkResult::interrupt();
+      });
+      return found;
+    };
+    fn.walk([&](mlir::Operation *op) {
+      seen[0].clear();
+      seen[1].clear();
+      Found r = reach(op, false);
+      if (r.what.empty())
+        return;
+      if (!r.under) {
+        r.at = op->getLoc();
+        mlir::func::FuncOp callee = calleeOf(op);
+        r.via = levelOf(callee) ? "" : nameOf(callee);
+      }
+      std::string via = r.via.empty() ? "" : cat(", through '", r.via, "'");
+      if (r.under)
+        failAt(program, r.at,
+               cat("this runs under the lock of level ", *held, " that '",
+                   nameOf(fn), "' takes, and it ", r.what, via,
+                   "; a function under a lock must end soon and take only "
+                   "locks of higher levels, so that no two threads wait for "
+                   "each other"));
+      else
+        failAt(program, r.at,
+               cat("'", nameOf(fn), "' says '@acquires(", *held, ")', and it ",
+                   r.what, via, "; write the lowest level it takes"));
+    });
+  }
+
+  // The lowest level of the locks that a function may take. `main` need not
+  // say one: nothing imports it, so nothing calls it under a lock.
+  for (const auto &[symbol, entry] : entries_) {
+    if (entry->text == "main" && !attributeOf(*entry->kids[1], "acquires"))
+      continue;
+    auto fn = module_.lookupSymbol<mlir::func::FuncOp>(symbol);
+    if (!fn)
+      continue;
+    std::optional<int64_t> lowest;
+    std::string by;
+    llvm::DenseSet<mlir::Operation *> seen;
+    std::function<void(mlir::func::FuncOp)> follow = [&](mlir::func::FuncOp f) {
+      if (!seen.insert(f).second)
+        return;
+      if (std::optional<int64_t> level = levelOf(f)) {
+        if (!lowest || *level < *lowest) {
+          lowest = level;
+          by = nameOf(f);
+        }
+        return;
+      }
+      f.walk([&](mlir::Operation *op) {
+        if (mlir::func::FuncOp callee = calleeOf(op))
+          follow(callee);
+      });
+    };
+    follow(fn);
+    const Node *said = attributeOf(*entry->kids[1], "acquires");
+    std::optional<std::optional<unsigned>> promised;
+    if (said && !(promised = acquiredLevel(*said)))
+      continue;
+    if (lowest && (!said || int64_t(**promised) > *lowest))
+      diags_.error(
+          entry->loc,
+          cat("'", entry->text, "' may take a lock of level ", *lowest,
+              by == entry->text ? "" : cat(", through '", by, "'"),
+              said ? cat(", and its interface says '@acquires(", **promised,
+                         ")'")
+                   : ", which its interface must say",
+              "; write '@acquires(", *lowest,
+              ")' after its type, so that importers do not call it under a "
+              "lock of that level or a higher one"));
   }
 }
 

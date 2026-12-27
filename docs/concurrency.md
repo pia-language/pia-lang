@@ -433,11 +433,13 @@ let take () : bool @suspends =
 
 ### Lock levels rule out lock-order deadlocks
 
-Every lock has a static level, written `@level(n)`. A task may only acquire a lock whose level is greater than every lock it already holds. The type checker tracks the set of held levels through `lock` bodies and across calls. A function's interface records the highest level it may acquire, as `@acquires(n)`, inferred inside a module and written in exported interfaces. A call to a function that acquires level 2 while holding level 3 is a compile error.
+Every lock has a static level, written `@level(n)`. A task may only acquire a lock whose level is greater than every lock it already holds. The type checker tracks the set of held levels through `lock` bodies and across calls. A function's interface records the lowest level it may acquire, as `@acquires(n)`, inferred inside a module and written in exported interfaces. A call to a function that acquires level 2 while holding level 3 is a compile error.
 
 Acquiring in a fixed order is the classic lock-ordering argument, and it makes lock-order cycles impossible. Linux's lockdep checks it at run time; Pia checks it at compile time. Levels are numbers, not a declared lattice, which keeps the check simple. Locks of equal level may not be nested. Two locks of the same level that must be held together, such as two accounts in a transfer, are taken with `lock2`, which orders them by address and is proved once in the library.
 
-**As built** ([`Pia.Sync`](library.md#locks-that-own-their-data)), `mutex` and `rwlock` need no levels. Taking one waits, and the function under a lock can neither wait nor capture another lock, so no task asks for a lock while it has one. `lock2` is the one way to hold two. Levels are for `spin_mutex`, whose `lock` does not wait and so could be nested. It is not built yet.
+**As built** ([`Pia.Sync`](library.md#locks-that-own-their-data)), `mutex` and `rwlock` need no levels. Taking one waits, and the function under a lock cannot wait, so no task asks for a lock while it has one. `lock2` is the one way to hold two.
+
+Levels are for `spin_mutex` ([`Pia.Sync.Spin`](library.md#locks-between-threads)), whose `lock` does not wait and so can be nested. The level is part of the lock's type, `spin_mutex pool @level(2)`, so a function that is given a lock knows its level, and a lock without one has no type. `@level(2)` stands where a type does, but no value has it. The library's `lock` says `@acquires(l)` of its lock's level `l`. piac follows what the function it was given may reach and refuses a lock of that level or a lower one, a `@blocking` call, a `spread`, and a call through a function reference or a box. The number in an interface is the lowest level the function may take, because that is the one a caller's locks must be below. An exported function without it that may take a lock is an error, with the number to write.
 
 Deadlocks through channels, joins and barriers cannot be ruled out by levels. They have their own checks (section 5).
 
@@ -661,13 +663,13 @@ Modules are verified separately ([ADR 0010](adr/0010-modules-interfaces-and-proo
 | --- | --- | --- |
 | Suspension | `@suspends` | the caller must be `@suspends` or use `run` |
 | Blocking | `@blocking` | the caller must `offload` it |
-| Lock levels | `@acquires(3)` | the caller's held levels must be below 3 |
+| Lock levels | `@acquires(3)`, the lowest it takes | the caller's held levels must be below 3 |
 | Concurrency of calls | `@threadsafe`, `@serial` | whether two tasks may call it at once |
 | Concepts of exported types | `Sendable`, `Shareable` | whether a value may cross a task boundary |
 | Module-state footprint | which shared primitives a function touches | rules 4 and 6 across modules |
 | Channel protocols | `@protocol((recv; send)* ; close)` on a channel-end parameter | deadlock goals across modules |
 
-A change to any of these changes the interface hash, so a library whose function starts acquiring a higher-level lock, or stops being `@threadsafe`, no longer loads against a binary built for the old one. The ABI evolution rules apply as before. Interfaces refine safely when a function acquires lower levels (or none), suspends where it used to block, or becomes `@threadsafe` where it was `@serial`.
+A change to any of these changes the interface hash, so a library whose function starts acquiring a lower-level lock, or stops being `@threadsafe`, no longer loads against a binary built for the old one. The ABI evolution rules apply as before. Interfaces refine safely when a function acquires only higher levels (or none), suspends where it used to block, or becomes `@threadsafe` where it was `@serial`.
 
 The certificate records each race and deadlock goal with its stage: `types`, `presburger`, `smt`, `topology`, `protocol` (with the pattern it matched) or `mc`. Model-checker results also record the state count and the reduction used, and are only recorded when the search was exhaustive. The trust section gains:
 

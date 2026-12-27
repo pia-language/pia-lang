@@ -140,6 +140,13 @@ lean_check_test(
     src = "Solver.lean",
 )
 
+# A goal that pia-check's Raised.pia finds met proves what the code claims:
+# the terms of the values that its Values.pia marks are what they are.
+lean_check_test(
+    name = "raised_test",
+    src = "Raised.lean",
+)
+
 # What a quotient and a remainder are, at any width: what piac tells the goals
 # after a division, and pia-check's Meaning.pia holds them to.
 lean_check_test(

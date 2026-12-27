@@ -1,0 +1,42 @@
+(* A channel and an event belong to the tasks of one thread, though tasks
+   share them: what a second thread runs may not reach them, nor the ones
+   that only read or write their memory (#2072).
+// RUN: mkdir -p %t && piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Chan.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Signal.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Thread.pia
+// RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Pia.Sys.Thread.Threads { spawn, join }
+import Pia.Chan.Chans { sender, clone, close }
+import Pia.Sync.Signal.Signals { event, clear, is_set }
+
+(* CHECK: thread_tasks_errors.pia:[[@LINE+3]]:{{.*}}: error: {{.*}} it reaches 'Pia.Task.Queue.one_thread', which only one task may call
+*)
+let two_senders (tx : borrowed sender u32) : unit
+= match spawn (let [borrowed tx] (n : u32) : sender u32 => clone tx) 0 with
+  | Err _ -> ()
+  | Ok a -> (let mine = clone tx in let other = join a in close mine; close other)
+
+(* CHECK: thread_tasks_errors.pia:[[@LINE+3]]:{{.*}}: error: {{.*}} it reaches 'Pia.Sync.Signal.clear', which only one task may call
+*)
+let clears (e : borrowed event) : bool
+= match spawn (let [borrowed e] (n : u32) : unit => clear e) 0 with
+  | Err _ -> false
+  | Ok a -> let was = is_set e in join a; was
+
+(* CHECK: thread_tasks_errors.pia:[[@LINE+3]]:{{.*}}: error: {{.*}} it reaches 'Pia.Sync.Signal.is_set', which only one task may call
+*)
+let asks (e : borrowed event) : bool
+= match spawn (let [borrowed e] (n : u32) : bool => is_set e) 0 with
+  | Err _ -> false
+  | Ok a -> clear e; join a

@@ -1748,7 +1748,11 @@ void solveInContext(const Goal &job, const Options &given, Verdict &out,
   // too, which is a counterexample when no axiom or `assume` could still
   // rule it out. Anything else is decided by the full query, since the
   // extra quantifier slows some goals that hold.
-  if (last != &witness && !q.defined.empty())
+  // Its model is a counterexample only when nothing else could rule it
+  // out, so with axioms, an `assume`, a fallback or a truncated query only
+  // its unsat counts; those goals skip it (#2034).
+  if (last != &witness && !q.defined.empty() && q.axioms.empty() &&
+      q.assumes.empty() && !job.fallback && !q.truncated)
     try {
       z3::context dctx;
       z3::solver defined = solverFor(dctx, job.strategy);

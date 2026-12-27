@@ -1,0 +1,79 @@
+(* Spin locks between threads (#80). Exits 0 when no step under a lock is lost,
+   whatever threads take it at once; moves between two accounts, which lock2
+   takes in either order, leave their sum as it was and end; and a lock taken
+   under one of a lower level keeps both counts in step. *)
+module Spinning
+
+import Pia.Sync.Spin.Spins { spin_mutex, spin_of, lock, lock2, into_inner }
+
+let tally = type { n : u64; twice : u64 } where twice = 2 * n && n <= 1'000'000
+
+(* Two words that only agree when nobody is half way. *)
+let step (m : borrowed spin_mutex tally @level(1)) : unit
+= lock m (let (c : inout mutable tally) : unit =>
+    if c.n < 1'000'000 then c <- { n = c.n + 1; twice = c.twice + 2 })
+
+let many (m : borrowed spin_mutex tally @level(1)) (k : u32) : unit
+= for i in 0 .. k do step m done
+
+let account = type { held : u64 }
+
+let move_one (a : borrowed spin_mutex account @level(3)) (b : borrowed spin_mutex account @level(3)) : unit
+  requires a.at <> b.at
+= lock2 a b (let (x : inout mutable account) (y : inout mutable account) : unit =>
+    if x.held > 0 then (x.held <- x.held - 1; y.held <- y.held +| 1))
+
+let back_and_forth (a : borrowed spin_mutex account @level(3)) (b : borrowed spin_mutex account @level(3)) (i : usize) : unit
+  requires a.at <> b.at
+= for k in 0 .. 20'000 do
+    if i % 2 = 0 then move_one a b else move_one b a
+  done
+
+let counts () : i32
+= match spin_of<@level(1)> { n = 0; twice = 0 } with
+  | Err _ -> 1
+  | Ok m ->
+    spread i in 0 .. 8 do many m 50'000 done;
+    let { n; _ } = into_inner m in
+    if n = 400'000 then 0 else 2
+
+let moves () : i32
+= match spin_of<@level(3)> { held = 1'000 } with
+  | Err _ -> 3
+  | Ok a ->
+    match spin_of<@level(3)> { held = 1'000 } with
+    | Err _ -> (let { held } = into_inner a in 4)
+    | Ok b ->
+      let apart = a.at <> b.at in
+      (if apart then spread i in 0 .. 8 do back_and_forth a b i done);
+      let { held = x } = into_inner a in
+      let { held = y } = into_inner b in
+      if apart && x +| y = 2'000 then 0 else 5
+
+(* The account is paid under the tally's lock, so the two always agree. One that
+   does not stays wrong. *)
+let pay (m : borrowed spin_mutex tally @level(1)) (a : borrowed spin_mutex account @level(3)) : unit
+= lock m (let [borrowed a] (c : inout mutable tally) : unit =>
+    if c.n < 1'000'000 then (
+      c <- { n = c.n + 1; twice = c.twice + 2 };
+      let n = c.n in
+      lock a (let [n] (x : inout mutable account) : unit =>
+        x.held <- if x.held +| 1 = n then n else 1'000'000'000)))
+
+let nested () : i32
+= match spin_of<@level(1)> { n = 0; twice = 0 } with
+  | Err _ -> 6
+  | Ok m ->
+    match spin_of<@level(3)> { held = 0 } with
+    | Err _ -> (let { n; _ } = into_inner m in 7)
+    | Ok a ->
+      spread i in 0 .. 8 do
+        for k in 0 .. 10'000 do pay m a done
+      done;
+      let { n; _ } = into_inner m in
+      let { held } = into_inner a in
+      if n = 80'000 && held = 80'000 then 0 else 8
+
+let main () : i32
+= let r = counts in
+  if r <> 0 then r else (let q = moves in if q <> 0 then q else nested)

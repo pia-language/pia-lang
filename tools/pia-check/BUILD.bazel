@@ -229,6 +229,28 @@ pia_library(
 )
 
 pia_library(
+    name = "values",
+    src = "Values.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":literals",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "raised",
+    src = "Raised.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
     name = "numbers",
     src = "Numbers.pia",
     target_compatible_with = PIA_TARGETS,
@@ -390,12 +412,14 @@ pia_binary(
         ":meaning",
         ":nested",
         ":numbers",
+        ":raised",
         ":ranges",
         ":sizes",
         ":solver",
         ":steps",
         ":terms",
         ":views",
+        ":values",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Sys:fs",
         "//lib/Pia/Sys:pages",
@@ -439,6 +463,7 @@ sh_test(
         "$(rootpath testdata/worked.pia)",
         "$(rootpath testdata/indexed.pia)",
         "$(rootpath testdata/followed.pia)",
+        "$(rootpath testdata/raised.pia)",
     ],
     data = [
         "testdata/aborts.pia",
@@ -473,6 +498,7 @@ sh_test(
         "testdata/worked.pia",
         "testdata/indexed.pia",
         "testdata/followed.pia",
+        "testdata/raised.pia",
     ],
     target_compatible_with = PIA_TARGETS,
 )

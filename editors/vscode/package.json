@@ -85,7 +85,7 @@
             "type": "string"
           },
           "default": [],
-          "markdownDescription": "Extra arguments for `pia-lsp`, such as `--timeout-ms=5000`."
+          "markdownDescription": "Extra arguments for `pia-lsp`, such as `--timeout-ms=5000`, or `--iface-path=<dir>` for each directory with interfaces that your files import."
         },
         "pia.verify.on": {
           "type": "string",

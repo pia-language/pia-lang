@@ -468,6 +468,7 @@ void Gen::genFunction(const std::string &name) {
   threadsafe_ = nullptr;
   anyOrder_ = nullptr;
   blocking_ = nullptr;
+  acquires_ = nullptr;
   serial_ = nullptr;
   length_ = nullptr;
   solver_.clear();
@@ -1035,6 +1036,19 @@ void Gen::genFunction(const std::string &name) {
   }
   if (blocking_)
     fn->setAttr("pia.blocking", b_.getUnitAttr());
+  if (acquires_ &&
+      (isExtern || isSpec || isLemma || fn->hasAttr("pia.suspends"))) {
+    fail(*acquires_, "@acquires is for a Pia function that takes a lock and "
+                     "gives it back, without waiting between the two");
+    return;
+  }
+  if (acquires_) {
+    std::optional<std::optional<unsigned>> level = acquiredLevel(*acquires_);
+    if (!level)
+      return;
+    if (*level)
+      fn->setAttr("pia.acquires", b_.getI32IntegerAttr(**level));
+  }
   if (serial_ && !isExtern) {
     fail(*serial_, "@serial is only for a foreign declaration, "
                    "'= extern \"symbol\"': Pia code takes a lock of "
@@ -1639,6 +1653,9 @@ void Gen::genImport(const Node &item, const sema::FuncSig &sig,
     fn->setAttr("pia.trusted_contract", b_.getUnitAttr());
   if (saysReenters(&item))
     fn->setAttr("pia.reenters", b_.getUnitAttr());
+  if (const Node *a = resultAttr(&item, "acquires"))
+    if (auto level = acquiredLevel(*a); level && *level)
+      fn->setAttr("pia.acquires", b_.getI32IntegerAttr(**level));
   for (const char *mark : {"changes", "reads"})
     if (const Node *said = resultAttr(&item, mark)) {
       llvm::SmallVector<llvm::StringRef> names;
@@ -2266,6 +2283,32 @@ bool Gen::genCase(const Node &a, bool isLemma, mlir::func::FuncOp fn) {
   return true;
 }
 
+// The level that `@acquires(2)`, or `@acquires(l)` for a type parameter `l`,
+// names. No level while `l` stands for every type, since each instance is
+// checked by itself. Null after an error.
+std::optional<std::optional<unsigned>> Gen::acquiredLevel(const Node &a) {
+  if (a.kids.size() == 1 && a.kids[0]->kind == NodeKind::IntLit) {
+    if (auto level = sema::lockLevel(cat("@level(", a.kids[0]->text, ")")))
+      return level;
+  } else if (a.kids.size() == 1 && a.kids[0]->kind == NodeKind::Name) {
+    Type t = types_.resolve(
+        *syntax::makeNode(NodeKind::TypeName, a.kids[0]->loc, a.kids[0]->text));
+    if (!t)
+      return std::nullopt;
+    if (standIns_.contains(t))
+      return std::optional<unsigned>();
+    if (auto level = sema::lockLevel(typeName(t)))
+      return level;
+    fail(a, cat("'", a.kids[0]->text, "' is ", typeName(t),
+                ", and a lock's level is written '@level(2)'"));
+    return std::nullopt;
+  }
+  fail(a, "@acquires takes the lowest level of the locks the function may "
+          "take, from 0 to 65535, as in '@acquires(2)', or the type "
+          "parameter that is one");
+  return std::nullopt;
+}
+
 bool Gen::genAttributes(const Node &attrs) {
   for (const syntax::NodePtr &a : attrs.kids) {
     if (a->text == "overflow" && a->kids.size() == 1 &&
@@ -2469,6 +2512,13 @@ bool Gen::genAttributes(const Node &attrs) {
     // (docs/concurrency.md, "Blocking calls").
     if (a->text == "blocking" && a->kids.empty()) {
       blocking_ = a.get();
+      continue;
+    }
+    // `@acquires(n)` on a function: it may take locks of level n and up,
+    // and the functions it is given run under one of level n, so they may
+    // only take higher ones (docs/concurrency.md, "Locks").
+    if (a->text == "acquires") {
+      acquires_ = a.get();
       continue;
     }
     // `@serial` on a foreign declaration: any task may call it, and each

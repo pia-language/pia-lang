@@ -230,7 +230,7 @@ let meta classes (rows : list) : list =
     let n = length bs in
     `( if (let $!t : [u8; $n] = [ $bs ] in $test $x $!t) then $k else $rest ) in
   let numbered = let (test) =>
-    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "smt.bv.constant value=#smt.bv<" 29 `( 0 ))))))) in
+    prefixed test "const pia_" 22 (prefixed test "bound " 23 (prefixed test "const " 25 (prefixed test "own " 26 (prefixed test "any " 31 (prefixed test "assume " 53 (prefixed test "smt.bv.constant value=#smt.bv<" 29 (prefixed test "value=" 95 (prefixed test "!pia.int<" 100 `( 0 ))))))))) in
   let chain = let (test) (begins) => fold (let (rest) (row) =>
     let bs = bytes (nth row 1) in
     let n = length bs in
@@ -297,7 +297,25 @@ classes [
   [ 63; "smt.bv.xor" ]; [ 64; "smt.bv.shl" ]; [ 65; "smt.bv.smod" ];
   [ 49; "!smt.bv<68>" ]; [ 66; "!smt.bv<132>" ]; [ 50; "loop" ];
   [ 51; "made" ]; [ 52; "rounds" ]; [ 54; "pia_contract.assume" ];
-  [ 56; "smt.constant value=false" ]; [ 57; "!smt.bool" ] ]
+  [ 56; "smt.constant value=false" ]; [ 57; "!smt.bool" ];
+  [ 67; "pia.constant" ]; [ 68; "arith.constant" ]; [ 69; "pia.cmp" ];
+  [ 70; "arith.cmpi" ]; [ 71; "arith.xori" ]; [ 72; "arith.andi" ];
+  [ 73; "arith.ori" ]; [ 74; "pia.add" ]; [ 75; "pia.sub" ];
+  [ 76; "pia.mul" ]; [ 77; "pia.div" ]; [ 78; "pia.rem" ];
+  [ 79; "pia.convert" ]; [ 80; "pia.from_index" ]; [ 80; "pia.to_index" ];
+  [ 81; "scf.if" ]; [ 82; "scf.yield" ]; [ 83; "pia.len" ];
+  [ 84; "overflow=0 : i32" ]; [ 85; "value=true" ]; [ 86; "value=false" ];
+  [ 87; "predicate=0 : i32" ]; [ 88; "predicate=1 : i32" ];
+  [ 89; "predicate=2 : i32" ]; [ 90; "predicate=3 : i32" ];
+  [ 91; "predicate=4 : i32" ]; [ 92; "predicate=5 : i32" ];
+  [ 93; "predicate=0 : i64" ];
+  [ 96; "!pia.int<0, 255>" ]; [ 96; "!pia.int<-128, 127>" ];
+  [ 97; "!pia.int<0, 65535>" ]; [ 97; "!pia.int<-32768, 32767>" ];
+  [ 98; "!pia.int<0, 4294967295>" ];
+  [ 98; "!pia.int<-2147483648, 2147483647>" ];
+  [ 99; "!pia.int<0, 18446744073709551615>" ];
+  [ 99; "!pia.int<-9223372036854775808, 9223372036854775807>" ];
+  [ 94; "index" ] ]
 
 let spec word (b : [u8]) (k : usize) : u32 @opaque
 = let b0 : u32 = b.[k] in

@@ -13,7 +13,8 @@
 # the names its goals have for parts of it, and which of two numbers is the
 # greater, and how great a number that is worked out may be; goals are proved
 # again by its own solver where they follow by logic, equality, sums and instances; and a file that is
-# cut short or is not one is refused.
+# cut short or is not one is refused; and which goals ask what the code says is
+# counted, but not where a term, an operand or a question is another's.
 set -eu
 piac=$1
 check=$2
@@ -47,6 +48,7 @@ quantified=${29}
 worked=${30}
 indexed=${31}
 followed=${32}
+raised=${33}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -1145,6 +1147,56 @@ while [ "$x" -lt "$(word 6)" ]; do
   x=$((x + 1))
 done
 [ "$needed" = 6 ] || fail "$needed facts are needed for what follows, not 6"
+
+# Fourteen goals ask what the code says, and one of a product that its term may
+# have no room for does not. Each stops counting when it asks for something else,
+# and some do when an operation or an operator that makes them is renamed.
+core=$tmp/raised.core
+"$piac" --verify --no-lint --core-file="$core" "$raised" >/dev/null ||
+  fail "piac, on raised"
+asks() {
+  "$check" "$1" | sed -n 's/ goals ask what the rules here say.*//p'
+}
+expect 0 "$core" "1 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals ask what the code says, not 14"
+for op in "pia.constant 2" "arith.constant 13" "pia.cmp 6" "arith.xori 13" \
+  "arith.andi 11" "arith.ori 10" "pia.add 12" "pia.sub 10" "pia.mul 10" \
+  "pia.div 8" "pia.rem 10" "pia.convert 6" "pia.from_index 12" "scf.if 5" \
+  "scf.yield 10" "pia.len 12" "func.call 13" "overflow=0 2" \
+  "predicate=1 13" "pia_contract.ensures 10" "pia_contract.assert 13" \
+  "smt.eq 6" "smt.ite 10" "smt.bv.neg 10"; do
+  LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
+  [ "$(asks "$tmp/bad.core")" = "${op#* }" ] ||
+    fail "$(asks "$tmp/bad.core") goals ask what the code says without ${op% *}, not ${op#* }"
+done
+asked=$((9 + 6 * $(word 1) + 7 * $(word 2) + 4 * $(word 3)))
+lost=0
+g=0
+while [ "$g" -lt "$(word 3)" ]; do
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((asked + g)) 1
+  [ "$(asks "$tmp/bad.core")" = 14 ] || lost=$((lost + 1))
+  g=$((g + 1))
+done
+[ "$lost" = 14 ] || fail "$lost goals have to ask what they do, not 14"
+# So do some when the term of a value or an operand is another, but for those
+# that only the product, a `requires` or a `return` reads.
+uses=$((asked + $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + 2 * $(word 1) + 5 * $(word 2)))
+terms=$((uses + $(word 7) + $(word 8)))
+for part in "$terms $(word 8) 77" "$uses $(word 7) 91"; do
+  # shellcheck disable=SC2086
+  set -- $part
+  lost=0
+  i=0
+  while [ "$i" -lt "$2" ]; do
+    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+    old=$(word $(($1 + i)))
+    put "$tmp/bad.core" $(($1 + i)) $((old == 1 ? 2 : 1))
+    [ "$(asks "$tmp/bad.core")" = 14 ] || lost=$((lost + 1))
+    i=$((i + 1))
+  done
+  [ "$lost" = "$3" ] || fail "$lost of $2 words of the code are needed, not $3"
+done
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then
