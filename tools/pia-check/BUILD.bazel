@@ -504,6 +504,38 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Its second, order.
+# order_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "order",
+    src = "Order.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+pia_binary(
+    name = "order_run",
+    src = "testdata/order_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":order",
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+sh_test(
+    name = "order_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :order_run)"],
+    data = [":order_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 sh_test(
     name = "check_test",
     size = "small",

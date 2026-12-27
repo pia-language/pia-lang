@@ -15,8 +15,8 @@ let main () : u8
   let s : mutable [bool; 5] = [true; true; false; false; false] in
   let place : mutable [u32; 5] = zeros in
   let log : mutable [u32; 5] = zeros in
-  let pos : mutable [u32; 6] = zeros in
-  let by : mutable [u32; 6] = zeros in
+  let pos : mutable [u32; 12] = zeros in
+  let by : mutable [u32; 12] = zeros in
   let root : mutable [u32; 6] = zeros in
   let rules : mutable [rule; 8] = [{ lo = 0; hi = 1; fact = 3 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }] in
   let goal : mutable [u32; 8] = zeros in
