@@ -104,6 +104,16 @@ pia_anyorder_test(
 ]
 
 pia_anyorder_test(
+    name = "spin_test",
+    src = "spin.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Sync:spin",
+        "//lib/Pia/Sys:thread",
+    ],
+)
+
+pia_anyorder_test(
     name = "per_thread_test",
     src = "per_thread.pia",
     target_compatible_with = PIA_TARGETS,

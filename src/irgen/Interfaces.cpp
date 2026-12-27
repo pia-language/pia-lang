@@ -536,6 +536,7 @@ void Gen::checkInterface(const Node &header, const Node &iface,
     }
     // A function in a C interface keeps its C name.
     exports_.emplace(symbol, header.text);
+    entries_.emplace(symbol, &r);
     if (hasAbiC(iface))
       abiC_.insert(symbol);
   }

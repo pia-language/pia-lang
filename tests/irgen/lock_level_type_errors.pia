@@ -1,0 +1,10 @@
+(* A lock's level is `@level(n)`, not another type (#80).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+let guard = let (l : type) => type { at : u64 }
+
+(* CHECK: lock_level_type_errors.pia:[[@LINE+2]]:41: error: 'l' is u32, and a lock's level is written '@level(2)'
+*)
+let take (l : type) (g : guard l) : u64 @acquires(l) = g.at
+let good (g : guard @level(3)) : u64 = take g
+let wrong (g : guard u32) : u64 = take g

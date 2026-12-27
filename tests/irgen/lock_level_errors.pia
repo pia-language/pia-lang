@@ -1,0 +1,10 @@
+(* The level of a lock is a small number (#80).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+let guard = let (l : type) => type { at : u64 }
+
+let good (g : guard @level(65535)) : u64 = g.at
+
+(* CHECK: lock_level_errors.pia:[[@LINE+2]]:20: error: a lock's level is a number from 0 to 65535, as in '@level(2)'
+*)
+let far (g : guard @level(70000)) : u64 = g.at

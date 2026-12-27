@@ -221,6 +221,7 @@ type_arg   = type_atom | INT | "(" expr ")"
 
 type_atom  = IDENT
            | "type"                               (* the type of types *)
+           | "@level(" INT ")"                    (* a lock's level: spin_mutex t @level(2) *)
            | IDENT "." IDENT { "." IDENT }        (* a theory's sort: Lip.layer *)
            | IDENT { "." IDENT } "<" targ { "," targ } ">" [ "." IDENT ] (* vec<u8, 16>, M.lanes_theory<f32, 4>.vec *)
            | IDENT "{" expr ".." expr "}"         (* int{0..255} *)
