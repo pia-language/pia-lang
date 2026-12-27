@@ -65,9 +65,9 @@ interface NodeStore = sig
     ensures forall (x : usize). used g x ==> key g x = old (key g x)
     ensures forall (x : usize). (used g x && x <> w) ==> value g x = old (value g x)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 0
     costs iterations <= 0
   (** Frees id w; when that empties its segment, the segment's two leases go back to the allocators at once. *)
@@ -78,9 +78,9 @@ interface NodeStore = sig
     ensures forall (x : usize). x <> w ==> used g x = old (used g x)
     ensures forall (x : usize). used g x ==> (key g x = old (key g x) && value g x = old (value g x))
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 35
     costs iterations <= 0
   (** Stores x and y under a free id and returns it; every other entry stays. OutOfMemory changes no entry. *)
@@ -91,9 +91,9 @@ interface NodeStore = sig
     ensures forall (z : usize). old (used g z) ==> (used g z && key g z = old (key g z) && value g z = old (value g z) && (match result with | Ok w -> z <> w | Err _ -> true))
     ensures forall (z : usize). used g z ==> (old (used g z) || (match result with | Ok w -> z = w | Err _ -> false))
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
   (** Closes the three allocators. *)
   let close_all : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (a : moved ka) -> (c : moved va) -> (d : moved ia) -> unit
     requires ready a && ready c && ready d
@@ -147,9 +147,9 @@ interface NodeStore = sig
     ensures forall (w : usize). w <> result ==> used g w = old (used g w)
     ensures forall (w : usize). (w <> result && used g w) ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 2
     costs iterations <= 0
   (** A live segment's two leases hold span entries each. *)
@@ -166,9 +166,9 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures forall (j : usize). roomy g j = old (roomy g j)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 0
     costs iterations <= 0
   (** Puts segment s on the open stack when m, its mask before a slot was freed, was 0; the model does not change. *)
@@ -179,9 +179,9 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures forall (j : usize). roomy g j = old (roomy g j)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 1
     costs iterations <= 0
   (** Puts hole s on the holes stack, unless the stack is full. *)
@@ -192,9 +192,9 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures forall (j : usize). roomy g j = old (roomy g j)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 0
     costs iterations <= 0
   (** vacate, for a segment with every slot free: the model stays. *)
@@ -204,9 +204,9 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 21
     costs iterations <= 0
   (** Segment w's number, which is below held, for a used id. *)
@@ -235,9 +235,9 @@ interface NodeStore = sig
     ensures forall (x : usize). x <> w ==> used g x = old (used g x)
     ensures forall (x : usize). used g x ==> (key g x = old (key g x) && value g x = old (value g x))
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 2
     costs iterations <= 0
   (** A live segment whose mask is full is empty. *)
@@ -268,9 +268,9 @@ interface NodeStore = sig
     ensures forall (h in 0 .. len g.vd.slot). h <> j ==> (len g.vd.slot.[h].slot = old (len g.vd.slot.[h].slot) && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = old (g.vd.slot.[h].slot.[o])))
     ensures blocks g.kalloc = Pia.Mem.Blocks.Blocks.give (old (blocks g.kalloc)) (old g.kd.slot.[j].i) && blocks g.valloc = Pia.Mem.Blocks.Blocks.give (old (blocks g.valloc)) (old g.vd.slot.[j].i)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 20
     costs iterations <= 0
   (** Segment j's free mask, from its two words. *)
@@ -334,9 +334,9 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures (match result with | Ok () -> roomy g j | Err _ -> true)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 58
     costs iterations <= 0
   (** grow's second half: puts a new segment at held, which the directories have room for, and fills it; or OutOfMemory with the model unchanged. *)
@@ -347,9 +347,9 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures (match result with | Ok s -> roomy g s | Err _ -> true)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 62
     costs iterations <= 0
   (** Adds a segment with every slot free and returns its number; or OutOfMemory with the model unchanged. *)
@@ -360,9 +360,9 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures (match result with | Ok s -> roomy g s | Err _ -> true)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 240
     costs iterations <= books_steps (len (old g.kd.slot))
   (** The open stack's top segment, if the stack has one. *)
@@ -384,9 +384,9 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures forall (j : usize). roomy g j = old (roomy g j)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 0
     costs iterations <= 0
   (** Takes the holes stack's top segment off it. *)
@@ -397,9 +397,9 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures forall (j : usize). roomy g j = old (roomy g j)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 0
     costs iterations <= 0
   (** Whether segment s, below held, is a hole. *)
@@ -447,9 +447,9 @@ interface NodeStore = sig
     requires blocks g.kalloc = Pia.Mem.Blocks.Blocks.give (blocks g0.kalloc) g0.kd.slot.[j].i
     requires blocks g.valloc = Pia.Mem.Blocks.Blocks.give (blocks g0.valloc) g0.vd.slot.[j].i
     requires blocks g.ialloc = blocks g0.ialloc
-    ensures forall (c : u32) (o : int). lent_k g0 c o ==> lent_k g c o
-    ensures forall (c : u32) (o : int). lent_v g0 c o ==> lent_v g c o
-    ensures forall (c : u32) (o : int). lent_i g0 c o ==> lent_i g c o
+    ensures forall (c : u64) (o : int). lent_k g0 c o ==> lent_k g c o
+    ensures forall (c : u64) (o : int). lent_v g0 c o ==> lent_v g c o
+    ensures forall (c : u64) (o : int). lent_i g0 c o ==> lent_i g c o
   (** Takes a segment into hole j, every slot free; or OutOfMemory with nothing changed. The books' half of refill. *)
   let install : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ia : type where Pia.Mem.Pool.Freeing ia u32 r) -> (r : region) -> (g : inout mutable nodes k v ka va ia r) -> (j : usize) -> result unit Pia.Mem.Alloc.oom
     requires ok g && j < g.held && len g.kd.slot.[j].slot = 0
@@ -463,9 +463,9 @@ interface NodeStore = sig
                         && (forall (h in 0 .. len g.kd.slot). len g.kd.slot.[h].slot = old (len g.kd.slot.[h].slot) && (forall (o in 0 .. len g.kd.slot.[h].slot). g.kd.slot.[h].slot.[o] = old (g.kd.slot.[h].slot.[o])))
                         && (forall (h in 0 .. len g.vd.slot). len g.vd.slot.[h].slot = old (len g.vd.slot.[h].slot) && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = old (g.vd.slot.[h].slot.[o]))))
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 57
     costs iterations <= 0
   (** A live segment with a nonzero mask has room. *)
@@ -481,9 +481,9 @@ interface NodeStore = sig
     ensures (match result with | Ok () -> g.held < len g.kd.slot | Err _ -> true)
     ensures forall (j : usize). roomy g j = old (roomy g j)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 175
     costs iterations <= books_steps (len (old g.kd.slot))
   (** Room for one more segment below len g.kd.slot: widens when held has reached it. *)
@@ -495,9 +495,9 @@ interface NodeStore = sig
     ensures (match result with | Ok () -> g.held < len g.kd.slot | Err _ -> true)
     ensures forall (j : usize). roomy g j = old (roomy g j)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 176
     costs iterations <= books_steps (len (old g.kd.slot))
   (** One more segment below held, a hole; or OutOfMemory when the ids would pass 2^32 or the directories cannot double. *)
@@ -507,9 +507,9 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 1
     costs iterations <= 0
 
@@ -554,9 +554,9 @@ interface NodeStore = sig
     ensures forall (h in 0 .. g.held). mask_at g.st.slot h = mask_at (old g.st.slot) h
     ensures (match result with | Ok () -> g.held < len g.kd.slot | Err _ -> true)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 174
     costs iterations <= books_steps (len (old g.kd.slot))
   (** Adding a hole past the last segment keeps the model: g is g0 with held one more, every old segment as it was, and the new one a hole. *)
@@ -581,9 +581,9 @@ interface NodeStore = sig
     ensures forall (h in 0 .. len g.vd.slot). len g.vd.slot.[h].slot = old (len g.vd.slot.[h].slot) && (forall (o in 0 .. len g.vd.slot.[h].slot). g.vd.slot.[h].slot.[o] = old (g.vd.slot.[h].slot.[o]))
     ensures g.st.slot = old g.st.slot && (forall (h in 0 .. len g.kd.slot). mask_at g.st.slot h = mask_at (old g.st.slot) h)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 0
     costs iterations <= 0
 
@@ -653,9 +653,9 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nopen) 3) 4
     costs iterations <= old g.nopen
   (** pick's second step: drops stale holes from the top of the hole stack. *)
@@ -665,9 +665,9 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nholes) 2) 2
     costs iterations <= old g.nholes
   (** A segment with room: the top of the open stack once segments without room are dropped, else a hole refilled, else a new segment. *)
@@ -679,9 +679,9 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures (match result with | Ok s -> roomy g s | Err _ -> true)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nholes) 2) 2)) 243
     costs iterations <= Pia.Math.Cost.sadd (old g.nholes) (books_steps (len (old g.kd.slot)))
 
@@ -692,9 +692,9 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures (match result with | Ok s -> roomy g s | Err _ -> true)
     ensures g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nholes) 2) 2)) 243))
     costs iterations <= Pia.Math.Cost.sadd (old g.nopen) (Pia.Math.Cost.sadd (old g.nholes) (books_steps (len (old g.kd.slot))))
 
@@ -736,11 +736,11 @@ interface NodeStore = sig
     ensures ok g && g.held = old g.held && g.bits = old g.bits && g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc) && open_slot g = old (open_slot g)
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     ensures (match result with
-             | Ok b -> len b.slot = n && lent_k g b.i b.owner && (forall (c : u32) (o : int). old (lent_k g c o) ==> c <> b.i)
+             | Ok b -> len b.slot = n && lent_k g b.i b.owner && (forall (c : u64) (o : int). old (lent_k g c o) ==> c <> b.i)
              | Err _ -> true)
     costs calls <= 24
     costs iterations <= 0
@@ -750,9 +750,9 @@ interface NodeStore = sig
     ensures ok g && g.held = old g.held && g.bits = old g.bits && g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc) && open_slot g = old (open_slot g)
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
-    ensures forall (c : u32) (o : int). (old (lent_k g c o) && c <> b.i) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). (old (lent_k g c o) && c <> b.i) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 9
     costs iterations <= 0
   (** Holds lent block b as the table's keys, so every step of the store keeps it live; the block held before, if any, is lent. *)
@@ -763,9 +763,9 @@ interface NodeStore = sig
     ensures old g.kh ==> lent_k g (old g.kx) (owner g.kalloc)
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
-    ensures forall (c : u32) (o : int). (old (lent_k g c o) && c <> b) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). (old (lent_k g c o) && c <> b) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 0
     costs iterations <= 0
   (** Stops holding the table's keys block, which is lent again, for give_keys. *)
@@ -776,9 +776,9 @@ interface NodeStore = sig
     ensures lent_k g (old g.kx) (owner g.kalloc)
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 0
     costs iterations <= 0
   (** Lends a block of n values out of the store's allocator; the store, its entries, its held blocks, its ready slot and every lent block stay. *)
@@ -787,11 +787,11 @@ interface NodeStore = sig
     ensures ok g && g.held = old g.held && g.bits = old g.bits && g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc) && open_slot g = old (open_slot g)
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     ensures (match result with
-             | Ok b -> len b.slot = n && lent_v g b.i b.owner && (forall (c : u32) (o : int). old (lent_v g c o) ==> c <> b.i)
+             | Ok b -> len b.slot = n && lent_v g b.i b.owner && (forall (c : u64) (o : int). old (lent_v g c o) ==> c <> b.i)
              | Err _ -> true)
     costs calls <= 24
     costs iterations <= 0
@@ -801,9 +801,9 @@ interface NodeStore = sig
     ensures ok g && g.held = old g.held && g.bits = old g.bits && g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc) && open_slot g = old (open_slot g)
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). (old (lent_v g c o) && c <> b.i) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). (old (lent_v g c o) && c <> b.i) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 9
     costs iterations <= 0
   (** Holds lent block b as the table's values, so every step of the store keeps it live; the block held before, if any, is lent. *)
@@ -814,9 +814,9 @@ interface NodeStore = sig
     ensures old g.vh ==> lent_v g (old g.vx) (owner g.valloc)
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). (old (lent_v g c o) && c <> b) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). (old (lent_v g c o) && c <> b) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 0
     costs iterations <= 0
   (** Stops holding the table's values block, which is lent again, for give_values. *)
@@ -827,9 +827,9 @@ interface NodeStore = sig
     ensures lent_v g (old g.vx) (owner g.valloc)
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 0
     costs iterations <= 0
   (** Lends a block of n ids out of the store's allocator; the store, its entries, its held blocks, its ready slot and every lent block stay. *)
@@ -838,11 +838,11 @@ interface NodeStore = sig
     ensures ok g && g.held = old g.held && g.bits = old g.bits && g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc) && open_slot g = old (open_slot g)
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     ensures (match result with
-             | Ok b -> len b.slot = n && lent_i g b.i b.owner && (forall (c : u32) (o : int). old (lent_i g c o) ==> c <> b.i)
+             | Ok b -> len b.slot = n && lent_i g b.i b.owner && (forall (c : u64) (o : int). old (lent_i g c o) ==> c <> b.i)
              | Err _ -> true)
     costs calls <= 24
     costs iterations <= 0
@@ -852,9 +852,9 @@ interface NodeStore = sig
     ensures ok g && g.held = old g.held && g.bits = old g.bits && g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc) && open_slot g = old (open_slot g)
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). (old (lent_i g c o) && c <> b.i) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). (old (lent_i g c o) && c <> b.i) ==> lent_i g c o
     costs calls <= 9
     costs iterations <= 0
   (** Holds lent block b as the table's ids, so every step of the store keeps it live; the block held before, if any, is lent. *)
@@ -865,9 +865,9 @@ interface NodeStore = sig
     ensures old g.ih ==> lent_i g (old g.ix) (owner g.ialloc)
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). (old (lent_i g c o) && c <> b) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). (old (lent_i g c o) && c <> b) ==> lent_i g c o
     costs calls <= 0
     costs iterations <= 0
   (** Stops holding the table's ids block, which is lent again, for give_ids. *)
@@ -878,9 +878,9 @@ interface NodeStore = sig
     ensures lent_i g (old g.ix) (owner g.ialloc)
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 0
     costs iterations <= 0
   (** Puts segment s, which has room, on top of the open stack, so a slot is ready: over the top entry when the stack is full. The model, every segment's room and the held blocks stay. *)
@@ -889,9 +889,9 @@ interface NodeStore = sig
     ensures ok g && g.held = old g.held && g.bits = old g.bits && open_slot g && g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 0
     costs iterations <= 0
   (** Makes a slot ready for place: the open stack's top segment with room once the full ones are dropped, else a hole refilled, else a new segment; OutOfMemory leaves the model as it was. *)
@@ -901,9 +901,9 @@ interface NodeStore = sig
     ensures forall (w : usize). used g w = old (used g w)
     ensures forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     ensures (match result with | Ok () -> open_slot g | Err _ -> true)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nopen) 3) 4)) (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (Pia.Math.Cost.scan (old g.nholes) 2) 2)) 243)))) 1
     costs iterations <= Pia.Math.Cost.sadd (old g.nopen) (Pia.Math.Cost.sadd (old g.nholes) (books_steps (len (old g.kd.slot))))
   (** The open stack's top segment, which has room. *)
@@ -920,9 +920,9 @@ interface NodeStore = sig
     ensures used g result && key g result = x && value g result = y
     ensures forall (z : usize). old (used g z) ==> (used g z && key g z = old (key g z) && value g z = old (value g z) && z <> result)
     ensures forall (z : usize). used g z ==> (old (used g z) || z = result)
-    ensures forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    ensures forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    ensures forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    ensures forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    ensures forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    ensures forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     costs calls <= 4
     costs iterations <= 0
   (** Lends a fresh table of s keys and s ids out of the store's allocators; OutOfMemory lends nothing. The store's entries stay. *)
@@ -1629,11 +1629,11 @@ let skip_full (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
     invariant forall (w : usize). used g w = old (used g w)
     invariant forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
     invariant g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-    invariant forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o
-    invariant forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o
-    invariant forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o
+    invariant forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o
+    invariant forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o
+    invariant forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o
     decreases g.nopen
-  do (Pia.Math.Cost.scan_step (old g.nopen - g.nopen) 3; pop_open g; assert (g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc) && (forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o) && (forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o) && (forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o))) done;
+  do (Pia.Math.Cost.scan_step (old g.nopen - g.nopen) 3; pop_open g; assert (g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc) && (forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o) && (forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o) && (forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o))) done;
   Pia.Math.Cost.scan_mono (old g.nopen - g.nopen) (old g.nopen) 3
 
 (* pick's second step: drops stale holes. *)
@@ -1644,7 +1644,7 @@ let skip_stale (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k 
        invariant forall (w : usize). used g w = old (used g w)
        invariant forall (w : usize). used g w ==> (key g w = old (key g w) && value g w = old (value g w))
        invariant g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc)
-       invariant (forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o) && (forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o) && (forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o)
+       invariant (forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o) && (forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o) && (forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o)
        decreases g.nholes
      do (Pia.Math.Cost.scan_step (old g.nholes - g.nholes) 2; let _ = pop_hole g in assert (g.kh = old g.kh && g.ih = old g.ih && g.vh = old g.vh && g.kx = old g.kx && g.ix = old g.ix && g.vx = old g.vx && owner g.kalloc = old (owner g.kalloc) && owner g.valloc = old (owner g.valloc) && owner g.ialloc = old (owner g.ialloc))) done;
   Pia.Math.Cost.scan_mono (old g.nholes - g.nholes) (old g.nholes) 2
@@ -1654,16 +1654,16 @@ let skip_stale (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k 
 (* pick's last step: a hole refilled, else a new segment. *)
 let pick_spare (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) : result usize Pia.Mem.Alloc.oom
 = skip_stale g;
-     assert (forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o); assert (forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o); assert (forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o);
+     assert (forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o); assert (forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o); assert (forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o);
      if g.nholes > 0 then
        (let s = pop_hole g in
-        assert (forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o); assert (forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o); assert (forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o);
+        assert (forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o); assert (forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o); assert (forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o);
         if s < g.held && is_hole g s then
           (match refill g s with
-           | Err e -> (push_hole g s; assert (forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o); assert (forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o); assert (forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o); Err e)
-           | Ok () -> (push_open g s; assert (forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o); assert (forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o); assert (forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o); Ok s))
-        else (let r = grow g in assert (forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o); assert (forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o); assert (forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o); r))
-     else (let r = grow g in assert (forall (c : u32) (o : int). old (lent_k g c o) ==> lent_k g c o); assert (forall (c : u32) (o : int). old (lent_v g c o) ==> lent_v g c o); assert (forall (c : u32) (o : int). old (lent_i g c o) ==> lent_i g c o); r)
+           | Err e -> (push_hole g s; assert (forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o); assert (forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o); assert (forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o); Err e)
+           | Ok () -> (push_open g s; assert (forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o); assert (forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o); assert (forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o); Ok s))
+        else (let r = grow g in assert (forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o); assert (forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o); assert (forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o); r))
+     else (let r = grow g in assert (forall (c : u64) (o : int). old (lent_k g c o) ==> lent_k g c o); assert (forall (c : u64) (o : int). old (lent_v g c o) ==> lent_v g c o); assert (forall (c : u64) (o : int). old (lent_i g c o) ==> lent_i g c o); r)
 
 let pick (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ia : type where Pia.Mem.Pool.Freeing ia u32 r) (r : region) (g : inout mutable nodes k v ka va ia r) : result usize Pia.Mem.Alloc.oom
 = skip_full g;
