@@ -5,175 +5,23 @@ module Pia.Check.Solver : Solver
 
 import Pia.Check.CoreFile.Reader { logic }
 import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
-import Pia.Check.Literals.Literals { less, is_less }
+import Pia.Check.Numbers.Numbers { pair }
+import Pia.Check.World.World { holds, is, size, fits, spells, literal, exact, fair, steady, twins, rows_mean, rows_agree, world, assumed, refuted, fair_at, steady_at }
+import Pia.Check.State.State { apt, told, root, truth, learn, join, copy, blank }
+import Pia.Check.Bounds.Bounds as B
+import Pia.Check.Linear.Linear as L
 
 interface Solver = sig
-  (** What the terms of a function may stand for: any values at all, of which
-      `yes` tells which are true and `num` which number each is. *)
-  let theory World
-  (** The term t is true; a and b stand for the same; the number t is. *)
-  let spec holds : (t : u32) -> bool
-  let spec is : (a : u32) -> (b : u32) -> bool
-  let spec size : (t : u32) -> int
-  (** Row t of the terms that start at tb stands for what its operator makes
-      of its arguments. *)
-  let spec fair : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> bool
-  (** Arguments up to n of rows p and q stand for the same. *)
-  let spec twins : (l : logic) -> (tb : u32) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
-  (** The same operator gives the same of the same, as a value of the same
-      sort; a bool is true or false; and numbers are in the order of their
-      digits. *)
-  let spec steady : (class : [u8]) -> (l : logic) -> (tb : u32) -> (p : u32) -> (q : u32) -> bool
-  (** A world: each of the nt rows is fair, and each two are steady. What the
-      solver's operators mean is one, as tests/lean/Solver.lean proves. *)
-  let spec world : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> bool
-  (** The fact x - 1 of those that start at xb, and each before it, hold. *)
-  let spec assumed : (l : logic) -> (xb : u32) -> (x : u32) -> bool
-  (** No world has the facts up to x and the term `ask` all true. *)
-  let spec refuted : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (nt : usize) -> (x : u32) -> (ask : u32) -> bool
   (** Whether the goal is refuted, tried with as many cases within cases as
-      `deep`, `tries` cases in all, and room for the state of each in `reps` and `says`. *)
+      `deep`, `tries` cases in all, and room for the state of each in `reps`
+      and `says`. *)
   let refute : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (nt : usize) -> (x : u32) -> (ask : u32) -> (deep : u32) ->
-      (tries : u32) -> (reps : inout mutable [u32]) -> (says : inout mutable [u8]) -> (lit : inout mutable [u32]) -> (need : inout mutable [u8]) -> bool
+      (tries : u32) -> (reps : inout mutable [u32]) -> (says : inout mutable [u8]) -> (lit : inout mutable [u32]) -> (need : inout mutable [u8]) ->
+      (lo : inout mutable [pair]) -> (hi : inout mutable [pair]) -> bool
     ensures len reps = old (len reps) && len says = old (len says) && len lit = old (len lit) && len need = old (len need)
+    ensures len lo = old (len lo) && len hi = old (len hi)
     ensures result ==> refuted class l tb xb nt x ask
 end
-
-let theory World @allow(trivial_model) = sig
-  let sort u
-  let spec at : (t : u32) -> u
-  let spec yes : (v : u) -> bool
-  let spec num : (v : u) -> int
-end
-
-let model nothing : World = struct
-  let sort u = u8
-  let spec at (t : u32) : u8 = 0
-  let spec yes (v : u8) : bool = true
-  let spec num (v : u8) : int = 0
-end
-
-let spec holds (t : u32) : bool = World.yes (World.at t)
-let spec is (a : u32) (b : u32) : bool = World.at a = World.at b
-let spec size (t : u32) : int = World.num (World.at t)
-
-let spec fair (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool @opaque
-= let r : usize = tb + t in
-  let k = means class l.top r in
-  let a = arg_of l r 0 in
-  let b = arg_of l r 1 in
-  (k = 21 ==> holds t) && (k = 56 ==> holds t = false) &&
-  (k = 19 && takes l r 1 ==> holds t = (holds a = false)) &&
-  (takes l r 2 ==>
-    (k = 18 ==> holds t = (holds a && holds b)) &&
-    (k = 55 ==> holds t = (holds a || holds b)) &&
-    (k = 20 ==> holds t = (holds a = false || holds b)) &&
-    (k = 27 ==> holds t = is a b) &&
-    (k = 30 ==> holds t = (size a <= size b)) && (k = 33 ==> holds t = (size a < size b)) &&
-    (k = 34 ==> holds t = (size a > size b)) && (k = 35 ==> holds t = (size a >= size b))) &&
-  (k = 36 && takes l r 3 ==> (if holds a then is t b else is t (arg_of l r 2)))
-
-let rec spec twins (l : logic) (tb : u32) (p : u32) (q : u32) (n : u32) : bool @opaque
-  decreases n
-= n = 0 || (is (arg_of l (tb + p) (n - 1)) (arg_of l (tb + q) (n - 1)) && twins l tb p q (n - 1))
-
-let spec steady (class : [u8]) (l : logic) (tb : u32) (p : u32) (q : u32) : bool @opaque
-= let k = means class l.top (tb + p) in
-  (k <> 0 && k <> 45 && get l.top (tb + p) = get l.top (tb + q) && get l.sort (tb + p) = get l.sort (tb + q) ==>
-     (forall (n : u32). takes l (tb + p) n && takes l (tb + q) n && twins l tb p q n ==> is p q)) &&
-  (means class l.sort (tb + p) = 57 && means class l.sort (tb + q) = 57 && holds p = holds q ==> is p q) &&
-  (k = 29 && means class l.top (tb + q) = 29 && less l (get l.top (tb + p)) (get l.top (tb + q)) ==> size p < size q)
-
-let spec world (class : [u8]) (l : logic) (tb : u32) (nt : usize) : bool @opaque
-= (forall (t in 0 .. nt). t <= 0xffff_ffff ==> fair class l tb t) &&
-  (forall (p in 0 .. nt) (q in 0 .. nt). p <= 0xffff_ffff && q <= 0xffff_ffff ==> steady class l tb p q)
-
-let rec spec assumed (l : logic) (xb : u32) (x : u32) : bool @opaque
-  decreases x
-= x = 0 ||
-  (holds (get l.term (xb + x - 1)) && (get l.before (xb + x - 1) < x ==> assumed l xb (get l.before (xb + x - 1))))
-
-let spec refuted (class : [u8]) (l : logic) (tb : u32) (xb : u32) (nt : usize) (x : u32) (ask : u32) : bool
-= (world class l tb nt && assumed l xb x && holds ask) = false
-
-(* The state: row t stands for what row rep.[t] does, and is true where
-   say.[t] is 1 and false where it is 2. *)
-let spec apt (rep : [u32]) (say : [u8]) : bool @opaque
-= (forall (t in 0 .. len rep). t <= 0xffff_ffff ==> is t rep.[t]) &&
-  (forall (t in 0 .. len say). t <= 0xffff_ffff ==> (say.[t] = 1 ==> holds t) && (say.[t] = 2 ==> holds t = false))
-
-let spec told (t : u32) (v : u8) : bool = (v = 1 ==> holds t) && (v = 2 ==> holds t = false)
-
-let lemma rep_at (h : bool) (rep : [u32]) (say : [u8]) (t : u32) : unit
-  requires (h ==> apt rep say) && t < len rep
-  ensures h ==> is t rep.[t]
-with apt
-= ()
-
-let lemma say_at (h : bool) (rep : [u32]) (say : [u8]) (t : u32) : unit
-  requires (h ==> apt rep say) && t < len say
-  ensures h ==> told t say.[t]
-with apt
-= ()
-
-let lemma fair_at (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (t : u32) : unit
-  requires (h ==> world class l tb nt) && t < nt
-  ensures h ==> fair class l tb t
-with world
-= ()
-
-let lemma steady_at (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (p : u32) (q : u32) : unit
-  requires (h ==> world class l tb nt) && p < nt && q < nt
-  ensures h ==> steady class l tb p q
-with world
-= ()
-
-(* What stands for the row t, and whether t is true: 1, false: 2, or not
-   known: 0. *)
-let root (spec h : bool) (rep : [u32]) (say : [u8]) (t : u32) : u32
-  requires h ==> apt rep say
-  ensures h ==> is t result
-= let i : usize = t in
-  if i < len rep then (rep_at h rep say t; rep.[i]) else t
-
-let truth (spec h : bool) (rep : [u32]) (say : [u8]) (t : u32) : u8
-  requires h ==> apt rep say
-  ensures h ==> told t result
-= let r = root h rep say t in
-  let i : usize = r in
-  if i < len say then (say_at h rep say r; say.[i]) else 0
-
-(* Says that t is true or false, as v is 1 or 2: whether that cannot be. *)
-let learn (spec h : bool) (rep : [u32]) (say : inout mutable [u8]) (t : u32) (v : u8) : bool
-  requires (h ==> apt rep say) && (h ==> told t v)
-  ensures len say = old (len say) && (h ==> apt rep say && result = false)
-with apt
-= let r = root h rep say t in
-  let i : usize = r in
-  if i >= len say || (v <> 1 && v <> 2) then false
-  else (
-    let was = say.[i] in
-    if was = 0 then (say.[i] <- v; false) else ((was = 1 || was = 2) && was <> v))
-
-(* Makes what stands for a stand for all that b's does: whether that cannot
-   be, as one is true and the other false. *)
-let join (spec h : bool) (rep : inout mutable [u32]) (say : inout mutable [u8]) (a : u32) (b : u32) : bool
-  requires (h ==> apt rep say) && (h ==> is a b)
-  ensures len rep = old (len rep) && len say = old (len say) && (h ==> apt rep say && result = false)
-with apt
-= let p = root h rep say a in
-  let q = root h rep say b in
-  if p = q then false
-  else (
-    let v = truth h rep say a in
-    let w = truth h rep say b in
-    for i in 0 .. len rep
-      invariant len rep = old (len rep) && (h ==> apt rep say)
-    do if rep.[i] = q then rep.[i] <- p else () done;
-    let bad = v = 1 && w = 2 || v = 2 && w = 1 in
-    if bad then true
-    else if w = 0 then false
-    else learn h rep say p w)
 
 (* Argument j of p and that of q have one row to stand for them. *)
 let same_arg (spec h : bool) (l : logic) (tb : u32) (rep : [u32]) (say : [u8]) (p : u32) (q : u32) (j : int{0..63}) : bool
@@ -228,20 +76,6 @@ let alike (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (re
         by_parts h class l tb nt p q n ok;
         ok)))
 
-(* One row for a and one for b, numbers both, stand for them, and a's is the
-   less. *)
-let below (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (p : u32) (q : u32) (a : u32) (b : u32) : bool
-  requires (h ==> apt rep say) && (h ==> world class l tb nt)
-  ensures h && result ==> size a < size b
-with steady
-= let i : usize = tb in
-  let x : usize = p in
-  let y : usize = q in
-  if x >= nt || y >= nt || root h rep say p <> root h rep say a || root h rep say q <> root h rep say b then false
-  else (
-    steady_at h class l tb nt p q;
-    meaning class l.top (i + x) = 29 && meaning class l.top (i + y) = 29 && is_less l (row l.top (i + x)) (row l.top (i + y)))
-
 (* Two rows of the type bool that are both true, or both false, are the
    same; with one true and one false they are not. *)
 let paired (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (a : u32) (b : u32) : u8
@@ -259,9 +93,8 @@ with steady
     if v <> w then 2
     else if meaning class l.sort (i + x) = 57 && meaning class l.sort (i + y) = 57 then 1 else 0)
 
-(* Whether t is true by what is known of its arguments; p and q are numbers
-   that may stand for the two. *)
-let up (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (t : u32) (p : u32) (q : u32) : u8
+(* Whether t is true by what is known of its arguments. *)
+let up (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (t : u32) : u8
   requires (h ==> apt rep say) && (h ==> world class l tb nt)
   ensures h ==> told t result
 with fair
@@ -287,14 +120,7 @@ with fair
         else (
           let one = root h rep say a = root h rep say b in
           if k = 27 then (
-            if one then 1
-            else if below h class l tb nt rep say p q a b || below h class l tb nt rep say q p b a then 2
-            else paired h class l tb nt rep say a b)
-          else if k = 30 || k = 35 || k = 33 || k = 34 then (
-            if one then (if k = 30 || k = 35 then 1 else 2)
-            else if below h class l tb nt rep say p q a b then (if k = 30 || k = 33 then 1 else 2)
-            else if below h class l tb nt rep say q p b a then (if k = 34 || k = 35 then 1 else 2)
-            else 0)
+            if one then 1 else paired h class l tb nt rep say a b)
           else 0))))
 
 (* Two rows of the type bool: they are the same when both are true or both
@@ -341,7 +167,8 @@ with fair
 
 (* The row that t, or its first argument, is the same as by what is known: 0
    for none, 1 when the two of an equation are, and 2 or 3 when t is what a
-   condition chooses, the first or the second. *)
+   condition chooses, the first, or either when they are the same, or the
+   second. *)
 let choice (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (t : u32) : u8
   requires (h ==> apt rep say) && (h ==> world class l tb nt)
   ensures h ==> (result = 1 ==> is (arg_of l (tb + t) 0) (arg_of l (tb + t) 1)) &&
@@ -357,17 +184,9 @@ with fair
     if k = 27 then (if is_takes l r 2 && truth h rep say t = 1 then 1 else 0)
     else if k = 36 && is_takes l r 3 then (
       let v = truth h rep say (nth_arg l r 0) in
-      if v = 1 then 2 else if v = 2 then 3 else 0)
+      if v = 1 then 2 else if v = 2 then 3
+      else if root h rep say (nth_arg l r 1) = root h rep say (nth_arg l r 2) then 2 else 0)
     else 0)
-
-(* Two numbers that differ cannot have one row to stand for them. *)
-let clash (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (p : u32) (q : u32) : bool
-  requires (h ==> apt rep say) && (h ==> world class l tb nt)
-  ensures h ==> result = false
-= let one = root h rep say p = root h rep say q in
-  let lower = below h class l tb nt rep say p q p q in
-  let upper = below h class l tb nt rep say q p q p in
-  one && (lower || upper)
 
 (* Marks in `need` the terms that a marked one is made of. *)
 let reach (class : [u8]) (l : logic) (tb : u32) (need : inout mutable [u8]) : unit
@@ -390,34 +209,6 @@ let reach (class : [u8]) (l : logic) (tb : u32) (need : inout mutable [u8]) : un
         if u < len need then need.[u] <- 1 else ()
       done
   done
-
-(* The rows that numbers stand in, in the first half of `lit`: 1 more than
-   the number's row. True when two that differ stand for the same. *)
-let numbers (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (rep : [u32]) (say : [u8]) (need : [u8]) (lit : inout mutable [u32]) : bool
-  requires (h ==> apt rep say) && (h ==> world class l tb (len rep)) && len need = len rep && len rep <= 0xffff_ffff
-  ensures len lit = old (len lit) && (h ==> result = false)
-= for i in 0 .. len lit
-    invariant len lit = old (len lit)
-  do lit.[i] <- 0 done;
-  let bad : mutable bool = false in
-  let base : usize = tb in
-  for t in 0 .. len rep
-    invariant len lit = old (len lit) && (h ==> bad = false)
-  do
-    if need.[t] = 0 || bad || meaning class l.top (base + t) <> 29 then ()
-    else (
-      let r : usize = rep.[t] in
-      if r >= len lit then ()
-      else (
-        let was = lit.[r] in
-        (if was = 0 then () else bad <- clash h class l tb (len rep) rep say (was - 1) t);
-        if t < 0xffff_ffff then lit.[r] <- t + 1 else ()))
-  done;
-  bad
-
-let number_of (lit : [u32]) (r : u32) : u32
-= let i : usize = r in
-  if i < len lit && lit.[i] <> 0 then lit.[i] - 1 else 0xffff_ffff
 
 (* What a term says of its arguments. `more` is set where that is news. *)
 let down (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (rep : inout mutable [u32]) (say : inout mutable [u8]) (t : u32) (more : inout mutable bool) : bool
@@ -445,16 +236,29 @@ let down (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (rep : inout muta
       else (more <- true; learn h rep say v y)))
 
 (* What is known of a term by its arguments. *)
-let lift (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (rep : [u32]) (say : inout mutable [u8]) (lit : [u32]) (t : u32) (more : inout mutable bool) : bool
-  requires (h ==> apt rep say) && (h ==> world class l tb (len rep)) && len say = len rep
+let lift (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (rep : [u32]) (say : inout mutable [u8]) (lo : [pair]) (hi : [pair]) (t : u32) (more : inout mutable bool) : bool
+  requires (h ==> apt rep say) && (h ==> world class l tb (len rep)) && (h ==> B.kept lo hi) && len say = len rep
   ensures len say = old (len say) && (h ==> apt rep say && result = false)
-= let base : usize = tb in
-  let r = base + t in
-  let p = number_of lit (root h rep say (nth_arg l r 0)) in
-  let q = number_of lit (root h rep say (nth_arg l r 1)) in
-  let v = up h class l tb (len rep) rep say t p q in
+= let u = up h class l tb (len rep) rep say t in
+  let v = if u = 0 then B.decide h class l tb (len rep) rep say lo hi t else u in
   if v = 0 || v = truth h rep say t then false
   else (more <- true; learn h rep say t v)
+
+(* Finds an earlier term that is the same number as t, and makes them one. *)
+let meet (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (rep : inout mutable [u32]) (say : inout mutable [u8]) (lo : [pair]) (hi : [pair])
+      (seen : inout mutable [u32]) (t : u32) (more : inout mutable bool) : bool
+  requires (h ==> apt rep say) && (h ==> world class l tb (len rep)) && (h ==> B.kept lo hi) && len say = len rep
+  ensures len rep = old (len rep) && len say = old (len say) && len seen = old (len seen) && (h ==> apt rep say && result = false)
+= let at = B.point h rep say lo hi t in
+  if at = 0 || len seen = 0 || t = 0xffff_ffff then false
+  else (
+    let i = at % len seen in
+    let was = seen.[i] in
+    if was = 0 then (seen.[i] <- t + 1; false)
+    else if root h rep say (was - 1) <> root h rep say t && B.is_one h class l tb (len rep) rep say lo hi (was - 1) t then (
+      more <- true;
+      join h rep say (was - 1) t)
+    else false)
 
 (* Where the row that stands for t's operator and arguments is looked for. *)
 let place (l : logic) (r : usize) (rep : [u32]) (n : usize) : usize
@@ -498,38 +302,62 @@ let twin (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (rep : inout muta
     done;
     bad)
 
+(* What follows from the operator of t, for its arguments and for it. *)
+let visit (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (rep : inout mutable [u32]) (say : inout mutable [u8]) (lit : inout mutable [u32])
+      (lo : inout mutable [pair]) (hi : inout mutable [pair]) (t : u32) (more : inout mutable bool) : bool
+  requires (h ==> apt rep say) && (h ==> world class l tb (len rep)) && (h ==> B.kept lo hi) && len say = len rep && len lit = 2 * len rep
+  ensures len rep = old (len rep) && len say = old (len say) && len lit = old (len lit) && len lo = old (len lo) && len hi = old (len hi)
+  ensures h ==> apt rep say && B.kept lo hi && result = false
+= let n = len rep in
+  if B.follow h class l tb n rep say lo hi t more then true
+  else if lift h class l tb rep say lo hi t more then true
+  else if meet h class l tb rep say lo hi lit.[0 .. n] t more then true
+  else twin h class l tb rep say lit.[n .. 2 * n] t more
+
+let forget (lit : inout mutable [u32]) : unit
+  ensures len lit = old (len lit)
+= for i in 0 .. len lit
+    invariant len lit = old (len lit)
+  do lit.[i] <- 0 done
+
 (* Follows what is known until nothing more does, or `turns` run out: whether
    it cannot all be. *)
-let follow (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (rep : inout mutable [u32]) (say : inout mutable [u8]) (lit : inout mutable [u32]) (need : [u8]) (turns : u32) : bool
+let follow (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (rep : inout mutable [u32]) (say : inout mutable [u8]) (lit : inout mutable [u32]) (need : [u8])
+      (lo : inout mutable [pair]) (hi : inout mutable [pair]) (turns : u32) : bool
   requires (h ==> apt rep say) && (h ==> world class l tb (len rep)) && len say = len rep && len need = len rep
   requires len rep <= 0xffff_ffff && len lit = 2 * len rep
-  ensures len rep = old (len rep) && len say = old (len say) && len lit = old (len lit) && (h ==> apt rep say && result = false)
+  ensures len rep = old (len rep) && len say = old (len say) && len lit = old (len lit) && len lo = old (len lo) && len hi = old (len hi)
+  ensures h ==> apt rep say && B.kept lo hi && result = false
 = let n = len rep in
   let bad : mutable bool = false in
   let more : mutable bool = true in
   let left : mutable u32 = turns in
+  B.blank h lo hi;
   while more && left > 0 && bad = false
-    invariant len rep = n && len say = n && len lit = 2 * n && (h ==> apt rep say && bad = false)
+    invariant len rep = n && len say = n && len lit = 2 * n && len lo = old (len lo) && len hi = old (len hi)
+    invariant h ==> apt rep say && B.kept lo hi && bad = false
     decreases left
   do
     left <- left - 1;
     more <- false;
-    bad <- numbers h class l tb rep say need lit;
+    forget lit;
     for t in 0 .. n
-      invariant len rep = n && len say = n && len lit = 2 * n && (h ==> apt rep say && bad = false)
+      invariant len rep = n && len say = n && len lit = 2 * n && len lo = old (len lo) && len hi = old (len hi)
+      invariant h ==> apt rep say && B.kept lo hi && bad = false
     do
-      if bad || need.[t] = 0 then ()
-      else (
-        bad <- lift h class l tb rep say lit t more;
-        if bad then () else bad <- twin h class l tb rep say lit.[n .. 2 * n] t more)
+      if bad || need.[t] = 0 then () else bad <- visit h class l tb rep say lit lo hi t more
     done;
     let i : mutable usize = n in
     while i > 0 && bad = false
-      invariant i <= n && len rep = n && len say = n && len lit = 2 * n && (h ==> apt rep say && bad = false)
+      invariant i <= n && len rep = n && len say = n && len lit = 2 * n && len lo = old (len lo) && len hi = old (len hi)
+      invariant h ==> apt rep say && B.kept lo hi && bad = false
       decreases i
     do
       i <- i - 1;
-      if need.[i] = 0 then () else bad <- down h class l tb rep say i more
+      if need.[i] = 0 then ()
+      else (
+        bad <- down h class l tb rep say i more;
+        if bad then () else bad <- B.follow h class l tb n rep say lo hi i more)
     done
   done;
   bad
@@ -566,54 +394,31 @@ let open_term (class : [u8]) (l : logic) (tb : u32) (rep : [u32]) (say : [u8]) (
   done;
   if first <> none then first else second
 
-let copy (spec h : bool) (rep : [u32]) (say : [u8]) (rep' : inout mutable [u32]) (say' : inout mutable [u8]) : unit
-  requires (h ==> apt rep say) && len rep' = len rep && len say' = len say
-  ensures len rep' = old (len rep') && len say' = old (len say') && (h ==> apt rep' say')
-with apt
-= for i in 0 .. len rep
-    invariant len rep' = old (len rep') && (forall (j in 0 .. i). rep'.[j] = rep.[j])
-  do rep'.[i] <- rep.[i] done;
-  for i in 0 .. len say
-    invariant len say' = old (len say') && (forall (j in 0 .. i). say'.[j] = say.[j])
-  do say'.[i] <- say.[i] done
-
 (* Whether what is known cannot all be, tried by cases: the state of each is
    the first in `reps` and `says`. *)
 let rec split (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (rep : inout mutable [u32]) (say : inout mutable [u8])
-      (reps : inout mutable [u32]) (says : inout mutable [u8]) (lit : inout mutable [u32]) (need : [u8]) (deep : u32) (tries : inout mutable u32) : bool
+      (reps : inout mutable [u32]) (says : inout mutable [u8]) (lit : inout mutable [u32]) (need : [u8])
+      (lo : inout mutable [pair]) (hi : inout mutable [pair]) (deep : u32) (tries : inout mutable u32) : bool
   requires (h ==> apt rep say) && (h ==> world class l tb (len rep)) && len say = len rep && len need = len rep
   requires len rep <= 0xffff_ffff && len lit = 2 * len rep
   ensures len rep = old (len rep) && len say = old (len say) && len reps = old (len reps) && len says = old (len says) && len lit = old (len lit)
-  ensures h ==> result = false
+  ensures len lo = old (len lo) && len hi = old (len hi) && (h ==> result = false)
   decreases deep
 = let n = len rep in
-  if follow h class l tb rep say lit need 64 then true
+  if follow h class l tb rep say lit need lo hi 64 then true
+  else if L.refute h class l tb n rep say lo hi need false then true
   else if deep = 0 || tries = 0 || len reps < n || len says < n then false
   else (
     tries <- tries - 1;
     let u = open_term class l tb rep say need in
-    if u >= n then false
+    if u >= n then L.refute h class l tb n rep say lo hi need true
     else (
       copy h rep say reps.[0 .. n] says.[0 .. n];
       let _ = learn (h && holds u) reps.[0 .. n] says.[0 .. n] u 1 in
-      if split (h && holds u) class l tb reps.[0 .. n] says.[0 .. n] reps.[n ..] says.[n ..] lit need (deep - 1) tries = false then false
+      if split (h && holds u) class l tb reps.[0 .. n] says.[0 .. n] reps.[n ..] says.[n ..] lit need lo hi (deep - 1) tries = false then false
       else (
         let _ = learn h rep say u 2 in
-        split h class l tb rep say reps says lit need (deep - 1) tries)))
-
-let blank (spec h : bool) (rep : inout mutable [u32]) (say : inout mutable [u8]) (need : inout mutable [u8]) : unit
-  requires len rep <= 0xffff_ffff
-  ensures len rep = old (len rep) && len say = old (len say) && len need = old (len need) && (h ==> apt rep say)
-with apt
-= for i in 0 .. len rep
-    invariant len rep = old (len rep) && (forall (j in 0 .. i). rep.[j] = j)
-  do rep.[i] <- i done;
-  for i in 0 .. len say
-    invariant len say = old (len say) && (forall (j in 0 .. i). say.[j] = 0)
-  do say.[i] <- 0 done;
-  for i in 0 .. len need
-    invariant len need = old (len need)
-  do need.[i] <- 0 done
+        split h class l tb rep say reps says lit need lo hi (deep - 1) tries)))
 
 let lemma said (h : bool) (l : logic) (xb : u32) (x : u32) : unit
   requires (h ==> assumed l xb x) && x > 0
@@ -645,23 +450,30 @@ let rec recall (spec h : bool) (l : logic) (xb : u32) (x : u32) (rep : [u32]) (s
       let b = row l.before r in
       if b < x then recall h l xb b rep say need else false))
 
+let unmark (need : inout mutable [u8]) : unit
+  ensures len need = old (len need)
+= for i in 0 .. len need
+    invariant len need = old (len need)
+  do need.[i] <- 0 done
+
 let work (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (xb : u32) (x : u32) (ask : u32) (deep : u32) (tries : u32)
       (rep : inout mutable [u32]) (say : inout mutable [u8]) (reps : inout mutable [u32]) (says : inout mutable [u8])
-      (lit : inout mutable [u32]) (need : inout mutable [u8]) : bool
+      (lit : inout mutable [u32]) (need : inout mutable [u8]) (lo : inout mutable [pair]) (hi : inout mutable [pair]) : bool
   requires (h ==> world class l tb (len rep)) && (h ==> assumed l xb x) && (h ==> holds ask)
   requires len rep <= 0xffff_ffff && len say = len rep && len need = len rep && len lit = 2 * len rep
   ensures len rep = old (len rep) && len say = old (len say) && len reps = old (len reps) && len says = old (len says)
-  ensures len lit = old (len lit) && len need = old (len need) && (h ==> result = false)
-= blank h rep say need;
+  ensures len lit = old (len lit) && len need = old (len need) && len lo = old (len lo) && len hi = old (len hi) && (h ==> result = false)
+= blank h rep say;
+  unmark need;
   if state h rep say need ask || recall h l xb x rep say need then true
   else (
     reach class l tb need;
     let left : mutable u32 = tries in
-    split h class l tb rep say reps says lit need deep left)
+    split h class l tb rep say reps says lit need lo hi deep left)
 
 let refute (class : [u8]) (l : logic) (tb : u32) (xb : u32) (nt : usize) (x : u32) (ask : u32) (deep : u32) (tries : u32)
-      (reps : inout mutable [u32]) (says : inout mutable [u8]) (lit : inout mutable [u32]) (need : inout mutable [u8]) : bool
-= if nt > 0xffff_ffff || len reps < nt || len says < nt || len lit < 2 * nt || len need < nt then false
+      (reps : inout mutable [u32]) (says : inout mutable [u8]) (lit : inout mutable [u32]) (need : inout mutable [u8]) (lo : inout mutable [pair]) (hi : inout mutable [pair]) : bool
+= if nt > 0xffff_ffff || len reps < nt || len says < nt || len lit < 2 * nt || len need < nt || len lo < nt || len hi < nt then false
   else
     work (world class l tb nt && assumed l xb x && holds ask) class l tb xb x ask deep tries
-      reps.[0 .. nt] says.[0 .. nt] reps.[nt ..] says.[nt ..] lit.[0 .. 2 * nt] need.[0 .. nt]
+      reps.[0 .. nt] says.[0 .. nt] reps.[nt ..] says.[nt ..] lit.[0 .. 2 * nt] need.[0 .. nt] lo.[0 .. nt] hi.[0 .. nt]

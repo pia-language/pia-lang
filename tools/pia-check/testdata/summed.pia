@@ -1,0 +1,28 @@
+(* Goals that the ranges of numbers and sums of what is known of them decide,
+   for check_test.sh: `pia-check --solve` proves them again with no solver. *)
+module Summed
+
+let lemma less_left (n : usize) (i : usize) : unit
+  requires i < n
+  ensures n - i >= 0 && n - (i + 1) < n - i
+= ()
+
+let lemma through (a : u32) (b : u32) (c : u32) : unit
+  requires a <= b && b < c
+  ensures a + 1 <= c
+= ()
+
+let lemma eight (x : u16) : unit
+  requires x <= 100
+  ensures 8 * x <= 800 && 100 - 2 * x <= 101
+= ()
+
+let lemma apart (i : usize) (n : usize) : unit
+  requires i <= n && i <> n
+  ensures i < n
+= ()
+
+let lemma met (i : usize) (n : usize) : unit
+  requires i <= n && n <= i
+  ensures i + 1 = 1 + n
+= ()

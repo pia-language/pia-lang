@@ -229,13 +229,86 @@ pia_library(
 )
 
 pia_library(
-    name = "solver",
-    src = "Solver.pia",
+    name = "numbers",
+    src = "Numbers.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "world",
+    src = "World.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":core_file",
         ":literals",
+        ":numbers",
         ":terms",
+    ],
+)
+
+pia_library(
+    name = "state",
+    src = "State.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":world",
+    ],
+)
+
+pia_library(
+    name = "bounds",
+    src = "Bounds.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":literals",
+        ":numbers",
+        ":state",
+        ":terms",
+        ":world",
+    ],
+)
+
+pia_library(
+    name = "rows",
+    src = "Rows.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":numbers",
+        ":world",
+    ],
+)
+
+pia_library(
+    name = "linear",
+    src = "Linear.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":bounds",
+        ":core_file",
+        ":numbers",
+        ":rows",
+        ":state",
+        ":terms",
+        ":world",
+    ],
+)
+
+pia_library(
+    name = "solver",
+    src = "Solver.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":bounds",
+        ":core_file",
+        ":linear",
+        ":numbers",
+        ":state",
+        ":terms",
+        ":world",
     ],
 )
 
@@ -275,6 +348,7 @@ pia_binary(
         ":loops",
         ":meaning",
         ":nested",
+        ":numbers",
         ":ranges",
         ":sizes",
         ":solver",
@@ -319,6 +393,7 @@ sh_test(
         "$(rootpath testdata/counted.pia)",
         "$(rootpath testdata/assumed.pia)",
         "$(rootpath testdata/solved.pia)",
+        "$(rootpath testdata/summed.pia)",
     ],
     data = [
         "testdata/aborts.pia",
@@ -342,6 +417,7 @@ sh_test(
         "testdata/sizes.pia",
         "testdata/slices.pia",
         "testdata/solved.pia",
+        "testdata/summed.pia",
         "testdata/theory.pia",
         "testdata/told.pia",
         "testdata/views.pia",

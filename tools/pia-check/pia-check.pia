@@ -24,6 +24,7 @@ import Pia.Check.Loops.Loops as L
 import Pia.Check.Ends.Ends as W
 import Pia.Check.Carried.Carried as V
 import Pia.Check.Views.Views as B
+import Pia.Check.Numbers.Numbers { pair }
 import Pia.Check.Solver.Solver as Z
 
 (** What is asked of a file besides the check: nothing, that a rule answers
@@ -63,7 +64,7 @@ says "say_laws" " more are axioms, stated once"
 says "say_rounds" " more are a loop's invariant, what its variable is after it, or what an abort gives"
 says "say_assumed" " more are what an assume in the program says, which nothing proves"
 says "say_trusted" " more are taken on the compiler's word"
-says "say_solved" " goals proved here again by logic and equality, without Z3"
+says "say_solved" " goals proved here again without Z3"
 says "say_open" " goals that this does not reach"
 says "say_own" " functions by their own goals"
 says "say_instance" " by the proof of the generic they come from"
@@ -244,7 +245,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
   let facts = len l.before in
   let goals = len c.status in
   let room : usize = 0x400_0000 in
-  if ops > 0xffff_ffff || terms > 0xffff_ffff || facts > 0xffff_ffff || goals > 0xffff_ffff || size_of u32 <> 4 then Err
+  if ops > 0xffff_ffff || terms > 0xffff_ffff || facts > 0xffff_ffff || goals > 0xffff_ffff || size_of u32 <> 4 || size_of pair <> 16 then Err
   else
     (match G.map s (4 * (2 * ops + 3 * terms) + 1) with
     | Err _ -> Err
@@ -411,7 +412,7 @@ let solve (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : 
     let n = rows_in l.tend f in
     if n > widest then widest <- n else ()
   done;
-  if widest > 0x100_0000 || size_of u32 <> 4 then Err
+  if widest > 0x100_0000 || size_of u32 <> 4 || size_of pair <> 16 then Err
   else
     (match G.map s (4 * 20 * widest + 1) with
     | Err _ -> Err
@@ -426,6 +427,11 @@ let solve (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : 
         | Err _ -> Err
         | Ok m3 ->
           let need : mutable [u8] = m3.[0 .. widest] in
+          match G.map s (32 * widest + 1) with
+          | Err _ -> Err
+          | Ok m4 ->
+          let lo : mutable [pair] = cast m4.[0 .. 16 * widest] in
+          let hi : mutable [pair] = cast m4.[16 * widest .. 32 * widest] in
           let solved : mutable usize = 0 in
           let left : mutable usize = 0 in
           for f in 0 .. len c.fname do
@@ -438,7 +444,7 @@ let solve (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : 
                 else
                   for g in (if op = 0 then 0 else c.oend.[op - 1]) .. c.oend.[op] do
                     if g >= len l.asks || g >= len l.facts || g >= len c.status || l.asks.[g] = 0 || c.status.[g] <> 0 then ()
-                    else if Z.refute c.class l tb xb (rows_in l.tend f) l.facts.[g] (l.asks.[g] - 1) 64 256 reps says lit need
+                    else if Z.refute c.class l tb xb (rows_in l.tend f) l.facts.[g] (l.asks.[g] - 1) 64 256 reps says lit need lo hi
                     then solved <- solved +| 1
                     else left <- left +| 1
                   done
@@ -509,7 +515,7 @@ let run (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u
   | Err -> (say_format o; 2)
   | Ok n ->
     let e = R.rows_of n + n.names in
-    if size_of u32 <> 4 then (say_memory o; 2)
+    if size_of u32 <> 4 || size_of pair <> 16 then (say_memory o; 2)
     else
       (match G.map s (4 * e + 1) with
        | Err _ -> (say_memory o; 2)
