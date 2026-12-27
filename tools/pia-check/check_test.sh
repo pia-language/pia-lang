@@ -5,11 +5,11 @@
 # assumes what comes later; what a call promises is counted, and is not where
 # the contract, the path or the proof before it does not bear it out, as is
 # what a function in a specification means, where that and what it asks for
-# say so, under a quantifier too, a name that is given one value, what a goal proved, what a loop's
+# say so, under a quantifier too, a name that is given one value or a range, what a goal proved, what a loop's
 # goals prove of each iteration, by the names it has for what a call in it
 # gives, the ranges it keeps values in, with an invariant or none, what its
-# variable is after it, or that its condition is false there, what the
-# values stored in a buffer give, what the function's own contract asks for, by
+# variable is after it, or that its condition is false there, what an `abort` gives, what the
+# values stored in a buffer give, or the buffer it is a part of, what the function's own contract asks for, by
 # the names its goals have for parts of it, and which of two numbers is the
 # greater, and how great a number that is worked out may be; and a file that is
 # cut short or is not one is refused.
@@ -31,6 +31,13 @@ told=${14}
 whiles=${15}
 carried=${16}
 slices=${17}
+inner=${18}
+aborts=${19}
+made=${20}
+reread=${21}
+held=${22}
+asked=${23}
+views=${24}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -64,7 +71,7 @@ expect 0 "$core" "order checked"
 expect 0 "$core" "5 facts that goals assume are what the contract of a function called promises"
 expect 0 "$core" "10 more say nothing, name a value, or say what a function in a specification means"
 expect 0 "$core" "4 more say what a goal of the same operation, or of one in it, proved"
-expect 0 "$core" "6 more are a loop's invariant, or what its variable is after it"
+expect 0 "$core" "6 more are a loop's invariant, what its variable is after it, or what an abort gives"
 expect 0 "$core" "11 more say what the function's own contract asks of its callers"
 expect 0 "$core" "4 functions by their own goals"
 expect 0 "$core" "1 by the proof of the generic they come from"
@@ -265,13 +272,13 @@ put "$tmp/bad.core" $((term + x + 1)) "$(word $((term + x)))"
 names 9
 
 # What total may assume where it starts is what its contract, the last row
-# but the six on what a division gives, three at each of two widths,
+# but the ten on what a division gives, five at each of two widths,
 # says of its length: that it is one, and that it is at most 1000. A clause
 # that is not there, or says it of the result, bears out one fact fewer.
 own() {
   expect 0 "$tmp/bad.core" "$1 more say what the function's own contract asks"
 }
-x=$(word $((7 + 6 * fns - 8)))
+x=$(word $((7 + 6 * fns - 12)))
 for e in "$x" $((x + 1)); do
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((axiom + e)) "$none"
@@ -284,7 +291,7 @@ done
 # Its two loads read elements that are in the range the contract says any
 # element of the buffer is in: not when it says so of the length, or of
 # what the call makes, the last clause.
-e=$(($(word $((7 + 6 * fns - 7))) - 2))
+e=$(($(word $((7 + 6 * fns - 11))) - 2))
 for t in $((x + 1)) $((e + 1)); do
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((term + e)) "$(word $((term + t)))"
@@ -345,7 +352,7 @@ for n in 0 2; do
 done
 cp "$core" "$tmp/bad.core"
 put "$tmp/bad.core" $((term + x - 3)) "$(word $((term + x)))"
-rounds 4
+expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"
 
 # A fact that follows itself, and a term of no sort.
 cp "$core" "$tmp/bad.core"
@@ -441,6 +448,42 @@ while [ "$tried" -lt 7 ]; do
 done
 [ "$tried" = 7 ] || fail "$tried clauses under a quantifier, not 7"
 
+# A definition with a quantifier of its own, at each value of the variables of
+# two others: its variable stands apart from both, which its arguments read, so
+# not when it is the variable of one of them.
+core=$tmp/inner.core
+"$piac" --verify --no-lint --core-file="$core" "$inner" >/dev/null ||
+  fail "piac, on the inner"
+expect 0 "$core" "4 more say nothing, name a value, or say what"
+expect 0 "$core" "
+0 more are taken on the compiler's word"
+terms=$(word 4)
+column=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3)))
+strings=$((column + 3 * terms + $(word 5) + 4 * $(word 6)))
+text=$((8 + 4 * (strings + $(word 0))))
+# variable <n>: the first term that is the variable `bound <n>`.
+variable() {
+  from=$(($(LC_ALL=C grep -abo "bound $1" "$core" | head -n 1 | cut -d: -f1) - text))
+  s=0
+  while [ "$(word $((strings + s)))" -le "$from" ]; do s=$((s + 1)); done
+  t=0
+  while [ "$(word $((column + t)))" != "$s" ]; do t=$((t + 1)); done
+  echo "$t"
+}
+args=$((column + 3 * terms))
+last=$(word $((column + 2 * terms + $(word $((7 + 4 * $(word 1) + 1))) - 1)))
+own=$(variable 2)
+for other in 0 1; do
+  to=$(variable "$other")
+  cp "$core" "$tmp/bad.core"
+  a=0
+  while [ "$a" -lt "$last" ]; do
+    [ "$(word $((args + a)))" != "$own" ] || put "$tmp/bad.core" $((args + a)) "$to"
+    a=$((a + 1))
+  done
+  expect 0 "$tmp/bad.core" "3 more say nothing, name a value, or say what"
+done
+
 # The definition of a function given a loaded element holds where the element
 # is in the parameter's range, which is as wide as the elements' or wider.
 "$piac" --verify --no-lint --core-file="$core" "$cells" >/dev/null
@@ -479,25 +522,52 @@ stand 77 -0 21
 stand 23 24 28
 stand 23 -1 28
 stand 24 23 28
-# The last three rows that say what a function means say what a division
-# gives, and the first of them what one of numbers that are not negative does:
-# that the operands are not negative, what a quotient is and what a remainder
-# is. A quotient has to be what the third clause says, where the first two hold.
+# The last five rows that say what a function means say what a division gives:
+# of any numbers, that the quotient and the remainder make up the one divided;
+# of ones that are not negative, with a divisor over 0, what each comes to; and
+# both, where only a condition says that the divisor is not 0. The third says
+# all that the first two do, for the divisions here: with those two gone, or
+# with that one gone, nothing is left, until a clause of one that stays goes or
+# says what another does.
 fns=$(word 1)
 how=$((7 + fns))
-term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+facts=$(word 6)
+term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + facts))
+axiom=$((term + 2 * facts))
+none=$(word "$axiom")
 f=$((fns - 1))
 while [ "$(word $((how + f)))" != 8 ]; do f=$((f - 1)); done
-f=$((f - 2))
-last=$(($(word $((7 + 5 * fns + f))) - 1))
-[ $((last - $(word $((7 + 5 * fns + f - 1))))) = 3 ] ||
-  fail "what a division gives has not 4 clauses"
-for x in $((last - 3)) $((last - 2)) $((last - 1)); do
-  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-  put "$tmp/bad.core" $((term + x)) "$(word $((term + last)))"
+f=$((7 + 5 * fns + f - 5))
+any=$(word "$f")
+positive=$(word $((f + 1)))
+either=$(word $((f + 2)))
+end=$(word $((f + 3)))
+[ "$((positive - any)) $((either - positive)) $((end - either))" = "1 4 4" ] ||
+  fail "what a division gives has not 1, 4 and 4 clauses"
+cp "$core" "$tmp/parts.core" && chmod u+w "$tmp/parts.core"
+cp "$tmp/parts.core" "$tmp/whole.core"
+x=$any
+while [ "$x" != "$end" ]; do
+  if [ "$x" -lt "$either" ]; then without=whole; else without=parts; fi
+  put "$tmp/$without.core" $((axiom + x)) "$none"
+  x=$((x + 1))
+done
+# read_clause <file> <n> <word> <other>: every fact is taken, until that word of the
+# nth clause is another.
+read_clause() {
+  expect 0 "$tmp/$1.core" "0 more are taken on the compiler's word"
+  cp "$tmp/$1.core" "$tmp/bad.core"
+  put "$tmp/bad.core" $(($3 + $2)) "$4"
   expect 0 "$tmp/bad.core" "facts that goals assume"
   ! echo "$out" | grep -q "^0 more are taken" ||
-    fail "clause $((x - last + 4)) of a division is not read"
+    fail "clause $(($2 - any + 1)) of a division is not read"
+}
+read_clause parts "$any" "$axiom" "$none"
+for x in "$positive" $((positive + 1)) $((positive + 2)); do
+  read_clause parts "$x" "$term" "$(word $((term + either - 1)))"
+done
+for x in "$either" $((either + 1)) $((either + 2)); do
+  read_clause whole "$x" "$term" "$(word $((term + end - 1)))"
 done
 
 # What a division of any other numbers gives is asked of ones that are more
@@ -545,9 +615,9 @@ stored 77 99 4
 stored 77 -1 3
 stored 41 -1 3
 # Nor does the definition of a function in a specification hold of it then.
-expect 0 "$core" "27 more say nothing, name a value"
+expect 0 "$core" "28 more say nothing, name a value"
 LC_ALL=C sed "s/<55>/<-1>/g" "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "26 more say nothing, name a value"
+expect 0 "$tmp/bad.core" "27 more say nothing, name a value"
 # Nor is one of a buffer that a call gave back when the contract of the
 # function called, the first in the file, does not say it of that one: its
 # last clause but one, after the one on the buffer it is given.
@@ -572,19 +642,21 @@ done
 core=$tmp/sizes.core
 "$piac" --verify --no-lint --core-file="$core" "$sizes" >"$tmp/report" ||
   fail "piac, on sizes"
-expect 0 "$core" "19 more say nothing, name a value"
+expect 0 "$core" "23 more say nothing, name a value"
 expect 0 "$core" "3 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
-for change in "63 -1" "128 999" "8 7" "10 00" "87 00" "55 56" "21 -1" "2550 2560" "200 201" "33 -1" "44 -1"; do
+for change in "63 -1 2" "128 999 2" "11 -1 3" "10 00 3" "87 00 2" "55 56 2" "21 -1 2" "200 201 2" "33 -1 1" "44 -1 1"; do
+  left=${change##* } change=${change% *}
   LC_ALL=C sed "s/<${change% *}>/<${change#* }>/g" "$core" >"$tmp/bad.core"
-  expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+  expect 0 "$tmp/bad.core" "
+$left more are taken on the compiler's word"
 done
 # One that is no better known still fits, where the other of the two does.
 LC_ALL=C sed "s/<15>/<-1>/g" "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "0 more are taken on the compiler's word"
 # And the two sums may wrap in a sort that has no bits to spare.
 LC_ALL=C sed 's/!smt.bv<68>/!smt.bv<64>/g' "$core" >"$tmp/bad.core"
-expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"
+expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
 
 # What a function assumes of its own contract has names for what the calls in
 # it return: not when the contract asks for something else, and not when the
@@ -592,7 +664,7 @@ expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"
 core=$tmp/names.core
 "$piac" --verify --no-lint --core-file="$core" "$names" >/dev/null ||
   fail "piac, on names"
-expect 0 "$core" "12 more say what the function's own contract asks of its callers"
+expect 0 "$core" "15 more say what the function's own contract asks of its callers"
 expect 0 "$core" "0 more are taken on the compiler's word"
 fns=$(word 1)
 term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
@@ -604,10 +676,23 @@ renamed() {
   x=$(($(word $((7 + 5 * fns + f))) - $2))
   cp "$core" "$tmp/bad.core"
   put "$tmp/bad.core" $((term + x)) "$(word $((term + x - 1)))"
-  expect 0 "$tmp/bad.core" "11 more say what the function's own contract asks of its callers"
+  expect 0 "$tmp/bad.core" "14 more say what the function's own contract asks of its callers"
 }
 renamed 7 6
 renamed 0 14
+# --require-facts refuses a file with a fact that no rule answers for, and
+# names the function; it takes the good one, and the wrong flag not at all.
+out=$("$check" --require-facts "$core") || fail "--require-facts, on names: $out"
+status=0
+out=$("$check" --require-facts "$tmp/bad.core") || status=$?
+[ "$status" = 1 ] || fail "--require-facts: status $status, not 1: $out"
+case $out in
+*"both: "*": a goal assumes a fact on the compiler's word"*) ;;
+*) fail "--require-facts names no function: $out" ;;
+esac
+status=0
+"$check" --require-fact "$core" >/dev/null || status=$?
+[ "$status" = 2 ] || fail "a flag it does not know: status $status, not 2"
 
 # A loop's invariant that calls a function has a name for what the call gives,
 # and its goals have the call: not when the fact that says what the name is
@@ -770,8 +855,105 @@ expect 0 "$core" "4 more are a loop's invariant"
 expect 0 "$core" "0 more are taken on the compiler's word"
 LC_ALL=C sed 's/cells/Cells/' "$core" >"$tmp/bad.core"
 expect 0 "$tmp/bad.core" "4 facts that goals assume are what the contract of a function called promises"
-expect 0 "$tmp/bad.core" "2 more say what a goal of the same operation"
+expect 0 "$tmp/bad.core" "3 more say what a goal of the same operation"
 expect 0 "$tmp/bad.core" "2 more are a loop's invariant"
+
+# A value that an `abort` stands for, and the name a goal has for it, are each
+# new, so their range can be met, and what the goal before proved counts: not
+# where the range has no number in it, or an earlier fact reads the value.
+core=$tmp/aborts.core
+"$piac" --verify --no-lint --core-file="$core" "$aborts" >/dev/null ||
+  fail "piac, on aborts"
+expect 0 "$core" "2 more say nothing, name a value"
+expect 0 "$core" "1 more say what a goal of the same operation"
+expect 0 "$core" "1 more are a loop's invariant, what its variable is after it, or what an abort gives"
+expect 0 "$core" "0 more are taken on the compiler's word"
+LC_ALL=C sed 's/<0>/<99>/g;s/<255>/<98>/g' "$core" >"$tmp/bad.core"
+expect 0 "$tmp/bad.core" "3 more are taken on the compiler's word"
+term=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+put "$tmp/bad.core" $((term + 3)) $(($(word $((term + 4))) - 1))
+expect 0 "$tmp/bad.core" "0 more are a loop's invariant"
+expect 0 "$tmp/bad.core" "2 more are taken on the compiler's word"
+
+# What a function in a specification means is stated for each way that the
+# goals have made its arguments, whatever they are where that needs no range,
+# and so are the constants of the one target that a function is for.
+core=$tmp/made.core
+"$piac" --verify --no-lint --core-file="$core" "$made" >/dev/null ||
+  fail "piac, on made"
+expect 0 "$core" "0 more are taken on the compiler's word"
+for clause in always ensures typed; do
+  LC_ALL=C sed "s/$clause/x${clause#?}/" "$core" >"$tmp/bad.core"
+  expect 0 "$tmp/bad.core" "facts that goals assume"
+  ! echo "$out" | grep -q "^0 more are taken" ||
+    fail "nothing on made rests on its '$clause' clauses"
+done
+
+# The elements of a buffer that a call gave are in their type's range too, and
+# piac says twice that an index is within bounds, which the second time is
+# borne out by the first: not when the first says something else.
+core=$tmp/again.core
+"$piac" --verify --no-lint --core-file="$core" "$reread" >/dev/null ||
+  fail "piac, on again"
+expect 0 "$core" "0 more are taken on the compiler's word"
+LC_ALL=C sed 's/cells/xells/' "$core" >"$tmp/bad.core"
+expect 0 "$tmp/bad.core" "7 more are taken on the compiler's word"
+fns=$(word 1)
+first=$(word $((7 + 5 * fns + 1)))
+term=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6) + first))
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+put "$tmp/bad.core" $((term + 6)) "$(word $((term + 5)))"
+expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+
+# What a value of a recursive type is, and each that it holds: the last three
+# rows, which are no more once the operator that says how deep one is is not
+# the one that the goals read. Each clause is read, but two of a type with one
+# constructor whose values nothing builds: its tag, and what a buffer is that
+# is put in one.
+core=$tmp/held.core
+"$piac" --verify --no-lint --core-file="$core" "$held" >/dev/null ||
+  fail "piac, on held"
+expect 0 "$core" "0 more are taken on the compiler's word"
+fns=$(word 1)
+facts=$(word 6)
+axiom=$((7 + 6 * fns + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 3 * facts))
+none=$(word "$axiom")
+x=$(word $((7 + 5 * fns + fns - 4)))
+[ "$((facts - x))" = 21 ] || fail "three recursive types have not 21 clauses"
+unread=
+while [ "$x" != "$facts" ]; do
+  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+  put "$tmp/bad.core" $((axiom + x)) "$none"
+  out=$("$check" "$tmp/bad.core") || fail "a clause of a recursive type gone"
+  ! echo "$out" | grep -q "^0 more are taken" || unread="$unread $((facts - x))"
+  x=$((x + 1))
+done
+[ "$unread" = " 14 9" ] || fail "clauses of recursive types not read:$unread"
+
+# A function called in a contract with a number that might be out of its type
+# promises what it does where that is in it, and what it asks for is known
+# anywhere; and a definition may name others before the function it is of.
+core=$tmp/asked.core
+"$piac" --verify --no-lint --core-file="$core" "$asked" >/dev/null ||
+  fail "piac, on asked"
+expect 0 "$core" "0 more are taken on the compiler's word"
+
+# A slice of a buffer has the elements it is a part of: not when what they are
+# reads the slice, or when an earlier fact does.
+core=$tmp/views.core
+"$piac" --verify --no-lint --core-file="$core" "$views" >/dev/null ||
+  fail "piac, on views"
+expect 0 "$core" "2 more say of an element of a buffer"
+expect 0 "$core" "0 more are taken on the compiler's word"
+args=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4)))
+term=$((args + $(word 5) + $(word 6)))
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+put "$tmp/bad.core" $((args + 74)) 29
+expect 0 "$tmp/bad.core" "1 more say of an element of a buffer"
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+put "$tmp/bad.core" $((term + 13)) 47
+expect 0 "$tmp/bad.core" "1 more say of an element of a buffer"
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

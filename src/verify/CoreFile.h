@@ -27,7 +27,8 @@ enum class Settled : std::uint32_t {
   Contract = 7,  // it is no function, but what the contract of `why` says
   Meaning = 8,   // it is no function, but what calls of `why` in a
                  // specification state of its value, or, for `division`,
-                 // what a quotient and a remainder are
+                 // what a quotient and a remainder are, or, for `recursive`,
+                 // what a value of a recursive type is
   Laws = 9,      // it is no function, but the axioms that queries assume
 };
 

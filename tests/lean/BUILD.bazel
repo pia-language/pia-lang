@@ -118,8 +118,8 @@ lean_check_test(
 
 # What a call, and a function in a specification, may give the goals after it:
 # the rules of pia-check's Calls.pia, Meaning.pia, Nested.pia, Steps.pia,
-# Entry.pia, Named.pia and Exits.pia, with a false fact that gets in without
-# each of their conditions.
+# Entry.pia, Named.pia, Exits.pia and Views.pia, with a false fact that gets
+# in without each of their conditions.
 lean_check_test(
     name = "call_facts_test",
     src = "CallFacts.lean",
@@ -137,6 +137,13 @@ lean_check_test(
 lean_check_test(
     name = "division_test",
     src = "Division.lean",
+)
+
+# How deep and how large a value of a recursive type is, and each that it
+# holds: what piac tells the goals of a recursion on one.
+lean_check_test(
+    name = "recursive_test",
+    src = "Recursive.lean",
 )
 
 # How great a number a sum, a mask, a shift, a quotient or a remainder may be:

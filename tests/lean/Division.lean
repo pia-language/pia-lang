@@ -11,6 +11,7 @@ This file proves them of the bit-vectors they are said of, at any width:
 2. `quotient_sound` and `remainder_sound`: of two operands that are not
    negative, and a divisor that is not zero, the quotient is between zero and
    the dividend, and the remainder is too and is less than the divisor.
+   `positive_sound`: so it is of a divisor that is more than zero.
 3. `signed_quotient_sound` and `signed_remainder_sound`: what is said of any
    operands, by their signs, but for a dividend, or a divisor, that is the
    least value there is: it has no negation.
@@ -81,6 +82,15 @@ theorem remainder_sound (a c : BitVec w) (ha : (0#w).sle a) (hc : (0#w).sle c) (
     BitVec.toInt_eq_toNat_of_msb mc, BitVec.toNat_umod]
   generalize a.toNat % c.toNat = m at *
   omega
+
+/-- The same of a divisor that is more than zero, and so is not. -/
+theorem positive_sound (a c : BitVec w) (ha : (0#w).sle a) (hc : (0#w).slt c) :
+    ((0#w).sle (a.sdiv c) ∧ (a.sdiv c).sle a) ∧
+    ((0#w).sle (a.srem c) ∧ (a.srem c).sle a) ∧ (a.srem c).slt c := by
+  have h0 : c ≠ 0#w := by rintro rfl; simp [BitVec.slt_eq_decide] at hc
+  have hc' : (0#w).sle c := by
+    simp only [BitVec.sle_eq_decide, BitVec.slt_eq_decide, decide_eq_true_eq] at *; omega
+  exact ⟨(quotient_sound a c ha hc' h0).2, (remainder_sound a c ha hc' h0).2⟩
 
 /-- The quotient of two integers, rounded towards zero, is between zero and the
 dividend or its negation, and strictly so for a divisor that is not 1 or -1. -/

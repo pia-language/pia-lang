@@ -1,8 +1,10 @@
-(* pia-check <file>: checks the core file that `piac --core-file=<file>`
+(* pia-check [--require-facts] <file>: checks the core file that `piac --core-file=<file>`
    wrote, as Pia.Check.Coverage and Pia.Check.Facts do. Its status is 0 when
    the coverage of the functions' contracts is checked and no goal assumes
    what comes later, 1 when a goal is missing, not proved or assumes that,
-   and 2 when the file cannot be read or is no core file. *)
+   and 2 when the file cannot be read or is no core file. With
+   --require-facts it is 1 too when a goal assumes a fact that no rule here
+   answers for, and each function with one is named. *)
 import Pia.Mem.Alloc.Allocators
 import Pia.Sys.Pages.Pages as G
 import Pia.Sys.Fs.Fs as F
@@ -20,6 +22,7 @@ import Pia.Check.Laws.Laws as A
 import Pia.Check.Loops.Loops as L
 import Pia.Check.Ends.Ends as W
 import Pia.Check.Carried.Carried as V
+import Pia.Check.Views.Views as B
 
 let put (o : F.file) (b : [u8]) : unit =
   match F.write_all o b with | Ok -> () | Err _ -> ()
@@ -32,7 +35,7 @@ let meta says (f : string) (s : string) : item =
        let $!t : [u8; $n] = [ $bs ] in
        put o $!t )
 
-says "say_usage" "usage: pia-check <core file>"
+says "say_usage" "usage: pia-check [--require-facts] <core file>"
 says "say_unread" "pia-check: the file cannot be read"
 says "say_memory" "pia-check: out of memory"
 says "say_format" "pia-check: not a core file this pia-check reads"
@@ -43,14 +46,15 @@ says "say_callee" ": nothing proves the contract of the function called"
 says "say_settling" ": settled in a way the rules do not know"
 says "say_checked" "coverage checked: each goal the contract rules ask for was raised and proved"
 says "say_later" ": a goal assumes a fact from a later operation"
+says "say_left" ": a goal assumes a fact on the compiler's word"
 says "say_placed" "order checked: no goal assumes a fact from a later operation, but for a loop's own"
 says "say_calls" " facts that goals assume are what the contract of a function called promises"
 says "say_plain" " more say nothing, name a value, or say what a function in a specification means"
 says "say_repeat" " more say what a goal of the same operation, or of one in it, proved"
 says "say_entry" " more say what the function's own contract asks of its callers"
-says "say_elements" " more say of an element of a buffer what each value stored there is"
+says "say_elements" " more say of an element of a buffer what each value stored there is, or of a view which elements it has"
 says "say_laws" " more are axioms, stated once"
-says "say_rounds" " more are a loop's invariant, or what its variable is after it"
+says "say_rounds" " more are a loop's invariant, what its variable is after it, or what an abort gives"
 says "say_trusted" " more are taken on the compiler's word"
 says "say_own" " functions by their own goals"
 says "say_instance" " by the proof of the generic they come from"
@@ -179,70 +183,92 @@ let gather (a : [u8]) (b : [u8]) (c : [u8]) (d : [u8]) (to : inout mutable [u8])
                then 1 else 0)
   done
 
+(* Names each function with a goal that assumes a fact marked in none of the
+   four, by the operation that its first such fact is from. *)
+let say_leftovers (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (l : R.logic) (m1 : [u8]) (m2 : [u8]) (m3 : [u8]) (m4 : [u8]) : unit
+  requires 36 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
+= for f in 0 .. len c.fname do
+    if f >= len c.how || f >= len l.xend || c.how.[f] >= 7 then ()
+    else (
+      let told : mutable bool = false in
+      for x in (if f = 0 then 0 else l.xend.[f - 1]) .. l.xend.[f] do
+        if told || x >= len l.from || x < len m1 && m1.[x] <> 0 || x < len m2 && m2.[x] <> 0 ||
+           x < len m3 && m3.[x] <> 0 || x < len m4 && m4.[x] <> 0 then ()
+        else (
+          let lo : usize = if f = 0 || f > len c.fend then 0 else c.fend.[f - 1] in
+          let i : usize = l.from.[x] in
+          say_place o b n w c f (if i = 0 then len c.oname else lo + i - 1);
+          say_left o;
+          told <- true)
+      done)
+  done
+
 (* Says how many facts are what a call promises, how many need no word but
    what the functions in specifications mean, how many a goal proved, how
    many the function's own contract asks for, how many the values stored in a
    buffer give, how many are axioms, how many are a loop's invariant, and how
-   many no rule here answers for. *)
-let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (l : R.logic) (at : inout mutable [u32]) : bool
+   many no rule here answers for, which it gives back. With `named`, it names
+   the functions that have those. *)
+let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (words : [u32]) (c : R.core) (l : R.logic) (at : inout mutable [u32]) (named : bool) : result usize unit
+  requires 36 + 4 * R.size n <= len b && len words = R.size n && R.shaped c
   ensures len at = old (len at)
 = let ops = len c.oname in
   let terms = len l.top in
   let facts = len l.before in
   let goals = len c.status in
   let room : usize = 0x400_0000 in
-  if ops > 0xffff_ffff || terms > 0xffff_ffff || facts > 0xffff_ffff || goals > 0xffff_ffff || size_of u32 <> 4 then false
+  if ops > 0xffff_ffff || terms > 0xffff_ffff || facts > 0xffff_ffff || goals > 0xffff_ffff || size_of u32 <> 4 then Err
   else
     (match G.map s (4 * (2 * ops + 3 * terms) + 1) with
-    | Err _ -> false
+    | Err _ -> Err
     | Ok m1 ->
       match G.map s (4 * room) with
-      | Err _ -> false
+      | Err _ -> Err
       | Ok m2 ->
         match G.map s (12 * facts + 1) with
-        | Err _ -> false
+        | Err _ -> Err
         | Ok m3 ->
           match G.map s (2 * terms + 1) with
-          | Err _ -> false
+          | Err _ -> Err
           | Ok m4 ->
           match G.map s (facts + 1) with
-          | Err _ -> false
+          | Err _ -> Err
           | Ok m5 ->
           match G.map s (facts + 1) with
-          | Err _ -> false
+          | Err _ -> Err
           | Ok m6 ->
           match G.map s (facts + 1) with
-          | Err _ -> false
+          | Err _ -> Err
           | Ok m7 ->
           match G.map s (facts + 1) with
-          | Err _ -> false
+          | Err _ -> Err
           | Ok m8 ->
           match G.map s (3 * facts + 1) with
-          | Err _ -> false
+          | Err _ -> Err
           | Ok m9 ->
           match G.map s (4 * (4 * terms + facts) + 1) with
-          | Err _ -> false
+          | Err _ -> Err
           | Ok m10 ->
           match G.map s (facts + ops + 1) with
-          | Err _ -> false
+          | Err _ -> Err
           | Ok m11 ->
           match G.map s (4 * room) with
-          | Err _ -> false
+          | Err _ -> Err
           | Ok m12 ->
           match G.map s (8 * terms + 1) with
-          | Err _ -> false
+          | Err _ -> Err
           | Ok m13 ->
           match G.map s (4 * room) with
-          | Err _ -> false
+          | Err _ -> Err
           | Ok m14 ->
           match G.map s (12 * terms + 1) with
-          | Err _ -> false
+          | Err _ -> Err
           | Ok m15 ->
           match G.map s (goals + 1) with
-          | Err _ -> false
+          | Err _ -> Err
           | Ok m16 ->
           match G.map s (12 * terms + 1) with
-          | Err _ -> false
+          | Err _ -> Err
           | Ok m17 ->
           let t = 8 * ops in
           let e = 4 * terms in
@@ -284,7 +310,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
           let rounds : mutable [u8] = m11.[0 .. facts] in
           let wordless : mutable [u8] = m9.[2 * facts .. 3 * facts] in
           let none = m6.[0 .. 0] in
-          if len u <> room || len u' <> room || len v <> room then false
+          if len u <> room || len u' <> room || len v <> room then Err
           else (
             K.find c l by off u born high shut clear whose at new;
             let w : K.work = { by = by; off = off; subst = u; born = born; high = high; shut = shut; clear = clear; whose = whose; plain = none; free = none } in
@@ -293,7 +319,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             M.check c l w m plain';
             D.find c l plain' rule' clause' off'' v at new;
             let m' : M.table = { rule = rule'; clause = clause'; off = off''; subst = v } in
-            D.check c l w m' plain';
+            D.check c l w m' phase plain';
             S.names c l w plain';
             A.find c l phase new;
             A.check c l phase laws';
@@ -314,11 +340,15 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             let w' : K.work = { by = by; off = off; subst = u; born = born'; high = high'; shut = shut; clear = clear; whose = whose; plain = none; free = none } in
             X.exits c l w' rounds;
             W.check c l w' phases { at = rule'; says = clause' } rounds;
+            \ Only now: what a view is needs its constant, so no goal may drop it.
+            B.find c l born'' high'';
+            let v' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none } in
+            B.views c l w v' parts';
             V.find c l placed born'' high'';
             let w'' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none } in
             V.check c l w'' phases { place = placed } rounds;
-            let n, plain, again, entry, parts, laws, loops, rest = tally c l said plain' proved own parts' laws' rounds in
-            put_number o n;
+            let calls, plain, again, entry, parts, laws, loops, rest = tally c l said plain' proved own parts' laws' rounds in
+            put_number o calls;
             say_calls o;
             put_number o plain;
             say_plain o;
@@ -334,10 +364,13 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             say_rounds o;
             put_number o rest;
             say_trusted o;
-            true))
+            gather plain' own laws' parts' wordless;
+            (if named then say_leftovers o b n words c l said wordless proved rounds else ());
+            Ok rest))
 
-(* Checks what the goals of c may assume. *)
-let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (at : inout mutable [u32]) : u8
+(* Checks what the goals of c may assume, and when `strict`, that a rule here
+   answers for all of it. *)
+let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (at : inout mutable [u32]) (strict : bool) : u8
   requires 36 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
   requires len c.fname = n.fns && len c.kind = n.goals && len c.class = n.names
 = let l = R.logic_of n w b in
@@ -346,7 +379,9 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
     let v = P.check c l in
     if v.ok then (
       say_placed o;
-      if tell_facts s o c l at then 0 else (say_memory o; 2))
+      match tell_facts s o b n w c l at strict with
+      | Err -> (say_memory o; 2)
+      | Ok rest -> if strict && rest > 0 then 1 else 0)
     else (
       match v.slip with
       | Later -> ((if v.f < len c.fname then say_place o b n w c v.f v.op else ()); say_later o; 1)
@@ -355,7 +390,7 @@ let judge_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file)
 (* Checks the file b, with the words w and the bytes class and q to work
    in. *)
 let judge (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (w : inout mutable [u32]) (at : inout mutable [u32])
-          (class : inout mutable [u8]) (q : inout mutable [u8]) : u8
+          (class : inout mutable [u8]) (q : inout mutable [u8]) (strict : bool) : u8
   requires 36 + 4 * R.size n <= len b && len w = R.size n
   requires len at = n.names && len class = n.names && len q = n.ops
 = if R.read b n w class = false then (say_format o; 2)
@@ -368,7 +403,7 @@ let judge (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : 
         (match v.fault with | Names -> say_twice o | _ -> say_fault o b n w c v);
         1)
       else (
-        let code = judge_facts s o b n w c at in
+        let code = judge_facts s o b n w c at strict in
         if code <> 0 then code
         else (
         say_checked o;
@@ -382,7 +417,7 @@ let judge (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : 
         0))))
 
 (* Checks the file b, in memory from s. *)
-let run (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) : u8
+let run (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (strict : bool) : u8
 = match R.start b with
   | Err -> (say_format o; 2)
   | Ok n ->
@@ -401,10 +436,10 @@ let run (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u
              let w : mutable [u32] = cast m1.[0 .. 4 * e] in
              let at : mutable [u32] = cast m3.[0 .. 4 * n.names] in
              if len w <> e || len at <> n.names then (say_memory o; 2)
-             else judge s o b n w at m2.[0 .. n.names] m2.[n.names .. n.names + n.ops])
+             else judge s o b n w at m2.[0 .. n.names] m2.[n.names .. n.names + n.ops] strict)
 
 (* The file named by `path`, which ends in a NUL. *)
-let check_file (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (path : [u8]) : u8
+let check_file (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (path : [u8]) (strict : bool) : u8
   requires len path >= 1 && path.[len path - 1] = 0
 = match F.open_read path with
   | Err _ -> (say_unread o; 2)
@@ -414,19 +449,28 @@ let check_file (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
       | Ok b ->
         match slurp f b with
         | Err -> (say_unread o; 2)
-        | Ok n -> run s o b.[0 .. n]) in
+        | Ok n -> run s o b.[0 .. n] strict) in
     (match F.close f with | Ok -> got | Err _ -> got)
+
+(* Whether a is `--require-facts`. *)
+let is_strict (a : [u8]) : bool
+= let flag : [u8; 15] = [45; 45; 114; 101; 113; 117; 105; 114; 101; 45; 102; 97; 99; 116; 115] in
+  let same : mutable bool = len a = 15 in
+  for i in 0 .. 15 do if i < len a && a.[i] = flag.[i] then () else same <- false done;
+  same
 
 let main (args : [[u8]]) : u8 =
   let o : F.file = { raw = 1 } in
   let s : mutable G.space = { maps = 0 } in
   let path : mutable [u8; 4096] = zeros in
   let code =
-    (if len args <> 2 then (say_usage o; 2)
-     else if len args.[1] >= 4096 then (say_unread o; 2)
+    (let strict = len args = 3 && is_strict args.[1] in
+     let at : usize = if strict then 2 else 1 in
+     if len args <> at + 1 then (say_usage o; 2)
+     else if len args.[at] >= 4096 then (say_unread o; 2)
      else (
-       let a = args.[1] in
+       let a = args.[at] in
        for i in 0 .. len a do (if i < 4095 then path.[i] <- a.[i] else ()) done;
        path.[4095] <- 0;
-       check_file s o path)) in
+       check_file s o path strict)) in
   match F.close o with | Ok -> code | Err _ -> code

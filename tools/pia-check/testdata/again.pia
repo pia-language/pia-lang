@@ -1,0 +1,21 @@
+(* What the goals of a function know of a buffer's elements, for
+   check_test.sh: `seen` reads one that is not its parameter but what a call
+   gave it, whose elements are in their type's range too, and `sum` reads an
+   element of two fields, where piac says twice that the index is within
+   bounds, having proved it once. *)
+let tail (a : [u8]) : [u8]
+  requires len a > 4
+  ensures len result = 4
+= a.[1 .. 5]
+
+let seen (a : [u8]) : u32
+  requires len a > 4
+= let t = tail a in
+  t.[2] + 1
+
+let pair = type { x : u8; y : u8 }
+
+let sum (s : [pair]) (i : usize) : u32
+  requires i < len s
+= let p = s.[i] in
+  p.x + p.y

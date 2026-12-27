@@ -588,6 +588,34 @@ llvm::DenseMap<Operation *, uint32_t> coreIndex(mlir::func::FuncOp fn) {
   return out;
 }
 
+// Leaves out of `terms.buffers` those that a fact from a call is the first to
+// name: the contract of what it calls says what their elements are.
+void dropMadeByCalls(const core::Function &f, CoreTerms &terms) {
+  const std::vector<core::Term> &all = f.terms.terms();
+  std::vector<bool> seen(all.size());
+  std::set<std::string> made;
+  for (const core::Fact &fact : f.terms.facts()) {
+    const bool call =
+        fact.from != 0 && f.ops[fact.from - 1].name == "func.call";
+    std::vector<uint32_t> work{fact.term};
+    while (!work.empty()) {
+      const uint32_t t = work.back();
+      work.pop_back();
+      if (seen[t])
+        continue;
+      seen[t] = true;
+      llvm::StringRef name = all[t].op;
+      if (call && name.consume_front("const "))
+        made.insert(name.str());
+      work.insert(work.end(), all[t].args.begin(), all[t].args.end());
+    }
+  }
+  for (auto &[key, buffers] : terms.buffers)
+    if (key.first == f.name)
+      for (auto it = buffers.begin(); it != buffers.end();)
+        it = made.contains(it->first.first) ? buffers.erase(it) : std::next(it);
+}
+
 // Runs `use` with an encoder of `fn` at `width` that has no goal to prove, and
 // the block that it asserts in.
 void withEncoder(mlir::ModuleOp module, const ModuleScan &scan,
@@ -701,6 +729,15 @@ Query buildQuery(mlir::ModuleOp module, const ModuleScan &scan,
         at->second = {outcome, said};
     }
     coreFile->widths.insert({fn.getSymName().str(), width});
+    for (const auto &[callee, how] : enc.calledAs())
+      coreFile
+          ->calledAs[{mlir::cast<mlir::func::FuncOp>(callee).getSymName().str(),
+                      width}]
+          .insert(how.begin(), how.end());
+    for (const auto &[buffer, element] : enc.buffers())
+      if (!enc.ownName(buffer.first))
+        coreFile->buffers[{fn.getSymName().str(), width}].try_emplace(buffer,
+                                                                      element);
   }
   // What it asserts more than once is exported once (#1320).
   Repeats repeats;
@@ -1699,6 +1736,7 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
     if (auto t = terms.functions.find(fn); t != terms.functions.end())
       f.terms = std::move(t->second);
     core::arrange(f);
+    dropMadeByCalls(f, terms);
     out.push_back(std::move(f));
   }
   // The contracts the calls read, at each width a caller was encoded at.
@@ -1711,8 +1749,10 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       });
   // A specification's calls unfold to the calls of their bodies.
   auto meant = called;
-  std::vector<std::pair<std::string, unsigned>> work(called.begin(),
-                                                     called.end());
+  for (const auto &[key, how] : terms.calledAs)
+    meant.insert(key);
+  std::vector<std::pair<std::string, unsigned>> work(meant.begin(),
+                                                     meant.end());
   while (!work.empty()) {
     auto [name, width] = std::move(work.back());
     work.pop_back();
@@ -1745,9 +1785,9 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
             if (fn.isExternal())
               enc.runAbstract(settled == core::Settled::Meaning);
             else if (settled == core::Settled::Meaning)
-              enc.runMeaning();
+              enc.runMeaning(terms.calledAs[key]);
             else
-              enc.runContract();
+              enc.runContract(terms.buffers[key]);
           }).facts;
       // Nothing to say of a call.
       if (f.contract == 0)
@@ -1774,6 +1814,8 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
         divided.emplace(width, fn);
   using Division = Encoder::Division;
   const std::pair<Division, llvm::StringRef> divisions[] = {
+      {Division::Any, "any division "},
+      {Division::Positive, "positive division "},
       {Division::Unsigned, "division "},
       {Division::Quotient, "signed quotient "},
       {Division::Remainder, "signed remainder "}};
@@ -1789,6 +1831,35 @@ coreOf(mlir::ModuleOp module, llvm::ArrayRef<Outcome> outcomes,
       core::arrange(f);
       out.push_back(std::move(f));
     }
+  // What a value of each recursive type is, at each width a goal has one.
+  std::map<std::pair<std::string, unsigned>, mlir::func::FuncOp> recursive;
+  for (auto d : module.getOps<DatatypeOp>()) {
+    std::set<std::string> uses;
+    for (const core::Function &f : out)
+      if (llvm::any_of(
+              f.terms.terms(),
+              [sort = Encoder::recSort(d.getSymName())](const core::Term &t) {
+                return llvm::StringRef(t.sort).contains(sort);
+              }))
+        uses.insert(f.name);
+    for (const auto &[name, width] : terms.widths)
+      if (uses.contains(name))
+        if (auto fn = symbols.lookup<mlir::func::FuncOp>(name))
+          recursive.emplace(std::pair(d.getSymName().str(), width), fn);
+  }
+  for (const auto &[key, fn] : recursive) {
+    core::Function f;
+    f.name = cat("recursive ", key.first, " ", key.second);
+    f.settled = core::Settled::Meaning;
+    f.why = "recursive";
+    auto type = RecType::get(module.getContext(), key.first);
+    f.contract =
+        statedTerms(module, scan, fn, key.second, f.terms, [&](Encoder &enc) {
+          enc.runRecursive(type);
+        }).facts;
+    core::arrange(f);
+    out.push_back(std::move(f));
+  }
   // The axioms that the goals assume, at each width one was encoded at.
   std::map<unsigned, std::set<std::string>> assumed;
   std::map<std::string, std::set<std::string>> assumedBy;

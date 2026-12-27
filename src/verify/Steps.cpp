@@ -682,7 +682,7 @@ bool Encoder::step(Operation *op) {
       for (auto [r, t] : llvm::zip(pl.getResults(), results)) {
         if (auto ct = mlir::dyn_cast<RecType>(r.getType())) {
           if (x && t)
-            recSmaller(t, ct, x, ht, Value());
+            recSmaller(t, ct, x, ht, recIs(x, ht, pl.getCtor()));
         } else if (recElement(r.getType()) && x) {
           recHolder_[r] = {x, ht};
         }

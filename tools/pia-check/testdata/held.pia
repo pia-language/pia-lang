@@ -1,0 +1,34 @@
+(* What the goals of a function know of a value of a recursive type, for
+   check_test.sh: `leftmost` calls itself on a value in a buffer that its
+   parameter holds, and `count` and `inner` call each other on one that a
+   value holds on its own, which is there only when one of its two
+   constructors made it. `one` builds a value. *)
+let box = let (t : type) => type { slot : [t] }
+
+let rec tree = type
+  | Leaf
+  | Node of { left : box tree; key : u8 }
+
+let rec leftmost (t : tree) : u8 =
+  match t with
+  | Leaf -> 0
+  | Node n -> if len n.left.slot = 1 then leftmost n.left.slot.[0] else n.key
+
+let one (l : box tree) (k : u8) : u8
+  ensures result = k
+= match Node { left = l; key = k } with
+  | Leaf -> 0
+  | Node n -> n.key
+
+let rec chain = type | Stop | More of link
+let rec link = type | Link of { next : box chain; tag : u8 }
+
+let rec count (c : chain) : u8
+  decreases size c
+= match c with
+  | Stop -> 0
+  | More l -> inner l
+let rec inner (l : link) : u8
+  decreases size l
+= match l with
+  | Link k -> if len k.next.slot = 1 then count k.next.slot.[0] else k.tag

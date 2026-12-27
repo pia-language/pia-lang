@@ -13,7 +13,8 @@
    it is read from (Elements.pia). A fact that is right in that way needs nothing at all.
    tests/lean/CallFacts.lean proves that rule. What a division gives is stated
    in the same way, over its two operands, and tests/lean/Division.lean proves
-   that.
+   that; and so is what a value of a recursive type is, over it, by
+   tests/lean/Recursive.lean.
 
    `find` looks for the terms and `check` judges what it found. That the
    clauses are true of the function is piac's word, given once for a function
@@ -86,9 +87,9 @@ interface Meaning = sig
     ensures result ==> known class l tb xb z last
   let is_right : (class : [u8]) -> (l : logic) -> (subst : [u32]) -> (off : u32) -> (kb : u32) -> (tb : u32) -> (t : u32) -> bool
     ensures result = right class l subst off kb tb t
-  (** The first function of a specification that the term u calls, reading no
-      more than n deep: 1 more than its name, or 0. *)
-  let called : (c : core) -> (l : logic) -> (tb : u32) -> (u : u32) -> (n : u32) -> u32
+  (** The first function of a specification that the term u calls after `past`
+      others, reading no more than n deep: 1 more than its name, or 0. *)
+  let called : (c : core) -> (l : logic) -> (tb : u32) -> (u : u32) -> (n : u32) -> (past : inout mutable u32) -> u32
     decreases n
   (** For each name that a row says the meaning of, 1 more than the first that
       does, in `at`. *)
@@ -460,19 +461,21 @@ let check (c : core) (l : logic) (w : work) (m : table) (good : inout mutable [u
 
 (* For `f x = body` and for
    `lo <= f x && f x <= hi` it is f. A division stands for the row that says
-   what a quotient and a remainder are. *)
-let rec called (c : core) (l : logic) (tb : u32) (u : u32) (n : u32) : u32
+   what a quotient and a remainder are. The first `past` of them are not it. *)
+let rec called (c : core) (l : logic) (tb : u32) (u : u32) (n : u32) (past : inout mutable u32) : u32
   decreases n
 = let base : usize = tb in
   let a = base + u in
   if meaning c.class l.top a = 25 || meaning c.class l.top a = 40 || meaning c.class l.top a = 44 then (
     let s = row l.top a in
-    if s < 0xffff_ffff then s + 1 else 0)
+    if past > 0 then (past <- past - 1; 0)
+    else if s < 0xffff_ffff then s + 1
+    else 0)
   else if n = 0 then 0
   else (
     let got : mutable u32 = 0 in
     for b in from_row l.aend a .. row l.aend a do
-      if got = 0 then got <- called c l tb (row l.arg b) (n - 1) else ()
+      if got = 0 then got <- called c l tb (row l.arg b) (n - 1) past else ()
     done;
     got)
 
@@ -605,9 +608,10 @@ let rows_of (c : core) (l : logic) (at : inout mutable [u32]) : unit
         invariant len at = old (len at)
       do
         let what = meaning c.class l.axiom e in
+        let past : mutable u32 = 0 in
         let s : usize =
           (if what = 24 || (what = 16 && e + 1 = row l.xend k)
-           then called c l (from_row l.tend k) (row l.term e) 6 else 0) in
+           then called c l (from_row l.tend k) (row l.term e) 6 past else 0) in
         if s <> 0 && row at (s - 1) = 0 then put at (s - 1) (k + 1) else ()
       done
   done
@@ -632,14 +636,19 @@ let find (c : core) (l : logic) (p : work) (rule : inout mutable [u32]) (clause 
       do
         let u : mutable u32 = row l.term x in
         let more : mutable bool = is_idle c.class l tb u = false && is_evident c.class l subst.[0 .. 0] tb u 3 = false in
-        for d in 0 .. 4
+        \ A definition may name others before the function that it is of, so
+        \ the first three that it does are tried, under each condition.
+        let d : mutable u32 = 0 in
+        let past : mutable u32 = 0 in
+        for i in 0 .. 12
           invariant used <= len subst
           invariant len rule = old (len rule) && len clause = old (len clause) && len off = old (len off)
           invariant len subst = old (len subst) && len at = old (len at) && len new = old (len new)
         do
           if more = false then ()
           else (
-            let s : usize = called c l tb u 6 in
+            let skip : mutable u32 = past in
+            let s : usize = called c l tb u 6 skip in
             let k : mutable usize = (if s = 0 then 0 else row at (s - 1)) in
             let why = row c.why (k -| 1) in
             let going : mutable bool = k <> 0 in
@@ -665,7 +674,9 @@ let find (c : core) (l : logic) (p : work) (rule : inout mutable [u32]) (clause 
                   more <- false))
             done;
             let g = base + u in
-            if meaning c.class l.top g = 20 && is_takes l g 2 then u <- nth_arg l g 1 else more <- false)
+            if s <> 0 && past < 2 then past <- past + 1
+            else if d < 3 && meaning c.class l.top g = 20 && is_takes l g 2 then (u <- nth_arg l g 1; d <- d + 1; past <- 0)
+            else more <- false)
         done
       done)
   done

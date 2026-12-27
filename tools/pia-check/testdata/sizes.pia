@@ -1,8 +1,9 @@
 (* What a function in a specification means of a number that is worked out,
-   for check_test.sh: its definition holds of a `u8`, and that a mask, a shift,
+   for check_test.sh: what it promises holds of a `u8`, and that a mask, a shift,
    a quotient, a remainder or a sum is one follows from what it is worked out
    from, not from any fact that says so. *)
 let spec low (v : u8) : bool
+  ensures result ==> v < 99
 = v < 99
 
 let masked (x : u32) : u8
@@ -16,13 +17,13 @@ let joined (x : u8) (y : u16) : u8
 = 2
 
 let shifted (x : u16) : u8
-  requires low (x >> 8)
-  ensures (x >> 8) < 99
+  requires low ((x >> 11) % 86)
+  ensures ((x >> 11) % 86) < 99
 = 3
 
 let parted (x : int{0..2550}) : u8
-  requires low (x / 10)
-  ensures (x / 10) < 99
+  requires low (x / 10 % 85)
+  ensures (x / 10 % 85) < 99
 = 4
 
 let left (x : int{0..2550}) : u8

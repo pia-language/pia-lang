@@ -216,6 +216,7 @@ let suits (c : core) (l : logic) (exact : bool) (made : [u32]) (subst : [u32]) (
          else if meaning c.class l.top g = 22 then (
            free <- free +| 1;
            ok <- (if exact then row l.top g = row l.top h else row made g = 0 || meaning c.class l.top h = 22))
+         else if meaning c.class l.top g = 23 then ok <- meaning c.class l.top h = 23
          else (
            let lo : usize = from_row l.aend g in
            let hi : usize = row l.aend g in

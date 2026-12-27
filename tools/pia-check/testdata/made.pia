@@ -1,0 +1,31 @@
+(* What a specification function means depends on how its arguments were made:
+   the calls in its body are under a guard for each one that may be out of its
+   type's range. The core file says it for each way that the goals have. And a
+   function that is for one target has that one's constants. *)
+module Made
+
+let spec within (n : u32) (m : u32) (i : u32) : bool = m <= n && i < n - m
+
+let spec under (xs : [u32]) (n : u32) (m : u32) (c : u32) : bool
+= forall (i in 0 .. c). within n m i ==> i < 4000
+
+let lemma under_less (xs : [u32]) (n : u32) (m : u32) (c : u32) : unit
+  requires m >= 1 && under xs n (m - 1) c
+  ensures under xs n (m - 1) c
+= ()
+
+let spec total (n : u32) (m : u32) (i : u32) : u32
+= if within n m i then i else 0
+
+let lemma total_zero (n : u32) (i : u32) : unit
+  requires n >= 1
+  ensures total n (n - 1) i = 0 && total n n i = 0
+= ()
+
+let lemma pages : unit @target(x86_64_linux)
+  ensures Target.page_size = 4096
+= ()
+
+let lemma pages_arm : unit @target(arm64_macos)
+  ensures Target.page_size = 16384
+= ()
