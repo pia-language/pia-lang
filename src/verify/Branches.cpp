@@ -115,7 +115,14 @@ bool Encoder::stepIf(mlir::scf::IfOp ifOp) {
   auto heldOnly = [&](Value buffer) {
     return !holdsSlices(buffer.getType()) && !innerBefore.count(buffer);
   };
-  for (Value buffer : inProgramOrder(innerLengths_)) {
+  // Only the buffers whose lengths the branches left apart are merged, in
+  // program order: sorting every buffer at every `if` grew with the square
+  // of the buffers a function holds, such as its default heaps (#2160).
+  llvm::SmallVector<Value> apart;
+  for (auto &[buffer, lens] : innerLengths_)
+    if (thenInner.lookup(buffer) != lens)
+      apart.push_back(buffer);
+  for (Value buffer : inProgramOrder(apart)) {
     Value &lens = innerLengths_[buffer];
     Value t = thenInner.lookup(buffer);
     if (!t && heldOnly(buffer))

@@ -869,6 +869,16 @@ Query buildQuery(mlir::ModuleOp module, const ModuleScan &scan,
 #else
   b.create<mlir::smt::YieldOp>(b.getUnknownLoc());
 #endif
+  // And so are the terms and constants only those assertions read, which
+  // export, the Presburger stage and Z3's parser would each walk again.
+  // A lead term is read only once it is exported below, so with one they
+  // stay.
+  if (unrelated && !enc.leadTerm())
+    for (Operation &op : llvm::make_early_inc_range(llvm::reverse(*block)))
+      if (op.use_empty() &&
+          !mlir::isa<mlir::smt::AssertOp, mlir::smt::YieldOp>(op) &&
+          mlir::isa<mlir::smt::SMTDialect>(op.getDialect()))
+        op.erase();
   Query q;
   if (coreFile && enc.goalAssertion()) {
     auto indexOf = coreIndex(fn);
