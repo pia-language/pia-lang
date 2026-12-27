@@ -83,7 +83,19 @@ exports_files([
     "waits.pia",
     "shapes.pia",
     "smooth.pia",
+    "tasks.pia",
     "types.pia",
     "types_main.c",
 ])
 
+
+pia_library(
+    name = "tasks",
+    src = "tasks.pia",
+    debug = True,
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Task:scope",
+    ],
+)

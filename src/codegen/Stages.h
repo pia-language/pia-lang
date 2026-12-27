@@ -87,6 +87,12 @@ constexpr llvm::StringLiteral kOrderedAsm = "pia.ordered";
 // callers probeStringLists marks.
 constexpr llvm::StringLiteral kStringsSize = "__pia_strings_size";
 
+// The two routines that a call of a `@serial` foreign function is between.
+// ForeignLowering calls them, and Emit.cpp's defineSerialLock gives their
+// bodies.
+constexpr llvm::StringLiteral kSerialEnter = "__pia_serial_enter";
+constexpr llvm::StringLiteral kSerialLeave = "__pia_serial_leave";
+
 // The C name of a Pia function: each prime becomes `_prime`, so `step'`
 // is `step_prime` (codegen.md, "C ABI").
 std::string cName(llvm::StringRef name);

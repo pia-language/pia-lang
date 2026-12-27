@@ -1357,7 +1357,8 @@ static std::map<std::string, std::string> reaching(const Node &resolved,
       if (body.kind == N::Apply && !body.kids.empty() &&
           body.kids[0]->kind == N::Name && body.kids[0]->text == "extern" &&
           !(oneTask && specItem(*item)) &&
-          !(seek == Seek::OneTask && declared(*item, "threadsafe")) &&
+          !(seek == Seek::OneTask &&
+            (declared(*item, "threadsafe") || declared(*item, "serial"))) &&
           !(seek == Seek::Blocking && !declared(*item, "blocking")))
         w = cat("the extern '", item->text, "'");
     }

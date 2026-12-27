@@ -1,0 +1,44 @@
+import Pia.Task.Tasks { Task, pause, run, spawn, join }
+import Pia.Task.Scope.Scopes { make, start, close }
+
+(* Adds the squares below `n`, one a turn. *)
+let squares (n : int{0..100}) : u32 @suspends =
+  let sum : mutable u32 = 0 in
+  for i in 0 .. n
+    invariant sum <= 10'000 * i
+  do
+    wait pause;
+    sum <- sum + i * i
+  done;
+  sum
+
+(* Waits for a task that adds them. *)
+let doubled (n : int{0..100}) : u32 @suspends =
+  match spawn (squares n) with
+  | Err f -> run f
+  | Ok h -> let v = wait (join h) in v +| v
+
+(* Adds them itself. *)
+let checked (n : int{0..100}) : unit @suspends =
+  let _ = wait (squares n) in ()
+
+let look (x : u32) : u32 = x / 2
+
+let program (n : int{0..100}) : u32 @suspends =
+  match make with
+  | Err _ -> 0
+  | Ok s0 ->
+    let s : mutable = s0 in
+    (match start s (checked 7) with | Ok -> () | Err f -> run f);
+    let v =
+      (match spawn (doubled n) with
+       | Err f -> run f
+       | Ok h ->
+         for i in 0 .. 8 do wait pause done;
+         let half = look 14 in
+         let v = wait (join h) in
+         v +| half) in
+    wait (close s);
+    v
+
+let main () : i32 = if run (program 5) = 67 then 0 else 1

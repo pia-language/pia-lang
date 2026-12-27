@@ -22,9 +22,9 @@ interface Scopes = sig
   let room = type { live : u64; waiters : line } @sealed
   (** Tasks that all end before it does. Whoever holds it closes it, and until then what they borrow stays lent. *)
   let scope = type { at : u64; block : u32 } @linear @sealed @concurrent @sendable
-  (** What a task in a scope is: the frame, and where its scope and its own memory are. *)
-  let member = let (t : type) => type { home : u64; block : u32; it : t } @linear @sealed
-  let cell = let (t : type) => type { node : [u64; 4]; it : member t } @linear @sealed
+  (** A task's memory: its node, where its scope is and which block this is, and then its frame. *)
+  let cell = let (t : type) => type { node : [u64; 4]; home : u64; block : u64; it : t } @linear @sealed
+  let member = type { home : u64; block : u32 }
   (** What `make` and the others are made of. *)
   let enter : (at : u64) -> unit
     requires held at
@@ -32,6 +32,13 @@ interface Scopes = sig
     requires held at
   let must_wait : (at : u64) -> bool
     requires held at
+  let member_of : (at : u64) -> member
+    requires held at
+    ensures held result.home
+  let set_member : (at : u64) -> (m : member) -> unit
+    requires held at
+  let frame_of : (at : u64) -> u64
+    ensures held result
   let turn : (t : type where Task t unit) -> (at : u64) -> bool @reenters
     requires held at
   (** A scope with no tasks yet. *)
@@ -47,8 +54,21 @@ end
 
 let room = type { live : u64; waiters : line } @sealed
 let scope = type { at : u64; block : u32 } @linear @sealed @concurrent @sendable
-let member = let (t : type) => type { home : u64; block : u32; it : t } @linear @sealed
-let cell = let (t : type) => type { node : [u64; 4]; it : member t } @linear @sealed
+let cell = let (t : type) => type { node : [u64; 4]; home : u64; block : u64; it : t } @linear @sealed
+let member = type { home : u64; block : u32 }
+
+let member_of (at : u64) : member
+= let w : [member] = unsafe view (at +| 32) 1 in
+  let m = w.[0] in
+  assume held m.home;
+  m
+let set_member (at : u64) (m : member) : unit
+= let w : mutable [member] = unsafe view (at +| 32) 1 in w.[0] <- m
+
+(* Where `get` and `put` find the frame, which they take to be after a node: 16
+   bytes on, past those two. tools/debug/pia_fibres.py finds it there too. *)
+let frame_of (at : u64) : u64
+= assume held (at +| 16); at +| 16
 
 let make () : result scope Pia.Mem.Alloc.oom
 = match Pia.Mem.Cache.take<room> with
@@ -85,17 +105,16 @@ let must_wait (at : u64) : bool
    queue is told not to look at it again. *)
 let turn (t : type where Task t unit) (at : u64) : bool @reenters
   requires held at
-= let m : mutable member t = get at in
-  assume ok m.it && ended m.it = false;
-  resume m.it;
-  if is_done m.it = false then (put at m; false)
+= let it : mutable t = get (frame_of at) in
+  assume ok it && ended it = false;
+  resume it;
+  if is_done it = false then (put (frame_of at) it; false)
   else
-    (let { home; block; it } = m in
+    (let { home; block } = member_of at in
      outcome it;
      let slot : mutable [cell t] = unsafe view at 1 in
      Pia.Mem.Cache.give<cell t> { slot = slot; i = block; owner = Pia.Mem.Cache.home };
      vanish;
-     assume held home;
      leave home;
      true)
 
@@ -107,9 +126,9 @@ let start (t : type where Sendable t && Task t unit) (s : borrowed(first) inout 
   | Ok { slot; i; _ } ->
     let bytes : [u8] = cast slot in
     let at = address bytes in
-    let m : member t = { home = s.at; block = i; it = first } in
     assume held at && held s.at;
-    put at m;
+    set_member at { home = s.at; block = i };
+    put (frame_of at) first;
     install at { go = turn<t>; next = 0; waiter = 0; state = 0 };
     enter s.at;
     Ok ()

@@ -1181,14 +1181,15 @@ void Gen::checkOneTask(const Node &program) {
                    ": iterations run at the same time, and its module says "
                    "only one task may call it (@one_task), since it may "
                    "use the module's state or call a foreign function not "
-                   "marked @threadsafe"));
+                   "marked @threadsafe or @serial"));
       else
         failAt(program, op->getLoc(),
                cat("a spread cannot call the foreign function '", r.foreign,
                    "'", via,
                    ": iterations run at the same time, and its declaration "
                    "does not say that calls of it may overlap; mark it "
-                   "@threadsafe if the C library promises that"));
+                   "@threadsafe if the C library promises that, or "
+                   "@serial for a lock around each call"));
     });
   });
   // `@threadsafe` on a Pia function: it may run beside anything, so neither

@@ -6,12 +6,15 @@
 // RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
 // PIAI: let roll : () -> i32 @trusted @one_task
 // PIAI: let safe : () -> i32 @trusted @impure{{$}}
+// PIAI: let locked : () -> i32 @trusted @impure{{$}}
 // PIAI: let six : () -> i32{{$}}
 *)
 import Dice.Rolls
 
 let safe (dst : out mutable [i32]) : unit =
   spread i in 0 .. len dst do dst.[i] <- Dice.safe done
+let locked (dst : out mutable [i32]) : unit =
+  spread i in 0 .. len dst do dst.[i] <- Dice.locked done
 let six (dst : out mutable [i32]) : unit =
   spread i in 0 .. len dst do dst.[i] <- Dice.six done
 
