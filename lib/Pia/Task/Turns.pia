@@ -58,7 +58,7 @@ interface Turns = sig
   let lemma staying_turn : (s : view) -> (t : view) -> unit
     requires since s (stayings t.pick - stayings s.pick) t
     ensures t.turns - s.turns <= most_turns s.ahead
-  (** For the queue of all, by any one worker's turns, if no other worker ever takes from it. *)
+  (** For the queue of all, by any one worker's turns, if no other worker ever takes from it, and none moves the task to its own queue first, behind at most 191 others. *)
   let lemma turn_of_all : (s : view) -> (t : view) -> unit
     requires since s (alls t.pick - alls s.pick) t
     ensures t.turns - s.turns <= 244 * (s.ahead + 1) + 3

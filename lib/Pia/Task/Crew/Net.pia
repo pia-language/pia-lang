@@ -174,7 +174,9 @@ let ring_at (port : u64) (door : u64) (ns : u64) : bool = note port (now +| ns +
    and for writers, which a task reads with no lock; the lines of the two; until
    when anybody waits, or zero; when a timer is due that looks at it, or zero;
    whether it was stopped; the crew whose poller tells of its socket; its block;
-   the crew that has its timer; and whether news lets in one reader. *)
+   the crew that has its timer; whether news lets in one reader; the poller that
+   tells of its socket; and how many times in a row a task waited here on
+   another worker than that one's. *)
 let cell = type { words : [u64; 16] }
 
 let word (at : u64) (i : int{0..15}) : u64 = let w : [u64] = unsafe view at 16 in w.[i]
@@ -400,14 +402,44 @@ let ends_by (port : u64) (gate : u64) (until : u64) : bool
 
 let stood = type | Stands | Try_again | Too_late | Halted | Refused of errno
 
+(* A socket's home is the poller that tells of it. Its news has the task run on
+   that worker, so where a task went on with another one, which had nothing to
+   do, the socket follows it once it has waited there a few times in a row.
+   Else the first worker would keep all that it ever accepted, and the others
+   would have to come for each piece of news. Several tasks wait at a listener,
+   which stays. *)
+let home_of (sys : borrowed poller) : u64 = if sys.raw < 0 then 0 else sys.raw
+
+let settle (sys : borrowed poller) (gate : u64) : unit
+= set gate 14 (home_of sys);
+  set gate 15 0
+
+let strays (sys : borrowed poller) (gate : u64) : bool
+= if word gate 14 = home_of sys || word gate 13 = 1 then (set gate 15 0; false)
+  else
+    (let n = word gate 15 +| 1 in
+     set gate 15 n;
+     n >= 4)
+
+(* The poller that it leaves is of this crew, so it is open. What that one still
+   has to tell only has a task look in vain, and the next one tells at once of
+   what there is already. *)
+let leave_home (gate : u64) (fd : i32) : unit
+= let raw = word gate 14 in
+  if raw <= 0x7FFF'FFFF then
+    (let old' : poller = { raw = raw } in
+     detach old' fd;
+     let { raw = _ } = old' in ())
+
 let stand_at (port : u64) (gate : u64) (fd : i32) (reads : bool) (seen : u64) (door : u64) : stood
 = let r : mutable room = fetch port in
   let crew = r.crew in
   lock gate;
   (* The system tells at once of what there is already. *)
   let told : result unit errno =
-    if word gate 10 = crew then Ok ()
-    else (r.used <- true; set gate 10 crew; attach r.sys fd gate) in
+    if word gate 10 <> crew then (r.used <- true; set gate 10 crew; settle r.sys gate; attach r.sys fd gate)
+    else if strays r.sys gate then (r.used <- true; leave_home gate fd; settle r.sys gate; attach r.sys fd gate)
+    else Ok () in
   let until = word gate 7 in
   (* A limit set in an earlier crew went with that crew's timers. *)
   let lost = until > 0 && word gate 12 <> crew in

@@ -257,6 +257,16 @@
     "heaps": {
       "pia": "bench/heaps/heaps.pia",
       "cpp": "bench/heaps/heaps.cpp"
+    },
+    "pingpong": {
+      "pia": "bench/pingpong/pingpong.pia",
+      "go": {
+        "gonet": "bench/pingpong/gonet/main.go",
+        "gohttp": "bench/pingpong/gohttp/main.go"
+      },
+      "cargo": {
+        "tokio": "bench/pingpong/tokio"
+      }
     }
   },
   "target_modules": {

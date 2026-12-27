@@ -70,6 +70,33 @@ Each benchmark line should then carry `hw_cycles_per_item`, `hw_instructions_per
 
 `bench/micro/hash_map` measures `Pia.Mem.HashMap`'s `flat_hash_map` against `std::unordered_map`, Abseil's `flat_hash_map`, `ankerl::unordered_dense::map` and Rust's `HashMap`, and `bench/micro/sparse_hash` measures `Pia.Mem.SparseHash`'s `flat_sparse_hash_map` against Google's `sparse_hash_map`, at 1,000 to 10,000,000 keys, with the same cases (the sparse map has no walk yet). Every map uses its library's default allocator, starts empty and is not presized, and Pia's frees what it took. `std::unordered_map` and `sparse_hash_map` are compared with Pia's hash, since their default, `std::hash`, is the identity, which these keys flatter, and each is also reported with `std::hash`. Their READMEs ([hash_map](https://github.com/pia-language/pia-lang/blob/main/bench/micro/hash_map/README.md), [sparse_hash](https://github.com/pia-language/pia-lang/blob/main/bench/micro/sparse_hash/README.md)) have the numbers and the gaps they found.
 
+## A server under load { #a-server-under-load }
+
+`bench/pingpong` puts load on a server that answers every HTTP request with `pong` ([#989](https://github.com/pia-language/pia-lang/issues/989)). The answer costs next to nothing, so what is measured is the runtime: waiting for a socket, waking the task whose socket is ready, and starting and ending a task for each connection. Pia's server runs on [`Pia.Task.Crew`](library.md), with a proved stack for each connection. It is compared with the same program on Tokio's tasks and on Go's goroutines, and with Go's `net/http`, which also reads headers and sets a date. Every server starts with nothing allocated, frees what it took and exits.
+
+On 4 cores of an Intel Xeon at 2.1 GHz, two for the server and two for the load, medians of 7 runs that took turns:
+
+| Case | Server | Requests/s | p50 | p99 | p99.9 | CPU for each request | Most memory |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 connections kept open | Pia | 254,280 | 159 µs | 563 µs | 821 µs | 7.6 µs | 4.3 MiB |
+| 64 connections kept open | Tokio | 265,245 | 213 µs | 487 µs | 1,094 µs | 7.0 µs | 2.9 MiB |
+| 64 connections kept open | Go | 188,658 | 253 µs | 1,219 µs | 5,227 µs | 9.4 µs | 4.7 MiB |
+| 64 connections kept open | Go, `net/http` | 82,877 | 620 µs | 2,801 µs | 5,559 µs | 23.3 µs | 13.8 MiB |
+| 1,000 connections kept open | Pia | 276,271 | 3,215 µs | 7,610 µs | 17,591 µs | 7.0 µs | 13.1 MiB |
+| 1,000 connections kept open | Tokio | 253,370 | 1,659 µs | 18,928 µs | 24,408 µs | 7.3 µs | 4.5 MiB |
+| 1,000 connections kept open | Go | 135,806 | 6,490 µs | 16,199 µs | 19,393 µs | 11.8 µs | 8.7 MiB |
+| 1,000 connections kept open | Go, `net/http` | 53,493 | 18,244 µs | 35,544 µs | 41,816 µs | 32.7 µs | 39.9 MiB |
+| a connection for each request, 64 at a time | Pia | 66,324 | 868 µs | 1,816 µs | 9,586 µs | 25.5 µs | 7.5 MiB |
+| a connection for each request, 64 at a time | Tokio | 65,665 | 824 µs | 1,886 µs | 13,753 µs | 25.7 µs | 37.4 MiB |
+| a connection for each request, 64 at a time | Go | 58,383 | 931 µs | 3,111 µs | 14,140 µs | 29.5 µs | 9.9 MiB |
+| a connection for each request, 64 at a time | Go, `net/http` | 40,686 | 1,413 µs | 4,080 µs | 14,668 µs | 45.4 µs | 13.6 MiB |
+
+- **Pia and Tokio are level, and both are ahead of Go.** Their medians change places from run to run. With 1,000 connections, a second run had Tokio 18% ahead ([#2149](https://github.com/pia-language/pia-lang/issues/2149)).
+- **Pia's slowest answers come sooner** with 1,000 connections: its 99th percentile is under half of Tokio's, since a worker runs its tasks in the order they came and asks for news of its sockets every 61 turns. Tokio's median is about half of Pia's.
+- **A stack takes more memory than a future** while 1,000 connections are open, 13 MiB against 4.5. With short connections it is the other way round, 7.5 against 37.
+
+The machine is a shared one, and rates move by a third between runs, so nothing here gates. [Its README](https://github.com/pia-language/pia-lang/blob/main/bench/pingpong/README.md) says how to run it, and [build times](build-times.md#micro-benchmarks) has what each server takes to build.
+
 ## Designed, not built yet
 
 ADR 0099 adds, in steps:

@@ -7,7 +7,8 @@
 
    A worker takes from the front of its own queue (Pia.Task.Deque), so no task
    is overtaken for long, and from the one queue of all (Pia.Task.Shared) in
-   one turn of 61. One with nothing to do hunts: it takes half of another's
+   one pick of 61. At one turn of 61 it also moves some of that queue behind
+   its own tasks, if it has room. One with nothing to do hunts: it takes half of another's
    queue. One hunts at a time (Pia.Task.Idle), and one that finds nothing
    sleeps until a task is queued that it could run (Pia.Sys.Bell), or the
    system has news for a task that waits on it (Pia.Task.Crew.Net).
@@ -36,7 +37,7 @@ import Pia.Mem.Heap.Heaps
 import Pia.Coro.Coroutines { coro, yielder, berth, make, make_deep, seated, seat_of, own_seat, turn, give_way, stow, ended_at, unmake, unread, bury }
 import Pia.Coro.Memory.Memory { guarded, unmap, signal_bytes, take_signals, give_back_signals }
 import Pia.Task.Queue.Queues { held }
-import Pia.Task.Deque.Deques { push, take, some, steal }
+import Pia.Task.Deque.Deques { push, take, some, half_empty, steal }
 import Pia.Task.Shared.Shareds as Common
 import Pia.Task.Finish.Finishes as Finish
 import Pia.Task.Idle.Idlers as Idle
@@ -414,6 +415,30 @@ let gather (ship : u64) (n : team) (w : u64) : bool
      (if more > 1 then look ship n);
      more > 0)
 
+(* Has tasks from outside the worker stand behind those that it has: some of the
+   queue of all, and those that the system has news for. It does both or neither,
+   so a busy crew keeps neither waiting for the other. With more than half its
+   queue full it does neither, or the tasks that find no room would go to the
+   queue of all, and wait there for much longer than their turn. `work` then
+   looks for news on every eighth time all the same, so that tasks that never
+   wait cannot keep the others from it. *)
+let restock (ship : u64) (n : team) (w : u64) : bool
+= let q : [atomic u64] = unsafe view (w +| 128) 288 in
+  let all : [atomic u64] = unsafe view (ship +| 256) 48 in
+  if half_empty q = false then false
+  else
+    (let some' : mutable u64 = 0 in
+     let left : mutable u64 = 64 in
+     while left > 0
+       decreases left
+     do
+       left <- left - 1;
+       let x = Common.take all in
+       if x = 0 then left <- 0 else (queue w x; some' <- some' +| 1)
+     done;
+     (if some' > 1 then look ship n);
+     gather ship n w || some' > 0)
+
 (* Sleeps until the worker is roused, or the system has news for its tasks. It
    hunts from then on if it was roused, and not if it woke for the system's news
    or for its inbox. A ring that comes after what it woke for is heard later, and
@@ -638,13 +663,14 @@ let work (ship : u64) (n : team) (me : int{0..1023}) : unit @reenters
   do
     left <- left - 1;
     turns <- turns +| 1;
-    (if turns % 61 = 0 then (let _ = gather ship n w in ()));
+    (if turns % 61 = 0 then
+       (let _ = (if turns % 488 = 0 && half_empty mine = false then gather ship n w else restock ship n w) in ()));
     (if soon <> 0 && may_follow row = false then (queue w soon; soon <- 0));
     let x : mutable u64 = soon in
     (if x <> 0 then row <- row + 1
      else
        (row <- 0;
-        (if hunting = false && some mine = false && word (homes w) 0 = 0 && Inbox.some (inbox w) = false && gather ship n w = false then hunting <- Idle.hunt idle);
+        (if hunting = false && some mine = false && word (homes w) 0 = 0 && Inbox.some (inbox w) = false && restock ship n w = false then hunting <- Idle.hunt idle);
         picks <- picks +| 1;
         x <- next ship n me picks hunting));
     soon <- 0;
