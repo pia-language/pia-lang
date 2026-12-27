@@ -109,7 +109,7 @@ core=$tmp/indexed.core
 "$piac" --verify --no-lint --core-file="$core" "$indexed" >/dev/null ||
   fail "piac, on indexed"
 [ "$(solves "$core")" = 14 ] || fail "--solve proves $(solves "$core") by whole numbers, not 14"
-graphed "$core" 9 "smt.bv.mul 6" "smt.array.select 8"
+graphed "$core" 10 "smt.bv.mul 6" "smt.array.select 9"
 for op in "smt.bv.sdiv 12" "smt.bv.mul 6" "smt.array.select 13" "smt.bv.add 10"; do
   LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
   [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
