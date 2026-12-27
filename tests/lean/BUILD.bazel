@@ -202,6 +202,22 @@ lean_check_test(
     src = "Handover.lean",
 )
 
+# Data that the tasks of one thread share (#81): the memory lives until the last
+# hold goes, and one taker at a time has the data, which is what Pia.Task.Nook is
+# trusted for.
+lean_check_test(
+    name = "nook_test",
+    src = "Nook.lean",
+)
+
+# The run queue (#81): no line and no queue names a task that has gone, none is
+# in the queue twice, and none is lost, which is what Pia.Task.Queue is trusted
+# for.
+lean_check_test(
+    name = "queue_test",
+    src = "Queue.lean",
+)
+
 # The heaps of a type on any number of threads (ADR 0132, section 7): a block
 # a heap lends is in no handle's books, and a block given back, on its own
 # thread or through its owner's inbox, is live. Pia.Mem.Heap and

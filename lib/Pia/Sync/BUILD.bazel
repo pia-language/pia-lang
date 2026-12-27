@@ -19,8 +19,7 @@ pia_library(
     deps = [
         "//lib/Pia:task",
         "//lib/Pia/Mem:alloc",
-        "//lib/Pia/Mem:cache",
-        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Task:nook",
         "//lib/Pia/Task:queue",
     ],
 )
@@ -35,8 +34,7 @@ pia_library(
         "//lib/Pia:task",
         "//lib/Pia/Core:option",
         "//lib/Pia/Mem:alloc",
-        "//lib/Pia/Mem:cache",
-        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Task:nook",
         "//lib/Pia/Task:queue",
     ],
 )

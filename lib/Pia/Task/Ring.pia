@@ -1,0 +1,162 @@
+(* Pia.Task.Ring: room for a fixed number of values, which come out in the
+   order they went in (#81). A channel keeps what was sent in one.
+
+   The values lie in one block, from `head` on and past its end at its start
+   again. `states` says which slots hold one, so that a value is moved in and
+   out, never copied, and none is written over. *)
+module Pia.Task.Ring : Rings
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Slab.Slabs
+import Pia.Sys.Pages.Pages
+import Pia.Mem.Heap.Heaps
+
+interface Rings = sig
+  (** Whether slot `j` of `n` holds a value, when `count` of them do from `head` on. *)
+  let spec full_at : (j : usize) -> (head : usize) -> (count : usize) -> (n : usize) -> bool
+    requires head < n && count <= n
+  (** Those slots of `xs` hold a value, and the others none. *)
+  let spec states : (t : type) -> (xs : [t]) -> (head : usize) -> (count : usize) -> bool
+  (** Room for as many values as `slots` has. *)
+  let ring = let (t : type) => type { slots : Pia.Mem.Pool.lease t program; heap : Pia.Mem.Heap.global t; head : usize; count : usize }
+    where head < len slots.slot && count <= len slots.slot && len slots.slot <= 1'048'576 && states<t> slots.slot head count
+      && Pia.Mem.Heap.ready heap && slots.owner = Pia.Mem.Heap.owner heap
+      && Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks heap) slots.i
+    @linear @sealed
+  (** An empty one with room for `n`. *)
+  let room : (t : type) -> (n : usize) -> result (ring t) Pia.Mem.Alloc.oom
+    requires 0 < n && n <= 1'048'576
+  (** Puts `x` behind the others. *)
+  let add_last : (t : type) -> (r : inout mutable ring t) -> (x : borrowed(program) moved t) -> unit
+    requires r.count < len r.slots.slot
+    ensures r.count = old r.count + 1 && len r.slots.slot = old (len r.slots.slot)
+  (** Takes the oldest one out. *)
+  let take_first : (t : type) -> (r : inout mutable ring t) -> borrowed(program) t
+    requires r.count > 0
+    ensures r.count = old r.count - 1 && len r.slots.slot = old (len r.slots.slot)
+  (** Ends an empty one. *)
+  let free : (t : type) -> (r : moved ring t) -> unit
+    requires r.count = 0
+  (** What those rest on: the slots after a value is put behind `count` others, at `k`, or the one at `head` is taken. *)
+  let lemma none_yet : (t : type) -> (xs : [t]) -> unit
+    requires len xs > 0 && (forall (j in 0 .. len xs). (moved xs.[j]))
+    ensures states<t> xs 0 0
+  let lemma shift : (head : usize) -> (count : usize) -> (n : usize) -> (next : usize) -> unit
+    requires head < n && 0 < count && count <= n
+    requires next = (if head < n - 1 then head + 1 else 0)
+    ensures full_at head next (count - 1) n = false
+    ensures forall (j in 0 .. n). j = head || full_at j next (count - 1) n = full_at j head count n
+  let lemma one_more : (t : type) -> (xs : [t]) -> (ys : [t]) -> (head : usize) -> (count : usize) -> (k : usize) -> unit
+    requires states<t> xs head count && count < len xs && len ys = len xs
+    requires k = (if head < len xs - count then head + count else count - (len xs - head))
+    requires (moved ys.[k]) = false && (forall (j in 0 .. len xs). j = k || (moved ys.[j]) = (moved xs.[j]))
+    ensures states<t> ys head (count + 1)
+  let lemma one_less : (t : type) -> (xs : [t]) -> (ys : [t]) -> (head : usize) -> (count : usize) -> (next : usize) -> unit
+    requires states<t> xs head count && count > 0 && len ys = len xs
+    requires next = (if head < len xs - 1 then head + 1 else 0)
+    requires (moved ys.[head]) && (forall (j in 0 .. len xs). j = head || (moved ys.[j]) = (moved xs.[j]))
+    ensures states<t> ys next (count - 1)
+  let lemma empty_at : (t : type) -> (xs : [t]) -> (head : usize) -> (count : usize) -> (k : usize) -> unit
+    requires states<t> xs head count && count < len xs
+    requires k = (if head < len xs - count then head + count else count - (len xs - head))
+    ensures k < len xs && (moved xs.[k])
+  let lemma there_at : (t : type) -> (xs : [t]) -> (head : usize) -> (count : usize) -> unit
+    requires states<t> xs head count && count > 0
+    ensures (moved xs.[head]) = false
+  let lemma all_out : (t : type) -> (xs : [t]) -> (head : usize) -> unit
+    requires states<t> xs head 0
+    ensures forall (j in 0 .. len xs). (moved xs.[j])
+end
+let spec full_at (j : usize) (head : usize) (count : usize) (n : usize) : bool
+  requires head < n && count <= n
+= if head <= n - count then head <= j && j < head + count else head <= j || j < count - (n - head)
+let spec states (t : type) (xs : [t]) (head : usize) (count : usize) : bool @opaque
+= head < len xs && count <= len xs && (forall (j in 0 .. len xs). (moved xs.[j]) = (full_at j head count (len xs) = false))
+let ring = let (t : type) => type { slots : Pia.Mem.Pool.lease t program; heap : Pia.Mem.Heap.global t; head : usize; count : usize }
+    where head < len slots.slot && count <= len slots.slot && len slots.slot <= 1'048'576 && states<t> slots.slot head count
+      && Pia.Mem.Heap.ready heap && slots.owner = Pia.Mem.Heap.owner heap
+      && Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks heap) slots.i
+    @linear @sealed
+
+let lemma none_yet (t : type) (xs : [t]) : unit
+with states
+= ()
+
+let room (t : type) (n : usize) : result (ring t) Pia.Mem.Alloc.oom
+= let g : mutable Pia.Mem.Heap.global t = Pia.Mem.Heap.share<t>? in
+  match Pia.Mem.Heap.take g n with
+  | Err e -> (Pia.Mem.Heap.close g; Err e)
+  | Ok slots -> (none_yet<t> slots.slot; Ok { slots = slots; heap = g; head = 0; count = 0 })
+
+let lemma one_more (t : type) (xs : [t]) (ys : [t]) (head : usize) (count : usize) (k : usize) : unit
+with states
+= ()
+
+(* What taking the first one out does to the slots, by where it lies. *)
+let lemma shift_last (n : usize) (count : usize) : unit
+  requires 0 < n && 0 < count && count <= n
+  ensures full_at (n - 1) 0 (count - 1) n = false
+  ensures forall (j in 0 .. n). j = n - 1 || full_at j 0 (count - 1) n = full_at j (n - 1) count n
+= ()
+
+let lemma shift_flat (head : usize) (count : usize) (n : usize) : unit
+  requires head < n - 1 && 0 < count && count <= n && head <= n - count
+  ensures full_at head (head + 1) (count - 1) n = false
+  ensures forall (j in 0 .. n). j = head || full_at j (head + 1) (count - 1) n = full_at j head count n
+= ()
+
+let lemma shift_wrap (head : usize) (count : usize) (n : usize) : unit
+  requires head < n - 1 && 0 < count && count <= n && head > n - count
+  ensures full_at head (head + 1) (count - 1) n = false
+  ensures forall (j in 0 .. n). j = head || full_at j (head + 1) (count - 1) n = full_at j head count n
+= ()
+
+let lemma shift (head : usize) (count : usize) (n : usize) (next : usize) : unit
+= if head = n - 1 then shift_last n count else if head <= n - count then shift_flat head count n else shift_wrap head count n
+
+let lemma one_less (t : type) (xs : [t]) (ys : [t]) (head : usize) (count : usize) (next : usize) : unit
+with states
+= shift head count (len xs) next
+
+let lemma empty_at (t : type) (xs : [t]) (head : usize) (count : usize) (k : usize) : unit
+with states
+= ()
+
+let lemma there_at (t : type) (xs : [t]) (head : usize) (count : usize) : unit
+with states
+= ()
+
+let lemma all_out (t : type) (xs : [t]) (head : usize) : unit
+with states
+= ()
+
+let add_last (t : type) (r : inout mutable ring t) (x : borrowed(program) moved t) : unit
+= match r with
+  | { slots = s0; heap = h; head = head; count = count } ->
+    let s : mutable Pia.Mem.Pool.lease t program = s0 in
+    let n = len s.slot in
+    let k = if head < n - count then head + count else count - (n - head) in
+    empty_at<t> s.slot head count k;
+    s.slot.[k] <- x;
+    one_more<t> (old r.slots.slot) s.slot head count k;
+    r <- { slots = s; heap = h; head = head; count = count + 1 }
+
+let take_first (t : type) (r : inout mutable ring t) : borrowed(program) t
+= match r with
+  | { slots = s0; heap = h; head = head; count = count } ->
+    let s : mutable Pia.Mem.Pool.lease t program = s0 in
+    let next = if head < len s.slot - 1 then head + 1 else 0 in
+    there_at<t> s.slot head count;
+    let x = s.slot.[head] in
+    one_less<t> (old r.slots.slot) s.slot head count next;
+    r <- { slots = s; heap = h; head = next; count = count - 1 };
+    x
+
+let free (t : type) (r : moved ring t) : unit
+= match r with
+  | { slots = s; heap = h; head = head; count = _ } ->
+    all_out<t> s.slot head;
+    let g : mutable Pia.Mem.Heap.global t = h in
+    Pia.Mem.Heap.give g s;
+    Pia.Mem.Heap.close g

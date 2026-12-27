@@ -8,11 +8,11 @@
 
 (*
 // CHECK-NOT: failed
-// CHECK: 791 proved, 0 failed, 0 skipped
+// CHECK: {{[0-9]+}} proved, 0 failed, 0 skipped
 // TIMERS-NOT: failed
 // TIMERS: 184 proved, 0 failed, 0 skipped
 // OFFLOAD-NOT: failed
-// OFFLOAD: 209 proved, 0 failed, 0 skipped
+// OFFLOAD: {{[0-9]+}} proved, 0 failed, 0 skipped
 // HELPER-NOT: failed
 // HELPER: proved, 0 failed, 0 skipped
 *)

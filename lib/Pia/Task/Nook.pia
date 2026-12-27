@@ -1,0 +1,201 @@
+(* Pia.Task.Nook: data that the tasks of one thread share, and that ends with
+   the last of its holders (#81). Channels, signals and promises are
+   built on it.
+
+   A `nook` is a hold on data in memory of its own. `share` makes another hold
+   on the same data, `take` gives the data to whoever asks, together with a
+   `@linear` value of no bytes, the right to put it back, and `leave` gives up
+   a hold: the last one to go gets the data. So nobody frees the memory while
+   another still has a hold, and nobody reads data that is out. `start_read`
+   lends the data where it is to any number that only read it.
+
+   Tasks change only where they wait, so nobody finds the data out unless its
+   taker waits before putting it back, takes it twice, or takes what is read.
+   Each is a mistake that stops the program, as every deadlock does.
+
+   This is the only trusted part of a channel, a signal or a promise: that these functions
+   do the steps of Nook.lean in tests/lean, which proves for any number of
+   holds that the memory lives until the last one goes, and that one taker at a
+   time has the data, while nobody reads it. *)
+module Pia.Task.Nook @trusted : Nooks
+import Pia.Core.Option.Optional
+import Pia.Mem.Pool.Pools
+import Pia.Mem.Cache.Caches
+import Pia.Task.Queue.Queues { address, one_thread }
+
+interface Nooks = sig
+  (** The memory of a nook: whether the data is in, how many hold it, and the data. *)
+  let cell = let (t : type) => type { word : [u64; 4]; it : t } @linear @sealed
+  (** One hold on a `t`. *)
+  let nook = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+  (** The right to put back what the nook at `at` holds. *)
+  let hole = type { spec at : u64 } @linear @sealed
+  (** Nothing, but for one task at a time: a type with such a field may go to another task and is never shared by two. *)
+  let alone = type { spec at : u64 } @sealed @sendable
+  let for_one : () -> alone
+  (** The only hold on `x`, or `x` again when there is no memory. *)
+  let nook_of : (t : type where Sendable t) -> (x : borrowed(program) moved t) -> borrowed(program) result (nook t) t
+  (** Another hold on the same data. *)
+  let share : (t : type) -> (n : borrowed nook t) -> nook t
+    ensures result.at = n.at
+  (** Takes the data out. It has to go back before the task waits. *)
+  let take : (t : type) -> (n : borrowed nook t) -> borrowed(program) (hole, t)
+    ensures result.0.at = n.at
+  (** Puts it back. *)
+  let put : (t : type) -> (n : borrowed nook t) -> (h : moved hole) -> (x : borrowed(program) moved t) -> unit
+    requires h.at = n.at
+  (** The right to read what the nook at `at` holds. *)
+  let glass = type { spec at : u64 } @linear @sealed
+  (** Reads the data where it is. Any number of tasks may, also while one waits or calls code that reads it again; nobody can take it meanwhile. *)
+  let start_read : (t : type) -> (n : borrowed nook t) -> glass
+    ensures result.at = n.at
+  (** The data, as long as the glass is not given back. *)
+  let look : (t : type) -> (n : borrowed nook t) -> (g : borrowed glass) -> borrowed(g) [t]
+    requires g.at = n.at
+    ensures len result = 1
+  (** Ends reading. *)
+  let end_read : (t : type) -> (n : borrowed nook t) -> (g : moved glass) -> unit
+    requires g.at = n.at
+  (** Gives up a hold. The last one gets the data. *)
+  let leave : (t : type) -> (n : moved nook t) -> borrowed(program) Pia.Core.Option.option t
+  (** Stops the program: for what its user knows never happens and cannot prove. *)
+  let stop : () -> unit
+    ensures false
+  (** Stops the program where a value is left that nobody should have. *)
+  let stop_with : (t : type) -> (x : borrowed(program) moved t) -> unit
+    ensures false
+  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
+  let theory Cells
+  (** What the above is made of: `held at` says that a cell of this module is at `at`. *)
+  let spec held : (at : u64) -> bool
+  let mark : (at : u64) -> (full : bool) -> unit
+    requires held at
+  let read_by : (at : u64) -> (more : bool) -> unit
+    requires held at
+  let count : (at : u64) -> (more : bool) -> u64
+    requires held at
+  let out_of : (t : type) -> (at : u64) -> borrowed(program) t
+    requires held at
+  let into : (t : type) -> (at : u64) -> (x : borrowed(program) moved t) -> unit
+    requires held at
+end
+
+let cell = let (t : type) => type { word : [u64; 4]; it : t } @linear @sealed
+let nook = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+let hole = type { spec at : u64 } @linear @sealed
+let glass = type { spec at : u64 } @linear @sealed
+let alone = type { spec at : u64 } @sealed @sendable
+
+let for_one () : alone = { at = 0 }
+
+let theory Cells = sig
+  let spec here : (at : u64) -> bool
+end
+let model anywhere : Cells = struct
+  let spec here (at : u64) : bool = true
+end
+
+let spec held (at : u64) : bool = Cells.here at
+
+let halt () : unit ensures false = extern "abort"
+let stop () : unit = halt
+
+(* The first word is 0 while the data is out, and otherwise one more than the
+   number that read it. Taking what is out or read, and putting in what is
+   there, stop the program. *)
+let mark (at : u64) (full : bool) : unit
+= one_thread;
+  let w : mutable [u64] = unsafe view at 2 in
+  let now = if full then 1 else 0 in
+  if w.[0] <> 1 -| now then stop else w.[0] <- now
+
+(* One more that reads, which stops the program while the data is out, or one
+   less. *)
+let read_by (at : u64) (more : bool) : unit
+= one_thread;
+  let w : mutable [u64] = unsafe view at 2 in
+  if w.[0] = 0 then stop else w.[0] <- (if more then w.[0] +| 1 else w.[0] -| 1)
+
+(* The second word is how many hold the nook: one more, or one less. *)
+let count (at : u64) (more : bool) : u64
+= one_thread;
+  let w : mutable [u64] = unsafe view at 2 in
+  w.[1] <- (if more then w.[1] +| 1 else w.[1] -| 1);
+  w.[1]
+
+(* A record may lay its fields out in another order, so where the parts are is
+   settled here: the words at `at`, and the data 32 bytes on. *)
+let out_of (t : type) (at : u64) : borrowed(program) t
+= let w : mutable [t] = unsafe view (at +| 32) 1 in
+  assume moved w.[0] = false;
+  w.[0]
+
+let into (t : type) (at : u64) (x : borrowed(program) moved t) : unit
+= let w : mutable [t] = unsafe view (at +| 32) 1 in
+  assume moved w.[0];
+  w.[0] <- x
+
+(* Nothing after `stop` runs. It says where the value goes. *)
+let stop_with (t : type) (x : borrowed(program) moved t) : unit
+= stop;
+  assume held 0;
+  into<t> 0 x
+
+let nook_of (t : type where Sendable t) (x : borrowed(program) moved t) : borrowed(program) result (nook t) t
+= match Pia.Mem.Cache.take<cell t> with
+  | Err _ -> Err x
+  | Ok lease ->
+    let { slot = there; i; _ } = lease in
+    let bytes : [u8] = cast there in
+    let at = address bytes in
+    let w : mutable [u64] = unsafe view at 2 in
+    w.[0] <- 1;
+    w.[1] <- 1;
+    assume held at;
+    into<t> at x;
+    Ok { at = at; block = i }
+
+let share (t : type) (n : borrowed nook t) : nook t
+= let at = n.at in
+  assume held at;
+  let _ = count at true in
+  { at = at; block = n.block }
+
+let take (t : type) (n : borrowed nook t) : borrowed(program) (hole, t)
+= let at = n.at in
+  assume held at;
+  mark at false;
+  ({ at = at }, out_of<t> at)
+
+let put (t : type) (n : borrowed nook t) (h : moved hole) (x : borrowed(program) moved t) : unit
+= let { _ } = h in
+  let at = n.at in
+  assume held at;
+  mark at true;
+  into<t> at x
+
+let start_read (t : type) (n : borrowed nook t) : glass
+= let at = n.at in
+  assume held at;
+  read_by at true;
+  { at = at }
+
+let look (t : type) (n : borrowed nook t) (g : borrowed glass) : borrowed(g) [t]
+= let at = n.at in unsafe view (at +| 32) 1
+
+let end_read (t : type) (n : borrowed nook t) (g : moved glass) : unit
+= let { _ } = g in
+  let at = n.at in
+  assume held at;
+  read_by at false
+
+let leave (t : type) (n : moved nook t) : borrowed(program) Pia.Core.Option.option t
+= let { at; block } = n in
+  assume held at;
+  if count at false > 0 then None
+  else
+    (mark at false;
+     let x = out_of<t> at in
+     let there : mutable [cell t] = unsafe view at 1 in
+     Pia.Mem.Cache.give<cell t> { slot = there; i = block; owner = Pia.Mem.Cache.home };
+     Some x)

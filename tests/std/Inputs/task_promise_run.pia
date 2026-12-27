@@ -77,10 +77,24 @@ let one_value () : u32 @suspends
     | None -> 0
     | Some x -> if (n = 7 || n = 9) && x.a = n && again = 1 then 1 else 0
 
+(* Who reads a value may read it again, and may find it set. *)
+let twice () : u32
+= match make_once<pair> with
+  | Err _ -> 0
+  | Ok o ->
+    let n = read_or o (let () : pair => { a = 3; b = 4 }) (let [borrowed o] (x : borrowed pair) : u32 =>
+      let y = read_or o (let () : pair => { a = 0; b = 0 }) (let (z : borrowed pair) : u32 => z.b) in
+      let set = (match offer o { a = 9; b = 9 } with Ok -> 100 | Err w -> w.a) in
+      x.a +| y +| set) in
+    match into_inner o with
+    | None -> 0
+    | Some x -> n +| x.b
+
 let main () : i32
 = if run ask <> 124 then 1
   else if run boxed <> 41 then 2
   else if run one_value <> 1 then 3
+  else if twice <> 20 then 7
   else
     (let bad : mutable i32 = 0 in
      for seed in 1 .. 64 do

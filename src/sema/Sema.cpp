@@ -2404,18 +2404,26 @@ static void recordNames(const Node &n, const FuncSig &sig,
     recordNames(*n.kids[1], sig, types, lent, out);
     return;
   }
-  if ((n.kind == NodeKind::TypeName || n.kind == NodeKind::TypeInst) &&
-      !llvm::is_contained(sig.typeParams, n.text)) {
+  // `box t` names its type in its first kid, `box<t>` in its text.
+  bool applied = n.kind == NodeKind::TypeApp && !n.kids.empty() &&
+                 n.kids[0]->kind == NodeKind::TypeName;
+  const std::string &name = applied ? n.kids[0]->text : n.text;
+  llvm::ArrayRef<syntax::NodePtr> args(n.kids);
+  if (applied)
+    args = args.drop_front();
+  if ((applied || n.kind == NodeKind::TypeName ||
+       n.kind == NodeKind::TypeInst) &&
+      !llvm::is_contained(sig.typeParams, name)) {
     // A variant holds what its payloads do, and `result (coro y v d) e`
     // names the one that hides a loan.
-    const Generic *g = types.generic(n.text);
-    mlir::Type t = g ? mlir::Type() : types.named(n.text);
+    const Generic *g = types.generic(name);
+    mlir::Type t = g ? mlir::Type() : types.named(name);
     bool variant = g ? g->value && !g->value->kids.empty() &&
                            g->value->kids[0]->kind == NodeKind::Variants
                      : t && types.isVariant(t);
     auto rt = mlir::dyn_cast_or_null<RecordType>(t);
     bool always =
-        lent.empty() || llvm::none_of(n.kids, [&](const syntax::NodePtr &k) {
+        lent.empty() || llvm::none_of(args, [&](const syntax::NodePtr &k) {
           return k && k->kind == NodeKind::TypeName && k->text == lent;
         });
     // A name that means nothing here, as an importer may not know every type
@@ -2425,9 +2433,9 @@ static void recordNames(const Node &n, const FuncSig &sig,
     else if (rt && !variant)
       out[rt.getName().split('<').first.str()] |= always;
     else if (!g && !t)
-      out[n.text.substr(n.text.rfind('.') + 1)] |= always;
+      out[name.substr(name.rfind('.') + 1)] |= always;
   }
-  for (const syntax::NodePtr &k : n.kids)
+  for (const syntax::NodePtr &k : args)
     if (k)
       recordNames(*k, sig, types, lent, out);
 }

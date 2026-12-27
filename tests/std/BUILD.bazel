@@ -255,6 +255,7 @@ lit_tests(
         "//lib/Pia/Sync:Signal.pia",
         "//lib/Pia/Sync:Spin.pia",
         "//lib/Pia/Sys:Thread.pia",
+        "//lib/Pia/Task:Nook.pia",
         "//lib/Pia/Sys:Bell.pia",
         "//lib/Pia/Sys:Helper.pia",
         "//lib/Pia/Task:Board.pia",
@@ -271,6 +272,7 @@ lit_tests(
         "//lib/Pia/Task/Crew:Net.pia",
         "//lib/Pia/Task/Crew:Offload.pia",
         "//lib/Pia/Task:Queue.pia",
+        "//lib/Pia/Task:Ring.pia",
         "//lib/Pia/Task:Scope.pia",
         "//lib/Pia/Test:Arb.pia",
         "//lib/Pia/Test:Gen.pia",
@@ -695,6 +697,28 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :task_promise_run)"],
     data = [":task_promise_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_line_stop.pia: a task that would leave its address in a line stops
+# the program, and so do the other ways to break the rules of a line (#81).
+pia_binary(
+    name = "task_line_stop",
+    src = "Inputs/task_line_stop.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Sys:posix",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+sh_test(
+    name = "task_line_stop_test",
+    srcs = ["task_line_stop_test.sh"],
+    args = ["$(rootpath :task_line_stop)"],
+    data = [":task_line_stop"],
     target_compatible_with = PIA_TARGETS,
 )
 

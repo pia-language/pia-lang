@@ -66,7 +66,8 @@ TIER_FREE, TIER_CLASS, TIER_USED, TIER_RUNS = 2, 4, 15, 19
 CELLS = "__pia_static_Pia$Mem$Cache$objects.cache_Pia.Task."
 CELL = ("cell_", "Scope.cell_")
 # A cell starts with the queue's node (lib/Pia/Task/Queue.pia): the function
-# that runs the task, the next in the queue, who joins it, and its state.
+# that runs the task, the next in the queue, who joins it, and its state, to
+# which 8 is added for each line that it stands in.
 # Where the frame is depends on that function.
 RUNNERS = {"Pia.Task.step<": 32, "Pia.Task.Scope.turn<": 48}
 TASK_STATES = {0: "ready", 1: "waiting", 2: "ready", 3: "ended", 4: "waiting",
@@ -317,7 +318,7 @@ def stackless(target):
             name, offset = runner(target, go)
             if name is None:
                 continue
-            f = Fibre("frame", at, TASK_STATES.get(state, "in an unknown state"),
+            f = Fibre("frame", at, TASK_STATES.get(state % 8, "in an unknown state"),
                       name=name)
             f.waiter = waiter
             f.frame = frame_of(target, name, at + offset)

@@ -1,0 +1,47 @@
+(* The rules of a line of waiting tasks (#81), each broken once. The queue stops
+   the program, since a line would otherwise keep the address of a task that has
+   gone. How many arguments it is given says which. *)
+import Pia.Task.Tasks { run, spawn, join, pause }
+import Pia.Task.Queue.Queues { line, no_line, stand, stand_alone, quit, call, no_more }
+
+(* Stands in lines, and gives the one that its task then ends with. *)
+let stand_in (rule : usize) : line
+= let l : mutable line = no_line in
+  let m : mutable line = no_line in
+  (if rule = 1 then
+     (* Keeps the rules: it leaves each line that it stood in. *)
+     (stand_alone l;
+      stand_alone m;
+      quit l;
+      quit m)
+   else if rule = 2 then
+     (* Ends while it stands in a line. *)
+     stand l
+   else if rule = 3 then
+     (* Stands in two lines as if it were in one. *)
+     (stand l;
+      stand m)
+   else if rule = 4 then
+     (* Stands behind one that is to be alone. *)
+     (stand_alone l;
+      stand l)
+   else
+     (* Ends a line in which it stands. *)
+     stand m);
+  no_more m;
+  l
+
+let ends (rule : usize) : line @suspends
+= wait pause;
+  stand_in rule
+
+let see (rule : usize) : i32 @suspends
+= match spawn (ends rule) with
+  | Err late -> (no_more (run late); 9)
+  | Ok h ->
+    let l : mutable line = wait (join h) in
+    let some = call l in
+    no_more l;
+    if some then 1 else 0
+
+let main (args : [[u8]]) : i32 = run (see (len args))
