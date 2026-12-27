@@ -692,6 +692,7 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Task.Cancel`](../lib/Pia/Task/Cancel.pia) | A token that asks tasks to stop: `make`, `cancel`, `is_cancelled`, `check`, which fails with `Cancelled`, and `pause_or`, which pauses first ([Cancelling a task](#cancelling-a-task)) |
 | [`Pia.Chan`](../lib/Pia/Chan.pia) | Channels between tasks ([#80](https://github.com/pia-language/pia-lang/issues/80)): `make`, `send`, which moves a value in and waits for room, `recv`, `select`, which receives from whichever of two has a value, `clone` for another sender, and `close` for each end. The tasks of one thread share it; what a second thread runs may not reach it ([Channels between tasks](#channels-between-tasks)) |
 | [`Pia.Sync`](../lib/Pia/Sync.pia) | Locks between tasks ([#80](https://github.com/pia-language/pia-lang/issues/80)) that own their data: `mutex_of`, `lock` and `lock2`, `rwlock_of`, `read` and `write`, and `into_inner`, which ends one ([Locks that own their data](#locks-that-own-their-data)) |
+| [`Pia.Sync.Spin`](../lib/Pia/Sync/Spin.pia) | Locks between threads, for a few steps at a time ([#80](https://github.com/pia-language/pia-lang/issues/80)): `spin_of<@level(n)> x`, `lock`, `lock2` and `into_inner`. They are taken in rising order of level, which piac checks ([Locks between threads](#locks-between-threads)) |
 | [`Pia.Sync.Signal`](../lib/Pia/Sync/Signal.pia) | What else tasks wait for: an `event` that `set` says has happened and `until` waits for, a `semaphore` whose permits `acquire` and `release` hand round, and a `barrier` that `arrive` waits at until all have come. All three are for the tasks of one thread ([Events, permits and barriers](#events-permits-and-barriers)) |
 | [`Pia.Sync.Promise`](../lib/Pia/Sync/Promise.pia) | A value to come: a `promise`, which one task has to `keep`, and its `future`, which others `read` or one may `take`; and `once`, a value that is set at most once ([Promises](#promises)) |
 | [`Pia.Io`](../lib/Pia/Io.pia) | Tasks that wait for the world outside ([#79](https://github.com/pia-language/pia-lang/issues/79)): `open_io` gives a thread its loop, `sleep` stops a task for a while, `listen`, `accept`, `connect`, `read` and `write_all` talk to other programs, `limit_to` and `stop` end a wait, a `group` ends many, and `close_io` ends the loop ([Tasks that sleep](#tasks-that-sleep), [Streams](#streams), [Stopping many waits at once](#stopping-many-waits-at-once)) |
@@ -1287,12 +1288,76 @@ let two_tasks () : u32 @suspends
 ```
 
 - **The type is the lock's invariant.** The function may assume `free + used = 8` and has to leave it so. Without `used = p.used + 1` the proof fails, with a counterexample.
-- **Nobody waits while they have a lock.** The function is a lambda, and those cannot `wait`, so a lock is given back soon. Nor can it capture another lock, so no two tasks can each hold what the other wants, and locks need no order that the program declares.
+- **Nobody waits while they have a lock.** The function is a lambda, and those cannot `wait`, so a lock is given back soon. Taking another lock would be a wait too, so no two tasks can each hold what the other wants, and locks need no order that the program declares.
 - **`lock2 a b f` takes two**, for a payment between two accounts. It always takes them in the same order. They must be different locks, which `if a.at = b.at then ... else ...` settles.
 - **`rwlock_of x` makes a lock for many readers.** `read l f` runs beside other readers and lends the data to `f`. `write l f` runs alone.
 - **First come, first served.** Each task draws a number and is served in that order, a writer among readers too, so none is overtaken for ever. Waiting stops the task and not its thread.
 - **The lock is `@linear`.** `into_inner` ends it and gives the data back, once no task borrows it. A lock on a box or a map is fine, and what it holds is `Sendable`.
 - **It is trusted** that only the task whose turn it is reaches the data. The model checker ([#81](https://github.com/pia-language/pia-lang/issues/81)) is to prove it.
+
+### Locks between threads
+
+A lock of `Pia.Sync` makes a task wait, so only tasks can take one. `Pia.Sync.Spin` has locks for code that is no task, such as an iteration of a `spread`. A thread that finds one taken tries again until it is free, so they are for a few steps at a time. Each has a level, which is the last part of its type:
+
+```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Sync/Spin.pia
+```
+
+<!-- example: ledger.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Sync.Spin.Spins { spin_mutex, spin_of, lock, into_inner }
+
+let count = type { n : u64 }
+let books = type { sales : u64; items : u64 } where sales <= items
+
+(* A lock of level 2, taken under one of level 1. *)
+let sell (day : borrowed spin_mutex books @level(1)) (all : borrowed spin_mutex count @level(2)) : unit
+= lock day (let [borrowed all] (b : inout mutable books) : unit =>
+    if b.items < 1'000'000 then (
+      b <- { sales = b.sales + 1; items = b.items + 1 };
+      lock all (let (c : inout mutable count) : unit => c.n <- c.n +| 1)))
+
+let busy (n : usize) : u64
+= match spin_of<@level(1)> { sales = 0; items = 0 } with
+  | Err _ -> 0
+  | Ok day ->
+    match spin_of<@level(2)> { n = 0 } with
+    | Err _ -> (let { sales; _ } = into_inner day in sales)
+    | Ok all ->
+      spread i in 0 .. n do sell day all done;
+      let { sales; _ } = into_inner day in
+      let { n = sold } = into_inner all in
+      sold
+```
+
+- **Levels only go up.** What runs under a lock may take only locks of higher levels. So two threads cannot each hold what the other wants. piac follows the calls, through functions and across modules, and refuses the program otherwise:
+
+<!-- example: back.pia -->
+<!-- expect: fail -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Sync.Spin.Spins { spin_mutex, lock }
+
+let count = type { n : u64 }
+
+let wrong (a : borrowed spin_mutex count @level(1)) (b : borrowed spin_mutex count @level(2)) : unit
+= lock b (let [borrowed a] (y : inout mutable count) : unit =>
+    lock a (let (x : inout mutable count) : unit => x.n <- 0))
+```
+
+```console
+$ piac --verify --iface-path=. back.pia
+back.pia:7:5: error: this runs under the lock of level 2 that 'Pia.Sync.Spin.lock' takes, and it calls 'Pia.Sync.Spin.lock', which takes one of level 1; a function under a lock must end soon and take only locks of higher levels, so that no two threads wait for each other
+      lock a (let (x : inout mutable count) : unit => x.n <- 0))
+      ^
+```
+
+- **An exported function says what it takes.** Its interface has `@acquires(n)` after its type, where `n` is no higher than any level it takes, as in `let sell : (id : u32) -> unit @acquires(1)`. piac says which number to write if it is missing. A function that is exported with its definition, such as a generic one, needs none, and neither does `main`, which nothing imports.
+- **`lock2 a b f` takes two of one level**, always in the same order. They must be different locks, so it requires `a.at <> b.at`.
+- **What runs under a lock ends soon.** It cannot `wait`, call a function that is [`@blocking`](codegen.md#foreign-functions), start a `spread`, or call through a function reference or a box, since piac does not know what that would take.
+- **A function of another module may keep a box and call it.** An importer is not told what the boxed function takes, so a module that does that should give its function `@acquires(n)` with the lowest level it allows.
+- **The rest is as for a `mutex`**: the type's `where` is what the lock promises, the lock is `@linear`, what it holds is `Sendable`, and it is trusted that one thread at a time reaches the data. [`tests/orders/spin.pia`](../tests/orders/spin.pia) checks that in [every order](#every-order) of three threads that take one lock.
 
 ### Events, permits and barriers
 

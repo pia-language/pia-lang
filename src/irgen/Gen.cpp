@@ -222,6 +222,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
     return nullptr;
   checkOneTask(program);
   checkBlocking(program);
+  checkAcquires(program);
   checkShared(program);
   checkGenerators(program);
   resolveCosts();

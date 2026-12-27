@@ -234,6 +234,7 @@ lit_tests(
         "//lib/Pia:Task.pia",
         "//lib/Pia/Sync:Promise.pia",
         "//lib/Pia/Sync:Signal.pia",
+        "//lib/Pia/Sync:Spin.pia",
         "//lib/Pia/Sys:Thread.pia",
         "//lib/Pia/Task:Queue.pia",
         "//lib/Pia/Task:Scope.pia",
@@ -600,6 +601,23 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :task_lock_run)"],
     data = [":task_lock_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/spin_run.pia: spin locks that many threads take at once (#80).
+pia_binary(
+    name = "spin_run",
+    src = "Inputs/spin_run.pia",
+    cc_deps = ["@llvm-project//mlir:mlir_async_runtime"],
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sync:spin"],
+)
+
+sh_test(
+    name = "spin_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :spin_run)"],
+    data = [":spin_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

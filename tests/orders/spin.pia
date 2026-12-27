@@ -1,0 +1,28 @@
+(* A spin lock of the library: three threads each add one under it, and none of
+   the additions is lost. *)
+import Pia.Sys.Thread.Threads { spawn, join }
+import Pia.Sync.Spin.Spins { spin_mutex, spin_of, lock, into_inner }
+
+let count = type { n : u32 }
+
+let add_one (m : borrowed spin_mutex count @level(1)) : unit
+= lock m (let (it : inout mutable count) : unit => it.n <- it.n +| 1)
+
+let program (m : borrowed spin_mutex count @level(1)) : unit
+= match spawn (let [borrowed m] (n : u32) : unit => add_one m) 0 with
+  | Err _ -> (add_one m; add_one m; add_one m)
+  | Ok a ->
+    match spawn (let [borrowed m] (n : u32) : unit => add_one m) 0 with
+    | Err _ -> (add_one m; add_one m; join a)
+    | Ok b ->
+      add_one m;
+      join a;
+      join b
+
+let no_count_lost () : bool @anyorder
+= match spin_of<@level(1)> { n = 0 } with
+  | Err _ -> true
+  | Ok m ->
+    program m;
+    let { n } = into_inner m in
+    n = 3

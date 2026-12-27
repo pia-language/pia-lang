@@ -834,6 +834,23 @@ cc_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# lambda_nested_captures.pia, captures captured again and values borrowed by a
+# lambda (#2027), whose main checks each.
+genrule(
+    name = "lambda_nested_captures_run_obj",
+    srcs = ["lambda_nested_captures.pia"],
+    outs = ["lambda_nested_captures_run.o"],
+    cmd = "$(location //tools/piac) --emit=obj " + PIAC_TARGET_FLAGS + " -o $@ $<",
+    target_compatible_with = PIA_TARGETS,
+    tools = ["//tools/piac"],
+)
+
+cc_test(
+    name = "lambda_nested_captures_run_test",
+    srcs = [":lambda_nested_captures_run_obj"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # fn_param_generic.pia, function parameters passed on to a generic
 # higher-order function (#1694), run against the same tests in C.
 genrule(

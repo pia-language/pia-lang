@@ -1,0 +1,22 @@
+(* What `@acquires(n)` takes, and locks of two levels are of two types (#80).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+(* CHECK-DAG: acquires_claim_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: @acquires is for a Pia function that takes a lock and gives it back, without waiting between the two
+*)
+let c_lock (at : u64) : i32 @acquires(1) ensures true = extern "c_lock"
+
+(* CHECK-DAG: acquires_claim_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: @acquires takes the lowest level of the locks the function may take, from 0 to 65535, as in '@acquires(2)', or the type parameter that is one
+*)
+let bare (n : u32) : u32 @acquires = n
+
+(* CHECK-DAG: acquires_claim_errors.pia:[[@LINE+2]]:{{[0-9]+}}: error: @acquires takes the lowest level of the locks
+*)
+let large (n : u32) : u32 @acquires(70000) = n
+
+let guard = let (l : type) => type { at : u64 }
+
+(* CHECK-DAG: acquires_claim_errors.pia:[[@LINE+3]]:{{[0-9]+}}: error: expected guard<@level(1)>, found guard<@level(3)>
+*)
+let one (g : guard @level(1)) : u64 = g.at
+let mixed (g : guard @level(3)) : u64 = one g

@@ -269,6 +269,16 @@ std::string typeName(mlir::Type t) {
   return out;
 }
 
+std::optional<unsigned> lockLevel(std::string_view name) {
+  llvm::StringRef n(name);
+  if (!n.consume_front("@level(") || !n.consume_back(")"))
+    return std::nullopt;
+  std::optional<IntLiteral> lit = parseIntLiteral(n);
+  if (!lit || !lit->suffix.empty() || lit->value.getActiveBits() > 16)
+    return std::nullopt;
+  return lit->value.getZExtValue();
+}
+
 bool hasModifier(std::string_view modifiers, std::string_view word) {
   size_t pos = 0;
   while (pos < modifiers.size()) {
@@ -505,6 +515,15 @@ mlir::Type TypeResolver::resolve(const Node &type) {
         if (auto p = it->find(type.text); p != it->end()) return p->second;
       if (mlir::Type t = builtin(type.text)) return t;
       if (mlir::Type t = named(type.text)) return t;
+      // `@level(2)`: a type that only tells the levels of locks apart.
+      if (type.text.starts_with("@level(")) {
+        std::optional<unsigned> level = lockLevel(type.text);
+        if (level)
+          return SortType::get(context(), cat("@level(", *level, ")"));
+        diags_.error(type.loc, "a lock's level is a number from 0 to 65535, "
+                               "as in '@level(2)'");
+        return {};
+      }
       if (type.text == "range")
         return rangeType();
       if (isTypeFunction(type.text)) {

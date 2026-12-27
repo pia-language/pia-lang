@@ -6,6 +6,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "Promise.pia",
     "Signal.pia",
+    "Spin.pia",
 ])
 
 # Pia.Sync.Signal (#80): events, semaphores and barriers.
@@ -32,6 +33,20 @@ pia_library(
     deps = [
         "//lib/Pia:task",
         "//lib/Pia/Core:option",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+# Pia.Sync.Spin (#80): locks between threads, for a few steps at a time.
+# tests/std:spin_run_test runs it.
+pia_library(
+    name = "spin",
+    src = "Spin.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Mem:cache",
         "//lib/Pia/Mem:pool",
