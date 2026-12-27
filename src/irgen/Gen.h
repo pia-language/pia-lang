@@ -353,6 +353,10 @@ struct TypeTheoryReq {
   syntax::SourceLoc at;
 };
 
+// The flag of a `moved` test that a loop is given for a static its calls
+// reach (Gen::prepareStatics).
+inline constexpr const char *kHeldState = "held";
+
 class Gen {
 public:
   Gen(mlir::MLIRContext &ctx, std::string_view filename,
@@ -674,6 +678,20 @@ private:
   bool hasSlotState(Type elem) {
     return elem && hasOneOwner(elem) && !ownsSlices(elem);
   }
+
+  // Whether the slot of a state of type `elem` has one. The verifier keeps a
+  // slot's state on the element's first leaf, as the tag of a variant, even
+  // where the element owns slices; one that starts with a slice says it by
+  // that slice's length alone (#2053).
+  bool stateHasSlot(Type elem) {
+    if (!elem || !hasOneOwner(elem))
+      return false;
+    Type leaf = firstLeaf(elem);
+    return !leaf || !mlir::isa<SliceType>(leaf);
+  }
+
+  // The first field of `t` that is no record, or null if it has none.
+  static Type firstLeaf(Type t);
 
   // Whether `t` is a fixed array whose elements have one owner each. It is
   // only ever a local's own storage: its slots are filled and emptied one at

@@ -1018,7 +1018,10 @@ R Gen::genMovedExpr(const Node &n) {
   bool param = standIns_.contains(elem) || inInstance_ ||
                (rt && rt.getFieldNames().empty() &&
                 !llvm::StringRef(rt.getName()).contains('.'));
-  if (!param && !hasSlotState(elem))
+  // A loop over a call that reaches a static asks it of the static's own
+  // slot (prepareStatics), which has one wherever a state's does (#2053).
+  bool slot = hasFlag(n, kHeldState) ? stateHasSlot(elem) : hasSlotState(elem);
+  if (!param && !slot)
     return fail(place, cat("only an element that is @linear or has a 'drop', "
                            "and holds no slices, is moved out of its slot; ",
                            typeName(elem), " is not"));
