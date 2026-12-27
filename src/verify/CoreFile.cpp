@@ -8,7 +8,7 @@ namespace pia::verify::core {
 
 namespace {
 // What starts a core file: a name, a zero and the format.
-constexpr std::string_view kMagic{"PIACOR\0\x0b", 8};
+constexpr std::string_view kMagic{"PIACOR\0\x0c", 8};
 } // namespace
 
 std::uint32_t Terms::term(Term t) {
@@ -83,6 +83,10 @@ void arrange(Function &function) {
     op.loop.enter = facts(op.loop.enter);
     op.loop.again = facts(op.loop.again);
   }
+  // A value's term is said only where a goal reads it.
+  for (Code &v : function.values)
+    if (v.term)
+      v.term = termTo[v.term - 1] == kNone ? 0 : termTo[v.term - 1] + 1;
   function.terms = std::move(to);
 }
 
@@ -91,12 +95,16 @@ std::string write(const std::vector<Function> &functions) {
   // place there, so equal strings have equal numbers.
   std::map<std::string_view, std::uint32_t> strings;
   std::size_t ops = 0, goals = 0, terms = 0, args = 0, facts = 0;
+  std::size_t operands = 0, values = 0;
   for (const Function &f : functions) {
     strings.try_emplace(f.name);
     strings.try_emplace(f.why);
     ops += f.ops.size();
     terms += f.terms.terms().size();
     facts += f.terms.facts().size();
+    values += f.values.size();
+    for (const Code &v : f.values)
+      strings.try_emplace(v.type);
     for (const Term &t : f.terms.terms()) {
       strings.try_emplace(t.op);
       strings.try_emplace(t.sort);
@@ -107,7 +115,9 @@ std::string write(const std::vector<Function> &functions) {
     for (const Op &op : f.ops) {
       strings.try_emplace(op.name);
       strings.try_emplace(op.callee);
+      strings.try_emplace(op.detail);
       goals += op.goals.size();
+      operands += op.operands.size();
       for (const Goal &g : op.goals)
         strings.try_emplace(g.claim);
     }
@@ -120,6 +130,8 @@ std::string write(const std::vector<Function> &functions) {
   frame::putU32(out, terms);
   frame::putU32(out, args);
   frame::putU32(out, facts);
+  frame::putU32(out, operands);
+  frame::putU32(out, values);
   // The tables, column by column, so that a reader finds any entry without
   // reading the ones before it. A row that owns rows of the next table names
   // where they end; they start where those of the row before it ended.
@@ -178,6 +190,24 @@ std::string write(const std::vector<Function> &functions) {
   column(as, [](const Fact &f) { return f.term; });
   column(as, [](const Fact &f) { return f.from; });
   column(as, [&](const Fact &f) { return strings.at(f.axiom); });
+  // The code: what each operation works on and gives.
+  std::size_t operandEnd = 0, valueEnd = 0;
+  column(fs, [](const Function &f) { return f.params; });
+  column(fs, [&](const Function &f) { return valueEnd += f.values.size(); });
+  column(os, [&](const Op &op) { return strings.at(op.detail); });
+  column(os, [](const Op &op) { return op.region; });
+  column(os, [](const Op &op) { return op.results; });
+  column(os, [](const Op &op) { return op.values; });
+  column(os, [&](const Op &op) { return operandEnd += op.operands.size(); });
+  for (const Op *op : os)
+    for (std::uint32_t v : op->operands)
+      frame::putU32(out, v);
+  for (const Function *f : fs)
+    for (const Code &v : f->values)
+      frame::putU32(out, strings.at(v.type));
+  for (const Function *f : fs)
+    for (const Code &v : f->values)
+      frame::putU32(out, v.term);
   std::size_t textEnd = 0;
   for (const auto &entry : strings)
     frame::putU32(out, textEnd += entry.first.size());

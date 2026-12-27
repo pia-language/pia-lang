@@ -302,6 +302,9 @@ struct CoreTerms {
   // What each loop does, as the query of the first outcome that comes after it
   // has it.
   llvm::DenseMap<Operation *, std::pair<size_t, core::Loop>> loops;
+  // The term of each value of the code, as the query of the first outcome
+  // whose facts or claim read it has it.
+  llvm::DenseMap<Value, std::pair<size_t, uint32_t>> values;
   std::set<std::pair<std::string, unsigned>> widths; // of functions encoded
   // How the arguments of each specification function's calls were made.
   std::map<std::pair<std::string, unsigned>, std::set<std::string>> calledAs;

@@ -10,8 +10,9 @@
 
 // The core file (ADR 0122, amendment 1): what the contract checker reads of
 // a verified module. It holds each function's core operations in the order
-// the verifier walks them, the goals each one raised, and how a function
-// that raised none was settled, and what each goal assumes and asks.
+// the verifier walks them, what each one works on and gives, the goals it
+// raised, how a function that raised none was settled, and what each goal
+// assumes and asks.
 // docs/verifier.md, "The core file", gives the layout.
 namespace pia::verify::core {
 
@@ -111,7 +112,23 @@ struct Op {
   std::uint32_t parent = 0;
   std::string callee; // the function a call names, or empty
   Loop loop = {};     // for a loop that a goal comes after
-  std::vector<Goal> goals;
+  std::vector<Goal> goals = {};
+  std::string detail = {};  // its attributes, "predicate=0 : i64"
+  std::uint32_t region = 0; // which of its parent's regions it is in
+  // What it works on, by the numbers of Function::values.
+  std::vector<std::uint32_t> operands = {};
+  // How many results it gives, and how many values the function has by then:
+  // its parameters, and for each operation up to this one its results and
+  // the arguments of its regions, in that order.
+  std::uint32_t results = 0;
+  std::uint32_t values = 0;
+};
+
+// A value of the code: its type, and 1 more than the term that goals have for
+// it, or 0 when none reads it or it is not one number or `bool`.
+struct Code {
+  std::string type = {};
+  std::uint32_t term = 0;
 };
 
 struct Function {
@@ -119,6 +136,8 @@ struct Function {
   Settled settled = Settled::Own;
   std::string why;
   std::vector<Op> ops;
+  std::vector<Code> values;
+  std::uint32_t params = 0; // how many of them are its parameters
   Terms terms;
   // For a contract, 1 more than its last clause: facts over constants for
   // the parameters, the results and the buffers after a call, whose `axiom`

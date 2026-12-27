@@ -252,6 +252,8 @@ public:
   bool reachedTarget() const { return done_; }
   // The assertion of the target goal's negation, once it is reached.
   mlir::smt::AssertOp goalAssertion() const { return goalAssert_; }
+  // The term of each value of the code that is one number or `bool`.
+  const llvm::DenseMap<Value, Value> &env() const { return env_; }
   // The negated goal with its witnesses named, if it has any (#1264).
   Value leadTerm() const { return leadTerm_; }
   const Race &race() const { return race_; }
