@@ -3,6 +3,8 @@
 // RUN: piac --verify %s | FileCheck %s --check-prefix=PROVED
 // RUN: piac --emit=llvm -O0 --no-lint %s | FileCheck %s
 // PROVED: 0 failed
+// CHECK-LABEL: define{{.*}} @grow
+// CHECK-NOT: call {{.*}}@twice
 // CHECK-LABEL: define{{.*}} @__pia_main
 // CHECK: call {{.*}}@start
 // CHECK: call {{.*}}@stop
@@ -23,6 +25,22 @@ let stop (r : borrowed right) : i32 = putchar 98
 (* The same for a plain result that only an `assert` reads. *)
 let count (c : i32) : u32
 = let _ = putchar c in 3
+
+let lemma same (a : u32) (b : u32) : unit
+  requires a = b
+  ensures b = a
+= ()
+
+let twice (n : int{0..100}) : u32
+  ensures int result = 2 * n
+= 2 * n
+
+(* A call in a lemma's argument never runs, so it may read what was. *)
+let grow (n : inout mutable int{0..100}) : unit
+  requires n < 50
+  ensures n = old n + 1
+= n <- n + 1;
+  same (twice (old n)) (twice (n - 1))
 
 let main () : i32
 = let r = start 97 in

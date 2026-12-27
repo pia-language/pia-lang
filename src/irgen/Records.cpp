@@ -70,6 +70,10 @@ R Gen::emitOneCall(const Node &n, const sema::FuncSig &sig,
   // clause on the function itself does (#1202).
   if (contract_)
     call->setAttr("pia.in_contract", b_.getUnitAttr());
+  // Nor does one made for a lemma's argument. Codegen tells it from a call
+  // that code makes, which stays whatever reads its result (#2071).
+  else if (ghost_ && !(sig.item && hasFlag(*sig.item, "spec")))
+    call->setAttr("pia.in_ghost", b_.getUnitAttr());
   // What it is lent stays lent to a task that runs beside this function.
   else if (llvm::any_of(results, [&](Type t) {
              return isConcurrent(t) && !isTaskFrame(t);

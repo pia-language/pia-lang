@@ -3645,9 +3645,9 @@ void eraseContracts(mlir::ModuleOp module) {
   // can write: a call of a concept's function, such as `same x z` under a
   // postcondition's `forall`, goes with it.
   // A branch IRGen made for a contract, such as a postcondition's
-  // `match`, never runs either.
+  // `match`, never runs either, nor does a call in a lemma's argument.
   auto contractOp = [](mlir::Operation *op) {
-    return op->hasAttr("pia.in_contract") ||
+    return op->hasAttr("pia.in_contract") || op->hasAttr("pia.in_ghost") ||
            (op->getDialect() &&
             op->getDialect()->getNamespace() ==
                 contract::ContractDialect::getDialectNamespace());
