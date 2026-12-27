@@ -536,6 +536,29 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# What the kernels that answer one question at a time share, and the claims
+# that some of them do.
+pia_library(
+    name = "asking",
+    src = "Asking.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+pia_library(
+    name = "claims",
+    src = "Claims.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":kernels",
+        ":rounds",
+    ],
+)
+
 # Its third, sums: rows of counts and terms, each with a bound.
 # sums_run.pia exits with 0 when the two find what follows, and no more.
 pia_library(
@@ -543,6 +566,7 @@ pia_library(
     src = "Sums.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":asking",
         ":kernels",
         ":numbers",
         ":rounds",
@@ -554,6 +578,7 @@ pia_binary(
     src = "testdata/sums_run.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":asking",
         ":kernels",
         ":numbers",
         ":rounds",
@@ -577,6 +602,8 @@ pia_library(
     src = "Memory.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":asking",
+        ":claims",
         ":kernels",
         ":rounds",
     ],
@@ -587,6 +614,8 @@ pia_binary(
     src = "testdata/memory_run.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":asking",
+        ":claims",
         ":kernels",
         ":memory",
         ":rounds",

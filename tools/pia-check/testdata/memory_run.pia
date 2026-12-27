@@ -7,7 +7,8 @@ module Memory.Run
 
 import Pia.Check.Rounds.Rounds { rule, met, traced_none }
 import Pia.Check.Kernels.Kernels { note, decide }
-import Pia.Check.Memory.Memory { store, read, how, claim, memory, wrote_to, last, claims_so, writes_so, reads_so }
+import Pia.Check.Claims.Claims { how, claim, claims_so }
+import Pia.Check.Memory.Memory { store, read, memory, wrote_to, last, writes_so, reads_so }
 
 (* One step of the walk back from the memory m. *)
 let lemma back (mems : [store]) (v : [int]) (m : u32) (i : int) : unit
