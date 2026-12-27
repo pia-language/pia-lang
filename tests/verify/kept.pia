@@ -44,6 +44,22 @@ let either (c : bool) : unit =
   else if len a > 0 then a.[0] <- 1
   else ()
 
+(* Each round is given other memory than the one before kept, or none. *)
+let renewed (c : bool) : unit =
+  let p : mutable view program = { m = calloc 4 1 } in
+  for i in 0 .. 3 do
+    if len p.m > 0 then keep p.m else ();
+    if c then p <- { m = [] } else p <- { m = calloc 4 1 }
+  done
+
+let taken () : unit =
+  let p : mutable view program = { m = calloc 4 1 } in
+  for i in 0 .. 3 do
+    keep p.m;
+    if i > 0 then p <- { m = [] } else ();
+    p <- { m = take () }
+  done
+
 (* What a state holds to be read, nobody writes. *)
 let show () : borrowed(program) [u8] = (box.s u8).r
 
