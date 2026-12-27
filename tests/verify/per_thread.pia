@@ -27,6 +27,18 @@ let list.made (t : type) : mutable u32 @per_thread = 0
 let make (t : type) (x : t) : list t @threadsafe
 = list.made t <- list.made t +| 1; { head = x }
 
+(* A loop inside a spread states the invariants of what the function around
+   the spread uses, which no iteration does (#2026). *)
+let least (x : u8) (y : u8) : u8 = if x < y then x else y
+
+let around () : u64
+  ensures result <= 1000
+= let first = step () in
+  spread i in 0 .. 4 do
+    for k in 0 .. 10 do let low = least 3 4 in () done
+  done;
+  steps
+
 let main () : i32 =
   let before = list.made u16 in
   let l = make 3u8 in

@@ -3014,6 +3014,11 @@ R Gen::genLetIn(const Node &n, Type expected) {
       pre.push_back(f);
       ls.push_back(part(ref.source, pre));
     }
+    Lenders held = ref.source->lenders;
+    if (ref.source->selfLoan)
+      addLenders(held, {ref.source->selfLoan});
+    if (!held.empty() && !endsEarly(held))
+      b->refPlaces = ls;
     addLenders(ls, ref.source->lenders);
     b->lenders = std::move(ls);
     if (ref.mode == "inout") {

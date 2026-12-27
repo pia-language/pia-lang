@@ -1,0 +1,66 @@
+(* The orders of a heap's inbox (Pia.Mem.Heap's `post` and `collect`, ADR
+   0132, section 7): a thread that gives back a block of another thread's
+   heap writes the block's first word, swaps the block into the owner's
+   inbox and writes the word again. Its values here: 0 is what the block's
+   last user left there, 1 that the thread is not done, and more that it is.
+   A swap that finds what the thread before it put there is the fetch_add
+   that reads its count. Small cases of the protocol; that a block is in one
+   place at a time, with any number of threads, is tests/lean/Threads.lean.
+// RUN: not piac --verify %s | FileCheck %s
+*)
+
+(* An owner that finds a block in its inbox never takes what the block's last
+   user left there for the word. *)
+litmus "inbox_no_leftover"
+  [ thread [ store "relaxed" "x" 1; fetch_add "acq_rel" "box" 1 "r0"; store "release" "x" 2 ]
+  ; thread [ fetch_add "acquire" "box" 8 "r1"; load "acquire" "x" "r2" ] ]
+  "forbidden" [ is "r1" 1; is "r2" 0 ]
+
+(* An owner that reads that the thread is done sees all that it wrote in the
+   block, and may lend the block again. *)
+litmus "inbox_done"
+  [ thread [ store "relaxed" "data" 1; fetch_add "acq_rel" "box" 1 "r0"; store "release" "x" 2 ]
+  ; thread [ load "acquire" "x" "r1"; load "relaxed" "data" "r2" ] ]
+  "forbidden" [ is "r1" 2; is "r2" 0 ]
+
+(* The same when another thread gave a block back on top of x since. *)
+litmus "inbox_under"
+  [ thread [ store "relaxed" "x" 1; fetch_add "acq_rel" "box" 1 "r0" ]
+  ; thread [ fetch_add "acq_rel" "box" 1 "r1" ]
+  ; thread [ load "acquire" "box" "r2"; load "acquire" "x" "r3" ] ]
+  "forbidden" [ is "r1" 1; is "r2" 2; is "r3" 0 ]
+
+(* That other thread writes x's number in its own block, with a release, and
+   the owner reaches x through that word. Its swap saw x's word as the owner
+   must, and the release and the owner's acquire hand that on. *)
+litmus "inbox_chain"
+  [ thread [ store "relaxed" "x" 1; fetch_add "acq_rel" "box" 1 "r0" ]
+  ; thread [ fetch_add "acq_rel" "box" 1 "r1"; load "relaxed" "x" "r2" ] ]
+  "forbidden" [ is "r1" 1; is "r2" 0 ]
+
+(* A swap that only releases may not have seen it. *)
+litmus "inbox_chain_released"
+  [ thread [ store "relaxed" "x" 1; fetch_add "release" "box" 1 "r0" ]
+  ; thread [ fetch_add "release" "box" 1 "r1"; load "relaxed" "x" "r2" ] ]
+  "allowed" [ is "r1" 1; is "r2" 0 ]
+
+(* Expected report, in order.
+// CHECK: inbox.pia:14:1: proved: no RC11 execution of 'inbox_no_leftover' ends with the outcome [smt]
+// CHECK: inbox.pia:14:1: proved: no x86-TSO execution of 'inbox_no_leftover' ends with the outcome [smt]
+// CHECK: inbox.pia:14:1: proved: no Armv8 execution of 'inbox_no_leftover' ends with the outcome [smt]
+// CHECK: inbox.pia:21:1: proved: no RC11 execution of 'inbox_done' ends with the outcome [smt]
+// CHECK: inbox.pia:21:1: proved: no x86-TSO execution of 'inbox_done' ends with the outcome [smt]
+// CHECK: inbox.pia:21:1: proved: no Armv8 execution of 'inbox_done' ends with the outcome [smt]
+// CHECK: inbox.pia:27:1: proved: no RC11 execution of 'inbox_under' ends with the outcome [smt]
+// CHECK: inbox.pia:27:1: proved: no x86-TSO execution of 'inbox_under' ends with the outcome [smt]
+// CHECK: inbox.pia:27:1: proved: no Armv8 execution of 'inbox_under' ends with the outcome [smt]
+// CHECK: inbox.pia:36:1: proved: no RC11 execution of 'inbox_chain' ends with the outcome [smt]
+// CHECK: inbox.pia:36:1: proved: no x86-TSO execution of 'inbox_chain' ends with the outcome [smt]
+// CHECK: inbox.pia:36:1: proved: no Armv8 execution of 'inbox_chain' ends with the outcome [smt]
+// CHECK: inbox.pia:42:1: failed: no RC11 execution of 'inbox_chain_released' ends with the outcome
+// CHECK-NEXT: counterexample:
+// CHECK: inbox.pia:42:1: proved: no x86-TSO execution of 'inbox_chain_released' ends with the outcome [smt]
+// CHECK: inbox.pia:42:1: failed: no Armv8 execution of 'inbox_chain_released' ends with the outcome
+// CHECK-NEXT: counterexample:
+// CHECK: 13 proved, 2 failed, 0 skipped
+*)

@@ -7,7 +7,7 @@
 module Pia.Check.Equality : Equality
 
 import Pia.Check.Rounds.Rounds { rule, met }
-import Pia.Check.Kernels.Kernels { filled, news, good }
+import Pia.Check.Kernels.Kernels { filled, note, news, good }
 
 interface Equality = sig
   (** A fact that says that the terms a and b are one. *)
@@ -18,7 +18,7 @@ interface Equality = sig
   (** The links name terms below n and facts below m. *)
   let spec linked : (links : [link]) -> (n : usize) -> (m : usize) -> bool
   (** A link's fact is so in w just where its two terms have one value in v. *)
-  let spec so : (links : [link]) -> (v : [u32]) -> (w : [bool]) -> bool
+  let spec so : (links : [link]) -> (v : [int]) -> (w : [bool]) -> bool
   let spec far : (l : link) -> (t : u32) -> u32
   let spec touches : (l : link) -> (t : u32) -> bool
   (** At most c known links lead from a to b. *)
@@ -29,16 +29,16 @@ interface Equality = sig
   (** Each link is known, or its terms are apart. *)
   let spec parted : (links : [link]) -> (s : [bool]) -> bool
   let spec apt : (x : equality) -> (n : usize) -> (m : usize) -> bool
-  let spec fair : (x : equality) -> (v : [u32]) -> (w : [bool]) -> bool
+  let spec fair : (x : equality) -> (v : [int]) -> (w : [bool]) -> bool
   (** The notes on rule j show why its two terms are one: the links that via has
       where needs has their facts lead from both to one term. *)
-  let spec says : (x : equality) -> (n : usize) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (j : u32) -> bool
+  let spec says : (x : equality) -> (n : usize) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j : u32) -> bool
     requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
-  let spec law : (x : equality) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (j : u32) -> (v : [u32]) -> (w : [bool]) -> bool
+  let spec law : (x : equality) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j : u32) -> (v : [int]) -> (w : [bool]) -> bool
     requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
     requires apt x (len v) (len w) && fair x v w && says x (len v) rules goal at via needs j
     ensures result && good w rules needs j
-  let spec kept : (x : equality) -> (n : usize) -> (rules : [rule]) -> (more : [rule]) -> (goal : [u32]) -> (goals : [u32]) -> (at : [u32]) -> (ats : [u32]) -> (via : [u32]) -> (now : [u32]) -> (needs : [u32]) -> (wants : [u32]) -> (j : u32) -> (q : u32) -> bool
+  let spec kept : (x : equality) -> (n : usize) -> (rules : [rule]) -> (more : [rule]) -> (goal : [u32]) -> (goals : [u32]) -> (at : [u32]) -> (ats : [u32]) -> (via : [note]) -> (now : [note]) -> (needs : [u32]) -> (wants : [u32]) -> (j : u32) -> (q : u32) -> bool
     requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
     requires len more = len rules && len goals = len rules && len ats = len rules && len now = len via && len wants = len needs
     requires says x n rules goal at via needs j && rules.[j].hi <= q && q <= len needs
@@ -47,10 +47,10 @@ interface Equality = sig
     ensures result && says x n more goals ats now wants j
   (** No equality follows that is not known. *)
   let spec spent : (x : equality) -> (s : [bool]) -> bool
-  let ask : (x : equality) -> (s : [bool]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [u32]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> filled
-    requires len by = len pos && len pos = 2 * len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s)
+  let ask : (x : equality) -> (s : [bool]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (acc : borrowed inout mutable [i64]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> filled
+    requires len by = len pos && len pos = 2 * len notes && len acc = len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s)
     requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= len rules && q0 <= len via
-    ensures len pos = old (len pos) && len by = old (len by) && len notes = old (len notes)
+    ensures len pos = old (len pos) && len by = old (len by) && len notes = old (len notes) && len acc = old (len acc)
     ensures len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
     ensures j0 <= result.rules && result.rules <= len rules && q0 <= result.needs && result.needs <= len needs
     ensures forall (i in 0 .. j0). rules.[i] = old (rules.[i]) && goal.[i] = old (goal.[i]) && at.[i] = old (at.[i])
@@ -60,17 +60,17 @@ interface Equality = sig
     ensures forall (j in j0 .. result.rules). news s rules needs j result.needs
     ensures result.full = false && result.rules = j0 ==> spent x s
   (* What the law is made of: the way from two terms to where they meet. *)
-  let spec leads : (links : [link]) -> (via : [u32]) -> (lo : u32) -> (hi : u32) -> (a : u32) -> (b : u32) -> (x : u32) -> (y : u32) -> bool
-  let spec said : (links : [link]) -> (n : usize) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (j : u32) -> bool
+  let spec leads : (links : [link]) -> (via : [note]) -> (lo : u32) -> (hi : u32) -> (a : u32) -> (b : u32) -> (x : u32) -> (y : u32) -> bool
+  let spec said : (links : [link]) -> (n : usize) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j : u32) -> bool
     requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
-  let spec leads_kept : (links : [link]) -> (via : [u32]) -> (now : [u32]) -> (lo : u32) -> (hi : u32) -> (a : u32) -> (b : u32) -> (x : u32) -> (y : u32) -> bool
+  let spec leads_kept : (links : [link]) -> (via : [note]) -> (now : [note]) -> (lo : u32) -> (hi : u32) -> (a : u32) -> (b : u32) -> (x : u32) -> (y : u32) -> bool
     requires len via = len now && hi <= len via && leads links via lo hi a b x y
     requires forall (k in 0 .. hi). now.[k] = via.[k]
     ensures result && leads links now lo hi a b x y
-  let spec joined : (links : [link]) -> (via : [u32]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (a : u32) -> (b : u32) -> (x : u32) -> (y : u32) -> (v : [u32]) -> (w : [bool]) -> bool
+  let spec joined : (links : [link]) -> (via : [note]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (a : u32) -> (b : u32) -> (x : u32) -> (y : u32) -> (v : [int]) -> (w : [bool]) -> bool
     requires so links v w && leads links via lo hi a b x y && hi <= len via && len needs = len via
     requires a < len v && b < len v && x < len v && y < len v
-    requires forall (k in lo .. hi). via.[k] < len links && needs.[k] = links.[via.[k]].fact && needs.[k] < len w && w.[needs.[k]]
+    requires forall (k in lo .. hi). via.[k].it < len links && needs.[k] = links.[via.[k].it].fact && needs.[k] < len w && w.[needs.[k]]
     ensures result && v.[x] = v.[a] && v.[y] = v.[b]
 end
 
@@ -80,50 +80,55 @@ let spec linked (links : [link]) (n : usize) (m : usize) : bool
   && (forall (k in 0 .. len links). links.[k].a < n && links.[k].b < n && links.[k].fact < m)
 
 (* A world gives each term a value, and a link's fact says that two are one. *)
-let spec so (links : [link]) (v : [u32]) (w : [bool]) : bool
+let spec so (links : [link]) (v : [int]) (w : [bool]) : bool
 = forall (k in 0 .. len links). links.[k].a < len v && links.[k].b < len v && links.[k].fact < len w
     && w.[links.[k].fact] = (v.[links.[k].a] = v.[links.[k].b])
+
+(* The same of the numbers that ask_all gives the terms. *)
+let spec grouped (links : [link]) (root : [u32]) (s : [bool]) : bool
+= forall (k in 0 .. len links). links.[k].a < len root && links.[k].b < len root && links.[k].fact < len s
+    && s.[links.[k].fact] = (root.[links.[k].a] = root.[links.[k].b])
 
 let spec far (l : link) (t : u32) : u32 = if l.a = t then l.b else l.a
 let spec touches (l : link) (t : u32) : bool = l.a = t || l.b = t
 
 (* The links that via has at lo .. hi lead from a to x and from b to y: each
    takes one of the two a step further. *)
-let rec spec leads (links : [link]) (via : [u32]) (lo : u32) (hi : u32) (a : u32) (b : u32) (x : u32) (y : u32) : bool @opaque
+let rec spec leads (links : [link]) (via : [note]) (lo : u32) (hi : u32) (a : u32) (b : u32) (x : u32) (y : u32) : bool @opaque
   decreases hi - lo
 = if hi <= lo then x = a && y = b
-  else hi <= len via && via.[hi - 1] < len links
-    && ((touches links.[via.[hi - 1]] x && leads links via lo (hi - 1) a b (far links.[via.[hi - 1]] x) y)
-        || (touches links.[via.[hi - 1]] y && leads links via lo (hi - 1) a b x (far links.[via.[hi - 1]] y)))
+  else hi <= len via && via.[hi - 1].it < len links
+    && ((touches links.[via.[hi - 1].it] x && leads links via lo (hi - 1) a b (far links.[via.[hi - 1].it] x) y)
+        || (touches links.[via.[hi - 1].it] y && leads links via lo (hi - 1) a b x (far links.[via.[hi - 1].it] y)))
 
-let rec spec leads_kept (links : [link]) (via : [u32]) (now : [u32]) (lo : u32) (hi : u32) (a : u32) (b : u32) (x : u32) (y : u32) : bool
+let rec spec leads_kept (links : [link]) (via : [note]) (now : [note]) (lo : u32) (hi : u32) (a : u32) (b : u32) (x : u32) (y : u32) : bool
   decreases hi
   with leads
 = if hi <= lo then true
-  else if touches links.[via.[hi - 1]] x && leads links via lo (hi - 1) a b (far links.[via.[hi - 1]] x) y
-  then leads_kept links via now lo (hi - 1) a b (far links.[via.[hi - 1]] x) y
-  else leads_kept links via now lo (hi - 1) a b x (far links.[via.[hi - 1]] y)
+  else if touches links.[via.[hi - 1].it] x && leads links via lo (hi - 1) a b (far links.[via.[hi - 1].it] x) y
+  then leads_kept links via now lo (hi - 1) a b (far links.[via.[hi - 1].it] x) y
+  else leads_kept links via now lo (hi - 1) a b x (far links.[via.[hi - 1].it] y)
 
-let lemma leads_none (links : [link]) (via : [u32]) (lo : u32) (a : u32) (b : u32) : unit
+let lemma leads_none (links : [link]) (via : [note]) (lo : u32) (a : u32) (b : u32) : unit
   ensures leads links via lo lo a b a b
   with leads
 = ()
 
-let lemma leads_more (links : [link]) (via : [u32]) (lo : u32) (hi : u32) (a : u32) (b : u32) (x : u32) (y : u32) : unit
-  requires lo <= hi && hi < len via && len via < 0xFFFF'FFFF && via.[hi] < len links && leads links via lo hi a b x y
-  ensures touches links.[via.[hi]] x ==> leads links via lo (hi + 1) a b (far links.[via.[hi]] x) y
-  ensures touches links.[via.[hi]] y ==> leads links via lo (hi + 1) a b x (far links.[via.[hi]] y)
+let lemma leads_more (links : [link]) (via : [note]) (lo : u32) (hi : u32) (a : u32) (b : u32) (x : u32) (y : u32) : unit
+  requires lo <= hi && hi < len via && len via < 0xFFFF'FFFF && via.[hi].it < len links && leads links via lo hi a b x y
+  ensures touches links.[via.[hi].it] x ==> leads links via lo (hi + 1) a b (far links.[via.[hi].it] x) y
+  ensures touches links.[via.[hi].it] y ==> leads links via lo (hi + 1) a b x (far links.[via.[hi].it] y)
   with leads
 = ()
 
 (* Where each fact on the way is so, each end is one with where it started. *)
-let rec spec joined (links : [link]) (via : [u32]) (needs : [u32]) (lo : u32) (hi : u32) (a : u32) (b : u32) (x : u32) (y : u32) (v : [u32]) (w : [bool]) : bool
+let rec spec joined (links : [link]) (via : [note]) (needs : [u32]) (lo : u32) (hi : u32) (a : u32) (b : u32) (x : u32) (y : u32) (v : [int]) (w : [bool]) : bool
   decreases hi
   with leads
 = if hi <= lo then true
-  else if touches links.[via.[hi - 1]] x && leads links via lo (hi - 1) a b (far links.[via.[hi - 1]] x) y
-  then joined links via needs lo (hi - 1) a b (far links.[via.[hi - 1]] x) y v w
-  else joined links via needs lo (hi - 1) a b x (far links.[via.[hi - 1]] y) v w
+  else if touches links.[via.[hi - 1].it] x && leads links via lo (hi - 1) a b (far links.[via.[hi - 1].it] x) y
+  then joined links via needs lo (hi - 1) a b (far links.[via.[hi - 1].it] x) y v w
+  else joined links via needs lo (hi - 1) a b x (far links.[via.[hi - 1].it] y) v w
 
 (* t has a place in the forest: it is a root, or the known link by.[t] leads to
    a term that came before it and has the same root. *)
@@ -484,18 +489,18 @@ let classes (links : [link]) (s : [bool]) (pos : borrowed inout mutable [u32]) (
   m
 
 (* The links that a kernel used, and the facts that say them. *)
-let spec told (links : [link]) (s : [bool]) (via : [u32]) (needs : [u32]) (lo : u32) (hi : u32) : bool
+let spec told (links : [link]) (s : [bool]) (via : [note]) (needs : [u32]) (lo : u32) (hi : u32) : bool
 = hi <= len via && len needs = len via
-  && (forall (k in lo .. hi). via.[k] < len links && needs.[k] = links.[via.[k]].fact && needs.[k] < len s && s.[needs.[k]])
+  && (forall (k in lo .. hi). via.[k].it < len links && needs.[k] = links.[via.[k].it].fact && needs.[k] < len s && s.[needs.[k]])
 
-let write_step (links : [link]) (s : [bool]) (via : borrowed inout mutable [u32]) (needs : borrowed inout mutable [u32]) (lo : u32) (hi : u32) (a : u32) (b : u32) (x : u32) (y : u32) (k : u32) : unit
+let write_step (links : [link]) (s : [bool]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (lo : u32) (hi : u32) (a : u32) (b : u32) (x : u32) (y : u32) (k : u32) : unit
   requires lo <= hi && hi < len via && len via < 0xFFFF'FFFF && leads links via lo hi a b x y && told links s via needs lo hi
   requires k < len links && links.[k].fact < len s && s.[links.[k].fact]
   ensures len via = old (len via) && len needs = old (len needs) && told links s via needs lo (hi + 1)
   ensures touches links.[k] x ==> leads links via lo (hi + 1) a b (far links.[k] x) y
   ensures touches links.[k] y ==> leads links via lo (hi + 1) a b x (far links.[k] y)
   ensures forall (q in 0 .. hi). via.[q] = old (via.[q]) && needs.[q] = old (needs.[q])
-= via.[hi] <- k;
+= via.[hi].it <- k;
   needs.[hi] <- links.[k].fact;
   assert (leads_kept links (old via) via lo hi a b x y);
   leads_more links via lo hi a b x y
@@ -543,7 +548,7 @@ let lemma nearer (pos : [u32]) (x : u32) (y : u32) (u : u32) : unit
 
 (** Goes from a and from b until they meet, and writes the links it took from lo
     on. full says that there was no room. *)
-let meet (links : [link]) (s : [bool]) (pos : [u32]) (by : [u32]) (root : [u32]) (m : u32) (via : borrowed inout mutable [u32]) (needs : borrowed inout mutable [u32]) (lo : u32) (a : u32) (b : u32) : (full : bool, hi : u32, at : u32)
+let meet (links : [link]) (s : [bool]) (pos : [u32]) (by : [u32]) (root : [u32]) (m : u32) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (lo : u32) (a : u32) (b : u32) : (full : bool, hi : u32, at : u32)
   requires len by = len pos && len root = len pos && len pos < 0xFFFF'FFFF && forest links s pos by root m && a < len pos && b < len pos
   requires pos.[a] > 0 && pos.[b] > 0 && root.[a] = root.[b]
   requires len needs = len via && len via < 0xFFFF'FFFF && lo <= len via
@@ -579,17 +584,17 @@ let meet (links : [link]) (s : [bool]) (pos : [u32]) (by : [u32]) (root : [u32])
 
 (** The rule j says that the ends of link goal.[j] are one, since the links that
     via has where needs has its facts lead from both to one term. *)
-let spec said (links : [link]) (n : usize) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j : u32) : bool @opaque
+let spec said (links : [link]) (n : usize) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) : bool @opaque
 = goal.[j] < len links && rules.[j].fact = links.[goal.[j]].fact && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && at.[j] < n
   && leads links via rules.[j].lo rules.[j].hi links.[goal.[j]].a links.[goal.[j]].b at.[j] at.[j]
-  && (forall (k in rules.[j].lo .. rules.[j].hi). via.[k] < len links && needs.[k] = links.[via.[k]].fact)
+  && (forall (k in rules.[j].lo .. rules.[j].hi). via.[k].it < len links && needs.[k] = links.[via.[k].it].fact)
 
-let spec answer (links : [link]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j : u32) (q : u32) : bool
+let spec answer (links : [link]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) (q : u32) : bool
   requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
 = said links n rules goal at via needs j && news s rules needs j q
 
 (* What is written after q leaves the rules before. *)
-let lemma answer_kept (links : [link]) (n : usize) (s : [bool]) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [u32]) (now : [u32]) (needs : [u32]) (wants : [u32]) (j : u32) (q : u32) (r : u32) : unit
+let lemma answer_kept (links : [link]) (n : usize) (s : [bool]) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (j : u32) (q : u32) (r : u32) : unit
   requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
   requires len more = len rules && len goals = len rules && len ats = len rules && len now = len via && len wants = len needs
   requires answer links n s rules goal at via needs j q && q <= r && r <= len via
@@ -599,11 +604,11 @@ let lemma answer_kept (links : [link]) (n : usize) (s : [bool]) (rules : [rule])
   with said, news
 = assert (leads_kept links via now rules.[j].lo rules.[j].hi links.[goal.[j]].a links.[goal.[j]].b at.[j] at.[j])
 
-let spec answers (links : [link]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j0 : u32) (j1 : u32) (q : u32) : bool @opaque
+let spec answers (links : [link]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (j1 : u32) (q : u32) : bool @opaque
 = len goal = len rules && len at = len rules && len via = len needs && j1 <= len rules
   && (forall (j in j0 .. j1). answer links n s rules goal at via needs j q)
 
-let lemma answers_kept (links : [link]) (n : usize) (s : [bool]) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [u32]) (now : [u32]) (needs : [u32]) (wants : [u32]) (j0 : u32) (j1 : u32) (q : u32) (r : u32) : unit
+let lemma answers_kept (links : [link]) (n : usize) (s : [bool]) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (j0 : u32) (j1 : u32) (q : u32) (r : u32) : unit
   requires len goal = len rules && len at = len rules && len via = len needs && j0 <= j1 && j1 <= len rules
   requires len more = len rules && len goals = len rules && len ats = len rules && len now = len via && len wants = len needs
   requires answers links n s rules goal at via needs j0 j1 q && q <= r && r <= len via
@@ -617,13 +622,13 @@ let lemma answers_kept (links : [link]) (n : usize) (s : [bool]) (rules : [rule]
     answer_kept links n s rules more goal goals at ats via now needs wants (j1 - 1) q r
   )
 
-let lemma answers_none (links : [link]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j0 : u32) (q : u32) : unit
+let lemma answers_none (links : [link]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (q : u32) : unit
   requires len goal = len rules && len at = len rules && len via = len needs && j0 <= len rules
   ensures answers links n s rules goal at via needs j0 j0 q
   with answers
 = ()
 
-let lemma answers_more (links : [link]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j0 : u32) (j : u32) (q : u32) : unit
+let lemma answers_more (links : [link]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (j : u32) (q : u32) : unit
   requires len goal = len rules && len at = len rules && len via = len needs && j0 <= j && j < len rules
   requires answers links n s rules goal at via needs j0 j q && answer links n s rules goal at via needs j q
   ensures answers links n s rules goal at via needs j0 (j + 1) q
@@ -631,7 +636,7 @@ let lemma answers_more (links : [link]) (n : usize) (s : [bool]) (rules : [rule]
 = ()
 
 (* Writes the rule for link g, whose ends have one root. *)
-let ask_one (links : [link]) (s : [bool]) (pos : [u32]) (by : [u32]) (root : [u32]) (m : u32) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [u32]) (needs : borrowed inout mutable [u32]) (spec j0 : u32) (j : u32) (lo : u32) (g : u32) : (full : bool, hi : u32)
+let ask_one (links : [link]) (s : [bool]) (pos : [u32]) (by : [u32]) (root : [u32]) (m : u32) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (spec j0 : u32) (j : u32) (lo : u32) (g : u32) : (full : bool, hi : u32)
   requires len by = len pos && len root = len pos && len pos < 0xFFFF'FFFF && linked links (len pos) (len s) && forest links s pos by root m
   requires g < len links && s.[links.[g].fact] = false && pos.[links.[g].a] > 0 && pos.[links.[g].b] > 0 && root.[links.[g].a] = root.[links.[g].b]
   requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && lo <= len via && j0 <= j && j < len rules
@@ -658,7 +663,7 @@ let ask_one (links : [link]) (s : [bool]) (pos : [u32]) (by : [u32]) (root : [u3
 
 (** Asks every link whose fact is not known. If that adds no rule, and all fits,
     the known facts are a fair world: what they leave out is not so in it. *)
-let ask_all (links : [link]) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (root : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [u32]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
+let ask_all (links : [link]) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (root : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
   requires len by = len pos && len root = len pos && len pos < 0xFFFF'FFFF && linked links (len pos) (len s)
   requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= len rules && q0 <= len via
   ensures len pos = old (len pos) && len by = old (len by) && len root = old (len root)
@@ -668,7 +673,7 @@ let ask_all (links : [link]) (s : [bool]) (pos : borrowed inout mutable [u32]) (
   ensures forall (k in 0 .. q0). needs.[k] = old (needs.[k]) && via.[k] = old (via.[k])
   ensures forall (k in q0 .. result.needs). needs.[k] < len s
   ensures answers links (len pos) s rules goal at via needs j0 result.rules result.needs
-  ensures result.full = false && result.rules = j0 ==> so links root s
+  ensures result.full = false && result.rules = j0 ==> grouped links root s
 = let m = classes links s pos by root in
   let j : mutable u32 = j0 in
   let q : mutable u32 = q0 in
@@ -695,7 +700,7 @@ let ask_all (links : [link]) (s : [bool]) (pos : borrowed inout mutable [u32]) (
   { rules = j; needs = q; full = full }
 
 (* Each of them is one that the kernel's contract speaks of. *)
-let lemma answers_each (links : [link]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j0 : u32) (j1 : u32) (q : u32) : unit
+let lemma answers_each (links : [link]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (j1 : u32) (q : u32) : unit
   requires len goal = len rules && len at = len rules && len via = len needs && j1 <= len rules
   requires answers links n s rules goal at via needs j0 j1 q
   ensures forall (j in j0 .. j1). said links n rules goal at via needs j
@@ -727,7 +732,7 @@ let lemma alike_none (links : [link]) (s : [bool]) (v : [u32]) (c : u32) (a : u3
 = ()
 
 let lemma alike_one (links : [link]) (s : [bool]) (v : [u32]) (c : u32) (a : u32) (b : u32) : unit
-  requires a < len v && b < len v && so links v s && (c > 0 ==> alike links s v (c - 1) a (len v))
+  requires a < len v && b < len v && grouped links v s && (c > 0 ==> alike links s v (c - 1) a (len v))
   ensures path links s c a b ==> v.[b] = v.[a]
   with path, alike
 = ()
@@ -739,7 +744,7 @@ let lemma alike_more (links : [link]) (s : [bool]) (v : [u32]) (c : u32) (a : u3
 = ()
 
 let lemma alike_to (links : [link]) (s : [bool]) (v : [u32]) (c : u32) (a : u32) (j : u32) : unit
-  requires a < len v && j <= len v && so links v s && (c > 0 ==> alike links s v (c - 1) a (len v))
+  requires a < len v && j <= len v && grouped links v s && (c > 0 ==> alike links s v (c - 1) a (len v))
   ensures alike links s v c a j
   decreases j
 = if j = 0 then alike_none links s v c a else (
@@ -749,14 +754,14 @@ let lemma alike_to (links : [link]) (s : [bool]) (v : [u32]) (c : u32) (a : u32)
   )
 
 let lemma alike_all (links : [link]) (s : [bool]) (v : [u32]) (c : u32) (a : u32) : unit
-  requires a < len v && len v < 0xFFFF'FFFF && so links v s
+  requires a < len v && len v < 0xFFFF'FFFF && grouped links v s
   ensures alike links s v c a (len v)
   decreases c
 = if c = 0 then () else alike_all links s v (c - 1) a;
   alike_to links s v c a (len v)
 
 let lemma apart_to (links : [link]) (s : [bool]) (v : [u32]) (g : u32) (c : u32) : unit
-  requires len v < 0xFFFF'FFFF && so links v s && g < len links && v.[links.[g].a] <> v.[links.[g].b]
+  requires len v < 0xFFFF'FFFF && grouped links v s && g < len links && v.[links.[g].a] <> v.[links.[g].b]
   ensures forall (i in 0 .. c). path links s i links.[g].a links.[g].b = false
   decreases c
   with alike
@@ -767,7 +772,7 @@ let lemma apart_to (links : [link]) (s : [bool]) (v : [u32]) (g : u32) (c : u32)
 
 (* Where the known facts are a fair world, no link leads out of it. *)
 let lemma parted_to (links : [link]) (s : [bool]) (v : [u32]) (j : u32) : unit
-  requires len v < 0xFFFF'FFFF && so links v s && j <= len links
+  requires len v < 0xFFFF'FFFF && grouped links v s && j <= len links
   ensures forall (g in 0 .. j). links.[g].fact < len s && (s.[links.[g].fact] || apart links s g)
   decreases j
   with apart
@@ -777,27 +782,27 @@ let lemma parted_to (links : [link]) (s : [bool]) (v : [u32]) (j : u32) : unit
   )
 
 let lemma parted_all (links : [link]) (s : [bool]) (v : [u32]) : unit
-  requires len v < 0xFFFF'FFFF && so links v s && len links < 0xFFFF'FFFF
+  requires len v < 0xFFFF'FFFF && grouped links v s && len links < 0xFFFF'FFFF
   ensures parted links s
   with parted
 = parted_to links s v (len links)
 
 let spec apt (x : equality) (n : usize) (m : usize) : bool = linked x.links n m
-let spec fair (x : equality) (v : [u32]) (w : [bool]) : bool = so x.links v w
+let spec fair (x : equality) (v : [int]) (w : [bool]) : bool = so x.links v w
 let spec spent (x : equality) (s : [bool]) : bool = parted x.links s
 
-let spec says (x : equality) (n : usize) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j : u32) : bool
+let spec says (x : equality) (n : usize) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) : bool
 = said x.links n rules goal at via needs j
 
-let spec law (x : equality) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j : u32) (v : [u32]) (w : [bool]) : bool
+let spec law (x : equality) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) (v : [int]) (w : [bool]) : bool
   with said, met, good
 = if met w rules needs j then joined x.links via needs rules.[j].lo rules.[j].hi x.links.[goal.[j]].a x.links.[goal.[j]].b at.[j] at.[j] v w else true
 
-let spec kept (x : equality) (n : usize) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [u32]) (now : [u32]) (needs : [u32]) (wants : [u32]) (j : u32) (q : u32) : bool
+let spec kept (x : equality) (n : usize) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (j : u32) (q : u32) : bool
   with said
 = leads_kept x.links via now rules.[j].lo rules.[j].hi x.links.[goal.[j]].a x.links.[goal.[j]].b at.[j] at.[j]
 
-let ask (x : equality) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [u32]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
+let ask (x : equality) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (acc : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
 = let f = ask_all x.links s pos.[0 .. len notes] by.[0 .. len notes] notes rules goal at via needs j0 q0 in
   answers_each x.links (len notes) s rules goal at via needs j0 f.rules f.needs;
   if f.full = false && f.rules = j0 then parted_all x.links s notes else ();

@@ -1,20 +1,23 @@
-(* Pia.Mem.Cache: one object cache per type, for boxes (ADR 0120, section
-   6). `objects.cache t` holds a type's own heap (`Pia.Mem.Heap.local`)
-   that lends only slots of one t: its spans of 64 same-sized slots and
-   free masks are an object cache in Bonwick's sense, on runs of the pool
-   that every type shares (ADR 0132). It takes nothing until its first
-   take, and gives each slot back one by one.
+(* Pia.Mem.Cache: one object cache per type on each thread, for boxes (ADR
+   0120, section 6; ADR 0132, section 7). `objects.cache t` holds a heap of
+   the thread's own (`Pia.Mem.Heap.local`) that lends only slots of one t:
+   its spans of 64 same-sized slots and free masks are an object cache in
+   Bonwick's sense, on runs of the pool that every type shares. It takes
+   nothing until its thread's first take, and gives each slot back one by
+   one. A slot given back on another thread goes home through
+   `objects.inbox t`.
 
    Every cache has the owner `home`, one below the default heaps' owner,
    so a lease of a box never goes to a default heap or back the other
    way. Two types' caches share it, yet their leases never meet: a lease
-   of t comes only from a heap of t. Each type's static starts with a
-   permit (Pia.Mem.Heap.permit, sealed to Heap and this module, linear),
-   so each type's cache is made once.
+   of t comes only from a heap of t. Each static starts with a permit
+   (Pia.Mem.Heap.permit, sealed to Heap and this module, linear), so a
+   thread makes its cache of a type once.
 
-   A lease of owner `home` that exists was taken from its type's cache,
-   so `give` may assume that the cache is made: the fact
-   tests/lean/Tokens.lean proves, which is why this file is `@trusted`. *)
+   A lease of owner `home` that exists was taken from its type's cache on
+   the thread its number names, which is what `Pia.Mem.Heap.hand_back`
+   relies on: the fact tests/lean/Threads.lean proves, and why this file is
+   `@trusted`. *)
 @trusted
 
 module Pia.Mem.Cache : Caches
@@ -29,66 +32,60 @@ import Pia.Mem.Heap.Heaps
 interface Caches = sig
   (** The owner of every type's object cache: below the default heaps' owner and every owner `Pia.Mem.Heap.make` mints. *)
   let spec home : int
-  (** A type's object cache, or the permit to make it. *)
-  let objects = type | Vacant of Pia.Mem.Heap.permit | Ready of Pia.Mem.Heap.local program @shareable
-  (** A slot of one t from t's object cache, which its first take makes. *)
+  (** The type whose statics the caches are: `objects.cache t`, a thread's own, and `objects.inbox t`, through which slots go home. *)
+  let objects = type | Objects @shareable
+  (** A slot of one t from the calling thread's object cache of t, which its first take makes. *)
   let take : (t : type) -> result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom
     ensures (match result with | Ok b -> b.owner = home && len b.slot = 1 | Err _ -> true)
-  (** A slot of t's object cache back to it. *)
+  (** `take` when the calling thread's cache lent none: it makes the cache if there is none, and tries once more. *)
+  let first_take : (t : type) -> result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom
+    ensures (match result with | Ok b -> b.owner = home && len b.slot = 1 | Err _ -> true)
+  (** A slot of an object cache of t back to it, whichever thread's it is. *)
   let give : (t : type) -> (b : moved Pia.Mem.Pool.lease t program) -> unit
     requires b.owner = home
-  (** Gives every idle page of t's object cache back to the system at once, the warm ones it keeps so that a loop that boxes and drops costs no system call included (#1258). It looks at each span the cache has in use. *)
+  (** Gives every idle page of the calling thread's object cache of t back to the system at once, the warm ones it keeps so that a loop that boxes and drops costs no system call included (#1258). It looks at each span the cache has in use. *)
   let trim : (t : type) -> unit
 end
 
 let spec home : int = Pia.Mem.Heap.home - 1
 
-let objects = type | Vacant of Pia.Mem.Heap.permit | Ready of Pia.Mem.Heap.local program @shareable
+let objects = type | Objects @shareable
 
-let objects.cache (t : type) : mutable objects
-  invariant (match objects.cache t with | Ready cache_is -> Pia.Mem.Heap.sound cache_is && cache_is.id = home | Vacant cache_p -> cache_p.k = 1)
-= Vacant { k = 1 }
+let objects.cache (t : type) : mutable Pia.Mem.Heap.made @per_thread
+  invariant (match objects.cache t with | Made cache_is -> Pia.Mem.Heap.sound cache_is && cache_is.id = home | Unmade _ -> true)
+= Unmade { k = 0 }
+
+let objects.inbox (t : type) : [atomic u64; 16384] = zeros
 
 let take (t : type) : result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom
-  with Pia.Mem.Heap.sound
-= let c = objects.cache t in
-  match c with
-  | Ready m ->
-    let h : mutable = m in
-    let got : result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom = Pia.Mem.Heap.take_one h in
-    objects.cache t <- Ready h;
-    got
-  | Vacant p ->
-    (match Pia.Mem.Heap.start p with
-     | Err q -> (objects.cache t <- Vacant q; Err Pia.Mem.Alloc.OutOfMemory)
-     | Ok x ->
-       let h : mutable = x in
-       let got : result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom = Pia.Mem.Heap.take_one h in
-       objects.cache t <- Ready h;
-       got)
+= let d : mutable Pia.Mem.Heap.made = objects.cache t in
+  let got = Pia.Mem.Heap.lend d (objects.inbox t) 1 (size_of t) in
+  objects.cache t <- d;
+  match got with
+  | Err _ -> first_take<t>
+  | Ok b -> Pia.Mem.Heap.one_of b
+
+(* The first take of a program finds no books to be as large as, and then
+   makes the first heap. *)
+let first_take (t : type) : result (Pia.Mem.Pool.lease t program) Pia.Mem.Alloc.oom
+= let d : mutable Pia.Mem.Heap.made = objects.cache t in
+  let got : result (Pia.Mem.Pool.lease u8 program) Pia.Mem.Alloc.oom =
+    if Pia.Mem.Heap.ready_heap d 1 then Pia.Mem.Heap.lend d (objects.inbox t) 1 (size_of t)
+    else Err Pia.Mem.Alloc.OutOfMemory in
+  objects.cache t <- d;
+  match got with
+  | Err e -> Err e
+  | Ok b -> Pia.Mem.Heap.one_of b
 
 let give (t : type) (b : moved Pia.Mem.Pool.lease t program) : unit
-  with Pia.Mem.Heap.sound
-= let c = objects.cache t in
-  match c with
-  | Ready m ->
-    let h : mutable = m in
-    Pia.Mem.Heap.give_one h b;
-    objects.cache t <- Ready h
-  | Vacant p ->
-    (assume false;
-     objects.cache t <- Vacant p;
-     match b with | { slot; _ } -> ())
+= let d : mutable Pia.Mem.Heap.made = objects.cache t in
+  Pia.Mem.Heap.hand_back d (objects.inbox t) 1 (Pia.Mem.Heap.bytes_of b);
+  objects.cache t <- d
 
 let trim (t : type) : unit
-  with Pia.Mem.Heap.sound
-= let c = objects.cache t in
-  match c with
-  | Ready m ->
-    let h : mutable = m in
-    Pia.Mem.Heap.trim h;
-    objects.cache t <- Ready h
-  | Vacant p -> objects.cache t <- Vacant p
+= let d : mutable Pia.Mem.Heap.made = objects.cache t in
+  Pia.Mem.Heap.tidy d (objects.inbox t) 1;
+  objects.cache t <- d
 
 let put (xs : inout mutable [u64]) (v : u64) : unit
   requires len xs = 1

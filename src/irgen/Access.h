@@ -1,0 +1,397 @@
+// A walk that follows memory through a function's control flow, for analyses
+// of what is done to it (ADR 0141, step 1). At each point it knows which
+// memory each buffer may be, and keeps a state for each piece of memory. What
+// a state means is the analysis's: the walk joins states where paths meet and
+// goes round a loop until nothing changes.
+#pragma once
+
+#include "dialect/PiaDialect.h"
+
+#include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+
+#include <map>
+#include <set>
+#include <tuple>
+#include <vector>
+
+namespace pia::irgen::access {
+
+// The fields read from a value, outermost first.
+using Path = std::vector<llvm::StringRef>;
+
+// A piece of memory: the buffer that a value was, or held at `path`, when it
+// was made. Memory made in a loop is new in each round, so what this round made
+// is told apart from what the last one did, and that from what any before made.
+struct Memory {
+  const void *made;
+  // The operation that made it, or that has the block it is an argument of.
+  mlir::Operation *in;
+  Path path;
+  unsigned rounds = 0; // since it was made: 0, 1, or 2 for more
+
+  static Memory of(mlir::Value v, Path path) {
+    auto arg = mlir::dyn_cast<mlir::BlockArgument>(v);
+    return {v.getAsOpaquePointer(),
+            arg ? arg.getOwner()->getParentOp() : v.getDefiningOp(),
+            std::move(path), 0};
+  }
+  bool operator<(const Memory &o) const {
+    return std::tie(made, path, rounds) < std::tie(o.made, o.path, o.rounds);
+  }
+};
+
+// Memory that a buffer may be, and the calls that gave it back on the way.
+struct Reach {
+  Memory memory;
+  std::set<mlir::Operation *> through;
+
+  bool operator<(const Reach &o) const {
+    return std::tie(memory, through) < std::tie(o.memory, o.through);
+  }
+};
+using Reaches = std::set<Reach>;
+
+// Where the buffers in a `t` are: arrays, slices, and those in its fields.
+inline void buffersIn(mlir::Type t, Path &path, std::vector<Path> &out) {
+  if (mlir::isa<SliceType, ArrayType>(t)) {
+    out.push_back(path);
+    return;
+  }
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt || path.size() > 8)
+    return;
+  for (auto [i, name] : llvm::enumerate(rt.getFieldNames())) {
+    if (rt.isSpecField(i))
+      continue;
+    path.push_back(name);
+    buffersIn(rt.getFieldTypes()[i], path, out);
+    path.pop_back();
+  }
+}
+
+inline std::vector<Path> buffersIn(mlir::Type t) {
+  Path path;
+  std::vector<Path> out;
+  buffersIn(t, path, out);
+  return out;
+}
+
+// An analysis has
+//   State                       what it knows of a piece of memory; `State{}`
+//                               is what it knows of one nothing was done to
+//   bool join(State &, const State &)
+//                               where two paths meet; whether it changed
+//   void nextRound(State &)     a loop goes round again
+//   void step(Operation *, Walk &, bool report)
+//                               what an operation does to the states. Once
+//                               these are known, `report` is set, and it may
+//                               give errors and add operations before it; it
+//                               then sees one in a loop twice or more, for
+//                               the first round and for those after
+// and says of the function
+//   Value castSource(Value)     the buffer that a cast views, or null
+//   bool isSlot(Value)          whether a buffer is the slot of a state
+//   ArrayRef<Value> lentFrom(Value)
+//                               what a call's result may hold buffers of
+//   bool repeats(Operation *)   whether an operation runs its regions, which
+//                               the walk does not know, more than once
+template <typename Analysis> class Walk {
+public:
+  using State = typename Analysis::State;
+
+  explicit Walk(Analysis &analysis) : analysis_(analysis) {}
+
+  // Walks `body`, and stops at its end, where the queries below still answer.
+  void run(mlir::Region &body) {
+    report_ = true;
+    walkRegion(body);
+  }
+
+  // The memory that the buffer at `path` of `v` may be, here.
+  Reaches reach(mlir::Value v, Path path) const {
+    for (;;) {
+      if (auto s = v.getDefiningOp<SliceOp>()) {
+        v = s.getBuffer();
+      } else if (mlir::Value from = analysis_.castSource(v)) {
+        v = from;
+      } else if (auto f = v.getDefiningOp<FieldOp>()) {
+        path.insert(path.begin(), f.getField());
+        v = f->getOperand(0);
+      } else if (auto rec = v.getDefiningOp<RecordOp>(); rec && !path.empty()) {
+        std::optional<unsigned> i =
+            mlir::cast<RecordType>(rec.getType()).fieldIndex(path.front());
+        if (!i)
+          break;
+        path.erase(path.begin());
+        v = rec->getOperand(*i);
+      } else {
+        break;
+      }
+    }
+    if (v.getDefiningOp<EmptyOp>())
+      return {};
+    return held(point_, {v, std::move(path)});
+  }
+
+  // The state of `m` here.
+  State &state(const Memory &m) { return point_.states[m]; }
+  const State *find(const Memory &m) const {
+    auto it = point_.states.find(m);
+    return it == point_.states.end() ? nullptr : &it->second;
+  }
+
+private:
+  // A value that something gave its buffers to, or a state's slot, and a path.
+  using Cell = std::pair<mlir::Value, Path>;
+  struct CellLess {
+    bool operator()(const Cell &a, const Cell &b) const {
+      const void *x = a.first.getAsOpaquePointer();
+      const void *y = b.first.getAsOpaquePointer();
+      return std::tie(x, a.second) < std::tie(y, b.second);
+    }
+  };
+  struct Point {
+    std::map<Cell, Reaches, CellLess> holds;
+    std::map<Memory, State> states;
+  };
+  using Carried = std::vector<std::pair<Cell, Reaches>>;
+
+  // What a value or a slot was made with, where nothing else is known.
+  static Reaches held(const Point &p, const Cell &c) {
+    auto it = p.holds.find(c);
+    if (it != p.holds.end())
+      return it->second;
+    return {Reach{Memory::of(c.first, c.second), {}}};
+  }
+
+  // What `to` holds once it is given `from`.
+  void carry(mlir::Value to, mlir::Value from, Carried &out) const {
+    for (const Path &path : buffersIn(to.getType()))
+      out.push_back({{to, path}, reach(from, path)});
+  }
+  void put(Carried &&given) {
+    for (auto &[cell, reaches] : given)
+      point_.holds[cell] = std::move(reaches);
+  }
+
+  bool join(Point &into, const Point &from) {
+    bool changed = false;
+    for (const auto &[cell, reaches] : from.holds) {
+      auto [it, added] = into.holds.try_emplace(cell);
+      changed |= added;
+      // A slot that one path left alone holds what it did at first.
+      if (added && analysis_.isSlot(cell.first))
+        it->second = held({}, cell);
+      for (const Reach &r : reaches)
+        changed |= it->second.insert(r).second;
+    }
+    for (auto &[cell, reaches] : into.holds)
+      if (analysis_.isSlot(cell.first) && !from.holds.count(cell))
+        for (const Reach &r : held({}, cell))
+          changed |= reaches.insert(r).second;
+    for (const auto &[memory, state] : from.states)
+      changed |= analysis_.join(into.states[memory], state);
+    return changed;
+  }
+
+  // `m` once `loop` has gone round.
+  static Memory older(Memory m, mlir::Operation *loop) {
+    if (loop->isAncestor(m.in))
+      m.rounds = std::min(m.rounds + 1, 2u);
+    return m;
+  }
+  static Reaches older(const Reaches &reaches, mlir::Operation *loop) {
+    Reaches out;
+    for (Reach r : reaches) {
+      r.memory = older(std::move(r.memory), loop);
+      out.insert(std::move(r));
+    }
+    return out;
+  }
+
+  // `loop` goes round again, with `next` given to what it carries.
+  void nextRound(mlir::Operation *loop, Carried next) {
+    for (auto &[cell, reaches] : next)
+      reaches = older(reaches, loop);
+    Point was = std::exchange(point_, {});
+    for (auto &[cell, reaches] : was.holds)
+      point_.holds[cell] = older(reaches, loop);
+    for (auto &[memory, state] : was.states) {
+      analysis_.nextRound(state);
+      analysis_.join(point_.states[older(memory, loop)], state);
+    }
+    put(std::move(next));
+  }
+
+  // Goes round `loop` from here until the start of a round knows all that any
+  // round before leaves, and stops at the start of one. `body` walks a round
+  // and gives what it hands to the next. The first round is walked by itself:
+  // what it was given may be done with once the second begins.
+  void repeat(mlir::Operation *loop, llvm::function_ref<Carried()> body) {
+    Point first = point_;
+    bool report = std::exchange(report_, false);
+    nextRound(loop, body());
+    Point later = point_;
+    do {
+      point_ = later;
+      nextRound(loop, body());
+    } while (join(later, point_));
+    report_ = report;
+    if (report)
+      for (const Point *start : {&first, &later}) {
+        point_ = *start;
+        body();
+      }
+    point_ = std::move(first);
+    join(point_, later);
+  }
+
+  void walkRegion(mlir::Region &region) {
+    for (mlir::Block &block : region)
+      for (mlir::Operation *op = block.empty() ? nullptr : &block.front(); op;
+           op = op->getNextNode())
+        walkOp(op);
+  }
+
+  void walkIf(mlir::scf::IfOp op) {
+    Point before = point_;
+    Carried chosen, other;
+    walkRegion(op.getThenRegion());
+    if (op->getNumResults() > 0)
+      for (auto [to, from] :
+           llvm::zip(op.getResults(), op.thenYield().getOperands()))
+        carry(to, from, chosen);
+    Point then = std::exchange(point_, std::move(before));
+    walkRegion(op.getElseRegion());
+    if (op->getNumResults() > 0)
+      for (auto [to, from] :
+           llvm::zip(op.getResults(), op.elseYield().getOperands()))
+        carry(to, from, other);
+    join(point_, then);
+    for (auto [a, b] : llvm::zip(chosen, other))
+      a.second.insert(b.second.begin(), b.second.end());
+    put(std::move(chosen));
+  }
+
+  void walkFor(mlir::scf::ForOp op) {
+    Carried first, after;
+    for (auto [to, from] : llvm::zip(op.getRegionIterArgs(), op.getInitArgs()))
+      carry(to, from, first);
+    put(std::move(first));
+    repeat(op, [&] {
+      walkRegion(op.getRegion());
+      Carried next;
+      for (auto [to, from] :
+           llvm::zip(op.getRegionIterArgs(), op.getYieldedValues()))
+        carry(to, from, next);
+      return next;
+    });
+    for (auto [to, from] : llvm::zip(op.getResults(), op.getRegionIterArgs()))
+      carry(to, from, after);
+    put(std::move(after));
+  }
+
+  void walkWhile(mlir::scf::WhileOp op) {
+    Carried first, after;
+    for (auto [to, from] : llvm::zip(op.getBeforeArguments(), op.getInits()))
+      carry(to, from, first);
+    put(std::move(first));
+    auto test = [&](mlir::ValueRange given) {
+      walkRegion(op.getBefore());
+      Carried out;
+      for (auto [to, from] : llvm::zip(given, op.getConditionOp().getArgs()))
+        carry(to, from, out);
+      return out;
+    };
+    repeat(op, [&] {
+      put(test(op.getAfterArguments()));
+      walkRegion(op.getAfter());
+      Carried next;
+      for (auto [to, from] :
+           llvm::zip(op.getBeforeArguments(), op.getYieldOp().getOperands()))
+        carry(to, from, next);
+      return next;
+    });
+    // The condition runs once more, and has been reported on.
+    bool report = std::exchange(report_, false);
+    after = test(op.getResults());
+    report_ = report;
+    put(std::move(after));
+  }
+
+  void walkOp(mlir::Operation *op) {
+    if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op))
+      return walkIf(branch);
+    if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
+      return walkFor(loop);
+    if (auto loop = mlir::dyn_cast<mlir::scf::WhileOp>(op))
+      return walkWhile(loop);
+    analysis_.step(op, *this, report_);
+    if (op->getNumRegions() > 0) {
+      auto body = [&] {
+        for (mlir::Region &region : op->getRegions())
+          walkRegion(region);
+        return Carried();
+      };
+      if (analysis_.repeats(op))
+        repeat(op, body);
+      else
+        body();
+    }
+    if (mlir::isa<SliceOp, FieldOp, RecordOp, EmptyOp>(op))
+      return;
+    Carried given;
+    auto load = mlir::dyn_cast<LoadOp>(op);
+    for (mlir::Value result : op->getResults()) {
+      if (analysis_.castSource(result))
+        continue;
+      for (Path &path : buffersIn(result.getType())) {
+        Reaches all = {Reach{Memory::of(result, path), {}}};
+        if (load && analysis_.isSlot(load.getBuffer()))
+          all.merge(held(point_, {load.getBuffer(), path}));
+        // Which of its buffers a call gave back, it does not say.
+        for (mlir::Value from : analysis_.lentFrom(result))
+          for (Path &its : buffersIn(from.getType()))
+            for (Reach r : reach(from, its)) {
+              r.through.insert(op);
+              all.insert(std::move(r));
+            }
+        given.push_back({{result, path}, std::move(all)});
+      }
+    }
+    if (auto store = mlir::dyn_cast<StoreOp>(op)) {
+      if (analysis_.isSlot(store.getBuffer()))
+        for (Path &path : buffersIn(store.getValue().getType()))
+          given.push_back(
+              {{store.getBuffer(), path}, reach(store.getValue(), path)});
+    } else if (!load && !mlir::isMemoryEffectFree(op)) {
+      // What may write a slot may leave there what it held, or memory that
+      // nothing here has seen.
+      for (mlir::Value v : op->getOperands()) {
+        if (!analysis_.isSlot(v))
+          continue;
+        for (Path &path : buffersIn(slotType(v))) {
+          Reaches all = held(point_, {v, path});
+          all.insert(Reach{Memory{op, op, path, 0}, {}});
+          given.push_back({{v, path}, std::move(all)});
+        }
+      }
+    }
+    put(std::move(given));
+  }
+
+  static mlir::Type slotType(mlir::Value slot) {
+    if (auto s = mlir::dyn_cast<SliceType>(slot.getType()))
+      return s.getElementType();
+    if (auto a = mlir::dyn_cast<ArrayType>(slot.getType()))
+      return a.getElementType();
+    return slot.getType();
+  }
+
+  Analysis &analysis_;
+  Point point_;
+  bool report_ = false;
+};
+
+} // namespace pia::irgen::access

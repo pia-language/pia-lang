@@ -536,6 +536,137 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# What the kernels that answer one question at a time share, and the claims
+# that some of them do.
+pia_library(
+    name = "asking",
+    src = "Asking.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+pia_library(
+    name = "claims",
+    src = "Claims.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+# Its third, sums: rows of counts and terms, each with a bound.
+# sums_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "sums",
+    src = "Sums.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":kernels",
+        ":numbers",
+        ":rounds",
+    ],
+)
+
+pia_binary(
+    name = "sums_run",
+    src = "testdata/sums_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":kernels",
+        ":numbers",
+        ":rounds",
+        ":sums",
+    ],
+)
+
+sh_test(
+    name = "sums_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :sums_run)"],
+    data = [":sums_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Its fourth, state: what a cell holds after writes.
+# memory_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "memory",
+    src = "Memory.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":claims",
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+pia_binary(
+    name = "memory_run",
+    src = "testdata/memory_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":claims",
+        ":kernels",
+        ":memory",
+        ":rounds",
+    ],
+)
+
+sh_test(
+    name = "memory_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :memory_run)"],
+    data = [":memory_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Its fifth, operators: how what they make compares.
+# operators_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "operators",
+    src = "Operators.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":claims",
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+pia_binary(
+    name = "operators_run",
+    src = "testdata/operators_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":asking",
+        ":claims",
+        ":kernels",
+        ":operators",
+        ":rounds",
+    ],
+)
+
+sh_test(
+    name = "operators_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :operators_run)"],
+    data = [":operators_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Two kernels as one, run with equality and order.
 # both_run.pia exits with 0 when the two find what follows, and no more.
 pia_library(

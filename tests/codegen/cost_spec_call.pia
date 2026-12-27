@@ -1,0 +1,40 @@
+(* A bound may test what a spec function says. The code that carries what was
+   spent through a branch and a loop then has a call of it, which goes
+   (#2094).
+
+// RUN: piac --no-lint --emit=llvm -O0 %s | FileCheck %s
+// CHECK-NOT: @large
+// CHECK-NOT: @size
+// CHECK: define {{.*}}@cut_all(
+// CHECK-NOT: @large
+// CHECK-NOT: @size
+*)
+module Cuts : Cutting
+
+interface Cutting @abi(c) = sig
+  let cut_all : (xs : inout mutable [u32]) -> unit
+    requires len xs < 100
+end
+
+let half (n : u32) : u32 = n / 2
+
+let spec large (n : u32) : bool = n > 9
+
+let spec size (n : u32) : (big : bool, more : usize) = (n > 9, 1)
+
+let cut (n : u32) : u32
+  costs calls <= (if large n then 1 else 0)
+= if n > 9 then half n else n
+
+let trim (n : u32) : u32
+  costs calls <= (if (size n).0 then (size n).1 else 0)
+= if n > 9 then half n else n
+
+let cut_all (xs : inout mutable [u32]) : unit
+  requires len xs < 100
+  costs calls <= 2 * len xs
+= for i in 0 .. len xs
+    invariant spent calls <= 2 * i
+  do
+    xs.[i] <- if i < 50 then cut xs.[i] else trim xs.[i]
+  done

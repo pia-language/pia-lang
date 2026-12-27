@@ -1131,6 +1131,23 @@ void Gen::checkOneTask(const Node &program) {
     });
     return found;
   };
+  // What only a loop's invariant reads. Every loop of a function states the
+  // invariants of the statics that the function reaches, a loop inside a
+  // spread too, and that runs nothing.
+  std::function<bool(mlir::Operation *)> stated =
+      [&](mlir::Operation *op) -> bool {
+    if (mlir::isa<contract::InvariantOp>(op))
+      return true;
+    if (mlir::isa<mlir::scf::YieldOp>(op))
+      return mlir::isa<mlir::scf::IfOp>(op->getParentOp()) &&
+             stated(op->getParentOp());
+    // A match in an invariant takes out more than its arm uses.
+    if (op->use_empty())
+      return mlir::isOpTriviallyDead(op);
+    return llvm::all_of(op->getUsers(), stated) &&
+           (!mlir::isa<mlir::func::CallOp>(op) ||
+            op->hasAttr("pia.in_contract"));
+  };
   module_.walk([&](mlir::scf::ForOp loop) {
     if (!loop->hasAttr("pia.spread"))
       return;
@@ -1147,7 +1164,8 @@ void Gen::checkOneTask(const Node &program) {
           auto own = fn ? fn.getArgAttrOfType<mlir::StringAttr>(
                               arg.getArgNumber(), "pia.per_thread")
                         : mlir::StringAttr();
-          if (!own || !told.insert(op->getLoc().getAsOpaquePointer()).second)
+          if (!own || stated(op) ||
+              !told.insert(op->getLoc().getAsOpaquePointer()).second)
             continue;
           failAt(program, op->getLoc(),
                  cat("a spread cannot use '", own.str(),

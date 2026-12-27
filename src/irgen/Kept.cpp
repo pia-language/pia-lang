@@ -16,26 +16,42 @@ void Gen::noteKept(const Node &a, Value v, llvm::StringRef param, bool lent) {
   kept_.push_back({here, param.str(), lent});
 }
 
-// The slices in `v`, a `t`, that a copy of it would share: a value with one
+// Where the slices in a `t` are that a copy of it would share: a value with one
 // owner answers for its own, since what is borrowed from it may not be kept in
 // a state, or given to a parameter in the region `program`.
-void Gen::sharedLeaves(Location l, Value v, Type t,
-                       llvm::SmallVectorImpl<Value> &out,
-                       llvm::SmallVectorImpl<mlir::Operation *> &made) {
+void Gen::sharedPaths(Type t, access::Path &path,
+                      std::vector<access::Path> &out) {
+  if (mlir::isa<SliceType>(t))
+    out.push_back(path);
   auto rt = mlir::dyn_cast<RecordType>(t);
-  if (!rt) {
-    sliceLeaves(l, v, t, out, made);
-    return;
-  }
-  if (hasOneOwner(rt) || !holdsSlice(rt))
+  if (!rt || hasOneOwner(rt) || !holdsSlice(rt))
     return;
   for (auto [i, name] : llvm::enumerate(rt.getFieldNames())) {
-    Type ft = rt.getFieldTypes()[i];
-    if (rt.isSpecField(i) || !holdsSlice(ft))
+    if (rt.isSpecField(i))
       continue;
-    auto f = create<FieldOp>(l, ft, v, name);
-    made.push_back(f);
-    sharedLeaves(l, f.getResult(), ft, out, made);
+    path.push_back(name);
+    sharedPaths(rt.getFieldTypes()[i], path, out);
+    path.pop_back();
+  }
+}
+
+// Where the slices in a `t` are that whoever holds it may write, as
+// writableLeaves finds them.
+void Gen::writablePaths(Type t, bool lent, access::Path &path,
+                        std::vector<access::Path> &out) {
+  if (mlir::isa<SliceType>(t) && lent)
+    out.push_back(path);
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt || path.size() > 8 || hasOneOwner(t) || !holdsSlice(rt))
+    return;
+  for (auto [i, name] : llvm::enumerate(rt.getFieldNames())) {
+    if (rt.isSpecField(i) || rt.isLentField(i))
+      continue;
+    path.push_back(name);
+    writablePaths(rt.getFieldTypes()[i],
+                  lendsToWrite(rt, name) || (lent && types_.isVariant(rt)),
+                  path, out);
+    path.pop_back();
   }
 }
 
@@ -47,67 +63,6 @@ static mlir::Operation *callAfter(mlir::UnrealizedConversionCastOp here) {
         llvm::is_contained(op->getOperands(), v))
       return op;
   return here;
-}
-
-// How control goes from `call` to `op`: not at all, or on, or only round a
-// loop that both are in, which is returned.
-static bool follows(mlir::Operation *call, mlir::Operation *op,
-                    mlir::Operation *&round) {
-  round = nullptr;
-  for (mlir::Operation *a = call; a; a = a->getParentOp()) {
-    if (mlir::Operation *b =
-            a->getBlock() ? a->getBlock()->findAncestorOpInBlock(*op) : nullptr;
-        b && a != b && a->isBeforeInBlock(b)) {
-      round = nullptr;
-      return true;
-    }
-    mlir::Operation *up = a->getParentOp();
-    if (!round && up && up->isProperAncestor(op) &&
-        mlir::isa<mlir::scf::ForOp, mlir::scf::WhileOp>(up))
-      round = up;
-    if (!up || mlir::isa<mlir::func::FuncOp>(up))
-      break;
-  }
-  return round != nullptr;
-}
-
-// Whether `v` is carried into an iteration of `loop` from the one before, or
-// was made outside it, and not made anew in each.
-bool Gen::lastsRound(Value v, mlir::Operation *loop) {
-  std::vector<StorageKey> keys;
-  storageKeys(v, {}, keys);
-  return llvm::any_of(keys, [&](const StorageKey &k) {
-    if (mlir::isa<mlir::BlockArgument>(k.first))
-      return true;
-    mlir::Operation *op = k.first.getDefiningOp();
-    if (!loop->isProperAncestor(op) || mlir::isa<LoadOp>(op))
-      return true;
-    auto from = borrowedFrom_.find(k.first);
-    return from != borrowedFrom_.end() &&
-           llvm::any_of(from->second,
-                        [&](Value x) { return lastsRound(x, loop); });
-  });
-}
-
-// Where the slice `v` came from when `loop` comes round again: what the body
-// left in the local that it is read from, and not what that held at first.
-void Gen::placesNextRound(Value v, mlir::Operation *loop,
-                          std::vector<StorageKey> &out) {
-  std::vector<llvm::StringRef> path;
-  Value base = v;
-  while (auto f = base.getDefiningOp<FieldOp>()) {
-    path.insert(path.begin(), f.getField());
-    base = f->getOperand(0);
-  }
-  auto arg = mlir::dyn_cast<mlir::BlockArgument>(base);
-  auto each = mlir::dyn_cast<mlir::scf::ForOp>(loop);
-  if (!arg || !each || arg.getOwner() != each.getBody() ||
-      arg.getArgNumber() == 0) {
-    placesOf(v, {}, out);
-    return;
-  }
-  placesOf(each.getBody()->getTerminator()->getOperand(arg.getArgNumber() - 1),
-           path, out);
 }
 
 // Whether `op` is a use of the buffers of its operand `i` that the rule is
@@ -138,26 +93,20 @@ bool Gen::usesKept(mlir::Operation *op, unsigned i, bool lent) {
   return true;
 }
 
-// Whether `call` kept only a part of a buffer, and `op`, which comes after it,
-// uses a part of that buffer through its operand `i`: then a goal at `op` says
-// that they share no element (#2100). Not where a loop brings `op` round after
-// a call of an earlier iteration, which kept another part.
+// Whether `call` kept only a part of a buffer, and `op`, which comes after it
+// in the same round of every loop, uses a part of that buffer through its
+// operand `i`: then a goal at `op` says that they share no element (#2100).
 bool Gen::keptPartApart(const Kept &k, mlir::Operation *call,
                         mlir::Operation *op, unsigned i) {
   Value kept = mlir::UnrealizedConversionCastOp(k.at).getOperand(0);
   Value used = op->getOperand(i);
   // Whole, it leaves nothing to use.
   if (!kept.getDefiningOp<SliceOp>() || !mlir::isa<SliceType>(used.getType()) ||
-      op == call || !call->getBlock()->findAncestorOpInBlock(*op))
+      !call->getBlock()->findAncestorOpInBlock(*op))
     return false;
   Value a = bufferOf(kept), b = bufferOf(used);
   if (!a || !b || !sameStorage(a, b))
     return false;
-  for (mlir::Operation *p = call->getParentOp();
-       p && !mlir::isa<mlir::func::FuncOp>(p); p = p->getParentOp())
-    if (mlir::isa<mlir::scf::ForOp, mlir::scf::WhileOp>(p) &&
-        (lastsRound(kept, p) || lastsRound(used, p)))
-      return false;
   Value index;
   if (auto load = mlir::dyn_cast<LoadOp>(op))
     index = load.getIndex();
@@ -176,124 +125,185 @@ bool Gen::keptPartApart(const Kept &k, mlir::Operation *call,
   return true;
 }
 
+// Which calls may have kept each piece of memory (access::Walk).
+struct Gen::KeptUses {
+  // A call, by its place in `kept`, and whether a loop came round since: it
+  // may then have kept another part of the memory too.
+  using Calls = std::set<std::pair<unsigned, bool>>;
+  struct State {
+    Calls any;     // each of them
+    Calls toWrite; // those it was lent to be written by
+  };
+  using Walk = access::Walk<KeptUses>;
+
+  Gen &gen;
+  const Node &body;
+  std::vector<Kept> &kept;
+  llvm::DenseMap<mlir::Operation *, std::vector<unsigned>> at;
+  std::vector<mlir::Operation *> calls;
+  // The uses, by their operands, that a goal shows apart from what a call kept.
+  std::set<std::tuple<mlir::Operation *, unsigned, unsigned>> shown;
+  bool ok = true;
+
+  KeptUses(Gen &gen, const Node &body, std::vector<Kept> &kept)
+      : gen(gen), body(body), kept(kept) {
+    for (Kept &k : kept) {
+      calls.push_back(callAfter(k.at));
+      at[calls.back()].push_back(calls.size() - 1);
+    }
+  }
+
+  bool join(State &into, const State &from) {
+    size_t was = into.any.size() + into.toWrite.size();
+    into.any.insert(from.any.begin(), from.any.end());
+    into.toWrite.insert(from.toWrite.begin(), from.toWrite.end());
+    return was != into.any.size() + into.toWrite.size();
+  }
+  void nextRound(State &s) {
+    for (Calls *calls : {&s.any, &s.toWrite}) {
+      Calls next;
+      for (auto [k, round] : *calls)
+        next.insert({k, true});
+      *calls = std::move(next);
+    }
+  }
+  Value castSource(Value v) const { return Gen::castSource(v); }
+  bool isSlot(Value v) const { return gen.stateAt(v) != nullptr; }
+  llvm::ArrayRef<Value> lentFrom(Value v) const {
+    auto it = gen.borrowedFrom_.find(v);
+    return it == gen.borrowedFrom_.end() ? llvm::ArrayRef<Value>()
+                                         : llvm::ArrayRef<Value>(it->second);
+  }
+  bool repeats(mlir::Operation *op) const {
+    return !mlir::isa<contract::ContractDialect>(op->getDialect());
+  }
+
+  std::vector<access::Path> shared(Type t) {
+    access::Path path;
+    std::vector<access::Path> out;
+    gen.sharedPaths(t, path, out);
+    return out;
+  }
+  std::vector<access::Path> writable(Type t, bool lent) {
+    access::Path path;
+    std::vector<access::Path> out;
+    gen.writablePaths(t, lent, path, out);
+    return out;
+  }
+
+  void step(mlir::Operation *op, Walk &walk, bool report) {
+    if (report)
+      for (unsigned i = 0; ok && i < op->getNumOperands(); ++i)
+        if (holdsSlice(op->getOperand(i).getType()) &&
+            gen.usesKept(op, i, true))
+          test(walk, op->getOperand(i), op->getLoc(), true,
+               gen.usesKept(op, i, false), op, i);
+    auto here = at.find(op);
+    if (here == at.end())
+      return;
+    for (unsigned k : here->second) {
+      Value v = kept[k].at.getOperand(0);
+      for (const access::Path &path : shared(v.getType()))
+        for (const access::Reach &r : walk.reach(v, path))
+          walk.state(r.memory).any.insert({k, false});
+      // What a record lends to be read is only read, whatever the parameter
+      // is.
+      if (kept[k].lent)
+        for (const access::Path &path :
+             writable(v.getType(), mlir::isa<SliceType>(v.getType())))
+          for (const access::Reach &r : walk.reach(v, path))
+            walk.state(r.memory).toWrite.insert({k, false});
+    }
+  }
+
+  // The calls that may have kept the buffer at `path` of `v`. What one of them
+  // returned is its caller's: it answers for what a state holds of that.
+  Calls keptBy(Walk &walk, Value v, const access::Path &path, bool toWrite) {
+    Calls out;
+    for (const access::Reach &r : walk.reach(v, path))
+      if (const State *s = walk.find(r.memory))
+        for (auto [k, round] : toWrite ? s->toWrite : s->any)
+          if (!r.through.contains(calls[k]))
+            out.insert({k, round});
+    return out;
+  }
+
+  // `v` is used, or written, at `l`: by the operand `i` of `op`, if any.
+  void test(Walk &walk, Value v, Location l, bool uses, bool writes,
+            mlir::Operation *op = nullptr, unsigned i = 0) {
+    std::set<unsigned> apart;
+    for (bool lent : {true, false}) {
+      if (!(lent ? uses : writes))
+        continue;
+      for (const access::Path &path : shared(v.getType())) {
+        Calls by = keptBy(walk, v, path, lent);
+        for (auto [k, round] : by) {
+          if (apart.contains(k))
+            continue;
+          bool sameRound = op && !round && !by.contains({k, true});
+          if (!sameRound || (!shown.contains({op, i, k}) &&
+                             !gen.keptPartApart(kept[k], calls[k], op, i))) {
+            refuse(l, kept[k], lent);
+            return;
+          }
+          shown.insert({op, i, k});
+          apart.insert(k);
+        }
+      }
+    }
+  }
+
+  // `v` is given to the caller, which may write what a field lends it to.
+  void returned(Walk &walk, Value v) {
+    for (const access::Path &path :
+         writable(v.getType(), mlir::isa<SliceType>(v.getType())))
+      if (Calls by = keptBy(walk, v, path, /*toWrite=*/false); !by.empty())
+        refuse(gen.loc(body), kept[by.begin()->first], false);
+  }
+
+  void refuse(Location l, const Kept &k, bool lent) {
+    if (!std::exchange(ok, false))
+      return;
+    gen.failAt(body, l,
+               cat("this was lent to '", k.param,
+                   "', which borrows from 'program', so that call may have "
+                   "kept it, and a later one may lend it again: ",
+                   lent ? "it was lent to be written, so it cannot be used "
+                          "after"
+                        : "it cannot be written after",
+                   " the call; declare '", k.param,
+                   "' without 'program' if the call does not keep it"));
+  }
+};
+
 bool Gen::checkKeptUses(const Node &body, mlir::func::FuncOp fn,
                         const sema::FuncSig &sig, Value result) {
   std::vector<Kept> kept = std::exchange(kept_, {});
-  bool ok = true;
-  auto leavesOf = [&](Value v, bool writable) {
-    llvm::SmallVector<mlir::Operation *> made;
-    llvm::SmallVector<Value> leaves;
-    if (writable)
-      writableLeaves(v.getLoc(), v, v.getType(),
-                     mlir::isa<SliceType>(v.getType()), leaves, made);
-    else
-      sharedLeaves(v.getLoc(), v, v.getType(), leaves, made);
-    std::vector<std::pair<Value, std::vector<StorageKey>>> out;
-    for (Value x : leaves) {
-      out.emplace_back(x, std::vector<StorageKey>());
-      placesOf(x, {}, out.back().second);
-    }
-    eraseDeadFields(made);
-    return out;
-  };
-  for (Kept &k : kept) {
-    if (!ok)
-      break;
-    mlir::Operation *call = callAfter(k.at);
-    // What a record lends to be read is only read, whatever the parameter is.
-    std::vector<StorageKey> mine, writable;
-    for (auto &[v, places] : leavesOf(k.at.getOperand(0), false))
-      llvm::append_range(mine, places);
-    if (k.lent)
-      for (auto &[v, places] : leavesOf(k.at.getOperand(0), true))
-        llvm::append_range(writable, places);
-    // What the call returned is its caller's: it answers for what a state
-    // holds of that.
-    llvm::SaveAndRestore<mlir::Operation *> from(notThrough_, call);
-    auto meets = [&](const std::vector<StorageKey> &a,
-                     const std::vector<StorageKey> &b) {
-      return llvm::any_of(a, [&](const StorageKey &x) {
-        return llvm::any_of(b, [&](const StorageKey &y) {
-          size_t m = std::min(x.second.size(), y.second.size());
-          return x.first == y.first &&
-                 std::equal(x.second.begin(), x.second.begin() + m,
-                            y.second.begin());
-        });
-      });
-    };
-    auto refuse = [&](Location l, bool lent) {
-      failAt(body, l,
-             cat("this was lent to '", k.param,
-                 "', which borrows from 'program', so that call may have kept "
-                 "it, and a later one may lend it again: ",
-                 lent ? "it was lent to be written, so it cannot be used after"
-                      : "it cannot be written after",
-                 " the call; declare '", k.param,
-                 "' without 'program' if the call does not keep it"));
-      ok = false;
-    };
-    auto test = [&](Value v, Location l, mlir::Operation *round, bool uses,
-                    bool writes, llvm::function_ref<bool()> apart = {}) {
-      if (!ok || !holdsSlice(v.getType()))
-        return;
-      for (bool lent : {true, false})
-        if (ok && (lent ? uses && !writable.empty() : writes))
-          for (auto &[x, places] : leavesOf(v, /*writable=*/false))
-            if (ok && meets(places, lent ? writable : mine)) {
-              std::vector<StorageKey> next;
-              if (round)
-                placesNextRound(x, round, next);
-              if (round && (!lastsRound(x, round) ||
-                            !meets(next, lent ? writable : mine)))
-                continue;
-              if (!round && apart && apart())
-                return;
-              refuse(l, lent);
-            }
-    };
-    // Gathered first: a goal adds operations.
-    std::vector<mlir::Operation *> ops;
-    fn.walk([&](mlir::Operation *op) { ops.push_back(op); });
-    for (mlir::Operation *op : ops) {
-      mlir::Operation *round = nullptr;
-      if (!ok || op->getNumOperands() == 0 || !follows(call, op, round))
-        continue;
-      for (auto [i, v] : llvm::enumerate(op->getOperands())) {
-        if (!holdsSlice(v.getType()) && !mlir::isa<SliceType>(v.getType()))
-          continue;
-        bool uses = usesKept(op, i, true);
-        if (uses)
-          test(v, op->getLoc(), round, true, usesKept(op, i, false),
-               [&, at = i] { return keptPartApart(k, call, op, at); });
-      }
-    }
-    // What the function returns is used by its caller, which may write what a
-    // field lends it to.
-    auto returned = [&](Value v) {
-      for (auto &[x, places] : leavesOf(v, /*writable=*/true))
-        if (ok && meets(places, mine))
-          refuse(loc(body), false);
-    };
-    if (ok && result && sig.result && holdsSlice(sig.result)) {
-      bool lent = sema::hasModifier(sig.lentModifiers, "mutable") ||
-                  sema::hasModifier(sig.lentModifiers, "out");
-      test(result, loc(body), nullptr, true, lent);
-      if (!mlir::isa<SliceType>(sig.result))
-        returned(result);
-    }
-    // And so is what it leaves in a parameter.
-    for (const sema::Param &p : sig.params) {
-      BindingPtr b =
-          p.spec || p.isStatic || !writes(p) ? nullptr : lookup(p.name);
-      if (!ok || !b || !b->value || !b->type || !holdsSlice(b->type))
-        continue;
-      test(b->value, loc(body), nullptr, true, false);
-      returned(b->value);
-    }
+  if (kept.empty())
+    return true;
+  KeptUses uses(*this, body, kept);
+  KeptUses::Walk walk(uses);
+  walk.run(fn.getBody());
+  // What the function returns is used by its caller.
+  if (result && sig.result && holdsSlice(sig.result)) {
+    bool lent = sema::hasModifier(sig.lentModifiers, "mutable") ||
+                sema::hasModifier(sig.lentModifiers, "out");
+    uses.test(walk, result, loc(body), true, lent);
+    if (!mlir::isa<SliceType>(sig.result))
+      uses.returned(walk, result);
+  }
+  // And so is what it leaves in a parameter.
+  for (const sema::Param &p : sig.params) {
+    BindingPtr b =
+        p.spec || p.isStatic || !writes(p) ? nullptr : lookup(p.name);
+    if (!b || !b->value || !b->type || !holdsSlice(b->type))
+      continue;
+    uses.test(walk, b->value, loc(body), true, false);
+    uses.returned(walk, b->value);
   }
   for (Kept &k : kept)
     k.at.erase();
-  return ok;
+  return uses.ok;
 }
 
 // A call that may write the state `s` may return what it held, and so what

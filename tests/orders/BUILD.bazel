@@ -1,8 +1,11 @@
 load("//tools/piac:pia.bzl", "pia_anyorder_test")
 load("//tools/piac:targets.bzl", "PIA_TARGETS")
 
-# docs/library.md shows this one, and its test compares the two.
-exports_files(["ticket.pia"])
+# docs/library.md shows these, and its test compares them.
+exports_files([
+    "tasks_early.pia",
+    "ticket.pia",
+])
 
 # Programs whose `@anyorder` functions are run in every order their threads allow
 # (#81).
@@ -41,6 +44,32 @@ pia_anyorder_test(
     fails = "'no_count_lost' failed: it is false",
     target_compatible_with = PIA_TARGETS,
     deps = ["//lib/Pia/Sys:thread"],
+)
+
+pia_anyorder_test(
+    name = "tasks_test",
+    src = "tasks.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:task"],
+)
+
+pia_anyorder_test(
+    name = "tasks_early_test",
+    src = "tasks_early.pia",
+    fails = "lets task 2 of the 2 in the queue go on",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:task"],
+)
+
+pia_anyorder_test(
+    name = "tasks_stuck_test",
+    src = "tasks_stuck.pia",
+    fails = "'ends' failed: it aborts",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:task",
+        "//lib/Pia/Sync:signal",
+    ],
 )
 
 pia_anyorder_test(

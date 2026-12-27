@@ -4,6 +4,7 @@
 #ifndef PIA_IRGEN_GEN_H
 #define PIA_IRGEN_GEN_H
 
+#include "irgen/Access.h"
 #include "irgen/Boxes.h"
 #include "irgen/Generators.h"
 #include "irgen/IRGen.h"
@@ -219,6 +220,11 @@ struct Binding {
   // A pattern's `borrowed` or `inout` binder (ADR 0112, section 2): a ref
   // to an element of its lender, in place, which it may not consume.
   std::string refMode;
+  // Such a binder's loans of the places it refers through, where all that
+  // the source holds is from `program`. They keep the source as it is while
+  // the binder is used, and a value read from the binder does not carry them:
+  // it borrows what it would if read from the source itself.
+  std::vector<std::shared_ptr<Binding>> refPlaces;
 };
 using BindingPtr = std::shared_ptr<Binding>;
 
@@ -1690,15 +1696,10 @@ private:
     bool lent; // to be written
   };
   std::vector<Kept> kept_;
-  // The call whose results placesOf does not follow to its arguments.
-  mlir::Operation *notThrough_ = nullptr;
 
   void noteKept(const Node &a, Value v, llvm::StringRef param, bool lent);
 
-  bool lastsRound(Value v, mlir::Operation *loop);
-
-  void placesNextRound(Value v, mlir::Operation *loop,
-                       std::vector<StorageKey> &out);
+  struct KeptUses;
 
   bool usesKept(mlir::Operation *op, unsigned i, bool lent);
 
@@ -1714,9 +1715,10 @@ private:
 
   void lentByState(const BindingPtr &s, Location l, Value v);
 
-  void sharedLeaves(Location l, Value v, Type t,
-                    llvm::SmallVectorImpl<Value> &out,
-                    llvm::SmallVectorImpl<mlir::Operation *> &made);
+  void sharedPaths(Type t, access::Path &path, std::vector<access::Path> &out);
+
+  void writablePaths(Type t, bool lent, access::Path &path,
+                     std::vector<access::Path> &out);
 
   bool runWhenGenerated();
 
@@ -2917,6 +2919,7 @@ private:
   Lenders lendersOf(const Node &n);
 
   Lenders loansOf(const Node &n);
+  static Lenders heldLenders(const Binding &b);
 
   static BindingPtr endsEarly(const Lenders &from);
 
