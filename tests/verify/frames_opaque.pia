@@ -1,0 +1,36 @@
+(* A spec function that is @opaque and says which cells it reads: piac
+   proves its frame lemma from the definition, which callers do not see, and
+   a write outside the footprint keeps its value with nothing revealed
+   (#2054).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+
+let rec spec total (xs : [u32]) (lo : usize) (hi : usize) : u64 @opaque
+  requires lo <= hi && hi <= len xs && hi - lo <= 4294967296
+  reads xs.[lo .. hi]
+  ensures result <= 4294967296 * (hi - lo)
+  decreases hi - lo
+= if lo = hi then 0 else total xs lo (hi - 1) + xs.[hi - 1]
+
+let poke (xs : inout mutable [u32]) (lo : usize) (hi : usize) : unit
+  requires lo <= hi && hi < len xs && hi - lo <= 4294967296
+  ensures len xs = old (len xs) && total xs lo hi = old (total xs lo hi)
+= xs.[hi] <- 7
+
+(* One that reads through another: its frame lemma calls the other's. *)
+let spec ends (xs : [u32]) (lo : usize) (hi : usize) : bool @opaque
+  requires lo <= hi && hi < len xs && hi - lo <= 4294967296
+  reads xs.[lo .. hi + 1]
+= total xs lo hi = 0 && xs.[hi] = 0
+
+let poke_past (xs : inout mutable [u32]) (lo : usize) (hi : usize) : unit
+  requires lo <= hi && hi + 1 < len xs && hi - lo <= 4294967296
+  ensures len xs = old (len xs) && ends xs lo hi = old (ends xs lo hi)
+= xs.[hi + 1] <- 7
+
+(* Expected report: every goal is proved.
+// CHECK: frames_opaque.pia:10:3: proved: 'total' gives the same result for buffers that agree on what it reads
+// CHECK: frames_opaque.pia:17:3: proved: the postcondition holds
+// CHECK: 'ends' gives the same result for buffers that agree on what it reads
+// CHECK: 0 failed, 0 skipped
+*)

@@ -1858,6 +1858,8 @@ struct Builder {
   std::string xs, ys, lemma;
   size_t at; // xs's position among the parameters
   Diagnostics &diags;
+  // The spec functions that say what they read, and which argument that is.
+  const std::map<std::string, size_t> &framed;
   bool ok = true;
 
   // The lemma calls and element assertions for `e`, an expression of f's
@@ -1883,6 +1885,23 @@ struct Builder {
       for (size_t k = 1; k < e.kids.size(); ++k)
         collect(*e.kids[k], out);
       return;
+    }
+    // A call of another function that says what it reads of xs: its own frame
+    // lemma, since its definition may be @opaque.
+    if (e.kind == NodeKind::Apply && e.kids[0]->kind == NodeKind::Name) {
+      auto g = framed.find(e.kids[0]->text);
+      if (g != framed.end() && g->second + 1 < e.kids.size() &&
+          e.kids[g->second + 1]->kind == NodeKind::Name &&
+          e.kids[g->second + 1]->text == xs) {
+        std::vector<NodePtr> args;
+        for (size_t k = 1; k < e.kids.size(); ++k) {
+          args.push_back(clone(*e.kids[k]));
+          if (k - 1 == g->second)
+            args.push_back(name(ys, e.loc));
+        }
+        out.push_back(apply(name(cat(g->first, "'frame"), e.loc),
+                            std::move(args), e.loc));
+      }
     }
     // An `if` inside an expression guards what its branches read.
     if (e.kind == NodeKind::If && e.kids.size() >= 3 && e.kids[2] &&
@@ -1931,8 +1950,36 @@ struct Builder {
 
 } // namespace frames
 
+// The spec functions of the program that say which cells they read of a
+// parameter, and that parameter's position. A name with several definitions
+// is left out: which one a call means is not known here.
+std::map<std::string, size_t> framedFunctions(const Node &program) {
+  std::map<std::string, size_t> out;
+  std::set<std::string> seen;
+  for (const NodePtr &item : program.kids) {
+    if (item->kind != NodeKind::LetItem || item->kids.size() < 4)
+      continue;
+    bool again = !seen.insert(item->text).second;
+    if (again)
+      out.erase(item->text);
+    if (again || item->flags.find("spec") == std::string::npos)
+      continue;
+    for (const NodePtr &c : item->kids[2]->kids) {
+      if (c->kind != NodeKind::Reads || c->kids[0]->kind != NodeKind::Index ||
+          c->kids[0]->kids[0]->kind != NodeKind::Name)
+        continue;
+      const std::vector<NodePtr> &params = item->kids[0]->kids;
+      for (size_t k = 0; k < params.size(); ++k)
+        if (params[k]->text == c->kids[0]->kids[0]->text)
+          out[item->text] = k;
+    }
+  }
+  return out;
+}
+
 void addFrameLemmas(Node &program, Diagnostics &diags) {
   using namespace frames;
+  const std::map<std::string, size_t> framed = framedFunctions(program);
   for (size_t i = 0; i < program.kids.size(); ++i) {
     const Node &fn = *program.kids[i];
     if (fn.kind != NodeKind::LetItem || fn.kids.size() < 4)
@@ -1961,7 +2008,8 @@ void addFrameLemmas(Node &program, Diagnostics &diags) {
               cat(view.kids[0]->text, "'"),
               cat(fn.text, "'frame"),
               0,
-              diags};
+              diags,
+              framed};
     bool found = false;
     for (size_t k = 0; k < params.kids.size(); ++k)
       if (params.kids[k]->text == b.xs)
@@ -2042,6 +2090,17 @@ void addFrameLemmas(Node &program, Diagnostics &diags) {
     cs->add(std::move(same));
     if (measure)
       cs->add(clone(*measure));
+    // The lemma's proof is f's definition, which an opaque f keeps to itself.
+    const std::vector<NodePtr> &attrs = ret.kids.back()->kids;
+    bool opaque = std::any_of(attrs.begin(), attrs.end(), [](const NodePtr &a) {
+      return a->text == "opaque";
+    });
+    if (opaque) {
+      NodePtr with = makeNode(NodeKind::Reveal, l);
+      with->flags = "clause";
+      with->add(name(fn.text, l));
+      cs->add(std::move(with));
+    }
     item->add(std::move(cs));
     // An imported spec function's frame lemma was proved in its module, so
     // here it is an import: its contract, a fact at each use, and no body

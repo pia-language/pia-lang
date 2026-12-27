@@ -1,0 +1,155 @@
+(* Pia.Check.World: what the terms of a core file's goals may stand for (ADR
+   0122), which the solver's steps are proved of. tests/lean/Solver.lean proves
+   that what SMT means by the terms is a world. *)
+module Pia.Check.World : World
+
+import Pia.Check.CoreFile.Reader { logic }
+import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of }
+import Pia.Check.Literals.Literals { run, whole, number }
+import Pia.Check.Numbers.Numbers { spelt }
+
+interface World = sig
+  (** What the terms of a function may stand for: any values at all, of which
+      `yes` tells which are true and `num` which number each is. *)
+  let theory Values
+  (** The term t is true; a and b stand for the same; the number t is. *)
+  let spec holds : (t : u32) -> bool
+  let spec is : (a : u32) -> (b : u32) -> bool
+  let spec size : (t : u32) -> int
+  (** n is in the range of a signed number of 68 bits, the narrowest that piac
+      counts with. *)
+  let spec fits : (n : int) -> bool
+  let spec product : (a : int) -> (b : int) -> int
+  let lemma product_is : (a : int) -> (b : int) -> unit
+    ensures product a b = a * b
+  (** The name s is a literal's, and the number it spells. *)
+  let spec spells : (l : logic) -> (s : u32) -> bool
+  let spec literal : (l : logic) -> (s : u32) -> int
+  (** Row t of the terms that start at tb stands for what its operator makes
+      of its arguments: the logic of it, and the arithmetic. *)
+  let spec fair : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> bool
+  let spec exact : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> bool
+  (** Arguments up to n of rows p and q stand for the same. *)
+  let spec twins : (l : logic) -> (tb : u32) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
+  (** The same operator gives the same of the same, as a value of the same
+      sort; a bool is true or false; and an integer is its number. *)
+  let spec steady : (class : [u8]) -> (l : logic) -> (tb : u32) -> (p : u32) -> (q : u32) -> bool
+  let spec rows_mean : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> bool
+  let spec rows_agree : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> bool
+  (** A world: each of the nt rows is fair and exact, and each two are
+      steady. *)
+  let spec world : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> bool
+  (** The fact x - 1 of those that start at xb, and each before it, hold. *)
+  let spec assumed : (l : logic) -> (xb : u32) -> (x : u32) -> bool
+  (** No world has the facts up to x and the term `ask` all true. *)
+  let spec refuted : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (nt : usize) -> (x : u32) -> (ask : u32) -> bool
+  let lemma fair_at : (h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (t : u32) -> unit
+    requires (h ==> world class l tb nt) && t < nt
+    ensures h ==> fair class l tb t && exact class l tb t
+  let lemma steady_at : (h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (p : u32) -> (q : u32) -> unit
+    requires (h ==> world class l tb nt) && p < nt && q < nt
+    ensures h ==> steady class l tb p q
+end
+
+let theory Values @allow(trivial_model) = sig
+  let sort u
+  let spec at : (t : u32) -> u
+  let spec yes : (v : u) -> bool
+  let spec num : (v : u) -> int
+end
+
+let model nothing : Values = struct
+  let sort u = u8
+  let spec at (t : u32) : u8 = 0
+  let spec yes (v : u8) : bool = true
+  let spec num (v : u8) : int = 0
+end
+
+let spec holds (t : u32) : bool = Values.yes (Values.at t)
+let spec is (a : u32) (b : u32) : bool = Values.at a = Values.at b
+let spec size (t : u32) : int = Values.num (Values.at t)
+
+let spec fair (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool @opaque
+= let r : usize = tb + t in
+  let k = means class l.top r in
+  let a = arg_of l r 0 in
+  let b = arg_of l r 1 in
+  (k = 21 ==> holds t) && (k = 56 ==> holds t = false) &&
+  (k = 19 && takes l r 1 ==> holds t = (holds a = false)) &&
+  (takes l r 2 ==>
+    (k = 18 ==> holds t = (holds a && holds b)) &&
+    (k = 55 ==> holds t = (holds a || holds b)) &&
+    (k = 20 ==> holds t = (holds a = false || holds b)) &&
+    (k = 27 ==> holds t = is a b) &&
+    (k = 30 ==> holds t = (size a <= size b)) && (k = 33 ==> holds t = (size a < size b)) &&
+    (k = 34 ==> holds t = (size a > size b)) && (k = 35 ==> holds t = (size a >= size b))) &&
+  (k = 36 && takes l r 3 ==> (if holds a then is t b else is t (arg_of l r 2)))
+
+(* A product, that goals do not multiply out. *)
+let spec product (a : int) (b : int) : int @opaque = a * b
+
+let lemma product_is (a : int) (b : int) : unit
+with product
+= ()
+
+let spec fits (n : int) : bool = -128 * 0x1000_0000_0000_0000 <= n && n < 128 * 0x1000_0000_0000_0000
+
+let spec spells (l : logic) (s : u32) : bool @opaque
+= let p = number l s in
+  whole l.names (if flag l.names p = 45 then p + 1 else p)
+
+let spec literal (l : logic) (s : u32) : int @opaque
+= let p = number l s in
+  if flag l.names p = 45 then 0 - spelt l.names (p + 1) (run l.names (p + 1) 0) else spelt l.names p (run l.names p 0)
+
+let spec exact (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool @opaque
+= let r : usize = tb + t in
+  let k = means class l.top r in
+  let a = arg_of l r 0 in
+  let b = arg_of l r 1 in
+  (k = 29 && spells l (get l.top r) ==> size t = literal l (get l.top r)) &&
+  (means class l.sort r = 49 ==>
+    (k = 42 && takes l r 2 && fits (size a + size b) ==> size t = size a + size b) &&
+    (k = 43 && takes l r 1 && fits (0 - size a) ==> size t = 0 - size a) &&
+    (k = 58 && takes l r 2 && fits (product (size a) (size b)) ==> size t = product (size a) (size b)))
+
+let rec spec twins (l : logic) (tb : u32) (p : u32) (q : u32) (n : u32) : bool @opaque
+  decreases n
+= n = 0 || (is (arg_of l (tb + p) (n - 1)) (arg_of l (tb + q) (n - 1)) && twins l tb p q (n - 1))
+
+let spec steady (class : [u8]) (l : logic) (tb : u32) (p : u32) (q : u32) : bool @opaque
+= let k = means class l.top (tb + p) in
+  (k <> 0 && k <> 45 && get l.top (tb + p) = get l.top (tb + q) && get l.sort (tb + p) = get l.sort (tb + q) ==>
+     (forall (n : u32). takes l (tb + p) n && takes l (tb + q) n && twins l tb p q n ==> is p q)) &&
+  (means class l.sort (tb + p) = 57 && means class l.sort (tb + q) = 57 && holds p = holds q ==> is p q) &&
+  (means class l.sort (tb + p) = 49 && get l.sort (tb + p) = get l.sort (tb + q) && size p = size q ==> is p q)
+
+let spec rows_mean (class : [u8]) (l : logic) (tb : u32) (nt : usize) : bool @opaque
+= forall (t in 0 .. nt). t <= 0xffff_ffff ==> fair class l tb t && exact class l tb t
+
+let spec rows_agree (class : [u8]) (l : logic) (tb : u32) (nt : usize) : bool @opaque
+= forall (p in 0 .. nt) (q in 0 .. nt). p <= 0xffff_ffff && q <= 0xffff_ffff ==> steady class l tb p q
+
+let spec world (class : [u8]) (l : logic) (tb : u32) (nt : usize) : bool @opaque
+= rows_mean class l tb nt && rows_agree class l tb nt
+
+let rec spec assumed (l : logic) (xb : u32) (x : u32) : bool @opaque
+  decreases x
+= x = 0 ||
+  (holds (get l.term (xb + x - 1)) && (get l.before (xb + x - 1) < x ==> assumed l xb (get l.before (xb + x - 1))))
+
+let spec refuted (class : [u8]) (l : logic) (tb : u32) (xb : u32) (nt : usize) (x : u32) (ask : u32) : bool
+= (world class l tb nt && assumed l xb x && holds ask) = false
+
+let lemma fair_at (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (t : u32) : unit
+  requires (h ==> world class l tb nt) && t < nt
+  ensures h ==> fair class l tb t && exact class l tb t
+with world, rows_mean
+= ()
+
+let lemma steady_at (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (p : u32) (q : u32) : unit
+  requires (h ==> world class l tb nt) && p < nt && q < nt
+  ensures h ==> steady class l tb p q
+with world, rows_agree
+= ()
+
