@@ -1683,6 +1683,9 @@ private:
 
   bool usesKept(mlir::Operation *op, unsigned i, bool lent);
 
+  bool keptPartApart(const Kept &k, mlir::Operation *call, mlir::Operation *op,
+                     unsigned i);
+
   bool checkKeptUses(const Node &body, mlir::func::FuncOp fn,
                      const sema::FuncSig &sig, Value result);
 
@@ -1711,7 +1714,7 @@ private:
   Value spansApart(Location l, const Span &x, const Span &y);
 
   void apartGoal(Location l, Value a, Value b, const std::string &claim,
-                 const std::string &of);
+                 const std::string &of, Value index = {});
 
   std::set<std::string> lemmaCounters(const sema::FuncSig &sig,
                                       const std::vector<const Node *> &args);

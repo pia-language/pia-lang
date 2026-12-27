@@ -135,3 +135,12 @@ let kept_twice () : unit =
 (* CHECK: kept_errors.pia:[[@LINE+2]]:36: error: 'x' borrows from 'program', so the call may keep this, which the state 'box.k<u8>' holds to write; store another value in 'box.k<u8>' first
 *)
 let lent_to_look () : unit = look (box.k u8).m
+
+(* CHECK: kept_errors.pia:[[@LINE+6]]:5: error: this was lent to 'x', which borrows from 'program', so that call may have kept it, and a later one may lend it again: it cannot be written after the call
+*)
+let part_round () : unit =
+  let a : mutable = calloc 4 1 in
+  for i in 0 .. 2 do
+    look a.[i .. i + 1];
+    a.[1 - i] <- 1
+  done
