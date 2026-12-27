@@ -55,6 +55,9 @@ struct StateDecl {
   // Each thread has its own (`@per_thread`, ADR 0132, section 7), whose
   // initial value is a constant: `init`, or `initExpr`'s fields.
   bool perThread = false;
+  // Several threads may use it, one at a time (`@locked`, ADR 0132, section
+  // 9): a function that names it has a wrapper that holds its lock.
+  bool locked = false;
   syntax::NodePtr initExpr;
 };
 
@@ -77,6 +80,9 @@ struct StateUse {
 // The states rewriteState found `item` to take, in the order of their
 // buffers. They are kept in the flags of its parameter list, `count,last`.
 std::vector<std::string> statesTaken(const syntax::Node &item);
+// The `@locked` states whose locks `item`, a wrapper, holds, in the order it
+// takes them.
+std::vector<std::string> statesLocked(const syntax::Node &item);
 
 // Whether `item` is a state: a `let` with no parameters whose annotation
 // says `mutable`.
@@ -134,6 +140,31 @@ struct StaticFamily {
 
 inline constexpr const char *kStaticRefFlag = "static_ref";
 
+// Module state made of atomic cells (ADR 0132, section 9): `let hits : atomic
+// u64 = atomic_new 0`, or a table, `let box.inbox (t : type) : [atomic u64;
+// 16] = zeros`, one for each instance. Any thread may use its cells at once,
+// and what one holds is known only as an atomic operation reads it. So no
+// function takes such a state: a use names the global where it stands, a Name
+// with the flag `cells_ref` whose kids are the type arguments.
+struct CellState {
+  std::string name;
+  std::string module; // the module that owns an imported one, else ""
+  std::vector<std::string> params;
+  syntax::NodePtr cell;  // the cells' type, `atomic u64`
+  uint64_t count = 1;    // how many
+  bool table = false;    // written `[atomic u64; n]`, and not one cell
+  syntax::NodePtr first; // what a single cell holds at the start
+  syntax::SourceLoc loc;
+};
+
+inline constexpr const char *kCellsRefFlag = "cells_ref";
+
+// Takes the states of cells out of `program`, and flags their uses.
+// `declared` are this module's own statics, as rewriteStatics takes them.
+std::map<std::string, CellState>
+takeCells(syntax::Node &program, const std::set<std::string> &declared,
+          std::vector<std::pair<syntax::SourceLoc, std::string>> &errors);
+
 // On an `ensures` that a function has for the state it takes, not as
 // written: its proof keeps it, and a run of a test does not check it.
 inline constexpr const char *kStateClauseFlag = "state_clause";
@@ -142,6 +173,7 @@ struct ModuleState {
   StateUse use;
   std::map<std::string, const StateDecl *> states; // by name
   std::map<std::string, StaticFamily> families;    // by name
+  std::map<std::string, CellState> cells;          // by name
   // The functions given a wrapper only because they may reach a family.
   std::set<std::string> maybeWrapped;
 };
@@ -176,6 +208,18 @@ rewriteStatics(syntax::Node &program, const std::set<std::string> &declared,
 void addLoopInvariant(syntax::Node &body, const syntax::Node &pred);
 
 inline constexpr const char *kStatefulPrefix = "__pia_stateful_";
+
+// A function that names a `@locked` state (ADR 0132, section 9) is renamed so,
+// `__pia_locked_2_take`, behind a wrapper of its old name that holds the
+// state's lock around it. The number tells overloads apart, since each has
+// locks of its own.
+inline constexpr const char *kLockedPrefix = "__pia_locked_";
+
+// The name that the program gave what is `name` behind a wrapper.
+std::string_view behindWrapper(std::string_view name);
+
+// The flag of that wrapper, with the states whose locks it holds.
+inline constexpr const char *kStateLocks = "state_locks:";
 
 // `statics` names the program's own `let type.name` items (ADR 0120,
 // section 2), read before imports add their `M.f` items.

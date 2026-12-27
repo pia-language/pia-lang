@@ -1098,7 +1098,7 @@ void Gen::checkOneTask(const Node &program) {
     // Module state reached without a parameter, as an exported function's
     // wrapper does.
     if (auto state = mlir::dyn_cast<StateOp>(op);
-        state && !op->hasAttr("pia.per_thread"))
+        state && !op->hasAttr("pia.per_thread") && !op->hasAttr("pia.locked"))
       return {state.getSymbol().str()};
     // A box over a concept dispatches to its object's function.
     if (mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op))
@@ -1324,6 +1324,152 @@ void Gen::checkBlocking(const Node &program) {
               "@allow(blocking) to accept that"));
     });
   }
+}
+
+// What runs with the lock of a `@locked` state held (ADR 0132, section 9), from
+// the call in the wrapper that took it on. It must end soon, without waiting
+// for another thread that may want the lock: so it may not name the state
+// again through another function, nor take the locks of this module's states
+// in two orders. The locks of another module's states come after this one's,
+// since imports have no cycle and what is not known here, a function reference
+// or a box, may not be called.
+void Gen::checkLocked(const Node &program) {
+  auto funcs = module_.getOps<mlir::func::FuncOp>();
+  auto nameOf = [&](mlir::func::FuncOp f) {
+    auto it = sigs_.find(f.getSymName().str());
+    std::string name =
+        it == sigs_.end() ? f.getSymName().str() : it->second.source();
+    return std::string(sema::behindWrapper(name));
+  };
+  auto stateOf = [](llvm::StringRef symbol) {
+    symbol.consume_front("__pia_state_");
+    return symbol.substr(symbol.rfind('$') + 1).str();
+  };
+  auto locksOf = [](mlir::func::FuncOp f) {
+    llvm::SmallVector<llvm::StringRef> out;
+    for (auto lock : f.getOps<StateLockOp>())
+      if (!lock.getGive())
+        out.push_back(lock.getSymbol());
+    return out;
+  };
+  // The locks taken while each is held, where, and by which function's lock.
+  std::map<std::string, std::map<std::string, std::pair<Location, std::string>>>
+      after;
+  for (auto fn : funcs) {
+    llvm::SmallVector<llvm::StringRef> held = locksOf(fn);
+    if (held.empty())
+      continue;
+    for (size_t i = 0; i + 1 < held.size(); ++i)
+      after[held[i].str()].try_emplace(held[i + 1].str(), fn.getLoc(),
+                                       nameOf(fn));
+    auto refuse = [&](Location at, const std::string &why) {
+      failAt(program, at,
+             cat("this runs with the lock of '", stateOf(held.back()),
+                 "' held, since '", nameOf(fn), "' names that @locked state, ",
+                 why));
+    };
+    llvm::DenseSet<mlir::Operation *> seen;
+    std::function<void(mlir::func::FuncOp)> follow = [&](mlir::func::FuncOp f) {
+      f.walk([&](mlir::Operation *op) {
+        Location at = op->getLoc();
+        if (op->hasAttr("pia.in_contract"))
+          return;
+        if (mlir::isa<mlir::func::CallIndirectOp, BoxCallOp, BoxDropOp>(op)) {
+          refuse(at, "and it calls through a function reference or a "
+                     "box, whose function may want the lock too");
+          return;
+        }
+        if (op->hasAttr("pia.spread")) {
+          refuse(at, "and it starts a spread, whose threads may want "
+                     "the lock too");
+          return;
+        }
+        auto call = mlir::dyn_cast<mlir::func::CallOp>(op);
+        auto next =
+            call ? module_.lookupSymbol<mlir::func::FuncOp>(call.getCallee())
+                 : mlir::func::FuncOp();
+        if (!next || next->hasAttr("pia.spec") || next->hasAttr("pia.lemma"))
+          return;
+        std::string name = nameOf(next);
+        // The function that calls a borrowed closure.
+        if (llvm::StringRef(name).ends_with("@call")) {
+          refuse(at, "and it calls through a function reference or a "
+                     "box, whose function may want the lock too");
+          return;
+        }
+        if (next->hasAttr("pia.blocking")) {
+          refuse(at, cat("and it calls '", name,
+                         "', which is @blocking, so whoever wants the "
+                         "lock may wait for long"));
+          return;
+        }
+        if (next->hasAttr("pia.acquires")) {
+          refuse(at, cat("and it calls '", name,
+                         "', which takes another lock (@acquires)"));
+          return;
+        }
+        // A function with a body here may reenter through what it calls, which
+        // is refused there.
+        if (next->hasAttr("pia.suspends") || next->hasAttr("pia.reenters") ||
+            (next->hasAttr("pia.may_reenter") && next.isDeclaration())) {
+          refuse(at, cat("and it calls '", name,
+                         "', which may wait or run code that wants the "
+                         "lock too"));
+          return;
+        }
+        if (next->hasAttr(PiaDialect::getImportAttrName()) &&
+            llvm::any_of(next.getArgumentTypes(),
+                         [&](Type t) { return holdsCode(t); })) {
+          refuse(at, cat("and it gives '", name,
+                         "' of another module a function to call, "
+                         "which may want the lock too"));
+          return;
+        }
+        llvm::SmallVector<llvm::StringRef> wanted = locksOf(next);
+        for (llvm::StringRef w : wanted) {
+          if (llvm::is_contained(held, w)) {
+            refuse(at, cat("and it calls '", name,
+                           "', which takes that lock again and would "
+                           "wait for ever; give the function the "
+                           "state's value as an 'inout' parameter"));
+            return;
+          }
+          for (llvm::StringRef h : held)
+            after[h.str()].try_emplace(w.str(), at, nameOf(fn));
+        }
+        if (seen.insert(next).second)
+          follow(next);
+      });
+    };
+    follow(fn);
+  }
+  // Two states whose locks are each taken while the other's is held.
+  for (const auto &[first, taken] : after)
+    for (const auto &[next, how] : taken) {
+      std::set<std::string> reached;
+      std::vector<std::string> todo{next};
+      while (!todo.empty()) {
+        std::string s = todo.back();
+        todo.pop_back();
+        if (!reached.insert(s).second)
+          continue;
+        if (auto it = after.find(s); it != after.end())
+          for (const auto &[t, where] : it->second)
+            todo.push_back(t);
+      }
+      if (!reached.contains(first))
+        continue;
+      std::string other = "other code takes";
+      if (auto back = after[next].find(first); back != after[next].end())
+        other = cat("'", back->second.second, "' takes");
+      failAt(program, how.first,
+             cat("'", how.second, "' takes the lock of '", stateOf(next),
+                 "' while it holds that of '", stateOf(first), "', and ", other,
+                 " them the other way round, so two threads could wait for "
+                 "each other for ever; a function that names both takes them "
+                 "in the order the module defines them"));
+      return;
+    }
 }
 
 // Locks that keep their thread are taken in rising order of level, so no two

@@ -1,0 +1,21 @@
+(* Between two calls another thread may change a `@locked` state, so a caller
+   knows no more than what the results' types say (ADR 0132, section 9).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+let n : mutable u32 @locked = 0
+
+let get () : u32 = n
+let set (x : u32) : unit = n <- x
+
+let read_back () : unit =
+  set 3;
+  let x = get () in
+  (* CHECK: locked_unknown.pia:[[@LINE+2]]:3: failed: the assertion holds
+  *)
+  assert x = 3
+
+(* The lock is given back with the state's invariant true. *)
+(* CHECK: locked_unknown.pia:[[@LINE+2]]:49: failed: the postcondition holds
+*)
+let small : mutable u32 @locked invariant small <= 9 = 0
+let grow () : unit = small <- 10

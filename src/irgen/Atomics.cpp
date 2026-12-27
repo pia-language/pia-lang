@@ -121,6 +121,75 @@ R Gen::genPlace(const Node &n) {
   return TV{create<AtomicAtOp>(l, cell, buf->value, *at), cell};
 }
 
+// The type of the cells of `c`, and what the first one starts as.
+std::optional<std::pair<AtomicType, int64_t>>
+Gen::cellsStart(const sema::CellState &c) {
+  auto cell = mlir::dyn_cast_or_null<AtomicType>(types_.resolve(*c.cell));
+  if (!cell)
+    return std::nullopt;
+  auto held = mlir::dyn_cast<IntType>(cell.getElementType());
+  auto wrong = [&](const Node &at, const std::string &what) {
+    fail(at, cat(what, " does not fit in ", typeName(cell.getElementType())));
+    return std::nullopt;
+  };
+  if (!c.first) {
+    if (held && !held.contains(llvm::APInt(128, 0)))
+      return wrong(*c.cell, "a table of cells starts as zeros, and 0");
+    return std::make_pair(cell, int64_t(0));
+  }
+  const bool negative = c.first->kind == NodeKind::Neg;
+  const Node &lit = negative ? *c.first->kids[0] : *c.first;
+  if (lit.kind == NodeKind::BoolLit) {
+    if (held)
+      return wrong(*c.first, lit.text);
+    return std::make_pair(cell, int64_t(lit.text == "true"));
+  }
+  auto v = sema::parseIntLiteral(lit.text);
+  if (!v)
+    return wrong(*c.first, lit.text);
+  llvm::APInt x = negative ? -v->value : v->value;
+  if (!held || !held.contains(x))
+    return wrong(*c.first, llvm::toString(x, 10, true));
+  return std::make_pair(cell, x.sextOrTrunc(64).getSExtValue());
+}
+
+// A state made of atomic cells, `hits` or `box.inbox t`: its global, as the
+// one cell or as a slice of them.
+R Gen::genCells(const Node &n) {
+  const sema::CellState &c = options_.moduleState->cells.at(n.text);
+  StaticInstance inst{n.text, {}};
+  for (const syntax::NodePtr &a : n.kids) {
+    syntax::NodePtr tn = typeNodeOf(*a);
+    Type t = tn ? types_.resolve(*keep(std::move(tn))) : Type();
+    if (!t)
+      return fail(*a, cat("'", n.text, "' takes types, and this is not one"));
+    noteApplied(t);
+    inst.args.push_back(t);
+  }
+  auto start = cellsStart(c);
+  if (!start)
+    return std::nullopt;
+  auto [cell, first] = *start;
+  // A table for each instance is one for the program, whichever objects use
+  // it; the others are this module's alone.
+  std::string prefix = moduleName_;
+  std::replace(prefix.begin(), prefix.end(), '.', '$');
+  std::string symbol =
+      inst.args.empty() ? cat("__pia_state_",
+                              (prefix.empty() ? "" : cat(prefix, "$")), n.text)
+                        : staticSymbol(c.module, staticKey(inst));
+  Location l = loc(n);
+  Type slice = SliceType::get(&ctx_, cell);
+  Value cells =
+      create<CellsOp>(l, slice, b_.getStringAttr(symbol),
+                      b_.getI64IntegerAttr(static_cast<int64_t>(c.count)),
+                      b_.getI64IntegerAttr(first));
+  if (c.table)
+    return TV{cells, slice};
+  Value at = create<mlir::arith::ConstantIndexOp>(l, 0);
+  return TV{create<AtomicAtOp>(l, cell, cells, at), cell};
+}
+
 // The cell an atomic op names. Naming it only borrows it.
 std::optional<std::pair<Value, AtomicType>>
 Gen::genCell(const Node &n, const std::string &op) {

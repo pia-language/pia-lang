@@ -1,0 +1,32 @@
+(* What a `@locked` state may not be, and who may name it (ADR 0132, section 9).
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+*)
+
+let start () : u64 = 3
+let box = let (t : type) => type { v : t }
+let ticket = type { n : u32 }
+let drop (x : moved ticket) : unit = ()
+
+(* CHECK-DAG: locked_errors.pia:[[@LINE+2]]:1: error: 'late' is @locked, so it holds its initial value before any thread takes the lock, and that must be a constant
+*)
+let late : mutable u64 @locked = start ()
+(* CHECK-DAG: locked_errors.pia:[[@LINE+2]]:1: error: 'both' is @per_thread, so no other thread reaches it, and @locked has nothing to keep out
+*)
+let both : mutable u64 @locked @per_thread = 0
+(* CHECK-DAG: locked_errors.pia:[[@LINE+2]]:1: error: 'box.one' is a static of a generic type, which cannot be @locked yet: @locked is for a state of the module, or a static of a type with no parameters
+*)
+let box.one (t : type) : mutable u64 @locked = 0
+(* CHECK-DAG: locked_errors.pia:[[@LINE+2]]:1: error: 'held' is @locked, and its type has a drop, which would run after 'main' while other threads may still use it
+*)
+let held : mutable ticket @locked = { n = 0 }
+let n : mutable u64 @locked = 0
+
+(* CHECK-DAG: locked_errors.pia:[[@LINE+2]]:18: error: the contract of 'get' names 'n', which is @locked: another thread may change it as soon as 'get' returns, so a caller can know nothing of it
+*)
+let get () : u64 ensures result = n = n
+(* CHECK-DAG: locked_errors.pia:[[@LINE+2]]:1: error: 'now' names 'n', which is @locked, and never runs, so it cannot take the lock
+*)
+let spec now () : u64 = n
+(* CHECK-DAG: locked_errors.pia:[[@LINE+2]]:1: error: 'main' names 'n', which is @locked, and would keep the lock until the program ends; name it in a function that 'main' calls
+*)
+let main () : i32 = if n = 0 then 0 else 1

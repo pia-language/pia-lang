@@ -220,8 +220,16 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   }
   if (diags_.hasErrors())
     return nullptr;
+  // A state of cells that nothing uses is checked too.
+  if (options_.moduleState)
+    for (const auto &[name, c] : options_.moduleState->cells)
+      if (c.module.empty())
+        cellsStart(c);
+  if (diags_.hasErrors())
+    return nullptr;
   checkOneTask(program);
   checkBlocking(program);
+  checkLocked(program);
   checkAcquires(program);
   checkShared(program);
   checkGenerators(program);
@@ -1573,6 +1581,11 @@ bool Gen::isStructuralEq(const sema::FuncSig &sig) const {
 // function of the module keeps it, and only they write it, so the
 // wrapper assumes it.
 bool Gen::bindStates(const Node &item) {
+  // A wrapper that holds the locks of `@locked` states takes them in the order
+  // the module defines them, and binds each once it has its lock.
+  for (const std::string &name : sema::statesLocked(item))
+    if (!bindState(item, *options_.moduleState->states.at(name), false))
+      return false;
   llvm::StringRef flags(item.flags);
   size_t at = flags.find("state_entry:");
   if (at == llvm::StringRef::npos)
@@ -1622,8 +1635,21 @@ bool Gen::bindState(const Node &item, const sema::StateDecl &decl, bool fresh) {
     init.push_back(b_.getI64IntegerAttr(v));
   std::string symbol =
       cat("__pia_state_", (prefix.empty() ? "" : cat(prefix, "$")), decl.name);
+  if (decl.locked)
+    if (auto why = whyStays(mlir::cast<ArrayType>(t).getElementType(),
+                            &Crossing::sendable)) {
+      fail(*decl.type,
+           cat("'", decl.name,
+               "' is @locked, so its value goes from one thread to another: ",
+               *why));
+      return false;
+    }
+  if (decl.locked)
+    create<StateLockOp>(loc(item), b_.getStringAttr(symbol), mlir::UnitAttr());
   auto op = create<StateOp>(loc(item), t, b_.getStringAttr(symbol),
                             b_.getArrayAttr(init));
+  if (decl.locked)
+    op->setAttr("pia.locked", b_.getUnitAttr());
   if (decl.perThread)
     op->setAttr("pia.per_thread", b_.getStringAttr(decl.name));
   BindingPtr b = bind(decl.name, op.getResult(), t, true);
@@ -1759,6 +1785,14 @@ bool Gen::perThread(const std::string &key) const {
     return d->second->perThread;
   const sema::StaticFamily *family = staticFamily(key.substr(0, key.find('<')));
   return family && family->perThread;
+}
+
+bool Gen::lockedState(const std::string &key) const {
+  const sema::ModuleState *ms = options_.moduleState;
+  if (!ms)
+    return false;
+  auto d = ms->states.find(key);
+  return d != ms->states.end() && d->second->locked;
 }
 
 bool Gen::hasStaticRef(const Node &n) {
@@ -2137,6 +2171,11 @@ bool Gen::prepareStatics(sema::FuncSig &sig,
         for (mlir::StringAttr field : self.getFieldNames())
           if (staticFamily(field.str()))
             options_.collect->captured[sig.name].insert(field.str());
+    // A wrapper that holds their locks binds them, so its callers do not
+    // reach them.
+    for (const std::string &s : sema::statesLocked(orig))
+      if (staticFamily(s))
+        options_.collect->captured[sig.name].insert(s);
   }
   if (!fp && !hasStaticRef(orig))
     return true;
@@ -2333,6 +2372,27 @@ bool Gen::shareStatics(const Node &n, const sema::FuncSig &sig, bool after) {
   return true;
 }
 
+// Named by the module that owns the static, `module` or, when that is empty,
+// this one, so every object that uses an instance names one global (ADR 0120,
+// section 2).
+std::string Gen::staticSymbol(const std::string &module,
+                              const std::string &key) {
+  std::string prefix = module.empty() ? moduleName_ : module;
+  std::replace(prefix.begin(), prefix.end(), '.', '$');
+  // An imported static's key carries its module's name already.
+  std::string own = key;
+  if (!module.empty() && llvm::StringRef(own).starts_with(cat(module, ".")))
+    own = own.substr(module.size() + 1);
+  std::string symbol =
+      cat("__pia_static_", (prefix.empty() ? "" : cat(prefix, "$")));
+  for (char c : own)
+    symbol += std::isalnum(static_cast<unsigned char>(c)) || c == '.' ||
+                      c == '_' || c == '$'
+                  ? c
+                  : '_';
+  return symbol;
+}
+
 // Binds each instance to its global, whose value between calls into the
 // module meets the family's invariant (the initial value was proved to,
 // and every function that takes the buffer keeps it).
@@ -2347,10 +2407,6 @@ bool Gen::bindInstances(const Node &item,
         return false;
       continue;
     }
-    // Named by the module that owns the static, so every object that
-    // uses an instance names one global (ADR 0120, section 2).
-    std::string prefix = f && !f->module.empty() ? f->module : moduleName_;
-    std::replace(prefix.begin(), prefix.end(), '.', '$');
     Type t = f ? instanceType(*f, inst) : Type();
     if (!t)
       return false;
@@ -2362,18 +2418,7 @@ bool Gen::bindInstances(const Node &item,
     llvm::SmallVector<mlir::Attribute> init;
     for (int64_t v : scalars)
       init.push_back(b_.getI64IntegerAttr(v));
-    // An imported family's key carries its module's name already.
-    std::string own = key;
-    if (f && !f->module.empty() &&
-        llvm::StringRef(own).starts_with(cat(f->module, ".")))
-      own = own.substr(f->module.size() + 1);
-    std::string symbol =
-        cat("__pia_static_", (prefix.empty() ? "" : cat(prefix, "$")));
-    for (char c : own)
-      symbol += std::isalnum(static_cast<unsigned char>(c)) || c == '.' ||
-                        c == '_' || c == '$'
-                    ? c
-                    : '_';
+    std::string symbol = staticSymbol(f ? f->module : "", key);
     auto op = create<StateOp>(loc(item), t, b_.getStringAttr(symbol),
                               b_.getArrayAttr(init));
     if (f->perThread)

@@ -1,0 +1,45 @@
+(* Module state that several threads use (ADR 0132, section 9): `@locked`
+   states, and states made of atomic cells. shared_state_run_test.c runs it on
+   threads that C started. *)
+module Tills : Tills
+
+interface Tills @abi(c) = sig
+  let sell : (n : u32) -> bool
+  let sold : () -> u64
+  let rush : () -> u64
+  let sales : () -> u64
+  let at_till : (k : u32) -> u64
+end
+
+let till = type { coins : u64; notes : u64 }
+let calls : mutable u64 = 0
+let largest : mutable u64 @locked = 0
+let till.main : mutable till @locked
+  invariant till.main.coins = till.main.notes
+= { coins = 0; notes = 0 }
+let count : atomic u64 = atomic_new 5
+let tills : [atomic u64; 4] = zeros
+
+let put (n : u32) : bool @threadsafe
+= if till.main.coins > 1'000'000'000'000 then false
+  else (till.main <- { coins = till.main.coins + n; notes = till.main.notes + n }; true)
+
+(* An overload that names a second state, and calls the first. *)
+let put (n : u64) : bool @threadsafe
+= let one : u32 = 1 in
+  if n > largest then largest <- n else ();
+  put one
+
+let sell (n : u32) : bool @threadsafe
+= let _ = @wrap (atomic_add relaxed count 1) in
+  let _ = @wrap (atomic_add relaxed tills.[n % 4] 1) in
+  let big : u64 = n in
+  let a = put n in
+  let b = put big in
+  a && b
+
+let sold () : u64 @threadsafe = till.main.coins
+(* It names a state of one task, and two that are locked. *)
+let rush () : u64 = calls <- calls +| 1; largest +| till.main.notes +| calls
+let sales () : u64 @threadsafe = atomic_load relaxed count
+let at_till (k : u32) : u64 @threadsafe = atomic_load relaxed tills.[k % 4]

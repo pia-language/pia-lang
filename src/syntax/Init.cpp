@@ -103,6 +103,24 @@ std::string typeText(const Node &t) {
 
 } // namespace
 
+bool cellsItem(const Node &item) {
+  if (item.kind != N::LetItem || item.kids.size() < 4 ||
+      hasWord(item.flags, "meta") || item.kids[1]->kind != N::RetAnnot ||
+      item.kids[1]->kids.empty() || item.kids[1]->kids[0]->kind != N::Annot)
+    return false;
+  // Its parameters are types; a function that names a cell's type is an error
+  // that Sema reports.
+  for (const NodePtr &p : item.kids[0]->kids)
+    if (p->kind != N::Param || p->kids.empty() || p->kids[0]->kids.size() < 2 ||
+        p->kids[0]->kids[1]->kind != N::TypeKind)
+      return false;
+  const Node *type = item.kids[1]->kids[0]->kids[1].get();
+  if (type->kind == N::ArrayType && !type->kids.empty())
+    type = type->kids[0].get();
+  return type->kind == N::TypeApp && !type->kids.empty() &&
+         type->kids[0]->kind == N::TypeName && type->kids[0]->text == "atomic";
+}
+
 bool constantState(const Node &n) {
   auto constructor = [](const Node &c) {
     return c.kind == N::Name && c.flags.empty() && !c.text.empty() &&
@@ -308,10 +326,11 @@ ModuleInit moduleInit(const Node &resolved,
       continue;
     if (stateItem(*k)) {
       states.insert(k->text);
-      // Each thread's own `@per_thread` state starts as a constant, which
-      // sema checks: no init computes it.
+      // A `@per_thread` or `@locked` state starts as a constant, which sema
+      // checks: no init computes it.
       if (!constantState(*k->kids[3]) &&
-          !findAttr(attrsOfItem(*k), "per_thread")) {
+          !findAttr(attrsOfItem(*k), "per_thread") &&
+          !findAttr(attrsOfItem(*k), "locked")) {
         dynamicValue[k->text] = k->kids[3].get();
         out.dynamic.push_back(k->text);
       }

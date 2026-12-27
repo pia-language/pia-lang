@@ -108,7 +108,7 @@ void Gen::genFunction(const std::string &name) {
   // one task's too.
   llvm::SmallVector<mlir::Attribute> tasks;
   for (const sema::Param &p : sig.params)
-    if (p.isStatic && !perThread(p.name))
+    if (p.isStatic && !perThread(p.name) && !lockedState(p.name))
       tasks.push_back(b_.getStringAttr(p.name));
   if (!tasks.empty())
     fn->setAttr("pia.task_statics", b_.getArrayAttr(tasks));
@@ -1579,6 +1579,11 @@ void Gen::genFunction(const std::string &name) {
   popScope();
   for (const Counter &k : costs_)
     genCostGoal(k);
+  // The locks that a wrapper took (bindStates), the last one first.
+  auto held = fn.getOps<StateLockOp>();
+  llvm::SmallVector<StateLockOp> locks(held.begin(), held.end());
+  for (StateLockOp lock : llvm::reverse(locks))
+    create<StateLockOp>(l, lock.getSymbolAttr(), b_.getUnitAttr());
   create<mlir::func::ReturnOp>(l, rets);
   if (!debugSets_.empty())
     fn->setLoc(

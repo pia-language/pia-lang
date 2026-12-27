@@ -41,6 +41,7 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/IR/LegacyPassManager.h"
+#include "llvm/IR/MDBuilder.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IRReader/IRReader.h"
@@ -423,6 +424,87 @@ void lowerOrdered(llvm::Module &m) {
 }
 
 } // namespace
+// The bodies of the two routines around code that uses a `@locked` state. Who
+// wants the lock reads it until it is 0 before trying to swap in a 1, so that
+// waiting threads share its cache line and do not take it from each other. Now
+// and then it lets another thread run, since the one that has the lock may have
+// been stopped.
+static void defineStateLock(llvm::Module &m) {
+  llvm::Function *take = m.getFunction(kStateTake);
+  llvm::Function *give = m.getFunction(kStateGive);
+  llvm::LLVMContext &ctx = m.getContext();
+  llvm::IRBuilder<> b(m);
+  llvm::Type *word = b.getInt32Ty();
+  const llvm::Align whole(4);
+  auto begin = [&](llvm::Function *f) {
+    f->setLinkage(llvm::GlobalValue::InternalLinkage);
+    // What -g said of it is of a declaration.
+    f->setSubprogram(nullptr);
+    b.SetInsertPoint(llvm::BasicBlock::Create(ctx, "entry", f));
+  };
+  if (take && take->isDeclaration()) {
+    // The wait is a function of its own, so that what takes a free lock is
+    // short enough to go where it is called.
+    llvm::Function *slow = llvm::Function::Create(
+        take->getFunctionType(), llvm::GlobalValue::InternalLinkage,
+        "__pia_state_wait", m);
+    slow->addFnAttr(llvm::Attribute::NoInline);
+    slow->addFnAttr(llvm::Attribute::Cold);
+    auto swap = [&](llvm::Value *lock) {
+      llvm::Value *was =
+          b.CreateAtomicRMW(llvm::AtomicRMWInst::Xchg, lock, b.getInt32(1),
+                            whole, llvm::AtomicOrdering::Acquire);
+      return b.CreateICmpEQ(was, b.getInt32(0));
+    };
+    begin(take);
+    auto *wait = llvm::BasicBlock::Create(ctx, "wait", take);
+    auto *mine = llvm::BasicBlock::Create(ctx, "mine", take);
+    b.CreateCondBr(swap(take->getArg(0)), mine, wait,
+                   llvm::MDBuilder(ctx).createBranchWeights(1000, 1));
+    b.SetInsertPoint(wait);
+    b.CreateCall(slow, {take->getArg(0)});
+    b.CreateBr(mine);
+    b.SetInsertPoint(mine);
+    b.CreateRetVoid();
+
+    begin(slow);
+    llvm::Value *lock = slow->getArg(0);
+    auto *entry = b.GetInsertBlock();
+    auto *turn = llvm::BasicBlock::Create(ctx, "turn", slow);
+    auto *rest = llvm::BasicBlock::Create(ctx, "rest", slow);
+    auto *read = llvm::BasicBlock::Create(ctx, "read", slow);
+    auto *again = llvm::BasicBlock::Create(ctx, "again", slow);
+    auto *done = llvm::BasicBlock::Create(ctx, "done", slow);
+    b.CreateBr(turn);
+    b.SetInsertPoint(turn);
+    llvm::PHINode *turns = b.CreatePHI(word, 3);
+    llvm::Value *next = b.CreateAdd(turns, b.getInt32(1));
+    turns->addIncoming(b.getInt32(0), entry);
+    turns->addIncoming(next, read);
+    turns->addIncoming(next, again);
+    b.CreateCondBr(
+        b.CreateICmpEQ(b.CreateAnd(next, b.getInt32(63)), b.getInt32(0)), rest,
+        read);
+    b.SetInsertPoint(rest);
+    b.CreateCall(m.getOrInsertFunction("sched_yield", word));
+    b.CreateBr(read);
+    b.SetInsertPoint(read);
+    llvm::LoadInst *now = b.CreateAlignedLoad(word, lock, whole);
+    now->setAtomic(llvm::AtomicOrdering::Monotonic);
+    b.CreateCondBr(b.CreateICmpEQ(now, b.getInt32(0)), again, turn);
+    b.SetInsertPoint(again);
+    b.CreateCondBr(swap(lock), done, turn);
+    b.SetInsertPoint(done);
+    b.CreateRetVoid();
+  }
+  if (give && give->isDeclaration()) {
+    begin(give);
+    b.CreateAlignedStore(b.getInt32(0), give->getArg(0), whole)
+        ->setAtomic(llvm::AtomicOrdering::Release);
+    b.CreateRetVoid();
+  }
+}
+
 // The bodies of the two routines that a call of a `@serial` foreign function
 // is between: they take and give back one lock, which every module of the
 // program shares. The thread that holds it may take it again, since C may call
@@ -859,6 +941,7 @@ std::unique_ptr<llvm::Module> translate(mlir::ModuleOp module,
   lowerOrdered(*m);
   probeStringLists(*m);
   defineSerialLock(*m);
+  defineStateLock(*m);
   markEffects(*m);
   markIndirectCalls(*m);
   nameStackDepths(*m);

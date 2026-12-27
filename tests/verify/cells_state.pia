@@ -1,0 +1,42 @@
+(* State made of atomic cells, which every thread uses at once with the atomic
+   operations (ADR 0132, section 9). A load gives any value of the cell's type,
+   so a bound on a cell goes in its type, and only a table's length is known.
+// RUN: piac --verify %s | FileCheck %s
+// CHECK-NOT: failed
+// CHECK: proved, 0 failed, 0 skipped
+*)
+let hits : atomic u64 = atomic_new 0
+let level : atomic int{1..9} = atomic_new 3
+let flags : [atomic u32; 64] = zeros
+
+let hit () : u64 @threadsafe = @wrap (atomic_add relaxed hits 1)
+
+let tenth () : int{0..90} @threadsafe
+= (atomic_load relaxed level) * 10
+
+let raise (i : usize) : unit @threadsafe requires i < 64
+= atomic_store release flags.[i] 1
+
+let count () : usize @threadsafe
+  ensures result <= 64
+= let n : mutable usize = 0 in
+  for i in 0 .. len flags invariant n <= i do
+    if atomic_load acquire flags.[i] <> 0 then n <- n + 1 else ()
+  done;
+  n
+
+(* One table for each type. *)
+let list = let (t : type) => type { head : t }
+let list.made (t : type) : [atomic u32; 8] = zeros
+
+let make (t : type) (x : t) (k : int{0..7}) : list t @threadsafe
+= let _ = @wrap (atomic_add relaxed (list.made t).[k] 1) in { head = x }
+
+let fill (xs : inout mutable [u64]) : unit
+= spread i in 0 .. len xs do xs.[i] <- hit () done
+
+let main () : i32 =
+  let _ = hit () in
+  raise 7;
+  let l = make 3u8 2 in
+  if count () <= 64 && l.head = 3 && tenth () <= 90 then 0 else 1
