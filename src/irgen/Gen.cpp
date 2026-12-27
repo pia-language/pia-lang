@@ -1678,6 +1678,18 @@ bool Gen::bindReached(const Node &n, const sema::FuncSig &sig, size_t written) {
   return true;
 }
 
+Type Gen::firstLeaf(Type t) {
+  if (mlir::isa<mlir::NoneType>(t))
+    return Type();
+  auto rt = mlir::dyn_cast<RecordType>(t);
+  if (!rt)
+    return t;
+  for (Type f : rt.getFieldTypes())
+    if (Type leaf = firstLeaf(f))
+      return leaf;
+  return Type();
+}
+
 // The parameters of `sig` that are states, of the module's own or of a
 // static's instance, whose element has a slot state: a function takes
 // each with its value in its slot and gives it back so (#1254).
@@ -1691,7 +1703,7 @@ std::vector<size_t> Gen::heldStates(const sema::FuncSig &sig) {
     if (!p.isStatic && !ms->states.count(p.name))
       continue;
     auto arr = mlir::dyn_cast_or_null<ArrayType>(p.type);
-    if (arr && hasSlotState(arr.getElementType()))
+    if (arr && stateHasSlot(arr.getElementType()))
       out.push_back(i);
   }
   return out;
@@ -1712,7 +1724,7 @@ Value Gen::stateHeld(const Node &at, Value buf) {
 // stores at run time, empty until the store (#1254).
 bool Gen::assumeStateHeld(const Node &at, Value buf, Type bufType, bool held) {
   auto arr = mlir::dyn_cast<ArrayType>(bufType);
-  if (!arr || !hasSlotState(arr.getElementType()))
+  if (!arr || !stateHasSlot(arr.getElementType()))
     return true;
   Value h = stateHeld(at, buf);
   if (!held)
@@ -2210,7 +2222,7 @@ bool Gen::prepareStatics(sema::FuncSig &sig,
       const sema::StaticFamily *f = staticFamily(inst.family);
       auto arr = f ? mlir::dyn_cast_or_null<ArrayType>(instanceType(*f, inst))
                    : ArrayType();
-      if (!arr || !hasSlotState(arr.getElementType()) ||
+      if (!arr || !stateHasSlot(arr.getElementType()) ||
           copy->kids.size() <= 3 || llvm::is_contained(taken, key))
         continue;
       syntax::NodePtr idx = syntax::makeNode(NodeKind::Index, orig.loc);
@@ -2302,7 +2314,7 @@ bool Gen::shareStatics(const Node &n, const sema::FuncSig &sig, bool after) {
       h->setAttr("pia.lent", b_.getUnitAttr());
       if (!assumeStateHeld(n, b->value, b->type, true))
         return false;
-    } else if (arr && hasSlotState(arr.getElementType())) {
+    } else if (arr && stateHasSlot(arr.getElementType())) {
       oblige(stateHeld(n, b->value), key, "holds its value");
     }
     if (f->invariant) {
