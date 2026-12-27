@@ -1950,6 +1950,10 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
                         cat("it cannot be passed to '", sig.params[i].name,
                             "' of '", sig.name, "', which may write it")))
       return std::nullopt;
+    if ((writes(sig.params[i]) ||
+         sema::hasModifier(sig.params[i].modifiers, "mutable")) &&
+        !sig.params[i].spec && holdsSlice(c->type))
+      writesOwnRecords(*args[i], c->value);
     if (!emptyBox(*args[i], c->type, sig, sig.params[i]) ||
         !fullForGeneric(*args[i], *c, sig, i))
       return std::nullopt;
@@ -2003,6 +2007,7 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
     }
     addLenders(lenders, regionLenders(sig, sig.resultRegions, args));
     shareStorage(sig, args, lenders);
+    shareTaken(sig, args, lenders);
   }
   // A result that says no loan of its own holds what its arguments with
   // slices lend, as the callee may return them or views of them (#1465,

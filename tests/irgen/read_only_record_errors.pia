@@ -1,0 +1,46 @@
+(* A record that a function may only read lends it nothing to write, whatever
+   its fields say: its caller's proof takes what it holds as unchanged. That
+   holds of a copy, of what a call gave back, and of where it is left (#2079).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let view = let (r : region) => type { m : borrowed(r) mutable [u8] }
+let box = let (t : type) => type { v : t }
+let box.kept (t : type) : mutable view program = { m = [] }
+
+let fill (r : region) (v : inout mutable view r) : unit =
+  if len v.m > 0 then v.m.[0] <- 9 else ()
+let same (r : region) (v : view r) : view r = { m = v.m }
+
+(* CHECK: read_only_record_errors.pia:[[@LINE+3]]:8: error: this holds a slice of 'v', which this function borrows read-only, so it cannot be written through; take 'v' 'borrowed mutable'
+*)
+let copied (v : view program) : unit = let w : mutable = v in
+  fill w
+
+(* CHECK: read_only_record_errors.pia:[[@LINE+3]]:8: error: this holds a slice of 'v', which this function borrows read-only
+*)
+let rebuilt (r : region) (v : view r) : unit = let w : mutable = { m = v.m } in
+  fill w
+
+(* CHECK: read_only_record_errors.pia:[[@LINE+3]]:8: error: this holds a slice of 'v', which this function borrows read-only
+*)
+let called (r : region) (v : view r) : unit = let w : mutable = same v in
+  fill w
+
+(* CHECK: read_only_record_errors.pia:[[@LINE+2]]:66: error: 'given' returns 'borrowed(r) mutable', which its caller may write, and this is memory it may only read
+*)
+let given (r : region) (v : view r) : borrowed(r) mutable [u8] = v.m
+
+(* CHECK: read_only_record_errors.pia:[[@LINE+3]]:4: error: 'store' leaves in 'box.kept<u8>' a slice to write that it borrows read-only from 'v'; take 'v' 'borrowed mutable'
+*)
+let store (v : view program) : unit =
+  (box.kept u8).m <- v.m
+
+(* A loop writes in one iteration what the one before took. *)
+(* CHECK: read_only_record_errors.pia:[[@LINE+5]]:10: error: this holds a slice of 'v', which this function borrows read-only
+*)
+let looped (v : view program) : unit =
+  let w : mutable view program = { m = [] } in
+  for i in 0 .. 3 do
+    fill w;
+    w <- v
+  done

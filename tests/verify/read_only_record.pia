@@ -1,0 +1,32 @@
+(* A record that a function may only read may be copied, rebuilt and returned
+   to read what it holds; to write that, the function takes the record
+   `borrowed mutable` or `inout` (#2079).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let view = let (r : region) => type { m : borrowed(r) mutable [u8] }
+
+let fill (r : region) (v : inout mutable view r) : unit =
+  if len v.m > 0 then v.m.[0] <- 9 else ()
+
+let same (r : region) (v : view r) : view r = { m = v.m }
+
+let count (r : region) (v : view r) : usize
+  ensures result = len v.m
+= let w = { m = v.m } in len w.m
+
+let read (r : region) (v : view r) : borrowed(r) [u8] = v.m
+
+let lent (r : region) (v : borrowed mutable view r) : unit =
+  let w : mutable = v in fill w
+
+(* What it returns to be written is of `a`: `v` is only read. *)
+let pick (r : region) (a : borrowed mutable view r) (v : view r) : borrowed(r) mutable [u8] =
+  if len v.m > 0 then a.m else []
+
+let through (r : region) (a : inout mutable view r) (v : view r) : unit =
+  let p : mutable = pick a v in
+  if len p > 0 then p.[0] <- 9 else ()
+
+(* CHECK-NOT: failed:
+   CHECK: proved, 0 failed, 0 skipped
+*)

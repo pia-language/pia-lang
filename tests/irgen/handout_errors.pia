@@ -53,7 +53,7 @@ let fill (o : inout mutable hold program) : unit = o.m <- (box.held u8).m
 
 let store (x : borrowed(program) mutable [u8]) : unit = (box.held u32).m <- x
 
-(* CHECK: handout_errors.pia:[[@LINE+2]]:29: error: 'x' borrows from 'program' memory it may write, so the call may keep this, which the state 'box.held<u8>' still holds
+(* CHECK: handout_errors.pia:[[@LINE+2]]:29: error: 'x' borrows from 'program', so the call may keep this, which the state 'box.held<u8>' holds to write
 *)
 let lend () : unit = store (box.held u8).m
 
@@ -117,7 +117,7 @@ let carried (x : borrowed(program) [u8]) : unit =
     p <- { d = x }
   done
 
-(* CHECK: handout_errors.pia:[[@LINE+6]]:11: error: 'x' borrows from 'program' memory it may write, so the call may keep this, which the state 'box.held<u8>' still holds
+(* CHECK: handout_errors.pia:[[@LINE+6]]:11: error: 'x' borrows from 'program', so the call may keep this, which the state 'box.held<u8>' holds to write
 *)
 let around (x : borrowed(program) mutable [u8]) : unit =
   let p : mutable hold program = { m = x; n = 0 } in
