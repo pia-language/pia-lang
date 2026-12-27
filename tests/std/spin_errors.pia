@@ -12,6 +12,7 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Handover.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Spin.pia
 // RUN: not piac --emit=mlir --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
@@ -50,6 +51,6 @@ let hidden (a : borrowed spin_mutex outer @level(1)) : unit
 
 (* One of many, under two. *)
 let among (a : borrowed spin_mutex count @level(1)) (b : borrowed spin_mutex count @level(1)) (cs : [spin_mutex count @level(1)]) : unit
-  requires a.at <> b.at
+  requires a.data.at <> b.data.at
 = lock2 a b (let [borrowed cs] (x : inout mutable count) (y : inout mutable count) : unit =>
     if len cs > 0 then bump cs.[0])

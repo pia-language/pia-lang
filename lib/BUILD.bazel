@@ -141,6 +141,7 @@ pia_library_folder(
         "//lib/Pia/Mem:tiers",
         "//lib/Pia/Mem:sparse_hash",
         "//lib/Pia/Mem:vec",
+        "//lib/Pia/Sync:handover",
         "//lib/Pia/Sync:promise",
         "//lib/Pia/Sync:signal",
         "//lib/Pia/Sync:spin",

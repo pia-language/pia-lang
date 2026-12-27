@@ -194,6 +194,14 @@ lean_check_test(
     src = "Tokens.lean",
 )
 
+# Handing data from one thread to the next (#81): in every state that any number
+# of threads can reach, one of them has the data and knows of every write to it,
+# which is what Pia.Sync.Handover is trusted for.
+lean_check_test(
+    name = "handover_test",
+    src = "Handover.lean",
+)
+
 # The heaps of a type on any number of threads (ADR 0132, section 7): a block
 # a heap lends is in no handle's books, and a block given back, on its own
 # thread or through its owner's inbox, is live. Pia.Mem.Heap and

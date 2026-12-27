@@ -234,6 +234,7 @@ lit_tests(
         "//lib/Pia/Io:Timers.pia",
         "//lib/Pia:Sync.pia",
         "//lib/Pia:Task.pia",
+        "//lib/Pia/Sync:Handover.pia",
         "//lib/Pia/Sync:Promise.pia",
         "//lib/Pia/Sync:Signal.pia",
         "//lib/Pia/Sync:Spin.pia",

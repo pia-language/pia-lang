@@ -7,4 +7,4 @@ let breaks (m : borrowed mutex pool) : unit @suspends
 let itself (a : borrowed mutex u32) (b : borrowed mutex u32) : u32 @suspends
 = wait (lock2 a b (let (x : inout mutable u32) (y : inout mutable u32) : u32 => x))
 let two (a : borrowed mutex u32) (b : borrowed mutex u32) : u32 @suspends
-= if a.at = b.at then 0 else wait (lock2 a b (let (x : inout mutable u32) (y : inout mutable u32) : u32 => x))
+= if a.data.at = b.data.at then 0 else wait (lock2 a b (let (x : inout mutable u32) (y : inout mutable u32) : u32 => x))
