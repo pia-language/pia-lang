@@ -761,7 +761,7 @@ Encoder::Interval Encoder::valueRange(Value v) {
     if (c.isWidening())
       return valueRange(c.getInput());
   if (auto k = v.getDefiningOp<ConstantOp>()) {
-    APInt x = k.getValue().sextOrTrunc(192);
+    APInt x = k.getValue().sextOrTrunc(kRangeBits);
     return {x, x};
   }
   // A proof-mode result is exact, and its own goal keeps it in its type,
@@ -808,24 +808,25 @@ Encoder::exactRange(Operation *op, const Interval &a, const Interval &c) {
   // Non-negative operands: the quotient lies in [0, a]. Division by zero
   // is its own goal.
   if (mlir::isa<DivOp>(op) && !a.first.isNegative() && !c.first.isNegative())
-    return Interval{APInt(192, 0), a.second};
+    return Interval{APInt(kRangeBits, 0), a.second};
   if (mlir::isa<BAndOp, BOrOp, BXorOp>(op)) {
     bool nonneg = !a.first.isNegative() && !c.first.isNegative();
     if (nonneg && mlir::isa<BAndOp>(op))
-      return Interval{APInt(192, 0),
+      return Interval{APInt(kRangeBits, 0),
                       a.second.slt(c.second) ? a.second : c.second};
     // Both operands fit k signed bits, so the result does too; with no
     // sign bit set on either side, it is not negative.
     unsigned k =
         std::max({a.first.getSignificantBits(), a.second.getSignificantBits(),
                   c.first.getSignificantBits(), c.second.getSignificantBits()});
-    APInt hi = APInt::getSignedMaxValue(k).sext(192);
-    APInt lo = nonneg ? APInt(192, 0) : APInt::getSignedMinValue(k).sext(192);
+    APInt hi = APInt::getSignedMaxValue(k).sext(kRangeBits);
+    APInt lo = nonneg ? APInt(kRangeBits, 0)
+                      : APInt::getSignedMinValue(k).sext(kRangeBits);
     return Interval{lo, hi};
   }
   // a >> b lies between a and 0, whatever b is.
   if (mlir::isa<ShrOp>(op)) {
-    APInt zero(192, 0);
+    APInt zero(kRangeBits, 0);
     return Interval{a.first.slt(zero) ? a.first : zero,
                     a.second.sgt(zero) ? a.second : zero};
   }

@@ -585,6 +585,17 @@ std::optional<std::string> recursiveAliasing(mlir::ModuleOp module,
 }
 
 void Encoder::run() {
+  // A narrower encoding would wrap (#2078).
+  if (width_ > kMaxWidth) {
+    fn_.walk([&](Operation *op) {
+      for (auto &[kind, claim] : describe(op))
+        skipped(kind, op, claim,
+                cat("not verified: a contract here, or of a function it "
+                    "calls, computes a number that may need more than ",
+                    kMaxWidth, " bits"));
+    });
+    return;
+  }
   // Recursive values are datatypes (ADR 0047, step 2). Where their
   // encoding does not hold, every goal of the function is unproved,
   // which is a compile error unless --allow-unproved accepts it.

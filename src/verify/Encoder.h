@@ -79,6 +79,10 @@ std::string shownCallee(llvm::StringRef callee);
 
 constexpr unsigned kBoundWidth = 128;
 
+// The bits of an interval's bounds: enough for the product of any two values
+// that an encoding holds (kMaxWidth in Queries.h).
+constexpr unsigned kRangeBits = 2 * kMaxWidth + 2;
+
 // The SMT-LIB sort of `real` (see Encoder::realType).
 constexpr llvm::StringLiteral kRealSort = "Real";
 
@@ -765,12 +769,14 @@ private:
 
   std::vector<std::pair<ObligationKind, std::string>> describe(Operation *op);
 
+public:
   // --- intervals ---------------------------------------------------------
 
-  using Interval = std::pair<APInt, APInt>; // 192-bit signed
+  using Interval = std::pair<APInt, APInt>; // kRangeBits, signed
 
   static Interval rangeOf(IntType t) {
-    return {t.getLo().sextOrTrunc(192), t.getHi().sextOrTrunc(192)};
+    return {t.getLo().sextOrTrunc(kRangeBits),
+            t.getHi().sextOrTrunc(kRangeBits)};
   }
   static bool within(const Interval &i, IntType t);
 
@@ -782,6 +788,7 @@ private:
   static std::optional<Interval> exactRange(Operation *op, const Interval &a,
                                             const Interval &c);
 
+private:
   bool arithByIntervals(Operation *op);
 
   bool indexByIntervals(Value buffer, Value index);
