@@ -188,24 +188,37 @@ public:
   // them that cannot wrap gets no wrap-around variable. Only leaves: a
   // compound side would be read (and its wrap-around decided) before
   // every range is known.
-  void collectBound(Value v) {
+  //
+  // With `compound` set, after the leaves' ranges have propagated, a fact
+  // with a compound side is collected too, and only such a fact: its side
+  // is read with every leaf's range known, so it wraps only where those
+  // ranges say it may. A spread's `i < len xs - 1` bounds `i` so that
+  // `i + 1` needs no wrap-around variable (#2035).
+  void collectBound(Value v, bool compound = false) {
     auto leaf = [](Value x) {
       Operation *op = x.getDefiningOp();
       return op && mlir::isa<smt::DeclareFunOp, smt::BVConstantOp,
                              smt::ArraySelectOp, smt::ApplyFuncOp>(op);
     };
+    auto sides = [&](Value a, Value b) {
+      bool leaves = leaf(a) && leaf(b);
+      return compound ? !leaves && (leaf(a) || leaf(b)) : leaves;
+    };
     if (auto c = v.getDefiningOp<smt::BVCmpOp>()) {
-      if (!isSigned(c.getPred()) || !leaf(c.getLhs()) || !leaf(c.getRhs()))
+      if (!isSigned(c.getPred()) || !sides(c.getLhs(), c.getRhs()))
         return;
       Dnf d = compare(c.getPred(), term(c.getLhs()), term(c.getRhs()), true);
       if (d.size() == 1)
         bounds_.insert(bounds_.end(), d[0].begin(), d[0].end());
       return;
     }
-    if (auto e = v.getDefiningOp<smt::EqOp>()) {
+    // Not an equation with a compound side, `(= j (bvadd i 1))` as a `let`
+    // names a sum: read early, before a comparison bounds `i`, the sum would
+    // keep a wrap-around variable it does not need.
+    if (auto e = v.getDefiningOp<smt::EqOp>(); e && !compound) {
       if (e.getInputs().size() != 2 ||
           !mlir::isa<smt::BitVectorType>(e.getInputs()[0].getType()) ||
-          !leaf(e.getInputs()[0]) || !leaf(e.getInputs()[1]))
+          !sides(e.getInputs()[0], e.getInputs()[1]))
         return;
       bounds_.push_back(
           {minus(term(e.getInputs()[0]), term(e.getInputs()[1])), true});
@@ -1210,18 +1223,21 @@ std::shared_ptr<const Problem> prepare(mlir::Block &block, smt::AssertOp goal,
     }
   }
   // Ranges first, from the top-level facts between symbols, so a sum that
-  // cannot wrap gets no wrap-around variable.
-  for (smt::AssertOp a : asserts) {
-    llvm::SmallVector<Value> work{a.getInput()};
-    while (!work.empty()) {
-      Value v = work.pop_back_val();
-      if (auto andOp = v.getDefiningOp<smt::AndOp>())
-        work.append(andOp.getOperands().begin(), andOp.getOperands().end());
-      else
-        tr.collectBound(v);
+  // cannot wrap gets no wrap-around variable; then from those with one
+  // compound side, read once the symbols' ranges are known.
+  for (bool compound : {false, true}) {
+    for (smt::AssertOp a : asserts) {
+      llvm::SmallVector<Value> work{a.getInput()};
+      while (!work.empty()) {
+        Value v = work.pop_back_val();
+        if (auto andOp = v.getDefiningOp<smt::AndOp>())
+          work.append(andOp.getOperands().begin(), andOp.getOperands().end());
+        else
+          tr.collectBound(v, compound);
+      }
     }
+    tr.propagateBounds();
   }
-  tr.propagateBounds();
   std::vector<Dnf> facts;
   size_t goalAt = asserts.size();
   for (size_t i = 0; i < asserts.size(); ++i) {
