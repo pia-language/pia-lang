@@ -29,6 +29,8 @@ struct Taint {
     return into.marked != was;
   }
   void nextRound(State &) {}
+  void onlyThere(const State *, const State &,
+                 std::set<mlir::Operation *> &) const {}
   mlir::Value castSource(mlir::Value) const { return {}; }
   bool isSlot(mlir::Value v) const {
     return v.getDefiningOp() && v.getDefiningOp()->hasAttr("slot");

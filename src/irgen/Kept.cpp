@@ -194,6 +194,13 @@ struct Gen::MemoryUses {
       *calls = std::move(next);
     }
   }
+  void onlyThere(const State *here, const State &there,
+                 std::set<mlir::Operation *> &out) const {
+    for (auto [k, round] : there.any)
+      if (!here ||
+          (!here->any.contains({k, false}) && !here->any.contains({k, true})))
+        out.insert(calls[k]);
+  }
   Value castSource(Value v) const { return Gen::castSource(v); }
   bool isSlot(Value v) const { return gen.stateAt(v) != nullptr; }
   bool mayMove(Value from, Value to) const {
@@ -377,8 +384,10 @@ struct Gen::MemoryUses {
     for (unsigned k : here->second) {
       Value v = kept[k].at.getOperand(0);
       for (const access::Path &path : shared(v.getType()))
-        for (const access::Reach &r : walk.reach(v, path))
+        for (const access::Reach &r : walk.reach(v, path)) {
+          walk.concerns(r.memory, op);
           walk.state(r.memory).any.insert({k, false});
+        }
       // What a record lends to be read is only read, whatever the parameter
       // is.
       if (kept[k].lent)

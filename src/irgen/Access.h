@@ -43,7 +43,9 @@ struct Memory {
   }
 };
 
-// Memory that a buffer may be, and the calls that gave it back on the way.
+// Memory that a buffer may be, and the calls that what is known of it does not
+// concern: those that gave it back on the way, and those that did something to
+// it only where the buffer is other memory.
 struct Reach {
   Memory memory;
   std::set<mlir::Operation *> through;
@@ -85,6 +87,10 @@ inline std::vector<Path> buffersIn(mlir::Type t) {
 //   bool join(State &, const State &)
 //                               where two paths meet; whether it changed
 //   void nextRound(State &)     a loop goes round again
+//   void onlyThere(const State *here, const State &there,
+//                  std::set<Operation *> &calls)
+//                               adds the calls that did something to a piece
+//                               of memory on one path, and not on the other
 //   void step(Operation *, Walk &, bool report)
 //                               what an operation does to the states. Once
 //                               these are known, `report` is set, and it may
@@ -143,6 +149,19 @@ public:
     return held(point_, {slot, std::move(path)});
   }
 
+  // `call` does something to `m` here: it concerns whatever may be `m`.
+  void concerns(const Memory &m, mlir::Operation *call) {
+    for (auto &[cell, reaches] : point_.holds) {
+      Reaches out;
+      for (Reach r : reaches) {
+        if (!(r.memory < m) && !(m < r.memory))
+          r.through.erase(call);
+        out.insert(std::move(r));
+      }
+      reaches = std::move(out);
+    }
+  }
+
   // The state of `m` here.
   State &state(const Memory &m) { return point_.states[m]; }
   const State *find(const Memory &m) const {
@@ -184,8 +203,28 @@ private:
       point_.holds[cell] = std::move(reaches);
   }
 
-  bool join(Point &into, const Point &from) {
+  // What was done to memory on the way to `there` alone does not concern what
+  // may be that memory on the way to `here`.
+  bool leaveOut(Point &here, const Point &there) {
     bool changed = false;
+    for (auto &[cell, reaches] : here.holds) {
+      Reaches out;
+      for (Reach r : reaches) {
+        auto was = here.states.find(r.memory);
+        if (auto it = there.states.find(r.memory); it != there.states.end())
+          analysis_.onlyThere(was == here.states.end() ? nullptr : &was->second,
+                              it->second, r.through);
+        out.insert(std::move(r));
+      }
+      changed |= out < reaches || reaches < out;
+      reaches = std::move(out);
+    }
+    return changed;
+  }
+
+  bool join(Point &into, Point from) {
+    leaveOut(from, into);
+    bool changed = leaveOut(into, from);
     for (const auto &[cell, reaches] : from.holds) {
       auto [it, added] = into.holds.try_emplace(cell);
       changed |= added;
@@ -265,22 +304,19 @@ private:
 
   void walkIf(mlir::scf::IfOp op) {
     Point before = point_;
-    Carried chosen, other;
-    walkRegion(op.getThenRegion());
-    if (op->getNumResults() > 0)
-      for (auto [to, from] :
-           llvm::zip(op.getResults(), op.thenYield().getOperands()))
-        carry(to, from, chosen);
+    auto arm = [&](mlir::Region &region, auto yield) {
+      walkRegion(region);
+      Carried chosen;
+      if (op->getNumResults() > 0)
+        for (auto [to, from] :
+             llvm::zip(op.getResults(), yield().getOperands()))
+          carry(to, from, chosen);
+      put(std::move(chosen));
+    };
+    arm(op.getThenRegion(), [&] { return op.thenYield(); });
     Point then = std::exchange(point_, std::move(before));
-    walkRegion(op.getElseRegion());
-    if (op->getNumResults() > 0)
-      for (auto [to, from] :
-           llvm::zip(op.getResults(), op.elseYield().getOperands()))
-        carry(to, from, other);
-    join(point_, then);
-    for (auto [a, b] : llvm::zip(chosen, other))
-      a.second.insert(b.second.begin(), b.second.end());
-    put(std::move(chosen));
+    arm(op.getElseRegion(), [&] { return op.elseYield(); });
+    join(point_, std::move(then));
   }
 
   void walkFor(mlir::scf::ForOp op) {

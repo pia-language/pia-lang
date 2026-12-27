@@ -139,6 +139,13 @@ let passed_on () : unit =
   let q : mutable view program = { m = [] } in
   for i in 0 .. 3 do left_by q done
 
+(* Or on some rounds only, where the others leave it as it was (#2122). *)
+let passed_on_some () : unit =
+  let q : mutable view program = { m = [] } in
+  for i in 0 .. 3 do
+    if i > 0 then left_by q else ()
+  done
+
 (* CHECK-NOT: failed:
    CHECK: proved, 0 failed, 0 skipped
 *)
