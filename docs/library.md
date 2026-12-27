@@ -1653,10 +1653,59 @@ The test prints `'no_count_lost' is true in every order (6)`: three threads can 
   thread 0  tests/orders/ticket_relaxed.pia:39  reads 2 from c (relaxed)
 ```
 
-- **What it finds.** An order in which the function is false, two threads that use one word of plain memory with nothing to say which is first, and threads that wait for each other for good.
+- **What it finds.** An order in which the function is false, two threads that use one word of plain memory with nothing to say which is first, and threads that wait for each other for good. A program that aborts goes wrong too.
 - **What it runs.** The code that `piac` makes, before LLVM optimises it, so the library's code is checked with the program's. Threads come from `Pia.Sys.Thread`. A program that calls another foreign function, or runs a `spread`, is reported as not known. So is one whose started threads use [`@per_thread`](tour.md#module-state) state: a thread may go on with what one that ended left there, and that is not searched. The first thread may use its own.
 - **What a pass says.** The function is true, with this many threads and these inputs. It says nothing about more threads. A pass is a check of one function, not a proved contract, and no certificate lists it.
 - **Loops that wait.** A loop that reads again until another thread writes takes no turn that would change nothing, so a lock's loop does not make the search endless. The count `left` above, which only shows that the loop ends, does not matter, nor does calling `sched_yield` once in so many of them; a loop that counts its turns for another reason is run for each number of them. The search gives up after a million orders, or `--max-orders=<n>`, and a function that it did not finish does not pass.
+- **Tasks too.** Each time [`Pia.Task`](#tasks-beside-each-other) picks the task that goes on, every task in the queue is tried, not only the one that has waited longest ([below](#every-turn)).
 - **Relaxed loads.** Pia's memory model lets a `relaxed` load take effect after what its thread writes later, unless it is written `@ordered (atomic_load relaxed c)`. The search cannot run such an order. Where one could matter it names the load and the function does not pass; make the load `acquire` or `@ordered`.
 
 Keep these functions as small as the claim allows: the number of orders grows very fast with the threads and with the atomic steps that each takes. `fails = "..."` on the rule makes a test of a file that must go wrong, with words that the report holds.
+
+#### Every turn of the tasks { #every-turn }
+
+Tasks on one thread cannot race, but what they do can still depend on which goes first. `run` is first in, first out, so a program may be right only because of the order in which it happened to spawn them. An `@anyorder` function that calls `run` is tried with every choice the queue could make:
+
+<!-- example: tasks_early.pia -->
+<!-- source: tests/orders/tasks_early.pia -->
+<!-- untested: //tests/orders:tasks_early_test proves and runs it -->
+```ocaml
+(* Tasks that take turns in Pia.Task's queue (#81). `take` reads what `make`
+   leaves for it, but does not wait for it. The queue is first in, first out,
+   so a run of the program shows nothing: only the other order does. *)
+import Pia.Task.Tasks { run, pause, spawn, join }
+
+let made : mutable u64 = 0
+
+let make () : unit @suspends = wait pause; made <- 7
+let take () : u64 @suspends = wait pause; wait pause; made
+
+let both () : bool @suspends
+= made <- 0;
+  match spawn (make ()) with
+  | Err f -> run f; true
+  | Ok a ->
+    match spawn (take ()) with
+    | Err f -> let _ = run f in wait (join a); true
+    | Ok b ->
+      let got = wait (join b) in
+      wait (join a);
+      got = 7
+
+let made_before_taken () : bool @anyorder = run (both ())
+```
+
+It is true each time the program runs, and `piac --test` says that it need not be:
+
+```text
+'made_before_taken' failed: it is false, in this order:
+  thread 0  tests/orders/tasks_early.pia:8  lets task 1 of the 2 in the queue go on
+  thread 0  tests/orders/tasks_early.pia:9  lets task 1 of the 2 in the queue go on
+  thread 0  tests/orders/tasks_early.pia:9  lets task 2 of the 2 in the queue go on
+  thread 0  tests/orders/tasks_early.pia:9  lets task 2 of the 2 in the queue go on
+```
+
+Each line is a choice, with the line of the function that was picked. The fix is to say what `take` needs: a [promise](#promises), a [channel](#channels-between-tasks), or the `join` of `make` before it. A wake-up that comes before anyone waits for it shows the same way. All tasks then wait, the queue ends the program, and the report says that `it aborts`.
+
+- **`run_deterministic` tries the orders of some seeds.** Use it in a test of a large program, and `@anyorder` for a small one, where a pass covers them all.
+- **A task that asks again and again**, with `wait pause` in a loop until another has done something, can go first any number of times, so the search stops at its limit and the function does not pass. Wait for an event or a promise instead.

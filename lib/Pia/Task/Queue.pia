@@ -107,6 +107,12 @@ interface Queues = sig
     costs stack <= 1024
   let restore : (was : u64) -> unit
     costs stack <= 1024
+  (** Which of the `n` tasks in the queue goes next, from 0: the first, or as
+      the seed has it. In an `@anyorder` function it is each of them in turn,
+      since the search takes the place of a call of this one (#81). *)
+  let draw : (n : u64{1..}) -> u64
+    ensures result < n
+    costs stack <= 1024
 end
 
 (* Whether a task's cell is at `at`. *)
@@ -189,9 +195,7 @@ let mix (s : u64) : u64 @overflow(wrap)
   let b : u64 = a ^ (a >> 7) in
   b ^ (b << 17)
 
-(* A number below `n`, or zero when the order is first in, first out. *)
 let draw (n : u64{1..}) : u64
-  ensures result < n
 = if dice = 0 then 0
   else (let d = mix dice in dice <- d; d % n)
 

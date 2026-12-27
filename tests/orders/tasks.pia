@@ -1,0 +1,25 @@
+(* Tasks that take turns in Pia.Task's queue (#81): three of them add to one
+   count, each twice, and nothing stops between a read of it and the write. *)
+import Pia.Task.Tasks { run, pause, spawn, join }
+
+let count : mutable u64 = 0
+
+let grow () : unit @suspends
+= count <- count +| 1;
+  wait pause;
+  count <- count +| 1
+
+let three () : bool @suspends
+= count <- 0;
+  match spawn (grow ()) with
+  | Err f -> run f; true
+  | Ok a ->
+    match spawn (grow ()) with
+    | Err f -> run f; wait (join a); true
+    | Ok b ->
+      wait (grow ());
+      wait (join b);
+      wait (join a);
+      count = 6
+
+let no_count_lost () : bool @anyorder = run (three ())

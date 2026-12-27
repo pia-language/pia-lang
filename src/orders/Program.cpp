@@ -169,6 +169,14 @@ void piaOrdersFence(uint32_t order, uint32_t where) {
   ask([&](Thread &t) { t.fence(Order(order), int(where)); });
 }
 
+uint64_t piaOrdersChoose(uint64_t among) {
+  ++running->changes;
+  return ask([&](Thread &t) { return t.choose(among); });
+}
+
+// A task's code goes on.
+void piaOrdersGoesOn(uint32_t where) { running->thread->leads(int(where)); }
+
 uint64_t piaOrdersMemory(uint64_t bytes, uint64_t align) {
   return take(bytes, align);
 }
@@ -205,6 +213,13 @@ void piaOrdersTurnEnds(uint64_t start, uint32_t same) {
 
 void piaOrdersForeign(const char *name) {
   giveUp(cat("it reaches ", name, ", which the search does not know"));
+}
+
+// The program stops itself, as Pia.Task's queue does when every task waits.
+void piaOrdersAbort() {
+  const char *why = "it aborts, as a run whose tasks all wait does";
+  ask([&](Thread &t) { t.check(false, why); });
+  giveUp(why);
 }
 
 // The functions of the system that the search knows.
@@ -285,6 +300,7 @@ const Known kKnown[] = {
     {"munmap", reinterpret_cast<void *>(&piaOrdersNothing)},
     {"madvise", reinterpret_cast<void *>(&piaOrdersAdvise)},
     {"sched_yield", reinterpret_cast<void *>(&piaOrdersNothing)},
+    {"abort", reinterpret_cast<void *>(&piaOrdersAbort)},
     {"sysconf", reinterpret_cast<void *>(&piaOrdersSysconf)},
     {"pia_orders_case", reinterpret_cast<void *>(&piaOrdersCase)},
     {"__pia_find_thread_slot", reinterpret_cast<void *>(&piaOrdersFindSlot)},
@@ -300,6 +316,8 @@ const Known kHooks[] = {
     {"pia.orders.change", reinterpret_cast<void *>(&piaOrdersChange)},
     {"pia.orders.exchange_if", reinterpret_cast<void *>(&piaOrdersExchangeIf)},
     {"pia.orders.fence", reinterpret_cast<void *>(&piaOrdersFence)},
+    {"pia.orders.choose", reinterpret_cast<void *>(&piaOrdersChoose)},
+    {"pia.orders.goes_on", reinterpret_cast<void *>(&piaOrdersGoesOn)},
     {"pia.orders.memory", reinterpret_cast<void *>(&piaOrdersMemory)},
     {"pia.orders.copy", reinterpret_cast<void *>(&piaOrdersCopy)},
     {"pia.orders.fill", reinterpret_cast<void *>(&piaOrdersFill)},
@@ -343,6 +361,7 @@ public:
     for (llvm::Function *f : fs) {
       loops(*f);
       accesses(*f);
+      goesOn(*f);
     }
   }
 
@@ -367,7 +386,10 @@ private:
     const llvm::DebugLoc &at = i.getDebugLoc();
     if (!at)
       return n(0);
-    std::string name = cat(at->getFilename().str(), ":", at.getLine());
+    return place(cat(at->getFilename().str(), ":", at.getLine()));
+  }
+
+  llvm::Value *place(const std::string &name) {
     auto [it, fresh] = named_.try_emplace(name, p_.places.size());
     if (fresh)
       p_.places.push_back(name);
@@ -640,6 +662,17 @@ private:
     }
   }
 
+  // Says when a turn of a task starts: `f` is what is left of a function that
+  // waits (src/transforms/Generators.cpp).
+  void goesOn(llvm::Function &f) {
+    const llvm::DISubprogram *in = f.getSubprogram();
+    if (!in || !f.getName().contains(".body"))
+      return;
+    b_.SetInsertPoint(&*f.getEntryBlock().getFirstInsertionPt());
+    call("pia.orders.goes_on", none_,
+         {place(cat(in->getFilename().str(), ":", in->getLine()))});
+  }
+
   void foreign(llvm::Instruction *at, const std::string &name) {
     b_.SetInsertPoint(at);
     call("pia.orders.foreign", none_, {b_.CreateGlobalString(name)});
@@ -718,8 +751,11 @@ private:
             b_.CreateZExtOrTrunc(x->getLength(), i64_), w});
       return x;
     }
-    if (llvm::isa<llvm::IntrinsicInst>(c))
+    if (auto *x = llvm::dyn_cast<llvm::IntrinsicInst>(&c)) {
+      if (x->getIntrinsicID() == llvm::Intrinsic::trap)
+        call("abort", none_, {});
       return nullptr;
+    }
     if (auto *text = llvm::dyn_cast<llvm::InlineAsm>(c.getCalledOperand())) {
       if (!text->getAsmString().empty() && !ordersLoad(*text))
         foreign(&c, cat("the assembly '", text->getAsmString().str(), "'"));
@@ -771,6 +807,29 @@ void askForSlots(llvm::Module &m) {
   for (llvm::GlobalVariable &g : llvm::make_early_inc_range(m.globals()))
     if (isTheirs(&g) && g.use_empty())
       g.eraseFromParent();
+}
+
+// Has the search say which of the tasks in Pia.Task's queue goes on next: gives
+// Pia.Task.Queue's `draw` another body. What is exported calls the one that
+// the module's own code calls too, which takes the state as well.
+void askForTurns(llvm::Module &m) {
+  llvm::Function *draw = m.getFunction("__pia$Pia$Task$Queue$draw");
+  if (!draw || draw->isDeclaration())
+    return;
+  for (llvm::Instruction &i : llvm::instructions(*draw))
+    if (auto *c = llvm::dyn_cast<llvm::CallInst>(&i))
+      if (llvm::Function *own = c->getCalledFunction();
+          own && !own->isDeclaration()) {
+        draw = own;
+        break;
+      }
+  const llvm::GlobalValue::LinkageTypes linkage = draw->getLinkage();
+  draw->deleteBody();
+  draw->setLinkage(linkage);
+  llvm::IRBuilder<> b(llvm::BasicBlock::Create(m.getContext(), "entry", draw));
+  llvm::Type *i64 = b.getInt64Ty();
+  b.CreateRet(b.CreateCall(m.getOrInsertFunction("pia.orders.choose", i64, i64),
+                           {draw->getArg(0)}));
 }
 
 // Leaves the code as it is written, but for the locals that never needed
@@ -893,6 +952,9 @@ private:
       return cat("starts thread ", e.place);
     case Kind::Join:
       return cat("joins thread ", e.place);
+    case Kind::Choice:
+      return cat("lets task ", e.value + 1, " of the ", e.place,
+                 " in the queue go on");
     case Kind::End:
       return "ends";
     }
@@ -986,6 +1048,7 @@ std::vector<Verdict> checkProgram(std::unique_ptr<llvm::LLVMContext> context,
   }
   std::vector<std::string> names = anyOrderNames(*module);
   askForSlots(*module);
+  askForTurns(*module);
   prepare(*module);
   Instrument(*module, p).run();
   std::string text;

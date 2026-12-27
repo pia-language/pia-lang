@@ -438,6 +438,21 @@ private:
       e.where = where;
       step(e);
     }
+    uint64_t choose(uint64_t among) override {
+      if (among < 2)
+        return 0;
+      Event e;
+      e.kind = Kind::Choice;
+      e.place = among;
+      e = step(e);
+      choice_ = at_ - 1;
+      return e.value;
+    }
+    void leads(int where) override {
+      if (choice_ >= 0)
+        g_[{me_, choice_}].where = where;
+      choice_ = -1;
+    }
     int number() const override { return me_; }
     void await(bool ok, int reads) override {
       if (ok || at_ < int(g_.threads[me_].size()))
@@ -469,7 +484,7 @@ private:
   private:
     Event step(const Event &e) {
       if (at_ == int(g_.threads[me_].size())) {
-        if (atomic(e)) {
+        if (atomic(e) || e.kind == Kind::Choice) {
           out_.how = Reached::Wants;
           out_.event = e;
           throw Stop();
@@ -489,6 +504,7 @@ private:
     Graph &g_;
     int me_;
     int at_ = 0;
+    int choice_ = -1; // the one that has not led anywhere yet
     Reached out_;
   };
 
@@ -600,11 +616,12 @@ private:
     return result_.failure || !result_.complete;
   }
 
-  // Goes on from `g`, to which the atomic event `added` was the last to come.
+  // Goes on from `g`, to which the atomic event or choice `added` was the last
+  // to come.
   void visit(Graph g, std::optional<Id> added) {
     if (over())
       return;
-    if (added) {
+    if (added && g[*added].kind != Kind::Choice) {
       if (!allowed(g, *added))
         return;
       if (std::optional<Id> other = race(g, *added)) {
@@ -712,12 +729,19 @@ private:
     return race(g, me);
   }
 
-  // The runs in which thread `t` does the atomic `e` next.
+  // The runs in which thread `t` does `e` next, an atomic event or a choice.
   void add(Graph g, int t, Event e) {
     Id me{t, int(g.threads[t].size())};
     e.stamp = g.next++;
     g.threads[t].push_back(e);
     g.place(me);
+    if (e.kind == Kind::Choice) {
+      for (uint64_t v = 0; v < e.place && !over(); ++v) {
+        g[me].value = v;
+        visit(g, me);
+      }
+      return;
+    }
     Held held = holds(g, me);
     g[me].life = lives_.try_emplace(held.by, int(lives_.size())).first->second;
     if (splits(g, g[me])) {
@@ -841,9 +865,12 @@ private:
   }
 
   // Whether `e`, when it was added, saw the newest write of its place, or
-  // was it: among the events there were then, and those `w` needs.
+  // was it: among the events there were then, and those `w` needs. Of what a
+  // thread chose, only the first counts, or each would come again.
   static bool addedNewest(const Graph &g, Id e, const Clock &needs, Id w) {
     const Event &x = g[e];
+    if (x.kind == Kind::Choice)
+      return x.value == 0;
     if (!atomic(x))
       return true;
     auto was = [&](Id a) {
