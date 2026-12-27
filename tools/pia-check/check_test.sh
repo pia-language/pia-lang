@@ -12,7 +12,7 @@
 # values stored in a buffer give, or the buffer it is a part of, what the function's own contract asks for, by
 # the names its goals have for parts of it, and which of two numbers is the
 # greater, and how great a number that is worked out may be; goals are proved
-# again by its own solver where they follow by logic, equality and sums; and a file that is
+# again by its own solver where they follow by logic, equality, sums and instances; and a file that is
 # cut short or is not one is refused.
 set -eu
 piac=$1
@@ -43,6 +43,7 @@ counted=${25}
 assumed=${26}
 solved=${27}
 summed=${28}
+quantified=${29}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -1038,6 +1039,18 @@ core=$tmp/summed.core
   fail "piac, on summed"
 [ "$(solves "$core")" = 5 ] || fail "--solve proves $(solves "$core") sums, not 5"
 for op in "smt.bv.cmp 0" "smt.bv.constant 1" "smt.bv.add 1" "smt.bv.neg 3" "smt.bv.mul 4"; do
+  LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
+  [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
+    fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
+done
+
+# Seven goals follow by instances of quantifiers, or by what a store gives. Each
+# of the operators that make them is needed.
+core=$tmp/quantified.core
+"$piac" --verify --no-lint --core-file="$core" "$quantified" >/dev/null ||
+  fail "piac, on quantified"
+[ "$(solves "$core")" = 7 ] || fail "--solve proves $(solves "$core") instances, not 7"
+for op in "smt.forall 3" "smt.exists 5" "smt.array.select 1" "smt.array.store 6" "smt.implies 1" "smt.or 2"; do
   LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
   [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
     fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"

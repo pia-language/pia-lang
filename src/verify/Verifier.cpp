@@ -492,8 +492,10 @@ coreTerms(core::Terms &terms, mlir::Block &block, const Encoder &enc,
       return made[v] = terms.term(std::move(t));
     }
     t.op = op->getName().getStringRef().str();
+    // The names of a quantifier's variables say nothing.
     for (mlir::NamedAttribute a : op->getAttrs())
-      if (!a.getName().getValue().starts_with("pia."))
+      if (!a.getName().getValue().starts_with("pia.") &&
+          a.getName().getValue() != "boundVarNames")
         t.op += cat(" ", a.getName().getValue().str(), "=", text(a.getValue()));
     for (Value o : op->getOperands())
       t.args.push_back(term(o));

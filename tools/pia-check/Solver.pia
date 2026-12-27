@@ -4,9 +4,9 @@
 module Pia.Check.Solver : Solver
 
 import Pia.Check.CoreFile.Reader { logic }
-import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
+import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg, put }
 import Pia.Check.Numbers.Numbers { pair }
-import Pia.Check.World.World { holds, is, size, fits, spells, literal, exact, fair, steady, twins, rows_mean, rows_agree, world, assumed, refuted, fair_at, steady_at }
+import Pia.Check.World.World { holds, is, size, fits, spells, literal, exact, fair, steady, regular, is_regular, binders, twins, rows_mean, rows_agree, world, assumed, given, granted, granted_at, refuted, fair_at, steady_at }
 import Pia.Check.State.State { apt, told, root, truth, learn, join, copy, blank }
 import Pia.Check.Bounds.Bounds as B
 import Pia.Check.Linear.Linear as L
@@ -15,12 +15,12 @@ interface Solver = sig
   (** Whether the goal is refuted, tried with as many cases within cases as
       `deep`, `tries` cases in all, and room for the state of each in `reps`
       and `says`. *)
-  let refute : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (nt : usize) -> (x : u32) -> (ask : u32) -> (deep : u32) ->
+  let refute : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (nt : usize) -> (x : u32) -> (ask : u32) -> (via : [u32]) -> (deep : u32) ->
       (tries : u32) -> (reps : inout mutable [u32]) -> (says : inout mutable [u8]) -> (lit : inout mutable [u32]) -> (need : inout mutable [u8]) ->
       (lo : inout mutable [pair]) -> (hi : inout mutable [pair]) -> bool
     ensures len reps = old (len reps) && len says = old (len says) && len lit = old (len lit) && len need = old (len need)
     ensures len lo = old (len lo) && len hi = old (len hi)
-    ensures result ==> refuted class l tb xb nt x ask
+    ensures result ==> refuted class l tb xb nt x ask via
 end
 
 (* Argument j of p and that of q have one row to stand for them. *)
@@ -42,7 +42,7 @@ with twins
 
 let lemma by_parts (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (p : u32) (q : u32) (n : u32) (ok : bool) : unit
   requires (h ==> world class l tb nt) && p < nt && q < nt
-  requires means class l.top (tb + p) <> 0 && means class l.top (tb + p) <> 45 && get l.top (tb + p) = get l.top (tb + q) && get l.sort (tb + p) = get l.sort (tb + q)
+  requires regular (means class l.top (tb + p)) && get l.top (tb + p) = get l.top (tb + q) && get l.sort (tb + p) = get l.sort (tb + q)
   requires takes l (tb + p) n && takes l (tb + q) n && (h && ok ==> twins l tb p q n)
   ensures h && ok ==> is p q
 with steady
@@ -61,7 +61,7 @@ let alike (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (re
     let k = meaning class l.top (i + a) in
     let lo : usize = from_row l.aend (i + a) in
     let hi : usize = row l.aend (i + a) in
-    if k = 0 || k = 45 || row l.top (i + a) <> row l.top (i + b) || row l.sort (i + a) <> row l.sort (i + b) || hi < lo || hi - lo > 64 then false
+    if is_regular k = false || row l.top (i + a) <> row l.top (i + b) || row l.sort (i + a) <> row l.sort (i + b) || hi < lo || hi - lo > 64 then false
     else (
       let n : u32 = hi - lo in
       if is_takes l (i + a) n = false || is_takes l (i + b) n = false then false
@@ -200,7 +200,7 @@ let reach (class : [u8]) (l : logic) (tb : u32) (need : inout mutable [u8]) : un
     i <- i - 1;
     let r = base +| i in
     let k = meaning class l.top r in
-    if need.[i] = 0 || k = 45 then ()
+    if need.[i] = 0 || binders k <> 0 then ()
     else
       for a in from_row l.aend r .. row l.aend r
         invariant len need = old (len need) && i < len need
@@ -280,7 +280,7 @@ let twin (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (rep : inout muta
 = let base : usize = tb in
   let r = base + t in
   let k = meaning class l.top r in
-  if k = 0 || k = 45 || row l.aend r <= from_row l.aend r || len seen = 0 || t = 0xffff_ffff then false
+  if is_regular k = false || row l.aend r <= from_row l.aend r || len seen = 0 || t = 0xffff_ffff then false
   else (
     let at = place l r rep (len seen) in
     let bad : mutable bool = false in
@@ -450,30 +450,47 @@ let rec recall (spec h : bool) (l : logic) (xb : u32) (x : u32) (rep : [u32]) (s
       let b = row l.before r in
       if b < x then recall h l xb b rep say need else false))
 
+(* Learns the rows that `via` grants, and marks those that are worked out for
+   the goal. *)
+let grant (spec h : bool) (via : [u32]) (rep : [u32]) (say : inout mutable [u8]) (need : inout mutable [u8]) : bool
+  requires (h ==> apt rep say) && (h ==> granted via)
+  ensures len say = old (len say) && len need = old (len need) && (h ==> apt rep say && result = false)
+= let bad : mutable bool = false in
+  for i in 0 .. len via
+    invariant len say = old (len say) && len need = old (len need) && (h ==> apt rep say && bad = false)
+  do
+    if bad || i > 0xffff_ffff || via.[i] < 0xffff_fffe then ()
+    else if via.[i] = 0xffff_fffe then put need i 1
+    else (
+      granted_at h via i;
+      bad <- state h rep say need i)
+  done;
+  bad
+
 let unmark (need : inout mutable [u8]) : unit
   ensures len need = old (len need)
 = for i in 0 .. len need
     invariant len need = old (len need)
   do need.[i] <- 0 done
 
-let work (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (xb : u32) (x : u32) (ask : u32) (deep : u32) (tries : u32)
+let work (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (xb : u32) (x : u32) (ask : u32) (via : [u32]) (deep : u32) (tries : u32)
       (rep : inout mutable [u32]) (say : inout mutable [u8]) (reps : inout mutable [u32]) (says : inout mutable [u8])
       (lit : inout mutable [u32]) (need : inout mutable [u8]) (lo : inout mutable [pair]) (hi : inout mutable [pair]) : bool
-  requires (h ==> world class l tb (len rep)) && (h ==> assumed l xb x) && (h ==> holds ask)
+  requires (h ==> world class l tb (len rep)) && (h ==> assumed l xb x) && (h ==> granted via) && (h ==> holds ask)
   requires len rep <= 0xffff_ffff && len say = len rep && len need = len rep && len lit = 2 * len rep
   ensures len rep = old (len rep) && len say = old (len say) && len reps = old (len reps) && len says = old (len says)
   ensures len lit = old (len lit) && len need = old (len need) && len lo = old (len lo) && len hi = old (len hi) && (h ==> result = false)
 = blank h rep say;
   unmark need;
-  if state h rep say need ask || recall h l xb x rep say need then true
+  if state h rep say need ask || recall h l xb x rep say need || grant h via rep say need then true
   else (
     reach class l tb need;
     let left : mutable u32 = tries in
     split h class l tb rep say reps says lit need lo hi deep left)
 
-let refute (class : [u8]) (l : logic) (tb : u32) (xb : u32) (nt : usize) (x : u32) (ask : u32) (deep : u32) (tries : u32)
+let refute (class : [u8]) (l : logic) (tb : u32) (xb : u32) (nt : usize) (x : u32) (ask : u32) (via : [u32]) (deep : u32) (tries : u32)
       (reps : inout mutable [u32]) (says : inout mutable [u8]) (lit : inout mutable [u32]) (need : inout mutable [u8]) (lo : inout mutable [pair]) (hi : inout mutable [pair]) : bool
 = if nt > 0xffff_ffff || len reps < nt || len says < nt || len lit < 2 * nt || len need < nt || len lo < nt || len hi < nt then false
   else
-    work (world class l tb nt && assumed l xb x && holds ask) class l tb xb x ask deep tries
+    work (world class l tb nt && assumed l xb x && granted via && holds ask) class l tb xb x ask via deep tries
       reps.[0 .. nt] says.[0 .. nt] reps.[nt ..] says.[nt ..] lit.[0 .. 2 * nt] need.[0 .. nt] lo.[0 .. nt] hi.[0 .. nt]
