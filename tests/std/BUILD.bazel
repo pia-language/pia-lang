@@ -3125,6 +3125,8 @@ SHAPES_DEPS = CHECK_DEPS + [
     "//lib/Pia/Mem:heap",
     "//lib/Pia/Mem:pool",
     "//lib/Pia/Mem:slab",
+    "//lib/Pia/Mem:spans",
+    "//lib/Pia/Mem:tiers",
     "//lib/Pia/Sys:pages",
 ]
 
