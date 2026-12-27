@@ -96,6 +96,56 @@ let shared () : borrowed(program) mutable [u8] =
   keep (unsafe loan a);
   a
 
+(* A call that moves memory from one state to another leaves them apart, and
+   what this function had taken out before is in neither (#2114). *)
+let box.j (t : type) : mutable view program = { m = [] }
+
+let shift () : unit =
+  let p : mutable = (box.j u8).m in
+  (box.j u8).m <- [];
+  (box.k u8).m <- p
+
+let shifted (c : bool) : unit =
+  for i in 0 .. 3 do
+    (if c then shift () else ());
+    (box.j u8).m <- calloc 1 1
+  done;
+  if c then shift () else ()
+
+let after_shift () : borrowed(program) mutable [u8] =
+  shift ();
+  let p : mutable = (box.j u8).m in
+  (box.j u8).m <- [];
+  p
+
+let before_shift () : borrowed(program) mutable [u8] =
+  let p : mutable = (box.j u8).m in
+  (box.j u8).m <- [];
+  shift ();
+  p
+
+(* Another store on every path, whatever the one before it left. *)
+let replaced (c : bool) : unit =
+  for i in 0 .. 3 do
+    (box.j u8).m <- (box.k u8).m;
+    (if c then (box.k u8).m <- [] else ());
+    (box.j u8).m <- calloc 1 1
+  done
+
+(* Each call is given what the one before it left (#2121). *)
+let left_by (r : inout mutable view program) : unit = ()
+
+let passed_on () : unit =
+  let q : mutable view program = { m = [] } in
+  for i in 0 .. 3 do left_by q done
+
+(* Or on some rounds only, where the others leave it as it was (#2122). *)
+let passed_on_some () : unit =
+  let q : mutable view program = { m = [] } in
+  for i in 0 .. 3 do
+    if i > 0 then left_by q else ()
+  done
+
 (* CHECK-NOT: failed:
    CHECK: proved, 0 failed, 0 skipped
 *)

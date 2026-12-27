@@ -154,3 +154,16 @@ let no_inner_round (n : usize) : unit =
     keep p.m;
     for j in 0 .. n do p <- { m = [] } done
   done
+
+let changed (r : inout mutable view program) : unit = ()
+
+(* What another name still says is the memory that the call was lent, on the
+   rounds that made it (#2122). *)
+(* CHECK: kept_errors.pia:[[@LINE+6]]:32: error: this was lent to 'r', which borrows from 'program', so that call may have kept it
+*)
+let on_some_rounds (c : bool) (q : inout mutable view program) : unit =
+  for i in 0 .. 3 do
+    let s = q.m in
+    (if c then changed q else ());
+    if len s > 0 then (let x = s.[0] in ()) else ()
+  done
