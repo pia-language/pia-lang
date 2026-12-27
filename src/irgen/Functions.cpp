@@ -2734,7 +2734,7 @@ R Gen::genLetIn(const Node &n, Type expected) {
     if (body->kind == NodeKind::Name && body->text == n.text)
       body->text = *symbol;
     renameNames(*body, rename, nullptr);
-    return genExpr(*keep(std::move(body)), expected);
+    return genInstead(n, std::move(body), expected);
   }
   // `let h : (x : u8) -> u8 requires x < 100 = succ in h y`: a local
   // reference to a function (ADR 0071). It is fixed, so every call
@@ -2869,7 +2869,7 @@ R Gen::genLetIn(const Node &n, Type expected) {
     // In a generic's instance at unit, `let r = f x in e` runs `f x`, and
     // each `r` in `e` is `()`.
     if (types_.standsForUnit())
-      return genExpr(*keep(withUnit(*n.kids[4], n.text)), expected);
+      return genInstead(n, withUnit(*n.kids[4], n.text), expected);
     // In an instance the type may be a parameter's, which the generic cannot
     // tell from any other (#1958).
     if (!inInstance_)

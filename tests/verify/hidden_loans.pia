@@ -1,0 +1,30 @@
+(* What stays allowed around values that hide a loan (#2129): one passed on
+   within the life of what it borrows, one whose loan is of a parameter, and a
+   number read from one.
+// RUN: piac --verify %s | FileCheck %s
+*)
+
+let ticket = type { n : u32 }
+let one = type { v : [u32] }
+
+let start (t : type) (x : moved t) : borrowed(x) ticket = { n = 1 }
+let id (t : type) (x : moved t) : t = x
+let count (h : ticket) : u32
+  ensures result = h.n
+= h.n
+
+let within (k : u32) : u32
+= let xs : mutable [u32; 2] = [k; 2] in
+  let a : one = { v = xs.[0 .. 2] } in
+  let h = id (start a) in
+  let n = count h in
+  xs.[0] <- 3;
+  n
+
+let from_param (ys : [u32]) : borrowed(ys) ticket
+= let b : one = { v = ys } in id (start b)
+
+let fresh (n : u32) : ticket
+= let h : ticket = { n = n } in id h
+(* CHECK: 7 proved, 0 failed, 0 skipped
+*)

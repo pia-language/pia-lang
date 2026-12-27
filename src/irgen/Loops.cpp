@@ -1066,7 +1066,7 @@ R Gen::consumeByWalk(const Node &n, const Node &pipeline, int what,
   let->add(syntax::makeNode(NodeKind::Contracts, at));
   let->add(std::move(init));
   let->add(std::move(seq));
-  return genExpr(*keep(std::move(let)), expected);
+  return genInstead(n, std::move(let), expected);
 }
 
 // `v |> fold` over a pipeline that zips: a walk of it through View
@@ -1111,7 +1111,7 @@ R Gen::foldByWalk(const Node &n, const Node &pipeline, Type expected) {
   let->add(syntax::makeNode(NodeKind::Contracts, at));
   let->add(name("empty"));
   let->add(std::move(seq));
-  return genExpr(*keep(std::move(let)), expected);
+  return genInstead(n, std::move(let), expected);
 }
 
 // The type of the entries a walk of `pipeline` gives its body: the walk
@@ -1258,7 +1258,7 @@ std::optional<R> Gen::genRangeConsumer(const Node &n, Type expected) {
       cond->add(name("None"));
       std::vector<std::pair<std::string, syntax::NodePtr>> lets;
       lets.emplace_back(z, syntax::clone(*full));
-      return genExpr(*keep(wrapLets(lets, std::move(cond), at)), expected);
+      return genInstead(n, wrapLets(lets, std::move(cond), at), expected);
     }
     syntax::NodePtr c = syntax::makeNode(NodeKind::Apply, n.loc);
     c->add(syntax::makeNode(NodeKind::Name, n.loc,
@@ -1268,7 +1268,7 @@ std::optional<R> Gen::genRangeConsumer(const Node &n, Type expected) {
     if (q)
       c->add(syntax::clone(*q));
     c->add(syntax::clone(*full));
-    return genExpr(*keep(std::move(c)), expected);
+    return genInstead(n, std::move(c), expected);
   }
   // A view returned by a call is bound first, then consumed as a value.
   if (returnsView(*v)) {
@@ -1280,7 +1280,7 @@ std::optional<R> Gen::genRangeConsumer(const Node &n, Type expected) {
       c->add(std::move(source));
       return c;
     };
-    return genExpr(*keep(bindViewCall(*v, stages, consume, n.loc)), expected);
+    return genInstead(n, bindViewCall(*v, stages, consume, n.loc), expected);
   }
   // A view value is consumed as the pipeline it was built from; its
   // stages' closures are captured by the predicate made below.
@@ -1296,7 +1296,7 @@ std::optional<R> Gen::genRangeConsumer(const Node &n, Type expected) {
     if (q)
       c->add(syntax::clone(*q));
     c->add(std::move(e.source));
-    return genExpr(*keep(wrapLets(e.lets, std::move(c), at)), expected);
+    return genInstead(n, wrapLets(e.lets, std::move(c), at), expected);
   }
   // A `view e` box is consumed by Pia.Range's consumers, proved once
   // over View (ADR 0105, views as boxes).
@@ -1324,7 +1324,7 @@ std::optional<R> Gen::genRangeConsumer(const Node &n, Type expected) {
         if (q)
           c->add(syntax::clone(*q));
         c->add(syntax::clone(*v));
-        return genExpr(*keep(std::move(c)), expected);
+        return genInstead(n, std::move(c), expected);
       }
     }
   bool isRange = v->kind == NodeKind::Index && v->kids.size() == 2 &&
@@ -1458,7 +1458,7 @@ std::optional<R> Gen::genRangeConsumer(const Node &n, Type expected) {
       c->add(std::move(lam));
     }
   }
-  return R(genApply(*keep(std::move(c)), expected));
+  return R(genInstead(n, std::move(c), expected));
 }
 
 // `for x in v` over a `view e` box (ADR 0105, views as boxes): a
@@ -1683,7 +1683,7 @@ R Gen::genWalk(const Node &n) {
       loop->kids[1] = std::move(source);
       return loop;
     };
-    return genExpr(*keep(bindViewCall(*src, stages, walk, n.loc)), Type());
+    return genInstead(n, bindViewCall(*src, stages, walk, n.loc), Type());
   }
   // A view value walks as the pipeline it was built from: its stages
   // over its container's key range, then the stages written here.
@@ -1696,7 +1696,7 @@ R Gen::genWalk(const Node &n) {
       e.source = stageNode(st, std::move(e.source), at);
     syntax::NodePtr loop = syntax::clone(n);
     loop->kids[1] = std::move(e.source);
-    return genExpr(*keep(wrapLets(e.lets, std::move(loop), at)), Type());
+    return genInstead(n, wrapLets(e.lets, std::move(loop), at), Type());
   }
   for (const Stage &st : stages)
     if (st.fn && st.fn->kind == NodeKind::Lambda)

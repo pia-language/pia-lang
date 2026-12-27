@@ -2394,6 +2394,59 @@ bool resolveSignature(FuncSig &sig, TypeResolver &types,
   return ok;
 }
 
+// Adds the record types that the written type `n` names to `out`.
+static void recordNames(const Node &n, const FuncSig &sig,
+                        const TypeResolver &types, std::set<std::string> &out) {
+  if (n.kind == NodeKind::Annot) {
+    recordNames(*n.kids[1], sig, types, out);
+    return;
+  }
+  if ((n.kind == NodeKind::TypeName || n.kind == NodeKind::TypeInst) &&
+      !llvm::is_contained(sig.typeParams, n.text)) {
+    // A variant holds what its payloads do, and `result (coro y v d) e`
+    // names the one that hides a loan.
+    const Generic *g = types.generic(n.text);
+    mlir::Type t = g ? mlir::Type() : types.named(n.text);
+    bool variant = g ? g->value && !g->value->kids.empty() &&
+                           g->value->kids[0]->kind == NodeKind::Variants
+                     : t && types.isVariant(t);
+    auto rt = mlir::dyn_cast_or_null<RecordType>(t);
+    // A name that means nothing here, as an importer may not know every type
+    // its interfaces name, stands for each type whose last name it is.
+    if (g && !variant)
+      out.insert(g->name);
+    else if (rt && !variant)
+      out.insert(rt.getName().split('<').first.str());
+    else if (!g && !t)
+      out.insert(n.text.substr(n.text.rfind('.') + 1));
+  }
+  for (const syntax::NodePtr &k : n.kids)
+    if (k)
+      recordNames(*k, sig, types, out);
+}
+
+std::set<std::string>
+typesThatHideLoans(const std::map<std::string, FuncSig> &sigs,
+                   const TypeResolver &types) {
+  std::set<std::string> out;
+  for (const auto &[symbol, sig] : sigs) {
+    if (!sig.item || sig.item->kids.size() < 2)
+      continue;
+    auto lent = [&](const Node &annot) {
+      if (const Node *l = findLender(annot);
+          l && l->flags != "region" && l->text != "program")
+        recordNames(*findLentAnnot(annot), sig, types, out);
+    };
+    const Node &ret = *sig.item->kids[1];
+    if (ret.kind == NodeKind::RetAnnot && !ret.kids.empty())
+      lent(*ret.kids[0]);
+    for (const syntax::NodePtr &p : sig.item->kids[0]->kids)
+      if (!p->kids.empty())
+        lent(*p->kids[0]);
+  }
+  return out;
+}
+
 std::map<std::string, FuncSig> collectSignatures(const Node &program,
                                                  TypeResolver &types,
                                                  syntax::Diagnostics &diags) {

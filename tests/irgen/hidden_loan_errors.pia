@@ -1,0 +1,79 @@
+(* A value may hold a loan that its type does not show, as a thread holds what
+   its body borrows. Only `borrowed(x)` on the function that made it says so,
+   and a function it is passed to does not know. So a call hands such a loan on
+   to its result, and to each argument it writes, that may hide one (#2129).
+// RUN: not piac --emit=mlir %s 2>&1 | FileCheck %s
+*)
+
+let ticket = type { n : u32 }
+let one = type { v : [u32] }
+let pr = let (s : type) (t : type) => type { a : s; b : t }
+
+(* It stands for `spawn`, which starts a thread that reads `x`. *)
+let start (t : type) (x : moved t) : borrowed(x) ticket = { n = 1 }
+
+let id (t : type) (x : moved t) : t = x
+let both (s : type) (t : type) (a : moved s) (b : moved t) : borrowed(b) pr s t
+= { a = a; b = b }
+let put (d : inout mutable ticket) (h : moved ticket) : unit = d <- h
+let slot (d : inout mutable [ticket]) (h : moved ticket) : unit
+  requires len d = 1
+= d.[0] <- h
+let again (x : moved one) : ticket = start x
+let onward (x : moved one) (h : moved ticket) : borrowed(x) ticket
+= let p : pr one ticket = { a = x; b = h } in start p
+
+(* CHECK: [[@LINE+4]]:3: error: this value is borrowed from 'xs', so it cannot outlive 'xs', whose scope ends here
+*)
+let passed (k : u32) : ticket
+= let xs : [u32; 2] = [k; 2] in
+  let a : one = { v = xs.[0 .. 2] } in
+  let h = start a in id h
+
+(* The result names one lender, and holds another argument's loan.
+   CHECK: [[@LINE+4]]:3: error: this value is borrowed from 'xs', so it cannot outlive 'xs', whose scope ends here
+*)
+let beside (k : u32) (ys : [u32]) : borrowed(ys) pr ticket one
+= let xs : [u32; 2] = [k; 2] in
+  let a : one = { v = xs.[0 .. 2] } in
+  let h = start a in let b : one = { v = ys } in both h b
+
+(* CHECK: [[@LINE+4]]:3: error: this value is borrowed from 'xs', so it cannot outlive 'xs', whose scope ends here
+*)
+let wrapped (k : u32) (ys : [u32]) : borrowed(ys) ticket
+= let xs : [u32; 2] = [k; 2] in
+  let a : one = { v = xs.[0 .. 2] } in
+  let h = start a in let b : one = { v = ys } in onward b h
+
+(* `again` need not say that its result borrows: its callers know.
+   CHECK: [[@LINE+4]]:3: error: this value is borrowed from 'xs', so it cannot outlive 'xs', whose scope ends here
+*)
+let unsaid (k : u32) : ticket
+= let xs : [u32; 2] = [k; 2] in
+  let a : one = { v = xs.[0 .. 2] } in
+  again a
+
+(* CHECK: error: 'stored' returns a value borrowed from 'xs'; say so in its result type
+*)
+let stored (k : u32) : ticket
+= let d : mutable ticket = { n = 0 } in
+  (let xs : [u32; 2] = [k; 2] in
+   let a : one = { v = xs.[0 .. 2] } in
+   put d (start a)); d
+
+(* CHECK: error: 'kept' stores in 'd' a value borrowed from 'xs', which ends with 'kept'; 'd' outlives it
+*)
+let kept (k : u32) (d : inout mutable [ticket]) : unit
+  requires len d = 1
+= let xs : [u32; 2] = [k; 2] in
+  let a : one = { v = xs.[0 .. 2] } in
+  slot d (start a)
+
+(* CHECK: error: 'xs' is lent to 'h', which keeps the loan, so it cannot be written here
+*)
+let races (k : u32) : u32
+= let xs : mutable [u32; 2] = [k; 2] in
+  let a : one = { v = xs.[0 .. 2] } in
+  let h = id (start a) in
+  xs.[0] <- 3;
+  h.n
