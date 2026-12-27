@@ -109,6 +109,12 @@ interface Operators = sig
   let spec power_order : (a : int) -> (b : int) -> bool
     requires a <= b
     ensures result && power a <= power b
+  let spec power_double : (b : int) -> bool
+    requires b >= 0
+    ensures result && power (b + 1) = 2 * power b
+  let spec times_less : (a : int) -> (c : int) -> (b : int) -> (d : int) -> bool
+    requires 1 <= a && a <= c && 0 < b && 2 * b <= d
+    ensures result && product a b < product c d
   let spec times_up : (a : int) -> (b : int) -> bool
     requires a >= 0 && b >= 0
     ensures result && product a b >= 0
@@ -142,13 +148,16 @@ interface Operators = sig
   let spec matched : (o : op) -> (p : op) -> (a : int) -> (b : int) -> (t : int) -> (c : int) -> (d : int) -> (u : int) -> bool
     requires tells o a b t && tells p c d u && is_times o && is_times p && a = c && b = d
     ensures result && t = u
+  let spec longer : (o : op) -> (p : op) -> (a : int) -> (b : int) -> (t : int) -> (c : int) -> (d : int) -> (u : int) -> bool
+    requires tells o a b t && tells p c d u && is_shl o && is_shl p && 1 <= a && a <= c && 0 <= b && b < d
+    ensures result && t < u
   let spec roof : (o : op) -> (p : op) -> (a : int) -> (b : int) -> (t : int) -> (m : int) -> (u : int) -> bool
     requires tells o a b t && joins o && tells p 1 m u && is_shl p && 0 <= a && 0 <= b && 0 <= m && a < u && b < u
     ensures result && t < u
   let spec plainly : (o : op) -> (a : int) -> (b : int) -> (t : int) -> bool
     requires tells o a b t
     ensures result && (is_and o ==> (a >= 0 ==> 0 <= t && t <= a) && (b >= 0 ==> 0 <= t && t <= b))
-    ensures (is_or o && a >= 0 && b >= 0 ==> a <= t && b <= t) && (is_rem o && a >= 0 && b > 0 ==> t < b)
+    ensures (is_or o && a >= 0 && b >= 0 ==> a <= t && b <= t) && (is_rem o && a >= 0 && b > 0 ==> t < b && (a < b ==> t = a))
   let spec given : (claims : [claim]) -> (via : [note]) -> (lo : u32) -> (hi : u32) -> (x : u32) -> (y : u32) -> (h : how) -> bool
     requires hi <= len via
   let spec given_none : (claims : [claim]) -> (via : [note]) -> (lo : u32) -> (hi : u32) -> (x : u32) -> (y : u32) -> (h : how) -> bool
@@ -257,7 +266,7 @@ let spec tells (o : op) (a : int) (b : int) (t : int) : bool @opaque
   | Shl -> b >= 0 ==> t = product a (power b)
   | Shr -> a >= 0 && b >= 0 ==> product (power b) t <= a && a < product (power b) t + power b
   | Div -> a >= 0 && b > 0 ==> product b t <= a && a < product b t + b
-  | Rem -> a >= 0 && b > 0 ==> 0 <= t && t < b && t <= a
+  | Rem -> a >= 0 && b > 0 ==> 0 <= t && t < b && t <= a && (a < b ==> t = a)
 
 let rec spec power_up (b : int) : bool
   decreases (if b > 0 then b else 0)
@@ -268,6 +277,10 @@ let rec spec power_order (a : int) (b : int) : bool
   decreases (if b > 0 then b else 0)
   with power
 = power_up a && power_up (b - 1) && (if b <= 0 || a = b then true else power_order a (b - 1))
+
+let spec power_double (b : int) : bool
+  with power
+= true
 
 let spec times_up (a : int) (b : int) : bool
   with product
@@ -356,6 +369,15 @@ let spec matched (o : op) (p : op) (a : int) (b : int) (t : int) (c : int) (d : 
   with tells
 = true
 
+(* What a shift by less makes is less. *)
+let spec times_less (a : int) (c : int) (b : int) (d : int) : bool
+  with product
+= a * b <= c * b && c * b < c * d
+
+let spec longer (o : op) (p : op) (a : int) (b : int) (t : int) (c : int) (d : int) (u : int) : bool
+  with tells
+= power_up b && power_double b && power_order (b + 1) d && times_less a c (power b) (power d)
+
 (* What is made of the bits of a and b is less than a power of 2 that both are
    less than. *)
 let spec roof (o : op) (p : op) (a : int) (b : int) (t : int) (m : int) (u : int) : bool
@@ -422,7 +444,9 @@ let spec given_kept (claims : [claim]) (via : [note]) (now : [note]) (lo : u32) 
     left of it (7), or left by it (8); that x and y are made alike of numbers
     that are in order (9, 10); and that y is a power of 2 that both numbers of x
     are less than (11); and that x and y are products of the same numbers, of
-    either sign (12). *)
+    either sign (12); that y is left by x, which is less than what y is divided
+    by (13); and that x and y are shifts, y the longer one of a number that is
+    1 or more (14). *)
 let spec wanted (p : node) (q : node) (zero : u32) (one : u32) (k : u32) (x : u32) (y : u32) : wants
 = let no : want = { x = zero; y = zero; h = Most } in
   if k = 0 then { ok = is_and p.op && p.a = y; strict = false; a = { x = zero; y = p.a; h = Most }; b = no; c = no; d = no; e = no }
@@ -438,6 +462,8 @@ let spec wanted (p : node) (q : node) (zero : u32) (one : u32) (k : u32) (x : u3
   else if k = 10 then { ok = share p.op q.op; strict = false; a = { x = zero; y = p.a; h = Most }; b = { x = p.a; y = q.a; h = Most }; c = { x = q.b; y = p.b; h = Most }; d = { x = zero; y = q.b; h = least q.op }; e = no }
   else if k = 11 then { ok = joins p.op && is_shl q.op && q.a = one; strict = true; a = { x = zero; y = p.a; h = Most }; b = { x = zero; y = p.b; h = Most }; c = { x = p.a; y = y; h = Less }; d = { x = p.b; y = y; h = Less }; e = { x = zero; y = q.b; h = Most } }
   else if k = 12 then { ok = is_times p.op && is_times q.op; strict = false; a = { x = p.a; y = q.a; h = Most }; b = { x = q.a; y = p.a; h = Most }; c = { x = p.b; y = q.b; h = Most }; d = { x = q.b; y = p.b; h = Most }; e = no }
+  else if k = 13 then { ok = is_rem q.op && q.a = x; strict = false; a = { x = zero; y = q.a; h = Most }; b = { x = q.a; y = q.b; h = Less }; c = no; d = no; e = no }
+  else if k = 14 then { ok = is_shl p.op && is_shl q.op; strict = true; a = { x = one; y = p.a; h = Most }; b = { x = p.a; y = q.a; h = Most }; c = { x = zero; y = p.b; h = Most }; d = { x = p.b; y = q.b; h = Less }; e = no }
   else { ok = false; strict = false; a = no; b = no; c = no; d = no; e = no }
 
 let spec given_all (claims : [claim]) (via : [note]) (lo : u32) (hi : u32) (w : wants) : bool
@@ -460,6 +486,8 @@ let spec way_so (p : node) (q : node) (zero : u32) (one : u32) (k : u32) (x : u3
   else if k = 9 then grown p.op q.op a b v.[x] c d v.[y]
   else if k = 10 then shared p.op q.op a b v.[x] c d v.[y]
   else if k = 12 then matched p.op q.op a b v.[x] c d v.[y]
+  else if k = 13 then plainly q.op c d v.[y]
+  else if k = 14 then longer p.op q.op a b v.[x] c d v.[y]
   else roof p.op q.op a b v.[x] d v.[y]
 
 let spec same_how (a : how) (b : how) : bool
@@ -489,6 +517,8 @@ let asked (p : node) (q : node) (zero : u32) (one : u32) (k : u32) (x : u32) (y 
   else if k = 10 then { ok = share p.op q.op; strict = false; a = { x = zero; y = p.a; h = Most }; b = { x = p.a; y = q.a; h = Most }; c = { x = q.b; y = p.b; h = Most }; d = { x = zero; y = q.b; h = least q.op }; e = no }
   else if k = 11 then { ok = joins p.op && is_shl q.op && q.a = one; strict = true; a = { x = zero; y = p.a; h = Most }; b = { x = zero; y = p.b; h = Most }; c = { x = p.a; y = y; h = Less }; d = { x = p.b; y = y; h = Less }; e = { x = zero; y = q.b; h = Most } }
   else if k = 12 then { ok = is_times p.op && is_times q.op; strict = false; a = { x = p.a; y = q.a; h = Most }; b = { x = q.a; y = p.a; h = Most }; c = { x = p.b; y = q.b; h = Most }; d = { x = q.b; y = p.b; h = Most }; e = no }
+  else if k = 13 then { ok = is_rem q.op && q.a = x; strict = false; a = { x = zero; y = q.a; h = Most }; b = { x = q.a; y = q.b; h = Less }; c = no; d = no; e = no }
+  else if k = 14 then { ok = is_shl p.op && is_shl q.op; strict = true; a = { x = one; y = p.a; h = Most }; b = { x = p.a; y = q.a; h = Most }; c = { x = zero; y = p.b; h = Most }; d = { x = p.b; y = q.b; h = Less }; e = no }
   else { ok = false; strict = false; a = no; b = no; c = no; d = no; e = no }
 
 let spec nth (w : wants) (i : u32) : want = if i = 0 then w.a else if i = 1 then w.b else if i = 2 then w.c else if i = 3 then w.d else w.e
@@ -680,12 +710,12 @@ let try_ways (x : operators) (s : [bool]) (via : borrowed inout mutable [note]) 
   let on : mutable bool = is_most c.how || is_less c.how in
   let got : mutable bool = false in
   while on
-    invariant len via = old (len via) && len needs = old (len needs) && lo <= hi && hi <= len via && k <= 13
+    invariant len via = old (len via) && len needs = old (len needs) && lo <= hi && hi <= len via && k <= 15
     invariant forall (i in 0 .. lo). via.[i] = old (via.[i]) && needs.[i] = old (needs.[i])
     invariant got ==> wayed x.nodes x.claims x.zero x.one via lo hi k g && noted x.claims s via needs lo hi
     invariant got ==> on = false
     invariant on ==> is_most c.how || is_less c.how
-    decreases 13 - k + (if on then 1 else 0)
+    decreases 15 - k + (if on then 1 else 0)
   do
     let w = asked x.nodes.[c.a] x.nodes.[c.b] x.zero x.one k c.a c.b in
     let fit = w.ok && (w.strict || is_most c.how) in
@@ -697,7 +727,7 @@ let try_ways (x : operators) (s : [bool]) (via : borrowed inout mutable [note]) 
       on <- false
     ) else (
       hi <- lo;
-      if k >= 12 then on <- false else k <- k + 1
+      if k >= 14 then on <- false else k <- k + 1
     )
   done;
   { ok = got; at = k; hi = hi }

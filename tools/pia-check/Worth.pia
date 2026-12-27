@@ -99,7 +99,7 @@ let lemma worth_tells (o : op) (a : int) (b : int) (s : int) : unit
   | Xor -> if a >= 0 && b >= 0 then roofed_most a b 0 else ()
   | Shr -> power_up b; quot_is a (power b)
   | Div -> if b > 0 then quot_is a b else ()
-  | Rem -> if a >= 0 && b > 0 then (quot_is a b; quot_up a b) else ()
+  | Rem -> if a >= 0 && b > 0 then (quot_is a b; quot_up a b; if a < b then (times_none b; quot_only a b 0) else ()) else ()
   | _ -> ()
 
 let lemma worth_is (o : op) (a : int) (b : int) (s : int) : unit
