@@ -384,6 +384,7 @@ let put_entry (r : region) (o : inout mutable [u8]) (pos : usize) (s : Pia.Text.
 (* Prints "word count" for each packed entry of ps.[0 .. n]. *)
 let print (r : region) (m : borrowed counts r) (ps : [u64]) (n : usize) : bool
   requires Pia.Mem.HashMap.valid m && n <= len ps
+  with Pia.Mem.HashMap.freed_at
 = let o : mutable [u8; 65536] = zeros in
   let pos : mutable usize = 0 in
   let ok : mutable bool = true in

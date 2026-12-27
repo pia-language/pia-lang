@@ -719,6 +719,9 @@ R Gen::genIndex(const Node &n) {
   // later does not change what it views (#1715).
   if (!contract_ && !ghost_ && viewsStorage(elem) && !ownsSlicesWithin(elem))
     load->setAttr("pia.shared", b_.getUnitAttr());
+  // A move out of the element empties its slices (#2060).
+  if (ownsSlices(elem))
+    load->setAttr("pia.owns", b_.getUnitAttr());
   if (!contract_ && !ghost_ && ownsSlices(elem))
     noteMoveOut(n, buf->value, *idx, v, elem);
   else if (!contract_ && !ghost_ &&

@@ -1,0 +1,65 @@
+(* An element that owns a slice leaves an empty one behind when it is moved
+   out of its slot (ADR 0048, section 6), so what its type's `where` says of
+   the slice may not hold of what is read there next (#2060). A caller that
+   needs it says the slice is not empty, or states the `where` itself.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let tok = let (r : region) => type { xs : borrowed(r) mutable [u8]; n : usize } where n <= len xs @linear
+
+let eat (r : region) (h : moved tok r) : unit
+= let { xs = _; n = _ } = h in ()
+
+let size (r : region) (h : borrowed tok r) : usize = h.n
+
+let held (r : region) (s : borrowed inout mutable [tok r]) : unit
+  requires len s = 1 && len s.[0].xs > 0
+(* CHECK: moved_element_where.pia:[[@LINE+2]]:3: proved: the precondition of 'eat' holds
+*)
+= eat s.[0]
+
+let stated (r : region) (s : borrowed inout mutable [tok r]) : unit
+  requires len s = 1 && s.[0].n <= len s.[0].xs
+(* CHECK: moved_element_where.pia:[[@LINE+2]]:3: proved: the precondition of 'eat' holds
+*)
+= eat s.[0]
+
+let twice (r : region) (s : borrowed inout mutable [tok r]) : unit
+  requires len s = 1 && len s.[0].xs > 0
+= eat s.[0];
+  (* CHECK: moved_element_where.pia:[[@LINE+2]]:3: failed: the precondition of 'eat' holds
+  *)
+  eat s.[0]
+
+(* A read that moves nothing sees the empty slice too. *)
+let after (r : region) (s : borrowed inout mutable [tok r]) : usize
+  requires len s = 1 && len s.[0].xs > 0
+= eat s.[0];
+  (* CHECK: moved_element_where.pia:[[@LINE+2]]:3: failed: the precondition of 'size' holds
+  *)
+  size s.[0]
+
+(* A spec function may be applied to a slot whose element may be gone, but
+   what its `where` would show is not known of it. *)
+let spec left (r : region) (h : tok r) : usize = len h.xs - h.n
+
+let spec used (r : region) (h : tok r) : usize
+  ensures result <= len h.xs
+= h.n
+
+let lemma spoken (r : region) (s : [tok r]) : unit
+  requires len s = 1
+(* CHECK: moved_element_where.pia:[[@LINE+2]]:11: proved: the precondition of 'left' holds
+*)
+  ensures left s.[0] = left s.[0]
+= ()
+
+let lemma unknown (r : region) (s : [tok r]) : unit
+  requires len s = 1
+(* CHECK: moved_element_where.pia:[[@LINE+2]]:3: failed: the postcondition holds
+*)
+  ensures used s.[0] <= len s.[0].xs
+= ()
+
+(* CHECK: proved, 3 failed, 0 skipped
+
+*)

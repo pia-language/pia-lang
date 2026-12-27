@@ -500,6 +500,8 @@ struct LoadLowering : mlir::OpConversionPattern<LoadOp> {
       // Its slices are the element's, or only shared by it (#1715).
       if (mlir::Attribute shared = op->getAttr("pia.shared"))
         load->setAttr("pia.shared", shared);
+      if (mlir::Attribute owns = op->getAttr("pia.owns"))
+        load->setAttr("pia.owns", owns);
       fields.push_back(load);
     }
     llvm::SmallVector<llvm::SmallVector<Value>> results;
