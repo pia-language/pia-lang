@@ -1662,17 +1662,27 @@ let begin_for (id : int) (u : usize) : result (local program) Pia.Mem.Alloc.oom
      let b0 : usize = 16384 in
      let b1 : usize = b0 + (z0 + 16383) / 16384 * 16384 in
      let all : mutable = Pia.Sys.Pages.map sp (b1 + z1)? in
-     let a = half_of all.[0 .. y0] all.[b0 .. b0 + z0] 0 64 n0? in
-     match half_of all.[y0 .. y0 + y1] all.[b1 .. b1 + z1] 1 22 n1 with
-     | Err e -> (end_side a; Err e)
-     | Ok b ->
-       match a with
-       | { t = t0; next = e0; _ } ->
-       match b with
-       | { t = t1; next = e1; _ } ->
-       let h : local program = { small = t0; large = t1; next0 = e0; next1 = e1; top0 = n0; top1 = n1; far = Pia.Mem.Blocks.Blocks.none; heap = Pia.Mem.Blocks.Blocks.none; id = id } in
-       sorted_none h;
-       Ok h)
+     on_books id all.[0 .. y0] all.[b0 .. b0 + z0] all.[y0 .. y0 + y1] all.[b1 .. b1 + z1] n0 n1)
+
+(* A heap on the four parts of one mapping: each tier's first books, and
+   those it grows into. One call takes all four, since a call may keep what
+   it is lent of a mapping, and then no later call may be lent more of it. *)
+let on_books (id : int) (now0 : borrowed(program) mutable [u8]) (later0 : borrowed(program) mutable [u8]) (now1 : borrowed(program) mutable [u8]) (later1 : borrowed(program) mutable [u8]) (n0 : usize) (n1 : usize) : result (local program) Pia.Mem.Alloc.oom
+  requires Pia.Mem.Tiers.whole 0 n0 && 64 <= n0 && Pia.Mem.Tiers.whole 1 n1 && 22 <= n1
+  requires len now0 = Pia.Mem.Tiers.books 0 64 && len later0 = Pia.Mem.Tiers.books 0 n0
+  requires len now1 = Pia.Mem.Tiers.books 1 22 && len later1 = Pia.Mem.Tiers.books 1 n1
+  ensures (match result with | Ok h -> ok h && h.id = id && h.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
+= let a = half_of now0 later0 0 64 n0? in
+  match half_of now1 later1 1 22 n1 with
+  | Err e -> (end_side a; Err e)
+  | Ok b ->
+    match a with
+    | { t = t0; next = e0; _ } ->
+    match b with
+    | { t = t1; next = e1; _ } ->
+    let h : local program = { small = t0; large = t1; next0 = e0; next1 = e1; top0 = n0; top1 = n1; far = Pia.Mem.Blocks.Blocks.none; heap = Pia.Mem.Blocks.Blocks.none; id = id } in
+    sorted_none h;
+    Ok h
 
 (* The pool's size in units of 16 KiB; the pool is made if it was not. *)
 let pool_units (x : u32) : result usize Pia.Mem.Alloc.oom
