@@ -31,7 +31,16 @@ interface World = sig
   let spec exact : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> bool
   (** Arguments up to n of rows p and q stand for the same. *)
   let spec twins : (l : logic) -> (tb : u32) -> (p : u32) -> (q : u32) -> (n : u32) -> bool
-  (** The same operator gives the same of the same, as a value of the same
+  (** How many variables an operator of class k binds, at most 3. *)
+  let spec binds : (k : u8) -> u32
+  let binders : (k : u8) -> u32
+    ensures result = binds k
+  (** An operator of class k gives the same of the same: not one that is not
+      known, a quantifier or the variable of one, class 23. *)
+  let spec regular : (k : u8) -> bool
+  let is_regular : (k : u8) -> bool
+    ensures result = regular k
+  (** Such an operator gives the same of the same, as a value of the same
       sort; a bool is true or false; and an integer is its number. *)
   let spec steady : (class : [u8]) -> (l : logic) -> (tb : u32) -> (p : u32) -> (q : u32) -> bool
   let spec rows_mean : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> bool
@@ -41,8 +50,16 @@ interface World = sig
   let spec world : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> bool
   (** The fact x - 1 of those that start at xb, and each before it, hold. *)
   let spec assumed : (l : logic) -> (xb : u32) -> (x : u32) -> bool
-  (** No world has the facts up to x and the term `ask` all true. *)
-  let spec refuted : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (nt : usize) -> (x : u32) -> (ask : u32) -> bool
+  (** What `via` has for a row that is known to be true, as Pia.Check.Grown
+      says, and that each such row is. *)
+  let spec given : u32
+  let spec granted : (via : [u32]) -> bool
+  let lemma granted_at : (h : bool) -> (via : [u32]) -> (t : u32) -> unit
+    requires (h ==> granted via) && t < len via && via.[t] = given
+    ensures h ==> holds t
+  (** No world has the facts up to x, the rows that `via` grants and the term
+      `ask` all true. *)
+  let spec refuted : (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (nt : usize) -> (x : u32) -> (ask : u32) -> (via : [u32]) -> bool
   let lemma fair_at : (h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (t : u32) -> unit
     requires (h ==> world class l tb nt) && t < nt
     ensures h ==> fair class l tb t && exact class l tb t
@@ -117,9 +134,17 @@ let rec spec twins (l : logic) (tb : u32) (p : u32) (q : u32) (n : u32) : bool @
   decreases n
 = n = 0 || (is (arg_of l (tb + p) (n - 1)) (arg_of l (tb + q) (n - 1)) && twins l tb p q (n - 1))
 
+let spec binds (k : u8) : u32 = if k = 45 || k = 59 || k = 62 then 1 else if k = 60 then 2 else if k = 61 then 3 else 0
+
+let binders (k : u8) : u32 @allow(duplicate_function) = if k = 45 || k = 59 || k = 62 then 1 else if k = 60 then 2 else if k = 61 then 3 else 0
+
+let spec regular (k : u8) : bool = k <> 0 && k <> 23 && binds k = 0
+
+let is_regular (k : u8) : bool = k <> 0 && k <> 23 && binders k = 0
+
 let spec steady (class : [u8]) (l : logic) (tb : u32) (p : u32) (q : u32) : bool @opaque
 = let k = means class l.top (tb + p) in
-  (k <> 0 && k <> 45 && get l.top (tb + p) = get l.top (tb + q) && get l.sort (tb + p) = get l.sort (tb + q) ==>
+  (regular k && get l.top (tb + p) = get l.top (tb + q) && get l.sort (tb + p) = get l.sort (tb + q) ==>
      (forall (n : u32). takes l (tb + p) n && takes l (tb + q) n && twins l tb p q n ==> is p q)) &&
   (means class l.sort (tb + p) = 57 && means class l.sort (tb + q) = 57 && holds p = holds q ==> is p q) &&
   (means class l.sort (tb + p) = 49 && get l.sort (tb + p) = get l.sort (tb + q) && size p = size q ==> is p q)
@@ -138,8 +163,19 @@ let rec spec assumed (l : logic) (xb : u32) (x : u32) : bool @opaque
 = x = 0 ||
   (holds (get l.term (xb + x - 1)) && (get l.before (xb + x - 1) < x ==> assumed l xb (get l.before (xb + x - 1))))
 
-let spec refuted (class : [u8]) (l : logic) (tb : u32) (xb : u32) (nt : usize) (x : u32) (ask : u32) : bool
-= (world class l tb nt && assumed l xb x && holds ask) = false
+let spec given : u32 = 0xffff_ffff
+
+let spec granted (via : [u32]) : bool @opaque
+= forall (t in 0 .. len via). t <= 0xffff_ffff && via.[t] = given ==> holds t
+
+let lemma granted_at (h : bool) (via : [u32]) (t : u32) : unit
+  requires (h ==> granted via) && t < len via && via.[t] = given
+  ensures h ==> holds t
+with granted
+= ()
+
+let spec refuted (class : [u8]) (l : logic) (tb : u32) (xb : u32) (nt : usize) (x : u32) (ask : u32) (via : [u32]) : bool
+= (world class l tb nt && assumed l xb x && granted via && holds ask) = false
 
 let lemma fair_at (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (t : u32) : unit
   requires (h ==> world class l tb nt) && t < nt

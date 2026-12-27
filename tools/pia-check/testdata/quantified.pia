@@ -1,0 +1,42 @@
+(* Goals that instances of a `forall` or an `exists` decide, or what an array
+   that a store gives has, for check_test.sh: `pia-check --solve` proves them
+   again with no solver. *)
+module Quantified
+
+let spec good (k : usize) (x : u8) : bool @opaque = int x <= k + 7
+
+(* One instance, at the index that the claim reads. *)
+let lemma one (xs : [u8]) (i : usize) : unit
+  requires (forall (k in 0 .. len xs). xs.[k] <= 9) && i < len xs
+  ensures xs.[i] <= 9
+= ()
+
+(* The claim is denied by an index of its own. *)
+let lemma fewer (xs : [u8]) (n : usize) : unit
+  requires (forall (k in 0 .. len xs). good k xs.[k]) && n <= len xs
+  ensures forall (k in 0 .. n). good k xs.[k]
+= ()
+
+(* An index that is there is one that the claim asks for. *)
+let lemma found (xs : [u8]) (n : usize) : unit
+  requires (exists (k in 0 .. n). good k xs.[k]) && n <= len xs
+  ensures exists (k in 0 .. len xs). good k xs.[k]
+= ()
+
+(* Two variables. *)
+let lemma pairs (xs : [u8]) (i : usize) (j : usize) : unit
+  requires (forall (a in 0 .. len xs) (b in 0 .. len xs). a <= b ==> xs.[a] <= xs.[b]) && i < j && j < len xs
+  ensures xs.[i] <= xs.[j]
+= ()
+
+(* A store, at its own index and at the others. *)
+let write (xs : inout mutable [u8]) (i : usize) (j : usize) : unit
+  requires i < len xs && j < len xs && i <> j
+  ensures xs.[i] = 7 && xs.[j] = old xs.[j]
+= xs.[i] <- 7
+
+(* A quantifier in another. *)
+let lemma inner (xs : [u8]) (ys : [u8]) (i : usize) : unit
+  requires (forall (a in 0 .. len xs). exists (b in 0 .. len ys). xs.[a] <= ys.[b]) && i < len xs
+  ensures exists (b in 0 .. len ys). xs.[i] <= ys.[b]
+= ()

@@ -313,6 +313,31 @@ pia_library(
 )
 
 pia_library(
+    name = "grown",
+    src = "Grown.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+        ":world",
+    ],
+)
+
+pia_library(
+    name = "instances",
+    src = "Instances.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":grown",
+        ":numbers",
+        ":solver",
+        ":terms",
+        ":world",
+    ],
+)
+
+pia_library(
     name = "loops",
     src = "Loops.pia",
     target_compatible_with = PIA_TARGETS,
@@ -343,6 +368,8 @@ pia_binary(
         ":ends",
         ":exits",
         ":facts",
+        ":grown",
+        ":instances",
         ":laws",
         ":literals",
         ":loops",
@@ -394,6 +421,7 @@ sh_test(
         "$(rootpath testdata/assumed.pia)",
         "$(rootpath testdata/solved.pia)",
         "$(rootpath testdata/summed.pia)",
+        "$(rootpath testdata/quantified.pia)",
     ],
     data = [
         "testdata/aborts.pia",
@@ -413,6 +441,7 @@ sh_test(
         "testdata/nested.pia",
         "testdata/elements.pia",
         "testdata/meaning.pia",
+        "testdata/quantified.pia",
         "testdata/ranges.pia",
         "testdata/sizes.pia",
         "testdata/slices.pia",

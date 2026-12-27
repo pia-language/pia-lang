@@ -133,7 +133,8 @@ lean_check_test(
 )
 
 # What the terms of a goal mean is one of the worlds that pia-check's
-# Solver.pia speaks of, so the goals it proves hold.
+# Solver.pia speaks of, also with the instances that Grown.pia checks, so the
+# goals it proves hold.
 lean_check_test(
     name = "solver_test",
     src = "Solver.lean",

@@ -230,6 +230,15 @@ classes [
   [ 42; "smt.bv.add" ]; [ 43; "smt.bv.neg" ]; [ 44; "smt.bv.srem" ];
   [ 41; "smt.bv.cmp pred=5 : i64" ];
   [ 45; "smt.forall weight=0 : i32 binds=1 gives=1" ];
+  [ 59; "smt.forall weight=0 : i32 binds=1 gives=1 binds=1 gives=1" ];
+  [ 60; "smt.forall weight=0 : i32 binds=2 gives=1" ];
+  [ 60; "smt.forall weight=0 : i32 binds=2 gives=1 binds=2 gives=1" ];
+  [ 60; "smt.forall weight=0 : i32 binds=2 gives=1 binds=2 gives=2" ];
+  [ 61; "smt.forall weight=0 : i32 binds=3 gives=1" ];
+  [ 61; "smt.forall weight=0 : i32 binds=3 gives=1 binds=3 gives=1" ];
+  [ 61; "smt.forall weight=0 : i32 binds=3 gives=1 binds=3 gives=2" ];
+  [ 61; "smt.forall weight=0 : i32 binds=3 gives=1 binds=3 gives=4" ];
+  [ 62; "smt.exists weight=0 : i32 binds=1 gives=1" ];
   [ 46; "smt.bv.and" ]; [ 47; "smt.bv.or" ]; [ 48; "smt.bv.ashr" ];
   [ 49; "!smt.bv<68>" ]; [ 49; "!smt.bv<132>" ]; [ 50; "loop" ];
   [ 51; "made" ]; [ 52; "rounds" ]; [ 54; "pia_contract.assume" ];

@@ -26,6 +26,8 @@ import Pia.Check.Carried.Carried as V
 import Pia.Check.Views.Views as B
 import Pia.Check.Numbers.Numbers { pair }
 import Pia.Check.Solver.Solver as Z
+import Pia.Check.Grown.Grown { growth }
+import Pia.Check.Instances.Instances as I
 
 (** What is asked of a file besides the check: nothing, that a rule answers
     for each fact, or that the goals are tried with the solver here. *)
@@ -404,34 +406,67 @@ let rows_in (ends : [u32]) (f : usize) : usize
   let hi : usize = if f < len ends then ends.[f] else 0 in
   if lo <= hi then hi - lo else 0
 
-(* Tries each goal of c that piac proved with Pia.Check.Solver, and says how
-   many it proves and how many it does not. *)
+(* Tries the goal that assumes the facts up to x with instances of its
+   quantifiers, for which w has room after its terms. *)
+let retry (r : region) (c : R.core) (l : R.logic) (w : inout mutable growth r) (tb : u32) (xb : u32) (nt : u32) (x : u32) (ask : u32)
+      (reps : inout mutable [u32]) (says : inout mutable [u8]) (lit : inout mutable [u32]) (need : inout mutable [u8])
+      (lo : inout mutable [pair]) (hi : inout mutable [pair]) : bool
+  ensures len reps = old (len reps) && len says = old (len says) && len lit = old (len lit) && len need = old (len need)
+  ensures len lo = old (len lo) && len hi = old (len hi)
+= I.add_all c.class l xb x ask w && I.refute c.class l w tb xb nt x ask 64 256 reps says lit need lo hi
+
+(* How many arguments the terms of function f have. *)
+let args_in (l : R.logic) (f : usize) : usize
+= let hi = if f < len l.tend then l.tend.[f] else 0 in
+  let lo = if f = 0 || f > len l.tend then 0 else l.tend.[f - 1] in
+  let last = if hi = 0 || hi > len l.aend then 0 else l.aend.[hi - 1] in
+  let first = if lo = 0 || lo > len l.aend then 0 else l.aend.[lo - 1] in
+  if first <= last then last - first else 0
+
+(* Tries each goal of c that piac proved with Pia.Check.Solver, first as it is
+   and then with instances of its quantifiers, and says how many it proves and
+   how many it does not. *)
 let solve (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : R.core) (l : R.logic) : result unit unit
-= let widest : mutable usize = 0 in
+= let rows : mutable usize = 0 in
+  let args : mutable usize = 0 in
   for f in 0 .. len l.tend do
     let n = rows_in l.tend f in
-    if n > widest then widest <- n else ()
+    let a = args_in l f in
+    (if n > rows then rows <- n else ());
+    if a > args then args <- a else ()
   done;
-  if widest > 0x100_0000 || size_of u32 <> 4 || size_of pair <> 16 then Err
-  else
-    (match G.map s (4 * 20 * widest + 1) with
+  if rows > 0x100_0000 || args > 0x1000_0000 || size_of u32 <> 4 || size_of pair <> 16 then Err
+  else (
+    let wide = rows + 8192 in
+    let long = args + 0x1_0000 in
+    match G.map s (4 * 20 * wide + 1) with
     | Err _ -> Err
     | Ok m1 ->
-      match G.map s (28 * widest + 1) with
+      match G.map s (29 * wide + 1) with
       | Err _ -> Err
       | Ok m2 ->
-        let reps : mutable [u32] = cast m1.[0 .. 80 * widest] in
-        let lit : mutable [u32] = cast m2.[0 .. 8 * widest] in
-        let says : mutable [u8] = m2.[8 * widest .. 28 * widest] in
-        match G.map s (widest + 1) with
+        let reps : mutable [u32] = cast m1.[0 .. 80 * wide] in
+        let lit : mutable [u32] = cast m2.[0 .. 8 * wide] in
+        let says : mutable [u8] = m2.[8 * wide .. 28 * wide] in
+        let need : mutable [u8] = m2.[28 * wide .. 29 * wide] in
+        match G.map s (7 * wide + 1) with
         | Err _ -> Err
         | Ok m3 ->
-          let need : mutable [u8] = m3.[0 .. widest] in
-          match G.map s (32 * widest + 1) with
+          match G.map s (32 * wide + 1) with
           | Err _ -> Err
           | Ok m4 ->
-          let lo : mutable [pair] = cast m4.[0 .. 16 * widest] in
-          let hi : mutable [pair] = cast m4.[16 * widest .. 32 * widest] in
+          let lo : mutable [pair] = cast m4.[0 .. 16 * wide] in
+          let hi : mutable [pair] = cast m4.[16 * wide .. 32 * wide] in
+          match G.map s (36 * wide + 4 * long + 1) with
+          | Err _ -> Err
+          | Ok m5 ->
+          let w : mutable growth r = {
+            top = cast m5.[0 .. 4 * wide]; sort = cast m5.[4 * wide .. 8 * wide]; aend = cast m5.[8 * wide .. 12 * wide];
+            arg = cast m5.[36 * wide .. 36 * wide + 4 * long];
+            has = m3.[0 .. wide]; src = cast m5.[12 * wide .. 16 * wide]; via = cast m5.[16 * wide .. 20 * wide];
+            quant = cast m5.[20 * wide .. 24 * wide]; put = cast m5.[24 * wide .. 28 * wide]; bit = m3.[wide .. 2 * wide]; news = m3.[2 * wide .. 3 * wide];
+            way = m3.[3 * wide .. 4 * wide]; body = m3.[4 * wide .. 5 * wide]; met = m3.[5 * wide .. 6 * wide]; nth = m3.[6 * wide .. 7 * wide]; image = cast m5.[28 * wide .. 32 * wide]; under = cast m5.[32 * wide .. 36 * wide];
+            own = 0; mine = 0; rows = 0; args = 0; made = 0; full = false } in
           let solved : mutable usize = 0 in
           let left : mutable usize = 0 in
           for f in 0 .. len c.fname do
@@ -439,12 +474,16 @@ let solve (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (c : 
             else (
               let tb : u32 = if f = 0 then 0 else l.tend.[f - 1] in
               let xb : u32 = if f = 0 then 0 else l.xend.[f - 1] in
+              let n = rows_in l.tend f in
+              I.begin_with c.class l tb (if n > 0xffff_ffff then 0 else n) w;
               for op in (if f = 0 then 0 else c.fend.[f - 1]) .. c.fend.[f] do
                 if op >= len c.oend then ()
                 else
                   for g in (if op = 0 then 0 else c.oend.[op - 1]) .. c.oend.[op] do
                     if g >= len l.asks || g >= len l.facts || g >= len c.status || l.asks.[g] = 0 || c.status.[g] <> 0 then ()
-                    else if Z.refute c.class l tb xb (rows_in l.tend f) l.facts.[g] (l.asks.[g] - 1) 64 256 reps says lit need lo hi
+                    else if Z.refute c.class l tb xb n l.facts.[g] (l.asks.[g] - 1) lit.[0 .. 0] 64 256 reps says lit need lo hi
+                    then solved <- solved +| 1
+                    else if n <= 0xffff_ffff && retry c l w tb xb n l.facts.[g] (l.asks.[g] - 1) reps says lit need lo hi
                     then solved <- solved +| 1
                     else left <- left +| 1
                   done
