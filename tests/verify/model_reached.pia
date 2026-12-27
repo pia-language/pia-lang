@@ -1,0 +1,57 @@
+(* A goal that fails over a theory's axioms is tried in a copy made with a
+   model's definitions in place of the theory's (ADR 0036). What reaches the
+   theory only through another function, as `at` does through `fine`, gets a
+   copy too, and what calls an ordinary function whose contract names the
+   theory gets none (#2046). A copy that called the originals knew only what
+   they say of the theory's functions, which mean nothing in the model, so
+   it gave a counterexample to a true goal. False ones still get theirs.
+// RUN: not piac --verify --no-presburger %s | FileCheck %s
+   CHECK-NOT: error
+   CHECK: model_reached.pia:41:3: proved: the postcondition holds
+   CHECK: model_reached.pia:51:19: proved: the precondition of 'next' holds
+   CHECK: model_reached.pia:51:3: proved: the postcondition holds
+   CHECK: model_reached.pia:56:3: failed: the postcondition holds
+   CHECK-NEXT: counterexample in the model 'low': x = 
+   CHECK-NEXT: hint: 'held' is opaque here
+   CHECK: 1 failed, 0 skipped
+*)
+
+let theory T = sig
+  let spec good : (x : u32) -> bool
+  let axiom small (x : u32) @trigger(good x)
+    requires good x ensures x < 100
+end
+
+let model low : T = struct
+  let spec good (x : u32) : bool = x < 10
+end
+
+let spec fine (x : u32) : bool = T.good x
+let spec held (x : u32) : bool @opaque = fine x
+
+(* Its text never names `T`. *)
+let lemma at (x : u32) : unit
+  requires held x
+  ensures fine x
+with held
+= ()
+
+let lemma through (x : u32) : unit
+  requires held x
+  ensures T.good x
+= at x
+
+let next (x : u32) : u32
+  requires T.good x
+  ensures T.good result
+= x
+
+let lemma calls (x : u32) : unit
+  requires T.good x
+  ensures T.good (next x)
+= ()
+
+let lemma wrong (x : u32) : unit
+  requires held x
+  ensures x < 5
+= at x
