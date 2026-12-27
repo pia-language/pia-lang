@@ -1697,12 +1697,21 @@ Value Gen::spansApart(Location l, const Span &x, const Span &y) {
 // A goal that two views of one buffer share no element. `of` names the
 // callee whose `noalias` rests on it, if any. Slices of two cast views
 // are apart when the views are, which is the easier to prove, or when the
-// elements of the source they cover are.
+// elements of the source they cover are. With `index`, `b` is that one element
+// of the buffer, which is no cast view.
 void Gen::apartGoal(Location l, Value a, Value b, const std::string &claim,
-                    const std::string &of) {
+                    const std::string &of, Value index) {
   Value base = commonView(a, b);
   bool scaled = false;
   Span x = spanOf(l, a, base, &scaled), y = spanOf(l, b, base, &scaled);
+  if (index) {
+    // Its bounds goal makes these sums exact.
+    auto wrap = OverflowModeAttr::get(&ctx_, OverflowMode::wrap);
+    Value at = create<FromIndexOp>(l, types_.usize(), index);
+    y.lo = exactWrap(create<AddOp>(l, types_.usize(), y.lo, at, wrap));
+    y.hi = exactWrap(
+        create<AddOp>(l, types_.usize(), y.lo, counterConst(l, 1), wrap));
+  }
   Value apart = spansApart(l, x, y);
   if (scaled)
     apart = create<mlir::arith::OrIOp>(
