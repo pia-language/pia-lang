@@ -429,7 +429,7 @@ let leave_home (gate : u64) (fd : i32) : unit
   if raw <= 0x7FFF'FFFF then
     (let old' : poller = { raw = raw } in
      detach old' fd;
-     let { raw = _ } = old' in ())
+     match old' with | { _ } -> ())
 
 let stand_at (port : u64) (gate : u64) (fd : i32) (reads : bool) (seen : u64) (door : u64) : stood
 = let r : mutable room = fetch port in
