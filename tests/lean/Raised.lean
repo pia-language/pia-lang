@@ -1,6 +1,6 @@
 /-
-When a goal asks what the code says (tools/pia-check/Values.pia and Raised.pia,
-ADR 0122, amendment 1).
+When a goal asks what the code says (Values.pia, Asked.pia and Raised.pia in
+tools/pia-check, ADR 0122, amendment 1).
 
 `Values.pia` marks the values of a function whose terms are known to be right,
 one operation at a time, and `Raised.pia` holds a goal's question to them. Here
@@ -11,7 +11,8 @@ buffer's length is a value here too, which a slice makes by a difference.
 
 `marked_sound` says that there is a way to read the constants under which every
 marked value's term is right, and `met_sound` that the claim of a goal that is
-met holds when its question has no answer. `room_needed` is #2078, a product
+met holds when its question has no answer. `image_sound` is the rule of
+`Asked.pia` for what a call asks for. `room_needed` is #2078, a product
 that its term has no room for, and `own_needed` two values of one name.
 -/
 namespace Pia.Raised
@@ -188,6 +189,44 @@ theorem own_needed : ∃ (env : Nat → Val) (term : Nat → Term), term 0 = .co
     simp only [Term.read] at h0 h1
     rw [h0] at h1
     simp at h1⟩
+
+/-! ### What a call asks for -/
+
+/-- `image` in Asked.pia: term w says value v of the code of a function that is
+called, with the term `actual p` in the place of each parameter p. A step's
+operands are said one by one, so a value may be said in two ways. -/
+inductive Says (code : Nat → Step) (param : Nat → Prop) (actual : Nat → Term) : Nat → Term → Prop where
+  | arg {p : Nat} : param p → Says code param actual p (actual p)
+  | made {v : Nat} {f : List Val → Val} {args : List Nat} {ts : List Term} : code v = .made f args →
+      (len : ts.length = args.length) → (∀ i (h : i < args.length), Says code param actual args[i] (ts[i]'(len ▸ h))) →
+      Says code param actual v (.over f ts)
+
+/-- Such a term stands for what the value is when the function runs with those
+arguments. So a goal that says it of the operand of a `requires` asks that the
+function's precondition holds at the call. -/
+theorem image_sound {code : Nat → Step} {param : Nat → Prop} {actual : Nat → Term} {env : Nat → Val} {r : Nat → Val}
+    (ran : Ran code env) (args : ∀ p, param p → (actual p).read r = env p) {v : Nat} {w : Term}
+    (h : Says code param actual v w) : w.read r = env v := by
+  induction h with
+  | arg hp => exact args _ hp
+  | @made v f vs ts hc len _ ih =>
+    have hr := ran v
+    rw [hc] at hr
+    rw [Term.read, hr]
+    congr 1
+    apply List.ext_getElem (by simp [len])
+    intro i h1 h2
+    simp only [List.getElem_map]
+    exact ih i (by simpa using h2)
+
+/-- The argument has to be that of the parameter's own place. -/
+theorem place_needed : ∃ (actual : Nat → Term) (env r : Nat → Val),
+    (∀ p, p < 2 → (actual p).read r = env (1 - p)) ∧ (actual 0).read r ≠ env 0 :=
+  ⟨fun p => .const p, fun p => .num (1 - p), fun p => .num p, by
+    intro p hp
+    simp only [Term.read]
+    congr 1
+    omega, by simp [Term.read]⟩
 
 /-! ### The goal -/
 

@@ -51,6 +51,7 @@ indexed=${31}
 followed=${32}
 raised=${33}
 reached=${34}
+called=${35}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -1223,6 +1224,19 @@ renamed "scf.for 5" "scf.while 8" "scf.condition 8" "pia.load 8" \
   "pia.store 8" "pia.slice 7" "pia.len 1" "pia.array 9" "pred=0 3" "pred=3 4" \
   "smt.bv.neg 7" "pia.to_index 2"
 code 10 43 7 57
+
+# The same of what a call asks for, which is read from the code of the function
+# called. Which of two `requires` a goal is for is the order of the goals.
+core=$tmp/called.core
+"$piac" --verify --no-lint --core-file="$core" "$called" >/dev/null ||
+  fail "piac, on called"
+expect 0 "$core" "1 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 13 ] || fail "$(asks "$core") goals of calls ask what the code says, not 13"
+renamed "func.call 7" "pia_contract.requires 7" "pia.len 9" "pia.constant 1" \
+  "pia.add 8" "pia.sub 7" "pia.mul 11" "pia.div 9" "pia.rem 12" "pia.cmp 7" \
+  "predicate=1 11" "arith.andi 11" "arith.ori 10" "arith.cmpi 12" \
+  "arith.constant 12" "pia.slice 11"
+code 13 25 3 74
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then
