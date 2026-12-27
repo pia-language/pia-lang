@@ -55,6 +55,7 @@ says "say_entry" " more say what the function's own contract asks of its callers
 says "say_elements" " more say of an element of a buffer what each value stored there is, or of a view which elements it has"
 says "say_laws" " more are axioms, stated once"
 says "say_rounds" " more are a loop's invariant, what its variable is after it, or what an abort gives"
+says "say_assumed" " more are what an assume in the program says, which nothing proves"
 says "say_trusted" " more are taken on the compiler's word"
 says "say_own" " functions by their own goals"
 says "say_instance" " by the proof of the generic they come from"
@@ -145,10 +146,26 @@ let say_fault (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (v
     | Settling -> say_settling o
     | _ -> say_missed o)
 
+(* Whether fact x of function f is what an `assume` in the program says: it is
+   from such an operation and has its place for a name. piac makes others of
+   its own, with no name. *)
+let is_assumed (c : R.core) (l : R.logic) (f : usize) (x : usize) : bool
+= if x >= len l.from || x >= len l.axiom || l.from.[x] = 0 then false
+  else (
+    let lo : usize = if f = 0 || f > len c.fend then 0 else c.fend.[f - 1] in
+    let i : usize = l.from.[x] in
+    let s : usize = l.axiom.[x] in
+    let op = lo +| (i - 1) in
+    if op >= len c.oname || s >= len c.class then false
+    else (
+      let o : usize = c.oname.[op] in
+      o < len c.class && c.class.[o] = 54 && c.class.[s] = 53))
+
 (* How many of the facts that goals assume are marked in `good`, in `plain`
    and not in `good`, only in `again`, only in `entry`, only in
-   `parts`, only in `laws`, only in `loops`, and in none. *)
-let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8]) (entry : [u8]) (parts : [u8]) (laws : [u8]) (loops : [u8]) : (n : usize, m : usize, p : usize, q : usize, e : usize, r : usize, i : usize, rest : usize)
+   `parts`, only in `laws`, only in `loops`, in none but what the program
+   says with `assume`, and the rest. *)
+let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8]) (entry : [u8]) (parts : [u8]) (laws : [u8]) (loops : [u8]) : (n : usize, m : usize, p : usize, q : usize, e : usize, r : usize, i : usize, a : usize, rest : usize)
 = let n : mutable usize = 0 in
   let m : mutable usize = 0 in
   let p : mutable usize = 0 in
@@ -156,6 +173,7 @@ let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8])
   let e : mutable usize = 0 in
   let r : mutable usize = 0 in
   let i : mutable usize = 0 in
+  let a : mutable usize = 0 in
   let rest : mutable usize = 0 in
   for f in 0 .. len c.fname do
     if f >= len c.how || f >= len l.xend || c.how.[f] >= 7 then ()
@@ -168,10 +186,11 @@ let tally (c : R.core) (l : R.logic) (good : [u8]) (plain : [u8]) (again : [u8])
         else if x < len entry && entry.[x] <> 0 then q <- q +| 1
         else if x < len parts && parts.[x] <> 0 then e <- e +| 1
         else if x < len loops && loops.[x] <> 0 then i <- i +| 1
+        else if is_assumed c l f x then a <- a +| 1
         else rest <- rest +| 1
       done
   done;
-  (n, m, p, q, e, r, i, rest)
+  (n, m, p, q, e, r, i, a, rest)
 
 (* Marks in `to` each fact that is marked in one of the others. *)
 let gather (a : [u8]) (b : [u8]) (c : [u8]) (d : [u8]) (to : inout mutable [u8]) : unit
@@ -184,7 +203,7 @@ let gather (a : [u8]) (b : [u8]) (c : [u8]) (d : [u8]) (to : inout mutable [u8])
   done
 
 (* Names each function with a goal that assumes a fact marked in none of the
-   four, by the operation that its first such fact is from. *)
+   four, and that no `assume` in the program says, by the operation that its first such fact is from. *)
 let say_leftovers (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core) (l : R.logic) (m1 : [u8]) (m2 : [u8]) (m3 : [u8]) (m4 : [u8]) : unit
   requires 36 + 4 * R.size n <= len b && len w = R.size n && R.shaped c
 = for f in 0 .. len c.fname do
@@ -193,7 +212,7 @@ let say_leftovers (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core
       let told : mutable bool = false in
       for x in (if f = 0 then 0 else l.xend.[f - 1]) .. l.xend.[f] do
         if told || x >= len l.from || x < len m1 && m1.[x] <> 0 || x < len m2 && m2.[x] <> 0 ||
-           x < len m3 && m3.[x] <> 0 || x < len m4 && m4.[x] <> 0 then ()
+           x < len m3 && m3.[x] <> 0 || x < len m4 && m4.[x] <> 0 || is_assumed c l f x then ()
         else (
           let lo : usize = if f = 0 || f > len c.fend then 0 else c.fend.[f - 1] in
           let i : usize = l.from.[x] in
@@ -206,8 +225,8 @@ let say_leftovers (o : F.file) (b : [u8]) (n : R.counts) (w : [u32]) (c : R.core
 (* Says how many facts are what a call promises, how many need no word but
    what the functions in specifications mean, how many a goal proved, how
    many the function's own contract asks for, how many the values stored in a
-   buffer give, how many are axioms, how many are a loop's invariant, and how
-   many no rule here answers for, which it gives back. With `named`, it names
+   buffer give, how many are axioms, how many are a loop's invariant, how
+   many the program says with `assume`, and how many no rule here answers for, which it gives back. With `named`, it names
    the functions that have those. *)
 let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) (b : [u8]) (n : R.counts) (words : [u32]) (c : R.core) (l : R.logic) (at : inout mutable [u32]) (named : bool) : result usize unit
   requires 36 + 4 * R.size n <= len b && len words = R.size n && R.shaped c
@@ -347,7 +366,7 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             V.find c l placed born'' high'';
             let w'' : K.work = { by = by; off = off; subst = u; born = born''; high = high''; shut = shut; clear = clear; whose = whose; plain = none; free = none } in
             V.check c l w'' phases { place = placed } rounds;
-            let calls, plain, again, entry, parts, laws, loops, rest = tally c l said plain' proved own parts' laws' rounds in
+            let calls, plain, again, entry, parts, laws, loops, assumed, rest = tally c l said plain' proved own parts' laws' rounds in
             put_number o calls;
             say_calls o;
             put_number o plain;
@@ -362,6 +381,8 @@ let tell_facts (r : region) (s : borrowed inout mutable G.space r) (o : F.file) 
             say_laws o;
             put_number o loops;
             say_rounds o;
+            put_number o assumed;
+            say_assumed o;
             put_number o rest;
             say_trusted o;
             gather plain' own laws' parts' wordless;

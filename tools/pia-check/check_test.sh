@@ -39,6 +39,7 @@ held=${22}
 asked=${23}
 views=${24}
 counted=${25}
+assumed=${26}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -973,6 +974,27 @@ for x in 0 6 7; do
   [ "$x" = 0 ] || got=$((got + 1))
   [ "$got" -lt "$have" ] || fail "a loop's end without fact $x: $got, not under $have"
 done
+
+# What an `assume` in the program says is counted apart from the compiler's
+# word, and is no reason to refuse the file. It is the compiler's word when
+# the fact has no name, or is from another operation than an assume.
+core=$tmp/assumed.core
+"$piac" --verify --no-lint --core-file="$core" "$assumed" >/dev/null ||
+  fail "piac, on assumed"
+expect 0 "$core" "1 more are what an assume in the program says, which nothing proves
+0 more are taken on the compiler's word"
+"$check" --require-facts "$core" >/dev/null || fail "--require-facts refuses an assume"
+term=$((7 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
+facts=$(word 6)
+at=0
+while [ "$(word $((term + facts + at)))" -eq 0 ] || [ "$(word $((term + 2 * facts + at)))" -eq "$(word $((term + 2 * facts)))" ]; do
+  at=$((at + 1))
+  [ "$at" -lt "$facts" ] || fail "no assume among the facts"
+done
+cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
+put "$tmp/bad.core" $((term + 2 * facts + at)) "$(word $((term + 2 * facts)))"
+expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
+"$check" --require-facts "$tmp/bad.core" >/dev/null && fail "--require-facts takes a fact with no name"
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then

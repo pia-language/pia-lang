@@ -1,0 +1,9 @@
+(* An `assume` in the program, for check_test.sh: what it says has no proof,
+   and the report counts it as the program's own word. *)
+@trusted
+module Assumed
+
+let next (x : u8) : u8
+  ensures result = x + 1
+= assume x < 255;
+  x + 1
