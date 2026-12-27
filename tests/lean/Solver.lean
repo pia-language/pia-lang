@@ -23,9 +23,9 @@ operator, and `Steady`, each two rows together. This file proves:
 
 What it takes as given: that a row's name is its operator with its attributes,
 that a number is the one its digits spell (tests/lean/Literals.lean) as the bits of
-its sort read with a sign, that the sorts of class 49 are 68 and 132 bits wide, that
-the function's own rows are well sorted, and that a variable of a quantifier is
-one row, which no other row stands for.
+its sort read with a sign, that the sorts of class 49 are 68 bits wide and those
+of class 66 are 132, that the function's own rows are well sorted, and that a
+variable of a quantifier is one row, which no other row stands for.
 -/
 namespace Pia.Solver
 
@@ -105,18 +105,24 @@ def Tells : Work → Int → Int → Int → Prop
   | .shl, a, b, t => 0 ≤ b → Fits (a * power b) → t = a * power b
   | .sdiv, a, b, t => 0 < b →
       (0 ≤ a → 0 ≤ t ∧ t ≤ a ∧ b * t ≤ a ∧ a < b * t + b) ∧ (a ≤ 0 → a ≤ t ∧ t ≤ 0 ∧ a ≤ b * t ∧ b * t < a + b)
-  | .srem, a, b, t => 0 < b → (0 ≤ a → 0 ≤ t ∧ t ≤ a ∧ t < b) ∧ (a ≤ 0 → a ≤ t ∧ t ≤ 0 ∧ 0 - b < t)
-  | .smod, a, b, t => 0 < b → 0 ≤ t ∧ t < b ∧ (0 ≤ a → t ≤ a)
+  | .srem, a, b, t => 0 < b →
+      (0 ≤ a → 0 ≤ t ∧ t ≤ a ∧ t < b) ∧ (a ≤ 0 → a ≤ t ∧ t ≤ 0 ∧ 0 - b < t) ∧ (0 ≤ a → a < b → t = a)
+  | .smod, a, b, t => 0 < b → 0 ≤ t ∧ t < b ∧ (0 ≤ a → t ≤ a) ∧
+      (0 ≤ a → a < b → t = a) ∧ (b ≤ a → a < b + b → t = a - b) ∧ (a < 0 → 0 ≤ a + b → t = a + b)
 
 /-- A sort of at least 68 bits: `width` is 0 for one that is not bits. -/
 def Wide (width : Nat → Nat) (sort : Nat) : Prop := 68 ≤ width sort
 
+/-- A number that a sort of so many bits has: `roomy` of World.pia, which says
+less than 132 bits could. -/
+def Roomy (w : Nat) (n : Int) : Prop := if 132 ≤ w then -2 ^ 100 ≤ n ∧ n < 2 ^ 100 else Fits n
+
 def Exact (width : Nat → Nat) (at' : Nat → V) (t : Nat) (r : Row) : Prop :=
   match r.op, r.args with
   | .lit n, _ => size (at' t) = n
-  | .add, [a, b] => Wide width r.sort → Fits (size (at' a) + size (at' b)) → size (at' t) = size (at' a) + size (at' b)
-  | .neg, [a] => Wide width r.sort → Fits (0 - size (at' a)) → size (at' t) = 0 - size (at' a)
-  | .mul, [a, b] => Wide width r.sort → Fits (size (at' a) * size (at' b)) → size (at' t) = size (at' a) * size (at' b)
+  | .add, [a, b] => Wide width r.sort → Roomy (width r.sort) (size (at' a) + size (at' b)) → size (at' t) = size (at' a) + size (at' b)
+  | .neg, [a] => Wide width r.sort → Roomy (width r.sort) (0 - size (at' a)) → size (at' t) = 0 - size (at' a)
+  | .mul, [a, b] => Wide width r.sort → Roomy (width r.sort) (size (at' a) * size (at' b)) → size (at' t) = size (at' a) * size (at' b)
   | .work k, [a, b] =>
     Wide width r.sort → Fits (size (at' a)) → Fits (size (at' b)) → Tells k (size (at' a)) (size (at' b)) (size (at' t))
   | _, _ => True
@@ -145,10 +151,14 @@ structure Steady (width : Nat → Nat) (at' : Nat → V) (p q : Nat) (r s : Row)
   same : r.op.Known → r.op = s.op → r.sort = s.sort → Twins at' r s → at' p = at' q
   bools : r.sort = 0 → s.sort = 0 → yes (at' p) = yes (at' q) → at' p = at' q
   numbers : Wide width r.sort → r.sort = s.sort → size (at' p) = size (at' q) → at' p = at' q
+  /-- A sum and a product are the same turned round. -/
+  turned : r.op = .add ∨ r.op = .mul → r.op = s.op → r.sort = s.sort → ∀ a b c d, r.args = [a, b] → s.args = [c, d] →
+    at' a = at' d → at' b = at' c → at' p = at' q
 
 structure World (width : Nat → Nat) (rows : Nat → Option Row) (at' : Nat → V) : Prop where
   fair : ∀ t r, rows t = some r → Fair at' t r
   exact : ∀ t r, rows t = some r → Exact width at' t r
+  narrow : ∀ t r, rows t = some r → width r.sort = 68 → Fits (size (at' t))
   steady : ∀ p q r s, rows p = some r → rows q = some s → Steady width at' p q r s
 
 /-- What SMT gives an operator of values, where `f` says what it takes each
@@ -177,17 +187,28 @@ noncomputable def sem (width : Nat → Nat) (f : Nat → Nat → List V → V) (
   | .known k, vs => f k sort vs
   | _, vs => f 0 sort vs
 
+/-- What w bits hold, read with a sign. -/
+def Held (w : Nat) (n : Int) : Prop := -2 ^ (w - 1) ≤ n ∧ n < 2 ^ (w - 1)
+
 /-- The values `at'` are what SMT means by the rows: each is its operator's, or
 anything of its sort where the solver does not know the operator. -/
 structure Meant (width : Nat → Nat) (f : Nat → Nat → List V → V) (rows : Nat → Option Row) (at' : Nat → V) : Prop where
   made : ∀ t r, rows t = some r → r.op.Known → at' t = sem width f r.op r.sort (r.args.map at')
   sorted : ∀ t r, rows t = some r → r.sort = 0 → ∃ b, at' t = .bool b
-  bits : ∀ t r, rows t = some r → Wide width r.sort → ∃ n, at' t = .num n
+  bits : ∀ t r, rows t = some r → Wide width r.sort → ∃ n, at' t = .num n ∧ Held (width r.sort) n
 
 theorem bmod_fits {n : Int} {w : Nat} (hw : 68 ≤ w) (h : Fits n) : n.bmod (2 ^ w) = n := by
   have hp : (2 : Int) ^ 68 ≤ 2 ^ w := by exact_mod_cast Nat.pow_le_pow_right (by decide) hw
   obtain ⟨h1, h2⟩ := h
   apply Int.bmod_eq_of_le <;> push_cast <;> omega
+
+theorem bmod_roomy {n : Int} {w : Nat} (hw : 68 ≤ w) (h : Roomy w n) : n.bmod (2 ^ w) = n := by
+  unfold Roomy at h
+  split at h
+  · have hp : (2 : Int) ^ 132 ≤ 2 ^ w := by exact_mod_cast Nat.pow_le_pow_right (by decide) ‹132 ≤ w›
+    obtain ⟨h1, h2⟩ := h
+    apply Int.bmod_eq_of_le <;> push_cast <;> omega
+  · exact bmod_fits hw h
 
 theorem toInt_fits {n : Int} {w : Nat} (hw : 68 ≤ w) (h : Fits n) : (BitVec.ofInt w n).toInt = n := by
   rw [BitVec.toInt_ofInt, bmod_fits hw h]
@@ -306,7 +327,7 @@ theorem work_tells {w : Nat} (hw : 68 ≤ w) (k : Work) {a b : Int} (ha : Fits a
     rw [BitVec.toInt_srem, ia, ib]
     have t := tdiv_tells (a := a) h1
     have m := Int.mul_tdiv_add_tmod a b
-    refine ⟨fun h => ?_, fun h => ?_⟩
+    refine ⟨fun h => ?_, fun h => ?_, fun h h' => Int.tmod_eq_of_lt h h'⟩
     · have h2 := t.1 h
       have := Int.mul_nonneg (Int.le_of_lt h1) h2.1
       omega
@@ -317,7 +338,11 @@ theorem work_tells {w : Nat} (hw : 68 ≤ w) (k : Work) {a b : Int} (ha : Fits a
   case smod =>
     intro h1
     rw [BitVec.toInt_smod, ia, ib, Int.fmod_eq_emod_of_nonneg _ (by omega)]
-    refine ⟨Int.emod_nonneg _ (by omega), Int.emod_lt_of_pos _ h1, fun h => ?_⟩
+    refine ⟨Int.emod_nonneg _ (by omega), Int.emod_lt_of_pos _ h1, fun h => ?_, Int.emod_eq_of_lt,
+      fun h h' => ?_, fun h h' => ?_⟩
+    rotate_left
+    · rw [← Int.sub_emod_right, Int.emod_eq_of_lt (by omega) (by omega)]
+    · rw [← Int.add_emod_right, Int.emod_eq_of_lt h' (by omega)]
     have := Int.mul_nonneg (Int.le_of_lt h1) (Int.ediv_nonneg h (Int.le_of_lt h1))
     have := Int.mul_ediv_add_emod a b
     omega
@@ -329,7 +354,7 @@ theorem sem_exact {width f rows at'} (h : Meant width f rows at') {t r} (hr : ro
   split <;> simp_all [Op.Known, sem, size]
   all_goals first
     | exact fun hw ha hb => work_tells hw _ ha hb
-    | exact fun hw hf => bmod_fits hw (by simpa using hf)
+    | exact fun hw hf => bmod_roomy hw (by simpa using hf)
 
 theorem sem_fair {width f rows at'} (h : Meant width f rows at') {t r} (hr : rows t = some r) : Fair at' t r := by
   have m := h.made t r hr
@@ -347,13 +372,24 @@ theorem sem_steady {width f rows at'} (h : Meant width f rows at') {p q r s} (hr
     rw [ha, hb] at hy ⊢
     simpa [yes] using hy
   numbers hw hsort hy := by
-    obtain ⟨a, ha⟩ := h.bits p r hr hw
-    obtain ⟨b, hb⟩ := h.bits q s hs (hsort ▸ hw)
+    obtain ⟨a, ha, _⟩ := h.bits p r hr hw
+    obtain ⟨b, hb, _⟩ := h.bits q s hs (hsort ▸ hw)
     rw [ha, hb] at hy ⊢
     simpa [size] using hy
+  turned hk ho hsort a b c d hr' hs' h1 h2 := by
+    have kr : r.op.Known := by rcases hk with e | e <;> rw [e] <;> trivial
+    rw [h.made p r hr kr, h.made q s hs (ho ▸ kr), ← ho, ← hsort, hr', hs']
+    rcases hk with e | e <;> simp [e, sem, h1, h2, Int.add_comm, Int.mul_comm]
+
+theorem sem_narrow {width f rows at'} (h : Meant width f rows at') {t r} (hr : rows t = some r)
+    (hw : width r.sort = 68) : Fits (size (at' t)) := by
+  obtain ⟨n, hn, h1, h2⟩ := h.bits t r hr (by unfold Wide; omega)
+  rw [hw] at h1 h2
+  rw [hn]
+  exact ⟨h1, h2⟩
 
 theorem sem_world {width f rows at'} (h : Meant width f rows at') : World width rows at' :=
-  ⟨fun _ _ hr => sem_fair h hr, fun _ _ hr => sem_exact h hr, fun _ _ _ _ hr hs => sem_steady h hr hs⟩
+  ⟨fun _ _ hr => sem_fair h hr, fun _ _ hr => sem_exact h hr, fun _ _ hr => sem_narrow h hr, fun _ _ _ _ hr hs => sem_steady h hr hs⟩
 
 /-- No world has the facts and the row that a goal asks all true. -/
 def Refuted (width : Nat → Nat) (rows : Nat → Option Row) (facts : List Nat) (ask : Nat) : Prop :=
@@ -421,7 +457,7 @@ structure Reads (width : Nat → Nat) (f : Nat → Nat → List V → V) (In : N
   typed : ∀ E t r, own t = some r → (∀ x s, own x = some s → s.op = .bound → In s.sort (E x)) → In r.sort (ev E t)
   kept : ∀ t r vs, own t = some r → r.op.Known → Typed In sort r.args vs → In r.sort (sem width f r.op r.sort vs)
   bools : ∀ v, In 0 v ↔ ∃ b, v = .bool b
-  bits : ∀ s v, Wide width s → In s v → ∃ n, v = .num n
+  bits : ∀ s v, Wide width s → In s v → ∃ n, v = .num n ∧ Held (width s) n
   some_ : ∀ s, ∃ v, In s v
 
 /-- Where a new row comes from: `copy i` is of instance i. -/

@@ -4,7 +4,7 @@
 module Pia.Check.World : World
 
 import Pia.Check.CoreFile.Reader { logic }
-import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of }
+import Pia.Check.Terms.Terms { wide, get, flag, means, start, takes, arg_of }
 import Pia.Check.Literals.Literals { run, whole, number }
 import Pia.Check.Numbers.Numbers { spelt }
 
@@ -19,6 +19,9 @@ interface World = sig
   (** n is in the range of a signed number of 68 bits, the narrowest that piac
       counts with. *)
   let spec fits : (n : int) -> bool
+  (** n is a number that a sort of class k has: a part of what 132 bits hold, as
+      no pair of Pia.Check.Numbers is greater. *)
+  let spec roomy : (k : u8) -> (n : int) -> bool
   let spec product : (a : int) -> (b : int) -> int
   let lemma product_is : (a : int) -> (b : int) -> unit
     ensures product a b = a * b
@@ -57,7 +60,7 @@ interface World = sig
   let is_regular : (k : u8) -> bool
     ensures result = regular k
   (** Such an operator gives the same of the same, as a value of the same
-      sort; a bool is true or false; and an integer is its number. *)
+      sort; a sum and a product do so of the same turned round; a bool is true or false; and an integer is its number. *)
   let spec steady : (class : [u8]) -> (l : logic) -> (tb : u32) -> (p : u32) -> (q : u32) -> bool
   let spec rows_mean : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> bool
   let spec rows_agree : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> bool
@@ -166,10 +169,15 @@ let spec tells (k : u8) (a : int) (b : int) (t : int) : bool @opaque
   (k = 40 && b > 0 ==>
     (a >= 0 ==> 0 <= t && t <= a && product b t <= a && a < product b t + b) &&
     (a <= 0 ==> a <= t && t <= 0 && a <= product b t && product b t < a + b)) &&
-  (k = 44 && b > 0 ==> (a >= 0 ==> 0 <= t && t <= a && t < b) && (a <= 0 ==> a <= t && t <= 0 && 0 - b < t)) &&
-  (k = 65 && b > 0 ==> 0 <= t && t < b && (a >= 0 ==> t <= a))
+  (k = 44 && b > 0 ==> (a >= 0 ==> 0 <= t && t <= a && t < b) && (a <= 0 ==> a <= t && t <= 0 && 0 - b < t) && (a >= 0 && a < b ==> t = a)) &&
+  (k = 65 && b > 0 ==> 0 <= t && t < b &&
+    (a >= 0 ==> t <= a) && (a >= 0 && a < b ==> t = a) && (a >= b && a < b + b ==> t = a - b) && (a < 0 && a + b >= 0 ==> t = a + b))
 
 let spec fits (n : int) : bool = -128 * 0x1000_0000_0000_0000 <= n && n < 128 * 0x1000_0000_0000_0000
+
+let spec roomy (k : u8) (n : int) : bool
+= let b : int = 0x100_0000_0000 in
+  if k = 66 then 0 - b * 0x1000_0000_0000_0000 <= n && n < b * 0x1000_0000_0000_0000 else fits n
 
 let spec spells (l : logic) (s : u32) : bool @opaque
 = let p = number l s in
@@ -185,10 +193,11 @@ let spec exact (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool @opaque
   let a = arg_of l r 0 in
   let b = arg_of l r 1 in
   (k = 29 && spells l (get l.top r) ==> size t = literal l (get l.top r)) &&
-  (means class l.sort r = 49 ==>
-    (k = 42 && takes l r 2 && fits (size a + size b) ==> size t = size a + size b) &&
-    (k = 43 && takes l r 1 && fits (0 - size a) ==> size t = 0 - size a) &&
-    (k = 58 && takes l r 2 && fits (product (size a) (size b)) ==> size t = product (size a) (size b)) &&
+  (means class l.sort r = 49 ==> fits (size t)) &&
+  (wide (means class l.sort r) ==>
+    (k = 42 && takes l r 2 && roomy (means class l.sort r) (size a + size b) ==> size t = size a + size b) &&
+    (k = 43 && takes l r 1 && roomy (means class l.sort r) (0 - size a) ==> size t = 0 - size a) &&
+    (k = 58 && takes l r 2 && roomy (means class l.sort r) (product (size a) (size b)) ==> size t = product (size a) (size b)) &&
     (takes l r 2 && fits (size a) && fits (size b) ==> tells k (size a) (size b) (size t)))
 
 let rec spec twins (l : logic) (tb : u32) (p : u32) (q : u32) (n : u32) : bool @opaque
@@ -207,8 +216,10 @@ let spec steady (class : [u8]) (l : logic) (tb : u32) (p : u32) (q : u32) : bool
 = let k = means class l.top (tb + p) in
   (regular k && get l.top (tb + p) = get l.top (tb + q) && get l.sort (tb + p) = get l.sort (tb + q) ==>
      (forall (n : u32). takes l (tb + p) n && takes l (tb + q) n && twins l tb p q n ==> is p q)) &&
+  ((k = 42 || k = 58) && get l.top (tb + p) = get l.top (tb + q) && get l.sort (tb + p) = get l.sort (tb + q) &&
+     takes l (tb + p) 2 && takes l (tb + q) 2 && is (arg_of l (tb + p) 0) (arg_of l (tb + q) 1) && is (arg_of l (tb + p) 1) (arg_of l (tb + q) 0) ==> is p q) &&
   (means class l.sort (tb + p) = 57 && means class l.sort (tb + q) = 57 && holds p = holds q ==> is p q) &&
-  (means class l.sort (tb + p) = 49 && get l.sort (tb + p) = get l.sort (tb + q) && size p = size q ==> is p q)
+  (wide (means class l.sort (tb + p)) && get l.sort (tb + p) = get l.sort (tb + q) && size p = size q ==> is p q)
 
 let spec rows_mean (class : [u8]) (l : logic) (tb : u32) (nt : usize) : bool @opaque
 = forall (t in 0 .. nt). t <= 0xffff_ffff ==> fair class l tb t && exact class l tb t

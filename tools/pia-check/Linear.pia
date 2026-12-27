@@ -13,6 +13,11 @@ import Pia.Check.Bounds.Bounds as B
 import Pia.Check.Rows.Rows as R
 
 interface Linear = sig
+  (** Whether x and y are one number by what is known. *)
+  let same : (spec h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (rep : [u32]) -> (say : [u8]) ->
+      (lo : [pair]) -> (hi : [pair]) -> (need : [u8]) -> (x : u32) -> (y : u32) -> bool
+    requires (h ==> apt rep say) && (h ==> world class l tb nt) && (h ==> B.kept lo hi) && len need <= 0xffff_ffff
+    ensures h && result ==> size x = size y
   (** Whether the comparisons that are known of the terms marked in `need`
       cannot all be. With `hard` it also looks which is less of each two that
       are known to differ, which takes longer. *)
@@ -160,8 +165,7 @@ let away (x : i64) : u64
 let combine (spec h : bool) (a : [u32]) (d : [i64]) (r : usize) (p : usize) (q : usize) (j : int{0..63}) (c : inout mutable [i64]) : bool
   requires len a = 64 && len c = 66 && 66 * r <= len d && p < r && q < r && (h ==> R.held d a r)
   ensures len c = 66 && (h && result ==> R.level c a <= 0)
-= R.wipe c a;
-  let u = away d.[66 * p + j] in
+= let u = away d.[66 * p + j] in
   let v = away d.[66 * q + j] in
   let g = common u v in
   if g = 0 then false
@@ -169,7 +173,30 @@ let combine (spec h : bool) (a : [u32]) (d : [i64]) (r : usize) (p : usize) (q :
     let m = v / g in
     let m' = u / g in
     if m > 0xf_ffff || m' > 0xf_ffff then false
-    else R.add_scaled h c d r a p m && R.add_scaled h c d r a q m')
+    else R.mix h c d r a p q m m')
+
+(* The greatest number that divides each count of c, or 0. *)
+let shared (c : [i64]) : u64
+  requires len c = 66
+= let g : mutable u64 = 0 in
+  for j in 0 .. 64 do (if c.[j] <> 0 && g <> 1 then g <- common (away c.[j]) g else ()) done;
+  g
+
+(* Makes c as tight as whole numbers let it be. *)
+let tighten (spec h : bool) (c : inout mutable [i64]) (a : [u32]) : unit
+  requires len c = 66 && len a = 64 && (h ==> R.level c a <= 0)
+  ensures len c = 66 && (h ==> R.level c a <= 0)
+= let g = shared c in
+  if g < 2 || g > 0xf_ffff then ()
+  else (
+    let e : mutable [i64; 66] = zeros in
+    R.round_up h c e a g)
+
+(* The same, and whether c cannot be then. *)
+let tight (spec h : bool) (c : inout mutable [i64]) (a : [u32]) : bool
+  requires len c = 66 && len a = 64 && (h ==> R.level c a <= 0)
+  ensures len c = 66 && (h ==> R.level c a <= 0) && (h ==> result = false)
+= tighten h c a; R.absurd c a
 
 let empty (c : [i64]) : bool
   requires len c = 66
@@ -178,7 +205,8 @@ let empty (c : [i64]) : bool
   none
 
 (* The column to leave out next, of those not `gone`: the one that makes the
-   fewest rows. 64 when there is none. *)
+   fewest rows, and rather one that each row counts once, as whole numbers lose
+   nothing by that. 64 when there is none. *)
 let cheapest (d : [i64]) (r : usize) (live : [u8]) (gone : [u8]) (n : usize) : int{0..64}
   requires r <= 0xffff && 66 * r <= len d && r <= len live && len gone = 64
 = let best : mutable int{0..64} = 64 in
@@ -189,13 +217,15 @@ let cheapest (d : [i64]) (r : usize) (live : [u8]) (gone : [u8]) (n : usize) : i
     else (
       let up : mutable u64 = 0 in
       let down : mutable u64 = 0 in
+      let one : mutable bool = true in
       for i in 0 .. r
         invariant up <= i && down <= i
       do
+        (if live.[i] = 0 || away d.[66 * i + j] < 2 then () else one <- false);
         if live.[i] = 0 then ()
         else if d.[66 * i + j] > 0 then up <- up + 1 else if d.[66 * i + j] < 0 then down <- down + 1 else ()
       done;
-      let cost : u64 = if up = 0 || down = 0 then 0 else if up > 0xffff || down > 0xffff then max u64 else up * down in
+      let cost : u64 = if up = 0 || down = 0 then 0 else if up > 0xffff || down > 0xffff then max u64 else if one then up * down else 4 * (up * down) + 4 in
       if cost < least then (least <- cost; best <- j) else ())
   done;
   best
@@ -216,7 +246,7 @@ let pair_off (spec h : bool) (a : [u32]) (d : inout mutable [i64]) (r : inout mu
   ensures len d = old (len d) && len live = old (len live) && old r <= r && stocked h a d r live && (h ==> result = false)
 = let c : mutable [i64; 66] = zeros in
   if combine h a d r p q j c = false then false
-  else if R.absurd c a then true
+  else if tight h c a then true
   else if empty c || 66 * r + 66 > len d || r >= len live then false
   else (
     R.put_row h c d a r;
@@ -260,8 +290,7 @@ let is_absurd (spec h : bool) (a : [u32]) (d : [i64]) (r : usize) (p : usize) : 
   requires len a = 64 && 66 * r <= len d && p < r && (h ==> R.held d a r)
   ensures h ==> result = false
 = let c : mutable [i64; 66] = zeros in
-  R.wipe c a;
-  if R.add_scaled h c d r a p 1 then R.absurd c a else false
+  if R.mix h c d r a p p 1 0 then R.absurd c a else false
 
 (* Leaves out one column after another: whether the first r rows cannot all
    be. *)
@@ -359,8 +388,14 @@ let columns (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (sa
   for t in 0 .. len need
     invariant len a = 64
   do
-    if need.[t] = 0 || is_known_sum false class l tb nt rep say lo hi t = false || column a n (root false rep say t) >= 64 then ()
-    else note class l tb nt rep say lo hi a n t 12
+    if need.[t] = 0 || is_known_sum false class l tb nt rep say lo hi t = false then ()
+    else (
+      let u = root false rep say t in
+      if u <> t then (
+        note class l tb nt rep say lo hi a n u 12;
+        note class l tb nt rep say lo hi a n t 12)
+      else if column a n u < 64 then note class l tb nt rep say lo hi a n t 12
+      else ())
   done;
   for t in 0 .. len need
     invariant len a = 64
@@ -463,7 +498,11 @@ let all_rows (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) 
     else (
       let u = root h rep say t in
       let j = column a n u in
-      if j >= 64 then ()
+      if j >= 64 then (
+        if u = t then ()
+        else (
+          r <- add_order h class l tb nt rep say lo hi a n d r t u 0;
+          r <- add_order h class l tb nt rep say lo hi a n d r u t 0))
       else (
         r <- add_same h class l tb nt rep say lo hi a n d r t j false;
         r <- add_same h class l tb nt rep say lo hi a n d r t j true))
@@ -532,3 +571,12 @@ let refute (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (r
       let was : mutable usize = 0 in
       let r' = more_rows h class l tb nt rep say lo hi need a n d e live was in
       r' > was && settle h a n d r' live))
+
+let same (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair]) (need : [u8]) (x : u32) (y : u32) : bool
+= let a : mutable [u32; 64] = zeros in
+  let n : mutable usize = columns class l tb nt rep say lo hi need a in
+  note class l tb nt rep say lo hi a n x 12;
+  note class l tb nt rep say lo hi a n y 12;
+  let d : mutable [i64; 19800] = zeros in
+  let live : mutable [u8; 300] = zeros in
+  not_below h class l tb nt rep say lo hi need a n d live x y && not_below h class l tb nt rep say lo hi need a n d live y x

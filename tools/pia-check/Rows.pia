@@ -55,10 +55,16 @@ interface Rows = sig
   let count : (c : inout mutable [i64]) -> (a : [u32]) -> (j : int{0..63}) -> (k : i64) -> bool
     requires len c = 66 && len a = 64
     ensures len c = 66 && (result ==> level c a = old (level c a) + part k (size a.[j]))
-  (** Adds row r of d to c, m times: whether that fits. *)
-  let add_scaled : (spec h : bool) -> (c : inout mutable [i64]) -> (d : [i64]) -> (n : usize) -> (a : [u32]) -> (r : usize) -> (m : int{0..0xf_ffff}) -> bool
-    requires len c = 66 && len a = 64 && 66 * n <= len d && r < n && (h ==> held d a n) && (h ==> level c a <= 0)
+  (** Makes c of rows p and q of d, m and m' times: whether that fits. *)
+  let mix : (spec h : bool) -> (c : inout mutable [i64]) -> (d : [i64]) -> (n : usize) -> (a : [u32]) -> (p : usize) -> (q : usize) -> (m : int{0..0xf_ffff}) -> (m' : int{0..0xf_ffff}) -> bool
+    requires len c = 66 && len a = 64 && 66 * n <= len d && p < n && q < n && (h ==> held d a n)
     ensures len c = 66 && (h && result ==> level c a <= 0)
+  (** Divides the counts of c, which is no more than 0, by g and rounds what it
+      adds up, as whole numbers let it: whether that could be done. e is room
+      for the new row, which is then c. *)
+  let round_up : (spec h : bool) -> (c : inout mutable [i64]) -> (e : inout mutable [i64]) -> (a : [u32]) -> (g : int{2..0xf_ffff}) -> unit
+    requires len c = 66 && len e = 66 && len a = 64 && (h ==> level c a <= 0)
+    ensures len c = 66 && len e = 66 && (h ==> level c a <= 0)
   (** Makes c, which is no more than 0, row r of d. *)
   let put_row : (spec h : bool) -> (c : [i64]) -> (d : inout mutable [i64]) -> (a : [u32]) -> (r : usize) -> unit
     requires len c = 66 && len a = 64 && 66 * r + 66 <= len d && (h ==> held d a r) && (h ==> level c a <= 0)
@@ -134,21 +140,21 @@ with part, product
 let lemma part_both (c : int{0..0xffff}) (x : int) : unit
 = part_same c x; part_sum c (0 - c) x; part_zero x
 
-let rec wiped (c : inout mutable [i64]) (a : [u32]) (n : int{0..64}) : unit
+let wiped (c : inout mutable [i64]) (a : [u32]) : unit
   requires len c = 66 && len a = 64
-  ensures len c = 66 && tot c 0 a n = 0
-  decreases n
+  ensures len c = 66 && tot c 0 a 64 = 0
 with tot
-= if n = 0 then ()
-  else (
-    wiped c a (n - 1);
-    part_zero (size a.[n - 1]);
-    c.[n - 1] <- 0;
-    assert tot c 0 a (n - 1) = 0)
+= for n in 0 .. 64
+    invariant len c = 66 && tot c 0 a n = 0
+  do
+    part_zero (size a.[n]);
+    c.[n] <- 0;
+    assert tot c 0 a n = 0
+  done
 
 let wipe (c : inout mutable [i64]) (a : [u32]) : unit
 with worth, also, level
-= wiped c a 64; c.[64] <- 0; c.[65] <- 0
+= wiped c a; c.[64] <- 0; c.[65] <- 0
 
 (* Counts the term in column j k times more, when that fits. *)
 let rec bump (c : inout mutable [i64]) (a : [u32]) (n : int{0..64}) (j : usize) (k : i64) : unit
@@ -221,48 +227,19 @@ with by
 
 let small_count = int{-0xff_ffff_ffff..0xff_ffff_ffff}
 
-(* Counts the term of column j m times k more: whether that fits. *)
-let add_one (c : inout mutable [i64]) (a : [u32]) (m : int{0..0xf_ffff}) (k : small_count) (j : int{0..63}) : bool
-  requires len c = 66 && len a = 64
-  ensures len c = 66 && c.[64] = old (c.[64]) && c.[65] = old (c.[65])
-  ensures result ==> tot c 0 a (j + 1) = old (tot c 0 a (j + 1)) + by m (part k (size a.[j]))
-  ensures forall (i in j + 1 .. 66). c.[i] = old (c.[i])
-= let v : i64 = c.[j] in
-  if v < -0x3fff_ffff_ffff_ffff || v > 0x3fff_ffff_ffff_ffff then false
-  else (
-    by_part m k (size a.[j]);
-    bump c a (j + 1) j (m * k);
-    true)
-
-(* The counts of the row at p, m times each, are counted to c's: whether they
-   fit. *)
-let rec add_counts (c : inout mutable [i64]) (d : [i64]) (p : usize) (a : [u32]) (m : int{0..0xf_ffff}) (n : int{0..64}) : bool
+(* Copies the counts of c to the row at p. *)
+let put_counts (c : [i64]) (d : inout mutable [i64]) (p : usize) (a : [u32]) : unit
   requires len c = 66 && len a = 64 && p + 66 <= len d
-  ensures len c = 66 && c.[64] = old (c.[64]) && c.[65] = old (c.[65])
-  ensures result ==> tot c 0 a n = old (tot c 0 a n) + by m (tot d p a n)
-  ensures forall (i in n .. 66). c.[i] = old (c.[i])
-  decreases n
+  ensures len d = old (len d) && tot d p a 64 = tot c 0 a 64
+  ensures forall (i in 0 .. len d). i < p || i >= p + 64 ==> d.[i] = old (d.[i])
 with tot
-= if n = 0 then (by_none m; true)
-  else (
-    let k : i64 = d.[p + n - 1] in
-    if k < -0xff_ffff_ffff || k > 0xff_ffff_ffff then false
-    else (
-      by_sum m (tot d p a (n - 1)) (part k (size a.[n - 1]));
-      add_one c a m k (n - 1) && add_counts c d p a m (n - 1)))
-
-(* Copies the first n counts of c to the row at p. *)
-let rec put_counts (c : [i64]) (d : inout mutable [i64]) (p : usize) (a : [u32]) (n : int{0..64}) : unit
-  requires len c = 66 && len a = 64 && p + 66 <= len d
-  ensures len d = old (len d) && tot d p a n = tot c 0 a n
-  ensures forall (i in 0 .. len d). i < p || i >= p + n ==> d.[i] = old (d.[i])
-  decreases n
-with tot
-= if n = 0 then ()
-  else (
-    put_counts c d p a (n - 1);
-    d.[p + n - 1] <- c.[n - 1];
-    assert tot d p a (n - 1) = tot c 0 a (n - 1))
+= for n in 0 .. 64
+    invariant len d = old (len d) && tot d p a n = tot c 0 a n
+    invariant forall (i in 0 .. len d). i < p || i >= p + 64 ==> d.[i] = old (d.[i])
+  do
+    d.[p + n] <- c.[n];
+    assert tot d p a n = tot c 0 a n
+  done
 
 (* Whether a row counts nothing. *)
 let rec is_none (c : [i64]) (a : [u32]) (n : int{0..64}) : bool
@@ -311,25 +288,15 @@ let lemma same_counts (c : [i64]) (a : [u32]) : unit
 with worth
 = ()
 
-let add_row (c : inout mutable [i64]) (d : [i64]) (p : usize) (a : [u32]) (m : int{0..0xf_ffff}) : bool
-  requires len c = 66 && len a = 64 && p + 66 <= len d
-  ensures len c = 66 && (result ==> worth c 0 a = old (worth c 0 a) + by m (worth d p a))
-with level
-= let v : pair = { h = d.[p + 64]; l = d.[p + 65] } in
-  if is_small v = false then false
-  else (
-    let w = times m v in
-    row_parts d p a m v;
-    same_counts c a;
-    if add_counts c d p a m 64 && is_small w then (
-      same_counts c a;
-      plus c a w)
-    else false)
+let lemma also_low (l : i64) : unit
+  ensures also 0 l = l
+with also
+= ()
 
 let put_row (spec h : bool) (c : [i64]) (d : inout mutable [i64]) (a : [u32]) (r : usize) : unit
 with worth, rows, level, held
 = let p = 66 * r in
-  put_counts c d p a 64;
+  put_counts c d p a;
   d.[p + 64] <- c.[64];
   d.[p + 65] <- c.[65];
   assert tot d p a 64 = tot c 0 a 64
@@ -347,10 +314,163 @@ with worth, small, val, level
   of_pair v;
   let none = { h = 0; l = 0 } in
   of_pair none;
-  is_none c a 64 && is_small v && less none v
+  is_small v && less none v && is_none c a 64
 
-let add_scaled (spec h : bool) (c : inout mutable [i64]) (d : [i64]) (n : usize) (a : [u32]) (r : usize) (m : int{0..0xf_ffff}) : bool
+(* The counts of c are g times those of e: whether they can be. *)
+let rec divide (c : [i64]) (e : inout mutable [i64]) (a : [u32]) (g : int{2..0xf_ffff}) (n : int{0..64}) : bool
+  requires len c = 66 && len e = 66 && len a = 64
+  ensures len e = 66 && (result ==> tot c 0 a n = by g (tot e 0 a n))
+  ensures forall (i in n .. 66). e.[i] = old (e.[i])
+  decreases n
+with tot
+= if n = 0 then (by_none g; true)
+  else (
+    let k : i64 = c.[n - 1] in
+    if k < -0xff_ffff_ffff || k > 0xff_ffff_ffff then false
+    else (
+      let q : small_count = k / g in
+      if q * g <> k then false
+      else if divide c e a g (n - 1) = false then false
+      else (
+        e.[n - 1] <- q;
+        by_part g q (size a.[n - 1]);
+        by_sum g (tot e 0 a (n - 1)) (part q (size a.[n - 1]));
+        true)))
+
+(* v over g, or the number after it. *)
+let above (v : small_count) (g : int{2..0xf_ffff}) : small_count
+= let q : small_count = v / g in
+  if q * g < v && q < 0xff_ffff_ffff then q + 1 else q
+
+let lemma by_one (g : int{2..0xf_ffff}) : unit
+  ensures by g 1 = g
+with by
+= ()
+
+let lemma by_count (g : int{2..0xf_ffff}) (w : small_count) : unit
+  ensures by g w = w * g
+with by
+= ()
+
+(* g times a number is not less than g when the number is 1 or more. *)
+let lemma by_more (h : bool) (g : int{2..0xf_ffff}) (x : int) : unit
+  requires h ==> by g x < g
+  ensures h ==> x <= 0
+= by_one g;
+  by_sum g x (1 - x);
+  by_sign_of (h && x >= 1) g (1 - x)
+
+let lemma rounded (h : bool) (g : int{2..0xf_ffff}) (t : int) (v : small_count) (w : small_count) : unit
+  requires (h ==> by g t + v <= 0) && w * g < v + g
+  ensures h ==> t + w <= 0
+= by_count g w;
+  by_sum g t w;
+  by_more h g (t + w)
+
+let round_up (spec h : bool) (c : inout mutable [i64]) (e : inout mutable [i64]) (a : [u32]) (g : int{2..0xf_ffff}) : unit
+with level
+= let v : i64 = c.[65] in
+  if c.[64] <> 0 || v < -0xff_ffff_ffff || v > 0xff_ffff_ffff then ()
+  else if divide c e a g 64 = false then ()
+  else (
+    let w = above v g in
+    if w * g >= v + g then ()
+    else (
+      same_counts c a;
+      also_low v;
+      also_low w;
+      rounded h g (tot e 0 a 64) v w;
+      put_counts e c 0 a;
+      c.[65] <- w;
+      assert tot c 0 a 64 = tot e 0 a 64;
+      same_counts c a))
+
+let many = int{-0x1000_0000_0000_0000..0x1000_0000_0000_0000}
+
+(* m times k. *)
+let taken (m : int{0..0xf_ffff}) (k : small_count) (spec s : int) : many
+  ensures part result s = by m (part k s)
+= by_part m k s; m * k
+
+(* m times k and m' times k'. *)
+let both (m : int{0..0xf_ffff}) (k : small_count) (m' : int{0..0xf_ffff}) (k' : small_count) (spec s : int) : i64
+  ensures part result s = by m (part k s) + by m' (part k' s)
+= let u = taken m k s in
+  let v = taken m' k' s in
+  part_sum u v s;
+  u + v
+
+(* m times and m' times the sums of the first n + 1 counts. *)
+let lemma both_tot (d : [i64]) (p : usize) (q : usize) (a : [u32]) (m : int{0..0xf_ffff}) (m' : int{0..0xf_ffff}) (n : int{0..63}) : unit
+  requires len a = 64 && p + 66 <= len d && q + 66 <= len d
+  ensures by m (tot d p a (n + 1)) = by m (tot d p a n) + by m (part d.[p + n] (size a.[n]))
+  ensures by m' (tot d q a (n + 1)) = by m' (tot d q a n) + by m' (part d.[q + n] (size a.[n]))
+with tot
+= by_sum m (tot d p a n) (part d.[p + n] (size a.[n]));
+  by_sum m' (tot d q a n) (part d.[q + n] (size a.[n]))
+
+(* Sets count n of c: what the first n + 1 come to. *)
+let set_count (c : inout mutable [i64]) (a : [u32]) (n : int{0..63}) (k : i64) : unit
+  requires len c = 66 && len a = 64
+  ensures len c = 66 && tot c 0 a (n + 1) = old (tot c 0 a n) + part k (size a.[n])
+with tot
+= c.[n] <- k;
+  assert tot c 0 a n = old (tot c 0 a n)
+
+let lemma no_counts (c : [i64]) (p : usize) (a : [u32]) : unit
+  requires p <= len c
+  ensures tot c p a 0 = 0
+with tot
+= ()
+
+(* The counts of c are m times those of the row at p and m' times those of
+   the row at q: whether they fit. *)
+let mix_counts (c : inout mutable [i64]) (d : [i64]) (p : usize) (q : usize) (a : [u32]) (m : int{0..0xf_ffff}) (m' : int{0..0xf_ffff}) : bool
+  requires len c = 66 && len a = 64 && p + 66 <= len d && q + 66 <= len d
+  ensures len c = 66 && (result ==> tot c 0 a 64 = by m (tot d p a 64) + by m' (tot d q a 64))
+= let ok : mutable bool = true in
+  by_none m;
+  by_none m';
+  no_counts c 0 a;
+  no_counts d p a;
+  no_counts d q a;
+  for n in 0 .. 64
+    invariant len c = 66 && (ok ==> tot c 0 a n = by m (tot d p a n) + by m' (tot d q a n))
+  do
+    let k : i64 = d.[p + n] in
+    let k' : i64 = d.[q + n] in
+    if ok = false || k < -0xff_ffff_ffff || k > 0xff_ffff_ffff || k' < -0xff_ffff_ffff || k' > 0xff_ffff_ffff then ok <- false
+    else (
+      both_tot d p q a m m' n;
+      set_count c a n (both m k m' k' (size a.[n])))
+  done;
+  ok
+
+let mix_rows (c : inout mutable [i64]) (d : [i64]) (p : usize) (q : usize) (a : [u32]) (m : int{0..0xf_ffff}) (m' : int{0..0xf_ffff}) : bool
+  requires len c = 66 && len a = 64 && p + 66 <= len d && q + 66 <= len d
+  ensures len c = 66 && (result ==> worth c 0 a = by m (worth d p a) + by m' (worth d q a))
+= let u : pair = { h = d.[p + 64]; l = d.[p + 65] } in
+  let v : pair = { h = d.[q + 64]; l = d.[q + 65] } in
+  if is_small u = false || is_small v = false then false
+  else (
+    let u' = times m u in
+    let v' = times m' v in
+    if is_small u' = false || is_small v' = false || mix_counts c d p q a m m' = false then false
+    else (
+      let w = sum u' v' in
+      row_parts d p a m u;
+      row_parts d q a m' v;
+      of_pair w;
+      c.[64] <- w.h;
+      c.[65] <- w.l;
+      assert tot c 0 a 64 = by m (tot d p a 64) + by m' (tot d q a 64);
+      same_counts c a;
+      true))
+
+let mix (spec h : bool) (c : inout mutable [i64]) (d : [i64]) (n : usize) (a : [u32]) (p : usize) (q : usize) (m : int{0..0xf_ffff}) (m' : int{0..0xf_ffff}) : bool
 with level, held
-= row_at h d a n r;
-  by_sign_of h m (worth d (66 * r) a);
-  add_row c d (66 * r) a m
+= row_at h d a n p;
+  row_at h d a n q;
+  by_sign_of h m (worth d (66 * p) a);
+  by_sign_of h m' (worth d (66 * q) a);
+  mix_rows c d (66 * p) (66 * q) a m m'

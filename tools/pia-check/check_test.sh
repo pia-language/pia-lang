@@ -45,6 +45,7 @@ solved=${27}
 summed=${28}
 quantified=${29}
 worked=${30}
+indexed=${31}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -1051,7 +1052,7 @@ core=$tmp/quantified.core
 "$piac" --verify --no-lint --core-file="$core" "$quantified" >/dev/null ||
   fail "piac, on quantified"
 [ "$(solves "$core")" = 7 ] || fail "--solve proves $(solves "$core") instances, not 7"
-for op in "smt.forall 3" "smt.exists 5" "smt.array.select 1" "smt.array.store 6" "smt.implies 1" "smt.or 2"; do
+for op in "smt.forall 3" "smt.exists 5" "smt.array.select 1" "smt.array.store 6" "smt.implies 3" "smt.or 3"; do
   LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
   [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
     fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
@@ -1063,7 +1064,19 @@ core=$tmp/worked.core
 "$piac" --verify --no-lint --core-file="$core" "$worked" >/dev/null ||
   fail "piac, on worked"
 [ "$(solves "$core")" = 24 ] || fail "--solve proves $(solves "$core") of what operators make, not 24"
-for op in "smt.bv.and 21" "smt.bv.or 22" "smt.bv.xor 22" "smt.bv.shl 22" "smt.bv.ashr 21" "smt.bv.sdiv 23" "smt.bv.mul 18"; do
+for op in "smt.bv.and 21" "smt.bv.or 22" "smt.bv.xor 22" "smt.bv.shl 22" "smt.bv.ashr 21" "smt.bv.mul 18"; do
+  LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
+  [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
+    fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
+done
+
+# Two indexes that are one number, remainders, products turned round and
+# products that take more than 68 bits, with each of their goals.
+core=$tmp/indexed.core
+"$piac" --verify --no-lint --core-file="$core" "$indexed" >/dev/null ||
+  fail "piac, on indexed"
+[ "$(solves "$core")" = 14 ] || fail "--solve proves $(solves "$core") by whole numbers, not 14"
+for op in "smt.bv.sdiv 12" "smt.bv.mul 6" "smt.array.select 13" "smt.bv.add 10"; do
   LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
   [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
     fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"

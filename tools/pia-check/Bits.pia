@@ -4,7 +4,7 @@
 module Pia.Check.Bits : Bits
 
 import Pia.Check.Numbers.Numbers { pair, val, small, is_small, less, sum, minus, next, times }
-import Pia.Check.World.World { product, product_is, power, power_next, power_order, roofed, roofed_at, tells, fits }
+import Pia.Check.World.World { product, product_is, power, power_next, power_order, roofed, roofed_at, tells, fits, roomy }
 
 interface Bits = sig
   (** a is at least p and at most q, where those are `small`. *)
@@ -17,13 +17,19 @@ interface Bits = sig
   let corners : (spec h : bool) -> (spec a : int) -> (spec b : int) -> (al : pair) -> (ah : pair) -> (bl : pair) -> (bh : pair) -> ends
     requires h ==> within al ah a && within bl bh b
     ensures h ==> within result.lo result.hi (product a b)
+  (** The pair is a number of 68 bits. *)
+  let is_fit : (a : pair) -> bool
+    ensures result ==> small a && fits (val a)
+  (** The pair is a number that a sort of class k has. *)
+  let is_room : (k : u8) -> (a : pair) -> bool
+    ensures result ==> small a && roomy k (val a)
   let is_natural : (p : pair) -> bool
     ensures result ==> small p && val p >= 0
   (** How t compares with a and b, which are at least al and bl: 1 and 2 when
       it is no greater than one of them, 3 and 4 when it is no less, 5 when it
       is less than b, and 0 for nothing. There are two of these at most. *)
-  let ties : (spec h : bool) -> (k : u8) -> (spec a : int) -> (spec b : int) -> (spec t : int) -> (al : pair) -> (bl : pair) -> (second : bool) -> u8
-    requires (h ==> tells k a b t) && (h ==> (small al ==> val al <= a) && (small bl ==> val bl <= b))
+  let ties : (spec h : bool) -> (k : u8) -> (spec a : int) -> (spec b : int) -> (spec t : int) -> (al : pair) -> (ah : pair) -> (bl : pair) -> (second : bool) -> u8
+    requires (h ==> tells k a b t) && (h ==> (small al ==> val al <= a) && (small bl ==> val bl <= b) && (small ah ==> a <= val ah))
     ensures h ==> (result = 1 ==> t <= a) && (result = 2 ==> t <= b) && (result = 3 ==> a <= t) && (result = 4 ==> b <= t) && (result = 5 ==> t < b)
   (** What an operator of class k makes a number between, of a and b. *)
   let made : (spec h : bool) -> (k : u8) -> (spec a : int) -> (spec b : int) -> (spec t : int) -> (al : pair) -> (ah : pair) -> (bl : pair) -> (bh : pair) -> ends
@@ -230,6 +236,14 @@ let is_natural (p : pair) : bool
 with small, val
 = is_small p && (p.h > 0 || p.h = 0 && p.l >= 0)
 
+let is_fit (a : pair) : bool
+with val, small
+= is_small a && a.h >= -128 && a.h <= 128 && (a.h > -128 || a.l >= 0) && (a.h < 128 || a.l < 0)
+
+let is_room (k : u8) (a : pair) : bool
+with val, small
+= if k = 66 then is_small a else is_fit a
+
 let is_negative (p : pair) : bool
   ensures result = (small p && val p < 0)
 = is_small p && is_natural p = false
@@ -348,11 +362,6 @@ with tells
     powers h b bl bh c e;
     divided h a (power b) t al ah c e)
 
-let is_fit (a : pair) : bool
-  ensures result ==> small a && fits (val a)
-with val, small
-= is_small a && a.h >= -127 && a.h <= 126
-
 let raised_by (spec h : bool) (spec a : int) (spec b : int) (spec t : int) (al : pair) (ah : pair) (bl : pair) (bh : pair) : ends
   requires (h ==> tells 64 a b t) && (h ==> within al ah a && within bl bh b)
   ensures h ==> within result.lo result.hi t
@@ -365,22 +374,54 @@ with tells
     let r = corners h a (power b) al ah c e in
     if is_fit r.lo && is_fit r.hi then r else nothing ())
 
+(* t is a, or a and b together or without b, where a is between al and ah and
+   b between bl and bh, and a is under every b, or from b to twice it, or below
+   0 by no more. *)
+let near (al : pair) (ah : pair) (bl : pair) (bh : pair) : u8
+  ensures result = 1 ==> small al && small ah && small bl && 0 <= val al && val ah < val bl
+  ensures result = 2 ==> small al && small ah && small bl && small bh && val bh <= val al && val ah < val bl + val bl
+  ensures result = 3 ==> small al && small ah && small bl && small bh && val ah < 0 && val al + val bl >= 0
+= if is_small al = false || is_small ah = false || is_small bl = false then 0
+  else if is_natural al && less ah bl then 1
+  else if is_small bh = false then 0
+  else (
+    let twice = sum bl bl in
+    let up = sum al bl in
+    if is_small twice && less al bh = false && less ah twice then 2
+    else if is_negative ah && is_natural up then 3
+    else 0)
+
 let remains (spec h : bool) (spec a : int) (spec b : int) (spec t : int) (al : pair) (ah : pair) (bl : pair) (bh : pair) : ends
   requires (h ==> tells 44 a b t) && (h ==> within al ah a && within bl bh b)
   ensures h ==> within result.lo result.hi t
 with tells
 = if is_natural (before bl) = false then nothing ()
+  else if near al ah bl bh = 1 then { lo = al; hi = ah }
   else (
     let m = before bh in
     let hi = if is_natural ah then under_both h t ah m else if is_negative ah then whole 0 else m in
     { lo = (if is_natural al then whole 0 else over_both h t al (if is_small m then minus m else none ())); hi = hi })
+
+(* p and q together, when both are numbers. *)
+let both (p : pair) (q : pair) : pair
+  ensures small result ==> small p && small q && val result = val p + val q
+= if is_small p && is_small q then sum p q else none ()
+
+let turn (p : pair) : pair
+  ensures small result ==> small p && val result = 0 - val p
+= if is_small p then minus p else none ()
 
 let rests (spec h : bool) (spec a : int) (spec b : int) (spec t : int) (al : pair) (ah : pair) (bl : pair) (bh : pair) : ends
   requires (h ==> tells 65 a b t) && (h ==> within al ah a && within bl bh b)
   ensures h ==> within result.lo result.hi t
 with tells
 = if is_natural (before bl) = false then nothing ()
-  else { lo = whole 0; hi = (if is_natural al then under_both h t ah (before bh) else before bh) }
+  else (
+    let n = near al ah bl bh in
+    if n = 1 then { lo = al; hi = ah }
+    else if n = 2 then { lo = both al (turn bh); hi = both ah (turn bl) }
+    else if n = 3 then { lo = both al bl; hi = both ah bh }
+    else { lo = whole 0; hi = (if is_natural al then under_both h t ah (before bh) else before bh) })
 
 let made (spec h : bool) (k : u8) (spec a : int) (spec b : int) (spec t : int) (al : pair) (ah : pair) (bl : pair) (bh : pair) : ends
 = if k = 46 then anded h a b t al ah bl bh
@@ -393,7 +434,7 @@ let made (spec h : bool) (k : u8) (spec a : int) (spec b : int) (spec t : int) (
   else if k = 65 then rests h a b t al ah bl bh
   else nothing ()
 
-let ties (spec h : bool) (k : u8) (spec a : int) (spec b : int) (spec t : int) (al : pair) (bl : pair) (second : bool) : u8
+let ties (spec h : bool) (k : u8) (spec a : int) (spec b : int) (spec t : int) (al : pair) (ah : pair) (bl : pair) (second : bool) : u8
 with tells
 = let p = is_natural al in
   let q = is_natural bl in
@@ -402,5 +443,5 @@ with tells
   else if k = 48 then (if p && q && second = false then 1 else 0)
   else if is_natural (before bl) = false then 0
   else if k = 40 then (if p && second = false then 1 else 0)
-  else if k = 44 || k = 65 then (if p then (if second then 5 else 1) else 0)
+  else if k = 44 || k = 65 then (if p then (if second = false then 1 else if is_small ah && is_small bl && less ah bl then 3 else 5) else 0)
   else 0

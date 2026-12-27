@@ -4,11 +4,11 @@
 module Pia.Check.Bounds : Bounds
 
 import Pia.Check.CoreFile.Reader { logic }
-import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
+import Pia.Check.Terms.Terms { wide, is_wide, get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
 import Pia.Check.Literals.Literals { place, run, whole, number, is_whole, the_run }
 import Pia.Check.Numbers.Numbers { pair, val, small, is_small, less, sum, minus, next, times, spelt, read }
-import Pia.Check.World.World { holds, is, size, fits, product, product_is, spells, literal, exact, fair, steady, twins, rows_mean, rows_agree, world, fair_at, steady_at, tells, power }
-import Pia.Check.Bits.Bits { within, power_of, ends, corners, made, ties, is_natural }
+import Pia.Check.World.World { holds, is, size, fits, roomy, product, product_is, spells, literal, exact, fair, steady, twins, rows_mean, rows_agree, world, fair_at, steady_at, tells, power }
+import Pia.Check.Bits.Bits { within, power_of, ends, corners, made, ties, is_natural, is_fit, is_room }
 import Pia.Check.State.State { apt, told, root, truth }
 
 interface Bounds = sig
@@ -17,7 +17,8 @@ interface Bounds = sig
   (** The term t is at least lo.[t] and at most hi.[t], where those are
       `small`; any other says nothing. *)
   let spec kept : (lo : [pair]) -> (hi : [pair]) -> bool
-  let blank : (spec h : bool) -> (lo : inout mutable [pair]) -> (hi : inout mutable [pair]) -> unit
+  let blank : (spec h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (lo : inout mutable [pair]) -> (hi : inout mutable [pair]) -> unit
+    requires h ==> world class l tb nt
     ensures len lo = old (len lo) && len hi = old (len hi) && (h ==> kept lo hi)
   (** Works out what t's operator says of the numbers of t and its arguments,
       and sets `more` where that is news: whether it cannot be. *)
@@ -114,15 +115,41 @@ let none () : pair
 with small
 = { h = max i64; l = 0 }
 
-let clear (all : inout mutable [pair]) : unit
-  ensures len all = old (len all) && (forall (t in 0 .. len all). small all.[t] = false)
-= for i in 0 .. len all
-    invariant len all = old (len all) && (forall (t in 0 .. i). small all.[t] = false)
-  do all.[i] <- none () done
+(* The least and the greatest number of 68 bits. *)
+let bottom () : pair
+  ensures val result = -128 * 0x1000_0000_0000_0000
+with val
+= { h = -128; l = 0 }
 
-let blank (spec h : bool) (lo : inout mutable [pair]) (hi : inout mutable [pair]) : unit
+let top () : pair
+  ensures val result = 128 * 0x1000_0000_0000_0000 - 1
+with val
+= { h = 128; l = -1 }
+
+(* Whether t is a number of 68 bits. *)
+let is_narrow (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (t : u32) : bool
+  requires h ==> world class l tb nt
+  ensures h && result ==> fits (size t)
+with exact
+= let base : usize = tb in
+  let x : usize = t in
+  if x >= nt || meaning class l.sort (base + x) <> 49 then false
+  else (fair_at h class l tb nt t; true)
+
+let clear (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (all : inout mutable [pair]) (over : bool) : unit
+  requires h ==> world class l tb nt
+  ensures len all = old (len all)
+  ensures h ==> (forall (t in 0 .. len all). t <= 0xffff_ffff ==> (if over then under all.[t] t else above all.[t] t))
+= for i in 0 .. len all
+    invariant len all = old (len all)
+    invariant h ==> (forall (t in 0 .. i). t <= 0xffff_ffff ==> (if over then under all.[t] t else above all.[t] t))
+  do
+    all.[i] <- (if i <= 0xffff_ffff && is_narrow h class l tb nt i then (if over then top () else bottom ()) else none ())
+  done
+
+let blank (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (lo : inout mutable [pair]) (hi : inout mutable [pair]) : unit
 with kept
-= clear lo; clear hi
+= clear h class l tb nt lo false; clear h class l tb nt hi true
 
 let lemma kept_at (h : bool) (lo : [pair]) (hi : [pair]) (t : u32) : unit
   requires h ==> kept lo hi
@@ -202,11 +229,6 @@ let take_off (a : pair) (b : pair) : pair
   ensures small result ==> small a && small b && val result = val a - val b
 = if is_small a && is_small b then (let m = minus b in if is_small m then sum a m else none ()) else none ()
 
-let is_fit (a : pair) : bool
-  ensures result ==> small a && fits (val a)
-with val, small
-= is_small a && a.h >= -127 && a.h <= 126
-
 (* a is at most b, or less than it by `gap`: whether that cannot be. *)
 let order (spec h : bool) (rep : [u32]) (say : [u8]) (lo : inout mutable [pair]) (hi : inout mutable [pair]) (a : u32) (b : u32) (gap : int{0..1}) (more : inout mutable bool) : bool
   requires (h ==> apt rep say) && (h ==> kept lo hi) && (h ==> size a + gap <= size b)
@@ -250,12 +272,13 @@ with exact
 = let base : usize = tb in
   let x : usize = t in
   let r = base + x in
-  if x >= nt || meaning class l.top r <> 42 || meaning class l.sort r <> 49 || is_takes l r 2 = false then false
+  if x >= nt || meaning class l.top r <> 42 || is_wide (meaning class l.sort r) = false || is_takes l r 2 = false then false
   else (
     fair_at h class l tb nt t;
     let a = nth_arg l r 0 in
     let b = nth_arg l r 1 in
-    is_fit (add_up (low h rep say lo hi a) (low h rep say lo hi b)) && is_fit (add_up (high h rep say lo hi a) (high h rep say lo hi b)))
+    let k = meaning class l.sort r in
+    is_room k (add_up (low h rep say lo hi a) (low h rep say lo hi b)) && is_room k (add_up (high h rep say lo hi a) (high h rep say lo hi b)))
 
 let is_minus (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair]) (t : u32) : bool
   requires (h ==> apt rep say) && (h ==> world class l tb nt) && (h ==> kept lo hi)
@@ -264,11 +287,12 @@ with exact
 = let base : usize = tb in
   let x : usize = t in
   let r = base + x in
-  if x >= nt || meaning class l.top r <> 43 || meaning class l.sort r <> 49 || is_takes l r 1 = false then false
+  if x >= nt || meaning class l.top r <> 43 || is_wide (meaning class l.sort r) = false || is_takes l r 1 = false then false
   else (
     fair_at h class l tb nt t;
     let a = nth_arg l r 0 in
-    is_fit (turn (low h rep say lo hi a)) && is_fit (turn (high h rep say lo hi a)))
+    let k = meaning class l.sort r in
+    is_room k (turn (low h rep say lo hi a)) && is_room k (turn (high h rep say lo hi a)))
 
 let factor = int{-0xffff..0xffff}
 
@@ -283,15 +307,15 @@ let lemma more_by (c : factor) (x : int) (y : int) : unit
 = ()
 
 (* c times what is between p and q is in range when c times both are. *)
-let lemma fits_by (h : bool) (c : factor) (x : int) (p : int) (q : int) : unit
-  requires h ==> p <= x && x <= q && fits (c * p) && fits (c * q)
-  ensures h ==> fits (c * x)
+let lemma fits_by (h : bool) (k : u8) (c : factor) (x : int) (p : int) (q : int) : unit
+  requires h ==> p <= x && x <= q && roomy k (c * p) && roomy k (c * q)
+  ensures h ==> roomy k (c * x)
 = if h then (more_by c p x; more_by c x q) else ()
 
 (* The size of t, a product of a and b, where argument j is n and the other
    one is c. *)
-let lemma by_turn (h : bool) (t : int) (c : factor) (a : int) (b : int) (n : int) (j : u32) : unit
-  requires h ==> (if j = 0 then a = n && b = c else a = c && b = n) && fits (c * n) && (fits (product a b) ==> t = product a b)
+let lemma by_turn (h : bool) (k : u8) (t : int) (c : factor) (a : int) (b : int) (n : int) (j : u32) : unit
+  requires h ==> (if j = 0 then a = n && b = c else a = c && b = n) && roomy k (c * n) && (roomy k (product a b) ==> t = product a b)
   ensures h ==> t = product c n
 with product
 = ()
@@ -303,8 +327,8 @@ with val, small
 = if is_small p && is_small q && p.h = 0 && q.h = 0 && p.l = q.l && p.l >= -0xffff && p.l <= 0xffff then p.l else 0
 
 let lemma product_at (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (t : u32) : unit
-  requires (h ==> world class l tb nt) && t < nt && means class l.top (tb + t) = 58 && means class l.sort (tb + t) = 49 && takes l (tb + t) 2
-  ensures h && fits (product (size (arg_of l (tb + t) 0)) (size (arg_of l (tb + t) 1))) ==>
+  requires (h ==> world class l tb nt) && t < nt && means class l.top (tb + t) = 58 && wide (means class l.sort (tb + t)) && takes l (tb + t) 2
+  ensures h && roomy (means class l.sort (tb + t)) (product (size (arg_of l (tb + t) 0)) (size (arg_of l (tb + t) 1))) ==>
           size t = product (size (arg_of l (tb + t) 0)) (size (arg_of l (tb + t) 1))
 with exact
 = fair_at h class l tb nt t
@@ -315,7 +339,7 @@ let counted (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (
 = let base : usize = tb in
   let x : usize = t in
   let r = base + x in
-  if x >= nt || meaning class l.top r <> 58 || meaning class l.sort r <> 49 || is_takes l r 2 = false then 0
+  if x >= nt || meaning class l.top r <> 58 || is_wide (meaning class l.sort r) = false || is_takes l r 2 = false then 0
   else (
     product_at h class l tb nt t;
     let a = nth_arg l r j in
@@ -323,10 +347,11 @@ let counted (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (
     let c = single (low h rep say lo hi b) (high h rep say lo hi b) in
     let p = low h rep say lo hi a in
     let q = high h rep say lo hi a in
-    if c = 0 || is_fit (by c p) = false || is_fit (by c q) = false then 0
+    let k = meaning class l.sort r in
+    if c = 0 || is_room k (by c p) = false || is_room k (by c q) = false then 0
     else (
-      fits_by h c (size a) (val p) (val q);
-      by_turn h (size t) c (size (arg_of l r 0)) (size (arg_of l r 1)) (size a) j;
+      fits_by h k c (size a) (val p) (val q);
+      by_turn h k (size t) c (size (arg_of l r 0)) (size (arg_of l r 1)) (size a) j;
       c))
 
 (* Whether t is a number that its operator makes of two that are in range, by
@@ -338,7 +363,7 @@ with exact
 = let base : usize = tb in
   let x : usize = t in
   let r = base + x in
-  if x >= nt || meaning class l.sort r <> 49 || is_takes l r 2 = false then false
+  if x >= nt || is_wide (meaning class l.sort r) = false || is_takes l r 2 = false then false
   else (
     fair_at h class l tb nt t;
     let a = nth_arg l r 0 in
@@ -370,7 +395,7 @@ let doubled (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (
     let q = high h rep say lo hi a in
     if n <= 0 || c = 0 || is_fit (by c p) = false || is_fit (by c q) = false then 0
     else (
-      fits_by h c (size a) (val p) (val q);
+      fits_by h 49 c (size a) (val p) (val q);
       shifts h (size a) (size b) (size t) c u v;
       c))
 
@@ -409,13 +434,14 @@ with exact
 = let base : usize = tb in
   let x : usize = t in
   let r = base + x in
-  if x >= nt || meaning class l.top r <> 58 || meaning class l.sort r <> 49 || is_takes l r 2 = false then { lo = none (); hi = none () }
+  if x >= nt || meaning class l.top r <> 58 || is_wide (meaning class l.sort r) = false || is_takes l r 2 = false then { lo = none (); hi = none () }
   else (
     fair_at h class l tb nt t;
     let a = nth_arg l r 0 in
     let b = nth_arg l r 1 in
     let e = corners h (size a) (size b) (low h rep say lo hi a) (high h rep say lo hi a) (low h rep say lo hi b) (high h rep say lo hi b) in
-    if is_fit e.lo && is_fit e.hi then e else { lo = none (); hi = none () })
+    let k = meaning class l.sort r in
+    if is_room k e.lo && is_room k e.hi then e else { lo = none (); hi = none () })
 
 let is_bits (k : u8) : bool = k = 40 || k = 44 || k = 46 || k = 47 || k = 48 || k >= 63 && k <= 65
 
@@ -438,7 +464,7 @@ let tied (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep
   else (
     let a = nth_arg l r 0 in
     let b = nth_arg l r 1 in
-    ties h k (size a) (size b) (size t) (low h rep say lo hi a) (low h rep say lo hi b) second)
+    ties h k (size a) (size b) (size t) (low h rep say lo hi a) (high h rep say lo hi a) (low h rep say lo hi b) second)
 
 let lemma parts (h : bool) (k : u8) (a : int) (b : int) (t : int) (c : factor) (p : pair) (q : pair) : unit
   requires h ==> tells k a b t && val p > 0 && val p <= b && b <= val q && val p = val q && c > 0
@@ -536,7 +562,7 @@ with fair, steady
     if i >= nt || j >= nt then false
     else (
       steady_at h class l tb nt a b;
-      meaning class l.sort (base + i) = 49 && row l.sort (base + i) = row l.sort (base + j)))
+      is_wide (meaning class l.sort (base + i)) && row l.sort (base + i) = row l.sort (base + j)))
 
 (* a is not b, which is one number: a is then not that end. *)
 let apart (spec h : bool) (rep : [u32]) (say : [u8]) (lo : inout mutable [pair]) (hi : inout mutable [pair]) (a : u32) (b : u32) (more : inout mutable bool) : bool
@@ -636,7 +662,7 @@ with steady
 = let base : usize = tb in
   let i : usize = a in
   let j : usize = b in
-  if i >= nt || j >= nt || meaning class l.sort (base + i) <> 49 || row l.sort (base + i) <> row l.sort (base + j) then false
+  if i >= nt || j >= nt || is_wide (meaning class l.sort (base + i)) = false || row l.sort (base + i) <> row l.sort (base + j) then false
   else (
     steady_at h class l tb nt a b;
     let p = low h rep say lo hi a in
