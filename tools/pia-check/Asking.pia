@@ -31,8 +31,9 @@ interface Asking = sig
     requires more.[j].lo = rules.[j].lo && more.[j].hi = rules.[j].hi && more.[j].fact = rules.[j].fact && goals.[j] = goal.[j] && ats.[j] = at.[j]
     requires forall (i in 0 .. q). now.[i] = via.[i] && wants.[i] = needs.[i]
     ensures result && is_shown x n more goals ats now wants j
-  (** Asks every question whose fact is not known. *)
-  let ask_all : (k : type where Finder k) -> (x : k) -> (s : [bool]) -> (acc : borrowed inout mutable [i64]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> filled
+  (** Asks every question whose fact is not known. Each may leave on the shelf
+      what is of use to the next ones. *)
+  let ask_all : (k : type where Finder k) -> (x : k) -> (s : [bool]) -> (acc : borrowed inout mutable [i64]) -> (shelf : borrowed inout mutable [i64]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> filled
     requires apt x (len acc) (len s) && asks x < 0xFFFF'FFFF
     requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= len rules && q0 <= len via
     ensures len acc = old (len acc)
@@ -84,7 +85,7 @@ interface Asking = sig
     requires shown x n via needs rules.[j].lo rules.[j].hi at.[j] g
     requires backed needs rules.[j].lo rules.[j].hi s
     ensures answer x n s rules goal at via needs j rules.[j].hi
-  let ask_one : (k : type where Finder k) -> (x : k) -> (s : [bool]) -> (acc : borrowed inout mutable [i64]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (spec j0 : u32) -> (j : u32) -> (lo : u32) -> (g : u32) -> (bool, u32)
+  let ask_one : (k : type where Finder k) -> (x : k) -> (s : [bool]) -> (acc : borrowed inout mutable [i64]) -> (shelf : borrowed inout mutable [i64]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (spec j0 : u32) -> (j : u32) -> (lo : u32) -> (g : u32) -> (bool, u32)
     requires apt x (len acc) (len s) && g < asks x && fact x g < len s && s.[fact x g] = false
     requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && lo <= len via && j0 <= j && j < len rules
     requires answers x (len acc) s rules goal at via needs j0 j lo
@@ -128,8 +129,10 @@ let meta Finder (k : type) : concept = sig
     requires lo <= hi && hi <= len via && len needs = len via && len via < 0xFFFF'FFFF && g < asks x && len now = len via && len wants = len via
     requires shown x n via needs lo hi at g && forall (i in 0 .. hi). now.[i] = via.[i] && wants.[i] = needs.[i]
     ensures result && shown x n now wants lo hi at g
-  (* Finds such notes for g, of what is known in s, and writes them from lo on. *)
-  let try : (x : k) -> (s : [bool]) -> (acc : borrowed inout mutable [i64]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (lo : u32) -> (g : u32) -> finding
+  (* Finds such notes for g, of what is known in s, and writes them from lo on.
+     shelf is room to keep what one question says of those after it: ask_all
+     asks in the order of their numbers, of one s. *)
+  let try : (x : k) -> (s : [bool]) -> (acc : borrowed inout mutable [i64]) -> (shelf : borrowed inout mutable [i64]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (lo : u32) -> (g : u32) -> finding
     requires apt x (len acc) (len s) && len needs = len via && len via < 0xFFFF'FFFF && lo <= len via && g < asks x
     ensures len acc = old (len acc) && len via = old (len via) && len needs = old (len needs) && lo <= result.hi && result.hi <= len via
     ensures forall (i in 0 .. lo). via.[i] = old (via.[i]) && needs.[i] = old (needs.[i])
@@ -189,9 +192,9 @@ let lemma answered (k : type where Finder k) (x : k) (n : usize) (s : [bool]) (r
 = ()
 
 (* Writes the rule for the question g, if there is what shows it. *)
-let ask_one (k : type where Finder k) (x : k) (s : [bool]) (acc : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (spec j0 : u32) (j : u32) (lo : u32) (g : u32) : (bool, u32)
+let ask_one (k : type where Finder k) (x : k) (s : [bool]) (acc : borrowed inout mutable [i64]) (shelf : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (spec j0 : u32) (j : u32) (lo : u32) (g : u32) : (bool, u32)
   with backed
-= let f = try x s acc via needs lo g in
+= let f = try x s acc shelf via needs lo g in
   let hi = f.hi in
   if f.ok = false then (
     answers_kept x (len acc) s rules rules goal goal at at (old via) via (old needs) needs j0 j lo lo;
@@ -212,7 +215,7 @@ let lemma answers_each (k : type where Finder k) (x : k) (n : usize) (s : [bool]
 = ()
 
 (** Asks every question whose fact is not known. *)
-let ask_all (k : type where Finder k) (x : k) (s : [bool]) (acc : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
+let ask_all (k : type where Finder k) (x : k) (s : [bool]) (acc : borrowed inout mutable [i64]) (shelf : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
 = let j : mutable u32 = j0 in
   let q : mutable u32 = q0 in
   let full : mutable bool = false in
@@ -231,7 +234,7 @@ let ask_all (k : type where Finder k) (x : k) (s : [bool]) (acc : borrowed inout
     assert (facts_fit x (len acc) (len s) g);
     if s.[f] = false then (
       if j < len rules then (
-        let got, hi = ask_one x s acc rules goal at via needs j0 j q g in
+        let got, hi = ask_one x s acc shelf rules goal at via needs j0 j q g in
         q <- hi;
         if got then j <- j + 1 else ()
       ) else full <- true

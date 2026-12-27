@@ -36,7 +36,7 @@ interface Front = sig
       (who : [u32]) -> (nodes : [node]) -> (set : [pair]) -> (say : [saying]) -> (links : [link]) -> (orders : [O.claim]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (choices : [choice]) -> (x : laid) -> (tries : u32) ->
       (reasons : borrowed inout mutable [reason]) -> (cases : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (needs : borrowed inout mutable [u32]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) ->
       (known : borrowed inout mutable [bool]) -> (num : borrowed inout mutable [pair]) -> (s : borrowed inout mutable [bool]) -> (place : borrowed inout mutable [u32]) -> (log : borrowed inout mutable [u32]) ->
-      (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (acc : borrowed inout mutable [i64]) -> bool
+      (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (acc : borrowed inout mutable [i64]) -> (kept : borrowed inout mutable [bool]) -> bool
     requires h ==> world class l tb nt && supposed given
     requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF
     requires len known = len who && len num = len who && len notes = len who && len acc = len who && len pos = 2 * len who && len by = 2 * len who
@@ -79,7 +79,7 @@ let lemma never (h : bool) (claims : [claim]) (rows : [row]) (parts : [part]) (s
 
 let lemma at_first (s : [bool]) (place : [u32]) (log : [u32]) (rules : [rule]) (needs : [u32]) (w : [bool]) : unit
   requires fit (len s) rules needs && len place = len s && len log = len s && len w = len s && len s < 0xFFFF_FFFF
-  requires (forall (i in 0 .. len s). s.[i] = false) && (forall (i in 0 .. len s). place.[i] = 0)
+  requires (forall (i in 0 .. len s). s.[i] ==> w.[i]) && (forall (i in 0 .. len s). place.[i] = 0)
   requires closed w rules needs (len rules)
   ensures sound s place log rules needs 0 w
 = traced_none s place log rules needs
@@ -89,6 +89,73 @@ let lemma written_all (h : bool) (claims : [claim]) (rows : [row]) (parts : [par
   ensures written h claims rows parts say v w
   with written
 = ()
+
+(* What is known, in s, is so. *)
+let spec held (h : bool) (claims : [claim]) (rows : [row]) (parts : [part]) (say : [saying]) (v : [int]) (s : [bool]) : bool @opaque
+= h ==> (forall (i in 0 .. len say). i < len s && s.[i] ==> meant claims rows parts say.[i] v)
+
+let lemma held_none (h : bool) (claims : [claim]) (rows : [row]) (parts : [part]) (say : [saying]) (v : [int]) (s : [bool]) : unit
+  requires forall (i in 0 .. len s). s.[i] = false
+  ensures held h claims rows parts say v s
+  with held
+= ()
+
+(* It is so in a case of the world too. *)
+let lemma held_case (h : bool) (more : bool) (claims : [claim]) (rows : [row]) (parts : [part]) (say : [saying]) (v : [int]) (s : [bool]) : unit
+  requires held h claims rows parts say v s
+  ensures held (h && more) claims rows parts say v s
+  with held
+= ()
+
+let lemma held_same (h : bool) (claims : [claim]) (rows : [row]) (parts : [part]) (say : [saying]) (v : [int]) (was : [bool]) (s : [bool]) : unit
+  requires held h claims rows parts say v was && len s = len was && forall (i in 0 .. len s). s.[i] = was.[i]
+  ensures held h claims rows parts say v s
+  with held
+= ()
+
+let lemma held_in (h : bool) (claims : [claim]) (rows : [row]) (parts : [part]) (say : [saying]) (v : [int]) (s : [bool]) (w : [bool]) : unit
+  requires held h claims rows parts say v s && len s = len say && written h claims rows parts say v w && len w = len say
+  ensures forall (i in 0 .. len s). s.[i] ==> w.[i]
+  with held, written
+= ()
+
+let lemma held_out (h : bool) (claims : [claim]) (rows : [row]) (parts : [part]) (say : [saying]) (v : [int]) (s : [bool]) (w : [bool]) : unit
+  requires len s = len say && written h claims rows parts say v w && len w = len say
+  requires forall (i in 0 .. len s). s.[i] ==> w.[i]
+  ensures held h claims rows parts say v s
+  with held, written
+= ()
+
+let clear_all (s : borrowed inout mutable [bool]) : unit
+  ensures len s = old (len s) && forall (i in 0 .. len s). s.[i] = false
+= for i in 0 .. len s
+    invariant len s = old (len s) && forall (k in 0 .. i). s.[k] = false
+  do s.[i] <- false done
+
+(* Puts what is known away behind the first `from`, where there is room. *)
+let put_away (s : [bool]) (kept : borrowed inout mutable [bool]) (from : usize) : bool
+  ensures len kept = old (len kept) && (forall (i in 0 .. len kept). i < from ==> kept.[i] = old (kept.[i]))
+  ensures result ==> from <= len kept && len s <= len kept - from && (forall (i in 0 .. len s). kept.[from + i] = s.[i])
+= if from > len kept || len s > len kept - from then false else (
+    for i in 0 .. len s
+      invariant len kept = old (len kept) && (forall (k in 0 .. len kept). k < from ==> kept.[k] = old (kept.[k]))
+      invariant forall (k in 0 .. i). kept.[from + k] = s.[k]
+    do kept.[from + i] <- s.[i] done;
+    true)
+
+(* Takes back what was known before the first case, or nothing. *)
+let take_back (spec h : bool) (there : bool) (claims : [claim]) (rows : [row]) (parts : [part]) (say : [saying]) (spec v : [int]) (spec was : [bool]) (kept : [bool]) (from : usize) (s : borrowed inout mutable [bool]) : unit
+  requires held h claims rows parts say v was && len was = len s
+  requires there ==> from <= len kept && len s <= len kept - from && (forall (i in 0 .. len s). kept.[from + i] = was.[i])
+  ensures len s = old (len s) && held h claims rows parts say v s
+= if there then (
+    for i in 0 .. len s
+      invariant len s = old (len s) && forall (k in 0 .. i). s.[k] = was.[k]
+    do s.[i] <- kept.[from + i] done;
+    held_same h claims rows parts say v was s
+  ) else (
+    clear_all s;
+    held_none h claims rows parts say v s)
 
 (* The same with the values v of a world, where h is so, and the facts that the
    cases are. *)
@@ -106,7 +173,9 @@ let solve (spec h : bool) (cases : [u32]) (class : [u8]) (l : logic) (tb : u32) 
   requires written h claims rows parts say v w && len w = len say && (forall (i in 0 .. len parts). parts.[i].term < len who)
   requires forall (k in 0 .. len who). nodes.[k].a < len who && nodes.[k].b < len who && (who.[k] < nt || who.[k] = 0xFFFF_FFFF ==> idle nodes.[k].op)
   requires (match say.[0] with | Never -> true | _ -> false)
+  requires held h claims rows parts say v s
   ensures result ==> h = false
+  ensures len s = old (len s) && held h claims rows parts say v s
 = let n : u32 = len who in
   learn_numbers h class l tb nt who nodes set known num v;
   let null = known_as h known num x.zero 0 v in
@@ -120,8 +189,9 @@ let solve (spec h : bool) (cases : [u32]) (class : [u8]) (l : logic) (tb : u32) 
     nodes_fair h nt who nodes v;
     all_true h claims rows parts say v w;
     for i in 0 .. len s
-      invariant forall (k in 0 .. i). s.[k] = false && place.[k] = 0
-    do s.[i] <- false; place.[i] <- 0 done;
+      invariant forall (k in 0 .. i). place.[k] = 0
+    do place.[i] <- 0 done;
+    held_in h claims rows parts say v s w;
     at_first s place log rules.[0 .. x.rules] needs.[0 .. x.needs] w;
     let e : equality = { links = links } in
     let r : O.order = { claims = orders } in
@@ -131,6 +201,7 @@ let solve (spec h : bool) (cases : [u32]) (class : [u8]) (l : logic) (tb : u32) 
     let b2 : both O.order (both operators sums) = { first = r; second = b1 } in
     let b3 : both equality (both O.order (both operators sums)) = { first = e; second = b2 } in
     let done' = decide b3 h s place log pos by notes acc rules goal at via needs x.rules x.needs v w in
+    held_out h claims rows parts say v s w;
     if s.[0] then (never h claims rows parts say v w; true) else false
   ) else false
 
@@ -180,7 +251,9 @@ let tried (spec h : bool) (cases : [u32]) (class : [u8]) (l : logic) (tb : u32) 
   requires (forall (i in 0 .. len parts). parts.[i].term < len who)
   requires forall (k in 0 .. len who). nodes.[k].a < len who && nodes.[k].b < len who && (who.[k] < nt || who.[k] = 0xFFFF_FFFF ==> idle nodes.[k].op)
   requires (match say.[0] with | Never -> true | _ -> false)
+  requires held h claims rows parts say v s
   ensures result ==> h = false
+  ensures len s = old (len s) && held h claims rows parts say v s
 = let m = len say in
   let spec w : mutable [bool; 262144] = zeros in
   for f in 0 .. m
@@ -193,7 +266,7 @@ let rec split (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize)
     (who : [u32]) (nodes : [node]) (set : [pair]) (say : [saying]) (links : [link]) (orders : [O.claim]) (claims : [claim]) (rows : [row]) (parts : [part]) (choices : [choice]) (x : laid)
     (reasons : borrowed inout mutable [reason]) (cases : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (needs : borrowed inout mutable [u32]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note])
     (known : borrowed inout mutable [bool]) (num : borrowed inout mutable [pair]) (s : borrowed inout mutable [bool]) (place : borrowed inout mutable [u32]) (log : borrowed inout mutable [u32])
-    (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (acc : borrowed inout mutable [i64]) (m : u32) (deep : u32) (tries : inout mutable u32) (spec v : [int]) : bool
+    (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (acc : borrowed inout mutable [i64]) (kept : borrowed inout mutable [bool]) (from : int{0..0x1000_0000}) (m : u32) (deep : u32) (tries : inout mutable u32) (spec v : [int]) : bool
   requires (h ==> world class l tb nt && supposed given && valued class l tb nt who v && freed nt who nodes v && given_so who nodes set v)
   requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF
   requires len known = len who && len num = len who && len notes = len who && len acc = len who && len pos = 2 * len who && len by = 2 * len who
@@ -202,6 +275,8 @@ let rec split (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize)
   requires (forall (i in 0 .. len parts). parts.[i].term < len who)
   requires forall (k in 0 .. len who). nodes.[k].a < len who && nodes.[k].b < len who && (who.[k] < nt || who.[k] = 0xFFFF_FFFF ==> idle nodes.[k].op)
   requires (match say.[0] with | Never -> true | _ -> false)
+  requires held h claims rows parts say v s
+  ensures len kept = old (len kept) && (forall (i in 0 .. len kept). i < from ==> kept.[i] = old (kept.[i]))
   requires m <= len cases && (h ==> cased say claims rows parts cases.[0 .. m] v)
   ensures result ==> h = false
   ensures len reasons = old (len reasons) && len cases = old (len cases) && len rules = old (len rules) && len needs = old (len needs) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len known = old (len known) && len num = old (len num) && len s = old (len s) && len place = old (len place) && len log = old (len log) && len pos = old (len pos) && len by = old (len by) && len notes = old (len notes) && len acc = old (len acc)
@@ -225,20 +300,30 @@ let rec split (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize)
         invariant forall (k in 0 .. i). was.[k] = cases.[k]
       do was.[i] <- cases.[i] done;
       same_cases h say claims rows parts cases.[0 .. m] was.[0 .. m] v;
+      let spec was_s : mutable [bool; 262144] = zeros in
+      for i in 0 .. len s
+        invariant forall (k in 0 .. i). was_s.[k] = s.[k]
+      do was_s.[i] <- s.[i] done;
+      held_same h claims rows parts say v s was_s.[0 .. len s];
+      let there = from < 0x0800_0000 && put_away s kept from in
+      let next = if there then from + len s else from in
       cases.[m] <- c.yes;
+      held_case h (meant claims rows parts say.[c.yes] v) claims rows parts say v s;
       cased_more (h && meant claims rows parts say.[c.yes] v) say claims rows parts was.[0 .. m] cases.[0 .. e] m v;
-      if split (h && meant claims rows parts say.[c.yes] v) class l tb nt given who nodes set say links orders claims rows parts choices x reasons cases rules needs goal at via known num s place log pos by notes acc e (deep - 1) tries v = false then false
+      if split (h && meant claims rows parts say.[c.yes] v) class l tb nt given who nodes set say links orders claims rows parts choices x reasons cases rules needs goal at via known num s place log pos by notes acc kept next e (deep - 1) tries v = false then false
       else (
         cases.[m] <- c.no;
+        take_back h there claims rows parts say v was_s.[0 .. len s] kept from s;
+        held_case h (meant claims rows parts say.[c.no] v) claims rows parts say v s;
         cased_more (h && meant claims rows parts say.[c.no] v) say claims rows parts was.[0 .. m] cases.[0 .. e] m v;
-        split (h && meant claims rows parts say.[c.no] v) class l tb nt given who nodes set say links orders claims rows parts choices x reasons cases rules needs goal at via known num s place log pos by notes acc e (deep - 1) tries v)))
+        split (h && meant claims rows parts say.[c.no] v) class l tb nt given who nodes set say links orders claims rows parts choices x reasons cases rules needs goal at via known num s place log pos by notes acc kept next e (deep - 1) tries v)))
   )
 
 let refute (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (given : [guess])
     (who : [u32]) (nodes : [node]) (set : [pair]) (say : [saying]) (links : [link]) (orders : [O.claim]) (claims : [claim]) (rows : [row]) (parts : [part]) (choices : [choice]) (x : laid) (tries : u32)
     (reasons : borrowed inout mutable [reason]) (cases : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (needs : borrowed inout mutable [u32]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note])
     (known : borrowed inout mutable [bool]) (num : borrowed inout mutable [pair]) (s : borrowed inout mutable [bool]) (place : borrowed inout mutable [u32]) (log : borrowed inout mutable [u32])
-    (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (acc : borrowed inout mutable [i64]) : bool
+    (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (acc : borrowed inout mutable [i64]) (kept : borrowed inout mutable [bool]) : bool
 = let n = len who in let m = len say in
   if n > 65536 || m > 262144 || m = 0 || nt > 0xFFFF_FFFF || x.rules > len rules || x.needs > len needs || len claims >= 0xFFFF_FFFF then false else (
   let shape = nodes_ready nt who nodes in
@@ -257,5 +342,7 @@ let refute (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (g
   righted_all h class l tb nt who nodes set v.[0 .. n];
   cased_none say claims rows parts cases.[0 .. 0] v.[0 .. n];
   let left : mutable u32 = tries in
-  split h class l tb nt given who nodes set say links orders claims rows parts choices x reasons cases rules needs goal at via known num s place log pos by notes acc 0 12 left v.[0 .. n]
+  clear_all s;
+  held_none h claims rows parts say v.[0 .. n] s;
+  split h class l tb nt given who nodes set say links orders claims rows parts choices x reasons cases rules needs goal at via known num s place log pos by notes acc kept 0 0 60 left v.[0 .. n]
   ))

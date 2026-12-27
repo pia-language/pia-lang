@@ -90,14 +90,14 @@ for op in "smt.forall 3" "smt.exists 5" "smt.array.select 1" "smt.array.store 6"
     fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
 done
 
-# Eight functions of masks, shifts, quotients and products of two unknowns, with
+# Ten functions of masks, shifts, quotients and products of two unknowns, with
 # each of their goals.
 core=$tmp/worked.core
 "$piac" --verify --no-lint --core-file="$core" "$worked" >/dev/null ||
   fail "piac, on worked"
-[ "$(solves "$core")" = 24 ] || fail "--solve proves $(solves "$core") of what operators make, not 24"
-graphed "$core" 24 "smt.bv.and 21" "smt.bv.or 22" "smt.bv.xor 22" "smt.bv.shl 22" "smt.bv.ashr 21" "smt.bv.mul 18"
-for op in "smt.bv.and 21" "smt.bv.or 22" "smt.bv.xor 22" "smt.bv.shl 22" "smt.bv.ashr 21" "smt.bv.mul 18"; do
+[ "$(solves "$core")" = 27 ] || fail "--solve proves $(solves "$core") of what operators make, not 27"
+graphed "$core" 27 "smt.bv.and 24" "smt.bv.or 25" "smt.bv.xor 25" "smt.bv.shl 25" "smt.bv.ashr 24" "smt.bv.mul 18"
+for op in "smt.bv.and 24" "smt.bv.or 25" "smt.bv.xor 25" "smt.bv.shl 25" "smt.bv.ashr 24" "smt.bv.mul 18"; do
   LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
   [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
     fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"

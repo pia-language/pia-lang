@@ -39,7 +39,7 @@ interface Defined = sig
   (* What Pia.Check.Ties takes from here. *)
   let spec modest : (n : int) -> bool
   let is_modest : (n : pair) -> bool
-    ensures result ==> small n && val n <= 0x7F * 0x1000_0000_0000_0000
+    ensures result ==> small n && val n < 0x80 * 0x1000_0000_0000_0000
   let few : (n : int{-1..0}) -> pair
     ensures small result && val result = n
   let nothing : () -> reading
@@ -119,12 +119,13 @@ let times_of = type { ok : bool; a : few_times; b : few_times }
 
 let spec made_of (x : times_of) (p : int) (q : int) : int @opaque = prod x.a p + prod x.b q
 
-(* 2^65 either way, which every sort has room for. *)
-let spec modest (n : int) : bool = -0x7F * 0x1000_0000_0000_0000 <= n && n <= 0x7F * 0x1000_0000_0000_0000
+(* Less than 2^67 either way, which every sort has room for. *)
+let spec modest (n : int) : bool = -0x80 * 0x1000_0000_0000_0000 < n && n < 0x80 * 0x1000_0000_0000_0000
 
 let is_modest (n : pair) : bool
   with small, val
-= is_small n && (n.h < 0x7F || n.h = 0x7F && n.l <= 0)
+= let top : pair = { h = 0x80; l = 0 } in
+  is_small n && is_small top && less n top
 
 (* The number of a kernel's number, where that is known and a few. *)
 let factor (spec h : bool) (known : [bool]) (num : [pair]) (k : u32) (spec v : [int]) : (ok : bool, c : few_times)
@@ -252,7 +253,7 @@ let row_of (spec h : bool) (known : [bool]) (num : [pair]) (claims : [claim]) (r
     read_row h known num rows parts g y v
   | _ -> nothing ()
 
-(* What rule j needs says that x makes no more than 2^65 of a and b, and no
+(* What rule j needs says that x makes less than 2^67 of a and b, and no
    less than that below 0. *)
 let has_room (spec h : bool) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (rules : [rule]) (needs : [u32]) (j : u32) (x : times_of) (t : u32) (a : u32) (b : u32) (spec v : [int]) : bool
   requires (h ==> numbered known num v) && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v

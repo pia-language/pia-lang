@@ -38,3 +38,13 @@ let whole (k : u16) (r : u16) : u32
   requires r < 8
   ensures result = k
 = let a : u32 = k in (a * 8 + r) / 8
+
+let same_area (w : i16) (h : i16) (v : i16) : i32
+  requires w <= v && v <= w
+  ensures result = v * h
+= w * h
+
+let taken (n : i16) (x : i16) : i32
+  requires n = -3 && x >= 2
+  ensures result <= -6
+= n * x

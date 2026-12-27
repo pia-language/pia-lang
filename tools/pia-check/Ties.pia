@@ -59,6 +59,12 @@ interface Ties = sig
     requires (h ==> world class l tb nt && valued class l tb nt who v && freed nt who nodes v && numbered known num v) && len who = len v && len nodes = len v && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
     requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && rules.[j].fact < len say
     ensures result && h && all_meant say claims rows parts needs rules.[j].lo rules.[j].hi v ==> meant claims rows parts say.[rules.[j].fact] v
+  (** The same, as number t stands for a term of 68 bits, and this is no
+      closer to 0 than those go. *)
+  let bounded : (spec h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (nodes : [node]) -> (known : [bool]) -> (num : [pair]) -> (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (rules : [rule]) -> (needs : [u32]) -> (j : u32) -> (t : u32) -> (spec v : [int]) -> bool
+    requires (h ==> world class l tb nt && valued class l tb nt who v && freed nt who nodes v && numbered known num v) && len who = len v && len nodes = len v && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
+    requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && rules.[j].fact < len say
+    ensures result && h && all_meant say claims rows parts needs rules.[j].lo rules.[j].hi v ==> meant claims rows parts say.[rules.[j].fact] v
 end
 
 let spec freed (nt : usize) (who : [u32]) (nodes : [node]) (v : [int]) : bool @opaque
@@ -90,16 +96,16 @@ let alone (k : u32) (c : int{-1..1}) (spec v : [int]) : line
   one_line c x v;
   x
 
-(* What the rule needs says that number k, or 0 less it, is at most 0x7F times 2^60. *)
+(* What the rule needs says that number k, or 0 less it, is less than 2^67. *)
 let is_under (spec h : bool) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (k : u32) (c : int{-1..1}) (spec v : [int]) : bool
   requires (h ==> numbered known num v && all_meant say claims rows parts needs lo hi v) && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
   requires lo <= hi && hi <= len needs
   requires k < len v && c <> 0
-  ensures result && h ==> (if c = 1 then v.[k] else 0 - v.[k]) <= 0x7F * 0x1000_0000_0000_0000
+  ensures result && h ==> (if c = 1 then v.[k] else 0 - v.[k]) < 0x80 * 0x1000_0000_0000_0000
 = let x = alone k c v in
   let found : mutable bool = false in
   for i in lo .. hi
-    invariant found && h ==> (if c = 1 then v.[k] else 0 - v.[k]) <= 0x7F * 0x1000_0000_0000_0000
+    invariant found && h ==> (if c = 1 then v.[k] else 0 - v.[k]) < 0x80 * 0x1000_0000_0000_0000
   do
     if needs.[i] < len say then (
       need_at h say claims rows parts needs lo hi i v;
@@ -121,7 +127,7 @@ let lemma few_near (n : pair) : unit
   with small, val
 = ()
 
-(* Number k is no further from 0 than 0x7F times 2^60. *)
+(* Number k is less than 2^67 from 0. *)
 let is_near (spec h : bool) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (k : u32) (spec v : [int]) : bool
   requires (h ==> numbered known num v && all_meant say claims rows parts needs lo hi v) && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
   requires lo <= hi && hi <= len needs
@@ -239,6 +245,18 @@ let small_num (spec h : bool) (known : [bool]) (num : [pair]) (k : u32) (spec v 
     let n = num.[k] in
     num_is h known num k v;
     if known.[k] && n.h = 0 && 0 <= n.l && n.l <= 0x1000_0000 then (true, n.l) else (false, 0)
+  )
+
+(* The same, from -2^28 on. *)
+let signed_num (spec h : bool) (known : [bool]) (num : [pair]) (k : u32) (spec v : [int]) : (ok : bool, n : int{-0x1000_0000..0x1000_0000})
+  requires (h ==> numbered known num v) && len known = len v && len num = len v
+  ensures ok ==> k < len v
+  ensures ok && h ==> v.[k] = n
+  with val
+= if k >= len known then (false, 0) else (
+    let n = num.[k] in
+    num_is h known num k v;
+    if known.[k] && n.h = 0 && -0x1000_0000 <= n.l && n.l <= 0x1000_0000 then (true, n.l) else (false, 0)
   )
 
 let lemma part_div (h : bool) (class : [u8]) (l : logic) (tb : u32) (u : u32) (a : int) (b : int) : unit
@@ -442,7 +460,7 @@ let lemma left_line (x : line) (c : int) (n : int) (v : [int]) : unit
   with sums_to, prod, product
 = ()
 
-let left (a : u32) (u : u32) (t : u32) (n : int{1..0x1000_0000}) (with_t : bool) (turn : bool) (spec v : [int]) : line
+let left (a : u32) (u : u32) (t : u32) (n : int{-0x1000_0000..0x1000_0000}) (with_t : bool) (turn : bool) (spec v : [int]) : line
   requires a < len v && u < len v && t < len v
   ensures sums_to result v = (if turn then 0 - (v.[a] - product n v.[u] - (if with_t then v.[t] else 0)) else v.[a] - product n v.[u] - (if with_t then v.[t] else 0))
 = let c : int{-1..1} = if turn then -1 else 1 in
@@ -551,7 +569,7 @@ let floored (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (
   )
 
 (* The fact f says that u is n times a, one way or the other. *)
-let is_scaled (spec h : bool) (known : [bool]) (num : [pair]) (claims : [claim]) (rows : [row]) (parts : [part]) (f : saying) (a : u32) (u : u32) (n : int{1..0x1000_0000}) (spec v : [int]) : bool
+let is_scaled (spec h : bool) (known : [bool]) (num : [pair]) (claims : [claim]) (rows : [row]) (parts : [part]) (f : saying) (a : u32) (u : u32) (n : int{-0x1000_0000..0x1000_0000}) (spec v : [int]) : bool
   requires (h ==> numbered known num v) && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
   requires a < len v && u < len v && (h ==> v.[u] = product n v.[a])
   ensures result && h ==> meant claims rows parts f v
@@ -694,13 +712,14 @@ let scaled (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (w
       freed_at h nt who nodes v u;
       worth_is n.op v.[n.a] v.[n.b] (size (who.[u] - nt));
       let ok, k = small_num h known num n.b v in
-      let ok', k' = small_num h known num n.a v in
       if folded h n.op n.a n.b known num claims rows parts say.[r.fact] u v then true else (
       match n.op with
       | Times ->
         other_way v.[n.a] v.[n.b];
-        if ok && k > 0 then is_scaled h known num claims rows parts say.[r.fact] n.a u k v
-        else if ok' && k' > 0 then is_scaled h known num claims rows parts say.[r.fact] n.b u k' v
+        let by_b, p = signed_num h known num n.b v in
+        let by_a, q = signed_num h known num n.a v in
+        if by_b then is_scaled h known num claims rows parts say.[r.fact] n.a u p v
+        else if by_a then is_scaled h known num claims rows parts say.[r.fact] n.b u q v
         else false
       | Shl ->
         let good, p = two_to k in
@@ -709,5 +728,25 @@ let scaled (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (w
           is_scaled h known num claims rows parts say.[r.fact] n.a u p v
         ) else false
       | _ -> false)
+    )
+  )
+
+let lemma top_is (n : pair) : unit
+  requires n.h = 0x80 && n.l = 0
+  ensures val n = 0x80 * 0x1000_0000_0000_0000
+  with val
+= ()
+
+let bounded (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (rules : [rule]) (needs : [u32]) (j : u32) (t : u32) (spec v : [int]) : bool
+= let r = rules.[j] in
+  if t >= len who then false else (
+    let u = who.[t] in
+    if u >= nt || nt > 0xFFFF_FFFF || meaning class l.sort (tb + u) <> 49 then false else (
+      let top : pair = { h = 0x80; l = 0 } in
+      top_is top;
+      let on = is_fitted (h && all_meant say claims rows parts needs r.lo r.hi v) class l tb nt who known num say claims rows parts needs r.lo r.hi t u v in
+      let x = row_of h known num claims rows parts say.[r.fact] (alone t 1 v) v in
+      let y = row_of h known num claims rows parts say.[r.fact] (alone t (-1) v) v in
+      on && is_small top && (x.ok && less x.much top = false || y.ok && less y.much top = false)
     )
   )
