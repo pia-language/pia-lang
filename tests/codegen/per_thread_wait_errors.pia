@@ -2,6 +2,7 @@
    run code that could leave it, or let it go on in another thread: a call that
    may run code nobody here can name, `@reenters`, does (ADR 0132, section 7).
 // RUN: not piac --emit=obj -o %t.o %s 2>&1 | FileCheck %s
+// RUN: not piac --emit=obj -g -o %t.o %s 2>&1 | FileCheck %s
 *)
 module Waits : Waiting
 

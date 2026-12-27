@@ -3629,6 +3629,26 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Inputs/heap_threads_run.pia: boxes that go between threads.
+pia_binary(
+    name = "heap_threads_run",
+    src = "Inputs/heap_threads_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:box",
+        "//lib/Pia/Sys:thread",
+    ],
+)
+
+sh_test(
+    name = "heap_threads_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :heap_threads_run)"],
+    data = [":heap_threads_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Inputs/task_heap.pia: a task that holds heap memory while it waits, and
 # another module's task that does (#78).
 pia_library(

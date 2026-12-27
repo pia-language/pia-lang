@@ -51,6 +51,11 @@ void settlePerThread(mlir::ModuleOp module) {
         continue;
       mlir::BlockArgument arg = f.getArgument(i);
       llvm::SmallVector<mlir::OpOperand *> own;
+      // A debugger finds a state by its own name, and `-g` must not make a
+      // function that only passes one on look its thread's up.
+      for (mlir::Operation *user : llvm::make_early_inc_range(arg.getUsers()))
+        if (mlir::isa<DebugLocalOp>(user))
+          user->erase();
       for (mlir::OpOperand &use : arg.getUses())
         if (!passes(use))
           own.push_back(&use);
@@ -68,7 +73,9 @@ void settlePerThread(mlir::ModuleOp module) {
         !s->getParentOfType<FuncOp>()->hasAttr("pia.may_reenter") ||
         llvm::all_of(s->getUses(), passes))
       return;
-    mlir::emitError(s.getLoc())
+    // Under -g the location holds the function's debug records as well.
+    auto line = s.getLoc()->findInstanceOf<mlir::FileLineColLoc>();
+    mlir::emitError(line ? mlir::Location(line) : s.getLoc())
         << "a function that uses a state of its thread's own, @per_thread, "
            "cannot wait or be left: it may go on in another thread";
     module->setAttr(kRefused, mlir::UnitAttr::get(module.getContext()));

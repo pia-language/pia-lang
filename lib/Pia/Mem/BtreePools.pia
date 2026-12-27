@@ -291,7 +291,7 @@ interface BtreePoolStore = sig
     ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
     ensures forall (e in 0 .. len g.v). e / 64 = j || g.v.[e] = old (g.v.[e])
     ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.hole g j && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
-    costs calls <= 27
+    costs calls <= 132
     costs iterations <= 64
   (** Gives present segment j of g back to m, its block untagged. *)
   let c_vac : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (j : usize) -> unit
@@ -301,7 +301,7 @@ interface BtreePoolStore = sig
     ensures g.held = old g.held && len g.dir.slot = old (len g.dir.slot) && Pia.Mem.Cells.hole g j
     ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-    costs calls <= 15
+    costs calls <= 22
     costs iterations <= 0
   (** Holds one more segment of g, a hole. *)
   let c_bump : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (m : borrowed a) -> (bk : borrowed tags) -> (T : u8) -> unit
@@ -319,7 +319,7 @@ interface BtreePoolStore = sig
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
     ensures (match result with | Ok () -> g.held < len g.dir.slot | Err _ -> true)
     ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
-    costs calls <= 38
+    costs calls <= 151
     costs iterations <= old (len g.dir.slot)
   (** Holds one more segment of g, a hole, widening the directory when it is full. *)
   let c_grow : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> result unit Pia.Mem.Alloc.oom
@@ -330,7 +330,7 @@ interface BtreePoolStore = sig
     ensures forall (h in 0 .. g.held). (if h < old g.held then len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot) else len g.dir.slot.[h].slot = 0)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
     ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
-    costs calls <= 41
+    costs calls <= 154
     costs iterations <= old (len g.dir.slot)
   (** Makes segment j of g present, holding one more segment first when j is the next; on OutOfMemory segment j stays a hole or unheld. *)
   let c_fill : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (j : usize) -> result unit Pia.Mem.Alloc.oom
@@ -343,7 +343,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
     ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
     ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-    costs calls <= 71
+    costs calls <= 289
     costs iterations <= old (len g.dir.slot) + 64
   (** Gives segment j of g back to m if it is held and present. *)
   let c_clear : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (j : usize) -> unit
@@ -354,7 +354,7 @@ interface BtreePoolStore = sig
     ensures j < g.held ==> len g.dir.slot.[j].slot = 0
     ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-    costs calls <= 20
+    costs calls <= 27
     costs iterations <= 0
   (** The block of present segment j of g. *)
   let r_id : (t : type) -> (r : region) -> (g : borrowed Pia.Mem.Rows.rows t r) -> (j : usize) -> Pia.Mem.Pool.number
@@ -374,7 +374,7 @@ interface BtreePoolStore = sig
     ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
     ensures forall (e in 0 .. len g.v). e / 512 = j || g.v.[e] = old (g.v.[e])
     ensures (match result with | Ok () -> Pia.Mem.Rows.present g j | Err _ -> Pia.Mem.Rows.hole g j && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
-    costs calls <= 27
+    costs calls <= 132
     costs iterations <= 512
   (** Gives present segment j of g back to m, its block untagged. *)
   let r_vac : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (j : usize) -> unit
@@ -384,7 +384,7 @@ interface BtreePoolStore = sig
     ensures g.held = old g.held && len g.dir.slot = old (len g.dir.slot) && Pia.Mem.Rows.hole g j
     ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-    costs calls <= 15
+    costs calls <= 22
     costs iterations <= 0
   (** Holds one more segment of g, a hole. *)
   let r_bump : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (m : borrowed a) -> (bk : borrowed tags) -> (T : u8) -> unit
@@ -402,7 +402,7 @@ interface BtreePoolStore = sig
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
     ensures (match result with | Ok () -> g.held < len g.dir.slot | Err _ -> true)
     ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
-    costs calls <= 38
+    costs calls <= 151
     costs iterations <= old (len g.dir.slot)
   (** Holds one more segment of g, a hole, widening the directory when it is full. *)
   let r_grow : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> result unit Pia.Mem.Alloc.oom
@@ -413,7 +413,7 @@ interface BtreePoolStore = sig
     ensures forall (h in 0 .. g.held). (if h < old g.held then len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot) else len g.dir.slot.[h].slot = 0)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
     ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
-    costs calls <= 41
+    costs calls <= 154
     costs iterations <= old (len g.dir.slot)
   (** Makes segment j of g present, holding one more segment first when j is the next; on OutOfMemory segment j stays a hole or unheld. *)
   let r_fill : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (j : usize) -> result unit Pia.Mem.Alloc.oom
@@ -426,7 +426,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok () -> Pia.Mem.Rows.present g j | Err _ -> Pia.Mem.Rows.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
     ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
     ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-    costs calls <= 71
+    costs calls <= 289
     costs iterations <= old (len g.dir.slot) + 512
   (** Gives segment j of g back to m if it is held and present. *)
   let r_clear : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (j : usize) -> unit
@@ -437,7 +437,7 @@ interface BtreePoolStore = sig
     ensures j < g.held ==> len g.dir.slot.[j].slot = 0
     ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-    costs calls <= 20
+    costs calls <= 27
     costs iterations <= 0
   (** allset one flag longer. *)
   let lemma allset_up : (v : [bool]) -> (b : usize) -> (o : usize) -> unit
@@ -604,7 +604,7 @@ interface BtreePoolStore = sig
     ensures len s.slot <= 2 * old (len s.slot) + 1
     ensures len s.slot >= old (len s.slot) && (forall (i in 0 .. old (len s.slot)). s.slot.[i] = old (s.slot.[i]))
     ensures (match result with | Ok () -> len s.slot > old (len s.slot) | Err _ -> true)
-    costs calls <= 35
+    costs calls <= 148
     costs iterations <= old (len s.slot)
   (** The leaf pool: each leaf's eight keys and values as a row, its count, parent and bounds, which bounds are open, and whether it is live; and the census, a live count per segment (segn), how many segments it counts (held), and a segment below which all are full (low). *)
   let leaves = let (k : type) (v : type) (r : region) => type { keys : Pia.Mem.Rows.rows k r; vals : Pia.Mem.OptRows.orows v r; cnt : Pia.Mem.Cells.cells usize r; lpar : Pia.Mem.Cells.cells u32 r; llo : Pia.Mem.Cells.cells k r; lhi : Pia.Mem.Cells.cells k r; llop : Pia.Mem.Cells.cells bool r; lhop : Pia.Mem.Cells.cells bool r; llive : Pia.Mem.Cells.cells bool r; segn : Pia.Mem.Pool.lease usize r; held : usize; low : usize } @linear
@@ -707,7 +707,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
     ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
     ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-    costs calls <= 72
+    costs calls <= 290
     costs iterations <= old (len g.dir.slot) + 64
   (** Makes segment j of g present (holding one more segment first when j is the next), keeping the books of the allocator's other stores. *)
   let fill_C_CC : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (spec o1 : Pia.Mem.Cells.cells t r) -> (spec o2 : Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (U2 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> result unit Pia.Mem.Alloc.oom
@@ -725,7 +725,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
     ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
     ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-    costs calls <= 72
+    costs calls <= 296
     costs iterations <= old (len g.dir.slot) + 64
   (** Makes segment j of g present (holding one more segment first when j is the next), keeping the books of the allocator's other stores. *)
   let fill_C_CL : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (spec o1 : Pia.Mem.Cells.cells t r) -> (spec o2 : Pia.Mem.Pool.lease t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (U2 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> result unit Pia.Mem.Alloc.oom
@@ -743,7 +743,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
     ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
     ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-    costs calls <= 72
+    costs calls <= 296
     costs iterations <= old (len g.dir.slot) + 64
   (** Makes segment j of g present (holding one more segment first when j is the next), keeping the books of the allocator's other stores. *)
   let fill_C_L : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (spec o1 : Pia.Mem.Pool.lease t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> result unit Pia.Mem.Alloc.oom
@@ -759,7 +759,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
     ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
     ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-    costs calls <= 72
+    costs calls <= 296
     costs iterations <= old (len g.dir.slot) + 64
   (** Makes segment j of g present (holding one more segment first when j is the next), keeping the books of the allocator's other stores. *)
   let fill_C_R : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (spec o1 : Pia.Mem.Rows.rows t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> result unit Pia.Mem.Alloc.oom
@@ -775,7 +775,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
     ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
     ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-    costs calls <= 72
+    costs calls <= 296
     costs iterations <= old (len g.dir.slot) + 64
   (** Makes segment j of g present (holding one more segment first when j is the next), keeping the books of the allocator's other stores. *)
   let fill_C_RC : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (spec o1 : Pia.Mem.Rows.rows t r) -> (spec o2 : Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (U2 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> result unit Pia.Mem.Alloc.oom
@@ -793,7 +793,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
     ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
     ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-    costs calls <= 72
+    costs calls <= 296
     costs iterations <= old (len g.dir.slot) + 64
   (** Makes segment j of g present (holding one more segment first when j is the next), keeping the books of the allocator's other stores. *)
   let fill_R_x : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> result unit Pia.Mem.Alloc.oom
@@ -807,7 +807,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok () -> Pia.Mem.Rows.present g j | Err _ -> Pia.Mem.Rows.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
     ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
     ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-    costs calls <= 72
+    costs calls <= 296
     costs iterations <= old (len g.dir.slot) + 512
   (** Makes segment j of g present (holding one more segment first when j is the next), keeping the books of the allocator's other stores. *)
   let fill_R_C : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (spec o1 : Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> result unit Pia.Mem.Alloc.oom
@@ -823,7 +823,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok () -> Pia.Mem.Rows.present g j | Err _ -> Pia.Mem.Rows.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
     ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
     ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-    costs calls <= 72
+    costs calls <= 296
     costs iterations <= old (len g.dir.slot) + 512
   (** Makes segment j of g present (holding one more segment first when j is the next), keeping the books of the allocator's other stores. *)
   let fill_R_CC : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (spec o1 : Pia.Mem.Cells.cells t r) -> (spec o2 : Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (U2 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> result unit Pia.Mem.Alloc.oom
@@ -841,7 +841,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok () -> Pia.Mem.Rows.present g j | Err _ -> Pia.Mem.Rows.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
     ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
     ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-    costs calls <= 72
+    costs calls <= 296
     costs iterations <= old (len g.dir.slot) + 512
   (** Gives segment j of g back if it is present, keeping the books of the allocator's other stores. *)
   let clear_C_x : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> unit
@@ -853,7 +853,7 @@ interface BtreePoolStore = sig
     ensures Pia.Mem.Cells.present g j = false
     ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-    costs calls <= 25
+    costs calls <= 33
     costs iterations <= 0
   (** Gives segment j of g back if it is present, keeping the books of the allocator's other stores. *)
   let clear_C_CC : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (spec o1 : Pia.Mem.Cells.cells t r) -> (spec o2 : Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (U2 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> unit
@@ -869,7 +869,7 @@ interface BtreePoolStore = sig
     ensures Pia.Mem.Cells.present g j = false
     ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-    costs calls <= 25
+    costs calls <= 39
     costs iterations <= 0
   (** Gives segment j of g back if it is present, keeping the books of the allocator's other stores. *)
   let clear_C_CL : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (spec o1 : Pia.Mem.Cells.cells t r) -> (spec o2 : Pia.Mem.Pool.lease t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (U2 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> unit
@@ -885,7 +885,7 @@ interface BtreePoolStore = sig
     ensures Pia.Mem.Cells.present g j = false
     ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-    costs calls <= 25
+    costs calls <= 33
     costs iterations <= 0
   (** Gives segment j of g back if it is present, keeping the books of the allocator's other stores. *)
   let clear_C_L : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (spec o1 : Pia.Mem.Pool.lease t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> unit
@@ -899,7 +899,7 @@ interface BtreePoolStore = sig
     ensures Pia.Mem.Cells.present g j = false
     ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-    costs calls <= 25
+    costs calls <= 33
     costs iterations <= 0
   (** Gives segment j of g back if it is present, keeping the books of the allocator's other stores. *)
   let clear_C_R : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (spec o1 : Pia.Mem.Rows.rows t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> unit
@@ -913,7 +913,7 @@ interface BtreePoolStore = sig
     ensures Pia.Mem.Cells.present g j = false
     ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-    costs calls <= 25
+    costs calls <= 33
     costs iterations <= 0
   (** Gives segment j of g back if it is present, keeping the books of the allocator's other stores. *)
   let clear_C_RC : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (spec o1 : Pia.Mem.Rows.rows t r) -> (spec o2 : Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (U2 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> unit
@@ -929,7 +929,7 @@ interface BtreePoolStore = sig
     ensures Pia.Mem.Cells.present g j = false
     ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-    costs calls <= 25
+    costs calls <= 33
     costs iterations <= 0
   (** Gives segment j of g back if it is present, keeping the books of the allocator's other stores. *)
   let clear_R_x : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> unit
@@ -941,7 +941,7 @@ interface BtreePoolStore = sig
     ensures Pia.Mem.Rows.present g j = false
     ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-    costs calls <= 25
+    costs calls <= 33
     costs iterations <= 0
   (** Gives segment j of g back if it is present, keeping the books of the allocator's other stores. *)
   let clear_R_C : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (spec o1 : Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> unit
@@ -955,7 +955,7 @@ interface BtreePoolStore = sig
     ensures Pia.Mem.Rows.present g j = false
     ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-    costs calls <= 25
+    costs calls <= 33
     costs iterations <= 0
   (** Gives segment j of g back if it is present, keeping the books of the allocator's other stores. *)
   let clear_R_CC : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Rows.rows t r) -> (spec o1 : Pia.Mem.Cells.cells t r) -> (spec o2 : Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (U2 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> unit
@@ -971,7 +971,7 @@ interface BtreePoolStore = sig
     ensures Pia.Mem.Rows.present g j = false
     ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
     ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-    costs calls <= 25
+    costs calls <= 33
     costs iterations <= 0
   (** Makes census lease g longer than j, moving it to one twice as long when it is not, keeping its elements and the books of the allocator's other stores. *)
   let grow_L_C : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Pool.lease t r) -> (spec o1 : Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> result unit Pia.Mem.Alloc.oom
@@ -986,7 +986,7 @@ interface BtreePoolStore = sig
     ensures j < old (len g.slot) ==> (match result with | Ok () -> true | Err _ -> false)
     ensures j < old (len g.slot) ==> len g.slot = old (len g.slot)
     ensures len g.slot <= 2 * old (len g.slot) + 1
-    costs calls <= 36
+    costs calls <= 150
     costs iterations <= old (len g.slot)
   (** Makes census lease g longer than j, moving it to one twice as long when it is not, keeping its elements and the books of the allocator's other stores. *)
   let grow_L_CC : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Pool.lease t r) -> (spec o1 : Pia.Mem.Cells.cells t r) -> (spec o2 : Pia.Mem.Cells.cells t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (T : u8) -> (U1 : u8) -> (U2 : u8) -> (lo : u8) -> (hi : u8) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> result unit Pia.Mem.Alloc.oom
@@ -1003,7 +1003,7 @@ interface BtreePoolStore = sig
     ensures j < old (len g.slot) ==> (match result with | Ok () -> true | Err _ -> false)
     ensures j < old (len g.slot) ==> len g.slot = old (len g.slot)
     ensures len g.slot <= 2 * old (len g.slot) + 1
-    costs calls <= 36
+    costs calls <= 150
     costs iterations <= old (len g.slot)
   (** 0 *)
   let spec orok : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (o : Pia.Mem.OptRows.orows t r) -> (m : a) -> (tg : [u16]) -> bool
@@ -1047,7 +1047,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok () -> Pia.Mem.OptRows.present o j | Err _ -> (Pia.Mem.OptRows.some o ==> Pia.Mem.OptRows.present o j = false) && (forall (e in 0 .. len o.v). o.v.[e] = old (o.v.[e])))
     ensures Pia.Mem.OptRows.dl o <= 2 * old (Pia.Mem.OptRows.dl o) + 1
     ensures j < old (Pia.Mem.OptRows.held o) ==> Pia.Mem.OptRows.dl o = old (Pia.Mem.OptRows.dl o)
-    costs calls <= 73
+    costs calls <= 297
     costs iterations <= old (Pia.Mem.OptRows.dl o) + 512
   (** 0 *)
   let clear_V : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (o : inout mutable Pia.Mem.OptRows.orows t r) -> (m : inout mutable a) -> (bk : inout mutable tags) -> (j : usize) -> (spec h0 : Pia.Mem.Blocks.Blocks.heap) -> (spec t0 : [u16]) -> unit
@@ -1059,7 +1059,7 @@ interface BtreePoolStore = sig
     ensures Pia.Mem.OptRows.held o = old (Pia.Mem.OptRows.held o) && Pia.Mem.OptRows.dl o = old (Pia.Mem.OptRows.dl o) && (Pia.Mem.OptRows.some o ==> Pia.Mem.OptRows.present o j = false)
     ensures forall (h in 0 .. Pia.Mem.OptRows.dl o). h = j || Pia.Mem.OptRows.sl o h = old (Pia.Mem.OptRows.sl o h)
     ensures forall (e in 0 .. len o.v). o.v.[e] = old (o.v.[e])
-    costs calls <= 30
+    costs calls <= 38
     costs iterations <= 0
   (** 0 *)
   let spec ovfresh : (v : type) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (r : region) -> (o : Pia.Mem.OptRows.orows v r) -> (m : va) -> (h0 : Pia.Mem.Blocks.Blocks.heap) -> bool
@@ -1133,7 +1133,7 @@ interface BtreePoolStore = sig
     ensures lf.llive.held = old lf.llive.held && len lf.llive.dir.slot = old (len lf.llive.dir.slot) && Pia.Mem.Cells.present lf.llive j = false
     ensures forall (h in 0 .. len lf.llive.dir.slot). h = j || len lf.llive.dir.slot.[h].slot = old (len lf.llive.dir.slot.[h].slot)
     ensures forall (e in 0 .. len lf.llive.v). lf.llive.v.[e] = old (lf.llive.v.[e])
-    costs calls <= 239
+    costs calls <= 302
     costs iterations <= 0
   (** Makes segment j present in every leaf store, holding one more segment first where j is the next; on OutOfMemory the live flags are as they were, and clear_leaf gives back what was made present. *)
   let fill_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (lf : inout mutable leaves k v r) -> (tk : inout mutable tags) -> (tv : inout mutable tags) -> (tu : inout mutable tags) -> (tz : inout mutable tags) -> (tb : inout mutable tags) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (j : usize) -> (spec hk0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tk0 : [u16]) -> (spec hv0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tv0 : [u16]) -> (spec hu0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tu0 : [u16]) -> (spec hz0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tz0 : [u16]) -> (spec hb0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tb0 : [u16]) -> result unit Pia.Mem.Alloc.oom
@@ -1183,7 +1183,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok () -> Pia.Mem.OptRows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j | Err _ -> (forall (e in 0 .. len lf.llive.v). lf.llive.v.[e] = old (lf.llive.v.[e])))
     ensures Pia.Mem.OptRows.dl lf.vals <= 2 * old (Pia.Mem.OptRows.dl lf.vals) + 1 && len lf.cnt.dir.slot <= 2 * old (len lf.cnt.dir.slot) + 1 && len lf.lpar.dir.slot <= 2 * old (len lf.lpar.dir.slot) + 1 && len lf.keys.dir.slot <= 2 * old (len lf.keys.dir.slot) + 1 && len lf.llo.dir.slot <= 2 * old (len lf.llo.dir.slot) + 1 && len lf.lhi.dir.slot <= 2 * old (len lf.lhi.dir.slot) + 1 && len lf.llop.dir.slot <= 2 * old (len lf.llop.dir.slot) + 1 && len lf.lhop.dir.slot <= 2 * old (len lf.lhop.dir.slot) + 1 && len lf.llive.dir.slot <= 2 * old (len lf.llive.dir.slot) + 1
     ensures (j < old (Pia.Mem.OptRows.held lf.vals) ==> Pia.Mem.OptRows.dl lf.vals = old (Pia.Mem.OptRows.dl lf.vals)) && (j < old lf.cnt.held ==> len lf.cnt.dir.slot = old (len lf.cnt.dir.slot)) && (j < old lf.lpar.held ==> len lf.lpar.dir.slot = old (len lf.lpar.dir.slot)) && (j < old lf.keys.held ==> len lf.keys.dir.slot = old (len lf.keys.dir.slot)) && (j < old lf.llo.held ==> len lf.llo.dir.slot = old (len lf.llo.dir.slot)) && (j < old lf.lhi.held ==> len lf.lhi.dir.slot = old (len lf.lhi.dir.slot)) && (j < old lf.llop.held ==> len lf.llop.dir.slot = old (len lf.llop.dir.slot)) && (j < old lf.lhop.held ==> len lf.lhop.dir.slot = old (len lf.lhop.dir.slot)) && (j < old lf.llive.held ==> len lf.llive.dir.slot = old (len lf.llive.dir.slot))
-    costs calls <= 658
+    costs calls <= 2620
     costs iterations <= old (lfill lf)
   (** Gives segment j of every inner store back where it is present. *)
   let clear_inner : (k : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (nd : inout mutable inners k r) -> (tk : inout mutable tags) -> (tu : inout mutable tags) -> (tz : inout mutable tags) -> (tb : inout mutable tags) -> (km : inout mutable ka) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (j : usize) -> (spec hk0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tk0 : [u16]) -> (spec hu0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tu0 : [u16]) -> (spec hz0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tz0 : [u16]) -> (spec hb0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tb0 : [u16]) -> unit
@@ -1230,7 +1230,7 @@ interface BtreePoolStore = sig
     ensures nd.ilive.held = old nd.ilive.held && len nd.ilive.dir.slot = old (len nd.ilive.dir.slot) && Pia.Mem.Cells.present nd.ilive j = false
     ensures forall (h in 0 .. len nd.ilive.dir.slot). h = j || len nd.ilive.dir.slot.[h].slot = old (len nd.ilive.dir.slot.[h].slot)
     ensures forall (e in 0 .. len nd.ilive.v). nd.ilive.v.[e] = old (nd.ilive.v.[e])
-    costs calls <= 260
+    costs calls <= 330
     costs iterations <= 0
   (** Makes segment j present in every inner store, holding one more segment first where j is the next; on OutOfMemory the live flags are as they were, and clear_inner gives back what was made present. *)
   let fill_inner : (k : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (nd : inout mutable inners k r) -> (tk : inout mutable tags) -> (tu : inout mutable tags) -> (tz : inout mutable tags) -> (tb : inout mutable tags) -> (km : inout mutable ka) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (j : usize) -> (spec hk0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tk0 : [u16]) -> (spec hu0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tu0 : [u16]) -> (spec hz0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tz0 : [u16]) -> (spec hb0 : Pia.Mem.Blocks.Blocks.heap) -> (spec tb0 : [u16]) -> result unit Pia.Mem.Alloc.oom
@@ -1281,7 +1281,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok () -> Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j | Err _ -> (forall (e in 0 .. len nd.ilive.v). nd.ilive.v.[e] = old (nd.ilive.v.[e])))
     ensures len nd.kids.dir.slot <= 2 * old (len nd.kids.dir.slot) + 1 && len nd.ipar.dir.slot <= 2 * old (len nd.ipar.dir.slot) + 1 && len nd.deg.dir.slot <= 2 * old (len nd.deg.dir.slot) + 1 && len nd.ht.dir.slot <= 2 * old (len nd.ht.dir.slot) + 1 && len nd.seps.dir.slot <= 2 * old (len nd.seps.dir.slot) + 1 && len nd.ilo.dir.slot <= 2 * old (len nd.ilo.dir.slot) + 1 && len nd.ihi.dir.slot <= 2 * old (len nd.ihi.dir.slot) + 1 && len nd.ilop.dir.slot <= 2 * old (len nd.ilop.dir.slot) + 1 && len nd.ihop.dir.slot <= 2 * old (len nd.ihop.dir.slot) + 1 && len nd.ilive.dir.slot <= 2 * old (len nd.ilive.dir.slot) + 1
     ensures (j < old nd.kids.held ==> len nd.kids.dir.slot = old (len nd.kids.dir.slot)) && (j < old nd.ipar.held ==> len nd.ipar.dir.slot = old (len nd.ipar.dir.slot)) && (j < old nd.deg.held ==> len nd.deg.dir.slot = old (len nd.deg.dir.slot)) && (j < old nd.ht.held ==> len nd.ht.dir.slot = old (len nd.ht.dir.slot)) && (j < old nd.seps.held ==> len nd.seps.dir.slot = old (len nd.seps.dir.slot)) && (j < old nd.ilo.held ==> len nd.ilo.dir.slot = old (len nd.ilo.dir.slot)) && (j < old nd.ihi.held ==> len nd.ihi.dir.slot = old (len nd.ihi.dir.slot)) && (j < old nd.ilop.held ==> len nd.ilop.dir.slot = old (len nd.ilop.dir.slot)) && (j < old nd.ihop.held ==> len nd.ihop.dir.slot = old (len nd.ihop.dir.slot)) && (j < old nd.ilive.held ==> len nd.ilive.dir.slot = old (len nd.ilive.dir.slot))
-    costs calls <= 730
+    costs calls <= 2910
     costs iterations <= old (ifill nd)
   (** Writes element e of a present segment of g, keeping its books. *)
   let put_c : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (g : inout mutable Pia.Mem.Cells.cells t r) -> (spec m : a) -> (spec tg : [u16]) -> (T : u8) -> (e : usize) -> (x : t) -> unit
@@ -1505,7 +1505,7 @@ interface BtreePoolStore = sig
     ensures Pia.Mem.OptRows.some lf.vals = old (Pia.Mem.OptRows.some lf.vals)
     ensures lf.held <= old lf.held + 1 && len lf.segn.slot <= 2 * old (len lf.segn.slot) + 1 && lfill lf <= Pia.Math.Cost.sadd (old (lfill lf)) (old (lfill lf))
     ensures (match result with | Ok _ -> lf.held = old lf.held ==> len lf.segn.slot = old (len lf.segn.slot) && lfill lf = old (lfill lf) | Err _ -> true)
-    costs calls <= 938
+    costs calls <= 3076
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (old (lf.held - lf.low)) (old (len lf.segn.slot))) (old (lfill lf))) 64
   (** Reserves a segment of the leaf pool: makes the lowest hole from low, or else the next segment, present in every leaf store with no live node, counted 65, so that 64 allocations to come need no allocator. On OutOfMemory the pool is as it was but for its census's room. *)
   let rsv_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (lf : inout mutable leaves k v r) -> (tk : inout mutable tags) -> (tv : inout mutable tags) -> (tu : inout mutable tags) -> (tz : inout mutable tags) -> (tb : inout mutable tags) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result unit Pia.Mem.Alloc.oom
@@ -1572,7 +1572,7 @@ interface BtreePoolStore = sig
     ensures forall (e in 0 .. len lf.llop.v). lf.llop.v.[e] = old (lf.llop.v.[e])
     ensures forall (e in 0 .. len lf.lhop.v). lf.lhop.v.[e] = old (lf.lhop.v.[e])
     ensures Pia.Mem.OptRows.some lf.vals = old (Pia.Mem.OptRows.some lf.vals)
-    costs calls <= 246
+    costs calls <= 309
     costs iterations <= 0
   (** The inner census: segment counts match the live flags, and every inner store follows them but at segment x. *)
   let spec cens_inner : (k : type) -> (r : region) -> (nd : inners k r) -> (x : usize) -> bool
@@ -1606,7 +1606,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok j -> Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j | Err _ -> true)
     ensures nd.held <= old nd.held + 1 && len nd.segn.slot <= 2 * old (len nd.segn.slot) + 1 && ifill nd <= Pia.Math.Cost.sadd (old (ifill nd)) (old (ifill nd))
     ensures (match result with | Ok _ -> nd.held = old nd.held ==> len nd.segn.slot = old (len nd.segn.slot) && ifill nd = old (ifill nd) | Err _ -> true)
-    costs calls <= 1107
+    costs calls <= 3394
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (old (nd.held - nd.low)) (old (len nd.segn.slot))) (old (ifill nd))) 64
   (** prep_inner where segment j, the one pick gives, is present and has room: no allocator is called and only the inner pool's census changes. *)
   let prep_fast : (k : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (nd : inout mutable inners k r) -> (spec tk : tags) -> (spec tu : tags) -> (spec tz : tags) -> (spec tb : tags) -> (km : borrowed ka) -> (um : borrowed ua) -> (zm : borrowed za) -> (bm : borrowed ba) -> (g : usize) -> result usize Pia.Mem.Alloc.oom
@@ -1698,7 +1698,7 @@ interface BtreePoolStore = sig
     ensures forall (e in 0 .. len nd.ihi.v). nd.ihi.v.[e] = old (nd.ihi.v.[e])
     ensures forall (e in 0 .. len nd.ilop.v). nd.ilop.v.[e] = old (nd.ilop.v.[e])
     ensures forall (e in 0 .. len nd.ihop.v). nd.ihop.v.[e] = old (nd.ihop.v.[e])
-    costs calls <= 267
+    costs calls <= 337
     costs iterations <= 0
   (** release_inner_in where node n's segment keeps a live node, so no store gives a segment back and no allocator is called: only the inner pool's stores change. *)
   let release_fast : (k : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (nd : inout mutable inners k r) -> (spec tk : tags) -> (spec tu : tags) -> (spec tz : tags) -> (spec tb : tags) -> (km : borrowed ka) -> (um : borrowed ua) -> (zm : borrowed za) -> (bm : borrowed ba) -> (n : u32) -> unit
@@ -1910,7 +1910,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok _ -> p.lf.held = old p.lf.held + 1 ==> lroom (old p) = 0 && lroom p = 63 | Err _ -> true)
     ensures (match result with | Ok _ -> p.lf.held = old p.lf.held ==> len p.lf.segn.slot = old (len p.lf.segn.slot) && lfill p.lf = old (lfill p.lf) | Err _ -> true)
     ensures old p.lf.low <= p.lf.low && p.nd.low = old p.nd.low
-    costs calls <= 1012
+    costs calls <= 3150
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (old (p.lf.held - p.lf.low)) (old (len p.lf.segn.slot))) (old (lfill p.lf))) 64) 64
   (** Frees live leaf node n; when its segment has no live node left, every leaf store gives that segment back (ok_gone_leaf). *)
   let release_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (n : u32) -> unit
@@ -1920,7 +1920,7 @@ interface BtreePoolStore = sig
     ensures ldata (old p.lf) p.lf && nsame (old p.nd) p.nd
     ensures reserved_leaf p (n / 64) = false
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
-    costs calls <= 247
+    costs calls <= 310
     costs iterations <= 0
   (** Every leaf store holds live leaf node n's segment. *)
   let lemma ok_leaf : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> (n : usize) -> unit
@@ -1948,7 +1948,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok _ -> p.nd.held = old p.nd.held + 1 ==> iroom (old p) = 0 && iroom p = 63 | Err _ -> true)
     ensures (match result with | Ok _ -> p.nd.held = old p.nd.held ==> len p.nd.segn.slot = old (len p.nd.segn.slot) && ifill p.nd = old (ifill p.nd) | Err _ -> true)
     ensures old p.nd.low <= p.nd.low && p.lf.low = old p.lf.low
-    costs calls <= 1183
+    costs calls <= 3470
     costs iterations <= Pia.Math.Cost.sadd (old (p.nd.held - p.nd.low)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (old (p.nd.held - p.nd.low)) (old (len p.nd.segn.slot))) (old (ifill p.nd))) 64) 64)
   (** alloc_inner's general case, which may open a segment: it threads the allocators, so alloc_inner calls it only when pick's segment is not present with room. *)
   let alloc_slow : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> result u32 Pia.Mem.Alloc.oom
@@ -1968,7 +1968,7 @@ interface BtreePoolStore = sig
     ensures (match result with | Ok _ -> p.nd.held = old p.nd.held + 1 ==> iroom (old p) = 0 && iroom p = 63 | Err _ -> true)
     ensures (match result with | Ok _ -> p.nd.held = old p.nd.held ==> len p.nd.segn.slot = old (len p.nd.segn.slot) && ifill p.nd = old (ifill p.nd) | Err _ -> true)
     ensures old p.nd.low <= p.nd.low && p.lf.low = old p.lf.low
-    costs calls <= 1181
+    costs calls <= 3468
     costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (old (p.nd.held - p.nd.low)) (old (len p.nd.segn.slot))) (old (ifill p.nd))) 64) 64
   (** The room of pools that are ok is 2^29 at most: 64 for each of 2^23 segments. *)
   let lemma room_le : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> unit
@@ -2034,7 +2034,7 @@ interface BtreePoolStore = sig
     ensures ndata (old p.nd) p.nd && lsame (old p.lf) p.lf
     ensures reserved_inner p (n / 64) = false
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
-    costs calls <= 269
+    costs calls <= 339
     costs iterations <= 0
   (** release_inner's general case, which may give a segment back: it threads the allocators, so release_inner calls it only when n is its segment's last live node. *)
   let release_slow : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : inout mutable pools k v r) -> (km : inout mutable ka) -> (vm : inout mutable va) -> (um : inout mutable ua) -> (zm : inout mutable za) -> (bm : inout mutable ba) -> (n : u32) -> unit
@@ -2044,7 +2044,7 @@ interface BtreePoolStore = sig
     ensures ndata (old p.nd) p.nd && lsame (old p.lf) p.lf
     ensures reserved_inner p (n / 64) = false
     ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
-    costs calls <= 268
+    costs calls <= 338
     costs iterations <= 0
   (** Every inner store holds live inner node n's segment. *)
   let lemma ok_inner : (k : type) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> (n : usize) -> unit
@@ -2790,7 +2790,7 @@ let c_install (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region
   ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
   ensures forall (e in 0 .. len g.v). e / 64 = j || g.v.[e] = old (g.v.[e])
   ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.hole g j && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
-  costs calls <= 27
+  costs calls <= 132
   costs iterations <= 64
 = tag_dir g.dir g.held bk.tg T;
   match Pia.Mem.Cells.install g m j with
@@ -2819,7 +2819,7 @@ let c_vac (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g
   ensures g.held = old g.held && len g.dir.slot = old (len g.dir.slot) && Pia.Mem.Cells.hole g j
   ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-  costs calls <= 15
+  costs calls <= 22
   costs iterations <= 0
 = let b = c_id g j in
   tag_seg g.dir g.held bk.tg T j;
@@ -2850,7 +2850,7 @@ let c_widen (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) 
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
   ensures (match result with | Ok () -> g.held < len g.dir.slot | Err _ -> true)
   ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
-  costs calls <= 38
+  costs calls <= 151
   costs iterations <= old (len g.dir.slot)
 = let d0 = g.dir.i in
   tag_dir g.dir g.held bk.tg T;
@@ -2882,7 +2882,7 @@ let c_grow (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (
   ensures forall (h in 0 .. g.held). (if h < old g.held then len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot) else len g.dir.slot.[h].slot = 0)
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
   ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
-  costs calls <= 41
+  costs calls <= 154
   costs iterations <= old (len g.dir.slot)
 = tag_dir g.dir g.held bk.tg T;
   Pia.Mem.Cells.shape g;
@@ -2907,7 +2907,7 @@ let c_fill (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (
   ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
   ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
   ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-  costs calls <= 71
+  costs calls <= 289
   costs iterations <= old (len g.dir.slot) + 64
 = tag_dir g.dir g.held bk.tg T;
   if j = g.held then (
@@ -2936,7 +2936,7 @@ let c_clear (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) 
   ensures j < g.held ==> len g.dir.slot.[j].slot = 0
   ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-  costs calls <= 20
+  costs calls <= 27
   costs iterations <= 0
 = tag_dir g.dir g.held bk.tg T;
   Pia.Mem.Cells.shape g;
@@ -2968,7 +2968,7 @@ let r_install (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region
   ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
   ensures forall (e in 0 .. len g.v). e / 512 = j || g.v.[e] = old (g.v.[e])
   ensures (match result with | Ok () -> Pia.Mem.Rows.present g j | Err _ -> Pia.Mem.Rows.hole g j && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
-  costs calls <= 27
+  costs calls <= 132
   costs iterations <= 512
 = tag_dir g.dir g.held bk.tg T;
   match Pia.Mem.Rows.install g m j with
@@ -2997,7 +2997,7 @@ let r_vac (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (g
   ensures g.held = old g.held && len g.dir.slot = old (len g.dir.slot) && Pia.Mem.Rows.hole g j
   ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-  costs calls <= 15
+  costs calls <= 22
   costs iterations <= 0
 = let b = r_id g j in
   tag_seg g.dir g.held bk.tg T j;
@@ -3028,7 +3028,7 @@ let r_widen (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) 
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
   ensures (match result with | Ok () -> g.held < len g.dir.slot | Err _ -> true)
   ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
-  costs calls <= 38
+  costs calls <= 151
   costs iterations <= old (len g.dir.slot)
 = let d0 = g.dir.i in
   tag_dir g.dir g.held bk.tg T;
@@ -3060,7 +3060,7 @@ let r_grow (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (
   ensures forall (h in 0 .. g.held). (if h < old g.held then len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot) else len g.dir.slot.[h].slot = 0)
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
   ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
-  costs calls <= 41
+  costs calls <= 154
   costs iterations <= old (len g.dir.slot)
 = tag_dir g.dir g.held bk.tg T;
   Pia.Mem.Rows.shape g;
@@ -3085,7 +3085,7 @@ let r_fill (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (
   ensures (match result with | Ok () -> Pia.Mem.Rows.present g j | Err _ -> Pia.Mem.Rows.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
   ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
   ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-  costs calls <= 71
+  costs calls <= 289
   costs iterations <= old (len g.dir.slot) + 512
 = tag_dir g.dir g.held bk.tg T;
   if j = g.held then (
@@ -3114,7 +3114,7 @@ let r_clear (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) 
   ensures j < g.held ==> len g.dir.slot.[j].slot = 0
   ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-  costs calls <= 20
+  costs calls <= 27
   costs iterations <= 0
 = tag_dir g.dir g.held bk.tg T;
   Pia.Mem.Rows.shape g;
@@ -3417,7 +3417,7 @@ let l_grow (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (
   ensures len s.slot <= 2 * old (len s.slot) + 1
   ensures len s.slot >= old (len s.slot) && (forall (i in 0 .. old (len s.slot)). s.slot.[i] = old (s.slot.[i]))
   ensures (match result with | Ok () -> len s.slot > old (len s.slot) | Err _ -> true)
-  costs calls <= 35
+  costs calls <= 148
   costs iterations <= old (len s.slot)
 = let n = len s.slot in
   if n > 4194304 then (moves_none (blocks m) (blocks m) bk.tg bk.tg T T; Err Pia.Mem.Alloc.OutOfMemory) else (
@@ -3779,7 +3779,7 @@ let fill_C_x (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region)
   ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
   ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
   ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-  costs calls <= 72
+  costs calls <= 290
   costs iterations <= old (len g.dir.slot) + 64
 = let res : result unit Pia.Mem.Alloc.oom = c_fill g m bk T j in
   Pia.Mem.Cells.owned_ready g m;
@@ -3803,7 +3803,7 @@ let fill_C_CC (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region
   ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
   ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
   ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-  costs calls <= 72
+  costs calls <= 290
   costs iterations <= old (len g.dir.slot) + 64
 = let res : result unit Pia.Mem.Alloc.oom = c_fill g m bk T j in
   Pia.Mem.Cells.owned_ready g m;
@@ -3829,7 +3829,7 @@ let fill_C_CL (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region
   ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
   ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
   ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-  costs calls <= 72
+  costs calls <= 290
   costs iterations <= old (len g.dir.slot) + 64
 = let res : result unit Pia.Mem.Alloc.oom = c_fill g m bk T j in
   Pia.Mem.Cells.owned_ready g m;
@@ -3853,7 +3853,7 @@ let fill_C_L (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region)
   ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
   ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
   ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-  costs calls <= 72
+  costs calls <= 290
   costs iterations <= old (len g.dir.slot) + 64
 = let res : result unit Pia.Mem.Alloc.oom = c_fill g m bk T j in
   Pia.Mem.Cells.owned_ready g m;
@@ -3876,7 +3876,7 @@ let fill_C_R (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region)
   ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
   ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
   ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-  costs calls <= 72
+  costs calls <= 290
   costs iterations <= old (len g.dir.slot) + 64
 = let res : result unit Pia.Mem.Alloc.oom = c_fill g m bk T j in
   Pia.Mem.Cells.owned_ready g m;
@@ -3901,7 +3901,7 @@ let fill_C_RC (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region
   ensures (match result with | Ok () -> Pia.Mem.Cells.present g j | Err _ -> Pia.Mem.Cells.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
   ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
   ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-  costs calls <= 72
+  costs calls <= 290
   costs iterations <= old (len g.dir.slot) + 64
 = let res : result unit Pia.Mem.Alloc.oom = c_fill g m bk T j in
   Pia.Mem.Cells.owned_ready g m;
@@ -3923,7 +3923,7 @@ let fill_R_x (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region)
   ensures (match result with | Ok () -> Pia.Mem.Rows.present g j | Err _ -> Pia.Mem.Rows.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
   ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
   ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-  costs calls <= 72
+  costs calls <= 290
   costs iterations <= old (len g.dir.slot) + 512
 = let res : result unit Pia.Mem.Alloc.oom = r_fill g m bk T j in
   Pia.Mem.Rows.owned_ready g m;
@@ -3945,7 +3945,7 @@ let fill_R_C (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region)
   ensures (match result with | Ok () -> Pia.Mem.Rows.present g j | Err _ -> Pia.Mem.Rows.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
   ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
   ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-  costs calls <= 72
+  costs calls <= 290
   costs iterations <= old (len g.dir.slot) + 512
 = let res : result unit Pia.Mem.Alloc.oom = r_fill g m bk T j in
   Pia.Mem.Rows.owned_ready g m;
@@ -3970,7 +3970,7 @@ let fill_R_CC (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region
   ensures (match result with | Ok () -> Pia.Mem.Rows.present g j | Err _ -> Pia.Mem.Rows.present g j = false && (forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])))
   ensures len g.dir.slot <= 2 * old (len g.dir.slot) + 1
   ensures j < old g.held ==> len g.dir.slot = old (len g.dir.slot)
-  costs calls <= 72
+  costs calls <= 290
   costs iterations <= old (len g.dir.slot) + 512
 = let res : result unit Pia.Mem.Alloc.oom = r_fill g m bk T j in
   Pia.Mem.Rows.owned_ready g m;
@@ -3990,7 +3990,7 @@ let clear_C_x (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region
   ensures Pia.Mem.Cells.present g j = false
   ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-  costs calls <= 25
+  costs calls <= 32
   costs iterations <= 0
 = c_clear g m bk T j;
   Pia.Mem.Cells.owned_ready g m;
@@ -4011,7 +4011,7 @@ let clear_C_CC (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : regio
   ensures Pia.Mem.Cells.present g j = false
   ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-  costs calls <= 25
+  costs calls <= 32
   costs iterations <= 0
 = c_clear g m bk T j;
   Pia.Mem.Cells.owned_ready g m;
@@ -4034,7 +4034,7 @@ let clear_C_CL (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : regio
   ensures Pia.Mem.Cells.present g j = false
   ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-  costs calls <= 25
+  costs calls <= 32
   costs iterations <= 0
 = c_clear g m bk T j;
   Pia.Mem.Cells.owned_ready g m;
@@ -4055,7 +4055,7 @@ let clear_C_L (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region
   ensures Pia.Mem.Cells.present g j = false
   ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-  costs calls <= 25
+  costs calls <= 32
   costs iterations <= 0
 = c_clear g m bk T j;
   Pia.Mem.Cells.owned_ready g m;
@@ -4075,7 +4075,7 @@ let clear_C_R (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region
   ensures Pia.Mem.Cells.present g j = false
   ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-  costs calls <= 25
+  costs calls <= 32
   costs iterations <= 0
 = c_clear g m bk T j;
   Pia.Mem.Cells.owned_ready g m;
@@ -4097,7 +4097,7 @@ let clear_C_RC (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : regio
   ensures Pia.Mem.Cells.present g j = false
   ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-  costs calls <= 25
+  costs calls <= 32
   costs iterations <= 0
 = c_clear g m bk T j;
   Pia.Mem.Cells.owned_ready g m;
@@ -4116,7 +4116,7 @@ let clear_R_x (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region
   ensures Pia.Mem.Rows.present g j = false
   ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-  costs calls <= 25
+  costs calls <= 32
   costs iterations <= 0
 = r_clear g m bk T j;
   Pia.Mem.Rows.owned_ready g m;
@@ -4135,7 +4135,7 @@ let clear_R_C (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region
   ensures Pia.Mem.Rows.present g j = false
   ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-  costs calls <= 25
+  costs calls <= 32
   costs iterations <= 0
 = r_clear g m bk T j;
   Pia.Mem.Rows.owned_ready g m;
@@ -4157,7 +4157,7 @@ let clear_R_CC (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : regio
   ensures Pia.Mem.Rows.present g j = false
   ensures forall (h in 0 .. len g.dir.slot). h = j || len g.dir.slot.[h].slot = old (len g.dir.slot.[h].slot)
   ensures forall (e in 0 .. len g.v). g.v.[e] = old (g.v.[e])
-  costs calls <= 25
+  costs calls <= 32
   costs iterations <= 0
 = r_clear g m bk T j;
   Pia.Mem.Rows.owned_ready g m;
@@ -4179,7 +4179,7 @@ let grow_L_C (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region)
   ensures j < old (len g.slot) ==> (match result with | Ok () -> true | Err _ -> false)
   ensures j < old (len g.slot) ==> len g.slot = old (len g.slot)
   ensures len g.slot <= 2 * old (len g.slot) + 1
-  costs calls <= 36
+  costs calls <= 149
   costs iterations <= old (len g.slot)
 = let res : result unit Pia.Mem.Alloc.oom = if j < len g.slot then (moves_none (blocks m) (blocks m) bk.tg bk.tg T T; Ok ()) else l_grow g m bk T in
   keep_c o1 (old m) m (old bk.tg) bk.tg U1 T T;
@@ -4202,7 +4202,7 @@ let grow_L_CC (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region
   ensures j < old (len g.slot) ==> (match result with | Ok () -> true | Err _ -> false)
   ensures j < old (len g.slot) ==> len g.slot = old (len g.slot)
   ensures len g.slot <= 2 * old (len g.slot) + 1
-  costs calls <= 36
+  costs calls <= 149
   costs iterations <= old (len g.slot)
 = let res : result unit Pia.Mem.Alloc.oom = if j < len g.slot then (moves_none (blocks m) (blocks m) bk.tg bk.tg T T; Ok ()) else l_grow g m bk T in
   keep_c o1 (old m) m (old bk.tg) bk.tg U1 T T;
@@ -4224,7 +4224,7 @@ let fill_V (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (
   ensures (match result with | Ok () -> Pia.Mem.OptRows.present o j | Err _ -> (Pia.Mem.OptRows.some o ==> Pia.Mem.OptRows.present o j = false) && (forall (e in 0 .. len o.v). o.v.[e] = old (o.v.[e])))
   ensures Pia.Mem.OptRows.dl o <= 2 * old (Pia.Mem.OptRows.dl o) + 1
   ensures j < old (Pia.Mem.OptRows.held o) ==> Pia.Mem.OptRows.dl o = old (Pia.Mem.OptRows.dl o)
-  costs calls <= 73
+  costs calls <= 291
   costs iterations <= old (Pia.Mem.OptRows.dl o) + 512
 = let { g = w; _ } = o in
   match w with
@@ -4245,7 +4245,7 @@ let clear_V (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) 
   ensures Pia.Mem.OptRows.held o = old (Pia.Mem.OptRows.held o) && Pia.Mem.OptRows.dl o = old (Pia.Mem.OptRows.dl o) && (Pia.Mem.OptRows.some o ==> Pia.Mem.OptRows.present o j = false)
   ensures forall (h in 0 .. Pia.Mem.OptRows.dl o). h = j || Pia.Mem.OptRows.sl o h = old (Pia.Mem.OptRows.sl o h)
   ensures forall (e in 0 .. len o.v). o.v.[e] = old (o.v.[e])
-  costs calls <= 30
+  costs calls <= 37
   costs iterations <= 0
 = let { g = w; _ } = o in
   match w with
@@ -4299,7 +4299,7 @@ let clear_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k 
   ensures lf.llive.held = old lf.llive.held && len lf.llive.dir.slot = old (len lf.llive.dir.slot) && Pia.Mem.Cells.present lf.llive j = false
   ensures forall (h in 0 .. len lf.llive.dir.slot). h = j || len lf.llive.dir.slot.[h].slot = old (len lf.llive.dir.slot.[h].slot)
   ensures forall (e in 0 .. len lf.llive.v). lf.llive.v.[e] = old (lf.llive.v.[e])
-  costs calls <= 239
+  costs calls <= 302
   costs iterations <= 0
 = clear_V lf.vals vm tv j hv0 tv0;
   clear_C_L lf.cnt lf.segn zm tz 1 2 1 2 j hz0 tz0;
@@ -4359,7 +4359,7 @@ let fill_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
   ensures (match result with | Ok () -> Pia.Mem.OptRows.present lf.vals j && Pia.Mem.Cells.present lf.cnt j && Pia.Mem.Cells.present lf.lpar j && Pia.Mem.Rows.present lf.keys j && Pia.Mem.Cells.present lf.llo j && Pia.Mem.Cells.present lf.lhi j && Pia.Mem.Cells.present lf.llop j && Pia.Mem.Cells.present lf.lhop j && Pia.Mem.Cells.present lf.llive j | Err _ -> (forall (e in 0 .. len lf.llive.v). lf.llive.v.[e] = old (lf.llive.v.[e])))
   ensures Pia.Mem.OptRows.dl lf.vals <= 2 * old (Pia.Mem.OptRows.dl lf.vals) + 1 && len lf.cnt.dir.slot <= 2 * old (len lf.cnt.dir.slot) + 1 && len lf.lpar.dir.slot <= 2 * old (len lf.lpar.dir.slot) + 1 && len lf.keys.dir.slot <= 2 * old (len lf.keys.dir.slot) + 1 && len lf.llo.dir.slot <= 2 * old (len lf.llo.dir.slot) + 1 && len lf.lhi.dir.slot <= 2 * old (len lf.lhi.dir.slot) + 1 && len lf.llop.dir.slot <= 2 * old (len lf.llop.dir.slot) + 1 && len lf.lhop.dir.slot <= 2 * old (len lf.lhop.dir.slot) + 1 && len lf.llive.dir.slot <= 2 * old (len lf.llive.dir.slot) + 1
   ensures (j < old (Pia.Mem.OptRows.held lf.vals) ==> Pia.Mem.OptRows.dl lf.vals = old (Pia.Mem.OptRows.dl lf.vals)) && (j < old lf.cnt.held ==> len lf.cnt.dir.slot = old (len lf.cnt.dir.slot)) && (j < old lf.lpar.held ==> len lf.lpar.dir.slot = old (len lf.lpar.dir.slot)) && (j < old lf.keys.held ==> len lf.keys.dir.slot = old (len lf.keys.dir.slot)) && (j < old lf.llo.held ==> len lf.llo.dir.slot = old (len lf.llo.dir.slot)) && (j < old lf.lhi.held ==> len lf.lhi.dir.slot = old (len lf.lhi.dir.slot)) && (j < old lf.llop.held ==> len lf.llop.dir.slot = old (len lf.llop.dir.slot)) && (j < old lf.lhop.held ==> len lf.lhop.dir.slot = old (len lf.lhop.dir.slot)) && (j < old lf.llive.held ==> len lf.llive.dir.slot = old (len lf.llive.dir.slot))
-  costs calls <= 658
+  costs calls <= 2620
   costs iterations <= old (lfill lf)
   with lfill
 = lfill_sum lf;
@@ -4446,7 +4446,7 @@ let clear_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : t
   ensures nd.ilive.held = old nd.ilive.held && len nd.ilive.dir.slot = old (len nd.ilive.dir.slot) && Pia.Mem.Cells.present nd.ilive j = false
   ensures forall (h in 0 .. len nd.ilive.dir.slot). h = j || len nd.ilive.dir.slot.[h].slot = old (len nd.ilive.dir.slot.[h].slot)
   ensures forall (e in 0 .. len nd.ilive.v). nd.ilive.v.[e] = old (nd.ilive.v.[e])
-  costs calls <= 260
+  costs calls <= 330
   costs iterations <= 0
 = clear_R_C nd.kids nd.ipar um tu 2 3 2 3 j hu0 tu0;
   clear_C_R nd.ipar nd.kids um tu 3 2 2 3 j hu0 tu0;
@@ -4508,7 +4508,7 @@ let fill_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
   ensures (match result with | Ok () -> Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j | Err _ -> (forall (e in 0 .. len nd.ilive.v). nd.ilive.v.[e] = old (nd.ilive.v.[e])))
   ensures len nd.kids.dir.slot <= 2 * old (len nd.kids.dir.slot) + 1 && len nd.ipar.dir.slot <= 2 * old (len nd.ipar.dir.slot) + 1 && len nd.deg.dir.slot <= 2 * old (len nd.deg.dir.slot) + 1 && len nd.ht.dir.slot <= 2 * old (len nd.ht.dir.slot) + 1 && len nd.seps.dir.slot <= 2 * old (len nd.seps.dir.slot) + 1 && len nd.ilo.dir.slot <= 2 * old (len nd.ilo.dir.slot) + 1 && len nd.ihi.dir.slot <= 2 * old (len nd.ihi.dir.slot) + 1 && len nd.ilop.dir.slot <= 2 * old (len nd.ilop.dir.slot) + 1 && len nd.ihop.dir.slot <= 2 * old (len nd.ihop.dir.slot) + 1 && len nd.ilive.dir.slot <= 2 * old (len nd.ilive.dir.slot) + 1
   ensures (j < old nd.kids.held ==> len nd.kids.dir.slot = old (len nd.kids.dir.slot)) && (j < old nd.ipar.held ==> len nd.ipar.dir.slot = old (len nd.ipar.dir.slot)) && (j < old nd.deg.held ==> len nd.deg.dir.slot = old (len nd.deg.dir.slot)) && (j < old nd.ht.held ==> len nd.ht.dir.slot = old (len nd.ht.dir.slot)) && (j < old nd.seps.held ==> len nd.seps.dir.slot = old (len nd.seps.dir.slot)) && (j < old nd.ilo.held ==> len nd.ilo.dir.slot = old (len nd.ilo.dir.slot)) && (j < old nd.ihi.held ==> len nd.ihi.dir.slot = old (len nd.ihi.dir.slot)) && (j < old nd.ilop.held ==> len nd.ilop.dir.slot = old (len nd.ilop.dir.slot)) && (j < old nd.ihop.held ==> len nd.ihop.dir.slot = old (len nd.ihop.dir.slot)) && (j < old nd.ilive.held ==> len nd.ilive.dir.slot = old (len nd.ilive.dir.slot))
-  costs calls <= 730
+  costs calls <= 2910
   costs iterations <= old (ifill nd)
   with ifill
 = ifill_sum nd;
@@ -4989,7 +4989,7 @@ let prep_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r
   ensures Pia.Mem.OptRows.some lf.vals = old (Pia.Mem.OptRows.some lf.vals)
   ensures lf.held <= old lf.held + 1 && len lf.segn.slot <= 2 * old (len lf.segn.slot) + 1 && lfill lf <= Pia.Math.Cost.sadd (old (lfill lf)) (old (lfill lf))
   ensures (match result with | Ok _ -> lf.held = old lf.held ==> len lf.segn.slot = old (len lf.segn.slot) && lfill lf = old (lfill lf) | Err _ -> true)
-  costs calls <= 938
+  costs calls <= 3076
   costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (old (lf.held - lf.low)) (old (len lf.segn.slot))) (old (lfill lf))) 64
 =   moves_here (blocks km) tk.tg 1 3;
   moves_here (blocks vm) tv.tg 1 1;
@@ -5331,7 +5331,7 @@ let release_leaf_in (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing 
   ensures forall (e in 0 .. len lf.llop.v). lf.llop.v.[e] = old (lf.llop.v.[e])
   ensures forall (e in 0 .. len lf.lhop.v). lf.lhop.v.[e] = old (lf.lhop.v.[e])
   ensures Pia.Mem.OptRows.some lf.vals = old (Pia.Mem.OptRows.some lf.vals)
-  costs calls <= 246
+  costs calls <= 309
   costs iterations <= 0
 =   moves_here (blocks km) tk.tg 1 3;
   moves_here (blocks vm) tv.tg 1 1;
@@ -5399,7 +5399,7 @@ let prep_inner (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (ua : ty
   ensures (match result with | Ok j -> Pia.Mem.Rows.present nd.kids j && Pia.Mem.Cells.present nd.ipar j && Pia.Mem.Cells.present nd.deg j && Pia.Mem.Cells.present nd.ht j && Pia.Mem.Rows.present nd.seps j && Pia.Mem.Cells.present nd.ilo j && Pia.Mem.Cells.present nd.ihi j && Pia.Mem.Cells.present nd.ilop j && Pia.Mem.Cells.present nd.ihop j && Pia.Mem.Cells.present nd.ilive j | Err _ -> true)
   ensures nd.held <= old nd.held + 1 && len nd.segn.slot <= 2 * old (len nd.segn.slot) + 1 && ifill nd <= Pia.Math.Cost.sadd (old (ifill nd)) (old (ifill nd))
   ensures (match result with | Ok _ -> nd.held = old nd.held ==> len nd.segn.slot = old (len nd.segn.slot) && ifill nd = old (ifill nd) | Err _ -> true)
-  costs calls <= 1107
+  costs calls <= 3394
   costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (old (nd.held - nd.low)) (old (len nd.segn.slot))) (old (ifill nd))) 64
 =   moves_here (blocks km) tk.tg 4 6;
   moves_here (blocks um) tu.tg 2 3;
@@ -5793,7 +5793,7 @@ let release_inner_in (k : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (u
   ensures forall (e in 0 .. len nd.ihi.v). nd.ihi.v.[e] = old (nd.ihi.v.[e])
   ensures forall (e in 0 .. len nd.ilop.v). nd.ilop.v.[e] = old (nd.ilop.v.[e])
   ensures forall (e in 0 .. len nd.ihop.v). nd.ihop.v.[e] = old (nd.ihop.v.[e])
-  costs calls <= 267
+  costs calls <= 337
   costs iterations <= 0
 =   moves_here (blocks km) tk.tg 4 6;
   moves_here (blocks um) tu.tg 2 3;
@@ -6122,7 +6122,7 @@ let alloc_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k 
   ensures (match result with | Ok _ -> p.lf.held = old p.lf.held + 1 ==> lroom (old p) = 0 && lroom p = 63 | Err _ -> true)
   ensures (match result with | Ok _ -> p.lf.held = old p.lf.held ==> len p.lf.segn.slot = old (len p.lf.segn.slot) && lfill p.lf = old (lfill p.lf) | Err _ -> true)
   ensures old p.lf.low <= p.lf.low && p.nd.low = old p.nd.low
-  costs calls <= 1012
+  costs calls <= 3150
   costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (old (p.lf.held - p.lf.low)) (old (len p.lf.segn.slot))) (old (lfill p.lf))) 64) 64
 = ok_open p km vm um zm bm;
   cnt_low p.lf.segn p.lf.held p.lf.low p.lf.llive.v;
@@ -6165,7 +6165,7 @@ let release_leaf (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka 
   ensures ldata (old p.lf) p.lf && nsame (old p.nd) p.nd
   ensures reserved_leaf p (n / 64) = false
   ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
-  costs calls <= 247
+  costs calls <= 310
   costs iterations <= 0
 = ok_open p km vm um zm bm;
   release_leaf_in p.lf p.tk p.tv p.tu p.tz p.tb km vm um zm bm n;
@@ -6227,7 +6227,7 @@ let alloc_inner (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k
   ensures (match result with | Ok _ -> p.nd.held = old p.nd.held + 1 ==> iroom (old p) = 0 && iroom p = 63 | Err _ -> true)
   ensures (match result with | Ok _ -> p.nd.held = old p.nd.held ==> len p.nd.segn.slot = old (len p.nd.segn.slot) && ifill p.nd = old (ifill p.nd) | Err _ -> true)
   ensures old p.nd.low <= p.nd.low && p.lf.low = old p.lf.low
-  costs calls <= 1183
+  costs calls <= 3470
   costs iterations <= Pia.Math.Cost.sadd (old (p.nd.held - p.nd.low)) (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (old (p.nd.held - p.nd.low)) (old (len p.nd.segn.slot))) (old (ifill p.nd))) 64) 64)
 = ok_open p km vm um zm bm;
   cnt_low p.nd.segn p.nd.held p.nd.low p.nd.ilive.v;
@@ -6268,7 +6268,7 @@ let alloc_slow (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k 
   ensures (match result with | Ok _ -> p.nd.held = old p.nd.held + 1 ==> iroom (old p) = 0 && iroom p = 63 | Err _ -> true)
   ensures (match result with | Ok _ -> p.nd.held = old p.nd.held ==> len p.nd.segn.slot = old (len p.nd.segn.slot) && ifill p.nd = old (ifill p.nd) | Err _ -> true)
   ensures old p.nd.low <= p.nd.low && p.lf.low = old p.lf.low
-  costs calls <= 1181
+  costs calls <= 3468
   costs iterations <= Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (Pia.Math.Cost.sadd (old (p.nd.held - p.nd.low)) (old (len p.nd.segn.slot))) (old (ifill p.nd))) 64) 64
 = ok_open p km vm um zm bm;
   cnt_low p.nd.segn p.nd.held p.nd.low p.nd.ilive.v;
@@ -6469,7 +6469,7 @@ let release_inner (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka
   ensures ndata (old p.nd) p.nd && lsame (old p.lf) p.lf
   ensures reserved_inner p (n / 64) = false
   ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
-  costs calls <= 269
+  costs calls <= 339
   costs iterations <= 0
 = ok_open p km vm um zm bm;
   cnt_live p.nd.segn p.nd.held p.nd.low p.nd.ilive.v n;
@@ -6488,7 +6488,7 @@ let release_slow (k : type) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka 
   ensures ndata (old p.nd) p.nd && lsame (old p.lf) p.lf
   ensures reserved_inner p (n / 64) = false
   ensures Pia.Mem.OptRows.some p.lf.vals = old (Pia.Mem.OptRows.some p.lf.vals)
-  costs calls <= 268
+  costs calls <= 338
   costs iterations <= 0
 = ok_open p km vm um zm bm;
   release_inner_in p.nd p.tk p.tu p.tz p.tb km um zm bm n;

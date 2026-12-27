@@ -74,9 +74,11 @@ int main(void) {
   // The pool that boxes come from keeps 8 MiB of idle memory for whichever
   // type needs it next, and the boxes' type the books of the most it ever
   // had, 45 bytes for each 512, until it is trimmed (#2026). A heap of the
-  // program's own keeps 1 MiB for each of its two small tiers. The rest of
-  // each allowance is what the C library and the program's own pages add.
-  const double pool = 8, books = 12, warm = 1, slack = 2;
+  // program's own keeps 1 MiB for each of its two small tiers. Where the system
+  // has huge pages, the pool gives one back only once both its spans are idle,
+  // so an idle span may wait for the other. The rest of each allowance is what
+  // the C library and the program's own pages add.
+  const double pool = 8, huge = 2, books = 12, warm = 1, slack = 2;
   double start = footprint();
   for (int round = 0; round < 2; ++round) {
     uint64_t good = boxes(n, 3 * round);
@@ -86,7 +88,8 @@ int main(void) {
       return 1;
     }
     at_least("a million boxes", 3 * round, start, 60);
-    at_most("none of them left", 3 * round + 1, start, pool + books + slack);
+    at_most("none of them left", 3 * round + 1, start,
+            pool + huge + books + slack);
     at_most("their cache trimmed", 3 * round + 2, start, slack);
   }
   double before = footprint();

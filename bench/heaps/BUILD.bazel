@@ -1,0 +1,46 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//bench/codegen:flags.bzl", "C_OPTS", "FEATURES")
+load("//tools/piac:pia.bzl", "pia_library", "pia_link")
+load("//tools/piac:targets.bzl", "PIA_TARGETS")
+
+# The default heaps under load (#2026), against glibc's malloc and TCMalloc:
+# README.md. run.py runs the three programs.
+pia_library(
+    name = "heaps",
+    src = "heaps.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:hash",
+        "//lib/Pia/Core:order",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:box",
+        "//lib/Pia/Sys:thread",
+    ],
+)
+
+pia_link(
+    name = "heaps_obj",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":heaps"],
+)
+
+[
+    cc_binary(
+        name = "heaps_" + name,
+        srcs = [
+            "driver.cc",
+            src,
+        ],
+        copts = C_OPTS + ["-std=c++20"],
+        features = FEATURES,
+        linkopts = ["-lpthread"],
+        malloc = malloc,
+        tags = ["manual"],
+        target_compatible_with = PIA_TARGETS,
+    )
+    for name, src, malloc in [
+        ("pia", ":heaps_obj", "@bazel_tools//tools/cpp:malloc"),
+        ("malloc", "heaps.cpp", "@bazel_tools//tools/cpp:malloc"),
+        ("tcmalloc", "heaps.cpp", "@tcmalloc//tcmalloc"),
+    ]
+]

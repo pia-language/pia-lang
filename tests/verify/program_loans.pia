@@ -38,3 +38,21 @@ let cell = let (t : type) => type { v : view t program; n : u32 } @linear
 let release (t : type) (v : view t program) : usize = len v.s
 let open_up (t : type) (c : moved cell t) : usize = let { v; _ } = c in release v
 let sizes (a : moved cell u8) (b : moved cell [u8]) : usize = open_up a +| open_up b
+
+(* A ref into the payload of a value a state holds, `inout h` below, may go
+   to a call beside slices of `program`: what is read from the program is no
+   loan of the state's own slot. *)
+let part = let (r : region) => type { n : u32; at : borrowed(r) mutable [u32] } @linear
+let made = type | Unmade | Made of part program
+
+let settle (h : borrowed(program) inout mutable part program) (q : borrowed(program) [u32]) : unit
+  requires len q > 0
+  ensures h.n = q.[0]
+= h.n <- q.[0]
+
+let into (d : borrowed(program) inout mutable made) (q : borrowed(program) [u32]) : unit
+  requires len q > 0
+  ensures (match d with | Made h -> h.n = q.[0] | Unmade -> true)
+= match d with
+  | Made (inout h) -> settle h q
+  | Unmade -> ()

@@ -8,13 +8,21 @@
      512 bytes to 16 KiB.
    - A run is lent to one heap at a time, so memory moves between types a
      run at a time and a slot of one type is never another's.
-   - Memory goes back to the system 1 MiB at a time: a span none of whose
+   - Past its first 8 MiB, about what a TLB covers with 4 KiB pages, the
+     pool asks the system for huge pages, 2 MiB each, where it has them
+     (Linux; from 6.7 on it starts a mapping this large on a 2 MiB
+     boundary). One TLB entry then covers two spans, and one fault maps
+     them. A small program never gets there, so it neither waits for 2 MiB
+     to be zeroed nor holds them.
+   - Memory goes back to the system by whole spans: a span none of whose
      runs is lent is idle, and while more than 8 idle spans are charged
      to the process, each `give` releases one, the longest idle. Giving
      back single pages would interrupt every thread for each one (a TLB
-     shootdown), and would break up the huge pages the system maps the
-     pool with. So a span with one run still lent stays charged, and its
-     other runs wait for the next type that asks.
+     shootdown). Half a huge page is not given back either, since the
+     system would map the rest with small pages from then on: the two
+     spans of one go together, when the second of them gets its turn. So a
+     span with one run still lent stays charged, and its other runs wait
+     for the next type that asks.
 
    The pool's books are the slab's, so what is proved of a run is what is
    proved of a block: `Pia.Mem.Blocks` says which runs are lent. A heap
@@ -23,7 +31,7 @@
    module state, so a handle's `take` cannot see the other handles' books:
    `take` assumes the run it was lent is in its own books as not lent, and
    `give` that a run in its books is lent by the pool. Those are the facts
-   tests/lean/Handles.lean proves of a linear, sealed handle, which is why
+   tests/lean/Threads.lean proves of a linear, sealed handle, which is why
    this file is `@trusted`. *)
 @trusted
 
@@ -37,10 +45,10 @@ import Pia.Sys.Posix.Posix
 import Pia.Sys.Pages.Pages
 
 interface Spans = sig
-  (** The pool: a slab of 16 KiB units, how many of its idle spans went back to the system (`cold`, the first in the slab's list of them), and the advice that sends one (`advice`), which only choose what to release. *)
-  let pool = let (r : region) => type { p : Pia.Mem.Slab.slab u8 r; cold : usize; advice : i32 } @linear @sealed @shareable
+  (** The pool: a slab of 16 KiB units, how many of its idle spans went back to the system (`cold`, the first in the slab's list of them), the advice that sends one (`advice`), and whether the system maps it with huge pages (`huge`), which only choose what to release. *)
+  let pool = let (r : region) => type { p : Pia.Mem.Slab.slab u8 r; cold : usize; advice : i32; huge : bool } @linear @sealed @sendable @shareable
   (** The pool, or nothing before a handle is made. *)
-  let made = type | Unmapped | Mapped of pool program @shareable
+  let made = type | Unmapped | Mapped of pool program @sendable @shareable
   let spec ok : (r : region) -> (q : pool r) -> bool
   (** A heap's handle on the pool. Nothing at run time: `heap` is the runs the handle holds, by their numbers, which the verifier alone keeps. *)
   let runs = type { heap : Pia.Mem.Blocks.Blocks.heap } @linear @sealed @sendable @shareable
@@ -49,9 +57,16 @@ interface Spans = sig
   (** A handle with no runs; the first makes the pool, over h bytes of address space or as much of it as the system gives, down to 128 MiB. *)
   let share : (h : int{134217728..549755813888}) -> result runs Pia.Mem.Alloc.oom
     ensures (match result with | Ok g -> g.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
+  (** A handle with no runs on the pool that `share` made, or OutOfMemory when none has. *)
+  let join : (n : u32) -> result runs Pia.Mem.Alloc.oom
+    ensures (match result with | Ok g -> g.heap = Pia.Mem.Blocks.Blocks.none | Err _ -> true)
+    costs calls <= 0
+    costs iterations <= 0
   (** The pool's memory, for a heap to cut its blocks out of: at most 2^39 bytes. A heap writes only in the runs it holds. *)
   let memory : (g : borrowed runs) -> Pia.Mem.Slab.area program
     ensures len result.bytes <= 549755813888
+    costs calls <= 1
+    costs iterations <= 0
   (** A run of 2^c units, by its first unit, a multiple of 2^c, all of it below unit `lim`, or OutOfMemory with nothing changed. *)
   let take : (g : inout mutable runs) -> (c : int{0..1}) -> (lim : u64) -> result u64 Pia.Mem.Alloc.oom
     ensures (match result with
@@ -69,7 +84,7 @@ interface Spans = sig
   let trim : (n : u32) -> unit
 end
 
-let pool = let (r : region) => type { p : Pia.Mem.Slab.slab u8 r; cold : usize; advice : i32 } @linear @sealed @shareable
+let pool = let (r : region) => type { p : Pia.Mem.Slab.slab u8 r; cold : usize; advice : i32; huge : bool } @linear @sealed @sendable @shareable
 
 let runs = type { heap : Pia.Mem.Blocks.Blocks.heap } @linear @sealed @sendable @shareable
 
@@ -90,9 +105,9 @@ let lemma num_of (i : u64) (x : u64) : unit
 = ()
 
 (* The pool, or nothing before a handle is made. *)
-let made = type | Unmapped | Mapped of pool program @shareable
+let made = type | Unmapped | Mapped of pool program @sendable @shareable
 
-let runs.pool : mutable made
+let runs.pool : mutable made @locked
   invariant (match runs.pool with | Mapped held -> ok held | Unmapped -> true)
 = Unmapped
 
@@ -101,8 +116,10 @@ let make (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (n : in
 = let b = n * 45 + 56 in
   let books : mutable = Pia.Sys.Pages.map s b? in
   let bytes : mutable = Pia.Sys.Pages.map s (n * 1048576)? in
+  let ask = Pia.Sys.Posix.madv_huge in
+  let huge = (if ask <> 0 && len bytes = n * 1048576 then advise bytes.[8388608 .. n * 1048576] (n * 1048576 - 8388608) ask = 0 else false) in
   let p = Pia.Mem.Slab.over { bytes = bytes } { bytes = books } n 0? in
-  Ok { p = p; cold = 0; advice = Pia.Sys.Posix.madv_release }
+  Ok { p = p; cold = 0; advice = Pia.Sys.Posix.madv_release; huge = huge }
 
 let share (h : int{134217728..549755813888}) : result runs Pia.Mem.Alloc.oom
 = let d = runs.pool in
@@ -112,6 +129,12 @@ let share (h : int{134217728..549755813888}) : result runs Pia.Mem.Alloc.oom
     (match start h with
      | Ok q -> (runs.pool <- Mapped q; Ok { heap = Pia.Mem.Blocks.Blocks.none })
      | Err e -> (runs.pool <- Unmapped; Err e))
+
+let join (n : u32) : result runs Pia.Mem.Alloc.oom
+= let d = runs.pool in
+  match d with
+  | Mapped q -> (runs.pool <- Mapped q; Ok { heap = Pia.Mem.Blocks.Blocks.none })
+  | Unmapped -> (runs.pool <- Unmapped; Err Pia.Mem.Alloc.OutOfMemory)
 
 (* The pool over h bytes, or half as many while the system refuses. *)
 let start (h : int{134217728..549755813888}) : result (pool program) Pia.Mem.Alloc.oom
@@ -251,8 +274,17 @@ let give (@keeps g : inout mutable runs) (x : u64) (c : int{0..1}) : unit
        (let s : usize = q.p.lst.[q.cold * 8 + 7] in
         q.cold <- q.cold + 1;
         if s < q.p.used && q.p.cls.[s] >= 7 then
-          (release_free q.p s;
-           let _ = advise q.p.mem.[s * 1048576 .. s * 1048576 + 1048576] 1048576 q.advice in ())
+          (let twin = s ^ 1 in
+           if q.huge = false || s < 8 then
+             (release_free q.p s;
+              let _ = advise q.p.mem.[s * 1048576 .. s * 1048576 + 1048576] 1048576 q.advice in ())
+           else if twin < q.p.used && q.p.cls.[twin] >= 7 then
+             (let a : usize = s & 18446744073709551614 in
+              halves s;
+              release_free q.p s;
+              release_free q.p twin;
+              let _ = advise q.p.mem.[a * 1048576 .. a * 1048576 + 2097152] 2097152 q.advice in ())
+           else ())
         else ())
      else ());
     runs.pool <- Mapped q
@@ -265,6 +297,11 @@ let lemma release_free (r : region) (p : Pia.Mem.Slab.slab u8 r) (s : usize) : u
   ensures forall (x : u64). (x >> 9) >= s && (x >> 9) < s + 1 ==> Pia.Mem.Blocks.Blocks.live p.heap x = false
 = Pia.Mem.Slab.idle_free p s (s + 1)
 
+(* The two spans of a huge page. *)
+let lemma halves (s : usize) : unit
+  ensures ((s & 18446744073709551614) = s && (s ^ 1) = s + 1) || (s > 0 && (s & 18446744073709551614) = s - 1 && (s ^ 1) = s - 1)
+= ()
+
 let trim (n : u32) : unit
 = let d = runs.pool in
   match d with
@@ -274,7 +311,9 @@ let trim (n : u32) : unit
     runs.pool <- Mapped q
   | Unmapped -> runs.pool <- Unmapped
 
-(* Every idle span's pages back to the system. *)
+(* Every idle span's pages back to the system, the two spans of a huge page
+   in one call where both are idle. That goes for the first `cold` too,
+   since `give` keeps one whose twin is in use. *)
 let emptied (r : region) (@keeps q : inout mutable pool r) : unit
   requires ok q
   ensures ok q
@@ -282,12 +321,17 @@ let emptied (r : region) (@keeps q : inout mutable pool r) : unit
   for k in 0 .. idle
     invariant ok q && q.p.idle = idle && q.p.n = old q.p.n
   do
-    if k >= q.cold then
-      (let s : usize = q.p.lst.[k * 8 + 7] in
-       if s < q.p.used && q.p.cls.[s] >= 7 then
-         (release_free q.p s;
-          let _ = advise q.p.mem.[s * 1048576 .. s * 1048576 + 1048576] 1048576 q.advice in ())
-       else ())
-    else ()
+    let s : usize = q.p.lst.[k * 8 + 7] in
+    (if s < q.p.used && q.p.cls.[s] >= 7 then
+       (let twin = s ^ 1 in
+        halves s;
+        release_free q.p s;
+        if twin < q.p.used && q.p.cls.[twin] >= 7 then
+          (if twin > s then
+             (release_free q.p twin;
+              let _ = advise q.p.mem.[s * 1048576 .. s * 1048576 + 2097152] 2097152 q.advice in ())
+           else ())
+        else (let _ = advise q.p.mem.[s * 1048576 .. s * 1048576 + 1048576] 1048576 q.advice in ()))
+     else ())
   done;
   q.cold <- idle

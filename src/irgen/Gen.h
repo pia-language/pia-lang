@@ -219,6 +219,11 @@ struct Binding {
   // A pattern's `borrowed` or `inout` binder (ADR 0112, section 2): a ref
   // to an element of its lender, in place, which it may not consume.
   std::string refMode;
+  // Such a binder's loans of the places it refers through, where all that
+  // the source holds is from `program`. They keep the source as it is while
+  // the binder is used, and a value read from the binder does not carry them:
+  // it borrows what it would if read from the source itself.
+  std::vector<std::shared_ptr<Binding>> refPlaces;
 };
 using BindingPtr = std::shared_ptr<Binding>;
 
@@ -2917,6 +2922,7 @@ private:
   Lenders lendersOf(const Node &n);
 
   Lenders loansOf(const Node &n);
+  static Lenders heldLenders(const Binding &b);
 
   static BindingPtr endsEarly(const Lenders &from);
 
