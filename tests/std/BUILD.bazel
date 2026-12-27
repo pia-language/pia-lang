@@ -129,6 +129,7 @@ filegroup(
         "//lib/Pia/Mem:owned_vec",
         "//lib/Pia/Sys:fs",
         "//lib/Pia/Sys:pages",
+        "//lib/Pia/Sys:parts",
         "//lib/Pia/Sys:thread",
         "//lib/Pia/Sys:process",
         "//lib/Pia/Text/Json:dom",
@@ -156,6 +157,7 @@ filegroup(
         "//lib/Pia/Task:fibre",
         "//lib/Pia/Task:queue",
         "//lib/Pia:io",
+        "//lib/Pia/Io:files",
         "//lib/Pia/Io:offload",
         "//lib/Pia/Io:timers",
         "//lib/Pia:wrap",
@@ -224,6 +226,7 @@ lit_tests(
         "//lib/Pia:Exec.pia",
         "//lib/Pia:Chan.pia",
         "//lib/Pia:Io.pia",
+        "//lib/Pia/Io:Files.pia",
         "//lib/Pia/Io:Offload.pia",
         "//lib/Pia/Io:Timers.pia",
         "//lib/Pia:Sync.pia",
@@ -359,6 +362,7 @@ lit_tests(
         "//lib/Pia/Mem:Vec.pia",
         "//lib/Pia/Mem:OwnedVec.pia",
         "//lib/Pia/Sys:Fs.pia",
+        "//lib/Pia/Sys:Parts.pia",
         "//lib/Pia/Sys:Process.pia",
         "//lib/Pia/Sys:Pages.pia",
         "//lib/Pia/Sys:Net.pia",
@@ -715,6 +719,30 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :io_offload_run)"],
     data = [":io_offload_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/io_files_run.pia: one file that two tasks write and then read (#79).
+pia_binary(
+    name = "io_files_run",
+    src = "Inputs/io_files_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:io",
+        "//lib/Pia:task",
+        "//lib/Pia/Io:files",
+        "//lib/Pia/Io:offload",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:parts",
+    ],
+)
+
+sh_test(
+    name = "io_files_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :io_files_run)"],
+    data = [":io_files_run"],
     target_compatible_with = PIA_TARGETS,
 )
 
@@ -3448,6 +3476,27 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :thread_run)"],
     data = [":thread_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/parts_run.pia: one file that a spread writes (#79), in the test's
+# temporary directory.
+pia_binary(
+    name = "parts_run",
+    src = "Inputs/parts_run.pia",
+    cc_deps = ["@llvm-project//mlir:mlir_async_runtime"],
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:parts",
+    ],
+)
+
+sh_test(
+    name = "parts_run_test",
+    srcs = ["fs_run_test.sh"],
+    args = ["$(rootpath :parts_run)"],
+    data = [":parts_run"],
     target_compatible_with = PIA_TARGETS,
 )
 

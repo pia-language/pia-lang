@@ -604,9 +604,19 @@ BindingPtr Gen::ownerOfView(Value view) {
 // The tile of a view, or null when an iteration owns the cell of its own
 // number.
 const Gen::SpreadTile *Gen::tileOfView(Value view) {
-  for (const auto &[name, tile] : spread_->tiles)
-    if (BindingPtr b = lookup(name); b && sameView(b->value, view))
+  return tileOfView(*spread_, view);
+}
+
+// Two names may be one buffer, whose cells then have one owner: every
+// look for a view's tile gives the same one, whatever name it came by.
+const Gen::SpreadTile *Gen::tileOfView(const SpreadScope &sc, Value view) {
+  for (const auto &[name, tile] : sc.tiles) {
+    Value v = tile.view;
+    if (BindingPtr b = v ? nullptr : lookup(name))
+      v = b->value;
+    if (sameView(v, view))
       return &tile;
+  }
   return nullptr;
 }
 
@@ -745,6 +755,35 @@ bool Gen::readIndex(const Node &n, bool add, const SpreadScope &sc,
   });
 }
 
+// `g.a.b` as the source writes it, or nothing when `n` is not a name or a
+// field of one.
+static std::string placeText(const Node &n) {
+  if (n.kind == NodeKind::Name)
+    return n.text;
+  if (n.kind != NodeKind::Field || n.kids.empty())
+    return {};
+  std::string of = placeText(*n.kids[0]);
+  return of.empty() ? of : cat(of, ".", n.text);
+}
+
+// The buffer that `n`, a name or a field of one, is at the start of a
+// spread, or null when a name in it is bound in the body.
+Value Gen::placeView(Location l, const Node &n, SpreadScope &sc) {
+  if (n.kind == NodeKind::Name) {
+    BindingPtr b = lookup(n.text);
+    return b && !b->spec ? b->value : Value();
+  }
+  Value of = placeView(l, *n.kids[0], sc);
+  auto rt = of ? mlir::dyn_cast<RecordType>(of.getType()) : RecordType();
+  std::optional<unsigned> i =
+      rt ? rt.fieldIndex(n.text) : std::optional<unsigned>();
+  if (!i || rt.isSpecField(*i))
+    return {};
+  sc.tileReads.push_back(
+      create<FieldOp>(l, rt.getFieldTypes()[*i], of, b_.getStringAttr(n.text)));
+  return sc.tileReads.back()->getResult(0);
+}
+
 // The tiles of the buffers a spread's body indexes, read from the indices
 // it writes at (#76). `dst.[4 * i + j]` gives tiles of 4, and
 // `dst.[i - lo]` cell `i - lo`. This only proposes who owns what: each
@@ -752,6 +791,7 @@ bool Gen::readIndex(const Node &n, bool add, const SpreadScope &sc,
 void Gen::findTiles(Location l, const Node &body, SpreadScope &sc) {
   std::map<std::string, const Node *> lets;
   std::map<std::string, std::vector<const Node *>> writes, all;
+  std::map<std::string, const Node *> fields; // the buffers that are fields
   std::function<void(const Node &)> scan = [&](const Node &n) {
     if (n.kind == NodeKind::Assert || n.kind == NodeKind::Assume)
       return;
@@ -759,16 +799,19 @@ void Gen::findTiles(Location l, const Node &body, SpreadScope &sc) {
         n.kids[0]->kids.empty())
       lets.emplace(n.text, n.kids[3].get());
     auto indexed = [](const Node &x) {
-      return x.kind == NodeKind::Index && x.kids.size() == 2 &&
-             x.kids[0]->kind == NodeKind::Name;
+      return x.kind == NodeKind::Index && x.kids.size() == 2
+                 ? placeText(*x.kids[0])
+                 : std::string();
     };
-    if (indexed(n)) {
+    if (std::string of = indexed(n); !of.empty()) {
       const Node *at = n.kids[1].get();
-      all[n.kids[0]->text].push_back(
-          at->kind == NodeKind::Range ? at->kids[0].get() : at);
+      all[of].push_back(at->kind == NodeKind::Range ? at->kids[0].get() : at);
+      if (n.kids[0]->kind == NodeKind::Field)
+        fields.emplace(of, n.kids[0].get());
     }
-    if (n.kind == NodeKind::Assign && indexed(*n.kids[0]))
-      writes[n.kids[0]->kids[0]->text].push_back(n.kids[0]->kids[1].get());
+    if (n.kind == NodeKind::Assign)
+      if (std::string of = indexed(*n.kids[0]); !of.empty())
+        writes[of].push_back(n.kids[0]->kids[1].get());
     for (const syntax::NodePtr &k : n.kids)
       if (k)
         scan(*k);
@@ -807,6 +850,11 @@ void Gen::findTiles(Location l, const Node &body, SpreadScope &sc) {
     if (!ok || !tile)
       continue;
     SpreadTile out;
+    if (auto f = fields.find(name); f != fields.end()) {
+      out.view = placeView(l, *f->second, sc);
+      if (!out.view || !elementType(out.view.getType()))
+        continue;
+    }
     if (!tile->minus.empty()) {
       // `i - lo`, one cell for each iteration.
       if (tile->minus.size() > 1 || !tile->plus.empty() || tile->literal ||
@@ -1523,6 +1571,7 @@ R Gen::genSpread(const Node &n) {
   Value step = create<mlir::arith::ConstantIndexOp>(l, 1);
   if (t == types_.usize())
     findTiles(l, body, sc);
+  std::vector<mlir::Operation *> tileReads = sc.tileReads;
   auto forOp = create<mlir::scf::ForOp>(l, lb, ub, step, mlir::ValueRange{});
   forOp->setAttr("pia.spread", b_.getUnitAttr());
   // Codegen splits the body into phases at its collectives (ADR 0086,
@@ -1555,10 +1604,9 @@ R Gen::genSpread(const Node &n) {
       if (!wb || !sc.outside.count(wb.get()))
         continue;
       auto owner = sc.owners.find(name);
-      auto tile = sc.tiles.find(name);
       auto h = forgetOthers(l, wb->value, i,
                             owner != sc.owners.end() ? owner->second : nullptr,
-                            tile != sc.tiles.end() ? &tile->second : nullptr);
+                            tileOfView(sc, wb->value));
       h->setAttr("pia.from_start", b_.getUnitAttr());
     }
     enterLoop(l, body);
@@ -1618,6 +1666,10 @@ R Gen::genSpread(const Node &n) {
     if (r)
       create<mlir::scf::YieldOp>(l);
     popScope();
+    // A field that nothing asked after is not code.
+    for (mlir::Operation *f : llvm::reverse(tileReads))
+      if (f->use_empty())
+        f->erase();
     if (!r)
       return r;
   }

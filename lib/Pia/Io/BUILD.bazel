@@ -4,6 +4,7 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "Files.pia",
     "Offload.pia",
     "Timers.pia",
 ])
@@ -34,6 +35,22 @@ pia_library(
         "//lib/Pia/Sync:signal",
         "//lib/Pia/Sys:net",
         "//lib/Pia/Sys:thread",
+        "//lib/Pia/Task:queue",
+    ],
+)
+
+# Pia.Io.Files (#79): files read and written by tasks, on a pool's threads.
+# tests/std:io_files_run_test runs it.
+pia_library(
+    name = "files",
+    src = "Files.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":offload",
+        "//lib/Pia:io",
+        "//lib/Pia:task",
+        "//lib/Pia/Sys:fs",
+        "//lib/Pia/Sys:parts",
         "//lib/Pia/Task:queue",
     ],
 )

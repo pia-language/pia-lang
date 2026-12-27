@@ -1,0 +1,10 @@
+(* Pia.Sys.Parts (#79): one file that several threads or tasks write at once.
+   Inputs/parts_run.pia writes one from a spread, and parts_races.pia has
+   what is not proved.
+// RUN: FileCheck %s < %S/../../lib/Pia/Sys/parts.goals
+*)
+
+(*
+// CHECK-NOT: failed
+// CHECK: 50 proved, 0 failed, 0 skipped
+*)

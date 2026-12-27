@@ -3247,6 +3247,7 @@ private:
   struct SpreadTile {
     Value base, size, lead; // each null when it changes nothing
     std::string text;       // `c = i - lo`, for a goal's claim
+    Value view;             // the buffer, when it is a record's field
   };
 
   struct SpreadScope {
@@ -3256,6 +3257,7 @@ private:
     std::set<std::string> written;     // the buffers the body writes
     std::map<std::string, BindingPtr> owners;
     std::map<std::string, SpreadTile> tiles;
+    std::vector<mlir::Operation *> tileReads; // the reads of fields for them
     bool footprint = false; // a function's @owns, not a spread
     // Collectives (ADR 0086): the range, the buffers a collective published,
     // readable everywhere until the next collective, and the if, for and
@@ -3360,6 +3362,8 @@ private:
   BindingPtr ownerOfView(Value view);
 
   const SpreadTile *tileOfView(Value view);
+  const SpreadTile *tileOfView(const SpreadScope &sc, Value view);
+  Value placeView(Location l, const Node &n, SpreadScope &sc);
 
   contract::HavocOthersOp forgetOthers(Location l, Value buffer, Value iv,
                                        const BindingPtr &owner,
