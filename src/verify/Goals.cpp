@@ -749,7 +749,11 @@ Encoder::describe(Operation *op) {
 
 bool Encoder::within(const Interval &i, IntType t) {
   Interval r = rangeOf(t);
-  return r.first.sle(i.first) && i.second.sle(r.second);
+  // An interval may come at another width, as exactArithRange's do, and
+  // comparing APInts of two widths reads past the narrower one (#2133).
+  unsigned w = std::max(i.first.getBitWidth(), kRangeBits);
+  return r.first.sext(w).sle(i.first.sext(w)) &&
+         i.second.sext(w).sle(r.second.sext(w));
 }
 
 // The values `v` can take, from its type, looking through widening

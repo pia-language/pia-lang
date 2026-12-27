@@ -84,6 +84,9 @@ struct Options {
   // made. Its own module proved it, and the check here only lets instances
   // be discharged by that proof (#1783).
   bool checkImportsOnUse = false;
+  // The same, but only in a file that defines no generic of its own,
+  // whose definition checks need the imported proofs first (#1803).
+  bool checkImportsOnUseWithoutGenerics = false;
   // Statics of generic types (ADR 0120, section 2) are threaded one buffer
   // per instance, and which instances a function reaches depends on the
   // type arguments of its calls, which only IRGen deduces. So piac runs
