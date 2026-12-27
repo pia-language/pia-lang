@@ -214,8 +214,9 @@ std::optional<Gen::RecLayout> Gen::recLayout(RecType rec) {
     uint64_t size = 0;
     uint64_t align = 0;
     int64_t fill = 0;
-    if (mlir::isa<UnboundedIntType, RealType, SortType>(f) ||
-        f == types_.boolType()) {
+    if (mlir::isa<UnboundedIntType, RealType, SortType>(f)) {
+      align = 1; // Spec-only: no bytes.
+    } else if (f == types_.boolType()) {
       size = align = 1;
     } else if (auto it = mlir::dyn_cast<IntType>(f)) {
       size = align = scalarBytes(f);
@@ -224,13 +225,13 @@ std::optional<Gen::RecLayout> Gen::recLayout(RecType rec) {
     } else if (auto ft = mlir::dyn_cast<mlir::FloatType>(f)) {
       size = align = ft.getWidth() / 8;
     } else if (auto sl = mlir::dyn_cast<SliceType>(f)) {
-      // One descriptor, so its elements must be one buffer: plain, or
-      // a recursive value, not records that split into several.
+      // An address and a length, so its elements must be one buffer:
+      // plain, or a recursive value, not records that split into several.
       Type e = sl.getElementType();
       if (!mlir::isa<IntType, mlir::FloatType, RecType>(e) &&
           e != types_.boolType())
         return std::nullopt;
-      size = 40;
+      size = 16;
       align = 8;
     } else {
       return std::nullopt;
