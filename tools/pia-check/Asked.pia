@@ -1,0 +1,290 @@
+(* Pia.Check.Asked: whether a term says what a called function asks for
+   (ADR 0122, amendment 1).
+
+   The goal of a call is that the function's `requires` holds of the call's
+   arguments. Nothing need be known of the terms that the function's own goals
+   have: here its code is read again, with the term of an argument for each
+   parameter, up to the operand of the `requires`. A term w says value v of that
+   code when
+
+   - v is a parameter, and w is the term of the argument there, which is right;
+   - v is the length of one, and w is that of the argument's; or
+   - an operation gives v, and w is its operator over terms that say its
+     operands, with the room for it that Pia.Check.Values asks for.
+
+   The first goal of a call answers for the first `requires` that the function
+   states, and so on. tests/lean/Raised.lean proves the rule (`image_sound`). *)
+module Pia.Check.Asked : Asked
+
+import Pia.Check.CoreFile.Reader { core, logic, code }
+import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, row, mark, meaning, from_row, nth_arg, put }
+import Pia.Check.Values.Values { base, notes, known, term_at, measurable, long_at, operand, has, top, breadth, number_size, spells, bare, worked, joined, holds_it, made_by, base_of, is_known, the_term, is_measurable, the_long, the_operand, does_have, the_top, the_breadth, the_number_size, does_spell, is_bare, is_worked, is_joined, does_hold_it }
+
+interface Asked = sig
+  (** Where the operations and the values of function g start. *)
+  let spec home : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> base
+  (** The terms in w of the operands that an operation of class q, whose
+      attribute is of class d, has when w is its term. *)
+  let spec left : (l : logic) -> (b : base) -> (q : u8) -> (d : u8) -> (w : u32) -> u32
+  let spec right : (l : logic) -> (b : base) -> (q : u8) -> (d : u8) -> (w : u32) -> u32
+  (** The size of what an operation of class q gives of numbers of sizes i
+      and j. *)
+  let spec needs : (q : u8) -> (i : u8) -> (j : u8) -> u8
+  (** The size of argument v of the call o where w is its term, else 0. *)
+  let spec given : (k : code) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> (w : u32) -> u8
+  (** The same of its length. *)
+  let spec given_long : (k : code) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> (w : u32) -> u8
+  (** The size of what operation p gives, which has no operand, where w is its
+      term, else 0. *)
+  let spec plain : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (p : usize) -> (w : u32) -> u8
+  (** The size of what operation p gives of two numbers of sizes i and j whose
+      terms are in w, where w is its term, else 0. *)
+  let spec of_both : (c : core) -> (k : code) -> (l : logic) -> (b : base) -> (p : usize) -> (w : u32) -> (i : u8) -> (j : u8) -> u8
+  (** Operation p, counted in function g, gives value v alone. *)
+  let spec gives_it : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (p : u32) -> (v : u32) -> bool
+  (** Operation p only changes the type of its operand. *)
+  let spec same_value : (c : core) -> (k : code) -> (l : logic) -> (p : usize) -> bool
+  (** The size of value v of function g, which the call o has, where w says it,
+      and else 0, to a depth of d. *)
+  let spec image : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (g : usize) -> (b : base) -> (o : usize) -> (v : u32) -> (w : u32) -> (d : u32) -> u8
+  (** How many `requires` there are between operations lo and p. *)
+  let spec asked_before : (c : core) -> (lo : usize) -> (p : usize) -> usize
+  (** Operation p is the `requires` of function g that has j before it. *)
+  let spec asks_nth : (c : core) -> (k : code) -> (l : logic) -> (g : usize) -> (p : usize) -> (j : usize) -> bool
+  (** Term w says that what the function called by o asks for in its `requires`
+      with j before it is so. *)
+  let spec wants : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (j : usize) -> (w : u32) -> bool
+  let does_want : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (j : usize) -> (w : u32) -> bool
+    ensures result ==> wants c k l n b o j w
+  (** Notes which operation gives each value, and which function each call
+      calls, with a word for each name to work in. *)
+  let note_calls : (c : core) -> (k : code) -> (l : logic) -> (by : inout mutable [u32]) -> (at : inout mutable [u32]) -> (one : inout mutable [u32]) -> unit
+end
+
+let spec home (c : core) (k : code) (l : logic) (g : usize) : base
+= { op = start c.fend g; term = start l.tend g; value = start k.vend g }
+
+let spec left (l : logic) (b : base) (q : u8) (d : u8) (w : u32) : u32
+= if q = 71 || q = 69 && d = 88 then arg_of l (b.term + arg_of l (b.term + w) 0) 0 else arg_of l (b.term + w) 0
+
+let spec right (l : logic) (b : base) (q : u8) (d : u8) (w : u32) : u32
+= if q = 71 || q = 69 && d = 88 then arg_of l (b.term + arg_of l (b.term + w) 0) 1
+  else if q = 75 then arg_of l (b.term + arg_of l (b.term + w) 1) 0
+  else arg_of l (b.term + w) 1
+
+let spec needs (q : u8) (i : u8) (j : u8) : u8
+= if q = 74 || q = 75 then (if i < j then j else i) +| 1
+  else if q = 76 then i +| j
+  else if q = 77 || q = 78 then i
+  else 250
+
+let spec given (k : code) (n : notes) (b : base) (o : usize) (v : u32) (w : u32) : u8 @opaque
+= if known n b (operand k o v) && term_at k b (operand k o v) = w then flag n.size (b.value + operand k o v) else 0
+
+let spec given_long (k : code) (n : notes) (b : base) (o : usize) (v : u32) (w : u32) : u8 @opaque
+= if measurable n b (operand k o v) && long_at k b (operand k o v) = w then 65 else 0
+
+let spec plain (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : u8 @opaque
+= let q = means c.class c.oname p in
+  if q = 68 && means c.class k.detail p = 85 then (if top c l b w = 21 then 250 else 0)
+  else if q = 68 && means c.class k.detail p = 86 then (if top c l b w = 56 then 250 else 0)
+  else if (q = 67 || q = 68) && spells c k l b p w then number_size l (start l.nend (get k.detail p) + 6)
+  else 0
+
+let spec of_both (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) (i : u8) (j : u8) : u8 @opaque
+= let q = means c.class c.oname p in
+  let d = means c.class k.detail p in
+  let x = left l b q d w in
+  let y = right l b q d w in
+  if i <> 0 && j <> 0 && (worked c l b q d w x y || bare k l p && joined c l b q w x y) && holds_it q (needs q i j) i j (breadth c l b w)
+  then needs q i j else 0
+
+let spec gives_it (c : core) (k : code) (l : logic) (g : usize) (p : u32) (v : u32) : bool @opaque
+= let o : usize = (home c k l g).op + p in
+  o < get c.fend g && get k.gives o = 1 && v = made_by k g (home c k l g) p
+
+let spec same_value (c : core) (k : code) (l : logic) (p : usize) : bool @opaque
+= means c.class c.oname p = 79 && means c.class k.detail p = 84 || means c.class c.oname p = 80 && bare k l p
+
+let rec spec image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (o : usize) (v : u32) (w : u32) (d : u32) : u8 @opaque
+  decreases d
+= let i = get n.by ((home c k l g).value + v) in
+  let p : usize = (home c k l g).op + (if i = 0 then 0 else i - 1) in
+  if v < get k.takes g then given k n b o v w
+  else if d = 0 || i = 0 || gives_it c k l g (i - 1) v = false then 0
+  else if has k p 0 then plain c k l b p w
+  else if has k p 1 then (
+    if means c.class c.oname p = 83 then (if operand k p 0 < get k.takes g then given_long k n b o (operand k p 0) w else 0)
+    else if same_value c k l p then image c k l n g b o (operand k p 0) w (d - 1) else 0)
+  else if has k p 2 then
+    of_both c k l b p w
+      (image c k l n g b o (operand k p 0) (left l b (means c.class c.oname p) (means c.class k.detail p) w) (d - 1))
+      (image c k l n g b o (operand k p 1) (right l b (means c.class c.oname p) (means c.class k.detail p) w) (d - 1))
+  else 0
+
+let rec spec asked_before (c : core) (lo : usize) (p : usize) : usize @opaque
+  ensures result <= p
+  decreases p
+= if p <= lo then 0
+  else asked_before c lo (p - 1) + (if means c.class c.oname (p - 1) = 1 && get c.parent (p - 1) = 0 then 1 else 0)
+
+let lemma none_asked (c : core) (lo : usize) : unit
+  ensures asked_before c lo lo = 0
+with asked_before
+= ()
+
+let lemma next_asked (c : core) (lo : usize) (p : usize) : unit
+  requires lo <= p && p < max usize
+  ensures asked_before c lo (p + 1) = asked_before c lo p + (if means c.class c.oname p = 1 && get c.parent p = 0 then 1 else 0)
+with asked_before
+= ()
+
+let spec asks_nth (c : core) (k : code) (l : logic) (g : usize) (p : usize) (j : usize) : bool @opaque
+= start c.fend g <= p && p < get c.fend g && means c.class c.oname p = 1 && get c.parent p = 0 &&
+  asked_before c (start c.fend g) p = j
+
+let spec wants (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (j : usize) (w : u32) : bool @opaque
+= let g : usize = if get n.one o = 0 then 0 else get n.one o - 1 in
+  get n.one o <> 0 && g < len c.fname && get c.fname g = get c.callee o && has k o (get k.takes g) &&
+  exists (p in 0 .. len c.oname). asks_nth c k l g p j && has k p 1 && image c k l n g b o (operand k p 0) w 40 = 250
+
+let the_left (l : logic) (b : base) (q : u8) (d : u8) (w : u32) : u32
+  ensures result = left l b q d w
+= let tb : usize = b.term in
+  let x = nth_arg l (tb + w) 0 in
+  if q = 71 || q = 69 && d = 88 then nth_arg l (tb + x) 0 else x
+
+let the_right (l : logic) (b : base) (q : u8) (d : u8) (w : u32) : u32
+  ensures result = right l b q d w
+= let tb : usize = b.term in
+  if q = 71 || q = 69 && d = 88 then nth_arg l (tb + nth_arg l (tb + w) 0) 1
+  else (
+    let y = nth_arg l (tb + w) 1 in
+    if q = 75 then nth_arg l (tb + y) 0 else y)
+
+let is_given (k : code) (n : notes) (b : base) (o : usize) (v : u32) (w : u32) : u8
+  ensures result = given k n b o v w
+with given
+= let x = the_operand k o v in
+  let vb : usize = b.value in
+  if is_known n b x && the_term k b x = w then mark n.size (vb + x) else 0
+
+let is_given_long (k : code) (n : notes) (b : base) (o : usize) (v : u32) (w : u32) : u8
+  ensures result = given_long k n b o v w
+with given_long
+= let x = the_operand k o v in
+  if is_measurable n b x && the_long k b x = w then 65 else 0
+
+let is_plain (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) : u8
+  ensures result = plain c k l b p w
+with plain
+= let q = meaning c.class c.oname p in
+  let d = meaning c.class k.detail p in
+  if q = 68 && d = 85 then (if the_top c l b w = 21 then 250 else 0)
+  else if q = 68 && d = 86 then (if the_top c l b w = 56 then 250 else 0)
+  else if (q = 67 || q = 68) && does_spell c k l b p w then the_number_size l (from_row l.nend (row k.detail p) + 6)
+  else 0
+
+let is_of_both (c : core) (k : code) (l : logic) (b : base) (p : usize) (w : u32) (i : u8) (j : u8) : u8
+  ensures result = of_both c k l b p w i j
+with of_both
+= let q = meaning c.class c.oname p in
+  let d = meaning c.class k.detail p in
+  let x = the_left l b q d w in
+  let y = the_right l b q d w in
+  let s : u8 = if q = 74 || q = 75 then (if i < j then j else i) +| 1 else if q = 76 then i +| j else if q = 77 || q = 78 then i else 250 in
+  if i = 0 || j = 0 then 0
+  else if (is_worked c l b q d w x y || is_bare k l p && is_joined c l b q w x y) && does_hold_it q s i j (the_breadth c l b w) then s
+  else 0
+
+let does_give (c : core) (k : code) (l : logic) (g : usize) (p : u32) (v : u32) : bool
+  ensures result = gives_it c k l g p v
+with gives_it
+= let o : usize = from_row c.fend g in
+  let at = o + p in
+  let lo = if p = 0 then row k.takes g else row k.made (at - 1) in
+  at < row c.fend g && row k.gives at = 1 && v = lo
+
+let is_same_value (c : core) (k : code) (l : logic) (p : usize) : bool
+  ensures result = same_value c k l p
+with same_value
+= let q = meaning c.class c.oname p in
+  q = 79 && meaning c.class k.detail p = 84 || q = 80 && is_bare k l p
+
+let rec find_image (c : core) (k : code) (l : logic) (n : notes) (g : usize) (b : base) (o : usize) (v : u32) (w : u32) (d : u32) : u8
+  ensures result = image c k l n g b o v w d
+  decreases d
+with image
+= if v < row k.takes g then is_given k n b o v w
+  else (
+    let vb : usize = from_row k.vend g in
+    let i = row n.by (vb + v) in
+    if d = 0 || i = 0 then 0
+    else if does_give c k l g (i - 1) v = false then 0
+    else (
+      let ob : usize = from_row c.fend g in
+      let p = ob + (i - 1) in
+      let x = the_operand k p 0 in
+      if does_have k p 0 then is_plain c k l b p w
+      else if does_have k p 1 then (
+        if meaning c.class c.oname p = 83 then (if x < row k.takes g then is_given_long k n b o x w else 0)
+        else if is_same_value c k l p then find_image c k l n g b o x w (d - 1) else 0)
+      else if does_have k p 2 then (
+        let q = meaning c.class c.oname p in
+        let e = meaning c.class k.detail p in
+        let i' = find_image c k l n g b o x (the_left l b q e w) (d - 1) in
+        let j' = find_image c k l n g b o (the_operand k p 1) (the_right l b q e w) (d - 1) in
+        is_of_both c k l b p w i' j')
+      else 0))
+
+(* The `requires` of function g that has j before it, or an operation past its
+   last. *)
+let find_nth (c : core) (k : code) (l : logic) (g : usize) (j : usize) : usize
+  ensures result < len c.oname ==> asks_nth c k l g result j
+with asks_nth
+= let lo : usize = from_row c.fend g in
+  let hi : usize = row c.fend g in
+  let some : mutable usize = 0 in
+  let at : mutable usize = lo in
+  let found : mutable bool = false in
+  none_asked c lo;
+  while found = false && at < hi && at < len c.oname
+    invariant lo <= at && some = asked_before c lo at && some <= at - lo
+    invariant found ==> asks_nth c k l g at j
+    decreases (if found then 0 else 1 + len c.oname - at)
+  do
+    if meaning c.class c.oname at = 1 && row c.parent at = 0 && some = j then found <- true
+    else (
+      next_asked c lo at;
+      (if meaning c.class c.oname at = 1 && row c.parent at = 0 then some <- some + 1 else ());
+      at <- at + 1)
+  done;
+  if found then at else len c.oname
+
+let does_want (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (j : usize) (w : u32) : bool
+with wants
+= let g' = row n.one o in
+  if g' = 0 then false
+  else (
+    let g : usize = g' - 1 in
+    if g >= len c.fname then false
+    else if row c.fname g <> row c.callee o || does_have k o (row k.takes g) = false then false
+    else (
+      let p = find_nth c k l g j in
+      if p >= len c.oname then false
+      else does_have k p 1 && find_image c k l n g b o (the_operand k p 0) w 40 = 250))
+
+let note_calls (c : core) (k : code) (l : logic) (by : inout mutable [u32]) (at : inout mutable [u32]) (one : inout mutable [u32]) : unit
+= for f in 0 .. len c.fname do
+    if row c.how f < 7 && f < 0xffff_ffff then put at (row c.fname f) (f + 1) else ()
+  done;
+  for f in 0 .. len c.fname do
+    let lo : usize = from_row c.fend f in
+    let vb : usize = from_row k.vend f in
+    let hi : usize = row c.fend f in
+    for o in lo .. (if hi < lo then lo else hi) do
+      if meaning c.class c.oname o = 8 then put one o (row at (row c.callee o)) else ();
+      let from : usize = if o = lo then row k.takes f else row k.made (o - 1) in
+      if row k.gives o = 1 && o - lo < 0xffff_ffff then put by (vb + from) (o - lo + 1) else ()
+    done
+  done

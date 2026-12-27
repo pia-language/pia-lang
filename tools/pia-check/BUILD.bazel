@@ -240,10 +240,22 @@ pia_library(
 )
 
 pia_library(
+    name = "asked",
+    src = "Asked.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
     name = "raised",
     src = "Raised.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":asked",
         ":core_file",
         ":terms",
         ":values",
@@ -394,6 +406,7 @@ pia_binary(
     target_compatible_with = PIA_TARGETS,
     visibility = ["//visibility:public"],
     deps = [
+        ":asked",
         ":calls",
         ":carried",
         ":cells",
@@ -465,6 +478,7 @@ sh_test(
         "$(rootpath testdata/followed.pia)",
         "$(rootpath testdata/raised.pia)",
         "$(rootpath testdata/reached.pia)",
+        "$(rootpath testdata/called.pia)",
     ],
     data = [
         "testdata/aborts.pia",
@@ -501,6 +515,7 @@ sh_test(
         "testdata/followed.pia",
         "testdata/raised.pia",
         "testdata/reached.pia",
+        "testdata/called.pia",
     ],
     target_compatible_with = PIA_TARGETS,
 )
