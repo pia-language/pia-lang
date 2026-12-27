@@ -200,6 +200,7 @@ The rules of the contract checker that say what a goal asks go on beside these.
 - **Few goals need a law.** A trial of the rounds in Python, with Z3 and no quantifiers in the place of the kernels, settled 1,303 of 1,313 goals sampled from five modules: the rope, the red-black tree's insert, the B+ tree's rebalance and node insert, and the flat map. None took more than four rounds, and about 85% needed no law. Proving `HashMap.pia` ran out of memory on the shared machine, so it is not in the sample.
 - **Order and equality have to be kernels.** Written as laws, transitivity of `less` and `same` gave 2,732 instances in the fourth round alone. That equal keys give equal answers never settled as a law.
 - **Any order ends the same.** `tools/pia-check/Rounds.pia` proves it of rules over facts: the rounds end, with every rule kept, and with only what is so in every world that keeps them. It also proves that the facts marked for an answer are enough for it, and that rules may be added between rounds. All 362 goals are proved, in 15 seconds of processor time.
+- **A kernel fits, and its *no* means no.** `tools/pia-check/Equality.pia` is the first one, and runs in turn with the rounds until neither adds a fact. It proves that every fact added follows, and that the facts it ends with are themselves a world that keeps every rule, so what it leaves out does not follow. All 821 goals are proved, in 50 seconds of processor time.
 
 ### What stays trusted
 
