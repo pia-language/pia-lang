@@ -387,7 +387,11 @@ void encodeJobs(mlir::ModuleOp module, const ModuleScan &scan,
         options.presburger && !p.guards, known, p.trackPremises, p.guards,
         /*paramDefs=*/false,
         // The fallback shows them, or askGuarded's query does.
-        /*showBodies=*/false, coreFile, job.outcome);
+        /*showBodies=*/false, coreFile, job.outcome,
+        // A goal file is solved as written, with nothing to fall back on,
+        // and a task's cells are asked with the numbers alone (#1398).
+        /*dropUnrelated=*/options.goalsDir.empty() && !p.trackPremises &&
+            !job.cells);
     job.script = scriptOf(job.query.smtlib);
     job.encoded = !job.query.smtlib.empty() && job.query.reached;
     if (job.cells && job.encoded) {

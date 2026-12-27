@@ -1,0 +1,47 @@
+(* A function that boxes values of eight types takes each type's default
+   heap as a hidden buffer, and each of its goals reads one of them (#2112).
+   A goal is asked without the facts about the heaps it does not reach, so
+   its query does not grow with the number of types: on eight types the
+   Z3 cost is a few hundred thousand, and on sixteen 0.18M rather than 3M.
+   A goal that does not prove without them is asked again with them.
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Alloc.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Blocks.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Pool.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Mem/Slab.pia
+// RUN: piac --emit=interface -o %t %S/../../lib/Pia/Sys/Gen/arm64_macos.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Pages.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Spans.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Tiers.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Heap.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Box.pia
+// RUN: piac --verify --verify-stats --iface-path=%t %s | FileCheck %s
+*)
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Box.Boxes as B
+
+let tagged = let (k : usize) => type { v : u64; w : u64 }
+
+let kept (x : moved tagged k) : u64
+= match B.make x with
+  | Err _ -> 0
+  | Ok b -> (let y = B.unbox b in y.v)
+
+let types (rounds : int{1..1000000000}) : u64
+= let total : mutable u64 = 0 in
+  for i in 0 .. rounds do
+    (let t1 : tagged 1 = { v = i; w = 1 } in total <- total +| kept t1);
+    (let t2 : tagged 2 = { v = i; w = 2 } in total <- total +| kept t2);
+    (let t3 : tagged 3 = { v = i; w = 3 } in total <- total +| kept t3);
+    (let t4 : tagged 4 = { v = i; w = 4 } in total <- total +| kept t4);
+    (let t5 : tagged 5 = { v = i; w = 5 } in total <- total +| kept t5);
+    (let t6 : tagged 6 = { v = i; w = 6 } in total <- total +| kept t6);
+    (let t7 : tagged 7 = { v = i; w = 7 } in total <- total +| kept t7);
+    (let t8 : tagged 8 = { v = i; w = 8 } in total <- total +| kept t8)
+  done;
+  total
+
+(*
+// CHECK: 252 proved, 0 failed, 0 skipped
+*)

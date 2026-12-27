@@ -1659,6 +1659,8 @@ Value Encoder::boundAtMost(Value part, Value whole) {
 Operation *Encoder::assertTerm(Value t) {
   facts_.push_back(t);
   auto a = create<mlir::smt::AssertOp>(t);
+  if (Operation *o = origin_ ? origin_ : step_)
+    origins_[a] = o;
   if (trackSteps_ && step_)
     steps_[a] = step_;
   lastAssert_ = a;

@@ -93,11 +93,13 @@ Dnf atom(Atom a) {
   return Dnf{Conj{std::move(a)}};
 }
 
+// Kept per thread, since every bit vector's range asks for one and a
+// query has thousands (#2112).
 DynamicAPInt pow2(unsigned w) {
-  DynamicAPInt r(1);
-  for (unsigned i = 0; i < w; ++i)
-    r *= DynamicAPInt(2);
-  return r;
+  thread_local std::vector<DynamicAPInt> powers{DynamicAPInt(1)};
+  while (powers.size() <= w)
+    powers.push_back(powers.back() * DynamicAPInt(2));
+  return powers[w];
 }
 
 // A closed interval; an absent end is unbounded.
