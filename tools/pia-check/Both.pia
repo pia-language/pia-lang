@@ -105,4 +105,4 @@ let ask_second (a : type where Kernel a) (b : type where Kernel b) (x : both a b
 
 let ask (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (acc : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
 = let f = ask x.first s pos by notes acc rules goal at via needs j0 q0 in
-  if f.full then f else ask_second x s pos by notes acc rules goal at via needs q0 j0 f.rules f.needs
+  if f.full || f.rules > j0 then f else ask_second x s pos by notes acc rules goal at via needs q0 j0 f.rules f.needs

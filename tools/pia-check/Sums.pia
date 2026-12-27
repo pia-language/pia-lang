@@ -616,92 +616,163 @@ let spec follows (rows : [row]) (parts : [part]) (via : [note]) (lo : u32) (hi :
   && spread_total parts rows.[g].lo rows.[g].hi v
   && divided d (total parts rows.[g].lo rows.[g].hi v) (most_of rows via lo hi) (val rows.[g].most)
 
-(* The search. It works on rows of 66 numbers: how often each of 32 terms is
-   counted, how often each of 32 known rows is taken, and a bound. The first of
+(* The search. It works on rows of 194 numbers: how often each of 96 terms is
+   counted, how often each of 96 known rows is taken, and a bound. The first of
    those rows is one that says that the goal does not hold. It removes one
    term after another, by adding up two rows that count it with other signs.
    A row that counts nothing, with a bound below 0, is an answer. Nothing here
    is trusted: `checked` finds that the answer is one. *)
-let blank_row (w : borrowed inout mutable [i64; 2112]) (r : int{0..31}) : unit
-= for c in 0 .. 66 do w.[r * 66 + c] <- 0 done
+let blank_row (w : borrowed inout mutable [i64; 18624]) (r : int{0..95}) : unit
+= for c in 0 .. 194 do w.[r * 194 + c] <- 0 done
 
 let small_enough (x : i64) : bool
   ensures result = (-0x3FFF'FFFF <= x && x <= 0x3FFF'FFFF)
 = -0x3FFF'FFFF <= x && x <= 0x3FFF'FFFF
 
-(* The column of a term, a new one if there is room, or 32. *)
-let column (cols : borrowed inout mutable [u32; 32]) (n : int{0..32}) (t : u32) (grow : bool) : (c : int{0..32}, n1 : int{0..32})
+(* The column of a term, a new one if there is room, or 96. *)
+let column (cols : borrowed inout mutable [u32; 96]) (n : int{0..96}) (t : u32) (grow : bool) : (c : int{0..96}, n1 : int{0..96})
   ensures n1 >= n
-= let c : mutable int{0..32} = 32 in
+= let c : mutable int{0..96} = 96 in
   for i in 0 .. n do if cols.[i] = t then c <- i else () done;
-  if c < 32 || grow = false || n = 32 then (c, n) else (
+  if c < 96 || grow = false || n = 96 then (c, n) else (
     cols.[n] <- t;
     (n, n + 1)
   )
 
-let write_bound (w : borrowed inout mutable [i64; 2112]) (r : int{0..31}) (b : pair) : unit
-= w.[r * 66 + 64] <- b.h;
-  w.[r * 66 + 65] <- b.l
+let write_bound (w : borrowed inout mutable [i64; 18624]) (r : int{0..95}) (b : pair) : unit
+= w.[r * 194 + 192] <- b.h;
+  w.[r * 194 + 193] <- b.l
 
 (* Row k, or what holds where it does not, as row r of the work. *)
-let write_row (rows : [row]) (parts : [part]) (k : u32) (against : bool) (o : int{0..31}) (w : borrowed inout mutable [i64; 2112]) (r : int{0..31}) (cols : borrowed inout mutable [u32; 32]) (n : int{0..32}) : (ok : bool, n1 : int{0..32})
+let write_row (rows : [row]) (parts : [part]) (k : u32) (against : bool) (o : int{0..95}) (w : borrowed inout mutable [i64; 18624]) (r : int{0..95}) (cols : borrowed inout mutable [u32; 96]) (n : int{0..96}) : (ok : bool, n1 : int{0..96})
   requires k < len rows && rows.[k].lo <= rows.[k].hi && rows.[k].hi <= len parts && small rows.[k].most
   ensures n1 >= n
 = blank_row w r;
   let ok : mutable bool = true in
-  let m : mutable int{0..32} = n in
+  let m : mutable int{0..96} = n in
   for i in rows.[k].lo .. rows.[k].hi
     invariant m >= n
   do
     let c, m1 = column cols m parts.[i].term true in
     m <- m1;
-    if c < 32 then (
-      let x = w.[r * 66 + c] in
+    if c < 96 then (
+      let x = w.[r * 194 + c] in
       let by : int{-0x8000'0000..0x8000'0000} = if against then 0 - parts.[i].by else parts.[i].by in
-      if small_enough x then w.[r * 66 + c] <- x + by else ok <- false
+      if small_enough x then w.[r * 194 + c] <- x + by else ok <- false
     ) else ok <- false
   done;
-  w.[r * 66 + 32 + o] <- 1;
+  w.[r * 194 + 96 + o] <- 1;
   if against then (
     let b = minus rows.[k].most in
     if is_small b then write_bound w r (next b (-1)) else ok <- false
   ) else write_bound w r rows.[k].most;
   (ok, m)
 
-(* Whether a known row counts the same parts as row k and allows less, or the
-   same and comes before it, so that row k says nothing more. *)
-let beaten (rows : [row]) (parts : [part]) (s : [bool]) (k : u32) (spec n : usize) : bool
-  requires shaped rows parts n (len s) && k < len rows
-= let r = rows.[k] in
-  let yes : mutable bool = false in
-  for i in 0 .. len rows do
-    let q = rows.[i] in
-    if yes = false && q.lo = r.lo && q.hi = r.hi && s.[q.fact] then (
-      if less q.most r.most || (i < k && less r.most q.most = false) then yes <- true else ()
-    ) else ()
-  done;
-  yes
-
-let read_bound (w : [i64; 2112]) (r : int{0..31}) : pair = { h = w.[r * 66 + 64]; l = w.[r * 66 + 65] }
+let read_bound (w : [i64; 18624]) (r : int{0..95}) : pair = { h = w.[r * 194 + 192]; l = w.[r * 194 + 193] }
 
 (* Row r says no more than row 0, that the row asked about does not hold. With
    it, what is known could be absurd without that row, and prove nothing of it. *)
-let idle_beside (w : [i64; 2112]) (r : int{0..31}) : bool
+let idle_beside (w : [i64; 18624]) (r : int{0..95}) : bool
 = let ok : mutable bool = true in
-  for c in 0 .. 32 do if w.[r * 66 + c] <> w.[c] then ok <- false else () done;
+  for c in 0 .. 96 do if w.[r * 194 + c] <> w.[c] then ok <- false else () done;
   let a = read_bound w r in
   let b = read_bound w 0 in
   ok && is_small a && is_small b && less a b = false
 
-(* The known rows that share a term with those there are, from the goal on. *)
-let choose (rows : [row]) (parts : [part]) (s : [bool]) (g : u32) (own : borrowed inout mutable [u32; 32]) (w : borrowed inout mutable [i64; 2112]) (cols : borrowed inout mutable [u32; 32]) (spec n : usize) : int{0..32}
+(* How many rows count a term more than 0 times, and less, are kept in one
+   number, as so many ones and so many of 2 to the power of 32. *)
+let count_up (acc : borrowed inout mutable [i64]) (parts : [part]) (lo : u32) (hi : u32) (turned : bool) (more : bool) : unit
+  requires hi <= len parts
+  ensures len acc = old (len acc)
+= for i in lo .. hi
+    invariant len acc = old (len acc)
+  do
+    let t : usize = parts.[i].term in
+    let one' : i64 = if (parts.[i].by > 0) = turned then 0x1_0000_0000 else 1 in
+    if t < len acc && parts.[i].by <> 0 then acc.[t] <- (if more then acc.[t] +| one' else acc.[t] -| one') else ()
+  done
+
+(* Whether each term of the row can go against one of another. *)
+let answered (acc : [i64]) (parts : [part]) (lo : u32) (hi : u32) (turned : bool) : bool
+  requires hi <= len parts
+= let ok : mutable bool = true in
+  for i in lo .. hi do
+    let t : usize = parts.[i].term in
+    if t < len acc && parts.[i].by <> 0 then (
+      let n = acc.[t] in
+      let there = if (parts.[i].by > 0) = turned then (n & 0xFFFF_FFFF) <> 0 else n > 0xFFFF_FFFF in
+      if there then () else ok <- false
+    ) else ()
+  done;
+  ok
+
+(* The known rows, but of those that count the same parts, at the same place,
+   only the one that allows least. *)
+let best_of (rows : [row]) (parts : [part]) (s : [bool]) (top : int{0..4096}) (live : borrowed inout mutable [bool; 4096]) (spec n : usize) : unit
+  requires shaped rows parts n (len s) && top <= len rows
+= let best : mutable [int{0..4096}; 4096] = zeros in
+  for k in 0 .. top do
+    let x = rows.[k] in
+    let known = s.[x.fact] in
+    live.[k] <- known;
+    if known then (
+      let slot : usize = x.lo % 4096 in
+      let b = best.[slot] in
+      if b = 0 || b > top then best.[slot] <- k + 1
+      else (
+        let y = rows.[b - 1] in
+        if y.lo <> x.lo || y.hi <> x.hi then ()
+        else if less x.most y.most then (live.[b - 1] <- false; best.[slot] <- k + 1)
+        else live.[k] <- false
+      )
+    ) else ()
+  done
+
+(* The known rows that may have a part in making row g, or false if none can.
+   A row with a term that all others count with the same sign is of no use, as
+   that term would be left; and without it others may be of no use. *)
+let useful (rows : [row]) (parts : [part]) (s : [bool]) (g : u32) (acc : borrowed inout mutable [i64]) (live : borrowed inout mutable [bool; 4096]) (spec n : usize) : bool
+  requires shaped rows parts n (len s) && g < len rows
+  ensures len acc = old (len acc)
+= for t in 0 .. len acc
+    invariant len acc = old (len acc)
+  do acc.[t] <- 0 done;
+  let top : int{0..4096} = if len rows < 4096 then len rows else 4096 in
+  best_of rows parts s top live n;
+  count_up acc parts rows.[g].lo rows.[g].hi true true;
+  for k in 0 .. top
+    invariant len acc = old (len acc)
+  do if live.[k] then count_up acc parts rows.[k].lo rows.[k].hi false true else () done;
+  let more : mutable bool = true in
+  for pass in 0 .. 256
+    invariant len acc = old (len acc)
+  do
+    if more then (
+      more <- false;
+      for k in 0 .. top
+        invariant len acc = old (len acc)
+      do
+        if live.[k] && answered acc parts rows.[k].lo rows.[k].hi false = false then (
+          live.[k] <- false;
+          more <- true;
+          count_up acc parts rows.[k].lo rows.[k].hi false false
+        ) else ()
+      done;
+      if answered acc parts rows.[g].lo rows.[g].hi true then () else more <- false
+    ) else ()
+  done;
+  answered acc parts rows.[g].lo rows.[g].hi true
+
+(* The known rows that share a term with those there are, from the goal on. A
+   goal with no parts asks whether what is known is absurd: any row will do. *)
+let choose (rows : [row]) (parts : [part]) (s : [bool]) (use : [bool; 4096]) (g : u32) (own : borrowed inout mutable [u32; 96]) (w : borrowed inout mutable [i64; 18624]) (cols : borrowed inout mutable [u32; 96]) (spec n : usize) : int{0..96}
   requires shaped rows parts n (len s) && g < len rows
   ensures forall (i in 1 .. result). own.[i] < len rows && s.[rows.[own.[i]].fact]
 = let ok, m0 = write_row rows parts g true 0 w 0 cols 0 in
-  let m : mutable int{0..32} = m0 in
-  let used : mutable int{0..32} = if ok then 1 else 0 in
+  let m : mutable int{0..96} = m0 in
+  let used : mutable int{0..96} = if ok then 1 else 0 in
   let more : mutable bool = ok in
-  for pass in 0 .. 32
+  for pass in 0 .. 96
     invariant used > 0 || more = false
     invariant forall (i in 1 .. used). own.[i] < len rows && s.[rows.[own.[i]].fact]
   do
@@ -711,15 +782,16 @@ let choose (rows : [row]) (parts : [part]) (s : [bool]) (g : u32) (own : borrowe
         invariant used > 0
         invariant forall (i in 1 .. used). own.[i] < len rows && s.[rows.[own.[i]].fact]
       do
-        if used < 32 && s.[rows.[k].fact] then (
+        if used < 96 && k < 4096 && use.[k] && s.[rows.[k].fact] then (
           let near : mutable bool = false in
+          let any_row = rows.[g].lo >= rows.[g].hi in
           for i in 1 .. used do if own.[i] = k then near <- true else () done;
           if near then () else (
             for i in rows.[k].lo .. rows.[k].hi do
               let c, _ = column cols m parts.[i].term false in
-              if c < 32 then near <- true else ()
+              if c < 96 then near <- true else ()
             done;
-            if near && beaten rows parts s k n = false then (
+            if near || any_row then (
               let fine, m1 = write_row rows parts k false used w used cols m in
               m <- m1;
               if fine && idle_beside w used = false then (
@@ -748,10 +820,11 @@ let gcd_of (a : int{1..0x3FFF'FFFF}) (b : int{1..0x3FFF'FFFF}) : int{1..0x3FFF'F
   x
 
 (* Takes row a from row i as often as makes column c of row i 0. Row i itself is
-   taken a number of times above 0. *)
-let clear (w : borrowed inout mutable [i64; 2112]) (a : int{0..31}) (c : int{0..63}) (i : int{0..31}) : bool
-= let p = w.[a * 66 + c] in
-  let y = w.[i * 66 + c] in
+   taken a number of times above 0. The first n of `at` are the columns where row
+   a is not 0: most are, so no others are looked at where they stay as they are. *)
+let clear (w : borrowed inout mutable [i64; 18624]) (at : [int{0..191}; 192]) (n : int{0..192}) (a : int{0..95}) (c : int{0..191}) (i : int{0..95}) : bool
+= let p = w.[a * 194 + c] in
+  let y = w.[i * 194 + c] in
   if p = 0 || small_enough p = false || small_enough y = false then false
   else if y = 0 then true
   else (
@@ -762,14 +835,15 @@ let clear (w : borrowed inout mutable [i64; 2112]) (a : int{0..31}) (c : int{0..
     let k : int{0..0x3FFF'FFFF} = uy / z in
     let ka : int{-0x3FFF'FFFF..0x3FFF'FFFF} = if (p > 0) = (y > 0) then 0 - k else k in
     let ok : mutable bool = true in
-    for q in 0 .. 64 do
-      let u = w.[i * 66 + q] in
-      let v = w.[a * 66 + q] in
+    for j in 0 .. (if ki = 1 then n else 192) do
+      let q : int{0..191} = if ki = 1 then at.[j] else j in
+      let u = w.[i * 194 + q] in
+      let v = w.[a * 194 + q] in
       if small_enough u && small_enough v then (
         let e : int{-0x3FFF'FFFF..0x3FFF'FFFF} = u in
         let f : int{-0x3FFF'FFFF..0x3FFF'FFFF} = v in
         let sum_of : i64 = ki * e + ka * f in
-        w.[i * 66 + q] <- sum_of;
+        w.[i * 194 + q] <- sum_of;
         if small_enough sum_of then () else ok <- false
       ) else ok <- false
     done;
@@ -787,38 +861,41 @@ let clear (w : borrowed inout mutable [i64; 2112]) (a : int{0..31}) (c : int{0..
   )
 
 (* Whether the bound of row r is below 0. *)
-let below (w : [i64; 2112]) (r : int{0..31}) : bool
+let below (w : [i64; 18624]) (r : int{0..95}) : bool
 = let b = read_bound w r in
   let z = nothing () in
   is_small b && less b z
 
 (* Clears column c of each live row but a. A row that gets too large to go on
    with is let go. *)
-let clear_all (w : borrowed inout mutable [i64; 2112]) (live : borrowed inout mutable [bool; 32]) (a : int{0..31}) (c : int{0..63}) : unit
-= for i in 0 .. 32 do
-    if live.[i] && i <> a then (if clear w a c i then () else live.[i] <- false) else ()
+let clear_all (w : borrowed inout mutable [i64; 18624]) (live : borrowed inout mutable [bool; 96]) (a : int{0..95}) (c : int{0..191}) : unit
+= let at : mutable [int{0..191}; 192] = zeros in
+  let n : mutable int{0..192} = 0 in
+  for q in 0 .. 192 do if n < 192 && w.[a * 194 + q] <> 0 then (at.[n] <- q; n <- n + 1) else () done;
+  for i in 0 .. 96 do
+    if live.[i] && i <> a then (if clear w at n a c i then () else live.[i] <- false) else ()
   done
 
 (* Each row says that its terms and what it has to spare, a number of its own
    that is not below 0, add up to its bound. This solves a row for each term and
    lets that row go, as a term may be any number. *)
-let solve_terms (w : borrowed inout mutable [i64; 2112]) (live : borrowed inout mutable [bool; 32]) : unit
-= for c in 0 .. 32 do
-    let a : mutable int{0..32} = 32 in
-    for r in 0 .. 32 do if live.[r] && w.[r * 66 + c] <> 0 then a <- r else () done;
-    if a < 32 then (
-      let k : int{0..31} = a in
+let solve_terms (w : borrowed inout mutable [i64; 18624]) (live : borrowed inout mutable [bool; 96]) : unit
+= for c in 0 .. 96 do
+    let a : mutable int{0..96} = 96 in
+    for r in 0 .. 96 do if live.[r] && w.[r * 194 + c] <> 0 then a <- r else () done;
+    if a < 96 then (
+      let k : int{0..95} = a in
       clear_all w live k c;
       live.[k] <- false
     ) else ()
   done
 
 (* Takes row r with every sign turned round. *)
-let turn_round (w : borrowed inout mutable [i64; 2112]) (r : int{0..31}) : bool
+let turn_round (w : borrowed inout mutable [i64; 18624]) (r : int{0..95}) : bool
 = let ok : mutable bool = true in
-  for q in 0 .. 64 do
-    let u = w.[r * 66 + q] in
-    if small_enough u then w.[r * 66 + q] <- 0 - u else ok <- false
+  for q in 0 .. 192 do
+    let u = w.[r * 194 + q] in
+    if small_enough u then w.[r * 194 + q] <- 0 - u else ok <- false
   done;
   let b = read_bound w r in
   if ok && is_small b then (
@@ -827,36 +904,36 @@ let turn_round (w : borrowed inout mutable [i64; 2112]) (r : int{0..31}) : bool
     is_small t
   ) else false
 
-(* The row that adds up nothing below 0 to a bound below 0, or 32 if the search
+(* The row that adds up nothing below 0 to a bound below 0, or 96 if the search
    finds none. Each row left has one number that no other has, its `base`: the
    simplex method, that takes the first row and the first number that will do,
    so that it does not go round in circles. *)
-let find_absurd (w : borrowed inout mutable [i64; 2112]) (live : borrowed inout mutable [bool; 32]) : int{0..32}
-= let base : mutable [int{0..31}; 32] = zeros in
-  for i in 0 .. 32 do base.[i] <- i done;
-  let found : mutable int{0..32} = 32 in
+let find_absurd (w : borrowed inout mutable [i64; 18624]) (live : borrowed inout mutable [bool; 96]) : int{0..96}
+= let base : mutable [int{0..95}; 96] = zeros in
+  for i in 0 .. 96 do base.[i] <- i done;
+  let found : mutable int{0..96} = 96 in
   let more : mutable bool = true in
-  for pass in 0 .. 128 do
+  for pass in 0 .. 384 do
     if more then (
-      let r : mutable int{0..32} = 32 in
-      let first : mutable int{0..32} = 32 in
-      for i in 0 .. 32 do
+      let r : mutable int{0..96} = 96 in
+      let first : mutable int{0..96} = 96 in
+      for i in 0 .. 96 do
         if live.[i] && base.[i] < first && below w i then (
           r <- i;
           first <- base.[i]
         ) else ()
       done;
-      if r = 32 then more <- false else (
-        let k : int{0..31} = r in
-        let c : mutable int{0..32} = 32 in
-        for j in 0 .. 32 do if c = 32 && w.[k * 66 + 32 + j] < 0 then c <- j else () done;
-        if c = 32 then (
+      if r = 96 then more <- false else (
+        let k : int{0..95} = r in
+        let c : mutable int{0..96} = 96 in
+        for j in 0 .. 96 do if c = 96 && w.[k * 194 + 96 + j] < 0 then c <- j else () done;
+        if c = 96 then (
           found <- k;
           more <- false
         ) else (
-          let n : int{0..31} = c in
+          let n : int{0..95} = c in
           (if turn_round w k then () else live.[k] <- false);
-          clear_all w live k (32 + n);
+          clear_all w live k (96 + n);
           base.[k] <- n
         )
       )
@@ -866,20 +943,23 @@ let find_absurd (w : borrowed inout mutable [i64; 2112]) (live : borrowed inout 
 
 (** Looks for rows that make row g, writes them from lo on, and says how often
     they count it: 0 if it found none. *)
-let propose (rows : [row]) (parts : [part]) (s : [bool]) (g : u32) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (lo : u32) (spec n : usize) : (hi : u32, d : int{0..0x3FFF'FFFF})
+let propose (rows : [row]) (parts : [part]) (s : [bool]) (g : u32) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (lo : u32) (acc : borrowed inout mutable [i64]) (spec n : usize) : (hi : u32, d : int{0..0x3FFF'FFFF})
   requires shaped rows parts n (len s) && g < len rows && lo <= len via && len via < 0xFFFF'FFFF && len needs = len via
+  ensures len acc = old (len acc)
   ensures len via = old (len via) && len needs = old (len needs) && lo <= hi && hi <= len via
   ensures forall (i in 0 .. lo). via.[i] = old (via.[i]) && needs.[i] = old (needs.[i])
   ensures forall (i in lo .. hi). via.[i].it < len rows && needs.[i] = rows.[via.[i].it].fact && needs.[i] < len s && s.[needs.[i]]
-= let w : mutable [i64; 2112] = zeros in
-  let cols : mutable [u32; 32] = zeros in
-  let own : mutable [u32; 32] = zeros in
-  let live : mutable [bool; 32] = zeros in
-  let used = choose rows parts s g own w cols n in
+= let use : mutable [bool; 4096] = zeros in
+  if useful rows parts s g acc use n = false then (lo, 0) else (
+  let w : mutable [i64; 18624] = zeros in
+  let cols : mutable [u32; 96] = zeros in
+  let own : mutable [u32; 96] = zeros in
+  let live : mutable [bool; 96] = zeros in
+  let used = choose rows parts s use g own w cols n in
   for i in 0 .. used do live.[i] <- true done;
   solve_terms w live;
   let found = find_absurd w live in
-  if found = 32 then (lo, 0) else (
+  if found = 96 then (lo, 0) else (
     let ok : mutable bool = true in
     let hi : mutable u32 = lo in
     for i in 1 .. used
@@ -887,7 +967,7 @@ let propose (rows : [row]) (parts : [part]) (s : [bool]) (g : u32) (via : borrow
       invariant forall (k in 0 .. lo). via.[k] = old (via.[k]) && needs.[k] = old (needs.[k])
       invariant forall (k in lo .. hi). via.[k].it < len rows && needs.[k] = rows.[via.[k].it].fact && needs.[k] < len s && s.[needs.[k]]
     do
-      let m = w.[found * 66 + 32 + i] in
+      let m = w.[found * 194 + 96 + i] in
       if m = 0 then ()
       else if m > 0 && small_enough m && hi < len via then (
         via.[hi] <- { it = own.[i]; much = m };
@@ -895,9 +975,10 @@ let propose (rows : [row]) (parts : [part]) (s : [bool]) (g : u32) (via : borrow
         hi <- hi + 1
       ) else ok <- false
     done;
-    let d = w.[found * 66 + 32] in
+    let d0 = w.[found * 194 + 96] in
+    let d = if d0 = 0 && rows.[g].lo >= rows.[g].hi then 1 else d0 in
     if ok && d > 0 && small_enough d then (hi, d) else (lo, 0)
-  )
+  ))
 
 (** A row's fact is so in w just where what it adds up is at most its bound. *)
 let spec kept_by (rows : [row]) (parts : [part]) (v : [int]) (w : [bool]) : bool @opaque
@@ -943,7 +1024,7 @@ let spec made_known (rows : [row]) (parts : [part]) (via : [note]) (needs : [u32
 (* Makes the row g of known rows, if the search finds how. *)
 let try (x : sums) (s : [bool]) (acc : borrowed inout mutable [i64]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (lo : u32) (g : u32) : finding
   with shown, backed
-= let hi, d = propose x.rows x.parts s g via needs lo (len acc) in
+= let hi, d = propose x.rows x.parts s g via needs lo acc (len acc) in
   if d = 0 || checked x.rows x.parts via lo hi g d acc (len s) = false then { ok = false; at = 0; hi = lo }
   else { ok = true; at = d; hi = hi }
 

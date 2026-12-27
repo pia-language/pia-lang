@@ -1072,7 +1072,7 @@ graphed() {
       fail "the graph solver proves $(graphs "$tmp/bad.core") goals without ${op% *}, not ${op#* }"
   done
 }
-graphed "$core" 4 "smt.not 0" "smt.eq 1"
+graphed "$core" 5 "smt.not 0" "smt.eq 1"
 expect 0 "$core" "coverage checked"
 case $out in *"proved here again"*) fail "goals tried with no --solve" ;; esac
 for op in "smt.not 0" "smt.eq 1"; do
@@ -1125,7 +1125,7 @@ core=$tmp/worked.core
 "$piac" --verify --no-lint --core-file="$core" "$worked" >/dev/null ||
   fail "piac, on worked"
 [ "$(solves "$core")" = 24 ] || fail "--solve proves $(solves "$core") of what operators make, not 24"
-graphed "$core" 21 "smt.bv.and 18" "smt.bv.or 19" "smt.bv.xor 19" "smt.bv.shl 19" "smt.bv.ashr 18" "smt.bv.mul 18"
+graphed "$core" 24 "smt.bv.and 21" "smt.bv.or 22" "smt.bv.xor 22" "smt.bv.shl 22" "smt.bv.ashr 21" "smt.bv.mul 18"
 for op in "smt.bv.and 21" "smt.bv.or 22" "smt.bv.xor 22" "smt.bv.shl 22" "smt.bv.ashr 21" "smt.bv.mul 18"; do
   LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
   [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
@@ -1138,7 +1138,7 @@ core=$tmp/indexed.core
 "$piac" --verify --no-lint --core-file="$core" "$indexed" >/dev/null ||
   fail "piac, on indexed"
 [ "$(solves "$core")" = 14 ] || fail "--solve proves $(solves "$core") by whole numbers, not 14"
-graphed "$core" 8 "smt.bv.mul 6" "smt.array.select 7"
+graphed "$core" 9 "smt.bv.mul 6" "smt.array.select 8"
 for op in "smt.bv.sdiv 12" "smt.bv.mul 6" "smt.array.select 13" "smt.bv.add 10"; do
   LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
   [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
