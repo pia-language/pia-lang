@@ -66,6 +66,57 @@ BindingPtr Gen::stateAt(Value b) {
   return nullptr;
 }
 
+// Whether `b` is a parameter whose record this function may only read.
+bool Gen::readOnlyRecord(const Binding &b) {
+  return b.isParam && b.entry && mlir::isa<RecordType>(b.entry.getType()) &&
+         holdsSlice(b.entry.getType()) && !writableValue(b) &&
+         !sema::hasModifier(b.modifiers, "mutable") &&
+         !sema::hasModifier(b.modifiers, "moved");
+}
+
+// The parameter this function may only read whose record the slice `v` is
+// from, however it got here: one that a field of it lends for writing is not
+// for this function to write (#2079). Null for none.
+BindingPtr Gen::readOnlyRecordOf(Value v) {
+  std::vector<StorageKey> places;
+  placesOf(v, {}, places, /*lentToWrite=*/false);
+  for (const StorageKey &k : places)
+    for (const auto &scope : scopes_)
+      for (const auto &[name, b] : scope)
+        if (b->entry == k.first && readOnlyRecord(*b))
+          return b;
+  return nullptr;
+}
+
+// `at` writes through `v`, or gives it to a call that may: none of the slices
+// it may write there is from a record this function may only read.
+void Gen::writesOwnRecords(const Node &at, Value v) {
+  if (contract_ || ghost_ || writingBack_ || !holdsSlice(v.getType()) ||
+      llvm::none_of(scopes_, [&](const auto &scope) {
+        return llvm::any_of(
+            scope, [&](const auto &e) { return readOnlyRecord(*e.second); });
+      }))
+    return;
+  whenGenerated(at, v, [this, &at](Value v) {
+    llvm::SmallVector<mlir::Operation *> made;
+    llvm::SmallVector<Value> leaves;
+    writableLeaves(loc(at), v, v.getType(),
+                   /*lent=*/mlir::isa<SliceType>(v.getType()), leaves, made);
+    BindingPtr from;
+    for (Value leaf : leaves)
+      if (!from)
+        from = readOnlyRecordOf(leaf);
+    eraseDeadFields(made);
+    if (!from)
+      return true;
+    fail(at, cat("this holds a slice of '", from->name,
+                 "', which this function borrows read-only, so it cannot be "
+                 "written through; take '",
+                 from->name, "' 'borrowed mutable'"));
+    return false;
+  });
+}
+
 // Whether this function may write the slice `v`, as far as where it came from
 // says; nothing where that does not. What a state or a constant holds as a
 // plain `[t]` it may not: nothing says that whoever stored it could write it.
@@ -129,6 +180,8 @@ std::optional<bool> Gen::mayWriteSource(Value v, std::set<void *> &followed) {
 // Whether this function may write the slice `v`, whose expression says so
 // where `named`.
 bool Gen::mayHandOut(bool named, Value v) {
+  if (readOnlyRecordOf(v))
+    return false;
   std::set<void *> followed;
   return mayWriteSource(v, followed).value_or(named);
 }
@@ -136,9 +189,12 @@ bool Gen::mayHandOut(bool named, Value v) {
 // What a state's slot may hold at `path` when control reaches `at`, as the
 // places its buffers came from: what the last store to it left, and before
 // that what the function was given. A call or a branch that may write the
-// slot may leave there anything it held.
+// slot may leave there anything it held, but not what it returned: the callee
+// proved that its caller may write that and no state holds it, or that its
+// caller only reads it.
 void Gen::heldInSlot(Value slot, const std::vector<llvm::StringRef> &path,
-                     mlir::Operation *at, std::vector<StorageKey> &out) {
+                     mlir::Operation *at, std::vector<StorageKey> &out,
+                     bool lentToWrite) {
   auto uses = [&](mlir::Operation *op) {
     return llvm::is_contained(op->getOperands(), slot) &&
            !mlir::isa<LoadOp>(op);
@@ -151,8 +207,9 @@ void Gen::heldInSlot(Value slot, const std::vector<llvm::StringRef> &path,
         return;
       may = true;
       if (auto s = mlir::dyn_cast<StoreOp>(inner); s && s.getBuffer() == slot)
-        placesOf(s.getValue(), path, out);
-      else if (inner->getNumResults() > 0)
+        placesOf(s.getValue(), path, out, lentToWrite);
+      else if (inner->getNumResults() > 0 &&
+               !mlir::isa<mlir::func::CallOp>(inner))
         out.emplace_back(inner->getResult(0), path);
     });
     return may;
@@ -163,10 +220,11 @@ void Gen::heldInSlot(Value slot, const std::vector<llvm::StringRef> &path,
       written(at);
     for (mlir::Operation *op = at->getPrevNode(); op; op = op->getPrevNode()) {
       if (auto s = mlir::dyn_cast<StoreOp>(op); s && s.getBuffer() == slot) {
-        placesOf(s.getValue(), path, out);
+        placesOf(s.getValue(), path, out, lentToWrite);
         return;
       }
-      if (written(op) && op->getNumResults() > 0)
+      if (written(op) && op->getNumResults() > 0 && op->getNumRegions() == 0 &&
+          !mlir::isa<mlir::func::CallOp>(op))
         out.emplace_back(op->getResult(0), path);
     }
   }
@@ -208,9 +266,10 @@ void Gen::noteBorrowed(const sema::FuncSig &sig, llvm::ArrayRef<Value> operands,
 }
 
 // Where the buffer at `path` of `v` came from, through the slots of states and
-// the calls that borrowed it.
+// the calls that borrowed it: without `lentToWrite`, but those whose result
+// says that it may be written, which is of no argument that may only be read.
 void Gen::placesOf(Value v, const std::vector<llvm::StringRef> &path,
-                   std::vector<StorageKey> &out) {
+                   std::vector<StorageKey> &out, bool lentToWrite) {
   bool chosen = false;
   std::vector<StorageKey> keys;
   std::set<std::pair<void *, size_t>> seen;
@@ -222,9 +281,11 @@ void Gen::placesOf(Value v, const std::vector<llvm::StringRef> &path,
     out.push_back(k);
     if (auto load = k.first.getDefiningOp<LoadOp>();
         load && stateAt(load.getBuffer()))
-      heldInSlot(load.getBuffer(), k.second, load, out);
+      heldInSlot(load.getBuffer(), k.second, load, out, lentToWrite);
     auto call = borrowedFrom_.find(k.first);
-    if (call == borrowedFrom_.end())
+    if (call == borrowedFrom_.end() ||
+        (notThrough_ && k.first.getDefiningOp() == notThrough_) ||
+        (!lentToWrite && lentToWrite_.contains(k.first)))
       continue;
     // Which of an argument's slices it was, the call does not say.
     for (Value x : std::vector<Value>(call->second)) {
@@ -232,17 +293,18 @@ void Gen::placesOf(Value v, const std::vector<llvm::StringRef> &path,
       llvm::SmallVector<Value> leaves;
       sliceLeaves(x.getLoc(), x, x.getType(), leaves, made);
       for (Value leaf : leaves)
-        placesOf(leaf, {}, out);
+        placesOf(leaf, {}, out, lentToWrite);
       eraseDeadFields(made);
     }
   }
 }
 
 // The state that still holds, at the end of the function's body so far, a
-// slice at one of `places` that it lends for writing; null for none.
+// slice at one of `places`: one that it lends for writing, or any with
+// `toRead`. Null for none.
 BindingPtr Gen::stillHeldBy(const Node &n,
                             const std::vector<StorageKey> &places,
-                            const BindingPtr &but) {
+                            const BindingPtr &but, bool toRead) {
   std::vector<BindingPtr> states;
   for (const auto &scope : scopes_)
     for (const auto &[name, x] : scope)
@@ -260,7 +322,10 @@ BindingPtr Gen::stillHeldBy(const Node &n,
     auto now = create<LoadOp>(l, held, x->entry, zero);
     made.push_back(now);
     llvm::SmallVector<Value> leaves;
-    writableLeaves(l, now, held, /*lent=*/false, leaves, made);
+    if (toRead)
+      sliceLeaves(l, now, held, leaves, made);
+    else
+      writableLeaves(l, now, held, /*lent=*/false, leaves, made);
     bool same = false;
     for (Value v : leaves) {
       std::vector<StorageKey> here;
@@ -310,18 +375,34 @@ bool Gen::checkHandedOut(const Node &n, const TV &result, bool atEnd) {
     }
     std::vector<StorageKey> places;
     placesOf(v, {}, places);
-    if (BindingPtr s = stillHeldBy(n, places, nullptr)) {
+    if (BindingPtr s = stillHeldBy(n, places, nullptr, /*toRead=*/true)) {
       fail(n, cat("'", itemNameOf(sig),
                   "' returns a slice that its caller "
                   "may write and that the state '",
                   s->name,
                   "' still holds, so two calls would lend the same memory; "
                   "store another value in '",
-                  s->name, "' first, or return the slice to be read, as ",
-                  "'borrowed(program)'"));
+                  s->name, "' first"));
       ok = false;
       break;
     }
+  }
+  // Nor may the caller read what a state may still write: a later call may
+  // write it, or lend it to be written, while the caller holds this (#2085).
+  leaves.clear();
+  if (ok)
+    sliceLeaves(loc(n), result.value, result.type, leaves, made);
+  std::vector<StorageKey> places;
+  for (Value v : leaves)
+    placesOf(v, {}, places);
+  if (BindingPtr s =
+          places.empty() ? nullptr : stillHeldBy(n, places, nullptr)) {
+    fail(n, cat("'", itemNameOf(sig), "' returns a view of memory that the ",
+                "state '", s->name,
+                "' holds to write, so a later call may write it while the "
+                "caller reads it; return a copy or an element, or hold the "
+                "slice in a field that is not 'mutable'"));
+    ok = false;
   }
   eraseDeadFields(made);
   return ok;
@@ -368,15 +449,41 @@ bool Gen::checkStatesApart(const Node &n, const sema::FuncSig &sig,
     llvm::SmallVector<Value> leaves;
     writableLeaves(l, v, t, /*lent=*/false, leaves, made);
     std::vector<StorageKey> places;
-    for (Value leaf : leaves)
+    BindingPtr lender;
+    for (Value leaf : leaves) {
       placesOf(leaf, {}, places);
-    BindingPtr s = places.empty() ? nullptr : stillHeldBy(n, places, x);
+      if (!lender)
+        lender = readOnlyRecordOf(leaf);
+    }
+    BindingPtr s =
+        places.empty() ? nullptr : stillHeldBy(n, places, x, /*toRead=*/true);
+    // One it holds only to read stays as it is for good (#2085).
+    bool read = !s;
+    if (read) {
+      leaves.clear();
+      places.clear();
+      sliceLeaves(l, v, t, leaves, made);
+      for (Value leaf : leaves)
+        placesOf(leaf, {}, places);
+      s = places.empty() ? nullptr : stillHeldBy(n, places, x);
+    }
     eraseDeadFields(made);
+    if (lender) {
+      fail(n, cat("'", itemNameOf(sig), "' leaves in '", x->name,
+                  "' a slice to write that it borrows read-only from '",
+                  lender->name, "'; take '", lender->name,
+                  "' 'borrowed mutable'"));
+      return false;
+    }
     if (s) {
       fail(n, cat("'", itemNameOf(sig), "' leaves in '", x->name,
-                  "' a slice to write that the state '", s->name,
-                  "' still holds, so both would lend the same memory; store "
-                  "another value in '",
+                  read ? "' a view of memory that the state '"
+                       : "' a slice to write that the state '",
+                  s->name,
+                  read ? "' holds to write, so it may change behind it; store "
+                         "another value in '"
+                       : "' still holds, so both would lend the same memory; "
+                         "store another value in '",
                   s->name, "' first"));
       return false;
     }
@@ -389,6 +496,7 @@ bool Gen::checkStatesApart(const Node &n, const sema::FuncSig &sig,
 void Gen::mayKeep(const Node &a, Value v, const sema::Param &p) {
   bool lent = sema::hasModifier(p.modifiers, "mutable");
   bool named = lent && writableArgument(a);
+  noteKept(a, v, p.name, lent || writes(p));
   whenGenerated(a, v, [this, &a, lent, named, name = p.name](Value v) {
     return checkKept(a, v, name, lent, named);
   });
@@ -404,19 +512,33 @@ bool Gen::checkKept(const Node &a, Value v, llvm::StringRef param, bool lent,
   }
   llvm::SmallVector<mlir::Operation *> made;
   llvm::SmallVector<Value> leaves;
-  writableLeaves(loc(a), v, v.getType(), lent, leaves, made);
+  sliceLeaves(loc(a), v, v.getType(), leaves, made);
   std::vector<StorageKey> places;
   for (Value leaf : leaves)
     placesOf(leaf, {}, places);
   BindingPtr s = places.empty() ? nullptr : stillHeldBy(a, places, nullptr);
+  bool read = false;
+  if (!s) {
+    leaves.clear();
+    places.clear();
+    writableLeaves(loc(a), v, v.getType(), lent, leaves, made);
+    for (Value leaf : leaves)
+      placesOf(leaf, {}, places);
+    if (!places.empty())
+      s = stillHeldBy(a, places, nullptr, /*toRead=*/true);
+    read = s != nullptr;
+  }
   eraseDeadFields(made);
   if (!s)
     return true;
   fail(a, cat("'", param,
-              "' borrows from 'program' memory it may write, so "
-              "the call may keep this, which the state '",
-              s->name, "' still holds; store another value in '", s->name,
-              "' first"));
+              "' borrows from 'program', so the call may keep this, which the "
+              "state '",
+              s->name,
+              read ? "' holds to read, and lend it to be written; store "
+                     "another value in '"
+                   : "' holds to write; store another value in '",
+              s->name, "' first"));
   return false;
 }
 
@@ -431,7 +553,7 @@ void Gen::keepsWritable(const Node &value, Value v, Type record,
     return;
   bool named = writableArgument(value);
   whenGenerated(value, v, [this, &value, record, named, field](Value v) {
-    if (mayHandOut(named, v))
+    if (mayHandOut(named, v) || readOnlyRecordOf(v))
       return true;
     fail(value, cat("'", field, "' of '", typeName(record),
                     "' is 'mutable', so whoever holds the record may write "

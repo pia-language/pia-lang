@@ -478,10 +478,12 @@ let seat (t : type) (r : region) (q : key) (@keeps l : borrowed inout mutable Pi
 = { at = l.slot }
 
 (* What the big stack runs: the call, then the way back, by the contexts at
-   the address `at`, whose words are in the frame of on_big_stack. *)
+   the address `at`, whose words are in the frame of on_big_stack. That reads
+   the slot only once this has switched back, so writing it here, though a
+   closure only reads what it captured, is what this module vouches for. *)
 let called (a : type) (b : type) (f : type where Call f a b) (r : region) (q : key) (back : slot b r) (g : moved f) (x : moved a) (at : u64) : unit
 = let ws : mutable [u64] = unsafe view at 16 in
-  put q back.at (apply g x);
+  put q (unsafe loan back.at) (apply g x);
   Pia.Coro.Switch.switch ws.[8 .. 16] ws.[0 .. 8]
 
 (* Nothing sizes the stack from the object, so a call with no bound compiles

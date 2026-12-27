@@ -1630,21 +1630,28 @@ private:
 
   BindingPtr stateAt(Value b);
 
+  BindingPtr readOnlyRecordOf(Value v);
+
+  bool readOnlyRecord(const Binding &b);
+
+  void writesOwnRecords(const Node &at, Value v);
+
   std::optional<bool> mayWriteSource(Value v, std::set<void *> &followed);
 
   bool mayHandOut(bool named, Value v);
 
   void heldInSlot(Value slot, const std::vector<llvm::StringRef> &path,
-                  mlir::Operation *at, std::vector<StorageKey> &out);
+                  mlir::Operation *at, std::vector<StorageKey> &out,
+                  bool lentToWrite = true);
 
   void noteBorrowed(const sema::FuncSig &sig, llvm::ArrayRef<Value> operands,
                     Value result, llvm::ArrayRef<Value> threadedTo);
 
   void placesOf(Value v, const std::vector<llvm::StringRef> &path,
-                std::vector<StorageKey> &out);
+                std::vector<StorageKey> &out, bool lentToWrite = true);
 
   BindingPtr stillHeldBy(const Node &n, const std::vector<StorageKey> &places,
-                         const BindingPtr &but);
+                         const BindingPtr &but, bool toRead = false);
 
   bool checkHandedOut(const Node &n, const TV &result, bool atEnd = false);
 
@@ -1656,6 +1663,38 @@ private:
                  bool named);
 
   void whenGenerated(const Node &n, Value v, std::function<bool(Value)> check);
+
+  // What a call may have kept, marked where its argument was made (#2085).
+  struct Kept {
+    mlir::UnrealizedConversionCastOp at;
+    std::string param;
+    bool lent; // to be written
+  };
+  std::vector<Kept> kept_;
+  // The call whose results placesOf does not follow to its arguments.
+  mlir::Operation *notThrough_ = nullptr;
+
+  void noteKept(const Node &a, Value v, llvm::StringRef param, bool lent);
+
+  bool lastsRound(Value v, mlir::Operation *loop);
+
+  void placesNextRound(Value v, mlir::Operation *loop,
+                       std::vector<StorageKey> &out);
+
+  bool usesKept(mlir::Operation *op, unsigned i, bool lent);
+
+  bool checkKeptUses(const Node &body, mlir::func::FuncOp fn,
+                     const sema::FuncSig &sig, Value result);
+
+  void shareTaken(const sema::FuncSig &sig,
+                  const std::vector<const Node *> &args,
+                  std::vector<BindingPtr> &result);
+
+  void lentByState(const BindingPtr &s, Location l, Value v);
+
+  void sharedLeaves(Location l, Value v, Type t,
+                    llvm::SmallVectorImpl<Value> &out,
+                    llvm::SmallVectorImpl<mlir::Operation *> &made);
 
   bool runWhenGenerated();
 

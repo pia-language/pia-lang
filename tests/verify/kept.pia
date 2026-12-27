@@ -1,0 +1,68 @@
+(* A call whose parameter borrows from `program` may keep what it is given in
+   a module state, so the caller gives up what it lent to be written, and a
+   later call may lend that again. What it only reads it may go on reading
+   (#2085).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let calloc (n : usize) (m : usize) : borrowed(program) mutable [u8] @length(n)
+  requires n >= 1 && m = 1
+  ensures len result = n
+= extern "calloc"
+
+let box = let (t : type) => type { v : t }
+let view = let (r : region) => type { m : borrowed(r) mutable [u8] }
+let seen = let (r : region) => type { r : borrowed(r) [u8] }
+let box.k (t : type) : mutable view program = { m = [] }
+let box.s (t : type) : mutable seen program = { r = [] }
+
+let keep (x : borrowed(program) mutable [u8]) : unit = (box.k u8).m <- x
+let look (x : borrowed(program) [u8]) : unit = (box.s u8).r <- x
+
+let take () : borrowed(program) mutable [u8] =
+  let p : mutable = (box.k u8).m in
+  (box.k u8).m <- [];
+  p
+
+(* Written, then kept for good. *)
+let fill () : unit =
+  let a : mutable = calloc 4 1 in
+  if len a > 0 then a.[0] <- 1 else ();
+  keep a
+
+(* Each round keeps memory of its own. *)
+let several () : unit =
+  for i in 0 .. 3 do
+    let a : mutable = calloc 4 1 in
+    if len a > 0 then a.[0] <- 1 else ();
+    keep a
+  done
+
+(* Only one arm keeps it, and the other writes it. *)
+let either (c : bool) : unit =
+  let a : mutable = calloc 4 1 in
+  if c then keep a
+  else if len a > 0 then a.[0] <- 1
+  else ()
+
+(* What a state holds to be read, nobody writes. *)
+let show () : borrowed(program) [u8] = (box.s u8).r
+
+let read_on (x : borrowed(program) [u8]) : u8 =
+  look x;
+  if len x > 0 then x.[0] else 0
+
+(* Taken from the state and given back. *)
+let again () : unit =
+  let p : mutable = take () in
+  if len p > 0 then p.[0] <- 1 else ();
+  keep p
+
+(* The function answers for it itself. *)
+let shared () : borrowed(program) mutable [u8] =
+  let a : mutable = calloc 4 1 in
+  keep (unsafe loan a);
+  a
+
+(* CHECK-NOT: failed:
+   CHECK: proved, 0 failed, 0 skipped
+*)

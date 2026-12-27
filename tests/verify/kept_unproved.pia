@@ -1,0 +1,40 @@
+(* A slice read from a module state, or stored there, is the state's too: a
+   call may lend it to be written, so a write through what the call returned is
+   seen through it. Neither of these holds, and neither is proved (#2085).
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let calloc (n : usize) (m : usize) : borrowed(program) mutable [u8] @length(n)
+  requires n >= 1 && m = 1
+  ensures len result = n
+= extern "calloc"
+
+let box = let (t : type) => type { v : t }
+let view = let (r : region) => type { m : borrowed(r) mutable [u8] }
+let box.k (t : type) : mutable view program = { m = [] }
+
+let take () : borrowed(program) mutable [u8] =
+  let p : mutable = (box.k u8).m in
+  (box.k u8).m <- [];
+  p
+
+(* CHECK: kept_unproved.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let read_first () : i32
+  ensures result <> 2
+= let p = (box.k u8).m in
+  let q : mutable = take () in
+  if len p = 0 || len q = 0 then 0
+  else (let x = p.[0] in q.[0] <- 9; if p.[0] <> x then 2 else 1)
+
+(* CHECK: kept_unproved.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let stored_first () : i32
+  ensures result <> 2
+= let a : mutable = calloc 4 1 in
+  (box.k u8).m <- a;
+  let q : mutable = take () in
+  if len a = 0 || len q = 0 then 0
+  else (a.[0] <- 1; q.[0] <- 9; if a.[0] <> 1 then 2 else 1)
+
+(* CHECK: 2 failed
+*)

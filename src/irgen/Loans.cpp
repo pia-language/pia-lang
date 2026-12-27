@@ -1955,6 +1955,7 @@ bool Gen::lentByParams(const BindingPtr &l) {
 // the written buffer itself.
 bool Gen::wroteThrough(const Node &at, const BindingPtr &b, Value buffer,
                        Type elem) {
+  writesOwnRecords(at, buffer);
   Value self = fieldSource(bufferOf(buffer));
   return wroteThrough(at, b, llvm::ArrayRef<Value>(self), elem, buffer,
                       bufferNamed(at) == b);

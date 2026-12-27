@@ -7,7 +7,7 @@
 *)
 let hold = let (r : region) => type { s : borrowed(r) mutable [u32] }
 
-let part (r : region) (h : borrowed hold r) : borrowed(r) mutable [u32]
+let part (r : region) (h : borrowed mutable hold r) : borrowed(r) mutable [u32]
   ensures result = h.s
 = h.s
 
