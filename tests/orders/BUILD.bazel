@@ -142,6 +142,24 @@ pia_anyorder_test(
     ],
 )
 
+# The desk and the board of Pia.Sync.Handover: a lock that serves threads in
+# turn, and one writer beside two readers.
+[
+    pia_anyorder_test(
+        name = name + "_test",
+        src = name + ".pia",
+        target_compatible_with = PIA_TARGETS,
+        deps = [
+            "//lib/Pia/Sync:handover",
+            "//lib/Pia/Sys:thread",
+        ],
+    )
+    for name in [
+        "board",
+        "line",
+    ]
+]
+
 pia_anyorder_test(
     name = "per_thread_test",
     src = "per_thread.pia",

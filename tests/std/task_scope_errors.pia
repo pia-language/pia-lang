@@ -15,6 +15,7 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Scope.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Handover.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync.pia
 // RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
 // CHECK: :[[#]]:14: error: 's' has the @linear type Pia.Task.Scope.scope, so it must be consumed on every path out of its scope

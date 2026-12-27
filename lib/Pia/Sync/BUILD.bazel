@@ -4,6 +4,7 @@ load("//tools/piac:targets.bzl", "PIA_TARGETS")
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "Handover.pia",
     "Promise.pia",
     "Signal.pia",
     "Spin.pia",
@@ -40,11 +41,12 @@ pia_library(
     ],
 )
 
-# Pia.Sync.Spin (#80): locks between threads, for a few steps at a time.
-# tests/std:spin_run_test runs it.
+# Pia.Sync.Handover (#81): data that one thread hands to the next, the layer
+# under locks between threads. tests/orders runs it in every order, and
+# tests/lean:handover_test proves its rules for any number of threads.
 pia_library(
-    name = "spin",
-    src = "Spin.pia",
+    name = "handover",
+    src = "Handover.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
         "//lib/Pia/Mem:alloc",
@@ -52,4 +54,13 @@ pia_library(
         "//lib/Pia/Mem:pool",
         "//lib/Pia/Task:queue",
     ],
+)
+
+# Pia.Sync.Spin (#80): locks between threads, for a few steps at a time.
+# tests/std:spin_run_test runs it.
+pia_library(
+    name = "spin",
+    src = "Spin.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":handover"],
 )

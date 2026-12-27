@@ -145,6 +145,7 @@ py_test(
         "//lib/Pia/Core:Hash.pia",
         "//lib/Pia/Mem:Cache.pia",
         "//lib/Pia/Task:Cancel.pia",
+        "//lib/Pia/Sync:Handover.pia",
         "//lib/Pia/Sync:Promise.pia",
         "//lib/Pia/Sync:Signal.pia",
         "//lib/Pia/Sync:Spin.pia",
