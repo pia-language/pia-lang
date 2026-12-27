@@ -479,6 +479,7 @@ sh_test(
         "$(rootpath testdata/raised.pia)",
         "$(rootpath testdata/reached.pia)",
         "$(rootpath testdata/called.pia)",
+        "$(rootpath testdata/kept.pia)",
     ],
     data = [
         "testdata/aborts.pia",
@@ -516,6 +517,7 @@ sh_test(
         "testdata/raised.pia",
         "testdata/reached.pia",
         "testdata/called.pia",
+        "testdata/kept.pia",
     ],
     target_compatible_with = PIA_TARGETS,
 )

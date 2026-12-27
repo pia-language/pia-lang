@@ -52,6 +52,7 @@ followed=${32}
 raised=${33}
 reached=${34}
 called=${35}
+kept=${36}
 tmp=${TEST_TMPDIR:-$(mktemp -d)}
 core=$tmp/good.core
 
@@ -1212,18 +1213,17 @@ code() {
 }
 code 14 77 1 91
 
-# The same of bounds, lengths and what is so in an iteration of a loop. What an
-# invariant and a measure ask for, and the length of a buffer that has it from
-# another, no rule says yet.
+# The same of bounds, lengths and what is so in an iteration of a loop. The
+# length of a buffer that has it from another, no rule says yet.
 core=$tmp/reached.core
 "$piac" --verify --no-lint --core-file="$core" "$reached" >/dev/null ||
   fail "piac, on reached"
-expect 0 "$core" "5 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 10 ] || fail "$(asks "$core") goals in loops ask what the code says, not 10"
-renamed "scf.for 5" "scf.while 8" "scf.condition 8" "pia.load 8" \
-  "pia.store 8" "pia.slice 7" "pia.len 1" "pia.array 9" "pred=0 3" "pred=3 4" \
-  "smt.bv.neg 7" "pia.to_index 2"
-code 10 43 7 57
+expect 0 "$core" "1 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals in loops ask what the code says, not 14"
+renamed "scf.for 9" "scf.while 8" "scf.condition 9" "pia.load 12" \
+  "pia.store 12" "pia.slice 9" "pia.len 2" "pia.array 13" "pred=0 5" "pred=3 4" \
+  "smt.bv.neg 8" "pia.to_index 4"
+code 14 46 9 71
 
 # The same of what a call asks for, which is read from the code of the function
 # called. Which of two `requires` a goal is for is the order of the goals.
@@ -1237,6 +1237,19 @@ renamed "func.call 7" "pia_contract.requires 7" "pia.len 9" "pia.constant 1" \
   "predicate=1 11" "arith.andi 11" "arith.ori 10" "arith.cmpi 12" \
   "arith.constant 12" "pia.slice 11"
 code 13 25 3 74
+
+# The same of what a loop keeps, on entry and after an iteration, and of its
+# measure. An invariant that calls a function, no rule reads yet, and a sum that
+# is only returned has no term.
+core=$tmp/kept.core
+"$piac" --verify --no-lint --core-file="$core" "$kept" >/dev/null ||
+  fail "piac, on kept"
+expect 0 "$core" "3 more ask for something that no rule here says yet"
+[ "$(asks "$core")" = 16 ] || fail "$(asks "$core") goals of what loops keep ask what the code says, not 16"
+renamed "scf.for 9" "scf.while 7" "scf.condition 9" "scf.yield 12" \
+  "pia.sub 8" "pia.add 11" "pia.cmp 4" "pia.mul 14" "arith.andi 14" \
+  "scf.if 14" "pia.to_index 10" "pia.from_index 13" "pia.convert 14"
+code 16 36 0 68
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then
