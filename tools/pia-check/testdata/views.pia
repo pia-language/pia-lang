@@ -1,0 +1,20 @@
+(* Slices of a buffer that a call reads and that an `if` gives, for
+   check_test.sh. The goals after each read a new constant for the slice and
+   say what its elements are. *)
+module Views
+
+let first (xs : [u8]) : u8
+  requires len xs >= 1
+  ensures result = xs.[0]
+= xs.[0]
+
+let third (xs : [u8]) : u8
+  requires len xs >= 3
+  ensures result = xs.[2]
+= first xs.[2 .. len xs]
+
+let part (xs : [u8]) (n : usize) : [u8]
+  requires n <= len xs
+  ensures len result <= n
+  ensures len result > 0 ==> result.[0] = xs.[0]
+= if n > 4 then xs.[0 .. 4] else xs.[0 .. n]

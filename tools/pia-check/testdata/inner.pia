@@ -1,0 +1,14 @@
+(* What check_test.sh checks the facts of: a function in a specification that
+   has a quantifier of its own, which a formula calls for every value of
+   another quantifier's variable. *)
+let spec under (xs : [u8]) (n : usize) (b : usize) : bool
+  requires n <= 77
+= forall (j in 0 .. n). j < len xs && xs.[j] <= b
+
+\ What `under` means has a j of its own at each k and i. That i is one that it
+\ asks for is a condition on i, outside the quantifier of k.
+let all_under (xs : [u8]) (n : usize) : bool
+  requires forall (i in 0 .. n). i <= 77 && (forall (k in 9 .. n). under xs i k)
+  requires n = 10
+  ensures under xs 8 9
+= true

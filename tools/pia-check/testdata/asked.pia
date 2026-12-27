@@ -1,0 +1,25 @@
+(* What a contract that calls a function gives, for check_test.sh. `step`
+   reads `sum` at `n - 1`, which might be out of its type, so what `sum`
+   promises is said where it is in it, and what `sum` asks for is known
+   anywhere. What `third` promises names two other functions before it. *)
+let spec sum (xs : [u8]) (n : usize) : usize
+  requires n <= len xs && n <= 65536
+  ensures result <= 255 * n
+  decreases n
+= if n = 0 then 0 else sum xs (n - 1) + xs.[n - 1]
+
+let lemma step (xs : [u8]) (ys : [u8]) (n : usize) : unit
+  requires 0 < n && n <= len xs && n <= len ys && n <= 65536
+  requires sum ys (n - 1) = sum xs (n - 1) && ys.[n - 1] = xs.[n - 1]
+  ensures sum ys n = sum xs n
+= ()
+
+let spec first (x : u8) : u8 = x / 2
+let spec second (x : u8) : u8 = x / 3
+let spec third (x : u8) : u8
+  ensures first x + second x >= result
+= x / 4
+
+let above (x : u8) : unit
+  ensures third x <= first x + second x
+= ()

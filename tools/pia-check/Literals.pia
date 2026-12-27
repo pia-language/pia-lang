@@ -8,7 +8,7 @@
 module Pia.Check.Literals : Literals
 
 import Pia.Check.CoreFile.Reader { logic }
-import Pia.Check.Terms.Terms { start, mark, flag, from_row }
+import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
 
 interface Literals = sig
   (** A byte of the names' text, or just after. *)
@@ -28,6 +28,9 @@ interface Literals = sig
   (** And that of s is the less: that of t is not also no greater, which
       `-0` and `0` do not say of each other. *)
   let spec less : (l : logic) -> (s : usize) -> (t : usize) -> bool
+  (** The term t says that k is no less than one literal and no greater than
+      another, and there is such a number. *)
+  let spec ranged : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (k : u32) -> bool
   let the_run : (b : [u8]) -> (p : place) -> u32
     ensures result = run b p 0
   let is_whole : (b : [u8]) -> (p : place) -> bool
@@ -36,6 +39,8 @@ interface Literals = sig
     ensures result = under l s t
   let is_less : (l : logic) -> (s : usize) -> (t : usize) -> bool
     ensures result = less l s t
+  let is_ranged : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (k : u32) -> bool
+    ensures result = ranged class l tb t k
 end
 
 let rec spec run (b : [u8]) (p : place) (i : u32) : u32 @opaque
@@ -69,6 +74,15 @@ let spec under (l : logic) (s : usize) (t : usize) : bool @opaque
 let spec less (l : logic) (s : usize) (t : usize) : bool @opaque
 = under l s t && under l t s = false &&
   (flag l.names (number l s) <> 45 || flag l.names (number l t) = 45 || flag l.names (number l s + 1) <> 48)
+
+let spec ranged (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u32) : bool @opaque
+= let a = arg_of l (tb + t) 0 in
+  let b = arg_of l (tb + t) 1 in
+  means class l.top (tb + t) = 18 && takes l (tb + t) 2 &&
+  means class l.top (tb + a) = 30 && takes l (tb + a) 2 && arg_of l (tb + a) 1 = k &&
+  means class l.top (tb + b) = 30 && takes l (tb + b) 2 && arg_of l (tb + b) 0 = k &&
+  means class l.top (tb + arg_of l (tb + a) 0) = 29 && means class l.top (tb + arg_of l (tb + b) 1) = 29 &&
+  under l (get l.top (tb + arg_of l (tb + a) 0)) (get l.top (tb + arg_of l (tb + b) 1))
 
 let rec run_of (b : [u8]) (p : place) (i : u32) : u32
   ensures result = run b p i
@@ -125,3 +139,17 @@ with less
     let p : place = from_row l.nend s + 30 in
     let q : place = from_row l.nend t + 30 in
     mark l.names p <> 45 || mark l.names q = 45 || mark l.names (p + 1) <> 48)
+
+let is_ranged (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u32) : bool
+with ranged
+= let base : usize = tb in
+  if meaning class l.top (base + t) <> 18 || is_takes l (base + t) 2 = false then false
+  else (
+    let a = base + nth_arg l (base + t) 0 in
+    let b = base + nth_arg l (base + t) 1 in
+    if meaning class l.top a <> 30 || is_takes l a 2 = false || nth_arg l a 1 <> k then false
+    else if meaning class l.top b <> 30 || is_takes l b 2 = false || nth_arg l b 0 <> k then false
+    else (
+      let lo = base + nth_arg l a 0 in
+      let hi = base + nth_arg l b 1 in
+      meaning class l.top lo = 29 && meaning class l.top hi = 29 && is_under l (row l.top lo) (row l.top hi)))

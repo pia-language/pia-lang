@@ -100,6 +100,7 @@ pia_library(
     deps = [
         ":calls",
         ":core_file",
+        ":literals",
         ":terms",
     ],
 )
@@ -208,8 +209,21 @@ pia_library(
     target_compatible_with = PIA_TARGETS,
     deps = [
         ":calls",
+        ":carried",
         ":core_file",
         ":literals",
+        ":terms",
+    ],
+)
+
+pia_library(
+    name = "views",
+    src = "Views.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":calls",
+        ":carried",
+        ":core_file",
         ":terms",
     ],
 )
@@ -254,6 +268,7 @@ pia_binary(
         ":sizes",
         ":steps",
         ":terms",
+        ":views",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Sys:fs",
         "//lib/Pia/Sys:pages",
@@ -282,14 +297,27 @@ sh_test(
         "$(rootpath testdata/whiles.pia)",
         "$(rootpath testdata/carried.pia)",
         "$(rootpath testdata/slices.pia)",
+        "$(rootpath testdata/inner.pia)",
+        "$(rootpath testdata/aborts.pia)",
+        "$(rootpath testdata/made.pia)",
+        "$(rootpath testdata/again.pia)",
+        "$(rootpath testdata/held.pia)",
+        "$(rootpath testdata/asked.pia)",
+        "$(rootpath testdata/views.pia)",
     ],
     data = [
+        "testdata/aborts.pia",
         "testdata/calls.pia",
         "testdata/carried.pia",
         "testdata/cells.pia",
         "testdata/covered.pia",
         "testdata/division.pia",
         "testdata/names.pia",
+        "testdata/inner.pia",
+        "testdata/again.pia",
+        "testdata/asked.pia",
+        "testdata/held.pia",
+        "testdata/made.pia",
         "testdata/nested.pia",
         "testdata/elements.pia",
         "testdata/meaning.pia",
@@ -298,6 +326,7 @@ sh_test(
         "testdata/slices.pia",
         "testdata/theory.pia",
         "testdata/told.pia",
+        "testdata/views.pia",
         "testdata/whiles.pia",
         ":pia-check",
         "//tools/piac",

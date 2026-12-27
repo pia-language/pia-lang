@@ -1027,16 +1027,24 @@ Value Encoder::abstractCall(mlir::func::FuncOp callee,
     define(inRange(app, it2));
   // In an `@target(m)` function, a constant of the theory m models is
   // m's value (ADR 0049): the function is compiled only for m's target.
-  if (auto m = targetModelOf(callee); !m.empty() && args.empty()) {
-    std::string name = callee.getSymName().str();
-    std::string member = name.substr(theoryOf(callee).size());
-    if (auto def = module_.lookupSymbol<mlir::func::FuncOp>(m + member)) {
+  if (args.empty())
+    if (auto def = targetConstant(callee)) {
       Demand none;
       if (Value v = specCall(def, k, none))
         define(eq(app, v));
     }
-  }
   return app;
+}
+
+// What a constant of a theory is in the model that this function is compiled
+// for, or none.
+mlir::func::FuncOp Encoder::targetConstant(mlir::func::FuncOp constant) {
+  std::string m = targetModelOf(constant);
+  if (m.empty())
+    return {};
+  llvm::StringRef name = constant.getSymName();
+  return module_.lookupSymbol<mlir::func::FuncOp>(
+      m + name.drop_front(theoryOf(constant).size()).str());
 }
 
 // Says what a call of an abstract function gives for result k, a new value:

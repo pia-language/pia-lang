@@ -228,15 +228,24 @@ public:
 
   void run();
 
-  void runContract();
-
-  void runMeaning();
+  // How the arguments of a function's calls were made (coreArgs), of the ones
+  // whose definitions the goals assume.
+  using CalledAs = std::set<std::string>;
+  void runMeaning(const CalledAs &calls);
 
   void runAbstract(bool meaning);
 
   bool ownName(llvm::StringRef name) const;
   // The constants of runContract that stand for what a call makes.
   llvm::ArrayRef<Value> made() const { return made_; }
+  // The specification functions called, when the steps are kept.
+  const std::map<Operation *, CalledAs> &calledAs() const { return calledAs_; }
+  // The buffers whose elements the walk read, when the steps are kept: their
+  // constants' names, with the elements' type as text and as it is.
+  using Buffers = std::map<std::pair<std::string, std::string>, Type>;
+  const Buffers &buffers() const { return buffers_; }
+  void runContract(const Buffers &read);
+
   // Its constant that any index may be put for.
   Value anyIndex() const { return anyIndex_; }
 
@@ -291,8 +300,12 @@ public:
 
   void assertTheory(const std::string &theory);
   void runLaws(llvm::ArrayRef<mlir::func::FuncOp> axioms);
-  enum class Division { Unsigned, Quotient, Remainder };
+  enum class Division { Any, Positive, Unsigned, Quotient, Remainder };
   void runDivision(Division of);
+  void runRecursive(RecType t);
+  static std::string recSort(llvm::StringRef name) {
+    return (kRecPrefix + smtSymbol(name)).str();
+  }
   const std::vector<std::string> &sentAxioms() const { return sentAxioms_; }
   // Whether an axiom of the query, or one of its triggers' copies, could
   // not be encoded, so that a model of the query need not meet it.
@@ -386,10 +399,6 @@ private:
     bool ok = true;
   };
 
-  static std::string recSort(llvm::StringRef name) {
-    return (kRecPrefix + smtSymbol(name)).str();
-  }
-
   std::string bufSort(Type wide);
 
   const RecInfo *recInfo(llvm::StringRef name);
@@ -411,6 +420,8 @@ private:
                   Value cond);
 
   void recLeast(Value v, RecType t);
+
+  Value recIs(Value v, RecType t, llvm::StringRef ctor);
 
   std::string recDecls();
 
@@ -1100,6 +1111,9 @@ private:
   mlir::Block *bodyLoadBlock_ = nullptr;
   Value elementRange(LoadOp ld, Value x, IntType it);
   Value anyElement(Type t, Value buffer);
+  Value anyOf(Type element, Value buffer);
+  void noteElements(Value buffer, Type element);
+  Value anyLength(Value lengths);
   static bool feedsCall(LoadOp ld);
   static bool feedsIndex(LoadOp ld);
   // The loads under a quantifier that are indices, counted as they are
@@ -1339,6 +1353,7 @@ private:
                     unsigned k = 0);
 
   std::string targetModelOf(mlir::func::FuncOp callee);
+  mlir::func::FuncOp targetConstant(mlir::func::FuncOp constant);
 
   void noteTheoryUse(mlir::func::FuncOp f) {
     if (!theoryOf(f).empty())
@@ -1385,6 +1400,7 @@ private:
   void stateValue(llvm::ArrayRef<Value> results, const Demand &pre);
 
   void stateMeaning(Value pre, Value fact);
+  static std::string coreArgs(mlir::Block &entry, const Demand &args);
 
   Value specCallAnew(mlir::func::FuncOp callee, unsigned k, Demand &args);
 
@@ -1584,6 +1600,10 @@ private:
   Operation *forceUnfold_ = nullptr;
   // The function whose own call runMeaning is about to state.
   Operation *meaningOf_ = nullptr;
+  std::map<Operation *, CalledAs> calledAs_;
+  Buffers buffers_;
+  // What a name that `declare` gives starts with.
+  llvm::StringRef prefix_ = "pia_";
   // Whether this query states those definitions, and whether it met a
   // call that would have one: the goal's attempt with them (#618).
   bool paramDefs_ = false, wantsParamDefs_ = false;

@@ -641,7 +641,7 @@ void Encoder::run() {
 // postcondition with none is one no call assumes. What a parameter's type says
 // is marked `typed`, and what it says of each element of a buffer `cells`; of
 // one that a call makes, that is `always` so.
-void Encoder::runContract() {
+void Encoder::runContract(const Buffers &read) {
   declareSpecFunctions();
   mlir::Block &entry = fn_.getBody().front();
   Demand pre;
@@ -662,20 +662,38 @@ void Encoder::runContract() {
       pre.lengths[a] = lengths_.lookup(a);
       if (holdsSlices(a.getType()))
         pre.inner[a] = innerLengths_.lookup(a);
-      else if (testsMoved(fn_, i))
-        pre.inner[a] = heldOf(a);
     } else {
       pre.values[a] = term(a);
     }
   }
+  // Which slots are full comes after the parameters, as in the body's goals:
+  // a constant there has the name of the one here that it is.
+  for (unsigned i = 0; i < entry.getNumArguments(); ++i)
+    if (mlir::BlockArgument a = entry.getArgument(i);
+        pre.arrays.count(a) && !holdsSlices(a.getType()) && testsMoved(fn_, i))
+      pre.inner[a] = heldOf(a);
   typed();
   auto state = [&](Value p, llvm::StringRef what) {
     assertTerm(p)->setAttr("pia.axiom", b_.getStringAttr(what));
   };
+  // One that is compiled for a target only has the constants of that target's
+  // model for its theory's (abstractCall).
+  if (fn_->hasAttr("pia.target"))
+    for (auto f : module_.getOps<mlir::func::FuncOp>())
+      if (f.getNumArguments() == 0)
+        if (auto def = targetConstant(f))
+          for (unsigned k = 0; k < f.getNumResults(); ++k) {
+            Demand none;
+            Value v = specCall(def, k, none);
+            if (auto *funs = specFunsOf(f); v && funs && k < funs->size())
+              state(eq((*funs)[k], v), "typed");
+          }
   for (auto r : entry.getOps<contract::RequiresOp>()) {
     Value p = demand(r.getPredicate(), pre);
     state(p ? p : boolConst(false), "requires");
   }
+  // What a call makes has names that nothing in the body's goals has.
+  prefix_ = "pia_made_";
   Demand post = pre;
   post.memo.clear();
   post.oldArrays = pre.arrays;
@@ -757,13 +775,37 @@ void Encoder::runContract() {
   // Each element of a buffer it is given is in its type's range, and each of
   // one that a call makes: stated after the constants that the goals of the
   // body have too.
-  for (mlir::BlockArgument a : entry.getArguments())
+  for (mlir::BlockArgument a : entry.getArguments()) {
     if (Value p = anyElement(a.getType(), pre.arrays.lookup(a)))
       state(p, "cells");
+    if (holdsSlices(a.getType()))
+      if (Value p = anyLength(pre.inner.lookup(a)))
+        state(p, "cells");
+  }
+  // And each of one that the body's goals read and that no contract speaks of,
+  // such as a view of other bytes or a buffer as a loop leaves it, by its name
+  // there.
+  llvm::StringMap<Value> given;
+  for (const auto &[a, buffer] : pre.arrays)
+    if (auto d = buffer.getDefiningOp<mlir::smt::DeclareFunOp>())
+      given[d.getNamePrefix().value_or("")] = buffer;
+  for (const auto &[key, element] : read)
+    if (!given.count(key.first))
+      if (Type sort = sortOf(element))
+        state(
+            anyOf(element, create<mlir::smt::DeclareFunOp>(
+                               mlir::smt::ArrayType::get(ctx_, bvType(), sort),
+                               b_.getStringAttr(key.first))),
+            "cells");
   for (mlir::BlockArgument a : entry.getArguments())
     if (Value after = post.arrays.lookup(a);
         after && after != pre.arrays.lookup(a))
       if (Value p = anyElement(a.getType(), after))
+        state(p, "always");
+  for (mlir::BlockArgument a : entry.getArguments())
+    if (Value after = post.inner.lookup(a);
+        holdsSlices(a.getType()) && after != pre.inner.lookup(a))
+      if (Value p = anyLength(after))
         state(p, "always");
   llvm::SmallDenseSet<Value> results;
   fn_.walk([&](mlir::func::ReturnOp ret) {
@@ -782,10 +824,15 @@ Value Encoder::anyElement(Type t, Value buffer) {
     element = a.getElementType();
   else if (auto s = mlir::dyn_cast<SliceType>(t))
     element = s.getElementType();
-  auto range = mlir::dyn_cast_or_null<IntType>(element);
-  if (!range && element && mlir::isa<mlir::IndexType>(element))
+  return element && buffer ? anyOf(element, buffer) : Value();
+}
+
+// The same of a buffer whose elements are of type `element`.
+Value Encoder::anyOf(Type element, Value buffer) {
+  auto range = mlir::dyn_cast<IntType>(element);
+  if (!range && mlir::isa<mlir::IndexType>(element))
     range = indexRange();
-  if (!range || !buffer)
+  if (!range)
     return Value();
   if (!anyIndex_)
     anyIndex_ = declare(bvType(), "", false);
@@ -794,12 +841,38 @@ Value Encoder::anyElement(Type t, Value buffer) {
       range);
 }
 
+// Keeps that `buffer`, or what it was before elements of it were stored, holds
+// elements of type `element`.
+void Encoder::noteElements(Value buffer, Type element) {
+  if (!mlir::isa<IntType, mlir::IndexType>(element))
+    return;
+  while (auto s = buffer.getDefiningOp<mlir::smt::ArrayStoreOp>())
+    buffer = s.getArray();
+  auto d = buffer.getDefiningOp<mlir::smt::DeclareFunOp>();
+  if (!d)
+    return;
+  std::string type;
+  llvm::raw_string_ostream(type) << element;
+  buffers_.try_emplace({d.getNamePrefix().value_or("").str(), std::move(type)},
+                       element);
+}
+
+// The same of the length of a slice that a buffer of slices holds.
+Value Encoder::anyLength(Value lengths) {
+  if (!lengths)
+    return Value();
+  if (!anyIndex_)
+    anyIndex_ = declare(bvType(), "", false);
+  return inRange(create<mlir::smt::ArraySelectOp>(bvType(), lengths, anyIndex_),
+                 indexRange());
+}
+
 // Asserts what calls of the function in a specification state of its
 // value, over constants for the parameters (--core-file): `always` for its
 // range, which holds of every argument, and `ensures` for its
 // postconditions and its body, which hold where each clause marked
 // `requires` does: the ranges of the parameters and its preconditions.
-void Encoder::runMeaning() {
+void Encoder::runMeaning(const CalledAs &calls) {
   declareSpecFunctions();
   mlir::Block &entry = fn_.getBody().front();
   Demand args;
@@ -819,11 +892,30 @@ void Encoder::runMeaning() {
       args.values[a] = term(a);
     }
   }
-  for (unsigned k = 0; k < fn_.getNumResults(); ++k) {
-    Demand call = args;
-    meaningOf_ = fn_.getOperation();
-    (void)specCallAnew(fn_, k, call);
-    meaningOf_ = nullptr;
+  auto state = [&](const Demand &with) {
+    for (unsigned k = 0; k < fn_.getNumResults(); ++k) {
+      Demand call = with;
+      meaningOf_ = fn_.getOperation();
+      (void)specCallAnew(fn_, k, call);
+      meaningOf_ = nullptr;
+    }
+  };
+  state(args);
+  // The calls inside are under guards that say which arguments are in their
+  // types, by how those were made: stated once for each way that the goals
+  // have, all where each argument is in its type.
+  for (const std::string &how : calls) {
+    Demand with = args;
+    with.path = boolConst(true);
+    for (unsigned i = 0; i < entry.getNumArguments(); ++i) {
+      if (how[i] == '-')
+        with.computed.erase(entry.getArgument(i));
+      else if (how[i] == 'p')
+        with.onPath.insert(entry.getArgument(i));
+      else if (how[i] == 'l')
+        with.loose.insert(entry.getArgument(i));
+    }
+    state(with);
   }
 }
 
@@ -1329,6 +1421,85 @@ void Encoder::recLeast(Value v, RecType t) {
   assertTerm(intCmp(IP::ge, recMeasure("size", v, t), intConst(APInt(64, 1))));
 }
 
+// That `ctor` made v, or nothing where no other could. What a value holds
+// is read on every path, and one that another constructor made has nothing
+// there that is smaller than it.
+Value Encoder::recIs(Value v, RecType t, llvm::StringRef ctor) {
+  unsigned tag = 0;
+  const RecInfo *ri = recInfo(t.getName());
+  if (!recCtor(t, ctor, tag) || ri->ctors.size() < 2)
+    return {};
+  return eq(recApply(cat(ri->sort, ".tag"), {v}, bvType()), bv(tag));
+}
+
+// What the walk says of a value of a recursive type and of what it holds,
+// over a constant for the value (--core-file): its least depth and size, that
+// its tag, integers and lengths are in their ranges, and that each value it
+// holds is smaller. tests/lean/Recursive.lean proves it of trees.
+void Encoder::runRecursive(RecType t) {
+  using P = mlir::smt::BVCmpPredicate;
+  // The buffers' sorts are numbered as they are first met: as in `run`.
+  for (auto d : module_.getOps<DatatypeOp>())
+    recInfo(d.getSymName());
+  const RecInfo *ri = recInfo(t.getName());
+  if (!ri || !ri->ok)
+    return;
+  Value x = declare(sortOf(t), "", false);
+  Value i = declare(bvType(), "", false);
+  mlir::Block *block = b_.getInsertionBlock();
+  Operation *last = block->empty() ? nullptr : &block->back();
+  recLeast(x, t);
+  auto size = static_cast<int64_t>(ri->ctors.size());
+  assertTerm(inRange(
+      recApply(cat(ri->sort, ".tag"), {x}, bvType()),
+      IntType::get(ctx_, APInt(kBoundWidth, 0), APInt(kBoundWidth, size - 1))));
+  std::vector<Type> wide;
+  DatatypeOp d;
+  for (auto op : module_.getOps<DatatypeOp>())
+    if (op.getSymName() == t.getName())
+      d = op;
+  for (auto [c, name] :
+       llvm::zip(ri->ctors, d.getCtors().getAsValueRange<mlir::StringAttr>())) {
+    unsigned k = 0;
+    std::map<int, Value> lengths;
+    for (auto [leaf, group] : llvm::zip(c.leaves, c.group)) {
+      Value field = recApply(cat(c.name, ".", k), {x}, c.sorts[k]);
+      if (auto it = mlir::dyn_cast<IntType>(leaf))
+        assertTerm(inRange(field, it));
+      if (auto ct = mlir::dyn_cast<RecType>(leaf))
+        recSmaller(field, ct, x, t, recIs(x, t, name));
+      if (!mlir::isa<ArrayType, SliceType>(leaf)) {
+        ++k;
+        continue;
+      }
+      Value len = recApply(cat(c.name, ".", k + 1), {x}, c.sorts[k + 1]);
+      assertTerm(inRange(len, indexRange()));
+      if (group >= 0)
+        if (auto [at, first] = lengths.try_emplace(group, len); !first)
+          assertTerm(eq(at->second, len));
+      Value held = recApply(cat(bufSort(c.wide[k]), ".at"), {field}, c.wide[k]);
+      if (RecType ct = recElement(leaf))
+        recSmaller(create<mlir::smt::ArraySelectOp>(sortOf(ct), held, i), ct, x,
+                   t, andOf(cmp(P::sge, i, bv(0)), cmp(P::slt, i, len)));
+      for (unsigned end = k + (holdsSlices(leaf) ? 3 : 2); k < end; ++k)
+        if (c.wide[k] && !llvm::is_contained(wide, c.wide[k]))
+          wide.push_back(c.wide[k]);
+    }
+  }
+  // A buffer put in a value is the array of its handle.
+  for (Type w : wide) {
+    std::string so = bufSort(w);
+    Value a = declare(w, "", false);
+    Value h = recApply(cat(so, ".of"), {a}, mlir::smt::SortType::get(ctx_, so));
+    assertTerm(eq(recApply(cat(so, ".at"), {h}, w), a));
+  }
+  for (Operation &op :
+       llvm::make_range(last ? std::next(last->getIterator()) : block->begin(),
+                        block->end()))
+    if (mlir::isa<mlir::smt::AssertOp>(op))
+      op.setAttr("pia.axiom", b_.getStringAttr("always"));
+}
+
 // The datatypes the query uses and those they hold, declared as one
 // group, each with its tag function, and the measures it uses with
 // their axioms. Empty when it uses none.
@@ -1500,7 +1671,7 @@ std::string Encoder::specSymbol(mlir::func::FuncOp f, size_t result) {
 }
 
 Value Encoder::declare(Type sort, const std::string &display, bool record) {
-  std::string name = cat("pia_", nextName_++);
+  std::string name = cat(prefix_, nextName_++);
   Value v = create<mlir::smt::DeclareFunOp>(sort, b_.getStringAttr(name));
   if (record && !display.empty())
     decls_.push_back({name, display, sortKind(sort)});
