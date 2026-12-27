@@ -236,7 +236,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
     std::vector<std::string> reached;
     module_.walk([&](mlir::func::FuncOp fn) {
       if (auto of = fn->getAttrOfType<mlir::StringAttr>("pia.instance_of"))
-        if (uncheckedImports_.count(of.getValue().str()))
+        if (uncheckedImports_.contains(of.getValue().str()))
           reached.push_back(of.getValue().str());
     });
     for (const std::string &name : reached) {
