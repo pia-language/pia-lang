@@ -19,6 +19,15 @@ interface Equality = sig
   let spec linked : (links : [link]) -> (n : usize) -> (m : usize) -> bool
   (** A link's fact is so in w just where its two terms have one value in v. *)
   let spec so : (links : [link]) -> (v : [u32]) -> (w : [bool]) -> bool
+  let spec far : (l : link) -> (t : u32) -> u32
+  let spec touches : (l : link) -> (t : u32) -> bool
+  (** At most c known links lead from a to b. *)
+  let spec path : (links : [link]) -> (s : [bool]) -> (c : u32) -> (a : u32) -> (b : u32) -> bool
+  (** No known links, however many, lead from one term of link g to the other. *)
+  let spec apart : (links : [link]) -> (s : [bool]) -> (g : u32) -> bool
+    requires g < len links
+  (** Each link is known, or its terms are apart. *)
+  let spec parted : (links : [link]) -> (s : [bool]) -> bool
   let spec apt : (x : equality) -> (n : usize) -> (m : usize) -> bool
   let spec fair : (x : equality) -> (v : [u32]) -> (w : [bool]) -> bool
   (** The notes on rule j show why its two terms are one: the links that via has
@@ -36,9 +45,8 @@ interface Equality = sig
     requires more.[j].lo = rules.[j].lo && more.[j].hi = rules.[j].hi && more.[j].fact = rules.[j].fact && goals.[j] = goal.[j] && ats.[j] = at.[j]
     requires forall (i in 0 .. q). now.[i] = via.[i] && wants.[i] = needs.[i]
     ensures result && says x n more goals ats now wants j
-  (** No equality follows that is not known, for the known facts are a fair
-      world, with the notes for the values of terms. *)
-  let spec spent : (x : equality) -> (s : [bool]) -> (notes : [u32]) -> bool
+  (** No equality follows that is not known. *)
+  let spec spent : (x : equality) -> (s : [bool]) -> bool
   let ask : (x : equality) -> (s : [bool]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [u32]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> filled
     requires len by = len pos && len pos = 2 * len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s)
     requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= len rules && q0 <= len via
@@ -50,10 +58,8 @@ interface Equality = sig
     ensures forall (i in q0 .. result.needs). needs.[i] < len s
     ensures forall (j in j0 .. result.rules). says x (len notes) rules goal at via needs j
     ensures forall (j in j0 .. result.rules). news s rules needs j result.needs
-    ensures result.full = false && result.rules = j0 ==> spent x s notes
+    ensures result.full = false && result.rules = j0 ==> spent x s
   (* What the law is made of: the way from two terms to where they meet. *)
-  let spec far : (l : link) -> (t : u32) -> u32
-  let spec touches : (l : link) -> (t : u32) -> bool
   let spec leads : (links : [link]) -> (via : [u32]) -> (lo : u32) -> (hi : u32) -> (a : u32) -> (b : u32) -> (x : u32) -> (y : u32) -> bool
   let spec said : (links : [link]) -> (n : usize) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (j : u32) -> bool
     requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
@@ -697,9 +703,88 @@ let lemma answers_each (links : [link]) (n : usize) (s : [bool]) (rules : [rule]
   with answers
 = ()
 
+let rec spec path (links : [link]) (s : [bool]) (c : u32) (a : u32) (b : u32) : bool @opaque
+  decreases c
+= a = b
+  || (c > 0 && exists (k in 0 .. len links). links.[k].fact < len s && s.[links.[k].fact] && touches links.[k] b
+        && path links s (c - 1) a (far links.[k] b))
+
+let spec apart (links : [link]) (s : [bool]) (g : u32) : bool @opaque
+= forall (c in 0 .. 0xFFFF'FFFF). path links s c links.[g].a links.[g].b = false
+
+let spec parted (links : [link]) (s : [bool]) : bool @opaque
+= len links < 0xFFFF'FFFF && (forall (g in 0 .. len links). links.[g].fact < len s && (s.[links.[g].fact] || apart links s g))
+
+(* Where c links lead from a, to a term below j, the values are one. *)
+let spec alike (links : [link]) (s : [bool]) (v : [u32]) (c : u32) (a : u32) (j : u32) : bool @opaque
+  requires a < len v && j <= len v
+= forall (b in 0 .. j). path links s c a b ==> v.[b] = v.[a]
+
+let lemma alike_none (links : [link]) (s : [bool]) (v : [u32]) (c : u32) (a : u32) : unit
+  requires a < len v
+  ensures alike links s v c a 0
+  with alike
+= ()
+
+let lemma alike_one (links : [link]) (s : [bool]) (v : [u32]) (c : u32) (a : u32) (b : u32) : unit
+  requires a < len v && b < len v && so links v s && (c > 0 ==> alike links s v (c - 1) a (len v))
+  ensures path links s c a b ==> v.[b] = v.[a]
+  with path, alike
+= ()
+
+let lemma alike_more (links : [link]) (s : [bool]) (v : [u32]) (c : u32) (a : u32) (j : u32) : unit
+  requires a < len v && j < len v && alike links s v c a j && (path links s c a j ==> v.[j] = v.[a])
+  ensures alike links s v c a (j + 1)
+  with alike
+= ()
+
+let lemma alike_to (links : [link]) (s : [bool]) (v : [u32]) (c : u32) (a : u32) (j : u32) : unit
+  requires a < len v && j <= len v && so links v s && (c > 0 ==> alike links s v (c - 1) a (len v))
+  ensures alike links s v c a j
+  decreases j
+= if j = 0 then alike_none links s v c a else (
+    alike_to links s v c a (j - 1);
+    alike_one links s v c a (j - 1);
+    alike_more links s v c a (j - 1)
+  )
+
+let lemma alike_all (links : [link]) (s : [bool]) (v : [u32]) (c : u32) (a : u32) : unit
+  requires a < len v && len v < 0xFFFF'FFFF && so links v s
+  ensures alike links s v c a (len v)
+  decreases c
+= if c = 0 then () else alike_all links s v (c - 1) a;
+  alike_to links s v c a (len v)
+
+let lemma apart_to (links : [link]) (s : [bool]) (v : [u32]) (g : u32) (c : u32) : unit
+  requires len v < 0xFFFF'FFFF && so links v s && g < len links && v.[links.[g].a] <> v.[links.[g].b]
+  ensures forall (i in 0 .. c). path links s i links.[g].a links.[g].b = false
+  decreases c
+  with alike
+= if c = 0 then () else (
+    apart_to links s v g (c - 1);
+    alike_all links s v (c - 1) links.[g].a
+  )
+
+(* Where the known facts are a fair world, no link leads out of it. *)
+let lemma parted_to (links : [link]) (s : [bool]) (v : [u32]) (j : u32) : unit
+  requires len v < 0xFFFF'FFFF && so links v s && j <= len links
+  ensures forall (g in 0 .. j). links.[g].fact < len s && (s.[links.[g].fact] || apart links s g)
+  decreases j
+  with apart
+= if j = 0 then () else (
+    parted_to links s v (j - 1);
+    if s.[links.[j - 1].fact] = false then apart_to links s v (j - 1) 0xFFFF'FFFF else ()
+  )
+
+let lemma parted_all (links : [link]) (s : [bool]) (v : [u32]) : unit
+  requires len v < 0xFFFF'FFFF && so links v s && len links < 0xFFFF'FFFF
+  ensures parted links s
+  with parted
+= parted_to links s v (len links)
+
 let spec apt (x : equality) (n : usize) (m : usize) : bool = linked x.links n m
 let spec fair (x : equality) (v : [u32]) (w : [bool]) : bool = so x.links v w
-let spec spent (x : equality) (s : [bool]) (notes : [u32]) : bool = so x.links notes s
+let spec spent (x : equality) (s : [bool]) : bool = parted x.links s
 
 let spec says (x : equality) (n : usize) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j : u32) : bool
 = said x.links n rules goal at via needs j
@@ -715,4 +800,5 @@ let spec kept (x : equality) (n : usize) (rules : [rule]) (more : [rule]) (goal 
 let ask (x : equality) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [u32]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
 = let f = ask_all x.links s pos.[0 .. len notes] by.[0 .. len notes] notes rules goal at via needs j0 q0 in
   answers_each x.links (len notes) s rules goal at via needs j0 f.rules f.needs;
+  if f.full = false && f.rules = j0 then parted_all x.links s notes else ();
   f

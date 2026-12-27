@@ -50,7 +50,7 @@ interface Order = sig
     requires forall (i in 0 .. q). now.[i] = via.[i] && wants.[i] = needs.[i]
     ensures result && says x n more goals ats now wants j
   (** No claim follows by a chain that is not known. *)
-  let spec spent : (x : order) -> (s : [bool]) -> (notes : [u32]) -> bool
+  let spec spent : (x : order) -> (s : [bool]) -> bool
   let ask : (x : order) -> (s : [bool]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [u32]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> filled
     requires len by = len pos && len pos = 2 * len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s)
     requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= len rules && q0 <= len via
@@ -62,7 +62,7 @@ interface Order = sig
     ensures forall (i in q0 .. result.needs). needs.[i] < len s
     ensures forall (j in j0 .. result.rules). says x (len notes) rules goal at via needs j
     ensures forall (j in j0 .. result.rules). news s rules needs j result.needs
-    ensures result.full = false && result.rules = j0 ==> spent x s notes
+    ensures result.full = false && result.rules = j0 ==> spent x s
   (* What the law is made of: the way down from the greater term. *)
   let spec runs : (claims : [claim]) -> (via : [u32]) -> (lo : u32) -> (hi : u32) -> (b : u32) -> (t : u32) -> bool
   let spec edge : (claims : [claim]) -> (via : [u32]) -> (lo : u32) -> (hi : u32) -> bool
@@ -695,7 +695,7 @@ let lemma answers_each (claims : [claim]) (n : usize) (s : [bool]) (rules : [rul
 
 let spec apt (x : order) (n : usize) (m : usize) : bool = listed x.claims n m
 let spec fair (x : order) (v : [u32]) (w : [bool]) : bool = ordered x.claims v w
-let spec spent (x : order) (s : [bool]) (notes : [u32]) : bool
+let spec spent (x : order) (s : [bool]) : bool
 = len x.claims < 0xFFFF'FFFF && quiet x.claims s (len x.claims)
 
 let spec says (x : order) (n : usize) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j : u32) : bool

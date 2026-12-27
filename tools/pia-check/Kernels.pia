@@ -38,7 +38,7 @@ interface Kernels = sig
     ensures inside (old s) s && sound s place log rules.[0 .. result.rules] needs.[0 .. result.needs] result.steps w
     ensures closed s rules.[0 .. result.rules] needs.[0 .. result.needs] result.rules
     ensures forall (i in j0 .. result.rules). says x (len notes) rules goal at via needs i
-    ensures result.full = false ==> spent x s notes
+    ensures result.full = false ==> spent x s
   (* What decide is made of: a generic is exported with all that it calls. *)
   let lemma good_cut : (w : [bool]) -> (rules : [rule]) -> (needs : [u32]) -> (more : [rule]) -> (wants : [u32]) -> (j : u32) -> unit
     requires j < len more && len more <= len rules && len wants <= len needs && good w rules needs j
@@ -110,7 +110,7 @@ interface Kernels = sig
     ensures closed s rules.[0 .. result.rules] needs.[0 .. result.needs] result.rules
     ensures forall (i in base .. result.rules). says x (len notes) rules goal at via needs i
     ensures count s (len s) >= old (count s (len s)) && (result.rules > j ==> count s (len s) > old (count s (len s)))
-    ensures result.full = false && result.rules = j ==> spent x s notes
+    ensures result.full = false && result.rules = j ==> spent x s
 end
 
 let spec news (s : [bool]) (rules : [rule]) (needs : [u32]) (j : u32) (q : u32) : bool @opaque
@@ -145,10 +145,10 @@ let meta Kernel (k : type) : concept = sig
     requires more.[j].lo = rules.[j].lo && more.[j].hi = rules.[j].hi && more.[j].fact = rules.[j].fact && goals.[j] = goal.[j] && ats.[j] = at.[j]
     requires forall (i in 0 .. q). now.[i] = via.[i] && wants.[i] = needs.[i]
     ensures result && says x n more goals ats now wants j
-  (* x has nothing more to say of s, by the notes that it leaves on terms. *)
-  let spec spent : (x : k) -> (s : [bool]) -> (notes : [u32]) -> bool
-  (* Adds a rule from j0 on for each fact that follows and is not known. pos
-     and by are room to work in, two places for each term. *)
+  (* x has nothing more to say of s. *)
+  let spec spent : (x : k) -> (s : [bool]) -> bool
+  (* Adds a rule from j0 on for each fact that follows and is not known. pos,
+     by and notes are room to work in: two places for each term, and one. *)
   let ask : (x : k) -> (s : [bool]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [u32]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> filled
     requires len by = len pos && len pos = 2 * len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s)
     requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= len rules && q0 <= len via
@@ -160,7 +160,7 @@ let meta Kernel (k : type) : concept = sig
     ensures forall (i in q0 .. result.needs). needs.[i] < len s
     ensures forall (j in j0 .. result.rules). says x (len notes) rules goal at via needs j
     ensures forall (j in j0 .. result.rules). news s rules needs j result.needs
-    ensures result.full = false && result.rules = j0 ==> spent x s notes
+    ensures result.full = false && result.rules = j0 ==> spent x s
 end
 
 let lemma met_more (a : [bool]) (b : [bool]) (rules : [rule]) (needs : [u32]) (j : u32) : unit
@@ -292,7 +292,7 @@ let decide (k : type where Kernel k) (x : k) (s : borrowed inout mutable [bool])
     invariant inside (old s) s && sound s place log rules.[0 .. j] needs.[0 .. q] t w
     invariant closed s rules.[0 .. j] needs.[0 .. q] j
     invariant forall (i in j0 .. j). says x (len notes) rules goal at via needs i
-    invariant more = false && full = false ==> spent x s notes
+    invariant more = false && full = false ==> spent x s
     decreases len s - count s (len s) + (if more then 1 else 0)
   do
     let n = turn x s place log pos by notes rules goal at via needs j0 j q t v w in

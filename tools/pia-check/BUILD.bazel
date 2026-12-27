@@ -536,6 +536,40 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Two kernels as one, run with equality and order.
+# both_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "both",
+    src = "Both.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":kernels",
+        ":rounds",
+    ],
+)
+
+pia_binary(
+    name = "both_run",
+    src = "testdata/both_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":both",
+        ":equality",
+        ":kernels",
+        ":order",
+        ":rounds",
+    ],
+)
+
+sh_test(
+    name = "both_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :both_run)"],
+    data = [":both_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 sh_test(
     name = "check_test",
     size = "small",
