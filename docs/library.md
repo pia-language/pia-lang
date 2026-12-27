@@ -694,7 +694,7 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Sync`](../lib/Pia/Sync.pia) | Locks between tasks ([#80](https://github.com/pia-language/pia-lang/issues/80)) that own their data: `mutex_of`, `lock` and `lock2`, `rwlock_of`, `read` and `write`, and `into_inner`, which ends one ([Locks that own their data](#locks-that-own-their-data)) |
 | [`Pia.Sync.Signal`](../lib/Pia/Sync/Signal.pia) | What else tasks wait for: an `event` that `set` says has happened and `until` waits for, a `semaphore` whose permits `acquire` and `release` hand round, and a `barrier` that `arrive` waits at until all have come ([Events, permits and barriers](#events-permits-and-barriers)) |
 | [`Pia.Sync.Promise`](../lib/Pia/Sync/Promise.pia) | A value to come: a `promise`, which one task has to `keep`, and its `future`, which others `read` or one may `take`; and `once`, a value that is set at most once ([Promises](#promises)) |
-| [`Pia.Io`](../lib/Pia/Io.pia) | Tasks that wait for the world outside ([#79](https://github.com/pia-language/pia-lang/issues/79)): `open_io` gives a thread its loop, `sleep` stops a task for a while, `listen`, `accept`, `connect`, `read` and `write_all` talk to other programs, `limit_to` and `stop` end a wait, and `close_io` ends the loop ([Tasks that sleep](#tasks-that-sleep), [Streams](#streams)) |
+| [`Pia.Io`](../lib/Pia/Io.pia) | Tasks that wait for the world outside ([#79](https://github.com/pia-language/pia-lang/issues/79)): `open_io` gives a thread its loop, `sleep` stops a task for a while, `listen`, `accept`, `connect`, `read` and `write_all` talk to other programs, `limit_to` and `stop` end a wait, a `group` ends many, and `close_io` ends the loop ([Tasks that sleep](#tasks-that-sleep), [Streams](#streams), [Stopping many waits at once](#stopping-many-waits-at-once)) |
 | [`Pia.Io.Timers`](../lib/Pia/Io/Timers.pia) | What is due when, the earliest first: a binary heap over a slice, whose order is proved. `Pia.Io` keeps its sleepers in one |
 | [`Pia.Io.Offload`](../lib/Pia/Io/Offload.pia) | Threads for what blocks: `open_pool` makes a pool with a limit, `offload` runs a function on one of its threads while only the task that asked waits, and `close_pool` ends them ([Work that blocks](#work-that-blocks)) |
 | [`Pia.Io.Files`](../lib/Pia/Io/Files.pia) | Files for tasks: `write_part` and `read_part` take a `part` of a file, do the work on a pool's thread while the other tasks go on, and give the part back ([Files in tasks](#files-in-tasks)) |
@@ -1005,6 +1005,67 @@ let main () : i32
 - **Several tasks may share one.** One can read it while another writes. Two that read at once each get some of the bytes, and which is up to chance.
 
 [The test](../tests/std/Inputs/io_stream_run.pia) runs a server with ten clients at once, each of which sends a megabyte and checks what comes back.
+
+### Stopping many waits at once
+
+A server that shuts down has tasks waiting for connections, for requests and for time to pass. Put what they wait for in a `group`, and one `stop` ends every wait:
+
+<!-- example: stopping.pia -->
+<!-- flags: --iface-path=. -->
+```ocaml
+import Pia.Io.Ios { io, trouble, listener, group, open_io, close_io, listen, accept, sleep, sleep_among, gather, enter, stop }
+import Pia.Sys.Net.Net { host }
+import Pia.Task.Tasks { run, spawn, join }
+
+(* Whether the wait for a call was ended by `stop`. *)
+let hang_on (l : borrowed io) (k : borrowed listener) : bool @suspends
+= match wait (accept l k) with
+  | Ok c -> Pia.Io.close c; false
+  | Err e -> (match e with | Stopped -> true | _ -> false)
+
+(* Does something every hour, until the group stops. *)
+let hourly (g : borrowed group) : bool @suspends
+= match wait (sleep_among g 3'600'000'000'000) with
+  | Ok -> false
+  | Err e -> (match e with | Stopped -> true | _ -> false)
+
+let shut_down (l : borrowed io) (g : borrowed group) (k : borrowed listener) : bool @suspends
+= enter g k;
+  match spawn (hang_on l k) with
+  | Err f -> run f
+  | Ok calls ->
+    match spawn (hourly g) with
+    | Err f -> (stop g; let a = run f in let b = wait (join calls) in a && b)
+    | Ok chores ->
+      let slept : bool = (match wait (sleep l 1'000'000) with | Ok -> true | Err _ -> false) in
+      stop g;
+      let a = wait (join calls) in
+      let b = wait (join chores) in
+      slept && a && b
+
+let main () : i32
+= match open_io with
+  | Err _ -> 1
+  | Ok l ->
+    let ok : bool = (match listen l { host = V4 0x7F00'0001; port = 0 } 128 with
+      | Err _ -> false
+      | Ok k ->
+        let ok : bool = (match gather l with
+          | Err _ -> false
+          | Ok g ->
+            let ok = run (shut_down l g k) in
+            Pia.Io.close g;
+            ok) in
+        Pia.Io.close k;
+        ok) in
+    close_io l;
+    if ok then 0 else 2
+```
+
+- **A stream or a listener enters a group**, with `enter g s`, right after it is made. It is in one group at a time, leaves it when it is closed, and may outlive it.
+- **What comes later is stopped too.** After `stop g`, whatever enters `g` is stopped at once, so a connection that was accepted just before is not missed. `stopped g` tells a task that waits for nothing.
+- **Sleeping and connecting have forms that take the group**: `sleep_among g ns` and `connect_among l g at ns`, which fail with `Stopped` when the group does.
+- **Each task ends by itself.** Its wait fails, and it closes what it owns on the way out, as after any other failure. No task is ended from outside.
 
 ### Work that blocks
 

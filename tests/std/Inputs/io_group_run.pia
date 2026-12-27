@@ -1,0 +1,169 @@
+(* Groups of waits (#79). Exits 0 when one `stop` ends every read, accept,
+   connect and sleep in the group and nothing else, whatever joins it later is
+   stopped at once, and a stream that left or was closed is not looked at. *)
+module Groups
+
+import Pia.Io.Ios { io, trouble, stream, listener, group, open_io, close_io, pair, listen, address_of, accept, connect_among, read, stop, sleep, sleep_among, gather, enter, stopped, limit_to }
+import Pia.Mem.Heap.Heaps { global, share, take, give }
+import Pia.Sys.Net.Net { host, address }
+import Pia.Sys.Poll.Poll { now }
+import Pia.Task.Tasks { run, spawn, join, pause }
+
+let ms : u64 = 1'000'000
+
+(* How a wait ended: 100 for no time left, 101 for stopped. *)
+let how (e : trouble) : u32
+= match e with | Timed_out -> 100 | Stopped -> 101 | _ -> 103
+
+let try_read (s : borrowed stream) : u32 @suspends
+= match share<u8> with
+  | Err _ -> 200
+  | Ok h ->
+    let g : mutable global u8 = h in
+    let r : u32 = (match take g 8 with
+      | Err _ -> 201
+      | Ok b ->
+        let room : mutable = b in
+        let r : u32 = (match wait (read s room.slot) with
+          | Ok n -> (if n <= 8 then n else 202)
+          | Err e -> how e) in
+        give g room;
+        r) in
+    Pia.Mem.Heap.close g;
+    r
+
+let try_sleep (g : borrowed group) (ns : u64) : u32 @suspends
+= match wait (sleep_among g ns) with | Ok -> 0 | Err e -> how e
+
+let try_accept (l : borrowed io) (k : borrowed listener) : u32 @suspends
+= match wait (accept l k) with
+  | Ok c -> Pia.Io.close c; 0
+  | Err e -> how e
+
+(* Stops the group once the others wait. *)
+let stop_soon (l : borrowed io) (g : borrowed group) : u32 @suspends
+= let r : u32 = (match wait (sleep l (10 * ms)) with | Ok -> 0 | Err _ -> 1) in
+  stop g;
+  r
+
+(* A read, an accept and a long sleep end together, and well before the sleep
+   would. A stream that is in no group goes on waiting until its own limit. *)
+let all_at_once (l : borrowed io) (g : borrowed group) (k : borrowed listener) (x : borrowed stream) (y : borrowed stream) : i32 @suspends
+= enter g x;
+  enter g k;
+  let t = now in
+  let limited : bool = (match limit_to y (30 * ms) with | Ok -> true | Err _ -> false) in
+  match spawn (try_read x) with
+  | Err f -> (if run f = 0 then 2 else 3)
+  | Ok h1 ->
+    match spawn (try_read y) with
+    | Err f -> (let _ = run f in let _ = wait (join h1) in 4)
+    | Ok h2 ->
+      match spawn (try_sleep g (60'000 * ms)) with
+      | Err f -> (let _ = run f in let _ = wait (join h1) in let _ = wait (join h2) in 5)
+      | Ok h3 ->
+        match spawn (stop_soon l g) with
+        | Err f -> (let _ = run f in let _ = wait (join h1) in let _ = wait (join h2) in let _ = wait (join h3) in 6)
+        | Ok h4 ->
+          let a = wait (try_accept l k) in
+          let b = wait (join h1) in
+          let c = wait (join h3) in
+          let took = now -| t in
+          let d = wait (join h4) in
+          let e = wait (join h2) in
+          if limited && a = 101 && b = 101 && c = 101 && d = 0 && e = 100 && took < 5'000 * ms && stopped g then 0 else 7
+
+(* What comes to a group that was stopped is stopped too. *)
+let too_late (l : borrowed io) (g : borrowed group) (to' : address) : i32 @suspends
+= match pair l with
+  | Err _ -> 11
+  | Ok two ->
+    let { a = x; b = y } = two in
+    enter g x;
+    let a = wait (try_read x) in
+    let b = wait (try_sleep g (60'000 * ms)) in
+    let c : u32 = (match wait (connect_among l g to' (2'000 * ms)) with
+      | Ok s -> Pia.Io.close s; 0
+      | Err e -> how e) in
+    Pia.Io.close x;
+    Pia.Io.close y;
+    if a = 101 && b = 101 && c = 101 then 0 else 12
+
+(* Streams come and go in every order, and move from one group to another. *)
+let churn (l : borrowed io) (g : borrowed group) (h : borrowed group) : i32 @suspends
+= let bad : mutable i32 = 0 in
+  for i in 0 .. 200 do
+    (match pair l with
+     | Err _ -> bad <- 21
+     | Ok two ->
+       let { a = x; b = y } = two in
+       enter g x;
+       enter g y;
+       enter g x;
+       (if i % 3 = 0 then enter h x);
+       (if i % 2 = 0 then (Pia.Io.close x; Pia.Io.close y)
+        else (Pia.Io.close y; Pia.Io.close x)));
+    if i % 10 = 0 then
+      (if wait (try_sleep g (1 * ms)) <> 0 then bad <- 22)
+  done;
+  bad
+
+(* A stream outlives its group, and one that changed groups stops with the
+   new one only. *)
+let leaves (l : borrowed io) : i32 @suspends
+= match gather l with
+  | Err _ -> 31
+  | Ok g ->
+    match gather l with
+    | Err _ -> (Pia.Io.close g; 32)
+    | Ok h ->
+      let c = wait (churn l g h) in
+      match pair l with
+      | Err _ -> (Pia.Io.close g; Pia.Io.close h; 33)
+      | Ok two ->
+        let { a = x; b = y } = two in
+        enter g x;
+        enter g y;
+        enter h x;
+        Pia.Io.close g;
+        let set : bool = (match limit_to y (5 * ms) with | Ok -> true | Err _ -> false) in
+        let b = wait (try_read y) in
+        stop h;
+        let a = wait (try_read x) in
+        Pia.Io.close h;
+        Pia.Io.close x;
+        Pia.Io.close y;
+        if c <> 0 then c else if set && a = 101 && b = 100 then 0 else 34
+
+let shutdown (l : borrowed io) : i32 @suspends
+= match listen l { host = V4 0x7F00'0001; port = 0 } 16 with
+  | Err _ -> 41
+  | Ok k ->
+    let r : i32 = (match address_of k with
+      | Err _ -> 42
+      | Ok to' ->
+        match gather l with
+        | Err _ -> 43
+        | Ok g ->
+          let r : i32 = (match pair l with
+            | Err _ -> 44
+            | Ok two ->
+              let { a = x; b = y } = two in
+              let r = wait (all_at_once l g k x y) in
+              Pia.Io.close x;
+              Pia.Io.close y;
+              r) in
+          let r2 : i32 = if r <> 0 then r else wait (too_late l g to') in
+          Pia.Io.close g;
+          r2) in
+    Pia.Io.close k;
+    r
+
+let main () : i32
+= match open_io with
+  | Err _ -> 9
+  | Ok l ->
+    let a : i32 = run (shutdown l) in
+    let b : i32 = if a <> 0 then a else run (leaves l) in
+    close_io l;
+    b

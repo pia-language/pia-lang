@@ -64,6 +64,23 @@ interface Ios = sig
   let stop : (k : borrowed listener) -> unit
   let close : (s : moved stream) -> unit
   let close : (k : moved listener) -> unit
+  (** Streams, listeners and sleeps that one `stop` ends, such as all that a server waits for. *)
+  let group = type { home : borrowed io; at : u64; block : u32 } @linear @sealed @sendable @shareable
+  let gather : (l : borrowed io) -> result (borrowed(l) group) trouble
+  (** From now on `stop g` stops `s` too, and at once if `g` was stopped before. `s` leaves the group that it was in, and leaves this one when it is closed. *)
+  let enter : (g : borrowed group) -> (s : borrowed stream) -> unit
+  let enter : (g : borrowed group) -> (k : borrowed listener) -> unit
+  let stop : (g : borrowed group) -> unit
+  (** Whether `stop g` was called, for a task that waits for nothing. *)
+  let stopped : (g : borrowed group) -> bool
+  (** Ends the group. What was in it stays open, and in none. *)
+  let close : (g : moved group) -> unit
+  (** `connect_within`, in `g` from the start, so `stop g` ends the wait too. *)
+  let connect_among : (l : borrowed io) -> (g : borrowed group) -> (to' : Pia.Sys.Net.address) -> (ns : u64) -> result (borrowed(l) stream) trouble @suspends
+    ensures true
+  (** `sleep`, which `stop g` ends early: it fails with `Stopped` then. *)
+  let sleep_among : (g : borrowed group) -> (ns : u64) -> result unit trouble @suspends
+    ensures true
   (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
   let theory Gates
   (** What the functions that wait are made of. `inside at` says that a socket's gate is at `at`, or of 0 that the caller stops next, or has just gone on, which nothing outside this module proves. *)
@@ -83,8 +100,14 @@ interface Ios = sig
   let next_of : (k : borrowed listener) -> result socket trouble @suspends
     ensures true
   let stream_of : (l : borrowed io) -> (s : moved socket) -> result (borrowed(l) stream) trouble
-  let connect_by : (l : borrowed io) -> (to' : Pia.Sys.Net.address) -> (ns : u64) -> result (borrowed(l) stream) trouble @suspends
+  let connect_by : (l : borrowed io) -> (among : u64) -> (to' : Pia.Sys.Net.address) -> (ns : u64) -> result (borrowed(l) stream) trouble @suspends
     ensures true
+  let join_group : (among : u64) -> (at : u64) -> unit
+    requires inside at
+  (** A gate that no socket has, for a sleep in the group at `among`, and its end. *)
+  let nap : (among : u64) -> (ns : u64) -> result (u64, u32) trouble
+  let wake : (at : u64) -> (block : u32) -> result unit trouble
+    requires inside at
   (** Stops for at least `ns` nanoseconds. It fails at once when there is no memory to note the time in. *)
   let sleep : (l : borrowed io) -> (ns : u64) -> result unit trouble @suspends
     ensures true
@@ -170,8 +193,11 @@ let store (at : u64) (r : moved room) : unit
    Nobody waits past `limit`, unless that is 0. The loop looks at the gate when
    the timer due at `armed` is, which may be sooner, since a limit that moves on
    leaves its timer where it is: `timers` counts the gate's. The gate of a
-   socket that is closed goes with the last of them. *)
-let gate = type { readers : line; writers : line; limit : u64; armed : u64; timers : u32; block : u32; stopped : bool; closed : bool }
+   socket that is closed goes with the last of them.
+
+   A group is a gate too, at which nobody waits. The gates in it are linked
+   from it, by `before` and `after`, which are 0 at the ends. *)
+let gate = type { before : u64; after : u64; readers : line; writers : line; limit : u64; armed : u64; timers : u32; block : u32; stopped : bool; closed : bool }
 
 (* Lets everyone at the gate look again. *)
 let rouse (at : u64) : unit
@@ -427,6 +453,27 @@ let spare_gate (home : u64) : result (u64, u32) trouble
        let bytes : [u8] = cast slot in
        Ok (address bytes, i))
 
+let new_gate (block : u32) : gate
+= { before = 0; after = 0; readers = no_line; writers = no_line; limit = 0; armed = 0; timers = 0; block = block; stopped = false; closed = false }
+
+(* The gate at `at` is in no group from now on. *)
+let part (at : u64) : unit
+= let g : mutable [gate] = unsafe view at 1 in
+  let before = g.[0].before in
+  let after = g.[0].after in
+  g.[0].before <- 0;
+  g.[0].after <- 0;
+  (if before <> 0 then
+    (let b : mutable [gate] = unsafe view before 1 in b.[0].after <- after));
+  if after <> 0 then
+    (let a : mutable [gate] = unsafe view after 1 in a.[0].before <- before)
+
+(* The gate at `at`, which nobody waits at, goes with its last timer. *)
+let leave (at : u64) (block : u32) : unit
+= part at;
+  let g : mutable [gate] = unsafe view at 1 in
+  if g.[0].timers = 0 then drop_gate at block else g.[0].closed <- true
+
 (* A gate for `s`, which the system tells of from now on. *)
 let gated (s : borrowed socket) : result (u64, u32) trouble
 = let home = watching in
@@ -437,7 +484,7 @@ let gated (s : borrowed socket) : result (u64, u32) trouble
      | Err e -> Err e
      | Ok (at, block) ->
        let g : mutable [gate] = unsafe view at 1 in
-       g.[0] <- { readers = no_line; writers = no_line; limit = 0; armed = 0; timers = 0; block = block; stopped = false; closed = false };
+       g.[0] <- new_gate block;
        let r = fetch home in
        let told = attach r.sys s.raw at in
        store home r;
@@ -453,8 +500,7 @@ let ungate (at : u64) (block : u32) (sock : moved socket) : unit
      let r = fetch home in
      detach r.sys sock.raw;
      store home r));
-  let g : mutable [gate] = unsafe view at 1 in
-  (if g.[0].timers = 0 then drop_gate at block else g.[0].closed <- true);
+  leave at block;
   Pia.Sys.Net.close sock
 
 (* Has the running task woken when there is something to read, or to write. *)
@@ -502,6 +548,100 @@ let no_limit (s : borrowed stream) : unit = unlimited s.at
 let no_limit (k : borrowed listener) : unit = unlimited k.at
 let stop (s : borrowed stream) : unit = halt s.at
 let stop (k : borrowed listener) : unit = halt k.at
+
+let group = type { home : borrowed io; at : u64; block : u32 } @linear @sealed @sendable @shareable
+
+let gather (l : borrowed io) : result (borrowed(l) group) trouble
+= let home = watching in
+  if home = 0 then Err No_loop
+  else
+    (assume held home;
+     match spare_gate home with
+     | Err e -> Err e
+     | Ok (at, block) ->
+       let g : mutable [gate] = unsafe view at 1 in
+       g.[0] <- new_gate block;
+       Ok { home = l; at = at; block = block })
+
+let join_group (among : u64) (at : u64) : unit
+= part at;
+  if among <> 0 && among <> at then
+    (let g : mutable [gate] = unsafe view among 1 in
+     let first = g.[0].after in
+     let off = g.[0].stopped in
+     g.[0].after <- at;
+     (if first <> 0 then
+       (let f : mutable [gate] = unsafe view first 1 in f.[0].before <- at));
+     let s : mutable [gate] = unsafe view at 1 in
+     s.[0].before <- among;
+     s.[0].after <- first;
+     if off then halt at)
+
+let enter (g : borrowed group) (s : borrowed stream) : unit
+= assume inside s.at; join_group g.at s.at
+let enter (g : borrowed group) (k : borrowed listener) : unit
+= assume inside k.at; join_group g.at k.at
+
+(* `dismiss` only puts tasks on the queue, so nobody leaves on the way. *)
+let stop (g : borrowed group) : unit
+= let at : mutable u64 = g.at in
+  let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
+  while at <> 0 && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    halt at;
+    (let s : [gate] = unsafe view at 1 in at <- s.[0].after)
+  done
+
+let stopped (g : borrowed group) : bool
+= watching <> 0 && (let s : [gate] = unsafe view g.at 1 in s.[0].stopped)
+
+let close (g : moved group) : unit
+= let { at; block; _ } = g in
+  let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
+  let next : mutable u64 = (let s : [gate] = unsafe view at 1 in s.[0].after) in
+  while next <> 0 && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    part next;
+    (let s : [gate] = unsafe view at 1 in next <- s.[0].after)
+  done;
+  drop_gate at block
+
+let nap (among : u64) (ns : u64) : result (u64, u32) trouble
+= let home = watching in
+  if home = 0 then Err No_loop
+  else
+    (assume held home;
+     match spare_gate home with
+     | Err e -> Err e
+     | Ok (at, block) ->
+       (let g : mutable [gate] = unsafe view at 1 in g.[0] <- new_gate block);
+       match limited at (now +| ns +| 1) with
+       | Err e -> (drop_gate at block; Err e)
+       | Ok ->
+         assume inside at;
+         join_group among at;
+         if barred at = 2 then (leave at block; Err Stopped)
+         else (stand_at at true; Ok (at, block)))
+
+let wake (at : u64) (block : u32) : result unit trouble
+= let off = barred at = 2 in
+  leave at block;
+  assume inside 0;
+  count_out;
+  if off then Err Stopped else Ok ()
+
+let sleep_among (g : borrowed group) (ns : u64) : result unit trouble @suspends
+  ensures true
+= match nap g.at ns with
+  | Err e -> Err e
+  | Ok (at, block) ->
+    wait pause;
+    assume inside at;
+    wake at block
 
 (* What to do after a call that could not go on: 0 to give up, 1 to try again
    at once, and 2 to wait first. *)
@@ -582,7 +722,7 @@ let accept (l : borrowed io) (k : borrowed listener) : result (borrowed(l) strea
   | Err e -> Err e
   | Ok s -> stream_of l s
 
-let connect_by (l : borrowed io) (to' : Pia.Sys.Net.address) (ns : u64) : result (borrowed(l) stream) trouble @suspends
+let connect_by (l : borrowed io) (among : u64) (to' : Pia.Sys.Net.address) (ns : u64) : result (borrowed(l) stream) trouble @suspends
   ensures true
 = match Pia.Sys.Net.start_connect to' with
   | Err e -> Err (System e)
@@ -595,22 +735,31 @@ let connect_by (l : borrowed io) (to' : Pia.Sys.Net.address) (ns : u64) : result
       | Err e -> (close c; Err e)
       | Ok ->
         assume inside c.at && inside 0;
-        stand_at c.at false;
-        wait pause;
-        count_out;
-        let late = barred c.at <> 0 in
+        join_group among c.at;
+        let bar : mutable u8 = barred c.at in
+        (if bar <> 2 then
+          (stand_at c.at false;
+           wait pause;
+           count_out;
+           bar <- barred c.at));
         no_limit c;
-        match Pia.Sys.Net.failure c.sock with
-        | Err e -> (close c; Err (System e))
-        | Ok -> if late then (close c; Err Timed_out) else Ok c
+        if bar = 2 then (close c; Err Stopped)
+        else
+          (match Pia.Sys.Net.failure c.sock with
+           | Err e -> (close c; Err (System e))
+           | Ok -> if bar = 1 then (close c; Err Timed_out) else Ok c)
 
 let connect (l : borrowed io) (to' : Pia.Sys.Net.address) : result (borrowed(l) stream) trouble @suspends
   ensures true
-= wait (connect_by l to' 0)
+= wait (connect_by l 0 to' 0)
 
 let connect_within (l : borrowed io) (to' : Pia.Sys.Net.address) (ns : u64) : result (borrowed(l) stream) trouble @suspends
   ensures true
-= wait (connect_by l to' (if ns = 0 then 1 else ns))
+= wait (connect_by l 0 to' (if ns = 0 then 1 else ns))
+
+let connect_among (l : borrowed io) (g : borrowed group) (to' : Pia.Sys.Net.address) (ns : u64) : result (borrowed(l) stream) trouble @suspends
+  ensures true
+= wait (connect_by l g.at to' (if ns = 0 then 1 else ns))
 
 let read (s : borrowed stream) (buf : out mutable [u8]) : result usize trouble @suspends
 = let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
