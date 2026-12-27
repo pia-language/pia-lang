@@ -548,49 +548,73 @@ void Encoder::findUnrelated(Operation *goalOp) {
     }
   if (keys.size() < 2)
     return;
-  // The values an op reads, through its operands' definitions and the ops
-  // nested in it, and the statics among them. An op around the goal is
-  // read only for its own operands: its body is what the goal is in.
-  struct Cone {
-    llvm::DenseSet<Value> values;
-    llvm::SmallSet<unsigned, 4> statics;
-  };
-  llvm::DenseMap<Operation *, Cone> cones;
-  auto coneOf = [&](Operation *root) -> const Cone & {
-    if (auto at = cones.find(root); at != cones.end())
-      return at->second;
-    bool around = root->isAncestor(goalOp) && root != goalOp;
-    Cone c;
-    llvm::SmallPtrSet<Operation *, 32> seen;
-    llvm::SmallVector<Value> work(root->getOperands());
-    auto nested = [&](Operation *o) {
+  // The statics an op reads, through its operands' definitions and the ops
+  // nested in it, kept per op, since the definitions are shared. An op
+  // around the goal is read only for its own operands: its body is what
+  // the goal is in.
+  using Statics = llvm::SmallVector<unsigned, 2>;
+  llvm::DenseMap<Operation *, Statics> staticsOf;
+  auto operandsOf = [&](Operation *o, bool withBody,
+                        llvm::function_ref<void(Value)> each) {
+    for (Value v : o->getOperands())
+      each(v);
+    if (withBody)
       o->walk([&](Operation *in) {
         if (in != o)
-          work.append(in->getOperands().begin(), in->getOperands().end());
+          for (Value v : in->getOperands())
+            if (Operation *d = v.getDefiningOp(); !d || !o->isAncestor(d))
+              each(v);
       });
-    };
-    if (!around)
-      nested(root);
-    while (!work.empty()) {
-      Value v = work.pop_back_val();
-      if (!c.values.insert(v).second)
+  };
+  // Worked out after the ops it reads, without recursion: a chain of
+  // definitions can be thousands of ops long.
+  auto statics = [&](Operation *root) -> const Statics & {
+    if (auto at = staticsOf.find(root); at != staticsOf.end())
+      return at->second;
+    llvm::SmallVector<std::pair<Operation *, bool>> stack{{root, false}};
+    while (!stack.empty()) {
+      auto [o, ready] = stack.pop_back_val();
+      if (staticsOf.count(o))
         continue;
-      if (auto s = staticOf.find(v); s != staticOf.end())
-        c.statics.insert(s->second);
-      else if (Operation *d = v.getDefiningOp();
-               d && !root->isAncestor(d) && seen.insert(d).second) {
-        work.append(d->getOperands().begin(), d->getOperands().end());
-        nested(d);
+      bool around = o->isAncestor(goalOp) && o != goalOp;
+      if (!ready) {
+        stack.push_back({o, true});
+        operandsOf(o, !around, [&](Value v) {
+          if (Operation *d = v.getDefiningOp();
+              d && !staticOf.count(v) && !staticsOf.count(d))
+            stack.push_back({d, false});
+        });
+        continue;
       }
+      llvm::SmallSet<unsigned, 4> found;
+      operandsOf(o, !around, [&](Value v) {
+        if (auto s = staticOf.find(v); s != staticOf.end())
+          found.insert(s->second);
+        else if (Operation *d = v.getDefiningOp())
+          if (auto at = staticsOf.find(d); at != staticsOf.end())
+            found.insert(at->second.begin(), at->second.end());
+      });
+      Statics out(found.begin(), found.end());
+      llvm::sort(out);
+      staticsOf[o] = std::move(out);
     }
-    return cones[root] = std::move(c);
+    return staticsOf[root];
   };
   llvm::SmallSet<unsigned, 8> reached;
   llvm::DenseSet<Value> read;
   auto take = [&](Operation *o) {
-    const Cone &c = coneOf(o);
-    reached.insert(c.statics.begin(), c.statics.end());
-    read.insert(c.values.begin(), c.values.end());
+    for (unsigned k : statics(o))
+      reached.insert(k);
+    llvm::SmallVector<Value> work;
+    bool around = o->isAncestor(goalOp) && o != goalOp;
+    operandsOf(o, !around, [&](Value v) { work.push_back(v); });
+    while (!work.empty()) {
+      Value v = work.pop_back_val();
+      if (!read.insert(v).second)
+        continue;
+      if (Operation *d = v.getDefiningOp())
+        operandsOf(d, true, [&](Value u) { work.push_back(u); });
+    }
   };
   take(goalOp);
   llvm::SetVector<Operation *> open;
@@ -602,12 +626,12 @@ void Encoder::findUnrelated(Operation *goalOp) {
     for (Operation *o : open) {
       if (kept.contains(o))
         continue;
-      const Cone &c = coneOf(o);
-      bool keep = c.statics.empty() || o->isAncestor(goalOp) ||
-                  llvm::any_of(c.statics,
-                               [&](unsigned s) { return reached.count(s); }) ||
-                  llvm::any_of(o->getResults(),
-                               [&](Value r) { return read.contains(r); });
+      const Statics &own = statics(o);
+      bool keep =
+          own.empty() || o->isAncestor(goalOp) ||
+          llvm::any_of(own, [&](unsigned s) { return reached.count(s); }) ||
+          llvm::any_of(o->getResults(),
+                       [&](Value r) { return read.contains(r); });
       if (!keep)
         continue;
       kept.insert(o);
