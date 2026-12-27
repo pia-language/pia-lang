@@ -249,11 +249,11 @@ public:
     Range r = rangeOfValue(other);
     Range &rg = vars[*x].range;
     bool changed = false;
-    auto lower = [&](DynamicAPInt lo) {
+    auto lower = [&](const DynamicAPInt &lo) {
       if (!rg.lo || *rg.lo < lo)
         rg.lo = lo, changed = true;
     };
-    auto upper = [&](DynamicAPInt hi) {
+    auto upper = [&](const DynamicAPInt &hi) {
       if (!rg.hi || *rg.hi > hi)
         rg.hi = hi, changed = true;
     };
