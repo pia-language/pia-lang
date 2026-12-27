@@ -84,5 +84,34 @@ class Decide(unittest.TestCase):
         self.assertEqual(decide([branch, other, run(1)], r1="lost"), ("rerun", 1))
 
 
+class File(unittest.TestCase):
+    def test_failed_macos_jobs(self):
+        jobs = [{"name": "bazel test (macOS arm64, shard 3/3)", "conclusion": "failure"},
+                {"name": "bazel test (macOS arm64, shard 1/3)", "conclusion": "cancelled"},
+                {"name": "prove (macOS arm64, shard 1/4)", "conclusion": "success"},
+                {"name": "bazel test (Linux x86_64)", "conclusion": "failure"}]
+        self.assertEqual(macos_main.failed_macos(jobs), ["bazel test (macOS arm64, shard 3/3)"])
+
+    def file(self, runs, failed=(), named=()):
+        found = macos_main.to_file(runs, lambda r: r["id"] in failed, lambda r: r["id"] in named)
+        return found and found["id"]
+
+    def test_a_failed_run_no_issue_names_is_filed(self):
+        # #2158: a failed shard beside one that lost its machine filed nothing.
+        self.assertEqual(self.file([run(1, attempt=3)], failed=[1]), 1)
+
+    def test_only_once(self):
+        self.assertEqual(self.file([run(1)], failed=[1], named=[1]), None)
+
+    def test_not_while_going_or_when_nothing_failed(self):
+        self.assertEqual(self.file([run(1, status="in_progress")], failed=[1]), None)
+        self.assertEqual(self.file([run(1)]), None)
+
+    def test_only_main_s_newest_run(self):
+        release = run(3, title="Release 0.3.0")
+        self.assertEqual(self.file([run(2), run(1)], failed=[1]), None)
+        self.assertEqual(self.file([release, run(1)], failed=[1, 3]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
