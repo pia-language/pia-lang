@@ -499,8 +499,10 @@ bool Gen::checkMemory(const Node &body, mlir::func::FuncOp fn,
     for (const BindingPtr &b : left)
       uses.leftIn(
           b,
-          uses.memories(walk, b->value, uses.writable(b->type, /*lent=*/false)),
-          uses.memories(walk, b->value, uses.slices(b->type)), walk);
+          MemoryUses::memories(walk, b->value,
+                               uses.writable(b->type, /*lent=*/false)),
+          MemoryUses::memories(walk, b->value, MemoryUses::slices(b->type)),
+          walk);
   }
   for (Kept &k : kept)
     k.at.erase();
