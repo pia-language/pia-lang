@@ -169,12 +169,22 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
         generics.push_back(&sigs_.at(it->second));
   nameStandIns(generics);
   // Each generic body is checked once, at its definition, against what
-  // its constraints promise (ADR 0034, "Definition check").
+  // its constraints promise (ADR 0034, "Definition check"). The file's own
+  // generics are checked with every imported one already checked, whose
+  // proofs then discharge the calls they make at stand-ins; so piac lets
+  // imports wait for an instance only in a file with no generics of its
+  // own (#1803).
+  bool ownGenerics = llvm::any_of(generics, [&](const sema::FuncSig *g) {
+    return fromModule(*g->item).empty();
+  });
+  bool importsOnUse =
+      options_.checkImportsOnUse ||
+      (options_.checkImportsOnUseWithoutGenerics && !ownGenerics);
   for (const syntax::NodePtr &item : program.kids)
     if (auto it = symbolOf.find(item.get()); it != symbolOf.end())
       if (sigs_.at(it->second).isGeneric() && !isTheoryFact(*item) &&
           mayBeSelected(sigs_.at(it->second))) {
-        if (options_.checkImportsOnUse && !fromModule(*item).empty())
+        if (importsOnUse && !fromModule(*item).empty())
           uncheckedImports_[sigs_.at(it->second).name].push_back(it->second);
         else
           checkDefinition(it->second);
