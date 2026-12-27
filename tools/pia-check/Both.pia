@@ -11,10 +11,10 @@ interface Both = sig
   (** Two kernels, which are one: it meets Kernel where they do. *)
   let both = let (a : type) (b : type) => type { first : a; second : b }
   let spec apt : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (n : usize) -> (m : usize) -> bool
-  let spec fair : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (v : [u32]) -> (w : [bool]) -> bool
+  let spec fair : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (v : [int]) -> (w : [bool]) -> bool
   let spec says : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (n : usize) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (j : u32) -> bool
     requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
-  let spec law : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (j : u32) -> (v : [u32]) -> (w : [bool]) -> bool
+  let spec law : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (j : u32) -> (v : [int]) -> (w : [bool]) -> bool
     requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
     requires apt x (len v) (len w) && fair x v w && says x (len v) rules goal at via needs j
     ensures result && good w rules needs j
@@ -85,14 +85,14 @@ let lemma first_kept (k : type where Kernel k) (x : k) (n : usize) (s : [bool]) 
   )
 
 let spec apt (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (n : usize) (m : usize) : bool = apt x.first n m && apt x.second n m
-let spec fair (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (v : [u32]) (w : [bool]) : bool = fair x.first v w && fair x.second v w
+let spec fair (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (v : [int]) (w : [bool]) : bool = fair x.first v w && fair x.second v w
 let spec spent (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (s : [bool]) : bool = spent x.first s && spent x.second s
 
 (* A rule is one of the first kernel's or of the second's. *)
 let spec says (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (n : usize) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j : u32) : bool
 = says x.first n rules goal at via needs j || says x.second n rules goal at via needs j
 
-let spec law (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j : u32) (v : [u32]) (w : [bool]) : bool
+let spec law (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j : u32) (v : [int]) (w : [bool]) : bool
 = if says x.first (len v) rules goal at via needs j then law x.first rules goal at via needs j v w else law x.second rules goal at via needs j v w
 
 let spec kept (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (n : usize) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [u32]) (now : [u32]) (needs : [u32]) (wants : [u32]) (j : u32) (q : u32) : bool

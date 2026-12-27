@@ -17,10 +17,10 @@ interface Order = sig
   let order = type { claims : borrowed [claim] }
   (** The claims name terms below n and facts below m. *)
   let spec listed : (claims : [claim]) -> (n : usize) -> (m : usize) -> bool
-  let spec holds : (l : claim) -> (v : [u32]) -> bool
+  let spec holds : (l : claim) -> (v : [int]) -> bool
     requires l.a < len v && l.b < len v
   (** A claim's fact is so in w just where the values of its terms are in order. *)
-  let spec ordered : (claims : [claim]) -> (v : [u32]) -> (w : [bool]) -> bool
+  let spec ordered : (claims : [claim]) -> (v : [int]) -> (w : [bool]) -> bool
   (** A chain of at most c known claims leads from a up to b, and has a strict
       one if hard. *)
   let spec chain : (claims : [claim]) -> (s : [bool]) -> (c : u32) -> (a : u32) -> (b : u32) -> (hard : bool) -> bool
@@ -32,13 +32,13 @@ interface Order = sig
   let spec quiet : (claims : [claim]) -> (s : [bool]) -> (c : u32) -> bool
     requires c <= len claims
   let spec apt : (x : order) -> (n : usize) -> (m : usize) -> bool
-  let spec fair : (x : order) -> (v : [u32]) -> (w : [bool]) -> bool
+  let spec fair : (x : order) -> (v : [int]) -> (w : [bool]) -> bool
   (** The notes on rule j show why its claim holds: the claims that via has
       where needs has their facts lead down from the greater term to the
       lesser. *)
   let spec says : (x : order) -> (n : usize) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (j : u32) -> bool
     requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
-  let spec law : (x : order) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (j : u32) -> (v : [u32]) -> (w : [bool]) -> bool
+  let spec law : (x : order) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (j : u32) -> (v : [int]) -> (w : [bool]) -> bool
     requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
     requires apt x (len v) (len w) && fair x v w && says x (len v) rules goal at via needs j
     ensures result && good w rules needs j
@@ -72,7 +72,7 @@ interface Order = sig
     requires len via = len now && hi <= len via && runs claims via lo hi b t
     requires forall (k in 0 .. hi). now.[k] = via.[k]
     ensures result && runs claims now lo hi b t && (edge claims via lo hi ==> edge claims now lo hi)
-  let spec below : (claims : [claim]) -> (via : [u32]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (b : u32) -> (t : u32) -> (v : [u32]) -> (w : [bool]) -> bool
+  let spec below : (claims : [claim]) -> (via : [u32]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (b : u32) -> (t : u32) -> (v : [int]) -> (w : [bool]) -> bool
     requires ordered claims v w && runs claims via lo hi b t && hi <= len via && len needs = len via && t < len v && b < len v
     requires forall (k in lo .. hi). via.[k] < len claims && needs.[k] = claims.[via.[k]].fact && needs.[k] < len w && w.[needs.[k]]
     ensures result && v.[t] <= v.[b] && (edge claims via lo hi ==> v.[t] < v.[b])
@@ -83,11 +83,11 @@ let spec listed (claims : [claim]) (n : usize) (m : usize) : bool
 = n < 0x7FFF'FFFF && m < 0xFFFF'FFFF && len claims < 0xFFFF'FFFF
   && (forall (k in 0 .. len claims). claims.[k].a < n && claims.[k].b < n && claims.[k].fact < m)
 
-let spec holds (l : claim) (v : [u32]) : bool
+let spec holds (l : claim) (v : [int]) : bool
 = if l.strict then v.[l.a] < v.[l.b] else v.[l.a] <= v.[l.b]
 
 (* A claim's fact is so in w just where the values of its terms are in order. *)
-let spec ordered (claims : [claim]) (v : [u32]) (w : [bool]) : bool
+let spec ordered (claims : [claim]) (v : [int]) (w : [bool]) : bool
 = forall (k in 0 .. len claims). claims.[k].a < len v && claims.[k].b < len v && claims.[k].fact < len w
     && w.[claims.[k].fact] = holds claims.[k] v
 
@@ -121,7 +121,7 @@ let lemma runs_more (claims : [claim]) (via : [u32]) (lo : u32) (hi : u32) (b : 
 
 (* Where each fact on the way is so, t is no greater than b, and less where one
    of them is strict. *)
-let rec spec below (claims : [claim]) (via : [u32]) (needs : [u32]) (lo : u32) (hi : u32) (b : u32) (t : u32) (v : [u32]) (w : [bool]) : bool
+let rec spec below (claims : [claim]) (via : [u32]) (needs : [u32]) (lo : u32) (hi : u32) (b : u32) (t : u32) (v : [int]) (w : [bool]) : bool
   decreases hi
   with runs, edge
 = if hi <= lo then true else below claims via needs lo (hi - 1) b claims.[via.[hi - 1]].b v w
@@ -694,14 +694,14 @@ let lemma answers_each (claims : [claim]) (n : usize) (s : [bool]) (rules : [rul
 = ()
 
 let spec apt (x : order) (n : usize) (m : usize) : bool = listed x.claims n m
-let spec fair (x : order) (v : [u32]) (w : [bool]) : bool = ordered x.claims v w
+let spec fair (x : order) (v : [int]) (w : [bool]) : bool = ordered x.claims v w
 let spec spent (x : order) (s : [bool]) : bool
 = len x.claims < 0xFFFF'FFFF && quiet x.claims s (len x.claims)
 
 let spec says (x : order) (n : usize) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j : u32) : bool
 = said x.claims n rules goal at via needs j
 
-let spec law (x : order) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j : u32) (v : [u32]) (w : [bool]) : bool
+let spec law (x : order) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j : u32) (v : [int]) (w : [bool]) : bool
   with said, met, good
 = if met w rules needs j then below x.claims via needs rules.[j].lo rules.[j].hi x.claims.[goal.[j]].b x.claims.[goal.[j]].a v w else true
 

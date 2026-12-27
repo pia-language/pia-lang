@@ -24,7 +24,7 @@ let main () : u8
   let via : mutable [u32; 16] = zeros in
   let needs : mutable [u32; 16] = zeros in
   needs.[0] <- 2;
-  let spec v : [u32; 6] = [7; 7; 7; 8; 8; 9] in
+  let spec v : [int; 6] = [7; 7; 7; 8; 8; 9] in
   let spec w : [bool; 5] = [true; true; true; true; false] in
   traced_none s place log rules.[0 .. 1] needs.[0 .. 1];
   let r = decide x s place log pos by root rules goal at via needs 1 1 v w in

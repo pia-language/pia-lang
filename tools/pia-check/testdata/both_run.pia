@@ -39,7 +39,7 @@ let main () : u8
   let needs : mutable [u32; 16] = zeros in
   needs.[1] <- 1;
   needs.[2] <- 4;
-  let spec v : [u32; 4] = [2; 2; 2; 5] in
+  let spec v : [int; 4] = [2; 2; 2; 5] in
   let spec w : [bool; 9] = [true; true; true; true; true; true; true; true; false] in
   traced_none s place log rules.[0 .. 2] needs.[0 .. 3];
   let r = decide x s place log pos by notes rules goal at via needs 2 3 v w in

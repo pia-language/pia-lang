@@ -28,7 +28,7 @@ interface Kernels = sig
       The first j0 rules are given, and each answer is a rule after them, with
       the kernel's notes on why. Every fact added is so in every fair world v, w
       that has the facts given and keeps the rules given. *)
-  let decide : (k : type where Kernel k) -> (x : k) -> (s : borrowed inout mutable [bool]) -> (place : borrowed inout mutable [u32]) -> (log : borrowed inout mutable [u32]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [u32]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> (spec v : [u32]) -> (spec w : [bool]) -> state
+  let decide : (k : type where Kernel k) -> (x : k) -> (s : borrowed inout mutable [bool]) -> (place : borrowed inout mutable [u32]) -> (log : borrowed inout mutable [u32]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [u32]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> (spec v : [int]) -> (spec w : [bool]) -> state
     requires len by = len pos && len pos = 2 * len notes && len v = len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s) && fair x v w
     requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= len rules && q0 <= len via
     requires sound s place log rules.[0 .. j0] needs.[0 .. q0] 0 w
@@ -70,7 +70,7 @@ interface Kernels = sig
   let lemma count_over : (a : [bool]) -> (b : [bool]) -> (p : u32) -> (n : usize) -> unit
     requires len a = len b && inside a b && p < n && n <= len a && a.[p] = false && b.[p]
     ensures count a n < count b n
-  let lemma all_good : (k : type where Kernel k) -> (x : k) -> (s : [bool]) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (more : [rule]) -> (wants : [u32]) -> (j0 : u32) -> (v : [u32]) -> (w : [bool]) -> (n : u32) -> unit
+  let lemma all_good : (k : type where Kernel k) -> (x : k) -> (s : [bool]) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (more : [rule]) -> (wants : [u32]) -> (j0 : u32) -> (v : [int]) -> (w : [bool]) -> (n : u32) -> unit
     requires len goal = len rules && len at = len rules && len via = len needs && len wants < 0xFFFF'FFFF
     requires len more <= len rules && len wants <= len needs && apt x (len v) (len w) && fair x v w
     requires forall (j in j0 .. len more). says x (len v) rules goal at via needs j
@@ -79,7 +79,7 @@ interface Kernels = sig
     requires forall (i in 0 .. len wants). wants.[i] = needs.[i]
     requires j0 <= n && n <= len more
     ensures forall (j in j0 .. n). good w more wants j
-  let lemma table_grown : (k : type where Kernel k) -> (x : k) -> (s : [bool]) -> (was : [rule]) -> (had : [u32]) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (more : [rule]) -> (wants : [u32]) -> (v : [u32]) -> (w : [bool]) -> unit
+  let lemma table_grown : (k : type where Kernel k) -> (x : k) -> (s : [bool]) -> (was : [rule]) -> (had : [u32]) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (more : [rule]) -> (wants : [u32]) -> (v : [int]) -> (w : [bool]) -> unit
     requires len goal = len rules && len at = len rules && len via = len needs && len was <= len more && len had <= len wants
     requires len w = len s && len rules < 0xFFFF'FFFF && len needs < 0xFFFF'FFFF && fit (len s) was had && closed w was had (len was) && grown was had more wants
     requires len more <= len rules && len wants <= len needs && apt x (len v) (len w) && fair x v w
@@ -97,7 +97,7 @@ interface Kernels = sig
     requires forall (i in 0 .. j). more.[i] = rules.[i] && goals.[i] = goal.[i] && ats.[i] = at.[i]
     requires forall (i in 0 .. q). now.[i] = via.[i] && wants.[i] = needs.[i]
     ensures forall (i in base .. j). says x n more goals ats now wants i
-  let turn : (k : type where Kernel k) -> (x : k) -> (s : borrowed inout mutable [bool]) -> (place : borrowed inout mutable [u32]) -> (log : borrowed inout mutable [u32]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [u32]) -> (needs : borrowed inout mutable [u32]) -> (spec base : u32) -> (j : u32) -> (q : u32) -> (t : u32) -> (spec v : [u32]) -> (spec w : [bool]) -> state
+  let turn : (k : type where Kernel k) -> (x : k) -> (s : borrowed inout mutable [bool]) -> (place : borrowed inout mutable [u32]) -> (log : borrowed inout mutable [u32]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [u32]) -> (needs : borrowed inout mutable [u32]) -> (spec base : u32) -> (j : u32) -> (q : u32) -> (t : u32) -> (spec v : [int]) -> (spec w : [bool]) -> state
     requires len by = len pos && len pos = 2 * len notes && len v = len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s) && fair x v w
     requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j <= len rules && q <= len via
     requires sound s place log rules.[0 .. j] needs.[0 .. q] t w
@@ -128,12 +128,12 @@ let meta Kernel (k : type) : concept = sig
   (* x speaks of n terms and m facts. *)
   let spec apt : (x : k) -> (n : usize) -> (m : usize) -> bool
   (* The facts of w that x speaks of are what the values v make them. *)
-  let spec fair : (x : k) -> (v : [u32]) -> (w : [bool]) -> bool
+  let spec fair : (x : k) -> (v : [int]) -> (w : [bool]) -> bool
   (* The notes on rule j show why it holds. *)
   let spec says : (x : k) -> (n : usize) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (j : u32) -> bool
     requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
   (* The law: every fair world keeps such a rule. *)
-  let spec law : (x : k) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (j : u32) -> (v : [u32]) -> (w : [bool]) -> bool
+  let spec law : (x : k) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (j : u32) -> (v : [int]) -> (w : [bool]) -> bool
     requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
     requires apt x (len v) (len w) && fair x v w && says x (len v) rules goal at via needs j
     ensures result && good w rules needs j
@@ -225,7 +225,7 @@ let lemma news_at (s : [bool]) (rules : [rule]) (needs : [u32]) (j : u32) (q : u
 = ()
 
 (* The world keeps every new rule. *)
-let lemma all_good (k : type where Kernel k) (x : k) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (more : [rule]) (wants : [u32]) (j0 : u32) (v : [u32]) (w : [bool]) (n : u32) : unit
+let lemma all_good (k : type where Kernel k) (x : k) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (more : [rule]) (wants : [u32]) (j0 : u32) (v : [int]) (w : [bool]) (n : u32) : unit
   decreases n - j0
 = if n = j0 then () else (
     all_good x s rules goal at via needs more wants j0 v w (n - 1);
@@ -235,7 +235,7 @@ let lemma all_good (k : type where Kernel k) (x : k) (s : [bool]) (rules : [rule
   )
 
 (* A table that has grown by the kernel's rules: it fits, and w keeps it. *)
-let lemma table_grown (k : type where Kernel k) (x : k) (s : [bool]) (was : [rule]) (had : [u32]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (more : [rule]) (wants : [u32]) (v : [u32]) (w : [bool]) : unit
+let lemma table_grown (k : type where Kernel k) (x : k) (s : [bool]) (was : [rule]) (had : [u32]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (more : [rule]) (wants : [u32]) (v : [int]) (w : [bool]) : unit
 = all_good x s rules goal at via needs more wants (len was) v w (len more);
   fit_grown was had more wants w;
   closed_grown w was had more wants (len more)
@@ -261,7 +261,7 @@ let lemma all_kept (k : type where Kernel k) (x : k) (n : usize) (rules : [rule]
 
 (* One question to the kernel, and the rounds after it. The rules from base on
    are the kernel's. *)
-let turn (k : type where Kernel k) (x : k) (s : borrowed inout mutable [bool]) (place : borrowed inout mutable [u32]) (log : borrowed inout mutable [u32]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [u32]) (needs : borrowed inout mutable [u32]) (spec base : u32) (j : u32) (q : u32) (t : u32) (spec v : [u32]) (spec w : [bool]) : state
+let turn (k : type where Kernel k) (x : k) (s : borrowed inout mutable [bool]) (place : borrowed inout mutable [u32]) (log : borrowed inout mutable [u32]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [u32]) (needs : borrowed inout mutable [u32]) (spec base : u32) (j : u32) (q : u32) (t : u32) (spec v : [int]) (spec w : [bool]) : state
 = let f = ask x s pos by notes rules goal at via needs j q in
   all_kept x (len notes) (old rules) rules (old goal) goal (old at) at (old via) via (old needs) needs base j q;
   table_grown x s (old rules).[0 .. j] (old needs).[0 .. q] rules goal at via needs rules.[0 .. f.rules] needs.[0 .. f.needs] v w;
@@ -279,7 +279,7 @@ let turn (k : type where Kernel k) (x : k) (s : borrowed inout mutable [bool]) (
     The first j0 rules are given, and each answer is a rule after them, with
     the kernel's notes on why. Every fact added is so in every fair world v, w
     that has the facts given and keeps the rules given. *)
-let decide (k : type where Kernel k) (x : k) (s : borrowed inout mutable [bool]) (place : borrowed inout mutable [u32]) (log : borrowed inout mutable [u32]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [u32]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) (spec v : [u32]) (spec w : [bool]) : state
+let decide (k : type where Kernel k) (x : k) (s : borrowed inout mutable [bool]) (place : borrowed inout mutable [u32]) (log : borrowed inout mutable [u32]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [u32]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) (spec v : [int]) (spec w : [bool]) : state
 = let t : mutable u32 = settle s place log 0 rules.[0 .. j0] needs.[0 .. q0] w in
   let j : mutable u32 = j0 in
   let q : mutable u32 = q0 in
