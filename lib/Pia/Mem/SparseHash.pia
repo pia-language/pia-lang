@@ -798,7 +798,7 @@ interface SparseHashes = sig
     costs calls <= 0
     costs iterations <= 0
   (** A lease's number and its allocator's, kept while its slice is in use, to give it back. *)
-  let tag = type { i : u64; owner : int }
+  let tag = type { i : Pia.Mem.Pool.number; owner : int }
   (** A table's slab, its buffers lent by leases, with the leases' tags: linear, so it holds them alone. *)
   let sbox = let (r : region) => type { sp : Pia.Mem.Slab.slab u8 r; mt : tag; st : tag; ct : tag; pt : tag; qt : tag; tt : tag; nt : tag } @linear
   (** A table's leases: keys, values, group bitmaps, group block numbers, a slice to give the slab's blocks back with, and the slab. *)
@@ -1497,7 +1497,7 @@ interface SparseHashes = sig
     costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (64 * len ot.bl.slot) (heft ot.kl.slot ot.bl.slot ot.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 37) 0 (64 * len ot.bl.slot)))
     ensures (match result with | Ok -> heft tn.kl.slot tn.bl.slot tn.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 62) 0 (64 * len tn.bl.slot) = heft ot.kl.slot ot.bl.slot ot.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 62) 0 (64 * len ot.bl.slot) && heft tn.kl.slot tn.bl.slot tn.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 37) 0 (64 * len tn.bl.slot) = heft ot.kl.slot ot.bl.slot ot.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 37) 0 (64 * len ot.bl.slot) | Err _ -> true)
   (** Every block live in h0 but x0 stays live in h and is not x: what a map's operation keeps of the blocks its key and value allocators lend to others. *)
-  let spec aside : (h0 : Pia.Mem.Blocks.Blocks.heap) -> (h : Pia.Mem.Blocks.Blocks.heap) -> (x0 : u32) -> (x : u32) -> bool
+  let spec aside : (h0 : Pia.Mem.Blocks.Blocks.heap) -> (h : Pia.Mem.Blocks.Blocks.heap) -> (x0 : Pia.Mem.Pool.number) -> (x : Pia.Mem.Pool.number) -> bool
   (** Moves every entry to a fresh table of nb buckets, which holds them at most three quarters full, and a slab of n spans, giving every lease of the old one back; the map as it was when an allocation fails. *)
   let rebuild : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (nb : int{1..1099511627776}) -> (n : int{1..8388608}) -> (spec ks0 : [k]) -> (spec vs0 : [v]) -> (spec bs0 : [u64]) -> (spec ids0 : [u32]) -> result unit Pia.Mem.Alloc.oom
     requires valid m && lent m && owns m && m.len * 4 <= nb * 3
@@ -3212,7 +3212,7 @@ let groups (m : int{0..1099511627776}) : int{1..21474836481}
 
 (* A lease's number and its allocator's, kept while its slice is in use,
    to give it back. *)
-let tag = type { i : u64; owner : int }
+let tag = type { i : Pia.Mem.Pool.number; owner : int }
 
 (* A table's slab, its buffers lent by leases, with the leases' tags:
    linear, so it holds them alone. *)
@@ -4261,7 +4261,7 @@ let refill_table (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (
 (* Every block live in h0 but x0 stays live in h and is not x: what a
    map's operation keeps of the blocks its key and value allocators lend
    to others, such as a node map's entries. *)
-let spec aside (h0 : Pia.Mem.Blocks.Blocks.heap) (h : Pia.Mem.Blocks.Blocks.heap) (x0 : u32) (x : u32) : bool =
+let spec aside (h0 : Pia.Mem.Blocks.Blocks.heap) (h : Pia.Mem.Blocks.Blocks.heap) (x0 : Pia.Mem.Pool.number) (x : Pia.Mem.Pool.number) : bool =
   forall (c : u64). Pia.Mem.Blocks.Blocks.live h0 c && c <> x0 ==> Pia.Mem.Blocks.Blocks.live h c && c <> x
 
 

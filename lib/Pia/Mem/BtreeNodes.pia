@@ -302,6 +302,16 @@ let cv (t : type) (r : region) (@keeps g : inout mutable Pia.Mem.OptRows.orows t
 let upper_at (k : type where Pia.Core.Order.Ord k) (r : region) (g : borrowed Pia.Mem.Rows.rows k r) (n : usize) (b : usize) (f : usize) (x : k) : usize
 = Pia.Mem.Rows.upper_row g n b f x
 
+(* What upper_at says of the two separators beside child u of node n: the one before it is not above x, and the one after it is. *)
+let lemma around (k : type where Pia.Core.Order.Ord k) (seps : [k]) (n : usize) (f : usize) (u : usize) (x : k) : unit
+  requires n <= 4294967295 && n * 8 + 8 <= len seps && 1 <= f && f <= 8 && u < f
+  requires forall (i in 0 .. u). less x seps.[n * 8 + 1 + i] = false
+  requires forall (i in u .. f - 1). less x seps.[n * 8 + 1 + i]
+  ensures u = 0 || less x seps.[n * 8 + u] = false
+  ensures u + 1 = f || less x seps.[n * 8 + (u + 1)]
+= if u = 0 then () else assert (less x seps.[n * 8 + 1 + (u - 1)] = false);
+  if u + 1 = f then () else assert (less x seps.[n * 8 + 1 + u])
+
 (* The child of internal node n whose range holds x, when n's does. *)
 let child (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : borrowed Pia.Mem.BtreePools.pools k v r) (spec km : ka) (spec vm : va) (spec um : ua) (spec zm : za) (spec bm : ba) (n : usize) (x : k) : usize
 = Pia.Mem.BtreePools.ok_inner p km vm um zm bm n;
@@ -309,6 +319,7 @@ let child (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.
   let f = ck p.nd.deg n in
   sorted_to p.nd.seps.v (n * 8 + 1) (n * 8 + p.nd.deg.v.[n]) (n * 8 + f);
   let u = upper_at p.nd.seps n 1 f x in
+  around p.nd.seps.v n f u x;
   Pia.Mem.Btree.route_at p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v p.nd.ilive.v p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v n u;
   let m : usize = rk p.nd.kids n u in
   let lop = ck p.nd.ilop n in
