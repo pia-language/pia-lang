@@ -6,8 +6,14 @@ load("//tools:copts.bzl", "PIA_COPTS")
 py_test(
     name = "lsp_test",
     srcs = ["lsp_test.py"],
-    args = ["$(rootpath //tools/pia-lsp)"],
-    data = ["//tools/pia-lsp"],
+    args = [
+        "$(rootpath //tools/pia-lsp)",
+        "$(rootpath //tools/piac)",
+    ],
+    data = [
+        "//tools/pia-lsp",
+        "//tools/piac",
+    ],
     main = "lsp_test.py",
 )
 

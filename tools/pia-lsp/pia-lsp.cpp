@@ -3,6 +3,9 @@
 //
 //   pia-lsp                       serve over stdio
 //   pia-lsp --timeout-ms=<n>      per-goal solver timeout (default 10000)
+//   pia-lsp --iface-path=<dir>    where imports find interface artifacts, as
+//                                 piac's flag; may be given more than once.
+//                                 The library beside the binary comes last
 //   pia-lsp --version
 //
 // Built with -DPIA_NO_MLIR it has only the front-end features: syntax
@@ -11,11 +14,14 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "lsp/Server.h"
 
 int main(int argc, char **argv) {
   unsigned timeoutMs = 10000;
+  std::vector<std::string> ifacePaths;
   pia::lsp::ServerOptions options;
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -29,19 +35,28 @@ int main(int argc, char **argv) {
           std::strtoul(arg.c_str() + timeoutFlag.size(), nullptr, 10));
       continue;
     }
+    const std::string ifaceFlag = "--iface-path=";
+    if (arg.starts_with(ifaceFlag) && arg.size() > ifaceFlag.size()) {
+      ifacePaths.push_back(arg.substr(ifaceFlag.size()));
+      continue;
+    }
     // VS Code passes --stdio. It is the only transport, so it changes nothing.
     if (arg == "--stdio")
       continue;
-    std::cerr << "usage: pia-lsp [--stdio] [--timeout-ms=<n>] [--version]\n";
+    std::cerr << "usage: pia-lsp [--stdio] [--timeout-ms=<n>] "
+                 "[--iface-path=<dir>]... [--version]\n";
     return 2;
   }
 #ifndef PIA_NO_MLIR
-  options.checker = [timeoutMs](std::string_view source,
-                                const std::string &path) {
-    return pia::lsp::checkProofs(source, path, timeoutMs);
+  for (std::string &path : pia::lsp::installedLibrary())
+    ifacePaths.push_back(std::move(path));
+  options.checker = [timeoutMs, ifacePaths](std::string_view source,
+                                            const std::string &path) {
+    return pia::lsp::checkProofs(source, path, timeoutMs, ifacePaths);
   };
 #else
   (void)timeoutMs;
+  (void)ifacePaths;
 #endif
   std::ios::sync_with_stdio(false);
   // std::cerr is tied to std::cout, so a write to it (a library's warning on
