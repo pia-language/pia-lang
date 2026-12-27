@@ -41,6 +41,8 @@ interface Rows = sig
     ensures part result x = part k (product c x)
   let lemma part_is : (k : i64) -> (x : int) -> unit
     ensures part k x = k * x
+  let lemma part_both : (c : int{0..0xffff}) -> (x : int) -> unit
+    ensures part c x = product c x && part (0 - c) x = 0 - product c x
   (** A row of nothing. *)
   let wipe : (c : inout mutable [i64]) -> (a : [u32]) -> unit
     requires len c = 66 && len a = 64
@@ -123,6 +125,14 @@ with part
 let lemma part_is (k : i64) (x : int) : unit
 with part
 = ()
+
+let lemma part_same (c : int{0..0xffff}) (x : int) : unit
+  ensures part c x = product c x
+with part, product
+= ()
+
+let lemma part_both (c : int{0..0xffff}) (x : int) : unit
+= part_same c x; part_sum c (0 - c) x; part_zero x
 
 let rec wiped (c : inout mutable [i64]) (a : [u32]) (n : int{0..64}) : unit
   requires len c = 66 && len a = 64

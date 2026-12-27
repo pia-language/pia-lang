@@ -7,7 +7,8 @@ import Pia.Check.CoreFile.Reader { logic }
 import Pia.Check.Terms.Terms { get, flag, means, start, takes, arg_of, row, mark, meaning, from_row, is_takes, nth_arg }
 import Pia.Check.Literals.Literals { place, run, whole, number, is_whole, the_run }
 import Pia.Check.Numbers.Numbers { pair, val, small, is_small, less, sum, minus, next, times, spelt, read }
-import Pia.Check.World.World { holds, is, size, fits, product, product_is, spells, literal, exact, fair, steady, twins, rows_mean, rows_agree, world, fair_at, steady_at }
+import Pia.Check.World.World { holds, is, size, fits, product, product_is, spells, literal, exact, fair, steady, twins, rows_mean, rows_agree, world, fair_at, steady_at, tells, power }
+import Pia.Check.Bits.Bits { within, power_of, ends, corners, made, ties, is_natural }
 import Pia.Check.State.State { apt, told, root, truth }
 
 interface Bounds = sig
@@ -54,6 +55,28 @@ interface Bounds = sig
       (lo : [pair]) -> (hi : [pair]) -> (t : u32) -> (j : u32) -> int{-0xffff..0xffff}
     requires (h ==> apt rep say) && (h ==> world class l tb nt) && (h ==> kept lo hi) && j < 2
     ensures h && result <> 0 ==> size t = product result (size (arg_of l (tb + t) j))
+  (** The least and the greatest that t may be, by its operator, when that is
+      one on bits or a division, or a product. *)
+  let spans : (spec h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (rep : [u32]) -> (say : [u8]) ->
+      (lo : [pair]) -> (hi : [pair]) -> (t : u32) -> ends
+    requires (h ==> apt rep say) && (h ==> world class l tb nt) && (h ==> kept lo hi)
+    ensures h ==> above result.lo t && under result.hi t
+  (** An operator on bits, or a division. *)
+  let is_bits : (k : u8) -> bool
+  (** How t, by its operator, compares with its arguments: as `ties` of
+      Pia.Check.Bits. *)
+  let tied : (spec h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (rep : [u32]) -> (say : [u8]) ->
+      (lo : [pair]) -> (hi : [pair]) -> (t : u32) -> (second : bool) -> u8
+    requires (h ==> apt rep say) && (h ==> world class l tb nt) && (h ==> kept lo hi)
+    ensures h ==> (result = 1 ==> size t <= size (arg_of l (tb + t) 0)) && (result = 2 ==> size t <= size (arg_of l (tb + t) 1)) &&
+                  (result = 3 ==> size (arg_of l (tb + t) 0) <= size t) && (result = 4 ==> size (arg_of l (tb + t) 1) <= size t) &&
+                  (result = 5 ==> size t < size (arg_of l (tb + t) 1))
+  (** The number c that t's first argument is divided by, rounded down, to
+      make t; 0 when it is not so. *)
+  let parted : (spec h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (rep : [u32]) -> (say : [u8]) ->
+      (lo : [pair]) -> (hi : [pair]) -> (t : u32) -> int{0..0xffff}
+    requires (h ==> apt rep say) && (h ==> world class l tb nt) && (h ==> kept lo hi)
+    ensures h && result <> 0 ==> product result (size t) <= size (arg_of l (tb + t) 0) && size (arg_of l (tb + t) 0) < product result (size t) + result
   (** What the comparison t, which is true or false as `yes` says, tells: 1
       when its first argument is no greater than its second, 2 when it is
       less, 3 and 4 the other way round, and 0 for nothing. *)
@@ -279,14 +302,22 @@ let single (p : pair) (q : pair) : factor
 with val, small
 = if is_small p && is_small q && p.h = 0 && q.h = 0 && p.l = q.l && p.l >= -0xffff && p.l <= 0xffff then p.l else 0
 
-let scaled (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair]) (t : u32) (j : u32) : factor
+let lemma product_at (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (t : u32) : unit
+  requires (h ==> world class l tb nt) && t < nt && means class l.top (tb + t) = 58 && means class l.sort (tb + t) = 49 && takes l (tb + t) 2
+  ensures h && fits (product (size (arg_of l (tb + t) 0)) (size (arg_of l (tb + t) 1))) ==>
+          size t = product (size (arg_of l (tb + t) 0)) (size (arg_of l (tb + t) 1))
 with exact
+= fair_at h class l tb nt t
+
+let counted (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair]) (t : u32) (j : u32) : factor
+  requires (h ==> apt rep say) && (h ==> world class l tb nt) && (h ==> kept lo hi) && j < 2
+  ensures h && result <> 0 ==> size t = product result (size (arg_of l (tb + t) j))
 = let base : usize = tb in
   let x : usize = t in
   let r = base + x in
   if x >= nt || meaning class l.top r <> 58 || meaning class l.sort r <> 49 || is_takes l r 2 = false then 0
   else (
-    fair_at h class l tb nt t;
+    product_at h class l tb nt t;
     let a = nth_arg l r j in
     let b = nth_arg l r (1 - j) in
     let c = single (low h rep say lo hi b) (high h rep say lo hi b) in
@@ -297,6 +328,56 @@ with exact
       fits_by h c (size a) (val p) (val q);
       by_turn h (size t) c (size (arg_of l r 0)) (size (arg_of l r 1)) (size a) j;
       c))
+
+(* Whether t is a number that its operator makes of two that are in range, by
+   what they are between. *)
+let is_two (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair]) (t : u32) : bool
+  requires (h ==> apt rep say) && (h ==> world class l tb nt) && (h ==> kept lo hi)
+  ensures h && result ==> tells (means class l.top (tb + t)) (size (arg_of l (tb + t) 0)) (size (arg_of l (tb + t) 1)) (size t)
+with exact
+= let base : usize = tb in
+  let x : usize = t in
+  let r = base + x in
+  if x >= nt || meaning class l.sort r <> 49 || is_takes l r 2 = false then false
+  else (
+    fair_at h class l tb nt t;
+    let a = nth_arg l r 0 in
+    let b = nth_arg l r 1 in
+    is_fit (low h rep say lo hi a) && is_fit (high h rep say lo hi a) && is_fit (low h rep say lo hi b) && is_fit (high h rep say lo hi b))
+
+let lemma shifts (h : bool) (a : int) (b : int) (t : int) (c : factor) (p : pair) (q : pair) : unit
+  requires h ==> tells 64 a b t && val p > 0 && val p <= b && b <= val q && val p = val q && power (val p) = c && fits (c * a)
+  ensures h ==> t = product c a
+with tells, product
+= ()
+
+(* How often t counts its first argument, which it shifts left by a number. *)
+let doubled (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair]) (t : u32) : factor
+  requires (h ==> apt rep say) && (h ==> world class l tb nt) && (h ==> kept lo hi)
+  ensures h && result <> 0 ==> size t = product result (size (arg_of l (tb + t) 0))
+= let base : usize = tb in
+  let r = base + t in
+  if meaning class l.top r <> 64 || is_two h class l tb nt rep say lo hi t = false then 0
+  else (
+    let a = nth_arg l r 0 in
+    let b = nth_arg l r 1 in
+    let u = low h rep say lo hi b in
+    let v = high h rep say lo hi b in
+    let n = single u v in
+    let w = power_of u in
+    let c = single w w in
+    let p = low h rep say lo hi a in
+    let q = high h rep say lo hi a in
+    if n <= 0 || c = 0 || is_fit (by c p) = false || is_fit (by c q) = false then 0
+    else (
+      fits_by h c (size a) (val p) (val q);
+      shifts h (size a) (size b) (size t) c u v;
+      c))
+
+let scaled (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair]) (t : u32) (j : u32) : factor
+= let base : usize = tb in
+  if j = 0 && meaning class l.top (base + t) = 64 then doubled h class l tb nt rep say lo hi t
+  else counted h class l tb nt rep say lo hi t j
 
 let lemma between (h : bool) (c : factor) (u : pair) (v : pair) (a : u32) : unit
   requires h ==> above u a && under v a
@@ -319,6 +400,79 @@ let multiple (spec h : bool) (rep : [u32]) (say : [u8]) (lo : inout mutable [pai
   product_is c (size a);
   if raise h rep say lo hi t (if c > 0 then p else q) more then true
   else cap h rep say lo hi t (if c > 0 then q else p) more
+
+(* What the product t is between. *)
+let spans_product (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair]) (t : u32) : ends
+  requires (h ==> apt rep say) && (h ==> world class l tb nt) && (h ==> kept lo hi)
+  ensures h ==> above result.lo t && under result.hi t
+with exact
+= let base : usize = tb in
+  let x : usize = t in
+  let r = base + x in
+  if x >= nt || meaning class l.top r <> 58 || meaning class l.sort r <> 49 || is_takes l r 2 = false then { lo = none (); hi = none () }
+  else (
+    fair_at h class l tb nt t;
+    let a = nth_arg l r 0 in
+    let b = nth_arg l r 1 in
+    let e = corners h (size a) (size b) (low h rep say lo hi a) (high h rep say lo hi a) (low h rep say lo hi b) (high h rep say lo hi b) in
+    if is_fit e.lo && is_fit e.hi then e else { lo = none (); hi = none () })
+
+let is_bits (k : u8) : bool = k = 40 || k = 44 || k = 46 || k = 47 || k = 48 || k >= 63 && k <= 65
+
+let spans (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair]) (t : u32) : ends
+= let base : usize = tb in
+  let r = base + t in
+  let k = meaning class l.top r in
+  if k = 58 then spans_product h class l tb nt rep say lo hi t
+  else if is_bits k = false || is_two h class l tb nt rep say lo hi t = false then { lo = none (); hi = none () }
+  else (
+    let a = nth_arg l r 0 in
+    let b = nth_arg l r 1 in
+    made h k (size a) (size b) (size t) (low h rep say lo hi a) (high h rep say lo hi a) (low h rep say lo hi b) (high h rep say lo hi b))
+
+let tied (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair]) (t : u32) (second : bool) : u8
+= let base : usize = tb in
+  let r = base + t in
+  let k = meaning class l.top r in
+  if is_bits k = false || is_two h class l tb nt rep say lo hi t = false then 0
+  else (
+    let a = nth_arg l r 0 in
+    let b = nth_arg l r 1 in
+    ties h k (size a) (size b) (size t) (low h rep say lo hi a) (low h rep say lo hi b) second)
+
+let lemma parts (h : bool) (k : u8) (a : int) (b : int) (t : int) (c : factor) (p : pair) (q : pair) : unit
+  requires h ==> tells k a b t && val p > 0 && val p <= b && b <= val q && val p = val q && c > 0
+  requires h ==> k = 48 && power (val p) = c || k = 40 && val p = c && a >= 0
+  ensures h ==> product c t <= a && a < product c t + c
+with tells
+= ()
+
+let parted (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair]) (t : u32) : int{0..0xffff}
+= let base : usize = tb in
+  let r = base + t in
+  let k = meaning class l.top r in
+  if k <> 40 && k <> 48 || is_two h class l tb nt rep say lo hi t = false then 0
+  else (
+    let a = nth_arg l r 0 in
+    let b = nth_arg l r 1 in
+    let u = low h rep say lo hi b in
+    let v = high h rep say lo hi b in
+    let n = single u v in
+    if n <= 0 || k = 40 && is_natural (low h rep say lo hi a) = false then 0
+    else (
+      let w = if k = 48 then power_of u else u in
+      let c = single w w in
+      if c <= 0 then 0
+      else (
+        parts h k (size a) (size b) (size t) c u v;
+        c)))
+
+(* t is in what its operator makes of what its arguments are between. *)
+let bounded (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : inout mutable [pair]) (hi : inout mutable [pair]) (t : u32) (more : inout mutable bool) : bool
+  requires (h ==> apt rep say) && (h ==> world class l tb nt) && (h ==> kept lo hi)
+  ensures len lo = old (len lo) && len hi = old (len hi) && (h ==> kept lo hi && result = false)
+= let e = spans h class l tb nt rep say lo hi t in
+  if raise h rep say lo hi t e.lo more then true else cap h rep say lo hi t e.hi more
 
 (* The number that the name s spells, or none. *)
 let numeral (l : logic) (s : u32) : pair
@@ -417,7 +571,8 @@ let follow (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (r
     if c <> 0 then multiple h rep say lo hi t a c more
     else (
       let c' = scaled h class l tb nt rep say lo hi t 1 in
-      if c' <> 0 then multiple h rep say lo hi t b c' more else false))
+      if c' <> 0 then multiple h rep say lo hi t b c' more else bounded h class l tb nt rep say lo hi t more))
+  else if is_bits k then bounded h class l tb nt rep say lo hi t more
   else (
     let z = truth h rep say t in
     if z <> 1 && z <> 2 then false

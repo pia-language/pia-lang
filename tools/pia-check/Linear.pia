@@ -336,6 +336,12 @@ let speaks (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say
   if z <> 1 && z <> 2 then false
   else B.compares false class l tb nt t (z = 1) <> 0 || (z = 2 && B.differs false class l tb nt t)
 
+(* Whether t's operator is one that `B.tied` or `B.parted` speaks of. *)
+let is_worked (class : [u8]) (l : logic) (tb : u32) (nt : usize) (t : u32) : bool
+= let base : usize = tb in
+  let x : usize = t in
+  x < nt && B.is_bits (meaning class l.top (base + x))
+
 (* Gives columns to what the known comparisons are of. *)
 let columns (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair]) (need : [u8]) (a : inout mutable [u32]) : usize
   requires len a = 64 && len need <= 0xffff_ffff
@@ -356,7 +362,81 @@ let columns (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (sa
     if need.[t] = 0 || is_known_sum false class l tb nt rep say lo hi t = false || column a n (root false rep say t) >= 64 then ()
     else note class l tb nt rep say lo hi a n t 12
   done;
+  for t in 0 .. len need
+    invariant len a = 64
+  do
+    if need.[t] = 0 || is_worked class l tb nt t = false then ()
+    else (
+      note class l tb nt rep say lo hi a n t 12;
+      note class l tb nt rep say lo hi a n (nth_arg l (base + t) 0) 12;
+      note class l tb nt rep say lo hi a n (nth_arg l (base + t) 1) 12)
+  done;
   n
+
+(* The row that code c of `B.tied` says of t, x and y. *)
+let add_as (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair])
+      (a : [u32]) (n : usize) (d : inout mutable [i64]) (r : usize) (t : u32) (x : u32) (y : u32) (c : u8) : usize
+  requires ready h class l tb nt rep say lo hi && len a = 64 && len d <= 0xffff_ffff && 66 * r <= len d && (h ==> R.held d a r)
+  requires h ==> (c = 1 ==> size t <= size x) && (c = 2 ==> size t <= size y) && (c = 3 ==> size x <= size t) && (c = 4 ==> size y <= size t) && (c = 5 ==> size t < size y)
+  ensures len d = old (len d) && 66 * result <= len d && (h ==> R.held d a result)
+= if c = 0 || c > 5 then r
+  else (
+    let p = if c = 3 then x else if c = 4 then y else t in
+    let q = if c = 1 then x else if c = 2 || c = 5 then y else t in
+    add_order h class l tb nt rep say lo hi a n d r p q (if c = 5 then 1 else 0))
+
+(* The rows of what t's operator says of it, when that is one on bits or a
+   division: how it compares with its arguments. *)
+let add_tie (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair])
+      (a : [u32]) (n : usize) (d : inout mutable [i64]) (r : usize) (t : u32) (second : bool) : usize
+  requires ready h class l tb nt rep say lo hi && len a = 64 && len d <= 0xffff_ffff && 66 * r <= len d && (h ==> R.held d a r)
+  ensures len d = old (len d) && 66 * result <= len d && (h ==> R.held d a result)
+= let base : usize = tb in
+  let c = B.tied h class l tb nt rep say lo hi t second in
+  add_as h class l tb nt rep say lo hi a n d r t (nth_arg l (base + t) 0) (nth_arg l (base + t) 1) c
+
+(* The row that k times t, k' times x and g are together no more than 0. *)
+let add_two (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair])
+      (a : [u32]) (n : usize) (d : inout mutable [i64]) (r : usize) (t : u32) (x : u32) (k : i64) (k' : i64) (g : pair) : usize
+  requires ready h class l tb nt rep say lo hi && len a = 64 && len d <= 0xffff_ffff && 66 * r <= len d && (h ==> R.held d a r)
+  requires k > min i64 && k' > min i64 && (h ==> R.part k (size t) + R.part k' (size x) + val g <= 0)
+  ensures len d = old (len d) && 66 * result <= len d && (h ==> R.held d a result)
+= if 66 * r + 66 > len d then r
+  else (
+    let v : mutable [i64; 66] = zeros in
+    R.wipe v a;
+    if gather h class l tb nt rep say lo hi a n v t k 12 && gather h class l tb nt rep say lo hi a n v x k' 12 && R.plus v a g then (
+      R.put_row h v d a r;
+      r + 1)
+    else r)
+
+(* A number that is not great, as a pair. *)
+let whole (n : int{-0xffff..0}) : pair
+  ensures val result = n
+with val
+= { h = 0; l = n }
+
+(* The rows that c times t is no more than x, and x less than that and c. *)
+let add_part (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair])
+      (a : [u32]) (n : usize) (d : inout mutable [i64]) (r : usize) (t : u32) (x : u32) (c : int{1..0xffff}) : usize
+  requires ready h class l tb nt rep say lo hi && len a = 64 && len d <= 0xffff_ffff && 66 * r <= len d && (h ==> R.held d a r)
+  requires h ==> product c (size t) <= size x && size x < product c (size t) + c
+  ensures len d = old (len d) && 66 * result <= len d && (h ==> R.held d a result)
+= R.part_both c (size t);
+  R.part_is 1 (size x);
+  R.part_is (-1) (size x);
+  let r' = add_two h class l tb nt rep say lo hi a n d r t x c (-1) (whole 0) in
+  add_two h class l tb nt rep say lo hi a n d r' t x (0 - c) 1 (whole (1 - c))
+
+let add_parts (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair])
+      (a : [u32]) (n : usize) (d : inout mutable [i64]) (r : usize) (t : u32) : usize
+  requires ready h class l tb nt rep say lo hi && len a = 64 && len d <= 0xffff_ffff && 66 * r <= len d && (h ==> R.held d a r)
+  ensures len d = old (len d) && 66 * result <= len d && (h ==> R.held d a result)
+= let c = B.parted h class l tb nt rep say lo hi t in
+  if c = 0 then r
+  else (
+    let base : usize = tb in
+    add_part h class l tb nt rep say lo hi a n d r t (nth_arg l (base + t) 0) c)
 
 (* The rows of all that is known of the columns. *)
 let all_rows (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (rep : [u32]) (say : [u8]) (lo : [pair]) (hi : [pair]) (need : [u8])
@@ -387,6 +467,15 @@ let all_rows (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) 
       else (
         r <- add_same h class l tb nt rep say lo hi a n d r t j false;
         r <- add_same h class l tb nt rep say lo hi a n d r t j true))
+  done;
+  for t in 0 .. len need
+    invariant len d = old (len d) && 66 * r <= len d && (h ==> R.held d a r)
+  do
+    if need.[t] = 0 || is_worked class l tb nt t = false then ()
+    else (
+      r <- add_tie h class l tb nt rep say lo hi a n d r t false;
+      r <- add_tie h class l tb nt rep say lo hi a n d r t true;
+      r <- add_parts h class l tb nt rep say lo hi a n d r t)
   done;
   r
 

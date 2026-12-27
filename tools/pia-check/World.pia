@@ -22,6 +22,22 @@ interface World = sig
   let spec product : (a : int) -> (b : int) -> int
   let lemma product_is : (a : int) -> (b : int) -> unit
     ensures product a b = a * b
+  (** 2 to the b, and 1 for a b below 0. *)
+  let spec power : (b : int) -> int
+  let lemma power_next : (b : int) -> unit
+    requires b >= 0
+    ensures power (b + 1) = 2 * power b && power b > 0 && power 0 = 1
+  let lemma power_order : (a : int) -> (b : int) -> unit
+    requires a <= b
+    ensures power a <= power b && power a > 0
+  (** Where a and b are less than a power of 2, so is t. *)
+  let spec roofed : (a : int) -> (b : int) -> (t : int) -> bool
+  let lemma roofed_at : (a : int) -> (b : int) -> (t : int) -> (m : u8) -> unit
+    requires roofed a b t && a < power m && b < power m
+    ensures t < power m
+  (** What an operator of class k that works on bits, or divides, says of the
+      number t that it makes of a and b. *)
+  let spec tells : (k : u8) -> (a : int) -> (b : int) -> (t : int) -> bool
   (** The name s is a literal's, and the number it spells. *)
   let spec spells : (l : logic) -> (s : u32) -> bool
   let spec literal : (l : logic) -> (s : u32) -> int
@@ -109,6 +125,50 @@ let lemma product_is (a : int) (b : int) : unit
 with product
 = ()
 
+let rec spec power (b : int) : int @opaque
+  decreases (if b > 0 then b else 0)
+= if b <= 0 then 1 else 2 * power (b - 1)
+
+let rec lemma power_over (b : int) : unit
+  ensures power b > 0
+  decreases (if b > 0 then b else 0)
+with power
+= if b <= 0 then () else power_over (b - 1)
+
+let lemma power_next (b : int) : unit
+with power
+= power_over b
+
+let rec lemma power_order (a : int) (b : int) : unit
+  requires a <= b
+  ensures power a <= power b && power a > 0
+  decreases (if b > 0 then b else 0)
+with power
+= power_over a;
+  power_over (b - 1);
+  if b <= 0 || a = b then () else power_order a (b - 1)
+
+let spec roofed (a : int) (b : int) (t : int) : bool @opaque
+= forall (m : u8). a < power m && b < power m ==> t < power m
+
+let lemma roofed_at (a : int) (b : int) (t : int) (m : u8) : unit
+with roofed
+= ()
+
+let spec tells (k : u8) (a : int) (b : int) (t : int) : bool @opaque
+= (k = 46 ==> (a >= 0 ==> 0 <= t && t <= a) && (b >= 0 ==> 0 <= t && t <= b)) &&
+  (k = 47 && a >= 0 && b >= 0 ==> a <= t && b <= t && roofed a b t) &&
+  (k = 63 && a >= 0 && b >= 0 ==> 0 <= t && roofed a b t) &&
+  (k = 48 && b >= 0 ==>
+    (a >= 0 ==> 0 <= t && t <= a) && (a <= 0 ==> a <= t && t <= 0) &&
+    product (power b) t <= a && a < product (power b) t + power b) &&
+  (k = 64 && b >= 0 && fits (product a (power b)) ==> t = product a (power b)) &&
+  (k = 40 && b > 0 ==>
+    (a >= 0 ==> 0 <= t && t <= a && product b t <= a && a < product b t + b) &&
+    (a <= 0 ==> a <= t && t <= 0 && a <= product b t && product b t < a + b)) &&
+  (k = 44 && b > 0 ==> (a >= 0 ==> 0 <= t && t <= a && t < b) && (a <= 0 ==> a <= t && t <= 0 && 0 - b < t)) &&
+  (k = 65 && b > 0 ==> 0 <= t && t < b && (a >= 0 ==> t <= a))
+
 let spec fits (n : int) : bool = -128 * 0x1000_0000_0000_0000 <= n && n < 128 * 0x1000_0000_0000_0000
 
 let spec spells (l : logic) (s : u32) : bool @opaque
@@ -128,7 +188,8 @@ let spec exact (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool @opaque
   (means class l.sort r = 49 ==>
     (k = 42 && takes l r 2 && fits (size a + size b) ==> size t = size a + size b) &&
     (k = 43 && takes l r 1 && fits (0 - size a) ==> size t = 0 - size a) &&
-    (k = 58 && takes l r 2 && fits (product (size a) (size b)) ==> size t = product (size a) (size b)))
+    (k = 58 && takes l r 2 && fits (product (size a) (size b)) ==> size t = product (size a) (size b)) &&
+    (takes l r 2 && fits (size a) && fits (size b) ==> tells k (size a) (size b) (size t)))
 
 let rec spec twins (l : logic) (tb : u32) (p : u32) (q : u32) (n : u32) : bool @opaque
   decreases n

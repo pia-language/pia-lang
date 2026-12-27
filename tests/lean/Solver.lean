@@ -11,12 +11,14 @@ operator, and `Steady`, each two rows together. This file proves:
 3. `sort_needed`: two rows with one operator, the same arguments and different
    sorts may differ, as an array with one value everywhere does.
 4. `fits_needed`: a sum that does not fit is not the sum of its arguments' sizes.
-5. `grown_meant`: when Pia.Check.Instances adds rows, for instances of the
+5. `work_tells`: what the solver takes the operators on bits and the divisions to
+   say of the number they make holds of the bits that SMT makes.
+6. `grown_meant`: when Pia.Check.Instances adds rows, for instances of the
    function's quantifiers, for new constants and for what arrays are, and
    Pia.Check.Grown finds them `Grown`, there are values for the new rows that SMT
    means by them, whatever it takes the function's own for, and each row that is
    given is true of these.
-6. `grown_sound`: so a goal refuted over those rows has a claim that follows
+7. `grown_sound`: so a goal refuted over those rows has a claim that follows
    from its facts, by the function's own terms alone.
 
 What it takes as given: that a row's name is its operator with its attributes,
@@ -34,6 +36,10 @@ inductive V where
   | num (n : Int)
   | other (sort : Nat) (n : Nat → Nat)
 
+/-- The operators on bits and the divisions. -/
+inductive Work where
+  | and | or | xor | ashr | shl | sdiv | srem | smod
+
 /-- An operator, by what the solver's classes tell of it. `known` ones give the
 same of the same arguments and sort. `unknown` ones, such as a quantifier, whose
 value is not one of its arguments' values, need not. -/
@@ -41,6 +47,7 @@ inductive Op where
   | tru | fls | not | and | or | implies | eq | ite
   | le | lt | gt | ge
   | add | neg | mul
+  | work (k : Work)
   | lit (n : Int)
   | known (name : Nat)
   | unknown (name : Nat)
@@ -70,6 +77,37 @@ def Twins (at' : Nat → V) (p q : Row) : Prop := p.args.map at' = q.args.map at
 /-- What 68 bits hold, read with a sign. -/
 def Fits (n : Int) : Prop := -2 ^ 67 ≤ n ∧ n < 2 ^ 67
 
+/-- What SMT gives them. -/
+def Work.bits {w : Nat} : Work → BitVec w → BitVec w → BitVec w
+  | .and, a, b => a &&& b
+  | .or, a, b => a ||| b
+  | .xor, a, b => a ^^^ b
+  | .ashr, a, b => a.sshiftRight' b
+  | .shl, a, b => a <<< b
+  | .sdiv, a, b => a.smtSDiv b
+  | .srem, a, b => a.srem b
+  | .smod, a, b => a.smod b
+
+/-- 2 to the b, and 1 for a b below 0. -/
+def power (b : Int) : Int := 2 ^ b.toNat
+
+/-- Where a and b are less than a power of 2, so is t. -/
+def Roofed (a b t : Int) : Prop := ∀ m : Nat, a < 2 ^ m → b < 2 ^ m → t < 2 ^ m
+
+/-- What the solver takes such an operator to say of the t that it makes of a
+and b: `tells` of tools/pia-check/World.pia. -/
+def Tells : Work → Int → Int → Int → Prop
+  | .and, a, b, t => (0 ≤ a → 0 ≤ t ∧ t ≤ a) ∧ (0 ≤ b → 0 ≤ t ∧ t ≤ b)
+  | .or, a, b, t => 0 ≤ a → 0 ≤ b → a ≤ t ∧ b ≤ t ∧ Roofed a b t
+  | .xor, a, b, t => 0 ≤ a → 0 ≤ b → 0 ≤ t ∧ Roofed a b t
+  | .ashr, a, b, t => 0 ≤ b →
+      (0 ≤ a → 0 ≤ t ∧ t ≤ a) ∧ (a ≤ 0 → a ≤ t ∧ t ≤ 0) ∧ power b * t ≤ a ∧ a < power b * t + power b
+  | .shl, a, b, t => 0 ≤ b → Fits (a * power b) → t = a * power b
+  | .sdiv, a, b, t => 0 < b →
+      (0 ≤ a → 0 ≤ t ∧ t ≤ a ∧ b * t ≤ a ∧ a < b * t + b) ∧ (a ≤ 0 → a ≤ t ∧ t ≤ 0 ∧ a ≤ b * t ∧ b * t < a + b)
+  | .srem, a, b, t => 0 < b → (0 ≤ a → 0 ≤ t ∧ t ≤ a ∧ t < b) ∧ (a ≤ 0 → a ≤ t ∧ t ≤ 0 ∧ 0 - b < t)
+  | .smod, a, b, t => 0 < b → 0 ≤ t ∧ t < b ∧ (0 ≤ a → t ≤ a)
+
 /-- A sort of at least 68 bits: `width` is 0 for one that is not bits. -/
 def Wide (width : Nat → Nat) (sort : Nat) : Prop := 68 ≤ width sort
 
@@ -79,6 +117,8 @@ def Exact (width : Nat → Nat) (at' : Nat → V) (t : Nat) (r : Row) : Prop :=
   | .add, [a, b] => Wide width r.sort → Fits (size (at' a) + size (at' b)) → size (at' t) = size (at' a) + size (at' b)
   | .neg, [a] => Wide width r.sort → Fits (0 - size (at' a)) → size (at' t) = 0 - size (at' a)
   | .mul, [a, b] => Wide width r.sort → Fits (size (at' a) * size (at' b)) → size (at' t) = size (at' a) * size (at' b)
+  | .work k, [a, b] =>
+    Wide width r.sort → Fits (size (at' a)) → Fits (size (at' b)) → Tells k (size (at' a)) (size (at' b)) (size (at' t))
   | _, _ => True
 
 def Fair (at' : Nat → V) (t : Nat) (r : Row) : Prop :=
@@ -132,6 +172,7 @@ noncomputable def sem (width : Nat → Nat) (f : Nat → Nat → List V → V) (
   | .add, [a, b] => .num ((size a + size b).bmod (2 ^ width sort))
   | .neg, [a] => .num ((0 - size a).bmod (2 ^ width sort))
   | .mul, [a, b] => .num ((size a * size b).bmod (2 ^ width sort))
+  | .work k, [a, b] => .num (k.bits (BitVec.ofInt (width sort) (size a)) (BitVec.ofInt (width sort) (size b))).toInt
   | .lit n, _ => .num n
   | .known k, vs => f k sort vs
   | _, vs => f 0 sort vs
@@ -148,13 +189,147 @@ theorem bmod_fits {n : Int} {w : Nat} (hw : 68 ≤ w) (h : Fits n) : n.bmod (2 ^
   obtain ⟨h1, h2⟩ := h
   apply Int.bmod_eq_of_le <;> push_cast <;> omega
 
+theorem toInt_fits {n : Int} {w : Nat} (hw : 68 ≤ w) (h : Fits n) : (BitVec.ofInt w n).toInt = n := by
+  rw [BitVec.toInt_ofInt, bmod_fits hw h]
+
+/-- Bits that say a number that is not below 0 say it without a sign too. -/
+theorem toNat_fits {n : Int} {w : Nat} (hw : 68 ≤ w) (h : Fits n) (h0 : 0 ≤ n) :
+    (BitVec.ofInt w n).toNat = n.toNat ∧ n.toNat < 2 ^ 67 := by
+  have hp : (2 : Int) ^ 68 ≤ 2 ^ w := by exact_mod_cast Nat.pow_le_pow_right (by decide) hw
+  obtain ⟨h1, h2⟩ := h
+  constructor
+  · rw [BitVec.toNat_ofInt, Int.emod_eq_of_lt h0 (by push_cast; omega)]
+  · omega
+
+theorem small_toInt {w : Nat} (hw : 68 ≤ w) (x : BitVec w) (h : x.toNat < 2 ^ 67) : x.toInt = x.toNat := by
+  have hp : 2 ^ 68 ≤ 2 ^ w := Nat.pow_le_pow_right (by decide) hw
+  exact BitVec.toInt_eq_toNat_of_lt (by omega)
+
+theorem below_pow {a : Int} {m : Nat} (h0 : 0 ≤ a) (h : a < 2 ^ m) : a.toNat < 2 ^ m := by
+  have : ((2 ^ m : Nat) : Int) = 2 ^ m := by push_cast; rfl
+  omega
+
+theorem tdiv_tells {a b : Int} (hb : 0 < b) : 
+      (0 ≤ a → 0 ≤ a.tdiv b ∧ a.tdiv b ≤ a ∧ b * a.tdiv b ≤ a ∧ a < b * a.tdiv b + b) ∧
+      (a ≤ 0 → a ≤ a.tdiv b ∧ a.tdiv b ≤ 0 ∧ a ≤ b * a.tdiv b ∧ b * a.tdiv b < a + b) := by
+  have pos : ∀ c : Int, 0 ≤ c → 0 ≤ c.tdiv b ∧ c.tdiv b ≤ c ∧ b * c.tdiv b ≤ c ∧ c < b * c.tdiv b + b := by
+    intro c hc
+    rw [Int.tdiv_eq_ediv_of_nonneg hc]
+    have h1 := Int.mul_ediv_add_emod c b
+    have h2 := Int.emod_nonneg c (by omega : b ≠ 0)
+    have h3 := Int.emod_lt_of_pos c hb
+    exact ⟨Int.ediv_nonneg hc (by omega), Int.ediv_le_self _ hc, by omega, by omega⟩
+  refine ⟨pos a, fun ha => ?_⟩
+  have h := pos (-a) (by omega)
+  rw [Int.neg_tdiv, Int.mul_neg] at h
+  omega
+
+theorem work_tells {w : Nat} (hw : 68 ≤ w) (k : Work) {a b : Int} (ha : Fits a) (hb : Fits b) :
+    Tells k a b (k.bits (BitVec.ofInt w a) (BitVec.ofInt w b)).toInt := by
+  have ia := toInt_fits hw ha
+  have ib := toInt_fits hw hb
+  cases k <;> simp only [Tells, Work.bits]
+  case and =>
+    constructor <;> intro h0
+    · obtain ⟨n1, n2⟩ := toNat_fits hw ha h0
+      have : (BitVec.ofInt w a &&& BitVec.ofInt w b).toNat ≤ a.toNat := by
+        rw [BitVec.toNat_and, ← n1]; exact Nat.and_le_left
+      rw [small_toInt hw _ (by omega)]; omega
+    · obtain ⟨n1, n2⟩ := toNat_fits hw hb h0
+      have : (BitVec.ofInt w a &&& BitVec.ofInt w b).toNat ≤ b.toNat := by
+        rw [BitVec.toNat_and, ← n1]; exact Nat.and_le_right
+      rw [small_toInt hw _ (by omega)]; omega
+  case or =>
+    intro h0 h1
+    obtain ⟨n1, n2⟩ := toNat_fits hw ha h0
+    obtain ⟨n3, n4⟩ := toNat_fits hw hb h1
+    have e : (BitVec.ofInt w a ||| BitVec.ofInt w b).toNat = a.toNat ||| b.toNat := by
+      rw [BitVec.toNat_or, n1, n3]
+    have lt := Nat.or_lt_two_pow n2 n4
+    rw [small_toInt hw _ (by omega), e]
+    refine ⟨?_, ?_, fun m p q => ?_⟩
+    · have := @Nat.left_le_or a.toNat b.toNat; omega
+    · have := @Nat.right_le_or a.toNat b.toNat; omega
+    · exact_mod_cast Nat.or_lt_two_pow (below_pow h0 p) (below_pow h1 q)
+  case xor =>
+    intro h0 h1
+    obtain ⟨n1, n2⟩ := toNat_fits hw ha h0
+    obtain ⟨n3, n4⟩ := toNat_fits hw hb h1
+    have e : (BitVec.ofInt w a ^^^ BitVec.ofInt w b).toNat = a.toNat ^^^ b.toNat := by
+      rw [BitVec.toNat_xor, n1, n3]
+    have lt := Nat.xor_lt_two_pow n2 n4
+    rw [small_toInt hw _ (by omega), e]
+    refine ⟨by omega, fun m p q => ?_⟩
+    exact_mod_cast Nat.xor_lt_two_pow (below_pow h0 p) (below_pow h1 q)
+  case ashr =>
+    intro h1
+    obtain ⟨n3, n4⟩ := toNat_fits hw hb h1
+    have e : ((BitVec.ofInt w a).sshiftRight' (BitVec.ofInt w b)).toInt = a / power b := by
+      rw [BitVec.toInt_sshiftRight', ia, n3, Int.shiftRight_eq_div_pow, power]; push_cast; rfl
+    rw [e]
+    have pp : 0 < power b := Int.pow_pos (by decide)
+    have q1 := Int.mul_ediv_add_emod a (power b)
+    have q2 := Int.emod_nonneg a (by omega : power b ≠ 0)
+    have q3 := Int.emod_lt_of_pos a pp
+    refine ⟨fun h0 => ⟨Int.ediv_nonneg h0 (by omega), Int.ediv_le_self _ h0⟩, fun h0 => ⟨?_, ?_⟩, by omega, by omega⟩
+    · rw [Int.le_ediv_iff_mul_le pp]
+      have := Int.mul_le_mul_of_nonpos_left h0 (show (1:Int) ≤ power b by omega)
+      omega
+    · exact Int.ediv_nonpos_of_nonpos_of_neg h0 (by omega)
+  case shl =>
+    intro h1 hf
+    obtain ⟨n3, n4⟩ := toNat_fits hw hb h1
+    rw [BitVec.shiftLeft_eq', BitVec.toInt_shiftLeft, n3, Nat.shiftLeft_eq]
+    have e : ((BitVec.ofInt w a).toNat * 2 ^ b.toNat : Nat) = ((BitVec.ofInt w a).toNat : Int) * power b := by
+      simp [power]
+    rw [e, BitVec.toNat_ofInt, Int.toNat_of_nonneg (Int.emod_nonneg _ (by have := Nat.two_pow_pos w; omega)),
+      Int.emod_mul_bmod, bmod_fits hw hf]
+  case sdiv =>
+    intro h1
+    have nz : BitVec.ofInt w b ≠ 0#w := by
+      intro h; rw [h] at ib; simp at ib; omega
+    have t := tdiv_tells (a := a) h1
+    have f : Fits (a.tdiv b) := by
+      obtain ⟨p, q⟩ := ha
+      rcases Int.le_total 0 a with h | h
+      · have := t.1 h; constructor <;> omega
+      · have := t.2 h; constructor <;> omega
+    have e : (BitVec.ofInt w a).smtSDiv (BitVec.ofInt w b) = (BitVec.ofInt w a).sdiv (BitVec.ofInt w b) := by
+      have ng : (BitVec.ofInt w b).neg ≠ 0#w := by
+        intro h; exact nz (by simpa using congrArg BitVec.neg h)
+      simp only [BitVec.smtSDiv, BitVec.sdiv, BitVec.smtUDiv_eq, nz, ng, ite_false]
+      rfl
+    rw [e, BitVec.toInt_sdiv, ia, ib, bmod_fits hw f]
+    exact t
+  case srem =>
+    intro h1
+    rw [BitVec.toInt_srem, ia, ib]
+    have t := tdiv_tells (a := a) h1
+    have m := Int.mul_tdiv_add_tmod a b
+    refine ⟨fun h => ?_, fun h => ?_⟩
+    · have h2 := t.1 h
+      have := Int.mul_nonneg (Int.le_of_lt h1) h2.1
+      omega
+    · have h2 := t.2 h
+      have := Int.mul_nonneg (Int.le_of_lt h1) (show 0 ≤ -a.tdiv b by omega)
+      rw [Int.mul_neg] at this
+      omega
+  case smod =>
+    intro h1
+    rw [BitVec.toInt_smod, ia, ib, Int.fmod_eq_emod_of_nonneg _ (by omega)]
+    refine ⟨Int.emod_nonneg _ (by omega), Int.emod_lt_of_pos _ h1, fun h => ?_⟩
+    have := Int.mul_nonneg (Int.le_of_lt h1) (Int.ediv_nonneg h (Int.le_of_lt h1))
+    have := Int.mul_ediv_add_emod a b
+    omega
 theorem sem_exact {width f rows at'} (h : Meant width f rows at') {t r} (hr : rows t = some r) :
     Exact width at' t r := by
   have m := h.made t r hr
   obtain ⟨op, sort, args⟩ := r
   unfold Exact
   split <;> simp_all [Op.Known, sem, size]
-  all_goals exact fun hw hf => bmod_fits hw (by simpa using hf)
+  all_goals first
+    | exact fun hw ha hb => work_tells hw _ ha hb
+    | exact fun hw hf => bmod_fits hw (by simpa using hf)
 
 theorem sem_fair {width f rows at'} (h : Meant width f rows at') {t r} (hr : rows t = some r) : Fair at' t r := by
   have m := h.made t r hr
@@ -831,7 +1006,7 @@ theorem good_val (hE : Fine g In E₀) {t i l r : Nat} (H : g.GoodRow t i l r) (
     · match ho : (g.row (g.home i)).op with
       | .any n => exact absurd (hw.mpr ⟨n, ho⟩) hn
       | .all n => rw [h2, all_iff G R hi ho hl] at hq; rw [h3]; exact hq vs h1
-      | .tru | .fls | .not | .and | .or | .implies | .eq | .ite | .le | .lt | .gt | .ge | .add | .neg | .mul
+      | .tru | .fls | .not | .and | .or | .implies | .eq | .ite | .le | .lt | .gt | .ge | .add | .neg | .mul | .work _
       | .lit _ | .known _ | .unknown _ | .bound => rw [ho] at hl; simp [binds] at hl
   · rw [image_val G R him hi hb hlr]
     change (!yes (ev _ (g.body i)) || yes (V! (g.quant i))) = true
@@ -852,7 +1027,7 @@ theorem good_val (hE : Fine g In E₀) {t i l r : Nat} (H : g.GoodRow t i l r) (
           obtain ⟨ws, h4, h5⟩ := hq
           match ws, h4 with
           | [w], h4 => exact ⟨w, h4.1, fun h => absurd h h5, fun h => absurd h ha⟩
-        | .tru | .fls | .not | .and | .or | .implies | .eq | .ite | .le | .lt | .gt | .ge | .add | .neg | .mul
+        | .tru | .fls | .not | .and | .or | .implies | .eq | .ite | .le | .lt | .gt | .ge | .add | .neg | .mul | .work _
         | .lit _ | .known _ | .unknown _ | .bound => rw [ho] at hl; simp [binds] at hl
     · have ha : ∃ n, (g.row (g.home i)).op = .any n := Classical.byContradiction fun h => hw ⟨fun h' => absurd h' hn, fun h' => absurd h' h⟩
       obtain ⟨n, ho⟩ := ha
