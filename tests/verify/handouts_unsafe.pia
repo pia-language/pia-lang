@@ -1,0 +1,25 @@
+(* A module that vouches by other means that each part of a state's memory has
+   one holder, as a pool does that lends each run once, says so with
+   `unsafe loan`: the state keeps the slice it lends for writing (#2074). The
+   trust report lists it.
+// RUN: piac --verify --no-lint --trust-report %s | FileCheck %s
+*)
+module HandoutsUnsafe @trusted
+
+let hold = let (r : region) => type { m : borrowed(r) mutable [u8] }
+let area = let (r : region) => type { at : borrowed(r) mutable [u8] }
+let box = let (t : type) => type { v : t }
+
+let box.held (t : type) : mutable hold program = { m = [] }
+
+(* CHECK-DAG: trusted: the unsafe loan of a buffer in 'part'
+   CHECK-DAG: trusted: the unsafe loan of a buffer in 'record'
+   CHECK: proved, 0 failed, 0 skipped
+*)
+let part (n : usize) : borrowed(program) mutable [u8]
+= let p : mutable = (box.held u8).m in
+  if n <= len p then unsafe loan p.[0 .. n] else []
+
+let record () : area program
+= let p : mutable = (box.held u8).m in
+  { at = unsafe loan p }

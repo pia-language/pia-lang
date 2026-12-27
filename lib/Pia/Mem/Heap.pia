@@ -1261,7 +1261,7 @@ let slab_in (r : region) (s : borrowed inout mutable Pia.Sys.Pages.space r) (@ke
 
 (* A tier's kept units, one u64 a span for its n spans, over m, the
    pages after its slab in the heap's mapping. *)
-let units_in (m : borrowed mutable [u8]) (n : int{1..2097152}) : borrowed(m) result ([u64]) Pia.Mem.Alloc.oom
+let units_in (m : borrowed mutable [u8]) (n : int{1..2097152}) : borrowed(m) mutable result ([u64]) Pia.Mem.Alloc.oom
   requires len m = pages (n * 8)
   ensures (match result with | Ok k -> len k = n | Err _ -> true)
 = let k : [u64] = cast m.[0 .. n * 8] in

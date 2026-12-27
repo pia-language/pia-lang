@@ -1605,6 +1605,63 @@ private:
 
   bool checkFreshResult(const Node &n, const TV &result);
 
+  // The function whose body is generated, when it returns slices that its
+  // caller may write, how many of its results were checked, and what calls
+  // lent it for writing.
+  const sema::FuncSig *handsOut_ = nullptr;
+  unsigned handoutsChecked_ = 0;
+  llvm::DenseSet<Value> lentToWrite_;
+  // What a call's result, or the new value of its argument, may hold slices of.
+  llvm::DenseMap<Value, std::vector<Value>> borrowedFrom_;
+
+  // Checks to run once the function is generated, each at its place in it.
+  std::vector<
+      std::pair<mlir::UnrealizedConversionCastOp, std::function<bool(Value)>>>
+      whenGenerated_;
+
+  bool lendsToWrite(Type record, llvm::StringRef field);
+
+  bool lendsToWrite(Type t, llvm::ArrayRef<llvm::StringRef> path);
+
+  void writableLeaves(Location l, Value v, Type t, bool lent,
+                      llvm::SmallVectorImpl<Value> &out,
+                      llvm::SmallVectorImpl<mlir::Operation *> &made,
+                      unsigned depth = 0);
+
+  BindingPtr stateAt(Value b);
+
+  std::optional<bool> mayWriteSource(Value v, std::set<void *> &followed);
+
+  bool mayHandOut(bool named, Value v);
+
+  void heldInSlot(Value slot, const std::vector<llvm::StringRef> &path,
+                  mlir::Operation *at, std::vector<StorageKey> &out);
+
+  void noteBorrowed(const sema::FuncSig &sig, llvm::ArrayRef<Value> operands,
+                    Value result, llvm::ArrayRef<Value> threadedTo);
+
+  void placesOf(Value v, const std::vector<llvm::StringRef> &path,
+                std::vector<StorageKey> &out);
+
+  BindingPtr stillHeldBy(const Node &n, const std::vector<StorageKey> &places,
+                         const BindingPtr &but);
+
+  bool checkHandedOut(const Node &n, const TV &result, bool atEnd = false);
+
+  bool checkStatesApart(const Node &n, const sema::FuncSig &sig, Value result);
+
+  void mayKeep(const Node &a, Value v, const sema::Param &p);
+
+  bool checkKept(const Node &a, Value v, llvm::StringRef param, bool lent,
+                 bool named);
+
+  void whenGenerated(const Node &n, Value v, std::function<bool(Value)> check);
+
+  bool runWhenGenerated();
+
+  void keepsWritable(const Node &value, Value v, Type record,
+                     llvm::StringRef field);
+
   bool checkViewsApart(const sema::FuncSig &sig,
                        const std::vector<const Node *> &args,
                        llvm::ArrayRef<Passed> passed);

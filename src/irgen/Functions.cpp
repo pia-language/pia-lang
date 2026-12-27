@@ -1104,6 +1104,15 @@ void Gen::genFunction(const std::string &name) {
       !isSpec && !ghost_ && !isExtern && lendsFresh(sig) ? &sig : nullptr);
   lentOut_.clear();
   givenBack_.clear();
+  // Slices its caller may write (#2074, #2077).
+  llvm::SaveAndRestore<const sema::FuncSig *> handsOut(
+      handsOut_,
+      !isSpec && !ghost_ && !isExtern && sig.result && holdsSlice(sig.result)
+          ? &sig
+          : nullptr);
+  lentToWrite_.clear();
+  borrowedFrom_.clear();
+  whenGenerated_.clear();
   R body = closureUnpacks_.count(sig.name)
                ? genClosureUnpack(bodyNode, sig, entry)
            : closureStores_.count(sig.name) ? genClosureStore(bodyNode, entry)
@@ -1121,6 +1130,11 @@ void Gen::genFunction(const std::string &name) {
     return;
   spread_.reset();
   if (!body)
+    return;
+  if (!runWhenGenerated())
+    return;
+  if (!isSpec && !ghost_ && !launchItem_ &&
+      !checkStatesApart(bodyNode, sig, body->value))
     return;
   if (!isSpec && !ghost_) {
     // A slice of a local array's storage stored in what the caller

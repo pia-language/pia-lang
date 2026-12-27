@@ -88,7 +88,7 @@ Line counts are as of 2026-11-23. For a file over 1,500 lines, run `outline.py` 
 - `src/irgen/Calls.cpp`: `genApply`, `genCall`, and what a call's arguments may share; `src/irgen/Overloads.cpp`: overloaded calls and type functions; `src/irgen/Lambdas.cpp`: lambdas, closures and calls of higher-order functions.
 - `src/irgen/Concepts.cpp`: concepts, constraints and the proofs that a type meets them; `src/irgen/Interfaces.cpp`: a module against its interfaces; `src/irgen/Generics.cpp`: generic functions proved once (ADR 0043) and their instances.
 - `src/irgen/Records.cpp`: records, buffers, indexing and assignment; `src/irgen/Layout.cpp`: sizes and casts.
-- `src/irgen/Moves.cpp`: moves and linear values; `src/irgen/Drops.cpp`: drops; `src/irgen/Loans.cpp`: loans (ADR 0042); `src/irgen/References.cpp`: references to functions and to places.
+- `src/irgen/Moves.cpp`: moves and linear values; `src/irgen/Drops.cpp`: drops; `src/irgen/Loans.cpp`: loans (ADR 0042); `src/irgen/Handouts.cpp`: memory a function returns or a record keeps to be written, and what a state still holds (#2074); `src/irgen/References.cpp`: references to functions and to places.
 - `src/irgen/Loops.cpp`: `if`, `for`, ranges, walks and pipelines; `src/irgen/Spread.cpp`: `spread`, collectives and the GPU; `src/irgen/Errors.cpp`: `while`, `?`, `defer`, handlers.
 - `src/irgen/Foreign.cpp`: `@lower`, externs, box operations and `unsafe`.
 - `src/irgen/Theories.{h,cpp}` flattens theories and models (ADR 0036) and detects `@trusted`.

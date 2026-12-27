@@ -1,0 +1,137 @@
+(* Memory handed out to be written is memory the function may write (#2077),
+   and a module state that held it gave it up, or two callers would hold one
+   slice that the prover takes for two (#2074).
+// RUN: not piac --emit=mlir --no-lint %s 2>&1 | FileCheck %s
+*)
+let hold = let (r : region) => type { m : borrowed(r) mutable [u8]; n : u32 }
+let box = let (t : type) => type { v : t }
+
+let box.held (t : type) : mutable hold program = { m = []; n = 0 }
+let plain : mutable [u8] = []
+let table : [u8; 3] = [1; 2; 3]
+
+(* CHECK: handout_errors.pia:[[@LINE+2]]:49: error: 'whole' returns 'borrowed(program) mutable', which its caller may write, and this is memory it may only read
+*)
+let whole () : borrowed(program) mutable [u8] = plain
+
+(* CHECK: handout_errors.pia:[[@LINE+2]]:49: error: 'const' returns 'borrowed(program) mutable', which its caller may write, and this is memory it may only read
+*)
+let const () : borrowed(program) mutable [u8] = table
+
+(* CHECK: handout_errors.pia:[[@LINE+2]]:74: error: 'give' returns 'borrowed(program) mutable', which its caller may write, and this is memory it may only read
+*)
+let give (x : borrowed(program) [u8]) : borrowed(program) mutable [u8] = x
+
+(* CHECK: handout_errors.pia:[[@LINE+3]]:9: error: 'm' of 'hold' is 'mutable', so whoever holds the record may write what it borrows, and this is memory that may only be read
+*)
+let kept (x : borrowed(program) [u8]) : hold program =
+  { m = x; n = 0 }
+
+(* CHECK: handout_errors.pia:[[@LINE+2]]:50: error: 'field' returns a slice that its caller may write and that the state 'box.held<u8>' still holds, so two calls would lend the same memory; store another value in 'box.held<u8>' first
+*)
+let field () : borrowed(program) mutable [u8] = (box.held u8).m
+
+(* CHECK: handout_errors.pia:[[@LINE+2]]:32: error: 'record' returns a slice that its caller may write and that the state 'box.held<u8>' still holds
+*)
+let record () : hold program = box.held u8
+
+(* Given up on one path only. *)
+(* CHECK: handout_errors.pia:[[@LINE+5]]:3: error: 'maybe' returns a slice that its caller may write and that the state 'box.held<u8>' still holds
+*)
+let maybe (b : bool) : borrowed(program) mutable [u8] =
+  let p : mutable = (box.held u8).m in
+  (if b then (box.held u8).m <- [] else ());
+  p
+
+(* CHECK: handout_errors.pia:[[@LINE+2]]:23: error: 'both' leaves in 'box.held<u16>' a slice to write that the state 'box.held<u8>' still holds
+*)
+let both () : unit = (box.held u16).m <- (box.held u8).m
+
+(* CHECK: handout_errors.pia:[[@LINE+2]]:52: error: 'fill' leaves in 'o' a slice to write that the state 'box.held<u8>' still holds
+*)
+let fill (o : inout mutable hold program) : unit = o.m <- (box.held u8).m
+
+let store (x : borrowed(program) mutable [u8]) : unit = (box.held u32).m <- x
+
+(* CHECK: handout_errors.pia:[[@LINE+2]]:29: error: 'x' borrows from 'program' memory it may write, so the call may keep this, which the state 'box.held<u8>' still holds
+*)
+let lend () : unit = store (box.held u8).m
+
+(* CHECK: handout_errors.pia:[[@LINE+2]]:28: error: 'x' borrows from 'program' memory it may write, and this is memory that may only be read
+*)
+let copy () : unit = store plain
+
+(* Through calls that return, or store, what they were given. *)
+let part (r : region) (h : hold r) : borrowed(r) mutable [u8] = h.m
+let into (r : region) (o : inout mutable hold r) (h : hold r) : unit =
+  o.m <- h.m
+
+(* CHECK: handout_errors.pia:[[@LINE+2]]:50: error: 'called' returns a slice that its caller may write and that the state 'box.held<u8>' still holds
+*)
+let called () : borrowed(program) mutable [u8] = part (box.held u8)
+
+(* CHECK: handout_errors.pia:[[@LINE+5]]:3: error: 'through' returns a slice that its caller may write and that the state 'box.held<u8>' still holds
+*)
+let through () : hold program =
+  let o : mutable hold program = { m = []; n = 0 } in
+  into o (box.held u8);
+  o
+
+(* A trusted module's opt-out is not for what may only be read. *)
+(* CHECK: handout_errors.pia:[[@LINE+2]]:50: error: 'loaned' returns 'borrowed(program) mutable', which its caller may write, and this is memory it may only read
+*)
+let loaned () : borrowed(program) mutable [u8] = unsafe loan plain
+
+(* However it got here: from a record's field, through a call, as another
+   element type, or in one arm of a result. *)
+let plainly = let (r : region) => type { d : borrowed(r) [u8] }
+let bare = let (r : region) => type { d : [u8] }
+let make (r : region) (x : plainly r) : bare r = { d = x.d }
+
+(* CHECK: handout_errors.pia:[[@LINE+2]]:70: error: 'plucked' returns 'borrowed(program) mutable', which its caller may write, and this is memory it may only read
+*)
+let plucked (v : plainly program) : borrowed(program) mutable [u8] = v.d
+
+(* CHECK: handout_errors.pia:[[@LINE+3]]:39: error: 'made' returns 'borrowed(program) mutable', which its caller may write, and this is memory it may only read
+*)
+let made (x : borrowed(program) [u8]) : borrowed(program) mutable [u8] =
+  let w : mutable = make { d = x } in w.d
+
+(* CHECK: handout_errors.pia:[[@LINE+2]]:77: error: 'recast' returns 'borrowed(program) mutable', which its caller may write, and this is memory it may only read
+*)
+let recast (x : borrowed(program) [u8]) : borrowed(program) mutable [u16] = cast x
+
+(* CHECK: handout_errors.pia:[[@LINE+3]]:13: error: 'either' returns 'borrowed(program) mutable', which its caller may write, and this is memory it may only read
+*)
+let either (x : borrowed(program) [u8]) (b : bool) : borrowed(program) mutable result ([u8]) u8 =
+  if b then Ok x else Err 1
+
+(* What an earlier iteration of a loop left counts too. *)
+(* CHECK: handout_errors.pia:[[@LINE+6]]:12: error: 'm' of 'hold' is 'mutable', so whoever holds the record may write what it borrows, and this is memory that may only be read
+*)
+let carried (x : borrowed(program) [u8]) : unit =
+  let p : mutable plainly program = { d = [] } in
+  let o : mutable hold program = { m = []; n = 0 } in
+  for i in 0 .. 3 do
+    o.m <- p.d;
+    p <- { d = x }
+  done
+
+(* CHECK: handout_errors.pia:[[@LINE+6]]:11: error: 'x' borrows from 'program' memory it may write, so the call may keep this, which the state 'box.held<u8>' still holds
+*)
+let around (x : borrowed(program) mutable [u8]) : unit =
+  let p : mutable hold program = { m = x; n = 0 } in
+  let i : mutable u32 = 0 in
+  while i < 3 decreases 3 - i do
+    store p.m;
+    p <- box.held u8;
+    i <- i + 1
+  done
+
+(* CHECK: handout_errors.pia:[[@LINE+6]]:4: error: 'deferred' returns a slice that its caller may write and that the state 'box.held<u8>' still holds
+*)
+let deferred () : borrowed(program) mutable [u8] =
+  let p : mutable = (box.held u8).m in
+  (box.held u8).m <- [];
+  (defer ((box.held u8).m <- p);
+   p)

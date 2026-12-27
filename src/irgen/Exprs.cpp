@@ -32,7 +32,7 @@ R Gen::genExpr(const Node &n, Type expected) {
     contract_ = false;
     return r;
   }
-  unsigned checked = freshChecked_;
+  unsigned checked = freshChecked_, handouts = handoutsChecked_;
   R r = genExprOf(n, expected);
   if (r && !contract_ && !ghost_ && isSpecScalar(r->type))
     return fail(n, cat("this expression has ", specOnlyMessage(r->type),
@@ -44,6 +44,10 @@ R Gen::genExpr(const Node &n, Type expected) {
   if (r && freshResult_ && !contract_ && !ghost_ && checked == freshChecked_ &&
       frames_.size() == 1 && frames_.back().tails.contains(&n) &&
       !checkFreshResult(n, *r))
+    return std::nullopt;
+  if (r && handsOut_ && !contract_ && !ghost_ && handouts == handoutsChecked_ &&
+      frames_.size() == 1 && frames_.back().tails.contains(&n) &&
+      !checkHandedOut(n, *r))
     return std::nullopt;
   return r;
 }
