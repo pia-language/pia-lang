@@ -1,0 +1,136 @@
+(* Memory moves: a call may move it from one module state to another (#2114) or
+   into a record, a round of a loop may store it for the next one to take out
+   (#2115), and a loop's body may make two names share before the condition
+   runs again (#2116). A write through either is seen through the other, so no
+   postcondition or invariant here is proved.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let calloc (n : usize) (m : usize) : borrowed(program) mutable [u8] @length(n)
+  requires n >= 1 && m = 1
+  ensures len result = n
+= extern "calloc"
+
+let box = let (t : type) => type { v : t }
+let view = let (r : region) => type { m : borrowed(r) mutable [u8] }
+let box.j (t : type) : mutable view program = { m = [] }
+let box.k (t : type) : mutable view program = { m = [] }
+
+let shift () : unit =
+  let p : mutable = (box.j u8).m in
+  (box.j u8).m <- [];
+  (box.k u8).m <- p
+
+let take () : borrowed(program) mutable [u8] =
+  let p : mutable = (box.k u8).m in
+  (box.k u8).m <- [];
+  p
+
+let whole () : view program =
+  let p : mutable = (box.k u8).m in
+  (box.k u8).m <- [];
+  { m = p }
+
+let pull (r : inout mutable view program) : unit =
+  let p : mutable = (box.k u8).m in
+  (box.k u8).m <- [];
+  r.m <- p
+
+let poke (r : inout mutable view program) : unit =
+  if len r.m > 0 then r.m.[0] <- 9 else ()
+
+(* CHECK: states_share_unproved.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let by_a_call () : i32
+  ensures result <> 2
+= let a = (box.j u8).m in
+  shift ();
+  let b : mutable = take () in
+  if len a = 0 || len b = 0 then 0
+  else (let x = a.[0] in b.[0] <- 9; if a.[0] <> x then 2 else 1)
+
+(* CHECK: states_share_unproved.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let in_a_result () : i32
+  ensures result <> 2
+= let a = (box.k u8).m in
+  let r : mutable = whole () in
+  if len a = 0 then 0
+  else (let x = a.[0] in poke r; if a.[0] <> x then 2 else 1)
+
+(* CHECK: states_share_unproved.pia:[[@LINE+3]]:3: failed: the postcondition holds
+*)
+let in_a_record () : i32
+  ensures result <> 2
+= let a = (box.k u8).m in
+  let r : mutable view program = { m = [] } in
+  pull r;
+  if len a = 0 then 0
+  else (let x = a.[0] in poke r; if a.[0] <> x then 2 else 1)
+
+(* CHECK: states_share_unproved.pia:[[@LINE+5]]:19: failed: the loop invariant holds after each iteration
+*)
+let stored () : unit =
+  let r : mutable i32 = 0 in
+  let a : mutable = calloc 1 1 in
+  for i in 0 .. 2 invariant r <> 2 do
+    let b : mutable = take () in
+    if len b > 0 then (
+      let x = a.[0] in
+      b.[0] <- 9;
+      if a.[0] <> x then r <- 2 else ()
+    ) else ();
+    let z = a in (box.k u8).m <- z
+  done
+
+(* CHECK: states_share_unproved.pia:[[@LINE+5]]:19: failed: the loop invariant holds after each iteration
+*)
+let read_back () : unit =
+  let r : mutable i32 = 0 in
+  let p : mutable view program = { m = calloc 1 1 } in
+  for i in 0 .. 2 invariant r <> 2 do
+    let b : mutable = take () in
+    if len p.m > 0 && len b > 0 then (
+      let x = p.m.[0] in
+      b.[0] <- 9;
+      if p.m.[0] <> x then r <- 2 else ()
+    ) else ();
+    (box.k u8).m <- calloc 1 1;
+    p <- { m = (box.k u8).m }
+  done
+
+(* CHECK: states_share_unproved.pia:[[@LINE+5]]:19: failed: the loop invariant holds after each iteration
+*)
+let moved_in_a_round () : unit =
+  let r : mutable i32 = 0 in
+  let a = (box.j u8).m in
+  for i in 0 .. 2 invariant r <> 2 do
+    let b : mutable = take () in
+    if len a > 0 && len b > 0 then (
+      let x = a.[0] in
+      b.[0] <- 9;
+      if a.[0] <> x then r <- 2 else ()
+    ) else ();
+    shift ()
+  done
+
+(* CHECK: states_share_unproved.pia:{{[0-9]+}}:{{[0-9]+}}: failed: the loop invariant holds after each iteration
+*)
+let condition () : unit =
+  let r : mutable i32 = 0 in
+  let i : mutable usize = 0 in
+  let a : mutable = calloc 1 1 in
+  let p : mutable view program = { m = calloc 1 1 } in
+  while (
+    (if len p.m > 0 then (
+      let x = p.m.[0] in
+      a.[0] <- (if i = 0 then 9 else 7);
+      if p.m.[0] <> x then r <- 2 else ()
+    ) else ());
+    i < 2
+  ) invariant r <> 2 && i <= 2 decreases 2 - i do
+    p <- { m = a };
+    i <- i + 1
+  done
+
+(* CHECK: 7 failed
+*)

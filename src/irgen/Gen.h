@@ -1670,43 +1670,52 @@ private:
   void placesOf(Value v, const std::vector<llvm::StringRef> &path,
                 std::vector<StorageKey> &out, bool lentToWrite = true);
 
-  BindingPtr stillHeldBy(const Node &n, const std::vector<StorageKey> &places,
-                         const BindingPtr &but, bool toRead = false);
+  bool checkHandedOut(const Node &n, const TV &result);
 
-  bool checkHandedOut(const Node &n, const TV &result, bool atEnd = false);
-
-  bool checkStatesApart(const Node &n, const sema::FuncSig &sig, Value result);
+  bool checkLeftRecords(const Node &n, const sema::FuncSig &sig);
 
   void mayKeep(const Node &a, Value v, const sema::Param &p);
-
-  bool checkKept(const Node &a, Value v, llvm::StringRef param, bool lent,
-                 bool named);
 
   void whenGenerated(const Node &n, Value v, std::function<bool(Value)> check);
 
   // What a call may have kept, marked where its argument was made (#2085).
   struct Kept {
     mlir::UnrealizedConversionCastOp at;
+    const Node *node;
     std::string param;
-    bool lent; // to be written
+    bool lent;    // to be written, as the parameter or its type says
+    bool toWrite; // as the parameter's modifier does
   };
   std::vector<Kept> kept_;
+  // Where the body returns a value, and the expression whose value it is.
+  std::vector<std::pair<mlir::UnrealizedConversionCastOp, const Node *>>
+      returned_;
 
-  void noteKept(const Node &a, Value v, llvm::StringRef param, bool lent);
+  void noteKept(const Node &a, Value v, llvm::StringRef param, bool lent,
+                bool toWrite);
 
-  struct KeptUses;
+  void noteReturned(const Node &n, Value v);
+
+  struct MemoryUses;
 
   bool usesKept(mlir::Operation *op, unsigned i, bool lent);
 
   bool keptPartApart(const Kept &k, mlir::Operation *call, mlir::Operation *op,
                      unsigned i);
 
-  bool checkKeptUses(const Node &body, mlir::func::FuncOp fn,
-                     const sema::FuncSig &sig, Value result);
+  bool checkMemory(const Node &body, mlir::func::FuncOp fn,
+                   const sema::FuncSig &sig, Value result, bool apart);
 
-  void shareTaken(const sema::FuncSig &sig,
-                  const std::vector<const Node *> &args,
-                  std::vector<BindingPtr> &result);
+  bool mayHold(Type to, Type from);
+
+  bool mayFill(Type t);
+
+  void enterWithStates(const Node &loop);
+
+  bool mixStates(const std::vector<BindingPtr> &states);
+
+  void shareTaken(const BindingPtr &s, Type t, const BindingPtr &taker,
+                  std::vector<BindingPtr> &out);
 
   void lentByState(const BindingPtr &s, Location l, Value v);
 

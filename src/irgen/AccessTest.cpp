@@ -33,6 +33,7 @@ struct Taint {
   bool isSlot(mlir::Value v) const {
     return v.getDefiningOp() && v.getDefiningOp()->hasAttr("slot");
   }
+  bool mayMove(mlir::Value, mlir::Value) const { return true; }
   llvm::ArrayRef<mlir::Value> lentFrom(mlir::Value v) const {
     auto it = lent.find(v);
     return it == lent.end() ? llvm::ArrayRef<mlir::Value>()
@@ -68,11 +69,14 @@ std::vector<std::string> sinks(const std::string &body) {
                       mlir::scf::SCFDialect, mlir::arith::ArithDialect>();
   std::string text = R"(
 !s = !pia.slice<!pia.int<0, 255>>
+!ss = !pia.slice<!s>
 module {
   func.func private @make() -> !s
   func.func private @same(!s) -> !s
   func.func private @taint(!s)
   func.func private @sink(!s)
+  func.func private @slot() -> !ss
+  func.func private @move(!ss, !ss)
   func.func @f(%a: !s, %b: !s, %c: i1, %i: index, %j: index, %k: index) {
 )" + body + "\nreturn\n}\n}\n";
   mlir::OwningOpRef<mlir::ModuleOp> module =
@@ -99,6 +103,22 @@ TEST(Access, FollowsSlicesAndCalls) {
     %y = func.call @same(%a) : (!s) -> !s
     func.call @sink(%y) : (!s) -> ())"),
             (Sinks{"marked", "clean", "marked"}));
+}
+
+// What %p may write moves from the one slot to the other: %x, read before, may
+// be what either holds after, and these two are apart.
+TEST(Access, ACallMayMoveWhatASlotHolds) {
+  EXPECT_EQ(sinks(R"(
+    %u = func.call @slot() {slot} : () -> !ss
+    %v = func.call @slot() {slot} : () -> !ss
+    %x = pia.load %u[%i] : !ss
+    func.call @move(%u, %v) : (!ss, !ss) -> ()
+    %y = pia.load %u[%i] : !ss
+    %z = pia.load %v[%i] : !ss
+    func.call @taint(%z) : (!s) -> ()
+    func.call @sink(%y) : (!s) -> ()
+    func.call @sink(%x) : (!s) -> ())"),
+            (Sinks{"clean", "marked"}));
 }
 
 TEST(Access, EitherArmMayHaveRun) {

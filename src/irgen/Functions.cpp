@@ -1129,6 +1129,7 @@ void Gen::genFunction(const std::string &name) {
   borrowedFrom_.clear();
   whenGenerated_.clear();
   kept_.clear();
+  returned_.clear();
   R body = closureUnpacks_.count(sig.name)
                ? genClosureUnpack(bodyNode, sig, entry)
            : closureStores_.count(sig.name) ? genClosureStore(bodyNode, entry)
@@ -1147,13 +1148,12 @@ void Gen::genFunction(const std::string &name) {
   spread_.reset();
   if (!body || !checkTaskCells(bodyNode, *entry->getParent()))
     return;
+  bool apart = !isSpec && !ghost_ && !launchItem_;
   if (!runWhenGenerated() ||
-      !checkKeptUses(bodyNode,
-                     mlir::cast<mlir::func::FuncOp>(entry->getParentOp()), sig,
-                     body->value))
-    return;
-  if (!isSpec && !ghost_ && !launchItem_ &&
-      !checkStatesApart(bodyNode, sig, body->value))
+      !checkMemory(bodyNode,
+                   mlir::cast<mlir::func::FuncOp>(entry->getParentOp()), sig,
+                   body->value, apart) ||
+      (apart && !checkLeftRecords(bodyNode, sig)))
     return;
   if (!isSpec && !ghost_) {
     // A slice of a local array's storage stored in what the caller
