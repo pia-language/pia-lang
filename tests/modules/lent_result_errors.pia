@@ -1,0 +1,14 @@
+(* A call of a function of an imported interface borrows as its signature says,
+   also when it is found from the module of its argument's type, as `peek b`
+   is `Toy.Lent.peek b` (#2132).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: piac --emit=interface -o %t %S/Inputs/lent_box.pia
+// RUN: not piac --emit=mlir --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
+*)
+import Toy.Lent.Boxes { box }
+
+(* CHECK: lent_result_errors.pia:[[@LINE+4]]:{{[0-9]+}}: error: this value is borrowed from 'b', so it cannot outlive 'b', whose scope ends here
+*)
+let found (k : u32) : [u32]
+= let b : box = { v = [k; k; k; k] } in
+  peek b

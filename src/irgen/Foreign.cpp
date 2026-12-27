@@ -962,6 +962,8 @@ R Gen::genUnsafe(const Node &n, Type expected) {
   unsafeAt_ = c;
   R r = genExpr(*c, Type());
   unsafeAt_ = saved;
+  if (r)
+    passLenders(n, *c);
   return r;
 }
 

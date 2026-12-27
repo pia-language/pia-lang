@@ -76,6 +76,7 @@ mlir::OwningOpRef<mlir::ModuleOp> Gen::run(const Node &program) {
   sigs_ = sema::collectSignatures(program, types_, diags_);
   if (diags_.hasErrors())
     return nullptr;
+  hiding_ = sema::typesThatHideLoans(sigs_, types_);
   collectLinear(program);
   collectSealed(program);
   collectCrossing(program);

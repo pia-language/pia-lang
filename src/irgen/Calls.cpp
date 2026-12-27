@@ -154,7 +154,7 @@ R Gen::genQualifiedCall(const Node &n, const std::string &q, Type expected) {
   c->add(syntax::makeNode(NodeKind::Name, n.kids[0]->loc, q));
   for (size_t i = 1; i < n.kids.size(); ++i)
     c->add(syntax::clone(*n.kids[i]));
-  return genApply(*keep(std::move(c)), expected);
+  return genInstead(n, std::move(c), expected);
 }
 
 R Gen::genApply(const Node &n, Type expected) {
@@ -189,7 +189,7 @@ R Gen::genApply(const Node &n, Type expected) {
       c->add(syntax::clone(*ab.kids[1]));
       c->add(syntax::clone(*ab.kids[2]));
       c->add(syntax::makeNode(NodeKind::IntLit, ab.loc, std::to_string(op)));
-      return genApply(*keep(std::move(c)), expected);
+      return genInstead(n, std::move(c), expected);
     }
   // `m.[lo .. hi] |> filter p |> count`, and `every q` or `any q` in
   // place of `count`, consume a pipeline over a key range where it is
@@ -236,7 +236,7 @@ R Gen::genApply(const Node &n, Type expected) {
     c->add(syntax::clone(*range.kids[0]));
     c->add(syntax::clone(*range.kids[1]));
     c->add(syntax::clone(*n.kids[2]));
-    return genApply(*keep(std::move(c)), expected);
+    return genInstead(n, std::move(c), expected);
   }
   if (const Node &f = *n.kids[0]; f.kind == NodeKind::Name && f.flags.empty() &&
                                   !lookup(f.text) &&
@@ -303,7 +303,7 @@ R Gen::genApply(const Node &n, Type expected) {
         call->add(syntax::clone(*k));
       if (passesNothing(n))
         call->kids.pop_back();
-      return genApply(*keep(std::move(call)), expected);
+      return genInstead(n, std::move(call), expected);
     }
   // `f x` where no `f` here takes `x`, but the module of `x`'s record
   // type exports one, calls that module's `f`.
@@ -2049,8 +2049,12 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
   bool views = sig.result && viewsSlices(sig.result);
   bool viewsArrays = sig.result && (holdsSlices(sig.result) ||
                                     holdsLentReferences(sig.result));
+  // One whose type hides a loan holds any its arguments show: a callee that
+  // returns it may leave out `borrowed`, as for slices (#2129).
+  bool hides = hidesLoans(sig.result);
   if (sig.resultLender.empty() && sig.resultRegions.empty() && !contract_ &&
-      !ghost_ && (viewsArrays || (sig.result && holdsLoans(sig.result))))
+      !ghost_ &&
+      (viewsArrays || hides || (sig.result && holdsLoans(sig.result))))
     for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i) {
       const sema::Param &p = sig.params[i];
       bool arrays = viewsArrays && p.type && holdsArrays(p.type);
@@ -2066,9 +2070,13 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
           args[i]->kind == NodeKind::Name && args[i]->flags.empty())
         if (BindingPtr b = lookup(args[i]->text))
           addLenders(lenders, {b});
-      if (!lenders.empty())
+      if (!lenders.empty()) {
         markSlicesLent(sig.result);
-      passedOn_.insert(&n);
+        if (hides)
+          keepsType(sig.result);
+      }
+      if (viewsArrays || !hides)
+        passedOn_.insert(&n);
     }
   if (!sig.resultLender.empty() && !contract_ && !ghost_) {
     if (sig.lentType) {
@@ -2124,6 +2132,7 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
       addLenders(lenders, its);
     }
   }
+  Lenders hidden = hiddenLoans(sig, args);
   // Each `out` or `inout` argument gets the callee's new value: a mutable
   // variable, or a field of one, as in `take g.small`, which rebuilds `g`
   // with that field replaced.
@@ -2521,6 +2530,8 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
       }
     }
   }
+  if (out)
+    handOnHidden(sig, args, hidden, lenders);
   if (out && !checkTaskLoans(n, sig, args))
     return std::nullopt;
   // Recorded even when empty: a call's result borrows only what its
