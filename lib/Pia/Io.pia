@@ -22,13 +22,13 @@ interface Ios = sig
   (** Why something could not be done: the system said so, there was no memory, this thread has a loop already, the task runs on a thread that has none, `limit_to`'s time was up, or `stop` was called. *)
   let trouble = type | System of errno | No_memory | Busy | No_loop | Timed_out | Stopped @sendable @shareable
   (** The loop, one for a thread: it asks the system for news, and keeps who sleeps until when. Tasks may share it: each uses the loop of the thread that it runs on. *)
-  let io = type { at : u64; block : u32; ear : u64; ear_block : u32 } @linear @sealed @shareable
+  let io = type { at : u64; block : Pia.Mem.Pool.number; ear : u64; ear_block : Pia.Mem.Pool.number } @linear @sealed @shareable
   let open_io : () -> result io trouble
   let close_io : (l : moved io) -> unit
   (** A connection. Its bytes come out in the order they went in at the other side. *)
-  let stream = type { home : borrowed io; at : u64; block : u32; sock : socket } @linear @sealed @sendable @shareable
+  let stream = type { home : borrowed io; at : u64; block : Pia.Mem.Pool.number; sock : socket } @linear @sealed @sendable @shareable
   (** Where others connect to. *)
-  let listener = type { home : borrowed io; at : u64; block : u32; sock : socket } @linear @sealed @sendable @shareable
+  let listener = type { home : borrowed io; at : u64; block : Pia.Mem.Pool.number; sock : socket } @linear @sealed @sendable @shareable
   (** Two streams connected to each other. *)
   let ends = type { a : stream; b : stream } @linear
   let pair : (l : borrowed io) -> result (borrowed(l) ends) trouble
@@ -91,7 +91,7 @@ interface Ios = sig
 end
 
 let trouble = type | System of errno | No_memory | Busy | No_loop | Timed_out | Stopped @sendable @shareable
-let io = type { at : u64; block : u32; ear : u64; ear_block : u32 } @linear @sealed @shareable
+let io = type { at : u64; block : Pia.Mem.Pool.number; ear : u64; ear_block : Pia.Mem.Pool.number } @linear @sealed @shareable
 
 let theory Gates = sig
   let spec here : (at : u64) -> bool
@@ -171,7 +171,7 @@ let store (at : u64) (r : moved room) : unit
    the timer due at `armed` is, which may be sooner, since a limit that moves on
    leaves its timer where it is: `timers` counts the gate's. The gate of a
    socket that is closed goes with the last of them. *)
-let gate = type { readers : line; writers : line; limit : u64; armed : u64; timers : u32; block : u32; stopped : bool; closed : bool }
+let gate = type { readers : line; writers : line; limit : u64; armed : u64; timers : u32; block : Pia.Mem.Pool.number; stopped : bool; closed : bool }
 
 (* Lets everyone at the gate look again. *)
 let rouse (at : u64) : unit
@@ -258,7 +258,7 @@ let look (at : u64) (idle : bool) : bool
   store at r;
   some
 
-let drop_gate (at : u64) (block : u32) : unit
+let drop_gate (at : u64) (block : Pia.Mem.Pool.number) : unit
 = let slot : mutable [gate] = unsafe view at 1 in
   Pia.Mem.Cache.give<gate> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
 
@@ -389,8 +389,8 @@ let sleep (l : borrowed io) (ns : u64) : result unit trouble @suspends
   | Err e -> Err e
   | Ok -> (wait pause; Ok ())
 
-let stream = type { home : borrowed io; at : u64; block : u32; sock : socket } @linear @sealed @sendable @shareable
-let listener = type { home : borrowed io; at : u64; block : u32; sock : socket } @linear @sealed @sendable @shareable
+let stream = type { home : borrowed io; at : u64; block : Pia.Mem.Pool.number; sock : socket } @linear @sealed @sendable @shareable
+let listener = type { home : borrowed io; at : u64; block : Pia.Mem.Pool.number; sock : socket } @linear @sealed @sendable @shareable
 let ends = type { a : stream; b : stream } @linear
 
 (* One more, or one fewer, that waits at a gate of this thread's loop. *)
@@ -410,7 +410,7 @@ let count_out () : unit
      store at r)
 
 (* A gate of this thread's loop that no socket has, or a new one. *)
-let spare_gate (home : u64) : result (u64, u32) trouble
+let spare_gate (home : u64) : result (u64, Pia.Mem.Pool.number) trouble
   requires held home
 = let r : mutable room = fetch home in
   let at = r.spare in
@@ -428,7 +428,7 @@ let spare_gate (home : u64) : result (u64, u32) trouble
        Ok (address bytes, i))
 
 (* A gate for `s`, which the system tells of from now on. *)
-let gated (s : borrowed socket) : result (u64, u32) trouble
+let gated (s : borrowed socket) : result (u64, Pia.Mem.Pool.number) trouble
 = let home = watching in
   if home = 0 then Err No_loop
   else
@@ -446,7 +446,7 @@ let gated (s : borrowed socket) : result (u64, u32) trouble
        | Err e -> (drop_gate at block; Err (System e)))
 
 (* The gate goes, and then the socket. *)
-let ungate (at : u64) (block : u32) (sock : moved socket) : unit
+let ungate (at : u64) (block : Pia.Mem.Pool.number) (sock : moved socket) : unit
 = let home = watching in
   (if home <> 0 then
     (assume held home;

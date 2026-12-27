@@ -25,9 +25,9 @@ interface Chans = sig
   (** What the two ends share. *)
   let channel = let (t : type) => type { slots : Pia.Mem.Pool.lease t program; head : usize; count : usize; owed : usize; senders : usize; open : bool; due : bool; readers : line; writers : line } @linear @sealed
   (** The end that sends. *)
-  let sender = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+  let sender = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
   (** The end that receives. *)
-  let receiver = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable
+  let receiver = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable
   (** The two ends of a channel. *)
   let ends = let (t : type) => type { tx : sender t; rx : receiver t } @linear
   (** The other end is closed. *)
@@ -64,7 +64,7 @@ interface Chans = sig
     requires held at
   let choose : (t : type) -> (u : type) -> (at : u64) -> (to : u64) -> bool
     requires held at && held to
-  let finish : (t : type) -> (c : moved channel t) -> (at : u64) -> (block : u32) -> unit
+  let finish : (t : type) -> (c : moved channel t) -> (at : u64) -> (block : Pia.Mem.Pool.number) -> unit
     requires held at
   (** A channel with room for `n` values. *)
   let make : (t : type where Sendable t) -> (n : usize) -> result (ends t) Pia.Mem.Alloc.oom
@@ -89,8 +89,8 @@ interface Chans = sig
 end
 
 let channel = let (t : type) => type { slots : Pia.Mem.Pool.lease t program; head : usize; count : usize; owed : usize; senders : usize; open : bool; due : bool; readers : line; writers : line } @linear @sealed
-let sender = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
-let receiver = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable
+let sender = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+let receiver = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable
 let ends = let (t : type) => type { tx : sender t; rx : receiver t } @linear
 let closed = type | Closed @sendable @shareable
 let either = let (t : type) (u : type) => type | First of t | Second of u | Neither
@@ -291,7 +291,7 @@ let clone (t : type) (s : borrowed sender t) : sender t
   { at = s.at; block = s.block }
 
 (* Gives back the memory of a channel whose two ends are closed. *)
-let finish (t : type) (c : moved channel t) (at : u64) (block : u32) : unit
+let finish (t : type) (c : moved channel t) (at : u64) (block : Pia.Mem.Pool.number) : unit
   requires held at
 = let { slots; _ } = c in
   (match Pia.Mem.Heap.share<t> with

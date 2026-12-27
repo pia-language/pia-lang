@@ -27,16 +27,16 @@ interface Promises = sig
   (** The duty to give a `t`, once. *)
   let promise = let (t : type) => type { at : u64 } @linear @sealed @sendable
   (** A `t` that somebody promised. *)
-  let future = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+  let future = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
   (** A promise and its future. *)
   let promised = let (t : type) => type { promise : promise t; future : future t } @linear
   (** A `t` that is set at most once. *)
-  let once = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+  let once = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
   (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
   let theory Cells
   (** What `make_promise` and the others are made of. `held at` says that a cell is at `at`, which nothing outside this module proves. *)
   let spec held : (at : u64) -> bool
-  let fresh : (t : type) -> result (u64, u32) Pia.Mem.Alloc.oom
+  let fresh : (t : type) -> result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
   let look : (at : u64) -> state
     requires held at
   let note : (at : u64) -> (s : state) -> unit
@@ -50,7 +50,7 @@ interface Promises = sig
     ensures len result = 1
   let empty : (t : type) -> (at : u64) -> borrowed(program) t
     requires held at
-  let finish : (t : type) -> (at : u64) -> (block : u32) -> unit
+  let finish : (t : type) -> (at : u64) -> (block : Pia.Mem.Pool.number) -> unit
     requires held at
   (** A promise of a `t`, and the future that it is for. *)
   let make_promise : (t : type where Sendable t) -> result (promised t) Pia.Mem.Alloc.oom
@@ -79,9 +79,9 @@ end
 let state = type { waiters : line; set : bool } @sealed
 let cell = let (t : type) => type { state : [u64; 4]; it : t } @linear @sealed
 let promise = let (t : type) => type { at : u64 } @linear @sealed @sendable
-let future = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+let future = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
 let promised = let (t : type) => type { promise : promise t; future : future t } @linear
-let once = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+let once = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
 
 let theory Cells = sig
   let spec here : (at : u64) -> bool
@@ -105,7 +105,7 @@ let note (at : u64) (s : state) : unit
 (* A new cell with no value in it: its address and its block. The type of the
    cell gives its size. Where its parts are is settled here, since a record
    may lay its fields out in another order. *)
-let fresh (t : type) : result (u64, u32) Pia.Mem.Alloc.oom
+let fresh (t : type) : result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
 = match Pia.Mem.Cache.take<cell t> with
   | Err e -> Err e
   | Ok l ->
@@ -145,7 +145,7 @@ let empty (t : type) (at : u64) : borrowed(program) t
   assume moved w.[0] = false;
   w.[0]
 
-let finish (t : type) (at : u64) (block : u32) : unit
+let finish (t : type) (at : u64) (block : Pia.Mem.Pool.number) : unit
   requires held at
 = let slot : mutable [cell t] = unsafe view at 1 in
   Pia.Mem.Cache.give<cell t> { slot = slot; i = block; owner = Pia.Mem.Cache.home }

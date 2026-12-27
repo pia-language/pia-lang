@@ -274,7 +274,7 @@ interface BtreePoolStore = sig
     ensures Pia.Mem.Blocks.Blocks.live h b
     ensures forall (c : u64). Pia.Mem.Blocks.Blocks.live h c = (c = b || Pia.Mem.Blocks.Blocks.live h0 c)
   (** The block of present segment j of g. *)
-  let c_id : (t : type) -> (r : region) -> (g : borrowed Pia.Mem.Cells.cells t r) -> (j : usize) -> u64
+  let c_id : (t : type) -> (r : region) -> (g : borrowed Pia.Mem.Cells.cells t r) -> (j : usize) -> Pia.Mem.Pool.number
     requires Pia.Mem.Cells.coupled g && Pia.Mem.Cells.present g j
     ensures result = g.dir.slot.[j].i
   (** Segment j of g, held, is present. *)
@@ -357,7 +357,7 @@ interface BtreePoolStore = sig
     costs calls <= 20
     costs iterations <= 0
   (** The block of present segment j of g. *)
-  let r_id : (t : type) -> (r : region) -> (g : borrowed Pia.Mem.Rows.rows t r) -> (j : usize) -> u64
+  let r_id : (t : type) -> (r : region) -> (g : borrowed Pia.Mem.Rows.rows t r) -> (j : usize) -> Pia.Mem.Pool.number
     requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g j
     ensures result = g.dir.slot.[j].i
   (** Segment j of g, held, is present. *)
@@ -2768,7 +2768,7 @@ let lemma took (h0 : Pia.Mem.Blocks.Blocks.heap) (h : Pia.Mem.Blocks.Blocks.heap
 = ()
 
 (* The block of present segment j of g. *)
-let c_id (t : type) (r : region) (g : borrowed Pia.Mem.Cells.cells t r) (j : usize) : u64
+let c_id (t : type) (r : region) (g : borrowed Pia.Mem.Cells.cells t r) (j : usize) : Pia.Mem.Pool.number
   requires Pia.Mem.Cells.coupled g && Pia.Mem.Cells.present g j
   ensures result = g.dir.slot.[j].i
 = g.dir.slot.[j].i
@@ -2946,7 +2946,7 @@ let c_clear (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) 
 (* ---- Steps on one rows store, keeping its books under its tag. ---- *)
 
 (* The block of present segment j of g. *)
-let r_id (t : type) (r : region) (g : borrowed Pia.Mem.Rows.rows t r) (j : usize) : u64
+let r_id (t : type) (r : region) (g : borrowed Pia.Mem.Rows.rows t r) (j : usize) : Pia.Mem.Pool.number
   requires Pia.Mem.Rows.coupled g && Pia.Mem.Rows.present g j
   ensures result = g.dir.slot.[j].i
 = g.dir.slot.[j].i

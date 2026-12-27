@@ -26,7 +26,7 @@ import Pia.Task.Queue.Queues { address }
 
 interface Offloads = sig
   (** Threads that run what would block, started as they are needed. *)
-  let pool = type { home : borrowed io; turns : semaphore; at : u64; block : u32 } @linear @sealed @sendable @shareable
+  let pool = type { home : borrowed io; turns : semaphore; at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
   (** A pool of at most `most` threads, whose answers come through the loop `l`. It starts none yet. *)
   let open_pool : (l : borrowed io) -> (most : int{1..512}) -> result (borrowed(l) pool) trouble
   (** Runs `g` on a thread of the pool, waiting for one if all are busy, and is what it returned. It is not run if there is no memory for it or no thread could be started. *)
@@ -42,7 +42,7 @@ interface Offloads = sig
   let kept = let (t : type) => type | Kept of t
   let job = type { at : u64; block : Pia.Mem.Pool.lease u64 program } @linear @sealed
   let launch = type { first : (at : u64) -> unit } @sealed
-  let helper = type { next : u64; job : u64; byte : u64; block : u32; ours : stream; theirs : i32; id : usize } @linear @sealed
+  let helper = type { next : u64; job : u64; byte : u64; block : Pia.Mem.Pool.number; ours : stream; theirs : i32; id : usize } @linear @sealed
   let out_of : (t : type) -> (at : u64) -> t
     requires held at
   let into : (t : type) -> (at : u64) -> (x : moved t) -> unit
@@ -61,7 +61,7 @@ interface Offloads = sig
     requires held p.at && held h
 end
 
-let pool = type { home : borrowed io; turns : semaphore; at : u64; block : u32 } @linear @sealed @sendable @shareable
+let pool = type { home : borrowed io; turns : semaphore; at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
 
 let theory Jobs = sig
   let spec here : (at : u64) -> bool
@@ -77,7 +77,7 @@ let job = type { at : u64; block : Pia.Mem.Pool.lease u64 program } @linear @sea
 
 (* A thread of the pool: the next idle one, the job it has, the byte that goes
    to it and comes back, its cell, both ends, and the thread's own number. *)
-let helper = type { next : u64; job : u64; byte : u64; block : u32; ours : stream; theirs : i32; id : usize } @linear @sealed
+let helper = type { next : u64; job : u64; byte : u64; block : Pia.Mem.Pool.number; ours : stream; theirs : i32; id : usize } @linear @sealed
 
 (* What the pool keeps: the first idle helper. *)
 let idle = type { first : u64 }

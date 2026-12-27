@@ -21,9 +21,9 @@ interface Scopes = sig
   (** What a scope's memory holds: how many of its tasks have not ended, and the task that waits for them. *)
   let room = type { live : u64; waiters : line } @sealed
   (** Tasks that all end before it does. Whoever holds it closes it, and until then what they borrow stays lent. *)
-  let scope = type { at : u64; block : u32 } @linear @sealed @concurrent @sendable
+  let scope = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @concurrent @sendable
   (** What a task in a scope is: the frame, and where its scope and its own memory are. *)
-  let member = let (t : type) => type { home : u64; block : u32; it : t } @linear @sealed
+  let member = let (t : type) => type { home : u64; block : Pia.Mem.Pool.number; it : t } @linear @sealed
   let cell = let (t : type) => type { node : [u64; 4]; it : member t } @linear @sealed
   (** What `make` and the others are made of. *)
   let enter : (at : u64) -> unit
@@ -46,8 +46,8 @@ interface Scopes = sig
 end
 
 let room = type { live : u64; waiters : line } @sealed
-let scope = type { at : u64; block : u32 } @linear @sealed @concurrent @sendable
-let member = let (t : type) => type { home : u64; block : u32; it : t } @linear @sealed
+let scope = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @concurrent @sendable
+let member = let (t : type) => type { home : u64; block : Pia.Mem.Pool.number; it : t } @linear @sealed
 let cell = let (t : type) => type { node : [u64; 4]; it : member t } @linear @sealed
 
 let make () : result scope Pia.Mem.Alloc.oom
