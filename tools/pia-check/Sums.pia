@@ -7,8 +7,9 @@
    make the row of no terms with the bound -1, whose fact no world has. *)
 module Pia.Check.Sums : Sums
 
-import Pia.Check.Rounds.Rounds { rule, met }
+import Pia.Check.Rounds.Rounds { rule }
 import Pia.Check.Kernels.Kernels { filled, note, news, good }
+import Pia.Check.Asking.Asking { finding, backed, is_shown, shown_good, says_kept, ask_all }
 import Pia.Check.Numbers.Numbers { pair, val, small, is_small, less, sum, minus, next, times }
 
 interface Sums = sig
@@ -73,6 +74,35 @@ interface Sums = sig
     ensures forall (j in j0 .. result.rules). says x (len notes) rules goal at via needs j
     ensures forall (j in j0 .. result.rules). news s rules needs j result.needs
     ensures result.full = false && result.rules = j0 ==> spent x s
+  (** What it asks, one row at a time, as Pia.Check.Asking's Finder. *)
+  let spec asks : (x : sums) -> usize
+  let spec fact : (x : sums) -> (g : u32) -> u32
+    requires g < asks x
+  let how_many : (x : sums) -> usize
+    ensures result = asks x
+  let fact_of : (x : sums) -> (g : u32) -> u32
+    requires g < asks x
+    ensures result = fact x g
+  let spec facts_fit : (x : sums) -> (n : usize) -> (m : usize) -> (g : u32) -> bool
+    requires apt x n m && g < asks x
+    ensures result && fact x g < m
+  let spec shown : (x : sums) -> (n : usize) -> (via : [note]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (at : u32) -> (g : u32) -> bool
+    requires lo <= hi && hi <= len via && len needs = len via && len via < 0xFFFF'FFFF && g < asks x
+  let spec shown_so : (x : sums) -> (via : [note]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (at : u32) -> (g : u32) -> (v : [int]) -> (w : [bool]) -> bool
+    requires lo <= hi && hi <= len via && len needs = len via && len via < 0xFFFF'FFFF && g < asks x
+    requires apt x (len v) (len w) && fair x v w && shown x (len v) via needs lo hi at g
+    requires backed needs lo hi w
+    ensures result && fact x g < len w && w.[fact x g]
+  let spec shown_kept : (x : sums) -> (n : usize) -> (via : [note]) -> (now : [note]) -> (needs : [u32]) -> (wants : [u32]) -> (lo : u32) -> (hi : u32) -> (at : u32) -> (g : u32) -> bool
+    requires lo <= hi && hi <= len via && len needs = len via && len via < 0xFFFF'FFFF && g < asks x && len now = len via && len wants = len via
+    requires shown x n via needs lo hi at g && forall (i in 0 .. hi). now.[i] = via.[i] && wants.[i] = needs.[i]
+    ensures result && shown x n now wants lo hi at g
+  let try : (x : sums) -> (s : [bool]) -> (acc : borrowed inout mutable [i64]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (lo : u32) -> (g : u32) -> finding
+    requires apt x (len acc) (len s) && len needs = len via && len via < 0xFFFF'FFFF && lo <= len via && g < asks x
+    ensures len acc = old (len acc) && len via = old (len via) && len needs = old (len needs) && lo <= result.hi && result.hi <= len via
+    ensures forall (i in 0 .. lo). via.[i] = old (via.[i]) && needs.[i] = old (needs.[i])
+    ensures result.ok ==> shown x (len acc) via needs lo result.hi result.at g
+    ensures result.ok ==> backed needs lo result.hi s
   (* What the law is made of. *)
   let spec prod : (a : int) -> (b : int) -> int
   let spec spread_out : (parts : [part]) -> (lo : u32) -> (hi : u32) -> (v : [int]) -> (n : usize) -> int
@@ -132,8 +162,6 @@ interface Sums = sig
     requires forall (i in lo .. hi). keeps rows parts via.[i].it v
     requires proves rows parts via lo hi g d (len v)
     ensures result && (keeps rows parts g v)
-  let spec said : (rows : [row]) -> (parts : [part]) -> (n : usize) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j : u32) -> bool
-    requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
   let spec mixed_none : (rows : [row]) -> (parts : [part]) -> (via : [note]) -> (lo : u32) -> (hi : u32) -> (t : u32) -> bool
     requires hi <= lo
     ensures result && mixed rows parts via lo hi t = 0
@@ -153,13 +181,6 @@ interface Sums = sig
     requires len via = len now && hi <= len via && forall (k in 0 .. hi). now.[k] = via.[k]
     requires g < len rows && rows.[g].hi <= len parts && made rows parts via lo hi g d j
     ensures result && made rows parts now lo hi g d j
-  let spec said_kept : (rows : [row]) -> (parts : [part]) -> (n : usize) -> (rules : [rule]) -> (more : [rule]) -> (goal : [u32]) -> (goals : [u32]) -> (at : [u32]) -> (ats : [u32]) -> (via : [note]) -> (now : [note]) -> (needs : [u32]) -> (wants : [u32]) -> (j : u32) -> (q : u32) -> bool
-    requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
-    requires len more = len rules && len goals = len rules && len ats = len rules && len now = len via && len wants = len needs
-    requires said rows parts n rules goal at via needs j && rules.[j].hi <= q && q <= len needs
-    requires more.[j].lo = rules.[j].lo && more.[j].hi = rules.[j].hi && more.[j].fact = rules.[j].fact && goals.[j] = goal.[j] && ats.[j] = at.[j]
-    requires forall (i in 0 .. q). now.[i] = via.[i] && wants.[i] = needs.[i]
-    ensures result && said rows parts n more goals ats now wants j
   let spec rows_known : (rows : [row]) -> (parts : [part]) -> (via : [note]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (v : [int]) -> (w : [bool]) -> bool
     requires shaped rows parts (len v) (len w) && kept_by rows parts v w && lo <= hi && hi <= len via && len needs = len via
     requires forall (k in lo .. hi). via.[k].it < len rows && needs.[k] = rows.[via.[k].it].fact && needs.[k] < len w && w.[needs.[k]]
@@ -840,14 +861,6 @@ let spec kept_by (rows : [row]) (parts : [part]) (v : [int]) (w : [bool]) : bool
 = forall (k in 0 .. len rows). rows.[k].fact < len w && k < 0xFFFF'FFFF && rows.[k].hi <= len parts
     && (forall (i in 0 .. len parts). parts.[i].term < len v) && w.[rows.[k].fact] = keeps rows parts k v
 
-(** The rule j says row goal.[j], since the rows of via, each taken as often as
-    it says, count each term at.[j] times as often, and their bounds allow no
-    more. *)
-let spec said (rows : [row]) (parts : [part]) (n : usize) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) : bool @opaque
-= goal.[j] < len rows && rows.[goal.[j]].hi <= len parts && rules.[j].fact = rows.[goal.[j]].fact && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && n < 0xFFFF'FFFF
-  && proves rows parts via rules.[j].lo rules.[j].hi goal.[j] at.[j] n
-  && (forall (k in rules.[j].lo .. rules.[j].hi). via.[k].it < len rows && needs.[k] = rows.[via.[k].it].fact)
-
 let spec mixed_none (rows : [row]) (parts : [part]) (via : [note]) (lo : u32) (hi : u32) (t : u32) : bool
   with mixed
 = true
@@ -873,124 +886,6 @@ let rec spec made_kept (rows : [row]) (parts : [part]) (via : [note]) (now : [no
   with made
 = if j = 0 then true else made_kept rows parts via now lo hi g d (j - 1) && mixed_kept rows parts via now lo hi (j - 1)
 
-let spec said_kept (rows : [row]) (parts : [part]) (n : usize) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (j : u32) (q : u32) : bool
-  with said, proves
-= made_kept rows parts via now rules.[j].lo rules.[j].hi goal.[j] at.[j] n && most_kept rows via now rules.[j].lo rules.[j].hi
-
-let spec answer (rows : [row]) (parts : [part]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) (q : u32) : bool
-  requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
-= said rows parts n rules goal at via needs j && news s rules needs j q
-
-(* What is written after q leaves the rules before. *)
-let lemma answer_kept (rows : [row]) (parts : [part]) (n : usize) (s : [bool]) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (j : u32) (q : u32) (r : u32) : unit
-  requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
-  requires len more = len rules && len goals = len rules && len ats = len rules && len now = len via && len wants = len needs
-  requires answer rows parts n s rules goal at via needs j q && q <= r && r <= len via
-  requires more.[j].lo = rules.[j].lo && more.[j].hi = rules.[j].hi && more.[j].fact = rules.[j].fact && goals.[j] = goal.[j] && ats.[j] = at.[j]
-  requires forall (k in 0 .. q). now.[k] = via.[k] && wants.[k] = needs.[k]
-  ensures answer rows parts n s more goals ats now wants j r
-  with news
-= assert (said_kept rows parts n rules more goal goals at ats via now needs wants j q)
-
-let spec answers (rows : [row]) (parts : [part]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (j1 : u32) (q : u32) : bool @opaque
-= len goal = len rules && len at = len rules && len via = len needs && j1 <= len rules
-  && (forall (j in j0 .. j1). answer rows parts n s rules goal at via needs j q)
-
-let lemma answers_kept (rows : [row]) (parts : [part]) (n : usize) (s : [bool]) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (j0 : u32) (j1 : u32) (q : u32) (r : u32) : unit
-  requires len goal = len rules && len at = len rules && len via = len needs && j0 <= j1 && j1 <= len rules
-  requires len more = len rules && len goals = len rules && len ats = len rules && len now = len via && len wants = len needs
-  requires answers rows parts n s rules goal at via needs j0 j1 q && q <= r && r <= len via
-  requires forall (j in 0 .. j1). more.[j].lo = rules.[j].lo && more.[j].hi = rules.[j].hi && more.[j].fact = rules.[j].fact && goals.[j] = goal.[j] && ats.[j] = at.[j]
-  requires forall (k in 0 .. q). now.[k] = via.[k] && wants.[k] = needs.[k]
-  ensures answers rows parts n s more goals ats now wants j0 j1 r
-  decreases j1 - j0
-  with answers
-= if j0 = j1 then () else (
-    answers_kept rows parts n s rules more goal goals at ats via now needs wants j0 (j1 - 1) q r;
-    answer_kept rows parts n s rules more goal goals at ats via now needs wants (j1 - 1) q r
-  )
-
-let lemma answers_none (rows : [row]) (parts : [part]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (q : u32) : unit
-  requires len goal = len rules && len at = len rules && len via = len needs && j0 <= len rules
-  ensures answers rows parts n s rules goal at via needs j0 j0 q
-  with answers
-= ()
-
-let lemma answers_more (rows : [row]) (parts : [part]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (j : u32) (q : u32) : unit
-  requires len goal = len rules && len at = len rules && len via = len needs && j0 <= j && j < len rules
-  requires answers rows parts n s rules goal at via needs j0 j q && answer rows parts n s rules goal at via needs j q
-  ensures answers rows parts n s rules goal at via needs j0 (j + 1) q
-  with answers
-= ()
-
-(* Writes the rule for row g, if the search finds what makes it. *)
-let ask_one (rows : [row]) (parts : [part]) (s : [bool]) (acc : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (spec j0 : u32) (j : u32) (lo : u32) (g : u32) : (found : bool, hi : u32)
-  requires shaped rows parts (len acc) (len s) && g < len rows && s.[rows.[g].fact] = false
-  requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && lo <= len via && j0 <= j && j < len rules
-  requires answers rows parts (len acc) s rules goal at via needs j0 j lo
-  ensures len acc = old (len acc) && len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
-  ensures lo <= hi && hi <= len via
-  ensures forall (i in 0 .. len rules). i = j || (rules.[i] = old (rules.[i]) && goal.[i] = old (goal.[i]) && at.[i] = old (at.[i]))
-  ensures forall (k in 0 .. lo). needs.[k] = old (needs.[k]) && via.[k] = old (via.[k])
-  ensures forall (k in lo .. hi). needs.[k] < len s
-  ensures answers rows parts (len acc) s rules goal at via needs j0 (if found then j + 1 else j) hi
-  with said, news
-= let hi, d = propose rows parts s g via needs lo (len acc) in
-  if d = 0 || checked rows parts via lo hi g d acc (len s) = false then (
-    answers_kept rows parts (len acc) s rules rules goal goal at at (old via) via (old needs) needs j0 j lo lo;
-    (false, lo)
-  ) else (
-    rules.[j] <- { lo = lo; hi = hi; fact = rows.[g].fact };
-    goal.[j] <- g;
-    at.[j] <- d;
-    answers_kept rows parts (len acc) s (old rules) rules (old goal) goal (old at) at (old via) via (old needs) needs j0 j lo hi;
-    answers_more rows parts (len acc) s rules goal at via needs j0 j hi;
-    (true, hi)
-  )
-
-(** Asks every row whose fact is not known. *)
-let ask_all (rows : [row]) (parts : [part]) (s : [bool]) (acc : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
-  requires shaped rows parts (len acc) (len s)
-  requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= len rules && q0 <= len via
-  ensures len acc = old (len acc)
-  ensures len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
-  ensures j0 <= result.rules && result.rules <= len rules && q0 <= result.needs && result.needs <= len needs
-  ensures forall (i in 0 .. j0). rules.[i] = old (rules.[i]) && goal.[i] = old (goal.[i]) && at.[i] = old (at.[i])
-  ensures forall (k in 0 .. q0). needs.[k] = old (needs.[k]) && via.[k] = old (via.[k])
-  ensures forall (k in q0 .. result.needs). needs.[k] < len s
-  ensures answers rows parts (len acc) s rules goal at via needs j0 result.rules result.needs
-= let j : mutable u32 = j0 in
-  let q : mutable u32 = q0 in
-  let full : mutable bool = false in
-  answers_none rows parts (len acc) s rules goal at via needs j0 q0;
-  for g in 0 .. len rows
-    invariant len acc = old (len acc)
-    invariant len rules = old (len rules) && len goal = old (len goal) && len at = old (len at) && len via = old (len via) && len needs = old (len needs)
-    invariant j0 <= j && j <= len rules && q0 <= q && q <= len needs
-    invariant forall (i in 0 .. j0). rules.[i] = old (rules.[i]) && goal.[i] = old (goal.[i]) && at.[i] = old (at.[i])
-    invariant forall (k in 0 .. q0). needs.[k] = old (needs.[k]) && via.[k] = old (via.[k])
-    invariant forall (k in q0 .. q). needs.[k] < len s
-    invariant answers rows parts (len acc) s rules goal at via needs j0 j q
-  do
-    if s.[rows.[g].fact] = false then (
-      if j < len rules then (
-        let found, hi = ask_one rows parts s acc rules goal at via needs j0 j q g in
-        q <- hi;
-        if found then j <- j + 1 else ()
-      ) else full <- true
-    ) else ()
-  done;
-  { rules = j; needs = q; full = full }
-
-(* Each of them is one that the kernel's contract speaks of. *)
-let lemma answers_each (rows : [row]) (parts : [part]) (n : usize) (s : [bool]) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j0 : u32) (j1 : u32) (q : u32) : unit
-  requires len goal = len rules && len at = len rules && len via = len needs && j1 <= len rules
-  requires answers rows parts n s rules goal at via needs j0 j1 q
-  ensures forall (j in j0 .. j1). said rows parts n rules goal at via needs j
-  ensures forall (j in j0 .. j1). news s rules needs j q
-  with answers
-= ()
-
 let rec spec rows_known (rows : [row]) (parts : [part]) (via : [note]) (needs : [u32]) (lo : u32) (hi : u32) (v : [int]) (w : [bool]) : bool
   decreases hi - lo
   with kept_by
@@ -1002,23 +897,45 @@ let spec made_known (rows : [row]) (parts : [part]) (via : [note]) (needs : [u32
   with kept_by, proves
 = rows_known rows parts via needs lo hi v w && follows rows parts via lo hi g d v (len w)
 
+(* Makes the row g of known rows, if the search finds how. *)
+let try (x : sums) (s : [bool]) (acc : borrowed inout mutable [i64]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (lo : u32) (g : u32) : finding
+  with shown, backed
+= let hi, d = propose x.rows x.parts s g via needs lo (len acc) in
+  if d = 0 || checked x.rows x.parts via lo hi g d acc (len s) = false then { ok = false; at = 0; hi = lo }
+  else { ok = true; at = d; hi = hi }
+
 let spec apt (x : sums) (n : usize) (m : usize) : bool = shaped x.rows x.parts n m
 let spec fair (x : sums) (v : [int]) (w : [bool]) : bool = kept_by x.rows x.parts v w
+let spec asks (x : sums) : usize = len x.rows
+let spec fact (x : sums) (g : u32) : u32 = x.rows.[g].fact
+let how_many (x : sums) : usize = len x.rows
+let fact_of (x : sums) (g : u32) : u32 = x.rows.[g].fact
+let spec facts_fit (x : sums) (n : usize) (m : usize) (g : u32) : bool = true
+
+(** The rows of via, each taken as often as it says, count each term at times
+    as often as row g does, and their bounds allow no more. *)
+let spec shown (x : sums) (n : usize) (via : [note]) (needs : [u32]) (lo : u32) (hi : u32) (at : u32) (g : u32) : bool @opaque
+= x.rows.[g].hi <= len x.parts && n < 0xFFFF'FFFF && proves x.rows x.parts via lo hi g at n
+  && (forall (i in lo .. hi). via.[i].it < len x.rows && needs.[i] = x.rows.[via.[i].it].fact)
+
+let spec shown_so (x : sums) (via : [note]) (needs : [u32]) (lo : u32) (hi : u32) (at : u32) (g : u32) (v : [int]) (w : [bool]) : bool
+  with shown, backed, keeps
+= made_known x.rows x.parts via needs lo hi g at v w
+
+let spec shown_kept (x : sums) (n : usize) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (lo : u32) (hi : u32) (at : u32) (g : u32) : bool
+  with shown, proves
+= made_kept x.rows x.parts via now lo hi g at n && most_kept x.rows via now lo hi
+
 let spec spent (x : sums) (s : [bool]) : bool = true
 
 let spec says (x : sums) (n : usize) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) : bool
-= said x.rows x.parts n rules goal at via needs j
+= is_shown x n rules goal at via needs j
 
 let spec law (x : sums) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) (v : [int]) (w : [bool]) : bool
-  with said, met, good, keeps
-= if met w rules needs j then (
-    made_known x.rows x.parts via needs rules.[j].lo rules.[j].hi goal.[j] at.[j] v w
-  ) else true
+= shown_good x rules goal at via needs j v w
 
 let spec kept (x : sums) (n : usize) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (j : u32) (q : u32) : bool
-= said_kept x.rows x.parts n rules more goal goals at ats via now needs wants j q
+= says_kept x n rules more goal goals at ats via now needs wants j q
 
 let ask (x : sums) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (acc : borrowed inout mutable [i64]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
-= let f = ask_all x.rows x.parts s acc rules goal at via needs j0 q0 in
-  answers_each x.rows x.parts (len notes) s rules goal at via needs j0 f.rules f.needs;
-  f
+= ask_all x s acc rules goal at via needs j0 q0

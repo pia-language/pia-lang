@@ -1,0 +1,134 @@
+(* Pia.Check.Claims: claims that kernels of the graph solver share (ADR 0122,
+   amendment 2): that two terms are the same or are not, or how they are
+   ordered; and the notes that name the claims that an answer used. *)
+module Pia.Check.Claims : Claims
+
+import Pia.Check.Rounds.Rounds { rule }
+import Pia.Check.Kernels.Kernels { filled, note }
+import Pia.Check.Asking.Asking { backed }
+
+interface Claims = sig
+  (** What a claim says of a and b: that they are the same, that they are not,
+      that a is less, or that it is at most b. *)
+  let how = type | Same | Apart | Less | Most
+  let claim = type { fact : u32; a : u32; b : u32; how : how }
+  (** What a claim says of two values. *)
+  let spec holds : (h : how) -> (x : int) -> (y : int) -> bool
+  (** A claim's fact is so in w just where it holds. *)
+  let spec claims_so : (claims : [claim]) -> (v : [int]) -> (w : [bool]) -> bool
+  (** The claim c says h of x and y. *)
+  let spec says_of : (claims : [claim]) -> (c : u32) -> (x : u32) -> (y : u32) -> (h : how) -> bool
+  (** A world has what a claim says where its fact is so. *)
+  let spec claim_so : (claims : [claim]) -> (v : [int]) -> (w : [bool]) -> (c : u32) -> bool
+    requires claims_so claims v w && c < len claims && claims.[c].fact < len w && w.[claims.[c].fact]
+    ensures result && claims.[c].a < len v && claims.[c].b < len v && holds claims.[c].how v.[claims.[c].a] v.[claims.[c].b]
+  (** The notes from lo to hi name claims, and need the facts of those. *)
+  let spec linked : (claims : [claim]) -> (via : [note]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> bool
+    requires hi <= len via && len needs = len via
+  (** And those facts are so in w. *)
+  let spec known : (claims : [claim]) -> (via : [note]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (w : [bool]) -> bool
+    requires hi <= len via && len via < 0xFFFF'FFFF && len needs = len via
+  let spec known_of : (claims : [claim]) -> (via : [note]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (w : [bool]) -> bool
+    requires hi <= len via && len via < 0xFFFF'FFFF && len needs = len via && linked claims via needs lo hi && backed needs lo hi w
+    ensures result && known claims via needs lo hi w
+  let spec linked_kept : (claims : [claim]) -> (via : [note]) -> (now : [note]) -> (needs : [u32]) -> (wants : [u32]) -> (lo : u32) -> (hi : u32) -> bool
+    requires hi <= len via && len needs = len via && len now = len via && len wants = len via
+    requires linked claims via needs lo hi && forall (i in 0 .. hi). now.[i] = via.[i] && wants.[i] = needs.[i]
+    ensures result && linked claims now wants lo hi
+  let is_said : (claims : [claim]) -> (c : u32) -> (x : u32) -> (y : u32) -> (h : how) -> bool
+    requires c < len claims
+    ensures result = says_of claims c x y h
+  (** A claim known in s that says h of x and y, or as many as there are claims. *)
+  let find : (claims : [claim]) -> (s : [bool]) -> (x : u32) -> (y : u32) -> (h : how) -> u32
+    requires len claims < 0xFFFF'FFFF && forall (c in 0 .. len claims). claims.[c].fact < len s
+    ensures result <= len claims
+    ensures result < len claims ==> says_of claims result x y h && s.[claims.[result].fact]
+  (** The notes from lo to hi are of claims known in s, with their facts. *)
+  let spec noted : (claims : [claim]) -> (s : [bool]) -> (via : [note]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> bool
+    requires hi <= len via && len needs = len via
+  let lemma noted_none : (claims : [claim]) -> (s : [bool]) -> (via : [note]) -> (needs : [u32]) -> (lo : u32) -> unit
+    requires lo <= len via && len needs = len via
+    ensures noted claims s via needs lo lo
+  let lemma noted_join : (claims : [claim]) -> (s : [bool]) -> (via : [note]) -> (needs : [u32]) -> (was : [note]) -> (had : [u32]) -> (lo : u32) -> (mid : u32) -> (hi : u32) -> unit
+    requires lo <= mid && mid <= hi && hi <= len via && len needs = len via && len was = len via && len had = len via
+    requires noted claims s was had lo mid && noted claims s via needs mid hi
+    requires forall (i in 0 .. mid). via.[i] = was.[i] && needs.[i] = had.[i]
+    ensures noted claims s via needs lo hi
+  let lemma noted_is : (claims : [claim]) -> (s : [bool]) -> (via : [note]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> unit
+    requires hi <= len via && len needs = len via && noted claims s via needs lo hi
+    ensures linked claims via needs lo hi && backed needs lo hi s
+end
+
+(** What a claim says of two values. *)
+let spec holds (h : how) (x : int) (y : int) : bool
+= match h with | Same -> x = y | Apart -> x <> y | Less -> x < y | Most -> x <= y
+
+(** A claim's fact is so in w just where it holds. *)
+let spec claims_so (claims : [claim]) (v : [int]) (w : [bool]) : bool @opaque
+= forall (c in 0 .. len claims). claims.[c].fact < len w && claims.[c].a < len v && claims.[c].b < len v
+    && w.[claims.[c].fact] = holds claims.[c].how v.[claims.[c].a] v.[claims.[c].b]
+
+(** The claim c says h of x and y. *)
+let spec says_of (claims : [claim]) (c : u32) (x : u32) (y : u32) (h : how) : bool
+= c < len claims && (match h with
+    | Same -> (match claims.[c].how with | Same -> true | _ -> false) && ((claims.[c].a = x && claims.[c].b = y) || (claims.[c].a = y && claims.[c].b = x))
+    | Apart -> (match claims.[c].how with | Apart -> true | _ -> false) && ((claims.[c].a = x && claims.[c].b = y) || (claims.[c].a = y && claims.[c].b = x))
+    | Less -> (match claims.[c].how with | Less -> true | _ -> false) && claims.[c].a = x && claims.[c].b = y
+    | Most -> (match claims.[c].how with | Less -> true | Most -> true | _ -> false) && claims.[c].a = x && claims.[c].b = y)
+
+(* A world has what a claim says where its fact is so. *)
+let spec claim_so (claims : [claim]) (v : [int]) (w : [bool]) (c : u32) : bool
+  with claims_so
+= true
+
+(* What a rule needs is so in w. *)
+let spec known (claims : [claim]) (via : [note]) (needs : [u32]) (lo : u32) (hi : u32) (w : [bool]) : bool @opaque
+= forall (i in lo .. hi). via.[i].it < len claims && needs.[i] = claims.[via.[i].it].fact && needs.[i] < len w && w.[needs.[i]]
+
+let is_said (claims : [claim]) (c : u32) (x : u32) (y : u32) (h : how) : bool
+= let k = claims.[c] in
+  let to = k.a = x && k.b = y in
+  let back = k.a = y && k.b = x in
+  match h with
+  | Same -> (match k.how with | Same -> to || back | _ -> false)
+  | Apart -> (match k.how with | Apart -> to || back | _ -> false)
+  | Less -> (match k.how with | Less -> to | _ -> false)
+  | Most -> (match k.how with | Less -> to | Most -> to | _ -> false)
+
+(* A claim known in s that says h of x and y. *)
+let find (claims : [claim]) (s : [bool]) (x : u32) (y : u32) (h : how) : u32
+= let c : mutable u32 = 0 in
+  while c < len claims && (is_said claims c x y h && s.[claims.[c].fact]) = false
+    invariant c <= len claims
+    decreases len claims - c
+  do c <- c + 1 done;
+  c
+
+(* The notes from lo to hi are of claims known in s, with their facts. *)
+let spec noted (claims : [claim]) (s : [bool]) (via : [note]) (needs : [u32]) (lo : u32) (hi : u32) : bool @opaque
+= forall (i in lo .. hi). via.[i].it < len claims && needs.[i] = claims.[via.[i].it].fact && needs.[i] < len s && s.[needs.[i]]
+
+let lemma noted_none (claims : [claim]) (s : [bool]) (via : [note]) (needs : [u32]) (lo : u32) : unit
+  with noted
+= ()
+
+let lemma noted_join (claims : [claim]) (s : [bool]) (via : [note]) (needs : [u32]) (was : [note]) (had : [u32]) (lo : u32) (mid : u32) (hi : u32) : unit
+  with noted
+= ()
+
+(* So the facts they need are known in s. *)
+let lemma noted_is (claims : [claim]) (s : [bool]) (via : [note]) (needs : [u32]) (lo : u32) (hi : u32) : unit
+  with noted, linked, backed
+= ()
+
+(** The notes from lo to hi name claims, and need the facts of those. *)
+let spec linked (claims : [claim]) (via : [note]) (needs : [u32]) (lo : u32) (hi : u32) : bool @opaque
+= forall (i in lo .. hi). via.[i].it < len claims && needs.[i] = claims.[via.[i].it].fact
+
+let spec known_of (claims : [claim]) (via : [note]) (needs : [u32]) (lo : u32) (hi : u32) (w : [bool]) : bool
+  with linked, backed, known
+= true
+
+let spec linked_kept (claims : [claim]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (lo : u32) (hi : u32) : bool
+  with linked
+= true
