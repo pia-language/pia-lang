@@ -750,6 +750,8 @@ private:
 
   Value slotBeforeFill(StoreOp slice, Value at);
 
+  Value slotFull(LoadOp slice);
+
   void boundsGoal(Operation *op, std::string claim, Value term,
                   bool byIntervals,
                   const std::vector<std::pair<std::string, Value>> &witnesses);
@@ -1443,7 +1445,8 @@ private:
                         const llvm::DenseSet<Value> &loaded);
 
   static bool readsOnlyLoads(contract::RequiresOp r, mlir::func::CallOp call,
-                             mlir::Block &entry);
+                             mlir::Block &entry,
+                             llvm::SmallVectorImpl<LoadOp> *owned = nullptr);
 
   Value boundUnknown(Operation *op, Value v, Demand &d);
 
@@ -1520,6 +1523,10 @@ private:
   // The slot's state just before a whole element's first store filled
   // it, for the same element's slice stores (#1141).
   llvm::DenseMap<Operation *, Value> heldBeforeFill_;
+
+  // The state, where it was read, of the slot that a load of an element that
+  // owns slices reads, by the element's first load (#2060).
+  llvm::DenseMap<Operation *, Value> heldWhenRead_;
   llvm::DenseMap<Value, std::pair<Value, Value>> parent_;
   llvm::DenseMap<Value, llvm::SmallVector<Value>> children_;
   llvm::DenseMap<Value, Value> views_; // a slice's offset in its root buffer

@@ -1,0 +1,46 @@
+(* A module state of a `@linear` type is in its slot whenever the body of a
+   loop that uses it starts (#2061), as it is when a function is called. A
+   loop that leaves it alone may run while it is out.
+// RUN: not piac --verify --no-lint %s | FileCheck %s
+*)
+let tok = type { n : u32 } @linear
+let cell : mutable tok = { n = 3 }
+
+let eat (t : moved tok) : unit = let { n = _ } = t in ()
+
+let touch (x : u32) : u32
+= let c = cell in
+  cell <- c;
+  x
+
+let in_for (n : u32) : unit
+= for i in 0u32 .. n do
+    let _ = touch i in () done
+
+let in_while (n : u32) : u32
+= let i : mutable u32 = 0 in
+  while i < n
+    decreases n - i
+  do
+    let c = cell in
+    cell <- c;
+    for j in 0u32 .. 2 do let _ = touch j in () done;
+    i <- i + 1
+  done;
+  touch i
+
+let around (n : u32) : u32
+= let c = cell in
+  let s : mutable u32 = 0 in
+  for i in 0u32 .. n do s <- i done;
+  cell <- c;
+  s
+
+let lost (n : u32) : unit
+(* CHECK: state_held_in_loop.pia:[[@LINE+2]]:3: failed: the loop invariant holds after each iteration
+*)
+= for i in 0u32 .. n do eat cell done
+
+(* CHECK: proved, 1 failed, 0 skipped
+
+*)

@@ -199,7 +199,7 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
   // before the guard, where the precondition was assumed everywhere
   // (#1367). The precondition must be known to stand in for the guard.
   bool byPre = guard && !spec_.contains(call.getOperation());
-  Value preHolds;
+  Value preHolds, unproved;
   Demand pre;
   pre.call = true;
   if (hasBody) {
@@ -248,9 +248,27 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
       // buffer: a buffer holds only values of its element type, each
       // proved to meet the invariant where it was built, as a load
       // assumes an element's range. Assumed, so a contract may apply a
-      // spec function to `xs.[k]` (#1504).
-      if (r->hasAttr("pia.invariant") && readsOnlyLoads(r, call, entry))
-        assertTerm(guard ? implies(guard, p) : p);
+      // spec function to `xs.[k]` (#1504). An element moved out of its slot
+      // left its slices empty there, and may not meet it (#2060). A spec
+      // function may be applied to such a slot all the same: what is known
+      // of its result is known where its precondition holds.
+      llvm::SmallVector<LoadOp> owned;
+      if (r->hasAttr("pia.invariant") &&
+          readsOnlyLoads(r, call, entry, &owned)) {
+        Value full, known = p;
+        for (LoadOp slice : owned)
+          if (Value some = slotFull(slice))
+            full = full ? orOf(full, some) : some;
+        if (full)
+          known = implies(full, p);
+        if (owned.empty() || full)
+          assertTerm(guard ? implies(guard, known) : known);
+        if (!owned.empty() && isSpecFunction(callee) &&
+            !callee->hasAttr("pia.lemma")) {
+          unproved = unproved ? andOf(unproved, p) : p;
+          p = full ? known : boolConst(true);
+        }
+      }
       if (guard)
         p = implies(guard, p);
       goal(ObligationKind::requires_, call,
@@ -264,6 +282,8 @@ bool Encoder::stepCall(mlir::func::CallOp call) {
   // Facts hold under the guard, or for a call that is code, where its
   // precondition does (byPre), which a call without one always does.
   Value factGuard = !hasBody ? guard : byPre ? preHolds : guard;
+  if (unproved)
+    factGuard = factGuard ? andOf(factGuard, unproved) : unproved;
   // Neither says that the arguments are in their types, which the
   // callee's proof took from them. In code the path does, by the goals
   // of the arithmetic on it; a contract's has none (#1843).

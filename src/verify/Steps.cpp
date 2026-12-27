@@ -649,6 +649,12 @@ bool Encoder::step(Operation *op) {
     if (auto ld = mlir::dyn_cast<LoadOp>(op))
       if (auto it = mlir::dyn_cast<IntType>(ld.getType()))
         assertTerm(inRange(results[0], it));
+    if (auto ld = mlir::dyn_cast<LoadOp>(op);
+        ld && ld->hasAttr("pia.owns") && !boundsShared(op) &&
+        !mlir::isa<SliceType>(ld.getType()))
+      if (Value at = elementIndex(ld.getBuffer(), operands[1], views_))
+        heldWhenRead_[op] = create<mlir::smt::ArraySelectOp>(
+            heldOf(rootOf(ld.getBuffer())), at);
     // A payload's integers are in their ranges, and its buffers' lengths
     // are lengths, as they were when the value was built.
     // The field buffers of one buffer of records share its length.

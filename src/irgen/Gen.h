@@ -717,6 +717,9 @@ private:
 
   std::vector<size_t> heldStates(const sema::FuncSig &sig);
 
+  void holdInLoops(mlir::func::FuncOp fn, const Node &item,
+                   const sema::FuncSig &sig);
+
   Value stateHeld(const Node &at, Value buf);
 
   bool assumeStateHeld(const Node &at, Value buf, Type bufType, bool held);
