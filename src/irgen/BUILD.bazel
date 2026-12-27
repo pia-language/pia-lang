@@ -62,6 +62,7 @@ cc_library(
         "Target.cpp",
         "TaskCells.cpp",
         "Theories.cpp",
+        "Views.cpp",
     ],
     hdrs = [
         "Access.h",

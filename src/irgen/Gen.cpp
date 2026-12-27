@@ -730,7 +730,34 @@ Gen::carried(std::initializer_list<const Node *> nodes) {
   return out;
 }
 
+// The variables that call `n` passes at `positions`: `f g.small` rebinds `g`.
+static void argumentsAt(const Node &n, const std::vector<size_t> &positions,
+                        std::set<std::string> &out) {
+  for (size_t i : positions) {
+    if (i + 1 >= n.kids.size())
+      continue;
+    const Node *a = n.kids[i + 1].get();
+    while (a->kind == NodeKind::Field && !a->kids.empty())
+      a = a->kids[0].get();
+    if (a->kind == NodeKind::Name)
+      out.insert(a->text);
+  }
+}
+
 void Gen::resolve(const Pending &pending, std::set<std::string> &out) {
+  for (const auto &[name, calls] : pending.calls)
+    if (BindingPtr f = lookup(name))
+      for (const Node *n : calls) {
+        const sema::FuncSig *apply = applyFor(f->type, n->kids.size() - 1);
+        if (!apply)
+          continue;
+        std::vector<size_t> through;
+        // Its first parameter is the closure.
+        for (size_t i : threaded(*apply))
+          if (i)
+            through.push_back(i - 1);
+        argumentsAt(*n, through, out);
+      }
   for (const std::string &name : pending.refMaps)
     if (BindingPtr b = lookup(name); b && b->refMap)
       out.insert(b->refMap->text);
@@ -740,6 +767,27 @@ void Gen::resolve(const Pending &pending, std::set<std::string> &out) {
       for (auto &[field, target] : b->refs)
         out.insert(target->name);
     }
+}
+
+// The parameters of `lam` that it says it writes. `carried` drops buffers.
+static std::vector<size_t> threadedByLambda(const Node &lam) {
+  std::vector<size_t> out;
+  size_t at = 0;
+  for (const syntax::NodePtr &p : lam.kids) {
+    if (p->kind != NodeKind::LParam)
+      continue;
+    const Node *annot = p->kids.size() > 1 ? p->kids[1].get() : nullptr;
+    if (annot && annot->kind == NodeKind::Annot && !annot->kids.empty()) {
+      // A type parameter is deduced, so a call passes nothing for it.
+      if (annot->kids.size() > 1 && annot->kids[1]->kind == NodeKind::TypeKind)
+        continue;
+      const std::string &mods = annot->kids[0]->text;
+      if (sema::hasModifier(mods, "inout") || sema::hasModifier(mods, "out"))
+        out.push_back(at);
+    }
+    ++at;
+  }
+  return out;
 }
 
 // The locals that `root` assigns (`collectAssigned`); the containers
@@ -756,6 +804,9 @@ void Gen::collectWrites(const Node &root, std::set<std::string> &out,
   std::map<std::string, std::string> inner;
   // Each callee's threaded positions, found once per walk.
   std::map<std::string, std::vector<size_t>> byCallee;
+  // A lambda bound inside `root` is no function yet: its own parameters say
+  // what a call of it threads (#2125).
+  std::map<std::string, std::vector<size_t>> lambdas;
   // Its own stack: an operand can be a chain of thousands of operators.
   std::vector<const Node *> todo{&root};
   while (!todo.empty()) {
@@ -765,6 +816,9 @@ void Gen::collectWrites(const Node &root, std::set<std::string> &out,
       todo.push_back(k.get());
     if (n.kind == NodeKind::Apply && !n.kids.empty()) {
       collectCall(n, byCallee, out, pending);
+      if (n.kids[0]->kind == NodeKind::Name)
+        if (auto it = lambdas.find(n.kids[0]->text); it != lambdas.end())
+          argumentsAt(n, it->second, out);
       continue;
     }
     if (n.kind == NodeKind::LetIn && n.kids.size() > 3) {
@@ -773,6 +827,8 @@ void Gen::collectWrites(const Node &root, std::set<std::string> &out,
           r != refLets_.end() && r->second.mode == "inout")
         out.insert(r->second.source->name);
       const Node &v = *n.kids[3];
+      if (v.kind == NodeKind::Lambda)
+        lambdas[n.text] = threadedByLambda(v);
       if (v.kind == NodeKind::Index && !v.kids.empty() &&
           v.kids[0]->kind == NodeKind::Name)
         inner[n.text] = v.kids[0]->text;
@@ -862,16 +918,9 @@ void Gen::collectCall(const Node &n,
     auto it = byCallee.find(callee);
     if (it == byCallee.end())
       it = byCallee.emplace(callee, threadedArgs(callee)).first;
-    for (size_t i : it->second) {
-      if (i + 1 >= n.kids.size())
-        continue;
-      // `f g.small` rebinds `g`.
-      const Node *a = n.kids[i + 1].get();
-      while (a->kind == NodeKind::Field && !a->kids.empty())
-        a = a->kids[0].get();
-      if (a->kind == NodeKind::Name)
-        out.insert(a->text);
-    }
+    argumentsAt(n, it->second, out);
+    // A closure in scope: its type says which `apply` it is.
+    pending.calls[fn->text].push_back(&n);
   }
   // A closure that writes a capture is threaded through each use, and so
   // is what it writes (ADR 0044, section 6).
