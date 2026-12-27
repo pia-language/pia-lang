@@ -68,7 +68,7 @@ let main () : u8
   short rows parts 6 v;
   short rows parts 7 v;
   traced_none s place log rules.[0 .. 1] needs.[0 .. 1];
-  let r = decide x s place log pos by notes acc rules goal at via needs 1 1 v w in
+  let r = decide x true s place log pos by notes acc rules goal at via needs 1 1 v w in
   if r.full then 1
   else if s.[2] = false || s.[3] = false || s.[4] = false then 2
   else if s.[6] = false then 3
