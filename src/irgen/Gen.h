@@ -570,6 +570,8 @@ private:
     std::set<std::string> refMaps;
     // Arguments that may be closures: what a closure writes.
     std::set<std::string> closures;
+    // Calls by the name they call: a local's `apply` says what they write.
+    std::map<std::string, std::vector<const Node *>> calls;
   };
 
   void resolve(const Pending &pending, std::set<std::string> &out);
@@ -1710,6 +1712,10 @@ private:
 
   bool checkMemory(const Node &body, mlir::func::FuncOp fn,
                    const sema::FuncSig &sig, Value result, bool apart);
+
+  struct Views;
+
+  void forgetOtherNames(mlir::func::FuncOp fn);
 
   bool mayHold(Type to, Type from);
 

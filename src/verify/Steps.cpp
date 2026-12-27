@@ -234,8 +234,15 @@ bool Encoder::step(Operation *op) {
     // Every name of such a loan has an op of its own, and what the call
     // handed back holds what its contract says, so no alias changes.
     if (arrays_.count(root)) {
-      writeArray(root, declare(arrays_[root].getType(), "", false));
+      Value was = arrays_[root], inner = innerLengths_.lookup(root);
+      Value now = declare(was.getType(), "", false);
+      // Nothing was written of it where the part that was is apart from the
+      // one it lies in.
+      Value apart = h->hasAttr("pia.unless_apart") ? term(h.getIv()) : Value();
+      writeArray(root, apart ? ite(apart, was, now) : now);
       forgetInner(root);
+      if (apart && inner)
+        innerLengths_[root] = ite(apart, inner, innerLengths_[root]);
     }
     return true;
   }

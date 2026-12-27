@@ -884,6 +884,9 @@ Gen::closureOf(const Node &lam, const Arrow *arrow,
   for (const Capture &k : caps) {
     Node *f = lit->add(syntax::makeNode(NodeKind::FieldInit, lam.loc, k.name));
     f->add(syntax::makeNode(NodeKind::Name, lam.loc, k.name));
+    // The lambda writes the variable's own array, not a copy (genRecordLit).
+    if (k.mode == "inout")
+      f->flags = "inout";
     // A loan, shared or exclusive, ends at the closure's last use; a
     // copy borrows nothing of the variable.
     if (!k.mode.empty() && k.mode != "moved")

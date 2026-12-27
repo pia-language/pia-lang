@@ -2050,9 +2050,9 @@ bool Gen::wroteThrough(const Node &at, const BindingPtr &b,
 }
 
 // A call ran a lambda that writes what it captures, and left `closure`:
-// each referenced variable sees its field's value. A slice is written in
-// place, so the variable stays the view it was, and what lent it and
-// what it lent see the write too (#1735); anything else is a new value.
+// each referenced variable sees its field's value. A slice or an array is
+// written in place, so the variable stays the buffer it was, and what lent it
+// and what it lent see the write too (#1735); anything else is a new value.
 bool Gen::capturesWritten(
     const Node &n, const std::vector<std::pair<std::string, BindingPtr>> &refs,
     Value closure) {
@@ -2067,15 +2067,21 @@ bool Gen::capturesWritten(
     Type t = rt.getFieldTypes()[*i];
     Value now = create<FieldOp>(l, t, closure, field).getResult();
     Value was = target->value;
-    if (auto st = mlir::dyn_cast<SliceType>(t)) {
+    if (mlir::isa<SliceType, ArrayType>(t)) {
+      Type element = elementType(t);
       create<contract::HavocOthersOp>(l, was, now, Value(), Value(), Value(),
                                       Value())
           ->setAttr("pia.written", b_.getUnitAttr());
       Value self = fieldSource(bufferOf(was));
-      if (!wroteThrough(n, target, llvm::ArrayRef<Value>(self),
-                        st.getElementType(), was, /*named=*/true))
+      if (!wroteThrough(n, target, llvm::ArrayRef<Value>(self), element, was,
+                        /*named=*/true))
         return false;
-      forgetBorrowers(l, target, st.getElementType(), {}, nullptr, false, was);
+      // The verifier sees it in a slice of an array taken here, as it does an
+      // assignment of the whole array.
+      forgetBorrowers(l, target, element,
+                      mlir::isa<ArrayType>(t) ? llvm::ArrayRef<Value>(was)
+                                              : llvm::ArrayRef<Value>(),
+                      nullptr, false, was);
     } else {
       target->value = now;
       if (holdsSlice(t)) {

@@ -1077,8 +1077,11 @@ R Gen::genRecordLit(const Node &n, Type expected) {
     // An array field is the record's own: one read from a mutable local
     // is copied, so a later write to the local does not reach it. A
     // mutable record's are copied from anywhere, so a write to the record
-    // does not reach what it was built from (#1770).
-    if (own && !contract_ && !ghost_) {
+    // does not reach what it was built from (#1770). What a lambda writes
+    // of a captured array is the variable's own.
+    if (init->flags == "inout") {
+      // Lent in place.
+    } else if (own && !contract_ && !ghost_) {
       if (!nested && !makesArrays(fv))
         c->value = ownArrays(loc(fv), c->value);
     } else if (auto at = mlir::dyn_cast<ArrayType>(ft);

@@ -1156,6 +1156,7 @@ void Gen::genFunction(const std::string &name) {
       (apart && !checkLeftRecords(bodyNode, sig)))
     return;
   if (!isSpec && !ghost_) {
+    forgetOtherNames(mlir::cast<mlir::func::FuncOp>(entry->getParentOp()));
     // A slice of a local array's storage stored in what the caller
     // passed would point into this frame once it returns (#960).
     for (const sema::Param &p : sig.params) {
