@@ -799,7 +799,7 @@ interface SparseHashes = sig
     costs calls <= 0
     costs iterations <= 0
   (** A lease's number and its allocator's, kept while its slice is in use, to give it back. *)
-  let tag = type { i : u32; owner : int }
+  let tag = type { i : Pia.Mem.Pool.number; owner : int }
   (** A table's slab, its buffers lent by leases, with the leases' tags: linear, so it holds them alone. *)
   let sbox = let (r : region) => type { sp : Pia.Mem.Slab.slab u8 r; mt : tag; st : tag; ct : tag; pt : tag; qt : tag; tt : tag; nt : tag } @linear
   (** A table's leases: keys, values, group bitmaps, group block numbers, a slice to give the slab's blocks back with, and the slab. *)
@@ -828,13 +828,13 @@ interface SparseHashes = sig
     ensures (match result with
              | Ok p -> len p.bits.slot = s && len p.sbits.slot = n && p.bits.owner = owner g && p.sbits.owner = owner g
                        && Pia.Mem.Blocks.Blocks.live (blocks g) p.bits.i && Pia.Mem.Blocks.Blocks.live (blocks g) p.sbits.i && p.bits.i <> p.sbits.i
-                       && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (old (blocks g)) c ==> Pia.Mem.Blocks.Blocks.live (blocks g) c && c <> p.bits.i && c <> p.sbits.i)
-                       && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g) c = (Pia.Mem.Blocks.Blocks.live (old (blocks g)) c || c = p.bits.i || c = p.sbits.i))
-             | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g) c = Pia.Mem.Blocks.Blocks.live (old (blocks g)) c)
+                       && (forall (c : u64). Pia.Mem.Blocks.Blocks.live (old (blocks g)) c ==> Pia.Mem.Blocks.Blocks.live (blocks g) c && c <> p.bits.i && c <> p.sbits.i)
+                       && (forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks g) c = (Pia.Mem.Blocks.Blocks.live (old (blocks g)) c || c = p.bits.i || c = p.sbits.i))
+             | Err _ -> forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks g) c = Pia.Mem.Blocks.Blocks.live (old (blocks g)) c)
   (** The u32 leases of a table: its groups' block numbers and its slab's places, lists, tops and counts. *)
   let upart = let (r : region) => type { ids : Pia.Mem.Pool.lease u32 r; pos : Pia.Mem.Pool.lease u32 r; lst : Pia.Mem.Pool.lease u32 r; tops : Pia.Mem.Pool.lease u32 r; cnt : Pia.Mem.Pool.lease u32 r }
   (** Block c is none of p's. *)
-  let spec uapart : (r : region) -> (p : upart r) -> (c : u32) -> bool
+  let spec uapart : (r : region) -> (p : upart r) -> (c : u64) -> bool
   (** p's leases are g's, live, and distinct. *)
   let spec uheld : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u32 r) -> (g : a) -> (p : upart r) -> bool
   (** Takes p's leases from g, for s groups and n spans, or none. *)
@@ -843,9 +843,9 @@ interface SparseHashes = sig
     ensures ready g && owner g = old (owner g)
     ensures (match result with
              | Ok p -> uheld g p && len p.ids.slot = s && len p.pos.slot = n && len p.lst.slot = 8 * n && len p.tops.slot = 7 && len p.cnt.slot = 7
-                       && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (old (blocks g)) c ==> Pia.Mem.Blocks.Blocks.live (blocks g) c && uapart p c)
-                       && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g) c = (Pia.Mem.Blocks.Blocks.live (old (blocks g)) c || uapart p c = false))
-             | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g) c = Pia.Mem.Blocks.Blocks.live (old (blocks g)) c)
+                       && (forall (c : u64). Pia.Mem.Blocks.Blocks.live (old (blocks g)) c ==> Pia.Mem.Blocks.Blocks.live (blocks g) c && uapart p c)
+                       && (forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks g) c = (Pia.Mem.Blocks.Blocks.live (old (blocks g)) c || uapart p c = false))
+             | Err _ -> forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks g) c = Pia.Mem.Blocks.Blocks.live (old (blocks g)) c)
   (** The u8 leases of a table: its slab's slots and span classes. *)
   let cpart = let (r : region) => type { mem : Pia.Mem.Pool.lease u8 r; cls : Pia.Mem.Pool.lease u8 r }
   (** Takes p's leases from g, for n spans, or none. *)
@@ -855,9 +855,9 @@ interface SparseHashes = sig
     ensures (match result with
              | Ok p -> len p.mem.slot = 64 * n && len p.cls.slot = n && p.mem.owner = owner g && p.cls.owner = owner g
                        && Pia.Mem.Blocks.Blocks.live (blocks g) p.mem.i && Pia.Mem.Blocks.Blocks.live (blocks g) p.cls.i && p.mem.i <> p.cls.i
-                       && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (old (blocks g)) c ==> Pia.Mem.Blocks.Blocks.live (blocks g) c && c <> p.mem.i && c <> p.cls.i)
-                       && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g) c = (Pia.Mem.Blocks.Blocks.live (old (blocks g)) c || c = p.mem.i || c = p.cls.i))
-             | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks g) c = Pia.Mem.Blocks.Blocks.live (old (blocks g)) c)
+                       && (forall (c : u64). Pia.Mem.Blocks.Blocks.live (old (blocks g)) c ==> Pia.Mem.Blocks.Blocks.live (blocks g) c && c <> p.mem.i && c <> p.cls.i)
+                       && (forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks g) c = (Pia.Mem.Blocks.Blocks.live (old (blocks g)) c || c = p.mem.i || c = p.cls.i))
+             | Err _ -> forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks g) c = Pia.Mem.Blocks.Blocks.live (old (blocks g)) c)
   (** An empty table of nb buckets, its slab of n spans, each buffer a lease from one of the five allocators; or none, every allocator as it was. *)
   let fresh : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (a : inout mutable ka) -> (b : inout mutable va) -> (w : inout mutable wa) -> (u : inout mutable ua) -> (c : inout mutable ca) -> (nb : int{1..1099511627776}) -> (n : int{1..8388608}) -> result (table k v r) Pia.Mem.Alloc.oom
     requires ready a && ready b && ready w && ready u && ready c
@@ -867,15 +867,15 @@ interface SparseHashes = sig
     ensures (match result with | Ok t -> len t.kl.slot = 64 * n && len t.vl.slot = len t.kl.slot && len t.sb.sp.mem = len t.kl.slot && len t.il.slot = len t.bl.slot && len t.bl.slot = groups nb | Err _ -> true)
     ensures (match result with | Ok t -> Pia.Mem.Slab.ok t.sb.sp && t.sb.sp.n = n && sound t.kl.slot t.bl.slot t.il.slot nb && distinct t.kl.slot t.bl.slot t.il.slot && tally t.bl.slot (len t.bl.slot) = 0 | Err _ -> true)
     ensures (match result with | Ok t -> (forall (h in 0 .. len t.bl.slot). t.bl.slot.[h] = 0) && (forall (z : k). keyed t.kl.slot t.bl.slot t.il.slot z = false) | Err _ -> true)
-    ensures (match result with | Ok t -> (forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks a)) x ==> Pia.Mem.Blocks.Blocks.live (blocks a) x && x <> t.kl.i) && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks b)) x ==> Pia.Mem.Blocks.Blocks.live (blocks b) x && x <> t.vl.i) | Err _ -> true)
-    ensures (match result with | Ok t -> (forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x ==> Pia.Mem.Blocks.Blocks.live (blocks w) x && x <> t.bl.i && x <> t.sb.st.i) | Err _ -> true)
-    ensures (match result with | Ok t -> (forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x ==> Pia.Mem.Blocks.Blocks.live (blocks u) x && x <> t.il.i && x <> t.sb.pt.i && x <> t.sb.qt.i && x <> t.sb.tt.i && x <> t.sb.nt.i) | Err _ -> true)
-    ensures (match result with | Ok t -> (forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x ==> Pia.Mem.Blocks.Blocks.live (blocks c) x && x <> t.nl.i && x <> t.sb.mt.i && x <> t.sb.ct.i) | Err _ -> true)
-    ensures (match result with | Ok t0 -> true | Err _ -> forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks a) x = Pia.Mem.Blocks.Blocks.live (old (blocks a)) x)
-    ensures (match result with | Ok t0 -> true | Err _ -> forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks b) x = Pia.Mem.Blocks.Blocks.live (old (blocks b)) x)
-    ensures (match result with | Ok t0 -> true | Err _ -> forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks w) x = Pia.Mem.Blocks.Blocks.live (old (blocks w)) x)
-    ensures (match result with | Ok t0 -> true | Err _ -> forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks u) x = Pia.Mem.Blocks.Blocks.live (old (blocks u)) x)
-    ensures (match result with | Ok t0 -> true | Err _ -> forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks c) x = Pia.Mem.Blocks.Blocks.live (old (blocks c)) x)
+    ensures (match result with | Ok t -> (forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks a)) x ==> Pia.Mem.Blocks.Blocks.live (blocks a) x && x <> t.kl.i) && (forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks b)) x ==> Pia.Mem.Blocks.Blocks.live (blocks b) x && x <> t.vl.i) | Err _ -> true)
+    ensures (match result with | Ok t -> (forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x ==> Pia.Mem.Blocks.Blocks.live (blocks w) x && x <> t.bl.i && x <> t.sb.st.i) | Err _ -> true)
+    ensures (match result with | Ok t -> (forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x ==> Pia.Mem.Blocks.Blocks.live (blocks u) x && x <> t.il.i && x <> t.sb.pt.i && x <> t.sb.qt.i && x <> t.sb.tt.i && x <> t.sb.nt.i) | Err _ -> true)
+    ensures (match result with | Ok t -> (forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x ==> Pia.Mem.Blocks.Blocks.live (blocks c) x && x <> t.nl.i && x <> t.sb.mt.i && x <> t.sb.ct.i) | Err _ -> true)
+    ensures (match result with | Ok t0 -> true | Err _ -> forall (x : u64). Pia.Mem.Blocks.Blocks.live (blocks a) x = Pia.Mem.Blocks.Blocks.live (old (blocks a)) x)
+    ensures (match result with | Ok t0 -> true | Err _ -> forall (x : u64). Pia.Mem.Blocks.Blocks.live (blocks b) x = Pia.Mem.Blocks.Blocks.live (old (blocks b)) x)
+    ensures (match result with | Ok t0 -> true | Err _ -> forall (x : u64). Pia.Mem.Blocks.Blocks.live (blocks w) x = Pia.Mem.Blocks.Blocks.live (old (blocks w)) x)
+    ensures (match result with | Ok t0 -> true | Err _ -> forall (x : u64). Pia.Mem.Blocks.Blocks.live (blocks u) x = Pia.Mem.Blocks.Blocks.live (old (blocks u)) x)
+    ensures (match result with | Ok t0 -> true | Err _ -> forall (x : u64). Pia.Mem.Blocks.Blocks.live (blocks c) x = Pia.Mem.Blocks.Blocks.live (old (blocks c)) x)
     costs iterations <= Pia.Math.Cost.sadd 7 (groups nb)
     costs calls <= 445
   (** Gives every lease of table t back to its allocator. *)
@@ -883,11 +883,11 @@ interface SparseHashes = sig
     requires theld a b w u c t
     ensures ready a && ready b && ready w && ready u && ready c
     ensures owner a = old (owner a) && owner b = old (owner b) && owner w = old (owner w) && owner u = old (owner u) && owner c = old (owner c)
-    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks a)) x && x <> t.kl.i ==> Pia.Mem.Blocks.Blocks.live (blocks a) x
-    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks b)) x && x <> t.vl.i ==> Pia.Mem.Blocks.Blocks.live (blocks b) x
-    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x && x <> t.bl.i && x <> t.sb.st.i ==> Pia.Mem.Blocks.Blocks.live (blocks w) x
-    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x && x <> t.il.i && x <> t.sb.pt.i && x <> t.sb.qt.i && x <> t.sb.tt.i && x <> t.sb.nt.i ==> Pia.Mem.Blocks.Blocks.live (blocks u) x
-    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x && x <> t.nl.i && x <> t.sb.mt.i && x <> t.sb.ct.i ==> Pia.Mem.Blocks.Blocks.live (blocks c) x
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks a)) x && x <> t.kl.i ==> Pia.Mem.Blocks.Blocks.live (blocks a) x
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks b)) x && x <> t.vl.i ==> Pia.Mem.Blocks.Blocks.live (blocks b) x
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x && x <> t.bl.i && x <> t.sb.st.i ==> Pia.Mem.Blocks.Blocks.live (blocks w) x
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x && x <> t.il.i && x <> t.sb.pt.i && x <> t.sb.qt.i && x <> t.sb.tt.i && x <> t.sb.nt.i ==> Pia.Mem.Blocks.Blocks.live (blocks u) x
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x && x <> t.nl.i && x <> t.sb.mt.i && x <> t.sb.ct.i ==> Pia.Mem.Blocks.Blocks.live (blocks c) x
   (** The leases a table takes from its bitmap, block-id and slab allocators, apart from its keys and values: what a node map takes for a table whose keys and values another store lends (#1075). *)
   let parts = let (r : region) => type { wq : wpart r; uq : upart r; cq : cpart r; nl : Pia.Mem.Pool.lease u8 r }
   (** A table's parts are live in w, u and c, which are ready, and the parts of one allocator are distinct. *)
@@ -901,11 +901,11 @@ interface SparseHashes = sig
     ensures owner w = old (owner w) && owner u = old (owner u) && owner c = old (owner c)
     ensures (match result with
              | Ok p -> pheld w u c p
-                       && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x ==> Pia.Mem.Blocks.Blocks.live (blocks w) x && x <> p.wq.bits.i && x <> p.wq.sbits.i)
-                       && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x ==> Pia.Mem.Blocks.Blocks.live (blocks u) x && uapart p.uq x)
-                       && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x ==> Pia.Mem.Blocks.Blocks.live (blocks c) x && x <> p.cq.mem.i && x <> p.cq.cls.i && x <> p.nl.i)
+                       && (forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x ==> Pia.Mem.Blocks.Blocks.live (blocks w) x && x <> p.wq.bits.i && x <> p.wq.sbits.i)
+                       && (forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x ==> Pia.Mem.Blocks.Blocks.live (blocks u) x && uapart p.uq x)
+                       && (forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x ==> Pia.Mem.Blocks.Blocks.live (blocks c) x && x <> p.cq.mem.i && x <> p.cq.cls.i && x <> p.nl.i)
                        && len p.wq.bits.slot = groups nb && len p.wq.sbits.slot = n && len p.uq.ids.slot = groups nb && len p.uq.pos.slot = n && len p.uq.lst.slot = 8 * n && len p.uq.tops.slot = 7 && len p.uq.cnt.slot = 7 && len p.cq.mem.slot = 64 * n && len p.cq.cls.slot = n
-             | Err _ -> (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks w) x = Pia.Mem.Blocks.Blocks.live (old (blocks w)) x) && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks u) x = Pia.Mem.Blocks.Blocks.live (old (blocks u)) x) && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks c) x = Pia.Mem.Blocks.Blocks.live (old (blocks c)) x))
+             | Err _ -> (forall (x : u64). Pia.Mem.Blocks.Blocks.live (blocks w) x = Pia.Mem.Blocks.Blocks.live (old (blocks w)) x) && (forall (x : u64). Pia.Mem.Blocks.Blocks.live (blocks u) x = Pia.Mem.Blocks.Blocks.live (old (blocks u)) x) && (forall (x : u64). Pia.Mem.Blocks.Blocks.live (blocks c) x = Pia.Mem.Blocks.Blocks.live (old (blocks c)) x))
     costs calls <= 379
     costs iterations <= 0
   (** Gives a table's parts back, when its keys or values could not be had. *)
@@ -913,9 +913,9 @@ interface SparseHashes = sig
     requires pheld w u c p
     ensures ready w && ready u && ready c
     ensures owner w = old (owner w) && owner u = old (owner u) && owner c = old (owner c)
-    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x && x <> p.wq.bits.i && x <> p.wq.sbits.i ==> Pia.Mem.Blocks.Blocks.live (blocks w) x
-    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x && uapart p.uq x ==> Pia.Mem.Blocks.Blocks.live (blocks u) x
-    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x && x <> p.cq.mem.i && x <> p.cq.cls.i && x <> p.nl.i ==> Pia.Mem.Blocks.Blocks.live (blocks c) x
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x && x <> p.wq.bits.i && x <> p.wq.sbits.i ==> Pia.Mem.Blocks.Blocks.live (blocks w) x
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x && uapart p.uq x ==> Pia.Mem.Blocks.Blocks.live (blocks u) x
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x && x <> p.cq.mem.i && x <> p.cq.cls.i && x <> p.nl.i ==> Pia.Mem.Blocks.Blocks.live (blocks c) x
     costs calls <= 90
     costs iterations <= 0
   (** An empty table of nb buckets and a slab of n spans over keys kl, values vl and parts p, which it holds. *)
@@ -933,9 +933,9 @@ interface SparseHashes = sig
   (** Gives every lease of table t back to its allocators but its keys and values, which it returns, for a node map to give back to the store that lent them. *)
   let drop_rest : (k : type) -> (v : type) -> (r : region) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (w : inout mutable wa) -> (u : inout mutable ua) -> (c : inout mutable ca) -> (t : moved table k v r) -> (Pia.Mem.Pool.lease k r, Pia.Mem.Pool.lease v r)
     requires rheld w u c t
-    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x && x <> t.bl.i && x <> t.sb.st.i ==> Pia.Mem.Blocks.Blocks.live (blocks w) x
-    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x && x <> t.il.i && x <> t.sb.pt.i && x <> t.sb.qt.i && x <> t.sb.tt.i && x <> t.sb.nt.i ==> Pia.Mem.Blocks.Blocks.live (blocks u) x
-    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x && x <> t.nl.i && x <> t.sb.mt.i && x <> t.sb.ct.i ==> Pia.Mem.Blocks.Blocks.live (blocks c) x
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks w)) x && x <> t.bl.i && x <> t.sb.st.i ==> Pia.Mem.Blocks.Blocks.live (blocks w) x
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks u)) x && x <> t.il.i && x <> t.sb.pt.i && x <> t.sb.qt.i && x <> t.sb.tt.i && x <> t.sb.nt.i ==> Pia.Mem.Blocks.Blocks.live (blocks u) x
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live (old (blocks c)) x && x <> t.nl.i && x <> t.sb.mt.i && x <> t.sb.ct.i ==> Pia.Mem.Blocks.Blocks.live (blocks c) x
     ensures ready w && ready u && ready c
     ensures owner w = old (owner w) && owner u = old (owner u) && owner c = old (owner c)
     ensures result.0.i = t.kl.i && result.0.owner = t.kl.owner && result.1.i = t.vl.i && result.1.owner = t.vl.owner
@@ -1056,13 +1056,13 @@ interface SparseHashes = sig
   (** What taking nid does to the blocks the old table did not own. *)
   let lemma heap_took : (obs : [u64]) -> (oids : [u32]) -> (hp : Pia.Mem.Blocks.Blocks.heap) -> (nid : u32) -> unit
     requires Pia.Mem.Blocks.Blocks.live hp nid = false
-    ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live hp c && free_of obs oids c ==> Pia.Mem.Blocks.Blocks.live (Pia.Mem.Blocks.Blocks.take hp nid) c && c <> nid
-    ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (Pia.Mem.Blocks.Blocks.take hp nid) c ==> Pia.Mem.Blocks.Blocks.live hp c || c = nid
+    ensures forall (c : u64). Pia.Mem.Blocks.Blocks.live hp c && free_of obs oids c ==> Pia.Mem.Blocks.Blocks.live (Pia.Mem.Blocks.Blocks.take hp nid) c && c <> nid
+    ensures forall (c : u64). Pia.Mem.Blocks.Blocks.live (Pia.Mem.Blocks.Blocks.take hp nid) c ==> Pia.Mem.Blocks.Blocks.live hp c || c = nid
   (** And then giving back d, the block of the old table's group g. *)
   let lemma heap_moved : (obs : [u64]) -> (oids : [u32]) -> (hp : Pia.Mem.Blocks.Blocks.heap) -> (nid : u32) -> (d : u32) -> (g : usize) -> unit
     requires Pia.Mem.Blocks.Blocks.live hp nid = false && g < len obs && len oids = len obs && obs.[g] <> 0 && oids.[g] = d
-    ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live hp c && free_of obs oids c ==> Pia.Mem.Blocks.Blocks.live (Pia.Mem.Blocks.Blocks.give (Pia.Mem.Blocks.Blocks.take hp nid) d) c && c <> nid
-    ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (Pia.Mem.Blocks.Blocks.give (Pia.Mem.Blocks.Blocks.take hp nid) d) c ==> Pia.Mem.Blocks.Blocks.live hp c || c = nid
+    ensures forall (c : u64). Pia.Mem.Blocks.Blocks.live hp c && free_of obs oids c ==> Pia.Mem.Blocks.Blocks.live (Pia.Mem.Blocks.Blocks.give (Pia.Mem.Blocks.Blocks.take hp nid) d) c && c <> nid
+    ensures forall (c : u64). Pia.Mem.Blocks.Blocks.live (Pia.Mem.Blocks.Blocks.give (Pia.Mem.Blocks.Blocks.take hp nid) d) c ==> Pia.Mem.Blocks.Blocks.live hp c || c = nid
   (** x's key is paired with y as in the second table, or is x with y: what putting x with y does. *)
   let spec put_pairs : (k : type where Pia.Core.Hash.Hash k) -> (t : type) -> (ks : [k]) -> (vs : [t]) -> (bs : [u64]) -> (ids : [u32]) -> (ks2 : [k]) -> (vs2 : [t]) -> (bs2 : [u64]) -> (ids2 : [u32]) -> (x : k) -> (y : t) -> bool
   (** The second table's pairs but x's: what taking x out does. *)
@@ -1165,8 +1165,8 @@ interface SparseHashes = sig
     ensures sound ks bs ids m && distinct ks bs ids
     ensures len ks = len sp.mem && Pia.Mem.Slab.ok sp && owned bs ids sp.heap && sp.id = old sp.id && sp.n = old sp.n
     ensures forall (h in 0 .. len bs). h = p >> 6 || (bs.[h] = old (bs.[h]) && ids.[h] = old (ids.[h]))
-    ensures bs.[p >> 6] = 0 || (forall (c : u32). Pia.Mem.Blocks.Blocks.live (old sp.heap) c && free_of (old bs) (old ids) c ==> Pia.Mem.Blocks.Blocks.live sp.heap c && c <> ids.[p >> 6])
-    ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live sp.heap c ==> Pia.Mem.Blocks.Blocks.live (old sp.heap) c || c = ids.[p >> 6]
+    ensures bs.[p >> 6] = 0 || (forall (c : u64). Pia.Mem.Blocks.Blocks.live (old sp.heap) c && free_of (old bs) (old ids) c ==> Pia.Mem.Blocks.Blocks.live sp.heap c && c <> ids.[p >> 6])
+    ensures forall (c : u64). Pia.Mem.Blocks.Blocks.live sp.heap c ==> Pia.Mem.Blocks.Blocks.live (old sp.heap) c || c = ids.[p >> 6]
     ensures bs.[p >> 6] = 0 || Pia.Mem.Blocks.Blocks.live sp.heap ids.[p >> 6]
     ensures forall (q in 0 .. len ks). inblk ids.[p >> 6] q || (ks.[q] = old (ks.[q]) && vs.[q] = old (vs.[q]))
     ensures (match result with
@@ -1502,7 +1502,7 @@ interface SparseHashes = sig
     costs calls <= Pia.Math.Cost.sadd 1 (Pia.Math.Cost.sadd (64 * len ot.bl.slot) (heft ot.kl.slot ot.bl.slot ot.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 37) 0 (64 * len ot.bl.slot)))
     ensures (match result with | Ok -> heft tn.kl.slot tn.bl.slot tn.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 62) 0 (64 * len tn.bl.slot) = heft ot.kl.slot ot.bl.slot ot.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 62) 0 (64 * len ot.bl.slot) && heft tn.kl.slot tn.bl.slot tn.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 37) 0 (64 * len tn.bl.slot) = heft ot.kl.slot ot.bl.slot ot.il.slot 0 (filled ot.bl.slot (64 * len ot.bl.slot) + 37) 0 (64 * len ot.bl.slot) | Err _ -> true)
   (** Every block live in h0 but x0 stays live in h and is not x: what a map's operation keeps of the blocks its key and value allocators lend to others. *)
-  let spec aside : (h0 : Pia.Mem.Blocks.Blocks.heap) -> (h : Pia.Mem.Blocks.Blocks.heap) -> (x0 : u32) -> (x : u32) -> bool
+  let spec aside : (h0 : Pia.Mem.Blocks.Blocks.heap) -> (h : Pia.Mem.Blocks.Blocks.heap) -> (x0 : Pia.Mem.Pool.number) -> (x : Pia.Mem.Pool.number) -> bool
   (** Moves every entry to a fresh table of nb buckets, which holds them at most three quarters full, and a slab of n spans, giving every lease of the old one back; the map as it was when an allocation fails. *)
   let rebuild : (k : type where Pia.Core.Hash.Hash k) -> (v : type) -> (r : region) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (wa : type where Pia.Mem.Pool.Freeing wa u64 r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (ca : type where Pia.Mem.Pool.Freeing ca u8 r) -> (m : inout mutable flat_sparse_hash_map k v ka va wa ua ca r) -> (nb : int{1..1099511627776}) -> (n : int{1..8388608}) -> (spec ks0 : [k]) -> (spec vs0 : [v]) -> (spec bs0 : [u64]) -> (spec ids0 : [u32]) -> result unit Pia.Mem.Alloc.oom
     requires valid m && lent m && owns m && m.len * 4 <= nb * 3
@@ -3228,7 +3228,7 @@ let groups (m : int{0..1099511627776}) : int{1..21474836481}
 
 (* A lease's number and its allocator's, kept while its slice is in use,
    to give it back. *)
-let tag = type { i : u32; owner : int }
+let tag = type { i : Pia.Mem.Pool.number; owner : int }
 
 (* A table's slab, its buffers lent by leases, with the leases' tags:
    linear, so it holds them alone. *)
@@ -3410,7 +3410,7 @@ let take_w (r : region) (a : type where Pia.Mem.Pool.Freeing a u64 r) (g : inout
 let upart = let (r : region) => type { ids : Pia.Mem.Pool.lease u32 r; pos : Pia.Mem.Pool.lease u32 r; lst : Pia.Mem.Pool.lease u32 r; tops : Pia.Mem.Pool.lease u32 r; cnt : Pia.Mem.Pool.lease u32 r }
 
 (* Block c is none of p's. *)
-let spec uapart (r : region) (p : upart r) (c : u32) : bool =
+let spec uapart (r : region) (p : upart r) (c : u64) : bool =
   c <> p.ids.i && c <> p.pos.i && c <> p.lst.i && c <> p.tops.i && c <> p.cnt.i
 
 (* p's leases are g's, live, and distinct. *)
@@ -4002,7 +4002,9 @@ let lodge (k : type where Pia.Core.Hash.Hash k) (t : type) (r : region) (ks : bo
      let nb = Pia.Mem.Slab.take sp (c + 1)? in
      match nb with
      | { slot; i; _ } ->
-       let nid = i in
+       (* A slab's number is below 2^32, so an id takes four bytes. *)
+       Pia.Mem.Slab.low sp i;
+       let nid : u32 = i in
        let hp0 : Pia.Mem.Blocks.Blocks.heap = old sp.heap in
        took_owned bs ids hp0 nid;
        heap_took bs ids hp0 nid;
@@ -4275,8 +4277,8 @@ let refill_table (k : type where Pia.Core.Hash.Hash k) (v : type) (r : region) (
 (* Every block live in h0 but x0 stays live in h and is not x: what a
    map's operation keeps of the blocks its key and value allocators lend
    to others, such as a node map's entries. *)
-let spec aside (h0 : Pia.Mem.Blocks.Blocks.heap) (h : Pia.Mem.Blocks.Blocks.heap) (x0 : u32) (x : u32) : bool =
-  forall (c : u32). Pia.Mem.Blocks.Blocks.live h0 c && c <> x0 ==> Pia.Mem.Blocks.Blocks.live h c && c <> x
+let spec aside (h0 : Pia.Mem.Blocks.Blocks.heap) (h : Pia.Mem.Blocks.Blocks.heap) (x0 : Pia.Mem.Pool.number) (x : Pia.Mem.Pool.number) : bool =
+  forall (c : u64). Pia.Mem.Blocks.Blocks.live h0 c && c <> x0 ==> Pia.Mem.Blocks.Blocks.live h c && c <> x
 
 
 (* Moves every entry to a fresh table of nb buckets, which holds them at

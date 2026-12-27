@@ -151,7 +151,7 @@ interface Vectors = sig
   let reclaim : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (v : moved vec t a r) -> borrowed(r) a
     requires valid v
     ensures ready result && owner result = owner v.alloc && closing result = closing v.alloc
-    ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks result) c = (c <> v.buf.i && Pia.Mem.Blocks.Blocks.live (blocks v.alloc) c)
+    ensures forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks result) c = (c <> v.buf.i && Pia.Mem.Blocks.Blocks.live (blocks v.alloc) c)
     costs calls <= 9
     costs iterations <= 0
   (** Gives the buffer back to the allocator and ends it. *)

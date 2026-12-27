@@ -59,6 +59,6 @@ let meta Make (a : type) (k : type) (b : type) (r : region) : concept = sig
                        && (holding x ==> holder x = owner m && Pia.Mem.Blocks.Blocks.live (old (blocks m)) (held_at x) = false
                                          && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) (held_at x))
                        && (holding x = false ==> blocks m = old (blocks m))
-             | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
+             | Err _ -> forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
     ensures closing m <= old (closing m) + 1
 end

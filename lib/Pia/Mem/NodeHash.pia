@@ -217,11 +217,11 @@ interface NodeHashes = sig
   (** A node hash map: a linear-probing table of keys and entry ids (keys, ids, tags), and the entries in a node store, g, whose segments of 64 entries go back to the allocators as soon as erases empty them. An entry stays where it is while it is in the map. The table's keys and ids come from the store's key and id allocators, which keep them as held blocks; tags come from galloc. *)
   let hash_map = let (k : type) (v : type) (ka : type) (va : type) (ia : type) (ga : type) (r : region) => type { g : Pia.Mem.Nodes.nodes k v ka va ia r; galloc : ga; keys : Pia.Mem.Pool.lease k r; ids : Pia.Mem.Pool.lease u32 r; tags : Pia.Mem.Pool.lease u8 r; buckets : usize; len : usize; spec abs : Pia.Theory.Assoc.Assoc.map k v }
   (** The allocator a is ready, and block b, owned by o, is live in it. *)
-  let spec held1 : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : a) -> (b : u32) -> (o : int) -> bool @opaque
-  let lemma held1_ready : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : a) -> (b : u32) -> (o : int) -> unit
+  let spec held1 : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : a) -> (b : u64) -> (o : int) -> bool @opaque
+  let lemma held1_ready : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : a) -> (b : u64) -> (o : int) -> unit
     requires held1<t> m b o
     ensures ready m && o = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) b
-  let lemma held1_of : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : a) -> (b : u32) -> (o : int) -> unit
+  let lemma held1_of : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : a) -> (b : u64) -> (o : int) -> unit
     requires ready m && o = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) b
     ensures held1<t> m b o
   (** Ends one allocator. *)
@@ -882,14 +882,14 @@ let unplace (k : type where Pia.Core.Hash.Hash k) (v : type) (ka : type where Pi
 let hash_map = let (k : type) (v : type) (ka : type) (va : type) (ia : type) (ga : type) (r : region) => type { g : Pia.Mem.Nodes.nodes k v ka va ia r; galloc : ga; keys : Pia.Mem.Pool.lease k r; ids : Pia.Mem.Pool.lease u32 r; tags : Pia.Mem.Pool.lease u8 r; buckets : usize; len : usize; spec abs : Pia.Theory.Assoc.Assoc.map k v }
 
 (* The allocator a is ready, and block b, owned by o, is live in it. *)
-let spec held1 (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : a) (b : u32) (o : int) : bool @opaque =
+let spec held1 (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : a) (b : u64) (o : int) : bool @opaque =
   ready m && o = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) b
 
-let lemma held1_ready (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : a) (b : u32) (o : int) : unit
+let lemma held1_ready (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : a) (b : u64) (o : int) : unit
   with held1
 = ()
 
-let lemma held1_of (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : a) (b : u32) (o : int) : unit
+let lemma held1_of (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : a) (b : u64) (o : int) : unit
   with held1
 = ()
 

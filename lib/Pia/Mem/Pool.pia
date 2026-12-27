@@ -27,8 +27,10 @@ import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Blocks.Protocol
 
 interface Pools = sig
+  (** The number of a block. A range, so every lease in a record has its bound by its type alone, with no goal for it. *)
+  let number = int{0..4611686018427387903}
   (** A block lent by a freeing allocator: its memory, its number, and (spec-only) the allocator it came from. *)
-  let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : u32; owner : int } @linear @sealed("Pia.Mem.Slab", "Pia.Mem.Heap", "Pia.Mem.SparseHash", "Pia.Task", "Pia.Task.Scope", "Pia.Io", "Pia.Io.Offload", "Pia.Chan", "Pia.Sync", "Pia.Sync.Signal", "Pia.Sync.Promise")
+  let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : number; owner : int } @linear @sealed("Pia.Mem.Slab", "Pia.Mem.Heap", "Pia.Mem.SparseHash", "Pia.Task", "Pia.Task.Scope", "Pia.Io", "Pia.Io.Offload", "Pia.Chan", "Pia.Sync", "Pia.Sync.Signal", "Pia.Sync.Promise")
   (** Blocks of `size` elements over `mem`; `free.[0 .. top]` are the free ones, and `pos` is where each block sits in `free`. *)
   let pool = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; free : borrowed(r) mutable [u32]; pos : borrowed(r) mutable [u32]; size : usize; cap : usize; top : usize; heap : Pia.Mem.Blocks.Blocks.heap; id : int }
   (** `c` blocks of `z` elements fit in `m` elements. *)
@@ -42,22 +44,22 @@ interface Pools = sig
   (** The free list and `pos` are inverse permutations of the blocks. *)
   let spec linked : (t : type) -> (r : region) -> (p : pool t r) -> bool
   (** Block `s` is lent out, by the pool's own arrays: `ok` says it agrees with `Blocks.live p.heap`. *)
-  let spec taken : (t : type) -> (r : region) -> (p : pool t r) -> (s : u32) -> bool
+  let spec taken : (t : type) -> (r : region) -> (p : pool t r) -> (s : u64) -> bool
   (** The protocol's heap says what the arrays say. *)
   let spec agree : (t : type) -> (r : region) -> (p : pool t r) -> bool
-  let lemma agreeing : (t : type) -> (r : region) -> (p : pool t r) -> (s : u32) -> unit
+  let lemma agreeing : (t : type) -> (r : region) -> (p : pool t r) -> (s : u64) -> unit
     requires agree p
     ensures Pia.Mem.Blocks.Blocks.live p.heap s = taken p s
   let lemma fresh : (t : type) -> (r : region) -> (p : pool t r) -> unit
-    requires p.heap = Pia.Mem.Blocks.Blocks.none && (forall (x : u32). taken p x = false)
+    requires p.heap = Pia.Mem.Blocks.Blocks.none && (forall (x : u64). taken p x = false)
     ensures agree p
-  let lemma took : (t : type) -> (r : region) -> (p : pool t r) -> (q : pool t r) -> (b : u32) -> unit
+  let lemma took : (t : type) -> (r : region) -> (p : pool t r) -> (q : pool t r) -> (b : u64) -> unit
     requires agree q && p.heap = Pia.Mem.Blocks.Blocks.take q.heap b
-    requires forall (x : u32). taken p x = (x = b || taken q x)
+    requires forall (x : u64). taken p x = (x = b || taken q x)
     ensures agree p
-  let lemma gave : (t : type) -> (r : region) -> (p : pool t r) -> (q : pool t r) -> (b : u32) -> unit
+  let lemma gave : (t : type) -> (r : region) -> (p : pool t r) -> (q : pool t r) -> (b : u64) -> unit
     requires agree q && p.heap = Pia.Mem.Blocks.Blocks.give q.heap b
-    requires forall (x : u32). taken p x = (x <> b && taken q x)
+    requires forall (x : u64). taken p x = (x <> b && taken q x)
     ensures agree p
   (** Every block free, from buffers of the right lengths. *)
   let reset : (t : type) -> (r : region) -> (p : inout mutable pool t r) -> unit
@@ -84,7 +86,8 @@ interface Pools = sig
   let meta Lease : concept
 end
 
-let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : u32; owner : int } @linear @sealed("Pia.Mem.Slab", "Pia.Mem.Heap", "Pia.Mem.SparseHash", "Pia.Task", "Pia.Task.Scope", "Pia.Io", "Pia.Io.Offload", "Pia.Chan", "Pia.Sync", "Pia.Sync.Signal", "Pia.Sync.Promise")
+let number = int{0..4611686018427387903}
+let lease = let (t : type) (r : region) => type { slot : borrowed(r) mutable [t]; i : number; owner : int } @linear @sealed("Pia.Mem.Slab", "Pia.Mem.Heap", "Pia.Mem.SparseHash", "Pia.Task", "Pia.Task.Scope", "Pia.Io", "Pia.Io.Offload", "Pia.Chan", "Pia.Sync", "Pia.Sync.Signal", "Pia.Sync.Promise")
 
 let pool = let (t : type) (r : region) => type { mem : borrowed(r) mutable [t]; free : borrowed(r) mutable [u32]; pos : borrowed(r) mutable [u32]; size : usize; cap : usize; top : usize; heap : Pia.Mem.Blocks.Blocks.heap; id : int }
 
@@ -102,7 +105,7 @@ let meta Freeing (a : type) (t : type) (r : region) : concept = sig
     ensures (match result with | Ok b -> forall (j in 0 .. len b.slot). moved b.slot.[j] | Err _ -> true)
     ensures (match result with
              | Ok b -> Pia.Mem.Blocks.Blocks.live (old (blocks m)) b.i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) b.i
-             | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
+             | Err _ -> forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
     ensures closing m <= old (closing m) + 1
     costs calls <= 23
     costs iterations <= 0
@@ -120,7 +123,7 @@ let meta Freeing (a : type) (t : type) (r : region) : concept = sig
     ensures (match result with | Ok b -> forall (j in 0 .. len b.slot). len b.slot.[j].slot = 0 | Err _ -> true)
     ensures (match result with
              | Ok b -> Pia.Mem.Blocks.Blocks.live (old (blocks m)) b.i = false && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) b.i
-             | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
+             | Err _ -> forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
     ensures closing m <= old (closing m) + 1
     costs calls <= 24
     costs iterations <= 0
@@ -154,7 +157,7 @@ let meta Lease (a : type) (t : type) (r : region) : concept = sig
     ensures Pia.Mem.Blocks.Blocks.live (blocks m) b.i
   let vacant : (m : borrowed a) -> bool
     requires ready m
-    ensures result ==> (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks m) x = false)
+    ensures result ==> (forall (x : u64). Pia.Mem.Blocks.Blocks.live (blocks m) x = false)
 end
 
 (* Whether cap blocks of size elements fit in m elements. *)
@@ -180,10 +183,10 @@ let spec linked (t : type) (r : region) (p : pool t r) : bool @opaque =
 (* The heap of the protocol says what the arrays say. Opaque, so that
    only the two lemmas below reason about the quantifier. *)
 let spec agree (t : type) (r : region) (p : pool t r) : bool @opaque =
-  forall (s : u32). Pia.Mem.Blocks.Blocks.live p.heap s = taken p s
+  forall (s : u64). Pia.Mem.Blocks.Blocks.live p.heap s = taken p s
 
 (* What agreement says of one block. *)
-let lemma agreeing (t : type) (r : region) (p : pool t r) (s : u32) : unit
+let lemma agreeing (t : type) (r : region) (p : pool t r) (s : u64) : unit
   with agree
 = ()
 
@@ -193,15 +196,15 @@ let lemma fresh (t : type) (r : region) (p : pool t r) : unit
 = ()
 
 (* Agreement survives a take or a give that the arrays took too. *)
-let lemma took (t : type) (r : region) (p : pool t r) (q : pool t r) (b : u32) : unit
+let lemma took (t : type) (r : region) (p : pool t r) (q : pool t r) (b : u64) : unit
   with agree
 = ()
 
-let lemma gave (t : type) (r : region) (p : pool t r) (q : pool t r) (b : u32) : unit
+let lemma gave (t : type) (r : region) (p : pool t r) (q : pool t r) (b : u64) : unit
   with agree
 = ()
 
-let spec taken (t : type) (r : region) (p : pool t r) (s : u32) : bool @opaque =
+let spec taken (t : type) (r : region) (p : pool t r) (s : u64) : bool @opaque =
   if s < p.cap && p.cap = len p.pos then p.pos.[s] >= p.top else false
 
 let reset (t : type) (r : region) (p : inout mutable pool t r) : unit
@@ -213,7 +216,7 @@ let reset (t : type) (r : region) (p : inout mutable pool t r) : unit
   do p.free.[j] <- j; p.pos.[j] <- j done;
   p.top <- n;
   p.heap <- Pia.Mem.Blocks.Blocks.none;
-  (with taken in assert (forall (x : u32). taken p x = false));
+  (with taken in assert (forall (x : u64). taken p x = false));
   fresh p
 
 let take (t : type) (r : region) (p : inout mutable pool t r) : result (lease t r) Pia.Mem.Alloc.oom
@@ -225,7 +228,7 @@ let take (t : type) (r : region) (p : inout mutable pool t r) : result (lease t 
      agreeing p s;
      p.top <- j;
      p.heap <- Pia.Mem.Blocks.Blocks.take p.heap s;
-     (with taken in assert (forall (x : u32). taken p x = (x = s || taken (old p) x)));
+     (with taken in assert (forall (x : u64). taken p x = (x = s || taken (old p) x)));
      took p (old p) s;
      fits s p.cap p.size (len p.mem);
      Ok { slot = p.mem.[s * p.size .. s * p.size + p.size]; i = s; owner = p.id })
@@ -243,11 +246,13 @@ let give (t : type) (r : region) (@keeps p : inout mutable pool t r) (b : moved 
     p.free.[k] <- u;
     p.pos.[u] <- k;
     p.pos.[i] <- t0;
-    assert (forall (j in 0 .. p.cap). p.free.[j] < p.cap && p.pos.[p.free.[j]] = j);
-    assert (forall (x in 0 .. p.cap). p.pos.[x] < p.cap && p.free.[p.pos.[x]] = x);
+    assert (forall (j in 0 .. p.cap). p.free.[j] < p.cap);
+    assert (forall (j in 0 .. p.cap). p.pos.[p.free.[j]] = j);
+    assert (forall (x in 0 .. p.cap). p.pos.[x] < p.cap);
+    assert (forall (x in 0 .. p.cap). p.free.[p.pos.[x]] = x);
     p.top <- t0 + 1;
     p.heap <- Pia.Mem.Blocks.Blocks.give p.heap i;
-    (with taken in assert (forall (x : u32). taken p x = (x <> i && taken (old p) x)));
+    (with taken in assert (forall (x : u64). taken p x = (x <> i && taken (old p) x)));
     gave p (old p) i
 
 (* The instances this module proves, at u8: a generic over a record is

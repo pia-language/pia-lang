@@ -62,7 +62,7 @@ interface Sharing = sig
   let unshare : (t : type) -> (r : region) -> (a : type where Pia.Mem.Pool.Lease a t r) -> (c : moved mutable maker a t r) -> result a (maker a t r)
     requires len c.s = 1
     ensures (match result with
-             | Ok m -> ready m && owner m = c.own && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks m) x = false)
+             | Ok m -> ready m && owner m = c.own && (forall (x : u64). Pia.Mem.Blocks.Blocks.live (blocks m) x = false)
              | Err k -> len k.s = 1 && k.own = c.own)
   (** Puts an allocator back in the maker's cell. *)
   let store : (a : type) -> (t : type) -> (r : region) -> (k : inout mutable maker a t r) -> (m : moved a) -> unit
@@ -161,7 +161,7 @@ let leak (a : type) (t : type) (r : region) (k : moved maker a t r) : unit
 let unshare (t : type) (r : region) (a : type where Pia.Mem.Pool.Lease a t r) (c : moved mutable maker a t r) : result a (maker a t r)
   requires len c.s = 1
   ensures (match result with
-           | Ok m -> ready m && owner m = c.own && (forall (x : u32). Pia.Mem.Blocks.Blocks.live (blocks m) x = false)
+           | Ok m -> ready m && owner m = c.own && (forall (x : u64). Pia.Mem.Blocks.Blocks.live (blocks m) x = false)
            | Err k -> len k.s = 1 && k.own = c.own)
 = assume (moved c.s.[0] = false && ready c.s.[0] && owner c.s.[0] = c.own);
   if vacant c.s.[0] then

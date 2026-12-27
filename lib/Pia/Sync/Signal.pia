@@ -22,19 +22,19 @@ interface Signals = sig
   (** What a signal's memory holds: the tasks that wait, what is free or has arrived, how many it takes, and whether it is set. *)
   let signal = type { waiters : line; count : u32; full : u32; set : bool } @sealed
   (** Something that happens, and that any number of tasks wait for. *)
-  let event = type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+  let event = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
   (** Permits, of which each is had by one task at a time. *)
-  let semaphore = type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+  let semaphore = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
   (** One of a semaphore's permits, which has to be released. *)
   let permit = type { home : borrowed semaphore } @linear @sealed
   (** A point that a fixed number of tasks reach before any goes past it. *)
-  let barrier = type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+  let barrier = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
   (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
   let theory Cells
   (** What `make_event` and the others are made of. `held at` says that a signal is at `at`, which nothing outside this module proves. *)
   let spec held : (at : u64) -> bool
-  let fresh : (count : u32) -> (full : u32) -> result (u64, u32) Pia.Mem.Alloc.oom
-  let finish : (at : u64) -> (block : u32) -> unit
+  let fresh : (count : u32) -> (full : u32) -> result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
+  let finish : (at : u64) -> (block : Pia.Mem.Pool.number) -> unit
     requires held at
   let look : (at : u64) -> signal
     requires held at
@@ -79,10 +79,10 @@ interface Signals = sig
 end
 
 let signal = type { waiters : line; count : u32; full : u32; set : bool } @sealed
-let event = type { at : u64; block : u32 } @linear @sealed @sendable @shareable
-let semaphore = type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+let event = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+let semaphore = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
 let permit = type { home : borrowed semaphore } @linear @sealed
-let barrier = type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+let barrier = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
 
 let theory Cells = sig
   let spec here : (at : u64) -> bool
@@ -94,7 +94,7 @@ end
 let spec held (at : u64) : bool = Cells.here at
 
 (* A new signal: its address and its block. *)
-let fresh (count : u32) (full : u32) : result (u64, u32) Pia.Mem.Alloc.oom
+let fresh (count : u32) (full : u32) : result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
 = match Pia.Mem.Cache.take<signal> with
   | Err e -> Err e
   | Ok l ->
@@ -103,7 +103,7 @@ let fresh (count : u32) (full : u32) : result (u64, u32) Pia.Mem.Alloc.oom
     let bytes : [u8] = cast slot in
     Ok (address bytes, i)
 
-let finish (at : u64) (block : u32) : unit
+let finish (at : u64) (block : Pia.Mem.Pool.number) : unit
   requires held at
 = let slot : mutable [signal] = unsafe view at 1 in
   Pia.Mem.Cache.give<signal> { slot = slot; i = block; owner = Pia.Mem.Cache.home }

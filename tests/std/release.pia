@@ -58,7 +58,7 @@ let word = let (r : region) => type { bytes : Pia.Mem.Pool.lease u8 r } @linear
 
 let spec holding (r : region) (x : word r) : bool = true
 let spec holder (r : region) (x : word r) : int = x.bytes.owner
-let spec held_at (r : region) (x : word r) : u32 = x.bytes.i
+let spec held_at (r : region) (x : word r) : u64 = x.bytes.i
 let release (r : region) (x : moved word r) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
   ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
 = match x with

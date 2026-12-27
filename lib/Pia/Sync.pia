@@ -24,9 +24,9 @@ interface Locks = sig
   (** The size of a lock's memory: the numbers its gate needs, and the data. *)
   let cell = let (t : type) => type { gate : [u64; 4]; it : t } @linear @sealed
   (** A lock on a `t`, which one task reaches at a time. *)
-  let mutex = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+  let mutex = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
   (** A lock on a `t`, which many tasks may read at once and one may write. *)
-  let rwlock = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+  let rwlock = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
   (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
   let theory Cells
   (** What `lock` and the others are made of. `held at` says that a lock's cell is at `at`, which nothing outside this module proves. *)
@@ -47,8 +47,8 @@ interface Locks = sig
   let look : (t : type) -> (at : u64) -> borrowed(program) [t]
     requires held at
     ensures len result = 1
-  let place : (t : type) -> (x : borrowed(program) moved t) -> borrowed(program) result (u64, u32) t
-  let empty : (t : type) -> (at : u64) -> (block : u32) -> borrowed(program) t
+  let place : (t : type) -> (x : borrowed(program) moved t) -> borrowed(program) result (u64, Pia.Mem.Pool.number) t
+  let empty : (t : type) -> (at : u64) -> (block : Pia.Mem.Pool.number) -> borrowed(program) t
     requires held at
   (** A lock on `x`, or `x` again when there is no memory. *)
   let mutex_of : (t : type where Sendable t) -> (x : borrowed(program) moved t) -> borrowed(program) result (mutex t) t
@@ -73,8 +73,8 @@ interface Locks = sig
 end
 
 let cell = let (t : type) => type { gate : [u64; 4]; it : t } @linear @sealed
-let mutex = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
-let rwlock = let (t : type) => type { at : u64; block : u32 } @linear @sealed @sendable @shareable
+let mutex = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+let rwlock = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
 
 let theory Cells = sig
   let spec here : (at : u64) -> bool
@@ -136,7 +136,7 @@ let look (t : type) (at : u64) : borrowed(program) [t]
    gives its size. Where its parts are is settled here, as `enter` and the
    gate's functions read them, since a record may lay its fields out in
    another order. *)
-let place (t : type) (x : borrowed(program) moved t) : borrowed(program) result (u64, u32) t
+let place (t : type) (x : borrowed(program) moved t) : borrowed(program) result (u64, Pia.Mem.Pool.number) t
 = match Pia.Mem.Cache.take<cell t> with
   | Err _ -> Err x
   | Ok l ->
@@ -150,7 +150,7 @@ let place (t : type) (x : borrowed(program) moved t) : borrowed(program) result 
     Ok (at, i)
 
 (* What is in the cell at `at`, whose memory goes back. *)
-let empty (t : type) (at : u64) (block : u32) : borrowed(program) t
+let empty (t : type) (at : u64) (block : Pia.Mem.Pool.number) : borrowed(program) t
   requires held at
 = let x = enter<t> at in
   let slot : mutable [cell t] = unsafe view at 1 in

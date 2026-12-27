@@ -37,7 +37,7 @@ interface Releases = sig
   (** A `u8` holds nothing. *)
   let spec holding : (x : u8) -> bool
   let spec holder : (x : u8) -> int
-  let spec held_at : (x : u8) -> u32
+  let spec held_at : (x : u8) -> u64
   let release : (r : region) -> (x : moved u8) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
     costs calls <= 0
@@ -45,7 +45,7 @@ interface Releases = sig
   (** A `u16` holds nothing. *)
   let spec holding : (x : u16) -> bool
   let spec holder : (x : u16) -> int
-  let spec held_at : (x : u16) -> u32
+  let spec held_at : (x : u16) -> u64
   let release : (r : region) -> (x : moved u16) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
     costs calls <= 0
@@ -53,7 +53,7 @@ interface Releases = sig
   (** A `u32` holds nothing. *)
   let spec holding : (x : u32) -> bool
   let spec holder : (x : u32) -> int
-  let spec held_at : (x : u32) -> u32
+  let spec held_at : (x : u32) -> u64
   let release : (r : region) -> (x : moved u32) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
     costs calls <= 0
@@ -61,7 +61,7 @@ interface Releases = sig
   (** A `u64` holds nothing. *)
   let spec holding : (x : u64) -> bool
   let spec holder : (x : u64) -> int
-  let spec held_at : (x : u64) -> u32
+  let spec held_at : (x : u64) -> u64
   let release : (r : region) -> (x : moved u64) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
     costs calls <= 0
@@ -69,7 +69,7 @@ interface Releases = sig
   (** A `i8` holds nothing. *)
   let spec holding : (x : i8) -> bool
   let spec holder : (x : i8) -> int
-  let spec held_at : (x : i8) -> u32
+  let spec held_at : (x : i8) -> u64
   let release : (r : region) -> (x : moved i8) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
     costs calls <= 0
@@ -77,7 +77,7 @@ interface Releases = sig
   (** A `i16` holds nothing. *)
   let spec holding : (x : i16) -> bool
   let spec holder : (x : i16) -> int
-  let spec held_at : (x : i16) -> u32
+  let spec held_at : (x : i16) -> u64
   let release : (r : region) -> (x : moved i16) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
     costs calls <= 0
@@ -85,7 +85,7 @@ interface Releases = sig
   (** A `i32` holds nothing. *)
   let spec holding : (x : i32) -> bool
   let spec holder : (x : i32) -> int
-  let spec held_at : (x : i32) -> u32
+  let spec held_at : (x : i32) -> u64
   let release : (r : region) -> (x : moved i32) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
     costs calls <= 0
@@ -93,7 +93,7 @@ interface Releases = sig
   (** A `i64` holds nothing. *)
   let spec holding : (x : i64) -> bool
   let spec holder : (x : i64) -> int
-  let spec held_at : (x : i64) -> u32
+  let spec held_at : (x : i64) -> u64
   let release : (r : region) -> (x : moved i64) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
     costs calls <= 0
@@ -101,7 +101,7 @@ interface Releases = sig
   (** A `bool` holds nothing. *)
   let spec holding : (x : bool) -> bool
   let spec holder : (x : bool) -> int
-  let spec held_at : (x : bool) -> u32
+  let spec held_at : (x : bool) -> u64
   let release : (r : region) -> (x : moved bool) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
     costs calls <= 0
@@ -109,7 +109,7 @@ interface Releases = sig
   (** A `f32` holds nothing. *)
   let spec holding : (x : f32) -> bool
   let spec holder : (x : f32) -> int
-  let spec held_at : (x : f32) -> u32
+  let spec held_at : (x : f32) -> u64
   let release : (r : region) -> (x : moved f32) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
     costs calls <= 0
@@ -117,7 +117,7 @@ interface Releases = sig
   (** A `f64` holds nothing. *)
   let spec holding : (x : f64) -> bool
   let spec holder : (x : f64) -> int
-  let spec held_at : (x : f64) -> u32
+  let spec held_at : (x : f64) -> u64
   let release : (r : region) -> (x : moved f64) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
     costs calls <= 0
@@ -184,7 +184,7 @@ end
 let meta Release (t : type) (r : region) : concept = sig
   let holding : (x : t) -> bool
   let holder : (x : t) -> int
-  let held_at : (x : t) -> u32
+  let held_at : (x : t) -> u64
   let release : (x : moved t) -> Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
     ensures (match result with | None -> holding x = false | Some l -> holding x && l.owner = holder x && l.i = held_at x)
 end
@@ -198,7 +198,7 @@ let meta Clone (t : type) (r : region) : concept = sig
   include (Pia.Core.Order.Eq t)
   let holding : (x : t) -> bool
   let holder : (x : t) -> int
-  let held_at : (x : t) -> u32
+  let held_at : (x : t) -> u64
   let needs : (x : t) -> usize
   let clone : (x : t) -> (l : moved Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)) -> t
     requires (match l with | None -> needs x = 0 | Some blk -> needs x > 0 && len blk.slot = needs x)
@@ -210,67 +210,67 @@ end
 
 let spec holding (x : u8) : bool = false
 let spec holder (x : u8) : int = 0
-let spec held_at (x : u8) : u32 = 0
+let spec held_at (x : u8) : u64 = 0
 let release (r : region) (x : moved u8) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
 = None
 
 let spec holding (x : u16) : bool = false
 let spec holder (x : u16) : int = 0
-let spec held_at (x : u16) : u32 = 0
+let spec held_at (x : u16) : u64 = 0
 let release (r : region) (x : moved u16) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
 = None
 
 let spec holding (x : u32) : bool = false
 let spec holder (x : u32) : int = 0
-let spec held_at (x : u32) : u32 = 0
+let spec held_at (x : u32) : u64 = 0
 let release (r : region) (x : moved u32) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
 = None
 
 let spec holding (x : u64) : bool = false
 let spec holder (x : u64) : int = 0
-let spec held_at (x : u64) : u32 = 0
+let spec held_at (x : u64) : u64 = 0
 let release (r : region) (x : moved u64) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
 = None
 
 let spec holding (x : i8) : bool = false
 let spec holder (x : i8) : int = 0
-let spec held_at (x : i8) : u32 = 0
+let spec held_at (x : i8) : u64 = 0
 let release (r : region) (x : moved i8) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
 = None
 
 let spec holding (x : i16) : bool = false
 let spec holder (x : i16) : int = 0
-let spec held_at (x : i16) : u32 = 0
+let spec held_at (x : i16) : u64 = 0
 let release (r : region) (x : moved i16) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
 = None
 
 let spec holding (x : i32) : bool = false
 let spec holder (x : i32) : int = 0
-let spec held_at (x : i32) : u32 = 0
+let spec held_at (x : i32) : u64 = 0
 let release (r : region) (x : moved i32) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
 = None
 
 let spec holding (x : i64) : bool = false
 let spec holder (x : i64) : int = 0
-let spec held_at (x : i64) : u32 = 0
+let spec held_at (x : i64) : u64 = 0
 let release (r : region) (x : moved i64) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
 = None
 
 let spec holding (x : bool) : bool = false
 let spec holder (x : bool) : int = 0
-let spec held_at (x : bool) : u32 = 0
+let spec held_at (x : bool) : u64 = 0
 let release (r : region) (x : moved bool) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
 = None
 
 let spec holding (x : f32) : bool = false
 let spec holder (x : f32) : int = 0
-let spec held_at (x : f32) : u32 = 0
+let spec held_at (x : f32) : u64 = 0
 let release (r : region) (x : moved f32) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
 = None
 
 let spec holding (x : f64) : bool = false
 let spec holder (x : f64) : int = 0
-let spec held_at (x : f64) : u32 = 0
+let spec held_at (x : f64) : u64 = 0
 let release (r : region) (x : moved f64) : Pia.Core.Option.option (Pia.Mem.Pool.lease u8 r)
 = None
 
