@@ -23,7 +23,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.Blocks.Protocol
-import Pia.Sync.Handover.Handovers { grab, release }
+import Pia.Sync.Handover.Handovers { grab }
 import Pia.Task.Queue.Queues { address }
 import Pia.Task.Crew.Line.Lines { line, no_line, door_at, stand, call }
 import Pia.Task.Crew.Crews { hand, wait_at, open_door, spend }
@@ -151,7 +151,7 @@ let store (t : type) (at : u64) (c : moved channel t) : unit
   assume moved w.[0];
   w.[0] <- c;
   assume Pia.Sync.Handover.held at;
-  release at
+  Pia.Sync.Handover.release at
 
 (* The cell's type gives its size. Where its parts are is settled here, since a
    record may lay its fields out in another order. *)

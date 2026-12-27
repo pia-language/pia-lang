@@ -16,7 +16,7 @@ module Pia.Task.Crew.Lock @trusted : Locks
 
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
-import Pia.Sync.Handover.Handovers { grab, release }
+import Pia.Sync.Handover.Handovers { grab }
 import Pia.Task.Queue.Queues { address }
 import Pia.Task.Crew.Line.Lines { line, door_at, stand, call }
 import Pia.Task.Crew.Crews { hand, wait_at, open_door, rest, spend }
@@ -82,11 +82,11 @@ let seize (k : borrowed inout mutable hand) (at : u64) : unit
 = let place : mutable [u64; 2] = zeros in
   assume Pia.Sync.Handover.held at;
   grab at;
-  if taken at = false then (take_it at true; release at)
+  if taken at = false then (take_it at true; Pia.Sync.Handover.release at)
   else
     (let door = door_at place in
      queue at door;
-     release at;
+     Pia.Sync.Handover.release at;
      wait_at k door)
 
 let hand_on (k : borrowed inout mutable hand) (at : u64) : unit
@@ -94,7 +94,7 @@ let hand_on (k : borrowed inout mutable hand) (at : u64) : unit
   grab at;
   let door = first at in
   (if door = 0 then take_it at false);
-  release at;
+  Pia.Sync.Handover.release at;
   if door <> 0 then (open_door k door; rest k) else spend k
 
 let enter (t : type) (at : u64) : borrowed(program) t

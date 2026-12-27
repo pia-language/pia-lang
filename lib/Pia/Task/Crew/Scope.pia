@@ -15,7 +15,7 @@ module Pia.Task.Crew.Scope @trusted : Scopes
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
-import Pia.Sync.Handover.Handovers { grab, release }
+import Pia.Sync.Handover.Handovers { grab }
 import Pia.Task.Queue.Queues { address }
 import Pia.Task.Crew.Line.Lines { door_at }
 import Pia.Task.Crew.Crews { hand, thread, spawn, join, Body, wait_at, open_door }
@@ -122,7 +122,7 @@ let leave (k : borrowed inout mutable hand) (home : u64) (at : u64) : unit
   let door = word home 3 in
   let more = word home 4 -| 1 in
   (if door <> 0 then (set home 4 more; if more = 0 then set home 3 0));
-  release home;
+  Pia.Sync.Handover.release home;
   if door <> 0 && more = 0 then (assume Pia.Task.Queue.held door; open_door k door)
 
 let apply (f : type where Body f unit) (b : moved member f) (k : borrowed inout mutable hand) : unit
@@ -137,12 +137,12 @@ let wait_for (k : borrowed inout mutable hand) (home : u64) (n : u64) : unit @re
   assume Pia.Sync.Handover.held home;
   grab home;
   let there = word home 2 in
-  if there >= n then release home
+  if there >= n then Pia.Sync.Handover.release home
   else
     (let door = door_at place in
      set home 3 door;
      set home 4 (n - there);
-     release home;
+     Pia.Sync.Handover.release home;
      wait_at k door)
 
 (* Joins those on the list, and is how many they were. The task of a ticket may
@@ -153,7 +153,7 @@ let reap (k : borrowed inout mutable hand) (home : u64) : u64 @reenters
   let first = word home 1 in
   set home 1 0;
   set home 2 0;
-  release home;
+  Pia.Sync.Handover.release home;
   let at : mutable u64 = first in
   let n : mutable u64 = 0 in
   let left : mutable u64 = max u64 in

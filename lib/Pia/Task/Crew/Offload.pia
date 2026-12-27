@@ -16,7 +16,7 @@ import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Cache.Caches
 import Pia.Mem.Pool.Pools
-import Pia.Sync.Handover.Handovers { grab, release }
+import Pia.Sync.Handover.Handovers { grab }
 import Pia.Sys.Helper.Helpers { helper, hire, hand_over, dismiss, pack, unpack }
 import Pia.Sys.Net.Net
 import Pia.Sys.Thread.Threads { Body }
@@ -66,7 +66,7 @@ let member = type { next : u64; block : Pia.Mem.Pool.number; ours : stream; it :
 let idle = type { words : [u64; 16] } @linear @sealed
 
 let lock (at : u64) : unit = assume Pia.Sync.Handover.held at; grab at
-let unlock (at : u64) : unit = assume Pia.Sync.Handover.held at; release at
+let unlock (at : u64) : unit = assume Pia.Sync.Handover.held at; Pia.Sync.Handover.release at
 let first (at : u64) : u64 = let w : [u64] = unsafe view (at +| 64) 1 in w.[0]
 let put_first (at : u64) (h : u64) : unit = let w : mutable [u64] = unsafe view (at +| 64) 1 in w.[0] <- h
 
