@@ -875,8 +875,8 @@ Query buildQuery(mlir::ModuleOp module, const ModuleScan &scan,
   // stay.
   if (unrelated && !enc.leadTerm())
     for (Operation &op : llvm::make_early_inc_range(llvm::reverse(*block)))
-      if (op.use_empty() && !mlir::isa<mlir::smt::AssertOp,
-                                       mlir::smt::YieldOp>(op) &&
+      if (op.use_empty() &&
+          !mlir::isa<mlir::smt::AssertOp, mlir::smt::YieldOp>(op) &&
           mlir::isa<mlir::smt::SMTDialect>(op.getDialect()))
         op.erase();
   Query q;
