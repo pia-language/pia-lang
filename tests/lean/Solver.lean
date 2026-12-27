@@ -97,10 +97,17 @@ def power (b : Int) : Int := 2 ^ b.toNat
 /-- Where a and b are less than a power of 2, so is t. -/
 def Roofed (a b t : Int) : Prop := ∀ m : Nat, a < 2 ^ m → b < 2 ^ m → t < 2 ^ m
 
+/-- t is what is left of a when b is taken away as often as it goes into it:
+`rests` of World.pia, whose `quot` is this division for a b above 0. -/
+def Rest (a b t : Int) : Prop := t = a - b * (a / b)
+
+/-- Where b is a mask, one less than a power of 2, t is what that leaves of a. -/
+def Masked (a b t : Int) : Prop := ∀ m : Nat, b + 1 = 2 ^ m → Rest a (b + 1) t
+
 /-- What the solver takes such an operator to say of the t that it makes of a
 and b: `tells` of tools/pia-check/World.pia. -/
 def Tells : Work → Int → Int → Int → Prop
-  | .and, a, b, t => (0 ≤ a → 0 ≤ t ∧ t ≤ a) ∧ (0 ≤ b → 0 ≤ t ∧ t ≤ b)
+  | .and, a, b, t => (0 ≤ a → 0 ≤ t ∧ t ≤ a) ∧ (0 ≤ b → 0 ≤ t ∧ t ≤ b) ∧ Masked a b t ∧ Masked b a t
   | .or, a, b, t => 0 ≤ a → 0 ≤ b → a ≤ t ∧ b ≤ t ∧ Roofed a b t
   | .xor, a, b, t => 0 ≤ a → 0 ≤ b → 0 ≤ t ∧ Roofed a b t
   | .ashr, a, b, t => 0 ≤ b →
@@ -109,9 +116,9 @@ def Tells : Work → Int → Int → Int → Prop
   | .sdiv, a, b, t => 0 < b →
       (0 ≤ a → 0 ≤ t ∧ t ≤ a ∧ b * t ≤ a ∧ a < b * t + b) ∧ (a ≤ 0 → a ≤ t ∧ t ≤ 0 ∧ a ≤ b * t ∧ b * t < a + b)
   | .srem, a, b, t => 0 < b →
-      (0 ≤ a → 0 ≤ t ∧ t ≤ a ∧ t < b) ∧ (a ≤ 0 → a ≤ t ∧ t ≤ 0 ∧ 0 - b < t) ∧ (0 ≤ a → a < b → t = a)
+      (0 ≤ a → 0 ≤ t ∧ t ≤ a ∧ t < b) ∧ (a ≤ 0 → a ≤ t ∧ t ≤ 0 ∧ 0 - b < t) ∧ (0 ≤ a → a < b → t = a) ∧ (0 ≤ a → Rest a b t)
   | .smod, a, b, t => 0 < b → 0 ≤ t ∧ t < b ∧ (0 ≤ a → t ≤ a) ∧
-      (0 ≤ a → a < b → t = a) ∧ (b ≤ a → a < b + b → t = a - b) ∧ (a < 0 → 0 ≤ a + b → t = a + b)
+      (0 ≤ a → a < b → t = a) ∧ (b ≤ a → a < b + b → t = a - b) ∧ (a < 0 → 0 ≤ a + b → t = a + b) ∧ Rest a b t
 
 /-- A sort of at least 68 bits: `width` is 0 for one that is not bits. -/
 def Wide (width : Nat → Nat) (sort : Nat) : Prop := 68 ≤ width sort
@@ -256,13 +263,38 @@ theorem tdiv_tells {a b : Int} (hb : 0 < b) :
   rw [Int.neg_tdiv, Int.mul_neg] at h
   omega
 
+theorem masked_and {w : Nat} (hw : 68 ≤ w) {a b : Int} (hb : Fits b) :
+    Masked a b (BitVec.ofInt w a &&& BitVec.ofInt w b).toInt := by
+  intro m hm
+  have pm : (0 : Int) < 2 ^ m := Int.pow_pos (by decide)
+  obtain ⟨n1, n2⟩ := toNat_fits hw hb (by omega)
+  have cm : ((2 ^ m : Nat) : Int) = 2 ^ m := by push_cast; rfl
+  have lm : m ≤ w := by
+    rcases Nat.le_total m w with h | h
+    · exact h
+    · have h1 : 2 ^ w ≤ 2 ^ m := Nat.pow_le_pow_right (by decide) h
+      have h2 : 2 ^ 68 ≤ 2 ^ w := Nat.pow_le_pow_right (by decide) hw
+      omega
+  have nb : b.toNat = 2 ^ m - 1 := by omega
+  have e : (BitVec.ofInt w a &&& BitVec.ofInt w b).toNat = (BitVec.ofInt w a).toNat % 2 ^ m := by
+    rw [BitVec.toNat_and, n1, nb, Nat.and_two_pow_sub_one_eq_mod]
+  have lt : (BitVec.ofInt w a &&& BitVec.ofInt w b).toNat ≤ b.toNat := by
+    rw [BitVec.toNat_and, ← n1]; exact Nat.and_le_right
+  have c : ((BitVec.ofInt w a).toNat : Int) = a % ((2 ^ w : Nat) : Int) := by
+    rw [BitVec.toNat_ofInt, Int.toNat_of_nonneg (Int.emod_nonneg _ (by have := Nat.two_pow_pos w; omega))]
+  have d : ((2 ^ m : Nat) : Int) ∣ ((2 ^ w : Nat) : Int) := Int.natCast_dvd_natCast.mpr (Nat.pow_dvd_pow 2 lm)
+  rw [small_toInt hw _ (by omega), e, hm, ← cm, Int.natCast_emod, c, Int.emod_emod_of_dvd _ d]
+  have := Int.mul_ediv_add_emod a ((2 ^ m : Nat) : Int)
+  unfold Rest
+  omega
+
 theorem work_tells {w : Nat} (hw : 68 ≤ w) (k : Work) {a b : Int} (ha : Fits a) (hb : Fits b) :
     Tells k a b (k.bits (BitVec.ofInt w a) (BitVec.ofInt w b)).toInt := by
   have ia := toInt_fits hw ha
   have ib := toInt_fits hw hb
   cases k <;> simp only [Tells, Work.bits]
   case and =>
-    constructor <;> intro h0
+    refine ⟨fun h0 => ?_, fun h0 => ?_, masked_and hw hb, by rw [BitVec.and_comm]; exact masked_and hw ha⟩
     · obtain ⟨n1, n2⟩ := toNat_fits hw ha h0
       have : (BitVec.ofInt w a &&& BitVec.ofInt w b).toNat ≤ a.toNat := by
         rw [BitVec.toNat_and, ← n1]; exact Nat.and_le_left
@@ -338,7 +370,11 @@ theorem work_tells {w : Nat} (hw : 68 ≤ w) (k : Work) {a b : Int} (ha : Fits a
     rw [BitVec.toInt_srem, ia, ib]
     have t := tdiv_tells (a := a) h1
     have m := Int.mul_tdiv_add_tmod a b
-    refine ⟨fun h => ?_, fun h => ?_, fun h h' => Int.tmod_eq_of_lt h h'⟩
+    refine ⟨fun h => ?_, fun h => ?_, fun h h' => Int.tmod_eq_of_lt h h', fun h => ?_⟩
+    rotate_right
+    · rw [Int.tdiv_eq_ediv_of_nonneg h] at m
+      unfold Rest
+      omega
     · have h2 := t.1 h
       have := Int.mul_nonneg (Int.le_of_lt h1) h2.1
       omega
@@ -350,7 +386,7 @@ theorem work_tells {w : Nat} (hw : 68 ≤ w) (k : Work) {a b : Int} (ha : Fits a
     intro h1
     rw [BitVec.toInt_smod, ia, ib, Int.fmod_eq_emod_of_nonneg _ (by omega)]
     refine ⟨Int.emod_nonneg _ (by omega), Int.emod_lt_of_pos _ h1, fun h => ?_, Int.emod_eq_of_lt,
-      fun h h' => ?_, fun h h' => ?_⟩
+      fun h h' => ?_, fun h h' => ?_, by have := Int.mul_ediv_add_emod a b; unfold Rest; omega⟩
     rotate_left
     · rw [← Int.sub_emod_right, Int.emod_eq_of_lt (by omega) (by omega)]
     · rw [← Int.add_emod_right, Int.emod_eq_of_lt h' (by omega)]

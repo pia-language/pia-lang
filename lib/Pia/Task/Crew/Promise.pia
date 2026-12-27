@@ -6,7 +6,7 @@
 
    Trusted for this: a cell's memory is its own from when it is made until its
    value is taken out; its words are touched only with the first of them held
-   (Pia.Sync.Spin), for a few steps; the value is written before they say that
+   (Pia.Sync.Handover), for a few steps; the value is written before they say that
    it is there, by the one task that may, and only read from then on; and what a
    task keeps on its stack for the line stays there while it stands in it. *)
 module Pia.Task.Crew.Promise @trusted : Promises
@@ -15,7 +15,7 @@ import Pia.Core.Option.Optional
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
-import Pia.Sync.Spin.Spins { grab, free }
+import Pia.Sync.Handover.Handovers { grab, release }
 import Pia.Task.Queue.Queues { address }
 import Pia.Task.Crew.Line.Lines { line, no_line, door_at, stand }
 import Pia.Task.Crew.Crews { hand, wait_at, open_doors, spend }
@@ -99,7 +99,7 @@ end
 
 let spec held (at : u64) : bool = Cells.here at
 
-(* A cell's words are the one that Pia.Sync.Spin takes, how far the value is,
+(* A cell's words are the one that Pia.Sync.Handover takes, how far the value is,
    and the two of the line. The value comes after them, wherever a record would
    have it. *)
 let how_far (at : u64) : stage
@@ -107,8 +107,8 @@ let how_far (at : u64) : stage
   if w.[0] = 0 then Empty else if w.[0] = 1 then Coming else There
 let set_how_far (at : u64) (x : u64) : unit = let w : mutable [u64] = unsafe view (at +| 8) 1 in w.[0] <- x
 
-let lock (at : u64) : unit = assume Pia.Sync.Spin.held at; grab at
-let unlock (at : u64) : unit = assume Pia.Sync.Spin.held at; free at
+let lock (at : u64) : unit = assume Pia.Sync.Handover.held at; grab at
+let unlock (at : u64) : unit = assume Pia.Sync.Handover.held at; release at
 
 let fresh (t : type) : result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
 = match Pia.Mem.Cache.take<cell t> with

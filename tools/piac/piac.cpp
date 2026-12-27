@@ -3746,6 +3746,10 @@ int main(int argc, char **argv) {
         irgenOptions.checked = pia::testmode::checkedProperties(runCases);
       }
       irgenOptions.verifyOnly = verifyOnly;
+      // An imported generic's own module proved it: in a file with no
+      // generics of its own, its definition is checked only once the file
+      // makes an instance of it (#1803).
+      irgenOptions.checkImportsOnUseWithoutGenerics = true;
       std::vector<pia::syntax::Diagnostic> explanations;
       auto sameFile = [&](const std::string &a, const std::string &b) {
         auto base = [](const std::string &p) {

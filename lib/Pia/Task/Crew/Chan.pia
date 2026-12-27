@@ -14,7 +14,7 @@
 
    Trusted for this: the channel's memory stays until both ends are closed,
    which `ends` counts; the record is taken out and put back with the word
-   before it held (Pia.Sync.Spin), for a few steps; a sender that puts a value
+   before it held (Pia.Sync.Handover), for a few steps; a sender that puts a value
    in had room kept for it; and `count` of its slots from `head` on hold
    values. *)
 module Pia.Task.Crew.Chan @trusted : Chans
@@ -23,7 +23,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.Blocks.Protocol
-import Pia.Sync.Spin.Spins { grab, free }
+import Pia.Sync.Handover.Handovers { grab, release }
 import Pia.Task.Queue.Queues { address }
 import Pia.Task.Crew.Line.Lines { line, no_line, door_at, stand, call }
 import Pia.Task.Crew.Crews { hand, wait_at, open_door, spend }
@@ -138,7 +138,7 @@ let pull (t : type) (c : inout mutable channel t) : borrowed(program) t
 (* The channel at `at`, taken out of its memory by whoever has its word, and
    put back. *)
 let fetch (t : type) (at : u64) : channel t
-= assume Pia.Sync.Spin.held at;
+= assume Pia.Sync.Handover.held at;
   grab at;
   let w : mutable [channel t] = unsafe view (at +| 32) 1 in
   assume moved w.[0] = false;
@@ -150,8 +150,8 @@ let store (t : type) (at : u64) (c : moved channel t) : unit
 = let w : mutable [channel t] = unsafe view (at +| 32) 1 in
   assume moved w.[0];
   w.[0] <- c;
-  assume Pia.Sync.Spin.held at;
-  free at
+  assume Pia.Sync.Handover.held at;
+  release at
 
 (* The cell's type gives its size. Where its parts are is settled here, since a
    record may lay its fields out in another order. *)

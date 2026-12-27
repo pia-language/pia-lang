@@ -1500,6 +1500,7 @@ void Gen::rebound(const BindingPtr &b, const Node &v, Type field) {
 void Gen::enterLoop(Location l, const Node &body) {
   if (contract_ || ghost_)
     return;
+  enterWithStates(body);
   std::set<Binding *> remade;
   auto store = [&](const Node &place, const Node &value, bool assigned) {
     BindingPtr h = rootOf(place);

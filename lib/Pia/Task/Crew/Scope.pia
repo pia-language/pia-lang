@@ -9,13 +9,13 @@
 
    Trusted for this: the scope's memory and each ticket stay until the holder
    has joined the tasks that reach them; and the list is touched only with the
-   word before it held (Pia.Sync.Spin), for a few steps. *)
+   word before it held (Pia.Sync.Handover), for a few steps. *)
 module Pia.Task.Crew.Scope @trusted : Scopes
 
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
-import Pia.Sync.Spin.Spins { grab, free }
+import Pia.Sync.Handover.Handovers { grab, release }
 import Pia.Task.Queue.Queues { address }
 import Pia.Task.Crew.Line.Lines { door_at }
 import Pia.Task.Crew.Crews { hand, thread, spawn, join, Body, wait_at, open_door }
@@ -67,7 +67,7 @@ end
 
 let spec held (at : u64) : bool = Cells.here at
 
-(* A scope's words are the one that Pia.Sync.Spin takes, the first ticket of
+(* A scope's words are the one that Pia.Sync.Handover takes, the first ticket of
    those that have ended and how many they are, the door where the holder waits,
    or zero, and how many more it waits for. *)
 let word (at : u64) (i : int{0..4}) : u64 = let w : [u64] = unsafe view (at +| i * 8) 1 in w.[0]
@@ -114,7 +114,7 @@ let fill (at : u64) (h : moved thread unit) : unit
 
 (* The last thing a task of the scope does. *)
 let leave (k : borrowed inout mutable hand) (home : u64) (at : u64) : unit
-= assume Pia.Sync.Spin.held home;
+= assume Pia.Sync.Handover.held home;
   grab home;
   set at 0 (word home 1);
   set home 1 at;
@@ -122,7 +122,7 @@ let leave (k : borrowed inout mutable hand) (home : u64) (at : u64) : unit
   let door = word home 3 in
   let more = word home 4 -| 1 in
   (if door <> 0 then (set home 4 more; if more = 0 then set home 3 0));
-  free home;
+  release home;
   if door <> 0 && more = 0 then (assume Pia.Task.Queue.held door; open_door k door)
 
 let apply (f : type where Body f unit) (b : moved member f) (k : borrowed inout mutable hand) : unit
@@ -134,26 +134,26 @@ let apply (f : type where Body f unit) (b : moved member f) (k : borrowed inout 
 (* Until `n` tasks have ended that were not taken from the list yet. *)
 let wait_for (k : borrowed inout mutable hand) (home : u64) (n : u64) : unit @reenters
 = let place : mutable [u64; 2] = zeros in
-  assume Pia.Sync.Spin.held home;
+  assume Pia.Sync.Handover.held home;
   grab home;
   let there = word home 2 in
-  if there >= n then free home
+  if there >= n then release home
   else
     (let door = door_at place in
      set home 3 door;
      set home 4 (n - there);
-     free home;
+     release home;
      wait_at k door)
 
 (* Joins those on the list, and is how many they were. The task of a ticket may
    still be on its way out. *)
 let reap (k : borrowed inout mutable hand) (home : u64) : u64 @reenters
-= assume Pia.Sync.Spin.held home;
+= assume Pia.Sync.Handover.held home;
   grab home;
   let first = word home 1 in
   set home 1 0;
   set home 2 0;
-  free home;
+  release home;
   let at : mutable u64 = first in
   let n : mutable u64 = 0 in
   let left : mutable u64 = max u64 in

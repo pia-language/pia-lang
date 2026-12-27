@@ -19,12 +19,12 @@ let many (m : borrowed spin_mutex tally @level(1)) (k : u32) : unit
 let account = type { held : u64 }
 
 let move_one (a : borrowed spin_mutex account @level(3)) (b : borrowed spin_mutex account @level(3)) : unit
-  requires a.at <> b.at
+  requires a.data.at <> b.data.at
 = lock2 a b (let (x : inout mutable account) (y : inout mutable account) : unit =>
     if x.held > 0 then (x.held <- x.held - 1; y.held <- y.held +| 1))
 
 let back_and_forth (a : borrowed spin_mutex account @level(3)) (b : borrowed spin_mutex account @level(3)) (i : usize) : unit
-  requires a.at <> b.at
+  requires a.data.at <> b.data.at
 = for k in 0 .. 20'000 do
     if i % 2 = 0 then move_one a b else move_one b a
   done
@@ -44,7 +44,7 @@ let moves () : i32
     match spin_of<@level(3)> { held = 1'000 } with
     | Err _ -> (let { held } = into_inner a in 4)
     | Ok b ->
-      let apart = a.at <> b.at in
+      let apart = a.data.at <> b.data.at in
       (if apart then spread i in 0 .. 8 do back_and_forth a b i done);
       let { held = x } = into_inner a in
       let { held = y } = into_inner b in

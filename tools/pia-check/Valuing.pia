@@ -1,0 +1,172 @@
+(* Pia.Check.Valuing: values for the graph solver's numbers, from any world of a
+   core file's goal (ADR 0122, amendment 2). A number that stands for a term is
+   what that is, or, where the term is no number, the first of those that stand
+   for the same as it; and one that stands for none is what its node makes of
+   numbers before it. Nothing here is computed: it shows that there are such
+   values, so that what the kernels find is so of the world. *)
+module Pia.Check.Valuing : Valuing
+
+import Pia.Check.CoreFile.Reader { logic }
+import Pia.Check.Terms.Terms { get, wide, means }
+import Pia.Check.World.World { is, size, steady, world, steady_at }
+import Pia.Check.Operators.Operators { op, node }
+import Pia.Check.Sayings.Sayings { valued, matched, one_row, one_sort }
+import Pia.Check.Numbers.Numbers { pair }
+import Pia.Check.Known.Known { given_so, put_at }
+import Pia.Check.Worth.Worth { worth }
+import Pia.Check.Ties.Ties { freed }
+
+interface Valuing = sig
+  let spec alike : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (x : u32) -> (t : u32) -> bool
+  (** The first of n numbers that stand for the same as the term t, or n. *)
+  let spec first : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (t : u32) -> (n : usize) -> usize
+    requires n <= len who
+    ensures result <= n
+  (** What number k is. *)
+  let spec value : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (nodes : [node]) -> (set : [pair]) -> (v : [int]) -> (k : u32) -> int
+    requires k < len who && len nodes = len who && nodes.[k].a < len v && nodes.[k].b < len v
+  (** The first n numbers are what they are; one that stands for no term is made
+      of two before it. *)
+  let spec ready : (nt : usize) -> (who : [u32]) -> (nodes : [node]) -> bool
+  let spec righted : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (nodes : [node]) -> (set : [pair]) -> (v : [int]) -> (n : usize) -> bool
+  let lemma righted_none : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (nodes : [node]) -> (set : [pair]) -> (v : [int]) -> unit
+    requires len nodes = len who
+    ensures righted class l tb nt who nodes set v 0
+  let lemma righted_more : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (nodes : [node]) -> (set : [pair]) -> (v : [int]) -> (u : [int]) -> (k : u32) -> unit
+    requires ready nt who nodes && righted class l tb nt who nodes set v k && k < len who && len nodes = len who && len v >= len who && len u = len v
+    requires forall (i in 0 .. len v). i <> k ==> u.[i] = v.[i]
+    requires nodes.[k].a < len v && nodes.[k].b < len v && u.[k] = value class l tb nt who nodes set v k
+    ensures righted class l tb nt who nodes set u (k + 1)
+  (** Then they are values of a world. *)
+  let lemma righted_all : (h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (nodes : [node]) -> (set : [pair]) -> (v : [int]) -> unit
+    requires nt <= 0xFFFF_FFFF && (h ==> world class l tb nt) && ready nt who nodes && len v = len who && righted class l tb nt who nodes set v (len who) && len who < 0xFFFF'FFFF
+    ensures h ==> valued class l tb nt who v && freed nt who nodes v && given_so who nodes set v
+end
+
+let spec alike (class : [u8]) (l : logic) (tb : u32) (nt : usize) (x : u32) (t : u32) : bool
+= x < nt && t < nt && one_sort class l tb x t && is x t
+
+let rec spec first (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (t : u32) (n : usize) : usize @opaque
+  decreases n
+= if n = 0 then 0 else (
+    let p = first class l tb nt who t (n - 1) in
+    if p < n - 1 then p else if alike class l tb nt who.[n - 1] t then n - 1 else n
+  )
+
+let spec value (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (k : u32) : int
+= let t = who.[k] in
+  if t = 0xFFFF_FFFF then put_at set nodes.[k].a
+  else if t >= nt then worth nodes.[k].op v.[nodes.[k].a] v.[nodes.[k].b] (size (t - nt))
+  else if wide (means class l.sort (tb + t)) then size t
+  else int (first class l tb nt who t (len who))
+
+let spec ready (nt : usize) (who : [u32]) (nodes : [node]) : bool @opaque
+= len nodes = len who && forall (k in 0 .. len who). nodes.[k].a < len who && nodes.[k].b < len who && (who.[k] >= nt && who.[k] <> 0xFFFF_FFFF ==> nodes.[k].a < k && nodes.[k].b < k)
+
+let spec righted (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (n : usize) : bool @opaque
+= len nodes = len who && forall (k in 0 .. n). k < len who && k < len v && k <= 0xFFFF_FFFF && nodes.[k].a < len v && nodes.[k].b < len v && v.[k] = value class l tb nt who nodes set v k
+
+let lemma righted_none (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) : unit
+  with righted
+= ()
+
+let lemma righted_more (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (u : [int]) (k : u32) : unit
+  with righted, ready
+= ()
+
+let rec lemma first_is (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (t : u32) (n : usize) (j : usize) : unit
+  requires n <= len who && j < n
+  ensures first class l tb nt who t n < n ==> alike class l tb nt who.[first class l tb nt who t n] t
+  ensures alike class l tb nt who.[j] t ==> first class l tb nt who t n <= j
+  decreases n
+  with first
+= if n = 1 then () else (
+    first_is class l tb nt who t (n - 1) (if j < n - 1 then j else 0)
+  )
+
+let rec lemma first_same (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (t : u32) (u : u32) (n : usize) : unit
+  requires n <= len who && alike class l tb nt t u
+  ensures first class l tb nt who t n = first class l tb nt who u n
+  decreases n
+  with first
+= if n = 0 then () else first_same class l tb nt who t u (n - 1)
+
+let lemma sized_same (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (p : u32) (q : u32) : unit
+  requires nt <= 0xFFFF_FFFF && (h ==> world class l tb nt) && p < nt && q < nt && get l.sort (tb + p) = get l.sort (tb + q) && wide (means class l.sort (tb + p))
+  ensures h ==> (size p = size q) = is p q
+  with steady
+= steady_at h class l tb nt p q
+
+let lemma right_at (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (k : u32) : unit
+  requires len v = len who && righted class l tb nt who nodes set v (len who) && k < len who
+  ensures len nodes = len who
+  ensures nodes.[k].a < len v && nodes.[k].b < len v && v.[k] = value class l tb nt who nodes set v k
+  with righted
+= ()
+
+let lemma value_of (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (k : u32) : unit
+  requires len v = len who && righted class l tb nt who nodes set v (len who) && k < len who && who.[k] < nt && nt <= 0xFFFF_FFFF
+  ensures v.[k] = (if wide (means class l.sort (tb + who.[k])) then size who.[k] else int (first class l tb nt who who.[k] (len who)))
+= right_at class l tb nt who nodes set v k
+
+(* Two numbers of one sort are one just where their terms are the same. *)
+let lemma pair_so (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (j : u32) (k : u32) : unit
+  requires nt <= 0xFFFF_FFFF && (h ==> world class l tb nt) && len v = len who && righted class l tb nt who nodes set v (len who) && j < len who && k < len who
+  requires who.[j] < nt && who.[k] < nt && one_sort class l tb who.[j] who.[k]
+  ensures h ==> (v.[j] = v.[k]) = is who.[j] who.[k]
+= value_of class l tb nt who nodes set v j;
+  value_of class l tb nt who nodes set v k;
+  if wide (means class l.sort (tb + who.[j])) then sized_same h class l tb nt who.[j] who.[k] else (
+    first_is class l tb nt who who.[j] (len who) j;
+    assert (alike class l tb nt who.[j] who.[j] && alike class l tb nt who.[k] who.[k]);
+    first_is class l tb nt who who.[k] (len who) k;
+    if alike class l tb nt who.[j] who.[k] then first_same class l tb nt who who.[j] who.[k] (len who) else ()
+  )
+
+let lemma pair_may (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (j : u32) (k : u32) : unit
+  requires nt <= 0xFFFF_FFFF && (h ==> world class l tb nt) && len v = len who && righted class l tb nt who nodes set v (len who) && j < len who && k < len who
+  ensures h && who.[j] < nt && who.[k] < nt && one_sort class l tb who.[j] who.[k] ==> (v.[j] = v.[k]) = is who.[j] who.[k]
+= if who.[j] < nt && who.[k] < nt && one_sort class l tb who.[j] who.[k] then pair_so h class l tb nt who nodes set v j k else ()
+
+let lemma one_none (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (v : [int]) (j : u32) : unit
+  requires len v = len who && j < len who
+  ensures one_row class l tb nt who v j 0
+  with one_row
+= ()
+
+let lemma one_more (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (v : [int]) (j : u32) (k : u32) (n : u32) : unit
+  requires (h ==> one_row class l tb nt who v j k) && k < len who && j < len who && len v = len who && n = k + 1
+  requires h && who.[j] < nt && who.[k] < nt && one_sort class l tb who.[j] who.[k] ==> (v.[j] = v.[k]) = is who.[j] who.[k]
+  ensures h ==> one_row class l tb nt who v j n
+  with one_row
+= ()
+
+let rec lemma row_so (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (j : u32) (n : u32) : unit
+  requires nt <= 0xFFFF_FFFF && (h ==> world class l tb nt) && len v = len who && righted class l tb nt who nodes set v (len who) && j < len who && n <= len who
+  ensures h ==> one_row class l tb nt who v j n
+  decreases n
+= if n = 0 then one_none class l tb nt who v j else (
+    row_so h class l tb nt who nodes set v j (n - 1);
+    pair_may h class l tb nt who nodes set v j (n - 1);
+    one_more h class l tb nt who v j (n - 1) n
+  )
+
+let rec lemma rows_so (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) (n : u32) : unit
+  requires nt <= 0xFFFF_FFFF && (h ==> world class l tb nt) && len v = len who && righted class l tb nt who nodes set v (len who) && n <= len who && len who < 0xFFFF'FFFF
+  ensures h ==> forall (j in 0 .. n). one_row class l tb nt who v j (len who)
+  decreases n
+= if n = 0 then () else (
+    rows_so h class l tb nt who nodes set v (n - 1);
+    row_so h class l tb nt who nodes set v (n - 1) (len who)
+  )
+
+let lemma rows_match (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (v : [int]) : unit
+  requires (h ==> forall (j in 0 .. len who). one_row class l tb nt who v j (len who)) && len v = len who
+  ensures h ==> matched class l tb nt who v
+  with matched
+= ()
+
+let lemma righted_all (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (set : [pair]) (v : [int]) : unit
+  with righted, ready, valued, freed, given_so
+= rows_so h class l tb nt who nodes set v (len who);
+  rows_match h class l tb nt who v

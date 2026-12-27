@@ -8,6 +8,7 @@
 module Pia.Check.Operators : Operators
 
 import Pia.Check.Rounds.Rounds { rule }
+import Pia.Check.World.World { product, power, roofed }
 import Pia.Check.Kernels.Kernels { filled, note, news, good }
 import Pia.Check.Asking.Asking { finding, backed, is_shown, shown_good, says_kept, ask_all }
 import Pia.Check.Claims.Claims { how, claim, holds, claims_so, says_of, claim_so, linked, known, known_of, linked_kept, is_said, find, noted, noted_none, noted_join, noted_is }
@@ -20,12 +21,6 @@ interface Operators = sig
       and 1. It is asked the claims that a term is less than another, or at
       most it, and meets Pia.Check.Kernels's Kernel. *)
   let operators = type { nodes : borrowed [node]; claims : borrowed [claim]; zero : u32; one : u32 }
-  (** A product. *)
-  let spec times : (a : int) -> (b : int) -> int
-  (** 2 to the b, and 1 for a b below 0. *)
-  let spec power : (b : int) -> int
-  (** Where a and b are less than a power of 2, so is t. *)
-  let spec roofed : (a : int) -> (b : int) -> (t : int) -> bool
   (** What an operator says of the number t that it makes of a and b. It says
       nothing of numbers below 0, but for an `and` with one that is not. *)
   let spec tells : (o : op) -> (a : int) -> (b : int) -> (t : int) -> bool
@@ -115,22 +110,22 @@ interface Operators = sig
     ensures result && power a <= power b
   let spec times_up : (a : int) -> (b : int) -> bool
     requires a >= 0 && b >= 0
-    ensures result && times a b >= 0
+    ensures result && product a b >= 0
   let spec times_order : (a : int) -> (b : int) -> (c : int) -> (d : int) -> bool
     requires 0 <= a && a <= c && 0 <= b && b <= d
-    ensures result && times a b <= times c d
+    ensures result && product a b <= product c d
   let spec part_up : (a : int) -> (d : int) -> (t : int) -> bool
-    requires a >= 0 && d >= 1 && times d t <= a && a < times d t + d
+    requires a >= 0 && d >= 1 && product d t <= a && a < product d t + d
     ensures result && 0 <= t && t <= a
   let spec part_order : (a : int) -> (d : int) -> (t : int) -> (b : int) -> (e : int) -> (u : int) -> bool
     requires 0 <= a && a <= b && 1 <= e && e <= d
-    requires times d t <= a && a < times d t + d && times e u <= b && b < times e u + e
+    requires product d t <= a && a < product d t + d && product e u <= b && b < product e u + e
     ensures result && t <= u
   let spec under_roof : (a : int) -> (b : int) -> (t : int) -> (m : int) -> bool
     requires roofed a b t && a < power m && b < power m
     ensures result && t < power m
   let spec times_one : (b : int) -> bool
-    ensures result && times 1 b = b
+    ensures result && product 1 b = b
   let spec up : (o : op) -> (a : int) -> (b : int) -> (t : int) -> bool
     requires tells o a b t && is_plain o = false && a >= 0 && holds (least o) 0 b
     ensures result && 0 <= t
@@ -232,18 +227,6 @@ interface Operators = sig
     ensures result && wayed nodes claims zero one now lo hi k g
 end
 
-(* A product, which a proof opens only where it has to. *)
-let spec times (a : int) (b : int) : int @opaque = a * b
-
-(** 2 to the b, and 1 for a b below 0. *)
-let rec spec power (b : int) : int @opaque
-  decreases (if b > 0 then b else 0)
-= if b <= 0 then 1 else 2 * power (b - 1)
-
-(** Where a and b are less than a power of 2, so is t. *)
-let spec roofed (a : int) (b : int) (t : int) : bool @opaque
-= forall (m : int). a < power m && b < power m ==> t < power m
-
 (** What an operator says of the number t that it makes of a and b. *)
 let spec tells (o : op) (a : int) (b : int) (t : int) : bool @opaque
 = match o with
@@ -251,10 +234,10 @@ let spec tells (o : op) (a : int) (b : int) (t : int) : bool @opaque
   | And -> (a >= 0 ==> 0 <= t && t <= a) && (b >= 0 ==> 0 <= t && t <= b)
   | Or -> a >= 0 && b >= 0 ==> a <= t && b <= t && roofed a b t
   | Xor -> a >= 0 && b >= 0 ==> 0 <= t && roofed a b t
-  | Times -> t = times a b
-  | Shl -> b >= 0 ==> t = times a (power b)
-  | Shr -> a >= 0 && b >= 0 ==> times (power b) t <= a && a < times (power b) t + power b
-  | Div -> a >= 0 && b > 0 ==> times b t <= a && a < times b t + b
+  | Times -> t = product a b
+  | Shl -> b >= 0 ==> t = product a (power b)
+  | Shr -> a >= 0 && b >= 0 ==> product (power b) t <= a && a < product (power b) t + power b
+  | Div -> a >= 0 && b > 0 ==> product b t <= a && a < product b t + b
   | Rem -> a >= 0 && b > 0 ==> 0 <= t && t < b && t <= a
 
 let rec spec power_up (b : int) : bool
@@ -268,20 +251,20 @@ let rec spec power_order (a : int) (b : int) : bool
 = power_up a && power_up (b - 1) && (if b <= 0 || a = b then true else power_order a (b - 1))
 
 let spec times_up (a : int) (b : int) : bool
-  with times
+  with product
 = true
 
 let spec times_order (a : int) (b : int) (c : int) (d : int) : bool
-  with times
+  with product
 = a * b <= c * b && c * b <= c * d
 
 (* The quotient t of a by d. *)
 let spec part_up (a : int) (d : int) (t : int) : bool
-  with times
+  with product
 = (if t < 0 then d * t <= 0 - d else t <= d * t)
 
 let spec part_order (a : int) (d : int) (t : int) (b : int) (e : int) (u : int) : bool
-  with times
+  with product
 = part_up a d t && e * t <= d * t && (if t > u then e * t >= e * u + e else true)
 
 let spec under_roof (a : int) (b : int) (t : int) (m : int) : bool
@@ -289,7 +272,7 @@ let spec under_roof (a : int) (b : int) (t : int) (m : int) : bool
 = true
 
 let spec times_one (b : int) : bool
-  with times
+  with product
 = true
 
 (* Whether an operator's second number may be 0. *)

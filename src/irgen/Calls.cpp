@@ -2004,6 +2004,21 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
       return std::nullopt;
     operands.push_back(argument(*c, *args[i]));
   }
+  std::vector<BindingPtr> states;
+  if (!contract_ && !ghost_) {
+    std::vector<BindingPtr> records;
+    for (size_t i = 0; i < sig.params.size() && i < args.size(); ++i)
+      if (BindingPtr b = args[i] && writes(sig.params[i]) && !sig.params[i].spec
+                             ? rootOf(*args[i])
+                             : nullptr;
+          b && !b->region && b->type)
+        if (b->state || mayFill(sig.params[i].type))
+          (b->state ? states : records).push_back(b);
+    mixStates(states);
+    for (const BindingPtr &b : records)
+      for (const BindingPtr &s : states)
+        shareTaken(s, b->type, b, b->lenders);
+  }
   Lenders lenders;
   // A result that mentions a region borrows what the arguments for that
   // region's parameters borrow, not the arguments themselves: so `alloc
@@ -2015,7 +2030,9 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
     }
     addLenders(lenders, regionLenders(sig, sig.resultRegions, args));
     shareStorage(sig, args, lenders);
-    shareTaken(sig, args, lenders);
+    if (sig.result && !lendsFresh(sig))
+      for (const BindingPtr &s : states)
+        shareTaken(s, sig.result, nullptr, lenders);
   }
   // A result that says no loan of its own holds what its arguments with
   // slices lend, as the callee may return them or views of them (#1465,

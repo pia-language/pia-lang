@@ -32,7 +32,7 @@ let shared () : u32 @suspends
 let account = type { cents : u32 }
 
 let pay (a : borrowed mutex account) (b : borrowed mutex account) (cents : u32) : bool @suspends
-= if a.at = b.at then true
+= if a.data.at = b.data.at then true
   else wait (lock2 a b (let [cents] (x : inout mutable account) (y : inout mutable account) : bool =>
     if x.cents >= cents && y.cents <= 1'000'000 && cents <= 1'000'000
     then (x.cents <- x.cents - cents; y.cents <- y.cents + cents; true) else false))

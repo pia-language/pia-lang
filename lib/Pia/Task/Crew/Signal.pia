@@ -10,14 +10,14 @@
 
    Trusted for this: a signal's memory is its own from when it is made to
    `close`; its words are touched only with the first of them held
-   (Pia.Sync.Spin), for a few steps; and what a task keeps on its stack for the
+   (Pia.Sync.Handover), for a few steps; and what a task keeps on its stack for the
    line stays there while it stands in it. *)
 module Pia.Task.Crew.Signal @trusted : Signals
 
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Pool.Pools
 import Pia.Mem.Cache.Caches
-import Pia.Sync.Spin.Spins { grab, free }
+import Pia.Sync.Handover.Handovers { grab }
 import Pia.Task.Queue.Queues { address }
 import Pia.Task.Crew.Line.Lines { line, no_line, door_at, stand, call }
 import Pia.Task.Crew.Crews { hand, wait_at, open_door, open_doors, spend }
@@ -68,14 +68,14 @@ let semaphore = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @
 let permit = type { home : borrowed semaphore } @linear @sealed @sendable
 let barrier = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
 
-(* A signal's words are the one that Pia.Sync.Spin takes, the two of its line,
+(* A signal's words are the one that Pia.Sync.Handover takes, the two of its line,
    the permits that are free, or how many have come to a barrier, or whether an
    event has happened, and for how many a barrier is. *)
 let word (at : u64) (i : int{0..4}) : u64 = let w : [u64] = unsafe view (at +| i * 8) 1 in w.[0]
 let put (at : u64) (i : int{0..4}) (x : u64) : unit = let w : mutable [u64] = unsafe view (at +| i * 8) 1 in w.[0] <- x
 
-let lock (at : u64) : unit = assume Pia.Sync.Spin.held at; grab at
-let unlock (at : u64) : unit = assume Pia.Sync.Spin.held at; free at
+let lock (at : u64) : unit = assume Pia.Sync.Handover.held at; grab at
+let unlock (at : u64) : unit = assume Pia.Sync.Handover.held at; Pia.Sync.Handover.release at
 
 let those_waiting (at : u64) : line = let l : [line] = unsafe view (at +| 8) 1 in l.[0]
 let keep_waiting (at : u64) (x : line) : unit = let l : mutable [line] = unsafe view (at +| 8) 1 in l.[0] <- x

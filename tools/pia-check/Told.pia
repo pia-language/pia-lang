@@ -1,0 +1,243 @@
+(* Pia.Check.Told: the tables of the graph solver's kernels tell what the facts
+   say (ADR 0122, amendment 2). A fact is so in a world just where what it says
+   is. Here is the look at the links, the claims, the rows and the nodes that
+   finds that each says the same as its fact, so that such a world is a fair one
+   to every kernel. *)
+module Pia.Check.Told : Told
+
+import Pia.Check.Numbers.Numbers { val, small, is_small }
+import Pia.Check.World.World { size }
+import Pia.Check.Claims.Claims as C { how, claim, claims_so }
+import Pia.Check.Equality.Equality { link, linked, so }
+import Pia.Check.Order.Order as O { ordered, listed }
+import Pia.Check.Sums.Sums as S { row, part, keeps }
+import Pia.Check.Operators.Operators as Q { op, node, nodes_so, tells }
+import Pia.Check.Sayings.Sayings { saying, meant }
+import Pia.Check.Worth.Worth { worth, worth_tells }
+import Pia.Check.Ties.Ties { freed, freed_at }
+import Pia.Check.Valuing.Valuing { ready }
+
+interface Told = sig
+  (** Each fact is so in w just where what it says is, or `h` is not so. *)
+  let spec written : (h : bool) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (say : [saying]) -> (v : [int]) -> (w : [bool]) -> bool
+  let lemma written_at : (h : bool) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (say : [saying]) -> (v : [int]) -> (w : [bool]) -> (f : u32) -> unit
+    requires written h claims rows parts say v w && f < len say
+    ensures len w = len say && w.[f] = (h ==> meant claims rows parts say.[f] v)
+  let lemma written_len : (h : bool) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (say : [saying]) -> (v : [int]) -> (w : [bool]) -> unit
+    requires written h claims rows parts say v w
+    ensures len w = len say
+  (** The links, the orders, the claims and the rows say what their facts do. *)
+  let links_told : (spec h : bool) -> (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (links : [link]) -> (n : u32) -> (spec v : [int]) -> (spec w : [bool]) -> bool
+    requires written h claims rows parts say v w && len v = n
+    ensures result ==> linked links n (len say) && (h ==> so links v w)
+  let orders_told : (spec h : bool) -> (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (orders : [O.claim]) -> (n : u32) -> (spec v : [int]) -> (spec w : [bool]) -> bool
+    requires written h claims rows parts say v w && len v = n
+    ensures result ==> listed orders n (len say) && (h ==> ordered orders v w)
+  let rows_told : (spec h : bool) -> (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (n : u32) -> (spec v : [int]) -> (spec w : [bool]) -> bool
+    requires written h claims rows parts say v w && len v = n && forall (i in 0 .. len parts). parts.[i].term < n
+    ensures result ==> S.shaped rows parts n (len say) && (h ==> S.kept_by rows parts v w)
+  let claims_told : (spec h : bool) -> (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (n : u32) -> (spec v : [int]) -> (spec w : [bool]) -> bool
+    requires written h claims rows parts say v w && len v = n
+    ensures result ==> (forall (c in 0 .. len claims). claims.[c].a < n && claims.[c].b < n && claims.[c].fact < len say) && (h ==> claims_so claims v w)
+  (** Each part names a number that there is. *)
+  let parts_in : (parts : [part]) -> (n : u32) -> bool
+    ensures result ==> forall (i in 0 .. len parts). parts.[i].term < n
+  let spec idle : (o : op) -> bool
+  (** The nodes are of numbers that there are, one that stands for no term of
+      two before it, and one that does of nothing. *)
+  let nodes_ready : (nt : usize) -> (who : [u32]) -> (nodes : [node]) -> bool
+    ensures result ==> ready nt who nodes && forall (k in 0 .. len who). nodes.[k].a < len who && nodes.[k].b < len who && (who.[k] < nt || who.[k] = 0xFFFF_FFFF ==> idle nodes.[k].op)
+  let lemma nodes_fair : (h : bool) -> (nt : usize) -> (who : [u32]) -> (nodes : [node]) -> (v : [int]) -> unit
+    requires (h ==> freed nt who nodes v) && len who = len v && len nodes = len who && len who < 0xFFFF_FFFF
+    requires forall (k in 0 .. len who). nodes.[k].a < len who && nodes.[k].b < len who && (who.[k] < nt || who.[k] = 0xFFFF_FFFF ==> idle nodes.[k].op)
+    ensures h ==> nodes_so nodes v
+end
+
+let spec written (h : bool) (claims : [claim]) (rows : [row]) (parts : [part]) (say : [saying]) (v : [int]) (w : [bool]) : bool @opaque
+= len w = len say && forall (f in 0 .. len say). w.[f] = (h ==> meant claims rows parts say.[f] v)
+
+let lemma written_at (h : bool) (claims : [claim]) (rows : [row]) (parts : [part]) (say : [saying]) (v : [int]) (w : [bool]) (f : u32) : unit
+  with written
+= ()
+
+let lemma written_len (h : bool) (claims : [claim]) (rows : [row]) (parts : [part]) (say : [saying]) (v : [int]) (w : [bool]) : unit
+  with written
+= ()
+
+let spec alike (o : how) (p : how) : bool
+= match o with
+  | Same -> (match p with | Same -> true | _ -> false)
+  | Apart -> (match p with | Apart -> true | _ -> false)
+  | Less -> (match p with | Less -> true | _ -> false)
+  | Most -> (match p with | Most -> true | _ -> false)
+
+let is_alike (o : how) (p : how) : bool
+  ensures result = alike o p
+= match o with
+  | Same -> (match p with | Same -> true | _ -> false)
+  | Apart -> (match p with | Apart -> true | _ -> false)
+  | Less -> (match p with | Less -> true | _ -> false)
+  | Most -> (match p with | Most -> true | _ -> false)
+
+let lemma said_holds (claims : [claim]) (rows : [row]) (parts : [part]) (c : u32) (a : u32) (b : u32) (o : how) (f : saying) (v : [int]) : unit
+  requires c < len claims && claims.[c].a = a && claims.[c].b = b && alike claims.[c].how o && a < len v && b < len v
+  requires (match f with | Claimed d -> d = c | _ -> false)
+  ensures meant claims rows parts f v = C.holds o v.[a] v.[b]
+  with meant
+= ()
+
+(* The fact f claims o of a and b. *)
+let claims_that (spec h : bool) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (f : u32) (a : u32) (b : u32) (o : how) (spec v : [int]) (spec w : [bool]) : bool
+  requires written h claims rows parts say v w && a < len v && b < len v
+  ensures result ==> f < len say && len w = len say && (h ==> w.[f] = C.holds o v.[a] v.[b])
+= if f < len say then (
+    written_at h claims rows parts say v w f;
+    match say.[f] with
+    | Claimed c -> if c < len claims then (
+        let same = is_alike claims.[c].how o in
+        if same && claims.[c].a = a && claims.[c].b = b then (said_holds claims rows parts c a b o say.[f] v; true) else false
+      ) else false
+    | _ -> false
+  ) else false
+
+let links_told (spec h : bool) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (links : [link]) (n : u32) (spec v : [int]) (spec w : [bool]) : bool
+= let ok : mutable bool = n < 0xFFFF_FFFF && len say < 0xFFFF_FFFF && len links < 0xFFFF_FFFF in
+  for k in 0 .. len links
+    invariant ok ==> n < 0xFFFF_FFFF && len say < 0xFFFF_FFFF && len links < 0xFFFF_FFFF
+    invariant ok ==> forall (i in 0 .. k). links.[i].a < n && links.[i].b < n && links.[i].fact < len say && links.[i].fact < len w && (h ==> w.[links.[i].fact] = (v.[links.[i].a] = v.[links.[i].b]))
+  do
+    let x = links.[k] in
+    if x.a < n && x.b < n then (
+      let told = claims_that h say claims rows parts x.fact x.a x.b Same v w in
+      ok <- ok && told
+    ) else ok <- false
+  done;
+  ok
+
+let orders_told (spec h : bool) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (orders : [O.claim]) (n : u32) (spec v : [int]) (spec w : [bool]) : bool
+= let ok : mutable bool = n < 0x7FFF_FFFF && len say < 0xFFFF_FFFF && len orders < 0xFFFF_FFFF in
+  for k in 0 .. len orders
+    invariant ok ==> n < 0x7FFF_FFFF && len say < 0xFFFF_FFFF && len orders < 0xFFFF_FFFF
+    invariant ok ==> forall (i in 0 .. k). orders.[i].a < n && orders.[i].b < n && orders.[i].fact < len say && orders.[i].fact < len w && (h ==> w.[orders.[i].fact] = O.holds orders.[i] v)
+  do
+    let x = orders.[k] in
+    if x.a < n && x.b < n then (
+      let o : how = if x.strict then Less else Most in
+      let told = claims_that h say claims rows parts x.fact x.a x.b o v w in
+      ok <- ok && told
+    ) else ok <- false
+  done;
+  ok
+
+let lemma row_kept (h : bool) (claims : [claim]) (rows : [row]) (parts : [part]) (say : [saying]) (v : [int]) (w : [bool]) (f : u32) (g : u32) : unit
+  requires written h claims rows parts say v w && f < len say && g < len rows && rows.[g].hi <= len parts && forall (i in 0 .. len parts). parts.[i].term < len v
+  requires (match say.[f] with | Rowed r -> r = g | _ -> false)
+  ensures f < len w && (h ==> w.[f] = keeps rows parts g v)
+  with meant, written
+= ()
+
+let lemma rows_kept (h : bool) (rows : [row]) (parts : [part]) (v : [int]) (w : [bool]) : unit
+  requires len rows < 0xFFFF_FFFF && forall (i in 0 .. len parts). parts.[i].term < len v
+  requires forall (i in 0 .. len rows). rows.[i].hi <= len parts && rows.[i].fact < len w && (h ==> w.[rows.[i].fact] = keeps rows parts i v)
+  ensures h ==> S.kept_by rows parts v w
+  with S.kept_by
+= ()
+
+let rows_told (spec h : bool) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (n : u32) (spec v : [int]) (spec w : [bool]) : bool
+= if n >= 0x7FFF_FFFF || len say >= 0xFFFF_FFFF || len rows >= 0xFFFF_FFFF || len parts >= 0xFFFF_FFFF then false else (
+  written_len h claims rows parts say v w;
+  let ok : mutable bool = true in
+  for g in 0 .. len rows
+    invariant ok ==> forall (i in 0 .. g). rows.[i].lo <= rows.[i].hi && rows.[i].hi <= len parts && rows.[i].fact < len say && small rows.[i].most
+    invariant ok ==> forall (i in 0 .. g). h ==> w.[rows.[i].fact] = keeps rows parts i v
+  do
+    let x = rows.[g] in
+    if x.lo <= x.hi && x.hi <= len parts && x.fact < len say then (
+      let fits = is_small x.most in
+      match say.[x.fact] with
+      | Rowed r -> if r = g then (row_kept h claims rows parts say v w x.fact g; ok <- ok && fits) else ok <- false
+      | _ -> ok <- false
+    ) else ok <- false
+  done;
+  if ok then (rows_kept h rows parts v w; true) else false)
+
+let lemma claims_kept (h : bool) (claims : [claim]) (v : [int]) (w : [bool]) : unit
+  requires forall (c in 0 .. len claims). claims.[c].a < len v && claims.[c].b < len v && claims.[c].fact < len w && (h ==> w.[claims.[c].fact] = C.holds claims.[c].how v.[claims.[c].a] v.[claims.[c].b])
+  ensures h ==> claims_so claims v w
+  with claims_so
+= ()
+
+let claims_told (spec h : bool) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (n : u32) (spec v : [int]) (spec w : [bool]) : bool
+= let ok : mutable bool = true in
+  for k in 0 .. len claims
+    invariant ok ==> forall (c in 0 .. k). claims.[c].a < n && claims.[c].b < n && claims.[c].fact < len say && claims.[c].fact < len w && (h ==> w.[claims.[c].fact] = C.holds claims.[c].how v.[claims.[c].a] v.[claims.[c].b])
+  do
+    let x = claims.[k] in
+    if x.a < n && x.b < n then (
+      let told = claims_that h say claims rows parts x.fact x.a x.b x.how v w in
+      ok <- ok && told
+    ) else ok <- false
+  done;
+  if ok then (claims_kept h claims v w; true) else false
+
+let parts_in (parts : [part]) (n : u32) : bool
+= let ok : mutable bool = true in
+  for k in 0 .. len parts
+    invariant ok ==> forall (i in 0 .. k). parts.[i].term < n
+  do if parts.[k].term >= n then ok <- false else () done;
+  ok
+
+let spec idle (o : op) : bool = match o with | Plain -> true | _ -> false
+
+let is_idle (o : op) : bool
+  ensures result = idle o
+= match o with | Plain -> true | _ -> false
+
+let node_ready (nt : usize) (t : u32) (x : node) (k : usize) (n : usize) : bool
+  ensures result = (x.a < n && x.b < n && (t >= nt && t <> 0xFFFF_FFFF ==> x.a < k && x.b < k) && (t < nt || t = 0xFFFF_FFFF ==> idle x.op))
+= if x.a < n && x.b < n then (
+    if t < nt || t = 0xFFFF_FFFF then is_idle x.op else x.a < k && x.b < k
+  ) else false
+
+let nodes_ready (nt : usize) (who : [u32]) (nodes : [node]) : bool
+  with ready
+= if len nodes <> len who then false else (
+  let ok : mutable bool = true in
+  for k in 0 .. len who
+    invariant ok ==> forall (i in 0 .. k). nodes.[i].a < len who && nodes.[i].b < len who && (who.[i] >= nt && who.[i] <> 0xFFFF_FFFF ==> nodes.[i].a < i && nodes.[i].b < i) && (who.[i] < nt || who.[i] = 0xFFFF_FFFF ==> idle nodes.[i].op)
+  do
+    let good = node_ready nt who.[k] nodes.[k] k (len who) in
+    ok <- ok && good
+  done;
+  ok)
+
+let spec node_so (nodes : [node]) (v : [int]) (k : usize) : bool
+= k < len nodes && k < len v && nodes.[k].a < len v && nodes.[k].b < len v && tells nodes.[k].op v.[nodes.[k].a] v.[nodes.[k].b] v.[k]
+
+let lemma plain_so (o : op) (a : int) (b : int) (t : int) : unit
+  requires idle o
+  ensures tells o a b t
+  with tells
+= ()
+
+let lemma node_fair (h : bool) (nt : usize) (who : [u32]) (nodes : [node]) (v : [int]) (k : u32) : unit
+  requires (h ==> freed nt who nodes v) && len who = len v && len nodes = len who && k < len who
+  requires nodes.[k].a < len who && nodes.[k].b < len who && (who.[k] < nt || who.[k] = 0xFFFF_FFFF ==> idle nodes.[k].op)
+  ensures h ==> node_so nodes v k
+= if who.[k] < nt || who.[k] = 0xFFFF_FFFF then plain_so nodes.[k].op v.[nodes.[k].a] v.[nodes.[k].b] v.[k]
+  else (
+    freed_at h nt who nodes v k;
+    worth_tells nodes.[k].op v.[nodes.[k].a] v.[nodes.[k].b] (size (who.[k] - nt))
+  )
+
+let lemma nodes_all (h : bool) (nodes : [node]) (v : [int]) : unit
+  requires len nodes = len v && len nodes < 0xFFFF_FFFF && forall (k in 0 .. len nodes). h ==> node_so nodes v k
+  ensures h ==> nodes_so nodes v
+  with nodes_so
+= ()
+
+let lemma nodes_fair (h : bool) (nt : usize) (who : [u32]) (nodes : [node]) (v : [int]) : unit
+= for k in 0 .. len who
+    invariant forall (i in 0 .. k). h ==> node_so nodes v i
+  do node_fair h nt who nodes v k done;
+  nodes_all h nodes v

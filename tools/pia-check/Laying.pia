@@ -1,0 +1,989 @@
+(* Pia.Check.Laying: lays the tables of the graph solver for a goal (ADR 0122,
+   amendment 2). It starts from the terms that the goal supposes and goes on to
+   what those are made of. Each number becomes one of the kernels' numbers, each
+   bool two facts, and each operator the first rules that say what it does, with
+   the reason for each. Nothing here is trusted or proved: Pia.Check.Front
+   looks at every entry before a kernel sees it. *)
+module Pia.Check.Laying : Laying
+
+import Pia.Check.CoreFile.Reader { logic }
+import Pia.Check.Terms.Terms { row, meaning, from_row, is_takes, nth_arg, is_wide }
+import Pia.Check.World.World { is_regular }
+import Pia.Check.Bounds.Bounds { named }
+import Pia.Check.Rounds.Rounds { rule }
+import Pia.Check.Numbers.Numbers { pair, is_small, less, sum, minus, times }
+import Pia.Check.Claims.Claims { how, claim }
+import Pia.Check.Equality.Equality { link }
+import Pia.Check.Order.Order as O
+import Pia.Check.Sums.Sums as S { part }
+import Pia.Check.Operators.Operators { op, node }
+import Pia.Check.Sayings.Sayings { saying }
+import Pia.Check.Reasons.Reasons { guess, way, reason }
+
+interface Laying = sig
+  (** What a number is made of: ca times a and cb times b. *)
+  let made = type { some : bool; a : u32; ca : i32; b : u32; cb : i32 }
+  (** Number q is how often `by` goes into number e. *)
+  let cut = type { q : u32; e : u32; by : u32 }
+  (** Number k is made of the bits of x and y. *)
+  let roof = type { k : u32; x : u32; y : u32 }
+  (** A goal may be split on whether term t is true, once fact `on` is known,
+      or at once where that is 0, and neither of t nor u is. *)
+  let choice = type { on : u32; t : u32; u : u32 }
+  (** The tables, and how far each is filled. The first lines are those that
+      Pia.Check.Front looks at. `loc` and `lit` have the number of a term and
+      its first fact, `queue` the terms to look at; the rest finds what there
+      is already, and `tk` and `tc` are the sum that is being made. *)
+  let laying (r : region) = type {
+    who : borrowed(r) mutable [u32]; nodes : borrowed(r) mutable [node]; set : borrowed(r) mutable [pair]; say : borrowed(r) mutable [saying];
+    links : borrowed(r) mutable [link]; orders : borrowed(r) mutable [O.claim]; claims : borrowed(r) mutable [claim]; rows : borrowed(r) mutable [S.row]; parts : borrowed(r) mutable [part];
+    rules : borrowed(r) mutable [rule]; needs : borrowed(r) mutable [u32]; reasons : borrowed(r) mutable [reason];
+    known : borrowed(r) mutable [bool]; num : borrowed(r) mutable [pair]; defs : borrowed(r) mutable [made];
+    loc : borrowed(r) mutable [u32]; lit : borrowed(r) mutable [u32]; queue : borrowed(r) mutable [u32]; after : borrowed(r) mutable [u32];
+    apps : borrowed(r) mutable [u32]; chead : borrowed(r) mutable [u32]; cnext : borrowed(r) mutable [u32]; rhead : borrowed(r) mutable [u32]; rnext : borrowed(r) mutable [u32];
+    cuts : borrowed(r) mutable [cut]; roofs : borrowed(r) mutable [roof]; choices : borrowed(r) mutable [choice];
+    tk : borrowed(r) mutable [u32]; tc : borrowed(r) mutable [i32];
+    n : u32; ns : u32; nf : u32; nl : u32; no : u32; nc : u32; nr : u32; np : u32; nj : u32; nq : u32;
+    nd : u32; nk : u32; nu : u32; ng : u32; nh : u32; nt : u32; open : u32; skip : bool; full : bool; most : pair
+  }
+  (** Lays the tables for the goal whose guesses, at `given`, are of the nt
+      terms that start at tb; `via` marks rows that are looked at too. *)
+  let lay : (r : region) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : u32) -> (given : [guess]) -> (via : [u32]) -> (@keeps w : inout mutable laying r) -> unit
+end
+
+let none : u32 = 0xFFFF_FFFF
+
+let store (t : type) (@keeps xs : inout mutable [t]) (i : usize) (x : t) : unit
+  ensures len xs = old (len xs)
+= if i < len xs then xs.[i] <- x else ()
+
+let node_at (xs : [node]) (i : usize) : node = if i < len xs then xs.[i] else { op = Plain; a = 0; b = 0 }
+let pair_at (xs : [pair]) (i : usize) : pair = if i < len xs then xs.[i] else { h = 0; l = 0 }
+let is_known (r : region) (w : laying r) (k : u32) : bool = k < len w.known && w.known.[k]
+let few (n : i64) : pair = { h = 0; l = n }
+(* 2 to the 65th. *)
+let far () : pair = { h = 0x20; l = 0 }
+let plus (a : pair) (b : pair) : pair = if is_small a && is_small b then sum a b else { h = 0x7000_0000_0000_0000; l = 0 }
+let less_than (a : pair) (b : pair) : bool = is_small a && is_small b && less a b
+let equal (a : pair) (b : pair) : bool = a.h = b.h && a.l = b.l
+
+let new_number (r : region) (@keeps w : inout mutable laying r) (t : u32) (o : op) (a : u32) (b : u32) : u32
+= let k = w.n in
+  let i : usize = k in
+  w.full <- w.full || i >= len w.who || i >= len w.nodes || i >= len w.defs || i >= len w.known || i >= len w.num;
+  store w.who k t;
+  store w.nodes k { op = o; a = a; b = b };
+  store w.known k false;
+  store w.defs k { some = false; a = 0; ca = 0; b = 0; cb = 0 };
+  w.n <- k +| 1;
+  if w.full then 0 else k
+
+let new_fact (r : region) (@keeps w : inout mutable laying r) (x : saying) : u32
+= let f = w.nf in
+  let i : usize = f in
+  w.full <- w.full || i >= len w.say;
+  store w.say f x;
+  w.nf <- f +| 1;
+  if w.full then none else f
+
+(* What the next rule needs. *)
+let need (r : region) (@keeps w : inout mutable laying r) (f : u32) : unit
+= let i : usize = w.nq in
+  w.skip <- w.skip || f = none;
+  w.full <- w.full || i >= len w.needs;
+  store w.needs i f;
+  w.nq <- w.nq +| 1
+
+(* The rule with those needs, unless it says nothing. *)
+let gives (r : region) (@keeps w : inout mutable laying r) (f : u32) (y : way) (t : u32) (a : u32) (b : u32) : unit
+= let idle : mutable bool = w.skip || f = none in
+  for i in w.open .. w.nq do idle <- idle || row w.needs i = f done;
+  let i : usize = w.nj in
+  (if idle then w.nq <- w.open
+   else (
+     w.full <- w.full || i >= len w.rules || i >= len w.reasons;
+     store w.rules i { lo = w.open; hi = w.nq; fact = f };
+     store w.reasons i { way = y; t = t; a = a; b = b };
+     w.nj <- w.nj +| 1));
+  w.open <- w.nq;
+  w.skip <- false
+
+let rule0 (r : region) (@keeps w : inout mutable laying r) (f : u32) (y : way) (t : u32) (a : u32) (b : u32) : unit = gives w f y t a b
+let rule1 (r : region) (@keeps w : inout mutable laying r) (x : u32) (f : u32) (y : way) (t : u32) (a : u32) (b : u32) : unit
+= need w x; gives w f y t a b
+let rule1_if (r : region) (when' : bool) (@keeps w : inout mutable laying r) (x : u32) (f : u32) (y : way) (t : u32) (a : u32) (b : u32) : unit
+= if when' then rule1 w x f y t a b else ()
+let rule2 (r : region) (@keeps w : inout mutable laying r) (x : u32) (x2 : u32) (f : u32) (y : way) (t : u32) (a : u32) (b : u32) : unit
+= need w x; need w x2; gives w f y t a b
+
+let rule2_if (r : region) (when' : bool) (@keeps w : inout mutable laying r) (x : u32) (x2 : u32) (f : u32) (y : way) (t : u32) (a : u32) (b : u32) : unit
+= if when' then rule2 w x x2 f y t a b else ()
+
+(* The number that is n as it is given. *)
+let bare (r : region) (@keeps w : inout mutable laying r) (n : pair) : u32
+= let at : mutable u32 = none in
+  for k in 0 .. w.n do
+    if at = none && row w.who k = none && k < len w.num && equal w.num.[k] n then at <- k else ()
+  done;
+  if at <> none then at
+  else (
+    let s = w.ns in
+    let i : usize = s in
+    w.full <- w.full || i >= len w.set;
+    store w.set s n;
+    w.ns <- s +| 1;
+    let k = new_number w none Plain s 0 in
+    store w.known k true;
+    store w.num k n;
+    k
+  )
+
+(* A sum: its parts are in order, each number once and none that is known. *)
+let clear (r : region) (@keeps w : inout mutable laying r) (most : pair) : unit
+= w.nh <- 0; w.skip <- w.skip; w.most <- most
+
+(* Adds c times number k to what is at most w.most. *)
+let count_in (r : region) (@keeps w : inout mutable laying r) (k : u32) (c : i64) : unit
+= let bad : pair = { h = 0x7000_0000_0000_0000; l = 0 } in
+  if c = 0 then ()
+  else if c > 0x3FFF_FFFF || c < -0x3FFF_FFFF then w.most <- bad
+  else if is_known w k then (
+    let n = pair_at w.num k in
+    let m = if is_small n then times c n else bad in
+    w.most <- (if is_small m then plus w.most (minus m) else bad)
+  ) else (
+    let at : mutable u32 = none in
+    for i in 0 .. w.nh do if row w.tk i = k then at <- i else () done;
+    if at <> none then (
+      let i : usize = at in
+      let was : i64 = if i < len w.tc then w.tc.[i] else 0 in
+      let now = was + c in
+      if now > 0x3FFF_FFFF || now < -0x3FFF_FFFF then w.most <- bad else store w.tc i now
+    ) else (
+      let i : usize = w.nh in
+      w.most <- (if i >= len w.tk || i >= len w.tc then bad else w.most);
+      store w.tk i k;
+      store w.tc i c;
+      w.nh <- w.nh +| 1
+    )
+  )
+
+let coef (xs : [i32]) (i : usize) : i32 = if i < len xs then xs.[i] else 0
+
+(* Puts the parts in order, and takes out those that are 0. *)
+let tidy (r : region) (@keeps w : inout mutable laying r) : unit
+= let m : mutable u32 = 0 in
+  for i in 0 .. w.nh do
+    let k = row w.tk i in
+    let c = coef w.tc i in
+    if c = 0 then () else (store w.tk m k; store w.tc m c; m <- m +| 1)
+  done;
+  w.nh <- m;
+  for i in 0 .. w.nh do
+    for j in i + 1 .. w.nh do
+      let x = row w.tk i in
+      let y = row w.tk j in
+      if y < x then (
+        let c = coef w.tc i in
+        let d = coef w.tc j in
+        store w.tk i y; store w.tk j x; store w.tc i d; store w.tc j c
+      ) else ()
+    done
+  done
+
+let mix (h : u32) (x : u32) : u32
+= let a : u64 = h in
+  let b : u64 = x in
+  let c : u64 = (a * 31 + b * 0x9E37 + 7) & 0xFFFF_FFFF in
+  c
+
+let row_of (xs : [S.row]) (i : usize) : S.row = if i < len xs then xs.[i] else { fact = none; lo = 0; hi = 0; most = { h = 0; l = 0 } }
+
+(* Whether the row g has the parts of the sum. *)
+let has_parts (r : region) (w : laying r) (g : S.row) : bool
+= if g.hi < g.lo || g.hi - g.lo <> w.nh then false else (
+    let ok : mutable bool = true in
+    for i in 0 .. w.nh do
+      let p : usize = g.lo +| i in
+      ok <- ok && p < len w.parts && w.parts.[p].term = row w.tk i && w.parts.[p].by = coef w.tc i
+    done;
+    ok)
+
+(* Writes the parts of the sum, unless they are there. *)
+let add_parts (r : region) (@keeps w : inout mutable laying r) (there : bool) : unit
+= if there then () else
+    for i in 0 .. w.nh do
+      let p : usize = w.np in
+      w.full <- w.full || p >= len w.parts;
+      store w.parts p { term = row w.tk i; by = coef w.tc i };
+      w.np <- w.np +| 1
+    done
+
+(* A row of no parts is true or false as it stands. *)
+let no_parts (r : region) (@keeps w : inout mutable laying r) (f : u32) : unit
+= if less_than w.most (few 0) then rule1 w f 0 Gap 0 0 0 else rule0 w f Gap 0 0 0
+
+(* The fact that the sum is at most w.most, or `none` where that is too great. *)
+let asked (r : region) (@keeps w : inout mutable laying r) : u32
+= tidy w;
+  if is_small w.most = false || w.most.h > 0x0F00_0000_0000 / 0x1000 || w.most.h < 0 - 0x0F00_0000_0000 / 0x1000 then none else (
+    let h : mutable u32 = w.nh in
+    for i in 0 .. w.nh do
+      let c = coef w.tc i in
+      h <- mix (mix h (row w.tk i)) (if c < 0 then 0x5000_0000 - (c + 0x3FFF_FFFF) else c)
+    done;
+    let slot : u32 = h % 16384 in
+    let g : mutable u32 = row w.rhead slot in
+    let lo : mutable u32 = w.np in
+    let found : mutable u32 = none in
+    let shared : mutable bool = false in
+    for round in 0 .. 4096 do
+      if g = 0 || found <> none then ()
+      else (
+        let x = row_of w.rows (g - 1) in
+        (if has_parts w x then (
+           (if shared then () else (lo <- x.lo; shared <- true));
+           if equal x.most w.most then found <- x.fact else ()
+         ) else ());
+        g <- row w.rnext (g - 1)
+      )
+    done;
+    if found <> none then found
+    else (
+      add_parts w shared;
+      let k = w.nr in
+      let i : usize = k in
+      w.full <- w.full || i >= len w.rows || i >= len w.rnext;
+      let f = new_fact w (Rowed k) in
+      store w.rows k { fact = f; lo = lo; hi = lo +| w.nh; most = w.most };
+      store w.rnext k (row w.rhead slot);
+      store w.rhead slot (k +| 1);
+      w.nr <- k +| 1;
+      (if w.nh > 0 then () else no_parts w f);
+      f
+    )
+  )
+
+let sum1 (r : region) (@keeps w : inout mutable laying r) (a : u32) (ca : i64) (most : pair) : u32
+= clear w most; count_in w a ca; asked w
+let sum2 (r : region) (@keeps w : inout mutable laying r) (a : u32) (ca : i64) (b : u32) (cb : i64) (most : pair) : u32
+= clear w most; count_in w a ca; count_in w b cb; asked w
+let sum3 (r : region) (@keeps w : inout mutable laying r) (a : u32) (ca : i64) (b : u32) (cb : i64) (c : u32) (cc : i64) (most : pair) : u32
+= clear w most; count_in w a ca; count_in w b cb; count_in w c cc; asked w
+
+let is_how (x : how) (y : how) : bool
+= match x with
+  | Same -> (match y with | Same -> true | _ -> false)
+  | Apart -> (match y with | Apart -> true | _ -> false)
+  | Less -> (match y with | Less -> true | _ -> false)
+  | Most -> (match y with | Most -> true | _ -> false)
+
+let slot_of (o : how) (a : u32) (b : u32) : u32
+= let k : u32 = match o with | Same -> 1 | Apart -> 2 | Less -> 3 | Most -> 4 in
+  mix (mix k a) b % 16384
+
+(* The claim o of a and b, 1 more than its fact, or 0 where there is none. *)
+let look (r : region) (w : laying r) (o : how) (a : u32) (b : u32) : u32
+= let c : mutable u32 = row w.chead (slot_of o a b) in
+  let found : mutable u32 = none in
+  for round in 0 .. 4096 do
+    if c = 0 || found <> none then ()
+    else (
+      let i : usize = c - 1 in
+      (if i < len w.claims && w.claims.[i].a = a && w.claims.[i].b = b && is_how w.claims.[i].how o then found <- w.claims.[i].fact else ());
+      c <- row w.cnext i
+    )
+  done;
+  found
+
+let claimed (r : region) (@keeps w : inout mutable laying r) (o : how) (a : u32) (b : u32) : u32
+= let c = w.nc in
+  let i : usize = c in
+  let f = new_fact w (Claimed c) in
+  let slot = slot_of o a b in
+  w.full <- w.full || i >= len w.claims || i >= len w.cnext;
+  store w.claims c { fact = f; a = a; b = b; how = o };
+  store w.cnext c (row w.chead slot);
+  store w.chead slot (c +| 1);
+  w.nc <- c +| 1;
+  (match o with
+   | Same ->
+     let j : usize = w.nl in
+     w.full <- w.full || j >= len w.links;
+     store w.links j { fact = f; a = a; b = b };
+     w.nl <- w.nl +| 1
+   | Apart -> ()
+   | Less ->
+     let j : usize = w.no in
+     w.full <- w.full || j >= len w.orders;
+     store w.orders j { fact = f; a = a; b = b; strict = true };
+     w.no <- w.no +| 1
+   | Most ->
+     let j : usize = w.no in
+     w.full <- w.full || j >= len w.orders;
+     store w.orders j { fact = f; a = a; b = b; strict = false };
+     w.no <- w.no +| 1);
+  f
+
+(* The claim f that a is less than b, or at most it, is a row. *)
+let as_row (r : region) (@keeps w : inout mutable laying r) (f : u32) (a : u32) (b : u32) (strict : bool) : unit
+= let g = sum2 w a 1 b (-1) (few (if strict then -1 else 0)) in
+  rule1 w f g Gap 0 a b;
+  rule1 w g f Gap 0 a b
+
+let at_most (r : region) (@keeps w : inout mutable laying r) (a : u32) (b : u32) : u32
+= let was = look w Most a b in
+  if was <> none then was else (
+    let f = claimed w Most a b in
+    as_row w f a b false;
+    f)
+
+let less_so (r : region) (@keeps w : inout mutable laying r) (a : u32) (b : u32) : u32
+= let was = look w Less a b in
+  if was <> none then was else (
+    let f = claimed w Less a b in
+    as_row w f a b true;
+    let g = at_most w b a in
+    rule2 w f g 0 Ranked 0 a b;
+    let m = look w Most a b in
+    rule1_if (m <> none) w f m Ranked 0 a b;
+    let p = look w Apart (if a < b then a else b) (if a < b then b else a) in
+    rule1_if (p <> none) w f p Ranked 0 a b;
+    f)
+
+let same_num (r : region) (num : bool) (@keeps w : inout mutable laying r) (f : u32) (a : u32) (b : u32) : unit
+= if num then (
+    let p = at_most w a b in
+    let q = at_most w b a in
+    rule1 w f p Ranked 0 a b;
+    rule1 w f q Ranked 0 a b;
+    rule2 w p q f Ranked 0 a b
+  ) else ()
+
+let apart_num (r : region) (num : bool) (@keeps w : inout mutable laying r) (f : u32) (a : u32) (b : u32) : unit
+= if num then (
+    let p = less_so w a b in
+    let q = less_so w b a in
+    let s = at_most w a b in
+    let t = at_most w b a in
+    rule1 w p f Ranked 0 a b;
+    rule1 w q f Ranked 0 a b;
+    rule2 w f s p Ranked 0 a b;
+    rule2 w f t q Ranked 0 a b
+  ) else ()
+
+(* That a and b are one: `num` where they are numbers. *)
+let same (r : region) (@keeps w : inout mutable laying r) (x : u32) (y : u32) (num : bool) : u32
+= let a = if x < y then x else y in
+  let b = if x < y then y else x in
+  let was = look w Same a b in
+  if was <> none then was else (
+    let f = claimed w Same a b in
+    same_num num w f a b;
+    let d = look w Apart a b in
+    rule2_if (d <> none) w f d 0 Ranked 0 a b;
+    f)
+
+let apart (r : region) (@keeps w : inout mutable laying r) (x : u32) (y : u32) (num : bool) : u32
+= let a = if x < y then x else y in
+  let b = if x < y then y else x in
+  let was = look w Apart a b in
+  if was <> none then was else (
+    let e = same w a b num in
+    let f = claimed w Apart a b in
+    rule2 w e f 0 Ranked 0 a b;
+    apart_num num w f a b;
+    f)
+
+let class_of (class : [u8]) (xs : [u32]) (tb : u32) (t : u32) : u8
+= let b : usize = tb in meaning class xs (b + t)
+
+let wide_term (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool = is_wide (class_of class l.sort tb t)
+
+let later (r : region) (@keeps w : inout mutable laying r) (t : u32) : unit
+= let i : usize = w.nu in
+  w.full <- w.full || i >= len w.queue;
+  store w.queue i t;
+  w.nu <- w.nu +| 1
+
+(* The number for term t. *)
+let number_of (r : region) (class : [u8]) (l : logic) (tb : u32) (t : u32) (@keeps w : inout mutable laying r) : u32
+= let was = row w.loc t in
+  if was <> 0 then was - 1
+  else (
+    let k = new_number w t Plain 0 0 in
+    store w.loc t (k +| 1);
+    let n = if wide_term class l tb t then named false class l tb w.nt t else { h = 0x7000_0000_0000_0000; l = 0 } in
+    (if is_small n then (
+       let c = bare w n in
+       store w.known k true;
+       store w.num k n;
+       (* The two are one, as what is known of both says. *)
+       let p = at_most w (if c < k then c else k) (if c < k then k else c) in
+       let q = at_most w (if c < k then k else c) (if c < k then c else k) in
+       rule0 w p Gap 0 (if c < k then c else k) (if c < k then k else c);
+       rule0 w q Gap 0 (if c < k then k else c) (if c < k then c else k);
+       let _ = same w c k true in ()
+     ) else later w t);
+    k
+  )
+
+(* The fact that term t is true: the next one is that it is not. *)
+let lit_of (r : region) (@keeps w : inout mutable laying r) (t : u32) : u32
+= let was = row w.lit t in
+  if was <> 0 then was
+  else (
+    let y = new_fact w (Yes t) in
+    let x = new_fact w (No t) in
+    store w.lit t y;
+    rule2 w y x 0 Clash t 0 0;
+    later w t;
+    y
+  )
+
+let is_bool (class : [u8]) (l : logic) (tb : u32) (t : u32) : bool = class_of class l.sort tb t = 57
+
+let any (r : region) (class : [u8]) (l : logic) (tb : u32) (t : u32) (@keeps w : inout mutable laying r) : unit
+= if is_bool class l tb t then (let _ = lit_of w t in ()) else (let _ = number_of class l tb t w in ())
+
+let choose (r : region) (@keeps w : inout mutable laying r) (on : u32) (t : u32) (u : u32) : unit
+= store w.choices w.ng { on = on; t = t; u = u };
+  w.ng <- (if w.ng < 0x1000_0000 then w.ng + 1 else w.ng)
+
+let and_or (r : region) (@keeps w : inout mutable laying r) (t : u32) (a : u32) (b : u32) (is_or : bool) : unit
+= let f = lit_of w t in
+  let g = lit_of w a in
+  let h = lit_of w b in
+  let y = if is_or then f +| 1 else f in
+  let n = if is_or then f else f +| 1 in
+  let ay = if is_or then g +| 1 else g in
+  let an = if is_or then g else g +| 1 in
+  let by = if is_or then h +| 1 else h in
+  let bn = if is_or then h else h +| 1 in
+  rule1 w y ay Open t 0 0;
+  rule1 w y by Open t 0 0;
+  rule1 w an n Open t 0 0;
+  rule1 w bn n Open t 0 0;
+  rule2 w ay by y Open t 0 0;
+  rule2 w n ay bn Open t 0 0;
+  rule2 w n by an Open t 0 0;
+  choose w n a b
+
+let gate (r : region) (class : [u8]) (l : logic) (tb : u32) (t : u32) (@keeps w : inout mutable laying r) : bool
+= let r0 : usize = tb in
+  let r = r0 + t in
+  let k = meaning class l.top r in
+  let y = lit_of w t in
+  let n = y +| 1 in
+  if k = 21 then (rule0 w y Open t 0 0; true)
+  else if k = 56 then (rule0 w n Open t 0 0; true)
+  else if k = 19 && is_takes l r 1 then (
+    let a = lit_of w (nth_arg l r 0) in
+    rule1 w y (a +| 1) Open t 0 0; rule1 w n a Open t 0 0;
+    rule1 w a n Open t 0 0; rule1 w (a +| 1) y Open t 0 0;
+    true)
+  else if is_takes l r 2 && (k = 18 || k = 55) then (and_or w t (nth_arg l r 0) (nth_arg l r 1) (k = 55); true)
+  else if is_takes l r 2 && k = 20 then (
+    let a = lit_of w (nth_arg l r 0) in
+    let b = lit_of w (nth_arg l r 1) in
+    rule2 w y a b Open t 0 0;
+    rule2 w y (b +| 1) (a +| 1) Open t 0 0;
+    rule1 w (a +| 1) y Open t 0 0;
+    rule1 w b y Open t 0 0;
+    rule1 w n a Open t 0 0;
+    rule1 w n (b +| 1) Open t 0 0;
+    rule2 w a (b +| 1) n Open t 0 0;
+    choose w y (nth_arg l r 0) (nth_arg l r 1);
+    true)
+  else if is_takes l r 3 && k = 36 then (
+    let c = lit_of w (nth_arg l r 0) in
+    let a = lit_of w (nth_arg l r 1) in
+    let b = lit_of w (nth_arg l r 2) in
+    let c' = c +| 1 in let a' = a +| 1 in let b' = b +| 1 in
+    rule2 w c y a Open t 0 0; rule2 w c n a' Open t 0 0;
+    rule2 w c' y b Open t 0 0; rule2 w c' n b' Open t 0 0;
+    rule2 w c a y Open t 0 0; rule2 w c a' n Open t 0 0;
+    rule2 w c' b y Open t 0 0; rule2 w c' b' n Open t 0 0;
+    rule2 w a b y Open t 0 0; rule2 w a' b' n Open t 0 0;
+    choose w 0 (nth_arg l r 0) (nth_arg l r 0);
+    true)
+  else if is_takes l r 2 && k = 27 && is_bool class l tb (nth_arg l r 0) && is_bool class l tb (nth_arg l r 1) then (
+    let a = lit_of w (nth_arg l r 0) in
+    let b = lit_of w (nth_arg l r 1) in
+    let a' = a +| 1 in let b' = b +| 1 in
+    rule2 w y a b Open t 0 0; rule2 w y b a Open t 0 0; rule2 w y a' b' Open t 0 0; rule2 w y b' a' Open t 0 0;
+    rule2 w n a b' Open t 0 0; rule2 w n b' a Open t 0 0; rule2 w n a' b Open t 0 0; rule2 w n b a' Open t 0 0;
+    rule2 w a b y Open t 0 0; rule2 w a' b' y Open t 0 0; rule2 w a b' n Open t 0 0; rule2 w a' b n Open t 0 0;
+    choose w 0 (nth_arg l r 0) (nth_arg l r 0);
+    true)
+  else if is_takes l r 2 && k = 27 then (
+    let p = nth_arg l r 0 in
+    let q = nth_arg l r 1 in
+    if row l.sort (r0 + p) <> row l.sort (r0 + q) then false else (
+      let x = number_of class l tb p w in
+      let z = number_of class l tb q w in
+      let num = wide_term class l tb p in
+      let e = same w x z num in
+      let d = apart w x z num in
+      rule1 w y e Ranked 0 x z; rule1 w e y Ranked 0 x z;
+      rule1 w n d Ranked 0 x z; rule1 w d n Ranked 0 x z;
+      true))
+  else if is_takes l r 2 && (k = 30 || k = 33 || k = 34 || k = 35) && wide_term class l tb (nth_arg l r 0) && wide_term class l tb (nth_arg l r 1) then (
+    let x = number_of class l tb (nth_arg l r 0) w in
+    let z = number_of class l tb (nth_arg l r 1) w in
+    let is_less = k = 33 || k = 34 in
+    let turned = k = 34 || k = 30 in
+    (* Where it is less, that and what is not; else what it is and that. *)
+    let s = less_so w (if turned then z else x) (if turned then x else z) in
+    let m = at_most w (if turned then x else z) (if turned then z else x) in
+    let yes = if is_less then s else m in
+    let no = if is_less then m else s in
+    rule1 w y yes Ranked 0 x z; rule1 w yes y Ranked 0 x z;
+    rule1 w n no Ranked 0 x z; rule1 w no n Ranked 0 x z;
+    true)
+  else false
+
+let arg_count (l : logic) (r : usize) : u32
+= let lo = from_row l.aend r in
+  let hi = row l.aend r in
+  if hi < lo then 0 else hi - lo
+
+(* The arguments of rows p and q, where these are known apart, or how many
+   bools are not one term in both. *)
+let clash_of (r : region) (class : [u8]) (l : logic) (tb : u32) (p : u32) (q : u32) (n : u32) (w : laying r) : u32
+= let b : usize = tb in
+  let bools : mutable u32 = 0 in
+  let bad : mutable bool = false in
+  for i in 0 .. n do
+    let x = nth_arg l (b + p) i in
+    let y = nth_arg l (b + q) i in
+    if x = y then ()
+    else if row l.sort (b + x) <> row l.sort (b + y) then bad <- true
+    else if is_bool class l tb x then bools <- bools +| 1
+    else (
+      let j = row w.loc x in
+      let k = row w.loc y in
+      if j > 0 && k > 0 && is_known w (j - 1) && is_known w (k - 1) && equal (pair_at w.num (j - 1)) (pair_at w.num (k - 1)) = false then bad <- true else ())
+  done;
+  if bad then 99 else bools
+
+(* Rows p and q are one where their arguments are, with the bools among them
+   true or false as the bits of `pick` say. *)
+let twin (r : region) (class : [u8]) (l : logic) (tb : u32) (p : u32) (q : u32) (n : u32) (pick : u32) (@keeps w : inout mutable laying r) : unit
+= let b : usize = tb in
+  let facts : mutable [u32; 40] = zeros in
+  let m : mutable u32 = 0 in
+  let bit : mutable u32 = pick in
+  for i in 0 .. n do
+    let x = nth_arg l (b + p) i in
+    let y = nth_arg l (b + q) i in
+    if x = y then ()
+    else if is_bool class l tb x then (
+      let f = lit_of w x in
+      let g = lit_of w y in
+      let d : u32 = bit & 1 in
+      bit <- (bit >> 1);
+      store facts m (f +| d);
+      store facts (m +| 1) (g +| d);
+      m <- m +| 2
+    ) else (
+      let j = number_of class l tb x w in
+      let k = number_of class l tb y w in
+      let f = same w j k (wide_term class l tb x) in
+      store facts m f;
+      m <- m +| 1
+    )
+  done;
+  if is_bool class l tb p then (
+    let f = lit_of w p in
+    let g = lit_of w q in
+    for side in 0 .. 4 do
+      let from : u32 = if side = 0 then f else if side = 1 then f +| 1 else if side = 2 then g else g +| 1 in
+      let to : u32 = if side = 0 then g else if side = 1 then g +| 1 else if side = 2 then f else f +| 1 in
+      for i in 0 .. m do need w (row facts i) done;
+      need w from;
+      if side < 2 then gives w to Alike p q 0 else gives w to Alike q p 0
+    done
+  ) else (
+    let j = number_of class l tb p w in
+    let k = number_of class l tb q w in
+    if j = k then () else (
+      let f = same w j k (wide_term class l tb p) in
+      for i in 0 .. m do need w (row facts i) done;
+      gives w f Alike p q 0)
+  )
+
+(* Row t beside those that were met before and are made the same way. *)
+let applied (r : region) (class : [u8]) (l : logic) (tb : u32) (t : u32) (@keeps w : inout mutable laying r) : unit
+= let b : usize = tb in
+  let n = arg_count l (b + t) in
+  let top = row l.top (b + t) in
+  let sort = row l.sort (b + t) in
+  if n = 0 || n > 16 || is_regular (meaning class l.top (b + t)) = false then () else (
+    let slot = mix (mix n top) sort % 4096 in
+    let j : mutable u32 = row w.apps slot in
+    for round in 0 .. 60 do
+      if j = 0 || w.full then ()
+      else (
+        let q = j - 1 in
+        (if row l.top (b + q) = top && row l.sort (b + q) = sort && arg_count l (b + q) = n then (
+           let c = clash_of class l tb t q n w in
+           if c <= 2 then for pick in 0 .. (if c = 0 then 1 else if c = 1 then 2 else 4) do twin class l tb t q n pick w done else ()
+         ) else ());
+        j <- row w.after q
+      )
+    done;
+    store w.after t (row w.apps slot);
+    store w.apps slot (t +| 1))
+
+let most_if (r : region) (when' : bool) (@keeps w : inout mutable laying r) (a : u32) (b : u32) : unit
+= if when' then (let _ = at_most w a b in ()) else ()
+let less_if (r : region) (when' : bool) (@keeps w : inout mutable laying r) (a : u32) (b : u32) : unit
+= if when' then (let _ = less_so w a b in ()) else ()
+
+(* The rules that need number k to be near 0, as the term u it stands for is
+   of a sort with more room. *)
+let near (r : region) (when' : bool) (@keeps w : inout mutable laying r) (k : u32) : (some : bool, up : u32, down : u32)
+= if when' = false || is_known w k && (pair_at w.num k).h = 0 then (false, 0, 0) else (
+    let up = sum1 w k 1 (far ()) in
+    let down = sum1 w k (-1) (far ()) in
+    (true, up, down))
+
+let fitted (r : region) (when' : bool) (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u32) (@keeps w : inout mutable laying r) : (some : bool, up : u32, down : u32)
+= near (when' && class_of class l.sort tb t <> 49) w k
+
+(* Number k is at least 0, or nothing where that is known. *)
+let above (r : region) (when' : bool) (@keeps w : inout mutable laying r) (k : u32) : (some : bool, f : u32)
+= if when' = false || is_known w k && less_than (pair_at w.num k) (few 0) = false then (false, 0) else (
+    let f = at_most w 0 k in
+    (true, f))
+
+let need_two (r : region) (@keeps w : inout mutable laying r) (some : bool) (up : u32) (down : u32) : unit
+= if some then (need w up; need w down) else ()
+let need_one (r : region) (@keeps w : inout mutable laying r) (some : bool) (f : u32) : unit
+= if some then need w f else ()
+
+(* Term t is ca times a and cb times b, where that is not too far from 0. *)
+let summed (r : region) (@keeps w : inout mutable laying r) (k : u32) (a : u32) (ca : i32) (b : u32) (cb : i32) : unit
+= let x : i64 = ca in
+  let y : i64 = cb in
+  let up = sum2 w a x b y (far ()) in
+  let down = sum2 w a (0 - x) b (0 - y) (far ()) in
+  let least = sum3 w a x b y k (-1) (few 0) in
+  let last = sum3 w a (0 - x) b (0 - y) k 1 (few 0) in
+  store w.defs k { some = true; a = a; ca = ca; b = b; cb = cb };
+  rule2 w up down least Above k a b;
+  rule2 w up down last Below k a b
+
+let known_few (r : region) (w : laying r) (k : u32) : (ok : bool, c : i32)
+= let n = pair_at w.num k in
+  if is_known w k && n.h = 0 && -0x1000_0000 <= n.l && n.l <= 0x1000_0000 then (true, n.l) else (false, 0)
+
+(* The m that c is 2 to the power of, or 99. *)
+let log_of (c : i32) : u32
+= let m : mutable u32 = 99 in
+  for i in 0 .. 29 do if c > 0 && (1u32 << i) = c then m <- i else () done;
+  m
+
+let op_of (k : u8) : op
+= if k = 46 then And else if k = 47 then Or else if k = 63 then Xor else if k = 58 then Times else if k = 64 then Shl
+  else if k = 48 then Shr else if k = 40 then Div else if k = 44 || k = 65 then Rem else Plain
+
+let roof_if (r : region) (when' : bool) (@keeps w : inout mutable laying r) (k : u32) (x : u32) (y : u32) : unit
+= if when' then (store w.roofs w.nd { k = k; x = x; y = y }; w.nd <- w.nd +| 1) else ()
+
+(* A number u for what the operator of term t makes of a and b with room for
+   all, and that t is that. *)
+let noded (r : region) (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u32) (kind : u8) (a : u32) (b : u32) (@keeps w : inout mutable laying r) : unit
+= let r0 : usize = tb in
+  let u = new_number w (w.nt +| t) (op_of kind) a b in
+  let sa, ua, da = fitted (kind <> 58) class l tb (nth_arg l (r0 + t) 0) a w in
+  let sb, ub, db = fitted (kind <> 58) class l tb (nth_arg l (r0 + t) 1) b w in
+  let su, uu, du = near (kind = 58 || kind = 64) w u in
+  let so, fo = above (kind = 64) w b in
+  let e = same w k u true in
+  need_two w sa ua da;
+  need_two w sb ub db;
+  need_two w su uu du;
+  need_one w so fo;
+  gives w e Tied k u 0;
+  let _ = at_most w 0 u in
+  let _ = at_most w 0 a in
+  let _ = at_most w 0 b in
+  let divides = kind = 40 || kind = 44 || kind = 65 in
+  most_if (kind = 48 || divides || kind = 46) w u a;
+  most_if (kind = 46) w u b;
+  most_if (kind = 47) w a u;
+  most_if (kind = 47) w b u;
+  roof_if (kind = 47 || kind = 63) w u a b;
+  less_if (kind = 44 || kind = 65) w u b;
+  less_if (kind = 44 || kind = 65) w 0 b;
+  most_if divides w 1 b;
+  let okb, c = known_few w b in
+  let oka, d = known_few w a in
+  (if kind = 58 && (okb && c > 0 || oka && d > 0) || kind = 64 && okb && 0 <= c && c <= 28 then (
+     let times' : i64 = if kind = 58 then (if okb && c > 0 then c else d) else if 0 <= c && c <= 28 then (let m : u32 = c in 1i64 << m) else 0 in
+     let x = if kind = 58 && (okb && c > 0) = false then b else a in
+     let up = sum2 w u 1 x (0 - times') (few 0) in
+     let down = sum2 w u (-1) x times' (few 0) in
+     rule0 w up Scaled u u 0;
+     rule0 w down Scaled u u 0;
+     (if times' <= 0x1000_0000 then store w.defs k { some = true; a = x; ca = times'; b = x; cb = 0 } else ())
+   ) else ())
+
+(* Numbers u and those before it with the same operator, beside each other. *)
+let beside (r : region) (@keeps w : inout mutable laying r) (u : u32) : unit
+= let x = node_at w.nodes u in
+  let of_it : mutable u32 = 0 in
+  for j in 0 .. u do
+    let y = node_at w.nodes j in
+    let alike = (match x.op with
+      | Times -> (match y.op with | Times -> true | _ -> false)
+      | Shl -> (match y.op with | Shl -> true | _ -> false)
+      | Shr -> (match y.op with | Shr -> true | _ -> false)
+      | Div -> (match y.op with | Div -> true | _ -> false)
+      | _ -> false) in
+    if alike && of_it < 24 && w.full = false then (
+      of_it <- of_it + 1;
+      let _ = at_most w u j in let _ = at_most w j u in
+      let _ = at_most w x.a y.a in let _ = at_most w y.a x.a in
+      let _ = at_most w x.b y.b in let _ = at_most w y.b x.b in ()
+    ) else ()
+  done
+
+(* How often `by` goes into the number e, and what that says: number b is
+   `by`. It gives the number of that. *)
+let floored (r : region) (@keeps w : inout mutable laying r) (t : u32) (e : u32) (b : u32) (by : int{0..0x1000_0000}) : u32
+= let c : i64 = by in
+  let u = new_number w (w.nt +| t) Plain e b in
+  let lo = sum2 w u c e (-1) (few 0) in
+  let hi = sum2 w e 1 u (0 - c) (few (c - 1)) in
+  rule0 w lo Whole u u 0;
+  rule0 w hi Whole u u 0;
+  store w.cuts w.nk { q = u; e = e; by = by };
+  w.nk <- w.nk +| 1;
+  u
+
+(* The term t is that, or what it leaves of e. *)
+let divided (r : region) (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u32) (kind : u8) (e : u32) (et : u32) (b : u32) (by : int{0..0x1000_0000}) (s : u32) (st : u32) (@keeps w : inout mutable laying r) : unit
+= let u = floored w t e b by in
+  let c : i64 = by in
+  let se, ue, de = fitted true class l tb et e w in
+  let ss, us, ds = fitted true class l tb st s w in
+  let so, fo = above (kind = 40 || kind = 48 || kind = 44) w e in
+  (if kind = 40 || kind = 48 then (
+     let f = same w k u true in
+     need_two w se ue de; need_two w ss us ds; need_one w so fo;
+     gives w f Tied k u s
+   ) else (
+     let lo = sum3 w e 1 u (0 - c) k (-1) (few 0) in
+     let hi = sum3 w e (-1) u c k 1 (few 0) in
+     need_two w se ue de; need_two w ss us ds; need_one w so fo;
+     gives w lo Left k u s;
+     need_two w se ue de; need_two w ss us ds; need_one w so fo;
+     gives w hi Left k u s
+   ))
+
+(* A quotient or a remainder by a number that is known, or a mask. *)
+let by_constant (r : region) (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u32) (c : u8) (a : u32) (x : u32) (okb : bool) (n : i32) (b : u32) (y : u32) (oka : bool) (m : i32) (@keeps w : inout mutable laying r) : unit
+= if (c = 40 || c = 44 || c = 65) && okb && n > 0 && n <= 0x1000_0000 then divided class l tb t k c a x b n b y w
+       else if c = 48 && okb && 0 <= n && n <= 28 then (
+         let p : i32 = (let s : u32 = n in 1i32 << s) in
+         let d = bare w (few p) in
+         (if p > 0 && p <= 0x1000_0000 then divided class l tb t k c a x d p b y w else ()))
+       else if c = 46 && okb && n > 0 && n < 0x1000_0000 && log_of (n + 1) < 99 then (
+         let d = bare w (few (n + 1)) in
+         divided class l tb t k c a x d (n + 1) b y w)
+       else if c = 46 && oka && m > 0 && m < 0x1000_0000 && log_of (m + 1) < 99 then (
+         let d = bare w (few (m + 1)) in
+         let top : int{1..0x1000_0000} = m + 1 in
+         divided class l tb t k c b y d top a x w)
+  else ()
+
+(* What an operator says of the number k that term t is. *)
+let numeric (r : region) (class : [u8]) (l : logic) (tb : u32) (t : u32) (k : u32) (@keeps w : inout mutable laying r) : unit
+= let r0 : usize = tb in
+  let i = r0 + t in
+  let c = meaning class l.top i in
+  let x = nth_arg l i 0 in
+  let y = nth_arg l i 1 in
+  if wide_term class l tb t = false then ()
+  else if c = 43 && is_takes l i 1 && wide_term class l tb x then (
+    let a = number_of class l tb x w in
+    summed w k a (-1) a 0)
+  else if is_takes l i 2 = false || wide_term class l tb x = false || wide_term class l tb y = false then ()
+  else if c = 42 then (
+    let a = number_of class l tb x w in
+    let b = number_of class l tb y w in
+    summed w k a 1 b 1)
+  else if c = 58 || c = 64 || c = 48 || c = 40 || c = 44 || c = 65 || c = 46 || c = 47 || c = 63 then (
+    let a = number_of class l tb x w in
+    let b = number_of class l tb y w in
+    let okb, n = known_few w b in
+    let oka, m = known_few w a in
+    if c = 58 && okb then summed w k a n b 0
+    else if c = 58 && oka then summed w k a 0 b m
+    else (
+      by_constant class l tb t k c a x okb n b y oka m w;
+      let u = w.n in
+      noded class l tb t k c a b w;
+      beside w u))
+  else ()
+
+(* What the term t is made of, and what is said of it. *)
+let visit (r : region) (class : [u8]) (l : logic) (tb : u32) (t : u32) (@keeps w : inout mutable laying r) : unit
+= let r0 : usize = tb in
+  let i = r0 + t in
+  let k = meaning class l.top i in
+  if is_bool class l tb t then (
+    if gate class l tb t w then ()
+    else (
+      let n = arg_count l i in
+      for a in 0 .. (if n <= 16 && is_regular k then n else 0) do any class l tb (nth_arg l i a) w done;
+      applied class l tb t w))
+  else (
+    let me = number_of class l tb t w in
+    let n = arg_count l i in
+    (if k = 36 && is_takes l i 3 then (
+       let c = lit_of w (nth_arg l i 0) in
+       let num = wide_term class l tb t in
+       let x = nth_arg l i 1 in
+       let y = nth_arg l i 2 in
+       let a = number_of class l tb x w in
+       let b = number_of class l tb y w in
+       let f = same w me a num in
+       let g = same w me b num in
+       rule1 w c f Alike t x 0;
+       rule1 w (c +| 1) g Alike t y 0;
+       choose w 0 (nth_arg l i 0) (nth_arg l i 0)
+     ) else (
+       for a in 0 .. (if n <= 16 && is_regular k then n else 0) do any class l tb (nth_arg l i a) w done;
+       numeric class l tb t me w;
+       applied class l tb t w)))
+
+(* The sum with each of its parts taken for what that is made of. *)
+let spread_out (r : region) (@keeps w : inout mutable laying r) : unit
+= for round in 0 .. 24 do
+    let at : mutable u32 = none in
+    for i in 0 .. w.nh do
+      let k : usize = row w.tk i in
+      if at = none && coef w.tc i <> 0 && k < len w.defs && w.defs.[k].some then at <- i else ()
+    done;
+    let i : usize = at in
+    if at <> none then (
+      let c : i64 = coef w.tc i in
+      let k : usize = row w.tk i in
+      if k < len w.defs then (
+        let d = w.defs.[k] in
+        store w.tc i 0;
+        let p : i64 = d.ca in
+        let q : i64 = d.cb in
+        if c > 0x3FFF_FFFF || c < -0x3FFF_FFFF then () else (
+          count_in w d.a (c * p);
+          count_in w d.b (c * q))
+      ) else ()
+    ) else ()
+  done
+
+let floor_of (x : i64) (n : i64{1..}) : i64
+= if x >= 0 then x / n else if x > -0x4000_0000_0000_0000 && n < 0x4000_0000 then 0 - ((0 - x + (n - 1)) / n) else 0
+
+(* Asks how the quotient of a cut is beside what e is made of, divided. *)
+let ask_cut (r : region) (@keeps w : inout mutable laying r) (x : cut) (e : u32) : unit
+= clear w (few 0);
+  count_in w e 1;
+  spread_out w;
+  tidy w;
+  let by : i64{1..} = if x.by = 0 then 1 else x.by in
+  let any_left : mutable bool = false in
+  for i in 0 .. w.nh do
+    let c : i64 = coef w.tc i in
+    let d = if c % by = 0 then c / by else floor_of (c + by / 2) by in
+    store w.tc i (if -0x3FFF_FFFF <= d && d <= 0x3FFF_FFFF then d else 0);
+    any_left <- any_left || d <> 0
+  done;
+  if w.most.h <> 0 || w.most.l > 0x1000_0000_0000 || w.most.l < -0x1000_0000_0000 then () else (
+    (* The sum and what is known of it, less w.most. *)
+    let b = floor_of (0 - w.most.l) by in
+    let kept : mutable [u32; 64] = zeros in
+    let times' : mutable [i32; 64] = zeros in
+    let m : u32 = if w.nh < 64 then w.nh else 64 in
+    for i in 0 .. m do store kept i (row w.tk i); store times' i (coef w.tc i) done;
+    for side in 0 .. (if any_left then 3 else 2) do
+      let top : i64 = if side = 0 then (if b < 0x1_0000_0000_0000 && b > -0x1_0000_0000_0000 then 0 - b else 0) else if side = 1 then b else b +| 1 in
+      clear w (few top);
+      for i in 0 .. m do
+        let c : i64 = coef times' i in
+        if c > 0x3FFF_FFFF || c < -0x3FFF_FFFF then () else count_in w (row kept i) (if side = 0 then c else 0 - c)
+      done;
+      count_in w x.q (if side = 0 then -1 else 1);
+      let _ = asked w in ()
+    done)
+
+let finish (r : region) (@keeps w : inout mutable laying r) : unit
+= let cuts = w.nk in
+  for i in 0 .. cuts do
+    let j : usize = i in
+    if j < len w.cuts && w.full = false then (
+      let x = w.cuts.[j] in
+      ask_cut w x x.e;
+      let some : mutable u32 = 0 in
+      for c in 0 .. w.nl do
+        let k : usize = c in
+        if k < len w.links && some < 5 && (w.links.[k].a = x.e || w.links.[k].b = x.e) then (
+          some <- some + 1;
+          ask_cut w x (if w.links.[k].a = x.e then w.links.[k].b else w.links.[k].a)) else ()
+      done
+    ) else ()
+  done;
+  (* The powers of 2 that the numbers there are name, above what is made of
+     bits. *)
+  if w.nd = 0 then () else
+    for m in 1 .. 29 do
+      let p : i64 = 1i64 << m in
+      let there : mutable bool = false in
+      for k in 0 .. w.n do
+        let j : usize = k in
+        if j < len w.num && is_known w k && w.num.[j].h = 0 && (w.num.[j].l = p || w.num.[j].l = p - 1) then there <- true else ()
+      done;
+      if there = false || w.full then () else (
+        let e = bare w (few m) in
+        let u = new_number w w.nt Shl 1 e in
+        let up = sum1 w u 1 (few p) in
+        let down = sum1 w u (-1) (few (0 - p)) in
+        rule0 w up Scaled u u 0;
+        rule0 w down Scaled u u 0;
+        let _ = at_most w 0 e in
+        for i in 0 .. w.nd do
+          let j : usize = i in
+          if j < len w.roofs then (
+            let x = w.roofs.[j] in
+            let _ = less_so w x.k u in
+            let _ = less_so w x.x u in
+            let _ = less_so w x.y u in ()
+          ) else ()
+        done)
+    done
+
+let blank (@keeps xs : inout mutable [u32]) : unit
+  ensures len xs = old (len xs)
+= for i in 0 .. len xs
+    invariant len xs = old (len xs)
+  do xs.[i] <- 0 done
+
+let lay (r : region) (class : [u8]) (l : logic) (tb : u32) (nt : u32) (given : [guess]) (via : [u32]) (@keeps w : inout mutable laying r) : unit
+= w.n <- 0; w.ns <- 0; w.nf <- 0; w.nl <- 0; w.no <- 0; w.nc <- 0; w.nr <- 0; w.np <- 0; w.nj <- 0; w.nq <- 0;
+  w.nd <- 0; w.nk <- 0; w.nu <- 0; w.ng <- 0; w.nh <- 0; w.nt <- nt; w.open <- 0; w.skip <- false; w.full <- false;
+  blank w.loc; blank w.lit; blank w.after; blank w.apps; blank w.chead; blank w.rhead;
+  let _ = new_fact w Never in
+  let _ = bare w (few 0) in
+  let _ = bare w (few 1) in
+  for i in 0 .. (if len given < 0x1000_0000 then len given else 0) do
+    let y = lit_of w given.[i].t in
+    rule0 w (if given.[i].yes then y else y +| 1) Guessed i 0 0
+  done;
+  for i in 0 .. (if len via < 0x1000_0000 then len via else 0) do if via.[i] = 0xFFFF_FFFE then any class l tb i w else () done;
+  for i in 0 .. len w.queue do
+    if i < w.nu && w.full = false then visit class l tb (row w.queue i) w else ()
+  done;
+  finish w

@@ -26,7 +26,7 @@ import Pia.Mem.Blocks.Protocol
 import Pia.Mem.Cache.Caches
 import Pia.Mem.Heap.Heaps
 import Pia.Mem.Pool.Pools
-import Pia.Sync.Spin.Spins { grab, free }
+import Pia.Sync.Handover.Handovers { grab, release }
 import Pia.Sys.Fs.Fs { errno }
 import Pia.Sys.Poll.Poll { poller, event, open_poller, close_poller, attach, changes, now }
 import Pia.Task.Queue.Queues { address, held }
@@ -202,8 +202,8 @@ let pass_on (from : u64) (most : u64) (ready : inout mutable line) : unit
   done;
   w.[0] <- l
 
-let lock (gate : u64) : unit = assume Pia.Sync.Spin.held gate; grab gate
-let unlock (gate : u64) : unit = assume Pia.Sync.Spin.held gate; free gate
+let lock (gate : u64) : unit = assume Pia.Sync.Handover.held gate; grab gate
+let unlock (gate : u64) : unit = assume Pia.Sync.Handover.held gate; release gate
 
 (* Everyone at the gate goes on, to look again. *)
 let rouse (gate : u64) (ready : inout mutable line) : unit

@@ -164,11 +164,7 @@ pia_library(
     src = "Sync.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
-        "//lib/Pia/Mem:alloc",
-        "//lib/Pia/Mem:blocks",
-        "//lib/Pia/Mem:cache",
-        "//lib/Pia/Mem:pool",
-        "//lib/Pia/Task:queue",
+        "//lib/Pia/Sync:handover",
         ":task",
     ],
 )

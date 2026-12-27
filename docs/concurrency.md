@@ -559,7 +559,11 @@ A foreign function is opaque. Its declaration says whether it may be called conc
 
 ## 4. The model checker
 
-**What is built** is the search, for whole programs: `piac --test` runs a function marked `@anyorder`, whose threads come from `Pia.Sys.Thread`, in every order that RC11 allows, and prints one that goes wrong ([library](library.md#every-order)). It works on the program's LLVM IR and not on `pia_par`, so what it checks is the code that runs, and it finds each run once and remembers none (TruSt, POPL 2022). For tasks on `Pia.Task`'s queue it tries each task that could go on at each turn. It is a check of one function with its number of threads. The rest of this section is the design: goals that a certificate lists, any number of tasks, and tasks as well as threads.
+**What is built** is the search, for whole programs: `piac --test` runs a function marked `@anyorder`, whose threads come from `Pia.Sys.Thread`, in every order that RC11 allows, and prints one that goes wrong ([library](library.md#every-order)). It works on the program's LLVM IR and not on `pia_par`, so what it checks is the code that runs, and it finds each run once and remembers none (TruSt, POPL 2022). For tasks on `Pia.Task`'s queue it tries each task that could go on at each turn. It is a check of one function with its number of threads.
+
+For any number of threads, `Pia.Sync.Handover` is built. Each of its functions is one atomic step beside one read or write of the data, and a file in Lean proves what such steps keep, whatever number of threads takes them. What a thread may do next is a `@linear` value, so a lock written on this layer, such as `mutex`, `rwlock` or `spin_mutex`, is checked by ownership alone and states no invariant ([library](library.md#writing-a-lock)). That each function does its step is trusted, and the search runs them with three threads.
+
+The rest of this section is the design: goals that a certificate lists, any number of tasks, and tasks as well as threads.
 
 The model checker pass, already planned in [ADR 0014](adr/0014-concurrency-model.md), covers what the type system cannot. It runs on the `pia_par` dialect after coroutine lowering, so each task is a state machine and each transition is the code between two synchronisation points.
 

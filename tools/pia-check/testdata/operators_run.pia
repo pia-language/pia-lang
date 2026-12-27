@@ -6,7 +6,8 @@ module Operators.Run
 import Pia.Check.Rounds.Rounds { rule, met, traced_none }
 import Pia.Check.Kernels.Kernels { note, decide }
 import Pia.Check.Claims.Claims { how, claim, claims_so }
-import Pia.Check.Operators.Operators { op, node, operators, times, power, roofed, tells, nodes_so }
+import Pia.Check.World.World { product, power, roofed }
+import Pia.Check.Operators.Operators { op, node, operators, tells, nodes_so }
 
 (* 2 to the 8, one step after another. *)
 let lemma power_8 () : unit
@@ -26,7 +27,7 @@ let lemma power_8 () : unit
    and not below 0, and then that (x | y) >> m <= x | y. Nothing finds that
    1 << m <= x, which this world does not have. *)
 let main () : u8
-  with met, claims_so, nodes_so, tells, times, roofed
+  with met, claims_so, nodes_so, tells, product, roofed
 = let nodes : [node; 13] = [
     { op = Plain; a = 0; b = 0 };
     { op = Plain; a = 0; b = 0 };
@@ -75,7 +76,7 @@ let main () : u8
   assert (claims_so claims v w);
   assert (nodes_so nodes v);
   traced_none s place log rules.[0 .. 0] needs.[0 .. 0];
-  let r = decide x s place log pos by notes acc rules goal at via needs 0 0 v w in
+  let r = decide x true s place log pos by notes acc rules goal at via needs 0 0 v w in
   if r.full then 1
   else if s.[4] = false || s.[8] = false || s.[9] = false || s.[10] = false then 2
   else if s.[11] then 3

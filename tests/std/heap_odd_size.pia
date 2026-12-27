@@ -22,7 +22,7 @@
 // CHECK-NOT: whole number of 'cell'
 // CHECK: 'Pia.Mem.Heap.take<cell>' is an instance of the generic proof of 'Pia.Mem.Heap.take'
 // CHECK-NOT: costly_goal
-// CHECK: 23 proved, 0 failed, 0 skipped
+// CHECK: 20 proved, 0 failed, 0 skipped
 *)
 import Pia.Mem.Alloc.Allocators
 import Pia.Mem.Blocks.Protocol

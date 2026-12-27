@@ -1,0 +1,186 @@
+(* Pia.Check.Twins: the first rules of the graph solver that say two terms stand
+   for the same (ADR 0122, amendment 2): one operator of the same arguments, a
+   sum or a product turned round, and what an `ite` chooses. As in
+   Pia.Check.Sayings, the rules are laid by a search that is not trusted, and
+   what is here finds that one can break in no world. *)
+module Pia.Check.Twins : Twins
+
+import Pia.Check.CoreFile.Reader { logic }
+import Pia.Check.Terms.Terms { get, row, start, from_row, means, takes, arg_of, meaning, is_takes, nth_arg }
+import Pia.Check.World.World { holds, is, fair, steady, twins, regular, is_regular, world, fair_at, steady_at }
+import Pia.Check.Rounds.Rounds { rule }
+import Pia.Check.Claims.Claims { how, claim }
+import Pia.Check.Sums.Sums { part }
+import Pia.Check.Sayings.Sayings { saying, valued, meant, all_meant, meant_at, value_at, same_at, is_one_sort }
+
+interface Twins = sig
+  (** Rule j breaks in no world, as the terms p and q stand for the same where
+      what it needs is so, and its fact says so, or that q is true or false as
+      it needs of p. *)
+  let matched_rule : (spec h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (say : [saying]) -> (claims : [claim]) -> (rows : [Pia.Check.Sums.row]) -> (parts : [part]) -> (rules : [rule]) -> (needs : [u32]) -> (j : u32) -> (p : u32) -> (q : u32) -> (spec v : [int]) -> bool
+    requires (h ==> world class l tb nt && valued class l tb nt who v) && len who = len v
+    requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && rules.[j].fact < len say
+    ensures result && h && all_meant say claims rows parts needs rules.[j].lo rules.[j].hi v ==> meant claims rows parts say.[rules.[j].fact] v
+end
+
+(* What the rule needs, where it is so. *)
+let lemma need_at (h : bool) (say : [saying]) (claims : [claim]) (rows : [Pia.Check.Sums.row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (i : u32) (v : [int]) : unit
+  requires (h ==> all_meant say claims rows parts needs lo hi v) && lo <= i && i < hi && hi <= len needs
+  ensures h ==> needs.[i] < len say && meant claims rows parts say.[needs.[i]] v
+= if h then meant_at say claims rows parts needs lo hi i v else ()
+
+let lemma yes_meant (claims : [claim]) (rows : [Pia.Check.Sums.row]) (parts : [part]) (f : saying) (v : [int]) : unit
+  ensures (match f with | Yes t -> meant claims rows parts f v = holds t | No t -> meant claims rows parts f v = (holds t = false) | _ -> true)
+  with meant
+= ()
+
+(* The fact f is that a and b stand for the same. *)
+let says_same (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (claims : [claim]) (rows : [Pia.Check.Sums.row]) (parts : [part]) (f : saying) (a : u32) (b : u32) (spec v : [int]) : bool
+  requires (h ==> valued class l tb nt who v) && len who = len v
+  ensures result && h ==> meant claims rows parts f v = is a b
+  with meant
+= match f with
+  | Claimed c ->
+    if c >= len claims then false else (
+      let x = claims.[c].a in
+      let y = claims.[c].b in
+      if x >= len who || y >= len who then false else (
+        same_at h class l tb nt who v x y;
+        (match claims.[c].how with | Same -> true | _ -> false) &&
+        who.[x] < nt && who.[y] < nt && is_one_sort class l tb who.[x] who.[y] &&
+        (who.[x] = a && who.[y] = b || who.[x] = b && who.[y] = a)
+      )
+    )
+  | _ -> false
+
+(* Whether what the rule needs says that t is true, or that it is false. *)
+let needs_truth (spec h : bool) (say : [saying]) (claims : [claim]) (rows : [Pia.Check.Sums.row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (t : u32) (yes : bool) (spec v : [int]) : bool
+  requires (h ==> all_meant say claims rows parts needs lo hi v) && lo <= hi && hi <= len needs
+  ensures result && h ==> holds t = yes
+= let found : mutable bool = false in
+  for i in lo .. hi
+    invariant found && h ==> holds t = yes
+  do
+    if needs.[i] < len say then (
+      need_at h say claims rows parts needs lo hi i v;
+      yes_meant claims rows parts say.[needs.[i]] v;
+      match say.[needs.[i]] with
+      | Yes u -> if u = t && yes then found <- true else ()
+      | No u -> if u = t && yes = false then found <- true else ()
+      | _ -> ()
+    ) else ()
+  done;
+  found
+
+let lemma truths_same (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (a : u32) (b : u32) (yes : bool) : unit
+  requires (h ==> world class l tb nt && holds a = yes && holds b = yes) && a < nt && b < nt && means class l.sort (tb + a) = 57 && means class l.sort (tb + b) = 57
+  ensures h ==> is a b
+  with steady
+= steady_at h class l tb nt a b
+
+(* Whether what the rule needs says that a and b stand for the same. *)
+let needs_same (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (say : [saying]) (claims : [claim]) (rows : [Pia.Check.Sums.row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (a : u32) (b : u32) (spec v : [int]) : bool
+  requires (h ==> world class l tb nt && valued class l tb nt who v && all_meant say claims rows parts needs lo hi v) && len who = len v && lo <= hi && hi <= len needs
+  ensures result && h ==> is a b
+= if a = b then true
+  else if a < nt && b < nt && meaning class l.sort (tb + a) = 57 && meaning class l.sort (tb + b) = 57 then (
+    let both = needs_truth h say claims rows parts needs lo hi a true v && needs_truth h say claims rows parts needs lo hi b true v in
+    let none = needs_truth h say claims rows parts needs lo hi a false v && needs_truth h say claims rows parts needs lo hi b false v in
+    truths_same (h && both) class l tb nt a b true;
+    truths_same (h && none) class l tb nt a b false;
+    both || none
+  )
+  else (
+    let found : mutable bool = false in
+    for i in lo .. hi
+      invariant found && h ==> is a b
+    do
+      if needs.[i] < len say then (
+        need_at h say claims rows parts needs lo hi i v;
+        if says_same h class l tb nt who claims rows parts say.[needs.[i]] a b v then found <- true else ()
+      ) else ()
+    done;
+    found
+  )
+
+let lemma twins_next (l : logic) (tb : u32) (p : u32) (q : u32) (n : u32) (m : u32) : unit
+  requires m = int n + 1
+  ensures twins l tb p q 0 && twins l tb p q m = (is (arg_of l (tb + p) n) (arg_of l (tb + q) n) && twins l tb p q n)
+  with twins
+= ()
+
+let lemma twins_same (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (p : u32) (q : u32) (n : u32) : unit
+  requires (h ==> world class l tb nt && twins l tb p q n) && p < nt && q < nt && regular (means class l.top (tb + p))
+  requires get l.top (tb + p) = get l.top (tb + q) && get l.sort (tb + p) = get l.sort (tb + q) && takes l (tb + p) n && takes l (tb + q) n
+  ensures h ==> is p q
+  with steady
+= steady_at h class l tb nt p q
+
+(* One operator, of n arguments that stand for the same. *)
+let same_made (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (say : [saying]) (claims : [claim]) (rows : [Pia.Check.Sums.row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (p : u32) (q : u32) (n : int{0..16}) (spec v : [int]) : bool
+  requires (h ==> world class l tb nt && valued class l tb nt who v && all_meant say claims rows parts needs lo hi v) && len who = len v && lo <= hi && hi <= len needs
+  requires p < nt && q < nt && regular (means class l.top (tb + p)) && get l.top (tb + p) = get l.top (tb + q) && get l.sort (tb + p) = get l.sort (tb + q)
+  requires takes l (tb + p) n && takes l (tb + q) n
+  ensures result && h ==> is p q
+= let ok : mutable bool = true in
+  twins_next l tb p q 0 1;
+  for i in 0 .. n
+    invariant ok && h ==> twins l tb p q i
+  do
+    twins_next l tb p q i (i + 1);
+    if ok && needs_same h class l tb nt who say claims rows parts needs lo hi (nth_arg l (tb + p) i) (nth_arg l (tb + q) i) v then () else ok <- false
+  done;
+  twins_same (h && ok) class l tb nt p q n;
+  ok
+
+(* How many terms row r takes, or 17 for more than 16. *)
+let how_many (l : logic) (r : usize) : int{0..17}
+  ensures result <= 16 ==> takes l r result
+= let lo = from_row l.aend r in
+  let hi = row l.aend r in
+  if hi < lo || hi - lo > 16 then 17 else hi - lo
+
+(* The terms p and q stand for the same, where what the rule needs is so. *)
+let is_same (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (say : [saying]) (claims : [claim]) (rows : [Pia.Check.Sums.row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (p : u32) (q : u32) (spec v : [int]) : bool
+  requires (h ==> world class l tb nt && valued class l tb nt who v && all_meant say claims rows parts needs lo hi v) && len who = len v && lo <= hi && hi <= len needs
+  ensures result && h ==> is p q
+= chosen h class l tb nt say claims rows parts needs lo hi p q v || chosen h class l tb nt say claims rows parts needs lo hi q p v ||
+  (p < nt && q < nt && row l.top (tb + p) = row l.top (tb + q) && row l.sort (tb + p) = row l.sort (tb + q) && (
+    turned h class l tb nt who say claims rows parts needs lo hi p q v ||
+    (let n = how_many l (tb + p) in
+     n <= 16 && is_takes l (tb + q) n && is_regular (meaning class l.top (tb + p)) &&
+     same_made h class l tb nt who say claims rows parts needs lo hi p q n v)))
+
+(* The `ite` p chooses q. *)
+let chosen (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (say : [saying]) (claims : [claim]) (rows : [Pia.Check.Sums.row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (p : u32) (q : u32) (spec v : [int]) : bool
+  requires (h ==> world class l tb nt && all_meant say claims rows parts needs lo hi v) && lo <= hi && hi <= len needs
+  ensures result && h ==> is p q && is q p
+  with fair
+= if p < nt && meaning class l.top (tb + p) = 36 && is_takes l (tb + p) 3 then (
+    fair_at h class l tb nt p;
+    let c = nth_arg l (tb + p) 0 in
+    nth_arg l (tb + p) 1 = q && needs_truth h say claims rows parts needs lo hi c true v ||
+    nth_arg l (tb + p) 2 = q && needs_truth h say claims rows parts needs lo hi c false v
+  ) else false
+
+(* A sum or a product, and the same turned round. *)
+let turned (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (say : [saying]) (claims : [claim]) (rows : [Pia.Check.Sums.row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (p : u32) (q : u32) (spec v : [int]) : bool
+  requires (h ==> world class l tb nt && valued class l tb nt who v && all_meant say claims rows parts needs lo hi v) && len who = len v && lo <= hi && hi <= len needs
+  requires p < nt && q < nt && get l.top (tb + p) = get l.top (tb + q) && get l.sort (tb + p) = get l.sort (tb + q)
+  ensures result && h ==> is p q
+  with steady
+= let k = meaning class l.top (tb + p) in
+  steady_at h class l tb nt p q;
+  (k = 42 || k = 58) && is_takes l (tb + p) 2 && is_takes l (tb + q) 2 &&
+  needs_same h class l tb nt who say claims rows parts needs lo hi (nth_arg l (tb + p) 0) (nth_arg l (tb + q) 1) v &&
+  needs_same h class l tb nt who say claims rows parts needs lo hi (nth_arg l (tb + p) 1) (nth_arg l (tb + q) 0) v
+
+let matched_rule (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (say : [saying]) (claims : [claim]) (rows : [Pia.Check.Sums.row]) (parts : [part]) (rules : [rule]) (needs : [u32]) (j : u32) (p : u32) (q : u32) (spec v : [int]) : bool
+= let r = rules.[j] in
+  let f = say.[r.fact] in
+  yes_meant claims rows parts f v;
+  is_same (h && all_meant say claims rows parts needs r.lo r.hi v) class l tb nt who say claims rows parts needs r.lo r.hi p q v &&
+  (match f with
+   | Yes t -> t = q && needs_truth (h && all_meant say claims rows parts needs r.lo r.hi v) say claims rows parts needs r.lo r.hi p true v
+   | No t -> t = q && needs_truth (h && all_meant say claims rows parts needs r.lo r.hi v) say claims rows parts needs r.lo r.hi p false v
+   | _ -> says_same h class l tb nt who claims rows parts f p q v)
