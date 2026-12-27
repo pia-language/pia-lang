@@ -20,29 +20,30 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Net.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io/Timers.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Nook.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Signal.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sys/Thread.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Io/Offload.pia
 // RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
 // CHECK: :[[#]]:15: error: {{.*}} does not meet Sendable
-// CHECK: :[[#]]:15: error: Pia.Task.Queue.line does not meet Sendable: a value of 'Pia.Task.Queue.line' stays with the task that made it
+// CHECK: :[[#]]:15: error: Pia.Mem.Heap.permit does not meet Sendable: a value of 'Pia.Mem.Heap.permit' stays with the task that made it
 // CHECK: :[[#]]:25: error: 'p' is lent to 'h', so it cannot be moved to 'Pia.Io.Offload.close_pool' here
 // CHECK-NOT: error:
 *)
 import Pia.Io.Offload.Offloads { pool, offload, close_pool }
-import Pia.Task.Queue.Queues { line, no_line }
+import Pia.Mem.Heap.Heaps { permit }
 import Pia.Task.Tasks { spawn, join, run }
 
-(* A line of waiting tasks belongs to the thread they are on. *)
-let first (l : line) (n : u32) : u32 = n
-let takes (p : borrowed pool) (l : line) : u32 @suspends
-= match wait (offload p (let [l] (n : u32) : u32 => first l n)) with
+(* The permit to make a heap stays with the task that has it. *)
+let first (l : borrowed permit) (n : u32) : u32 = n
+let takes (p : borrowed pool) (l : borrowed permit) : u32 @suspends
+= match wait (offload p (let [borrowed l] (n : u32) : u32 => first l n)) with
   | Ok r -> r
   | Err _ -> 0
 
-let gives (p : borrowed pool) : u32 @suspends
-= match wait (offload p (let (n : u32) : line => no_line)) with
-  | Ok _ -> 1
+let gives (p : borrowed pool) (l : moved permit) : u32 @suspends
+= match wait (offload p (let [moved l] (n : u32) : permit => l)) with
+  | Ok q -> (let { _ } = q in 1)
   | Err _ -> 0
 
 (* The pool waits for its jobs, since each borrows it. *)

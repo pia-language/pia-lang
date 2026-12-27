@@ -15,7 +15,7 @@ import Pia.Mem.Pool.Pools
 import Pia.Sys.Fs.Fs { errno }
 import Pia.Sys.Net.Net { socket }
 import Pia.Sys.Poll.Poll { poller, event, open_poller, close_poller, attach, detach, changes, now }
-import Pia.Task.Queue.Queues { line, no_line, stand, alone, dismiss, held, address, watch, watching, unwatch, watcher }
+import Pia.Task.Queue.Queues { line, no_line, stand, stand_apart, call_from, myself, dismiss, no_more, held, address, watch, watching, unwatch, watcher }
 import Pia.Task.Tasks { pause }
 
 interface Ios = sig
@@ -197,17 +197,17 @@ let store (at : u64) (r : moved room) : unit
 
    A group is a gate too, at which nobody waits. The gates in it are linked
    from it, by `before` and `after`, which are 0 at the ends. *)
-let gate = type { before : u64; after : u64; readers : line; writers : line; limit : u64; armed : u64; timers : u32; block : Pia.Mem.Pool.number; stopped : bool; closed : bool }
+let gate = type { before : u64; after : u64; readers : line; writers : line; limit : u64; armed : u64; timers : u32; block : Pia.Mem.Pool.number; stopped : bool; closed : bool } @linear
 
 (* Lets everyone at the gate look again. *)
 let rouse (at : u64) : unit
 = let g : mutable [gate] = unsafe view at 1 in
   let r : mutable line = g.[0].readers in
   let w : mutable line = g.[0].writers in
-  g.[0].readers <- no_line;
-  g.[0].writers <- no_line;
   dismiss r;
-  dismiss w
+  dismiss w;
+  g.[0].readers <- r;
+  g.[0].writers <- w
 
 (* A timer of the gate at `at` was due at `due`, and it is `t` now. When it is
    to look again, or 0 for never. A timer that is not the one at `armed` was
@@ -250,11 +250,11 @@ let ring (xs : inout mutable [timer]) (n : usize) (t : u64) (spare : inout mutab
        drop_soonest xs m;
        m <- m - 1;
        if x.gate = 0 then
-         (let l : mutable line = x.who in dismiss l)
+         (assume held x.who; call_from x.who)
        else
          (let again = struck x.gate x.due t spare in
           if again > 0 then
-            (set_timer xs m { due = again; who = no_line; gate = x.gate };
+            (set_timer xs m { due = again; who = 0; gate = x.gate };
              m <- m + 1)))
   done;
   m
@@ -263,12 +263,14 @@ let ring (xs : inout mutable [timer]) (n : usize) (t : u64) (spare : inout mutab
    after its `detach`, which is before its gate goes. *)
 let tell (e : event) : unit
 = let g : mutable [gate] = unsafe view e.tag 1 in
-  let r : mutable line = if e.reads then g.[0].readers else no_line in
-  let w : mutable line = if e.writes then g.[0].writers else no_line in
-  (if e.reads then g.[0].readers <- no_line);
-  (if e.writes then g.[0].writers <- no_line);
-  dismiss r;
-  dismiss w
+  (if e.reads then
+    (let r : mutable line = g.[0].readers in
+     dismiss r;
+     g.[0].readers <- r));
+  if e.writes then
+    (let w : mutable line = g.[0].writers in
+     dismiss w;
+     g.[0].writers <- w)
 
 let look (at : u64) (idle : bool) : bool
   requires held at
@@ -401,12 +403,9 @@ let take_timer (x : timer) : result unit trouble
      else (store at r; Err No_memory))
 
 let plan (when' : u64) : result unit trouble
-= match take_timer { due = when'; who = alone; gate = 0 } with
+= match take_timer { due = when'; who = myself; gate = 0 } with
   | Err e -> Err e
-  | Ok ->
-    let l : mutable line = no_line in
-    stand l;
-    Ok ()
+  | Ok -> (stand_apart; Ok ())
 
 let sleep (l : borrowed io) (ns : u64) : result unit trouble @suspends
   ensures true
@@ -506,9 +505,14 @@ let ungate (at : u64) (block : Pia.Mem.Pool.number) (sock : moved socket) : unit
 (* Has the running task woken when there is something to read, or to write. *)
 let stand_at (at : u64) (reads : bool) : unit
 = let g : mutable [gate] = unsafe view at 1 in
-  let l : mutable line = if reads then g.[0].readers else g.[0].writers in
-  stand l;
-  (if reads then g.[0].readers <- l else g.[0].writers <- l);
+  (if reads then
+    (let r : mutable line = g.[0].readers in
+     stand r;
+     g.[0].readers <- r)
+   else
+    (let w : mutable line = g.[0].writers in
+     stand w;
+     g.[0].writers <- w));
   count_in
 
 let barred (at : u64) : u8
@@ -523,7 +527,7 @@ let limited (at : u64) (until : u64) : result unit trouble
 = let g : mutable [gate] = unsafe view at 1 in
   if g.[0].armed > 0 && g.[0].armed <= until then (g.[0].limit <- until; Ok ())
   else
-    (match take_timer { due = until; who = no_line; gate = at } with
+    (match take_timer { due = until; who = 0; gate = at } with
      | Err e -> Err e
      | Ok ->
        g.[0].limit <- until;

@@ -690,11 +690,13 @@ Each is proved to compute what its standard defines, for every input, allocates 
 | [`Pia.Exec`](../lib/Pia/Exec.pia) | Senders, receivers and fork/join ([ADR 0106](adr/0106-senders-and-receivers.md), steps 1 and 3), C++'s `std::execution` with proofs. `Protocol`: the `Receiver`, `Sender` and `Scheduler` concepts, `completion t e` (`Value`, `Error`, `Stopped`), `connect`, `start_op` and `run`, the senders `just` and `now`, and the `inline` scheduler; a receiver is a `@linear` record its completions take `moved`, so each operation completes it exactly once. `Fork`: the `Monoid` and `Commutative_monoid` concepts, whose laws each instance proves, `fork` (cut points for `k` parts), `bulk` (a `spread` that folds each part), `join` and `reduce`, whose result is proved equal to the sequential `fold_map`, once for every monoid ([Fork and join](#fork-and-join)) |
 | [`Pia.Task`](../lib/Pia/Task.pia) | [Functions that wait](tour.md#functions-that-wait), run as tasks ([#78](https://github.com/pia-language/pia-lang/issues/78)): `pause`, where a task stops, the concept `Task t r` that the frame of each such function meets, `run`, which runs a task to its end on the calling thread ([Running a task](#running-a-task)), `run_deterministic`, which has the tasks take turns in an order drawn from a seed, and `spawn` and `join`, which start others beside it and wait for them ([Tasks beside each other](#tasks-beside-each-other)). One thread runs them all: a scheduler over several is [designed](concurrency.md#the-scheduler-is-pia), not built |
 | [`Pia.Task.Fibre`](../lib/Pia/Task/Fibre.pia) | Green threads: tasks that each have a stack of their own, so an ordinary function can stop at any depth of calls ([Green threads](#green-threads), [ADR 0119](adr/0119-coroutines-on-stacks-proved-big-enough.md)). `run`, `spawn` and `join` as for `Pia.Task`, `rest`, which lets the others run, `await`, which runs a function that waits, and `spawn_deep`, for a body whose stack depends on its arguments |
-| [`Pia.Task.Queue`](../lib/Pia/Task/Queue.pia) | The queue under `Pia.Task`: the tasks that can go on, first in, first out, linked through their own cells, so waking one takes no memory. Programs use `Pia.Task` |
+| [`Pia.Task.Queue`](../lib/Pia/Task/Queue.pia) | The queue under `Pia.Task`: the tasks that can go on, first in, first out, linked through their own cells, so waking one takes no memory. A `line` is what tasks wait in, and a task that would end while one still names it stops the program. Programs use `Pia.Task` |
 | [`Pia.Task.Scope`](../lib/Pia/Task/Scope.pia) | As many tasks as a program starts, behind one handle: `make`, `start`, which starts a task in a scope, and `close`, which waits until all have ended ([Any number of tasks](#any-number-of-tasks)) |
 | [`Pia.Task.Deque`](../lib/Pia/Task/Deque.pia) | A worker's queue of tasks, for schedulers over several threads, on a buffer of 288 atomic words: `push`, which only its owner calls, `take`, which any thread may, and `steal`, which moves the front half to another deque. Every index is proved, and so is that each call ends, whatever other threads do. That each task is taken once is proved for small cases under RC11 and both targets' memory models ([deque](../tests/memory/deque.pia)) and tested on threads; the proof for any number of threads waits for the [model checker](concurrency.md). `Pia.Task` does not use it yet |
 | [`Pia.Task.Idle`](../lib/Pia/Task/Idle.pia) | Which workers of a scheduler sleep, on a buffer of atomic words, so that a new task wakes one of them and not all. `rest` puts a worker on the list, `rouse` gives the one to wake, or none while a worker hunts for tasks, and `hunt` and `found` start and end that. That no task waits while every worker sleeps is proved for any number of workers, given that threads agree on the order of their steps, which is proved for small cases under RC11 and both targets' memory models ([idle](../tests/memory/idle.pia)) |
 | [`Pia.Task.Shared`](../lib/Pia/Task/Shared.pia) | The queue that all workers share, first in, first out and of any length: `put`, which any thread may call and which never waits, `take` and `some`. The tasks are linked, so it takes no memory. Trusted, since it follows their addresses |
+| [`Pia.Task.Nook`](../lib/Pia/Task/Nook.pia) | Data that the tasks of one thread share, for writing what they wait for on ([#81](https://github.com/pia-language/pia-lang/issues/81)): `take` gives the data and a `@linear` right to `put` it back, `start_read` lends it where it is to any number that only read, `share` makes another hold on it, and `leave` gives the data to the last one that goes. Channels, signals and promises are built on it, with nothing trusted in them |
+| [`Pia.Task.Ring`](../lib/Pia/Task/Ring.pia) | Room for a fixed number of values, first in, first out: `room`, `add_last`, `take_first` and `free`. Values are moved in and out, never copied |
 | [`Pia.Task.Cancel`](../lib/Pia/Task/Cancel.pia) | A token that asks tasks to stop: `make`, `cancel`, `is_cancelled`, `check`, which fails with `Cancelled`, and `pause_or`, which pauses first ([Cancelling a task](#cancelling-a-task)) |
 | [`Pia.Chan`](../lib/Pia/Chan.pia) | Channels between tasks ([#80](https://github.com/pia-language/pia-lang/issues/80)): `make`, `send`, which moves a value in and waits for room, `recv`, `select`, which receives from whichever of two has a value, `clone` for another sender, and `close` for each end. The tasks of one thread share it; what a second thread runs may not reach it ([Channels between tasks](#channels-between-tasks)) |
 | [`Pia.Sync`](../lib/Pia/Sync.pia) | Locks between tasks ([#80](https://github.com/pia-language/pia-lang/issues/80)) that own their data: `mutex_of`, `lock` and `lock2`, `rwlock_of`, `read` and `write`, and `into_inner`, which ends one ([Locks that own their data](#locks-that-own-their-data)) |
@@ -1116,6 +1118,7 @@ let main () : i32
 Some calls keep their thread waiting whatever the program does: a flush to a disk, or a wait for another program. A function that `wait`s may not make one, because every task on its thread would stop ([`@blocking`](codegen.md)). `Pia.Io.Offload` runs it on another thread, and only the task that asked waits:
 
 ```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Nook.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Sync/Signal.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Sys/Thread.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Io/Offload.pia
@@ -1243,6 +1246,7 @@ let first_of (stop : borrowed token) : result u32 cancelled @suspends
 `Pia.Chan` moves values from one task to another. `make<t> n` gives the two ends of a channel with room for `n` values: any number of tasks send, and one receives. `send` waits while there is no room and `recv` while there is nothing:
 
 ```console
+$ piac --emit=interface --iface-path=. -o . lib/Pia/Task/Ring.pia
 $ piac --emit=interface --iface-path=. -o . lib/Pia/Chan.pia
 ```
 
@@ -1293,7 +1297,7 @@ let both () : u32 @suspends
 - **More senders.** `clone tx` is another sender, closed on its own, and tasks may also borrow one sender between them. A receiver is for one task at a time, so lending it to a spawned task is an error.
 - **From two at once.** `wait (select a b)` waits for either of two receivers, and gives `First x`, `Second y`, or `Neither` once both channels have ended. When both have values it takes from each in turn, so a busy channel cannot hold back a quiet one.
 - **First come, first served.** Values arrive in the order they were sent, and tasks that wait for room get it in the order they came. Waiting takes no memory: a task stands in line through its own frame, and the values lie in the block that `make` allocated.
-- **It is trusted.** The proof covers the ring of values. That its memory stays until both ends are closed, and that no value is read before it is there, is assumed for now and listed in the [trust report](verifier.md). The model checker ([#81](https://github.com/pia-language/pia-lang/issues/81)) is to prove it.
+- **Nothing in it is trusted.** The values are in a proved ring, `Pia.Task.Ring`. Who may use the channel's memory, and when it ends, is what `Pia.Task.Nook` says, and [`Nook.lean`](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Nook.lean) proves its rules: the memory stays until both ends are closed. What is trusted is that each function of that small module does the one step the Lean file gives it, which the [trust report](verifier.md) lists.
 
 ### Locks that own their data
 
@@ -1504,7 +1508,7 @@ let three () : u32 @suspends
 - **A wake hands over what was waited for.** A permit that comes back goes to the first task in line, so none that is woken finds that another was quicker, and none is overtaken for ever.
 - **An `event` happens once, for all.** `set e` lets every task in `until e` go on, and those that come later do not wait. `clear e` starts over. An event with a `mutex` beside it does what a condition variable does, and no wake is lost: whoever comes after `set` sees that it is set.
 - **A `barrier` for n tasks** holds each one in `arrive b` until all n have come. It gives `true` to the last, which can then do what one task has to do, and it is ready for the next round.
-- **It is trusted** as the locks are.
+- **Nothing in it is trusted.** It is written on `Pia.Task.Nook`, which says who may use the memory and when it ends. [`Nook.lean`](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Nook.lean) proves its rules.
 
 ### Promises
 
@@ -1540,8 +1544,8 @@ let ask (n : u32) : u32 @suspends
 
 - **A promise is kept.** It is `@linear`, so a task that has one gives a value on every path. No one who waits finds that the promise was dropped, and `take` has no error to handle.
 - **`take f` ends the future** and gives the value to one task. `read f g` runs `g` on it and leaves it there, for any number of tasks.
-- **`once` is a value set at most once**, by whichever task is first. `offer o x` sets it, or gives `x` back. `read o g` waits until it is set. `read_or o make g` does not wait: it makes the value if there is none.
-- **It is trusted** as the locks are.
+- **`once` is a value set at most once**, by whichever task is first. `offer o x` sets it, or gives `x` back. `read o g` waits until it is set. `read_or o make g` does not wait: it makes the value if there is none. While `g` runs, the value may be read again.
+- **Nothing in it is trusted**, as with channels and events. A promise and its future each have a hold on one `Pia.Task.Nook`, and whichever goes last ends it.
 
 ### Green threads
 

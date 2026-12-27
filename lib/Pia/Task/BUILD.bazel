@@ -7,7 +7,9 @@ exports_files([
     "Cancel.pia",
     "Deque.pia",
     "Fibre.pia",
+    "Nook.pia",
     "Queue.pia",
+    "Ring.pia",
     "Scope.pia",
 ])
 
@@ -18,6 +20,38 @@ pia_library(
     name = "queue",
     src = "Queue.pia",
     target_compatible_with = PIA_TARGETS,
+)
+
+# Pia.Task.Nook (#81): data that the tasks of one thread share, the layer
+# under channels and signals. tests/lean:nook_test proves its rules.
+pia_library(
+    name = "nook",
+    src = "Nook.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:cache",
+        "//lib/Pia/Mem:pool",
+        ":queue",
+    ],
+)
+
+# Pia.Task.Ring (#81): a fixed number of values, first in, first out, which a
+# channel keeps what was sent in. tests/std:task_chan_run_test runs it in
+# one.
+pia_library(
+    name = "ring",
+    src = "Ring.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Mem:blocks",
+        "//lib/Pia/Mem:heap",
+        "//lib/Pia/Mem:pool",
+        "//lib/Pia/Mem:slab",
+        "//lib/Pia/Sys:pages",
+    ],
 )
 
 # Pia.Task.Cancel (#78): the token that asks tasks to stop.

@@ -9,49 +9,44 @@
    takes no memory. A wait that nothing can end stops the program, as every
    deadlock does.
 
-   Trusted for this: a cell's memory is its own until its future is taken or
-   its `once` is ended, and it holds a value exactly when `set` says so. *)
-module Pia.Sync.Promise @trusted : Promises
-import Pia.Mem.Pool.Pools
-import Pia.Mem.Cache.Caches
+   Nothing here is trusted. The value and the line are in a Pia.Task.Nook, of
+   which a promise and its future have a hold each, and whoever comes last ends
+   it. Who reads the value has it lent where it is, so its reader may read it
+   again. *)
+module Pia.Sync.Promise : Promises
 import Pia.Mem.Alloc.Allocators
 import Pia.Core.Option.Optional
-import Pia.Task.Queue.Queues { line, no_line, stand, dismiss, address }
+import Pia.Task.Nook.Nooks { nook, nook_of, share, put, start_read, look, end_read, leave, stop, stop_with }
+import Pia.Task.Queue.Queues { line, no_line, stand, dismiss, no_more }
 import Pia.Task.Tasks { pause }
 
 interface Promises = sig
-  (** What a cell says of its value: whether it is there, and the tasks that wait for it. *)
-  let state = type { waiters : line; set : bool } @sealed
-  (** The size of a cell: its state, and the value. *)
-  let cell = let (t : type) => type { state : [u64; 4]; it : t } @linear @sealed
+  (** What waits for a value: the tasks in line, and the value once it is there. *)
+  let letter = let (t : type) => type { waiters : line; it : Pia.Core.Option.option t } @linear @sealed
   (** The duty to give a `t`, once. *)
-  let promise = let (t : type) => type { at : u64 } @linear @sealed @sendable
+  let promise = let (t : type) => type { hold : nook (letter t) } @linear @sealed
   (** A `t` that somebody promised. *)
-  let future = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+  let future = let (t : type) => type { hold : nook (letter t) } @linear @sealed
   (** A promise and its future. *)
   let promised = let (t : type) => type { promise : promise t; future : future t } @linear
   (** A `t` that is set at most once. *)
-  let once = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
-  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
-  let theory Cells
-  (** What `make_promise` and the others are made of. `held at` says that a cell is at `at`, which nothing outside this module proves. *)
-  let spec held : (at : u64) -> bool
-  let fresh : (t : type) -> result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
-  let look : (at : u64) -> state
-    requires held at
-  let note : (at : u64) -> (s : state) -> unit
-    requires held at
-  let must_wait : (at : u64) -> bool
-    requires held at
-  let fill : (t : type) -> (at : u64) -> (x : borrowed(program) moved t) -> unit
-    requires held at
-  let shown : (t : type) -> (at : u64) -> borrowed(program) [t]
-    requires held at
-    ensures len result = 1
-  let empty : (t : type) -> (at : u64) -> borrowed(program) t
-    requires held at
-  let finish : (t : type) -> (at : u64) -> (block : Pia.Mem.Pool.number) -> unit
-    requires held at
+  let once = let (t : type) => type { hold : nook (letter t) } @linear @sealed
+  (** Memory for a value that is not there yet. *)
+  let fresh : (t : type where Sendable t) -> result (nook (letter t)) Pia.Mem.Alloc.oom
+  (** What `take` and `read` ask first: whether there is no value yet, in which case the task stands in line for it. *)
+  let must_wait : (t : type) -> (n : borrowed nook (letter t)) -> bool
+  (** Whether a letter has its value. *)
+  let has : (t : type) -> (l : borrowed letter t) -> bool
+  (** Runs `g` on it. *)
+  let seen : (t : type) -> (r : type) -> (l : borrowed letter t) -> (g : (it : borrowed t) -> r) -> r
+  (** Whether the value is there. *)
+  let is_there : (t : type) -> (n : borrowed nook (letter t)) -> bool
+  (** Puts the value in, and lets every task that waits for it go on. *)
+  let fill : (t : type) -> (n : borrowed nook (letter t)) -> (x : borrowed(program) moved t) -> unit
+  (** Gives up a hold, once the value is taken. *)
+  let finish : (t : type) -> (n : moved nook (letter t)) -> unit
+  (** Runs `g` on the value where it is, which has to be there. *)
+  let shown : (t : type) -> (r : type) -> (n : borrowed nook (letter t)) -> (g : (it : borrowed t) -> r) -> r
   (** A promise of a `t`, and the future that it is for. *)
   let make_promise : (t : type where Sendable t) -> result (promised t) Pia.Mem.Alloc.oom
   (** Keeps a promise: gives `x` to whoever waits for it. *)
@@ -70,145 +65,127 @@ interface Promises = sig
   (** Runs `g` on the value, once it is set. *)
   let read : (t : type where Sendable t && Shareable t) -> (r : type) -> (o : borrowed once t) -> (g : (it : borrowed t) -> r) -> r @suspends
     ensures true
-  (** Runs `g` on the value, which `make` gives if it is not set yet. *)
+  (** Runs `g` on the value, which `make` gives if it is not set yet. A `make` that sets it itself stops the program. *)
   let read_or : (t : type where Sendable t && Shareable t) -> (r : type) -> (o : borrowed once t) -> (make : () -> t) -> (g : (it : borrowed t) -> r) -> r
   (** The value, if it was set, once no task can reach it any more. *)
   let into_inner : (t : type) -> (o : moved once t) -> borrowed(program) Pia.Core.Option.option t
 end
 
-let state = type { waiters : line; set : bool } @sealed
-let cell = let (t : type) => type { state : [u64; 4]; it : t } @linear @sealed
-let promise = let (t : type) => type { at : u64 } @linear @sealed @sendable
-let future = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+let letter = let (t : type) => type { waiters : line; it : Pia.Core.Option.option t } @linear @sealed
+let promise = let (t : type) => type { hold : nook (letter t) } @linear @sealed
+let future = let (t : type) => type { hold : nook (letter t) } @linear @sealed
 let promised = let (t : type) => type { promise : promise t; future : future t } @linear
-let once = let (t : type) => type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+let once = let (t : type) => type { hold : nook (letter t) } @linear @sealed
 
-let theory Cells = sig
-  let spec here : (at : u64) -> bool
-end
-let model anywhere : Cells = struct
-  let spec here (at : u64) : bool = true
-end
+(* Memory for a value that is not there yet. *)
+let fresh (t : type where Sendable t) : result (nook (letter t)) Pia.Mem.Alloc.oom
+= let none : letter t = { waiters = no_line; it = None } in
+  match nook_of<letter t> none with
+  | Ok n -> Ok n
+  | Err l -> (let { waiters; it } = l in
+    no_more waiters;
+              match it with
+              | None -> Err OutOfMemory
+              | Some x -> (stop_with<t> x; Err OutOfMemory))
 
-let spec held (at : u64) : bool = Cells.here at
+(* The value where it is. *)
+let has (t : type) (l : borrowed letter t) : bool
+= match l.it with | None -> false | Some _ -> true
 
-(* The state, read and written back whole: nothing else reads it in between,
-   since the code there does not stop. *)
-let look (at : u64) : state
-  requires held at
-= let w : [state] = unsafe view at 1 in w.[0]
+let seen (t : type) (r : type) (l : borrowed letter t) (g : (it : borrowed t) -> r) : r
+= match l.it with
+  | None -> (stop; abort ())
+  | Some borrowed x -> g x
 
-let note (at : u64) (s : state) : unit
-  requires held at
-= let w : mutable [state] = unsafe view at 1 in w.[0] <- s
+let is_there (t : type) (n : borrowed nook (letter t)) : bool
+= let g = start_read<letter t> n in
+  let there = (let l = look<letter t> n g in has<t> l.[0]) in
+  end_read<letter t> n g;
+  there
 
-(* A new cell with no value in it: its address and its block. The type of the
-   cell gives its size. Where its parts are is settled here, since a record
-   may lay its fields out in another order. *)
-let fresh (t : type) : result (u64, Pia.Mem.Pool.number) Pia.Mem.Alloc.oom
-= match Pia.Mem.Cache.take<cell t> with
-  | Err e -> Err e
-  | Ok l ->
-    let { slot; i; _ } = l in
-    let bytes : [u8] = cast slot in
-    let at = address bytes in
-    assume held at;
-    note at { waiters = no_line; set = false };
-    Ok (at, i)
+let must_wait (t : type) (n : borrowed nook (letter t)) : bool
+= if is_there<t> n then false
+  else
+    (let (h, was) = Pia.Task.Nook.take<letter t> n in
+     let l : mutable letter t = was in
+     stand l.waiters;
+     put<letter t> n h l;
+     true)
 
-(* Whether there is no value yet, and if so, stands in line for it. *)
-let must_wait (at : u64) : bool
-  requires held at
-= let s : mutable state = look at in
-  (if s.set = false then (stand s.waiters; note at s));
-  s.set = false
+let fill (t : type) (n : borrowed nook (letter t)) (x : borrowed(program) moved t) : unit
+= let (h, was) = Pia.Task.Nook.take<letter t> n in
+  let { waiters; it } = was in
+  let all_waiting : mutable line = waiters in
+  dismiss all_waiting;
+  (match it with | None -> () | Some y -> stop_with<t> y);
+  put<letter t> n h { waiters = all_waiting; it = Some x }
 
-(* Puts the value in, and lets every task that waits for it go on. *)
-let fill (t : type) (at : u64) (x : borrowed(program) moved t) : unit
-  requires held at
-= let w : mutable [t] = unsafe view (at +| 32) 1 in
-  assume moved w.[0];
-  w.[0] <- x;
-  let s : mutable state = look at in
-  s.set <- true;
-  dismiss s.waiters;
-  note at s
+let shown (t : type) (r : type) (n : borrowed nook (letter t)) (g : (it : borrowed t) -> r) : r
+= let h = start_read<letter t> n in
+  let got = (let l = look<letter t> n h in seen<t, r> l.[0] g) in
+  end_read<letter t> n h;
+  got
 
-let shown (t : type) (at : u64) : borrowed(program) [t]
-  requires held at
-  ensures len result = 1
-= unsafe view (at +| 32) 1
-
-let empty (t : type) (at : u64) : borrowed(program) t
-  requires held at
-= let w : mutable [t] = unsafe view (at +| 32) 1 in
-  assume moved w.[0] = false;
-  w.[0]
-
-let finish (t : type) (at : u64) (block : Pia.Mem.Pool.number) : unit
-  requires held at
-= let slot : mutable [cell t] = unsafe view at 1 in
-  Pia.Mem.Cache.give<cell t> { slot = slot; i = block; owner = Pia.Mem.Cache.home }
+(* Gives up a hold on a letter. The value is out by the time that the last one
+   goes, since a future goes only when it is taken. *)
+let finish (t : type) (n : moved nook (letter t)) : unit
+= match leave<letter t> n with
+  | None -> ()
+  | Some l ->
+    let { waiters; it } = l in
+    no_more waiters;
+    match it with
+    | None -> ()
+    | Some x -> stop_with<t> x
 
 let make_promise (t : type where Sendable t) : result (promised t) Pia.Mem.Alloc.oom
 = match fresh<t> with
   | Err e -> Err e
-  | Ok (at, block) -> Ok { promise = { at = at }; future = { at = at; block = block } }
+  | Ok n ->
+    let other = share<letter t> n in
+    Ok { promise = { hold = other }; future = { hold = n } }
 
 let keep (t : type where Sendable t) (p : moved promise t) (x : borrowed(program) moved t) : unit
-= let { at } = p in
-  assume held at;
-  fill<t> at x
+= let { hold } = p in
+  fill<t> hold x;
+  finish<t> hold
 
 let take (t : type where Sendable t) (f : moved future t) : borrowed(program) t @suspends
-  ensures true
-= let { at; block } = f in
-  assume held at;
-  (if must_wait at then wait pause);
-  let x = empty<t> at in
-  finish<t> at block;
-  x
+= let { hold } = f in
+  (if must_wait<t> hold then wait pause);
+  let (h, was) = Pia.Task.Nook.take<letter t> hold in
+  let { waiters; it } = was in
+  put<letter t> hold h { waiters = waiters; it = None };
+  finish<t> hold;
+  match it with
+  | Some x -> x
+  | None -> (stop; abort ())
 
 let read (t : type where Sendable t && Shareable t) (r : type) (f : borrowed future t) (g : (it : borrowed t) -> r) : r @suspends
-  ensures true
-= let at = f.at in
-  assume held at;
-  (if must_wait at then wait pause);
-  let it = shown<t> at in
-  g it.[0]
+= (if must_wait<t> f.hold then wait pause);
+  shown<t, r> f.hold g
 
 let make_once (t : type where Sendable t && Shareable t) : result (once t) Pia.Mem.Alloc.oom
 = match fresh<t> with
   | Err e -> Err e
-  | Ok (at, block) -> Ok { at = at; block = block }
+  | Ok n -> Ok { hold = n }
 
 let offer (t : type where Sendable t && Shareable t) (o : borrowed once t) (x : borrowed(program) moved t) : borrowed(program) result unit t
-  ensures (match result with | Err y -> y = x | _ -> true)
-= let at = o.at in
-  assume held at;
-  if (look at).set then Err x
-  else (fill<t> at x; Ok ())
+= if is_there<t> o.hold then Err x
+  else (fill<t> o.hold x; Ok ())
 
 let read (t : type where Sendable t && Shareable t) (r : type) (o : borrowed once t) (g : (it : borrowed t) -> r) : r @suspends
-  ensures true
-= let at = o.at in
-  assume held at;
-  (if must_wait at then wait pause);
-  let it = shown<t> at in
-  g it.[0]
+= (if must_wait<t> o.hold then wait pause);
+  shown<t, r> o.hold g
 
 let read_or (t : type where Sendable t && Shareable t) (r : type) (o : borrowed once t) (make : () -> t) (g : (it : borrowed t) -> r) : r
-= let at = o.at in
-  assume held at;
-  (if (look at).set = false then (let x : t = make () in fill<t> at x));
-  let it = shown<t> at in
-  g it.[0]
+= (if is_there<t> o.hold = false then (let x : t = make () in fill<t> o.hold x));
+  shown<t, r> o.hold g
 
 let into_inner (t : type) (o : moved once t) : borrowed(program) Pia.Core.Option.option t
-= let { at; block } = o in
-  assume held at;
-  if (look at).set then
-    (let x = empty<t> at in
-     finish<t> at block;
-     Some x)
-  else (finish<t> at block; None)
+= let { hold } = o in
+  match leave<letter t> hold with
+  | None -> (stop; None)
+  | Some l -> let { waiters; it } = l in
+    no_more waiters;
+    it

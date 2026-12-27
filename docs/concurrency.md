@@ -555,6 +555,10 @@ A foreign function is opaque. Its declaration says whether it may be called conc
 
 For any number of threads, `Pia.Sync.Handover` is built. Each of its functions is one atomic step beside one read or write of the data, and a file in Lean proves what such steps keep, whatever number of threads takes them. What a thread may do next is a `@linear` value, so a lock written on this layer, such as `mutex`, `rwlock` or `spin_mutex`, is checked by ownership alone and states no invariant ([library](library.md#writing-a-lock)). That each function does its step is trusted, and the search runs them with three threads.
 
+Between the tasks of one thread, `Pia.Task.Nook` does the same work. A `nook` is a hold on data that several tasks share: `take` gives the data and a `@linear` right to put it back, and the last hold to go gets the data. Several may read the data where it is, and nobody takes it meanwhile. `Pia.Chan`, `Pia.Sync.Signal` and `Pia.Sync.Promise` are written on it with nothing trusted, and [`Nook.lean`](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Nook.lean) proves its rules: whoever has a hold reads memory that is still there, one taker at a time has the data, and nobody reads what is out.
+
+Under both is `Pia.Task.Queue`, the run queue and the lines that tasks wait in. It is trusted too, and [`Queue.lean`](https://github.com/pia-language/pia-lang/blob/main/tests/lean/Queue.lean) proves its rules for any number of tasks: no line names a task that has gone, no task is in the queue twice, and none is lost. A program that breaks a rule of a line, such as a task that ends while it stands in one, is stopped.
+
 The rest of this section is the design: goals that a certificate lists, any number of tasks, and tasks as well as threads.
 
 The model checker pass, already planned in [ADR 0014](adr/0014-concurrency-model.md), covers what the type system cannot. It runs on the `pia_par` dialect after coroutine lowering, so each task is a state machine and each transition is the code between two synchronisation points.

@@ -13,6 +13,10 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Nook.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Ring.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Chan.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Sync/Signal.pia
 // RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
@@ -20,7 +24,7 @@
 import Pia.Chan.Chans { sender, clone, close }
 import Pia.Sync.Signal.Signals { event, clear, is_set }
 
-(* CHECK: spread_tasks_errors.pia:[[@LINE+3]]:{{.*}}: error: a spread cannot call 'Pia.Task.Queue.one_thread', through 'Pia.Chan.clone'
+(* CHECK: spread_tasks_errors.pia:[[@LINE+3]]:{{.*}}: error: a spread cannot call 'Pia.Task.{{(Queue.one_thread|Nook.[a-z_]+)}}', through 'Pia.Chan.clone'
 *)
 let clones (tx : borrowed sender u32) : unit
 = spread i in 0 .. 2 do close (clone tx) done

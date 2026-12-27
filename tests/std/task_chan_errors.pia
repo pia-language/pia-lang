@@ -13,13 +13,17 @@
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Mem/Cache.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Queue.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Order.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Core/Option.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Nook.pia
+// RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Task/Ring.pia
 // RUN: piac --emit=interface --iface-path=%t -o %t %S/../../lib/Pia/Chan.pia
 // RUN: not piac --verify --no-lint --iface-path=%t %s 2>&1 | FileCheck %s
 // CHECK: task_chan_errors.pia:[[#]]:23: error: 'x' of 'Pia.Chan.send<[u32]>' borrows only from 'program', which outlives every call, and this is borrowed from 'xs', which may end before the program does
 // CHECK: task_chan_errors.pia:[[#]]:23: error: 'xs' is borrowed by this function, so it cannot be moved to 'x' of 'Pia.Chan.send<[u32]>'
 // CHECK: task_chan_errors.pia:[[#]]:15: error: Pia.Mem.Heap.permit does not meet Sendable: a value of 'Pia.Mem.Heap.permit' stays with the task that made it
 // CHECK: task_chan_errors.pia:[[#]]:11: error: 'rx' has the @linear type Pia.Chan.receiver<u32>, so it must be consumed on every path out of its scope
-// CHECK: task_chan_errors.pia:[[#]]:9: error: one'frame does not meet Sendable: a value of 'Pia.Chan.receiver<u32>' is for one task at a time
+// CHECK: task_chan_errors.pia:[[#]]:9: error: one'frame does not meet Sendable: a value of 'Pia.Task.Nook.alone' is for one task at a time
 // CHECK: task_chan_errors.pia:[[#]]:60: error: 'tx' was moved to 'Pia.Chan.close<u32>'
 *)
 import Pia.Task.Tasks { run, spawn, join }
