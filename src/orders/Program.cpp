@@ -1,6 +1,7 @@
 #include "orders/Program.h"
 
 #include "codegen/Codegen.h"
+#include "codegen/Spreads.h"
 #include "comptime/Jit.h"
 #include "orders/Orders.h"
 #include "support/Cat.h"
@@ -34,6 +35,11 @@ namespace {
 constexpr uint64_t kMemory = uint64_t(1) << 60;
 constexpr uint64_t kPerThread = uint64_t(1) << 36;
 
+// A number below `among` that Pia.Task's queue asked for.
+struct Drawn {
+  uint64_t among = 0, value = 0;
+};
+
 // The code of one thread, as the search runs it again and again.
 struct Running {
   Thread *thread = nullptr;
@@ -42,12 +48,17 @@ struct Running {
   uint64_t next = 0; // the first free byte of its memory
   int reads = 0;     // how many it made
   int changes = 0;   // and how many events of any other kind
+  std::vector<Drawn> drawn; // what Pia.Task's queue asked for
+  int queues = 0;           // how many times it was run
+  std::vector<int> parts;   // the threads of its spreads that it waits for
 };
 
 struct Program {
   std::vector<std::string> places; // the names of source locations
   std::string unknown;             // what the search cannot run
   uint32_t running = 0;            // the number of the `@anyorder` function
+  std::vector<Drawn> drawn;        // by thread 0 when it last ran
+  int queues = 0;
 };
 
 thread_local Running *running = nullptr;
@@ -87,6 +98,10 @@ void enter(Thread &t, const std::function<void()> &code) {
   if (setjmp(leave) == 0)
     code();
   running = before;
+  if (t.number() == 0) {
+    program->drawn = std::move(mine.drawn);
+    program->queues = mine.queues;
+  }
   if (mine.stopped)
     std::rethrow_exception(mine.stopped);
 }
@@ -169,10 +184,25 @@ void piaOrdersFence(uint32_t order, uint32_t where) {
   ask([&](Thread &t) { t.fence(Order(order), int(where)); });
 }
 
-uint64_t piaOrdersChoose(uint64_t among) {
+uint64_t chooses(uint64_t among, Kind kind) {
   ++running->changes;
-  return ask([&](Thread &t) { return t.choose(among); });
+  uint64_t v = ask([&](Thread &t) { return t.choose(among, kind); });
+  running->drawn.push_back({among, v});
+  return v;
 }
+
+// Which of the `among` tasks in the queue goes on.
+uint64_t piaOrdersChoose(uint64_t among) {
+  return chooses(among, Kind::Choice);
+}
+
+// How many turns the `others` in the queue take before the first task, which
+// `run` was given, goes on.
+uint64_t piaOrdersShare(uint64_t others) {
+  return chooses(others + 1, Kind::Turns);
+}
+
+void piaOrdersQueue() { ++running->queues; }
 
 // A task's code goes on.
 void piaOrdersGoesOn(uint32_t where) { running->thread->leads(int(where)); }
@@ -244,6 +274,33 @@ int32_t piaOrdersThreadJoin(uint64_t id, uint64_t) {
   ++running->changes;
   ask([&](Thread &t) { t.join(int(id)); });
   return 0;
+}
+
+// The runtime of a `spread`, lib/Pia/Task/Spread.pia, with as many workers as
+// it has iterations: this thread runs the first of the `n`, and one of its own
+// runs each of the others. `part` runs iterations of the body, which finds
+// what it captured at `with`.
+void piaOrdersSpread(void (*part)(uint64_t, uint64_t, uint64_t), uint64_t with,
+                     uint64_t n) {
+  if (n == 0)
+    return;
+  // What a jump out of here would lose is not in this frame.
+  size_t others = running->parts.size();
+  ++running->changes;
+  for (uint64_t i = 1; i < n; ++i) {
+    int t = ask([&](Thread &self) {
+      return self.spawn([part, with, i](Thread &child) {
+        enter(child, [&] { part(with, i, i + 1); });
+      });
+    });
+    running->parts.push_back(t);
+  }
+  part(with, 0, 1);
+  ++running->changes;
+  while (running->parts.size() > others) {
+    ask([&](Thread &t) { t.join(running->parts.back()); });
+    running->parts.pop_back();
+  }
 }
 
 uint64_t piaOrdersMap(uint64_t, uint64_t bytes, int32_t, int32_t, int32_t,
@@ -318,6 +375,9 @@ const Known kHooks[] = {
     {"pia.orders.exchange_if", reinterpret_cast<void *>(&piaOrdersExchangeIf)},
     {"pia.orders.fence", reinterpret_cast<void *>(&piaOrdersFence)},
     {"pia.orders.choose", reinterpret_cast<void *>(&piaOrdersChoose)},
+    {"pia.orders.share", reinterpret_cast<void *>(&piaOrdersShare)},
+    {"pia.orders.spread", reinterpret_cast<void *>(&piaOrdersSpread)},
+    {"pia.orders.queue", reinterpret_cast<void *>(&piaOrdersQueue)},
     {"pia.orders.goes_on", reinterpret_cast<void *>(&piaOrdersGoesOn)},
     {"pia.orders.memory", reinterpret_cast<void *>(&piaOrdersMemory)},
     {"pia.orders.copy", reinterpret_cast<void *>(&piaOrdersCopy)},
@@ -809,11 +869,11 @@ void askForSlots(llvm::Module &m) {
       g.eraseFromParent();
 }
 
-// Has the search say which of the tasks in Pia.Task's queue goes on next: gives
-// Pia.Task.Queue's `draw` another body. What is exported calls the one that
-// the module's own code calls too, which takes the state as well.
-void askForTurns(llvm::Module &m) {
-  llvm::Function *draw = m.getFunction("__pia$Pia$Task$Queue$draw");
+// Gives Pia.Task.Queue's function `name` another body, which asks `hook`. What
+// is exported calls the one that the module's own code calls too, which takes
+// the state as well.
+void askInstead(llvm::Module &m, llvm::StringRef name, llvm::StringRef hook) {
+  llvm::Function *draw = m.getFunction(cat("__pia$Pia$Task$Queue$", name));
   if (!draw || draw->isDeclaration())
     return;
   for (llvm::Instruction &i : llvm::instructions(*draw))
@@ -828,8 +888,30 @@ void askForTurns(llvm::Module &m) {
   draw->setLinkage(linkage);
   llvm::IRBuilder<> b(llvm::BasicBlock::Create(m.getContext(), "entry", draw));
   llvm::Type *i64 = b.getInt64Ty();
-  b.CreateRet(b.CreateCall(m.getOrInsertFunction("pia.orders.choose", i64, i64),
-                           {draw->getArg(0)}));
+  b.CreateRet(
+      b.CreateCall(m.getOrInsertFunction(hook, i64, i64), {draw->getArg(0)}));
+}
+
+// Has the search say which of the tasks in Pia.Task's queue goes on next, and
+// tell it when a queue starts.
+void askForTurns(llvm::Module &m) {
+  askInstead(m, "draw", "pia.orders.choose");
+  askInstead(m, "share", "pia.orders.share");
+  for (llvm::Function &f : m)
+    if (!f.isDeclaration() && f.getName().starts_with("Pia.Task.run<")) {
+      llvm::IRBuilder<> b(&*f.getEntryBlock().getFirstInsertionPt());
+      b.CreateCall(m.getOrInsertFunction("pia.orders.queue", b.getVoidTy()));
+    }
+}
+
+// Has the search run each `spread`, though the program may bring the runtime
+// that its other tasks use. It goes by another name here, since piac has its
+// own runtime under that one.
+void askForSpreads(llvm::Module &m) {
+  if (llvm::Function *f = m.getFunction(codegen::kSpreadRuntime)) {
+    f->deleteBody();
+    f->setName("pia.orders.spread");
+  }
 }
 
 // Leaves the code as it is written, but for the locals that never needed
@@ -955,6 +1037,11 @@ private:
     case Kind::Choice:
       return cat("lets task ", e.value + 1, " of the ", e.place,
                  " in the queue go on");
+    case Kind::Turns:
+      return e.value == 0
+                 ? cat("goes on before the ", e.place - 1, " in the queue")
+                 : cat("lets the queue take ", e.value,
+                       e.value == 1 ? " turn" : " turns", " first");
     case Kind::End:
       return "ends";
     }
@@ -966,6 +1053,50 @@ private:
   std::map<uint64_t, Id> last_; // the last write of a place, of those so far
   std::map<uint64_t, size_t> names_;
 };
+
+// What the queue draws from after `dice`, as lib/Pia/Task/Queue.pia's `mix`.
+uint64_t mix(uint64_t dice) {
+  dice ^= dice << 13;
+  dice ^= dice >> 7;
+  return dice ^ dice << 17;
+}
+
+// A seed with which `run_deterministic` takes the turns of the failure
+// `f`, whose code asked for `p.drawn`. There is none to give when it does not
+// depend on them, or has threads, or more than one queue, or when so few seeds
+// would do that it takes too long to find one.
+std::optional<uint64_t> seedOf(const Failure &f, const Program &p) {
+  constexpr uint64_t kMost = uint64_t(1) << 22;
+  if (p.queues != 1 || p.drawn.empty() || f.run.size() != 1)
+    return std::nullopt;
+  size_t at = 0;
+  uint64_t ways = 1;
+  std::vector<uint64_t> chose;
+  for (const Event &e : f.run[0])
+    if (e.kind == Kind::Choice || e.kind == Kind::Turns)
+      chose.push_back(e.value);
+  for (const Drawn &d : p.drawn) {
+    if (d.among < 2)
+      continue;
+    if (at == chose.size() || chose[at++] != d.value || ways > kMost / d.among)
+      return std::nullopt;
+    ways *= d.among;
+  }
+  if (ways == 1 || at != chose.size())
+    return std::nullopt;
+  for (uint64_t n = 1; n <= 4 * kMost; ++n) {
+    // Small seeds give numbers that depend on each other, so after some of
+    // them the bits are spread.
+    uint64_t seed = n <= 1 << 16 ? n : n * 0x9E3779B97F4A7C15;
+    uint64_t dice = seed;
+    if (llvm::all_of(p.drawn, [&](const Drawn &d) {
+          dice = mix(dice);
+          return dice % d.among == d.value;
+        }))
+      return seed;
+  }
+  return std::nullopt;
+}
 
 using Main = int32_t (*)(uint64_t, uint64_t, uint64_t);
 
@@ -1020,6 +1151,7 @@ Verdict check(Main run, Program &p, const std::string &name, uint64_t maxRuns) {
     out.failed = true;
     out.why = r.failure->what;
     out.steps = Report(*r.failure, p).steps();
+    out.seed = seedOf(*r.failure, p);
   } else if (r.early) {
     out.why = r.early->what;
     for (Id id : r.early->racing) {
@@ -1054,6 +1186,7 @@ std::vector<Verdict> checkProgram(std::unique_ptr<llvm::LLVMContext> context,
   std::vector<std::string> names = anyOrderNames(*module);
   askForSlots(*module);
   askForTurns(*module);
+  askForSpreads(*module);
   prepare(*module);
   Instrument(*module, p).run();
   std::string text;
@@ -1122,6 +1255,9 @@ std::string report(const Verdict &v) {
   for (const Step &s : v.steps)
     out += cat("  thread ", s.thread, "  ", s.where,
                s.where.empty() ? "" : "  ", s.what, "\n");
+  if (v.seed)
+    out += cat("To take this order again, write `run_deterministic ", *v.seed,
+               "` for `run`.\n");
   return out;
 }
 

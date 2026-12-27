@@ -136,6 +136,11 @@ interface Queues = sig
   let draw : (n : u64{1..}) -> u64
     ensures result < n
     costs stack <= 1024
+  (** How many turns the `n` tasks in the queue take before `run`'s own goes on
+      after a `pause`: one, or as the seed has it. In an `@anyorder` function
+      it is each number of them that there can be. *)
+  let share : (n : u64) -> u64
+    costs stack <= 1024
 end
 
 (* Whether a task's cell is at `at`. *)
@@ -230,6 +235,9 @@ let mix (s : u64) : u64 @overflow(wrap)
 let draw (n : u64{1..}) : u64
 = if dice = 0 then 0
   else (let d = mix dice in dice <- d; d % n)
+
+(* `run`'s own task is one of those to draw from. *)
+let share (n : u64) : u64 = if dice = 0 then 1 else draw (n +| 1)
 
 let enqueue (n : u64) : unit
 = waiting <- waiting +| 1;
@@ -435,12 +443,9 @@ let settle () : unit @reenters
   let rest = rested in
   glance;
   if on = 0 && rest = false then
-    (if dice = 0 then (let _ = turn () in ())
-     else
-       (* `run`'s own task is one of those to draw from. *)
-       for i in 0 .. draw (waiting +| 1) do
-         (let _ = turn () in ())
-       done)
+    (for i in 0 .. share waiting do
+       (let _ = turn () in ())
+     done)
   else
     (let left : mutable u64 = 18'446'744'073'709'551'615 in
      while (if on <> 0 then over on else was_woken) = false

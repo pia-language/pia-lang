@@ -56,7 +56,15 @@ pia_anyorder_test(
 pia_anyorder_test(
     name = "tasks_early_test",
     src = "tasks_early.pia",
-    fails = "lets task 2 of the 2 in the queue go on",
+    fails = "write `run_deterministic 16402` for `run`",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia:task"],
+)
+
+pia_anyorder_test(
+    name = "tasks_root_test",
+    src = "tasks_root.pia",
+    fails = "goes on before the 1 in the queue",
     target_compatible_with = PIA_TARGETS,
     deps = ["//lib/Pia:task"],
 )
@@ -70,6 +78,19 @@ pia_anyorder_test(
         "//lib/Pia:task",
         "//lib/Pia/Sync:signal",
     ],
+)
+
+pia_anyorder_test(
+    name = "spread_test",
+    src = "spread.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_anyorder_test(
+    name = "spread_lost_test",
+    src = "spread_lost.pia",
+    fails = "'none_lost' failed: it is false",
+    target_compatible_with = PIA_TARGETS,
 )
 
 pia_anyorder_test(

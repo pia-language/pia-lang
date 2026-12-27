@@ -11,6 +11,7 @@
 #include "llvm/IR/Module.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,8 @@ struct Verdict {
   uint64_t runs = 0;
   std::string why;         // what went wrong, or why nothing is known
   std::vector<Step> steps; // the order that goes wrong
+  // With this seed, Pia.Task's `run_deterministic` takes that order.
+  std::optional<uint64_t> seed;
 };
 
 // Takes `module` apart to run it: each of its `@anyorder` functions, or its
