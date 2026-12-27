@@ -46,7 +46,7 @@ interface Strings = sig
   (** Whether s holds a buffer, and whose block it is. *)
   let spec holding : (r : region) -> (x : string r) -> bool
   let spec holder : (r : region) -> (x : string r) -> int
-  let spec held_at : (r : region) -> (x : string r) -> u32
+  let spec held_at : (r : region) -> (x : string r) -> u64
   (** How many bytes s holds. *)
   let length : (r : region) -> (s : string r) -> usize
     ensures result = size s
@@ -102,7 +102,7 @@ interface Strings = sig
                        && (holding s ==> holder s = owner m && Pia.Mem.Blocks.Blocks.live (old (blocks m)) (held_at s) = false
                                          && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) (held_at s))
                        && (holding s = false ==> blocks m = old (blocks m))
-             | Err _ -> len w > 30 && (forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c))
+             | Err _ -> len w > 30 && (forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c))
     ensures closing m <= old (closing m) + 1
   (** Gives s's buffer back to m, the allocator it came from. *)
   let free : (r : region) -> (a : type where Pia.Mem.Pool.Freeing a u8 r) -> (@keeps m : inout mutable a) -> (s : moved string r) -> unit
@@ -176,7 +176,7 @@ interface Strings = sig
                        && (holding x ==> holder x = owner m && Pia.Mem.Blocks.Blocks.live (old (blocks m)) (held_at x) = false
                                          && blocks m = Pia.Mem.Blocks.Blocks.take (old (blocks m)) (held_at x))
                        && (holding x = false ==> blocks m = old (blocks m))
-             | Err _ -> forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
+             | Err _ -> forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks m) c = Pia.Mem.Blocks.Blocks.live (old (blocks m)) c)
     ensures closing m <= old (closing m) + 1
   (** Clone: the bytes a clone of x holds in a block of its own, `capacity_for (size x)` when they do not fit inline, else 0. *)
   let needs : (r : region) -> (x : string r) -> usize
@@ -217,7 +217,7 @@ let spec holder (r : region) (x : string r) : int =
   | Inline _ -> 0
   | Held h -> h.bytes.owner
 
-let spec held_at (r : region) (x : string r) : u32 =
+let spec held_at (r : region) (x : string r) : u64 =
   match x with
   | Inline _ -> 0
   | Held h -> h.bytes.i

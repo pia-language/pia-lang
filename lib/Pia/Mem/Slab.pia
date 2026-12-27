@@ -40,34 +40,34 @@ interface Slabs = sig
   let spec masks : (t : type) -> (r : region) -> (p : slab t r) -> bool
   let spec core : (t : type) -> (r : region) -> (p : slab t r) -> bool
   let spec ok : (t : type) -> (r : region) -> (p : slab t r) -> bool
-  let spec span : (i : u32) -> u32
-  let spec blk : (i : u32) -> u32
-  let spec cl : (i : u32) -> u32
+  let spec span : (i : u64) -> u64
+  let spec blk : (i : u64) -> u32
+  let spec cl : (i : u64) -> u32
   let spec has : (b : u64) -> (j : u32) -> bool
-  let spec taken : (t : type) -> (r : region) -> (p : slab t r) -> (i : u32) -> bool
+  let spec taken : (t : type) -> (r : region) -> (p : slab t r) -> (i : u64) -> bool
   let spec agree : (t : type) -> (r : region) -> (p : slab t r) -> bool
-  let lemma agreeing : (t : type) -> (r : region) -> (p : slab t r) -> (i : u32) -> unit
+  let lemma agreeing : (t : type) -> (r : region) -> (p : slab t r) -> (i : u64) -> unit
     requires agree p
     ensures Pia.Mem.Blocks.Blocks.live p.heap i = taken p i
   let lemma fresh : (t : type) -> (r : region) -> (p : slab t r) -> unit
-    requires p.heap = Pia.Mem.Blocks.Blocks.none && (forall (x : u32). taken p x = false)
+    requires p.heap = Pia.Mem.Blocks.Blocks.none && (forall (x : u64). taken p x = false)
     ensures agree p
   let lemma kept : (t : type) -> (r : region) -> (p : slab t r) -> (q : slab t r) -> unit
-    requires agree q && p.heap = q.heap && (forall (x : u32). taken p x = taken q x)
+    requires agree q && p.heap = q.heap && (forall (x : u64). taken p x = taken q x)
     ensures agree p
-  let lemma took : (t : type) -> (r : region) -> (p : slab t r) -> (q : slab t r) -> (b : u32) -> unit
+  let lemma took : (t : type) -> (r : region) -> (p : slab t r) -> (q : slab t r) -> (b : u64) -> unit
     requires agree q && p.heap = Pia.Mem.Blocks.Blocks.take q.heap b
-    requires forall (x : u32). taken p x = (x = b || taken q x)
+    requires forall (x : u64). taken p x = (x = b || taken q x)
     ensures agree p && Pia.Mem.Blocks.Blocks.live q.heap b = taken q b
-  let lemma gave : (t : type) -> (r : region) -> (p : slab t r) -> (q : slab t r) -> (b : u32) -> unit
+  let lemma gave : (t : type) -> (r : region) -> (p : slab t r) -> (q : slab t r) -> (b : u64) -> unit
     requires agree q && p.heap = Pia.Mem.Blocks.Blocks.give q.heap b
-    requires forall (x : u32). taken p x = (x <> b && taken q x)
+    requires forall (x : u64). taken p x = (x <> b && taken q x)
     ensures agree p
-  let spec size : (i : u32) -> int{1..128}
+  let spec size : (i : u64) -> int{1..128}
   let spec csize : (c : u32) -> usize
-  let spec base : (i : u32) -> usize
+  let spec base : (i : u64) -> usize
   (** Where block i starts: its place in its span times its size. *)
-  let lemma based : (i : u32) -> unit
+  let lemma based : (i : u64) -> unit
     ensures base i = (i >> 9) * 64 + ((i >> 3) & 63) * size i
   let mask : (c : int{0..6}) -> u64
     ensures result = full c
@@ -89,9 +89,9 @@ interface Slabs = sig
     requires c < 7 && b <> 0 && (b & ~(full c)) = 0
     ensures ctz b < (64 >> c) && has b (ctz b)
     ensures forall (j : u32). has (b & (b - 1)) j = (has b j && j <> ctz b)
-  let lemma pieces : (i : u32) -> unit
-    ensures forall (x : u32). x <> i ==> (span x <> span i || blk x <> blk i || cl x <> cl i)
-  let lemma unpack : (i : u32) -> (s : u32) -> (j : u32) -> (c : u32) -> unit
+  let lemma pieces : (i : u64) -> unit
+    ensures forall (x : u64). x <> i ==> (span x <> span i || blk x <> blk i || cl x <> cl i)
+  let lemma unpack : (i : u64) -> (s : u32) -> (j : u32) -> (c : u32) -> unit
     requires s < 8388608 && j < 64 && c < 8 && i = ((s << 9) | (j << 3) | c)
     ensures span i = s && blk i = j && cl i = c
   let lemma span_ok : (t : type) -> (r : region) -> (p : slab t r) -> (s : usize) -> unit
@@ -156,34 +156,38 @@ interface Slabs = sig
     requires core p
     ensures core p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap
     ensures p.used <= old p.used + 1
-    ensures forall (x : u32). taken p x = taken (old p) x
+    ensures forall (x : u64). taken p x = taken (old p) x
     ensures old (p.tops.[c]) > 0 ==> p.tops.[c] > 0
     costs calls <= 3
     costs iterations <= 0
-  let pick : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (c : int{0..6}) -> u32
+  let pick : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (c : int{0..6}) -> u64
     requires core p && p.tops.[c] > 0
     ensures core p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = Pia.Mem.Blocks.Blocks.take (old p.heap) result
     ensures p.used = old p.used
     ensures result & 7 = c && taken p result && taken (old p) result = false
-    ensures forall (x : u32). x <> result ==> taken p x = taken (old p) x
+    ensures forall (x : u64). x <> result ==> taken p x = taken (old p) x
     costs calls <= 1
     costs iterations <= 0
   let lemma fit : (j : u32) -> (c : u32) -> unit
     requires c < 7 && j < (64 >> c)
     ensures j * csize c + csize c <= 64
-  let lemma placed : (t : type) -> (r : region) -> (p : slab t r) -> (i : u32) -> unit
+  let lemma placed : (t : type) -> (r : region) -> (p : slab t r) -> (i : u64) -> unit
     requires ok p && Pia.Mem.Blocks.Blocks.live p.heap i
     ensures (i >> 9) * 64 <= base i && base i + size i <= (i >> 9) * 64 + 64
     ensures base i + size i <= len p.mem
+  (** A taken block's number is below 2^32, so a lease may have it, and an array of u32 may keep it. *)
+  let lemma low : (t : type) -> (r : region) -> (p : slab t r) -> (i : u64) -> unit
+    requires ok p && Pia.Mem.Blocks.Blocks.live p.heap i
+    ensures i < 4294967296
   (** A taken block lies in the spans of the slab, below p.n * 64, so its number is below p.n * 512. *)
-  let lemma within : (t : type) -> (r : region) -> (p : slab t r) -> (i : u32) -> unit
+  let lemma within : (t : type) -> (r : region) -> (p : slab t r) -> (i : u64) -> unit
     requires ok p && Pia.Mem.Blocks.Blocks.live p.heap i
     ensures base i + size i <= p.n * 64 && (i >> 9) < p.n
-  let bsize : (i : u32) -> int{1..128}
+  let bsize : (i : u64) -> int{1..128}
     ensures result = size i
     costs calls <= 0
     costs iterations <= 0
-  let offset : (i : u32) -> (z : int{1..128}) -> usize
+  let offset : (i : u64) -> (z : int{1..128}) -> usize
     requires z = size i
     ensures result = base i
     costs calls <= 0
@@ -206,17 +210,17 @@ interface Slabs = sig
     ensures result = ready p k
     costs calls <= 9
     costs iterations <= 0
-  let lemma order : (a : u32) -> (b : u32) -> (z : int{1..128}) -> unit
+  let lemma order : (a : u64) -> (b : u64) -> (z : int{1..128}) -> unit
     requires a < b && b <= 64
     ensures a * z + z <= b * z
-  let lemma step : (a : u32) -> (b : u32) -> unit
+  let lemma step : (a : u64) -> (b : u64) -> unit
     requires (a >> 9) = (b >> 9) && (a & 7) = (b & 7) && (a & 7) < 7 && ((a >> 3) & 63) < ((b >> 3) & 63)
     requires ((b >> 3) & 63) < (64 >> (b & 7))
     ensures base a + size a <= base b
-  let lemma apart : (t : type) -> (r : region) -> (p : slab t r) -> (a : u32) -> (b : u32) -> unit
+  let lemma apart : (t : type) -> (r : region) -> (p : slab t r) -> (a : u64) -> (b : u64) -> unit
     requires ok p && Pia.Mem.Blocks.Blocks.live p.heap a && Pia.Mem.Blocks.Blocks.live p.heap b && a <> b
     ensures base a + size a <= base b || base b + size b <= base a
-  let lemma split : (i : u32) -> unit
+  let lemma split : (i : u64) -> unit
     ensures span i = i >> 9 && blk i = (i >> 3) & 63 && cl i = i & 7
   let give : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (b : moved Pia.Mem.Pool.lease t r) -> unit
     requires ok p && b.owner = p.id && Pia.Mem.Blocks.Blocks.live p.heap b.i
@@ -226,7 +230,7 @@ interface Slabs = sig
     costs calls <= 4
     costs iterations <= 0
   (** Gives back the lease of block b.i & m, for an allocator that numbers its blocks with tags in the bits m clears, as Pia.Mem.Heap does its tiers. *)
-  let give_masked : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (b : moved Pia.Mem.Pool.lease t r) -> (m : u32) -> unit
+  let give_masked : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> (b : moved Pia.Mem.Pool.lease t r) -> (m : u64) -> unit
     requires ok p && Pia.Mem.Blocks.Blocks.live p.heap (b.i & m)
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem)
     ensures p.used = old p.used
@@ -240,24 +244,24 @@ interface Slabs = sig
   let lemma none_taken : (t : type) -> (r : region) -> (p : slab t r) -> unit
     requires shape p
     requires forall (z in 0 .. p.used). p.cls.[z] >= 7 || p.bits.[z] = full p.cls.[z]
-    ensures forall (x : u32). taken p x = false
+    ensures forall (x : u64). taken p x = false
   (** No block taken, so none live. *)
   let lemma none_live : (t : type) -> (r : region) -> (p : slab t r) -> unit
-    requires agree p && (forall (x : u32). taken p x = false)
-    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false
+    requires agree p && (forall (x : u64). taken p x = false)
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live p.heap x = false
   (** No block is taken: every span in use is idle or has all its blocks free. One pass over the spans in use, for an allocator that gives its memory back only when nothing it lent is live. *)
   let vacant : (t : type) -> (r : region) -> (p : slab t r) -> bool
     requires ok p
-    ensures result ==> (forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false)
+    ensures result ==> (forall (x : u64). Pia.Mem.Blocks.Blocks.live p.heap x = false)
     costs calls <= p.used
     costs iterations <= p.used
   (** No block of spans a to b - 1 is live when each is idle or past the spans in use, so an allocator may give their pages back to the system (#1258). *)
   let lemma idle_free : (t : type) -> (r : region) -> (p : slab t r) -> (a : usize) -> (b : usize) -> unit
     requires ok p
     requires forall (y in a .. b). y < p.used ==> p.cls.[y] >= 7
-    ensures forall (x : u32). (x >> 9) >= a && (x >> 9) < b ==> Pia.Mem.Blocks.Blocks.live p.heap x = false
+    ensures forall (x : u64). (x >> 9) >= a && (x >> 9) < b ==> Pia.Mem.Blocks.Blocks.live p.heap x = false
   (** Block j of a span of class c whose bit is set is free, so it is not live. *)
-  let lemma bit_free : (t : type) -> (r : region) -> (p : slab t r) -> (s : usize) -> (j : u32) -> (i : u32) -> unit
+  let lemma bit_free : (t : type) -> (r : region) -> (p : slab t r) -> (s : usize) -> (j : u32) -> (i : u64) -> unit
     requires ok p && s < p.used && p.cls.[s] < 7 && j < 64 && ((p.bits.[s] >> j) & 1) = 1
     requires (i >> 9) = s && ((i >> 3) & 63) = j
     ensures Pia.Mem.Blocks.Blocks.live p.heap i = false
@@ -268,18 +272,18 @@ interface Slabs = sig
   (** No block is live when no class lists a span. *)
   let lemma all_idle : (t : type) -> (r : region) -> (p : slab t r) -> unit
     requires ok p && p.cnt.[0] = 0 && p.cnt.[1] = 0 && p.cnt.[2] = 0 && p.cnt.[3] = 0 && p.cnt.[4] = 0 && p.cnt.[5] = 0 && p.cnt.[6] = 0
-    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live p.heap x = false
   (** A slab with no span used or idle, whatever its books hold, is well formed when it lends no block. *)
   let lemma forgot : (t : type) -> (r : region) -> (p : slab t r) -> unit
     requires shape p && p.used = 0 && p.idle = 0
-    requires forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false
+    requires forall (x : u64). Pia.Mem.Blocks.Blocks.live p.heap x = false
     ensures ok p
   (** Forgets the spans of a slab none of whose classes lists one: it lends no block, before and after, and reads none of its books but tops and cnt until it has written them again, so an allocator may give its memory and the other books back to the system (#1258). *)
   let renew : (t : type) -> (r : region) -> (@keeps p : inout mutable slab t r) -> unit
     requires ok p && p.cnt.[0] = 0 && p.cnt.[1] = 0 && p.cnt.[2] = 0 && p.cnt.[3] = 0 && p.cnt.[4] = 0 && p.cnt.[5] = 0 && p.cnt.[6] = 0
     ensures ok p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap
     ensures p.used = 0 && p.idle = 0
-    ensures forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = false
+    ensures forall (x : u64). Pia.Mem.Blocks.Blocks.live p.heap x = false
     costs calls <= 0
     costs iterations <= 0
   let reset : (t : type) -> (r : region) -> (p : inout mutable slab t r) -> unit
@@ -343,12 +347,12 @@ let spec ok (t : type) (r : region) (p : slab t r) : bool = core p && agree p
 (* Block i: span i >> 9, block (i >> 3) & 63 in it, class i & 7. The
    pieces and the bit test are opaque, so a goal about which blocks are
    taken is mostly equalities; lemmas below say what they are. *)
-let spec span (i : u32) : u32 @opaque = i >> 9
-let spec blk (i : u32) : u32 @opaque = (i >> 3) & 63
-let spec cl (i : u32) : u32 @opaque = i & 7
+let spec span (i : u64) : u64 @opaque = i >> 9
+let spec blk (i : u64) : u32 @opaque = (i >> 3) & 63
+let spec cl (i : u64) : u32 @opaque = i & 7
 let spec has (b : u64) (j : u32) : bool @opaque = if j < 64 then ((b >> j) & 1) = 1 else false
 
-let spec taken (t : type) (r : region) (p : slab t r) (i : u32) : bool @opaque =
+let spec taken (t : type) (r : region) (p : slab t r) (i : u64) : bool @opaque =
   let s = span i in
   if s < p.used && s < len p.cls && s < len p.bits then
     if cl i < 7 then p.cls.[s] = cl i && blk i < (64 >> cl i) && has p.bits.[s] (blk i) = false else false
@@ -357,10 +361,10 @@ let spec taken (t : type) (r : region) (p : slab t r) (i : u32) : bool @opaque =
 (* The heap of the protocol says what the masks say. Opaque, so that
    only the lemmas below reason about the quantifier. *)
 let spec agree (t : type) (r : region) (p : slab t r) : bool @opaque =
-  forall (x : u32). Pia.Mem.Blocks.Blocks.live p.heap x = taken p x
+  forall (x : u64). Pia.Mem.Blocks.Blocks.live p.heap x = taken p x
 
 (* What agreement says of one block. *)
-let lemma agreeing (t : type) (r : region) (p : slab t r) (i : u32) : unit
+let lemma agreeing (t : type) (r : region) (p : slab t r) (i : u64) : unit
   with agree
 = ()
 
@@ -375,19 +379,19 @@ let lemma kept (t : type) (r : region) (p : slab t r) (q : slab t r) : unit
 = ()
 
 (* Agreement survives a take or a give that the masks took too. *)
-let lemma took (t : type) (r : region) (p : slab t r) (q : slab t r) (b : u32) : unit
+let lemma took (t : type) (r : region) (p : slab t r) (q : slab t r) (b : u64) : unit
   with agree
 = ()
 
-let lemma gave (t : type) (r : region) (p : slab t r) (q : slab t r) (b : u32) : unit
+let lemma gave (t : type) (r : region) (p : slab t r) (q : slab t r) (b : u64) : unit
   with agree
 = ()
 
-let spec size (i : u32) : int{1..128} = let one : int{1..128} = 1 in one << (i & 7)
+let spec size (i : u64) : int{1..128} = let one : int{1..128} = 1 in one << (i & 7)
 let spec csize (c : u32) : usize = if c < 8 then 1 << c else 0
-let spec base (i : u32) : usize @opaque = (i >> 9) * 64 + ((i >> 3) & 63) * size i
+let spec base (i : u64) : usize @opaque = (i >> 9) * 64 + ((i >> 3) & 63) * size i
 
-let lemma based (i : u32) : unit
+let lemma based (i : u64) : unit
   with base
 = ()
 
@@ -420,11 +424,11 @@ let lemma low_bit (b : u64) (c : u8) : unit
 = ()
 
 (* An id is its three pieces. *)
-let lemma pieces (i : u32) : unit
+let lemma pieces (i : u64) : unit
   with span, blk, cl
 = ()
 
-let lemma unpack (i : u32) (s : u32) (j : u32) (c : u32) : unit
+let lemma unpack (i : u64) (s : u32) (j : u32) (c : u32) : unit
   with span, blk, cl
 = ()
 
@@ -548,7 +552,7 @@ let grow (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{0.
   requires core p
   ensures core p && p.n = old p.n && p.id = old p.id && len p.mem = old (len p.mem) && p.heap = old p.heap
   ensures p.used <= old p.used + 1
-  ensures forall (x : u32). taken p x = taken (old p) x
+  ensures forall (x : u64). taken p x = taken (old p) x
   costs calls <= 3
   costs iterations <= 0
   ensures old (p.tops.[c]) > 0 ==> p.tops.[c] > 0
@@ -566,7 +570,7 @@ let grow (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{0.
 
 (* Take the lowest free block of the top free span of class c, and take
    it in the heap too. *)
-let pick (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{0..6}) : u32
+let pick (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{0..6}) : u64
   with taken
 = at_top p c;
   let tc = p.tops.[c] in
@@ -577,7 +581,10 @@ let pick (t : type) (r : region) (@keeps p : inout mutable slab t r) (c : int{0.
   let j : u32 = ctz b in
   let c32 : u32 = c in
   clear p c s;
-  let i : u32 = ((s << 9) | (j << 3) | c32) in
+  let s8 : u64 = s in
+  let j8 : u64 = j in
+  let c8 : u64 = c in
+  let i : u64 = ((s8 << 9) | (j8 << 3) | c8) in
   unpack i s j c32;
   pieces i;
   p.heap <- Pia.Mem.Blocks.Blocks.take p.heap i;
@@ -590,23 +597,30 @@ let lemma fit (j : u32) (c : u32) : unit @solver(smt)
 
 (* A taken block's slots are base i .. base i + size i, inside its span
    (i >> 9) * 64 .. + 64 of mem. *)
-let lemma placed (t : type) (r : region) (p : slab t r) (i : u32) : unit
+let lemma placed (t : type) (r : region) (p : slab t r) (i : u64) : unit
   with taken, span, blk, cl, base
 = agreeing p i;
   fit ((i >> 3) & 63) (i & 7)
 
 (* A taken block lies in the spans of the slab, below p.n * 64, so its
    number is below p.n * 512. *)
-let lemma within (t : type) (r : region) (p : slab t r) (i : u32) : unit
+let lemma within (t : type) (r : region) (p : slab t r) (i : u64) : unit
   with taken, span
 = agreeing p i;
   placed p i
 
+(* A taken block's number is below 2^32, so a lease may have it. *)
+let lemma low (t : type) (r : region) (p : slab t r) (i : u64) : unit
+  requires ok p && Pia.Mem.Blocks.Blocks.live p.heap i
+  ensures i < 4294967296
+  with taken, span
+= agreeing p i
+
 (* The code twin of the spec `size`, which code cannot call. *)
-let bsize (i : u32) : int{1..128} @allow(duplicate_function, generic_candidate)
+let bsize (i : u64) : int{1..128} @allow(duplicate_function, generic_candidate)
 = let one : int{1..128} = 1 in one << (i & 7)
 
-let offset (i : u32) (z : int{1..128}) : usize @solver(smt)
+let offset (i : u64) (z : int{1..128}) : usize @solver(smt)
   with base
 = let s : usize = i >> 9 in let j : usize = (i >> 3) & 63 in s * 64 + j * z
 
@@ -628,6 +642,7 @@ let take (t : type) (r : region) (@keeps p : inout mutable slab t r) (k : int{1.
     (let i = pick p c in
      took p (old p) i;
      placed p i;
+     low p i;
      let z = bsize i in
      let at = offset i z in
      Ok { slot = p.mem.[at .. at + z]; i = i; owner = p.id })
@@ -648,16 +663,16 @@ let reserve (t : type) (r : region) (@keeps p : inout mutable slab t r) (k : int
   p.tops.[c] > 0
 
 (* Blocks a < b of size z do not overlap. *)
-let lemma order (a : u32) (b : u32) (z : int{1..128}) : unit
+let lemma order (a : u64) (b : u64) (z : int{1..128}) : unit
 = ()
 
 (* Of two blocks of one span and class, the lower ends before the other. *)
-let lemma step (a : u32) (b : u32) : unit @solver(smt)
+let lemma step (a : u64) (b : u64) : unit @solver(smt)
   with base
 = order ((a >> 3) & 63) ((b >> 3) & 63) (size a)
 
 (* Two distinct taken blocks have disjoint slots. *)
-let lemma apart (t : type) (r : region) (p : slab t r) (a : u32) (b : u32) : unit
+let lemma apart (t : type) (r : region) (p : slab t r) (a : u64) (b : u64) : unit
   with taken, span, blk, cl
 = agreeing p a;
   agreeing p b;
@@ -667,11 +682,11 @@ let lemma apart (t : type) (r : region) (p : slab t r) (a : u32) (b : u32) : uni
     (if ((a >> 3) & 63) < ((b >> 3) & 63) then step a b else step b a)
   else ()
 
-let lemma split (i : u32) : unit
+let lemma split (i : u64) : unit
   with span, blk, cl
 = ()
 
-let give_masked (t : type) (r : region) (@keeps p : inout mutable slab t r) (b : moved Pia.Mem.Pool.lease t r) (m : u32) : unit
+let give_masked (t : type) (r : region) (@keeps p : inout mutable slab t r) (b : moved Pia.Mem.Pool.lease t r) (m : u64) : unit
   with taken
 = match b with
   | { slot; i = k; _ } ->
@@ -697,12 +712,13 @@ let give_masked (t : type) (r : region) (@keeps p : inout mutable slab t r) (b :
     let c8 : u8 = c in
     let whole : u64 = 18446744073709551615u64 >> (64u8 - (64u8 >> c8)) in
     (if nb = whole && p.idle < p.n then retire p s else ());
-    assert (forall (x : u32). taken p x = (x <> i && taken (old p) x));
+    assert (forall (x : u64). taken p x = (x <> i && taken (old p) x));
     gave p (old p) i
 
 let give (t : type) (r : region) (@keeps p : inout mutable slab t r) (b : moved Pia.Mem.Pool.lease t r) : unit
-= assert ((b.i & 4294967295) = b.i);
-  give_masked p b 4294967295
+= let i : u64 = b.i in
+  assert ((i & 18446744073709551615) = i);
+  give_masked p b 18446744073709551615
 
 let lemma empty (t : type) (r : region) (p : slab t r) : unit
   with listed, placed_in, masks
@@ -736,7 +752,7 @@ let lemma idle_free (t : type) (r : region) (p : slab t r) (a : usize) (b : usiz
 = ()
 
 (* A block whose bit is set in its span's mask is free. *)
-let lemma bit_free (t : type) (r : region) (p : slab t r) (s : usize) (j : u32) (i : u32) : unit
+let lemma bit_free (t : type) (r : region) (p : slab t r) (s : usize) (j : u32) (i : u64) : unit
   with taken, span, blk, cl, has
 = agreeing p i
 
@@ -780,7 +796,7 @@ let reset (t : type) (r : region) (p : inout mutable slab t r) : unit
   empty p;
   p.heap <- Pia.Mem.Blocks.Blocks.none;
   (with listed, placed_in, masks in assert (core p));
-  assert (forall (x : u32). taken p x = false);
+  assert (forall (x : u64). taken p x = false);
   fresh p
 
 let fill1 (xs : inout mutable [u8]) (v : u8) : unit

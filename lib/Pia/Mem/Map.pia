@@ -166,7 +166,7 @@ interface Maps = sig
   (** Inert elements with the one at p taken out, the rest moved down one: what an erase leaves. *)
   let lemma inert_down : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> (ys : [t]) -> (n : usize) -> (p : usize) -> unit
   (** Block i, whose lease names owner o, is live in m's blocks, and m is ready: what a container holds of each lease. *)
-  let spec leased : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : a) -> (i : u32) -> (o : int) -> bool
+  let spec leased : (t : type) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (r : region) -> (m : a) -> (i : u64) -> (o : int) -> bool
   (** A flat map: sorted keys and their values in two blocks, each lent by its own freeing allocator, which the map holds, and how many entries it holds. *)
   let flat_map = let (k : type) (v : type) (ka : type) (va : type) (r : region) => type { kalloc : ka; valloc : va; keys : Pia.Mem.Pool.lease k r; vals : Pia.Mem.Pool.lease v r; len : usize; spec abs : Pia.Theory.Sorted.Sorted.map k v }
   (** The map's invariant: each block is live in its allocator, its keys are in order, in a block as long as its values', and its entries hold nothing. *)
@@ -891,7 +891,7 @@ let lemma inert_down (t : type where Pia.Mem.Release.Release t r) (r : region) (
    is ready. Opaque, so the allocator's facts, and the theory of its
    blocks, stay inside the functions that take and give blocks: the
    others, and importers, see `leased` as a fact. *)
-let spec leased (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : a) (i : u32) (o : int) : bool @opaque
+let spec leased (t : type) (a : type where Pia.Mem.Pool.Freeing a t r) (r : region) (m : a) (i : u64) (o : int) : bool @opaque
 = ready m && o = owner m && Pia.Mem.Blocks.Blocks.live (blocks m) i
 
 (* A flat map: sorted keys and their values in two blocks, each lent by
@@ -1542,8 +1542,8 @@ let reclaim (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r)
   requires valid m
   ensures ready result.0 && owner result.0 = owner m.kalloc
   ensures ready result.1 && owner result.1 = owner m.valloc
-  ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks result.0) c = (c <> m.keys.i && Pia.Mem.Blocks.Blocks.live (blocks m.kalloc) c)
-  ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks result.1) c = (c <> m.vals.i && Pia.Mem.Blocks.Blocks.live (blocks m.valloc) c)
+  ensures forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks result.0) c = (c <> m.keys.i && Pia.Mem.Blocks.Blocks.live (blocks m.kalloc) c)
+  ensures forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks result.1) c = (c <> m.vals.i && Pia.Mem.Blocks.Blocks.live (blocks m.valloc) c)
   with leased
 = match m with
   | { kalloc = a0; valloc = b0; keys = k0; vals = v0; len = _ } ->
@@ -1985,7 +1985,7 @@ let free (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (r
 let reclaim (k : type where Pia.Core.Order.Ord k && Pia.Mem.Release.Release k r) (r : region) (ka : type where Pia.Mem.Pool.Freeing ka k r) (s : moved flat_set k ka r) : borrowed(r) ka
   requires valid s
   ensures ready result && owner result = owner s.kalloc
-  ensures forall (c : u32). Pia.Mem.Blocks.Blocks.live (blocks result) c = (c <> s.keys.i && Pia.Mem.Blocks.Blocks.live (blocks s.kalloc) c)
+  ensures forall (c : u64). Pia.Mem.Blocks.Blocks.live (blocks result) c = (c <> s.keys.i && Pia.Mem.Blocks.Blocks.live (blocks s.kalloc) c)
   with leased
 = match s with
   | { kalloc = a0; keys = k0; len = _ } ->

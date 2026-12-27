@@ -77,6 +77,8 @@ Dean (2026-12-12, on a decision card): a heap per task per type, with blocks fre
 
 Amendment (2026-12-27): **what a static of each thread is, as built.** Dean agreed to a heap per worker thread, not per task (comments on the design page, 2026-12-26). `@per_thread` on a state or static gives each OS thread its own ([codegen.md](../codegen.md#a-state-for-each-thread)). It is a table indexed by a number that each running thread has, not C's thread-local storage, for three reasons: another thread can find an owner's inbox by arithmetic on the number in a lease, a thread that ends leaves its heaps in the table for the next thread with that number instead of handing them over, and code that `pia repl` links can use it. A program runs at most 1023 threads that use such a state.
 
+Amendment (2026-12-27): **a block's number is 64 bits.** `Pia.Mem.Pool.lease`'s `i` was a `u32`, which had no room for the thread that owns the block. It is a `u64` below 2^62, and `Pia.Mem.Blocks`' theory is over `u64`, so a number can carry its thread, its tier and its place, and all of a type's heaps share one set of books in the proofs. The bound is in the lease's type, so ghost arrays over every number (the B+ tree's tags) still have a length. A slab's own numbers stay below 2^32 (`Pia.Mem.Slab.low`), so a table that keeps many of them, as `Pia.Mem.SparseHash` does, still spends four bytes on each. A lease in a directory takes 24 bytes in place of 20.
+
 ### 8. Checklist
 
 - **Strongest guarantee by default.** Every default heap and every heap a program makes uses the pool; nothing opts in. The only trusted fact stays `mmap`'s in `Pia.Sys.Pages`. Every block is proved to go back to the heap that lent it and every run to the pool.

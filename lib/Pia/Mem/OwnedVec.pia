@@ -52,7 +52,7 @@ interface OwnedVectors = sig
   (** No two of the first n elements hold the same block. *)
   let spec apart : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> (n : usize) -> bool
   (** None of the first n elements holds block c. *)
-  let spec fresh : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (c : u32) -> bool
+  let spec fresh : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (c : u64) -> bool
   let spec valid : (t : type where Pia.Mem.Release.Release t r) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (v : vec t a ga r) -> bool
   (** What an element that the vector may take holds: nothing, or a live block of g that no element holds. *)
   let spec takes : (t : type where Pia.Mem.Release.Release t r) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (v : vec t a ga r) -> (x : t) -> bool
@@ -71,7 +71,7 @@ interface OwnedVectors = sig
     requires kept<t> xs n g && apart<t> xs n && n <= len xs && n <= len ys
     requires forall (j in 0 .. n). ys.[j] = xs.[j]
     ensures kept<t> ys n g && apart<t> ys n
-  let lemma fresh_copied : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> (ys : [t]) -> (n : usize) -> (h : bool) -> (c : u32) -> unit
+  let lemma fresh_copied : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (xs : [t]) -> (ys : [t]) -> (n : usize) -> (h : bool) -> (c : u64) -> unit
     requires (h ==> fresh<t> xs n c) && n <= len xs && n <= len ys
     requires forall (j in 0 .. n). ys.[j] = xs.[j]
     ensures h ==> fresh<t> ys n c
@@ -83,10 +83,10 @@ interface OwnedVectors = sig
     requires kept<t> xs (n + 1) g && apart<t> xs (n + 1) && n < len xs
     ensures kept<t> xs n g && apart<t> xs n
     ensures holding xs.[n] ==> holder xs.[n] = owner g && Pia.Mem.Blocks.Blocks.live (blocks g) (held_at xs.[n]) && fresh<t> xs n (held_at xs.[n])
-  let lemma kept_moved : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (g0 : ga) -> (g : ga) -> (h : bool) -> (c : u32) -> unit
+  let lemma kept_moved : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (g0 : ga) -> (g : ga) -> (h : bool) -> (c : u64) -> unit
     requires kept<t> xs n g0 && owner g = owner g0
     requires h ==> fresh<t> xs n c
-    requires forall (d : u32). (h ==> d <> c) ==> Pia.Mem.Blocks.Blocks.live (blocks g) d = Pia.Mem.Blocks.Blocks.live (blocks g0) d
+    requires forall (d : u64). (h ==> d <> c) ==> Pia.Mem.Blocks.Blocks.live (blocks g) d = Pia.Mem.Blocks.Blocks.live (blocks g0) d
     ensures kept<t> xs n g
   let move_into : (t : type) -> (dst : inout mutable [t]) -> (src : inout mutable [t]) -> (n : usize) -> (x : moved t) -> unit
     requires n <= len src && n < len dst
@@ -101,14 +101,14 @@ interface OwnedVectors = sig
   let give_back : (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (t : type where Pia.Mem.Release.Release t r) -> (@keeps g : inout mutable ga) -> (y : moved t) -> unit
     requires ready g && (holding y ==> holder y = owner g && Pia.Mem.Blocks.Blocks.live (blocks g) (held_at y))
     ensures ready g && owner g = old (owner g)
-    ensures forall (d : u32). (holding y ==> d <> held_at y) ==> Pia.Mem.Blocks.Blocks.live (blocks g) d = Pia.Mem.Blocks.Blocks.live (old (blocks g)) d
+    ensures forall (d : u64). (holding y ==> d <> held_at y) ==> Pia.Mem.Blocks.Blocks.live (blocks g) d = Pia.Mem.Blocks.Blocks.live (old (blocks g)) d
   let spec owns_from : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (j : usize) -> (n : usize) -> (g : ga) -> bool
   let lemma owns_all : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (g : ga) -> unit
     requires kept<t> xs n g
     ensures owns_from<t> xs 0 n g
   let lemma owns_step : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (j : usize) -> (n : usize) -> (g0 : ga) -> (g : ga) -> unit
     requires owns_from<t> xs j n g0 && apart<t> xs n && j < n && owner g = owner g0
-    requires forall (d : u32). (holding xs.[j] ==> d <> held_at xs.[j]) ==> Pia.Mem.Blocks.Blocks.live (blocks g) d = Pia.Mem.Blocks.Blocks.live (blocks g0) d
+    requires forall (d : u64). (holding xs.[j] ==> d <> held_at xs.[j]) ==> Pia.Mem.Blocks.Blocks.live (blocks g) d = Pia.Mem.Blocks.Blocks.live (blocks g0) d
     ensures owns_from<t> xs (j + 1) n g
   let refuse : (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (t : type where Pia.Mem.Release.Release t r) -> (spec xs : [t]) -> (n : usize) -> (@keeps g : inout mutable ga) -> (x : moved t) -> unit
     requires n <= len xs && ready g && kept<t> xs n g
@@ -135,7 +135,7 @@ interface OwnedVectors = sig
     requires apart<t> xs n && n < len xs
     requires holding xs.[n] ==> fresh<t> xs n (held_at xs.[n])
     ensures apart<t> xs (n + 1)
-  let lemma fresh_unlive : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (g : ga) -> (c : u32) -> unit
+  let lemma fresh_unlive : (t : type where Pia.Mem.Release.Release t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (r : region) -> (xs : [t]) -> (n : usize) -> (g : ga) -> (c : u64) -> unit
     requires kept<t> xs n g && Pia.Mem.Blocks.Blocks.live (blocks g) c = false
     ensures fresh<t> xs n c
   let with_capacity : (t : type where Pia.Mem.Release.Release t r) -> (r : region) -> (a : type where Pia.Mem.Pool.Freeing a t r) -> (ga : type where Pia.Mem.Pool.Freeing ga u8 r) -> (m : moved a) -> (g : moved ga) -> (n : usize) -> result (vec t a ga r) Pia.Mem.Alloc.oom
@@ -185,7 +185,7 @@ let spec kept (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.
 let spec apart (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) (n : usize) : bool @opaque
 = forall (i in 0 .. n) (j in 0 .. n). i = j || holding xs.[i] = false || holding xs.[j] = false || held_at xs.[i] <> held_at xs.[j]
 
-let spec fresh (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) (n : usize) (c : u32) : bool @opaque
+let spec fresh (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) (n : usize) (c : u64) : bool @opaque
 = forall (j in 0 .. n). holding xs.[j] = false || held_at xs.[j] <> c
 
 let spec valid (t : type where Pia.Mem.Release.Release t r) (a : type where Pia.Mem.Pool.Freeing a t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (v : vec t a ga r) : bool
@@ -228,7 +228,7 @@ let lemma held_copied (t : type where Pia.Mem.Release.Release t r) (ga : type wh
   with kept, apart
 = ()
 
-let lemma fresh_copied (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) (ys : [t]) (n : usize) (h : bool) (c : u32) : unit
+let lemma fresh_copied (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) (ys : [t]) (n : usize) (h : bool) (c : u64) : unit
   with fresh
 = ()
 
@@ -252,7 +252,7 @@ let lemma held_fewer (t : type where Pia.Mem.Release.Release t r) (ga : type whe
 = ()
 
 (* g changed only at block c, which no element holds, if h: still kept. *)
-let lemma kept_moved (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (n : usize) (g0 : ga) (g : ga) (h : bool) (c : u32) : unit
+let lemma kept_moved (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (n : usize) (g0 : ga) (g : ga) (h : bool) (c : u64) : unit
   with kept, fresh
 = ()
 
@@ -375,7 +375,7 @@ let free (t : type where Pia.Mem.Release.Release t r) (r : region) (a : type whe
     close g
 
 (* A block that is not live is no element's. *)
-let lemma fresh_unlive (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (n : usize) (g : ga) (c : u32) : unit
+let lemma fresh_unlive (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (n : usize) (g : ga) (c : u64) : unit
   with kept, fresh
 = ()
 

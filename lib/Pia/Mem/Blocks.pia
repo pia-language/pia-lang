@@ -25,17 +25,17 @@ end
 let theory Blocks = sig
   let sort heap
   let spec none : heap
-  let spec live : (h : heap) -> (b : u32) -> bool
-  let spec take : (h : heap) -> (b : u32) -> heap
-  let spec give : (h : heap) -> (b : u32) -> heap
+  let spec live : (h : heap) -> (b : u64) -> bool
+  let spec take : (h : heap) -> (b : u64) -> heap
+  let spec give : (h : heap) -> (b : u64) -> heap
 
   \ No block is live in the empty heap.
-  let axiom none_live (b : u32) ensures live none b = false
+  let axiom none_live (b : u64) ensures live none b = false
   \ take lends b, and leaves every other block as it was.
-  let axiom take_live (h : heap) (b : u32) (c : u32)
+  let axiom take_live (h : heap) (b : u64) (c : u64)
     ensures live (take h b) c = (c = b || live h c)
   \ give takes b back, and leaves every other block as it was.
-  let axiom give_live (h : heap) (b : u32) (c : u32)
+  let axiom give_live (h : heap) (b : u64) (c : u64)
     ensures live (give h b) c = (c <> b && live h c)
 end
 
