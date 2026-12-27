@@ -2429,7 +2429,8 @@ std::set<std::string>
 typesThatHideLoans(const std::map<std::string, FuncSig> &sigs,
                    const TypeResolver &types) {
   std::set<std::string> out;
-  for (const auto &[symbol, sig] : sigs) {
+  for (const auto &entry : sigs) {
+    const FuncSig &sig = entry.second;
     if (!sig.item || sig.item->kids.size() < 2)
       continue;
     auto lent = [&](const Node &annot) {
