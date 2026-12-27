@@ -610,7 +610,7 @@ R Gen::genInstead(const Node &n, syntax::NodePtr made, Type expected) {
   if (!v)
     return v;
   passLenders(n, m);
-  if (passedOn_.count(&m))
+  if (passedOn_.contains(&m))
     passedOn_.insert(&n);
   return v;
 }
@@ -1765,8 +1765,8 @@ bool Gen::hidesLoans(Type t, unsigned depth) {
   llvm::StringRef base = rt.getName().split('<').first;
   // A slice from any region but `program`, or a field that is a loan, shows
   // that the value borrows, and the checks of the callee follow it.
-  if ((hiding_.count(base.str()) ||
-       hiding_.count(base.substr(base.rfind('.') + 1).str())) &&
+  if ((hiding_.contains(base.str()) ||
+       hiding_.contains(base.substr(base.rfind('.') + 1).str())) &&
       viewsOnlyProgram(rt, false) && !holdsLentReferences(rt))
     return true;
   for (auto [i, f] : llvm::enumerate(rt.getFieldTypes()))
