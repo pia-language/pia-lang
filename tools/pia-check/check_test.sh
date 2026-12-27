@@ -11,84 +11,37 @@
 # variable is after it, or that its condition is false there, what an `abort` gives, what the
 # values stored in a buffer give, or the buffer it is a part of, what the function's own contract asks for, by
 # the names its goals have for parts of it, and which of two numbers is the
-# greater, and how great a number that is worked out may be; goals are proved
-# again by its own solver where they follow by logic, equality, sums and instances; and a file that is
-# cut short or is not one is refused; and which goals ask what the code says is
-# counted, in loops and of bounds too, but not where a term, a length, an operand
-# or a question is another's.
+# greater, and how great a number that is worked out may be; and a file that is
+# cut short or is not one is refused.
 set -eu
-piac=$1
-check=$2
-src=$3
-theory=$4
-meaning=$5
-cells=$6
-calls=$7
-ranges=$8
-elements=$9
-division=${10}
-names=${11}
-nested=${12}
-sizes=${13}
-told=${14}
-whiles=${15}
-carried=${16}
-slices=${17}
-inner=${18}
-aborts=${19}
-made=${20}
-reread=${21}
-held=${22}
-asked=${23}
-views=${24}
-counted=${25}
-assumed=${26}
-solved=${27}
-summed=${28}
-quantified=${29}
-worked=${30}
-indexed=${31}
-followed=${32}
-raised=${33}
-reached=${34}
-called=${35}
-kept=${36}
-tmp=${TEST_TMPDIR:-$(mktemp -d)}
+. "$1"
+piac=$2
+check=$3
+src=$4
+theory=$5
+meaning=$6
+cells=$7
+calls=$8
+ranges=$9
+elements=${10}
+division=${11}
+names=${12}
+nested=${13}
+sizes=${14}
+told=${15}
+whiles=${16}
+carried=${17}
+slices=${18}
+inner=${19}
+aborts=${20}
+made=${21}
+reread=${22}
+held=${23}
+asked=${24}
+views=${25}
+counted=${26}
+assumed=${27}
 core=$tmp/good.core
-
-fail() {
-  echo "FAIL: $1" >&2
-  exit 1
-}
-# judge <file>: what the rules say of it. A fact that no rule bears out counts
-# as taken on the compiler's word here, though the solver may prove it from the
-# facts before it, which has a test of its own at the end.
-judge() {
-  status=0
-  out=$("$check" "$1") || status=$?
-  out=$(printf '%s\n' "$out" | awk '
-    / more follow from the facts before them/ { n = $1; next }
-    / more are taken on the compiler/ { $1 += n }
-    { print }')
-}
-# expect <status> <file> <words of the output>
-expect() {
-  judge "$2"
-  [ "$status" = "$1" ] || fail "$2: status $status, not $1: $out"
-  case $out in *"$3"*) ;; *) fail "$2: no '$3' in: $out" ;; esac
-}
-# word <n>: the file's nth big-endian word, after its first 8 bytes.
-word() {
-  od -An -v -tu1 -j $((8 + 4 * $1)) -N 4 "$core" |
-    awk 'NF { print (($1 * 256 + $2) * 256 + $3) * 256 + $4 }'
-}
-# put <file> <n> <value>: sets that word.
-put() {
-  # shellcheck disable=SC2059
-  printf "$(printf '\\%03o' $(($3 >> 24 & 255)) $(($3 >> 16 & 255)) \
-    $(($3 >> 8 & 255)) $(($3 & 255)))" |
-    dd of="$1" bs=1 seek=$((8 + 4 * $2)) conv=notrunc 2>/dev/null
-}
 
 "$piac" --verify --core-file="$core" "$src" >"$tmp/report" || fail "piac"
 expect 0 "$core" "coverage checked"
@@ -1043,234 +996,6 @@ cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
 put "$tmp/bad.core" $((term + 2 * facts + at)) "$(word $((term + 2 * facts)))"
 expect 0 "$tmp/bad.core" "1 more are taken on the compiler's word"
 "$check" --require-facts "$tmp/bad.core" >/dev/null && fail "--require-facts takes a fact with no name"
-
-# Five goals follow by logic and equality, one of them by the size of a small
-# number doubled, and are proved here again: not when their operators are others,
-# nor that one without the fact that says how small, nor the goal about `twice`
-# without the fact that its two arguments are the same or without what names each
-# result.
-core=$tmp/solved.core
-"$piac" --verify --no-lint --core-file="$core" "$solved" >/dev/null ||
-  fail "piac, on solved"
-solves() {
-  "$check" --solve "$1" | sed -n 's/ goals proved here again.*//p'
-}
-[ "$(solves "$core")" = 5 ] || fail "--solve proves $(solves "$core") goals, not 5"
-# How many the graph solver proves: $2 of those of the core file $1, and with an
-# operator that it does not know in the place of one that they need, as many as
-# is said after the operator's name in each of the others.
-graphs() {
-  "$check" --solve "$1" | sed -n 's/ of all these goals proved by the graph solver.*//p'
-}
-graphed() {
-  file=$1
-  [ "$(graphs "$file")" = "$2" ] || fail "the graph solver proves $(graphs "$file") goals of $file, not $2"
-  shift 2
-  for op in "$@"; do
-    LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$file" >"$tmp/bad.core"
-    [ "$(graphs "$tmp/bad.core")" = "${op#* }" ] ||
-      fail "the graph solver proves $(graphs "$tmp/bad.core") goals without ${op% *}, not ${op#* }"
-  done
-}
-graphed "$core" 5 "smt.not 0" "smt.eq 1"
-expect 0 "$core" "coverage checked"
-case $out in *"proved here again"*) fail "goals tried with no --solve" ;; esac
-for op in "smt.not 0" "smt.eq 1"; do
-  LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
-  [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
-    fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
-done
-term=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
-needed=0
-x=0
-while [ "$x" -lt "$(word 6)" ]; do
-  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-  put "$tmp/bad.core" $((term + x)) 0
-  got=$(solves "$tmp/bad.core")
-  [ "$got" = 5 ] || needed=$((needed + 1))
-  x=$((x + 1))
-done
-[ "$needed" = 4 ] || fail "$needed facts are needed, not 4"
-
-# Five goals follow by sums of what is known of numbers. Each of the operators
-# that make them is needed: with one that the solver does not know, fewer are
-# proved, and with no numbers or comparisons hardly any.
-core=$tmp/summed.core
-"$piac" --verify --no-lint --core-file="$core" "$summed" >/dev/null ||
-  fail "piac, on summed"
-[ "$(solves "$core")" = 5 ] || fail "--solve proves $(solves "$core") sums, not 5"
-graphed "$core" 5 "smt.bv.cmp 0" "smt.bv.constant 1" "smt.bv.add 1" "smt.bv.neg 3" "smt.bv.mul 4"
-for op in "smt.bv.cmp 0" "smt.bv.constant 1" "smt.bv.add 1" "smt.bv.neg 3" "smt.bv.mul 4"; do
-  LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
-  [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
-    fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
-done
-
-# Seven goals follow by instances of quantifiers, or by what a store gives. Each
-# of the operators that make them is needed.
-core=$tmp/quantified.core
-"$piac" --verify --no-lint --core-file="$core" "$quantified" >/dev/null ||
-  fail "piac, on quantified"
-[ "$(solves "$core")" = 7 ] || fail "--solve proves $(solves "$core") instances, not 7"
-graphed "$core" 7 "smt.forall 3" "smt.exists 5" "smt.array.select 1" "smt.array.store 6" "smt.implies 3" "smt.or 3"
-for op in "smt.forall 3" "smt.exists 5" "smt.array.select 1" "smt.array.store 6" "smt.implies 3" "smt.or 3"; do
-  LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
-  [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
-    fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
-done
-
-# Eight functions of masks, shifts, quotients and products of two unknowns, with
-# each of their goals.
-core=$tmp/worked.core
-"$piac" --verify --no-lint --core-file="$core" "$worked" >/dev/null ||
-  fail "piac, on worked"
-[ "$(solves "$core")" = 24 ] || fail "--solve proves $(solves "$core") of what operators make, not 24"
-graphed "$core" 24 "smt.bv.and 21" "smt.bv.or 22" "smt.bv.xor 22" "smt.bv.shl 22" "smt.bv.ashr 21" "smt.bv.mul 18"
-for op in "smt.bv.and 21" "smt.bv.or 22" "smt.bv.xor 22" "smt.bv.shl 22" "smt.bv.ashr 21" "smt.bv.mul 18"; do
-  LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
-  [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
-    fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
-done
-
-# Two indexes that are one number, remainders, products turned round and
-# products that take more than 68 bits, with each of their goals.
-core=$tmp/indexed.core
-"$piac" --verify --no-lint --core-file="$core" "$indexed" >/dev/null ||
-  fail "piac, on indexed"
-[ "$(solves "$core")" = 14 ] || fail "--solve proves $(solves "$core") by whole numbers, not 14"
-graphed "$core" 9 "smt.bv.mul 6" "smt.array.select 8"
-for op in "smt.bv.sdiv 12" "smt.bv.mul 6" "smt.array.select 13" "smt.bv.add 10"; do
-  LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
-  [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
-    fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
-done
-
-# What Euclid's algorithm leaves is in its type's range, as a remainder: no rule
-# says it, but the solver proves it from the facts before it and from what a
-# division is made of. Each of the operators of that is needed, and so are facts
-# before it.
-core=$tmp/followed.core
-"$piac" --verify --no-lint --core-file="$core" "$followed" >/dev/null ||
-  fail "piac, on followed"
-follows() {
-  "$check" "$1" | sed -n 's/ more follow from the facts before them.*//p'
-}
-expect 0 "$core" "1 more are taken on the compiler's word"
-[ "$(follows "$core")" = 1 ] || fail "$(follows "$core") facts follow, not 1"
-"$check" --require-facts "$core" >/dev/null || fail "--require-facts refuses what follows"
-for op in sdiv srem mul add; do
-  LC_ALL=C sed "s/smt.bv.$op/xxx.bv.$op/g" "$core" >"$tmp/bad.core"
-  [ "$(follows "$tmp/bad.core")" = 0 ] || fail "a fact follows without smt.bv.$op"
-done
-term=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + $(word 6)))
-needed=0
-x=0
-while [ "$x" -lt "$(word 6)" ]; do
-  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-  put "$tmp/bad.core" $((term + x)) 0
-  [ "$(follows "$tmp/bad.core")" = 1 ] || needed=$((needed + 1))
-  x=$((x + 1))
-done
-[ "$needed" = 6 ] || fail "$needed facts are needed for what follows, not 6"
-
-# Fourteen goals ask what the code says, and one of a product that its term may
-# have no room for does not. Each stops counting when it asks for something else,
-# and some do when an operation or an operator that makes them is renamed.
-asks() {
-  "$check" "$1" | sed -n 's/ goals ask what the rules here say.*//p'
-}
-# renamed <name and goals>...: how many goals count without each name.
-renamed() {
-  for op in "$@"; do
-    LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
-    [ "$(asks "$tmp/bad.core")" = "${op#* }" ] ||
-      fail "$(asks "$tmp/bad.core") goals ask what the code says without ${op% *}, not ${op#* }"
-  done
-}
-# needed <goals> <first> <words> <needed>: how many of the words, each a term or
-# an operand, have a goal count no more when they are another.
-needed() {
-  lost=0
-  i=0
-  while [ "$i" -lt "$3" ]; do
-    cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-    old=$(word $(($2 + i)))
-    put "$tmp/bad.core" $(($2 + i)) $((old == 1 ? 2 : 1))
-    [ "$(asks "$tmp/bad.core")" = "$1" ] || lost=$((lost + 1))
-    i=$((i + 1))
-  done
-  [ "$lost" = "$4" ] || fail "$lost of $3 words of the code are needed, not $4"
-}
-core=$tmp/raised.core
-"$piac" --verify --no-lint --core-file="$core" "$raised" >/dev/null ||
-  fail "piac, on raised"
-expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals ask what the code says, not 14"
-renamed "pia.constant 2" "arith.constant 13" "pia.cmp 6" "arith.xori 13" \
-  "arith.andi 11" "arith.ori 10" "pia.add 12" "pia.sub 10" "pia.mul 10" \
-  "pia.div 8" "pia.rem 10" "pia.convert 6" "pia.from_index 12" "scf.if 5" \
-  "scf.yield 10" "pia.len 12" "overflow=0 2" \
-  "predicate=1 13" "pia_contract.ensures 10" "pia_contract.assert 13" \
-  "smt.eq 6" "smt.ite 10" "smt.bv.neg 10"
-asked=$((9 + 6 * $(word 1) + 7 * $(word 2) + 4 * $(word 3)))
-lost=0
-g=0
-while [ "$g" -lt "$(word 3)" ]; do
-  cp "$core" "$tmp/bad.core" && chmod u+w "$tmp/bad.core"
-  put "$tmp/bad.core" $((asked + g)) 1
-  [ "$(asks "$tmp/bad.core")" = 14 ] || lost=$((lost + 1))
-  g=$((g + 1))
-done
-[ "$lost" = 14 ] || fail "$lost goals have to ask what they do, not 14"
-# So do some when the term of a value, the length of one or an operand is
-# another, but for those that only the product, a `requires` or a `return`
-# reads.
-code() {
-  uses=$((9 + 6 * $(word 1) + 7 * $(word 2) + 5 * $(word 3) + 3 * $(word 4) + $(word 5) + 4 * $(word 6) + 2 * $(word 1) + 5 * $(word 2)))
-  terms=$((uses + $(word 7) + $(word 8)))
-  needed "$1" "$terms" "$(word 8)" "$2"
-  needed "$1" $((terms + $(word 8))) "$(word 8)" "$3"
-  needed "$1" "$uses" "$(word 7)" "$4"
-}
-code 14 77 1 91
-
-# The same of bounds, lengths and what is so in an iteration of a loop. The
-# length of a buffer that has it from another, no rule says yet.
-core=$tmp/reached.core
-"$piac" --verify --no-lint --core-file="$core" "$reached" >/dev/null ||
-  fail "piac, on reached"
-expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 14 ] || fail "$(asks "$core") goals in loops ask what the code says, not 14"
-renamed "scf.for 9" "scf.while 8" "scf.condition 9" "pia.load 12" \
-  "pia.store 12" "pia.slice 9" "pia.len 2" "pia.array 13" "pred=0 5" "pred=3 4" \
-  "smt.bv.neg 8" "pia.to_index 4"
-code 14 46 9 71
-
-# The same of what a call asks for, which is read from the code of the function
-# called. Which of two `requires` a goal is for is the order of the goals.
-core=$tmp/called.core
-"$piac" --verify --no-lint --core-file="$core" "$called" >/dev/null ||
-  fail "piac, on called"
-expect 0 "$core" "1 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 13 ] || fail "$(asks "$core") goals of calls ask what the code says, not 13"
-renamed "func.call 7" "pia_contract.requires 7" "pia.len 9" "pia.constant 1" \
-  "pia.add 8" "pia.sub 7" "pia.mul 11" "pia.div 9" "pia.rem 12" "pia.cmp 7" \
-  "predicate=1 11" "arith.andi 11" "arith.ori 10" "arith.cmpi 12" \
-  "arith.constant 12" "pia.slice 11"
-code 13 25 3 74
-
-# The same of what a loop keeps, on entry and after an iteration, and of its
-# measure. An invariant that calls a function, no rule reads yet, and a sum that
-# is only returned has no term.
-core=$tmp/kept.core
-"$piac" --verify --no-lint --core-file="$core" "$kept" >/dev/null ||
-  fail "piac, on kept"
-expect 0 "$core" "3 more ask for something that no rule here says yet"
-[ "$(asks "$core")" = 16 ] || fail "$(asks "$core") goals of what loops keep ask what the code says, not 16"
-renamed "scf.for 9" "scf.while 7" "scf.condition 9" "scf.yield 12" \
-  "pia.sub 8" "pia.add 11" "pia.cmp 4" "pia.mul 14" "arith.andi 14" \
-  "scf.if 14" "pia.to_index 10" "pia.from_index 13" "pia.convert 14"
-code 16 36 0 68
 
 # The file needs every goal, decided.
 if "$piac" --verify --verify-only=total --core-file="$tmp/x" "$src" 2>/dev/null; then
