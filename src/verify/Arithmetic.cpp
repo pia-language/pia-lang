@@ -73,6 +73,42 @@ Value Encoder::bitSemantics(Operation *op, llvm::ArrayRef<Value> in) {
   return r;
 }
 
+// What a contract's shift or rotation gives, where `r` is its term. In code
+// a goal keeps the amount below the width, but a contract has none, and the
+// encoding holds `a << n` only for the amounts counted in its width
+// (contractShift): past them `bvshl` drops bits, and gives 0 in the end, for
+// a number that is not 0 (#2086). So where the amount may be outside, the
+// result is a number that nothing is said of, the same one for the same
+// operands. A shift by a constant has the bits it needs (encodingWidth), and
+// `a >> n` is 0 or -1 for any n that is large enough.
+Value Encoder::shiftedInWidth(Operation *op, llvm::ArrayRef<Value> in,
+                              Value r) {
+  using P = mlir::smt::BVCmpPredicate;
+  if (!isSpecOp(op))
+    return r;
+  std::optional<Interval> amount = everywhere(op->getOperand(1));
+  bool right = mlir::isa<ShrOp>(op);
+  unsigned most = contractShift(op);
+  bool fromZero = amount && !amount->first.isNegative();
+  bool below = right || (amount && amount->second.sle(APInt(kRangeBits, most)));
+  if (mlir::isa<ShlOp>(op) && amount && amount->first == amount->second)
+    below = true;
+  if (fromZero && below)
+    return r;
+  Value inside;
+  if (!fromZero)
+    inside = cmp(P::sge, in[1], bv(0));
+  if (!below) {
+    Value under = cmp(P::sle, in[1], bv(static_cast<int64_t>(most)));
+    inside = inside ? andOf(inside, under) : under;
+  }
+  llvm::StringRef name = right                   ? "pia.shr.outside"
+                         : mlir::isa<ShlOp>(op)  ? "pia.shl.outside"
+                         : mlir::isa<RotlOp>(op) ? "pia.rotl.outside"
+                                                 : "pia.rotr.outside";
+  return ite(inside, r, apply(name, {in[0], in[1]}, r.getType()));
+}
+
 // The values `v`'s term can take on every path, or none where that is
 // not known. Code's arithmetic is exact, and a goal keeps its result in
 // its type only on the path that computes it: in `if k = 0 then 0 else
@@ -865,6 +901,8 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
     }
   if (auto m = arithMode(op)) {
     Value exact = exactArith(op, in[0], in[1]);
+    if (mlir::isa<ShlOp, ShrOp>(op))
+      exact = shiftedInWidth(op, in, exact);
     divisionLemma(op, in[0], in[1], exact);
     // Each op is read in its own mode. IRGen gives a contract's
     // arithmetic `proof`, which is exact, so `ensures result = a * b` in
@@ -889,6 +927,8 @@ bool Encoder::semantics(Operation *op, llvm::ArrayRef<Value> in,
     return true;
   }
   if (Value r = bitSemantics(op, in)) {
+    if (mlir::isa<RotlOp, RotrOp>(op))
+      r = shiftedInWidth(op, in, r);
     out.push_back(r);
     return true;
   }
