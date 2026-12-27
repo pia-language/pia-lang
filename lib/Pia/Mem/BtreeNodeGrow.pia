@@ -164,6 +164,25 @@ interface BtreeNodeGrows = sig
     ensures ht.v.[p] = old (ht.v.[p]) && ilo.v.[p] = old (ilo.v.[p]) && ilop.v.[p] = old (ilop.v.[p]) && ihi.v.[p] = old (ihi.v.[p]) && ihop.v.[p] = old (ihop.v.[p])
     costs calls <= 13
     costs iterations <= 0
+  (** The child at e of c is live and its segment is present: in the leaf pool when c has height 1, else in the inner pool, where it is not d. Opaque. *)
+  let spec kid_up : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (c : usize) -> (d : usize) -> (e : usize) -> bool
+  (** What kid_up says. *)
+  let lemma kid_open : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (c : usize) -> (d : usize) -> (e : usize) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p && c < 536870912 && e < 4294967296 && kid_up p c d e
+    ensures (let x : usize = p.nd.kids.v.[e] in
+      if p.nd.ht.v.[c] = 1 then x < 536870912 && p.lf.lpar.v.[x] = c && Pia.Mem.Cells.present p.lf.lpar (x / 64) else x < 536870912 && p.nd.ipar.v.[x] = c && x <> d && Pia.Mem.Cells.present p.nd.ipar (x / 64))
+  (** What kid_up says of c's last four children. *)
+  let lemma kids_open : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (c : usize) -> (d : usize) -> unit
+    requires Pia.Mem.BtreeNodes.shaped p && c < 536870912
+    requires forall (e in c * 8 + 4 .. c * 8 + 8). kid_up p c d e
+    ensures forall (e in c * 8 + 4 .. c * 8 + 8). (let x : usize = p.nd.kids.v.[e] in
+      if p.nd.ht.v.[c] = 1 then x < 536870912 && p.lf.lpar.v.[x] = c && Pia.Mem.Cells.present p.lf.lpar (x / 64) else x < 536870912 && p.nd.ipar.v.[x] = c && x <> d && Pia.Mem.Cells.present p.nd.ipar (x / 64))
+  (** kids_here, for the one child at e. *)
+  let lemma kid_here : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> (il0 : [bool]) -> (c : usize) -> (d : usize) -> (e : usize) -> unit
+    requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && but p il0 d
+    requires c < 536870912 && p.nd.deg.v.[c] = 8 && Pia.Mem.Btree.routes p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v il0 p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v c
+    requires c * 8 + 4 <= e && e < c * 8 + 8
+    ensures kid_up p c d e
   (** c's last four children are live and their segments are present, in the leaf pool when c has height 1, else in the inner pool, where none is d: what reparent asks. *)
   let lemma kids_here : (k : type where Pia.Core.Order.Ord k) -> (v : type) -> (ka : type where Pia.Mem.Pool.Freeing ka k r) -> (va : type where Pia.Mem.Pool.Freeing va v r) -> (ua : type where Pia.Mem.Pool.Freeing ua u32 r) -> (za : type where Pia.Mem.Pool.Freeing za usize r) -> (ba : type where Pia.Mem.Pool.Freeing ba bool r) -> (r : region) -> (p : Pia.Mem.BtreePools.pools k v r) -> (km : ka) -> (vm : va) -> (um : ua) -> (zm : za) -> (bm : ba) -> (il0 : [bool]) -> (c : usize) -> (d : usize) -> unit
     requires Pia.Mem.BtreePools.ok p km vm um zm bm && Pia.Mem.BtreeNodes.shaped p && but p il0 d
@@ -338,6 +357,7 @@ let reparent (r : region) (ht : borrowed Pia.Mem.Cells.cells usize r) (kids : bo
      Pia.Mem.Cells.put ipar x2 du;
      Pia.Mem.Cells.put ipar x3 du;
      Pia.Mem.Cells.put ipar d pu;
+     assert (ipar.v.[x0] = du && ipar.v.[x1] = du && ipar.v.[x2] = du && ipar.v.[x3] = du);
      Pia.Mem.BtreeGrow.moved4_by kids.v ht.v ipar.v lpar.v c d;
      Pia.Mem.BtreeGrow.pars_by kids.v (old ipar.v) ipar.v c d;
      Pia.Mem.BtreeGrow.lpars_by kids.v (old lpar.v) lpar.v c d))
@@ -359,19 +379,43 @@ let set_scal (k : type where Pia.Core.Order.Ord k) (r : region) (ht : inout muta
   Pia.Mem.Cells.put ihop c false;
   Pia.Mem.BtreeGrow.scal_by (old ht.v) (old ilo.v) (old ilop.v) (old ihi.v) (old ihop.v) il0 ht.v ilo.v ilop.v ihi.v ihop.v il1 c d
 
+(* The child at e of c is live and its segment is present: in the leaf pool when c has height 1, else in the inner pool, where it is not d. Opaque. *)
+let spec kid_up (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p : Pia.Mem.BtreePools.pools k v r) (c : usize) (d : usize) (e : usize) : bool @opaque
+  requires Pia.Mem.BtreeNodes.shaped p && c < 536870912 && e < 4294967296
+= let x : usize = p.nd.kids.v.[e] in
+  if p.nd.ht.v.[c] = 1 then x < 536870912 && p.lf.lpar.v.[x] = c && Pia.Mem.Cells.present p.lf.lpar (x / 64) else x < 536870912 && p.nd.ipar.v.[x] = c && x <> d && Pia.Mem.Cells.present p.nd.ipar (x / 64)
+
+(* What kid_up says. *)
+let lemma kid_open (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p : Pia.Mem.BtreePools.pools k v r) (c : usize) (d : usize) (e : usize) : unit
+  with kid_up
+= ()
+
+(* What kid_up says of c's last four children. *)
+let lemma kids_open (k : type where Pia.Core.Order.Ord k) (v : type) (r : region) (p : Pia.Mem.BtreePools.pools k v r) (c : usize) (d : usize) : unit
+= for t in 0 .. 4
+    invariant forall (e in c * 8 + 4 .. c * 8 + 4 + t). (let x : usize = p.nd.kids.v.[e] in
+      if p.nd.ht.v.[c] = 1 then x < 536870912 && p.lf.lpar.v.[x] = c && Pia.Mem.Cells.present p.lf.lpar (x / 64) else x < 536870912 && p.nd.ipar.v.[x] = c && x <> d && Pia.Mem.Cells.present p.nd.ipar (x / 64))
+  do kid_open p c d (c * 8 + 4 + t) done
+
+(* kids_here, for the one child at e. *)
+let lemma kid_here (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : Pia.Mem.BtreePools.pools k v r) (km : ka) (vm : va) (um : ua) (zm : za) (bm : ba) (il0 : [bool]) (c : usize) (d : usize) (e : usize) : unit
+  with kid_up
+= let t = e - (c * 8 + 4) in
+  Pia.Mem.Btree.route_at p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v il0 p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v c (4 + t);
+  let x : usize = p.nd.kids.v.[e] in
+  if p.nd.ht.v.[c] = 1 then Pia.Mem.BtreePools.ok_leaf p km vm um zm bm x
+  else Pia.Mem.BtreePools.ok_inner p km vm um zm bm x
+
 (* c's last four children are live and their segments are present, in
    the leaf pool when c has height 1, else in the inner pool, where none
    is d: what reparent asks. *)
 let lemma kids_here (k : type where Pia.Core.Order.Ord k) (v : type) (ka : type where Pia.Mem.Pool.Freeing ka k r) (va : type where Pia.Mem.Pool.Freeing va v r) (ua : type where Pia.Mem.Pool.Freeing ua u32 r) (za : type where Pia.Mem.Pool.Freeing za usize r) (ba : type where Pia.Mem.Pool.Freeing ba bool r) (r : region) (p : Pia.Mem.BtreePools.pools k v r) (km : ka) (vm : va) (um : ua) (zm : za) (bm : ba) (il0 : [bool]) (c : usize) (d : usize) : unit
 = for t in 0 .. 4
-    invariant forall (e in c * 8 + 4 .. c * 8 + 4 + t). (let x : usize = p.nd.kids.v.[e] in
-      if p.nd.ht.v.[c] = 1 then x < 536870912 && p.lf.lpar.v.[x] = c && Pia.Mem.Cells.present p.lf.lpar (x / 64) else x < 536870912 && p.nd.ipar.v.[x] = c && x <> d && Pia.Mem.Cells.present p.nd.ipar (x / 64))
+    invariant forall (e in c * 8 + 4 .. c * 8 + 4 + t). kid_up p c d e
   do
-    Pia.Mem.Btree.route_at p.nd.seps.v p.nd.kids.v p.nd.deg.v p.nd.ht.v p.nd.ipar.v p.nd.ilo.v p.nd.ilop.v p.nd.ihi.v p.nd.ihop.v il0 p.lf.keys.v p.lf.cnt.v p.lf.lpar.v p.lf.llo.v p.lf.llop.v p.lf.lhi.v p.lf.lhop.v p.lf.llive.v c (4 + t);
-    let x : usize = p.nd.kids.v.[c * 8 + 4 + t] in
-    if p.nd.ht.v.[c] = 1 then Pia.Mem.BtreePools.ok_leaf p km vm um zm bm x
-    else Pia.Mem.BtreePools.ok_inner p km vm um zm bm x
-  done
+    kid_here p km vm um zm bm il0 c d (c * 8 + 4 + t)
+  done;
+  kids_open p c d
 
 (* Child j of internal node pn, the full node c, gives its upper four
    children and separators to d, just taken from the pool, and pn gets

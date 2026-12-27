@@ -246,8 +246,10 @@ let give (t : type) (r : region) (@keeps p : inout mutable pool t r) (b : moved 
     p.free.[k] <- u;
     p.pos.[u] <- k;
     p.pos.[i] <- t0;
-    assert (forall (j in 0 .. p.cap). p.free.[j] < p.cap && p.pos.[p.free.[j]] = j);
-    assert (forall (x in 0 .. p.cap). p.pos.[x] < p.cap && p.free.[p.pos.[x]] = x);
+    assert (forall (j in 0 .. p.cap). p.free.[j] < p.cap);
+    assert (forall (j in 0 .. p.cap). p.pos.[p.free.[j]] = j);
+    assert (forall (x in 0 .. p.cap). p.pos.[x] < p.cap);
+    assert (forall (x in 0 .. p.cap). p.free.[p.pos.[x]] = x);
     p.top <- t0 + 1;
     p.heap <- Pia.Mem.Blocks.Blocks.give p.heap i;
     (with taken in assert (forall (x : u64). taken p x = (x <> i && taken (old p) x)));

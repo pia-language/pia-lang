@@ -239,7 +239,7 @@ let lemma kept_added (t : type where Pia.Mem.Release.Release t r) (ga : type whe
 
 let lemma apart_added (t : type where Pia.Mem.Release.Release t r) (r : region) (xs : [t]) (n : usize) : unit
   with apart, fresh
-= ()
+= assert (forall (j in 0 .. n). holding xs.[n] = false || holding xs.[j] = false || held_at xs.[j] <> held_at xs.[n])
 
 let lemma held_added (t : type where Pia.Mem.Release.Release t r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (r : region) (xs : [t]) (n : usize) (g : ga) : unit
 = kept_added<t> xs n g;

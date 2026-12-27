@@ -669,7 +669,12 @@ let find (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.st
   else
     (let final = t.n - len p in
      let i = scan t p from final in
-     if i <= final then Pia.Core.Option.Some { lo = i; hi = i + len p } else Pia.Core.Option.None)
+     if i <= final then (
+       assert (forall (k : usize). from <= k && k + len p <= t.n && found t k p ==> i <= k);
+       Pia.Core.Option.Some { lo = i; hi = i + len p })
+     else (
+       assert (forall (k : usize). from <= k && k + len p <= t.n ==> found t k p = false);
+       Pia.Core.Option.None))
 
 let copy (r : region) (a : type where Pia.Mem.Pool.Freeing a (Pia.Text.String.string r) r) (ga : type where Pia.Mem.Pool.Freeing ga u8 r) (t : rope a ga r) (lo : usize) (hi : usize) (dst : inout mutable [u8]) : unit
 = let i : mutable usize = lo in

@@ -282,6 +282,7 @@ let shift_up_row (t : type) (r : region) (o : inout mutable orows t r) (l : usiz
       invariant spent calls <= 0 && spent iterations <= b + n - e
       decreases e
     do
+      assert o.v.[e - 1] = old (o.v.[e - 1]);
       o.v.[e] <- o.v.[e - 1];
       e <- e - 1
     done;
@@ -304,6 +305,7 @@ let shift_down_row (t : type) (r : region) (o : inout mutable orows t r) (l : us
       invariant spent calls <= 0 && spent iterations <= e - (b + p)
       decreases b + n - e
     do
+      assert o.v.[e + 1] = old (o.v.[e + 1]);
       o.v.[e] <- o.v.[e + 1];
       e <- e + 1
     done;
