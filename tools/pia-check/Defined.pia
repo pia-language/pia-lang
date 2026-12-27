@@ -37,9 +37,10 @@ interface Defined = sig
     requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && rules.[j].fact < len say
     ensures result && h && all_meant say claims rows parts needs rules.[j].lo rules.[j].hi v ==> meant claims rows parts say.[rules.[j].fact] v
   (* What Pia.Check.Ties takes from here. *)
-  let spec modest : (n : int) -> bool
-  let is_modest : (n : pair) -> bool
-    ensures result ==> small n && val n < 0x80 * 0x1000_0000_0000_0000
+  let spec top_of : (z : u8) -> int
+  let spec modest : (z : u8) -> (n : int) -> bool
+  let is_modest : (z : u8) -> (n : pair) -> bool
+    ensures result ==> small n && val n < top_of z
   let few : (n : int{-1..0}) -> pair
     ensures small result && val result = n
   let nothing : () -> reading
@@ -119,12 +120,15 @@ let times_of = type { ok : bool; a : few_times; b : few_times }
 
 let spec made_of (x : times_of) (p : int) (q : int) : int @opaque = prod x.a p + prod x.b q
 
-(* Less than 2^67 either way, which every sort has room for. *)
-let spec modest (n : int) : bool = -0x80 * 0x1000_0000_0000_0000 < n && n < 0x80 * 0x1000_0000_0000_0000
+(* What a number of the sort z may be far from 0: less than 2^67, which every
+   sort has room for, and less than 2^86 where it has 132 bits. *)
+let spec top_of (z : u8) : int = if z = 66 then 0x400_0000 * 0x1000_0000_0000_0000 else 0x80 * 0x1000_0000_0000_0000
 
-let is_modest (n : pair) : bool
+let spec modest (z : u8) (n : int) : bool = 0 - top_of z < n && n < top_of z
+
+let is_modest (z : u8) (n : pair) : bool
   with small, val
-= let top : pair = { h = 0x80; l = 0 } in
+= let top : pair = { h = if z = 66 then 0x400_0000 else 0x80; l = 0 } in
   is_small n && is_small top && less n top
 
 (* The number of a kernel's number, where that is known and a few. *)
@@ -145,11 +149,19 @@ let lemma scaled_exact (x : int) (y : int) (c : few_times) : unit
   with made_of, prod, product
 = ()
 
+(* The sort of the term that number t is. *)
+let spec sort_at (class : [u8]) (l : logic) (tb : u32) (who : [u32]) (t : u32) : u8
+= if t < len who then means class l.sort (tb + who.[t]) else 0
+
+let sort_of (class : [u8]) (l : logic) (tb : u32) (who : [u32]) (t : u32) : u8
+  ensures result = sort_at class l tb who t
+= if t < len who then meaning class l.sort (tb + who.[t]) else 0
+
 (* What row t makes of a and b, its arguments' numbers. *)
 let shape (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (known : [bool]) (num : [pair]) (t : u32) (a : u32) (b : u32) (spec v : [int]) : times_of
   requires (h ==> world class l tb nt && valued class l tb nt who v && numbered known num v) && len who = len v && len known = len v && len num = len v
   ensures result.ok ==> t < len v && a < len v && b < len v
-  ensures result.ok && h && modest (made_of result v.[a] v.[b]) ==> v.[t] = made_of result v.[a] v.[b]
+  ensures result.ok && h && modest (sort_at class l tb who t) (made_of result v.[a] v.[b]) ==> v.[t] = made_of result v.[a] v.[b]
   with exact
 = let no : times_of = { ok = false; a = 0; b = 0 } in
   if t >= len who || a >= len who || b >= len who then no else (
@@ -253,12 +265,11 @@ let row_of (spec h : bool) (known : [bool]) (num : [pair]) (claims : [claim]) (r
     read_row h known num rows parts g y v
   | _ -> nothing ()
 
-(* What rule j needs says that x makes less than 2^67 of a and b, and no
-   less than that below 0. *)
-let has_room (spec h : bool) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (rules : [rule]) (needs : [u32]) (j : u32) (x : times_of) (t : u32) (a : u32) (b : u32) (spec v : [int]) : bool
+(* What rule j needs says that what x makes of a and b has room in the sort z. *)
+let has_room (spec h : bool) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (rules : [rule]) (needs : [u32]) (j : u32) (z : u8) (x : times_of) (t : u32) (a : u32) (b : u32) (spec v : [int]) : bool
   requires (h ==> numbered known num v) && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
   requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && t < len v && a < len v && b < len v
-  ensures result && h && all_meant say claims rows parts needs rules.[j].lo rules.[j].hi v ==> modest (made_of x v.[a] v.[b])
+  ensures result && h && all_meant say claims rows parts needs rules.[j].lo rules.[j].hi v ==> modest z (made_of x v.[a] v.[b])
 = let r = rules.[j] in
   if r.hi - r.lo < 2 then false
   else if needs.[r.lo] >= len say || needs.[r.lo + 1] >= len say then false else (
@@ -269,14 +280,14 @@ let has_room (spec h : bool) (known : [bool]) (num : [pair]) (say : [saying]) (c
     let down = line_of x t a b false true v in
     let n = row_of h known num claims rows parts say.[needs.[r.lo]] up v in
     let m = row_of h known num claims rows parts say.[needs.[r.lo + 1]] down v in
-    n.ok && m.ok && is_modest n.much && is_modest m.much
+    n.ok && m.ok && is_modest z n.much && is_modest z m.much
   )
 
 let built (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (known : [bool]) (num : [pair]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (rules : [rule]) (needs : [u32]) (j : u32) (t : u32) (a : u32) (b : u32) (most : bool) (spec v : [int]) : bool
 = let x = shape h class l tb nt who known num t a b v in
   if x.ok = false then false else (
     less_once true (-1) v.[t];
-    let room = has_room h known num say claims rows parts rules needs j x t a b v in
+    let room = has_room h known num say claims rows parts rules needs j (sort_of class l tb who t) x t a b v in
     let y = line_of x t a b true most v in
     let f = row_of h known num claims rows parts say.[rules.[j].fact] y v in
     let z = few 0 in

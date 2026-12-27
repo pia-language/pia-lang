@@ -31,11 +31,11 @@ interface Graph = sig
       how many the rest does, and each in a b of that size. *)
   let laid_bytes : (q : usize) -> usize
     requires q <= 0x1_0000_0000
-    ensures result = 22005760 + 16 * q
+    ensures result = 22005760 + 20 * q
   let room_bytes : () -> usize
     ensures result = 16819200
   let laying_in : (r : region) -> (b : borrowed inout mutable [u8]) -> (q : usize) -> borrowed(b) laying r
-    requires q <= 0x1_0000_0000 && len b >= 22005760 + 16 * q
+    requires q <= 0x1_0000_0000 && len b >= 22005760 + 20 * q
   let room_in : (r : region) -> (b : borrowed inout mutable [u8]) -> borrowed(b) room r
     requires len b >= 16819200
   (** Whether the kernels find that no world has the facts up to x, the rows
@@ -45,12 +45,12 @@ interface Graph = sig
     ensures result ==> refuted class l tb xb nt x ask no via
 end
 
-let laid_bytes (q : usize) : usize = 22005760 + 16 * q
+let laid_bytes (q : usize) : usize = 22005760 + 20 * q
 let room_bytes () : usize = 16819200
 
 let laying_in (r : region) (b : borrowed inout mutable [u8]) (q : usize) : borrowed(b) laying r
 = { who = cast b.[0 .. 131072]; nodes = cast b.[131072 .. 425984]; set = cast b.[425984 .. 491520]; say = cast b.[491520 .. 2719744]; links = cast b.[2719744 .. 3506176]; orders = cast b.[3506176 .. 4358144]; claims = cast b.[4358144 .. 5210112]; rows = cast b.[5210112 .. 7045120]; parts = cast b.[7045120 .. 9142272]; rules = cast b.[9142272 .. 12288000]; needs = cast b.[12288000 .. 16482304]; reasons = cast b.[16482304 .. 19890176]; known = cast b.[19890176 .. 19922944]; num = cast b.[19922944 .. 20447232]; defs = cast b.[20447232 .. 21004288]; apps = cast b.[21004288 .. 21020672]; chead = cast b.[21020672 .. 21086208]; cnext = cast b.[21086208 .. 21348352]; rhead = cast b.[21348352 .. 21413888]; rnext = cast b.[21413888 .. 21676032]; cuts = cast b.[21676032 .. 21774336]; roofs = cast b.[21774336 .. 21872640]; choices = cast b.[21872640 .. 22003712]; tk = cast b.[22003712 .. 22004736]; tc = cast b.[22004736 .. 22005760];
-    loc = cast b.[22005760 .. 22005760 + 4 * q]; lit = cast b.[22005760 + 4 * q .. 22005760 + 8 * q]; queue = cast b.[22005760 + 8 * q .. 22005760 + 12 * q]; after = cast b.[22005760 + 12 * q .. 22005760 + 16 * q];
+    loc = cast b.[22005760 .. 22005760 + 4 * q]; lit = cast b.[22005760 + 4 * q .. 22005760 + 8 * q]; queue = cast b.[22005760 + 8 * q .. 22005760 + 12 * q]; after = cast b.[22005760 + 12 * q .. 22005760 + 16 * q]; first = cast b.[22005760 + 16 * q .. 22005760 + 20 * q];
     n = 0; ns = 0; nf = 0; nl = 0; no = 0; nc = 0; nr = 0; np = 0; nj = 0; nq = 0; nd = 0; nk = 0; nu = 0; ng = 0; nh = 0; nt = 0; open = 0; skip = false; full = false; most = { h = 0; l = 0 } }
 
 let room_in (r : region) (b : borrowed inout mutable [u8]) : borrowed(b) room r
@@ -110,6 +110,12 @@ let grant (spec h : bool) (via : [u32]) (given : borrowed inout mutable [guess])
   done;
   n
 
+(* How many cases a goal of j rules may be split into: a small one takes less
+   time for each, so it may have more. *)
+let cases_of (tries : u32) (j : u32) : u32
+= let more = 3_000_000 / (j +| 1) in
+  if tries < more then more else tries
+
 (* Has the kernels look at what is laid, for a world h that has the n guesses. *)
 let look (r : region) (q : region) (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (n : u32) (tries : u32) (w : inout mutable laying q) (g : inout mutable room r) : bool
   requires (h ==> world class l tb nt && supposed g.given.[0 .. n]) && n <= len g.given
@@ -122,7 +128,7 @@ let look (r : region) (q : region) (spec h : bool) (class : [u8]) (l : logic) (t
   else if k > len w.known || k > len w.num || k > len g.notes || k > len g.acc || k > len g.pos / 2 || k > len g.by / 2 || f > len g.s || f > len g.place || f > len g.log then false
   else
     F.refute h class l tb nt g.given.[0 .. n] w.who.[0 .. k] w.nodes.[0 .. k] w.set.[0 .. w.ns] w.say.[0 .. f] w.links.[0 .. w.nl] w.orders.[0 .. w.no] w.claims.[0 .. w.nc]
-      w.rows.[0 .. w.nr] w.parts.[0 .. w.np] w.choices.[0 .. w.ng] zero tries
+      w.rows.[0 .. w.nr] w.parts.[0 .. w.np] w.choices.[0 .. w.ng] zero (cases_of tries j)
       w.reasons g.cases w.rules w.needs g.goal g.at g.via w.known.[0 .. k] w.num.[0 .. k] g.s.[0 .. f] g.place.[0 .. f] g.log.[0 .. f]
       g.pos.[0 .. 2 * k] g.by.[0 .. 2 * k] g.notes.[0 .. k] g.acc.[0 .. k] g.kept
 

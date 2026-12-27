@@ -96,21 +96,22 @@ core=$tmp/worked.core
 "$piac" --verify --no-lint --core-file="$core" "$worked" >/dev/null ||
   fail "piac, on worked"
 [ "$(solves "$core")" = 27 ] || fail "--solve proves $(solves "$core") of what operators make, not 27"
-graphed "$core" 27 "smt.bv.and 24" "smt.bv.or 25" "smt.bv.xor 25" "smt.bv.shl 25" "smt.bv.ashr 24" "smt.bv.mul 18"
+graphed "$core" 28 "smt.bv.and 25" "smt.bv.or 26" "smt.bv.xor 26" "smt.bv.shl 26" "smt.bv.ashr 25" "smt.bv.mul 18"
 for op in "smt.bv.and 24" "smt.bv.or 25" "smt.bv.xor 25" "smt.bv.shl 25" "smt.bv.ashr 24" "smt.bv.mul 18"; do
   LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
   [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
     fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
 done
 
-# Two indexes that are one number, remainders, products turned round and
-# products that take more than 68 bits, with each of their goals.
+# Two indexes that are one number, remainders, products turned round, of more
+# than 68 bits and of numbers that may be negative, and a shift by a number that
+# is not known, with each of their goals.
 core=$tmp/indexed.core
 "$piac" --verify --no-lint --core-file="$core" "$indexed" >/dev/null ||
   fail "piac, on indexed"
-[ "$(solves "$core")" = 14 ] || fail "--solve proves $(solves "$core") by whole numbers, not 14"
-graphed "$core" 10 "smt.bv.mul 6" "smt.array.select 9"
-for op in "smt.bv.sdiv 12" "smt.bv.mul 6" "smt.array.select 13" "smt.bv.add 10"; do
+[ "$(solves "$core")" = 19 ] || fail "--solve proves $(solves "$core") by whole numbers, not 19"
+graphed "$core" 19 "smt.bv.mul 10" "smt.array.select 18" "smt.bv.add 16" "smt.bv.shl 17"
+for op in "smt.bv.sdiv 17" "smt.bv.mul 9" "smt.array.select 18" "smt.bv.add 15" "smt.bv.shl 17"; do
   LC_ALL=C sed "s/${op% *}/xxx$(echo "${op% *}" | cut -c4-)/g" "$core" >"$tmp/bad.core"
   [ "$(solves "$tmp/bad.core")" = "${op#* }" ] ||
     fail "$(solves "$tmp/bad.core") goals proved without ${op% *}, not ${op#* }"
