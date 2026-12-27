@@ -5,20 +5,20 @@
 module Pia.Check.Both : Both
 
 import Pia.Check.Rounds.Rounds { rule, met }
-import Pia.Check.Kernels.Kernels { filled, news, good, Kernel }
+import Pia.Check.Kernels.Kernels { filled, note, news, good, Kernel }
 
 interface Both = sig
   (** Two kernels, which are one: it meets Kernel where they do. *)
   let both = let (a : type) (b : type) => type { first : a; second : b }
   let spec apt : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (n : usize) -> (m : usize) -> bool
   let spec fair : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (v : [int]) -> (w : [bool]) -> bool
-  let spec says : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (n : usize) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (j : u32) -> bool
+  let spec says : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (n : usize) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j : u32) -> bool
     requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
-  let spec law : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [u32]) -> (needs : [u32]) -> (j : u32) -> (v : [int]) -> (w : [bool]) -> bool
+  let spec law : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (rules : [rule]) -> (goal : [u32]) -> (at : [u32]) -> (via : [note]) -> (needs : [u32]) -> (j : u32) -> (v : [int]) -> (w : [bool]) -> bool
     requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
     requires apt x (len v) (len w) && fair x v w && says x (len v) rules goal at via needs j
     ensures result && good w rules needs j
-  let spec kept : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (n : usize) -> (rules : [rule]) -> (more : [rule]) -> (goal : [u32]) -> (goals : [u32]) -> (at : [u32]) -> (ats : [u32]) -> (via : [u32]) -> (now : [u32]) -> (needs : [u32]) -> (wants : [u32]) -> (j : u32) -> (q : u32) -> bool
+  let spec kept : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (n : usize) -> (rules : [rule]) -> (more : [rule]) -> (goal : [u32]) -> (goals : [u32]) -> (at : [u32]) -> (ats : [u32]) -> (via : [note]) -> (now : [note]) -> (needs : [u32]) -> (wants : [u32]) -> (j : u32) -> (q : u32) -> bool
     requires j < len rules && len goal = len rules && len at = len rules && len via = len needs
     requires len more = len rules && len goals = len rules && len ats = len rules && len now = len via && len wants = len needs
     requires says x n rules goal at via needs j && rules.[j].hi <= q && q <= len needs
@@ -26,7 +26,7 @@ interface Both = sig
     requires forall (i in 0 .. q). now.[i] = via.[i] && wants.[i] = needs.[i]
     ensures result && says x n more goals ats now wants j
   let spec spent : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (s : [bool]) -> bool
-  let ask : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (s : [bool]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [u32]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> filled
+  let ask : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (s : [bool]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (j0 : u32) -> (q0 : u32) -> filled
     requires len by = len pos && len pos = 2 * len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s)
     requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= len rules && q0 <= len via
     ensures len pos = old (len pos) && len by = old (len by) && len notes = old (len notes)
@@ -39,7 +39,7 @@ interface Both = sig
     ensures forall (i in j0 .. result.rules). news s rules needs i result.needs
     ensures result.full = false && result.rules = j0 ==> spent x s
   (* The second kernel's turn, after the first added the rules from j0 to j. *)
-  let ask_second : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (s : [bool]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [u32]) -> (needs : borrowed inout mutable [u32]) -> (spec q0 : u32) -> (j0 : u32) -> (j : u32) -> (q : u32) -> filled
+  let ask_second : (a : type where Kernel a) -> (b : type where Kernel b) -> (x : both a b) -> (s : [bool]) -> (pos : borrowed inout mutable [u32]) -> (by : borrowed inout mutable [u32]) -> (notes : borrowed inout mutable [u32]) -> (rules : borrowed inout mutable [rule]) -> (goal : borrowed inout mutable [u32]) -> (at : borrowed inout mutable [u32]) -> (via : borrowed inout mutable [note]) -> (needs : borrowed inout mutable [u32]) -> (spec q0 : u32) -> (j0 : u32) -> (j : u32) -> (q : u32) -> filled
     requires len by = len pos && len pos = 2 * len notes && len notes < 0x7FFF'FFFF && apt x (len notes) (len s)
     requires len goal = len rules && len at = len rules && len needs = len via && len via < 0xFFFF'FFFF && len rules < 0xFFFF'FFFF && j0 <= j && j <= len rules && q0 <= q && q <= len via
     requires forall (i in j0 .. j). says x.first (len notes) rules goal at via needs i
@@ -60,7 +60,7 @@ interface Both = sig
     requires more.[j].lo = rules.[j].lo && more.[j].hi = rules.[j].hi && more.[j].fact = rules.[j].fact
     requires forall (i in 0 .. q). wants.[i] = needs.[i]
     ensures news s more wants j r && rules.[j].hi <= q
-  let lemma first_kept : (k : type where Kernel k) -> (x : k) -> (n : usize) -> (s : [bool]) -> (rules : [rule]) -> (more : [rule]) -> (goal : [u32]) -> (goals : [u32]) -> (at : [u32]) -> (ats : [u32]) -> (via : [u32]) -> (now : [u32]) -> (needs : [u32]) -> (wants : [u32]) -> (j0 : u32) -> (j : u32) -> (q : u32) -> (r : u32) -> unit
+  let lemma first_kept : (k : type where Kernel k) -> (x : k) -> (n : usize) -> (s : [bool]) -> (rules : [rule]) -> (more : [rule]) -> (goal : [u32]) -> (goals : [u32]) -> (at : [u32]) -> (ats : [u32]) -> (via : [note]) -> (now : [note]) -> (needs : [u32]) -> (wants : [u32]) -> (j0 : u32) -> (j : u32) -> (q : u32) -> (r : u32) -> unit
     requires len goal = len rules && len at = len rules && len via = len needs && q <= r && r <= len needs && j0 <= j && j <= len rules
     requires len more = len rules && len goals = len rules && len ats = len rules && len now = len via && len wants = len needs
     requires forall (i in j0 .. j). says x n rules goal at via needs i
@@ -76,7 +76,7 @@ let lemma news_kept (s : [bool]) (rules : [rule]) (more : [rule]) (needs : [u32]
 = ()
 
 (* The first kernel's rules, when the second has written its own. *)
-let lemma first_kept (k : type where Kernel k) (x : k) (n : usize) (s : [bool]) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [u32]) (now : [u32]) (needs : [u32]) (wants : [u32]) (j0 : u32) (j : u32) (q : u32) (r : u32) : unit
+let lemma first_kept (k : type where Kernel k) (x : k) (n : usize) (s : [bool]) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (j0 : u32) (j : u32) (q : u32) (r : u32) : unit
   decreases j - j0
 = if j = j0 then () else (
     first_kept x n s rules more goal goals at ats via now needs wants j0 (j - 1) q r;
@@ -89,20 +89,20 @@ let spec fair (a : type where Kernel a) (b : type where Kernel b) (x : both a b)
 let spec spent (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (s : [bool]) : bool = spent x.first s && spent x.second s
 
 (* A rule is one of the first kernel's or of the second's. *)
-let spec says (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (n : usize) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j : u32) : bool
+let spec says (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (n : usize) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) : bool
 = says x.first n rules goal at via needs j || says x.second n rules goal at via needs j
 
-let spec law (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [u32]) (needs : [u32]) (j : u32) (v : [int]) (w : [bool]) : bool
+let spec law (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (rules : [rule]) (goal : [u32]) (at : [u32]) (via : [note]) (needs : [u32]) (j : u32) (v : [int]) (w : [bool]) : bool
 = if says x.first (len v) rules goal at via needs j then law x.first rules goal at via needs j v w else law x.second rules goal at via needs j v w
 
-let spec kept (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (n : usize) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [u32]) (now : [u32]) (needs : [u32]) (wants : [u32]) (j : u32) (q : u32) : bool
+let spec kept (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (n : usize) (rules : [rule]) (more : [rule]) (goal : [u32]) (goals : [u32]) (at : [u32]) (ats : [u32]) (via : [note]) (now : [note]) (needs : [u32]) (wants : [u32]) (j : u32) (q : u32) : bool
 = if says x.first n rules goal at via needs j then kept x.first n rules more goal goals at ats via now needs wants j q else kept x.second n rules more goal goals at ats via now needs wants j q
 
-let ask_second (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [u32]) (needs : borrowed inout mutable [u32]) (spec q0 : u32) (j0 : u32) (j : u32) (q : u32) : filled
+let ask_second (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (spec q0 : u32) (j0 : u32) (j : u32) (q : u32) : filled
 = let g = ask x.second s pos by notes rules goal at via needs j q in
   first_kept x.first (len notes) s (old rules) rules (old goal) goal (old at) at (old via) via (old needs) needs j0 j q g.needs;
   g
 
-let ask (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [u32]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
+let ask (a : type where Kernel a) (b : type where Kernel b) (x : both a b) (s : [bool]) (pos : borrowed inout mutable [u32]) (by : borrowed inout mutable [u32]) (notes : borrowed inout mutable [u32]) (rules : borrowed inout mutable [rule]) (goal : borrowed inout mutable [u32]) (at : borrowed inout mutable [u32]) (via : borrowed inout mutable [note]) (needs : borrowed inout mutable [u32]) (j0 : u32) (q0 : u32) : filled
 = let f = ask x.first s pos by notes rules goal at via needs j0 q0 in
   if f.full then f else ask_second x s pos by notes rules goal at via needs q0 j0 f.rules f.needs

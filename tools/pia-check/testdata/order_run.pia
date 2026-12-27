@@ -3,7 +3,7 @@
 module Order.Run
 
 import Pia.Check.Rounds.Rounds { rule, met, traced_none }
-import Pia.Check.Kernels.Kernels { decide }
+import Pia.Check.Kernels.Kernels { note, decide }
 import Pia.Check.Order.Order { claim, order }
 
 (* i <= j and j < n are given, and a rule says that n <= m where i < n. So the
@@ -30,7 +30,7 @@ let main () : u8
   let rules : mutable [rule; 8] = [{ lo = 0; hi = 1; fact = 3 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }] in
   let goal : mutable [u32; 8] = zeros in
   let at : mutable [u32; 8] = zeros in
-  let via : mutable [u32; 16] = zeros in
+  let via : mutable [note; 16] = zeros in
   let needs : mutable [u32; 16] = zeros in
   needs.[0] <- 2;
   let spec v : [int; 5] = [3; 3; 5; 5; 1] in

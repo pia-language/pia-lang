@@ -3,7 +3,7 @@
 module Equality.Run
 
 import Pia.Check.Rounds.Rounds { rule, met, traced_none }
-import Pia.Check.Kernels.Kernels { decide }
+import Pia.Check.Kernels.Kernels { note, decide }
 import Pia.Check.Equality.Equality { link, equality }
 
 (* x = y and y = z are given, and a rule says that f x = f z where x = z. So
@@ -21,7 +21,7 @@ let main () : u8
   let rules : mutable [rule; 8] = [{ lo = 0; hi = 1; fact = 3 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }; { lo = 0; hi = 0; fact = 0 }] in
   let goal : mutable [u32; 8] = zeros in
   let at : mutable [u32; 8] = zeros in
-  let via : mutable [u32; 16] = zeros in
+  let via : mutable [note; 16] = zeros in
   let needs : mutable [u32; 16] = zeros in
   needs.[0] <- 2;
   let spec v : [int; 6] = [7; 7; 7; 8; 8; 9] in
