@@ -288,7 +288,7 @@ mlir::LLVM::LLVMArrayType noBytesType(mlir::MLIRContext *ctx) {
 }
 
 class CoreTypes : public mlir::TypeConverter {
- public:
+public:
   // A recursive value (ADR 0047, step 3) is laid out as its variant is
   // (ADR 0030): a struct of its tag and every constructor's payload
   // fields, in order. A buffer in a payload, such as a box's slot, is its
