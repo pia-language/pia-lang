@@ -1067,7 +1067,8 @@ R Gen::genRecordLit(const Node &n, Type expected) {
     R c = coerce(*v, ft, fv);
     if (!c)
       return c;
-    if (!keepsProgram(fv, rt, name.getValue(), lendersOf(fv)))
+    if (!keepsProgram(fv, rt, name.getValue(), lendersOf(fv)) ||
+        !keepsWritable(fv, c->value, rt, name.getValue()))
       return std::nullopt;
     // An array field is the record's own: one read from a mutable local
     // is copied, so a later write to the local does not reach it. A
@@ -1248,7 +1249,8 @@ R Gen::genElementFieldAssign(const Node &n) {
     c = coerce(*c, ft, *n.kids[1]);
   if (specValue)
     contract_ = false;
-  if (!c || !keepsProgram(*n.kids[1], rt, place.text, lendersOf(*n.kids[1])))
+  if (!c || !keepsProgram(*n.kids[1], rt, place.text, lendersOf(*n.kids[1])) ||
+      !keepsWritable(*n.kids[1], c->value, rt, place.text))
     return std::nullopt;
   // Whether the slot still holds a value is a fact the prover has, so the
   // field's old one cannot be dropped here (#1709).
@@ -1439,7 +1441,8 @@ R Gen::genAssign(const Node &n) {
     if (specValue)
       contract_ = false;
     if (!c ||
-        !keepsProgram(valueNode, rt, place.text, lendersBack(b, valueNode)))
+        !keepsProgram(valueNode, rt, place.text, lendersBack(b, valueNode)) ||
+        !keepsWritable(valueNode, c->value, rt, place.text))
       return std::nullopt;
     if (!specValue && !rt.isLentField(*i) &&
         (!linearOverwritten(b, place, ft) || !dropOverwritten(b, place, ft)))

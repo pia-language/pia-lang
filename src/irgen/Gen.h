@@ -1605,6 +1605,49 @@ private:
 
   bool checkFreshResult(const Node &n, const TV &result);
 
+  // The function whose body is generated, when it returns slices that its
+  // caller may write, how many of its results were checked, and what calls
+  // lent it for writing.
+  const sema::FuncSig *handsOut_ = nullptr;
+  unsigned handoutsChecked_ = 0;
+  llvm::DenseSet<Value> lentToWrite_;
+  // What a call's result, or the new value of its argument, may hold slices of.
+  llvm::DenseMap<Value, std::vector<Value>> borrowedFrom_;
+
+  bool lendsToWrite(Type record, llvm::StringRef field);
+
+  bool lendsToWrite(Type t, llvm::ArrayRef<llvm::StringRef> path);
+
+  void writableLeaves(Location l, Value v, Type t, bool lent,
+                      llvm::SmallVectorImpl<Value> &out,
+                      llvm::SmallVectorImpl<mlir::Operation *> &made,
+                      unsigned depth = 0);
+
+  BindingPtr stateAt(Value b);
+
+  bool mayHandOut(const Node &n, Value v);
+
+  void heldInSlot(Value slot, const std::vector<llvm::StringRef> &path,
+                  mlir::Operation *at, std::vector<StorageKey> &out);
+
+  void noteBorrowed(const sema::FuncSig &sig, llvm::ArrayRef<Value> operands,
+                    Value result, llvm::ArrayRef<Value> threadedTo);
+
+  void placesOf(Value v, const std::vector<llvm::StringRef> &path,
+                std::vector<StorageKey> &out);
+
+  BindingPtr stillHeldBy(const Node &n, const std::vector<StorageKey> &places,
+                         const BindingPtr &but);
+
+  bool checkHandedOut(const Node &n, const TV &result);
+
+  bool checkStatesApart(const Node &n, const sema::FuncSig &sig);
+
+  bool mayKeep(const Node &a, Value v, const sema::Param &p);
+
+  bool keepsWritable(const Node &value, Value v, Type record,
+                     llvm::StringRef field);
+
   bool checkViewsApart(const sema::FuncSig &sig,
                        const std::vector<const Node *> &args,
                        llvm::ArrayRef<Passed> passed);

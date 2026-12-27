@@ -42,6 +42,7 @@ cc_library(
         "Generators.cpp",
         "Generics.cpp",
         "IRGen.cpp",
+        "Handouts.cpp",
         "Interfaces.cpp",
         "Lambdas.cpp",
         "Layout.cpp",

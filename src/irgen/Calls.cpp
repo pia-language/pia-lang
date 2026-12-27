@@ -1969,6 +1969,9 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
                         spellLender(x),
                         ", which may end before the program does",
                         sayProgram(x)));
+    if (llvm::is_contained(param.regions, "program") && !param.spec &&
+        !contract_ && !ghost_ && !mayKeep(*args[i], c->value, param))
+      return std::nullopt;
     bool isOut = sema::hasModifier(param.modifiers, "out");
     bool isInout = !isOut && sema::hasModifier(param.modifiers, "inout");
     if ((isOut || (isInout && !param.keeps)) && !param.spec &&
@@ -2232,6 +2235,8 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
   if (out && freshResult_ && !lendsFresh(sig) &&
       !llvm::is_contained(sig.resultRegions, "program"))
     givenBack_[out->value] = {operands.begin(), operands.end()};
+  if (out && !contract_ && !ghost_)
+    noteBorrowed(sig, operands, out->value, threadedResults_);
   if (out)
     for (size_t k = 0; k < rebind.size(); ++k) {
       BindingPtr b = rebind[k].b;
@@ -2495,8 +2500,10 @@ R Gen::genCallTo(const Node &n, const sema::FuncSig &sig,
   if (out && (!sig.resultLender.empty() || sig.lentFromRegion) &&
       (sema::hasModifier(sig.lentModifiers, "out") ||
        sema::hasModifier(sig.lentModifiers, "inout") ||
-       sema::hasModifier(sig.lentModifiers, "mutable")))
+       sema::hasModifier(sig.lentModifiers, "mutable"))) {
     writable_.insert(&n);
+    lentToWrite_.insert(out->value);
+  }
   return out;
 }
 

@@ -1,0 +1,47 @@
+(* A state gives up the slice it lends for writing: it is moved out and
+   something else is stored in its place, so what two calls return is apart
+   (#2074). A slice to read may be returned while the state holds it, and a
+   record may hold a buffer lent only to be read, to read it (#2077).
+// RUN: piac --verify --no-lint %s | FileCheck %s
+*)
+let hold = let (r : region) => type { m : borrowed(r) mutable [u8]; n : u32 }
+let box = let (t : type) => type { v : t }
+
+let box.held (t : type) : mutable hold program = { m = []; n = 0 }
+let plain : mutable [u8] = []
+
+let take () : borrowed(program) mutable [u8] =
+  let p : mutable = (box.held u8).m in
+  (box.held u8).m <- [];
+  p
+
+let swap (x : borrowed(program) mutable [u8]) : borrowed(program) mutable [u8] =
+  let p : mutable = (box.held u8).m in
+  (box.held u8).m <- x;
+  p
+
+let move () : unit =
+  let p : mutable = (box.held u8).m in
+  (box.held u8).m <- [];
+  (box.held u16).m <- p
+
+let look () : borrowed(program) [u8] = plain
+
+let sum (r : region) (h : hold r) : u8
+  requires len h.m > 0
+= h.m.[0]
+
+let first (x : [u8]) : u8
+  requires len x > 0
+= sum { m = x; n = 0 }
+
+let two () : unit
+= let p : mutable = take () in
+  let q : mutable = take () in
+  if len p > 0 && len q > 0 then
+    (p.[0] <- 1; q.[0] <- 2; assert (p.[0] = 1))
+  else ()
+
+(* CHECK-NOT: failed:
+   CHECK: proved, 0 failed, 0 skipped
+*)
