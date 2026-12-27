@@ -24,6 +24,8 @@ R Gen::genWhile(const Node &n) {
         for (Value a : args)
           a.setLoc(l);
         setValues(vars, args);
+        // The condition starts a round: it sees what the body stores too.
+        enterLoop(l, n);
         R c;
         if (keepSealed(vars) && genLoopAnnots(annots))
           c = genExpr(cond, boolType());
@@ -46,7 +48,6 @@ R Gen::genWhile(const Node &n) {
         pushScope();
         setValues(vars, args);
         countIteration(l);
-        enterLoop(l, body);
         LoopScope inLoop(frames_);
         Deeper deeper(loopDepth_);
         DebugRegion region(debugRegion_, &body);
