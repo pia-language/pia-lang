@@ -1,0 +1,140 @@
+(* Pia.Check.Graph: tries a goal with the graph solver (ADR 0122, amendment
+   2), as Pia.Check.Solver does with its own. It gathers what the goal supposes,
+   has Pia.Check.Laying lay the tables and has Pia.Check.Front look at them and
+   call the kernels. Where these find that no world has it all, the goal is
+   refuted. *)
+module Pia.Check.Graph : Graph
+
+import Pia.Check.CoreFile.Reader { logic }
+import Pia.Check.Terms.Terms { get, row }
+import Pia.Check.World.World as V { holds, world, assumed, granted, granted_at, refuted }
+import Pia.Check.Rounds.Rounds { rule }
+import Pia.Check.Kernels.Kernels { note }
+import Pia.Check.Numbers.Numbers { pair }
+import Pia.Check.Claims.Claims { claim }
+import Pia.Check.Equality.Equality { link }
+import Pia.Check.Order.Order as O
+import Pia.Check.Sums.Sums as S { part }
+import Pia.Check.Operators.Operators { node }
+import Pia.Check.Sayings.Sayings { saying }
+import Pia.Check.Reasons.Reasons { guess, reason, supposed, supposed_none, supposed_more }
+import Pia.Check.Laying.Laying { made, cut, roof, choice, laying, lay }
+import Pia.Check.Front.Front as F
+
+interface Graph = sig
+  (** The room that a goal needs beside what is laid: `given` is what the goal
+      supposes, and the rest is for the kernels. *)
+  let room (r : region) = type {
+    given : borrowed(r) mutable [guess]; goal : borrowed(r) mutable [u32]; at : borrowed(r) mutable [u32]; via : borrowed(r) mutable [note]; s : borrowed(r) mutable [bool]; place : borrowed(r) mutable [u32]; log : borrowed(r) mutable [u32]; pos : borrowed(r) mutable [u32]; by : borrowed(r) mutable [u32]; notes : borrowed(r) mutable [u32]; acc : borrowed(r) mutable [i64]
+  }
+  (** How many bytes what is laid takes, where a goal has up to q terms, and
+      how many the rest does, and each in a b of that size. *)
+  let laid_bytes : (q : usize) -> usize
+    requires q <= 0x1_0000_0000
+    ensures result = 21972992 + 16 * q
+  let room_bytes : () -> usize
+    ensures result = 12623872
+  let laying_in : (r : region) -> (b : borrowed inout mutable [u8]) -> (q : usize) -> borrowed(b) laying r
+    requires q <= 0x1_0000_0000 && len b >= 21972992 + 16 * q
+  let room_in : (r : region) -> (b : borrowed inout mutable [u8]) -> borrowed(b) room r
+    requires len b >= 12623872
+  (** Whether the kernels find that no world has the facts up to x, the rows
+      that `via` grants and the term `ask`, or with `no`, that being false. *)
+  let refute : (r : region) -> (q : region) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (xb : u32) -> (nt : usize) -> (x : u32) -> (ask : u32) -> (no : bool) -> (via : [u32]) -> (w : inout mutable laying q) -> (g : inout mutable room r) -> bool
+    ensures result ==> refuted class l tb xb nt x ask no via
+end
+
+let laid_bytes (q : usize) : usize = 21972992 + 16 * q
+let room_bytes () : usize = 12623872
+
+let laying_in (r : region) (b : borrowed inout mutable [u8]) (q : usize) : borrowed(b) laying r
+= { who = cast b.[0 .. 131072]; nodes = cast b.[131072 .. 425984]; set = cast b.[425984 .. 491520]; say = cast b.[491520 .. 2719744]; links = cast b.[2719744 .. 3506176]; orders = cast b.[3506176 .. 4358144]; claims = cast b.[4358144 .. 5210112]; rows = cast b.[5210112 .. 7045120]; parts = cast b.[7045120 .. 9142272]; rules = cast b.[9142272 .. 12288000]; needs = cast b.[12288000 .. 16482304]; reasons = cast b.[16482304 .. 19890176]; known = cast b.[19890176 .. 19922944]; num = cast b.[19922944 .. 20447232]; defs = cast b.[20447232 .. 21004288]; apps = cast b.[21004288 .. 21020672]; chead = cast b.[21020672 .. 21086208]; cnext = cast b.[21086208 .. 21348352]; rhead = cast b.[21348352 .. 21413888]; rnext = cast b.[21413888 .. 21676032]; cuts = cast b.[21676032 .. 21774336]; roofs = cast b.[21774336 .. 21872640]; choices = cast b.[21872640 .. 21970944]; tk = cast b.[21970944 .. 21971968]; tc = cast b.[21971968 .. 21972992];
+    loc = cast b.[21972992 .. 21972992 + 4 * q]; lit = cast b.[21972992 + 4 * q .. 21972992 + 8 * q]; queue = cast b.[21972992 + 8 * q .. 21972992 + 12 * q]; after = cast b.[21972992 + 12 * q .. 21972992 + 16 * q];
+    n = 0; ns = 0; nf = 0; nl = 0; no = 0; nc = 0; nr = 0; np = 0; nj = 0; nq = 0; nd = 0; nk = 0; nu = 0; ng = 0; nh = 0; nt = 0; open = 0; skip = false; full = false; most = { h = 0; l = 0 } }
+
+let room_in (r : region) (b : borrowed inout mutable [u8]) : borrowed(b) room r
+= { given = cast b.[0 .. 40960]; goal = cast b.[40960 .. 1089536]; at = cast b.[1089536 .. 2138112]; via = cast b.[2138112 .. 10526720]; s = cast b.[10526720 .. 10657792]; place = cast b.[10657792 .. 11182080]; log = cast b.[11182080 .. 11706368]; pos = cast b.[11706368 .. 11968512]; by = cast b.[11968512 .. 12230656]; notes = cast b.[12230656 .. 12361728]; acc = cast b.[12361728 .. 12623872] }
+
+let lemma said (h : bool) (l : logic) (xb : u32) (x : u32) : unit
+  requires (h ==> assumed l xb x) && x > 0
+  ensures h ==> holds (get l.term (xb + x - 1))
+  ensures h && get l.before (xb + x - 1) < x ==> assumed l xb (get l.before (xb + x - 1))
+with assumed
+= ()
+
+let lemma nothing (l : logic) (xb : u32) : unit
+  ensures assumed l xb 0
+with assumed
+= ()
+
+let told (spec h : bool) (given : borrowed inout mutable [guess]) (n : u32) (t : u32) (yes : bool) : u32
+  requires (h ==> supposed given.[0 .. n] && holds t = yes) && n <= len given
+  ensures len given = old (len given) && result <= len given && (h ==> supposed given.[0 .. result])
+  with supposed
+= let i : usize = n in
+  if i >= len given || n >= 0xFFFF_FFFF then n
+  else (
+    given.[i] <- { t = t; yes = yes };
+    supposed_more h given n (n + 1);
+    n + 1)
+
+let recall (spec h : bool) (l : logic) (xb : u32) (x : u32) (given : borrowed inout mutable [guess]) (n0 : u32) : u32
+  requires (h ==> supposed given.[0 .. n0] && assumed l xb x) && n0 <= len given
+  ensures len given = old (len given) && result <= len given && (h ==> supposed given.[0 .. result])
+= let n : mutable u32 = n0 in
+  let y : mutable u32 = x in
+  while y > 0
+    invariant len given = old (len given) && n <= len given && (h ==> supposed given.[0 .. n] && assumed l xb y)
+    decreases y
+  do
+    said h l xb y;
+    let base : usize = xb in
+    let r = base + y - 1 in
+    n <- told h given n (row l.term r) true;
+    let b = row l.before r in
+    if b < y then y <- b else (nothing l xb; y <- 0)
+  done;
+  n
+
+let grant (spec h : bool) (via : [u32]) (given : borrowed inout mutable [guess]) (n0 : u32) : u32
+  requires (h ==> supposed given.[0 .. n0] && granted via) && n0 <= len given
+  ensures len given = old (len given) && result <= len given && (h ==> supposed given.[0 .. result])
+= let n : mutable u32 = n0 in
+  for t in 0 .. (if len via < 0xFFFF_FFFF then len via else 0)
+    invariant len given = old (len given) && n <= len given && (h ==> supposed given.[0 .. n])
+  do
+    if via.[t] = 0xFFFF_FFFF then (
+      granted_at h via t;
+      n <- told h given n t true) else ()
+  done;
+  n
+
+(* Has the kernels look at what is laid, for a world h that has the n guesses. *)
+let look (r : region) (q : region) (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (n : u32) (w : inout mutable laying q) (g : inout mutable room r) : bool
+  requires (h ==> world class l tb nt && supposed g.given.[0 .. n]) && n <= len g.given
+  ensures result ==> h = false
+= let k = w.n in let f = w.nf in let j = w.nj in let q = w.nq in
+  let zero = { rules = j; needs = q; zero = 0; one = 1 } in
+  if w.full || k > len w.who || k > len w.nodes || w.ns > len w.set || f > len w.say || w.nl > len w.links || w.no > len w.orders || w.nc > len w.claims
+     || w.nr > len w.rows || w.np > len w.parts || j > len w.rules || j > len w.reasons || q > len w.needs then false
+  else if len g.goal <> len w.rules || len g.at <> len w.rules || len g.via <> len w.needs || len g.via >= 0xFFFF_FFFF || len w.rules >= 0xFFFF_FFFF then false
+  else if k > len w.known || k > len w.num || k > len g.notes || k > len g.acc || k > len g.pos / 2 || k > len g.by / 2 || f > len g.s || f > len g.place || f > len g.log then false
+  else
+    F.refute h class l tb nt g.given.[0 .. n] w.who.[0 .. k] w.nodes.[0 .. k] w.set.[0 .. w.ns] w.say.[0 .. f] w.links.[0 .. w.nl] w.orders.[0 .. w.no] w.claims.[0 .. w.nc]
+      w.rows.[0 .. w.nr] w.parts.[0 .. w.np] w.reasons.[0 .. j] zero
+      w.rules w.needs g.goal g.at g.via w.known.[0 .. k] w.num.[0 .. k] g.s.[0 .. f] g.place.[0 .. f] g.log.[0 .. f]
+      g.pos.[0 .. 2 * k] g.by.[0 .. 2 * k] g.notes.[0 .. k] g.acc.[0 .. k]
+
+let work (r : region) (q : region) (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (xb : u32) (nt : u32) (x : u32) (ask : u32) (no : bool) (via : [u32]) (w : inout mutable laying q) (g : inout mutable room r) : bool
+  requires h ==> world class l tb nt && assumed l xb x && granted via && holds ask <> no
+  ensures result ==> h = false
+= supposed_none g.given.[0 .. 0];
+  let n = told h g.given 0 ask (no = false) in
+  let m = recall h l xb x g.given n in
+  let e = grant h via g.given m in
+  lay class l tb nt g.given.[0 .. e] via w;
+  look h class l tb nt e w g
+
+let refute (r : region) (q : region) (class : [u8]) (l : logic) (tb : u32) (xb : u32) (nt : usize) (x : u32) (ask : u32) (no : bool) (via : [u32]) (w : inout mutable laying q) (g : inout mutable room r) : bool
+= if nt > 0xFFFF_FFFF then false
+  else work (world class l tb nt && assumed l xb x && granted via && holds ask <> no) class l tb xb nt x ask no via w g

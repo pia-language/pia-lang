@@ -1,0 +1,107 @@
+(* Pia.Check.Worth: numbers of the graph solver's kernels that stand for no term
+   (ADR 0122, amendment 2). An operator of a core file makes a number that wraps
+   where it has no room, and the kernels say what it makes with room for all.
+   So what the kernels count with is a number that is that by its definition,
+   whatever the terms are, and a rule says that the term is that number where
+   there is room. What is left of a division is told of the quotient in the
+   same way. *)
+module Pia.Check.Worth : Worth
+
+import Pia.Check.World.World { product, power, roofed, power_order, steps, quot }
+import Pia.Check.Operators.Operators { op, tells }
+
+interface Worth = sig
+  (** What `quot` is, and that no other number is that. *)
+  let lemma quot_is : (a : int) -> (b : int) -> unit
+    requires b > 0
+    ensures product b (quot a b) <= a && a < product b (quot a b) + b
+  let lemma quot_only : (a : int) -> (b : int) -> (t : int) -> unit
+    requires b > 0 && product b t <= a && a < product b t + b
+    ensures t = quot a b
+  (** What the operator makes of a and b: s, that of a term, where it is one
+      that Operators allows, and else one that is. Plain is the quotient. *)
+  let spec some_worth : (o : op) -> (a : int) -> (b : int) -> int
+  let spec worth : (o : op) -> (a : int) -> (b : int) -> (s : int) -> int
+  let lemma worth_tells : (o : op) -> (a : int) -> (b : int) -> (s : int) -> unit
+    ensures tells o a b (worth o a b s)
+  let lemma worth_is : (o : op) -> (a : int) -> (b : int) -> (s : int) -> unit
+    ensures (match o with | Plain -> worth o a b s = quot a b | Times -> worth o a b s = product a b | Shl -> worth o a b s = product a (power b) | _ -> tells o a b s ==> worth o a b s = s)
+end
+
+let lemma times_step (b : int) (q : int) (r : int) : unit
+  requires r = q + 1
+  ensures product b r = product b q + b
+  with product
+= ()
+
+let lemma times_none (b : int) : unit
+  ensures product b 0 = 0
+  with product
+= ()
+
+let lemma times_over (b : int) (q : int) (t : int) : unit
+  requires b > 0 && t > q
+  ensures product b t >= product b q + b
+  with product
+= ()
+
+let rec lemma quot_is (a : int) (b : int) : unit
+  decreases steps a b
+  with quot
+= if a < 0 then (quot_is (a + b) b; times_step b (quot (a + b) b - 1) (quot (a + b) b))
+  else if a < b then times_none b
+  else (quot_is (a - b) b; times_step b (quot (a - b) b) (quot (a - b) b + 1))
+
+let lemma quot_only (a : int) (b : int) (t : int) : unit
+= quot_is a b;
+  if t > quot a b then times_over b (quot a b) t
+  else if t < quot a b then times_over b t (quot a b)
+  else ()
+
+let rec lemma power_up (b : int) : unit
+  ensures power b > 0
+  decreases (if b > 0 then b else 0)
+  with power
+= if b <= 0 then () else power_up (b - 1)
+
+let lemma quot_up (a : int) (b : int) : unit
+  requires a >= 0 && b > 0
+  ensures product b (quot a b) >= 0
+  with product
+= quot_is a b
+
+(* What an operator that has not told more may make. *)
+let spec some_worth (o : op) (a : int) (b : int) : int
+= match o with
+  | Or -> if a < b then b else a
+  | Shr -> quot a (power b)
+  | Div -> quot a b
+  | Rem -> a - product b (quot a b)
+  | _ -> 0
+
+let spec worth (o : op) (a : int) (b : int) (s : int) : int @opaque
+= match o with
+  | Plain -> quot a b
+  | Times -> product a b
+  | Shl -> product a (power b)
+  | _ -> if tells o a b s then s else some_worth o a b
+
+let lemma roofed_most (a : int) (b : int) (t : int) : unit
+  requires a >= 0 && b >= 0 && (t = a || t = b || t = 0)
+  ensures roofed a b t
+  with roofed
+= ()
+
+let lemma worth_tells (o : op) (a : int) (b : int) (s : int) : unit
+  with worth, tells
+= match o with
+  | Or -> if a >= 0 && b >= 0 then roofed_most a b (if a < b then b else a) else ()
+  | Xor -> if a >= 0 && b >= 0 then roofed_most a b 0 else ()
+  | Shr -> power_up b; quot_is a (power b)
+  | Div -> if b > 0 then quot_is a b else ()
+  | Rem -> if a >= 0 && b > 0 then (quot_is a b; quot_up a b) else ()
+  | _ -> ()
+
+let lemma worth_is (o : op) (a : int) (b : int) (s : int) : unit
+  with worth
+= ()

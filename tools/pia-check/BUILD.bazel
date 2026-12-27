@@ -410,29 +410,40 @@ pia_binary(
         ":calls",
         ":carried",
         ":cells",
+        ":claims",
         ":core_file",
         ":coverage",
         ":elements",
-        ":entry",
         ":ends",
+        ":entry",
+        ":equality",
         ":exits",
         ":facts",
+        ":graph",
         ":grown",
         ":instances",
+        ":kernels",
         ":laws",
+        ":laying",
         ":literals",
         ":loops",
         ":meaning",
         ":nested",
         ":numbers",
+        ":operators",
+        ":order",
         ":raised",
         ":ranges",
+        ":reasons",
+        ":rounds",
+        ":sayings",
         ":sizes",
         ":solver",
         ":steps",
+        ":sums",
         ":terms",
-        ":views",
         ":values",
+        ":views",
         "//lib/Pia/Mem:alloc",
         "//lib/Pia/Sys:fs",
         "//lib/Pia/Sys:pages",
@@ -642,6 +653,7 @@ pia_library(
         ":claims",
         ":kernels",
         ":rounds",
+        ":world",
     ],
 )
 
@@ -650,11 +662,11 @@ pia_binary(
     src = "testdata/operators_run.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
-        ":asking",
         ":claims",
         ":kernels",
         ":operators",
         ":rounds",
+        ":world",
     ],
 )
 
@@ -782,4 +794,248 @@ sh_test(
         "testdata/kept.pia",
     ],
     target_compatible_with = PIA_TARGETS,
+)
+
+# What stands between a core file's goal and the kernels: tables laid by a
+# search that is not trusted, and here the checks that look at each entry. First
+# what a fact says, of the values of numbers.
+pia_library(
+    name = "sayings",
+    src = "Sayings.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":claims",
+        ":core_file",
+        ":rounds",
+        ":sums",
+        ":terms",
+        ":world",
+    ],
+)
+
+# Rows of counts and numbers, and what they add up to.
+pia_library(
+    name = "lines",
+    src = "Lines.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":numbers",
+        ":sums",
+    ],
+)
+
+# A term that is a sum, a difference or a multiple, as rows.
+pia_library(
+    name = "defined",
+    src = "Defined.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":claims",
+        ":core_file",
+        ":lines",
+        ":numbers",
+        ":rounds",
+        ":sayings",
+        ":sums",
+        ":terms",
+        ":world",
+    ],
+)
+
+# The numbers whose value is known, from literals and ranges.
+pia_library(
+    name = "known",
+    src = "Known.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":bounds",
+        ":core_file",
+        ":lines",
+        ":numbers",
+        ":operators",
+        ":sayings",
+        ":terms",
+        ":world",
+    ],
+)
+
+# Terms with the same operator and equal arguments.
+pia_library(
+    name = "twins",
+    src = "Twins.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":claims",
+        ":core_file",
+        ":rounds",
+        ":sayings",
+        ":sums",
+        ":terms",
+        ":world",
+    ],
+)
+
+# What an operator's node is worth.
+pia_library(
+    name = "worth",
+    src = "Worth.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":operators",
+        ":world",
+    ],
+)
+
+# A term and the operator's node that it stands for, tied by a rule.
+pia_library(
+    name = "ties",
+    src = "Ties.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":claims",
+        ":core_file",
+        ":defined",
+        ":lines",
+        ":numbers",
+        ":operators",
+        ":rounds",
+        ":sayings",
+        ":sums",
+        ":terms",
+        ":world",
+        ":worth",
+    ],
+)
+
+# The value that a world gives to every number.
+pia_library(
+    name = "valuing",
+    src = "Valuing.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":known",
+        ":numbers",
+        ":operators",
+        ":sayings",
+        ":terms",
+        ":ties",
+        ":world",
+        ":worth",
+    ],
+)
+
+# The kernels' tables say what the facts say.
+pia_library(
+    name = "told",
+    src = "Told.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":claims",
+        ":equality",
+        ":numbers",
+        ":operators",
+        ":order",
+        ":sayings",
+        ":sums",
+        ":ties",
+        ":valuing",
+        ":world",
+        ":worth",
+    ],
+)
+
+# Each first rule has a reason that holds up.
+pia_library(
+    name = "reasons",
+    src = "Reasons.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":claims",
+        ":core_file",
+        ":defined",
+        ":lines",
+        ":numbers",
+        ":operators",
+        ":rounds",
+        ":sayings",
+        ":sums",
+        ":ties",
+        ":told",
+        ":twins",
+        ":world",
+    ],
+)
+
+# All of that looked at, and then the kernels.
+pia_library(
+    name = "front",
+    src = "Front.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":both",
+        ":claims",
+        ":core_file",
+        ":equality",
+        ":kernels",
+        ":known",
+        ":lines",
+        ":numbers",
+        ":operators",
+        ":order",
+        ":reasons",
+        ":rounds",
+        ":sayings",
+        ":sums",
+        ":ties",
+        ":told",
+        ":valuing",
+        ":world",
+    ],
+)
+
+# The search that lays the tables.
+pia_library(
+    name = "laying",
+    src = "Laying.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":bounds",
+        ":claims",
+        ":core_file",
+        ":equality",
+        ":numbers",
+        ":operators",
+        ":order",
+        ":reasons",
+        ":rounds",
+        ":sayings",
+        ":sums",
+        ":terms",
+        ":world",
+    ],
+)
+
+# A goal of a core file, laid, looked at and tried.
+pia_library(
+    name = "graph",
+    src = "Graph.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":claims",
+        ":core_file",
+        ":equality",
+        ":front",
+        ":kernels",
+        ":laying",
+        ":numbers",
+        ":operators",
+        ":order",
+        ":reasons",
+        ":rounds",
+        ":sayings",
+        ":sums",
+        ":terms",
+        ":world",
+    ],
 )

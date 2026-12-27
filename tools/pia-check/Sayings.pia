@@ -1,0 +1,348 @@
+(* Pia.Check.Sayings: what the facts of the graph solver's tables say of a core
+   file's goal (ADR 0122, amendment 2), and the check of the first rules.
+   A table is laid by a search that is not trusted. Each of its facts has a
+   saying: a term is true, or false, or a claim or a row of the kernels holds.
+   In a world of the goal's terms every fact is so or not by what it says, and
+   a rule is good when `allowed` finds that it can break in none.
+   It finds that for a few points at a time: the truth of a gate's arguments, or
+   which of two numbers is less. Then a fact is a mask of the points where it
+   holds, and a rule cannot break when no point has all that it needs and not
+   its fact. *)
+module Pia.Check.Sayings : Sayings
+
+import Pia.Check.CoreFile.Reader { logic }
+import Pia.Check.Terms.Terms { get, wide, is_wide, means, takes, arg_of, meaning, is_takes, nth_arg }
+import Pia.Check.World.World { holds, is, size, fair, steady, world, fair_at, steady_at }
+import Pia.Check.Rounds.Rounds { rule }
+import Pia.Check.Claims.Claims { how, claim }
+import Pia.Check.Sums.Sums { row, part, keeps }
+
+interface Sayings = sig
+  (** What a fact says: what no world has, that a term is true, that it is
+      false, that a claim holds, or that a row does. *)
+  let saying = type | Never | Yes of u32 | No of u32 | Claimed of u32 | Rowed of u32
+  (** What to look at to see that a rule cannot break: the arguments of the term
+      at `a`, or the order of the numbers a and b of the kernels. *)
+  let hint = type | Gate | Pair
+  let why = type { hint : hint; a : u32; b : u32 }
+  (** Number k of the kernels stands for the term who.[k], where there is one,
+      and for none, as Pia.Check.Ties says, where who.[k] is nt or more: it is what that is,
+      where that is a number, and two of one sort are one just where their
+      terms are the same, as `matched` says. *)
+  (** What who.[k] is for a number that is given as it is: `set.[a]`, for the a
+      of its node, as Pia.Check.Known says. *)
+  let spec bare : u32
+  let spec one_sort : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (u : u32) -> bool
+  let is_one_sort : (class : [u8]) -> (l : logic) -> (tb : u32) -> (t : u32) -> (u : u32) -> bool
+    ensures result = one_sort class l tb t u
+  let spec one_row : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (v : [int]) -> (j : usize) -> (n : usize) -> bool
+  let spec matched : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (v : [int]) -> bool
+  let spec valued : (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (v : [int]) -> bool
+  (** What a fact says is so. *)
+  let spec meant : (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (x : saying) -> (v : [int]) -> bool
+  (** What rule j needs, from lo to hi, is so. *)
+  let spec all_meant : (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (v : [int]) -> bool
+  let lemma meant_at : (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (needs : [u32]) -> (lo : u32) -> (hi : u32) -> (i : u32) -> (v : [int]) -> unit
+    requires lo <= i && i < hi && hi <= len needs && all_meant say claims rows parts needs lo hi v
+    ensures needs.[i] < len say && meant claims rows parts say.[needs.[i]] v
+  let lemma value_at : (h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (v : [int]) -> (k : u32) -> unit
+    requires (h ==> valued class l tb nt who v) && k < len who && len v = len who
+    ensures h && who.[k] < nt && wide (means class l.sort (tb + who.[k])) ==> v.[k] = size who.[k]
+  let lemma same_at : (h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (v : [int]) -> (j : u32) -> (k : u32) -> unit
+    requires (h ==> valued class l tb nt who v) && j < len who && k < len who && len v = len who
+    ensures h && who.[j] < nt && who.[k] < nt && one_sort class l tb who.[j] who.[k] ==> (v.[j] = v.[k]) = is who.[j] who.[k]
+  (** Rule j breaks in no world. *)
+  let allowed : (spec h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) ->
+      (rules : [rule]) -> (needs : [u32]) -> (j : u32) -> (y : why) -> (spec v : [int]) -> bool
+    requires len v = len who && j < len rules && (h ==> world class l tb nt && valued class l tb nt who v)
+    ensures result ==> rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && rules.[j].fact < len say
+    ensures result && h && all_meant say claims rows parts needs rules.[j].lo rules.[j].hi v ==> meant claims rows parts say.[rules.[j].fact] v
+end
+
+let spec bare : u32 = 0xFFFF_FFFF
+
+(* Two rows are of one sort, and it is what it means for both. *)
+let spec one_sort (class : [u8]) (l : logic) (tb : u32) (t : u32) (u : u32) : bool
+= get l.sort (tb + t) = get l.sort (tb + u) && means class l.sort (tb + t) = means class l.sort (tb + u)
+
+let is_one_sort (class : [u8]) (l : logic) (tb : u32) (t : u32) (u : u32) : bool
+= Pia.Check.Terms.row l.sort (tb + t) = Pia.Check.Terms.row l.sort (tb + u) && meaning class l.sort (tb + t) = meaning class l.sort (tb + u)
+
+(* Number j beside the first n. *)
+let spec one_row (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (v : [int]) (j : usize) (n : usize) : bool @opaque
+= len v = len who && j < len who && n <= len who && forall (k in 0 .. n). who.[j] < nt && who.[k] < nt && one_sort class l tb who.[j] who.[k] ==> (v.[j] = v.[k]) = is who.[j] who.[k]
+
+let spec matched (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (v : [int]) : bool @opaque
+= len v = len who && forall (j in 0 .. len who). one_row class l tb nt who v j (len who)
+
+let spec valued (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (v : [int]) : bool @opaque
+= len v = len who && (forall (k in 0 .. len who). who.[k] < nt && wide (means class l.sort (tb + who.[k])) ==> v.[k] = size who.[k]) && matched class l tb nt who v
+
+let spec meant (claims : [claim]) (rows : [row]) (parts : [part]) (x : saying) (v : [int]) : bool @opaque
+= match x with
+  | Never -> false
+  | Yes t -> holds t
+  | No t -> holds t = false
+  | Claimed c -> c < len claims && claims.[c].a < len v && claims.[c].b < len v && Pia.Check.Claims.holds claims.[c].how v.[claims.[c].a] v.[claims.[c].b]
+  | Rowed g -> g < len rows && rows.[g].hi <= len parts && (forall (i in 0 .. len parts). parts.[i].term < len v) && keeps rows parts g v
+
+let rec spec all_meant (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (v : [int]) : bool @opaque
+  decreases hi
+= hi <= lo || (hi <= len needs && needs.[hi - 1] < len say && meant claims rows parts say.[needs.[hi - 1]] v && all_meant say claims rows parts needs lo (hi - 1) v)
+
+(* A mask m has the point p. *)
+let spec on (m : u8) (p : int{0..7}) : bool @opaque
+= (m >> p) & 1 = 1
+
+let lemma on_and (a : u8) (b : u8) (p : int{0..7}) : unit
+  ensures on (a & b) p = (on a p && on b p)
+with on
+= ()
+
+let lemma on_none (p : int{0..7}) : unit
+  ensures on 0 p = false && on 0xFF p
+with on
+= ()
+
+let lemma on_not (a : u8) (p : int{0..7}) : unit
+  ensures on (a ^ 0xFF) p = (on a p = false)
+with on
+= ()
+
+(* The point of three truths, and that of two numbers. *)
+let spec truths (a : bool) (b : bool) (c : bool) : int{0..7}
+= if a then (if b then (if c then 7 else 3) else (if c then 5 else 1)) else (if b then (if c then 6 else 2) else (if c then 4 else 0))
+
+let spec order (x : int) (y : int) : int{0..2} = if x < y then 0 else if x = y then 1 else 2
+
+(* The masks of the arguments, and of what an operator of class k makes. *)
+let spec gate (k : u8) (a : bool) (b : bool) (c : bool) : bool
+= if k = 21 then true else if k = 56 then false
+  else if k = 18 then a && b else if k = 55 then a || b
+  else if k = 20 then a = false || b else if k = 19 then a = false
+  else if k = 27 then a = b else if a then b else c
+
+let made (k : u8) : u8
+  requires k = 21 || k = 56 || k = 18 || k = 55 || k = 20 || k = 19 || k = 27 || k = 36
+  ensures forall (a : bool) (b : bool) (c : bool). on result (truths a b c) = gate k a b c
+with on
+= if k = 21 then 0xFF else if k = 56 then 0
+  else if k = 18 then 0x88 else if k = 55 then 0xEE
+  else if k = 20 then 0xDD else if k = 19 then 0x55
+  else if k = 27 then 0x99 else 0xD8
+
+(* The point of a rule in a world. *)
+let spec point (l : logic) (tb : u32) (y : why) (v : [int]) : int{0..7}
+= match y.hint with
+  | Gate -> truths (holds (arg_of l (tb + y.a) 0)) (holds (arg_of l (tb + y.a) 1)) (holds (arg_of l (tb + y.a) 2))
+  | Pair -> if y.a < len v && y.b < len v then order v.[y.a] v.[y.b] else 0
+
+(* The class of row t, a gate whose arguments say what it is, or 0. *)
+let gate_of (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (t : u32) : u8
+  requires h ==> world class l tb nt
+  ensures result = 0 || result = 21 || result = 56 || result = 18 || result = 55 || result = 20 || result = 19 || result = 27 || result = 36
+  ensures result <> 0 && h ==> holds t = gate result (holds (arg_of l (tb + t) 0)) (holds (arg_of l (tb + t) 1)) (holds (arg_of l (tb + t) 2))
+  with fair, steady
+= if t >= nt then 0 else (
+    let r : usize = tb + t in
+    let k = meaning class l.top r in
+    fair_at h class l tb nt t;
+    if k = 21 || k = 56 then k
+    else if k = 19 then (if is_takes l r 1 then k else 0)
+    else if k = 18 || k = 55 || k = 20 then (if is_takes l r 2 then k else 0)
+    else if k = 36 then (if is_takes l r 3 then k else 0)
+    else if k = 27 && is_takes l r 2 then (
+      let a = nth_arg l r 0 in
+      let b = nth_arg l r 1 in
+      if a < nt && b < nt && meaning class l.sort (tb + a) = 57 && meaning class l.sort (tb + b) = 57 then (
+        steady_at h class l tb nt a b;
+        k
+      ) else 0
+    ) else 0
+  )
+
+(* Where term u holds, of the points of the gate t of class k. *)
+let gate_mask (spec h : bool) (l : logic) (tb : u32) (t : u32) (k : u8) (u : u32) (spec p : int{0..7}) : (ok : bool, m : u8)
+  requires k = 0 || k = 21 || k = 56 || k = 18 || k = 55 || k = 20 || k = 19 || k = 27 || k = 36
+  requires p = truths (holds (arg_of l (tb + t) 0)) (holds (arg_of l (tb + t) 1)) (holds (arg_of l (tb + t) 2))
+  requires k <> 0 && h ==> holds t = gate k (holds (arg_of l (tb + t) 0)) (holds (arg_of l (tb + t) 1)) (holds (arg_of l (tb + t) 2))
+  ensures ok && h ==> holds u = on m p
+  with on
+= let r : usize = tb + t in
+  if k <> 0 && u = t then (true, made k)
+  else if u = nth_arg l r 0 then (true, 0xAA)
+  else if u = nth_arg l r 1 then (true, 0xCC)
+  else if u = nth_arg l r 2 then (true, 0xF0)
+  else (false, 0)
+
+(* The points of x and y where a comparison of class k holds, and those where
+   it holds of y and x. *)
+let compared (k : u8) (turned : bool) : u8
+= if k = 27 then 2
+  else if k = 30 then (if turned then 6 else 3)
+  else if k = 33 then (if turned then 4 else 1)
+  else if k = 34 then (if turned then 1 else 4)
+  else (if turned then 3 else 6)
+
+let claimed (w : how) (turned : bool) : u8
+= match w with
+  | Same -> 2
+  | Apart -> 5
+  | Less -> if turned then 4 else 1
+  | Most -> if turned then 6 else 3
+
+let spec relates (k : u8) (x : int) (y : int) : bool
+= if k = 27 then x = y else if k = 30 then x <= y else if k = 33 then x < y else if k = 34 then x > y else x >= y
+
+let lemma compared_is (k : u8) (x : int) (y : int) : unit
+  requires k = 27 || k = 30 || k = 33 || k = 34 || k = 35
+  ensures relates k x y = on (compared k false) (order x y) && relates k y x = on (compared k true) (order x y)
+  with on
+= ()
+
+let lemma claimed_is (w : how) (x : int) (y : int) : unit
+  ensures Pia.Check.Claims.holds w x y = on (claimed w false) (order x y) && Pia.Check.Claims.holds w y x = on (claimed w true) (order x y)
+  with on
+= ()
+
+let lemma value_at (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (v : [int]) (k : u32) : unit
+  with valued
+= ()
+
+let lemma same_at (h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (v : [int]) (j : u32) (k : u32) : unit
+  with valued, matched, one_row
+= ()
+
+(* The comparison that row u is of the numbers x and y, or 0. *)
+let compares (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (u : u32) (x : u32) (y : u32) (spec v : [int]) : u8
+  requires (h ==> world class l tb nt && valued class l tb nt who v) && len v = len who && x < len who && y < len who
+  ensures result = 0 || result = 27 || result = 30 || result = 33 || result = 34 || result = 35
+  ensures result <> 0 && h ==> holds u = relates result v.[x] v.[y]
+  with fair
+= let a = who.[x] in
+  let b = who.[y] in
+  if u >= nt || a >= nt || b >= nt then 0 else (
+    let r : usize = tb + u in
+    let k = meaning class l.top r in
+    fair_at h class l tb nt u;
+    value_at h class l tb nt who v x;
+    value_at h class l tb nt who v y;
+    same_at h class l tb nt who v x y;
+    if is_takes l r 2 = false || nth_arg l r 0 <> a || nth_arg l r 1 <> b then 0
+    else if k = 27 then (if is_one_sort class l tb a b then k else 0)
+    else if (k = 30 || k = 33 || k = 34 || k = 35) && is_wide (meaning class l.sort (tb + a)) && is_wide (meaning class l.sort (tb + b)) then k
+    else 0
+  )
+
+let term_mask (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (x : u32) (y : u32) (u : u32) (spec v : [int]) : (ok : bool, m : u8)
+  requires h ==> world class l tb nt && valued class l tb nt who v
+  requires len v = len who && len who < 0xFFFF'FFFF && x < len who && y < len who
+  ensures ok && h ==> x < len v && y < len v && holds u = on m (order v.[x] v.[y])
+= let k = compares h class l tb nt who u x y v in
+  if k <> 0 then (
+    compared_is k v.[x] v.[y];
+    (true, compared k false)
+  ) else (
+    let k' = compares h class l tb nt who u y x v in
+    if k' <> 0 then (
+      compared_is k' v.[x] v.[y];
+      (true, compared k' true)
+    ) else (false, 0)
+  )
+
+(* Where a fact holds, of the points of rule y, if that is known. *)
+let mask_of (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (claims : [claim]) (rows : [row]) (parts : [part]) (y : why) (k : u8) (f : saying) (spec v : [int]) : (ok : bool, m : u8)
+  requires h ==> world class l tb nt && valued class l tb nt who v
+  requires len v = len who && len who < 0xFFFF'FFFF && (match y.hint with | Gate -> true | Pair -> y.a < len who && y.b < len who)
+  requires k = 0 || k = 21 || k = 56 || k = 18 || k = 55 || k = 20 || k = 19 || k = 27 || k = 36
+  requires k <> 0 && h ==> holds y.a = gate k (holds (arg_of l (tb + y.a) 0)) (holds (arg_of l (tb + y.a) 1)) (holds (arg_of l (tb + y.a) 2))
+  ensures ok && h ==> meant claims rows parts f v = on m (point l tb y v)
+  with meant
+= let spec p : int{0..7} = point l tb y v in
+  match f with
+  | Never -> on_none p; (true, 0)
+  | Yes u -> (match y.hint with
+    | Gate -> gate_mask h l tb y.a k u p
+    | Pair -> term_mask h class l tb nt who y.a y.b u v)
+  | No u ->
+    let ok, m = (match y.hint with
+      | Gate -> gate_mask h l tb y.a k u p
+      | Pair -> term_mask h class l tb nt who y.a y.b u v) in
+    on_not m p;
+    (ok, m ^ 0xFF)
+  | Claimed c -> (match y.hint with
+    | Gate -> (false, 0)
+    | Pair ->
+      if c >= len claims then (false, 0) else (
+        value_at h class l tb nt who v y.a;
+        value_at h class l tb nt who v y.b;
+        let q = claims.[c] in
+        claimed_is q.how v.[y.a] v.[y.b];
+        if q.a = y.a && q.b = y.b then (true, claimed q.how false)
+        else if q.a = y.b && q.b = y.a then (true, claimed q.how true)
+        else (false, 0)
+      ))
+  | Rowed _ -> (false, 0)
+
+let lemma none_meant (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (v : [int]) : unit
+  ensures all_meant say claims rows parts needs lo lo v
+  with all_meant
+= ()
+
+let lemma one_meant (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (i : u32) (v : [int]) : unit
+  requires lo <= i && i < len needs && needs.[i] < len say && i < 0xFFFF'FFFF
+  ensures all_meant say claims rows parts needs lo (i + 1) v = (meant claims rows parts say.[needs.[i]] v && all_meant say claims rows parts needs lo i v)
+  with all_meant
+= ()
+
+let rec lemma meant_at (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (i : u32) (v : [int]) : unit
+  decreases hi
+  with all_meant
+= if i = hi - 1 then () else meant_at say claims rows parts needs lo (hi - 1) i v
+
+(* The points that there are: three for a pair of numbers, one where the two
+   are the same, and for a gate those where equal arguments are alike. *)
+let points (l : logic) (tb : u32) (y : why) (spec v : [int]) : u8
+  requires (match y.hint with | Gate -> true | Pair -> y.a < len v && y.b < len v)
+  ensures on result (point l tb y v)
+  with on
+= match y.hint with
+  | Gate ->
+    let r : usize = tb + y.a in
+    let a = nth_arg l r 0 in
+    let b = nth_arg l r 1 in
+    let c = nth_arg l r 2 in
+    (if a = b then 0x99 else 0xFF) & (if b = c then 0xC3 else 0xFF) & (if a = c then 0xA5 else 0xFF)
+  | Pair -> if y.a = y.b then 2 else 7
+
+let allowed (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part])
+    (rules : [rule]) (needs : [u32]) (j : u32) (y : why) (spec v : [int]) : bool
+= let r = rules.[j] in
+  let sound_hint = len who < 0xFFFF'FFFF && (match y.hint with | Gate -> true | Pair -> y.a < len who && y.b < len who) in
+  if r.lo > r.hi || r.hi > len needs || r.fact >= len say || sound_hint = false then false else (
+    let k = (match y.hint with | Gate -> gate_of h class l tb nt y.a | Pair -> 0) in
+    let spec p : int{0..7} = point l tb y v in
+    let all : mutable u8 = points l tb y v in
+    let ok : mutable bool = true in
+    none_meant say claims rows parts needs r.lo v;
+    on_none p;
+    for i in r.lo .. r.hi
+      invariant ok ==> forall (n in r.lo .. i). needs.[n] < len say
+      invariant ok && h && all_meant say claims rows parts needs r.lo i v ==> on all p
+    do
+      if ok && needs.[i] < len say then (
+        let fine, m = mask_of h class l tb nt who claims rows parts y k say.[needs.[i]] v in
+        one_meant say claims rows parts needs r.lo i v;
+        on_and all m p;
+        ok <- fine;
+        all <- all & m
+      ) else ok <- false
+    done;
+    if ok = false then false else (
+      let fine, m = mask_of h class l tb nt who claims rows parts y k say.[r.fact] v in
+      on_not m p;
+      on_and all (m ^ 0xFF) p;
+      on_none p;
+      fine && all & (m ^ 0xFF) = 0
+    )
+  )

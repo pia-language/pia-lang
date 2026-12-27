@@ -1,0 +1,168 @@
+(* Pia.Check.Reasons: every first rule of the graph solver has a reason that
+   Pia.Check.Sayings and what is beside it accept (ADR 0122, amendment 2). The
+   laying gives each rule a way to see that it breaks in no world, with the
+   numbers or the terms that it is about, and nothing here trusts it: a rule
+   whose reason does not hold up is refused, and so are all of them. *)
+module Pia.Check.Reasons : Reasons
+
+import Pia.Check.CoreFile.Reader { logic }
+import Pia.Check.World.World { holds, world }
+import Pia.Check.Rounds.Rounds { rule, met, fit, closed }
+import Pia.Check.Numbers.Numbers { pair }
+import Pia.Check.Claims.Claims { claim }
+import Pia.Check.Sums.Sums { row, part }
+import Pia.Check.Operators.Operators { node }
+import Pia.Check.Lines.Lines { numbered }
+import Pia.Check.Sayings.Sayings { saying, hint, why, valued, meant, all_meant, allowed }
+import Pia.Check.Defined.Defined { linear, built, need_at }
+import Pia.Check.Twins.Twins { matched_rule }
+import Pia.Check.Ties.Ties { freed, tied, remains, floored, scaled }
+import Pia.Check.Told.Told { written, written_at, written_len }
+
+interface Reasons = sig
+  (** That a term is true, or that it is not: what a goal supposes, and what a
+      split of it does. *)
+  let guess = type { t : u32; yes : bool }
+  let spec supposed : (given : [guess]) -> bool
+  let lemma supposed_none : (given : [guess]) -> unit
+    requires len given = 0
+    ensures supposed given
+  let lemma supposed_more : (h : bool) -> (given : [guess]) -> (k : u32) -> (n : u32) -> unit
+    requires k < len given && n = k + 1 && n <= len given && (h ==> supposed given.[0 .. k] && holds given.[k].t = given.[k].yes)
+    ensures h ==> supposed given.[0 .. n]
+  (** How a rule is seen to break in no world: by the arguments of the term t,
+      by the order of the numbers a and b, by how far those are apart, by what
+      number t is made of a and b, at least or at most, by terms t and a that
+      stand for the same, by the node a of number t, by what its quotient a
+      leaves, by what a quotient is, by what a number of times
+      another is, as term t is true and not true, or as the guess t. *)
+  let way = type | Open | Ranked | Gap | Above | Below | Alike | Tied | Left | Whole | Scaled | Clash | Guessed
+  let reason = type { way : way; t : u32; a : u32; b : u32 }
+  (** Every rule has a reason that holds up, so w keeps them. *)
+  let reasoned : (spec h : bool) -> (class : [u8]) -> (l : logic) -> (tb : u32) -> (nt : usize) -> (who : [u32]) -> (nodes : [node]) -> (known : [bool]) -> (num : [pair]) -> (given : [guess]) ->
+      (say : [saying]) -> (claims : [claim]) -> (rows : [row]) -> (parts : [part]) -> (rules : [rule]) -> (needs : [u32]) -> (reasons : [reason]) -> (spec v : [int]) -> (spec w : [bool]) -> bool
+    requires (h ==> world class l tb nt && valued class l tb nt who v && freed nt who nodes v && numbered known num v && supposed given)
+    requires len who = len v && len nodes = len v && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
+    requires written h claims rows parts say v w
+    ensures result ==> fit (len say) rules needs && closed w rules needs (len rules)
+end
+
+let spec supposed (given : [guess]) : bool @opaque = forall (i in 0 .. len given). holds given.[i].t = given.[i].yes
+
+let lemma supposed_none (given : [guess]) : unit
+  with supposed
+= ()
+
+let lemma supposed_more (h : bool) (given : [guess]) (k : u32) (n : u32) : unit
+  with supposed
+= ()
+
+(* The fact that the guess g is. *)
+let guessed (spec h : bool) (given : [guess]) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (f : u32) (g : u32) (spec v : [int]) : bool
+  requires (h ==> supposed given) && f < len say
+  ensures result && h ==> meant claims rows parts say.[f] v
+  with supposed, meant
+= if g < len given then (
+    match say.[f] with
+    | Yes t -> given.[g].yes && given.[g].t = t
+    | No t -> given.[g].yes = false && given.[g].t = t
+    | _ -> false
+  ) else false
+
+(* What a rule needs says that term t is true, and that it is not. *)
+let clashes (spec h : bool) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (t : u32) (spec v : [int]) : bool
+  requires lo <= hi && hi <= len needs
+  ensures result && h ==> all_meant say claims rows parts needs lo hi v = false
+  with meant
+= if hi - lo < 2 || needs.[lo] >= len say || needs.[lo + 1] >= len say then false else (
+    need_at (h && all_meant say claims rows parts needs lo hi v) say claims rows parts needs lo hi lo v;
+    need_at (h && all_meant say claims rows parts needs lo hi v) say claims rows parts needs lo hi (lo + 1) v;
+    (match say.[needs.[lo]] with | Yes u -> u = t | _ -> false) && (match say.[needs.[lo + 1]] with | No u -> u = t | _ -> false)
+  )
+
+let holds_up (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (known : [bool]) (num : [pair]) (given : [guess])
+    (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (rules : [rule]) (needs : [u32]) (j : u32) (y : reason) (spec v : [int]) : bool
+  requires (h ==> world class l tb nt && valued class l tb nt who v && freed nt who nodes v && numbered known num v && supposed given)
+  requires len who = len v && len nodes = len v && len known = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
+  requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && rules.[j].fact < len say
+  ensures result && h && all_meant say claims rows parts needs rules.[j].lo rules.[j].hi v ==> meant claims rows parts say.[rules.[j].fact] v
+= match y.way with
+  | Open -> allowed h class l tb nt who say claims rows parts rules needs j { hint = Gate; a = y.t; b = y.a } v
+  | Ranked -> allowed h class l tb nt who say claims rows parts rules needs j { hint = Pair; a = y.a; b = y.b } v
+  | Gap -> if y.a < len who && y.b < len who then linear h known num say claims rows parts rules needs j y.a y.b v else false
+  | Above -> built h class l tb nt who known num say claims rows parts rules needs j y.t y.a y.b false v
+  | Below -> built h class l tb nt who known num say claims rows parts rules needs j y.t y.a y.b true v
+  | Alike -> matched_rule h class l tb nt who say claims rows parts rules needs j y.t y.a v
+  | Tied -> tied h class l tb nt who nodes known num say claims rows parts rules needs j y.t y.a y.b v
+  | Left -> remains h class l tb nt who nodes known num say claims rows parts rules needs j y.t y.a y.b v
+  | Whole -> floored h class l tb nt who nodes known num say claims rows parts rules needs j y.t y.a y.b v
+  | Scaled -> scaled h class l tb nt who nodes known num say claims rows parts rules needs j y.t y.a y.b v
+  | Clash -> clashes h say claims rows parts needs rules.[j].lo rules.[j].hi y.t v
+  | Guessed -> guessed h given say claims rows parts rules.[j].fact y.t v
+
+(* What a rule needs is so where the facts that say it are. *)
+let rec lemma needs_meant (h : bool) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (needs : [u32]) (lo : u32) (hi : u32) (v : [int]) (w : [bool]) : unit
+  requires h && written h claims rows parts say v w && lo <= hi && hi <= len needs
+  requires forall (i in lo .. hi). needs.[i] < len w && w.[needs.[i]]
+  ensures all_meant say claims rows parts needs lo hi v
+  decreases hi
+  with all_meant
+= if hi <= lo then () else (
+    needs_meant h say claims rows parts needs lo (hi - 1) v w;
+    written_len h claims rows parts say v w;
+    let f = needs.[hi - 1] in
+    assert f < len w && w.[f];
+    written_at h claims rows parts say v w f
+  )
+
+let spec keeps_rule (w : [bool]) (rules : [rule]) (needs : [u32]) (j : usize) : bool
+= j < len rules && j <= 0xFFFF_FFFF && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && rules.[j].fact < len w && (met w rules needs j ==> w.[rules.[j].fact])
+
+let lemma needs_so (w : [bool]) (rules : [rule]) (needs : [u32]) (j : u32) : unit
+  requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && met w rules needs j
+  ensures forall (i in rules.[j].lo .. rules.[j].hi). needs.[i] < len w && w.[needs.[i]]
+  with met
+= ()
+
+let lemma rule_kept (h : bool) (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (rules : [rule]) (needs : [u32]) (j : u32) (v : [int]) (w : [bool]) : unit
+  requires written h claims rows parts say v w
+  requires j < len rules && rules.[j].lo <= rules.[j].hi && rules.[j].hi <= len needs && rules.[j].fact < len say
+  requires h && all_meant say claims rows parts needs rules.[j].lo rules.[j].hi v ==> meant claims rows parts say.[rules.[j].fact] v
+  ensures keeps_rule w rules needs j
+= (written_at h claims rows parts say v w rules.[j].fact;
+   if h && met w rules needs j then (
+     needs_so w rules needs j;
+     needs_meant h say claims rows parts needs rules.[j].lo rules.[j].hi v w
+   ) else ())
+
+let lemma all_kept (w : [bool]) (rules : [rule]) (needs : [u32]) : unit
+  requires len w < 0xFFFF_FFFF && len rules < 0xFFFF_FFFF && len needs < 0xFFFF_FFFF
+  requires forall (j in 0 .. len rules). keeps_rule w rules needs j
+  requires forall (i in 0 .. len needs). needs.[i] < len w
+  ensures fit (len w) rules needs && closed w rules needs (len rules)
+= ()
+
+let needs_in (needs : [u32]) (n : usize) : bool
+  ensures result ==> forall (i in 0 .. len needs). needs.[i] < n
+= let ok : mutable bool = true in
+  for k in 0 .. len needs
+    invariant ok ==> forall (i in 0 .. k). needs.[i] < n
+  do if needs.[k] >= n then ok <- false else () done;
+  ok
+
+let reasoned (spec h : bool) (class : [u8]) (l : logic) (tb : u32) (nt : usize) (who : [u32]) (nodes : [node]) (known : [bool]) (num : [pair]) (given : [guess])
+    (say : [saying]) (claims : [claim]) (rows : [row]) (parts : [part]) (rules : [rule]) (needs : [u32]) (reasons : [reason]) (spec v : [int]) (spec w : [bool]) : bool
+= let inside = needs_in needs (len say) in
+  if inside = false || len reasons <> len rules || len say >= 0xFFFF_FFFF || len rules >= 0xFFFF_FFFF || len needs >= 0xFFFF_FFFF then false else (
+  let ok : mutable bool = true in
+  for j in 0 .. len rules
+    invariant ok ==> forall (i in 0 .. j). keeps_rule w rules needs i
+  do
+    let r = rules.[j] in
+    if ok && r.lo <= r.hi && r.hi <= len needs && r.fact < len say then (
+      let good = holds_up h class l tb nt who nodes known num given say claims rows parts rules needs j reasons.[j] v in
+      if good then rule_kept h say claims rows parts rules needs j v w else ();
+      ok <- good
+    ) else ok <- false
+  done;
+  if ok then (written_len h claims rows parts say v w; all_kept w rules needs; true) else false)

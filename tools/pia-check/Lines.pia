@@ -1,0 +1,185 @@
+(* Pia.Check.Lines: rows of the graph solver's kernel for sums, read as sums of
+   at most three terms (ADR 0122, amendment 2). A term whose number is known
+   takes no part of a row: its number goes to the row's bound. *)
+module Pia.Check.Lines : Lines
+
+import Pia.Check.Numbers.Numbers { pair, val, small, is_small, less, sum, minus, times }
+import Pia.Check.Sums.Sums { row, part, keeps, prod, prod_sum, prod_none, total }
+
+interface Lines = sig
+  (** a taken ca times, b taken cb times and c taken cc times. *)
+  let line = type { a : u32; ca : i32; b : u32; cb : i32; c : u32; cc : i32 }
+  (** Whether a line was read, and what its bound or its number is. *)
+  let reading = type { ok : bool; much : pair }
+  let spec num_at : (v : [int]) -> (k : u32) -> int
+  let spec sums_to : (x : line) -> (v : [int]) -> int
+  (** The numbers that are known: that of k is num.[k], where have.[k]. *)
+  let spec numbered : (have : [bool]) -> (num : [pair]) -> (v : [int]) -> bool
+  (** The same line, with its terms in order and none twice, so that two lines
+      that say the same are one row. *)
+  let sorted : (x : line) -> (spec v : [int]) -> line
+    ensures sums_to result v = sums_to x v
+  (** Reads row g as a line: the line is at most `bound` just where the row
+      holds. *)
+  let read_row : (spec h : bool) -> (have : [bool]) -> (num : [pair]) -> (rows : [row]) -> (parts : [part]) -> (g : u32) -> (x : line) -> (spec v : [int]) -> reading
+    requires h ==> numbered have num v
+    requires len have = len v && len num = len v && forall (i in 0 .. len parts). parts.[i].term < len v
+    ensures result.ok ==> g < len rows && rows.[g].hi <= len parts && small result.much
+    ensures result.ok && h ==> keeps rows parts g v = (sums_to x v <= val result.much)
+  (** What a line of known numbers adds up to. *)
+  let worked : (spec h : bool) -> (have : [bool]) -> (num : [pair]) -> (x : line) -> (spec v : [int]) -> reading
+    requires h ==> numbered have num v
+    requires len have = len v && len num = len v
+    ensures result.ok ==> small result.much
+    ensures result.ok && h ==> sums_to x v = val result.much
+end
+
+let nothing () : pair
+  ensures small result && val result = 0
+  with small, val
+= { h = 0; l = 0 }
+
+let spec num_at (v : [int]) (k : u32) : int = if k < len v then v.[k] else 0
+
+let spec sums_to (x : line) (v : [int]) : int @opaque
+= prod x.ca (num_at v x.a) + prod x.cb (num_at v x.b) + prod x.cc (num_at v x.c)
+
+let spec numbered (have : [bool]) (num : [pair]) (v : [int]) : bool @opaque
+= forall (k in 0 .. len v). k < len have && k < len num && have.[k] ==> v.[k] = val num.[k]
+
+let small_enough (c : i32) : bool = -0x1000_0000 <= c && c <= 0x1000_0000
+
+let swap_ab (x : line) (spec v : [int]) : line
+  ensures sums_to result v = sums_to x v
+  with sums_to
+= { a = x.b; ca = x.cb; b = x.a; cb = x.ca; c = x.c; cc = x.cc }
+
+let swap_bc (x : line) (spec v : [int]) : line
+  ensures sums_to result v = sums_to x v
+  with sums_to
+= { a = x.a; ca = x.ca; b = x.c; cb = x.cc; c = x.b; cc = x.cb }
+
+let merge_ab (x : line) (spec v : [int]) : line
+  ensures sums_to result v = sums_to x v
+  with sums_to
+= if x.a = x.b && small_enough x.ca && small_enough x.cb then (
+    assert (prod_sum x.ca x.cb (num_at v x.a));
+    assert (prod_none (num_at v x.a));
+    let c : i32 = x.ca + x.cb in
+    { a = x.a; ca = c; b = x.b; cb = 0; c = x.c; cc = x.cc }
+  ) else x
+
+let merge_bc (x : line) (spec v : [int]) : line
+  ensures sums_to result v = sums_to x v
+  with sums_to
+= if x.b = x.c && small_enough x.cb && small_enough x.cc then (
+    assert (prod_sum x.cb x.cc (num_at v x.b));
+    assert (prod_none (num_at v x.b));
+    let c : i32 = x.cb + x.cc in
+    { a = x.a; ca = x.ca; b = x.b; cb = c; c = x.c; cc = 0 }
+  ) else x
+
+let sorted (x : line) (spec v : [int]) : line
+= let x1 = if x.a > x.b then swap_ab x v else x in
+  let x2 = if x1.b > x1.c then swap_bc x1 v else x1 in
+  let x3 = if x2.a > x2.b then swap_ab x2 v else x2 in
+  let x4 = merge_bc x3 v in
+  merge_ab x4 v
+
+(* One term of a line: c times that of k, and what is left of a bound when its
+   number is known. *)
+let lemma fixed_at (h : bool) (have : [bool]) (num : [pair]) (v : [int]) (k : u32) : unit
+  requires (h ==> numbered have num v) && k < len v && len have = len v && len num = len v && have.[k]
+  ensures h ==> num_at v k = val num.[k]
+  with numbered
+= ()
+
+let lemma none_total (parts : [part]) (lo : u32) (v : [int]) : unit
+  requires lo <= len parts && forall (i in 0 .. len parts). parts.[i].term < len v
+  ensures total parts lo lo v = 0
+  with total
+= ()
+
+let lemma one_total (parts : [part]) (lo : u32) (i : u32) (v : [int]) : unit
+  requires lo <= i && i < len parts && i < 0xFFFF'FFFF && forall (n in 0 .. len parts). parts.[n].term < len v
+  ensures total parts lo (i + 1) v = total parts lo i v + prod parts.[i].by (num_at v parts.[i].term)
+  with total
+= ()
+
+(* c times the number of k, where that is known. *)
+let known_part (spec h : bool) (have : [bool]) (num : [pair]) (k : u32) (c : i32) (spec v : [int]) : (ok : bool, much : pair)
+  requires (h ==> numbered have num v) && len have = len v && len num = len v
+  ensures ok ==> small much
+  ensures ok && h ==> val much = prod c (num_at v k)
+  with prod
+= if c = 0 then (true, nothing ())
+  else if k < len have && have.[k] && is_small num.[k] then (
+    fixed_at h have num v k;
+    let much = times c num.[k] in
+    (is_small much, much)
+  ) else (false, nothing ())
+
+let lemma step_known (h : bool) (a : int) (past : pair) (much : pair) (left : pair) (p : int) : unit
+  requires val left = val past + val much && (h ==> val much = p)
+  ensures h ==> a + val left = a + val past + p
+= ()
+
+let lemma step_part (parts : [part]) (lo : u32) (i : u32) (k : u32) (c : i32) (past : pair) (v : [int]) : unit
+  requires lo <= i && i < len parts && i < 0xFFFF'FFFF && forall (n in 0 .. len parts). parts.[n].term < len v
+  requires parts.[i].term = k && parts.[i].by = c
+  ensures total parts lo (i + 1) v + val past = total parts lo i v + val past + prod c (num_at v k)
+= one_total parts lo i v
+
+(* Takes one term of a line off the parts from i on. *)
+let step (spec h : bool) (have : [bool]) (num : [pair]) (parts : [part]) (spec lo : u32) (i : u32) (hi : u32) (k : u32) (c : i32) (past : pair) (spec v : [int]) : (ok : bool, next : u32, left : pair)
+  requires (h ==> numbered have num v) && len have = len v && len num = len v && forall (n in 0 .. len parts). parts.[n].term < len v
+  requires small past && lo <= i && i <= hi && hi <= len parts
+  ensures lo <= next && next <= hi && small left
+  ensures ok && h ==> total parts lo next v + val left = total parts lo i v + val past + prod c (num_at v k)
+= let fine, much = known_part h have num k c v in
+  if fine then (
+    let left = sum past much in
+    step_known h (total parts lo i v) past much left (prod c (num_at v k));
+    if is_small left then (true, i, left) else (false, i, past)
+  )
+  else if i < hi && parts.[i].term = k && parts.[i].by = c then (
+    step_part parts lo i k c past v;
+    (true, i + 1, past)
+  ) else (false, i, past)
+
+let lemma kept_is (rows : [row]) (parts : [part]) (g : u32) (v : [int]) : unit
+  requires g < len rows && rows.[g].hi <= len parts && forall (i in 0 .. len parts). parts.[i].term < len v
+  ensures keeps rows parts g v = (total parts rows.[g].lo rows.[g].hi v <= val rows.[g].most)
+  with keeps
+= ()
+
+let read_row (spec h : bool) (have : [bool]) (num : [pair]) (rows : [row]) (parts : [part]) (g : u32) (x : line) (spec v : [int]) : reading
+  with sums_to
+= let none = nothing () in
+  if g >= len rows then { ok = false; much = none }
+  else if rows.[g].lo > rows.[g].hi || rows.[g].hi > len parts || is_small rows.[g].most = false then { ok = false; much = none }
+  else (
+    let lo = rows.[g].lo in
+    let hi = rows.[g].hi in
+    none_total parts lo v;
+    let ok1, i1, p1 = step h have num parts lo lo hi x.a x.ca none v in
+    let ok2, i2, p2 = step h have num parts lo i1 hi x.b x.cb p1 v in
+    let ok3, i3, p3 = step h have num parts lo i2 hi x.c x.cc p2 v in
+    kept_is rows parts g v;
+    let bound = sum rows.[g].most p3 in
+    { ok = ok1 && ok2 && ok3 && i3 = hi && is_small bound; much = (if is_small bound then bound else none) }
+  )
+
+let worked (spec h : bool) (have : [bool]) (num : [pair]) (x : line) (spec v : [int]) : reading
+  with sums_to
+= let none = nothing () in
+  let ok1, p1 = known_part h have num x.a x.ca v in
+  let ok2, p2 = known_part h have num x.b x.cb v in
+  let ok3, p3 = known_part h have num x.c x.cc v in
+  if ok1 && ok2 && ok3 then (
+    let q = sum p1 p2 in
+    if is_small q then (
+      let r = sum q p3 in
+      if is_small r then { ok = true; much = r } else { ok = false; much = none }
+    ) else { ok = false; much = none }
+  ) else { ok = false; much = none }

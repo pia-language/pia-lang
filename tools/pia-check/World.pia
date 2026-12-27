@@ -35,9 +35,19 @@ interface World = sig
     ensures power a <= power b && power a > 0
   (** Where a and b are less than a power of 2, so is t. *)
   let spec roofed : (a : int) -> (b : int) -> (t : int) -> bool
-  let lemma roofed_at : (a : int) -> (b : int) -> (t : int) -> (m : u8) -> unit
+  let lemma roofed_at : (a : int) -> (b : int) -> (t : int) -> (m : int) -> unit
     requires roofed a b t && a < power m && b < power m
     ensures t < power m
+  (** How many times b goes into a, rounded down, where b is more than 0. *)
+  let spec steps : (a : int) -> (b : int) -> int
+  let spec quot : (a : int) -> (b : int) -> int
+  (** t is what that leaves of a; and it is so of b + 1 where that is a power
+      of 2. *)
+  let spec rests : (a : int) -> (b : int) -> (t : int) -> bool
+  let spec masked : (a : int) -> (b : int) -> (t : int) -> bool
+  let lemma masked_at : (a : int) -> (b : int) -> (t : int) -> (m : int) -> unit
+    requires masked a b t && b + 1 = power m
+    ensures rests a (b + 1) t
   (** What an operator of class k that works on bits, or divides, says of the
       number t that it makes of a and b. *)
   let spec tells : (k : u8) -> (a : int) -> (b : int) -> (t : int) -> bool
@@ -159,14 +169,31 @@ with power
   if b <= 0 || a = b then () else power_order a (b - 1)
 
 let spec roofed (a : int) (b : int) (t : int) : bool @opaque
-= forall (m : u8). a < power m && b < power m ==> t < power m
+= forall (m : int). a < power m && b < power m ==> t < power m
 
-let lemma roofed_at (a : int) (b : int) (t : int) (m : u8) : unit
+let lemma roofed_at (a : int) (b : int) (t : int) (m : int) : unit
 with roofed
 = ()
 
+(* How far a is from what b goes into no times. *)
+let spec steps (a : int) (b : int) : int
+= let none : int = 0 in if b <= 0 then none else if a < 0 then b - a else if a < b then none else a
+
+let rec spec quot (a : int) (b : int) : int @opaque
+  decreases steps a b
+= if b <= 0 then 0 else if a < 0 then quot (a + b) b - 1 else if a < b then 0 else quot (a - b) b + 1
+
+let spec rests (a : int) (b : int) (t : int) : bool = t = a - product b (quot a b)
+
+let spec masked (a : int) (b : int) (t : int) : bool @opaque
+= forall (m : int). b + 1 = power m ==> rests a (b + 1) t
+
+let lemma masked_at (a : int) (b : int) (t : int) (m : int) : unit
+with masked
+= ()
+
 let spec tells (k : u8) (a : int) (b : int) (t : int) : bool @opaque
-= (k = 46 ==> (a >= 0 ==> 0 <= t && t <= a) && (b >= 0 ==> 0 <= t && t <= b)) &&
+= (k = 46 ==> (a >= 0 ==> 0 <= t && t <= a) && (b >= 0 ==> 0 <= t && t <= b) && masked a b t && masked b a t) &&
   (k = 47 && a >= 0 && b >= 0 ==> a <= t && b <= t && roofed a b t) &&
   (k = 63 && a >= 0 && b >= 0 ==> 0 <= t && roofed a b t) &&
   (k = 48 && b >= 0 ==>
@@ -176,9 +203,9 @@ let spec tells (k : u8) (a : int) (b : int) (t : int) : bool @opaque
   (k = 40 && b > 0 ==>
     (a >= 0 ==> 0 <= t && t <= a && product b t <= a && a < product b t + b) &&
     (a <= 0 ==> a <= t && t <= 0 && a <= product b t && product b t < a + b)) &&
-  (k = 44 && b > 0 ==> (a >= 0 ==> 0 <= t && t <= a && t < b) && (a <= 0 ==> a <= t && t <= 0 && 0 - b < t) && (a >= 0 && a < b ==> t = a)) &&
+  (k = 44 && b > 0 ==> (a >= 0 ==> 0 <= t && t <= a && t < b) && (a <= 0 ==> a <= t && t <= 0 && 0 - b < t) && (a >= 0 && a < b ==> t = a) && (a >= 0 ==> rests a b t)) &&
   (k = 65 && b > 0 ==> 0 <= t && t < b &&
-    (a >= 0 ==> t <= a) && (a >= 0 && a < b ==> t = a) && (a >= b && a < b + b ==> t = a - b) && (a < 0 && a + b >= 0 ==> t = a + b))
+    (a >= 0 ==> t <= a) && (a >= 0 && a < b ==> t = a) && (a >= b && a < b + b ==> t = a - b) && (a < 0 && a + b >= 0 ==> t = a + b) && rests a b t)
 
 let spec fits (n : int) : bool = -128 * 0x1000_0000_0000_0000 <= n && n < 128 * 0x1000_0000_0000_0000
 
