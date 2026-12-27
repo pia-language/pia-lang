@@ -353,6 +353,10 @@ struct TypeTheoryReq {
   syntax::SourceLoc at;
 };
 
+// The flag of a `moved` test that a loop is given for a static its calls
+// reach (Gen::prepareStatics).
+inline constexpr const char *kHeldState = "held";
+
 class Gen {
 public:
   Gen(mlir::MLIRContext &ctx, std::string_view filename,

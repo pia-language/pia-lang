@@ -1,0 +1,14 @@
+(* A loop over calls that reach a static of a generic type keeps the static's
+   value in its slot, also where its type is `@linear` and owns a slice
+   (#2053). A `moved` that a contract writes still asks for a type that holds
+   none.
+// RUN: piac --emit=interface -o %t %S/Inputs/static_owns_slice.pia
+// RUN: piac --verify --no-lint --iface-path=%t %s | FileCheck %s
+*)
+import Demo.Boxed.Boxed
+
+let main () : i32
+= for i in 0 .. 3 do Demo.Boxed.touch 1u8 done; 0
+
+(* CHECK: proved, 0 failed, 0 skipped
+*)

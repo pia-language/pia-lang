@@ -2229,6 +2229,7 @@ bool Gen::prepareStatics(sema::FuncSig &sig,
       idx->add(syntax::makeNode(NodeKind::Name, orig.loc, key));
       idx->add(syntax::makeNode(NodeKind::IntLit, orig.loc, "0"));
       syntax::NodePtr moved = syntax::makeNode(NodeKind::Apply, orig.loc);
+      moved->flags = kHeldState;
       syntax::NodePtr fn = syntax::makeNode(NodeKind::Name, orig.loc, "#moved");
       fn->flags = "prelude";
       moved->add(std::move(fn));

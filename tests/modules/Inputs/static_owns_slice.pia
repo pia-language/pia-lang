@@ -1,0 +1,15 @@
+module Demo.Boxed : Boxed
+
+interface Boxed = sig
+  let tok = let (r : region) => type { xs : borrowed(r) mutable [u8] } @linear
+  let slot = type | Empty | Full of tok program
+  let box = let (t : type) => type { n : u32 }
+  let touch : (t : type) -> (x : t) -> unit
+end
+
+let box = let (t : type) => type { n : u32 }
+let box.cell (t : type) : mutable slot = Empty
+
+let touch (t : type) (x : t) : unit
+= let c = box.cell t in
+  box.cell t <- c
