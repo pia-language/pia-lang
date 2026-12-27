@@ -1,0 +1,30 @@
+(* Goals inside loops and about bounds that ask what the code says, for the
+   rules of Pia.Check.Raised on lengths, indices and iterations. *)
+let clear (xs : inout mutable [u8]) (table : [u8; 4]) : u8
+  requires len xs >= 4
+= for i in 0 .. len xs do xs.[i] <- table.[i % 4] done;
+  let some : [u8] = xs.[1 .. len xs - 1] in
+  some.[1]
+
+let item = type { a : u32; b : u8 }
+let walk = type { xs : [item] }
+
+(* A `while` loop hands its body the slice that its condition had. *)
+let last (xs : [item]) : u8
+  requires len xs >= 1
+= let w : mutable walk = { xs = xs } in
+  while len w.xs > 1
+    invariant len w.xs >= 1
+    decreases len w.xs
+  do w <- { xs = w.xs.[1 ..] } done;
+  w.xs.[0].b
+
+let up (n : u32) : u32
+= let i : mutable u32 = 0 in
+  while i < n
+    decreases n - i
+  do i <- i + 1 done;
+  i
+
+let fill (xs : out [u32]) : unit
+= spread i in 0 .. len xs do xs.[i] <- 7 done
