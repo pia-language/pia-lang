@@ -10,6 +10,7 @@
 #include "codegen/StackCheck.h"
 #include "codegen/Stages.h"
 #include "codegen/TailReturns.h"
+#include "codegen/ThreadSlots.h"
 #include "gpu/Place.h"
 
 #include <algorithm>
@@ -885,6 +886,7 @@ bool writeThinLTOBitcode(llvm::Module &module, const Options &options,
     mpm.addPass(llvm::createModuleToFunctionPassAdaptor(selfTailCallPasses()));
     mpm.addPass(llvm::createModuleToFunctionPassAdaptor(StepOnBackedgesPass()));
   }
+  defineThreadSlots(module);
   mpm.addPass(llvm::ThinLTOBitcodeWriterPass(out, /*ThinLinkOS=*/nullptr));
   mpm.run(module, mam);
   return true;
@@ -1073,6 +1075,7 @@ bool emitObject(llvm::Module &module, const Options &options,
   // A stack bound is checked against the frames as they are laid out (ADR
   // 0119, section 3).
   keepUnwindRules(module);
+  defineThreadSlots(module);
   if (hasStackBounds(module)) {
     switchForeignCalls(module);
     bindSupportEagerly(module);

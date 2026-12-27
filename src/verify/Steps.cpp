@@ -587,8 +587,8 @@ bool Encoder::step(Operation *op) {
           // too, or a load through `old` would find none (#971).
           if (Value lens = entryInner_.lookup(inner))
             innerLengths_[old.getResult()] = lens;
+          return true;
         }
-      return true;
     }
     Demand d;
     d.arrays = entryArrays_;
@@ -596,8 +596,19 @@ bool Encoder::step(Operation *op) {
     d.lengths = lengths_;
     d.envForBlockArgs = true;
     d.before = true;
-    if (Value v = demand(old.getValue(), d))
+    Value v = demand(old.getValue(), d);
+    if (v)
       env_[old.getResult()] = v;
+    // An array or a slice that lies in a buffer, `old s.[i]`: its contents
+    // and length are those the load found on entry (#2037).
+    if (v && mlir::isa<SliceType, ArrayType>(old.getType())) {
+      if (Value arr = d.arrays.lookup(old.getValue()))
+        arrays_[old.getResult()] = arr;
+      if (Value len = d.lengths.lookup(old.getValue()))
+        lengths_[old.getResult()] = len;
+      if (Value off = d.views.lookup(old.getValue()))
+        views_[old.getResult()] = off;
+    }
     return true;
   }
   if (mlir::isa<contract::ForallOp, contract::ExistsOp>(op)) {

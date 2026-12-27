@@ -3500,6 +3500,22 @@ sh_test(
     target_compatible_with = PIA_TARGETS,
 )
 
+# Inputs/per_thread_run.pia: a state that each thread has its own of.
+pia_binary(
+    name = "per_thread_run",
+    src = "Inputs/per_thread_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = ["//lib/Pia/Sys:thread"],
+)
+
+sh_test(
+    name = "per_thread_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :per_thread_run)"],
+    data = [":per_thread_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
 # Inputs/task_heap.pia: a task that holds heap memory while it waits, and
 # another module's task that does (#78).
 pia_library(

@@ -1,0 +1,37 @@
+# Files the P0 bug when the iMac's macOS run of main fails. The iMac polls
+# GitHub and reports a commit status (tools/imac/macos_tests.py); it is not a
+# runner, and no workflow can start anything on it.
+name: iMac macOS result
+
+on:
+  status:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  regression:
+    name: file macOS regression
+    # Anything with `statuses: write` can post a status, so the sender counts
+    # as well as the name.
+    if: >-
+      github.event.context == 'macOS tests (iMac)' && github.event.state == 'failure' &&
+      github.event.sender.login == 'deanberris'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: File or update the P0 bug
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.event.sha }}
+          URL: ${{ github.event.target_url }}
+        run: |
+          # A release branch's commit is the release's to fix, not main's.
+          git merge-base --is-ancestor "$SHA" origin/main || exit 0
+          sh tools/ci/file_macos_regression.sh "$SHA" "the iMac" "$URL"

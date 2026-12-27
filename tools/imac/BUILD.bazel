@@ -1,0 +1,6 @@
+# What runs the macOS tests on the iMac at night, for tests/ci.
+filegroup(
+    name = "macos_tests",
+    srcs = ["macos_tests.py"],
+    visibility = ["//tests/ci:__pkg__"],
+)

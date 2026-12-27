@@ -248,44 +248,15 @@ jobs:
         timeout-minutes: 150
         run: bazel test --config=ci --keep_going --skip_incompatible_explicit_targets --target_pattern_file="${{ runner.temp }}/targets.txt"
 
-      # The checks below run once, in shard 1, on binaries it builds here
-      # (from the cache) whichever shard's third they fall in.
-      - name: Build piac and the runtime libraries
+      # The checks that no Bazel test covers run once, in shard 1, on
+      # binaries it builds here (from the cache) whichever shard's third they
+      # fall in: `piac -g` in lldb (#658), and linking with what a release
+      # ships (#895).
+      - name: Debug in lldb and link with what a release ships
         id: tools
         if: matrix.shard == 1 && steps.test.outcome == 'success'
-        timeout-minutes: 30
-        run: >-
-          bazel build --config=ci
-          //tools/piac
-          //src/runtime/async:libmlir_async_runtime.dylib
-          //src/runtime/metal:pia_metal_shim
-          //src/embed:libpia.dylib //tools/pia:pia_shared
-          //tests/debug:fibres
-          //tests/debug:nested
-
-      # `piac -g` (#658): lldb stops at a line of a Pia file and steps.
-      - name: Step through Pia in lldb
-        if: steps.tools.outcome == 'success'
-        timeout-minutes: 5
-        run: >-
-          tests/debug/debugger_test.sh bazel-bin/tools/piac/piac
-          bazel-bin/src/runtime/async/libmlir_async_runtime.dylib
-          $(bazel cquery --config=ci --output=files 'set(//tests/debug:fibres //tests/debug:nested)')
-
-      # What a release ships links without Bazel (#895): a spread with the
-      # spread runtime, and a spread on the GPU with the Metal shim, laid
-      # out as the tarball is (package-macos runs it on the tarball too).
-      - name: Link with what a release ships
-        if: steps.tools.outcome == 'success'
-        timeout-minutes: 5
-        run: |
-          stage="${{ runner.temp }}/pia-release-layout"
-          rm -rf "$stage"
-          mkdir -p "$stage/lib"
-          cp -L bazel-bin/tools/piac/piac "$stage/"
-          cp -L bazel-bin/src/runtime/async/libmlir_async_runtime.dylib bazel-bin/src/runtime/metal/libpia_metal_shim.a "$stage/lib/"
-          tools/release/add_embed.sh "$stage" bazel-bin/src/embed/libpia.dylib bazel-bin/tools/pia/pia_shared
-          tests/release/link_test.sh "$stage"
+        timeout-minutes: 40
+        run: sh tools/ci/macos_shipped.sh "${{ runner.temp }}"
 
       # One shard saves the cache: the shards share its key, and the first
       # save of a key is the one kept.
@@ -1622,7 +1593,10 @@ jobs:
     permissions:
       issues: write
       actions: read
+      contents: read
     steps:
+      - uses: actions/checkout@v4
+
       - name: File or update the P0 bug
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1640,19 +1614,7 @@ jobs:
             exit 0
           fi
           printf 'Failed:\n%s\n' "$failed" | tee -a "$GITHUB_STEP_SUMMARY"
-          title="macOS tests fail on main"
-          body="A macOS job (\`prove\`, \`bazel test\`, \`package\` or \`add the library\`) failed on main at $GITHUB_SHA ($EVENT): $RUN_URL
-
-          macOS is tested after commits land, so this is the first run that saw it. The failed jobs' \`//target FAILED\` and \`ERROR:\` lines name the failing tests and proofs. Triage: add one \`area: …\` label, find the commit that broke it (the previous green macOS run on main is the last good one), and replace this text with a minimal reproduction, per CLAUDE.md."
-          number=$(gh issue list --state open --label bug --search "\"$title\" in:title" --json number,title \
-            --jq "map(select(.title == \"$title\")) | .[0].number // empty")
-          if [ -n "$number" ]; then
-            gh issue comment "$number" --body "Still failing at $GITHUB_SHA ($EVENT): $RUN_URL"
-            echo "Updated #$number" | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            url=$(gh issue create --title "$title" --label bug --label P0 --body "$body")
-            echo "Filed $url" | tee -a "$GITHUB_STEP_SUMMARY"
-          fi
+          sh tools/ci/file_macos_regression.sh "$GITHUB_SHA" "CI, $EVENT" "$RUN_URL" | tee -a "$GITHUB_STEP_SUMMARY"
 
   gate:
     # Outside the queue this job is skipped, but only once the Linux job is

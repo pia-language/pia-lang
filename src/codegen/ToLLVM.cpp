@@ -14,7 +14,9 @@
 #include "codegen/StackCheck.h"
 #include "codegen/Stages.h"
 #include "codegen/TailReturns.h"
+#include "codegen/ThreadSlots.h"
 #include "codegen/Vectorize.h"
+#include "transforms/PerThread.h"
 
 #include <algorithm>
 #include <cctype>
@@ -859,6 +861,118 @@ static LogicalResult nameSpreads(mlir::ModuleOp module,
   return mlir::success();
 }
 
+// The bytes of a global's initial value, or an empty vector where they are
+// all zero.
+static std::vector<char> initialBytes(mlir::LLVM::GlobalOp g, uint64_t size) {
+  std::vector<char> bytes(size, 0);
+  auto put = [&](uint64_t at, const llvm::APInt &v) {
+    for (unsigned b = 0; b * 8 < v.getBitWidth() && at + b < size; ++b)
+      bytes[at + b] = static_cast<char>(v.extractBitsAsZExtValue(
+          std::min(8U, v.getBitWidth() - b * 8), b * 8));
+  };
+  mlir::Attribute value = g.getValueAttr();
+  auto one = [&](uint64_t at, mlir::Attribute a) {
+    if (auto n = mlir::dyn_cast<mlir::IntegerAttr>(a))
+      put(at, n.getValue());
+    else if (auto f = mlir::dyn_cast<mlir::FloatAttr>(a))
+      put(at, f.getValue().bitcastToAPInt());
+  };
+  if (auto d = mlir::dyn_cast_or_null<mlir::DenseElementsAttr>(value)) {
+    uint64_t step = size / std::max<int64_t>(d.getNumElements(), 1), at = 0;
+    for (mlir::Attribute a : d.getValues<mlir::Attribute>()) {
+      one(at, a);
+      at += step;
+    }
+  } else if (value) {
+    one(0, value);
+  }
+  if (llvm::all_of(bytes, [](char c) { return c == 0; }))
+    bytes.clear();
+  return bytes;
+}
+
+// Gives each thread its own copy of the states marked `@per_thread`
+// (transforms/PerThread.h). A state is a table with an entry for each thread
+// that can run at once, and a thread uses the entry whose number is in its
+// word `__pia_thread_slot` (Pia.Sys.Thread sets it). A thread that starts
+// takes a number that no other has, and with it what the last thread of that
+// number left in every table. An entry has 128 bytes or a multiple of them,
+// so no two threads write one cache line, or two that are fetched together.
+static void giveEachThread(mlir::ModuleOp module) {
+  auto own = module->getAttrOfType<mlir::ArrayAttr>("pia.per_thread");
+  if (!own)
+    return;
+  constexpr uint64_t kApart = 128;
+  mlir::MLIRContext *ctx = module.getContext();
+  mlir::DataLayout layout(module);
+  mlir::OpBuilder b(ctx);
+  mlir::Type word = b.getI64Type(), byte = b.getI8Type();
+  auto mine = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(kMyThreadSlot);
+  if (!mine) {
+    b.setInsertionPointToStart(module.getBody());
+    mine = mlir::LLVM::LLVMFuncOp::create(
+        b, module.getLoc(), kMyThreadSlot,
+        mlir::LLVM::LLVMFunctionType::get(word, {}));
+    mine.setNoUnwind(true);
+    mine.setWillReturn(true);
+    // Memory that no Pia code reads: two calls are not one, and a load of
+    // anything else may still move past them.
+    using mlir::LLVM::ModRefInfo;
+    constexpr ModRefInfo no = ModRefInfo::NoModRef;
+    mine.setMemoryEffectsAttr(mlir::LLVM::MemoryEffectsAttr::get(
+        ctx, /*other=*/no, /*argMem=*/no,
+        /*inaccessibleMem=*/ModRefInfo::ModRef, /*errnoMem=*/no,
+        /*targetMem0=*/no, /*targetMem1=*/no));
+  }
+  // A record's fields may be a global each, named after it.
+  llvm::StringMap<uint64_t> strides;
+  for (auto g : module.getOps<mlir::LLVM::GlobalOp>())
+    for (auto symbol : own.getAsRange<mlir::StringAttr>()) {
+      llvm::StringRef rest = g.getSymName();
+      if (strides.contains(g.getSymName()) ||
+          !rest.consume_front(symbol.getValue()) ||
+          (!rest.empty() && rest.front() != '$' && rest.front() != '.'))
+        continue;
+      uint64_t size = layout.getTypeSize(g.getGlobalType());
+      uint64_t stride = llvm::alignTo(std::max<uint64_t>(size, 1), kApart);
+      strides[g.getSymName()] = stride;
+      std::vector<char> init = initialBytes(g, size);
+      auto table =
+          mlir::LLVM::LLVMArrayType::get(byte, stride * transforms::kThreads);
+      g.setGlobalType(table);
+      g.setAlignment(kApart);
+      if (init.empty()) {
+        g.removeValueAttr();
+        if (g.getInitializerRegion().empty()) {
+          mlir::Block *body = b.createBlock(&g.getInitializerRegion());
+          b.setInsertionPointToStart(body);
+          auto zero = mlir::LLVM::ZeroOp::create(b, g.getLoc(), table);
+          mlir::LLVM::ReturnOp::create(b, g.getLoc(), zero.getResult());
+        }
+        continue;
+      }
+      init.resize(stride, 0);
+      std::string all;
+      for (unsigned t = 0; t < transforms::kThreads; ++t)
+        all.append(init.data(), init.size());
+      g.setValueAttr(b.getStringAttr(all));
+    }
+  module.walk([&](mlir::LLVM::AddressOfOp a) {
+    auto stride = strides.find(a.getGlobalName());
+    if (stride == strides.end())
+      return;
+    b.setInsertionPointAfter(a);
+    mlir::Location loc = a.getLoc();
+    auto number = mlir::LLVM::CallOp::create(b, loc, mine, mlir::ValueRange{});
+    auto entry = mlir::LLVM::GEPOp::create(
+        b, loc, a.getType(),
+        mlir::LLVM::LLVMArrayType::get(byte, stride->second), a.getResult(),
+        llvm::ArrayRef<mlir::LLVM::GEPArg>{number.getResult()},
+        mlir::LLVM::GEPNoWrapFlags::inbounds);
+    a.getResult().replaceAllUsesExcept(entry.getResult(), entry);
+  });
+}
+
 LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
                           unsigned optLevel, unsigned vectorBits,
                           unsigned maskedBits, bool debugInfo,
@@ -868,6 +982,9 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
   // A caller that did not apply the lowerings, such as the REPL's JIT,
   // compiles every body (ADR 0065).
   if (mlir::failed(applyLowerings(module, /*enabled=*/false)))
+    return mlir::failure();
+  // settlePerThread reported why.
+  if (module->hasAttr(transforms::kRefused))
     return mlir::failure();
   markLoweringsThatMayNotEnd(module);
   lowerLibCalls(module);
@@ -1189,6 +1306,7 @@ LogicalResult lowerToLLVM(mlir::ModuleOp module, bool exportsOnly,
   for (auto g : module.getOps<mlir::LLVM::GlobalOp>())
     if (g.getSymName().starts_with(kStaticPrefix))
       g.setLinkage(mlir::LLVM::Linkage::WeakODR);
+  giveEachThread(module);
   settleAliases(module);
   settleRanges(module);
   markNoAlias(module, apartByName);

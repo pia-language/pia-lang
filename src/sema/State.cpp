@@ -30,6 +30,16 @@ bool isImportedStatic(const Node &item) {
          ret.kids[0]->kids[0]->text.find("mutable") != std::string::npos;
 }
 
+bool stateMark(const Node &item, std::string_view mark) {
+  if (item.kids.size() < 2 || item.kids[1]->kind != NodeKind::RetAnnot ||
+      item.kids[1]->kids.size() < 2)
+    return false;
+  for (const NodePtr &a : item.kids[1]->kids[1]->kids)
+    if (a->kind == NodeKind::Attribute && a->text == mark)
+      return true;
+  return false;
+}
+
 bool isStateItem(const Node &item) {
   if (item.kind != NodeKind::LetItem || item.kids.size() < 4)
     return false;
@@ -392,6 +402,7 @@ StateUse rewriteState(Node &program, const std::vector<Node *> &extra,
     d.name = k->text;
     d.loc = k->loc;
     d.type = syntax::clone(*k->kids[1]->kids[0]->kids[1]);
+    d.perThread = stateMark(*k, "per_thread");
     if (!importedFrom(*k).empty())
       rw.imported.insert(d.name);
     for (NodePtr &c : k->kids[2]->kids) {
@@ -795,6 +806,7 @@ void addThreadedStates(const Node &program,
       StaticFamily f;
       f.name = name;
       f.isState = true;
+      f.perThread = d.perThread;
       f.type = syntax::clone(*d.type);
       if (d.invariant) {
         f.invariant = syntax::clone(*d.entryInvariant);
@@ -889,6 +901,7 @@ rewriteStatics(Node &program, const std::set<std::string> &declared,
     }
     if (ok) {
       f.type = syntax::clone(*ret.kids[0]->kids[1]);
+      f.perThread = stateMark(k, "per_thread");
       for (const NodePtr &c : k.kids[2]->kids) {
         if (c->kind == NodeKind::Invariant && !f.invariant)
           f.invariant = syntax::clone(*c->kids[0]);
@@ -1017,6 +1030,14 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     if (d == out.states.end())
       continue;
     StateDecl &decl = *const_cast<StateDecl *>(d->second);
+    // The launch drops what `main`'s thread has; nothing would drop the rest.
+    if (decl.perThread && init &&
+        std::count(init->drops.begin(), init->drops.end(), decl.name))
+      errors.emplace_back(
+          k->loc, cat("'", decl.name,
+                      "' is @per_thread, and its type has a drop, which would "
+                      "run for one thread's only: a thread that starts takes "
+                      "over what an ended one left"));
     std::optional<int64_t> v = literal(*k->kids[3]);
     if (v) {
       decl.init = {*v};
@@ -1024,6 +1045,16 @@ ModuleState moduleState(Node &program, const std::set<std::string> &declared,
     }
     // A value computed at run time: the module's init stores it before
     // anything reads the state (ADR 0033).
+    if (decl.perThread) {
+      if (constantInit(*k->kids[3])) {
+        decl.initExpr = syntax::clone(*k->kids[3]);
+        continue;
+      }
+      errors.emplace_back(
+          k->loc, cat("'", decl.name,
+                      "' is @per_thread, so each thread's own starts as the "
+                      "initial value, which must be a constant"));
+    }
     decl.dynamic = true;
     decl.init = {0};
   }

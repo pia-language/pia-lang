@@ -342,7 +342,8 @@ let parse_digits (s : [u8]) (start : usize) (base : int{2..36}) (limit : u64) : 
   let going : mutable bool = true in
   let b : u64 = base in
   while going && i < len s
-    invariant start <= i && i <= len s
+    invariant start <= i
+    invariant i <= len s
     invariant run s start base + start = i + run s i base
     invariant going = false ==> run s i base = 0
     invariant over = false ==> acc = num s start i base (limit + 1) && acc <= limit
@@ -558,7 +559,8 @@ let fill_digits (dst : borrowed inout mutable [u8]) (start : usize) (v : u64) (b
   let p : mutable usize = e in
   digits_value_empty v dst e base;
   while p > start
-    invariant start <= p && p <= e
+    invariant start <= p
+    invariant p <= e
     invariant digits_value q dst p e base = v
     invariant p > start ==> dig_count q base = p - start
     invariant p = start ==> q = 0

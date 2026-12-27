@@ -47,6 +47,10 @@ private:
 // from the process.
 llvm::Expected<std::unique_ptr<llvm::orc::LLJIT>> objectLinker();
 
+// An object that defines the routines of the threads' slots
+// (codegen/ThreadSlots.h), for the code of hostEngine, which calls them.
+llvm::Expected<std::unique_ptr<llvm::MemoryBuffer>> threadSlotObject();
+
 // As hostEngine, through the compiled-code cache in `cacheDir` (ADR 0097,
 // section 4): an object compiled before for the same module, embeds,
 // compiler and host is loaded instead of compiled again, and one compiled

@@ -120,6 +120,54 @@ class ImportTest(unittest.TestCase):
         self.assertEqual([value(r[i]) for i in (1, 2, 3, 4, 7)],
                          ["1", "2", "1", "2", "0"])
 
+    # A state that each thread has its own of, `@per_thread`, in an object, in
+    # another object that uses the same instance, and in a cell.
+    def test_per_thread(self):
+        modules = {"first": """module Demo.First : Firsts
+
+interface Firsts = sig
+  let mark = type { n : u64 }
+  let see : (t : type) -> (x : t) -> u64
+  let see8 : (x : u8) -> u64
+end
+
+let mark = type { n : u64 }
+let mark.seen (t : type) : mutable u64 @per_thread = 0
+let see (t : type) (x : t) : u64
+= mark.seen t <- mark.seen t +| 1; mark.seen t
+let see8 (x : u8) : u64 = see x
+""", "second": """module Demo.Second : Seconds
+import Demo.First.Firsts
+
+interface Seconds = sig
+  let again : (x : u8) -> u64
+end
+
+let again (x : u8) : u64 = Demo.First.see x
+"""}
+        objects = []
+        for name, text in modules.items():
+            source = os.path.join(self.dir, name + ".pia")
+            with open(source, "w") as f:
+                f.write(text)
+            objects.append(compile_module(self.dir, source))
+        r, _ = session([
+            "import Demo.First.Firsts", "import Demo.Second.Seconds",
+            "Demo.First.see8 1", "Demo.Second.again 1", "Demo.First.see 1u8",
+            "Demo.First.see 1u16",
+        ], "--iface-path=" + self.dir, *("--module=" + o for o in objects))
+        self.assertEqual([value(x) for x in r[2:]], ["1", "2", "3", "1"])
+        r, _ = session([
+            "let mark = type { n : u64 }",
+            "let mark.seen (t : type) : mutable u64 @per_thread = 4",
+            "let see (t : type) (x : t) : u64 "
+            "= mark.seen t <- mark.seen t +| 1; mark.seen t",
+            "see 1u8", "see 2u8",
+            "let seen : mutable u64 @per_thread = 0",
+        ])
+        self.assertEqual([value(x) for x in r[3:5]], ["5", "6"])
+        self.assertFalse(r[5]["ok"])
+
     # An imported generic is looked at only in a cell that uses an instance
     # of it, and so is a definition of the session's own (#1783).
     def test_unused_imports_cost_no_goals(self):

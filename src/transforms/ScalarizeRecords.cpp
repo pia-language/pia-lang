@@ -593,6 +593,22 @@ struct RegionLowering : mlir::OpConversionPattern<RegionOp> {
   }
 };
 
+// A state that each thread has its own of (transforms/PerThread.h) is named
+// on its op and on each argument that takes it, and leaf `i` of a record is
+// named with it.
+constexpr llvm::StringLiteral kPerThread = "pia.per_thread";
+mlir::StringAttr threadLeaf(mlir::DictionaryAttr d, unsigned i) {
+  auto key = d ? d.getAs<mlir::StringAttr>(kPerThread) : mlir::StringAttr();
+  return key ? mlir::StringAttr::get(key.getContext(),
+                                     key.getValue() + "$" + llvm::Twine(i))
+             : key;
+}
+void markThreadLeaf(mlir::DictionaryAttr from, unsigned i,
+                    mlir::Operation &to) {
+  if (mlir::StringAttr key = threadLeaf(from, i))
+    to.setAttr(kPerThread, key);
+}
+
 // A module state that holds a record (ADR 0120) is one global per field,
 // `__pia_state_p$0`, `__pia_state_p$1`, as a buffer of records is a buffer
 // per field. Its initial scalars are the fields' in the same order; a
@@ -616,6 +632,7 @@ struct StateLowering : mlir::OpConversionPattern<StateOp> {
           make<StateOp>(rw, op.getLoc(), t,
                         rw.getStringAttr(op.getSymbol() + "$" + llvm::Twine(i)),
                         rw.getArrayAttr({v}));
+      markThreadLeaf(op->getAttrDictionary(), i, *field);
       fields.push_back(field);
     }
     llvm::SmallVector<llvm::SmallVector<Value>> results;
@@ -1449,6 +1466,12 @@ mlir::LogicalResult scalarizeRecordsIn(mlir::ModuleOp module, bool proofs) {
           list.erase("pia.lower_access");
           d = list.getDictionary(ctx);
         }
+        if (elementRecord(ps[i].type))
+          if (mlir::StringAttr key = threadLeaf(d, next - base)) {
+            mlir::NamedAttrList list(d);
+            list.set(kPerThread, key);
+            d = list.getDictionary(ctx);
+          }
         // An `option` of a reference is one address at the C boundary:
         // its tag's leaf says so, and the reference's leaf follows.
         if (d && d.get(PiaDialect::getOneAddressAttrName())) {

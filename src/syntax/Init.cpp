@@ -289,7 +289,10 @@ ModuleInit moduleInit(const Node &resolved,
       continue;
     if (stateItem(*k)) {
       states.insert(k->text);
-      if (!literalValue(*k->kids[3])) {
+      // Each thread's own `@per_thread` state starts as a constant, which
+      // sema checks: no init computes it.
+      if (!literalValue(*k->kids[3]) &&
+          !findAttr(attrsOfItem(*k), "per_thread")) {
         dynamicValue[k->text] = k->kids[3].get();
         out.dynamic.push_back(k->text);
       }

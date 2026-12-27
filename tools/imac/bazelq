@@ -14,8 +14,8 @@ Commands that execute no actions (version, help, info, query, shutdown, clean,
 mod, license) skip the queue. A command started from inside a queued command
 (BAZELQ_HELD is set) also skips it, so nesting cannot deadlock.
 
-Each ticket is a file in $BAZELQ_DIR/tickets (default ~/.cache/bazelq) that its
-owner holds an flock on for as long as it lives. A ticket whose lock is free
+Each ticket is a file in $BAZELQ_DIR/tickets (default /Users/Shared/pia-bazelq
+if it exists, which accounts share, else ~/.cache/bazelq) that its owner holds an flock on for as long as it lives. A ticket whose lock is free
 belongs to a process that died, and is removed, so a killed build never blocks
 the queue. The number of slots is read from $BAZELQ_SLOTS, else from
 $BAZELQ_DIR/slots, else 1. Changing the file takes effect for waiting tickets
@@ -34,7 +34,11 @@ import subprocess
 import sys
 import time
 
-QDIR = os.path.expanduser(os.environ.get("BAZELQ_DIR", "~/.cache/bazelq"))
+# The queue that every account on the machine shares, once
+# tools/imac/install_tests.sh has made it for the nightly macOS tests.
+SHARED = "/Users/Shared/pia-bazelq"
+QDIR = os.path.expanduser(os.environ.get("BAZELQ_DIR") or
+                          (SHARED if os.path.isdir(SHARED) else "~/.cache/bazelq"))
 TICKETS = os.path.join(QDIR, "tickets")
 DEFAULT_SLOTS = 1
 POLL_SECS = 2.0

@@ -445,12 +445,11 @@ let take_in (r : region) (p : inout mutable Pia.Mem.Slab.slab u8 r) (t : u32) (u
      let z = Pia.Mem.Slab.bsize i in
      let at = Pia.Mem.Slab.offset i z in
      assert (at + z <= p.n * 64 && z >= k);
-     scaled at (at + z) u;
-     scaled (at + z) (p.n * 64) u;
+     fits_kept (old p) p u;
+     in_mem p u at (at + z);
      scaled k z u;
      units_span at z u;
      let b : mutable Pia.Mem.Pool.lease u8 = { slot = p.mem.[at * u .. (at + z) * u]; i = ((t << 30) | i); owner = o } in
-     fits_kept (old p) p u;
      Ok b)
 
 (* A slab that fit u-byte units still does while it is well formed and
@@ -669,22 +668,32 @@ let give_in (r : region) (@keeps p : inout mutable Pia.Mem.Slab.slab u8 r) (w : 
   let s : usize = x2 >> 9 in
   let z : u64 = 1u64 << (x2 & 7) in
   let at : usize = s * 64 + ((x2 >> 3) & 63) * z in
-  scaled (at + z) (p.n * 64) u;
+  in_mem p u at (at + z);
   units_span at z u;
   Pia.Mem.Slab.give_masked p b 1073741823;
-  if (z * u) % 16384 = 0 then
-    (let um : u64 = (18446744073709551615u64 >> ((64 -| z) & 63)) << ((((x2 >> 3) & 63) * z) & 63) in
-     let d : u64 = popcount (w & um) in
-     let more : usize = (z - d) * u in
-     if cached + more <= 4194304 then
-       (cached <- cached + more;
-        w | um)
-     else
-       (cached <- cached -| d * u;
-        let m = p.mem.[at * u .. (at + z) * u] in
-        let _ = advise m (len m) Pia.Sys.Posix.madv_release in
-        w & ~um))
+  if (z * u) % 16384 = 0 then keep_pages w cached p.mem.[at * u .. (at + z) * u] x2 u
   else w
+
+(* What give_in does with a block of whole pages, x its number in its
+   slab: they stay charged while the cache has room, and are released
+   otherwise. On its own so that give_in's goals do not carry the
+   masks. *)
+let keep_pages (w : u64) (cached : inout mutable usize) (m : [u8]) (x2 : u64) (u : int{512..2097152}) : u64
+  requires cached <= 4194304
+  ensures cached <= 4194304
+  costs calls <= 2
+  costs iterations <= 0
+= let z : u64 = 1u64 << (x2 & 7) in
+  let um : u64 = (18446744073709551615u64 >> ((64 -| z) & 63)) << ((((x2 >> 3) & 63) * z) & 63) in
+  let d : u64 = popcount (w & um) in
+  let more : usize = (z - d) * u in
+  if cached + more <= 4194304 then
+    (cached <- cached + more;
+     w | um)
+  else
+    (cached <- cached -| d * u;
+     let _ = advise m (len m) Pia.Sys.Posix.madv_release in
+     w & ~um)
 
 let give (r : region) (@keeps h : inout mutable heap r) (b : moved mutable Pia.Mem.Pool.lease u8 r) : unit
 = let x = b.i in
@@ -845,15 +854,21 @@ let lemma idle_at (r : region) (p : Pia.Mem.Slab.slab u8 r) (g : usize) (k : usi
   else if k < 24 then eight_at p (g * 32 + 16) (g * 32 + k)
   else eight_at p (g * 32 + 24) (g * 32 + k)
 
+(* The same, for span y of the page. *)
+let lemma idle_y (r : region) (p : Pia.Mem.Slab.slab u8 r) (g : usize) (y : usize) : unit
+  requires len p.cls >= p.used && idle_page p g && g <= 65536 && g * 32 <= y && y < g * 32 + 32
+  ensures y < p.used ==> p.cls.[y] >= 7
+= idle_at p g (y - g * 32)
+
 (* No block of an idle page is live, so no lease views its bytes: what
    makes releasing it sound. *)
 let lemma page_free (r : region) (p : Pia.Mem.Slab.slab u8 r) (g : usize) : unit
   requires Pia.Mem.Slab.ok p && idle_page p g
   ensures g <= 65536 && (forall (x : u32). (x >> 14) = g ==> Pia.Mem.Blocks.Blocks.live p.heap x = false)
 = idle_at p g 0;
-  for k in 0 .. 32
-    invariant forall (y in g * 32 .. g * 32 + k). y < p.used ==> p.cls.[y] >= 7
-  do idle_at p g k done;
+  for y in g * 32 .. g * 32 + 32
+    invariant forall (z in g * 32 .. y). z < p.used ==> p.cls.[z] >= 7
+  do idle_y p g y done;
   Pia.Mem.Slab.idle_free p (g * 32) (g * 32 + 32)
 
 (* What a give to span s of tier 0 leaves to do (#1258). When it left the
@@ -939,7 +954,7 @@ let settle1 (r : region) (@keeps h : inout mutable heap r) (s : usize) : unit
 (* Units a and b of tier p, of units of u bytes, a span of 64 apart at
    most, start and end inside its memory, in order. *)
 let lemma in_mem (r : region) (p : Pia.Mem.Slab.slab u8 r) (u : usize) (a : usize) (b : usize) : unit
-  requires (u = 512 || u = 32768 || u = 2097152) && fits p u
+  requires (u = 8 || u = 512 || u = 32768 || u = 2097152) && fits p u
   requires a <= b && b <= p.n * 64
   ensures a * u <= b * u && b * u <= len p.mem
 = scaled a b u;

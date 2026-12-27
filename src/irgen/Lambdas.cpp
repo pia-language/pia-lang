@@ -866,7 +866,7 @@ std::optional<std::string> Gen::functionArgument(const Node &value,
   const bool imported = !adlModule_.empty() && adlModule_ != moduleName_;
   const bool binds =
       reference && (trusted_ || imported) && saysReenters(set[0]->item);
-  if (!binds && refuseStateValue(name, *set[0]))
+  if (!reference && refuseStateValue(name, *set[0]))
     return std::nullopt;
   if (set[0]->isGeneric() && !given) {
     fail(name, cat("'", name.text,
@@ -888,8 +888,13 @@ std::optional<std::string> Gen::functionArgument(const Node &value,
   // A reference is called as its arrow says, with no buffers after the
   // arguments, so it may not reach a static either.
   ensureStaticParams(f);
+  // Except one that each thread has its own of: the reference's code finds it
+  // when it is called.
+  bool holds = llvm::any_of(f.params, [&](const sema::Param &p) {
+    return p.isStatic && !perThread(p.name);
+  });
   if (!binds && writtenParams(f) == arrow.domains.size() && reference &&
-      f.params.size() != arrow.domains.size()) {
+      holds) {
     failStateValue(name, f);
     return std::nullopt;
   }
@@ -947,7 +952,7 @@ std::optional<std::string> Gen::functionArgument(const Node &value,
   arrowContracts(arrow, NodeKind::Requires, {}, *cs);
   arrowContracts(arrow, NodeKind::Ensures, {}, *cs, at);
   item->add(std::move(call));
-  if (binds) {
+  if (reference) {
     item->flags = "reference_entry";
     if (options_.collect)
       options_.collect->binds.insert(symbol);

@@ -18,6 +18,7 @@
 
 #include "codegen/Codegen.h"
 #include "codegen/Lowerings.h"
+#include "codegen/ThreadSlots.h"
 #include "comptime/Comptime.h"
 #include "comptime/Jit.h"
 #include "dialect/PiaDialect.h"
@@ -1290,6 +1291,19 @@ struct Session::Impl {
       }
       items.push_back(std::move(it));
     }
+    // A session's own state is kept, reset and carried over as one value.
+    for (const NodePtr &k : a.tree->kids)
+      if (k->loc.offset >= a.cellOffset && isStateItem(*k) &&
+          sema::stateMark(*k, "per_thread")) {
+        error(r.events,
+              cat("'", k->text,
+                  "' is @per_thread, which a session's own state cannot be: "
+                  "declare it in a module and import that, or as a static of "
+                  "a generic type"),
+              where(a, k->loc.line, k->loc.column));
+        r.ok = false;
+        return r;
+      }
     if (items.empty() && mode != Mode::Check && mode != Mode::Type)
       return r; // only comments
     if (mode == Mode::Spawn &&
@@ -2570,6 +2584,14 @@ struct Session::Impl {
       error(r.events, cat("no loaded module defines '", name, "'"));
       r.ok = false;
       return nullptr;
+    }
+    // The routines of the threads' slots.
+    for (llvm::StringRef routine : codegen::kThreadSlotRoutines) {
+      auto f = module.lookupSymbol<mlir::LLVM::LLVMFuncOp>(routine);
+      bool finds = routine == codegen::kThreadSlotRoutines[0] &&
+                   module.lookupSymbol(codegen::kMyThreadSlot);
+      if (finds || (f && f.isExternal()))
+        external[routine.str()] = modules->routine(routine.str());
     }
     // The engine compile-time calls run in too (ADR 0097).
     std::string jitError;

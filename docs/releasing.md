@@ -40,6 +40,15 @@ failed Linux jobs from being re-run, so macOS moved after the merge (Dean,
   for it. It does not repeat the macOS proofs and tests: the runs above cover
   `main`, and a second set would take machines from them. A night after a day
   with no commits proves nothing.
+- **Dean's iMac tests `main` too**, once a night, and a release's commit at any
+  hour, while nobody is using it (Dean, 2026-12-26). It runs every macOS proof
+  and test, and the lldb and link checks, on the commit that main's newest
+  macOS run tests, and reports the commit status `macOS tests (iMac)`. A
+  failure on `main` files the same bug as CI's. It is a second opinion that
+  waits for no machine: `latest` and releases still need CI's own macOS jobs.
+  The iMac asks GitHub for work and is not a registered runner, so no pull
+  request can reach it. `tools/imac/install_tests.sh` sets it up, under an
+  account that cannot open anyone's files.
 - **A red macOS run on `main`** files a `bug` + `P0` issue titled "macOS tests
   fail on main", or adds the run to the open one. It is a compiler bug until
   shown otherwise ([CLAUDE.md](https://github.com/pia-language/pia-lang/blob/main/CLAUDE.md)):
