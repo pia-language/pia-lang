@@ -1,0 +1,213 @@
+(* Pia.Task.Crew.Io (#986, ADR 0119): sockets and time for tasks that four
+   workers run. tests/std/task_crew_io_run_test runs it. *)
+import Pia.Mem.Alloc.Allocators
+import Pia.Sys.Poll.Poll { now }
+import Pia.Sys.Net.Net { address, host }
+import Pia.Task.Crew.Crews { hand, thread, spawn, rest, join, run }
+import Pia.Task.Crew.Io.Ios { stream, listener, trouble, ends, pair, listen, address_of, accept, connect, read, write_all, finish, limit_to, no_limit, stop, close, sleep }
+
+(* Gives back what comes until the other side has ended, and is how much. *)
+let echo (k : borrowed inout mutable hand) (s : moved stream) : u64
+= let buf : mutable [u8; 256] = zeros in
+  let all : mutable u64 = 0 in
+  let left : mutable u64 = 1'000'000 in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    match read k s buf with
+    | Err _ -> left <- 0
+    | Ok n ->
+      if n = 0 then left <- 0
+      else
+        (match write_all k s buf.[0 .. n] with
+         | Err _ -> left <- 0
+         | Ok -> all <- all +| n)
+  done;
+  close k s;
+  all
+
+(* Four tasks at once that do `g`, each with a number of its own, and what they
+   gave in all. *)
+let meta Job (f : type) : concept = sig
+  let apply : (g : borrowed f) -> (k : borrowed inout mutable hand) -> (i : u32) -> u64
+end
+let quartet (f : type where Job f && Shareable f && Sendable f) (k : borrowed inout mutable hand) (g : borrowed f) (at : u32) (step : u32) : u64
+= match spawn k (let [borrowed g, at] (k : borrowed inout mutable hand) : u64 => apply g k at) with
+  | Err _ -> 0
+  | Ok a ->
+  match spawn k (let [borrowed g, at, step] (k : borrowed inout mutable hand) : u64 => apply g k (at +| step)) with
+  | Err _ -> join k a
+  | Ok b ->
+  match spawn k (let [borrowed g, at, step] (k : borrowed inout mutable hand) : u64 => apply g k (at +| step +| step)) with
+  | Err _ -> (let x = join k a in x +| join k b)
+  | Ok c ->
+    let w = apply g k (at +| step +| step +| step) in
+    let x = join k a in
+    let y = join k b in
+    let z = join k c in
+    w +| x +| y +| z
+let sixteen (f : type where Job f && Shareable f && Sendable f) (k : borrowed inout mutable hand) (g : borrowed f) (at : u32) : u64
+= quartet k (let [borrowed g] (k : borrowed inout mutable hand) (i : u32) : u64 => quartet k g i 1) at 4
+let everyone (f : type where Job f && Shareable f && Sendable f) (k : borrowed inout mutable hand) (g : borrowed f) : u64
+= quartet k (let [borrowed g] (k : borrowed inout mutable hand) (i : u32) : u64 => sixteen k g i) 0 16
+
+(* 64 tasks wait for a connection each. *)
+let serve (k : borrowed inout mutable hand) (l : borrowed listener) : u64
+= everyone k (let [borrowed l] (k : borrowed inout mutable hand) (i : u32) : u64 =>
+    match accept k l with
+    | Err _ -> 0
+    | Ok s -> echo k s)
+
+(* Reads until `buf` is full, or the other side has ended. *)
+let fill (k : borrowed inout mutable hand) (s : borrowed stream) (buf : out mutable [u8]) : usize
+  ensures result <= len buf
+= let d : mutable usize = 0 in
+  let go : mutable bool = true in
+  while go && d < len buf
+    invariant d <= len buf
+    decreases (if go then 1 + len buf - d else 0)
+  do
+    match read k s buf.[d .. len buf] with
+    | Err _ -> go <- false
+    | Ok n -> if n = 0 then go <- false else d <- d + n
+  done;
+  d
+
+(* Sends 100 messages of its own, and counts those that come back whole. *)
+let talk (k : borrowed inout mutable hand) (at : address) (me : u8) : u64
+= match connect k at 10'000'000'000 with
+  | Err _ -> 0
+  | Ok s ->
+    let good : mutable u64 = 0 in
+    for i in 0 .. 100 do
+      let x : u8 = i ^ me in
+      let said : mutable [u8; 200] = zeros in
+      let heard : mutable [u8; 200] = zeros in
+      for j in 0 .. 200 do said.[j] <- x done;
+      (match write_all k s said with | Err _ -> () | Ok -> ());
+      let n = fill k s heard in
+      if n = 200 && heard.[0] = x && heard.[199] = x then good <- good +| 1
+    done;
+    (match finish s with | Err _ -> () | Ok -> ());
+    close k s;
+    good
+
+let clients (k : borrowed inout mutable hand) (at : address) : u64
+= everyone k (let [at] (k : borrowed inout mutable hand) (i : u32) : u64 => talk k at (i & 63))
+
+let served (k : borrowed inout mutable hand) : u64
+= match listen k { host = V4 0x7F00'0001; port = 0 } 64 with
+  | Err _ -> 1
+  | Ok l ->
+    let n : u64 =
+      (match address_of l with
+       | Err _ -> 2
+       | Ok at ->
+         match spawn k (let [at] (k : borrowed inout mutable hand) : u64 => clients k at) with
+         | Err _ -> 3
+         | Ok h ->
+           let bytes = serve k l in
+           let good = join k h in
+           if bytes = 1'280'000 then good else 4) in
+    close k l;
+    n
+
+(* Reads until the other side has ended, and is how much came. *)
+let drain (k : borrowed inout mutable hand) (s : moved stream) : u64
+= let buf : mutable [u8; 256] = zeros in
+  let all : mutable u64 = 0 in
+  let left : mutable u64 = 1'000'000 in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    match read k s buf with
+    | Err _ -> left <- 0
+    | Ok n -> if n = 0 then left <- 0 else all <- all +| n
+  done;
+  close k s;
+  all
+
+(* A megabyte through a socket that has room for less, to a reader that starts
+   late. *)
+let poured (k : borrowed inout mutable hand) : u64
+= match pair k with
+  | Err _ -> 1
+  | Ok two ->
+    let { a; b } = two in
+    match spawn k (let [moved b] (k : borrowed inout mutable hand) : u64 =>
+      ((match sleep k 20'000'000 with | Err _ -> () | Ok -> ()); drain k b)) with
+    | Err back -> (close k a; back k)
+    | Ok h ->
+      let some : [u8; 1000] = zeros in
+      for i in 0 .. 1000 do (match write_all k a some with | Err _ -> () | Ok -> ()) done;
+      (match finish a with | Err _ -> () | Ok -> ());
+      let n = join k h in
+      close k a;
+      n
+let why (r : result usize trouble) : u64
+= match r with
+  | Ok _ -> 0
+  | Err e -> (match e with | Timed_out -> 1 | Stopped -> 2 | _ -> 3)
+
+(* A read whose time is up, one that another task stops, and one that waits in
+   vain first and then has what it waited for. *)
+let given_up (k : borrowed inout mutable hand) : u64
+= match pair k with
+  | Err _ -> 9
+  | Ok two ->
+    let { a; b } = two in
+    let buf : mutable [u8; 8] = zeros in
+    let t = now in
+    let first : u64 =
+      (match limit_to k a 5'000'000 with
+       | Err _ -> 9
+       | Ok -> why (read k a buf)) in
+    let took = now -| t in
+    let second : u64 =
+      (match no_limit k a with
+       | Err _ -> 9
+       | Ok ->
+         match write_all k b buf with
+         | Err _ -> 9
+         | Ok -> (match read k a buf with | Ok n -> n | Err _ -> 9)) in
+    let third : u64 =
+      (match spawn k (let [borrowed a] (k : borrowed inout mutable hand) : u64 =>
+         (let some : mutable [u8; 8] = zeros in why (read k a some))) with
+       | Err _ -> 9
+       | Ok h ->
+         (match sleep k 2'000'000 with | Err _ -> () | Ok -> ());
+         stop k a;
+         join k h) in
+    close k a;
+    close k b;
+    (if took >= 5'000'000 then 1000 else 0) +| first * 100 +| second * 10 +| third
+
+(* Sleeps, each in a task, all at once. *)
+let naps (k : borrowed inout mutable hand) : u64
+= everyone k (let (k : borrowed inout mutable hand) (i : u32) : u64 =>
+    (let t = now in
+     let ns = (i & 63) * 300'000u64 in
+     match sleep k ns with
+     | Err _ -> 0
+     | Ok -> if now -| t >= ns then 1 else 0))
+
+(* `what`: 1 to 4, one of the above, and is what it gave. *)
+let tried (k : borrowed inout mutable hand) (what : u32) : u64
+= if what = 1 then served k else if what = 2 then poured k else if what = 3 then given_up k else naps k
+
+let try (n : int{1..64}) (what : u32) : u64
+= match run n (let [what] (k : borrowed inout mutable hand) : u64 => tried k what) with | Ok x -> x | Err _ -> 77
+
+let runs (n : int{1..64}) : int{0..4}
+= if try n 1 <> 6400 then 1
+  else if try n 2 <> 1'000'000 then 2
+  else if try n 3 <> 1182 then 3
+  else if try n 4 <> 64 then 4
+  else 0
+
+let main () : i32
+= let four = runs 4 in
+  if four > 0 then four
+  else (let one = runs 1 in if one > 0 then 10 + one else 0)

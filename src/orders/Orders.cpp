@@ -308,16 +308,18 @@ std::optional<Id> race(const Graph &g, Id e) {
   return found;
 }
 
-// Whether an atomic event shares only a part of its place with another, of
-// which the model says nothing.
-bool splits(const Graph &g, const Event &x) {
-  bool found = false;
-  g.each([&](Id a) {
-    const Event &y = g[a];
-    found |= atomic(y) && y.life == x.life && overlap(x, y) &&
-             (x.place != y.place || x.size != y.size);
-  });
-  return atomic(x) && found;
+// An atomic event that shares only a part of its place with the atomic `x`,
+// of which the model says nothing.
+std::optional<Id> splits(const Graph &g, const Event &x) {
+  std::optional<Id> found;
+  if (atomic(x))
+    g.each([&](Id a) {
+      const Event &y = g[a];
+      if (atomic(y) && y.life == x.life && overlap(x, y) &&
+          (x.place != y.place || x.size != y.size))
+        found = a;
+    });
+  return found;
 }
 
 // Leaves a thread's code.
@@ -744,7 +746,8 @@ private:
     }
     Held held = holds(g, me);
     g[me].life = lives_.try_emplace(held.by, int(lives_.size())).first->second;
-    if (splits(g, g[me])) {
+    if (std::optional<Id> other = splits(g, g[me])) {
+      result_.split = {g[*other].where, e.where};
       result_.complete = false;
       return;
     }

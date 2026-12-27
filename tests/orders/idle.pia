@@ -7,7 +7,7 @@
 import Pia.Sys.Thread.Threads { spawn, join }
 import Pia.Task.Queue.Queues { address, held }
 import Pia.Task.Shared.Shareds { put, take, some }
-import Pia.Task.Idle.Idlers { rest, rouse }
+import Pia.Task.Idle.Idlers { rest, leave, rouse }
 
 (* 2 if the worker took the task, and otherwise the worker it roused, which can
    only be itself, or 0. *)
@@ -36,3 +36,35 @@ let nobody_sleeps_through () : bool @anyorder
   let link : mutable [u64; 1] = zeros in
   let at = address (cast link.[..]) in
   if at = 0 then true else program (cast words.[..]) (cast list.[..]) at
+
+(* The same for a worker that wakes for a reason of its own, and so may be on
+   the list as awake while the task is queued. 4 if it was roused before. *)
+let again (q : borrowed [atomic u64]) (idle : borrowed [atomic u64]) : u64
+= if len q = 48 && len idle = 17 then
+    (if leave idle 1 = false then 4
+     else if take q <> 0 then 2
+     else if rest idle 1 false && some q then rouse idle
+     else 0)
+  else 3
+
+let program_again (q : borrowed [atomic u64]) (idle : borrowed [atomic u64]) (at : u64{1..}) : bool
+  requires len q = 48 && len idle = 17
+= let _ = rest idle 1 false in
+  match spawn (let [borrowed q, borrowed idle] (n : u32) : u64 => again q idle) 0 with
+  | Err _ -> true
+  | Ok other ->
+    assume held at;
+    put q at;
+    let mine = rouse idle in
+    let theirs = join other in
+    let there = take q <> 0 in
+    if theirs = 2 then there = false
+    else if theirs = 4 then there && mine = 1
+    else there && mine +| theirs = 1
+
+let nobody_sleeps_through_later () : bool @anyorder
+= let words : mutable [u64; 48] = zeros in
+  let list : mutable [u64; 17] = zeros in
+  let link : mutable [u64; 1] = zeros in
+  let at = address (cast link.[..]) in
+  if at = 0 then true else program_again (cast words.[..]) (cast list.[..]) at

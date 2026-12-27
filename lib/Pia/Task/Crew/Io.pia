@@ -1,0 +1,307 @@
+(* Pia.Task.Crew.Io (#986, ADR 0119, section 7a): sockets and time for tasks
+   that several OS threads run, the `Pia.Io` of a crew. A task that would wait
+   for the other side, or until a time, lets its worker run others, and goes on
+   once the system says that there is something to do.
+
+   Each call first tries to do its work, and waits only if there is nothing to
+   do yet, so a stream that always has bytes ready costs no more than the calls
+   of Pia.Sys.Net.
+
+   Trusted for this: the gate of a socket is its own from when it is opened
+   until it is closed (Pia.Task.Crew.Net). *)
+module Pia.Task.Crew.Io @trusted : Ios
+
+import Pia.Sys.Fs.Fs { errno }
+import Pia.Sys.Net.Net { socket }
+import Pia.Task.Queue.Queues { held }
+import Pia.Task.Crew.Line.Lines { line, no_line, door_at }
+import Pia.Task.Crew.Net.Nets as Net
+import Pia.Task.Crew.Crews { hand, wait_at, open_doors, port_of, spend }
+
+interface Ios = sig
+  (** Why something could not be done: the system said so, there was no memory, `limit_to`'s time was up, or `stop` was called. *)
+  let trouble = type | System of errno | No_memory | Timed_out | Stopped @sendable @shareable
+  (** A connection. Its bytes come out in the order they went in at the other side. One task may read while another writes. *)
+  let stream = type { gate : u64; sock : socket } @linear @sealed @sendable @shareable
+  (** Where others connect to. *)
+  let listener = type { gate : u64; sock : socket } @linear @sealed @sendable @shareable
+  (** Two streams connected to each other. *)
+  let ends = type { a : stream; b : stream } @linear
+  let pair : (k : borrowed hand) -> result ends trouble
+  (** A stream, and the socket at the other end of it, for a thread that is none of the crew's (Pia.Task.Crew.Offload). *)
+  let halves = type { here : stream; there : socket } @linear
+  let half : (k : borrowed hand) -> result halves trouble
+  (** Lets others connect to `at`, with room for `queued` of them until they are accepted. With port 0 the system picks one, which `address_of` tells. *)
+  let listen : (k : borrowed hand) -> (at : Pia.Sys.Net.address) -> (queued : int{1..65535}) -> result listener trouble
+  let address_of : (l : borrowed listener) -> result Pia.Sys.Net.address trouble
+  (** The next connection. Any number of tasks may wait for one, and each connection goes to one of them. *)
+  let accept : (k : borrowed inout mutable hand) -> (l : borrowed listener) -> result stream trouble @reenters
+    costs stack <= 14336
+  (** Connects to `to'`, in at most `ns` nanoseconds, or, with 0, in as long as the system takes. *)
+  let connect : (k : borrowed inout mutable hand) -> (to' : Pia.Sys.Net.address) -> (ns : u64) -> result stream trouble @reenters
+    costs stack <= 14336
+  (** Waits until there is something to read, reads what there is, at most len buf bytes, and gives how many. Zero says that the other side has ended its writes. *)
+  let read : (k : borrowed inout mutable hand) -> (s : borrowed stream) -> (buf : out mutable [u8]) -> result usize trouble @reenters
+    ensures (match result with | Ok n -> n <= len buf | Err _ -> true)
+    costs stack <= 14336
+  (** Writes every byte, and waits while there is no room. *)
+  let write_all : (k : borrowed inout mutable hand) -> (s : borrowed stream) -> (buf : [u8]) -> result unit trouble @reenters
+    costs stack <= 3072
+  (** Ends this side's writes: the other side reads what is on its way, and then 0. *)
+  let finish : (s : borrowed stream) -> result unit trouble
+  (** No call on the stream waits past `ns` nanoseconds from now, until the next limit. *)
+  let limit_to : (k : borrowed hand) -> (s : borrowed stream) -> (ns : u64) -> result unit trouble
+  let limit_to : (k : borrowed hand) -> (l : borrowed listener) -> (ns : u64) -> result unit trouble
+  let no_limit : (k : borrowed hand) -> (s : borrowed stream) -> result unit trouble
+  let no_limit : (k : borrowed hand) -> (l : borrowed listener) -> result unit trouble
+  (** No call on it waits from now on, and those that do now end with `Stopped`. *)
+  let stop : (k : borrowed hand) -> (s : borrowed stream) -> unit
+  let stop : (k : borrowed hand) -> (l : borrowed listener) -> unit
+  let close : (k : borrowed hand) -> (s : moved stream) -> unit
+  let close : (k : borrowed hand) -> (l : moved listener) -> unit
+  (** Waits for `ns` nanoseconds at least. *)
+  let sleep : (k : borrowed inout mutable hand) -> (ns : u64) -> result unit trouble @reenters
+    costs stack <= 3072
+end
+
+let trouble = type | System of errno | No_memory | Timed_out | Stopped @sendable @shareable
+let stream = type { gate : u64; sock : socket } @linear @sealed @sendable @shareable
+let listener = type { gate : u64; sock : socket } @linear @sealed @sendable @shareable
+let ends = type { a : stream; b : stream } @linear
+
+let halves = type { here : stream; there : socket } @linear
+
+let because (e : Net.refusal) : trouble
+= match e with
+  | Told why -> System why
+  | No_room -> No_memory
+
+(* What to do after a call that could not go on: 0 to give up, 1 to try again
+   at once, and 2 to wait first. *)
+let next_try (e : errno) : int{0..2}
+= match e with
+  | Again -> 2
+  | Interrupted -> 1
+  | _ -> 0
+
+(* Waits until there was news at the gate since `seen`, of one direction. The
+   worker that runs the task may be another one afterwards. *)
+let await (k : borrowed inout mutable hand) (gate : u64) (sock : borrowed socket) (reads : bool) (seen : u64) : result unit trouble @reenters
+= match port_of k with
+  | Err e -> Err (because e)
+  | Ok port ->
+    let place : mutable [u64; 2] = zeros in
+    let door = door_at place in
+    assume held gate;
+    match Net.stand_at port gate sock.raw reads seen door with
+    | Stands -> (wait_at k door; Ok ())
+    | Try_again -> Ok ()
+    | Too_late -> Err Timed_out
+    | Halted -> Err Stopped
+    | Refused e -> Err (System e)
+
+let ticks (gate : u64) (reads : bool) : u64 = assume held gate; Net.ticks gate reads
+
+let gated (k : borrowed hand) (s : moved socket) (one : bool) : result stream trouble
+= match port_of k with
+  | Err e -> (Pia.Sys.Net.close s; Err (because e))
+  | Ok port ->
+    match Net.open_gate port one with
+    | Err e -> (Pia.Sys.Net.close s; Err (because e))
+    | Ok gate -> Ok { gate = gate; sock = s }
+
+(* The socket goes first, so that the system has no more news of it. With no
+   port there is no list to put the gate on, and it is kept for nobody. *)
+let part (k : borrowed hand) (gate : u64) (sock : moved socket) : unit
+= Pia.Sys.Net.close sock;
+  match port_of k with
+  | Err _ -> ()
+  | Ok port -> (assume held gate; Net.close_gate port gate)
+
+let close (k : borrowed hand) (s : moved stream) : unit = let { gate; sock } = s in part k gate sock
+let close (k : borrowed hand) (l : moved listener) : unit = let { gate; sock } = l in part k gate sock
+
+let half (k : borrowed hand) : result halves trouble
+= match Pia.Sys.Net.pair with
+  | Err e -> Err (System e)
+  | Ok two ->
+    let { a; b } = two in
+    match gated k a false with
+    | Err e -> (Pia.Sys.Net.close b; Err e)
+    | Ok one -> Ok { here = one; there = b }
+
+let pair (k : borrowed hand) : result ends trouble
+= match half k with
+  | Err e -> Err e
+  | Ok two ->
+    let { here; there } = two in
+    match gated k there false with
+    | Err e -> (close k here; Err e)
+    | Ok other -> Ok { a = here; b = other }
+
+let listen (k : borrowed hand) (at : Pia.Sys.Net.address) (queued : int{1..65535}) : result listener trouble
+= match Pia.Sys.Net.listen_at at queued with
+  | Err e -> Err (System e)
+  | Ok s ->
+    match gated k s true with
+    | Err e -> Err e
+    | Ok one -> (let { gate; sock } = one in Ok { gate = gate; sock = sock })
+
+let address_of (l : borrowed listener) : result Pia.Sys.Net.address trouble
+= match Pia.Sys.Net.name l.sock with
+  | Err e -> Err (System e)
+  | Ok a -> Ok a
+
+(* What an accept gave: a descriptor, once `go` is 0 and `raw` is not -1. *)
+let asked = type { raw : i32; go : int{0..2}; why : errno } @sendable
+
+let ask (l : borrowed listener) : asked
+= match Pia.Sys.Net.accept_one l.sock with
+  | Ok s -> (let { raw; _ } = s in { raw = raw; go = 0; why = Again })
+  | Err e -> { raw = -1; go = next_try e; why = e }
+
+(* The counts here and below only show the prover an end: they are more tries
+   than a machine can make. *)
+let accept (k : borrowed inout mutable hand) (l : borrowed listener) : result stream trouble
+= let left : mutable u64 = max u64 in
+  let seen : mutable u64 = ticks l.gate true in
+  let got : mutable asked = ask l in
+  let bar : mutable result unit trouble = Ok () in
+  while got.go > 0 && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    (if got.go = 2 then bar <- await k l.gate l.sock true seen);
+    match bar with
+    | Err _ -> left <- 0
+    | Ok -> (seen <- ticks l.gate true; got <- ask l)
+  done;
+  match bar with
+  | Err e -> Err e
+  | Ok ->
+    \ One piece of news may be of many connections, so each lets in the next.
+    let l' : mutable line = no_line in
+    assume held l.gate;
+    Net.next_in l.gate l';
+    open_doors k l';
+    spend k;
+    if got.raw >= 0 then gated k { raw = got.raw } false else Err (System got.why)
+
+(* Until the connection stands, or something went wrong. *)
+let arrive (k : borrowed inout mutable hand) (s : borrowed stream) : result unit trouble @reenters
+= let left : mutable u64 = max u64 in
+  let end' : mutable result unit trouble = Ok () in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    let seen = ticks s.gate false in
+    match Pia.Sys.Net.reached s.sock with
+    | Err e -> (end' <- Err (System e); left <- 0)
+    | Ok there ->
+      if there then left <- 0
+      else
+        (match await k s.gate s.sock false seen with
+         | Err e -> (end' <- Err e; left <- 0)
+         | Ok -> ())
+  done;
+  end'
+
+let limited (k : borrowed hand) (gate : u64) (ns : u64) : result unit trouble
+= match port_of k with
+  | Err e -> Err (because e)
+  | Ok port ->
+    assume held gate;
+    if Net.limit port gate ns then Ok () else Err No_memory
+
+let limit_to (k : borrowed hand) (s : borrowed stream) (ns : u64) : result unit trouble = limited k s.gate (ns +| 1)
+let limit_to (k : borrowed hand) (l : borrowed listener) (ns : u64) : result unit trouble = limited k l.gate (ns +| 1)
+let no_limit (k : borrowed hand) (s : borrowed stream) : result unit trouble = limited k s.gate 0
+let no_limit (k : borrowed hand) (l : borrowed listener) : result unit trouble = limited k l.gate 0
+
+let connect (k : borrowed inout mutable hand) (to' : Pia.Sys.Net.address) (ns : u64) : result stream trouble
+= match Pia.Sys.Net.start_connect to' with
+  | Err e -> Err (System e)
+  | Ok sock ->
+    match gated k sock false with
+    | Err e -> Err e
+    | Ok s ->
+      let timed : result unit trouble = if ns = 0 then Ok () else limit_to k s ns in
+      let made : result unit trouble = (match timed with | Err e -> Err e | Ok -> arrive k s) in
+      match made with
+      | Err e -> (close k s; Err e)
+      | Ok ->
+        let free : result unit trouble = if ns = 0 then Ok () else no_limit k s in
+        match free with
+        | Err e -> (close k s; Err e)
+        | Ok -> Ok s
+
+let read (k : borrowed inout mutable hand) (s : borrowed stream) (buf : out mutable [u8]) : result usize trouble
+= let left : mutable u64 = max u64 in
+  let seen : mutable u64 = ticks s.gate true in
+  let got : mutable result usize errno = Pia.Sys.Net.receive s.sock buf in
+  let go : mutable int{0..2} = (match got with | Ok _ -> 0 | Err e -> next_try e) in
+  let bar : mutable result unit trouble = Ok () in
+  while go > 0 && left > 0
+    invariant (match got with | Ok n -> n <= len buf | Err _ -> true)
+    decreases left
+  do
+    left <- left - 1;
+    (if go = 2 then bar <- await k s.gate s.sock true seen);
+    match bar with
+    | Err _ -> left <- 0
+    | Ok ->
+      seen <- ticks s.gate true;
+      got <- Pia.Sys.Net.receive s.sock buf;
+      go <- (match got with | Ok _ -> 0 | Err e -> next_try e)
+  done;
+  match bar with
+  | Err e -> Err e
+  | Ok ->
+    match got with
+    | Ok n -> spend k; Ok n
+    | Err e -> Err (System e)
+
+let write_all (k : borrowed inout mutable hand) (s : borrowed stream) (buf : [u8]) : result unit trouble
+= let left : mutable u64 = max u64 in
+  let d : mutable usize = 0 in
+  let went : mutable result unit trouble = Ok () in
+  while d < len buf && left > 0
+    invariant d <= len buf
+    decreases left
+  do
+    left <- left - 1;
+    let seen = ticks s.gate false in
+    match Pia.Sys.Net.send_some s.sock buf.[d .. len buf] with
+    | Ok n -> d <- d + n; spend k
+    | Err e ->
+      (let again = next_try e in
+       (if again = 2 then went <- await k s.gate s.sock false seen
+        else if again = 0 then went <- Err (System e));
+       match went with
+       | Err _ -> left <- 0
+       | Ok -> ())
+  done;
+  went
+
+let finish (s : borrowed stream) : result unit trouble
+= match Pia.Sys.Net.finish s.sock with
+  | Err e -> Err (System e)
+  | Ok -> Ok ()
+
+let halt (k : borrowed hand) (gate : u64) : unit
+= assume held gate;
+  let l : mutable line = no_line in
+  Net.halt gate l;
+  open_doors k l
+
+let stop (k : borrowed hand) (s : borrowed stream) : unit = halt k s.gate
+let stop (k : borrowed hand) (l : borrowed listener) : unit = halt k l.gate
+
+let sleep (k : borrowed inout mutable hand) (ns : u64) : result unit trouble
+= match port_of k with
+  | Err e -> Err (because e)
+  | Ok port ->
+    let place : mutable [u64; 2] = zeros in
+    let door = door_at place in
+    if Net.ring_at port door ns then (wait_at k door; Ok ()) else Err No_memory

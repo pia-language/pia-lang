@@ -897,6 +897,8 @@ private:
   bool runsApart(const sema::FuncSig &sig);
 
   bool takesNoCode(const sema::FuncSig &sig);
+  // Whether it is lent a value that a task waits with (`@waits`), to write.
+  bool mayWait(const sema::FuncSig &sig);
 
   static std::optional<uint64_t> foreignStack(const sema::FuncSig &sig);
 
@@ -1796,6 +1798,8 @@ private:
   };
   using Captures = std::vector<Capture>;
 
+  bool takesOver(const Node &item, const Captures &caps, const Capture &one);
+
   // A function type as written: its parameters, its result, and the
   // contracts on its innermost arrow.
   struct Arrow {
@@ -1868,6 +1872,12 @@ private:
   std::string typeAlias(Type t, const std::string &name);
 
   bool inferResult(sema::FuncSig &sig, const Node &at);
+
+  // What the body of `sig` gives when it is generated on its own, and whether
+  // it had no errors; nothing of it stays. `asParams` holds it to what its
+  // parameters' modifiers let it do with them.
+  std::pair<Type, bool> tryBody(const sema::FuncSig &sig, const Node &at,
+                                bool asParams);
 
   bool settleViewResult(sema::FuncSig &sig, const Node &at);
 
@@ -2606,6 +2616,13 @@ private:
                                       std::set<const void *> inside = {});
 
   void checkShared(const Node &program);
+
+  bool holdsOne(const std::set<const void *> &marked, Type t,
+                unsigned depth = 0);
+  bool migrates(Type t);
+  bool sharesThread(mlir::func::FuncOp f);
+
+  void checkMigrates(const Node &within, mlir::func::FuncOp f);
 
   const Sealed *sealedElsewhere(RecordType rt);
 
@@ -4089,6 +4106,8 @@ private:
   std::set<std::string> linearGenerics_; // generic types marked `@linear`
   // The same for `@concurrent`.
   std::set<const void *> concurrent_;
+  std::set<const void *> migrates_; // types marked `@migrates`
+  std::set<const void *> waits_;    // types marked `@waits` or `@migrates`
   std::set<std::string> concurrentGenerics_;
   std::map<std::string, Sealed> sealed_; // types marked `@sealed`, by name
   // Types that say whether they may cross to another task, by name (#75).

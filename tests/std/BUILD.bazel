@@ -154,9 +154,23 @@ filegroup(
         "//lib/Pia:task",
         "//lib/Pia/Task:deque",
         "//lib/Pia/Sys:bell",
+        "//lib/Pia/Sys:helper",
         "//lib/Pia/Task:idle",
+        "//lib/Pia/Task:inbox",
         "//lib/Pia/Task:shared",
+        "//lib/Pia/Task:turns",
         "//lib/Pia/Task:fibre",
+        "//lib/Pia/Task/Crew:chan",
+        "//lib/Pia/Task/Crew:io",
+        "//lib/Pia/Task/Crew:line",
+        "//lib/Pia/Task/Crew:lock",
+        "//lib/Pia/Task/Crew:net",
+        "//lib/Pia/Task/Crew:offload",
+        "//lib/Pia/Task/Crew:promise",
+        "//lib/Pia/Task/Crew:scope",
+        "//lib/Pia/Task/Crew:signal",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task:finish",
         "//lib/Pia/Task:queue",
         "//lib/Pia:io",
         "//lib/Pia/Io:files",
@@ -239,6 +253,19 @@ lit_tests(
         "//lib/Pia/Sync:Signal.pia",
         "//lib/Pia/Sync:Spin.pia",
         "//lib/Pia/Sys:Thread.pia",
+        "//lib/Pia/Sys:Bell.pia",
+        "//lib/Pia/Sys:Helper.pia",
+        "//lib/Pia/Task:Crew.pia",
+        "//lib/Pia/Task:Deque.pia",
+        "//lib/Pia/Task:Fibre.pia",
+        "//lib/Pia/Task:Finish.pia",
+        "//lib/Pia/Task:Idle.pia",
+        "//lib/Pia/Task:Inbox.pia",
+        "//lib/Pia/Task:Shared.pia",
+        "//lib/Pia/Task:Turns.pia",
+        "//lib/Pia/Task/Crew:Line.pia",
+        "//lib/Pia/Task/Crew:Net.pia",
+        "//lib/Pia/Task/Crew:Offload.pia",
         "//lib/Pia/Task:Queue.pia",
         "//lib/Pia/Task:Scope.pia",
         "//lib/Pia/Test:Arb.pia",
@@ -3574,6 +3601,187 @@ sh_test(
     srcs = ["view_box_run_test.sh"],
     args = ["$(rootpath :task_fibre_run)"],
     data = [":task_fibre_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_crew_run.pia: green threads that several OS threads run (#986).
+pia_binary(
+    name = "task_crew_run",
+    src = "Inputs/task_crew_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Task:crew",
+    ],
+)
+
+sh_test(
+    name = "task_crew_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_crew_run)"],
+    data = [":task_crew_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_crew_locks_run.pia: the locks and channels of such tasks (#986).
+pia_binary(
+    name = "task_crew_locks_run",
+    src = "Inputs/task_crew_locks_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task/Crew:chan",
+        "//lib/Pia/Task/Crew:lock",
+    ],
+)
+
+sh_test(
+    name = "task_crew_locks_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_crew_locks_run)"],
+    data = [":task_crew_locks_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_crew_io_run.pia: the sockets and timers of such tasks (#986).
+pia_binary(
+    name = "task_crew_io_run",
+    src = "Inputs/task_crew_io_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Sys:net",
+        "//lib/Pia/Sys:poll",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task/Crew:io",
+    ],
+)
+
+sh_test(
+    name = "task_crew_io_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_crew_io_run)"],
+    data = [":task_crew_io_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/crew_objects_run.pia: tasks of a program that is not compiled as one
+# unit wait on their own stacks too (#986).
+pia_library(
+    name = "crew_objects_run",
+    src = "Inputs/crew_objects_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task/Crew:io",
+        "//lib/Pia/Task/Crew:scope",
+        "//lib/Pia/Task/Crew:signal",
+    ],
+)
+
+cc_test(
+    name = "crew_objects_run_test",
+    srcs = [
+        "crew_objects_run_test.c",
+        ":crew_objects_run",
+    ],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_crew_signals_run.pia: the groups, signals and promises of such
+# tasks (#986).
+pia_binary(
+    name = "task_crew_signals_run",
+    src = "Inputs/task_crew_signals_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Core:option",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task/Crew:lock",
+        "//lib/Pia/Task/Crew:promise",
+        "//lib/Pia/Task/Crew:scope",
+        "//lib/Pia/Task/Crew:signal",
+    ],
+)
+
+sh_test(
+    name = "task_crew_signals_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_crew_signals_run)"],
+    data = [":task_crew_signals_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_crew_offload_run.pia: threads for what would block such tasks
+# (#986).
+pia_binary(
+    name = "task_crew_offload_run",
+    src = "Inputs/task_crew_offload_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":counters",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task/Crew:io",
+        "//lib/Pia/Task/Crew:offload",
+        "//lib/Pia/Task/Crew:scope",
+    ],
+)
+
+sh_test(
+    name = "task_crew_offload_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_crew_offload_run)"],
+    data = [":task_crew_offload_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_crew_local_run.pia: such tasks that stay in one OS thread (#986).
+pia_binary(
+    name = "task_crew_local_run",
+    src = "Inputs/task_crew_local_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia:coro",
+        "//lib/Pia/Coro:step",
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task/Crew:chan",
+        "//lib/Pia/Task/Crew:lock",
+        "//lib/Pia/Task/Crew:scope",
+    ],
+)
+
+sh_test(
+    name = "task_crew_local_run_test",
+    srcs = ["view_box_run_test.sh"],
+    args = ["$(rootpath :task_crew_local_run)"],
+    data = [":task_crew_local_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# Inputs/task_signals_run.pia: a signal that comes while a task runs on its own
+# stack is handled on another (#986).
+pia_library(
+    name = "task_signals_run",
+    src = "Inputs/task_signals_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        "//lib/Pia/Mem:alloc",
+        "//lib/Pia/Task:crew",
+        "//lib/Pia/Task:fibre",
+    ],
+)
+
+cc_test(
+    name = "task_signals_run_test",
+    srcs = [
+        "task_signals_run_test.c",
+        ":task_signals_run",
+    ],
     target_compatible_with = PIA_TARGETS,
 )
 

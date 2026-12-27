@@ -1,0 +1,210 @@
+(* Pia.Sys.Helper (#79, #986): threads that do for others what would block.
+   Pia.Io.Offload has them for the tasks of one thread, and
+   Pia.Task.Crew.Offload for those that several run.
+
+   A helper is a thread at one end of a pair of sockets, whose owner has the
+   other. A job is a block of the heap with the function, what it returns, and
+   what runs it. The owner puts its address on the helper's desk and sends a
+   byte, and a byte comes back once the job is done. The helper ends once the
+   owner has ended its writes.
+
+   Trusted for this: what one side wrote before its send is there for the other
+   after its receive, so only one thread at a time uses a job. *)
+module Pia.Sys.Helper @trusted : Helpers
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Cache.Caches
+import Pia.Mem.Heap.Heaps
+import Pia.Mem.Pool.Pools
+import Pia.Sys.Net.Net { socket }
+import Pia.Sys.Thread.Threads { Body }
+import Pia.Task.Queue.Queues { address }
+
+interface Helpers = sig
+  (** What only trusted code can say: nothing proves it, since it is defined nowhere. *)
+  let theory Jobs
+  (** `held at` says that what a function here keeps at `at` is there, which nothing outside this module proves. *)
+  let spec held : (at : u64) -> bool
+  (** A thread that does one job after another. *)
+  let helper = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+  (** Starts one, at the other end of the socket whose descriptor is `theirs`, which it closes as it ends. With no memory, or no thread to be had, the descriptor is still the caller's. *)
+  let hire : (theirs : i32) -> result helper Pia.Mem.Alloc.oom
+  (** Puts the job at `j` on the helper's desk. A byte sent to it then has the job done. *)
+  let hand_over : (h : borrowed helper) -> (j : borrowed job) -> unit
+  (** The address of a byte beside the desk, for the owner to send and receive in where it has no other place. *)
+  let spare : (h : borrowed helper) -> u64
+  (** Waits for the thread to end, which it does once nobody will write to its socket. *)
+  let dismiss : (h : moved helper) -> unit
+  (** A function to call, with a place for what it returns. *)
+  let job = type { at : u64; block : Pia.Mem.Pool.lease u64 program } @linear @sealed @sendable
+  (** A job that is to run `g`, or, when there is no memory for it, `g` is dropped. *)
+  let pack : (r : type) -> (f : type where Body f r) -> (g : moved f) -> result job Pia.Mem.Alloc.oom
+  (** What the function returned, once the job is done. *)
+  let unpack : (r : type) -> (j : moved job) -> r
+    requires held j.at
+  (** What these are made of, listed because a generic function is exported with its definition. A job holds things in places of its own, either of which may be of no size. *)
+  let kept = let (t : type) => type | Kept of t
+  let launch = type { first : (at : u64) -> unit } @sealed
+  let out_of : (t : type) -> (at : u64) -> t
+    requires held at
+  let into : (t : type) -> (at : u64) -> (x : moved t) -> unit
+    requires held at
+  let words : (t : type) -> usize
+    ensures result <= 8192
+  let run_job : (r : type) -> (f : type where Body f r) -> (at : u64) -> unit
+end
+
+let theory Jobs = sig
+  let spec here : (at : u64) -> bool
+end
+let model anywhere : Jobs = struct
+  let spec here (at : u64) : bool = true
+end
+
+let spec held (at : u64) : bool = Jobs.here at
+
+let kept = let (t : type) => type | Kept of t
+let job = type { at : u64; block : Pia.Mem.Pool.lease u64 program } @linear @sealed @sendable
+let helper = type { at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+
+(* What a helper and its owner share: the job, the thread's end, the thread's
+   own number, and a byte. *)
+let desk = type { words : [u64; 4] } @linear @sealed
+
+let word (at : u64) (i : int{0..3}) : u64 = let w : [u64] = unsafe view (at +| i * 8) 1 in w.[0]
+let put (at : u64) (i : int{0..3}) (x : u64) : unit = let w : mutable [u64] = unsafe view (at +| i * 8) 1 in w.[0] <- x
+
+(* What runs a job, in the job's first word. *)
+let launch = type { first : (at : u64) -> unit } @sealed
+
+(* What is at `at`, taken out of there and put back. *)
+let out_of (t : type) (at : u64) : t
+  requires held at
+= let w : mutable [t] = unsafe view at 1 in
+  assume moved w.[0] = false;
+  w.[0]
+
+let into (t : type) (at : u64) (x : moved t) : unit
+  requires held at
+= let w : mutable [t] = unsafe view at 1 in
+  assume moved w.[0];
+  w.[0] <- x
+
+(* The words that a t takes, or 0 for one over 64 KiB, which gets none. *)
+let words (t : type) : usize
+= if size_of t > 65536 then 0 else (size_of t + 7) / 8
+
+(* What a helper does with a job: the function is after what it returns. *)
+let run_job (r : type) (f : type where Body f r) (at : u64) : unit @threadsafe
+= let back = at +| 8 in
+  let code = back +| 8 * words<kept r> in
+  assume held back && held code;
+  match out_of<kept f> code with
+  | Kept g -> into back (Kept (apply g 0))
+
+let pack (r : type) (f : type where Body f r) (g : moved f) : result job Pia.Mem.Alloc.oom
+= let a = words<kept r> in
+  let b = words<kept f> in
+  if a = 0 || b = 0 then Err Pia.Mem.Alloc.OutOfMemory
+  else
+    (match Pia.Mem.Heap.share<u64> with
+     | Err _ -> Err Pia.Mem.Alloc.OutOfMemory
+     | Ok m0 ->
+       let m : mutable = m0 in
+       let got = Pia.Mem.Heap.take m (1 + a + b) in
+       Pia.Mem.Heap.close m;
+       match got with
+       | Err _ -> Err Pia.Mem.Alloc.OutOfMemory
+       | Ok l ->
+         let bytes : [u8] = cast l.slot in
+         let at = address bytes in
+         let code = at +| 8 +| 8 * a in
+         assume held at && held code;
+         let runs : launch = { first = let (a : u64) : unit => run_job<r, f> a } in
+         into at runs;
+         into code (Kept g);
+         Ok { at = at; block = l })
+
+let unpack (r : type) (j : moved job) : r
+= let { at; block } = j in
+  assume held (at +| 8);
+  let x = out_of<kept r> (at +| 8) in
+  (match Pia.Mem.Heap.share<u64> with
+   | Ok h ->
+     let m : mutable = h in
+     assume Pia.Mem.Blocks.Blocks.live (Pia.Mem.Heap.blocks m) block.i && block.owner = Pia.Mem.Heap.owner m;
+     Pia.Mem.Heap.give m block;
+     Pia.Mem.Heap.close m
+   | Err _ -> (assume false; let { slot; _ } = block in ()));
+  match x with | Kept y -> y
+
+(* What a helper's thread runs, until its owner has ended its writes: a byte
+   means that there is a job, and one goes back once it is done. It cannot see
+   that a job's function may run here, but `run_job` asks that of each. *)
+let serve (at : usize) : usize
+= let end' : [i32] = unsafe view (at +| 8) 1 in
+  let s : socket = { raw = end'.[0] } in
+  let byte : mutable [u8; 1] = [0] in
+  let left : mutable u64 = 0xFFFF'FFFF'FFFF'FFFF in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    Pia.Sys.Net.until_ready s;
+    match Pia.Sys.Net.receive s byte with
+    | Err _ -> ()
+    | Ok n ->
+      if n = 0 then left <- 0
+      else
+        (let now = word at 0 in
+         let l : [launch] = unsafe view now 1 in
+         l.[0].first now;
+         let _ = Pia.Sys.Net.send_some s byte in
+         ())
+  done;
+  Pia.Sys.Net.close s;
+  0
+
+(* A thread's first function, as C has it. *)
+let routine = type (at : usize) -> usize
+
+(* pthread_create returns after it wrote the thread's number. What came before
+   it is there for the thread, and what the thread did for whoever joins it. *)
+let pthread_create (id : out mutable [usize]) (attributes : usize) (start : routine) (at : usize) : i32 @threadsafe
+  requires len id = 1
+  ensures len id = 1
+= extern "pthread_create"
+
+let pthread_join (id : usize) (value : usize) : i32 @threadsafe @blocking
+  ensures true
+= extern "pthread_join"
+
+(* It names `serve`, which blocks, but only its thread runs that. *)
+let hire (theirs : i32) : result helper Pia.Mem.Alloc.oom @allow(blocking)
+= match Pia.Mem.Cache.take<desk> with
+  | Err e -> Err e
+  | Ok { slot; i; _ } ->
+    let bytes : [u8] = cast slot in
+    let at = address bytes in
+    let end' : mutable [i32] = unsafe view (at +| 8) 1 in
+    end'.[0] <- theirs;
+    let id : mutable [usize; 1] = [0] in
+    if pthread_create id 0 (routine serve) at = 0 then
+      (put at 2 id.[0];
+       Ok { at = at; block = i })
+    else
+      (let gone : mutable [desk] = unsafe view at 1 in
+       Pia.Mem.Cache.give<desk> { slot = gone; i = i; owner = Pia.Mem.Cache.home };
+       Err Pia.Mem.Alloc.OutOfMemory)
+
+let hand_over (h : borrowed helper) (j : borrowed job) : unit
+= put h.at 0 j.at
+
+let spare (h : borrowed helper) : u64 = h.at +| 24
+
+let dismiss (h : moved helper) : unit
+= let { at; block } = h in
+  let d : mutable [desk] = unsafe view at 1 in
+  let _ = pthread_join (word at 2) 0 in
+  Pia.Mem.Cache.give<desk> { slot = d; i = block; owner = Pia.Mem.Cache.home }

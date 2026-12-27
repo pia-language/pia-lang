@@ -1,0 +1,190 @@
+(* Pia.Task.Crew.Offload (#986, ADR 0119): what Pia.Io.Offload is for the tasks
+   of one thread, for tasks that several OS threads run. A call that waits for a
+   disk or another process would stop its worker, and every task there, so piac
+   refuses it where a task's hand is. `offload` runs it on a thread of a pool,
+   and only the task that asked waits.
+
+   Each thread is a helper of Pia.Sys.Helper, at one end of a pair of sockets,
+   and whichever worker runs the task listens at the other.
+
+   Trusted for this: the list of the idle is touched only with its lock held
+   (Pia.Sync.Handover), for a few steps, and a helper that is not on it is one
+   task's, so nobody else uses what it is kept with. *)
+module Pia.Task.Crew.Offload @trusted : Offloads
+
+import Pia.Mem.Alloc.Allocators
+import Pia.Mem.Blocks.Protocol
+import Pia.Mem.Cache.Caches
+import Pia.Mem.Pool.Pools
+import Pia.Sync.Handover.Handovers { grab }
+import Pia.Sys.Helper.Helpers { helper, hire, hand_over, dismiss, pack, unpack }
+import Pia.Sys.Net.Net
+import Pia.Sys.Thread.Threads { Body }
+import Pia.Task.Crew.Crews { hand }
+import Pia.Task.Crew.Io.Ios { trouble, stream }
+import Pia.Task.Crew.Signal.Signals { semaphore, make_semaphore, acquire, release }
+import Pia.Task.Queue.Queues { address }
+
+interface Offloads = sig
+  (** Threads that run what would block, started as they are needed. *)
+  let pool = type { turns : semaphore; at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+  (** A pool of at most `most` threads. It starts none yet. *)
+  let open_pool : (most : int{1..512}) -> result pool Pia.Mem.Alloc.oom
+  (** Runs `g` on a thread of the pool, waiting for one if all are busy, and is what it returned. It is not run if there is no memory for it or no thread could be started. *)
+  let offload : (r : type where Sendable r) -> (f : type where Sendable f && Body f r) -> (k : borrowed inout mutable hand) -> (p : borrowed pool) -> (g : moved f) -> result r trouble @reenters
+  (** Ends the pool's threads. Nothing runs on them any more, since whoever offloads borrows the pool. *)
+  let close_pool : (k : borrowed hand) -> (p : moved pool) -> unit
+  (** What `offload` is made of, listed because a generic function is exported with its definition: a helper to use, by where it is kept, a job for it, and its return. *)
+  let theory Places
+  let spec there : (at : u64) -> bool
+  let enlist : (k : borrowed hand) -> (p : borrowed pool) -> result u64 trouble
+    ensures (match result with | Ok h -> there h | Err _ -> true)
+  let work : (k : borrowed inout mutable hand) -> (h : u64) -> (j : borrowed Pia.Sys.Helper.job) -> unit @reenters
+    requires there h
+    ensures Pia.Sys.Helper.held j.at
+    costs stack <= 15360
+  let rest : (p : borrowed pool) -> (h : u64) -> unit
+    requires there h
+end
+
+let pool = type { turns : semaphore; at : u64; block : Pia.Mem.Pool.number } @linear @sealed @sendable @shareable
+
+let theory Places = sig
+  let spec here : (at : u64) -> bool
+end
+let model anywhere : Places = struct
+  let spec here (at : u64) : bool = true
+end
+
+let spec there (at : u64) : bool = Places.here at
+
+(* A helper in the pool: the next idle one, its cell, and this side's
+   end. *)
+let member = type { next : u64; block : Pia.Mem.Pool.number; ours : stream; it : helper } @linear @sealed
+
+(* What the pool keeps: its lock's word, and the first idle helper. *)
+let idle = type { words : [u64; 16] } @linear @sealed
+
+let lock (at : u64) : unit = assume Pia.Sync.Handover.held at; grab at
+let unlock (at : u64) : unit = assume Pia.Sync.Handover.held at; Pia.Sync.Handover.release at
+let first (at : u64) : u64 = let w : [u64] = unsafe view (at +| 64) 1 in w.[0]
+let put_first (at : u64) (h : u64) : unit = let w : mutable [u64] = unsafe view (at +| 64) 1 in w.[0] <- h
+
+(* Takes a member apart. It says who was next. No job of it runs, so its thread
+   ends at once. *)
+let fire (k : borrowed hand) (at : u64) : u64 @allow(blocking)
+= let m : mutable [member] = unsafe view at 1 in
+  assume moved m.[0] = false;
+  let { next; block; ours; it; _ } = m.[0] in
+  (match Pia.Task.Crew.Io.finish ours with | Ok -> () | Err _ -> ());
+  dismiss it;
+  Pia.Task.Crew.Io.close k ours;
+  let slot : mutable [member] = unsafe view at 1 in
+  Pia.Mem.Cache.give<member> { slot = slot; i = block; owner = Pia.Mem.Cache.home };
+  next
+
+(* One helper more. *)
+let one_more (k : borrowed hand) : result u64 trouble
+= match Pia.Task.Crew.Io.half k with
+  | Err e -> Err e
+  | Ok two ->
+    let { here; there = theirs; _ } = two in
+    match Pia.Mem.Cache.take<member> with
+    | Err _ -> (Pia.Task.Crew.Io.close k here; Pia.Sys.Net.close theirs; Err No_memory)
+    | Ok { slot; i; _ } ->
+      match hire theirs.raw with
+      | Err _ ->
+        Pia.Mem.Cache.give<member> { slot = slot; i = i; owner = Pia.Mem.Cache.home };
+        Pia.Task.Crew.Io.close k here;
+        Pia.Sys.Net.close theirs;
+        Err No_memory
+      | Ok it ->
+        \ The helper closes its end.
+        let { raw = _; _ } = theirs in
+        let bytes : [u8] = cast slot in
+        let at = address bytes in
+        let m : mutable [member] = unsafe view at 1 in
+        assume moved m.[0];
+        m.[0] <- { next = 0; block = i; ours = here; it = it };
+        Ok at
+
+(* An idle helper, or a new one. A permit of the pool's says that there may be
+   one. *)
+let enlist (k : borrowed hand) (p : borrowed pool) : result u64 trouble
+= lock p.at;
+  let at = first p.at in
+  (if at <> 0 then
+     (let h : [member] = unsafe view at 1 in
+      put_first p.at h.[0].next));
+  unlock p.at;
+  let got : result u64 trouble = if at = 0 then one_more k else Ok at in
+  match got with
+  | Err e -> Err e
+  | Ok h -> (assume there h; Ok h)
+
+let rest (p : borrowed pool) (h : u64) : unit
+= let m : mutable [member] = unsafe view h 1 in
+  lock p.at;
+  m.[0].next <- first p.at;
+  put_first p.at h;
+  unlock p.at
+
+(* Has the helper do the job, and waits until it has. *)
+let work (k : borrowed inout mutable hand) (h : u64) (j : borrowed Pia.Sys.Helper.job) : unit
+= let byte : mutable [u8; 1] = [0] in
+  (let m : [member] = unsafe view h 1 in hand_over m.[0].it j);
+  (let m1 : [member] = unsafe view h 1 in
+   let _ = Pia.Task.Crew.Io.write_all k m1.[0].ours byte in ());
+  let left : mutable u64 = max u64 in
+  while left > 0
+    decreases left
+  do
+    left <- left - 1;
+    let m2 : [member] = unsafe view h 1 in
+    match Pia.Task.Crew.Io.read k m2.[0].ours byte with
+    | Ok _ -> left <- 0
+    | Err _ -> ()
+  done;
+  assume Pia.Sys.Helper.held j.at
+
+let offload (r : type where Sendable r) (f : type where Sendable f && Body f r) (k : borrowed inout mutable hand) (p : borrowed pool) (g : moved f) : result r trouble
+= let turn = acquire k p.turns in
+  match enlist k p with
+  | Err e -> (release k turn; Err e)
+  | Ok h ->
+    match pack<r, f> g with
+    | Err _ -> (rest p h; release k turn; Err No_memory)
+    | Ok j ->
+      work k h j;
+      let x = unpack<r> j in
+      rest p h;
+      release k turn;
+      Ok x
+
+let open_pool (most : int{1..512}) : result pool Pia.Mem.Alloc.oom
+= match make_semaphore most with
+  | Err e -> Err e
+  | Ok turns ->
+    match Pia.Mem.Cache.take<idle> with
+    | Err e -> (Pia.Task.Crew.Signal.close turns; Err e)
+    | Ok { slot; i; _ } ->
+      let bytes : [u8] = cast slot in
+      let at = address bytes in
+      let w : mutable [u64] = unsafe view at 16 in
+      w.[0] <- 0;
+      put_first at 0;
+      Ok { turns = turns; at = at; block = i }
+
+let close_pool (k : borrowed hand) (p : moved pool) : unit
+= let { turns; at; block } = p in
+  Pia.Task.Crew.Signal.close turns;
+  let h : mutable u64 = first at in
+  let left : mutable u32 = 512 in
+  while h <> 0 && left > 0
+    decreases left
+  do
+    left <- left - 1;
+    h <- fire k h
+  done;
+  let slot : mutable [idle] = unsafe view at 1 in
+  Pia.Mem.Cache.give<idle> { slot = slot; i = block; owner = Pia.Mem.Cache.home }

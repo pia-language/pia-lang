@@ -1,0 +1,121 @@
+(* Tasks of Pia.Task.Crew that stay in the OS thread they began in (#986, ADR
+   0119): what lets them go on comes from tasks that several threads run.
+   tests/std/task_crew_local_run_test runs it. *)
+import Pia.Mem.Alloc.Allocators
+import Pia.Coro.Coroutines { coro, make, resume, cancel, yield, yielder }
+import Pia.Coro.Step.Steps { step }
+import Pia.Task.Crew.Crews { hand, local, thread, spawn, spawn_local, with_hand, rest, join, run }
+import Pia.Task.Crew.Lock.Locks { mutex, mutex_of, lock, into_inner }
+import Pia.Task.Crew.Chan.Chans { sender, receiver, send, recv }
+import Pia.Task.Crew.Scope.Scopes { scope }
+
+let pthread_self () : u64 @threadsafe @stack(256)
+  ensures true
+= extern "pthread_self"
+
+(* A generator belongs to one thread, and this task keeps one over its stops. *)
+let odd (k : borrowed inout mutable yielder u64 u8) (x : moved u8) : u64
+= for i in 0 .. 100 do
+    (match yield k (i * 2 + 1) with | Ok _ -> () | Err _ -> ())
+  done;
+  0
+
+(* 1 when all went well: the sum of the first ten odd numbers, and the same
+   OS thread after every stop. *)
+let stay (l : borrowed inout mutable local) (m : borrowed mutex u64) (r : borrowed receiver u64) : u64
+= let me = pthread_self in
+  match make (let (y : borrowed inout mutable yielder u64 u8) (x : moved u8) : u64 => odd y x) with
+  | Err _ -> 0
+  | Ok g0 ->
+    let g : mutable = g0 in
+    let sum : mutable u64 = 0 in
+    let same' : mutable bool = true in
+    for i in 0 .. 10 do
+      (if g.live then
+         (match resume g 0u8 with | Yielded n -> sum <- sum +| n | Done _ -> ()));
+      with_hand l (let [i] (k : borrowed inout mutable hand) : unit => if i % 3 = 0 then rest k);
+      (if pthread_self <> me then same' <- false);
+      with_hand l (let [borrowed m] (k : borrowed inout mutable hand) : unit =>
+        lock k m (let (n : inout mutable u64) : unit => n <- n +| 1));
+      (if pthread_self <> me then same' <- false);
+      let got = with_hand l (let [borrowed r] (k : borrowed inout mutable hand) : u64 =>
+        match recv k r with | Ok n -> n | Err _ -> 0) in
+      (if pthread_self <> me || got <> 5 then same' <- false)
+    done;
+    cancel g;
+    if same' && sum = 100 then 1 else 0
+
+(* One such task, and one that any worker may run and that it waits for at each
+   step. It starts the first from wherever it is itself. *)
+let pair (k : borrowed inout mutable hand) (m : borrowed mutex u64) (stops : u64) : u64
+= (for i in 0 .. stops % 5 do rest k done);
+  match Pia.Task.Crew.Chan.make<u64> 1 with
+  | Err _ -> 0
+  | Ok e ->
+    let { tx; rx } = e in
+    let r : mutable receiver u64 = rx in
+    let sum : u64 =
+      (match spawn_local k (let [borrowed m, borrowed r] (l : borrowed inout mutable local) : u64 => stay l m r) with
+       | Err _ -> 0
+       | Ok h ->
+         for i in 0 .. 10 do
+           (match send k tx 5 with | Ok -> () | Err _ -> ());
+           lock k m (let (n : inout mutable u64) : unit => n <- n +| 1)
+         done;
+         join k h) in
+    Pia.Task.Crew.Chan.close k tx;
+    Pia.Task.Crew.Chan.close k r;
+    sum
+
+let many (k : borrowed inout mutable hand) (n : int{0..1000}) : u64
+= match mutex_of<u64> 0 with
+  | Err _ -> 0
+  | Ok m ->
+    match mutex_of<u64> 0 with
+    | Err _ -> into_inner m
+    | Ok good ->
+      (match Pia.Task.Crew.Scope.make_bounded 40 with
+       | Err _ -> ()
+       | Ok s0 ->
+         let s : mutable = s0 in
+         for i in 0 .. n do
+           match Pia.Task.Crew.Scope.start k s (let [borrowed m, borrowed good, i] (k : borrowed inout mutable hand) : unit =>
+             (let one = pair k m i in
+              lock k good (let [one] (g : inout mutable u64) : unit => g <- g +| one))) with
+           | Ok -> ()
+           | Err _ -> ()
+         done;
+         Pia.Task.Crew.Scope.close k s);
+      (if into_inner m = n * 20 then into_inner good else (let _ = into_inner good in 0))
+
+(* A task that waits for nothing but its turn does not keep the others out,
+   and none of them keep it out. *)
+let turns (k : borrowed inout mutable hand) : bool
+= match mutex_of<u64> 0 with
+  | Err _ -> false
+  | Ok m ->
+    let ok : bool =
+      (match spawn_local k (let [borrowed m] (l : borrowed inout mutable local) : u64 =>
+        (let seen : mutable u64 = 0 in
+         for i in 0 .. 100000 do
+           if seen = 0 then
+             (seen <- with_hand l (let [borrowed m] (h : borrowed inout mutable hand) : u64 => (rest h; lock h m (let (n : inout mutable u64) : u64 => n))))
+         done;
+         seen)) with
+       | Err _ -> false
+       | Ok h ->
+         for i in 0 .. 100 do rest k done;
+         lock k m (let (n : inout mutable u64) : unit => n <- 7);
+         join k h = 7) in
+    let _ = into_inner m in
+    ok
+
+let on (workers : int{1..1024}) (n : int{0..1000}) : i32
+= match run workers (let [n] (k : borrowed inout mutable hand) : i32 => (if many k n <> n then 1 else if turns k = false then 2 else 0)) with
+  | Ok x -> x
+  | Err _ -> 9
+
+let main () : i32
+= let four = on 4 400 in
+  if four <> 0 then four
+  else (let one = on 1 100 in if one <> 0 then 20 else 0)

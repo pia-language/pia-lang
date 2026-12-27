@@ -1,0 +1,171 @@
+(* Pia.Task.Turns (#986, ADR 0119, section 7a): whose turn it is on a worker of
+   Pia.Task.Crew, and why every task has one. The worker asks `first` and
+   `may_follow` at each of its turns, and the lemmas say what comes of their
+   answers, whatever the other tasks and workers do. Nothing here is trusted.
+
+   A worker has three queues, each first in, first out: its own, the one of the
+   tasks that stay with it, and its share in the one of all. A pick takes a task
+   from one of them, and up to three tasks that others let go on follow a pick,
+   each at once, before the next.
+
+   The second interface is about what tasks wait for: the permits of a
+   semaphore, a lock, which is one permit, or the room in a channel. Whoever
+   gives one back hands it to the task that has waited longest, or puts it with
+   the free ones if none waits. So one task is woken for each that is given
+   back, and it never finds that another took what it was woken for. *)
+module Pia.Task.Turns : Turns, Units
+
+interface Turns = sig
+  (** How many of something there are. *)
+  let count = int{0..1152921504606846975}
+  (** The number of a pick, from 1 on. *)
+  let pick = int{1..1152921504606846975}
+  (** The queue that a pick looks in first. When that is empty it looks in the others. *)
+  let place = type | Own | Staying | All
+  (** Pick number `n` of a worker. *)
+  let first : (n : u64) -> place
+    ensures (match result with | Own -> own_first n | Staying -> staying_first n | All -> n % 61 = 0)
+  (** Whether a task that was let go on may run at once, when `row` have since the last pick. *)
+  let may_follow : (row : int{0..3}) -> bool
+    ensures result = (row < 3)
+  let spec own_first : (n : u64) -> bool
+  let spec staying_first : (n : u64) -> bool
+  (** What a task sees that waits in a queue: the worker's next pick, how many tasks followed the last one, how many turns the worker has had, and how many wait before the task. *)
+  let view = type { pick : pick; row : int{0..3}; turns : count; ahead : count }
+  (** One turn after which the task still waits. Those before it only get fewer, also when another worker takes some of them. `mine n` says that pick `n` looks first where the task is. *)
+  let spec turn : (mine : bool) -> (s : view) -> (t : view) -> bool
+  (** What holds of every view after `s` while the task waits, `had` being the picks since that looked where it is. *)
+  let spec since : (s : view) -> (had : int) -> (t : view) -> bool
+  let lemma at_first : (s : view) -> unit
+    ensures since s 0 s
+  let lemma after_turn : (s : view) -> (had : int) -> (t : view) -> (mine : bool) -> (u : view) -> unit
+    requires since s had t && turn mine t u
+    ensures since s (if u.pick > t.pick && mine then had + 1 else had) u
+  (** How many of the picks from 1 to before `n` look in each queue first. *)
+  let spec owns : (n : pick) -> u64
+  let spec stayings : (n : pick) -> u64
+  let spec alls : (n : pick) -> u64
+  let lemma counted : (n : pick) -> unit
+    requires n < 1152921504606846975
+    ensures owns (n + 1) = owns n + (if own_first n then 1u64 else 0u64)
+    ensures stayings (n + 1) = stayings n + (if staying_first n then 1u64 else 0u64)
+    ensures alls (n + 1) = alls n + (if n % 61 = 0 then 1u64 else 0u64)
+  (** The most turns that a worker has while a task waits in its own queue, or among those that stay, with `ahead` before it. *)
+  let spec most_turns : (ahead : count) -> u64
+  let lemma own_turn : (s : view) -> (t : view) -> unit
+    requires since s (owns t.pick - owns s.pick) t
+    ensures t.turns - s.turns <= most_turns s.ahead
+  let lemma staying_turn : (s : view) -> (t : view) -> unit
+    requires since s (stayings t.pick - stayings s.pick) t
+    ensures t.turns - s.turns <= most_turns s.ahead
+  (** For the queue of all, by any one worker's turns, if no other worker ever takes from it. *)
+  let lemma turn_of_all : (s : view) -> (t : view) -> unit
+    requires since s (alls t.pick - alls s.pick) t
+    ensures t.turns - s.turns <= 244 * (s.ahead + 1) + 3
+end
+
+interface Units = sig
+  (** The units of one kind: how many are free, how many tasks have one, and how many wait. *)
+  let units = type { free : count; had : count; waiting : count }
+  (** Nobody waits while one is free, and none is lost or made. *)
+  let spec whole : (total : int) -> (s : units) -> bool
+  (** A task asks for one, and has it or waits. *)
+  let spec asks : (s : units) -> (t : units) -> bool
+  (** A task gives one back, and `woken` tasks go on for it. *)
+  let spec gives : (s : units) -> (woken : int) -> (t : units) -> bool
+  let lemma after_asking : (total : int) -> (s : units) -> (t : units) -> unit
+    requires whole total s && asks s t
+    ensures whole total t
+  let lemma after_giving : (total : int) -> (s : units) -> (woken : int) -> (t : units) -> unit
+    requires whole total s && gives s woken t
+    ensures whole total t && woken <= 1
+    ensures woken = 1 ==> t.had = s.had
+  (** So a task waits only while others have every unit, and when each has given back what it had, nobody waits. *)
+  let lemma none_forgotten : (total : int) -> (s : units) -> unit
+    requires whole total s && total > 0
+    ensures s.waiting > 0 ==> s.had = total
+end
+
+let count = int{0..1152921504606846975}
+let pick = int{1..1152921504606846975}
+
+let place = type | Own | Staying | All
+
+let spec own_first (n : u64) : bool = n % 61 <> 0 && n % 2 = 1
+let spec staying_first (n : u64) : bool = n % 61 <> 0 && n % 2 = 0
+
+let first (n : u64) : place
+= if n % 61 = 0 then All else if n % 2 = 1 then Own else Staying
+
+let may_follow (row : int{0..3}) : bool = row < 3
+
+let view = type { pick : pick; row : int{0..3}; turns : count; ahead : count }
+
+let spec turn (mine : bool) (s : view) (t : view) : bool
+= t.turns = s.turns + 1u64 && t.ahead <= s.ahead
+  && ((s.row < 3 && t.row = s.row + 1 && t.pick = s.pick)
+      || (t.row = 0 && t.pick = s.pick + 1u64 && (mine ==> t.ahead < s.ahead)))
+
+let spec since (s : view) (had : int) (t : view) : bool
+= t.pick >= s.pick && had >= 0
+  && t.ahead + had <= s.ahead
+  && t.turns + 4u64 * s.pick + s.row <= s.turns + 4u64 * t.pick + t.row
+
+let lemma at_first (s : view) : unit = ()
+let lemma after_turn (s : view) (had : int) (t : view) (mine : bool) (u : view) : unit = ()
+
+let spec alls (n : pick) : u64 = (n - 1) / 61
+let spec owns (n : pick) : u64 = n / 2 - (n + 60) / 122
+let spec stayings (n : pick) : u64 = (n - 1) / 2 - (n - 1) / 122
+
+let lemma one_more (n : u64) : unit
+  requires n >= 1
+  ensures n / 61 = (n - 1) / 61 + (if n % 61 = 0 then 1u64 else 0u64)
+  ensures n / 122 = (n - 1) / 122 + (if n % 122 = 0 then 1u64 else 0u64)
+= ()
+let lemma halves (n : pick) : unit
+  ensures (n + 1) / 2 = n / 2 + n % 2
+  ensures n / 2 = (n - 1) / 2 + (1 - n % 2)
+= ()
+let lemma both (n : pick) : unit
+  ensures ((n + 61) % 122 = 0) = (n % 61 = 0 && n % 2 = 1)
+  ensures (n % 122 = 0) = (n % 61 = 0 && n % 2 = 0)
+= ()
+let lemma odd_ones (n : pick) : unit
+  requires n < 1152921504606846975
+  ensures (n + 1 + 60) / 122 = (n + 60) / 122 + (if n % 61 = 0 && n % 2 = 1 then 1u64 else 0u64)
+= one_more (n + 61); both n
+let lemma odds (n : pick) : unit
+  requires n < 1152921504606846975
+  ensures owns (n + 1) = owns n + (if own_first n then 1u64 else 0u64)
+= odd_ones n; halves n
+let lemma evens (n : pick) : unit
+  requires n < 1152921504606846975
+  ensures stayings (n + 1) = stayings n + (if staying_first n then 1u64 else 0u64)
+= one_more n; halves n; both n
+let lemma counted (n : pick) : unit
+= one_more n; odds n; evens n
+
+let spec most_turns (ahead : count) : u64 = 8 * (ahead + 1) + 8 * (ahead / 60) + 19
+
+let lemma own_turn (s : view) (t : view) : unit = ()
+let lemma staying_turn (s : view) (t : view) : unit = ()
+let lemma turn_of_all (s : view) (t : view) : unit = ()
+
+let units = type { free : count; had : count; waiting : count }
+
+let spec whole (total : int) (s : units) : bool
+= s.free + 0u64 + s.had = total && (s.free = 0 || s.waiting = 0)
+
+let spec asks (s : units) (t : units) : bool
+= if s.free > 0 then t.free + 1u64 = s.free && t.had = s.had + 1u64 && t.waiting = s.waiting
+  else t.free = 0 && t.had = s.had && t.waiting = s.waiting + 1u64
+
+let spec gives (s : units) (woken : int) (t : units) : bool
+= s.had > 0
+  && (if s.waiting > 0 then woken = 1 && t.waiting + 1u64 = s.waiting && t.free = s.free && t.had = s.had
+      else woken = 0 && t.waiting = 0 && t.free = s.free + 1u64 && t.had + 1u64 = s.had)
+
+let lemma after_asking (total : int) (s : units) (t : units) : unit = ()
+let lemma after_giving (total : int) (s : units) (woken : int) (t : units) : unit = ()
+let lemma none_forgotten (total : int) (s : units) : unit = ()

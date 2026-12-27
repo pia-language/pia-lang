@@ -1093,8 +1093,40 @@ void Gen::checkOneTask(const Node &program) {
   };
   // Each function once for a call, so recursion ends and hides nothing.
   std::set<mlir::Operation *> seen, visited;
-  std::function<Reach(mlir::Operation *)> reach =
-      [&](mlir::Operation *op) -> Reach {
+  std::function<Reach(mlir::Operation *)> reach;
+  auto within = [&](mlir::func::FuncOp f) {
+    Reach found;
+    f.walk([&](mlir::Operation *inner) {
+      Reach r = reach(inner);
+      if (r.foreign.empty() && !r.reference)
+        return mlir::WalkResult::advance();
+      found = std::move(r);
+      return mlir::WalkResult::interrupt();
+    });
+    return found;
+  };
+  // The functions that `v` holds; false where one is not known here.
+  std::function<bool(Value, llvm::SmallVectorImpl<mlir::func::FuncOp> &)>
+      codeIn = [&](Value v, llvm::SmallVectorImpl<mlir::func::FuncOp> &named) {
+        if (!holdsCode(v.getType()))
+          return true;
+        if (auto code = v.getDefiningOp<mlir::func::ConstantOp>()) {
+          auto g = module_.lookupSymbol<mlir::func::FuncOp>(code.getValue());
+          if (!g || g->hasAttr("pia.one_task") ||
+              (g->hasAttr(PiaDialect::getImportAttrName()) &&
+               llvm::any_of(g.getArgumentTypes(),
+                            [&](Type t) { return holdsCode(t); })))
+            return false;
+          if (seen.insert(g).second)
+            named.push_back(g);
+          return true;
+        }
+        auto record = v.getDefiningOp<RecordOp>();
+        return record && llvm::all_of(record->getOperands(), [&](Value part) {
+                 return codeIn(part, named);
+               });
+      };
+  reach = [&](mlir::Operation *op) -> Reach {
     // Module state reached without a parameter, as an exported function's
     // wrapper does.
     if (auto state = mlir::dyn_cast<StateOp>(op);
@@ -1114,22 +1146,18 @@ void Gen::checkOneTask(const Node &program) {
       return {it == sigs_.end() ? f.getSymName().str() : it->second.source(),
               false, f->hasAttr(PiaDialect::getImportAttrName())};
     }
-    if (!seen.insert(f).second)
-      return {};
-    // What another module does with a function it is given is not seen.
-    if (f->hasAttr(PiaDialect::getImportAttrName()) &&
-        llvm::any_of(f.getArgumentTypes(),
-                     [&](Type t) { return holdsCode(t); }))
-      return {"", true};
-    Reach found;
-    f.walk([&](mlir::Operation *inner) {
-      Reach r = reach(inner);
-      if (r.foreign.empty() && !r.reference)
-        return mlir::WalkResult::advance();
-      found = std::move(r);
-      return mlir::WalkResult::interrupt();
-    });
-    return found;
+    // Another module may call a function that it is given, which is looked at
+    // where the call here names it.
+    if (f->hasAttr(PiaDialect::getImportAttrName()))
+      for (Value v : call.getOperands()) {
+        llvm::SmallVector<mlir::func::FuncOp> named;
+        if (!codeIn(v, named))
+          return {"", true};
+        for (mlir::func::FuncOp g : named)
+          if (Reach r = within(g); !r.foreign.empty() || r.reference)
+            return r;
+      }
+    return seen.insert(f).second ? within(f) : Reach{};
   };
   // What only a loop's invariant reads. Every loop of a function states the
   // invariants of the statics that the function reaches, a loop inside a
@@ -1289,8 +1317,9 @@ void Gen::checkOneTask(const Node &program) {
   });
 }
 
-// A function that waits shares its thread with other tasks, so it may not
-// call, through any number of calls, a foreign function declared `@blocking`
+// A function that waits, or that is lent what lets a task stop (`@waits` on its
+// type), shares its thread with other tasks, so it may not call, through any
+// number of calls, a foreign function declared `@blocking`
 // (docs/concurrency.md, "Blocking calls"). `@allow(blocking)` on it, or on a
 // function between the two, accepts that. What a function reference or a box
 // holds is not known here, so a call through one is not checked.
@@ -1309,7 +1338,7 @@ void Gen::checkBlocking(const Node &program) {
     if (f->hasAttr("pia.blocking"))
       return f;
     // One that waits is checked by itself.
-    if (f->hasAttr("pia.suspends") || !seen.insert(f).second)
+    if (sharesThread(f) || !seen.insert(f).second)
       return {};
     mlir::func::FuncOp found;
     f.walk([&](mlir::Operation *inner) {
@@ -1324,7 +1353,8 @@ void Gen::checkBlocking(const Node &program) {
     return it == sigs_.end() ? f.getSymName().str() : it->second.source();
   };
   for (auto fn : module_.getOps<mlir::func::FuncOp>()) {
-    if (!fn->hasAttr("pia.suspends") || fn->hasAttr("pia.may_block"))
+    if (fn->hasAttr("pia.may_block") || fn->hasAttr("pia.spec") ||
+        fn->hasAttr("pia.lemma") || !sharesThread(fn))
       continue;
     fn.walk([&](mlir::Operation *op) {
       seen.clear();

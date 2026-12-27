@@ -355,8 +355,13 @@ R Gen::genSizeOf(const Node &n, Type expected) {
   // unknown, so it holds at every size (#1513).
   if (checking_ && (standIns_.contains(t) || mentionsStandIn(t)))
     return TV{standInSize(loc(n), t), Type(types_.usize())};
-  // Unit holds nothing.
-  if (bytes == 0 && !isUnit(t))
+  // A record with a function reference, such as a lambda that captured one,
+  // is as big as an `unsafe view` has it.
+  if (bytes == 0)
+    bytes = rawBytes(t);
+  // Unit holds nothing, and nor does a lambda that captures nothing.
+  auto rec = mlir::dyn_cast<RecordType>(t);
+  if (bytes == 0 && !isUnit(t) && !(rec && transforms::holdsNoCode(rec)))
     return fail(a, cat("'size_of ", a.text,
                        "' is known only for integer, "
                        "float and bool types, and at each instance of a type "

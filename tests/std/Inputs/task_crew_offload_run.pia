@@ -1,0 +1,140 @@
+(* Pia.Task.Crew.Offload (#986): what blocks runs on threads of its own, while
+   the tasks of a crew go on, on four workers and on one.
+   tests/std:task_crew_offload_run_test runs it. *)
+import Counters.Shared { counters }
+import Pia.Mem.Alloc.Allocators
+import Pia.Task.Crew.Crews { hand, thread, spawn, rest, join, run }
+import Pia.Task.Crew.Io.Ios { sleep }
+import Pia.Task.Crew.Offload.Offloads { pool, open_pool, offload, close_pool }
+import Pia.Task.Crew.Scope.Scopes { make, start, close }
+
+(* usleep(3), which keeps its thread waiting. *)
+let usleep (us : u32) : i32 @threadsafe @blocking
+  ensures true
+= extern "usleep"
+
+(* Waits until four jobs have started, which they can only on threads of their
+   own, or gives up after some 20 s. *)
+let meet (seen : borrowed [atomic u32]) (x : u64) : u64
+= if len seen < 3 then 0 else
+  (let _ = @wrap (atomic_add acq_rel seen.[0] 1) in
+  let left : mutable u32 = 20'000 in
+  while left > 0 && atomic_load acquire seen.[0] < 4
+    decreases left
+  do
+    left <- left - 1;
+    let _ = usleep 1000 in ()
+  done;
+  if left > 0 then x else 0)
+
+(* Runs for a while with no other job beside it, or returns 0. *)
+let alone (seen : borrowed [atomic u32]) (x : u64) : u64
+= if len seen < 3 then 0 else
+  (let others = @wrap (atomic_add acq_rel seen.[1] 1) in
+  let _ = usleep 5000 in
+  let _ = @wrap (atomic_sub acq_rel seen.[1] 1) in
+  if others = 0 then x else 0)
+
+let part (k : borrowed inout mutable hand) (p : borrowed pool) (seen : borrowed [atomic u32]) (together : bool) (x : u64) : u64
+= match offload k p (let [borrowed seen, together, x] (n : u32) : u64 => if together then meet seen x else alone seen x) with
+  | Ok r -> r
+  | Err _ -> 0
+
+(* Four jobs, on as many threads as the pool has. *)
+let four (k : borrowed inout mutable hand) (p : borrowed pool) (seen : borrowed [atomic u32]) (together : bool) : u64
+= match spawn k (let [borrowed p, borrowed seen, together] (k1 : borrowed inout mutable hand) : u64 => part k1 p seen together 1) with
+  | Err _ -> 0
+  | Ok a ->
+    match spawn k (let [borrowed p, borrowed seen, together] (k2 : borrowed inout mutable hand) : u64 => part k2 p seen together 20) with
+    | Err _ -> join k a
+    | Ok b ->
+      match spawn k (let [borrowed p, borrowed seen, together] (k3 : borrowed inout mutable hand) : u64 => part k3 p seen together 300) with
+      | Err _ -> (let y = join k b in join k a +| y)
+      | Ok c ->
+        let w = part k p seen together 4000 in
+        let z = join k c in
+        let y = join k b in
+        let x = join k a in
+        x +| y +| z +| w
+
+let total (xs : borrowed [u32]) : u64
+= let sum : mutable u64 = 0 in
+  for i in 0 .. len xs do sum <- sum +| xs.[i] done;
+  sum
+
+(* A job may borrow, and may return nothing. *)
+let lends (k : borrowed inout mutable hand) (p : borrowed pool) (xs : borrowed [u32]) : u64
+= (match offload k p (let (n : u32) : unit => ()) with | Ok -> () | Err _ -> ());
+  match offload k p (let [borrowed xs] (n : u32) : u64 => total xs) with
+  | Ok r -> r
+  | Err _ -> 0
+
+(* 1,000 tasks with a job each, on more workers than one: each gives another's
+   thread back to the pool. The jobs count themselves. *)
+let many (k : borrowed inout mutable hand) (p : borrowed pool) (seen : borrowed [atomic u32]) : unit
+= match make with
+  | Err _ -> ()
+  | Ok s0 ->
+    let s : mutable = s0 in
+    for i in 0 .. 1000 do
+      match start k s (let [borrowed p, borrowed seen] (k1 : borrowed inout mutable hand) : unit =>
+        (match offload k1 p (let [borrowed seen] (n : u32) : unit => (if len seen > 2 then (let _ = @wrap (atomic_add acq_rel seen.[2] 1) in ()))) with
+         | Ok -> ()
+         | Err _ -> ())) with
+      | Ok -> ()
+      | Err _ -> ()
+    done;
+    close k s
+
+(* A task has its turns while another's job keeps a thread waiting, also where
+   there is one worker. *)
+let beside (k : borrowed inout mutable hand) (p : borrowed pool) : u32
+= match spawn k (let [borrowed p] (k1 : borrowed inout mutable hand) : u32 =>
+    match offload k1 p (let (n : u32) : u32 => (let _ = usleep 50'000 in 1)) with
+    | Ok r -> r
+    | Err _ -> 0) with
+  | Err _ -> 0
+  | Ok h ->
+    let ticks : mutable u32 = 0 in
+    for i in 0 .. 20 do
+      match sleep k 1'000'000 with
+      | Ok -> ticks <- ticks +| 1
+      | Err _ -> ()
+    done;
+    join k h +| ticks
+
+let check (k : borrowed inout mutable hand) (xs : borrowed [u32]) (seen : borrowed [atomic u32]) : u8
+= match open_pool 4 with
+  | Err _ -> 20
+  | Ok p ->
+    match open_pool 1 with
+    | Err _ -> (close_pool k p; 21)
+    | Ok one ->
+      many k p seen;
+      let r : u8 =
+        if four k p seen true <> 4321 then 1
+        (* A pool of one thread does them one after another. *)
+        else if four k one seen false <> 4321 then 2
+        else if lends k p xs <> 4950 then 3
+        else if beside k p <> 21 then 4
+        else if len seen < 3 then 5
+        else if atomic_load acquire seen.[2] <> 1000 then 6
+        else 0 in
+      close_pool k one;
+      close_pool k p;
+      r
+
+let on (workers : int{1..1024}) : u8
+= let xs : mutable [u32; 100] = zeros in
+  for i in 0 .. 100 do xs.[i] <- i done;
+  let counts : mutable [u32; 3] = zeros in
+  let seen : [atomic u32] = counters counts in
+  let ys : [u32] = xs in
+  match run workers (let [borrowed ys, borrowed seen] (k : borrowed inout mutable hand) : u8 => check k ys seen) with
+  | Ok r -> r
+  | Err _ -> 30
+
+let main () : u8
+= let a = on 4 in
+  if a <> 0 then a
+  else (let b = on 1 in if b = 0 then 0 else b +| 100)
