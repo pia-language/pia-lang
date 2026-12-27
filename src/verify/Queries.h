@@ -318,8 +318,13 @@ struct CoreTerms {
 // query names the invariant it assumes (#758).
 llvm::SmallVector<Operation *> invariantOps(mlir::func::FuncOp fn);
 
-// `symbols`, when given, indexes the module's functions; verifyModule
-// makes it once for all of them.
+// The widest encoding, which holds the product of eight 64-bit values.
+constexpr unsigned kMaxWidth = 516;
+
+// How many bits the encoding of `fn` has for a number, or more than
+// kMaxWidth where its contracts compute one that needs more, which the
+// verifier refuses. `symbols`, when given, indexes the module's functions;
+// verifyModule makes it once for all of them.
 unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
                        mlir::SymbolTable *symbols = nullptr);
 

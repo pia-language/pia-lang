@@ -96,11 +96,121 @@ IntType sourceType(Value v) {
   return mlir::dyn_cast<IntType>(v.getType());
 }
 
+// The exact ranges of what a function computes. Code's arithmetic has a goal
+// that keeps each result in its type before it is used again, but a
+// contract's has none (specOps), so there `a * b` is up to 2^128 for `u64`
+// operands and a product by it needs 192 bits (#2078).
+class ExactRanges {
+public:
+  // `spec` holds the operations with no such goal; without it, each is
+  // taken for one.
+  explicit ExactRanges(const llvm::DenseSet<Operation *> *spec) : spec_(spec) {}
+
+  // The signed bits that the numbers computed so far need.
+  unsigned bits() const { return bits_; }
+
+  Encoder::Interval of(Value v) {
+    auto type = mlir::dyn_cast<IntType>(v.getType());
+    if (!type)
+      return none();
+    if (auto it = seen_.find(v); it != seen_.end())
+      return it->second;
+    Encoder::Interval r = computed(v, Encoder::rangeOf(type));
+    unsigned need =
+        std::max(r.first.getSignificantBits(), r.second.getSignificantBits());
+    bits_ = std::max(bits_, need);
+    // Too wide already, so what is made of it does not matter.
+    if (need > kMaxWidth)
+      r = Encoder::rangeOf(type);
+    seen_.insert({v, r});
+    return r;
+  }
+
+private:
+  static Encoder::Interval none() {
+    return {APInt(kRangeBits, 0), APInt(kRangeBits, 0)};
+  }
+
+  static Encoder::Interval either(const Encoder::Interval &a,
+                                  const Encoder::Interval &c) {
+    return {a.first.slt(c.first) ? a.first : c.first,
+            a.second.sgt(c.second) ? a.second : c.second};
+  }
+
+  Encoder::Interval computed(Value v, const Encoder::Interval &type) {
+    Operation *op = v.getDefiningOp();
+    if (!op)
+      return type;
+    if (auto k = mlir::dyn_cast<ConstantOp>(op)) {
+      APInt x = k.getValue().sextOrTrunc(kRangeBits);
+      return {x, x};
+    }
+    if (auto o = mlir::dyn_cast<contract::OldOp>(op))
+      return of(o.getOperand());
+    auto wraps = [&](OverflowMode m) {
+      return (m == OverflowMode::wrap || m == OverflowMode::saturate) &&
+             !op->hasAttr("pia.exact");
+    };
+    if (auto c = mlir::dyn_cast<ConvertOp>(op)) {
+      if (wraps(c.getOverflow()))
+        return type;
+      Encoder::Interval from = of(c.getInput());
+      return exact(op) ? from : Encoder::clip(from, type);
+    }
+    if (auto s = mlir::dyn_cast<mlir::arith::SelectOp>(op))
+      return either(of(s.getTrueValue()), of(s.getFalseValue()));
+    if (auto i = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
+      if (!exact(op) || i.getElseRegion().empty())
+        return type;
+      unsigned n = mlir::cast<mlir::OpResult>(v).getResultNumber();
+      return either(of(i.thenYield().getOperand(n)),
+                    of(i.elseYield().getOperand(n)));
+    }
+    std::optional<OverflowMode> mode = arithMode(op);
+    if (!mode)
+      return type;
+    Encoder::Interval a = of(op->getOperand(0)), c = of(op->getOperand(1));
+    if (wraps(*mode) || !exact(op))
+      return type;
+    if (auto r = Encoder::exactRange(op, a, c))
+      return *r;
+    // A quotient or a remainder is no further from 0 than what is divided.
+    APInt far =
+        a.first.abs().ugt(a.second.abs()) ? a.first.abs() : a.second.abs();
+    return {-far, far};
+  }
+
+  bool exact(Operation *op) const { return !spec_ || spec_->contains(op); }
+
+  const llvm::DenseSet<Operation *> *spec_;
+  llvm::DenseMap<Value, Encoder::Interval> seen_;
+  unsigned bits_ = 0;
+};
+
+// The signed bits that a number in `f` needs where no goal bounds it.
+unsigned exactBits(mlir::func::FuncOp f, unsigned enough) {
+  auto measure = [&](const llvm::DenseSet<Operation *> *spec) {
+    ExactRanges ranges(spec);
+    f.walk([&](Operation *op) {
+      if (arithMode(op))
+        ranges.of(op->getResult(0));
+    });
+    return ranges.bits();
+  };
+  // Most functions compute nothing that wide, whichever part of them is a
+  // contract, which takes longer to find.
+  unsigned most = measure(nullptr);
+  if (most <= enough)
+    return most;
+  llvm::DenseSet<Operation *> spec = specOps(f);
+  return measure(&spec);
+}
+
 } // namespace
 
 unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
                        mlir::SymbolTable *symbols) {
-  unsigned need = 0;
+  unsigned need = 0, exact = 0;
   // The walk below meets every call of every function `fn` reaches, and a
   // module's lookupSymbol scans all its operations: in a file of a few
   // hundred functions, called for each of them, that made this a seventh
@@ -117,6 +227,7 @@ unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
   while (!work.empty()) {
     mlir::func::FuncOp f = work.pop_back_val();
     if (!seen.insert(f.getOperation()).second) continue;
+    exact = std::max(exact, exactBits(f, std::max(exact, kBaseWidth)));
     f.walk([&](Operation *op) {
       if (auto m = mlir::dyn_cast<MulOp>(op))
         need = std::max(need, productBits(m.getLhs().getType(),
@@ -149,7 +260,11 @@ unsigned encodingWidth(mlir::ModuleOp module, mlir::func::FuncOp fn,
   }
   // Two bits of headroom, as for sums: the exact result, then one more
   // operation on it before an overflow goal reduces it.
-  return need + 2 <= kBaseWidth ? kBaseWidth : kWideWidth;
+  unsigned width = need + 2 <= kBaseWidth ? kBaseWidth : kWideWidth;
+  // What a contract computes is all there is, so it needs no headroom.
+  while (width < exact)
+    width += kWideWidth - kBaseWidth;
+  return width;
 }
 
 namespace {

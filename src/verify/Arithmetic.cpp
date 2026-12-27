@@ -89,7 +89,7 @@ std::optional<Encoder::Interval> Encoder::everywhere(Value v) {
   if (auto c = v.getDefiningOp<ConvertOp>(); c && c.isWidening())
     return everywhere(c.getInput());
   if (auto k = v.getDefiningOp<ConstantOp>()) {
-    APInt x = k.getValue().sextOrTrunc(192);
+    APInt x = k.getValue().sextOrTrunc(kRangeBits);
     return Interval{x, x};
   }
   // A callee's body, or this function's own at a call of itself, is read
@@ -166,7 +166,8 @@ std::optional<Encoder::Interval> Encoder::everywhereIndex(Value index,
         return std::nullopt;
     } else if (!bound.getDefiningOp<LenOp>() &&
                !(mlir::matchPattern(bound, mlir::m_ConstantInt(&c)) &&
-                 within({c.sextOrTrunc(192), c.sextOrTrunc(192)}, type))) {
+                 within({c.sextOrTrunc(kRangeBits), c.sextOrTrunc(kRangeBits)},
+                        type))) {
       return std::nullopt;
     }
   }
@@ -230,7 +231,7 @@ std::optional<Encoder::Interval> Encoder::computedRange(Value v, IntType type) {
     for (const std::optional<Interval> &m : {a, c})
       if (m && !m->first.isNegative() &&
           (!masked || m->second.slt(masked->second)))
-        masked = Interval{APInt(192, 0), m->second};
+        masked = Interval{APInt(kRangeBits, 0), m->second};
     if (masked)
       return masked;
   }
@@ -240,9 +241,10 @@ std::optional<Encoder::Interval> Encoder::computedRange(Value v, IntType type) {
       (a->first.isNegative() || !c->first.isStrictlyPositive()))
     return std::nullopt;
   if (mlir::isa<RemOp>(op))
-    return Interval{APInt(192, 0), c->second - 1};
+    return Interval{APInt(kRangeBits, 0), c->second - 1};
   if (mlir::isa<ShlOp, ShrOp>(op) &&
-      (c->first.isNegative() || c->second.sge(APInt(192, shiftWidth(op)))))
+      (c->first.isNegative() ||
+       c->second.sge(APInt(kRangeBits, shiftWidth(op)))))
     return std::nullopt;
   std::optional<Interval> range = exactRange(op, *a, *c);
   // A result the encoding cannot hold wraps in it.
@@ -375,7 +377,8 @@ void Encoder::runDivision(Division of) {
   };
   Value whole = rebuilds(a, c, q, m);
   // The least value has no negation.
-  Value least = bv(APInt::getSignedMinValue(width_).sextOrTrunc(192) + 1);
+  Value least =
+      bv(APInt::getSignedMinValue(width_).sextOrTrunc(kRangeBits) + 1);
   switch (of) {
   // Two parts of what is said of two operands that are not negative, for a
   // fact that says them apart, under a condition that gives the signs.
@@ -466,7 +469,7 @@ void Encoder::divisionLemma(Operation *op, Value a, Value c, Value r) {
   // The least value has no negation, which the signed facts use. No type
   // reaches it, but a value outside its type may.
   if (!nonNegative) {
-    Value least = bv(APInt::getSignedMinValue(width_).sextOrTrunc(192));
+    Value least = bv(APInt::getSignedMinValue(width_).sextOrTrunc(kRangeBits));
     if (!rangeA)
       given = andOf(given, notOf(eq(a, least)));
     if (!rangeC)
@@ -478,7 +481,7 @@ void Encoder::divisionLemma(Operation *op, Value a, Value c, Value r) {
 // Whether `t` holds every value of its bits: [0, 2^k - 1] or
 // [-2^(k-1), 2^(k-1) - 1].
 bool Encoder::wholeWidth(IntType t) {
-  APInt lo = bound(t.getLo(), 192), hi = bound(t.getHi(), 192);
+  APInt lo = bound(t.getLo(), kRangeBits), hi = bound(t.getHi(), kRangeBits);
   APInt size = hi - lo + 1;
   if (!size.isPowerOf2())
     return false;
@@ -498,8 +501,9 @@ std::optional<std::pair<APInt, APInt>> Encoder::sumRange(Operation *op) {
   auto b = mlir::dyn_cast<IntType>(op->getOperand(1).getType());
   if (!a || !b)
     return std::nullopt;
-  return std::make_pair(bound(a.getLo(), 192) + bound(b.getLo(), 192),
-                        bound(a.getHi(), 192) + bound(b.getHi(), 192));
+  return std::make_pair(
+      bound(a.getLo(), kRangeBits) + bound(b.getLo(), kRangeBits),
+      bound(a.getHi(), kRangeBits) + bound(b.getHi(), kRangeBits));
 }
 
 // `x` reduced into `t` by the overflow mode. `range`, when given, is
@@ -518,8 +522,8 @@ Value Encoder::applyMode(Value x, IntType t, OverflowMode mode,
     Value lo = bv(t.getLo()), hi = bv(t.getHi());
     bool below = true, above = true;
     if (range) {
-      below = range->first.slt(bound(t.getLo(), 192));
-      above = range->second.sgt(bound(t.getHi(), 192));
+      below = range->first.slt(bound(t.getLo(), kRangeBits));
+      above = range->second.sgt(bound(t.getHi(), kRangeBits));
     }
     // Built in the order it always was when both tests stay, so that
     // every other query is the same term for term.
@@ -532,7 +536,8 @@ Value Encoder::applyMode(Value x, IntType t, OverflowMode mode,
     return x;
   }
   case OverflowMode::wrap: {
-    APInt size = bound(t.getHi(), 192) - bound(t.getLo(), 192) + 1;
+    APInt size =
+        bound(t.getHi(), kRangeBits) - bound(t.getLo(), kRangeBits) + 1;
     Value lo = bv(t.getLo());
     return bvBin("add", lo, bvBin("smod", bvBin("sub", x, lo), bv(size)));
   }

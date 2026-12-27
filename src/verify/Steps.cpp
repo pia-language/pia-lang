@@ -480,14 +480,14 @@ bool Encoder::step(Operation *op) {
       if (a && c) {
         if (mlir::isa<DivOp, RemOp>(op)) {
           Interval d = valueRange(op->getOperand(1));
-          APInt zero(192, 0);
+          APInt zero(kRangeBits, 0);
           bool nonzero = zero.slt(d.first) || d.second.slt(zero);
           goal(ObligationKind::nonzero, op, "the divisor is not zero",
                notOf(eq(c, bv(0))), nonzero);
         }
         if (mlir::isa<ShlOp, ShrOp>(op)) {
           Interval d = valueRange(op->getOperand(1));
-          APInt w(192, shiftWidth(op));
+          APInt w(kRangeBits, shiftWidth(op));
           bool inWidth = !d.first.isNegative() && d.second.slt(w);
           goal(ObligationKind::shift, op, shiftClaim(op),
                andOf(cmp(P::sge, c, bv(0)),
@@ -506,7 +506,7 @@ bool Encoder::step(Operation *op) {
     if (mlir::isa<RotlOp, RotrOp>(op)) {
       if (Value c = term(op->getOperand(1))) {
         Interval d = valueRange(op->getOperand(1));
-        APInt w(192, shiftWidth(op));
+        APInt w(kRangeBits, shiftWidth(op));
         bool inWidth = !d.first.isNegative() && d.second.slt(w);
         goal(ObligationKind::shift, op, shiftClaim(op),
              andOf(cmp(P::sge, c, bv(0)),

@@ -839,7 +839,8 @@ bool Encoder::stepFor(mlir::scf::ForOp forOp) {
     bool nonzero = false;
     if (auto t = forOp.getStep().getDefiningOp<ToIndexOp>()) {
       Interval r = valueRange(t.getInput());
-      nonzero = r.first.sgt(APInt(192, 0)) || r.second.slt(APInt(192, 0));
+      nonzero = r.first.sgt(APInt(kRangeBits, 0)) ||
+                r.second.slt(APInt(kRangeBits, 0));
     }
     goal(ObligationKind::nonzero, forOp, "the step is not zero",
          notOf(eq(st, bv(0))), nonzero);

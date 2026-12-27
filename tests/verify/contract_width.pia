@@ -1,0 +1,55 @@
+(* What a contract computes is exact, so the encoding has bits for all of it
+   (docs/verifier.md, "Encoding"). No goal holds `a * b` to its type there, as
+   one does in code, so a product by it needs the bits of both. At 132 bits
+   each of the first six claims was proved, or refused, for a product that
+   had wrapped (#2078). A number that needs more than 516 bits is refused.
+// RUN: not piac --verify --no-lint %s 2>&1 | FileCheck %s
+// CHECK: contract_width.pia:[[@LINE+13]]:3: failed: the postcondition holds
+// CHECK: contract_width.pia:[[@LINE+17]]:3: proved: the postcondition holds
+// CHECK: contract_width.pia:[[@LINE+21]]:3: failed: the postcondition holds
+// CHECK: contract_width.pia:[[@LINE+25]]:3: failed: the postcondition holds
+// CHECK: contract_width.pia:[[@LINE+29]]:3: failed: the assertion holds
+// CHECK: contract_width.pia:[[@LINE+32]]:3: failed: the postcondition holds
+// CHECK: contract_width.pia:[[@LINE+36]]:3: proved: the postcondition holds
+// CHECK: contract_width.pia:[[@LINE+40]]:3: skipped: the postcondition holds [not verified: a contract here, or of a function it calls, computes a number that may need more than 516 bits]
+// CHECK: 2 proved, 5 failed, 1 skipped
+*)
+
+let gone (a : u64) (b : u64) (c : u64) : unit
+  requires a = 0x1000_0000_0000 && b = a && c = a
+  ensures a * b * c = 0
+= ()
+
+let kept (a : u64) (b : u64) (c : u64) : unit
+  requires a >= 1 && b >= 1 && c >= 1
+  ensures a * b * c >= 1
+= ()
+
+let small (a : u32) : unit
+  requires a = 0x1_0000
+  ensures a * a * a * a * a = 0
+= ()
+
+let shifted (a : u64) : unit
+  requires a = 0x1_0000_0000_0000
+  ensures (a * a) << 36 = 0
+= ()
+
+let asserted (a : u64) : unit
+  requires a = 0x1000_0000_0000
+= assert a * a * a = 0
+
+let chosen (a : u64) (b : bool) : unit
+  requires a = 0x1000_0000_0000 && b
+  ensures (if b then a * a else 0) * a = 0
+= ()
+
+let eight (a : u64) : unit
+  requires a = max u64
+  ensures a * a * a * a * a * a * a * a > a
+= ()
+
+let nine (a : u64) : unit
+  requires a = 1
+  ensures a * a * a * a * a * a * a * a * a = 1
+= ()

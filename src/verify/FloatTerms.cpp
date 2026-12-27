@@ -209,8 +209,8 @@ Value Encoder::floatKey(Value x, unsigned w) {
 Value Encoder::floatFits(Value x, Type ft, IntType rt) {
   const llvm::fltSemantics &sem =
       mlir::cast<mlir::FloatType>(ft).getFloatSemantics();
-  APInt lo = bound(rt.getLo(), 192) - 1;
-  APInt hi = bound(rt.getHi(), 192) + 1;
+  APInt lo = bound(rt.getLo(), kRangeBits) - 1;
+  APInt hi = bound(rt.getHi(), kRangeBits) + 1;
   llvm::APFloat flo(sem), fhi(sem);
   bool loExact = flo.convertFromAPInt(lo, /*IsSigned=*/true,
                                       llvm::APFloat::rmTowardPositive) ==
