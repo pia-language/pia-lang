@@ -274,12 +274,25 @@ mlir::LLVM::LLVMStructType descriptorType(mlir::MLIRContext *ctx) {
   return mlir::LLVM::LLVMStructType::getLiteral(ctx, {ptr, ptr, i64, dims, dims});
 }
 
+// A buffer in a recursive value: the address of its first element, and its
+// length, 16 bytes as a record's slice has in a buffer (#2108).
+mlir::LLVM::LLVMStructType bufferFieldType(mlir::MLIRContext *ctx) {
+  return mlir::LLVM::LLVMStructType::getLiteral(
+      ctx,
+      {mlir::LLVM::LLVMPointerType::get(ctx), mlir::IntegerType::get(ctx, 64)});
+}
+
+// A spec-only field of a recursive value, which takes no bytes.
+mlir::LLVM::LLVMArrayType noBytesType(mlir::MLIRContext *ctx) {
+  return mlir::LLVM::LLVMArrayType::get(mlir::IntegerType::get(ctx, 8), 0);
+}
+
 class CoreTypes : public mlir::TypeConverter {
- public:
+public:
   // A recursive value (ADR 0047, step 3) is laid out as its variant is
   // (ADR 0030): a struct of its tag and every constructor's payload
   // fields, in order. A buffer in a payload, such as a box's slot, is its
-  // memref descriptor, so a recursive occurrence is a pointer into
+  // address and length, so a recursive occurrence is a pointer into
   // memory its allocator lent. Each type is an identified LLVM struct,
   // `pia.rec.tree`, so a box of a tree inside a tree is no cycle of types.
   struct RecLayout {
@@ -311,8 +324,10 @@ class CoreTypes : public mlir::TypeConverter {
         }
         for (Type leaf : leaves) {
           Type f = convertType(leaf);
-          if (f && mlir::isa<mlir::MemRefType>(f)) f = descriptorType(ctx);
-          if (!f) f = mlir::IntegerType::get(ctx, 1);
+          if (f && mlir::isa<mlir::MemRefType>(f))
+            f = bufferFieldType(ctx);
+          if (!f || isSpecOnly(leaf))
+            f = noBytesType(ctx);
           fields.push_back(f);
         }
       }
@@ -2892,12 +2907,62 @@ struct ForeignLowering : mlir::OpConversionPattern<ForeignOp> {
 // Recursive values (ADR 0047, step 3)
 //===----------------------------------------------------------------------===//
 
-// A memref as its descriptor, a field of a recursive value, and back.
-Value toDescriptor(mlir::ConversionPatternRewriter &rw, Location loc, Value v) {
-  if (!mlir::isa<mlir::MemRefType>(v.getType())) return v;
-  return make<mlir::UnrealizedConversionCastOp>(
-             rw, loc, mlir::TypeRange{descriptorType(rw.getContext())},
-             mlir::ValueRange{v})
+// The value `v` of a payload as `field` holds it: a buffer as its address and
+// length.
+Value toField(mlir::ConversionPatternRewriter &rw, Location loc, Value v,
+              Type field) {
+  auto type = mlir::dyn_cast<mlir::MemRefType>(v.getType());
+  if (!type)
+    return v;
+  mlir::MLIRContext *ctx = rw.getContext();
+  Type i64 = rw.getI64Type();
+  Value d =
+      make<mlir::UnrealizedConversionCastOp>(
+          rw, loc, mlir::TypeRange{descriptorType(ctx)}, mlir::ValueRange{v})
+          .getResult(0);
+  auto part = [&](llvm::ArrayRef<int64_t> at) -> Value {
+    return make<mlir::LLVM::ExtractValueOp>(rw, loc, d, at);
+  };
+  Value bytes = make<mlir::LLVM::ConstantOp>(
+      rw, loc, i64, rw.getI64IntegerAttr(elementBytes(type.getElementType())));
+  Value skip = make<mlir::LLVM::MulOp>(rw, loc, part({2}), bytes);
+  Value first = make<mlir::LLVM::GEPOp>(
+      rw, loc, mlir::LLVM::LLVMPointerType::get(ctx),
+      mlir::IntegerType::get(ctx, 8), part({1}), mlir::ValueRange{skip});
+  Value out = make<mlir::LLVM::UndefOp>(rw, loc, field);
+  out = make<mlir::LLVM::InsertValueOp>(rw, loc, out, first,
+                                        llvm::ArrayRef<int64_t>{0});
+  return make<mlir::LLVM::InsertValueOp>(rw, loc, out, part({3, 0}),
+                                         llvm::ArrayRef<int64_t>{1});
+}
+
+// What `field` holds, as the `type` of the payload's value.
+Value fromField(mlir::ConversionPatternRewriter &rw, Location loc, Value field,
+                Type type) {
+  // Spec-only: a bit that nothing reads.
+  if (mlir::isa<mlir::LLVM::LLVMArrayType>(field.getType()))
+    return make<mlir::LLVM::ZeroOp>(rw, loc, type);
+  if (!mlir::isa<mlir::MemRefType>(type))
+    return field;
+  Type i64 = rw.getI64Type();
+  Value first = make<mlir::LLVM::ExtractValueOp>(rw, loc, field,
+                                                 llvm::ArrayRef<int64_t>{0});
+  Value length = make<mlir::LLVM::ExtractValueOp>(rw, loc, field,
+                                                  llvm::ArrayRef<int64_t>{1});
+  auto word = [&](int64_t n) -> Value {
+    return make<mlir::LLVM::ConstantOp>(rw, loc, i64, rw.getI64IntegerAttr(n));
+  };
+  Value d = make<mlir::LLVM::UndefOp>(rw, loc, descriptorType(rw.getContext()));
+  auto put = [&](Value v, llvm::ArrayRef<int64_t> at) {
+    d = make<mlir::LLVM::InsertValueOp>(rw, loc, d, v, at);
+  };
+  put(first, {0});
+  put(first, {1});
+  put(word(0), {2});
+  put(length, {3, 0});
+  put(word(1), {4, 0});
+  return make<mlir::UnrealizedConversionCastOp>(rw, loc, mlir::TypeRange{type},
+                                                mlir::ValueRange{d})
       .getResult(0);
 }
 
@@ -2920,10 +2985,14 @@ struct RecMakeLowering : mlir::OpConversionPattern<RecMakeOp> {
                                            rw.getIntegerAttr(tt, tag));
     v = make<mlir::LLVM::InsertValueOp>(rw, loc, v, k, llvm::ArrayRef<int64_t>{0});
     unsigned at = l->first.at(op.getCtor().str());
-    for (Value p : adaptor.getPayload())
-      v = make<mlir::LLVM::InsertValueOp>(
-          rw, loc, v, toDescriptor(rw, loc, p),
-          llvm::ArrayRef<int64_t>{static_cast<int64_t>(at++)});
+    for (Value p : adaptor.getPayload()) {
+      Type field = l->type.getBody()[at];
+      if (field != noBytesType(rw.getContext()))
+        v = make<mlir::LLVM::InsertValueOp>(
+            rw, loc, v, toField(rw, loc, p, field),
+            llvm::ArrayRef<int64_t>{static_cast<int64_t>(at)});
+      ++at;
+    }
     rw.replaceOp(op, v);
     return mlir::success();
   }
@@ -2960,11 +3029,7 @@ struct RecPayloadLowering : mlir::OpConversionPattern<RecPayloadOp> {
       Value f = make<mlir::LLVM::ExtractValueOp>(
           rw, loc, adaptor.getInput(),
           llvm::ArrayRef<int64_t>{static_cast<int64_t>(at++)});
-      if (mlir::isa<mlir::MemRefType>(t))
-        f = make<mlir::UnrealizedConversionCastOp>(rw, loc, mlir::TypeRange{t},
-                                                   mlir::ValueRange{f})
-                .getResult(0);
-      out.push_back(f);
+      out.push_back(fromField(rw, loc, f, t));
     }
     rw.replaceOp(op, out);
     return mlir::success();

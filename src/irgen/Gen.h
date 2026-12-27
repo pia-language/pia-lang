@@ -2705,8 +2705,8 @@ private:
 
   // A recursive variant's element in a buffer (ADR 0047), as codegen lays
   // it out (CoreTypes::addDatatypes): an LLVM struct of its tag and every
-  // constructor's payload leaves, in order, a slice as its memref
-  // descriptor and spec-only state as a bit, each at its natural
+  // constructor's payload leaves, in order, a slice as its address and
+  // length and spec-only state as nothing, each at its natural
   // alignment. `fills` is each field's value in the element a cast starts
   // with: the first constructor, its integers at their defaults, its
   // slices empty. None when a leaf is one a cast cannot make from bytes,

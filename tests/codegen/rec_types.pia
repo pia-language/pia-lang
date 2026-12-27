@@ -1,6 +1,6 @@
 (* Recursive values in core MLIR (ADR 0047, step 3): a struct of the tag
-   and each constructor's payload fields, where a box's slot is its memref
-   descriptor. A constructor inserts its tag and payload into a zero
+   and each constructor's payload fields, where a box's slot is its address and
+   length. A constructor inserts its tag and payload into a zero
    struct; `match` extracts them.
 // RUN: piac --emit=core %s | FileCheck %s
 *)
@@ -11,7 +11,7 @@ let rec tree = type
   | Node of { left : box tree; key : u32; right : box tree }
 
 (*
-// CHECK-LABEL: func.func @leaf() -> !llvm.struct<"pia.rec.tree", (i8, struct<(ptr, ptr, i64, array<1 x i64>, array<1 x i64>)>, i32, struct<(ptr, ptr, i64, array<1 x i64>, array<1 x i64>)>)>
+// CHECK-LABEL: func.func @leaf() -> !llvm.struct<"pia.rec.tree", (i8, struct<(ptr, i64)>, i32, struct<(ptr, i64)>)>
 // CHECK: llvm.mlir.zero
 // CHECK: llvm.insertvalue %{{.*}}[0]
 *)

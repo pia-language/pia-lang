@@ -24,7 +24,7 @@ Every feature `piac` builds today, with the page that explains it and a working 
 | Type aliases with parameters, `let same = let (t : type) => pair t t`, `let ring (n : usize) = [u8; n]` | [tour](tour.md#records) | [type_alias_params](../tests/verify/type_alias_params.pia) |
 | Distinct types, `type u32`, and their derives | [tour](tour.md#records), [ADR 0064](adr/0064-distinct-types.md) | [distinct_types](../tests/verify/distinct_types.pia), [distinct_derives](../tests/verify/distinct_derives.pia) |
 | Parameter modifiers, `inout` and `old` | [tour](tour.md#parameter-modifiers) | [inout_values](../tests/verify/inout_values.pia), [old_calls](../tests/verify/old_calls.pia) |
-| Recursive types, `let rec` variants | [verifier](verifier.md#recursive-types) | [rec_types](../tests/verify/rec_types.pia), [rec_aliasing](../tests/verify/rec_aliasing.pia), [rec_fill](../tests/verify/rec_fill.pia) |
+| Recursive types, `let rec` variants | [verifier](verifier.md#recursive-types) | [rec_types](../tests/verify/rec_types.pia), [rec_aliasing](../tests/verify/rec_aliasing.pia), [rec_fill](../tests/verify/rec_fill.pia), [rec_size](../tests/verify/rec_size.pia) |
 | Floats, `f32` and `f64` | [tour](tour.md#floats), [verifier](verifier.md#floats) | [floats](../tests/verify/floats.pia) |
 | Floats as reals: `to_real`, `finite`, `eps`, `tiny` and rounding error | [tour](tour.md#floats), [verifier](verifier.md#floats-as-reals) | [float_reals](../tests/verify/float_reals.pia) |
 | SIMD vectors: `Pia.Simd`'s `simd t k`, widths from the target (`supports`, `natural`), and its ops lowered to MLIR `vector` | [tour](tour.md#floats), [ADR 0087](adr/0087-simd-vectors-as-a-library-type.md) | [simd](../tests/std/simd.pia), [simd_kernels](../tests/std/simd_kernels.pia) |

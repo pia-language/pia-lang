@@ -3,8 +3,8 @@
    is not recursive is a record of its tag and its payloads, laid out as
    records are, its tag a byte. A recursive one is laid out as codegen lays
    its value out: a struct of the tag and every constructor's payload
-   fields, a slice its 40-byte descriptor, at their natural alignment, so
-   `tree` below is 1 + 7 of padding + 40 + 4 + 4 of padding = 56 bytes.
+   fields, a slice its address and length, at their natural alignment, so
+   `tree` below is 1 + 7 of padding + 16 + 4 + 4 of padding = 32 bytes.
    Every element starts as the first constructor, its integers at their
    defaults, so each is a value whatever the bytes held.
 // RUN: piac --verify %s | FileCheck %s
@@ -26,7 +26,7 @@ let rec tree = type
 
 let sizes (x : u8) : bool
   ensures result
-= size_of shape = 9 && size_of tree = 56
+= size_of shape = 9 && size_of tree = 32
 
 (* Shapes over bytes, a whole number of them. *)
 let shapes (r : region) (s : borrowed inout mutable space r) (n : int{0..1000}) : usize
@@ -35,8 +35,8 @@ let shapes (r : region) (s : borrowed inout mutable space r) (n : int{0..1000}) 
 
 (* Trees over bytes, every one a value, and back to bytes. *)
 let trees (r : region) (s : borrowed inout mutable space r) : usize
-= let b : mutable = take s 112 in
-  if len b = 112 then
+= let b : mutable = take s 64 in
+  if len b = 64 then
     (let v : [tree] = cast b in
      let back : [u8] = cast v in
      len back)
