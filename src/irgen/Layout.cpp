@@ -362,8 +362,8 @@ R Gen::genSizeOf(const Node &n, Type expected) {
                        "float and bool types, and at each instance of a type "
                        "parameter"));
   auto lit = syntax::makeNode(NodeKind::IntLit, n.loc, std::to_string(bytes));
-  return genExpr(*keep(std::move(lit)),
-                 expected ? expected : Type(types_.usize()));
+  return genInstead(n, std::move(lit),
+                    expected ? expected : Type(types_.usize()));
 }
 
 // When `have`, a slice's length, is that of `x.[0 .. k * s]`, with `s`

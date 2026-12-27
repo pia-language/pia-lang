@@ -1295,10 +1295,10 @@ std::optional<R> Gen::genTypeBound(const Node &n, Type expected) {
   if (operands_.count(&n) && !contract_ && !ghost_ && isRangeTyped(expected))
     expected = IntType::get(&ctx_, bound, bound);
   if (!negative)
-    return genExpr(*keep(std::move(lit)), expected);
+    return genInstead(n, std::move(lit), expected);
   auto neg = syntax::makeNode(NodeKind::Neg, n.loc);
   neg->add(std::move(lit));
-  return genExpr(*keep(std::move(neg)), expected);
+  return genInstead(n, std::move(neg), expected);
 }
 
 // `eps t` and `tiny t` of a float type (ADR 0038): the unit roundoff,

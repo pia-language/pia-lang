@@ -156,6 +156,10 @@ def Contract_HavocOthersOp
 
     With `pia.written`, a lambda wrote the slice `buffer` in place, and
     `iv` is a slice that holds its elements after the call.
+
+    With `pia.lent`, something wrote memory that `buffer` may view, so its
+    elements are unknown. With `pia.unless_apart` too, they are as they were
+    where `iv`, a boolean, holds.
   }];
   let arguments = (ins AnyType:$buffer, AnyType:$iv, Optional<AnyType>:$owner,
                        Optional<AnyType>:$base, Optional<AnyType>:$size,

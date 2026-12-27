@@ -570,6 +570,8 @@ private:
     std::set<std::string> refMaps;
     // Arguments that may be closures: what a closure writes.
     std::set<std::string> closures;
+    // Calls by the name they call: a local's `apply` says what they write.
+    std::map<std::string, std::vector<const Node *>> calls;
   };
 
   void resolve(const Pending &pending, std::set<std::string> &out);
@@ -1710,6 +1712,10 @@ private:
 
   bool checkMemory(const Node &body, mlir::func::FuncOp fn,
                    const sema::FuncSig &sig, Value result, bool apart);
+
+  struct Views;
+
+  void forgetOtherNames(mlir::func::FuncOp fn);
 
   bool mayHold(Type to, Type from);
 
@@ -2976,6 +2982,8 @@ private:
 
   void passLenders(const Node &n, const Node &other);
 
+  R genInstead(const Node &n, syntax::NodePtr made, Type expected = Type());
+
   void noteLenders(const Node &n, const TV &r);
 
   bool mayBorrow(Type t, unsigned depth = 0, bool inCode = false);
@@ -3169,6 +3177,17 @@ private:
                       const std::string &where, Lenders &from);
 
   void keepsType(Type t);
+
+  bool hidesLoans(Type t, unsigned depth = 0);
+
+  bool canBorrow(Type t, unsigned depth = 0);
+
+  Lenders hiddenLoans(const sema::FuncSig &sig,
+                      const std::vector<const Node *> &args);
+
+  void handOnHidden(const sema::FuncSig &sig,
+                    const std::vector<const Node *> &args,
+                    const Lenders &hidden, Lenders &result);
 
   BindingPtr readOnlyLender(const Node &a, Type t);
 
@@ -4007,6 +4026,9 @@ private:
   // The result types of calls that keep the loans of what is moved into them
   // (Binding::kept), and the records in them.
   std::set<const void *> keptTypes_;
+  // The names of the record types that may hold a loan their fields do not
+  // show (sema::typesThatHideLoans), whichever function is generated first.
+  std::map<std::string, bool> hiding_;
   llvm::DenseSet<const Node *> operands_; // see markOperand
   std::set<const Node *> writable_; // borrowed buffers that may be written
   // The `let`s irgen makes, for a pattern's binders and the like, which

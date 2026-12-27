@@ -1156,6 +1156,7 @@ void Gen::genFunction(const std::string &name) {
       (apart && !checkLeftRecords(bodyNode, sig)))
     return;
   if (!isSpec && !ghost_) {
+    forgetOtherNames(mlir::cast<mlir::func::FuncOp>(entry->getParentOp()));
     // A slice of a local array's storage stored in what the caller
     // passed would point into this frame once it returns (#960).
     for (const sema::Param &p : sig.params) {
@@ -1347,6 +1348,12 @@ void Gen::genFunction(const std::string &name) {
       }
       // What the lender itself borrows outlives the loan of it.
       if (l->region && !l->regionOf.empty() && l->regionOf == sig.resultLender)
+        continue;
+      // So does a result whose type hides its loans: with no `borrowed`, it
+      // holds what every argument lends at each caller (#2129).
+      if (l->region && !l->regionOf.empty() && sig.resultLender.empty() &&
+          sig.resultRegions.empty() && hidesLoans(sig.result) &&
+          viewsOnlyProgram(sig.result))
         continue;
       if (l->region && !l->regionOf.empty()) {
         fail(bodyNode, cat("'", name, "' returns a value borrowed from what '",
@@ -2739,7 +2746,7 @@ R Gen::genLetIn(const Node &n, Type expected) {
     if (body->kind == NodeKind::Name && body->text == n.text)
       body->text = *symbol;
     renameNames(*body, rename, nullptr);
-    return genExpr(*keep(std::move(body)), expected);
+    return genInstead(n, std::move(body), expected);
   }
   // `let h : (x : u8) -> u8 requires x < 100 = succ in h y`: a local
   // reference to a function (ADR 0071). It is fixed, so every call
@@ -2874,7 +2881,7 @@ R Gen::genLetIn(const Node &n, Type expected) {
     // In a generic's instance at unit, `let r = f x in e` runs `f x`, and
     // each `r` in `e` is `()`.
     if (types_.standsForUnit())
-      return genExpr(*keep(withUnit(*n.kids[4], n.text)), expected);
+      return genInstead(n, withUnit(*n.kids[4], n.text), expected);
     // In an instance the type may be a parameter's, which the generic cannot
     // tell from any other (#1958).
     if (!inInstance_)
