@@ -1,0 +1,19 @@
+(* What a recursive value takes in a buffer (#2108): its tag and every
+   constructor's payload, a slice its address and its length and a
+   spec-only field nothing, each at its natural alignment.
+// RUN: piac --verify %s | FileCheck %s
+// CHECK: 0 failed
+*)
+
+let box = let (t : type) => type { slot : [t]; i : u64; owner : int }
+
+let rec chain = type
+  | End
+  | More of { next : box chain; a : u64; b : u64; c : u64; d : u64 }
+
+let rec tree = type
+  | Leaf
+  | Node of { left : box tree; key : u32; right : box tree }
+
+let chain_bytes (x : u8) : unit ensures size_of chain = 64 = ()
+let tree_bytes (x : u8) : unit ensures size_of tree = 64 = ()

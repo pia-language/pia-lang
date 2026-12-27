@@ -792,6 +792,110 @@ std::string withoutAxioms(const std::string &script,
   return out;
 }
 
+// `script` with only what it says of numbers and truth values: each term that
+// reads an array, a record or a function the query does not define, and each
+// quantified claim, becomes a constant that may have any value. Of the facts,
+// those stay that share a constant with the claim, or with one that stays,
+// apart from the paths they hold on. So it says less than `script`, and what
+// proves its claim proves that one's.
+std::string numbersOnly(const std::string &script) {
+  z3::context ctx;
+  z3::solver from(ctx), to(ctx);
+  from.from_string(script.c_str());
+  auto scalar = [](const z3::expr &e) {
+    return e.is_bool() || e.is_bv() || e.is_arith();
+  };
+  std::unordered_map<unsigned, z3::expr> made;
+  // Keeps every term alive, so that no two share a number.
+  z3::expr_vector kept(ctx);
+  auto say = [&](const z3::expr &root) {
+    std::vector<z3::expr> todo{root};
+    while (!todo.empty()) {
+      const z3::expr e = todo.back();
+      if (made.contains(e.id())) {
+        todo.pop_back();
+        continue;
+      }
+      bool plain = e.is_app() && (e.num_args() == 0 ||
+                                  e.decl().decl_kind() != Z3_OP_UNINTERPRETED);
+      for (unsigned i = 0; plain && i < e.num_args(); ++i)
+        plain = scalar(e.arg(i));
+      z3::expr as = e;
+      if (!plain) {
+        as = ctx.constant(("any!" + std::to_string(made.size())).c_str(),
+                          e.get_sort());
+      } else if (e.num_args()) {
+        z3::expr_vector args(ctx);
+        bool ready = true;
+        for (unsigned i = 0; i < e.num_args(); ++i) {
+          auto it = made.find(e.arg(i).id());
+          if (it == made.end()) {
+            todo.push_back(e.arg(i));
+            ready = false;
+          } else if (ready) {
+            args.push_back(it->second);
+          }
+        }
+        if (!ready)
+          continue;
+        as = e.decl()(args);
+      }
+      kept.push_back(e);
+      made.emplace(e.id(), as);
+      todo.pop_back();
+    }
+    return made.at(root.id());
+  };
+  const z3::expr_vector read = from.assertions();
+  if (read.empty())
+    return script;
+  std::vector<z3::expr> facts;
+  facts.reserve(read.size());
+  for (const z3::expr &fact : read)
+    facts.push_back(say(fact));
+  // A fact is `path => what holds there`, and the claim `path and not it`.
+  std::vector<std::vector<unsigned>> names;
+  for (const z3::expr &f : facts) {
+    const Z3_decl_kind kind = f.is_app() ? f.decl().decl_kind() : Z3_OP_TRUE;
+    const bool guarded =
+        f.is_app() && f.num_args() == 2 &&
+        kind == (&f == &facts.back() ? Z3_OP_AND : Z3_OP_IMPLIES);
+    std::vector<z3::expr> todo{guarded ? f.arg(1) : f};
+    std::set<unsigned> seen;
+    names.emplace_back();
+    while (!todo.empty()) {
+      const z3::expr e = todo.back();
+      todo.pop_back();
+      if (!seen.insert(e.id()).second)
+        continue;
+      if (e.is_const() && e.decl().decl_kind() == Z3_OP_UNINTERPRETED)
+        names.back().push_back(e.id());
+      for (unsigned i = 0; i < e.num_args(); ++i)
+        todo.push_back(e.arg(i));
+    }
+  }
+  std::set<unsigned> about(names.back().begin(), names.back().end());
+  std::vector<bool> stays(facts.size());
+  stays.back() = true;
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (size_t i = 0; i < facts.size(); ++i) {
+      if (stays[i] ||
+          llvm::none_of(names[i], [&](unsigned n) { return about.count(n); }))
+        continue;
+      stays[i] = grew = true;
+      about.insert(names[i].begin(), names[i].end());
+    }
+  }
+  for (size_t i = 0; i < facts.size(); ++i)
+    if (stays[i])
+      to.add(facts[i]);
+  std::string out = to.to_smt2();
+  if (size_t end = out.rfind("(check-sat)"); end != std::string::npos)
+    out.resize(end);
+  return out;
+}
+
 // `script` with each copy of a type parameter's unknown size replaced by
 // the size itself. The verifier gives every use of `size_of t` in a proof
 // over sorts a constant of its own, `pia_sz…`, asserted equal to

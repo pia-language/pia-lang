@@ -240,10 +240,22 @@ pia_library(
 )
 
 pia_library(
+    name = "asked",
+    src = "Asked.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":core_file",
+        ":terms",
+        ":values",
+    ],
+)
+
+pia_library(
     name = "raised",
     src = "Raised.pia",
     target_compatible_with = PIA_TARGETS,
     deps = [
+        ":asked",
         ":core_file",
         ":terms",
         ":values",
@@ -394,6 +406,7 @@ pia_binary(
     target_compatible_with = PIA_TARGETS,
     visibility = ["//visibility:public"],
     deps = [
+        ":asked",
         ":calls",
         ":carried",
         ":cells",
@@ -424,6 +437,59 @@ pia_binary(
         "//lib/Pia/Sys:fs",
         "//lib/Pia/Sys:pages",
     ],
+)
+
+# The core of the graph solver (ADR 0122, amendment 2): the rounds that its
+# kernels share facts through. rounds_run.pia uses it as a kernel will, and
+# exits with 0 when the rounds and the answer's facts are what they should be.
+pia_library(
+    name = "rounds",
+    src = "Rounds.pia",
+    target_compatible_with = PIA_TARGETS,
+)
+
+pia_binary(
+    name = "rounds_run",
+    src = "testdata/rounds_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":rounds"],
+)
+
+sh_test(
+    name = "rounds_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :rounds_run)"],
+    data = [":rounds_run"],
+    target_compatible_with = PIA_TARGETS,
+)
+
+# The graph solver's first kernel, equality, with the rounds.
+# equality_run.pia exits with 0 when the two find what follows, and no more.
+pia_library(
+    name = "equality",
+    src = "Equality.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [":rounds"],
+)
+
+pia_binary(
+    name = "equality_run",
+    src = "testdata/equality_run.pia",
+    target_compatible_with = PIA_TARGETS,
+    deps = [
+        ":equality",
+        ":rounds",
+    ],
+)
+
+sh_test(
+    name = "equality_run_test",
+    size = "small",
+    srcs = ["//tests/codegen:run_main_test.sh"],
+    args = ["$(rootpath :equality_run)"],
+    data = [":equality_run"],
+    target_compatible_with = PIA_TARGETS,
 )
 
 sh_test(
@@ -465,6 +531,8 @@ sh_test(
         "$(rootpath testdata/followed.pia)",
         "$(rootpath testdata/raised.pia)",
         "$(rootpath testdata/reached.pia)",
+        "$(rootpath testdata/called.pia)",
+        "$(rootpath testdata/kept.pia)",
     ],
     data = [
         "testdata/aborts.pia",
@@ -501,6 +569,8 @@ sh_test(
         "testdata/followed.pia",
         "testdata/raised.pia",
         "testdata/reached.pia",
+        "testdata/called.pia",
+        "testdata/kept.pia",
     ],
     target_compatible_with = PIA_TARGETS,
 )

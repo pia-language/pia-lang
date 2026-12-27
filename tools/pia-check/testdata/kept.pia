@@ -1,0 +1,38 @@
+(* Goals of invariants and measures that ask what the code says of what a loop
+   is given and of what its body yields, for the rules of Pia.Check.Asked on
+   loops, and those of an invariant that calls a function, which no rule reads
+   yet. *)
+let total (n : usize) (d : u32) : u32
+  requires n <= 1000 && d <= 9
+= let s : mutable u32 = 0 in
+  let t : mutable u32 = 5 in
+  for i in 0 .. n step 2
+    invariant s <= 9 * i
+    invariant t = 5 || t = d
+  do
+    s <- s + d;
+    t <- d
+  done;
+  s + t
+
+let halve (n : u32) : u32
+  requires n >= 1
+= let lo : mutable u32 = 0 in
+  let hi : mutable u32 = n in
+  while hi - lo > 1
+    invariant lo < hi && hi <= n
+    decreases hi - lo
+  do
+    let mid = lo + (hi - lo) / 2 in
+    if mid % 3 = 0 then lo <- mid else hi <- mid
+  done;
+  lo
+
+let spec small (x : u32) : bool = x < 10
+
+let stay (n : u32) : u32
+= let x : mutable u32 = 1 in
+  for i in 0 .. n
+    invariant small x
+  do x <- 2 done;
+  x

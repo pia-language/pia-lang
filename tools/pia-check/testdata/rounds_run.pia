@@ -1,0 +1,28 @@
+(* Rounds.pia as another module sees it: facts found in rounds, what an
+   answer used, and a rule that comes between two rounds. *)
+module Rounds.Run
+
+import Pia.Check.Rounds.Rounds { rule, met, settle, explain, enough, traced_none, traced_grown }
+
+(* 0 and 1 give 2, 2 gives 3, 4 gives 5, and 6 is given but not used. Then a
+   kernel finds that 3 gives 4, which gives 5 as well. *)
+let main () : u8
+  with met
+= let s : mutable [bool; 7] = [true; true; false; false; false; false; true] in
+  let pos : mutable [u32; 7] = zeros in
+  let log : mutable [u32; 7] = zeros in
+  let rules : [rule; 3] = [{ lo = 0; hi = 1; fact = 5 }; { lo = 1; hi = 2; fact = 3 }; { lo = 2; hi = 4; fact = 2 }] in
+  let needs : [u32; 4] = [4; 2; 0; 1] in
+  let spec w : [bool; 7] = [true; true; true; true; true; true; true] in
+  traced_none s pos log rules needs;
+  let t = settle s pos log 0 rules needs w in
+  let need : mutable [bool; 7] = zeros in
+  if s.[3] = false || s.[5] then 1 else (
+    explain s pos log t need rules needs 3;
+    let more : [rule; 4] = [{ lo = 0; hi = 1; fact = 5 }; { lo = 1; hi = 2; fact = 3 }; { lo = 2; hi = 4; fact = 2 }; { lo = 4; hi = 5; fact = 4 }] in
+    let wants : [u32; 5] = [4; 2; 0; 1; 3] in
+    traced_grown s pos log t rules needs more wants;
+    let u = settle s pos log t more wants w in
+    if (need.[0] && need.[1] && need.[2] && need.[6] = false) = false then 2
+    else if t = 2 && u = 4 && s.[5] then 0 else 3
+  )

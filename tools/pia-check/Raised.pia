@@ -6,9 +6,14 @@
    there. Here the rules say what a goal of an operation has to ask:
 
    - that of an `ensures`, an obligation or an `assert`, its operand;
+   - that of a call, what the function called `requires`, of the arguments;
+   - that of an `invariant`, its operand, of what the loop is given on entry and
+     of what its body yields after an iteration, and that of a `decreases`, that
+     the measure is not below 0 and is less than it was;
    - that of an operation whose result has to fit its type, that the result is
      between the numbers of the type;
-   - that of a division, that the divisor is not 0;
+   - that of a division, that the divisor is not 0, and of a `for` loop with a
+     step, that it is not;
    - that of a load or a store, that the index is within the buffer's length,
      and that of a slice, that its bounds are, in order.
 
@@ -27,7 +32,8 @@ module Pia.Check.Raised : Raised
 
 import Pia.Check.CoreFile.Reader { core, logic, code }
 import Pia.Check.Terms.Terms { get, flag, means, start, arg_of, takes, row, mark, meaning, from_row, is_takes, nth_arg }
-import Pia.Check.Values.Values { base, notes, known, term_at, measurable, long_at, owned, of_loop, tests, operand, has, top, of_two, of_one, near, wide_as, same_number, made_by, stands, steady, base_of, is_known, the_term, is_measurable, the_long, is_owned, the_loop, does_test, the_operand, does_have, zero, is_zero, the_top, is_of_two, is_of_one, the_width, is_same_number, find, check }
+import Pia.Check.Values.Values { base, notes, known, term_at, measurable, long_at, owned, of_loop, tests, operand, has, top, of_two, of_one, near, wide_as, same_number, made_by, stands, steady, base_of, is_known, the_term, is_measurable, the_long, is_owned, the_loop, does_test, the_operand, does_have, zero, is_zero, the_top, is_of_two, is_of_one, less_by, roomy, breadth, is_less_by, is_roomy, the_breadth, the_width, is_same_number, find, check }
+import Pia.Check.Asked.Asked { wants, does_want, note_calls, keeps, lowers, does_keep, does_lower }
 
 interface Raised = sig
   (** Term t says that the branch of the `if` at operation j that operation i is
@@ -35,15 +41,21 @@ interface Raised = sig
   let spec branch : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (j : u32) -> (i : u32) -> (t : u32) -> bool
   (** z is the term of operand a of operation o. *)
   let spec the_same : (k : code) -> (n : notes) -> (b : base) -> (o : usize) -> (a : u32) -> (z : u32) -> bool
-  (** Term z says that operand 1 of operation o is not 0. *)
-  let spec not_none : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (z : u32) -> bool
+  (** Term z says that operand a of operation o is not 0. *)
+  let spec not_none : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (a : u32) -> (z : u32) -> bool
+  (** Term z says that the step of the `for` loop at operation o is not 0. *)
+  let spec stepped_on : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (z : u32) -> bool
   (** Term t says that an iteration of the loop at operation j that operation i
      is in is reached: it is that loop's own name for it, or one of the bounds
      of a `for` loop's variable, or, in the body, a `while` loop's condition. *)
   let spec turn : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (j : u32) -> (i : u32) -> (t : u32) -> bool
   (** The variable of the `for` loop at j: the value after those it gives. *)
   let spec count_of : (k : code) -> (f : usize) -> (b : base) -> (j : u32) -> u32
-  (** Term t is one of the bounds of the variable of the `for` loop at j. *)
+  (** Term t says that value v is a whole number of steps from where the `for`
+      loop at operation o starts. *)
+  let spec strides : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (b : base) -> (o : usize) -> (v : u32) -> (t : u32) -> bool
+  (** Term t is one of the bounds of the variable of the `for` loop at j, or
+      that. *)
   let spec ranges : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (j : u32) -> (t : u32) -> bool
   (** Term t is the condition of the `while` loop at j. *)
   let spec goes_on : (c : core) -> (k : code) -> (n : notes) -> (b : base) -> (j : u32) -> (t : u32) -> bool
@@ -61,9 +73,13 @@ interface Raised = sig
   (** Term z is what the rules have goal g, of operation i of function f,
       claim. *)
   let spec claims : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> (z : u32) -> bool
-  (** Every part of term t is true, such a condition, or the negation of the
-      claim, to a depth of d. *)
-  let spec only : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> (t : u32) -> (d : u32) -> bool
+  (** The operation that goal g of operation i is proved at: the loop for an
+      invariant on entry, and the end of its body for one after an iteration
+      and for a measure. *)
+  let spec point : (c : core) -> (n : notes) -> (b : base) -> (i : u32) -> (g : usize) -> u32
+  (** Every part of term t is true, such a condition at operation h, or the
+      negation of what goal g of operation i claims, to a depth of d. *)
+  let spec only : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (h : u32) -> (g : usize) -> (t : u32) -> (d : u32) -> bool
   (** The rule. *)
   let spec met : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
   let is_met : (c : core) -> (k : code) -> (l : logic) -> (n : notes) -> (f : usize) -> (b : base) -> (i : u32) -> (g : usize) -> bool
@@ -84,12 +100,23 @@ let spec branch (c : core) (k : code) (l : logic) (n : notes) (b : base) (j : u3
 let spec count_of (k : code) (f : usize) (b : base) (j : u32) : u32 @opaque
 = if made_by k f b j > 0xffff_ffff - get k.gives (b.op + j) then 0 else made_by k f b j + get k.gives (b.op + j)
 
+let spec strides (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) (t : u32) : bool @opaque
+= let x = operand k o 0 in
+  let y = operand k o 2 in
+  let u = arg_of l (b.term + t) 0 in
+  let d = arg_of l (b.term + u) 0 in
+  of_two c l b t 27 u (arg_of l (b.term + t) 1) && zero c l b (arg_of l (b.term + t) 1) &&
+  known n b v && known n b x && known n b y && of_two c l b u 44 d (term_at k b y) &&
+  less_by c l b d (term_at k b v) (term_at k b x) &&
+  roomy (flag n.size (b.value + v)) (breadth c l b d) && roomy (flag n.size (b.value + x)) (breadth c l b d)
+
 let spec ranges (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (j : u32) (t : u32) : bool @opaque
 = let o : usize = b.op + j in
   let v = count_of k f b j in
   means c.class c.oname o = 101 && known n b v &&
   (known n b (operand k o 0) && of_two c l b t 30 (term_at k b (operand k o 0)) (term_at k b v) ||
-   known n b (operand k o 1) && of_two c l b t 33 (term_at k b v) (term_at k b (operand k o 1)))
+   known n b (operand k o 1) && of_two c l b t 33 (term_at k b v) (term_at k b (operand k o 1)) ||
+   strides c k l n b o v t)
 
 let spec goes_on (c : core) (k : code) (n : notes) (b : base) (j : u32) (t : u32) : bool @opaque
 = let y = get n.one (b.op + j) in
@@ -120,10 +147,13 @@ let spec in_type (c : core) (l : logic) (b : base) (z : u32) (w : u32) (s : usiz
 let spec the_same (k : code) (n : notes) (b : base) (o : usize) (a : u32) (z : u32) : bool @opaque
 = known n b (operand k o a) && z = term_at k b (operand k o a)
 
-let spec not_none (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (z : u32) : bool @opaque
+let spec not_none (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (a : u32) (z : u32) : bool @opaque
 = let u = arg_of l (b.term + z) 0 in
   of_one c l b z 19 u && of_two c l b u 27 (arg_of l (b.term + u) 0) (arg_of l (b.term + u) 1) &&
-  the_same k n b o 1 (arg_of l (b.term + u) 0) && zero c l b (arg_of l (b.term + u) 1)
+  the_same k n b o a (arg_of l (b.term + u) 0) && zero c l b (arg_of l (b.term + u) 1)
+
+let spec stepped_on (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (z : u32) : bool @opaque
+= get k.uend o >= int (start k.uend o) + 3 && not_none c k l n b o 2 z
 
 let spec inside (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (x : u32) (a : u32) (z : u32) : bool @opaque
 = let lo = arg_of l (b.term + z) 0 in
@@ -147,24 +177,39 @@ let spec claims (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : b
 = let o : usize = b.op + i in
   let q = means c.class c.oname o in
   let v = made_by k f b i in
-  if get c.kind g = 1 then (q = 2 || q = 6) && has k o 1 && the_same k n b o 0 z
+  if get c.kind g = 2 then g >= start c.oend o && g - start c.oend o < 2 && keeps c k l n f b i (g > start c.oend o) z
+  else if get c.kind g = 3 then lowers c k l n f b i z
+  else if get c.kind g = 0 then q = 8 && g >= start c.oend o && wants c k l n b o (g - start c.oend o) z
+  else if get c.kind g = 1 then (q = 2 || q = 6) && has k o 1 && the_same k n b o 0 z
   else if get c.kind g = 4 then q = 5 && get k.uend o > start k.uend o && the_same k n b o 0 z
   else if get c.kind g = 6 then get k.gives o = 1 && known n b v && in_type c l b z (term_at k b v) (get k.types (b.value + v))
   else if get c.kind g = 5 then
     q = 104 && has k o 2 && inside c k l n b o 0 1 z || q = 105 && has k o 3 && inside c k l n b o 1 2 z ||
     q = 106 && has k o 3 && ordered c k l n b o z
-  else get c.kind g = 10 && (q = 77 || q = 78) && has k o 2 && not_none c k l n b o z
+  else get c.kind g = 10 && (if q = 101 then stepped_on c k l n b o z else (q = 77 || q = 78) && has k o 2 && not_none c k l n b o 1 z)
 
-let rec spec only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) (t : u32) (d : u32) : bool @opaque
+(* The operation of the function that a goal of its operation i is proved at:
+   that of an invariant on entry at the loop, and that of one after an
+   iteration, or of a measure, at the end of the loop's body. *)
+let spec point (c : core) (n : notes) (b : base) (i : u32) (g : usize) : u32 @opaque
+= let o : usize = b.op + i in
+  let p = get c.parent o in
+  let j : u32 = if p = 0 then 0 else p - 1 in
+  let y = get n.two (b.op + j) in
+  if get c.kind g <> 2 && get c.kind g <> 3 then i
+  else if get c.kind g = 2 && g = start c.oend o then j
+  else if y = 0 then 0 else y - 1
+
+let rec spec only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (h : u32) (g : usize) (t : u32) (d : u32) : bool @opaque
   decreases d
 = let x = arg_of l (b.term + t) 0 in
   let y = arg_of l (b.term + t) 1 in
-  top c l b t = 21 || around c k l n f b i t || of_one c l b t 19 x && claims c k l n f b i g x ||
-  d > 0 && of_two c l b t 18 x y && only c k l n f b i g x (d - 1) && only c k l n f b i g y (d - 1)
+  top c l b t = 21 || around c k l n f b h t || of_one c l b t 19 x && claims c k l n f b i g x ||
+  d > 0 && of_two c l b t 18 x y && only c k l n f b i h g x (d - 1) && only c k l n f b i h g y (d - 1)
 
 let spec met (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) : bool @opaque
 = steady c k l n f b && start c.oend (b.op + i) <= g && g < get c.oend (b.op + i) &&
-  get c.status g = 0 && get l.asks g <> 0 && only c k l n f b i g (get l.asks g - 1) 64
+  get c.status g = 0 && get l.asks g <> 0 && only c k l n f b i (point c n b i g) g (get l.asks g - 1) 64
 
 let is_branch (c : core) (k : code) (l : logic) (n : notes) (b : base) (j : u32) (i : u32) (t : u32) : bool
   ensures result = branch c k l n b j i t
@@ -185,6 +230,20 @@ with count_of
   let some = row k.gives o in
   if lo > 0xffff_ffff - some then 0 else lo + some
 
+let does_stride (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (v : u32) (t : u32) : bool
+  ensures result = strides c k l n b o v t
+with strides
+= let x = the_operand k o 0 in
+  let y = the_operand k o 2 in
+  let tb : usize = b.term in
+  let vb : usize = b.value in
+  let u = nth_arg l (tb + t) 0 in
+  let nil = nth_arg l (tb + t) 1 in
+  let d = nth_arg l (tb + u) 0 in
+  is_of_two c l b t 27 u nil && is_zero c l b nil && is_known n b v && is_known n b x && is_known n b y &&
+  is_of_two c l b u 44 d (the_term k b y) && is_less_by c l b d (the_term k b v) (the_term k b x) &&
+  is_roomy (mark n.size (vb + v)) (the_breadth c l b d) && is_roomy (mark n.size (vb + x)) (the_breadth c l b d)
+
 let is_ranges (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (j : u32) (t : u32) : bool
   ensures result = ranges c k l n f b j t
 with ranges
@@ -197,7 +256,7 @@ with ranges
     let y = the_operand k o 1 in
     let w = the_term k b v in
     is_known n b v &&
-    (is_known n b x && is_of_two c l b t 30 (the_term k b x) w || is_known n b y && is_of_two c l b t 33 w (the_term k b y)))
+    (is_known n b x && is_of_two c l b t 30 (the_term k b x) w || is_known n b y && is_of_two c l b t 33 w (the_term k b y) || does_stride c k l n b o v t))
 
 let does_go_on (c : core) (k : code) (n : notes) (b : base) (j : u32) (t : u32) : bool
   ensures result = goes_on c k n b j t
@@ -251,14 +310,21 @@ with the_same
 = let v = the_operand k o a in
   is_known n b v && z = the_term k b v
 
-let is_not_none (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (z : u32) : bool
-  ensures result = not_none c k l n b o z
+let is_not_none (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (a : u32) (z : u32) : bool
+  ensures result = not_none c k l n b o a z
 with not_none
 = let tb : usize = b.term in
   let u = nth_arg l (tb + z) 0 in
   let x = nth_arg l (tb + u) 0 in
   let y = nth_arg l (tb + u) 1 in
-  is_of_one c l b z 19 u && is_of_two c l b u 27 x y && is_the_same k n b o 1 x && is_zero c l b y
+  is_of_one c l b z 19 u && is_of_two c l b u 27 x y && is_the_same k n b o a x && is_zero c l b y
+
+let does_step_on (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (z : u32) : bool
+  ensures result = stepped_on c k l n b o z
+with stepped_on
+= let hi : u64 = row k.uend o in
+  let lo : u64 = from_row k.uend o in
+  hi >= lo + 3 && is_not_none c k l n b o 2 z
 
 let is_inside (c : core) (k : code) (l : logic) (n : notes) (b : base) (o : usize) (x : u32) (a : u32) (z : u32) : bool
   ensures result = inside c k l n b o x a z
@@ -292,14 +358,21 @@ with ordered
   is_of_two c l b lo 35 u none && is_zero c l b none && is_of_two c l b mid 30 u v && is_of_two c l b end' 30 v (the_long k b x)
 
 let does_claim (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) (z : u32) : bool
-  ensures result = claims c k l n f b i g z
+  ensures result ==> claims c k l n f b i g z
 with claims
 = let ob : usize = b.op in
   let vb : usize = b.value in
   let o = ob + i in
   let q = meaning c.class c.oname o in
   let kind = row c.kind g in
-  if kind = 1 then (q = 2 || q = 6) && does_have k o 1 && is_the_same k n b o 0 z
+  if kind = 2 then (
+    let from : usize = from_row c.oend o in
+    g >= from && g - from < 2 && does_keep c k l n f b i (g > from) z)
+  else if kind = 3 then does_lower c k l n f b i z
+  else if kind = 0 then (
+    let from : usize = from_row c.oend o in
+    q = 8 && g >= from && does_want c k l n b o (g - from) z)
+  else if kind = 1 then (q = 2 || q = 6) && does_have k o 1 && is_the_same k n b o 0 z
   else if kind = 4 then q = 5 && row k.uend o > from_row k.uend o && is_the_same k n b o 0 z
   else if kind = 6 then (
     let v = if i = 0 then row k.takes f else row k.made (o - 1) in
@@ -308,20 +381,35 @@ with claims
     if q = 104 then does_have k o 2 && is_inside c k l n b o 0 1 z
     else if q = 105 then does_have k o 3 && is_inside c k l n b o 1 2 z
     else q = 106 && does_have k o 3 && is_ordered c k l n b o z)
-  else kind = 10 && (q = 77 || q = 78) && does_have k o 2 && is_not_none c k l n b o z
+  else if kind <> 10 then false
+  else if q = 101 then does_step_on c k l n b o z
+  else (q = 77 || q = 78) && does_have k o 2 && is_not_none c k l n b o 1 z
 
-let rec is_only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) (t : u32) (d : u32) : bool
-  ensures result = only c k l n f b i g t d
+let the_point (c : core) (n : notes) (b : base) (i : u32) (g : usize) : u32
+  ensures result = point c n b i g
+with point
+= let ob : usize = b.op in
+  let o = ob + i in
+  let p = row c.parent o in
+  let j : u32 = if p = 0 then 0 else p - 1 in
+  let y = row n.two (ob + j) in
+  let kind = row c.kind g in
+  if kind <> 2 && kind <> 3 then i
+  else if kind = 2 && g = from_row c.oend o then j
+  else if y = 0 then 0 else y - 1
+
+let rec is_only (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (h : u32) (g : usize) (t : u32) (d : u32) : bool
+  ensures result ==> only c k l n f b i h g t d
   decreases d
 with only
 = let tb : usize = b.term in
   let x = nth_arg l (tb + t) 0 in
   let y = nth_arg l (tb + t) 1 in
   if the_top c l b t = 21 then true
-  else if is_around c k l n f b i t then true
+  else if is_around c k l n f b h t then true
   else if is_of_one c l b t 19 x && does_claim c k l n f b i g x then true
   else if d = 0 then false
-  else is_of_two c l b t 18 x y && is_only c k l n f b i g x (d - 1) && is_only c k l n f b i g y (d - 1)
+  else is_of_two c l b t 18 x y && is_only c k l n f b i h g x (d - 1) && is_only c k l n f b i h g y (d - 1)
 
 let is_met (c : core) (k : code) (l : logic) (n : notes) (f : usize) (b : base) (i : u32) (g : usize) : bool
 with met
@@ -329,11 +417,12 @@ with met
   let o = ob + i in
   let t = row l.asks g in
   if t = 0 || row c.status g <> 0 || g < from_row c.oend o || g >= row c.oend o then false
-  else is_only c k l n f b i g (t - 1) 64
+  else is_only c k l n f b i (the_point c n b i g) g (t - 1) 64
 
 let count (c : core) (k : code) (l : logic) (size : inout mutable [u8]) (long : inout mutable [u8]) (by : inout mutable [u32]) (own : inout mutable [u32]) (one : inout mutable [u32]) (two : inout mutable [u32]) : (usize, usize)
 = let some : mutable usize = 0 in
   let left : mutable usize = 0 in
+  note_calls c k l by own one two;
   for f in 0 .. len c.fname do
     if row c.how f >= 7 then ()
     else (
